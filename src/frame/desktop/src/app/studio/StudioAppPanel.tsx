@@ -1,14 +1,13 @@
 import { PanelIntro } from '../../components/AppPanelPrimitives'
 import { useI18n } from '../../i18n/provider'
-import type { AppContentLoaderProps } from '../types'
 
-export function StudioAppPanel(_: AppContentLoaderProps) {
+export function StudioAppPanel() {
   const { t } = useI18n()
 
   return (
     <div className="space-y-4">
       <PanelIntro
-        kicker="Manifest"
+        kicker={t('studio.manifest')}
         title={t('studio.title')}
         body={t('studio.body')}
       />
@@ -24,7 +23,7 @@ export function StudioAppPanel(_: AppContentLoaderProps) {
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[color:color-mix(in_srgb,var(--cp-accent-soft)_16%,var(--cp-surface))] font-display text-sm font-semibold text-[color:var(--cp-accent)]">
                 {index + 1}
               </span>
-              <span className="shell-kicker">Rule</span>
+              <span className="shell-kicker">{t('studio.rule')}</span>
             </div>
             {t(key)}
           </div>

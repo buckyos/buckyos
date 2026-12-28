@@ -1,7 +1,10 @@
 use buckyos_api::{
-    parse_typed_task_data, CreateTaskOptions, Task, TaskFilter, TaskManagerClient, TaskPermissions,
-    TaskScope, TaskStatus, TypedTaskData, WorkflowScheduleOwner, WorkflowSchedulePolicy,
-    WorkflowScheduleTaskData, WorkflowScheduleTaskRequest, WorkflowScheduleTaskResult,
+    get_buckyos_api_runtime, parse_typed_task_data, ActorRef, BindAppExecutorReq,
+    CreatePromisedTaskReq, GetSubtasksReq, ListTasksReq, ReportProgressReq, ReportRunningReq,
+    ReportStartedReq, ReportWaitingReq, RunnerWriteEnvelope, StorageDomain, Task, TaskExecutor,
+    TaskManagerClient, TaskPhase, TaskWaitReason, TaskWaitReasonKind, TypedTaskData,
+    WorkflowScheduleOwner, WorkflowSchedulePolicy, WorkflowScheduleTaskData,
+    WorkflowScheduleTaskRequest, WorkflowScheduleTaskResult, WORKFLOW_EXECUTE_RPC_TASK_SCHEMA_ID,
 };
 use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
@@ -13,7 +16,36 @@ use uuid::Uuid;
 
 use crate::state::Owner;
 
-// schedule 状态直接用 Task DB 的权威类型 TaskStatus，不再发明平行枚举。
+// 2.0：schedule 的业务生命周期是自己的枚举（wire 字符串与 1.x TaskStatus 保持
+// 一致，desktop UI 无需再变）。Task DB 里 schedule root task 永远保持非终态，
+// 生命周期状态的权威载体是 TaskData.request.status；task phase 只是投影。
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ScheduleStatus {
+    Running,
+    Paused,
+    Failed,
+    Canceled,
+}
+
+impl ScheduleStatus {
+    pub fn from_str_loose(value: &str) -> Option<Self> {
+        match value {
+            "Running" => Some(Self::Running),
+            "Paused" => Some(Self::Paused),
+            "Failed" => Some(Self::Failed),
+            "Canceled" => Some(Self::Canceled),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ScheduleStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{:?}", self)
+    }
+}
+
 // 映射约定：Running=启用 / Paused=暂停 / Canceled=归档 / Failed=错误。
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -45,11 +77,12 @@ pub enum ScheduleSpec {
     },
 }
 
+/// beta2.2: the `runner` dispatch field is gone. A schedule target names a
+/// `task_type` in this service's own execution domain; there is no generic
+/// "deliver to arbitrary runner" parameter anymore.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ScheduleSubtaskTemplate {
     pub task_type: String,
-    #[serde(default)]
-    pub runner: Option<String>,
     pub name_template: String,
     #[serde(default)]
     pub data_template: Value,
@@ -88,7 +121,7 @@ impl Default for SchedulePolicy {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScheduleTaskMirror {
     #[serde(default)]
-    pub root_task_id: Option<i64>,
+    pub root_task_id: Option<String>,
     #[serde(default)]
     pub root_id: Option<String>,
 }
@@ -100,7 +133,7 @@ pub struct ScheduleState {
     #[serde(default)]
     pub last_fire_at: Option<i64>,
     #[serde(default)]
-    pub last_task_id: Option<i64>,
+    pub last_task_id: Option<String>,
     #[serde(default)]
     pub last_run_id: Option<String>,
     #[serde(default)]
@@ -116,7 +149,7 @@ pub struct WorkflowSchedule {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
-    pub status: TaskStatus,
+    pub status: ScheduleStatus,
     pub schedule: ScheduleSpec,
     pub target: ScheduleTarget,
     pub state: ScheduleState,
@@ -154,7 +187,6 @@ impl WorkflowSchedule {
 #[serde(rename_all = "snake_case")]
 pub enum FireStatus {
     Created,
-    #[serde(alias = "run_created")]
     TaskCreated,
     Skipped,
     Failed,
@@ -169,7 +201,7 @@ pub struct ScheduleFireRecord {
     pub manual: bool,
     pub status: FireStatus,
     #[serde(default)]
-    pub task_id: Option<i64>,
+    pub task_id: Option<String>,
     #[serde(default)]
     pub run_id: Option<String>,
     #[serde(default)]
@@ -221,7 +253,8 @@ impl ScheduleStore {
             if guard.schedules.contains_key(&schedule.schedule_id) {
                 continue;
             }
-            if schedule.status == TaskStatus::Running && is_reboot_schedule(&schedule.schedule) {
+            if schedule.status == ScheduleStatus::Running && is_reboot_schedule(&schedule.schedule)
+            {
                 schedule.state.next_fire_at = Some(now);
             }
             guard
@@ -245,7 +278,7 @@ impl ScheduleStore {
     pub async fn list(
         &self,
         owner: Option<&Owner>,
-        status: Option<TaskStatus>,
+        status: Option<ScheduleStatus>,
         workflow_id: Option<&str>,
         name: Option<&str>,
     ) -> Vec<WorkflowSchedule> {
@@ -289,7 +322,7 @@ impl ScheduleStore {
             .await
             .schedules
             .values()
-            .filter(|schedule| schedule.status == TaskStatus::Running)
+            .filter(|schedule| schedule.status == ScheduleStatus::Running)
             .filter(|schedule| {
                 schedule
                     .state
@@ -338,7 +371,7 @@ impl ScheduleStore {
         &self,
         fire_id: &str,
         status: FireStatus,
-        task_id: Option<i64>,
+        task_id: Option<String>,
         run_id: Option<String>,
         error: Option<String>,
     ) -> Option<ScheduleFireRecord> {
@@ -372,22 +405,35 @@ impl ScheduleStore {
 }
 
 pub struct ScheduleTaskMirrorClient {
-    client: Arc<TaskManagerClient>,
-    user_id: String,
+    client: Option<Arc<TaskManagerClient>>,
     app_id: String,
 }
 
 impl ScheduleTaskMirrorClient {
-    pub fn new(
-        client: Arc<TaskManagerClient>,
-        user_id: impl Into<String>,
-        app_id: impl Into<String>,
-    ) -> Self {
+    #[cfg(test)]
+    pub fn new(client: Arc<TaskManagerClient>, app_id: impl Into<String>) -> Self {
         Self {
-            client,
-            user_id: user_id.into(),
+            client: Some(client),
             app_id: app_id.into(),
         }
+    }
+
+    pub fn from_runtime(app_id: impl Into<String>) -> Self {
+        Self {
+            client: None,
+            app_id: app_id.into(),
+        }
+    }
+
+    async fn client(&self) -> Result<Arc<TaskManagerClient>, String> {
+        if let Some(client) = self.client.as_ref() {
+            return Ok(client.clone());
+        }
+        let runtime = get_buckyos_api_runtime().map_err(|err| err.to_string())?;
+        Box::pin(runtime.get_task_mgr_client())
+            .await
+            .map(Arc::new)
+            .map_err(|err| err.to_string())
     }
 
     pub async fn ensure_root_task(
@@ -399,222 +445,288 @@ impl ScheduleTaskMirrorClient {
             return Ok(schedule.task_mirror.clone());
         }
 
-        let root_id = schedule.schedule_id.clone();
-        if let Some(task_id) = self.find_existing_root_task(schedule).await? {
-            self.update_root_task_by_id(task_id, schedule).await?;
-            return Ok(ScheduleTaskMirror {
-                root_task_id: Some(task_id),
-                root_id: Some(root_id),
-            });
-        }
-
+        // The schedule id doubles as the idempotency key, so create is also
+        // the find path after a restart (no separate scan needed).
         let task_name = schedule_root_task_name(schedule);
         let task = self
-            .client
-            .create_task(
-                task_name.as_str(),
-                "workflow/schedule",
-                Some(schedule_task_data(schedule)),
-                self.user_id.as_str(),
-                self.app_id.as_str(),
-                Some(CreateTaskOptions {
-                    root_id: Some(root_id.clone()),
-                    permissions: Some(schedule_root_task_permissions()),
-                    ..Default::default()
-                }),
+            .create_delegated_app_task(
+                task_name,
+                WORKFLOW_SCHEDULE_SCHEMA_ID.to_string(),
+                schedule_task_data(schedule),
+                ActorRef::new(&schedule.owner.user_id, &schedule.owner.app_id),
+                None,
+                format!("wf-schedule-{}", schedule.schedule_id),
             )
-            .await
-            .map_err(|err| err.to_string())?;
+            .await?;
+        let task_id = task.task_id.clone();
+        self.update_root_task_by_id(task_id.clone(), schedule)
+            .await?;
         Ok(ScheduleTaskMirror {
-            root_task_id: Some(task.id),
-            root_id: Some(root_id),
+            root_task_id: Some(task_id.clone()),
+            root_id: Some(task_id),
         })
     }
 
     pub async fn update_root_task(&self, schedule: &WorkflowSchedule) -> Result<(), String> {
-        let Some(task_id) = schedule.task_mirror.root_task_id else {
+        let Some(task_id) = schedule.task_mirror.root_task_id.clone() else {
             return Ok(());
         };
         self.update_root_task_by_id(task_id, schedule).await
     }
 
+    /// Mirror the schedule lifecycle onto its root task: the task stays
+    /// non-terminal (Running / Waiting projections); the authoritative
+    /// status rides in the progress payload.
     async fn update_root_task_by_id(
         &self,
-        task_id: i64,
+        task_id: String,
         schedule: &WorkflowSchedule,
     ) -> Result<(), String> {
-        self.client
-            .update_task(
-                task_id,
-                Some(schedule.status),
-                None,
-                Some(schedule_message(schedule)),
-                Some(schedule_task_data(schedule)),
-            )
-            .await
-            .map_err(|err| err.to_string())
-    }
-
-    async fn find_existing_root_task(
-        &self,
-        schedule: &WorkflowSchedule,
-    ) -> Result<Option<i64>, String> {
-        let tasks = self
-            .client
-            .list_tasks(
-                Some(TaskFilter {
-                    app_id: Some(self.app_id.clone()),
-                    task_type: Some("workflow/schedule".to_string()),
-                    root_id: Some(schedule.schedule_id.clone()),
-                    ..Default::default()
-                }),
-                Some(self.user_id.as_str()),
-                Some(self.app_id.as_str()),
-            )
+        let client = self.client().await?;
+        let task = client
+            .get_task(&task_id)
             .await
             .map_err(|err| err.to_string())?;
-        Ok(tasks
-            .into_iter()
-            .find(|task| task.user_id == self.user_id && task.root_id == schedule.schedule_id)
-            .map(|task| task.id))
+        if task.phase.is_terminal() {
+            return Ok(());
+        }
+        let envelope = task_runner_envelope;
+        let task = client
+            .report_progress(ReportProgressReq {
+                envelope: envelope(&task),
+                progress: Some(schedule_task_data(schedule)),
+                message: Some(schedule_message(schedule)),
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+        match schedule.status {
+            ScheduleStatus::Running => {
+                let result = match task.phase {
+                    TaskPhase::Accepted => client
+                        .report_started(ReportStartedReq {
+                            envelope: envelope(&task),
+                        })
+                        .await
+                        .map(|_| ()),
+                    TaskPhase::Waiting => client
+                        .report_running(ReportRunningReq {
+                            envelope: envelope(&task),
+                        })
+                        .await
+                        .map(|_| ()),
+                    _ => Ok(()),
+                };
+                result.map_err(|err| err.to_string())
+            }
+            ScheduleStatus::Paused | ScheduleStatus::Failed | ScheduleStatus::Canceled => {
+                if task.phase == TaskPhase::Waiting {
+                    return Ok(());
+                }
+                let task = match task.phase {
+                    TaskPhase::Accepted => client
+                        .report_started(ReportStartedReq {
+                            envelope: envelope(&task),
+                        })
+                        .await
+                        .map_err(|err| err.to_string())?,
+                    _ => task,
+                };
+                let (kind, code) = match schedule.status {
+                    ScheduleStatus::Paused => (TaskWaitReasonKind::Other, "schedule_paused"),
+                    ScheduleStatus::Failed => (TaskWaitReasonKind::Other, "schedule_error"),
+                    _ => (TaskWaitReasonKind::Other, "schedule_archived"),
+                };
+                client
+                    .report_waiting(ReportWaitingReq {
+                        envelope: envelope(&task),
+                        reason: TaskWaitReason::with_code(kind, code),
+                    })
+                    .await
+                    .map(|_| ())
+                    .map_err(|err| err.to_string())
+            }
+        }
     }
 
     pub async fn create_fire_subtask(
         &self,
         schedule: &WorkflowSchedule,
+        fire: &ScheduleFireRecord,
         rendered: &RenderedScheduleSubtask,
-    ) -> Result<i64, String> {
-        let Some(parent_id) = schedule.task_mirror.root_task_id else {
+    ) -> Result<String, String> {
+        let Some(parent_id) = schedule.task_mirror.root_task_id.clone() else {
             return Err("schedule root task is missing".to_string());
         };
-        let root_id = schedule
-            .task_mirror
-            .root_id
-            .clone()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| schedule.schedule_id.clone());
+        let client = self.client().await?;
+        let parent = client
+            .get_task(&parent_id)
+            .await
+            .map_err(|err| err.to_string())?;
         let task = self
-            .client
-            .create_task(
-                rendered.name.as_str(),
-                rendered.task_type.as_str(),
-                Some(rendered.data.clone()),
-                schedule.owner.user_id.as_str(),
-                schedule.owner.app_id.as_str(),
-                Some(CreateTaskOptions {
-                    runner: rendered.runner.clone(),
-                    parent_id: Some(parent_id),
-                    root_id: Some(root_id.clone()),
-                    ..Default::default()
-                }),
+            .create_delegated_app_task(
+                rendered.name.clone(),
+                fire_subtask_schema_id(rendered.task_type.as_str()),
+                rendered.data.clone(),
+                parent.creator,
+                Some(parent_id),
+                format!("wf-fire-{}-{}", schedule.schedule_id, fire.fire_time),
             )
-            .await;
-        let task = match task {
-            Ok(task) => task,
-            Err(err) if is_create_subtask_permission_error(err.to_string().as_str()) => self
-                .client
-                .create_task(
-                    rendered.name.as_str(),
-                    rendered.task_type.as_str(),
-                    Some(rendered.data.clone()),
-                    self.user_id.as_str(),
-                    self.app_id.as_str(),
-                    Some(CreateTaskOptions {
-                        runner: rendered.runner.clone(),
-                        parent_id: Some(parent_id),
-                        root_id: Some(root_id),
-                        ..Default::default()
-                    }),
-                )
+            .await?;
+        Ok(task.task_id)
+    }
+
+    async fn create_delegated_app_task(
+        &self,
+        name: String,
+        schema_id: String,
+        input: Value,
+        creator: ActorRef,
+        parent_id: Option<String>,
+        idempotency_key: String,
+    ) -> Result<Task, String> {
+        let client = self.client().await?;
+        // A schedule root is the durable, user-authored schedule definition,
+        // not a disposable runtime projection.  Its fire tasks must omit an
+        // explicit domain and inherit that User domain from the root.
+        let storage_domain = parent_id
+            .is_none()
+            .then_some(StorageDomain::User);
+        let task = client
+            .create_promised_task(CreatePromisedTaskReq {
+                name,
+                schema_id,
+                schema_version: None,
+                input,
+                creator,
+                expected_input_digest: None,
+                origin_ref: None,
+                parent_id,
+                child_control_policy: None,
+                policy_preset: None,
+                permission_boundary: false,
+                storage_domain,
+                idempotency_key: idempotency_key.clone(),
+                wait_reason: None,
+                message: None,
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+        match &task.executor {
+            TaskExecutor::Unbound => client
+                .bind_app_executor(BindAppExecutorReq {
+                    task_id: task.task_id.clone(),
+                    target_id: None,
+                    app_id: self.app_id.clone(),
+                    app_instance_id: self.app_id.clone(),
+                    delivery_id: Some(idempotency_key),
+                    expected_revision: task.revision,
+                })
                 .await
-                .map_err(|err| err.to_string())?,
-            Err(err) => return Err(err.to_string()),
-        };
-        Ok(task.id)
+                .map_err(|err| err.to_string()),
+            TaskExecutor::App {
+                app_id,
+                app_instance_id,
+                ..
+            } if app_id == &self.app_id && app_instance_id.as_deref() == Some(&self.app_id) => {
+                Ok(task)
+            }
+            _ => Err(format!(
+                "delegated task {} has an unexpected executor",
+                task.task_id
+            )),
+        }
     }
 
     pub async fn active_fire_subtasks(&self, schedule: &WorkflowSchedule) -> Result<u32, String> {
-        let Some(parent_id) = schedule.task_mirror.root_task_id else {
+        let Some(parent_id) = schedule.task_mirror.root_task_id.clone() else {
             return Ok(0);
         };
-        let tasks = self
-            .client
-            .list_tasks(
-                Some(TaskFilter {
-                    parent_id: Some(parent_id),
-                    root_id: schedule.task_mirror.root_id.clone(),
-                    ..Default::default()
-                }),
-                Some(schedule.owner.user_id.as_str()),
-                Some(schedule.owner.app_id.as_str()),
-            )
-            .await
-            .map_err(|err| err.to_string())?;
-        Ok(tasks
-            .iter()
-            .filter(|task| !task.status.is_terminal())
-            .count() as u32)
-    }
-
-    pub async fn find_fire_subtask_by_run_id(
-        &self,
-        schedule: &WorkflowSchedule,
-        run_id: &str,
-    ) -> Result<Option<i64>, String> {
-        let Some(parent_id) = schedule.task_mirror.root_task_id else {
-            return Ok(None);
-        };
-        let tasks = self
-            .client
-            .list_tasks(
-                Some(TaskFilter {
-                    parent_id: Some(parent_id),
-                    root_id: schedule.task_mirror.root_id.clone(),
-                    task_type: Some("workflow/run".to_string()),
-                    ..Default::default()
-                }),
-                Some(schedule.owner.user_id.as_str()),
-                Some(schedule.owner.app_id.as_str()),
-            )
-            .await
-            .map_err(|err| err.to_string())?;
-        Ok(tasks
-            .iter()
-            .find(|task| {
-                matches!(
-                    parse_typed_task_data(task.task_type.as_str(), task.data.clone()),
-                    Ok(TypedTaskData::WorkflowRun(data)) if data.request.run_id == run_id
-                )
+        let client = self.client().await?;
+        let page = client
+            .get_subtasks(GetSubtasksReq {
+                task_id: parent_id,
+                cursor: None,
+                limit: None,
             })
-            .map(|task| task.id))
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(page
+            .tasks
+            .iter()
+            .filter(|task| !task.phase.is_terminal())
+            .count() as u32)
     }
 
     /// 启动时从 Task DB 把全部 `workflow/schedule` root task 读回并解析成
     /// WorkflowSchedule。这是「Task DB 是唯一真相源、内存只是投影」的入口：
     /// 解析失败的脏行被跳过（不让一条坏数据挡住整批 hydrate）。
     pub async fn load_schedules(&self) -> Result<Vec<WorkflowSchedule>, String> {
-        let tasks = self
-            .client
-            .list_tasks(
-                Some(TaskFilter {
-                    app_id: Some(self.app_id.clone()),
-                    task_type: Some("workflow/schedule".to_string()),
-                    ..Default::default()
-                }),
-                Some(self.user_id.as_str()),
-                Some(self.app_id.as_str()),
-            )
+        let client = self.client().await?;
+        let page = client
+            .list_tasks(ListTasksReq {
+                schema_id: Some(WORKFLOW_SCHEDULE_SCHEMA_ID.to_string()),
+                include_archived: false,
+                ..Default::default()
+            })
             .await
             .map_err(|err| err.to_string())?;
-        Ok(tasks.iter().filter_map(schedule_from_task).collect())
+        let mut schedules = Vec::new();
+        for summary in page.tasks {
+            let Ok(task) = client.get_task(&summary.task_id).await else {
+                continue;
+            };
+            if let Some(schedule) = schedule_from_task(&task) {
+                schedules.push(schedule);
+            }
+        }
+        Ok(schedules)
+    }
+}
+
+/// Versioned schema id of the schedule root task.
+pub const WORKFLOW_SCHEDULE_SCHEMA_ID: &str = "workflow.schedule/v1";
+
+/// Fire subtasks reuse the versioned schema of the rendered target task type.
+/// Most legacy types dot mechanically; the two aliases below name a contract
+/// whose registered schema id differs, so they are mapped explicitly rather
+/// than minting an id nothing registered.
+fn fire_subtask_schema_id(task_type: &str) -> String {
+    match task_type {
+        "workflow/run" => crate::task_tracker::WORKFLOW_RUN_SCHEMA_ID.to_string(),
+        "service.rpc" => WORKFLOW_EXECUTE_RPC_TASK_SCHEMA_ID.to_string(),
+        other => format!("{}/v1", other.replace('/', ".")),
+    }
+}
+
+/// Payload view of a schedule-tree task: result wins, then progress, then
+/// the immutable input.
+fn schedule_task_payload(task: &Task) -> Value {
+    task.result
+        .clone()
+        .or_else(|| task.progress.clone())
+        .unwrap_or_else(|| task.input.clone())
+}
+
+fn task_runner_envelope(task: &Task) -> RunnerWriteEnvelope {
+    let app_instance_id = match &task.executor {
+        TaskExecutor::App {
+            app_instance_id, ..
+        } => app_instance_id.clone(),
+        _ => None,
+    };
+    RunnerWriteEnvelope {
+        task_id: task.task_id.clone(),
+        app_instance_id,
+        runner_epoch: task.runner_epoch,
+        expected_revision: task.revision,
     }
 }
 
 /// Task（workflow/schedule root task）→ WorkflowSchedule 的无损反序列化。
-/// schedule_id / created_at / task_mirror 直接取自 Task 列；owner/policy/
-/// description 取自 TaskData（Task 列里没有）；schedule/target/state 取自 TaskData。
+/// schedule_id / created_at / task_mirror / owner 直接取自 Task 列；policy/
+/// description 取自 TaskData；schedule/target/state 取自 TaskData。
 fn schedule_from_task(task: &Task) -> Option<WorkflowSchedule> {
-    let data = match parse_typed_task_data(task.task_type.as_str(), task.data.clone()) {
+    let data = match parse_typed_task_data("workflow/schedule", schedule_task_payload(task)) {
         Ok(TypedTaskData::WorkflowSchedule(data)) => data,
         _ => return None,
     };
@@ -625,18 +737,16 @@ fn schedule_from_task(task: &Task) -> Option<WorkflowSchedule> {
     let target: ScheduleTarget = req
         .target
         .and_then(|value| serde_json::from_value(value).ok())?;
-    // status 的权威来源是 Task 的 status 列（与 data.request.status 由同一次写入保持一致）。
-    let status = task.status;
-    let owner = req
-        .owner
-        .map(|o| Owner {
-            user_id: o.user_id,
-            app_id: o.app_id,
-        })
-        .unwrap_or_else(|| Owner {
-            user_id: task.user_id.clone(),
-            app_id: task.app_id.clone(),
-        });
+    // 2.0：status 的权威来源是 TaskData.request.status；task phase 只是投影。
+    let status = req
+        .status
+        .as_deref()
+        .and_then(ScheduleStatus::from_str_loose)
+        .unwrap_or(ScheduleStatus::Running);
+    let owner = Owner {
+        user_id: task.creator.user_id.clone(),
+        app_id: task.creator.app_id.clone(),
+    };
     let policy = req.policy.map(policy_from_typed).unwrap_or_default();
     let result = data.result.unwrap_or_default();
     let state = ScheduleState {
@@ -651,7 +761,7 @@ fn schedule_from_task(task: &Task) -> Option<WorkflowSchedule> {
         }),
     };
     let schedule_id = if req.schedule_id.trim().is_empty() {
-        task.root_id.clone()
+        task.task_id.clone()
     } else {
         req.schedule_id
     };
@@ -666,7 +776,7 @@ fn schedule_from_task(task: &Task) -> Option<WorkflowSchedule> {
         state,
         policy,
         task_mirror: ScheduleTaskMirror {
-            root_task_id: Some(task.id),
+            root_task_id: Some(task.task_id.clone()),
             root_id: Some(task.root_id.clone()),
         },
         created_at: task.created_at as i64,
@@ -715,22 +825,11 @@ fn misfire_str(misfire: MisfirePolicy) -> &'static str {
     }
 }
 
-fn schedule_root_task_permissions() -> TaskPermissions {
-    TaskPermissions {
-        read: TaskScope::User,
-        write: TaskScope::User,
-    }
-}
-
 fn schedule_root_task_name(schedule: &WorkflowSchedule) -> String {
     format!(
         "workflow/schedule/{} [{}]",
         schedule.name, schedule.schedule_id
     )
-}
-
-fn is_create_subtask_permission_error(message: &str) -> bool {
-    message.contains("No permission to create subtasks")
 }
 
 fn schedule_task_data(schedule: &WorkflowSchedule) -> Value {
@@ -752,7 +851,7 @@ fn schedule_task_data(schedule: &WorkflowSchedule) -> Value {
         result: Some(WorkflowScheduleTaskResult {
             next_fire_at: schedule.state.next_fire_at,
             last_fire_at: schedule.state.last_fire_at,
-            last_task_id: schedule.state.last_task_id,
+            last_task_id: schedule.state.last_task_id.clone(),
             last_run_id: schedule.state.last_run_id.clone(),
             consecutive_failures: schedule.state.consecutive_failures as u64,
             last_error: schedule.state.last_error.clone().map(Value::String),
@@ -763,19 +862,18 @@ fn schedule_task_data(schedule: &WorkflowSchedule) -> Value {
 
 fn schedule_message(schedule: &WorkflowSchedule) -> String {
     match schedule.status {
-        TaskStatus::Running => schedule
+        ScheduleStatus::Running => schedule
             .state
             .next_fire_at
             .map(|ts| format!("next fire at {}", rfc3339(ts)))
             .unwrap_or_else(|| "enabled".to_string()),
-        TaskStatus::Paused => "paused".to_string(),
-        TaskStatus::Canceled => "archived".to_string(),
-        TaskStatus::Failed => schedule
+        ScheduleStatus::Paused => "paused".to_string(),
+        ScheduleStatus::Canceled => "archived".to_string(),
+        ScheduleStatus::Failed => schedule
             .state
             .last_error
             .clone()
             .unwrap_or_else(|| "schedule error".to_string()),
-        other => format!("{}", other),
     }
 }
 
@@ -884,10 +982,9 @@ pub fn schedule_target_from_value(value: &Value) -> Result<ScheduleTarget, Strin
                 .to_string();
             Ok(ScheduleSubtaskTemplate {
                 task_type: "workflow.send_message".to_string(),
-                runner: Some("workflow".to_string()),
                 name_template: "remind: ${schedule.name} [${fire.fire_id}]".to_string(),
                 data_template: json!({
-                    "send_message": {
+                    "request": {
                         "to": to,
                         "text": text,
                         "trigger": trigger_template()
@@ -911,7 +1008,10 @@ pub fn schedule_target_from_value(value: &Value) -> Result<ScheduleTarget, Strin
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing target.workspace_id".to_string())?
                 .to_string();
-            let runner = value
+            // The target agent rides in the task payload
+            // (`request.target_agent_id`, OpenDAN's business schema) — it is
+            // not a TaskMgr dispatch parameter.
+            let agent = value
                 .get("agent")
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty())
@@ -919,11 +1019,11 @@ pub fn schedule_target_from_value(value: &Value) -> Result<ScheduleTarget, Strin
                 .unwrap_or_else(|| "${schedule.owner.app_id}".to_string());
             Ok(ScheduleSubtaskTemplate {
                 task_type: "agent.delegate".to_string(),
-                runner: Some(runner.clone()),
                 name_template: title.clone(),
                 data_template: json!({
-                    "agent_delegate": {
+                    "request": {
                         "version": 1,
+                        "target_agent_id": agent,
                         "purpose": objective,
                         "title": title,
                         "requester_agent_id": "${schedule.owner.app_id}",
@@ -934,11 +1034,12 @@ pub fn schedule_target_from_value(value: &Value) -> Result<ScheduleTarget, Strin
                         "workspace_hints": [{
                             "workspace_id": workspace_id
                         }],
-                        "trigger": trigger_template(),
+                        "trigger": trigger_template()
+                    },
+                    "progress": {
                         "execution": {
                             "workspace_id": workspace_id,
                             "behavior": value.get("behavior").cloned().unwrap_or(Value::Null),
-                            "runner": runner,
                             "status": "pending"
                         }
                     }
@@ -953,10 +1054,9 @@ pub fn schedule_target_from_value(value: &Value) -> Result<ScheduleTarget, Strin
                 .to_string();
             Ok(ScheduleSubtaskTemplate {
                 task_type: "workflow.run".to_string(),
-                runner: Some("workflow".to_string()),
                 name_template: "workflow/run: ${schedule.name} [${fire.fire_id}]".to_string(),
                 data_template: json!({
-                    "workflow_run": {
+                    "request": {
                         "workflow_id": workflow_id,
                         "input": value.get("input").cloned().unwrap_or(Value::Null),
                         "trigger": trigger_template()
@@ -972,7 +1072,6 @@ pub fn schedule_target_from_value(value: &Value) -> Result<ScheduleTarget, Strin
                 .to_string();
             Ok(ScheduleSubtaskTemplate {
                 task_type: "opendan.command".to_string(),
-                runner: Some("opendan".to_string()),
                 name_template: "opendan.command: ${schedule.name} [${fire.fire_id}]".to_string(),
                 data_template: json!({
                     "opendan_command": {
@@ -996,10 +1095,9 @@ pub fn schedule_target_from_value(value: &Value) -> Result<ScheduleTarget, Strin
                 .to_string();
             Ok(ScheduleSubtaskTemplate {
                 task_type: "service.rpc".to_string(),
-                runner: Some(service.clone()),
                 name_template: "service.rpc: ${schedule.name} [${fire.fire_id}]".to_string(),
                 data_template: json!({
-                    "service_rpc": {
+                    "request": {
                         "service": service,
                         "method": method,
                         "params": value.get("params").cloned().unwrap_or(Value::Null),
@@ -1031,12 +1129,6 @@ pub fn schedule_subtask_template_from_value(
         .to_string();
     Ok(ScheduleSubtaskTemplate {
         task_type,
-        runner: value
-            .get("runner")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
         name_template,
         data_template: value.get("data_template").cloned().unwrap_or(Value::Null),
     })
@@ -1045,7 +1137,6 @@ pub fn schedule_subtask_template_from_value(
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderedScheduleSubtask {
     pub task_type: String,
-    pub runner: Option<String>,
     pub name: String,
     pub data: Value,
 }
@@ -1057,11 +1148,6 @@ pub fn render_subtask_template(
     let context = render_context(schedule, fire);
     RenderedScheduleSubtask {
         task_type: render_string(&schedule.target.task_type, &context),
-        runner: schedule
-            .target
-            .runner
-            .as_ref()
-            .map(|value| render_string(value, &context)),
         name: render_string(&schedule.target.name_template, &context),
         data: render_value(&schedule.target.data_template, &context),
     }
@@ -1073,7 +1159,7 @@ pub fn schedule_workflow_id(target: &ScheduleSubtaskTemplate) -> Option<&str> {
     }
     target
         .data_template
-        .pointer("/workflow_run/workflow_id")
+        .pointer("/request/workflow_id")
         .and_then(Value::as_str)
 }
 
@@ -1084,11 +1170,6 @@ pub fn validate_subtask_template(target: &ScheduleSubtaskTemplate) -> Result<(),
     if target.name_template.trim().is_empty() {
         return Err("target.name_template must not be empty".to_string());
     }
-    if let Some(runner) = target.runner.as_deref() {
-        if runner.trim().is_empty() {
-            return Err("target.runner must not be empty".to_string());
-        }
-    }
     match target.task_type.as_str() {
         "agent.delegate" => validate_agent_delegate_template(target),
         "workflow.send_message" => validate_send_message_template(target),
@@ -1096,7 +1177,7 @@ pub fn validate_subtask_template(target: &ScheduleSubtaskTemplate) -> Result<(),
             .filter(|value| !value.trim().is_empty())
             .map(|_| ())
             .ok_or_else(|| {
-                "workflow.run target requires data_template.workflow_run.workflow_id".to_string()
+                "workflow.run target requires data_template.request.workflow_id".to_string()
             }),
         _ => Ok(()),
     }
@@ -1105,8 +1186,8 @@ pub fn validate_subtask_template(target: &ScheduleSubtaskTemplate) -> Result<(),
 fn validate_agent_delegate_template(target: &ScheduleSubtaskTemplate) -> Result<(), String> {
     let delegate = target
         .data_template
-        .get("agent_delegate")
-        .ok_or_else(|| "agent.delegate target requires data_template.agent_delegate".to_string())?;
+        .get("request")
+        .ok_or_else(|| "agent.delegate target requires data_template.request".to_string())?;
     for field in ["title", "purpose"] {
         if delegate
             .get(field)
@@ -1141,9 +1222,10 @@ fn validate_agent_delegate_template(target: &ScheduleSubtaskTemplate) -> Result<
 }
 
 fn validate_send_message_template(target: &ScheduleSubtaskTemplate) -> Result<(), String> {
-    let send_message = target.data_template.get("send_message").ok_or_else(|| {
-        "workflow.send_message target requires data_template.send_message".to_string()
-    })?;
+    let send_message = target
+        .data_template
+        .get("request")
+        .ok_or_else(|| "workflow.send_message target requires data_template.request".to_string())?;
     if send_message
         .get("to")
         .and_then(Value::as_str)
@@ -1618,4 +1700,121 @@ fn nth_weekday_of_month(
         }
     }
     0
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    /// Every target kind `schedule_target_from_value` can produce must fire
+    /// into a schema the platform actually registers, otherwise the fire dies
+    /// on `task_schema_not_found` in a clean zone.
+    #[test]
+    fn builtin_schedule_targets_fire_into_registered_schemas() {
+        let registered: std::collections::HashSet<String> = buckyos_api::builtin_task_schemas()
+            .into_iter()
+            .map(|schema| schema.schema_id)
+            .collect();
+        let target_kinds = [
+            json!({"kind": "remind", "text": "hi"}),
+            json!({
+                "kind": "agent_task",
+                "title": "t",
+                "objective": "o",
+                "workspace_id": "ws"
+            }),
+            json!({"kind": "workflow.run", "workflow_id": "wf"}),
+            json!({"kind": "opendan.command", "command": "ls"}),
+            json!({"kind": "service.rpc", "service": "svc", "method": "m"}),
+        ];
+        for value in target_kinds {
+            let target = schedule_target_from_value(&value).expect("target parses");
+            let schema_id = fire_subtask_schema_id(&target.task_type);
+            assert!(
+                registered.contains(&schema_id),
+                "target kind {} fires schema {} which is not registered",
+                value["kind"],
+                schema_id
+            );
+        }
+    }
+
+    /// Builtin targets must render into the typed `{request, progress?}`
+    /// task data shape; the old `{send_message|agent_delegate|...: {...}}`
+    /// wrappers have no parser anymore.
+    #[test]
+    fn builtin_schedule_targets_render_typed_task_data() {
+        let context = json!({
+            "schedule": {
+                "schedule_id": "sch-1",
+                "name": "n",
+                "owner": {"user_id": "u", "app_id": "jarvis"}
+            },
+            "fire": {"fire_id": "f-1", "fire_key": "k", "fire_time": 100, "manual": false}
+        });
+        let cases = [
+            (
+                json!({"kind": "remind", "text": "hi"}),
+                buckyos_api::TaskDataType::WorkflowSendMessage,
+            ),
+            (
+                json!({
+                    "kind": "agent_task",
+                    "title": "t",
+                    "objective": "o",
+                    "workspace_id": "ws",
+                    "behavior": "work_default"
+                }),
+                buckyos_api::TaskDataType::AgentDelegate,
+            ),
+            (
+                json!({"kind": "workflow.run", "workflow_id": "wf"}),
+                buckyos_api::TaskDataType::WorkflowRunTarget,
+            ),
+            (
+                json!({"kind": "service.rpc", "service": "svc", "method": "m"}),
+                buckyos_api::TaskDataType::ServiceRpc,
+            ),
+        ];
+        for (value, task_data_type) in cases {
+            let target = schedule_target_from_value(&value).expect("target parses");
+            validate_subtask_template(&target).expect("template validates");
+            let data = render_value(&target.data_template, &context);
+            let typed = buckyos_api::TypedTaskData::parse(task_data_type, data)
+                .unwrap_or_else(|err| panic!("{} renders untyped data: {err}", value["kind"]));
+            match typed {
+                buckyos_api::TypedTaskData::AgentDelegate(data) => {
+                    assert_eq!(data.request.target_agent_id.as_deref(), Some("jarvis"));
+                    assert_eq!(
+                        data.request.trigger.as_ref().and_then(|t| t.fire_time),
+                        Some(100)
+                    );
+                    let execution = data.progress.and_then(|p| p.execution).unwrap();
+                    assert_eq!(execution["behavior"], "work_default");
+                }
+                buckyos_api::TypedTaskData::WorkflowSendMessage(data) => {
+                    assert_eq!(data.request.to, "self");
+                    assert_eq!(data.request.text, "hi");
+                }
+                buckyos_api::TypedTaskData::WorkflowRunTarget(data) => {
+                    assert_eq!(data.request.workflow_id, "wf");
+                }
+                buckyos_api::TypedTaskData::ServiceRpc(data) => {
+                    assert_eq!(data.request.method, "m");
+                }
+                other => panic!("unexpected typed data {:?}", other.task_data_type()),
+            }
+        }
+    }
+
+    /// `workflow.run` targets never reach `create_fire_subtask` (the server
+    /// starts a run instead), but the run tree they create must be registered.
+    #[test]
+    fn workflow_run_tree_schema_is_registered() {
+        let registered: std::collections::HashSet<String> = buckyos_api::builtin_task_schemas()
+            .into_iter()
+            .map(|schema| schema.schema_id)
+            .collect();
+        assert!(registered.contains(&fire_subtask_schema_id("workflow/run")));
+    }
 }

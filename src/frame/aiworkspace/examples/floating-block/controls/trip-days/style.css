@@ -1,0 +1,8 @@
+body { margin: 0; }
+nav { display: flex; gap: 4px; padding: 6px; border-radius: 14px; background: #152834; }
+button, input { flex: 1; min-width: 0; font: 600 14px system-ui; height: 44px; box-sizing: border-box; border: 0; border-radius: 9px; background: #9de1cf; color: #152834; cursor: pointer; }
+button:nth-child(2) { background: #ffcb8d; }
+button:nth-child(3) { background: #c1befd; }
+button[aria-pressed=true] { box-shadow: inset 0 0 0 3px #fff; text-decoration: underline; }
+#plan { background: #fff; flex: 0 0 64px; }
+input { order: -1; padding: 0 10px; background: white; cursor: text; }

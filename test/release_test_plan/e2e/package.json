@@ -1,0 +1,16 @@
+{
+  "name": "buckyos-release-e2e",
+  "private": true,
+  "type": "module",
+  "description": "BuckyOS 发布前测试计划的脚本用例：对装好的 Zone 做黑盒测试",
+  "scripts": {
+    "test": "playwright test",
+    "list": "playwright test --list",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3"
+  }
+}

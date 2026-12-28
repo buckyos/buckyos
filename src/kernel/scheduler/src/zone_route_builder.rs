@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use buckyos_api::network_observation::{
     NetworkObservation, ProbeInfo, DEFAULT_RTCP_PORT, NETWORK_OBSERVATION_KEY,
 };
-use name_lib::{DeviceInfo, ZoneConfig};
+use name_lib::{DeviceInfo, OODDescriptionString, ZoneDocument};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -38,8 +38,8 @@ fn global_ipv6_endpoint(observation: &NetworkObservation) -> Option<IpAddr> {
         .endpoints
         .iter()
         .filter(|ep| ep.scope.as_deref() == Some("global"))
-        .filter(|ep| ep.family.as_deref() == Some("ipv6"))
         .filter_map(|ep| ep.ip.as_deref().and_then(|ip| ip.parse::<IpAddr>().ok()))
+        .filter(|ip| matches!(ip, IpAddr::V6(_)))
         .next()
 }
 
@@ -86,8 +86,8 @@ fn endpoints_refute_same_lan(
         .any(|s| tgt_lans.iter().any(|t| ip_subnet_matches(s, t)))
 }
 
-fn probe_is_fresh(probe: &ProbeInfo, observed_at: Option<u64>) -> bool {
-    let Some(observed_at) = observed_at else {
+fn probe_is_fresh(probe: &ProbeInfo) -> bool {
+    let Some(last_probe) = probe.last_probe else {
         return true;
     };
     let Some(last_success) = probe.last_success else {
@@ -96,7 +96,7 @@ fn probe_is_fresh(probe: &ProbeInfo, observed_at: Option<u64>) -> bool {
     let Some(ttl) = probe.freshness_ttl_secs else {
         return true;
     };
-    observed_at.saturating_sub(last_success) <= ttl
+    last_probe.saturating_sub(last_success) <= ttl
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -145,7 +145,7 @@ pub(crate) struct ForwardPlan {
 }
 
 // scheduler 内部用来描述"为什么 direct 走得通"，最终被翻译成 candidate.evidence。
-// IP 选哪个由 cyfs-gateway 的 DID/name 解析和历史 RTT 决定。
+// IP 选哪个由 cyfs-gateway 的 resolve_ips 按 DID/name 解析和历史 RTT 决定。
 enum DirectEvidence {
     SignedWanIp,
     DirectProbe(ProbeInfo),
@@ -163,29 +163,11 @@ fn device_rtcp_port(device_info: &DeviceInfo) -> u32 {
 }
 
 fn format_rtcp_did_url(node_id: &str, zone_host: &str, port: u32) -> String {
-    format_rtcp_host_url(format!("{}.{}", node_id, zone_host).as_str(), port)
-}
-
-fn format_rtcp_host_url(host: &str, port: u32) -> String {
     if port == DEFAULT_RTCP_PORT {
-        format!("rtcp://{}/", host)
+        format!("rtcp://{}.{}/", node_id, zone_host)
     } else {
-        format!("rtcp://{}:{}/", host, port)
+        format!("rtcp://{}.{}:{}/", node_id, zone_host, port)
     }
-}
-
-fn device_rtcp_host(device_info: &DeviceInfo, fallback_node_id: &str, zone_host: &str) -> String {
-    let host = device_info.device_doc.id.to_host_name();
-    if host.trim().is_empty() {
-        format!("{}.{}", fallback_node_id, zone_host)
-    } else {
-        host
-    }
-}
-
-fn format_tcp_direct_node_url(node_id: &str, zone_host: &str) -> String {
-    // cyfs-gateway tunnel URL uses the path as "host:port"; boot_gateway.yaml appends the port.
-    format!("tcp:///{}.{}", node_id, zone_host)
 }
 
 fn format_relay_rtcp_url(
@@ -194,8 +176,9 @@ fn format_relay_rtcp_url(
     zone_host: &str,
     port: u32,
 ) -> String {
+    let bootstrap_url = format!("{}{}.{}:{}", relay_url, target_node_id, zone_host, port);
     let encoded_relay_url: String =
-        url::form_urlencoded::byte_serialize(relay_url.as_bytes()).collect();
+        url::form_urlencoded::byte_serialize(bootstrap_url.as_bytes()).collect();
     if port == DEFAULT_RTCP_PORT {
         format!(
             "rtcp://{}@{}.{}/",
@@ -222,6 +205,39 @@ fn is_publicly_reachable_net_id(net_id: Option<&String>) -> bool {
     net_id.starts_with("wan") || net_id == "portmap"
 }
 
+fn can_use_as_zone_gateway_relay(ood: &OODDescriptionString) -> bool {
+    ood.node_type.is_gateway()
+        && (ood.ip.is_some() || is_publicly_reachable_net_id(ood.net_id.as_ref()))
+}
+
+fn get_default_zone_gateway_relay(zone_config: &ZoneDocument) -> Option<String> {
+    zone_config
+        .oods
+        .iter()
+        .find(|ood| can_use_as_zone_gateway_relay(ood))
+        .map(|ood| ood.name.clone())
+}
+
+/// RTCP URL of the Zone's default gateway for nodes that leave the Zone through
+/// it; empty on the gateway itself.
+pub(crate) fn cross_zone_relay_url(
+    this_node_id: &str,
+    zone_config: &ZoneDocument,
+    zone_host: &str,
+    device_list: &HashMap<String, DeviceInfo>,
+) -> String {
+    match zone_config.get_default_zone_gateway() {
+        Some(gateway) if gateway != this_node_id => {
+            let port = device_list
+                .get(gateway.as_str())
+                .map(device_rtcp_port)
+                .unwrap_or(DEFAULT_RTCP_PORT);
+            format_rtcp_did_url(gateway.as_str(), zone_host, port)
+        }
+        _ => String::new(),
+    }
+}
+
 fn net_id_for_planning(device_info: &DeviceInfo) -> &str {
     device_info
         .device_doc
@@ -232,6 +248,10 @@ fn net_id_for_planning(device_info: &DeviceInfo) -> &str {
 
 fn has_signed_wan_ip(device_info: &DeviceInfo) -> bool {
     is_wan_net_id(device_info.device_doc.net_id.as_ref()) && !device_info.device_doc.ips.is_empty()
+}
+
+fn is_fixed_wan(device_info: &DeviceInfo) -> bool {
+    device_info.device_doc.net_id.as_deref() == Some("wan")
 }
 
 fn same_trusted_lan(
@@ -266,15 +286,12 @@ fn direct_probe_targets(device_info: &DeviceInfo) -> HashMap<String, ProbeInfo> 
         if let Ok(parsed) =
             serde_json::from_value::<NetworkObservation>(network_observation.clone())
         {
-            collect_reachable_probe_targets(&parsed.direct_probe, parsed.observed_at, &mut result);
+            collect_reachable_probe_targets(&parsed.direct_probe, &mut result);
         } else if let Some(direct_probe) = network_observation
             .get("direct_probe")
             .and_then(Value::as_array)
         {
-            let observed_at = network_observation
-                .get("observed_at")
-                .and_then(Value::as_u64);
-            collect_reachable_probe_target_values(direct_probe, observed_at, &mut result);
+            collect_reachable_probe_target_values(direct_probe, &mut result);
         }
     }
 
@@ -284,9 +301,8 @@ fn direct_probe_targets(device_info: &DeviceInfo) -> HashMap<String, ProbeInfo> 
         .get("direct_probe")
         .and_then(Value::as_array)
     {
-        // 顶层 `direct_probe` 字段没有 observation 上下文，无从判断 freshness；
-        // 仍按 reachable 直接保留，由其它新鲜度通道（network_observation）覆盖。
-        collect_reachable_probe_target_values(direct_probe, None, &mut result);
+        // 顶层 `direct_probe` 字段只在 probe 自身携带 last_probe/last_success/ttl 时判断 freshness。
+        collect_reachable_probe_target_values(direct_probe, &mut result);
     }
 
     result
@@ -294,36 +310,30 @@ fn direct_probe_targets(device_info: &DeviceInfo) -> HashMap<String, ProbeInfo> 
 
 fn collect_reachable_probe_target_values(
     direct_probe: &[Value],
-    observed_at: Option<u64>,
     result: &mut HashMap<String, ProbeInfo>,
 ) {
     for probe in direct_probe.iter() {
         let Ok(probe_info) = serde_json::from_value::<ProbeInfo>(probe.clone()) else {
             continue;
         };
-        collect_reachable_probe_target(probe_info, observed_at, result);
+        collect_reachable_probe_target(probe_info, result);
     }
 }
 
 fn collect_reachable_probe_targets(
     direct_probe: &[ProbeInfo],
-    observed_at: Option<u64>,
     result: &mut HashMap<String, ProbeInfo>,
 ) {
     for probe in direct_probe.iter().cloned() {
-        collect_reachable_probe_target(probe, observed_at, result);
+        collect_reachable_probe_target(probe, result);
     }
 }
 
-fn collect_reachable_probe_target(
-    probe: ProbeInfo,
-    observed_at: Option<u64>,
-    result: &mut HashMap<String, ProbeInfo>,
-) {
+fn collect_reachable_probe_target(probe: ProbeInfo, result: &mut HashMap<String, ProbeInfo>) {
     if !probe_is_reachable(&probe) {
         return;
     }
-    if !probe_is_fresh(&probe, observed_at) {
+    if !probe_is_fresh(&probe) {
         return;
     }
 
@@ -343,7 +353,7 @@ fn direct_probe_to<'a>(
 }
 
 fn shared_ood_direct_probe(
-    zone_config: &ZoneConfig,
+    zone_config: &ZoneDocument,
     probe_targets: &HashMap<String, HashMap<String, ProbeInfo>>,
     source_node_id: &str,
     target_node_id: &str,
@@ -446,7 +456,7 @@ fn direct_evidence_for(
     target_device: &DeviceInfo,
     this_node_id: &str,
     target_node_id: &str,
-    zone_config: &ZoneConfig,
+    zone_config: &ZoneDocument,
     probe_targets: &HashMap<String, HashMap<String, ProbeInfo>>,
     source_obs: Option<&NetworkObservation>,
     target_obs: Option<&NetworkObservation>,
@@ -482,26 +492,11 @@ fn direct_evidence_for(
 fn build_direct_candidate(
     this_node_id: &str,
     target_node_id: &str,
-    target_device: &DeviceInfo,
     target_port: u32,
     zone_host: &str,
     evidence: DirectEvidence,
-    prefer_tcp_direct: bool,
 ) -> NodeGatewayRouteCandidate {
-    let rtcp_host = device_rtcp_host(target_device, target_node_id, zone_host);
-    let (kind, url, keep_tunnel) = if prefer_tcp_direct {
-        (
-            "tcp_direct".to_string(),
-            format_tcp_direct_node_url(target_node_id, zone_host),
-            false,
-        )
-    } else {
-        (
-            "rtcp_direct".to_string(),
-            format_rtcp_host_url(&rtcp_host, target_port),
-            true,
-        )
-    };
+    let url = format_rtcp_did_url(target_node_id, zone_host, target_port);
     let route_evidence = match evidence {
         DirectEvidence::SignedWanIp => route_evidence(
             "signed_wan_ip",
@@ -550,11 +545,11 @@ fn build_direct_candidate(
 
     NodeGatewayRouteCandidate {
         id: "direct".to_string(),
-        kind,
+        kind: "rtcp_direct".to_string(),
         priority: DIRECT_PRIORITY,
         weight: DEFAULT_ROUTE_WEIGHT,
         backup: false,
-        keep_tunnel,
+        keep_tunnel: true,
         url,
         source: "system_config".to_string(),
         relay_node: None,
@@ -564,28 +559,9 @@ fn build_direct_candidate(
 
 pub(crate) fn build_forward_plan(
     this_node_id: &str,
-    zone_config: &ZoneConfig,
+    zone_config: &ZoneDocument,
     zone_host: &str,
     device_list: &HashMap<String, DeviceInfo>,
-) -> ForwardPlan {
-    build_forward_plan_inner(this_node_id, zone_config, zone_host, device_list, false)
-}
-
-pub(crate) fn build_forward_plan_with_dev_tcp_direct(
-    this_node_id: &str,
-    zone_config: &ZoneConfig,
-    zone_host: &str,
-    device_list: &HashMap<String, DeviceInfo>,
-) -> ForwardPlan {
-    build_forward_plan_inner(this_node_id, zone_config, zone_host, device_list, true)
-}
-
-fn build_forward_plan_inner(
-    this_node_id: &str,
-    zone_config: &ZoneConfig,
-    zone_host: &str,
-    device_list: &HashMap<String, DeviceInfo>,
-    prefer_tcp_direct: bool,
 ) -> ForwardPlan {
     let mut plan = ForwardPlan::default();
     let Some(source_device) = device_list.get(this_node_id) else {
@@ -602,7 +578,7 @@ fn build_forward_plan_inner(
         })
         .collect();
     let source_obs = network_observations.get(this_node_id);
-    let zone_gateway_node = zone_config.get_default_zone_gateway();
+    let zone_gateway_node = get_default_zone_gateway_relay(zone_config);
 
     for (target_node_id, target_device) in device_list.iter() {
         if target_node_id == this_node_id {
@@ -626,76 +602,71 @@ fn build_forward_plan_inner(
             candidates.push(build_direct_candidate(
                 this_node_id,
                 target_node_id,
-                target_device,
                 target_port,
                 zone_host,
                 evidence,
-                prefer_tcp_direct,
             ));
         }
 
-        // DEV tcp_direct 用于 VM 同 LAN 集成测试：一旦 direct 可用，routes 中只保留
-        // tcp_direct，避免 cyfs-gateway 当前 round-robin 逻辑随机选中 backup relay。
-        let add_relay_candidates = !(prefer_tcp_direct && !candidates.is_empty());
-        if add_relay_candidates {
-            if let Some(sn_host) = zone_config.sn.as_ref() {
+        // A `wan` device neither keeps a tunnel to the SN relay nor goes through it, whether or
+        // not the Zone has an SN account.
+        let uses_sn_relay = !is_fixed_wan(source_device) && !is_fixed_wan(target_device);
+        if let Some(sn_host) = zone_config.sn.as_ref().filter(|_| uses_sn_relay) {
+            let relay_is_backup = !candidates.is_empty();
+            candidates.push(NodeGatewayRouteCandidate {
+                id: "via-sn".to_string(),
+                kind: "rtcp_relay".to_string(),
+                priority: SN_PRIORITY,
+                weight: DEFAULT_ROUTE_WEIGHT,
+                backup: relay_is_backup,
+                // 签名 wan IP 的 target 是稳定 WAN，不需要 SN 维持 keep_tunnel；只在异常时回退。
+                keep_tunnel: !has_signed_wan_ip(target_device),
+                url: format_relay_rtcp_url(
+                    format!("rtcp://{}/", sn_host).as_str(),
+                    target_node_id,
+                    zone_host,
+                    target_port,
+                ),
+                source: "zone_config".to_string(),
+                relay_node: Some(sn_host.clone()),
+                evidence: Some(route_evidence(
+                    "sn_relay",
+                    Some(this_node_id),
+                    Some(target_node_id),
+                    None,
+                    "low",
+                    "zone_wide",
+                )),
+            });
+        }
+
+        if let Some(gateway_node) = zone_gateway_node.as_ref() {
+            if gateway_node != this_node_id && gateway_node != target_node_id {
                 let relay_is_backup = !candidates.is_empty();
                 candidates.push(NodeGatewayRouteCandidate {
-                    id: "via-sn".to_string(),
+                    id: format!("via-zone-gateway-{}", gateway_node),
                     kind: "rtcp_relay".to_string(),
-                    priority: SN_PRIORITY,
+                    priority: ZONE_GATEWAY_PRIORITY,
                     weight: DEFAULT_ROUTE_WEIGHT,
                     backup: relay_is_backup,
-                    // 签名 wan IP 的 target 是稳定 WAN，不需要 SN 维持 keep_tunnel；只在异常时回退。
-                    keep_tunnel: !has_signed_wan_ip(target_device),
+                    keep_tunnel: false,
                     url: format_relay_rtcp_url(
-                        format!("rtcp://{}/", sn_host).as_str(),
+                        format_rtcp_did_url(gateway_node, zone_host, DEFAULT_RTCP_PORT).as_str(),
                         target_node_id,
                         zone_host,
                         target_port,
                     ),
                     source: "zone_config".to_string(),
-                    relay_node: Some(sn_host.clone()),
+                    relay_node: Some(gateway_node.clone()),
                     evidence: Some(route_evidence(
-                        "sn_relay",
+                        "zone_gateway_relay",
                         Some(this_node_id),
                         Some(target_node_id),
-                        None,
+                        Some(gateway_node.as_str()),
                         "low",
                         "zone_wide",
                     )),
                 });
-            }
-
-            if let Some(gateway_node) = zone_gateway_node.as_ref() {
-                if gateway_node != this_node_id && gateway_node != target_node_id {
-                    let relay_is_backup = !candidates.is_empty();
-                    candidates.push(NodeGatewayRouteCandidate {
-                        id: format!("via-zone-gateway-{}", gateway_node),
-                        kind: "rtcp_relay".to_string(),
-                        priority: ZONE_GATEWAY_PRIORITY,
-                        weight: DEFAULT_ROUTE_WEIGHT,
-                        backup: relay_is_backup,
-                        keep_tunnel: false,
-                        url: format_relay_rtcp_url(
-                            format_rtcp_did_url(gateway_node, zone_host, DEFAULT_RTCP_PORT)
-                                .as_str(),
-                            target_node_id,
-                            zone_host,
-                            target_port,
-                        ),
-                        source: "zone_config".to_string(),
-                        relay_node: Some(gateway_node.clone()),
-                        evidence: Some(route_evidence(
-                            "zone_gateway_relay",
-                            Some(this_node_id),
-                            Some(target_node_id),
-                            Some(gateway_node.as_str()),
-                            "low",
-                            "zone_wide",
-                        )),
-                    });
-                }
             }
         }
 
@@ -714,13 +685,40 @@ fn build_forward_plan_inner(
     plan
 }
 
+/// DEV only (VM integration tests on one LAN): a directly reachable node is reached over plain
+/// TCP instead of RTCP. Such a node keeps only that candidate, because cyfs-gateway may
+/// otherwise pick a relay candidate by round-robin.
+pub(crate) fn build_forward_plan_with_dev_tcp_direct(
+    this_node_id: &str,
+    zone_config: &ZoneDocument,
+    zone_host: &str,
+    device_list: &HashMap<String, DeviceInfo>,
+) -> ForwardPlan {
+    let mut plan = build_forward_plan(this_node_id, zone_config, zone_host, device_list);
+    for (target_node_id, candidates) in plan.routes.iter_mut() {
+        let Some(mut direct) = candidates.iter().find(|c| c.id == "direct").cloned() else {
+            continue;
+        };
+        direct.kind = "tcp_direct".to_string();
+        direct.url = format_tcp_direct_node_url(target_node_id, zone_host);
+        direct.keep_tunnel = false;
+        *candidates = vec![direct];
+    }
+    plan
+}
+
+pub(crate) fn format_tcp_direct_node_url(node_id: &str, zone_host: &str) -> String {
+    // The path of a cyfs-gateway tcp URL is "host:port"; boot_gateway.yaml appends the port.
+    format!("tcp:///{}.{}", node_id, zone_host)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use jsonwebtoken::jwk::Jwk;
     use name_lib::{
-        generate_ed25519_key_pair, get_x_from_jwk, DeviceConfig, DeviceNodeType,
-        OODDescriptionString, VerifyHubInfo, DID,
+        generate_ed25519_key_pair, get_x_from_jwk, DeviceDocument, DeviceNodeType,
+        OODDescriptionString, DID,
     };
     use serde_json::json;
 
@@ -728,17 +726,9 @@ mod tests {
         let (_, public_key_jwk) = generate_ed25519_key_pair();
         let public_key_jwk: Jwk = serde_json::from_value(public_key_jwk).unwrap();
         let pkx = get_x_from_jwk(&public_key_jwk).unwrap();
-        let mut device = DeviceConfig::new(name, pkx);
+        let mut device = DeviceDocument::new(name, pkx);
         device.owner = DID::new("bns", "owner");
         DeviceInfo::from_device_doc(&device)
-    }
-
-    fn expected_rtcp_url(device_info: &DeviceInfo) -> String {
-        format!("rtcp://{}/", device_info.device_doc.id.to_host_name())
-    }
-
-    fn expected_rtcp_host(device_info: &DeviceInfo) -> String {
-        device_info.device_doc.id.to_host_name()
     }
 
     fn create_test_device_info_with_net_id(name: &str, net_id: Option<&str>) -> DeviceInfo {
@@ -766,7 +756,6 @@ mod tests {
                 "generation": 12,
                 "observation_id": "sha256:test",
                 "changed_at": 1710000000_u64,
-                "observed_at": 1710000030_u64,
                 "rtcp_port": 2980,
                 "ipv6": {
                     "state": "egress_ok",
@@ -777,10 +766,7 @@ mod tests {
                 "endpoints": [
                     {
                         "ip": "192.168.1.23",
-                        "family": "ipv4",
-                        "scope": "lan",
-                        "source": "system_interface",
-                        "observed_at": 1710000030_u64
+                        "scope": "lan"
                     }
                 ],
                 "direct_probe": [
@@ -793,21 +779,18 @@ mod tests {
                         "last_probe": 1710000030_u64,
                         "last_success": 1710000030_u64,
                         "freshness_ttl_secs": 600_u64,
-                        "failure_reason": null,
-                        "source": "tunnel_mgr"
+                        "failure_reason": null
                     }
                 ]
             }),
         );
     }
 
-    fn create_test_zone_config() -> ZoneConfig {
+    fn create_test_zone_config() -> ZoneDocument {
         let (_, owner_key_jwk) = generate_ed25519_key_pair();
         let owner_key_jwk: Jwk = serde_json::from_value(owner_key_jwk).unwrap();
-        let (_, verify_hub_key_jwk) = generate_ed25519_key_pair();
-        let verify_hub_key_jwk: Jwk = serde_json::from_value(verify_hub_key_jwk).unwrap();
 
-        let mut zone_config = ZoneConfig::new(
+        let mut zone_config = ZoneDocument::new(
             DID::new("web", "test.buckyos.io"),
             DID::new("bns", "owner"),
             owner_key_jwk,
@@ -816,9 +799,6 @@ mod tests {
             OODDescriptionString::new("ood1".to_string(), DeviceNodeType::OOD, None, None),
             OODDescriptionString::new("ood2".to_string(), DeviceNodeType::OOD, None, None),
         ];
-        zone_config.verify_hub_info = Some(VerifyHubInfo {
-            public_key: verify_hub_key_jwk,
-        });
         zone_config
     }
 
@@ -826,14 +806,10 @@ mod tests {
         device_info.device_doc.extra_info.insert(
             "network_observation".to_string(),
             json!({
-                "observed_at": 1710000030_u64,
                 "endpoints": [
                     {
                         "ip": ip,
-                        "family": "ipv4",
-                        "scope": "lan",
-                        "source": "system_interface",
-                        "observed_at": 1710000030_u64
+                        "scope": "lan"
                     }
                 ]
             }),
@@ -845,16 +821,12 @@ mod tests {
         if let Some(ip) = global_ipv6 {
             endpoints.push(json!({
                 "ip": ip,
-                "family": "ipv6",
-                "scope": "global",
-                "source": "system_interface",
-                "observed_at": 1710000030_u64
+                "scope": "global"
             }));
         }
         device_info.device_doc.extra_info.insert(
             "network_observation".to_string(),
             json!({
-                "observed_at": 1710000030_u64,
                 "ipv6": { "state": state },
                 "endpoints": endpoints
             }),
@@ -862,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn test_build_forward_plan_signed_wan_ip_yields_did_url() {
+    fn test_build_forward_plan_signed_wan_ip_yields_did_url_and_signed_doc_hint() {
         let mut zone_config = create_test_zone_config();
         zone_config.sn = Some("sn.test.buckyos.io".to_string());
         let zone_host = zone_config.id.to_host_name();
@@ -881,57 +853,89 @@ mod tests {
         let plan = build_forward_plan("ood1", &zone_config, &zone_host, &device_list);
         let ood2_routes = plan.routes.get("ood2").unwrap();
 
-        // routes 收敛到 direct + via-sn 两条；URL 始终是 DID hostname 形态。
-        assert_eq!(ood2_routes.len(), 2);
+        // 固定公网 IP 的 target 只有 direct，Zone 有 SN 也不走 relay；URL 始终是 DID hostname 形态。
+        assert_eq!(ood2_routes.len(), 1);
         assert_eq!(ood2_routes[0].id, "direct");
         assert_eq!(ood2_routes[0].kind, "rtcp_direct");
         assert_eq!(ood2_routes[0].priority, DIRECT_PRIORITY);
-        assert_eq!(
-            ood2_routes[0].url,
-            expected_rtcp_url(device_list.get("ood2").unwrap())
-        );
+        assert_eq!(ood2_routes[0].url, format!("rtcp://ood2.{}/", zone_host));
         assert!(!ood2_routes[0].backup);
         assert_eq!(
             ood2_routes[0].evidence.as_ref().unwrap().evidence_type,
             "signed_wan_ip"
         );
 
-        let via_sn = ood2_routes
-            .iter()
-            .find(|c| c.id == "via-sn")
-            .expect("signed wan IP target should still get SN relay backup");
-        assert!(via_sn.backup);
-        assert!(
-            !via_sn.keep_tunnel,
-            "stable wan target should not need SN keep_tunnel"
-        );
+        // 反方向：固定公网 IP 的 source 复用对端维持的直连隧道，也不经 SN。
+        let reverse = build_forward_plan("ood2", &zone_config, &zone_host, &device_list);
+        assert!(!reverse.routes.contains_key("ood1"));
+    }
+
+    #[test]
+    fn test_sn_relay_depends_on_net_id_not_on_zone_sn() {
+        let relays = |net_id: &str, sn: Option<&str>| {
+            let mut zone_config = create_test_zone_config();
+            zone_config.sn = sn.map(str::to_string);
+            let zone_host = zone_config.id.to_host_name();
+            let mut gateway = create_test_device_info_with_net_id("ood1", Some(net_id));
+            // DeviceInfo carries the discovered addresses in `device_doc.ips` too.
+            gateway.device_doc.ips.push("203.0.113.10".parse().unwrap());
+            let device_list = HashMap::from([
+                ("ood1".to_string(), gateway),
+                (
+                    "node1".to_string(),
+                    create_test_device_info_with_net_id("node1", Some("lan2")),
+                ),
+            ]);
+            [("ood1", "node1"), ("node1", "ood1")].map(|(source, target)| {
+                build_forward_plan(source, &zone_config, &zone_host, &device_list)
+                    .routes
+                    .get(target)
+                    .is_some_and(|routes| routes.iter().any(|route| route.id == "via-sn"))
+            })
+        };
+        for net_id in ["nat", "portmap", "wan_dyn"] {
+            assert_eq!(relays(net_id, Some("sn.test.buckyos.io")), [true, true], "{net_id}");
+        }
+        assert_eq!(relays("wan", Some("sn.test.buckyos.io")), [false, false]);
+        for net_id in ["nat", "portmap", "wan_dyn", "wan"] {
+            assert_eq!(relays(net_id, None), [false, false], "{net_id}");
+        }
     }
 
     #[test]
     fn test_build_forward_plan_dev_tcp_direct_rewrites_direct_candidate() {
-        let zone_config = create_test_zone_config();
+        let mut zone_config = create_test_zone_config();
+        zone_config.sn = Some("sn.test.buckyos.io".to_string());
         let zone_host = zone_config.id.to_host_name();
-        let device_ood1 = create_test_device_info_with_net_id("ood1", Some("lan1"));
-        let device_ood2 = create_test_device_info_with_net_id("ood2", Some("lan1"));
-
         let device_list = HashMap::from([
-            ("ood1".to_string(), device_ood1),
-            ("ood2".to_string(), device_ood2),
+            (
+                "ood1".to_string(),
+                create_test_device_info_with_net_id("ood1", Some("lan1")),
+            ),
+            (
+                "ood2".to_string(),
+                create_test_device_info_with_net_id("ood2", Some("lan1")),
+            ),
+            (
+                "node3".to_string(),
+                create_test_device_info_with_net_id("node3", Some("lan3")),
+            ),
         ]);
 
         let plan =
             build_forward_plan_with_dev_tcp_direct("ood1", &zone_config, &zone_host, &device_list);
         let ood2_routes = plan.routes.get("ood2").unwrap();
-        let direct = ood2_routes
-            .iter()
-            .find(|candidate| candidate.id == "direct")
-            .unwrap();
-
-        assert_eq!(direct.kind, "tcp_direct");
-        assert_eq!(direct.url, format!("tcp:///ood2.{}", zone_host));
-        assert!(!direct.keep_tunnel);
-        assert!(!direct.backup);
         assert_eq!(ood2_routes.len(), 1);
+        assert_eq!(ood2_routes[0].id, "direct");
+        assert_eq!(ood2_routes[0].kind, "tcp_direct");
+        assert_eq!(ood2_routes[0].url, format!("tcp:///ood2.{}", zone_host));
+        assert!(!ood2_routes[0].keep_tunnel);
+        assert!(!ood2_routes[0].backup);
+
+        // A node that is not directly reachable keeps its relay candidates.
+        let node3_routes = plan.routes.get("node3").unwrap();
+        assert!(node3_routes.iter().any(|c| c.id == "via-sn"));
+        assert!(node3_routes.iter().all(|c| c.kind != "tcp_direct"));
     }
 
     #[test]
@@ -957,10 +961,7 @@ mod tests {
             .expect("wan_dyn target should yield a direct candidate even from NAT source");
         assert_eq!(direct.kind, "rtcp_direct");
         assert!(!direct.backup);
-        assert_eq!(
-            direct.url,
-            expected_rtcp_url(device_list.get("ood2").unwrap())
-        );
+        assert_eq!(direct.url, format!("rtcp://ood2.{}/", zone_host));
         let evidence = direct.evidence.as_ref().unwrap();
         assert_eq!(evidence.evidence_type, "wan_target_net_id");
         assert_eq!(evidence.applicability, "zone_wide");
@@ -1071,10 +1072,7 @@ mod tests {
 
         assert_eq!(ood2_routes.len(), 2);
         assert_eq!(ood2_routes[0].id, "direct");
-        assert_eq!(
-            ood2_routes[0].url,
-            expected_rtcp_url(device_list.get("ood2").unwrap())
-        );
+        assert_eq!(ood2_routes[0].url, format!("rtcp://ood2.{}/", zone_host));
         assert!(!ood2_routes[0].backup);
         assert_eq!(
             ood2_routes[0].evidence.as_ref().unwrap().evidence_type,
@@ -1106,6 +1104,145 @@ mod tests {
     }
 
     #[test]
+    fn test_build_forward_plan_skips_zone_gateway_relay_for_unmarked_ood() {
+        let mut zone_config = create_test_zone_config();
+        zone_config.oods.push(OODDescriptionString::new(
+            "ood3".to_string(),
+            DeviceNodeType::OOD,
+            None,
+            None,
+        ));
+        let zone_host = zone_config.id.to_host_name();
+        let device_ood1 = create_test_device_info_with_net_id("ood1", None);
+        let device_ood2 = create_test_device_info_with_net_id("ood2", None);
+        let device_ood3 = create_test_device_info_with_net_id("ood3", None);
+        let device_list = HashMap::from([
+            ("ood1".to_string(), device_ood1),
+            ("ood2".to_string(), device_ood2),
+            ("ood3".to_string(), device_ood3),
+        ]);
+
+        let plan = build_forward_plan("ood2", &zone_config, &zone_host, &device_list);
+        let ood3_routes = plan.routes.get("ood3").unwrap();
+
+        assert_eq!(ood3_routes.len(), 1);
+        assert_eq!(ood3_routes[0].id, "direct");
+        assert!(ood3_routes
+            .iter()
+            .all(|candidate| !candidate.id.starts_with("via-zone-gateway-")));
+        assert!(ood3_routes
+            .iter()
+            .all(|candidate| !candidate.url.contains("rtcp%3A%2F%2Food1")));
+    }
+
+    #[test]
+    fn test_build_forward_plan_uses_explicit_public_zone_gateway_relay() {
+        let mut zone_config = create_test_zone_config();
+        zone_config.oods = vec![
+            OODDescriptionString::new(
+                "ood1".to_string(),
+                DeviceNodeType::OOD,
+                Some("wan_dyn".to_string()),
+                None,
+            ),
+            OODDescriptionString::new("ood2".to_string(), DeviceNodeType::OOD, None, None),
+            OODDescriptionString::new("ood3".to_string(), DeviceNodeType::OOD, None, None),
+        ];
+        let zone_host = zone_config.id.to_host_name();
+        let device_ood1 = create_test_device_info_with_net_id("ood1", Some("wan_dyn"));
+        let device_ood2 = create_test_device_info_with_net_id("ood2", None);
+        let device_ood3 = create_test_device_info_with_net_id("ood3", None);
+        let device_list = HashMap::from([
+            ("ood1".to_string(), device_ood1),
+            ("ood2".to_string(), device_ood2),
+            ("ood3".to_string(), device_ood3),
+        ]);
+
+        let plan = build_forward_plan("ood2", &zone_config, &zone_host, &device_list);
+        let ood3_routes = plan.routes.get("ood3").unwrap();
+        let via_gateway = ood3_routes
+            .iter()
+            .find(|candidate| candidate.id == "via-zone-gateway-ood1")
+            .expect("explicit public gateway should produce relay candidate");
+
+        assert!(via_gateway.backup);
+        assert_eq!(via_gateway.kind, "rtcp_relay");
+        assert_eq!(via_gateway.relay_node.as_deref(), Some("ood1"));
+        assert_eq!(
+            relay_bootstrap(&via_gateway.url),
+            format!("rtcp://ood1.{}/ood3.{}:2980", zone_host, zone_host)
+        );
+        let via_sn = ood3_routes
+            .iter()
+            .find(|candidate| candidate.id == "via-sn");
+        assert!(via_sn.is_none(), "test zone has no SN");
+    }
+
+    fn relay_bootstrap(route_url: &str) -> String {
+        let authority = route_url
+            .strip_prefix("rtcp://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let (bootstrap, _) = authority.rsplit_once('@').unwrap();
+        url::form_urlencoded::parse(bootstrap.as_bytes())
+            .next()
+            .unwrap()
+            .0
+            .into_owned()
+    }
+
+    // P1-6: the relay hop names the target and its RTCP port.
+    #[test]
+    fn test_via_sn_bootstrap_names_target_and_port() {
+        let mut zone_config = create_test_zone_config();
+        zone_config.sn = Some("sn.example.com".to_string());
+        let zone_host = zone_config.id.to_host_name();
+        let mut device_ood2 = create_test_device_info("ood2");
+        device_ood2.device_doc.rtcp_port = Some(2981);
+        let device_list = HashMap::from([
+            ("ood1".to_string(), create_test_device_info("ood1")),
+            ("ood2".to_string(), device_ood2),
+        ]);
+        let plan = build_forward_plan("ood1", &zone_config, &zone_host, &device_list);
+        let via_sn = plan.routes["ood2"]
+            .iter()
+            .find(|candidate| candidate.id == "via-sn")
+            .unwrap();
+        assert_eq!(
+            relay_bootstrap(&via_sn.url),
+            format!("rtcp://sn.example.com/ood2.{}:2981", zone_host)
+        );
+        assert!(via_sn.url.ends_with(&format!("@ood2.{}:2981/", zone_host)));
+    }
+
+    // P1-9: every node except the default Zone gateway leaves the Zone through it.
+    #[test]
+    fn test_cross_zone_relay_is_the_default_zone_gateway() {
+        let zone_config = create_test_zone_config();
+        let zone_host = zone_config.id.to_host_name();
+        let mut device_ood1 = create_test_device_info("ood1");
+        device_ood1.device_doc.rtcp_port = Some(2981);
+        let device_list = HashMap::from([
+            ("ood1".to_string(), device_ood1),
+            ("node1".to_string(), create_test_device_info("node1")),
+        ]);
+        assert_eq!(
+            cross_zone_relay_url("node1", &zone_config, &zone_host, &device_list),
+            format!("rtcp://ood1.{}:2981/", zone_host)
+        );
+        assert_eq!(
+            cross_zone_relay_url("ood2", &zone_config, &zone_host, &device_list),
+            format!("rtcp://ood1.{}:2981/", zone_host)
+        );
+        assert_eq!(
+            cross_zone_relay_url("ood1", &zone_config, &zone_host, &device_list),
+            ""
+        );
+    }
+
+    #[test]
     fn test_build_forward_plan_uses_shared_ood_probe_as_direct_evidence() {
         let zone_config = create_test_zone_config();
         let zone_host = zone_config.id.to_host_name();
@@ -1132,7 +1269,7 @@ mod tests {
 
     #[test]
     fn test_build_forward_plan_skips_stale_direct_probe() {
-        // probe 上报时已经超过 freshness_ttl_secs：last_success 比 observed_at 老 1000s，
+        // probe 上报时已经超过 freshness_ttl_secs：last_success 比 last_probe 老 1000s，
         // ttl 60s。direct evidence 应回退到 net_id 推断而非 direct_probe。
         let mut zone_config = create_test_zone_config();
         zone_config.sn = Some("sn.test.buckyos.io".to_string());
@@ -1142,11 +1279,11 @@ mod tests {
         device_ood1.device_doc.extra_info.insert(
             "network_observation".to_string(),
             json!({
-                "observed_at": 1710001000_u64,
                 "direct_probe": [
                     {
                         "target_node": "ood2",
                         "status": "reachable",
+                        "last_probe": 1710001000_u64,
                         "last_success": 1710000000_u64,
                         "freshness_ttl_secs": 60_u64
                     }
@@ -1175,7 +1312,7 @@ mod tests {
 
     #[test]
     fn test_build_forward_plan_keeps_lan_endpoint_out_of_routes() {
-        // LAN endpoint 不再写成独立 candidate；IP 解析走 DID info cache / resolve_ips。
+        // LAN endpoint 不写成独立 candidate；IP 由 cyfs-gateway 按 DID/name 解析。
         let zone_config = create_test_zone_config();
         let zone_host = zone_config.id.to_host_name();
         let device_ood1 = create_test_device_info_with_net_id("ood1", Some("lan1"));
@@ -1193,77 +1330,6 @@ mod tests {
         // routes 只剩 DID hostname 的 direct，没有 IP 形态 candidate。
         assert!(ood2_routes.iter().all(|c| !c.url.contains("192.168.1.23")));
         assert_eq!(ood2_routes[0].id, "direct");
-    }
-
-    #[test]
-    fn test_build_forward_plan_prefers_direct_probe_evidence_over_raw_lan_endpoints() {
-        let zone_config = create_test_zone_config();
-        let zone_host = zone_config.id.to_host_name();
-        let mut device_ood1 = create_test_device_info_with_net_id("ood1", Some("lan1"));
-        let mut device_ood2 = create_test_device_info_with_net_id("ood2", Some("lan1"));
-
-        device_ood1.device_doc.extra_info.insert(
-            "network_observation".to_string(),
-            json!({
-                "observed_at": 1710000030_u64,
-                "direct_probe": [
-                    {
-                        "target_node": "ood2",
-                        "kind": "rtcp_direct",
-                        "url": "rtcp://10.178.80.14/",
-                        "status": "reachable",
-                        "rtt_ms": 12_u64,
-                        "last_probe": 1710000030_u64,
-                        "last_success": 1710000030_u64,
-                        "freshness_ttl_secs": 600_u64,
-                        "source": "node_daemon"
-                    }
-                ]
-            }),
-        );
-        device_ood2.device_doc.extra_info.insert(
-            "network_observation".to_string(),
-            json!({
-                "observed_at": 1710000030_u64,
-                "endpoints": [
-                    {
-                        "ip": "172.17.0.1",
-                        "family": "ipv4",
-                        "scope": "lan",
-                        "source": "system_interface",
-                        "observed_at": 1710000030_u64
-                    },
-                    {
-                        "ip": "10.178.80.14",
-                        "family": "ipv4",
-                        "scope": "lan",
-                        "source": "system_interface",
-                        "observed_at": 1710000030_u64
-                    }
-                ]
-            }),
-        );
-
-        let device_list = HashMap::from([
-            ("ood1".to_string(), device_ood1),
-            ("ood2".to_string(), device_ood2),
-        ]);
-
-        let plan = build_forward_plan("ood1", &zone_config, &zone_host, &device_list);
-        let ood2_routes = plan.routes.get("ood2").unwrap();
-        let direct = ood2_routes
-            .iter()
-            .find(|c| c.id == "direct")
-            .expect("fresh probe should produce direct candidate");
-        assert_eq!(
-            direct.evidence.as_ref().unwrap().evidence_type,
-            "direct_probe"
-        );
-        assert_eq!(
-            direct.url,
-            expected_rtcp_url(device_list.get("ood2").unwrap())
-        );
-        assert!(ood2_routes.iter().all(|c| !c.url.contains("172.17.0.1")));
     }
 
     #[test]
@@ -1290,10 +1356,7 @@ mod tests {
             .iter()
             .find(|c| c.id == "direct")
             .expect("dual-LAN with global v6 endpoint should yield IPv6 direct candidate");
-        assert_eq!(
-            direct.url,
-            expected_rtcp_url(device_list.get("ood2").unwrap())
-        );
+        assert_eq!(direct.url, format!("rtcp://ood2.{}/", zone_host));
         let evidence = direct.evidence.as_ref().unwrap();
         assert_eq!(evidence.evidence_type, "ipv6_global_endpoint");
         assert_eq!(evidence.confidence, "medium");

@@ -1,0 +1,11 @@
+{
+  "schema": "buckyos.site.source/1",
+  "id": "calendar-google-com-week",
+  "title": "Google Calendar (pages)",
+  "home_url": "https://calendar.google.com/calendar/u/0/r",
+  "match": [{ "host": "calendar.google.com" }],
+  "lang": "en",
+  "kind": "blog",
+  "needs": "login",
+  "every_secs": 7200
+}

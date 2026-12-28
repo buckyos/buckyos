@@ -1,0 +1,12 @@
+{
+  "manifest_version": 7,
+  "ident": { "author_did": "did:bns:alice", "name": "session-reservations" },
+  "kind": "html",
+  "host_api": 8,
+  "title": "活动报名",
+  "allow_no_source": true,
+  "default_size": { "w": 650, "h": 96 },
+  "bindings": { "program": { "accepts": ["buckyos.table-source"] } },
+  "events": { "detail": { "title": "报名详情", "params": { "record": { "type": "string" } } } },
+  "entry": { "html": "view.html", "js": "behavior.js" }
+}

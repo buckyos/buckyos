@@ -1,30 +1,15 @@
 //! Behavior Loop — the outer slim-waist scheduler that sits on top of
 //! `run_inner` (traditional Agent Loop).
 //!
-//! See `notepads/llm_context_behavior_loop.md` for the design rationale.
 //! This module only ships the **types and trait signatures**. The wiring
-//! into the loop driver lives in `context_loop.rs::run_behavior`.
+//! into the loop driver lives in `context_loop.rs::run_behavior`; the
+//! concrete response protocol (parser) and step rendering belong to the
+//! host.
 
-use async_trait::async_trait;
 use buckyos_api::{AiMessage, AiResponse, AiToolCall};
 use serde::{Deserialize, Serialize};
 
 use crate::observation::Observation;
-use crate::state::LLMContextSnapshot;
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum StepCompressionLevel {
-    Full,
-    Compact,
-    Summary,
-}
-
-impl Default for StepCompressionLevel {
-    fn default() -> Self {
-        Self::Full
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StepMeta {
@@ -34,8 +19,6 @@ pub struct StepMeta {
     pub started_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<u64>,
-    #[serde(default)]
-    pub compression_level: StepCompressionLevel,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -50,14 +33,6 @@ pub struct HistorySummaryRecord {
     pub summary: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct HistoryInputRecord {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub source: String,
-    pub text: String,
-    pub at_ms: u64,
-}
-
 /// One Behavior step. Carries both the LLM-emitted intent (`assistant_text`
 /// + the parsed slots) and the dispatcher-side echo (`action_results`).
 ///
@@ -65,9 +40,8 @@ pub struct HistoryInputRecord {
 /// (still-hot) step lives in `LLMContextState::last_step` and is rendered
 /// verbatim into the next inference.
 ///
-/// v2 of the Behavior protocol (`doc/opendan/Agent Actions.md`) allows
-/// multiple actions per step via the `<actions>` container. `actions` is
-/// `Vec<_>` and `action_results` is index-aligned with it.
+/// A step carries zero or more actions; `action_results` is index-aligned
+/// with `actions`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StepRecord {
     #[serde(default)]
@@ -77,6 +51,10 @@ pub struct StepRecord {
     /// Raw LLM response text, used verbatim as assistant message content
     /// when this step is rendered back to the LLM.
     pub assistant_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_message: Option<AiMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_messages: Vec<AiMessage>,
 
     /// "Observation" slot — LLM's reading of the previous action's result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,11 +66,6 @@ pub struct StepRecord {
     /// pure-thought / terminal-only steps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<AiToolCall>,
-    /// "Next behavior" slot — when `Some` on a step with no action side
-    /// effects, this step is terminal and the loop returns. If the LLM emits
-    /// actions / sendmsg and next_behavior together, the loop suppresses
-    /// next_behavior so action observations are seen before any behavior
-    /// change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_behavior: Option<String>,
     /// Self Report (`<report>`) — overwrites
@@ -100,12 +73,19 @@ pub struct StepRecord {
     /// so the rendered history preserves the report-emit event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_report: Option<String>,
-    /// SendMessage actions (`<sendmsg target=...>`) emitted in this step.
-    /// Stub in v2 first cut: parser captures them, executor only emits a
-    /// worklog event. Real delivery moves to a standard `send_message`
-    /// agent_tool in a later phase.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub messages_sent: Vec<SendMessageRecord>,
+    #[serde(default)]
+    pub report_end: bool,
+    /// The final report's declared outcome, independent of its application payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_outcome: Option<String>,
+    /// Structured payload of the report; its shape (including any
+    /// attachments) is the host's convention.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_report_result"
+    )]
+    pub report_result: Option<serde_json::Value>,
 
     // —— Filled by executor (after action dispatch) ——
     /// Per-action observation, index-aligned with `actions`. Empty on
@@ -119,14 +99,6 @@ pub struct StepRecord {
     pub next_user_message: Option<AiMessage>,
 }
 
-/// One `<sendmsg target=...>` emit. v2 stub: recorded on
-/// the step for transcript / audit; not actually delivered yet.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SendMessageRecord {
-    pub target: String,
-    pub body: String,
-}
-
 impl StepRecord {
     /// Build a step from a parser result. `action_results` is left empty —
     /// the dispatcher fills it after running the actions.
@@ -138,17 +110,23 @@ impl StepRecord {
             do_actions,
             next_behavior,
             self_report,
-            messages_to_send,
+            report_end,
+            report_outcome,
+            report_result,
         } = result;
         Self {
             meta: StepMeta::default(),
             assistant_text,
+            assistant_message: None,
+            native_messages: Vec::new(),
             observation,
             thought,
             actions: do_actions,
             next_behavior,
             self_report,
-            messages_sent: messages_to_send,
+            report_end,
+            report_outcome,
+            report_result,
             action_results: Vec::new(),
             next_user_message: None,
         }
@@ -169,20 +147,36 @@ impl StepRecord {
         Self::synthetic_error(format!("policy rejected: {error}"))
     }
 
+    /// `true` for a synthetic step built by [`Self::from_parse_error`] /
+    /// [`Self::from_policy_rejection`]: it records a rejected response fed
+    /// back for self-correction, not a behavior decision. It still takes a
+    /// step index (numbering is allocation order).
+    pub fn is_correction(&self) -> bool {
+        self.actions.is_empty()
+            && matches!(
+                self.action_results.as_slice(),
+                [Observation::Error { call_id, .. }] if call_id.is_empty()
+            )
+    }
+
     fn synthetic_error(message: String) -> Self {
         Self {
             meta: StepMeta::default(),
             assistant_text: String::new(),
+            assistant_message: None,
+            native_messages: Vec::new(),
             observation: None,
             thought: None,
             actions: Vec::new(),
             next_behavior: None,
             self_report: None,
-            messages_sent: Vec::new(),
+            report_end: false,
+            report_outcome: None,
+            report_result: None,
             action_results: vec![Observation::Error {
                 call_id: String::new(),
                 message,
-                tool_result: None,
+                host: None,
             }],
             next_user_message: None,
         }
@@ -194,14 +188,9 @@ impl StepRecord {
 /// and by `StepRecord::from_result`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LLMBehaviorResult {
-    /// Dispatchable actions extracted from the `<actions>` container,
-    /// excluding parser-side tags like `<sendmsg>` and `<report>`.
+    /// Dispatchable actions of the step (the report is not an action).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub do_actions: Vec<AiToolCall>,
-    /// Terminal signal + jump target. `Some(_)` is terminal only when
-    /// `do_actions` is empty; otherwise the loop suppresses it and requires
-    /// the next inference to observe action results first. The loop does
-    /// **not** interpret the string — that belongs to the worksession above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_behavior: Option<String>,
 
@@ -212,17 +201,90 @@ pub struct LLMBehaviorResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thought: Option<String>,
 
-    /// Self Report (`<report>`) — at most one per step;
-    /// last occurrence wins. Overwrites `LLMContextState.last_report`.
+    /// Self Report (`<report>`) — at most one per step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_report: Option<String>,
-    /// SendMessage actions (`<sendmsg target=...>`); recorded in order of
-    /// appearance. Stub-delivered in v2 first cut.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub messages_to_send: Vec<SendMessageRecord>,
+    #[serde(default)]
+    pub report_end: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_outcome: Option<String>,
+    /// Structured payload of the report (host convention).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_report_result"
+    )]
+    pub report_result: Option<serde_json::Value>,
+}
+
+fn deserialize_report_result<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
 }
 
 impl LLMBehaviorResult {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.next_behavior.as_deref().is_some_and(|next| {
+            next.trim().eq_ignore_ascii_case("END") || next.trim().eq_ignore_ascii_case("done")
+        }) {
+            return Err(
+                "next_behavior END/done is invalid; submit <report end=\"true\"> to finish".into(),
+            );
+        }
+        if self.self_report.is_none() && self.report_result.is_some() {
+            return Err("a report result requires a report in the same response".into());
+        }
+        if let Some(outcome) = self.report_outcome.as_deref() {
+            if !self.report_end {
+                return Err("report outcome requires a final report".into());
+            }
+            if !matches!(outcome, "succeeded" | "failed" | "blocked") {
+                return Err("report outcome must be succeeded, failed or blocked".into());
+            }
+        }
+        if self.report_end {
+            if self
+                .self_report
+                .as_deref()
+                .is_none_or(|report| report.trim().is_empty())
+            {
+                return Err("an ending report must contain non-empty text".into());
+            }
+            if !self.do_actions.is_empty() {
+                return Err("an ending report cannot contain actions or native tool_calls".into());
+            }
+            if self
+                .next_behavior
+                .as_deref()
+                .is_some_and(|next| !next.trim().is_empty())
+            {
+                return Err("an ending report cannot contain next_behavior".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// What this result decides about the control of its context, when it
+    /// ends the run: a hand-over (`next_behavior` without actions — with
+    /// them the hand-over is ignored anyway) or a yield (no action, not an
+    /// end, no hand-over; a progress report is optional). Pure shape check;
+    /// the meaning is the host's. `None` for a step with actions or an
+    /// ending report.
+    pub fn decision(&self) -> Option<StepDecision> {
+        if !self.do_actions.is_empty() || self.report_end {
+            return None;
+        }
+        if self
+            .next_behavior
+            .as_deref()
+            .is_some_and(|next| !next.trim().is_empty())
+        {
+            return Some(StepDecision::Handover);
+        }
+        Some(StepDecision::Yield)
+    }
+
     /// Reconstruct a behavior result from a finished step. Used at terminal
     /// time so `Done.behavior_result` carries the same payload that the
     /// parser produced.
@@ -234,7 +296,9 @@ impl LLMBehaviorResult {
             observation: step.observation.clone(),
             thought: step.thought.clone(),
             self_report: step.self_report.clone(),
-            messages_to_send: step.messages_sent.clone(),
+            report_end: step.report_end,
+            report_outcome: step.report_outcome.clone(),
+            report_result: step.report_result.clone(),
         }
     }
 }
@@ -287,20 +351,10 @@ pub trait StepRenderer: Send + Sync {
         steps: Vec<StepRecord>,
         current_behavior: &str,
         summaries: Vec<HistorySummaryRecord>,
-        inputs: Vec<HistoryInputRecord>,
     ) -> Vec<AiMessage> {
         let mut out = Vec::with_capacity(steps.len() * 2 + summaries.len());
         for summary in &summaries {
             out.push(self.render_summary(summary));
-        }
-        for input in inputs {
-            out.push(AiMessage::text(
-                buckyos_api::AiRole::User,
-                format!(
-                    "history input:\nsource: {}\nat_ms: {}\n{}",
-                    input.source, input.at_ms, input.text
-                ),
-            ));
         }
         for step in &steps {
             if !current_behavior.is_empty() && step.meta.behavior_name != current_behavior {
@@ -315,22 +369,27 @@ pub trait StepRenderer: Send + Sync {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct StepResultHookOutput {
-    /// Override the user message rendered immediately after this step on the
-    /// next behavior inference. `None` keeps the renderer default.
-    pub user_message: Option<AiMessage>,
-    /// Extra history inputs to append before the next behavior inference.
-    pub history_inputs: Vec<HistoryInputRecord>,
-    /// Stop the behavior loop instead of starting the next inference.
-    pub skip_next_inference: bool,
+/// A behavior step that changes who acts next, offered to the host for
+/// review ([`crate::deps::CheckpointHook::review_decision`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepDecision {
+    /// `next_behavior` names another behavior (or a host sentinel).
+    Handover,
+    /// No action, not an end, no hand-over (a progress report is
+    /// optional): the context stops inferring until the host gives it new
+    /// input. Ends the run with `Done`; the waist does not judge whether
+    /// there is anything to wait for.
+    Yield,
 }
 
-#[async_trait]
-pub trait StepResultHook: Send + Sync {
-    async fn on_behavior_step_ob(
-        &self,
-        snapshot: &LLMContextSnapshot,
-        step: &StepRecord,
-    ) -> Result<StepResultHookOutput, String>;
+/// The host's verdict on a [`StepDecision`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecisionVerdict {
+    /// The decision stands: the run ends with `Done`.
+    Accept,
+    /// The decision is refused: the step becomes a correction step whose
+    /// text is this message, and the same run infers again (counts as a
+    /// consecutive error, like a refused report).
+    Refuse(String),
 }
+

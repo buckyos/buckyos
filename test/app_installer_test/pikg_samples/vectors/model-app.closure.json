@@ -1,0 +1,24 @@
+{
+  "root": "cydir:ede5e0df49010845941491ee6a1d88b69c1fd3056117f1bc0d2408de77d5beba",
+  "total_size": 3004,
+  "objects": {
+    "cydir:ede5e0df49010845941491ee6a1d88b69c1fd3056117f1bc0d2408de77d5beba": {
+      "name": "model",
+      "create_time": 0,
+      "last_update_time": 0,
+      "total_size": 3004,
+      "file_count": 1,
+      "file_size": 3004,
+      "body": {
+        "vector-q4_k_m.gguf": "cyfile:781173bdbc4e6c02fc6548bb0a6b1964ac0541f7674e6979f916011b1e103b55"
+      }
+    },
+    "cyfile:781173bdbc4e6c02fc6548bb0a6b1964ac0541f7674e6979f916011b1e103b55": {
+      "name": "vector-q4_k_m.gguf",
+      "create_time": 0,
+      "last_update_time": 0,
+      "size": 3004,
+      "content": "mix256:bc17c8230447868d0a69109103b48165b0c50c698f32ce9bfe57bfb414d140fbc248"
+    }
+  }
+}

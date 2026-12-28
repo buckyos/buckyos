@@ -444,8 +444,28 @@ pub struct KNode {
     #[serde(default)]
     pub node_name: Option<String>,
     /// Optional external device identity for diagnosing node-id reuse.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Never skip a field here: the raft log, snapshots and state machine metadata store this
+    // type with bincode, which has no field names to tell that one is absent.
+    #[serde(default)]
     pub device_id: Option<String>,
+}
+
+impl KNode {
+    /// Whether `other` advertises the same node. A name or device id that one
+    /// side does not know is not a difference.
+    pub fn is_same_node(&self, other: &KNode) -> bool {
+        fn agree(left: &Option<String>, right: &Option<String>) -> bool {
+            left.is_none() || right.is_none() || left == right
+        }
+        self.id == other.id
+            && self.addr == other.addr
+            && self.port == other.port
+            && self.inter_port == other.inter_port
+            && self.admin_port == other.admin_port
+            && self.rpc_port == other.rpc_port
+            && agree(&self.node_name, &other.node_name)
+            && agree(&self.device_id, &other.device_id)
+    }
 }
 
 declare_raft_types!(
@@ -514,5 +534,40 @@ mod meta_tx_action_tests {
         };
         assert!(tx.guard.is_none());
         assert_eq!(tx.actions.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod node_identity_tests {
+    use super::*;
+
+    #[test]
+    fn a_node_id_belongs_to_one_node() {
+        let node = KNode {
+            id: 2,
+            addr: "127.0.0.1".to_string(),
+            port: 21001,
+            node_name: Some("ood2".to_string()),
+            device_id: Some("did:dev:a".to_string()),
+            ..Default::default()
+        };
+        let unnamed = KNode {
+            node_name: None,
+            device_id: None,
+            ..node.clone()
+        };
+        assert!(node.is_same_node(&node));
+        assert!(node.is_same_node(&unnamed));
+
+        let other_device = KNode {
+            device_id: Some("did:dev:b".to_string()),
+            ..node.clone()
+        };
+        let other_port = KNode {
+            port: 21011,
+            ..node.clone()
+        };
+        assert!(!node.is_same_node(&other_device));
+        assert!(!node.is_same_node(&other_port));
     }
 }

@@ -1,0 +1,25 @@
+{
+  "method": "rerank",
+  "params": {
+    "aicc_contract_version": 1,
+    "documents": [
+      {
+        "id": "d1",
+        "text": "hello world"
+      },
+      {
+        "id": "d2",
+        "text": "bye"
+      }
+    ],
+    "exact_model": "gpt-test@openai-main",
+    "execution_mode": "immediate",
+    "idempotency_key": "aicc-task-1:0",
+    "n": 1,
+    "query": "hello"
+  },
+  "sys": [
+    0,
+    "<api token>"
+  ]
+}

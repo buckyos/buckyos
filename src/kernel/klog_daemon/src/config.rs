@@ -113,7 +113,6 @@ impl std::fmt::Display for KLogJoinRetryStrategy {
 pub enum KLogRuntimeConfigSource {
     Env,
     File(PathBuf),
-    #[allow(dead_code)]
     Buckyos,
 }
 
@@ -747,11 +746,6 @@ pub struct KLogRuntimeConfigPatch {
     pub node_id: Option<KNodeId>,
 }
 
-// Placeholder type for future buckyos config integration.
-// It intentionally mirrors daemon runtime fields to keep conversion simple.
-#[allow(dead_code)]
-pub type BuckyosKlogConfig = KLogRuntimeConfigPatch;
-
 impl KLogRuntimeConfig {
     pub fn load() -> Result<(Self, KLogRuntimeConfigSource), String> {
         match std::env::var(ENV_CONFIG_FILE) {
@@ -897,20 +891,7 @@ impl KLogRuntimeConfig {
         Self::from_patch(patch)
     }
 
-    #[allow(dead_code)]
-    pub fn from_buckyos_config(cfg: &BuckyosKlogConfig) -> Result<Self, String> {
-        Self::from_patch(cfg.clone())
-    }
-
-    #[allow(dead_code)]
-    pub fn load_from_buckyos(
-        cfg: &BuckyosKlogConfig,
-    ) -> Result<(Self, KLogRuntimeConfigSource), String> {
-        let config = Self::from_buckyos_config(cfg)?;
-        Ok((config, KLogRuntimeConfigSource::Buckyos))
-    }
-
-    fn from_patch(patch: KLogRuntimeConfigPatch) -> Result<Self, String> {
+    pub fn from_patch(patch: KLogRuntimeConfigPatch) -> Result<Self, String> {
         let KLogRuntimeConfigPatch {
             deployment: _,
             network,
@@ -2125,8 +2106,8 @@ id = "cluster_admin_conflict_id"
     }
 
     #[test]
-    fn test_from_buckyos_patch() {
-        let patch = BuckyosKlogConfig {
+    fn test_from_patch() {
+        let patch = KLogRuntimeConfigPatch {
             network: Some(KLogNetworkConfigPatch {
                 listen_addr: Some("0.0.0.0:23001".to_string()),
                 inter_node_listen_addr: Some("0.0.0.0:23002".to_string()),
@@ -2197,9 +2178,7 @@ id = "cluster_admin_conflict_id"
             ..Default::default()
         };
 
-        let (cfg, source) =
-            KLogRuntimeConfig::load_from_buckyos(&patch).expect("build from buckyos patch");
-        assert_eq!(source, KLogRuntimeConfigSource::Buckyos);
+        let cfg = KLogRuntimeConfig::from_patch(patch).expect("build from patch");
         assert_eq!(cfg.node_id, 3);
         assert_eq!(cfg.listen_addr, "0.0.0.0:23001");
         assert_eq!(cfg.inter_node_listen_addr, "0.0.0.0:23002");
@@ -2256,7 +2235,7 @@ id = "cluster_admin_conflict_id"
     #[test]
     fn test_parse_buckyos_default_settings_accepts_deployment() {
         let value = serde_json::to_value(buckyos_api::default_klog_buckyos_settings()).unwrap();
-        let patch: BuckyosKlogConfig = serde_json::from_value(value).unwrap();
+        let patch: KLogRuntimeConfigPatch = serde_json::from_value(value).unwrap();
         assert!(patch.deployment.unwrap().mode.is_ood_voters());
     }
 

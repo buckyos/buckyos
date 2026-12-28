@@ -1,0 +1,81 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "properties": {
+    "head_end_offset": {
+      "default": 0,
+      "description": "Byte offset of `head_end_seq` in the worklog.",
+      "format": "uint64",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "head_end_seq": {
+      "default": 0,
+      "description": "The head (opening input + first round) kept verbatim ahead of the summary: the worklog entries before `head_end_seq`. `0`: no head.",
+      "format": "uint64",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "history_summary": {
+      "default": "",
+      "description": "Summary (llm_compress) of the history between the head and `start_seq`.",
+      "type": "string"
+    },
+    "keep_exact": {
+      "description": "Strings kept verbatim next to the summary (`<keep_exact>`): appended by each compression, never rewritten by the summarizer.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "made_at_seq": {
+      "default": 0,
+      "format": "uint64",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "made_by": {
+      "default": "",
+      "description": "`context_limit | ratio | prompt_refrozen | manual`.",
+      "type": "string"
+    },
+    "perceptions": {
+      "description": "What the session recorded with `ctl perceive` before the compression, one line each (reference, Turn, words): listed with the summary, not left to the summarizer.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "renderer": {
+      "default": "libopendan.history/4",
+      "type": "string"
+    },
+    "schema": {
+      "type": "string"
+    },
+    "start_offset": {
+      "default": 0,
+      "description": "Byte offset of `start_seq` in the worklog: reverse reads stop here.",
+      "format": "uint64",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "start_seq": {
+      "default": 0,
+      "description": "First worklog seq used verbatim after the summary.",
+      "format": "uint64",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "updated_at_ms": {
+      "default": 0,
+      "format": "uint64",
+      "minimum": 0.0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "title": "SessionSummary",
+  "type": "object"
+}

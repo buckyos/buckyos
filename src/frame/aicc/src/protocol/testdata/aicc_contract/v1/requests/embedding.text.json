@@ -1,0 +1,21 @@
+{
+  "method": "embedding.text",
+  "params": {
+    "aicc_contract_version": 1,
+    "exact_model": "gpt-test@openai-main",
+    "execution_mode": "immediate",
+    "idempotency_key": "aicc-task-1:0",
+    "items": [
+      {
+        "id": "a",
+        "text": "hello",
+        "type": "text"
+      }
+    ],
+    "prefer_artifact": false
+  },
+  "sys": [
+    0,
+    "<api token>"
+  ]
+}

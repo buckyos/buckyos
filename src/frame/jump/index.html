@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>BuckyOS Jump</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/jump.css">
+</head>
+<body>
+<main id="app">
+  <header><img src="/favicon.svg" alt="" width="28" height="28">BuckyOS</header>
+  <h1></h1>
+  <p id="note"></p>
+  <section id="picker" hidden>
+    <label for="host"></label>
+    <input id="host" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="alice.example.com">
+    <button id="candidate" class="text" hidden></button>
+    <div id="settings" hidden>
+      <select id="then"><option value="ask"></option><option value="browser"></option><option value="client"></option></select>
+      <button id="save"></button>
+      <button id="clear" class="text"></button>
+    </div>
+    <label id="remember" hidden><input type="checkbox"> <span></span></label>
+  </section>
+  <p role="status"></p>
+  <section id="actions" hidden>
+    <button id="client"></button>
+    <a id="browser" class="button"></a>
+    <p id="help"></p>
+    <div id="phone"><canvas></canvas><strong></strong><small></small></div>
+    <footer><a id="download" href="https://buckyos.ai/download/" rel="noreferrer"></a><a id="edit" href="/" hidden></a></footer>
+  </section>
+</main>
+<script type="module" src="/jump-page.js"></script>
+</body>
+</html>

@@ -1,0 +1,92 @@
+{
+  "design": {
+    "entries": [
+      {
+        "allow": [
+          "read",
+          "append",
+          "update",
+          "delete",
+          "structure",
+          "comment",
+          "export"
+        ],
+        "deny": [],
+        "entity_id": null,
+        "path": "/",
+        "subject": "@companions"
+      },
+      {
+        "allow": [
+          "read",
+          "append",
+          "comment"
+        ],
+        "deny": [
+          "update",
+          "delete",
+          "structure",
+          "export"
+        ],
+        "entity_id": "footprints",
+        "path": "/data/canvas-content/照片 · Photos/Footprints",
+        "subject": "@companions"
+      },
+      {
+        "allow": [
+          "read",
+          "append",
+          "comment",
+          "export"
+        ],
+        "deny": [
+          "update",
+          "delete",
+          "structure"
+        ],
+        "entity_id": "photos-d",
+        "path": "/data/canvas-content/照片 · Photos/Photos",
+        "subject": "@companions"
+      },
+      {
+        "allow": [
+          "read",
+          "export"
+        ],
+        "deny": [
+          "append",
+          "update",
+          "delete",
+          "structure"
+        ],
+        "entity_id": "stamps-d",
+        "path": "/data/canvas-content/照片 · Photos/Trip stamps",
+        "subject": "@companions"
+      },
+      {
+        "allow": [
+          "read",
+          "export"
+        ],
+        "deny": [
+          "append",
+          "update",
+          "delete",
+          "structure"
+        ],
+        "entity_id": "trip-art",
+        "path": "/data/Travel illustrations",
+        "subject": "@companions"
+      }
+    ],
+    "groups": [
+      {
+        "description": "The people who go on the trip",
+        "group_id": "companions",
+        "title": "Companions"
+      }
+    ],
+    "macros": []
+  },
+  "format": "aiws-permissions/1"
+}

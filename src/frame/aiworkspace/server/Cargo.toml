@@ -1,0 +1,69 @@
+[package]
+license-file.workspace = true
+license.workspace = true
+name = "aiworkspace"
+version.workspace = true
+edition = "2021"
+
+[lib]
+name = "aiworkspace_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aiworkspace"
+path = "src/main.rs"
+
+[dependencies]
+aiworkspace-core = { path = "../core" }
+aiworkspace-store = { path = "../store" }
+tokio = { workspace = true }
+axum = { workspace = true, features = ["ws"] }
+futures-util = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+http = { workspace = true }
+bytes = { workspace = true }
+http-body-util = { workspace = true }
+buckyos-http-server = { workspace = true }
+name-lib = { workspace = true }
+buckyos-kit = { workspace = true }
+buckyos-api = { path = "../../../kernel/buckyos-api" }
+named_store = { workspace = true }
+ndn-lib = { workspace = true }
+kRPC = { workspace = true }
+reqwest = { workspace = true, features = ["stream"] }
+percent-encoding = { workspace = true }
+url = { workspace = true }
+base64 = { workspace = true }
+# reminders of repeating events (System Notify N8): wall clocks in the zone an event repeats in
+chrono = { workspace = true }
+chrono-tz = "0.10"
+# the audio SFU of presentation sessions (第四期规划 §7.3.1; confirmed 2026-10-30)
+str0m = { version = "0.24", default-features = false, features = ["aws-lc-rs"] }
+# the Host mixes the voices of a session: libopus 1.5, built from source with cmake (多人发言 TODO V1, owner 2026-11-16)
+opus = "0.4"
+# generated pictures are cropped to the aspect the macro asked for on import
+image = { version = "0.25.5", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio-tungstenite = { workspace = true }
+loro = "1.16"
+nfs_server = { path = "../../nfs_server" }
+zip = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
+agent_tool = { path = "../../agent_tool" }
+libopendan = { path = "../../lib_opendan" }
+node_executor = { path = "../../../kernel/node_executor" }
+
+[[test]]
+name = "device_real"
+harness = false

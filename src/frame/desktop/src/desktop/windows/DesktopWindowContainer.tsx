@@ -1,18 +1,36 @@
 import clsx from 'clsx'
-import { X } from 'lucide-react'
-import type {
-  CSSProperties,
-  PointerEvent as ReactPointerEvent,
-  ReactNode,
+import { RotateCw, X } from 'lucide-react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type Ref,
 } from 'react'
 import { AppIcon } from '../../components/DesktopVisuals'
 import { useI18n } from '../../i18n/provider'
+import { useAppText } from '../../presentation/appText'
 import type { ThemeMode, WindowAppearancePreferences } from '../../models/ui'
 import {
   WindowDialogProvider,
   resolveWindowDialogPermissions,
 } from './dialogs'
 import type { DesktopWindowDataModel, ResizeDirection } from './types'
+import { hasSecondRow } from '../../shared/appframe/header'
+import { headerHeight, headerInsetTop } from '../../shared/appframe/metrics'
+import { watchScroll, watchScrollWithin } from '../../shared/appframe/scrollHide'
+import { mobileHeaderKind } from '../shell'
+import { useBottomGround } from './bottomGround'
+import { useWindowChrome, useWindowChromeStore } from './MobileNavContext'
+
+export interface MobileWindowPresentation {
+  hidden: boolean
+  safeTop: number
+  bottom: number
+}
 
 function WindowMinimizeIcon() {
   return (
@@ -67,11 +85,13 @@ function WindowRestoreIcon() {
 
 function WindowChromeButton({
   ariaLabel,
+  title,
   children,
   className,
   onClick,
 }: {
   ariaLabel: string
+  title?: string
   children: ReactNode
   className?: string
   onClick: () => void
@@ -80,8 +100,9 @@ function WindowChromeButton({
     <button
       type="button"
       aria-label={ariaLabel}
+      title={title}
       className={clsx(
-        'flex h-6 w-6 items-center justify-center border-0 bg-transparent text-[color:var(--cp-muted)] transition-colors duration-150 hover:[background:linear-gradient(to_top,color-mix(in_srgb,var(--cp-text)_8%,transparent),transparent)] hover:text-[color:var(--cp-text)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--cp-accent)]',
+        'flex h-6 w-6 items-center justify-center rounded-[6px] border-0 bg-transparent text-[color:var(--cp-muted)] transition-colors duration-150 hover:bg-[color:color-mix(in_srgb,var(--cp-text)_8%,transparent)] hover:text-[color:var(--cp-text)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--cp-accent)]',
         className,
       )}
       onPointerDown={(event) => event.stopPropagation()}
@@ -115,9 +136,16 @@ function mixWithTransparency(color: string, opacityPercent: number) {
   return `color-mix(in srgb, ${color} ${clampOpacityPercent(opacityPercent)}%, transparent)`
 }
 
+/**
+ * With `mobile`, the phone's full-screen App. An immersive App's content starts at the top of the screen, under the
+ * floating title row; a standard one starts below the row. The content root carries `--buckyos-inset-top` /
+ * `--buckyos-inset-bottom`: how much of it the host's bars cover.
+ */
 export function DesktopWindowContainer({
   children,
   isFront,
+  mobile,
+  ref,
   onClose,
   onDragPointerDown,
   onFocus,
@@ -131,6 +159,7 @@ export function DesktopWindowContainer({
 }: {
   children: ReactNode
   isFront: boolean
+  mobile?: MobileWindowPresentation
   onClose: () => void
   onDragPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void
   onFocus: () => void
@@ -139,87 +168,147 @@ export function DesktopWindowContainer({
   onResizePointerDown: (
     direction: ResizeDirection,
   ) => (event: ReactPointerEvent<HTMLDivElement>) => void
+  /** The window element; the layer writes drag/resize geometry to it directly. */
+  ref?: Ref<HTMLDivElement>
   style: CSSProperties
   themeMode: ThemeMode
   uiModel: DesktopWindowDataModel
   windowAppearance: WindowAppearancePreferences
 }) {
   const { t } = useI18n()
+  const appText = useAppText()
   const { app } = uiModel
+  const windowId = uiModel.id
+  const chrome = useWindowChrome(windowId)
+  const chromeStore = useWindowChromeStore()
+  const { reopen } = chrome
+  const windowRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const setWindowNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      windowRef.current = node
+      if (typeof ref === 'function') ref(node)
+      else if (ref) ref.current = node
+    },
+    [ref],
+  )
+  const isMobile = Boolean(mobile)
+  const isHidden = mobile ? mobile.hidden : uiModel.state === 'minimized'
   const isMaximized = uiModel.state === 'maximized'
   const hasFullBleedContent = app.manifest.contentPadding === 'none'
+  const kind = mobileHeaderKind(app)
+  const second = hasSecondRow(chrome.header)
+  const barHeight = mobile ? headerHeight(kind, second, mobile.safeTop) : 0
+  const insetTop = mobile ? headerInsetTop(kind, second, mobile.safeTop) : 0
+  const bottom = mobile?.bottom ?? 0
+  const ground = useBottomGround(windowRef, bottom, !mobile || mobile.hidden)
+
+  const scroller = chrome.scroller
+  useEffect(() => {
+    const root = contentRef.current
+    if (!isMobile || !chromeStore || !root) return
+    chromeStore.scrolled(windowId)
+    const report = (sample: Parameters<typeof chromeStore.scrolled>[1]) => chromeStore.scrolled(windowId, sample)
+    return scroller ? watchScroll(scroller, report) : watchScrollWithin(root, report)
+  }, [isMobile, scroller, chromeStore, windowId])
+
+  const toldInsets = useRef(false)
+  useLayoutEffect(() => {
+    if (!isMobile && !toldInsets.current) return
+    toldInsets.current = isMobile
+    chromeStore?.setInsets(windowId, { top: insetTop, bottom: 0 })
+  }, [isMobile, insetTop, chromeStore, windowId])
+
   const titleBarOpacity = clampOpacityPercent(windowAppearance.titleBarOpacity)
   const backgroundOpacity = clampOpacityPercent(windowAppearance.backgroundOpacity)
-  const activeTitleBarMix =
-    themeMode === 'light'
-      ? {
-          start: `color-mix(in srgb, ${app.accent} 38%, var(--cp-surface-2-opaque))`,
-          end: `color-mix(in srgb, ${app.accent} 22%, var(--cp-surface-opaque))`,
-          border: `color-mix(in srgb, ${app.accent} 32%, var(--cp-border-opaque))`,
-        }
-      : {
-          start: `color-mix(in srgb, ${app.accent} 20%, var(--cp-surface-2-opaque))`,
-          end: `color-mix(in srgb, ${app.accent} 9%, var(--cp-surface-opaque))`,
-          border: `color-mix(in srgb, ${app.accent} 18%, var(--cp-border-opaque))`,
-        }
-  const titleBarStyle = isFront
-    ? {
-        background: `linear-gradient(180deg, ${mixWithTransparency(activeTitleBarMix.start, titleBarOpacity)}, ${mixWithTransparency(activeTitleBarMix.end, titleBarOpacity)})`,
-        borderBottomColor: mixWithTransparency(activeTitleBarMix.border, titleBarOpacity),
-      }
+  const titleBarStyle = {
+    background: mixWithTransparency(
+      isFront ? 'var(--cp-surface-2-opaque)' : 'var(--cp-surface-opaque)',
+      titleBarOpacity,
+    ),
+  }
+  const windowStyle = (mobile
+    ? { display: isHidden ? 'none' : undefined }
     : {
-        background:
-          `linear-gradient(180deg, ${mixWithTransparency('var(--cp-surface-2-opaque)', titleBarOpacity)}, ${mixWithTransparency('var(--cp-surface-opaque)', titleBarOpacity)})`,
-      }
-  const windowStyle = {
-    ...style,
-    background: `linear-gradient(180deg, ${mixWithTransparency('var(--cp-surface-opaque)', backgroundOpacity)}, ${mixWithTransparency('var(--cp-surface-2-opaque)', backgroundOpacity)})`,
-  } satisfies CSSProperties
-  const activeTitleTextColor =
-    themeMode === 'light'
-      ? 'color-mix(in srgb, var(--cp-text) 96%, black)'
-      : 'var(--cp-text)'
-  const inactiveTitleTextColor =
-    'color-mix(in srgb, var(--cp-text) 88%, var(--cp-muted))'
-  const titleTextColor = isFront ? activeTitleTextColor : inactiveTitleTextColor
-  const activeChromeButtonClass =
-    themeMode === 'light'
-      ? 'text-[color:color-mix(in_srgb,var(--cp-text)_82%,black)] hover:[background:linear-gradient(to_top,color-mix(in_srgb,var(--cp-text)_10%,transparent),transparent)] hover:text-[color:color-mix(in_srgb,var(--cp-text)_96%,black)]'
-      : 'text-[color:color-mix(in_srgb,var(--cp-text)_82%,var(--cp-muted))]'
+        ...style,
+        display: isHidden ? 'none' : undefined,
+        background: mixWithTransparency('var(--cp-surface-opaque)', backgroundOpacity),
+      }) satisfies CSSProperties
+  const titleTextColor = isFront ? 'var(--cp-text)' : 'var(--cp-muted)'
+  const insets = { '--buckyos-inset-top': `${insetTop}px`, '--buckyos-inset-bottom': '0px' } as CSSProperties
 
   return (
     <div
+      ref={setWindowNode}
       data-testid={`window-${app.id}`}
+      // The window's runtime id, for Shell code and tests that look a window up in the DOM.
+      data-window-id={windowId}
+      data-header-kind={mobile ? kind : undefined}
+      hidden={mobile?.hidden || undefined}
+      inert={mobile?.hidden || undefined}
+      // Positioned by `transform` (see desktopWindowTransform) so a move is
+      // compositor-only; `left/top` stay at 0.
       className={clsx(
-        'pointer-events-auto shell-window absolute flex flex-col overflow-hidden rounded-[12px] border border-[color:var(--cp-border)] transition-[transform,box-shadow,opacity] duration-200 ease-[var(--cp-ease-emphasis)]',
-        isFront ? 'opacity-100' : 'opacity-[0.97]',
+        'pointer-events-auto flex flex-col overflow-hidden',
+        mobile
+          ? 'fixed inset-0 bg-[color:color-mix(in_srgb,var(--cp-bg)_94%,var(--cp-surface))]'
+          : [
+              'shell-window absolute left-0 top-0 transition-[box-shadow,opacity] duration-200 ease-[var(--cp-ease-smooth)]',
+              // A maximized window fills the workspace edge to edge.
+              isMaximized ? 'rounded-none border-0' : 'rounded-[12px] border border-[color:var(--cp-border)]',
+              isFront ? 'opacity-100' : 'opacity-[0.97]',
+            ],
       )}
       style={windowStyle}
       onMouseDown={(event) => {
-        if (shouldIgnoreWindowFocus(event.target)) {
+        if (mobile || shouldIgnoreWindowFocus(event.target)) {
           return
         }
 
         onFocus()
       }}
     >
+      {mobile && ground && bottom ? (
+        <div aria-hidden="true" data-testid="mobile-window-bottom-ground" className="pointer-events-none absolute inset-x-0 bottom-0" style={{ height: bottom, background: ground }} />
+      ) : null}
       <WindowDialogProvider
+        insets={mobile ? { top: barHeight, right: 0, bottom, left: 0 } : undefined}
         permissions={resolveWindowDialogPermissions(app)}
-        surface="desktop"
+        surface={mobile ? 'mobile' : 'desktop'}
       >
+        {mobile ? null : (
         <div
           data-testid={`window-drag-${app.id}`}
-          className="flex h-8 cursor-move items-center justify-between gap-2 px-2 py-0.5 pl-2 pr-1"
+          className="relative flex h-8 shrink-0 cursor-move select-none items-center justify-end border-b border-[color:var(--cp-border)] pr-1"
           style={titleBarStyle}
           onPointerDown={onDragPointerDown}
+          onDoubleClick={(event) => {
+            if (
+              !app.manifest.allowMaximize ||
+              shouldIgnoreWindowFocus(event.target)
+            ) {
+              return
+            }
+
+            event.preventDefault()
+            onMaximize()
+          }}
         >
-          <div className="min-w-0 flex items-center gap-2">
+          <div
+            className={clsx(
+              'absolute inset-y-0 flex min-w-0 items-center gap-2',
+              reopen ? 'right-28' : 'right-20',
+              isMaximized ? [reopen ? 'left-28' : 'left-20', 'justify-center'] : 'left-3 justify-start',
+            )}
+          >
             <span
               className="flex size-4 shrink-0 items-center justify-center"
               style={{ color: titleTextColor }}
             >
               <AppIcon
                 iconKey={app.iconKey}
+                iconUrl={app.iconUrl}
+                monochrome
                 className={clsx(
                   'size-[12px] text-inherit',
                   themeMode === 'light' ? 'stroke-[1.9]' : 'stroke-[1.6]',
@@ -230,17 +319,26 @@ export function DesktopWindowContainer({
               className="truncate text-xs font-medium"
               style={{ color: titleTextColor }}
             >
-              {t(app.labelKey)}
+              {uiModel.title ?? appText(app).title}
             </p>
           </div>
           <div
-            className="flex items-center gap-px"
+            className="relative flex items-center gap-px"
             onPointerDown={(event) => event.stopPropagation()}
           >
+            {reopen && (
+              <WindowChromeButton
+                ariaLabel={t('webFrame.reopen')}
+                title={t('webFrame.reopen')}
+                onClick={reopen}
+              >
+                <RotateCw className="size-[13px]" />
+              </WindowChromeButton>
+            )}
             {app.manifest.allowMinimize ? (
               <WindowChromeButton
                 ariaLabel={t('common.minimize')}
-                className={isFront ? activeChromeButtonClass : undefined}
+                className={isFront ? 'text-[color:var(--cp-text)]' : undefined}
                 onClick={onMinimize}
               >
                 <WindowMinimizeIcon />
@@ -253,7 +351,7 @@ export function DesktopWindowContainer({
                     ? t('common.restoreWindow')
                     : t('common.maximize')
                 }
-                className={isFront ? activeChromeButtonClass : undefined}
+                className={isFront ? 'text-[color:var(--cp-text)]' : undefined}
                 onClick={onMaximize}
               >
                 {isMaximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
@@ -261,24 +359,38 @@ export function DesktopWindowContainer({
             ) : null}
             <WindowChromeButton
               ariaLabel={t('common.close')}
-              className={isFront ? activeChromeButtonClass : undefined}
+              className={isFront ? 'text-[color:var(--cp-text)]' : undefined}
               onClick={onClose}
             >
               <X className="size-[12px] stroke-[2]" />
             </WindowChromeButton>
           </div>
         </div>
+        )}
 
         <div
-          className={clsx(
-            'desktop-scrollbar min-h-0 flex-1',
-            hasFullBleedContent ? 'overflow-hidden p-0' : 'overflow-y-auto p-5',
-          )}
+          className="flex min-h-0 flex-1 flex-col"
+          style={mobile ? { paddingTop: kind === 'standard' ? barHeight : 0, paddingBottom: bottom } : undefined}
         >
-          {children}
+          <div
+            ref={contentRef}
+            data-window-content=""
+            className={clsx(
+              'desktop-scrollbar min-h-0 flex-1',
+              mobile && 'overscroll-y-contain',
+              hasFullBleedContent ? 'overflow-hidden p-0' : ['overflow-y-auto', mobile ? 'p-4' : 'p-5'],
+            )}
+            style={
+              mobile
+                ? hasFullBleedContent ? insets : { ...insets, paddingTop: 'calc(var(--buckyos-inset-top) + 14px)' }
+                : undefined
+            }
+          >
+            {children}
+          </div>
         </div>
 
-        {!isMaximized ? (
+        {!mobile && !isMaximized && app.manifest.resizable !== false ? (
           <>
             <div
               data-testid={`window-resize-left-${app.id}`}

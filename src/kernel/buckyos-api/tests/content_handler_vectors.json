@@ -1,0 +1,637 @@
+{
+  "permissions": [
+    "zone://files"
+  ],
+  "cases": [
+    {
+      "name": "open only",
+      "valid": true,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "open": {
+              "entry": {
+                "type": "web",
+                "path": "/open?src={source}"
+              },
+              "priority": 60
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share only",
+      "valid": true,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "open and share in one handler",
+      "valid": true,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "open": {
+              "entry": {
+                "type": "web",
+                "path": "/open?src={source}"
+              }
+            },
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              },
+              "multiSource": true,
+              "priority": 50,
+              "window": "reuse"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a handler for each",
+      "valid": true,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "open": {
+              "entry": {
+                "type": "web",
+                "path": "/open?src={source}"
+              }
+            }
+          }
+        },
+        {
+          "handler_id": "text-share",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share with a permission of the App",
+      "valid": true,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              }
+            }
+          },
+          "permissions": [
+            "zone://files"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "no intent",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {}
+        }
+      ]
+    },
+    {
+      "name": "an intent that does not exist",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "edit": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unknown intent next to share",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              }
+            },
+            "edit": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share through a builtin entry",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "builtin",
+                "target": "messagehub"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share without an entry",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {}
+          }
+        }
+      ]
+    },
+    {
+      "name": "share on another host",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "//evil.example/share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share at an absolute address",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "https://evil.example/share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share at a relative path",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share above the root",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/../share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share above the root, encoded",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/%2e%2e/share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share with a backslash",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/\\evil"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share with a fragment",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share#x"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unsafe share next to a safe open",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "open": {
+              "entry": {
+                "type": "web",
+                "path": "/open"
+              }
+            },
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "//evil.example"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unsafe open next to a safe share",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "open": {
+              "entry": {
+                "type": "web",
+                "path": "//evil.example"
+              }
+            },
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share priority too high",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              },
+              "priority": 81
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "multiSource that is not a boolean",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              },
+              "multiSource": "yes"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unknown window policy",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              },
+              "window": "tab"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "share without selectors",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a permission the App does not have",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              }
+            }
+          },
+          "permissions": [
+            "zone://photos"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one handler_id twice",
+      "valid": false,
+      "content_handlers": [
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "open": {
+              "entry": {
+                "type": "web",
+                "path": "/open"
+              }
+            }
+          }
+        },
+        {
+          "handler_id": "text",
+          "version": 1,
+          "selectors": [
+            {
+              "mime": "text/plain"
+            }
+          ],
+          "intents": {
+            "share": {
+              "entry": {
+                "type": "web",
+                "path": "/share"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

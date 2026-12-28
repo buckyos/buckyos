@@ -1,0 +1,54 @@
+<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Phone host harness</title><style>
+/* A stand-in for a phone host of `header.v2` with a `standard` title row: it draws what the App sets with setHeader. */
+:root{--bg:#f6f6f4;--fg:#222;--muted:#777;--line:#ddd;--active:#e2e6e0}
+:root[data-theme=dark]{--bg:#26292c;--fg:#e4e6e5;--muted:#999;--line:#3a3f3d;--active:#3a403d}
+body{margin:0;height:100vh;display:flex;flex-direction:column;font:13px system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+#header{flex:none;border-bottom:1px solid var(--line)}
+#row{display:flex;align-items:center;gap:8px;height:52px;padding:0 12px}
+button{font:inherit;color:inherit;background:transparent;border:0;border-radius:8px;cursor:pointer}
+#row>button{width:40px;height:40px;font-size:18px}
+#list[aria-pressed=true]{background:var(--active)}
+#titles{flex:1;min-width:0}
+#title,#subtitle{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#title{font-size:15px;font-weight:600}
+#subtitle{font-size:12px;color:var(--muted)}
+#tabs{display:flex;gap:4px;height:44px;align-items:center;padding:0 12px;overflow:auto}
+#tabs:empty{display:none}
+#tabs button{padding:6px 12px;white-space:nowrap}
+#tabs button[aria-selected=true]{background:var(--active);font-weight:600}
+#menu{position:fixed;right:12px;top:48px;z-index:2;display:grid;min-width:180px;padding:6px;background:var(--bg);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px #0003}
+#menu[hidden]{display:none}
+#menu button{text-align:left;padding:8px 10px}
+#menu button[aria-checked=true]{font-weight:600}
+iframe{flex:1;min-height:0;width:100%;border:0}
+</style></head><body>
+<div id="header"><div id="row"><button id="list" aria-label="List" hidden>☰</button><div id="titles"><div id="title"></div><div id="subtitle"></div></div><button id="more" aria-label="More" hidden>⋯</button></div><div id="tabs" role="tablist"></div></div>
+<div id="menu" role="menu" hidden></div>
+<iframe id="app" title="App"></iframe>
+<script type="module">
+import { AppFrameHost } from 'buckyos/app-frame'
+const params = new URLSearchParams(location.search)
+const theme = params.get('theme') === 'dark' ? 'dark' : 'light'
+document.documentElement.dataset.theme = theme
+const iframe = document.querySelector('#app'), nonce = crypto.randomUUID()
+const launch = params.get('launch') === 'none' ? undefined : { requestId: crypto.randomUUID(), source: { kind: 'cyfs-path', path: 'cyfs:///home/test-user/notes/demo.md' } }
+const $ = selector => document.querySelector(selector)
+const button = (label, onClick, attributes = {}) => { const b = document.createElement('button'); b.textContent = label; b.onclick = onClick; for (const [k, v] of Object.entries(attributes)) b.setAttribute(k, v); return b }
+function draw(header) {
+  $('#title').textContent = header.title ?? ''
+  $('#subtitle').textContent = header.subtitle ?? ''
+  $('#list').hidden = !header.list
+  $('#list').setAttribute('aria-pressed', String(header.list?.active === true))
+  $('#more').hidden = !header.menu?.length
+  $('#menu').replaceChildren(...(header.menu ?? []).map(item => button(item.label, () => { $('#menu').hidden = true; window.host.headerEvent({ kind: 'menu', id: item.id }) }, { role: 'menuitemcheckbox', 'aria-checked': String(item.active === true) })))
+  const row = header.second_row
+  $('#tabs').replaceChildren(...(row && row.kind !== 'address' ? row.items : []).map(item => button(item.label, () => window.host.headerEvent({ kind: 'item', id: item.id }), { role: 'tab', 'aria-selected': String(item.active === true) })))
+}
+$('#list').onclick = () => window.host.headerEvent({ kind: 'list' })
+$('#more').onclick = () => { $('#menu').hidden = !$('#menu').hidden }
+window.scrolls = []; window.titles = []
+window.host = new AppFrameHost({ target: () => iframe.contentWindow, origin: location.origin,
+  init: { nonce, windowId: 'phone-window', theme: { mode: theme }, locale: 'en', formFactor: 'mobile', launch, insets: { top: 0, bottom: 0 }, shellCapabilities: ['content.open', 'sysdlg/select', 'header.v2'] },
+  onHeader: draw, onScroll: scroll => window.scrolls.push(scroll), onTitle: (title, dirty) => window.titles.push({ title, dirty }) })
+iframe.src = '/#bfp=' + nonce
+</script></body></html>

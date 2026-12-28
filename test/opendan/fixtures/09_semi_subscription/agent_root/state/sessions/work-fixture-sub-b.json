@@ -1,0 +1,31 @@
+{
+  "session_id": "work-fixture-sub-b",
+  "kind": "work",
+  "class": "work",
+  "created_by": {
+    "principal": "app:app2@alice",
+    "via": "app"
+  },
+  "driver": {
+    "principal": "app:app2@alice"
+  },
+  "location": "${FIXTURE_ROOT}/app/work-fixture-sub-b",
+  "input_queue": "app2::alice::opendan.session.fcc11fb2f43da5adc77817b41d4d691a6c95696e90b8ee38f156768b4bead8f4",
+  "wake_event": "/opendan/jarvis.alice/session/work-fixture-sub-b/input",
+  "agent_access": "full",
+  "objective": "B waits for A",
+  "runtime_id": "private",
+  "status": {
+    "rev": 0,
+    "run_state": "created",
+    "acceptance": "n/a",
+    "one_line_status": "",
+    "report_brief": "",
+    "activity": {
+      "summary": "",
+      "heartbeat_ms": 0
+    },
+    "updated_at_ms": 1795768551620
+  },
+  "location_rev": 0
+}

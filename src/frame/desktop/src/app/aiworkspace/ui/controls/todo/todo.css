@@ -1,0 +1,89 @@
+/* The to-do control (待办与日历 TODO T1–T3): what its templates do not draw — where a dragged row lands as a subtask,
+ * "assign" on a row, the status picker and settings, the delete confirmation, and the detail's path and subtasks. */
+
+.aiws-dc.is-active .aiws-proj[data-proj-role='fold'], .aiws-dc.is-active .aiws-proj[data-proj-role='status'], .aiws-dc.is-active .aiws-proj[data-proj-role='assignee'] { cursor: pointer; }
+.aiws-todo-into { position: absolute; box-sizing: border-box; border: 1.5px solid var(--cp-accent); border-radius: 6px; background: color-mix(in srgb, var(--cp-accent) 10%, transparent); pointer-events: none; z-index: 4; }
+.aiws-todo-addnote { margin: -4px 14px 6px; }
+.aiws-root .aiws-todo-assign { position: absolute; z-index: 3; width: 22px; height: 22px; padding: 0; border: 1px dashed var(--cp-muted); border-radius: 50%;
+  background: var(--cp-surface-opaque, var(--cp-surface)); color: var(--cp-muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.aiws-root .aiws-todo-assign:hover, .aiws-root .aiws-todo-assign:focus-visible { border-color: var(--cp-accent); color: var(--cp-accent); outline: none; }
+.aiws-root .aiws-todo-subadd { font-size: 14px; }
+
+/* the status picker */
+.aiws-todo-status-option > svg:last-child { margin-left: auto; color: var(--cp-accent); flex: none; }
+
+/* the status settings */
+.aiws-status-settings { display: flex; flex-direction: column; gap: 8px; }
+.aiws-status-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.aiws-status-line { display: flex; align-items: center; gap: 4px; }
+.aiws-root .aiws-status-look { flex: none; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: none; display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--cp-text); }
+.aiws-root .aiws-status-look:hover, .aiws-root .aiws-status-look[aria-expanded='true'] { border-color: var(--cp-border); background: var(--cp-surface-2); }
+.aiws-root .aiws-status-name { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--cp-text); }
+.aiws-root .aiws-status-name:hover:not(:disabled), .aiws-root .aiws-status-name:focus { border-color: var(--cp-border); outline: none; }
+.aiws-status-name.is-dim { opacity: 0.6; }
+.aiws-status-name.is-strike { text-decoration: line-through; }
+.aiws-root .aiws-status-tool { flex: none; width: 28px; height: 28px; padding: 0; border: none; border-radius: 6px; background: none; color: var(--cp-muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.aiws-root .aiws-status-tool:hover:not(:disabled) { background: var(--cp-surface-2); color: var(--cp-text); }
+.aiws-root .aiws-status-tool.is-danger:hover:not(:disabled) { color: var(--cp-danger); }
+.aiws-root .aiws-status-tool:disabled { opacity: 0.35; cursor: not-allowed; }
+.aiws-status-notice { margin: 2px 0 4px 36px; font-size: 12px; color: var(--cp-danger); }
+.aiws-status-editor { margin: 4px 0 8px 36px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.aiws-status-grid, .aiws-status-colors { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.aiws-root .aiws-status-grid > button { width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--cp-text); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.aiws-root .aiws-status-grid > button:hover:not(:disabled) { background: var(--cp-surface-2); }
+.aiws-root .aiws-status-grid > button.is-on { border-color: var(--cp-accent); background: color-mix(in srgb, var(--cp-accent) 10%, transparent); }
+.aiws-root .aiws-status-grid > button:disabled, .aiws-root .aiws-status-swatch:disabled { cursor: not-allowed; opacity: 0.6; }
+.aiws-status-image { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--cp-muted); max-width: 100%; }
+.aiws-root .aiws-status-swatch { width: 22px; height: 22px; padding: 0; border: 1px solid var(--cp-border); border-radius: 50%; cursor: pointer; }
+.aiws-root .aiws-status-swatch.is-none { background: linear-gradient(135deg, transparent 46%, var(--cp-muted) 46%, var(--cp-muted) 54%, transparent 54%); }
+.aiws-root .aiws-status-swatch.is-on, .aiws-root .aiws-status-custom.is-on { box-shadow: 0 0 0 2px var(--cp-surface-opaque, var(--cp-surface)), 0 0 0 4px var(--cp-accent); }
+.aiws-root .aiws-status-custom { width: 26px; height: 24px; padding: 0; border: none; border-radius: 6px; background: none; cursor: pointer; }
+.aiws-status-add { display: flex; gap: 6px; padding-top: 6px; border-top: 1px solid var(--cp-border); }
+.aiws-root .aiws-status-add > input { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--cp-border); border-radius: 6px; background: none; color: var(--cp-text); }
+.aiws-root .aiws-status-add > button { flex: none; width: 32px; border: 1px solid var(--cp-border); border-radius: 6px; background: none; color: var(--cp-text); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.aiws-root .aiws-status-add > button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* the delete confirmation */
+.aiws-todo-confirm { display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+.aiws-todo-confirm > p { margin: 0; overflow-wrap: anywhere; }
+.aiws-todo-confirm-actions { display: flex; flex-direction: column; gap: 6px; }
+.aiws-root .aiws-todo-confirm-actions > button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; border: 1px solid var(--cp-border); border-radius: 8px; background: none; color: var(--cp-text);
+  font: inherit; font-size: 13px; text-align: left; cursor: pointer; min-height: 36px; justify-content: center; }
+.aiws-root .aiws-todo-confirm-actions > button:hover { background: var(--cp-surface-2); }
+.aiws-root .aiws-todo-confirm-actions > button.is-danger { border-color: var(--cp-danger); color: var(--cp-danger); }
+.aiws-todo-confirm-actions small { color: var(--cp-muted); font-size: 12px; }
+
+/* the detail: the path of its parents, who it is assigned to, its subtasks */
+.aiws-todo-path { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: -2px 28px 0 -4px; }
+.aiws-root .aiws-todo-path > button { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 2px 4px; border: none; border-radius: 4px; background: none; color: var(--cp-muted); font: inherit; font-size: 12px; cursor: pointer; }
+.aiws-root .aiws-todo-path > button:hover { color: var(--cp-accent); background: var(--cp-surface-2); }
+.aiws-todo-path > button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+.aiws-root .aiws-todo-who { display: inline-flex; align-items: center; min-height: 30px; padding: 2px 8px; border: 1px solid var(--cp-border); border-radius: 6px; background: none; color: var(--cp-text); font: inherit; font-size: 13px;
+  cursor: pointer; justify-self: start; max-width: 100%; }
+.aiws-root .aiws-todo-who:disabled { cursor: not-allowed; opacity: 0.6; }
+.aiws-todo-subs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.aiws-todo-subs > li { display: flex; align-items: center; gap: 2px; min-height: 32px; }
+.aiws-root .aiws-todo-sub-check { flex: none; width: 28px; height: 28px; padding: 0; border: none; border-radius: 6px; background: none; display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--cp-text); }
+.aiws-root .aiws-todo-sub-check:hover:not(:disabled) { background: var(--cp-surface-2); }
+.aiws-root .aiws-todo-sub-title { flex: 1 1 auto; min-width: 0; padding: 4px 6px; border: none; border-radius: 6px; background: none; color: var(--cp-text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-root .aiws-todo-sub-title:hover { background: var(--cp-surface-2); }
+.aiws-todo-sub-title.is-dim, .aiws-todo-sub-title.is-strike { color: var(--cp-muted); }
+.aiws-todo-sub-title.is-strike { text-decoration: line-through; }
+.aiws-root .aiws-todo-sub-add { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px dashed var(--cp-border); border-radius: 6px; background: none; color: var(--cp-text); min-width: 0; }
+.aiws-root .aiws-todo-sub-add:focus { border-style: solid; border-color: var(--cp-accent); outline: none; }
+.aiws-root .aiws-todo-sub-add:disabled { cursor: not-allowed; }
+
+/* a phone: targets a finger can hit */
+.aiws-ctl-sheet .aiws-status-look, .aiws-ctl-sheet .aiws-status-tool, .aiws-ctl-sheet .aiws-todo-sub-check { width: 40px; height: 40px; }
+.aiws-ctl-sheet .aiws-status-grid > button { width: 40px; height: 40px; }
+.aiws-ctl-sheet .aiws-status-swatch { width: 32px; height: 32px; }
+.aiws-ctl-sheet .aiws-status-name, .aiws-ctl-sheet .aiws-todo-sub-title, .aiws-ctl-sheet .aiws-todo-sub-add, .aiws-ctl-sheet .aiws-status-add > input { font-size: 15px; min-height: 40px; }
+.aiws-root .aiws-ctl-sheet .aiws-todo-confirm-actions > button { min-height: 48px; font-size: 15px; }
+
+.aiws-data-flow.is-flow:has(> .aiws-todo[data-fit]) { height: auto !important; }
+.aiws-data-flow > .aiws-todo[data-fit] { position: relative; height: auto; }
+.aiws-todo[data-fit] .aiws-dc-scroll { flex: none; min-height: 66px; overflow: clip; overscroll-behavior: auto; }
+.aiws-todo[data-fit] .aiws-dc-canvas { min-height: 54px; }
+.aiws-todo-relation { position: absolute; display: flex; gap: 5px; align-items: center; height: 26px; font-size: 13px; }
+.aiws-todo-relation .aiws-cell-reference { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

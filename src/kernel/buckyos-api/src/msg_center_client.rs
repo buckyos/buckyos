@@ -1,4 +1,6 @@
-use crate::rdb_mgr::{RdbBackend, RdbInstanceConfig};
+use crate::msg_contact::*;
+use crate::msg_notify::*;
+use crate::rdb_mgr::{RdbBackend, RdbInstanceConfig, RdbPartition};
 use crate::{get_buckyos_api_runtime, AppDoc, AppType, SelectorType};
 use ::kRPC::*;
 use async_trait::async_trait;
@@ -14,16 +16,128 @@ pub const MSG_CENTER_SERVICE_UNIQUE_ID: &str = "msg-center";
 pub const MSG_CENTER_SERVICE_NAME: &str = "msg-center";
 pub const MSG_CENTER_SERVICE_PORT: u16 = 4050;
 
+pub const MSG_CENTER_SETTINGS_KEY: &str = "services/msg-center/settings";
+pub const MSG_CENTER_SETTINGS_SCHEMA: &str = "buckyos.msg_center.settings.v1";
+pub const MSG_CENTER_DEFAULT_TG_TUNNEL_DID: &str = "did:bns:msg-center-default-tunnel";
+pub const MSG_CENTER_DEFAULT_TG_TUNNEL_INSTANCE_ID: &str = "tg-main-tunnel";
+
+/// `services/msg-center/settings`, seeded by the scheduler boot builder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MsgCenterSettings {
+    pub schema: String,
+    #[serde(default)]
+    pub telegram_tunnel: TelegramTunnelSettings,
+    /// Native dispatch routes, written by hand; msg-center checks them when it loads them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cyfs_dispatch: Option<Value>,
+}
+
+impl Default for MsgCenterSettings {
+    fn default() -> Self {
+        Self {
+            schema: MSG_CENTER_SETTINGS_SCHEMA.to_string(),
+            telegram_tunnel: TelegramTunnelSettings::default(),
+            cyfs_dispatch: None,
+        }
+    }
+}
+
+impl MsgCenterSettings {
+    pub fn parse(raw: &str) -> std::result::Result<Self, String> {
+        crate::completed_install::decode_marked_json(MSG_CENTER_SETTINGS_KEY, raw, MSG_CENTER_SETTINGS_SCHEMA)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramGatewayMode {
+    #[default]
+    DryRun,
+    Grammers,
+    BotApi,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramGatewaySettings {
+    #[serde(default)]
+    pub mode: TelegramGatewayMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_id: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramBindingSettings {
+    pub owner_did: String,
+    pub bot_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub extra: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramTunnelSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// The tunnel instance's own DID: DELIVERY_QUEUE owner / delivery executor.
+    #[serde(default = "default_tg_transport_did")]
+    pub transport_did: String,
+    /// Stable tunnel instance id embedded in shadow endpoint DIDs
+    /// (e.g. `tg-main-tunnel`). Locally unique, never reused.
+    #[serde(default = "default_tg_tunnel_instance_id")]
+    pub tunnel_instance_id: String,
+    #[serde(default = "default_true")]
+    pub supports_ingress: bool,
+    #[serde(default = "default_true")]
+    pub supports_egress: bool,
+    #[serde(default)]
+    pub gateway: TelegramGatewaySettings,
+    #[serde(default)]
+    pub bindings: Vec<TelegramBindingSettings>,
+}
+
+impl Default for TelegramTunnelSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            transport_did: default_tg_transport_did(),
+            tunnel_instance_id: default_tg_tunnel_instance_id(),
+            supports_ingress: true,
+            supports_egress: true,
+            gateway: TelegramGatewaySettings::default(),
+            bindings: vec![],
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_tg_transport_did() -> String {
+    MSG_CENTER_DEFAULT_TG_TUNNEL_DID.to_string()
+}
+
+fn default_tg_tunnel_instance_id() -> String {
+    MSG_CENTER_DEFAULT_TG_TUNNEL_INSTANCE_ID.to_string()
+}
+
 /// Logical name of the msg-center rdb instance. The scheduler writes this into
 /// `services/msg-center/spec` and the msg-center service resolves it at start
 /// via `get_rdb_instance`.
 pub const MSG_CENTER_RDB_INSTANCE_ID: &str = "msg-center-main";
 /// Version of the msg-center schema. Bump whenever the DDL below changes in a
 /// way that is not trivially re-idempotent.
-pub const MSG_CENTER_RDB_SCHEMA_VERSION: u64 = 3;
-pub const UI_SESSION_STATE_ACTIVE_KEY: &str = "active";
+pub const MSG_CENTER_RDB_SCHEMA_VERSION: u64 = 14;
 pub const UI_SESSION_STATE_TYPING_KEY: &str = "typing";
-pub const UI_SESSION_STATE_STATUS_LINE_KEY: &str = "status_line";
 pub const UI_SESSION_PLATFORM_TELEGRAM: &str = "tg";
 
 pub fn build_msg_tunnel_ui_session_id(
@@ -57,10 +171,11 @@ fn normalize_ui_session_id_part(raw: &str) -> String {
 }
 
 /// Sqlite DDL for the msg-center database. Covers mailbox records, the
-/// per-owner message-id index, and contact-manager tables. All tables carry an
-/// `owner` column so a single db file can serve every zone user.
+/// delivery queue, the per-owner message-id index, and contact-manager tables.
+/// All mailbox rows carry an `owner` column so a single db file can serve
+/// every zone user.
 pub const MSG_CENTER_RDB_SCHEMA_SQLITE: &str = r#"
-CREATE TABLE IF NOT EXISTS msg_records (
+CREATE TABLE IF NOT EXISTS mailbox_records (
     owner            TEXT NOT NULL,
     record_id        TEXT NOT NULL,
     box_kind         TEXT NOT NULL,
@@ -69,27 +184,48 @@ CREATE TABLE IF NOT EXISTS msg_records (
     msg_to           TEXT,
     msg_kind         TEXT,
     state            TEXT NOT NULL,
-    created_at_ms    INTEGER NOT NULL,
-    updated_at_ms    INTEGER NOT NULL,
-    thread_key       TEXT,
     session_id       TEXT,
     sort_key         INTEGER NOT NULL,
     tags_json        TEXT NOT NULL,
-    route_tunnel_did TEXT,
-    route_json       TEXT,
-    delivery_json    TEXT,
+    ingress_json     TEXT,
+    created_at_ms    INTEGER NOT NULL,
+    updated_at_ms    INTEGER NOT NULL,
     PRIMARY KEY (owner, record_id)
 );
-CREATE INDEX IF NOT EXISTS idx_msg_records_owner_box_sort
-    ON msg_records(owner, box_kind, sort_key DESC, record_id DESC);
-CREATE INDEX IF NOT EXISTS idx_msg_records_owner_box_state_sort
-    ON msg_records(owner, box_kind, state, sort_key DESC, record_id DESC);
-CREATE INDEX IF NOT EXISTS idx_msg_records_owner_tunnel_state_sort
-    ON msg_records(owner, route_tunnel_did, state, sort_key DESC, record_id DESC);
-CREATE INDEX IF NOT EXISTS idx_msg_records_owner_box_kind_sort
-    ON msg_records(owner, box_kind, msg_kind, sort_key DESC, record_id DESC);
-CREATE INDEX IF NOT EXISTS idx_msg_records_owner_box_from_sort
-    ON msg_records(owner, box_kind, msg_from, sort_key DESC, record_id DESC);
+CREATE INDEX IF NOT EXISTS idx_mailbox_msg_id
+    ON mailbox_records(msg_id);
+CREATE INDEX IF NOT EXISTS idx_mailbox_address_box_state_sort
+    ON mailbox_records(owner, session_id, box_kind, state, sort_key, record_id);
+CREATE INDEX IF NOT EXISTS idx_mailbox_owner_box_sort
+    ON mailbox_records(owner, box_kind, sort_key DESC, record_id DESC);
+CREATE INDEX IF NOT EXISTS idx_mailbox_owner_box_state_sort
+    ON mailbox_records(owner, box_kind, state, sort_key DESC, record_id DESC);
+CREATE INDEX IF NOT EXISTS idx_mailbox_owner_session_sort
+    ON mailbox_records(owner, session_id, sort_key DESC, record_id DESC);
+CREATE INDEX IF NOT EXISTS idx_mailbox_owner_updated
+    ON mailbox_records(owner, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS delivery_records (
+    delivery_id      TEXT NOT NULL PRIMARY KEY,
+    transport_did    TEXT NOT NULL,
+    msg_id           TEXT NOT NULL,
+    target_did       TEXT NOT NULL,
+    envelope_json    TEXT NOT NULL,
+    state            TEXT NOT NULL,
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    next_retry_at_ms INTEGER,
+    external_msg_id  TEXT,
+    delivered_at_ms  INTEGER,
+    last_error_json  TEXT,
+    created_at_ms    INTEGER NOT NULL,
+    updated_at_ms    INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_idempotency
+    ON delivery_records(msg_id, target_did, transport_did);
+CREATE INDEX IF NOT EXISTS idx_delivery_executor_state_retry
+    ON delivery_records(transport_did, state, next_retry_at_ms);
+CREATE INDEX IF NOT EXISTS idx_delivery_msg_target
+    ON delivery_records(msg_id, target_did);
 
 CREATE TABLE IF NOT EXISTS ui_session_states (
     session_id    TEXT NOT NULL,
@@ -108,6 +244,38 @@ CREATE TABLE IF NOT EXISTS msg_refs (
     PRIMARY KEY (owner, msg_id)
 );
 
+CREATE TABLE IF NOT EXISTS msg_idempotency (
+    scope           TEXT NOT NULL,
+    owner_scope     TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    msg_id          TEXT,
+    retention_key   TEXT,
+    state           TEXT NOT NULL,
+    result_json     TEXT,
+    created_at_ms   INTEGER NOT NULL,
+    updated_at_ms   INTEGER NOT NULL,
+    expires_at_ms   INTEGER,
+    PRIMARY KEY (scope, owner_scope, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_msg_idempotency_expire
+    ON msg_idempotency(expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_msg_idempotency_retention_expire
+    ON msg_idempotency(retention_key, expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS msg_tunnel_cursors (
+    tunnel_key    TEXT NOT NULL,
+    cursor_key    TEXT NOT NULL,
+    value_json    TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (tunnel_key, cursor_key)
+);
+
+CREATE TABLE IF NOT EXISTS msg_jwt_originals (
+    msg_id        TEXT PRIMARY KEY,
+    jwt           TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS contact_metadata (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -130,79 +298,60 @@ CREATE TABLE IF NOT EXISTS group_subscribers (
 CREATE INDEX IF NOT EXISTS idx_contacts_owner ON contacts(owner_key);
 CREATE INDEX IF NOT EXISTS idx_group_subscribers_owner ON group_subscribers(owner_key);
 
-CREATE TABLE IF NOT EXISTS groups (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    doc_json       TEXT NOT NULL,
-    settings_json  TEXT NOT NULL,
-    is_hosted      INTEGER NOT NULL DEFAULT 1,
-    updated_at_ms  INTEGER NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did)
+CREATE TABLE IF NOT EXISTS owner_sessions (
+    owner                       TEXT NOT NULL,
+    session_id                  TEXT NOT NULL,
+    lifecycle                   TEXT NOT NULL,
+    registered                  INTEGER NOT NULL DEFAULT 0,
+    origin                      TEXT,
+    peer_did                    TEXT,
+    binding_json                TEXT,
+    title                       TEXT,
+    archived_at_ms              INTEGER,
+    delete_watermark_sort_key   INTEGER,
+    delete_watermark_record_id  TEXT,
+    deleted_at_ms               INTEGER,
+    created_at_ms               INTEGER NOT NULL,
+    updated_at_ms               INTEGER NOT NULL,
+    PRIMARY KEY (owner, session_id)
 );
-CREATE INDEX IF NOT EXISTS idx_groups_owner ON groups(host_owner_key);
+CREATE INDEX IF NOT EXISTS idx_owner_sessions_owner
+    ON owner_sessions(owner, lifecycle, registered);
 
-CREATE TABLE IF NOT EXISTS group_members (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    member_did     TEXT NOT NULL,
-    role           TEXT NOT NULL,
-    state          TEXT NOT NULL,
-    member_kind    TEXT NOT NULL,
-    record_json    TEXT NOT NULL,
-    updated_at_ms  INTEGER NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did, member_did)
-);
-CREATE INDEX IF NOT EXISTS idx_group_members_group
-    ON group_members(host_owner_key, group_did, state);
-CREATE INDEX IF NOT EXISTS idx_group_members_member
-    ON group_members(host_owner_key, member_did);
-
-CREATE TABLE IF NOT EXISTS group_member_proofs (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    proof_id       TEXT NOT NULL,
-    member_did     TEXT NOT NULL,
-    payload_json   TEXT NOT NULL,
-    issued_at_ms   INTEGER NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did, proof_id)
-);
-CREATE INDEX IF NOT EXISTS idx_group_member_proofs_member
-    ON group_member_proofs(host_owner_key, group_did, member_did);
-
-CREATE TABLE IF NOT EXISTS group_subgroups (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    subgroup_id    TEXT NOT NULL,
-    payload_json   TEXT NOT NULL,
-    updated_at_ms  INTEGER NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did, subgroup_id)
+CREATE TABLE IF NOT EXISTS owner_ui_session_states (
+    owner         TEXT NOT NULL,
+    session_id    TEXT NOT NULL,
+    state_key     TEXT NOT NULL,
+    value_json    TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (owner, session_id, state_key)
 );
 
-CREATE TABLE IF NOT EXISTS group_events (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    event_id       TEXT NOT NULL,
-    event_type     TEXT NOT NULL,
-    payload_json   TEXT NOT NULL,
-    created_at_ms  INTEGER NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did, event_id)
+CREATE TABLE IF NOT EXISTS friend_requests (
+    owner_key     TEXT NOT NULL,
+    request_id    TEXT NOT NULL,
+    peer_did      TEXT NOT NULL,
+    direction     TEXT NOT NULL,
+    state         TEXT NOT NULL,
+    message       TEXT,
+    msg_id        TEXT,
+    peer_name     TEXT,
+    peer_avatar   TEXT,
+    delivery_json TEXT,
+    created_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (owner_key, peer_did, request_id)
 );
-CREATE INDEX IF NOT EXISTS idx_group_events_group_time
-    ON group_events(host_owner_key, group_did, created_at_ms DESC, event_id DESC);
-
-CREATE TABLE IF NOT EXISTS group_expansion_snapshots (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    operation_id   TEXT NOT NULL,
-    payload_json   TEXT NOT NULL,
-    created_at_ms  INTEGER NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did, operation_id)
-);
+CREATE INDEX IF NOT EXISTS idx_friend_requests_owner
+    ON friend_requests(owner_key, state, updated_at_ms);
+CREATE INDEX IF NOT EXISTS idx_friend_requests_expire
+    ON friend_requests(state, expires_at_ms);
 "#;
 
 /// Postgres DDL mirroring the sqlite schema above.
 pub const MSG_CENTER_RDB_SCHEMA_POSTGRES: &str = r#"
-CREATE TABLE IF NOT EXISTS msg_records (
+CREATE TABLE IF NOT EXISTS mailbox_records (
     owner            TEXT NOT NULL,
     record_id        TEXT NOT NULL,
     box_kind         TEXT NOT NULL,
@@ -211,27 +360,48 @@ CREATE TABLE IF NOT EXISTS msg_records (
     msg_to           TEXT,
     msg_kind         TEXT,
     state            TEXT NOT NULL,
-    created_at_ms    BIGINT NOT NULL,
-    updated_at_ms    BIGINT NOT NULL,
-    thread_key       TEXT,
     session_id       TEXT,
     sort_key         BIGINT NOT NULL,
     tags_json        TEXT NOT NULL,
-    route_tunnel_did TEXT,
-    route_json       TEXT,
-    delivery_json    TEXT,
+    ingress_json     TEXT,
+    created_at_ms    BIGINT NOT NULL,
+    updated_at_ms    BIGINT NOT NULL,
     PRIMARY KEY (owner, record_id)
 );
-CREATE INDEX IF NOT EXISTS idx_msg_records_owner_box_sort
-    ON msg_records(owner, box_kind, sort_key DESC, record_id DESC);
-CREATE INDEX IF NOT EXISTS idx_msg_records_owner_box_state_sort
-    ON msg_records(owner, box_kind, state, sort_key DESC, record_id DESC);
-CREATE INDEX IF NOT EXISTS idx_msg_records_owner_tunnel_state_sort
-    ON msg_records(owner, route_tunnel_did, state, sort_key DESC, record_id DESC);
-CREATE INDEX IF NOT EXISTS idx_msg_records_owner_box_kind_sort
-    ON msg_records(owner, box_kind, msg_kind, sort_key DESC, record_id DESC);
-CREATE INDEX IF NOT EXISTS idx_msg_records_owner_box_from_sort
-    ON msg_records(owner, box_kind, msg_from, sort_key DESC, record_id DESC);
+CREATE INDEX IF NOT EXISTS idx_mailbox_msg_id
+    ON mailbox_records(msg_id);
+CREATE INDEX IF NOT EXISTS idx_mailbox_address_box_state_sort
+    ON mailbox_records(owner, session_id, box_kind, state, sort_key, record_id);
+CREATE INDEX IF NOT EXISTS idx_mailbox_owner_box_sort
+    ON mailbox_records(owner, box_kind, sort_key DESC, record_id DESC);
+CREATE INDEX IF NOT EXISTS idx_mailbox_owner_box_state_sort
+    ON mailbox_records(owner, box_kind, state, sort_key DESC, record_id DESC);
+CREATE INDEX IF NOT EXISTS idx_mailbox_owner_session_sort
+    ON mailbox_records(owner, session_id, sort_key DESC, record_id DESC);
+CREATE INDEX IF NOT EXISTS idx_mailbox_owner_updated
+    ON mailbox_records(owner, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS delivery_records (
+    delivery_id      TEXT NOT NULL PRIMARY KEY,
+    transport_did    TEXT NOT NULL,
+    msg_id           TEXT NOT NULL,
+    target_did       TEXT NOT NULL,
+    envelope_json    TEXT NOT NULL,
+    state            TEXT NOT NULL,
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    next_retry_at_ms BIGINT,
+    external_msg_id  TEXT,
+    delivered_at_ms  BIGINT,
+    last_error_json  TEXT,
+    created_at_ms    BIGINT NOT NULL,
+    updated_at_ms    BIGINT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_delivery_idempotency
+    ON delivery_records(msg_id, target_did, transport_did);
+CREATE INDEX IF NOT EXISTS idx_delivery_executor_state_retry
+    ON delivery_records(transport_did, state, next_retry_at_ms);
+CREATE INDEX IF NOT EXISTS idx_delivery_msg_target
+    ON delivery_records(msg_id, target_did);
 
 CREATE TABLE IF NOT EXISTS ui_session_states (
     session_id    TEXT NOT NULL,
@@ -250,6 +420,38 @@ CREATE TABLE IF NOT EXISTS msg_refs (
     PRIMARY KEY (owner, msg_id)
 );
 
+CREATE TABLE IF NOT EXISTS msg_idempotency (
+    scope           TEXT NOT NULL,
+    owner_scope     TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    msg_id          TEXT,
+    retention_key   TEXT,
+    state           TEXT NOT NULL,
+    result_json     TEXT,
+    created_at_ms   BIGINT NOT NULL,
+    updated_at_ms   BIGINT NOT NULL,
+    expires_at_ms   BIGINT,
+    PRIMARY KEY (scope, owner_scope, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_msg_idempotency_expire
+    ON msg_idempotency(expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_msg_idempotency_retention_expire
+    ON msg_idempotency(retention_key, expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS msg_tunnel_cursors (
+    tunnel_key    TEXT NOT NULL,
+    cursor_key    TEXT NOT NULL,
+    value_json    TEXT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (tunnel_key, cursor_key)
+);
+
+CREATE TABLE IF NOT EXISTS msg_jwt_originals (
+    msg_id        TEXT PRIMARY KEY,
+    jwt           TEXT NOT NULL,
+    created_at_ms BIGINT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS contact_metadata (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -272,78 +474,107 @@ CREATE TABLE IF NOT EXISTS group_subscribers (
 CREATE INDEX IF NOT EXISTS idx_contacts_owner ON contacts(owner_key);
 CREATE INDEX IF NOT EXISTS idx_group_subscribers_owner ON group_subscribers(owner_key);
 
-CREATE TABLE IF NOT EXISTS groups (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    doc_json       TEXT NOT NULL,
-    settings_json  TEXT NOT NULL,
-    is_hosted      INTEGER NOT NULL DEFAULT 1,
-    updated_at_ms  BIGINT NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did)
+CREATE TABLE IF NOT EXISTS owner_sessions (
+    owner                       TEXT NOT NULL,
+    session_id                  TEXT NOT NULL,
+    lifecycle                   TEXT NOT NULL,
+    registered                  BIGINT NOT NULL DEFAULT 0,
+    origin                      TEXT,
+    peer_did                    TEXT,
+    binding_json                TEXT,
+    title                       TEXT,
+    archived_at_ms              BIGINT,
+    delete_watermark_sort_key   BIGINT,
+    delete_watermark_record_id  TEXT,
+    deleted_at_ms               BIGINT,
+    created_at_ms               BIGINT NOT NULL,
+    updated_at_ms               BIGINT NOT NULL,
+    PRIMARY KEY (owner, session_id)
 );
-CREATE INDEX IF NOT EXISTS idx_groups_owner ON groups(host_owner_key);
+CREATE INDEX IF NOT EXISTS idx_owner_sessions_owner
+    ON owner_sessions(owner, lifecycle, registered);
 
-CREATE TABLE IF NOT EXISTS group_members (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    member_did     TEXT NOT NULL,
-    role           TEXT NOT NULL,
-    state          TEXT NOT NULL,
-    member_kind    TEXT NOT NULL,
-    record_json    TEXT NOT NULL,
-    updated_at_ms  BIGINT NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did, member_did)
-);
-CREATE INDEX IF NOT EXISTS idx_group_members_group
-    ON group_members(host_owner_key, group_did, state);
-CREATE INDEX IF NOT EXISTS idx_group_members_member
-    ON group_members(host_owner_key, member_did);
-
-CREATE TABLE IF NOT EXISTS group_member_proofs (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    proof_id       TEXT NOT NULL,
-    member_did     TEXT NOT NULL,
-    payload_json   TEXT NOT NULL,
-    issued_at_ms   BIGINT NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did, proof_id)
-);
-CREATE INDEX IF NOT EXISTS idx_group_member_proofs_member
-    ON group_member_proofs(host_owner_key, group_did, member_did);
-
-CREATE TABLE IF NOT EXISTS group_subgroups (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    subgroup_id    TEXT NOT NULL,
-    payload_json   TEXT NOT NULL,
-    updated_at_ms  BIGINT NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did, subgroup_id)
+CREATE TABLE IF NOT EXISTS owner_ui_session_states (
+    owner         TEXT NOT NULL,
+    session_id    TEXT NOT NULL,
+    state_key     TEXT NOT NULL,
+    value_json    TEXT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (owner, session_id, state_key)
 );
 
-CREATE TABLE IF NOT EXISTS group_events (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    event_id       TEXT NOT NULL,
-    event_type     TEXT NOT NULL,
-    payload_json   TEXT NOT NULL,
-    created_at_ms  BIGINT NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did, event_id)
+CREATE TABLE IF NOT EXISTS friend_requests (
+    owner_key     TEXT NOT NULL,
+    request_id    TEXT NOT NULL,
+    peer_did      TEXT NOT NULL,
+    direction     TEXT NOT NULL,
+    state         TEXT NOT NULL,
+    message       TEXT,
+    msg_id        TEXT,
+    peer_name     TEXT,
+    peer_avatar   TEXT,
+    delivery_json TEXT,
+    created_at_ms BIGINT NOT NULL,
+    expires_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (owner_key, peer_did, request_id)
 );
-CREATE INDEX IF NOT EXISTS idx_group_events_group_time
-    ON group_events(host_owner_key, group_did, created_at_ms DESC, event_id DESC);
-
-CREATE TABLE IF NOT EXISTS group_expansion_snapshots (
-    host_owner_key TEXT NOT NULL,
-    group_did      TEXT NOT NULL,
-    operation_id   TEXT NOT NULL,
-    payload_json   TEXT NOT NULL,
-    created_at_ms  BIGINT NOT NULL,
-    PRIMARY KEY (host_owner_key, group_did, operation_id)
-);
+CREATE INDEX IF NOT EXISTS idx_friend_requests_owner
+    ON friend_requests(owner_key, state, updated_at_ms);
+CREATE INDEX IF NOT EXISTS idx_friend_requests_expire
+    ON friend_requests(state, expires_at_ms);
 "#;
 
+/// Zone bucket of the messages msg-center stores (`object`, key `<msg_id>`).
+pub const MSG_CENTER_MESSAGES_BUCKET: &str = "messages";
+/// Zone bucket of their attachments (`data`, key `<session>/<msg_id>/<n>`).
+pub const MSG_CENTER_ATTACHMENTS_BUCKET: &str = "attachments";
+/// Per-user bucket of the attachments a user collected (`msg.collect_attachment`).
+pub const MSG_CENTER_COLLECTED_BUCKET: &str = "collected";
+/// App pool of `messages` + `attachments`: every user's chat attachments.
+pub const MSG_CENTER_STORAGE_QUOTA_MIB: u64 = 100 * 1024;
+/// A chat zone outgrows the per-bucket default of one million keys.
+const MSG_CENTER_BUCKET_MAX_OBJECTS: u64 = 100_000_000;
+pub const METHOD_MSG_COLLECT_ATTACHMENT: &str = "msg.collect_attachment";
+/// Makes an attachment the caller reads readable to the caller's own session, which then
+/// commits it into the caller's files (nfs-server `commit_object`).
+pub const METHOD_MSG_PREPARE_SAVE_ATTACHMENT: &str = "msg.prepare_save_attachment";
+/// Asked of the sender's Zone for a recipient: a short read token for one attachment key.
+pub const METHOD_MSG_ATTACHMENT_TICKET: &str = "msg.attachment_ticket";
+
+/// Buckets the scheduler declares in `services/msg-center/spec`
+/// (`design/message_hub/Message Center Durable Data Schema.md`, Storage Strategy).
+pub fn msg_center_bucket_decls() -> HashMap<String, crate::bucket_client::BucketDecl> {
+    use crate::bucket_client::{BucketDecl, BucketKind, BucketScope, DataPolicy};
+    let decl = |kind, data_policy, scope, max_objects| BucketDecl {
+        kind,
+        data_policy,
+        scope,
+        versioning: None,
+        quota_mib: None,
+        max_objects,
+        default_ttl_days: None,
+        lifecycle: Vec::new(),
+    };
+    let zone_max = Some(MSG_CENTER_BUCKET_MAX_OBJECTS);
+    HashMap::from([
+        (
+            MSG_CENTER_MESSAGES_BUCKET.to_string(),
+            decl(BucketKind::Object, DataPolicy::AppData, BucketScope::Zone, zone_max),
+        ),
+        (
+            MSG_CENTER_ATTACHMENTS_BUCKET.to_string(),
+            decl(BucketKind::Data, DataPolicy::AppData, BucketScope::Zone, zone_max),
+        ),
+        (
+            MSG_CENTER_COLLECTED_BUCKET.to_string(),
+            decl(BucketKind::Data, DataPolicy::Collected, BucketScope::User, None),
+        ),
+    ])
+}
+
 /// Default rdb-instance config for the msg-center service. The scheduler drops
-/// this into `install_config.rdb_instances` when bootstrapping the service.
+/// this into `spec_config.rdb_instances` when bootstrapping the service.
 pub fn msg_center_default_rdb_instance_config() -> RdbInstanceConfig {
     let mut schema = HashMap::new();
     schema.insert(RdbBackend::Sqlite, MSG_CENTER_RDB_SCHEMA_SQLITE.to_string());
@@ -355,18 +586,23 @@ pub fn msg_center_default_rdb_instance_config() -> RdbInstanceConfig {
         backend: RdbBackend::Sqlite,
         version: MSG_CENTER_RDB_SCHEMA_VERSION,
         schema,
-        // Empty -> rdb_mgr generates `sqlite://$appdata/msg-center-main.db` at
-        // resolve time.
         connection: String::new(),
+        partitions: vec![RdbPartition::UserData],
     }
 }
 
 const METHOD_MSG_DISPATCH: &str = "msg.dispatch";
 const METHOD_MSG_POST_SEND: &str = "msg.post_send";
+const METHOD_MSG_GET_EDIT_CAPABILITY: &str = "msg.get_edit_capability";
 const METHOD_MSG_GET_NEXT: &str = "msg.get_next";
+const METHOD_MSG_GET_NEXT_DELIVERY: &str = "msg.get_next_delivery";
 const METHOD_MSG_PEEK_BOX: &str = "msg.peek_box";
 const METHOD_MSG_LIST_BOX_BY_TIME: &str = "msg.list_box_by_time";
-const METHOD_MSG_UPDATE_RECORD_UI_SESSION: &str = "msg.update_record_ui_session";
+const METHOD_MSG_LIST_SESSIONS: &str = "msg.list_sessions";
+const METHOD_MSG_LIST_SESSION: &str = "msg.list_session";
+const METHOD_MSG_LIST_MAILBOXES: &str = "msg.list_mailboxes";
+const METHOD_MSG_MOVE_RECORD: &str = "msg.move_record";
+const METHOD_MSG_UPDATE_RECORD_SESSION: &str = "msg.update_record_session";
 const METHOD_MSG_UPDATE_RECORD_STATE: &str = "msg.update_record_state";
 const METHOD_MSG_REPORT_DELIVERY: &str = "msg.report_delivery";
 const METHOD_MSG_SET_READ_STATE: &str = "msg.set_read_state";
@@ -376,6 +612,18 @@ const METHOD_MSG_GET_MESSAGE: &str = "msg.get_message";
 const METHOD_UI_SESSION_UPDATE_STATE: &str = "ui_session.update_state";
 const METHOD_UI_SESSION_GET_STATE: &str = "ui_session.get_state";
 const METHOD_UI_SESSION_LIST_STATE: &str = "ui_session.list_state";
+const METHOD_MSG_OPEN_APP_SESSION: &str = "msg.open_app_session";
+const METHOD_MSG_SEND_APP_REQUEST: &str = "msg.send_app_request";
+const METHOD_MSG_GET_APP_REQUEST: &str = "msg.get_app_request";
+const METHOD_MSG_CREATE_SESSION: &str = "msg.create_session";
+const METHOD_MSG_ARCHIVE_SESSION: &str = "msg.archive_session";
+const METHOD_MSG_RESTORE_SESSION: &str = "msg.restore_session";
+const METHOD_MSG_DELETE_SESSION: &str = "msg.delete_session";
+const METHOD_MSG_CLEAR_SESSION: &str = "msg.clear_session";
+const METHOD_MSG_GET_SESSION_STATE: &str = "msg.get_session_state";
+const METHOD_MSG_LIST_CONVERSATIONS: &str = "msg.list_conversations";
+const METHOD_MSG_SET_DEFAULT_SESSION: &str = "msg.set_default_session";
+const METHOD_MSG_GET_DEFAULT_SESSION: &str = "msg.get_default_session";
 
 const METHOD_CONTACT_RESOLVE_DID: &str = "contact.resolve_did";
 const METHOD_CONTACT_RESOLVE_ENDPOINT_DID: &str = "contact.resolve_endpoint_did";
@@ -394,28 +642,6 @@ const METHOD_CONTACT_GET_CONTACT: &str = "contact.get_contact";
 const METHOD_CONTACT_LIST_CONTACTS: &str = "contact.list_contacts";
 const METHOD_CONTACT_GET_GROUP_SUBSCRIBERS: &str = "contact.get_group_subscribers";
 const METHOD_CONTACT_SET_GROUP_SUBSCRIBERS: &str = "contact.set_group_subscribers";
-
-// Self-host group methods (see doc/message_hub/Self-Host-Group.md, section 7.1).
-const METHOD_GROUP_CREATE: &str = "group.create";
-const METHOD_GROUP_GET_DOC: &str = "group.get_doc";
-const METHOD_GROUP_UPDATE_PROFILE: &str = "group.update_profile";
-const METHOD_GROUP_INVITE_MEMBER: &str = "group.invite_member";
-const METHOD_GROUP_SUBMIT_MEMBER_PROOF: &str = "group.submit_member_proof";
-const METHOD_GROUP_REQUEST_JOIN: &str = "group.request_join";
-const METHOD_GROUP_APPROVE_MEMBER: &str = "group.approve_member";
-const METHOD_GROUP_REJECT_MEMBER: &str = "group.reject_member";
-const METHOD_GROUP_REMOVE_MEMBER: &str = "group.remove_member";
-const METHOD_GROUP_UPDATE_MEMBER_ROLE: &str = "group.update_member_role";
-const METHOD_GROUP_LIST_MEMBERS: &str = "group.list_members";
-const METHOD_GROUP_CREATE_SUBGROUP: &str = "group.create_subgroup";
-const METHOD_GROUP_UPDATE_SUBGROUP: &str = "group.update_subgroup";
-const METHOD_GROUP_LIST_SUBGROUPS: &str = "group.list_subgroups";
-const METHOD_GROUP_UPDATE_COLLECTION_POLICY: &str = "group.update_collection_policy";
-const METHOD_GROUP_UPDATE_ATTRIBUTION_POLICY: &str = "group.update_attribution_policy";
-const METHOD_GROUP_EXPAND_MEMBERS: &str = "group.expand_members";
-const METHOD_GROUP_LIST_BY_MEMBER: &str = "group.list_by_member";
-const METHOD_GROUP_LIST_PARENTS: &str = "group.list_parents";
-const METHOD_GROUP_CHECK_ACCESS: &str = "group.check_access";
 
 fn parse_from_json<T: DeserializeOwned>(
     value: Value,
@@ -461,35 +687,259 @@ fn parse_optional_rpc_response<T: DeserializeOwned>(
     Ok(Some(parsed))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Mailbox kinds. `DELIVERY_QUEUE` is *not* a mailbox: delivery tasks live in
+/// their own `DeliveryRecord` table and are only visible to delivery executors.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum BoxKind {
+pub enum MailboxKind {
     Inbox,
-    Outbox,
+    /// Send history of the owner. A `SENT` record means "this message left my
+    /// mailbox", never "the delivery succeeded" — delivery progress lives in
+    /// `DeliveryRecord` and is surfaced through the session projection.
+    Sent,
     GroupInbox,
-    TunnelOutbox,
     RequestBox,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+impl MailboxKind {
+    /// Object event name of this box (`/obj/msg-center/.../<box>`).
+    pub fn event_name(&self) -> &'static str {
+        match self {
+            MailboxKind::Inbox => "inbox",
+            MailboxKind::Sent => "sent",
+            MailboxKind::GroupInbox => "group_inbox",
+            MailboxKind::RequestBox => "request_box",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct MailboxAddress {
+    owner: DID,
+    session_id: Option<String>,
+}
+
+impl MailboxAddress {
+    pub fn new(owner: DID, session_id: Option<String>) -> std::result::Result<Self, String> {
+        let owner_text = owner.to_string();
+        if owner_text.contains(['/', '?', '#', '*', '|', '\\'])
+            || owner.method.is_empty()
+            || owner.id.is_empty()
+            || owner_text
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("mailbox owner must be a bare DID".into());
+        }
+        if let Some(session) = session_id.as_deref() {
+            Self::validate_session_id(session)?;
+        }
+        Ok(Self { owner, session_id })
+    }
+
+    pub fn validate_session_id(session: &str) -> std::result::Result<(), String> {
+        if session.is_empty()
+            || session.chars().count() > 200
+            || session == "."
+            || session == ".."
+            || session.trim() != session
+            || session.chars().any(char::is_control)
+        {
+            return Err("invalid mailbox session_id".into());
+        }
+        Ok(())
+    }
+
+    pub fn owner(&self) -> &DID {
+        &self.owner
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    pub fn resource(&self, box_kind: MailboxKind) -> String {
+        let kind = match box_kind {
+            MailboxKind::Inbox => "inbox",
+            MailboxKind::Sent => "sent",
+            MailboxKind::GroupInbox => "group_inbox",
+            MailboxKind::RequestBox => "request_box",
+        };
+        format!(
+            "obj://msg-center/{kind}/{}",
+            Self::encode_resource_address(&self.to_string())
+        )
+    }
+
+    pub fn owner_resource(&self) -> String {
+        format!(
+            "obj://msg-center/owners/{}",
+            Self::encode_resource_address(&self.owner.to_string())
+        )
+    }
+
+    /// The owner's address book: Limited accounts reach this, not the rest of
+    /// the owner scope.
+    pub fn contacts_resource(&self) -> String {
+        format!("{}/contacts", self.owner_resource())
+    }
+
+    /// Object events of a change in this mailbox's `box_kind` box (design/key url.md §7): the session's
+    /// `/obj/msg-center/owners/<owner>/sessions/<session_id>/<box>` (when it fits a kevent id) and the
+    /// owner's session collection `/obj/msg-center/owners/<owner>/sessions/<box>` — both objects declare it.
+    pub fn box_event_ids(&self, box_kind: MailboxKind) -> Vec<String> {
+        let owner = self.owner.to_string();
+        let event = box_kind.event_name();
+        let mut ids = Vec::new();
+        if let Some(session) = self.session_id.as_deref() {
+            let key = crate::obj_event_key("msg-center", &["owners", &owner, "sessions", session], event);
+            if crate::validate_eventid(&key).is_ok() {
+                ids.push(key);
+            }
+        }
+        ids.push(crate::obj_event_key("msg-center", &["owners", owner.as_str(), "sessions"], event));
+        ids
+    }
+
+    /// Every mailbox and contact event of the owner.
+    pub fn owner_event_pattern(&self) -> String {
+        crate::obj_event_pattern("msg-center", &["owners", &self.owner.to_string()])
+    }
+
+    /// `obj://msg-center/owners/<owner_did>/sessions[/<session_id>]`: the object
+    /// URL and RBAC key of the owner's session collection or one session (D12).
+    pub fn sessions_resource(&self) -> String {
+        let mut resource = format!("{}/sessions", self.owner_resource());
+        if let Some(session) = self.session_id.as_deref() {
+            resource.push('/');
+            resource.push_str(&crate::encode_obj_segment(session));
+        }
+        resource
+    }
+
+    fn encode_resource_address(value: &str) -> String {
+        let mut result = String::new();
+        for byte in value.as_bytes() {
+            match byte {
+                b'A'..=b'Z'
+                | b'a'..=b'z'
+                | b'0'..=b'9'
+                | b'-'
+                | b'_'
+                | b'.'
+                | b'~'
+                | b':'
+                | b'@'
+                | b'/' => result.push(*byte as char),
+                _ => result.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        result
+    }
+}
+
+impl std::fmt::Display for MailboxAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.owner.to_string())?;
+        if let Some(session) = self.session_id.as_deref() {
+            write!(f, "/")?;
+            for byte in session.as_bytes() {
+                match byte {
+                    b'A'..=b'Z'
+                    | b'a'..=b'z'
+                    | b'0'..=b'9'
+                    | b'-'
+                    | b'_'
+                    | b'.'
+                    | b'~'
+                    | b':'
+                    | b'@' => write!(f, "{}", *byte as char)?,
+                    _ => write!(f, "%{byte:02X}")?,
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl TryFrom<String> for MailboxAddress {
+    type Error = String;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        let (owner, encoded_session) = match value.split_once('/') {
+            Some((owner, session)) => (owner, Some(session)),
+            None => (value.as_str(), None),
+        };
+        if !owner.starts_with("did:") || owner.split(':').count() < 3 {
+            return Err("mailbox owner must be a bare DID".into());
+        }
+        let owner = DID::from_str(owner).map_err(|error| error.to_string())?;
+        let session_id = encoded_session
+            .map(|encoded| {
+                let bytes = encoded.as_bytes();
+                let mut decoded = Vec::with_capacity(bytes.len());
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i] == b'%' {
+                        let hi = bytes.get(i + 1).and_then(|b| (*b as char).to_digit(16));
+                        let lo = bytes.get(i + 2).and_then(|b| (*b as char).to_digit(16));
+                        match (hi, lo) {
+                            (Some(hi), Some(lo)) => decoded.push((hi * 16 + lo) as u8),
+                            _ => return Err("invalid mailbox session encoding".to_string()),
+                        }
+                        i += 3;
+                    } else {
+                        decoded.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+                String::from_utf8(decoded).map_err(|_| "invalid mailbox session UTF-8".to_string())
+            })
+            .transpose()?;
+        let address = Self::new(owner, session_id)?;
+        if address.to_string() != value {
+            return Err("mailbox address must use canonical encoding".into());
+        }
+        Ok(address)
+    }
+}
+
+impl From<MailboxAddress> for String {
+    fn from(value: MailboxAddress) -> Self {
+        value.to_string()
+    }
+}
+
+/// Owner-managed read state of a `MailboxRecord`.
+/// `SENT` records have no reading semantics and only use ARCHIVED / DELETED.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum MsgState {
+pub enum RecipientState {
     Unread,
     Reading,
-    Readed,
+    Read,
+    Archived,
+    Deleted,
+}
+
+/// Executor-driven state of a `DeliveryRecord`:
+/// `WAIT → SENDING → SENT`, `SENDING → FAILED → WAIT | DEAD`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DeliveryState {
     Wait,
     Sending,
     Sent,
     Failed,
     Dead,
-    Deleted,
-    Archived,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct IngressContext {
+    /// DID of the transport (tunnel instance / hub) that produced this ingress message.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tunnel_did: Option<DID>,
+    pub transport_did: Option<DID>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -505,82 +955,131 @@ pub struct IngressContext {
     pub extra: Option<Value>,
 }
 
+/// Which delivery executor family carries a `DeliveryEnvelope`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransportKind {
+    /// MessageHub: native zone↔zone delivery of a shareable DID target.
+    Native,
+    /// MessageTunnel: external platform adapter addressed by a local shadow
+    /// endpoint DID (`did:msgtunnel:*`).
+    Tunnel {
+        platform: String,
+        tunnel_instance_id: String,
+    },
+}
+
+/// Resolved platform address snapshot for one delivery. Filled by `post_send`
+/// from the target DID + tunnel registry; executors must not guess missing
+/// fields (a tunnel delivery without its address is a hard failure).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct RouteInfo {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tunnel_did: Option<DID>,
+pub struct DeliverySnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub address: Option<String>,
+    pub account_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_did: Option<DID>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub priority: Option<i32>,
+    pub address: Option<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub ext_ids: HashMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra: Option<Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct DeliveryInfo {
+/// The envelope of one determined delivery: the result snapshot of `post_send`
+/// resolving one `msg.to` target. Immutable after creation — it is never an
+/// input to route selection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeliveryEnvelope {
+    pub msg_id: ObjId,
+    pub target_did: DID,
+    /// Delivery executor: MessageHub service DID or a tunnel instance DID.
+    /// Owner key of the `DELIVERY_QUEUE`.
+    pub transport_did: DID,
+    pub transport: TransportKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<DeliverySnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeliveryError {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    pub message: String,
+    #[serde(default)]
+    pub retryable: bool,
+    /// Set when the transport outcome is unknown (timeout / crash re-take):
+    /// a retry may double-deliver.
+    #[serde(default)]
+    pub duplicate_risk: bool,
+}
+
+/// One entry of the `DELIVERY_QUEUE`: the delivery task, retries and result for
+/// a single (msg, target, executor) tuple. Never readable as chat history.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DeliveryRecord {
+    /// Idempotency-derived id: hash(msg_id + target_did + transport_did).
+    pub delivery_id: String,
+    pub envelope: DeliveryEnvelope,
+    pub state: DeliveryState,
     #[serde(default)]
     pub attempts: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_retry_at_ms: Option<u64>,
+    /// External/remote message id once the transport accepted the message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_msg_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivered_at_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_code: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub extra: Option<Value>,
+    pub last_error: Option<DeliveryError>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
 }
 
+/// A mailbox owner's reference to one immutable `MsgObject`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct MsgRecord {
+pub struct MailboxRecord {
+    pub mailbox: MailboxAddress,
     pub record_id: String,
-    pub box_kind: BoxKind,
+    pub owner: DID,
+    pub box_kind: MailboxKind,
     pub msg_id: ObjId,
     #[serde(default)]
     pub msg_kind: MsgObjKind,
-    pub state: MsgState,
+    pub state: RecipientState,
     pub from: DID,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_name: Option<String>,
     pub to: DID,
-    pub created_at_ms: u64,
-    pub updated_at_ms: u64,
+    /// Inbox partition and local session projection key (per owner).
+    /// Reclassification moves the record and requires both mailbox grants.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub route: Option<RouteInfo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<DeliveryInfo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ui_session_id: Option<String>,
-    // #[serde(skip_serializing_if = "Option::is_none")]
-    // pub session_id: Option<String>,
+    pub session_id: Option<String>,
     pub sort_key: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Ingress delivery facts (audit/reply aid) for messages produced by a
+    /// transport. Not a routing input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ingress: Option<IngressContext>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct MsgRecordWithObject {
-    pub record: MsgRecord,
+pub struct MailboxRecordWithObject {
+    pub record: MailboxRecord,
+    pub msg: Option<MsgObject>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DeliveryRecordWithObject {
+    pub record: DeliveryRecord,
     pub msg: Option<MsgObject>,
 }
 
@@ -592,54 +1091,300 @@ pub struct UiSessionStateEntry {
     pub updated_at_ms: u64,
 }
 
-impl MsgRecordWithObject {
+/// Owner-local lifecycle of one session projection (`Message Center.md` §5.8).
+/// Independent of `RecipientState`: archiving never rewrites per-record read
+/// state and deleting only moves the owner's visibility watermark.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionLifecycle {
+    #[default]
+    Active,
+    Archived,
+}
+
+/// What a conversation of an Agent takes from and leaves in the Agent's
+/// long-term memory. Chosen when the session is created; the work it starts
+/// inherits it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMemoryMode {
+    #[default]
+    Normal,
+    /// Reads memory, leaves nothing in it.
+    NoWrite,
+    /// Neither reads memory nor leaves anything in it.
+    NoReadWrite,
+}
+
+impl SessionMemoryMode {
+    pub fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
+
+    pub fn writes(&self) -> bool {
+        *self == Self::Normal
+    }
+
+    pub fn reads(&self) -> bool {
+        *self != Self::NoReadWrite
+    }
+}
+
+/// Persisted owner-scoped session metadata: lifecycle, delete watermark and
+/// (for manually created sessions) the registration that makes an empty
+/// session visible before its first message.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OwnerSessionState {
+    pub owner: DID,
+    pub session_id: String,
+    pub lifecycle: SessionLifecycle,
+    /// `true` when the session was explicitly registered (manual create) and
+    /// stays listed even with zero visible records.
+    #[serde(default)]
+    pub registered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_did: Option<DID>,
+    /// Opaque binding description supplied at registration (UI contract).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at_ms: Option<u64>,
+    /// Records at or before this `(sort_key, record_id)` are hidden for this
+    /// owner (set by delete). Newer records rebuild a visible history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_watermark_sort_key: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_watermark_record_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at_ms: Option<u64>,
+    /// Owner-scoped UI state `memory_mode` of the session.
+    #[serde(default, skip_serializing_if = "SessionMemoryMode::is_normal")]
+    pub memory_mode: SessionMemoryMode,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+/// A one-to-one conversation of `owner` with a peer, named by the endpoint
+/// the peer replies to: a native session of the owner (`to` is the owner) or
+/// a tunnel conversation (`to` is the tunnel endpoint).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PeerConversation {
+    /// The session in the peer's mailbox.
+    pub session_id: String,
+    /// `native`, or the tunnel platform.
+    pub platform: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_session: Option<String>,
+    pub last_active_at_ms: u64,
+}
+
+/// The owner's default conversation with a peer.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DefaultSession {
+    /// `native`: the owner's own session. A tunnel: the session in the
+    /// peer's mailbox.
+    pub session_id: String,
+    pub platform: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_session: Option<String>,
+    pub set_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PeerConversations {
+    /// The default as it is now; `msg.get_default_session` makes sure there
+    /// is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<DefaultSession>,
+    /// Where the owner has spoken, most recent first.
+    #[serde(default)]
+    pub conversations: Vec<PeerConversation>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionListLifecycleFilter {
+    #[default]
+    Active,
+    Archived,
+    All,
+}
+
+/// Sort key of `list_sessions`. `Updated` is the legacy `MAX(updated_at_ms)`
+/// (bumped by read-state changes); `Activity` orders by the last effective
+/// message activity (`chat` / `group_msg` / `deliver` records only).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionListOrder {
+    #[default]
+    Updated,
+    Activity,
+}
+
+async fn load_msg_from_named_store(msg_id: &ObjId) -> std::result::Result<MsgObject, RPCErrors> {
+    let runtime = get_buckyos_api_runtime()?;
+    let named_store = runtime.get_named_store().await?;
+    let msg_json = named_store.get_object(msg_id).await.map_err(|error| {
+        RPCErrors::ReasonError(format!(
+            "Failed to load message {} from named_store: {}",
+            msg_id.to_string(),
+            error
+        ))
+    })?;
+    serde_json::from_str::<MsgObject>(&msg_json).map_err(|error| {
+        RPCErrors::ReasonError(format!(
+            "Failed to parse message {} from named_store: {}",
+            msg_id.to_string(),
+            error
+        ))
+    })
+}
+
+impl MailboxRecordWithObject {
     pub async fn get_msg(&self) -> std::result::Result<MsgObject, RPCErrors> {
         //如果msg已经包含了完整的消息对象，则直接返回，否则从named_store中加载消息对象
         if let Some(msg) = self.msg.as_ref() {
             return Ok(msg.clone());
         }
-
-        let msg_id = self.record.msg_id.clone();
-        let runtime = get_buckyos_api_runtime()?;
-        let named_store = runtime.get_named_store().await?;
-        let msg_json = named_store.get_object(&msg_id).await.map_err(|error| {
-            RPCErrors::ReasonError(format!(
-                "Failed to load message {} from named_store: {}",
-                msg_id.to_string(),
-                error
-            ))
-        })?;
-        serde_json::from_str::<MsgObject>(&msg_json).map_err(|error| {
-            RPCErrors::ReasonError(format!(
-                "Failed to parse message {} from named_store: {}",
-                msg_id.to_string(),
-                error
-            ))
-        })
+        load_msg_from_named_store(&self.record.msg_id).await
     }
 
+    /// The DID a reply should target: group messages reply to the group `to`,
+    /// everything else replies to the source endpoint `from`.
     pub fn get_target_did(&self) -> DID {
         match self.record.msg_kind {
             MsgObjKind::GroupMsg => self.record.to.clone(),
             _ => self.record.from.clone(),
         }
     }
+}
 
-    pub fn get_msg_tunnel_ui_id(&self) -> String {
-        if let Some(route) = &self.record.route {
-            if let Some(tunnel_did) = &route.tunnel_did {
-                return tunnel_did.id.clone();
-            }
+impl DeliveryRecordWithObject {
+    pub async fn get_msg(&self) -> std::result::Result<MsgObject, RPCErrors> {
+        if let Some(msg) = self.msg.as_ref() {
+            return Ok(msg.clone());
         }
-
-        return "default".to_string();
+        load_msg_from_named_store(&self.record.envelope.msg_id).await
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct MsgRecordPage {
+pub struct MailboxRecordPage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<MsgRecordWithObject>,
+    pub items: Vec<MailboxRecordWithObject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor_sort_key: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor_record_id: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Session projection — the only read surface for UI/Agent conversation views.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionSummary {
+    pub session_id: String,
+    /// Latest mailbox record of the session (message object attached when the
+    /// caller asked for it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_record: Option<MailboxRecordWithObject>,
+    #[serde(default)]
+    pub unread_count: u64,
+    pub updated_at_ms: u64,
+    /// Last effective message activity (`chat` / `group_msg` / `deliver`
+    /// records); 0 for sessions without any such record. For registered
+    /// empty sessions this is the registration time.
+    #[serde(default)]
+    pub last_activity_ms: u64,
+    /// Number of visible `REQUEST_BOX` records in the session.
+    #[serde(default)]
+    pub request_count: u64,
+    #[serde(default)]
+    pub lifecycle: SessionLifecycle,
+    /// Owner-scoped session metadata when a row exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<OwnerSessionState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SessionSummaryPage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<SessionSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor_updated_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMessageDirection {
+    In,
+    Out,
+}
+
+/// Aggregated delivery progress of one outbound message:
+/// all targets SENT → delivered; any WAIT/SENDING → sending;
+/// some DEAD/FAILED → partial_failed; all DEAD → failed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionDeliveryOverall {
+    Sending,
+    Delivered,
+    PartialFailed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionDeliveryTarget {
+    pub target_did: DID,
+    pub state: DeliveryState,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_msg_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<DeliveryError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionDeliveryView {
+    pub overall: SessionDeliveryOverall,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub per_target: Vec<SessionDeliveryTarget>,
+}
+
+/// One timeline entry of `list_session`. Inbound entries carry the owner's
+/// `recipient_state`; outbound entries carry the aggregated delivery view. The
+/// UI never reads the delivery queue directly.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionMessageItem {
+    pub record_id: String,
+    pub msg_id: ObjId,
+    pub direction: SessionMessageDirection,
+    pub box_kind: MailboxKind,
+    pub sort_key: u64,
+    pub from: DID,
+    pub to: DID,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient_state: Option<RecipientState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<SessionDeliveryView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msg: Option<MsgObject>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct SessionMessagePage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<SessionMessageItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor_sort_key: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -688,14 +1433,10 @@ pub struct DispatchResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PostSendDelivery {
-    pub tunnel_did: DID,
-    pub record_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_did: Option<DID>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub priority: Option<i32>,
+    pub delivery_id: String,
+    pub transport_did: DID,
+    pub target_did: DID,
+    pub transport: TransportKind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -706,6 +1447,22 @@ pub struct PostSendResult {
     pub deliveries: Vec<PostSendDelivery>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Whether a message sent with this envelope can later be replaced in place
+/// by its sender (`relates_to = edit`) at every target it is delivered to.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct MsgEditCapability {
+    pub editable: bool,
+    /// Why not, e.g. `tunnel:telegram unsupported`, `group edit window`, `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Platform / group edit window, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_window_ms: Option<u64>,
+    /// Attachments cannot be replaced in place.
+    #[serde(default)]
+    pub text_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -730,15 +1487,15 @@ pub struct AccountBinding {
     pub platform: String,
     pub account_id: String,
     pub display_id: String,
-    /// Stable short tunnel id (e.g. `tg-main`). This is NOT the tunnel box-owner
-    /// DID; the routing DID lives in `meta["message_tunnel_did"]`.
-    pub tunnel_id: String,
+    /// Stable short tunnel instance id (e.g. `tg-main-tunnel`). This is NOT the
+    /// transport DID; it is the registry key embedded in shadow endpoint DIDs.
+    pub tunnel_instance_id: String,
     /// Platform entity kind for the bound endpoint: `user`/`group`/`channel`/`addr`.
     /// Empty for legacy/zone-user bindings that are not message-tunnel endpoints.
     #[serde(default)]
     pub account_type: String,
-    /// Second-level message-tunnel endpoint DID
-    /// (`did:msgtunnel:<encoded_account_id>.<account_type>.<tunnel_id>`).
+    /// Local shadow endpoint DID
+    /// (`did:msgtunnel:<encoded_account_id>.<account_type>.<tunnel_instance_id>`).
     /// `None` for bindings that do not project a tunnel endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_did: Option<DID>,
@@ -762,7 +1519,9 @@ pub enum AccessGroupLevel {
     Block,
     Stranger,
     Temporary,
-    Friend,
+    /// Messages go straight to the INBOX. Delivery policy only; friendship is
+    /// `Contact.friend_state`.
+    Allow,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -787,10 +1546,15 @@ pub struct Contact {
     pub access_level: AccessGroupLevel,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub temp_grants: Vec<TemporaryGrant>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub groups: Vec<String>,
+    #[serde(default)]
+    pub friend_state: FriendState,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Source groups (`type:<user type>` / `group:<id>`) that project this Zone
+    /// user into the owner's address book. Non-empty means the entry is read
+    /// only: the owner can add a note or block it, not edit or remove it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projected_from: Vec<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -815,8 +1579,6 @@ pub struct ImportContactEntry {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<AccountBinding>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub groups: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }
@@ -849,10 +1611,6 @@ pub struct ContactPatch {
     pub source: Option<ContactSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_verified: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub groups: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tags: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -877,6 +1635,11 @@ pub struct ContactQuery {
     pub source: Option<ContactSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_level: Option<AccessGroupLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub friend_state: Option<FriendState>,
+    /// Exact tag the contact must carry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyword: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -939,11 +1702,41 @@ impl MsgCenterPostSendReq {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MsgCenterGetNextReq {
+pub struct MsgCenterGetEditCapabilityReq {
+    pub msg: MsgObject,
+}
+
+impl MsgCenterGetEditCapabilityReq {
+    pub fn new(msg: MsgObject) -> Self {
+        Self { msg }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterGetEditCapabilityReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterListMailboxesReq {
     pub owner: DID,
-    pub box_kind: BoxKind,
+    pub box_kind: MailboxKind,
+}
+
+impl MsgCenterListMailboxesReq {
+    pub fn new(owner: DID, box_kind: MailboxKind) -> Self {
+        Self { owner, box_kind }
+    }
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterListMailboxesReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterGetNextReq {
+    pub mailbox: MailboxAddress,
+    pub box_kind: MailboxKind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub state_filter: Option<Vec<MsgState>>,
+    pub state_filter: Option<Vec<RecipientState>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_on_take: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -952,14 +1745,14 @@ pub struct MsgCenterGetNextReq {
 
 impl MsgCenterGetNextReq {
     pub fn new(
-        owner: DID,
-        box_kind: BoxKind,
-        state_filter: Option<Vec<MsgState>>,
+        mailbox: MailboxAddress,
+        box_kind: MailboxKind,
+        state_filter: Option<Vec<RecipientState>>,
         lock_on_take: Option<bool>,
         with_object: Option<bool>,
     ) -> Self {
         Self {
-            owner,
+            mailbox,
             box_kind,
             state_filter,
             lock_on_take,
@@ -972,12 +1765,37 @@ impl MsgCenterGetNextReq {
     }
 }
 
+/// Executor-only: take the next due delivery task from a transport's
+/// DELIVERY_QUEUE (`WAIT` whose retry time has come, CAS to `SENDING`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterGetNextDeliveryReq {
+    pub transport_did: DID,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_on_take: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with_object: Option<bool>,
+}
+
+impl MsgCenterGetNextDeliveryReq {
+    pub fn new(transport_did: DID, lock_on_take: Option<bool>, with_object: Option<bool>) -> Self {
+        Self {
+            transport_did,
+            lock_on_take,
+            with_object,
+        }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterGetNextDeliveryReq")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MsgCenterPeekBoxReq {
-    pub owner: DID,
-    pub box_kind: BoxKind,
+    pub mailbox: MailboxAddress,
+    pub box_kind: MailboxKind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub state_filter: Option<Vec<MsgState>>,
+    pub state_filter: Option<Vec<RecipientState>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -986,14 +1804,14 @@ pub struct MsgCenterPeekBoxReq {
 
 impl MsgCenterPeekBoxReq {
     pub fn new(
-        owner: DID,
-        box_kind: BoxKind,
-        state_filter: Option<Vec<MsgState>>,
+        mailbox: MailboxAddress,
+        box_kind: MailboxKind,
+        state_filter: Option<Vec<RecipientState>>,
         limit: Option<usize>,
         with_object: Option<bool>,
     ) -> Self {
         Self {
-            owner,
+            mailbox,
             box_kind,
             state_filter,
             limit,
@@ -1008,10 +1826,10 @@ impl MsgCenterPeekBoxReq {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MsgCenterListBoxByTimeReq {
-    pub owner: DID,
-    pub box_kind: BoxKind,
+    pub mailbox: MailboxAddress,
+    pub box_kind: MailboxKind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub state_filter: Option<Vec<MsgState>>,
+    pub state_filter: Option<Vec<RecipientState>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1026,9 +1844,9 @@ pub struct MsgCenterListBoxByTimeReq {
 
 impl MsgCenterListBoxByTimeReq {
     pub fn new(
-        owner: DID,
-        box_kind: BoxKind,
-        state_filter: Option<Vec<MsgState>>,
+        mailbox: MailboxAddress,
+        box_kind: MailboxKind,
+        state_filter: Option<Vec<RecipientState>>,
         limit: Option<usize>,
         cursor_sort_key: Option<u64>,
         cursor_record_id: Option<String>,
@@ -1036,7 +1854,7 @@ impl MsgCenterListBoxByTimeReq {
         with_object: Option<bool>,
     ) -> Self {
         Self {
-            owner,
+            mailbox,
             box_kind,
             state_filter,
             limit,
@@ -1053,21 +1871,122 @@ impl MsgCenterListBoxByTimeReq {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MsgCenterUpdateRecordUiSessionReq {
-    pub record_id: String,
-    pub ui_session_id: String,
+pub struct MsgCenterListSessionsReq {
+    pub owner: DID,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// Cursor value of the selected `order_by` key (`updated_at_ms` or
+    /// `last_activity_ms` of the last item of the previous page).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_updated_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with_object: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<SessionListLifecycleFilter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_by: Option<SessionListOrder>,
 }
 
-impl MsgCenterUpdateRecordUiSessionReq {
-    pub fn new(record_id: String, ui_session_id: String) -> Self {
+impl MsgCenterListSessionsReq {
+    pub fn new(
+        owner: DID,
+        limit: Option<usize>,
+        cursor_updated_at_ms: Option<u64>,
+        cursor_session_id: Option<String>,
+        with_object: Option<bool>,
+    ) -> Self {
         Self {
-            record_id,
-            ui_session_id,
+            owner,
+            limit,
+            cursor_updated_at_ms,
+            cursor_session_id,
+            with_object,
+            lifecycle: None,
+            order_by: None,
         }
     }
 
     pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
-        parse_from_json(value, "MsgCenterUpdateRecordUiSessionReq")
+        parse_from_json(value, "MsgCenterListSessionsReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterListSessionReq {
+    pub owner: DID,
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_sort_key: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_record_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub descending: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with_object: Option<bool>,
+}
+
+impl MsgCenterListSessionReq {
+    pub fn new(
+        owner: DID,
+        session_id: String,
+        limit: Option<usize>,
+        cursor_sort_key: Option<u64>,
+        cursor_record_id: Option<String>,
+        descending: Option<bool>,
+        with_object: Option<bool>,
+    ) -> Self {
+        Self {
+            owner,
+            session_id,
+            limit,
+            cursor_sort_key,
+            cursor_record_id,
+            descending,
+            with_object,
+        }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterListSessionReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterUpdateRecordSessionReq {
+    pub record_id: String,
+    pub session_id: String,
+}
+
+impl MsgCenterUpdateRecordSessionReq {
+    pub fn new(record_id: String, session_id: String) -> Self {
+        Self {
+            record_id,
+            session_id,
+        }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterUpdateRecordSessionReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterMoveRecordReq {
+    pub record_id: String,
+    pub mailbox: MailboxAddress,
+}
+
+impl MsgCenterMoveRecordReq {
+    pub fn new(record_id: String, mailbox: MailboxAddress) -> Self {
+        Self { record_id, mailbox }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterMoveRecordReq")
     }
 }
 
@@ -1076,6 +1995,10 @@ pub struct MsgCenterUpdateUiSessionStateReq {
     pub session_id: String,
     pub key: String,
     pub value: Value,
+    /// When set, the state is stored in the owner-scoped table
+    /// `(owner, session_id, key)` and the caller must be that owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<DID>,
 }
 
 impl MsgCenterUpdateUiSessionStateReq {
@@ -1084,6 +2007,7 @@ impl MsgCenterUpdateUiSessionStateReq {
             session_id,
             key,
             value,
+            owner: None,
         }
     }
 
@@ -1096,11 +2020,17 @@ impl MsgCenterUpdateUiSessionStateReq {
 pub struct MsgCenterGetUiSessionStateReq {
     pub session_id: String,
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<DID>,
 }
 
 impl MsgCenterGetUiSessionStateReq {
     pub fn new(session_id: String, key: String) -> Self {
-        Self { session_id, key }
+        Self {
+            session_id,
+            key,
+            owner: None,
+        }
     }
 
     pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
@@ -1111,11 +2041,16 @@ impl MsgCenterGetUiSessionStateReq {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MsgCenterListUiSessionStateReq {
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<DID>,
 }
 
 impl MsgCenterListUiSessionStateReq {
     pub fn new(session_id: String) -> Self {
-        Self { session_id }
+        Self {
+            session_id,
+            owner: None,
+        }
     }
 
     pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
@@ -1124,19 +2059,230 @@ impl MsgCenterListUiSessionStateReq {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MsgCenterOpenAppSessionReq {
+    pub owner: DID,
+    pub app_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_did: Option<DID>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mode: Option<SessionMemoryMode>,
+}
+
+impl MsgCenterOpenAppSessionReq {
+    pub fn new(owner: DID, app_id: String, peer_did: DID) -> Self {
+        Self {
+            owner,
+            app_id,
+            peer_did: Some(peer_did),
+            session_id: None,
+            conversation_key: None,
+            title: None,
+            memory_mode: None,
+        }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterOpenAppSessionReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MsgCenterGetAppRequestReq {
+    pub owner: DID,
+    pub app_id: String,
+    pub session_id: String,
+    pub request_id: String,
+}
+
+impl MsgCenterGetAppRequestReq {
+    pub fn new(owner: DID, app_id: String, session_id: String, request_id: String) -> Self {
+        Self { owner, app_id, session_id, request_id }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterGetAppRequestReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterSendAppRequestReq {
+    #[serde(flatten)]
+    pub request: MsgCenterGetAppRequestReq,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+impl MsgCenterSendAppRequestReq {
+    pub fn new(request: MsgCenterGetAppRequestReq, text: String, attachments: Vec<String>) -> Self {
+        Self { request, text, attachments }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterSendAppRequestReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppConversationError {
+    InvalidParams,
+    NotFound,
+    Denied,
+    Archived,
+    Deleted,
+    MemoryModeConflict,
+    Conflict,
+    Unavailable,
+    Busy,
+    DeliveryFailed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum AppConversationReply<T> {
+    Ok(T),
+    Error { error: AppConversationError, retryable: bool },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OpenedAppSession {
+    pub session: OwnerSessionState,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppRequestStatus {
+    NotFound,
+    Accepted,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AppRequestReceipt {
+    pub request_id: String,
+    pub status: AppRequestStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<ObjId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<AppConversationError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+}
+
+/// `msg.create_session`: register an empty owner-local session before its
+/// first message. `session_id` may be supplied by the caller for idempotent
+/// retries; otherwise the service allocates a random UUID.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterCreateSessionReq {
+    pub owner: DID,
+    pub peer_did: DID,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// Also make it the owner's default conversation with the peer.
+    #[serde(default)]
+    pub set_default: bool,
+    #[serde(default, skip_serializing_if = "SessionMemoryMode::is_normal")]
+    pub memory_mode: SessionMemoryMode,
+}
+
+impl MsgCenterCreateSessionReq {
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterCreateSessionReq")
+    }
+}
+
+/// `msg.list_conversations`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterListConversationsReq {
+    pub owner: DID,
+    pub peer_did: DID,
+}
+
+impl MsgCenterListConversationsReq {
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterListConversationsReq")
+    }
+}
+
+/// `msg.get_default_session`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterGetDefaultSessionReq {
+    pub owner: DID,
+    pub peer_did: DID,
+    /// A native session the owner can write in, also while the default one
+    /// is a tunnel conversation (the default stays).
+    #[serde(default)]
+    pub native: bool,
+}
+
+impl MsgCenterGetDefaultSessionReq {
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterGetDefaultSessionReq")
+    }
+}
+
+/// `msg.set_default_session`: `to` and `to_session` name one of the owner's
+/// conversations with the peer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterSetDefaultSessionReq {
+    pub owner: DID,
+    pub peer_did: DID,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_session: Option<String>,
+}
+
+impl MsgCenterSetDefaultSessionReq {
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterSetDefaultSessionReq")
+    }
+}
+
+/// Owner-scoped session reference used by archive / restore / delete /
+/// get_session_state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterSessionRefReq {
+    pub owner: DID,
+    pub session_id: String,
+}
+
+impl MsgCenterSessionRefReq {
+    pub fn new(owner: DID, session_id: String) -> Self {
+        Self { owner, session_id }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterSessionRefReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MsgCenterUpdateRecordStateReq {
     pub record_id: String,
-    pub new_state: MsgState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    pub new_state: RecipientState,
 }
 
 impl MsgCenterUpdateRecordStateReq {
-    pub fn new(record_id: String, new_state: MsgState, reason: Option<String>) -> Self {
+    pub fn new(record_id: String, new_state: RecipientState) -> Self {
         Self {
             record_id,
             new_state,
-            reason,
         }
     }
 
@@ -1147,13 +2293,16 @@ impl MsgCenterUpdateRecordStateReq {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MsgCenterReportDeliveryReq {
-    pub record_id: String,
+    pub delivery_id: String,
     pub result: DeliveryReportResult,
 }
 
 impl MsgCenterReportDeliveryReq {
-    pub fn new(record_id: String, result: DeliveryReportResult) -> Self {
-        Self { record_id, result }
+    pub fn new(delivery_id: String, result: DeliveryReportResult) -> Self {
+        Self {
+            delivery_id,
+            result,
+        }
     }
 
     pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
@@ -1298,15 +2447,15 @@ impl MsgCenterResolveDidReq {
     }
 }
 
-/// Construct (or look up) the second-level endpoint DID for a platform account.
-/// Deterministic: same `(platform, account_id, account_type, tunnel_id)` always
-/// yields the same `did:msgtunnel:*`.
+/// Construct (or look up) the local shadow endpoint DID for a platform account.
+/// Deterministic: same `(platform, account_id, account_type, tunnel_instance_id)`
+/// always yields the same `did:msgtunnel:*`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MsgCenterResolveEndpointDidReq {
     pub platform: String,
     pub account_id: String,
     pub account_type: String,
-    pub tunnel_id: String,
+    pub tunnel_instance_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_mgr_owner: Option<DID>,
 }
@@ -1316,14 +2465,14 @@ impl MsgCenterResolveEndpointDidReq {
         platform: String,
         account_id: String,
         account_type: String,
-        tunnel_id: String,
+        tunnel_instance_id: String,
         contact_mgr_owner: Option<DID>,
     ) -> Self {
         Self {
             platform,
             account_id,
             account_type,
-            tunnel_id,
+            tunnel_instance_id,
             contact_mgr_owner,
         }
     }
@@ -1333,9 +2482,11 @@ impl MsgCenterResolveEndpointDidReq {
     }
 }
 
-/// Construction-time target resolver: pick the endpoint DID for a canonical
-/// contact DID + selector (tunnel_id, then platform). Fails when the selector
-/// does not match exactly one binding — no fallback.
+/// UI/contact-view helper: pick the endpoint DID for a canonical contact DID +
+/// selector (tunnel_instance_id, then platform). Fails when the selector does
+/// not match exactly one binding — no fallback. This is a construction-time
+/// aid for explicit user selection; it is never part of the send path
+/// (`post_send` only accepts already-determined DIDs).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MsgCenterResolveTargetReq {
     pub contact_did: DID,
@@ -1759,20 +2910,64 @@ impl MsgCenterClient {
         }
     }
 
-    pub async fn get_next(
+    pub async fn get_edit_capability(
+        &self,
+        msg: MsgObject,
+    ) -> std::result::Result<MsgEditCapability, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                let ctx = RPCContext::default();
+                handler.handle_get_edit_capability(msg, ctx).await
+            }
+            Self::KRPC(client) => {
+                let req = MsgCenterGetEditCapabilityReq::new(msg);
+                let req_json = serialize_to_json(&req, "MsgCenterGetEditCapabilityReq")?;
+                let result = client
+                    .call(METHOD_MSG_GET_EDIT_CAPABILITY, req_json)
+                    .await?;
+                parse_rpc_response(result, "MsgEditCapability")
+            }
+        }
+    }
+
+    pub async fn list_mailboxes(
         &self,
         owner: DID,
-        box_kind: BoxKind,
-        state_filter: Option<Vec<MsgState>>,
+        box_kind: MailboxKind,
+    ) -> std::result::Result<Vec<MailboxAddress>, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_list_mailboxes(owner, box_kind, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req = MsgCenterListMailboxesReq::new(owner, box_kind);
+                let value = client
+                    .call(
+                        METHOD_MSG_LIST_MAILBOXES,
+                        serialize_to_json(&req, "MsgCenterListMailboxesReq")?,
+                    )
+                    .await?;
+                parse_rpc_response(value, "Vec<MailboxAddress>")
+            }
+        }
+    }
+
+    pub async fn get_next(
+        &self,
+        mailbox: MailboxAddress,
+        box_kind: MailboxKind,
+        state_filter: Option<Vec<RecipientState>>,
         lock_on_take: Option<bool>,
         with_object: Option<bool>,
-    ) -> std::result::Result<Option<MsgRecordWithObject>, RPCErrors> {
+    ) -> std::result::Result<Option<MailboxRecordWithObject>, RPCErrors> {
         match self {
             Self::InProcess(handler) => {
                 let ctx = RPCContext::default();
                 handler
                     .handle_get_next(
-                        owner,
+                        mailbox,
                         box_kind,
                         state_filter,
                         lock_on_take,
@@ -1783,7 +2978,7 @@ impl MsgCenterClient {
             }
             Self::KRPC(client) => {
                 let req = MsgCenterGetNextReq::new(
-                    owner,
+                    mailbox,
                     box_kind,
                     state_filter,
                     lock_on_take,
@@ -1791,53 +2986,78 @@ impl MsgCenterClient {
                 );
                 let req_json = serialize_to_json(&req, "MsgCenterGetNextReq")?;
                 let result = client.call(METHOD_MSG_GET_NEXT, req_json).await?;
-                parse_optional_rpc_response(result, "MsgRecordWithObject")
+                parse_optional_rpc_response(result, "MailboxRecordWithObject")
+            }
+        }
+    }
+
+    /// Executor-only: take the next due delivery task from `transport_did`'s
+    /// DELIVERY_QUEUE. `lock_on_take` (default true) CAS-moves WAIT → SENDING.
+    pub async fn get_next_delivery(
+        &self,
+        transport_did: DID,
+        lock_on_take: Option<bool>,
+        with_object: Option<bool>,
+    ) -> std::result::Result<Option<DeliveryRecordWithObject>, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                let ctx = RPCContext::default();
+                handler
+                    .handle_get_next_delivery(transport_did, lock_on_take, with_object, ctx)
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req =
+                    MsgCenterGetNextDeliveryReq::new(transport_did, lock_on_take, with_object);
+                let req_json = serialize_to_json(&req, "MsgCenterGetNextDeliveryReq")?;
+                let result = client.call(METHOD_MSG_GET_NEXT_DELIVERY, req_json).await?;
+                parse_optional_rpc_response(result, "DeliveryRecordWithObject")
             }
         }
     }
 
     pub async fn peek_box(
         &self,
-        owner: DID,
-        box_kind: BoxKind,
-        state_filter: Option<Vec<MsgState>>,
+        mailbox: MailboxAddress,
+        box_kind: MailboxKind,
+        state_filter: Option<Vec<RecipientState>>,
         limit: Option<usize>,
         with_object: Option<bool>,
-    ) -> std::result::Result<Vec<MsgRecordWithObject>, RPCErrors> {
+    ) -> std::result::Result<Vec<MailboxRecordWithObject>, RPCErrors> {
         match self {
             Self::InProcess(handler) => {
                 let ctx = RPCContext::default();
                 handler
-                    .handle_peek_box(owner, box_kind, state_filter, limit, with_object, ctx)
+                    .handle_peek_box(mailbox, box_kind, state_filter, limit, with_object, ctx)
                     .await
             }
             Self::KRPC(client) => {
                 let req =
-                    MsgCenterPeekBoxReq::new(owner, box_kind, state_filter, limit, with_object);
+                    MsgCenterPeekBoxReq::new(mailbox, box_kind, state_filter, limit, with_object);
                 let req_json = serialize_to_json(&req, "MsgCenterPeekBoxReq")?;
                 let result = client.call(METHOD_MSG_PEEK_BOX, req_json).await?;
-                parse_rpc_response(result, "Vec<MsgRecordWithObject>")
+                parse_rpc_response(result, "Vec<MailboxRecordWithObject>")
             }
         }
     }
 
     pub async fn list_box_by_time(
         &self,
-        owner: DID,
-        box_kind: BoxKind,
-        state_filter: Option<Vec<MsgState>>,
+        mailbox: MailboxAddress,
+        box_kind: MailboxKind,
+        state_filter: Option<Vec<RecipientState>>,
         limit: Option<usize>,
         cursor_sort_key: Option<u64>,
         cursor_record_id: Option<String>,
         descending: Option<bool>,
         with_object: Option<bool>,
-    ) -> std::result::Result<MsgRecordPage, RPCErrors> {
+    ) -> std::result::Result<MailboxRecordPage, RPCErrors> {
         match self {
             Self::InProcess(handler) => {
                 let ctx = RPCContext::default();
                 handler
                     .handle_list_box_by_time(
-                        owner,
+                        mailbox,
                         box_kind,
                         state_filter,
                         limit,
@@ -1851,7 +3071,7 @@ impl MsgCenterClient {
             }
             Self::KRPC(client) => {
                 let req = MsgCenterListBoxByTimeReq::new(
-                    owner,
+                    mailbox,
                     box_kind,
                     state_filter,
                     limit,
@@ -1862,7 +3082,339 @@ impl MsgCenterClient {
                 );
                 let req_json = serialize_to_json(&req, "MsgCenterListBoxByTimeReq")?;
                 let result = client.call(METHOD_MSG_LIST_BOX_BY_TIME, req_json).await?;
-                parse_rpc_response(result, "MsgRecordPage")
+                parse_rpc_response(result, "MailboxRecordPage")
+            }
+        }
+    }
+
+    /// Session projection: list the owner's sessions ordered by last activity.
+    pub async fn list_sessions(
+        &self,
+        owner: DID,
+        limit: Option<usize>,
+        cursor_updated_at_ms: Option<u64>,
+        cursor_session_id: Option<String>,
+        with_object: Option<bool>,
+    ) -> std::result::Result<SessionSummaryPage, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                let ctx = RPCContext::default();
+                handler
+                    .handle_list_sessions(
+                        owner,
+                        limit,
+                        cursor_updated_at_ms,
+                        cursor_session_id,
+                        with_object,
+                        None,
+                        None,
+                        ctx,
+                    )
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req = MsgCenterListSessionsReq::new(
+                    owner,
+                    limit,
+                    cursor_updated_at_ms,
+                    cursor_session_id,
+                    with_object,
+                );
+                let req_json = serialize_to_json(&req, "MsgCenterListSessionsReq")?;
+                let result = client.call(METHOD_MSG_LIST_SESSIONS, req_json).await?;
+                parse_rpc_response(result, "SessionSummaryPage")
+            }
+        }
+    }
+
+    /// `list_sessions` with lifecycle filter and ordering (UI session list).
+    pub async fn list_sessions_with_options(
+        &self,
+        req: MsgCenterListSessionsReq,
+    ) -> std::result::Result<SessionSummaryPage, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                let ctx = RPCContext::default();
+                handler
+                    .handle_list_sessions(
+                        req.owner,
+                        req.limit,
+                        req.cursor_updated_at_ms,
+                        req.cursor_session_id,
+                        req.with_object,
+                        req.lifecycle,
+                        req.order_by,
+                        ctx,
+                    )
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterListSessionsReq")?;
+                let result = client.call(METHOD_MSG_LIST_SESSIONS, req_json).await?;
+                parse_rpc_response(result, "SessionSummaryPage")
+            }
+        }
+    }
+
+    pub async fn open_app_session(
+        &self,
+        req: MsgCenterOpenAppSessionReq,
+    ) -> std::result::Result<AppConversationReply<OpenedAppSession>, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => handler.handle_open_app_session(req, RPCContext::default()).await,
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterOpenAppSessionReq")?;
+                let result = client.call(METHOD_MSG_OPEN_APP_SESSION, req_json).await?;
+                parse_rpc_response(result, "AppConversationReply<OpenedAppSession>")
+            }
+        }
+    }
+
+    pub async fn send_app_request(
+        &self,
+        req: MsgCenterSendAppRequestReq,
+    ) -> std::result::Result<AppConversationReply<AppRequestReceipt>, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => handler.handle_send_app_request(req, RPCContext::default()).await,
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterSendAppRequestReq")?;
+                let result = client.call(METHOD_MSG_SEND_APP_REQUEST, req_json).await?;
+                parse_rpc_response(result, "AppConversationReply<AppRequestReceipt>")
+            }
+        }
+    }
+
+    pub async fn get_app_request(
+        &self,
+        req: MsgCenterGetAppRequestReq,
+    ) -> std::result::Result<AppConversationReply<AppRequestReceipt>, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => handler.handle_get_app_request(req, RPCContext::default()).await,
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterGetAppRequestReq")?;
+                let result = client.call(METHOD_MSG_GET_APP_REQUEST, req_json).await?;
+                parse_rpc_response(result, "AppConversationReply<AppRequestReceipt>")
+            }
+        }
+    }
+
+    pub async fn create_session(
+        &self,
+        req: MsgCenterCreateSessionReq,
+    ) -> std::result::Result<OwnerSessionState, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_create_session(req, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterCreateSessionReq")?;
+                let result = client.call(METHOD_MSG_CREATE_SESSION, req_json).await?;
+                parse_rpc_response(result, "OwnerSessionState")
+            }
+        }
+    }
+
+    pub async fn archive_session(
+        &self,
+        owner: DID,
+        session_id: String,
+    ) -> std::result::Result<OwnerSessionState, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_archive_session(owner, session_id, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req = MsgCenterSessionRefReq::new(owner, session_id);
+                let req_json = serialize_to_json(&req, "MsgCenterSessionRefReq")?;
+                let result = client.call(METHOD_MSG_ARCHIVE_SESSION, req_json).await?;
+                parse_rpc_response(result, "OwnerSessionState")
+            }
+        }
+    }
+
+    pub async fn restore_session(
+        &self,
+        owner: DID,
+        session_id: String,
+    ) -> std::result::Result<OwnerSessionState, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_restore_session(owner, session_id, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req = MsgCenterSessionRefReq::new(owner, session_id);
+                let req_json = serialize_to_json(&req, "MsgCenterSessionRefReq")?;
+                let result = client.call(METHOD_MSG_RESTORE_SESSION, req_json).await?;
+                parse_rpc_response(result, "OwnerSessionState")
+            }
+        }
+    }
+
+    pub async fn delete_session(
+        &self,
+        owner: DID,
+        session_id: String,
+    ) -> std::result::Result<OwnerSessionState, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_delete_session(owner, session_id, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req = MsgCenterSessionRefReq::new(owner, session_id);
+                let req_json = serialize_to_json(&req, "MsgCenterSessionRefReq")?;
+                let result = client.call(METHOD_MSG_DELETE_SESSION, req_json).await?;
+                parse_rpc_response(result, "OwnerSessionState")
+            }
+        }
+    }
+
+    pub async fn clear_session(
+        &self,
+        owner: DID,
+        session_id: String,
+    ) -> std::result::Result<OwnerSessionState, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_clear_session(owner, session_id, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req = MsgCenterSessionRefReq::new(owner, session_id);
+                let req_json = serialize_to_json(&req, "MsgCenterSessionRefReq")?;
+                let result = client.call(METHOD_MSG_CLEAR_SESSION, req_json).await?;
+                parse_rpc_response(result, "OwnerSessionState")
+            }
+        }
+    }
+
+    pub async fn get_session_state(
+        &self,
+        owner: DID,
+        session_id: String,
+    ) -> std::result::Result<Option<OwnerSessionState>, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_get_session_state(owner, session_id, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req = MsgCenterSessionRefReq::new(owner, session_id);
+                let req_json = serialize_to_json(&req, "MsgCenterSessionRefReq")?;
+                let result = client.call(METHOD_MSG_GET_SESSION_STATE, req_json).await?;
+                parse_rpc_response(result, "Option<OwnerSessionState>")
+            }
+        }
+    }
+
+    pub async fn list_conversations(
+        &self,
+        req: MsgCenterListConversationsReq,
+    ) -> std::result::Result<PeerConversations, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_list_conversations(req, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterListConversationsReq")?;
+                let result = client.call(METHOD_MSG_LIST_CONVERSATIONS, req_json).await?;
+                parse_rpc_response(result, "PeerConversations")
+            }
+        }
+    }
+
+    /// There always is one: without a default the service picks the owner's
+    /// earliest chat with the peer, else (or after the default was deleted)
+    /// creates one.
+    pub async fn get_default_session(
+        &self,
+        req: MsgCenterGetDefaultSessionReq,
+    ) -> std::result::Result<DefaultSession, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_get_default_session(req, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterGetDefaultSessionReq")?;
+                let result = client.call(METHOD_MSG_GET_DEFAULT_SESSION, req_json).await?;
+                parse_rpc_response(result, "DefaultSession")
+            }
+        }
+    }
+
+    pub async fn set_default_session(
+        &self,
+        req: MsgCenterSetDefaultSessionReq,
+    ) -> std::result::Result<DefaultSession, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_set_default_session(req, RPCContext::default())
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterSetDefaultSessionReq")?;
+                let result = client.call(METHOD_MSG_SET_DEFAULT_SESSION, req_json).await?;
+                parse_rpc_response(result, "DefaultSession")
+            }
+        }
+    }
+
+    /// Session projection: one merged timeline (inbound + outbound + aggregated
+    /// delivery state) for a single session. The only conversation read a UI
+    /// needs.
+    pub async fn list_session(
+        &self,
+        owner: DID,
+        session_id: String,
+        limit: Option<usize>,
+        cursor_sort_key: Option<u64>,
+        cursor_record_id: Option<String>,
+        descending: Option<bool>,
+        with_object: Option<bool>,
+    ) -> std::result::Result<SessionMessagePage, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                let ctx = RPCContext::default();
+                handler
+                    .handle_list_session(
+                        owner,
+                        session_id,
+                        limit,
+                        cursor_sort_key,
+                        cursor_record_id,
+                        descending,
+                        with_object,
+                        ctx,
+                    )
+                    .await
+            }
+            Self::KRPC(client) => {
+                let req = MsgCenterListSessionReq::new(
+                    owner,
+                    session_id,
+                    limit,
+                    cursor_sort_key,
+                    cursor_record_id,
+                    descending,
+                    with_object,
+                );
+                let req_json = serialize_to_json(&req, "MsgCenterListSessionReq")?;
+                let result = client.call(METHOD_MSG_LIST_SESSION, req_json).await?;
+                parse_rpc_response(result, "SessionMessagePage")
             }
         }
     }
@@ -1870,67 +3422,85 @@ impl MsgCenterClient {
     pub async fn update_record_state(
         &self,
         record_id: String,
-        new_state: MsgState,
-        reason: Option<String>,
-    ) -> std::result::Result<MsgRecord, RPCErrors> {
+        new_state: RecipientState,
+    ) -> std::result::Result<MailboxRecord, RPCErrors> {
         match self {
             Self::InProcess(handler) => {
                 let ctx = RPCContext::default();
                 handler
-                    .handle_update_record_state(record_id, new_state, reason, ctx)
+                    .handle_update_record_state(record_id, new_state, ctx)
                     .await
             }
             Self::KRPC(client) => {
-                let req = MsgCenterUpdateRecordStateReq::new(record_id, new_state, reason);
+                let req = MsgCenterUpdateRecordStateReq::new(record_id, new_state);
                 let req_json = serialize_to_json(&req, "MsgCenterUpdateRecordStateReq")?;
                 let result = client
                     .call(METHOD_MSG_UPDATE_RECORD_STATE, req_json)
                     .await?;
-                parse_rpc_response(result, "MsgRecord")
+                parse_rpc_response(result, "MailboxRecord")
             }
         }
     }
 
-    pub async fn update_record_ui_session(
+    pub async fn update_record_session(
         &self,
         record_id: String,
-        ui_session_id: String,
-    ) -> std::result::Result<MsgRecord, RPCErrors> {
+        session_id: String,
+    ) -> std::result::Result<MailboxRecord, RPCErrors> {
         match self {
             Self::InProcess(handler) => {
                 let ctx = RPCContext::default();
                 handler
-                    .handle_update_record_ui_session(record_id, ui_session_id, ctx)
+                    .handle_update_record_session(record_id, session_id, ctx)
                     .await
             }
             Self::KRPC(client) => {
-                let req = MsgCenterUpdateRecordUiSessionReq::new(record_id, ui_session_id);
-                let req_json = serialize_to_json(&req, "MsgCenterUpdateRecordUiSessionReq")?;
+                let req = MsgCenterUpdateRecordSessionReq::new(record_id, session_id);
+                let req_json = serialize_to_json(&req, "MsgCenterUpdateRecordSessionReq")?;
                 let result = client
-                    .call(METHOD_MSG_UPDATE_RECORD_UI_SESSION, req_json)
+                    .call(METHOD_MSG_UPDATE_RECORD_SESSION, req_json)
                     .await?;
-                parse_rpc_response(result, "MsgRecord")
+                parse_rpc_response(result, "MailboxRecord")
+            }
+        }
+    }
+
+    pub async fn move_record(
+        &self,
+        record_id: String,
+        mailbox: MailboxAddress,
+    ) -> std::result::Result<MailboxRecord, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                let ctx = RPCContext::default();
+                handler.handle_move_record(record_id, mailbox, ctx).await
+            }
+            Self::KRPC(client) => {
+                let req = MsgCenterMoveRecordReq::new(record_id, mailbox);
+                let req_json = serialize_to_json(&req, "MsgCenterMoveRecordReq")?;
+                let result = client.call(METHOD_MSG_MOVE_RECORD, req_json).await?;
+                parse_rpc_response(result, "MailboxRecord")
             }
         }
     }
 
     pub async fn report_delivery(
         &self,
-        record_id: String,
+        delivery_id: String,
         result_payload: DeliveryReportResult,
-    ) -> std::result::Result<MsgRecord, RPCErrors> {
+    ) -> std::result::Result<DeliveryRecord, RPCErrors> {
         match self {
             Self::InProcess(handler) => {
                 let ctx = RPCContext::default();
                 handler
-                    .handle_report_delivery(record_id, result_payload, ctx)
+                    .handle_report_delivery(delivery_id, result_payload, ctx)
                     .await
             }
             Self::KRPC(client) => {
-                let req = MsgCenterReportDeliveryReq::new(record_id, result_payload);
+                let req = MsgCenterReportDeliveryReq::new(delivery_id, result_payload);
                 let req_json = serialize_to_json(&req, "MsgCenterReportDeliveryReq")?;
                 let result = client.call(METHOD_MSG_REPORT_DELIVERY, req_json).await?;
-                parse_rpc_response(result, "MsgRecord")
+                parse_rpc_response(result, "DeliveryRecord")
             }
         }
     }
@@ -1991,7 +3561,7 @@ impl MsgCenterClient {
         &self,
         record_id: String,
         with_object: Option<bool>,
-    ) -> std::result::Result<Option<MsgRecordWithObject>, RPCErrors> {
+    ) -> std::result::Result<Option<MailboxRecordWithObject>, RPCErrors> {
         match self {
             Self::InProcess(handler) => {
                 let ctx = RPCContext::default();
@@ -2001,7 +3571,7 @@ impl MsgCenterClient {
                 let req = MsgCenterGetRecordReq::new(record_id, with_object);
                 let req_json = serialize_to_json(&req, "MsgCenterGetRecordReq")?;
                 let result = client.call(METHOD_MSG_GET_RECORD, req_json).await?;
-                parse_optional_rpc_response(result, "MsgRecordWithObject")
+                parse_optional_rpc_response(result, "MailboxRecordWithObject")
             }
         }
     }
@@ -2039,6 +3609,35 @@ impl MsgCenterClient {
             }
             Self::KRPC(client) => {
                 let req = MsgCenterUpdateUiSessionStateReq::new(session_id, key, value);
+                let req_json = serialize_to_json(&req, "MsgCenterUpdateUiSessionStateReq")?;
+                let result = client
+                    .call(METHOD_UI_SESSION_UPDATE_STATE, req_json)
+                    .await?;
+                parse_rpc_response(result, "UiSessionStateEntry")
+            }
+        }
+    }
+
+    /// Owner-scoped variant of `update_ui_session_state`: the entry is stored
+    /// as `(owner, session_id, key)` and the caller must be allowed to write
+    /// as `owner` (an agent publishes its runtime state under its own DID).
+    pub async fn update_owner_ui_session_state(
+        &self,
+        owner: DID,
+        session_id: String,
+        key: String,
+        value: Value,
+    ) -> std::result::Result<UiSessionStateEntry, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                let ctx = RPCContext::default();
+                handler
+                    .handle_update_owner_ui_session_state(owner, session_id, key, value, ctx)
+                    .await
+            }
+            Self::KRPC(client) => {
+                let mut req = MsgCenterUpdateUiSessionStateReq::new(session_id, key, value);
+                req.owner = Some(owner);
                 let req_json = serialize_to_json(&req, "MsgCenterUpdateUiSessionStateReq")?;
                 let result = client
                     .call(METHOD_UI_SESSION_UPDATE_STATE, req_json)
@@ -2115,13 +3714,13 @@ impl MsgCenterClient {
         }
     }
 
-    /// Construct/look up the second-level endpoint DID for a platform account.
+    /// Construct/look up the local shadow endpoint DID for a platform account.
     pub async fn resolve_endpoint_did(
         &self,
         platform: String,
         account_id: String,
         account_type: String,
-        tunnel_id: String,
+        tunnel_instance_id: String,
         contact_mgr_owner: Option<DID>,
     ) -> std::result::Result<DID, RPCErrors> {
         match self {
@@ -2132,7 +3731,7 @@ impl MsgCenterClient {
                         platform,
                         account_id,
                         account_type,
-                        tunnel_id,
+                        tunnel_instance_id,
                         contact_mgr_owner,
                         ctx,
                     )
@@ -2143,7 +3742,7 @@ impl MsgCenterClient {
                     platform,
                     account_id,
                     account_type,
-                    tunnel_id,
+                    tunnel_instance_id,
                     contact_mgr_owner,
                 );
                 let req_json = serialize_to_json(&req, "MsgCenterResolveEndpointDidReq")?;
@@ -2498,374 +4097,6 @@ impl MsgCenterClient {
         }
     }
 
-    pub async fn group_create(
-        &self,
-        req: crate::group_mgr::GroupCreateReq,
-    ) -> std::result::Result<crate::group_mgr::GroupDoc, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_create(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupCreateReq")?;
-                let result = client.call(METHOD_GROUP_CREATE, req_json).await?;
-                parse_rpc_response(result, "GroupDoc")
-            }
-        }
-    }
-
-    pub async fn group_get_doc(
-        &self,
-        req: crate::group_mgr::GroupGetDocReq,
-    ) -> std::result::Result<Option<crate::group_mgr::GroupDoc>, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_get_doc(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupGetDocReq")?;
-                let result = client.call(METHOD_GROUP_GET_DOC, req_json).await?;
-                parse_optional_rpc_response(result, "GroupDoc")
-            }
-        }
-    }
-
-    pub async fn group_update_profile(
-        &self,
-        req: crate::group_mgr::GroupUpdateProfileReq,
-    ) -> std::result::Result<crate::group_mgr::GroupDoc, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_update_profile(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupUpdateProfileReq")?;
-                let result = client.call(METHOD_GROUP_UPDATE_PROFILE, req_json).await?;
-                parse_rpc_response(result, "GroupDoc")
-            }
-        }
-    }
-
-    pub async fn group_invite_member(
-        &self,
-        req: crate::group_mgr::GroupInviteMemberReq,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_invite_member(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupInviteMemberReq")?;
-                let result = client.call(METHOD_GROUP_INVITE_MEMBER, req_json).await?;
-                parse_rpc_response(result, "GroupMemberRecord")
-            }
-        }
-    }
-
-    pub async fn group_submit_member_proof(
-        &self,
-        req: crate::group_mgr::GroupSubmitMemberProofReq,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_submit_member_proof(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupSubmitMemberProofReq")?;
-                let result = client
-                    .call(METHOD_GROUP_SUBMIT_MEMBER_PROOF, req_json)
-                    .await?;
-                parse_rpc_response(result, "GroupMemberRecord")
-            }
-        }
-    }
-
-    pub async fn group_request_join(
-        &self,
-        req: crate::group_mgr::GroupRequestJoinReq,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_request_join(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupRequestJoinReq")?;
-                let result = client.call(METHOD_GROUP_REQUEST_JOIN, req_json).await?;
-                parse_rpc_response(result, "GroupMemberRecord")
-            }
-        }
-    }
-
-    pub async fn group_approve_member(
-        &self,
-        req: crate::group_mgr::GroupApproveMemberReq,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_approve_member(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupApproveMemberReq")?;
-                let result = client.call(METHOD_GROUP_APPROVE_MEMBER, req_json).await?;
-                parse_rpc_response(result, "GroupMemberRecord")
-            }
-        }
-    }
-
-    pub async fn group_reject_member(
-        &self,
-        req: crate::group_mgr::GroupRejectMemberReq,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_reject_member(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupRejectMemberReq")?;
-                let result = client.call(METHOD_GROUP_REJECT_MEMBER, req_json).await?;
-                parse_rpc_response(result, "GroupMemberRecord")
-            }
-        }
-    }
-
-    pub async fn group_remove_member(
-        &self,
-        req: crate::group_mgr::GroupRemoveMemberReq,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_remove_member(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupRemoveMemberReq")?;
-                let result = client.call(METHOD_GROUP_REMOVE_MEMBER, req_json).await?;
-                parse_rpc_response(result, "GroupMemberRecord")
-            }
-        }
-    }
-
-    pub async fn group_update_member_role(
-        &self,
-        req: crate::group_mgr::GroupUpdateMemberRoleReq,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_update_member_role(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupUpdateMemberRoleReq")?;
-                let result = client
-                    .call(METHOD_GROUP_UPDATE_MEMBER_ROLE, req_json)
-                    .await?;
-                parse_rpc_response(result, "GroupMemberRecord")
-            }
-        }
-    }
-
-    pub async fn group_list_members(
-        &self,
-        req: crate::group_mgr::GroupListMembersReq,
-    ) -> std::result::Result<Vec<crate::group_mgr::GroupMemberRecord>, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_list_members(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupListMembersReq")?;
-                let result = client.call(METHOD_GROUP_LIST_MEMBERS, req_json).await?;
-                parse_rpc_response(result, "Vec<GroupMemberRecord>")
-            }
-        }
-    }
-
-    pub async fn group_create_subgroup(
-        &self,
-        req: crate::group_mgr::GroupCreateSubgroupReq,
-    ) -> std::result::Result<crate::group_mgr::GroupSubgroup, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_create_subgroup(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupCreateSubgroupReq")?;
-                let result = client.call(METHOD_GROUP_CREATE_SUBGROUP, req_json).await?;
-                parse_rpc_response(result, "GroupSubgroup")
-            }
-        }
-    }
-
-    pub async fn group_update_subgroup(
-        &self,
-        req: crate::group_mgr::GroupUpdateSubgroupReq,
-    ) -> std::result::Result<crate::group_mgr::GroupSubgroup, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_update_subgroup(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupUpdateSubgroupReq")?;
-                let result = client.call(METHOD_GROUP_UPDATE_SUBGROUP, req_json).await?;
-                parse_rpc_response(result, "GroupSubgroup")
-            }
-        }
-    }
-
-    pub async fn group_list_subgroups(
-        &self,
-        req: crate::group_mgr::GroupListSubgroupsReq,
-    ) -> std::result::Result<Vec<crate::group_mgr::GroupSubgroup>, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_list_subgroups(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupListSubgroupsReq")?;
-                let result = client.call(METHOD_GROUP_LIST_SUBGROUPS, req_json).await?;
-                parse_rpc_response(result, "Vec<GroupSubgroup>")
-            }
-        }
-    }
-
-    pub async fn group_update_collection_policy(
-        &self,
-        req: crate::group_mgr::GroupUpdateCollectionPolicyReq,
-    ) -> std::result::Result<crate::group_mgr::GroupDoc, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_update_collection_policy(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupUpdateCollectionPolicyReq")?;
-                let result = client
-                    .call(METHOD_GROUP_UPDATE_COLLECTION_POLICY, req_json)
-                    .await?;
-                parse_rpc_response(result, "GroupDoc")
-            }
-        }
-    }
-
-    pub async fn group_update_attribution_policy(
-        &self,
-        req: crate::group_mgr::GroupUpdateAttributionPolicyReq,
-    ) -> std::result::Result<crate::group_mgr::GroupDoc, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_update_attribution_policy(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupUpdateAttributionPolicyReq")?;
-                let result = client
-                    .call(METHOD_GROUP_UPDATE_ATTRIBUTION_POLICY, req_json)
-                    .await?;
-                parse_rpc_response(result, "GroupDoc")
-            }
-        }
-    }
-
-    pub async fn group_expand_members(
-        &self,
-        req: crate::group_mgr::GroupExpandMembersReq,
-    ) -> std::result::Result<crate::group_mgr::GroupExpansionSnapshot, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_expand_members(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupExpandMembersReq")?;
-                let result = client.call(METHOD_GROUP_EXPAND_MEMBERS, req_json).await?;
-                parse_rpc_response(result, "GroupExpansionSnapshot")
-            }
-        }
-    }
-
-    pub async fn group_list_by_member(
-        &self,
-        req: crate::group_mgr::GroupListByMemberReq,
-    ) -> std::result::Result<Vec<crate::group_mgr::GroupSummary>, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_list_by_member(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupListByMemberReq")?;
-                let result = client.call(METHOD_GROUP_LIST_BY_MEMBER, req_json).await?;
-                parse_rpc_response(result, "Vec<GroupSummary>")
-            }
-        }
-    }
-
-    pub async fn group_list_parents(
-        &self,
-        req: crate::group_mgr::GroupListParentsReq,
-    ) -> std::result::Result<Vec<crate::group_mgr::GroupSummary>, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_list_parents(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupListParentsReq")?;
-                let result = client.call(METHOD_GROUP_LIST_PARENTS, req_json).await?;
-                parse_rpc_response(result, "Vec<GroupSummary>")
-            }
-        }
-    }
-
-    pub async fn group_check_access(
-        &self,
-        req: crate::group_mgr::GroupCheckAccessReq,
-    ) -> std::result::Result<crate::group_mgr::GroupAccessDecision, RPCErrors> {
-        match self {
-            Self::InProcess(handler) => {
-                handler
-                    .handle_group_check_access(req, RPCContext::default())
-                    .await
-            }
-            Self::KRPC(client) => {
-                let req_json = serialize_to_json(&req, "GroupCheckAccessReq")?;
-                let result = client.call(METHOD_GROUP_CHECK_ACCESS, req_json).await?;
-                parse_rpc_response(result, "GroupAccessDecision")
-            }
-        }
-    }
-
     pub async fn set_group_subscribers(
         &self,
         group_id: DID,
@@ -2890,6 +4121,247 @@ impl MsgCenterClient {
             }
         }
     }
+    async fn contact_ext_call<Req: Serialize, Resp: DeserializeOwned>(
+        &self,
+        method: &str,
+        req: &Req,
+        type_name: &str,
+    ) -> std::result::Result<Resp, RPCErrors> {
+        let params = serialize_to_json(req, type_name)?;
+        let result = match self {
+            Self::InProcess(handler) => {
+                handler
+                    .handle_contact_ext(method, params, RPCContext::default())
+                    .await?
+            }
+            Self::KRPC(client) => client.call(method, params).await?,
+        };
+        parse_rpc_response(result, type_name)
+    }
+
+    /// Find people and groups for an input (`msg_contact`, lookup).
+    pub async fn contact_lookup(
+        &self,
+        req: ContactLookupReq,
+    ) -> std::result::Result<LookupResult, RPCErrors> {
+        self.contact_ext_call(METHOD_CONTACT_LOOKUP, &req, "LookupResult")
+            .await
+    }
+
+    /// Add / remove tags; the caller may only touch the tags it owns.
+    pub async fn contact_update_tags(
+        &self,
+        req: ContactUpdateTagsReq,
+    ) -> std::result::Result<Contact, RPCErrors> {
+        self.contact_ext_call(METHOD_CONTACT_UPDATE_TAGS, &req, "Contact")
+            .await
+    }
+
+    pub async fn contact_remove_contact(
+        &self,
+        did: DID,
+        contact_mgr_owner: Option<DID>,
+    ) -> std::result::Result<Value, RPCErrors> {
+        let req = ContactDidReq {
+            did,
+            contact_mgr_owner,
+        };
+        self.contact_ext_call(METHOD_CONTACT_REMOVE_CONTACT, &req, "Value")
+            .await
+    }
+
+    pub async fn contact_unblock_contact(
+        &self,
+        did: DID,
+        contact_mgr_owner: Option<DID>,
+    ) -> std::result::Result<Contact, RPCErrors> {
+        let req = ContactDidReq {
+            did,
+            contact_mgr_owner,
+        };
+        self.contact_ext_call(METHOD_CONTACT_UNBLOCK_CONTACT, &req, "Contact")
+            .await
+    }
+
+    pub async fn contact_send_friend_request(
+        &self,
+        req: ContactSendFriendRequestReq,
+    ) -> std::result::Result<FriendRequestResult, RPCErrors> {
+        self.contact_ext_call(
+            METHOD_CONTACT_SEND_FRIEND_REQUEST,
+            &req,
+            "FriendRequestResult",
+        )
+        .await
+    }
+
+    pub async fn contact_respond_friend_request(
+        &self,
+        req: ContactRespondFriendRequestReq,
+    ) -> std::result::Result<FriendRequestResult, RPCErrors> {
+        self.contact_ext_call(
+            METHOD_CONTACT_RESPOND_FRIEND_REQUEST,
+            &req,
+            "FriendRequestResult",
+        )
+        .await
+    }
+
+    pub async fn contact_cancel_friend_request(
+        &self,
+        req: ContactCancelFriendRequestReq,
+    ) -> std::result::Result<FriendRequestResult, RPCErrors> {
+        self.contact_ext_call(
+            METHOD_CONTACT_CANCEL_FRIEND_REQUEST,
+            &req,
+            "FriendRequestResult",
+        )
+        .await
+    }
+
+    pub async fn contact_remove_friend(
+        &self,
+        req: ContactRemoveFriendReq,
+    ) -> std::result::Result<FriendRequestResult, RPCErrors> {
+        self.contact_ext_call(METHOD_CONTACT_REMOVE_FRIEND, &req, "FriendRequestResult")
+            .await
+    }
+
+    pub async fn contact_list_friend_requests(
+        &self,
+        req: ContactListFriendRequestsReq,
+    ) -> std::result::Result<FriendRequestPage, RPCErrors> {
+        self.contact_ext_call(
+            METHOD_CONTACT_LIST_FRIEND_REQUESTS,
+            &req,
+            "FriendRequestPage",
+        )
+        .await
+    }
+
+    /// Service-only (needs `read` on [`CONTACT_MEMBERSHIP_RBAC_RESOURCE`]).
+    pub async fn contact_check_membership(
+        &self,
+        req: ContactCheckMembershipReq,
+    ) -> std::result::Result<ContactCheckMembershipResult, RPCErrors> {
+        self.contact_ext_call(
+            METHOD_CONTACT_CHECK_MEMBERSHIP,
+            &req,
+            "ContactCheckMembershipResult",
+        )
+        .await
+    }
+
+    async fn notify_call<Req: Serialize, Resp: DeserializeOwned>(
+        &self,
+        method: &str,
+        req: &Req,
+        type_name: &str,
+    ) -> std::result::Result<Resp, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => {
+                let params = serialize_to_json(req, type_name)?;
+                let result = handler
+                    .handle_notify(method, params, RPCContext::default())
+                    .await?;
+                parse_rpc_response(result, type_name)
+            }
+            Self::KRPC(client) => {
+                let params = serialize_to_json(req, type_name)?;
+                let result = client.call(method, params).await?;
+                parse_rpc_response(result, type_name)
+            }
+        }
+    }
+
+    /// Notify a zone user (System Notify, see `msg_notify`).
+    pub async fn notify_send(
+        &self,
+        req: NotifySendReq,
+    ) -> std::result::Result<NotifyView, RPCErrors> {
+        self.notify_call(METHOD_NOTIFY_SEND, &req, "NotifyView")
+            .await
+    }
+
+    pub async fn notify_get(&self, notify_id: &str) -> std::result::Result<NotifyView, RPCErrors> {
+        let req = NotifyGetReq {
+            notify_id: notify_id.to_string(),
+        };
+        self.notify_call(METHOD_NOTIFY_GET, &req, "NotifyView")
+            .await
+    }
+
+    pub async fn notify_list(
+        &self,
+        req: NotifyListReq,
+    ) -> std::result::Result<NotifyListResult, RPCErrors> {
+        self.notify_call(METHOD_NOTIFY_LIST, &req, "NotifyListResult")
+            .await
+    }
+
+    /// Open notifications and unread messages of the caller's user.
+    pub async fn notify_summary(
+        &self,
+        req: NotifySummaryReq,
+    ) -> std::result::Result<NotifySummary, RPCErrors> {
+        self.notify_call(METHOD_NOTIFY_SUMMARY, &req, "NotifySummary")
+            .await
+    }
+
+    /// The Apps that may notify the user or did, with the user's switches.
+    pub async fn notify_list_apps(
+        &self,
+        req: NotifyListAppsReq,
+    ) -> std::result::Result<NotifyListAppsResult, RPCErrors> {
+        self.notify_call(METHOD_NOTIFY_LIST_APPS, &req, "NotifyListAppsResult")
+            .await
+    }
+
+    pub async fn notify_set_app(
+        &self,
+        req: NotifySetAppReq,
+    ) -> std::result::Result<NotifyApp, RPCErrors> {
+        self.notify_call(METHOD_NOTIFY_SET_APP, &req, "NotifyApp")
+            .await
+    }
+
+    /// Mark a `notice` read; `on_behalf` names who acknowledges for the user.
+    pub async fn notify_ack(
+        &self,
+        notify_id: &str,
+        on_behalf: Option<String>,
+    ) -> std::result::Result<NotifyView, RPCErrors> {
+        let req = NotifyAckReq {
+            notify_id: notify_id.to_string(),
+            on_behalf,
+        };
+        self.notify_call(METHOD_NOTIFY_ACK, &req, "NotifyView")
+            .await
+    }
+
+    pub async fn notify_dismiss(
+        &self,
+        notify_id: &str,
+    ) -> std::result::Result<NotifyView, RPCErrors> {
+        let req = NotifyDismissReq {
+            notify_id: notify_id.to_string(),
+        };
+        self.notify_call(METHOD_NOTIFY_DISMISS, &req, "NotifyView")
+            .await
+    }
+
+    pub async fn notify_cancel(
+        &self,
+        notify_id: &str,
+        reason: Option<String>,
+    ) -> std::result::Result<NotifyView, RPCErrors> {
+        let req = NotifyCancelReq {
+            notify_id: notify_id.to_string(),
+            reason,
+        };
+        self.notify_call(METHOD_NOTIFY_CANCEL, &req, "NotifyView")
+            .await
+    }
 }
 
 #[async_trait]
@@ -2909,60 +4381,236 @@ pub trait MsgCenterHandler: Send + Sync {
         ctx: RPCContext,
     ) -> std::result::Result<PostSendResult, RPCErrors>;
 
-    async fn handle_get_next(
+    /// Answer from the same route planning `post_send` would use for `msg`,
+    /// without sending or persisting anything.
+    async fn handle_get_edit_capability(
+        &self,
+        msg: MsgObject,
+        ctx: RPCContext,
+    ) -> std::result::Result<MsgEditCapability, RPCErrors>;
+
+    async fn handle_list_mailboxes(
         &self,
         owner: DID,
-        box_kind: BoxKind,
-        state_filter: Option<Vec<MsgState>>,
+        box_kind: MailboxKind,
+        ctx: RPCContext,
+    ) -> std::result::Result<Vec<MailboxAddress>, RPCErrors>;
+
+    async fn handle_get_next(
+        &self,
+        mailbox: MailboxAddress,
+        box_kind: MailboxKind,
+        state_filter: Option<Vec<RecipientState>>,
         lock_on_take: Option<bool>,
         with_object: Option<bool>,
         ctx: RPCContext,
-    ) -> std::result::Result<Option<MsgRecordWithObject>, RPCErrors>;
+    ) -> std::result::Result<Option<MailboxRecordWithObject>, RPCErrors>;
+
+    async fn handle_get_next_delivery(
+        &self,
+        transport_did: DID,
+        lock_on_take: Option<bool>,
+        with_object: Option<bool>,
+        ctx: RPCContext,
+    ) -> std::result::Result<Option<DeliveryRecordWithObject>, RPCErrors>;
 
     async fn handle_peek_box(
         &self,
-        owner: DID,
-        box_kind: BoxKind,
-        state_filter: Option<Vec<MsgState>>,
+        mailbox: MailboxAddress,
+        box_kind: MailboxKind,
+        state_filter: Option<Vec<RecipientState>>,
         limit: Option<usize>,
         with_object: Option<bool>,
         ctx: RPCContext,
-    ) -> std::result::Result<Vec<MsgRecordWithObject>, RPCErrors>;
+    ) -> std::result::Result<Vec<MailboxRecordWithObject>, RPCErrors>;
 
     async fn handle_list_box_by_time(
         &self,
-        owner: DID,
-        box_kind: BoxKind,
-        state_filter: Option<Vec<MsgState>>,
+        mailbox: MailboxAddress,
+        box_kind: MailboxKind,
+        state_filter: Option<Vec<RecipientState>>,
         limit: Option<usize>,
         cursor_sort_key: Option<u64>,
         cursor_record_id: Option<String>,
         descending: Option<bool>,
         with_object: Option<bool>,
         ctx: RPCContext,
-    ) -> std::result::Result<MsgRecordPage, RPCErrors>;
+    ) -> std::result::Result<MailboxRecordPage, RPCErrors>;
+
+    async fn handle_list_sessions(
+        &self,
+        owner: DID,
+        limit: Option<usize>,
+        cursor_updated_at_ms: Option<u64>,
+        cursor_session_id: Option<String>,
+        with_object: Option<bool>,
+        lifecycle: Option<SessionListLifecycleFilter>,
+        order_by: Option<SessionListOrder>,
+        ctx: RPCContext,
+    ) -> std::result::Result<SessionSummaryPage, RPCErrors>;
+
+    /// Register an empty owner-local session (`Message Center.md` §5.5).
+    async fn handle_open_app_session(
+        &self,
+        _req: MsgCenterOpenAppSessionReq,
+        _ctx: RPCContext,
+    ) -> std::result::Result<AppConversationReply<OpenedAppSession>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(METHOD_MSG_OPEN_APP_SESSION.to_string()))
+    }
+
+    async fn handle_send_app_request(
+        &self,
+        _req: MsgCenterSendAppRequestReq,
+        _ctx: RPCContext,
+    ) -> std::result::Result<AppConversationReply<AppRequestReceipt>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(METHOD_MSG_SEND_APP_REQUEST.to_string()))
+    }
+
+    async fn handle_get_app_request(
+        &self,
+        _req: MsgCenterGetAppRequestReq,
+        _ctx: RPCContext,
+    ) -> std::result::Result<AppConversationReply<AppRequestReceipt>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(METHOD_MSG_GET_APP_REQUEST.to_string()))
+    }
+
+    async fn handle_create_session(
+        &self,
+        _req: MsgCenterCreateSessionReq,
+        _ctx: RPCContext,
+    ) -> std::result::Result<OwnerSessionState, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_MSG_CREATE_SESSION.to_string(),
+        ))
+    }
+
+    async fn handle_archive_session(
+        &self,
+        _owner: DID,
+        _session_id: String,
+        _ctx: RPCContext,
+    ) -> std::result::Result<OwnerSessionState, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_MSG_ARCHIVE_SESSION.to_string(),
+        ))
+    }
+
+    async fn handle_restore_session(
+        &self,
+        _owner: DID,
+        _session_id: String,
+        _ctx: RPCContext,
+    ) -> std::result::Result<OwnerSessionState, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_MSG_RESTORE_SESSION.to_string(),
+        ))
+    }
+
+    async fn handle_delete_session(
+        &self,
+        _owner: DID,
+        _session_id: String,
+        _ctx: RPCContext,
+    ) -> std::result::Result<OwnerSessionState, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_MSG_DELETE_SESSION.to_string(),
+        ))
+    }
+
+    /// Hide every record the owner's session holds now and keep the session
+    /// itself (`Message Center.md` §5.8).
+    async fn handle_clear_session(
+        &self,
+        _owner: DID,
+        _session_id: String,
+        _ctx: RPCContext,
+    ) -> std::result::Result<OwnerSessionState, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_MSG_CLEAR_SESSION.to_string(),
+        ))
+    }
+
+    async fn handle_get_session_state(
+        &self,
+        _owner: DID,
+        _session_id: String,
+        _ctx: RPCContext,
+    ) -> std::result::Result<Option<OwnerSessionState>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_MSG_GET_SESSION_STATE.to_string(),
+        ))
+    }
+
+    /// The owner's conversations with a peer and the default one among them.
+    async fn handle_list_conversations(
+        &self,
+        _req: MsgCenterListConversationsReq,
+        _ctx: RPCContext,
+    ) -> std::result::Result<PeerConversations, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_MSG_LIST_CONVERSATIONS.to_string(),
+        ))
+    }
+
+    async fn handle_get_default_session(
+        &self,
+        _req: MsgCenterGetDefaultSessionReq,
+        _ctx: RPCContext,
+    ) -> std::result::Result<DefaultSession, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_MSG_GET_DEFAULT_SESSION.to_string(),
+        ))
+    }
+
+    async fn handle_set_default_session(
+        &self,
+        _req: MsgCenterSetDefaultSessionReq,
+        _ctx: RPCContext,
+    ) -> std::result::Result<DefaultSession, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_MSG_SET_DEFAULT_SESSION.to_string(),
+        ))
+    }
+
+    async fn handle_list_session(
+        &self,
+        owner: DID,
+        session_id: String,
+        limit: Option<usize>,
+        cursor_sort_key: Option<u64>,
+        cursor_record_id: Option<String>,
+        descending: Option<bool>,
+        with_object: Option<bool>,
+        ctx: RPCContext,
+    ) -> std::result::Result<SessionMessagePage, RPCErrors>;
 
     async fn handle_update_record_state(
         &self,
         record_id: String,
-        new_state: MsgState,
-        reason: Option<String>,
+        new_state: RecipientState,
         ctx: RPCContext,
-    ) -> std::result::Result<MsgRecord, RPCErrors>;
+    ) -> std::result::Result<MailboxRecord, RPCErrors>;
 
-    async fn handle_update_record_ui_session(
+    async fn handle_update_record_session(
         &self,
         record_id: String,
-        ui_session_id: String,
+        session_id: String,
         ctx: RPCContext,
-    ) -> std::result::Result<MsgRecord, RPCErrors>;
+    ) -> std::result::Result<MailboxRecord, RPCErrors>;
+
+    async fn handle_move_record(
+        &self,
+        record_id: String,
+        mailbox: MailboxAddress,
+        ctx: RPCContext,
+    ) -> std::result::Result<MailboxRecord, RPCErrors>;
 
     async fn handle_report_delivery(
         &self,
-        record_id: String,
+        delivery_id: String,
         result_payload: DeliveryReportResult,
         ctx: RPCContext,
-    ) -> std::result::Result<MsgRecord, RPCErrors>;
+    ) -> std::result::Result<DeliveryRecord, RPCErrors>;
 
     async fn handle_set_read_state(
         &self,
@@ -2990,7 +4638,7 @@ pub trait MsgCenterHandler: Send + Sync {
         record_id: String,
         with_object: Option<bool>,
         ctx: RPCContext,
-    ) -> std::result::Result<Option<MsgRecordWithObject>, RPCErrors>;
+    ) -> std::result::Result<Option<MailboxRecordWithObject>, RPCErrors>;
 
     async fn handle_get_message(
         &self,
@@ -3019,6 +4667,79 @@ pub trait MsgCenterHandler: Send + Sync {
         ctx: RPCContext,
     ) -> std::result::Result<Vec<UiSessionStateEntry>, RPCErrors>;
 
+    /// Owner-scoped UI session state `(owner, session_id, key)`; the caller
+    /// must be `owner`. Routed from `ui_session.*` when `owner` is present.
+    async fn handle_update_owner_ui_session_state(
+        &self,
+        _owner: DID,
+        _session_id: String,
+        _key: String,
+        _value: Value,
+        _ctx: RPCContext,
+    ) -> std::result::Result<UiSessionStateEntry, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_UI_SESSION_UPDATE_STATE.to_string(),
+        ))
+    }
+
+    async fn handle_get_owner_ui_session_state(
+        &self,
+        _owner: DID,
+        _session_id: String,
+        _key: String,
+        _ctx: RPCContext,
+    ) -> std::result::Result<Option<UiSessionStateEntry>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_UI_SESSION_GET_STATE.to_string(),
+        ))
+    }
+
+    async fn handle_list_owner_ui_session_state(
+        &self,
+        _owner: DID,
+        _session_id: String,
+        _ctx: RPCContext,
+    ) -> std::result::Result<Vec<UiSessionStateEntry>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            METHOD_UI_SESSION_LIST_STATE.to_string(),
+        ))
+    }
+
+    /// In-process only: tunnels read a delivery record to find the external
+    /// message id of an already delivered message.
+    async fn handle_get_delivery(
+        &self,
+        _delivery_id: String,
+        _ctx: RPCContext,
+    ) -> std::result::Result<Option<DeliveryRecord>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            "msg_center.get_delivery".to_string(),
+        ))
+    }
+
+    async fn handle_get_tunnel_cursor(
+        &self,
+        _tunnel_key: String,
+        _cursor_key: String,
+        _ctx: RPCContext,
+    ) -> std::result::Result<Option<Value>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            "msg_center.get_tunnel_cursor".to_string(),
+        ))
+    }
+
+    async fn handle_update_tunnel_cursor(
+        &self,
+        _tunnel_key: String,
+        _cursor_key: String,
+        _value: Value,
+        _ctx: RPCContext,
+    ) -> std::result::Result<(), RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            "msg_center.update_tunnel_cursor".to_string(),
+        ))
+    }
+
     async fn handle_resolve_did(
         &self,
         platform: String,
@@ -3033,7 +4754,7 @@ pub trait MsgCenterHandler: Send + Sync {
         _platform: String,
         _account_id: String,
         _account_type: String,
-        _tunnel_id: String,
+        _tunnel_instance_id: String,
         _contact_mgr_owner: Option<DID>,
         _ctx: RPCContext,
     ) -> std::result::Result<DID, RPCErrors> {
@@ -3174,183 +4895,28 @@ pub trait MsgCenterHandler: Send + Sync {
         ctx: RPCContext,
     ) -> std::result::Result<SetGroupSubscribersResult, RPCErrors>;
 
-    // -------------------------------------------------------------------
-    // Self-host group APIs (see doc/message_hub/Self-Host-Group.md §7).
-    //
-    // Default impls return `UnknownMethod` so existing handlers (tests,
-    // alternate backends) keep compiling without picking up group state.
-    // -------------------------------------------------------------------
-
-    async fn handle_group_create(
+    /// Relationship methods of the Contact Mgr (`msg_contact`): lookup, tags,
+    /// removal and friend requests. `params` is the request of `method`.
+    async fn handle_contact_ext(
         &self,
-        _req: crate::group_mgr::GroupCreateReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupDoc, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.create".to_string()))
+        method: &str,
+        params: Value,
+        ctx: RPCContext,
+    ) -> std::result::Result<Value, RPCErrors> {
+        let _ = (params, ctx);
+        Err(RPCErrors::UnknownMethod(method.to_string()))
     }
 
-    async fn handle_group_get_doc(
+    /// `notify.*` (System Notify). `params` is the request of `method`;
+    /// the result is the response JSON.
+    async fn handle_notify(
         &self,
-        _req: crate::group_mgr::GroupGetDocReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<Option<crate::group_mgr::GroupDoc>, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.get_doc".to_string()))
-    }
-
-    async fn handle_group_update_profile(
-        &self,
-        _req: crate::group_mgr::GroupUpdateProfileReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupDoc, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.update_profile".to_string()))
-    }
-
-    async fn handle_group_invite_member(
-        &self,
-        _req: crate::group_mgr::GroupInviteMemberReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.invite_member".to_string()))
-    }
-
-    async fn handle_group_submit_member_proof(
-        &self,
-        _req: crate::group_mgr::GroupSubmitMemberProofReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        Err(RPCErrors::UnknownMethod(
-            "group.submit_member_proof".to_string(),
-        ))
-    }
-
-    async fn handle_group_request_join(
-        &self,
-        _req: crate::group_mgr::GroupRequestJoinReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.request_join".to_string()))
-    }
-
-    async fn handle_group_approve_member(
-        &self,
-        _req: crate::group_mgr::GroupApproveMemberReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.approve_member".to_string()))
-    }
-
-    async fn handle_group_reject_member(
-        &self,
-        _req: crate::group_mgr::GroupRejectMemberReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.reject_member".to_string()))
-    }
-
-    async fn handle_group_remove_member(
-        &self,
-        _req: crate::group_mgr::GroupRemoveMemberReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.remove_member".to_string()))
-    }
-
-    async fn handle_group_update_member_role(
-        &self,
-        _req: crate::group_mgr::GroupUpdateMemberRoleReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupMemberRecord, RPCErrors> {
-        Err(RPCErrors::UnknownMethod(
-            "group.update_member_role".to_string(),
-        ))
-    }
-
-    async fn handle_group_list_members(
-        &self,
-        _req: crate::group_mgr::GroupListMembersReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<Vec<crate::group_mgr::GroupMemberRecord>, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.list_members".to_string()))
-    }
-
-    async fn handle_group_create_subgroup(
-        &self,
-        _req: crate::group_mgr::GroupCreateSubgroupReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupSubgroup, RPCErrors> {
-        Err(RPCErrors::UnknownMethod(
-            "group.create_subgroup".to_string(),
-        ))
-    }
-
-    async fn handle_group_update_subgroup(
-        &self,
-        _req: crate::group_mgr::GroupUpdateSubgroupReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupSubgroup, RPCErrors> {
-        Err(RPCErrors::UnknownMethod(
-            "group.update_subgroup".to_string(),
-        ))
-    }
-
-    async fn handle_group_list_subgroups(
-        &self,
-        _req: crate::group_mgr::GroupListSubgroupsReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<Vec<crate::group_mgr::GroupSubgroup>, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.list_subgroups".to_string()))
-    }
-
-    async fn handle_group_update_collection_policy(
-        &self,
-        _req: crate::group_mgr::GroupUpdateCollectionPolicyReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupDoc, RPCErrors> {
-        Err(RPCErrors::UnknownMethod(
-            "group.update_collection_policy".to_string(),
-        ))
-    }
-
-    async fn handle_group_update_attribution_policy(
-        &self,
-        _req: crate::group_mgr::GroupUpdateAttributionPolicyReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupDoc, RPCErrors> {
-        Err(RPCErrors::UnknownMethod(
-            "group.update_attribution_policy".to_string(),
-        ))
-    }
-
-    async fn handle_group_expand_members(
-        &self,
-        _req: crate::group_mgr::GroupExpandMembersReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupExpansionSnapshot, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.expand_members".to_string()))
-    }
-
-    async fn handle_group_list_by_member(
-        &self,
-        _req: crate::group_mgr::GroupListByMemberReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<Vec<crate::group_mgr::GroupSummary>, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.list_by_member".to_string()))
-    }
-
-    async fn handle_group_list_parents(
-        &self,
-        _req: crate::group_mgr::GroupListParentsReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<Vec<crate::group_mgr::GroupSummary>, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.list_parents".to_string()))
-    }
-
-    async fn handle_group_check_access(
-        &self,
-        _req: crate::group_mgr::GroupCheckAccessReq,
-        _ctx: RPCContext,
-    ) -> std::result::Result<crate::group_mgr::GroupAccessDecision, RPCErrors> {
-        Err(RPCErrors::UnknownMethod("group.check_access".to_string()))
+        method: &str,
+        params: Value,
+        ctx: RPCContext,
+    ) -> std::result::Result<Value, RPCErrors> {
+        let _ = (params, ctx);
+        Err(RPCErrors::UnknownMethod(method.to_string()))
     }
 }
 
@@ -3374,7 +4940,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
         let ctx = RPCContext::from_request(&req, ip_from);
 
         let result = match req.method.as_str() {
-            METHOD_MSG_DISPATCH | "dispatch" => {
+            METHOD_MSG_DISPATCH => {
                 let dispatch_req = MsgCenterDispatchReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3387,7 +4953,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_POST_SEND | "post_send" => {
+            METHOD_MSG_POST_SEND => {
                 let post_send_req = MsgCenterPostSendReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3395,12 +4961,28 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_GET_NEXT | "get_next" => {
+            METHOD_MSG_GET_EDIT_CAPABILITY => {
+                let capability_req = MsgCenterGetEditCapabilityReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_get_edit_capability(capability_req.msg, ctx)
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_LIST_MAILBOXES => {
+                let list_req = MsgCenterListMailboxesReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_list_mailboxes(list_req.owner, list_req.box_kind, ctx)
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_GET_NEXT => {
                 let next_req = MsgCenterGetNextReq::from_json(req.params)?;
                 let result = self
                     .0
                     .handle_get_next(
-                        next_req.owner,
+                        next_req.mailbox,
                         next_req.box_kind,
                         next_req.state_filter,
                         next_req.lock_on_take,
@@ -3410,12 +4992,25 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_PEEK_BOX | "peek_box" => {
+            METHOD_MSG_GET_NEXT_DELIVERY => {
+                let next_req = MsgCenterGetNextDeliveryReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_get_next_delivery(
+                        next_req.transport_did,
+                        next_req.lock_on_take,
+                        next_req.with_object,
+                        ctx,
+                    )
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_PEEK_BOX => {
                 let peek_req = MsgCenterPeekBoxReq::from_json(req.params)?;
                 let result = self
                     .0
                     .handle_peek_box(
-                        peek_req.owner,
+                        peek_req.mailbox,
                         peek_req.box_kind,
                         peek_req.state_filter,
                         peek_req.limit,
@@ -3425,12 +5020,12 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_LIST_BOX_BY_TIME | "list_box_by_time" => {
+            METHOD_MSG_LIST_BOX_BY_TIME => {
                 let list_req = MsgCenterListBoxByTimeReq::from_json(req.params)?;
                 let result = self
                     .0
                     .handle_list_box_by_time(
-                        list_req.owner,
+                        list_req.mailbox,
                         list_req.box_kind,
                         list_req.state_filter,
                         list_req.limit,
@@ -3443,40 +5038,148 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_UPDATE_RECORD_UI_SESSION => {
-                let update_req = MsgCenterUpdateRecordUiSessionReq::from_json(req.params)?;
+            METHOD_MSG_LIST_SESSIONS => {
+                let list_req = MsgCenterListSessionsReq::from_json(req.params)?;
                 let result = self
                     .0
-                    .handle_update_record_ui_session(
-                        update_req.record_id,
-                        update_req.ui_session_id,
+                    .handle_list_sessions(
+                        list_req.owner,
+                        list_req.limit,
+                        list_req.cursor_updated_at_ms,
+                        list_req.cursor_session_id,
+                        list_req.with_object,
+                        list_req.lifecycle,
+                        list_req.order_by,
                         ctx,
                     )
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_UPDATE_RECORD_STATE | "update_record_state" => {
+            METHOD_MSG_OPEN_APP_SESSION => {
+                let input = MsgCenterOpenAppSessionReq::from_json(req.params)?;
+                let result = self.0.handle_open_app_session(input, ctx).await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_SEND_APP_REQUEST => {
+                let input = MsgCenterSendAppRequestReq::from_json(req.params)?;
+                let result = self.0.handle_send_app_request(input, ctx).await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_GET_APP_REQUEST => {
+                let input = MsgCenterGetAppRequestReq::from_json(req.params)?;
+                let result = self.0.handle_get_app_request(input, ctx).await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_CREATE_SESSION => {
+                let create_req = MsgCenterCreateSessionReq::from_json(req.params)?;
+                let result = self.0.handle_create_session(create_req, ctx).await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_ARCHIVE_SESSION => {
+                let ref_req = MsgCenterSessionRefReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_archive_session(ref_req.owner, ref_req.session_id, ctx)
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_RESTORE_SESSION => {
+                let ref_req = MsgCenterSessionRefReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_restore_session(ref_req.owner, ref_req.session_id, ctx)
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_DELETE_SESSION => {
+                let ref_req = MsgCenterSessionRefReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_delete_session(ref_req.owner, ref_req.session_id, ctx)
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_CLEAR_SESSION => {
+                let ref_req = MsgCenterSessionRefReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_clear_session(ref_req.owner, ref_req.session_id, ctx)
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_GET_SESSION_STATE => {
+                let ref_req = MsgCenterSessionRefReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_get_session_state(ref_req.owner, ref_req.session_id, ctx)
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_LIST_CONVERSATIONS => {
+                let list_req = MsgCenterListConversationsReq::from_json(req.params)?;
+                let result = self.0.handle_list_conversations(list_req, ctx).await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_GET_DEFAULT_SESSION => {
+                let get_req = MsgCenterGetDefaultSessionReq::from_json(req.params)?;
+                let result = self.0.handle_get_default_session(get_req, ctx).await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_SET_DEFAULT_SESSION => {
+                let set_req = MsgCenterSetDefaultSessionReq::from_json(req.params)?;
+                let result = self.0.handle_set_default_session(set_req, ctx).await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_LIST_SESSION => {
+                let list_req = MsgCenterListSessionReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_list_session(
+                        list_req.owner,
+                        list_req.session_id,
+                        list_req.limit,
+                        list_req.cursor_sort_key,
+                        list_req.cursor_record_id,
+                        list_req.descending,
+                        list_req.with_object,
+                        ctx,
+                    )
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_UPDATE_RECORD_SESSION => {
+                let update_req = MsgCenterUpdateRecordSessionReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_update_record_session(update_req.record_id, update_req.session_id, ctx)
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_MOVE_RECORD => {
+                let update_req = MsgCenterMoveRecordReq::from_json(req.params)?;
+                let result = self
+                    .0
+                    .handle_move_record(update_req.record_id, update_req.mailbox, ctx)
+                    .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_UPDATE_RECORD_STATE => {
                 let update_req = MsgCenterUpdateRecordStateReq::from_json(req.params)?;
                 let result = self
                     .0
-                    .handle_update_record_state(
-                        update_req.record_id,
-                        update_req.new_state,
-                        update_req.reason,
-                        ctx,
-                    )
+                    .handle_update_record_state(update_req.record_id, update_req.new_state, ctx)
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_REPORT_DELIVERY | "report_delivery" => {
+            METHOD_MSG_REPORT_DELIVERY => {
                 let report_req = MsgCenterReportDeliveryReq::from_json(req.params)?;
                 let result = self
                     .0
-                    .handle_report_delivery(report_req.record_id, report_req.result, ctx)
+                    .handle_report_delivery(report_req.delivery_id, report_req.result, ctx)
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_SET_READ_STATE | "set_read_state" => {
+            METHOD_MSG_SET_READ_STATE => {
                 let read_req = MsgCenterSetReadStateReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3492,7 +5195,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_LIST_READ_RECEIPTS | "list_read_receipts" => {
+            METHOD_MSG_LIST_READ_RECEIPTS => {
                 let list_req = MsgCenterListReadReceiptsReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3507,7 +5210,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_GET_RECORD | "get_record" => {
+            METHOD_MSG_GET_RECORD => {
                 let get_req = MsgCenterGetRecordReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3515,41 +5218,76 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_MSG_GET_MESSAGE | "get_message" => {
+            METHOD_MSG_GET_MESSAGE => {
                 let get_req = MsgCenterGetMessageReq::from_json(req.params)?;
                 let result = self.0.handle_get_message(get_req.msg_id, ctx).await?;
                 RPCResult::Success(json!(result))
             }
             METHOD_UI_SESSION_UPDATE_STATE => {
                 let update_req = MsgCenterUpdateUiSessionStateReq::from_json(req.params)?;
-                let result = self
-                    .0
-                    .handle_update_ui_session_state(
-                        update_req.session_id,
-                        update_req.key,
-                        update_req.value,
-                        ctx,
-                    )
-                    .await?;
+                let result = match update_req.owner {
+                    Some(owner) => {
+                        self.0
+                            .handle_update_owner_ui_session_state(
+                                owner,
+                                update_req.session_id,
+                                update_req.key,
+                                update_req.value,
+                                ctx,
+                            )
+                            .await?
+                    }
+                    None => {
+                        self.0
+                            .handle_update_ui_session_state(
+                                update_req.session_id,
+                                update_req.key,
+                                update_req.value,
+                                ctx,
+                            )
+                            .await?
+                    }
+                };
                 RPCResult::Success(json!(result))
             }
             METHOD_UI_SESSION_GET_STATE => {
                 let get_req = MsgCenterGetUiSessionStateReq::from_json(req.params)?;
-                let result = self
-                    .0
-                    .handle_get_ui_session_state(get_req.session_id, get_req.key, ctx)
-                    .await?;
+                let result = match get_req.owner {
+                    Some(owner) => {
+                        self.0
+                            .handle_get_owner_ui_session_state(
+                                owner,
+                                get_req.session_id,
+                                get_req.key,
+                                ctx,
+                            )
+                            .await?
+                    }
+                    None => {
+                        self.0
+                            .handle_get_ui_session_state(get_req.session_id, get_req.key, ctx)
+                            .await?
+                    }
+                };
                 RPCResult::Success(json!(result))
             }
             METHOD_UI_SESSION_LIST_STATE => {
                 let list_req = MsgCenterListUiSessionStateReq::from_json(req.params)?;
-                let result = self
-                    .0
-                    .handle_list_ui_session_state(list_req.session_id, ctx)
-                    .await?;
+                let result = match list_req.owner {
+                    Some(owner) => {
+                        self.0
+                            .handle_list_owner_ui_session_state(owner, list_req.session_id, ctx)
+                            .await?
+                    }
+                    None => {
+                        self.0
+                            .handle_list_ui_session_state(list_req.session_id, ctx)
+                            .await?
+                    }
+                };
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_RESOLVE_DID | "resolve_did" => {
+            METHOD_CONTACT_RESOLVE_DID => {
                 let resolve_req = MsgCenterResolveDidReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3563,7 +5301,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_RESOLVE_ENDPOINT_DID | "resolve_endpoint_did" => {
+            METHOD_CONTACT_RESOLVE_ENDPOINT_DID => {
                 let endpoint_req = MsgCenterResolveEndpointDidReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3571,14 +5309,14 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                         endpoint_req.platform,
                         endpoint_req.account_id,
                         endpoint_req.account_type,
-                        endpoint_req.tunnel_id,
+                        endpoint_req.tunnel_instance_id,
                         endpoint_req.contact_mgr_owner,
                         ctx,
                     )
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_RESOLVE_TARGET | "resolve_target" => {
+            METHOD_CONTACT_RESOLVE_TARGET => {
                 let target_req = MsgCenterResolveTargetReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3591,7 +5329,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_RESOLVE_CONTACT_FOR_ENDPOINT | "resolve_contact_for_endpoint" => {
+            METHOD_CONTACT_RESOLVE_CONTACT_FOR_ENDPOINT => {
                 let endpoint_req = MsgCenterResolveContactForEndpointReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3603,7 +5341,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_RESOLVE_CANONICAL_DID | "resolve_canonical_did" => {
+            METHOD_CONTACT_RESOLVE_CANONICAL_DID => {
                 let canonical_req = MsgCenterResolveCanonicalDidReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3615,7 +5353,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_LIST_ALIAS_DIDS | "list_alias_dids" => {
+            METHOD_CONTACT_LIST_ALIAS_DIDS => {
                 let alias_req = MsgCenterListAliasDidsReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3627,7 +5365,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_GET_PREFERRED_BINDING | "get_preferred_binding" => {
+            METHOD_CONTACT_GET_PREFERRED_BINDING => {
                 let binding_req = MsgCenterGetPreferredBindingReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3639,7 +5377,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_CHECK_ACCESS_PERMISSION | "check_access_permission" => {
+            METHOD_CONTACT_CHECK_ACCESS_PERMISSION => {
                 let access_req = MsgCenterCheckAccessPermissionReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3652,7 +5390,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_GRANT_TEMPORARY_ACCESS | "grant_temporary_access" => {
+            METHOD_CONTACT_GRANT_TEMPORARY_ACCESS => {
                 let grant_req = MsgCenterGrantTemporaryAccessReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3666,7 +5404,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_BLOCK_CONTACT | "block_contact" => {
+            METHOD_CONTACT_BLOCK_CONTACT => {
                 let block_req = MsgCenterBlockContactReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3679,7 +5417,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_IMPORT_CONTACTS | "import_contacts" => {
+            METHOD_CONTACT_IMPORT_CONTACTS => {
                 let import_req = MsgCenterImportContactsReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3692,7 +5430,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_MERGE_CONTACTS | "merge_contacts" => {
+            METHOD_CONTACT_MERGE_CONTACTS => {
                 let merge_req = MsgCenterMergeContactsReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3705,7 +5443,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_UPDATE_CONTACT | "update_contact" => {
+            METHOD_CONTACT_UPDATE_CONTACT => {
                 let update_req = MsgCenterUpdateContactReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3718,7 +5456,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_GET_CONTACT | "get_contact" => {
+            METHOD_CONTACT_GET_CONTACT => {
                 let get_req = MsgCenterGetContactReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3726,7 +5464,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_LIST_CONTACTS | "list_contacts" => {
+            METHOD_CONTACT_LIST_CONTACTS => {
                 let list_req = MsgCenterListContactsReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3734,7 +5472,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_GET_GROUP_SUBSCRIBERS | "get_group_subscribers" => {
+            METHOD_CONTACT_GET_GROUP_SUBSCRIBERS => {
                 let req = MsgCenterGetGroupSubscribersReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3748,7 +5486,7 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_CONTACT_SET_GROUP_SUBSCRIBERS | "set_group_subscribers" => {
+            METHOD_CONTACT_SET_GROUP_SUBSCRIBERS => {
                 let req = MsgCenterSetGroupSubscribersReq::from_json(req.params)?;
                 let result = self
                     .0
@@ -3761,137 +5499,27 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                     .await?;
                 RPCResult::Success(json!(result))
             }
-            METHOD_GROUP_CREATE => {
-                let parsed: crate::group_mgr::GroupCreateReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupCreateReq")?;
-                let result = self.0.handle_group_create(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_GET_DOC => {
-                let parsed: crate::group_mgr::GroupGetDocReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupGetDocReq")?;
-                let result = self.0.handle_group_get_doc(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_UPDATE_PROFILE => {
-                let parsed: crate::group_mgr::GroupUpdateProfileReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupUpdateProfileReq")?;
-                let result = self.0.handle_group_update_profile(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_INVITE_MEMBER => {
-                let parsed: crate::group_mgr::GroupInviteMemberReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupInviteMemberReq")?;
-                let result = self.0.handle_group_invite_member(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_SUBMIT_MEMBER_PROOF => {
-                let parsed: crate::group_mgr::GroupSubmitMemberProofReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupSubmitMemberProofReq")?;
-                let result = self.0.handle_group_submit_member_proof(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_REQUEST_JOIN => {
-                let parsed: crate::group_mgr::GroupRequestJoinReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupRequestJoinReq")?;
-                let result = self.0.handle_group_request_join(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_APPROVE_MEMBER => {
-                let parsed: crate::group_mgr::GroupApproveMemberReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupApproveMemberReq")?;
-                let result = self.0.handle_group_approve_member(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_REJECT_MEMBER => {
-                let parsed: crate::group_mgr::GroupRejectMemberReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupRejectMemberReq")?;
-                let result = self.0.handle_group_reject_member(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_REMOVE_MEMBER => {
-                let parsed: crate::group_mgr::GroupRemoveMemberReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupRemoveMemberReq")?;
-                let result = self.0.handle_group_remove_member(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_UPDATE_MEMBER_ROLE => {
-                let parsed: crate::group_mgr::GroupUpdateMemberRoleReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupUpdateMemberRoleReq")?;
-                let result = self.0.handle_group_update_member_role(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_LIST_MEMBERS => {
-                let parsed: crate::group_mgr::GroupListMembersReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupListMembersReq")?;
-                let result = self.0.handle_group_list_members(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_CREATE_SUBGROUP => {
-                let parsed: crate::group_mgr::GroupCreateSubgroupReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupCreateSubgroupReq")?;
-                let result = self.0.handle_group_create_subgroup(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_UPDATE_SUBGROUP => {
-                let parsed: crate::group_mgr::GroupUpdateSubgroupReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupUpdateSubgroupReq")?;
-                let result = self.0.handle_group_update_subgroup(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_LIST_SUBGROUPS => {
-                let parsed: crate::group_mgr::GroupListSubgroupsReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupListSubgroupsReq")?;
-                let result = self.0.handle_group_list_subgroups(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_UPDATE_COLLECTION_POLICY => {
-                let parsed: crate::group_mgr::GroupUpdateCollectionPolicyReq =
-                    crate::group_mgr::parse_group_request(
-                        req.params,
-                        "GroupUpdateCollectionPolicyReq",
-                    )?;
+            method if CONTACT_EXT_METHODS.contains(&method) => {
                 let result = self
                     .0
-                    .handle_group_update_collection_policy(parsed, ctx)
+                    .handle_contact_ext(req.method.as_str(), req.params, ctx)
                     .await?;
-                RPCResult::Success(json!(result))
+                RPCResult::Success(result)
             }
-            METHOD_GROUP_UPDATE_ATTRIBUTION_POLICY => {
-                let parsed: crate::group_mgr::GroupUpdateAttributionPolicyReq =
-                    crate::group_mgr::parse_group_request(
-                        req.params,
-                        "GroupUpdateAttributionPolicyReq",
-                    )?;
+            METHOD_NOTIFY_SEND
+            | METHOD_NOTIFY_GET
+            | METHOD_NOTIFY_LIST
+            | METHOD_NOTIFY_ACK
+            | METHOD_NOTIFY_DISMISS
+            | METHOD_NOTIFY_CANCEL
+            | METHOD_NOTIFY_SUMMARY
+            | METHOD_NOTIFY_LIST_APPS
+            | METHOD_NOTIFY_SET_APP => {
                 let result = self
                     .0
-                    .handle_group_update_attribution_policy(parsed, ctx)
+                    .handle_notify(req.method.as_str(), req.params, ctx)
                     .await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_EXPAND_MEMBERS => {
-                let parsed: crate::group_mgr::GroupExpandMembersReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupExpandMembersReq")?;
-                let result = self.0.handle_group_expand_members(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_LIST_BY_MEMBER => {
-                let parsed: crate::group_mgr::GroupListByMemberReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupListByMemberReq")?;
-                let result = self.0.handle_group_list_by_member(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_LIST_PARENTS => {
-                let parsed: crate::group_mgr::GroupListParentsReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupListParentsReq")?;
-                let result = self.0.handle_group_list_parents(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
-            }
-            METHOD_GROUP_CHECK_ACCESS => {
-                let parsed: crate::group_mgr::GroupCheckAccessReq =
-                    crate::group_mgr::parse_group_request(req.params, "GroupCheckAccessReq")?;
-                let result = self.0.handle_group_check_access(parsed, ctx).await?;
-                RPCResult::Success(json!(result))
+                RPCResult::Success(result)
             }
             _ => return Err(RPCErrors::UnknownMethod(req.method.clone())),
         };
@@ -3921,22 +5549,5 @@ pub fn generate_msg_center_service_doc() -> AppDoc {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn build_telegram_ui_session_id_uses_canonical_parts() {
-        assert_eq!(
-            build_telegram_ui_session_id("lzc_jarvis", 5_397_330_802_i64),
-            "tg:lzc_jarvis:5397330802"
-        );
-    }
-
-    #[test]
-    fn build_msg_tunnel_ui_session_id_normalizes_delimiters() {
-        assert_eq!(
-            build_msg_tunnel_ui_session_id(" tg ", "bot:one", " chat:1 "),
-            "tg:bot_one:chat_1"
-        );
-    }
-}
+#[path = "msg_center_client_tests.rs"]
+mod tests;

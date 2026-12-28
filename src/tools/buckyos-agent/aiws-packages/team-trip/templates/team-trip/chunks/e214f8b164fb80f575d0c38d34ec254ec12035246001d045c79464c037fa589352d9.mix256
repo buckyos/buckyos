@@ -1,0 +1,15 @@
+{"record_id":"assign","values":{"category":"booking","order":"c","parent":{"entity_id":"todos","selector":{"kind":"table_record","record_id":"tickets"},"version":{"mode":"live_head"}},"status":"todo","title":"确定经办人"}}
+{"record_id":"check","values":{"category":"booking","order":"d","parent":{"entity_id":"todos","selector":{"kind":"table_record","record_id":"tickets"},"version":{"mode":"live_head"}},"status":"todo","title":"核对成员"}}
+{"record_id":"collect","values":{"order":"o","status":"todo","title":"整理照片和视频"}}
+{"record_id":"compare","values":{"category":"booking","order":"e","parent":{"entity_id":"todos","selector":{"kind":"table_record","record_id":"tickets"},"version":{"mode":"live_head"}},"status":"todo","title":"比价"}}
+{"record_id":"count","values":{"category":"booking","order":"j","parent":{"entity_id":"todos","selector":{"kind":"table_record","record_id":"hotel"},"version":{"mode":"live_head"}},"status":"todo","title":"核对人数"}}
+{"record_id":"departure","values":{"order":"m","status":"todo","title":"手动设置出发日 D0"}}
+{"record_id":"hotel","values":{"category":"booking","order":"h","status":"todo","title":"订房"}}
+{"record_id":"memory","values":{"order":"p","status":"todo","title":"完成旅行回忆页"}}
+{"record_id":"pay","values":{"category":"booking","order":"f","parent":{"entity_id":"todos","selector":{"kind":"table_record","record_id":"tickets"},"version":{"mode":"live_head"}},"status":"todo","title":"付款前确认"}}
+{"record_id":"proof","values":{"category":"booking","order":"g","parent":{"entity_id":"todos","selector":{"kind":"table_record","record_id":"tickets"},"version":{"mode":"live_head"}},"status":"todo","title":"私下保存凭证，仅记录核对进度"}}
+{"record_id":"result","values":{"category":"booking","order":"l","parent":{"entity_id":"todos","selector":{"kind":"table_record","record_id":"hotel"},"version":{"mode":"live_head"}},"status":"todo","title":"确认订房结果"}}
+{"record_id":"review","values":{"category":"booking","due":"D-3","order":"n","status":"todo","title":"复核预订与行程"}}
+{"record_id":"rooms","values":{"category":"booking","order":"k","parent":{"entity_id":"todos","selector":{"kind":"table_record","record_id":"hotel"},"version":{"mode":"live_head"}},"status":"todo","title":"选房间"}}
+{"record_id":"stay","values":{"category":"booking","order":"i","parent":{"entity_id":"todos","selector":{"kind":"table_record","record_id":"hotel"},"version":{"mode":"live_head"}},"status":"todo","title":"核对日期"}}
+{"record_id":"tickets","values":{"category":"booking","order":"b","status":"todo","title":"买票"}}

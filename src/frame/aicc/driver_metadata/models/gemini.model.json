@@ -1,0 +1,995 @@
+{
+  "format": "buckyos.aicc.model-driver-catalog",
+  "schema_version": 2,
+  "schema_revision": 2,
+  "model_driver_id": "gemini",
+  "protocol_family_id": "gemini",
+  "required_features": [],
+  "models": [
+    {
+      "id": "gemini-4-carbon",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 1048576,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-pro",
+        "effort": "high",
+        "default_effort": "medium",
+        "supported_efforts": ["low", "medium", "high"],
+        "stability": "stable",
+        "weight": 41
+      }
+    },
+    {
+      "id": "gemini-4-argon",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 1048576,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-pro",
+        "effort": "high",
+        "default_effort": "medium",
+        "supported_efforts": ["low", "medium", "high"],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 1048576,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-flash",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["low", "medium", "high", "xhigh"],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "gemini-4-neon",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 1048576,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-pro",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["low", "medium", "high", "xhigh"],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "gemini-3.8-flash",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-flash",
+        "effort": "high",
+        "default_effort": "medium",
+        "supported_efforts": ["low", "medium", "high"],
+        "stability": "stable",
+        "weight": 38
+      }
+    },
+    {
+      "id": "gemini-3.7-flash",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-flash",
+        "effort": "high",
+        "default_effort": "medium",
+        "supported_efforts": ["low", "medium", "high"],
+        "stability": "stable",
+        "weight": 37
+      }
+    },
+    {
+      "id": "gemini-3.6-flash",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-flash",
+        "effort": "high",
+        "default_effort": "medium",
+        "supported_efforts": ["minimal", "low", "medium", "high"],
+        "stability": "stable",
+        "weight": 36
+      }
+    },
+    {
+      "id": "gemini-3.5-flash",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-flash",
+        "effort": "high",
+        "default_effort": "medium",
+        "supported_efforts": ["minimal", "low", "medium", "high"],
+        "stability": "stable",
+        "weight": 35
+      }
+    },
+    {
+      "id": "gemini-3.5-flash-lite",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-flash-lite",
+        "effort": "high",
+        "default_effort": "minimal",
+        "supported_efforts": ["minimal", "low", "medium", "high"],
+        "stability": "stable",
+        "weight": 35
+      }
+    },
+    {
+      "id": "gemini-3.1-flash-lite",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-flash-lite",
+        "effort": "high",
+        "default_effort": "minimal",
+        "supported_efforts": ["minimal", "low", "medium", "high"],
+        "stability": "stable",
+        "weight": 31
+      }
+    },
+    {
+      "id": "gemini-3.1-pro-preview",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-pro",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["low", "medium", "high"],
+        "stability": "experimental",
+        "weight": 31
+      }
+    },
+    {
+      "id": "gemini-3-pro-preview",
+      "exclude": true,
+      "api_types": [],
+      "logical_mounts": [],
+      "capabilities": {}
+    },
+    {
+      "id": "gemini-3-flash-preview",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-flash",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["minimal", "low", "medium", "high"],
+        "stability": "experimental",
+        "weight": 30
+      }
+    },
+    {
+      "id": "gemini-2.5-flash",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-flash",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["low", "medium", "high"],
+        "stability": "stable",
+        "weight": 25
+      }
+    },
+    {
+      "id": "gemini-2.5-flash-lite",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-flash-lite",
+        "effort": "high",
+        "default_effort": "none",
+        "supported_efforts": ["none", "low", "medium", "high"],
+        "stability": "stable",
+        "weight": 25
+      }
+    },
+    {
+      "id": "gemini-2.5-pro",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-pro",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["low", "medium", "high"],
+        "stability": "stable",
+        "weight": 25
+      }
+    },
+    {
+      "id": "gemini-3.1-pro-preview-customtools",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment", "audio.asr"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "audio_understand": true,
+        "video_understand": true,
+        "max_images": 3600,
+        "request.max_input_bytes": 67500000,
+        "image.max_input_bytes": 67500000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif", "image/bmp"],
+        "audio.max_input_bytes": 67500000,
+        "audio.max_input_duration_seconds": 28800,
+        "audio.mime_types": ["audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/mpeg", "audio/m4a", "audio/l16", "audio/opus", "audio/alaw", "audio/mulaw", "audio/webm"],
+        "video.max_input_bytes": 67500000,
+        "video.max_input_duration_seconds": 3600,
+        "video.mime_types": ["video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp"],
+        "document.max_input_bytes": 50000000,
+        "document.max_input_pages": 1000,
+        "document.mime_types": ["application/pdf", "text/plain", "text/html", "text/css", "text/xml", "text/csv", "text/rtf", "text/javascript", "application/json"]
+      },
+      "llm": {
+        "spec": "gemini-pro",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["low", "medium", "high"],
+        "stability": "experimental",
+        "weight": 31
+      }
+    },
+    {
+      "id": "gemini-robotics-er-2-preview",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "vision.detect", "vision.segment"],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "web_search": true,
+        "document": true, "vision": true,
+        "reasoning": true,
+        "max_context_tokens": 131072,
+        "max_output_tokens": 65536
+      },
+      "llm": {
+        "spec": "gemini-flash",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["minimal", "low", "medium", "high"],
+        "stability": "experimental",
+        "weight": 20
+      }
+    },
+    {
+      "id": "gemma-4-26b-a4b-it",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "web_search": true,
+        "vision": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 32768
+      },
+      "llm": {
+        "spec": "gemini-flash",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["minimal", "high"],
+        "stability": "stable",
+        "weight": 18
+      }
+    },
+    {
+      "id": "gemma-4-31b-it",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "web_search": true,
+        "vision": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 32768
+      },
+      "llm": {
+        "spec": "gemini-flash",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["minimal", "high"],
+        "stability": "stable",
+        "weight": 18
+      }
+    },
+    {
+      "id": "gemini-3.1-flash-image",
+      "api_types": ["image.txt2img", "image.img2img"],
+      "logical_mounts": ["image.txt2img.gemini", "image.txt2img.{model}", "image.img2img.gemini", "image.img2img.{model}"],
+      "capabilities": {
+        "image_generation": true,
+        "max_context_tokens": 131072,
+        "max_output_tokens": 32768,
+        "web_search": true,
+        "reasoning": true
+      }
+    },
+    {
+      "id": "gemini-nano-banana-2.1",
+      "api_types": ["image.txt2img", "image.img2img"],
+      "logical_mounts": ["image.txt2img.gemini", "image.txt2img.{model}", "image.img2img.gemini", "image.img2img.{model}"],
+      "capabilities": {
+        "image_generation": true,
+        "max_context_tokens": 131072,
+        "max_output_tokens": 32768,
+        "web_search": true,
+        "reasoning": true
+      }
+    },
+    {
+      "id": "gemini-3.1-flash-lite-image",
+      "api_types": ["image.txt2img", "image.img2img"],
+      "logical_mounts": ["image.txt2img.gemini", "image.txt2img.{model}", "image.img2img.gemini", "image.img2img.{model}"],
+      "capabilities": {
+        "image_generation": true,
+        "max_context_tokens": 65536,
+        "max_output_tokens": 4096,
+        "reasoning": true
+      }
+    },
+    {
+      "id": "gemini-3-pro-image",
+      "api_types": ["image.txt2img", "image.img2img"],
+      "logical_mounts": ["image.txt2img.gemini", "image.txt2img.{model}", "image.img2img.gemini", "image.img2img.{model}"],
+      "capabilities": {
+        "image_generation": true,
+        "max_context_tokens": 65536,
+        "max_output_tokens": 32768,
+        "web_search": true,
+        "reasoning": true
+      }
+    },
+    {
+      "id": "gemini-2.5-flash-image",
+      "api_types": ["image.txt2img", "image.img2img"],
+      "logical_mounts": ["image.txt2img.gemini", "image.txt2img.{model}", "image.img2img.gemini", "image.img2img.{model}"],
+      "capabilities": {
+        "image_generation": true,
+        "max_context_tokens": 65536,
+        "max_output_tokens": 32768
+      }
+    },
+    {
+      "id": "gemini-3.1-flash-tts-preview",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts.gemini", "audio.tts.{model}"],
+      "capabilities": {
+        "max_context_tokens": 8192,
+        "max_output_tokens": 16384
+      },
+      "canonical_fields": {
+        "/voice": {
+          "converter": "gemini_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-3.8-flash-tts",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts.gemini", "audio.tts.{model}"],
+      "capabilities": {
+        "max_context_tokens": 8192,
+        "max_output_tokens": 16384
+      },
+      "canonical_fields": {
+        "/voice": {
+          "converter": "gemini_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-3.8-flash-lite-tts",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts.gemini", "audio.tts.{model}"],
+      "capabilities": {
+        "max_context_tokens": 8192,
+        "max_output_tokens": 16384
+      },
+      "canonical_fields": {
+        "/voice": {
+          "converter": "gemini_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-2.5-flash-preview-tts",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts.gemini", "audio.tts.{model}"],
+      "capabilities": {
+        "max_context_tokens": 8192,
+        "max_output_tokens": 16384
+      },
+      "canonical_fields": {
+        "/voice": {
+          "converter": "gemini_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-2.5-pro-preview-tts",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts.gemini", "audio.tts.{model}"],
+      "capabilities": {
+        "max_context_tokens": 8192,
+        "max_output_tokens": 16384
+      },
+      "canonical_fields": {
+        "/voice": {
+          "converter": "gemini_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-3.5-transcribe",
+      "api_types": ["audio.asr"],
+      "logical_mounts": ["audio.asr.gemini", "audio.asr.{model}"],
+      "capabilities": {
+        "audio.max_input_duration_seconds": 3600,
+        "audio.max_input_duration_with_diarization_or_timestamps_seconds": 1800
+      }
+    },
+    {
+      "id": "gemini-omni-1.2-flash",
+      "api_types": ["video.generate", "video.edit", "video.extend"],
+      "logical_mounts": [
+        "video.generate.gemini",
+        "video.generate.{model}",
+        "video.generate.gemini_omni",
+        "video.edit.gemini",
+        "video.edit.{model}",
+        "video.extend.gemini",
+        "video.extend.{model}"
+      ],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "max_output_tokens": 65536,
+        "video_generation": {
+          "prompt_required": true,
+          "seed": true,
+          "references": {"image": {"max": 6}},
+          "output": {
+            "durations": {"min": 3, "max": 15, "integer": true},
+            "default_duration_seconds": 10,
+            "aspect_ratios": ["16:9", "9:16"],
+            "resolutions": [{"name": "360p", "short_edge": 360}, {"name": "720p", "short_edge": 720}, {"name": "1080p", "short_edge": 1080}, {"name": "4k", "short_edge": 2160}],
+            "audio": "always",
+            "media_types": ["video/mp4"]
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-omni-1.1-flash",
+      "api_types": ["video.generate", "video.edit", "video.extend"],
+      "logical_mounts": [
+        "video.generate.gemini",
+        "video.generate.{model}",
+        "video.generate.gemini_omni",
+        "video.edit.gemini",
+        "video.edit.{model}",
+        "video.extend.gemini",
+        "video.extend.{model}"
+      ],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "max_output_tokens": 65536,
+        "video_generation": {
+          "prompt_required": true,
+          "seed": true,
+          "references": {"image": {"max": 1}},
+          "output": {
+            "durations": {"min": 3, "max": 10, "integer": false},
+            "aspect_ratios": ["16:9", "9:16"],
+            "resolutions": [{"name": "360p", "short_edge": 360}, {"name": "720p", "short_edge": 720}, {"name": "1080p", "short_edge": 1080}, {"name": "4k", "short_edge": 2160}],
+            "audio": "always",
+            "media_types": ["video/mp4"]
+          }
+        }
+      }
+    },
+    {
+      "id": "lyria-3.5",
+      "api_types": ["audio.music"],
+      "logical_mounts": ["audio.music.gemini", "audio.music.{model}"],
+      "capabilities": {
+        "max_context_tokens": 131072
+      }
+    },
+    {
+      "id": "lyria-3-pro-preview",
+      "api_types": ["audio.music"],
+      "logical_mounts": ["audio.music.gemini", "audio.music.{model}"],
+      "capabilities": {
+        "max_context_tokens": 131072
+      }
+    },
+    {
+      "id": "lyria-3-clip-preview",
+      "api_types": ["audio.music"],
+      "logical_mounts": ["audio.music.gemini", "audio.music.{model}"],
+      "capabilities": {
+        "max_context_tokens": 131072
+      }
+    },
+    {
+      "id": "gemini-embedding-2",
+      "api_types": ["embedding.text", "embedding.multimodal"],
+      "logical_mounts": ["embedding.text.gemini", "embedding.text.{model}", "embedding.multimodal.gemini", "embedding.multimodal.{model}"],
+      "capabilities": {
+        "max_context_tokens": 8192,
+        "embedding_dimensions_min": 128,
+        "embedding_dimensions_max": 3072
+      }
+    },
+    {
+      "id": "gemini-embedding-2-preview",
+      "api_types": ["embedding.text", "embedding.multimodal"],
+      "logical_mounts": ["embedding.text.gemini", "embedding.text.{model}", "embedding.multimodal.gemini", "embedding.multimodal.{model}"],
+      "capabilities": {
+        "max_context_tokens": 8192,
+        "embedding_dimensions_min": 128,
+        "embedding_dimensions_max": 3072
+      }
+    },
+    {
+      "id": "gemini-embedding-001",
+      "api_types": ["embedding.text"],
+      "logical_mounts": ["embedding.text.gemini", "embedding.text.{model}"],
+      "capabilities": {
+        "max_context_tokens": 2048,
+        "embedding_dimensions_min": 128,
+        "embedding_dimensions_max": 3072
+      }
+    }
+  ],
+  "patterns": [],
+  "defaults": {},
+  "specs": [
+    {
+      "id": "gemini-flash"
+    },
+    {
+      "id": "gemini-flash-lite"
+    },
+    {
+      "id": "gemini-pro"
+    }
+  ],
+  "price_groups": [
+    {"id": "image", "base": {"model": "gemini-2.5-flash-image", "dimension": "amount"}},
+    {"id": "request", "base": {"model": "lyria-3-clip-preview", "dimension": "amount"}},
+    {"id": "token", "base": {"model": "gemini-3.1-pro-preview", "dimension": "input_token"}}
+  ],
+  "relative_pricing": [
+    {"id": "gemini-2.5-flash", "group": "token", "input_token": 0.15, "output_token": 1.25, "cache_input_token": 0.015, "audio_input_token": 0.5},
+    {"id": "gemini-2.5-flash-image", "group": "image", "unit": "image", "amount": 1.0},
+    {"id": "gemini-2.5-flash-lite", "group": "token", "input_token": 0.05, "output_token": 0.2},
+    {"id": "gemini-2.5-flash-preview-tts", "group": "token", "input_token": 0.25, "audio_output_token": 5.0},
+    {"id": "gemini-2.5-pro", "group": "token", "input_token": 0.625, "output_token": 5.0, "cache_input_token": 0.0625, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.0625, "input_token": 0.625, "output_token": 5.0, "up_to": 200000}, {"cache_input_token": 0.125, "input_token": 1.25, "output_token": 7.5}]}},
+    {"id": "gemini-2.5-pro-preview-tts", "group": "token", "input_token": 0.5, "audio_output_token": 10.0},
+    {"id": "gemini-3-flash-preview", "group": "token", "input_token": 0.25, "output_token": 1.5, "cache_input_token": 0.025},
+    {"id": "gemini-3-pro-image", "group": "image", "unit": "image", "amount": 3.4358974359, "rules": [{"amount": 6.15384615385, "unit": "image", "when": {"/resolution": ["4K", "4k"]}}]},
+    {"id": "gemini-3.1-flash-image", "group": "image", "unit": "image", "amount": 1.71794871795, "rules": [{"amount": 1.15384615385, "unit": "image", "when": {"/resolution": ["0.5K", "0.5k", "512", "512p"]}}, {"amount": 2.58974358974, "unit": "image", "when": {"/resolution": ["2K", "2k"]}}, {"amount": 3.87179487179, "unit": "image", "when": {"/resolution": ["4K", "4k"]}}]},
+    {"id": "gemini-3.1-flash-lite", "group": "token", "input_token": 0.125, "output_token": 0.75, "cache_input_token": 0.0125, "audio_input_token": 0.25, "image_input_token": 0.125},
+    {"id": "gemini-3.1-flash-lite-image", "group": "image", "unit": "image", "amount": 0.871794871795},
+    {"id": "gemini-3.1-flash-tts-preview", "group": "token", "input_token": 0.5, "audio_output_token": 10.0},
+    {"id": "gemini-3.1-pro-preview", "group": "token", "input_token": 1.0, "output_token": 6.0, "cache_input_token": 0.1, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.1, "input_token": 1.0, "output_token": 6.0, "up_to": 200000}, {"cache_input_token": 0.2, "input_token": 2.0, "output_token": 9.0}]}},
+    {"id": "gemini-3.1-pro-preview-customtools", "group": "token", "input_token": 1.0, "output_token": 6.0, "cache_input_token": 0.1},
+    {"id": "gemini-3.5-flash", "group": "token", "input_token": 0.75, "output_token": 4.5, "cache_input_token": 0.075},
+    {"id": "gemini-3.5-flash-lite", "group": "token", "input_token": 0.15, "output_token": 1.25, "cache_input_token": 0.015, "audio_input_token": 0.15, "image_input_token": 0.15},
+    {"id": "gemini-3.5-transcribe", "group": "token", "output_token": 6.0, "audio_input_token": 1.0},
+    {"id": "gemini-3.6-flash", "group": "token", "input_token": 0.375, "output_token": 1.875, "cache_input_token": 0.0375},
+    {"id": "gemini-3.7-flash", "group": "token", "input_token": 0.375, "output_token": 1.875, "cache_input_token": 0.0375},
+    {"id": "gemini-3.8-flash", "group": "token", "input_token": 0.375, "output_token": 1.875, "cache_input_token": 0.0375},
+    {"id": "gemini-3.8-flash-lite-tts", "group": "token", "input_token": 0.25, "audio_output_token": 3.0},
+    {"id": "gemini-3.8-flash-tts", "group": "token", "input_token": 0.25, "audio_output_token": 4.5},
+    {"id": "gemini-4-argon", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.05},
+    {"id": "gemini-4-carbon", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.05},
+    {"id": "gemini-4-hydrogen", "group": "token", "input_token": 0.75, "output_token": 3.75, "cache_input_token": 0.0375},
+    {"id": "gemini-embedding-001", "group": "token", "input_token": 0.075},
+    {"id": "gemini-embedding-2", "group": "token", "input_token": 0.1, "audio_input_token": 3.25, "image_input_token": 0.225},
+    {"id": "gemini-embedding-2-preview", "group": "token", "input_token": 0.1, "audio_input_token": 3.25, "image_input_token": 0.225},
+    {"id": "gemini-nano-banana-2.1", "group": "image", "unit": "image", "amount": 0.861538461538, "rules": [{"amount": 1.29230769231, "unit": "image", "when": {"/resolution": ["2K", "2k"]}}, {"amount": 2.89743589744, "unit": "image", "when": {"/resolution": ["4K", "4k"]}}]},
+    {"id": "gemini-omni-1.1-flash", "group": "token", "input_token": 0.75, "output_token": 4.5},
+    {"id": "lyria-3-clip-preview", "group": "request", "unit": "request", "amount": 1.0},
+    {"id": "lyria-3-pro-preview", "group": "request", "unit": "request", "amount": 2.0},
+    {"id": "lyria-3.5", "group": "request", "unit": "request", "amount": 2.0}
+  ]
+}

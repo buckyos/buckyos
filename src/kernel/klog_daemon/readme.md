@@ -114,11 +114,11 @@ BuckyOS/gateway 层负责：
 
 `KLOG_NODE_ID` 是 OpenRaft 成员 ID，不是 BuckyOS 的用户可见 node name。BuckyOS 集成模式下由 node-daemon 自动生成：
 
-1. 输入：本机 `DeviceConfig.id` 的 DID 字符串。
+1. 输入：本机 `DeviceDocument.id` 的 DID 字符串。
 2. 算法：`FNV-1a 64`，输入前缀固定为 `buckyos:klog-node-id:v1:`。
 3. 结果：非 0 的 `u64`，写入 `KLOG_NODE_ID`。
 
-这个算法是 klog voter 身份协议的一部分，一旦集群初始化后不能随意修改。`KLOG_ADVERTISE_NODE_NAME` 仍使用 BuckyOS 的设备名，gateway cluster route 也继续按 node name 转发。`KLOG_ADVERTISE_DEVICE_ID` 使用 BuckyOS `DeviceConfig.id` 的 DID 字符串，是可选的外部设备身份字段；BuckyOS 集成模式会自动填充，并在 auto-join 发现相同 `KLOG_NODE_ID` 已存在时与远端 membership 中的 `device_id` 一起校验。
+这个算法是 klog voter 身份协议的一部分，一旦集群初始化后不能随意修改。`KLOG_ADVERTISE_NODE_NAME` 仍使用 BuckyOS 的设备名，gateway cluster route 也继续按 node name 转发。`KLOG_ADVERTISE_DEVICE_ID` 使用 BuckyOS `DeviceDocument.id` 的 DID 字符串，是可选的外部设备身份字段；BuckyOS 集成模式会自动填充，并在 auto-join 发现相同 `KLOG_NODE_ID` 已存在时与远端 membership 中的 `device_id` 一起校验。
 
 这样做的目的：
 

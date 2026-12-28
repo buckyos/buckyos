@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+<title>奇客Solidot&#8211;传递最新科技情报</title>
+<link>https://www.solidot.org</link>
+<description><![CDATA[奇客的知识，重要的东西。]]></description>
+<atom:link href="https://www.solidot.org/index.rss" rel="self" type="application/rss+xml"></atom:link>
+<language>zh-cn</language>
+<pubDate>Mon, 30 Nov 2026 11:17:29 +0800</pubDate>
+<ttl>15</ttl>
+<item>
+<title><![CDATA[天文学家在月球表面下发现巨大隧道证据]]></title>
+<link><![CDATA[https://www.solidot.org/story?sid=86022]]></link>
+<description><![CDATA[科学家长期以来推测，月球火山活动让内部布满了隧道——隧道由很久以前的熔岩流冲刷掏空而成。通过分析月球引力的细微变化，科学家现在发现了四条隧道的证据。每条隧道的宽度可能超过一公里，位于 100 米厚的月岩之下。对科学研究而言地下隧道具有多重意义：它们是洞察月球地质历史的重要窗口；未来可能成为月球人类探险者的庇护所。NASA 的两颗 Gravity Recovery and Interior Laboratory(GRAIL)探测器对月球引力场进行了详细测绘。研究人员通过分析数据识别了四个候选目标——一个位于月球最大蜿蜒月谷 Vallis Schröteri；一个位于月谷 Rima Mairan；另外两个位于 Wollaston 陨石坑附近。它们的引力特征都指向一个宽度不足 2 公里、藏在约 100 米岩层之下的隧道结构。
+<p></p>
+]]></description>
+<pubDate>Sun, 29 Nov 2026 20:44:08 +0800</pubDate>
+</item>
+<item>
+<title><![CDATA[逾半数 WordPress 网站运行的 PHP 版本已结束支持或即将结束支持]]></title>
+<link><![CDATA[https://www.solidot.org/story?sid=86021]]></link>
+<description><![CDATA[WordPress 网站运行的 PHP 版本有三分之一 PHP 项目已停止支持不再发布安全更新，而第二大流行的版本 PHP 8.2 也将于 12 月 31 日停止支持，意味着逾半数 WordPress 网站运行的 PHP 版本已结束支持或即将结束支持。WordPress 使用 PHP 语言开发，PHP 运行在用户托管的主机服务器上而非 WordPress 内部。用户使用的版本取决于主机服务商。每个 PHP 版本大约会获得为期四年的官方安全修正支持，该版本就 EOF（End of Life）。统计数据显示，31% 的 WordPress 网站运行的 PHP 版本已停止支持；53% 的网站版本于 2027 年 1 月 1 日起停止支持；14% 的网站仍然运行 2022 年 11 月 28 日起停止支持 PHP 7.4。
+<p></p>
+]]></description>
+<pubDate>Sun, 29 Nov 2026 20:00:22 +0800</pubDate>
+</item>
+<item>
+<title><![CDATA[图书作者指控英伟达做种盗版电子书]]></title>
+<link><![CDATA[https://www.solidot.org/story?sid=86020]]></link>
+<description><![CDATA[图书作者指控英伟达在从影子图书馆如 Anna's Archive 和 LibGen 下载盗版电子书后，通过 BitTorrent 协议进行了做种，做种意味着英伟达与第三方共享并传播了盗版电子书。图书作者在诉状中表示，英伟达采取了部分限制做种的措施，但没有完全禁止做种。图书作者还指出，英伟达通过一个包含 2.5 亿页内容的 PDF Extraction Project 项目与包括 Adobe 在内的商业合作伙伴共享盗版书籍。这些内容部分来自影子图书馆。英伟达此举是为了从 PDF 文件中提取 token 去构建差异化模型，它还将 PDF 提取功能整合进 NeMo 管线让客户能利用其 PDF 内容。作为交换，Adobe 承诺在其部分产品中使用英伟达的大模型。诉状指控英伟达不仅自行分发了盗版书籍，还协助他人实施侵权行为，它既直接侵权还协助侵权。
+<p></p>
+]]></description>
+<pubDate>Sat, 28 Nov 2026 23:37:07 +0800</pubDate>
+</item>
+</channel>
+</rss>

@@ -1,0 +1,307 @@
+<mxfile host="BuckyOS AI Workspace" type="device">
+  <diagram id="page-1" name="开发模版 PRD">
+    <mxGraphModel dx="1000" dy="700" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="cl5shn27jjrbmxpcjtv5s" value="不接受" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;rounded=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cp7ify5qmsclksj2uobdu" target="cwvemzqekmk53u7nnsllp">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="-326" y="91"/>
+              <mxPoint x="-326" y="-265"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cwvemzqekmk53u7nnsllp" value="意图 + 旧版本文档（可选）" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="-213" y="-304" width="160" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="ctphyxs4alcxztgisolzo" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cwvemzqekmk53u7nnsllp" target="cli332hu22s7agcmv63sp">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cli332hu22s7agcmv63sp" value="文档执行器（能读代码即可），能合并类似意图" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="-214" y="-150" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="cne3lk4nraisztlixbkb7" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cli332hu22s7agcmv63sp" target="cp7ify5qmsclksj2uobdu">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cp7ify5qmsclksj2uobdu" value="需求文档" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="-216" y="31" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="cye67rbdrstqmc5zcwz3v" value="接受" style="html=1;edgeStyle=none;rounded=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;fontColor=#1a7f37;" edge="1" parent="1" source="cp7ify5qmsclksj2uobdu" target="c5yop4cldhfpk5bjy2byq">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c5yop4cldhfpk5bjy2byq" value="基于需求文档创建开发分支" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="178" y="31" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="cgcl5dhv7f2o22m3zdg3v" value=" 意图-&amp;gt;需求文档" style="text;fillColor=none;strokeColor=none;strokeWidth=2;html=1;fontSize=16;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="-249" y="-368" width="240" height="48" as="geometry"/>
+        </mxCell>
+        <mxCell id="cerhise3kzaakdmlw7efq" value="需求文档-&amp;gt;在分支上完成开发" style="text;fillColor=none;strokeColor=none;strokeWidth=2;html=1;fontSize=16;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="139" y="-27" width="240" height="48" as="geometry"/>
+        </mxCell>
+        <mxCell id="c5b6c3tylbqofehtkpfno" value="" style="html=1;curved=1;rounded=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;dashed=1;fontSize=14;" edge="1" parent="1" source="c674ptnbsufldveeqns4x" target="cwvemzqekmk53u7nnsllp">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1325.08" y="527.3"/>
+              <mxPoint x="632.15" y="-56.77"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cj2c6jpud2xc5evamqojb" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c5yop4cldhfpk5bjy2byq" target="c6utlfrpkcwnpol6yzsw6">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c6utlfrpkcwnpol6yzsw6" value="计划执行器：制定串行的开发计划（通常包含验证）" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="177" y="226" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="cwjqhqoxmqgzhewky3x5b" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c6utlfrpkcwnpol6yzsw6" target="cr3gnjuuhehklkju2gvmu">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cr3gnjuuhehklkju2gvmu" value="开发计划" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="178" y="427" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="csisl6ryty7jeohmz5o4t" value="修改" style="html=1;edgeStyle=none;rounded=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cr3gnjuuhehklkju2gvmu" target="crys7odljoi3gsdjinuqu">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="crys7odljoi3gsdjinuqu" value="补充意图" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="-107" y="327" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="cntbhpvrrnmapye5pvd4c" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="crys7odljoi3gsdjinuqu" target="c6utlfrpkcwnpol6yzsw6">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c6rbworoy5vog4dgbb3yc" value="接受" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=#1a7f37;strokeWidth=2;fontSize=14;fontColor=#1a7f37;" edge="1" parent="1" source="cr3gnjuuhehklkju2gvmu" target="ckutm6dnjuopcsgzlosqq">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="ckutm6dnjuopcsgzlosqq" value="CodeAgent 执行器&lt;br&gt;（每次都可以根据计划更换），及时在分支上提交" style="fillColor=#ffe2c6;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="179" y="647" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="cerfjdlepxethz3fkoex6" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="ckutm6dnjuopcsgzlosqq" target="chz6nls3j7pmn2qdwoxo2">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="chz6nls3j7pmn2qdwoxo2" value="创建PR" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="179" y="839" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="can5sxxln6n7jgw57bw5a" value="UI 相关设计逻辑&lt;br&gt;一个产品一个工作区，核心画布是当前版本目录（有一个主画布+所有的分支画布） 和 未规划版本的功能画布，放未进入开发的功能和分支&lt;br&gt;版本主画布是自由画布，原始意图stiky note,可以通过盖楼的方法补充信息&lt;br&gt;主画布可以一键整理所有的未跟踪意图，并变成一组需求文档 （需要正确调用文档执行器）。需求文档通常是一个独立的流画布，被嵌入主画布&lt;br&gt;需求文档，可以单独要求根据补充的意图更新&lt;br&gt;有权限的用户，可以在主画布上批准需求文档，进入开发分支画布（一个分支-&amp;gt;流式画布）。这个画布是跟进一个分支的开发的主要画布（也是日常交互最多的画布）&lt;br&gt;基于PR，可以创建Review画布（也是一个开发分支画布，但状态就是等待Review）相当于本工作区可以没管理特定分支的开发流程。目前合并PR还是要去github上操作（这是一个关键的操作）&lt;br&gt;常规的CI流水线通过传统的驱动通知用户，不在aiws里出现，只有失败的时候，会在主画布上添加意图要求触发后续处理&lt;br&gt;在主画布上可以创建一次发布（只能选择已经存在的CI结果，在git action中有记录的），发布会创建发布流程的流式画布，可以控制发布流程、&lt;br&gt;版本开发的aiws不包括任何实际的ops操作，只推进到构造一组可发布的安装包" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=6;dashed=1;fillColor=default;strokeColor=default;" vertex="1" parent="1">
+          <mxGeometry x="-1279" y="-494" width="570" height="527" as="geometry"/>
+        </mxCell>
+        <mxCell id="ct7rx4dcx4t6qhd7vopag" value="Main Loop&lt;br&gt;每完成一项保存执行器的结果&lt;br&gt;允许执行器等待指令&lt;br&gt;原则上，每次执行都需要人工触发" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;rounded=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;fontColor=#d4600f;" edge="1" parent="1" source="ckutm6dnjuopcsgzlosqq" target="cr3gnjuuhehklkju2gvmu">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="495" y="707"/>
+              <mxPoint x="495" y="487"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="caq2goq2prxqeyvlzc3so" value="自动读取并更新计划" style="html=1;edgeStyle=orthogonalEdgeStyle;orthogonalLoop=1;rounded=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;exitPerimeter=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;fontColor=#d1242f;" edge="1" parent="1" source="c5vhtbjcnzddkp6paph5g" target="c6utlfrpkcwnpol6yzsw6">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="chsjcyh2pkmdkz5xex3xa" value="" style="html=1;edgeStyle=none;rounded=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="chz6nls3j7pmn2qdwoxo2" target="c6htnd3x4htnkg3clli35">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c6htnd3x4htnkg3clli35" value="PR Test Action成功" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="616" y="840" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="ceayaeu7pl57urfrrc2y3" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c6htnd3x4htnkg3clli35" target="c2nlot4ny73t3z2im75tk">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c2nlot4ny73t3z2im75tk" value="Review执行器，确定修改范围，是否符合规范等" style="fillColor=#fff2cc;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="616" y="1064" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="c5spgudhwrvow6liscsni" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c7362ym46p4474tvogleu" target="c2nlot4ny73t3z2im75tk">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="ciqkkoqihwv43jrmpngyv" value="" style="html=1;edgeStyle=none;rounded=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c2nlot4ny73t3z2im75tk" target="c5vhtbjcnzddkp6paph5g">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="czho375xhxvskfafijede" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c2nlot4ny73t3z2im75tk" target="cjnnbujc57ycub3tjzfxu">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cjnnbujc57ycub3tjzfxu" value="推荐合并的结论" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="616" y="1243" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="cvip5a4m4hde2uxbebnbu" value="不合入" style="html=1;edgeStyle=none;rounded=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cjnnbujc57ycub3tjzfxu" target="c7362ym46p4474tvogleu">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c7362ym46p4474tvogleu" value="补充意图" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="385" y="1184" width="160" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="cbtvstfbjupy3ibern3bz" value="同意合入" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cjnnbujc57ycub3tjzfxu" target="csicxobxdq3fbfbb5wb3a">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="csicxobxdq3fbfbb5wb3a" value="合入版本主分支" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="615" y="1440" width="160" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="cj5veoxim3s5mqb6sot6r" value="核心机制&lt;br&gt;执行器：在画布中，通过tmux在指定设备上运行codex/claudecode，即可用webui看到实际的工作情况，也可以通过提示词，要求完成一个开发任务后把报告写入到指定位置。&lt;br&gt;执行器使用测试环境 （通过新的buckyos_dev repo来设置）" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=6;dashed=1;fillColor=default;strokeColor=default;" vertex="1" parent="1">
+          <mxGeometry x="30" y="-757" width="485" height="261" as="geometry"/>
+        </mxCell>
+        <mxCell id="cpslg746ejm6zuyjs6lbt" value="目前的CI没有集成测试计划，因此产物一出就宣告" style="text;fillColor=none;strokeColor=none;strokeWidth=2;html=1;fontSize=16;fontColor=#d1242f;align=left;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2054" y="-320" width="407" height="48" as="geometry"/>
+        </mxCell>
+        <mxCell id="c5vhtbjcnzddkp6paph5g" value="拒绝合并的理由" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="845" y="1064" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="c2unn7xohafs2cixzvqs2" value="Github Actions" style="fillColor=none;strokeColor=#4f8df7;strokeWidth=2;dashed=1;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=top;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="1788" y="-628" width="218" height="329" as="geometry"/>
+        </mxCell>
+        <mxCell id="crlssgboz76fy725erpaw" value="CI" style="text;fillColor=none;strokeColor=none;strokeWidth=2;html=1;fontSize=16;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="1776" y="-692" width="240" height="48" as="geometry"/>
+        </mxCell>
+        <mxCell id="c6zftd2kxkthlfxybchsv" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cdl5w6dek5p67h6n3zvdj" target="co4xzjcxuc7t5s6trktah">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="co4xzjcxuc7t5s6trktah" value="Test Agent 执行器1&lt;br&gt;进行测试" style="fillColor=#ffe2c6;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="1616" y="140" width="160" height="88" as="geometry"/>
+        </mxCell>
+        <mxCell id="ck4f7cze3qwbvrpjjckk2" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="co4xzjcxuc7t5s6trktah" target="c5tvc4uuc6lo6t4pzqvuw">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cc2bq2hynygzrizdgs2vh" value="CI build 流水线" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="1820" y="-588" width="160" height="85" as="geometry"/>
+        </mxCell>
+        <mxCell id="cpge2mbapoqyvqlthcw6x" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cc2bq2hynygzrizdgs2vh" target="c7svwrhr4g4r43pjx5yfs">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c7svwrhr4g4r43pjx5yfs" value="所有产物" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="1820" y="-416" width="160" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="c3gdv4oa4movydqn6jgvy" value="未来 人工触发" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;fontColor=#1a7f37;" edge="1" parent="1" source="ct3vxxa36khxpk5n7u7be" target="cdl5w6dek5p67h6n3zvdj">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cdl5w6dek5p67h6n3zvdj" value="集成测试计划（文档）" style="shape=hexagon;perimeter=hexagonPerimeter2;fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="1816" y="-49" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="cjul2g3yxp6et5kas5p6c" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cdl5w6dek5p67h6n3zvdj" target="c4sqx7s2lhbydbuj7zw5w">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c3nvtfxud4kk3ugtnlkof" value="" style="html=1;edgeStyle=none;rounded=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cdl5w6dek5p67h6n3zvdj" target="cztyfufi3ds3doh2cadwm">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cpsqntlf4moundidfxucx" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c2unn7xohafs2cixzvqs2" target="ct3vxxa36khxpk5n7u7be">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="ct3vxxa36khxpk5n7u7be" value="打包机构造安装包并给安装包签名" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="1817" y="-244" width="160" height="92" as="geometry"/>
+        </mxCell>
+        <mxCell id="c4sqx7s2lhbydbuj7zw5w" value="Test Agent 执行器2&lt;br&gt;进行测试" style="fillColor=#ffe2c6;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="1815" y="140" width="160" height="88" as="geometry"/>
+        </mxCell>
+        <mxCell id="cztyfufi3ds3doh2cadwm" value="Test Agent 执行器3&lt;br&gt;进行测试" style="fillColor=#ffe2c6;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2039" y="139" width="160" height="88" as="geometry"/>
+        </mxCell>
+        <mxCell id="c5tvc4uuc6lo6t4pzqvuw" value="测试结论" style="shape=hexagon;perimeter=hexagonPerimeter2;fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="1816" y="317" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="ctdavspzs33ncor4bjwze" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c4sqx7s2lhbydbuj7zw5w" target="c5tvc4uuc6lo6t4pzqvuw">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cugg6ffiqkcrksx6afsnb" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cztyfufi3ds3doh2cadwm" target="c5tvc4uuc6lo6t4pzqvuw">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cvehipdlxcnboufmzjjrv" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c5tvc4uuc6lo6t4pzqvuw" target="cpba57bpps22jcqtod2yg">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cpba57bpps22jcqtod2yg" value="宣告CI结论" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="1816" y="522" width="160" height="93" as="geometry"/>
+        </mxCell>
+        <mxCell id="cap7jqwfonz577ge2z53s" value="人工确认,启动发布准备" style="html=1;edgeStyle=none;rounded=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;fontColor=#1a7f37;" edge="1" parent="1" source="cpba57bpps22jcqtod2yg" target="c3ercual2fytv6fdyshmi">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c3ercual2fytv6fdyshmi" value="确认发布测试的依赖已就绪" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2253" y="514" width="160" height="104" as="geometry"/>
+        </mxCell>
+        <mxCell id="cyrrdk5h77ud7gldc6zxj" value="如有需要，SN等服务器应已在生产环境发布新版本&lt;br&gt;SN等生产服务器的上线需要OPS权限，在另一个workspace" style="text;fillColor=none;strokeColor=none;strokeWidth=2;html=1;fontSize=16;fontColor=#d1242f;align=left;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2365" y="425" width="407" height="73" as="geometry"/>
+        </mxCell>
+        <mxCell id="cfzjbory7kcis4k3r2kpt" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c3ercual2fytv6fdyshmi" target="cypofsz35hau7muwdu3xj">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c2upaom2pfynjymxtwi3g" value="决定发布" style="text;fillColor=none;strokeColor=none;strokeWidth=2;html=1;fontSize=16;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2383" y="374" width="240" height="48" as="geometry"/>
+        </mxCell>
+        <mxCell id="cypofsz35hau7muwdu3xj" value="发布测试计划文档" style="shape=note;backgroundOutline=1;fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2254" y="711" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="c5njtdxy76bue6a2666a7" value="Test Agent 执行器1&lt;br&gt;进行测试" style="fillColor=#ffe2c6;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2050" y="924" width="160" height="88" as="geometry"/>
+        </mxCell>
+        <mxCell id="cpa3mkqebapjt7wzjqkk6" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c5njtdxy76bue6a2666a7" target="chikla65xio5wqv4czuok">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cicdpdqdeopmqminmstpy" value="Test Agent 执行器2&lt;br&gt;进行测试" style="fillColor=#ffe2c6;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2249" y="924" width="160" height="88" as="geometry"/>
+        </mxCell>
+        <mxCell id="chikla65xio5wqv4czuok" value="测试结论" style="shape=hexagon;perimeter=hexagonPerimeter2;fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2249" y="1101" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="c4hvubf6bgtrkniwxocq5" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cicdpdqdeopmqminmstpy" target="chikla65xio5wqv4czuok">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cas243wsssqaenqaimxgr" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cypofsz35hau7muwdu3xj" target="c5njtdxy76bue6a2666a7">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="coxcg7kkys7hjivptcry4" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cypofsz35hau7muwdu3xj" target="cicdpdqdeopmqminmstpy">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="ccldpbtgn7oe4y2ciodhd" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cypofsz35hau7muwdu3xj" target="coqibh3bcnlpbacof6zev">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c674ptnbsufldveeqns4x" value="宣告发布测试结论" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2249" y="1294" width="160" height="93" as="geometry"/>
+        </mxCell>
+        <mxCell id="cfxmxxxnadexmzabcld52" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="chikla65xio5wqv4czuok" target="c674ptnbsufldveeqns4x">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="coqibh3bcnlpbacof6zev" value="Test Agent 执行器3&lt;br&gt;进行测试" style="fillColor=#ffe2c6;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2473" y="923" width="160" height="88" as="geometry"/>
+        </mxCell>
+        <mxCell id="c3s67nfgib2yq336dxwf7" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="coqibh3bcnlpbacof6zev" target="chikla65xio5wqv4czuok">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cpzg3edkdtj2ufr67hxuk" value="发布测试时黑盒测试，包含一定的用户体验分析。测试结果可以成为“意图的来源”" style="text;fillColor=none;strokeColor=none;strokeWidth=2;html=1;fontSize=16;fontColor=#d1242f;align=left;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2484" y="1100" width="407" height="73" as="geometry"/>
+        </mxCell>
+        <mxCell id="cpaszzrzrus3i5a7rrss3" value="" style="html=1;edgeStyle=none;rounded=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="c674ptnbsufldveeqns4x" target="ca3haj7r2j77zoexr5hxn">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="ca3haj7r2j77zoexr5hxn" value="人工确认&lt;br&gt;启动发布流水线" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=#1a7f37;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2687" y="1289" width="160" height="94" as="geometry"/>
+        </mxCell>
+        <mxCell id="cbuspbbql6srtbvnmzcp6" value="发布流程文档" style="shape=note;backgroundOutline=1;fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2688" y="1443" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="cg4dr7acvtlzsyvw6kj5b" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="ca3haj7r2j77zoexr5hxn" target="cbuspbbql6srtbvnmzcp6">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="crfone6kzecv6e2buvqcc" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cbuspbbql6srtbvnmzcp6" target="cqqg5e3jvcrnmzgpvu4kw">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cwfwxgmlsnry643d4w7qb" value="执行发布（需要OPS权限），另一个workspace" style="text;fillColor=none;strokeColor=none;strokeWidth=2;html=1;fontSize=16;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2648" y="1228" width="240" height="48" as="geometry"/>
+        </mxCell>
+        <mxCell id="cqqg5e3jvcrnmzgpvu4kw" value="OPS Agent 执行发布" style="fillColor=#ffe2c6;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2689" y="1635" width="160" height="88" as="geometry"/>
+        </mxCell>
+        <mxCell id="cy6t2n4v5eksihbsjlui2" value="发布结果" style="shape=hexagon;perimeter=hexagonPerimeter2;fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2689" y="1791" width="160" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="cbgustebukobvvajlgbet" value="" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cqqg5e3jvcrnmzgpvu4kw" target="cy6t2n4v5eksihbsjlui2">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cnyfzlhcsalf5bzckoexf" value="设计目标：&lt;br&gt;在Agent-Human-Loop循环中，强制保留关键的人类决策，并为团队持续改进（聚焦AI时代的核心支持做好支持）&lt;br&gt;隔离意图确认与code agent执行，可以让人更关注决策&lt;br&gt;分离集中做决策的工作区和分布式执行决策的运行环境&lt;br&gt;基于aiws,在手机上也能基于工作流，指导code agent按流程完成开发" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=6;dashed=1;fillColor=default;strokeColor=default;" vertex="1" parent="1">
+          <mxGeometry x="-1266" y="-735" width="420" height="220" as="geometry"/>
+        </mxCell>
+        <mxCell id="cxrnanvehvjt7aqu6vagu" value="开发环境,&lt;br&gt;可以是物理机也可以是虚拟机定义 （虚拟机定义要有，windows / Linux 的都是跑虚拟机，m&lt;br&gt;1）git worktree,代码编辑&lt;br&gt;2）编译，构造开发产物&lt;br&gt;3）运行基本的单元测试&lt;br&gt;增加开发环境的目的是提高同时能推进的分支的数量。 开发环境完成独立的开发构造后，寻找可用的测试环境。&lt;br&gt;标准DV测试环境(单机测试）&lt;br&gt;鼓励通过镜像clone构造，每次使用都构造&lt;br&gt;1）通过典型的配置构造的VM （通常有固定的IP，回滚至方便的初始化环境即可）&lt;br&gt;2）测试时，将开发产物放入VM运行，解决开发环境的权限问题（和并行测试的问题&lt;br&gt;集群测试环境&lt;br&gt;几套dev_config定义估计每次使用都构造，被一个开发环境占用&lt;br&gt;发布测试环境" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=6;dashed=1;fillColor=default;strokeColor=default;" vertex="1" parent="1">
+          <mxGeometry x="585" y="-846" width="721" height="659" as="geometry"/>
+        </mxCell>
+        <mxCell id="cihswizpr352vwqryur6a" value="宣告CI结论" style="fillColor=#e8f0fe;strokeColor=#4f8df7;strokeWidth=2;html=1;fontSize=14;fontColor=default;align=center;verticalAlign=middle;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="2253" y="-245" width="160" height="93" as="geometry"/>
+        </mxCell>
+        <mxCell id="cszvadss4feh6varyplbx" value="现在:自动触发" style="html=1;edgeStyle=none;rounded=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="ct3vxxa36khxpk5n7u7be" target="cihswizpr352vwqryur6a">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="cvhzny7jdbasqs7iejrvy" value="人工确认,启动发布准备" style="html=1;edgeStyle=none;rounded=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;startArrow=none;startFill=1;endArrow=open;endFill=1;strokeColor=default;strokeWidth=2;fontSize=14;" edge="1" parent="1" source="cihswizpr352vwqryur6a" target="c3ercual2fytv6fdyshmi">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

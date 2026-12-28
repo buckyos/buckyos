@@ -1,0 +1,500 @@
+{
+  "format": "buckyos.aicc.model-driver-catalog",
+  "schema_version": 2,
+  "schema_revision": 1,
+  "model_driver_id": "minimax",
+  "required_features": [],
+  "models": [
+    {
+      "id": "MiniMax-M3.1-Flash",
+      "parameter_scale": "m3.1",
+      "api_types": [
+        "llm",
+        "vision.ocr",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 524288,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "vision": true
+      },
+      "llm": {
+        "spec": "minimax-standard",
+        "effort": "max",
+        "default_effort": "max",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+        "additional_specs": [
+          {"spec": "minimax-highspeed", "effort": "low", "weight": 32}
+        ],
+        "stability": "stable",
+        "weight": 32
+      }
+    },
+    {
+      "id": "MiniMax-M3.1-Flash-Preview",
+      "parameter_scale": "m3.1",
+      "api_types": [
+        "llm",
+        "vision.ocr",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 524288,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "vision": true
+      },
+      "llm": {
+        "spec": "minimax-standard",
+        "effort": "max",
+        "default_effort": "max",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+        "stability": "experimental",
+        "weight": 31
+      }
+    },
+    {
+      "id": "MiniMax-M3",
+      "parameter_scale": "m3",
+      "api_types": [
+        "llm",
+        "vision.ocr",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 524288,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "vision": true
+      },
+      "llm": {"spec": "minimax-standard", "effort": "native", "default_effort": "native", "supported_efforts": ["native", "none"], "stability": "stable", "weight": 30}
+    },
+    {
+      "id": "MiniMax-M2.7",
+      "parameter_scale": "m2.7",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "max_context_tokens": 204800,
+        "max_output_tokens": 204800,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "minimax-standard",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 27
+      }
+    },
+    {
+      "id": "MiniMax-M2.7-highspeed",
+      "parameter_scale": "m2.7-highspeed",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "max_context_tokens": 204800,
+        "max_output_tokens": 204800,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "minimax-highspeed",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 27
+      }
+    },
+    {
+      "id": "MiniMax-M2.5",
+      "parameter_scale": "m2.5",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "max_context_tokens": 204800,
+        "max_output_tokens": 204800,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "minimax-standard",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 25
+      }
+    },
+    {
+      "id": "MiniMax-M2.5-highspeed",
+      "parameter_scale": "m2.5-highspeed",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "max_context_tokens": 204800,
+        "max_output_tokens": 204800,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "minimax-highspeed",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 25
+      }
+    },
+    {
+      "id": "MiniMax-M2.1",
+      "parameter_scale": "m2.1",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "max_context_tokens": 204800,
+        "max_output_tokens": 204800,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "minimax-standard",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 21
+      }
+    },
+    {
+      "id": "MiniMax-M2.1-highspeed",
+      "parameter_scale": "m2.1-highspeed",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "max_context_tokens": 204800,
+        "max_output_tokens": 204800,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "minimax-highspeed",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 21
+      }
+    },
+    {
+      "id": "MiniMax-M2",
+      "parameter_scale": "m2",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "max_context_tokens": 204800,
+        "max_output_tokens": 204800,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "minimax-standard",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 20
+      }
+    },
+    {
+      "id": "asr-1.0",
+      "api_types": ["audio.asr"],
+      "logical_mounts": ["audio.asr.minimax", "audio.asr.{model}"],
+      "capabilities": {}
+    },
+    {
+      "id": "speech-2.8-hd",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts.minimax", "audio.tts.{model}", "audio.tts.minimax.{model}"],
+      "capabilities": {}
+    },
+    {
+      "id": "speech-2.8-turbo",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts.minimax-turbo", "audio.tts.{model}", "audio.tts.minimax.{model}"],
+      "capabilities": {}
+    },
+    {
+      "id": "speech-2.6-hd",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts.minimax", "audio.tts.{model}", "audio.tts.minimax.{model}"],
+      "capabilities": {}
+    },
+    {
+      "id": "speech-2.6-turbo",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts.minimax-turbo", "audio.tts.{model}", "audio.tts.minimax.{model}"],
+      "capabilities": {}
+    },
+    {
+      "id": "image-01",
+      "api_types": ["image.txt2img", "image.img2img"],
+      "logical_mounts": ["image.txt2img.minimax", "image.txt2img.{model}", "image.img2img.minimax", "image.img2img.{model}", "image.txt2img.minimax.{model}"],
+      "capabilities": {
+        "image_generation": true
+      }
+    },
+    {
+      "id": "image-01-live",
+      "api_types": ["image.img2img"],
+      "logical_mounts": ["image.img2img.minimax", "image.img2img.{model}"],
+      "capabilities": {
+        "image_generation": true
+      }
+    },
+    {
+      "id": "MiniMax-H3",
+      "api_types": ["video.generate"],
+      "logical_mounts": [
+        "video.generate.minimax_h3",
+        "video.generate.minimax",
+        "video.generate.{model}",
+        "video.generate.minimax.{model}"
+      ],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "prompt_tokens": "minimax",
+          "keyframes": {"positions": ["start", "end"], "end_only": true},
+          "references": {
+            "image": {"max": 9},
+            "video": {
+              "max": 3,
+              "min_seconds": 2,
+              "max_seconds": 15,
+              "max_total_seconds": 15,
+              "include_audio": true
+            },
+            "audio": {"max": 3, "min_seconds": 2, "max_seconds": 15, "max_total_seconds": 15},
+            "max_total": 12
+          },
+          "image_limits": {"min_edge": 256, "max_edge": 5760, "min_aspect": 0.4, "max_aspect": 2.5},
+          "output": {
+            "durations": {"min": 4, "max": 15, "integer": true},
+            "default_duration_seconds": 4,
+            "aspect_ratios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            "default_aspect_ratio": "16:9",
+            "keyframe_aspect_ratio": "input",
+            "resolutions": [{"name": "768P", "short_edge": 768}, {"name": "2K", "short_edge": 1440}],
+            "default_resolution": "768P",
+            "audio": "always",
+            "media_types": ["video/mp4"]
+          }
+        }
+      }
+    },
+    {
+      "id": "MiniMax-H3-Max",
+      "api_types": ["video.generate"],
+      "logical_mounts": [
+        "video.generate.minimax_h3",
+        "video.generate.minimax",
+        "video.generate.{model}",
+        "video.generate.minimax.{model}"
+      ],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "prompt_tokens": "minimax",
+          "keyframes": {"positions": ["start", "end"], "end_only": true},
+          "references": {
+            "image": {"max": 9},
+            "video": {
+              "max": 3,
+              "min_seconds": 2,
+              "max_seconds": 15,
+              "max_total_seconds": 15,
+              "include_audio": true
+            },
+            "audio": {"max": 3, "min_seconds": 2, "max_seconds": 15, "max_total_seconds": 15},
+            "max_total": 12
+          },
+          "image_limits": {"min_edge": 256, "max_edge": 5760, "min_aspect": 0.4, "max_aspect": 2.5},
+          "output": {
+            "durations": {"min": 5, "max": 15, "integer": true},
+            "default_duration_seconds": 5,
+            "aspect_ratios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            "default_aspect_ratio": "16:9",
+            "keyframe_aspect_ratio": "input",
+            "resolutions": [{"name": "480P", "short_edge": 480}, {"name": "768P", "short_edge": 768}],
+            "default_resolution": "768P",
+            "audio": "never",
+            "media_types": ["video/mp4"]
+          }
+        }
+      }
+    },
+    {
+      "id": "MiniMax-Hailuo-2.3",
+      "api_types": ["video.generate"],
+      "logical_mounts": [
+        "video.generate.minimax",
+        "video.generate.{model}",
+        "video.generate.minimax.{model}",
+        "video.generate.hailuo"
+      ],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "text_to_video": true,
+          "keyframes": {"positions": ["start"]},
+          "output": {
+            "durations": {"values": [6, 10]},
+            "default_duration_seconds": 6,
+            "resolutions": [{"name": "768P", "short_edge": 768}, {"name": "1080P", "short_edge": 1080}],
+            "default_resolution": "768P",
+            "keyframe_aspect_ratio": "input",
+            "audio": "never",
+            "media_types": ["video/mp4"],
+            "rules": [{"when": {"resolutions": ["1080P"]}, "durations": {"values": [6]}}]
+          }
+        }
+      }
+    },
+    {
+      "id": "MiniMax-Hailuo-2.3-Fast",
+      "api_types": ["video.generate"],
+      "logical_mounts": [
+        "video.generate.minimax-fast",
+        "video.generate.{model}",
+        "video.generate.minimax.{model}",
+        "video.generate.hailuo"
+      ],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "text_to_video": false,
+          "keyframes": {"positions": ["start"]},
+          "output": {
+            "durations": {"values": [6, 10]},
+            "default_duration_seconds": 6,
+            "resolutions": [{"name": "768P", "short_edge": 768}, {"name": "1080P", "short_edge": 1080}],
+            "default_resolution": "768P",
+            "keyframe_aspect_ratio": "input",
+            "audio": "never",
+            "media_types": ["video/mp4"],
+            "rules": [{"when": {"resolutions": ["1080P"]}, "durations": {"values": [6]}}]
+          }
+        }
+      }
+    },
+    {
+      "id": "MiniMax-Hailuo-02",
+      "api_types": ["video.generate"],
+      "logical_mounts": [
+        "video.generate.minimax",
+        "video.generate.{model}",
+        "video.generate.minimax.{model}",
+        "video.generate.hailuo"
+      ],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "text_to_video": true,
+          "keyframes": {"positions": ["start"]},
+          "output": {
+            "durations": {"values": [6, 10]},
+            "default_duration_seconds": 6,
+            "resolutions": [{"name": "768P", "short_edge": 768}, {"name": "1080P", "short_edge": 1080}],
+            "default_resolution": "768P",
+            "keyframe_aspect_ratio": "input",
+            "audio": "never",
+            "media_types": ["video/mp4"],
+            "rules": [{"when": {"resolutions": ["1080P"]}, "durations": {"values": [6]}}]
+          }
+        }
+      }
+    },
+    {
+      "id": "music-3.0",
+      "api_types": ["audio.music"],
+      "logical_mounts": ["audio.music.minimax", "audio.music.{model}", "audio.music.minimax.{model}"],
+      "capabilities": {}
+    },
+    {
+      "id": "music-2.6",
+      "api_types": ["audio.music"],
+      "logical_mounts": ["audio.music.minimax", "audio.music.{model}", "audio.music.minimax.{model}"],
+      "capabilities": {}
+    },
+    {
+      "id": "music-2.6-free",
+      "api_types": ["audio.music"],
+      "logical_mounts": ["audio.music.minimax-free", "audio.music.{model}", "audio.music.minimax.{model}"],
+      "capabilities": {}
+    },
+    {
+      "id": "music-2.0",
+      "api_types": ["audio.music"],
+      "logical_mounts": ["audio.music.minimax", "audio.music.{model}", "audio.music.minimax.{model}"],
+      "capabilities": {}
+    }
+  ],
+  "patterns": [],
+  "defaults": {
+    "api_types": [],
+    "capabilities": {}
+  },
+  "specs": [
+    {
+      "id": "minimax-highspeed"
+    },
+    {
+      "id": "minimax-standard"
+    }
+  ],
+  "price_groups": [
+    {"id": "audio_second", "base": {"model": "asr-1.0", "dimension": "amount"}},
+    {"id": "character", "base": {"model": "speech-2.8-hd", "dimension": "amount"}},
+    {"id": "image", "base": {"model": "image-01", "dimension": "amount"}},
+    {"id": "token", "base": {"model": "MiniMax-M3.1-Flash", "dimension": "input_token"}},
+    {"id": "video_second", "base": {"model": "MiniMax-H3", "dimension": "amount"}}
+  ],
+  "relative_pricing": [
+    {"id": "MiniMax-H3", "group": "video_second", "unit": "video_second", "amount": 1.0, "rules": [{"amount": 1.6, "unit": "video_second", "when": {"/video/resolution": "2K"}}]},
+    {"id": "MiniMax-H3-Max", "group": "video_second", "unit": "video_second", "amount": 1.0, "rules": [{"amount": 0.66, "unit": "video_second", "when": {"/video/resolution": "480P"}}]},
+    {"id": "MiniMax-M3", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.42, "input_token": 2.1, "output_token": 8.4, "up_to": 524288}, {"cache_input_token": 0.84, "input_token": 4.2, "output_token": 16.8}]}},
+    {"id": "MiniMax-M3.1-Flash", "group": "token", "input_token": 1.0, "output_token": 4.0, "cache_input_token": 0.1},
+    {"id": "asr-1.0", "group": "audio_second", "unit": "audio_second", "amount": 1.0},
+    {"id": "image-01", "group": "image", "unit": "image", "amount": 1.0},
+    {"id": "image-01-live", "group": "image", "unit": "image", "amount": 1.0},
+    {"id": "speech-2.6-hd", "group": "character", "unit": "character", "amount": 1.0},
+    {"id": "speech-2.6-turbo", "group": "character", "unit": "character", "amount": 0.6},
+    {"id": "speech-2.8-hd", "group": "character", "unit": "character", "amount": 1.0},
+    {"id": "speech-2.8-turbo", "group": "character", "unit": "character", "amount": 0.571428571429}
+  ]
+}

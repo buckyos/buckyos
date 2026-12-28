@@ -1,0 +1,12 @@
+{
+  "schema": "opendan.binding/6",
+  "target": {
+    "host": "${FIXTURE_HOST}",
+    "uid": "${FIXTURE_UID}"
+  },
+  "runtime_id": "rt-fixture-native",
+  "connector": "native",
+  "workdir": "${FIXTURE_ROOT}/app/work-fixture-orphan",
+  "bound_at_ms": 1795768550836,
+  "bound_by": "rn-4f217ad16feb46a2"
+}

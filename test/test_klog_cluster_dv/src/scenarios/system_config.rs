@@ -270,6 +270,8 @@ fn collect_used_ports(nodes: &[LocalNodeDef], ingress_port: u16) -> BTreeSet<u16
         used_ports.insert(node.ports.rpc);
         used_ports.insert(node.ports.rtcp);
         used_ports.insert(node.ports.zone_http);
+        used_ports.insert(node.ports.node_executor);
+        used_ports.insert(node.ports.cross_zone);
         used_ports.insert(node.ports.control);
     }
     used_ports
@@ -369,8 +371,7 @@ async fn run_local_gateway_system_config_service_inner(
         "http://127.0.0.1:{}{}",
         system_config_port, SYSTEM_CONFIG_RPC_SERVICE_PATH
     );
-    let user_token = system_config_jwt(TEST_DEVICE_NAME, "root", "scheduler")?;
-    let scheduler_token = system_config_jwt(TEST_DEVICE_NAME, "alice", "scheduler")?;
+    let token = system_config_bootstrap_assertion(TEST_DEVICE_NAME)?;
     let suffix = unique_suffix("syscfg-service");
     let base = format!("users/alice/klog_service_dv/{}", suffix);
     let profile_key = format!("{}/profile", base);
@@ -383,7 +384,7 @@ async fn run_local_gateway_system_config_service_inner(
     call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_create",
         json!({"key": profile_key, "value": profile_v1}),
     )
@@ -391,7 +392,7 @@ async fn run_local_gateway_system_config_service_inner(
     let created = call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_get",
         json!({"key": profile_key}),
     )
@@ -400,7 +401,7 @@ async fn run_local_gateway_system_config_service_inner(
     expect_system_config_rpc_error(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_create",
         json!({"key": profile_key, "value": profile_v1}),
     )
@@ -410,7 +411,7 @@ async fn run_local_gateway_system_config_service_inner(
     call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_set",
         json!({"key": profile_key, "value": profile_v2}),
     )
@@ -418,7 +419,7 @@ async fn run_local_gateway_system_config_service_inner(
     let set = call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_get",
         json!({"key": profile_key}),
     )
@@ -428,7 +429,7 @@ async fn run_local_gateway_system_config_service_inner(
     call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_set_by_json_path",
         json!({"key": profile_key, "json_path": "/flags/enabled", "value": "true"}),
     )
@@ -436,7 +437,7 @@ async fn run_local_gateway_system_config_service_inner(
     let path_updated = call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_get",
         json!({"key": profile_key}),
     )
@@ -466,7 +467,7 @@ async fn run_local_gateway_system_config_service_inner(
     call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_set",
         json!({"key": profile_key, "value": profile_v2}),
     )
@@ -482,10 +483,10 @@ async fn run_local_gateway_system_config_service_inner(
     expect_system_config_rpc_error(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_exec_tx",
         json!({
-            "main_key": format!("{}:{}", profile_key, path_updated_version),
+            "main_key": {"key": profile_key, "revision": path_updated_version},
             "actions": stale_actions
         }),
     )
@@ -493,7 +494,7 @@ async fn run_local_gateway_system_config_service_inner(
     let stale = call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_get",
         json!({"key": stale_key}),
     )
@@ -508,7 +509,7 @@ async fn run_local_gateway_system_config_service_inner(
     call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_create",
         json!({"key": notes_key, "value": "hello"}),
     )
@@ -516,7 +517,7 @@ async fn run_local_gateway_system_config_service_inner(
     call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_append",
         json!({"key": notes_key, "append_value": " world"}),
     )
@@ -524,7 +525,7 @@ async fn run_local_gateway_system_config_service_inner(
     let notes = call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_get",
         json!({"key": notes_key}),
     )
@@ -549,7 +550,7 @@ async fn run_local_gateway_system_config_service_inner(
     call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_exec_tx",
         json!({"actions": tx_actions}),
     )
@@ -557,7 +558,7 @@ async fn run_local_gateway_system_config_service_inner(
     let tx1 = call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_get",
         json!({"key": tx_key1}),
     )
@@ -566,7 +567,7 @@ async fn run_local_gateway_system_config_service_inner(
     let tx2 = call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_get",
         json!({"key": tx_key2}),
     )
@@ -576,7 +577,7 @@ async fn run_local_gateway_system_config_service_inner(
     let listed = call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_list",
         json!({"key": base}),
     )
@@ -599,7 +600,7 @@ async fn run_local_gateway_system_config_service_inner(
     call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_delete",
         json!({"key": notes_key}),
     )
@@ -607,7 +608,7 @@ async fn run_local_gateway_system_config_service_inner(
     let deleted = call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        user_token.as_str(),
+        token.as_str(),
         "sys_config_get",
         json!({"key": notes_key}),
     )
@@ -619,7 +620,7 @@ async fn run_local_gateway_system_config_service_inner(
     let scheduler_dump = call_system_config_rpc(
         &client,
         endpoint.as_str(),
-        scheduler_token.as_str(),
+        token.as_str(),
         "dump_configs_for_scheduler",
         json!({}),
     )
@@ -760,7 +761,7 @@ async fn run_local_gateway_system_config_leader_failover_inner(
         "http://127.0.0.1:{}{}",
         system_config_port, SYSTEM_CONFIG_RPC_SERVICE_PATH
     );
-    let token = system_config_jwt(TEST_DEVICE_NAME, "root", "scheduler")?;
+    let token = system_config_bootstrap_assertion(TEST_DEVICE_NAME)?;
     let suffix = unique_suffix("syscfg-leader-failover");
     let base = format!("users/alice/klog_leader_failover_dv/{}", suffix);
     let prefix = format!("{}/", base);
@@ -905,7 +906,7 @@ async fn run_local_gateway_system_config_leader_failover_inner(
         token.as_str(),
         "sys_config_exec_tx",
         json!({
-            "main_key": format!("{}:{}", profile_key, r3),
+            "main_key": {"key": profile_key, "revision": r3},
             "actions": tx_actions
         }),
         Duration::from_secs(40),
@@ -1122,15 +1123,7 @@ async fn run_local_gateway_abnormal_inner(harness: &mut LocalHarness) -> Result<
         name: "client".to_string(),
         device_id: "did:dv:client".to_string(),
         gateway_host: "127.0.0.4".to_string(),
-        ports: LocalNodePorts {
-            raft: pick_local_port(&mut used_ports)?,
-            inter: pick_local_port(&mut used_ports)?,
-            admin: pick_local_port(&mut used_ports)?,
-            rpc: pick_local_port(&mut used_ports)?,
-            rtcp: pick_local_port(&mut used_ports)?,
-            zone_http: pick_local_port(&mut used_ports)?,
-            control: pick_local_port(&mut used_ports)?,
-        },
+        ports: LocalNodePorts::pick(&mut used_ports)?,
     };
     if !reserve_port(stale_source.gateway_host.as_str(), ingress_port) {
         return Err(format!(
@@ -1202,7 +1195,6 @@ async fn run_local_gateway_abnormal_inner(harness: &mut LocalHarness) -> Result<
     let stale_gateway_config = write_gateway_runtime(
         harness,
         &repo_root,
-        &buckyos_root,
         &stale_source,
         &stale_gateway_options,
     )?;
@@ -1453,8 +1445,8 @@ async fn run_local_gateway_system_config_stale_config_rejoin_inner(
         "http://127.0.0.1:{}{}",
         removed_node.ports.rpc, KLOG_JSON_RPC_SERVICE_PATH
     );
-    let active_token = system_config_jwt(active_system_node.name.as_str(), "root", "scheduler")?;
-    let stale_token = system_config_jwt(removed_node.name.as_str(), "root", "scheduler")?;
+    let active_token = system_config_bootstrap_assertion(active_system_node.name.as_str())?;
+    let stale_token = system_config_bootstrap_assertion(removed_node.name.as_str())?;
 
     spawn_system_config_with_options(
         harness,
@@ -1775,7 +1767,7 @@ async fn run_local_gateway_system_config_mvcc_inner(
         "http://127.0.0.1:{}{}",
         system_config_port, SYSTEM_CONFIG_RPC_SERVICE_PATH
     );
-    let token = system_config_jwt(TEST_DEVICE_NAME, "root", "scheduler")?;
+    let token = system_config_bootstrap_assertion(TEST_DEVICE_NAME)?;
     let suffix = unique_suffix("syscfg-mvcc");
     let base = format!("users/alice/klog_mvcc_dv/{}", suffix);
     let prefix = format!("{}/", base);
@@ -1885,7 +1877,7 @@ async fn run_local_gateway_system_config_mvcc_inner(
         token.as_str(),
         "sys_config_exec_tx",
         json!({
-            "main_key": format!("{}:{}", profile_key, r2),
+            "main_key": {"key": profile_key, "revision": r2},
             "actions": stale_actions
         }),
     )
@@ -1955,7 +1947,7 @@ async fn run_local_gateway_system_config_mvcc_inner(
         token.as_str(),
         "sys_config_exec_tx",
         json!({
-            "main_key": format!("{}:{}", profile_key, r3),
+            "main_key": {"key": profile_key, "revision": r3},
             "actions": good_actions
         }),
     )
@@ -2374,7 +2366,7 @@ async fn run_local_gateway_system_config_multi_ood_mvcc_inner(
                 "http://127.0.0.1:{}{}",
                 system_config_port, SYSTEM_CONFIG_RPC_SERVICE_PATH
             ),
-            token: system_config_jwt(node.name.as_str(), "root", "scheduler")?,
+            token: system_config_bootstrap_assertion(node.name.as_str())?,
         });
     }
 
@@ -2533,7 +2525,7 @@ async fn run_local_gateway_system_config_multi_ood_mvcc_inner(
                 token.as_str(),
                 "sys_config_exec_tx",
                 json!({
-                    "main_key": format!("{}:{}", shared_key_for_task, shared_r1),
+                    "main_key": {"key": shared_key_for_task, "revision": shared_r1},
                     "actions": actions
                 }),
             )
@@ -2637,7 +2629,7 @@ async fn run_local_gateway_system_config_multi_ood_mvcc_inner(
         endpoints[1].token.as_str(),
         "sys_config_exec_tx",
         json!({
-            "main_key": format!("{}:{}", shared_key, shared_r1),
+            "main_key": {"key": shared_key, "revision": shared_r1},
             "actions": stale_actions
         }),
     )
@@ -3048,7 +3040,7 @@ async fn run_local_gateway_system_config_pagination_inner(
         "http://127.0.0.1:{}{}",
         system_config_port, SYSTEM_CONFIG_RPC_SERVICE_PATH
     );
-    let scheduler_token = system_config_jwt(TEST_DEVICE_NAME, "root", "scheduler")?;
+    let scheduler_token = system_config_bootstrap_assertion(TEST_DEVICE_NAME)?;
     let listed = call_system_config_rpc(
         &client,
         endpoint.as_str(),
@@ -3204,8 +3196,8 @@ async fn run_local_gateway_system_config_rollout_inner(
     let reader_klog_port = pick_local_port(&mut used_ports)?;
     let bootstrap_root = harness.root.join("system-config-ood1-root");
     let reader_root = harness.root.join("system-config-ood2-root");
-    let bootstrap_token = system_config_jwt(seed.name.as_str(), "root", "scheduler")?;
-    let reader_token = system_config_jwt(reader_node.name.as_str(), "root", "scheduler")?;
+    let bootstrap_token = system_config_bootstrap_assertion(seed.name.as_str())?;
+    let reader_token = system_config_bootstrap_assertion(reader_node.name.as_str())?;
     let suffix = unique_suffix("syscfg-rollout");
     let base = format!("users/alice/klog_rollout_dv/{}", suffix);
     let migrated_key = format!("{}/migrated", base);

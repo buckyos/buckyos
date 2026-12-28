@@ -1,0 +1,41 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "catalog_id": "openai",
+  "providers": [
+    {
+      "provider_profile_id": "openai",
+      "display_name": "OpenAI",
+      "base_url": "https://api.openai.com/v1",
+      "protocol_adapter_id": "openai-responses",
+      "extra_protocol_adapters": [
+        { "id": "openai-embeddings" },
+        { "id": "openai-images" },
+        { "id": "openai-audio" },
+        { "id": "openai-videos" }
+      ],
+      "discovery_behavior_id": "standard-models",
+      "provider_rules_id": "openai",
+      "credential": { "kind": "bearer" },
+      "connection": {
+        "region": { "mode": "unsupported" },
+        "workspace": { "mode": "unsupported" },
+        "account": { "mode": "unsupported" }
+      },
+      "ui_hints": {
+        "balance_url": "https://platform.openai.com/settings/organization/billing/overview",
+        "credential": {
+          "kind": "bearer",
+          "required": true,
+          "secret": true
+        },
+        "instance_fields": {
+          "region": { "mode": "unsupported" },
+          "workspace": { "mode": "unsupported" },
+          "account": { "mode": "unsupported" }
+        }
+      }
+    }
+  ]
+}

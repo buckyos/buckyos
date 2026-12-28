@@ -1,4 +1,5 @@
-use crate::rdb_mgr::{RdbBackend, RdbInstanceConfig};
+use crate::bucket_client::{BucketDecl, BucketId, BucketKind, BucketScope, DataPolicy};
+use crate::rdb_mgr::{RdbBackend, RdbInstanceConfig, RdbPartition};
 use crate::{AppDoc, AppType, SelectorType};
 use ::kRPC::*;
 use async_trait::async_trait;
@@ -15,12 +16,12 @@ pub const REPO_SERVICE_SERVICE_NAME: &str = "repo-service";
 pub const REPO_SERVICE_SERVICE_PORT: u16 = 4000;
 
 /// Logical name of the repo-service rdb instance. Used by the scheduler when it
-/// writes the service's `install_config` and by the repo-service itself when it
+/// writes the service's `spec_config` and by the repo-service itself when it
 /// calls `get_rdb_instance`.
 pub const REPO_SERVICE_RDB_INSTANCE_ID: &str = "repo-service-main";
 /// Version of the repo-service schema. Bump whenever the DDL below changes in a
 /// way that isn't trivially re-idempotent, so the scheduler can detect drift.
-pub const REPO_SERVICE_RDB_SCHEMA_VERSION: u64 = 1;
+pub const REPO_SERVICE_RDB_SCHEMA_VERSION: u64 = 2;
 
 /// Sqlite DDL for the repo-service database. `CREATE TABLE IF NOT EXISTS` so
 /// the migration is safe to re-run on every process start.
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS objects (
     access_policy   TEXT NOT NULL DEFAULT 'free',
     price           TEXT,
     content_size    INTEGER,
+    bucket_key      TEXT,
     collected_at    INTEGER,
     pinned_at       INTEGER,
     updated_at      INTEGER
@@ -76,6 +78,12 @@ CREATE TABLE IF NOT EXISTS receipts (
 );
 CREATE INDEX IF NOT EXISTS idx_receipt_content_name ON receipts(content_name);
 CREATE INDEX IF NOT EXISTS idx_receipt_buyer ON receipts(buyer_did);
+CREATE TABLE IF NOT EXISTS pending_announces (
+    content_id      TEXT PRIMARY KEY,
+    content_name    TEXT,
+    meta            TEXT NOT NULL,
+    requested_at    INTEGER NOT NULL
+);
 "#;
 
 /// Postgres DDL for the repo-service database. Same logical schema as the
@@ -92,6 +100,7 @@ CREATE TABLE IF NOT EXISTS objects (
     access_policy   TEXT NOT NULL DEFAULT 'free',
     price           TEXT,
     content_size    BIGINT,
+    bucket_key      TEXT,
     collected_at    BIGINT,
     pinned_at       BIGINT,
     updated_at      BIGINT
@@ -132,10 +141,16 @@ CREATE TABLE IF NOT EXISTS receipts (
 );
 CREATE INDEX IF NOT EXISTS idx_receipt_content_name ON receipts(content_name);
 CREATE INDEX IF NOT EXISTS idx_receipt_buyer ON receipts(buyer_did);
+CREATE TABLE IF NOT EXISTS pending_announces (
+    content_id      TEXT PRIMARY KEY,
+    content_name    TEXT,
+    meta            TEXT NOT NULL,
+    requested_at    BIGINT NOT NULL
+);
 "#;
 
 /// Default rdb-instance config for the repo-service. The scheduler drops this
-/// into `install_config.rdb_instances` when bootstrapping the service so
+/// into `spec_config.rdb_instances` when bootstrapping the service so
 /// `get_rdb_instance` can find it later.
 pub fn repo_service_default_rdb_instance_config() -> RdbInstanceConfig {
     let mut schema = HashMap::new();
@@ -151,15 +166,44 @@ pub fn repo_service_default_rdb_instance_config() -> RdbInstanceConfig {
         backend: RdbBackend::Sqlite,
         version: REPO_SERVICE_RDB_SCHEMA_VERSION,
         schema,
-        // Empty -> rdb_mgr generates `sqlite://$appdata/<instance>.db` at resolve time.
         connection: String::new(),
+        partitions: vec![RdbPartition::UserData],
     }
+}
+
+/// Zone bucket retaining pinned contents: `zone/repo-service/_/packages`
+/// (design/repo_service/Repo Service Durable Data Schema.md).
+pub const REPO_SERVICE_PACKAGES_BUCKET: &str = "packages";
+/// App pool limit of the repo-service buckets (D17).
+pub const REPO_SERVICE_STORAGE_QUOTA_MIB: u64 = 32 * 1024;
+
+/// What the scheduler declares in `spec_config.buckets` of the repo-service.
+pub fn repo_service_bucket_decls() -> HashMap<String, BucketDecl> {
+    HashMap::from([(
+        REPO_SERVICE_PACKAGES_BUCKET.to_string(),
+        BucketDecl {
+            kind: BucketKind::Data,
+            data_policy: DataPolicy::AppData,
+            scope: BucketScope::Zone,
+            versioning: None,
+            quota_mib: None,
+            max_objects: None,
+            default_ttl_days: None,
+            lifecycle: Vec::new(),
+        },
+    )])
+}
+
+pub fn repo_service_packages_bucket() -> BucketId {
+    BucketId::zone(REPO_SERVICE_SERVICE_NAME, REPO_SERVICE_PACKAGES_BUCKET).expect("valid repo-service bucket id")
 }
 
 pub const REPO_STATUS_COLLECTED: &str = "collected";
 pub const REPO_STATUS_PINNED: &str = "pinned";
 
 pub const REPO_ORIGIN_LOCAL: &str = "local";
+/// Meta key of the Zone user who stored a content (`store` with a publisher).
+pub const REPO_META_PUBLISHED_BY: &str = "published_by";
 pub const REPO_ORIGIN_REMOTE: &str = "remote";
 
 pub const REPO_ACCESS_POLICY_FREE: &str = "free";
@@ -299,6 +343,9 @@ pub struct RepoListFilter {
     pub content_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_did: Option<String>,
+    /// Only what this Zone user stored (`published_by` on the record's meta).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
 }
 
 impl RepoListFilter {
@@ -313,6 +360,7 @@ impl RepoListFilter {
             origin,
             content_name,
             owner_did,
+            publisher: None,
         }
     }
 }
@@ -435,11 +483,17 @@ impl RepoServeResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepoStoreReq {
     pub content_id: String,
+    /// The Zone user who put the content here; kept as `published_by` on the record's meta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
 }
 
 impl RepoStoreReq {
-    pub fn new(content_id: String) -> Self {
-        Self { content_id }
+    pub fn new(content_id: String, publisher: Option<String>) -> Self {
+        Self {
+            content_id,
+            publisher,
+        }
     }
 
     pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
@@ -700,13 +754,22 @@ impl RepoClient {
     }
 
     pub async fn store(&self, content_id: &str) -> std::result::Result<ObjId, RPCErrors> {
+        self.store_by(content_id, None).await
+    }
+
+    /// `store`, recording which Zone user published the content (L2: “my own shelf”).
+    pub async fn store_by(
+        &self,
+        content_id: &str,
+        publisher: Option<&str>,
+    ) -> std::result::Result<ObjId, RPCErrors> {
         match self {
             Self::InProcess(handler) => {
                 let ctx = RPCContext::default();
-                handler.handle_store(content_id, ctx).await
+                handler.handle_store(content_id, publisher, ctx).await
             }
             Self::KRPC(client) => {
-                let req = RepoStoreReq::new(content_id.to_string());
+                let req = RepoStoreReq::new(content_id.to_string(), publisher.map(str::to_string));
                 let req_json = serialize_request(&req, "RepoStoreReq")?;
                 let result = client.call("store", req_json).await?;
                 parse_response(result, "ObjId")
@@ -937,6 +1000,7 @@ pub trait RepoHandler: Send + Sync {
     async fn handle_store(
         &self,
         content_id: &str,
+        publisher: Option<&str>,
         ctx: RPCContext,
     ) -> std::result::Result<ObjId, RPCErrors>;
 
@@ -1032,7 +1096,10 @@ impl<T: RepoHandler> RPCHandler for RepoServerHandler<T> {
         let result = match req.method.as_str() {
             "store" => {
                 let store_req = RepoStoreReq::from_json(req.params)?;
-                let result = self.0.handle_store(&store_req.content_id, ctx).await?;
+                let result = self
+                    .0
+                    .handle_store(&store_req.content_id, store_req.publisher.as_deref(), ctx)
+                    .await?;
                 RPCResult::Success(json!(result))
             }
             "collect" => {

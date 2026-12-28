@@ -194,6 +194,16 @@ impl KLogStore {
         let revision = item.effective_mod_revision();
         Ok((item.value, revision))
     }
+
+    pub async fn list_keys(&self, key_prefix: &str) -> Result<Vec<String>> {
+        let resp = self.list_meta(key_prefix).await?;
+        Ok(resp
+            .items
+            .into_iter()
+            .map(|item| item.key)
+            .filter(|key| !Self::is_internal_key(key))
+            .collect())
+    }
 }
 
 #[async_trait]
@@ -383,16 +393,6 @@ impl KVStoreProvider for KLogStore {
             result.insert(item.key, item.value);
         }
         Ok(result)
-    }
-
-    async fn list_keys(&self, key_prefix: &str) -> Result<Vec<String>> {
-        let resp = self.list_meta(key_prefix).await?;
-        Ok(resp
-            .items
-            .into_iter()
-            .map(|item| item.key)
-            .filter(|key| !Self::is_internal_key(key))
-            .collect())
     }
 
     async fn list_direct_children(&self, prefix: String) -> Result<Vec<String>> {

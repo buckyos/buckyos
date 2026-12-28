@@ -1,0 +1,23 @@
+/* People's faces (Faces) and the list they are chosen from (PeoplePicker). */
+.aiws-faces { --aiws-face-size: 20px; --aiws-face-overlap: 6px; display: inline-flex; align-items: center; vertical-align: middle; max-width: 100%; }
+.aiws-face { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: var(--aiws-face-size, 20px); height: var(--aiws-face-size, 20px); border-radius: 50%;
+  font-size: calc(var(--aiws-face-size, 20px) * 0.5); font-weight: 600; line-height: 1; user-select: none;
+  background: color-mix(in srgb, hsl(var(--aiws-avatar-hue, 210) 60% 50%) 26%, var(--cp-surface-opaque, var(--cp-surface))); color: hsl(var(--aiws-avatar-hue, 210) 55% 34%);
+  box-shadow: 0 0 0 1.5px var(--cp-surface-opaque, var(--cp-surface)); }
+.aiws-faces > .aiws-face + .aiws-face { margin-left: calc(-1 * var(--aiws-face-overlap)); }
+.aiws-face-more { flex: 0 0 auto; margin-left: 2px; font-size: calc(var(--aiws-face-size, 20px) * 0.52); color: var(--cp-muted); font-variant-numeric: tabular-nums; }
+.aiws-face-name { margin-left: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-proj.is-person { display: flex; align-items: center; justify-content: flex-end; pointer-events: auto; }
+.aiws-people-picker { display: flex; flex-direction: column; gap: 6px; min-width: 220px; max-width: 320px; }
+.aiws-people-picker ul { list-style: none; margin: 0; padding: 0; max-height: min(320px, 50vh); overflow-y: auto; }
+.aiws-root button.aiws-people-option { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 4px 8px; border: none; border-radius: 6px; background: none; color: var(--cp-text); text-align: start; cursor: pointer; }
+.aiws-root button.aiws-people-option:hover, .aiws-root button.aiws-people-option:focus-visible { background: var(--cp-surface-2); }
+.aiws-root button.aiws-people-option.is-none { color: var(--cp-muted); }
+.aiws-people-option .aiws-face { --aiws-face-size: 22px; }
+.aiws-people-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-people-kind { flex: 0 0 auto; font-size: 11px; color: var(--cp-muted); }
+.aiws-people-search { height: 30px; border: 1px solid var(--cp-border); border-radius: 6px; padding-inline: 8px; background: var(--cp-surface-opaque, var(--cp-surface)); color: var(--cp-text); }
+.aiws-people-empty { padding: 6px 8px; font-size: 12px; }
+@media (pointer: coarse) {
+  .aiws-root button.aiws-people-option { min-height: 44px; }
+}

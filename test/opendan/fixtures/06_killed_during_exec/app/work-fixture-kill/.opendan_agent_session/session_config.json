@@ -1,0 +1,95 @@
+{
+  "schema": "opendan.session_config/7",
+  "config_rev": 1,
+  "session": {
+    "session_id": "work-fixture-kill",
+    "agent_did": "did:bns:jarvis.alice",
+    "kind": "work",
+    "class": "work",
+    "created_at_ms": 1795768551097,
+    "created_by": {
+      "principal": "app:app2@alice",
+      "via": "app"
+    },
+    "driver": {
+      "principal": "app:app2@alice"
+    },
+    "objective": "long command",
+    "end_condition": {
+      "type": "llm_declares_done"
+    },
+    "input_policy": "any",
+    "acl": {
+      "agent_access": "full"
+    }
+  },
+  "prompt": {
+    "llm_context": {
+      "tools": {
+        "enabled": true
+      }
+    },
+    "history_render": {
+      "drop_kinds": [
+        "created",
+        "turn_started",
+        "input_batch",
+        "decide",
+        "compaction",
+        "input_rejected",
+        "event_dropped",
+        "turn_ended"
+      ]
+    }
+  },
+  "runtime": {
+    "requirement": {},
+    "frozen": {
+      "runtime_id": "private",
+      "connector": {
+        "type": "native"
+      },
+      "revision": 0,
+      "selected_by": "private",
+      "caps": {
+        "os": "linux",
+        "arch": "x86_64",
+        "shell": "bash",
+        "desktop": false,
+        "baseline": "extended"
+      },
+      "grant": {
+        "ops": [
+          "open_stream",
+          "describe",
+          "exec",
+          "read",
+          "write",
+          "edit",
+          "mkdir",
+          "stat",
+          "rename",
+          "remove",
+          "computer_inspect",
+          "computer_observe",
+          "computer_act",
+          "query",
+          "cancel"
+        ],
+        "roots": [],
+        "computer": "none"
+      }
+    }
+  },
+  "channels": {
+    "inputs": [
+      {
+        "kind": "kmsg",
+        "id": "q",
+        "queue": "app2::alice::opendan.session.16f1eb6114bf12c60c0cad2ba1f97185d78cd3b0fbc27717bb909e81068b5d26",
+        "subscriber": "opendan.16f1eb6114bf12c60c0cad2ba1f97185d78cd3b0fbc27717bb909e81068b5d26"
+      }
+    ],
+    "wake_event": "/opendan/jarvis.alice/session/work-fixture-kill/input"
+  }
+}

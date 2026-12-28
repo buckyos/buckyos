@@ -1,0 +1,41 @@
+.aiws-note-wall {
+  position: relative; isolation: isolate; width: 100%; height: 100%; min-width: 0; overflow: hidden; border-radius: inherit;
+  --wall-action: #006d5e; --wall-shadow: 0 2px 4px #49271228, 0 7px 18px #49271229;
+}
+.aiws-data-flow:has(> .aiws-note-wall):not(.is-page) { height: clamp(320px, 74dvh, 960px); box-sizing: border-box }
+.aiws-wall-scroll {
+  position: absolute; inset: 0; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain;
+  touch-action: pan-y; scrollbar-width: none; user-select: none; -webkit-touch-callout: none; box-sizing: border-box;
+}
+.aiws-wall-board { position: relative; isolation: isolate }
+.aiws-wall-cell, .aiws-wall-ghost { position: absolute; box-sizing: border-box; cursor: pointer; -webkit-tap-highlight-color: transparent }
+.aiws-wall-cell { container-type: inline-size }
+.aiws-wall-cell[data-movable] { cursor: grab }
+.aiws-wall-cell[data-dragging] { cursor: grabbing; z-index: 3; scale: 1.06; filter: drop-shadow(0 11px 10px #32170555); opacity: .97 }
+.aiws-wall-ghost { border: 2px dashed currentColor; border-radius: 5px; opacity: .55; background: #fff1 }
+.aiws-wall-cell[data-front], .aiws-wall-cell:focus-visible { z-index: 2; outline-offset: 6px }
+.aiws-wall-cell[data-front] .aiws-paper { animation: aiws-wall-find 1.6s ease-out }
+@keyframes aiws-wall-find { from { outline: 4px solid #007966; outline-offset: 4px } to { outline: 0 solid transparent; outline-offset: 12px } }
+.aiws-root .aiws-note-wall :is(button.aiws-note-wall-add,button.aiws-wall-undo), .aiws-note-wall-tools {
+  position: absolute; display: flex; align-items: center; justify-content: center; border-radius: 40px; z-index: 2;
+  background: #fffef8f5; color: var(--wall-action); box-shadow: var(--wall-shadow); border: none;
+}
+.aiws-root .aiws-note-wall button.aiws-note-wall-add { width: 60px; height: 60px; padding: 0; background: var(--wall-action); color: white }
+.aiws-root .aiws-note-wall button.aiws-wall-undo { height: 42px; inset-inline-start: 50%; transform: translateX(-50%); gap: 6px; padding-inline: 16px }
+.aiws-wall-empty { position: absolute; top: 42%; inset-inline: 14%; font-size: 17px; text-align: center; text-wrap: balance }
+.aiws-note-wall-tools { top: 9px; left: 10px; padding-inline: 3px }
+.aiws-root .aiws-note-wall-tools :is(button.aiws-tool, button[aria-label]:not([role=menuitem])) {
+  min-width: 38px; height: 38px; color: inherit; background: transparent; border: none; padding: 0; border-radius: 50%; justify-content: center;
+}
+.aiws-wall-directory {
+  position: absolute; inset: 8px auto 8px 8px; width: min(92%, 350px); z-index: 4; background: var(--cp-surface-opaque,#fff);
+  color: var(--cp-text); overflow-y: auto; padding: 6px; border-radius: 14px; box-shadow: var(--wall-shadow); overscroll-behavior: contain;
+}
+.aiws-wall-directory header { display: flex; gap: 4px; position: sticky; top: 0; background: inherit; z-index: 1 }
+.aiws-wall-directory header input { min-width: 0; flex: 1; padding: 8px }
+.aiws-root .aiws-wall-directory > button { display: flex; text-align: start; width: 100%; border: none; color: inherit; background: transparent; min-height: 54px; align-items: center; gap: 12px }
+.aiws-root .aiws-wall-directory > button:hover { background: var(--cp-surface-2) }
+.aiws-wall-directory > button span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.aiws-wall-directory small { display: block; color: var(--cp-muted) }
+.aiws-wall-swatch { display: inline-block; flex: none; width: 24px; height: 25px; rotate: -5deg; box-shadow: 0 1px 4px #21170530, inset 0 0 0 1px #0001 }
+.aiws-data-flow:has(> .aiws-note-wall[data-print]), .aiws-note-wall[data-print], .aiws-note-wall[data-print] .aiws-wall-scroll { position: relative; height: auto !important; overflow: visible }

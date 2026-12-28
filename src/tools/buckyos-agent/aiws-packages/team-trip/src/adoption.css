@@ -1,0 +1,38 @@
+.trip-adoption {
+  display: grid;
+  width: 100%;
+  gap: 8px;
+  color: #213835;
+}
+.trip-adoption details {
+  padding: 10px 12px;
+  border: 1px solid #ceded9;
+  border-radius: 10px;
+  background: #fff;
+}
+.trip-adoption summary {
+  font-weight: 600;
+  cursor: pointer;
+  color: #126659;
+}
+.trip-adoption details[open] > summary { margin-bottom: 8px; }
+.trip-adoption summary :is(span, strong) { display: block; margin: 4px 0 0 18px; }
+.trip-adoption summary strong { font-size: 14px; font-variant-numeric: tabular-nums; }
+.trip-adoption details[data-state="review"] summary { color: #995424; }
+.trip-adoption details[data-state="review"] summary strong { font-weight: 400; }
+.trip-adoption textarea { display: block; width: 100%; margin: 8px 0; }
+.trip-adoption .trip-adoption-form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.trip-adoption-form label { flex: 1 1 160px; }
+.trip-adoption-form label:has(select) { flex-basis: 100%; }
+.trip-adoption-form :is(input, select) { display: block; margin-top: 4px; width: 100%; }
+.trip-adoption [data-testid="trip-adopt-draft"] { background: #eff8f4; }
+.trip-adoption button:is([data-testid="trip-confirm-adopt"], [data-testid="trip-estimate-draft"]) {
+  background: #086458;
+  color: white;
+}
+.trip-quote-grid { overflow: auto; max-height: 360px; }
+.trip-quote-grid table { width: 100%; border-collapse: collapse; text-align: start; font-size: 13px; }
+.trip-quote-grid :is(th, td) { min-width: 100px; text-align: start; padding: 8px; border-bottom: 1px solid #e4ece9; }
+.trip-quote-grid th { position: sticky; top: 0; background: #f4f7f5; }
+.trip-quote-grid td:first-child { font-weight: 600; }
+.trip-quote-grid td:nth-child(4) { font-variant-numeric: tabular-nums; }

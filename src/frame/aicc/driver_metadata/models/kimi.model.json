@@ -1,0 +1,207 @@
+{
+  "format": "buckyos.aicc.model-driver-catalog",
+  "schema_version": 2,
+  "schema_revision": 0,
+  "model_driver_id": "kimi",
+  "required_features": [],
+  "models": [
+    {
+      "id": "kimi-k3",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 1048576,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "vision": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "kimi-flagship",
+        "effort": "max",
+        "default_effort": "max",
+        "supported_efforts": ["low", "high", "max"],
+        "stability": "stable",
+        "weight": 30
+      }
+    },
+    {
+      "id": "kimi-k2.7-code",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 262144,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "vision": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "kimi-code",
+        "effort": "medium",
+        "default_effort": "medium",
+        "supported_efforts": ["medium"],
+        "stability": "stable",
+        "weight": 27
+      }
+    },
+    {
+      "id": "kimi-k2.7-code-highspeed",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 262144,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "vision": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "kimi-code-highspeed",
+        "effort": "medium",
+        "default_effort": "medium",
+        "supported_efforts": ["medium"],
+        "stability": "stable",
+        "weight": 28
+      }
+    },
+    {
+      "id": "kimi-k2.8-preview",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "vision": true,
+        "reasoning": true
+      },
+      "llm": {"spec": "kimi-general", "effort": "max", "default_effort": "max", "supported_efforts": ["low", "high", "max"], "stability": "experimental", "weight": 28}
+    },
+    {
+      "id": "kimi-k2.6",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 262144,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "vision": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "kimi-general",
+        "effort": "medium",
+        "default_effort": "medium",
+        "supported_efforts": ["medium", "none"],
+        "stability": "stable",
+        "weight": 26
+      }
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "api_types": [
+        "llm",
+        "vision.ocr",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 1048576,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "vision": true,
+        "reasoning": true,
+        "sampling_parameters": {
+          "temperature": {
+            "fixed": 1.0
+          },
+          "top_p": {
+            "fixed": 0.95
+          },
+          "n": {
+            "fixed": 1
+          },
+          "presence_penalty": {
+            "fixed": 0
+          },
+          "frequency_penalty": {
+            "fixed": 0
+          }
+        }
+      },
+      "llm": {
+        "spec": "kimi-flagship",
+        "effort": "max",
+        "default_effort": "max",
+        "supported_efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "stability": "stable",
+        "weight": 31
+      }
+    },
+    {
+      "id": "kimi-k3.1-pro-highspeed",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 1048576,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "sampling_parameters": {
+          "temperature": {"fixed": 1.0},
+          "top_p": {"fixed": 0.95},
+          "n": {"fixed": 1},
+          "presence_penalty": {"fixed": 0},
+          "frequency_penalty": {"fixed": 0}
+        }
+      },
+      "llm": {
+        "spec": "kimi-flagship-highspeed",
+        "effort": "max",
+        "default_effort": "max",
+        "supported_efforts": ["low", "high", "max"],
+        "stability": "stable",
+        "weight": 31
+      }
+    }
+  ],
+  "patterns": [],
+  "defaults": {},
+  "specs": [
+    {
+      "id": "kimi-flagship"
+    },
+    {
+      "id": "kimi-flagship-highspeed",
+      "direct_only": true
+    },
+    {
+      "id": "kimi-code"
+    },
+    {
+      "id": "kimi-code-highspeed",
+      "direct_only": true
+    },
+    {
+      "id": "kimi-general"
+    }
+  ],
+  "price_groups": [
+    {"id": "token", "base": {"model": "kimi-k3", "dimension": "input_token"}}
+  ],
+  "relative_pricing": [
+    {"id": "kimi-k2.6", "group": "token", "input_token": 0.325, "output_token": 1.35, "cache_input_token": 0.055},
+    {"id": "kimi-k2.7-code", "group": "token", "input_token": 0.325, "output_token": 1.35, "cache_input_token": 0.065},
+    {"id": "kimi-k2.7-code-highspeed", "group": "token", "input_token": 0.65, "output_token": 2.7, "cache_input_token": 0.13},
+    {"id": "kimi-k3", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.1, "cache_write_input_token": 1.0, "cache_write_1h_input_token": 2.0},
+    {"id": "kimi-k3.1-pro", "group": "token", "input_token": 0.65, "output_token": 3.4, "cache_input_token": 0.065, "cache_write_input_token": 0.65, "cache_write_1h_input_token": 1.3},
+    {"id": "kimi-k3.1-pro-highspeed", "group": "token", "input_token": 1.3, "output_token": 6.8, "cache_input_token": 0.065, "cache_write_input_token": 1.3, "cache_write_1h_input_token": 2.6}
+  ]
+}

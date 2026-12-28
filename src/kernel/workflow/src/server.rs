@@ -1,13 +1,13 @@
 //! kRPC 入口分发与各 method 的真正实现。
 //!
-//! 方法清单与 [doc/workflow/workflow service.md](../../../../doc/workflow/workflow%20service.md) §3
+//! 方法清单与 [design/workflow/workflow service.md](../../../../design/workflow/workflow%20service.md) §3
 //! 严格对齐：
 //!
 //! - §3.1 Definition：`submit_definition` / `get_definition` / `list_definitions` /
 //!   `archive_definition` / `dry_run`
 //! - §3.2 Run 生命周期：`create_run` / `start_run` / `tick_run` /
-//!   `get_run_graph` / `list_runs`（pause/resume/cancel/状态读取退化为
-//!   task_manager 写 TaskData，**不**在这里暴露）
+//!   `get_run_graph` / `list_runs`
+//! - §3.3 人工动作：`submit_human_action`
 //! - §3.4 Agent / 外部回调：`submit_step_output` / `report_step_progress` /
 //!   `request_human`
 //! - §3.4 Amendment：`submit_amendment` / `approve_amendment` /
@@ -18,7 +18,11 @@
 //! 形态调用方使用，后者由直连 HTTP 客户端使用——同 msg_center / aicc 的惯例。
 
 use ::kRPC::*;
-use buckyos_api::{TaskStatus, WorkflowDefinition};
+use buckyos_api::{
+    apply_schema_defaults, get_buckyos_api_runtime, validate_json_schema,
+    validate_verify_hub_token_claims, HumanAction, HumanActionKind, TokenUse, UserType,
+    WorkflowDefinition,
+};
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -26,28 +30,176 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::analysis::{trigger_input_schema, trigger_output_schema};
+use crate::driver::RunDriver;
+use crate::object_store::WorkflowObjectStore;
+use crate::orchestrator::RunOptions;
 use crate::{
-    analyze_workflow, compile_workflow, AnalysisReport, CompiledWorkflow, InMemoryObjectStore,
-    InMemoryThunkDispatcher, WorkflowError, WorkflowOrchestrator,
+    analyze_workflow, compile_workflow_with, AnalysisReport, CompiledWorkflow, ThunkDispatcher, WorkflowError, WorkflowOrchestrator,
 };
 
 use crate::scheduled_task_manager::{
     due_fire_times, is_reboot_schedule, next_fire_after, next_fire_times, render_subtask_template,
     rfc3339, schedule_policy_from_value, schedule_spec_from_value, schedule_target_from_value,
     schedule_workflow_id, validate_subtask_template, FireStatus, MisfirePolicy, ScheduleFireRecord,
-    ScheduleSpec, ScheduleState, ScheduleStore, ScheduleTarget, ScheduleTaskMirror,
+    ScheduleSpec, ScheduleState, ScheduleStatus, ScheduleStore, ScheduleTarget, ScheduleTaskMirror,
     ScheduleTaskMirrorClient, WorkflowSchedule,
 };
 use crate::state::{
-    workflow_error_payload, AmendmentRecord, AmendmentStatus, DefinitionStatus, DefinitionStore,
-    Owner, RunRecord, RunStore, ServiceTracker,
+    is_reserved_definition_id, workflow_error_payload, AmendmentRecord, AmendmentStatus,
+    DefinitionRecord, DefinitionSource, DefinitionStatus, DefinitionStore, Owner,
+    RunHandle, RunRecord, RunStore, ServiceTracker,
 };
-use crate::subscriptions::RunSubscriptionManager;
 
 type RpcResult<T> = std::result::Result<T, RPCErrors>;
 
+/// Verified caller of a workflow RPC: the principal every Definition / Run
+/// operation is authorized against (TODO D13).
+#[derive(Debug, Clone)]
+pub struct WorkflowCaller {
+    pub owner: Owner,
+    pub is_admin: bool,
+}
+
+impl WorkflowCaller {
+    pub fn principal(&self) -> String {
+        self.owner.principal()
+    }
+
+    fn may_access(&self, owner: &Owner) -> bool {
+        self.is_admin || self.owner == *owner
+    }
+}
+
+#[async_trait::async_trait]
+pub trait WorkflowCallerVerifier: Send + Sync {
+    async fn verify(&self, ctx: &RPCContext) -> RpcResult<WorkflowCaller>;
+}
+
+/// Checks that a caller may read a run input object (TODO D3): knowing an
+/// obj_id is not a read right.
+#[async_trait::async_trait]
+pub trait InputAuthorizer: Send + Sync {
+    async fn authorize_read(
+        &self,
+        caller: &WorkflowCaller,
+        token: Option<&str>,
+        obj_id: &str,
+    ) -> RpcResult<()>;
+}
+
+/// Tests / single-principal deployments: every verified caller may read.
+pub struct AllowAllInputAuthorizer;
+
+#[async_trait::async_trait]
+impl InputAuthorizer for AllowAllInputAuthorizer {
+    async fn authorize_read(&self, _: &WorkflowCaller, _: Option<&str>, _: &str) -> RpcResult<()> {
+        Ok(())
+    }
+}
+
+/// Asks the NDM proxy with the caller's own session token whether the
+/// object is readable by that principal.
+pub struct NdmInputAuthorizer;
+
+#[async_trait::async_trait]
+impl InputAuthorizer for NdmInputAuthorizer {
+    async fn authorize_read(
+        &self,
+        caller: &WorkflowCaller,
+        token: Option<&str>,
+        obj_id: &str,
+    ) -> RpcResult<()> {
+        let token = token.ok_or_else(|| {
+            RPCErrors::NoPermission("input authorization needs the caller session token".into())
+        })?;
+        let runtime = get_buckyos_api_runtime()?;
+        let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| RPCErrors::InvalidToken("invalid session token".into()))?;
+        authorization.set_sensitive(true);
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::AUTHORIZATION, authorization);
+        let client = reqwest::Client::builder()
+            .default_headers(headers)
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| RPCErrors::ReasonError(format!("ndm client: {e}")))?;
+        let ndm = ndn_toolkit::NdmClient::with_client(
+            ndn_toolkit::NdmClientConfig {
+                base_url: runtime.named_store_base_url(),
+            },
+            client,
+        );
+        let id = ndn_lib::ObjId::new(obj_id)
+            .map_err(|e| RPCErrors::ParseRequestError(format!("invalid obj_id: {e}")))?;
+        // `query_object_by_id` is a read-class NDM call: it succeeds only for a
+        // holder of the object or a principal with `obj://ndm/objects` read.
+        // Existence probes (`is_object_stored`) are open to any uploader and
+        // must not be used here.
+        match ndm.query_object_by_id(&id).await {
+            Ok(named_store::ObjectState::NotExist) => Err(RPCErrors::NoPermission(format!(
+                "{} cannot read `{obj_id}`",
+                caller.principal()
+            ))),
+            Ok(_) => Ok(()),
+            Err(err) => Err(RPCErrors::NoPermission(format!(
+                "{} cannot read `{obj_id}`: {err}",
+                caller.principal()
+            ))),
+        }
+    }
+}
+
+struct RuntimeWorkflowCallerVerifier;
+
+#[async_trait::async_trait]
+impl WorkflowCallerVerifier for RuntimeWorkflowCallerVerifier {
+    async fn verify(&self, ctx: &RPCContext) -> RpcResult<WorkflowCaller> {
+        let token = ctx
+            .token
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                RPCErrors::NoPermission("workflow requires a session token".to_string())
+            })?;
+        let runtime = get_buckyos_api_runtime()?;
+        let verified = runtime.verify_trusted_session_token(token).await?;
+        let claims = validate_verify_hub_token_claims(&verified, TokenUse::Session)?;
+        let user_id = verified
+            .sub
+            .clone()
+            .ok_or_else(|| RPCErrors::InvalidToken("workflow token has no subject".to_string()))?;
+        let app_id = claims.target.canonical_key();
+        if user_id.trim().is_empty() || app_id.trim().is_empty() {
+            return Err(RPCErrors::InvalidToken(
+                "workflow caller identity is incomplete".to_string(),
+            ));
+        }
+        let mut is_admin = verified.sudo;
+        if !is_admin {
+            if let Ok(client) = runtime.get_control_panel_client().await {
+                if let Ok(settings) = client.get_user_settings_by_username(&user_id).await {
+                    is_admin = matches!(settings.user_type, UserType::Admin | UserType::Root);
+                }
+            }
+        }
+        Ok(WorkflowCaller {
+            owner: Owner { user_id, app_id },
+            is_admin,
+        })
+    }
+}
+
 pub type ServiceOrchestrator =
-    WorkflowOrchestrator<InMemoryThunkDispatcher, InMemoryObjectStore, ServiceTracker>;
+    WorkflowOrchestrator<dyn ThunkDispatcher, dyn WorkflowObjectStore, ServiceTracker>;
+
+/// Default short wait before `create_run` returns a still-running run.
+const CREATE_RUN_WAIT_MS: u64 = 200;
+/// In-memory retention of terminal runs (TODO D7): count and age caps.
+const MAX_TERMINAL_RUNS: usize = 2000;
+const TERMINAL_RUN_MAX_AGE_SECS: i64 = 7 * 86_400;
+const RUN_PRUNE_EVERY_TICKS: u64 = 60;
 
 /// 把 method dispatch + 各 method 的真正实现集中起来。
 pub struct WorkflowRpcHandler {
@@ -55,15 +207,18 @@ pub struct WorkflowRpcHandler {
     runs: Arc<RunStore>,
     schedules: Arc<ScheduleStore>,
     orchestrator: Arc<ServiceOrchestrator>,
+    driver: Arc<RunDriver>,
+    object_store: Arc<dyn WorkflowObjectStore>,
     schedule_mirror: Option<Arc<ScheduleTaskMirrorClient>>,
+    caller_verifier: Arc<dyn WorkflowCallerVerifier>,
+    input_authorizer: Arc<dyn InputAuthorizer>,
+    execution_epoch: u64,
     /// schedule 内存投影是否已从 Task DB 灌入。boot 时 task_mgr 可能尚未就绪，
     /// 加载会失败；由 scan 循环每 tick 重试直到成功（对齐 kevent+sweep 兜底）。
     schedules_hydrated: std::sync::atomic::AtomicBool,
     /// 仅用于把 hydrate 失败的 WARN 节流成首次一条，避免每秒刷屏。
     schedules_hydrate_warned: std::sync::atomic::AtomicBool,
-    /// task_mgr 事件订阅管理器。tests / 不需要回灌 human_action 的部署可以为
-    /// None；生产路径在 main.rs 里注入。
-    subscriptions: Option<Arc<RunSubscriptionManager>>,
+    scan_ticks: std::sync::atomic::AtomicU64,
 }
 
 impl WorkflowRpcHandler {
@@ -71,16 +226,23 @@ impl WorkflowRpcHandler {
         definitions: Arc<DefinitionStore>,
         runs: Arc<RunStore>,
         orchestrator: Arc<ServiceOrchestrator>,
+        object_store: Arc<dyn WorkflowObjectStore>,
     ) -> Self {
+        let driver = RunDriver::new(definitions.clone(), runs.clone(), orchestrator.clone());
         Self {
             definitions,
             runs,
             schedules: Arc::new(ScheduleStore::new_memory()),
             orchestrator,
+            driver,
+            object_store,
             schedule_mirror: None,
+            caller_verifier: Arc::new(RuntimeWorkflowCallerVerifier),
+            input_authorizer: Arc::new(AllowAllInputAuthorizer),
+            execution_epoch: 0,
             schedules_hydrated: std::sync::atomic::AtomicBool::new(false),
             schedules_hydrate_warned: std::sync::atomic::AtomicBool::new(false),
-            subscriptions: None,
+            scan_ticks: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -94,52 +256,89 @@ impl WorkflowRpcHandler {
         self
     }
 
-    pub fn with_subscriptions(mut self, subscriptions: Arc<RunSubscriptionManager>) -> Self {
-        self.subscriptions = Some(subscriptions);
+    #[cfg(test)]
+    pub fn with_caller_verifier(mut self, verifier: Arc<dyn WorkflowCallerVerifier>) -> Self {
+        self.caller_verifier = verifier;
         self
+    }
+
+    pub fn with_input_authorizer(mut self, authorizer: Arc<dyn InputAuthorizer>) -> Self {
+        self.input_authorizer = authorizer;
+        self
+    }
+
+    pub fn with_execution_epoch(mut self, epoch: u64) -> Self {
+        self.execution_epoch = epoch;
+        self
+    }
+
+    pub fn driver(&self) -> &Arc<RunDriver> {
+        &self.driver
+    }
+
+    #[cfg(test)]
+    pub fn orchestrator(&self) -> &Arc<ServiceOrchestrator> {
+        &self.orchestrator
+    }
+
+    #[cfg(test)]
+    pub fn definitions(&self) -> &Arc<DefinitionStore> {
+        &self.definitions
     }
 
     pub async fn handle_rpc_call(
         &self,
         req: RPCRequest,
-        _ip_from: IpAddr,
+        ip_from: IpAddr,
     ) -> RpcResult<RPCResponse> {
         let method = canonical_method(&req.method);
+        let ctx = RPCContext::from_request(&req, ip_from);
 
         let result = match method {
             // §3.1 Definition
-            "submit_definition" => self.submit_definition(&req.params).await,
-            "get_definition" => self.get_definition(&req.params).await,
-            "list_definitions" => self.list_definitions(&req.params).await,
-            "archive_definition" => self.archive_definition(&req.params).await,
-            "dry_run" => self.dry_run(&req.params).await,
+            "submit_definition" => self.submit_definition(&req.params, &ctx).await,
+            "get_definition" => self.get_definition(&req.params, &ctx).await,
+            "list_definitions" => self.list_definitions(&req.params, &ctx).await,
+            "archive_definition" => self.archive_definition(&req.params, &ctx).await,
+            "dry_run" => self.dry_run(&req.params, &ctx).await,
+            "list_functions" => self.list_functions(&req.params, &ctx).await,
+            "get_function" => self.get_function(&req.params, &ctx).await,
+            "get_capabilities" => self.get_capabilities(&ctx).await,
             // §3.2 Run lifecycle
-            "create_run" => self.create_run(&req.params).await,
-            "start_run" => self.start_run(&req.params).await,
-            "tick_run" => self.tick_run(&req.params).await,
-            "get_run_graph" => self.get_run_graph(&req.params).await,
-            "list_runs" => self.list_runs(&req.params).await,
+            "create_run" => self.create_run(&req.params, &ctx).await,
+            "start_run" => self.start_run(&req.params, &ctx).await,
+            "tick_run" => self.tick_run(&req.params, &ctx).await,
+            "cancel_run" => self.cancel_run(&req.params, &ctx).await,
+            "get_run_graph" => self.get_run_graph(&req.params, &ctx).await,
+            "get_run_output" => self.get_run_output(&req.params, &ctx).await,
+            "list_runs" => self.list_runs(&req.params, &ctx).await,
             // §3.4 Agent
-            "submit_step_output" => self.submit_step_output(&req.params).await,
-            "report_step_progress" => self.report_step_progress(&req.params).await,
-            "request_human" => self.request_human(&req.params).await,
+            "submit_step_output" => self.submit_step_output(&req.params, &ctx).await,
+            "submit_human_action" => self.submit_human_action(&req.params, &ctx).await,
+            "report_step_progress" => self.report_step_progress(&req.params, &ctx).await,
+            "request_human" => self.request_human(&req.params, &ctx).await,
             // §3.4 Amendment
-            "submit_amendment" => self.submit_amendment(&req.params).await,
-            "approve_amendment" => self.approve_amendment(&req.params).await,
-            "reject_amendment" => self.reject_amendment(&req.params).await,
+            "submit_amendment" => self.submit_amendment(&req.params, &ctx).await,
+            "approve_amendment" => self.approve_amendment(&req.params, &ctx).await,
+            "reject_amendment" => self.reject_amendment(&req.params, &ctx).await,
             // §3.5 Events
-            "get_history" => self.get_history(&req.params).await,
-            "subscribe_events" => self.subscribe_events(&req.params).await,
+            "get_history" => self.get_history(&req.params, &ctx).await,
+            "subscribe_events" => self.subscribe_events(&req.params, &ctx).await,
             // Schedule / Trigger
-            "create_scheduled_task" => self.create_scheduled_task(&req.params).await,
-            "update_scheduled_task" => self.update_scheduled_task(&req.params).await,
-            "get_scheduled_task" => self.get_scheduled_task(&req.params).await,
-            "list_scheduled_tasks" => self.list_scheduled_tasks(&req.params).await,
-            "pause_scheduled_task" => self.pause_scheduled_task(&req.params).await,
-            "resume_scheduled_task" => self.resume_scheduled_task(&req.params).await,
-            "archive_scheduled_task" => self.archive_scheduled_task(&req.params).await,
-            "run_scheduled_task_now" => self.run_scheduled_task_now(&req.params).await,
-            "get_scheduled_task_history" => self.get_scheduled_task_history(&req.params).await,
+            "create_scheduled_task" => {
+                let owner = self.authenticated_schedule_owner(&req.params, &ctx).await?;
+                self.create_scheduled_task(&req.params, owner).await
+            }
+            "update_scheduled_task" => self.update_scheduled_task(&req.params, &ctx).await,
+            "get_scheduled_task" => self.get_scheduled_task(&req.params, &ctx).await,
+            "list_scheduled_tasks" => self.list_scheduled_tasks(&req.params, &ctx).await,
+            "pause_scheduled_task" => self.pause_scheduled_task(&req.params, &ctx).await,
+            "resume_scheduled_task" => self.resume_scheduled_task(&req.params, &ctx).await,
+            "archive_scheduled_task" => self.archive_scheduled_task(&req.params, &ctx).await,
+            "run_scheduled_task_now" => self.run_scheduled_task_now(&req.params, &ctx).await,
+            "get_scheduled_task_history" => {
+                self.get_scheduled_task_history(&req.params, &ctx).await
+            }
             "validate_scheduled_task" => self.validate_scheduled_task(&req.params).await,
             _ => return Err(RPCErrors::UnknownMethod(req.method.clone())),
         };
@@ -154,11 +353,76 @@ impl WorkflowRpcHandler {
         }
     }
 
+    // ----- identity helpers -----------------------------------------------
+
+    async fn caller(&self, ctx: &RPCContext) -> RpcResult<WorkflowCaller> {
+        self.caller_verifier.verify(ctx).await
+    }
+
+    /// Verified caller; `params.owner`, when present, must match it.
+    async fn caller_matching_owner(
+        &self,
+        params: &Value,
+        ctx: &RPCContext,
+    ) -> RpcResult<WorkflowCaller> {
+        let caller = self.caller(ctx).await?;
+        if let Some(requested) = optional_owner(params) {
+            if requested != caller.owner {
+                return Err(RPCErrors::NoPermission(format!(
+                    "owner {}:{} does not match authenticated caller {}:{}",
+                    requested.user_id, requested.app_id, caller.owner.user_id, caller.owner.app_id
+                )));
+            }
+        }
+        Ok(caller)
+    }
+
+    fn require_definition_access(
+        &self,
+        caller: &WorkflowCaller,
+        record: &DefinitionRecord,
+    ) -> RpcResult<()> {
+        if record.is_system() || caller.may_access(&record.owner) {
+            return Ok(());
+        }
+        Err(RPCErrors::NoPermission(format!(
+            "{} may not access workflow {}",
+            caller.principal(),
+            record.id
+        )))
+    }
+
+    fn require_run_access(&self, caller: &WorkflowCaller, handle: &RunHandle) -> RpcResult<()> {
+        if caller.may_access(&handle.owner) {
+            return Ok(());
+        }
+        Err(RPCErrors::NoPermission(format!(
+            "{} may not access this run",
+            caller.principal()
+        )))
+    }
+
     // ----- §3.1 Workflow Definition --------------------------------------
 
-    async fn submit_definition(&self, params: &Value) -> RpcResult<Value> {
-        let owner = require_owner(params)?;
+    async fn submit_definition(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller_matching_owner(params, ctx).await?;
         let definition = require_definition(params)?;
+        if is_reserved_definition_id(&definition.id) || is_reserved_definition_id(&definition.name) {
+            return Ok(workflow_error_value(&WorkflowError::SystemDefinitionReadOnly(
+                definition.id.clone(),
+            )));
+        }
+        let source = match params.get("source").and_then(Value::as_str) {
+            None => DefinitionSource::UserImported,
+            Some(raw) => match DefinitionSource::parse(raw) {
+                Some(DefinitionSource::System) | None => {
+                    return Err(RPCErrors::NoPermission(format!(
+                        "clients cannot submit definitions with source `{raw}`"
+                    )));
+                }
+                Some(source) => source,
+            },
+        };
         let tags = params
             .get("tags")
             .and_then(Value::as_array)
@@ -170,9 +434,6 @@ impl WorkflowRpcHandler {
             })
             .unwrap_or_default();
 
-        // §3.1 / §10.5：dry_run 与 submit 必须走同一条 analyze + compile 流水。
-        // 先 analyze 拿到完整 report（包含 warnings），有 error 直接拒绝；
-        // 然后 compile（compile 的 warnings 与 analyze 一致，做防御性合并）。
         let (report, _ctx) = analyze_workflow(&definition);
         if report.has_errors() {
             return Ok(json!({
@@ -181,7 +442,7 @@ impl WorkflowRpcHandler {
                 "analysis": report,
             }));
         }
-        let compiled = match compile_workflow(definition.clone()) {
+        let compiled = match compile_workflow_with(definition.clone(), self.orchestrator.functions()) {
             Ok(output) => output.workflow,
             Err(err) => return Ok(workflow_error_value(&err)),
         };
@@ -189,51 +450,78 @@ impl WorkflowRpcHandler {
 
         let record = self
             .definitions
-            .upsert(owner, definition, compiled, analysis, tags)
+            .upsert_with_source(caller.owner, source, None, definition, compiled, analysis, tags)
             .await;
 
         Ok(json!({
             "ok": true,
             "workflow_id": record.id,
             "version": record.version,
+            "revision": record.compiled.revision,
+            "source": record.source,
             "analysis": record.analysis,
             "definition": record.to_value(),
         }))
     }
 
-    async fn get_definition(&self, params: &Value) -> RpcResult<Value> {
+    async fn get_definition(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
         let id = require_string(params, "workflow_id")?;
         match self.definitions.get_by_id(&id).await {
-            Some(record) => Ok(json!({ "ok": true, "definition": record.to_value() })),
+            Some(record) => {
+                self.require_definition_access(&caller, &record)?;
+                Ok(json!({ "ok": true, "definition": record.to_value() }))
+            }
             None => Ok(not_found("workflow", &id)),
         }
     }
 
-    async fn list_definitions(&self, params: &Value) -> RpcResult<Value> {
+    async fn list_definitions(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
         let owner = optional_owner(params);
+        if let Some(requested) = owner.as_ref() {
+            if !caller.may_access(requested) {
+                return Err(RPCErrors::NoPermission(
+                    "cannot list another owner's definitions".to_string(),
+                ));
+            }
+        }
         let status = params
             .get("status")
             .and_then(Value::as_str)
             .and_then(|s| serde_json::from_value::<DefinitionStatus>(json!(s)).ok());
+        let source = params
+            .get("source")
+            .and_then(Value::as_str)
+            .and_then(DefinitionSource::parse);
         let tag = params
             .get("tag")
             .and_then(Value::as_str)
             .map(str::to_string);
         let records = self
             .definitions
-            .list(owner.as_ref(), status, tag.as_deref())
+            .list_filtered(owner.as_ref(), status, tag.as_deref(), source)
             .await;
         Ok(json!({
             "ok": true,
             "definitions": records
                 .iter()
+                .filter(|record| record.is_system() || caller.may_access(&record.owner))
                 .map(|record| record.to_summary_value())
                 .collect::<Vec<_>>(),
         }))
     }
 
-    async fn archive_definition(&self, params: &Value) -> RpcResult<Value> {
+    async fn archive_definition(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
         let id = require_string(params, "workflow_id")?;
+        let Some(record) = self.definitions.get_by_id(&id).await else {
+            return Ok(not_found("workflow", &id));
+        };
+        if record.is_system() {
+            return Ok(workflow_error_value(&WorkflowError::SystemDefinitionReadOnly(id)));
+        }
+        self.require_definition_access(&caller, &record)?;
         match self.definitions.archive(&id).await {
             Some(record) => Ok(json!({
                 "ok": true,
@@ -244,7 +532,8 @@ impl WorkflowRpcHandler {
         }
     }
 
-    async fn dry_run(&self, params: &Value) -> RpcResult<Value> {
+    async fn dry_run(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        self.caller(ctx).await?;
         let definition = require_definition(params)?;
         let (report, _ctx) = analyze_workflow(&definition);
         if report.has_errors() {
@@ -254,7 +543,7 @@ impl WorkflowRpcHandler {
                 "analysis": report,
             }));
         }
-        let compiled = match compile_workflow(definition) {
+        let compiled = match compile_workflow_with(definition, self.orchestrator.functions()) {
             Ok(output) => output.workflow,
             Err(err) => return Ok(workflow_error_value(&err)),
         };
@@ -263,14 +552,181 @@ impl WorkflowRpcHandler {
             "ok": true,
             "analysis": merged,
             "graph": compiled.graph,
+            "revision": compiled.revision,
+            "resolved_functions": compiled.resolved_functions,
+        }))
+    }
+
+    async fn list_functions(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        self.caller(ctx).await?;
+        let prefix = params.get("prefix").and_then(Value::as_str).unwrap_or("");
+        let functions = self
+            .orchestrator
+            .functions()
+            .list()
+            .into_iter()
+            .filter(|f| f.registration.name.starts_with(prefix))
+            .map(|f| f.to_value())
+            .collect::<Vec<_>>();
+        Ok(json!({ "ok": true, "functions": functions }))
+    }
+
+    async fn get_function(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        self.caller(ctx).await?;
+        let registry = self.orchestrator.functions();
+        let found = if let Some(fun_id) = params.get("fun_id").and_then(Value::as_str) {
+            registry.get(fun_id)
+        } else {
+            let name = require_string(params, "name")?;
+            let version = params
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or("1");
+            registry.resolve(&name, version)
+        };
+        match found {
+            Some(function) => {
+                let stored = self
+                    .object_store
+                    .get_json(&function.registration.fun_id.to_string())
+                    .await
+                    .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
+                let mut value = function.to_value();
+                value["published"] = Value::Bool(stored.is_some());
+                Ok(json!({ "ok": true, "function": value }))
+            }
+            None => Ok(not_found("function", "")),
+        }
+    }
+
+    async fn get_capabilities(&self, ctx: &RPCContext) -> RpcResult<Value> {
+        self.caller(ctx).await?;
+        let env = self.orchestrator.environment();
+        Ok(json!({
+            "ok": true,
+            "execution_epoch": self.execution_epoch,
+            "environment": env.describe(),
+            "baseline": crate::functions::media::media_tool_baseline(),
+            "functions": self.orchestrator.functions().list().len(),
         }))
     }
 
     // ----- §3.2 Workflow Run 生命周期 ------------------------------------
 
-    async fn create_run(&self, params: &Value) -> RpcResult<Value> {
+    /// Resolves the definition by record id or by logical id / name of a
+    /// system definition.
+    async fn resolve_definition(&self, workflow_id: &str) -> Option<Arc<DefinitionRecord>> {
+        if let Some(record) = self.definitions.get_by_id(workflow_id).await {
+            return Some(record);
+        }
+        self.definitions
+            .list_filtered(None, None, None, Some(DefinitionSource::System))
+            .await
+            .into_iter()
+            .find(|record| record.name == workflow_id)
+    }
+
+    /// Normalizes the run input: schema defaults, validation, server-side
+    /// resolution of `obj_id`, and of the `obj_id` of each of `sources`, to
+    /// its content id. Callers never set `content_id` themselves.
+    async fn resolve_trigger(
+        &self,
+        caller: &WorkflowCaller,
+        ctx: &RPCContext,
+        definition: &DefinitionRecord,
+        input: Value,
+    ) -> RpcResult<std::result::Result<Value, WorkflowError>> {
+        let Some(schema) = trigger_input_schema(&definition.definition) else {
+            return Ok(Ok(input));
+        };
+        let mut input = if input.is_null() { json!({}) } else { input };
+        if let Some(map) = input.as_object_mut() {
+            map.remove("content_id");
+            map.remove("size");
+        }
+        apply_schema_defaults(&schema, &mut input);
+        if let Err(err) = validate_json_schema(&schema, &input) {
+            return Ok(Err(WorkflowError::InvalidInput(err)));
+        }
+        if let Some(obj_id) = input.get("obj_id").and_then(Value::as_str).map(str::to_string) {
+            let facts = match self.resolve_input_object(caller, ctx, &obj_id).await? {
+                Ok(facts) => facts,
+                Err(err) => return Ok(Err(err)),
+            };
+            input.as_object_mut().expect("validated object").extend(facts);
+        } else if input.get("sources").is_none() {
+            return Ok(Ok(input));
+        }
+        // Several originals in one run: each is asked for on its own, so that the right to one never carries another.
+        if let Some(sources) = input.get_mut("sources").and_then(Value::as_array_mut) {
+            let mut known: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
+            for source in sources.iter_mut().filter_map(Value::as_object_mut) {
+                let Some(obj_id) = source.get("obj_id").and_then(Value::as_str).map(str::to_string) else {
+                    continue;
+                };
+                if !known.contains_key(&obj_id) {
+                    match self.resolve_input_object(caller, ctx, &obj_id).await? {
+                        Ok(facts) => known.insert(obj_id.clone(), facts),
+                        Err(err) => return Ok(Err(err)),
+                    };
+                }
+                source.extend(known[&obj_id].clone());
+            }
+        }
+        if let Some(output_schema) = trigger_output_schema(&definition.definition) {
+            if let Err(err) = validate_json_schema(&output_schema, &input) {
+                return Ok(Err(WorkflowError::InvalidInput(err)));
+            }
+        }
+        Ok(Ok(input))
+    }
+
+    /// What a run may know of an object its caller may read: `content_id`, `size` and `name`, from the object itself.
+    async fn resolve_input_object(
+        &self,
+        caller: &WorkflowCaller,
+        ctx: &RPCContext,
+        obj_id: &str,
+    ) -> RpcResult<std::result::Result<serde_json::Map<String, Value>, WorkflowError>> {
+        self.input_authorizer
+            .authorize_read(caller, ctx.token.as_deref(), obj_id)
+            .await?;
+        let file = match self.object_store.get_json(obj_id).await {
+            Ok(Some(value)) => value,
+            Ok(None) => {
+                return Ok(Err(WorkflowError::InvalidInput(format!(
+                    "input object `{obj_id}` not found"
+                ))))
+            }
+            Err(err) => return Ok(Err(err)),
+        };
+        let content_id = file
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string);
+        let Some(content_id) = content_id else {
+            return Ok(Err(WorkflowError::InvalidInput(format!(
+                "input object `{obj_id}` is not a file object with content"
+            ))));
+        };
+        let mut facts = serde_json::Map::new();
+        facts.insert("content_id".to_string(), Value::String(content_id));
+        facts.insert(
+            "size".to_string(),
+            file.get("size").cloned().unwrap_or(Value::from(0u64)),
+        );
+        // Always there, so a step can pass it on: empty when the object has none.
+        facts.insert(
+            "name".to_string(),
+            file.get("name").cloned().filter(Value::is_string).unwrap_or_else(|| Value::String(String::new())),
+        );
+        Ok(Ok(facts))
+    }
+
+    async fn create_run(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller_matching_owner(params, ctx).await?;
         let workflow_id = require_string(params, "workflow_id")?;
-        let owner = require_owner(params)?;
         let trigger_input = params.get("input").cloned().unwrap_or(Value::Null);
         let callback_url = params
             .get("callback_url")
@@ -280,11 +736,21 @@ impl WorkflowRpcHandler {
             .get("auto_start")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let ensure = params
+            .get("ensure")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let wait_ms = params
+            .get("wait_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(CREATE_RUN_WAIT_MS)
+            .min(5_000);
 
-        let definition = match self.definitions.get_by_id(&workflow_id).await {
+        let definition = match self.resolve_definition(&workflow_id).await {
             Some(record) => record,
             None => return Ok(not_found("workflow", &workflow_id)),
         };
+        self.require_definition_access(&caller, &definition)?;
         if definition.status == DefinitionStatus::Archived {
             return Ok(json!({
                 "ok": false,
@@ -293,126 +759,321 @@ impl WorkflowRpcHandler {
             }));
         }
 
+        let trigger_output = match self
+            .resolve_trigger(&caller, ctx, &definition, trigger_input.clone())
+            .await?
+        {
+            Ok(value) => value,
+            Err(err) => return Ok(workflow_error_value(&err)),
+        };
+        let environment = self.orchestrator.environment();
+        let ensure_key = ensure.then(|| {
+            let payload = json!({
+                "principal": caller.principal(),
+                "definition_revision": definition.compiled.revision,
+                "input": trigger_output,
+                "environment_revision": environment.revision,
+            });
+            let (id, _) = ndn_lib::build_named_object_by_json("ensure", &payload);
+            hex::encode(&id.obj_hash)
+        });
+
         let mut initial_metrics = BTreeMap::new();
         if !trigger_input.is_null() {
             initial_metrics.insert("trigger_input".to_string(), trigger_input);
         }
+        initial_metrics.insert(
+            "environment_revision".to_string(),
+            Value::String(environment.revision.clone()),
+        );
 
-        let (run, mut events) = match self
-            .orchestrator
-            .create_run_with_metrics(&definition.compiled, initial_metrics)
-            .await
-        {
-            Ok(pair) => pair,
-            Err(err) => return Ok(workflow_error_value(&err)),
+        let gate = match ensure_key {
+            Some(_) => Some(self.runs.ensure_gate().await),
+            None => None,
         };
-
-        let mut record = RunRecord {
-            run,
-            workflow_id: definition.id.clone(),
-            owner,
-            events: Vec::new(),
-            amendments: Vec::new(),
-            callback_url,
+        let active = match ensure_key.as_deref() {
+            Some(key) => self.runs.active_ensure(key).await,
+            None => None,
         };
-
-        if auto_start {
-            // 等价 §3.2 文档里"create_run 后立刻调一次 start_run"的合法路径。
-            match self
-                .orchestrator
-                .tick(&definition.compiled, &mut record.run)
-                .await
-            {
-                Ok(more) => events.extend(more),
-                Err(err) => return Ok(workflow_error_value(&err)),
+        let (handle, reused) = match active {
+            Some(handle) => (handle, true),
+            None => {
+                let (run, events) = match self
+                    .orchestrator
+                    .create_run_with_options(
+                        &definition.compiled,
+                        initial_metrics,
+                        RunOptions {
+                            requested_by: Some(caller.principal()),
+                            execution_epoch: self.execution_epoch,
+                            trigger_output: Some(trigger_output),
+                            deadline_at: None,
+                        },
+                    )
+                    .await
+                {
+                    Ok(pair) => pair,
+                    Err(err) => return Ok(workflow_error_value(&err)),
+                };
+                let mut record = RunRecord {
+                    run,
+                    workflow_id: definition.id.clone(),
+                    owner: caller.owner.clone(),
+                    ensure_key: ensure_key.clone(),
+                    events: Vec::new(),
+                    amendments: Vec::new(),
+                    callback_url,
+                };
+                record.append_events(&events);
+                (self.runs.insert(record).await, false)
+            }
+        };
+        drop(gate);
+        let run_id = handle.state.lock().await.run.run_id.clone();
+        if !reused {
+            if auto_start {
+                self.driver.spawn_tick(run_id.clone());
+                let _ = self
+                    .driver
+                    .wait_terminal(&run_id, std::time::Duration::from_millis(wait_ms))
+                    .await;
             }
         }
-
-        let run_id = record.run.run_id.clone();
-        let status = record.run.status;
-        let seq = record.run.seq;
-        record.append_events(&events);
-        let _ = self.runs.insert(record).await;
-        // Run 落表后再订 task_mgr 的 root channel：避免 dispatch loop 抢在
-        // RunStore 拿到这个 run 之前先收到事件、查表落空。
-        if let Some(subs) = self.subscriptions.as_ref() {
-            subs.watch_run(&run_id).await;
-        }
-        Ok(json!({
-            "ok": true,
-            "run_id": run_id,
-            "status": status,
-            "events": events,
-            "seq": seq,
-        }))
-    }
-
-    async fn start_run(&self, params: &Value) -> RpcResult<Value> {
-        let run_id = require_string(params, "run_id")?;
-        let handle = match self.runs.get(&run_id).await {
-            Some(h) => h,
-            None => return Ok(not_found("run", &run_id)),
-        };
-        let definition = match self.definitions.get_by_id(&handle.workflow_id).await {
-            Some(d) => d,
-            None => return Ok(not_found("workflow", &handle.workflow_id)),
-        };
-        let mut record = handle.state.lock().await;
-        let pre_seq = record.run.seq;
-        let events = match self
-            .orchestrator
-            .tick(&definition.compiled, &mut record.run)
-            .await
-        {
-            Ok(events) => events,
-            Err(err) => return Ok(workflow_error_value(&err)),
-        };
-        record.append_events(&events);
-        Ok(json!({
-            "ok": true,
-            "run_id": record.run.run_id,
-            "status": record.run.status,
-            "events": events,
-            "from_seq": pre_seq,
-            "to_seq": record.run.seq,
-        }))
-    }
-
-    async fn tick_run(&self, params: &Value) -> RpcResult<Value> {
-        // tick 与 start_run 在外部入口语义一致：都是 "从当前状态再推一次"。
-        // 区别只是 start 一般是首次进入，文档把它们都放在 §3.2 的运维入口。
-        self.start_run(params).await
-    }
-
-    async fn get_run_graph(&self, params: &Value) -> RpcResult<Value> {
-        let run_id = require_string(params, "run_id")?;
-        let handle = match self.runs.get(&run_id).await {
-            Some(h) => h,
-            None => return Ok(not_found("run", &run_id)),
-        };
-        let definition = match self.definitions.get_by_id(&handle.workflow_id).await {
-            Some(d) => d,
-            None => return Ok(not_found("workflow", &handle.workflow_id)),
-        };
         let record = handle.state.lock().await;
+        let events = if reused { Vec::new() } else { record.events.clone() };
         Ok(json!({
             "ok": true,
             "run_id": record.run.run_id,
             "workflow_id": handle.workflow_id,
             "status": record.run.status,
-            "graph": definition.compiled.graph,
-            "nodes": definition.compiled.nodes,
-            "node_states": record.run.node_states,
-            "node_outputs": record.run.node_outputs,
-            "human_waiting_nodes": record.run.human_waiting_nodes,
-            "pending_thunks": record.run.pending_thunks,
-            "metrics": record.run.metrics,
+            "revision": record.run.definition_revision,
+            "reused": reused,
+            "output": record.run.output,
+            "events": events,
             "seq": record.run.seq,
         }))
     }
 
-    async fn list_runs(&self, params: &Value) -> RpcResult<Value> {
+    async fn start_run(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
+        let run_id = require_string(params, "run_id")?;
+        let wait_ms = params
+            .get("wait_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(5_000);
+        let handle = match self.runs.get(&run_id).await {
+            Some(h) => h,
+            None => return Ok(not_found("run", &run_id)),
+        };
+        self.require_run_access(&caller, &handle)?;
+        let (pre_seq, terminal) = {
+            let record = handle.state.lock().await;
+            (record.run.seq, record.run.is_terminal())
+        };
+        if terminal {
+            return Ok(workflow_error_value(&WorkflowError::RunTerminal(run_id)));
+        }
+        self.driver.spawn_tick(run_id.clone());
+        if wait_ms > 0 {
+            let _ = self
+                .driver
+                .wait_terminal(&run_id, std::time::Duration::from_millis(wait_ms))
+                .await;
+        }
+        let record = handle.state.lock().await;
+        Ok(json!({
+            "ok": true,
+            "accepted": true,
+            "run_id": record.run.run_id,
+            "status": record.run.status,
+            "events": record.events_since(pre_seq, 500),
+            "from_seq": pre_seq,
+            "to_seq": record.run.seq,
+        }))
+    }
+
+    async fn tick_run(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        self.start_run(params, ctx).await
+    }
+
+    async fn cancel_run(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
+        let run_id = require_string(params, "run_id")?;
+        let reason = params
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let (handle, definition) = match self.lookup_run(&run_id).await {
+            Ok(pair) => pair,
+            Err(payload) => return Ok(payload),
+        };
+        self.require_run_access(&caller, &handle)?;
+        let result = {
+            let mut record = handle.state.lock().await;
+            let pre_seq = record.run.seq;
+            match self
+                .orchestrator
+                .cancel_run(&definition.compiled, &mut record.run, &caller.principal(), reason)
+                .await
+            {
+                Ok(events) => {
+                    record.append_events(&events);
+                    Ok(json!({
+                        "ok": true,
+                        "run_id": record.run.run_id,
+                        "status": record.run.status,
+                        "events": events,
+                        "from_seq": pre_seq,
+                        "to_seq": record.run.seq,
+                    }))
+                }
+                Err(err) => Err(err),
+            }
+        };
+        match result {
+            Ok(value) => {
+                let _ = self.driver.tick_now(&run_id).await;
+                Ok(value)
+            }
+            Err(err) => Ok(workflow_error_value(&err)),
+        }
+    }
+
+    async fn get_run_graph(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
+        let run_id = require_string(params, "run_id")?;
+        let (handle, definition) = match self.lookup_run(&run_id).await {
+            Ok(pair) => pair,
+            Err(payload) => return Ok(payload),
+        };
+        self.require_run_access(&caller, &handle)?;
+        let record = handle.state.lock().await;
+        Ok(json!({
+            "ok": true,
+            "run_id": record.run.run_id,
+            "workflow_id": handle.workflow_id,
+            "workflow_name": record.run.workflow_name,
+            "status": record.run.status,
+            "revision": record.run.definition_revision,
+            "requested_by": record.run.requested_by,
+            "executor": "workflow",
+            "owner": handle.owner.to_value(),
+            "graph": definition.compiled.graph,
+            "nodes": definition.compiled.nodes,
+            "node_states": record.run.node_states,
+            "node_outputs": record.run.node_outputs,
+            "node_errors": record.run.node_errors,
+            "node_sources": record.run.node_sources,
+            "node_attempts": record.run.node_attempts,
+            "human_waiting_nodes": record.run.human_waiting_nodes,
+            "pending_thunks": record.run.pending_thunks,
+            "pending_calls": record.run.pending_calls,
+            "metrics": record.run.metrics,
+            "output": record.run.output,
+            "deadline_at": record.run.deadline_at,
+            "execution_epoch": record.run.execution_epoch,
+            "created_at": record.run.created_at,
+            "updated_at": record.run.updated_at,
+            "seq": record.run.seq,
+        }))
+    }
+
+    /// Terminal-node outputs plus what the requester may now read of them
+    /// (TODO D15): stable object ids in the output, access facts in `delivery`.
+    async fn get_run_output(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
+        let run_id = require_string(params, "run_id")?;
+        let (handle, definition) = match self.lookup_run(&run_id).await {
+            Ok(pair) => pair,
+            Err(payload) => return Ok(payload),
+        };
+        self.require_run_access(&caller, &handle)?;
+        let record = handle.state.lock().await;
+        let run_error = record.run.metrics.get("run_error").cloned();
+        let node_errors = record.run.node_errors.clone();
+        let mut artifacts = Vec::new();
+        for value in record.run.output.values() {
+            collect_obj_ids(value, &mut artifacts);
+        }
+        artifacts.sort();
+        artifacts.dedup();
+        let output = record.run.output.clone();
+        let (run_id, status, terminal, revision) = (
+            record.run.run_id.clone(),
+            record.run.status,
+            record.run.is_terminal(),
+            record.run.definition_revision.clone(),
+        );
+        drop(record);
+        let holdings = if terminal && definition.is_system() {
+            self.grant_output_holdings(&caller.owner, &artifacts).await
+        } else {
+            Ok(0)
+        };
+        Ok(json!({
+            "ok": true,
+            "run_id": run_id,
+            "status": status,
+            "terminal": terminal,
+            "revision": revision,
+            "output": output,
+            "node_errors": node_errors,
+            "run_error": run_error,
+            "delivery": {
+                "artifacts": artifacts,
+                "held": holdings.as_ref().copied().unwrap_or(0),
+                "hold_error": holdings.err(),
+            },
+        }))
+    }
+
+    /// Lets the requester of a finished system pipeline read what it produced:
+    /// the output's objects and everything a manifest among them names (TODO
+    /// D3). Only for system definitions, whose steps nobody else can write: a
+    /// user definition's output is whatever a step emitted, and naming an object
+    /// must not become a right to read it.
+    async fn grant_output_holdings(
+        &self,
+        owner: &Owner,
+        artifacts: &[String],
+    ) -> std::result::Result<usize, String> {
+        let Some(io) = self.orchestrator.io() else {
+            return Ok(0);
+        };
+        let mut held = artifacts.to_vec();
+        for obj_id in artifacts {
+            let is_manifest = ndn_lib::ObjId::new(obj_id)
+                .is_ok_and(|id| id.obj_type == buckyos_api::MEDIA_MANIFEST_OBJ_TYPE);
+            if !is_manifest {
+                continue;
+            }
+            let value = crate::object_store::get_verified_json(self.object_store.as_ref(), obj_id)
+                .await
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| format!("manifest `{obj_id}` not found"))?;
+            let manifest: buckyos_api::MediaManifest =
+                serde_json::from_value(value).map_err(|err| err.to_string())?;
+            held.extend(manifest.artifact_refs());
+        }
+        held.sort();
+        held.dedup();
+        if !held.is_empty() {
+            io.grant_holdings(&owner.user_id, &owner.app_id, &held).await?;
+        }
+        Ok(held.len())
+    }
+
+    async fn list_runs(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
         let owner = optional_owner(params);
+        if let Some(requested) = owner.as_ref() {
+            if !caller.may_access(requested) {
+                return Err(RPCErrors::NoPermission(
+                    "cannot list another owner's runs".to_string(),
+                ));
+            }
+        }
         let workflow_id = params
             .get("workflow_id")
             .and_then(Value::as_str)
@@ -425,9 +1086,12 @@ impl WorkflowRpcHandler {
 
         let mut out = Vec::with_capacity(handles.len());
         for handle in handles {
+            if !caller.may_access(&handle.owner) {
+                continue;
+            }
             let record = handle.state.lock().await;
-            if let Some(want) = status.as_ref() {
-                if record.run.status.to_string().to_lowercase() != want.to_lowercase() {
+            if let Some(want) = status.as_deref() {
+                if json!(record.run.status).as_str() != Some(want) {
                     continue;
                 }
             }
@@ -436,7 +1100,9 @@ impl WorkflowRpcHandler {
                 "workflow_id": handle.workflow_id,
                 "workflow_name": record.run.workflow_name,
                 "status": record.run.status,
+                "revision": record.run.definition_revision,
                 "owner": handle.owner.to_value(),
+                "requested_by": record.run.requested_by,
                 "created_at": record.run.created_at,
                 "updated_at": record.run.updated_at,
                 "seq": record.run.seq,
@@ -448,7 +1114,8 @@ impl WorkflowRpcHandler {
 
     // ----- §3.4 Agent / 外部系统集成 -------------------------------------
 
-    async fn submit_step_output(&self, params: &Value) -> RpcResult<Value> {
+    async fn submit_step_output(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
         let run_id = require_string(params, "run_id")?;
         let node_id = require_string(params, "node_id")?;
         let actor = optional_actor(params);
@@ -458,43 +1125,115 @@ impl WorkflowRpcHandler {
             Ok(pair) => pair,
             Err(payload) => return Ok(payload),
         };
-        let mut record = handle.state.lock().await;
-        let pre_seq = record.run.seq;
-        let mut events = match self
-            .orchestrator
-            .submit_step_output(
-                &definition.compiled,
-                &mut record.run,
-                &node_id,
-                &actor,
-                output,
-            )
-            .await
-        {
-            Ok(events) => events,
+        self.require_run_access(&caller, &handle)?;
+        // A system pipeline's outputs back read grants (`get_run_output`).
+        if definition.is_system() {
+            return Ok(workflow_error_value(&WorkflowError::SystemDefinitionReadOnly(
+                definition.id.clone(),
+            )));
+        }
+        let result = {
+            let mut record = handle.state.lock().await;
+            let pre_seq = record.run.seq;
+            match self
+                .orchestrator
+                .submit_step_output(
+                    &definition.compiled,
+                    &mut record.run,
+                    &node_id,
+                    &actor,
+                    output,
+                )
+                .await
+            {
+                Ok(events) => {
+                    record.append_events(&events);
+                    Ok(pre_seq)
+                }
+                Err(err) => Err(err),
+            }
+        };
+        let pre_seq = match result {
+            Ok(seq) => seq,
             Err(err) => return Ok(workflow_error_value(&err)),
         };
-        // 落完输出后再 tick 一次，让后继节点立即推进。
-        match self
-            .orchestrator
-            .tick(&definition.compiled, &mut record.run)
-            .await
-        {
-            Ok(more) => events.extend(more),
-            Err(err) => return Ok(workflow_error_value(&err)),
+        if let Err(err) = self.driver.tick_now(&run_id).await {
+            return Ok(workflow_error_value(&err));
         }
-        record.append_events(&events);
+        let record = handle.state.lock().await;
         Ok(json!({
             "ok": true,
             "run_id": record.run.run_id,
             "status": record.run.status,
-            "events": events,
+            "events": record.events_since(pre_seq, 500),
             "from_seq": pre_seq,
             "to_seq": record.run.seq,
         }))
     }
 
-    async fn report_step_progress(&self, params: &Value) -> RpcResult<Value> {
+    /// A person's decision on a step: approve, modify, reject, retry, skip, abort
+    /// or rollback. The actor is the verified caller, not something it can claim.
+    async fn submit_human_action(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
+        let run_id = require_string(params, "run_id")?;
+        let node_id = require_string(params, "node_id")?;
+        let kind = require_string(params, "kind")?;
+        let payload = params.get("payload").filter(|value| !value.is_null()).cloned();
+
+        let (handle, definition) = match self.lookup_run(&run_id).await {
+            Ok(pair) => pair,
+            Err(payload) => return Ok(payload),
+        };
+        self.require_run_access(&caller, &handle)?;
+        if definition.is_system() {
+            return Ok(workflow_error_value(&WorkflowError::SystemDefinitionReadOnly(
+                definition.id.clone(),
+            )));
+        }
+        let Ok(action) = serde_json::from_value::<HumanActionKind>(json!(kind)) else {
+            return Ok(workflow_error_value(&WorkflowError::InvalidHumanAction {
+                node_id,
+                action: kind,
+            }));
+        };
+        let pre_seq = {
+            let mut record = handle.state.lock().await;
+            if record.run.is_terminal() {
+                return Ok(workflow_error_value(&WorkflowError::RunTerminal(run_id)));
+            }
+            let pre_seq = record.run.seq;
+            let human_action = HumanAction {
+                node_id,
+                action,
+                payload,
+                actor: caller.principal(),
+            };
+            match self
+                .orchestrator
+                .handle_human_action(&definition.compiled, &mut record.run, human_action)
+                .await
+            {
+                Ok(events) => record.append_events(&events),
+                Err(err) => return Ok(workflow_error_value(&err)),
+            }
+            pre_seq
+        };
+        if let Err(err) = self.driver.tick_now(&run_id).await {
+            return Ok(workflow_error_value(&err));
+        }
+        let record = handle.state.lock().await;
+        Ok(json!({
+            "ok": true,
+            "run_id": record.run.run_id,
+            "status": record.run.status,
+            "events": record.events_since(pre_seq, 500),
+            "from_seq": pre_seq,
+            "to_seq": record.run.seq,
+        }))
+    }
+
+    async fn report_step_progress(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
         let run_id = require_string(params, "run_id")?;
         let node_id = require_string(params, "node_id")?;
         let actor = optional_actor(params);
@@ -504,6 +1243,7 @@ impl WorkflowRpcHandler {
             Ok(pair) => pair,
             Err(payload) => return Ok(payload),
         };
+        self.require_run_access(&caller, &handle)?;
         let mut record = handle.state.lock().await;
         let pre_seq = record.run.seq;
         let events = match self
@@ -530,7 +1270,8 @@ impl WorkflowRpcHandler {
         }))
     }
 
-    async fn request_human(&self, params: &Value) -> RpcResult<Value> {
+    async fn request_human(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
         let run_id = require_string(params, "run_id")?;
         let node_id = require_string(params, "node_id")?;
         let actor = optional_actor(params);
@@ -544,6 +1285,7 @@ impl WorkflowRpcHandler {
             Ok(pair) => pair,
             Err(payload) => return Ok(payload),
         };
+        self.require_run_access(&caller, &handle)?;
         let mut record = handle.state.lock().await;
         let pre_seq = record.run.seq;
         let events = match self
@@ -574,7 +1316,8 @@ impl WorkflowRpcHandler {
 
     // ----- §3.4 Amendment ------------------------------------------------
 
-    async fn submit_amendment(&self, params: &Value) -> RpcResult<Value> {
+    async fn submit_amendment(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
         let run_id = require_string(params, "run_id")?;
         let patch = params.get("patch").cloned().unwrap_or(Value::Null);
         let actor = optional_actor(params);
@@ -582,6 +1325,7 @@ impl WorkflowRpcHandler {
             Some(h) => h,
             None => return Ok(not_found("run", &run_id)),
         };
+        self.require_run_access(&caller, &handle)?;
         let mut record = handle.state.lock().await;
         let amendment = AmendmentRecord {
             id: format!("amend-{}", Uuid::new_v4()),
@@ -603,17 +1347,23 @@ impl WorkflowRpcHandler {
         }))
     }
 
-    async fn approve_amendment(&self, params: &Value) -> RpcResult<Value> {
-        self.decide_amendment(params, AmendmentStatus::Approved)
+    async fn approve_amendment(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        self.decide_amendment(params, AmendmentStatus::Approved, ctx)
             .await
     }
 
-    async fn reject_amendment(&self, params: &Value) -> RpcResult<Value> {
-        self.decide_amendment(params, AmendmentStatus::Rejected)
+    async fn reject_amendment(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        self.decide_amendment(params, AmendmentStatus::Rejected, ctx)
             .await
     }
 
-    async fn decide_amendment(&self, params: &Value, status: AmendmentStatus) -> RpcResult<Value> {
+    async fn decide_amendment(
+        &self,
+        params: &Value,
+        status: AmendmentStatus,
+        ctx: &RPCContext,
+    ) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
         let run_id = require_string(params, "run_id")?;
         let amendment_id = require_string(params, "amendment_id")?;
         let actor = optional_actor(params);
@@ -625,6 +1375,7 @@ impl WorkflowRpcHandler {
             Some(h) => h,
             None => return Ok(not_found("run", &run_id)),
         };
+        self.require_run_access(&caller, &handle)?;
         let mut record = handle.state.lock().await;
         let payload = {
             let amendment = match record.amendments.iter_mut().find(|a| a.id == amendment_id) {
@@ -645,9 +1396,8 @@ impl WorkflowRpcHandler {
             amendment.to_value()
         };
         if status == AmendmentStatus::Approved {
-            // §3.4：通过审批后 plan_version + 1。真正按 patch 改写
-            // CompiledWorkflow 的语义留给后续提交，这里先把版本号推进，让外部
-            // 看得到状态机已经推进。
+            // plan_version is the in-run amendment version; the definition
+            // revision never moves (TODO D12).
             record.run.plan_version += 1;
             record.run.updated_at = Utc::now().timestamp();
         }
@@ -660,7 +1410,8 @@ impl WorkflowRpcHandler {
 
     // ----- §3.5 事件订阅 -------------------------------------------------
 
-    async fn get_history(&self, params: &Value) -> RpcResult<Value> {
+    async fn get_history(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller(ctx).await?;
         let run_id = require_string(params, "run_id")?;
         let since_seq = params.get("since_seq").and_then(Value::as_u64).unwrap_or(0);
         let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
@@ -668,24 +1419,23 @@ impl WorkflowRpcHandler {
             Some(h) => h,
             None => return Ok(not_found("run", &run_id)),
         };
+        self.require_run_access(&caller, &handle)?;
         let record = handle.state.lock().await;
         let events = record.events_since(since_seq, limit);
         let next_seq = events.last().map(|e| e.seq).unwrap_or(since_seq);
         Ok(json!({
             "ok": true,
             "run_id": run_id,
+            "status": record.run.status,
             "events": events,
             "next_seq": next_seq,
             "current_seq": record.run.seq,
         }))
     }
 
-    async fn subscribe_events(&self, params: &Value) -> RpcResult<Value> {
-        // §3.5：流式订阅经 kevent / kmsgqueue 投递。一期内 RPC 入口只
-        // 给一个"指针"——告知订阅方走的 channel 名 + 当前 seq——具体的 push
-        // 通道连接由调用方选择。同时返回最近 limit 条历史，便于断点续拉对齐。
+    async fn subscribe_events(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
         let run_id = require_string(params, "run_id")?;
-        let history_payload = self.get_history(params).await?;
+        let history_payload = self.get_history(params, ctx).await?;
         Ok(json!({
             "ok": true,
             "channel": format!("workflow.events.{}", run_id),
@@ -696,8 +1446,7 @@ impl WorkflowRpcHandler {
 
     // ----- Schedule / Trigger -------------------------------------------
 
-    async fn create_scheduled_task(&self, params: &Value) -> RpcResult<Value> {
-        let owner = require_owner(params)?;
+    async fn create_scheduled_task(&self, params: &Value, owner: Owner) -> RpcResult<Value> {
         let name = require_string(params, "name")?;
         let description = params
             .get("description")
@@ -711,8 +1460,8 @@ impl WorkflowRpcHandler {
         let policy = schedule_policy_from_value(params.get("policy"))
             .map_err(|err| RPCErrors::ParseRequestError(format!("invalid `policy`: {}", err)))?;
         let now = Utc::now().timestamp();
-        let status = optional_schedule_status(params).unwrap_or(TaskStatus::Running);
-        let next_fire_at = if status == TaskStatus::Running {
+        let status = optional_schedule_status(params).unwrap_or(ScheduleStatus::Running);
+        let next_fire_at = if status == ScheduleStatus::Running {
             initial_next_fire_at(&schedule, now)
         } else {
             None
@@ -743,9 +1492,25 @@ impl WorkflowRpcHandler {
         }))
     }
 
-    async fn update_scheduled_task(&self, params: &Value) -> RpcResult<Value> {
+    async fn authenticated_schedule_owner(
+        &self,
+        params: &Value,
+        ctx: &RPCContext,
+    ) -> RpcResult<Owner> {
+        let requested = require_owner(params)?;
+        let authenticated = self.caller_verifier.verify(ctx).await?.owner;
+        if requested != authenticated {
+            return Err(RPCErrors::NoPermission(format!(
+                "schedule owner {}:{} does not match authenticated caller {}:{}",
+                requested.user_id, requested.app_id, authenticated.user_id, authenticated.app_id
+            )));
+        }
+        Ok(authenticated)
+    }
+
+    async fn update_scheduled_task(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
         let schedule_id = require_string(params, "schedule_id")?;
-        let mut next_schedule = match self.schedules.get(&schedule_id).await {
+        let mut next_schedule = match self.schedule_for_caller(&schedule_id, ctx).await? {
             Some(record) => record,
             None => return Ok(not_found("schedule", &schedule_id)),
         };
@@ -760,7 +1525,7 @@ impl WorkflowRpcHandler {
         }
         if params.get("schedule").is_some() {
             next_schedule.schedule = parse_schedule_spec(params)?;
-            if next_schedule.status == TaskStatus::Running {
+            if next_schedule.status == ScheduleStatus::Running {
                 next_schedule.state.next_fire_at =
                     initial_next_fire_at(&next_schedule.schedule, Utc::now().timestamp());
             }
@@ -790,16 +1555,23 @@ impl WorkflowRpcHandler {
         Ok(json!({ "ok": true, "schedule": updated.to_value() }))
     }
 
-    async fn get_scheduled_task(&self, params: &Value) -> RpcResult<Value> {
+    async fn get_scheduled_task(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
         let schedule_id = require_string(params, "schedule_id")?;
-        match self.schedules.get(&schedule_id).await {
+        match self.schedule_for_caller(&schedule_id, ctx).await? {
             Some(record) => Ok(json!({ "ok": true, "schedule": record.to_value() })),
             None => Ok(not_found("schedule", &schedule_id)),
         }
     }
 
-    async fn list_scheduled_tasks(&self, params: &Value) -> RpcResult<Value> {
-        let owner = optional_owner(params);
+    async fn list_scheduled_tasks(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        let caller = self.caller_verifier.verify(ctx).await?.owner;
+        if let Some(requested) = optional_owner(params) {
+            if requested != caller {
+                return Err(RPCErrors::NoPermission(
+                    "cannot list another owner's schedules".to_string(),
+                ));
+            }
+        }
         let status = params
             .get("status")
             .and_then(Value::as_str)
@@ -808,7 +1580,7 @@ impl WorkflowRpcHandler {
         let name = params.get("name").and_then(Value::as_str);
         let records = self
             .schedules
-            .list(owner.as_ref(), status, workflow_id, name)
+            .list(Some(&caller), status, workflow_id, name)
             .await;
         Ok(json!({
             "ok": true,
@@ -816,16 +1588,20 @@ impl WorkflowRpcHandler {
         }))
     }
 
-    async fn pause_scheduled_task(&self, params: &Value) -> RpcResult<Value> {
-        self.set_schedule_status(params, TaskStatus::Paused).await
+    async fn pause_scheduled_task(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        self.set_schedule_status(params, ScheduleStatus::Paused, ctx)
+            .await
     }
 
-    async fn resume_scheduled_task(&self, params: &Value) -> RpcResult<Value> {
+    async fn resume_scheduled_task(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
         let schedule_id = require_string(params, "schedule_id")?;
+        if self.schedule_for_caller(&schedule_id, ctx).await?.is_none() {
+            return Ok(not_found("schedule", &schedule_id));
+        }
         let updated = self
             .schedules
             .update(&schedule_id, |record| {
-                record.status = TaskStatus::Running;
+                record.status = ScheduleStatus::Running;
                 record.state.next_fire_at =
                     initial_next_fire_at(&record.schedule, Utc::now().timestamp());
                 record.state.last_error = None;
@@ -840,17 +1616,26 @@ impl WorkflowRpcHandler {
         }
     }
 
-    async fn archive_scheduled_task(&self, params: &Value) -> RpcResult<Value> {
-        self.set_schedule_status(params, TaskStatus::Canceled).await
+    async fn archive_scheduled_task(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
+        self.set_schedule_status(params, ScheduleStatus::Canceled, ctx)
+            .await
     }
 
-    async fn set_schedule_status(&self, params: &Value, status: TaskStatus) -> RpcResult<Value> {
+    async fn set_schedule_status(
+        &self,
+        params: &Value,
+        status: ScheduleStatus,
+        ctx: &RPCContext,
+    ) -> RpcResult<Value> {
         let schedule_id = require_string(params, "schedule_id")?;
+        if self.schedule_for_caller(&schedule_id, ctx).await?.is_none() {
+            return Ok(not_found("schedule", &schedule_id));
+        }
         let updated = self
             .schedules
             .update(&schedule_id, |record| {
                 record.status = status;
-                if status == TaskStatus::Canceled {
+                if status == ScheduleStatus::Canceled {
                     record.state.next_fire_at = None;
                 }
             })
@@ -864,8 +1649,11 @@ impl WorkflowRpcHandler {
         }
     }
 
-    async fn run_scheduled_task_now(&self, params: &Value) -> RpcResult<Value> {
+    async fn run_scheduled_task_now(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {
         let schedule_id = require_string(params, "schedule_id")?;
+        if self.schedule_for_caller(&schedule_id, ctx).await?.is_none() {
+            return Ok(not_found("schedule", &schedule_id));
+        }
         let fire_time = params
             .get("fire_time")
             .and_then(Value::as_i64)
@@ -882,8 +1670,15 @@ impl WorkflowRpcHandler {
         }
     }
 
-    async fn get_scheduled_task_history(&self, params: &Value) -> RpcResult<Value> {
+    async fn get_scheduled_task_history(
+        &self,
+        params: &Value,
+        ctx: &RPCContext,
+    ) -> RpcResult<Value> {
         let schedule_id = require_string(params, "schedule_id")?;
+        if self.schedule_for_caller(&schedule_id, ctx).await?.is_none() {
+            return Ok(not_found("schedule", &schedule_id));
+        }
         let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
         let history = self.schedules.history(&schedule_id, limit).await;
         Ok(json!({
@@ -891,6 +1686,24 @@ impl WorkflowRpcHandler {
             "schedule_id": schedule_id,
             "fires": history.iter().map(ScheduleFireRecord::to_value).collect::<Vec<_>>(),
         }))
+    }
+
+    async fn schedule_for_caller(
+        &self,
+        schedule_id: &str,
+        ctx: &RPCContext,
+    ) -> RpcResult<Option<WorkflowSchedule>> {
+        let caller = self.caller_verifier.verify(ctx).await?.owner;
+        let Some(schedule) = self.schedules.get(schedule_id).await else {
+            return Ok(None);
+        };
+        if schedule.owner != caller {
+            return Err(RPCErrors::NoPermission(format!(
+                "caller {}:{} may not access schedule {}",
+                caller.user_id, caller.app_id, schedule_id
+            )));
+        }
+        Ok(Some(schedule))
     }
 
     async fn validate_scheduled_task(&self, params: &Value) -> RpcResult<Value> {
@@ -959,6 +1772,18 @@ impl WorkflowRpcHandler {
     }
 
     pub async fn scan_due_schedules(&self) {
+        let tick = self
+            .scan_ticks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if tick % RUN_PRUNE_EVERY_TICKS == 0 {
+            let pruned = self
+                .runs
+                .prune_terminal(MAX_TERMINAL_RUNS, TERMINAL_RUN_MAX_AGE_SECS)
+                .await;
+            if pruned > 0 {
+                log::info!("workflow pruned {} terminal runs from memory", pruned);
+            }
+        }
         self.ensure_schedules_hydrated().await;
         if !self
             .schedules_hydrated
@@ -1017,7 +1842,7 @@ impl WorkflowRpcHandler {
             .get(schedule_id)
             .await
             .ok_or_else(|| not_found("schedule", schedule_id))?;
-        if !manual && schedule.status != TaskStatus::Running {
+        if !manual && schedule.status != ScheduleStatus::Running {
             return Err(json!({
                 "ok": false,
                 "error": "schedule_not_enabled",
@@ -1071,7 +1896,7 @@ impl WorkflowRpcHandler {
         if rendered.task_type == "workflow.run" {
             let workflow_id = match rendered
                 .data
-                .pointer("/workflow_run/workflow_id")
+                .pointer("/request/workflow_id")
                 .and_then(Value::as_str)
             {
                 Some(value) => value.to_string(),
@@ -1087,10 +1912,17 @@ impl WorkflowRpcHandler {
             };
             let input = rendered
                 .data
-                .pointer("/workflow_run/input")
+                .pointer("/request/input")
                 .cloned()
                 .unwrap_or(Value::Null);
             let definition = match self.definitions.get_by_id(&workflow_id).await {
+                // A fire has no caller whose read right could back the input
+                // (`resolve_trigger`), and system runs hand their output over.
+                Some(record) if record.is_system() => {
+                    return Err(self
+                        .fail_schedule_fire(&schedule, &fire, "system_workflow_not_schedulable".to_string())
+                        .await);
+                }
                 Some(record) if record.status != DefinitionStatus::Archived => record,
                 Some(_) => {
                     return Err(self
@@ -1109,7 +1941,7 @@ impl WorkflowRpcHandler {
             metrics.insert("trigger".to_string(), trigger);
             metrics.insert("trigger_input".to_string(), trigger_input);
             if let (Some(root_task_id), Some(root_id)) = (
-                schedule.task_mirror.root_task_id,
+                schedule.task_mirror.root_task_id.clone(),
                 schedule.task_mirror.root_id.clone(),
             ) {
                 metrics.insert(
@@ -1120,9 +1952,18 @@ impl WorkflowRpcHandler {
                     }),
                 );
             }
-            let (mut run, mut events) = match self
+            let (run, events) = match self
                 .orchestrator
-                .create_run_with_metrics(&definition.compiled, metrics)
+                .create_run_with_options(
+                    &definition.compiled,
+                    metrics,
+                    RunOptions {
+                        requested_by: Some(schedule.owner.principal()),
+                        execution_epoch: self.execution_epoch,
+                        trigger_output: Some(input),
+                        deadline_at: None,
+                    },
+                )
                 .await
             {
                 Ok(pair) => pair,
@@ -1132,46 +1973,25 @@ impl WorkflowRpcHandler {
                         .await);
                 }
             };
-            match self.orchestrator.tick(&definition.compiled, &mut run).await {
-                Ok(mut more) => events.append(&mut more),
-                Err(err) => {
-                    return Err(self
-                        .fail_schedule_fire(&schedule, &fire, err.to_string())
-                        .await);
-                }
-            }
             let run_id = run.run_id.clone();
             let mut record = RunRecord {
                 run,
                 workflow_id: definition.id.clone(),
                 owner: schedule.owner.clone(),
+                ensure_key: None,
                 events: Vec::new(),
                 amendments: Vec::new(),
                 callback_url: None,
             };
             record.append_events(&events);
             let _ = self.runs.insert(record).await;
-            if let Some(subs) = self.subscriptions.as_ref() {
-                subs.watch_run(&run_id).await;
-            }
-            let task_id = match self.schedule_mirror.as_ref() {
-                Some(mirror) => {
-                    match mirror.find_fire_subtask_by_run_id(&schedule, &run_id).await {
-                        Ok(task_id) => task_id,
-                        Err(err) => {
-                            log::warn!("lookup workflow run fire subtask failed: {}", err);
-                            None
-                        }
-                    }
-                }
-                None => None,
-            };
+            self.driver.spawn_tick(run_id.clone());
             let completed = self
                 .schedules
                 .complete_fire(
                     &fire.fire_id,
                     FireStatus::TaskCreated,
-                    task_id,
+                    Some(run_id.clone()),
                     Some(run_id.clone()),
                     None,
                 )
@@ -1181,12 +2001,12 @@ impl WorkflowRpcHandler {
                 .schedules
                 .update(&schedule.schedule_id, |record| {
                     record.state.last_fire_at = Some(fire_time);
-                    record.state.last_task_id = task_id;
+                    record.state.last_task_id = Some(run_id.clone());
                     record.state.last_run_id = Some(run_id);
                     record.state.consecutive_failures = 0;
                     record.state.last_error = None;
                     if matches!(record.schedule, ScheduleSpec::Once { .. }) {
-                        record.status = TaskStatus::Canceled;
+                        record.status = ScheduleStatus::Canceled;
                         record.state.next_fire_at = None;
                     } else if is_reboot_schedule(&record.schedule) {
                         record.state.next_fire_at = None;
@@ -1205,7 +2025,10 @@ impl WorkflowRpcHandler {
                     .fail_schedule_fire(&schedule, &fire, "task_manager_unavailable".to_string())
                     .await);
             };
-            let task_id = match mirror.create_fire_subtask(&schedule, &rendered).await {
+            let task_id = match mirror
+                .create_fire_subtask(&schedule, &fire, &rendered)
+                .await
+            {
                 Ok(task_id) => task_id,
                 Err(err) => {
                     return Err(self.fail_schedule_fire(&schedule, &fire, err).await);
@@ -1216,7 +2039,7 @@ impl WorkflowRpcHandler {
                 .complete_fire(
                     &fire.fire_id,
                     FireStatus::TaskCreated,
-                    Some(task_id),
+                    Some(task_id.clone()),
                     None,
                     None,
                 )
@@ -1233,19 +2056,19 @@ impl WorkflowRpcHandler {
         schedule: &WorkflowSchedule,
         fire_time: i64,
         manual: bool,
-        task_id: Option<i64>,
+        task_id: Option<String>,
         run_id: Option<String>,
     ) {
         let updated = self
             .schedules
             .update(&schedule.schedule_id, |record| {
                 record.state.last_fire_at = Some(fire_time);
-                record.state.last_task_id = task_id;
+                record.state.last_task_id = task_id.clone();
                 record.state.last_run_id = run_id;
                 record.state.consecutive_failures = 0;
                 record.state.last_error = None;
                 if matches!(record.schedule, ScheduleSpec::Once { .. }) {
-                    record.status = TaskStatus::Canceled;
+                    record.status = ScheduleStatus::Canceled;
                     record.state.next_fire_at = None;
                 } else if is_reboot_schedule(&record.schedule) {
                     record.state.next_fire_at = None;
@@ -1278,7 +2101,7 @@ impl WorkflowRpcHandler {
         let updated = self
             .schedules
             .update(&schedule.schedule_id, |record| {
-                record.status = TaskStatus::Failed;
+                record.status = ScheduleStatus::Failed;
                 record.state.consecutive_failures =
                     record.state.consecutive_failures.saturating_add(1);
                 record.state.last_error = Some(error.clone());
@@ -1314,13 +2137,7 @@ impl WorkflowRpcHandler {
                 .and_then(|value| value.get("schedule_id"))
                 .and_then(Value::as_str)
                 == Some(schedule.schedule_id.as_str())
-                && !matches!(
-                    record.run.status,
-                    crate::RunStatus::Completed
-                        | crate::RunStatus::Failed
-                        | crate::RunStatus::Aborted
-                        | crate::RunStatus::BudgetExhausted
-                )
+                && !record.run.is_terminal()
             {
                 count += 1;
             }
@@ -1331,6 +2148,10 @@ impl WorkflowRpcHandler {
     async fn validate_target_exists(&self, target: &ScheduleTarget) -> RpcResult<()> {
         if let Some(workflow_id) = schedule_workflow_id(target) {
             match self.definitions.get_by_id(workflow_id).await {
+                Some(record) if record.is_system() => Err(RPCErrors::NoPermission(format!(
+                    "system workflow `{}` cannot be scheduled",
+                    workflow_id
+                ))),
                 Some(record) if record.status != DefinitionStatus::Archived => Ok(()),
                 Some(_) => Err(RPCErrors::ReasonError(format!(
                     "workflow `{}` is archived",
@@ -1380,18 +2201,10 @@ impl WorkflowRpcHandler {
 
     // ----- 共用辅助 -------------------------------------------------
 
-    /// 拉 RunHandle + 对应 Definition，把 "run 不存在 / 引用的 Definition 不存在"
-    /// 两种 not_found 路径折成一个 helper，避免每个 RPC 重复 6 行查表。
     async fn lookup_run(
         &self,
         run_id: &str,
-    ) -> std::result::Result<
-        (
-            Arc<crate::state::RunHandle>,
-            Arc<crate::state::DefinitionRecord>,
-        ),
-        Value,
-    > {
+    ) -> std::result::Result<(Arc<RunHandle>, Arc<DefinitionRecord>), Value> {
         let handle = match self.runs.get(run_id).await {
             Some(h) => h,
             None => return Err(not_found("run", run_id)),
@@ -1404,6 +2217,20 @@ impl WorkflowRpcHandler {
             }
         };
         Ok((handle, definition))
+    }
+}
+
+/// Collects every string that looks like a named object id (`type:hex`).
+fn collect_obj_ids(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(s) => {
+            if ndn_lib::ObjId::new(s).is_ok() && s.contains(':') {
+                out.push(s.clone());
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| collect_obj_ids(v, out)),
+        Value::Object(map) => map.values().for_each(|v| collect_obj_ids(v, out)),
+        _ => {}
     }
 }
 
@@ -1460,16 +2287,15 @@ fn parse_schedule_target(params: &Value) -> RpcResult<ScheduleTarget> {
         .map_err(|err| RPCErrors::ParseRequestError(format!("invalid `target`: {}", err)))
 }
 
-fn optional_schedule_status(params: &Value) -> Option<TaskStatus> {
+fn optional_schedule_status(params: &Value) -> Option<ScheduleStatus> {
     params
         .get("status")
         .and_then(Value::as_str)
         .and_then(parse_schedule_status)
 }
 
-/// schedule status 直接用 TaskStatus 词汇（Running/Paused/Canceled/Failed）。
-fn parse_schedule_status(raw: &str) -> Option<TaskStatus> {
-    TaskStatus::from_str(raw).ok()
+fn parse_schedule_status(raw: &str) -> Option<ScheduleStatus> {
+    ScheduleStatus::from_str_loose(raw)
 }
 
 fn initial_next_fire_at(schedule: &ScheduleSpec, now: i64) -> Option<i64> {
@@ -1523,7 +2349,7 @@ fn not_found(kind: &str, id: &str) -> Value {
     })
 }
 
-fn workflow_error_value(err: &WorkflowError) -> Value {
+pub fn workflow_error_value(err: &WorkflowError) -> Value {
     let (code, message, detail) = workflow_error_payload(err);
     let mut payload = json!({
         "ok": false,
@@ -1551,1012 +2377,4 @@ fn merge_warnings(report: AnalysisReport, compiled: &CompiledWorkflow) -> Analys
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{ExecutorRegistry, InMemoryObjectStore, InMemoryThunkDispatcher};
-    use buckyos_api::{
-        CreateTaskOptions, Task, TaskFilter, TaskManagerClient, TaskManagerHandler, TaskNote,
-        TaskPermissions, TaskScope, TaskStatus,
-    };
-    use std::collections::HashMap;
-    use std::ops::Range;
-    use std::sync::Arc;
-    use tokio::sync::Mutex;
-
-    #[derive(Clone, Default)]
-    struct MemoryTaskManager {
-        inner: Arc<Mutex<MemoryTaskState>>,
-    }
-
-    #[derive(Default)]
-    struct MemoryTaskState {
-        next_id: i64,
-        next_note_id: i64,
-        tasks: HashMap<i64, Task>,
-        notes: HashMap<i64, Vec<TaskNote>>,
-    }
-
-    impl MemoryTaskManager {
-        fn new() -> Self {
-            Self {
-                inner: Arc::new(Mutex::new(MemoryTaskState {
-                    next_id: 1,
-                    next_note_id: 1,
-                    tasks: HashMap::new(),
-                    notes: HashMap::new(),
-                })),
-            }
-        }
-
-        async fn get(&self, id: i64) -> Option<Task> {
-            self.inner.lock().await.tasks.get(&id).cloned()
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl TaskManagerHandler for MemoryTaskManager {
-        async fn handle_create_task(
-            &self,
-            name: &str,
-            task_type: &str,
-            data: Option<Value>,
-            opts: CreateTaskOptions,
-            user_id: &str,
-            app_id: &str,
-            _ctx: RPCContext,
-        ) -> RpcResult<Task> {
-            let mut inner = self.inner.lock().await;
-            let id = inner.next_id;
-            inner.next_id += 1;
-            if let Some(parent_id) = opts.parent_id {
-                if let Some(parent) = inner.tasks.get(&parent_id) {
-                    let allowed = if parent.user_id.is_empty() {
-                        parent.app_id.is_empty() || parent.app_id == app_id
-                    } else {
-                        match parent.permissions.write {
-                            TaskScope::Private => {
-                                parent.user_id == user_id && parent.app_id == app_id
-                            }
-                            TaskScope::User => parent.user_id == user_id,
-                            TaskScope::System => app_id == "kernel" || app_id == "system",
-                        }
-                    };
-                    if !allowed {
-                        return Err(RPCErrors::NoPermission(
-                            "No permission to create subtasks".to_string(),
-                        ));
-                    }
-                }
-            }
-            let root_id = if let Some(parent_id) = opts.parent_id {
-                inner
-                    .tasks
-                    .get(&parent_id)
-                    .map(|task| task.root_id.clone())
-                    .unwrap_or_else(|| opts.root_id.clone().unwrap_or_else(|| id.to_string()))
-            } else {
-                opts.root_id.clone().unwrap_or_else(|| id.to_string())
-            };
-            let task = Task {
-                id,
-                user_id: user_id.to_string(),
-                app_id: app_id.to_string(),
-                session_id: opts.session_id.unwrap_or_default(),
-                parent_id: opts.parent_id,
-                root_id,
-                name: name.to_string(),
-                task_type: task_type.to_string(),
-                runner: opts.runner.unwrap_or_default(),
-                status: TaskStatus::Pending,
-                progress: 0.0,
-                message: None,
-                data: data.unwrap_or(Value::Null),
-                permissions: opts.permissions.unwrap_or_else(TaskPermissions::default),
-                created_at: Utc::now().timestamp() as u64,
-                updated_at: Utc::now().timestamp() as u64,
-            };
-            inner.tasks.insert(id, task.clone());
-            Ok(task)
-        }
-
-        async fn handle_get_task(&self, id: i64, _ctx: RPCContext) -> RpcResult<Task> {
-            self.inner
-                .lock()
-                .await
-                .tasks
-                .get(&id)
-                .cloned()
-                .ok_or_else(|| RPCErrors::ReasonError("task not found".to_string()))
-        }
-
-        async fn handle_add_task_note(
-            &self,
-            task_id: i64,
-            note_type: Option<&str>,
-            content: &str,
-            data: Option<Value>,
-            source_user_id: Option<&str>,
-            source_app_id: Option<&str>,
-            _ctx: RPCContext,
-        ) -> RpcResult<TaskNote> {
-            let task = self
-                .inner
-                .lock()
-                .await
-                .tasks
-                .get(&task_id)
-                .cloned()
-                .ok_or_else(|| RPCErrors::ReasonError("task not found".to_string()))?;
-            let now = Utc::now().timestamp() as u64;
-            let mut inner = self.inner.lock().await;
-            let id = inner.next_note_id;
-            inner.next_note_id += 1;
-            let note = TaskNote {
-                id,
-                task_id,
-                note_type: note_type.unwrap_or("human").to_string(),
-                content: content.to_string(),
-                data: data.unwrap_or(Value::Null),
-                author_user_id: source_user_id.unwrap_or(&task.user_id).to_string(),
-                author_app_id: source_app_id.unwrap_or(&task.app_id).to_string(),
-                created_at: now,
-                updated_at: now,
-            };
-            inner.notes.entry(task_id).or_default().push(note.clone());
-            Ok(note)
-        }
-
-        async fn handle_list_task_notes(
-            &self,
-            task_id: i64,
-            _source_user_id: Option<&str>,
-            _source_app_id: Option<&str>,
-            _ctx: RPCContext,
-        ) -> RpcResult<Vec<TaskNote>> {
-            let inner = self.inner.lock().await;
-            if !inner.tasks.contains_key(&task_id) {
-                return Err(RPCErrors::ReasonError("task not found".to_string()));
-            }
-            Ok(inner.notes.get(&task_id).cloned().unwrap_or_default())
-        }
-
-        async fn handle_list_tasks(
-            &self,
-            filter: TaskFilter,
-            _source_user_id: Option<&str>,
-            _source_app_id: Option<&str>,
-            _ctx: RPCContext,
-        ) -> RpcResult<Vec<Task>> {
-            Ok(self
-                .inner
-                .lock()
-                .await
-                .tasks
-                .values()
-                .filter(|task| {
-                    filter
-                        .app_id
-                        .as_deref()
-                        .map(|v| task.app_id == v)
-                        .unwrap_or(true)
-                })
-                .filter(|task| {
-                    filter
-                        .session_id
-                        .as_deref()
-                        .map(|v| task.session_id == v)
-                        .unwrap_or(true)
-                })
-                .filter(|task| {
-                    filter
-                        .task_type
-                        .as_deref()
-                        .map(|v| task.task_type == v)
-                        .unwrap_or(true)
-                })
-                .filter(|task| {
-                    filter
-                        .runner
-                        .as_deref()
-                        .map(|v| task.runner == v)
-                        .unwrap_or(true)
-                })
-                .filter(|task| filter.status.map(|v| task.status == v).unwrap_or(true))
-                .filter(|task| {
-                    filter
-                        .parent_id
-                        .map(|v| task.parent_id == Some(v))
-                        .unwrap_or(true)
-                })
-                .filter(|task| {
-                    filter
-                        .root_id
-                        .as_deref()
-                        .map(|v| task.root_id == v)
-                        .unwrap_or(true)
-                })
-                .cloned()
-                .collect())
-        }
-
-        async fn handle_list_tasks_by_time_range(
-            &self,
-            _app_id: Option<&str>,
-            _session_id: Option<&str>,
-            _task_type: Option<&str>,
-            _source_user_id: Option<&str>,
-            _source_app_id: Option<&str>,
-            _time_range: Range<u64>,
-            _ctx: RPCContext,
-        ) -> RpcResult<Vec<Task>> {
-            Ok(Vec::new())
-        }
-
-        async fn handle_get_subtasks(
-            &self,
-            parent_id: i64,
-            ctx: RPCContext,
-        ) -> RpcResult<Vec<Task>> {
-            self.handle_list_tasks(
-                TaskFilter {
-                    parent_id: Some(parent_id),
-                    ..Default::default()
-                },
-                None,
-                None,
-                ctx,
-            )
-            .await
-        }
-
-        async fn handle_update_task(
-            &self,
-            id: i64,
-            status: Option<TaskStatus>,
-            progress: Option<f32>,
-            message: Option<String>,
-            data: Option<Value>,
-            _ctx: RPCContext,
-        ) -> RpcResult<()> {
-            let mut inner = self.inner.lock().await;
-            let task = inner
-                .tasks
-                .get_mut(&id)
-                .ok_or_else(|| RPCErrors::ReasonError("task not found".to_string()))?;
-            if let Some(status) = status {
-                task.status = status;
-            }
-            if let Some(progress) = progress {
-                task.progress = progress;
-            }
-            if message.is_some() {
-                task.message = message;
-            }
-            if let Some(data) = data {
-                task.data = data;
-            }
-            Ok(())
-        }
-
-        async fn handle_update_task_progress(
-            &self,
-            id: i64,
-            completed_items: u64,
-            total_items: u64,
-            ctx: RPCContext,
-        ) -> RpcResult<()> {
-            let progress = if total_items == 0 {
-                0.0
-            } else {
-                completed_items as f32 / total_items as f32
-            };
-            self.handle_update_task(id, None, Some(progress), None, None, ctx)
-                .await
-        }
-
-        async fn handle_update_task_status(
-            &self,
-            id: i64,
-            status: TaskStatus,
-            ctx: RPCContext,
-        ) -> RpcResult<()> {
-            self.handle_update_task(id, Some(status), None, None, None, ctx)
-                .await
-        }
-
-        async fn handle_update_task_error(
-            &self,
-            id: i64,
-            error_message: &str,
-            ctx: RPCContext,
-        ) -> RpcResult<()> {
-            self.handle_update_task(
-                id,
-                Some(TaskStatus::Failed),
-                None,
-                Some(error_message.to_string()),
-                None,
-                ctx,
-            )
-            .await
-        }
-
-        async fn handle_update_task_data(
-            &self,
-            id: i64,
-            data: Value,
-            ctx: RPCContext,
-        ) -> RpcResult<()> {
-            self.handle_update_task(id, None, None, None, Some(data), ctx)
-                .await
-        }
-
-        async fn handle_cancel_task(
-            &self,
-            id: i64,
-            _recursive: bool,
-            ctx: RPCContext,
-        ) -> RpcResult<()> {
-            self.handle_update_task_status(id, TaskStatus::Canceled, ctx)
-                .await
-        }
-
-        async fn handle_delete_task(&self, id: i64, _ctx: RPCContext) -> RpcResult<()> {
-            self.inner.lock().await.tasks.remove(&id);
-            Ok(())
-        }
-    }
-
-    fn sample_definition_value() -> Value {
-        // 一个最小可运行的 workflow：两步 + 一条边 + 一个人工节点。compile 通过即可。
-        json!({
-            "schema_version": "0.2.0",
-            "id": "wf-test",
-            "name": "test_workflow",
-            "trigger": {"type": "manual"},
-            "steps": [
-                {
-                    "id": "scan",
-                    "name": "Scan",
-                    "executor": "service::demo.scan",
-                    "type": "autonomous",
-                    "skippable": false,
-                    "output_schema": {
-                        "type": "object",
-                        "properties": {"items": {"type": "array"}},
-                        "required": ["items"]
-                    }
-                },
-                {
-                    "id": "approve",
-                    "name": "Approve",
-                    "type": "human_required",
-                    "skippable": false,
-                    "prompt": "ok?",
-                    "output_schema": {
-                        "type": "object",
-                        "properties": {"decision": {"type": "string"}},
-                        "required": ["decision"]
-                    }
-                }
-            ],
-            "edges": [
-                {"from": "scan", "to": "approve"},
-                {"from": "approve"}
-            ]
-        })
-    }
-
-    fn sample_human_definition_value() -> Value {
-        json!({
-            "schema_version": "0.2.0",
-            "id": "wf-human-test",
-            "name": "human_schedule_workflow",
-            "trigger": {"type": "manual"},
-            "steps": [
-                {
-                    "id": "approve",
-                    "name": "Approve",
-                    "type": "human_required",
-                    "skippable": false,
-                    "prompt": "ok?",
-                    "output_schema": {
-                        "type": "object",
-                        "properties": {"decision": {"type": "string"}},
-                        "required": ["decision"]
-                    }
-                }
-            ],
-            "edges": [
-                {"from": "approve"}
-            ]
-        })
-    }
-
-    fn make_handler() -> WorkflowRpcHandler {
-        make_handler_with_tasks().0
-    }
-
-    fn make_handler_with_tasks() -> (WorkflowRpcHandler, MemoryTaskManager) {
-        let definitions = Arc::new(DefinitionStore::new());
-        let runs = Arc::new(RunStore::new());
-        let dispatcher = Arc::new(InMemoryThunkDispatcher::new());
-        let object_store = Arc::new(InMemoryObjectStore::new());
-        let tracker = Arc::new(ServiceTracker::noop());
-        let orchestrator = Arc::new(
-            WorkflowOrchestrator::new(dispatcher, object_store, tracker)
-                .with_executor_registry(Arc::new(ExecutorRegistry::new())),
-        );
-        let task_manager = MemoryTaskManager::new();
-        let task_client = Arc::new(TaskManagerClient::new_in_process(Box::new(
-            task_manager.clone(),
-        )));
-        let handler =
-            WorkflowRpcHandler::new(definitions, runs, orchestrator).with_schedule_mirror(
-                Arc::new(ScheduleTaskMirrorClient::new(task_client, "u", "workflow")),
-            );
-        (handler, task_manager)
-    }
-
-    fn make_req(method: &str, params: Value) -> RPCRequest {
-        RPCRequest {
-            method: method.to_string(),
-            params,
-            seq: 1,
-            token: None,
-            trace_id: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn dispatch_unknown_method_returns_unknown() {
-        let handler = make_handler();
-        let err = handler
-            .handle_rpc_call(make_req("nope", json!({})), "127.0.0.1".parse().unwrap())
-            .await
-            .expect_err("expected error");
-        assert!(matches!(err, RPCErrors::UnknownMethod(_)));
-    }
-
-    #[tokio::test]
-    async fn submit_then_get_definition_roundtrip() {
-        let handler = make_handler();
-        let resp = handler
-            .handle_rpc_call(
-                make_req(
-                    "submit_definition",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "a"},
-                        "definition": sample_definition_value(),
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .expect("dispatch ok");
-        let value = match resp.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("submit failed: {:?}", err),
-        };
-        assert_eq!(value["ok"], true);
-        let workflow_id = value["workflow_id"].as_str().unwrap().to_string();
-
-        let resp = handler
-            .handle_rpc_call(
-                make_req(
-                    "service.get_definition",
-                    json!({"workflow_id": workflow_id}),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .expect("dispatch ok");
-        let value = match resp.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("get failed: {:?}", err),
-        };
-        assert_eq!(value["ok"], true);
-        assert_eq!(value["definition"]["id"], json!(workflow_id));
-    }
-
-    #[tokio::test]
-    async fn dry_run_returns_analysis_without_storing() {
-        let handler = make_handler();
-        let resp = handler
-            .handle_rpc_call(
-                make_req("dry_run", json!({"definition": sample_definition_value()})),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .expect("dispatch ok");
-        let value = match resp.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("dry_run failed: {:?}", err),
-        };
-        assert_eq!(value["ok"], true);
-        assert!(value["graph"].is_object());
-    }
-
-    #[tokio::test]
-    async fn create_and_get_run_graph() {
-        let handler = make_handler();
-        let submit = handler
-            .handle_rpc_call(
-                make_req(
-                    "submit_definition",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "a"},
-                        "definition": sample_definition_value(),
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let workflow_id = match submit.result {
-            RPCResult::Success(v) => v["workflow_id"].as_str().unwrap().to_string(),
-            RPCResult::Failed(err) => panic!("submit failed: {:?}", err),
-        };
-
-        let create = handler
-            .handle_rpc_call(
-                make_req(
-                    "create_run",
-                    json!({
-                        "workflow_id": workflow_id,
-                        "owner": {"user_id": "u", "app_id": "a"},
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let run_id = match create.result {
-            RPCResult::Success(v) => v["run_id"].as_str().unwrap().to_string(),
-            RPCResult::Failed(err) => panic!("create failed: {:?}", err),
-        };
-
-        let graph = handler
-            .handle_rpc_call(
-                make_req("get_run_graph", json!({"run_id": run_id})),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let value = match graph.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("graph failed: {:?}", err),
-        };
-        assert_eq!(value["ok"], true);
-        assert!(value["nodes"].is_object());
-        assert!(value["graph"].is_object());
-    }
-
-    #[tokio::test]
-    async fn validate_scheduled_task_expands_cron_alias() {
-        let handler = make_handler();
-        let resp = handler
-            .handle_rpc_call(
-                make_req(
-                    "validate_scheduled_task",
-                    json!({
-                        "schedule": {
-                            "kind": "cron",
-                            "expr": "@daily",
-                            "timezone": "America/Los_Angeles"
-                        }
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .expect("dispatch ok");
-        let value = match resp.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("validate failed: {:?}", err),
-        };
-        assert_eq!(value["ok"], true);
-        assert_eq!(value["normalized_expr"], "0 0 * * *");
-        assert_eq!(value["next_fire_times"].as_array().unwrap().len(), 3);
-    }
-
-    #[tokio::test]
-    async fn validate_scheduled_task_accepts_run_every_seconds() {
-        let handler = make_handler();
-        let resp = handler
-            .handle_rpc_call(
-                make_req(
-                    "validate_scheduled_task",
-                    json!({
-                        "schedule": {
-                            "kind": "run_every",
-                            "every_sec": 5,
-                            "start_at": Utc::now().timestamp()
-                        }
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .expect("dispatch ok");
-        let value = match resp.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("validate failed: {:?}", err),
-        };
-        assert_eq!(value["ok"], true);
-        assert_eq!(value["normalized_expr"], Value::Null);
-        assert_eq!(value["next_fire_times"].as_array().unwrap().len(), 3);
-    }
-
-    #[tokio::test]
-    async fn create_pause_resume_archive_scheduled_task_roundtrip() {
-        let handler = make_handler();
-        let submit = handler
-            .handle_rpc_call(
-                make_req(
-                    "submit_definition",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "a"},
-                        "definition": sample_human_definition_value(),
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let workflow_id = match submit.result {
-            RPCResult::Success(v) => v["workflow_id"].as_str().unwrap().to_string(),
-            RPCResult::Failed(err) => panic!("submit failed: {:?}", err),
-        };
-
-        let create = handler
-            .handle_rpc_call(
-                make_req(
-                    "create_scheduled_task",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "a"},
-                        "name": "nightly",
-                        "schedule": {"kind": "cron", "expr": "0 3 * * *", "timezone": "UTC"},
-                        "target": {"kind": "workflow.run", "workflow_id": workflow_id, "input": {"album": "camera-roll"}},
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let schedule_id = match create.result {
-            RPCResult::Success(v) => v["schedule_id"].as_str().unwrap().to_string(),
-            RPCResult::Failed(err) => panic!("create schedule failed: {:?}", err),
-        };
-
-        for (method, expected) in [
-            ("pause_scheduled_task", "Paused"),
-            ("resume_scheduled_task", "Running"),
-            ("archive_scheduled_task", "Canceled"),
-        ] {
-            let resp = handler
-                .handle_rpc_call(
-                    make_req(method, json!({"schedule_id": schedule_id})),
-                    "127.0.0.1".parse().unwrap(),
-                )
-                .await
-                .unwrap();
-            let value = match resp.result {
-                RPCResult::Success(v) => v,
-                RPCResult::Failed(err) => panic!("{} failed: {:?}", method, err),
-            };
-            assert_eq!(value["schedule"]["status"], expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn run_scheduled_task_now_is_idempotent_by_fire_time() {
-        let handler = make_handler();
-        let submit = handler
-            .handle_rpc_call(
-                make_req(
-                    "submit_definition",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "a"},
-                        "definition": sample_human_definition_value(),
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let workflow_id = match submit.result {
-            RPCResult::Success(v) => v["workflow_id"].as_str().unwrap().to_string(),
-            RPCResult::Failed(err) => panic!("submit failed: {:?}", err),
-        };
-        let run_at = Utc::now().timestamp() + 3600;
-        let create = handler
-            .handle_rpc_call(
-                make_req(
-                    "create_scheduled_task",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "a"},
-                        "name": "manual-fire",
-                        "schedule": {"kind": "once", "run_at": run_at},
-                        "target": {"kind": "workflow.run", "workflow_id": workflow_id, "input": {"x": 1}},
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let schedule_id = match create.result {
-            RPCResult::Success(v) => v["schedule_id"].as_str().unwrap().to_string(),
-            RPCResult::Failed(err) => panic!("create schedule failed: {:?}", err),
-        };
-        let fire_time = Utc::now().timestamp();
-        let first = handler
-            .handle_rpc_call(
-                make_req(
-                    "run_scheduled_task_now",
-                    json!({"schedule_id": schedule_id, "fire_time": fire_time}),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let first_value = match first.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("first run_now failed: {:?}", err),
-        };
-        assert_eq!(first_value["ok"], true);
-        assert_eq!(first_value["fire"]["status"], "task_created");
-        let first_run_id = first_value["fire"]["run_id"].as_str().unwrap().to_string();
-
-        let second = handler
-            .handle_rpc_call(
-                make_req(
-                    "run_scheduled_task_now",
-                    json!({"schedule_id": schedule_id, "fire_time": fire_time}),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let second_value = match second.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("second run_now failed: {:?}", err),
-        };
-        assert_eq!(second_value["fire"]["run_id"], first_run_id);
-    }
-
-    #[tokio::test]
-    async fn fire_agent_delegate_creates_child_task_under_schedule_root() {
-        let (handler, tasks) = make_handler_with_tasks();
-        let run_at = Utc::now().timestamp() + 3600;
-        let create = handler
-            .handle_rpc_call(
-                make_req(
-                    "create_scheduled_task",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "agent-a"},
-                        "name": "delegate-once",
-                        "schedule": {"kind": "once", "run_at": run_at},
-                        "target": {
-                            "kind": "task",
-                            "title": "Check repo",
-                            "objective": "Inspect the workspace",
-                            "workspace_id": "main",
-                            "agent": "agent-a"
-                        },
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let created = match create.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("create schedule failed: {:?}", err),
-        };
-        let schedule_id = created["schedule_id"].as_str().unwrap().to_string();
-        let root_task_id = created["schedule"]["task_mirror"]["root_task_id"]
-            .as_i64()
-            .unwrap();
-
-        let fire = handler
-            .handle_rpc_call(
-                make_req(
-                    "run_scheduled_task_now",
-                    json!({"schedule_id": schedule_id, "fire_time": run_at - 10}),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let value = match fire.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("run-now failed: {:?}", err),
-        };
-        assert_eq!(value["fire"]["status"], "task_created");
-        let task_id = value["fire"]["task_id"].as_i64().unwrap();
-        let task = tasks.get(task_id).await.unwrap();
-        assert_eq!(task.task_type, "agent.delegate");
-        assert_eq!(task.parent_id, Some(root_task_id));
-        assert_eq!(task.root_id, schedule_id);
-    }
-
-    #[tokio::test]
-    async fn fire_remind_creates_send_message_child_task() {
-        let (handler, tasks) = make_handler_with_tasks();
-        let run_at = Utc::now().timestamp() + 3600;
-        let create = handler
-            .handle_rpc_call(
-                make_req(
-                    "create_scheduled_task",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "agent-a"},
-                        "name": "remind-once",
-                        "schedule": {"kind": "once", "run_at": run_at},
-                        "target": {"kind": "remind", "text": "drink water", "to": "self"},
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let created = match create.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("create schedule failed: {:?}", err),
-        };
-        let schedule_id = created["schedule_id"].as_str().unwrap().to_string();
-        let root_task_id = created["schedule"]["task_mirror"]["root_task_id"]
-            .as_i64()
-            .unwrap();
-        let fire = handler
-            .handle_rpc_call(
-                make_req(
-                    "run_scheduled_task_now",
-                    json!({"schedule_id": schedule_id, "fire_time": run_at - 20}),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let value = match fire.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("run-now failed: {:?}", err),
-        };
-        let task_id = value["fire"]["task_id"].as_i64().unwrap();
-        let task = tasks.get(task_id).await.unwrap();
-        assert_eq!(task.task_type, "workflow.send_message");
-        assert_eq!(task.parent_id, Some(root_task_id));
-        assert_eq!(task.root_id, schedule_id);
-        assert_eq!(task.data["send_message"]["text"], "drink water");
-    }
-
-    #[tokio::test]
-    async fn fire_remind_handles_legacy_private_schedule_root() {
-        let (handler, tasks) = make_handler_with_tasks();
-        let run_at = Utc::now().timestamp() + 3600;
-        let create = handler
-            .handle_rpc_call(
-                make_req(
-                    "create_scheduled_task",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "agent-a"},
-                        "name": "legacy-remind-once",
-                        "schedule": {"kind": "once", "run_at": run_at},
-                        "target": {"kind": "remind", "text": "drink water", "to": "self"},
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let created = match create.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("create schedule failed: {:?}", err),
-        };
-        let schedule_id = created["schedule_id"].as_str().unwrap().to_string();
-        let root_task_id = created["schedule"]["task_mirror"]["root_task_id"]
-            .as_i64()
-            .unwrap();
-        {
-            let mut inner = tasks.inner.lock().await;
-            let root = inner.tasks.get_mut(&root_task_id).unwrap();
-            root.permissions = TaskPermissions::default();
-        }
-
-        let fire = handler
-            .handle_rpc_call(
-                make_req(
-                    "run_scheduled_task_now",
-                    json!({"schedule_id": schedule_id, "fire_time": run_at - 20}),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let value = match fire.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("run-now failed: {:?}", err),
-        };
-        let task_id = value["fire"]["task_id"].as_i64().unwrap();
-        let task = tasks.get(task_id).await.unwrap();
-        assert_eq!(task.task_type, "workflow.send_message");
-        assert_eq!(task.parent_id, Some(root_task_id));
-        assert_eq!(task.app_id, "workflow");
-    }
-
-    #[tokio::test]
-    async fn run_every_skips_fire_when_previous_run_is_active() {
-        let handler = make_handler();
-        let submit = handler
-            .handle_rpc_call(
-                make_req(
-                    "submit_definition",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "a"},
-                        "definition": sample_human_definition_value(),
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let workflow_id = match submit.result {
-            RPCResult::Success(v) => v["workflow_id"].as_str().unwrap().to_string(),
-            RPCResult::Failed(err) => panic!("submit failed: {:?}", err),
-        };
-        let first_fire_time = Utc::now().timestamp() - 10;
-        let create = handler
-            .handle_rpc_call(
-                make_req(
-                    "create_scheduled_task",
-                    json!({
-                        "owner": {"user_id": "u", "app_id": "a"},
-                        "name": "fast-loop",
-                        "schedule": {
-                            "kind": "run_every",
-                            "every_sec": 5,
-                            "start_at": first_fire_time
-                        },
-                        "target": {"kind": "workflow.run", "workflow_id": workflow_id, "input": {"x": 1}},
-                    }),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let schedule_id = match create.result {
-            RPCResult::Success(v) => v["schedule_id"].as_str().unwrap().to_string(),
-            RPCResult::Failed(err) => panic!("create schedule failed: {:?}", err),
-        };
-        handler
-            .schedules
-            .update(&schedule_id, |record| {
-                record.state.next_fire_at = Some(first_fire_time);
-            })
-            .await;
-
-        handler.scan_due_schedules().await;
-        handler.scan_due_schedules().await;
-
-        let history = handler
-            .handle_rpc_call(
-                make_req(
-                    "get_scheduled_task_history",
-                    json!({"schedule_id": schedule_id, "limit": 10}),
-                ),
-                "127.0.0.1".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-        let value = match history.result {
-            RPCResult::Success(v) => v,
-            RPCResult::Failed(err) => panic!("history failed: {:?}", err),
-        };
-        let fires = value["fires"].as_array().unwrap();
-        assert!(fires.iter().any(|fire| fire["status"] == "task_created"));
-        assert!(fires.iter().any(|fire| fire["status"] == "skipped"));
-
-        let schedule = handler.schedules.get(&schedule_id).await.unwrap();
-        assert_eq!(schedule.state.next_fire_at, Some(first_fire_time + 10));
-    }
-}
+mod tests;

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "tool_version": "0.7.227",
+  "meta_root_id": "sha256:97a183e3b4849836b87a98ef50ef13e84ed105d362ad8d92e08d39272aebd235",
+  "source_fingerprint": "sha256:3942f147d3c4dc2ab4390044265a16343446c5fd92ef9404f7e8be1d72dadd1b",
+  "app_doc_object_id": "appdoc:cd90a1a4a1c76ddf272e774761a28a933f1209f9405a665ca4897aca0e744b16",
+  "pikg_file": "hello-skills-0.1.0.pikg",
+  "generated_files": {
+    "APPDOC.json": {
+      "size": 711,
+      "digest": "sha256:2c7e85dc9ce0277f587dac410c60418094ef657c75700d59263c9b0795d2420d"
+    },
+    "PACKAGE_META.json": {
+      "size": 917,
+      "digest": "sha256:5818d062861611cd738ea195179c8b5c625a5cee087a5565f969d833ee375f73"
+    },
+    "agent_skills.tar.gz": {
+      "size": 986,
+      "digest": "sha256:ce83cd022c4c4b7009ebe4e953cc1e90670f7b0cd5d8a4eac01eea92f6634e67"
+    }
+  },
+  "subpackages": {
+    "agent_skills": {
+      "source_kind": "path",
+      "size": 986,
+      "digest": "sha256:ce83cd022c4c4b7009ebe4e953cc1e90670f7b0cd5d8a4eac01eea92f6634e67",
+      "pkg_objid": "pkg:6144cc73f3b79bc3e2957dee1c614fc57b56c846264c8e799e9ba968ce9af5cc"
+    }
+  }
+}

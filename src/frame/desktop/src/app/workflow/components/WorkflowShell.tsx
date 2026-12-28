@@ -1,31 +1,45 @@
 /* ── Workflow shell – responsive layout ── */
 
-import { useCallback, useState } from 'react'
-import { useMediaQuery } from '@mui/material'
-import { Menu, X } from 'lucide-react'
-import { useMobileBackHandler } from '../../../desktop/windows/MobileNavContext'
+import { useCallback, useContext, useState } from 'react'
+import { useMobileBackHandler, useMobileHeader } from '../../../desktop/windows/MobileNavContext'
+import { useFormFactor } from '../../../models/DesktopUIDataModel'
+import { useAppPath } from '../../pathContext'
+import { WorkflowStoreContext } from '../hooks/use-workflow-store'
+import { appPath } from '../../standalone/address'
 import { WorkflowSidebar } from './Sidebar'
 import { ImportDialog } from './ImportDialog'
 import { HomePage } from '../pages/HomePage'
 import { DetailPage } from '../pages/DetailPage'
+import { RunPage } from '../pages/RunPage'
 import { AIPromptPage } from '../pages/AIPromptPage'
-import type { WorkflowSelection } from '../mock/types'
+import type { WorkflowSelection } from '../types'
 
-export function WorkflowShell() {
-  const [selection, setSelection] = useState<WorkflowSelection>({ kind: 'home' })
+export function WorkflowShell({ initial = { kind: 'home' } }: { initial?: WorkflowSelection }) {
+  const [selection, setSelection] = useState<WorkflowSelection>(initial)
+  useAppPath(selection.kind === 'ai_prompt' ? appPath('prompt') : appPath('', { definition: selection.kind === 'definition' ? selection.definitionId : undefined, run: selection.kind === 'run' ? selection.runId : undefined }))
   const [importOpen, setImportOpen] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const isMobile = useMediaQuery('(max-width: 767px)')
+  const isMobile = useFormFactor() === 'mobile'
 
   const closeDrawer = useCallback(() => setDrawerOpen(false), [])
 
+  // Back: the drawer first, then a run goes to its definition and any other page home.
+  const store = useContext(WorkflowStoreContext)
   useMobileBackHandler(
     isMobile && drawerOpen
       ? closeDrawer
       : isMobile && selection.kind !== 'home'
-        ? () => setSelection({ kind: 'home' })
+        ? () => {
+            const definitionId = selection.kind === 'run' ? store?.getRunDetail(selection.runId)?.definitionId : undefined
+            setSelection(definitionId ? { kind: 'definition', definitionId } : { kind: 'home' })
+          }
         : null,
   )
+
+  // On a phone the title row's list button opens and closes the definitions drawer.
+  useMobileHeader(isMobile ? { list: { active: drawerOpen } } : null, (event) => {
+    if (event.kind === 'list') setDrawerOpen((open) => !open)
+  })
 
   function navigate(s: WorkflowSelection) {
     setSelection(s)
@@ -47,36 +61,15 @@ export function WorkflowShell() {
           </div>
         )
       case 'definition':
-      case 'mount':
-        return <DetailPage selection={selection} onSelect={navigate} />
+        return <DetailPage definitionId={selection.definitionId} onSelect={navigate} />
+      case 'run':
+        return <RunPage runId={selection.runId} onSelect={navigate} />
     }
   }
 
   return (
-    <div className="flex h-full w-full flex-col" style={{ background: 'var(--cp-bg)' }}>
-      {isMobile && (
-        <div
-          className="flex items-center gap-2 px-3 py-2"
-          style={{ borderBottom: '1px solid var(--cp-border)' }}
-        >
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            className="flex h-7 w-7 items-center justify-center rounded-lg"
-            style={{
-              background: 'var(--cp-surface-2)',
-              color: 'var(--cp-text)',
-              border: '1px solid var(--cp-border)',
-            }}
-          >
-            <Menu size={14} />
-          </button>
-          <div className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>
-            Workflow
-          </div>
-        </div>
-      )}
-
+    // Positioned: a phone's drawer covers the App below the title row, whose list button stays in reach.
+    <div className="relative flex h-full w-full flex-col" style={{ background: 'var(--cp-bg)' }}>
       <div className="flex flex-1 min-h-0">
         {!isMobile && (
           <WorkflowSidebar
@@ -94,28 +87,17 @@ export function WorkflowShell() {
 
       {isMobile && drawerOpen && (
         <div
-          className="fixed inset-0 z-40 flex"
+          className="absolute inset-0 z-40 flex"
           style={{ background: 'rgba(0,0,0,0.4)' }}
           onClick={closeDrawer}
+          data-testid="workflow-drawer"
         >
           <div
             className="h-full w-[300px] max-w-[85vw]"
             style={{ background: 'var(--cp-bg)' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div
-              className="flex items-center justify-end px-3 py-2"
-              style={{ borderBottom: '1px solid var(--cp-border)' }}
-            >
-              <button
-                type="button"
-                onClick={closeDrawer}
-                className="flex h-7 w-7 items-center justify-center rounded-lg"
-                style={{ color: 'var(--cp-muted)' }}
-              >
-                <X size={14} />
-              </button>
-            </div>
+            {/* Closed by the title row's list button, Back or a tap beside it. */}
             <WorkflowSidebar
               selection={selection}
               onSelect={navigate}

@@ -1,0 +1,299 @@
+name: ext-model-loader Release
+
+# Builds ext-model-loader (publish/exttool/ext-model-loader), the model loader of local models: the inference engines that load model Apps,
+# and, on a release tag or an explicit dispatch, publishes it:
+#   ext-model-loader-v<version>   immutable
+# and mirrors it to R2 (ext-tools/ext-model-loader/<version>/), next to ext-core and ext-fonts.
+# The package carries no model and no engine: every llama.cpp build, the CUDA runtime a CUDA build needs,
+# and mlx-serve (MLX models on Apple Silicon), is an online item a node downloads from its
+# project's release on GitHub. What a Linux payload carries besides the manifest is libgomp
+# (GCC's OpenMP runtime, which every Linux llama.cpp build loads and a minimal system lacks),
+# Ubuntu's build with its license; a release publishes its corresponding source (Ubuntu's
+# gcc-10 source package) next to the payloads. The gate is every online item of every platform downloading
+# from the manifest's address with the manifest's size and SHA256 and unpacking into
+# <item>/bin/ as a node does it, every llama.cpp build (llama-*) having llama-server there
+# and mlx-serve having mlx-serve, the Linux x86_64 CPU build running, also on a system
+# without libgomp with the payload's lib/, and node_daemon's
+# real-engine test passing on that build with the smallest model. Any failure publishes
+# nothing. mlx-serve itself only runs on a Mac (macOS 26.2+): that half of the engine
+# consistency check (engine_check.py) is run there by hand.
+# Pull requests and plain dispatches only build and upload workflow artifacts. A publish also uploads the
+# `local-models` feed item of the version (artifact ext-model-loader-feed-item): commit it and sign the feed, which is
+# how installed Zones get the version (design/aicc/local_models.md section 11).
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the version in ext-manifest.json
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'ext-model-loader-v*'
+  pull_request:
+    paths:
+      - 'publish/exttool/ext-model-loader/**'
+      - 'src/kernel/buckyos-api/src/local_models.rs'
+      - 'src/kernel/node_daemon/src/model_runtime/**'
+      - '.github/workflows/ext-model-loader.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ext-model-loader-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The buckyos CLI that packs the .pikg: a fixed release, so that a version is packed the same way every time.
+  BUCKYOS_CLI: buckyos@0.7.220
+
+jobs:
+  check:
+    name: Manifest and the engine table agree; every build downloads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 -m unittest discover -s publish/exttool/ext-model-loader -p 'test_*.py'
+      - id: version
+        run: echo "version=$(python3 -c 'import json; print(json.load(open("publish/exttool/ext-model-loader/ext-manifest.json"))["version"])')" >> "$GITHUB_OUTPUT"
+      - name: The tag names the version
+        if: startsWith(github.ref, 'refs/tags/ext-model-loader-v')
+        run: test "$GITHUB_REF_NAME" = "ext-model-loader-v${{ steps.version.outputs.version }}"
+      # One item at a time into online/ of a tools directory, as a node does it, then removed: the CUDA runtimes are
+      # several GB unpacked.
+      - name: Download every build as a node does, from the manifest's addresses
+        run: |
+          set -euo pipefail
+          python3 publish/exttool/ext-model-loader/build.py --out "$RUNNER_TEMP/payload"
+          python3 - <<'PY'
+          import json, os, shutil, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "publish/exttool/ext-core")
+          import place_online
+          temp = Path(os.environ["RUNNER_TEMP"])
+          tools = temp / "tools"
+          manifest = json.loads(Path("publish/exttool/ext-model-loader/ext-manifest.json").read_text())
+          for platform in manifest["platforms"]:
+              for item in manifest["online"]:
+                  if platform not in item["platforms"]:
+                      continue
+                  name = f"{item['id']} for {platform}"
+                  try:
+                      place_online.place(temp / "payload" / platform, tools, platform, item["id"])
+                  except Exception as error:
+                      sys.exit(f"{name}: {error}")
+                  bin_dir = tools / "online" / item["id"] / "bin"
+                  server = bin_dir / ("llama-server.exe" if platform.startswith("windows") else "llama-server")
+                  if not bin_dir.is_dir() or not any(bin_dir.iterdir()):
+                      sys.exit(f"{name}: nothing in online/{item['id']}/bin")
+                  if item["id"].startswith("llama-") and not server.is_file():
+                      sys.exit(f"{name}: no online/{item['id']}/bin/{server.name}, where node_daemon starts it")
+                  if item["id"] == "mlx-serve" and not (bin_dir / "mlx-serve").is_file():
+                      sys.exit(f"{name}: no online/mlx-serve/bin/mlx-serve, where node_daemon starts it")
+                  if platform == "linux-x86_64" and item["id"] == "llama-cpu":
+                      subprocess.run([str(server), "--version"], check=True)
+                  shutil.rmtree(tools / "online" / item["id"])
+                  print(f"{name}: {item['platforms'][platform]['size_bytes']} bytes, sha256 and layout as the manifest says", flush=True)
+          PY
+
+  # node_daemon's launcher with the real engine: the Linux CPU build, placed as a node places it, and the smallest
+  # model (Qwen3.5 0.8B Q4_0, pinned to a revision and its SHA256). It starts, answers only with the key, keeps the
+  # request out of its log and stops. Most needed when llama.cpp is upgraded; not part of every dev-tests run.
+  real-engine:
+    name: node_daemon runs the CPU build with the smallest model
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - name: Free Linux runner disk space
+        run: sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable on 2026-12-04
+        with:
+          toolchain: stable
+      - name: The CPU build, placed as a node places it
+        run: |
+          set -euo pipefail
+          python3 publish/exttool/ext-model-loader/build.py --out "$RUNNER_TEMP/payload"
+          python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "publish/exttool/ext-core")
+          import place_online
+          temp = Path(os.environ["RUNNER_TEMP"])
+          place_online.place(temp / "payload" / "linux-x86_64", temp / "tools", "linux-x86_64", "llama-cpu")
+          PY
+      - name: The smallest model
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gguf"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gguf/Qwen3.5-0.8B-Q4_0.gguf" \
+            https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q4_0.gguf
+          echo "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf  $RUNNER_TEMP/gguf/Qwen3.5-0.8B-Q4_0.gguf" | sha256sum -c -
+      # The runner has libgomp (with gcc); ubuntu:24.04 does not, like a cloud image. There the build runs with the
+      # payload's lib/ on its library path, as node_daemon runs it, and answers.
+      - name: The CPU build on a system without libgomp, with the payload's lib/
+        run: |
+          set -euo pipefail
+          llama="$RUNNER_TEMP/tools/online/llama-cpu"
+          lib="$RUNNER_TEMP/payload/linux-x86_64/store/ext-model-loader/lib"
+          if docker run --rm -v "$llama:/llama:ro" ubuntu:24.04 /llama/bin/llama-server --version; then
+            echo "::error::ubuntu:24.04 has libgomp: this check checks nothing" >&2
+            exit 1
+          fi
+          docker run -d --name no-libgomp -p 127.0.0.1:18089:8080 -v "$llama:/llama:ro" -v "$lib:/ext-model-loader-lib:ro" \
+            -v "$RUNNER_TEMP/gguf:/gguf:ro" -e LD_LIBRARY_PATH=/ext-model-loader-lib ubuntu:24.04 \
+            /llama/bin/llama-server --model /gguf/Qwen3.5-0.8B-Q4_0.gguf --host 0.0.0.0 --port 8080 --device none --ctx-size 2048
+          for _ in $(seq 1 120); do curl -sf http://127.0.0.1:18089/health >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:18089/v1/chat/completions -H 'Content-Type: application/json' \
+            -d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":16,"temperature":0,"chat_template_kwargs":{"enable_thinking":false}}' \
+            | python3 -c 'import json, sys; body = json.load(sys.stdin); print(body["choices"][0]["message"]["content"]); assert body["usage"]["completion_tokens"] > 0 and body["choices"][0]["message"]["content"].strip()'
+          docker exec no-libgomp grep -q /ext-model-loader-lib/libgomp.so.1 /proc/1/maps
+          docker rm -f no-libgomp
+      - name: node_daemon's real-engine test
+        working-directory: ./src
+        env:
+          MODEL_RUNTIME_LLAMA_SERVER: ${{ runner.temp }}/tools/online/llama-cpu/bin/llama-server
+          MODEL_RUNTIME_GGUF: ${{ runner.temp }}/gguf
+        run: cargo test -p node_daemon real_llama_server_runs_through_the_launcher -- --ignored --nocapture --test-threads=1
+      # The llama.cpp half of the engine consistency check: the answers to AICC's chat requests have the structure AICC
+      # relies on (mlx-serve's half needs a Mac).
+      - name: Engine consistency check, llama.cpp half
+        run: >-
+          python3 publish/exttool/ext-model-loader/engine_check.py llama --cpu --ctx-size 4096
+          --binary "$RUNNER_TEMP/tools/online/llama-cpu/bin/llama-server"
+          --model "$RUNNER_TEMP/gguf/Qwen3.5-0.8B-Q4_0.gguf"
+
+  pikg:
+    name: Package and manifest
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: One .pikg with every payload
+        working-directory: publish/exttool/ext-model-loader
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          python3 build.py --archive --dist "$RUNNER_TEMP/dist"
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg doctor dapp_meta --catalog ..
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg build dapp_meta
+          rm -rf payload
+          npx --yes "$BUCKYOS_CLI" --non-interactive pikg pack dapp_dist
+          mv "dapp_dist/ext-model-loader-$VERSION.pikg" "$RUNNER_TEMP/dist/"
+          python3 build.py release --dist "$RUNNER_TEMP/dist" --pikg "$RUNNER_TEMP/dist/ext-model-loader-$VERSION.pikg"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ext-model-loader-release
+          path: |
+            ${{ runner.temp }}/dist/ext-model-loader-*.tar.gz
+            ${{ runner.temp }}/dist/ext-model-loader-*.pikg
+            ${{ runner.temp }}/dist/gcc-10_*
+            ${{ runner.temp }}/dist/manifest.json
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [check, real-engine, pikg]
+    if: >-
+      startsWith(github.ref, 'refs/tags/ext-model-loader-v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          name: ext-model-loader-release
+          path: ${{ runner.temp }}/dist
+      - name: A version does not change
+        run: |
+          set -euo pipefail
+          if gh release view "ext-model-loader-v$VERSION" --json assets --jq '.assets | length' 2>/dev/null | grep -qv '^0$'; then
+            echo "::error::ext-model-loader-v$VERSION already has assets; raise the version in ext-manifest.json" >&2
+            exit 1
+          fi
+          python3 .github/scripts/ext_tools.py unpublished --package ext-model-loader --version "$VERSION"
+      - name: Lay the files out for R2
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+          dist = Path(os.environ["RUNNER_TEMP"]) / "dist"
+          r2 = Path(os.environ["RUNNER_TEMP"]) / "r2"
+          package = json.loads((dist / "manifest.json").read_text())["packages"]["ext-model-loader"]
+          for entry in list(package["platforms"].values()) + [package["pikg"]] + package["sources"]:
+              target = r2 / entry["path"]
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(dist / entry["file"], target)
+          shutil.copy2(dist / "manifest.json", r2 / "ext-tools" / "ext-model-loader" / os.environ["VERSION"] / "manifest.json")
+          PY
+      - name: Mirror to R2
+        uses: ryand56/r2-upload-action@33ebb7a494b3a8a3c5ed2ea6bbdc72e707090317 # latest on 2026-12-04 (v1.5)
+        with:
+          r2-account-id: 87e0bdf811b13ee87fd0bcec7a4fd1e7
+          r2-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          r2-bucket: buckyos-installer
+          source-dir: ${{ runner.temp }}/r2/ext-tools
+          destination-dir: ext-tools
+          multipart-concurrent: false
+          keep-file-fresh: false
+          output-file-url: false
+      # The local-models feed item of this release, from what R2 now serves. The resolve below checks it with the rest,
+      # as build-all checks the committed one.
+      - name: The local-models feed item
+        run: python3 publish/exttool/ext-model-loader/build.py feed-item --version "$VERSION" --out "$RUNNER_TEMP/feed-item/ext-model-loader.engine_package.json"
+      - name: The release is what build-all pins
+        run: >-
+          python3 .github/scripts/ext_tools.py resolve --package ext-model-loader --version "$VERSION"
+          --engine-package "$RUNNER_TEMP/feed-item/ext-model-loader.engine_package.json"
+          --output "$RUNNER_TEMP/verified-ext-tools.json"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ext-model-loader-feed-item
+          path: ${{ runner.temp }}/feed-item/ext-model-loader.engine_package.json
+          if-no-files-found: error
+      - name: What to commit
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## ext-model-loader $VERSION: the local-models feed item
+
+          Installed Zones get this version through the \`local-models\` feed. Download the artifact
+          \`ext-model-loader-feed-item\` into \`src/frame/local_models/model_apps/engine_packages/\`, then in \`src/\`:
+
+              cargo run -p config_feed --bin config-feed -- lock frame/local_models/model_apps
+              cargo test -p local_models feed -- --test-threads=1
+
+          Commit the item with \`feed.lock.json\` (build-all fails until the committed item is this release), then
+          build, sign and upload the \`local-models\` namespace as design/arch/config_feed.md section 8.6 does for \`aicc\`.
+          EOF
+      - name: Publish ext-model-loader-v${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dist"
+          notes="ext-model-loader $VERSION: the model loader of local models, the inference engines that load model Apps. It carries no model and no engine; each engine build (llama.cpp's, and mlx-serve's for Apple silicon), and the CUDA runtime a CUDA build needs, is an online item a node downloads from that project's release on GitHub. The Linux payloads carry libgomp (GCC's OpenMP runtime, GPL-3.0 with the GCC Runtime Library Exception), Ubuntu's build; the gcc-10_* files are its corresponding source, Ubuntu's source package. [Release manifest](https://buckyos-installer.tbudr.top/ext-tools/ext-model-loader/$VERSION/manifest.json)."
+          # A pushed tag already names the commit. Giving its SHA as the target makes GitHub ask the token for the
+          # workflows permission, which GITHUB_TOKEN never has, when the commit changes a workflow and no branch or
+          # lightweight tag points at it (an annotated tag points at the tag object): HTTP 403, as for ext-llm v1.1.0 and v1.1.1.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
+          gh release create "ext-model-loader-v$VERSION" "${where[@]}" --title "ext-model-loader $VERSION" --notes "$notes" --latest=false ext-model-loader-*.tar.gz ext-model-loader-*.pikg gcc-10_* manifest.json

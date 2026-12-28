@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "doc_type": "app",
+  "did": "did:bns:hello-skills.devtest",
+  "name": "hello-skills",
+  "version": "0.1.0",
+  "app_type": "agent_skills",
+  "author": "did:bns:devtest",
+  "owner": "did:bns:devtest",
+  "controller": "did:bns:devtest",
+  "create_time": 1796971278,
+  "last_update_time": 1796971278,
+  "exp": 1954651278,
+  "categories": [
+    "agent_skills"
+  ],
+  "pkg_list": {
+    "agent_skills": {
+      "pkg_id": "all.agent_skills.hello-skills.devtest.bns.did#0.1.0",
+      "pkg_objid": "pkg:6144cc73f3b79bc3e2957dee1c614fc57b56c846264c8e799e9ba968ce9af5cc",
+      "required": true
+    }
+  },
+  "show_name": "hello-skills",
+  "selector_type": "single",
+  "service_config_tips": {}
+}

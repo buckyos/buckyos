@@ -1,0 +1,202 @@
+import type { VoiceNote } from '../model/msgobj'
+import type { BlobRef } from '../../preview/types'
+
+export interface AttachmentDirectory {
+  kind: 'dir'
+  name: string
+  children: (AttachmentDirectory | { kind: 'file'; file: File })[]
+}
+
+export interface ComposerAttachmentInput {
+  directory?: AttachmentDirectory
+  file: File
+  relativePath?: string
+  /** A recorded voice note: sent alone it goes out as one (`MsgObject.voice`), next to other files as an audio file. */
+  voice?: VoiceNote
+  /** The Zone item the bytes were read from (its address): the same item is attached once. */
+  zoneKey?: string
+}
+
+export interface ComposerAttachmentItem extends ComposerAttachmentInput {
+  id: string
+}
+
+interface FileSystemEntryLike {
+  isFile: boolean
+  isDirectory: boolean
+  fullPath?: string
+}
+
+interface FileSystemFileEntryLike extends FileSystemEntryLike {
+  file: (
+    successCallback: (file: File) => void,
+    errorCallback?: (error: DOMException) => void,
+  ) => void
+}
+
+interface FileSystemDirectoryEntryLike extends FileSystemEntryLike {
+  createReader: () => FileSystemDirectoryReaderLike
+}
+
+interface FileSystemDirectoryReaderLike {
+  readEntries: (
+    successCallback: (entries: FileSystemEntryLike[]) => void,
+    errorCallback?: (error: DOMException) => void,
+  ) => void
+}
+
+type DataTransferItemWithEntry = DataTransferItem & {
+  webkitGetAsEntry?: () => FileSystemEntryLike | null
+}
+
+export function isTransferWithFiles(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) {
+    return false
+  }
+
+  if (Array.from(dataTransfer.types).includes('Files')) {
+    return true
+  }
+
+  return Array.from(dataTransfer.items).some((item) => item.kind === 'file')
+}
+
+export function filesFromInputList(
+  files: FileList | readonly File[] | null,
+): ComposerAttachmentInput[] {
+  if (!files) {
+    return []
+  }
+
+  const selected = Array.from(files)
+  const roots = new Map<string, AttachmentDirectory>()
+  const loose: ComposerAttachmentInput[] = []
+  for (const file of selected) {
+    const parts = file.webkitRelativePath.split('/').filter(Boolean)
+    if (parts.length < 2) { loose.push({ file }); continue }
+    let directory = roots.get(parts[0])
+    if (!directory) { directory = { kind: 'dir', name: parts[0], children: [] }; roots.set(parts[0], directory) }
+    for (const name of parts.slice(1, -1)) {
+      let child = directory.children.find(item => item.kind === 'dir' && item.name === name) as AttachmentDirectory | undefined
+      if (!child) { child = { kind: 'dir', name, children: [] }; directory.children.push(child) }
+      directory = child
+    }
+    directory.children.push({ kind: 'file', file })
+  }
+  return [...loose, ...Array.from(roots.values(), directoryAttachment)]
+}
+
+export async function extractTransferFiles(
+  dataTransfer: DataTransfer,
+): Promise<ComposerAttachmentInput[]> {
+  const transferItems = Array.from(dataTransfer.items)
+
+  if (transferItems.length === 0) {
+    return filesFromInputList(dataTransfer.files)
+  }
+
+  const items = await Promise.all(
+    transferItems.map(async (item) => {
+      if (item.kind !== 'file') {
+        return []
+      }
+
+      // Both are read before any await: the DataTransfer is emptied once the event is over.
+      const entry = (item as DataTransferItemWithEntry).webkitGetAsEntry?.()
+      const file = item.getAsFile()
+
+      // Only a folder needs its entry. A file comes from getAsFile(): image data on the clipboard (a screenshot,
+      // an image copied from a page) has no file on disk, and WebKit's entry for it fails with
+      // "image.png: Path does not exist".
+      if (entry?.isDirectory) {
+        return [await collectEntry(entry)]
+      }
+      if (file) {
+        return [{ file }]
+      }
+      return entry ? [await collectEntry(entry)] : []
+    }),
+  )
+
+  return items.flat()
+}
+
+export function createAttachmentItem(
+  input: ComposerAttachmentInput,
+): ComposerAttachmentItem {
+  return { ...input, id: createAttachmentId(input) }
+}
+
+export function draftAttachmentSource({ file, id, zoneKey }: ComposerAttachmentItem): BlobRef {
+  return { kind: 'blob', value: { blob: file, name: file.name, version: id, zoneSource: zoneKey } }
+}
+
+export function getAttachmentKey(
+  input: ComposerAttachmentInput,
+): string {
+  if (input.zoneKey) return `zone:${input.zoneKey}`
+  const fingerprint = (entry: AttachmentDirectory | { kind: 'file'; file: File }): unknown => entry.kind === 'file' ? [entry.file.name, entry.file.size, entry.file.lastModified] : [entry.name, entry.children.map(fingerprint)]
+  return input.directory ? JSON.stringify(fingerprint(input.directory)) : [normalizeAttachmentPath(input.relativePath || input.file.name), input.file.size, input.file.lastModified].join(':')
+}
+
+export function formatAttachmentSize(size: number): string {
+  if (size < 1024) {
+    return `${size} B`
+  }
+
+  if (size < 1024 * 1024) {
+    return `${Math.round(size / 102.4) / 10} KB`
+  }
+
+  if (size < 1024 * 1024 * 1024) {
+    return `${Math.round(size / (1024 * 102.4)) / 10} MB`
+  }
+
+  return `${Math.round(size / (1024 * 1024 * 102.4)) / 10} GB`
+}
+
+function createAttachmentId({
+  file,
+  relativePath,
+}: ComposerAttachmentInput): string {
+  return [
+    relativePath || file.name,
+    file.size,
+    file.type,
+    file.lastModified,
+    Math.random().toString(36).slice(2, 8),
+  ].join(':')
+}
+
+export function directoryAttachment(directory: AttachmentDirectory): ComposerAttachmentInput {
+  return { file: new File([], directory.name, { type: 'application/x-directory', lastModified: 0 }), directory }
+}
+
+export function attachmentSize(input: ComposerAttachmentInput): number {
+  const size = (entry: AttachmentDirectory | { kind: 'file'; file: File }): number => entry.kind === 'file' ? entry.file.size : entry.children.reduce((total, child) => total + size(child), 0)
+  return input.directory ? size(input.directory) : input.file.size
+}
+
+async function collectEntry(entry: FileSystemEntryLike): Promise<ComposerAttachmentInput> {
+  const path = (entry.fullPath ?? '').replace(/^\/+/, '')
+  if (entry.isFile) {
+    const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntryLike).file(resolve, error => reject(new Error(`${path}: ${error.message}`))))
+    return { file }
+  }
+  if (!entry.isDirectory) throw new Error(`${path}: unsupported file system entry`)
+  const reader = (entry as FileSystemDirectoryEntryLike).createReader()
+  const children: AttachmentDirectory['children'] = []
+  for (;;) {
+    const entries = await new Promise<FileSystemEntryLike[]>((resolve, reject) => reader.readEntries(resolve, error => reject(new Error(`${path}: ${error.message}`))))
+    if (entries.length === 0) break
+    for (const child of entries) {
+      const input = await collectEntry(child)
+      children.push(input.directory ?? { kind: 'file', file: input.file })
+    }
+  }
+  return directoryAttachment({ kind: 'dir', name: path.split('/').pop() || 'folder', children })
+}
+
+function normalizeAttachmentPath(path: string): string {
+  return path.trim().replaceAll('\\', '/')
+}

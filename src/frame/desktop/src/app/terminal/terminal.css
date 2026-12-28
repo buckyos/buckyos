@@ -1,0 +1,255 @@
+.terminal-window {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: #15242e;
+  color: #e1ebf0;
+  color-scheme: dark;
+  overflow: hidden;
+  --terminal-mint: #85e4cb;
+}
+
+.terminal-bar,
+.terminal-bar [role=tablist],
+.terminal-tab,
+.terminal-tab [role=tab],
+.terminal-status,
+.terminal-empty,
+.terminal-devices button {
+  display: flex;
+  align-items: center;
+}
+
+.terminal-bar {
+  flex: none;
+  background: #263845;
+  color: #becfd9;
+  user-select: none;
+  font-size: 13px;
+}
+
+.terminal-bar [role=tablist] {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #536976 transparent;
+}
+
+.terminal-tab {
+  height: 39px;
+  min-width: 150px;
+  padding: 0 8px 0 16px;
+  flex: none;
+  gap: 10px;
+}
+
+.terminal-tab[data-active=true] {
+  color: #fff;
+  background: #15242e;
+  box-shadow: inset 0 2px #55cbb7;
+}
+
+.terminal-tab [role=tab] {
+  flex: 1;
+  height: 100%;
+  gap: 9px;
+}
+
+.terminal-tab [role=tab] span {
+  max-width: 215px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.terminal-tab small {
+  color: var(--terminal-mint);
+  font-size: 11px;
+}
+
+.terminal-x,
+.terminal-plus {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: #96aebc;
+}
+
+.terminal-plus {
+  width: 32px;
+  height: 32px;
+  margin: 0 6px;
+}
+
+.terminal-x:hover,
+.terminal-plus:hover,
+.terminal-tab[data-active=false]:hover {
+  color: white;
+  background-color: #ffffff13;
+}
+
+.terminal-pane:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.terminal-display,
+.terminal-diagnostics {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  margin: 12px 6px 8px 15px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.terminal-display .xterm {
+  height: 100%;
+  padding: 0;
+}
+
+.terminal-display .xterm-viewport {
+  background-color: #15242e;
+}
+
+.terminal-display .xterm-helper-textarea {
+  font-size: 16px;
+}
+
+.terminal-status {
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  padding: 8px 15px;
+  background-color: #20333f;
+  color: #cbdbe4;
+  font-size: 13px;
+}
+
+.terminal-status button,
+.terminal-empty,
+.terminal-prompt {
+  color: var(--terminal-mint);
+}
+
+.terminal-status button:hover,
+.terminal-empty:hover {
+  text-decoration: underline;
+}
+
+.terminal-empty {
+  margin: auto;
+  gap: 8px;
+  padding: 12px;
+  font-size: 15px;
+}
+
+.terminal-diagnostics {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+  font: 14px/1.55 'Cascadia Mono', Consolas, SFMono-Regular, Menlo, 'DejaVu Sans Mono', monospace;
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding-right: 8px;
+}
+
+.terminal-diagnostics pre,
+.terminal-diagnostics input {
+  white-space: pre-wrap;
+  font: inherit;
+}
+
+.terminal-diagnostics section,
+.terminal-diagnostics > p {
+  margin-bottom: 12px;
+}
+
+.terminal-note {
+  color: #a8bdc9;
+}
+
+.terminal-stderr {
+  color: #ff9595;
+}
+
+.terminal-diagnostics form {
+  display: flex;
+  align-items: baseline;
+  padding-bottom: 6px;
+}
+
+.terminal-diagnostics input {
+  min-width: 0;
+  flex: 1;
+  background: none;
+  outline: none;
+  border: none;
+  caret-color: var(--terminal-mint);
+}
+
+.terminal-devices {
+  display: grid;
+  gap: 4px;
+  color: var(--cp-text);
+}
+
+.terminal-devices button {
+  gap: 14px;
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: 10px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.terminal-devices strong {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.terminal-devices button:disabled {
+  cursor: not-allowed;
+  opacity: .6;
+}
+
+.terminal-devices small {
+  display: block;
+  margin-top: 2px;
+  color: var(--cp-muted);
+}
+
+.terminal-dialog-btn,
+.terminal-rename {
+  color: var(--cp-text);
+  border-radius: 8px;
+  font-size: 14px;
+  padding: 8px 15px;
+}
+
+.terminal-rename {
+  width: 100%;
+  background: var(--cp-surface-2-opaque);
+  border: 1px solid var(--cp-border);
+}
+
+.terminal-devices button:enabled:hover,
+.terminal-dialog-btn:hover {
+  background: color-mix(in srgb, var(--cp-accent) 10%, transparent);
+}
+
+.terminal-dialog-btn.primary {
+  background: var(--cp-accent);
+  color: white;
+}
+
+.terminal-dialog-btn.danger {
+  background: var(--cp-danger);
+  color: white;
+}

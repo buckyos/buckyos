@@ -5,7 +5,7 @@
 **背景** —— `cyfs-gateway` 通过 node_daemon 启动后，会被注册一个本机 name provider
 `http://127.0.0.1:3180/`（`HttpsProvider`，详见
 `buckyos-base/name-client/src/https_provider.rs`，doc：
-`buckyos/doc/arch/gateway/readme.md` 中"name provider 注册"小节）。
+`buckyos/design/arch/gateway/readme.md` 中"name provider 注册"小节）。
 3180 上 `/1.0/identifiers/*` 会被 boot_gateway.yaml 转发到 system_config
 service 的 `ZoneDidResolver`（`src/zone_did_resolver.rs`，挂在 `/`）。
 
@@ -88,4 +88,4 @@ device 自报 IP 路径整个瘫掉。
   （`build_url` → `<base>/1.0/identifiers/<did>?type=<doc_type>`）
 - 网关 forward：`buckyos/src/rootfs/etc/boot_gateway.yaml`
   `get_service_info_from_req` 把 `/1.0/identifiers/*` 命中到 `system_config`
-- doc：`buckyos/doc/arch/gateway/readme.md`（"name provider 注册"小节）
+- doc：`buckyos/design/arch/gateway/readme.md`（"name provider 注册"小节）

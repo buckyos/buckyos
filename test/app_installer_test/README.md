@@ -1,11 +1,13 @@
 # app_installer_test
 
-独立工程示例，直接通过 `package.json` 里的 GitHub 依赖安装 `buckyos`：
+打包输入及各样例边界见 [PIKG samples](pikg_samples/README.md)，协议、命令和其他资料见 [PIKG 文档总览](../../design/pikg/README.md)。带日期的旧 DV 结论已移至 [历史记录](../../design/pikg/history/installer-dv-2026-08.md)，当前运行需重新验证。
+
+独立工程示例，直接通过 `package.json` 从 npm 安装最新的 `buckyos`：
 
 ```json
 {
   "dependencies": {
-    "buckyos": "github:buckyos/buckyos-websdk"
+    "buckyos": "latest"
   }
 }
 ```
@@ -17,12 +19,14 @@ pnpm install
 pnpm run demo
 ```
 
-完整安装测试：
+完整安装测试（需要 Zone 管理员的密码）：
 
 ```bash
 pnpm install
-pnpm test
+BUCKYOS_TEST_ADMIN_PASSWORD=<zone-admin-password> pnpm test
 ```
+
+样例类型、生成命令、输出和 Docker 前提统一维护在 [PIKG samples](pikg_samples/README.md)，本页只维护安装测试。
 
 可选环境变量：
 
@@ -31,11 +35,19 @@ BUCKYOS_SYSTEM_CONFIG_URL=http://127.0.0.1:3200/kapi/system_config
 BUCKYOS_CONTROL_PANEL_URL=http://127.0.0.1:4020/kapi/control-panel
 BUCKYOS_VERIFY_HUB_URL=http://127.0.0.1:3300/kapi/verify-hub
 BUCKYOS_TASK_MANAGER_URL=http://127.0.0.1:3380/kapi/task-manager
+BUCKYOS_NODE_GATEWAY_URL=http://127.0.0.1:3180
+BUCKYOS_TEST_USER_ID=devtest
 BUCKYOS_TEST_OWNER_DID=did:bns:root
 BUCKYOS_TEST_DOCKER_BASE_IMAGE=busybox:1.36.1
-BUCKYOS_TEST_POST_INSTALL_SETTLE_MS=15000
+BUCKYOS_TEST_SKIP_STATIC=0
+BUCKYOS_TEST_SKIP_AGENT=0
+BUCKYOS_TEST_SKIP_DOCKER=0
+BUCKYOS_PIKG_OUTPUT_DIR=/tmp/buckyos-pikg-samples
+BUCKYOS_ROOT=/opt/buckyos
 BUCKYOS_TEST_INSTALL_EVIDENCE_TIMEOUT_MS=120000
 BUCKYOS_TEST_UNINSTALL_AFTER_INSTALL=0
+BUCKYOS_TEST_ADMIN_PASSWORD=<zone-admin-password>
+BUCKYOS_TEST_ZONE_BASE_URL=https://<zone-host>
 ```
 
 示例代码从发布包的 Node 入口导入：
@@ -46,15 +58,17 @@ import { buckyos, RuntimeType, parseSessionTokenClaims } from 'buckyos/node'
 
 注意：
 
-当前只有在 GitHub 上的 `buckyos/buckyos-websdk` 已经包含 `./node` 条件导出和 AppClient 实现时，这个示例才能直接跑通。
-如果仓库还没推送到包含这些改动的提交，`pnpm install` 虽然会成功，但 `pnpm run demo` 会因为找不到 `buckyos/node` 而失败。
+npm 上发布的 `buckyos` 必须包含 `./node` 条件导出和 AppClient 实现，否则
+`pnpm run demo` 会因为找不到 `buckyos/node` 而失败。
 
 `pnpm test` 默认会按以下顺序执行：
 
-1. 用本地 fixture 目录调用 `app.publish`
-2. 再调用 `apps.install`
-3. 等待约 15 秒让安装结果完全生效
-4. 验证 system_config / task-manager / runtime 中的安装结果
+1. 把 `pikg_samples/` 中的构建工程复制到临时目录，并写入本次测试的 App ID/version
+2. 调用 `npx buckyos pikg build/pack/info` 现场构造并校验 `.pikg`
+3. 通过 NodeGateway 的 `/ndm/proxy/v1` 上传并 finalize，再调用
+   `apps.inspect` 和 `apps.submit`
+4. 等待安装完成并验证 system_config / task-manager / runtime 中的结果；static web
+   还会继续执行第二 owner 安装和同 owner 升级
 
 如果你要恢复“安装后自动卸载”的完整生命周期测试，显式加上：
 
@@ -62,24 +76,15 @@ import { buckyos, RuntimeType, parseSessionTokenClaims } from 'buckyos/node'
 BUCKYOS_TEST_UNINSTALL_AFTER_INSTALL=1 pnpm test
 ```
 
-测试目录下已包含三类本地构造 app 所需配置：
-
-- `fixtures/static-web/`: 静态网页内容
-- `fixtures/agent/`: agent 行为与 prompts
-- `fixtures/docker/`: 本地构建镜像的 Dockerfile 与入口脚本
-- `fixtures/templates/*.json`: 三类 app 的 `app_doc` 模板
-
 说明：
 
-- 测试默认使用 `buckyos/node` 的 AppClient 本地自签方式生成初始 JWT，并把 `appid` 固定成 `control-panel`。
-- 自签 JWT 之后，测试会显式调用 `verify-hub.login_by_jwt`，换取 `control-panel` 可接受的 verify-hub session token。
-- `app_installer_flow.test.mjs` 不再允许通过环境变量覆盖测试 `appid`。
-- 当前自签 token 的 `sub` 取决于本机找到的是 `user_private_key.pem` 还是 `node_private_key.pem`。
-- `app.publish` 依赖 `repo-service`；测试启动时会检查 `services/repo-service/info`，缺失时直接报错。
-- 测试里生成的 app / sub-pkg version 会保持在 `0.1.x` 且 `x <= 65535`，因为当前 package env 的版本索引不接受超过 `65535` 的 patch 号。
-- static web case 按 `/opt/buckyos/bin/<app>-web` 是否落地来判断安装成功，不依赖 ready 状态。
-- agent case 当前默认跳过，因为安装完成判定仍依赖 runtime 设计调整。
-- docker case 按容器是否已运行来判断安装成功；如果 install task 只是因为等待 ready 超时而失败，测试仍视为可接受。
-- docker case 会先在本地 `docker build`，再 `docker save` 成 `amd64_docker_image.tar` 或 `aarch64_docker_image.tar`，然后再 publish。
-- 如果当前机器没有可用的 Docker daemon，docker case 会被跳过；web 和 agent case 仍会执行。
+- 安装入口只接受管理员的 Control Panel 会话（提交和卸载还要 sudo）、命令行或管理员的 Agent。测试用 `BUCKYOS_TEST_USER_ID`（默认 `devtest`）和 `BUCKYOS_TEST_ADMIN_PASSWORD` 调 `verify-hub.login_by_password` 登录 `control-panel`；`apps.submit`、`apps.uninstall` 和写 resolver fixture 时，像 Desktop 的确认框一样按用途调 `sudo_by_password` 拿一次性的 sudo 会话。用设备密钥换来的是 System 会话，安装入口会以 `install:session_not_allowed` 拒绝。
+- PIKG CLI 构造不依赖 `app.publish` 或 `repo-service`；Docker fixture 的前置 build 可能拉基础镜像。安装测试仍需运行中的 BuckyOS DV 环境。
+- 测试里生成的 App/subpackage version 保持在 `0.1.x` 且 `x <= 65535`。
+- static web case 按 `/opt/buckyos/bin/all.web.<app_id>` friendly alias 是否落地来判断安装成功；实际运行内容仍由已 pin 的 Package Meta ObjectId 严格目录决定，不依赖 ready 状态。
+- 卸载断言以 `Spec.state=deleted`、运行证据消失和 registry allocation 保留为准；PackageEnv 的严格目录/friendly alias 可作为缓存继续存在。
+- 现有 agent runtime case 仍断言 inactive AppSpec/安装记录，属于旧 runtime 安装假设；当前公共 submit 已转为模板注册，该 case 不能作为现有模板流程的验收。需要排除该旧场景时设置 `BUCKYOS_TEST_SKIP_AGENT=1`；模板行为应另看 `agent_mgr.rs` 中注册/更新测试。本次只整理文档，未修测试或运行 DV。
+- docker case 装两个实例，都把 `cyfs:///home/<用户>/app-installer-shared` 读写挂到 `/mnt/shared`、把用户 home 只读挂到 `/mnt/readonly`。成功的判据是两个容器都在运行，且日志里有 `write checks passed:`：fixture 的入口脚本先在 `/tmp`、数据目录和 `/mnt/shared` 里建、改名、删文件，确认 `/mnt/readonly` 写不进去，不满足就退出（开启 SELinux 的节点上这正是要验的）。
+- docker case 会先在本地 `docker build`，再由 `npx buckyos pikg build` 固定镜像 ID 并导出 payload。
+- 如果当前机器没有可用的 Docker daemon，只有 docker case 会被跳过；三个 case 也可分别用独立的 skip 开关跳过。
 - 当前默认不会自动卸载已安装 app，也不会清理对应 docker image，方便安装后观察实际落地状态。

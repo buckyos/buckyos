@@ -1,0 +1,10 @@
+{
+  "namespace": "aicc",
+  "kinds": [
+    { "kind": "model_driver", "dir": "models", "suffix": ".model.json", "id_field": "model_driver_id" },
+    { "kind": "provider_rules", "dir": "providers", "suffix": ".provider.json", "id_field": "provider_profile_id" },
+    { "kind": "provider_pricing", "dir": "pricing", "suffix": ".pricing.json", "id_field": "provider_profile_id", "preinstall": false },
+    { "kind": "known_provider", "dir": "known-providers", "suffix": ".known-provider.json", "id_field": "catalog_id" },
+    { "kind": "logical_tree", "dir": "logical-tree", "suffix": ".logical-tree.json", "id_field": "catalog_id" }
+  ]
+}

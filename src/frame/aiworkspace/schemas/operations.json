@@ -1,0 +1,463 @@
+{
+ "protocol_version": "1.4",
+ "description": "Operation catalogue of a Commit (`operations[].op`). class: create|append|merge = auto-merge, overwrite|structural = version check (`expect` required), internal = undo path only. Checked against the code by core/tests/schemas.rs. types: the entity types an operation acts on (its entity_id / source_id; for entity.create the parent), [\"*\"] = any entity, [] = internal; `meta.ops` of `doc.read { as: \"meta\" }` is this column filtered by the entity's type. params: the JSON Schema of the operation's parameters, given for the operations the websdk's write helpers build (核心 API 调整 §4); the others are described by their note and the README.",
+ "operations": [
+  {
+   "op": "entity.create",
+   "class": "create",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.container",
+    "buckyos.cell",
+    "buckyos.table-source"
+   ],
+   "note": "Create an entity and attach it to the tree in one step. With `comment`, create annotations and display your own notes. New shared notes may include an uploaded image via image_ref and an AssetRef created in the same folder and Commit. Sticky note walls accept direct note Cells only, with each discussion shown once per wall. A connector Cell needs a placement and a free-layout Surface. Inside a control (a mindmap container) a Cell may hold Cells and containers (its child nodes); placement components may be \"auto\" there (see $defs.placement), and a Block's optional `slot` is unique among its siblings (SLOT_CONFLICT). Protocol 1.3 allows placement.viewport on supported direct Surface children."
+  },
+  {
+   "op": "entity.delete",
+   "class": "structural",
+   "undo": "compensable",
+   "capability": "delete",
+   "types": [
+    "*"
+   ],
+   "note": "Tombstone. Children must be listed explicitly; blocked by bind/embed/value/body/def references (input, derived, produced, anchor, connector_endpoint, show_target and show_surface references never block)."
+  },
+  {
+   "op": "entity.restore",
+   "class": "structural",
+   "undo": "compensable",
+   "capability": "delete",
+   "types": [
+    "*"
+   ],
+   "note": "Clear a tombstone; the parent must be alive."
+  },
+  {
+   "op": "entity.rename",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "*"
+   ],
+   "note": "Lookup name, unique among siblings. expect = meta_rev.",
+   "params": "commit-request.schema.json#/$defs/entity_rename"
+  },
+  {
+   "op": "entity.set_keys",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "*"
+   ],
+   "note": "Set top-level keys of a keyed document; each key is its own version cell."
+  },
+  {
+   "op": "entity.unset_keys",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "*"
+   ],
+   "note": "Remove top-level keys."
+  },
+  {
+   "op": "entity.set_props",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "buckyos.cell",
+    "buckyos.container"
+   ],
+   "note": "Per-property writes of an object key (config | bindings | on, 扩展控件 P2 Q28): props { <name>: value | null }, expect { <name>: rev } per property (absent = merge). Each property is the cell p:<key>.<name>; a whole-key set_keys / unset_keys moves every p: cell of that key. Inverse: the old values with expect = seq.",
+   "params": "commit-request.schema.json#/$defs/set_props"
+  },
+  {
+   "op": "entity.set_write_policy",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "manage",
+   "types": [
+    "*"
+   ],
+   "note": "open | lock_required. expect = meta_rev."
+  },
+  {
+   "op": "entity.set_derived",
+   "class": "merge",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "*"
+   ],
+   "note": "Record (or clear) the generation dependency of a result entity: wish, run, executor, read-set versions. Auto-merge; the application guards consistency with read-set preconditions."
+  },
+  {
+   "op": "tree.move",
+   "class": "merge",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "*"
+   ],
+   "note": "Auto-merge: later arrival wins; cycles, deleted targets and name clashes are rejected. expect optional. A connector must keep a placement (see $defs.placement in commit-request.schema.json). A Block leaving a control cannot keep \"auto\" components, and a Cell holding Blocks cannot leave it (CHILD_NOT_ALLOWED). `slot?` (a name, or null) rewrites the Block's slot in the same step (into a composite a Block needs one, out of a control none, 扩展控件 P1). Moving a floating root requires explicit placement, protocol 1.3 and expect.rev. Moving a wall note requires expect.rev = struct_rev. Set slot to null and use fixed coordinates to pin, or set an sN slot with automatic coordinates to restore.",
+   "params": "commit-request.schema.json#/$defs/tree_move"
+  },
+  {
+   "op": "tree.place",
+   "class": "merge",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "*"
+   ],
+   "note": "Order/placement within the same parent. expect optional. `placement: null` clears a Block's placement; it is refused for a connector. Writing \"auto\" back into a component resets it to the control's layout. Omit placement to retain it. Pinning, changing or removing viewport requires protocol 1.3 and expect.rev. Wall notes require expect.rev = struct_rev and retain their slot. Use tree.move to change slots.",
+   "params": "commit-request.schema.json#/$defs/tree_place"
+  },
+  {
+   "op": "tree.clone",
+   "class": "create",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.cell",
+    "buckyos.container"
+   ],
+   "note": "扩展控件 P1 (Q17): a deep copy of a Block subtree (a Cell, a group or a control and all under it) under `parent_id`: `source_id`, `parent_id`, `order_key?` (default: last), `placement?`, `slot?` (null drops it), `content?: \"private\"`, `id_seed?`. Each copy gets id `c` + 26 hex of sha256(`<id_seed>\\n<old id>`) (id_seed defaults to `<seq>.<op index>`; pass one to know the ids beforehand); def_ref is kept, own data (owns) is cloned into the target Surface's content folder and rebound, shared data stays shared, connectors are copied when both bound ends are inside and dropped when one crosses. Normalized with `id_seed` and `new_ids { old: new }`; the Commit result lists them under `cloned`. `read` on the source. Missing or null placement inherits viewport with a 16 px inward offset on the same Surface."
+  },
+  {
+   "op": "entity.clone",
+   "class": "create",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source",
+    "buckyos.richtext",
+    "buckyos.record",
+    "buckyos.asset-ref",
+    "buckyos.annotation",
+    "buckyos.wish",
+    "buckyos.block-def",
+    "buckyos.dir"
+   ],
+   "note": "A deep copy of a data entity as a new entity (payload, table fields and live records, rich text content as a new lineage; no children, record bodies or generation record). The one place copy semantics live (D05): same-canvas copies clone own data through it, cross-canvas copies bind the same data. `entity_id`, `new_entity_id`, `parent_id`, `order_key`, `name?`, `placement?`."
+  },
+  {
+   "op": "data.pin",
+   "class": "merge",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source",
+    "buckyos.richtext",
+    "buckyos.record",
+    "buckyos.asset-ref",
+    "buckyos.annotation",
+    "buckyos.wish",
+    "buckyos.block-def",
+    "buckyos.dir"
+   ],
+   "note": "The data stops being any Block's own (its `owns` edges go) and never follows a Block's deletion again (D05). expect optional."
+  },
+  {
+   "op": "dir.set_member",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "append",
+   "types": [
+    "buckyos.dir"
+   ],
+   "note": "Add or replace one member of a resource directory (`buckyos.dir`, D01/D25): `name` (a relative path: `a/b.txt` is a member of the sub-folder `a`), `member: { kind: file, object_id } | { kind: folder } | { kind: dir, entity_id }`; `expect` is the member's own cell (`{ rev: 0 }` for a new name). A file member names an uploaded object (media type and size come from it); a folder is a sub-folder of this directory, possibly empty; a name is never both a file and a folder; a linked child directory must be alive and must not contain this one."
+  },
+  {
+   "op": "dir.link",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "append",
+   "types": [
+    "buckyos.dir"
+   ],
+   "note": "Replace the file associations at name, or clear with link=null. The link may contain place and item table record references, geo, shift_s and date. Use the member revision for expect. Changing a file another person added requires update."
+  },
+  {
+   "op": "dir.remove_member",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "append",
+   "types": [
+    "buckyos.dir"
+   ],
+   "note": "Remove one member; `expect` is the member's cell."
+  },
+  {
+   "op": "dir.replace",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "buckyos.dir"
+   ],
+   "note": "Replace the whole member map (a switch to another DirObject); `expect` is the directory's content_rev."
+  },
+  {
+   "op": "table.put_footprint",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "append",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "One immutable cyfoot version and its projection. Import with a verifiable JWT or keep the claims unverified.",
+   "params": "commit-request.schema.json#/$defs/table_put_footprint"
+  },
+  {
+   "op": "table.import_footprint",
+   "class": "append",
+   "undo": "compensable",
+   "capability": "append",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "One immutable cyfoot version and its projection. Import with a verifiable JWT or keep the claims unverified.",
+   "params": "commit-request.schema.json#/$defs/table_import_footprint"
+  },
+  {
+   "op": "table.insert_records",
+   "class": "append",
+   "undo": "compensable",
+   "capability": "append",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Append records; `append` or `update` capability. A field a record does not give takes the field's default.",
+   "params": "commit-request.schema.json#/$defs/table_insert_records"
+  },
+  {
+   "op": "table.delete_records",
+   "class": "structural",
+   "undo": "compensable",
+   "capability": "delete",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Tombstone records. expect = record.rev.",
+   "params": "commit-request.schema.json#/$defs/table_delete_records"
+  },
+  {
+   "op": "table.set_values",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Batch cell writes; each item carries expect on its cell.",
+   "params": "commit-request.schema.json#/$defs/table_set_values"
+  },
+  {
+   "op": "table.unset_values",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Make cells unset (not null).",
+   "params": "commit-request.schema.json#/$defs/table_unset_values"
+  },
+  {
+   "op": "table.set_body",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Attach/detach a record's rich text body."
+  },
+  {
+   "op": "table.add_field",
+   "class": "structural",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "A required field needs a backfill value.",
+   "params": "commit-request.schema.json#/$defs/table_add_field"
+  },
+  {
+   "op": "table.update_field",
+   "class": "structural",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Name, description, order, constraints, default (null removes it). Submitter changes require an empty table. once defaults to true and accepts false for repeated submissions. Tightening scans existing values."
+  },
+  {
+   "op": "table.delete_field",
+   "class": "structural",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Tombstone; residual values kept unreadable for lossless undo."
+  },
+  {
+   "op": "table.add_option",
+   "class": "structural",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Bumps def_rev only. expect required (structural).",
+   "params": "commit-request.schema.json#/$defs/table_add_option"
+  },
+  {
+   "op": "table.update_option",
+   "class": "structural",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Label, position, colour and icon (`label`, `index`, `color`, `icon`; a `null` colour or icon removes it); business values unchanged."
+  },
+  {
+   "op": "table.delete_option",
+   "class": "structural",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "on_values: reject_if_used | unset | { replace_with }."
+  },
+  {
+   "op": "table.migrate_field",
+   "class": "structural",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Typed migration in one transaction; pre-check report through doc.prepare."
+  },
+  {
+   "op": "richtext.apply_update",
+   "class": "merge",
+   "undo": "session_local",
+   "capability": "update",
+   "types": [
+    "buckyos.richtext"
+   ],
+   "note": "A CRDT update of an editor session; validated on a fork before it becomes authoritative."
+  },
+  {
+   "op": "richtext.insert_blocks",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "buckyos.richtext"
+   ],
+   "note": "Block-level semantic insert.",
+   "params": "commit-request.schema.json#/$defs/richtext_insert_blocks"
+  },
+  {
+   "op": "richtext.replace_block",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "buckyos.richtext"
+   ],
+   "note": "expect.hash required.",
+   "params": "commit-request.schema.json#/$defs/richtext_replace_block"
+  },
+  {
+   "op": "richtext.delete_blocks",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "buckyos.richtext"
+   ],
+   "note": "expect.hash and expect.struct_rev required.",
+   "params": "commit-request.schema.json#/$defs/richtext_delete_blocks"
+  },
+  {
+   "op": "richtext.move_block",
+   "class": "overwrite",
+   "undo": "compensable",
+   "capability": "update",
+   "types": [
+    "buckyos.richtext"
+   ],
+   "note": "expect.struct_rev required."
+  },
+  {
+   "op": "table.restore_records",
+   "class": "internal",
+   "undo": "compensable",
+   "capability": "delete",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Undo of delete_records. Not accepted from callers."
+  },
+  {
+   "op": "table.restore_field",
+   "class": "internal",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Undo of delete_field. Not accepted from callers."
+  },
+  {
+   "op": "table.restore_migration",
+   "class": "internal",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [
+    "buckyos.table-source"
+   ],
+   "note": "Undo of migrate_field. Not accepted from callers."
+  },
+  {
+   "op": "data.restore_owns",
+   "class": "internal",
+   "undo": "compensable",
+   "capability": "structure",
+   "types": [],
+   "note": "Undo path of data.pin."
+  },
+  {
+   "op": "entity.purge",
+   "class": "internal",
+   "undo": "none",
+   "capability": "manage",
+   "types": [],
+   "note": "Maintenance channel (D19, ws.purge_deleted): a deleted entity gives up content and references for good; its resources are reclaimable at once and entity.restore answers RESOURCE_RECLAIMED."
+  },
+  {
+   "op": "system.ensure",
+   "class": "session",
+   "undo": "none",
+   "capability": "structure",
+   "types": [],
+   "note": "{ id: \"session\" }: create the session system folder under data if it is missing (第四期规划 §5.3). Only the session service (origins session and source) and internal paths submit it; an existing folder makes it a no-op."
+  }
+ ]
+}

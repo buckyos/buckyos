@@ -1,0 +1,22 @@
+{
+  "result": {
+    "cost": {
+      "amount": 0.5,
+      "currency": "CREDIT"
+    },
+    "status": "succeeded",
+    "task_id": "upstream-task-1",
+    "text": "invoice 42",
+    "usage": {
+      "cost": {
+        "amount": 0.5,
+        "currency": "CREDIT"
+      },
+      "input_tokens": 10,
+      "output_tokens": 5
+    }
+  },
+  "sys": [
+    0
+  ]
+}

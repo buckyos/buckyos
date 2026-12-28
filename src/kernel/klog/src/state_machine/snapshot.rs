@@ -501,6 +501,9 @@ impl SnapshotManager {
 
     /// Clean up old snapshots while retaining the newest snapshots for in-flight streaming.
     pub async fn clean_old_snapshots(&self, last_snapshot_id: &str) -> StorageResult<()> {
+        let Some(keep_from) = Self::parse_snapshot_id(last_snapshot_id) else {
+            return Ok(());
+        };
         if !self.data_dir.exists() {
             warn!("Snapshots directory does not exist: {:?}", self.data_dir);
             return Ok(());
@@ -536,17 +539,16 @@ impl SnapshotManager {
                 continue;
             }
 
-            let sid = &name["snapshot_".len()..];
-            let Some((ts, log_id)) = Self::parse_snapshot_id(sid) else {
+            let Some((ts, log_id)) = Self::parse_snapshot_file_name(name) else {
                 warn!("Invalid filename in snapshots dir: {}", name);
                 continue;
             };
-            snapshots.push((ts, log_id, sid.to_string(), entry.path()));
+            snapshots.push(((ts, log_id), entry.path()));
         }
 
-        snapshots.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
-        for (index, (_, _, sid, path)) in snapshots.into_iter().enumerate() {
-            if sid == last_snapshot_id || index < RECENT_SNAPSHOT_RETAIN_COUNT {
+        snapshots.sort_by(|left, right| right.0.cmp(&left.0));
+        for (index, (order, path)) in snapshots.into_iter().enumerate() {
+            if order >= keep_from || index < RECENT_SNAPSHOT_RETAIN_COUNT {
                 continue;
             }
             info!("Removing old snapshot file {:?}", path);

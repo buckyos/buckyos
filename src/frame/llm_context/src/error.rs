@@ -1,11 +1,77 @@
 //! Error type produced by the LLMContext loop.
 //!
-//! The variants here describe *what kind* of failure occurred. Classification
-//! into `Recoverable` vs `Fatal` (see `request::ErrorClass`) is a separate
-//! concern handled by the loop based on `ErrorPolicy`.
+//! The variants here describe *what kind* of failure occurred and *who* can
+//! recover from it. Classification into `Recoverable` (LLM self-correction)
+//! vs `Fatal` (run ends) is exhaustive — see [`LLMComputeError::llm_correctable`]
+//! — and never falls back to a default branch.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
+
+/// How a provider failure should be treated by the layer above the waist.
+/// The waist never retries; the adapter decides the class from provider /
+/// transport error codes and the scheduler decides whether to run again.
+/// The waist only tells retryable, not retryable, refused and context limit
+/// apart.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderFailure {
+    /// Network / rate-limit / temporary unavailability: the adapter's own
+    /// bounded tolerance is exhausted, a later attempt may succeed.
+    Transient,
+    /// Auth / model-not-found / invalid configuration: re-running the same
+    /// request cannot succeed until configuration changes.
+    Permanent,
+    /// The adapter could not tell. Must not be treated as safe-to-retry.
+    Unknown,
+    /// The provider refused the request because it does not fit the model's
+    /// context window, reported by a structured provider code (e.g. OpenAI
+    /// `context_length_exceeded`, AICC `context_length_exceeded`). A
+    /// transport-level HTTP 413 (the request body is over the service's
+    /// limit) also counts: the remedy is the same, a smaller request.
+    /// Adapters must not infer it from message text or a bare HTTP 400. The
+    /// waist turns it into `Outcome::ContextLimitReached { which: ProviderRefused }`.
+    ContextLimit,
+    /// The AI service refused the call under a policy of the party it is
+    /// charged to (quota, resource permission, ...) or refused the caller's
+    /// credentials (a rejected or expired token, HTTP 401 / 403), reported
+    /// by a structured service code or status. Re-running cannot help until
+    /// that policy or credential changes; the layer above must not retry the
+    /// same call by itself. `code` is defined by the provider adapter and
+    /// opaque to the waist.
+    Refused { code: String },
+}
+
+/// Which persistence checkpoint failed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointStage {
+    /// `CheckpointHook::before_inference` refused to commit the
+    /// pre-inference snapshot; no inference was started.
+    BeforeInference,
+    BeforeToolCall,
+    /// A runtime above the waist failed to commit the outcome boundary.
+    OutcomeBoundary,
+}
+
+/// Origin of an error, used by runtimes to dispatch handling without
+/// inspecting message text.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorSource {
+    /// Provider request / transport / cancellation.
+    Provider,
+    /// The LLM produced output that violates the declared contract.
+    LlmOutput,
+    /// A tool reported a business failure or a policy gate rejected a call.
+    Tool,
+    /// Execution / persistence infrastructure failed (dispatcher, checkpoint).
+    Runtime,
+    /// Snapshot / resume input inconsistency.
+    Snapshot,
+    /// Programming error or broken invariant.
+    Internal,
+}
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum LLMComputeError {
@@ -17,11 +83,14 @@ pub enum LLMComputeError {
 
     /// Provider-side failure surfaced after the adapter's own retry/fallback
     /// chain has given up.
-    #[error("llm provider failed: {0}")]
-    Provider(String),
+    #[error("llm provider failed ({failure:?}): {message}")]
+    Provider {
+        failure: ProviderFailure,
+        message: String,
+    },
 
-    /// LLM response did not satisfy the declared `OutputSpec`
-    /// (e.g. JSON parse failure / schema mismatch / empty payload).
+    /// LLM response did not satisfy the declared output protocol (strict
+    /// JSON parse failure, behavior parser failure, empty payload).
     #[error("llm output parse failed: {0}")]
     OutputParse(String),
 
@@ -29,7 +98,7 @@ pub enum LLMComputeError {
     #[error("policy rejected: {0}")]
     PolicyRejected(String),
 
-    /// A specific tool call failed during execution.
+    /// A specific tool call ran and reported a business failure.
     #[error("tool `{tool}` failed: {message}")]
     ToolFailed {
         tool: String,
@@ -37,7 +106,27 @@ pub enum LLMComputeError {
         message: String,
     },
 
-    /// Snapshot deserialization / state corruption.
+    /// The tool dispatch infrastructure failed. `effect_unknown` is true
+    /// when the call may have started and its side effects cannot be
+    /// confirmed; the waist never replays such a call.
+    #[error("tool `{tool}` dispatch failed (effect_unknown={effect_unknown}): {message}")]
+    ToolRuntime {
+        tool: String,
+        call_id: String,
+        message: String,
+        effect_unknown: bool,
+    },
+
+    /// A critical persistence checkpoint could not be committed. The run
+    /// stopped before producing further side effects; the in-memory
+    /// snapshot is still valid and resumable.
+    #[error("checkpoint {stage:?} failed: {message}")]
+    Checkpoint {
+        stage: CheckpointStage,
+        message: String,
+    },
+
+    /// Snapshot deserialization / state corruption / resume fill mismatch.
     #[error("snapshot corrupted: {0}")]
     SnapshotCorrupted(String),
 
@@ -46,12 +135,65 @@ pub enum LLMComputeError {
     Internal(String),
 }
 
+impl LLMComputeError {
+    pub fn provider(failure: ProviderFailure, message: impl Into<String>) -> Self {
+        Self::Provider {
+            failure,
+            message: message.into(),
+        }
+    }
+
+    pub fn source(&self) -> ErrorSource {
+        match self {
+            Self::Timeout | Self::Cancelled | Self::Provider { .. } => ErrorSource::Provider,
+            Self::OutputParse(_) => ErrorSource::LlmOutput,
+            Self::PolicyRejected(_) | Self::ToolFailed { .. } => ErrorSource::Tool,
+            Self::ToolRuntime { .. } | Self::Checkpoint { .. } => ErrorSource::Runtime,
+            Self::SnapshotCorrupted(_) => ErrorSource::Snapshot,
+            Self::Internal(_) => ErrorSource::Internal,
+        }
+    }
+
+    /// True when feeding the error back to the LLM as an observation is a
+    /// meaningful recovery strategy. Everything else ends the run.
+    pub fn llm_correctable(&self) -> bool {
+        match self {
+            Self::OutputParse(_) | Self::PolicyRejected(_) | Self::ToolFailed { .. } => true,
+            Self::Timeout
+            | Self::Cancelled
+            | Self::Provider { .. }
+            | Self::ToolRuntime { .. }
+            | Self::Checkpoint { .. }
+            | Self::SnapshotCorrupted(_)
+            | Self::Internal(_) => false,
+        }
+    }
+
+    /// True when the layer above may re-run the failed step without risking
+    /// duplicated side effects: nothing of this run is in an unknown state
+    /// and the failure kind is known to be temporary.
+    pub fn infra_retry_safe(&self) -> bool {
+        match self {
+            Self::Timeout | Self::Checkpoint { .. } => true,
+            Self::Provider { failure, .. } => *failure == ProviderFailure::Transient,
+            Self::ToolRuntime { effect_unknown, .. } => !*effect_unknown,
+            Self::Cancelled
+            | Self::OutputParse(_)
+            | Self::PolicyRejected(_)
+            | Self::ToolFailed { .. }
+            | Self::SnapshotCorrupted(_)
+            | Self::Internal(_) => false,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum LLMComputeErrorRepr {
     Timeout,
     Cancelled,
     Provider {
+        failure: ProviderFailure,
         message: String,
     },
     OutputParse {
@@ -63,6 +205,16 @@ enum LLMComputeErrorRepr {
     ToolFailed {
         tool: String,
         call_id: String,
+        message: String,
+    },
+    ToolRuntime {
+        tool: String,
+        call_id: String,
+        message: String,
+        effect_unknown: bool,
+    },
+    Checkpoint {
+        stage: CheckpointStage,
         message: String,
     },
     SnapshotCorrupted {
@@ -78,7 +230,8 @@ impl From<&LLMComputeError> for LLMComputeErrorRepr {
         match value {
             LLMComputeError::Timeout => Self::Timeout,
             LLMComputeError::Cancelled => Self::Cancelled,
-            LLMComputeError::Provider(message) => Self::Provider {
+            LLMComputeError::Provider { failure, message } => Self::Provider {
+                failure: failure.clone(),
                 message: message.clone(),
             },
             LLMComputeError::OutputParse(message) => Self::OutputParse {
@@ -96,6 +249,21 @@ impl From<&LLMComputeError> for LLMComputeErrorRepr {
                 call_id: call_id.clone(),
                 message: message.clone(),
             },
+            LLMComputeError::ToolRuntime {
+                tool,
+                call_id,
+                message,
+                effect_unknown,
+            } => Self::ToolRuntime {
+                tool: tool.clone(),
+                call_id: call_id.clone(),
+                message: message.clone(),
+                effect_unknown: *effect_unknown,
+            },
+            LLMComputeError::Checkpoint { stage, message } => Self::Checkpoint {
+                stage: *stage,
+                message: message.clone(),
+            },
             LLMComputeError::SnapshotCorrupted(message) => Self::SnapshotCorrupted {
                 message: message.clone(),
             },
@@ -111,7 +279,9 @@ impl From<LLMComputeErrorRepr> for LLMComputeError {
         match value {
             LLMComputeErrorRepr::Timeout => Self::Timeout,
             LLMComputeErrorRepr::Cancelled => Self::Cancelled,
-            LLMComputeErrorRepr::Provider { message } => Self::Provider(message),
+            LLMComputeErrorRepr::Provider { failure, message } => {
+                Self::Provider { failure, message }
+            }
             LLMComputeErrorRepr::OutputParse { message } => Self::OutputParse(message),
             LLMComputeErrorRepr::PolicyRejected { message } => Self::PolicyRejected(message),
             LLMComputeErrorRepr::ToolFailed {
@@ -123,6 +293,20 @@ impl From<LLMComputeErrorRepr> for LLMComputeError {
                 call_id,
                 message,
             },
+            LLMComputeErrorRepr::ToolRuntime {
+                tool,
+                call_id,
+                message,
+                effect_unknown,
+            } => Self::ToolRuntime {
+                tool,
+                call_id,
+                message,
+                effect_unknown,
+            },
+            LLMComputeErrorRepr::Checkpoint { stage, message } => {
+                Self::Checkpoint { stage, message }
+            }
             LLMComputeErrorRepr::SnapshotCorrupted { message } => Self::SnapshotCorrupted(message),
             LLMComputeErrorRepr::Internal { message } => Self::Internal(message),
         }
@@ -149,25 +333,35 @@ impl<'de> Deserialize<'de> for LLMComputeError {
 
 #[cfg(test)]
 mod tests {
-    use super::LLMComputeError;
+    use super::{CheckpointStage, ErrorSource, LLMComputeError, ProviderFailure};
+
+    fn round_trip(err: &LLMComputeError) -> serde_json::Value {
+        let value = serde_json::to_value(err).expect("serialize");
+        assert_eq!(
+            &serde_json::from_value::<LLMComputeError>(value.clone()).expect("deserialize"),
+            err
+        );
+        value
+    }
 
     #[test]
-    fn provider_error_serializes_as_flat_message() {
-        let err = LLMComputeError::Provider("quota exceeded".to_string());
-
-        let value = serde_json::to_value(&err).expect("serialize provider error");
-
+    fn provider_error_carries_failure_class() {
+        let err = LLMComputeError::provider(ProviderFailure::Transient, "quota exceeded");
         assert_eq!(
-            value,
+            round_trip(&err),
             serde_json::json!({
                 "kind": "provider",
+                "failure": "transient",
                 "message": "quota exceeded",
             })
         );
-        assert_eq!(
-            serde_json::from_value::<LLMComputeError>(value).expect("deserialize provider error"),
-            err
-        );
+        assert_eq!(err.source(), ErrorSource::Provider);
+        assert!(!err.llm_correctable());
+        assert!(err.infra_retry_safe());
+        let permanent = LLMComputeError::provider(ProviderFailure::Permanent, "bad key");
+        assert!(!permanent.infra_retry_safe());
+        let unknown = LLMComputeError::provider(ProviderFailure::Unknown, "?");
+        assert!(!unknown.infra_retry_safe());
     }
 
     #[test]
@@ -177,11 +371,8 @@ mod tests {
             call_id: "call-1".to_string(),
             message: "missing path".to_string(),
         };
-
-        let value = serde_json::to_value(&err).expect("serialize tool error");
-
         assert_eq!(
-            value,
+            round_trip(&err),
             serde_json::json!({
                 "kind": "tool_failed",
                 "tool": "read",
@@ -189,9 +380,47 @@ mod tests {
                 "message": "missing path",
             })
         );
+        assert_eq!(err.source(), ErrorSource::Tool);
+        assert!(err.llm_correctable());
+    }
+
+    #[test]
+    fn runtime_errors_are_never_llm_correctable() {
+        let dispatch = LLMComputeError::ToolRuntime {
+            tool: "bash".to_string(),
+            call_id: "c".to_string(),
+            message: "sandbox gone".to_string(),
+            effect_unknown: true,
+        };
         assert_eq!(
-            serde_json::from_value::<LLMComputeError>(value).expect("deserialize tool error"),
-            err
+            round_trip(&dispatch),
+            serde_json::json!({
+                "kind": "tool_runtime",
+                "tool": "bash",
+                "call_id": "c",
+                "message": "sandbox gone",
+                "effect_unknown": true,
+            })
         );
+        assert_eq!(dispatch.source(), ErrorSource::Runtime);
+        assert!(!dispatch.llm_correctable());
+        assert!(!dispatch.infra_retry_safe());
+
+        let checkpoint = LLMComputeError::Checkpoint {
+            stage: CheckpointStage::BeforeInference,
+            message: "disk full".to_string(),
+        };
+        assert_eq!(
+            round_trip(&checkpoint),
+            serde_json::json!({
+                "kind": "checkpoint",
+                "stage": "before_inference",
+                "message": "disk full",
+            })
+        );
+        assert_eq!(checkpoint.source(), ErrorSource::Runtime);
+        assert!(!checkpoint.llm_correctable());
+        assert!(checkpoint.infra_retry_safe());
+        assert!(!LLMComputeError::Internal("bug".into()).llm_correctable());
     }
 }

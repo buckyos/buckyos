@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?><rss xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:atom="http://www.w3.org/2005/Atom" version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+    <channel>
+        <title><![CDATA[BBC Chinese]]></title>
+        <description><![CDATA[BBC Chinese - BBC News , 中文 - 主頁]]></description>
+        <link>https://www.bbc.com/zhongwen/trad</link>
+        <image>
+            <url>http://www.bbc.co.uk/zhongwen/trad/images/gel/rss_logo.gif</url>
+            <title>BBC Chinese</title>
+            <link>https://www.bbc.com/zhongwen/trad</link>
+        </image>
+        <generator>RSS for Node</generator>
+        <lastBuildDate>Mon, 30 Nov 2026 03:17:05 GMT</lastBuildDate>
+        <atom:link href="https://feeds.bbci.co.uk/zhongwen/trad/rss.xml" rel="self" type="application/rss+xml"/>
+        <copyright><![CDATA[英國廣播公司 版權所有 ]]></copyright>
+        <language><![CDATA[zh-hant]]></language>
+        <ttl>15</ttl>
+        <item>
+            <title><![CDATA[「他們只是不停地殺戮」：菲前總統杜特爾特庭審重揭其暴力禁毒戰爭記憶]]></title>
+            <description><![CDATA[它為羅德里戈·杜特蒂禁毒運動的數千名受害者提供了自殺戮開始以來一直被剝奪的問責。]]></description>
+            <link>https://www.bbc.com/zhongwen/articles/c9gkln651zlzo/trad?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.com/zhongwen/articles/c9gkln651zlzo/trad#0</guid>
+            <pubDate>Mon, 30 Nov 2026 00:42:50 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/ws/240/cpsprodpb/6e29/live/615389e0-ea3f-11f1-9fc4-ef897a334b75.jpg"/>
+        </item>
+<item>
+            <title><![CDATA[菲律賓前總統杜特爾特為何在海牙受審？]]></title>
+            <description><![CDATA[這宗針對現年81歲的杜特爾特的案件，源於他發動的血腥「禁毒戰爭」，該行動導致數千人喪生。他是首位被國際刑事法院起訴的亞洲領導人——如果罪名成立，他將成為首名在該法院被定罪的前國家元首或政府首腦。]]></description>
+            <link>https://www.bbc.com/zhongwen/articles/crx20n10j2x3o/trad?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.com/zhongwen/articles/crx20n10j2x3o/trad#0</guid>
+            <pubDate>Mon, 30 Nov 2026 00:43:34 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/ws/240/cpsprodpb/1443/live/bea4f470-ea54-11f1-b220-b9f21129b546.jpg"/>
+        </item>
+<item>
+            <title><![CDATA[台灣「九合一」選舉結果分析：蔣萬安連任、綠營翻轉六縣市、各黨備戰2028]]></title>
+            <description><![CDATA[最受矚目的台北市長選戰中，爭取連任的國民黨候選人蔣萬安勝出。但民進黨候選人沈伯洋創下民進黨近兩屆在台北最佳成績。他在選戰中掀起的「洋流」效應，有助擴大民進黨支持基礎，帶動其他縣市選情。
+]]></description>
+            <link>https://www.bbc.com/zhongwen/articles/cqr7g0k8ek4no/trad?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.com/zhongwen/articles/cqr7g0k8ek4no/trad#0</guid>
+            <pubDate>Sun, 29 Nov 2026 10:39:13 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/ws/240/cpsprodpb/6f20/live/47d57950-ebd5-11f1-a807-2f508938dc70.jpg"/>
+        </item>
+<item>
+            <title><![CDATA[台灣九合一選舉：沈伯洋承認敗選 蔣萬安連任台北市長]]></title>
+            <description><![CDATA[台灣1965萬選民將票選縣市長、地方議員、鄉鎮村里長等將近1.11萬名公職人員，同時公投決定日後能源政策。]]></description>
+            <link>https://www.bbc.com/zhongwen/live/c60evlqlpx32t/trad?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.com/zhongwen/live/c60evlqlpx32t/trad#1</guid>
+            <pubDate>Sat, 28 Nov 2026 00:00:00 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/e818/live/71016ad0-eb2d-11f1-bb10-912617c39af7.jpg"/>
+        </item>
+    </channel>
+</rss>

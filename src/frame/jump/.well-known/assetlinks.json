@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.buckyos.buckyosapp",
+    "sha256_cert_fingerprints": ["F6:4A:91:85:B3:48:38:8D:3E:3A:71:FB:41:F7:ED:C8:9D:22:D5:A2:8C:A5:13:8D:19:68:68:AD:BA:FD:6F:82"]
+  }
+}]

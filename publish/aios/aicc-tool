@@ -1,0 +1,38 @@
+#!/usr/bin/env sh
+set -eu
+
+tool_root="${BUCKYOS_AICC_TOOL_ROOT:-/opt/buckyos/bin/opendan/buckyos-agent}"
+launcher="$(basename "$0")"
+sdk=/opt/buckyos/libexec/buckyos-tool/dist/node.mjs
+# The image's own Deno, never the PATH's: an extension package may bring another one.
+deno=/opt/buckyos/bin/opendan/deno
+
+if [ ! -f "$sdk" ]; then
+  echo "$launcher: $sdk not found. node_daemon mounts the buckyos SDK read-only from the host's \$BUCKYOS_ROOT/libexec/buckyos-tool/dist into agent containers; this container has no such mount." >&2
+  exit 1
+fi
+
+# `site` scales pictures with ext-core's `magick`: the one program these commands may start, when the node has it.
+magick="$(command -v magick || true)"
+
+if [ "$launcher" = "aicc-tool" ]; then
+  exec "$deno" run \
+    --config "$tool_root/deno.json" \
+    --allow-net \
+    --allow-read \
+    --allow-write \
+    --allow-env \
+    ${magick:+"--allow-run=$magick"} \
+    --unsafely-ignore-certificate-errors \
+    "$tool_root/aicc-tool.ts" "$@"
+fi
+
+exec "$deno" run \
+  --config "$tool_root/deno.json" \
+  --allow-net \
+  --allow-read \
+  --allow-write \
+  --allow-env \
+  ${magick:+"--allow-run=$magick"} \
+  --unsafely-ignore-certificate-errors \
+  "$tool_root/aicc-tool.ts" "$launcher" "$@"

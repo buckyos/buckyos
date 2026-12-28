@@ -1,5 +1,30 @@
 # 源码的目录结构
 
+## 许可证材料
+
+本仓库自有代码采用 `AGPL-3.0-only`，第三方组件保留原许可。构建入口会将根目录
+`LICENSE`、`NOTICE`、源码版本记录及发行说明生成到 `rootfs/licenses/buckyos/`；
+安装器将其保留在运行时目录。扩展工具另带与二进制匹配的源码包。
+详见[许可证与发行材料](../doc/zh_CN/licensing.md)。
+
+## 开发构建中的 SDK/CLI 更新
+
+在本目录执行 `uv run buckyos-build.py` 时，会先准备 SDK/CLI 分发包，再更新
+`rootfs/libexec/buckyos-tool/`。同级仓库 `../../buckyos-websdk` 存在时，安装锁定的依赖、
+重新构建 SDK/CLI、打包并生成校验清单；目录不存在时，通过 npm 下载已发布的
+`buckyos@latest`，生成校验清单并打包本机 Deno 运行时，无需 SDK 源码或 pnpm。
+每次构建都会执行，包括 `--skip-web` 和 `-s` 指定模块的构建；准备失败时停止，
+不继续使用旧分发包构建其它模块。本地源码构建失败不会回退到发布包。
+需要本机安装 Node.js、npm 和 Deno；从源码构建还需要 pnpm。
+
+源码不在默认位置时，用 `BUCKYOS_SDK_TOOL_SOURCE` 指定本地 websdk 仓库路径；
+`BUCKYOS_SDK_TOOL_DENO` 可指定 Deno 可执行文件，默认从 PATH 查找。
+构建只更新 rootfs，执行 `uv run start.py` 后才会更新安装目录并重启系统。
+
+发布构建仍可显式设置 `BUCKYOS_SDK_TOOL_ARTIFACT`、`BUCKYOS_SDK_TOOL_RELEASE_MANIFEST`、
+`BUCKYOS_SDK_TOOL_DENO`、`BUCKYOS_SDK_TOOL_SBOM`，使用已生成的产物。
+设置任一产物路径即进入此模式，四项必须齐全，不会重新构建本地源码。
+
 - 依赖关系是 dapp->frame(services)->kernel services->kernel modules->components
 - 模块划分的思路：保持Kernel的简洁，能在上层完成的功能就不要在底层完成。
 

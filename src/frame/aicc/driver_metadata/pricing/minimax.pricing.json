@@ -1,0 +1,103 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "minimax",
+  "pricing_basis": [
+    {
+      "model_driver": "minimax",
+      "group": "audio_second",
+      "base_urls": [
+        "https://api.minimax.cn/anthropic"
+      ],
+      "values": {
+        "CNY": 0.000694444444444
+      },
+      "source_url": "https://platform.minimaxi.com/docs/guides/pricing-paygo",
+      "verified_at": "2026-09-26"
+    },
+    {
+      "model_driver": "minimax",
+      "group": "character",
+      "base_urls": [
+        "https://api.minimax.cn/anthropic"
+      ],
+      "values": {
+        "CNY": 0.00035
+      },
+      "source_url": "https://platform.minimaxi.com/docs/guides/pricing-paygo",
+      "verified_at": "2026-09-26"
+    },
+    {
+      "model_driver": "minimax",
+      "group": "character",
+      "base_urls": [
+        "https://api.minimax.io/anthropic"
+      ],
+      "values": {
+        "USD": 0.0001
+      },
+      "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
+      "verified_at": "2026-09-25"
+    },
+    {
+      "model_driver": "minimax",
+      "group": "image",
+      "base_urls": [
+        "https://api.minimax.cn/anthropic"
+      ],
+      "values": {
+        "CNY": 0.025
+      },
+      "source_url": "https://platform.minimaxi.com/docs/guides/pricing-paygo",
+      "verified_at": "2026-09-26"
+    },
+    {
+      "model_driver": "minimax",
+      "group": "image",
+      "base_urls": [
+        "https://api.minimax.io/anthropic"
+      ],
+      "values": {
+        "USD": 0.0035
+      },
+      "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
+      "verified_at": "2026-09-25"
+    },
+    {
+      "model_driver": "minimax",
+      "group": "token",
+      "base_urls": [
+        "https://api.minimax.cn/anthropic"
+      ],
+      "values": {
+        "CNY": 1.0
+      },
+      "source_url": "https://platform.minimax.cn/docs/guides/pricing-paygo",
+      "verified_at": "2026-11-16"
+    },
+    {
+      "model_driver": "minimax",
+      "group": "token",
+      "base_urls": [
+        "https://api.minimax.io/anthropic"
+      ],
+      "values": {
+        "USD": 0.15
+      },
+      "source_url": "https://platform.minimax.io/docs/guides/pricing-paygo",
+      "verified_at": "2026-11-16"
+    },
+    {
+      "model_driver": "minimax",
+      "group": "video_second",
+      "base_urls": [
+        "https://api.minimax.cn/anthropic"
+      ],
+      "values": {
+        "CNY": 0.5
+      },
+      "source_url": "https://platform.minimaxi.com/docs/guides/pricing-paygo",
+      "verified_at": "2026-09-26"
+    }
+  ]
+}

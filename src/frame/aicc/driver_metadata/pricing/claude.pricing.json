@@ -1,0 +1,19 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "claude",
+  "pricing_basis": [
+    {
+      "model_driver": "claude",
+      "group": "token",
+      "base_urls": [
+        "https://api.anthropic.com/v1"
+      ],
+      "values": {
+        "USD": 1.0
+      },
+      "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "verified_at": "2026-09-25"
+    }
+  ]
+}

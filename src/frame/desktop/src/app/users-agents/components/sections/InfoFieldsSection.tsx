@@ -1,16 +1,30 @@
 /* ── Key-value info fields section ── */
 
 import { Edit3 } from 'lucide-react'
-import { Button } from '@mui/material'
+import { IconButton } from '@mui/material'
+import { useI18n } from '../../../../i18n/provider'
 
 interface InfoFieldsSectionProps {
   title: string
   fields: Record<string, string>
   editable?: boolean
+  /** When set, only these keys get an edit button. */
+  editableKeys?: readonly string[]
+  onFieldChange?: (key: string, value: string) => void
 }
 
-export function InfoFieldsSection({ title, fields, editable = true }: InfoFieldsSectionProps) {
+export function InfoFieldsSection({ title, fields, editable = true, editableKeys, onFieldChange }: InfoFieldsSectionProps) {
+  const { t } = useI18n()
+  const label = (key: string) => t(`usersAgents.field.${key}`, key)
   const entries = Object.entries(fields)
+  const canEdit = editable && Boolean(onFieldChange)
+
+  const editField = (key: string, value: string) => {
+    const nextValue = window.prompt(label(key), value)
+    if (nextValue !== null) {
+      onFieldChange?.(key, nextValue.trim())
+    }
+  }
 
   return (
     <div
@@ -27,30 +41,34 @@ export function InfoFieldsSection({ title, fields, editable = true }: InfoFields
         >
           {title}
         </h3>
-        {editable && (
-          <Button size="small" startIcon={<Edit3 size={13} />} variant="text">
-            Edit
-          </Button>
-        )}
       </div>
 
       {entries.length === 0 ? (
         <div className="text-sm" style={{ color: 'var(--cp-muted)' }}>
-          No information configured.
+          {t('usersAgents.info.empty')}
         </div>
       ) : (
         <div className="space-y-2">
           {entries.map(([key, value]) => (
-            <div key={key} className="flex items-baseline gap-3">
+            <div key={key} className="flex items-start gap-3">
               <span
-                className="text-[12px] font-medium capitalize shrink-0 w-24"
+                className="text-[12px] font-medium capitalize shrink-0 w-24 pt-0.5"
                 style={{ color: 'var(--cp-muted)' }}
               >
-                {key}
+                {label(key)}
               </span>
               <span className="text-sm flex-1 min-w-0 break-words" style={{ color: 'var(--cp-text)' }}>
                 {value}
               </span>
+              {canEdit && (!editableKeys || editableKeys.includes(key)) && (
+                <IconButton
+                  size="small"
+                  aria-label={t('usersAgents.info.edit', undefined, { field: label(key) })}
+                  onClick={() => editField(key, value)}
+                >
+                  <Edit3 size={13} />
+                </IconButton>
+              )}
             </div>
           ))}
         </div>

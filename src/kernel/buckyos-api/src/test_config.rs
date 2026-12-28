@@ -1,17 +1,22 @@
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use buckyos_kit::buckyos_get_unix_timestamp;
 use ed25519_dalek::pkcs8::DecodePrivateKey;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use jsonwebtoken::{DecodingKey, EncodingKey};
+use name_client::IdentityRoots;
 use name_lib::{
-    generate_ed25519_key_pair, get_x_from_jwk, DIDDocumentTrait, DeviceConfig, DeviceInfo,
-    DeviceMiniConfig, DeviceNodeType, EncodedDocument, NodeIdentityConfig, OODDescriptionString,
-    OwnerConfig, ZoneBootConfig, ZoneConfig, DID,
+    generate_ed25519_key_pair, get_x_from_jwk, DIDDocumentTrait, DeviceDocument, DeviceInfo,
+    DeviceMiniDocument, DeviceNodeType, EncodedDocument, OODDescriptionString, OwnerDocument,
+    ZoneBootDocument, ZoneDocument, DID,
 };
 use package_lib::PackageId;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::net::IpAddr;
@@ -19,9 +24,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    AppDoc, LocalAppInstanceConfig, ServiceInstallConfig, ServiceInstanceState,
-    MSG_CENTER_SERVICE_UNIQUE_ID, OPENDAN_SERVICE_UNIQUE_ID, SCHEDULER_SERVICE_UNIQUE_ID,
-    SMB_SERVICE_UNIQUE_ID, VERIFY_HUB_UNIQUE_ID, WORKFLOW_SERVICE_UNIQUE_ID,
+    build_device_did, device_identity_paths_for_roots, new_device_config_by_jwk_with_did,
+    save_local_device_identity_for_roots, AppDoc, LocalAppInstanceConfig, LocalNodeIdentityConfig,
+    ServiceInstanceState, ServiceSpecConfig, APP_DOC_SCHEMA_VERSION, MSG_CENTER_SERVICE_UNIQUE_ID,
+    OPENDAN_SERVICE_UNIQUE_ID, SCHEDULER_SERVICE_UNIQUE_ID, SMB_SERVICE_UNIQUE_ID,
+    VERIFY_HUB_UNIQUE_ID, WORKFLOW_SERVICE_UNIQUE_ID,
 };
 
 // ============================================================================
@@ -30,7 +37,13 @@ use crate::{
 
 const BASE_TIME: u64 = 1743478939; // 2025-04-01
 const DEFAULT_EXP_YEARS: u64 = 10;
-const ADMIN_PASSWORD_HASH: &str = "o8XyToejrbCYou84h/VkF4Tht0BeQQbuX3XKG+8+GQ4="; // bucky2025
+const DEFAULT_ADMIN_PASSWORD: &str = "bucky2025";
+
+fn admin_password_hash_for(username: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{}{}.buckyos", DEFAULT_ADMIN_PASSWORD, username).as_bytes());
+    STANDARD.encode(hasher.finalize())
+}
 
 struct DevSnDb {
     path: PathBuf,
@@ -165,7 +178,7 @@ impl TestKeys {
         Ok(())
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn verify_all_key_pairs() -> Result<(), String> {
         let key_ids = vec![
             "devtest",
@@ -433,15 +446,22 @@ fn get_jwk(x: &str) -> jsonwebtoken::jwk::Jwk {
     .unwrap()
 }
 
+fn test_identity_roots(root_dir: &Path) -> IdentityRoots {
+    IdentityRoots::new(
+        root_dir.join("local").join("identity"),
+        root_dir.join("security"),
+    )
+}
+
 pub fn gen_kernel_service_docs() -> HashMap<DID, EncodedDocument> {
     let mut docs = HashMap::new();
     let verify_hub_doc = crate::generate_verify_hub_service_doc();
     let verify_hub_json = serde_json::to_string(&verify_hub_doc).unwrap();
-    let verify_hub_did = PackageId::unique_name_to_did(VERIFY_HUB_UNIQUE_ID);
+    let verify_hub_did = PackageId::unique_name_to_did(VERIFY_HUB_UNIQUE_ID).unwrap();
 
     let scheduler_doc = crate::generate_scheduler_service_doc();
     let scheduler_json = serde_json::to_string(&scheduler_doc).unwrap();
-    let scheduler_did = PackageId::unique_name_to_did(SCHEDULER_SERVICE_UNIQUE_ID);
+    let scheduler_did = PackageId::unique_name_to_did(SCHEDULER_SERVICE_UNIQUE_ID).unwrap();
 
     // let repo_doc = crate::generate_repo_service_doc();
     // let repo_did = PackageId::unique_name_to_did(REPO_SERVICE_UNIQUE_ID);
@@ -449,19 +469,19 @@ pub fn gen_kernel_service_docs() -> HashMap<DID, EncodedDocument> {
 
     let smb_doc = crate::generate_smb_service_doc();
     let smb_json = serde_json::to_string(&smb_doc).unwrap();
-    let smb_did = PackageId::unique_name_to_did(SMB_SERVICE_UNIQUE_ID);
+    let smb_did = PackageId::unique_name_to_did(SMB_SERVICE_UNIQUE_ID).unwrap();
 
     let msg_center_doc = crate::generate_msg_center_service_doc();
     let msg_center_json = serde_json::to_string(&msg_center_doc).unwrap();
-    let msg_center_did = PackageId::unique_name_to_did(MSG_CENTER_SERVICE_UNIQUE_ID);
+    let msg_center_did = PackageId::unique_name_to_did(MSG_CENTER_SERVICE_UNIQUE_ID).unwrap();
 
     let opendan_doc = crate::generate_opendan_service_doc();
     let opendan_json = serde_json::to_string(&opendan_doc).unwrap();
-    let opendan_did = PackageId::unique_name_to_did(OPENDAN_SERVICE_UNIQUE_ID);
+    let opendan_did = PackageId::unique_name_to_did(OPENDAN_SERVICE_UNIQUE_ID).unwrap();
 
     let workflow_doc = crate::generate_workflow_service_doc();
     let workflow_json = serde_json::to_string(&workflow_doc).unwrap();
-    let workflow_did = PackageId::unique_name_to_did(WORKFLOW_SERVICE_UNIQUE_ID);
+    let workflow_did = PackageId::unique_name_to_did(WORKFLOW_SERVICE_UNIQUE_ID).unwrap();
     docs.insert(
         verify_hub_did,
         EncodedDocument::from_str(verify_hub_json).unwrap(),
@@ -500,7 +520,6 @@ pub struct DevEnvBuilder {
 
 impl DevEnvBuilder {
     /// Create new builder
-    #[allow(dead_code)]
     pub fn new(root_dir_name: &str) -> Self {
         let root_dir = std::env::temp_dir().join(root_dir_name);
         std::fs::create_dir_all(&root_dir).unwrap();
@@ -531,7 +550,6 @@ impl DevEnvBuilder {
     }
 
     /// Get current timestamp
-    #[allow(dead_code)]
     pub fn now(&self) -> u64 {
         self.now
     }
@@ -570,6 +588,15 @@ pub struct UserEnvScope<'a> {
 }
 
 impl<'a> UserEnvScope<'a> {
+    fn owner_document(&self) -> OwnerDocument {
+        OwnerDocument::new(
+            self.did.clone(),
+            self.username.to_string(),
+            self.username.to_string(),
+            get_jwk(&self.key_pair.public_key_x),
+        )
+    }
+
     /// Create Owner configuration
     pub fn create_owner_config(&self) {
         write_file(
@@ -577,13 +604,7 @@ impl<'a> UserEnvScope<'a> {
             self.key_pair.private_key_pem.as_str(),
         );
 
-        let owner_jwk = get_jwk(&self.key_pair.public_key_x);
-        let owner_config = OwnerConfig::new(
-            self.did.clone(),
-            self.username.to_string(),
-            self.username.to_string(),
-            owner_jwk,
-        );
+        let owner_config = self.owner_document();
 
         write_json(&self.user_dir.join("user_config.json"), &owner_config);
         println!("Created owner config for {}", self.username);
@@ -616,7 +637,7 @@ impl<'a> UserEnvScope<'a> {
             }
         }
 
-        let mut zone_boot = ZoneBootConfig {
+        let mut zone_boot = ZoneBootDocument {
             id: None,
             oods: oods.clone(),
             sn: real_sn_host,
@@ -631,7 +652,7 @@ impl<'a> UserEnvScope<'a> {
             &zone_boot,
         );
         zone_boot.id = Some(self.zone_did.clone());
-        let mut zone_config = ZoneConfig::new(
+        let mut zone_config = ZoneDocument::new(
             self.zone_did.clone(),
             self.did.clone(),
             get_jwk(&self.key_pair.public_key_x),
@@ -640,7 +661,7 @@ impl<'a> UserEnvScope<'a> {
         let owner_key = get_encoding_key(self.key_pair.private_key_pem.as_str());
         let jwt = zone_boot.encode(Some(&owner_key)).unwrap();
         let jwt_str = jwt.to_string();
-        zone_config.init_by_boot_config(&zone_boot, &jwt_str);
+        zone_config.init_by_boot_document(&zone_boot, &jwt_str);
         write_json(&self.user_dir.join("zone_config.json"), &zone_config);
         let pkx = get_x_from_jwk(&get_jwk(&self.key_pair.public_key_x)).unwrap();
         println!(
@@ -666,7 +687,7 @@ impl<'a> UserEnvScope<'a> {
             let device_full_id = format!("{}.{}", self.username, ood.name.as_str());
             let device_key_pair = TestKeys::get_key_pair_by_id(&device_full_id).unwrap();
 
-            let mini_config = DeviceMiniConfig {
+            let mini_config = DeviceMiniDocument {
                 name: ood.name.clone(),
                 x: device_key_pair.public_key_x.clone(),
                 rtcp_port: real_rtcp_port,
@@ -694,14 +715,15 @@ impl<'a> UserEnvScope<'a> {
             }
 
             let device_jwk = get_jwk(&device_key_pair.public_key_x);
-            let mut device_config = DeviceConfig::new_by_jwk(ood.name.as_str(), device_jwk.clone());
+            let device_did = build_device_did(ood.name.as_str(), &self.zone_did).unwrap();
+            let mut device_config =
+                new_device_config_by_jwk_with_did(ood.name.as_str(), device_jwk.clone(), &device_did)
+                    .unwrap();
             device_config.support_container = true;
             device_config.net_id = ood.net_id.clone();
             device_config.owner = self.did.clone();
             device_config.zone_did = Some(self.zone_did.clone());
             device_config.ddns_sn_url = ddns_sn_url;
-            let node_dir = self.user_dir.join(ood.name.as_str());
-            write_json(&node_dir.join("node_device_config.json"), &device_config);
 
             println!(
                 "{} device config: {}",
@@ -731,18 +753,16 @@ impl<'a> UserEnvScope<'a> {
         let full_device_name = format!("{}.{}", self.username, device_name);
         let device_key_pair = TestKeys::get_key_pair_by_id(&full_device_name).unwrap();
         let node_dir = self.user_dir.join(device_name);
-        // 1. Write device private key
-        write_file(
-            &node_dir.join("node_private_key.pem"),
-            device_key_pair.private_key_pem.as_str(),
-        );
 
-        // 2. Create device configuration and JWT
         let device_jwk = get_jwk(&device_key_pair.public_key_x);
-        //load device_config from file
-        let device_config_path = node_dir.join("node_device_config.json");
-        let device_config: DeviceConfig =
-            serde_json::from_str(&fs::read_to_string(&device_config_path).unwrap()).unwrap();
+        let device_did = build_device_did(device_name, &self.zone_did).unwrap();
+        let mut device_config =
+            new_device_config_by_jwk_with_did(device_name, device_jwk.clone(), &device_did)
+                .unwrap();
+        device_config.support_container = true;
+        device_config.net_id = net_id.clone();
+        device_config.owner = self.did.clone();
+        device_config.zone_did = Some(self.zone_did.clone());
 
         println!(
             "input net_id: {:?},device_config.net_id: {:?}",
@@ -754,7 +774,7 @@ impl<'a> UserEnvScope<'a> {
         println!("{} device jwt: {}", device_name, device_jwt.to_string());
 
         // Create device_mini_config_jwt
-        let device_mini_config = DeviceMiniConfig::new_by_device_config(&device_config);
+        let device_mini_config = DeviceMiniDocument::new_by_device_document(&device_config);
         let device_mini_jwt = device_mini_config.to_jwt(&owner_key).unwrap();
         println!(
             "{} device mini config jwt: {}",
@@ -766,29 +786,35 @@ impl<'a> UserEnvScope<'a> {
             device_mini_jwt.to_string().as_str(),
         );
 
-        // 3. Create node identity configuration
-        let identity_config = NodeIdentityConfig {
-            zone_did: self.zone_did.clone(),
-            owner_public_key: get_jwk(&self.key_pair.public_key_x),
-            owner_did: self.did.clone(),
-            device_doc_jwt: device_jwt.to_string(),
-            zone_iat: self.builder.now as u32,
-            device_mini_doc_jwt: device_mini_jwt.to_string(),
-        };
-        write_json(&node_dir.join("node_identity.json"), &identity_config);
+        let identity_config = LocalNodeIdentityConfig::new(
+            self.zone_did.clone(),
+            self.did.clone(),
+            get_jwk(&self.key_pair.public_key_x),
+            device_name.to_string(),
+            device_did,
+            self.builder.now as u32,
+        );
+        let roots = test_identity_roots(&node_dir);
+        save_local_device_identity_for_roots(
+            &node_dir,
+            &roots,
+            &identity_config,
+            &device_config,
+            device_jwt.to_string().as_str(),
+            device_mini_jwt.to_string().as_str(),
+            device_key_pair.private_key_pem.as_str(),
+        )
+        .unwrap();
 
-        // 4. Create startup configuration (only for OOD nodes)
         if device_name.starts_with("ood") {
             let start_config = json!({
-                "admin_password_hash": ADMIN_PASSWORD_HASH,
-                "device_private_key": device_key_pair.private_key_pem,
-                "device_public_key": device_jwk,
+                "schema": crate::START_CONFIG_SCHEMA,
+                "admin_password_hash": admin_password_hash_for(self.username),
                 "ood_jwt": device_jwt.to_string(),
                 "friend_passcode": "sdfsdfsdf",
                 "gateway_type": "PortForward",
                 "guest_access": true,
-                "private_key": self.key_pair.private_key_pem,
-                "public_key": get_jwk(&self.key_pair.public_key_x),
+                "owner_document": self.owner_document(),
                 "user_name": self.username,
                 "zone_name": self.zone_did.to_host_name(),
                 "BUCKYOS_ROOT": "/opt/buckyos"
@@ -809,7 +835,7 @@ pub async fn create_formula_sn_config() {
     let sn_dir = PathBuf::from("/opt/sn.buckyos.ai/");
     let owner_keys = TestKeys::get_key_pair_by_id("buckyos").unwrap();
     let device_keys = TestKeys::get_key_pair_by_id("sn.buckyos").unwrap();
-    let device_mini_config = DeviceMiniConfig {
+    let device_mini_config = DeviceMiniDocument {
         name: "sn".to_string(),
         x: device_keys.public_key_x.clone(),
         rtcp_port: None,
@@ -819,7 +845,7 @@ pub async fn create_formula_sn_config() {
     let device_mini_jwt = device_mini_config
         .to_jwt(&get_encoding_key(owner_keys.private_key_pem.as_str()))
         .unwrap();
-    let mut device_config = DeviceConfig::new_by_mini_config(
+    let mut device_config = DeviceDocument::new_by_mini_document(
         &device_mini_jwt,
         &device_mini_config,
         DID::new("web", "sn.buckyos.ai"),
@@ -833,8 +859,8 @@ pub async fn create_formula_sn_config() {
     );
     println!("- Created sn device config & private key.");
 
-    // Create ZoneBootConfig
-    let zone_boot = ZoneBootConfig {
+    // Create ZoneBootDocument
+    let zone_boot = ZoneBootDocument {
         id: None,
         oods: vec!["sn".parse().unwrap()],
         sn: None,
@@ -886,7 +912,7 @@ pub async fn create_sn_config(builder: &DevEnvBuilder, sn_ip: IpAddr, sn_base_ho
     );
 
     let owner_jwk = get_jwk(owner_keys.public_key_x.as_str());
-    let owner_config = OwnerConfig::new(
+    let owner_config = OwnerDocument::new(
         DID::new("bns", "sn"),
         "root".to_string(),
         "sn admin".to_string(),
@@ -904,7 +930,7 @@ pub async fn create_sn_config(builder: &DevEnvBuilder, sn_ip: IpAddr, sn_base_ho
     println!("- Created owner config for sn admin.");
 
     // Create device JWT
-    let device_mini_config = DeviceMiniConfig {
+    let device_mini_config = DeviceMiniDocument {
         name: "sn".to_string(),
         x: device_keys.public_key_x.clone(),
         rtcp_port: None,
@@ -915,7 +941,7 @@ pub async fn create_sn_config(builder: &DevEnvBuilder, sn_ip: IpAddr, sn_base_ho
         .to_jwt(&get_encoding_key(owner_keys.private_key_pem.as_str()))
         .unwrap();
 
-    let mut device_config = DeviceConfig::new_by_mini_config(
+    let mut device_config = DeviceDocument::new_by_mini_document(
         &device_mini_jwt,
         &device_mini_config,
         DID::new("web", "sn.devtests.org"),
@@ -929,8 +955,8 @@ pub async fn create_sn_config(builder: &DevEnvBuilder, sn_ip: IpAddr, sn_base_ho
     );
     println!("- Created sn device config & private key.");
 
-    // Create ZoneBootConfig
-    let zone_boot = ZoneBootConfig {
+    // Create ZoneBootDocument
+    let zone_boot = ZoneBootDocument {
         id: None,
         oods: vec!["sn".parse().unwrap()],
         sn: None,
@@ -999,7 +1025,7 @@ pub async fn register_user_to_sn(
         .root_dir()
         .join(user_zone_id)
         .join("zone_config.json");
-    let zone_config: ZoneConfig = serde_json::from_str(
+    let zone_config: ZoneDocument = serde_json::from_str(
         &fs::read_to_string(&zone_config_file)
             .map_err(|e| format!("Failed to read {:?}: {}", zone_config_file, e))?,
     )
@@ -1075,21 +1101,24 @@ pub async fn register_device_to_sn(
         ));
     }
 
-    // Read node_identity.json to get device DID
-    let node_identity: NodeIdentityConfig = serde_json::from_str(
+    let node_identity: LocalNodeIdentityConfig = serde_json::from_str(
         &std::fs::read_to_string(&node_identity_path)
             .map_err(|e| format!("Failed to read node_identity.json: {}", e))?,
     )
     .map_err(|e| format!("Failed to parse node_identity.json: {}", e))?;
 
     let username = node_identity.owner_did.id;
+    let roots = test_identity_roots(&device_dir);
+    let identity_paths = device_identity_paths_for_roots(&roots, &node_identity.device_did)
+        .map_err(|e| format!("Failed to build device identity paths: {}", e))?;
 
-    // Extract device DID from device_doc_jwt
-    let device_doc_jwt = node_identity.device_doc_jwt.clone();
-    let device_mini_doc_jwt = node_identity.device_mini_doc_jwt.clone();
+    let device_doc_jwt = fs::read_to_string(identity_paths.device_doc_jwt.as_path())
+        .map_err(|e| format!("Failed to read device_doc.jwt: {}", e))?;
+    let device_mini_doc_jwt = fs::read_to_string(identity_paths.device_mini_doc_jwt.as_path())
+        .map_err(|e| format!("Failed to read device_mini_doc.jwt: {}", e))?;
     let encoded_doc = EncodedDocument::from_str(device_doc_jwt.clone())
         .map_err(|e| format!("Failed to create EncodedDocument: {}", e))?;
-    let device_doc = DeviceConfig::decode(
+    let device_doc = DeviceDocument::decode(
         &encoded_doc,
         Some(
             &DecodingKey::from_jwk(&node_identity.owner_public_key)
@@ -1098,7 +1127,6 @@ pub async fn register_device_to_sn(
     )
     .map_err(|e| format!("Failed to decode device_doc_jwt: {}", e))?;
 
-    // Get device DID from device config id field
     let device_did = device_doc.id.clone();
 
     let ood_desc = {
@@ -1108,7 +1136,7 @@ pub async fn register_device_to_sn(
             .join("zone_config.json");
         fs::read_to_string(&zone_config_path)
             .ok()
-            .and_then(|content| serde_json::from_str::<ZoneConfig>(&content).ok())
+            .and_then(|content| serde_json::from_str::<ZoneDocument>(&content).ok())
             .and_then(|zone_config| {
                 zone_config
                     .oods
@@ -1279,7 +1307,7 @@ pub async fn cmd_create_node_configs(
 
     // Parse zone configuration
     let zone_config_file = root_dir.join("zone_config.json");
-    let zone_config: ZoneConfig = serde_json::from_str(
+    let zone_config: ZoneDocument = serde_json::from_str(
         &fs::read_to_string(&zone_config_file)
             .map_err(|e| format!("Failed to read {:?}: {}", zone_config_file, e))?,
     )
@@ -1337,28 +1365,40 @@ pub fn create_applist() -> Result<HashMap<String, LocalAppInstanceConfig>, Strin
     let mut app_list = HashMap::new();
 
     let cyfs_gateway_doc_json = json!({
-        "name": "cyfs-gateway",
+        "schema_version": APP_DOC_SCHEMA_VERSION,
+        "did": "did:bns:cyfs-gateway.buckyos.ai",
+        "doc_type": "app",
+        "app_type": "service",
         "show_name": "CYFS Gateway",
-        "app_icon_url": "https://cyfs-gateway.buckyos.ai/meta/icon.png",
+        "presentation": {
+            "title": {},
+            "summary": {},
+            "description": {},
+            "icons": {},
+            "links": {
+                "app_icon_url": "https://cyfs-gateway.buckyos.ai/meta/icon.png"
+            },
+            "license": ""
+        },
         "selector_type": "single",
         "version": "0.5.1",
-        "author": "buckyos.ai",
+        "author": "did:web:buckyos.ai",
         "owner": "did:web:buckyos.ai",
+        "controller": "did:web:buckyos.ai",
         "create_time": buckyos_kit::buckyos_get_unix_timestamp(),
         "last_update_time": buckyos_kit::buckyos_get_unix_timestamp(),
-        "description": {
-            "detail": "CYFS Gateway Service"
-        },
-        "categories": ["sys_module","local_app"],
         "exp": buckyos_kit::buckyos_get_unix_timestamp() + 3600 * 24 * 30,
         "pkg_list": {
             "amd64_win_app": {
-                "pkg_id": "nightly-windows-amd64.cyfs-gateway#0.5.1",
+                "pkg_id": "nightly-windows-amd64.bin.cyfs-gateway.buckyos.ai.bns.did#0.5.1",
+                "pkg_objid": "pkg:1111111111111111111111111111111111111111111111111111111111111111"
             },
             "aarch64_apple_app": {
-                "pkg_id": "nightly-apple-aarch64.cyfs-gateway#0.5.1"
+                "pkg_id": "nightly-apple-aarch64.bin.cyfs-gateway.buckyos.ai.bns.did#0.5.1",
+                "pkg_objid": "pkg:2222222222222222222222222222222222222222222222222222222222222222"
             }
-        }
+        },
+        "service_config_tips": {}
     });
 
     let cyfs_gateway_doc: AppDoc = serde_json::from_value(cyfs_gateway_doc_json).unwrap();
@@ -1368,7 +1408,7 @@ pub fn create_applist() -> Result<HashMap<String, LocalAppInstanceConfig>, Strin
         enable: true,
         app_doc: cyfs_gateway_doc,
         user_id: "devtest".to_string(),
-        install_config: ServiceInstallConfig::default(),
+        install_config: ServiceSpecConfig::default(),
     };
     app_list.insert("cyfs-gateway".to_string(), cyfs_gateway_cfg);
 
@@ -1429,7 +1469,6 @@ pub async fn cmd_register_device_to_sn(
 // ============================================================================
 
 /// Create complete test environment configuration
-#[allow(dead_code)]
 pub async fn create_test_env_configs() {
     let builder = DevEnvBuilder::new("buckyos_dev_configs");
 
@@ -1538,7 +1577,7 @@ mod tests {
         let encoded_doc = EncodedDocument::from_str(device_jwt_str.to_string()).unwrap();
         let values = encoded_doc.clone().to_json_value().unwrap();
         println!("device_jwt values: {:?}", values);
-        let device_mini_doc = DeviceMiniConfig {
+        let device_mini_doc = DeviceMiniDocument {
             name: "ood1".to_owned(),
             x: "W570JbRPqH1kukmzcB_M7x5nwAoY-iU5Grr2RXcf7GI".to_owned(),
             rtcp_port: None,
@@ -1549,7 +1588,7 @@ mod tests {
             .to_jwt(&get_encoding_key(owner_key_pem))
             .unwrap();
         println!("device_mini_jwt: {}", device_mini_jwt);
-        let device_config = DeviceConfig::new_by_mini_config(
+        let device_config = DeviceDocument::new_by_mini_document(
             &device_mini_jwt,
             &device_mini_doc,
             DID::new("web", "buckyos.ai"),
@@ -1575,42 +1614,54 @@ mod tests {
         let zone_did = DID::new("web", "test.buckyos.io");
         // Create device configuration
         let device_jwk = get_jwk(&device_keys.public_key_x);
-        let mut device_config = DeviceConfig::new_by_jwk("ood1", device_jwk.clone());
+        let device_did = build_device_did("ood1", &zone_did).unwrap();
+        let mut device_config =
+            new_device_config_by_jwk_with_did("ood1", device_jwk.clone(), &device_did).unwrap();
         device_config.support_container = true;
         device_config.owner = DID::new("bns", "devtest");
         device_config.zone_did = Some(zone_did.clone());
 
         let owner_key = get_encoding_key(owner_keys.private_key_pem.as_str());
         let device_jwt = device_config.encode(Some(&owner_key)).unwrap();
-        let device_mini_doc = DeviceMiniConfig::new_by_device_config(&device_config);
+        let device_mini_doc = DeviceMiniDocument::new_by_device_document(&device_config);
         let device_mini_doc_jwt = device_mini_doc.to_jwt(&owner_key).unwrap();
         let ood: OODDescriptionString = "ood1".to_string().parse().unwrap();
         let zone_txt_record = scope.create_zone_boot_config_jwt(None, ood, 2980);
 
-        // Create node identity configuration
-        let node_identity_config = NodeIdentityConfig {
-            zone_did: zone_did.clone(),
-            owner_public_key: get_jwk(&owner_keys.public_key_x),
-            owner_did: DID::new("bns", "devtest"),
-            device_doc_jwt: device_jwt.to_string(),
-            device_mini_doc_jwt: device_mini_doc_jwt.to_string(),
-            zone_iat: builder.now() as u32,
-        };
-        write_json(
-            &builder.root_dir().join("node_identity.json"),
-            &node_identity_config,
+        let node_identity_config = LocalNodeIdentityConfig::new(
+            zone_did.clone(),
+            DID::new("bns", "devtest"),
+            get_jwk(&owner_keys.public_key_x),
+            "ood1".to_string(),
+            device_did,
+            builder.now() as u32,
         );
+        let roots = test_identity_roots(builder.root_dir());
+        save_local_device_identity_for_roots(
+            builder.root_dir(),
+            &roots,
+            &node_identity_config,
+            &device_config,
+            device_jwt.to_string().as_str(),
+            device_mini_doc_jwt.to_string().as_str(),
+            device_keys.private_key_pem.as_str(),
+        )
+        .unwrap();
 
         // Create startup configuration
+        let owner_document = OwnerDocument::new(
+            DID::new("bns", "devtest"),
+            "devtest".to_string(),
+            "devtest".to_string(),
+            get_jwk(&owner_keys.public_key_x),
+        );
         let start_config = json!({
-            "admin_password_hash": ADMIN_PASSWORD_HASH,
-            "device_private_key": device_keys.private_key_pem,
-            "device_public_key": device_jwk,
+            "schema": crate::START_CONFIG_SCHEMA,
+            "admin_password_hash": admin_password_hash_for("devtest"),
             "friend_passcode": "sdfsdfsdf",
             "gateway_type": "PortForward",
             "guest_access": true,
-            "private_key": owner_keys.private_key_pem,
-            "public_key": get_jwk(&owner_keys.public_key_x),
+            "owner_document": owner_document,
             "user_name": "devtest",
             "zone_name": zone_did.to_host_name(),
             "BUCKYOS_ROOT": "/opt/buckyos"
@@ -1633,7 +1684,7 @@ mod tests {
 
     #[test]
     fn test_zone_boot_config() {
-        // Use DevEnvBuilder + create_zone_boot_config_jwt to construct ZoneBootConfig JWT
+        // Use DevEnvBuilder + create_zone_boot_config_jwt to construct ZoneBootDocument JWT
         let builder = new_test_builder("zone_boot_config");
         let owner_keys = TestKeys::devtest_owner();
         let zone_did = DID::new("bns", "devtest");
@@ -1654,11 +1705,11 @@ mod tests {
         let encoded_doc =
             EncodedDocument::from_str(zone_txt_record.boot_config_jwt.clone()).unwrap();
         let zone_boot_config_decoded =
-            ZoneBootConfig::decode(&encoded_doc, Some(&public_key)).unwrap();
+            ZoneBootDocument::decode(&encoded_doc, Some(&public_key)).unwrap();
         println!("zone_boot_config_decoded: {:?}", zone_boot_config_decoded);
 
-        // Construct expected ZoneBootConfig, consistent with logic in create_zone_boot_config_jwt
-        let _expected_zone_boot_config = ZoneBootConfig {
+        // Construct expected ZoneBootDocument, consistent with logic in create_zone_boot_config_jwt
+        let _expected_zone_boot_config = ZoneBootDocument {
             id: None,
             oods: vec![ood],
             sn: sn_host,
@@ -1671,7 +1722,8 @@ mod tests {
         //assert_eq!(expected_zone_boot_config, zone_boot_config_decoded);
     }
 
-    //#[tokio::test]
+    #[tokio::test]
+    #[ignore = "manual: writes the formula SN config into /opt/sn.buckyos.ai"]
     async fn test_create_formula_sn_config() {
         create_formula_sn_config().await;
     }
@@ -1691,7 +1743,7 @@ mod tests {
             "x": "5bUuyWLOKyCre9az_IhJVIuOw8bA0gyKjstcYGHbaPE"
         });
         let _ood_key_jwk: jsonwebtoken::jwk::Jwk = serde_json::from_value(ood_public_key).unwrap();
-        let mut device_config = DeviceConfig::new(
+        let mut device_config = DeviceDocument::new(
             "ood1",
             "5bUuyWLOKyCre9az_IhJVIuOw8bA0gyKjstcYGHbaPE".to_string(),
         );
@@ -1703,7 +1755,7 @@ mod tests {
         let encoded = device_config.encode(Some(&owner_private_key)).unwrap();
         println!("ood encoded: {:?}", encoded);
 
-        let decoded = DeviceConfig::decode(&encoded, Some(&public_key)).unwrap();
+        let decoded = DeviceDocument::decode(&encoded, Some(&public_key)).unwrap();
         println!(
             "ood decoded: {:?}",
             serde_json::to_string(&decoded).unwrap()
@@ -1727,7 +1779,7 @@ mod tests {
         });
         let _gateway_key_jwk: jsonwebtoken::jwk::Jwk =
             serde_json::from_value(gateway_public_key).unwrap();
-        let device_config = DeviceConfig::new(
+        let device_config = DeviceDocument::new(
             "gateway",
             "M3-pAdhs0uFkWmmjdHLBfs494R91QmQeXzCEhEHP-tI".to_string(),
         );
@@ -1738,7 +1790,7 @@ mod tests {
         let encoded = device_config.encode(Some(&owner_private_key)).unwrap();
         println!("gateway encoded: {:?}", encoded);
 
-        let decoded = DeviceConfig::decode(&encoded, Some(&public_key)).unwrap();
+        let decoded = DeviceDocument::decode(&encoded, Some(&public_key)).unwrap();
         println!(
             "gateway decoded: {:?}",
             serde_json::to_string(&decoded).unwrap()
@@ -1756,7 +1808,7 @@ mod tests {
         });
         let _server_key_jwk: jsonwebtoken::jwk::Jwk =
             serde_json::from_value(server_public_key).unwrap();
-        let mut device_config = DeviceConfig::new(
+        let mut device_config = DeviceDocument::new(
             "server1",
             "LBgzvFCD4VqQxTsO2LCZjs9FPVaQV2Dt0Q5W_lr4mr0".to_string(),
         );
@@ -1769,7 +1821,7 @@ mod tests {
         let encoded = device_config.encode(Some(&owner_private_key)).unwrap();
         println!("server encoded: {:?}", encoded);
 
-        let decoded = DeviceConfig::decode(&encoded, Some(&public_key)).unwrap();
+        let decoded = DeviceDocument::decode(&encoded, Some(&public_key)).unwrap();
         println!(
             "server decoded: {:?}",
             serde_json::to_string(&decoded).unwrap()
@@ -1788,7 +1840,7 @@ mod tests {
         let private_key = get_encoding_key(owner_keys.private_key_pem.as_str());
         let public_key = DecodingKey::from_jwk(&public_key_jwk).unwrap();
 
-        let mut owner_config = OwnerConfig::new(
+        let mut owner_config = OwnerDocument::new(
             DID::new("bns", "lzc"),
             "lzc".to_string(),
             "zhicong liu".to_string(),
@@ -1803,7 +1855,7 @@ mod tests {
         let encoded = owner_config.encode(Some(&private_key)).unwrap();
         println!("encoded: {:?}", encoded);
 
-        let decoded = OwnerConfig::decode(&encoded, Some(&public_key)).unwrap();
+        let decoded = OwnerDocument::decode(&encoded, Some(&public_key)).unwrap();
         println!(
             "decoded: {}",
             serde_json::to_string_pretty(&decoded).unwrap()
@@ -1819,5 +1871,30 @@ mod tests {
         let app_list = create_applist().unwrap();
         let app_list_json = serde_json::to_string_pretty(&app_list).unwrap();
         println!("app_list:\n{}", app_list_json);
+    }
+}
+
+#[cfg(test)]
+mod admin_password_hash_tests {
+    use super::*;
+
+    #[test]
+    fn derives_the_legacy_devtest_hash() {
+        assert_eq!(
+            admin_password_hash_for("devtest"),
+            "o8XyToejrbCYou84h/VkF4Tht0BeQQbuX3XKG+8+GQ4="
+        );
+    }
+
+    #[test]
+    fn hash_is_bound_to_the_account_name() {
+        assert_eq!(
+            admin_password_hash_for("alice"),
+            "YaaDqMk7FOSXWcYIEFN0L4mnKOodxgi8spA7TkAkpRI="
+        );
+        assert_ne!(
+            admin_password_hash_for("alice"),
+            admin_password_hash_for("bob")
+        );
     }
 }

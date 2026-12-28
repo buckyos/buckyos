@@ -1,0 +1,22 @@
+body.panel { margin: 0; font: 14px/1.5 system-ui, sans-serif; color: #213835; background: #fffefa; }
+.panel main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 12px; overflow-wrap: anywhere; }
+.panel main * { box-sizing: border-box; min-width: 0; }
+.panel main.compact { padding: 2px; }
+.panel strong { font-size: 17px; }
+.panel :is(button, input, select, textarea) { font: inherit; color: inherit; background: white; border: 1px solid #d3dfdb; border-radius: 7px; padding: 5px 8px; max-width: 100%; }
+.panel button { color: #086458; cursor: pointer; }
+.panel button:hover { border-color: currentColor; }
+.panel button:disabled { opacity: .55; cursor: default; }
+.panel input[type=number] { width: 56px; }
+.panel :is(textarea, p, article, section) { flex-basis: 100%; margin: 0; }
+.panel article { padding: 10px; border: 1px solid #d3dfdb; border-inline-start: 5px solid #086458; border-radius: 10px; }
+.panel article:is([data-state=review], [data-state=partial], [data-state=missing]) { border-inline-start-color: #cc613b; }
+.panel article b { display: block; border-bottom: 1px dashed #d3dfdb; padding-bottom: 6px; margin-bottom: 6px; }
+.panel article button, .panel section button { margin-inline-end: 6px; }
+.panel section label { display: block; margin-top: 10px; }
+.panel section p { margin-bottom: 8px; }
+.panel button[aria-pressed=true] { background: #086458; color: white; }
+.route-editor { padding: 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+.route-editor label { flex: 1 1 180px; min-width: 0; font-size: 13px; }
+.route-editor :is(input, select) { display: block; width: 100%; }
+.route-editor input[type=color] { height: 32px; padding: 1px; }

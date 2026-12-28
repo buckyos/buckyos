@@ -1,0 +1,1012 @@
+use super::{
+    openai_chat_completions_operation_descriptor, AdapterDescriptor, AdapterStatus,
+    ChatCompletionsImmediateExtensions, ChatCompletionsStreamExtensions,
+    ChatCompletionsTokenLimitParameter, CodecCall, CodecRegistration, ExecutionMode, HttpBody,
+    HttpRequest, HttpResponse, OpenAiChatCompletionsCodec, OpenAiChatCompletionsDialect,
+    OperationBinding, OperationCodec, OperationDescriptor, ProtocolError, ProtocolExecution,
+    ProtocolOutput, ProtocolResultValue, OPENAI_AUDIO_SPEECH_OPERATION_ID,
+    OPENAI_CHAT_COMPLETIONS_ADAPTER_ID, OPENAI_PROTOCOL_FAMILY_ID,
+};
+use async_trait::async_trait;
+use buckyos_api::{AiContent, AiRole, AiUsage, AiccCall, ApiType, LlmChatInvokeRequest};
+use reqwest::header::{HeaderMap, CONTENT_TYPE};
+use reqwest::{Method, Url};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub(crate) const OPENROUTER_RERANK_OPERATION_ID: &str = "rerank.create";
+pub(crate) const OPENROUTER_NATIVE_ADAPTER_ID: &str = "openrouter-native";
+pub(crate) const RERANK_ADAPTER_ID: &str = "rerank";
+pub(crate) const LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID: &str = "legacy-openai-chat-completions";
+
+pub(crate) fn openrouter_responses_adapter() -> (AdapterDescriptor, CodecRegistration) {
+    super::derived_responses::responses_dialect_adapter(
+        super::derived_responses::ResponsesDialectKind::OpenRouter,
+    )
+    .expect("OpenRouter Responses adapter must be valid")
+}
+
+/// OpenRouter's own endpoints: speech, images, music through its audio chat
+/// output, decisions and video jobs.
+pub(crate) fn openrouter_native_adapter() -> (AdapterDescriptor, CodecRegistration) {
+    let (openai_operations, _) = super::openai_responses::openai_platform_registration();
+    let speech = openai_operations
+        .get(OPENAI_AUDIO_SPEECH_OPERATION_ID)
+        .expect("OpenAI speech operation must exist")
+        .clone();
+    let music = super::openrouter_media::music_descriptor();
+    let images = super::openrouter_media::image_descriptor();
+    let decisions = super::openrouter_decisions::descriptor();
+    let videos = super::openrouter_videos::descriptor();
+    let mut operation_codecs = vec![
+        super::openrouter_media::speech_codec(speech.clone()),
+        super::openrouter_media::music_codec(music.clone()),
+        Arc::new(super::openrouter_decisions::OpenRouterDecisionsCodec {
+            descriptor: decisions.clone(),
+        }) as Arc<dyn OperationCodec>,
+    ];
+    operation_codecs.extend(super::openrouter_media::image_codecs(images.clone()));
+    (
+        AdapterDescriptor {
+            protocol_family_id: "openrouter".to_owned(),
+            protocol_adapter_id: OPENROUTER_NATIVE_ADAPTER_ID.to_owned(),
+            interface_generation: "v1".to_owned(),
+            base_adapter_id: None,
+            status: AdapterStatus::Stable,
+            custom_provider_selectable: false,
+            default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+            probe: None,
+            credential: super::AdapterCredentialContract::bearer(),
+            operations: [speech, music, images, decisions, videos.clone()]
+                .into_iter()
+                .map(|operation| (operation.operation_id.clone(), operation))
+                .collect(),
+        },
+        CodecRegistration {
+            operation_codecs,
+            native_task_codecs: vec![Arc::new(super::openrouter_videos::OpenRouterVideoCodec {
+                descriptor: videos,
+            })],
+        },
+    )
+}
+
+/// The `/rerank` endpoint Cohere and Jina defined and aggregators and
+/// self-hosted inference servers implement.
+pub(crate) fn rerank_adapter() -> (AdapterDescriptor, CodecRegistration) {
+    let descriptor = rerank_descriptor();
+    (
+        AdapterDescriptor {
+            protocol_family_id: RERANK_ADAPTER_ID.to_owned(),
+            protocol_adapter_id: RERANK_ADAPTER_ID.to_owned(),
+            interface_generation: "v1".to_owned(),
+            base_adapter_id: None,
+            status: AdapterStatus::Stable,
+            custom_provider_selectable: false,
+            default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+            probe: None,
+            credential: super::AdapterCredentialContract::bearer(),
+            operations: BTreeMap::from([(descriptor.operation_id.clone(), descriptor.clone())]),
+        },
+        CodecRegistration {
+            operation_codecs: vec![Arc::new(RerankCodec { descriptor })],
+            native_task_codecs: Vec::new(),
+        },
+    )
+}
+
+fn rerank_descriptor() -> OperationDescriptor {
+    OperationDescriptor {
+        operation_id: OPENROUTER_RERANK_OPERATION_ID.to_owned(),
+        bindings: vec![OperationBinding::new(
+            ApiType::Rerank,
+            [ExecutionMode::Immediate],
+        )],
+        supports_cancel: false,
+        supports_webhook: false,
+        max_request_bytes: 32 * 1024 * 1024,
+        max_response_bytes: 64 * 1024 * 1024,
+    }
+}
+
+#[derive(Clone)]
+struct RerankCodec {
+    descriptor: OperationDescriptor,
+}
+
+#[async_trait]
+impl OperationCodec for RerankCodec {
+    fn descriptor(&self) -> &OperationDescriptor {
+        &self.descriptor
+    }
+
+    fn api_type(&self) -> ApiType {
+        ApiType::Rerank
+    }
+
+    fn execution_modes(&self) -> BTreeSet<ExecutionMode> {
+        BTreeSet::from([ExecutionMode::Immediate])
+    }
+
+    fn encode(&self, call: &CodecCall<'_>) -> ProtocolResultValue<HttpRequest> {
+        call.context.validate()?;
+        call.input
+            .validate_for(self.descriptor.binding(call.api_type)?)?;
+        let AiccCall::Rerank(request) = &call.input.canonical_request else {
+            return Err(ProtocolError::invalid_request(
+                "rerank codec received the wrong canonical request",
+            ));
+        };
+        let model = call
+            .input
+            .resolved_parameters
+            .get("provider_model_id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| ProtocolError::invalid_request("missing resolved provider_model_id"))?;
+        let documents = request
+            .documents
+            .iter()
+            .map(|document| {
+                let text = document.text.as_deref().ok_or_else(|| {
+                    ProtocolError::new(
+                        super::ProtocolErrorKind::UnsupportedOperation,
+                        "text rerank requires inline document text",
+                    )
+                })?;
+                Ok(Value::String(text.to_owned()))
+            })
+            .collect::<ProtocolResultValue<Vec<_>>>()?;
+        let mut body = Map::from_iter([
+            ("model".to_owned(), Value::String(model.to_owned())),
+            ("query".to_owned(), Value::String(request.query.clone())),
+            ("documents".to_owned(), Value::Array(documents)),
+        ]);
+        if let Some(top_n) = request.n {
+            body.insert("top_n".to_owned(), Value::from(top_n));
+        }
+        let mut url = Url::parse(&call.context.base_url)
+            .map_err(|_| ProtocolError::invalid_configuration("rerank base URL is invalid"))?;
+        let base = url.path().trim_end_matches('/').to_owned();
+        url.set_path(&format!("{base}/rerank"));
+        let mut wire = HttpRequest::new(Method::POST, url.to_string());
+        wire.headers
+            .insert(CONTENT_TYPE, "application/json".parse().unwrap());
+        call.context
+            .credential
+            .as_ref()
+            .ok_or_else(|| {
+                ProtocolError::new(
+                    super::ProtocolErrorKind::Authentication,
+                    "rerank requires a resolved credential",
+                )
+            })?
+            .apply(&mut wire.headers)?;
+        wire.body = HttpBody::Json(Value::Object(body));
+        wire.timeout = Some(call.context.limits.request_timeout);
+        wire.max_request_bytes = Some(self.descriptor.max_request_bytes);
+        wire.max_response_bytes = Some(self.descriptor.max_response_bytes);
+        Ok(wire)
+    }
+
+    async fn decode(&self, response: HttpResponse) -> ProtocolResultValue<ProtocolExecution> {
+        if !response.status.is_success() {
+            return Err(rerank_http_error(&response));
+        }
+        let value: Value = response.json(self.descriptor.max_response_bytes)?;
+        let results = value
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ProtocolError::invalid_response("rerank results are missing"))?
+            .iter()
+            .map(|result| {
+                let index = result
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| ProtocolError::invalid_response("rerank index is missing"))?;
+                let score = result
+                    .get("relevance_score")
+                    .and_then(Value::as_f64)
+                    .filter(|score| score.is_finite())
+                    .ok_or_else(|| ProtocolError::invalid_response("rerank score is invalid"))?;
+                let mut out = json!({
+                    "index": index,
+                    "id": index.to_string(),
+                    "score": score,
+                });
+                // Optional: Cohere sends it only with `return_documents`, llama-server never; the caller matches the
+                // results to its documents by `index`.
+                if let Some(document) = result.get("document").and_then(Value::as_object) {
+                    out["document"] = json!({"id":index.to_string(),"text":document.get("text")});
+                }
+                Ok(out)
+            })
+            .collect::<ProtocolResultValue<Vec<_>>>()?;
+        let usage = value.get("usage").map(|usage| AiUsage {
+            input_tokens: None,
+            output_tokens: None,
+            total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
+            request_units: usage.get("search_units").and_then(Value::as_u64),
+            ..AiUsage::default()
+        });
+        Ok(ProtocolExecution::Immediate(ProtocolOutput {
+            value: json!({"results":results}),
+            usage,
+            artifacts: Vec::new(),
+        }))
+    }
+}
+
+fn rerank_http_error(response: &HttpResponse) -> ProtocolError {
+    let parsed: Option<Value> = serde_json::from_slice(&response.body).ok();
+    let provider_code = parsed
+        .as_ref()
+        .and_then(|value| value.pointer("/error/code"))
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| value.to_string())
+        });
+    let provider_message = parsed
+        .as_ref()
+        .and_then(|value| value.pointer("/error/message"))
+        .and_then(Value::as_str)
+        .unwrap_or("rerank request failed");
+    let kind = super::protocol_error_kind_from_http_status(response.status);
+    ProtocolError::new(kind, format!("rerank: {provider_message}"))
+        .with_provider_code(provider_code)
+        .with_request_id(Some(response.request_id.clone()))
+        .with_retry_after(response.retry_after)
+}
+
+/// Chat Completions as compatible vendors and local inference servers
+/// implement it, rather than as OpenAI documents it: the output cap is
+/// `max_tokens`, thinking travels as `reasoning_content` (or `reasoning`) in
+/// both directions, `cached_tokens` may sit at the top of `usage`, a response
+/// may omit `object`, and the common thinking switches are accepted. Which of
+/// them a Provider sends is up to its rules.
+pub(crate) fn legacy_openai_chat_completions_adapter() -> (AdapterDescriptor, CodecRegistration) {
+    let (mut descriptor, registration) = derived_adapter(
+        LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+        Arc::new(LegacyChatCompletionsDialect),
+    );
+    descriptor.custom_provider_selectable = true;
+    descriptor.probe = Some(super::AdapterProbe::new(
+        super::DEFAULT_CLIENT_BASE_URL,
+        "chat/completions",
+    ));
+    (descriptor, registration)
+}
+
+#[derive(Debug)]
+struct LegacyChatCompletionsDialect;
+
+impl OpenAiChatCompletionsDialect for LegacyChatCompletionsDialect {
+    fn token_limit_parameter(&self) -> ChatCompletionsTokenLimitParameter {
+        ChatCompletionsTokenLimitParameter::MaxTokens
+    }
+
+    fn allows_unmapped_message_content(&self, role: AiRole, content: &AiContent) -> bool {
+        role == AiRole::Assistant && matches!(content, AiContent::Thinking { .. })
+    }
+
+    fn transform_resolved_parameter(
+        &self,
+        name: &str,
+        value: &Value,
+    ) -> ProtocolResultValue<Option<(String, Value)>> {
+        let valid = match name {
+            "enable_thinking" | "preserve_thinking" => value.is_boolean(),
+            "prompt_cache_key" => nonempty_string(value),
+            "thinking" => valid_ecosystem_thinking(value),
+            _ => return Ok(None),
+        };
+        if !valid {
+            return Err(ProtocolError::invalid_request(format!(
+                "Chat Completions parameter `{name}` has an invalid value"
+            )));
+        }
+        Ok(Some((name.to_owned(), value.clone())))
+    }
+
+    fn transform_request(
+        &self,
+        request: &LlmChatInvokeRequest,
+        body: &mut Map<String, Value>,
+        _headers: &mut HeaderMap,
+        context: &super::CodecContext,
+    ) -> ProtocolResultValue<()> {
+        restore_assistant_state(request, body, false, &context.state_coordinate)
+    }
+
+    fn transform_immediate_response(
+        &self,
+        response: &mut Map<String, Value>,
+    ) -> ProtocolResultValue<ChatCompletionsImmediateExtensions> {
+        if !response.contains_key("object") {
+            response.insert(
+                "object".to_owned(),
+                Value::String("chat.completion".to_owned()),
+            );
+        }
+        reasoning_from_response(response, "")
+    }
+
+    fn transform_stream_chunk(
+        &self,
+        chunk: &mut Map<String, Value>,
+    ) -> ProtocolResultValue<ChatCompletionsStreamExtensions> {
+        reasoning_from_stream(chunk)
+    }
+
+    fn allows_stream_options_opt_out(&self) -> bool {
+        true
+    }
+}
+
+/// `{"type": "enabled" | "disabled" | "adaptive", ...}`; the other fields
+/// are each vendor's own.
+fn valid_ecosystem_thinking(value: &Value) -> bool {
+    value
+        .as_object()
+        .and_then(|object| object.get("type"))
+        .and_then(Value::as_str)
+        .is_some_and(|kind| matches!(kind, "enabled" | "disabled" | "adaptive"))
+}
+
+fn derived_adapter(
+    adapter_id: &str,
+    dialect: Arc<dyn OpenAiChatCompletionsDialect>,
+) -> (AdapterDescriptor, CodecRegistration) {
+    let operation = openai_chat_completions_operation_descriptor();
+    let llm_codec =
+        OpenAiChatCompletionsCodec::with_dialect_and_api_type(Arc::clone(&dialect), ApiType::Llm);
+    let vision_ocr_codec = OpenAiChatCompletionsCodec::with_dialect_and_api_type(
+        Arc::clone(&dialect),
+        ApiType::VisionOcr,
+    );
+    let vision_caption_codec =
+        OpenAiChatCompletionsCodec::with_dialect_and_api_type(dialect, ApiType::VisionCaption);
+    (
+        AdapterDescriptor {
+            protocol_family_id: OPENAI_PROTOCOL_FAMILY_ID.to_owned(),
+            protocol_adapter_id: adapter_id.to_owned(),
+            interface_generation: "v1".to_owned(),
+            base_adapter_id: Some(OPENAI_CHAT_COMPLETIONS_ADAPTER_ID.to_owned()),
+            status: AdapterStatus::Stable,
+            custom_provider_selectable: false,
+            default_base_url: super::DEFAULT_CLIENT_BASE_URL.to_owned(),
+            probe: None,
+            credential: super::AdapterCredentialContract::bearer(),
+            operations: BTreeMap::from([(operation.operation_id.clone(), operation)]),
+        },
+        CodecRegistration {
+            operation_codecs: vec![
+                Arc::new(llm_codec),
+                Arc::new(vision_ocr_codec),
+                Arc::new(vision_caption_codec),
+            ],
+            native_task_codecs: Vec::new(),
+        },
+    )
+}
+
+fn restore_assistant_state(
+    request: &LlmChatInvokeRequest,
+    body: &mut Map<String, Value>,
+    allow_partial: bool,
+    target: &buckyos_api::ProviderStateCoordinate,
+) -> ProtocolResultValue<()> {
+    let wire_messages = body
+        .get_mut("messages")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| ProtocolError::invalid_configuration("encoded messages are missing"))?;
+    if wire_messages.len() != request.messages.len() {
+        return Err(ProtocolError::invalid_configuration(
+            "encoded message count changed before dialect transform",
+        ));
+    }
+    for (canonical, wire) in request.messages.iter().zip(wire_messages) {
+        if canonical.role != AiRole::Assistant {
+            continue;
+        }
+        let wire = wire.as_object_mut().ok_or_else(|| {
+            ProtocolError::invalid_configuration("encoded assistant message is not an object")
+        })?;
+        for content in &canonical.content {
+            match content {
+                AiContent::Thinking {
+                    text: Some(text), ..
+                } if !text.is_empty() => {
+                    wire.insert("reasoning_content".to_owned(), Value::String(text.clone()));
+                }
+                AiContent::ProviderState { source, value, .. }
+                    if super::provider_state_is_native(source, target) =>
+                {
+                    if !allow_partial {
+                        continue;
+                    }
+                    let partial =
+                        value
+                            .get("partial")
+                            .and_then(Value::as_bool)
+                            .ok_or_else(|| {
+                                ProtocolError::invalid_request(
+                                    "Kimi ProviderState must contain boolean `partial`",
+                                )
+                            })?;
+                    wire.insert("partial".to_owned(), Value::Bool(partial));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reasoning_from_response(
+    response: &mut Map<String, Value>,
+    _provider: &str,
+) -> ProtocolResultValue<ChatCompletionsImmediateExtensions> {
+    let Some(message) = first_choice_part_mut(response, "message")? else {
+        return Ok(ChatCompletionsImmediateExtensions::default());
+    };
+    let text = take_optional_string(message, &["reasoning_content", "reasoning"])?;
+    let provider_metadata = message.remove("reasoning_details");
+    let mut content = Vec::new();
+    if text.is_some() || provider_metadata.is_some() {
+        content.push(AiContent::Thinking {
+            source: buckyos_api::ProviderStateCoordinate::unbound(),
+            summary: None,
+            text,
+            provider_metadata: provider_metadata.clone(),
+        });
+    }
+    if let Some(Value::Object(details)) = response.get_mut("usage") {
+        if let Some(cached_tokens) = details.remove("cached_tokens") {
+            let prompt_details = details
+                .entry("prompt_tokens_details")
+                .or_insert_with(|| Value::Object(Map::new()));
+            let prompt_details = prompt_details.as_object_mut().ok_or_else(|| {
+                ProtocolError::invalid_response(
+                    "prompt_tokens_details must be an object when cached_tokens is present",
+                )
+            })?;
+            prompt_details.insert("cached_tokens".to_owned(), cached_tokens);
+        }
+    }
+    Ok(ChatCompletionsImmediateExtensions {
+        content,
+        usage: None,
+    })
+}
+
+fn reasoning_from_stream(
+    chunk: &mut Map<String, Value>,
+) -> ProtocolResultValue<ChatCompletionsStreamExtensions> {
+    let Some(delta) = first_choice_part_mut(chunk, "delta")? else {
+        return Ok(ChatCompletionsStreamExtensions::default());
+    };
+    let thinking_delta = take_optional_string(delta, &["reasoning_content", "reasoning"])?;
+    Ok(ChatCompletionsStreamExtensions {
+        thinking_delta,
+        content: Vec::new(),
+        usage: None,
+    })
+}
+
+fn first_choice_part_mut<'a>(
+    root: &'a mut Map<String, Value>,
+    part: &str,
+) -> ProtocolResultValue<Option<&'a mut Map<String, Value>>> {
+    let Some(choices) = root.get_mut("choices") else {
+        return Ok(None);
+    };
+    let choices = choices
+        .as_array_mut()
+        .ok_or_else(|| ProtocolError::invalid_response("choices must be an array"))?;
+    let Some(choice) = choices.first_mut() else {
+        return Ok(None);
+    };
+    let choice = choice
+        .as_object_mut()
+        .ok_or_else(|| ProtocolError::invalid_response("choice must be an object"))?;
+    match choice.get_mut(part) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_object_mut().map(Some).ok_or_else(|| {
+            ProtocolError::invalid_response(format!("choice {part} must be an object"))
+        }),
+    }
+}
+
+fn take_optional_string(
+    object: &mut Map<String, Value>,
+    names: &[&str],
+) -> ProtocolResultValue<Option<String>> {
+    let mut result = None;
+    for name in names {
+        let Some(value) = object.remove(*name) else {
+            continue;
+        };
+        match value {
+            Value::String(value) if !value.is_empty() && result.is_none() => result = Some(value),
+            Value::String(_) | Value::Null => {}
+            _ => {
+                return Err(ProtocolError::invalid_response(format!(
+                    "{name} must be a string or null"
+                )));
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn nonempty_string(value: &Value) -> bool {
+    value.as_str().is_some_and(|value| !value.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{
+        CodecContext, CodecInput, CodecLimits, CodecRegistry, HttpBody, HttpResponse,
+        ResolvedCredential, OPENAI_CHAT_COMPLETIONS_OPERATION_ID,
+    };
+    use buckyos_api::{
+        AiMessage, AiccCall, ApiType, LlmChatInvokeRequest, RerankDocument, RerankRequest,
+    };
+    use bytes::Bytes;
+    use reqwest::StatusCode;
+    use std::time::Duration;
+
+    /// The production registry; `derived` replaces the registered client of
+    /// the same ID when it is not registered there.
+    fn registry_with(derived: (AdapterDescriptor, CodecRegistration)) -> CodecRegistry {
+        let mut registry = crate::protocol::builtin_codecs_for_test();
+        if registry.adapter(&derived.0.protocol_adapter_id).is_none() {
+            registry.register_derived(derived.0, derived.1).unwrap();
+        }
+        registry
+    }
+
+    fn input(parameters: BTreeMap<String, Value>) -> CodecInput {
+        CodecInput {
+            canonical_request: AiccCall::ChatCompletionsCreate(LlmChatInvokeRequest::new(
+                "ignored@provider",
+                vec![AiMessage::text(AiRole::User, "hello")],
+            )),
+            resolved_parameters: BTreeMap::from([(
+                "provider_model_id".to_owned(),
+                Value::String("model".to_owned()),
+            )])
+            .into_iter()
+            .chain(parameters)
+            .collect(),
+        }
+    }
+
+    fn context() -> CodecContext {
+        CodecContext {
+            state_namespace: None,
+            base_url: "https://example.test/v1".to_owned(),
+            state_coordinate: buckyos_api::ProviderStateCoordinate {
+                provider_profile_id: "test".into(),
+                adapter_type: "openai-chat-completions".into(),
+                origin_provider: "test".into(),
+                origin_model: "test-model".into(),
+            },
+            credential: Some(ResolvedCredential::bearer("secret://test", "secret").unwrap()),
+            resources: BTreeMap::new(),
+            limits: CodecLimits {
+                request_timeout: Duration::from_secs(30),
+                max_request_bytes: 1024 * 1024,
+                max_response_bytes: 1024 * 1024,
+            },
+        }
+    }
+
+    #[test]
+    fn all_dialects_declare_and_register_one_way_base_reuse() {
+        let legacy = legacy_openai_chat_completions_adapter();
+        assert_eq!(
+            legacy.0.base_adapter_id.as_deref(),
+            Some(OPENAI_CHAT_COMPLETIONS_ADAPTER_ID)
+        );
+        assert!(registry_with(legacy)
+            .adapter(LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID)
+            .is_some());
+    }
+
+    #[test]
+    fn openrouter_accepts_only_typed_routing_options() {
+        let registry = registry_with(openrouter_responses_adapter());
+        let request = registry
+            .encode(
+                super::super::OPENROUTER_RESPONSES_ADAPTER_ID,
+                super::super::OPENAI_RESPONSES_OPERATION_ID,
+                ApiType::Llm,
+                &input(BTreeMap::from([(
+                    "provider".to_owned(),
+                    json!({"order": ["Anthropic", "OpenAI"]}),
+                )])),
+                &context(),
+            )
+            .unwrap();
+        assert_eq!(request.url, "https://example.test/v1/responses");
+        assert!(!request.headers.contains_key("x-openrouter-metadata"));
+        assert!(!request.headers.contains_key("x-openrouter-title"));
+        let HttpBody::Json(body) = request.body else {
+            panic!()
+        };
+        assert!(body.get("input").is_some());
+        assert!(body.get("messages").is_none());
+        assert_eq!(body["provider"]["order"][0], "Anthropic");
+
+        assert!(registry
+            .encode(
+                super::super::OPENROUTER_RESPONSES_ADAPTER_ID,
+                super::super::OPENAI_RESPONSES_OPERATION_ID,
+                ApiType::Llm,
+                &input(BTreeMap::from([("provider".to_owned(), json!("any"))])),
+                &context(),
+            )
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn openrouter_rerank_uses_native_endpoint_and_official_result_shape() {
+        let registry = registry_with(openrouter_responses_adapter());
+        let mut rerank_context = context();
+        rerank_context.base_url = "https://openrouter.ai/api/v1".to_owned();
+        let input = CodecInput {
+            canonical_request: AiccCall::Rerank(RerankRequest::new(
+                "cohere/rerank-v3.5@openrouter-main",
+                "capital of France".to_owned(),
+                vec![RerankDocument {
+                    id: "doc-paris".to_owned(),
+                    text: Some("Paris is the capital of France.".to_owned()),
+                    resource: None,
+                    metadata: None,
+                }],
+            )),
+            resolved_parameters: BTreeMap::from([(
+                "provider_model_id".to_owned(),
+                json!("cohere/rerank-v3.5"),
+            )]),
+        };
+        let request = registry
+            .encode(
+                RERANK_ADAPTER_ID,
+                OPENROUTER_RERANK_OPERATION_ID,
+                ApiType::Rerank,
+                &input,
+                &rerank_context,
+            )
+            .unwrap();
+        assert_eq!(request.url, "https://openrouter.ai/api/v1/rerank");
+        let HttpBody::Json(body) = request.body else {
+            panic!("expected JSON body")
+        };
+        assert_eq!(
+            body["documents"],
+            json!(["Paris is the capital of France."])
+        );
+
+        let ProtocolExecution::Immediate(output) = registry
+            .decode(
+                RERANK_ADAPTER_ID,
+                OPENROUTER_RERANK_OPERATION_ID,
+                ApiType::Rerank,
+                HttpResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: Bytes::from_static(br#"{"results":[{"document":{"text":"Paris is the capital of France."},"index":0,"relevance_score":0.98}],"usage":{"search_units":1,"total_tokens":8}}"#),
+                    request_id: "rerank-1".to_owned(),
+                    retry_after: None,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected immediate rerank output")
+        };
+        assert_eq!(output.value["results"][0]["index"], 0);
+        assert_eq!(output.value["results"][0]["score"], 0.98);
+        assert_eq!(output.usage.unwrap().request_units, Some(1));
+
+        // llama-server's `/v1/rerank` (and Cohere without `return_documents`): no `document`, only the index.
+        let ProtocolExecution::Immediate(output) = registry
+            .decode(
+                RERANK_ADAPTER_ID,
+                OPENROUTER_RERANK_OPERATION_ID,
+                ApiType::Rerank,
+                HttpResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: Bytes::from_static(br#"{"model":"qwen3-reranker-0.6b","object":"list","usage":{"prompt_tokens":20,"total_tokens":20},"results":[{"index":1,"relevance_score":0.91},{"index":0,"relevance_score":-3.2}]}"#),
+                    request_id: "rerank-2".to_owned(),
+                    retry_after: None,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected immediate rerank output")
+        };
+        assert_eq!(output.value["results"][0], json!({"index": 1, "id": "1", "score": 0.91}));
+        assert!(output.value["results"][1].get("document").is_none());
+    }
+
+    #[tokio::test]
+    async fn openrouter_rerank_maps_caller_errors_as_non_retriable() {
+        let registry = registry_with(openrouter_responses_adapter());
+        for (status, expected_kind) in [
+            (
+                StatusCode::BAD_REQUEST,
+                super::super::ProtocolErrorKind::InvalidRequest,
+            ),
+            (
+                StatusCode::UNAUTHORIZED,
+                super::super::ProtocolErrorKind::Authentication,
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                super::super::ProtocolErrorKind::Authentication,
+            ),
+        ] {
+            let error = registry
+                .decode(
+                    RERANK_ADAPTER_ID,
+                    OPENROUTER_RERANK_OPERATION_ID,
+                    ApiType::Rerank,
+                    HttpResponse {
+                        status,
+                        headers: HeaderMap::new(),
+                        body: Bytes::from_static(
+                            br#"{"error":{"code":400,"message":"request rejected"}}"#,
+                        ),
+                        request_id: "rerank-error".to_owned(),
+                        retry_after: None,
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, expected_kind);
+            let mapped: buckyos_api::AiccError = error.into();
+            assert!(!mapped.retriable);
+        }
+    }
+
+    #[test]
+    fn legacy_chat_maps_token_thinking_and_cache_extensions() {
+        for (adapter_id, adapter, parameter) in [(
+            LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+            legacy_openai_chat_completions_adapter(),
+            ("prompt_cache_key", json!("session-1")),
+        )] {
+            let registry = registry_with(adapter);
+            let mut codec_input = input(BTreeMap::from([
+                ("thinking".to_owned(), json!({"type": "enabled"})),
+                (parameter.0.to_owned(), parameter.1),
+            ]));
+            if let AiccCall::ChatCompletionsCreate(request) = &mut codec_input.canonical_request {
+                request.max_output_tokens = Some(64);
+            }
+            let request = registry
+                .encode(
+                    adapter_id,
+                    OPENAI_CHAT_COMPLETIONS_OPERATION_ID,
+                    ApiType::Llm,
+                    &codec_input,
+                    &context(),
+                )
+                .unwrap();
+            let HttpBody::Json(body) = request.body else {
+                panic!()
+            };
+            assert_eq!(body["max_tokens"], 64);
+            assert_eq!(body["thinking"]["type"], "enabled");
+            assert!(body.get("max_completion_tokens").is_none());
+        }
+
+        for (adapter_id, adapter, parameter) in [(
+            LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+            legacy_openai_chat_completions_adapter(),
+            ("prompt_cache_key", json!("  ")),
+        )] {
+            assert!(registry_with(adapter)
+                .encode(
+                    adapter_id,
+                    OPENAI_CHAT_COMPLETIONS_OPERATION_ID,
+                    ApiType::Llm,
+                    &input(BTreeMap::from([(parameter.0.to_owned(), parameter.1)])),
+                    &context(),
+                )
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_chat_passes_vendor_thinking_fields_and_rejects_unknown_modes() {
+        let encode = |thinking: Value| {
+            registry_with(legacy_openai_chat_completions_adapter()).encode(
+                LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                OPENAI_CHAT_COMPLETIONS_OPERATION_ID,
+                ApiType::Llm,
+                &input(BTreeMap::from([("thinking".to_owned(), thinking)])),
+                &context(),
+            )
+        };
+        let request = encode(json!({"type": "enabled", "keep": "all"})).unwrap();
+        let HttpBody::Json(body) = request.body else {
+            panic!()
+        };
+        assert_eq!(body["thinking"], json!({"type": "enabled", "keep": "all"}));
+        for thinking in [
+            json!({"type": "on"}),
+            json!("enabled"),
+            json!({"keep": "all"}),
+        ] {
+            assert!(encode(thinking).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_chat_replays_reasoning_and_normalizes_cached_usage() {
+        let registry = registry_with(legacy_openai_chat_completions_adapter());
+        let mut call_context = context();
+        call_context.state_coordinate.adapter_type =
+            LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID.to_string();
+        let mut codec_input = input(BTreeMap::new());
+        if let AiccCall::ChatCompletionsCreate(request) = &mut codec_input.canonical_request {
+            request.messages.push(AiMessage::new(
+                AiRole::Assistant,
+                vec![
+                    AiContent::Text {
+                        text: "draft".to_owned(),
+                    },
+                    AiContent::Thinking {
+                        source: call_context.state_coordinate.clone(),
+                        summary: None,
+                        text: Some("prior reasoning".to_owned()),
+                        provider_metadata: None,
+                    },
+                ],
+            ));
+        }
+        let request = registry
+            .encode(
+                LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                OPENAI_CHAT_COMPLETIONS_OPERATION_ID,
+                ApiType::Llm,
+                &codec_input,
+                &call_context,
+            )
+            .unwrap();
+        let HttpBody::Json(body) = request.body else {
+            panic!()
+        };
+        assert!(body["messages"][1].get("partial").is_none());
+        assert_eq!(body["messages"][1]["reasoning_content"], "prior reasoning");
+
+        let mut response = json!({
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "answer", "reasoning_content": "thought"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7, "cached_tokens": 2}
+        });
+        let extensions = LegacyChatCompletionsDialect
+            .transform_immediate_response(response.as_object_mut().unwrap())
+            .unwrap();
+        assert!(matches!(
+            &extensions.content[0],
+            AiContent::Thinking { text: Some(text), .. } if text == "thought"
+        ));
+        assert_eq!(extensions.content.len(), 1);
+        assert_eq!(response["object"], "chat.completion");
+        assert_eq!(
+            response.pointer("/usage/prompt_tokens_details/cached_tokens"),
+            Some(&json!(2))
+        );
+    }
+
+    #[test]
+    fn legacy_chat_stream_options_opt_out_is_explicit() {
+        let encode = |parameters: BTreeMap<String, Value>| {
+            let mut codec_input = input(parameters);
+            if let AiccCall::ChatCompletionsCreate(request) = &mut codec_input.canonical_request {
+                request.execution_mode = buckyos_api::AiccExecutionMode::Stream;
+            }
+            let request = registry_with(legacy_openai_chat_completions_adapter())
+                .encode(
+                    LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                    OPENAI_CHAT_COMPLETIONS_OPERATION_ID,
+                    ApiType::Llm,
+                    &codec_input,
+                    &context(),
+                )
+                .unwrap();
+            let HttpBody::Json(body) = request.body else {
+                panic!()
+            };
+            body
+        };
+        assert_eq!(
+            encode(BTreeMap::new())["stream_options"],
+            json!({"include_usage": true})
+        );
+        let body = encode(BTreeMap::from([(
+            "stream_options".to_owned(),
+            json!(false),
+        )]));
+        assert!(body.get("stream_options").is_none());
+        assert_eq!(body["stream"], true);
+    }
+
+    #[tokio::test]
+    async fn legacy_chat_replays_decoded_reasoning_for_tool_continuation() {
+        let registry = registry_with(legacy_openai_chat_completions_adapter());
+        let ProtocolExecution::Immediate(output) = registry
+            .decode(
+                LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                OPENAI_CHAT_COMPLETIONS_OPERATION_ID,
+                ApiType::Llm,
+                HttpResponse {
+                    status: StatusCode::OK,
+                    headers: HeaderMap::new(),
+                    body: Bytes::from_static(
+                        br#"{"id":"chatcmpl-qwen","object":"chat.completion","created":1770000000,"model":"kimi/kimi-k3","choices":[{"index":0,"message":{"role":"assistant","content":null,"reasoning_content":"inspect the weather","tool_calls":[{"id":"call-1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"completion_tokens":8,"total_tokens":12}}"#,
+                    ),
+                    request_id: "qwen-tool-1".to_owned(),
+                    retry_after: None,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected immediate output")
+        };
+        let mut assistant: AiMessage =
+            serde_json::from_value(output.value["message"].clone()).unwrap();
+        assert!(assistant.content.iter().any(|content| matches!(
+            content,
+            AiContent::Thinking { text: Some(text), .. } if text == "inspect the weather"
+        )));
+        let call_context = context();
+        for content in &mut assistant.content {
+            if let AiContent::Thinking { source, .. } = content {
+                *source = call_context.state_coordinate.clone();
+            }
+        }
+        let mut codec_input = input(BTreeMap::new());
+        if let AiccCall::ChatCompletionsCreate(request) = &mut codec_input.canonical_request {
+            request.messages.push(assistant);
+            request.messages.push(AiMessage::new(
+                AiRole::Tool,
+                vec![AiContent::tool_result_text("call-1", "sunny", false)],
+            ));
+        }
+        let request = registry
+            .encode(
+                LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+                OPENAI_CHAT_COMPLETIONS_OPERATION_ID,
+                ApiType::Llm,
+                &codec_input,
+                &call_context,
+            )
+            .unwrap();
+        let HttpBody::Json(body) = request.body else {
+            panic!("expected JSON request")
+        };
+        assert_eq!(
+            body["messages"][1]["reasoning_content"], "inspect the weather",
+            "{body}"
+        );
+        assert_eq!(body["messages"][1]["tool_calls"][0]["id"], "call-1");
+        assert_eq!(body["messages"][2]["tool_call_id"], "call-1");
+    }
+}

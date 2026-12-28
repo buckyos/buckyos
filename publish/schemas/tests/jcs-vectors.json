@@ -1,0 +1,157 @@
+{
+  "description": "RFC 8785 (JCS) vectors for named objects (aiws-scene-template-schema-todo S2): cyfs-ndn (serde_jcs), the aiworkspace core (canonical.rs) and the websdk (canonicalize) must give exactly `canonical` and `obj_id` (<obj_type>:sha256 of canonical). Regenerate with AIWS_REGEN=1 cargo test -p aiworkspace-store --test scene.",
+  "vectors": [
+    {
+      "canonical": "{}",
+      "name": "empty object",
+      "obj_id": "jobj:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "obj_type": "jobj",
+      "value": {}
+    },
+    {
+      "canonical": "{\"a\":1,\"b\":2,\"c\":{\"x\":true,\"y\":null,\"z\":[]}}",
+      "name": "key order",
+      "obj_id": "jobj:3fb99d2cff1c8d99accf8d7ccd6a71945125fb63e5c985e9218807bd2070d3e8",
+      "obj_type": "jobj",
+      "value": {
+        "a": 1,
+        "b": 2,
+        "c": {
+          "x": true,
+          "y": null,
+          "z": []
+        }
+      }
+    },
+    {
+      "canonical": "{\"A\":6,\"e\":2,\"z\":5,\"é\":1,\"😀\":3,\"דּ\":4}",
+      "name": "key order by UTF-16 code units",
+      "obj_id": "jobj:d00ac9a6094124d3a10a4e77636940716f567631c60ea61808738b2e4159daad",
+      "obj_type": "jobj",
+      "value": {
+        "A": 6,
+        "e": 2,
+        "z": 5,
+        "é": 1,
+        "דּ": 4,
+        "😀": 3
+      }
+    },
+    {
+      "canonical": "{\"data\":{\"name\":\"京都 · Kyōto €😀\",\"quote\":\"\\\"\\\\\\n\\t\\u0001 \"},\"schema\":\"https://ndn.buckyos.org/schemas/team-trip/v0.json\"}",
+      "name": "unicode text",
+      "obj_id": "team-trip:c555909ed5c8fdff97f16a6c2b902fad353073cfdd1e852cf9e42316b88a44fe",
+      "obj_type": "team-trip",
+      "value": {
+        "data": {
+          "name": "京都 · Kyōto €😀",
+          "quote": "\"\\\n\t\u0001 "
+        },
+        "schema": "https://ndn.buckyos.org/schemas/team-trip/v0.json"
+      }
+    },
+    {
+      "canonical": "{\"big\":1e+21,\"bigger\":1.5e+300,\"lat\":34.9858,\"max_int\":9007199254740991,\"neg\":-9007199254740991,\"neg_float\":-12.5,\"small\":5e-7,\"tenth\":0.1,\"third\":0.3333333333333333,\"zero\":0}",
+      "name": "large and small numbers",
+      "obj_id": "jobj:b0362ac2a92f9a3d918d87411d9ce2b6fdec5aa66189443f70cc06ddfac257c2",
+      "obj_type": "jobj",
+      "value": {
+        "big": 1e+21,
+        "bigger": 1.5e+300,
+        "lat": 34.9858,
+        "max_int": 9007199254740991,
+        "neg": -9007199254740991,
+        "neg_float": -12.5,
+        "small": 5e-7,
+        "tenth": 0.1,
+        "third": 0.3333333333333333,
+        "zero": 0
+      }
+    },
+    {
+      "canonical": "[[],[{}],[1,[2,[3]]],\"x\"]",
+      "name": "nested arrays",
+      "obj_id": "jobj:12057ff393624fbe917fe46bc50b07939fc6b7e4eef1fa01fa1a04d693fe34d3",
+      "obj_type": "jobj",
+      "value": [
+        [],
+        [
+          {}
+        ],
+        [
+          1,
+          [
+            2,
+            [
+              3
+            ]
+          ]
+        ],
+        "x"
+      ]
+    },
+    {
+      "canonical": "{\"data\":{\"dates\":{\"end_date\":\"2027-04-07\",\"start_date\":\"2027-04-03\"},\"destination\":{\"address\":\"Shimogyo-ku, Kyoto\",\"country\":\"JP\",\"geo\":{\"lat\":34.9858,\"lon\":135.7588},\"name\":\"Kyoto\"},\"lodging\":[{\"address\":\"Karasuma-dori, Kyoto\",\"geo\":{\"lat\":34.9853,\"lon\":135.7588},\"name\":\"Hotel Granvia Kyoto\"},{\"name\":\"Ryokan Yoshida-sanso\"}],\"members\":[{\"name\":\"Maya\",\"user_id\":\"maya\"},{\"did\":\"did:bns:tom\",\"email\":\"tom@example.com\",\"name\":\"Tom\"},{\"name\":\"Grandma Sato\"}],\"notes\":[{\"kind\":\"diet\",\"member\":\"Tom\",\"text\":\"No shellfish\"},{\"kind\":\"mobility\",\"member\":\"Grandma Sato\",\"text\":\"Avoid long stairs\"}]},\"schema\":\"https://ndn.buckyos.org/schemas/team-trip/v0.json\"}",
+      "name": "a scene instance",
+      "obj_id": "team-trip:964e41a7a4650cfcaaaee514c999f40040404f60cb956b6e5c421916e5422d26",
+      "obj_type": "team-trip",
+      "value": {
+        "data": {
+          "dates": {
+            "end_date": "2027-04-07",
+            "start_date": "2027-04-03"
+          },
+          "destination": {
+            "address": "Shimogyo-ku, Kyoto",
+            "country": "JP",
+            "geo": {
+              "lat": 34.9858,
+              "lon": 135.7588
+            },
+            "name": "Kyoto"
+          },
+          "lodging": [
+            {
+              "address": "Karasuma-dori, Kyoto",
+              "geo": {
+                "lat": 34.9853,
+                "lon": 135.7588
+              },
+              "name": "Hotel Granvia Kyoto"
+            },
+            {
+              "name": "Ryokan Yoshida-sanso"
+            }
+          ],
+          "members": [
+            {
+              "name": "Maya",
+              "user_id": "maya"
+            },
+            {
+              "did": "did:bns:tom",
+              "email": "tom@example.com",
+              "name": "Tom"
+            },
+            {
+              "name": "Grandma Sato"
+            }
+          ],
+          "notes": [
+            {
+              "kind": "diet",
+              "member": "Tom",
+              "text": "No shellfish"
+            },
+            {
+              "kind": "mobility",
+              "member": "Grandma Sato",
+              "text": "Avoid long stairs"
+            }
+          ]
+        },
+        "schema": "https://ndn.buckyos.org/schemas/team-trip/v0.json"
+      }
+    }
+  ]
+}

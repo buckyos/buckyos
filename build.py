@@ -112,12 +112,43 @@ def resolve_filebrowser_image(arch: str) -> str:
     return match.group(1)
 
 
-def default_docker_images() -> tuple[str, str]:
+def installed_buckyos_root() -> Path:
+    root = os.environ.get("BUCKYOS_ROOT")
+    if root:
+        return Path(root).expanduser()
+    if platform.system() == "Windows":
+        return Path(r"C:\buckyos")
+    return Path("/opt/buckyos")
+
+
+def local_paios_overrides(buckyos_root: Path) -> dict[str, str]:
+    """Image repos that $BUCKYOS_ROOT/etc/devenv.json points node_daemon at (local builds)."""
+    try:
+        config = json.loads((buckyos_root / "etc" / "devenv.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(config, dict):
+        return {}
+    return {
+        key: value.strip()
+        for key, value in config.items()
+        if key in ("aios", "exttool") and isinstance(value, str) and value.strip()
+    }
+
+
+def default_docker_images() -> list[str]:
+    """Images a dev install needs locally. node_daemon never pulls the paios
+    worker/ExtTool images; it uses <repo>:latest-<arch> as found."""
     arch = normalized_arch()
-    return (
-        "paios/aios:latest",
-        resolve_filebrowser_image(arch),
-    )
+    overrides = local_paios_overrides(installed_buckyos_root())
+    images = []
+    for name in ("aios", "exttool"):
+        if name in overrides:
+            print(f"Using local {name} image {overrides[name]}:latest-{arch} (etc/devenv.json); not pulling.", flush=True)
+            continue
+        images.append(f"paios/{name}:latest-{arch}")
+    images.append(resolve_filebrowser_image(arch))
+    return images
 
 
 def json_string_fragment(value: str) -> str:
@@ -259,6 +290,17 @@ def docker_available() -> bool:
     return shutil.which("docker") is not None
 
 
+def docker_command() -> list[str]:
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        probe = subprocess.run(["docker", "version"], check=False, text=True, capture_output=True)
+        if "permission denied" in probe.stderr:
+            print("This user cannot reach the Docker socket; docker commands run through sudo", flush=True)
+            if subprocess.run(["sudo", "true"], check=False).returncode != 0:
+                raise RuntimeError("Docker access needs sudo on this machine, and sudo was refused")
+            return ["sudo", "docker"]
+    return ["docker"]
+
+
 def ensure_docker_images(args: argparse.Namespace) -> None:
     print_step("Docker")
     if args.skip_docker:
@@ -271,7 +313,8 @@ def ensure_docker_images(args: argparse.Namespace) -> None:
             "If you plan to debug Jarvis Agent, keep docker stopped."
         )
 
-    docker_info = run_command(["docker", "info"], check=False, capture_output=True)
+    docker = docker_command()
+    docker_info = run_command([*docker, "info"], check=False, capture_output=True)
     if docker_info.returncode != 0:
         message = (
             "docker daemon is not running or not reachable.\n"
@@ -284,13 +327,13 @@ def ensure_docker_images(args: argparse.Namespace) -> None:
         raise RuntimeError(message)
 
     for image in default_docker_images():
-        inspect_result = run_command(["docker", "image", "inspect", image], check=False, capture_output=True)
+        inspect_result = run_command([*docker, "image", "inspect", image], check=False, capture_output=True)
         if inspect_result.returncode == 0 and not args.refresh_images:
             print(f"Image already present: {image}", flush=True)
             continue
 
         print(f"Pulling docker image: {image}", flush=True)
-        pull_result = run_command(["docker", "pull", image], check=False)
+        pull_result = run_command([*docker, "pull", image], check=False)
         if pull_result.returncode == 0:
             continue
 
@@ -334,7 +377,7 @@ def ensure_repos(args: argparse.Namespace) -> None:
 
         print(f"Cloning {name} into {path}", flush=True)
         path.parent.mkdir(parents=True, exist_ok=True)
-        run_command(["git", "clone", url, str(path)])
+        run_command(["git", "clone", "--branch", "main", url, str(path)])
 
 
 def build_current_repo() -> None:
@@ -351,7 +394,7 @@ def build_cyfs_gateway() -> None:
         raise RuntimeError(f"missing cyfs-gateway source directory: {gateway_src}")
 
     run_command(["uv", "run", "buckyos-build.py"], cwd=gateway_src)
-    run_command(["uv", "run", "buckyos-install.py"], cwd=gateway_src)
+    run_command(["uv", "run", "buckyos-install.py", "--app=cyfs-gateway"], cwd=gateway_src)
 
 
 def start_buckyos() -> None:

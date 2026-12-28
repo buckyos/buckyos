@@ -1,175 +1,87 @@
-# BuckyOS Beta2 (0.6.0) 发布！
+# BuckyOS Beta2.2 (0.7.1)
 
-Beta2 是 BuckyOS 在 AI 时代的一次大更新，主要新增功能如下：
+[English](README.md) | **简体中文** | [Français](README_fr.md)
 
-- 两个新的内核组件：`kmsgqueue` + `kevent`，配合使用可以实现高性能的分布式事件通知
-- 新增了完整的 BuckyOS Desktop WebUI
-- 完成 [OpenDAN](https://github.com/fiatrete/OpenDAN-Personal-AI-OS) 的移植（使用 Rust 重新实现）
-  - 内置 Agent Jarvis
-  - 提供了 UI-Session <-> WorkSession 的基础体系
-  - 实现 Agent-Behavior Loop，相比 skills 能更准确地支持一些“行为模式”
-  - 基于“意图引擎”重新设计 Agent Tool，并完成了必要的元工具实现
-  - 升级了 Agent Memory 系统，使用 `set_memory` + `topic` 组合，同时支持自动 memory 查询/压缩，以及 Agent 基于文件系统的手工查找
-  - 支持基于 TODO List 的 SubAgent 体系
-  - 提供 Runtime Sandbox，Agent 之间可以完全可控地隔离
-- 新增 AI Computer Center，统一实现集群 AI 能力管理和模型路由
-- 新增 Msg Center，对 DID 实体提供统一的 Message Inbox/Outbox 管理，为规划中的两个默认应用 Message Hub 和 Home Station 提供底层支持
-  - Msg Center 支持 Msg Tunnel 扩展（已完整支持 Telegram API）
-- 新增 Workflow 引擎，支持 Agent-Human-Loop，并作为 Agent 意图引擎的底层（*该组件目前在开发中）
-- 完全重构了 ndn-lib 的 Named Store 存储层
-- 重新实现 repo-service，从过去的“app 源”升级为通用的“数字内容管理与分发基础服务”
-- 已经完成了 CYFS（基于 `cyfs://` 的分布式文件系统）的内核开发，计划在 Beta3 启用
-- cyfs-gateway 也有多处更新，丰富了 Server 配置，进一步增强了 process-chain 的能力
-- BuckyOS 的集群路由 process-chain 已重写，更加模块化，能够支持更丰富的网关安全能力，从源头保护系统安装
-- Rtcp 协议安全升级中，计划在 Beta2 的前两次迭代中完成
-- 支持虚拟机管理，并可以把虚拟机分配给 Agent 使用（*该功能目前开发中）
-- 调度器支持 Function Instance，取代原规划的 OPTask（*该功能目前开发中）
-- BuckyOS TypeScript SDK 成为一等公民，将得到和 Rust SDK 相同的功能（*进行中）
-  - 开发者可以选择 TypeScript 或 Rust 来开发 BuckyOS Native App
-- 增加了支持 Harness Engineering 的基础设施，我们会在这个版本完全切换到 AI-Native 的开发工作流
+BuckyOS 是一个开源的个人 AI 操作系统，将你的设备、应用、数据和 AI Agent 整合到一个 **Zone** 中，构成由你掌控的个人云。
 
-**加入我们的征程吧！欢迎随时提交 issue 或 pull request！让我们共同构建下一代分布式 Personal AI 操作系统！**
+当前源码面向 **Beta2.2 / 0.7.1**。从第一个公开发布版 0.7.0 起，可以直接覆盖安装升级到新版本。早于 0.7.0 的预发布版本需要先卸载再安装。
 
-Beta2 首个版本发布后，我们将进入快速迭代状态，期望每周都有带来用户体验改进的版本发布。
+## 文档
 
-内核方向，我们正在以“第一个商用级、Zero OP 的个人分布式私有云”为目标，推进数据可靠性和系统自恢复相关的工作。该版本规划为 Beta3，计划在 4 月底发布。
+| | |
+| --- | --- |
+| [架构设计](doc/zh_CN/README.md)（`doc/`） | BuckyOS 是怎么设计的：协议层、内核、框架服务、应用与 AI OS。从[概述](doc/zh_CN/overview.md)读起。 |
+| [开发者文档](sdk/zh_CN/README.md)（`sdk/`） | 给第三方开发者：[快速了解 BuckyOS](sdk/zh_CN/buckyos-in-brief.md)、[搭建开发环境](sdk/zh_CN/dev-environment.md)、[选择 App 类型](sdk/zh_CN/app-types.md)、[部署与运维](sdk/zh_CN/enterprise/README.md)。 |
+
+两者都先用中文写，再译成英文和法文。各模块的内部设计文档在 [`design/`](design/README.md)（中文，可能滞后于代码）；贡献者的工作流程见 [`harness/`](harness/README.md) 和 [`AGENTS.md`](AGENTS.md)。
+
+## Beta2.2 的主要功能
+
+- **Web Desktop 与 Control Panel**：统一的桌面环境，支持应用窗口、设置、用户与 Agent 管理、AI Center、Task Center 和应用管理。
+- **FileBrowser 与 Preview**：内置文件浏览和预览界面。FileBrowser 通过 `nfs-server` 执行文件操作，后台复制任务由 Task Manager 管理。
+- **MessageHub 与 Message Center**：内置消息应用，以 `msg-center` 为后端，支持会话历史、附件、已读状态，以及会话归档、恢复和删除。服务层提供基于 DID 的收发箱、联系人、自托管群组、原生消息通信和 Telegram 通道。
+- **OpenDAN 与 Jarvis**：OpenDAN 是基于 Rust 的 Agent Runtime，支持可配置的会话类别与行为循环、记忆和工作区工具、消息与事件路由、任务委派，以及请求人工输入。Jarvis 是系统内置的 Agent 模板，以带版本号的 `.pikg` 应用包交付，提示词、行为配置和翻译资源位于 [`src/apps/jarvis_agent/agent`](src/apps/jarvis_agent/agent)。
+- **AI Compute Center（AICC）**：提供服务商与模型管理、逻辑模型路由、用量日志，以及文本和媒体能力的适配器。桌面中的 AI Center 提供相应的管理界面。
+- **Workflow 与 Task Manager**：支持工作流定义与运行、计划任务、任务进度与控制，以及人工审批或介入。Workflow 和 OpenDAN 与 Task Manager、`kevent` 集成，交换任务状态更新。
+- **应用交付与 SDK/CLI**：支持 `.pikg` 包、经过校验的安装计划、按用户区分的应用实例和网关路由。见 [App 类型](sdk/zh_CN/app-types.md)。TypeScript SDK 与 `buckyos` CLI 一起构建并随系统分发；Rust 服务使用 `buckyos-api`。
+- **系统基础设施**：`system-config`、调度器和 `node-daemon` 管理系统目标状态与部署；`verify-hub` 和 RBAC 负责登录与授权。`kmsg` 和 `kevent` 提供消息与事件通知，`repo-service` 和命名对象存储支持内容交付。
+- **开发工作流**：包含各平台的构建与打包流水线、本地开发验证（DV）测试，以及 [`harness/`](harness/README.md) 中的贡献者指南。
+
+### 当前限制与进行中的工作
+
+Beta2.2 仍在持续完善。服务或界面的存在并不代表所有规划能力均已完成：
+
+- 当前运行的 Workflow 服务将定义、运行状态和对象存储保存在内存中。计划任务定义已镜像到 Task Manager，但工作流的持久化恢复，以及 `func::*` 到调度器的调用链路仍待完成。
+- 调度器已有 FunctionObject/Thunk 支持，但核心中仍保留 OPTask，尚未完成用 Function Instance 替代 OPTask 的计划。
+- Telegram 是当前仓库已实现的外部消息通道。Lark 和其他外部通道仍属于后续工作。
+
+**欢迎提交 issue 和 pull request，一起构建下一代个人 AI 操作系统。**
 
 ## 开始使用
 
-首先获取活跃代码：
-[https://github.com/buckyos/buckyos/discussions/70](https://github.com/buckyos/buckyos/discussions/70)
+开发 Windows 版时，官方推荐在 Windows 上构建和调试。日常使用 Linux 的贡献者也可以[交叉编译 Windows x64 Lite 开发包](sdk/zh_CN/dev-windows-cross-build.md)，只在测试时使用 Windows 虚拟机。
 
-从源码安装是了解 BuckyOS 的好方法，也是迈向贡献的第一步。BuckyOS 支持在 macOS / Linux / Windows 上完成构建。
+要在 Linux 构建机上生成节点程序、Docker 镜像、安装包或 Windows 开发包，见[在 Linux 上构建 BuckyOS 全部产物](sdk/zh_CN/dev-linux-build.md)。构建机可以不安装或启动 BuckyOS。
 
-```bash
-git clone https://github.com/buckyos/buckyos.git
-```
-
-clone 完成后，先安装 `uv`。仓库根目录现在带有 `pyproject.toml`，因此主开发脚本可以直接通过 `uv run` 拉起 `buckyos-devkit`，不需要先手工创建项目 venv：
-
-如果本机还没准备好开发环境，可以先执行 `python3 devenv.py`。脚本会按当前平台安装 `uv`、`deno`、`tmux` 以及其他基础依赖。
-
-如果是在 Linux 非 root 环境，或不希望脚本执行 sudo/root 级修改，可以使用 user mode：
+下面是在 macOS 或 Linux 上得到一个本地开发 Zone 的最短路径。依赖要求、Windows、其他配置组以及每一步做了什么，见[搭建开发环境](sdk/zh_CN/dev-environment.md)。
 
 ```bash
-python3 devenv.py --user
-export BUCKYOS_ROOT="$PWD/.dev_buckyos"
-```
-
-user mode 会尽量安装用户态工具，并输出仍需管理员权限的操作提示，例如系统包、Docker、`/opt/buckyos`、低端口 `setcap` 等。只想检查环境、不修改机器状态时，可以执行 `python3 devenv.py --doctor`。
-
-```bash
+# 把几个仓库克隆到同一个父目录（main 分支）
+git clone --branch main https://github.com/buckyos/buckyos.git
+git clone --branch main https://github.com/buckyos/cyfs-gateway.git
 cd buckyos
-uv run src/buckyos-build.py --skip-web
+python3 devenv.py            # 准备 Rust、Node.js/pnpm、Deno、uv、Docker 等构建依赖
 ```
 
-开始构建：构建前可以参考 `devenv.py` 搭建环境。我们主要依赖 `Rust 工具链、Node.js + pnpm、Python 3.12、uv、Deno、tmux、docker.io`。安装成功后执行下面命令开始构建。
-
-### Step 1. 构建 cyfs-gateway
-
-目前 BuckyOS 依赖 cyfs-gateway，因此在运行前需要先从源码构建 cyfs-gateway：
+`devenv.py` 把 uv 和 Deno 装在你的主目录下，运行它的那个终端还找不到它们。新开一个终端，进入放这两个仓库的目录，再继续：
 
 ```bash
-cd ~/
-git clone https://github.com/buckyos/cyfs-gateway.git
+# 构建并安装 cyfs-gateway
 cd cyfs-gateway/src
-uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git" buckyos-build
-uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git" buckyos-install --all
+uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-build
+uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --app=cyfs-gateway
+
+# 构建 BuckyOS
+cd ../../buckyos/src
+uv run buckyos-build.py
+
+# 拉取 Agent 和脚本应用运行用的工作镜像，BuckyOS 不会自己拉取（ARM64 上是 latest-aarch64）
+sudo docker pull paios/aios:latest-amd64
+
+# 安装并启动预配置的开发 Zone
+uv run start.py --all
+uv run check.py --wait 60
 ```
 
-### Step 2. 构建并更新 buckyos rootfs
+`start.py --all` 是全新安装：删除并重新生成配置、身份、日志和缓存。`data/` 和 `storage/` 下的用户数据会保留，除非加 `--wipe-data`。之后要装上新的构建产物并重启，用不带参数的 `uv run start.py`。开发 Zone 是 `test.buckyos.io`，所有者是 `devtest`；怎么打开和登录见[搭建开发环境](sdk/zh_CN/dev-environment.md)。
 
-回到 BuckyOS 目录，执行下面命令：
-
-```bash
-cd buckyos/src
-uv run ./buckyos-build.py
-uv run ./buckyos-install.py --all
-```
-
-`uv run ./buckyos-build.py` 有意设计为不只是纯编译命令。它会先运行 devkit 的 `buckyos-build`，然后运行 `buckyos-update`，把最新构建结果复制到已安装的 BuckyOS rootfs 中，通常 macOS/Linux 下是 `/opt/buckyos`，Windows 下是 `%APPDATA%\buckyos`。VM 相关开发脚本依赖这个 rootfs 保持最新；Linux VM 流程也可以通过更新后的 rootfs 直接使用交叉编译结果。
-
-首次源码安装，或需要完整刷新已安装 rootfs 的数据、配置和模块布局时，请保留 `buckyos-install.py --all` 这一步。BuckyOS 已安装后的日常开发中，`uv run ./buckyos-build.py` 通常就是“编译并更新已安装 rootfs”的常用命令。
-
-如果 BuckyOS 已经在运行，`buckyos-build.py` 可能会尝试覆盖正在运行的二进制，例如 `bin/node-daemon/node_daemon`。更新已安装产物前应先停止本机 runtime。当前过渡期里，`src/stop.py` 只是按已知进程名 kill，不会停用 host service manager 或 keepalive launcher，因此被服务管理的 `node_daemon` 可能会自动拉起。后续替代路径是 `buckycli node stop` / `buckycli node restart`，但这组命令仍在验证中。
-
-如果开发机器上同时安装了 BuckyOS Desktop 版本，需要特别小心。源码开发 rootfs 和 Desktop 管理的 BuckyOS runtime 可能争用同一个 rootfs、服务注册、端口和运行进程。新的 `buckycli node ...` 命令设计上会识别并处理常见冲突，但更稳妥的工作方式是把源码开发环境和 BuckyOS Desktop 测试环境分开。例如把 Desktop 版本跑在独立 VM 中，把宿主机留给源码开发。
-
-### Step 3. 启动 buckyos
-
-首次安装：
-
-```bash
-cd src && uv run ./start.py --reinstall release
-```
-
-源码安装不会自动将 BuckyOS 加入自启服务。后续如需手工启动，请执行：
-
-```bash
-cd src && uv run ./start.py
-```
-
-**注意：千万不要再次执行上面的 `uv run ./start.py --reinstall release`，这会导致系统被 soft reset。**
-
-`start.py` 里实际执行的是下面命令，你可以手工把该命令加入当前系统的自启服务列表：
-
-```bash
-sudo /opt/buckyos/bin/node-daemon/node_daemon --enable_active
-```
-
-#### 常见坑点与排查（过渡期）
-
-- **经常需要 `cargo update`**：尤其是新环境或依赖锁漂移时。
-- **`make_config.py` 依赖 `buckycli`**：通常需要先在 buckyos 的 `src/` 目录执行 `uv run ./buckyos-build.py && uv run ./buckyos-install.py --all`，确保 `buckycli` 就绪。
-- **不要手工 kill 一个由服务管理的 `node_daemon` 后就认为它会保持停止**：launchd、systemd 或 Windows keepalive 任务都可能自动重新拉起它。应使用与启动方式匹配的 BuckyOS stop/uninstall 路径。
-- **除非明确管理 runtime，否则不要把源码开发环境和 BuckyOS Desktop 混在同一台机器上**：两者可能同时触碰相同的已安装 rootfs 和 host service 状态。把 Desktop 放在 VM 里是更低摩擦的推荐做法。
-
-### 源码目录的常用脚本
-
-- 下面脚本只进行 Rust 部分的构建：
-
-```bash
-cd src
-uv run ./buckyos-build.py --skip-web
-```
-
-Rust 构建成功后仍会更新已安装 rootfs；`--skip-web` 只是跳过 Web UI 构建。
-
-- 下面脚本只更新编译产物并启动 `/opt/buckyos`：
-
-```bash
-cd src
-uv run ./start.py
-```
-
-- 下面脚本基于指定的配置组重装 BuckyOS：
-
-```bash
-cd src
-uv run ./start.py --reinstall $group_name
-```
-
-如果 `group_name` 为空，则使用空配置文件启动 BuckyOS，此时进入待激活状态。
-
-目前系统带有几组常用配置文件：
-
-- `release`（正式环境，使用 buckyos.ai 的 SN 设施）
-- `dev`（无 SN 的开发测试配置，不依赖任何本机外组件）
-- `alice.ood1`、`bob.ood1`、`charlie.ood1`：3 个预设身份，均使用计划部署到虚拟测试环境的 `devtests.org` 环境
-- `sn`：虚拟测试环境中的 SN
+在 Mac 上，先启动 Docker Desktop，`docker pull` 前面不加 `sudo`。在没有容器运行时的 Mac 上，跳过拉取镜像这一步，给 `start.py --all` 加上 `--edition lite`。Lite 版不运行容器，只能装静态网页应用和 Deno 脚本应用。
 
 ## BuckyOS 的愿景
 
 - `Internet is BuckyOS`：通过新的去中心化（也必然是开源的）基础设施，构建新的 dApp 生态。应用之间的信息将更加互联，模块化更好，也更适合 AI。它能够支持构建比今天复杂一个数量级的应用，同时将构建和运行成本再降低一个数量级。（生产力提升 100 倍）
 - 互联网的基础设施不可以被公司掌握。去中心化的基础设施可以彻底消除平台税和不公平的平台规则。通过 Token 机制，让基础平台被开发者、传教者、所有用户和资本共同拥有，分享税收，并共同协定更公平的平台规则。
 - `kill app` 的底层逻辑是“通过 LLM 解决信息筛选的匮乏”。用 AI 来构建信息是少部分人的需求，用 AI 来筛选信息则是所有人都需要的。AI 运用常识帮助用户筛选其接收的信息，解决当今社会的信息茧房问题。用户使用后效果明显，对社会有正面意义。对 AI 行业来说，通过 CYFS 链接所有用户的 KnowledgeBase 形成的语义网络，也能帮助 LLM 在实时、准确的信息基础上得到更好的结果。
-
-### 了解更多 BuckyOS 内容
-
-- BuckyOS 架构设计（敬请期待）
-- Hello BuckyOS!（敬请期待）
-- BuckyOS dApp 开发者手册（敬请期待）
-- BuckyOS 贡献者指南（敬请期待）
 
 ## 下一代 GPL：创建全新开源协作模型
 
@@ -203,11 +115,16 @@ SourceDAO 是基于以上理念构建的开源 DAO 智能合约。更多详情�
 
 #### 2026
 
-- **0.6.0 Beta2：** 2.5%（2026 年 Q1，本次发布，迭代开发中）
-- **0.7.0 Beta3：** 2.5%（计划于 2026 年 4 月底发布）
+- **0.6.0 Beta2：** 4%（2026 年 4 月已完成）
+- **0.7.0 Beta2.2：** 7.5%（计划于 2026 年 10 月 15 日正式上线）
+- **0.8.0 Beta3：** 2.5%（完整的分布式内核版本，计划于 2026 年底上线）
+
+**0.8.0 / Beta3** 的目标是交付完整的分布式内核，计划于 2026 年底上线。相关工作包括分布式存储集成、备份恢复、数据可靠性和系统自恢复。
 
 ## 许可证
 
-BuckyOS 是一个自由、开源、去中心化的系统，鼓励厂商基于 BuckyOS 构建商业产品，促进公平竞争。我们的许可选择旨在实现生态系统共赢、保持去中心化核心、保护贡献者利益，并构建一个可持续的生态系统。我们采用双许可证模式：一方面是基于 LGPL 的传统许可，要求内核修改需遵守 GPL（允许封闭源代码应用，但这些应用不能成为核心系统组件）；另一方面是基于 SourceDAO 的许可。当发行 DAO Token 的组织使用 BuckyOS 时，必须根据该许可证向 BuckyOS DAO 捐出一部分 Token。
+BuckyOS 自有代码采用 GNU Affero General Public License 第 3 版（仅此版本，`AGPL-3.0-only`），全文见 [LICENSE](LICENSE)。buckyos-base、cyfs-ndn、cyfs-gateway、WebSDK、开发与安装工具等公开关联仓库的自有代码采用 Apache-2.0。第三方组件保留各自的许可证与版权声明，见 [NOTICE](NOTICE)。
 
-目前还没有完全符合我们需求的许可证，因此在 DEMO 阶段我们暂时使用 BSD 许可证。我认为当 PoC 完成后，我们肯定会准备好正式的许可证。
+分发二进制时，应提供适用许可证要求的对应源码与构建材料。通过网络提供修改后的 BuckyOS 服务时，应依 AGPLv3 第 13 条向交互用户提供该版本的对应源码。发行目录与扩展工具源码包的说明见[许可证与发行材料](doc/zh_CN/licensing.md)。
+
+SourceDAO 描述社区治理方式；AGPL 授权不附加 Token 捐赠条件。

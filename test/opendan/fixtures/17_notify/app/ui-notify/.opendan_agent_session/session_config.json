@@ -1,0 +1,125 @@
+{
+  "schema": "opendan.session_config/7",
+  "config_rev": 1,
+  "session": {
+    "session_id": "ui-notify",
+    "agent_did": "did:bns:jarvis.alice",
+    "kind": "ui",
+    "class": "ui",
+    "created_at_ms": 1795768552646,
+    "created_by": {
+      "principal": "app:app2@alice",
+      "via": "app"
+    },
+    "driver": {
+      "principal": "app:app2@alice"
+    },
+    "route_key": "did:bns:jarvis.alice/dm%3Adid%3Abns%3Aalice",
+    "objective": "chat with alice",
+    "end_condition": {
+      "type": "max_turns",
+      "detail": {
+        "n": 18446744073709551615
+      }
+    },
+    "input_policy": "any",
+    "acl": {
+      "agent_access": "full"
+    },
+    "policy": {
+      "completion": "natural",
+      "wait_user_msg": "allowed",
+      "observe": "events_and_active",
+      "load_hints": true,
+      "max_process_depth": 4,
+      "max_sub_sessions": 4,
+      "max_session_depth": 2,
+      "tick_secs": 30,
+      "tick_max_secs": 600,
+      "runtime_view": "chat"
+    }
+  },
+  "prompt": {
+    "llm_context": {
+      "tools": {
+        "enabled": true
+      }
+    },
+    "history_render": {
+      "drop_kinds": [
+        "created",
+        "turn_started",
+        "input_batch",
+        "decide",
+        "compaction",
+        "input_rejected",
+        "event_dropped",
+        "turn_ended"
+      ]
+    }
+  },
+  "runtime": {
+    "requirement": {},
+    "frozen": {
+      "runtime_id": "private",
+      "connector": {
+        "type": "native"
+      },
+      "revision": 0,
+      "selected_by": "private",
+      "caps": {
+        "os": "linux",
+        "arch": "x86_64",
+        "shell": "bash",
+        "desktop": false,
+        "baseline": "extended"
+      },
+      "grant": {
+        "ops": [
+          "open_stream",
+          "describe",
+          "exec",
+          "read",
+          "write",
+          "edit",
+          "mkdir",
+          "stat",
+          "rename",
+          "remove",
+          "computer_inspect",
+          "computer_observe",
+          "computer_act",
+          "query",
+          "cancel"
+        ],
+        "roots": [],
+        "computer": "none"
+      }
+    }
+  },
+  "subscriptions": [
+    {
+      "id": "_notify",
+      "mode": "semi",
+      "source": {
+        "type": "system",
+        "id": "notify"
+      }
+    }
+  ],
+  "channels": {
+    "inputs": [
+      {
+        "kind": "kmsg",
+        "id": "q",
+        "queue": "app2::alice::opendan.session.d259f588ce00fc2763d2d8ea497e12dd3be1cf0a8d416d4695621b7e1444d0df",
+        "subscriber": "opendan.d259f588ce00fc2763d2d8ea497e12dd3be1cf0a8d416d4695621b7e1444d0df"
+      }
+    ],
+    "outbound": {
+      "to": "did:bns:alice",
+      "kind": "chat"
+    },
+    "wake_event": "/opendan/jarvis.alice/session/ui-notify/input"
+  }
+}

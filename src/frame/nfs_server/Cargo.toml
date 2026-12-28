@@ -1,0 +1,67 @@
+[package]
+license-file.workspace = true
+license.workspace = true
+name = "nfs_server"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+anyhow = { workspace = true }
+buckyos-sqlite-schema.workspace = true
+tokio = { workspace = true }
+axum = { workspace = true }
+futures = { workspace = true }
+futures-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+rusqlite = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+base64 = { workspace = true }
+rand = { workspace = true }
+percent-encoding = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+uuid = { workspace = true }
+walkdir = "2.5"
+buckyos-kit = { workspace = true }
+buckyos-api = { path = "../../kernel/buckyos-api" }
+name-lib = { workspace = true }
+ndn-lib = { workspace = true }
+named_store = { workspace = true }
+bucket_store = { workspace = true }
+s3_gateway = { workspace = true }
+ndn-toolkit = { workspace = true }
+reqwest = { workspace = true }
+url = { workspace = true }
+async-trait = { workspace = true }
+rbac = { workspace = true }
+kRPC = { workspace = true }
+buckyos-http-server = { workspace = true }
+http-body-util = { workspace = true }
+pbkdf2 = "0.12"
+hmac = "0.12"
+zip = { workspace = true }
+encoding_rs = { workspace = true }
+chardetng = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
+xz2 = { workspace = true }
+bzip2 = { workspace = true }
+zstd = { workspace = true }
+sevenz-rust2 = { workspace = true }
+sysinfo = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+sevenz-rust2 = { workspace = true, features = ["compress"] }
+reqwest = { workspace = true }
+jsonwebtoken = { workspace = true }
+chrono = { workspace = true }

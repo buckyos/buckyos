@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:npr="https://www.npr.org/rss/" xmlns:nprml="https://api.npr.org/nprml" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:media="http://search.yahoo.com/mrss/" version="2.0">
+  <channel>
+    <title>NPR Topics: News</title>
+    <link>https://www.npr.org/templates/story/story.php?storyId=1001</link>
+    <description>Breaking news, top national and world stories, politics, business and culture from NPR. Catch up on demand with NPR News Now, Up First and Consider This.</description>
+    <language>en</language>
+    <copyright>Copyright 2024 NPR - For Personal Use Only</copyright>
+    <generator>Story API Shim 1.2.24</generator>
+    <lastBuildDate>Sun, 29 Nov 2026 22:10:28 -0500</lastBuildDate>
+    <image>
+      <url>https://media.npr.org/images/podcasts/primary/npr_generic_image_300.jpg?s=200</url>
+      <title>NPR Topics: News</title>
+      <link>https://www.npr.org/sections/news/</link>
+    </image>
+    <item>
+      <title>Spain&apos;s conservative party wins, but will need far-right to govern</title>
+      <description>A far-right party is poised to play a key role in deciding who controls Spain&apos;s government following what many see as the most contentious election in recent memory.</description>
+      <pubDate>Sun, 29 Nov 2026 17:23:49 -0500</pubDate>
+      <link>https://www.npr.org/2026/11/29/nx-s1-6054932/spains-far-right-to-form-a-coalition-with-conservatives</link>
+      <guid>https://www.npr.org/2026/11/29/nx-s1-6054932/spains-far-right-to-form-a-coalition-with-conservatives</guid>
+      <content:encoded><![CDATA[<img src='https://npr.brightspotcdn.com/dims3/default/strip/false/crop/6000x4000+0+0/resize/6000x4000!/quality/85/format/webp/?url=https%3A%2F%2Fnpr-production-npr.s3.us-east-1.amazonaws.com%2Fbrightspot%2F98%2Fad%2Fb423c7314e2e826beeb2c6849b05%2Fap26333778215758.jpg' alt='Supporters of Spain's far-right Vox party celebrate early election results of the general election in Madrid, Spain, Sunday, Nov. 29, 2026.'/><p>A far-right party is poised to play a key role in deciding who controls Spain's government following what many see as the most contentious election in recent memory.</p><p>(Image credit: Manu Fernandez)</p><img src='https://media.npr.org/include/images/tracking/npr-rss-pixel.png?story=nx-s1-6054932' />]]></content:encoded>
+      <dc:creator>Miguel Macias</dc:creator>
+    </item>
+<item>
+      <title>Storms expected to affect travel for some as millions head home after Thanksgiving</title>
+      <description>Stormy weather is forecast for one of the busiest periods of the year for travel, with the TSA saying it will screen three million people at U.S. airports on Sunday alone.</description>
+      <pubDate>Sun, 29 Nov 2026 13:18:29 -0500</pubDate>
+      <link>https://www.npr.org/2026/11/29/nx-s1-6057169/storms-post-thanksgiving-holiday-travel-weather</link>
+      <guid>https://www.npr.org/2026/11/29/nx-s1-6057169/storms-post-thanksgiving-holiday-travel-weather</guid>
+      <content:encoded><![CDATA[<img src='https://npr.brightspotcdn.com/dims3/default/strip/false/crop/3498x2332+0+0/resize/3498x2332!/quality/85/format/webp/?url=https%3A%2F%2Fnpr-production-npr.s3.us-east-1.amazonaws.com%2Fbrightspot%2F42%2Fba%2Fb98d6d7c4273addda3dac8e899a6%2Fap26329792588583.jpg' alt='United Airlines jetliner is serviced for departure from the A Concourse of Denver International Airport in Denver, Wednesday, Nov. 25, 2026.'/><p>Stormy weather is forecast for one of the busiest periods of the year for travel, with the TSA saying it will screen three million people at U.S. airports on Sunday alone.</p><p>(Image credit: David Zalubowski)</p><img src='https://media.npr.org/include/images/tracking/npr-rss-pixel.png?story=nx-s1-6057169' />]]></content:encoded>
+      <dc:creator>Chandelis Duster</dc:creator>
+    </item>
+<item>
+      <title>College Board says hackers likely used AI to access student accounts</title>
+      <description>The SAT administrator said hackers likely used AI tools to get into systems students use to open accounts and apply for financial aid, accessing names and emails of some users.</description>
+      <pubDate>Sun, 29 Nov 2026 11:32:50 -0500</pubDate>
+      <link>https://www.npr.org/2026/11/29/nx-s1-6057155/college-board-hackers-ai-access-student-accounts</link>
+      <guid>https://www.npr.org/2026/11/29/nx-s1-6057155/college-board-hackers-ai-access-student-accounts</guid>
+      <content:encoded><![CDATA[<img src='https://npr.brightspotcdn.com/dims3/default/strip/false/crop/4667x3111+0+0/resize/4667x3111!/quality/85/format/webp/?url=https%3A%2F%2Fnpr-production-npr.s3.us-east-1.amazonaws.com%2Fbrightspot%2Fad%2Fb7%2F5f03292a47d6a55a21f0d68e176c%2Fgettyimages-2304715858.jpg' alt='This photo illustration taken on November 15, 2026 shows computer data pictured on a laptop and tablet screen.'/><p>The SAT administrator said hackers likely used AI tools to get into systems students use to open accounts and apply for financial aid, accessing names and emails of some users.</p><p>(Image credit: Justin Tallis)</p><img src='https://media.npr.org/include/images/tracking/npr-rss-pixel.png?story=nx-s1-6057155' />]]></content:encoded>
+      <dc:creator>Willem Marx</dc:creator>
+    </item>
+  </channel>
+</rss>

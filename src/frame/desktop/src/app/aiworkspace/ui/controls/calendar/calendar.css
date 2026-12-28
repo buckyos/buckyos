@@ -1,0 +1,24 @@
+/* The calendar's relative items (待办与日历 TODO C1–C3): the `D<n>` tag before a title, the list of what waits for a
+   base date with the line that opens it, the note saying why something may not be changed, a to-do's details and the
+   relative side of the event form. The rest of the calendar's rules are in aiworkspace.css. */
+.aiws-cal .aiws-proj[data-node='rel'] > .aiws-label { border-radius: 4px; font-variant-numeric: tabular-nums; }
+.aiws-cal-waitline { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 0 12px 6px; font-size: 12px; }
+.aiws-cal-wait { display: flex; flex-direction: column; gap: 12px; padding: 4px 12px 10px; }
+.aiws-ctl-panel-body > .aiws-cal-wait, .aiws-sheet-body > .aiws-cal-wait { padding: 0; }
+.aiws-cal-wait-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.aiws-cal-wait-head { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: 13px; border-bottom: 1px solid var(--cp-border); }
+.aiws-cal-wait-head > b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-cal-wait-head > .aiws-dc-note { flex: 0 1 auto; min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-root .aiws-cal-wait-head > button.aiws-link { flex: none; font-size: 12px; }
+.aiws-cal-wait-rows { position: relative; }
+.aiws-cal-wait-rows > .aiws-proj { cursor: pointer; }
+.aiws-cal-why { position: absolute; z-index: 7; max-width: 240px; padding: 4px 8px; border-radius: 6px; font-size: 12px; line-height: 1.35;
+  background: var(--cp-text); color: var(--cp-surface-opaque, var(--cp-surface)); pointer-events: none; }
+.aiws-cal-detail-title .is-struck { text-decoration: line-through; color: var(--cp-muted); }
+.aiws-cal-detail-title .is-quiet { color: var(--cp-muted); }
+.aiws-cal-relpoint { flex-wrap: wrap; min-width: 0; }
+.aiws-cal-relpoint > .aiws-dc-note { padding: 0; }
+@media (pointer: coarse) {
+  .aiws-cal-waitline { font-size: 13px; padding-bottom: 8px; }
+  .aiws-root .aiws-cal-waitline > button.aiws-link, .aiws-root .aiws-cal-wait-head > button.aiws-link { min-height: 32px; }
+}

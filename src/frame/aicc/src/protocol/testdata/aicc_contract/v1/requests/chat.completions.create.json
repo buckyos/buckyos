@@ -1,0 +1,33 @@
+{
+  "method": "chat.completions.create",
+  "params": {
+    "aicc_contract_version": 1,
+    "exact_model": "gpt-test@openai-main",
+    "execution_mode": "immediate",
+    "idempotency_key": "aicc-task-1:0",
+    "max_output_tokens": 256,
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "hello",
+            "type": "text"
+          },
+          {
+            "source": {
+              "data_base64": "b2JqZWN0",
+              "kind": "base64",
+              "mime": "image/png"
+            },
+            "type": "image"
+          }
+        ],
+        "role": "user"
+      }
+    ]
+  },
+  "sys": [
+    0,
+    "<api token>"
+  ]
+}

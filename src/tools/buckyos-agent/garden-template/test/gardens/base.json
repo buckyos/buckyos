@@ -1,0 +1,29 @@
+{
+  "schema": "buckyos.garden/1",
+  "title": "我的阅读",
+  "language": "zh-CN",
+  "columns": [
+    {
+      "id": "jp",
+      "title": "日本",
+      "sources": [
+        "news-yahoo-co-jp"
+      ]
+    },
+    {
+      "id": "tech",
+      "title": "科技",
+      "sources": [
+        "news-ycombinator-com"
+      ]
+    }
+  ],
+  "params": {
+    "home_order": "time",
+    "per_column": 20,
+    "hide_topics": [
+      "体育"
+    ],
+    "collapsed": []
+  }
+}

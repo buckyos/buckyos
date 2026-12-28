@@ -1,50 +1,41 @@
+import { useState } from 'react'
+import { useMessageHubStore } from './store'
+import { RelationSection } from './RelationPanel'
+import { GroupPanel } from './GroupPanel'
 import {
   X,
-  Bot,
   Users,
-  User,
   Bell,
   BellOff,
   Pin,
   PinOff,
-  Tag,
   Link2,
   Edit3,
-  Trash2,
+  UsersRound,
 } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
-import type { EntityDetail } from './types'
+import type { EntityDetail, GroupInviteAction, MessageHubContext } from './types'
+import type { EntityPreferencePatch } from './EntityList'
+import { HubAvatar } from './HubAvatar'
+import { tunnelSupportsManualSessions } from './sessionModel'
 
 interface EntityDetailsProps {
   entity: EntityDetail
+  context?: MessageHubContext
   onClose: () => void
+  /** Opens the new-group dialog with these members preselected. */
+  onCreateGroup?: (members: string[]) => void
+  groupInvite?: GroupInviteAction
+  /** Mute / pin of the entity as a whole (every session of it); without it the two actions are not offered. */
+  onEntityPreferences?: (entityIds: string[], patch: EntityPreferencePatch) => Promise<void>
+  /** The content alone, inside another panel that already shows who the entity is and its mute / pin (the Agent panel). */
+  embedded?: boolean
 }
 
 function DetailAvatar({ entity }: { entity: EntityDetail }) {
-  const colors: Record<string, string> = {
-    person: 'var(--cp-accent)',
-    agent: 'var(--cp-success)',
-    group: 'var(--cp-warning)',
-    service: 'var(--cp-danger)',
-  }
-  const icons: Record<string, React.ReactNode> = {
-    person: <User size={32} />,
-    agent: <Bot size={32} />,
-    group: <Users size={32} />,
-    service: <Tag size={32} />,
-  }
-
   return (
-    <div
-      className="flex items-center justify-center rounded-full mx-auto"
-      style={{
-        width: 80,
-        height: 80,
-        background: `color-mix(in srgb, ${colors[entity.type]} 18%, transparent)`,
-        color: colors[entity.type],
-      }}
-    >
-      {icons[entity.type]}
+    <div className="mx-auto flex w-fit">
+      <HubAvatar type={entity.type} name={entity.name} did={entity.id} avatar={entity.avatar} size={80} systemNotify={entity.systemNotify} />
     </div>
   )
 }
@@ -75,8 +66,18 @@ function InfoRow({
   )
 }
 
-export function EntityDetails({ entity, onClose }: EntityDetailsProps) {
+export function EntityDetails({ entity, context, onClose, onCreateGroup, groupInvite, onEntityPreferences, embedded = false }: EntityDetailsProps) {
   const { t } = useI18n()
+  const store = useMessageHubStore()
+  const [preferring, setPreferring] = useState(false)
+  const [preferFailed, setPreferFailed] = useState(false)
+  const canPrefer = !!onEntityPreferences && context?.mode !== 'observe' && !preferring
+  const prefer = (patch: EntityPreferencePatch) => {
+    setPreferring(true); setPreferFailed(false)
+    void onEntityPreferences!([entity.id], patch).catch(() => setPreferFailed(true)).finally(() => setPreferring(false))
+  }
+  const groupInfo = context && entity.type === 'group' ? store.group(context, entity.id) : null
+  const canStartGroup = Boolean(onCreateGroup && context?.mode === 'self' && context.ownerDid === context.viewerDid && (entity.type === 'person' || entity.type === 'agent') && entity.id.startsWith('did:') && !entity.id.startsWith('did:msgtunnel:') && entity.accessLevel !== 'block' && store.connections(context, entity.id).some(choice => choice.binding.kind === 'native'))
 
   const typeLabels: Record<string, string> = {
     person: t('messagehub.entityType.person', 'Person'),
@@ -87,44 +88,52 @@ export function EntityDetails({ entity, onClose }: EntityDetailsProps) {
 
   return (
     <div
-      className="flex flex-col h-full"
-      style={{ background: 'var(--cp-surface)' }}
+      className={embedded ? '' : 'flex flex-col h-full'}
+      style={embedded ? undefined : { background: 'var(--cp-surface)' }}
+      data-testid="entity-details"
     >
-      {/* Header */}
+      {embedded ? null : <>
       <div
-        className="flex items-center justify-between px-4 py-3 flex-shrink-0"
+        className="flex flex-shrink-0 items-center justify-between py-1 pl-4 pr-1"
         style={{ borderBottom: '1px solid var(--cp-border)' }}
       >
         <h2
-          className="text-sm font-semibold"
+          className="text-sm font-medium"
           style={{ color: 'var(--cp-text)' }}
         >
-          {t('messagehub.details', 'Details')}
+          {t('messagehub.entityDetails')}
         </h2>
         <button
+          type="button"
+          aria-label={t('messagehub.close')}
+          title={t('messagehub.close')}
           onClick={onClose}
-          className="p-1 rounded-lg"
+          className="flex min-h-11 min-w-11 items-center justify-center rounded-lg"
           style={{ color: 'var(--cp-muted)' }}
         >
           <X size={18} />
         </button>
       </div>
 
+      </>}
       {/* Content */}
-      <div className="flex-1 overflow-y-auto px-4 py-4 shell-scrollbar">
+      <div className={embedded ? '' : 'flex-1 overflow-y-auto px-4 py-4 shell-scrollbar'}>
         {/* Avatar & Name */}
-        <div className="text-center mb-4">
+        <div className={embedded ? 'hidden' : 'text-center mb-4'}>
           <DetailAvatar entity={entity} />
           <h3
-            className="text-lg font-bold mt-3"
+            className="mt-3 text-lg font-medium"
             style={{ color: 'var(--cp-text)' }}
           >
             {entity.name}
           </h3>
+          <p className="mx-auto mt-1 max-w-full select-text break-all text-xs" style={{ color: 'var(--cp-muted)' }} data-testid="entity-address">
+            {entity.id}
+          </p>
           <p className="text-xs mt-1" style={{ color: 'var(--cp-muted)' }}>
             {typeLabels[entity.type]}
             {entity.isOnline && (
-              <span style={{ color: 'var(--cp-success)' }}> &bull; online</span>
+              <span style={{ color: 'var(--cp-success)' }}> &bull; {t('messagehub.agentPanel.online')}</span>
             )}
           </p>
           {entity.statusText && (
@@ -168,7 +177,7 @@ export function EntityDetails({ entity, onClose }: EntityDetailsProps) {
               <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>
                 {t('messagehub.note', 'Note')}
               </p>
-              <button style={{ color: 'var(--cp-muted)' }}>
+              <button disabled={context?.mode === 'observe'} style={{ color: 'var(--cp-muted)' }}>
                 <Edit3 size={12} />
               </button>
             </div>
@@ -178,6 +187,8 @@ export function EntityDetails({ entity, onClose }: EntityDetailsProps) {
           </div>
         )}
 
+        {context && entity.type === 'group' && <GroupPanel key={`group:${entity.id}`} entity={entity} context={context} groupInvite={groupInvite} />}
+
         {/* Info section */}
         <div
           className="rounded-xl px-3 mb-4"
@@ -186,7 +197,7 @@ export function EntityDetails({ entity, onClose }: EntityDetailsProps) {
               'color-mix(in srgb, var(--cp-text) 4%, transparent)',
           }}
         >
-          {entity.memberCount !== undefined && (
+          {entity.memberCount !== undefined && !groupInfo && (
             <InfoRow
               label={t('messagehub.members', 'Members')}
               value={`${entity.memberCount}`}
@@ -243,17 +254,36 @@ export function EntityDetails({ entity, onClose }: EntityDetailsProps) {
           </div>
         )}
 
+        {canStartGroup && (
+          <button
+            type="button"
+            onClick={() => onCreateGroup?.([entity.id])}
+            className="mb-4 flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium"
+            style={{ background: 'color-mix(in srgb, var(--cp-accent) 10%, transparent)', color: 'var(--cp-accent)' }}
+            data-testid="entity-create-group"
+          >
+            <UsersRound size={16} aria-hidden />
+            {t('messagehub.group.createWith', undefined, { name: entity.name })}
+          </button>
+        )}
+
         {/* Actions */}
-        <div
+        {embedded || !onEntityPreferences ? null : <div
           className="rounded-xl overflow-hidden mb-4"
           style={{
             background:
               'color-mix(in srgb, var(--cp-text) 4%, transparent)',
           }}
+          data-testid="entity-preferences"
         >
           <button
-            className="flex items-center gap-3 w-full px-3 py-2.5 text-sm text-left transition-colors"
+            type="button"
+            disabled={!canPrefer}
+            aria-pressed={!!entity.isMuted}
+            onClick={() => prefer({ muted: !entity.isMuted })}
+            className="flex items-center gap-3 w-full px-3 py-2.5 text-sm text-left transition-colors disabled:opacity-50"
             style={{ color: 'var(--cp-text)' }}
+            data-testid="entity-mute"
           >
             {entity.isMuted ? (
               <>
@@ -268,8 +298,13 @@ export function EntityDetails({ entity, onClose }: EntityDetailsProps) {
             )}
           </button>
           <button
-            className="flex items-center gap-3 w-full px-3 py-2.5 text-sm text-left transition-colors"
+            type="button"
+            disabled={!canPrefer}
+            aria-pressed={!!entity.isPinned}
+            onClick={() => prefer({ pinned: !entity.isPinned })}
+            className="flex items-center gap-3 w-full px-3 py-2.5 text-sm text-left transition-colors disabled:opacity-50"
             style={{ color: 'var(--cp-text)' }}
+            data-testid="entity-pin"
           >
             {entity.isPinned ? (
               <>
@@ -283,21 +318,35 @@ export function EntityDetails({ entity, onClose }: EntityDetailsProps) {
               </>
             )}
           </button>
-        </div>
+          {preferFailed ? <p role="alert" className="px-3 pb-2 text-xs text-[color:var(--cp-danger)]">{t('messagehub.sessionMenu.failed')}</p> : null}
+        </div>}
 
-        {/* Danger zone */}
-        <button
-          className="flex items-center gap-3 w-full px-3 py-2.5 rounded-xl text-sm text-left"
-          style={{
-            color: 'var(--cp-danger)',
-            background:
-              'color-mix(in srgb, var(--cp-danger) 6%, transparent)',
-          }}
-        >
-          <Trash2 size={16} />
-          {t('messagehub.deleteChat', 'Delete Chat')}
-        </button>
+        {/* The system notify sender is neither a contact to admit nor a peer to start sessions with. */}
+        {context && !entity.systemNotify && <RelationSection key={`relation:${entity.id}`} entity={entity} context={context} />}
+        {context && !entity.systemNotify && <TunnelSessionCapabilities entity={entity} context={context} />}
       </div>
     </div>
   )
+}
+
+/**
+ * The tunnels this entity is reached over, each with whether it lets the owner open more
+ * conversations by hand. Read from the tunnel's own capability; nothing here is a setting.
+ */
+function TunnelSessionCapabilities({ entity, context }: { entity: EntityDetail; context: MessageHubContext }) {
+  const { t } = useI18n(), store = useMessageHubStore()
+  const tunnels = store.connections(context, entity.id).flatMap(choice => choice.binding.kind === 'tunnel' ? [{ id: choice.id, label: choice.label, binding: choice.binding }] : [])
+  if (tunnels.length === 0) return null
+  return <div className="mb-4 rounded-xl px-3 py-2.5" style={{ background: 'color-mix(in srgb, var(--cp-text) 4%, transparent)' }} data-testid="entity-tunnels">
+    <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('messagehub.tunnels')}</p>
+    <ul className="mt-1 space-y-1.5">
+      {tunnels.map(tunnel => {
+        const manual = tunnelSupportsManualSessions(tunnel.binding)
+        return <li key={tunnel.id} className="flex flex-wrap items-center justify-between gap-2 text-sm" data-testid="entity-tunnel" data-tunnel={tunnel.id} data-manual-sessions={manual ? 'yes' : 'no'}>
+          <span className="min-w-0 break-words">{tunnel.label}</span>
+          <span className="shrink-0 rounded-full px-2 py-0.5 text-xs" style={{ background: 'color-mix(in srgb, var(--cp-text) 7%, transparent)', color: manual ? 'var(--cp-text)' : 'var(--cp-muted)' }}>{t(manual ? 'messagehub.tunnelManualSessions' : 'messagehub.tunnelNoManualSessions')}</span>
+        </li>
+      })}
+    </ul>
+  </div>
 }

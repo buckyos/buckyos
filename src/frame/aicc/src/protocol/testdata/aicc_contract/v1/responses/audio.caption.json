@@ -1,0 +1,38 @@
+{
+  "result": {
+    "captions": [
+      {
+        "segments": [
+          {
+            "end_seconds": 42,
+            "start_seconds": 30,
+            "text": "Strings repeat."
+          },
+          {
+            "end_seconds": 50,
+            "start_seconds": 42,
+            "text": "Brass enters."
+          }
+        ],
+        "text": "Strings, then brass."
+      }
+    ],
+    "cost": {
+      "amount": 0.5,
+      "currency": "CREDIT"
+    },
+    "status": "succeeded",
+    "task_id": "upstream-task-1",
+    "usage": {
+      "cost": {
+        "amount": 0.5,
+        "currency": "CREDIT"
+      },
+      "input_tokens": 10,
+      "output_tokens": 5
+    }
+  },
+  "sys": [
+    0
+  ]
+}

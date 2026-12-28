@@ -1,0 +1,463 @@
+{
+  "schema_version": "0.2.0",
+  "id": "media.speech",
+  "name": "media.speech",
+  "description": "Hear what is said in a video, whole or in given stretches: speech recognition through AICC, as lines on the video's own time line with how exact each is.",
+  "trigger": {
+    "type": "manual",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "obj_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "obj_id": {
+          "type": "string"
+        },
+        "windows": {
+          "type": "array",
+          "maxItems": 64,
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": [
+              "from_ms",
+              "to_ms"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "from_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "to_ms": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "segment_ms": {
+          "type": "integer",
+          "minimum": 5000,
+          "maximum": 600000,
+          "default": 60000
+        },
+        "timestamps": {
+          "type": "string",
+          "enum": [
+            "none",
+            "segment",
+            "word"
+          ],
+          "default": "none"
+        },
+        "local_only": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "obj_id",
+        "windows",
+        "segment_ms",
+        "content_id",
+        "size",
+        "timestamps",
+        "local_only"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "obj_id": {
+          "type": "string"
+        },
+        "windows": {
+          "type": "array",
+          "maxItems": 64,
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": [
+              "from_ms",
+              "to_ms"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "from_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "to_ms": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "segment_ms": {
+          "type": "integer",
+          "minimum": 5000,
+          "maximum": 600000,
+          "default": 60000
+        },
+        "content_id": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "timestamps": {
+          "type": "string",
+          "enum": [
+            "none",
+            "segment",
+            "word"
+          ],
+          "default": "none"
+        },
+        "local_only": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "id": "capabilities",
+      "name": "Capabilities",
+      "executor": "/tool/media.capabilities@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {},
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "object"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "cut_audio",
+      "name": "Cut the sound",
+      "executor": "/tool/media.cut_audio@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "segment_ms": "${trigger.output.segment_ms}",
+        "windows": "${trigger.output.windows}",
+        "max_duration_ms": 14400000,
+        "timestamps": "${trigger.output.timestamps}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "status",
+          "duration_ms",
+          "segments",
+          "asr_items"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "absent"
+            ]
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "codec": {
+            "type": "string"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "asr_items": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "element_schema": {
+            "type": "object",
+            "required": [
+              "audio"
+            ],
+            "properties": {
+              "audio": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "1800s"
+      },
+      "output_mode": "finite_seekable"
+    },
+    {
+      "id": "asr_route",
+      "name": "Speech recognition model",
+      "executor": "service::aicc.route.resolve",
+      "type": "autonomous",
+      "idempotent": false,
+      "skippable": false,
+      "input": {
+        "api_type": "audio.asr",
+        "logical_model": "audio.asr",
+        "policy": {
+          "local_only": "${trigger.output.local_only}"
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "selected_exact_model"
+        ],
+        "properties": {
+          "selected_exact_model": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "asr",
+      "name": "Transcribe a segment",
+      "executor": "service::aicc.audio.asr",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "exact_model": "${asr_route.output.selected_exact_model}"
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "heard",
+      "name": "Lines heard",
+      "executor": "/tool/media.heard@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "split": "${cut_audio.output}",
+        "asr": "${transcribe.output}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "status",
+          "duration_ms",
+          "lines",
+          "segments"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "no_speech",
+              "absent"
+            ]
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "120s"
+      }
+    },
+    {
+      "id": "silent",
+      "name": "No sound",
+      "executor": "/tool/media.heard@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "split": "${cut_audio.output}",
+        "asr": []
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "status",
+          "duration_ms",
+          "lines",
+          "segments"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "no_speech",
+              "absent"
+            ]
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "120s"
+      }
+    }
+  ],
+  "nodes": [
+    {
+      "type": "branch",
+      "id": "speech",
+      "on": "${cut_audio.output.status}",
+      "max_iterations": 1,
+      "paths": {
+        "ok": "asr_route",
+        "absent": "silent"
+      }
+    },
+    {
+      "type": "for_each",
+      "id": "transcribe",
+      "items": "${cut_audio.output.asr_items}",
+      "steps": [
+        "asr"
+      ],
+      "max_items": 1000,
+      "concurrency": 4
+    }
+  ],
+  "edges": [
+    {
+      "from": "capabilities",
+      "to": "cut_audio"
+    },
+    {
+      "from": "cut_audio",
+      "to": "speech"
+    },
+    {
+      "from": "asr_route",
+      "to": "transcribe"
+    },
+    {
+      "from": "transcribe",
+      "to": "heard"
+    },
+    {
+      "from": "heard"
+    },
+    {
+      "from": "silent"
+    }
+  ],
+  "guards": {
+    "max_duration": "120m"
+  }
+}

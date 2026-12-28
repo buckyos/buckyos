@@ -1,0 +1,707 @@
+{
+  "manifest_version": 4,
+  "ident": {
+    "author_did": "did:bns:buckyos",
+    "name": "todo"
+  },
+  "kind": "builtin",
+  "version": 3,
+  "title": "To-dos",
+  "description": "A to-do list that is also a board: the records of a to-do table, ticked, reordered and moved between status columns.",
+  "default_size": {
+    "w": 420,
+    "h": 520
+  },
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "mode": {
+        "enum": [
+          "list",
+          "board"
+        ],
+        "default": "list",
+        "title": "View"
+      },
+      "hide_done": {
+        "type": "boolean",
+        "default": false,
+        "title": "Hide completed"
+      },
+      "collapsed": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "title": "Folded columns (status options)"
+      },
+      "folded": {
+        "type": "array",
+        "maxItems": 2000,
+        "items": {
+          "type": "string"
+        },
+        "title": "Folded parent items (record ids): their subtasks are not listed"
+      },
+      "mine": {
+        "type": "boolean",
+        "default": false,
+        "title": "Only the items assigned to the reader (their parents stay, dimmed)"
+      },
+      "create_defaults": {
+        "type": "object",
+        "title": "Field values for quick add and paste, by field id"
+      },
+      "fit_content": {
+        "type": "boolean",
+        "default": false,
+        "title": "Let the list scroll with its flow page"
+      },
+      "status_style": {
+        "type": "object",
+        "title": "How the title of an item in a status is written, by status option id (absent: done is struck, skipped is dimmed, the others plain)",
+        "additionalProperties": {
+          "enum": [
+            "plain",
+            "dim",
+            "strike"
+          ]
+        }
+      }
+    }
+  },
+  "user_state": [
+    "mode",
+    "hide_done",
+    "collapsed",
+    "folded",
+    "mine"
+  ],
+  "bindings": {
+    "items": {
+      "accepts": [
+        "buckyos.table-source"
+      ],
+      "schema_id": "buckyos.todo@1",
+      "required": true,
+      "title": "To-do table",
+      "owned": "created with the control",
+      "optional_fields": {
+        "parent": "subtasks: a record reference to the table itself, declared as the table's tree { parent_field: \"parent\", order_field: \"order\" }",
+        "assignee": "the people an item is assigned to (person, several)"
+      }
+    }
+  },
+  "templates": {
+    "list_row": {
+      "nodes": [
+        {
+          "id": "bg",
+          "view": "shape",
+          "role": "body",
+          "config": {
+            "shape": "rect",
+            "radius": 6,
+            "fill": "{{item.row_fill}}",
+            "stroke": "{{item.row_stroke}}",
+            "stroke_width": 1
+          }
+        },
+        {
+          "id": "fold",
+          "view": "shape",
+          "role": "fold",
+          "when": "{{item.has_children}}",
+          "box": {
+            "x": -18,
+            "y": 10,
+            "w": 18,
+            "h": 18
+          },
+          "config": {
+            "shape": "svg",
+            "svg": "{{item.fold_svg}}",
+            "fill": "none",
+            "stroke": "muted"
+          }
+        },
+        {
+          "id": "check",
+          "view": "shape",
+          "role": "check",
+          "when": "{{item.status_svg}}",
+          "box": {
+            "x": 8,
+            "y": 9,
+            "w": 20,
+            "h": 20
+          },
+          "config": {
+            "shape": "svg",
+            "svg": "{{item.status_svg}}",
+            "fill": "none",
+            "stroke": "{{item.status_color}}"
+          }
+        },
+        {
+          "id": "check_img",
+          "view": "asset",
+          "role": "check",
+          "when": "{{item.status_image}}",
+          "box": {
+            "x": 8,
+            "y": 9,
+            "w": 20,
+            "h": 20
+          },
+          "config": {
+            "object_id": "{{item.status_image.object_id}}",
+            "media_type": "{{item.status_image.media_type}}",
+            "fit": "contain"
+          }
+        },
+        {
+          "id": "prio",
+          "view": "shape",
+          "role": "body",
+          "when": "{{item.priority_color}}",
+          "box": {
+            "x": 34,
+            "y": 15,
+            "w": 4,
+            "h": 8
+          },
+          "config": {
+            "shape": "rect",
+            "radius": 2,
+            "fill": "{{item.priority_color}}",
+            "stroke": "none"
+          }
+        },
+        {
+          "id": "title",
+          "view": "label",
+          "role": "title",
+          "edit": "title",
+          "box": {
+            "x": 42,
+            "r": "{{item.title_r}}"
+          },
+          "config": {
+            "value": "{{item.title}}",
+            "font_size": 14,
+            "font_color": "{{item.title_color}}",
+            "strike": "{{item.title_strike}}"
+          }
+        },
+        {
+          "id": "status",
+          "view": "label",
+          "role": "status",
+          "when": "{{item.status_shown}}",
+          "box": {
+            "w": 72,
+            "r": "{{item.status_r}}"
+          },
+          "config": {
+            "value": "{{item.status_label}}",
+            "font_size": 11,
+            "font_color": "{{item.status_color}}",
+            "align": "right"
+          }
+        },
+        {
+          "id": "who",
+          "view": "person",
+          "role": "assignee",
+          "when": "{{item.assignee}}",
+          "box": {
+            "w": "{{item.who_w}}",
+            "r": "{{item.who_r}}",
+            "y": 8,
+            "h": 22
+          },
+          "config": {
+            "people": "{{item.assignee}}",
+            "max": 3,
+            "size": 22
+          }
+        },
+        {
+          "id": "due",
+          "view": "label",
+          "role": "body",
+          "box": {
+            "w": "{{item.due_w}}",
+            "r": 8
+          },
+          "config": {
+            "value": "{{item.due}}",
+            "format": "{{item.due_format}}",
+            "base": "{{item.base}}",
+            "short": "{{item.due_short}}",
+            "font_size": 12,
+            "font_color": "{{item.due_color}}",
+            "align": "right"
+          }
+        },
+        {
+          "id": "note",
+          "view": "shape",
+          "role": "body",
+          "when": "{{item.noted}}",
+          "box": {
+            "x": 26,
+            "y": 8,
+            "w": 7,
+            "h": 7
+          },
+          "config": {
+            "shape": "ellipse",
+            "fill": "warning",
+            "stroke": "surface",
+            "stroke_width": 1.5
+          }
+        }
+      ]
+    },
+    "card": {
+      "nodes": [
+        {
+          "id": "bg",
+          "view": "shape",
+          "role": "body",
+          "config": {
+            "shape": "rect",
+            "radius": 8,
+            "fill": "surface",
+            "stroke": "{{item.card_stroke}}",
+            "stroke_width": 1
+          }
+        },
+        {
+          "id": "prio",
+          "view": "shape",
+          "role": "body",
+          "when": "{{item.priority_color}}",
+          "box": {
+            "x": 0,
+            "y": 8,
+            "w": 3,
+            "b": 8
+          },
+          "config": {
+            "shape": "rect",
+            "radius": 1.5,
+            "fill": "{{item.priority_color}}",
+            "stroke": "none"
+          }
+        },
+        {
+          "id": "parent",
+          "view": "label",
+          "role": "body",
+          "when": "{{item.parent_title}}",
+          "box": {
+            "x": 36,
+            "y": 7,
+            "r": 10,
+            "h": 14
+          },
+          "config": {
+            "value": "{{item.parent_title}}",
+            "font_size": 11,
+            "font_color": "muted"
+          }
+        },
+        {
+          "id": "check",
+          "view": "shape",
+          "role": "check",
+          "when": "{{item.status_svg}}",
+          "box": {
+            "x": 10,
+            "y": "{{item.check_y}}",
+            "w": 18,
+            "h": 18
+          },
+          "config": {
+            "shape": "svg",
+            "svg": "{{item.status_svg}}",
+            "fill": "none",
+            "stroke": "{{item.status_color}}"
+          }
+        },
+        {
+          "id": "check_img",
+          "view": "asset",
+          "role": "check",
+          "when": "{{item.status_image}}",
+          "box": {
+            "x": 10,
+            "y": "{{item.check_y}}",
+            "w": 18,
+            "h": 18
+          },
+          "config": {
+            "object_id": "{{item.status_image.object_id}}",
+            "media_type": "{{item.status_image.media_type}}",
+            "fit": "contain"
+          }
+        },
+        {
+          "id": "title",
+          "view": "label",
+          "role": "title",
+          "edit": "title",
+          "box": {
+            "x": 36,
+            "y": "{{item.title_y}}",
+            "r": 10,
+            "b": 6
+          },
+          "config": {
+            "value": "{{item.title}}",
+            "font_size": 13,
+            "font_color": "{{item.title_color}}",
+            "strike": "{{item.title_strike}}",
+            "wrap": true,
+            "valign": "top"
+          }
+        },
+        {
+          "id": "due",
+          "view": "label",
+          "role": "body",
+          "when": "{{item.due}}",
+          "box": {
+            "x": 36,
+            "h": 18,
+            "b": 6,
+            "w": 130
+          },
+          "config": {
+            "value": "{{item.due}}",
+            "format": "{{item.due_format}}",
+            "base": "{{item.base}}",
+            "short": "{{item.due_short}}",
+            "font_size": 11,
+            "font_color": "{{item.due_color}}"
+          }
+        },
+        {
+          "id": "tags",
+          "view": "label",
+          "role": "body",
+          "when": "{{item.tags}}",
+          "box": {
+            "r": "{{item.tags_r}}",
+            "h": 18,
+            "b": 6,
+            "w": 100
+          },
+          "config": {
+            "value": "{{item.tags}}",
+            "font_size": 11,
+            "font_color": "muted",
+            "align": "right"
+          }
+        },
+        {
+          "id": "who",
+          "view": "person",
+          "role": "assignee",
+          "when": "{{item.assignee}}",
+          "box": {
+            "r": 8,
+            "b": 5,
+            "w": "{{item.who_w}}",
+            "h": 20
+          },
+          "config": {
+            "people": "{{item.assignee}}",
+            "max": 3,
+            "size": 20
+          }
+        },
+        {
+          "id": "note",
+          "view": "shape",
+          "role": "body",
+          "when": "{{item.noted}}",
+          "box": {
+            "r": 6,
+            "y": 6,
+            "w": 7,
+            "h": 7
+          },
+          "config": {
+            "shape": "ellipse",
+            "fill": "warning",
+            "stroke": "none"
+          }
+        }
+      ]
+    }
+  },
+  "item": {
+    "title": "the title",
+    "due": "the due date as stored (YYYY-MM-DD, or D<n> relative to the table's base date)",
+    "status": "the status option id",
+    "status_label": "its label",
+    "status_icon": "the built-in icon of the status (its option's icon, else the default of the status); absent when the icon is an image",
+    "status_svg": "that icon drawn (STATUS_ICON_SVG)",
+    "status_image": "{ object_id, media_type } when the option's icon is an image of the Workspace",
+    "status_color": "the colour of the icon and the status label (the option's colour, else accent for a check, muted otherwise)",
+    "title_style": "plain | dim | strike — config.status_style of the status, else its default",
+    "title_color": "text, or muted for a dimmed or struck title",
+    "title_strike": "true for strike",
+    "status_shown": "the status label is drawn (not for the first status and not for done)",
+    "due_format": "relative_day for a relative due date, else relative (to today)",
+    "base": "the table's base date { date, tz? } as the reader has it (a relative due date computes from it)",
+    "due_short": "a narrow place (a phone): a relative due date shows only the day it computes to, or D<n> while the base date is unknown",
+    "due_color": "danger when the computed due date has passed and the item is open, accent on its day, else muted",
+    "parent_title": "the title of its parent item (board cards)",
+    "has_children": "it has subtasks",
+    "fold_svg": "the fold arrow (FOLD_SVG.open | folded)",
+    "assignee": "the principal ids of the people it is assigned to",
+    "priority_color": "the colour of ext.priority",
+    "tags": "ext.tags joined",
+    "noted": "it has an annotation",
+    "title_r, status_r, who_r, who_w, due_w, title_y, check_y, tags_r": "where the host puts the right-hand nodes (they depend on what the row shows)",
+    "row_fill, row_stroke, card_stroke": "the selection look"
+  },
+  "status_looks": {
+    "icons": {
+      "bed": {
+        "viewBox": "0 0 20 20",
+        "body": "<path d=\"M2 4v12M18 16v-6a3 3 0 0 0-3-3H9v6m-7 0h16\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.5\"/><circle cx=\"5.5\" cy=\"9\" r=\"1.7\" style=\"fill:var(--aiws-shape-stroke);stroke:var(--aiws-shape-stroke);stroke-width:1;stroke-linejoin:round\"/>"
+      },
+      "plane": {
+        "viewBox": "0 0 20 20",
+        "body": "<path d=\"m3 17 1.5-3-2-2 1-1 3.8.9L10 9 3 5l1.5-1.5 9 1.5 2-2c2.2-2.2 4-1 1.5 1.5l-2 2 1.5 9L15 17l-4-7-2.9 2.7.9 3.8-1 1-2-2z\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.3\"/>"
+      },
+      "ticket": {
+        "viewBox": "0 0 20 20",
+        "body": "<path d=\"M2 4h16v4a2 2 0 0 0 0 4v4H2v-4a2 2 0 0 0 0-4zm10 0v2m0 3v2m0 3v2\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.5\"/>"
+      },
+      "utensils": {
+        "viewBox": "0 0 20 20",
+        "body": "<path d=\"M3 2v5q3 5 6 0V2M6 2v16m10 0V2q-4 3-4 9h4\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.5\"/>"
+      },
+      "circle": {
+        "viewBox": "0 0 20 20",
+        "body": "<circle cx=\"10\" cy=\"10\" r=\"8.5\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-width:1.5\"/>"
+      },
+      "half": {
+        "viewBox": "0 0 20 20",
+        "body": "<circle cx=\"10\" cy=\"10\" r=\"8.5\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-width:1.5\"/><path d=\"M10 3.6a6.4 6.4 0 0 0 0 12.8z\" style=\"fill:var(--aiws-shape-stroke);stroke:none\"/>"
+      },
+      "check": {
+        "viewBox": "0 0 20 20",
+        "body": "<circle cx=\"10\" cy=\"10\" r=\"9.25\" style=\"fill:var(--aiws-shape-stroke);stroke:none\"/><path d=\"M6 10.4l2.6 2.6L14 7.6\" style=\"fill:none;stroke:#ffffff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round\"/>"
+      },
+      "dash": {
+        "viewBox": "0 0 20 20",
+        "body": "<circle cx=\"10\" cy=\"10\" r=\"8.5\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-width:1.5\"/><path d=\"M6.5 10h7\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8\"/>"
+      },
+      "star": {
+        "viewBox": "0 0 20 20",
+        "body": "<path d=\"M10 2.3l2.3 4.85 5.3.7-3.85 3.7.95 5.25L10 14.3l-4.7 2.5.95-5.25L2.4 7.85l5.3-.7z\" style=\"fill:var(--aiws-shape-stroke);stroke:var(--aiws-shape-stroke);stroke-width:1;stroke-linejoin:round\"/>"
+      },
+      "flag": {
+        "viewBox": "0 0 20 20",
+        "body": "<path d=\"M5 17.5v-15\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6\"/><path d=\"M5 3.5h10l-2.4 3.25L15 10H5z\" style=\"fill:var(--aiws-shape-stroke);stroke:var(--aiws-shape-stroke);stroke-width:1;stroke-linejoin:round\"/>"
+      },
+      "clock": {
+        "viewBox": "0 0 20 20",
+        "body": "<circle cx=\"10\" cy=\"10\" r=\"8.5\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-width:1.5\"/><path d=\"M10 5.8V10l2.8 1.8\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6\"/>"
+      },
+      "pause": {
+        "viewBox": "0 0 20 20",
+        "body": "<circle cx=\"10\" cy=\"10\" r=\"8.5\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-width:1.5\"/><path d=\"M8 7v6M12 7v6\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8\"/>"
+      },
+      "question": {
+        "viewBox": "0 0 20 20",
+        "body": "<circle cx=\"10\" cy=\"10\" r=\"8.5\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-width:1.5\"/><path d=\"M7.9 7.9a2.2 2.2 0 1 1 3.3 1.9c-.7.4-1.2.9-1.2 1.7\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6\"/><circle cx=\"10\" cy=\"14.2\" r=\".95\" style=\"fill:var(--aiws-shape-stroke);stroke:none\"/>"
+      }
+    },
+    "fold": {
+      "open": {
+        "viewBox": "0 0 20 20",
+        "body": "<path d=\"M5.5 8l4.5 4.5L14.5 8\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7\"/>"
+      },
+      "folded": {
+        "viewBox": "0 0 20 20",
+        "body": "<path d=\"M8 5.5l4.5 4.5L8 14.5\" style=\"fill:none;stroke:var(--aiws-shape-stroke);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7\"/>"
+      }
+    },
+    "icon": "a name of icons, or { entity_id } of an image of the Workspace",
+    "color": "#rrggbb or accent | green | amber | red | blue | purple | gray",
+    "defaults": {
+      "todo": {
+        "icon": "circle",
+        "title": "plain"
+      },
+      "doing": {
+        "icon": "half",
+        "color": "accent",
+        "title": "plain"
+      },
+      "done": {
+        "icon": "check",
+        "title": "strike"
+      },
+      "skipped": {
+        "icon": "dash",
+        "title": "dim"
+      },
+      "other": {
+        "icon": "circle",
+        "title": "plain"
+      }
+    },
+    "closed": [
+      "done",
+      "skipped"
+    ]
+  },
+  "layouts": {
+    "list": {
+      "algorithm": "list",
+      "template": "list_row",
+      "item": {
+        "h": 38
+      },
+      "gap": 2,
+      "order": "order",
+      "indent": 20,
+      "tree": "subtasks under their parent in tree order (the websdk's treeOf), each level indented; a folded parent hides its subtree",
+      "groups": "open, then completed (folded): a top-level item moves to completed with its subtree once all of it is closed; a closed subtask stays under its open parent"
+    },
+    "board": {
+      "algorithm": "columns",
+      "template": "card",
+      "by": "status",
+      "column": {
+        "w": 260
+      },
+      "gap": 8,
+      "order": "order",
+      "tree": "a subtask is a card of its own, in the column of its status, with its parent's title"
+    }
+  },
+  "gestures": [
+    {
+      "role": "check",
+      "press": "complete or reopen: an open item becomes done, a closed one (done, skipped) goes back to the first status",
+      "long_press": "choose among all statuses",
+      "writes": "table.set_values status, done_at (the item only: a parent and its subtasks do not follow each other)"
+    },
+    {
+      "role": "status",
+      "press": "choose among all statuses",
+      "writes": "table.set_values status, done_at"
+    },
+    {
+      "role": "title",
+      "edit": "title",
+      "writes": "table.set_values title"
+    },
+    {
+      "role": "fold",
+      "press": "fold or unfold its subtasks",
+      "writes": "nothing (the person's own view: folded)"
+    },
+    {
+      "role": "assignee",
+      "press": "choose the people it is assigned to",
+      "writes": "table.set_values assignee"
+    },
+    {
+      "role": "body",
+      "press": "select; a second press opens the details",
+      "drag": "reorder (list, column) or move to another column; in the list the pointer's horizontal place chooses the level, and a drop on the middle of a row makes it that item's last subtask",
+      "keys": "Tab / Shift+Tab: indent (the last subtask of the item above) / outdent (the next sibling of its parent)",
+      "writes": "table.set_values order (an order key between the neighbours), status, parent — one Commit"
+    }
+  ],
+  "events": {},
+  "actions": [
+    {
+      "id": "add",
+      "title": "Add a to-do",
+      "writes": "table.insert_records { title, status, order }; pasted text with indented lines becomes items and their subtasks"
+    },
+    {
+      "id": "add_subtask",
+      "title": "Add a subtask",
+      "writes": "table.insert_records { title, status, order, parent }; the first one on a table without subtasks adds the parent field and the tree declaration (needs structure)"
+    },
+    {
+      "id": "indent",
+      "title": "Indent",
+      "writes": "table.set_values parent, order"
+    },
+    {
+      "id": "outdent",
+      "title": "Outdent",
+      "writes": "table.set_values parent, order"
+    },
+    {
+      "id": "move_to",
+      "title": "Move to…",
+      "writes": "table.set_values parent, order (not under itself or its own subtasks)"
+    },
+    {
+      "id": "skip",
+      "title": "Mark not applicable",
+      "when": "the status field has the option skipped",
+      "writes": "table.set_values status: skipped"
+    },
+    {
+      "id": "assign",
+      "title": "Assign",
+      "writes": "table.set_values assignee; the first one on a table without the field adds it (needs structure)"
+    },
+    {
+      "id": "status_settings",
+      "title": "Status settings",
+      "needs": [
+        "structure"
+      ],
+      "writes": "table.add_option / update_option / delete_option on status (label, index, icon, color); entity.set_props config.status_style"
+    },
+    {
+      "id": "add_column",
+      "title": "Add a column",
+      "needs": [
+        "structure"
+      ],
+      "writes": "table.add_option on status"
+    },
+    {
+      "id": "copy_link",
+      "title": "Copy link",
+      "link": "?block=<control>&record=<record>"
+    },
+    {
+      "id": "annotate",
+      "title": "Annotate",
+      "anchor": {
+        "kind": "table_record"
+      }
+    },
+    {
+      "id": "open_page",
+      "title": "Open as a page",
+      "link": "?block=<control>&page=control"
+    },
+    {
+      "id": "delete",
+      "title": "Delete",
+      "writes": "table.delete_records: an item with subtasks goes with all of them (the count is shown first); \"only this one\" moves its subtasks up a level"
+    }
+  ],
+  "agent": "# todo — the to-do control (list and board)\n\nA `buckyos.container` with `kind: \"todo\"` on a canvas. It shows one to-do table (a `buckyos.table-source` with\n`schema_id: \"buckyos.todo@1\"`) bound as `bindings.items`. **The items are the table's records**: to add, complete,\nmove or rename a to-do, write the table (`table.insert_records` / `table.set_values`), never Blocks — the control\nshows the change at once. Nothing is stored per item in the control.\n\n## The table (fields by id)\n\n| field | type | meaning |\n| --- | --- | --- |\n| `title` | text, required | the to-do |\n| `status` | select, required | omitting this field on insert takes its schema default (initially `todo`); a column of the board, in option order (default options `todo`, `doing`, `done`). **Closed** are `done` (completed) and `skipped` (not applicable; a table has it only when someone added the option): no reminders, never overdue. Every other status — the ones people add too — is open |\n| `due` | date | due date: `YYYY-MM-DD`, or `D<n>` on a table with a base date (below) |\n| `order` | text | an order key (base-36 fractional index, as `order_key`): list and column order, among siblings for subtasks |\n| `done_at` | datetime | when it was completed |\n| `parent` | record reference to this table, optional | the item it is a subtask of (absent: top level) |\n| `assignee` | person (several), optional | the principal ids of the people it is assigned to |\n| `ext` | json object | `priority` (low / normal / high / urgent), `tags` (strings), `reminders`; `assignee` only on a table without the field |\n\nA record's body (`table.set_body`, a rich text under the table) holds its notes.\n\n**Subtasks.** The table declares `tree: { \"parent_field\": \"parent\", \"order_field\": \"order\" }` (a key of its payload) and\na subtask's `parent` is `{ \"entity_id\": <the table>, \"version\": { \"mode\": \"live_head\" }, \"selector\": { \"kind\": \"table_record\", \"record_id\": <parent> } }`\n(a bare record id is taken too). A cycle is refused (`TREE_CYCLE`), so is a 33rd level. A table made before\nsubtasks lacks both: `table.add_field` the `parent` field (`type: \"object_ref\", ref_purpose: \"record\", ref_table: <the table>`)\nand `entity.set_keys` the `tree` key (`buckyos aiws table field-add … --record-of .`, `buckyos aiws table tree`).\nA parent and its subtasks do not follow each other: completing one changes nothing else. Deleting a parent does not\ndelete its subtasks (they become top-level items): delete them in the same `table.delete_records` when they should go.\n`doc.query` reads a subtree with `WITH RECURSIVE`; the `parent` column is the parent's record id.\n\n**Relative due dates.** A table with `base_date` (`{ \"date\": \"2027-03-24\" | null, \"name\"?, \"tz\"? }`, or `{ \"ref\": … }` to a\ndate cell kept elsewhere) takes `D<n>` in `due`: `D0` is the base date, `D-3` three days before, `D2` two days\nafter. The value stays as written; every reader computes the day from the base date, so changing the base date moves\nthem all and rewrites no record. While the base date is not decided a relative due date has no day: not overdue, no\nreminder. SQL gives the computed day in `due` (NULL when unknown) and the text as written in `\"due@rel\"`.\n\n**How a status looks.** The status option's `icon` (`circle`, `half`, `check`, `dash`, `star`, `flag`, `clock`,\n`pause`, `question`, `bed`, `plane`, `ticket`, `utensils`, or `{ \"entity_id\": <an image> }`) and `color` (`#rrggbb`, or `accent` / `green` / `amber` /\n`red` / `blue` / `purple` / `gray`) — `table.add_option` / `table.update_option` — are drawn where the check box is,\nin every view of the table. Whether a status's title is `plain`, `dim` or `strike` is this control's\n`config.status_style` (`{ <option id>: … }`).\n\n## The control\n\n`payload: { kind: \"todo\", layout: { mode: \"data\" }, title?, bindings: { items: { entity_id: <table> } }, config? }` with a\nnumeric `placement { x, y, w, h }` (it holds no Blocks). `config` is the default view: `mode` (`list` | `board`),\n`hide_done` (boolean), `collapsed` (status option ids of folded columns), `folded` (record ids of parents whose\nsubtasks are not listed), and `status_style`. Each person's own view is their user state. The list shows subtasks\nindented under their parent; on the board a subtask is a card of its own with its parent's title.\n\nSet `config.fit_content` to `true` for a list that scrolls with its flow page. Scope the list with a `table_query`\nselector on `bindings.items`. Quick add and paste can set extra fields from `config.create_defaults`, keyed by\nfield id. The control manages `title`, `status`, `done_at`, `parent` and `order`. To link a task to an entry in\nanother table, add a record reference field for that table. The list links to the first such reference with a value.\n\n## Place one\n\n`buckyos aiws place todo --workspace <ws> --surface <canvas> [--bind \"items=<table>\"]` runs the control's on_bind the\nway a person's insertion does: no to-do table in the workspace → one is created on the canvas (owned by the control),\nexactly one → it is shown, several → give `--bind` (the command fails with `NEEDS_UI` naming the binding). It answers the\ncontrol's id and the table it shows; add items with `table.insert_records` or `xcall owner.todo` (for the schedule).\n\n## By hand (doc.commit)\n\nOnly when the command is not at hand: create the table and the control in one Commit.\n\n```json\n{ \"op\": \"entity.create\", \"entity_id\": \"todo1\", \"type_id\": \"buckyos.table-source\", \"schema_id\": \"buckyos.todo@1\", \"parent_id\": \"<content folder>\",\n  \"order_key\": \"a\", \"payload\": { \"title_field_id\": \"title\", \"fields\": [\n    { \"field_id\": \"title\", \"name\": \"Title\", \"type\": \"text\", \"required\": true },\n    { \"field_id\": \"status\", \"name\": \"Status\", \"type\": \"select\", \"required\": true, \"default\": \"todo\", \"options\": [{ \"option_id\": \"todo\", \"label\": \"To do\" }, { \"option_id\": \"doing\", \"label\": \"In progress\" }, { \"option_id\": \"done\", \"label\": \"Done\" }] },\n    { \"field_id\": \"due\", \"name\": \"Due\", \"type\": \"date\", \"nullable\": true }, { \"field_id\": \"order\", \"name\": \"Order\", \"type\": \"text\", \"nullable\": true },\n    { \"field_id\": \"done_at\", \"name\": \"Completed\", \"type\": \"datetime\", \"nullable\": true }, { \"field_id\": \"ext\", \"name\": \"Extension\", \"type\": \"json\", \"nullable\": true }] } }\n{ \"op\": \"entity.create\", \"entity_id\": \"todoctl1\", \"type_id\": \"buckyos.container\", \"parent_id\": \"<surface>\", \"order_key\": \"b\",\n  \"placement\": { \"x\": 40, \"y\": 40, \"w\": 420, \"h\": 560 }, \"payload\": { \"kind\": \"todo\", \"layout\": { \"mode\": \"data\" }, \"bindings\": { \"items\": { \"entity_id\": \"todo1\" } } } }\n{ \"op\": \"table.insert_records\", \"source_id\": \"todo1\", \"records\": [{ \"record_id\": \"t1\", \"values\": { \"title\": \"Buy milk\", \"order\": \"i\" } }] }\n```\n\nThe placement is numbers (never `\"auto\"`): a data control is sized like a Block.\n\n## The private schedule\n\nUse `xcall owner.todo list` or `xcall owner.todo add title=\"Buy milk\"` for the signed-in person's to-dos. The\ndefault provider looks up the workspace named `schedule` and creates the standard tables on the first authorized\nwrite. Pass a returned `record_ref` to edit an item and give the person its `open_url`.\n"
+}

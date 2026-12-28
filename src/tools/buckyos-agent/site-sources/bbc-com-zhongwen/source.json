@@ -1,0 +1,14 @@
+{
+  "schema": "buckyos.site.source/1",
+  "id": "bbc-com-zhongwen",
+  "title": "BBC News 中文",
+  "home_url": "https://www.bbc.com/zhongwen/simp",
+  "match": [{ "host": "www.bbc.com", "path": "/zhongwen/*" }],
+  "lang": "zh-CN",
+  "kind": "news",
+  "needs": "http",
+  "every_secs": 1800,
+  "max_new": 10,
+  "keep_days": 30,
+  "comments": 0
+}

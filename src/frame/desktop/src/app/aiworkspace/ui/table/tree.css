@@ -1,0 +1,60 @@
+/* A tree table in the table editor (树形表格 TODO H4, H5): the first column indented by level behind a fold arrow, the
+ * rows a filter shows only as the path to a match, a card per row indented the same way, where a dragged row lands, and
+ * a phone's tree moved left with a line at the edge for every level moved out. */
+
+.aiws-table { --aiws-tree-indent: 18px; }
+.aiws-tree-lead { flex: none; display: inline-flex; align-items: center; margin-inline-start: calc((var(--aiws-tree-depth, 0) - var(--aiws-tree-shift, 0)) * var(--aiws-tree-indent)); transition: margin-inline-start 0.2s ease; }
+.aiws-root button.aiws-tree-fold, .aiws-tree-fold { flex: none; width: 20px; height: 20px; padding: 0; border: none; background: none; border-radius: 4px; color: var(--cp-muted); display: inline-flex; align-items: center; justify-content: center; }
+.aiws-root button.aiws-tree-fold:hover { background: var(--cp-surface-2); color: var(--cp-text); }
+.aiws-tree-fold > svg { transition: transform 0.12s ease; }
+.aiws-tree-fold[aria-expanded='true'] > svg { transform: rotate(90deg); }
+[dir='rtl'] .aiws-tree-fold[aria-expanded='false'] > svg { transform: rotate(180deg); }
+
+/* a row shown only because something under it matches the filter */
+.aiws-tr.is-context > .aiws-td > :not(.aiws-tree-lead), .aiws-table-card.is-context > * { opacity: 0.5; }
+
+/* "+" at the end of the title cell while the pointer is over the row: a sub-item */
+.aiws-root button.aiws-tree-add { flex: none; width: 20px; height: 20px; padding: 0; margin-inline-start: auto; border: none; background: none; border-radius: 4px; color: var(--cp-muted); display: none; align-items: center; justify-content: center; }
+.aiws-tr:hover button.aiws-tree-add { display: inline-flex; }
+.aiws-root button.aiws-tree-add:hover { background: var(--cp-surface-2); color: var(--cp-text); }
+.aiws-grid-frame[data-pointer='touch'] button.aiws-tree-add { display: none; }
+
+/* where a dragged row lands: a line at the level it takes, or the row it goes under */
+.aiws-tr[data-drop='before'], .aiws-tr[data-drop='after'] { --aiws-drop-from: calc(var(--aiws-drop-depth, 0) * var(--aiws-tree-indent)); }
+.aiws-grid-frame[data-tree] .aiws-tr[data-drop='before'] { box-shadow: none; background-image: linear-gradient(var(--cp-accent), var(--cp-accent)); background-repeat: no-repeat; background-size: calc(100% - var(--aiws-drop-from) - var(--aiws-tree-origin, 0px)) 2px; background-position: right top; }
+.aiws-grid-frame[data-tree] .aiws-tr[data-drop='after'] { box-shadow: none; background-image: linear-gradient(var(--cp-accent), var(--cp-accent)); background-repeat: no-repeat; background-size: calc(100% - var(--aiws-drop-from) - var(--aiws-tree-origin, 0px)) 2px; background-position: right bottom; }
+.aiws-tr[data-drop='child'] { box-shadow: inset 0 0 0 2px var(--cp-accent); border-radius: 4px; }
+
+/* cards of a tree: one under the other, each indented by its level */
+.aiws-table-cards[data-tree] { overflow-x: hidden; }
+.aiws-table-card-item[data-tree-depth] > .aiws-table-card { width: auto; margin-inline-start: calc((var(--aiws-tree-depth, 0) - var(--aiws-tree-shift, 0)) * var(--aiws-tree-indent)); transition: margin-inline-start 0.2s ease; }
+.aiws-table-card-title > .aiws-tree-fold { margin-inline-start: -4px; }
+
+/* a phone: the title cell cuts what is moved out; a line at the edge for each level */
+.aiws-table-scroll[data-tree-shifted] .aiws-td:has(> .aiws-tree-lead) { overflow: clip; }
+.aiws-tree-edge { position: sticky; top: 0; left: 0; width: 0; height: 0; z-index: 4; pointer-events: none; }
+.aiws-tree-edge > i { position: absolute; top: var(--aiws-tree-edge-top, 0px); left: calc(var(--aiws-tree-edge-left, 0px) + var(--aiws-tree-edge-at, 1px)); width: 1px; height: var(--aiws-tree-edge-height, 0px); background: color-mix(in srgb, var(--cp-text) 38%, transparent); }
+@media (prefers-reduced-motion: reduce) { .aiws-tree-lead, .aiws-table-card-item[data-tree-depth] > .aiws-table-card, .aiws-tree-fold > svg { transition: none; } }
+
+/* the selection bar's tree actions; the picker a row is moved with; the parent's path in a record's form */
+.aiws-table-pop .aiws-record-picker { max-height: min(60vh, 420px); overflow: auto; }
+.aiws-root button.aiws-tree-path { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-height: 30px; padding: 2px 8px; text-align: start; max-width: 100%; }
+.aiws-tree-path > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.aiws-tree-path > .aiws-tree-path-sep { color: var(--cp-muted); }
+.aiws-table-note { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+.aiws-table-note > span { flex: 1 1 auto; min-width: 0; }
+
+/* the table's base date and its tree declaration, in the ⋯ menu's panels */
+.aiws-table-setup { display: flex; flex-direction: column; gap: 8px; }
+.aiws-table-setup label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--cp-muted); }
+.aiws-table-setup label > input, .aiws-table-setup label > select { font-size: 14px; }
+.aiws-table-setup-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* a date cell's editor in a table with a base date: beside the cell, in the framework's panel */
+.aiws-table-pop .aiws-reldate { min-width: 0; }
+/* the cell stays as it reads while its editor is open beside it */
+.aiws-editor-beside { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* a value chosen from a list (people, a record): the form's button that opens it; a tick beside a new field's type */
+.aiws-root button.aiws-field-pick { display: flex; align-items: center; gap: 6px; text-align: start; font-weight: 400; }
+label.aiws-field-pick { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }

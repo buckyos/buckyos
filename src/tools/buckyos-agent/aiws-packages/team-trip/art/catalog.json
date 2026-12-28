@@ -1,0 +1,30 @@
+{
+  "mexico": {
+    "title": "墨西哥圣诞",
+    "hero": "mexico/hero.webp",
+    "illustration": "mexico/route.webp",
+    "stickers": {
+      "file": "mexico/stickers.webp",
+      "grid": [
+        ["camera", "church", "cactus"],
+        ["van", "cocoa", "swim"],
+        ["hills", "pinata", "map"]
+      ]
+    },
+    "colors": { "ink": "#213d36", "accent": "#b63b21", "primary": "#0c6c5a" }
+  },
+  "kyoto": {
+    "title": "京都春日",
+    "hero": "kyoto/hero.webp",
+    "illustration": "kyoto/route.webp",
+    "stickers": {
+      "file": "kyoto/stickers.webp",
+      "grid": [
+        ["camera", "pagoda", "fan"],
+        ["tram", "rest", "torii"],
+        ["deer", "dango", "map"]
+      ]
+    },
+    "colors": { "ink": "#372b24", "accent": "#c44829", "primary": "#227767" }
+  }
+}

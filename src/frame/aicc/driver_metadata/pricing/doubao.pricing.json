@@ -1,0 +1,31 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "doubao",
+  "pricing_basis": [
+    {
+      "model_driver": "doubao",
+      "group": "image",
+      "base_urls": [
+        "https://ark.cn-beijing.volces.com/api/v3"
+      ],
+      "values": {
+        "CNY": 0.2
+      },
+      "source_url": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+      "verified_at": "2026-09-30"
+    },
+    {
+      "model_driver": "doubao",
+      "group": "token",
+      "base_urls": [
+        "https://ark.cn-beijing.volces.com/api/v3"
+      ],
+      "values": {
+        "CNY": 6.0
+      },
+      "source_url": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+      "verified_at": "2026-11-16"
+    }
+  ]
+}

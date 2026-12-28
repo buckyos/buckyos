@@ -1,0 +1,21 @@
+.aiws-card-relations, .aiws-record-attach { display: flex; gap: 6px 16px; align-items: center; flex-wrap: wrap; min-width: 0; }
+.aiws-card-relations .aiws-link, .aiws-record-attach label, .aiws-panel-relations button.aiws-link, .aiws-relation-files button.aiws-link {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 30px; cursor: pointer; line-height: 1.4; font-size: 13px; text-align: start;
+}
+.aiws-card-relations { grid-column: 1 / -1; margin-top: 2px; }
+.aiws-record-attach label { position: relative; overflow: hidden; }
+.aiws-record-attach input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.aiws-record-attach label:focus-within { outline: 2px solid var(--cp-accent); }
+.aiws-panel-relations { display: grid; gap: 4px; font-size: 14px; flex: none; }
+.aiws-panel-relations:empty { display: none; }
+.aiws-relation-files > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; overflow-wrap: anywhere; }
+.aiws-relation-files svg { flex: none; }
+.aiws-order-source { min-width: 0; overflow-wrap: anywhere; }
+.aiws-order-source details { padding-block: 4px; }
+.aiws-order-source summary { cursor: pointer; color: var(--cp-accent); }
+.aiws-order-source pre { white-space: pre-wrap; font-size: 12px; }
+.aiws-order-source fieldset { min-width: 0; border: 1px solid var(--cp-border); border-radius: 10px; padding: 10px; margin: 0; }
+.aiws-order-source p { margin: 6px 0; line-height: 1.5; }
+.aiws-order-source input[type=file] { margin: 8px 0; max-width: 100%; }
+.aiws-order-source label { display: block; padding-block: 6px; }
+.aiws-order-source [role=status] { color: var(--cp-warning, var(--cp-text)); }

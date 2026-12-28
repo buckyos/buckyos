@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Plus } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { ProviderCard } from './ProviderCard'
@@ -8,13 +9,14 @@ interface ProviderListProps {
   selectedId: string | null
   onSelect: (id: string) => void
   onAdd: () => void
+  footer?: ReactNode
 }
 
-export function ProviderList({ providers, selectedId, onSelect, onAdd }: ProviderListProps) {
+export function ProviderList({ providers, selectedId, onSelect, onAdd, footer }: ProviderListProps) {
   const { t } = useI18n()
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-0.5">
       {providers.map((p) => (
         <ProviderCard
           key={p.config.id}
@@ -26,12 +28,17 @@ export function ProviderList({ providers, selectedId, onSelect, onAdd }: Provide
       <button
         type="button"
         onClick={onAdd}
-        className="flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm mt-2 transition-opacity hover:opacity-70"
-        style={{ color: 'var(--cp-accent)' }}
+        className="mt-1 flex min-h-10 items-center gap-3 rounded-lg px-3 text-sm transition-colors hover:bg-[color:var(--aic-hover)]"
+        style={{ color: 'var(--cp-muted)' }}
       >
-        <Plus size={16} />
+        <Plus size={16} strokeWidth={1.5} />
         {t('aiCenter.providers.addProvider', 'Add Provider')}
       </button>
+      {footer && (
+        <div className="mt-4">
+          {footer}
+        </div>
+      )}
     </div>
   )
 }

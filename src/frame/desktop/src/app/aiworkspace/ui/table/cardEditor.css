@@ -1,0 +1,29 @@
+.aiws-card-setup .aiws-card-editor {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  overflow-wrap: anywhere;
+}
+.aiws-card-editor > .aiws-card-code {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  color: var(--cp-muted);
+}
+.aiws-card-editor textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  font: 12px/1.5 ui-monospace, monospace;
+  color: var(--cp-text);
+  background: var(--cp-surface);
+  padding: 6px;
+  border: 1px solid var(--cp-border);
+  border-radius: 6px;
+}
+.aiws-card-setup .aiws-card-example { min-width: 0; --cards-paper: var(--cp-surface); }
+.aiws-card-setup .aiws-card-example select { max-width: 70%; }

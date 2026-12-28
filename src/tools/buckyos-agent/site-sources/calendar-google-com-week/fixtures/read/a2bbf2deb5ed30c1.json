@@ -1,0 +1,25 @@
+{
+  "schema": "buckyos.site.read/1",
+  "type": "event",
+  "answer": {
+    "url": null,
+    "event_id": null,
+    "summary": null,
+    "all_day": false,
+    "status": null,
+    "online_url": null,
+    "organizer": null,
+    "performers": [],
+    "attendees": [],
+    "tickets": [],
+    "images": [],
+    "categories": [],
+    "lang": "en",
+    "title": "Weekly sync",
+    "start": "2026-12-15T09:00:00",
+    "end": "2026-12-15T09:30:00",
+    "tz": "America/Los_Angeles",
+    "attendance": "online",
+    "place": null
+  }
+}

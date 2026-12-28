@@ -8,11 +8,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use buckyos_api::{AiMessage, AiResponse, AiToolCall};
+use buckyos_api::{AiMessage, AiResponse, AiToolCall, RouteTrace};
 use serde_json::Value;
 
-use crate::behavior_loop::{LLMResultParser, StepRenderer, StepResultHook};
-use crate::error::LLMComputeError;
+use crate::behavior_loop::{LLMResultParser, StepRenderer};
+use crate::error::{CheckpointStage, LLMComputeError};
 use crate::interrupt::InferenceAbortToken;
 use crate::observation::Observation;
 use crate::request::{LLMContextRequest, ToolPolicy};
@@ -21,6 +21,7 @@ use crate::state::LLMContextSnapshot;
 /// One inference request sent down to the provider adapter.
 #[derive(Debug, Clone)]
 pub struct LlmInferenceRequest {
+    pub trace_id: Option<String>,
     pub messages: Vec<AiMessage>,
     pub model_alias: String,
     pub fallbacks: Vec<String>,
@@ -34,6 +35,10 @@ pub struct LlmInferenceRequest {
     /// `tool_policy.mode == None` or no tools are available.
     pub tool_specs: Vec<ToolSpecLite>,
     pub allow_tool_calls: bool,
+    /// AICC routing group of the caller (`None`: the App's binding or the
+    /// user's own table decides). Adapters that do not route through AICC
+    /// ignore it.
+    pub route_group: Option<String>,
     /// Abort signal for this inference. Adapters that support native
     /// cancellation should wire it to the underlying HTTP / SDK cancel;
     /// adapters that don't may ignore it — the waist also races the
@@ -52,11 +57,149 @@ pub struct ToolSpecLite {
     pub args_schema: Value,
 }
 
+/// One inference with the route the provider took.
+#[derive(Debug, Clone, Default)]
+pub struct LlmInference {
+    pub response: AiResponse,
+    /// AICC's route trace (`None`: the adapter does not route through AICC).
+    /// `route_trace.fallback` says the answer did not come from the
+    /// usecase's own model.
+    pub route_trace: Option<RouteTrace>,
+}
+
 /// LLM provider boundary. One call ⇒ one inference. Provider-internal
 /// retry / fallback happens *inside* the adapter, not in the waist loop.
 #[async_trait]
 pub trait LlmClient: Send + Sync {
     async fn infer(&self, req: LlmInferenceRequest) -> Result<AiResponse, LLMComputeError>;
+
+    /// [`LlmClient::infer`] with its route. Adapters that route override it;
+    /// wrappers forward it so a host sees the route of the client below.
+    async fn infer_routed(&self, req: LlmInferenceRequest) -> Result<LlmInference, LLMComputeError> {
+        self.infer(req).await.map(|response| LlmInference {
+            response,
+            route_trace: None,
+        })
+    }
+}
+
+/// Failure of the tool dispatch infrastructure itself (sandbox unreachable,
+/// transport broken, dispatcher panic caught at the boundary). Distinct from
+/// a tool that ran and reported an error — that is `Observation::Error`.
+///
+/// `effect_unknown` must be `true` whenever the call may have started; the
+/// waist then records the result as unknown and never replays the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDispatchError {
+    pub message: String,
+    pub effect_unknown: bool,
+}
+
+impl ToolDispatchError {
+    pub fn not_started(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            effect_unknown: false,
+        }
+    }
+
+    pub fn effect_unknown(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            effect_unknown: true,
+        }
+    }
+}
+
+/// Why a tool call should stop (see [`ToolCallCtx::cancelled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelCause {
+    /// `LLMContextInterruptHandle::interrupt`: stop now; give up waiting
+    /// when the work cannot be cancelled.
+    Interrupted,
+    /// `LLMContextInterruptHandle::finish`: stop when the work can be
+    /// cancelled; otherwise keep going — the waist waits a grace period and
+    /// then interrupts.
+    Finishing,
+    /// `ToolCallCtx::deadline_ms` passed (`BudgetSpec.max_wallclock_ms`).
+    Deadline,
+}
+
+/// Per-call context handed to [`ToolManager::call_tool`]: the interrupt /
+/// finish signals shared with the inference and the absolute deadline of
+/// the run. Tool managers do not keep their own cancel watch or deadline.
+/// How long a call may wait for its work is the runtime's budget, not the
+/// waist's.
+#[derive(Debug, Clone)]
+pub struct ToolCallCtx {
+    pub abort: InferenceAbortToken,
+    /// Epoch ms by which the run's wallclock budget ends, if any.
+    pub deadline_ms: Option<u64>,
+    /// The call belongs to a wrap-up batch: the tool iterations are used up
+    /// and only the wrap-up tools run (`ToolPolicy.wrap_up_tools`).
+    pub wrap_up: bool,
+}
+
+impl ToolCallCtx {
+    /// A context that never cancels (tests, ad-hoc calls).
+    pub fn noop() -> Self {
+        Self {
+            abort: InferenceAbortToken::noop(),
+            deadline_ms: None,
+            wrap_up: false,
+        }
+    }
+
+    /// The cause currently in force, if any (`Deadline` only once it passed).
+    pub fn cause(&self) -> Option<CancelCause> {
+        if self.abort.is_aborted() {
+            return Some(CancelCause::Interrupted);
+        }
+        if self.deadline_ms.is_some_and(|d| crate::now_ms() >= d) {
+            return Some(CancelCause::Deadline);
+        }
+        if self.abort.is_finishing() {
+            return Some(CancelCause::Finishing);
+        }
+        None
+    }
+
+    /// Resolves when the call should stop: interrupt, graceful finish or
+    /// deadline. A cancellable tool stops on any of them; a tool that cannot
+    /// cancel its work keeps running on `Finishing` and only gives up on
+    /// `Interrupted` / `Deadline` (see [`ToolCallCtx::cancelled_hard`]).
+    pub async fn cancelled(&self) -> CancelCause {
+        tokio::select! {
+            biased;
+            _ = self.abort.stopping() => {}
+            _ = self.sleep_until_deadline() => {}
+        }
+        self.cause().unwrap_or(CancelCause::Interrupted)
+    }
+
+    /// Resolves on interrupt or deadline only (not on a graceful finish).
+    pub async fn cancelled_hard(&self) -> CancelCause {
+        tokio::select! {
+            biased;
+            _ = self.abort.cancelled() => {}
+            _ = self.sleep_until_deadline() => {}
+        }
+        if self.abort.is_aborted() {
+            CancelCause::Interrupted
+        } else {
+            CancelCause::Deadline
+        }
+    }
+
+    async fn sleep_until_deadline(&self) {
+        match self.deadline_ms {
+            Some(d) => {
+                let now = crate::now_ms();
+                tokio::time::sleep(std::time::Duration::from_millis(d.saturating_sub(now))).await
+            }
+            None => std::future::pending::<()>().await,
+        }
+    }
 }
 
 /// Effect-side dispatcher. Implementations bridge to whatever tool
@@ -64,7 +207,32 @@ pub trait LlmClient: Send + Sync {
 #[async_trait]
 pub trait ToolManager: Send + Sync {
     /// Run one tool call and return a normalised observation.
-    async fn call_tool(&self, call: AiToolCall) -> Observation;
+    ///
+    /// `Ok(Observation::Error)` is a business failure the LLM can react to
+    /// (bad arguments, command exited non-zero, tool not found). `Err` is an
+    /// infrastructure failure: the waist stops dispatching the remaining
+    /// calls of the batch, keeps the results already obtained, and ends the
+    /// run with `LLMComputeError::ToolRuntime` for the runtime to handle.
+    ///
+    /// `ctx` carries the interrupt / finish signal and the run deadline.
+    /// `Ok(Observation::Cancelled)` is valid only after one of them fired
+    /// (`ctx.cause().is_some()`): a tool that could cancel its work reports
+    /// `effect_unknown: false`, one whose work was abandoned while running
+    /// reports `effect_unknown: true`.
+    ///
+    /// Every observation is final. Work that outlives the call is the
+    /// runtime's task: the call returns "still running" within the
+    /// runtime's wait budget. On resume, a call of an unfinished batch is
+    /// dispatched again with the same `call_id`: the manager first looks up
+    /// the work it may already have started under that id; when it finds
+    /// nothing and the tool is not idempotent, it answers that the result is
+    /// unknown instead of running it again (the waist never replays on its
+    /// own).
+    async fn call_tool(
+        &self,
+        call: AiToolCall,
+        ctx: ToolCallCtx,
+    ) -> Result<Observation, ToolDispatchError>;
 
     /// Specs advertised to the LLM. Returning empty is fine — callers can
     /// also disable tool dispatch via `ToolPolicy.mode = None`.
@@ -78,9 +246,8 @@ pub trait ToolManager: Send + Sync {
     }
 }
 
-/// Policy gate. Filters tool calls before dispatch. Implementations can
-/// also raise approval requirements; the waist treats a rejection as a
-/// Recoverable error and routes through `ErrorPolicy`.
+/// Policy gate. Filters tool calls before dispatch; the waist treats a
+/// rejection as a Recoverable error and routes through `ErrorPolicy`.
 #[async_trait]
 pub trait PolicyEngine: Send + Sync {
     async fn gate_tool_calls(
@@ -108,14 +275,14 @@ pub trait WorklogSink: Send + Sync {
 
 #[derive(Debug, Clone)]
 pub enum WorkEvent {
+    /// `LLMContext::run()` entered (once per run call, not per inference:
+    /// never use it to count Rounds).
     LLMStarted {
         trace_id: Option<String>,
         model: String,
     },
-    LLMFinished {
-        trace_id: Option<String>,
-        ok: bool,
-    },
+    /// `LLMContext::run()` returned an outcome.
+    LLMFinished { trace_id: Option<String>, ok: bool },
     LLMInferenceFailed {
         trace_id: Option<String>,
         error: String,
@@ -124,6 +291,7 @@ pub enum WorkEvent {
         trace_id: Option<String>,
         tool: String,
         call_id: String,
+        args: std::collections::HashMap<String, Value>,
     },
     ToolCallFinished {
         trace_id: Option<String>,
@@ -142,6 +310,22 @@ pub enum WorkEvent {
         trace_id: Option<String>,
         error: String,
     },
+    /// Tool dispatch infrastructure failed (see `ToolDispatchError`). The
+    /// remaining calls of the batch / step were not dispatched.
+    ToolDispatchFailed {
+        trace_id: Option<String>,
+        tool: String,
+        call_id: String,
+        message: String,
+        effect_unknown: bool,
+    },
+    /// A critical checkpoint could not be committed; the run stopped
+    /// without starting the next inference.
+    CheckpointFailed {
+        trace_id: Option<String>,
+        stage: CheckpointStage,
+        error: String,
+    },
     ContextRewritten {
         trace_id: Option<String>,
         from_messages: usize,
@@ -153,14 +337,6 @@ pub enum WorkEvent {
         trace_id: Option<String>,
         chars: usize,
     },
-    /// SendMessage action (`<sendmsg target="...">`) emitted by the LLM.
-    /// v2 first cut is stub-only: this event records intent, but no real
-    /// delivery happens until the `send_message` agent_tool lands.
-    MessageSent {
-        trace_id: Option<String>,
-        target: String,
-        chars: usize,
-    },
 }
 
 /// Cheap token estimator. Implementations can wrap a tokeniser library or
@@ -170,20 +346,95 @@ pub trait Tokenizer: Send + Sync {
     fn count_tokens(&self, text: &str) -> u32;
 }
 
-/// Per-turn hook invoked **before** every LLM inference (§3.12 of the design
-/// doc). The hook receives a read-only view of the current snapshot, so an L4
-/// persistence layer can flush it to disk and achieve "no double-bill on
-/// crash" semantics.
-///
-/// Constraints:
-/// - Hook implementations should be fast — the waist blocks the inference
-///   until the hook returns, so any I/O lengthens end-to-end latency.
-/// - Hooks must not panic. Internal failure modes (e.g. write errors) are an
-///   effect-side concern; the waist does not surface them.
-/// - Hooks receive `&LLMContextSnapshot` and must not mutate waist state.
-pub trait TurnHook: Send + Sync {
-    fn before_inference(&self, snapshot: &LLMContextSnapshot);
+/// Content injected at an inference boundary: user messages appended before
+/// the next inference, and an optional replacement of the host metadata
+/// carried in the snapshot (e.g. the input receipts that describe the
+/// injected messages). The only way a host puts context into a running
+/// loop: injected messages enter the history and every later snapshot, so
+/// a resumed run sees exactly what the model saw.
+#[derive(Debug, Clone, Default)]
+pub struct Injection {
+    pub messages: Vec<AiMessage>,
+    pub host: Option<Value>,
 }
+
+/// Where [`crate::LLMContext::inject`] placed an injection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InjectionPosition {
+    /// Appended to `request.input` starting at this index (behavior mode
+    /// before the first step).
+    RequestInput(usize),
+    /// Appended to `state.accumulated` starting at this index.
+    Accumulated(usize),
+    /// Attached to the hot behavior step with this index as part of its
+    /// `next_user_message`.
+    Step(u32),
+    /// Nothing to place (empty message list).
+    None,
+}
+
+/// The host's checkpoint / observation hook — the only hook of the loop.
+///
+/// Always called with the *outer* snapshot:
+///
+/// - `before_tool_call`: before every tool call / action is dispatched (the
+///   call is still in `tool_batch.remaining` / not yet in
+///   `action_step.step.action_results`, so resuming this snapshot
+///   dispatches it again). A failure ends the run with `Checkpoint {
+///   BeforeToolCall }` without dispatching.
+/// - `before_inference`: in function call mode before every inference
+///   (after each batch of tool results), in behavior mode only at step
+///   boundaries, not before the inferences inside a step (a crash inside a
+///   step resumes from the step boundary or the last before-tool-call
+///   checkpoint and pays at most one inference again).
+/// - `validate_report` / `review_decision`: behavior mode only, when a step
+///   carries a report / makes a decision.
+///
+/// `before_inference` results:
+///
+/// - `Ok(None)`: the snapshot is durably checkpointed; inference may start.
+/// - `Ok(Some(injection))`: the waist applies the injection and calls the
+///   hook again, so the post-injection state is checkpointed before the
+///   inference (at most [`MAX_INJECTIONS_PER_BOUNDARY`] injections).
+/// - `Err(reason)`: persistence / commit failed — the run stops with
+///   `LLMComputeError::Checkpoint { stage: BeforeInference }` without paying
+///   for an inference; the in-memory snapshot stays resumable.
+#[async_trait]
+pub trait CheckpointHook: Send + Sync {
+    async fn before_tool_call(&self, _snapshot: &LLMContextSnapshot) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn validate_report(
+        &self,
+        _snapshot: &LLMContextSnapshot,
+        _result: &crate::behavior_loop::LLMBehaviorResult,
+        _step_index: u32,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Review a behavior step that hands over or yields, after it parsed
+    /// and its report (if any) was validated, before it takes effect.
+    /// `None` / `Accept`: the decision stands and the run ends with `Done`;
+    /// `Refuse`: the step is corrected in this same run.
+    async fn review_decision(
+        &self,
+        _snapshot: &LLMContextSnapshot,
+        _result: &crate::behavior_loop::LLMBehaviorResult,
+        _step_index: u32,
+        _decision: crate::behavior_loop::StepDecision,
+    ) -> Option<crate::behavior_loop::DecisionVerdict> {
+        None
+    }
+
+    async fn before_inference(
+        &self,
+        snapshot: &LLMContextSnapshot,
+    ) -> Result<Option<Injection>, String>;
+}
+
+pub const MAX_INJECTIONS_PER_BOUNDARY: usize = 4;
 
 /// No-op worklog sink. Useful for tests and `OneShot` scenarios.
 pub struct NoopWorklogSink;
@@ -225,9 +476,6 @@ pub struct LLMContextDeps {
     pub policy: Arc<dyn PolicyEngine>,
     pub worklog: Arc<dyn WorklogSink>,
     pub tokenizer: Arc<dyn Tokenizer>,
-    /// Optional per-turn hook (§3.12). Default `None` — schedulers that do
-    /// not need pre-inference snapshots are unaffected.
-    pub turn_hook: Option<Arc<dyn TurnHook>>,
     /// Behavior Loop: structured parser for LLM responses. `Some` ⇒ Behavior
     /// mode; `None` ⇒ traditional Agent Loop. The two modes are picked at
     /// construction time and never mix at runtime.
@@ -236,9 +484,33 @@ pub struct LLMContextDeps {
     /// AiMessages for the next inner-run. Required whenever `result_parser`
     /// is set.
     pub step_renderer: Option<Arc<dyn StepRenderer>>,
-    /// Behavior Loop: optional hook invoked after a behavior step has action
-    /// results. It may override the next rendered user message.
-    pub step_result_hook: Option<Arc<dyn StepResultHook>>,
+    /// Optional checkpoint / observation hook with outer snapshots.
+    pub checkpoint_hook: Option<Arc<dyn CheckpointHook>>,
+    /// Host check of a reply that met the reply contract's schema
+    /// (`OutputSpec::Json { max_repairs: Some(_) }`): what the schema cannot
+    /// say (a file that must exist, a count that must match). A rejection
+    /// is fed back to the model like a schema mismatch.
+    pub output_validator: Option<Arc<dyn OutputValidator>>,
+}
+
+/// See [`LLMContextDeps::output_validator`].
+#[async_trait]
+pub trait OutputValidator: Send + Sync {
+    /// `Err(message)`: the reply is rejected; `message` tells the model
+    /// what to fix.
+    async fn validate(&self, reply: &Value) -> Result<(), String>;
+
+    /// The host takes a plain text as the reply right now: inferences ask
+    /// for no JSON, a reply in the contract's format is still that, any
+    /// other text is the output as it is (`ContextOutput::Text`).
+    async fn accepts_text(&self) -> bool {
+        false
+    }
+
+    /// What the host adds to the correction message of a rejected reply.
+    async fn repair_hint(&self) -> Option<String> {
+        None
+    }
 }
 
 impl LLMContextDeps {
@@ -249,10 +521,10 @@ impl LLMContextDeps {
             policy: Arc::new(AllowAllPolicy),
             worklog: Arc::new(NoopWorklogSink),
             tokenizer: Arc::new(ByteHeuristicTokenizer),
-            turn_hook: None,
             result_parser: None,
             step_renderer: None,
-            step_result_hook: None,
+            checkpoint_hook: None,
+            output_validator: None,
         }
     }
 
@@ -271,11 +543,6 @@ impl LLMContextDeps {
         self
     }
 
-    pub fn with_turn_hook(mut self, hook: Arc<dyn TurnHook>) -> Self {
-        self.turn_hook = Some(hook);
-        self
-    }
-
     pub fn with_result_parser(mut self, parser: Arc<dyn LLMResultParser>) -> Self {
         self.result_parser = Some(parser);
         self
@@ -286,8 +553,13 @@ impl LLMContextDeps {
         self
     }
 
-    pub fn with_step_result_hook(mut self, hook: Arc<dyn StepResultHook>) -> Self {
-        self.step_result_hook = Some(hook);
+    pub fn with_checkpoint_hook(mut self, hook: Arc<dyn CheckpointHook>) -> Self {
+        self.checkpoint_hook = Some(hook);
+        self
+    }
+
+    pub fn with_output_validator(mut self, validator: Arc<dyn OutputValidator>) -> Self {
+        self.output_validator = Some(validator);
         self
     }
 
@@ -297,7 +569,9 @@ impl LLMContextDeps {
     pub fn into_traditional(mut self) -> Self {
         self.result_parser = None;
         self.step_renderer = None;
-        self.step_result_hook = None;
+        // The outer behavior loop owns checkpoints; inner per-step contexts
+        // must never hand their flattened snapshot to the host.
+        self.checkpoint_hook = None;
         self
     }
 }

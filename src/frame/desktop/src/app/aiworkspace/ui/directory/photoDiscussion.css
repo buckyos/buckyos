@@ -1,0 +1,48 @@
+.aiws-photo-discussion {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+  color: var(--cp-text);
+}
+.aiws-photo-discussion-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 15px;
+  font-size: 14px;
+}
+.aiws-photo-discussion-head > svg { fill: #ffd775; color: #95702e }
+.aiws-photo-discussion-head > span,
+.aiws-photo-discussion .aiws-thread-scroll > small { color: var(--cp-muted) }
+.aiws-photo-discussion .aiws-thread-scroll { padding: 4px 15px 8px }
+@container (min-height: 451px) {
+  .aiws-photo-discussion:has(.aiws-message + .aiws-message) { min-height: min(272px, 48cqh) }
+}
+.aiws-photo-discussion .aiws-message { margin-top: 10px }
+.aiws-photo-discussion .aiws-message:first-child { margin-top: 0 }
+.aiws-photo-row { display: flex; align-items: flex-end; gap: 8px; max-width: 100% }
+.aiws-root .aiws-photo-row .aiws-message-bubble {
+  display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 80px; max-width: 85cqw;
+  font-size: 16px; line-height: 1.5; text-align: start; overflow-wrap: anywhere;
+}
+.aiws-photo-author { align-self: flex-start; font-size: 13px; font-weight: 500 }
+.aiws-photo-row time { align-self: flex-end; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--cp-muted) }
+[data-self=true] .aiws-photo-row time { color: var(--cp-message-self-meta) }
+[data-self=true] .aiws-photo-row .aiws-message-tools { order: -1 }
+.aiws-photo-row .aiws-message-tools {
+  position: sticky; inset-block: 4px; flex: none; align-self: center; gap: 0; background: var(--cp-surface-opaque);
+  border-radius: 22px; box-shadow: 0 1px 6px #0002;
+}
+.aiws-root .aiws-photo-row .aiws-message-tools button { width: 44px; height: 44px }
+.aiws-photo-row .aiws-message-tools svg { width: 17px; height: 17px }
+.aiws-root .aiws-photo-row .aiws-message-tools button:last-child { color: var(--cp-danger) }
+.aiws-photo-discussion:has(.aiws-message-edit) > .aiws-reply { display: none }
+.aiws-root .aiws-photo-discussion .aiws-message-edit textarea { font-size: 16px }
+.aiws-root .aiws-photo-discussion .aiws-message-edit button { min-height: 44px }
+.aiws-photo-discussion .aiws-reply { margin: 6px 12px 10px }
+.aiws-root .aiws-photo-discussion .aiws-reply textarea { font-size: 16px }
+.aiws-root .aiws-photo-discussion .aiws-reply button[type=submit] { width: 40px; height: 40px }

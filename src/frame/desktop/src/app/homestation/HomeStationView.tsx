@@ -1,659 +1,347 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useMediaQuery } from '@mui/material'
-import {
-  ChevronLeft,
-  ChevronRight,
-  Hash,
-  PenSquare,
-  Rss,
-  Search,
-  X,
-} from 'lucide-react'
+import { ExternalLink, Link2, PanelRight } from 'lucide-react'
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { WindowDialogProvider } from '../../desktop/windows/dialogs'
+import { useMobileBackHandler, useWindowMenu } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
-import { FeedList } from './FeedList'
-import { FilterBar } from './FilterBar'
+import { useFormFactor } from '../../models/DesktopUIDataModel'
+import { useStandalonePage } from '../standalone/context'
+import { standaloneFrame } from '../standalone/frame'
+import { useReceivedShare } from '../standalone/share'
+import './homestation.css'
+import './styles/feed.css'
+import './styles/compose.css'
+import './styles/pages.css'
+import { FollowedCandidates } from './candidates/FollowedCandidates'
+import type { ReadingQuery } from './datamodel/types'
+import { ItemDetail } from './detail/ItemDetail'
+import { FeedPage } from './feed/FeedPage'
+import { ImmersiveMode } from './ImmersiveMode'
 import { InfoPanel } from './InfoPanel'
-import { ImmersiveVideoMode } from './ImmersiveVideoMode'
-import { PublicProfileView } from './PublicProfileView'
-import { ArticleDetail } from './detail/ArticleDetail'
-import { ImageDetail } from './detail/ImageDetail'
-import { VideoDetail } from './detail/VideoDetail'
-import { QuickPublishComposer } from './publish/QuickPublishComposer'
+import { COLUMN_GAP, COLUMN_MAX_WIDTH, INFO_PANEL_DEFAULT_WIDTH, INFO_PANEL_HIDE_BELOW, INFO_PANEL_MAX_WIDTH, INFO_PANEL_MIN_WIDTH } from './layout'
+import { portalHref, portalShareUrl } from './links'
+import { MePage } from './MePage'
+import { installHomeStationPreviewSource } from './media'
+import { ComposeFab, NavRail } from './NavRail'
+import { HsNavContext, useHsNav, type HsNav, type HsPage } from './navContext'
+import { awaitsWorkCard, ComposePrefillContext, type HomeStationCompose, type HomeStationLaunch } from './launch'
+import { AiwsWorkLaunch } from './publish/aiws/WorkLaunch'
+import { PublicProfileView, type PreviewReader } from './PublicProfileView'
+import { FeedPreferences } from './prefs/FeedPreferences'
+import { MyPublications } from './publish/MyPublications'
+import { PublishPage } from './publish/PublishPage'
+import { SavedList } from './saved/SavedList'
+import { SourceFeedsPage } from './source/SourceFeedsPage'
 import { SourceManager } from './source/SourceManager'
-import {
-  filterFeedObjects,
-  mockFeedObjects,
-  mockSources,
-  mockTopics,
-  mockUserProfile,
-} from './mock/data'
-import {
-  INFO_PANEL_DEFAULT_WIDTH,
-  INFO_PANEL_MAX_WIDTH,
-  INFO_PANEL_MIN_WIDTH,
-  PANEL_SPLITTER_WIDTH,
-} from './layout'
-import type {
-  FeedFilter,
-  FeedObject,
-  MobileView,
-  ReadingMode,
-} from './types'
+import { DraftsPage } from './drafts/DraftsPage'
+import { MentionsPage } from './mentions/MentionsPage'
+import { TermsGateProvider } from './terms/TermsGate'
+import { TermsPage } from './terms/TermsPage'
+import { VersionHistory } from './detail/VersionHistory'
+import { ThreadPage } from './thread/ThreadPage'
+import { ThreadWizard } from './thread/ThreadWizard'
+import { useHomeStationStore, useStoreSelector } from './store/context'
+import { HomeStationStoreProvider } from './store/HomeStationStoreProvider'
+import type { HomeStationStore } from './store/types'
+import type { ReadingMode } from './types'
+import { ColumnBody, PageHeader, type PageMenuAction } from './ui/primitives'
+import { ToastHost } from './ui/ToastHost'
+import { useToast } from './ui/toastContext'
 
-export function HomeStationView() {
+installHomeStationPreviewSource()
+
+const OWNER_READER = { kind: 'owner' } as const
+const DEFAULT_QUERY: ReadingQuery = { filter: 'all', topicId: null, search: '', showFiltered: false }
+const selectTopics = (store: HomeStationStore) => store.peekTopics()
+const selectHome = (store: HomeStationStore) => store.peekHome()
+const selectTerms = (store: HomeStationStore) => store.peekTerms()
+
+/** Every arrival counts (the app, a tab, the share dialog's composer): asked until the user agrees (L2). */
+function AppTermsGate({ isDesktop, children }: { isDesktop: boolean; children: React.ReactNode }) {
+  const store = useHomeStationStore()
+  const terms = useStoreSelector(selectTerms)
+  const accept = useCallback((version: number) => store.acceptTerms(version), [store])
+  return <TermsGateProvider acceptance={terms} accept={accept} askOnArrival isDesktop={isDesktop}>{children}</TermsGateProvider>
+}
+
+function PageContent({ page, query, onQueryChange, readingMode, onReadingModeChange, isMobile, header, previewReader, onPreviewReaderChange, showSearch, onCloseSearch }: { page: HsPage; query: ReadingQuery; onQueryChange: (patch: Partial<ReadingQuery>) => void; readingMode: ReadingMode; onReadingModeChange: (mode: ReadingMode) => void; isMobile: boolean; header?: React.ReactNode; previewReader: PreviewReader; onPreviewReaderChange: (reader: PreviewReader) => void; showSearch: boolean; onCloseSearch: () => void }) {
   const { t } = useI18n()
-  const isDesktop = useMediaQuery('(min-width: 769px)')
-
-  /* ── Core State ��─ */
-  const [activeFilter, setActiveFilter] = useState<FeedFilter>('all')
-  const [activeTopicId, setActiveTopicId] = useState<string | null>(null)
-  const [readingMode, setReadingMode] = useState<ReadingMode>('standard')
-  const [selectedFeedId, setSelectedFeedId] = useState<string | null>(null)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [showSearch, setShowSearch] = useState(false)
-
-  /* ── Feed State (mutable for interactions) ── */
-  const [feedObjects, setFeedObjects] = useState<FeedObject[]>(() => [...mockFeedObjects])
-
-  /* ── Mobile State ── */
-  const [mobileView, setMobileView] = useState<MobileView>('feed')
-
-  /* ── Desktop Panel State ���─ */
-  const [showInfoPanel, setShowInfoPanel] = useState(true)
-  const [infoPanelWidth, setInfoPanelWidth] = useState(INFO_PANEL_DEFAULT_WIDTH)
-  const [isResizingInfoPanel, setIsResizingInfoPanel] = useState(false)
-
-  /* ── Refs ── */
-  const desktopLayoutRef = useRef<HTMLDivElement>(null)
-  const infoPanelWidthRef = useRef(INFO_PANEL_DEFAULT_WIDTH)
-  const infoPanelResizeRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
-
-  /* ── Derived Data ── */
-  const filteredFeeds = useMemo(
-    () => filterFeedObjects(feedObjects, activeFilter, activeTopicId),
-    [feedObjects, activeFilter, activeTopicId],
-  )
-
-  const selectedFeed = useMemo(
-    () => (selectedFeedId ? feedObjects.find((f) => f.id === selectedFeedId) ?? null : null),
-    [selectedFeedId, feedObjects],
-  )
-
-  /* ── Clamp Helpers ── */
-  const clampInfoPanelWidth = useCallback(
-    (w: number) => Math.min(Math.max(w, INFO_PANEL_MIN_WIDTH), INFO_PANEL_MAX_WIDTH), [],
-  )
-
-  /* ── Sync refs ── */
-  useEffect(() => { infoPanelWidthRef.current = infoPanelWidth }, [infoPanelWidth])
-
-  useEffect(() => {
-    const el = desktopLayoutRef.current
-    if (!isDesktop || !el) return
-
-    const ro = new ResizeObserver(() => {
-      setInfoPanelWidth((prev) => clampInfoPanelWidth(prev))
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [clampInfoPanelWidth, isDesktop])
-
-  /* ── Interaction Handlers ── */
-  const handleToggleLike = useCallback((id: string) => {
-    setFeedObjects((prev) =>
-      prev.map((f) =>
-        f.id !== id
-          ? f
-          : {
-            ...f,
-            interactions: {
-              ...f.interactions,
-              isLiked: !f.interactions.isLiked,
-              likeCount: f.interactions.likeCount + (f.interactions.isLiked ? -1 : 1),
-            },
-          },
-      ),
-    )
-  }, [])
-
-  const handleToggleBookmark = useCallback((id: string) => {
-    setFeedObjects((prev) =>
-      prev.map((f) =>
-        f.id !== id
-          ? f
-          : {
-            ...f,
-            interactions: {
-              ...f.interactions,
-              isBookmarked: !f.interactions.isBookmarked,
-            },
-          },
-      ),
-    )
-  }, [])
-
-  const handleRepost = useCallback((id: string) => {
-    setFeedObjects((prev) =>
-      prev.map((f) =>
-        f.id !== id
-          ? f
-          : {
-            ...f,
-            interactions: {
-              ...f.interactions,
-              isReposted: !f.interactions.isReposted,
-              repostCount: f.interactions.repostCount + (f.interactions.isReposted ? -1 : 1),
-            },
-          },
-      ),
-    )
-  }, [])
-
-  const handleSelectFeed = useCallback((id: string) => {
-    setSelectedFeedId(id)
-    if (!isDesktop) setMobileView('detail')
-  }, [isDesktop])
-
-  const handleBack = useCallback(() => {
-    setSelectedFeedId(null)
-    setMobileView('feed')
-  }, [])
-
-  const handlePublish = useCallback((text: string) => {
-    const newFeed: FeedObject = {
-      id: `feed-new-${Date.now()}`,
-      author: { id: mockUserProfile.id, name: mockUserProfile.name, sourceType: 'did', isVerified: true },
-      contentType: 'text',
-      text,
-      media: [],
-      topics: [],
-      interactions: { likeCount: 0, commentCount: 0, repostCount: 0, isLiked: false, isBookmarked: false, isReposted: false },
-      createdAt: Date.now(),
-      sourceId: 'self',
-    }
-    setFeedObjects((prev) => [newFeed, ...prev])
-    if (!isDesktop) {
-      setMobileView('feed')
-    }
-  }, [isDesktop])
-
-  const handleReadingModeChange = useCallback((mode: ReadingMode) => {
-    if (mode === 'immersive-video') {
-      if (!isDesktop) setMobileView('immersive')
-      else setReadingMode(mode)
-    }
-    setReadingMode(mode)
-  }, [isDesktop])
-
-  /* ── Info Panel Splitter ── */
-  const handleInfoPanelSplitterPointerDown = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
-    infoPanelResizeRef.current = { pointerId: e.pointerId, startX: e.clientX, startWidth: infoPanelWidthRef.current }
-    setIsResizingInfoPanel(true)
-    e.currentTarget.setPointerCapture(e.pointerId)
-    e.preventDefault()
-  }, [])
-
-  const handleInfoPanelSplitterPointerMove = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!infoPanelResizeRef.current || infoPanelResizeRef.current.pointerId !== e.pointerId) return
-    const next = clampInfoPanelWidth(infoPanelResizeRef.current.startWidth - (e.clientX - infoPanelResizeRef.current.startX))
-    infoPanelWidthRef.current = next
-    setInfoPanelWidth(next)
-  }, [clampInfoPanelWidth])
-
-  const handleInfoPanelSplitterPointerUp = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!infoPanelResizeRef.current || infoPanelResizeRef.current.pointerId !== e.pointerId) return
-    infoPanelResizeRef.current = null
-    setIsResizingInfoPanel(false)
-    e.currentTarget.releasePointerCapture(e.pointerId)
-  }, [])
-
-  /* ── Immersive overlay ── */
-  if (readingMode === 'immersive-video' && isDesktop) {
-    const videoFeeds = feedObjects.filter(
-      (f) => f.contentType === 'video' || f.media.some((m) => m.type === 'video'),
-    )
-    return (
-      <ImmersiveVideoMode
-        feeds={videoFeeds.length > 0 ? videoFeeds : feedObjects}
-        onToggleLike={handleToggleLike}
-        onToggleBookmark={handleToggleBookmark}
-        onRepost={handleRepost}
-        onClose={() => setReadingMode('standard')}
-      />
-    )
-  }
-
-  /* ── Mobile Layout ── */
-  if (!isDesktop) {
-    return (
-      <div className="relative flex h-full w-full flex-col" style={{ background: 'var(--cp-bg)' }}>
-        {/* Immersive mode overlay */}
-        {mobileView === 'immersive' ? (
-          <ImmersiveVideoMode
-            feeds={feedObjects.filter(
-              (f) => f.contentType === 'video' || f.media.some((m) => m.type === 'video'),
-            )}
-            onToggleLike={handleToggleLike}
-            onToggleBookmark={handleToggleBookmark}
-            onRepost={handleRepost}
-            onClose={() => { setMobileView('feed'); setReadingMode('standard') }}
-          />
-        ) : null}
-
-        {/* Detail view */}
-        {mobileView === 'detail' && selectedFeed ? (
-          <div className="h-full">
-            {selectedFeed.contentType === 'article' && selectedFeed.body ? (
-              <ArticleDetail feed={selectedFeed} t={t} onBack={handleBack} onToggleLike={handleToggleLike} onToggleBookmark={handleToggleBookmark} />
-            ) : selectedFeed.media.some((m) => m.type === 'video') ? (
-              <VideoDetail feed={selectedFeed} t={t} onBack={handleBack} onToggleLike={handleToggleLike} onToggleBookmark={handleToggleBookmark} />
-            ) : selectedFeed.media.some((m) => m.type === 'image') ? (
-              <ImageDetail feed={selectedFeed} t={t} onBack={handleBack} onToggleLike={handleToggleLike} onToggleBookmark={handleToggleBookmark} />
-            ) : (
-              <ArticleDetail feed={selectedFeed} t={t} onBack={handleBack} onToggleLike={handleToggleLike} onToggleBookmark={handleToggleBookmark} />
-            )}
-          </div>
-        ) : null}
-
-        {/* Profile view */}
-        {mobileView === 'profile' ? (
-          <div className="flex h-full flex-col">
-            {/* Back header */}
-            <div className="flex items-center gap-2 px-2 py-2" style={{ borderBottom: '1px solid var(--cp-border)' }}>
-              <button
-                type="button"
-                onClick={() => { setMobileView('feed') }}
-                className="flex h-9 w-9 items-center justify-center rounded-xl"
-                style={{ color: 'var(--cp-text)' }}
-              >
-                <ChevronLeft size={20} />
-              </button>
-              <span className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>
-                {t('homestation.profile', 'Profile')}
-              </span>
-            </div>
-            <div className="flex-1 overflow-y-auto">
-              <PublicProfileView
-                profile={mockUserProfile}
-                feeds={feedObjects.filter((f) => f.author.id === mockUserProfile.id)}
-                t={t}
-                onSelectFeed={handleSelectFeed}
-                onToggleLike={handleToggleLike}
-                onToggleBookmark={handleToggleBookmark}
-                onRepost={handleRepost}
-              />
-              {/* Sources entry */}
-              <div className="px-4 pb-6">
-                <button
-                  type="button"
-                  onClick={() => setMobileView('sources')}
-                  className="flex w-full items-center gap-3 rounded-xl px-4 py-3"
-                  style={{ background: 'color-mix(in srgb, var(--cp-text) 5%, transparent)' }}
-                >
-                  <Rss size={18} style={{ color: 'var(--cp-accent)' }} />
-                  <span className="flex-1 text-left text-sm font-medium" style={{ color: 'var(--cp-text)' }}>
-                    {t('homestation.manageSources', 'Manage Sources')}
-                  </span>
-                  <ChevronRight size={16} style={{ color: 'var(--cp-muted)' }} />
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Publish view */}
-        {mobileView === 'publish' ? (
-          <div className="flex h-full flex-col">
-            <div className="flex items-center gap-2 px-2 py-2" style={{ borderBottom: '1px solid var(--cp-border)' }}>
-              <button type="button" onClick={() => setMobileView('feed')} className="flex h-9 w-9 items-center justify-center rounded-xl" style={{ color: 'var(--cp-text)' }}>
-                <ChevronLeft size={20} />
-              </button>
-              <span className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{t('homestation.tabPublish', 'Publish')}</span>
-            </div>
-            <div className="flex-1 overflow-y-auto">
-              <QuickPublishComposer t={t} onPublish={handlePublish} />
-            </div>
-          </div>
-        ) : null}
-
-        {/* Sources view */}
-        {mobileView === 'sources' ? (
-          <div className="flex h-full flex-col">
-            <div className="flex items-center gap-2 px-2 py-2" style={{ borderBottom: '1px solid var(--cp-border)' }}>
-              <button type="button" onClick={() => { setMobileView('profile') }} className="flex h-9 w-9 items-center justify-center rounded-xl" style={{ color: 'var(--cp-text)' }}>
-                <ChevronLeft size={20} />
-              </button>
-              <span className="text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{t('homestation.tabSources', 'Sources')}</span>
-            </div>
-            <div className="flex-1 overflow-y-auto">
-              <SourceManager sources={mockSources} t={t} />
-            </div>
-          </div>
-        ) : null}
-
-        {/* Feed view (default) */}
-        {mobileView === 'feed' ? (
-          <>
-            {/* Top bar: avatar + name + search */}
-            <div className="flex items-center gap-3 px-4 py-2" style={{ borderBottom: '1px solid var(--cp-border)' }}>
-              <button
-                type="button"
-                onClick={() => { setMobileView('profile') }}
-                className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full text-sm font-semibold"
-                style={{
-                  background: 'color-mix(in srgb, var(--cp-accent) 15%, transparent)',
-                  color: 'var(--cp-accent)',
-                }}
-              >
-                {mockUserProfile.name.charAt(0)}
-              </button>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{mockUserProfile.name}</p>
-                <p className="truncate text-[11px]" style={{ color: 'var(--cp-muted)' }}>
-                  {mockUserProfile.bio ?? t('homestation.title', 'HomeStation')}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowSearch((v) => !v)}
-                className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl"
-                style={{ color: 'var(--cp-muted)', background: 'color-mix(in srgb, var(--cp-text) 7%, transparent)' }}
-              >
-                <Search size={18} />
-              </button>
-            </div>
-
-            {/* Search panel with Topics (conditional) */}
-            {showSearch ? (
-              <div style={{ borderBottom: '1px solid var(--cp-border)' }}>
-                <div className="flex items-center gap-2 px-4 py-2">
-                  <Search size={16} style={{ color: 'var(--cp-muted)' }} />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={t('homestation.searchPlaceholder', 'Search feeds...')}
-                    className="flex-1 bg-transparent text-sm outline-none"
-                    style={{ color: 'var(--cp-text)' }}
-                    autoFocus
-                  />
-                  <button type="button" onClick={() => { setShowSearch(false); setSearchQuery('') }} style={{ color: 'var(--cp-muted)' }}>
-                    <X size={16} />
-                  </button>
-                </div>
-                {/* Topics list */}
-                <div className="flex flex-wrap gap-2 px-4 pb-3 pt-1">
-                  <span className="text-[11px] font-medium" style={{ color: 'var(--cp-muted)', lineHeight: '28px' }}>
-                    {t('homestation.topics', 'Topics')}:
-                  </span>
-                  {mockTopics.map((topic) => (
-                    <button
-                      key={topic.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveTopicId(activeTopicId === topic.id ? null : topic.id)
-                        setActiveFilter('all')
-                        setShowSearch(false)
-                        setSearchQuery('')
-                      }}
-                      className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
-                      style={{
-                        background: activeTopicId === topic.id
-                          ? 'var(--cp-accent)'
-                          : 'color-mix(in srgb, var(--cp-text) 8%, transparent)',
-                        color: activeTopicId === topic.id ? 'white' : 'var(--cp-text)',
-                      }}
-                    >
-                      <Hash size={12} />
-                      {topic.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            {/* Feed list with filter bar (scrolls together) */}
-            <div className="flex-1 overflow-y-auto">
-              <FilterBar
-                activeFilter={activeFilter}
-                activeTopicId={activeTopicId}
-                readingMode={readingMode}
-                topics={mockTopics}
-                t={t}
-                onFilterChange={setActiveFilter}
-                onTopicSelect={setActiveTopicId}
-                onReadingModeChange={handleReadingModeChange}
-                isMobile
-              />
-              <FeedList
-                feeds={filteredFeeds}
-                readingMode={readingMode}
-                t={t}
-                onSelectFeed={handleSelectFeed}
-                onToggleLike={handleToggleLike}
-                onToggleBookmark={handleToggleBookmark}
-                onRepost={handleRepost}
-                scrollable={false}
-              />
-            </div>
-
-            {/* FAB */}
-            <button
-              type="button"
-              onClick={() => setMobileView('publish')}
-              className="absolute z-20 flex h-14 w-14 items-center justify-center rounded-full shadow-lg"
-              style={{
-                right: 16,
-                bottom: 16,
-                background: 'var(--cp-accent)',
-                color: 'white',
-              }}
-            >
-              <PenSquare size={22} />
-            </button>
-          </>
-        ) : null}
-
-      </div>
-    )
-  }
-
-  /* ── Desktop Layout ── */
-  return (
-    <div
-      ref={desktopLayoutRef}
-      className="flex h-full w-full"
-      style={{
-        background: 'var(--cp-bg)',
-        zIndex: 1,
-        cursor: isResizingInfoPanel ? 'col-resize' : 'default',
-      }}
-    >
-      {/* Center: Feed column */}
-      <div className="flex h-full min-w-0 flex-1 flex-col" style={{ borderRight: '1px solid var(--cp-border)' }}>
-        {/* Desktop top bar - mobile style */}
-        <div className="flex items-center gap-3 px-4 py-2">
-          <button
-            type="button"
-            className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full text-sm font-semibold"
-            style={{
-              background: 'color-mix(in srgb, var(--cp-accent) 15%, transparent)',
-              color: 'var(--cp-accent)',
-            }}
-          >
-            {mockUserProfile.name.charAt(0)}
-          </button>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>{mockUserProfile.name}</p>
-            <p className="truncate text-[11px]" style={{ color: 'var(--cp-muted)' }}>
-              {mockUserProfile.bio ?? t('homestation.title', 'HomeStation')}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowSearch((v) => !v)}
-            className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl"
-            style={{ color: 'var(--cp-muted)', background: 'color-mix(in srgb, var(--cp-text) 7%, transparent)' }}
-          >
-            <Search size={18} />
-          </button>
-          {!showInfoPanel ? (
-            <button
-              type="button"
-              onClick={() => setShowInfoPanel(true)}
-              className="flex h-8 w-8 items-center justify-center rounded-xl"
-              style={{ color: 'var(--cp-muted)', background: 'color-mix(in srgb, var(--cp-text) 7%, transparent)' }}
-              title={t('homestation.showInfoPanel', 'Show info panel')}
-            >
-              <ChevronLeft size={16} />
-            </button>
-          ) : null}
+  const store = useHomeStationStore()
+  const topics = useStoreSelector(selectTopics)
+  switch (page.name) {
+    case 'feed':
+      return <FeedPage query={query} onQueryChange={onQueryChange} readingMode={readingMode} onReadingModeChange={onReadingModeChange} topics={topics} isMobile={isMobile} header={header} showSearch={showSearch} onCloseSearch={onCloseSearch} />
+    case 'detail':
+      return <ItemDetail key={page.objId} objId={page.objId} />
+    case 'profile':
+      return (
+        <div className="flex h-full min-h-0 flex-col">
+          <ProfileHeader />
+          <ColumnBody>
+            <PublicProfileView owner={store.owner} previewReader={previewReader} onPreviewReaderChange={onPreviewReaderChange} />
+            <div className="h-6" />
+          </ColumnBody>
         </div>
+      )
+    case 'published':
+      return <MyPublications />
+    case 'candidates':
+      return <FollowedCandidates />
+    case 'saved':
+      return <SavedList key={page.kind} kind={page.kind} />
+    case 'sources':
+      return <SourceManager />
+    case 'prefs':
+      return <FeedPreferences />
+    case 'me':
+      return <MePage />
+    case 'publish':
+      return <PublishPage page={page} />
+    case 'drafts':
+      return <DraftsPage />
+    case 'mentions':
+      return <MentionsPage />
+    case 'terms':
+      return <TermsPage />
+    case 'versions':
+      return <VersionHistory key={page.objId} objId={page.objId} />
+    case 'thread':
+      return <ThreadPage key={page.id} id={page.id} />
+    case 'thread-wizard':
+      return <ThreadWizard key={`${page.threadId ?? ''}:${page.topic ?? ''}`} page={page} />
+    case 'source':
+      return <SourceFeedsPage key={`${page.source.kind}:${page.source.id}`} source={page.source} />
+    default:
+      return <p className="p-4 text-sm">{t('homestation.state.unknownPage', 'Unknown page')}</p>
+  }
+}
 
-        {/* Search panel with Topics (conditional) */}
-        {showSearch ? (
-          <div style={{ borderBottom: '1px solid var(--cp-border)' }}>
-            <div className="flex items-center gap-2 px-4 py-2">
-              <Search size={16} style={{ color: 'var(--cp-muted)' }} />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={t('homestation.searchPlaceholder', 'Search feeds...')}
-                className="flex-1 bg-transparent text-sm outline-none"
-                style={{ color: 'var(--cp-text)' }}
-                autoFocus
-              />
-              <button type="button" onClick={() => { setShowSearch(false); setSearchQuery('') }} style={{ color: 'var(--cp-muted)' }}>
-                <X size={16} />
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-2 px-4 pb-3 pt-1">
-              <span className="text-[11px] font-medium" style={{ color: 'var(--cp-muted)', lineHeight: '28px' }}>
-                {t('homestation.topics', 'Topics')}:
-              </span>
-              {mockTopics.map((topic) => (
-                <button
-                  key={topic.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTopicId(activeTopicId === topic.id ? null : topic.id)
-                    setActiveFilter('all')
-                    setShowSearch(false)
-                    setSearchQuery('')
-                  }}
-                  className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
-                  style={{
-                    background: activeTopicId === topic.id
-                      ? 'var(--cp-accent)'
-                      : 'color-mix(in srgb, var(--cp-text) 8%, transparent)',
-                    color: activeTopicId === topic.id ? 'white' : 'var(--cp-text)',
-                  }}
-                >
-                  <Hash size={12} />
-                  {topic.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
+function ProfileHeader() {
+  const { t } = useI18n()
+  const nav = useHsNav()
+  const toast = useToast()
+  const home = useStoreSelector(selectHome)
+  const openLabel = t('homestation.profile.openPublic', 'Open my public page')
+  const copyLabel = t('homestation.profile.copyLink', 'Copy link to my page')
+  const copyLink = (user: string) => {
+    const url = portalShareUrl(user)
+    void navigator.clipboard?.writeText(url).then(() => toast({ text: t('homestation.profile.linkCopied', 'Link copied: {{url}}', { url }) }), () => toast({ text: url }))
+  }
+  const actions = home ? (
+    <>
+      <a className="hs-icon-btn" href={portalHref(home.user)} target="_blank" rel="noreferrer" title={openLabel} aria-label={openLabel} data-testid="hs-profile-open-public">
+        <ExternalLink size={18} />
+      </a>
+      <button type="button" className="hs-icon-btn" title={copyLabel} aria-label={copyLabel} data-testid="hs-profile-copy-link" onClick={() => copyLink(home.user)}>
+        <Link2 size={18} />
+      </button>
+    </>
+  ) : undefined
+  const menu: PageMenuAction[] | undefined = home ? [
+    { id: 'open-public', label: openLabel, icon: 'open', run: () => { window.open(portalHref(home.user), '_blank', 'noreferrer') } },
+    { id: 'copy-link', label: copyLabel, icon: 'link', run: () => copyLink(home.user) },
+  ] : undefined
+  return <PageHeader title={t('homestation.nav.profile', 'My homepage')} onBack={nav.isDesktop ? undefined : nav.back} backLabel={t('common.back', 'Back')} actions={actions} menu={menu} />
+}
 
-        {selectedFeed ? (
-          <div className="flex-1 overflow-y-auto">
-            {selectedFeed.contentType === 'article' && selectedFeed.body ? (
-              <ArticleDetail feed={selectedFeed} t={t} onBack={handleBack} onToggleLike={handleToggleLike} onToggleBookmark={handleToggleBookmark} />
-            ) : selectedFeed.media.some((m) => m.type === 'video') ? (
-              <VideoDetail feed={selectedFeed} t={t} onBack={handleBack} onToggleLike={handleToggleLike} onToggleBookmark={handleToggleBookmark} />
-            ) : selectedFeed.media.some((m) => m.type === 'image') ? (
-              <ImageDetail feed={selectedFeed} t={t} onBack={handleBack} onToggleLike={handleToggleLike} onToggleBookmark={handleToggleBookmark} />
-            ) : (
-              <ArticleDetail feed={selectedFeed} t={t} onBack={handleBack} onToggleLike={handleToggleLike} onToggleBookmark={handleToggleBookmark} />
-            )}
-          </div>
-        ) : (
-          <>
-            <FilterBar
-              activeFilter={activeFilter}
-              activeTopicId={activeTopicId}
-              readingMode={readingMode}
-              topics={mockTopics}
-              t={t}
-              onFilterChange={setActiveFilter}
-              onTopicSelect={setActiveTopicId}
-              onReadingModeChange={handleReadingModeChange}
-            />
-            <div className="flex-1 overflow-hidden">
-              <FeedList
-                feeds={filteredFeeds}
-                readingMode={readingMode}
-                t={t}
-                onSelectFeed={handleSelectFeed}
-                onToggleLike={handleToggleLike}
-                onToggleBookmark={handleToggleBookmark}
-                onRepost={handleRepost}
-              />
-            </div>
-          </>
-        )}
-      </div>
+/** The pages a launch opens on, over the feed: the composer (once a work card is ready), a source's items, the wizard. */
+function launchPages(launch: HomeStationLaunch | undefined): HsPage[] {
+  if (!launch || awaitsWorkCard(launch)) return [{ name: 'feed' }]
+  if ('draft' in launch) return [{ name: 'feed' }, { name: 'drafts' }, { name: 'publish', draftId: launch.draft }]
+  if ('entry' in launch) return [{ name: 'feed' }, { name: 'detail', objId: launch.entry, comment: launch.comment }]
+  if ('source' in launch) return [{ name: 'feed' }, { name: 'source', source: launch.source }]
+  if ('newThread' in launch) return [{ name: 'feed' }, { name: 'thread-wizard', follow: !!launch.newThread.follow }]
+  if ('shareId' in launch) return [{ name: 'feed' }, { name: 'publish', shareId: launch.shareId }]
+  return [{ name: 'feed' }, { name: 'publish' }]
+}
 
-      {/* Info panel splitter */}
-      {showInfoPanel ? (
-        <button
-          type="button"
-          className="group relative h-full flex-shrink-0"
-          onPointerDown={handleInfoPanelSplitterPointerDown}
-          onPointerMove={handleInfoPanelSplitterPointerMove}
-          onPointerUp={handleInfoPanelSplitterPointerUp}
-          onPointerCancel={handleInfoPanelSplitterPointerUp}
-          title={t('homestation.resizeInfoPanel', 'Resize info panel')}
-          style={{
-            width: PANEL_SPLITTER_WIDTH,
-            marginLeft: -(PANEL_SPLITTER_WIDTH / 2),
-            marginRight: -(PANEL_SPLITTER_WIDTH / 2),
-            cursor: 'col-resize',
-            background: isResizingInfoPanel ? 'color-mix(in srgb, var(--cp-accent) 8%, transparent)' : 'transparent',
-            zIndex: 10,
-            touchAction: 'none',
-          }}
-        >
-          <span
-            className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 rounded-full transition-all duration-150"
-            style={{
-              width: isResizingInfoPanel ? 3 : 1,
-              top: 18,
-              bottom: 18,
-              background: isResizingInfoPanel ? 'var(--cp-accent)' : 'color-mix(in srgb, var(--cp-border) 92%, transparent)',
-              boxShadow: isResizingInfoPanel ? '0 0 0 4px color-mix(in srgb, var(--cp-accent) 12%, transparent)' : 'none',
-            }}
-          />
+export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {}) {
+  const { t } = useI18n()
+  // Phone or desktop is the shell's call (a phone has the host's title row).
+  const isDesktop = useFormFactor() !== 'mobile'
+  const standalone = useStandalonePage()
+  const inTab = standalone?.presentation === 'tab'
+  /** "New post" is a round button at the bottom right; the BuckyOS client's tab has the client's own navigation there. */
+  const composeFab = !isDesktop && !inTab
+  const [pages, setPages] = useState<HsPage[]>(() => launchPages(launch))
+  const share = useReceivedShare()
+  const [shownShare, setShownShare] = useState<string | null>(null)
+  if (share && share.requestId !== shownShare) {
+    setShownShare(share.requestId)
+    setPages([{ name: 'feed' }, { name: 'publish', share }])
+  }
+  // Its composer was left without publishing.
+  const shareLeft = share && share.requestId === shownShare && !pages.some(entry => entry.name === 'publish' && entry.share?.requestId === share.requestId) ? share.requestId : null
+  useEffect(() => { if (shareLeft) standaloneFrame.settleShare(shareLeft, 'canceled') }, [shareLeft])
+  const pendingCompose = useRef<HomeStationCompose | null>(launch && 'compose' in launch ? launch.compose : null)
+  const prefill = useMemo(() => ({ peek: () => pendingCompose.current, clear: () => { pendingCompose.current = null } }), [])
+  const [query, setQuery] = useState<ReadingQuery>(DEFAULT_QUERY)
+  const [readingMode, setReadingMode] = useState<ReadingMode>('standard')
+  const [showSearch, setShowSearch] = useState(false)
+  const [previewReader, setPreviewReader] = useState<PreviewReader>('owner')
+  const [width, setWidth] = useState(1280)
+  const [infoOpen, setInfoOpen] = useState(false)
+  const [infoWidth, setInfoWidth] = useState(INFO_PANEL_DEFAULT_WIDTH)
+  const [resizing, setResizing] = useState(false)
+  const resizeRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
+  const observerRef = useRef<ResizeObserver | null>(null)
+
+  const layoutRef = useCallback((element: HTMLDivElement | null) => {
+    observerRef.current?.disconnect()
+    if (!element) return
+    const observer = new ResizeObserver(entries => setWidth(entries[0]?.contentRect.width ?? 1280))
+    observer.observe(element)
+    observerRef.current = observer
+  }, [])
+
+  const page = pages[pages.length - 1]
+  const onQueryChange = useCallback((patch: Partial<ReadingQuery>) => setQuery(current => ({ ...current, ...patch })), [])
+
+  const nav = useMemo<HsNav>(() => ({
+    page,
+    perspective: 'owner',
+    reader: OWNER_READER,
+    isDesktop,
+    inTab,
+    hostHeader: !isDesktop,
+    navigate: (next, options) => setPages(current => (options?.reset ? (next.name === 'feed' ? [next] : [{ name: 'feed' }, next]) : [...current, next])),
+    back: () => setPages(current => (current.length > 1 ? current.slice(0, -1) : current)),
+    openDetail: objId => setPages(current => [...current, { name: 'detail', objId }]),
+    showFilteredInFeed: () => {
+      setQuery(current => ({ ...current, showFiltered: true }))
+      setPages([{ name: 'feed' }])
+    },
+  }), [inTab, isDesktop, page])
+  // Back of the title row on a phone, and of a page of its own (the client's header, the system key).
+  useMobileBackHandler((standalone || !isDesktop) && pages.length > 1 ? nav.back : null)
+  // A phone has no tab bar: Catch up and Me are in the title row's "more" menu, and so is New post where there is no
+  // round button for it (a tab of the BuckyOS client, whose own navigation is at the bottom).
+  const places: { id: string; label: string; icon?: string; page: HsPage }[] = [
+    { id: 'publish', label: t('homestation.publish.title', 'New post'), icon: 'add', page: { name: 'publish' } },
+    { id: 'candidates', label: t('homestation.nav.catchup', 'Catch up'), page: { name: 'candidates' } },
+    { id: 'me', label: t('homestation.me.title', 'Me'), page: { name: 'me' } },
+  ]
+  const placeMenu = isDesktop ? [] : places.filter(place => !(composeFab && place.id === 'publish'))
+  useWindowMenu(placeMenu.map(({ id, label, icon }) => ({ id, label, icon })), id => {
+    const place = placeMenu.find(entry => entry.id === id)
+    if (place) nav.navigate(place.page)
+  })
+
+  const searchOpen = showSearch && page.name === 'feed'
+  const toggleSearch = () => {
+    if (page.name !== 'feed') {
+      setPages([{ name: 'feed' }])
+      setShowSearch(true)
+    } else {
+      setShowSearch(value => !value)
+    }
+  }
+  const closeSearch = useCallback(() => setShowSearch(false), [])
+
+  const docked = width >= INFO_PANEL_HIDE_BELOW
+
+  const onSplitterDown = (event: React.PointerEvent<HTMLButtonElement>) => {
+    resizeRef.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: infoWidth }
+    setResizing(true)
+    event.currentTarget.setPointerCapture(event.pointerId)
+    event.preventDefault()
+  }
+  const onSplitterMove = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const state = resizeRef.current
+    if (!state || state.pointerId !== event.pointerId) return
+    setInfoWidth(Math.min(Math.max(state.startWidth - (event.clientX - state.startX), INFO_PANEL_MIN_WIDTH), INFO_PANEL_MAX_WIDTH))
+  }
+  const onSplitterUp = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (!resizeRef.current || resizeRef.current.pointerId !== event.pointerId) return
+    resizeRef.current = null
+    setResizing(false)
+    event.currentTarget.releasePointerCapture(event.pointerId)
+  }
+
+  const feedHeader = isDesktop ? (
+    <PageHeader
+      title={t('homestation.nav.feed', 'Reading feed')}
+      actions={!infoOpen ? (
+        <button type="button" className="hs-icon-btn" title={t('homestation.info.show', 'Show context')} aria-label={t('homestation.info.show', 'Show context')} onClick={() => setInfoOpen(true)} data-testid="hs-info-open">
+          <PanelRight size={18} />
         </button>
       ) : null}
+    />
+  ) : undefined
 
-      {/* Right info panel */}
-      {showInfoPanel ? (
-        <div
-          className="h-full flex-shrink-0"
-          style={{
-            width: infoPanelWidth,
-            minWidth: INFO_PANEL_MIN_WIDTH,
-            maxWidth: INFO_PANEL_MAX_WIDTH,
-            background: 'var(--cp-bg)',
-            transition: isResizingInfoPanel ? 'none' : 'width 220ms var(--cp-ease-emphasis)',
-          }}
-        >
-          <InfoPanel
-            activeFilter={activeFilter}
-            activeTopicId={activeTopicId}
-            readingMode={readingMode}
-            topics={mockTopics}
-            t={t}
-            onPublish={handlePublish}
-            onSelectTopic={(id) => { setActiveTopicId(id); setActiveFilter('all') }}
-            onClose={() => setShowInfoPanel(false)}
-          />
+  const content = (
+    <PageContent
+      page={page}
+      query={query}
+      onQueryChange={onQueryChange}
+      readingMode={readingMode}
+      onReadingModeChange={setReadingMode}
+      isMobile={!isDesktop}
+      previewReader={previewReader}
+      onPreviewReaderChange={setPreviewReader}
+      header={feedHeader}
+      showSearch={searchOpen}
+      onCloseSearch={closeSearch}
+    />
+  )
+
+  const infoColumn = (
+    <InfoPanel query={query} readingMode={readingMode} onQueryChange={onQueryChange} onClose={() => setInfoOpen(false)} />
+  )
+
+  return (
+    <HomeStationStoreProvider>
+      <ComposePrefillContext.Provider value={prefill}>
+      <HsNavContext.Provider value={nav}>
+        <div className={isDesktop ? 'hs-root hs-shell-desktop relative flex h-full w-full overflow-hidden' : 'hs-root hs-shell-mobile relative flex h-full w-full flex-col overflow-hidden'} style={{ background: isDesktop ? 'var(--hs-page)' : 'var(--hs-column)', cursor: resizing ? 'col-resize' : undefined }} data-testid="homestation" ref={layoutRef}>
+          <ToastHost bottom={isDesktop ? 'calc(24px + var(--sab))' : 'max(var(--buckyos-inset-bottom, 0px), calc(24px + var(--sab)))'}>
+            {/* A system App: full-screen dialogs are allowed (`resolveWindowDialogPermissions`); a phone's media viewer is one. */}
+            <WindowDialogProvider surface={isDesktop ? 'desktop' : 'mobile'} permissions={{ fullscreen: true }}>
+              <AppTermsGate isDesktop={isDesktop}>
+                {isDesktop ? (
+                  <>
+                    <NavRail searchOpen={searchOpen} onSearch={toggleSearch} />
+                    <div className="hs-workspace relative h-full min-w-0 flex-1" style={{
+                      '--hs-column-max': `${COLUMN_MAX_WIDTH}px`,
+                      '--hs-context-space': `${infoOpen && docked ? COLUMN_GAP + infoWidth : 0}px`,
+                    } as CSSProperties}>
+                      <main className="flex h-full min-w-0 flex-col">{content}</main>
+                      {infoOpen && docked ? (
+                        <div className="hs-docked-context absolute inset-y-0 flex">
+                          <button
+                            type="button"
+                            className="group relative h-full flex-shrink-0"
+                            style={{ width: COLUMN_GAP, cursor: 'col-resize', touchAction: 'none' }}
+                            aria-label={t('homestation.info.resize', 'Resize context panel')}
+                            onPointerDown={onSplitterDown}
+                            onPointerMove={onSplitterMove}
+                            onPointerUp={onSplitterUp}
+                            onPointerCancel={onSplitterUp}
+                          >
+                            <span className="pointer-events-none absolute left-1/2 top-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 transition-opacity group-hover:opacity-100" style={{ background: 'var(--hs-line-strong)', opacity: resizing ? 1 : undefined }} />
+                          </button>
+                          <aside className="flex h-full flex-shrink-0 flex-col" style={{ width: infoWidth }} aria-label={t('homestation.info.title', 'Context')}>{infoColumn}</aside>
+                        </div>
+                      ) : null}
+                    </div>
+                    {infoOpen && !docked ? (
+                      <aside className="absolute inset-y-0 right-0 z-40 flex flex-col pl-4 pr-4" style={{ width: infoWidth + 32, background: 'var(--hs-page)', boxShadow: 'var(--cp-panel-shadow)' }} aria-label={t('homestation.info.title', 'Context')}>{infoColumn}</aside>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    <div className="relative min-h-0 flex-1">{content}</div>
+                    {/* Only on the feed itself: a detail or any page opened over it has Back and the whole screen. */}
+                    {composeFab && pages.length === 1 && page.name === 'feed' ? <ComposeFab /> : null}
+                  </>
+                )}
+                {readingMode === 'immersive' ? <ImmersiveMode query={query} onClose={() => setReadingMode('standard')} /> : null}
+                {awaitsWorkCard(launch) ? <AiwsWorkLaunch compose={launch.compose} onReady={compose => { pendingCompose.current = compose; setPages(current => [...current, { name: 'publish' }]) }} /> : null}
+              </AppTermsGate>
+            </WindowDialogProvider>
+          </ToastHost>
         </div>
-      ) : null}
-    </div>
+      </HsNavContext.Provider>
+      </ComposePrefillContext.Provider>
+    </HomeStationStoreProvider>
   )
 }

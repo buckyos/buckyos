@@ -1,34 +1,28 @@
+use crate::app_mutation::{self, AppMutationLease};
 use buckyos_api::{
-    get_buckyos_api_runtime, AppDoc, AppInstallTaskData, AppInstallTaskRequest, AppServiceSpec,
-    AppStartTaskData, AppStartTaskRequest, AppType, AppUninstallTaskData, AppUninstallTaskRequest,
-    AppUpdateTaskData, AppUpdateTaskRequest, CreateTaskOptions, RepoClient, RepoProof,
-    RepoProofFilter, ServiceInstanceReportInfo, ServiceInstanceState, ServiceState, SubPkgDesc,
-    SystemConfigClient, SystemConfigError, TaskManagerClient, TaskStatus, REPO_PROOF_TYPE_DOWNLOAD,
-    REPO_PROOF_TYPE_REFERRAL, REPO_STATUS_COLLECTED, REPO_STATUS_PINNED,
+    app_availability_audit_key, app_availability_policy_key, get_buckyos_api_runtime, AgentSpec,
+    AppAvailabilityPolicy, AppDataDisposition, AppDeletionManifest, AppDoc, AppInstanceId,
+    AppLifecycleAction, AppLifecycleTaskResult, AppServiceSpec, AppStartTaskData,
+    AppStartTaskRequest, AppType, AppUninstallTaskData, AppUninstallTaskRequest,
+    AppUninstallTaskResult, AppUpdateAvailability, AppUpdateBatchItemOutcome,
+    AppUpdateBatchItemResult, AppUpdateBatchProgress, AppUpdateBatchRequestItem,
+    AppUpdateBatchTaskData, AppUpdateBatchTaskRequest, AppUpdateBatchTaskResult, AppUpdateState,
+    AvailabilityEffect, InstallPolicy, RepoClient, RestartStrategy, ServiceInstanceReportInfo,
+    ServiceInstanceState, ServiceState, SubPkgDesc, SystemConfigClient, SystemConfigError,
+    TaskManagerClient, TaskOutcome, TaskPhase, APP_AVAILABILITY_SCHEMA_VERSION,
+    APP_INSTALL_SCHEMA_VERSION, APP_INSTALL_TASK_SCHEMA_ID, APP_START_TASK_SCHEMA_ID,
+    APP_UNINSTALL_TASK_SCHEMA_ID, APP_UPDATE_BATCH_TASK_SCHEMA_ID, APP_UPDATE_TASK_SCHEMA_ID,
 };
-use buckyos_kit::buckyos_get_unix_timestamp;
-use flate2::write::GzEncoder;
-use flate2::Compression;
+use buckyos_kit::{buckyos_get_unix_timestamp, KVAction};
 use kRPC::RPCErrors;
 use log::{info, warn};
-use named_store::NamedDataMgr;
-use ndn_lib::{
-    build_named_object_by_json, build_obj_id, ActionObject, FileObject, NamedObject, ObjId,
-    StoreMode, ACTION_TYPE_DOWNLOAD, ACTION_TYPE_INSTALLED,
-};
-use ndn_toolkit::{cacl_file_object, CheckMode};
-use package_lib::{PackageId, PackageMeta};
+use ndn_lib::{build_named_object_by_json, FileObject, ObjId};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
-use std::fs::File as StdFile;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
-use tar::Builder;
-use tokio::fs;
 use tokio::time::sleep;
-use uuid::Uuid;
 
 // 主要流程（AppInstaller 视角）：
 // - install_app: 写 users/{uid}/apps|agents/{app}/spec (state=New) -> 等待 scheduler 调度
@@ -36,53 +30,143 @@ use uuid::Uuid;
 // - start_app / stop_app: 改 spec.state -> 触发 scheduler 调度
 // - upgrade_app: stop 后覆盖 spec -> 触发 scheduler 重新分配 instance
 //
-// 调度器视角核心流程（doc/arch/scheduler.md, system_config_agent.rs）：
-// 1. schedule_loop 每 5s: dump_configs_for_scheduler -> create_scheduler_by_system_config -> schedule(last_snapshot) -> exec_tx -> 写 system/scheduler/snapshot
+// 调度器视角核心流程（design/arch/scheduler.md, system_config_agent.rs）：
+// 1. schedule_loop: dump_configs_for_scheduler -> create_scheduler_by_system_config -> schedule(last_snapshot) -> exec_tx（含变更的快照）
 // 2. 输入: devices/*/info(节点), users/*/apps|agents/*/spec(非 Static app), nodes/*/config(已有实例), services/*/instances/*(实例上报)
 // 3. schedule() 四阶段: Step1 resort_nodes -> Step2 schedule_spec_change(New->选点+InstanceReplica, Deleted->RemoveInstance) -> Step4 calc_service_infos
 // 4. 输出: InstanceReplica -> nodes/{node}/config.apps, RemoveInstance -> 删 node config, UpdateServiceInfo -> services/{spec}/info
 // 5. node-daemon 读 nodes/{node}/config 收敛实例; 实例上报 services/{spec}/instances/{node}; gateway 读 service_info 做路由
-const INSTALL_TASK_TYPE: &str = "app.install";
 const UNINSTALL_TASK_TYPE: &str = "app.uninstall";
 const START_TASK_TYPE: &str = "app.start";
-const UPDATE_TASK_TYPE: &str = "app.update";
 const WAIT_INTERVAL_MS: u64 = 1_000;
 const WAIT_TIMEOUT_SECS: u64 = 45;
-const PROOF_EXPIRE_SECS: u64 = 365 * 24 * 60 * 60;
 
-#[derive(Clone)]
-enum PackageSource {
-    Directory(PathBuf),
-    File {
-        path: PathBuf,
-        packaged_name: Option<String>,
-    },
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppSubmitAction {
+    FreshInstall,
+    Upgrade,
+    Satisfied,
 }
 
-struct ScannedSubPkg {
-    key: String,
-    desc: SubPkgDesc,
-    source: PackageSource,
+fn parse_installed_spec(
+    key: &str,
+    raw: &str,
+    app_instance_id: &AppInstanceId,
+    app_did: &name_lib::DID,
+    owner_user_id: &str,
+) -> Result<Option<AppServiceSpec>, RPCErrors> {
+    let spec: AppServiceSpec = serde_json::from_str(raw).map_err(|error| {
+        RPCErrors::ReasonError(format!("invalid installed spec `{key}`: {error}"))
+    })?;
+    if spec.app_instance_id != *app_instance_id
+        || spec.app_did != *app_did
+        || spec.owner_user_id != owner_user_id
+    {
+        return Err(RPCErrors::ReasonError(format!(
+            "installed spec `{key}` does not match installation identity"
+        )));
+    }
+    Ok(Some(spec).filter(AppServiceSpec::is_installed))
 }
 
-struct PublishScanPlan {
-    app_bundle: Option<PackageSource>,
-    sub_pkgs: Vec<ScannedSubPkg>,
+fn decide_app_submit_action(
+    submitted_plan_use: Option<buckyos_api::InstallPlanUse>,
+    installed_object_id: Option<&ObjId>,
+    target_object_id: &ObjId,
+    installed_document_version: Option<u64>,
+    target_document_version: Option<u64>,
+) -> Result<AppSubmitAction, buckyos_api::InstallError> {
+    match submitted_plan_use {
+        Some(buckyos_api::InstallPlanUse::FreshInstall) => {
+            return if installed_object_id.is_some() {
+                Err(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::PlanNotApplicable,
+                    false,
+                    "FreshInstall plan cannot be consumed by an installed target",
+                ))
+            } else {
+                Ok(AppSubmitAction::FreshInstall)
+            };
+        }
+        Some(buckyos_api::InstallPlanUse::Upgrade) if installed_object_id.is_none() => {
+            return Err(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::PlanNotApplicable,
+                false,
+                "Upgrade plan requires an installed target",
+            ));
+        }
+        Some(buckyos_api::InstallPlanUse::Satisfied) => {
+            return Err(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::PlanNotApplicable,
+                false,
+                "Satisfied inspection result cannot be submitted as a mutation plan",
+            ));
+        }
+        _ => {}
+    }
+    let Some(installed_object_id) = installed_object_id else {
+        return Err(buckyos_api::InstallError::new(
+            buckyos_api::InstallStage::Inspect,
+            buckyos_api::InstallErrorCode::PlanRequired,
+            false,
+            "first installation requires an approved FreshInstall plan",
+        ));
+    };
+    if installed_object_id == target_object_id {
+        return Ok(AppSubmitAction::Satisfied);
+    }
+    if matches!(
+        (installed_document_version, target_document_version),
+        (Some(installed), Some(target)) if target < installed
+    ) {
+        return Err(buckyos_api::InstallError::new(
+            buckyos_api::InstallStage::Inspect,
+            buckyos_api::InstallErrorCode::DowngradeNotAllowed,
+            false,
+            "resolved App Document is older than the installed authority version",
+        ));
+    }
+    Ok(AppSubmitAction::Upgrade)
 }
 
-struct PreparedPayload {
-    file_object: Option<FileObject>,
+pub(crate) fn register_app_doc_authority(
+    app_did: &name_lib::DID,
+    app_doc_value: Value,
+    scope: &str,
+) -> Result<(), RPCErrors> {
+    let name_client = name_client::get_name_client().ok_or_else(|| {
+        RPCErrors::ReasonError("name client unavailable for local App authority".to_string())
+    })?;
+    lock_app_doc(name_client, app_did, app_doc_value, scope);
+    Ok(())
 }
 
-struct PreparedSubPkg {
-    key: String,
-    desc: SubPkgDesc,
-    meta: PackageMeta,
+/// 本机 locker(hosts 语义):本 Zone 的 App Document 在本进程内闭环解析。
+pub(crate) fn lock_app_doc(
+    name_client: &name_client::NameClient,
+    app_did: &name_lib::DID,
+    app_doc_value: Value,
+    scope: &str,
+) {
+    name_client.lock_document(
+        app_did.clone(),
+        name_client::DidDocType::Custom(crate::app_install_resolver::APP_DID_DOC_TYPE.to_string()),
+        name_lib::EncodedDocument::JsonLd(app_doc_value),
+        name_client::LockOptions {
+            scope: scope.to_string(),
+            ..Default::default()
+        },
+    );
 }
 
-struct PreparedPublishPlan {
-    app_bundle: Option<PreparedPayload>,
-    sub_pkgs: Vec<PreparedSubPkg>,
+pub(crate) fn unlock_app_doc(name_client: &name_client::NameClient, app_did: &name_lib::DID) {
+    name_client.unlock_document(
+        app_did,
+        name_client::DidDocType::Custom(crate::app_install_resolver::APP_DID_DOC_TYPE.to_string()),
+    );
 }
 
 fn task_data_value<T: Serialize>(data: T) -> Result<Value, RPCErrors> {
@@ -94,6 +178,7 @@ fn task_data_value<T: Serialize>(data: T) -> Result<Value, RPCErrors> {
 pub struct AppInstaller {
     wait_interval: Duration,
     wait_timeout: Duration,
+    running_lifecycle_tasks: Arc<tokio::sync::Mutex<HashSet<String>>>,
 }
 
 impl AppInstaller {
@@ -101,6 +186,7 @@ impl AppInstaller {
         Self {
             wait_interval: Duration::from_millis(WAIT_INTERVAL_MS),
             wait_timeout: Duration::from_secs(WAIT_TIMEOUT_SECS),
+            running_lifecycle_tasks: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
         }
     }
 
@@ -114,7 +200,44 @@ impl AppInstaller {
         runtime.get_task_mgr_client().await
     }
 
-    async fn repo_client(&self) -> Result<RepoClient, RPCErrors> {
+    async fn ensure_runtime_has_no_agent_bindings(
+        &self,
+        target: &AppInstanceId,
+    ) -> Result<(), RPCErrors> {
+        let client = self.system_config_client().await?;
+        let users = match client.list("users").await {
+            Ok(users) => users,
+            Err(SystemConfigError::KeyNotFound(_)) => Vec::new(),
+            Err(error) => return Err(RPCErrors::ReasonError(error.to_string())),
+        };
+        for owner in users {
+            let root = format!("users/{owner}/agents");
+            let agent_ids = match client.list(&root).await {
+                Ok(agent_ids) => agent_ids,
+                Err(SystemConfigError::KeyNotFound(_)) => continue,
+                Err(error) => return Err(RPCErrors::ReasonError(error.to_string())),
+            };
+            for agent_id in agent_ids {
+                let path = format!("{root}/{agent_id}/spec");
+                let Ok(value) = client.get(&path).await else {
+                    continue;
+                };
+                let spec: AgentSpec = serde_json::from_str(&value.value).map_err(|error| {
+                    RPCErrors::ReasonError(format!("invalid AgentSpec at {path}: {error}"))
+                })?;
+                spec.validate().map_err(RPCErrors::ReasonError)?;
+                if spec.binding.references_runtime(target) {
+                    return Err(RPCErrors::ReasonError(format!(
+                        "cannot uninstall runtime {target}: Agent {} still references it",
+                        spec.agent_id
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn repo_client(&self) -> Result<RepoClient, RPCErrors> {
         let runtime = get_buckyos_api_runtime()?;
         runtime.get_repo_client().await.map_err(|error| {
             warn!("init repo client failed: {}", error);
@@ -122,41 +245,16 @@ impl AppInstaller {
         })
     }
 
-    fn parse_obj_id(raw: &str) -> Result<ObjId, RPCErrors> {
-        ObjId::new(raw)
-            .map_err(|err| RPCErrors::ReasonError(format!("Invalid obj id `{raw}`: {err}")))
-    }
-
-    fn actor_identity(user_id: &str) -> String {
-        if user_id.starts_with("did:") {
-            user_id.to_string()
-        } else {
-            format!("did:bns:{user_id}")
-        }
-    }
-
-    fn build_actor_obj_id(user_id: &str) -> ObjId {
-        build_obj_id("actor", &Self::actor_identity(user_id))
-    }
-
     fn should_wait_for_instance(spec: &AppServiceSpec) -> bool {
-        spec.app_doc.get_app_type() != AppType::Web
+        !matches!(spec.app_doc.get_app_type(), AppType::Web | AppType::Model)
             && spec.enable
             && spec.expected_instance_count > 0
             && spec.state != ServiceState::Stopped
             && spec.state != ServiceState::Deleted
     }
 
-    fn spec_storage_path(spec: &AppServiceSpec) -> String {
-        if spec.app_doc.get_app_type() == AppType::Agent {
-            return format!("users/{}/agents/{}/spec", spec.user_id, spec.app_id());
-        }
-
-        format!("users/{}/apps/{}/spec", spec.user_id, spec.app_id())
-    }
-
     fn service_spec_id(spec: &AppServiceSpec) -> String {
-        format!("{}@{}", spec.app_id(), spec.user_id)
+        spec.app_instance_id().to_string()
     }
 
     fn service_state_label(state: &ServiceState) -> &'static str {
@@ -175,39 +273,10 @@ impl AppInstaller {
         info!(
             "app `{}` for user `{}` state -> {}: {}",
             spec.app_id(),
-            spec.user_id,
+            spec.owner_user_id,
             Self::service_state_label(&state),
             detail
         );
-    }
-
-    fn resolve_content_id(spec: &AppServiceSpec) -> Result<String, RPCErrors> {
-        if !spec.app_doc.content.trim().is_empty() {
-            return Ok(spec.app_doc.content.trim().to_string());
-        }
-
-        for (_, sub_pkg) in spec.app_doc.pkg_list.iter() {
-            if let Some(pkg_objid) = sub_pkg.pkg_objid.as_ref() {
-                return Ok(pkg_objid.to_string());
-            }
-        }
-
-        Err(RPCErrors::ReasonError(format!(
-            "App `{}` does not include a resolvable content id",
-            spec.app_id()
-        )))
-    }
-
-    fn resolve_download_url(spec: &AppServiceSpec, content_id: &str) -> String {
-        for (_, sub_pkg) in spec.app_doc.pkg_list.iter() {
-            if let Some(source_url) = sub_pkg.source_url.as_ref() {
-                if !source_url.trim().is_empty() {
-                    return source_url.trim().to_string();
-                }
-            }
-        }
-
-        format!("cyfs://{content_id}")
     }
 
     fn to_rpc_error(error: SystemConfigError) -> RPCErrors {
@@ -252,14 +321,93 @@ impl AppInstaller {
         Ok(())
     }
 
+    async fn mark_spec_deleted(
+        client: &SystemConfigClient,
+        spec_key: &str,
+        spec: &mut AppServiceSpec,
+        updated_by: &str,
+    ) -> Result<(), RPCErrors> {
+        spec.state = ServiceState::Deleted;
+        for expose in spec.spec_config.expose_config.values_mut() {
+            expose.allow_guest = false;
+        }
+        spec.spec_config.buckets.clear();
+
+        let app_instance_id = spec.app_instance_id();
+        let policy_key = app_availability_policy_key(app_instance_id);
+        let stored_policy = match client.get(&policy_key).await {
+            Ok(value) => value,
+            Err(SystemConfigError::KeyNotFound(_)) => {
+                return Self::set_spec_at(client, spec_key, spec).await;
+            }
+            Err(error) => return Err(Self::to_rpc_error(error)),
+        };
+        let mut policy: AppAvailabilityPolicy = serde_json::from_str(&stored_policy.value)
+            .map_err(|error| {
+                RPCErrors::ReasonError(format!(
+                    "Failed to parse availability policy `{policy_key}`: {error}"
+                ))
+            })?;
+        if policy.schema_version != APP_AVAILABILITY_SCHEMA_VERSION
+            || policy.app_instance_id != *app_instance_id
+        {
+            return Err(RPCErrors::ReasonError(format!(
+                "Availability policy `{policy_key}` does not match the app instance"
+            )));
+        }
+
+        let old_revision = policy.revision;
+        policy.revision += 1;
+        policy.default_effect = AvailabilityEffect::Deny;
+        policy.group_rules.clear();
+        policy.user_rules.clear();
+        policy.updated_by = updated_by.to_string();
+        policy.updated_at = buckyos_get_unix_timestamp();
+
+        let spec_raw = serde_json::to_string(spec).map_err(|error| {
+            RPCErrors::ReasonError(format!(
+                "Failed to serialize app spec `{spec_key}`: {error}"
+            ))
+        })?;
+        let policy_raw = serde_json::to_string(&policy).map_err(|error| {
+            RPCErrors::ReasonError(format!(
+                "Failed to serialize availability policy `{policy_key}`: {error}"
+            ))
+        })?;
+        let audit_key = app_availability_audit_key(&app_instance_id, policy.revision);
+        let audit_raw = json!({
+            "schema_version": APP_AVAILABILITY_SCHEMA_VERSION,
+            "app_instance_id": app_instance_id,
+            "updated_by": updated_by,
+            "updated_at": policy.updated_at,
+            "old_revision": old_revision,
+            "new_revision": policy.revision,
+            "change": "uninstall_reset",
+            "group_rule_count": 0,
+            "user_rule_count": 0,
+            "guest_allowed": false,
+        })
+        .to_string();
+        let mut actions = HashMap::new();
+        actions.insert(spec_key.to_string(), KVAction::Update(spec_raw));
+        actions.insert(policy_key.clone(), KVAction::Update(policy_raw));
+        actions.insert(audit_key, KVAction::Create(audit_raw));
+        client
+            .exec_tx(actions, Some((policy_key, stored_policy.version)))
+            .await
+            .map_err(Self::to_rpc_error)?;
+        Ok(())
+    }
+
     async fn find_matching_specs(
         &self,
         app_id: &str,
         user_id: Option<&str>,
     ) -> Result<Vec<(String, AppServiceSpec)>, RPCErrors> {
         let client = self.system_config_client().await?;
-        let users = Self::list_children(&client, "users").await?;
         let mut matches = Vec::new();
+
+        let users = Self::list_children(&client, "users").await?;
 
         for current_user in users {
             if let Some(expected_user) = user_id {
@@ -268,14 +416,9 @@ impl AppInstaller {
                 }
             }
 
-            for key in [
-                format!("users/{}/apps/{}/spec", current_user, app_id),
-                format!("users/{}/agents/{}/spec", current_user, app_id),
-            ] {
-                if let Some(spec) = Self::get_optional_json::<AppServiceSpec>(&client, &key).await?
-                {
-                    matches.push((key, spec));
-                }
+            let key = format!("users/{}/apps/{}/spec", current_user, app_id);
+            if let Some(spec) = Self::get_optional_json::<AppServiceSpec>(&client, &key).await? {
+                matches.push((key, spec));
             }
         }
 
@@ -301,324 +444,32 @@ impl AppInstaller {
         Ok(matches.into_iter().next().unwrap())
     }
 
-    async fn load_repo_record_status(&self, content_id: &str) -> Result<Option<String>, RPCErrors> {
-        info!("query repo record status for content `{}`", content_id);
-        let repo = self.repo_client().await?;
-        let records = repo.list(None).await.map_err(|error| {
-            warn!(
-                "repo.list failed while querying status for content `{}`: {}",
-                content_id, error
-            );
-            error
-        })?;
-        let status = records
-            .into_iter()
-            .find(|record| record.content_id == content_id)
-            .map(|record| record.status);
-        info!(
-            "repo record status for content `{}` -> {:?}",
-            content_id, status
-        );
-        Ok(status)
-    }
-
-    async fn latest_action_proof_id(
-        &self,
-        content_id: &str,
-        proof_type: &str,
-    ) -> Result<Option<ObjId>, RPCErrors> {
-        info!(
-            "query latest repo proof `{}` for content `{}`",
-            proof_type, content_id
-        );
-        let repo = self.repo_client().await?;
-        let proofs = repo
-            .get_proofs(
-                content_id,
-                Some(RepoProofFilter::new(
-                    Some(proof_type.to_string()),
-                    None,
-                    None,
-                    None,
-                    None,
-                )),
-            )
-            .await
-            .map_err(|error| {
-                warn!(
-                    "repo.get_proofs failed for content `{}` proof_type `{}`: {}",
-                    content_id, proof_type, error
-                );
-                error
-            })?;
-
-        let proof = proofs.into_iter().rev().find_map(|proof| match proof {
-            RepoProof::Action(action) => Some(action.gen_obj_id().0),
-            RepoProof::Collection(_) => None,
-        });
-        info!(
-            "latest repo proof `{}` for content `{}` -> {:?}",
-            proof_type, content_id, proof
-        );
-        Ok(proof)
-    }
-
-    fn build_download_proof(
-        &self,
-        user_id: &str,
-        content_id: &str,
-        base_on: Option<ObjId>,
-        task_id: i64,
-    ) -> Result<ActionObject, RPCErrors> {
-        let target = Self::parse_obj_id(content_id)?;
-        let now = buckyos_get_unix_timestamp();
-        Ok(ActionObject {
-            subject: Self::build_actor_obj_id(user_id),
-            action: ACTION_TYPE_DOWNLOAD.to_string(),
-            target,
-            base_on,
-            details: Some(json!({
-                "subject_did": Self::actor_identity(user_id),
-                "task_id": task_id,
-                "source": "control_panel.app_installer",
-            })),
-            iat: now,
-            exp: now + PROOF_EXPIRE_SECS,
-        })
-    }
-
-    fn build_install_proof(
-        &self,
-        spec: &AppServiceSpec,
-        content_id: &str,
-        base_on: Option<ObjId>,
-    ) -> Result<ActionObject, RPCErrors> {
-        let target = Self::parse_obj_id(content_id)?;
-        let now = buckyos_get_unix_timestamp();
-        Ok(ActionObject {
-            subject: Self::build_actor_obj_id(spec.user_id.as_str()),
-            action: ACTION_TYPE_INSTALLED.to_string(),
-            target,
-            base_on,
-            details: Some(json!({
-                "subject_did": Self::actor_identity(spec.user_id.as_str()),
-                "app_id": spec.app_id(),
-                "user_id": spec.user_id,
-                "version": spec.app_doc.version,
-                "spec_id": Self::service_spec_id(spec),
-            })),
-            iat: now,
-            exp: now + PROOF_EXPIRE_SECS,
-        })
-    }
-
-    async fn wait_for_download_task(
-        &self,
-        task_mgr: &TaskManagerClient,
-        task_id: i64,
-    ) -> Result<(), RPCErrors> {
-        let status = task_mgr.wait_for_task_end(task_id).await?;
-        if status == TaskStatus::Completed {
-            return Ok(());
-        }
-
-        let task = task_mgr.get_task(task_id).await?;
-        let message = task
-            .message
-            .unwrap_or_else(|| format!("Download task {task_id} ended with status {status}"));
-        Err(RPCErrors::ReasonError(message))
-    }
-
-    async fn verify_named_store_ready(&self, content_id: &str) -> Result<(), RPCErrors> {
-        let obj_id = Self::parse_obj_id(content_id)?;
-        let runtime = get_buckyos_api_runtime()?;
-        let named_store = runtime.get_named_store().await.map_err(|error| {
-            RPCErrors::ReasonError(format!(
-                "Open named store for download verification failed: {error}"
-            ))
-        })?;
-        let _ = named_store
-            .open_reader(&obj_id, None)
-            .await
-            .map_err(|error| {
-                RPCErrors::ReasonError(format!(
-                    "Downloaded object `{content_id}` is not ready in named-store: {error}"
-                ))
-            })?;
-        Ok(())
-    }
-
-    async fn ensure_content_pinned(
-        &self,
-        spec: &AppServiceSpec,
-        parent_task_id: i64,
-        root_id: &str,
-    ) -> Result<ActionObject, RPCErrors> {
-        let content_id = Self::resolve_content_id(spec)?;
-        let repo_status = self.load_repo_record_status(&content_id).await?;
-        let status = repo_status.ok_or_else(|| {
-            let error = RPCErrors::ReasonError(format!(
-                "Content `{content_id}` is not collected in RepoService"
-            ));
-            warn!(
-                "pin content for app `{}` user `{}` failed: {}",
-                spec.app_id(),
-                spec.user_id,
-                error
-            );
-            error
-        })?;
-
-        if status == REPO_STATUS_PINNED {
-            info!(
-                "content `{}` for app `{}` user `{}` already pinned in repo",
-                content_id,
-                spec.app_id(),
-                spec.user_id
-            );
-            let base_on = self
-                .latest_action_proof_id(&content_id, REPO_PROOF_TYPE_DOWNLOAD)
-                .await?;
-            return self.build_download_proof(
-                spec.user_id.as_str(),
-                &content_id,
-                base_on,
-                parent_task_id,
-            );
-        }
-
-        if status != REPO_STATUS_COLLECTED {
-            let error = RPCErrors::ReasonError(format!(
-                "Unsupported repo status for `{content_id}`: {status}"
-            ));
-            warn!(
-                "pin content for app `{}` user `{}` failed: {}",
-                spec.app_id(),
-                spec.user_id,
-                error
-            );
-            return Err(error);
-        }
-
-        let task_mgr = self.task_mgr_client().await?;
-        let download_task_id = task_mgr
-            .create_download_task(
-                Self::resolve_download_url(spec, &content_id).as_str(),
-                None,
-                None,
-                spec.user_id.as_str(),
-                spec.app_id(),
-                Some(CreateTaskOptions {
-                    parent_id: if parent_task_id > 0 {
-                        Some(parent_task_id)
-                    } else {
-                        None
-                    },
-                    root_id: if root_id.is_empty() {
-                        None
-                    } else {
-                        Some(root_id.to_string())
-                    },
-                    ..Default::default()
-                }),
-            )
-            .await?;
-        info!(
-            "created download task {} for app `{}` user `{}` content `{}`",
-            download_task_id,
-            spec.app_id(),
-            spec.user_id,
-            content_id
-        );
-
-        if parent_task_id > 0 {
-            let _ = task_mgr
-                .update_task(
-                    parent_task_id,
-                    None,
-                    Some(20.0),
-                    Some("Downloading app package".to_string()),
-                    Some(json!({
-                        "download_task_id": download_task_id,
-                        "content_id": content_id,
-                    })),
-                )
-                .await;
-        }
-
-        self.wait_for_download_task(&task_mgr, download_task_id)
-            .await?;
-        self.verify_named_store_ready(&content_id).await?;
-        info!(
-            "download task {} completed for app `{}` user `{}` content `{}`",
-            download_task_id,
-            spec.app_id(),
-            spec.user_id,
-            content_id
-        );
-
-        let referral_base = self
-            .latest_action_proof_id(&content_id, REPO_PROOF_TYPE_REFERRAL)
-            .await?;
-        let download_proof = self.build_download_proof(
-            spec.user_id.as_str(),
-            &content_id,
-            referral_base,
-            download_task_id,
-        )?;
-        let repo = self.repo_client().await?;
-        info!(
-            "calling repo.pin for content `{}` app `{}` user `{}`",
-            content_id,
-            spec.app_id(),
-            spec.user_id
-        );
-        if let Err(error) = repo.pin(&content_id, download_proof.clone()).await {
-            let error_text = error.to_string();
-            if error_text.contains("is not available locally") {
-                warn!(
-                    "repo.pin skipped for `{}` because repo-service does not yet read named-store directly: {}",
-                    content_id, error_text
-                );
-            } else {
-                warn!(
-                    "repo.pin failed for content `{}` app `{}` user `{}`: {}",
-                    content_id,
-                    spec.app_id(),
-                    spec.user_id,
-                    error
-                );
-                return Err(error);
-            }
-        }
-        info!(
-            "repo content `{}` pinned for app `{}` user `{}`",
-            content_id,
-            spec.app_id(),
-            spec.user_id
-        );
-        Ok(download_proof)
-    }
-
-    async fn wait_for_instance_ready(
-        &self,
-        spec: &AppServiceSpec,
-    ) -> Result<ServiceInstanceReportInfo, RPCErrors> {
+    async fn wait_for_instance_ready(&self, spec: &AppServiceSpec) -> Result<u32, RPCErrors> {
+        let client = self.system_config_client().await?;
+        let instances_key = format!("services/{}/instances", Self::service_spec_id(spec));
         let mut waited = Duration::ZERO;
         while waited <= self.wait_timeout {
-            if let Ok(instance) = self
-                .get_app_service_instance_config(spec.app_id(), Some(spec.user_id.as_str()))
-                .await
-            {
-                if matches!(instance.state, ServiceInstanceState::Started) {
-                    info!(
-                        "app `{}` for user `{}` instance ready on node `{}`",
-                        spec.app_id(),
-                        spec.user_id,
-                        instance.node_id
-                    );
-                    return Ok(instance);
+            let now = buckyos_get_unix_timestamp();
+            let mut ready_nodes = HashSet::new();
+            for node_id in Self::list_children(&client, &instances_key).await? {
+                let key = format!("{instances_key}/{node_id}");
+                if let Some(instance) =
+                    Self::get_optional_json::<ServiceInstanceReportInfo>(&client, &key).await?
+                {
+                    if instance.deployment.as_ref() == Some(&spec.deployment)
+                        && instance.state == ServiceInstanceState::Started
+                        && instance.health == buckyos_api::DeploymentHealth::Healthy
+                        && instance.observed_at <= now
+                        && instance.expires_at > now
+                        && !instance.instance_epoch.is_empty()
+                        && !instance.node_session_id.is_empty()
+                    {
+                        ready_nodes.insert(node_id);
+                    }
                 }
+            }
+            if ready_nodes.len() >= spec.expected_instance_count.max(1) as usize {
+                return Ok(ready_nodes.len() as u32);
             }
             sleep(self.wait_interval).await;
             waited += self.wait_interval;
@@ -631,25 +482,50 @@ impl AppInstaller {
         warn!(
             "wait for app `{}` user `{}` instance ready failed: {}",
             spec.app_id(),
-            spec.user_id,
+            spec.owner_user_id,
             error
         );
         Err(error)
     }
 
     async fn wait_for_instances_removed(&self, spec: &AppServiceSpec) -> Result<(), RPCErrors> {
-        let service_spec_id = Self::service_spec_id(spec);
         let client = self.system_config_client().await?;
+        Self::wait_for_instances_removed_in(&client, spec, self.wait_interval, self.wait_timeout).await
+    }
+
+    /// An instance report a stop waits for: this deployment, fresh, and running or about to run. A model App's
+    /// instance runs nothing until its engine starts: its background deploy (engine download) is not waited for, a
+    /// removal cancels it.
+    fn instance_keeps_running(spec: &AppServiceSpec, instance: &ServiceInstanceReportInfo, now: u64) -> bool {
+        let running = match instance.state {
+            ServiceInstanceState::Started => true,
+            ServiceInstanceState::Deploying => spec.app_doc.get_app_type() != AppType::Model,
+            _ => false,
+        };
+        running
+            && instance.deployment.as_ref() == Some(&spec.deployment)
+            && instance.observed_at <= now
+            && instance.expires_at > now
+    }
+
+    async fn wait_for_instances_removed_in(
+        client: &SystemConfigClient,
+        spec: &AppServiceSpec,
+        interval: Duration,
+        timeout: Duration,
+    ) -> Result<(), RPCErrors> {
+        let service_spec_id = Self::service_spec_id(spec);
         let instances_key = format!("services/{service_spec_id}/instances");
         let mut waited = Duration::ZERO;
 
-        while waited <= self.wait_timeout {
-            let node_ids = Self::list_children(&client, &instances_key).await?;
+        while waited <= timeout {
+            let now = buckyos_get_unix_timestamp();
+            let node_ids = Self::list_children(client, &instances_key).await?;
             if node_ids.is_empty() {
                 info!(
                     "all instances removed for app `{}` user `{}`",
                     spec.app_id(),
-                    spec.user_id
+                    spec.owner_user_id
                 );
                 return Ok(());
             }
@@ -658,12 +534,9 @@ impl AppInstaller {
             for node_id in node_ids {
                 let key = format!("{instances_key}/{node_id}");
                 if let Some(instance) =
-                    Self::get_optional_json::<ServiceInstanceReportInfo>(&client, &key).await?
+                    Self::get_optional_json::<ServiceInstanceReportInfo>(client, &key).await?
                 {
-                    if matches!(
-                        instance.state,
-                        ServiceInstanceState::Started | ServiceInstanceState::Deploying
-                    ) {
+                    if Self::instance_keeps_running(spec, &instance, now) {
                         has_active = true;
                         break;
                     }
@@ -674,13 +547,13 @@ impl AppInstaller {
                 info!(
                     "all active instances stopped for app `{}` user `{}`",
                     spec.app_id(),
-                    spec.user_id
+                    spec.owner_user_id
                 );
                 return Ok(());
             }
 
-            sleep(self.wait_interval).await;
-            waited += self.wait_interval;
+            sleep(interval).await;
+            waited += interval;
         }
 
         let error = RPCErrors::ReasonError(format!(
@@ -690,7 +563,7 @@ impl AppInstaller {
         warn!(
             "wait for app `{}` user `{}` instances removed failed: {}",
             spec.app_id(),
-            spec.user_id,
+            spec.owner_user_id,
             error
         );
         Err(error)
@@ -701,246 +574,305 @@ impl AppInstaller {
         name: String,
         task_type: &str,
         data: Value,
-        user_id: &str,
-        app_id: &str,
-    ) -> Result<(TaskManagerClient, i64, String), RPCErrors> {
+        creator_user_id: &str,
+        creator_app_id: &str,
+        idempotency_key: &str,
+    ) -> Result<(String, String), RPCErrors> {
         let task_mgr = self.task_mgr_client().await?;
         let task = task_mgr
-            .create_task(name.as_str(), task_type, Some(data), user_id, app_id, None)
+            .create_delegated_task(buckyos_api::CreateDelegatedTaskReq {
+                task_id: None,
+                name,
+                schema_id: format!("{}/v1", task_type.replace('/', ".")),
+                schema_version: None,
+                input: data,
+                creator: buckyos_api::ActorRef::new(creator_user_id, creator_app_id),
+                runner_app_instance_id: None,
+                parent_id: None,
+                child_control_policy: None,
+                policy_preset: None,
+                permission_boundary: false,
+                storage_domain: Some(buckyos_api::StorageDomain::System),
+                idempotency_key: idempotency_key.to_string(),
+                retry_of: None,
+                supersedes: None,
+                message: None,
+            })
             .await?;
-        Ok((task_mgr, task.id, task.root_id))
+        Ok((task.task_id, task.root_id))
     }
 
-    async fn run_install_task(
-        &self,
-        spec: AppServiceSpec,
-        task_id: i64,
-        root_id: String,
-    ) -> Result<(), RPCErrors> {
-        let task_mgr = self.task_mgr_client().await?;
-        let client = self.system_config_client().await?;
-
-        let _ = task_mgr
-            .update_task(
-                task_id,
-                Some(TaskStatus::Running),
-                Some(5.0),
-                Some("Validating repo content".to_string()),
-                None,
-            )
-            .await;
-
-        if !self
-            .find_matching_specs(spec.app_id(), Some(spec.user_id.as_str()))
-            .await?
-            .is_empty()
-        {
-            let error = RPCErrors::ReasonError(format!(
-                "App `{}` is already installed for user `{}`",
-                spec.app_id(),
-                spec.user_id
-            ));
-            warn!(
-                "install app `{}` for user `{}` rejected: {}",
-                spec.app_id(),
-                spec.user_id,
-                error
-            );
-            return Err(error);
+    fn task_envelope(task: &buckyos_api::Task) -> buckyos_api::RunnerWriteEnvelope {
+        let app_instance_id = match &task.executor {
+            buckyos_api::TaskExecutor::App {
+                app_instance_id, ..
+            } => app_instance_id.clone(),
+            _ => None,
+        };
+        buckyos_api::RunnerWriteEnvelope {
+            task_id: task.task_id.clone(),
+            app_instance_id,
+            runner_epoch: task.runner_epoch,
+            expected_revision: task.revision,
         }
+    }
 
-        let download_proof = self
-            .ensure_content_pinned(&spec, task_id, root_id.as_str())
+    async fn enable_safe_cancel(&self, task_id: &str) -> Result<(), RPCErrors> {
+        let client = self.task_mgr_client().await?;
+        let task = client.get_task(task_id).await?;
+        client
+            .update_control_profile(buckyos_api::UpdateControlProfileReq {
+                envelope: Self::task_envelope(&task),
+                profile: buckyos_api::TaskControlProfile {
+                    pause: buckyos_api::ControlAvailability::Unavailable { reason: None },
+                    resume: buckyos_api::ControlAvailability::Unavailable { reason: None },
+                    cancel: buckyos_api::CancelCapability::Safe,
+                    updated_at: buckyos_get_unix_timestamp() * 1000,
+                },
+            })
             .await?;
-        let content_id = Self::resolve_content_id(&spec)?;
+        Ok(())
+    }
 
-        let _ = task_mgr
-            .update_task(
-                task_id,
-                None,
-                Some(60.0),
-                Some("Writing app spec".to_string()),
-                Some(json!({
-                    "content_id": content_id,
-                })),
-            )
-            .await;
-
-        let mut next_spec = spec.clone();
-        next_spec.app_index = self.get_next_app_index().await?;
-        next_spec.state = ServiceState::New;
-        let spec_path = Self::spec_storage_path(&next_spec);
-        Self::set_spec_at(&client, &spec_path, &next_spec).await?;
-        Self::log_spec_state_change(
-            &next_spec,
-            ServiceState::New,
-            format!("install task {} wrote spec at `{}`", task_id, spec_path).as_str(),
-        );
-
-        let repo = self.repo_client().await?;
-        let install_proof =
-            self.build_install_proof(&next_spec, &content_id, Some(download_proof.gen_obj_id().0))?;
-        info!(
-            "calling repo.add_proof install for app `{}` user `{}` content `{}`",
-            next_spec.app_id(),
-            next_spec.user_id,
-            content_id
-        );
-        repo.add_proof(RepoProof::action(install_proof))
-            .await
-            .map_err(|error| {
-                warn!(
-                    "repo.add_proof failed for install app `{}` user `{}` content `{}`: {}",
-                    next_spec.app_id(),
-                    next_spec.user_id,
-                    content_id,
-                    error
-                );
-                error
-            })?;
-        info!(
-            "recorded install proof for app `{}` user `{}` version `{}`",
-            next_spec.app_id(),
-            next_spec.user_id,
-            next_spec.app_doc.version
-        );
-
-        let mut data = json!({
-            "spec_path": spec_path,
-            "app_index": next_spec.app_index,
-            "spec_id": Self::service_spec_id(&next_spec),
-        });
-
-        if Self::should_wait_for_instance(&next_spec) {
-            let instance = self.wait_for_instance_ready(&next_spec).await?;
-            data["instance"] = serde_json::to_value(instance).map_err(|error| {
-                RPCErrors::ReasonError(format!("Serialize instance report failed: {error}"))
-            })?;
+    async fn acknowledge_pending_cancel(&self, task_id: &str) -> Result<bool, RPCErrors> {
+        let client = self.task_mgr_client().await?;
+        let task = client.get_task(task_id).await?;
+        let Some(pending) = task.pending_control.as_ref() else {
+            return Ok(false);
+        };
+        if pending.action != buckyos_api::TaskControlAction::Cancel {
+            return Ok(false);
         }
-
-        task_mgr
-            .update_task(
-                task_id,
-                Some(TaskStatus::Completed),
-                Some(100.0),
-                Some("App installed".to_string()),
-                Some(data),
-            )
+        client
+            .ack_control(buckyos_api::AckControlReq {
+                envelope: Self::task_envelope(&task),
+                request_id: pending.request_id.clone(),
+                applied: true,
+                reject_reason: None,
+            })
             .await?;
-        info!(
-            "install task {} completed for app `{}` user `{}`",
-            task_id,
-            next_spec.app_id(),
-            next_spec.user_id
-        );
+        Ok(true)
+    }
+
+    async fn disable_cancel(&self, task_id: &str, reason: &str) -> Result<(), RPCErrors> {
+        let client = self.task_mgr_client().await?;
+        let task = client.get_task(task_id).await?;
+        client
+            .update_control_profile(buckyos_api::UpdateControlProfileReq {
+                envelope: Self::task_envelope(&task),
+                profile: buckyos_api::TaskControlProfile {
+                    pause: buckyos_api::ControlAvailability::Unavailable { reason: None },
+                    resume: buckyos_api::ControlAvailability::Unavailable { reason: None },
+                    cancel: buckyos_api::CancelCapability::Unavailable {
+                        reason: Some(reason.to_string()),
+                    },
+                    updated_at: buckyos_get_unix_timestamp() * 1000,
+                },
+            })
+            .await?;
         Ok(())
     }
 
     async fn run_start_task(
         &self,
-        app_id: String,
-        user_id: Option<String>,
-        task_id: i64,
+        data: AppStartTaskData,
+        task_id: String,
     ) -> Result<(), RPCErrors> {
-        let task_mgr = self.task_mgr_client().await?;
         let client = self.system_config_client().await?;
+        let request = data.request;
         let (spec_key, mut spec) = self
-            .get_single_matching_spec(&app_id, user_id.as_deref())
+            .get_single_matching_spec(
+                request.app_instance_id.app_id().as_str(),
+                Some(request.app_instance_id.owner_user_id()),
+            )
             .await?;
 
         if spec.state == ServiceState::Deleted {
             let error = RPCErrors::ReasonError(format!(
-                "App `{app_id}` has been deleted and can not be started"
+                "App `{}` has been deleted and can not be managed",
+                request.app_instance_id
             ));
-            warn!("start app `{app_id}` rejected: {}", error);
             return Err(error);
         }
-
-        let _ = task_mgr
-            .update_task(
-                task_id,
-                Some(TaskStatus::Running),
-                Some(15.0),
-                Some("Updating app state to running".to_string()),
-                None,
-            )
-            .await;
-
-        spec.state = ServiceState::Running;
-        Self::set_spec_at(&client, &spec_key, &spec).await?;
-        Self::log_spec_state_change(
-            &spec,
-            ServiceState::Running,
-            format!("start task {} updated spec `{}`", task_id, spec_key).as_str(),
-        );
-
-        let mut data = json!({
-            "spec_path": spec_key,
-            "spec_id": Self::service_spec_id(&spec),
-        });
-
-        if Self::should_wait_for_instance(&spec) {
-            let instance = self.wait_for_instance_ready(&spec).await?;
-            data["instance"] = serde_json::to_value(instance).map_err(|error| {
-                RPCErrors::ReasonError(format!("Serialize instance report failed: {error}"))
-            })?;
+        if spec.app_instance_id != request.app_instance_id {
+            return Err(RPCErrors::ReasonError(
+                "lifecycle task installation identity changed".to_string(),
+            ));
+        }
+        let task_mgr = self.task_mgr_client().await?;
+        task_mgr.runner_start(&task_id).await?;
+        self.enable_safe_cancel(&task_id).await?;
+        if self.acknowledge_pending_cancel(&task_id).await? {
+            return Ok(());
         }
 
+        let ready_instance_count = match request.action {
+            AppLifecycleAction::Start => {
+                task_mgr
+                    .runner_progress(
+                        &task_id,
+                        Some(json!({"percent": 20.0, "action": "start"})),
+                        Some("Setting desired state to running".to_string()),
+                    )
+                    .await?;
+                spec.state = ServiceState::Running;
+                Self::set_spec_at(&client, &spec_key, &spec).await?;
+                let ready = if Self::should_wait_for_instance(&spec) {
+                    self.wait_for_instance_ready(&spec).await?
+                } else {
+                    0
+                };
+                if self.acknowledge_pending_cancel(&task_id).await? {
+                    return Ok(());
+                }
+                ready
+            }
+            AppLifecycleAction::Stop => {
+                task_mgr
+                    .runner_progress(
+                        &task_id,
+                        Some(json!({"percent": 20.0, "action": "stop"})),
+                        Some("Setting desired state to stopped".to_string()),
+                    )
+                    .await?;
+                spec.state = ServiceState::Stopped;
+                Self::set_spec_at(&client, &spec_key, &spec).await?;
+                self.wait_for_instances_removed(&spec).await?;
+                if self.acknowledge_pending_cancel(&task_id).await? {
+                    return Ok(());
+                }
+                0
+            }
+            AppLifecycleAction::Restart => {
+                if request.restart_strategy == RestartStrategy::Rolling {
+                    return Err(RPCErrors::ReasonError(
+                        "rolling restart is not supported by the current deployment strategy"
+                            .to_string(),
+                    ));
+                }
+                task_mgr
+                    .runner_progress(
+                        &task_id,
+                        Some(json!({"percent": 15.0, "action": "restart"})),
+                        Some("Stopping current instances".to_string()),
+                    )
+                    .await?;
+                spec.state = ServiceState::Stopped;
+                Self::set_spec_at(&client, &spec_key, &spec).await?;
+                self.wait_for_instances_removed(&spec).await?;
+                if self.acknowledge_pending_cancel(&task_id).await? {
+                    return Ok(());
+                }
+                task_mgr
+                    .runner_progress(
+                        &task_id,
+                        Some(json!({"percent": 60.0, "action": "restart"})),
+                        Some("Starting replacement instances".to_string()),
+                    )
+                    .await?;
+                spec.state = ServiceState::Running;
+                Self::set_spec_at(&client, &spec_key, &spec).await?;
+                let ready = if Self::should_wait_for_instance(&spec) {
+                    self.wait_for_instance_ready(&spec).await?
+                } else {
+                    0
+                };
+                if self.acknowledge_pending_cancel(&task_id).await? {
+                    return Ok(());
+                }
+                ready
+            }
+        };
+
         task_mgr
-            .update_task(
-                task_id,
-                Some(TaskStatus::Completed),
-                Some(100.0),
-                Some("App started".to_string()),
-                Some(data),
+            .runner_complete(
+                &task_id,
+                serde_json::to_value(AppLifecycleTaskResult {
+                    app_instance_id: spec.app_instance_id.clone(),
+                    action: request.action,
+                    desired_state: spec.state.clone(),
+                    ready_instance_count,
+                    completed_at: buckyos_get_unix_timestamp(),
+                })
+                .map_err(|error| RPCErrors::ReasonError(error.to_string()))?,
             )
             .await?;
         info!(
             "start task {} completed for app `{}` user `{}`",
             task_id,
             spec.app_id(),
-            spec.user_id
+            spec.owner_user_id
         );
         Ok(())
     }
 
     async fn run_uninstall_task(
         &self,
-        app_id: String,
-        user_id: Option<String>,
-        is_remove_data: bool,
-        task_id: i64,
+        data: AppUninstallTaskData,
+        task_id: String,
     ) -> Result<(), RPCErrors> {
-        let task_mgr = self.task_mgr_client().await?;
         let client = self.system_config_client().await?;
+        let request = data.request;
         let (spec_key, mut spec) = self
-            .get_single_matching_spec(&app_id, user_id.as_deref())
+            .get_single_matching_spec(
+                request.app_instance_id.app_id().as_str(),
+                Some(request.app_instance_id.owner_user_id()),
+            )
+            .await?;
+        if spec.app_instance_id != request.app_instance_id {
+            return Err(RPCErrors::ReasonError(
+                "uninstall task installation identity changed".to_string(),
+            ));
+        }
+
+        let task_mgr = self.task_mgr_client().await?;
+        task_mgr.runner_start(&task_id).await?;
+        self.enable_safe_cancel(&task_id).await?;
+        if self.acknowledge_pending_cancel(&task_id).await? {
+            return Ok(());
+        }
+        task_mgr
+            .runner_progress(
+                &task_id,
+                Some(json!({"percent": 15.0})),
+                Some("Stopping app".to_string()),
+            )
             .await?;
 
-        let _ = task_mgr
-            .update_task(
-                task_id,
-                Some(TaskStatus::Running),
-                Some(15.0),
-                Some("Stopping app".to_string()),
-                None,
-            )
-            .await;
-
-        self.stop_app(&app_id, user_id.as_deref()).await?;
-
-        let _ = task_mgr
-            .update_task(
-                task_id,
-                None,
-                Some(55.0),
-                Some("Marking app as deleted".to_string()),
-                None,
-            )
-            .await;
-
-        spec.state = ServiceState::Deleted;
+        spec.state = ServiceState::Stopped;
         Self::set_spec_at(&client, &spec_key, &spec).await?;
+        self.wait_for_instances_removed(&spec).await?;
+        if self.acknowledge_pending_cancel(&task_id).await? {
+            return Ok(());
+        }
+        self.disable_cancel(
+            &task_id,
+            "uninstall has crossed the metadata deletion boundary",
+        )
+        .await?;
+
+        task_mgr
+            .runner_progress(
+                &task_id,
+                Some(json!({"percent": 55.0})),
+                Some("Marking app as deleted".to_string()),
+            )
+            .await?;
+
+        crate::app_install_deployer::request_node_removal(
+            &client,
+            &spec,
+            &task_id,
+            request.data_disposition,
+        )
+        .await?;
+        Self::mark_spec_deleted(
+            &client,
+            &spec_key,
+            &mut spec,
+            request.creator_user_id.as_str(),
+        )
+        .await?;
         Self::log_spec_state_change(
             &spec,
             ServiceState::Deleted,
@@ -949,1105 +881,287 @@ impl AppInstaller {
 
         self.wait_for_instances_removed(&spec).await?;
 
-        if is_remove_data {
-            let _ = task_mgr
-                .update_task(
-                    task_id,
-                    None,
-                    Some(80.0),
-                    Some("Removing app data".to_string()),
-                    None,
-                )
-                .await;
-            self.remove_app_data(&spec).await?;
+        task_mgr
+            .runner_progress(
+                &task_id,
+                Some(json!({"percent": 70.0})),
+                Some("Releasing app storage".to_string()),
+            )
+            .await?;
+        let owner = request.app_instance_id.owner_user_id();
+        let app_id = request.app_instance_id.app_id().as_str();
+        let weights = crate::model_apps::weights_of_spec(&spec).await;
+        crate::buckets::PackageBuckets::zone()
+            .release(owner, app_id, None)
+            .await?;
+        if let Some(content) = weights {
+            crate::model_apps::release_weights_unless_used(&content).await;
         }
-
-        let data = json!({
-            "spec_path": spec_key,
-            "spec_id": Self::service_spec_id(&spec),
-            "remove_data": is_remove_data,
-        });
+        crate::buckets::release_app_buckets(
+            owner,
+            app_id,
+            request.data_disposition == AppDataDisposition::Retain,
+        )
+        .await?;
 
         task_mgr
-            .update_task(
-                task_id,
-                Some(TaskStatus::Completed),
-                Some(100.0),
-                Some("App uninstalled".to_string()),
-                Some(data),
+            .runner_progress(
+                &task_id,
+                Some(json!({"percent": 80.0})),
+                Some("Removing the app from its nodes".to_string()),
+            )
+            .await?;
+        let (deleted_paths, removal_pending_nodes) =
+            crate::app_install_deployer::await_node_removal(&client, &spec, &task_id).await?;
+
+        task_mgr
+            .runner_complete(
+                &task_id,
+                serde_json::to_value(AppUninstallTaskResult {
+                    app_instance_id: spec.app_instance_id.clone(),
+                    data_disposition: request.data_disposition,
+                    deleted_paths,
+                    completed_at: buckyos_get_unix_timestamp(),
+                    removal_pending_nodes,
+                })
+                .map_err(|error| RPCErrors::ReasonError(error.to_string()))?,
             )
             .await?;
         info!(
             "uninstall task {} completed for app `{}` user `{}`",
             task_id,
             spec.app_id(),
-            spec.user_id
+            spec.owner_user_id
         );
         Ok(())
     }
 
-    async fn run_upgrade_task(
-        &self,
-        spec: AppServiceSpec,
-        task_id: i64,
-        root_id: String,
-    ) -> Result<(), RPCErrors> {
-        let task_mgr = self.task_mgr_client().await?;
-        let client = self.system_config_client().await?;
-        let (spec_key, current_spec) = self
-            .get_single_matching_spec(spec.app_id(), Some(spec.user_id.as_str()))
-            .await?;
-
-        let _ = task_mgr
-            .update_task(
-                task_id,
-                Some(TaskStatus::Running),
-                Some(10.0),
-                Some("Stopping current app version".to_string()),
-                None,
-            )
-            .await;
-
-        self.stop_app(spec.app_id(), Some(spec.user_id.as_str()))
-            .await?;
-
-        let _ = task_mgr
-            .update_task(
-                task_id,
-                None,
-                Some(35.0),
-                Some("Validating repo content".to_string()),
-                None,
-            )
-            .await;
-
-        let mut next_spec = spec.clone();
-        next_spec.app_index = current_spec.app_index;
-        next_spec.state = ServiceState::New;
-
-        let content_id = Self::resolve_content_id(&next_spec)?;
-        let repo_status = self.load_repo_record_status(&content_id).await?;
-        let status = repo_status.ok_or_else(|| {
-            let error = RPCErrors::ReasonError(format!(
-                "Content `{content_id}` is not collected in RepoService"
-            ));
-            warn!(
-                "upgrade app `{}` for user `{}` failed: {}",
-                spec.app_id(),
-                spec.user_id,
-                error
-            );
-            error
-        })?;
-        let download_base = if status == REPO_STATUS_PINNED {
-            self.latest_action_proof_id(&content_id, REPO_PROOF_TYPE_DOWNLOAD)
-                .await?
-        } else {
-            let proof = self
-                .ensure_content_pinned(&next_spec, task_id, root_id.as_str())
-                .await?;
-            Some(proof.gen_obj_id().0)
-        };
-
-        let _ = task_mgr
-            .update_task(
-                task_id,
-                None,
-                Some(65.0),
-                Some("Writing upgraded app spec".to_string()),
-                Some(json!({
-                    "content_id": content_id,
-                })),
-            )
-            .await;
-
-        Self::set_spec_at(&client, &spec_key, &next_spec).await?;
-        Self::log_spec_state_change(
-            &next_spec,
-            ServiceState::New,
-            format!("upgrade task {} wrote spec `{}`", task_id, spec_key).as_str(),
-        );
-
-        let repo = self.repo_client().await?;
-        let install_proof = self.build_install_proof(&next_spec, &content_id, download_base)?;
-        info!(
-            "calling repo.add_proof upgrade for app `{}` user `{}` content `{}`",
-            next_spec.app_id(),
-            next_spec.user_id,
-            content_id
-        );
-        repo.add_proof(RepoProof::action(install_proof))
-            .await
-            .map_err(|error| {
-                warn!(
-                    "repo.add_proof failed for upgrade app `{}` user `{}` content `{}`: {}",
-                    next_spec.app_id(),
-                    next_spec.user_id,
-                    content_id,
-                    error
-                );
-                error
-            })?;
-        info!(
-            "recorded upgrade install proof for app `{}` user `{}` version `{}`",
-            next_spec.app_id(),
-            next_spec.user_id,
-            next_spec.app_doc.version
-        );
-
-        let mut data = json!({
-            "spec_path": spec_key,
-            "app_index": next_spec.app_index,
-            "spec_id": Self::service_spec_id(&next_spec),
-        });
-
-        if Self::should_wait_for_instance(&next_spec) {
-            let _ = task_mgr
-                .update_task(
-                    task_id,
-                    None,
-                    Some(85.0),
-                    Some("Waiting for upgraded app instance".to_string()),
-                    None,
-                )
-                .await;
-            let instance = self.wait_for_instance_ready(&next_spec).await?;
-            data["instance"] = serde_json::to_value(instance).map_err(|error| {
-                RPCErrors::ReasonError(format!("Serialize instance report failed: {error}"))
-            })?;
-        }
-
-        task_mgr
-            .update_task(
-                task_id,
-                Some(TaskStatus::Completed),
-                Some(100.0),
-                Some("App upgraded".to_string()),
-                Some(data),
-            )
-            .await?;
-        info!(
-            "upgrade task {} completed for app `{}` user `{}` version `{}`",
-            task_id,
-            next_spec.app_id(),
-            next_spec.user_id,
-            next_spec.app_doc.version
-        );
-        Ok(())
+    fn build_deletion_manifest(spec: &AppServiceSpec) -> AppDeletionManifest {
+        crate::app_install_deployer::app_deletion_manifest(spec)
     }
 
-    fn removable_data_path(path: &Path, app_id: &str) -> bool {
-        let raw = path.to_string_lossy();
-        raw.starts_with("/opt/buckyos/data/")
-            && (raw.contains(&format!("/{app_id}/")) || raw.ends_with(&format!("/{app_id}")))
-    }
-
-    async fn remove_app_data(&self, spec: &AppServiceSpec) -> Result<(), RPCErrors> {
-        for host_path in spec.install_config.data_mount_point.values() {
-            let path = PathBuf::from(host_path);
-            if !Self::removable_data_path(&path, spec.app_id()) {
-                warn!(
-                    "Skip unsafe app data cleanup for `{}`: {}",
-                    spec.app_id(),
-                    path.display()
-                );
-                continue;
-            }
-
-            match fs::metadata(&path).await {
-                Ok(metadata) if metadata.is_dir() => {
-                    fs::remove_dir_all(&path).await.map_err(|error| {
-                        RPCErrors::ReasonError(format!(
-                            "Remove app data dir `{}` failed: {error}",
-                            path.display()
-                        ))
-                    })?;
-                    info!(
-                        "removed app data directory for app `{}`: {}",
-                        spec.app_id(),
-                        path.display()
-                    );
-                }
-                Ok(_) => {
-                    fs::remove_file(&path).await.map_err(|error| {
-                        RPCErrors::ReasonError(format!(
-                            "Remove app data file `{}` failed: {error}",
-                            path.display()
-                        ))
-                    })?;
-                    info!(
-                        "removed app data file for app `{}`: {}",
-                        spec.app_id(),
-                        path.display()
-                    );
-                }
-                Err(_) => {}
-            }
-        }
-        Ok(())
-    }
-
-    /// 获取下一个可用的 app_index（用于新安装应用的自动分配）。
-    /// 流程：遍历 users/{uid}/apps|agents/*/spec，取最大 app_index + 1。
-    async fn get_next_app_index(&self) -> Result<u16, RPCErrors> {
-        let client = self.system_config_client().await?;
-        let users = Self::list_children(&client, "users").await?;
-        let mut max_app_index = 0u16;
-
-        for user_id in users {
-            for base in ["apps", "agents"] {
-                let base_key = format!("users/{user_id}/{base}");
-                let app_ids = Self::list_children(&client, &base_key).await?;
-                for app_id in app_ids {
-                    let spec_key = format!("{base_key}/{app_id}/spec");
-                    if let Some(spec) =
-                        Self::get_optional_json::<AppServiceSpec>(&client, &spec_key).await?
-                    {
-                        max_app_index = max_app_index.max(spec.app_index);
-                    }
-                }
-            }
-        }
-
-        max_app_index
-            .checked_add(1)
-            .ok_or_else(|| RPCErrors::ReasonError("app_index overflow".to_string()))
-    }
-
-    /// 安装应用。成功返回 task_id 供进度追踪；失败返回错误。
-    /// spec 中的 app_index 将被忽略，由 get_next_app_index 自动分配。
-    ///
-    /// 流程：
-    /// 1. 校验 content_id 已在 RepoService 中 collected
-    /// 2. 通过task_mgr创建一个可以跟踪的App Install Task
-    /// 3. 返回install task_id
-    ///
-    /// 下面流程在工作线程中执行，并会根据task_id更新状态：
-    /// 4. 通过task_mgr::create_download_task下载app_pkg_meta(会自动下载所有的sub pkg)
-    /// 5. 等待下载完成，再次检查 app_pkg_meta 已经在named_store中ready
-    /// 6. 调用repo::pin(app_pkg_meta, download_action)将app_pkg_meta pin到RepoService中
-    /// 7. get_next_app_index() 分配 app_index，写入 spec
-    /// 8. 确定存储路径：users/{uid}/apps/{app}/spec 或 users/{uid}/agents/{app}/spec
-    /// 9. 写 spec（state=New）到 system_config
-    /// 10. repo.add_proof(install_action)
-    pub async fn install_app(&self, spec: &AppServiceSpec) -> Result<u64, RPCErrors> {
-        let content_id = Self::resolve_content_id(spec)?;
-        let (task_mgr, task_id, root_id) = self
-            .create_task(
-                format!("Install app {}", spec.app_id()),
-                INSTALL_TASK_TYPE,
-                task_data_value(AppInstallTaskData {
-                    request: AppInstallTaskRequest {
-                        app_id: spec.app_id().to_string(),
-                        user_id: spec.user_id.clone(),
-                        version: spec.app_doc.version.clone(),
-                        content_id: content_id.clone(),
-                    },
-                    result: None,
-                })?,
-                spec.user_id.as_str(),
-                spec.app_id(),
-            )
-            .await?;
-        info!(
-            "queued install task {} for app `{}` user `{}` version `{}` content `{}`",
-            task_id,
-            spec.app_id(),
-            spec.user_id,
-            spec.app_doc.version,
-            content_id
-        );
-
-        let installer = self.clone();
-        let spec = spec.clone();
-        tokio::spawn(async move {
-            if let Err(error) = installer.run_install_task(spec, task_id, root_id).await {
-                warn!("install app task {} failed: {}", task_id, error);
-                let _ = task_mgr
-                    .mark_task_as_failed(task_id, &error.to_string())
-                    .await;
-            }
-        });
-
-        Ok(task_id as u64)
-    }
-
-    /// 卸载应用。必须先 stop_app 才能返回成功。
-    ///
-    /// 流程：
-    /// 1. get_app_service_spec(app_id)，校验 spec 存在
-    /// 2. stop_app(app_id) — 改 spec.state=Stopped，触发调度器把实例 item 收敛到 `target_state=Stopped`
-    /// 3. spec.state → Deleted，写回 system_config
-    /// 4. 等待实例停止；node config 中的实例 item 仍保留，后续 GC 再决定是否清理
-    /// 5. 若 is_remove_data：清理应用数据目录
     pub async fn uninstall_app(
         &self,
-        app_id: &str,
-        user_id: Option<&str>,
-        is_remove_data: bool,
-    ) -> Result<u64, RPCErrors> {
-        let spec = self.get_app_service_spec(app_id, user_id).await?;
-        let (task_mgr, task_id, _root_id) = self
+        spec: &AppServiceSpec,
+        selector: &str,
+        data_disposition: AppDataDisposition,
+        creator_user_id: &str,
+        creator_app_id: &str,
+        idempotency_key: &str,
+    ) -> Result<String, RPCErrors> {
+        self.ensure_runtime_has_no_agent_bindings(&spec.app_instance_id)
+            .await?;
+        let data = AppUninstallTaskData {
+            schema_version: APP_INSTALL_SCHEMA_VERSION,
+            request: AppUninstallTaskRequest {
+                selector: selector.to_string(),
+                app_instance_id: spec.app_instance_id.clone(),
+                creator_user_id: creator_user_id.to_string(),
+                creator_app_id: creator_app_id.to_string(),
+                idempotency_key: idempotency_key.to_string(),
+                data_disposition,
+                deletion_manifest: Self::build_deletion_manifest(spec),
+            },
+            progress: None,
+            result: None,
+            error: None,
+        };
+        let (task_id, _root_id) = self
             .create_task(
-                format!("Uninstall app {app_id}"),
+                format!("Uninstall app {}", spec.app_doc.show_name),
                 UNINSTALL_TASK_TYPE,
-                task_data_value(AppUninstallTaskData {
-                    request: AppUninstallTaskRequest {
-                        app_id: app_id.to_string(),
-                        user_id: spec.user_id.clone(),
-                        remove_data: is_remove_data,
-                    },
-                    result: None,
-                })?,
-                spec.user_id.as_str(),
-                app_id,
+                task_data_value(data)?,
+                creator_user_id,
+                creator_app_id,
+                idempotency_key,
             )
             .await?;
-
-        info!(
-            "queued uninstall task {} for app `{}` user `{}` remove_data={}",
-            task_id, app_id, spec.user_id, is_remove_data
-        );
-
-        let installer = self.clone();
-        let app_id = app_id.to_string();
-        let user_id = Some(spec.user_id.clone());
-        tokio::spawn(async move {
-            if let Err(error) = installer
-                .run_uninstall_task(app_id, user_id, is_remove_data, task_id)
-                .await
-            {
-                warn!("uninstall app task {} failed: {}", task_id, error);
-                let _ = task_mgr
-                    .mark_task_as_failed(task_id, &error.to_string())
-                    .await;
-            }
-        });
-
-        Ok(task_id as u64)
+        Ok(task_id)
     }
 
-    /// 停止应用。
-    ///
-    /// 流程：
-    /// 1. get_app_service_spec(app_id)
-    /// 2. spec.state → Stopped，写回 system_config
-    /// 3. 调度器 schedule_loop 检测到 state 变化，把 nodes/{node}/config.apps 中该应用的 target_state 收敛到 `Stopped`
-    /// 4. node-daemon 读 config 收敛，停止容器
-    pub async fn stop_app(&self, app_id: &str, user_id: Option<&str>) -> Result<(), RPCErrors> {
-        let client = self.system_config_client().await?;
-        let (spec_key, mut spec) = self.get_single_matching_spec(app_id, user_id).await?;
+    pub async fn lifecycle_app(
+        &self,
+        spec: &AppServiceSpec,
+        selector: &str,
+        action: AppLifecycleAction,
+        restart_strategy: RestartStrategy,
+        creator_user_id: &str,
+        creator_app_id: &str,
+        idempotency_key: &str,
+    ) -> Result<String, RPCErrors> {
+        let data = AppStartTaskData {
+            schema_version: APP_INSTALL_SCHEMA_VERSION,
+            request: AppStartTaskRequest {
+                selector: selector.to_string(),
+                app_instance_id: spec.app_instance_id.clone(),
+                creator_user_id: creator_user_id.to_string(),
+                creator_app_id: creator_app_id.to_string(),
+                idempotency_key: idempotency_key.to_string(),
+                action,
+                restart_strategy,
+            },
+            progress: None,
+            result: None,
+            error: None,
+        };
+        let (task_id, _root_id) = self
+            .create_task(
+                format!("{:?} app {}", action, spec.app_doc.show_name),
+                START_TASK_TYPE,
+                task_data_value(data)?,
+                creator_user_id,
+                creator_app_id,
+                idempotency_key,
+            )
+            .await?;
+        Ok(task_id)
+    }
 
-        if spec.state == ServiceState::Stopped || spec.state == ServiceState::Deleted {
-            info!(
-                "skip stop for app `{}` user `{}` because current state is {}",
-                spec.app_id(),
-                spec.user_id,
-                Self::service_state_label(&spec.state)
-            );
+    async fn release_mutation(&self, app_instance_id: &buckyos_api::AppInstanceId, task_id: &str) {
+        let Ok(client) = self.system_config_client().await else {
+            return;
+        };
+        let key = format!("services/control_panel/app_mutations/{app_instance_id}");
+        let Ok(current) = client.get(&key).await else {
+            return;
+        };
+        let owned = serde_json::from_str::<Value>(&current.value)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .as_deref()
+            == Some(task_id);
+        if owned {
+            let mut actions = HashMap::new();
+            actions.insert(key.clone(), KVAction::Remove);
+            let _ = client.exec_tx(actions, Some((key, current.version))).await;
+        }
+    }
+
+    pub fn spawn_lifecycle_task(&self, task_id: String) {
+        let installer = self.clone();
+        tokio::spawn(async move {
+            {
+                let mut running = installer.running_lifecycle_tasks.lock().await;
+                if !running.insert(task_id.clone()) {
+                    return;
+                }
+            }
+            let result = installer.run_persisted_lifecycle_task(&task_id).await;
+            if let Err(error) = result {
+                warn!("lifecycle task {} failed: {}", task_id, error);
+                if let Ok(task_mgr) = installer.task_mgr_client().await {
+                    let _ = task_mgr
+                        .runner_fail(&task_id, "app_lifecycle_failed", error.to_string(), None)
+                        .await;
+                }
+            }
+            if let Ok(task_mgr) = installer.task_mgr_client().await {
+                if let Ok(task) = task_mgr.get_task(&task_id).await {
+                    let app_instance_id = if task.schema_id == APP_START_TASK_SCHEMA_ID {
+                        serde_json::from_value::<AppStartTaskData>(task.input)
+                            .ok()
+                            .map(|data| data.request.app_instance_id)
+                    } else {
+                        serde_json::from_value::<AppUninstallTaskData>(task.input)
+                            .ok()
+                            .map(|data| data.request.app_instance_id)
+                    };
+                    if let Some(app_instance_id) = app_instance_id {
+                        installer.release_mutation(&app_instance_id, &task_id).await;
+                    }
+                }
+            }
+            installer
+                .running_lifecycle_tasks
+                .lock()
+                .await
+                .remove(&task_id);
+        });
+    }
+
+    async fn run_persisted_lifecycle_task(&self, task_id: &str) -> Result<(), RPCErrors> {
+        let task = self.task_mgr_client().await?.get_task(task_id).await?;
+        if task.phase.is_terminal() {
             return Ok(());
         }
-
-        spec.state = ServiceState::Stopped;
-        Self::set_spec_at(&client, &spec_key, &spec).await?;
-        Self::log_spec_state_change(
-            &spec,
-            ServiceState::Stopped,
-            format!("stop wrote spec `{}`", spec_key).as_str(),
-        );
-
-        if Self::should_wait_for_instance(&spec) {
-            self.wait_for_instances_removed(&spec).await?;
-        }
-
-        info!(
-            "stop completed for app `{}` user `{}`",
-            spec.app_id(),
-            spec.user_id
-        );
-        Ok(())
-    }
-
-    /// 启动应用。成功返回 task_id。
-    ///
-    /// 流程：
-    /// 1. get_app_service_spec(app_id)
-    /// 2. spec.state → Running，写回 system_config
-    /// 3. 调度器 schedule_loop 检测到 state 变化，选点并写入 nodes/{node}/config.apps（app_service_instance_config）
-    /// 4. node-daemon 读 config 收敛，启动容器
-    /// 5. 创建 task，返回 task_id
-    pub async fn start_app(&self, app_id: &str, user_id: Option<&str>) -> Result<u64, RPCErrors> {
-        let spec = self.get_app_service_spec(app_id, user_id).await?;
-        let (task_mgr, task_id, _root_id) = self
-            .create_task(
-                format!("Start app {app_id}"),
-                START_TASK_TYPE,
-                task_data_value(AppStartTaskData {
-                    request: AppStartTaskRequest {
-                        app_id: app_id.to_string(),
-                        user_id: spec.user_id.clone(),
-                    },
-                    result: None,
-                })?,
-                spec.user_id.as_str(),
-                app_id,
-            )
-            .await?;
-        info!(
-            "queued start task {} for app `{}` user `{}`",
-            task_id, app_id, spec.user_id
-        );
-
-        let installer = self.clone();
-        let app_id = app_id.to_string();
-        let user_id = Some(spec.user_id.clone());
-        tokio::spawn(async move {
-            if let Err(error) = installer.run_start_task(app_id, user_id, task_id).await {
-                warn!("start app task {} failed: {}", task_id, error);
-                let _ = task_mgr
-                    .mark_task_as_failed(task_id, &error.to_string())
-                    .await;
-            }
-        });
-
-        Ok(task_id as u64)
-    }
-
-    /// 升级应用。调用前 app 需已 stop（无可用 instance）。
-    ///
-    /// 流程： 基本和install_app类似，也需要创建一个task来跟踪升级流程。注意要pkg下载完成后才开始停止旧版本实例并启动新版本
-    /// 1. stop_app(app_id) — 确保无运行实例
-    /// 2. 覆盖 users/{uid}/apps|agents/{app}/spec 为新的 AppServiceSpec
-    /// 3. spec.state=New，触发调度器重新选点并分配新版本 app_service_instance_config
-    /// 4. repo.add_proof(install_action) 新版本安装证明
-    pub async fn upgrade_app(&self, spec: &AppServiceSpec) -> Result<u64, RPCErrors> {
-        let current_spec = self
-            .get_app_service_spec(spec.app_id(), Some(spec.user_id.as_str()))
-            .await?;
-        let content_id = Self::resolve_content_id(spec)?;
-        let (task_mgr, task_id, root_id) = self
-            .create_task(
-                format!("Update app {}", spec.app_id()),
-                UPDATE_TASK_TYPE,
-                task_data_value(AppUpdateTaskData {
-                    request: AppUpdateTaskRequest {
-                        app_id: spec.app_id().to_string(),
-                        user_id: spec.user_id.clone(),
-                        from_version: current_spec.app_doc.version.clone(),
-                        to_version: spec.app_doc.version.clone(),
-                        content_id,
-                    },
-                    result: None,
-                })?,
-                spec.user_id.as_str(),
-                spec.app_id(),
-            )
-            .await?;
-        info!(
-            "queued upgrade task {} for app `{}` user `{}` from version `{}` to `{}`",
-            task_id,
-            spec.app_id(),
-            spec.user_id,
-            current_spec.app_doc.version,
-            spec.app_doc.version
-        );
-
-        let installer = self.clone();
-        let spec = spec.clone();
-        tokio::spawn(async move {
-            if let Err(error) = installer.run_upgrade_task(spec, task_id, root_id).await {
-                warn!("upgrade app task {} failed: {}", task_id, error);
-                let _ = task_mgr
-                    .mark_task_as_failed(task_id, &error.to_string())
-                    .await;
-            }
-        });
-
-        Ok(task_id as u64)
-    }
-
-    /// 查询应用 spec。
-    /// 流程：从 system_config 读取 users/{uid}/apps/{app}/spec 或 users/{uid}/agents/{app}/spec。
-    pub async fn get_app_service_spec(
-        &self,
-        app_id: &str,
-        user_id: Option<&str>,
-    ) -> Result<AppServiceSpec, RPCErrors> {
-        let (_, spec) = self.get_single_matching_spec(app_id, user_id).await?;
-        Ok(spec)
-    }
-
-    /// 查询应用实例状态（ServiceInstanceReportInfo）。
-    /// 流程：从 services/{spec}/instances/{node} 或 nodes/{node}/config 聚合实例上报信息。
-    pub async fn get_app_service_instance_config(
-        &self,
-        app_id: &str,
-        user_id: Option<&str>,
-    ) -> Result<ServiceInstanceReportInfo, RPCErrors> {
-        let client = self.system_config_client().await?;
-        let spec = self.get_app_service_spec(app_id, user_id).await?;
-        let service_spec_id = Self::service_spec_id(&spec);
-        let instances_key = format!("services/{service_spec_id}/instances");
-        let node_ids = Self::list_children(&client, &instances_key).await?;
-
-        let mut latest: Option<ServiceInstanceReportInfo> = None;
-        for node_id in node_ids {
-            let key = format!("{instances_key}/{node_id}");
-            if let Some(instance) =
-                Self::get_optional_json::<ServiceInstanceReportInfo>(&client, &key).await?
-            {
-                let replace = latest
-                    .as_ref()
-                    .map(|current| instance.last_update_time >= current.last_update_time)
-                    .unwrap_or(true);
-                if replace {
-                    latest = Some(instance);
-                }
-            }
-        }
-
-        latest.ok_or_else(|| {
-            RPCErrors::ReasonError(format!(
-                "No instance report found for app `{}` (spec `{}`)",
-                app_id, service_spec_id
-            ))
-        })
-    }
-
-    fn scan_publish_sources(
-        &self,
-        app_type: AppType,
-        local_dir: &Path,
-        app_doc_template: &AppDoc,
-    ) -> Result<PublishScanPlan, RPCErrors> {
-        if !local_dir.exists() || !local_dir.is_dir() {
-            return Err(RPCErrors::ReasonError(format!(
-                "Publish source directory not found: {}",
-                local_dir.display()
-            )));
-        }
-
-        if app_type == AppType::Service {
-            return Err(RPCErrors::ReasonError(
-                "publish_app_to_repo does not support Service app".to_string(),
-            ));
-        }
-
-        let template_type = app_doc_template.get_app_type();
-        if template_type != app_type {
-            return Err(RPCErrors::ReasonError(format!(
-                "App type mismatch: template is `{}`, request is `{}`",
-                template_type, app_type
-            )));
-        }
-
-        match app_type {
-            AppType::Web => {
-                let web_desc = app_doc_template.pkg_list.web.clone().ok_or_else(|| {
-                    RPCErrors::ReasonError("Web app template missing `pkg_list.web`".to_string())
-                })?;
-                Ok(PublishScanPlan {
-                    app_bundle: None,
-                    sub_pkgs: vec![ScannedSubPkg {
-                        key: "web".to_string(),
-                        desc: web_desc,
-                        source: PackageSource::Directory(local_dir.to_path_buf()),
-                    }],
-                })
-            }
-            AppType::Agent => {
-                let agent_desc = app_doc_template.pkg_list.agent.clone().ok_or_else(|| {
-                    RPCErrors::ReasonError(
-                        "Agent app template missing `pkg_list.agent`".to_string(),
-                    )
-                })?;
-                if app_doc_template.pkg_list.agent_skills.is_some() {
-                    return Err(RPCErrors::ReasonError(
-                        "Agent publish does not support `pkg_list.agent_skills` yet".to_string(),
-                    ));
-                }
-                let sub_pkgs = vec![ScannedSubPkg {
-                    key: "agent".to_string(),
-                    desc: agent_desc,
-                    source: PackageSource::Directory(local_dir.to_path_buf()),
-                }];
-
-                Ok(PublishScanPlan {
-                    app_bundle: None,
-                    sub_pkgs,
-                })
-            }
-            AppType::AppService => {
-                let has_unsupported_subpkg = app_doc_template
-                    .pkg_list
-                    .iter()
-                    .into_iter()
-                    .any(|(key, _)| key != "amd64_docker_image" && key != "aarch64_docker_image");
-                if has_unsupported_subpkg {
-                    return Err(RPCErrors::ReasonError(
-                        "AppService publish currently only supports `amd64_docker_image` and `aarch64_docker_image`"
-                            .to_string(),
-                    ));
-                }
-
-                let mut sub_pkgs = Vec::new();
-                for key in ["amd64_docker_image", "aarch64_docker_image"] {
-                    let Some(desc) = app_doc_template.pkg_list.get(key).cloned() else {
-                        continue;
-                    };
-                    let tar_path = local_dir.join(format!("{key}.tar"));
-                    if tar_path.exists() {
-                        sub_pkgs.push(ScannedSubPkg {
-                            key: key.to_string(),
-                            desc: desc.clone(),
-                            source: PackageSource::File {
-                                path: tar_path,
-                                packaged_name: Self::canonical_packaged_name(
-                                    key,
-                                    &desc,
-                                    app_doc_template.name.as_str(),
-                                ),
-                            },
-                        });
-                    }
-                }
-
-                if sub_pkgs.is_empty()
-                    && app_doc_template.pkg_list.amd64_docker_image.is_none()
-                    && app_doc_template.pkg_list.aarch64_docker_image.is_none()
-                {
-                    return Err(RPCErrors::ReasonError(
-                        "AppService template must define at least one docker image entry"
-                            .to_string(),
-                    ));
-                }
-
-                Ok(PublishScanPlan {
-                    app_bundle: None,
-                    sub_pkgs,
-                })
-            }
-            AppType::Service => unreachable!(),
-        }
-    }
-
-    async fn package_publish_sources(
-        &self,
-        app_doc_template: &AppDoc,
-        plan: PublishScanPlan,
-    ) -> Result<PreparedPublishPlan, RPCErrors> {
-        let runtime = get_buckyos_api_runtime()?;
-        let named_store = runtime.get_named_store().await.map_err(|error| {
-            RPCErrors::ReasonError(format!("Open named store for publish failed: {error}"))
-        })?;
-        let temp_root = std::env::temp_dir().join(format!("buckyos-publish-{}", Uuid::new_v4()));
-        fs::create_dir_all(&temp_root).await.map_err(|error| {
-            RPCErrors::ReasonError(format!(
-                "Create publish temp directory `{}` failed: {error}",
-                temp_root.display()
-            ))
-        })?;
-
-        let app_bundle = match plan.app_bundle.as_ref() {
-            Some(app_bundle_source) => Some(
-                self.package_source_to_payload(
-                    &named_store,
-                    &temp_root,
-                    app_bundle_source,
-                    format!("{}-app", app_doc_template.name).as_str(),
-                )
-                .await?,
-            ),
-            None => None,
-        };
-
-        let mut prepared_sub_pkgs = Vec::new();
-        for scanned in plan.sub_pkgs {
-            let payload = self
-                .package_source_to_payload(
-                    &named_store,
-                    &temp_root,
-                    &scanned.source,
-                    format!("{}-{}", app_doc_template.name, scanned.key).as_str(),
-                )
-                .await?;
-            let file_object = payload.file_object.ok_or_else(|| {
-                RPCErrors::ReasonError(format!(
-                    "Packaged sub package `{}` unexpectedly has no file object",
-                    scanned.key
-                ))
-            })?;
-            let meta = self.build_sub_pkg_meta(app_doc_template, &scanned.desc, file_object)?;
-            prepared_sub_pkgs.push(PreparedSubPkg {
-                key: scanned.key,
-                desc: scanned.desc,
-                meta,
-            });
-        }
-
-        let _ = fs::remove_dir_all(&temp_root).await;
-
-        Ok(PreparedPublishPlan {
-            app_bundle,
-            sub_pkgs: prepared_sub_pkgs,
-        })
-    }
-
-    async fn store_publish_pkg_metas(
-        &self,
-        app_doc_template: &AppDoc,
-        prepared: PreparedPublishPlan,
-    ) -> Result<ObjId, RPCErrors> {
-        let runtime = get_buckyos_api_runtime()?;
-        let named_store = runtime.get_named_store().await.map_err(|error| {
-            RPCErrors::ReasonError(format!("Open named store for publish failed: {error}"))
-        })?;
-        info!(
-            "opening repo client for publish app `{}` version `{}`",
-            app_doc_template.name, app_doc_template.version
-        );
-        let repo = self.repo_client().await?;
-        let mut resolved_sub_pkgs = Vec::new();
-
-        for prepared_sub_pkg in prepared.sub_pkgs {
-            let (meta_obj_id, meta_obj_str) = prepared_sub_pkg.meta.gen_obj_id();
-            named_store
-                .put_object(&meta_obj_id, meta_obj_str.as_str())
-                .await
-                .map_err(|error| {
-                    RPCErrors::ReasonError(format!(
-                        "Write sub package `{}` metadata object into named store failed: {error}",
-                        prepared_sub_pkg.key
-                    ))
-                })?;
-            self.store_meta_object_via_repo(
-                &repo,
-                &meta_obj_id,
-                format!("subpkg-{}", prepared_sub_pkg.key).as_str(),
-            )
-            .await?;
-
-            resolved_sub_pkgs.push((prepared_sub_pkg.key, prepared_sub_pkg.desc, meta_obj_id));
-        }
-
-        let final_doc = Self::build_final_app_doc_for_publish(
-            app_doc_template,
-            prepared
-                .app_bundle
-                .as_ref()
-                .and_then(|payload| payload.file_object.as_ref()),
-            resolved_sub_pkgs.as_slice(),
-        )?;
-
-        let final_value = serde_json::to_value(&final_doc).map_err(|error| {
-            RPCErrors::ReasonError(format!("Serialize final AppDoc failed: {error}"))
-        })?;
-        let (final_obj_id, final_obj_str) = build_named_object_by_json("pkg", &final_value);
-        named_store
-            .put_object(&final_obj_id, final_obj_str.as_str())
-            .await
-            .map_err(|error| {
-                RPCErrors::ReasonError(format!(
-                    "Write final AppDoc object into named store failed: {error}"
-                ))
-            })?;
-        self.store_meta_object_via_repo(&repo, &final_obj_id, "appdoc")
-            .await?;
-
-        Ok(final_obj_id)
-    }
-
-    pub async fn publish_app_to_repo(
-        &self,
-        app_type: AppType,
-        local_dir: &Path,
-        app_doc_template: &AppDoc,
-    ) -> Result<ObjId, RPCErrors> {
-        info!(
-            "begin publish app `{}` type `{}` from `{}`",
-            app_doc_template.name,
-            app_type,
-            local_dir.display()
-        );
-        let plan = self.scan_publish_sources(app_type, local_dir, app_doc_template)?;
-        let prepared = self.package_publish_sources(app_doc_template, plan).await?;
-        let final_obj_id = self
-            .store_publish_pkg_metas(app_doc_template, prepared)
-            .await?;
-        info!(
-            "publish completed for app `{}` version `{}` obj `{}`",
-            app_doc_template.name, app_doc_template.version, final_obj_id
-        );
-        Ok(final_obj_id)
-    }
-
-    fn canonical_packaged_name(key: &str, desc: &SubPkgDesc, app_id: &str) -> Option<String> {
-        if key.ends_with("docker_image") || desc.docker_image_name.is_some() {
-            return Some(format!("{app_id}.tar"));
-        }
-        None
-    }
-
-    fn sanitize_publish_name(name: &str) -> String {
-        let mut result = String::with_capacity(name.len());
-        for ch in name.chars() {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
-                result.push(ch);
-            } else {
-                result.push('_');
-            }
-        }
-        if result.is_empty() {
-            "pkg".to_string()
-        } else {
-            result
-        }
-    }
-
-    async fn create_tar_gz(&self, src_dir: &Path, tarball_path: &Path) -> Result<(), RPCErrors> {
-        let src_dir = src_dir.to_path_buf();
-        let tarball_path = tarball_path.to_path_buf();
-
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            let tar_gz = StdFile::create(&tarball_path).map_err(|error| {
-                format!(
-                    "Create archive `{}` failed: {error}",
-                    tarball_path.display()
-                )
-            })?;
-            let encoder = GzEncoder::new(tar_gz, Compression::default());
-            let mut tar = Builder::new(encoder);
-
-            fn append_dir_all(
-                tar: &mut Builder<GzEncoder<StdFile>>,
-                path: &Path,
-                base: &Path,
-            ) -> io::Result<()> {
-                for entry in std::fs::read_dir(path)? {
-                    let entry = entry?;
-                    let path = entry.path();
-                    let skip = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .map(|name| name.starts_with('.'))
-                        .unwrap_or(false);
-                    if skip {
-                        continue;
-                    }
-
-                    let relative = path.strip_prefix(base).unwrap();
-                    if path.is_dir() {
-                        tar.append_dir(relative, &path)?;
-                        append_dir_all(tar, &path, base)?;
-                    } else {
-                        tar.append_file(relative, &mut StdFile::open(&path)?)?;
-                    }
-                }
-                Ok(())
-            }
-
-            append_dir_all(&mut tar, &src_dir, &src_dir).map_err(|error| {
-                format!(
-                    "Append files from `{}` into archive failed: {error}",
-                    src_dir.display()
-                )
-            })?;
-            tar.finish().map_err(|error| {
-                format!(
-                    "Finalize archive `{}` failed: {error}",
-                    tarball_path.display()
-                )
-            })?;
-            Ok(())
-        })
-        .await
-        .map_err(|error| RPCErrors::ReasonError(format!("Create tar.gz join failed: {error}")))?
-        .map_err(RPCErrors::ReasonError)
-    }
-
-    async fn stage_package_source(
-        &self,
-        temp_root: &Path,
-        source: &PackageSource,
-    ) -> Result<PathBuf, RPCErrors> {
-        match source {
-            PackageSource::Directory(path) => Ok(path.clone()),
-            PackageSource::File {
-                path,
-                packaged_name,
-            } => {
-                let staging_dir = temp_root.join(format!("stage-{}", Uuid::new_v4()));
-                fs::create_dir_all(&staging_dir).await.map_err(|error| {
-                    RPCErrors::ReasonError(format!(
-                        "Create staging directory `{}` failed: {error}",
-                        staging_dir.display()
-                    ))
-                })?;
-                let file_name = packaged_name.clone().unwrap_or_else(|| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("payload.bin")
-                        .to_string()
-                });
-                fs::copy(path, staging_dir.join(file_name))
-                    .await
-                    .map_err(|error| {
-                        RPCErrors::ReasonError(format!(
-                            "Copy `{}` into staging directory failed: {error}",
-                            path.display()
-                        ))
+        match task.schema_id.as_str() {
+            APP_START_TASK_SCHEMA_ID => {
+                let data: AppStartTaskData =
+                    serde_json::from_value(task.input).map_err(|error| {
+                        RPCErrors::ReasonError(format!("invalid lifecycle task input: {error}"))
                     })?;
-                Ok(staging_dir)
+                self.run_start_task(data, task_id.to_string()).await
             }
-        }
-    }
-
-    async fn package_source_to_payload(
-        &self,
-        named_store: &NamedDataMgr,
-        temp_root: &Path,
-        source: &PackageSource,
-        archive_base_name: &str,
-    ) -> Result<PreparedPayload, RPCErrors> {
-        let staged_dir = self.stage_package_source(temp_root, source).await?;
-        let tarball_path = temp_root.join(format!(
-            "{}.tar.gz",
-            Self::sanitize_publish_name(archive_base_name)
-        ));
-        self.create_tar_gz(&staged_dir, &tarball_path).await?;
-
-        let file_template = FileObject::default();
-        let (file_object, _file_obj_id, _file_obj_str) = cacl_file_object(
-            Some(named_store),
-            &tarball_path,
-            &file_template,
-            true,
-            &CheckMode::ByFullHash,
-            StoreMode::StoreInNamedMgr,
-            None,
-        )
-        .await
-        .map_err(|error| {
-            RPCErrors::ReasonError(format!(
-                "Write packaged archive `{}` into named store failed: {error}",
-                tarball_path.display()
-            ))
-        })?;
-
-        match source {
-            PackageSource::Directory(_) => {}
-            PackageSource::File { .. } => {
-                let _ = fs::remove_dir_all(&staged_dir).await;
+            APP_UNINSTALL_TASK_SCHEMA_ID => {
+                let data: AppUninstallTaskData =
+                    serde_json::from_value(task.input).map_err(|error| {
+                        RPCErrors::ReasonError(format!("invalid uninstall task input: {error}"))
+                    })?;
+                self.run_uninstall_task(data, task_id.to_string()).await
             }
+            other => Err(RPCErrors::ReasonError(format!(
+                "unsupported lifecycle schema `{other}`"
+            ))),
         }
-
-        Ok(PreparedPayload {
-            file_object: Some(file_object),
-        })
     }
 
-    fn build_sub_pkg_meta(
-        &self,
-        app_doc_template: &AppDoc,
-        desc: &SubPkgDesc,
-        file_object: FileObject,
-    ) -> Result<PackageMeta, RPCErrors> {
-        let package_id = PackageId::parse(desc.pkg_id.as_str()).map_err(|error| {
-            RPCErrors::ReasonError(format!("Invalid sub package id `{}`: {error}", desc.pkg_id))
-        })?;
-
-        let version = match package_id.version_exp.as_ref() {
-            Some(version_exp) if version_exp.is_version() => version_exp.version_exp.to_string(),
-            Some(_) => {
-                return Err(RPCErrors::ReasonError(format!(
-                    "Sub package `{}` must use an exact version for publish",
-                    desc.pkg_id
-                )))
+    pub fn start_lifecycle_runner(&self) {
+        let installer = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                interval.tick().await;
+                let Ok(client) = installer.task_mgr_client().await else {
+                    continue;
+                };
+                for schema_id in [APP_START_TASK_SCHEMA_ID, APP_UNINSTALL_TASK_SCHEMA_ID] {
+                    let mut cursor = None;
+                    loop {
+                        let Ok(page) = client
+                            .list_tasks(buckyos_api::ListTasksReq {
+                                schema_id: Some(schema_id.to_string()),
+                                runner_app_id: Some(
+                                    buckyos_api::CONTROL_PANEL_SERVICE_NAME.to_string(),
+                                ),
+                                cursor: cursor.clone(),
+                                limit: Some(100),
+                                ..Default::default()
+                            })
+                            .await
+                        else {
+                            break;
+                        };
+                        for task in page.tasks {
+                            if !task.phase.is_terminal()
+                                && matches!(task.phase, TaskPhase::Accepted | TaskPhase::Running)
+                            {
+                                installer.spawn_lifecycle_task(task.task_id);
+                            }
+                        }
+                        cursor = page.next_cursor;
+                        if cursor.is_none() {
+                            break;
+                        }
+                    }
+                }
             }
-            None => app_doc_template.version.clone(),
-        };
-
-        let mut meta = PackageMeta::new(
-            package_id.name.as_str(),
-            version.as_str(),
-            app_doc_template.author.as_str(),
-            &app_doc_template.owner,
-            None,
-        );
-        meta.size = file_object.size;
-        meta.content = file_object.content.clone();
-        meta.exp = app_doc_template.exp;
-        meta.last_update_time = buckyos_get_unix_timestamp();
-        if let Some(tag) = package_id
-            .version_exp
-            .as_ref()
-            .and_then(|version_exp| version_exp.tag.clone())
-        {
-            meta.version_tag = Some(tag);
-        }
-
-        Ok(meta)
+        });
     }
 
-    fn build_final_app_doc_for_publish(
-        app_doc_template: &AppDoc,
-        _app_bundle: Option<&FileObject>,
-        resolved_sub_pkgs: &[(String, SubPkgDesc, ObjId)],
-    ) -> Result<AppDoc, RPCErrors> {
-        let mut final_doc = app_doc_template.clone();
-
-        for (key, desc, meta_obj_id) in resolved_sub_pkgs {
-            let mut updated_desc = desc.clone();
-            updated_desc.pkg_objid = Some(meta_obj_id.clone());
-            updated_desc.source_url = None;
-            Self::set_sub_pkg_desc(&mut final_doc, key.as_str(), updated_desc)?;
-        }
-
-        final_doc._base.content.clear();
-        final_doc._base.size = 0;
-        final_doc._base.last_update_time = buckyos_get_unix_timestamp();
-
-        Ok(final_doc)
+    pub(crate) fn published_pikg_meta(file: &mut FileObject, final_doc: &AppDoc, app_doc_object_id: &ObjId) {
+        file.content_obj.author = final_doc.author.to_string();
+        file.content_obj.owner = final_doc.owner.clone();
+        file.meta.insert("version".to_string(), json!(final_doc.version));
+        file.meta.insert("app_type".to_string(), json!(final_doc.get_app_type().to_string()));
+        file.meta.insert("app_doc_id".to_string(), json!(app_doc_object_id.to_string()));
     }
 
-    async fn store_meta_object_via_repo(
-        &self,
-        repo: &RepoClient,
-        meta_obj_id: &ObjId,
-        label: &str,
-    ) -> Result<(), RPCErrors> {
-        info!(
-            "calling repo.store for publish object `{}` obj `{}`",
-            label, meta_obj_id
-        );
-        let stored_id = repo
-            .store(&meta_obj_id.to_string())
-            .await
-            .map_err(|error| {
-                warn!(
-                    "repo.store failed for publish object `{}` obj `{}`: {}",
-                    label, meta_obj_id, error
-                );
-                error
-            })?;
-        if stored_id != *meta_obj_id {
-            warn!(
-                "repo.store returned unexpected obj id for `{}`: expected {}, got {}",
-                label, meta_obj_id, stored_id
-            );
-            return Err(RPCErrors::ReasonError(format!(
-                "repo.store returned unexpected obj id for `{}`: expected {}, got {}",
-                label, meta_obj_id, stored_id
-            )));
-        }
-        info!(
-            "repo.store succeeded for publish object `{}` obj `{}`",
-            label, meta_obj_id
-        );
-        Ok(())
-    }
-
-    fn set_sub_pkg_desc(
+    pub(crate) fn set_sub_pkg_desc(
         app_doc: &mut AppDoc,
         key: &str,
         desc: SubPkgDesc,
@@ -2059,6 +1173,7 @@ impl AppInstaller {
             "aarch64_win_app" => app_doc.pkg_list.aarch64_win_app = Some(desc),
             "aarch64_apple_app" => app_doc.pkg_list.aarch64_apple_app = Some(desc),
             "amd64_apple_app" => app_doc.pkg_list.amd64_apple_app = Some(desc),
+            "script" => app_doc.pkg_list.script = Some(desc),
             "web" => app_doc.pkg_list.web = Some(desc),
             "agent" => app_doc.pkg_list.agent = Some(desc),
             "agent_skills" => app_doc.pkg_list.agent_skills = Some(desc),
@@ -2072,329 +1187,2756 @@ impl AppInstaller {
 
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use ::kRPC::{RPCRequest, RPCResponse, RPCResult};
-use buckyos_api::RepoRecord;
 
-struct RepoAppReleaseCandidate {
-    record: RepoRecord,
-    app_doc: AppDoc,
-    parsed_version: Option<semver::Version>,
+#[derive(Debug, Clone)]
+pub(crate) struct InternalInstallOutcome {
+    pub action: String,
+    pub task_id: Option<String>,
+    pub app_instance_id: buckyos_api::AppInstanceId,
+    pub plan_fingerprint: String,
+}
+
+/// Why control_panel installs a PIKG on its own behalf. The intent is part of
+/// the immutable task identity, so a rebuilt Agent runtime never replays the
+/// task of an earlier Agent that used the same name.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum InternalInstall<'a> {
+    Preinstall,
+    /// `supersedes`: the failed runtime install this attempt replaces, so a
+    /// retry gets its own task instead of colliding with the failed one.
+    AgentRuntime {
+        agent_doc_object_id: &'a ObjId,
+        supersedes: Option<&'a str>,
+    },
+}
+
+impl InternalInstall<'_> {
+    fn material(&self) -> Value {
+        match self {
+            Self::Preinstall => json!({ "kind": "preinstall" }),
+            Self::AgentRuntime {
+                agent_doc_object_id,
+                supersedes,
+            } => json!({
+                "kind": "agent_runtime",
+                "agent_doc_object_id": agent_doc_object_id,
+                "supersedes": supersedes,
+            }),
+        }
+    }
+
+    fn origin(&self) -> AppSubmitOrigin {
+        match self {
+            Self::Preinstall => AppSubmitOrigin::Preinstall,
+            Self::AgentRuntime { .. } => AppSubmitOrigin::AgentRuntime,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppSubmitOrigin {
+    Rpc,
+    Preinstall,
+    AgentRuntime,
+    /// `apps.rollback`: the kept previous version, the only allowed downgrade (I9).
+    Rollback,
+    /// `apps.reconfigure`: the installed AppDoc with new parameters (M3).
+    Reconfigure,
+}
+
+impl AppSubmitOrigin {
+    fn admission(self) -> buckyos_api::AdmissionOrigin {
+        match self {
+            Self::Rpc | Self::Rollback | Self::Reconfigure => buckyos_api::AdmissionOrigin::User,
+            Self::Preinstall => buckyos_api::AdmissionOrigin::Preinstall,
+            Self::AgentRuntime => buckyos_api::AdmissionOrigin::AgentRuntime,
+        }
+    }
+
+    fn is_internal(self) -> bool {
+        matches!(self, Self::Preinstall | Self::AgentRuntime)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppSubmitRoute {
+    Install,
+    RegisterAgentTemplate,
+    /// An `aiws` package goes into the submitter's AI Workspace control library (`aiws_pkg.rs`).
+    RegisterAiwsPackage,
+    Reject,
+    /// An `ext_tools` package is no App in any case: it reaches the Repo through `ext_tools.import`.
+    RejectExtTools,
+    /// A skill package lands on one Agent through that Agent's `skills.install_plan` / `skills.install`.
+    RejectAgentSkills,
+}
+
+/// Agent PIKGs submitted by users register templates; only the internally
+/// constructed Agent runtime App is deployed as an Agent App.
+pub(crate) fn app_submit_route(app_type: AppType, origin: AppSubmitOrigin) -> AppSubmitRoute {
+    match (app_type, origin) {
+        (AppType::Agent, AppSubmitOrigin::Rpc) => AppSubmitRoute::RegisterAgentTemplate,
+        (AppType::Agent, AppSubmitOrigin::AgentRuntime) => AppSubmitRoute::Install,
+        (AppType::Agent, _) => AppSubmitRoute::Reject,
+        (AppType::Aiws, AppSubmitOrigin::Rpc) => AppSubmitRoute::RegisterAiwsPackage,
+        (AppType::Aiws, _) => AppSubmitRoute::Reject,
+        (AppType::ExtTools, _) => AppSubmitRoute::RejectExtTools,
+        (AppType::AgentSkills, _) => AppSubmitRoute::RejectAgentSkills,
+        (_, AppSubmitOrigin::AgentRuntime) => AppSubmitRoute::Reject,
+        _ => AppSubmitRoute::Install,
+    }
 }
 
 impl ControlPanelServer {
     pub(crate) fn resolve_target_user_id(req: &RPCRequest, principal: &RpcAuthPrincipal) -> String {
-        Self::param_str(req, "user_id").unwrap_or_else(|| principal.username.clone())
+        Self::param_str(req, "owner_user_id").unwrap_or_else(|| principal.owner_user_id.clone())
     }
 
-    fn repo_record_version(record: &RepoRecord) -> Option<String> {
-        record
-            .meta
-            .get("version")
-            .and_then(|value| value.as_str())
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
+    fn requested_app_owner(
+        req: &RPCRequest,
+        principal: &RpcAuthPrincipal,
+        selector: &str,
+    ) -> String {
+        Self::param_str(req, "owner_user_id")
+            .or_else(|| {
+                selector
+                    .parse::<AppInstanceId>()
+                    .ok()
+                    .map(|value| value.owner_user_id().to_string())
+            })
+            .unwrap_or_else(|| principal.owner_user_id.clone())
     }
 
-    fn repo_status_rank(status: &str) -> u8 {
-        match status {
-            "pinned" => 2,
-            "collected" => 1,
-            _ => 0,
-        }
-    }
-
-    fn compare_repo_app_release(
-        lhs: &RepoAppReleaseCandidate,
-        rhs: &RepoAppReleaseCandidate,
-    ) -> std::cmp::Ordering {
-        match (&lhs.parsed_version, &rhs.parsed_version) {
-            (Some(left), Some(right)) if left != right => return left.cmp(right),
-            (Some(_), None) => return std::cmp::Ordering::Greater,
-            (None, Some(_)) => return std::cmp::Ordering::Less,
-            _ => {}
-        }
-
-        let lhs_status = Self::repo_status_rank(lhs.record.status.as_str());
-        let rhs_status = Self::repo_status_rank(rhs.record.status.as_str());
-        if lhs_status != rhs_status {
-            return lhs_status.cmp(&rhs_status);
-        }
-
-        let lhs_updated = lhs
-            .record
-            .updated_at
-            .or(lhs.record.pinned_at)
-            .or(lhs.record.collected_at)
-            .unwrap_or(0);
-        let rhs_updated = rhs
-            .record
-            .updated_at
-            .or(rhs.record.pinned_at)
-            .or(rhs.record.collected_at)
-            .unwrap_or(0);
-        if lhs_updated != rhs_updated {
-            return lhs_updated.cmp(&rhs_updated);
-        }
-
-        lhs.app_doc.version.cmp(&rhs.app_doc.version)
-    }
-
-    async fn resolve_repo_app_release(
-        &self,
-        app_id: &str,
-        version: Option<&str>,
-    ) -> Result<RepoAppReleaseCandidate, RPCErrors> {
-        let runtime = get_buckyos_api_runtime()?;
-        info!(
-            "resolve repo app release app_id=`{}` version={:?}",
-            app_id, version
-        );
-        let repo = runtime.get_repo_client().await.map_err(|error| {
-            warn!(
-                "init repo client failed while resolving app `{}`: {}",
-                app_id, error
-            );
-            RPCErrors::ReasonError(format!("Init repo client failed: {}", error))
-        })?;
-        let requested_version = version
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_string());
-        let records = repo
-            .list(Some(buckyos_api::RepoListFilter::new(
-                None,
-                None,
-                Some(app_id.to_string()),
-                None,
-            )))
-            .await
-            .map_err(|error| {
-                warn!(
-                    "repo.list failed while resolving app `{}` version {:?}: {}",
-                    app_id, requested_version, error
-                );
-                error
-            })?;
-
-        let mut candidates = Vec::new();
-        for record in records {
-            if record.content_name.as_deref() != Some(app_id) {
-                continue;
-            }
-
-            let Some(record_version) = Self::repo_record_version(&record) else {
-                warn!(
-                    "skip repo record without version for app `{}` content `{}`",
-                    app_id, record.content_id
-                );
-                continue;
-            };
-            if requested_version
-                .as_deref()
-                .map(|expected| expected != record_version)
-                .unwrap_or(false)
-            {
-                continue;
-            }
-
-            let app_doc: AppDoc = match serde_json::from_value(record.meta.clone()) {
-                Ok(value) => value,
-                Err(error) => {
-                    warn!(
-                        "skip repo record `{}` for app `{}` because meta is not AppDoc: {}",
-                        record.content_id, app_id, error
-                    );
-                    continue;
-                }
-            };
-            if app_doc.name != app_id {
-                continue;
-            }
-
-            candidates.push(RepoAppReleaseCandidate {
-                parsed_version: semver::Version::parse(app_doc.version.as_str()).ok(),
-                record,
-                app_doc,
-            });
-        }
-
-        let release = candidates
-            .into_iter()
-            .max_by(Self::compare_repo_app_release)
-            .ok_or_else(|| {
-                let detail = requested_version
-                    .map(|value| format!(" version `{value}`"))
-                    .unwrap_or_default();
-                RPCErrors::ReasonError(format!("No repo app release found for `{app_id}`{detail}"))
-            })?;
-        info!(
-            "resolved repo app release app_id=`{}` version=`{}` content=`{}` status=`{}`",
-            release.app_doc.name,
-            release.app_doc.version,
-            release.record.content_id,
-            release.record.status
-        );
-        Ok(release)
-    }
-
-    fn build_default_install_config(
-        app_id: &str,
-        app_doc: &AppDoc,
-    ) -> buckyos_api::ServiceInstallConfig {
-        let mut install_config = buckyos_api::ServiceInstallConfig {
-            local_cache_mount_point: app_doc.install_config_tips.local_cache_mount_point.clone(),
-            container_param: app_doc.install_config_tips.container_param.clone(),
-            start_param: app_doc.install_config_tips.start_param.clone(),
-            ..Default::default()
-        };
-
-        for (service_name, service_port) in app_doc.install_config_tips.service_ports.iter() {
-            let mut expose = buckyos_api::ServiceExposeConfig::default();
-            if service_name == "www" {
-                expose.sub_hostname.push(app_id.to_string());
-            } else {
-                expose.expose_port = Some(*service_port);
-            }
-            install_config
-                .expose_config
-                .insert(service_name.clone(), expose);
-        }
-
-        if app_doc.get_app_type() == AppType::Web
-            && !install_config.expose_config.contains_key("www")
-        {
-            install_config.expose_config.insert(
-                "www".to_string(),
-                buckyos_api::ServiceExposeConfig {
-                    sub_hostname: vec![app_id.to_string()],
-                    ..Default::default()
-                },
-            );
-        }
-
-        install_config
-    }
-
-    fn build_install_spec_for_user(app_doc: AppDoc, user_id: String) -> AppServiceSpec {
-        let app_id = app_doc.name.clone();
-        AppServiceSpec {
-            install_config: Self::build_default_install_config(app_id.as_str(), &app_doc),
-            app_doc,
-            app_index: 0,
-            user_id,
-            enable: true,
-            expected_instance_count: 1,
-            state: ServiceState::New,
-        }
-    }
-
-    fn parse_app_type(raw: &str) -> Result<AppType, RPCErrors> {
-        AppType::try_from(raw.trim()).map_err(|error| {
-            RPCErrors::ParseRequestError(format!("Invalid app_type `{}`: {}", raw, error))
-        })
-    }
-
+    /// `app.publish { staging_handle }` (S1): the same as `apps.shelf.publish` — an administrator puts a staged
+    /// package of any type into this Zone's Repo as their own (`local`) content. There is no server-directory input.
     pub(crate) async fn handle_app_publish(
         &self,
         req: RPCRequest,
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
-        let _principal = Self::require_rpc_principal(principal)?;
-        let local_dir = Self::require_param_str(&req, "local_dir")
-            .or_else(|_| Self::require_param_str(&req, "path"))?;
-        let app_doc_value = req
-            .params
-            .get("app_doc")
-            .cloned()
-            .or_else(|| req.params.get("app_doc_template").cloned())
-            .ok_or_else(|| RPCErrors::ReasonError("missing app_doc payload".to_string()))?;
-        let app_doc: AppDoc = serde_json::from_value(app_doc_value).map_err(|error| {
-            RPCErrors::ParseRequestError(format!("Invalid app_doc payload: {}", error))
-        })?;
-        let app_type = Self::param_str(&req, "app_type")
-            .map(|raw| Self::parse_app_type(raw.as_str()))
-            .transpose()?
-            .unwrap_or_else(|| app_doc.get_app_type());
+        self.handle_apps_shelf_publish(req, principal).await
+    }
 
-        info!(
-            "rpc app.publish app=`{}` version=`{}` type=`{}` local_dir=`{}`",
-            app_doc.name, app_doc.version, app_type, local_dir
+    fn principal_is_admin(principal: &RpcAuthPrincipal) -> bool {
+        principal.user_type.is_privileged()
+    }
+
+    fn require_install_scope(
+        principal: &RpcAuthPrincipal,
+        target_user: &str,
+    ) -> Result<(), RPCErrors> {
+        if principal.username == target_user || Self::principal_is_admin(principal) {
+            Ok(())
+        } else {
+            Err(RPCErrors::ReasonError(
+                "only admin can install for another user".to_string(),
+            ))
+        }
+    }
+
+    fn require_app_lifecycle_scope(
+        principal: &RpcAuthPrincipal,
+        spec: &AppServiceSpec,
+    ) -> Result<(), RPCErrors> {
+        if spec.owner_user_id == principal.username || Self::principal_is_admin(principal) {
+            Ok(())
+        } else {
+            Err(RPCErrors::NoPermission(
+                "only the app owner or an admin can manage this app".to_string(),
+            ))
+        }
+    }
+
+    pub(crate) fn install_error_to_rpc(error: buckyos_api::InstallError) -> RPCErrors {
+        RPCErrors::ReasonError(serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))
+    }
+
+    pub(crate) fn parse_install_source(
+        req: &RPCRequest,
+    ) -> Result<buckyos_api::InstallSource, RPCErrors> {
+        if let Some(value) = req.params.get("source") {
+            return serde_json::from_value(value.clone())
+                .map_err(|error| RPCErrors::ParseRequestError(format!("invalid source: {error}")));
+        }
+        if let Some(staging_handle) = Self::param_str(req, "staging_handle") {
+            return Ok(buckyos_api::InstallSource::local_pikg(staging_handle));
+        }
+        let identifier = Self::require_param_str(req, "identifier")?;
+        Ok(buckyos_api::InstallSource::identifier(
+            identifier,
+            Self::param_str(req, "referrer"),
+        ))
+    }
+
+    fn merged_install_options(req: &RPCRequest) -> Result<Value, RPCErrors> {
+        let mut options = req
+            .params
+            .get("options")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let options_map = options
+            .as_object_mut()
+            .ok_or_else(|| RPCErrors::ParseRequestError("options must be an object".to_string()))?;
+        for key in buckyos_api::INSTALL_SERVER_OPTIONS {
+            options_map.remove(key);
+        }
+        if let Some(target) = req.params.get("target") {
+            options_map.insert("target".to_string(), target.clone());
+        }
+        if let Some(install_params) = req.params.get("install_params") {
+            options_map.insert("install_params".to_string(), install_params.clone());
+        }
+        Ok(options)
+    }
+
+    async fn authorize_staging_source(
+        token: Option<&str>,
+        source: &ObjId,
+    ) -> Result<(), RPCErrors> {
+        let token = token
+            .filter(|token| !token.trim().is_empty())
+            .ok_or_else(|| {
+                RPCErrors::ReasonError("PIKG input requires the original caller token".into())
+            })?;
+        let runtime = get_buckyos_api_runtime()?;
+        let endpoint = runtime
+            .get_zone_service_url(buckyos_api::NFS_SERVER_SERVICE_NAME, false)
+            .await?;
+        let mut url = reqwest::Url::parse(&endpoint)
+            .map_err(|_| RPCErrors::ReasonError("invalid NDM authorization endpoint".into()))?;
+        url.set_path("/ndm/v1/store/get_object");
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| RPCErrors::ReasonError("NDM authorization unavailable".into()))?;
+        let response = client
+            .post(url)
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "obj_id": source.to_string() }))
+            .send()
+            .await
+            .map_err(|_| RPCErrors::ReasonError("NDM authorization unavailable".into()))?;
+        if !response.status().is_success() {
+            return Err(RPCErrors::ReasonError(
+                "PIKG source is not readable by the authenticated caller".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// `apps.staging.finalize`: exactly one of `source_obj_id` (a FileObject the caller may read), `local_file_id`
+    /// (a file dropped in `incoming/`) or `zone_path` (a file of the Zone, read with the caller's token: I7);
+    /// `source: { kind, referrer?, curator?, note? }` says where the package came from (I12).
+    pub(crate) async fn handle_apps_staging_finalize(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let source_raw = Self::param_str(&req, "source_obj_id");
+        let local_file_id = Self::param_str(&req, "local_file_id");
+        let zone_path = Self::param_str(&req, "zone_path");
+        if [source_raw.is_some(), local_file_id.is_some(), zone_path.is_some()]
+            .iter()
+            .filter(|given| **given)
+            .count()
+            != 1
+        {
+            return Err(RPCErrors::ParseRequestError(
+                "provide exactly one of source_obj_id (FileObject), local_file_id or zone_path".to_string(),
+            ));
+        }
+        let digest = Self::param_str(&req, "pikg_digest");
+        let size = req.params.get("size").and_then(Value::as_u64);
+        let purpose = match Self::param_str(&req, "purpose").as_deref() {
+            None | Some("inspect") => buckyos_api::PikgStagingPurpose::Inspect,
+            Some("install") => buckyos_api::PikgStagingPurpose::Install,
+            Some(other) => {
+                return Err(RPCErrors::ParseRequestError(format!(
+                    "invalid staging purpose `{other}`"
+                )))
+            }
+        };
+        let default_kind = if zone_path.is_some() {
+            buckyos_api::pikg_trust::PikgSourceKind::ZoneFile
+        } else {
+            buckyos_api::pikg_trust::PikgSourceKind::Upload
+        };
+        let origin = match req.params.get("source").filter(|value| !value.is_null()) {
+            Some(value) => serde_json::from_value::<buckyos_api::pikg_trust::PikgSourceRecord>(value.clone())
+                .map_err(|error| {
+                    RPCErrors::ParseRequestError(format!(
+                        "source must be {{ kind, referrer?, curator?, note? }}: {error}"
+                    ))
+                })?,
+            None => buckyos_api::pikg_trust::PikgSourceRecord {
+                kind: default_kind,
+                ..Default::default()
+            },
+        };
+        if matches!(
+            origin.kind,
+            buckyos_api::pikg_trust::PikgSourceKind::System
+        ) {
+            return Err(RPCErrors::ParseRequestError(
+                "source kind `system` is the system's own".to_string(),
+            ));
+        }
+        let require_size = || {
+            size.ok_or_else(|| {
+                RPCErrors::ParseRequestError("size must be an unsigned integer".to_string())
+            })
+        };
+        let runtime = get_buckyos_api_runtime()?;
+        let metadata = if let Some(file_id) = local_file_id {
+            self.staging_store
+                .finalize_local_file(
+                    &file_id,
+                    digest.as_deref().ok_or_else(|| {
+                        RPCErrors::ParseRequestError("local_file_id requires pikg_digest".into())
+                    })?,
+                    require_size()?,
+                    principal.username.as_str(),
+                    principal.authenticated_app_id.as_str(),
+                    &runtime.zone_id,
+                    purpose,
+                    origin,
+                )
+                .await?
+        } else if let Some(zone_path) = zone_path {
+            let token = req
+                .token
+                .as_deref()
+                .filter(|token| !token.trim().is_empty())
+                .ok_or_else(|| {
+                    RPCErrors::ReasonError("zone_path requires the original caller token".into())
+                })?;
+            self.staging_store
+                .finalize_zone_path(
+                    &zone_path,
+                    token,
+                    digest.as_deref(),
+                    principal.username.as_str(),
+                    principal.authenticated_app_id.as_str(),
+                    &runtime.zone_id,
+                    purpose,
+                    origin,
+                )
+                .await?
+        } else {
+            let source = ObjId::new(source_raw.as_deref().unwrap()).map_err(|error| {
+                RPCErrors::ParseRequestError(format!("invalid source_obj_id: {error}"))
+            })?;
+            Self::authorize_staging_source(req.token.as_deref(), &source).await?;
+            self.staging_store
+                .finalize_named_object(
+                    &source,
+                    digest.as_deref(),
+                    require_size()?,
+                    principal.username.as_str(),
+                    principal.authenticated_app_id.as_str(),
+                    &runtime.zone_id,
+                    purpose,
+                    origin,
+                )
+                .await?
+        };
+        Ok(RPCResponse::new(
+            RPCResult::Success(serde_json::to_value(metadata).map_err(|error| {
+                RPCErrors::ReasonError(format!("serialize staging metadata failed: {error}"))
+            })?),
+            req.seq,
+        ))
+    }
+
+    pub(crate) async fn handle_apps_staging_status(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let handle = Self::require_param_str(&req, "staging_handle")?;
+        let runtime = get_buckyos_api_runtime()?;
+        let metadata = self
+            .staging_store
+            .status(
+                handle.as_str(),
+                principal.username.as_str(),
+                principal.authenticated_app_id.as_str(),
+                &runtime.zone_id,
+            )
+            .await?;
+        Ok(RPCResponse::new(
+            RPCResult::Success(serde_json::to_value(metadata).map_err(|error| {
+                RPCErrors::ReasonError(format!("serialize staging metadata failed: {error}"))
+            })?),
+            req.seq,
+        ))
+    }
+
+    pub(crate) async fn handle_apps_staging_release(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let handle = Self::require_param_str(&req, "staging_handle")?;
+        let runtime = get_buckyos_api_runtime()?;
+        let metadata = self
+            .staging_store
+            .release(
+                handle.as_str(),
+                principal.username.as_str(),
+                principal.authenticated_app_id.as_str(),
+                &runtime.zone_id,
+                None,
+            )
+            .await?;
+        self.staging_store.gc().await?;
+        Ok(RPCResponse::new(
+            RPCResult::Success(serde_json::to_value(metadata).map_err(|error| {
+                RPCErrors::ReasonError(format!("serialize staging metadata failed: {error}"))
+            })?),
+            req.seq,
+        ))
+    }
+
+    async fn inspect_from_rpc(
+        &self,
+        req: &RPCRequest,
+        principal: &RpcAuthPrincipal,
+        task_type: &str,
+        planning_task_id: Option<String>,
+        policy: InstallPolicy,
+        trust: Option<&buckyos_api::pikg_trust::PikgTrust>,
+    ) -> Result<buckyos_api::InstallInspection, RPCErrors> {
+        let source = Self::parse_install_source(req)?;
+        let owner_user_id = Self::resolve_target_user_id(req, principal);
+        Self::require_install_scope(principal, owner_user_id.as_str())?;
+        let mut options = Self::merged_install_options(req)?;
+        // The levels the front door assessed reach the Resolve step the way a submitted task carries them.
+        if let (Some(trust), Some(map)) = (trust, options.as_object_mut()) {
+            map.insert(buckyos_api::INSTALL_OPTION_TRUST.to_string(), json!(trust));
+        }
+        self.install_engine
+            .inspect_request(
+                buckyos_api::AppInstallTaskRequest {
+                    source,
+                    creator_user_id: principal.username.clone(),
+                    creator_app_id: principal.authenticated_app_id.clone(),
+                    owner_user_id,
+                    idempotency_key: "inspect-only".to_string(),
+                    submitted_plan: None,
+                    approved_plan_fingerprint: None,
+                    policy,
+                    options: Some(options),
+                },
+                task_type,
+                planning_task_id,
+            )
+            .await
+            .map_err(Self::install_error_to_rpc)
+    }
+
+    /// The product decides what may be added, by who asks (App kinds only: the other types are no App).
+    async fn apply_user_admission(
+        inspection: &mut buckyos_api::InstallInspection,
+    ) -> Result<(), RPCErrors> {
+        if !matches!(
+            inspection.plan.app_doc.get_app_type(),
+            AppType::Web | AppType::AppService | AppType::Model
+        ) {
+            return Ok(());
+        }
+        let app_doc = inspection.plan.app_doc.clone();
+        let product = crate::product::current_product().await?;
+        let own_script = crate::product::own_script_facts(
+            &product,
+            &app_doc,
+            &inspection.plan.owner_user_id,
+            None,
+        )
+        .await?;
+        crate::product::apply_admission(
+            &product,
+            &app_doc,
+            buckyos_api::AdmissionOrigin::User,
+            own_script.facts(),
+            inspection,
         );
-        let obj_id = self
+        Ok(())
+    }
+
+    /// The inspection with what the front door adds (G4): levels, landing, high-risk parameters, standards,
+    /// whether the caller may install it and its size against the limit of its type.
+    pub(crate) async fn inspect_response(
+        &self,
+        req: &RPCRequest,
+        principal: &RpcAuthPrincipal,
+        task_type: &str,
+        planning_task_id: Option<String>,
+        origin: AppSubmitOrigin,
+    ) -> Result<Value, RPCErrors> {
+        let mut facts = self.package_facts(req, principal, origin).await?;
+        let mut inspection = self
+            .inspect_from_rpc(req, principal, task_type, planning_task_id, facts.policy, Some(&facts.trust))
+            .await?;
+        facts.settle_identifier_trust(&inspection);
+        Self::apply_user_admission(&mut inspection).await?;
+        let summary = self
+            .inspect_summary(&facts, &inspection, principal, origin)
+            .await?;
+        let mut value = serde_json::to_value(&inspection).map_err(|error| {
+            RPCErrors::ReasonError(format!("serialize inspection failed: {error}"))
+        })?;
+        let extra = serde_json::to_value(summary).map_err(|error| {
+            RPCErrors::ReasonError(format!("serialize inspection summary failed: {error}"))
+        })?;
+        if let (Some(target), Value::Object(extra)) = (value.as_object_mut(), extra) {
+            target.extend(extra);
+        }
+        Ok(value)
+    }
+
+    fn inspected_installed_app(value: &Value) -> bool {
+        let landing = &value["landing"];
+        landing["kind"].as_str() == Some("app")
+            && landing["installed"].is_object()
+            && value["plan"]["plan_use"].as_str() == Some("FRESH_INSTALL")
+    }
+
+    /// apps.inspect: side-effect-free default plan + dynamic inspection, for every package type.
+    pub(crate) async fn handle_apps_inspect(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let action = Self::param_str(&req, "action");
+        let task_type = if action.as_deref() == Some("upgrade") {
+            buckyos_api::TASK_DATA_TYPE_APP_UPDATE
+        } else {
+            buckyos_api::TASK_DATA_TYPE_APP_INSTALL
+        };
+        let mut value = self
+            .inspect_response(&req, principal, task_type, None, AppSubmitOrigin::Rpc)
+            .await?;
+        // A package of an App that is already installed is its upgrade (rule 4): plan it as one unless the caller
+        // said which it wants.
+        if action.is_none() && Self::inspected_installed_app(&value) {
+            value = self
+                .inspect_response(
+                    &req,
+                    principal,
+                    buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
+                    None,
+                    AppSubmitOrigin::Rpc,
+                )
+                .await?;
+        }
+        Ok(RPCResponse::new(RPCResult::Success(value), req.seq))
+    }
+
+    /// apps.plan.recompute: recompute target/params on the authoritative source.
+    pub(crate) async fn handle_apps_plan_recompute(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let previous: buckyos_api::InstallPlan = serde_json::from_value(
+            req.params
+                .get("plan")
+                .cloned()
+                .ok_or_else(|| RPCErrors::ParseRequestError("plan is required".to_string()))?,
+        )
+        .map_err(|error| RPCErrors::ParseRequestError(format!("invalid plan: {error}")))?;
+        if previous.schema_version != buckyos_api::APP_INSTALL_SCHEMA_VERSION
+            || !previous.fingerprint_is_valid()
+        {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::PlanStale,
+                false,
+                "plan schema or fingerprint is invalid",
+            )));
+        }
+        let task_type = if previous.plan_use == buckyos_api::InstallPlanUse::Upgrade {
+            buckyos_api::TASK_DATA_TYPE_APP_UPDATE
+        } else {
+            buckyos_api::TASK_DATA_TYPE_APP_INSTALL
+        };
+        let value = self
+            .inspect_response(
+                &req,
+                principal,
+                task_type,
+                Some(previous.task_id.clone()),
+                AppSubmitOrigin::Rpc,
+            )
+            .await?;
+        let inspection: buckyos_api::InstallInspection = serde_json::from_value(json!({
+            "schema_version": value["schema_version"],
+            "plan": value["plan"],
+            "resolution_status": value["resolution_status"],
+            "status": value["status"],
+        }))
+        .map_err(|error| RPCErrors::ReasonError(format!("reread inspection failed: {error}")))?;
+        if inspection.plan.app.did != previous.app.did
+            || inspection.plan.app_instance_id != previous.app_instance_id
+            || inspection.plan.source_identity != previous.source_identity
+        {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::PlanStale,
+                false,
+                "source identity or installation scope changed while recomputing plan",
+            )));
+        }
+        Ok(RPCResponse::new(RPCResult::Success(value), req.seq))
+    }
+
+    pub(crate) async fn handle_apps_install_status(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let task_id = Self::parse_task_id(&req)?;
+        let status = self
+            .install_engine
+            .status(
+                task_id.as_str(),
+                principal.username.as_str(),
+                Self::principal_is_admin(principal),
+            )
+            .await
+            .map_err(Self::install_error_to_rpc)?;
+        Ok(RPCResponse::new(
+            RPCResult::Success(serde_json::to_value(status).map_err(|error| {
+                RPCErrors::ReasonError(format!("serialize install status failed: {error}"))
+            })?),
+            req.seq,
+        ))
+    }
+
+    async fn update_availability_and_inspection_for_spec(
+        &self,
+        spec: &AppServiceSpec,
+        principal: &RpcAuthPrincipal,
+    ) -> Result<(AppUpdateAvailability, buckyos_api::InstallInspection), RPCErrors> {
+        Self::require_app_lifecycle_scope(principal, spec)?;
+        let inspection = self
+            .install_engine
+            .inspect_request(
+                buckyos_api::AppInstallTaskRequest {
+                    source: buckyos_api::InstallSource::identifier(spec.app_did.to_string(), None),
+                    creator_user_id: principal.username.clone(),
+                    creator_app_id: principal.authenticated_app_id.clone(),
+                    owner_user_id: spec.owner_user_id.clone(),
+                    idempotency_key: format!("availability:{}", spec.app_instance_id),
+                    submitted_plan: None,
+                    approved_plan_fingerprint: None,
+                    policy: InstallPolicy::Normal,
+                    options: None,
+                },
+                buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
+                None,
+            )
+            .await
+            .map_err(Self::install_error_to_rpc)?;
+        let plan = &inspection.plan;
+        let permissions_added = plan
+            .install_params
+            .permissions
+            .iter()
+            .filter(|permission| {
+                // 通知默认开、随时可关，不要求重新确认。
+                permission.scope_path != buckyos_api::APP_PERMISSION_NOTIFY
+                    && !spec.permission.iter().any(|installed| {
+                        installed.scope_path == permission.scope_path
+                            && installed.actions == permission.actions
+                    })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let target_compatible =
+            inspection.status.readiness.target == buckyos_api::ReadinessState::Ready;
+        let state = if inspection.resolution_status.document_status.is_terminal() {
+            AppUpdateState::IdentityRevoked
+        } else if !inspection
+            .resolution_status
+            .is_trust_ready(InstallPolicy::Normal)
+        {
+            AppUpdateState::TrustResolutionRequired
+        } else if !target_compatible {
+            AppUpdateState::IncompatibleTarget
+        } else if !permissions_added.is_empty() {
+            AppUpdateState::PermissionReconfirmRequired
+        } else if spec.deployment.app_doc_object_id == plan.app.object_id {
+            AppUpdateState::UpToDate
+        } else {
+            AppUpdateState::UpdateAvailable
+        };
+        let record_key =
+            buckyos_api::install_record_key(spec.owner_user_id.as_str(), spec.app_id());
+        let installed_document_version = match self
             .app_installer
-            .publish_app_to_repo(app_type, std::path::Path::new(local_dir.as_str()), &app_doc)
+            .system_config_client()
+            .await?
+            .get(&record_key)
+            .await
+        {
+            Ok(value) => serde_json::from_str::<buckyos_api::InstallRecord>(&value.value)
+                .ok()
+                .and_then(|record| record.resolution.document_version),
+            Err(_) => None,
+        };
+        let availability = AppUpdateAvailability {
+            app_did: spec.app_did.clone(),
+            app_instance_id: spec.app_instance_id.clone(),
+            state,
+            installed_app_doc_id: Some(spec.deployment.app_doc_object_id.clone()),
+            resolved_app_doc_id: Some(plan.app.object_id.clone()),
+            installed_document_version,
+            resolved_document_version: plan.resolution.document_version,
+            installed_version: Some(spec.app_doc.version.clone()),
+            resolved_version: Some(plan.app.version.clone()),
+            did_resolution: Some(inspection.resolution_status.clone()),
+            permissions_added,
+            target_compatible: Some(target_compatible),
+            checked_at: buckyos_get_unix_timestamp(),
+            doc_state: buckyos_api::AppDocState::of(
+                inspection.resolution_status.document_status,
+            ),
+        };
+        Ok((availability, inspection))
+    }
+
+    async fn update_availability_for_spec(
+        &self,
+        spec: &AppServiceSpec,
+        principal: &RpcAuthPrincipal,
+    ) -> Result<AppUpdateAvailability, RPCErrors> {
+        self.update_availability_and_inspection_for_spec(spec, principal)
+            .await
+            .map(|(availability, _)| availability)
+    }
+
+    pub(crate) async fn handle_apps_update_availability(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let is_batch = req.params.get("selector").is_none()
+            && req.params.get("app_instance_id").is_none()
+            && req.params.get("app_did").is_none()
+            && req.params.get("identifier").is_none();
+        let mut results = Vec::new();
+        if is_batch {
+            let user_id = Self::param_str(&req, "owner_user_id")
+                .unwrap_or_else(|| principal.owner_user_id.clone());
+            Self::require_install_scope(principal, user_id.as_str())?;
+            for (installation, _) in Self::app_availability_resolver()
+                .await?
+                .list_user_installations(user_id.as_str())
+                .await?
+            {
+                if Self::require_app_lifecycle_scope(principal, &installation.spec).is_ok() {
+                    match self
+                        .update_availability_for_spec(&installation.spec, principal)
+                        .await
+                    {
+                        Ok(result) => {
+                            results.push(serde_json::to_value(result).unwrap_or(Value::Null))
+                        }
+                        Err(error) => results.push(json!({
+                            "app_instance_id": installation.spec.app_instance_id,
+                            "state": "UNKNOWN",
+                            "error": error.to_string(),
+                        })),
+                    }
+                }
+            }
+        } else {
+            let installation = self.resolve_app_selector(&req, principal).await?;
+            results.push(
+                serde_json::to_value(
+                    self.update_availability_for_spec(&installation.spec, principal)
+                        .await?,
+                )
+                .map_err(|error| RPCErrors::ReasonError(error.to_string()))?,
+            );
+        }
+        Ok(RPCResponse::new(
+            RPCResult::Success(json!({
+                "batch": is_batch,
+                "total": results.len(),
+                "items": results,
+            })),
+            req.seq,
+        ))
+    }
+
+    async fn find_update_batch_replay(
+        &self,
+        principal: &RpcAuthPrincipal,
+        idempotency_key: &str,
+    ) -> Result<Option<buckyos_api::Task>, RPCErrors> {
+        let client = self.app_installer.task_mgr_client().await?;
+        let page = client
+            .list_tasks(buckyos_api::ListTasksReq {
+                creator_user_id: Some(principal.username.clone()),
+                creator_app_id: Some(principal.authenticated_app_id.clone()),
+                idempotency_key: Some(idempotency_key.to_string()),
+                schema_id: Some(APP_UPDATE_BATCH_TASK_SCHEMA_ID.to_string()),
+                include_archived: true,
+                limit: Some(1),
+                ..Default::default()
+            })
+            .await?;
+        match page.tasks.first() {
+            Some(summary) => Ok(Some(client.get_task(&summary.task_id).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// `apps.upgrade { selector: "<app>" | { app_instance_id } | { app_id }, owner_user_id?, idempotency_key? }`:
+    /// one `app.update` task from the App's catalog DID. It resolves and plans the new version, then waits for the
+    /// administrator's approval (`apps.install.confirm`, which needs sudo); nothing is committed before that, so
+    /// creating it needs an administrator but no sudo. Answers `{ action: "upgrade", task_id, app_instance_id,
+    /// app_did, waiting_for: "approval" }`, `{ action: "replay", task_id, … }`, or `{ action: "<state>", task_id:
+    /// null, availability }` when there is nothing to upgrade to.
+    async fn upgrade_one(
+        &self,
+        req: RPCRequest,
+        principal: &RpcAuthPrincipal,
+    ) -> Result<RPCResponse, RPCErrors> {
+        crate::app_install_frontdoor::require_package_actor(
+            principal,
+            crate::app_install_frontdoor::PackageChange::PLAN,
+        )?;
+        let selector = match req.params.get("selector") {
+            Some(Value::String(selector)) => selector.clone(),
+            Some(Value::Object(map)) => map
+                .get("app_instance_id")
+                .or_else(|| map.get("app_id"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    RPCErrors::ParseRequestError(
+                        "selector must be { app_instance_id } or { app_id }".to_string(),
+                    )
+                })?,
+            _ => {
+                return Err(RPCErrors::ParseRequestError(
+                    "selector must be a string or { app_instance_id } | { app_id }".to_string(),
+                ))
+            }
+        };
+        let idempotency_key = Self::param_str(&req, "idempotency_key")
+            .unwrap_or_else(|| format!("upgrade-{}", uuid::Uuid::new_v4().simple()));
+        if let Some(task) = self
+            .find_app_submit_replay(principal, idempotency_key.as_str())
+            .await?
+        {
+            if task.schema_id != APP_UPDATE_TASK_SCHEMA_ID {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::IdempotencyConflict,
+                    false,
+                    "idempotency key was already used for another request",
+                )));
+            }
+            self.install_runner.spawn_run(task.task_id.clone());
+            return Ok(RPCResponse::new(
+                RPCResult::Success(json!({
+                    "action": "replay",
+                    "task_id": task.task_id,
+                    "phase": task.phase,
+                    "outcome": task.outcome,
+                })),
+                req.seq,
+            ));
+        }
+        let mut lookup = json!({ "selector": selector });
+        if let Some(owner) = Self::param_str(&req, "owner_user_id") {
+            lookup["owner_user_id"] = json!(owner);
+        }
+        let lookup = RPCRequest {
+            method: req.method.clone(),
+            params: lookup,
+            seq: req.seq,
+            token: req.token.clone(),
+            trace_id: req.trace_id.clone(),
+        };
+        let spec = self.resolve_app_selector(&lookup, principal).await?.spec;
+        Self::require_app_lifecycle_scope(principal, &spec)?;
+        let (availability, _) = self
+            .update_availability_and_inspection_for_spec(&spec, principal)
+            .await?;
+        if !matches!(
+            availability.state,
+            AppUpdateState::UpdateAvailable | AppUpdateState::PermissionReconfirmRequired
+        ) {
+            return Ok(RPCResponse::new(
+                RPCResult::Success(json!({
+                    "action": serde_json::to_value(&availability.state).unwrap_or(Value::Null),
+                    "task_id": null,
+                    "app_instance_id": spec.app_instance_id,
+                    "availability": availability,
+                })),
+                req.seq,
+            ));
+        }
+        let source = buckyos_api::InstallSource::identifier(spec.app_did.to_string(), None);
+        let mutation_key = Self::acquire_app_mutation(
+            &spec.app_instance_id,
+            principal.username.as_str(),
+            principal.authenticated_app_id.as_str(),
+            idempotency_key.as_str(),
+        )
+        .await?;
+        let options = json!({
+            buckyos_api::INSTALL_OPTION_SOURCE: buckyos_api::pikg_trust::PikgSourceRecord {
+                kind: buckyos_api::pikg_trust::PikgSourceKind::Link,
+                ..Default::default()
+            },
+        });
+        let created = self
+            .install_engine
+            .create_update_task(
+                buckyos_api::AppUpdateTaskRequest {
+                    source,
+                    creator_user_id: principal.username.clone(),
+                    creator_app_id: principal.authenticated_app_id.clone(),
+                    owner_user_id: spec.owner_user_id.clone(),
+                    idempotency_key: idempotency_key.clone(),
+                    submitted_plan: None,
+                    approved_plan_fingerprint: None,
+                    policy: InstallPolicy::Normal,
+                    options: Some(options),
+                },
+                spec.app_doc.show_name.as_str(),
+            )
+            .await;
+        let task_id = match created {
+            Ok(task_id) => task_id,
+            Err(error) => {
+                Self::release_app_mutation_key(&mutation_key).await;
+                return Err(Self::install_error_to_rpc(error));
+            }
+        };
+        Self::bind_app_mutation_task(&mutation_key, task_id.as_str()).await?;
+        self.install_runner.spawn_run(task_id.clone());
+        Ok(RPCResponse::new(
+            RPCResult::Success(json!({
+                "action": "upgrade",
+                "task_id": task_id,
+                "app_instance_id": spec.app_instance_id,
+                "app_did": spec.app_did,
+                "from_version": spec.app_doc.version,
+                "to_version": availability.resolved_version,
+                "waiting_for": "approval",
+            })),
+            req.seq,
+        ))
+    }
+
+    /// apps.upgrade with no selector creates a recoverable Catalog batch root.
+    pub(crate) async fn handle_apps_upgrade_batch(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        if req.params.get("selector").is_some_and(|value| !value.is_null()) {
+            return self.upgrade_one(req, principal).await;
+        }
+        let actor = crate::app_install_frontdoor::require_package_actor(
+            principal,
+            crate::app_install_frontdoor::PackageChange::COMMIT,
+        )?;
+        let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
+        let owner_user_id = Self::param_str(&req, "owner_user_id")
+            .unwrap_or_else(|| principal.owner_user_id.clone());
+        Self::require_install_scope(principal, owner_user_id.as_str())?;
+
+        if let Some(task) = self
+            .find_update_batch_replay(principal, idempotency_key.as_str())
+            .await?
+        {
+            let previous: AppUpdateBatchTaskData = serde_json::from_value(task.input.clone())
+                .map_err(|error| {
+                    RPCErrors::ReasonError(format!("invalid update batch task input: {error}"))
+                })?;
+            if previous.request.owner_user_id != owner_user_id {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::IdempotencyConflict,
+                    false,
+                    "idempotency key was already used for another batch scope",
+                )));
+            }
+            self.spawn_update_batch_task(task.task_id.clone());
+            return Ok(RPCResponse::new(
+                RPCResult::Success(json!({
+                    "action": "replay",
+                    "task_id": task.task_id,
+                    "root_id": task.root_id,
+                    "total": previous.request.items.len(),
+                })),
+                req.seq,
+            ));
+        }
+
+        let mut items = Vec::new();
+        for (installation, _) in Self::app_availability_resolver()
+            .await?
+            .list_user_installations(owner_user_id.as_str())
+            .await?
+        {
+            let spec = installation.spec;
+            if Self::require_app_lifecycle_scope(principal, &spec).is_err() {
+                continue;
+            }
+            let source = buckyos_api::InstallSource::identifier(spec.app_did.to_string(), None);
+            let (availability, submitted_plan, approved_plan_fingerprint) = match self
+                .update_availability_and_inspection_for_spec(&spec, principal)
+                .await
+            {
+                Ok((availability, inspection)) => {
+                    let submitted_plan = (availability.state == AppUpdateState::UpdateAvailable)
+                        .then_some(inspection.plan);
+                    let fingerprint = submitted_plan
+                        .as_ref()
+                        .map(|plan| plan.plan_fingerprint.clone());
+                    (availability, submitted_plan, fingerprint)
+                }
+                Err(_error) => (
+                    AppUpdateAvailability {
+                        app_did: spec.app_did.clone(),
+                        app_instance_id: spec.app_instance_id.clone(),
+                        state: AppUpdateState::Unknown,
+                        installed_app_doc_id: Some(spec.deployment.app_doc_object_id.clone()),
+                        resolved_app_doc_id: None,
+                        installed_document_version: None,
+                        resolved_document_version: None,
+                        installed_version: Some(spec.app_doc.version.clone()),
+                        resolved_version: None,
+                        did_resolution: None,
+                        permissions_added: Vec::new(),
+                        target_compatible: None,
+                        checked_at: buckyos_get_unix_timestamp(),
+                        doc_state: buckyos_api::AppDocState::Unknown,
+                    },
+                    None,
+                    None,
+                ),
+            };
+            items.push(AppUpdateBatchRequestItem {
+                app_id: spec.app_id().clone(),
+                app_instance_id: spec.app_instance_id,
+                source,
+                availability,
+                submitted_plan,
+                approved_plan_fingerprint,
+            });
+        }
+        items.sort_by(|left, right| left.app_instance_id.cmp(&right.app_instance_id));
+        // Rule A: an Agent approves the batch when none of the upgrades it plans is high risk.
+        let risk = items
+            .iter()
+            .filter_map(|item| item.submitted_plan.as_ref())
+            .map(|plan| {
+                crate::app_install_frontdoor::identifier_trust(
+                    plan,
+                    buckyos_api::pikg_trust::PikgSourceKind::Link,
+                )
+                .risk_level
+            })
+            .fold(
+                buckyos_api::pikg_trust::PikgRiskLevel::Low,
+                crate::app_install_frontdoor::higher_risk,
+            );
+        crate::app_install_frontdoor::require_package_actor(
+            principal,
+            crate::app_install_frontdoor::PackageChange::commit(risk),
+        )?;
+
+        let data = AppUpdateBatchTaskData {
+            schema_version: APP_INSTALL_SCHEMA_VERSION,
+            request: AppUpdateBatchTaskRequest {
+                creator_user_id: principal.username.clone(),
+                creator_app_id: principal.authenticated_app_id.clone(),
+                owner_user_id,
+                idempotency_key: idempotency_key.clone(),
+                items,
+                approver: Some(actor.approver()),
+            },
+            progress: None,
+            result: None,
+            error: None,
+        };
+        let total = data.request.items.len();
+        let update_count = data
+            .request
+            .items
+            .iter()
+            .filter(|item| item.availability.state == AppUpdateState::UpdateAvailable)
+            .count();
+        let task = self
+            .app_installer
+            .task_mgr_client()
+            .await?
+            .create_delegated_task(buckyos_api::CreateDelegatedTaskReq {
+                task_id: None,
+                name: format!("Upgrade {} Catalog apps", update_count),
+                schema_id: APP_UPDATE_BATCH_TASK_SCHEMA_ID.to_string(),
+                schema_version: None,
+                input: task_data_value(data)?,
+                creator: buckyos_api::ActorRef::new(
+                    principal.username.clone(),
+                    principal.authenticated_app_id.clone(),
+                ),
+                runner_app_instance_id: None,
+                parent_id: None,
+                child_control_policy: None,
+                policy_preset: None,
+                permission_boundary: false,
+                storage_domain: Some(buckyos_api::StorageDomain::System),
+                idempotency_key,
+                retry_of: None,
+                supersedes: None,
+                message: None,
+            })
+            .await?;
+        self.spawn_update_batch_task(task.task_id.clone());
+        Ok(RPCResponse::new(
+            RPCResult::Success(json!({
+                "action": "batch_upgrade",
+                "task_id": task.task_id,
+                "root_id": task.root_id,
+                "total": total,
+                "update_count": update_count,
+            })),
+            req.seq,
+        ))
+    }
+
+    fn batch_item_result(
+        item: &AppUpdateBatchRequestItem,
+        outcome: AppUpdateBatchItemOutcome,
+        child_task_id: Option<String>,
+        error: Option<String>,
+    ) -> AppUpdateBatchItemResult {
+        AppUpdateBatchItemResult {
+            app_instance_id: item.app_instance_id.clone(),
+            outcome,
+            child_task_id,
+            error,
+        }
+    }
+
+    async fn report_update_batch_progress(
+        &self,
+        task_id: &str,
+        results: &[AppUpdateBatchItemResult],
+    ) -> Result<(), RPCErrors> {
+        let completed_items = results
+            .iter()
+            .filter(|item| item.outcome != AppUpdateBatchItemOutcome::Pending)
+            .count() as u32;
+        self.app_installer
+            .task_mgr_client()
+            .await?
+            .runner_progress(
+                task_id,
+                Some(
+                    serde_json::to_value(AppUpdateBatchProgress {
+                        completed_items,
+                        total_items: results.len() as u32,
+                        items: results.to_vec(),
+                        updated_at: buckyos_get_unix_timestamp(),
+                    })
+                    .map_err(|error| RPCErrors::ReasonError(error.to_string()))?,
+                ),
+                Some(format!(
+                    "Catalog batch: {completed_items}/{} items complete",
+                    results.len()
+                )),
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn run_update_batch_task(&self, task_id: &str) -> Result<(), RPCErrors> {
+        let task_mgr = self.app_installer.task_mgr_client().await?;
+        let task = task_mgr.get_task(task_id).await?;
+        if task.phase.is_terminal() {
+            return Ok(());
+        }
+        let data: AppUpdateBatchTaskData = serde_json::from_value(task.input).map_err(|error| {
+            RPCErrors::ReasonError(format!("invalid update batch task input: {error}"))
+        })?;
+        if data.schema_version != APP_INSTALL_SCHEMA_VERSION {
+            return Err(RPCErrors::ReasonError(
+                "unsupported update batch schema version".to_string(),
+            ));
+        }
+        task_mgr.runner_start(task_id).await?;
+
+        let mut results = Vec::with_capacity(data.request.items.len());
+        for item in &data.request.items {
+            match item.availability.state {
+                AppUpdateState::UpToDate => results.push(Self::batch_item_result(
+                    item,
+                    AppUpdateBatchItemOutcome::Satisfied,
+                    None,
+                    None,
+                )),
+                AppUpdateState::UpdateAvailable => {
+                    let Some(fingerprint) = item.approved_plan_fingerprint.clone() else {
+                        results.push(Self::batch_item_result(
+                            item,
+                            AppUpdateBatchItemOutcome::Failed,
+                            None,
+                            Some("update item has no frozen plan fingerprint".to_string()),
+                        ));
+                        continue;
+                    };
+                    let Some(submitted_plan) = item.submitted_plan.clone() else {
+                        results.push(Self::batch_item_result(
+                            item,
+                            AppUpdateBatchItemOutcome::Failed,
+                            None,
+                            Some("update item has no frozen Upgrade plan".to_string()),
+                        ));
+                        continue;
+                    };
+                    let child_idempotency_key =
+                        format!("{}:{}", data.request.idempotency_key, item.app_instance_id);
+                    let mutation_key = match Self::acquire_app_mutation(
+                        &item.app_instance_id,
+                        data.request.creator_user_id.as_str(),
+                        data.request.creator_app_id.as_str(),
+                        child_idempotency_key.as_str(),
+                    )
+                    .await
+                    {
+                        Ok(key) => key,
+                        Err(error) => {
+                            results.push(Self::batch_item_result(
+                                item,
+                                AppUpdateBatchItemOutcome::Failed,
+                                None,
+                                Some(error.to_string()),
+                            ));
+                            continue;
+                        }
+                    };
+                    let child = self
+                        .install_engine
+                        .create_update_task_with_parent(
+                            buckyos_api::AppUpdateTaskRequest {
+                                source: item.source.clone(),
+                                creator_user_id: data.request.creator_user_id.clone(),
+                                creator_app_id: data.request.creator_app_id.clone(),
+                                owner_user_id: item.app_instance_id.owner_user_id().to_string(),
+                                idempotency_key: child_idempotency_key,
+                                submitted_plan: Some(submitted_plan),
+                                approved_plan_fingerprint: Some(fingerprint),
+                                policy: InstallPolicy::Normal,
+                                options: data.request.approver.as_ref().map(|approver| {
+                                    json!({ buckyos_api::INSTALL_OPTION_APPROVER: approver })
+                                }),
+                            },
+                            item.app_id.as_str(),
+                            Some(task_id),
+                        )
+                        .await;
+                    let child_task_id = match child {
+                        Ok(child_task_id) => child_task_id,
+                        Err(error) => {
+                            Self::release_app_mutation_key(&mutation_key).await;
+                            results.push(Self::batch_item_result(
+                                item,
+                                AppUpdateBatchItemOutcome::Failed,
+                                None,
+                                Some(error.to_string()),
+                            ));
+                            continue;
+                        }
+                    };
+                    Self::bind_app_mutation_task(&mutation_key, child_task_id.as_str()).await?;
+                    self.install_runner.spawn_run(child_task_id.clone());
+                    results.push(Self::batch_item_result(
+                        item,
+                        AppUpdateBatchItemOutcome::Pending,
+                        Some(child_task_id),
+                        None,
+                    ));
+                }
+                state => results.push(Self::batch_item_result(
+                    item,
+                    AppUpdateBatchItemOutcome::Blocked,
+                    None,
+                    Some(format!("Catalog update is blocked by {state:?}")),
+                )),
+            }
+        }
+        self.report_update_batch_progress(task_id, &results).await?;
+
+        loop {
+            let root = task_mgr.get_task(task_id).await?;
+            if root.phase.is_terminal() {
+                return Ok(());
+            }
+            let mut pending = false;
+            let mut changed = false;
+            for result in &mut results {
+                if result.outcome != AppUpdateBatchItemOutcome::Pending {
+                    continue;
+                }
+                let Some(child_task_id) = result.child_task_id.as_deref() else {
+                    result.outcome = AppUpdateBatchItemOutcome::Failed;
+                    result.error = Some("batch child id was not persisted".to_string());
+                    changed = true;
+                    continue;
+                };
+                let child = task_mgr.get_task(child_task_id).await?;
+                if !child.phase.is_terminal() {
+                    pending = true;
+                    continue;
+                }
+                result.outcome = match child.outcome {
+                    Some(buckyos_api::TaskOutcome::Succeeded) => {
+                        AppUpdateBatchItemOutcome::Succeeded
+                    }
+                    Some(buckyos_api::TaskOutcome::Canceled) => AppUpdateBatchItemOutcome::Canceled,
+                    _ => AppUpdateBatchItemOutcome::Failed,
+                };
+                result.error = child.error.map(|error| error.message);
+                changed = true;
+            }
+            if changed {
+                self.report_update_batch_progress(task_id, &results).await?;
+            }
+            if !pending
+                && results
+                    .iter()
+                    .all(|item| item.outcome != AppUpdateBatchItemOutcome::Pending)
+            {
+                break;
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+
+        let count = |outcome| {
+            results
+                .iter()
+                .filter(|item| item.outcome == outcome)
+                .count() as u32
+        };
+        task_mgr
+            .runner_complete(
+                task_id,
+                serde_json::to_value(AppUpdateBatchTaskResult {
+                    succeeded: count(AppUpdateBatchItemOutcome::Succeeded),
+                    failed: count(AppUpdateBatchItemOutcome::Failed)
+                        + count(AppUpdateBatchItemOutcome::Canceled),
+                    satisfied: count(AppUpdateBatchItemOutcome::Satisfied),
+                    blocked: count(AppUpdateBatchItemOutcome::Blocked),
+                    items: results,
+                    completed_at: buckyos_get_unix_timestamp(),
+                })
+                .map_err(|error| RPCErrors::ReasonError(error.to_string()))?,
+            )
+            .await?;
+        Ok(())
+    }
+
+    fn spawn_update_batch_task(&self, task_id: String) {
+        let server = self.clone();
+        tokio::spawn(async move {
+            {
+                let mut running = server.running_update_batch_tasks.lock().await;
+                if !running.insert(task_id.clone()) {
+                    return;
+                }
+            }
+            if let Err(error) = server.run_update_batch_task(&task_id).await {
+                warn!(
+                    "update batch task {} paused for recovery after error: {}",
+                    task_id, error
+                );
+            }
+            server
+                .running_update_batch_tasks
+                .lock()
+                .await
+                .remove(&task_id);
+        });
+    }
+
+    pub(crate) fn start_update_batch_runner(&self) {
+        let server = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                interval.tick().await;
+                let Ok(client) = server.app_installer.task_mgr_client().await else {
+                    continue;
+                };
+                let mut cursor = None;
+                loop {
+                    let Ok(page) = client
+                        .list_tasks(buckyos_api::ListTasksReq {
+                            schema_id: Some(APP_UPDATE_BATCH_TASK_SCHEMA_ID.to_string()),
+                            runner_app_id: Some(
+                                buckyos_api::CONTROL_PANEL_SERVICE_NAME.to_string(),
+                            ),
+                            cursor: cursor.clone(),
+                            limit: Some(100),
+                            ..Default::default()
+                        })
+                        .await
+                    else {
+                        break;
+                    };
+                    for task in page.tasks {
+                        if matches!(task.phase, TaskPhase::Accepted | TaskPhase::Running) {
+                            server.spawn_update_batch_task(task.task_id);
+                        }
+                    }
+                    cursor = page.next_cursor;
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    pub(crate) async fn find_spec_for_inspection(
+        inspection: &buckyos_api::InstallInspection,
+    ) -> Result<Option<AppServiceSpec>, RPCErrors> {
+        let runtime = get_buckyos_api_runtime()?;
+        let client = runtime.get_system_config_client().await?;
+        let plan = &inspection.plan;
+        let key = buckyos_api::user_app_spec_key(
+            plan.app_instance_id.owner_user_id(),
+            plan.app_instance_id.app_id(),
+        );
+        match client.get(&key).await {
+            Ok(value) => parse_installed_spec(
+                &key,
+                &value.value,
+                &plan.app_instance_id,
+                &plan.app.did,
+                &plan.owner_user_id,
+            ),
+            Err(SystemConfigError::KeyNotFound(_)) => Ok(None),
+            Err(error) => Err(RPCErrors::ReasonError(error.to_string())),
+        }
+    }
+
+    pub(crate) async fn acquire_app_mutation(
+        app_instance_id: &buckyos_api::AppInstanceId,
+        creator_user_id: &str,
+        creator_app_id: &str,
+        idempotency_key: &str,
+    ) -> Result<AppMutationLease, RPCErrors> {
+        let key = format!("services/control_panel/app_mutations/{app_instance_id}");
+        let runtime = get_buckyos_api_runtime()?;
+        let client = runtime.get_system_config_client().await?;
+        let now = buckyos_get_unix_timestamp();
+        let value = serde_json::json!({
+            "schema_version": buckyos_api::APP_INSTALL_SCHEMA_VERSION,
+            "app_instance_id": app_instance_id,
+            "creator_user_id": creator_user_id,
+            "creator_app_id": creator_app_id,
+            "idempotency_key": idempotency_key,
+            "task_id": null,
+            "created_at": now,
+            "expires_at": now + 24 * 60 * 60,
+        });
+        let mut actions = HashMap::new();
+        actions.insert(key.clone(), KVAction::Create(value.to_string()));
+        if client.exec_tx(actions, None).await.is_ok() {
+            return Ok(AppMutationLease { key, owner: value });
+        }
+        client.invalidate_cache(&key).await;
+        let current = client.get(&key).await.map_err(|error| {
+            RPCErrors::ReasonError(format!("read app mutation owner failed: {error}"))
+        })?;
+        let reclaim = match app_mutation::readable_owner(&current.value) {
+            Some(current_value) => {
+                let same_request = current_value.get("creator_user_id").and_then(Value::as_str)
+                    == Some(creator_user_id)
+                    && current_value.get("creator_app_id").and_then(Value::as_str)
+                        == Some(creator_app_id)
+                    && current_value.get("idempotency_key").and_then(Value::as_str)
+                        == Some(idempotency_key);
+                if same_request {
+                    return Ok(AppMutationLease {
+                        key,
+                        owner: current_value,
+                    });
+                }
+                let tasks = runtime.get_task_mgr_client().await?;
+                app_mutation::reclaimable(&current_value, &tasks).await?
+            }
+            None => {
+                warn!("discarding unreadable app mutation lease {key}");
+                true
+            }
+        };
+        if reclaim {
+            let mut actions = HashMap::new();
+            actions.insert(key.clone(), KVAction::Update(value.to_string()));
+            if client
+                .exec_tx(actions, Some((key.clone(), current.version)))
+                .await
+                .is_ok()
+            {
+                return Ok(AppMutationLease { key, owner: value });
+            }
+        }
+        Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+            buckyos_api::InstallStage::Inspect,
+            buckyos_api::InstallErrorCode::AppMutationInProgress,
+            true,
+            "another mutation owns this App installation",
+        )))
+    }
+
+    pub(crate) async fn bind_app_mutation_task(
+        lease: &AppMutationLease,
+        task_id: &str,
+    ) -> Result<(), RPCErrors> {
+        let mutation_key = lease.key.as_str();
+        let runtime = get_buckyos_api_runtime()?;
+        let client = runtime.get_system_config_client().await?;
+        client.invalidate_cache(mutation_key).await;
+        let current = client.get(mutation_key).await.map_err(|error| {
+            RPCErrors::ReasonError(format!("read app mutation owner failed: {error}"))
+        })?;
+        let mut value: Value = serde_json::from_str(&current.value).map_err(|error| {
+            RPCErrors::ReasonError(format!("invalid app mutation owner: {error}"))
+        })?;
+        if !app_mutation::same_owner(&value, &lease.owner)
+            || value
+                .get("task_id")
+                .and_then(Value::as_str)
+                .is_some_and(|existing| existing != task_id)
+        {
+            return Err(RPCErrors::ReasonError(
+                "app mutation reservation was replaced".to_string(),
+            ));
+        }
+        if value.get("task_id").and_then(Value::as_str) == Some(task_id) {
+            return Ok(());
+        }
+        value["task_id"] = Value::String(task_id.to_string());
+        let mut actions = HashMap::new();
+        actions.insert(
+            mutation_key.to_string(),
+            KVAction::Update(value.to_string()),
+        );
+        client
+            .exec_tx(actions, Some((mutation_key.to_string(), current.version)))
             .await
             .map_err(|error| {
-                warn!(
-                    "rpc app.publish failed for app `{}` version `{}` local_dir `{}`: {}",
-                    app_doc.name, app_doc.version, local_dir, error
-                );
-                error
+                RPCErrors::ReasonError(format!("bind app mutation task failed: {error}"))
             })?;
-
-        Ok(RPCResponse::new(
-            RPCResult::Success(serde_json::json!({
-                "ok": true,
-                "obj_id": obj_id.to_string(),
-            })),
-            req.seq,
-        ))
+        Ok(())
     }
 
-    pub(crate) async fn handle_apps_install(
-        &self,
-        req: RPCRequest,
-        principal: Option<&RpcAuthPrincipal>,
-    ) -> Result<RPCResponse, RPCErrors> {
-        let principal = Self::require_rpc_principal(principal)?;
-        let app_id = Self::require_param_str(&req, "app_id")?;
-        let user_id = Self::resolve_target_user_id(&req, principal);
-        let version = Self::param_str(&req, "version");
-        let release = self
-            .resolve_repo_app_release(app_id.as_str(), version.as_deref())
-            .await?;
-        let spec = Self::build_install_spec_for_user(release.app_doc, user_id);
-        let task_id = self.app_installer.install_app(&spec).await?;
-
-        Ok(RPCResponse::new(
-            RPCResult::Success(serde_json::json!({
-                "task_id": task_id.to_string(),
-            })),
-            req.seq,
-        ))
-    }
-
-    pub(crate) async fn handle_apps_update(
-        &self,
-        req: RPCRequest,
-        principal: Option<&RpcAuthPrincipal>,
-    ) -> Result<RPCResponse, RPCErrors> {
-        let principal = Self::require_rpc_principal(principal)?;
-        let app_id = Self::require_param_str(&req, "app_id")?;
-        let version = Self::require_param_str(&req, "version")?;
-        let user_id = Self::resolve_target_user_id(&req, principal);
-        let current_spec = self
-            .app_installer
-            .get_app_service_spec(app_id.as_str(), Some(user_id.as_str()))
-            .await?;
-        let release = self
-            .resolve_repo_app_release(app_id.as_str(), Some(version.as_str()))
-            .await?;
-
-        let next_spec = AppServiceSpec {
-            app_doc: release.app_doc,
-            app_index: current_spec.app_index,
-            user_id: current_spec.user_id.clone(),
-            enable: current_spec.enable,
-            expected_instance_count: current_spec.expected_instance_count,
-            state: current_spec.state,
-            install_config: current_spec.install_config.clone(),
+    pub(crate) async fn release_app_mutation_key(lease: &AppMutationLease) {
+        let mutation_key = lease.key.as_str();
+        let Ok(runtime) = get_buckyos_api_runtime() else {
+            return;
         };
-        let task_id = self.app_installer.upgrade_app(&next_spec).await?;
+        let Ok(client) = runtime.get_system_config_client().await else {
+            return;
+        };
+        client.invalidate_cache(mutation_key).await;
+        let Ok(current) = client.get(mutation_key).await else {
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&current.value) else {
+            return;
+        };
+        if !app_mutation::same_owner(&value, &lease.owner)
+            || value.get("task_id").and_then(Value::as_str).is_some()
+        {
+            return;
+        }
+        let mut actions = HashMap::new();
+        actions.insert(mutation_key.to_string(), KVAction::Remove);
+        let _ = client
+            .exec_tx(actions, Some((mutation_key.to_string(), current.version)))
+            .await;
+    }
 
+    pub(crate) async fn find_app_submit_replay(
+        &self,
+        principal: &RpcAuthPrincipal,
+        idempotency_key: &str,
+    ) -> Result<Option<buckyos_api::Task>, RPCErrors> {
+        let client = self.app_installer.task_mgr_client().await?;
+        let page = client
+            .list_tasks(buckyos_api::ListTasksReq {
+                creator_user_id: Some(principal.username.clone()),
+                creator_app_id: Some(principal.authenticated_app_id.clone()),
+                idempotency_key: Some(idempotency_key.to_string()),
+                include_archived: true,
+                limit: Some(1),
+                ..Default::default()
+            })
+            .await?;
+        match page.tasks.first() {
+            Some(summary) => Ok(Some(client.get_task(&summary.task_id).await?)),
+            None => Ok(None),
+        }
+    }
+
+    fn submitted_plan_replay_matches(
+        persisted: Option<&buckyos_api::InstallPlan>,
+        submitted: Option<&buckyos_api::InstallPlan>,
+    ) -> bool {
+        match (persisted, submitted) {
+            (None, None) => true,
+            (Some(persisted), Some(submitted)) => {
+                persisted.schema_version == APP_INSTALL_SCHEMA_VERSION
+                    && submitted.schema_version == APP_INSTALL_SCHEMA_VERSION
+                    && persisted.fingerprint_is_valid()
+                    && submitted.fingerprint_is_valid()
+                    && persisted.plan_fingerprint == submitted.plan_fingerprint
+            }
+            _ => false,
+        }
+    }
+
+    fn app_submit_replay_matches(
+        task: &buckyos_api::Task,
+        req: &RPCRequest,
+        principal: &RpcAuthPrincipal,
+        idempotency_key: &str,
+        submitted_plan: &Option<buckyos_api::InstallPlan>,
+    ) -> Result<bool, RPCErrors> {
+        let source = Self::parse_install_source(req)?;
+        let owner_user_id = Self::resolve_target_user_id(req, principal);
+        Self::require_install_scope(principal, owner_user_id.as_str())?;
+        let options = Some(Self::merged_install_options(req)?);
+        let client_options = |stored: &Option<Value>| {
+            stored.clone().map(|mut value| {
+                if let Some(map) = value.as_object_mut() {
+                    for key in buckyos_api::INSTALL_SERVER_OPTIONS {
+                        map.remove(key);
+                    }
+                }
+                value
+            })
+        };
+        let approved_plan_fingerprint = Self::param_str(req, "approved_plan_fingerprint");
+
+        match task.schema_id.as_str() {
+            APP_INSTALL_TASK_SCHEMA_ID => {
+                let data: buckyos_api::AppInstallTaskData =
+                    serde_json::from_value(task.input.clone()).map_err(|error| {
+                        RPCErrors::ReasonError(format!("invalid install task input: {error}"))
+                    })?;
+                Ok(data.request.source == source
+                    && data.request.creator_user_id == principal.username
+                    && data.request.creator_app_id == principal.authenticated_app_id
+                    && data.request.owner_user_id == owner_user_id
+                    && data.request.idempotency_key == idempotency_key
+                    && Self::submitted_plan_replay_matches(
+                        data.request.submitted_plan.as_ref(),
+                        submitted_plan.as_ref(),
+                    )
+                    && data.request.approved_plan_fingerprint == approved_plan_fingerprint
+                    && client_options(&data.request.options) == options)
+            }
+            APP_UPDATE_TASK_SCHEMA_ID => {
+                let data: buckyos_api::AppUpdateTaskData =
+                    serde_json::from_value(task.input.clone()).map_err(|error| {
+                        RPCErrors::ReasonError(format!("invalid update task input: {error}"))
+                    })?;
+                Ok(data.request.source == source
+                    && data.request.creator_user_id == principal.username
+                    && data.request.creator_app_id == principal.authenticated_app_id
+                    && data.request.owner_user_id == owner_user_id
+                    && data.request.idempotency_key == idempotency_key
+                    && Self::submitted_plan_replay_matches(
+                        data.request.submitted_plan.as_ref(),
+                        submitted_plan.as_ref(),
+                    )
+                    && data.request.approved_plan_fingerprint == approved_plan_fingerprint
+                    && client_options(&data.request.options) == options)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn internal_intent_id(
+        intent: InternalInstall<'_>,
+        owner_user_id: &str,
+        app_id: &buckyos_api::AppId,
+        pikg_digest: &str,
+        seed: &buckyos_api::PreInstallPlanSeed,
+    ) -> Result<String, RPCErrors> {
+        let material = serde_json::json!({
+            "intent": intent.material(),
+            "owner_user_id": owner_user_id,
+            "app_id": app_id,
+            "pikg_digest": pikg_digest,
+            "install_plan": seed,
+        });
+        let (object_id, _) = build_named_object_by_json("preseed", &material);
+        let object_id = object_id.to_string();
+        let digest = object_id
+            .split_once(':')
+            .map(|(_, digest)| digest)
+            .ok_or_else(|| {
+                RPCErrors::ReasonError("internal install intent ObjectId is malformed".to_string())
+            })?;
+        Ok(format!("t-{}", &digest[..32]))
+    }
+
+    fn internal_idempotency_key(
+        intent: InternalInstall<'_>,
+        owner_user_id: &str,
+        app_id: &buckyos_api::AppId,
+        pikg_digest: &str,
+        plan_fingerprint: &str,
+    ) -> String {
+        let material = serde_json::json!({
+            "intent": intent.material(),
+            "owner_user_id": owner_user_id,
+            "app_id": app_id,
+            "pikg_digest": pikg_digest,
+            "plan_fingerprint": plan_fingerprint,
+        });
+        let (object_id, _) = build_named_object_by_json("preidem", &material);
+        format!(
+            "internal-install:{}",
+            object_id.to_string().replace(':', "-")
+        )
+    }
+
+    fn internal_retry_idempotency_key(retry_of_task_id: &str, plan_fingerprint: &str) -> String {
+        let material = serde_json::json!({
+            "kind": "internal_install_retry",
+            "retry_of_task_id": retry_of_task_id,
+            "plan_fingerprint": plan_fingerprint,
+        });
+        let (object_id, _) = build_named_object_by_json("preretry", &material);
+        format!(
+            "internal-install-retry:{}",
+            object_id.to_string().replace(':', "-")
+        )
+    }
+
+    fn internal_replay_matches(
+        task: &buckyos_api::Task,
+        owner_user_id: &str,
+        plan_fingerprint: &str,
+        idempotency_key: &str,
+    ) -> Result<bool, RPCErrors> {
+        let request = match task.schema_id.as_str() {
+            APP_INSTALL_TASK_SCHEMA_ID => {
+                serde_json::from_value::<buckyos_api::AppInstallTaskData>(task.input.clone())
+                    .map_err(|error| {
+                        RPCErrors::ReasonError(format!("invalid install task input: {error}"))
+                    })?
+                    .request
+            }
+            APP_UPDATE_TASK_SCHEMA_ID => {
+                let data =
+                    serde_json::from_value::<buckyos_api::AppUpdateTaskData>(task.input.clone())
+                        .map_err(|error| {
+                            RPCErrors::ReasonError(format!("invalid update task input: {error}"))
+                        })?;
+                buckyos_api::AppInstallTaskRequest {
+                    source: data.request.source,
+                    creator_user_id: data.request.creator_user_id,
+                    creator_app_id: data.request.creator_app_id,
+                    owner_user_id: data.request.owner_user_id,
+                    idempotency_key: data.request.idempotency_key,
+                    submitted_plan: data.request.submitted_plan,
+                    approved_plan_fingerprint: data.request.approved_plan_fingerprint,
+                    policy: data.request.policy,
+                    options: data.request.options,
+                }
+            }
+            _ => return Ok(false),
+        };
+        Ok(request.creator_user_id == owner_user_id
+            && request.creator_app_id == "system:control-panel"
+            && request.owner_user_id == owner_user_id
+            && request.idempotency_key == idempotency_key
+            && request.policy == InstallPolicy::SystemInternal
+            && request.approved_plan_fingerprint.as_deref() == Some(plan_fingerprint)
+            && request.submitted_plan.as_ref().is_some_and(|plan| {
+                plan.fingerprint_is_valid() && plan.plan_fingerprint == plan_fingerprint
+            }))
+    }
+
+    async fn resume_internal_replay(
+        &self,
+        principal: &RpcAuthPrincipal,
+        owner_user_id: &str,
+        app_instance_id: &buckyos_api::AppInstanceId,
+        plan_fingerprint: &str,
+        mut task: buckyos_api::Task,
+        mut idempotency_key: String,
+    ) -> Result<InternalInstallOutcome, RPCErrors> {
+        const MAX_RETRY_CHAIN_DEPTH: usize = 32;
+
+        for _ in 0..MAX_RETRY_CHAIN_DEPTH {
+            if !Self::internal_replay_matches(
+                &task,
+                owner_user_id,
+                plan_fingerprint,
+                idempotency_key.as_str(),
+            )? {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::IdempotencyConflict,
+                    false,
+                    "internal install idempotency key belongs to different immutable input",
+                )));
+            }
+
+            let should_retry = task.phase == TaskPhase::Paused
+                || (task.phase == TaskPhase::Terminal && task.outcome == Some(TaskOutcome::Failed));
+            if should_retry {
+                let retry_key =
+                    Self::internal_retry_idempotency_key(&task.task_id, plan_fingerprint);
+                if let Some(retry_task) = self
+                    .find_app_submit_replay(principal, retry_key.as_str())
+                    .await?
+                {
+                    if retry_task.retry_of.as_deref() != Some(task.task_id.as_str()) {
+                        return Err(Self::install_error_to_rpc(
+                            buckyos_api::InstallError::new(
+                                buckyos_api::InstallStage::Inspect,
+                                buckyos_api::InstallErrorCode::IdempotencyConflict,
+                                false,
+                                "internal install retry idempotency key belongs to a different predecessor task",
+                            ),
+                        ));
+                    }
+                    task = retry_task;
+                    idempotency_key = retry_key;
+                    continue;
+                }
+
+                let retry_task_id = self
+                    .install_engine
+                    .retry(
+                        task.task_id.as_str(),
+                        owner_user_id,
+                        true,
+                        buckyos_api::CONTROL_PANEL_SERVICE_NAME,
+                        retry_key.as_str(),
+                    )
+                    .await
+                    .map_err(Self::install_error_to_rpc)?;
+                self.install_runner.spawn_run(retry_task_id.clone());
+                return Ok(InternalInstallOutcome {
+                    action: "retry".to_string(),
+                    task_id: Some(retry_task_id),
+                    app_instance_id: app_instance_id.clone(),
+                    plan_fingerprint: plan_fingerprint.to_string(),
+                });
+            }
+
+            if task.phase == TaskPhase::Terminal {
+                let message = match task.outcome {
+                    Some(TaskOutcome::Succeeded) => format!(
+                        "internal install task {} succeeded but the AppSpec is missing",
+                        task.task_id
+                    ),
+                    Some(TaskOutcome::Canceled) => {
+                        format!("internal install task {} was canceled", task.task_id)
+                    }
+                    Some(TaskOutcome::Failed) => unreachable!("failed task handled above"),
+                    None => format!(
+                        "internal install task {} is terminal without an outcome",
+                        task.task_id
+                    ),
+                };
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Deploy,
+                    buckyos_api::InstallErrorCode::Conflict,
+                    false,
+                    message,
+                )));
+            }
+
+            self.install_runner.spawn_run(task.task_id.clone());
+            return Ok(InternalInstallOutcome {
+                action: "replay".to_string(),
+                task_id: Some(task.task_id),
+                app_instance_id: app_instance_id.clone(),
+                plan_fingerprint: plan_fingerprint.to_string(),
+            });
+        }
+
+        Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+            buckyos_api::InstallStage::Inspect,
+            buckyos_api::InstallErrorCode::Conflict,
+            false,
+            "internal install retry chain exceeds the supported depth",
+        )))
+    }
+
+    /// Internal install entry for rootfs seeds and Agent runtime Apps. It uses
+    /// the same inspect, action matrix, mutation ownership, TaskManager
+    /// persistence and runner path as apps.submit.
+    pub(crate) async fn submit_internal_install(
+        &self,
+        intent: InternalInstall<'_>,
+        owner_user_id: &str,
+        app_id: &buckyos_api::AppId,
+        pikg_digest: &str,
+        pikg_app_doc_object_id: &ObjId,
+        pikg_app_doc: &buckyos_api::AppDoc,
+        staging_handle: &str,
+        seed: &buckyos_api::PreInstallPlanSeed,
+    ) -> Result<InternalInstallOutcome, RPCErrors> {
+        let canonical_app_id = buckyos_api::AppId::from_app_did(pikg_app_doc.app_did())
+            .map_err(RPCErrors::ReasonError)?;
+        let expected_owner = pikg_app_doc.app_did().upper_did().ok_or_else(|| {
+            RPCErrors::ReasonError("internal install AppDID has no structural owner".to_string())
+        })?;
+        let app_doc_value = serde_json::to_value(pikg_app_doc).map_err(|error| {
+            RPCErrors::ReasonError(format!("serialize internal install AppDoc failed: {error}"))
+        })?;
+        let (canonical_app_doc_object_id, _) =
+            build_named_object_by_json(buckyos_api::OBJ_TYPE_APP_DOC, &app_doc_value);
+        let inconsistency = if &canonical_app_id != app_id {
+            Some(format!(
+                "internal install AppId {app_id} != AppDID-derived AppId {canonical_app_id}"
+            ))
+        } else if pikg_app_doc.owner != expected_owner {
+            Some(format!(
+                "internal install AppDoc owner {} != structural owner {}",
+                pikg_app_doc.owner.to_string(),
+                expected_owner.to_string()
+            ))
+        } else if &canonical_app_doc_object_id != pikg_app_doc_object_id {
+            Some(format!(
+                "internal install AppDoc does not serialize back to its package ObjectId: {pikg_app_doc_object_id} != {canonical_app_doc_object_id}"
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = inconsistency {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Resolve,
+                buckyos_api::InstallErrorCode::VerificationFailed,
+                false,
+                message,
+            )));
+        }
+        let scope = match intent {
+            InternalInstall::Preinstall => "rootfs-preinstall",
+            InternalInstall::AgentRuntime { .. } => "agent-runtime",
+        };
+        register_app_doc_authority(pikg_app_doc.app_did(), app_doc_value, scope)?;
+        let principal = RpcAuthPrincipal {
+            username: owner_user_id.to_string(),
+            owner_user_id: owner_user_id.to_string(),
+            authenticated_app_id: "system:control-panel".to_string(),
+            user_type: crate::UserType::Admin,
+            owner_did: String::new(),
+            is_user_session: false,
+            is_control_panel_session: true,
+            principal_kind: buckyos_api::TokenPrincipalKind::User,
+            agent_permission_mode: None,
+            session: crate::PrincipalSession::default(),
+        };
+        let mut options = serde_json::json!({
+            "policy": "SYSTEM_INTERNAL",
+            "auto_confirm": true,
+        });
+        if let Some(target) = seed.target.as_ref() {
+            options["target"] = serde_json::to_value(target).map_err(|error| {
+                RPCErrors::ReasonError(format!("serialize internal install target failed: {error}"))
+            })?;
+        }
+        if let Some(install_params) = seed.install_params.as_ref() {
+            options["install_params"] = serde_json::to_value(install_params).map_err(|error| {
+                RPCErrors::ReasonError(format!("serialize internal install params failed: {error}"))
+            })?;
+        }
+        let source = buckyos_api::InstallSource::local_pikg(staging_handle.to_string());
+        let mut request = RPCRequest::new(
+            "apps.submit",
+            serde_json::json!({
+                "source": source,
+                "owner_user_id": owner_user_id,
+                "options": options,
+            }),
+        );
+        let planning_task_id =
+            Self::internal_intent_id(intent, owner_user_id, app_id, pikg_digest, seed)?;
+        let mut inspection = self
+            .inspect_from_rpc(
+                &request,
+                &principal,
+                buckyos_api::TASK_DATA_TYPE_APP_INSTALL,
+                Some(planning_task_id.clone()),
+                InstallPolicy::SystemInternal,
+                None,
+            )
+            .await?;
+        let installed = Self::find_spec_for_inspection(&inspection).await?;
+        if installed.is_some() {
+            inspection = self
+                .inspect_from_rpc(
+                    &request,
+                    &principal,
+                    buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
+                    Some(planning_task_id),
+                    InstallPolicy::SystemInternal,
+                    None,
+                )
+                .await?;
+        }
+        if inspection.plan.app_instance_id.app_id() != app_id
+            || inspection.plan.owner_user_id != owner_user_id
+        {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::VerificationFailed,
+                false,
+                "internal install AppId or owner scope does not match the inspected plan",
+            )));
+        }
+        match &inspection.plan.source_identity {
+            buckyos_api::InstallSourceIdentity::Pikg {
+                app_doc_object_id,
+                pikg_digest: inspected_digest,
+            } if app_doc_object_id == pikg_app_doc_object_id
+                && inspection.plan.app.object_id == *pikg_app_doc_object_id
+                && inspected_digest == pikg_digest => {}
+            _ => {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::VerificationFailed,
+                    false,
+                    "internal install PIKG digest or AppDoc identity does not bind the final plan",
+                )))
+            }
+        }
+        if inspection.plan.selected_packages.is_empty()
+            || inspection.plan.required_contents.is_empty()
+        {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::InvalidPackage,
+                false,
+                "internal install plan has no selected packages or required contents",
+            )));
+        }
+
+        if installed
+            .as_ref()
+            .is_some_and(|spec| spec.deployment.app_doc_object_id == inspection.plan.app.object_id)
+        {
+            return Ok(InternalInstallOutcome {
+                action: "satisfied".to_string(),
+                task_id: None,
+                app_instance_id: inspection.plan.app_instance_id,
+                plan_fingerprint: inspection.plan.plan_fingerprint,
+            });
+        }
+
+        let idempotency_key = Self::internal_idempotency_key(
+            intent,
+            owner_user_id,
+            app_id,
+            pikg_digest,
+            inspection.plan.plan_fingerprint.as_str(),
+        );
+        if let Some(task) = self
+            .find_app_submit_replay(&principal, idempotency_key.as_str())
+            .await?
+        {
+            return self
+                .resume_internal_replay(
+                    &principal,
+                    owner_user_id,
+                    &inspection.plan.app_instance_id,
+                    inspection.plan.plan_fingerprint.as_str(),
+                    task,
+                    idempotency_key,
+                )
+                .await;
+        }
+
+        request.params["idempotency_key"] = Value::String(idempotency_key.clone());
+        request.params["plan"] = serde_json::to_value(&inspection.plan).map_err(|error| {
+            RPCErrors::ReasonError(format!("serialize internal install plan failed: {error}"))
+        })?;
+        request.params["approved_plan_fingerprint"] =
+            Value::String(inspection.plan.plan_fingerprint.clone());
+        self.submit_app(request, Some(&principal), intent.origin())
+            .await?;
+        let task = self
+            .find_app_submit_replay(&principal, idempotency_key.as_str())
+            .await?
+            .ok_or_else(|| {
+                RPCErrors::ReasonError(
+                    "apps.submit succeeded without a persisted install task".to_string(),
+                )
+            })?;
+        Ok(InternalInstallOutcome {
+            action: if installed.is_some() {
+                "upgrade".to_string()
+            } else {
+                "fresh_install".to_string()
+            },
+            task_id: Some(task.task_id),
+            app_instance_id: inspection.plan.app_instance_id,
+            plan_fingerprint: inspection.plan.plan_fingerprint,
+        })
+    }
+
+    pub(crate) async fn handle_apps_submit(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        self.submit_app(req, principal, AppSubmitOrigin::Rpc).await
+    }
+
+    /// Authoritative six-cell action matrix for first install/upgrade/satisfied. Every package is bound to the
+    /// plan the administrator approved before it is routed to its landing side (I1, S4).
+    pub(crate) async fn submit_app(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+        origin: AppSubmitOrigin,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let actor = if origin.is_internal() {
+            None
+        } else {
+            // before sudo: a password does not make the policy allowed
+            Self::requested_policy(&req, principal)?;
+            Some(crate::app_install_frontdoor::require_package_actor(
+                principal,
+                crate::app_install_frontdoor::PackageChange::COMMIT,
+            )?)
+        };
+        let approver = actor
+            .as_ref()
+            .map(crate::app_install_frontdoor::PackageActor::approver)
+            .unwrap_or_else(|| buckyos_api::PikgApprover {
+                approved_by: principal.owner_user_id.clone(),
+                acting_agent: None,
+            });
+        let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
+        let submitted_plan: Option<buckyos_api::InstallPlan> = req
+            .params
+            .get("plan")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                serde_json::from_value(value.clone())
+                    .map_err(|error| RPCErrors::ParseRequestError(format!("invalid plan: {error}")))
+            })
+            .transpose()?;
+        if let Some(task) = self
+            .find_app_submit_replay(principal, idempotency_key.as_str())
+            .await?
+        {
+            if !Self::app_submit_replay_matches(
+                &task,
+                &req,
+                principal,
+                idempotency_key.as_str(),
+                &submitted_plan,
+            )? {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::IdempotencyConflict,
+                    false,
+                    "idempotency key was already used for another immutable request",
+                )));
+            }
+            self.install_runner.spawn_run(task.task_id.clone());
+            return Ok(RPCResponse::new(
+                RPCResult::Success(json!({
+                    "action": "replay",
+                    "task_id": task.task_id,
+                    "phase": task.phase,
+                    "outcome": task.outcome,
+                })),
+                req.seq,
+            ));
+        }
+        if let Some(plan) = submitted_plan.as_ref() {
+            if plan.schema_version != buckyos_api::APP_INSTALL_SCHEMA_VERSION
+                || !plan.fingerprint_is_valid()
+            {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::PlanStale,
+                    false,
+                    "submitted plan schema or fingerprint is invalid",
+                )));
+            }
+        }
+
+        let mut facts = self.package_facts(&req, principal, origin).await?;
+        let submitted_task_type = match submitted_plan.as_ref().map(|plan| plan.plan_use) {
+            Some(buckyos_api::InstallPlanUse::Upgrade) => buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
+            _ => buckyos_api::TASK_DATA_TYPE_APP_INSTALL,
+        };
+        let mut inspection = self
+            .inspect_from_rpc(
+                &req,
+                principal,
+                submitted_task_type,
+                submitted_plan.as_ref().map(|plan| plan.task_id.clone()),
+                facts.policy,
+                Some(&facts.trust),
+            )
+            .await?;
+        facts.settle_identifier_trust(&inspection);
+        if actor.is_some() {
+            crate::app_install_frontdoor::require_package_actor(
+                principal,
+                crate::app_install_frontdoor::PackageChange::commit(facts.trust.risk_level),
+            )
+            .map_err(|error| crate::app_install_frontdoor::with_signing_hint(error, &facts.trust))?;
+        }
+        if let Some(plan) = submitted_plan.as_ref() {
+            if plan.plan_fingerprint != inspection.plan.plan_fingerprint {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::PlanStale,
+                    false,
+                    "submitted plan no longer matches authoritative source inspection",
+                )));
+            }
+        }
+        let approved_plan_fingerprint = Self::param_str(&req, "approved_plan_fingerprint");
+        let require_approval = |inspection: &buckyos_api::InstallInspection| {
+            if approved_plan_fingerprint.as_deref() != Some(inspection.plan.plan_fingerprint.as_str()) {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::PlanStale,
+                    false,
+                    "submit must bind the authoritative displayed plan fingerprint",
+                )));
+            }
+            Ok(())
+        };
+        match app_submit_route(inspection.plan.app_doc.get_app_type(), origin) {
+            AppSubmitRoute::Install => {}
+            AppSubmitRoute::RegisterAgentTemplate => {
+                require_approval(&inspection)?;
+                if let Some(reader) = facts.reader.as_deref() {
+                    let check = crate::app_install_frontdoor::agent_package_check(reader).await;
+                    if !check.ok {
+                        return Err(Self::install_error_to_rpc(
+                            buckyos_api::InstallError::new(
+                                buckyos_api::InstallStage::Inspect,
+                                buckyos_api::InstallErrorCode::InvalidPackage,
+                                false,
+                                "an Agent built from this template would not start (package_check_failed)",
+                            )
+                            .with_details(json!({ "package_check": check })),
+                        ));
+                    }
+                }
+                let installed = Self::installed_version(
+                    buckyos_api::PikgLandingKind::AgentTemplate,
+                    &inspection,
+                )
+                .await?;
+                let decision =
+                    Self::version_rule(installed.as_ref(), &inspection, facts.version_options(origin))
+                        .map_err(|rejection| {
+                            Self::install_error_to_rpc(
+                                crate::app_install_frontdoor::version_rejection_error(&rejection),
+                            )
+                        })?;
+                let record = facts.record(&inspection, &approver, Some(decision));
+                let mut result = self
+                    .register_agent_template(&req, principal, &inspection, &record)
+                    .await?;
+                result["version_decision"] = json!(decision);
+                if decision != buckyos_api::pikg_trust::PikgVersionDecision::Satisfied {
+                    result["proof_id"] = json!(
+                        Self::record_landing(
+                            &self.app_installer,
+                            &record,
+                            buckyos_api::PikgLandingKind::AgentTemplate,
+                            facts.reader.as_deref(),
+                        )
+                        .await
+                    );
+                }
+                return Ok(RPCResponse::new(RPCResult::Success(result), req.seq));
+            }
+            AppSubmitRoute::RegisterAiwsPackage => {
+                require_approval(&inspection)?;
+                let mut result = self
+                    .register_aiws_package(&req, principal, &inspection, &facts.source, &approver)
+                    .await?;
+                if result.get("action").and_then(Value::as_str) != Some("satisfied") {
+                    let record = facts.record(&inspection, &approver, None);
+                    result["proof_id"] = json!(
+                        Self::record_landing(
+                            &self.app_installer,
+                            &record,
+                            buckyos_api::PikgLandingKind::Aiws,
+                            facts.reader.as_deref(),
+                        )
+                        .await
+                    );
+                }
+                return Ok(RPCResponse::new(RPCResult::Success(result), req.seq));
+            }
+            AppSubmitRoute::Reject => {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::ConfigBlocked,
+                    false,
+                    "Agent templates and AI Workspace control packages are not pre-installed as Apps, cannot be rolled back or reconfigured as Apps, and Agent runtime installs must be Agent Apps",
+                )));
+            }
+            AppSubmitRoute::RejectExtTools => {
+                let denied = buckyos_api::AdmissionDenied::ExtToolsPackage;
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::UnsupportedTarget,
+                    false,
+                    format!("{denied} ({}); import it with ext_tools.import", denied.code()),
+                )));
+            }
+            AppSubmitRoute::RejectAgentSkills => {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::UnsupportedTarget,
+                    false,
+                    "a skill package is installed on one Agent with that Agent's skills.install_plan and skills.install",
+                )));
+            }
+        }
+        // The product edition decides what may be added, by who asks: users
+        // add static web apps and their own Deno script apps to Lite, only
+        // the product its script apps and only Agent creation its Agent App.
+        let product = crate::product::current_product().await?;
+        let own_script = crate::product::own_script_facts(
+            &product,
+            &inspection.plan.app_doc,
+            &inspection.plan.owner_user_id,
+            None,
+        )
+        .await?;
+        if let Err(denied) = product.admit_app_with(
+            &inspection.plan.app_doc,
+            origin.admission(),
+            own_script.facts(),
+        ) {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::UnsupportedTarget,
+                false,
+                format!("{denied} ({})", denied.code()),
+            )));
+        }
+        let installed = Self::find_spec_for_inspection(&inspection).await?;
+        if submitted_plan.is_none() && installed.is_some() {
+            inspection = self
+                .inspect_from_rpc(
+                    &req,
+                    principal,
+                    buckyos_api::TASK_DATA_TYPE_APP_UPDATE,
+                    None,
+                    facts.policy,
+                    Some(&facts.trust),
+                )
+                .await?;
+        }
+        let installed_version = installed.as_ref().map(|spec| buckyos_api::PikgInstalledVersion {
+            version: spec.app_doc.version.clone(),
+            app_doc_object_id: spec.deployment.app_doc_object_id.to_string(),
+        });
+        let decision = if origin.is_internal() {
+            None
+        } else {
+            Some(
+                Self::version_rule(installed_version.as_ref(), &inspection, facts.version_options(origin))
+                    .map_err(|rejection| {
+                        Self::install_error_to_rpc(
+                            crate::app_install_frontdoor::version_rejection_error(&rejection),
+                        )
+                    })?,
+            )
+        };
+        let expected = match origin {
+            AppSubmitOrigin::Rollback => Some(buckyos_api::pikg_trust::PikgVersionDecision::RollbackToPrevious),
+            AppSubmitOrigin::Reconfigure => Some(buckyos_api::pikg_trust::PikgVersionDecision::Satisfied),
+            _ => None,
+        };
+        if expected.is_some() && decision != expected {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::PlanNotApplicable,
+                false,
+                format!(
+                    "this package is not what {} expects (rule 4 says {decision:?})",
+                    if origin == AppSubmitOrigin::Rollback { "going back to the previous version" } else { "reconfiguring the installed version" }
+                ),
+            )));
+        }
+        let mut installed_document_version = None;
+        if let Some(spec) = installed.as_ref() {
+            let record_key =
+                buckyos_api::install_record_key(spec.owner_user_id.as_str(), spec.app_id());
+            let client = get_buckyos_api_runtime()?
+                .get_system_config_client()
+                .await?;
+            if let Ok(value) = client.get(&record_key).await {
+                let record: buckyos_api::InstallRecord = serde_json::from_str(&value.value)
+                    .map_err(|error| {
+                        RPCErrors::ReasonError(format!("invalid install record: {error}"))
+                    })?;
+                installed_document_version = record.resolution.document_version;
+            }
+        }
+        let rollback = origin == AppSubmitOrigin::Rollback;
+        let mut action = decide_app_submit_action(
+            submitted_plan.as_ref().map(|plan| plan.plan_use),
+            installed
+                .as_ref()
+                .map(|spec| &spec.deployment.app_doc_object_id),
+            &inspection.plan.app.object_id,
+            installed_document_version.filter(|_| !rollback),
+            inspection.plan.resolution.document_version.filter(|_| !rollback),
+        )
+        .map_err(Self::install_error_to_rpc)?;
+        if origin == AppSubmitOrigin::Reconfigure && action == AppSubmitAction::Satisfied {
+            action = AppSubmitAction::Upgrade;
+        }
+        if action == AppSubmitAction::Satisfied {
+            return Ok(RPCResponse::new(
+                RPCResult::Success(serde_json::json!({
+                    "action": "satisfied",
+                    "task_id": null,
+                    "app_instance_id": inspection.plan.app_instance_id,
+                    "app_doc_object_id": inspection.plan.app.object_id,
+                    "version_decision": decision,
+                })),
+                req.seq,
+            ));
+        }
+
+        require_approval(&inspection)?;
+        if !inspection.status.readiness.config.is_ready() {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::ConfigBlocked,
+                false,
+                inspection.status.config_issues.join("; "),
+            )));
+        }
+        let mutation_key = Self::acquire_app_mutation(
+            &inspection.plan.app_instance_id,
+            principal.username.as_str(),
+            principal.authenticated_app_id.as_str(),
+            idempotency_key.as_str(),
+        )
+        .await?;
+        let mut task_options = Self::merged_install_options(&req)?;
+        if let Some(options) = task_options.as_object_mut() {
+            options.insert(buckyos_api::INSTALL_OPTION_TRUST.to_string(), json!(facts.trust));
+            options.insert(buckyos_api::INSTALL_OPTION_SOURCE.to_string(), json!(facts.source));
+            if actor.is_some() {
+                options.insert(buckyos_api::INSTALL_OPTION_APPROVER.to_string(), json!(approver));
+            }
+            if let Some(decision) = decision {
+                options.insert(buckyos_api::INSTALL_OPTION_VERSION_DECISION.to_string(), json!(decision));
+            }
+        }
+        let task_result = if action == AppSubmitAction::FreshInstall {
+            let request = buckyos_api::AppInstallTaskRequest {
+                source: Self::parse_install_source(&req)?,
+                creator_user_id: principal.username.clone(),
+                creator_app_id: principal.authenticated_app_id.clone(),
+                owner_user_id: inspection.plan.owner_user_id.clone(),
+                idempotency_key: idempotency_key.clone(),
+                submitted_plan: Some(inspection.plan.clone()),
+                approved_plan_fingerprint,
+                policy: facts.policy,
+                options: Some(task_options.clone()),
+            };
+            self.install_engine
+                .create_install_task(request, inspection.plan.app.show_name.as_str())
+                .await
+        } else {
+            let request = buckyos_api::AppUpdateTaskRequest {
+                source: Self::parse_install_source(&req)?,
+                creator_user_id: principal.username.clone(),
+                creator_app_id: principal.authenticated_app_id.clone(),
+                owner_user_id: inspection.plan.owner_user_id.clone(),
+                idempotency_key: idempotency_key.clone(),
+                submitted_plan: Some(inspection.plan.clone()),
+                approved_plan_fingerprint,
+                policy: facts.policy,
+                options: Some(task_options),
+            };
+            self.install_engine
+                .create_update_task(request, inspection.plan.app.show_name.as_str())
+                .await
+        };
+        let task_id = match task_result {
+            Ok(task_id) => task_id,
+            Err(error) => {
+                Self::release_app_mutation_key(&mutation_key).await;
+                return Err(Self::install_error_to_rpc(error));
+            }
+        };
+        Self::bind_app_mutation_task(&mutation_key, task_id.as_str()).await?;
+        self.install_runner.spawn_run(task_id.clone());
+        let action = match action {
+            AppSubmitAction::FreshInstall => "fresh_install",
+            AppSubmitAction::Upgrade => "upgrade",
+            AppSubmitAction::Satisfied => unreachable!(),
+        };
         Ok(RPCResponse::new(
             RPCResult::Success(serde_json::json!({
-                "task_id": task_id.to_string(),
+                "action": action,
+                "task_id": task_id,
+                "app_instance_id": inspection.plan.app_instance_id,
+                "plan_fingerprint": inspection.plan.plan_fingerprint,
+                "version_decision": decision,
             })),
+            req.seq,
+        ))
+    }
+
+    /// L1 for a landing side the front door completes itself: the `installed` action in this Zone's Repo.
+    /// Best effort: the package is installed whether or not the Repo answers.
+    async fn record_landing(
+        installer: &AppInstaller,
+        record: &buckyos_api::pikg_trust::PikgInstallRecord,
+        landing: buckyos_api::PikgLandingKind,
+        reader: Option<&crate::pikg::PikgReader>,
+    ) -> Option<String> {
+        let repo = installer.repo_client().await.ok()?;
+        let base_on = match reader {
+            Some(reader) => crate::app_install_frontdoor::store_attached_proofs(&repo, reader).await,
+            None => None,
+        };
+        match buckyos_api::record_install_action(&repo, &record.approved_by, record, landing, base_on).await {
+            Ok(proof_id) => Some(proof_id),
+            Err(error) => {
+                warn!("record the installed action of {} {}: {error}", record.app_id, record.version);
+                None
+            }
+        }
+    }
+
+    fn parse_task_id(req: &RPCRequest) -> Result<String, RPCErrors> {
+        let raw = Self::require_param_str(req, "task_id")?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(RPCErrors::ParseRequestError("invalid empty task_id".into()));
+        }
+        Ok(trimmed.to_string())
+    }
+
+    /// Rule A for approving or retrying an install task: an Agent is measured by the task's risk level.
+    async fn task_actor(
+        &self,
+        principal: &RpcAuthPrincipal,
+        task_id: &str,
+    ) -> Result<crate::app_install_frontdoor::PackageActor, RPCErrors> {
+        use crate::app_install_frontdoor::{require_package_actor, task_risk, PackageChange};
+        let actor = require_package_actor(principal, PackageChange::COMMIT)?;
+        if actor.acting_agent.is_some() {
+            let status = self
+                .install_engine
+                .status(task_id, principal.username.as_str(), Self::principal_is_admin(principal))
+                .await
+                .map_err(Self::install_error_to_rpc)?;
+            require_package_actor(principal, PackageChange::commit(task_risk(&status, actor.kind)))?;
+        }
+        Ok(actor)
+    }
+
+    /// The rule-3 record of an installed App (`None` when it was not installed by the App Installer or before
+    /// records were kept).
+    pub(crate) async fn installed_pikg_record(
+        spec: &AppServiceSpec,
+    ) -> Result<Option<buckyos_api::pikg_trust::PikgInstallRecord>, RPCErrors> {
+        let key = buckyos_api::install_record_key(spec.owner_user_id.as_str(), spec.app_id());
+        let client = get_buckyos_api_runtime()?.get_system_config_client().await?;
+        match client.get(&key).await {
+            Ok(value) => Ok(serde_json::from_str::<buckyos_api::InstallRecord>(&value.value)
+                .ok()
+                .and_then(|record| record.pikg)),
+            Err(SystemConfigError::KeyNotFound(_)) => Ok(None),
+            Err(error) => Err(RPCErrors::ReasonError(error.to_string())),
+        }
+    }
+
+    /// apps.install.confirm { task_id, plan_fingerprint }
+    pub(crate) async fn handle_apps_install_confirm(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let task_id = Self::parse_task_id(&req)?;
+        let actor = self.task_actor(principal, &task_id).await?;
+        let plan_fingerprint = Self::require_param_str(&req, "plan_fingerprint")?;
+
+        self.install_engine
+            .confirm(
+                &task_id,
+                actor.owner_user_id.as_str(),
+                Self::principal_is_admin(principal),
+                plan_fingerprint.as_str(),
+                actor.acting_agent.as_deref(),
+            )
+            .await
+            .map_err(Self::install_error_to_rpc)?;
+        self.install_runner.spawn_run(task_id.clone());
+        Ok(RPCResponse::new(
+            RPCResult::Success(serde_json::json!({ "task_id": task_id.to_string() })),
+            req.seq,
+        ))
+    }
+
+    /// apps.install.retry { task_id }
+    pub(crate) async fn handle_apps_install_retry(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let task_id = Self::parse_task_id(&req)?;
+        self.task_actor(principal, &task_id).await?;
+        let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
+        let retry_task_id = self
+            .install_engine
+            .retry(
+                &task_id,
+                principal.username.as_str(),
+                Self::principal_is_admin(principal),
+                principal.authenticated_app_id.as_str(),
+                idempotency_key.as_str(),
+            )
+            .await
+            .map_err(Self::install_error_to_rpc)?;
+        self.install_runner.spawn_run(retry_task_id.clone());
+        Ok(RPCResponse::new(
+            RPCResult::Success(serde_json::json!({
+                "task_id": retry_task_id,
+                "retry_of": task_id,
+            })),
+            req.seq,
+        ))
+    }
+
+    /// apps.install.cancel { task_id }
+    pub(crate) async fn handle_apps_install_cancel(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let task_id = Self::parse_task_id(&req)?;
+        let force = match req.params.get("force") {
+            None => false,
+            Some(Value::Bool(force)) => *force,
+            Some(_) => {
+                return Err(RPCErrors::ParseRequestError(
+                    "force must be a boolean".to_string(),
+                ))
+            }
+        };
+        let outcome = self
+            .install_engine
+            .cancel(
+                &task_id,
+                principal.username.as_str(),
+                principal.authenticated_app_id.as_str(),
+                Self::principal_is_admin(principal),
+                force,
+            )
+            .await
+            .map_err(Self::install_error_to_rpc)?;
+        Ok(RPCResponse::new(
+            RPCResult::Success(
+                serde_json::json!({ "task_id": task_id, "task_phase": "Terminal", "task_outcome": "Canceled", "mutation_released": true, "cleanup_pending": outcome.cleanup_pending }),
+            ),
+            req.seq,
+        ))
+    }
+
+    /// apps.install.model_failures {}: failed model App installations to retry or abandon (an administrator sees
+    /// every user's).
+    pub(crate) async fn handle_apps_install_model_failures(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let creator = (!Self::principal_is_admin(principal)).then_some(principal.username.as_str());
+        let failures = crate::model_apps::model_install_failures(creator)
+            .await
+            .map_err(RPCErrors::ReasonError)?;
+        Ok(RPCResponse::new(
+            RPCResult::Success(serde_json::json!({ "failures": failures })),
+            req.seq,
+        ))
+    }
+
+    /// apps.install.abandon { task_id }: gives up a failed model App installation and releases its weights.
+    pub(crate) async fn handle_apps_install_abandon(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let task_id = Self::parse_task_id(&req)?;
+        let view = self
+            .install_engine
+            .store()
+            .load(&task_id)
+            .await
+            .map_err(Self::install_error_to_rpc)?;
+        if view.user_id != principal.username && !Self::principal_is_admin(principal) {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Resolve,
+                buckyos_api::InstallErrorCode::InvalidRequest,
+                false,
+                format!("task {task_id} belongs to another user"),
+            )));
+        }
+        let data: buckyos_api::AppInstallTaskData = serde_json::from_value(view.data.clone())
+            .map_err(|error| RPCErrors::ReasonError(format!("task {task_id} is not an install task: {error}")))?;
+        let released = crate::model_apps::abandon_failed_install(&view, &data)
+            .await
+            .map_err(Self::install_error_to_rpc)?;
+        Ok(RPCResponse::new(
+            RPCResult::Success(serde_json::json!({ "ok": true, "task_id": task_id, "released": released })),
             req.seq,
         ))
     }
@@ -2405,15 +3947,107 @@ impl ControlPanelServer {
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        let app_id = Self::require_param_str(&req, "app_id")?;
-        let user_id = Self::resolve_target_user_id(&req, principal);
-        let remove_data = Self::param_bool(&req, "remove_data")
-            .or_else(|| Self::param_bool(&req, "is_remove_data"))
-            .unwrap_or(false);
-        let task_id = self
+        let selector = Self::app_selector_from_req(&req)?;
+        let data_disposition = match Self::param_str(&req, "data_disposition").as_deref() {
+            Some("retain") => AppDataDisposition::Retain,
+            Some("delete") => AppDataDisposition::Delete,
+            _ => {
+                return Err(RPCErrors::ParseRequestError(
+                    "data_disposition must be `retain` or `delete`".to_string(),
+                ))
+            }
+        };
+        // Rule A: deleting the App's data always needs the owner's password; otherwise an Agent is measured by
+        // the risk level recorded at install (below, once the installation is known).
+        crate::app_install_frontdoor::require_package_actor(
+            principal,
+            if data_disposition == AppDataDisposition::Delete {
+                crate::app_install_frontdoor::PackageChange {
+                    sudo: true,
+                    agent: crate::app_install_frontdoor::AgentGate::Password("deleting an App's data"),
+                }
+            } else {
+                crate::app_install_frontdoor::PackageChange::COMMIT
+            },
+        )?;
+        let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
+        let requested_owner = Self::requested_app_owner(&req, principal, selector.as_str());
+        if let Some(task) = self
+            .find_app_submit_replay(principal, idempotency_key.as_str())
+            .await?
+        {
+            let matches = if task.schema_id == APP_UNINSTALL_TASK_SCHEMA_ID {
+                let data: AppUninstallTaskData = serde_json::from_value(task.input.clone())
+                    .map_err(|error| {
+                        RPCErrors::ReasonError(format!("invalid uninstall task input: {error}"))
+                    })?;
+                data.request.selector == selector
+                    && data.request.app_instance_id.owner_user_id() == requested_owner
+                    && data.request.creator_user_id == principal.username
+                    && data.request.creator_app_id == principal.authenticated_app_id
+                    && data.request.idempotency_key == idempotency_key
+                    && data.request.data_disposition == data_disposition
+            } else {
+                false
+            };
+            if !matches {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::IdempotencyConflict,
+                    false,
+                    "idempotency key was already used for another immutable request",
+                )));
+            }
+            self.app_installer
+                .spawn_lifecycle_task(task.task_id.clone());
+            return Ok(RPCResponse::new(
+                RPCResult::Success(json!({
+                    "action": "replay",
+                    "task_id": task.task_id,
+                    "phase": task.phase,
+                    "outcome": task.outcome,
+                })),
+                req.seq,
+            ));
+        }
+        let installation = self.resolve_app_selector(&req, principal).await?;
+        let spec = installation.spec;
+        Self::require_app_lifecycle_scope(principal, &spec)?;
+        if crate::app_install_frontdoor::session_agent(principal).is_some() {
+            crate::app_install_frontdoor::require_package_actor(
+                principal,
+                crate::app_install_frontdoor::PackageChange::recorded(
+                    Self::installed_pikg_record(&spec).await?.as_ref(),
+                ),
+            )?;
+        }
+        let mutation_key = Self::acquire_app_mutation(
+            &spec.app_instance_id,
+            principal.username.as_str(),
+            principal.authenticated_app_id.as_str(),
+            idempotency_key.as_str(),
+        )
+        .await?;
+        let task_id = match self
             .app_installer
-            .uninstall_app(app_id.as_str(), Some(user_id.as_str()), remove_data)
-            .await?;
+            .uninstall_app(
+                &spec,
+                selector.as_str(),
+                data_disposition,
+                principal.username.as_str(),
+                principal.authenticated_app_id.as_str(),
+                idempotency_key.as_str(),
+            )
+            .await
+        {
+            Ok(task_id) => task_id,
+            Err(error) => {
+                Self::release_app_mutation_key(&mutation_key).await;
+                return Err(error);
+            }
+        };
+        Self::bind_app_mutation_task(&mutation_key, task_id.as_str()).await?;
+        self.app_installer.spawn_lifecycle_task(task_id.clone());
 
         Ok(RPCResponse::new(
             RPCResult::Success(serde_json::json!({
@@ -2428,21 +4062,8 @@ impl ControlPanelServer {
         req: RPCRequest,
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
-        let principal = Self::require_rpc_principal(principal)?;
-        let app_id = Self::require_param_str(&req, "app_id")?;
-        let user_id = Self::resolve_target_user_id(&req, principal);
-        let task_id = self
-            .app_installer
-            .start_app(app_id.as_str(), Some(user_id.as_str()))
-            .await?;
-
-        Ok(RPCResponse::new(
-            RPCResult::Success(serde_json::json!({
-                "ok": true,
-                "task_id": task_id.to_string(),
-            })),
-            req.seq,
-        ))
+        self.handle_apps_lifecycle(req, principal, AppLifecycleAction::Start)
+            .await
     }
 
     pub(crate) async fn handle_apps_stop(
@@ -2450,269 +4071,212 @@ impl ControlPanelServer {
         req: RPCRequest,
         principal: Option<&RpcAuthPrincipal>,
     ) -> Result<RPCResponse, RPCErrors> {
+        self.handle_apps_lifecycle(req, principal, AppLifecycleAction::Stop)
+            .await
+    }
+
+    pub(crate) async fn handle_apps_restart(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        self.handle_apps_lifecycle(req, principal, AppLifecycleAction::Restart)
+            .await
+    }
+
+    async fn handle_apps_lifecycle(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+        action: AppLifecycleAction,
+    ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
-        let app_id = Self::require_param_str(&req, "app_id")?;
-        let user_id = Self::resolve_target_user_id(&req, principal);
-        self.app_installer
-            .stop_app(app_id.as_str(), Some(user_id.as_str()))
-            .await?;
+        let selector = Self::app_selector_from_req(&req)?;
+        let restart_strategy = match Self::param_str(&req, "restart_strategy").as_deref() {
+            None | Some("recreate") => RestartStrategy::Recreate,
+            Some("rolling") => {
+                return Err(RPCErrors::ReasonError(
+                    "rolling restart is not supported by the current deployment strategy"
+                        .to_string(),
+                ))
+            }
+            Some(other) => {
+                return Err(RPCErrors::ParseRequestError(format!(
+                    "invalid restart_strategy `{other}`"
+                )))
+            }
+        };
+        let idempotency_key = Self::require_param_str(&req, "idempotency_key")?;
+        let requested_owner = Self::requested_app_owner(&req, principal, selector.as_str());
+        if let Some(task) = self
+            .find_app_submit_replay(principal, idempotency_key.as_str())
+            .await?
+        {
+            let matches = if task.schema_id == APP_START_TASK_SCHEMA_ID {
+                let data: AppStartTaskData =
+                    serde_json::from_value(task.input.clone()).map_err(|error| {
+                        RPCErrors::ReasonError(format!("invalid lifecycle task input: {error}"))
+                    })?;
+                data.request.selector == selector
+                    && data.request.app_instance_id.owner_user_id() == requested_owner
+                    && data.request.creator_user_id == principal.username
+                    && data.request.creator_app_id == principal.authenticated_app_id
+                    && data.request.idempotency_key == idempotency_key
+                    && data.request.action == action
+                    && data.request.restart_strategy == restart_strategy
+            } else {
+                false
+            };
+            if !matches {
+                return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Inspect,
+                    buckyos_api::InstallErrorCode::IdempotencyConflict,
+                    false,
+                    "idempotency key was already used for another immutable request",
+                )));
+            }
+            self.app_installer
+                .spawn_lifecycle_task(task.task_id.clone());
+            return Ok(RPCResponse::new(
+                RPCResult::Success(json!({
+                    "action": "replay",
+                    "task_id": task.task_id,
+                    "phase": task.phase,
+                    "outcome": task.outcome,
+                })),
+                req.seq,
+            ));
+        }
+        let installation = self.resolve_app_selector(&req, principal).await?;
+        let spec = installation.spec;
+        Self::require_app_lifecycle_scope(principal, &spec)?;
+        let mutation_key = Self::acquire_app_mutation(
+            &spec.app_instance_id,
+            principal.username.as_str(),
+            principal.authenticated_app_id.as_str(),
+            idempotency_key.as_str(),
+        )
+        .await?;
+        let task_id = match self
+            .app_installer
+            .lifecycle_app(
+                &spec,
+                selector.as_str(),
+                action,
+                restart_strategy,
+                principal.username.as_str(),
+                principal.authenticated_app_id.as_str(),
+                idempotency_key.as_str(),
+            )
+            .await
+        {
+            Ok(task_id) => task_id,
+            Err(error) => {
+                Self::release_app_mutation_key(&mutation_key).await;
+                return Err(error);
+            }
+        };
+        Self::bind_app_mutation_task(&mutation_key, task_id.as_str()).await?;
+        self.app_installer.spawn_lifecycle_task(task_id.clone());
 
         Ok(RPCResponse::new(
-            RPCResult::Success(serde_json::json!({ "ok": true })),
+            RPCResult::Success(serde_json::json!({
+                "task_id": task_id.to_string(),
+                "action": action,
+                "app_instance_id": spec.app_instance_id,
+            })),
             req.seq,
         ))
     }
 }
 
 #[cfg(test)]
-mod tests {
+#[path = "app_installer_submit_action_tests.rs"]
+mod submit_action_tests;
+
+#[cfg(test)]
+mod instance_wait_tests {
     use super::*;
-    use name_lib::DID;
+    use crate::test_system_config::TestSystemConfig;
+    use buckyos_api::{AppId, DeploymentHealth, DeploymentIdentity};
+    use ndn_lib::NamedObject;
 
-    fn test_installer() -> AppInstaller {
-        AppInstaller::new()
-    }
-
-    fn test_owner() -> DID {
-        DID::from_str("did:bns:tester").expect("parse test did")
-    }
-
-    fn build_web_template() -> AppDoc {
-        AppDoc::builder(AppType::Web, "demo_web", "0.1.0", "tester", &test_owner())
-            .web_pkg(SubPkgDesc::new("demo_web-web#0.1.0"))
+    fn model_spec() -> AppServiceSpec {
+        let owner = name_lib::DID::new("bns", "buckyos");
+        let mut desc = SubPkgDesc::new("all.model.tiny-q8-0.buckyos.bns.did#1.0.0");
+        desc.pkg_objid = Some(ObjId::new_by_raw("pkg".into(), vec![1; 32]));
+        let app_doc = AppDoc::builder(AppType::Model, "tiny-q8-0", "1.0.0", "buckyos", &owner)
+            .other_pkg(buckyos_api::MODEL_SUB_PKG_KEY, desc)
             .build()
-            .expect("build web template")
-    }
-
-    fn build_agent_template() -> AppDoc {
-        AppDoc::builder(
-            AppType::Agent,
-            "demo_agent",
-            "0.1.0",
-            "tester",
-            &test_owner(),
-        )
-        .agent_pkg(SubPkgDesc::new("demo_agent-agent#0.1.0"))
-        .build()
-        .expect("build agent template")
-    }
-
-    fn build_appservice_template() -> AppDoc {
-        AppDoc::builder(
-            AppType::AppService,
-            "demo_service",
-            "0.1.0",
-            "tester",
-            &test_owner(),
-        )
-        .amd64_docker_image(
-            SubPkgDesc::new("demo_service-img-amd64#0.1.0")
-                .docker_image_name("buckyos/demo_service:0.1.0-amd64"),
-        )
-        .aarch64_docker_image(
-            SubPkgDesc::new("demo_service-img-aarch64#0.1.0")
-                .docker_image_name("buckyos/demo_service:0.1.0-aarch64"),
-        )
-        .build()
-        .expect("build appservice template")
-    }
-
-    fn temp_test_dir(prefix: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("{}-{}", prefix, Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
-    }
-
-    #[test]
-    fn publish_example_builds_web_sub_pkg_meta_and_final_app_doc() {
-        let installer = test_installer();
-        let template = build_web_template();
-        let web_desc = template.pkg_list.web.clone().expect("web pkg");
-        let web_file = FileObject::new(
-            "demo_web-web.tar.gz".to_string(),
-            321,
-            "chunk:demo-web-content".to_string(),
-        );
-
-        let sub_pkg_meta = installer
-            .build_sub_pkg_meta(&template, &web_desc, web_file.clone())
-            .expect("build sub pkg meta");
-        let sub_pkg_objid = sub_pkg_meta.gen_obj_id().0;
-        let final_doc = AppInstaller::build_final_app_doc_for_publish(
-            &template,
-            None,
-            &[("web".to_string(), web_desc.clone(), sub_pkg_objid.clone())],
-        )
-        .expect("build final app doc");
-
-        println!(
-            "web_sub_pkg_meta = {}",
-            serde_json::to_string_pretty(&sub_pkg_meta).expect("serialize sub pkg meta")
-        );
-        println!(
-            "web_final_app_doc = {}",
-            serde_json::to_string_pretty(&final_doc).expect("serialize final app doc")
-        );
-
-        assert_eq!(sub_pkg_meta.name, "demo_web-web");
-        assert_eq!(sub_pkg_meta.version, "0.1.0");
-        assert_eq!(sub_pkg_meta.size, 321);
-        assert_eq!(sub_pkg_meta.content, "chunk:demo-web-content");
-
-        assert_eq!(final_doc._base.size, 0);
-        assert!(final_doc._base.content.is_empty());
-        assert_eq!(
-            final_doc
-                .pkg_list
-                .web
-                .as_ref()
-                .and_then(|desc| desc.pkg_objid.clone()),
-            Some(sub_pkg_objid)
-        );
-        assert_eq!(
-            final_doc
-                .pkg_list
-                .web
-                .as_ref()
-                .and_then(|desc| desc.source_url.clone()),
-            None
-        );
-    }
-
-    #[test]
-    fn publish_example_appservice_can_degenerate_to_pure_meta() {
-        let installer = test_installer();
-        let template = build_appservice_template();
-        let empty_dir = temp_test_dir("appservice-pure-meta");
-
-        let scan_plan = installer
-            .scan_publish_sources(AppType::AppService, &empty_dir, &template)
-            .expect("scan pure meta appservice");
-        assert!(scan_plan.app_bundle.is_none());
-        assert!(scan_plan.sub_pkgs.is_empty());
-
-        let final_doc =
-            AppInstaller::build_final_app_doc_for_publish(&template, None, &[]).expect("final doc");
-
-        println!(
-            "appservice_pure_meta_app_doc = {}",
-            serde_json::to_string_pretty(&final_doc).expect("serialize pure meta appdoc")
-        );
-
-        assert!(final_doc._base.content.is_empty());
-        assert_eq!(final_doc._base.size, 0);
-        assert_eq!(
-            final_doc
-                .pkg_list
-                .amd64_docker_image
-                .as_ref()
-                .and_then(|desc| desc.docker_image_name.clone()),
-            Some("buckyos/demo_service:0.1.0-amd64".to_string())
-        );
-        assert_eq!(
-            final_doc
-                .pkg_list
-                .amd64_docker_image
-                .as_ref()
-                .and_then(|desc| desc.pkg_objid.clone()),
-            None
-        );
-
-        let _ = std::fs::remove_dir_all(empty_dir);
-    }
-
-    #[test]
-    fn publish_example_appservice_fixed_tar_layout_is_detected() {
-        let installer = test_installer();
-        let template = build_appservice_template();
-        let dir = temp_test_dir("appservice-fixed-layout");
-        std::fs::write(dir.join("amd64_docker_image.tar"), b"fake docker tar")
-            .expect("write amd64 tar");
-
-        let scan_plan = installer
-            .scan_publish_sources(AppType::AppService, &dir, &template)
-            .expect("scan appservice");
-
-        println!(
-            "appservice_scanned_sub_pkg_count = {}",
-            scan_plan.sub_pkgs.len()
-        );
-
-        assert!(scan_plan.app_bundle.is_none());
-        assert_eq!(scan_plan.sub_pkgs.len(), 1);
-        assert_eq!(scan_plan.sub_pkgs[0].key, "amd64_docker_image");
-        match &scan_plan.sub_pkgs[0].source {
-            PackageSource::File {
-                path,
-                packaged_name,
-            } => {
-                assert_eq!(path, &dir.join("amd64_docker_image.tar"));
-                assert_eq!(packaged_name.as_deref(), Some("demo_service.tar"));
-            }
-            other => panic!("unexpected source: {:?}", std::mem::discriminant(other)),
+            .unwrap();
+        let app_instance_id = AppInstanceId::new(AppId::from_app_did(app_doc.app_did()).unwrap(), "alice").unwrap();
+        AppServiceSpec {
+            app_instance_id: app_instance_id.clone(),
+            app_did: app_doc.app_did().clone(),
+            deployment: DeploymentIdentity {
+                app_instance_id,
+                task_id: "install-1".into(),
+                app_doc_object_id: app_doc.gen_obj_id().0,
+                spec_generation: 1,
+                pikg_digest: None,
+            },
+            app_doc,
+            app_name: "tiny-q8-0".into(),
+            app_host_name: "tiny-q8-0".into(),
+            app_index: 12,
+            owner_user_id: "alice".into(),
+            permission: Vec::new(),
+            selected_components: Vec::new(),
+            packages: Vec::new(),
+            enable: true,
+            expected_instance_count: 1,
+            state: ServiceState::Stopped,
+            spec_config: buckyos_api::ServiceSpecConfig::default(),
+            model: None,
         }
-
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn publish_example_agent_skills_is_rejected() {
-        let installer = test_installer();
-        let template = AppDoc::builder(
-            AppType::Agent,
-            "demo_agent_skills",
-            "0.1.0",
-            "tester",
-            &test_owner(),
-        )
-        .agent_pkg(SubPkgDesc::new("demo_agent_skills-agent#0.1.0"))
-        .agent_skills_pkg(SubPkgDesc::new("demo_agent_skills-skills#0.1.0"))
-        .build()
-        .expect("build agent template with skills");
-        let dir = temp_test_dir("agent-skills-rejected");
-        std::fs::write(dir.join("prompt.md"), "hello").expect("write prompt");
-
-        let error = match installer.scan_publish_sources(AppType::Agent, &dir, &template) {
-            Ok(_) => panic!("agent skills should be rejected"),
-            Err(error) => error,
-        };
-        assert!(error.to_string().contains("agent_skills"));
-
-        let _ = std::fs::remove_dir_all(dir);
+    fn report(spec: &AppServiceSpec, state: ServiceInstanceState) -> ServiceInstanceReportInfo {
+        let now = buckyos_get_unix_timestamp();
+        ServiceInstanceReportInfo {
+            node_id: "ood1".into(),
+            node_did: name_lib::DID::new("bns", "ood1"),
+            state,
+            service_ports: HashMap::new(),
+            last_update_time: now,
+            start_time: 0,
+            pid: 0,
+            deployment: Some(spec.deployment.clone()),
+            instance_epoch: "epoch".into(),
+            node_session_id: "session".into(),
+            observed_at: now,
+            expires_at: now + 600,
+            health: DeploymentHealth::Unknown,
+            deployment_error: None,
+        }
     }
 
-    #[test]
-    fn publish_example_agent_sub_pkg_meta_can_be_viewed_locally() {
-        let installer = test_installer();
-        let template = build_agent_template();
-        let agent_desc = template.pkg_list.agent.clone().expect("agent pkg");
-        let agent_file = FileObject::new(
-            "demo_agent-agent.tar.gz".to_string(),
-            512,
-            "chunk:demo-agent-content".to_string(),
-        );
-
-        let sub_pkg_meta = installer
-            .build_sub_pkg_meta(&template, &agent_desc, agent_file.clone())
-            .expect("build agent sub pkg meta");
-        let final_doc = AppInstaller::build_final_app_doc_for_publish(
-            &template,
-            None,
-            &[("agent".to_string(), agent_desc, sub_pkg_meta.gen_obj_id().0)],
+    /// U3: right after the installation the node downloads the engine in the background; uninstalling then must not
+    /// wait for that download (the removal cancels it), but it still waits for a running engine.
+    #[tokio::test]
+    async fn uninstalling_a_deploying_model_instance_does_not_time_out() {
+        let config = TestSystemConfig::start().await;
+        let spec = model_spec();
+        let key = format!("services/{}/instances/ood1", spec.app_instance_id());
+        config.put(&key, &report(&spec, ServiceInstanceState::Deploying));
+        let client = config.client();
+        let (interval, timeout) = (Duration::from_millis(50), Duration::from_millis(500));
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            AppInstaller::wait_for_instances_removed_in(&client, &spec, interval, timeout),
         )
-        .expect("build agent final doc");
+        .await
+        .expect("the wait returns")
+        .expect("a deploying model instance runs nothing");
 
-        println!(
-            "agent_sub_pkg_meta = {}",
-            serde_json::to_string_pretty(&sub_pkg_meta).expect("serialize agent sub meta")
-        );
-        println!(
-            "agent_final_app_doc = {}",
-            serde_json::to_string_pretty(&final_doc).expect("serialize agent final doc")
-        );
-
-        assert_eq!(sub_pkg_meta.name, "demo_agent-agent");
-        assert!(final_doc._base.content.is_empty());
-        assert_eq!(final_doc._base.size, 0);
+        let config = TestSystemConfig::start().await;
+        config.put(&key, &report(&spec, ServiceInstanceState::Started));
+        let error = AppInstaller::wait_for_instances_removed_in(&config.client(), &spec, interval, timeout).await.unwrap_err();
+        assert!(error.to_string().contains("Timed out"), "{error}");
     }
 }

@@ -1,0 +1,58 @@
+{
+  "result": {
+    "cost": {
+      "amount": 0.5,
+      "currency": "CREDIT"
+    },
+    "finish_reason": "stop",
+    "message": {
+      "content": [
+        {
+          "provider_metadata": {
+            "signature": "sig-1"
+          },
+          "source": {
+            "adapter_type": "openai-responses",
+            "origin_model": "gpt-test",
+            "origin_provider": "openai",
+            "provider_profile_id": "openai"
+          },
+          "text": "plan",
+          "type": "thinking"
+        },
+        {
+          "provider": "openai",
+          "source": {
+            "adapter_type": "openai-responses",
+            "origin_model": "gpt-test",
+            "origin_provider": "openai",
+            "provider_profile_id": "openai"
+          },
+          "type": "provider_state",
+          "value": {
+            "id": "rs_1",
+            "type": "reasoning"
+          }
+        },
+        {
+          "text": "hi",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    },
+    "status": "succeeded",
+    "task_id": "upstream-task-1",
+    "usage": {
+      "cost": {
+        "amount": 0.5,
+        "currency": "CREDIT"
+      },
+      "input_tokens": 10,
+      "output_tokens": 5
+    }
+  },
+  "sys": [
+    0
+  ]
+}

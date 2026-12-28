@@ -26,28 +26,29 @@ impl LocalAppRunItem {
 #[async_trait]
 impl RunItemControl for LocalAppRunItem {
     fn get_item_name(&self) -> Result<String> {
-        //appid#userid
-        let full_appid = format!("{}#{}", self.app_instance_config.user_id, self.app_id);
-        Ok(full_appid)
+        Ok(get_local_app_runtime_key(
+            &self.app_id,
+            &self.app_instance_config.user_id,
+        ))
     }
 
     fn get_item_kind(&self) -> &'static str {
         "local_app"
     }
 
-    async fn deploy(&self, params: Option<&Vec<String>>) -> Result<()> {
+    async fn deploy(&self, _params: Option<&Vec<String>>) -> Result<()> {
         self.app_loader.deploy().await
     }
 
-    async fn start(&self, params: Option<&Vec<String>>) -> Result<()> {
+    async fn start(&self, _params: Option<&Vec<String>>) -> Result<()> {
         self.app_loader.start().await
     }
 
-    async fn stop(&self, params: Option<&Vec<String>>) -> Result<()> {
+    async fn stop(&self, _params: Option<&Vec<String>>) -> Result<()> {
         self.app_loader.stop().await
     }
 
-    async fn get_state(&self, params: Option<&Vec<String>>) -> Result<ServiceInstanceState> {
+    async fn get_state(&self, _params: Option<&Vec<String>>) -> Result<ServiceInstanceState> {
         self.app_loader.status().await
     }
 }

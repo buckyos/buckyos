@@ -1,0 +1,61 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 4,
+  "catalog_id": "llama-cpp",
+  "providers": [
+    {
+      "provider_profile_id": "llama-cpp",
+      "display_name": "llama.cpp (llama-server)",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "protocol_adapter_id": "legacy-openai-chat-completions",
+      "extra_protocol_adapters": [
+        {
+          "id": "openai-embeddings"
+        }
+      ],
+      "discovery_behavior_id": "standard-models",
+      "provider_rules_id": "llama-cpp",
+      "credential": {
+        "kind": "bearer",
+        "required": false
+      },
+      "connection": {
+        "region": {
+          "mode": "unsupported"
+        },
+        "workspace": {
+          "mode": "unsupported"
+        },
+        "account": {
+          "mode": "unsupported"
+        }
+      },
+      "software_signature": {
+        "url": "{origin}/props",
+        "json_pointer": "/default_generation_settings"
+      },
+      "ui_hints": {
+        "category": "gateway",
+        "description": "llama.cpp llama-server. A model file name that does not match the catalog can be mapped in the Provider rules.",
+        "base_url_template": "http://{host}:8080/v1",
+        "credential": {
+          "kind": "bearer",
+          "required": false,
+          "secret": true
+        },
+        "instance_fields": {
+          "region": {
+            "mode": "unsupported"
+          },
+          "workspace": {
+            "mode": "unsupported"
+          },
+          "account": {
+            "mode": "unsupported"
+          }
+        }
+      }
+    }
+  ]
+}

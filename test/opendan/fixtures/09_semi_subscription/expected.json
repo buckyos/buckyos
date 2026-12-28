@@ -1,0 +1,62 @@
+{
+  "description": "B semi-subscribes to A; A is finished (registry status rev > B's cursor, which is empty).",
+  "generated_by": "libopendan examples/fixtures.rs",
+  "next": {
+    "action": "snapshot_message_before_the_next_controlled_input",
+    "event_key_prefix": "session:work-fixture-sub-a@",
+    "extra_inference": false,
+    "session": "work-fixture-sub-b",
+    "subscription": "sa"
+  },
+  "scenario": "semi_subscription",
+  "sessions": [
+    {
+      "live_run": null,
+      "runs_on_disk": [
+        "20261126-223551-c51755"
+      ],
+      "session_id": "work-fixture-sub-a",
+      "state": {
+        "acceptance": "pending",
+        "inputs": {},
+        "last_run": "20261126-223551-c51755",
+        "open_turn": null,
+        "outcome": "succeeded",
+        "process_stack": [],
+        "rev": 3,
+        "run_state": "finished",
+        "turn_seq": 1,
+        "turns_completed": 1
+      },
+      "worklog": {
+        "committed_bytes": 1003,
+        "committed_seq": 6,
+        "file_bytes": 1003,
+        "uncommitted_tail": false
+      }
+    },
+    {
+      "live_run": null,
+      "runs_on_disk": [],
+      "session_id": "work-fixture-sub-b",
+      "state": {
+        "acceptance": "n/a",
+        "inputs": {},
+        "last_run": null,
+        "open_turn": null,
+        "outcome": null,
+        "process_stack": [],
+        "rev": 1,
+        "run_state": "created",
+        "turn_seq": 0,
+        "turns_completed": 0
+      },
+      "worklog": {
+        "committed_bytes": 144,
+        "committed_seq": 1,
+        "file_bytes": 144,
+        "uncommitted_tail": false
+      }
+    }
+  ]
+}

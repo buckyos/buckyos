@@ -16,13 +16,13 @@ fn get_buckyos_root() -> PathBuf {
 }
 
 fn load_local_node_name(buckyos_root: &Path) -> Result<String, String> {
-    let path = buckyos_root.join("etc/node_device_config.json");
+    let path = buckyos_root.join("etc/node_identity.json");
     let text = fs::read_to_string(&path)
         .map_err(|err| format!("failed to read {}: {}", path.display(), err))?;
     let value: Value = serde_json::from_str(&text)
         .map_err(|err| format!("failed to decode {}: {}", path.display(), err))?;
     value
-        .get("name")
+        .get("device_name")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|name| !name.is_empty())

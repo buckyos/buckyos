@@ -1,0 +1,1150 @@
+{
+  "format": "buckyos.aicc.model-driver-catalog",
+  "schema_version": 2,
+  "schema_revision": 0,
+  "model_driver_id": "qwen",
+  "required_features": [],
+  "models": [
+    {
+      "id": "qwen3-embedding-8b",
+      "parameter_scale": "8b",
+      "api_types": [
+        "embedding.text"
+      ],
+      "capabilities": {
+        "max_context_tokens": 32768,
+        "embedding_dimensions_max": 4096
+      }
+    },
+    {
+      "id": "qwen3-embedding-0.6b",
+      "parameter_scale": "0.6b",
+      "api_types": ["embedding.text"],
+      "capabilities": {
+        "max_context_tokens": 32768,
+        "embedding_dimensions_max": 1024
+      },
+      "local_deployable": true
+    },
+    {
+      "id": "qwen3-reranker-0.6b",
+      "parameter_scale": "0.6b",
+      "api_types": ["rerank"],
+      "logical_mounts": ["rerank", "rerank.{driver}.{model}"],
+      "local_deployable": true
+    },
+    {
+      "id": "qwen-image-3.0-pro",
+      "api_types": [
+        "image.txt2img",
+        "image.img2img"
+      ],
+      "capabilities": {
+        "image_generation": true
+      }
+    },
+    {
+      "id": "wan3.0-video",
+      "api_types": [
+        "video.generate",
+        "video.edit",
+        "video.extend"
+      ],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "keyframes": {
+            "positions": [
+              "start"
+            ]
+          },
+          "output": {
+            "durations": {
+              "min": 2,
+              "integer": true,
+  "max": 30
+},
+            "aspect_ratios": [
+              "16:9",
+              "9:16"
+            ],
+            "sizes": [
+              "854x480",
+              "480x854",
+              "480x480",
+              "1280x720",
+              "720x1280",
+              "720x720",
+              "1920x1080",
+              "1080x1920",
+              "1080x1080"
+            ],
+            "audio": "always",
+            "media_types": [
+              "video/mp4"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "wanx2.1-t2i-turbo",
+      "api_types": [
+        "image.txt2img"
+      ],
+      "capabilities": {
+        "image_generation": true
+      }
+    },
+    {
+      "id": "qwen-image-edit",
+      "api_types": [
+        "image.img2img"
+      ],
+      "capabilities": {
+        "image_generation": true
+      }
+    },
+    {
+      "id": "wan2.6-t2v",
+      "api_types": [
+        "video.generate"
+      ],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "negative_prompt": true,
+          "seed": true,
+          "output": {
+            "durations": {
+              "values": [
+                5,
+                10,
+                15
+              ]
+            },
+            "aspect_ratios": [
+              "16:9",
+              "9:16",
+              "1:1",
+              "4:3",
+              "3:4"
+            ],
+            "sizes": [
+              "832x480",
+              "480x832",
+              "624x624",
+              "1280x720",
+              "720x1280",
+              "960x960",
+              "1088x832",
+              "832x1088",
+              "1920x1080",
+              "1080x1920",
+              "1440x1440",
+              "1632x1248",
+              "1248x1632"
+            ],
+            "audio": "optional",
+            "media_types": [
+              "video/mp4"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "qwen4-max",
+      "parameter_scale": "max",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 262144,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "llm": {
+        "spec": "qwen-max",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": [
+          "none",
+          "low",
+          "high",
+          "xhigh"
+        ],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "qwen3.6-max-preview",
+      "parameter_scale": "max",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 65536
+      },
+      "llm": {
+        "spec": "qwen-max",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "experimental",
+        "weight": 36
+      }
+    },
+    {
+      "id": "qwen3.8-2.4t-a95b",
+      "local_deployable": true,
+      "parameter_scale": "2.4t-a95b",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 131072
+      },
+      "llm": {
+        "spec": "qwen-moe-2t",
+        "effort": "xhigh",
+        "default_effort": "xhigh",
+        "supported_efforts": [
+          "low",
+          "medium",
+          "xhigh"
+        ],
+        "stability": "stable",
+        "weight": 38
+      }
+    },
+    {
+      "id": "qwen3.8-27b",
+      "local_deployable": true,
+      "parameter_scale": "27b",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 131072
+      },
+      "llm": {
+        "spec": "qwen-dense-27b",
+        "effort": "xhigh",
+        "default_effort": "xhigh",
+        "supported_efforts": [
+          "none",
+          "low",
+          "medium",
+          "xhigh"
+        ],
+        "stability": "stable",
+        "weight": 38
+      }
+    },
+    {
+      "id": "qwen3.6-35b-a3b",
+      "local_deployable": true,
+      "parameter_scale": "35b-a3b",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
+      },
+      "llm": {
+        "spec": "qwen-moe-35b",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 36
+      }
+    },
+    {
+      "parameter_scale": "max",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "id": "qwen3.8-max",
+      "llm": {
+        "spec": "qwen-max",
+        "effort": "xhigh",
+        "default_effort": "xhigh",
+        "supported_efforts": [
+          "none",
+          "low",
+          "medium",
+          "xhigh"
+        ],
+        "stability": "stable",
+        "weight": 38
+      }
+    },
+    {
+      "parameter_scale": "max",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "id": "qwen3.8-max-0902",
+      "llm": {
+        "spec": "qwen-max",
+        "effort": "xhigh",
+        "default_effort": "xhigh",
+        "supported_efforts": [
+          "none",
+          "low",
+          "medium",
+          "xhigh"
+        ],
+        "stability": "stable",
+        "weight": 38
+      }
+    },
+    {
+      "parameter_scale": "flash",
+      "api_types": [
+        "llm",
+        "vision.ocr",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "id": "qwen3.8-flash",
+      "llm": {
+        "spec": "qwen-flash",
+        "effort": "low",
+        "default_effort": "xhigh",
+        "supported_efforts": [
+          "none",
+          "low",
+          "medium",
+          "xhigh"
+        ],
+        "stability": "stable",
+        "weight": 38
+      }
+    },
+    {
+      "parameter_scale": "omni-flash",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "vision": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 7500000,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"],
+        "audio_understand": true,
+        "audio.max_input_bytes": 7500000,
+        "audio.max_input_duration_seconds": 10800,
+        "audio.mime_types": ["audio/amr", "audio/wav", "audio/x-wav", "audio/3gpp", "audio/aac", "audio/mpeg", "audio/mp3"]
+      },
+      "id": "qwen3.8-omni-flash",
+      "llm": {
+        "spec": "qwen-omni-flash",
+        "effort": "low",
+        "default_effort": "xhigh",
+        "supported_efforts": [
+          "none",
+          "low",
+          "medium",
+          "xhigh"
+        ],
+        "stability": "stable",
+        "weight": 38
+      }
+    },
+    {
+      "parameter_scale": "max",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 131072
+      },
+      "id": "qwen3.7-max",
+      "llm": {
+        "spec": "qwen-max",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 37
+      }
+    },
+    {
+      "id": "qwen3.7-max-2026-06-08",
+      "parameter_scale": "max",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "llm": {
+        "spec": "qwen-max",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 37
+      }
+    },
+    {
+      "parameter_scale": "plus",
+      "api_types": [
+        "llm",
+        "vision.ocr",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "id": "qwen3.7-plus",
+      "llm": {
+        "spec": "qwen-plus",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 37
+      }
+    },
+    {
+      "parameter_scale": "flash",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 131072,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "id": "qwen3.7-flash",
+      "llm": {
+        "spec": "qwen-flash",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 37
+      }
+    },
+    {
+      "parameter_scale": "plus",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "vision": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "id": "qwen3.6-plus",
+      "llm": {
+        "spec": "qwen-plus",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 36
+      }
+    },
+    {
+      "parameter_scale": "flash",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "id": "qwen3.6-flash",
+      "llm": {
+        "spec": "qwen-flash",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 36
+      }
+    },
+    {
+      "parameter_scale": "plus",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "id": "qwen3.5-plus",
+      "llm": {
+        "spec": "qwen-plus",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 35
+      }
+    },
+    {
+      "parameter_scale": "flash",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 1000000,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png", "image/tiff", "image/webp", "image/heic"]
+      },
+      "id": "qwen3.5-flash",
+      "llm": {
+        "spec": "qwen-flash",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 35
+      }
+    },
+    {
+      "parameter_scale": "397b-a17b",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
+      },
+      "id": "qwen3.5-397b-a17b",
+      "local_deployable": true,
+      "llm": {
+        "spec": "qwen-moe-400b",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 35
+      }
+    },
+    {
+      "parameter_scale": "122b-a10b",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
+      },
+      "id": "qwen3.5-122b-a10b",
+      "local_deployable": true,
+      "llm": {
+        "spec": "qwen-moe-120b",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 35
+      }
+    },
+    {
+      "parameter_scale": "35b-a3b",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
+      },
+      "id": "qwen3.5-35b-a3b",
+      "local_deployable": true,
+      "llm": {
+        "spec": "qwen-moe-35b",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 35
+      }
+    },
+    {
+      "parameter_scale": "27b",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "web_search": true,
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
+      },
+      "id": "qwen3.5-27b",
+      "local_deployable": true,
+      "llm": {
+        "spec": "qwen-dense-27b",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 35
+      }
+    },
+    {
+      "parameter_scale": "4b",
+      "api_types": [
+        "llm",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "streaming": true,
+        "vision": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 65536,
+        "max_images": 250,
+        "request.max_input_bytes": 90596966,
+        "image.max_input_bytes": 39321600,
+        "image.max_pixels": 8294400,
+        "image.mime_types": ["image/bmp", "image/jpeg", "image/png"]
+      },
+      "id": "qwen3.5-4b",
+      "local_deployable": true,
+      "llm": {
+        "spec": "qwen-dense-4b",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 35
+      }
+    },
+    {
+      "id": "qwen3.5-ocr",
+      "parameter_scale": "ocr",
+      "api_types": [
+        "vision.ocr"
+      ],
+      "capabilities": {
+        "vision": true,
+        "max_context_tokens": 65536,
+        "max_output_tokens": 16384
+      }
+    },
+    {
+      "parameter_scale": "max",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "max_context_tokens": 262144,
+        "max_output_tokens": 32768
+      },
+      "id": "qwen3-max",
+      "llm": {
+        "spec": "qwen-max",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": [
+          "none",
+          "thinking"
+        ],
+        "stability": "stable",
+        "weight": 30
+      }
+    },
+    {
+      "id": "qwen2-5-72b-20240919",
+      "parameter_scale": "72b",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "streaming": true
+      },
+      "llm": {
+        "spec": "qwen-legacy",
+        "effort": "none",
+        "default_effort": "none",
+        "supported_efforts": [
+          "none"
+        ],
+        "stability": "stable",
+        "weight": 20
+      }
+    },
+    {
+      "id": "qwen3-0-6b-20250429",
+      "parameter_scale": "0.6b",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "streaming": true
+      },
+      "llm": {
+        "spec": "qwen-legacy",
+        "effort": "none",
+        "default_effort": "none",
+        "supported_efforts": [
+          "none"
+        ],
+        "stability": "stable",
+        "weight": 20
+      }
+    },
+    {
+      "id": "qwen3-8b-20250429",
+      "parameter_scale": "8b",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "streaming": true
+      },
+      "llm": {
+        "spec": "qwen-legacy",
+        "effort": "none",
+        "default_effort": "none",
+        "supported_efforts": [
+          "none"
+        ],
+        "stability": "stable",
+        "weight": 20
+      }
+    },
+    {
+      "id": "qwen3-14b-20250429",
+      "parameter_scale": "14b",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "streaming": true
+      },
+      "llm": {
+        "spec": "qwen-legacy",
+        "effort": "none",
+        "default_effort": "none",
+        "supported_efforts": [
+          "none"
+        ],
+        "stability": "stable",
+        "weight": 20
+      }
+    },
+    {
+      "id": "qwen3-32b-20250429",
+      "parameter_scale": "32b",
+      "api_types": [
+        "llm"
+      ],
+      "capabilities": {
+        "streaming": true
+      },
+      "llm": {
+        "spec": "qwen-legacy",
+        "effort": "none",
+        "default_effort": "none",
+        "supported_efforts": [
+          "none"
+        ],
+        "stability": "stable",
+        "weight": 20
+      }
+    },
+    {
+      "id": "qwen3-tts-12hz-1.7b-base",
+      "parameter_scale": "1.7b",
+      "api_types": [
+        "audio.tts"
+      ],
+      "logical_mounts": [
+        "audio.tts.voice_clone",
+        "audio.tts.{model}"
+      ],
+      "canonical_fields": {
+        "/voice": {
+          "converter": "qwen_tts_voice_ref_v1",
+          "fallback": {
+            "action": "reject"
+          }
+        }
+      },
+      "local_deployable": true
+    },
+    {
+      "id": "qwen3-tts-12hz-0.6b-base",
+      "parameter_scale": "0.6b",
+      "api_types": [
+        "audio.tts"
+      ],
+      "logical_mounts": [
+        "audio.tts.voice_clone",
+        "audio.tts.{model}"
+      ],
+      "canonical_fields": {
+        "/voice": {
+          "converter": "qwen_tts_voice_ref_v1",
+          "fallback": {
+            "action": "reject"
+          }
+        }
+      },
+      "local_deployable": true
+    }
+  ],
+  "patterns": [],
+  "defaults": {
+    "api_types": [],
+    "capabilities": {}
+  },
+  "specs": [
+    {
+      "id": "qwen-dense-27b"
+    },
+    {
+      "id": "qwen-dense-4b"
+    },
+    {
+      "id": "qwen-omni-flash"
+    },
+    {
+      "id": "qwen-flash"
+    },
+    {
+      "id": "qwen-max"
+    },
+    {
+      "id": "qwen-moe-120b"
+    },
+    {
+      "id": "qwen-moe-2t"
+    },
+    {
+      "id": "qwen-moe-35b"
+    },
+    {
+      "id": "qwen-moe-400b"
+    },
+    {
+      "id": "qwen-plus"
+    },
+    {
+      "id": "qwen-legacy",
+      "direct_only": true
+    }
+  ],
+  "price_groups": [
+    {"id": "image", "base": {"model": "wanx2.1-t2i-turbo", "dimension": "amount"}},
+    {"id": "token", "base": {"model": "qwen3.8-max", "dimension": "input_token"}},
+    {"id": "video_second", "base": {"model": "wan2.6-t2v", "dimension": "amount"}}
+  ],
+  "relative_pricing": [
+    {"id": "qwen-image-3.0-pro", "group": "image", "unit": "image", "amount": 1.25, "rules": [{"amount": 2.5, "unit": "image", "when": {"/resolution": ["2K", "2k"]}}]},
+    {"id": "qwen-image-edit", "group": "image", "unit": "image", "amount": 1.25},
+    {"id": "qwen3.5-122b-a10b", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.0666666666667, "output_token": 0.533333333333, "up_to": 131072}, {"input_token": 0.166666666667, "output_token": 1.33333333333}]}},
+    {"id": "qwen3.5-27b", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.05, "output_token": 0.4, "up_to": 131072}, {"input_token": 0.15, "output_token": 1.2}]}},
+    {"id": "qwen3.5-35b-a3b", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.0333333333333, "output_token": 0.266666666667, "up_to": 131072}, {"input_token": 0.133333333333, "output_token": 1.06666666667}]}},
+    {"id": "qwen3.5-397b-a17b", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.1, "output_token": 0.6, "up_to": 131072}, {"input_token": 0.25, "output_token": 1.5}]}},
+    {"id": "qwen3.5-flash", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.0166666666667, "output_token": 0.166666666667, "up_to": 131072}, {"input_token": 0.0666666666667, "output_token": 0.666666666667, "up_to": 262144}, {"input_token": 0.1, "output_token": 1.0}]}},
+    {"id": "qwen3.5-plus", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.0666666666667, "output_token": 0.4, "up_to": 131072}, {"input_token": 0.166666666667, "output_token": 1.0, "up_to": 262144}, {"input_token": 0.333333333333, "output_token": 2.0}]}},
+    {"id": "qwen3.6-35b-a3b", "group": "token", "input_token": 0.15, "output_token": 0.9},
+    {"id": "qwen3.6-flash", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"input_token": 0.1, "output_token": 0.6, "up_to": 262144}, {"input_token": 0.4, "output_token": 2.4}]}},
+    {"id": "qwen3.6-plus", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.0166666666667, "input_token": 0.166666666667, "output_token": 1.0, "up_to": 262144}, {"cache_input_token": 0.08, "input_token": 0.666666666667, "output_token": 4.0}]}},
+    {"id": "qwen3.7-flash", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.00333333333333, "input_token": 0.0166666666667, "output_token": 0.0666666666667, "up_to": 32768}, {"cache_input_token": 0.01, "input_token": 0.05, "output_token": 0.2, "up_to": 262144}, {"cache_input_token": 0.02, "input_token": 0.1, "output_token": 0.4}]}},
+    {"id": "qwen3.7-max", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.2},
+    {"id": "qwen3.7-max-2026-06-08", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.2},
+    {"id": "qwen3.7-plus", "group": "token", "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.0333333333333, "input_token": 0.166666666667, "output_token": 0.666666666667, "up_to": 262144}, {"cache_input_token": 0.1, "input_token": 0.5, "output_token": 2.0}]}},
+    {"id": "qwen3.8-2.4t-a95b", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.1},
+    {"id": "qwen3.8-27b", "group": "token", "input_token": 0.25, "output_token": 1.0, "cache_input_token": 0.025},
+    {"id": "qwen3.8-flash", "group": "token", "input_token": 0.0666666666667, "output_token": 0.225, "cache_input_token": 0.00833333333333},
+    {"id": "qwen3.8-max", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.125},
+    {"id": "qwen3.8-max-0902", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.125},
+    {"id": "qwen3.8-omni-flash", "group": "token", "input_token": 0.0666666666667, "output_token": 0.225, "cache_input_token": 0.00833333333333},
+    {"id": "qwen4-max", "group": "token", "input_token": 0.833333333333, "output_token": 2.5, "cache_input_token": 0.0416666666667, "cache_write_input_token": 1.04166666667, "cache_write_1h_input_token": 1.66666666667},
+    {"id": "wan2.6-t2v", "group": "video_second", "unit": "video_second", "amount": 1.0},
+    {"id": "wan3.0-video", "group": "video_second", "unit": "video_second", "amount": 1.0},
+    {"id": "wanx2.1-t2i-turbo", "group": "image", "unit": "image", "amount": 1.0}
+  ]
+}

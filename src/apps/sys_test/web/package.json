@@ -5,17 +5,18 @@
   "main": "index.js",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "pnpm --dir .. run update:sdk && pnpm run build:bundle",
+    "build:bundle": "vite build"
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "AGPL-3.0-only",
   "devDependencies": {
     "@types/node": "^22.7.4",
     "typescript": "^5.6.2",
     "vite": "^5.4.8"
   },
   "dependencies": {
-    "buckyos": "github:buckyos/buckyos-websdk#beta2.2"
+    "buckyos": "git+https://github.com/buckyos/buckyos-websdk#main"
   }
 }

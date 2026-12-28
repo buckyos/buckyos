@@ -1,0 +1,385 @@
+/**
+ * Archives in Preview (notepads/archive-preview-files-todo.md T6; 7z / tar in
+ * archive-preview-more-formats-todo.md): a
+ * folder page built on Files' list (`MainContent`) and the viewer for members,
+ * with Preview's own back stack — member → its folder → parent folder → the
+ * archive root → leave Preview. Folders and members are read through NFSP
+ * (`<file>/@/archive/...` paths or `ObjectRef { inner_path }` of objects).
+ */
+
+import clsx from 'clsx'
+import { FileArchive, KeyRound, Lock, MoreHorizontal, SquareArrowOutUpRight } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState, type ComponentType, type DragEvent } from 'react'
+import { contentRefsRepresentations } from 'buckyos/transfer'
+import { useI18n } from '../../i18n/provider'
+import './files.css'
+import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
+import { PreviewFolderPage } from './PreviewFolderPage'
+import type { FileItem } from '../../app/filebrowser/data/FolderReader'
+import { folderOps } from '../../app/filebrowser/data/folderOps'
+import { installFileBrowserData } from '../../app/filebrowser/data/install'
+import { ensureSession, nfspClient } from '../../app/filebrowser/data/nfsp/client'
+import { crumbsForUrl, normalizeUrl } from '../../app/filebrowser/data/urls'
+import { useFolderList } from '../../app/filebrowser/data/useFolderList'
+import type { FileEntry } from '../../app/filebrowser/types'
+import { useSelectContent } from '../../sysdlg'
+import type { ArchiveSummary } from '../../api/nfsp_client'
+import { ArchivePasswordDialog as PasswordDialog } from './ArchivePasswordDialog'
+import type { ContentPreviewProps } from '../ContentPreview'
+import {
+  archiveParentUrl,
+  archiveRootOfUrl,
+  archiveSourceOf,
+  forgetArchivePassword,
+  isArchiveRootUrl,
+  locatorOfArchiveUrl,
+  type ArchiveTarget,
+} from './archive'
+import type { ContentRef, PreviewErrorState, PreviewHostAction, PreviewOpenWithRequest } from './types'
+import type { ZoneSaveResult } from '../saveToZone'
+import { zoneContentOfPreviewSource } from './transferSource'
+import { writeTransferEvent } from '../../transfer'
+
+interface FolderPage {
+  url: string
+  selected?: string
+  scroll?: number
+}
+
+const PASSWORD_CODES = new Set(['PASSWORD_REQUIRED', 'PASSWORD_INVALID'])
+
+function memberPathOf(source: ContentRef): string | null {
+  if (source.kind === 'cyfs-path') return (source as { path: string }).path.replace(/^cyfs:\/\//, '')
+  if (source.kind === 'object-id') {
+    const { objectId, innerPath } = source as { objectId: string; innerPath?: string }
+    return innerPath ? `archive://${objectId}${innerPath.split('/').slice(1).map((s) => `/${encodeURIComponent(s)}`).join('')}` : null
+  }
+  return null
+}
+
+export interface ArchivePreviewProps {
+  target: ArchiveTarget
+  viewerProps: ContentPreviewProps
+  Viewer: ComponentType<ContentPreviewProps>
+  /** The archive cannot be listed: show the original as an ordinary item (download, Open with). */
+  onFallback?: () => void
+}
+
+export function ArchivePreview({ target, viewerProps, Viewer, onFallback }: ArchivePreviewProps) {
+  installFileBrowserData()
+  const { t } = useI18n()
+  const [pages, setPages] = useState<FolderPage[]>(() => [{ url: target.dirUrl }])
+  const [file, setFile] = useState<ContentRef | null>(target.file ?? null)
+  const [viewerKey, setViewerKey] = useState(0)
+  const [folderKey, setFolderKey] = useState(0)
+  const [password, setPassword] = useState<{ name: string; url: string } | null>(null)
+  const [stale, setStale] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const page = pages[pages.length - 1]
+  const exit = viewerProps.onRequestExit
+  const select = useSelectContent()
+
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(null), 3200)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  const back = useCallback(() => {
+    if (file) {
+      setFile(null)
+      return
+    }
+    if (pages.length > 1) {
+      setPages((all) => all.slice(0, -1))
+      return
+    }
+    const parent = archiveParentUrl(page.url)
+    if (parent) setPages([{ url: parent }])
+    else exit?.()
+  }, [file, pages.length, page.url, exit])
+  const canBack = !!file || pages.length > 1 || !!archiveParentUrl(page.url) || !!exit
+  useMobileBackHandler(canBack ? back : null)
+
+  const remember = useCallback((patch: Partial<FolderPage>) => {
+    setPages((all) => [...all.slice(0, -1), { ...all[all.length - 1], ...patch }])
+  }, [])
+
+  const openFolder = useCallback((url: string) => setPages((all) => [...all, { url: normalizeUrl(url) }]), [])
+  const openFile = useCallback((item: FileItem) => {
+    remember({ selected: item.key })
+    setFile(archiveSourceOf(item.entry.path))
+  }, [remember])
+
+  const reopen = useCallback(() => {
+    setStale(false)
+    setFile(null)
+    setPages([{ url: target.dirUrl }])
+    void nfspClient().invalidateContainer(locatorOfArchiveUrl(target.dirUrl)).catch(() => undefined)
+  }, [target.dirUrl])
+
+  // "Save to My Files…" of a member (TODO #798 T3, Preview's own entry): the folder is picked in the system picker and
+  // the member is copied out of the archive by the file service, under its own name.
+  const saveMember = useCallback(async ({ item }: PreviewOpenWithRequest): Promise<ZoneSaveResult> => {
+    const { source, title: name } = item
+    const result = await select({ mode: 'folder', writable: true, title: t('delivery.saveToMyFiles', 'Save to My Files…') }, { id: 'archive-save' })
+    if (result.action !== 'selected') return { status: 'cancelled' }
+    const folder = result.items[0]
+    if (!folder || folder.origin !== 'zone' || folder.source.kind !== 'cyfs-path') return { status: 'cancelled' }
+    const parent = folder.source.path.slice('cyfs://'.length) || '/'
+    await ensureSession()
+    const at = source.kind === 'object-id'
+      ? { type: 'object' as const, obj_id: (source as { objectId: string }).objectId, inner_path: (source as { innerPath?: string }).innerPath }
+      : (source as { path: string }).path.replace(/^cyfs:\/\//, '')
+    const info = await nfspClient().resolve(at, ['base', 'ident'], { cache: 'no-cache' })
+    if (!info?.copy_ref) throw new Error(t('archive.error', 'This archive cannot be opened.'))
+    const entry: FileEntry = { id: info.node_id ?? name, copyRef: JSON.stringify(info.copy_ref), name, kind: 'other', path: memberPathOf(source) ?? name, modifiedAt: '' }
+    const results = await folderOps().copyEntries([entry], parent)
+    const failed = results.find((r) => r.status === 'failed')
+    if (failed) throw new Error(failed.error ? t(failed.error.messageKey, failed.error.fallback) : t('archive.error', 'This archive cannot be opened.'))
+    const done = results.find((r) => r.status === 'success')
+    return { status: 'saved', path: done?.targetPath ?? `${parent === '/' ? '' : parent}/${name}` }
+  }, [select, t])
+
+  const memberActions = useMemo<PreviewHostAction[]>(() => [
+    {
+      id: 'archive-open-window',
+      label: t('archive.openInWindow', 'Preview in a new window'),
+      icon: <SquareArrowOutUpRight size={15} />,
+      placement: 'overflow',
+      onInvoke: ({ item }) => {
+        void import('../../app/preview/launch').then((m) => m.openPreviewInNewWindow({ source: item.source, origin: { app: 'preview' } }))
+      },
+    },
+  ], [t])
+
+  const onViewerError = useCallback((error: PreviewErrorState, item: Parameters<NonNullable<ContentPreviewProps['onError']>>[1]) => {
+    if (PASSWORD_CODES.has(error.code) && item) setPassword({ name: item.title, url: memberPathOf(item.source) ?? page.url })
+    if (error.code === 'STALE') setStale(true)
+    viewerProps.onError?.(error, item)
+  }, [page.url, viewerProps])
+
+  const unlocked = useCallback(() => {
+    setPassword(null)
+    setViewerKey((k) => k + 1)
+    setFolderKey((k) => k + 1)
+  }, [])
+  // An archive whose names are encrypted (7z `-mhe`): only its root takes the password.
+  const askFolderPassword = useCallback(() => setPassword({ name: target.name, url: archiveRootOfUrl(page.url) }), [target.name, page.url])
+
+  return (
+    <div className="files-ui relative flex h-full w-full flex-col bg-[color:var(--cp-surface-opaque)]" data-testid="archive-preview">
+      {file ? (
+        <Viewer
+          key={viewerKey}
+          {...viewerProps}
+          source={file}
+          session={{ kind: 'container', container: archiveSourceOf(page.url), current: file }}
+          hostActions={[...(viewerProps.hostActions ?? []), ...memberActions]}
+          onRequestSave={saveMember}
+          onRequestExit={back}
+          onError={onViewerError}
+          onItemChanged={(item) => {
+            setFile(item.source)
+            viewerProps.onItemChanged?.(item)
+          }}
+        />
+      ) : (
+        <ArchiveFolder
+          key={`${page.url}#${folderKey}`}
+          page={page}
+          name={target.name}
+          autoFocus={viewerProps.autoFocus}
+          canBack={canBack}
+          showClose={!!exit && !viewerProps.titleInHost}
+          onBack={back}
+          onClose={exit}
+          onOpenFolder={openFolder}
+          onOpenFile={openFile}
+          onRemember={remember}
+          onStale={() => setStale(true)}
+          onPassword={askFolderPassword}
+          onOpenAsFile={pages.length === 1 && page.url === target.dirUrl ? onFallback : undefined}
+          onNotice={setNotice}
+        />
+      )}
+      {stale ? (
+        <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-center gap-3 border-b border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] px-4 py-2 text-[13px]" role="alert" data-testid="archive-stale">
+          <span>{t('archive.stale', 'The archive has changed since it was opened.')}</span>
+          <button type="button" className="files-btn" onClick={reopen}>
+            {t('archive.reopen', 'Open again')}
+          </button>
+        </div>
+      ) : null}
+      {password ? <PasswordDialog name={password.name} url={password.url} onUnlocked={unlocked} onCancel={() => setPassword(null)} /> : null}
+      {notice ? (
+        <div className="pointer-events-none absolute inset-x-0 bottom-6 z-30 flex justify-center" role="status">
+          <span className="files-toast">{notice}</span>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function ArchiveFolder({
+  page,
+  name,
+  autoFocus,
+  canBack,
+  showClose,
+  onBack,
+  onClose,
+  onOpenFolder,
+  onOpenFile,
+  onRemember,
+  onStale,
+  onPassword,
+  onOpenAsFile,
+  onNotice,
+}: {
+  page: FolderPage
+  name: string
+  autoFocus?: boolean
+  canBack: boolean
+  showClose: boolean
+  onBack: () => void
+  onClose?: () => void
+  onOpenFolder: (url: string) => void
+  onOpenFile: (item: FileItem) => void
+  onRemember: (patch: Partial<FolderPage>) => void
+  onStale: () => void
+  onPassword: () => void
+  onOpenAsFile?: () => void
+  onNotice: (text: string) => void
+}) {
+  const { t } = useI18n()
+  const list = useFolderList(page.url, 'name', 'asc')
+  const [summary, setSummary] = useState<ArchiveSummary | null>(null)
+  const [menu, setMenu] = useState(false)
+  const root = isArchiveRootUrl(page.url)
+
+  useEffect(() => {
+    if (!root) return
+    let cancelled = false
+    void ensureSession()
+      .then(() => nfspClient().resolve(locatorOfArchiveUrl(page.url), ['base']))
+      .then((info) => { if (!cancelled) setSummary(info?.attrs?.archive ?? null) })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [page.url, root])
+
+  const listError = list.status === 'error' ? (list.error as (Error & { code?: unknown }) | null) : null
+  const errorCode = typeof listError?.code === 'string' ? listError.code : listError?.name ?? ''
+  useEffect(() => { if (errorCode === 'STALE') onStale() }, [errorCode, onStale])
+  useEffect(() => { if (errorCode === 'PASSWORD_REQUIRED') onPassword() }, [errorCode, onPassword])
+
+  const crumbs = useMemo(() => {
+    const all = crumbsForUrl(page.url, name)
+    const start = all.findIndex((c) => isArchiveRootUrl(c.url))
+    const crumbs = start >= 0 ? all.slice(start) : all
+    return crumbs.map((crumb, i) => i === 0 ? { ...crumb, label: name } : crumb)
+  }, [page.url, name])
+
+  // A member dragged out of the list (to Files, a conversation, another App): its own address — `obj://<archive>/archive/…`
+  // for an archive object, the `cyfs://…/@/archive/…` path for an archive file — as a Zone reference.
+  const dragMembers = useCallback((event: DragEvent) => {
+    const key = (event.target as HTMLElement).closest<HTMLElement>('[data-item-key]')?.dataset.itemKey
+    const item = key ? list.loadedItemByKey(key) : undefined
+    if (!item) return
+    const { entry } = item
+    const ref = zoneContentOfPreviewSource(archiveSourceOf(entry.path), { name: entry.name, size: entry.sizeBytes }, entry.kind === 'folder' ? 'folder' : 'file')
+    if (!ref) return
+    writeTransferEvent(event.dataTransfer, contentRefsRepresentations([ref]))
+    event.dataTransfer.effectAllowed = 'copy'
+  }, [list])
+
+  const forget = useCallback(() => {
+    setMenu(false)
+    void forgetArchivePassword(page.url).then(() => onNotice(t('archive.forgotten', 'The password was forgotten')), () => undefined)
+  }, [page.url, onNotice, t])
+
+  const errorMessage = errorCode === 'ARCHIVE_CORRUPT'
+    ? t('archive.corrupt', 'The archive is damaged.')
+    : errorCode === 'PASSWORD_REQUIRED'
+      ? t('archive.locked.title', 'This archive is encrypted')
+      : errorCode === 'QUOTA_EXCEEDED'
+        ? t('archive.tooLarge', 'This archive is too large to open here.')
+        : errorCode === 'UNSUPPORTED'
+          ? t('archive.unsupported', 'This kind of archive is not supported.')
+          : list.error?.message ?? t('archive.error', 'This archive cannot be opened.')
+
+  return (
+    <div className="flex h-full w-full flex-col" data-testid="archive-folder" data-archive-url={page.url} onDragStart={dragMembers}>
+      <PreviewFolderPage
+        currentUrl={page.url}
+        list={list}
+        crumbs={crumbs}
+        icon={<FileArchive size={16} className="ml-1 shrink-0" style={{ color: 'var(--files-type-amber)' }} />}
+        autoFocus={autoFocus}
+        selectedKey={page.selected}
+        onSelectKey={(selected) => onRemember({ selected })}
+        scroll={page.scroll}
+        onScroll={(scroll) => onRemember({ scroll })}
+        onBack={canBack ? onBack : undefined}
+        onClose={showClose ? onClose : undefined}
+        backTestId="archive-back"
+        onOpenFolder={onOpenFolder}
+        onOpenFile={onOpenFile}
+        readOnlyNote={t('archive.readOnly', 'Files in an archive are read-only')}
+        emptyState={{
+          title: crumbs.length <= 1 ? t('archive.empty.title', 'This archive is empty') : t('archive.emptyFolder.title', 'This folder is empty'),
+          body: crumbs.length <= 1 ? t('archive.empty.body', 'There are no files in it.') : '',
+          icon: <FileArchive size={32} strokeWidth={1.5} />,
+        }}
+        actions={<>
+          {summary && summary.encrypted_entries > 0 ? <Lock size={14} className="shrink-0 text-[color:var(--cp-muted)]" aria-label={t('archive.encrypted', 'Encrypted')} /> : null}
+          <div className="relative" onKeyDown={(event) => {
+            if (menu && event.key === 'Escape') {
+              event.preventDefault()
+              setMenu(false)
+            }
+          }}>
+            <button type="button" aria-label={t('archive.more', 'More')} onClick={() => setMenu((v) => !v)} className={clsx('files-icon-btn', menu && 'is-active')} data-testid="archive-menu">
+              <MoreHorizontal size={16} />
+            </button>
+            {menu ? (
+              <div className="absolute right-0 top-10 z-30 min-w-56 rounded-[12px] border border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] p-1 text-[14px] shadow-[var(--cp-panel-shadow)]" role="menu">
+                <button type="button" role="menuitem" className="flex h-9 w-full items-center gap-3 rounded-[8px] px-2 text-left hover:bg-[color:var(--files-hover)]" onClick={forget}>
+                  <KeyRound size={16} className="text-[color:var(--cp-muted)]" /> {t('archive.forget', 'Forget this archive\'s password')}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </>}
+        banner={root && summary && summary.hidden_entries > 0 ? (
+          <p className="border-b border-[color:var(--files-hairline)] px-4 py-2 text-[12px] text-[color:var(--cp-muted)]" data-testid="archive-hidden">
+            {t('archive.hidden', '{{count}} item(s) in this archive cannot be shown (unsafe or duplicate names, or links).', { count: summary.hidden_entries })}
+          </p>
+        ) : null}
+      >
+        {list.status === 'error' && errorCode !== 'STALE' ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-10 text-center text-[14px] text-[color:var(--cp-muted)]" data-testid="archive-error" data-code={errorCode}>
+            <FileArchive size={32} strokeWidth={1.5} />
+            <p className="mt-1 text-[16px] font-medium text-[color:var(--cp-text)]">{errorMessage}</p>
+            <div className="mt-1 flex gap-2">
+              {errorCode === 'PASSWORD_REQUIRED' ? (
+                <button type="button" onClick={onPassword} className="files-btn files-btn-primary" data-testid="archive-enter-password">
+                  {t('archive.password.enter', 'Enter password')}
+                </button>
+              ) : (
+                <button type="button" onClick={() => list.reload()} className="files-btn">
+                  {t('filebrowser.retry', 'Retry')}
+                </button>
+              )}
+              {onOpenAsFile ? (
+                <button type="button" onClick={onOpenAsFile} className="files-btn files-btn-primary" data-testid="archive-open-as-file">
+                  {t('archive.openAsFile', 'Open as a file')}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+      </PreviewFolderPage>
+    </div>
+  )
+}

@@ -1,6 +1,11 @@
 {
   "imports": {
-    "buckyos": "../../apps/sys_test/dist/buckyos-websdk/dist/node.mjs"
+    "buckyos": "../../rootfs/libexec/buckyos-tool/dist/node.mjs",
+    "@table/": "../../frame/aiworkspace/import-table/",
+    "@office/": "../../frame/aiworkspace/import-office/",
+    "@video/": "../../frame/aiworkspace/video-edit/",
+    "linkedom": "npm:linkedom@0.18.12",
+    "postal-mime": "npm:postal-mime@4.2.1"
   },
   "tasks": {
     "run": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts",
@@ -18,14 +23,24 @@
     "gen_music": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts gen_music",
     "enhance_audio": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts enhance_audio",
     "gen_video": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts gen_video",
-    "img2video": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts img2video",
-    "video2video": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts video2video",
+    "edit_video": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts edit_video",
     "extend_video": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts extend_video",
     "upscale_video": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts upscale_video",
     "ai_provider": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts ai_provider",
-    "ai_quota": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts ai_quota"
+    "ai_quota": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts ai_quota",
+    "voice": "deno run --allow-net --allow-read --allow-write --allow-env --allow-run=ffmpeg --unsafely-ignore-certificate-errors aicc-tool.ts voice",
+    "materialize_resource": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts materialize_resource",
+    "import_table": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts import_table",
+    "import_office": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts import_office",
+    "video_edit": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts video_edit",
+    "ask_user": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts ask_user",
+    "site": "deno run --allow-net --allow-read --allow-write --allow-env --allow-run=magick --unsafely-ignore-certificate-errors aicc-tool.ts site"
   },
   "compilerOptions": {
-    "lib": ["deno.window", "dom", "esnext"]
+    "lib": [
+      "deno.window",
+      "dom",
+      "esnext"
+    ]
   }
 }

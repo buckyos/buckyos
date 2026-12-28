@@ -1,0 +1,43 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "glm",
+  "pricing_basis": [
+    {
+      "model_driver": "glm",
+      "group": "character",
+      "base_urls": [
+        "https://open.bigmodel.cn/api/paas/v4"
+      ],
+      "values": {
+        "CNY": 0.0002
+      },
+      "source_url": "https://docs.bigmodel.cn/cn/guide/start/pricing",
+      "verified_at": "2026-09-25"
+    },
+    {
+      "model_driver": "glm",
+      "group": "request",
+      "base_urls": [
+        "https://open.bigmodel.cn/api/paas/v4"
+      ],
+      "values": {
+        "CNY": 1.0
+      },
+      "source_url": "https://docs.bigmodel.cn/cn/guide/start/pricing",
+      "verified_at": "2026-09-25"
+    },
+    {
+      "model_driver": "glm",
+      "group": "token",
+      "base_urls": [
+        "https://open.bigmodel.cn/api/paas/v4"
+      ],
+      "values": {
+        "CNY": 2.0
+      },
+      "source_url": "https://docs.bigmodel.cn/cn/guide/start/pricing",
+      "verified_at": "2026-09-25"
+    }
+  ]
+}

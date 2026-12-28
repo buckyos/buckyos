@@ -1,50 +1,20 @@
 /* ── TaskCenter – app panel entry point ── */
 
-import { useState } from 'react'
-import type { AppContentLoaderProps } from '../types'
+import { useEffect, useState } from 'react'
 import { TaskCenterStoreContext } from './hooks/use-task-center-store'
 import { createTaskCenterModel } from '../../api/task_mgr'
 import { TaskCenterShell } from './components/layout/TaskCenterShell'
-import type { TaskCenterNav } from './components/layout/navigation'
-import { HomePage } from './pages/HomePage'
-import { TasksPage } from './pages/TasksPage'
-import { ScheduledTasksPage } from './pages/ScheduledTasksPage'
-import { TaskDetailPage } from './pages/TaskDetailPage'
-import { SystemEventsPage } from './pages/SystemEventsPage'
+import { taskCenterLaunchSchema } from './launch'
+import type { AppContentLoaderProps } from '../types'
 
-function PageRouter({
-  nav,
-  onNavigate,
-}: {
-  nav: TaskCenterNav
-  onNavigate: (nav: TaskCenterNav) => void
-}) {
-  if (nav.taskId) {
-    return <TaskDetailPage taskId={nav.taskId} backPage={nav.page} onNavigate={onNavigate} />
-  }
-
-  switch (nav.page) {
-    case 'home':
-      return <HomePage onNavigate={onNavigate} />
-    case 'tasks':
-      return <TasksPage onNavigate={onNavigate} />
-    case 'schedules':
-      return <ScheduledTasksPage onNavigate={onNavigate} />
-    case 'events':
-      return <SystemEventsPage onNavigate={onNavigate} />
-    default:
-      return <HomePage onNavigate={onNavigate} />
-  }
-}
-
-export function TaskCenterAppPanel(_props: AppContentLoaderProps) {
+export function TaskCenterAppPanel({ launch }: AppContentLoaderProps) {
+  const parsed = taskCenterLaunchSchema.safeParse(launch?.payload)
   const [store] = useState(() => createTaskCenterModel())
+  useEffect(() => () => store.dispose(), [store])
 
   return (
     <TaskCenterStoreContext.Provider value={store}>
-      <TaskCenterShell>
-        {(nav, navigate) => <PageRouter nav={nav} onNavigate={navigate} />}
-      </TaskCenterShell>
+      <TaskCenterShell key={launch?.requestId ?? 'default'} initialTaskId={parsed.success ? parsed.data.taskId : undefined} />
     </TaskCenterStoreContext.Provider>
   )
 }

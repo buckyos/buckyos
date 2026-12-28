@@ -1,42 +1,15 @@
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap');
+@import './shared/tokens.css';
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  color-scheme: light;
-  --cp-bg: oklch(0.966 0.014 286);
-  --cp-bg-strong: oklch(0.925 0.022 284);
-  --cp-surface: color-mix(in srgb, oklch(0.99 0.006 280) 88%, white);
-  --cp-surface-2: color-mix(in srgb, oklch(0.953 0.018 286) 92%, white);
-  --cp-surface-opaque: color-mix(in srgb, oklch(0.99 0.006 280) 88%, white);
-  --cp-surface-2-opaque: color-mix(in srgb, oklch(0.953 0.018 286) 92%, white);
-  --cp-surface-3: color-mix(in srgb, var(--cp-accent-soft) 14%, var(--cp-surface));
-  --cp-text: oklch(0.29 0.03 268);
-  --cp-muted: oklch(0.54 0.024 274);
-  --cp-border: color-mix(in srgb, oklch(0.71 0.024 280) 46%, transparent);
-  --cp-border-opaque: oklch(0.71 0.024 280);
-  --cp-accent: oklch(0.63 0.152 257);
-  --cp-accent-soft: oklch(0.79 0.065 296);
-  --cp-ink-accent: oklch(0.76 0.041 301);
-  --cp-success: oklch(0.74 0.13 160);
-  --cp-warning: oklch(0.78 0.11 65);
-  --cp-danger: oklch(0.64 0.15 25);
-  --cp-shadow: oklch(0.34 0.03 265);
-  --cp-wallpaper-a: oklch(0.975 0.018 292);
-  --cp-wallpaper-b: oklch(0.91 0.037 249);
-  --cp-wallpaper-c: oklch(0.94 0.026 335);
-  --cp-message-self-bg: var(--cp-accent);
-  --cp-message-self-text: oklch(0.985 0.006 286);
-  --cp-message-self-meta: rgba(255, 255, 255, 0.66);
-  --cp-message-self-link: rgba(255, 255, 255, 0.92);
-  --cp-focus-ring: color-mix(in srgb, var(--cp-accent) 46%, transparent);
-  --cp-panel-shadow: 0 22px 60px color-mix(in srgb, var(--cp-shadow) 10%, transparent);
-  --cp-window-shadow: 0 30px 90px color-mix(in srgb, var(--cp-shadow) 18%, transparent);
-  --cp-ease-emphasis: cubic-bezier(0.19, 1, 0.22, 1);
-  --cp-ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+.aicc-password-input::-ms-reveal,
+.aicc-password-input::-ms-clear {
+  display: none;
+}
 
+:root {
   /* Grid Slot system — Medium density (default) */
   --grid-columns: 4;
   --grid-gap: 2px;
@@ -56,49 +29,6 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-}
-
-:root[data-theme='dark'] {
-  color-scheme: dark;
-  --cp-bg: oklch(0.22 0.022 274);
-  --cp-bg-strong: oklch(0.18 0.02 272);
-  --cp-surface: color-mix(in srgb, oklch(0.275 0.028 276) 88%, transparent);
-  --cp-surface-2: color-mix(in srgb, oklch(0.31 0.03 280) 84%, transparent);
-  --cp-surface-opaque: color-mix(in srgb, oklch(0.275 0.028 276) 88%, black);
-  --cp-surface-2-opaque: color-mix(in srgb, oklch(0.31 0.03 280) 84%, black);
-  --cp-surface-3: color-mix(in srgb, var(--cp-accent-soft) 14%, var(--cp-surface));
-  --cp-text: oklch(0.95 0.012 296);
-  --cp-muted: oklch(0.76 0.02 282);
-  --cp-border: color-mix(in srgb, oklch(0.58 0.024 282) 36%, transparent);
-  --cp-border-opaque: oklch(0.58 0.024 282);
-  --cp-accent: oklch(0.78 0.12 260);
-  --cp-accent-soft: oklch(0.7 0.08 301);
-  --cp-ink-accent: oklch(0.58 0.05 300);
-  --cp-success: oklch(0.8 0.12 160);
-  --cp-warning: oklch(0.82 0.11 72);
-  --cp-danger: oklch(0.72 0.14 28);
-  --cp-shadow: oklch(0.02 0.01 264);
-  --cp-wallpaper-a: oklch(0.29 0.032 272);
-  --cp-wallpaper-b: oklch(0.24 0.04 247);
-  --cp-wallpaper-c: oklch(0.27 0.028 322);
-  --cp-message-self-bg: color-mix(in srgb, var(--cp-success) 28%, var(--cp-bg-strong));
-  --cp-message-self-text: var(--cp-text);
-  --cp-message-self-meta: color-mix(in srgb, var(--cp-text) 62%, transparent);
-  --cp-message-self-link: color-mix(in srgb, var(--cp-text) 92%, transparent);
-  --cp-focus-ring: color-mix(in srgb, var(--cp-accent) 56%, transparent);
-  --cp-panel-shadow: 0 28px 70px color-mix(in srgb, var(--cp-shadow) 32%, transparent);
-  --cp-window-shadow: 0 36px 110px color-mix(in srgb, var(--cp-shadow) 42%, transparent);
-}
-
-:root[data-theme='dark'] .homestation-root {
-  --cp-bg: oklch(0 0 0);
-  --cp-bg-strong: oklch(0.08 0.01 272);
-  --cp-surface: color-mix(in srgb, oklch(0.14 0.016 276) 88%, transparent);
-  --cp-surface-2: color-mix(in srgb, oklch(0.18 0.018 280) 84%, transparent);
-  --cp-surface-opaque: color-mix(in srgb, oklch(0.14 0.016 276) 88%, black);
-  --cp-surface-2-opaque: color-mix(in srgb, oklch(0.18 0.018 280) 84%, black);
-  --cp-border: color-mix(in srgb, oklch(0.45 0.02 282) 20%, transparent);
-  --cp-border-opaque: oklch(0.35 0.018 282);
 }
 
 /* Grid Slot density variants */
@@ -131,11 +61,17 @@ body,
   min-height: -webkit-fill-available;
 }
 
+@media (display-mode: standalone) {
+  html {
+    min-height: min(100lvh, calc(100% + env(safe-area-inset-top)));
+  }
+}
+
 body {
   margin: 0;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
-  font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  font-family: var(--cp-font-sans);
   font-kerning: normal;
   font-feature-settings: 'kern' 1, 'liga' 1, 'tnum' 1;
   color: var(--cp-text);
@@ -153,11 +89,11 @@ textarea,
 select {
   font: inherit;
   transition:
-    border-color 180ms var(--cp-ease-smooth),
-    background-color 180ms var(--cp-ease-smooth),
-    color 180ms var(--cp-ease-smooth),
-    box-shadow 180ms var(--cp-ease-smooth),
-    transform 180ms var(--cp-ease-emphasis);
+    border-color 150ms var(--cp-ease-smooth),
+    background-color 150ms var(--cp-ease-smooth),
+    color 150ms var(--cp-ease-smooth),
+    box-shadow 150ms var(--cp-ease-smooth),
+    transform 120ms var(--cp-ease-smooth);
 }
 
 :where(button, [role='button'], a):focus-visible {
@@ -173,80 +109,278 @@ a {
 
 .shell-panel {
   border: 1px solid var(--cp-border);
-  border-radius: 28px;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--cp-surface) 92%, transparent), color-mix(in srgb, var(--cp-surface-2) 92%, transparent));
+  border-radius: 16px;
+  background: var(--cp-surface);
   box-shadow: var(--cp-panel-shadow);
 }
 
 .shell-subtle-panel {
-  border: 1px solid color-mix(in srgb, var(--cp-border) 84%, transparent);
-  border-radius: 24px;
-  background: color-mix(in srgb, var(--cp-surface-2) 92%, transparent);
+  border: 1px solid var(--cp-border);
+  border-radius: 12px;
+  background: var(--cp-surface-2);
 }
 
 .shell-pill {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  border: 1px solid color-mix(in srgb, var(--cp-border) 80%, transparent);
+  border: 1px solid var(--cp-border);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--cp-surface) 86%, transparent);
+  background: var(--cp-surface);
   color: var(--cp-muted);
-  backdrop-filter: blur(16px);
 }
 
 .shell-kicker {
-  font-family: 'Sora', 'Plus Jakarta Sans', sans-serif;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.24em;
-  text-transform: uppercase;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
   color: var(--cp-muted);
 }
 
 .shell-window {
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--cp-surface) 94%, transparent), color-mix(in srgb, var(--cp-surface-2) 92%, transparent));
+  background: var(--cp-surface);
   box-shadow: var(--cp-window-shadow);
+  /* A window's layout and paint never leak out of its box; lets the engine
+     skip the rest of the desktop when only this window changes. */
+  contain: layout paint;
+}
+
+/* While the window layer drives a drag/resize it writes transform and size
+   to the element every frame: no transitions may fight those writes, and the
+   layer is promoted for the duration so the move stays on the compositor. */
+.shell-window[data-dragging='true'] {
+  transition: none;
+  will-change: transform, width, height;
 }
 
 .react-grid-layout {
   min-height: 100%;
 }
 
-.react-grid-item.react-grid-placeholder {
-  background: color-mix(in srgb, var(--cp-accent) 20%, transparent);
-  border-radius: 20px;
-  border: 1px dashed color-mix(in srgb, var(--cp-accent) 65%, transparent);
+.react-grid-layout > .react-grid-item.cssTransforms {
+  left: 0;
+}
+
+.react-grid-layout > .react-grid-item.react-grid-placeholder {
+  background: color-mix(in srgb, var(--cp-accent) 8%, transparent);
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--cp-accent) 30%, transparent);
+  opacity: 1;
 }
 
 .react-grid-item {
   transition:
-    transform 180ms var(--cp-ease-emphasis),
+    transform 180ms var(--cp-ease-smooth),
     opacity 180ms var(--cp-ease-smooth);
 }
 
-.swiper-pagination-bullet {
-  background: color-mix(in srgb, var(--cp-text) 18%, transparent);
-  opacity: 1;
+/* A tile lifted by a touch hold or carried by a drag (launcherGesture.ts): above the others and slightly larger.
+   The drag writes the item's transform every frame, so that is not transitioned; the lift scales the tile inside,
+   since a scale on the item would scale its position too. */
+.react-grid-layout > .react-grid-item[data-gesture] {
+  z-index: 3;
+  transition: none;
+}
+
+.react-grid-layout > .react-grid-item > .desktop-tile-shell {
+  transition-property: border-color, background-color, scale;
+}
+
+.react-grid-layout > .react-grid-item[data-gesture] > .desktop-tile-shell {
+  scale: 1.06;
+}
+
+/* A widget whose resize handles are shown (src/desktop/WidgetResizeFrame.tsx): above its neighbours, so the handles
+   on its edges stay on top. A handle drag writes the item's size and position directly, a cell at a time, so
+   neither is transitioned then. */
+.react-grid-layout > .react-grid-item[data-resize-mode] {
+  z-index: 4;
+}
+
+.react-grid-layout > .react-grid-item[data-resizing] {
+  transition: none;
+}
+
+.desktop-resize-frame {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: 16px;
+  box-shadow: 0 0 0 2px var(--cp-accent);
+}
+
+.desktop-resize-handle {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.desktop-resize-handle::before {
+  content: '';
   width: 10px;
   height: 10px;
-  border: 1px solid color-mix(in srgb, var(--cp-border) 80%, transparent);
+  border-radius: 999px;
+  background: var(--cp-surface);
+  border: 2px solid var(--cp-accent);
+}
+
+.desktop-resize-handle[data-edge='nw'] { left: 0; top: 0; cursor: nwse-resize; }
+.desktop-resize-handle[data-edge='n'] { left: 50%; top: 0; cursor: ns-resize; }
+.desktop-resize-handle[data-edge='ne'] { left: 100%; top: 0; cursor: nesw-resize; }
+.desktop-resize-handle[data-edge='e'] { left: 100%; top: 50%; cursor: ew-resize; }
+.desktop-resize-handle[data-edge='se'] { left: 100%; top: 100%; cursor: nwse-resize; }
+.desktop-resize-handle[data-edge='s'] { left: 50%; top: 100%; cursor: ns-resize; }
+.desktop-resize-handle[data-edge='sw'] { left: 0; top: 100%; cursor: nesw-resize; }
+.desktop-resize-handle[data-edge='w'] { left: 0; top: 50%; cursor: ew-resize; }
+
+/* The others could not make room: said on the widget itself, until the next drag. */
+.desktop-resize-note {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: calc(100% - 16px);
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--cp-surface);
+  color: var(--cp-text);
+  box-shadow: 0 0 0 1px var(--cp-border), 0 4px 12px color-mix(in srgb, var(--cp-shadow) 16%, transparent);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* A finger needs a larger target than the dot it sees. */
+@media (pointer: coarse) {
+  .desktop-resize-handle {
+    width: 36px;
+    height: 36px;
+    margin: -18px 0 0 -18px;
+  }
+
+  .desktop-resize-handle::before {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+.swiper-pagination-bullet {
+  background: color-mix(in srgb, var(--cp-text) 20%, transparent);
+  opacity: 1;
+  width: 8px;
+  height: 8px;
 }
 
 .swiper-pagination-bullet-active {
-  background: var(--cp-accent);
-  border-color: color-mix(in srgb, var(--cp-accent) 70%, transparent);
-  transform: scale(1.1);
+  background: color-mix(in srgb, var(--cp-text) 72%, transparent);
+}
+
+/* A picture wallpaper can be light or dark anywhere, so the desktop's own text goes light with a shadow, as on
+   phone home screens; the theme colours above only suit the built-in background. */
+main[data-wallpaper='image'] .desktop-icon-label {
+  color: #fff;
+  text-shadow:
+    0 1px 2px rgb(0 0 0 / 0.6),
+    0 0 8px rgb(0 0 0 / 0.35);
+}
+
+main[data-wallpaper='image'] .swiper-pagination-bullet {
+  background: rgb(255 255 255 / 0.55);
+  border-color: rgb(0 0 0 / 0.18);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+}
+
+main[data-wallpaper='image'] .swiper-pagination-bullet-active {
+  background: #fff;
+}
+
+/* A new picture fades in over the theme background instead of popping in. */
+.desktop-wallpaper-image {
+  animation: desktop-wallpaper-in 240ms var(--cp-ease-smooth);
+}
+
+@keyframes desktop-wallpaper-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-wallpaper-image {
+    animation: none;
+  }
 }
 
 .swiper {
   overflow: visible;
 }
 
+/* Swiper sets `box-sizing: content-box` on .swiper-wrapper, and MUI's
+   CssBaseline makes every element inherit its box-sizing, so everything
+   rendered inside a slide (launcher tiles, widgets) silently lost
+   border-box: bordered tiles grew by 2px and the notepad form overflowed
+   its cell by its padding. Re-anchor border-box at the slide. */
+.swiper-slide {
+  box-sizing: border-box;
+}
+
 .swiper-pagination {
   bottom: 18px !important;
+}
+
+/* Mobile: the page dots are drawn into the pager row under the launcher, laid out in flow there. */
+.desktop-mobile-pager.swiper-pagination {
+  position: static;
+  bottom: auto !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+/* The phone home swipes its pages sideways under its floating title row, and its Apps (a viewer pinched or panned, a
+   list pulled past its top) sit over it: no rubber band dragging the whole page up or down, no pull-to-refresh. As on
+   an App's own page below, on both the root and the body: a browser that takes the body's value for the viewport
+   would otherwise still refresh. */
+html[data-mobile-home],
+html[data-mobile-home] body {
+  overscroll-behavior: none;
+}
+
+/* An App's page on a phone (a browser tab, the BuckyOS client's view): the document itself never scrolls, and its
+   rubber band would drag the whole page, the floating composer with it, under the host's title row that stays. */
+html[data-phone-page],
+html[data-phone-page] body {
+  overscroll-behavior: none;
+}
+
+/* Phone launcher labels: the phone home-screen size (11px) whatever the density, which only changes the row
+   height there; four columns on a 390px phone give an 89px cell, where 11px keeps "HomeStation" on one line. */
+[data-form-factor='mobile'] {
+  --font-size-label: 11px;
+  --line-height-label: 14px;
+  --label-padding-top: 4px;
+}
+
+[data-form-factor='mobile'] [data-widget-type='notepad'] {
+  container: mobile-note / size;
+}
+
+@container mobile-note (max-width: 165px) or (max-height: 215px) {
+  .cp-notepad {
+    padding: 10px;
+    font-size: 12px;
+    line-height: 16px;
+  }
 }
 
 .desktop-scrollbar::-webkit-scrollbar,
@@ -270,7 +404,7 @@ a {
 
 .files-browser .wx-willow-theme,
 .files-browser .wx-willow-dark-theme {
-  --wx-font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --wx-font-family: var(--cp-font-sans);
   --wx-background: color-mix(in srgb, var(--cp-surface) 96%, transparent);
   --wx-background-alt: color-mix(in srgb, var(--cp-surface-2) 94%, transparent);
   --wx-background-hover: color-mix(in srgb, var(--cp-accent-soft) 8%, var(--cp-surface));
@@ -479,6 +613,134 @@ a {
   --files-wx-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='5.5' r='2' fill='black'/%3E%3Ccircle cx='12' cy='12' r='2' fill='black'/%3E%3Ccircle cx='12' cy='18.5' r='2' fill='black'/%3E%3C/svg%3E");
 }
 
+/* ---------------------------------------------------------------------------
+   Clock widget (src/desktop/widgets/ClockWidget.tsx)
+   The widget is its own size container and re-flows on its height, so a
+   one-row cell and a two-row cell both keep the text clear of the edges.
+   --------------------------------------------------------------------------- */
+.cp-clock {
+  container-type: size;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  min-width: 0;
+  padding: 12px 16px;
+}
+
+.cp-clock__time {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  /* Scales with the cell width, capped by its height so the meta line below
+     always keeps its room. */
+  font-size: clamp(1.125rem, min(17cqw, 46cqh), 2.5rem);
+}
+
+/* One-row cell: weekday and date share a line under the time. */
+.cp-clock__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cp-clock__weekday {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.cp-clock__date {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* Two rows or more: weekday top-right, time and date stacked at the
+   bottom. `display: contents` lets the weekday and date take part in the
+   column layout directly so they can be ordered around the time. */
+@container (min-height: 150px) {
+  .cp-clock {
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 16px 20px 20px;
+  }
+
+  .cp-clock__meta {
+    display: contents;
+  }
+
+  .cp-clock__weekday {
+    order: -1;
+    align-self: flex-end;
+    margin-bottom: auto;
+    font-size: 13px;
+    line-height: 20px;
+  }
+
+  .cp-clock__time {
+    font-size: clamp(1.25rem, 17cqw, 2.75rem);
+  }
+
+  .cp-clock__date {
+    font-size: 13px;
+    line-height: 20px;
+  }
+}
+
+/* Music player widget: three bars that rise and fall while a track plays. */
+.cp-music-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 13px;
+  height: 12px;
+}
+
+.cp-music-bars > i {
+  flex: 1;
+  height: 100%;
+  border-radius: 1px;
+  background: currentColor;
+  transform-origin: bottom;
+  animation: cp-music-bar 0.9s ease-in-out infinite alternate;
+}
+
+.cp-music-bars > i:nth-child(2) {
+  animation-duration: 0.7s;
+  animation-delay: -0.35s;
+}
+
+.cp-music-bars > i:nth-child(3) {
+  animation-duration: 1.1s;
+  animation-delay: -0.6s;
+}
+
+@keyframes cp-music-bar {
+  from {
+    transform: scaleY(0.3);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+/* Desktop taskbar cards and panels opening out of the taskbar. */
+@keyframes cp-taskbar-pop {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -486,6 +748,67 @@ a {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: 0s !important;
+  }
+}
+
+/* ── The phone's title row and footer tabs (proposals/mobile-app-frame §3) ── */
+
+/* Floating controls of an immersive title row and the footer tabs: glass over the content. */
+.mobile-glass {
+  background: var(--cp-glass);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--cp-glass-border);
+  box-shadow: var(--cp-glass-shadow);
+}
+
+/* The same controls on a standard row's own ground. */
+.mobile-solid {
+  background: var(--cp-surface-opaque);
+  border: 1px solid var(--cp-border);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--cp-shadow) 10%, transparent);
+}
+
+/* Keeps the title readable once content runs under an immersive row. */
+.mobile-header-fade {
+  background: linear-gradient(to bottom, var(--cp-bg) 0%, color-mix(in srgb, var(--cp-bg) 78%, transparent) 55%, transparent 100%);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 60%, transparent 100%);
+}
+
+.mobile-header-progress {
+  background: color-mix(in srgb, var(--cp-accent) 22%, transparent);
+}
+
+.mobile-header-progress::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  width: 40%;
+  border-radius: inherit;
+  background: var(--cp-accent);
+  animation: mobile-header-progress 1.1s var(--cp-ease-smooth) infinite;
+}
+
+@keyframes mobile-header-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-header-progress::after {
+    animation: none;
+    width: 100%;
   }
 }

@@ -19,9 +19,9 @@ The BuckyOS documentation structure is as follows:
 
 - Root directory: Contains short introductory and rule-based documents. We are very cautious about adding documents here.
 - `doc/` directory: Canonical engineering documentation. Treat this as the current source of truth for architecture, module behavior, API/spec details, developer guides, and operational constraints. Representative entry points include:
-  - [doc/arch/README.md](./doc/arch/README.md): The architecture reading entry for the current system.
-  - [doc/control_panel/README.context.md](./doc/control_panel/README.context.md): Canonical control panel entry.
-  - [doc/message_hub/README.context.md](./doc/message_hub/README.context.md): Canonical message hub entry.
+  - [design/arch/README.md](./design/arch/README.md): The architecture reading entry for the current system.
+  - [design/control_panel/README.context.md](./design/control_panel/README.context.md): Canonical control panel entry.
+  - [design/message_hub/README.context.md](./design/message_hub/README.context.md): Canonical message hub entry.
 - `product/` directory: Product positioning, PRD-style planning material, roadmap context, and historical product intent. These documents are important background, but they are not the default engineering source of truth.
 - `proposals/` directory: Pending changes and proposals that are being prepared but not yet considered current behavior.
 - `notepads/` directory: Lightweight review notes, investigations, and draft analysis. Valuable ideas may start here, but content here is not canonical until promoted into `doc/`, `product/`, or `proposals/`.

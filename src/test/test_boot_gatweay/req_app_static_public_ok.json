@@ -1,0 +1,11 @@
+{
+  "input": {
+    "REQ": {
+      "host": "staticweb.test.buckyos.io",
+      "path": "/game.js",
+      "uri": "/game.js",
+      "Accept-Encoding": "gzip, br"
+    }
+  },
+  "id": "server:node_gateway:main"
+}

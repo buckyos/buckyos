@@ -5,13 +5,10 @@
 //!   interface used by the manager.
 //! - [`CallingConventions`] is a bitflag value that replaces the three
 //!   `support_bash`/`support_action`/`support_llm_tool_call` booleans.
-//! - [`ToolHost`] collapses the per-feature backend traits into one
-//!   accessor surface so a tool only holds `Arc<dyn ToolHost>`.
 //! - [`ToolCtx`] is the runtime context passed at execution time
-//!   (session info + host + shell cwd).
+//!   (session info).
 
 use std::path::Path;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use schemars::{schema_for, JsonSchema};
@@ -19,12 +16,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value as Json;
 
-use crate::file_tools::FileWriteAuditBackend;
-use crate::workspace::WorkspaceRuntimeBackend;
 use crate::{
     build_builtin_tool_result, AgentTool, AgentToolError, AgentToolResult,
-    ExternalWorkspaceBackend, SessionRuntimeContext, SessionViewBackend, ToolSpec,
-    WorklogActionBackend, WorkspaceToolBackend,
+    SessionRuntimeContext, ToolSpec,
 };
 
 /// Bitflag summary of how a tool may be invoked.
@@ -90,104 +84,6 @@ impl std::ops::BitOrAssign for CallingConventions {
     }
 }
 
-/// Unified accessor surface for runtime services that tools depend on.
-///
-/// Each method returns `None` by default so concrete hosts only override
-/// the slots they actually wire up. Tools call `ctx.host().memory_load()`
-/// and degrade gracefully when the slot is empty.
-pub trait ToolHost: Send + Sync {
-    fn session_view(&self) -> Option<&dyn SessionViewBackend> {
-        None
-    }
-    fn workspace_runtime(&self) -> Option<&dyn WorkspaceRuntimeBackend> {
-        None
-    }
-    fn workspace_tool(&self) -> Option<&dyn WorkspaceToolBackend> {
-        None
-    }
-    fn external_workspace(&self) -> Option<&dyn ExternalWorkspaceBackend> {
-        None
-    }
-    fn worklog_action(&self) -> Option<&dyn WorklogActionBackend> {
-        None
-    }
-    fn file_write_audit(&self) -> Option<&dyn FileWriteAuditBackend> {
-        None
-    }
-}
-
-/// Empty host. Used as the default when nobody has set a host on the
-/// tool manager.
-pub struct NullToolHost;
-impl ToolHost for NullToolHost {}
-
-fn null_host() -> Arc<dyn ToolHost> {
-    Arc::new(NullToolHost)
-}
-
-/// Composes individual backend Arcs into a single `ToolHost`.
-#[derive(Default, Clone)]
-pub struct BasicToolHost {
-    pub session_view: Option<Arc<dyn SessionViewBackend>>,
-    pub workspace_runtime: Option<Arc<dyn WorkspaceRuntimeBackend>>,
-    pub workspace_tool: Option<Arc<dyn WorkspaceToolBackend>>,
-    pub external_workspace: Option<Arc<dyn ExternalWorkspaceBackend>>,
-    pub worklog_action: Option<Arc<dyn WorklogActionBackend>>,
-    pub file_write_audit: Option<Arc<dyn FileWriteAuditBackend>>,
-}
-
-impl BasicToolHost {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_session_view(mut self, backend: Arc<dyn SessionViewBackend>) -> Self {
-        self.session_view = Some(backend);
-        self
-    }
-    pub fn with_workspace_runtime(mut self, backend: Arc<dyn WorkspaceRuntimeBackend>) -> Self {
-        self.workspace_runtime = Some(backend);
-        self
-    }
-    pub fn with_workspace_tool(mut self, backend: Arc<dyn WorkspaceToolBackend>) -> Self {
-        self.workspace_tool = Some(backend);
-        self
-    }
-    pub fn with_external_workspace(mut self, backend: Arc<dyn ExternalWorkspaceBackend>) -> Self {
-        self.external_workspace = Some(backend);
-        self
-    }
-    pub fn with_worklog_action(mut self, backend: Arc<dyn WorklogActionBackend>) -> Self {
-        self.worklog_action = Some(backend);
-        self
-    }
-    pub fn with_file_write_audit(mut self, backend: Arc<dyn FileWriteAuditBackend>) -> Self {
-        self.file_write_audit = Some(backend);
-        self
-    }
-}
-
-impl ToolHost for BasicToolHost {
-    fn session_view(&self) -> Option<&dyn SessionViewBackend> {
-        self.session_view.as_deref()
-    }
-    fn workspace_runtime(&self) -> Option<&dyn WorkspaceRuntimeBackend> {
-        self.workspace_runtime.as_deref()
-    }
-    fn workspace_tool(&self) -> Option<&dyn WorkspaceToolBackend> {
-        self.workspace_tool.as_deref()
-    }
-    fn external_workspace(&self) -> Option<&dyn ExternalWorkspaceBackend> {
-        self.external_workspace.as_deref()
-    }
-    fn worklog_action(&self) -> Option<&dyn WorklogActionBackend> {
-        self.worklog_action.as_deref()
-    }
-    fn file_write_audit(&self) -> Option<&dyn FileWriteAuditBackend> {
-        self.file_write_audit.as_deref()
-    }
-}
-
 /// Where the value for a CLI content field comes from. `Inline` is the
 /// raw flag value; `Stdin` defers reading until dispatch.
 #[derive(Clone, Debug)]
@@ -213,34 +109,15 @@ pub enum CliInvocation {
 /// Runtime context passed to typed tools.
 pub struct ToolCtx<'a> {
     session: &'a SessionRuntimeContext,
-    host: &'a dyn ToolHost,
-    shell_cwd: Option<&'a Path>,
 }
 
 impl<'a> ToolCtx<'a> {
-    pub fn new(session: &'a SessionRuntimeContext, host: &'a dyn ToolHost) -> Self {
-        Self {
-            session,
-            host,
-            shell_cwd: None,
-        }
-    }
-
-    pub fn with_shell_cwd(mut self, cwd: Option<&'a Path>) -> Self {
-        self.shell_cwd = cwd;
-        self
+    pub fn new(session: &'a SessionRuntimeContext) -> Self {
+        Self { session }
     }
 
     pub fn session(&self) -> &SessionRuntimeContext {
         self.session
-    }
-
-    pub fn host(&self) -> &dyn ToolHost {
-        self.host
-    }
-
-    pub fn shell_cwd(&self) -> Option<&Path> {
-        self.shell_cwd
     }
 }
 
@@ -264,6 +141,16 @@ pub trait TypedTool: Send + Sync + 'static {
 
     fn calling(&self) -> CallingConventions {
         CallingConventions::ALL
+    }
+
+    /// See `AgentTool::cancellable`.
+    fn cancellable(&self) -> bool {
+        false
+    }
+
+    /// See `AgentTool::idempotent`.
+    fn idempotent(&self) -> bool {
+        false
     }
 
     /// Default impl derives the schema from `Self::Args` via `schemars`.
@@ -294,9 +181,23 @@ pub trait TypedTool: Send + Sync + 'static {
         None
     }
 
-    /// Optional hook for the post-call summary string.
+    /// The post-call summary: a few lines that read on their own (what was
+    /// done, how it went, the key numbers, whether anything was left out),
+    /// never the result's content itself.
     fn build_summary(&self, _output: &Self::Output) -> String {
         "ok".to_string()
+    }
+
+    /// The result's content as the model reads it (`AgentToolResult.output`:
+    /// a preview, a diff, a list, matches), with what was left out and how
+    /// to read on. `None`: the summary is all there is to show.
+    fn build_output(&self, _output: &Self::Output) -> Option<String> {
+        None
+    }
+
+    /// Hints shown with the result (`AgentToolResult.hints`).
+    fn build_hints(&self, _output: &Self::Output) -> Vec<crate::ResultHint> {
+        Vec::new()
     }
 
     /// Optional title hook. Returning `Some` overrides the default
@@ -350,8 +251,23 @@ pub trait TypedTool: Send + Sync + 'static {
 /// already conveyed by the absence of the field from the parent's
 /// `required` list, so the LLM just omits the field rather than sending
 /// JSON `null`. Also drops `"default": null` noise that some providers'
-/// strict validators flag.
+/// strict validators flag, and collapses whole-valued float bounds
+/// (`"minimum": 1.0`, how schemars 0.8 stores `range(min = 1)`) into
+/// integers to match the hand-written schema convention.
 fn normalize_args_schema_for_llm(schema: &mut Json) {
+    // Numeric-bound keywords schemars 0.8 models as `Option<f64>`. `range(min
+    // = 1)` therefore serializes as `1.0`, which strict provider validators
+    // flag on integer-typed fields and `as_i64`-style consumers read as None.
+    const NUMERIC_BOUND_KEYS: [&str; 5] = [
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+    ];
+    // Largest magnitude at which f64 still represents every integer exactly
+    // (2^53); beyond it the float→int cast would silently change the bound.
+    const MAX_EXACT_INT: f64 = 9_007_199_254_740_992.0;
     match schema {
         Json::Object(map) => {
             if let Some(Json::Array(types)) = map.get("type").cloned().as_ref() {
@@ -372,6 +288,15 @@ fn normalize_args_schema_for_llm(schema: &mut Json) {
             }
             if map.get("default").map_or(false, |v| v.is_null()) {
                 map.remove("default");
+            }
+            for key in NUMERIC_BOUND_KEYS {
+                if let Some(v) = map.get_mut(key) {
+                    if let Some(f) = v.as_f64() {
+                        if v.as_i64().is_none() && f.fract() == 0.0 && f.abs() <= MAX_EXACT_INT {
+                            *v = Json::from(f as i64);
+                        }
+                    }
+                }
             }
             for (_, v) in map.iter_mut() {
                 normalize_args_schema_for_llm(v);
@@ -402,23 +327,11 @@ fn strip_top_level_args_schema_keys(mut schema: Json) -> Json {
 /// trait used for type-erased dispatch by the manager.
 pub struct TypedToolHandle<T: TypedTool> {
     inner: T,
-    host: Arc<dyn ToolHost>,
 }
 
 impl<T: TypedTool> TypedToolHandle<T> {
-    pub fn new(inner: T, host: Arc<dyn ToolHost>) -> Self {
-        Self { inner, host }
-    }
-
-    pub fn with_null_host(inner: T) -> Self {
-        Self {
-            inner,
-            host: null_host(),
-        }
-    }
-
-    pub fn inner(&self) -> &T {
-        &self.inner
+    pub fn new(inner: T) -> Self {
+        Self { inner }
     }
 }
 
@@ -438,6 +351,14 @@ impl<T: TypedTool> AgentTool for TypedToolHandle<T> {
         self.inner.calling()
     }
 
+    fn cancellable(&self) -> bool {
+        self.inner.cancellable()
+    }
+
+    fn idempotent(&self) -> bool {
+        self.inner.idempotent()
+    }
+
     async fn call(
         &self,
         ctx: &SessionRuntimeContext,
@@ -450,7 +371,7 @@ impl<T: TypedTool> AgentTool for TypedToolHandle<T> {
             .inner
             .build_cmd_line(&typed)
             .unwrap_or_else(|| self.inner.name().to_string());
-        let tool_ctx = ToolCtx::new(ctx, self.host.as_ref());
+        let tool_ctx = ToolCtx::new(ctx);
         let output = self.inner.execute(&tool_ctx, typed).await?;
         finalize_typed_result(&self.inner, output, cmd_line)
     }
@@ -475,7 +396,7 @@ impl<T: TypedTool> AgentTool for TypedToolHandle<T> {
             .inner
             .build_cmd_line(&typed)
             .unwrap_or_else(|| line.trim().to_string());
-        let tool_ctx = ToolCtx::new(ctx, self.host.as_ref()).with_shell_cwd(shell_cwd);
+        let tool_ctx = ToolCtx::new(ctx);
         let output = self.inner.execute(&tool_ctx, typed).await?;
         finalize_typed_result(&self.inner, output, cmd_line)
     }
@@ -500,6 +421,8 @@ fn finalize_typed_result<T: TypedTool>(
 ) -> Result<AgentToolResult, AgentToolError> {
     let summary = tool.build_summary(&output);
     let title = tool.build_title(&output);
+    let body = tool.build_output(&output);
+    let hints = tool.build_hints(&output);
     let detail = serde_json::to_value(&output).map_err(|err| {
         AgentToolError::ExecFailed(format!(
             "serialize output for `{}` failed: {err}",
@@ -509,6 +432,12 @@ fn finalize_typed_result<T: TypedTool>(
     let mut result = build_builtin_tool_result(detail, cmd_line, summary).with_tool(tool.name());
     if let Some(custom_title) = title {
         result.title = custom_title;
+    }
+    if let Some(body) = body {
+        result = result.with_output(body);
+    }
+    for h in hints {
+        result = result.with_hint(h.text, h.once.as_deref());
     }
     Ok(result)
 }
@@ -542,8 +471,10 @@ mod tests {
         #[schemars(description = "Message to echo.")]
         message: String,
         #[serde(default)]
-        #[allow(dead_code)]
         suffix: Option<String>,
+        #[serde(default)]
+        #[schemars(range(min = 1))]
+        limit: Option<i64>,
     }
 
     #[derive(serde::Serialize, JsonSchema)]
@@ -571,9 +502,11 @@ mod tests {
             _ctx: &ToolCtx<'_>,
             args: Self::Args,
         ) -> Result<Self::Output, AgentToolError> {
-            Ok(EchoOutput {
-                echoed: args.message,
-            })
+            let mut echoed = args.message + args.suffix.as_deref().unwrap_or("");
+            if let Some(limit) = args.limit {
+                echoed = echoed.chars().take(limit as usize).collect();
+            }
+            Ok(EchoOutput { echoed })
         }
     }
 
@@ -582,15 +515,16 @@ mod tests {
             trace_id: "t".into(),
             agent_name: "a".into(),
             behavior: "b".into(),
-            step_idx: 0,
+            tool_call_index: 0,
             wakeup_id: "w".into(),
             session_id: "s".into(),
+            read_token_limit: crate::DEFAULT_READ_TOKEN_LIMIT,
         }
     }
 
     #[tokio::test]
     async fn typed_tool_handle_bridges_to_agent_tool() {
-        let handle = TypedToolHandle::with_null_host(EchoTypedTool);
+        let handle = TypedToolHandle::new(EchoTypedTool);
         let result = AgentTool::call(&handle, &ctx(), json!({ "message": "hi" }))
             .await
             .expect("call");
@@ -601,7 +535,7 @@ mod tests {
 
     #[test]
     fn typed_tool_default_args_schema_omits_top_level_metadata() {
-        let handle = TypedToolHandle::with_null_host(EchoTypedTool);
+        let handle = TypedToolHandle::new(EchoTypedTool);
         let schema = handle.spec().args_schema;
         assert!(schema.get("$schema").is_none());
         assert!(schema.get("description").is_none());
@@ -624,9 +558,20 @@ mod tests {
         assert!(schema.pointer("/properties/suffix/default").is_none());
     }
 
+    #[test]
+    fn typed_tool_numeric_bounds_normalize_to_integers() {
+        let handle = TypedToolHandle::new(EchoTypedTool);
+        let schema = handle.spec().args_schema;
+        // schemars 0.8 emits `range(min = 1)` as the float `1.0`; the
+        // normalized schema must expose the integer form (strict `==` on
+        // `json!(1)` distinguishes the two) so `as_i64`-style consumers
+        // don't silently read the bound as None.
+        assert_eq!(schema.pointer("/properties/limit/minimum"), Some(&json!(1)));
+    }
+
     #[tokio::test]
     async fn typed_tool_handle_invalid_args() {
-        let handle = TypedToolHandle::with_null_host(EchoTypedTool);
+        let handle = TypedToolHandle::new(EchoTypedTool);
         let err = AgentTool::call(&handle, &ctx(), json!({}))
             .await
             .expect_err("must fail");

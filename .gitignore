@@ -12,23 +12,32 @@ __pycache__
 venv/
 **/.venv/
 **/.venv-*/
-doc/local
+design/local
 /.dev_buckyos*/
 src/kernel/node_active/dist/
 src/kernel/buckyos_sdk/dist/
 src/kernel/task_manager/tasks.db
 src/rootfs/bin/node-active/
+src/rootfs/bin/ext-tools/*
+!src/rootfs/bin/ext-tools/README.md
 src/rootfs/bin/cyfs-gateway/cyfs_gateway
 src/rootfs/bin/scheduler/scheduler
 src/rootfs/bin/system-config/system_config
 src/rootfs/bin/verify-hub/verify_hub
 src/rootfs/bin/node-daemon/node_daemon
 src/rootfs/bin/klog-service/klog_daemon
+src/rootfs/bin/node-daemon/BuckyOS Runtime.app/
+src/rootfs/bin/node-daemon/.runtime-bundle-staging/
+src/rootfs/bin/buckyos-agent-daemon/buckyos_agent_daemon
 src/rootfs/bin/repo-service/repo_service
 src/rootfs/bin/smb-service/smb_service
-src/rootfs/bin/buckycli/buckycli
+src/rootfs/bin/nfs-server/nfs_server
+src/rootfs/bin/aiworkspace/aiworkspace
+src/rootfs/bin/homestation/homestation
+src/rootfs/bin/local-models/local_models
 /src/rootfs/bin/control-panel/control_panel
 /src/rootfs/bin/control-panel/web/
+/src/rootfs/bin/opendan/web/
 /src/rootfs/bin/sys-test/dist/
 src/rootfs/logs
 src/rootfs/tmp
@@ -40,6 +49,7 @@ src/web3_bridge/cyfs_gateway
 
 
 cargo.lock
+# BuckyOS internal consumers follow the latest WebSDK; third-party Apps own dependency locks.
 pnpm-lock.yaml
 src/Cargo.lock
 **/node_modules
@@ -60,6 +70,8 @@ src/rootfs/bin/sys_test/
 publish/*
 !publish/aios/
 !publish/aios/Dockerfile
+!publish/exttool/
+!publish/schemas/
 src/rootfs/bin/buckyos_systest/
 src/rootfs/bin/aicc/aicc
 src/rootfs/bin/kmsg/kmsg
@@ -71,19 +83,49 @@ src/publish/win_pkg/scripts/seed_defaults.ps1
 src/publish/win_pkg/scripts/ensure_firewall_rules.ps1
 src/publish/win_pkg/scripts/uninstall_cleanup.ps1
 src/rootfs/bin/opendan/agent_tool
+src/rootfs/bin/opendan/xagent
+/src/rootfs/libexec/buckyos-tool/
+/src/rootfs/libexec/buckyos-agent/
+/src/rootfs/licenses/buckyos/
 
 src/apps/sys_test/dist/
+src/apps/sys_test/dapp_dist/
+src/apps/jarvis_agent/dapp_dist/
+src/rootfs/data/cache/*.pikg
 old/*
 src/frame/desktop/dist/favicon.svg
 aicc_remote_runner.toml
-test/aicc_test/rust_runner/targettest/deno.lock
+test/aicc_test/rust_runner/target
+.dev_buckyos
+.dev_buckyos_*
+test/deno.lock
 .claude/
 uv.lock
 test/aicc_test/deno.lock
 test/aicc_test/reports/*
+test/aicc_test/sn_reports/
+# AICC 验收测试报告不入库（PR review 要求：报告无信息量）
+notepads/evidence/*
+/*_REPORT.md
+test/aicc_test/**/*_REPORT.md
 test/workflow_test/reports/*
+test/kevent_kmsg/reports/*
 test/reports/
 test/*/Cargo.lock
 test/*/target/
+test/**/Cargo.lock
+test/**/target/
 src/rootfs/bin/workflow/workflow
 *.codex
+src/deno.lock
+src/tools/buckyos-agent/deno.lock
+/test/canvas_e2e/runs/
+src/frame/desktop/test-results/
+src/frame/opendan/web/test-results-zone/
+src/apps/jarvis_runtime/dapp_dist/
+
+/test/aicc_test/*_REVIEW.md
+src/rootfs/bin/node-updater/node_updater
+
+/.win-dev/
+/windows-dev/

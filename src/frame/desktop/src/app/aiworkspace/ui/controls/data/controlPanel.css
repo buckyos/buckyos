@@ -1,0 +1,40 @@
+/* A data control's panel (UI 框架 PRD §7.5, §10.1): beside its anchor on a computer, with a title and ✕ like the
+   properties panel; on a phone the workspace's bottom sheet (ui/phone/sheets.css). */
+
+.aiws-ctl-panel { position: fixed; z-index: 80; box-sizing: border-box; display: flex; flex-direction: column; max-height: min(80vh, 640px);
+  box-shadow: var(--cp-shadow); color: var(--cp-text); font-size: 14px; }
+.aiws-ctl-panel-head { flex: none; display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 6px 4px 14px; border-bottom: 1px solid var(--cp-border); }
+/* the title is a menu's name or a question (a confirmation): two lines at most */
+.aiws-ctl-panel-head > b { flex: 1 1 auto; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-size: 13px; }
+.aiws-ctl-panel-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 14px; }
+/* a menu fills the panel (its margins were for the pop-over's corner ✕) */
+.aiws-ctl-panel-body > .aiws-ctl-menu, .aiws-ctl-sheet .aiws-sheet-body > .aiws-ctl-menu { margin: -6px -8px; }
+.aiws-root .aiws-ctl-sheet .aiws-ctl-menu-item { min-height: 48px; font-size: 15px; }
+.aiws-control-page { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+/* a phone: the system's title row is the bar; the body starts below it */
+.aiws-control-page[data-phone='true'] { padding-top: var(--aiws-inset-top); box-sizing: border-box; }
+.aiws-control-page-bar { display: flex; flex: none; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--cp-border); }
+.aiws-control-page-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-control-page-menu { margin-left: auto; }
+/* touch: the ✕ is a finger's size */
+@media (pointer: coarse) { .aiws-root .aiws-ctl-panel-head > button.aiws-tool-small { min-width: 44px; height: 44px; } }
+
+.aiws-ctl-panel[data-expanded] { max-width: calc(100vw - 16px); max-height: min(90dvh, 800px); border-radius: 18px; overflow: hidden; }
+.aiws-ctl-panel[data-expanded=true] { height: min(84dvh, 720px); }
+.aiws-ctl-panel[data-expanded] .aiws-ctl-panel-body { padding: 0 16px 16px; }
+.aiws-ctl-panel[data-suspended], .aiws-sheet-layer:has(> .is-suspended) { visibility: hidden; pointer-events: none; }
+.aiws-ctl-disclosure { display: flex; flex: none; align-items: center; padding: 0 6px; touch-action: none; }
+.aiws-root .aiws-ctl-disclosure button.aiws-tool { min-width: 44px; height: 44px; color: var(--cp-muted); }
+.aiws-root .aiws-ctl-disclosure .aiws-ctl-toggle { gap: 4px; margin-inline: auto; font-size: 13px; }
+.aiws-sheet-layer:has(> .has-disclosure) { background: transparent; }
+.aiws-root .aiws-sheet-layer > .has-disclosure { padding-top: 0; border-radius: 22px 22px 0 0; max-height: calc(100% - max(14px, var(--aiws-inset-top, 0px))); height: min(55dvh, calc(230px + min(32vw, 160px) + env(safe-area-inset-bottom))); box-shadow: 0 -4px 24px #15263a24; }
+.aiws-root .aiws-sheet-layer > .has-disclosure.is-expanded { height: 92dvh; }
+.aiws-sheet.has-disclosure > .aiws-sheet-grip { display: none; }
+.aiws-sheet.has-disclosure .aiws-sheet-body { padding-top: 0; }
+.aiws-sheet .aiws-ctl-disclosure { position: relative; justify-content: flex-end; }
+.aiws-sheet .aiws-ctl-disclosure > button:first-child:not(.aiws-ctl-toggle) { margin-inline-end: auto; }
+.aiws-root .aiws-sheet .aiws-ctl-disclosure .aiws-ctl-toggle { position: absolute; left: 50%; transform: translateX(-50%); width: calc(100% - 112px); cursor: ns-resize; background: transparent; }
+.aiws-ctl-toggle .aiws-sheet-grip { width: 40px; height: 5px; background: color-mix(in srgb, var(--cp-muted) 42%, transparent); }
+@media (max-height: 500px) {
+  .aiws-root .aiws-sheet-layer > .has-disclosure { height: 72dvh; }
+}

@@ -1,0 +1,57 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 3,
+  "catalog_id": "vllm",
+  "providers": [
+    {
+      "provider_profile_id": "vllm",
+      "display_name": "vLLM",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "protocol_adapter_id": "legacy-openai-chat-completions",
+      "extra_protocol_adapters": [
+        {
+          "id": "openai-embeddings"
+        }
+      ],
+      "discovery_behavior_id": "standard-models",
+      "provider_rules_id": "vllm",
+      "credential": {
+        "kind": "bearer",
+        "required": false
+      },
+      "connection": {
+        "region": {
+          "mode": "unsupported"
+        },
+        "workspace": {
+          "mode": "unsupported"
+        },
+        "account": {
+          "mode": "unsupported"
+        }
+      },
+      "ui_hints": {
+        "category": "gateway",
+        "description": "vLLM OpenAI-compatible server.",
+        "base_url_template": "http://{host}:8000/v1",
+        "credential": {
+          "kind": "bearer",
+          "required": false,
+          "secret": true
+        },
+        "instance_fields": {
+          "region": {
+            "mode": "unsupported"
+          },
+          "workspace": {
+            "mode": "unsupported"
+          },
+          "account": {
+            "mode": "unsupported"
+          }
+        }
+      }
+    }
+  ]
+}

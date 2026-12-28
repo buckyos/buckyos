@@ -1,0 +1,36 @@
+{
+  "publishers": [
+    {
+      "did": "did:web:buckyos.org",
+      "keys": [
+        {
+          "kid": "did:web:buckyos.org#feed-1",
+          "jwk": {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "NxTrai9UVAy-aWHCMBOIFd5PZtRtBsT1dtUKsd6XnqY"
+          }
+        }
+      ],
+      "trust": {
+        "*": 100
+      }
+    },
+    {
+      "did": "did:bns:buckyos",
+      "keys": [
+        {
+          "kid": "did:bns:buckyos#feed-1",
+          "jwk": {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "my7IdXdpVx4XnXO7DHOWJt0czWPuhxW8SbghpeQ9N-w"
+          }
+        }
+      ],
+      "trust": {
+        "*": 100
+      }
+    }
+  ]
+}

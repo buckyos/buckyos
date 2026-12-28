@@ -325,10 +325,10 @@ where
 }
 
 fn load_local_node_name(buckyos_root: &Path) -> Result<String, String> {
-    let path = buckyos_root.join("etc/node_device_config.json");
+    let path = buckyos_root.join("etc/node_identity.json");
     let value: Value = load_json(&path)?;
     value
-        .get("name")
+        .get("device_name")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|name| !name.is_empty())
@@ -1948,7 +1948,25 @@ struct LocalNodePorts {
     rpc: u16,
     rtcp: u16,
     zone_http: u16,
+    node_executor: u16,
+    cross_zone: u16,
     control: u16,
+}
+
+impl LocalNodePorts {
+    fn pick(used: &mut BTreeSet<u16>) -> Result<Self, String> {
+        Ok(Self {
+            raft: pick_local_port(used)?,
+            inter: pick_local_port(used)?,
+            admin: pick_local_port(used)?,
+            rpc: pick_local_port(used)?,
+            rtcp: pick_local_port(used)?,
+            zone_http: pick_local_port(used)?,
+            node_executor: pick_local_port(used)?,
+            cross_zone: pick_local_port(used)?,
+            control: pick_local_port(used)?,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -2302,15 +2320,7 @@ fn build_local_node_defs(ingress_port: u16, count: usize) -> Result<Vec<LocalNod
             name: format!("ood{}", idx + 1),
             device_id: format!("did:dv:ood{}", idx + 1),
             gateway_host: host.to_string(),
-            ports: LocalNodePorts {
-                raft: pick_local_port(&mut used)?,
-                inter: pick_local_port(&mut used)?,
-                admin: pick_local_port(&mut used)?,
-                rpc: pick_local_port(&mut used)?,
-                rtcp: pick_local_port(&mut used)?,
-                zone_http: pick_local_port(&mut used)?,
-                control: pick_local_port(&mut used)?,
-            },
+            ports: LocalNodePorts::pick(&mut used)?,
         });
     }
     Ok(nodes)
@@ -2388,10 +2398,96 @@ fn gateway_admin_join_target(
     }
 }
 
+/// Moves every stack of `boot_gateway.yaml` to this node's test address, so a
+/// run never takes the ports of a Zone living on the same machine. A bind this
+/// function does not know is an error, not something to pass through.
+fn rebind_gateway_stacks(
+    yaml: &str,
+    node: &LocalNodeDef,
+    ingress_port: u16,
+) -> Result<String, String> {
+    let mut pending = BTreeMap::from([
+        ("[::]:{{rtcp_port}}", node.ports.rtcp),
+        ("[::]:80", node.ports.zone_http),
+        ("[::]:3180", ingress_port),
+        ("0.0.0.0:3185", node.ports.node_executor),
+        ("127.0.0.1:3186", node.ports.cross_zone),
+    ]);
+    let mut lines = Vec::new();
+    for line in yaml.lines() {
+        let Some(bind) = line.trim_start().strip_prefix("bind:") else {
+            lines.push(line.to_string());
+            continue;
+        };
+        let bind = bind.trim().trim_matches('"');
+        let port = pending.remove(bind).ok_or_else(|| {
+            format!(
+                "boot_gateway.yaml has a stack bind this test does not handle: {}",
+                bind
+            )
+        })?;
+        let indent = &line[..line.len() - line.trim_start().len()];
+        lines.push(format!("{}bind: {}:{}", indent, node.gateway_host, port));
+    }
+    if !pending.is_empty() {
+        return Err(format!(
+            "boot_gateway.yaml no longer has these stack binds: {:?}",
+            pending.keys()
+        ));
+    }
+    Ok(lines.join("\n") + "\n")
+}
+
+/// Gives the gateway a throwaway device identity and the parameter files that
+/// node_daemon writes on a real node.
+fn write_gateway_identity(root: &Path, node: &LocalNodeDef) -> Result<(), String> {
+    let identity_dir = format!("{}.dev.did", TEST_DEVICE_PUBLIC_KEY_X);
+    let params = json!({
+        "params": {
+            "device_did": format!("did:dev:{}", TEST_DEVICE_PUBLIC_KEY_X),
+            "rtcp_port": node.ports.rtcp.to_string()
+        }
+    });
+    let cross_zone_socks_params = json!({
+        "params": {
+            "cross_zone_socks_username": "klog-dv",
+            "cross_zone_socks_password": unique_suffix("klog-dv")
+        }
+    });
+    for (path, content) in [
+        (
+            root.join("security")
+                .join(&identity_dir)
+                .join("authentication.private.pem"),
+            TEST_DEVICE_PRIVATE_KEY_PEM.trim_start().to_string(),
+        ),
+        (
+            root.join("local/identity")
+                .join(&identity_dir)
+                .join("did.json"),
+            test_device_doc(node.name.as_str()),
+        ),
+        (
+            root.join("etc/node_gateway_params.json"),
+            params.to_string(),
+        ),
+        (
+            root.join("etc/cross_zone_socks_params.json"),
+            cross_zone_socks_params.to_string(),
+        ),
+    ] {
+        let parent = path.parent().unwrap_or(root);
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create {}: {}", parent.display(), err))?;
+        fs::write(&path, content)
+            .map_err(|err| format!("failed to write {}: {}", path.display(), err))?;
+    }
+    Ok(())
+}
+
 fn write_gateway_runtime(
     harness: &LocalHarness,
     repo_root: &Path,
-    buckyos_root: &Path,
     node: &LocalNodeDef,
     options: &GatewayRuntimeOptions<'_>,
 ) -> Result<PathBuf, String> {
@@ -2404,6 +2500,7 @@ fn write_gateway_runtime(
 
     let mut boot_gateway = fs::read_to_string(repo_root.join("src/rootfs/etc/boot_gateway.yaml"))
         .map_err(|err| format!("failed to read boot_gateway.yaml: {}", err))?;
+    boot_gateway = rebind_gateway_stacks(boot_gateway.as_str(), node, options.ingress_port)?;
     boot_gateway = boot_gateway.replacen(
         "stacks:\n",
         format!(
@@ -2412,18 +2509,6 @@ fn write_gateway_runtime(
         )
         .as_str(),
         1,
-    );
-    boot_gateway = boot_gateway.replace(
-        "bind: 0.0.0.0:2980",
-        format!("bind: {}:{}", node.gateway_host, node.ports.rtcp).as_str(),
-    );
-    boot_gateway = boot_gateway.replace(
-        "bind: 0.0.0.0:80",
-        format!("bind: {}:{}", node.gateway_host, node.ports.zone_http).as_str(),
-    );
-    boot_gateway = boot_gateway.replace(
-        "bind: 0.0.0.0:3180",
-        format!("bind: {}:{}", node.gateway_host, options.ingress_port).as_str(),
     );
     if options.route_mode == LocalGatewayRouteMode::DirectPlane {
         boot_gateway = boot_gateway.replace(
@@ -2434,16 +2519,14 @@ fn write_gateway_runtime(
     fs::write(etc.join("boot_gateway.yaml"), boot_gateway)
         .map_err(|err| format!("failed to write temp boot_gateway.yaml: {}", err))?;
 
+    write_gateway_identity(&root, node)?;
+    fs::create_dir_all(root.join("bin/control-panel/web/jump"))
+        .map_err(|err| format!("failed to create gateway jump dir: {}", err))?;
     fs::copy(
-        buckyos_root.join("etc/node_private_key.pem"),
-        etc.join("node_private_key.pem"),
+        repo_root.join("src/rootfs/etc/node_executor_acl.json"),
+        etc.join("node_executor_acl.json"),
     )
-    .map_err(|err| format!("failed to copy node_private_key.pem: {}", err))?;
-    fs::copy(
-        buckyos_root.join("etc/node_device_config.json"),
-        etc.join("node_device_config.json"),
-    )
-    .map_err(|err| format!("failed to copy node_device_config.json: {}", err))?;
+    .map_err(|err| format!("failed to copy node_executor_acl.json: {}", err))?;
 
     let cluster_nodes = options
         .all_nodes
@@ -2795,7 +2878,13 @@ fn spawn_gateway(
     node: &LocalNodeDef,
 ) -> Result<(), String> {
     let mut command = Command::new(cyfs_gateway_bin);
-    command.arg("--config_file").arg(config_path);
+    command
+        .env(
+            "BUCKYOS_ROOT",
+            harness.root.join(format!("gateway-{}", node.name)),
+        )
+        .arg("--config_file")
+        .arg(config_path);
     harness.spawn(format!("gateway-{}", node.name).as_str(), &mut command)
 }
 
@@ -2817,6 +2906,7 @@ fn spawn_klog_with_log_level(
 ) -> Result<(), String> {
     let mut command = Command::new(klog_daemon_bin);
     command
+        .env("BUCKYOS_ROOT", harness.root.join(format!("klog-{}", node.name)))
         .env("KLOG_CONFIG_FILE", config_path)
         .env("RUST_LOG", log_level);
     harness.spawn(format!("klog-{}", node.name).as_str(), &mut command)
@@ -2967,7 +3057,9 @@ fn test_device_doc(device_name: &str) -> String {
     .to_string()
 }
 
-fn system_config_jwt(issuer: &str, sub: &str, appid: &str) -> Result<String, String> {
+/// Signs the login node_daemon uses before `boot/config` exists: system_config
+/// stays in boot mode during these runs and accepts nothing else.
+fn system_config_bootstrap_assertion(device_name: &str) -> Result<String, String> {
     let private_key = EncodingKey::from_ed_pem(TEST_DEVICE_PRIVATE_KEY_PEM.as_bytes())
         .map_err(|err| format!("failed to load test device private key: {}", err))?;
     let mut header = Header::new(Algorithm::EdDSA);
@@ -2975,9 +3067,11 @@ fn system_config_jwt(issuer: &str, sub: &str, appid: &str) -> Result<String, Str
     jsonwebtoken::encode(
         &header,
         &json!({
-            "iss": issuer,
-            "sub": sub,
-            "appid": appid,
+            "iss": device_name,
+            "sub": "kernel",
+            "appid": "node-daemon",
+            "aud": "system-config-bootstrap",
+            "jti": unique_suffix("klog-dv"),
             "exp": now_secs() + 900
         }),
         &private_key,
@@ -3241,7 +3335,7 @@ async fn prepare_local_gateway_setup(
     };
     for node in &nodes {
         let gateway_config =
-            write_gateway_runtime(harness, &repo_root, &buckyos_root, node, &gateway_options)?;
+            write_gateway_runtime(harness, &repo_root, node, &gateway_options)?;
         spawn_gateway(harness, &cyfs_gateway_bin, &gateway_config, node)?;
         wait_tcp(
             node.gateway_host.as_str(),

@@ -991,6 +991,23 @@ impl KNetworkServer {
                 Ok(guard) => guard,
                 Err(resp) => return resp,
             };
+        // openraft keeps the existing entry and reports success when the id is
+        // taken, so a different node reusing it would believe it has joined.
+        let metrics = state.raft.metrics().borrow().clone();
+        if metrics.current_leader == Some(metrics.id)
+            && let Some(existing) = metrics
+                .membership_config
+                .membership()
+                .get_node(&query.node_id)
+            && !existing.is_same_node(&node)
+        {
+            let msg = format!(
+                "KNetworkServer admin add-learner rejected: node identity mismatch, node_id={} is already used by {:?}, requested {:?}; remove the existing node first",
+                query.node_id, existing, node
+            );
+            warn!("{}", msg);
+            return Self::error_response(StatusCode::CONFLICT, msg);
+        }
         match state.raft.add_learner(query.node_id, node, blocking).await {
             Ok(resp) => {
                 let msg = format!(

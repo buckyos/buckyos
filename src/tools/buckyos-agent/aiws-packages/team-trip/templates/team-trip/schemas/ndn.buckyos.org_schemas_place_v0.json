@@ -1,0 +1,76 @@
+{
+  "$id": "https://ndn.buckyos.org/schemas/place/v0.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A place, with the fields of the websdk Place and RecordGeo (src/record_objects.ts) and their cyfs-ndn counterparts (record_common.rs): name, a one-line address, locality, region, country (ISO 3166-1 alpha-2), postal_code, geo { lat, lon, alt?, heading?, accuracy_m? }. A row of the buckyos.place@1 table holds the name as its title, the address, and geo as lat / lon. What a list of places adds (the day, the order, a category) belongs to the list item, not to the place.",
+  "properties": {
+    "address": {
+      "maxLength": 512,
+      "title": "Address",
+      "type": "string"
+    },
+    "country": {
+      "pattern": "^[A-Z]{2}$",
+      "title": "Country",
+      "type": "string"
+    },
+    "geo": {
+      "additionalProperties": false,
+      "properties": {
+        "accuracy_m": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "alt": {
+          "type": "number"
+        },
+        "heading": {
+          "maximum": 360,
+          "minimum": 0,
+          "type": "number"
+        },
+        "lat": {
+          "maximum": 90,
+          "minimum": -90,
+          "type": "number"
+        },
+        "lon": {
+          "maximum": 180,
+          "minimum": -180,
+          "type": "number"
+        }
+      },
+      "required": [
+        "lat",
+        "lon"
+      ],
+      "type": "object"
+    },
+    "locality": {
+      "maxLength": 128,
+      "title": "City",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 256,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "postal_code": {
+      "maxLength": 32,
+      "title": "Postal code",
+      "type": "string"
+    },
+    "region": {
+      "maxLength": 128,
+      "title": "Region",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "Place",
+  "type": "object"
+}

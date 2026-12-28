@@ -1,0 +1,318 @@
+/* The phone (UI 框架 PRD §6): the system's title row (the title zone, mobile-app-frame TODO T4.2; ui/phone/titleRow.tsx)
+   and the status bar are all that stays; the rest comes when it is needed —
+   the context window of a Block, the full-screen editor of its data, the text format bar, the writing bar. Menus and
+   panels are sheets (sheets.css), dialogs fill the screen, the side drawer comes up from the bottom. */
+
+.aiws-workspace[data-phone='true'] .aiws-status-dock:not(.is-bar) {
+  --aiws-dock-width: min(440px, calc(100% - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  right: calc(8px + env(safe-area-inset-right)); bottom: calc(8px + var(--aiws-inset-bottom));
+  max-height: calc(100% - 24px - var(--aiws-inset-top) - var(--aiws-inset-bottom));
+}
+.aiws-workspace[data-phone='true'] .aiws-status-dock > .aiws-status-row { --aiws-status-height: 36px; }
+
+/* ---- the side drawer (comments, references) and the dialogs */
+.aiws-root .aiws-workspace[data-phone='true'] .aiws-side.is-drawer {
+  top: auto; left: 0; right: 0; bottom: 0; width: auto; height: min(75%, 640px); z-index: 72;
+  border-left: none; border-top: 1px solid var(--cp-border); border-radius: 16px 16px 0 0; padding-bottom: env(safe-area-inset-bottom);
+}
+.aiws-root .aiws-workspace[data-phone='true'] .aiws-modal-backdrop:not(.is-sheet):not(.aiws-dm-backdrop):not(:has(> .aiws-bind-dialog)) { padding: 0; align-items: stretch; }
+.aiws-root .aiws-workspace[data-phone='true'] .aiws-modal-backdrop:not(.is-sheet):not(.aiws-dm-backdrop) > .aiws-dialog:not(.aiws-bind-dialog) {
+  width: 100%; max-width: none; height: 100%; max-height: none; border: none; border-radius: 0;
+}
+.aiws-root .aiws-workspace[data-phone='true'] .aiws-modal-backdrop:not(.is-sheet):not(.aiws-dm-backdrop) > .aiws-dialog:not(.aiws-bind-dialog, .aiws-discussion) {
+  padding: calc(12px + var(--aiws-dialog-top, var(--aiws-inset-top))) 16px calc(12px + var(--aiws-dialog-bottom, var(--aiws-inset-bottom)));
+}
+.aiws-modal-backdrop[data-phone], .aiws-new-wizard.is-phone {
+  --aiws-dialog-top: calc(var(--aiws-inset-top) + var(--aiws-view-top, 0px));
+  --aiws-dialog-bottom: max(var(--aiws-inset-bottom), var(--aiws-view-bottom, 0px));
+}
+.aiws-modal-backdrop[data-phone] {
+  padding: calc(12px + var(--aiws-dialog-top)) max(12px, env(safe-area-inset-right)) calc(12px + var(--aiws-dialog-bottom)) max(12px, env(safe-area-inset-left));
+  align-items: center;
+  overflow: hidden;
+}
+.aiws-modal-backdrop[data-phone] > .aiws-dialog { max-height: 100%; overscroll-behavior: contain; padding: 16px; gap: 10px; overflow-wrap: anywhere; }
+.aiws-root .aiws-modal-backdrop[data-phone] .aiws-dialog-close { width: 44px; height: 44px; margin-block: -8px; }
+.aiws-modal-backdrop[data-phone] .aiws-dialog-head > b { font-size: 17px; }
+.aiws-root .aiws-workspace[data-phone='true'] .aiws-dialog .aiws-table-preview { overflow-x: auto; }
+
+/* New owns the window under the system title row. Only the gallery or step body scrolls
+   at normal heights. In a very short viewport the page itself can still scroll. */
+.aiws-new-wizard.is-phone {
+  position: absolute; inset: 0; z-index: 70; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 14px; overflow: auto; overscroll-behavior: contain;
+  background: var(--cp-surface-opaque, var(--cp-bg)); overflow-wrap: anywhere;
+  padding: calc(12px + var(--aiws-dialog-top)) max(16px, env(safe-area-inset-right))
+           calc(12px + var(--aiws-dialog-bottom)) max(16px, env(safe-area-inset-left));
+}
+.aiws-new-wizard.is-phone > .aiws-template-list { flex: 1 1 0; }
+.aiws-new-wizard.is-phone > .aiws-form { flex: 1 0 auto; }
+.aiws-new-wizard.is-phone > .aiws-form > .aiws-dialog-actions { margin-top: auto; }
+.aiws-new-wizard.is-phone > .aiws-scene { flex: 1 1 0; min-height: 192px; }
+.aiws-new-wizard.is-phone .aiws-scene-body { flex: 1 1 auto; }
+.aiws-root .aiws-new-wizard.is-phone > .aiws-tabs button { min-height: 44px; font-size: 15px; }
+.aiws-root .aiws-new-wizard.is-phone .aiws-field > input:not([type='radio']):not([type='checkbox']) {
+  width: 100%; min-height: 44px; padding-inline: 10px; font-size: 16px; border-radius: 8px;
+}
+.aiws-root .aiws-new-wizard.is-phone > .aiws-form > .aiws-dialog-actions > button[type='submit'] {
+  flex: 1; min-height: 44px; justify-content: center; font-size: 16px; border-radius: 8px;
+}
+
+/* ---- the context window (§6.4) */
+.aiws-ctxwin { position: absolute; z-index: 21; display: flex; flex-direction: column; gap: 2px; max-width: calc(100% - 16px); box-sizing: border-box; padding: 6px 6px 4px; border-radius: 14px; box-shadow: var(--cp-shadow); }
+.aiws-ctxwin-head { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 6px; }
+.aiws-ctxwin-head > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.aiws-ctxwin-head > .aiws-muted { font-size: 12px; white-space: nowrap; }
+.aiws-ctxwin-actions { display: flex; align-items: stretch; gap: 2px; overflow-x: auto; }
+.aiws-root button.aiws-ctxwin-action {
+  flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 56px; min-height: 52px; padding: 4px 6px;
+  border: none; border-radius: 10px; background: none; color: var(--cp-text); font-size: 12px;
+}
+.aiws-root button.aiws-ctxwin-action:active:not(:disabled), .aiws-root button.aiws-ctxwin-action[aria-pressed='true'] { background: var(--cp-surface-2); }
+.aiws-root button.aiws-ctxwin-action.is-ai { color: var(--cp-accent); }
+
+/* ---- the full-screen editor of a Block's data (§6.4): the editor with the height below the system's title row */
+.aiws-phone-expand { position: absolute; inset: 0; z-index: 49; display: flex; flex-direction: column; background: var(--cp-bg, var(--cp-surface-opaque, var(--cp-surface))); }
+/* the status bar (z 50) stays over the bottom: the editor ends above it */
+.aiws-phone-expand-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding-top: var(--aiws-inset-top); padding-bottom: calc(48px + var(--aiws-inset-bottom)); box-sizing: border-box; }
+.aiws-phone-expand-body > * { flex: 1 1 auto; min-height: 0; }
+.aiws-phone-expand-body .aiws-dir-topbar { display: none; }
+.aiws-phone-expand-text { overflow: auto; padding: 12px 16px 24px; box-sizing: border-box; }
+.aiws-phone-expand-none { padding: 24px 16px; }
+.aiws-phone-expand > .aiws-context-zone { bottom: calc(56px + var(--aiws-inset-bottom)); }
+
+/* ---- the writing bar on a phone (§6.3): wider than the screen, it scrolls; "done" stays in reach at its end */
+.aiws-workspace[data-phone='true'] .aiws-ink-bar > button[data-testid='aiws-ink-done'] {
+  position: sticky; right: 0; z-index: 1; background: var(--cp-surface-opaque, var(--cp-surface)); box-shadow: -10px 0 8px -4px var(--cp-surface-opaque, var(--cp-surface));
+}
+
+/* ---- the text format bar (§4.4): an editor's scope adds no box of its own */
+.aiws-format-scope { display: contents; }
+.aiws-format-bar { max-width: 100%; }
+.aiws-format-bar .aiws-near-btn { flex: none; }
+
+/* ---- touch targets (§3.4): what is pressed with a finger is at least 44 × 44 */
+@media (pointer: coarse) {
+  .aiws-root button.aiws-link, .aiws-root label.aiws-link { min-height: 44px; }
+  .aiws-root button.aiws-near-btn { min-width: 44px; height: 44px; }
+  .aiws-root .aiws-inline-form button, .aiws-root .aiws-dialog-actions button, .aiws-root .aiws-dialog-head button, .aiws-root .aiws-detail-head button { min-height: 44px; }
+  .aiws-tree-row { min-height: 44px; }
+  .aiws-root .aiws-tree-row button { min-height: 44px; }
+  .aiws-root .aiws-props-field input:not([type='checkbox']), .aiws-root .aiws-props-field select { min-height: 44px; }
+  .aiws-root .aiws-props-field input[type='checkbox'] { width: 24px; height: 24px; }
+  .aiws-root .aiws-ink-bar button.aiws-ink-swatch { width: 40px; height: 40px; min-width: 40px; margin: 0 2px; }
+}
+
+.aiws-phone-nav-shade {
+  position: fixed; inset: var(--aiws-inset-top) 0 0; background: rgb(0 0 0 / 22%); touch-action: none;
+}
+.aiws-root .aiws-phone-tree {
+  position: fixed; inset: var(--aiws-inset-top) auto 0 0; width: min(88%, 372px); max-height: none; min-width: 0;
+  padding: 4px 10px calc(8px + var(--aiws-inset-bottom)) calc(10px + env(safe-area-inset-left));
+  display: flex; flex-direction: column; overflow: hidden; border: 0; border-radius: 0 18px 18px 0; font-size: 15px;
+}
+.aiws-phone-tree-head { display: flex; align-items: center; gap: 10px; padding-inline-start: 10px; }
+.aiws-phone-tree-head b { font-size: 17px; }
+.aiws-phone-tree-head .aiws-muted { font-size: 13px; font-variant-numeric: tabular-nums; }
+.aiws-root .aiws-phone-tree button {
+  display: flex; align-items: center; justify-content: center; background: none; border: 0; padding: 0; border-radius: 10px;
+  min-width: 44px; min-height: 44px; flex: none;
+}
+.aiws-phone-tree-head button { margin-inline-start: auto; }
+.aiws-phone-tree-head button + button { margin-inline-start: 0; }
+.aiws-root :is(.aiws-phone-tree, .aiws-sp-phone) .aiws-search { position: relative; margin: 4px 2px 6px; }
+.aiws-root :is(.aiws-phone-tree, .aiws-sp-phone) .aiws-search svg { position: absolute; inset-inline-start: 12px; color: var(--cp-muted); pointer-events: none; }
+.aiws-root :is(.aiws-phone-tree, .aiws-sp-phone) .aiws-search input[type='search'] {
+  min-width: 0; height: 42px; padding-inline: 38px 10px; border-radius: 11px; font-size: 16px;
+  background: var(--cp-surface-2); border-color: transparent;
+}
+.aiws-phone-tree-list { flex: 1; overflow: auto; overscroll-behavior: contain; }
+.aiws-phone-tree-list > [role='status'] { padding: 24px 8px; text-align: center; }
+.aiws-phone-tree-row { position: absolute; inset-inline: 0; display: flex; align-items: center; border-radius: 10px; }
+.aiws-root .aiws-phone-tree-row button:first-child { flex: 1; min-width: 0; height: 100%; justify-content: flex-start; gap: 10px; padding-inline: 10px; text-align: start; }
+.aiws-phone-tree-row svg { flex: none; color: var(--cp-muted); }
+.aiws-phone-tree-row span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; line-height: 20px; }
+.aiws-phone-tree-row [data-strong] span { font-weight: 600; }
+.aiws-phone-tree-row span:has(small), .aiws-phone-tree-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-phone-tree-row small { font-weight: 400; color: var(--cp-muted); }
+.aiws-phone-tree-row[data-current] { background: var(--aiws-selected-bg); }
+.aiws-phone-tree-row[data-current] :is(svg, span) { color: var(--cp-accent); }
+.aiws-workspace[data-phone='true'] :is(.aiws-flow-host, .aiws-reading) { scroll-padding-top: calc(var(--aiws-inset-top) + 16px); }
+@media (prefers-reduced-motion: no-preference) {
+  .aiws-phone-tree { animation: aiws-phone-tree-in 180ms ease-out; }
+  .aiws-sp-phone { animation: aiws-phone-picker-in 150ms ease-out; }
+}
+@keyframes aiws-phone-tree-in { from { transform: translateX(-100%); } }
+@keyframes aiws-phone-picker-in { from { transform: translateY(-4px); opacity: 0; } }
+
+.aiws-phone-tree[data-custom] .aiws-phone-tree-head { padding-block: 4px; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-row { font-size: 14px; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-row:not([data-depth="0"]) { font-size: 13px; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-row button > span { flex: 1; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-row button > small { max-width: 47%; font-size: 12px; font-variant-numeric: tabular-nums; }
+.aiws-phone-badge {
+  flex: none; display: grid; place-items: center; width: 40px; font-size: 13px; line-height: 19px; border-top: 4px solid;
+  border-radius: 2px; font-variant-numeric: tabular-nums;
+}
+.aiws-phone-badge[data-number] { background: var(--cp-accent); border: 0; width: auto; padding-inline: 4px; min-width: 24px; height: 24px; font-size: 12px; border-radius: 13px; color: white; }
+.aiws-phone-badge:empty { border: 0; border-radius: 50%; width: 10px; height: 10px; }
+
+.aiws-phone-tree-head:has(.aiws-phone-tree-tabs) { padding-inline-start: 0; }
+.aiws-phone-tree-tabs {
+  display: flex; align-items: center; min-width: 0; gap: 4px; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: none;
+}
+.aiws-root .aiws-phone-tree-tabs button {
+  position: relative; margin: 0; padding-inline: 9px; white-space: nowrap; font-size: 15px; font-weight: 500; color: var(--cp-muted);
+}
+.aiws-root .aiws-phone-tree-tabs [aria-selected='true'] { color: var(--cp-text); font-weight: 650; }
+.aiws-phone-tree-tabs [aria-selected='true']::after {
+  content: ''; position: absolute; inset: auto 9px 2px; height: 3px; border-radius: 2px; background: var(--cp-accent);
+}
+.aiws-phone-tree-tabs button:focus-visible { outline-offset: -2px; }
+.aiws-phone-tree-filters { display: flex; flex-wrap: wrap; gap: 0 8px; margin-bottom: 7px; }
+.aiws-phone-tree-chips {
+  display: flex; gap: 6px; flex: 0 0 100%; min-width: 0; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: none;
+}
+.aiws-root .aiws-phone-tree-chips button {
+  flex: 1 0 auto; padding-inline: 11px; border-radius: 24px; font-size: 13px; white-space: nowrap; font-weight: 550;
+  border-block: 5px solid transparent; background: var(--cp-surface-2) padding-box; outline-offset: -3px;
+}
+.aiws-root .aiws-phone-tree-chips button[aria-pressed="true"] {
+  background: var(--aiws-primary-bg) padding-box; color: var(--aiws-on-primary); font-weight: 650;
+}
+.aiws-phone-tree-select { position: relative; flex: 1 1 40%; min-width: 0; }
+.aiws-root .aiws-phone-tree-select select {
+  width: 100%; height: 44px; padding-inline: 11px 28px; appearance: none; font-size: 13px; text-overflow: ellipsis;
+  border: 0; border-radius: 9px; background: none;
+}
+.aiws-phone-tree-select::before {
+  content: ''; position: absolute; inset: 4px 0; border: 1px solid var(--cp-border); border-radius: 9px; pointer-events: none;
+}
+.aiws-phone-tree-select > svg {
+  position: absolute; inset-inline-end: 9px; top: 50%; transform: translateY(-50%); color: var(--cp-muted); pointer-events: none;
+}
+.aiws-phone-tree-select:has([data-active])::before { border-color: var(--cp-accent); }
+.aiws-phone-tree-select select[data-active] { font-weight: 650; }
+.aiws-phone-tree-select select[data-active] + svg { color: var(--cp-accent); }
+.aiws-root .aiws-phone-tree-row button[data-card] {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 23px repeat(3, 18px);
+  height: calc(100% - 8px); padding: 8px 12px; gap: 1px; align-self: flex-start; box-sizing: border-box;
+  border: 1px solid var(--cp-border); background: var(--cp-surface-2);
+}
+.aiws-root .aiws-phone-tree-row button[data-card]:is(:active, [aria-current]) { background: var(--aiws-selected-bg); border-color: var(--cp-accent); }
+.aiws-root .aiws-phone-tree-row .aiws-phone-card-head { display: flex; align-items: center; gap: 6px; }
+.aiws-phone-card-head strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 650; }
+.aiws-phone-card-head small { max-width: 42%; font-size: 12px; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-row button[data-card] > small { max-width: 100%; font-size: 13px; line-height: 18px; }
+
+.aiws-root .aiws-phone-tree-row button[data-photo] {
+  position: relative; display: block; overflow: hidden; padding: 0; border: 0; border-radius: 13px; outline-offset: -3px;
+}
+.aiws-root .aiws-phone-tree-row button[data-photo]:disabled { opacity: 1; }
+.aiws-phone-tree-row button[data-photo]:disabled .aiws-phone-card-photo { filter: saturate(.22); }
+.aiws-phone-tree-row button[data-photo]:active:not(:disabled) .aiws-phone-card-photo { filter: brightness(.8); }
+.aiws-root .aiws-phone-tree-row .aiws-phone-card-photo { position: absolute; inset: 0; display: block; }
+.aiws-phone-card-photo > :is(svg, .aiws-dir-thumb) {
+  position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; background: transparent;
+}
+.aiws-phone-card-photo > .aiws-dir-thumb > svg { display: none; }
+.aiws-phone-card-photo > .aiws-dir-thumb > img { width: 100%; height: 100%; object-fit: cover; }
+.aiws-phone-card-photo::after {
+  content: ''; position: absolute; inset: 0;
+  background: linear-gradient(180deg, transparent 20%, rgb(8 16 30 / 22%) 42%, rgb(8 16 30 / 82%) 100%);
+}
+.aiws-root .aiws-phone-tree-row .aiws-phone-card-marks {
+  position: absolute; inset: 8px 9px auto; display: flex; gap: 4px;
+}
+.aiws-phone-card-mark {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 21px; font-weight: 700;
+  padding-inline: 7px; border-radius: 7px; background: #263347; color: white; font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 0 0 20px rgb(0 0 0 / 22%), 0 1px 4px rgb(0 0 0 / 24%); text-shadow: 0 1px 2px #0004;
+}
+.aiws-root .aiws-phone-tree-row .aiws-phone-card-caption {
+  display: block; position: absolute; inset: auto 12px 8px; color: white; text-shadow: 0 1px 4px #0009;
+}
+.aiws-phone-card-caption strong {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; line-height: 24px; font-weight: 700;
+}
+.aiws-phone-tree-row .aiws-phone-card-caption small { font-size: 12px; line-height: 18px; color: #f2f5fc; }
+.aiws-phone-tree-row button[data-photo][aria-current]::after {
+  content: ''; position: absolute; inset: 0; border: 3px solid var(--cp-accent); border-radius: inherit;
+}
+.aiws-root .aiws-phone-tree-row button[data-media] {
+  display: grid; grid-template-columns: 39% minmax(0, 1fr); grid-template-rows: auto auto; gap: 0;
+  height: auto; min-height: 100px; margin: 5px 6px 11px; border-radius: 18px;
+  background: color-mix(in srgb, #00a0ab 4%, var(--cp-surface-opaque));
+  box-shadow: 0 2px 5px rgb(12 35 39 / 10%), 0 5px 12px rgb(12 35 39 / 13%);
+}
+.aiws-root .aiws-phone-tree-row [data-media] .aiws-phone-card-photo { grid-area: 1 / 1 / 3 / 2; }
+.aiws-phone-tree-row [data-media] .aiws-phone-card-photo::after { content: none; }
+.aiws-root .aiws-phone-tree-row [data-media] .aiws-phone-card-marks {
+  grid-area: 1 / 1; align-self: start; min-width: 0; position: relative; inset: auto;
+  margin: 8px 7px 4px; flex-wrap: wrap; gap: 3px;
+}
+.aiws-phone-tree-row [data-media] .aiws-phone-card-mark { padding-inline: 5px; }
+.aiws-root .aiws-phone-tree-row .aiws-phone-card-badges {
+  grid-area: 2 / 1; place-self: end start; position: relative; min-width: 0; margin: 4px 7px 8px;
+  display: flex; align-items: center; padding: 5px 6px; border-radius: 8px; color: white;
+  background: rgb(15 29 38 / 76%); box-shadow: 0 1px 4px rgb(0 0 0 / 16%);
+}
+.aiws-phone-card-badges b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 15px; }
+.aiws-phone-card-badges b:has(svg) { flex: none; }
+.aiws-phone-card-badges b + b { border-inline-start: 1px solid #fff6; margin-inline-start: 5px; padding-inline-start: 5px; }
+.aiws-phone-tree-row .aiws-phone-card-badges svg { display: block; color: inherit; }
+.aiws-root .aiws-phone-tree-row [data-media] .aiws-phone-card-caption {
+  grid-area: 1 / 2 / 3 / 3; position: static; min-width: 0; padding: 11px 12px;
+  white-space: normal; color: var(--cp-text); text-shadow: none;
+}
+.aiws-phone-tree-row [data-media] .aiws-phone-card-caption :is(strong, small) {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal;
+}
+.aiws-phone-tree-row [data-media] .aiws-phone-card-caption strong { font-size: 16px; line-height: 21px; font-weight: 650; margin-bottom: 3px; }
+.aiws-phone-tree-row [data-media] .aiws-phone-card-caption small {
+  font-size: 13px; line-height: 18px; color: color-mix(in srgb, var(--cp-muted) 80%, var(--cp-text));
+}
+.aiws-phone-tree-row [data-media] .aiws-phone-card-caption span {
+  display: block; margin-top: 3px; color: light-dark(#007487, #65d6df); font-size: 13px; font-weight: 500;
+  line-height: 18px;
+}
+.aiws-phone-tree-row [data-media] .aiws-phone-card-caption .aiws-phone-card-labels { display: flex; flex-wrap: wrap; column-gap: 7px; }
+
+.aiws-root .aiws-phone-tree[data-controlled] {
+  padding-top: calc(4px + var(--aiws-view-top, 0px));
+  padding-inline: calc(8px + env(safe-area-inset-left)) 8px;
+  padding-bottom: max(calc(8px + var(--aiws-inset-bottom)), var(--aiws-view-bottom, 0px));
+}
+.aiws-phone-tree[data-controlled] .aiws-phone-tree-head { gap: 0; padding-inline-start: 8px; }
+.aiws-phone-tree[data-controlled] .aiws-phone-tree-head b { font-size: 18px; }
+.aiws-phone-tree[data-controlled] .aiws-phone-tree-row { font-size: 16px; border-radius: 12px; }
+.aiws-phone-tree[data-controlled] .aiws-phone-tree-row small { font-size: 13px; line-height: 20px; }
+.aiws-root .aiws-phone-tree[data-controlled] .aiws-phone-tree-row button > small { font-size: 14px; }
+.aiws-root .aiws-phone-tree[data-controlled] .aiws-phone-tree-row .aiws-phone-card-photo {
+  position: relative; flex: none; width: 48px; height: 48px; border-radius: 8px;
+}
+.aiws-phone-tree[data-controlled] .aiws-phone-card-photo::after { content: none; }
+.aiws-outline-controls {
+  flex: none; margin-inline: 6px; max-height: 54%; overflow: auto; overscroll-behavior: contain; scrollbar-width: none;
+}
+.aiws-outline-group, .aiws-outline-filters, .aiws-outline-summary { display: flex; align-items: center; gap: 8px; }
+.aiws-outline-group { padding: 3px; background: var(--cp-surface-2); border-radius: 13px; }
+.aiws-root .aiws-outline-controls button { gap: 5px; font-size: 14px; color: var(--cp-muted); }
+.aiws-root .aiws-outline-group button { flex: 1; min-width: 0; font-weight: 600; }
+.aiws-root .aiws-outline-group button[aria-pressed=true] {
+  background: var(--cp-surface-opaque); box-shadow: 0 1px 4px #0002; color: var(--cp-accent);
+}
+.aiws-outline-filters { margin-block: 8px; overflow-x: auto; scrollbar-width: none; }
+.aiws-root .aiws-outline-filters button { border: 1px solid var(--cp-border); padding-inline: 12px; border-radius: 24px; }
+.aiws-root .aiws-outline-filters button[aria-pressed=true] {
+  background: var(--aiws-selected-bg); border-color: var(--cp-accent); font-weight: 650; color: var(--cp-accent);
+}
+.aiws-outline-summary {
+  min-height: 44px; justify-content: space-between; color: var(--cp-muted); font-size: 14px; border-top: 1px solid var(--cp-border);
+}
+.aiws-root .aiws-outline-summary button { color: var(--cp-accent); font-weight: 600; }
+@media (max-height: 450px) {
+  .aiws-phone-tree[data-controlled] .aiws-phone-tree-head { padding-block: 0; }
+  .aiws-outline-filters { margin-block: 2px; }
+}

@@ -1,0 +1,47 @@
+{
+  "description": "The published snapshot of the live run has snapshot_version 99.",
+  "generated_by": "libopendan examples/fixtures.rs",
+  "next": {
+    "action": "recovery_blocked",
+    "infer": false,
+    "keep": [
+      "live_run",
+      "run directory",
+      "consumption"
+    ]
+  },
+  "scenario": "unsupported_snapshot_version",
+  "sessions": [
+    {
+      "live_run": {
+        "applied_input_seq": 1,
+        "host_commit_pending": null,
+        "in_flight": null,
+        "run_id": "20261126-223552-80e9fd",
+        "run_status": "running"
+      },
+      "runs_on_disk": [
+        "20261126-223552-80e9fd"
+      ],
+      "session_id": "work-fixture-blocked",
+      "state": {
+        "acceptance": "n/a",
+        "inputs": {},
+        "last_run": null,
+        "open_turn": 1,
+        "outcome": null,
+        "process_stack": [],
+        "rev": 2,
+        "run_state": "running",
+        "turn_seq": 1,
+        "turns_completed": 0
+      },
+      "worklog": {
+        "committed_bytes": 134,
+        "committed_seq": 1,
+        "file_bytes": 134,
+        "uncommitted_tail": false
+      }
+    }
+  ]
+}

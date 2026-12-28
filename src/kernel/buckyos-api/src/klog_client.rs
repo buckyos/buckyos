@@ -11,7 +11,7 @@ pub use ::klog::{
     KLogEntry, KLogLevel, KLogMetaEntry, KLogMetaTxAction, KLogMetaTxGuard, KLogMetaTxRequest,
     KLogMetaTxResponse, KNode, KNodeId,
 };
-use name_lib::{DeviceConfig, DID};
+use name_lib::{DeviceDocument, DID};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -89,7 +89,7 @@ pub fn default_klog_buckyos_settings() -> KLogBuckyosSettings {
     KLogBuckyosSettings::default()
 }
 
-pub fn derive_klog_node_id_from_device(device_doc: &DeviceConfig) -> KNodeId {
+pub fn derive_klog_node_id_from_device(device_doc: &DeviceDocument) -> KNodeId {
     derive_klog_node_id_from_device_id(&device_doc.id.to_string())
 }
 

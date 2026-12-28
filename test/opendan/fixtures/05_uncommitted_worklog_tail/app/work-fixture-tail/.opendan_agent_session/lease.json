@@ -1,0 +1,13 @@
+{
+  "resource": "session:work-fixture-tail",
+  "epoch": 1,
+  "holder": {
+    "runner_id": "rn-42e0bb537a154420",
+    "principal": "app:app2@alice",
+    "host": "${FIXTURE_HOST}",
+    "pid": 2691758,
+    "runtime_id": "rt-fixture-native"
+  },
+  "acquired_at_ms": 1795768550974,
+  "released_at_ms": null
+}

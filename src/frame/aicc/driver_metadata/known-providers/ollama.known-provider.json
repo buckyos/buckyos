@@ -1,0 +1,61 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 4,
+  "catalog_id": "ollama",
+  "providers": [
+    {
+      "provider_profile_id": "ollama",
+      "display_name": "Ollama",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "protocol_adapter_id": "legacy-openai-chat-completions",
+      "extra_protocol_adapters": [
+        {
+          "id": "openai-embeddings"
+        }
+      ],
+      "discovery_behavior_id": "ollama-tags",
+      "provider_rules_id": "ollama",
+      "credential": {
+        "kind": "bearer",
+        "required": false
+      },
+      "connection": {
+        "region": {
+          "mode": "unsupported"
+        },
+        "workspace": {
+          "mode": "unsupported"
+        },
+        "account": {
+          "mode": "unsupported"
+        }
+      },
+      "software_signature": {
+        "url": "{origin}/api/version",
+        "json_pointer": "/version"
+      },
+      "ui_hints": {
+        "category": "gateway",
+        "description": "Ollama. The context window shown is the model's limit; the server actually uses its num_ctx setting.",
+        "base_url_template": "http://{host}:11434/v1",
+        "credential": {
+          "kind": "bearer",
+          "required": false,
+          "secret": true
+        },
+        "instance_fields": {
+          "region": {
+            "mode": "unsupported"
+          },
+          "workspace": {
+            "mode": "unsupported"
+          },
+          "account": {
+            "mode": "unsupported"
+          }
+        }
+      }
+    }
+  ]
+}

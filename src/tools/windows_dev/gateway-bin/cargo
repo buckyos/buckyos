@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -eu
+if [[ ${1:-} == metadata && ${CARGO_PKG_NAME:-} == ipstack ]]; then
+    unset CARGO_ENCODED_RUSTFLAGS RUSTFLAGS
+fi
+exec "$WINDEV_HOST_CARGO" "$@"

@@ -1,54 +1,93 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose, Engine as _};
-use buckyos_api::{get_buckyos_api_runtime, AiContent, AiMessage, AiRole, ResourceRef};
+use buckyos_api::{AiContent, AiMessage, AiRole, ResourceRef};
 use llm_context::deps::{LLMContextDeps, ToolManager};
-use llm_context::{
-    ContextOutput, LLMContextOutcome, LlmClient, ModelPolicy, OutputSpec, ToolMode, ToolPolicy,
-};
-use ndn_lib::FileObject;
+use llm_context::{ContextOutput, LlmClient};
+use ndn_lib::ObjId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::io::AsyncReadExt;
 
-use crate::run_local_llm::{acquire_aicc_client, ensure_buckyos_runtime, AiccLlmClient};
+mod agent_loop;
+mod catalog;
+mod flow;
+mod pipeline;
+mod stills;
+mod zone_file;
+
+use catalog::CatalogTarget;
+use pipeline::{
+    object_head, parse_pages_arg, parse_time_range, read_object_bytes, PipelineTrace,
+    MAX_INPUT_BYTES,
+};
+pub use pipeline::{freeze_reader, ALWAYS_WORKFLOW_ENV, SYSTEM_WORKFLOW, WORKFLOW_ENV};
+
+use crate::xllm::{
+    ensure_buckyos_runtime, AiccLlmClient, LoopModel, RunOutcome, TaskInput, TaskOverrides,
+    XllmDeps, XllmRun, XllmTask,
+};
 use crate::{
     cli_error_result, llm_compress, render_cli_output, AgentTool, AgentToolError,
-    AgentToolPendingReason, AgentToolResult, AgentToolStatus, CallingConventions, LocalLLMContext,
-    OneShotRequest, SessionRuntimeContext, ToolSpec, AGENT_TOOL_PROTOCOL_VERSION, CLI_EXIT_ERROR,
-    CLI_EXIT_SUCCESS, CLI_EXIT_USAGE,
+    AgentToolResult, AgentToolStatus, CallingConventions,
+    SessionRuntimeContext, ToolSpec, AGENT_TOOL_PROTOCOL_VERSION, CLI_EXIT_ERROR, CLI_EXIT_SUCCESS,
+    CLI_EXIT_USAGE,
 };
 
 pub const TOOL_LLM_UNDERSTAND_MEDIA: &str = "llm_understand_media";
 
-const DEFAULT_MODEL_ALIAS: &str = "llm.vision";
-const DEFAULT_SUMMARY_MODEL_ALIAS: &str = "llm.summary";
+/// Images (notepads/llm-understand-media-upgrade-todo.md U8).
+const VISION_MODEL_ALIAS: &str = "llm.vision";
+/// Everything else, the folder reading included.
+const MEDIA_MODEL_ALIAS: &str = "llm.media";
+const DEFAULT_SUMMARY_MODEL_ALIAS: &str = llm_compress::SUMMARIZE_MODEL_ALIAS;
 const DEFAULT_TARGET_TOKENS: u32 = 24_000;
-const DEFAULT_MAX_COMPLETION_TOKENS: u32 = 2_048;
+/// Also the floor of a requested budget: `llm.vision` may route to a preset
+/// that thinks at max effort, and the thinking comes out of this budget.
+const DEFAULT_MAX_COMPLETION_TOKENS: u32 = 16_384;
 const RAW_OUTPUT_LOG_PREVIEW_CHARS: usize = 2_000;
+const PROBE_HEAD_BYTES: usize = 4096;
+/// AICC's `ResourceLimits::max_inline_bytes`: more than this must be an object.
+const MAX_MODEL_INLINE_BYTES: u64 = 4 * 1024 * 1024;
+const TEXT_READ_CONCURRENCY: usize = 8;
 
-const SYSTEM_PROMPT: &str = r#"You are OpenDAN's controlled media-understanding side context.
-
-You must inspect the target media and answer the user's goal as a JSON object with exactly these fields:
-- observations: array of objects with id and description.
+/// The report and the rules of reading, shared by one inference and the
+/// folder reading.
+fn report_rules() -> &'static str {
+    r#"- observations: array of objects with id, description and where.
 - reasoning: string.
 - conclusion: string.
 - confidence: one of "Observed", "Inferred", "Uncertain".
 
 Rules:
-1. Produce observations first in causal order. Observations are objective facts visible in the media. Each observation must have a stable id such as "obs-1".
+1. Produce observations first in causal order. Observations are objective facts observable in the media resource. Each observation must have a stable id such as "obs-1".
 2. Reasoning must come after observations and must only cite facts that trace to observation ids. If a step needs information not in observations, mark it as speculation.
 3. Conclusions that cannot be derived only from observations must be marked in reasoning as speculation and reflected by confidence "Inferred" or "Uncertain".
-4. Do not invent visual details to support a likely answer.
-5. Return only JSON. Do not call tools."#;
+4. Do not invent media details to support a likely answer.
+5. For audio, distinguish clearly intelligible speech from a sound that merely resembles speech. An exact transcription is "Observed" only when the words are clearly audible and supported by an observation that explicitly states the speech is unambiguous. If the clip is short, noisy, ambiguous, or could instead be a non-speech sound, mark any proposed transcription "Uncertain" and present it only as a candidate, not as an observed fact.
+6. When you are given the recording itself: first write out, word for word, what is said, as an observation, and name the language. Mark a word you cannot make out as [unclear]; do not complete or guess it. Describe sounds other than speech only when the goal asks about them.
+7. A document, video or recording may arrive converted: page texts and page images, or a transcript with times and frames. Converted material always comes after a line that says so; anything else is the original, so a recording given as it is was heard, not transcribed. A transcript is speech recognition, not the recording: it does not tell tone, music or other sounds, and its words may be misheard. Do not claim to have seen or heard parts you were not given, and say so when the answer may be in one of them.
+8. When the media has pages or a timeline, give each observation a "where" such as "page 12" or "00:01:05"; otherwise set it to null."#
+}
+
+fn system_prompt() -> String {
+    format!(
+        "You are OpenDAN's controlled media-understanding side context.\n\n\
+         You must inspect the target media resource and answer the requested goal as a JSON object with exactly these fields:\n{}\n9. Return only JSON. Do not call tools.",
+        report_rules()
+    )
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ObservationItem {
     pub id: String,
     pub description: String,
+    /// Page or timestamp the observation comes from.
+    #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -86,19 +125,37 @@ impl AgentTool for LlmUnderstandMediaTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: TOOL_LLM_UNDERSTAND_MEDIA.to_string(),
-            description: "Understand an media resource through a controlled LLM side context. Accepts media and goal only; media should be a named_object ResourceRef.".to_string(),
+            description: "Understand a media resource through a controlled LLM side context. What the model takes as it is (images, recordings, videos, PDFs within its limits) is given to it directly; anything else is converted by the media workflow first into a file or a folder, and the call waits for the conversion. A folder too large for one request is read by a tool loop. Archives must be extracted first. media is either a stored object ({kind:\"named_object\", obj_id:\"cyfile:…\"}), a Zone file ({url:\"cyfs:///home/<owner>/…\"}), a URL, a local file ({kind:\"local_file\", path:\"/abs/path\"}), or a folder an earlier call returned; use the local-file form for artifacts an earlier shell produced.".to_string(),
             args_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["media", "goal"],
+                "required": ["media", "goal", "max_completion_tokens"],
                 "properties": {
                     "media": {
                         "type": "object",
-                        "description": "ResourceRef-shaped media argument. Prefer {kind:\"named_object\", obj_id:\"...\"}; url is accepted. mime_hint is optional."
+                        "description": "Media locator. {kind:\"named_object\", obj_id:\"cyfile:…\"} for a stored object, {kind:\"local_file\", path:\"/abs/path\"} for a file on this host (for example a frame written by a previous shell), or {url:\"…\"} for a Zone file (cyfs:///<path>, or the path Files shows, /home/<owner>/…), a cyfs://<objid>/ or https URL. A bare path, object id or url string is also accepted. mime_hint is optional."
                     },
                     "goal": {
                         "type": "string",
                         "description": "What to understand or answer from the media."
+                    },
+                    "max_completion_tokens": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Token budget for the media model to complete this task."
+                    },
+                    "pages": {
+                        "type": "string",
+                        "description": "Pages of a document to give the model together, e.g. \"14,50,70\" or \"2-33\"."
+                    },
+                    "time": {
+                        "type": "string",
+                        "description": "A stretch of a video or a recording to give the model, e.g. \"04:00-06:30\" or \"00:07.5-00:09.2\"."
+                    },
+                    "detail": {
+                        "type": "string",
+                        "enum": ["survey", "close"],
+                        "description": "For a video: look at stills taken from the original instead of what the model or the conversion samples. survey: over the whole length, more where picture or sound change. close: 0.4 s apart, for a short stretch given with time (a glance, a gesture, the exact moment of a cut)."
                     }
                 }
             }),
@@ -122,10 +179,11 @@ impl AgentTool for LlmUnderstandMediaTool {
 
     async fn call(
         &self,
-        _ctx: &SessionRuntimeContext,
+        ctx: &SessionRuntimeContext,
         args: Value,
     ) -> Result<AgentToolResult, AgentToolError> {
-        let opts = RunOpts::from_tool_args(args)?;
+        let mut opts = RunOpts::from_tool_args(args)?;
+        opts.session_id = Some(ctx.session_id.clone());
         let (result, _) = run(opts).await;
         Ok(result)
     }
@@ -157,6 +215,7 @@ pub async fn run_subcommand(args: Vec<String>) -> i32 {
         }
     };
 
+    pipeline::enable_progress();
     let (result, exit_code) = run(opts).await;
     emit_result(&result);
     exit_code
@@ -170,6 +229,9 @@ fn emit_result(result: &AgentToolResult) {
 #[derive(Clone, Debug)]
 struct RunOpts {
     media_value: Value,
+    /// Session whose workspace relative local paths resolve against. Set by
+    /// `AgentTool::call`; the CLI leaves it unset.
+    session_id: Option<String>,
     goal: String,
     parent_history: Vec<AiMessage>,
     work_dir: Option<PathBuf>,
@@ -177,6 +239,12 @@ struct RunOpts {
     summary_model: String,
     target_tokens: u32,
     max_completion_tokens: u32,
+    /// `--pages`: pages of a document to give the model together.
+    pages: BTreeSet<u64>,
+    /// `--time`: a stretch of a video or a recording, in ms.
+    time: Option<(u64, u64)>,
+    /// `--detail`: a video by stills of the original.
+    detail: Option<stills::Detail>,
 }
 
 impl RunOpts {
@@ -226,14 +294,50 @@ impl RunOpts {
             .and_then(Value::as_u64)
             .and_then(|value| u32::try_from(value).ok())
             .unwrap_or(DEFAULT_TARGET_TOKENS);
-        let max_completion_tokens = map
-            .get("max_completion_tokens")
-            .and_then(Value::as_u64)
-            .and_then(|value| u32::try_from(value).ok())
-            .unwrap_or(DEFAULT_MAX_COMPLETION_TOKENS);
-
+        let max_completion_tokens = match map.get("max_completion_tokens") {
+            Some(value) => value
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| {
+                    AgentToolError::InvalidArgs(
+                        "max_completion_tokens must be an integer".to_string(),
+                    )
+                })?,
+            None => DEFAULT_MAX_COMPLETION_TOKENS,
+        };
+        if max_completion_tokens == 0 {
+            return Err(AgentToolError::InvalidArgs(
+                "max_completion_tokens must be greater than 0".to_string(),
+            ));
+        }
+        let max_completion_tokens = normalize_completion_tokens(max_completion_tokens);
+        let pages = match map.get("pages") {
+            None | Some(Value::Null) => BTreeSet::new(),
+            Some(Value::String(raw)) if raw.trim().is_empty() => BTreeSet::new(),
+            Some(Value::String(raw)) => parse_pages_arg(raw).map_err(AgentToolError::InvalidArgs)?,
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|v| v.as_u64().filter(|p| *p > 0))
+                .collect::<Option<BTreeSet<u64>>>()
+                .ok_or_else(|| AgentToolError::InvalidArgs("pages must be page numbers from 1".to_string()))?,
+            Some(other) => {
+                return Err(AgentToolError::InvalidArgs(format!(
+                    "pages must be a string such as \"1,5,10-20\", got {}",
+                    json_type_name(other)
+                )))
+            }
+        };
+        let time = match map.get("time").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+            Some(raw) => Some(parse_time_range(raw).map_err(AgentToolError::InvalidArgs)?),
+            None => None,
+        };
+        let detail = match map.get("detail").and_then(Value::as_str).map(str::trim).filter(|d| !d.is_empty()) {
+            Some(raw) => Some(stills::Detail::parse(raw).map_err(AgentToolError::InvalidArgs)?),
+            None => None,
+        };
         Ok(Self {
             media_value,
+            session_id: None,
             goal,
             parent_history,
             work_dir,
@@ -241,15 +345,27 @@ impl RunOpts {
             summary_model,
             target_tokens,
             max_completion_tokens,
+            pages,
+            time,
+            detail,
         })
     }
 }
 
 async fn run(opts: RunOpts) -> (AgentToolResult, i32) {
-    let media = match parse_media_arg(&opts.media_value) {
+    let mut media = match parse_media_arg(&opts.media_value) {
         Ok(media) => media,
         Err(err) => return (build_error_result(&opts, err), CLI_EXIT_USAGE),
     };
+    log::debug!(
+        "llm_understand_media: input media {} ({})",
+        media.source.display_id(),
+        media.source.kind()
+    );
+    let depth = flow::Depth::from_env();
+    if let Err(err) = depth.take_call() {
+        return (build_error_result(&opts, err), CLI_EXIT_ERROR);
+    }
 
     if let Err(err) = ensure_buckyos_runtime().await {
         return (
@@ -258,45 +374,100 @@ async fn run(opts: RunOpts) -> (AgentToolResult, i32) {
         );
     }
 
-    let resolved_media = match resolve_media(&media).await {
-        Ok(media) => media,
+    let llm: Arc<dyn LlmClient> = Arc::new(AiccLlmClient::new());
+    let history = match parent_history(&opts, &llm).await {
+        Ok(history) => history,
         Err(err) => return (build_error_result(&opts, err), CLI_EXIT_ERROR),
     };
-    let mime = resolved_media.mime;
-    if !is_image_mime(&mime) {
-        return (
-            build_error_result(
-                &opts,
-                format!("unsupported media mime `{mime}`; v0 only supports image/*"),
-            ),
-            CLI_EXIT_ERROR,
-        );
+
+    // A folder an earlier call made holds what was taken then; a look with more detail goes to its original.
+    if let (MediaSource::LocalFile(path), Some(_), false) = (&media.source, opts.detail, depth.nested()) {
+        if let Some(target @ CatalogTarget::Dir { .. }) = catalog::recognize(path, &catalog::catalog_root()) {
+            media = match parse_media_arg(&json!({"kind": "named_object", "obj_id": target.obj_id()})) {
+                Ok(original) => original,
+                Err(err) => return (build_error_result(&opts, err), CLI_EXIT_ERROR),
+            };
+        }
     }
 
-    let model_alias = match opts.model.clone().or_else(|| route_model(&mime)) {
-        Some(model) => model,
-        None => {
-            return (
-                build_error_result(&opts, format!("no model route for media mime `{mime}`")),
-                CLI_EXIT_ERROR,
-            );
+    // A folder an earlier call made, or a file of one that is gone.
+    if let MediaSource::LocalFile(path) = &media.source {
+        let root = catalog::catalog_root();
+        match catalog::recognize(path, &root) {
+            Some(target @ CatalogTarget::Dir { .. }) => {
+                if depth.nested() {
+                    return (
+                        build_error_result(&opts, "this folder is being read already: look at its files (pages, frames, segments) instead"),
+                        CLI_EXIT_USAGE,
+                    );
+                }
+                let (file, texts, dir) = match flow::open_folder(&opts, &target, &depth).await {
+                    Ok(opened) => opened,
+                    Err(failure) => {
+                        let mut result = build_error_result(&opts, failure.message);
+                        if let (Some(trace), Value::Object(map)) = (failure.trace.as_ref(), &mut result.details) {
+                            map.insert("pipeline_trace".to_string(), serde_json::to_value(trace).unwrap_or(Value::Null));
+                        }
+                        return (result, CLI_EXIT_ERROR);
+                    }
+                };
+                let alias = opts.model.clone().unwrap_or_else(|| MEDIA_MODEL_ALIAS.to_string());
+                let model = flow::route(&alias, false).await;
+                let decision = flow::Decision {
+                    kind: "folder",
+                    not_direct: None,
+                    reason: String::new(),
+                    model: model.label(),
+                    workflow: Some(file.source.workflow.clone()),
+                    obj_id: Some(file.source.obj_id.clone()),
+                    mime: file.source.mime.clone(),
+                };
+                return flow::read_folder(&opts, &history, &llm, &model, &depth, &file, &texts, &dir, decision, None, Vec::new()).await;
+            }
+            Some(target @ CatalogTarget::File { .. }) if !path_exists(path) => {
+                if let Err(failure) = flow::open_folder(&opts, &target, &depth).await {
+                    return (build_error_result(&opts, failure.message), CLI_EXIT_ERROR);
+                }
+            }
+            _ => {}
         }
-    };
+    }
 
-    let aicc = match acquire_aicc_client().await {
-        Ok(client) => client,
-        Err(err) => {
-            return (
-                build_error_result(&opts, format!("acquire aicc client failed: {err}")),
-                CLI_EXIT_ERROR,
-            );
-        }
+    let (resolved_media, zone_file) = match resolve_media(&media, opts.session_id.as_deref()).await {
+        Ok(resolved) => resolved,
+        Err(err) => return (build_error_result(&opts, err), CLI_EXIT_ERROR),
     };
-    let llm: Arc<dyn LlmClient> = Arc::new(AiccLlmClient::new(aicc));
+    if depth.nested() {
+        let admitted = match &resolved_media.payload {
+            MediaPayload::File(path) => depth.admits(path),
+            _ => Err("inside a folder reading only files of the folder can be looked at".to_string()),
+        };
+        if let Err(err) = admitted {
+            return (build_error_result(&opts, err), CLI_EXIT_USAGE);
+        }
+    }
+    let (mut result, code) = flow::understand(&opts, &resolved_media, &depth, &history, &llm).await;
+    attach_zone_file(&mut result, zone_file.as_ref());
+    (result, code)
+}
+
+fn path_exists(path: &Path) -> bool {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map(|d| d.join(path)).unwrap_or_else(|_| path.to_path_buf())
+    };
+    path.exists()
+}
+
+/// The parent history, media payloads removed and compressed for the goal.
+async fn parent_history(opts: &RunOpts, llm: &Arc<dyn LlmClient>) -> Result<Vec<AiMessage>, String> {
+    if opts.parent_history.is_empty() {
+        return Ok(Vec::new());
+    }
     let deps = LLMContextDeps::new(llm.clone(), Arc::new(NoopToolManager));
-
     let purified = purify_history(&opts.parent_history);
-    let compressed = match llm_compress::compress(
+    llm_compress::compress(
         &purified,
         &deps,
         opts.target_tokens,
@@ -304,300 +475,331 @@ async fn run(opts: RunOpts) -> (AgentToolResult, i32) {
         Some("Preserve parent-history facts relevant to the media-understanding goal and discard unrelated execution detail."),
     )
     .await
-    {
-        Ok(messages) => messages,
-        Err(err) => {
-            return (
-                build_error_result(&opts, format!("compress parent history failed: {err}")),
-                CLI_EXIT_ERROR,
-            );
-        }
-    };
-
-    let parent_history_count = purified.len();
-    let compressed_history_count = compressed.len();
-    let source_kind = resource_source_kind(&resolved_media.source);
-    let request = build_request(
-        &opts,
-        resolved_media.source,
-        model_alias.clone(),
-        compressed,
-    );
-    let work_dir = opts
-        .work_dir
-        .clone()
-        .unwrap_or_else(|| default_work_dir(&opts.goal));
-    let mut ctx = match LocalLLMContext::resume_or_new(work_dir.clone(), request, llm) {
-        Ok(ctx) => ctx,
-        Err(err) => {
-            return (
-                build_error_result(&opts, format!("LocalLLMContext init failed: {err}")),
-                CLI_EXIT_ERROR,
-            );
-        }
-    };
-    let run_id = ctx.run_id().to_string();
-    eprintln!(
-        "llm_understand_media: work_dir={} run_id={}",
-        work_dir.display(),
-        run_id
-    );
-    log::info!(
-        "llm_understand_media: started; work_dir={} run_id={} mime={} source_kind={} model={} parent_history_count={} compressed_history_count={} goal={}",
-        work_dir.display(),
-        run_id,
-        mime,
-        source_kind,
-        model_alias,
-        parent_history_count,
-        compressed_history_count,
-        opts.goal
-    );
-
-    let compressor =
-        crate::LlmSummarizeCompressor::new(deps, opts.summary_model.clone(), opts.target_tokens);
-    let outcome = match ctx.drive_to_terminal(&compressor).await {
-        Ok(outcome) => outcome,
-        Err(err) => {
-            let message = format!("drive_to_terminal failed: {err}");
-            log::error!(
-                "llm_understand_media: {}; work_dir={} run_id={} goal={}",
-                message,
-                work_dir.display(),
-                run_id,
-                opts.goal
-            );
-            let mut result = build_error_result(&opts, message);
-            add_run_context(&mut result, &work_dir, &run_id, Some(&mime));
-            return (result, CLI_EXIT_ERROR);
-        }
-    };
-
-    build_outcome_result(outcome, &mime, &work_dir, &run_id, &opts.goal)
+    .map_err(|err| format!("compress parent history failed: {err}"))
 }
 
-fn build_request(
-    opts: &RunOpts,
-    media: ResourceRef,
-    model_alias: String,
-    parent_history: Vec<AiMessage>,
-) -> OneShotRequest {
-    let mut input = Vec::with_capacity(parent_history.len() + 2);
-    input.push(AiMessage::text(AiRole::System, SYSTEM_PROMPT));
-    input.extend(parent_history);
-    input.push(AiMessage::new(
-        AiRole::User,
-        vec![
-            AiContent::image(media),
-            AiContent::text(format!("Goal: {}", opts.goal)),
-        ],
-    ));
+/// One model analysis of prepared media: a run in `work_dir` that dies with it.
+struct Analysis<'a> {
+    opts: &'a RunOpts,
+    history: &'a [AiMessage],
+    llm: &'a Arc<dyn LlmClient>,
+    /// The resolved model, or the alias when the route is unknown.
+    model: &'a str,
+    work_dir: &'a PathBuf,
+    mime: &'a str,
+    media_id: &'a str,
+}
 
-    let mut req = OneShotRequest::new(opts.goal.clone(), input);
-    req.model_policy = Some(ModelPolicy {
-        preferred: model_alias,
-        fallbacks: Vec::new(),
-        temperature: Some(0.0),
-        max_completion_tokens: Some(opts.max_completion_tokens),
-        provider_options: None,
-    });
-    req.tool_policy = Some(ToolPolicy {
-        mode: ToolMode::None,
-        action_mode: ToolMode::None,
-        max_rounds: 0,
-        max_calls_per_round: 0,
+impl Analysis<'_> {
+    async fn run(&self, content: Vec<AiContent>) -> (AgentToolResult, i32) {
+        let opts = self.opts;
+        let input = build_input(opts, content, self.history.to_vec());
+        let overrides = media_overrides(opts, self.model.to_string(), self.work_dir.clone());
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let xllm_deps = XllmDeps::default().with_llm(self.llm.clone());
+        let task = match XllmTask::prepare(&cwd, TaskInput::structured(input), overrides, &xllm_deps).await {
+            Ok(task) => task,
+            Err(err) => {
+                return (
+                    build_error_result(opts, format!("prepare task failed: {err}")),
+                    CLI_EXIT_ERROR,
+                );
+            }
+        };
+        let mut run = match XllmRun::start(task, xllm_deps).await {
+            Ok(run) => run,
+            Err(err) => {
+                return (
+                    build_error_result(opts, format!("start run failed: {err}")),
+                    CLI_EXIT_ERROR,
+                );
+            }
+        };
+        let run_id = run.run_id().to_string();
+        eprintln!(
+            "llm_understand_media: work_dir={} run_id={}",
+            self.work_dir.display(),
+            run_id
+        );
+        log::info!(
+            "llm_understand_media: started; work_dir={} run_id={} mime={} media_id={} model={} goal={}",
+            self.work_dir.display(),
+            run_id,
+            self.mime,
+            self.media_id,
+            self.model,
+            opts.goal
+        );
+        match run.execute().await {
+            Ok(outcome) => build_outcome_result(outcome, self.mime, self.work_dir, &run_id, &opts.goal, self.media_id, false),
+            Err(err) => {
+                let message = format!("execute failed: {err}");
+                log::error!(
+                    "llm_understand_media: {}; work_dir={} run_id={} goal={}",
+                    message,
+                    self.work_dir.display(),
+                    run_id,
+                    opts.goal
+                );
+                let mut result = build_error_result(opts, message);
+                add_run_context(&mut result, self.work_dir, &run_id, Some(self.mime));
+                if let Value::Object(map) = &mut result.details {
+                    map.insert("outcome".to_string(), Value::String("failed".to_string()));
+                }
+                (result, CLI_EXIT_ERROR)
+            }
+        }
+    }
+}
+
+/// `details.media_decision` / `pipeline_trace` / `media_preprocess` /
+/// `folder` (design/llm_context/LLM Understand Media.md §4.7).
+fn attach_details(
+    result: &mut AgentToolResult,
+    decision: &flow::Decision,
+    trace: Option<&PipelineTrace>,
+    preprocess: Option<&Value>,
+    folder: Option<&Path>,
+) {
+    if let Value::Object(map) = &mut result.details {
+        map.insert("media_decision".to_string(), serde_json::to_value(decision).unwrap_or(Value::Null));
+        if let Some(trace) = trace {
+            map.insert("pipeline_trace".to_string(), serde_json::to_value(trace).unwrap_or(Value::Null));
+        }
+        if let Some(preprocess) = preprocess {
+            map.insert("media_preprocess".to_string(), preprocess.clone());
+        }
+        if let Some(dir) = folder {
+            map.insert("folder".to_string(), json!({"dir": dir.display().to_string()}));
+        }
+    }
+}
+
+/// Lines for the calling Agent: after the report, or after the error.
+fn append_notes(result: &mut AgentToolResult, notes: &[String]) {
+    if notes.is_empty() {
+        return;
+    }
+    let target = match result.output.as_mut() {
+        Some(output) => output,
+        None => &mut result.summary,
+    };
+    for note in notes {
+        target.push('\n');
+        target.push_str(note);
+    }
+}
+
+/// `details.media_source`: the Zone file read, so the caller can name it; a
+/// reading other than the path as written is also told in the output.
+fn attach_zone_file(result: &mut AgentToolResult, found: Option<&zone_file::ZoneFile>) {
+    let Some(found) = found else {
+        return;
+    };
+    if let Value::Object(map) = &mut result.details {
+        map.insert(
+            "media_source".to_string(),
+            json!({ "url": found.url, "path": found.path.display().to_string() }),
+        );
+    }
+    if let (Some(note), Some(output)) = (found.note.as_deref(), result.output.as_mut()) {
+        output.push('\n');
+        output.push_str(note);
+    }
+}
+
+/// 媒体侧 context 的执行配置：无工具、JSON 报告、关闭 web_search。
+fn media_overrides(opts: &RunOpts, model_alias: String, work_dir: PathBuf) -> TaskOverrides {
+    TaskOverrides {
+        model: Some(model_alias),
+        loop_model: Some(LoopModel::FunctionCall),
+        tools: Some(false),
+        max_tokens: Some(opts.max_completion_tokens),
+        runs_dir: Some(work_dir),
+        json: true,
+        json_schema: Some(report_schema()),
         disable_capabilities: vec!["web_search".to_string()],
-        allow_deferred: false,
-        ..ToolPolicy::default()
-    });
-    req.output = Some(OutputSpec::Json {
-        schema: Some(report_schema()),
-        strict: false,
-    });
-    req.budget = Some(llm_context::request::BudgetSpec {
-        max_total_tokens: Some(
-            opts.target_tokens
-                .saturating_add(opts.max_completion_tokens),
-        ),
-        max_completion_tokens: Some(opts.max_completion_tokens),
         ..Default::default()
-    });
-    req
+    }
 }
 
+fn build_input(
+    opts: &RunOpts,
+    media_content: Vec<AiContent>,
+    parent_history: Vec<AiMessage>,
+) -> Vec<AiMessage> {
+    let mut input = Vec::with_capacity(parent_history.len() + 2);
+    input.push(AiMessage::text(AiRole::System, system_prompt()));
+    input.extend(parent_history);
+    let mut user_content = media_content;
+    user_content.push(AiContent::text(format!("Goal: {}", opts.goal)));
+    input.push(AiMessage::new(AiRole::User, user_content));
+    input
+}
+
+/// `lenient`: a run with tools may end in prose instead of the report; its
+/// text is then taken as the conclusion.
 fn build_outcome_result(
-    outcome: LLMContextOutcome,
+    outcome: RunOutcome,
     mime: &str,
-    work_dir: &PathBuf,
+    work_dir: &Path,
     run_id: &str,
     goal: &str,
+    media_id: &str,
+    lenient: bool,
 ) -> (AgentToolResult, i32) {
+    let record = outcome.record().clone();
+    let usage = record.usage.total();
+    let latency_ms = record.updated_at_ms.saturating_sub(record.created_at_ms);
     match outcome {
-        LLMContextOutcome::Done {
-            output,
-            trace,
-            usage,
-            ..
-        } => match parse_report_output(&output) {
-            Ok(report) => {
-                let rendered = render_report(&report);
-                let summary = truncate_for_summary(&report.conclusion, 200);
-                (
-                    AgentToolResult {
-                        agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
-                        tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
-                        cmd_name: None,
-                        status: AgentToolStatus::Success,
-                        task_id: None,
-                        pending_reason: None,
-                        check_after: None,
-                        estimated_wait: None,
-                        title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => done"),
-                        summary,
-                        details: serde_json::to_value(&report).unwrap_or_else(|_| json!({})),
-                        cmd_args: None,
-                        return_code: Some(0),
-                        partial_output: None,
-                        output: Some(rendered),
-                    },
-                    CLI_EXIT_SUCCESS,
-                )
-            }
-            Err(err) => {
-                let raw_output = output_to_text(&output);
-                let raw_output_chars = raw_output.chars().count();
-                let raw_output_preview =
-                    truncate_for_summary(&raw_output, RAW_OUTPUT_LOG_PREVIEW_CHARS);
-                let output_kind = context_output_kind(&output);
-                let final_outcome_path = run_final_outcome_path(work_dir, run_id);
-                let raw_output_path = match write_parse_error_raw_output(
-                    work_dir,
-                    run_id,
-                    &raw_output,
-                ) {
-                    Ok(path) => Some(path),
-                    Err(write_err) => {
-                        log::warn!(
-                            "llm_understand_media: write parse error raw output failed: {}; work_dir={} run_id={}",
-                            write_err,
-                            work_dir.display(),
-                            run_id
-                        );
-                        None
-                    }
-                };
-                log::error!(
-                    "llm_understand_media: parse understanding report failed: {}; work_dir={} run_id={} mime={} output_kind={} raw_output_chars={} raw_output_preview={:?} final_outcome_path={} raw_output_path={} goal={}",
-                    err,
-                    work_dir.display(),
-                    run_id,
-                    mime,
-                    output_kind,
-                    raw_output_chars,
-                    raw_output_preview,
-                    final_outcome_path.display(),
-                    raw_output_path
-                        .as_ref()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|| "<unwritten>".to_string()),
-                    goal
-                );
-                (
-                    AgentToolResult {
-                        agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
-                        tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
-                        cmd_name: None,
-                        status: AgentToolStatus::Error,
-                        task_id: None,
-                        pending_reason: None,
-                        check_after: None,
-                        estimated_wait: None,
-                        title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => parse_error"),
-                        summary: format!("parse understanding report failed: {err}"),
-                        details: json!({
-                            "error": err,
-                            "mime": mime,
-                            "work_dir": work_dir.display().to_string(),
-                            "run_id": run_id,
-                            "output_kind": output_kind,
-                            "raw_output": raw_output,
-                            "raw_output_chars": raw_output_chars,
-                            "raw_output_preview": raw_output_preview,
-                            "raw_output_path": raw_output_path
-                                .as_ref()
-                                .map(|path| path.display().to_string()),
-                            "final_outcome_path": final_outcome_path.display().to_string(),
-                            "usage": usage,
-                            "latency_ms": trace.latency_ms,
-                        }),
-                        cmd_args: None,
-                        return_code: None,
-                        partial_output: None,
-                        output: None,
-                    },
-                    CLI_EXIT_ERROR,
-                )
-            }
-        },
-        LLMContextOutcome::PendingTool { pending, .. } => (
-            AgentToolResult {
-                agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
-                tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
-                cmd_name: None,
-                status: AgentToolStatus::Pending,
-                task_id: None,
-                pending_reason: Some(AgentToolPendingReason::LongRunning),
-                check_after: None,
-                estimated_wait: None,
-                title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => pending_tool"),
-                summary: format!("pending {} tool call(s)", pending.len()),
-                details: json!({ "pending": pending }),
-                cmd_args: None,
-                return_code: None,
-                partial_output: None,
-                output: None,
-            },
-            CLI_EXIT_SUCCESS,
-        ),
-        LLMContextOutcome::BudgetExhausted {
-            which,
-            partial,
-            usage,
-        } => (
-            AgentToolResult {
-                agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
-                tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
-                cmd_name: None,
-                status: AgentToolStatus::Error,
-                task_id: None,
-                pending_reason: None,
-                check_after: None,
-                estimated_wait: None,
-                title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => budget_exhausted"),
-                summary: format!("budget exhausted ({which:?})"),
-                details: json!({
-                    "outcome": "budget_exhausted",
-                    "which": which,
-                    "usage": usage,
+        RunOutcome::Completed(_) => {
+            let raw = record
+                .result
+                .as_ref()
+                .map(|r| r.raw.clone())
+                .unwrap_or_default();
+            let output = match serde_json::from_str::<Value>(raw.trim()) {
+                Ok(content) => ContextOutput::Json { content },
+                Err(_) => ContextOutput::Text { content: raw.clone() },
+            };
+            let parsed = parse_report_output(&output).or_else(|err| match lenient {
+                true if !raw.trim().is_empty() => Ok(UnderstandingReport {
+                    observations: Vec::new(),
+                    reasoning: "(the reading ended without the JSON report; its last message is the conclusion)".to_string(),
+                    conclusion: raw.trim().to_string(),
+                    confidence: Confidence::Uncertain,
                 }),
-                cmd_args: None,
-                return_code: None,
-                partial_output: partial.as_ref().map(output_to_text),
-                output: None,
-            },
-            CLI_EXIT_ERROR,
-        ),
-        LLMContextOutcome::Error { error, usage } => {
-            log::error!(
-                "llm_understand_media: llm outcome error: {}; work_dir={} run_id={} goal={}",
-                error,
-                work_dir.display(),
-                run_id,
-                goal
-            );
+                _ => Err(err),
+            });
+            match parsed {
+                Ok(report) => {
+                    log::info!(
+                        "llm_understand_media: completed; work_dir={} run_id={} mime={} media_id={} confidence={:?} conclusion={}",
+                        work_dir.display(),
+                        run_id,
+                        mime,
+                        media_id,
+                        report.confidence,
+                        truncate_for_summary(&report.conclusion, 200)
+                    );
+                    let rendered = render_report(&report);
+                    let summary = truncate_for_summary(&report.conclusion, 200);
+                    (
+                        AgentToolResult {
+                            agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
+                            hints: Vec::new(),
+                            dedup: None,
+                            tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
+                            cmd_name: None,
+                            status: AgentToolStatus::Success,
+                            task_id: None,
+                            pending_reason: None,
+                            check_after: None,
+                            estimated_wait: None,
+                            title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => done"),
+                            summary,
+                            details: serde_json::to_value(&report).unwrap_or_else(|_| json!({})),
+                            cmd_args: None,
+                            return_code: Some(0),
+                            partial_output: None,
+                            output: Some(rendered),
+                            images: Vec::new(),
+                        },
+                        CLI_EXIT_SUCCESS,
+                    )
+                }
+                Err(err) => {
+                    let raw_output = output_to_text(&output);
+                    let raw_output_chars = raw_output.chars().count();
+                    let raw_output_preview =
+                        truncate_for_summary(&raw_output, RAW_OUTPUT_LOG_PREVIEW_CHARS);
+                    let output_kind = context_output_kind(&output);
+                    let final_outcome_path = run_final_outcome_path(work_dir, run_id);
+                    let raw_output_path = match write_parse_error_raw_output(
+                        work_dir,
+                        run_id,
+                        &raw_output,
+                    ) {
+                        Ok(path) => Some(path),
+                        Err(write_err) => {
+                            log::warn!(
+                                "llm_understand_media: write parse error raw output failed: {}; work_dir={} run_id={}",
+                                write_err,
+                                work_dir.display(),
+                                run_id
+                            );
+                            None
+                        }
+                    };
+                    log::error!(
+                        "llm_understand_media: parse understanding report failed: {}; work_dir={} run_id={} mime={} output_kind={} raw_output_chars={} raw_output_preview={:?} final_outcome_path={} raw_output_path={} goal={}",
+                        err,
+                        work_dir.display(),
+                        run_id,
+                        mime,
+                        output_kind,
+                        raw_output_chars,
+                        raw_output_preview,
+                        final_outcome_path.display(),
+                        raw_output_path
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| "<unwritten>".to_string()),
+                        goal
+                    );
+                    (
+                        AgentToolResult {
+                            agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
+                            hints: Vec::new(),
+                            dedup: None,
+                            tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
+                            cmd_name: None,
+                            status: AgentToolStatus::Error,
+                            task_id: None,
+                            pending_reason: None,
+                            check_after: None,
+                            estimated_wait: None,
+                            title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => parse_error"),
+                            summary: format!("parse understanding report failed: {err}"),
+                            details: json!({
+                                "error": err,
+                                "mime": mime,
+                                "work_dir": work_dir.display().to_string(),
+                                "run_id": run_id,
+                                "output_kind": output_kind,
+                                "raw_output": raw_output,
+                                "raw_output_chars": raw_output_chars,
+                                "raw_output_preview": raw_output_preview,
+                                "raw_output_path": raw_output_path
+                                    .as_ref()
+                                    .map(|path| path.display().to_string()),
+                                "final_outcome_path": final_outcome_path.display().to_string(),
+                                "usage": usage,
+                                "latency_ms": latency_ms,
+                            }),
+                            cmd_args: None,
+                            return_code: None,
+                            partial_output: None,
+                            output: None,
+                            images: Vec::new(),
+                        },
+                        CLI_EXIT_ERROR,
+                    )
+                }
+            }
+        }
+        RunOutcome::Paused(_) | RunOutcome::Interrupted(_) => {
+            let reason = record
+                .last_error
+                .as_ref()
+                .map(|e| e.message.clone())
+                .or_else(|| record.interrupt_reason.clone())
+                .unwrap_or_else(|| record.status.label().to_string());
             (
                 AgentToolResult {
                     agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
+                    hints: Vec::new(),
+                    dedup: None,
                     tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
                     cmd_name: None,
                     status: AgentToolStatus::Error,
@@ -605,12 +807,61 @@ fn build_outcome_result(
                     pending_reason: None,
                     check_after: None,
                     estimated_wait: None,
-                    title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => error"),
-                    summary: format!("llm error: {error}"),
+                    title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => {}", record.status.as_str()),
+                    summary: format!(
+                        "sub run {run_id} {}: {reason}. It did not finish; take it over with `{}` or start again.",
+                        record.status.label(),
+                        record.resume_command()
+                    ),
                     details: json!({
-                        "error": format!("{error}"),
-                        "error_detail": serde_json::to_value(&error)
-                            .unwrap_or_else(|_| json!({ "message": format!("{error}") })),
+                        "outcome": record.status.as_str(),
+                        "reason": reason,
+                        "usage": usage,
+                        "work_dir": work_dir.display().to_string(),
+                        "run_id": run_id,
+                        "resume": record.resume_command(),
+                    }),
+                    cmd_args: None,
+                    return_code: None,
+                    partial_output: None,
+                    output: None,
+                    images: Vec::new(),
+                },
+                CLI_EXIT_SUCCESS,
+            )
+        }
+        RunOutcome::LimitReached(_) | RunOutcome::Failed(_) => {
+            let reason = record
+                .limit_reason
+                .clone()
+                .or_else(|| record.last_error.as_ref().map(|e| e.message.clone()))
+                .unwrap_or_else(|| record.status.label().to_string());
+            log::error!(
+                "llm_understand_media: llm outcome {}: {}; work_dir={} run_id={} goal={}",
+                record.status.as_str(),
+                reason,
+                work_dir.display(),
+                run_id,
+                goal
+            );
+            (
+                AgentToolResult {
+                    agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
+                    hints: Vec::new(),
+                    dedup: None,
+                    tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
+                    cmd_name: None,
+                    status: AgentToolStatus::Error,
+                    task_id: None,
+                    pending_reason: None,
+                    check_after: None,
+                    estimated_wait: None,
+                    title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => {}", record.status.as_str()),
+                    summary: format!("{}: {reason}", record.status.label()),
+                    details: json!({
+                        "outcome": record.status.as_str(),
+                        "error": reason,
+                        "error_detail": record.last_error,
                         "mime": mime,
                         "work_dir": work_dir.display().to_string(),
                         "run_id": run_id,
@@ -620,164 +871,723 @@ fn build_outcome_result(
                     return_code: None,
                     partial_output: None,
                     output: None,
+                    images: Vec::new(),
                 },
                 CLI_EXIT_ERROR,
             )
         }
-        LLMContextOutcome::ContextLimitReached { which, .. } => (
-            AgentToolResult {
-                agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
-                tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
-                cmd_name: None,
-                status: AgentToolStatus::Error,
-                task_id: None,
-                pending_reason: None,
-                check_after: None,
-                estimated_wait: None,
-                title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => context_limit_reached"),
-                summary: format!("context limit surfaced unexpectedly: {which:?}"),
-                details: json!({ "which": format!("{which:?}") }),
-                cmd_args: None,
-                return_code: None,
-                partial_output: None,
-                output: None,
-            },
-            CLI_EXIT_ERROR,
-        ),
-        LLMContextOutcome::Interrupted { reason, usage, .. } => (
-            AgentToolResult {
-                agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
-                tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
-                cmd_name: None,
-                status: AgentToolStatus::Pending,
-                task_id: None,
-                pending_reason: Some(AgentToolPendingReason::LongRunning),
-                check_after: None,
-                estimated_wait: None,
-                title: format!("{TOOL_LLM_UNDERSTAND_MEDIA} => interrupted"),
-                summary: format!("inference interrupted: {reason}"),
-                details: json!({ "reason": reason, "usage": usage }),
-                cmd_args: None,
-                return_code: None,
-                partial_output: None,
-                output: None,
-            },
-            CLI_EXIT_SUCCESS,
-        ),
     }
 }
 
 #[derive(Clone, Debug)]
 struct MediaArg {
-    source: ResourceRef,
+    source: MediaSource,
     mime_hint: Option<String>,
 }
 
+/// Where `llm_understand_media` reads the media from.
+///
+/// `ResourceRef` — the wire type — has no local-file variant, but an agent that
+/// has just produced a frame or a clip with `shell` naturally holds a
+/// filesystem path. Accepting that path here keeps a multi-step media task
+/// inside one turn; the alternative is that the model wraps the path in a
+/// `named_object` (the only shape it is offered), the path fails to decode as
+/// an object id, and the turn is spent on a cryptic error.
 #[derive(Clone, Debug)]
-struct ResolvedMedia {
-    source: ResourceRef,
-    mime: String,
+enum MediaSource {
+    Resource(ResourceRef),
+    LocalFile(PathBuf),
+    /// A file of the Zone's DFS (`cyfs:///<path>`), as decoded path segments;
+    /// `zone` is the host a `cyfs://<zone>/<path>` names.
+    ZoneFile {
+        zone: Option<String>,
+        segments: Vec<String>,
+    },
 }
 
+impl MediaSource {
+    /// Stable label for logs and the tool result.
+    fn kind(&self) -> &'static str {
+        match self {
+            MediaSource::Resource(source) => resource_source_kind(source),
+            MediaSource::LocalFile(_) => "local_file",
+            MediaSource::ZoneFile { .. } => "zone_file",
+        }
+    }
+
+    /// Identifier safe to echo back to the model.
+    fn display_id(&self) -> String {
+        match self {
+            MediaSource::Resource(source) => masked_resource_id(source),
+            MediaSource::LocalFile(path) => path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "<local file>".to_string()),
+            MediaSource::ZoneFile { segments, .. } => segments
+                .last()
+                .cloned()
+                .unwrap_or_else(|| "<zone file>".to_string()),
+        }
+    }
+}
+
+/// Where the media's bytes are.
+#[derive(Debug)]
+enum MediaPayload {
+    /// A FileObject this identity reads through the Named Store.
+    Object(ObjId),
+    /// A local file, or a download.
+    File(PathBuf),
+    /// Inline media, a chunk, or an attachment only msg-center reads for this identity.
+    Bytes(Vec<u8>),
+}
+
+/// A downloaded file, removed with the media.
+#[derive(Debug)]
+struct Download(PathBuf);
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A media input and what a light probe says about it. Nothing is uploaded or
+/// read whole until the chosen path needs it.
+#[derive(Debug)]
+struct ResolvedMedia {
+    payload: MediaPayload,
+    mime: String,
+    size: u64,
+    name: Option<String>,
+    head: Vec<u8>,
+    _download: Option<Download>,
+}
+
+impl ResolvedMedia {
+    fn object_id(&self) -> Option<String> {
+        match &self.payload {
+            MediaPayload::Object(id) => Some(id.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Identifier for logs: never a payload.
+    fn label(&self) -> String {
+        self.object_id()
+            .or_else(|| self.name.clone())
+            .unwrap_or_else(|| "<inline media>".to_string())
+    }
+
+    async fn full_bytes(&self) -> Result<Vec<u8>, String> {
+        match &self.payload {
+            MediaPayload::Object(id) => read_object_bytes(&id.to_string()).await,
+            MediaPayload::File(path) => tokio::fs::read(path)
+                .await
+                .map_err(|err| format!("read media `{}` failed: {err}", path.display())),
+            MediaPayload::Bytes(bytes) => Ok(bytes.clone()),
+        }
+    }
+
+    /// The object a pipeline run takes as input: media without one is stored now.
+    async fn frozen_id(&self) -> Result<ObjId, String> {
+        let name = self.name.as_deref().unwrap_or("media");
+        let stored = match &self.payload {
+            MediaPayload::Object(id) => return Ok(id.clone()),
+            MediaPayload::File(path) => {
+                let file = tokio::fs::File::open(path)
+                    .await
+                    .map_err(|err| format!("open media `{}` failed: {err}", path.display()))?;
+                freeze_reader(name, &self.mime, self.size, file).await
+            }
+            MediaPayload::Bytes(bytes) => {
+                freeze_reader(name, &self.mime, self.size, bytes.as_slice()).await
+            }
+        };
+        stored.map_err(|err| format!("store media for conversion failed: {err}"))
+    }
+
+    /// How the model stage refers to the media: AICC reads an object itself;
+    /// anything else goes inline while it may, and is stored when it may not.
+    async fn model_source(&self) -> Result<ResourceRef, String> {
+        match &self.payload {
+            MediaPayload::Object(id) => Ok(ResourceRef::NamedObject { obj_id: id.clone() }),
+            _ if self.size <= MAX_MODEL_INLINE_BYTES => Ok(ResourceRef::Base64 {
+                mime: self.mime.clone(),
+                data_base64: general_purpose::STANDARD.encode(self.full_bytes().await?),
+            }),
+            _ => Ok(ResourceRef::NamedObject {
+                obj_id: self.frozen_id().await?,
+            }),
+        }
+    }
+}
+
+/// Parse the `media` argument.
+///
+/// Accepted shapes, in order of preference:
+/// * `{"kind":"named_object","obj_id":"cyfile:…"}` — a stored object;
+/// * a system URL (`cyfs:///<path>`, `cyfs://<objid>/`, `file://…`), bare or
+///   in any of the fields below — the ways the system names a file;
+/// * `{"url":"https://…"}` / a bare `http(s):` / `data:` string;
+/// * a bare path or `{"kind":"local_file","path":"…"}` — a file on this host,
+///   which covers artifacts an earlier `shell` produced, or the Zone path
+///   Files shows (`/home/<owner>/…`);
+/// * `{"kind":"named_object","obj_id":"<path>"}` — a model that reached for
+///   the only shape it knows; coerced to a local file when the path exists,
+///   rejected with an actionable message when it does not.
 fn parse_media_arg(value: &Value) -> Result<MediaArg, String> {
-    let source = serde_json::from_value::<ResourceRef>(value.clone())
-        .map_err(|err| format!("invalid media ResourceRef: {err}"))?;
     let mime_hint = value
         .get("mime_hint")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_string);
+        .map(str::to_string)
+        .or_else(|| {
+            value
+                .get("mime")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        });
+
+    let source = match value {
+        // Bare string: URL, typed object id, or local path.
+        Value::String(raw) => parse_media_locator(raw)?,
+        Value::Object(map) => {
+            let kind = map
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(|kind| kind.trim().to_ascii_lowercase());
+
+            if let Some(url) = ["url", "uri"].iter().find_map(|key| {
+                map.get(*key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            }) {
+                // Documented shorthand — `{"url": "…"}`, with or without the
+                // `kind` tag the wire type insists on.
+                parse_media_locator(url)?
+            } else if let Some(url) = ["path", "file", "local_path", "obj_id"].iter().find_map(|key| {
+                map.get(*key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| value.contains("://"))
+            }) {
+                // A system URL in whichever field the model chose for it.
+                parse_media_locator(url)?
+            } else if let Some(path) = local_path_from_object(map, kind.as_deref())? {
+                MediaSource::LocalFile(path)
+            } else {
+                MediaSource::Resource(parse_resource_ref(value)?)
+            }
+        }
+        other => {
+            return Err(format!(
+                "media must be an object or a string, got {}",
+                json_type_name(other)
+            ))
+        }
+    };
+
     Ok(MediaArg { source, mime_hint })
 }
 
-async fn resolve_media(media: &MediaArg) -> Result<ResolvedMedia, String> {
+/// Decode a media object as a `ResourceRef`.
+///
+/// `mime_hint` / `mime` are documented as media-level fields, but the wire type
+/// rejects unknown fields, so the documented shape fails for variants that do
+/// not declare one. Retry with the hints removed — the value is already kept in
+/// `MediaArg::mime_hint` — and only then report the failure.
+fn parse_resource_ref(value: &Value) -> Result<ResourceRef, String> {
+    let err = match serde_json::from_value::<ResourceRef>(value.clone()) {
+        Ok(source) => return Ok(source),
+        Err(err) => err,
+    };
+
+    if let Some(map) = value.as_object() {
+        let mut stripped = map.clone();
+        stripped.remove("mime_hint");
+        stripped.remove("mime");
+        if stripped.len() != map.len() {
+            if let Ok(source) = serde_json::from_value::<ResourceRef>(Value::Object(stripped)) {
+                return Ok(source);
+            }
+        }
+    }
+
+    Err(format!(
+        "invalid media argument: {err}. Pass one of \
+         {{\"kind\":\"named_object\",\"obj_id\":\"cyfile:…\"}}, \
+         {{\"kind\":\"local_file\",\"path\":\"/abs/path\"}}, a file path, or a url."
+    ))
+}
+
+/// Resolve a bare locator string to a media source.
+fn parse_media_locator(raw: &str) -> Result<MediaSource, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("media string is empty".to_string());
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Ok(MediaSource::Resource(ResourceRef::Url {
+            url: trimmed.to_string(),
+            mime_hint: None,
+        }));
+    }
+    if let Some(rest) = trimmed.strip_prefix("data:") {
+        return parse_data_url(rest).map(MediaSource::Resource);
+    }
+    if let Some(source) = zone_file::parse_system_url(trimmed)? {
+        return Ok(source);
+    }
+    if looks_like_object_id(trimmed) {
+        // Let the wire type do the decoding so the error message stays
+        // authoritative about what a valid object id is.
+        return serde_json::from_value::<ResourceRef>(serde_json::json!({
+            "kind": "named_object",
+            "obj_id": trimmed,
+        }))
+        .map(MediaSource::Resource)
+        .map_err(|err| format!("invalid object id `{trimmed}`: {err}"));
+    }
+    let path = PathBuf::from(trimmed);
+    // A path is resolved later, where the session workspace and the Zone's
+    // files are tried and every miss is reported.
+    if path.exists() || looks_like_path(trimmed) {
+        return Ok(MediaSource::LocalFile(path));
+    }
+    Err(format!(
+        "media `{trimmed}` is neither a URL (`cyfs:///<path>`, https://…), a typed object id \
+         (`cyfile:…` / `chunk:…`), nor a file path"
+    ))
+}
+
+/// Detect `{"kind":"local_file","path":…}` and friends, plus the very common
+/// mistake of passing a filesystem path as `obj_id`.
+fn local_path_from_object(
+    map: &serde_json::Map<String, Value>,
+    kind: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    let explicit_path = map
+        .get("path")
+        .or_else(|| map.get("file"))
+        .or_else(|| map.get("local_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    if let Some(path) = explicit_path {
+        return Ok(Some(PathBuf::from(path)));
+    }
+
+    if matches!(kind, Some("local_file") | Some("file") | Some("path")) {
+        return Err(format!(
+            "media kind `{}` requires a `path`",
+            kind.unwrap_or("local_file")
+        ));
+    }
+
+    if matches!(kind, Some("named_object") | None) {
+        if let Some(obj_id) = map.get("obj_id").and_then(Value::as_str) {
+            let obj_id = obj_id.trim();
+            // A path handed over as an object id: the tool can serve it, so
+            // serve it rather than failing on base32 decoding.
+            if !looks_like_object_id(obj_id) && looks_like_path(obj_id) {
+                // A path handed over as an object id. It cannot decode as an
+                // id, but it is exactly the shape a model produces after
+                // `shell` wrote an artifact — treat it as a local file and
+                // let resolution report a precise error if it is missing.
+                log::warn!(
+                    "llm_understand_media: media.obj_id `{obj_id}` is not a typed object id; \
+                     treating it as a local file path"
+                );
+                return Ok(Some(PathBuf::from(obj_id)));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+fn looks_like_object_id(value: &str) -> bool {
+    // Object ids in this system are typed (`cyfile:<…>`, a chunk id such as
+    // `mix256:<…>` / `sha256:<…>`): whatever ndn-lib parses as an `ObjId`,
+    // with no path separator or whitespace.
+    if value.contains(['/', '\\']) || value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    matches!(
+        value.split_once(':').map(|(kind, _)| kind),
+        Some("cyfile") | Some("chunk") | Some("objid") | Some("obj")
+    ) || ndn_lib::ObjId::new(value).is_ok()
+}
+
+fn looks_like_path(value: &str) -> bool {
+    value.contains('/') || value.contains('\\') || value.contains('.') || value.starts_with('~')
+}
+
+fn parse_data_url(rest: &str) -> Result<ResourceRef, String> {
+    let (meta, data) = rest
+        .split_once(',')
+        .ok_or_else(|| "malformed data: URL".to_string())?;
+    if !meta.ends_with(";base64") {
+        return Err("only base64 `data:` URLs are supported for media".to_string());
+    }
+    let mime = normalize_mime(meta.trim_end_matches(";base64"))
+        .ok_or_else(|| "data: URL has no mime type".to_string())?;
+    if data.trim().is_empty() {
+        return Err("data: URL carries no payload".to_string());
+    }
+    Ok(ResourceRef::Base64 {
+        mime,
+        data_base64: data.trim().to_string(),
+    })
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Find the file a caller meant by a local path.
+///
+/// `shell` runs inside the session workspace — `<agent_root>/sessions/<id>`,
+/// which is also where session media inputs live — while the agent process
+/// itself starts in the install root. A model that has just written
+/// `frame008.png` therefore names it relative to a directory that is *not* the
+/// process CWD. Try the process-relative path first, then the session
+/// workspace, and on failure report every path that was tried.
+fn resolve_local_file_path(raw: &Path, session_id: Option<&str>) -> Result<PathBuf, String> {
+    let candidates = local_path_candidates(raw, session_id);
+    for (index, candidate) in candidates.iter().enumerate() {
+        if candidate.is_file() {
+            if index > 0 {
+                log::info!(
+                    "llm_understand_media: resolved local media `{}` to `{}`",
+                    raw.display(),
+                    candidate.display()
+                );
+            }
+            return Ok(candidate.clone());
+        }
+    }
+    Err(format!(
+        "local media `{}` does not exist (tried: {}); pass an absolute path",
+        raw.display(),
+        candidates
+            .iter()
+            .map(|candidate| candidate.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+fn local_path_candidates(raw: &Path, session_id: Option<&str>) -> Vec<PathBuf> {
+    let mut agent_roots = Vec::new();
+    if let Some(agent_root) = env_path(crate::runtime_context::OPENDAN_AGENT_ROOT_ENV) {
+        agent_roots.push(agent_root);
+    }
+    // The agent process does not always carry `OPENDAN_AGENT_ROOT`; recover the
+    // agent root from the deployment layout instead.
+    if let Some(data_dir) = env_path("BUCKYOS_DATA_DIR") {
+        agent_roots.push(data_dir);
+    }
+    local_path_candidates_under(raw, session_id, &agent_roots)
+}
+
+/// Pure half of [`local_path_candidates`]: each entry of `agent_roots`
+/// contributes `<root>/sessions/<session_id>/<raw>`.
+fn local_path_candidates_under(
+    raw: &Path,
+    session_id: Option<&str>,
+    agent_roots: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut candidates = vec![raw.to_path_buf()];
+    if raw.is_absolute() {
+        return candidates;
+    }
+    let Some(session_id) = session_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return candidates;
+    };
+    for root in agent_roots {
+        candidates.push(root.join("sessions").join(session_id).join(raw));
+    }
+    candidates
+}
+
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The media and, when it is a Zone file, which one was read.
+async fn resolve_media(
+    media: &MediaArg,
+    session_id: Option<&str>,
+) -> Result<(ResolvedMedia, Option<zone_file::ZoneFile>), String> {
+    let hint = media.mime_hint.as_deref().and_then(normalize_mime);
     match &media.source {
+        MediaSource::LocalFile(raw) => {
+            let (path, found) = match resolve_local_file_path(raw, session_id) {
+                Ok(path) => (path, None),
+                // Not a file here: the path Files shows for a Zone file.
+                Err(local_err) => {
+                    let zone = zone_file::ZoneView::from_runtime();
+                    let Some(segments) = zone.bare_path_segments(raw) else {
+                        return Err(local_err);
+                    };
+                    let found = zone.locate(None, &segments).map_err(|zone_err| {
+                        log::debug!("llm_understand_media: {local_err}");
+                        format!("`{}` is not a file here; as a Zone path: {zone_err}", raw.display())
+                    })?;
+                    (found.path.clone(), Some(found))
+                }
+            };
+            Ok((local_media(path, hint).await?, found))
+        }
+        MediaSource::ZoneFile { zone, segments } => {
+            let found = zone_file::ZoneView::from_runtime().locate(zone.as_deref(), segments)?;
+            Ok((local_media(found.path.clone(), hint).await?, Some(found)))
+        }
+        MediaSource::Resource(source) => Ok((resolve_resource(source, hint).await?, None)),
+    }
+}
+
+/// A file of this runtime, probed.
+async fn local_media(path: PathBuf, hint: Option<String>) -> Result<ResolvedMedia, String> {
+    let (size, head) = probe_file(&path).await?;
+    let mime = hint
+        .or_else(|| mime_from_path_extension(&path))
+        .or_else(|| sniff_mime(&head))
+        .ok_or_else(|| {
+            format!(
+                "cannot determine MIME for local media `{}`; pass mime_hint",
+                path.display()
+            )
+        })?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "media".to_string());
+    Ok(ResolvedMedia {
+        payload: MediaPayload::File(path),
+        mime,
+        size,
+        name: Some(name),
+        head,
+        _download: None,
+    })
+}
+
+async fn resolve_resource(
+    source: &ResourceRef,
+    hint: Option<String>,
+) -> Result<ResolvedMedia, String> {
+    let inline = |mime: String, name: Option<String>, bytes: Vec<u8>| {
+        let head = bytes[..bytes.len().min(PROBE_HEAD_BYTES)].to_vec();
+        ResolvedMedia {
+            size: bytes.len() as u64,
+            payload: MediaPayload::Bytes(bytes),
+            mime,
+            name,
+            head,
+            _download: None,
+        }
+    };
+    match source {
         ResourceRef::Base64 { mime, data_base64 } => {
             let mime =
                 normalize_mime(mime).ok_or_else(|| "base64 media has empty mime".to_string())?;
             if data_base64.trim().is_empty() {
                 return Err("base64 media has empty data_base64".to_string());
             }
-            Ok(ResolvedMedia {
-                source: media.source.clone(),
-                mime,
-            })
+            let bytes = general_purpose::STANDARD
+                .decode(data_base64.trim())
+                .map_err(|err| format!("decode base64 media failed: {err}"))?;
+            let name = format!("inline.{}", mime.rsplit('/').next().unwrap_or("bin"));
+            Ok(inline(mime, Some(name), bytes))
         }
         ResourceRef::Url { url, mime_hint } => {
-            if let Some(mime) = mime_hint.as_deref().and_then(normalize_mime) {
-                return Ok(ResolvedMedia {
-                    source: media.source.clone(),
-                    mime,
-                });
-            }
-            if let Some(mime) = media.mime_hint.as_deref().and_then(normalize_mime) {
-                return Ok(ResolvedMedia {
-                    source: media.source.clone(),
-                    mime,
-                });
-            }
+            let download = download_url(url).await?;
+            let (size, head) = probe_file(&download.0).await?;
+            let mime = mime_hint
+                .as_deref()
+                .and_then(normalize_mime)
+                .or_else(|| hint.clone())
+                .or_else(|| sniff_mime(&head))
+                .or_else(|| url_file_name(url).and_then(|n| mime_from_path_extension(Path::new(&n))))
+                .ok_or_else(|| "cannot determine MIME for URL media; pass mime_hint".to_string())?;
             Ok(ResolvedMedia {
-                source: media.source.clone(),
-                mime: resolve_url_mime(url).await?,
+                payload: MediaPayload::File(download.0.clone()),
+                mime,
+                size,
+                name: Some(url_file_name(url).unwrap_or_else(|| "download".to_string())),
+                head,
+                _download: Some(download),
             })
         }
         ResourceRef::NamedObject { obj_id } => {
-            let runtime = get_buckyos_api_runtime()
-                .map_err(|err| format!("get buckyos runtime failed: {err}"))?;
-            let named_store = runtime
-                .get_named_store()
-                .await
-                .map_err(|err| format!("get named_store failed: {err}"))?;
-
-            let object_mime = match named_store.get_object(obj_id).await {
-                Ok(object_json) => file_object_mime_from_json(&object_json),
-                Err(err) => {
-                    log::warn!(
-                        "llm_understand_media: load named_object metadata failed: {}; obj_id={}",
-                        err,
-                        obj_id
-                    );
-                    None
-                }
+            let head = if obj_id.is_file_object() {
+                object_head(obj_id, PROBE_HEAD_BYTES).await?
+            } else {
+                None
             };
-            let (mut reader, _total_size) = named_store
-                .open_reader(obj_id, None)
-                .await
-                .map_err(|err| format!("open named_object {obj_id} reader failed: {err}"))?;
-            let mut bytes = Vec::new();
-            reader
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|err| format!("read named_object {obj_id} bytes failed: {err}"))?;
-            if bytes.is_empty() {
+            let Some(head) = head else {
+                let content = crate::read_tool::read_named_object(obj_id).await?;
+                if content.bytes.is_empty() {
+                    return Err(format!("named_object {obj_id} has empty content"));
+                }
+                let declared = content.mime.as_deref().and_then(normalize_mime);
+                let mime = named_media_mime(&content.bytes, None, declared, hint.clone())
+                    .ok_or_else(|| format!("cannot determine MIME for named_object {obj_id}"))?;
+                return Ok(inline(mime, None, content.bytes));
+            };
+            if head.size == 0 {
                 return Err(format!("named_object {obj_id} has empty content"));
             }
-
-            let mime = object_mime
-                .or_else(|| sniff_image_mime(&bytes).map(str::to_string))
-                .or_else(|| media.mime_hint.as_deref().and_then(normalize_mime))
-                .ok_or_else(|| format!("cannot determine MIME for named_object {obj_id}"))?;
-            let data_base64 = general_purpose::STANDARD.encode(bytes);
+            let mime = named_media_mime(
+                &head.head,
+                head.name.as_deref(),
+                head.mime.as_deref().and_then(normalize_mime),
+                hint.clone(),
+            )
+            .ok_or_else(|| format!("cannot determine MIME for named_object {obj_id}"))?;
             Ok(ResolvedMedia {
-                source: ResourceRef::Base64 {
-                    mime: mime.clone(),
-                    data_base64,
-                },
+                payload: MediaPayload::Object(obj_id.clone()),
                 mime,
+                size: head.size,
+                name: head.name,
+                head: head.head,
+                _download: None,
             })
         }
     }
 }
 
-fn file_object_mime_from_json(object_json: &str) -> Option<String> {
-    let file_obj: FileObject = serde_json::from_str(object_json).ok()?;
-    file_obj
-        .meta
-        .get("mime_type")
-        .or_else(|| file_obj.meta.get("mime"))
-        .and_then(Value::as_str)
-        .and_then(normalize_mime)
+/// What the content says, unless it only says "zip" and the name says more
+/// (office documents), or names a video container while the name or the
+/// declared type says audio (a recording: the header of an MP4 or WebM file
+/// does not tell its tracks); then the name, the declared type and the
+/// caller's hint.
+fn named_media_mime(
+    head: &[u8],
+    name: Option<&str>,
+    declared: Option<String>,
+    hint: Option<String>,
+) -> Option<String> {
+    let by_name = name.and_then(|n| mime_from_path_extension(Path::new(n)));
+    let audio = by_name
+        .iter()
+        .chain(declared.iter())
+        .find(|m| is_audio_mime(m))
+        .cloned();
+    sniff_mime(head)
+        .filter(|m| !is_archive_mime(m) || by_name.is_none())
+        .map(|m| match &audio {
+            Some(audio) if is_video_mime(&m) => audio.clone(),
+            _ => m,
+        })
+        .or(by_name)
+        .or_else(|| declared.clone().filter(|m| m != "application/octet-stream"))
+        .or(hint)
+        .or(declared)
+}
+
+/// Size and first bytes of a local file, within what a pipeline takes as input.
+async fn probe_file(path: &Path) -> Result<(u64, Vec<u8>), String> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|err| format!("read local media `{}` failed: {err}", path.display()))?;
+    let size = file
+        .metadata()
+        .await
+        .map_err(|err| format!("read local media `{}` failed: {err}", path.display()))?
+        .len();
+    if size == 0 {
+        return Err(format!("local media `{}` is empty", path.display()));
+    }
+    if size > MAX_INPUT_BYTES {
+        return Err(format!(
+            "local media `{}` is {size} bytes, above the {MAX_INPUT_BYTES} byte limit",
+            path.display()
+        ));
+    }
+    let mut head = vec![0u8; PROBE_HEAD_BYTES.min(size as usize)];
+    file.read_exact(&mut head)
+        .await
+        .map_err(|err| format!("read local media `{}` failed: {err}", path.display()))?;
+    Ok((size, head))
+}
+
+fn sniff_mime(bytes: &[u8]) -> Option<String> {
+    sniff_archive_mime(bytes)
+        .or_else(|| sniff_image_mime(bytes))
+        .or_else(|| sniff_video_mime(bytes))
+        .or_else(|| sniff_document_mime(bytes))
+        .map(str::to_string)
+}
+
+fn url_file_name(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?;
+    let name = path.rsplit('/').next()?.trim();
+    (!name.is_empty() && name.contains('.')).then(|| name.to_string())
+}
+
+/// Streams `url` to a temporary file, within what a pipeline takes as input.
+async fn download_url(url: &str) -> Result<Download, String> {
+    use tokio::io::AsyncWriteExt;
+    let mut response = reqwest::Client::new()
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| format!("download media failed: {err}"))?
+        .error_for_status()
+        .map_err(|err| format!("download media failed: {err}"))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let download = Download(std::env::temp_dir().join(format!(
+        "llm_understand_media-download-{}-{nanos}",
+        std::process::id()
+    )));
+    let mut file = tokio::fs::File::create(&download.0)
+        .await
+        .map_err(|err| format!("create {} failed: {err}", download.0.display()))?;
+    let mut total = 0u64;
+    while let Some(piece) = response
+        .chunk()
+        .await
+        .map_err(|err| format!("read downloaded media failed: {err}"))?
+    {
+        total += piece.len() as u64;
+        if total > MAX_INPUT_BYTES {
+            return Err(format!("downloaded media exceeds the {MAX_INPUT_BYTES} byte limit"));
+        }
+        file.write_all(&piece)
+            .await
+            .map_err(|err| format!("write {} failed: {err}", download.0.display()))?;
+    }
+    file.flush()
+        .await
+        .map_err(|err| format!("write {} failed: {err}", download.0.display()))?;
+    if total == 0 {
+        return Err("downloaded media is empty".to_string());
+    }
+    Ok(download)
 }
 
 fn resource_source_kind(source: &ResourceRef) -> &'static str {
@@ -788,17 +1598,29 @@ fn resource_source_kind(source: &ResourceRef) -> &'static str {
     }
 }
 
-async fn resolve_url_mime(url: &str) -> Result<String, String> {
-    let resp = reqwest::Client::new()
-        .head(url)
-        .send()
-        .await
-        .map_err(|err| format!("fetch URL headers failed: {err}"))?;
-    resp.headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(normalize_mime)
-        .ok_or_else(|| "URL media has no usable Content-Type; pass mime_hint".to_string())
+fn masked_resource_id(source: &ResourceRef) -> String {
+    let ResourceRef::NamedObject { obj_id } = source else {
+        return "<none>".to_string();
+    };
+    let value = obj_id.to_string();
+    let (kind, payload) = value
+        .split_once(':')
+        .map(|(kind, payload)| (Some(kind), payload))
+        .unwrap_or((None, value.as_str()));
+    let chars = payload.chars().collect::<Vec<_>>();
+    let masked_payload = if chars.len() <= 16 {
+        payload.to_string()
+    } else {
+        format!(
+            "{}…{}",
+            chars[..8].iter().collect::<String>(),
+            chars[chars.len() - 8..].iter().collect::<String>()
+        )
+    };
+    match kind {
+        Some(kind) => format!("{kind}:{masked_payload}"),
+        None => masked_payload,
+    }
 }
 
 fn normalize_mime(value: &str) -> Option<String> {
@@ -808,6 +1630,52 @@ fn normalize_mime(value: &str) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| value.to_ascii_lowercase())
+}
+
+/// MIME guess from a file extension, checked before content sniffing so local
+/// artifacts that sniffing does not recognize (audio, for instance) still route
+/// to the right model.
+fn mime_from_path_extension(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "svg" => "image/svg+xml",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" => "audio/ogg",
+        "flac" => "audio/flac",
+        "pdf" => "application/pdf",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        "doc" => "application/msword",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "rtf" => "application/rtf",
+        "json" => "application/json",
+        "txt" | "md" | "log" | "csv" | "tsv" => "text/plain",
+        "zip" => "application/zip",
+        "gz" | "tgz" => "application/gzip",
+        "tar" => "application/x-tar",
+        "7z" => "application/x-7z-compressed",
+        "rar" => "application/vnd.rar",
+        "bz2" => "application/x-bzip2",
+        "xz" => "application/x-xz",
+        "zst" => "application/zstd",
+        _ => return None,
+    };
+    Some(mime.to_string())
 }
 
 fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -826,18 +1694,82 @@ fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
+fn sniff_video_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.get(4..8) == Some(b"ftyp") {
+        return Some("video/mp4");
+    }
+    if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        return Some("video/webm");
+    }
+    None
+}
+
+fn sniff_document_mime(bytes: &[u8]) -> Option<&'static str> {
+    bytes.starts_with(b"%PDF-").then_some("application/pdf")
+}
+
+fn sniff_archive_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"PK\x05\x06")
+        || bytes.starts_with(b"PK\x07\x08")
+    {
+        return Some("application/zip");
+    }
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        return Some("application/gzip");
+    }
+    if bytes.starts_with(&[0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
+        return Some("application/x-7z-compressed");
+    }
+    if bytes.starts_with(b"Rar!\x1a\x07") {
+        return Some("application/vnd.rar");
+    }
+    if bytes.starts_with(b"BZh") {
+        return Some("application/x-bzip2");
+    }
+    if bytes.starts_with(&[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]) {
+        return Some("application/x-xz");
+    }
+    if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        return Some("application/zstd");
+    }
+    (bytes.get(257..262) == Some(b"ustar")).then_some("application/x-tar")
+}
+
 fn is_image_mime(mime: &str) -> bool {
     mime.starts_with("image/")
 }
 
-fn route_model(mime: &str) -> Option<String> {
+fn is_video_mime(mime: &str) -> bool {
+    mime.starts_with("video/")
+}
+
+fn is_audio_mime(mime: &str) -> bool {
+    mime.starts_with("audio/")
+}
+
+fn is_archive_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "application/zip"
+            | "application/x-7z-compressed"
+            | "application/x-rar-compressed"
+            | "application/vnd.rar"
+            | "application/gzip"
+            | "application/x-gzip"
+            | "application/x-tar"
+            | "application/x-compressed-tar"
+            | "application/zstd"
+            | "application/x-bzip2"
+            | "application/x-xz"
+    )
+}
+
+fn default_model_alias(mime: &str) -> &'static str {
     if is_image_mime(mime) {
-        std::env::var("LLM_UNDERSTAND_MEDIA_IMAGE_MODEL")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| Some(DEFAULT_MODEL_ALIAS.to_string()))
+        VISION_MODEL_ALIAS
     } else {
-        None
+        MEDIA_MODEL_ALIAS
     }
 }
 
@@ -942,7 +1874,13 @@ fn scrub_value(value: &Value) -> Value {
 fn parse_report_output(output: &ContextOutput) -> Result<UnderstandingReport, String> {
     let value = match output {
         ContextOutput::Json { content } => content.clone(),
-        ContextOutput::Text { content } => parse_jsonish(content)?,
+        ContextOutput::Text { content } | ContextOutput::Invalid { content, .. } => {
+            parse_jsonish(content)?
+        }
+    };
+    let value = match value {
+        Value::Array(mut items) if items.len() == 1 => items.remove(0),
+        value => value,
     };
     let mut report: UnderstandingReport =
         serde_json::from_value(value).map_err(|err| err.to_string())?;
@@ -987,6 +1925,11 @@ fn render_report(report: &UnderstandingReport) -> String {
     for obs in &report.observations {
         out.push_str("- ");
         out.push_str(obs.id.trim());
+        if let Some(location) = obs.location.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+            out.push_str(" (");
+            out.push_str(location);
+            out.push(')');
+        }
         out.push_str(": ");
         out.push_str(obs.description.trim());
         out.push('\n');
@@ -1008,7 +1951,9 @@ fn render_report(report: &UnderstandingReport) -> String {
 
 fn output_to_text(output: &ContextOutput) -> String {
     match output {
-        ContextOutput::Text { content } => content.clone(),
+        ContextOutput::Text { content } | ContextOutput::Invalid { content, .. } => {
+            content.clone()
+        }
         ContextOutput::Json { content } => {
             serde_json::to_string_pretty(content).unwrap_or_else(|_| content.to_string())
         }
@@ -1019,15 +1964,12 @@ fn context_output_kind(output: &ContextOutput) -> &'static str {
     match output {
         ContextOutput::Text { .. } => "text",
         ContextOutput::Json { .. } => "json",
+        ContextOutput::Invalid { .. } => "invalid",
     }
 }
 
 fn run_final_outcome_path(work_dir: &Path, run_id: &str) -> PathBuf {
-    work_dir
-        .join("runs")
-        .join(run_id)
-        .join("outcomes")
-        .join("final.json")
+    work_dir.join(run_id).join("run.json")
 }
 
 fn write_parse_error_raw_output(
@@ -1035,7 +1977,7 @@ fn write_parse_error_raw_output(
     run_id: &str,
     raw_output: &str,
 ) -> std::io::Result<PathBuf> {
-    let outcomes_dir = work_dir.join("runs").join(run_id).join("outcomes");
+    let outcomes_dir = work_dir.join(run_id);
     std::fs::create_dir_all(&outcomes_dir)?;
     let path = outcomes_dir.join("parse_error_raw_output.txt");
     std::fs::write(&path, raw_output)?;
@@ -1052,11 +1994,12 @@ fn report_schema() -> Value {
                 "type": "array",
                 "items": {
                     "type": "object",
-                    "required": ["id", "description"],
+                    "required": ["id", "description", "where"],
                     "additionalProperties": false,
                     "properties": {
                         "id": { "type": "string" },
-                        "description": { "type": "string" }
+                        "description": { "type": "string" },
+                        "where": { "type": ["string", "null"] }
                     }
                 }
             },
@@ -1071,6 +2014,8 @@ fn build_error_result(opts: &RunOpts, message: impl Into<String>) -> AgentToolRe
     let message = message.into();
     AgentToolResult {
         agent_tool_protocol: AGENT_TOOL_PROTOCOL_VERSION.to_string(),
+        hints: Vec::new(),
+        dedup: None,
         tool: Some(TOOL_LLM_UNDERSTAND_MEDIA.to_string()),
         cmd_name: None,
         status: AgentToolStatus::Error,
@@ -1088,6 +2033,7 @@ fn build_error_result(opts: &RunOpts, message: impl Into<String>) -> AgentToolRe
         return_code: None,
         partial_output: None,
         output: None,
+        images: Vec::new(),
     }
 }
 
@@ -1135,34 +2081,75 @@ fn default_work_dir(goal: &str) -> PathBuf {
     if safe.is_empty() {
         safe.push_str("media");
     }
-    std::env::temp_dir().join(format!("llm_understand_media-{ts}-{safe}"))
+    std::env::temp_dir().join(format!(
+        "llm_understand_media-{ts}-{}-{safe}",
+        std::process::id()
+    ))
 }
 
 struct NoopToolManager;
 
 #[async_trait]
 impl ToolManager for NoopToolManager {
-    async fn call_tool(&self, call: buckyos_api::AiToolCall) -> llm_context::Observation {
-        llm_context::Observation::Error {
+    async fn call_tool(
+        &self,
+        call: buckyos_api::AiToolCall,
+        _ctx: llm_context::ToolCallCtx,
+    ) -> Result<llm_context::Observation, llm_context::ToolDispatchError> {
+        Ok(llm_context::Observation::Error {
             call_id: call.call_id,
             message: "tools are disabled in llm_understand_media".to_string(),
-            tool_result: None,
-        }
+            host: None,
+        })
     }
 }
 
-const USAGE: &str = r#"Usage: agent_tool llm_understand_media --media <json> --goal <text> [options]
+const USAGE: &str = r#"Usage: llm_understand_media <file | object id | url | folder> [--goal <text>] [options]
+       agent_tool llm_understand_media --media <json | locator> [--goal <text>] [options]
 
-Required:
-  --media <json>          ResourceRef JSON, e.g. {"kind":"named_object","obj_id":"...","mime_hint":"image/png"}
-  --goal <text>           Understanding goal.
+Media (one of):
+  <locator>               A local file (relative to the current directory or absolute), a Zone file
+                          (cyfs:///home/<owner>/…, or the path Files shows: /home/<owner>/…), an object id
+                          (cyfile:…, a chunk id such as mix256:…, cyfs://<objid>/; e.g. an attachment of a
+                          message), an http(s) URL, or a folder an earlier call returned (see below).
+  --media <json>          The same as a JSON ResourceRef, e.g. {"kind":"named_object","obj_id":"cyfile:…","mime_hint":"image/png"},
+                          {"kind":"local_file","path":"/abs/frame.png"}, or {"url":"https://…"}.
 
 Options:
+  --goal <text>           What to find out (default: describe the content in detail).
+  --pages <list>          Pages of a document to give the model together, e.g. 14,50,70 or 2-33.
+  --time <from-to>        A stretch of a video or a recording, e.g. 04:00-06:30 or 00:07.5-00:09.2.
+  --detail <survey|close> A video by stills taken from the original, each with its time to the millisecond:
+                          survey    over the whole length (or --time), more where picture or sound change
+                          close     0.4 s apart, for a short stretch given with --time: a glance, a gesture, a cut
   --history-file <path>   JSON Vec<AiMessage> parent history snapshot.
   --work-dir <path>       LocalLLMContext working directory.
-  --model <alias>         AICC logical model alias; default image route is llm.vision.
+  --model <alias>         AICC model alias; default llm.vision for images, llm.media for everything else.
+  --max-completion-tokens <n>  Positive output budget, thinking included; default and minimum 16384.
   -h, --help              Show this help.
+
+What happens:
+  What the model takes as it is (an image, a recording, a video, a PDF within the model's limits) is given to
+  it directly. Anything else goes through the media workflow first, and the call waits for it; progress lines
+  go to stderr meanwhile. Do not render pages, extract frames or transcribe yourself.
+  - A recording the model cannot listen to becomes a speech-recognition transcript; the result says so.
+  - A long document, video or recording becomes a folder, unpacked locally and named in the output:
+      <dir>/README.md, <dir>/index.tsv     what is there, one row a page or a segment
+      <dir>/pages/0001.txt, 0001.png       a page's text and image
+      <dir>/transcript.txt, segments/, frames/0001-00m12s.jpg   speech with times, frames
+    A folder that does not fit one request is read by a tool loop that searches it and looks at the pages or
+    frames it needs.
+  The conversion is kept: asking again, with the folder or the original, converts nothing.
+    llm_understand_media <dir> --goal "…"                    the whole folder again
+    llm_understand_media <dir> --pages 14,50,70 --goal "…"   some pages, text and image, in one call
+    llm_understand_media <dir> --time 04:00-06:30 --goal "…" one stretch, speech and frames
+    llm_understand_media <dir> --time 04:10-04:16 --detail close --goal "…"   the original again, closer
+    llm_understand_media <dir>/pages/0101.png --goal "…"     one page image
+  The folder may be deleted; any path into it rebuilds it from the kept conversion.
 "#;
+
+/// The goal of a CLI call without `--goal`.
+const DEFAULT_CLI_GOAL: &str = "Describe this content in detail: what it shows or says, any text in it (verbatim), its structure, and anything notable, so that someone who cannot see it can work with it.";
 
 #[derive(Debug)]
 struct CliOpts {
@@ -1171,6 +2158,10 @@ struct CliOpts {
     history_file: Option<PathBuf>,
     work_dir: Option<PathBuf>,
     model: Option<String>,
+    max_completion_tokens: Option<u32>,
+    pages: BTreeSet<u64>,
+    time: Option<(u64, u64)>,
+    detail: Option<stills::Detail>,
 }
 
 impl CliOpts {
@@ -1188,13 +2179,20 @@ impl CliOpts {
         };
         Ok(RunOpts {
             media_value: self.media,
+            session_id: None,
             goal: self.goal,
             parent_history,
             work_dir: self.work_dir,
             model: self.model,
             summary_model: DEFAULT_SUMMARY_MODEL_ALIAS.to_string(),
             target_tokens: DEFAULT_TARGET_TOKENS,
-            max_completion_tokens: DEFAULT_MAX_COMPLETION_TOKENS,
+            max_completion_tokens: normalize_completion_tokens(
+                self.max_completion_tokens
+                    .unwrap_or(DEFAULT_MAX_COMPLETION_TOKENS),
+            ),
+            pages: self.pages,
+            time: self.time,
+            detail: self.detail,
         })
     }
 
@@ -1204,16 +2202,29 @@ impl CliOpts {
         let mut history_file: Option<PathBuf> = None;
         let mut work_dir: Option<PathBuf> = None;
         let mut model: Option<String> = None;
+        let mut max_completion_tokens = None;
+        let mut pages = BTreeSet::new();
+        let mut time = None;
+        let mut detail = None;
 
         let mut idx = 0;
+        fn set_media(value: Value, media: &mut Option<Value>) -> Result<(), ParseError> {
+            if media.replace(value).is_some() {
+                return Err(ParseError::Bad("give one media only".to_string()));
+            }
+            Ok(())
+        }
         while idx < args.len() {
             match args[idx].as_str() {
                 "-h" | "--help" => return Err(ParseError::Help),
                 "--media" => {
                     let raw = next_value(args, &mut idx, "--media")?;
-                    media = Some(serde_json::from_str(&raw).map_err(|err| {
-                        ParseError::Bad(format!("--media must be JSON ResourceRef: {err}"))
-                    })?);
+                    // A JSON ResourceRef, or a bare locator.
+                    let value = match serde_json::from_str::<Value>(&raw) {
+                        Ok(v @ Value::Object(_)) => v,
+                        _ => Value::String(raw),
+                    };
+                    set_media(value, &mut media)?;
                 }
                 "--goal" => goal = Some(next_value(args, &mut idx, "--goal")?),
                 "--history-file" => {
@@ -1224,20 +2235,41 @@ impl CliOpts {
                     work_dir = Some(PathBuf::from(next_value(args, &mut idx, "--work-dir")?));
                 }
                 "--model" => model = Some(next_value(args, &mut idx, "--model")?),
-                other => return Err(ParseError::Bad(format!("unknown flag `{other}`"))),
+                "--pages" => {
+                    pages.extend(parse_pages_arg(&next_value(args, &mut idx, "--pages")?).map_err(ParseError::Bad)?);
+                }
+                "--time" => time = Some(parse_time_range(&next_value(args, &mut idx, "--time")?).map_err(ParseError::Bad)?),
+                "--detail" => detail = Some(stills::Detail::parse(&next_value(args, &mut idx, "--detail")?).map_err(ParseError::Bad)?),
+                "--max-completion-tokens" => {
+                    max_completion_tokens = Some(parse_positive_u32(
+                        &next_value(args, &mut idx, "--max-completion-tokens")?,
+                        "--max-completion-tokens",
+                    )?);
+                }
+                other if other.starts_with("--") => {
+                    return Err(ParseError::Bad(format!("unknown flag `{other}`")))
+                }
+                // The locator itself (`llm_understand_media photo.png`).
+                locator => set_media(Value::String(locator.to_string()), &mut media)?,
             }
             idx += 1;
         }
 
         Ok(Self {
-            media: media.ok_or_else(|| ParseError::Bad("missing --media".to_string()))?,
+            media: media.ok_or_else(|| {
+                ParseError::Bad("missing media: a file, a Zone file (cyfs:///…), an object id (cyfile:…) or a url".to_string())
+            })?,
             goal: goal
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
-                .ok_or_else(|| ParseError::Bad("missing non-empty --goal".to_string()))?,
+                .unwrap_or_else(|| DEFAULT_CLI_GOAL.to_string()),
             history_file,
             work_dir,
             model,
+            max_completion_tokens,
+            pages,
+            time,
+            detail,
         })
     }
 }
@@ -1254,146 +2286,20 @@ fn next_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, Pa
         .ok_or_else(|| ParseError::Bad(format!("{flag} requires a value")))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use buckyos_api::{AiResponse, AiToolResultContent, AiUsage};
-
-    #[test]
-    fn purify_history_omits_media_payloads() {
-        let history = vec![AiMessage::new(
-            AiRole::User,
-            vec![
-                AiContent::text("see this"),
-                AiContent::image(ResourceRef::Base64 {
-                    mime: "image/png".to_string(),
-                    data_base64: "AAAA".repeat(20),
-                }),
-            ],
-        )];
-
-        let out = purify_history(&history);
-        let text = serde_json::to_string(&out).unwrap();
-        assert!(text.contains("media omitted"));
-        assert!(!text.contains("AAAA"));
-        assert!(!matches!(out[0].content[1], AiContent::Image { .. }));
+fn parse_positive_u32(raw: &str, flag: &str) -> Result<u32, ParseError> {
+    let value = raw
+        .parse::<u32>()
+        .map_err(|_| ParseError::Bad(format!("{flag} must be an integer")))?;
+    if value == 0 {
+        return Err(ParseError::Bad(format!("{flag} must be greater than 0")));
     }
-
-    #[test]
-    fn purify_tool_result_media_to_text() {
-        let history = vec![AiMessage::new(
-            AiRole::Tool,
-            vec![AiContent::ToolResult {
-                call_id: "c1".to_string(),
-                content: vec![AiToolResultContent::Image {
-                    source: ResourceRef::Url {
-                        url: "https://example.test/a.png".to_string(),
-                        mime_hint: Some("image/png".to_string()),
-                    },
-                }],
-                is_error: false,
-            }],
-        )];
-
-        let out = purify_history(&history);
-        let AiContent::ToolResult { content, .. } = &out[0].content[0] else {
-            panic!("expected tool result");
-        };
-        assert!(matches!(content[0], AiToolResultContent::Text { .. }));
-    }
-
-    #[test]
-    fn render_report_is_compact_text() {
-        let report = UnderstandingReport {
-            observations: vec![ObservationItem {
-                id: "obs-1".to_string(),
-                description: "A red error banner is visible.".to_string(),
-            }],
-            reasoning: "obs-1 indicates an error state.".to_string(),
-            conclusion: "The screen shows an error.".to_string(),
-            confidence: Confidence::Observed,
-        };
-        let text = render_report(&report);
-        assert!(text.contains("Observations:"));
-        assert!(text.contains("Confidence: Observed"));
-    }
-
-    #[test]
-    fn build_request_disables_web_search_for_media_side_context() {
-        let opts = RunOpts {
-            media_value: json!({}),
-            goal: "describe image".to_string(),
-            parent_history: Vec::new(),
-            work_dir: None,
-            model: None,
-            summary_model: DEFAULT_SUMMARY_MODEL_ALIAS.to_string(),
-            target_tokens: DEFAULT_TARGET_TOKENS,
-            max_completion_tokens: DEFAULT_MAX_COMPLETION_TOKENS,
-        };
-
-        let request = build_request(
-            &opts,
-            ResourceRef::Base64 {
-                mime: "image/png".to_string(),
-                data_base64: "AAAA".to_string(),
-            },
-            DEFAULT_MODEL_ALIAS.to_string(),
-            Vec::new(),
-        );
-
-        let tool_policy = request.tool_policy.expect("tool policy");
-        assert_eq!(tool_policy.mode, ToolMode::None);
-        assert_eq!(tool_policy.action_mode, ToolMode::None);
-        assert!(tool_policy
-            .disable_capabilities
-            .contains(&"web_search".to_string()));
-    }
-
-    #[test]
-    fn parse_error_result_persists_raw_output_diagnostics() {
-        let work_dir = std::env::temp_dir().join(format!(
-            "llm_understand_media-test-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let run_id = "20260524-234831-test";
-        let raw = "{\n  \"observations\": [";
-        let outcome = LLMContextOutcome::Done {
-            reason: None,
-            output: ContextOutput::Text {
-                content: raw.to_string(),
-            },
-            usage: AiUsage {
-                input_tokens: Some(1),
-                output_tokens: Some(2),
-                total_tokens: Some(3),
-            },
-            response: AiResponse::text(raw),
-            trace: llm_context::ContextRunTrace {
-                trace_id: run_id.to_string(),
-                latency_ms: 12,
-                tool_trace: Vec::new(),
-                llm_task_ids: Vec::new(),
-            },
-            behavior_result: None,
-        };
-
-        let (result, exit_code) =
-            build_outcome_result(outcome, "image/png", &work_dir, run_id, "describe image");
-
-        assert_eq!(exit_code, CLI_EXIT_ERROR);
-        assert_eq!(result.status, AgentToolStatus::Error);
-        assert_eq!(result.details["output_kind"], "text");
-        assert_eq!(result.details["raw_output"], raw);
-        let raw_output_path = result.details["raw_output_path"].as_str().unwrap();
-        assert_eq!(std::fs::read_to_string(raw_output_path).unwrap(), raw);
-        assert!(result.details["final_outcome_path"]
-            .as_str()
-            .unwrap()
-            .ends_with("outcomes/final.json"));
-
-        let _ = std::fs::remove_dir_all(work_dir);
-    }
+    Ok(value)
 }
+
+fn normalize_completion_tokens(value: u32) -> u32 {
+    value.max(DEFAULT_MAX_COMPLETION_TOKENS)
+}
+
+#[cfg(test)]
+#[path = "llm_understand_media_tests.rs"]
+mod tests;

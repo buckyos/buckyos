@@ -1,0 +1,7 @@
+{
+  "id": "hs-scan",
+  "title": "HomeStation Inbox scan",
+  "command": ["deno", "run", "--no-config", "--allow-net", "--allow-read", "--allow-write", "--allow-env", "--unsafely-ignore-certificate-errors", "{dir}/main.ts"],
+  "every_secs": 600,
+  "timeout_secs": 300
+}

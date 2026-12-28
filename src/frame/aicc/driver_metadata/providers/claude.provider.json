@@ -1,0 +1,231 @@
+{
+  "format": "buckyos.aicc.provider-rules-catalog",
+  "schema_version": 1,
+  "schema_revision": 1,
+  "provider_profile_id": "claude",
+  "patterns": [
+    {
+      "match": "*",
+      "operations": {
+        "llm": "messages.create",
+        "vision.ocr": "messages.create",
+        "vision.caption": "messages.create"
+      }
+    }
+  ],
+  "models": [
+    {
+      "id": "claude-opus-5-5",
+      "operations": {
+        "llm": "messages.create",
+        "vision.ocr": "messages.create",
+        "vision.caption": "messages.create"
+      },
+      "request_rules": [
+        { "remove": ["/temperature", "/top_p", "/top_k"] }
+      ]
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "operations": {
+        "llm": "messages.create",
+        "vision.ocr": "messages.create",
+        "vision.caption": "messages.create"
+      },
+      "request_rules": [
+        { "remove": ["/temperature", "/top_p", "/top_k"] }
+      ]
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "operations": {
+        "llm": "messages.create",
+        "vision.ocr": "messages.create",
+        "vision.caption": "messages.create"
+      },
+      "request_rules": [
+        { "remove": ["/temperature", "/top_p", "/top_k"] }
+      ]
+    }
+  ],
+  "variants": [
+    {
+      "model_driver": "claude",
+      "variant": "reasoning-none",
+      "match": {
+        "origin_model_id": [
+          "claude-opus-4-5-20251101",
+          "claude-sonnet-4-5-20250929",
+          "claude-haiku-4-5-20251001"
+        ],
+        "variant": "reasoning-none"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "disabled"
+        }
+      }
+    },
+    {
+      "model_driver": "claude",
+      "variant": "reasoning-thinking",
+      "match": {
+        "origin_model_id": [
+          "claude-opus-4-5-20251101",
+          "claude-sonnet-4-5-20250929",
+          "claude-haiku-4-5-20251001"
+        ],
+        "variant": "reasoning-thinking"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "enabled",
+          "budget_tokens": 1024
+        }
+      }
+    },
+    {
+      "model_driver": "claude",
+      "variant": "reasoning-low",
+      "match": {
+        "origin_model_id": [
+          "claude-fable-5-2",
+          "claude-fable-5-1",
+          "claude-fable-5",
+          "claude-opus-5-5",
+          "claude-opus-5",
+          "claude-opus-4-8",
+          "claude-opus-4-7",
+          "claude-sonnet-5-5",
+          "claude-haiku-5-5",
+          "claude-sonnet-5",
+          "claude-opus-4-6",
+          "claude-sonnet-4-6"
+        ],
+        "variant": "reasoning-low"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "low"
+        }
+      }
+    },
+    {
+      "model_driver": "claude",
+      "variant": "reasoning-medium",
+      "match": {
+        "origin_model_id": [
+          "claude-fable-5-2",
+          "claude-fable-5-1",
+          "claude-fable-5",
+          "claude-opus-5-5",
+          "claude-opus-5",
+          "claude-opus-4-8",
+          "claude-opus-4-7",
+          "claude-sonnet-5-5",
+          "claude-haiku-5-5",
+          "claude-sonnet-5",
+          "claude-opus-4-6",
+          "claude-sonnet-4-6"
+        ],
+        "variant": "reasoning-medium"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "medium"
+        }
+      }
+    },
+    {
+      "model_driver": "claude",
+      "variant": "reasoning-high",
+      "match": {
+        "origin_model_id": [
+          "claude-fable-5-2",
+          "claude-fable-5-1",
+          "claude-fable-5",
+          "claude-opus-5-5",
+          "claude-opus-5",
+          "claude-opus-4-8",
+          "claude-opus-4-7",
+          "claude-sonnet-5-5",
+          "claude-haiku-5-5",
+          "claude-sonnet-5",
+          "claude-opus-4-6",
+          "claude-sonnet-4-6"
+        ],
+        "variant": "reasoning-high"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "high"
+        }
+      }
+    },
+    {
+      "model_driver": "claude",
+      "variant": "reasoning-xhigh",
+      "match": {
+        "origin_model_id": [
+          "claude-fable-5-2",
+          "claude-fable-5-1",
+          "claude-fable-5",
+          "claude-opus-5-5",
+          "claude-opus-5",
+          "claude-opus-4-8",
+          "claude-opus-4-7",
+          "claude-sonnet-5-5",
+          "claude-haiku-5-5",
+          "claude-sonnet-5"
+        ],
+        "variant": "reasoning-xhigh"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "xhigh"
+        }
+      }
+    },
+    {
+      "model_driver": "claude",
+      "variant": "reasoning-max",
+      "match": {
+        "origin_model_id": [
+          "claude-fable-5-2",
+          "claude-fable-5-1",
+          "claude-fable-5",
+          "claude-opus-5-5",
+          "claude-opus-5",
+          "claude-opus-4-8",
+          "claude-opus-4-7",
+          "claude-sonnet-5-5",
+          "claude-haiku-5-5",
+          "claude-sonnet-5",
+          "claude-opus-4-6",
+          "claude-sonnet-4-6"
+        ],
+        "variant": "reasoning-max"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "max"
+        }
+      }
+    }
+  ]
+}

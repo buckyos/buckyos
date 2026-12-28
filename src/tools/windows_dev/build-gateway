@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+cd "$BUCKYOS_REPO/../cyfs-gateway/src"
+VERSION="$(python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+WINDEV_HOST_CARGO="$(command -v cargo)"
+export WINDEV_HOST_CARGO PATH="$WINDEV_TOOLS/gateway-bin:$PATH" CARGO_NET_OFFLINE=true
+windev_build "$@"

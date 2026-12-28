@@ -1710,15 +1710,7 @@ async fn run_local_gateway_node_id_reuse_inner(harness: &mut LocalHarness) -> Re
         name: format!("{}-replacement", reused_node.name),
         device_id: format!("did:dv:{}-replacement", reused_node.name),
         gateway_host: "127.0.0.4".to_string(),
-        ports: LocalNodePorts {
-            raft: pick_local_port(&mut used_ports)?,
-            inter: pick_local_port(&mut used_ports)?,
-            admin: pick_local_port(&mut used_ports)?,
-            rpc: pick_local_port(&mut used_ports)?,
-            rtcp: pick_local_port(&mut used_ports)?,
-            zone_http: pick_local_port(&mut used_ports)?,
-            control: pick_local_port(&mut used_ports)?,
-        },
+        ports: LocalNodePorts::pick(&mut used_ports)?,
     };
 
     let (duplicate_status, duplicate_body) = post_add_learner_via_admin_route_status(

@@ -1,10 +1,13 @@
 [package]
+license-file.workspace = true
+license.workspace = true
 name = "repo_service"
 version.workspace = true
 edition = "2021"
 authors = ["BuckyOS DAO","@waterflier"]
 
 [dependencies]
+buckyos-sqlite-schema = { workspace = true, features = ["sqlx"] }
 time = { workspace = true }
 async-trait = { workspace = true }
 log = { workspace = true }
@@ -41,3 +44,5 @@ buckyos-http-server = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+axum = { workspace = true }
+nfs_server = { path = "../nfs_server" }

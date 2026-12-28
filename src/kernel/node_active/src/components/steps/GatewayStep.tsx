@@ -3,172 +3,167 @@ import {
   Box,
   Button,
   FormControl,
-  Grid,
   InputLabel,
   MenuItem,
   Select,
   Stack,
   TextField,
-  Typography,
 } from "@mui/material";
-import { CloudOutlined, CloudSyncRounded, LanRounded, WifiRounded } from "@mui/icons-material";
-import { ReactNode, useState } from "react";
+import { Network, Router, Server } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ensureSnSession, get_net_id_by_gateway_type, listPublicAddresses, loadCurrentRelay } from "../../../active_lib";
+import { isPublicIPv4, isPublicIPv6 } from "../../domain";
 import { GatewayType, WizardData } from "../../types";
+import RegionProbePanel from "../RegionProbePanel";
+import { regionMatters, type RegionProbe } from "../useRegionProbe";
+import { ChoiceCard, Lead, Note, StepActions, mono } from "../ui";
 
 type Props = {
   wizardData: WizardData;
   onUpdate: (data: Partial<WizardData>) => void;
   onNext: () => void;
-  isWalletRuntime: boolean;
+  region: RegionProbe;
 };
 
-const GatewayStep = ({ wizardData, onUpdate, onNext, isWalletRuntime }: Props) => {
+const GatewayStep = ({ wizardData, onUpdate, onNext, region }: Props) => {
   const { t } = useTranslation();
-  const [mode, setMode] = useState<GatewayType>(
-    wizardData.gatewy_type === GatewayType.WAN ? GatewayType.WAN : wizardData.gatewy_type || GatewayType.BuckyForward,
-  );
-  const [portMappingMode, setPortMappingMode] = useState<WizardData["port_mapping_mode"]>(
-    wizardData.port_mapping_mode || "full",
-  );
-  const [rtcpPort, setRtcpPort] = useState<string>((wizardData.rtcp_port ?? 2980).toString());
+  const [mode, setMode] = useState<GatewayType>(wizardData.gatewy_type);
+  const [portMappingMode, setPortMappingMode] = useState(wizardData.port_mapping_mode);
+  const [rtcpPort, setRtcpPort] = useState(wizardData.rtcp_port.toString());
+  const [ipv4, setIpv4] = useState(wizardData.public_ips.find((ip) => !ip.includes(":")) ?? "");
+  const [ipv6, setIpv6] = useState(wizardData.public_ips.find((ip) => ip.includes(":")) ?? "");
+  const [addressesLoaded, setAddressesLoaded] = useState(wizardData.public_ips.length > 0);
+  const [relay, setRelay] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
+  const [resolving, setResolving] = useState(false);
 
-  const handleNext = () => {
-    setFormError("");
+  const netId = get_net_id_by_gateway_type(mode, portMappingMode);
+  const accountExists = wizardData.owner_document !== null;
 
-    if (mode !== GatewayType.WAN && portMappingMode === "rtcp_only") {
-      const port = parseInt(rtcpPort, 10);
-      if (Number.isNaN(port) || port < 1 || port > 65535) {
-        setFormError(t("error_invalid_port") || "Invalid port");
-        return;
-      }
-    }
+  useEffect(() => {
+    if (mode !== GatewayType.WAN || addressesLoaded) return;
+    let cancelled = false;
+    listPublicAddresses()
+      .catch(() => [])
+      .then((addresses) => {
+        if (cancelled) return;
+        setIpv4((current) => current || addresses.find((ip) => !ip.includes(":")) || "");
+        setIpv6((current) => current || addresses.find((ip) => ip.includes(":")) || "");
+        setAddressesLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, addressesLoaded]);
 
+  useEffect(() => {
+    if (!accountExists) return;
+    let cancelled = false;
+    void (async () => {
+      const session = await ensureSnSession(wizardData);
+      if (!session) return;
+      onUpdate(session);
+      const current = await loadCurrentRelay(session.sn_access_token).catch(() => null);
+      if (!cancelled) setRelay(current);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accountExists]);
+
+  const handleNext = async () => {
     const port = parseInt(rtcpPort, 10);
-    const finalPortMode = mode === GatewayType.WAN ? "full" : portMappingMode;
-    const gatewayType = mode === GatewayType.WAN ? GatewayType.WAN : mode;
-
+    if (mode === GatewayType.PortForward && portMappingMode === "rtcp_only" && !(port >= 1 && port <= 65535)) {
+      return setFormError(t("error_invalid_port"));
+    }
+    const publicIps = [ipv4.trim(), ipv6.trim().toLowerCase()].filter(Boolean);
+    if (mode === GatewayType.WAN) {
+      if (!isPublicIPv4(ipv4.trim())) return setFormError(t("error_public_ipv4"));
+      if (ipv6.trim() && !isPublicIPv6(ipv6.trim())) return setFormError(t("error_public_ipv6"));
+    }
+    setFormError("");
+    // A new account is registered with this region; an existing one is moved to it at commit.
+    setResolving(true);
+    const selectedRegion = regionMatters(netId) ? await region.resolve(netId).catch(() => null) : null;
+    setResolving(false);
     onUpdate({
-      gatewy_type: gatewayType,
-      port_mapping_mode: finalPortMode,
-      rtcp_port: Number.isNaN(port) ? 2980 : port,
-      is_wallet_runtime: isWalletRuntime,
+      gatewy_type: mode,
+      port_mapping_mode: mode === GatewayType.PortForward ? portMappingMode : "full",
+      rtcp_port: port >= 1 && port <= 65535 ? port : 2980,
+      public_ips: mode === GatewayType.WAN ? publicIps : [],
+      selected_region: selectedRegion,
     });
     onNext();
   };
 
-  const renderCard = (
-    title: "bucky" | "direct" | "vps",
-    description: string,
-    selected: boolean,
-    icon: ReactNode,
-  ) => (
-    <Box
-      onClick={() => {
-        if (title === "bucky") {
-          setMode(GatewayType.BuckyForward);
-        } else if (title === "direct") {
-          setMode(GatewayType.PortForward);
-          setPortMappingMode("full");
-        } else {
-          setMode(GatewayType.WAN);
-          setPortMappingMode("full");
-        }
-      }}
-      sx={{
-        p: 2,
-        borderRadius: 3,
-        height: "100%",
-        cursor: "pointer",
-        border: `1px solid ${selected ? "transparent" : "divider"}`,
-        boxShadow: selected ? "0 10px 40px rgba(79,70,229,0.18)" : "none",
-        background: selected ? "linear-gradient(135deg, rgba(79,70,229,0.12), rgba(0,172,255,0.12))" : undefined,
-        backgroundColor: selected ? undefined : "background.paper",
-        transition: "all 0.25s ease",
-        "&:hover": {
-          boxShadow: "0 10px 40px rgba(0,0,0,0.12)",
-          transform: "translateY(-2px)",
-        },
-      }}
-    >
-      <Stack direction="row" spacing={1.5} alignItems="flex-start">
-        <Box
-          sx={{
-            width: 28,
-            height: 28,
-            display: "grid",
-            placeItems: "center",
-            flexShrink: 0,
-            color: selected ? "primary.main" : "text.secondary",
-          }}
-        >
-          {icon}
-        </Box>
-        <Box>
-          <Typography fontWeight={700} gutterBottom>
-            {description}
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {title === "bucky"
-              ? t("bucky_forward_benefit1")
-              : title === "vps"
-              ? t("public_ip_desc")
-              : t("direct_connect_desc") || "Direct routes leverage your own NAT/port mapping setup."}
-          </Typography>
-        </Box>
-      </Stack>
-    </Box>
-  );
+  const choose = (next: GatewayType) => {
+    setMode(next);
+    setFormError("");
+    if (next !== GatewayType.PortForward) setPortMappingMode("full");
+  };
 
-  const portHint = mode === GatewayType.WAN
-    ? t("public_ip_hint")
-    : portMappingMode === "rtcp_only"
-    ? t("port_mapping_rtcp_only_hint")
-    : t("port_mapping_full_hint");
+  const portHint =
+    mode === GatewayType.WAN
+      ? t("public_ip_hint")
+      : portMappingMode === "rtcp_only"
+        ? t("port_mapping_rtcp_only_hint")
+        : t("port_mapping_full_hint");
+
+  const iconProps = { size: 20, strokeWidth: 1.75 };
+  const options = [
+    {
+      type: GatewayType.BuckyForward,
+      icon: <Network {...iconProps} />,
+      title: t("gateway_sn_relay_title"),
+      description: t("use_buckyos_sn"),
+    },
+    {
+      type: GatewayType.PortForward,
+      icon: <Router {...iconProps} />,
+      title: t("gateway_direct_title"),
+      description: t("direct_connect_desc"),
+    },
+    {
+      type: GatewayType.WAN,
+      icon: <Server {...iconProps} />,
+      title: t("gateway_public_ip_title"),
+      description: t("public_ip_desc"),
+    },
+  ];
+
+  const ipInput = { autoCapitalize: "none", autoComplete: "off", spellCheck: false, style: { ...mono, fontSize: 14 } };
 
   return (
     <Stack spacing={3}>
-      <Grid container spacing={2}>
-        <Grid item xs={12} md={4}>
-          {renderCard(
-            "bucky",
-            t("use_buckyos_sn"),
-            mode === GatewayType.BuckyForward,
-            <CloudSyncRounded />,
-          )}
-        </Grid>
-        <Grid item xs={12} md={4}>
-          {renderCard(
-            "direct",
-            t("direct_connect_label"),
-            mode === GatewayType.PortForward,
-            <LanRounded />,
-          )}
-        </Grid>
-        <Grid item xs={12} md={4}>
-          {renderCard(
-            "vps",
-            t("public_ip_option"),
-            mode === GatewayType.WAN,
-            <CloudOutlined />,
-          )}
-        </Grid>
-      </Grid>
+      <Box
+        role="radiogroup"
+        aria-label={t("title_step_gateway")}
+        sx={{
+          display: "grid",
+          gridTemplateColumns: { xs: "1fr", md: "repeat(3, minmax(0, 1fr))" },
+          gap: 1.5,
+        }}
+      >
+        {options.map((option) => (
+          <ChoiceCard
+            key={option.type}
+            selected={mode === option.type}
+            onSelect={() => choose(option.type)}
+            icon={option.icon}
+            title={option.title}
+            description={option.description}
+          />
+        ))}
+      </Box>
 
       {mode === GatewayType.BuckyForward ? (
-        <Stack spacing={2}>
-          <Typography variant="subtitle1" fontWeight={600}>
-            {t("use_buckyos_sn")}
-          </Typography>
-          <Alert severity="info">{t("bucky_forward_desc")}</Alert>
-        </Stack>
+        <Lead>
+          {t("bucky_forward_desc")} {t("bucky_forward_benefit1")}
+        </Lead>
       ) : (
         <Stack spacing={2}>
-          <Typography variant="subtitle1" fontWeight={600}>
-            {mode === GatewayType.WAN ? t("public_ip_desc") : t("direct_connect_desc")}
-          </Typography>
-          {mode !== GatewayType.WAN ? (
+          {mode === GatewayType.PortForward ? (
             <>
               <FormControl fullWidth>
                 <InputLabel id="port-mode-label">{t("port_mapping_mode_label")}</InputLabel>
@@ -177,9 +172,10 @@ const GatewayStep = ({ wizardData, onUpdate, onNext, isWalletRuntime }: Props) =
                   value={portMappingMode}
                   label={t("port_mapping_mode_label")}
                   onChange={(e) => setPortMappingMode(e.target.value as WizardData["port_mapping_mode"])}
+                  sx={{ "& .MuiSelect-select": { whiteSpace: "normal" } }}
                 >
-                  <MenuItem value="full">{t("port_mapping_full")}</MenuItem>
-                  <MenuItem value="rtcp_only">{t("port_mapping_rtcp_only")}</MenuItem>
+                  <MenuItem value="full" sx={{ whiteSpace: "normal" }}>{t("port_mapping_full")}</MenuItem>
+                  <MenuItem value="rtcp_only" sx={{ whiteSpace: "normal" }}>{t("port_mapping_rtcp_only")}</MenuItem>
                 </Select>
               </FormControl>
               {portMappingMode === "rtcp_only" ? (
@@ -189,28 +185,42 @@ const GatewayStep = ({ wizardData, onUpdate, onNext, isWalletRuntime }: Props) =
                   value={rtcpPort}
                   onChange={(e) => setRtcpPort(e.target.value)}
                   helperText={t("rtcp_port_placeholder")}
-                  fullWidth
+                  inputProps={{ inputMode: "numeric", min: 1, max: 65535 }}
                 />
               ) : null}
             </>
-          ) : null}
-          <Alert icon={<WifiRounded fontSize="small" />} severity="info">
-            {portHint}
-          </Alert>
+          ) : (
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+              <TextField
+                required
+                label={t("public_ipv4_label")}
+                value={ipv4}
+                onChange={(event) => setIpv4(event.target.value)}
+                helperText={
+                  addressesLoaded && !ipv4 ? t("public_ip_not_found") : t("public_ip_confirm")
+                }
+                inputProps={ipInput}
+              />
+              <TextField
+                label={t("public_ipv6_label")}
+                value={ipv6}
+                onChange={(event) => setIpv6(event.target.value)}
+                inputProps={ipInput}
+              />
+            </Stack>
+          )}
+          <Note>{portHint}</Note>
         </Stack>
       )}
 
+      {regionMatters(netId) && <RegionProbePanel probe={region} existing={accountExists} relay={relay} />}
+
       {formError ? <Alert severity="error">{formError}</Alert> : null}
-      <Stack direction="row" justifyContent="flex-end" spacing={1.5} flexWrap="wrap" alignItems="center">
-        <Button
-          variant="contained"
-          size="large"
-          onClick={handleNext}
-          sx={{ py: 1.15, minWidth: 160 }}
-        >
+      <StepActions>
+        <Button variant="contained" size="large" onClick={handleNext} disabled={resolving} sx={{ minWidth: 120 }}>
           {t("next_button")}
         </Button>
-      </Stack>
+      </StepActions>
     </Stack>
   );
 };

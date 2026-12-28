@@ -1,0 +1,321 @@
+{
+ "protocol_version": "1.0",
+ "description": "Stable error codes. Clients branch on `code` (and `sub_code`), never on text. `status` is how a Commit reports it. A refusal also carries `denial` (the hybrid SSO AccessDenial: `reason`, `adjust`, `service`, `method`). Checked against the code by core/tests/schemas.rs.",
+ "codes": [
+  {
+   "code": "INVALID_SCHEMA",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "Input does not match the type's schema.",
+   "sub_codes": [
+    "PRIMARY_KEY_REQUIRED",
+    "DUPLICATE_KEY",
+    "TEMPLATE_DATA_INVALID",
+    "TEMPLATE_PARAMS_INVALID",
+    "TREE_FIELD_IN_USE"
+   ]
+  },
+  {
+   "code": "INVALID_OPERATION",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The operation is malformed or not allowed in this state.",
+   "sub_codes": [
+    "ID_CONFLICT",
+    "NAME_CONFLICT",
+    "UNIQUE_VIOLATION",
+    "LINEAGE_MISMATCH",
+    "MIGRATION_UNSUPPORTED",
+    "VIEW_BROKEN",
+    "TREE_CYCLE",
+    "BASE_DATE_IN_USE",
+    "TREE_TOO_DEEP",
+    "CHILD_NOT_ALLOWED",
+    "FOLDER_NOT_EMPTY",
+    "SOURCE_READ_ONLY",
+    "SLOT_CONFLICT",
+    "EXT_IDENT_EXISTS",
+    "EXT_LOCAL_CHANGES",
+    "SQL_NOT_ALLOWED",
+    "SQL_ERROR",
+    "NOT_MATERIALIZED",
+    "DATA_PENDING",
+    "NEEDS_ANALYSIS",
+    "NEEDS_INPUT",
+    "NEEDS_EXTERNAL_DATA",
+    "NEEDS_CODING",
+    "PROGRAM_FAILED",
+    "MACRO_CODE_CHANGED",
+    "CHECKS_FAILED",
+    "PLAN_PROBLEMS",
+    "NOT_CURRENT_RECORD",
+    "PRINT_PATH_REQUIRED",
+    "PRINT_PATH_UNUSABLE",
+    "PRINT_FRAME_UNUSABLE",
+    "RUNS_ON_DEVICES",
+    "NOT_PUBLISHED",
+    "CONFIRM_BUCKYOS_HOST",
+    "PARAM_REFUSED",
+    "NEEDS_PERSON",
+    "REPLAY_DIVERGED"
+   ]
+  },
+  {
+   "code": "LIMIT_EXCEEDED",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "A size, count or depth limit was exceeded.",
+   "sub_codes": [
+    "SNAPSHOT_TOO_LARGE",
+    "ACTION_CALLS_EXCEEDED"
+   ]
+  },
+  {
+   "code": "NOT_FOUND",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The target does not exist, or the caller may not know that it does."
+  },
+  {
+   "code": "TARGET_DELETED",
+   "retryable": false,
+   "status": "conflict",
+   "meaning": "The target was deleted; a late write never resurrects it."
+  },
+  {
+   "code": "REFERENCE_BROKEN",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "A reference target is missing, or the entity is still referenced."
+  },
+  {
+   "code": "PERMISSION_DENIED",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The trusted principal lacks the capability.",
+   "sub_codes": [
+    "MACRO_CANNOT_WRITE",
+    "NOT_RUNNER",
+    "OWNER_ONLY",
+    "TARGET_NOT_ALLOWED",
+    "TARGET_CHANGED",
+    "ACTION_NOT_DECLARED",
+    "FILE_NOT_DECLARED",
+    "AI_ATTRIBUTION_UNAVAILABLE"
+   ]
+  },
+  {
+   "code": "REVISION_CONFLICT",
+   "retryable": false,
+   "status": "conflict",
+   "meaning": "A version cell changed since the caller read it."
+  },
+  {
+   "code": "SCHEMA_CONFLICT",
+   "retryable": false,
+   "status": "conflict",
+   "meaning": "The write is based on a field type that changed."
+  },
+  {
+   "code": "IDEMPOTENCY_MISMATCH",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The idempotency key was used with a different request."
+  },
+  {
+   "code": "UNSUPPORTED_VERSION",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "Format, storage, schema or protocol version is not supported."
+  },
+  {
+   "code": "MISSING_EXTENSION",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The content needs a type or selector this build does not have."
+  },
+  {
+   "code": "DEPENDENCY_UNAVAILABLE",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "An asset, object or data source is not available.",
+   "sub_codes": [
+    "AI_QUOTA_EXHAUSTED",
+    "AI_CREDIT_INSUFFICIENT",
+    "AI_RESOURCE_NOT_PERMITTED",
+    "AI_ATTRIBUTION_UNAVAILABLE",
+    "AI_NO_CANDIDATE_MODEL",
+    "AI_UNSUPPORTED_OPERATION",
+    "AI_POLICY_DENIED",
+    "AI_UNAVAILABLE",
+    "CODING_UNFINISHED",
+    "SYNC_UNAVAILABLE",
+    "PRINT_RENDERER_MISSING",
+    "AGENT_UNAVAILABLE",
+    "NOT_DISPATCHED",
+    "TARGET_UNAVAILABLE",
+    "TARGET_OFFLINE",
+    "TARGET_BUSY",
+    "TARGET_REFUSED",
+    "TARGET_REVOKED",
+    "COMMAND_TIMED_OUT",
+    "COMMAND_INTERRUPTED",
+    "COMMAND_FAILED",
+    "FILE_FAILED",
+    "FILE_NOT_TEXT",
+    "FILE_TOO_LARGE",
+    "RUN_HALTED",
+    "TOOL_MISSING",
+    "OUTCOME_UNKNOWN",
+    "STEP_UNVERIFIED"
+   ]
+  },
+  {
+   "code": "STORAGE_FULL",
+   "retryable": true,
+   "status": "rejected",
+   "meaning": "Storage is full; nothing was saved."
+  },
+  {
+   "code": "STORAGE_IO_ERROR",
+   "retryable": true,
+   "status": "rejected",
+   "meaning": "Storage failed; nothing was saved."
+  },
+  {
+   "code": "WRITER_BUSY",
+   "retryable": true,
+   "status": "rejected",
+   "meaning": "The Workspace writer is busy or was reset."
+  },
+  {
+   "code": "BASE_UNKNOWN",
+   "retryable": true,
+   "status": "rejected",
+   "meaning": "A rich text update depends on operations the backend does not have; catch up and resend."
+  },
+  {
+   "code": "BASE_TOO_OLD",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The caller's base is below the Workspace's history floor `base_seq` (`ws.get_info`): the change stream or collaboration history no longer covers it; prepare the replica again. The floor is 0 until history is truncated (D06)."
+  },
+  {
+   "code": "EPOCH_MISMATCH",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The Workspace history was replaced by a restore; seq, rev and idempotency keys of the old epoch are void."
+  },
+  {
+   "code": "SNAPSHOT_EXPIRED",
+   "retryable": true,
+   "status": "rejected",
+   "meaning": "What a cursor or a pinned read depended on changed: a page cursor (consistent paging, `doc.list` / `doc.find` / body cursors bound to the head or the body etag), or the head an SQL query expected (`HEAD_MISMATCH`). Read again from the start.",
+   "sub_codes": [
+    "HEAD_MISMATCH"
+   ]
+  },
+  {
+   "code": "NOT_UNDOABLE",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The commit contains operations the backend cannot compensate."
+  },
+  {
+   "code": "RUN_CANCELLED",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The processing run this commit belongs to was cancelled."
+  },
+  {
+   "code": "LOCK_REQUIRED",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The target needs a write lock the caller does not hold."
+  },
+  {
+   "code": "LOCK_HELD",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The lock is held by another session."
+  },
+  {
+   "code": "LOCK_LOST",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The caller's lease expired, was idle-released or was broken."
+  },
+  {
+   "code": "SHOW_LOCKED",
+   "retryable": true,
+   "status": "rejected",
+   "meaning": "The Workspace is being presented: document writes are closed until the show ends (data: presenter, started_at)."
+  },
+  {
+   "code": "QUOTA_EXCEEDED",
+   "retryable": true,
+   "status": "rejected",
+   "meaning": "The Workspace is over its quota; nothing was saved. `data { needed_bytes, reclaimable_bytes }`: when `reclaimable_bytes` covers the need, release space through the maintenance methods and retry (D19)."
+  },
+  {
+   "code": "QUOTA_LIMIT",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The Workspace is at its quota and nothing can be released: the limit must be raised (D19). `data { needed_bytes, reclaimable_bytes }`."
+  },
+  {
+   "code": "VERSION_NOT_RETAINED",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The fixed version `{ epoch, seq }` names a point of this history that nothing retains any more (no checkpoint, clone or content root) (D03)."
+  },
+  {
+   "code": "RESOURCE_RECLAIMED",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "A resource only this history referenced was reclaimed after its retention period: the undo or version restore cannot be done (D06)."
+  },
+  {
+   "code": "EXECUTION_CONTEXT_MISSING",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The run names no execution context (trigger, execution identity, location, attribution) (§9.6)."
+  },
+  {
+   "code": "DELEGATION_STALE",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The task configuration changed since the delegation was confirmed; someone with edit rights must confirm it again (D16, D22).",
+   "sub_codes": [
+    "CONFIRMATION_STALE"
+   ]
+  },
+  {
+   "code": "RUN_REVOKED",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "The run's authorization was revoked, or an older execution attempt reports after a newer one took over (§9.5).",
+   "sub_codes": [
+    "RELEASE_REVOKED"
+   ]
+  },
+  {
+   "code": "BUILD_FAILED",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "ext.build / ext.upgrade refused a control's source; data.diagnostics lists { file, line?, col?, severity, message, code?, instances?, dependents? } (code DEP_MISSING: a deps entry or a slot's cell:<ident> names no definition here; code EVENT_UNDECLARED: a composite bubbles an event no cell:<ident> of that slot declares, or a button emits an undeclared event). Nothing was committed."
+  },
+  {
+   "code": "LIBRARY_PACKAGE_INVALID",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "A control package (.pikg of type aiws, or a bundle) is malformed or tampered, misses a control another one depends on, or the same package id and version already holds other content."
+  },
+  {
+   "code": "REFERENCE_CYCLE",
+   "retryable": false,
+   "status": "rejected",
+   "meaning": "A control definition would depend on itself through def_dep references (deps); data { entity_id, cycle } names the path."
+  }
+ ]
+}

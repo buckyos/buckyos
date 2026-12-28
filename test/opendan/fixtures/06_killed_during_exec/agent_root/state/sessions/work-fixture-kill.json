@@ -1,0 +1,39 @@
+{
+  "session_id": "work-fixture-kill",
+  "kind": "work",
+  "class": "work",
+  "created_by": {
+    "principal": "app:app2@alice",
+    "via": "app"
+  },
+  "driver": {
+    "principal": "app:app2@alice"
+  },
+  "location": "${FIXTURE_ROOT}/app/work-fixture-kill",
+  "input_queue": "app2::alice::opendan.session.16f1eb6114bf12c60c0cad2ba1f97185d78cd3b0fbc27717bb909e81068b5d26",
+  "wake_event": "/opendan/jarvis.alice/session/work-fixture-kill/input",
+  "agent_access": "full",
+  "objective": "long command",
+  "runtime_id": "private",
+  "status": {
+    "rev": 2,
+    "run_state": "running",
+    "acceptance": "n/a",
+    "one_line_status": "working",
+    "report_brief": "",
+    "turn_open": true,
+    "activity": {
+      "summary": "long command",
+      "heartbeat_ms": 1795768551157
+    },
+    "last_runner": {
+      "runner_id": "rn-0d5465a785ab4b70",
+      "host": "${FIXTURE_HOST}",
+      "pid": 2691843,
+      "lock_epoch": 1,
+      "at_ms": 1795768551159
+    },
+    "updated_at_ms": 1795768551157
+  },
+  "location_rev": 0
+}

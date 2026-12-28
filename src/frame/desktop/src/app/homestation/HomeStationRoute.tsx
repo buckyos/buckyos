@@ -1,19 +1,25 @@
+import { useEffect, useMemo } from 'react'
+import { useLocation } from 'react-router-dom'
+import { pageLaunch } from '../standalone/pageLaunch'
+import { StandalonePage } from '../standalone/StandalonePage'
 import { HomeStationView } from './HomeStationView'
+import { homeStationLaunchSchema } from './launch'
 
 export function HomeStationRoute() {
+  const location = useLocation()
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- every arrival at an address is a launch
+  const launch = useMemo(() => pageLaunch('homestation', location), [location.key])
+  // A reload does not start the same post again.
+  useEffect(() => {
+    if (!launch) return
+    const url = new URL(window.location.href)
+    for (const name of ['new', 'follow', 'compose', 'share', 'source', 'source_kind', 'title']) url.searchParams.delete(name)
+    window.history.replaceState(window.history.state, '', url)
+  }, [launch])
+  const parsed = homeStationLaunchSchema.safeParse(launch?.payload)
   return (
-    <main className="homestation-root min-h-dvh bg-[color:var(--cp-bg)] p-0 md:p-5">
-      <div
-        className="mx-auto h-dvh w-full overflow-hidden md:h-[calc(100dvh-2.5rem)] md:max-w-[1600px] md:rounded-[28px] md:border md:shadow-[var(--cp-window-shadow)]"
-        style={{
-          borderColor: 'var(--cp-border)',
-          background:
-            'linear-gradient(180deg, color-mix(in srgb, var(--cp-surface) 96%, transparent), color-mix(in srgb, var(--cp-surface-2) 94%, transparent))',
-          backdropFilter: 'blur(20px)',
-        }}
-      >
-        <HomeStationView />
-      </div>
-    </main>
+    <StandalonePage appId="homestation" routed>
+      {() => <div className="min-h-0 flex-1 overflow-hidden"><HomeStationView key={launch?.requestId ?? 'default'} launch={parsed.success ? parsed.data : undefined} /></div>}
+    </StandalonePage>
   )
 }

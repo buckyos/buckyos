@@ -1,0 +1,46 @@
+.aiws-map-place-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.aiws-map-place-edit label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.aiws-map-place-edit label > span { font-size: 14px; font-weight: 600; }
+.aiws-root .aiws-map-place-edit :is(input, textarea) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 11px;
+  border: 1px solid var(--cp-border);
+  border-radius: 9px;
+  color: inherit;
+  background: var(--cp-surface-2);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.aiws-root .aiws-map-place-edit :is(input, textarea):focus { outline: 2px solid var(--place-accent); outline-offset: -2px; }
+.aiws-map-place-edit [role="alert"] { color: var(--cp-danger); font-size: 14px; }
+.aiws-map-place-edit small { white-space: pre-wrap; }
+.aiws-map-edit-buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.aiws-map-edit-buttons [role="status"] { flex: 1; color: var(--cp-muted); font-size: 14px; }
+.aiws-root .aiws-map-place-edit button {
+  min-height: 44px;
+  border-radius: 9px;
+  font: inherit;
+  padding: 6px 16px;
+  white-space: normal;
+}
+.aiws-root .aiws-map-place-edit button:not(.aiws-primary) { background: var(--cp-surface-2); color: inherit; border: 0; }
+.aiws-root .aiws-map-place-edit .aiws-map-edit-more:not(.aiws-primary) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 0;
+  color: var(--place-accent);
+  background: none;
+}
+.aiws-root .aiws-map-place-edit button:disabled { opacity: .55; cursor: default; }

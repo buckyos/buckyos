@@ -1,17 +1,20 @@
 import { AppIcon, TierBadge } from '../../components/DesktopVisuals'
+import { appIconSurfaceStyle } from '../../components/DesktopVisualTokens'
 import { PanelIntro } from '../../components/AppPanelPrimitives'
 import { useI18n } from '../../i18n/provider'
-import type { AppContentLoaderProps } from '../types'
+import { useFormFactor } from '../../models/DesktopUIDataModel'
 
-export function MarketAppPanel(_: AppContentLoaderProps) {
+export function MarketAppPanel() {
   const { t } = useI18n()
+  // A phone's title row already shows the App's name: only the description stays.
+  const phone = useFormFactor() === 'mobile'
   const cards = [
     {
       id: 'settings',
       labelKey: 'apps.settings',
       bodyKey: 'market.card.settings.body',
       iconKey: 'settings',
-      accent: 'var(--cp-accent)',
+      accent: 'var(--cp-app-blue)',
       tier: 'system' as const,
     },
     {
@@ -19,7 +22,7 @@ export function MarketAppPanel(_: AppContentLoaderProps) {
       labelKey: 'apps.files',
       bodyKey: 'market.card.files.body',
       iconKey: 'files',
-      accent: 'var(--cp-success)',
+      accent: 'var(--cp-app-green)',
       tier: 'sdk' as const,
     },
     {
@@ -27,7 +30,7 @@ export function MarketAppPanel(_: AppContentLoaderProps) {
       labelKey: 'apps.studio',
       bodyKey: 'market.card.studio.body',
       iconKey: 'studio',
-      accent: 'var(--cp-warning)',
+      accent: 'var(--cp-app-amber)',
       tier: 'sdk' as const,
     },
     {
@@ -35,7 +38,7 @@ export function MarketAppPanel(_: AppContentLoaderProps) {
       labelKey: 'apps.docs',
       bodyKey: 'market.card.docs.body',
       iconKey: 'docs',
-      accent: 'var(--cp-accent-soft)',
+      accent: 'var(--cp-app-violet)',
       tier: 'external' as const,
     },
     {
@@ -43,29 +46,30 @@ export function MarketAppPanel(_: AppContentLoaderProps) {
       labelKey: 'apps.demos',
       bodyKey: 'market.card.demos.body',
       iconKey: 'demos',
-      accent: 'var(--cp-accent-soft)',
+      accent: 'var(--cp-app-violet)',
       tier: 'sdk' as const,
     },
   ]
 
   return (
     <div className="space-y-4">
-      <PanelIntro
-        kicker="Launcher"
-        title={t('market.title')}
-        body={t('market.body')}
-      />
+      {phone ? (
+        <p className="text-sm leading-6 text-[color:var(--cp-muted)]" data-testid="market-intro">{t('market.body')}</p>
+      ) : (
+        <PanelIntro
+          kicker={t('market.launcher')}
+          title={t('market.title')}
+          body={t('market.body')}
+        />
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         {cards.map((app) => (
           <div key={app.id} className="shell-subtle-panel p-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-3">
                 <span
-                  className="flex h-12 w-12 items-center justify-center rounded-[18px] border shadow-[0_14px_28px_color-mix(in_srgb,var(--cp-shadow)_12%,transparent)]"
-                  style={{
-                    borderColor: `color-mix(in srgb, ${app.accent} 26%, white)`,
-                    background: `linear-gradient(165deg, color-mix(in srgb, ${app.accent} 78%, white), color-mix(in srgb, ${app.accent} 24%, var(--cp-bg)))`,
-                  }}
+                  className="flex h-12 w-12 items-center justify-center rounded-[12px]"
+                  style={appIconSurfaceStyle(app.accent)}
                 >
                   <AppIcon iconKey={app.iconKey} className="text-white" />
                 </span>

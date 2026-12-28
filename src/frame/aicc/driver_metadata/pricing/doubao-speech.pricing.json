@@ -1,0 +1,35 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "doubao-speech",
+  "pricing_basis": [
+    {
+      "model_driver": "doubao",
+      "group": "audio_second",
+      "base_urls": [
+        "https://openspeech.bytedance.com/api/v3/tts",
+        "https://openspeech.bytedance.com/api/v3/auc/bigmodel",
+        "https://openspeech.bytedance.com/api/v3/auc/bigmodel/idle"
+      ],
+      "values": {
+        "CNY": 0.0002222222
+      },
+      "source_url": "https://www.volcengine.com/docs/6561/1359370?lang=zh",
+      "verified_at": "2026-10-04"
+    },
+    {
+      "model_driver": "doubao",
+      "group": "character",
+      "base_urls": [
+        "https://openspeech.bytedance.com/api/v3/tts",
+        "https://openspeech.bytedance.com/api/v3/auc/bigmodel",
+        "https://openspeech.bytedance.com/api/v3/auc/bigmodel/idle"
+      ],
+      "values": {
+        "CNY": 0.0003
+      },
+      "source_url": "https://www.volcengine.com/docs/6561/1359370?lang=zh",
+      "verified_at": "2026-10-04"
+    }
+  ]
+}

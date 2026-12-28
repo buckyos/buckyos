@@ -16,9 +16,13 @@ on:
   pull_request:
     paths:
       - ".github/workflows/dev-tests.yml"
+      - ".github/scripts/audit-node-readers.py"
+      - ".github/scripts/check-aiws-layering.py"
+      - ".github/scripts/test_workflows.py"
       - "make_local_pkg.py"
       - "notepads/GitActionv2.md"
       - "src/**"
+      - "test/aicc_test/**"
 
 permissions:
   contents: read
@@ -26,6 +30,10 @@ permissions:
 concurrency:
   group: dev-tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
 
 jobs:
   quick-unit-tests:
@@ -36,29 +44,118 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Report affected Desktop data formats
+        if: github.event_name == 'pull_request'
+        run: python3 .github/scripts/audit-node-readers.py --base HEAD^1 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Third-party actions pinned, pushed tags released as they are
+        run: python3 -m unittest discover -s .github/scripts -p 'test_workflows.py'
+
+      - name: Check AI Workspace package boundaries
+        run: python3 .github/scripts/check-aiws-layering.py
+
+      - name: Free Linux runner disk space
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h "$GITHUB_WORKSPACE"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable on 2026-12-04
         with:
           toolchain: stable
 
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+        with:
+          deno-version: v2.x
+
+      - name: Install cargo test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
+
+      - name: Model App build script tests
+        run: python3 -m unittest discover -s src/frame/local_models/model_apps -p 'test_*.py'
+
       - name: Run cargo test
         working-directory: ./src
-        run: cargo test -- --test-threads=1
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: cargo test --no-fail-fast -- --test-threads=1
+
+      - name: Check the generated AI Workspace package
+        working-directory: ./src
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          AIWS_PACKAGE_TEST: '1'
+        run: |
+          python3 -m unittest discover -s tools/tests -p 'test_finish_agent_tools_copy.py'
+          cargo test -p aiworkspace --test scene the_team_trip_package_makes_a_usable_workspace -- --ignored
+
+      - name: Config feed compatibility gate
+        working-directory: ./src
+        run: |
+          python3 -m unittest discover -s tools/tests -p 'test_feed_compat_gate.py'
+          python3 tools/feed_compat_gate.py
+
+      - name: Report Cargo disk usage
+        if: ${{ always() }}
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          du -sh src/target "$HOME/.cargo/registry" || true
 
       - name: Setup tmate on failure
         if: ${{ failure() && github.event_name == 'workflow_dispatch' && inputs.debug_with_tmate }}
-        uses: mxschmitt/action-tmate@v3
+        uses: mxschmitt/action-tmate@35b54afac29c97fb54faba5b513f8fbd1882f113 # v3
         with:
           limit-access-to-actor: true
+
+  aicc-acceptance-static:
+    name: AICC Acceptance Static Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.13.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+        with:
+          deno-version: v2.x
+
+      - name: Install AICC acceptance dependencies
+        working-directory: ./test/aicc_test
+        run: pnpm install && pnpm update buckyos
+
+      - name: Validate AICC acceptance contracts
+        working-directory: ./test/aicc_test
+        run: |
+          deno check acceptance/*.ts
+          pnpm run acceptance:preflight
+          pnpm run acceptance:self-test
 
   dev-tests:
     name: ${{ matrix.name }}
     needs:
       - quick-unit-tests
-    if: ${{ always() && (needs.quick-unit-tests.result == 'success' || needs.quick-unit-tests.result == 'skipped') }}
+      - aicc-acceptance-static
+    if: ${{ always() && (needs.quick-unit-tests.result == 'success' || needs.quick-unit-tests.result == 'skipped') && needs.aicc-acceptance-static.result == 'success' }}
     runs-on: ${{ fromJSON((matrix.platform_key == 'macos' && matrix.arch == 'aarch64' && vars.DEVTESTS_MACOS_ARM64_RUNNER_JSON) || (matrix.platform_key == 'macos' && matrix.arch == 'x86_64' && vars.DEVTESTS_MACOS_X64_RUNNER_JSON) || matrix.runner_json) }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -67,8 +164,10 @@ jobs:
             runner_json: '["ubuntu-24.04"]'
             platform_key: linux
             arch: x86_64
-            rust_target: x86_64-unknown-linux-musl
-            needs_musl: true
+            rust_target: x86_64-unknown-linux-gnu
+            build_target_arg: --target=x86_64-unknown-linux-gnu
+            package_rust_target_args: --rust-target x86_64-unknown-linux-gnu
+            needs_musl: false
             needs_tauri: false
             needs_nsis: false
           - name: Linux ARM64 Dev Test
@@ -76,6 +175,8 @@ jobs:
             platform_key: linux
             arch: aarch64
             rust_target: aarch64-unknown-linux-gnu
+            build_target_arg: ""
+            package_rust_target_args: ""
             needs_musl: false
             needs_tauri: false
             needs_nsis: false
@@ -84,6 +185,8 @@ jobs:
             platform_key: macos
             arch: aarch64
             rust_target: aarch64-apple-darwin
+            build_target_arg: ""
+            package_rust_target_args: ""
             needs_musl: false
             needs_tauri: true
             needs_nsis: false
@@ -92,6 +195,8 @@ jobs:
             platform_key: macos
             arch: x86_64
             rust_target: x86_64-apple-darwin
+            build_target_arg: ""
+            package_rust_target_args: ""
             needs_musl: false
             needs_tauri: true
             needs_nsis: false
@@ -100,6 +205,8 @@ jobs:
             platform_key: windows
             arch: x86_64
             rust_target: x86_64-pc-windows-msvc
+            build_target_arg: ""
+            package_rust_target_args: ""
             needs_musl: false
             needs_tauri: true
             needs_nsis: true
@@ -107,16 +214,30 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Free Linux runner disk space
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h "$GITHUB_WORKSPACE"
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
-          version: latest
+          version: 10.13.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22.x
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+        with:
+          deno-version: v2.x
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -124,14 +245,17 @@ jobs:
           python-version: "3.11"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable on 2026-12-04
         with:
           toolchain: stable
           targets: ${{ matrix.rust_target }}
 
+      - name: Ensure Rust target for repository toolchain
+        run: rustup target add ${{ matrix.rust_target }}
+
       - name: Setup MSVC
         if: ${{ runner.os == 'Windows' }}
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
       - name: Setup Linux system packages
         if: ${{ matrix.needs_musl }}
@@ -180,7 +304,7 @@ jobs:
         run: choco install nsis -y --no-progress
 
       - name: Install buckyos devkit
-        run: python -m pip install -U "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git"
+        run: python -m pip install -U "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main"
 
       - name: Set runtime paths (Unix)
         if: ${{ runner.os != 'Windows' }}
@@ -195,9 +319,9 @@ jobs:
         if: ${{ runner.os == 'Windows' }}
         shell: pwsh
         run: |
-          "BUCKYOS_ROOT=$($env:APPDATA)\BuckyOS" >> $env:GITHUB_ENV
+          "BUCKYOS_ROOT=C:\buckyos" >> $env:GITHUB_ENV
           "BUCKYOS_BUILD_ROOT=C:\opt\buckyosci" >> $env:GITHUB_ENV
-          "BUCKYOS_LOGS_PATH=$($env:APPDATA)\BuckyOS\logs" >> $env:GITHUB_ENV
+          "BUCKYOS_LOGS_PATH=C:\buckyos\logs" >> $env:GITHUB_ENV
           "LOCAL_PKG_DIR=$env:GITHUB_WORKSPACE\publish" >> $env:GITHUB_ENV
           "PYTHONIOENCODING=utf-8" >> $env:GITHUB_ENV
           "PYTHONLEGACYWINDOWSSTDIO=utf-8" >> $env:GITHUB_ENV
@@ -208,6 +332,17 @@ jobs:
         run: |
           sudo mkdir -p /opt/buckyos /opt/buckyosci /opt/web3-gateway
           sudo chown -R "$(id -un):$(id -gn)" /opt/buckyos /opt/buckyosci /opt/web3-gateway
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            getfacl -cp -- "$BUCKYOS_BUILD_ROOT"
+            setfacl -k -- "$BUCKYOS_BUILD_ROOT"
+            umask 022
+            mode_check="$BUCKYOS_BUILD_ROOT/.ci-mode-check"
+            mkdir -- "$mode_check"
+            mode="$(stat -c %a "$mode_check")"
+            rmdir -- "$mode_check"
+            echo "Linux package directory mode: $mode"
+            test "$mode" = 755
+          fi
 
       - name: Prepare writable install roots (Windows)
         if: ${{ runner.os == 'Windows' }}
@@ -217,22 +352,16 @@ jobs:
           New-Item -ItemType Directory -Path $env:BUCKYOS_ROOT -Force | Out-Null
 
       - name: Clone cyfs-gateway
-        run: git clone --depth 1 https://github.com/buckyos/cyfs-gateway.git ../cyfs-gateway
+        run: git clone --depth 1 --branch main https://github.com/buckyos/cyfs-gateway.git ../cyfs-gateway
 
       - name: Clone BuckyOSApp
         if: ${{ matrix.needs_tauri }}
-        run: git clone --depth 1 https://github.com/buckyos/BuckyOSApp.git ../BuckyOSApp
+        run: git clone --depth 1 --branch main https://github.com/buckyos/BuckyOSApp.git ../BuckyOSApp
 
-      - name: Install BuckyOSApp dependencies (Unix)
-        if: ${{ matrix.needs_tauri && runner.os != 'Windows' }}
+      - name: Install BuckyOSApp dependencies
+        if: ${{ matrix.needs_tauri }}
         working-directory: ${{ github.workspace }}/../BuckyOSApp
-        run: pnpm install --frozen-lockfile
-
-      - name: Install BuckyOSApp dependencies (Windows)
-        if: ${{ matrix.needs_tauri && runner.os == 'Windows' }}
-        shell: pwsh
-        working-directory: ${{ github.workspace }}/../BuckyOSApp
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --no-frozen-lockfile
 
       - name: Show package target (Unix)
         if: ${{ runner.os != 'Windows' }}
@@ -267,16 +396,17 @@ jobs:
           }
 
           pushd ../cyfs-gateway/src
-          buckyos-build
+          buckyos-build ${{ matrix.build_target_arg }}
           buckyos-install --all
           popd
 
           pushd src
-          buckyos-build
+          "$PYTHON_BIN" buckyos-build.py ${{ matrix.build_target_arg }}
           buckyos-install --all
           sudo HOME="$HOME" PATH="$PATH" BUCKYOS_ROOT="$BUCKYOS_ROOT" "$PYTHON_BIN" start.py --all
           wait_for_port "node gateway" 127.0.0.1 3180
           wait_for_port "system_config" 127.0.0.1 3200
+          wait_for_port "verify_hub" 127.0.0.1 3300
           cargo run -p test_rbac
           popd
 
@@ -374,16 +504,23 @@ jobs:
           Clear-RequiredPorts -Ports @(3180, 80, 443)
 
           Push-Location ..\cyfs-gateway\src
-          buckyos-build
+          buckyos-build ${{ matrix.build_target_arg }}
           buckyos-install --all
           Pop-Location
 
           Push-Location .\src
-          buckyos-build
+          python .\buckyos-build.py ${{ matrix.build_target_arg }}
+          if ($LASTEXITCODE -ne 0) {
+            throw "BuckyOS build failed with exit code $LASTEXITCODE"
+          }
           buckyos-install --all
           python .\start.py --all
+          if ($LASTEXITCODE -ne 0) {
+            throw "BuckyOS startup failed with exit code $LASTEXITCODE"
+          }
           Wait-ForPort -Name "node gateway" -TargetHost "127.0.0.1" -Port 3180
           Wait-ForPort -Name "system_config" -TargetHost "127.0.0.1" -Port 3200
+          Wait-ForPort -Name "verify_hub" -TargetHost "127.0.0.1" -Port 3300
           cargo run -p test_rbac
           Pop-Location
 
@@ -413,8 +550,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          umask 022
           mkdir -p "$LOCAL_PKG_DIR"
-          python3 ./make_local_pkg.py build-pkg --arch ${{ matrix.arch }} --out-dir "$LOCAL_PKG_DIR"
+          python3 ./make_local_pkg.py build-pkg --skip-cargo-update --arch ${{ matrix.arch }} ${{ matrix.package_rust_target_args }} --out-dir "$LOCAL_PKG_DIR"
 
       - name: Build local package (Windows)
         if: ${{ runner.os == 'Windows' }}
@@ -422,7 +560,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Path $env:LOCAL_PKG_DIR -Force | Out-Null
-          python .\make_local_pkg.py build-pkg --arch ${{ matrix.arch }} --out-dir $env:LOCAL_PKG_DIR
+          python .\make_local_pkg.py build-pkg --skip-cargo-update --arch ${{ matrix.arch }} ${{ matrix.package_rust_target_args }} --out-dir $env:LOCAL_PKG_DIR
 
       - name: Capture package path (Unix)
         id: package_unix
@@ -580,7 +718,7 @@ jobs:
 
       - name: Setup tmate on failure
         if: ${{ failure() && github.event_name == 'workflow_dispatch' && inputs.debug_with_tmate }}
-        uses: mxschmitt/action-tmate@v3
+        uses: mxschmitt/action-tmate@35b54afac29c97fb54faba5b513f8fbd1882f113 # v3
         with:
           limit-access-to-actor: true
 
@@ -592,10 +730,12 @@ jobs:
           echo "=== process list ==="
           ps -ef | grep -E "node_daemon|node-daemon|system_config|verify_hub|control_panel|scheduler|repo_service|task_manager" | grep -v grep || true
           echo "=== recent logs ==="
-          find "$BUCKYOS_LOGS_PATH" -maxdepth 2 -type f 2>/dev/null | sort | while read -r file; do
-            echo "--- ${file} ---"
-            tail -n 200 "${file}" || true
-          done
+          if [[ -d "$BUCKYOS_LOGS_PATH" ]]; then
+            find "$BUCKYOS_LOGS_PATH" -maxdepth 2 -type f | sort | while read -r file; do
+              echo "--- ${file} ---"
+              tail -n 200 "${file}" || true
+            done
+          fi
 
       - name: Show diagnostics on failure (Windows)
         if: ${{ failure() && runner.os == 'Windows' }}
@@ -637,8 +777,6 @@ jobs:
           name: dev-tests-logs-${{ matrix.platform_key }}-${{ matrix.arch }}
           path: |
             ${{ env.BUCKYOS_LOGS_PATH }}
-            ${{ env.BUCKYOS_ROOT }}/etc
-            ${{ env.WEB3_GATEWAY_ROOT }}
             ${{ env.LOCAL_PKG_DIR }}
           if-no-files-found: warn
 
@@ -647,7 +785,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dev-tests-logs-${{ matrix.platform_key }}-${{ matrix.arch }}
-          path: |
-            ${{ env.BUCKYOS_LOGS_PATH }}
-            ${{ env.LOCAL_PKG_DIR }}
+          path: ${{ env.BUCKYOS_LOGS_PATH }}
           if-no-files-found: warn

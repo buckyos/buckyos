@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "output_dir": "../dapp_dist",
+  "pikg_file": "jarvis.buckyos.bns.did.pikg",
+  "sub_pkgs": {
+    "agent": {
+      "required": true,
+      "source": {
+        "type": "path",
+        "path": "../agent"
+      }
+    }
+  }
+}

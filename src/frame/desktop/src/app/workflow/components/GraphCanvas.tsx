@@ -1,5 +1,6 @@
 /* ── Workflow graph canvas (React Flow + dagre layout) ── */
 
+import { useI18n } from '../../../i18n/provider'
 import { useEffect, useMemo } from 'react'
 import {
   Background,
@@ -18,7 +19,7 @@ import '@xyflow/react/dist/style.css'
 import type {
   AnalysisIssue,
   WorkflowGraphView,
-} from '../mock/types'
+} from '../types'
 import { layoutGraph } from './graph/layout'
 import {
   ControlNode,
@@ -59,14 +60,13 @@ const ARROW_IMPLICIT = {
 function buildGraph(
   graph: WorkflowGraphView,
   issuesByNode: Record<string, AnalysisIssue[]>,
-  selectedNodeId: string | null,
 ): { nodes: WorkflowFlowNode[]; edges: WorkflowFlowEdge[] } {
   const nodes: Node<WorkflowNodeData>[] = graph.nodes.map((n) => ({
     id: n.id,
     type: n.kind === 'control' ? 'control' : 'task',
     position: { x: 0, y: 0 },
     data: { node: n, issues: issuesByNode[n.id] ?? [] },
-    selected: selectedNodeId === n.id,
+    selected: false,
     draggable: false,
     connectable: false,
   }))
@@ -92,9 +92,21 @@ function InnerGraphCanvas({
   selectedNodeId,
   onSelectNode,
 }: GraphCanvasProps) {
-  const { nodes, edges } = useMemo(
-    () => buildGraph(graph, issuesByNode, selectedNodeId),
-    [graph, issuesByNode, selectedNodeId],
+  const { t } = useI18n()
+  // Dagre layout only re-runs when the definition (or its analysis) changes.
+  const { nodes: laidOut, edges } = useMemo(
+    () => buildGraph(graph, issuesByNode),
+    [graph, issuesByNode],
+  )
+  // Selection is a cheap flag pass over the laid-out nodes.
+  const nodes = useMemo(
+    () =>
+      laidOut.map((n) =>
+        n.selected === (selectedNodeId === n.id)
+          ? n
+          : { ...n, selected: selectedNodeId === n.id },
+      ),
+    [laidOut, selectedNodeId],
   )
 
   const rf = useReactFlow()
@@ -111,6 +123,17 @@ function InnerGraphCanvas({
       nodes={nodes}
       edges={edges}
       nodeTypes={nodeTypes}
+      ariaLabelConfig={{
+        'controls.ariaLabel': t('workflow.graph.controls'),
+        'controls.zoomIn.ariaLabel': t('workflow.graph.zoomIn'),
+        'controls.zoomOut.ariaLabel': t('workflow.graph.zoomOut'),
+        'controls.fitView.ariaLabel': t('workflow.graph.fit'),
+        'minimap.ariaLabel': t('workflow.graph.minimap'),
+        'node.a11yDescription.default': t('workflow.graph.node'),
+        'node.a11yDescription.keyboardDisabled': t('workflow.graph.node'),
+        'edge.a11yDescription.default': t('workflow.graph.edge'),
+        'handle.ariaLabel': t('workflow.graph.handle'),
+      }}
       edgeTypes={edgeTypes}
       fitView
       fitViewOptions={{ padding: 0.15 }}

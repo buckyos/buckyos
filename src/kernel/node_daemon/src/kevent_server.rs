@@ -1,24 +1,104 @@
+use async_trait::async_trait;
 use buckyos_api::{
-    Event, KEventDaemonResponse, KEventError, SharedKEventRingBuffer, KEVENT_SERVICE_MAIN_PORT,
-    KEVENT_SERVICE_NATIVE_PORT,
+    bucket_error_code, get_buckyos_api_runtime, verify_nfs_session_token, BucketClient, BucketKey,
+    Event, NfsSessionClaims, SharedKEventRingBuffer, TokenPrincipalKind, KEVENT_SERVICE_MAIN_PORT,
+    KEVENT_SERVICE_NATIVE_PORT, NFS_SERVER_SERVICE_NAME,
 };
 use buckyos_http_server::Runner;
-use kevent::{decode_daemon_request, encode_daemon_response, KEventHttpServer, KEventService};
-use log::{error, info};
-use std::io::{self, ErrorKind};
+use kevent::{
+    run_native_tcp_server, BucketKeyGate, BucketKeyHub, KEventHttpServer, KEventService, Refusal,
+};
+use log::{debug, error, info};
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-const MAX_NATIVE_FRAME_SIZE: usize = 1024 * 1024;
+use crate::domain::runtime::{DomainRuntime, NODE_DAEMON_RPC_PATH};
+
 const SHARED_RING_DRAIN_BATCH: usize = 128;
 #[cfg(target_os = "linux")]
 const SHARED_RING_WAIT_TIMEOUT_MS: u64 = 500;
 #[cfg(not(target_os = "linux"))]
 const SHARED_RING_WAIT_TIMEOUT_MS: u64 = 1;
 
-pub async fn start_node_kevent_service(service: Arc<KEventService>) {
+fn unavailable(error: impl std::fmt::Display) -> Refusal {
+    Refusal::Unavailable(error.to_string())
+}
+
+/// Verify Hub answers for the login, nfs-server for the keys.
+struct ZoneBucketKeyGate;
+
+impl ZoneBucketKeyGate {
+    async fn claims(token: &str) -> Result<NfsSessionClaims, Refusal> {
+        get_buckyos_api_runtime().map_err(unavailable)?;
+        verify_nfs_session_token(token, None)
+            .await
+            .map_err(|error| {
+                debug!("bucket keys: refused token: {error}");
+                Refusal::Unauthenticated
+            })
+    }
+}
+
+#[async_trait]
+impl BucketKeyGate for ZoneBucketKeyGate {
+    async fn check_subscriber(&self, token: &str, keys: &[BucketKey]) -> Result<u64, Refusal> {
+        let claims = Self::claims(token).await?;
+        if !matches!(
+            claims.principal_kind,
+            TokenPrincipalKind::User | TokenPrincipalKind::App
+        ) {
+            return Err(Refusal::Forbidden);
+        }
+        let expires_at = claims.exp.ok_or(Refusal::Unauthenticated)?;
+        let runtime = get_buckyos_api_runtime().map_err(unavailable)?;
+        let verify_hub = runtime.get_verify_hub_client().await.map_err(unavailable)?;
+        if !verify_hub
+            .session_active(token)
+            .await
+            .map_err(unavailable)?
+        {
+            return Err(Refusal::Unauthenticated);
+        }
+        let url = runtime
+            .get_zone_service_url(NFS_SERVER_SERVICE_NAME, false)
+            .await
+            .map_err(unavailable)?;
+        let nfs = BucketClient::new(kRPC::kRPC::new(&url, Some(token.to_string())));
+        match nfs.check_key_events(keys).await {
+            Ok(true) => Ok(expires_at),
+            Ok(false) => Err(Refusal::Forbidden),
+            Err(error)
+                if matches!(
+                    bucket_error_code(&error),
+                    Some("permission_denied" | "invalid_argument")
+                ) =>
+            {
+                Err(Refusal::Forbidden)
+            }
+            Err(error) => Err(unavailable(error)),
+        }
+    }
+
+    async fn check_publisher(&self, token: &str) -> Result<(), Refusal> {
+        let claims = Self::claims(token).await?;
+        let service = matches!(
+            claims.principal_kind,
+            TokenPrincipalKind::System | TokenPrincipalKind::Device
+        );
+        if service && claims.authorization_key == format!("system:{NFS_SERVER_SERVICE_NAME}") {
+            Ok(())
+        } else {
+            Err(Refusal::Forbidden)
+        }
+    }
+}
+
+pub async fn start_node_kevent_service(
+    service: Arc<KEventService>,
+    domain_runtime: Arc<DomainRuntime>,
+) {
     info!(
         "start kevent service on http port {} and native tcp port {} for source_node={}",
         KEVENT_SERVICE_MAIN_PORT,
@@ -37,7 +117,10 @@ pub async fn start_node_kevent_service(service: Arc<KEventService>) {
         }
     }
 
-    let http_server = Arc::new(KEventHttpServer::new(service.clone()));
+    let http_server = Arc::new(
+        KEventHttpServer::new(service.clone())
+            .with_bucket_keys(BucketKeyHub::new(Arc::new(ZoneBucketKeyGate))),
+    );
     let runner = Runner::new(KEVENT_SERVICE_MAIN_PORT);
 
     let add_result = runner.add_http_server("/kapi/kevent".to_string(), http_server);
@@ -45,15 +128,21 @@ pub async fn start_node_kevent_service(service: Arc<KEventService>) {
         error!("Failed to add kevent http server: {}", err);
         return;
     }
+    if let Err(err) = runner.add_http_server(NODE_DAEMON_RPC_PATH.to_string(), domain_runtime) {
+        error!("Failed to add node_daemon http server: {}", err);
+        return;
+    }
 
     let native_service = service.clone();
     tokio::spawn(async move {
-        if let Err(err) = run_native_tcp_server(native_service).await {
+        if let Err(err) = start_native_tcp_server(native_service).await {
             error!("kevent native tcp server stopped: {}", err);
         }
     });
 
-    runner.run().await;
+    if let Err(err) = runner.run().await {
+        error!("kevent server stopped: {:?}", err);
+    }
 }
 
 fn start_shared_ring_importer(
@@ -93,137 +182,9 @@ fn start_shared_ring_importer(
     }
 }
 
-async fn run_native_tcp_server(service: Arc<KEventService>) -> io::Result<()> {
+async fn start_native_tcp_server(service: Arc<KEventService>) -> io::Result<()> {
     let addr = format!("0.0.0.0:{}", KEVENT_SERVICE_NATIVE_PORT);
     let listener = TcpListener::bind(&addr).await?;
     info!("kevent native tcp listener bound at {}", addr);
-
-    loop {
-        let (stream, peer_addr) = listener.accept().await?;
-        let service = service.clone();
-        tokio::spawn(async move {
-            if let Err(err) = handle_native_tcp_connection(service, stream).await {
-                error!("kevent native tcp connection {} failed: {}", peer_addr, err);
-            }
-        });
-    }
-}
-
-async fn handle_native_tcp_connection<S>(
-    service: Arc<KEventService>,
-    mut stream: S,
-) -> io::Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    loop {
-        let frame_len = match stream.read_u32().await {
-            Ok(len) => len as usize,
-            Err(err) if err.kind() == ErrorKind::UnexpectedEof => return Ok(()),
-            Err(err) => return Err(err),
-        };
-
-        if frame_len == 0 || frame_len > MAX_NATIVE_FRAME_SIZE {
-            return Err(io::Error::new(
-                ErrorKind::InvalidData,
-                format!("invalid kevent native frame length: {}", frame_len),
-            ));
-        }
-
-        let mut frame = vec![0_u8; frame_len];
-        stream.read_exact(&mut frame).await?;
-
-        let response = match decode_daemon_request(&frame) {
-            Ok(request) => service.handle_protocol_request(request).await,
-            Err(err) => error_response(err),
-        };
-
-        write_native_tcp_response(&mut stream, response).await?;
-    }
-}
-
-async fn write_native_tcp_response<S>(
-    stream: &mut S,
-    response: KEventDaemonResponse,
-) -> io::Result<()>
-where
-    S: AsyncWrite + Unpin,
-{
-    let payload = encode_daemon_response(&response)
-        .map_err(|err| io::Error::new(ErrorKind::InvalidData, err.to_string()))?;
-    stream.write_u32(payload.len() as u32).await?;
-    stream.write_all(&payload).await?;
-    stream.flush().await
-}
-
-fn error_response(err: KEventError) -> KEventDaemonResponse {
-    KEventDaemonResponse::Err {
-        code: err.code().to_string(),
-        message: err.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use buckyos_api::{KEventDaemonRequest, KEventDaemonResponse};
-    use serde_json::json;
-    use tokio::io::duplex;
-
-    #[tokio::test]
-    async fn native_tcp_connection_roundtrip() {
-        let service = Arc::new(KEventService::new("node_a"));
-        let (mut client, server) = duplex(4096);
-
-        let server_task = tokio::spawn(handle_native_tcp_connection(service.clone(), server));
-
-        let register_req = KEventDaemonRequest::RegisterReader {
-            reader_id: "r1".to_string(),
-            patterns: vec!["/system/**".to_string()],
-        };
-        write_client_frame(&mut client, register_req).await;
-        let register_resp = read_client_frame(&mut client).await;
-        assert!(matches!(
-            register_resp,
-            KEventDaemonResponse::Ok { event: None }
-        ));
-
-        service
-            .publish_local_global("/system/node/online", json!({ "ok": true }))
-            .await
-            .unwrap();
-
-        let pull_req = KEventDaemonRequest::PullEvent {
-            reader_id: "r1".to_string(),
-            timeout_ms: Some(0),
-        };
-        write_client_frame(&mut client, pull_req).await;
-        let pull_resp = read_client_frame(&mut client).await;
-        match pull_resp {
-            KEventDaemonResponse::Ok { event: Some(event) } => {
-                assert_eq!(event.eventid, "/system/node/online");
-            }
-            other => panic!("unexpected response: {:?}", other),
-        }
-
-        drop(client);
-        server_task.await.unwrap().unwrap();
-    }
-
-    async fn write_client_frame(
-        stream: &mut tokio::io::DuplexStream,
-        request: KEventDaemonRequest,
-    ) {
-        let payload = serde_json::to_vec(&request).unwrap();
-        stream.write_u32(payload.len() as u32).await.unwrap();
-        stream.write_all(&payload).await.unwrap();
-        stream.flush().await.unwrap();
-    }
-
-    async fn read_client_frame(stream: &mut tokio::io::DuplexStream) -> KEventDaemonResponse {
-        let frame_len = stream.read_u32().await.unwrap() as usize;
-        let mut frame = vec![0_u8; frame_len];
-        stream.read_exact(&mut frame).await.unwrap();
-        serde_json::from_slice(&frame).unwrap()
-    }
+    run_native_tcp_server(service, listener).await
 }

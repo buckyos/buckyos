@@ -1,0 +1,31 @@
+{
+  "buckyos.cell": {
+    "label": true,
+    "shape": true,
+    "html": true,
+    "declarative": true,
+    "frame": false,
+    "ink": false,
+    "connector": false,
+    "table": true,
+    "directory": true,
+    "richtext": true,
+    "pdf": false,
+    "projection": false
+  },
+  "buckyos.container": {
+    "map": true,
+    "calendar": true,
+    "todo": true,
+    "composite": true,
+    "group": false,
+    "mindmap": false,
+    "folder": false,
+    "surface": false,
+    "pdf-frame": false,
+    "data": false
+  },
+  "buckyos.table-source": {
+    "map": false
+  }
+}

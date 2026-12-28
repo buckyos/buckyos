@@ -1,0 +1,28 @@
+{
+  "schema": "buckyos.site.browser/1",
+  "script": "week.mjs",
+  "url": "https://calendar.google.com/calendar/u/0/r/week",
+  "args": {
+    "event": "[data-eventid]",
+    "next": "[aria-label=\"Next week\"]",
+    "weeks": 2
+  },
+  "data": {
+    "url": "https://calendar.google.com/calendar/u/0/r/week/2026/12/14",
+    "zone": "America/Los_Angeles",
+    "events": [
+      {
+        "id": "NWgycThrYzF2MG0zczR0NnU3djh3OXgweXogYWxpY2VAZXhhbXBsZS5jb20",
+        "text": "6:30pm to 8pm, Planning Q1, Bob, Accepted, Blue Bottle Coffee, 1 Ferry Building, San Francisco, December 12, 2026"
+      },
+      {
+        "id": "OXo4eTd4Nnc1djR1M3QyczFyMHE5cDhvN25fMjAyNjEyMTVUMTcwMDAwWiBhbGljZUBleGFtcGxlLmNvbQ",
+        "text": "9am to 9:30am, Weekly sync, Weekly on Tuesday, Google Meet, December 15, 2026"
+      },
+      {
+        "id": "MmIzYzRkNWU2ZjdnOGg5aTBqMWsybDNtNG4gYWxpY2VAZXhhbXBsZS5jb20",
+        "text": "7pm to 9pm, Dinner with Carol, Zuni Cafe, December 19, 2026"
+      }
+    ]
+  }
+}

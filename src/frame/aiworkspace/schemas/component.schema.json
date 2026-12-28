@@ -1,0 +1,675 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://ndn.buckyos.org/schemas/aiworkspace/component/v4.json",
+ "title": "component.json of an AI Workspace control (扩展控件 P0–P3, 控件机制: manifest_version 5)",
+ "description": "The interface and file layout of one control's source directory. `ext.build` checks it with the Rust validator (store/src/ext.rs), clients pre-check it with buckyos-websdk src/aiws_ext.ts. Version 2 (P1) adds `kind: composite` (entry composition.json, see composition.schema.json) and non-empty `deps`; version 3 (P2) adds `events`, `host_api: 3` for HTML controls and the declarative `button` item. A file of an older version using a newer key fails the build with a hint to raise it. Newer manifest versions only add optional keys; older ones stay readable (Q19). A composite declares its events in composition.json. Version 4 (控件机制 TODO) adds `actions` (what the host offers on an instance's toolbar, also before an HTML control runs), `host_api: 4` for HTML controls (aiws.onConfig, serverNow, userState, mediaUrl) and, in composition.json, projections, media and per-viewer visibility.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "manifest_version",
+  "ident",
+  "kind",
+  "title",
+  "entry"
+ ],
+ "properties": {
+  "manifest_version": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 7
+  },
+  "ident": {
+   "$ref": "#/$defs/ident"
+  },
+  "kind": {
+   "enum": [
+    "declarative",
+    "html",
+    "composite"
+   ],
+   "description": "composite (manifest_version 2): a Block-control laying out the Blocks in its slots; no accepts / allow_no_source (it is a container, not a Cell)"
+  },
+  "title": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 256
+  },
+  "description": {
+   "type": "string",
+   "maxLength": 4000
+  },
+  "host_api": {
+   "type": "integer",
+   "minimum": 1,
+   "default": 1,
+   "description": "The host API the control was written for: html 2, 3 (needs manifest_version 3: aiws.emit, createBlock parent / slot, context.interactive), 4 (needs manifest_version 4: aiws.onConfig, serverNow, userState, mediaUrl, forwarded actions) or 5 (needs manifest_version 5: on_bind / on_init_control \"script\"); the declarative interpreter is 1."
+  },
+  "accepts": {
+   "$ref": "#/$defs/data_types"
+  },
+  "allow_no_source": {
+   "type": "boolean"
+  },
+  "default_size": {
+   "$ref": "#/$defs/size"
+  },
+  "config_schema": {
+   "$ref": "#/$defs/config_schema"
+  },
+  "bindings": {
+   "$ref": "#/$defs/bindings"
+  },
+  "entry": {
+   "oneOf": [
+    {
+     "$ref": "#/$defs/file",
+     "description": "declarative: a JSON file that becomes the definition's `declarative`; composite: the composition file (composition.json) that becomes its `composition`"
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "html"
+     ],
+     "properties": {
+      "html": {
+       "$ref": "#/$defs/file"
+      },
+      "css": {
+       "$ref": "#/$defs/file"
+      },
+      "js": {
+       "$ref": "#/$defs/file"
+      }
+     },
+     "description": "html: the files inlined into html { html, css, js }"
+    }
+   ]
+  },
+  "assets": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/file"
+   },
+   "maxItems": 64,
+   "uniqueItems": true
+  },
+  "catalog": {
+   "$ref": "#/$defs/catalog"
+  },
+  "agent": {
+   "$ref": "#/$defs/file",
+   "description": "Markdown self-description for Agents (≤ 64 KiB)"
+  },
+  "deps": {
+   "type": "array",
+   "maxItems": 32,
+   "uniqueItems": true,
+   "items": {
+    "type": "string",
+    "maxLength": 128,
+    "pattern": "^did:[a-z0-9]+:[^/#\\s]+#[a-z0-9][a-z0-9._-]{0,63}$"
+   },
+   "description": "Identities `<author_did>#<name>` of the controls this one builds on (manifest_version 2; not itself). The build resolves each to a definition of the same Workspace folder (DEP_MISSING when absent) and writes a strong def_dep reference; exports carry them along."
+  },
+  "events": {
+   "type": "object",
+   "maxProperties": 16,
+   "propertyNames": {
+    "pattern": "^[a-z][a-z0-9_]{0,31}$"
+   },
+   "additionalProperties": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "title": {
+      "type": "string",
+      "maxLength": 256
+     },
+     "description": {
+      "type": "string",
+      "maxLength": 4000
+     },
+     "params": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": {
+       "pattern": "^[a-z][a-z0-9_]{0,31}$"
+      },
+      "additionalProperties": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "type"
+       ],
+       "properties": {
+        "type": {
+         "enum": [
+          "string",
+          "number",
+          "boolean",
+          "object",
+          "entity"
+         ]
+        },
+        "required": {
+         "type": "boolean"
+        },
+        "description": {
+         "type": "string",
+         "maxLength": 1000
+        }
+       }
+      }
+     }
+    }
+   },
+   "description": "Public events (manifest_version 3, Q26): an HTML control raises one with aiws.emit(name, params), a declarative one with a button item { kind: button, label, emit, params? }. An instance binds handlers in its `on`. ≤ 16 events, ≤ 16 params each."
+  },
+  "actions": {
+   "type": "array",
+   "maxItems": 16,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "id",
+     "title",
+     "run"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+     },
+     "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+     },
+     "description": {
+      "type": "string",
+      "maxLength": 4000
+     },
+     "icon": {
+      "type": "string",
+      "maxLength": 64
+     },
+     "modes": {
+      "type": "array",
+      "items": {
+       "enum": [
+        "edit",
+        "view"
+       ]
+      },
+      "uniqueItems": true,
+      "default": [
+       "edit",
+       "view"
+      ]
+     },
+     "needs": {
+      "type": "array",
+      "items": {
+       "enum": [
+        "read",
+        "comment",
+        "append",
+        "update",
+        "structure",
+        "delete"
+       ]
+      },
+      "uniqueItems": true,
+      "description": "the capabilities on the instance the person must have for it to be offered"
+     },
+     "run": {
+      "oneOf": [
+       {
+        "type": "object",
+        "required": [
+         "kind"
+        ],
+        "properties": {
+         "kind": {
+          "enum": [
+           "write",
+           "wish",
+           "open",
+           "notify",
+           "config",
+           "forward"
+          ]
+         }
+        },
+        "description": "as an event handler (write { target, what, args }, wish { wish_id, inputs }, open { target }, notify { text }), or config { props } (the instance's own properties, one undoable Commit), or forward (handed to the running HTML as the request action:<id>; a control not running is started first). Strings may hold {{now}} (the service's clock) and {{config.<key>}}."
+       },
+       {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 4,
+        "items": {
+         "type": "object",
+         "required": [
+          "kind"
+         ],
+         "properties": {
+          "kind": {
+           "enum": [
+            "write",
+            "wish",
+            "open",
+            "notify",
+            "config",
+            "forward"
+           ]
+          }
+         },
+         "description": "as an event handler (write { target, what, args }, wish { wish_id, inputs }, open { target }, notify { text }), or config { props } (the instance's own properties, one undoable Commit), or forward (handed to the running HTML as the request action:<id>; a control not running is started first). Strings may hold {{now}} (the service's clock) and {{config.<key>}}."
+        }
+       }
+      ]
+     }
+    }
+   },
+   "description": "manifest_version 4 (控件机制 TODO H2): actions the host offers on an instance's near toolbar in the modes named, to whoever has the capabilities needed — in view mode too, and before an HTML control runs. Like an event, an action is the person's own act, with their rights."
+  },
+  "on_bind": {
+   "description": "(manifest 5) A composite: what it binds when placed or re-bound, in order; bindings no step settles follow the host's default rule (控件 on_bind TODO §2.4). Run from parent to child: a child sees its parent's bindings. An HTML control (host_api 5): \"script\" — its behavior.js handles aiws.on('bind'), run by the host without a page before placing (控件 on_bind TODO §2.9).",
+   "oneOf": [
+    {
+     "type": "array",
+     "maxItems": 16,
+     "items": {
+      "oneOf": [
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "binding",
+         "pick"
+        ],
+        "properties": {
+         "binding": {
+          "type": "string"
+         },
+         "pick": {
+          "enum": [
+           "one",
+           "many",
+           "all"
+          ]
+         },
+         "title": {
+          "type": "string",
+          "maxLength": 256
+         },
+         "allow_new": {
+          "type": "boolean"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "binding",
+         "from_parent"
+        ],
+        "properties": {
+         "binding": {
+          "type": "string"
+         },
+         "from_parent": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "binding",
+         "create"
+        ],
+        "properties": {
+         "binding": {
+          "type": "string"
+         },
+         "when": {
+          "enum": [
+           "missing",
+           "always"
+          ]
+         },
+         "create": {
+          "oneOf": [
+           {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+             "standard"
+            ],
+            "properties": {
+             "standard": {
+              "enum": [
+               "buckyos.todo@1",
+               "buckyos.calendar@1"
+              ]
+             }
+            }
+           },
+           {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+             "table"
+            ],
+            "properties": {
+             "table": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+               "name",
+               "fields"
+              ],
+              "properties": {
+               "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+               },
+               "title_field_id": {
+                "type": "string"
+               },
+               "fields": {
+                "type": "array"
+               }
+              }
+             }
+            }
+           },
+           {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+             "dir"
+            ],
+            "properties": {
+             "dir": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+               "name"
+              ],
+              "properties": {
+               "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+               }
+              }
+             }
+            }
+           }
+          ]
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "const": "script"
+    }
+   ]
+  },
+  "on_init_control": {
+   "description": "(manifest 5) A composite: after every on_bind, from child to parent: { require: children } (the default: every child control ready) and { then: { action } } (a declared action run after the Commit). An HTML control (host_api 5): \"script\" — its behavior.js handles aiws.on('init_control'), run by the host without a page before placing (控件 on_bind TODO §2.9).",
+   "oneOf": [
+    {
+     "type": "array",
+     "maxItems": 16,
+     "items": {
+      "oneOf": [
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "require"
+        ],
+        "properties": {
+         "require": {
+          "const": "children"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "then"
+        ],
+        "properties": {
+         "then": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "action"
+          ],
+          "properties": {
+           "action": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+           }
+          }
+         }
+        }
+       }
+      ]
+     }
+    },
+    {
+     "const": "script"
+    }
+   ]
+  }
+ },
+ "$defs": {
+  "name": {
+   "type": "string",
+   "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+   "description": "A renderer id; also the definition's def_id."
+  },
+  "file": {
+   "type": "string",
+   "pattern": "^(?!.*(^|/)\\.)(?!.*//)[^/\\u0000][^\\u0000]{0,254}(?<!/)$",
+   "description": "A file of the source directory: a relative path (P1, Q23) whose segments are non-empty and do not start with `.` (clients keep their own state in dot files)."
+  },
+  "data_types": {
+   "type": "array",
+   "items": {
+    "enum": [
+     "buckyos.table-source",
+     "buckyos.richtext",
+     "buckyos.record",
+     "buckyos.asset",
+     "buckyos.wish",
+     "buckyos.annotation",
+     "buckyos.block-def"
+    ]
+   },
+   "uniqueItems": true
+  },
+  "ident": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "author_did",
+    "name"
+   ],
+   "description": "Control identity (A3): written `<author_did>#<name>`, at most 128 bytes; the definition entity's name in the Workspace.",
+   "properties": {
+    "author_did": {
+     "type": "string",
+     "pattern": "^did:[a-z0-9]+:[^/#\\s]+$",
+     "maxLength": 120
+    },
+    "name": {
+     "$ref": "#/$defs/name"
+    }
+   }
+  },
+  "size": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "w",
+    "h"
+   ],
+   "properties": {
+    "w": {
+     "type": "number",
+     "exclusiveMinimum": 0
+    },
+    "h": {
+     "type": "number",
+     "exclusiveMinimum": 0
+    }
+   }
+  },
+  "config_schema": {
+   "description": "Instance properties: the JSON Schema subset of A7 (type, enum, default, required, title, description, minimum, maximum, minLength, maxLength; properties and items to nest). Other keywords fail the build. The Desktop validates values with it; the core never does (Q15).",
+   "type": "object",
+   "properties": {
+    "type": {
+     "oneOf": [
+      {
+       "enum": [
+        "object",
+        "array",
+        "string",
+        "number",
+        "integer",
+        "boolean",
+        "null"
+       ]
+      },
+      {
+       "type": "array",
+       "items": {
+        "enum": [
+         "object",
+         "array",
+         "string",
+         "number",
+         "integer",
+         "boolean",
+         "null"
+        ]
+       }
+      }
+     ]
+    },
+    "enum": {
+     "type": "array"
+    },
+    "default": {},
+    "required": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "title": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    },
+    "minimum": {
+     "type": "number"
+    },
+    "maximum": {
+     "type": "number"
+    },
+    "minLength": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "maxLength": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "properties": {
+     "type": "object",
+     "additionalProperties": {
+      "$ref": "#/$defs/config_schema"
+     }
+    },
+    "items": {
+     "$ref": "#/$defs/config_schema"
+    }
+   },
+   "additionalProperties": false
+  },
+  "bindings": {
+   "type": "object",
+   "maxProperties": 32,
+   "propertyNames": {
+    "pattern": "^[a-z][a-z0-9_]{0,31}$"
+   },
+   "additionalProperties": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "accepts": {
+      "$ref": "#/$defs/data_types"
+     },
+     "required": {
+      "type": "boolean"
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 256
+     },
+     "description": {
+      "type": "string",
+      "maxLength": 4000
+     },
+     "schema_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Only tables of this business schema (e.g. buckyos.todo@1); a standard schema the host can also create"
+     },
+     "many": {
+      "type": "boolean",
+      "description": "Takes several data: an instance binds a list [{ entity_id }, …]"
+     }
+    }
+   },
+   "description": "Named data inputs; an instance binds them in its Cell `bindings` ({ <name>: { entity_id } }, a list of them for a `many` binding)."
+  },
+  "catalog": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "group": {
+     "type": "string",
+     "maxLength": 64
+    },
+    "icon": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9-]{0,31}$"
+    },
+    "description": {
+     "type": "string",
+     "maxLength": 1000
+    }
+   }
+  }
+ }
+}

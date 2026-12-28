@@ -1,4 +1,6 @@
 [package]
+license-file.workspace = true
+license.workspace = true
 name = "aicc"
 version.workspace = true
 edition = "2021"
@@ -6,25 +8,35 @@ authors = ["BuckyOS DAO"]
 
 [dependencies]
 anyhow = { workspace = true }
-kRPC = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
+buckyos-api = { path = "../../kernel/buckyos-api" }
+buckyos-http-server = { workspace = true }
+buckyos-kit = { workspace = true }
+config_feed = { path = "../../kernel/config_feed" }
+bytes = { workspace = true }
+futures-util = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+kRPC = { workspace = true }
+log = { workspace = true }
+name-lib = { workspace = true }
+named_store = { workspace = true }
+ndn-lib = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true, features = ["multipart", "stream"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-buckyos-kit = { workspace = true }
-log = { workspace = true }
-tokio = { workspace = true }
-bytes = { workspace = true }
-http = { workspace = true }
-http-body-util = { workspace = true } 
-buckyos-http-server = { workspace = true }
-reqwest = { workspace = true }
-buckyos-api = { path = "../../kernel/buckyos-api" }
-name-lib = { workspace = true }
-ndn-lib = { workspace = true }
-named_store = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+zip = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+axum = { workspace = true }
+jsonwebtoken = { workspace = true }
+nfs_server = { path = "../nfs_server" }
+rbac = { workspace = true }

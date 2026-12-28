@@ -30,22 +30,32 @@ import type {
 } from './ui'
 import {
   defaultWindowAppearancePreferences,
-  isLauncherApp,
   windowAppearancePreferencesSchema,
 } from './ui'
-import type { DesktopAppItem } from '../app/types'
-import { defaultDeadZone } from '../mock/data'
 
 // ---------------------------------------------------------------------------
 // Storage keys
 // ---------------------------------------------------------------------------
 
-export const runtimeStorageKey = 'buckyos.prototype.runtime.v1'
+/** Debugging only: pretends the page runs in another container. */
+export const debugRuntimeContainerKey = 'buckyos.debug.runtimeContainer'
 export const windowGeometryStorageKey = 'buckyos.window-geometry.desktop.v1'
 export const windowAppearanceStorageKey = 'buckyos.window-appearance.v1'
+export const desktopTaskbarPinnedStorageKey = 'buckyos.desktop.taskbar-pinned.v1'
+/** v2: the default pins became MessageHub, AI Workspace, HomeStation and AI Center. */
+export const desktopTaskbarAppsStorageKey = 'buckyos.desktop.taskbar-apps.v2'
 
-export function layoutStorageKey(formFactor: FormFactor) {
-  return `buckyos.layout.${formFactor}.v1`
+export function layoutStorageKey(formFactor: FormFactor, userId: string) {
+  return `buckyos.layout.${formFactor}.v4.${encodeURIComponent(userId)}`
+}
+
+export function deadZoneStorageKey(formFactor: FormFactor) {
+  return `buckyos.dead-zone.${formFactor}.v1`
+}
+
+export function readDeviceDeadZone(formFactor: FormFactor): DeadZone | undefined {
+  return readJson<DeadZone>(deadZoneStorageKey(formFactor))
+    ?? readJson<LayoutState>(`buckyos.layout.${formFactor}.v3`)?.deadZone
 }
 
 // ---------------------------------------------------------------------------
@@ -126,38 +136,6 @@ export function readWindowAppearancePreferences(): WindowAppearancePreferences {
 }
 
 // ---------------------------------------------------------------------------
-// Dead-zone migration
-// ---------------------------------------------------------------------------
-
-function legacyDeadZone(formFactor: FormFactor): DeadZone {
-  return formFactor === 'desktop'
-    ? { top: 64, bottom: 24, left: 20, right: 20 }
-    : { top: 52, bottom: 20, left: 12, right: 12 }
-}
-
-function matchesDeadZone(
-  target: DeadZone | undefined,
-  expected: DeadZone,
-) {
-  return (
-    target?.top === expected.top &&
-    target?.bottom === expected.bottom &&
-    target?.left === expected.left &&
-    target?.right === expected.right
-  )
-}
-
-export function migrateDeadZone(
-  layout: LayoutState,
-  formFactor: FormFactor,
-): LayoutState {
-  if (!matchesDeadZone(layout.deadZone, legacyDeadZone(formFactor))) {
-    return layout
-  }
-  return { ...layout, deadZone: { ...defaultDeadZone } }
-}
-
-// ---------------------------------------------------------------------------
 // Grid spec helpers
 // ---------------------------------------------------------------------------
 
@@ -214,7 +192,9 @@ export function rowsForHeight(
   isMobile: boolean,
 ): number {
   const slotH = isMobile ? densityRowHeight[density] : desktopFixedRowHeight[density]
-  return Math.max(1, Math.floor((height + GRID_GAP) / (slotH + GRID_GAP)))
+  const rows = Math.max(1, Math.floor((height + GRID_GAP) / (slotH + GRID_GAP)))
+  if (isMobile && density !== 'large' && rows < 5 && stretchedRowHeight(height, 5) >= 90) return 5
+  return rows
 }
 
 /**
@@ -309,47 +289,96 @@ export function getMaxUsedSlot(
 ): number {
   let maxSlot = -1
   for (const item of page.items) {
-    if (item.slotIndex !== undefined) {
-      // Use slotIndex directly (new model)
-      const endSlot = item.slotIndex + (item.w - 1) * (order === 'col-major' ? rows : 1)
-        + (item.h - 1) * (order === 'col-major' ? 1 : cols)
-      maxSlot = Math.max(maxSlot, endSlot)
-    } else if (item.x !== undefined && item.y !== undefined) {
-      // Fallback to x/y (legacy or derived)
+    if (item.x !== undefined && item.y !== undefined) {
+      // Always derive from x/y against the grid we are laying out for: a
+      // stored slotIndex may have been computed for a different row count
+      // (the store starts with a default grid before the container is
+      // measured) and would then point at the wrong cell.
       for (let dx = 0; dx < item.w; dx++) {
         for (let dy = 0; dy < item.h; dy++) {
           const slot = coordToSlot(item.x + dx, item.y + dy, cols, rows, order)
           maxSlot = Math.max(maxSlot, slot)
         }
       }
+    } else if (item.slotIndex !== undefined) {
+      const endSlot = item.slotIndex + (item.w - 1) * (order === 'col-major' ? rows : 1)
+        + (item.h - 1) * (order === 'col-major' ? 1 : cols)
+      maxSlot = Math.max(maxSlot, endSlot)
     }
   }
   return maxSlot
 }
 
 /**
- * Build a set of occupied slot indices for a page.
+ * Recompute `slotIndex` for every positioned item against the given grid.
+ * Returns the same object when nothing changed.
  */
-function getOccupiedSlots(
-  page: DesktopPageState,
+export function refreshSlotIndexes(
+  layout: LayoutState,
   cols: number,
   rows: number,
-  order: ScanOrder,
-  excludeId?: string,
-): Set<number> {
-  const occupied = new Set<number>()
-  const cap = pageCapacity(cols, rows)
-  for (const item of page.items) {
-    if (item.id === excludeId) continue
-    if (item.x === undefined || item.y === undefined) continue
-    for (let dx = 0; dx < item.w; dx++) {
-      for (let dy = 0; dy < item.h; dy++) {
-        const slot = coordToSlot(item.x + dx, item.y + dy, cols, rows, order)
-        if (slot < cap) occupied.add(slot)
-      }
-    }
+): LayoutState {
+  const order: ScanOrder = layout.formFactor === 'mobile' ? 'row-major' : 'col-major'
+  let anyChanged = false
+  const pages = layout.pages.map((page) => {
+    let pageChanged = false
+    const items = page.items.map((item) => {
+      if (item.x === undefined || item.y === undefined) return item
+      const slot = coordToSlot(item.x, item.y, cols, rows, order)
+      if (item.slotIndex === slot) return item
+      pageChanged = true
+      return { ...item, slotIndex: slot }
+    })
+    if (pageChanged) anyChanged = true
+    return pageChanged ? { ...page, items } : page
+  })
+  return anyChanged ? { ...layout, pages } : layout
+}
+
+/** Axis-aligned cell rectangle on the grid. */
+export interface GridRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export function rectsOverlap(a: GridRect, b: GridRect): boolean {
+  return !(
+    a.x + a.w <= b.x ||
+    b.x + b.w <= a.x ||
+    a.y + a.h <= b.y ||
+    b.y + b.h <= a.y
+  )
+}
+
+/** A resize handle: the edges it moves, -1 the left/top one, 1 the right/bottom one, 0 neither. */
+export interface ResizeEdges {
+  dx: -1 | 0 | 1
+  dy: -1 | 0 | 1
+}
+
+/**
+ * `start` with the edges of `edges` moved by `cols` × `rows` cells, kept within `min`/`max` and the grid. A moved
+ * left or top edge keeps the opposite edge where it was.
+ */
+export function resizeGridRect(
+  start: GridRect,
+  edges: ResizeEdges,
+  delta: { cols: number; rows: number },
+  limits: { min: { w: number; h: number }; max: { w: number; h: number } },
+  grid: { cols: number; rows: number },
+): GridRect {
+  const axis = (pos: number, size: number, edge: -1 | 0 | 1, by: number, min: number, max: number, extent: number) => {
+    if (edge === 0) return { pos, size }
+    // The room on the side that moves: up to the grid's far edge, or back to its start.
+    const room = edge === 1 ? extent - pos : pos + size
+    const next = clamp(size + edge * by, Math.min(min, room), Math.min(max, room))
+    return { pos: edge === 1 ? pos : pos + size - next, size: next }
   }
-  return occupied
+  const x = axis(start.x, start.w, edges.dx, delta.cols, limits.min.w, limits.max.w, grid.cols)
+  const y = axis(start.y, start.h, edges.dy, delta.rows, limits.min.h, limits.max.h, grid.rows)
+  return { x: x.pos, y: y.pos, w: x.size, h: y.size }
 }
 
 // ---------------------------------------------------------------------------
@@ -400,10 +429,13 @@ export function findTailSlot(
 
   if (startSlot >= cap && w === 1 && h === 1) return null
 
-  // For 1×1 items, just convert startSlot
+  // For 1×1 items, take the first free slot from startSlot on. The tail is
+  // normally free by construction; the occupancy check only guards against
+  // inconsistent input (e.g. positions from a differently sized grid).
   if (w === 1 && h === 1) {
-    if (startSlot < cap) {
-      return slotToCoord(startSlot, cols, rows, scanOrder)
+    for (let slot = startSlot; slot < cap; slot++) {
+      const coord = slotToCoord(slot, cols, rows, scanOrder)
+      if (fits(page, coord.x, coord.y, 1, 1, cols, rows)) return coord
     }
     return null
   }
@@ -531,6 +563,30 @@ export function resolveLayout(
     const preferredPage = item.preferredPage ?? 0
     let placed = false
 
+    // The system info card's first automatic placement goes to the left column, below the widgets there.
+    // An item moved to a page by hand (`manual`) takes any free room on that page, like every other item.
+    if (
+      layout.formFactor === 'desktop' &&
+      item.type === 'widget' &&
+      item.widgetType === 'system-info' &&
+      (item.placementType ?? 'auto') === 'auto' &&
+      item.h <= rows &&
+      item.w <= cols
+    ) {
+      for (let pi = preferredPage; pi <= resolvedPages.length; pi++) {
+        const page = resolvedPages[pi] ?? { id: `${layout.formFactor}-page-${pi + 1}`, items: [] }
+        const bottom = Math.max(0, ...page.items.filter((other) => other.type === 'widget' && other.x === 0 && other.y !== undefined).map((other) => other.y! + other.h))
+        const y = Array.from({ length: Math.max(0, rows - item.h - bottom + 1) }, (_, offset) => bottom + offset)
+          .find((row) => fits(page, 0, row, item.w, item.h, cols, rows))
+        if (y === undefined) continue
+        if (!resolvedPages[pi]) resolvedPages.push(page)
+        page.items.push({ ...item, x: 0, y, slotIndex: coordToSlot(0, y, cols, rows, scanOrder), preferredPage: pi, placementType: item.placementType ?? 'auto' })
+        placed = true
+        break
+      }
+      if (placed) continue
+    }
+
     // Try from preferredPage onward
     for (let pi = preferredPage; pi < resolvedPages.length; pi++) {
       const slot = findTailSlot(resolvedPages[pi], item.w, item.h, cols, rows, scanOrder)
@@ -575,35 +631,65 @@ export function resolveLayout(
   return { ...layout, pages: resolvedPages }
 }
 
+export function keepUnshownPositions(
+  saved: LayoutState,
+  before: LayoutState,
+  after: DesktopPageState[],
+): DesktopPageState[] {
+  const rect = (item: LayoutItem, page: number) => `${page}:${item.x}:${item.y}:${item.w}:${item.h}`
+  const shown = new Map<string, string>()
+  before.pages.forEach((page, index) => page.items.forEach((item) => shown.set(item.id, rect(item, index))))
+  const kept = new Map<string, { page: number; item: LayoutItem }>()
+  saved.pages.forEach((page, index) => {
+    for (const item of page.items) {
+      if (item.x === undefined || item.y === undefined) continue
+      if (shown.get(item.id) !== rect(item, index)) kept.set(item.id, { page: index, item })
+    }
+  })
+  const pages = after.map((page) => ({ ...page, items: [] as LayoutItem[] }))
+  after.forEach((page, index) => {
+    for (const item of page.items) {
+      const keep = kept.get(item.id)
+      if (!keep || shown.get(item.id) !== rect(item, index)) {
+        pages[index].items.push(item)
+        continue
+      }
+      while (pages.length <= keep.page) pages.push({ id: `${saved.formFactor}-page-${pages.length + 1}`, items: [] })
+      pages[keep.page].items.push({ ...item, x: keep.item.x, y: keep.item.y, slotIndex: keep.item.slotIndex, preferredPage: keep.item.preferredPage, placementType: keep.item.placementType })
+    }
+  })
+  return pages
+}
+
 // ---------------------------------------------------------------------------
 // Drag collision helpers
 // ---------------------------------------------------------------------------
 
 /**
- * Find the nearest empty slot to `targetSlot` on the same page.
- * Search by Manhattan distance, with tie-break favoring the scan-order direction
- * (column-major: prefer below; row-major: prefer right).
+ * Find the nearest position where a `size`-shaped rect fully fits on the
+ * grid without overlapping any rect in `blocked`.
  *
- * Returns the (x, y) of the nearest empty slot, or null if page is full.
+ * Nearest by Manhattan distance from `from` (the displaced item's current
+ * top-left), tie-break by scan-order slot index.
  */
-export function findNearestEmptySlot(
-  page: DesktopPageState,
-  targetX: number,
-  targetY: number,
+export function findNearestFittingRect(
+  from: { x: number; y: number },
+  size: { w: number; h: number },
+  blocked: GridRect[],
   cols: number,
   rows: number,
   order: ScanOrder,
-  excludeId?: string,
 ): { x: number; y: number } | null {
-  const occupied = getOccupiedSlots(page, cols, rows, order, excludeId)
   const cap = pageCapacity(cols, rows)
 
   let best: { x: number; y: number; dist: number; slot: number } | null = null
 
   for (let slot = 0; slot < cap; slot++) {
-    if (occupied.has(slot)) continue
     const coord = slotToCoord(slot, cols, rows, order)
-    const dist = Math.abs(coord.x - targetX) + Math.abs(coord.y - targetY)
+    if (coord.x + size.w > cols || coord.y + size.h > rows) continue
+    const rect: GridRect = { x: coord.x, y: coord.y, w: size.w, h: size.h }
+    if (blocked.some((b) => rectsOverlap(rect, b))) continue
+    const dist = Math.abs(coord.x - from.x) + Math.abs(coord.y - from.y)
     if (!best || dist < best.dist || (dist === best.dist && slot < best.slot)) {
       best = { x: coord.x, y: coord.y, dist, slot }
     }
@@ -687,95 +773,138 @@ export function reorderWithinPage(
 }
 
 /**
- * Check if a page is full (all slots occupied).
+ * Apply drag collision rules to a single page after a drop.
+ *
+ * 1. **Empty target footprint** → place the dragged item directly.
+ * 2. **Occupied** → bump EVERY overlapped item to the nearest position
+ *    where its full w×h footprint fits: never inside the dragged item's
+ *    new footprint, never overlapping stationary or already-bumped items,
+ *    never out of bounds. Displacement stays on the same page.
+ * 3. **Nothing fits** → same-page reorder when dragged item and all
+ *    positioned items are 1×1 (classic full icon page), otherwise revert
+ *    the drop (page returned unchanged).
  */
-export function isPageFull(
+export function applyDragCollision(
   page: DesktopPageState,
+  oldItem: { i: string; x: number; y: number; w: number; h: number } | null,
+  newItem: { i: string; x: number; y: number; w: number; h: number },
   cols: number,
   rows: number,
   order: ScanOrder,
-): boolean {
-  const occupied = getOccupiedSlots(page, cols, rows, order)
-  return occupied.size >= pageCapacity(cols, rows)
-}
-
-// ---------------------------------------------------------------------------
-// Layout sanitisation & reconciliation
-// ---------------------------------------------------------------------------
-
-export function sanitizeLayoutForApps(
-  layout: LayoutState,
-  apps: DesktopAppItem[],
-): LayoutState {
-  const launcherAppIds = new Set(
-    apps.filter((app) => isLauncherApp(app)).map((app) => app.id),
-  )
-  return {
-    ...layout,
-    pages: layout.pages.map((page) => ({
-      ...page,
-      items: page.items.filter(
-        (item) => item.type === 'widget' || launcherAppIds.has(item.appId),
-      ),
-    })),
+): DesktopPageState {
+  const targetSlot = coordToSlot(newItem.x, newItem.y, cols, rows, order)
+  const newRect: GridRect = {
+    x: newItem.x,
+    y: newItem.y,
+    w: newItem.w,
+    h: newItem.h,
   }
-}
 
-export function reconcileLayoutWithDefaultApps(
-  layout: LayoutState,
-  defaultLayout: LayoutState,
-  apps: DesktopAppItem[],
-  formFactor: FormFactor,
-): LayoutState {
-  const sanitizedLayout = sanitizeLayoutForApps(layout, apps)
-  const launcherAppIds = new Set(
-    apps.filter((app) => isLauncherApp(app)).map((app) => app.id),
-  )
-  const existingAppIds = new Set(
-    sanitizedLayout.pages.flatMap((page) =>
-      page.items.flatMap((item) => (item.type === 'app' ? [item.appId] : [])),
-    ),
-  )
-
-  const newItems: LayoutItem[] = []
-  let nextSeq = sanitizedLayout.pages.reduce(
-    (max, page) => Math.max(max, ...page.items.map((i) => i.seq ?? 0)),
-    0,
-  ) + 1
-
-  defaultLayout.pages.forEach((defaultPage) => {
-    defaultPage.items.forEach((item) => {
-      if (
-        item.type !== 'app' ||
-        !launcherAppIds.has(item.appId) ||
-        existingAppIds.has(item.appId)
-      ) {
-        return
-      }
-      newItems.push({
-        ...item,
-        x: undefined,
-        y: undefined,
-        slotIndex: undefined,
-        placementType: 'auto',
-        seq: nextSeq++,
-      })
-      existingAppIds.add(item.appId)
-    })
+  // A resize drops the item with a new size; a move with the one it has.
+  const placeDragged = (item: LayoutItem): LayoutItem => ({
+    ...item,
+    x: newItem.x,
+    y: newItem.y,
+    w: newItem.w,
+    h: newItem.h,
+    slotIndex: targetSlot,
+    placementType: 'manual' as PlacementType,
   })
 
-  if (newItems.length === 0) return sanitizedLayout
+  const occupants = page.items.filter(
+    (item) =>
+      item.id !== newItem.i &&
+      item.x !== undefined &&
+      item.y !== undefined &&
+      rectsOverlap(newRect, { x: item.x, y: item.y, w: item.w, h: item.h }),
+  )
 
-  const pages = sanitizedLayout.pages.map((page) => ({
-    ...page,
-    items: [...page.items],
-  }))
-  if (pages.length === 0) {
-    pages.push({ id: `${formFactor}-page-1`, items: [] })
+  // Rule 1: empty footprint → place directly
+  if (occupants.length === 0) {
+    return {
+      ...page,
+      items: page.items.map((item) =>
+        item.id === newItem.i ? placeDragged(item) : item,
+      ),
+    }
   }
-  pages[pages.length - 1].items.push(...newItems)
-  return { ...sanitizedLayout, pages }
+
+  // Rule 2: bump every occupant to the nearest fitting spot.
+  // Blocked cells = dragged item's new footprint + stationary items +
+  // occupants already bumped this pass. Occupants' own old cells are NOT
+  // blocked — they are all guaranteed to move (or the whole drop reverts).
+  const occupantIds = new Set(occupants.map((occ) => occ.id))
+  const blocked: GridRect[] = [newRect]
+  for (const item of page.items) {
+    if (item.id === newItem.i || occupantIds.has(item.id)) continue
+    if (item.x === undefined || item.y === undefined) continue
+    blocked.push({ x: item.x, y: item.y, w: item.w, h: item.h })
+  }
+
+  const bumpTargets = new Map<string, { x: number; y: number }>()
+  const sortedOccupants = [...occupants].sort(
+    (a, b) =>
+      coordToSlot(a.x!, a.y!, cols, rows, order) -
+      coordToSlot(b.x!, b.y!, cols, rows, order),
+  )
+  let allPlaced = true
+  for (const occ of sortedOccupants) {
+    const spot = findNearestFittingRect(
+      { x: occ.x!, y: occ.y! },
+      { w: occ.w, h: occ.h },
+      blocked,
+      cols,
+      rows,
+      order,
+    )
+    if (!spot) {
+      allPlaced = false
+      break
+    }
+    bumpTargets.set(occ.id, spot)
+    blocked.push({ x: spot.x, y: spot.y, w: occ.w, h: occ.h })
+  }
+
+  if (allPlaced) {
+    return {
+      ...page,
+      items: page.items.map((item) => {
+        if (item.id === newItem.i) return placeDragged(item)
+        const spot = bumpTargets.get(item.id)
+        if (!spot) return item
+        return {
+          ...item,
+          x: spot.x,
+          y: spot.y,
+          slotIndex: coordToSlot(spot.x, spot.y, cols, rows, order),
+          placementType: 'manual' as PlacementType,
+        }
+      }),
+    }
+  }
+
+  // Rule 3: reorder only in the all-1×1 world; otherwise revert the drop.
+  const sourceSlot = oldItem
+    ? coordToSlot(oldItem.x, oldItem.y, cols, rows, order)
+    : undefined
+  const all1x1 =
+    newItem.w === 1 &&
+    newItem.h === 1 &&
+    page.items.every(
+      (item) =>
+        (item.w === 1 && item.h === 1) ||
+        item.x === undefined ||
+        item.y === undefined,
+    )
+  if (sourceSlot !== undefined && all1x1) {
+    return reorderWithinPage(page, sourceSlot, targetSlot, cols, rows, order)
+  }
+  return page
 }
+
+// ---------------------------------------------------------------------------
+// Lookup
+// ---------------------------------------------------------------------------
 
 export function getPageIndex(layoutState: LayoutState, itemId: string) {
   return layoutState.pages.findIndex((page) =>
@@ -825,40 +954,3 @@ export function normalizeViewportProgress(
 }
 
 export const desktopMinCanvasSize = { width: 960, height: 720 }
-
-// ---------------------------------------------------------------------------
-// Slot sync: ensure slotIndex is populated from x/y (migration helper)
-// ---------------------------------------------------------------------------
-
-/**
- * Migrate a layout so that every positioned item has a slotIndex and seq.
- * Used when loading layouts that predate the slot-based model.
- */
-export function migrateToSlotModel(
-  layout: LayoutState,
-  cols: number,
-  rows: number,
-): LayoutState {
-  const order: ScanOrder = layout.formFactor === 'mobile' ? 'row-major' : 'col-major'
-  let globalSeq = 0
-
-  const pages = layout.pages.map((page, pageIdx) => ({
-    ...page,
-    items: page.items.map((item) => {
-      const needsSlot = item.slotIndex === undefined && item.x !== undefined && item.y !== undefined
-      const needsSeq = item.seq === undefined
-      if (!needsSlot && !needsSeq) return item
-      return {
-        ...item,
-        slotIndex: needsSlot
-          ? coordToSlot(item.x!, item.y!, cols, rows, order)
-          : item.slotIndex,
-        preferredPage: item.preferredPage ?? pageIdx,
-        placementType: item.placementType ?? ('manual' as PlacementType),
-        seq: needsSeq ? globalSeq++ : item.seq,
-      }
-    }),
-  }))
-
-  return { ...layout, pages }
-}

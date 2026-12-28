@@ -1,0 +1,16 @@
+{
+  "format": "buckyos.aicc.provider-rules-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "provider_profile_id": "vllm-omni",
+  "model_driver_overrides": {
+    "Qwen/Qwen3-TTS-12Hz-1.7B-Base": "qwen/qwen3-tts-12hz-1.7b-base",
+    "Qwen/Qwen3-TTS-12Hz-0.6B-Base": "qwen/qwen3-tts-12hz-0.6b-base"
+  },
+  "models": [
+    { "id": "Qwen/Qwen3-TTS-12Hz-1.7B-Base", "operations": { "audio.tts": "audio.speech" } },
+    { "id": "Qwen/Qwen3-TTS-12Hz-0.6B-Base", "operations": { "audio.tts": "audio.speech" } }
+  ],
+  "patterns": [],
+  "variants": []
+}

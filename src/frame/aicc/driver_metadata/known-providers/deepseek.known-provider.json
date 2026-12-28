@@ -1,0 +1,34 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "catalog_id": "deepseek",
+  "providers": [
+    {
+      "provider_profile_id": "deepseek",
+      "display_name": "DeepSeek",
+      "base_url": "https://api.deepseek.com",
+      "protocol_adapter_id": "openai-responses",
+      "state_namespace": "deepseek",
+      "discovery_behavior_id": "standard-models",
+      "provider_rules_id": "deepseek",
+      "credential": { "kind": "bearer" },
+      "connection": {
+        "region": { "mode": "unsupported" },
+        "workspace": { "mode": "unsupported" },
+        "account": { "mode": "unsupported" }
+      },
+      "ui_hints": {
+        "balance_url": "https://platform.deepseek.com/top_up",
+        "credential_label": "API key",
+        "credential_type": "bearer",
+        "instance_fields": {
+          "default_base_url": "https://api.deepseek.com",
+          "region": { "mode": "unsupported" },
+          "workspace": { "mode": "unsupported" },
+          "account": { "mode": "unsupported" }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "app_did": "did:bns:qwen3-embedding-0-6b-q8-0.buckyos",
+  "app_doc": {
+    "schema_version": 1,
+    "doc_type": "app",
+    "did": "did:bns:qwen3-embedding-0-6b-q8-0.buckyos",
+    "name": "qwen3-embedding-0-6b-q8-0",
+    "version": "1.0.0",
+    "app_type": "model",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "controller": "did:bns:buckyos",
+    "create_time": 1796256000,
+    "last_update_time": 1796256000,
+    "exp": 1953936000,
+    "categories": [
+      "model"
+    ],
+    "pkg_list": {
+      "model": {
+        "pkg_id": "all.model.qwen3-embedding-0-6b-q8-0.buckyos.bns.did#1.0.0",
+        "pkg_objid": "pkg:3e07fc655fe5adbefc33a651a3dae5c7b917528efcdb43e8ad4112e802819e4f",
+        "source_url": "https://aimeta.buckyos.org/ndn/pkg:3e07fc655fe5adbefc33a651a3dae5c7b917528efcdb43e8ad4112e802819e4f",
+        "selector": {},
+        "required": true
+      }
+    },
+    "show_name": "Qwen3 Embedding 0.6B (Q8_0)",
+    "selector_type": "single",
+    "service_config_tips": {}
+  },
+  "package_meta": {
+    "name": "all.model.qwen3-embedding-0-6b-q8-0.buckyos.bns.did",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "create_time": 1796256000,
+    "last_update_time": 1796256000,
+    "size": 639150592,
+    "content": "cydir:4025c5175ecb6893977b84c1847a5708575edcb7afff21c40ce12b10d240299c",
+    "version": "1.0.0",
+    "model": {
+      "schema": "buckyos.model/1",
+      "catalog": {
+        "driver": "qwen",
+        "id": "qwen3-embedding-0.6b"
+      },
+      "variant": "q8_0",
+      "format": "gguf",
+      "mode": "embedding",
+      "files": [
+        {
+          "role": "model",
+          "name": "Qwen3-Embedding-0.6B-Q8_0.gguf"
+        }
+      ],
+      "mem_mb": {
+        "base": 750,
+        "per_1k_ctx": 110
+      },
+      "defaults": {
+        "ctx_size": 8192,
+        "parallel": 1
+      },
+      "license": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0"
+      },
+      "upstream": [
+        {
+          "name": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+          "url": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf",
+          "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+          "size": 639150592
+        }
+      ],
+      "origin": "Qwen/Qwen3-Embedding-0.6B-GGUF@370f27d7 (official GGUF by Qwen); Apache-2.0"
+    }
+  }
+}

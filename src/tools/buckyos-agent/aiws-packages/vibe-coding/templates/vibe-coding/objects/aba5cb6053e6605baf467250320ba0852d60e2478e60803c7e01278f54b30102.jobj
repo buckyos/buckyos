@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"code","width":90},{"field_id":"round","width":60},{"field_id":"result","width":100},{"field_id":"head","width":150},{"field_id":"at","width":130},{"field_id":"report","width":280}],"source_ref":{"entity_id":"reviews-data","version":{"mode":"live_head"}},"title":"审查记录","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

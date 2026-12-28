@@ -1,0 +1,15 @@
+{
+  "input": {
+    "REQ": {
+      "target": {
+        "type": "domain",
+        "host": "othertest.buckyos.io",
+        "port": "80"
+      }
+    }
+  },
+  "id": "server:cross_zone_socks:main",
+  "output": [
+    "REQ"
+  ]
+}

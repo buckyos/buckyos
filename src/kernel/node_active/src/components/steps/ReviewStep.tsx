@@ -2,251 +2,231 @@ import {
   Alert,
   Box,
   Button,
-  Chip,
-  CircularProgress,
-  IconButton,
-  Snackbar,
+  Checkbox,
+  FormControlLabel,
+  MenuItem,
   Stack,
   TextField,
   Typography,
 } from "@mui/material";
-import { CheckCircleRounded, ContentCopyRounded, LaunchRounded, DnsRounded, WarningRounded } from "@mui/icons-material";
-import { useEffect, useMemo, useState } from "react";
+import { MutableRefObject, ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { GatewayType, WizardData } from "../../types";
-import { do_active, do_active_by_wallet, generate_zone_txt_records, get_net_id_by_gateway_type, SN_BASE_HOST, SN_API_URL,SN_HOST, WEB3_BASE_HOST } from "../../../active_lib";
-import { copyTextToClipboard } from "../../utils/clipboard";
+import {
+  activateNode,
+  deriveActiveNames,
+  deriveDomainSetup,
+  deriveGatewayTopology,
+  type SignedActivation,
+} from "../../../active_lib";
+import { activeErrorOf, certificateUntrusted, checkItemsOf } from "../../domain";
+import { errorText, type ErrorText } from "../../errors";
+import { CheckItem, GatewayType, RelayRegionOutcome, WizardData } from "../../types";
+import type { UpdateWizard } from "../ActiveWizard";
+import { UntrustedImpact } from "../domain/CertificatePanel";
+import CheckList from "../domain/CheckList";
+import { ErrorAlert, Lead, LoadingOrb, StatusLine, StepActions, mono } from "../ui";
+
+export type Activated = {
+  accessHostname: string;
+  zoneDid: string;
+  activatedAt: number;
+  /** The relay the region chosen asked for, when one was asked for. */
+  relayRegion: RelayRegionOutcome | null;
+};
 
 type Props = {
   wizardData: WizardData;
-  onUpdate: (data: Partial<WizardData>) => void;
-  onActivated: (targetUrl: string) => void;
+  onUpdate: UpdateWizard;
+  onActivated: (activated: Activated) => void;
   onBack: () => void;
   isWalletRuntime: boolean;
+  /** Survives going back to another step, so a wallet is not asked to sign the same documents again. */
+  signed: MutableRefObject<SignedActivation | null>;
 };
 
-const ReviewStep = ({ wizardData, onActivated, onBack, isWalletRuntime }: Props) => {
+const ReviewStep = ({ wizardData, onUpdate, onActivated, onBack, isWalletRuntime, signed }: Props) => {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const requiresDnsTxt = useMemo(
-    () => wizardData.gatewy_type === GatewayType.WAN && wizardData.use_self_domain,
-    [wizardData.gatewy_type, wizardData.use_self_domain]
-  );
-  const [dnsReady, setDnsReady] = useState(!requiresDnsTxt );
-  const [dnsRecords, setDnsRecords] = useState<Array<{ key: string; value: string }>>(
-     []
-  );
-  const [dnsLoading, setDnsLoading] = useState(false);
-  const [copyFeedback, setCopyFeedback] = useState<{
-    open: boolean;
-    severity: "success" | "error";
-    message: string;
-  }>({
-    open: false,
-    severity: "success",
-    message: "",
-  });
+  const [error, setError] = useState<ErrorText | null>(null);
+  const [failedItems, setFailedItems] = useState<CheckItem[]>([]);
+  const names = wizardData.owner_document ? deriveActiveNames(wizardData) : null;
+  const topology = deriveGatewayTopology(wizardData);
+  const setup = deriveDomainSetup(wizardData);
 
-  useEffect(() => {
-    setDnsReady(!requiresDnsTxt);
-    setDnsRecords([]);
-  }, [requiresDnsTxt]);
-
-  const targetHost = wizardData.use_self_domain
-    ? wizardData.self_domain
-    : `${wizardData.sn_user_name}.${WEB3_BASE_HOST}`;
-
-  const targetUrl = targetHost ? `https://${targetHost}` : "";
-
-  const copyKey = async () => {
-    const key = wizardData.owner_private_key as string;
-    if (!key) {
-      return;
-    }
-
-    const copied = await copyTextToClipboard(key);
-    setCopyFeedback({
-      open: true,
-      severity: copied ? "success" : "error",
-      message: copied
-        ? t("success_copied")
-        : t("error_copy_failed", "Copy failed. Please copy it manually."),
-    });
-  };
-
-  const handleActivate = async () => {
-    setError("");
-    if (requiresDnsTxt && !dnsReady) {
-      setError(t("error_generate_txt_records_failed") || "DNS record not ready");
-      return;
-    }
+  const activate = async () => {
+    setError(null);
+    setFailedItems([]);
     setLoading(true);
     try {
-      const ok = isWalletRuntime ? await do_active_by_wallet(wizardData) : await do_active(wizardData);
-      if (ok) {
-        onActivated(targetUrl);
-      } else {
-        setError(t("error_activation_failed") || "Activation failed");
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(`${t("error_activation_failed") || "Activation failed"} ${msg}`);
+      const result = await activateNode(wizardData, signed);
+      onUpdate({
+        sn_access_token: null,
+        sn_access_token_at: null,
+        sn_refresh_token: null,
+        admin_password_hash: "",
+        device_private_key: "",
+        web_owner_material: null,
+      });
+      onActivated({ ...result, activatedAt: Date.now() });
+    } catch (cause) {
+      setFailedItems(
+        checkItemsOf(activeErrorOf(cause)?.detail ?? "").filter(
+          (item) => item.status === "fail" || item.status === "waiting",
+        ),
+      );
+      setError(errorText(t, cause));
     } finally {
       setLoading(false);
     }
   };
 
-  const buildDnsRecord = async () => {
-    setError("");
+  if (!names || !wizardData.owner_document) {
+    return <Alert severity="error">{t("wallet_info_incomplete")}</Alert>;
+  }
 
-    if (!wizardData.is_wallet_runtime && !wizardData.owner_private_key) {
-      setError(t("error_private_key_not_ready") || "Private key missing");
-      return;
-    }
-    setDnsLoading(true);
-    try {
-      const netid = get_net_id_by_gateway_type(wizardData.gatewy_type, wizardData.port_mapping_mode);
-      const result = await generate_zone_txt_records(
-        SN_HOST,
-        wizardData.owner_public_key,
-        wizardData.owner_private_key,
-        wizardData.device_public_key,
-        netid,
-        wizardData.rtcp_port,
-        wizardData.is_wallet_runtime
-      );
-      if (!result) {
-        throw new Error("No TXT records returned");
-      }
-      const records = Object.entries(result).map(([key, value]) => ({
-        key,
-        value: typeof value === "string" ? value : JSON.stringify(value),
-      }));
+  const gatewayTitle =
+    wizardData.gatewy_type === GatewayType.WAN
+      ? t("gateway_public_ip_title")
+      : wizardData.gatewy_type === GatewayType.PortForward
+        ? t("gateway_direct_title")
+        : t("gateway_sn_relay_title");
+  const gatewayDetail =
+    topology.net_id === "portmap"
+      ? `RTCP ${topology.rtcp_port}`
+      : topology.public_ips.length > 0
+        ? topology.public_ips.join(", ")
+        : "";
 
-      setDnsRecords(records);
-      setDnsReady(true);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(`${t("error_generate_txt_records_failed") || "Failed to generate TXT"} ${msg}`);
-      setDnsReady(false);
-    } finally {
-      setDnsLoading(false);
-    }
-  };
+  // Identifiers (DIDs, host names) are set in mono; words stay in the interface font.
+  const rows: Array<{ label: ReactNode; value: ReactNode; detail?: ReactNode; mono?: boolean }> = [
+    { label: t("review_owner_did"), value: names.owner_did, mono: true },
+    { label: t("review_zone_did"), value: names.zone_did, mono: true },
+    { label: t("access_domain"), value: names.access_hostname, mono: true },
+    ...(setup
+      ? [
+          { label: t("domain_mode_title"), value: t(`mode_${setup.mode}`) },
+          { label: t("cert_source_title"), value: t(`cert_source_${setup.certificate}`) },
+        ]
+      : []),
+    { label: t("review_gateway"), value: gatewayTitle, detail: gatewayDetail },
+    ...(wizardData.selected_region
+      ? [
+          {
+            label: t("region_probe_title"),
+            value: t(`region_name_${wizardData.selected_region}`, { defaultValue: wizardData.selected_region }),
+          },
+        ]
+      : []),
+    { label: t("review_bns_name"), value: names.bns_publish_name, mono: true },
+  ];
 
   return (
     <Stack spacing={3}>
-
-      <Alert icon={<CheckCircleRounded />} severity="info">
-        {wizardData.use_self_domain ? (
-          <span>
-            {t("access_domain")}: <strong>{targetHost || t("domain_placeholder")}</strong>
-          </span>
-        ) : (
-          <span>
-            {t("access_domain")}: <strong>{targetHost || t("domain_format")}</strong>
-          </span>
-        )}
-      </Alert>
-      <Stack direction="row" spacing={1} flexWrap="wrap">
-        <Chip label={wizardData.gatewy_type} color="primary" />
-        <Chip
-          label={wizardData.use_self_domain ? t("use_own_domain") : t("use_buckyos_domain")}
-          color="secondary"
-        />
-      </Stack>
-
-      {wizardData.use_self_domain && wizardData.gatewy_type !== GatewayType.WAN && (
-        <>
-          <Alert icon={<DnsRounded />} severity="info">
-            {t("dns_ns_record", { sn_host_base: SN_BASE_HOST })}
-          </Alert>
-          <Typography fontWeight={700}>{t("dns_txt_records_title")}</Typography>
-        </>
-      )}
-
-      {requiresDnsTxt && (
-        <Stack spacing={1.5}>
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems="center">
-            <Button variant="outlined" onClick={buildDnsRecord} disabled={dnsLoading}>
-              {dnsLoading ? t("generating_txt_records") : t("generate_txt_records_button")}
-            </Button>
-            <Alert icon={<WarningRounded />} severity="warning">
-              {t("dns_config_txt_tips")}
-            </Alert>
-          </Stack>
-          
-          {dnsRecords.map((rec) => (
-            <TextField
-              key={rec.key}
-              label={`${rec.key}`}
-              value={`${rec.key}=${rec.value};`}
-              InputProps={{ readOnly: true }}
-              multiline
-              minRows={2}
-            />
-          ))}
-        </Stack>
-      )}
-
-      {!wizardData.is_wallet_runtime && (
-        <Stack spacing={1}>
-          <Typography fontWeight={700}>{t("owner_private_key")}</Typography>
-          <TextField
-            value={wizardData.owner_private_key as string}
-            multiline
-            minRows={4}
-            InputProps={{
-              readOnly: true,
-              endAdornment: (
-                <IconButton onClick={copyKey} aria-label="copy private key">
-                  <ContentCopyRounded />
-                </IconButton>
-              ),
+      <Lead>{t(isWalletRuntime ? "wallet_signing_review" : "web_signing_review")}</Lead>
+      <Box component="dl" sx={{ m: 0, borderRadius: "12px", border: "1px solid var(--cp-border)", overflow: "hidden" }}>
+        {rows.map((row, index) => (
+          <Box
+            key={index}
+            sx={{
+              display: "grid",
+              gridTemplateColumns: { xs: "1fr", sm: "180px minmax(0, 1fr)" },
+              alignItems: "baseline",
+              columnGap: 2,
+              rowGap: 0.5,
+              px: 2,
+              py: 1.5,
+              borderTop: index === 0 ? "none" : "1px solid var(--cp-border)",
             }}
-          />
-          <Alert severity="warning">
-            <Typography variant="body2">{t("private_key_warning1")}</Typography>
-            <Typography variant="body2">{t("private_key_warning2")}</Typography>
-            <Typography variant="body2">{t("private_key_warning3")}</Typography>
-          </Alert>
+          >
+            <Typography component="dt" variant="body2" color="text.secondary">
+              {row.label}
+            </Typography>
+            <Box component="dd" sx={{ m: 0, minWidth: 0 }}>
+              <Typography
+                variant="body2"
+                sx={{ ...(row.mono ? { ...mono, fontSize: 13 } : {}), overflowWrap: "anywhere" }}
+              >
+                {row.value}
+              </Typography>
+              {row.detail ? (
+                <Typography variant="caption" color="text.secondary" sx={{ ...mono, display: "block" }}>
+                  {row.detail}
+                </Typography>
+              ) : null}
+            </Box>
+          </Box>
+        ))}
+      </Box>
+      {certificateUntrusted(wizardData) && (
+        <Alert severity="warning">
+          {t("cert_untrusted_title")}
+          <UntrustedImpact />
+        </Alert>
+      )}
+      {wizardData.host_accounts.length > 0 && (
+        <Stack spacing={1.5}>
+          <TextField
+            select
+            label={t("host_account_label")}
+            helperText={t("host_account_hint")}
+            value={wizardData.host_account}
+            disabled={loading}
+            onChange={(event) => onUpdate({ host_account: event.target.value })}
+            SelectProps={{ displayEmpty: true }}
+            InputLabelProps={{ shrink: true }}
+          >
+            <MenuItem value="">{t("host_account_none")}</MenuItem>
+            {wizardData.host_accounts.map((account) => (
+              <MenuItem key={account} value={account} sx={{ fontFamily: "var(--cp-font-mono)", fontSize: 13 }}>
+                {account}
+              </MenuItem>
+            ))}
+          </TextField>
+          {wizardData.host_account === "root" && <Alert severity="warning">{t("host_account_root_warning")}</Alert>}
         </Stack>
       )}
-
-      {error && <Alert severity="error">{error}</Alert>}
-
-      <Stack direction="row" justifyContent="space-between" spacing={1.5} flexWrap="wrap" alignItems="center">
-        <Button variant="text" onClick={onBack}>
-          {t("back_button")}
-        </Button>
+      {!isWalletRuntime && wizardData.web_owner_material && (
+        <Stack spacing={1.5}>
+          <FormControlLabel
+            control={
+              <Checkbox
+                size="small"
+                checked={wizardData.save_owner_mnemonic}
+                disabled={loading}
+                onChange={(event) => onUpdate({ save_owner_mnemonic: event.target.checked })}
+              />
+            }
+            label={<Typography variant="body2">{t("save_mnemonic_label")}</Typography>}
+          />
+          {wizardData.save_owner_mnemonic && <Alert severity="warning">{t("save_mnemonic_warning")}</Alert>}
+        </Stack>
+      )}
+      {loading && (
+        <StatusLine tone="accent" live>
+          {t(setup?.certificate === "acme" ? "activating_hint_challenge" : "activating_hint")}
+        </StatusLine>
+      )}
+      {error && <ErrorAlert {...error} />}
+      {failedItems.length > 0 && <CheckList items={failedItems} />}
+      <StepActions
+        back={
+          <Button variant="text" onClick={onBack} disabled={loading}>
+            {t("back_button")}
+          </Button>
+        }
+      >
         <Button
           variant="contained"
           size="large"
-          onClick={handleActivate}
-          endIcon={!loading ? <LaunchRounded /> : undefined}
-          disabled={loading || (requiresDnsTxt && !dnsReady)}
-          sx={{ py: 1.15, minWidth: 160 }}
+          onClick={activate}
+          disabled={loading}
+          aria-busy={loading}
+          startIcon={loading ? <LoadingOrb size={16} decorative /> : undefined}
+          sx={{ minWidth: 120 }}
         >
-          {loading ? <CircularProgress size={20} /> : t("activate_button")}
+          {loading ? t("activating") : t("activate_button")}
         </Button>
-      </Stack>
-      <Snackbar
-        open={copyFeedback.open}
-        autoHideDuration={2500}
-        onClose={() => setCopyFeedback((prev) => ({ ...prev, open: false }))}
-        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
-      >
-        <Alert
-          onClose={() => setCopyFeedback((prev) => ({ ...prev, open: false }))}
-          severity={copyFeedback.severity}
-          variant="filled"
-          sx={{ width: "100%" }}
-        >
-          {copyFeedback.message}
-        </Alert>
-      </Snackbar>
-
+      </StepActions>
     </Stack>
   );
 };

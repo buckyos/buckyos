@@ -1,0 +1,1177 @@
+# Built-in Agent Tool 手册
+
+本文给出 OpenDAN 当前所有 builtin agent tool 的使用手册。每个工具按统一格式列出：
+
+1. **Prompt**：注入到 LLM `ToolSpec.description` 的提示词，以及 schema / usage（function calling 见到的内容）。
+2. **Bash 支持**：`CallingConventions` 决定的入口（`BASH` / `ACTION` / `LLM`）。
+3. **CLI 命令解释 + 最常使用例子**：在 Session 的 bash 环境里如何调用。
+4. **可能的输出结果**：`AgentToolResult` 协议示例（参见 [agent_tool_result_protocol.md](agent_tool_result_protocol.md)）。
+
+> 输出协议固定字段：`agent_tool_protocol / status / cmd_name / cmd_args / title / summary / detail|output`，详细规则见协议文档。下文示例只展示 `detail` 关键字段，渲染压缩字段 `title` / `summary` 仅给出代表性写法。
+
+---
+
+## 环境变量契约
+
+所有 builtin agent tool（无论是 Session Exec Bin 里的 CLI 软链接，还是 `agent_tool <tool>` 全名调用）共享同一套**最小环境变量契约**。完整设计与推导规则见 [OpenDAN AgentTool 开发指南.md](OpenDAN%20AgentTool%20%E5%BC%80%E5%8F%91%E6%8C%87%E5%8D%97.md) 第 6 节，这里给出工具使用者视角的速查。
+
+### 生产契约（稳定，仅 4 个）
+
+| env | 必需 | 用途 | 缺失处理 |
+|-----|------|------|----------|
+| `OPENDAN_AGENT_ROOT` | 是 | 当前 Agent RootFS / state root（取代旧 `OPENDAN_AGENT_ENV`） | 生产报错；CLI dev 回退到当前 `cwd` |
+| `OPENDAN_SESSION_ID` | 是 | 当前 session id（不新增 `OPENDAN_AGENT_SESSIONID`） | 生产报错；CLI dev 回退到 `cli-session` |
+| `BUCKYOS_APPCLIENT_SESSION_TOKEN` | 是 | AgentTool 作为 AppClient 访问 BuckyOS runtime / kRPC 的 token | 需要 RPC 的工具报错；纯文件 dev 工具可不要求 |
+| `OPENDAN_TRACE_ID` | 否 | trace id / 日志关联 | 缺失时生成默认 trace |
+
+工具进程启动时由这 4 个变量构造统一的 `RuntimeContext`（`agent_tool::runtime_context`）。其余上下文一律**从 RuntimeContext 推导，不再通过 env 注入**：
+
+| 上下文 | 推导来源 |
+|--------|----------|
+| `agent_id` / app id | `<agent_root>/agent.toml` 的 `[identity]`，缺失时走 BuckyOS runtime / `app_instance_config` |
+| owner user id | 同上 |
+| session root | `<agent_root>/sessions/<session_id>/` |
+| behavior / step / wakeup | session state / last step record |
+| tool bin / session tool path | BuckyOS tools 路径规则 + `agent_id + session_id` |
+| memory / todo / workspace | Agent RootFS 固定目录规则（见 [Agent RootFS.md](../opendan/Agent%20RootFS.md)） |
+
+### Dev-only override（仅本地调试，不进生产契约）
+
+| env | 用途 |
+|-----|------|
+| `AGENT_MEMORY_ROOT` | 覆盖 memory root（否则用 `<agent_root>/memory/`） |
+| `OPENDAN_WORKFLOW_URL` / `WORKFLOW_SERVICE_URL` | 直连 workflow service |
+| `OPENDAN_TASK_MANAGER_URL` / `TASK_MANAGER_URL` | 直连 task-manager |
+| `OPENDAN_SESSION_TOKEN` / `SESSION_TOKEN` | dev 直连 RPC token |
+
+这些只在 dev 路径生效（cli_dev 的 `allow_dev_overrides()` / dcrontab 的 `allow_dev_env_overrides()` gate）；生产工具通过 Agent RootFS 路径和 BuckyOS runtime client 获取资源。
+
+### beta2.2 已移除的历史变量
+
+beta2.2 是 breaking-change 版本，下列旧上下文变量**已整体移除**，工具不再读取，命令行也不要再通过 `--agent-env` / `--session-id` / `--agent-id` 重复传：
+
+`OPENDAN_AGENT_ENV`、`OPENDAN_AGENT_ID`、`OPENDAN_AGENT_OWNER`、`OPENDAN_OWNER_USER_ID`、`BUCKYOS_OWNER_USER_ID`、`OPENDAN_AGENT_TOOL`、`OPENDAN_AGENT_BIN`、`OPENDAN_SESSION_TOOL_PATH`、`OPENDAN_BEHAVIOR`、`OPENDAN_STEP_IDX`、`OPENDAN_WAKEUP_ID`。
+
+> 注意：`OPENDAN_AGENT_ROOT=/tmp/foo` 这类任意 override 路径在没有 identity metadata 时 `identity = None`，工具不会静默向上扫目录或检查 `todo.db` / `worklog.db` 来猜身份。
+
+---
+
+## 0. 工具一览
+
+| Tool | 入口 | 主要用途 | 代码位置 |
+|---|---|---|---|
+| [`shell`](#1-shell) | bash / action / llm_tool_call | 执行 bash 命令 | `src/llm_bash.rs` |
+| [`read`](#2-read) | bash / action / llm_tool_call | 按 URI 读取（v2 Action） | `src/read_tool.rs` |
+| [`write_file`](#3-write_file) | action | 写文件 | `src/file_tools.rs` |
+| [`edit_file`](#4-edit_file) | action | 基于唯一字符串替换文件 | `src/file_tools.rs` |
+| [`read_file`](#5-read_file-legacy) | bash / llm_tool_call | legacy 文本读取，支持纯文本 stdout | `src/file_tools.rs` |
+| [`Glob`](#6-glob) | bash / llm_tool_call | 文件名 glob 匹配 | `src/glob_tool.rs` |
+| [`Grep`](#7-grep) | bash / llm_tool_call | ripgrep 内容搜索 | `src/grep_tool.rs` |
+| [`agent-session todo`](#8-agent-session-todo) | bash | Work Session 的 TodoList：串行 / 探索 Todo、Review | `lib_opendan/src/bin/xagent.rs`（数据模型 `agent_tool/src/todo_tools.rs`） |
+| [`get_session`](#10-get_session) | bash | 读 session 快照 | `src/lib.rs` |
+| `agent-session workspace` | bash | 登记、查询和维护长期 Workspace | `lib_opendan/src/bin/xagent.rs` |
+| `agent-session create-worksession --workspace <id>` | bash | 创建时固定 Workspace 绑定 | `lib_opendan/src/bin/xagent.rs` |
+| [`bind_external_workspace`](#13-bind_external_workspace) | bash | 注册外部 workspace | `src/lib.rs` |
+| [`list_external_workspaces`](#14-list_external_workspaces) | bash | 列出外部 workspace | `src/lib.rs` |
+| [`worklog_manage`](#15-worklog_manage) | bash | append-only 审计日志（不入 prompt） | `src/lib.rs` |
+| [`subscribe_event`](#16-subscribe_event) | llm_tool_call | 订阅 KEvent | `opendan/src/buildin_tool.rs` |
+| [`unsubscribe_event`](#17-unsubscribe_event) | llm_tool_call | 取消订阅 KEvent | `opendan/src/buildin_tool.rs` |
+| [`check_task`](#18-check_task) | CLI 伪工具 | 轮询 pending task | `agent_tool_cli_dev/src/lib.rs` |
+| [`cancel_task`](#19-cancel_task) | CLI 伪工具 | 取消 pending task | `agent_tool_cli_dev/src/lib.rs` |
+| [`finish_task`](#20-finish_task) | CLI 伪工具 | 结束 task（完成/失败） | `agent_tool_cli_dev/src/lib.rs` |
+| [`agent-memory`](#21-agent-memory) | CLI | 长期记忆 KV 存取 | `agent_tool_cli_dev/src/lib.rs` |
+
+CLI 伪工具不走 `AgentTool` trait 注册，只在 `agent_tool` 二进制内分发。`agent-memory` 是 CLI-only 子命令，没有对应的 `TypedTool` 注册。
+
+---
+
+## 1. `shell`
+
+### Prompt
+
+- `description`: `Run bash command at target node (bash -c $command)`
+- `args_schema`:
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "command": { "type": "string", "description": "shell command to execute" },
+      "target":  { "type": "string", "description": "MUST select known node. Blank = current environment." },
+      "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 600000, "description": "Execution timeout in milliseconds." }
+    },
+    "required": ["command"]
+  }
+  ```
+- `usage`: `shell command='<shell>' [target=local] [timeout_ms=60000]`
+
+可选字段（顶层 args）：`cwd`（必须落在 workspace 内）、`timeout_ms`、`env`（受 `allow_env` 约束）。
+
+### Bash 支持
+
+`CallingConventions::ALL` —— bash / action / llm_tool_call 都支持。最常见入口是 LLM 直接调度，runtime 把它转成 bash 执行。
+
+### CLI 命令解释 + 常用例子
+
+`shell` 自身不直接出现在 Session Exec Bin 里——bash 本身就是底座。常见入口是 Behavior 的 `<shell>` action：
+
+```xml
+<shell command="ls -la"/>
+<shell command="cargo build" cwd="/workspace/proj" timeout_ms="120000"/>
+<shell command="read_file src/foo.rs 1-50"/>
+```
+
+JSON 调度形态：
+
+```json
+{ "command": "ls -la" }
+{ "command": "cargo build", "cwd": "/workspace/proj", "timeout_ms": 120000 }
+{ "command": "./run.sh",   "env": { "DEBUG": "1" } }
+```
+
+### 输出示例
+
+`shell` 不自己产生业务结果，结果形态取决于 **实际跑的命令**：
+
+#### A) 普通 bash 命令
+
+`shell` 把 stdout / stderr / exit_code 包成自己的 envelope，`cmd_name="shell"`：
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "shell",
+  "cmd_args": "ls -la",
+  "title": "shell ls -la => exit=0",
+  "summary": "exit=0 in 12ms",
+  "return_code": 0,
+  "output": "$ ls -la\ntotal 8\n...",
+  "detail": {
+    "command": "ls -la",
+    "target": "local",
+    "cwd": "/workspace/proj",
+    "exit_code": 0,
+    "stdout": "total 8\n...",
+    "stderr": "",
+    "output": "...",
+    "output_truncated": false,
+    "duration_ms": 12,
+    "engine": "local"
+  }
+}
+```
+
+失败时 `status=error` / `return_code` 非零；超时 / `max_output_bytes` 命中时 `output_truncated=true`。
+
+#### B) 内层输出 AgentToolResult envelope
+
+当内层命令自己在 stdout 输出合法 `agent_tool_protocol` envelope 时（典型来源是 Session Exec Bin 中的 AgentTool 链接，如 `read_file` / `todo` / `Glob` / `Grep` …），按协议契约（见 [agent_tool_result_protocol.md](agent_tool_result_protocol.md) `shell 约定` 节）：
+
+- `shell` 应把内层 stdout 上的合法 envelope **透传**为本次 `AgentToolResult`
+- 此时 `cmd_name` / `cmd_args` / `detail` 由内层工具决定，不再是 `shell`
+
+例如 `<shell command="read_file src/foo.rs 1-50"/>` 预期返回：
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "read_file",
+  "cmd_args": "src/foo.rs 1-50",
+  "title": "read_file src/foo.rs range=1-50 => success",
+  "summary": "succeeded, read 1234 bytes across 50 lines at 1-50",
+  "detail": { "content": "...", "matched": true, "line_range": "1-50", "bytes": 1234, "...": "..." }
+}
+```
+
+> 普通 bash 的 stdout 即使碰巧长得像 JSON，也不会被当作 AgentToolResult；透传依赖 stdout 是带合法 `agent_tool_protocol` 的 envelope。
+
+---
+
+## 2. `read`
+
+Session 工具组 `bash_core` 的读取工具（`src/read_tool.rs`），`read_file` 的超集：文件、内容对象与 URL 用同一个 `read`，窗口参数在三类目标上含义相同。目标按 `uri` 区分（URL 规则见 [key url.md](../key%20url.md)）：
+
+| `uri` | 读什么 |
+| --- | --- |
+| 路径（相对工作目录或其下的绝对路径）、`file:///abs`、`file://localhost/abs` | 本 runtime 的文件，规则同 `read_file`（工作目录策略、文本检查） |
+| `cyfile:…` 等 ObjId、`cyfs://<objid>/` | Zone 的对象存储；消息附件经 msg-center 读 |
+| `obj://<服务名或 agent-id>/…` | BuckyOS 对象：返回对象说明——身份、Profile 声明的属性 / 动作 / 事件，以及摘要属性的值 |
+| `cyfs:///<path>` | Zone 文件 `$BUCKYOS_ROOT/data/<path>`：本机有挂载时直接读（Agent 容器挂着 owner 家目录与 AgentRoot），否则读它的 DFS 对象 |
+| `https://…` / `http://…` | 能发现 Card 的按对象读，否则按网页读；本 Zone 主机名经节点网关访问 |
+| `file://<device_id>/…` | 路径在 Zone data 下时即对应的 Zone 文件；其他设备的其余文件经该设备的 node executor 读，尚未接通，返回不支持 |
+
+URL 由宿主注入的对象解析器读（OpenDAN 用 `agent-did-object-lib` 的 `ObjectUrlReader`，带 Agent 自己的 session，只发给本 Zone 的源），再按文件同样的窗口截取。没有解析器的 runtime 对 URL 报 `InvalidArgs`。
+
+### Prompt
+
+`args_schema`（以源码为准）：
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "uri":         { "type": "string", "description": "Path, file:// URI, object id (cyfile:…) or URL (obj://, cyfs://, https://)." },
+    "property":    { "type": "string", "description": "For an object URL: a property its description declares, read instead of the description." },
+    "range":       { "type": "string", "description": "1-based line range, e.g. \"120-200\", \"120:+20\", \"-50:$\"." },
+    "first_chunk": { "type": "string", "description": "Start at the first occurrence of this text." },
+    "offset":      { "type": "integer", "minimum": 0, "description": "0-based line to start at (instead of range)." },
+    "limit":       { "type": "integer", "minimum": 1, "description": "Lines to read from offset (instead of range)." }
+  },
+  "required": ["uri"]
+}
+```
+
+给了 `range` 时以它为准，否则用 `offset` / `limit` 分页；空字符串等同于没给（严格 schema 的模型会把每个字段都填上）。返回内容受 Session 的 `read_token_limit` 约束。
+
+### Bash 支持
+
+`CallingConventions::ALL`；CLI 首个不是 `key=value` 的参数即 `uri`。shell 里 `read` 是 bash 内建命令，用 `agent_tool read …`。
+
+```bash
+agent_tool read src/foo.rs range=1-50
+agent_tool read obj://msg-center/owners/did:bns:alice/sessions
+agent_tool read obj://msg-center/owners/did:bns:alice/sessions property=recent range=1-40
+agent_tool read cyfs:///home/alice/Desktop/notes.md first_chunk="## TODO"
+```
+
+XML action 形态：`<read uri="obj://aiworkspace/ws_1/entities/e_1" property="content"/>`。
+
+### 输出
+
+`detail` 与 `read_file` 相同（`content`、`line_range`、`start_line` / `end_line`、`line_count`、`bytes`、`matched`）；本机 runtime 下 Zone data 里的文件另有 `detail.cyfs_url`（`cyfs:///<path>`，跨上下文引用它，`write_file` / `edit_file` 的结果同样带）；读 URL 时另有 `detail.object`：规范 URL、对象 DID、实际访问的源、内容类型、版本与路由。对象说明的样子：
+
+```text
+Object: obj://msg-center/owners/did:bns:alice/sessions
+Object DID: did:web:test.buckyos.io:msg-center:owners:did%3Abns%3Aalice:sessions
+Title: Message sessions
+Description: Every session of one mailbox owner, newest activity first. Rows link to the session objects.
+Properties:
+- recent: The 20 most recently updated sessions
+Actions:
+- query: List the owner's sessions (risk: read_only)
+Events:
+- inbox: A record of the INBOX box changed
+Summary:
+- recent:
+{ …JSON… }
+```
+
+---
+
+## 3. `write_file`
+
+### Prompt
+
+- `description`: `Write file.`
+- `args_schema`（由 `WriteFileArgs` 派生）：
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "path":    { "type": "string" },
+      "content": { "type": "string" },
+      "mode":    { "type": "string", "enum": ["new", "append", "write"] }
+    },
+    "required": ["path", "content"]
+  }
+  ```
+- `usage`: `write_file <path> [--mode new|append|write] (--content <text> | --content-stdin)`
+
+`mode` 默认 `write`（覆盖）。`new` 仅当文件不存在；`append` 追加。
+
+### Bash 支持
+
+`CallingConventions::ACTION` —— 仅作为 v2 Action 入口，不暴露成 bash 别名（写入意图必须显式经过 Action）。
+
+### CLI 命令解释 + 常用例子
+
+XML action 形态：
+
+```xml
+<write_file path="src/foo.rs" mode="write">
+  <content>fn main() { println!("hello"); }</content>
+</write_file>
+```
+
+CLI 形态（dispatcher 内部）：
+
+```bash
+write_file src/foo.rs --mode write --content "fn main() {}"
+# 从 stdin 读取内容：
+cat new.txt | write_file src/foo.rs --mode write --content-stdin
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "write_file",
+  "cmd_args": "src/foo.rs --mode=write",
+  "title": "write_file src/foo.rs mode=write => success",
+  "summary": "wrote src/foo.rs, wrote 42 bytes across 3 lines",
+  "detail": {
+    "created": true,
+    "changed": true,
+    "bytes_written": 42,
+    "line_count": 3
+  }
+}
+```
+
+`detail` 不回显输入 `content`，完整写入意图保留在 `cmd_args`。
+
+---
+
+## 4. `edit_file`
+
+唯一字符串替换：`old_string` 必须在文件中只出现一次，然后替换成不同的 `new_string`。
+
+### Prompt
+
+- `description`: `Edit file.`
+- `args_schema`（由 `EditFileArgs` 派生）：
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "path":        { "type": "string" },
+      "old_string":  { "type": "string" },
+      "new_string":  { "type": "string" }
+    },
+    "required": ["path", "old_string", "new_string"]
+  }
+  ```
+- `usage`: `edit_file <path> --old-string <text> (--new-string <text> | --new-string-stdin)`
+
+### Bash 支持
+
+`CallingConventions::ACTION`。
+
+### CLI 命令解释 + 常用例子
+
+XML action 形态：
+
+```xml
+<edit_file path="src/foo.rs">
+  <old_string><![CDATA[println!("hello");]]></old_string>
+  <new_string><![CDATA[println!("hi");]]></new_string>
+</edit_file>
+```
+
+CLI 形态：
+
+```bash
+edit_file src/foo.rs \
+  --old-string 'println!("hello");' \
+  --new-string 'println!("hi");'
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "edit_file",
+  "cmd_args": "edit_file src/foo.rs old_string=\"println!(\\\"hello\\\");\"",
+  "title": "edit_file src/foo.rs => success (line 7)",
+  "summary": "edited src/foo.rs with replace at line 7\n```diff\n-    println!(\"hello\");\n+    println!(\"hi\");\n```",
+  "detail": {
+    "matched": true,
+    "changed": true,
+    "mode": "replace",
+    "line": 7,
+    "diff": "-    println!(\"hello\");\n+    println!(\"hi\");\n",
+    "diff_truncated": false
+  }
+}
+```
+
+`matched=false` 时 `title` 为 `... => anchor not found`，`changed=false`，`detail.line=null`。
+
+---
+
+## 5. `read_file`（legacy）
+
+行号导向的 legacy 文本读取工具，仍作为 Session Exec Bin 链接保留，并提供一个 CLI 纯文本短路。
+
+### Prompt
+
+- `description`: `Read file.`
+- `args_schema`（由 `ReadFileArgs` 派生）：包含 `path`、`first_chunk?`、`range?`（1-based，支持负数 / `$` / `+N`）。
+- `usage`:
+  ```text
+  read_file <path> [range] [first_chunk]
+    range: 1-based; supports negative/$/+N, and applies within first_chunk slice
+  ```
+
+### Bash 支持
+
+`CallingConventions::from_legacy(true, false, true)` —— `BASH | LLM`。
+`cli_plain_text_stdout = true`：当无 agent 环境且 stdout 不是 TTY 时，CLI 改为输出文件内容本身（接近 `cat`）。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+# 整文件
+read_file src/foo.rs
+
+# 1-based 范围
+read_file src/foo.rs 1-50
+
+# 从锚点开始的子片段
+read_file src/foo.rs '1-50' 'fn main'
+
+# 流式管道（非 TTY 自动切换到纯文本）
+read_file src/big.log | grep ERROR
+```
+
+### 输出示例
+
+JSON 模式：
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "read_file",
+  "cmd_args": "src/foo.rs 1-50",
+  "title": "read_file src/foo.rs range=1-50 => success",
+  "summary": "succeeded, read 1234 bytes across 50 lines at 1-50\n```content\n...预览...\n```",
+  "detail": {
+    "content": "...实际读到的内容...",
+    "matched": true,
+    "line_range": "1-50",
+    "bytes": 1234,
+    "preview": "...",
+    "start_line": 1,
+    "end_line": 50,
+    "line_count": 50
+  }
+}
+```
+
+纯文本模式（非 TTY 旁路）：stdout 直接是文件内容，无 JSON 包装。
+
+---
+
+## 6. `Glob`
+
+ripgrep / glob 风格的文件名匹配。
+
+### Prompt
+
+`description`:
+```text
+- Fast file pattern matching tool that works with any codebase size
+- Supports glob patterns like "**/*.js" or "src/**/*.ts"
+- Returns matching file paths sorted by modification time
+- Use this tool when you need to find files by name patterns
+- When you are doing an open ended search that may require multiple rounds of globbing and grepping, use the Agent tool instead
+```
+
+- `args_schema`:
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "pattern": { "type": "string" },
+      "path":    { "type": "string" }
+    },
+    "required": ["pattern"]
+  }
+  ```
+- `usage`: `Glob <pattern> [path]` —— `pattern: glob such as "**/*.rs" or "src/**/*.ts"`
+
+结果默认按 mtime 倒序，最多 100 条（`truncated=true` 表示截断）。
+
+### Bash 支持
+
+`BASH | LLM`。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+# 在 workspace 根下找 Rust 源码
+Glob '**/*.rs'
+
+# 限定子目录
+Glob 'src/**/*.ts' path=frontend
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "Glob",
+  "cmd_args": "pattern='**/*.rs'",
+  "title": "Glob => found 42 files",
+  "summary": "found 42 files in 7ms\n```files\nsrc/lib.rs\nsrc/main.rs\n...\n```",
+  "detail": {
+    "durationMs": 7,
+    "numFiles": 42,
+    "filenames": ["src/lib.rs", "src/main.rs", "..."],
+    "truncated": false
+  }
+}
+```
+
+---
+
+## 7. `Grep`
+
+基于 `rg` 的内容搜索。
+
+### Prompt
+
+`description`:
+```text
+A powerful search tool built on ripgrep
+
+Usage:
+- Search file contents with regular expressions.
+- Supports full ripgrep regex syntax, glob filtering, file type filtering, line numbers, context lines, pagination, and multiline matching.
+- Output modes: "content" shows matching lines, "files_with_matches" shows only file paths (default), "count" shows match counts.
+- Use this tool for code/content search instead of invoking grep or rg manually.
+```
+
+`args_schema`（关键字段）：`pattern` (required)、`path`、`glob`、`output_mode` (`content|files_with_matches|count`，默认 `files_with_matches`)、`-B/-A/-C`、`context`、`-n`、`-i`、`type`、`head_limit`、`offset`、`multiline`。
+
+`usage`: `Grep <pattern> [path]` —— `pattern: ripgrep regex; optional key=value args include glob, type, output_mode, head_limit, offset`
+
+### Bash 支持
+
+`BASH | LLM`。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+# 找文件（默认）
+Grep 'fn main'
+
+# 显示匹配行 + 上下文
+Grep 'TODO' output_mode=content -C=2
+
+# 只在 .rs 中找
+Grep 'unsafe' type=rust output_mode=content
+
+# 分页
+Grep 'panic!' output_mode=content head_limit=50 offset=50
+```
+
+### 输出示例
+
+`files_with_matches`：
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "Grep",
+  "cmd_args": "pattern='fn main'",
+  "title": "Grep => 3 files",
+  "summary": "found 3 files in 9ms",
+  "detail": {
+    "mode": "files_with_matches",
+    "durationMs": 9,
+    "numFiles": 3,
+    "filenames": ["src/bin/a.rs", "src/bin/b.rs", "tests/it.rs"]
+  }
+}
+```
+
+`content` 模式额外带 `content / numLines / appliedLimit / appliedOffset`。`count` 模式带 `numMatches`。
+
+---
+
+## 8. `agent-session todo`
+
+plan session 的 TodoList（[Agent TodoList](<Agent TodoList.md>)）。不是 prompt-visible 工具：plan 在 shell 里调用 Session Bin 的 `agent-session`（= `xagent`），Session 由 `$OPENDAN_SESSION_ID` 给出。执行者（Todo 的 work session）不写 plan 的列表；结果由宿主依据已提交状态回写，就绪的 Todo 由宿主自动派发。
+
+```text
+todo add <title> --content <t> [--accept <criterion>]... [--scope <t>] [--evidence <t>]... [--skill <s>]... [--after <todo_id>|none]...
+todo explore <title> --content <t> [同上]                                 # 只读调查，缺省无依赖
+todo update <todo_id> --reason <t> [--content <t>] [--accept <c>]... [--clear-accept] [--scope <t>] [--evidence <t>]... [--after <id>|none]...
+todo pause|resume|stop <todo_id> --reason <t>
+todo list [--json] | todo show <todo_id> [--report]
+todo cancel <todo_id> --reason <t> | todo clean --reason <t> | todo retry <todo_id> --reason <t>
+```
+
+- `add` 不带 `--after` 时依赖上一个 Todo；前置都 `completed` 时宿主立刻派发。改列表的命令输出带 `scheduled: [{result: dispatched | held | blocked, …}]`。
+- `update` 改运行中的 Todo 时，它的 work session 以 `todo:<id>` / `updated` 事件收到完整的新任务；`after / runtime / workspace / skill` 只在没有 attempt 在跑时可改。
+- `list` 默认输出视图 `<todo_list rev>`；`show --report` 输出最新 attempt 的完整报告。
+- 没有 `dispatch` / `review` / `wait`：验证用一条 `todo explore … --after <id>`。
+- owner 侧只读：`xagent todo list <sid> [--json]`、`xagent todo show <todo_id> --session <sid> [--report]`。
+- 环境：`OPENDAN_SESSION_ID`、`OPENDAN_AGENT_DID`、`OPENDAN_AGENT_ROOT`、`LIBOPENDAN_WHO`、`LIBOPENDAN_MAX_CHILDREN`（宿主的并发上限）。
+- 列表在 `<SessionDir>/.opendan_agent_session/todos.json`（`opendan.todo_list/1`）。旧的 `todo current / done / finish` 与 `delegateTask` 已删除。
+
+---
+
+## 9. （已删除）
+
+`delegateTask` 的占位后端已删除；把工作交给另一个 Session 用 `agent-session todo explore` 或 `agent-session create-worksession`。
+
+---
+
+## 10. `get_session`
+
+读 session 快照（runtime 在每轮 LLM 之前会调一次）。
+
+### Prompt
+
+- `description`: `Read current session state and status. Used by runtime before each LLM round.`
+- `args_schema`:
+  ```json
+  { "type": "object", "properties": { "session_id": { "type": "string" } } }
+  ```
+- `usage`: `get_session [session_id]`
+
+### Bash 支持
+
+`CallingConventions::BASH`。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+get_session                  # 走 ctx 里的 session
+get_session sid-abc-123      # 指定 session
+get_session session_id=sid-abc-123
+get_session --session-id sid-abc-123   # CLI 长选项
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "get_session",
+  "cmd_args": "get_session sid-abc-123",
+  "title": "get_session => ok",
+  "summary": "ok",
+  "detail": {
+    "ok": true,
+    "session": {
+      "session_id": "sid-abc-123",
+      "workspace_id": "ws-001",
+      "...": "..."
+    }
+  }
+}
+```
+
+---
+
+## 11. Workspace 管理
+
+Workspace 管理统一使用 `xagent workspace`（Session shell 中使用 `agent-session workspace`），详见 [Agent Workspace Protocol](<protocol/Agent Workspace Protocol.md>)。
+
+```bash
+agent-session workspace list
+agent-session workspace create --runtime local --directory /projects/course --name course --description "课程材料" --key course-create-1
+agent-session workspace import --runtime local --directory /projects/existing --name existing --key existing-import-1
+agent-session create-worksession --objective "更新课程材料" --workspace <workspace_id>
+```
+
+`create` / `import` 只登记长期目录。Session 创建时选定 Workspace，运行期间不能绑定、解绑或切换；不需要长期目录时使用 `--workspace none`。
+
+## 12. 旧 Workspace 工具
+
+`create_workspace`、`bind_workspace`、软链接式外部 Workspace backend 和开发 CLI 的旧双写索引已移除。既有目录通过 `workspace import` 显式登记，不读取或猜测旧索引，不删除原文件。
+
+## 13. `bind_external_workspace`
+
+把用户指定的目录注册成 agent 可见的 external workspace。
+
+### Prompt
+
+- `description`: `Bind an external workspace directory so this agent can access it from runtime.`
+- `args_schema`:
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "name":            { "type": "string" },
+      "workspace_path":  { "type": "string" },
+      "agent_did":       { "type": "string" }
+    },
+    "required": ["name", "workspace_path"]
+  }
+  ```
+
+### Bash 支持
+
+`CallingConventions::BASH`。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+bind_external_workspace home_repo /Users/alice/code/repo
+bind_external_workspace home_repo /Users/alice/code/repo agent_did=did:opendan:alice
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "bind_external_workspace",
+  "cmd_args": "bind_external_workspace home_repo /Users/alice/code/repo",
+  "title": "bind_external_workspace home_repo => bound",
+  "summary": "bound external workspace home_repo",
+  "detail": {
+    "ok": true,
+    "binding": { "name": "home_repo", "workspace_path": "/Users/alice/code/repo", "agent_did": "did:opendan:alice" }
+  }
+}
+```
+
+---
+
+## 14. `list_external_workspaces`
+
+列出 agent 可见的 external workspace。
+
+### Prompt
+
+- `description`: `List bound external workspaces visible to current agent.`
+- `args_schema`:
+  ```json
+  { "type": "object", "properties": { "agent_did": { "type": "string" } } }
+  ```
+
+### Bash 支持
+
+`CallingConventions::BASH`。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+list_external_workspaces
+list_external_workspaces agent_did=did:opendan:alice
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "list_external_workspaces",
+  "title": "list_external_workspaces => 2",
+  "summary": "listed 2 external workspace(s)",
+  "detail": {
+    "ok": true,
+    "workspaces": [
+      { "name": "home_repo", "workspace_path": "/Users/alice/code/repo" },
+      { "name": "scratch",   "workspace_path": "/tmp/scratch" }
+    ]
+  }
+}
+```
+
+---
+
+## 15. `worklog_manage`
+
+Append-only 审计日志读写。**不进入 prompt**，仅供调试 / 事后分析。
+
+### Prompt
+
+- `description`: `Append-only audit log of agent runtime events. Used for debugging and post-hoc analysis; does not feed into prompts.`
+- `args_schema`: 顶层 `action` enum：`append_worklog | list_worklog | get_worklog`，外加 `record / id / step_id / owner_session_id / workspace_id / type / status / keyword / limit / offset`。
+
+> 历史接口 `append_step_summary / mark_step_committed / list_step / build_prompt_worklog / render_for_prompt` 在 beta2.2 已下线，调用会返回 `unsupported action`。详见 `notepads/worklog简化.md`。
+
+### Bash 支持
+
+`CallingConventions::BASH`。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+worklog_manage action=append_worklog \
+  record='{"type":"agent.file.write","status":"success","msg":"wrote demo.txt"}'
+
+worklog_manage action=list_worklog type=agent.file.write limit=20
+
+worklog_manage action=get_worklog id=wl_01HXYZ
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "worklog_manage",
+  "cmd_args": "worklog_manage action=list_worklog",
+  "title": "worklog_manage list_worklog => ok",
+  "summary": "list_worklog",
+  "detail": {
+    "ok": true,
+    "records": [ { "id": "wl_01HXYZ", "type": "agent.file.write", "...": "..." } ],
+    "total": 134
+  }
+}
+```
+
+---
+
+## 16. `subscribe_event`
+
+把当前 Agent Session 订阅到一条 KEvent 路径模式，匹配事件会作为 user wakeup message 回灌。
+
+### Prompt
+
+- `description`: `Subscribe this Agent Session to a KEvent path pattern. Matching events are batched and delivered as natural-language user wakeup messages.`
+- `args_schema`:
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "pattern": {
+        "type": "string",
+        "description": "KEvent path pattern, for example /task_mgr/42 or /approval/**."
+      },
+      "message_template": {
+        "type": "string",
+        "description": "Optional natural-language rendering used when a matching event wakes the session. Supports {event_id}, {data}, and top-level JSON fields such as {status} or {message}."
+      }
+    },
+    "required": ["pattern"]
+  }
+  ```
+
+### Bash 支持
+
+`CallingConventions::LLM` —— 仅 function calling，不暴露 bash 别名。
+
+### CLI 命令解释 + 常用例子
+
+只通过 LLM tool_call 调度：
+
+```json
+{ "pattern": "/task_mgr/42", "message_template": "task {event_id} -> {status}: {message}" }
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "subscribe_event",
+  "cmd_args": "subscribe_event /task_mgr/42 message_template=<set>",
+  "title": "subscribe_event /task_mgr/42 => success",
+  "summary": "subscribed to /task_mgr/42",
+  "detail": { "subscribed": true, "pattern": "/task_mgr/42" }
+}
+```
+
+重复订阅返回 `subscribed=false`，`title` 改成 `=> already active`。
+
+---
+
+## 17. `unsubscribe_event`
+
+取消订阅。
+
+### Prompt
+
+- `description`: `Remove a KEvent subscription from this Agent Session.`
+- `args_schema`: `{ "type": "object", "properties": { "pattern": { "type": "string" } }, "required": ["pattern"] }`
+
+### Bash 支持
+
+`CallingConventions::LLM`。
+
+### CLI 命令解释 + 常用例子
+
+```json
+{ "pattern": "/task_mgr/42" }
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "unsubscribe_event",
+  "cmd_args": "unsubscribe_event /task_mgr/42",
+  "title": "unsubscribe_event /task_mgr/42 => success",
+  "summary": "unsubscribed from /task_mgr/42",
+  "detail": { "unsubscribed": true, "pattern": "/task_mgr/42" }
+}
+```
+
+订阅不存在时 `unsubscribed=false`，`title` 为 `=> not found`。
+
+---
+
+## 18. `check_task`
+
+CLI 伪工具：从 `task_management` 拉一次任务状态，转成 `AgentToolResult`。
+
+### Prompt
+
+不走 `ToolSpec` 注册，没有 LLM 看得到的 description。Agent 通过 prompt 模板里的轮询规则去用它。
+
+`usage`: `check_task <task_id>`
+
+### Bash 支持
+
+CLI-only。Session Exec Bin 不为它建链接（链接列表见 `BUILTIN_AGENT_TOOL_BINS = ["todo", "Glob", "Grep", "read_file"]`），所以一般通过 `agent_tool check_task ...` 全名调用，或由 runtime 主动调度。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+agent_tool check_task 12345
+agent_tool check_task --task-id 12345
+agent_tool check_task task_id=12345
+```
+
+### 输出示例
+
+任务还在跑：
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "pending",
+  "cmd_name": "check_task",
+  "cmd_args": "check_task 12345",
+  "title": "check_task 12345 => pending (long_running)",
+  "summary": "task 12345 is running (estimated 30s)",
+  "task_id": "12345",
+  "pending_reason": "long_running",
+  "check_after": 5,
+  "detail": {
+    "task_id": "12345",
+    "task_status": "Running",
+    "task_name": "build release",
+    "task_progress": 0.42,
+    "task": { "...": "完整 task 对象" }
+  }
+}
+```
+
+任务跑的是 `tool.shell` 时，会顺带把 `output` / `return_code` 顶层带出来；非 shell 任务则不带 `output`。
+
+任务完成：
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "check_task",
+  "title": "check_task 12345 => success",
+  "summary": "task 12345 completed",
+  "task_id": "12345",
+  "detail": { "task_status": "Completed", "task": { "...": "..." } }
+}
+```
+
+`pending_reason` 当前值集合：`long_running | user_approval | wait_for_install`。
+
+---
+
+## 19. `cancel_task`
+
+CLI 伪工具：取消 pending task，可递归。
+
+### Prompt
+
+无 LLM `ToolSpec`。`usage`: `cancel_task <task_id> [--recursive]`
+
+### Bash 支持
+
+CLI-only，调用方式同 `check_task`。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+agent_tool cancel_task 12345
+agent_tool cancel_task 12345 --recursive
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "cancel_task",
+  "cmd_args": "cancel_task 12345",
+  "title": "cancel_task 12345 => success",
+  "summary": "canceled task 12345",
+  "task_id": "12345",
+  "detail": {
+    "task_id": "12345",
+    "task_status": "Canceled",
+    "task": { "...": "..." },
+    "recursive": false
+  }
+}
+```
+
+底层 interrupt 失败时 `detail.interrupt_error` 含原始错误信息，`summary` 追加 `(interrupt failed: ...)`，顶层 `status` 仍是 `success`（cancel 流程已经走完）。
+
+---
+
+## 20. `finish_task`
+
+CLI 伪工具：把指定 task 结束为 `Completed` 或 `Failed`。默认是 `Completed`，失败结束时写入 TaskManager error/message。
+
+### Prompt
+
+无 LLM `ToolSpec`。`usage`: `finish_task <task_id> [failed] [--message <text>]`
+
+### Bash 支持
+
+CLI-only，调用方式同 `check_task`。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+agent_tool finish_task 12345
+agent_tool finish_task --task-id 12345
+agent_tool finish_task task_id=12345
+agent_tool finish_task 12345 failed
+agent_tool finish_task 12345 --failed --message "cannot route task"
+```
+
+### 输出示例
+
+```json
+{
+  "agent_tool_protocol": "1",
+  "status": "success",
+  "cmd_name": "finish_task",
+  "cmd_args": "finish_task 12345",
+  "title": "finish_task 12345 finished => success",
+  "summary": "finished task 12345",
+  "task_id": "12345",
+  "detail": {
+    "task_id": "12345",
+    "task_status": "Completed",
+    "task_progress": 100.0,
+    "finish_outcome": "completed",
+    "task": { "...": "..." }
+  }
+}
+```
+
+失败结束时顶层 `status` 仍是 `success`，表示 CLI 已成功把 task 标记为失败；业务失败状态在 `detail.task_status` / task 数据中体现。
+
+---
+
+## 21. `agent-memory`
+
+CLI-only，Agent Memory Graph v2.10 入口。可执行文件名 `agent-memory` / `agent_memory`。
+
+Memory 的真相源是 `.meta/occasions.jsonl`；`set` / `remove` 仍保留旧平铺手感，但写入的是 `kind = "free"` 的 Memory Item。`object` / `observe` / `relate` / `set-status` 等图操作会经 occasion log replay 成 canonical JSON、path index 和 `memory.sqlite` 派生缓存。
+
+### Prompt
+
+CLI-only，无 LLM `ToolSpec`，但通过 prompt 模板里的 memory 章节驱动。
+
+`usage`:
+```text
+agent-memory [--root <path>] [--quiet] <init|occasion|object|observe|relate|set-status|set|remove|get|list|load|verify|compact> [...]
+```
+
+`--root` 默认从 RuntimeContext 推导为 `<OPENDAN_AGENT_ROOT>/memory/`；dev 态可用 `AGENT_MEMORY_ROOT` override（见[环境变量契约](#环境变量契约)）。actor / owner 上下文来自 RuntimeContext（Agent RootFS identity → BuckyOS runtime / `app_instance_config`），session 来自 `OPENDAN_SESSION_ID`。
+
+> beta2.2 起，旧的 `OPENDAN_OWNER_USER_ID` / `OPENDAN_AGENT_ID` 已移除，不再作为 actor / owner 来源；不要再用 `--agent-id` 之类参数重复传上下文。
+
+### Bash 支持
+
+CLI-only。Session Exec Bin 不为它建链接，但可作为 `agent_tool agent-memory ...` 调用，或 runtime 提供子命令直接 expose。
+
+### CLI 命令解释 + 常用例子
+
+```bash
+# 初始化目录
+agent-memory init
+
+# 写入 free hint（content 走 argv 或 stdin）
+agent-memory set "/user/name" "Liu Zhicong" --reason "init profile" --tags "profile"
+cat profile.md | agent-memory set "/user/profile" --reason "from file"
+
+# 图写入
+agent-memory occasion add --type session.turn --summary "User discussed BuckyOS memory graph." --tags "memory graph"
+agent-memory observe add --occasion occ_0000000000000001 --kind explicit_statement --entities obj_user --confidence 0.8 "User prefers inspectable memory."
+agent-memory object upsert --occasion occ_0000000000000001 --kind user --name "User" --object obj_user --alias "user" --alias-type name --evidence obs_0000000000000002_00 --confidence 0.9
+agent-memory relate --occasion occ_0000000000000001 --subject obj_user --predicate prefers --object obj_memory_graph --weight 0.8 --confidence 0.7 --evidence obs_0000000000000002_00 --reason "May affect future architecture suggestions."
+
+# 读 free content 或完整 JSON
+agent-memory get "/user/name"
+agent-memory get item item_0000000000000004_00
+agent-memory get object obj_user
+
+# 列出（可加 prefix）
+agent-memory list /user/
+agent-memory list objects --kind user
+
+# 删
+agent-memory remove "/user/name" --reason "stale"
+
+# 触发召回 / 验证 / 压缩
+agent-memory load --tags "memory graph" --objects obj_user --max-records 10 --max-bytes 8192
+agent-memory verify
+agent-memory compact
+```
+
+### 输出示例
+
+`agent-memory get "/user/name"` 直接输出 free item 的 content；`agent-memory get item <item_id>` / `get object <object_id>` / `get observation <obs_id>` 输出完整 JSON。
+
+`agent-memory occasion add`：
+
+```text
+OCCASION occ_0000000000000001
+SEQ 1
+```
+
+`agent-memory load`：
+
+```text
+ITEM item_0000000000000004_00
+KIND relation
+ENTITIES obj_user,obj_memory_graph
+WEIGHT 0.800
+CONFIDENCE 0.700
+SOURCE_OCCASION occ_0000000000000004
+NOTICED_AT 2026-06-03T10:00:00Z
+EVIDENCE obs_0000000000000002_00
+MATCHED entity:obj_user,tag:memory graph
+SIZE 35
+TRUNCATED 0
+---
+obj_user prefers obj_memory_graph
+END
+```
+
+`--quiet` 开启时抑制错误以外的辅助日志，不改变退出码。
+
+---
+
+## 22. `agent-notebook`（已删除）
+
+Agent Notebook 于 2026-11-11 退役（[Goal Session 继续推进 TODO](../../notepads/opendan-goal-session-next-todo.md) E4，Memory 需求 TD-09）：`agent_tool::agent_notebook` 与 `agent-notebook` 子命令都已删除，Agent 记住的东西只走 Memory（`agent-session ctl perceive`、整理 Goal）。
+
+## 附录
+
+- 环境变量最小契约、`RuntimeContext` 推导规则、dev-only override、beta2.2 已移除变量的完整设计见 [OpenDAN AgentTool 开发指南.md](OpenDAN%20AgentTool%20%E5%BC%80%E5%8F%91%E6%8C%87%E5%8D%97.md) 第 6 节。
+- 协议字段 / `status` / `pending` / `task_id` / `output` vs `detail` 等更多约束见 [agent_tool_result_protocol.md](agent_tool_result_protocol.md)。
+- builtin tool 的设计约定（统一执行模型、function call schema、`detail` 与 arguments 的分工）见 [builtin_agent_tools.md](builtin_agent_tools.md)。
+- CLI 命令完整解析逻辑见 `src/frame/agent_tool_cli_dev/src/lib.rs`；每个工具的 `parse_bash_args / parse_cli_args` 是 argv 转 JSON args 的权威实现。
+- Session Exec Bin 当前对外暴露的 builtin 链接：`["todo", "Glob", "Grep", "read_file"]`（见 `src/frame/opendan/src/agent_bash.rs:76`）。其余工具通过 `agent_tool <tool>` 主入口调用或由 Action / function-call 调度。

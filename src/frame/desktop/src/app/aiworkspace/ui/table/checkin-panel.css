@@ -1,0 +1,151 @@
+.aiws-modal-backdrop.aiws-foot-backdrop { backdrop-filter: blur(3px); }
+.aiws-foot-backdrop > .aiws-table-record:has(> .aiws-checkin, > .aiws-checkin-success) {
+  container: checkin / size;
+  width: min(90vw, 356px, 100%);
+  height: min(600px, 78dvh, calc((100dvh - var(--aiws-view-top, 0px) - var(--aiws-view-bottom, 0px)) * .8));
+  border: none;
+  border-radius: 20px;
+  box-shadow: 0 9px 40px #261c163b;
+}
+@media (min-width: 610px) {
+  .aiws-foot-backdrop > .aiws-table-record:has(> .aiws-checkin) { width: min(92vw, 940px, 100%); }
+}
+.aiws-checkin, .aiws-checkin-success {
+  --edge: color-mix(in srgb, var(--ink) 17%, var(--paper));
+  --muted: color-mix(in srgb, var(--ink) 76%, var(--paper));
+  --space: 16px;
+  color: var(--ink); background: var(--paper); height: 100%; min-height: 0; display: grid;
+  grid-template: minmax(0, auto) minmax(0, 1fr) auto / minmax(0, 1fr); font-size: 15px; overflow: hidden;
+}
+.aiws-checkin :where(button, input, select), .aiws-checkin-success button, .aiws-postcard-actions button { min-height: 44px; }
+.aiws-root .aiws-checkin button, .aiws-root .aiws-checkin-success button, .aiws-root .aiws-postcard-actions button {
+  display: flex; justify-content: center; align-items: center; gap: 6px; padding: 0 6px; border: 1px solid var(--edge);
+  background: transparent; font-weight: 600; border-radius: 11px;
+}
+.aiws-root .aiws-checkin button:hover:not(:disabled) { background: color-mix(in srgb, var(--seal) 6%, transparent); }
+.aiws-root .aiws-foot-backdrop button.aiws-checkin-close, .aiws-root .aiws-postcard-dialog button {
+  position: absolute; top: 6px; right: 6px; background: var(--paper, var(--cp-surface)); color: var(--ink, var(--cp-text));
+  border-radius: 50%; width: 44px; height: 44px; z-index: 2; box-shadow: 0 1px 6px #27160c1a;
+}
+.aiws-checkin-summary { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.aiws-checkin-studio {
+  min-height: 0; height: clamp(88px, 30cqh, 180px); display: grid; place-items: center; position: relative;
+  background-color: color-mix(in srgb, var(--ink) 4%, var(--paper));
+  background-image: linear-gradient(#86755510 1px,transparent 1px), linear-gradient(90deg,#86755510 1px,transparent 1px);
+  background-size: 22px 22px; border-bottom: 1px solid var(--edge);
+}
+.aiws-root .aiws-checkin button.aiws-checkin-card {
+  position: absolute; height: 84%; aspect-ratio: 15/16; width: auto; min-height: 44px; transform: rotate(-3deg);
+  border-radius: 1px; padding: 0; border: none; box-shadow: 0 4px 12px #4d321832; background: var(--paper);
+}
+.aiws-checkin-card:before { content: ''; position: absolute; z-index: 1; width: 31%; height: 7%; background: #dbc69dba; transform: rotate(6deg); top: -3%; }
+.aiws-checkin-card:after { content: ''; position: absolute; z-index: -1; inset: 0; border: 1px solid #aa8b4e40; background: #f5ead2; transform: rotate(6deg); }
+.aiws-checkin-card :is(canvas, img) { height: 100%; width: 100%; }
+.aiws-checkin-studio > svg { position: absolute; bottom: 13px; right: 14px; pointer-events: none; }
+.aiws-checkin-position, .aiws-checkin-where > label, .aiws-checkin-position time b, .aiws-checkin-label {
+  display: flex; align-items: center; gap: 5px; min-width: 0;
+}
+.aiws-checkin-position { justify-content: space-between; padding: 5px var(--space); flex: none; }
+.aiws-checkin-where { min-width: 0; flex: 1; }
+.aiws-checkin-where > label { position: relative; font-size: 20px; min-height: 44px; }
+.aiws-checkin-where > label > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-checkin-where > label > select { position: absolute; inset: 0; height: 100%; width: 100%; opacity: 0; cursor: pointer; }
+.aiws-checkin-where label:focus-within { outline: 2px solid var(--seal); border-radius: 6px; }
+.aiws-root .aiws-checkin-where > input { width: 100%; font-size: 16px; background: transparent; border-color: var(--edge); }
+.aiws-checkin-where > label.aiws-checkin-geo { font-size: 12px; margin: -12px 0 -7px; accent-color: var(--seal); }
+.aiws-checkin-position time { font-variant-numeric: tabular-nums; display: grid; justify-items: end; gap: 1px; max-width: 57%; }
+.aiws-checkin-position time b { font-size: 17px; }
+.aiws-checkin-position small, .aiws-checkin-label small, .aiws-checkin-geo { font-size: 12px; font-weight: 400; color: var(--muted); }
+.aiws-checkin-position small { text-align: end; }
+.aiws-checkin .aiws-foot-endpoints { padding: 0 var(--space) 6px; flex: none; font-size: 13px; }
+.aiws-checkin-editor { min-height: 0; padding: 4px var(--space) 6px; overflow: auto; overscroll-behavior: contain; }
+.aiws-checkin-editor fieldset { gap: 6px; grid-template-columns: minmax(0,1fr); }
+.aiws-checkin-editor .aiws-checkin-label { min-height: 21px; font-weight: 600; gap: 8px; }
+.aiws-checkin-label strong { color: var(--seal); }
+.aiws-root .aiws-checkin-editor .aiws-checkin-label button { margin: -12px 0 -12px auto; width: 44px; border: 0; }
+.aiws-checkin-kinds, .aiws-checkin-stamps, .aiws-checkin-note { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 9px; }
+.aiws-root .aiws-checkin button[aria-pressed=true] { color: var(--seal); border-color: var(--seal); box-shadow: inset 0 0 0 .5px var(--seal); }
+.aiws-root .aiws-checkin-stamps button { position: relative; padding: 3px; height: clamp(64px,14cqh,100px); }
+.aiws-checkin-stamps canvas { height: 100%; max-width: 100%; object-fit: contain; }
+.aiws-checkin-stamps svg { position: absolute; top: 3px; right: 3px; border-radius: 50%; padding: 1px; background: var(--seal); color: var(--on-seal); }
+.aiws-checkin-note { grid-template-columns: minmax(0,1fr) 50px; }
+.aiws-checkin-note label { position: relative; }
+.aiws-root .aiws-checkin-editor input[type=text], .aiws-root .aiws-checkin-editor select {
+  border: 1px solid var(--edge); border-radius: 10px; background: var(--paper); color: var(--ink); padding: 0 9px;
+}
+.aiws-root .aiws-checkin-editor input[type=text] { padding-right: 44px; font-size: 16px; text-overflow: ellipsis; }
+.aiws-root .aiws-checkin-note label button { position: absolute; right: 0; width: 44px; height: 44px; border: none; }
+.aiws-root .aiws-checkin-note > button { padding: 0; border-style: dashed; overflow: hidden; }
+.aiws-checkin-note img { object-fit: cover; width: 100%; height: 42px; }
+.aiws-checkin-editor label.aiws-checkin-share { display: flex; align-items: center; gap: 6px; color: var(--ink); accent-color: var(--seal); }
+.aiws-checkin-footer { padding: 4px var(--space) 6px; display: grid; gap: 3px; justify-items: stretch; }
+.aiws-checkin-footer [role=alert] { color: var(--seal); font-size: 12px; max-height: 38px; overflow: auto; }
+.aiws-root .aiws-checkin-footer button.aiws-postcard-primary, .aiws-root .aiws-postcard-actions button.aiws-postcard-primary {
+  background: var(--seal, var(--cp-accent)); color: var(--on-seal, white); min-height: 46px; font-size: 16px; border: none; font-weight: 650;
+}
+.aiws-root .aiws-checkin-footer button.aiws-checkin-full { border: none; color: var(--muted); font-size: 13px; }
+.aiws-checkin-success { grid-template-rows: auto minmax(0, 1fr); }
+.aiws-checkin-success h3 { display: flex; align-items: center; gap: 8px; padding: 0 54px 0 16px; height: 56px; font-size: 17px; margin: 0; }
+.aiws-checkin-success h3 svg { color: var(--seal); }
+.aiws-postcard-original { display: grid; gap: 9px; min-height: 0; text-align: center; }
+.aiws-checkin-success .aiws-postcard-original { grid-template-rows: minmax(0,1fr) auto auto; padding: 5px 14px 12px; }
+.aiws-root .aiws-postcard-original button.aiws-postcard-picture { padding: 0; min-height: 0; border: none; background: transparent; display: block; }
+.aiws-postcard-picture img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.aiws-postcard-actions { display: flex; align-items: center; gap: 8px; }
+.aiws-postcard-actions button { flex: 1; }
+.aiws-postcard-dialog, .aiws-checkin-picker { margin: auto; background: var(--paper, var(--cp-surface)); color: var(--ink, var(--cp-text)); border-radius: 14px; padding: 12px; border: none; }
+.aiws-postcard-dialog::backdrop, .aiws-checkin-picker::backdrop { background: #18160faa; }
+.aiws-root .aiws-postcard-dialog :is(img,canvas) { display: block; max-width: 86vw; max-height: 76dvh; width: auto; height: auto; object-fit: contain; }
+.aiws-checkin-picker[open] { display: grid; width: min(84vw, 310px); gap: 6px; }
+@container checkin (width > 525px) {
+  .aiws-checkin { grid-template: minmax(0, 1fr) auto / minmax(0, 1.25fr) minmax(310px, 1fr); --space: 22px; }
+  .aiws-checkin-summary { grid-row: span 2; border-right: 1px solid var(--edge); }
+  .aiws-checkin-studio { height: auto; flex: 1 0 140px; }
+  .aiws-checkin-editor { padding-top: 60px; }
+  .aiws-checkin-editor fieldset { gap: 12px; }
+  .aiws-checkin-stamps button { min-width: 0; }
+  .aiws-checkin-card :is(canvas, img) { max-width: 49cqw; }
+}
+@container checkin (height < 555px) and (width <= 525px) {
+  .aiws-checkin { --space: 12px; }
+  .aiws-checkin-summary { display: grid; grid-template-columns: 35% minmax(0, 1fr); padding-right: 43px; }
+  .aiws-checkin-position { flex-direction: column; align-items: stretch; gap: 2px; padding: 4px; }
+  .aiws-checkin-studio { height: 106px; background-image: none; }
+  .aiws-checkin-studio > svg { display: none; }
+  .aiws-checkin-position time { max-width: none; justify-items: start; }
+  .aiws-checkin-position small { font-size: 11px; text-align: start; }
+  .aiws-checkin-where > label { font-size: 16px; }
+  .aiws-checkin-where > label.aiws-checkin-geo { min-height: 30px; margin: -8px 0; }
+  .aiws-checkin .aiws-foot-endpoints { grid-column: 1 / -1; }
+}
+@container checkin (height < 460px) {
+  .aiws-checkin { --space: 12px; }
+  .aiws-checkin-editor { padding-top: 6px; }
+  .aiws-checkin-editor fieldset { gap: 4px; }
+  .aiws-root .aiws-checkin-footer button.aiws-checkin-full { position: absolute; top: 2px; left: 8px; padding: 0 5px; background: var(--paper); }
+}
+@container checkin (height < 460px) and (width <= 525px) {
+  .aiws-root .aiws-checkin-footer button.aiws-checkin-full { top: 53px; right: 5px; left: auto; width: 44px; font-size: 0; gap: 0; }
+  .aiws-checkin-editor { padding-bottom: 0; }
+  .aiws-root .aiws-checkin .aiws-checkin-summary { padding-right: 48px; }
+  .aiws-checkin-summary { max-height: 29cqh; }
+}
+@container checkin (height < 460px) and (width > 525px) {
+  .aiws-checkin { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .aiws-root .aiws-foot-backdrop .aiws-checkin button.aiws-checkin-close { left: 4px; right: auto; }
+  .aiws-root .aiws-checkin-footer button.aiws-checkin-full { left: auto; right: 61%; }
+  .aiws-checkin-studio { flex-basis: 110px; }
+}
+.aiws-foot-form .aiws-postcard-original { flex: none; }
+.aiws-foot-form .aiws-postcard-picture { width: 100%; aspect-ratio: 15 / 16; }
+.aiws-foot-form .aiws-postcard-picture img { height: auto; }
+@container checkin (width <= 525px) and (height >= 460px) {
+  .aiws-root .aiws-checkin-footer button.aiws-checkin-full { position: absolute; top: 6px; left: 6px; background: var(--paper); }
+  .aiws-checkin-footer { padding-bottom: 12px; }
+}
+@container checkin (width <= 525px) and (height < 335px) {
+  .aiws-checkin-summary { max-height: 56px; }
+  .aiws-checkin-studio, .aiws-checkin-position time, .aiws-checkin-where > label.aiws-checkin-geo { display: none; }
+  .aiws-checkin-summary { grid-template-columns: minmax(0,1fr); padding: 0 46px; }
+  .aiws-root .aiws-checkin-footer button.aiws-checkin-full { top: 5px; right: auto; left: 2px; }
+}

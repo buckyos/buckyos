@@ -1,6 +1,6 @@
 use buckyos_api::{
-    get_rdb_instance, RdbBackend, REPO_SERVICE_RDB_INSTANCE_ID, REPO_SERVICE_RDB_SCHEMA_POSTGRES,
-    REPO_SERVICE_RDB_SCHEMA_SQLITE, REPO_SERVICE_SERVICE_NAME,
+    get_rdb_instance_in, RdbBackend, RdbPartition, REPO_SERVICE_RDB_INSTANCE_ID,
+    REPO_SERVICE_RDB_SCHEMA_POSTGRES, REPO_SERVICE_RDB_SCHEMA_SQLITE, REPO_SERVICE_SERVICE_NAME,
 };
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,7 @@ pub struct RepoObjectRecord {
     pub access_policy: String,
     pub price: Option<String>,
     pub content_size: Option<u64>,
+    pub bucket_key: Option<String>,
     pub collected_at: Option<u64>,
     pub pinned_at: Option<u64>,
     pub updated_at: Option<u64>,
@@ -80,16 +81,19 @@ pub struct RepoDb {
 pub type DbResult<T> = Result<T, sqlx::Error>;
 
 impl RepoDb {
-    /// Open a pool against `connection`. `schema` is the DDL to apply (usually
-    /// what the service spec carried for the chosen backend); an empty / None
-    /// value means "use the compile-time default for `backend`".
+    /// Open a pool against `connection`. A SQLite database is created from the
+    /// compiled-in DDL; for Postgres, `schema` is the DDL to apply (usually what
+    /// the service spec carried), an empty / None value means the compiled-in one.
     pub async fn open(
         connection: &str,
         backend: RdbBackend,
         schema: Option<&str>,
     ) -> Result<Self, String> {
         ensure_any_drivers_installed();
-        let opts = AnyPoolOptions::new().max_connections(8);
+        let mut opts = AnyPoolOptions::new().max_connections(8);
+        if backend == RdbBackend::Sqlite {
+            opts = opts.max_lifetime(None).idle_timeout(None);
+        }
         let pool = opts
             .connect(connection)
             .await
@@ -104,10 +108,11 @@ impl RepoDb {
     /// Resolve the repo-service rdb instance from the service spec and open a
     /// pool against it. This is the production entry point.
     pub async fn open_from_service_spec() -> Result<Self, String> {
-        let instance = get_rdb_instance(
+        let instance = get_rdb_instance_in(
             REPO_SERVICE_SERVICE_NAME,
             None,
             REPO_SERVICE_RDB_INSTANCE_ID,
+            RdbPartition::UserData,
         )
         .await
         .map_err(|err| format!("resolve repo-service rdb instance failed: {}", err))?;
@@ -121,13 +126,18 @@ impl RepoDb {
     }
 
     async fn apply_schema(&self, override_ddl: Option<&str>) -> DbResult<()> {
-        let ddl: &str =
-            override_ddl
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(match self.backend {
-                    RdbBackend::Sqlite => REPO_SERVICE_RDB_SCHEMA_SQLITE,
-                    RdbBackend::Postgres => REPO_SERVICE_RDB_SCHEMA_POSTGRES,
-                });
+        if self.backend == RdbBackend::Sqlite {
+            return buckyos_sqlite_schema::initialize_pool(
+                &self.pool,
+                buckyos_api::REPO_SERVICE_RDB_SCHEMA_VERSION as u32,
+                &[REPO_SERVICE_RDB_SCHEMA_SQLITE],
+                &[],
+            )
+            .await;
+        }
+        let ddl = override_ddl
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(REPO_SERVICE_RDB_SCHEMA_POSTGRES);
         // sqlx::AnyPool::execute accepts a single statement at a time when the
         // backend driver is strict, so split on ';' and run each non-empty
         // fragment.
@@ -146,8 +156,8 @@ impl RepoDb {
         let sql = self.render_sql(
             "INSERT INTO objects (
                 content_id, content_name, status, origin, meta, owner_did, author,
-                access_policy, price, content_size, collected_at, pinned_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                access_policy, price, content_size, bucket_key, collected_at, pinned_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(content_id) DO UPDATE SET
                 content_name = excluded.content_name,
                 status = excluded.status,
@@ -158,6 +168,7 @@ impl RepoDb {
                 access_policy = excluded.access_policy,
                 price = excluded.price,
                 content_size = excluded.content_size,
+                bucket_key = excluded.bucket_key,
                 collected_at = excluded.collected_at,
                 pinned_at = excluded.pinned_at,
                 updated_at = excluded.updated_at",
@@ -173,6 +184,7 @@ impl RepoDb {
             .bind(record.access_policy)
             .bind(record.price)
             .bind(u64_to_i64_opt(record.content_size))
+            .bind(record.bucket_key)
             .bind(u64_to_i64_opt(record.collected_at))
             .bind(u64_to_i64_opt(record.pinned_at))
             .bind(u64_to_i64_opt(record.updated_at))
@@ -184,7 +196,7 @@ impl RepoDb {
     pub async fn get_object(&self, content_id: &str) -> DbResult<Option<RepoObjectRecord>> {
         let sql = self.render_sql(
             "SELECT content_id, content_name, status, origin, meta, owner_did, author,
-                    access_policy, price, content_size, collected_at, pinned_at, updated_at
+                    access_policy, price, content_size, bucket_key, collected_at, pinned_at, updated_at
              FROM objects
              WHERE content_id = ?",
         );
@@ -198,7 +210,7 @@ impl RepoDb {
     pub async fn list_objects(&self) -> DbResult<Vec<RepoObjectRecord>> {
         let sql = self.render_sql(
             "SELECT content_id, content_name, status, origin, meta, owner_did, author,
-                    access_policy, price, content_size, collected_at, pinned_at, updated_at
+                    access_policy, price, content_size, bucket_key, collected_at, pinned_at, updated_at
              FROM objects
              ORDER BY updated_at DESC, collected_at DESC",
         );
@@ -291,6 +303,51 @@ impl RepoDb {
         Ok(())
     }
 
+    /// Queues an announce request; a later request for the same content replaces it.
+    pub async fn upsert_announce(
+        &self,
+        content_id: &str,
+        content_name: Option<&str>,
+        meta: &Value,
+        requested_at: u64,
+    ) -> DbResult<()> {
+        let sql = self.render_sql(
+            "INSERT INTO pending_announces (content_id, content_name, meta, requested_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(content_id) DO UPDATE SET
+                content_name = excluded.content_name,
+                meta = excluded.meta,
+                requested_at = excluded.requested_at",
+        );
+        sqlx::query(&sql)
+            .bind(content_id.to_string())
+            .bind(content_name.map(str::to_string))
+            .bind(meta.to_string())
+            .bind(requested_at as i64)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub async fn list_announces(&self) -> DbResult<Vec<(String, Value, u64)>> {
+        let rows = sqlx::query(
+            "SELECT content_id, meta, requested_at FROM pending_announces ORDER BY requested_at ASC",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let meta: String = row.try_get("meta")?;
+                Ok((
+                    row.try_get("content_id")?,
+                    serde_json::from_str(&meta).unwrap_or(Value::Null),
+                    row.try_get::<i64, _>("requested_at")?.max(0) as u64,
+                ))
+            })
+            .collect()
+    }
+
     pub async fn stat(&self) -> DbResult<RepoDbStat> {
         Ok(RepoDbStat {
             total_objects: self.scalar_u64("SELECT COUNT(*) FROM objects").await?,
@@ -353,6 +410,7 @@ fn object_from_row(row: AnyRow) -> DbResult<RepoObjectRecord> {
         access_policy: row.try_get("access_policy")?,
         price: row.try_get("price")?,
         content_size: i64_opt_to_u64(row.try_get("content_size")?),
+        bucket_key: row.try_get("bucket_key")?,
         collected_at: i64_opt_to_u64(row.try_get("collected_at")?),
         pinned_at: i64_opt_to_u64(row.try_get("pinned_at")?),
         updated_at: i64_opt_to_u64(row.try_get("updated_at")?),
@@ -446,6 +504,48 @@ mod tests {
         (db, dir)
     }
 
+    async fn layout(pool: &AnyPool) -> Vec<(String, String, String)> {
+        sqlx::query_as(
+            "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_new_database_has_every_table_and_index_and_reopening_changes_nothing() {
+        let (db, dir) = open_test_db().await;
+        ensure_any_drivers_installed();
+        let reference = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(REPO_SERVICE_RDB_SCHEMA_SQLITE)
+            .execute(&reference)
+            .await
+            .unwrap();
+        let created = layout(db.pool()).await;
+        assert_eq!(created, layout(&reference).await);
+        let names: Vec<&str> = created.iter().map(|(_, name, _)| name.as_str()).collect();
+        for name in ["objects", "proofs", "receipts", "pending_announces", "idx_proof_content_kind"] {
+            assert!(names.contains(&name), "{name}");
+        }
+
+        db.pool().execute("DROP TABLE pending_announces").await.unwrap();
+        db.pool().close().await;
+        let conn = format!("sqlite://{}?mode=rwc", dir.path().join("repo.db").display());
+        let reopened = RepoDb::open(&conn, RdbBackend::Sqlite, Some(REPO_SERVICE_RDB_SCHEMA_SQLITE))
+            .await
+            .unwrap();
+        let without: Vec<_> = created
+            .into_iter()
+            .filter(|(_, name, _)| name != "pending_announces")
+            .collect();
+        assert_eq!(layout(reopened.pool()).await, without);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn sqlite_repo_db_round_trip() {
         let (db, _dir) = open_test_db().await;
@@ -461,6 +561,7 @@ mod tests {
             access_policy: "free".to_string(),
             price: None,
             content_size: Some(12),
+            bucket_key: Some("demo/mix256:test".to_string()),
             collected_at: Some(1),
             pinned_at: Some(2),
             updated_at: Some(3),
@@ -489,6 +590,7 @@ mod tests {
             .expect("load object")
             .expect("object exists");
         assert_eq!(object.content_name.as_deref(), Some("demo"));
+        assert_eq!(object.bucket_key.as_deref(), Some("demo/mix256:test"));
 
         let proofs = db.list_proofs("mix256:test").await.expect("load proofs");
         assert_eq!(proofs.len(), 1);
@@ -496,6 +598,18 @@ mod tests {
         let stat = db.stat().await.expect("load stat");
         assert_eq!(stat.total_objects, 1);
         assert_eq!(stat.total_proofs, 1);
+
+        let meta = serde_json::json!({"content_name": "demo"});
+        db.upsert_announce("mix256:test", Some("demo"), &meta, 5)
+            .await
+            .expect("queue announce");
+        db.upsert_announce("mix256:test", Some("demo"), &meta, 6)
+            .await
+            .expect("queue announce again");
+        assert_eq!(
+            db.list_announces().await.expect("list announces"),
+            vec![("mix256:test".to_string(), meta, 6)]
+        );
     }
 
     #[test]

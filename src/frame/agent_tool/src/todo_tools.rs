@@ -1,39 +1,40 @@
-//! Agent Todo CLI — `todo` 与 `delegateTask` 工具实现。
+//! Session TodoList — the records and their rules (`design/opendan/Agent TodoList.md`).
 //!
-//! 设计意图见 `doc/opendan/Agent TodoList.md`：Todo 是 LLM Behavior 树的一个
-//! 分支节点（fork-join 执行模型），工具面刻意保持极小：5 个 prompt-visible 工具
-//! （`addTodo` / `currentTodo` / `listTodo` / `finishTodo` / `delegateTask`），
-//! 通过 `todo` CLI 的子命令落地，加上独立的 `delegateTask` 入口。
+//! The TodoList of a plan session is its persistent decision basis: what is
+//! to be done, in which order (`after`), how each attempt ran in a work
+//! session of its own and what it reported. This module only holds the
+//! records, their state rules and the file store. When they change is
+//! decided by the session host (libopendan): it dispatches every Todo that
+//! is ready, writes the attempts' ends back and runs the plan's
+//! `agent-session todo` commands; there is no prompt-visible tool here.
 //!
-//! 路径解析（见文档 §13.3 / §13.4）：
-//! - session 级 `todos.json` —— `<agent_rootfs>/sessions/<session_id>/todos.json`
-//! - workspace 级 `tasks.json` —— `<workspace_dir>/.agent/tasks.json`
-//!
-//! `agent_rootfs` 在工具构造时注入；`session_id` 来自 `ToolCtx::session()`；
-//! `workspace_dir` 取 `ToolCtx::shell_cwd()`（即 `exec_bash` 的 cwd），缺省时
-//! 回退到 cwd 向上找最近一层带 `.agent/` 的目录。
+//! One writer: the session's host and the tool processes of its runs, under
+//! the session's lease. The file lock only orders their writes; every
+//! mutation is a read-modify-write of the whole list, published by atomic
+//! replace.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use async_trait::async_trait;
-use chrono::Utc;
 use fs2::FileExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value as Json;
 
-use crate::tool::CallingConventions;
-use crate::{AgentToolError, CliInvocation, ToolCtx, TypedTool};
+use crate::AgentToolError;
 
-pub const TOOL_TODO: &str = "todo";
-pub const TOOL_DELEGATE_TASK: &str = "delegateTask";
-
-const MAX_SKILLS_PER_TODO: usize = 3;
+pub const TODO_LIST_SCHEMA: &str = "opendan.todo_list/1";
+/// File name of a session's list (in its state directory).
+pub const TODO_LIST_FILE: &str = "todos.json";
+const TODO_LOCK_FILE: &str = "todos.lock";
+/// cmd_skills a Todo names for the sub session that executes it (the
+/// session limit of OpenDAN).
+pub const MAX_SKILLS_PER_TODO: usize = 8;
+/// Characters of the one-line summary of an attempt.
+pub const SUMMARY_CHARS: usize = 160;
 
 // ---------------------------------------------------------------------------
-// Data model — 对齐 `doc/opendan/Agent TodoList.md` §9
+// Records
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -41,1706 +42,1758 @@ const MAX_SKILLS_PER_TODO: usize = 3;
 pub enum TodoStatus {
     Pending,
     Running,
+    /// Not dispatched and not dispatchable until the plan decides: a Todo
+    /// it runs after ended without success (`blocked_by`), or its dispatch
+    /// failed (`block_reason`).
+    Blocked,
     Completed,
     Failed,
     Timeout,
-    Blocked,
+    Stopped,
+    Cancelled,
 }
 
 impl TodoStatus {
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
-            TodoStatus::Completed | TodoStatus::Failed | TodoStatus::Timeout
+            TodoStatus::Completed
+                | TodoStatus::Failed
+                | TodoStatus::Timeout
+                | TodoStatus::Stopped
+                | TodoStatus::Cancelled
         )
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TodoStatus::Pending => "pending",
+            TodoStatus::Running => "running",
+            TodoStatus::Blocked => "blocked",
+            TodoStatus::Completed => "completed",
+            TodoStatus::Failed => "failed",
+            TodoStatus::Timeout => "timeout",
+            TodoStatus::Stopped => "stopped",
+            TodoStatus::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// How an attempt runs. Both run in a work session of their own.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoMode {
+    /// Work (behavior `work_simple`, the plan's workspace), in the order of
+    /// its `after` chain.
+    #[default]
+    Serial,
+    /// A read-only investigation (behavior `explore`, no workspace).
+    Explore,
+}
+
+impl TodoMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TodoMode::Serial => "serial",
+            TodoMode::Explore => "explore",
+        }
+    }
+}
+
+/// Dispatch of an attempt (crash recovery: a `dispatching` attempt is
+/// reconciled against the registry by its sub session id).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchState {
+    Dispatching,
+    Dispatched,
+}
+
+/// Where the report of an attempt is: the final report of its sub session.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct ReportRef {
+    pub session_id: String,
+    pub report_id: String,
+}
+
+impl ReportRef {
+    pub fn display(&self) -> String {
+        format!("{}#{}", self.session_id, self.report_id)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct TodoAttempt {
+    pub attempt: u32,
+    pub mode: TodoMode,
+    /// The work session executing the attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_sid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch: Option<DispatchState>,
+    /// Where the attempt executes, as resolved at its start (the Todo keeps
+    /// the intent; a retry resolves again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// The behavior its sub session started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<String>,
+    /// `running | completed | failed | timeout | stopped`.
+    pub status: TodoStatus,
+    pub started_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<u64>,
+    /// The plan paused its work session (it infers no more until resumed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// One line about the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<ReportRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<String>,
+    /// Why this attempt was made (a retry's reason).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl TodoAttempt {
+    pub fn ended(&self) -> bool {
+        self.status.is_terminal()
+    }
+
+    /// Paused by the plan and not resumed since.
+    pub fn paused(&self) -> bool {
+        !self.ended()
+            && self
+                .paused_at_ms
+                .is_some_and(|p| self.resumed_at_ms.is_none_or(|r| r < p))
+    }
+}
+
+/// One change of a Todo after it was added (`todo update`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct TodoUpdate {
+    pub at_ms: u64,
+    pub reason: String,
+    /// The fields it changed.
+    pub fields: Vec<String>,
+    /// The attempt that was running and was told (`None`: none ran).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct TodoRecord {
+    /// Stable, never reused (`T01`, `T02`, … from the list's counter).
     pub todo_id: String,
-    pub session_id: String,
-    pub order_index: usize,
+    /// Creation order.
+    pub seq: u64,
+    /// Revision of this record (+1 on every change).
+    pub rev: u64,
     pub status: TodoStatus,
+    pub mode: TodoMode,
     pub title: String,
     pub content: String,
+    /// Acceptance criteria.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accept: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Evidence already known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
+    /// Todos that must have completed before this one runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    /// Todos of `after` that ended without success: this one waits for the
+    /// plan (retry them, change `after`, or cancel it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<String>,
+    /// Why the last dispatch failed (cleared by `update` / `retry`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub creation_context: Option<String>,
+    pub block_reason: Option<String>,
+    /// Dispatch batch (explorations sent out together).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub report: Option<String>,
+    pub batch: Option<String>,
+    /// Where the Todo must execute: a session-runtime id (`None`: the
+    /// session's own), and `inherit | none | <workspace id>` (`None`: a
+    /// serial Todo inherits the session's workspace, an exploration takes
+    /// none). The two are chosen independently: a workspace on another
+    /// runtime than the work's is reached by copying files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
+    /// The LLM usecase its work session runs on (`None`: the behavior's
+    /// model); see [`work_model_arg`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The behavior a sub session executing the Todo starts with (`None`:
+    /// the mode's default); set when it is first dispatched, so a retry
+    /// runs the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<TodoAttempt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub updates: Vec<TodoUpdate>,
+    /// Pending retry: the reason for the next attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_reason: Option<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+impl TodoRecord {
+    pub fn latest(&self) -> Option<&TodoAttempt> {
+        self.attempts.last()
+    }
+
+    pub fn attempt(&self, n: u32) -> Option<&TodoAttempt> {
+        self.attempts.iter().find(|a| a.attempt == n)
+    }
+
+    fn attempt_mut(&mut self, n: u32) -> Option<&mut TodoAttempt> {
+        self.attempts.iter_mut().find(|a| a.attempt == n)
+    }
+
+    pub fn next_attempt(&self) -> u32 {
+        self.attempts.iter().map(|a| a.attempt).max().unwrap_or(0) + 1
+    }
+
+    /// An attempt is executing, or being dispatched.
+    pub fn in_flight(&self) -> bool {
+        self.latest().is_some_and(|a| !a.ended())
+    }
+
+    /// The attempt executing now, if any.
+    pub fn running(&self) -> Option<&TodoAttempt> {
+        self.latest().filter(|a| !a.ended())
+    }
+
+    /// Waiting for a (new) attempt: none was made yet, or a retry was asked.
+    fn awaits_attempt(&self) -> bool {
+        self.cancel_reason.is_none()
+            && !self.in_flight()
+            && (self.attempts.is_empty() || self.retry.is_some())
+    }
+
+    /// The status follows the records: cancelled; an attempt in flight →
+    /// its status; waiting for an attempt → blocked (dependencies that
+    /// failed, a failed dispatch) or pending; otherwise the latest
+    /// attempt's status.
+    fn refresh(&mut self) {
+        self.status = if self.cancel_reason.is_some() {
+            TodoStatus::Cancelled
+        } else if let Some(a) = self.running() {
+            a.status
+        } else if self.awaits_attempt() {
+            if self.blocked_by.is_empty() && self.block_reason.is_none() {
+                TodoStatus::Pending
+            } else {
+                TodoStatus::Blocked
+            }
+        } else {
+            match self.latest() {
+                None => TodoStatus::Pending,
+                Some(a) => a.status,
+            }
+        };
+    }
+
+    fn touch(&mut self, now_ms: u64) {
+        self.refresh();
+        self.rev += 1;
+        self.updated_at_ms = now_ms;
+    }
+
+    /// The complete task of the Todo as its work session receives it: body,
+    /// acceptance criteria, scope, evidence, skills and the results of the
+    /// Todos it runs after.
+    pub fn task_text(&self, list: &TodoList, attempt: u32) -> String {
+        let mut s = format!(
+            "Todo {} (attempt {attempt}, {}): {}\n\n{}\n",
+            self.todo_id,
+            self.mode.as_str(),
+            self.title,
+            self.content.trim()
+        );
+        if !self.accept.is_empty() {
+            s.push_str("\nAcceptance criteria:\n");
+            for a in &self.accept {
+                s.push_str(&format!("- {}\n", a.trim()));
+            }
+        }
+        if let Some(scope) = self.scope.as_deref().filter(|t| !t.trim().is_empty()) {
+            s.push_str(&format!("\nScope: {}\n", scope.trim()));
+        }
+        if !self.evidence.is_empty() {
+            s.push_str("\nKnown evidence:\n");
+            for e in &self.evidence {
+                s.push_str(&format!("- {}\n", e.trim()));
+            }
+        }
+        if !self.skills.is_empty() {
+            s.push_str(&format!("\ncmd_skills: {}\n", self.skills.join(", ")));
+        }
+        if self.runtime_id.is_some() || self.workspace.is_some() {
+            s.push_str(&format!(
+                "\nExecution environment: runtime {}, workspace {}\n",
+                self.runtime_id.as_deref().unwrap_or("(the session's)"),
+                self.workspace.as_deref().unwrap_or("(the default for this mode)")
+            ));
+        }
+        let deps: Vec<&TodoRecord> = self.after.iter().filter_map(|id| list.get(id)).collect();
+        if !deps.is_empty() {
+            s.push_str("\nBuilds on the results of:\n");
+            for d in deps {
+                let a = d.latest();
+                s.push_str(&format!(
+                    "- {} {}: {}{}\n",
+                    d.todo_id,
+                    d.title,
+                    a.and_then(|a| a.summary.clone()).unwrap_or_default(),
+                    a.and_then(|a| a.report.as_ref())
+                        .map(|r| format!(
+                            " (report {}; read it with `agent-session read-session {} --report`)",
+                            r.display(),
+                            r.session_id
+                        ))
+                        .unwrap_or_default()
+                ));
+                if let Some(a) = a.filter(|a| !a.artifacts.is_empty()) {
+                    s.push_str(&format!("  artifacts: {}\n", a.artifacts.join(", ")));
+                }
+            }
+        }
+        if let Some(reason) = self.attempt(attempt).and_then(|a| a.reason.clone()) {
+            s.push_str(&format!("\nWhy this attempt: {reason}\n"));
+        }
+        s
+    }
+
+    /// The Todo as one element of the compact view: its state, order,
+    /// where its latest attempt runs and its result line — no execution
+    /// detail.
+    pub fn view_line(&self, list: &TodoList) -> String {
+        let a = self.latest();
+        let mut attrs = format!(
+            "id=\"{}\" mode=\"{}\" status=\"{}\"",
+            self.todo_id,
+            self.mode.as_str(),
+            self.status.as_str()
+        );
+        if !self.after.is_empty() {
+            attrs.push_str(&format!(" after=\"{}\"", self.after.join(",")));
+        }
+        if !self.blocked_by.is_empty() {
+            let why: Vec<String> = self
+                .blocked_by
+                .iter()
+                .map(|d| match list.get(d) {
+                    Some(dep) => format!("{d}:{}", dep.status.as_str()),
+                    None => d.clone(),
+                })
+                .collect();
+            attrs.push_str(&format!(" blocked_by=\"{}\"", why.join(",")));
+        }
+        if let Some(a) = a {
+            attrs.push_str(&format!(" attempt=\"{}\"", a.attempt));
+            if let Some(c) = &a.child_sid {
+                attrs.push_str(&format!(" child_sid=\"{}\"", crate::escape_xml_attr(c)));
+            }
+            attrs.push_str(&format!(" started=\"{}\"", utc(a.started_at_ms)));
+            if a.paused() {
+                attrs.push_str(" paused=\"true\"");
+            }
+            if let Some(r) = &a.report {
+                attrs.push_str(&format!(
+                    " report_ref=\"{}\"",
+                    crate::escape_xml_attr(&r.display())
+                ));
+            }
+        }
+        if let Some(r) = a.and_then(|a| a.runtime_id.as_deref()).or(self.runtime_id.as_deref()) {
+            attrs.push_str(&format!(" runtime=\"{}\"", crate::escape_xml_attr(r)));
+        }
+        if let Some(w) = a.and_then(|a| a.workspace_id.as_deref()).or(self.workspace.as_deref()) {
+            attrs.push_str(&format!(" workspace=\"{}\"", crate::escape_xml_attr(w)));
+        }
+        if let Some(m) = &self.model {
+            attrs.push_str(&format!(" model=\"{}\"", crate::escape_xml_attr(m)));
+        }
+        if self.retry.is_some() {
+            attrs.push_str(" retry=\"pending\"");
+        }
+        if !self.updates.is_empty() {
+            attrs.push_str(&format!(" updates=\"{}\"", self.updates.len()));
+        }
+        let mut body = crate::escape_xml_text(&self.title);
+        if let Some(why) = &self.block_reason {
+            body.push_str(" — dispatch failed: ");
+            body.push_str(&crate::escape_xml_text(&one_line(why)));
+        } else if let Some(summary) = a.and_then(|a| a.summary.as_deref()).filter(|s| !s.is_empty()) {
+            body.push_str(" — ");
+            body.push_str(&crate::escape_xml_text(summary));
+        } else if let Some(err) = a.and_then(|a| a.error.as_deref()) {
+            body.push_str(" — error: ");
+            body.push_str(&crate::escape_xml_text(&one_line(err)));
+        }
+        if let Some(why) = &self.cancel_reason {
+            body.push_str(" — cancelled: ");
+            body.push_str(&crate::escape_xml_text(&one_line(why)));
+        }
+        format!("<todo {attrs}>{body}</todo>")
+    }
+}
+
+/// `2026-11-02T08:15:03Z`.
+fn utc(ms: u64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms as i64)
+        .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
-pub struct TaskEntry {
-    pub task_id: String,
-    pub purpose: String,
-    pub origin_session_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cached_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cached_at: Option<String>,
-    pub added_at: String,
+pub struct TodoList {
+    pub schema: String,
+    /// Counter of todo ids: never reused, also after cancellations.
+    pub next_seq: u64,
+    /// Revision of the list (+1 on every change).
+    pub rev: u64,
+    #[serde(default)]
+    pub todos: Vec<TodoRecord>,
 }
 
-// ---------------------------------------------------------------------------
-// Config
-// ---------------------------------------------------------------------------
-
-/// Todo / DelegateTask 工具共享的运行时配置。
-///
-/// `agent_rootfs` 对应文档 §13.3 中的 `$AGENT_ROOTFS`：当前 agent 在 host 上的
-/// 可写根。`sessions/<session_id>/` 与 `workspaces/<workspace_id>/` 都挂在它下面。
-#[derive(Clone, Debug)]
-pub struct TodoToolConfig {
-    pub agent_rootfs: PathBuf,
-}
-
-impl TodoToolConfig {
-    pub fn new(agent_rootfs: impl Into<PathBuf>) -> Self {
+impl Default for TodoList {
+    fn default() -> Self {
         Self {
-            agent_rootfs: agent_rootfs.into(),
-        }
-    }
-
-    fn session_dir(&self, session_id: &str) -> PathBuf {
-        self.agent_rootfs.join("sessions").join(session_id)
-    }
-
-    fn todos_path(&self, session_id: &str) -> PathBuf {
-        self.session_dir(session_id).join("todos.json")
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 委托后端：把生成 / 注册系统级 Task 的实际工作交给可插拔实现。
-//
-// 默认实现 [`StubTaskDelegator`] 直接 mint 一个本地 ID 作为占位，便于在没接入
-// task_management 后端时也能跑通 Todo 工具的写路径。生产路径里替换为真实的
-// TaskMgr 客户端即可。
-// ---------------------------------------------------------------------------
-
-#[async_trait]
-pub trait TaskDelegator: Send + Sync {
-    /// 发起一个系统级 Task。返回 `(taskID, status)`。
-    async fn delegate(
-        &self,
-        ctx: &ToolCtx<'_>,
-        task: &str,
-        to: Option<&str>,
-        context: Option<&str>,
-    ) -> Result<(String, String), AgentToolError>;
-}
-
-#[derive(Default, Clone, Debug)]
-pub struct StubTaskDelegator;
-
-#[async_trait]
-impl TaskDelegator for StubTaskDelegator {
-    async fn delegate(
-        &self,
-        _ctx: &ToolCtx<'_>,
-        task: &str,
-        _to: Option<&str>,
-        _context: Option<&str>,
-    ) -> Result<(String, String), AgentToolError> {
-        // 时间戳 + 任务摘要做一次 blake3，截前 12 hex 当 ID。
-        let now = Utc::now().timestamp_nanos_opt().unwrap_or(0);
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&now.to_be_bytes());
-        hasher.update(task.as_bytes());
-        let id = format!("tsk_{}", &hasher.finalize().to_hex().as_str()[..12]);
-        Ok((id, "pending".to_string()))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 路径与文件 IO 助手
-// ---------------------------------------------------------------------------
-
-fn resolve_workspace_dir(ctx: &ToolCtx<'_>) -> Result<PathBuf, AgentToolError> {
-    if let Some(cwd) = ctx.shell_cwd() {
-        return Ok(cwd.to_path_buf());
-    }
-    // 兜底：从当前进程 cwd 向上找带 `.agent/` 的目录；找不到就用 cwd 本身。
-    let cwd = std::env::current_dir()
-        .map_err(|err| AgentToolError::ExecFailed(format!("get cwd failed: {err}")))?;
-    let mut cursor: &Path = cwd.as_path();
-    loop {
-        if cursor.join(".agent").is_dir() {
-            return Ok(cursor.to_path_buf());
-        }
-        match cursor.parent() {
-            Some(parent) => cursor = parent,
-            None => return Ok(cwd.clone()),
+            schema: TODO_LIST_SCHEMA.to_string(),
+            next_seq: 1,
+            rev: 0,
+            todos: Vec::new(),
         }
     }
 }
 
-fn tasks_path(workspace_dir: &Path) -> PathBuf {
-    workspace_dir.join(".agent").join("tasks.json")
-}
-
-/// 以排他锁打开 JSON meta 文件，读现有内容后允许调用方就地改写并落盘。
-///
-/// 文件不存在时按空 JSON 数组初始化。锁基于 `fs2::FileExt::lock_exclusive`，
-/// 与文档 §12-8（meta 并发写）保持一致：先用最简单的文件锁兜住同机多 session
-/// 的竞争，DAG / 日志合并属于后续优化。
-fn read_modify_write<T, F, R>(path: &Path, mutate: F) -> Result<R, AgentToolError>
-where
-    T: serde::de::DeserializeOwned + Serialize + Default,
-    F: FnOnce(&mut T) -> Result<R, AgentToolError>,
-{
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| {
-            AgentToolError::ExecFailed(format!("create dir {} failed: {err}", parent.display()))
-        })?;
-    }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(path)
-        .map_err(|err| {
-            AgentToolError::ExecFailed(format!("open {} failed: {err}", path.display()))
-        })?;
-    FileExt::lock_exclusive(&file).map_err(|err| {
-        AgentToolError::ExecFailed(format!("lock {} failed: {err}", path.display()))
-    })?;
-
-    let mut buf = String::new();
-    file.read_to_string(&mut buf).map_err(|err| {
-        AgentToolError::ExecFailed(format!("read {} failed: {err}", path.display()))
-    })?;
-    let mut data: T = if buf.trim().is_empty() {
-        T::default()
-    } else {
-        serde_json::from_str(&buf).map_err(|err| {
-            AgentToolError::ExecFailed(format!("parse {} failed: {err}", path.display()))
-        })?
-    };
-
-    let outcome = mutate(&mut data)?;
-
-    let serialized = serde_json::to_string_pretty(&data).map_err(|err| {
-        AgentToolError::ExecFailed(format!("serialize {} failed: {err}", path.display()))
-    })?;
-    file.set_len(0).map_err(|err| {
-        AgentToolError::ExecFailed(format!("truncate {} failed: {err}", path.display()))
-    })?;
-    file.seek(SeekFrom::Start(0)).map_err(|err| {
-        AgentToolError::ExecFailed(format!("seek {} failed: {err}", path.display()))
-    })?;
-    file.write_all(serialized.as_bytes()).map_err(|err| {
-        AgentToolError::ExecFailed(format!("write {} failed: {err}", path.display()))
-    })?;
-    file.flush().ok();
-    FileExt::unlock(&file).ok();
-    Ok(outcome)
-}
-
-pub fn read_todo_records(path: &Path) -> Result<Vec<TodoRecord>, AgentToolError> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let mut file = File::open(path).map_err(|err| {
-        AgentToolError::ExecFailed(format!("open {} failed: {err}", path.display()))
-    })?;
-    let mut buf = String::new();
-    file.read_to_string(&mut buf).map_err(|err| {
-        AgentToolError::ExecFailed(format!("read {} failed: {err}", path.display()))
-    })?;
-    if buf.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    serde_json::from_str(&buf).map_err(|err| {
-        AgentToolError::ExecFailed(format!("parse {} failed: {err}", path.display()))
-    })
-}
-
-fn read_todos(path: &Path) -> Result<Vec<TodoRecord>, AgentToolError> {
-    read_todo_records(path)
-}
-
-fn read_tasks(path: &Path) -> Result<Vec<TaskEntry>, AgentToolError> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let mut file = File::open(path).map_err(|err| {
-        AgentToolError::ExecFailed(format!("open {} failed: {err}", path.display()))
-    })?;
-    let mut buf = String::new();
-    file.read_to_string(&mut buf).map_err(|err| {
-        AgentToolError::ExecFailed(format!("read {} failed: {err}", path.display()))
-    })?;
-    if buf.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    serde_json::from_str(&buf).map_err(|err| {
-        AgentToolError::ExecFailed(format!("parse {} failed: {err}", path.display()))
-    })
-}
-
-fn next_todo_id(existing: &[TodoRecord]) -> String {
-    // ID 形如 T01；超过 99 自动多一位，保持递增不变。文档 §12-1 把固定长度
-    // 列为 TBD，这里取“按需增长，最少两位”作为可工作的默认。
-    let next = existing.len() + 1;
-    format!("T{:02}", next)
-}
-
-fn now_iso() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
-// ---------------------------------------------------------------------------
-// TodoTool — todo {add|current|list|done|failed|finish|show}
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum TodoArgs {
-    Add {
-        title: String,
-        content: String,
-        #[serde(default)]
-        skills: Vec<String>,
-        #[serde(default)]
-        context: Option<String>,
-    },
-    Current,
-    List,
-    Done {
-        summary: String,
-        #[serde(default)]
-        report: Option<String>,
-        #[serde(default)]
-        report_file: Option<String>,
-        #[serde(default)]
-        todo_id: Option<String>,
-    },
-    Failed {
-        summary: String,
-        #[serde(default)]
-        report: Option<String>,
-        #[serde(default)]
-        report_file: Option<String>,
-        #[serde(default)]
-        todo_id: Option<String>,
-    },
-    Finish {
-        status: TodoStatus,
-        summary: String,
-        #[serde(default)]
-        report: Option<String>,
-        #[serde(default)]
-        report_file: Option<String>,
-        #[serde(default)]
-        todo_id: Option<String>,
-    },
-    Show {
-        #[serde(default)]
-        todo_id: Option<String>,
-    },
-    /// Replan 专用：删除所有 `pending` Todo（未执行过、无外部副作用）。
-    /// 不动 `running/blocked` 及任何终态记录，保留已动过的执行审计。
-    Clean,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum TodoOutput {
-    Add {
-        todo_id: String,
-        status: TodoStatus,
-        order_index: usize,
-        is_current: bool,
-    },
-    Current {
-        todo: Option<TodoView>,
-    },
-    List {
-        todos: Vec<TodoListItem>,
-        tasks: Vec<TaskListItem>,
-    },
-    Done {
-        todo_id: String,
-        status: TodoStatus,
-    },
-    Failed {
-        todo_id: String,
-        status: TodoStatus,
-    },
-    Finish {
-        todo_id: String,
-        status: TodoStatus,
-    },
-    Show {
-        todo: Option<TodoView>,
-    },
-    Clean {
-        removed: Vec<String>,
-        kept: usize,
-    },
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct TodoView {
-    pub todo_id: String,
-    pub status: TodoStatus,
+/// A Todo to add.
+#[derive(Clone, Debug, Default)]
+pub struct NewTodo {
     pub title: String,
     pub content: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mode: TodoMode,
+    pub accept: Vec<String>,
+    pub scope: Option<String>,
+    pub evidence: Vec<String>,
     pub skills: Vec<String>,
-    pub order_index: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub creation_context: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub report: Option<String>,
+    /// `None`: after the latest Todo that is not cancelled (a chain);
+    /// `Some(vec![])`: no prerequisite.
+    pub after: Option<Vec<String>>,
+    pub batch: Option<String>,
+    pub runtime_id: Option<String>,
+    pub workspace: Option<String>,
+    pub model: Option<String>,
+    pub behavior: Option<String>,
 }
 
-impl From<&TodoRecord> for TodoView {
-    fn from(r: &TodoRecord) -> Self {
-        Self {
-            todo_id: r.todo_id.clone(),
-            status: r.status,
-            title: r.title.clone(),
-            content: r.content.clone(),
-            skills: r.skills.clone(),
-            order_index: r.order_index,
-            creation_context: r.creation_context.clone(),
-            report: r.report.clone(),
-        }
-    }
+/// Changes of a Todo (`todo update`); `None` leaves a field as it is.
+#[derive(Clone, Debug, Default)]
+pub struct TodoPatch {
+    pub title: Option<String>,
+    pub content: Option<String>,
+    /// Criteria to add (after `clear_accept`).
+    pub accept: Vec<String>,
+    pub clear_accept: bool,
+    pub scope: Option<String>,
+    /// Evidence to add.
+    pub evidence: Vec<String>,
+    /// Replaces `after` (`Some(vec![])`: no prerequisite).
+    pub after: Option<Vec<String>>,
+    pub runtime_id: Option<String>,
+    pub workspace: Option<String>,
+    /// `default` goes back to the behavior's model.
+    pub model: Option<String>,
+    /// Replaces the cmd_skills.
+    pub skills: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct TodoListItem {
-    pub id: String,
-    pub r#type: String, // "todo"
+/// What `update` changed, and the attempt that runs it now (its work
+/// session is told).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdateOutcome {
+    pub changed: Vec<String>,
+    /// `(attempt, child_sid)` of the attempt in flight.
+    pub running: Option<(u32, String)>,
+}
+
+/// Where an attempt was resolved to execute.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttemptTarget {
+    pub runtime_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub behavior: Option<String>,
+}
+
+/// What the session host observed of an attempt's sub session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChildObservation {
     pub status: TodoStatus,
-    pub order_index: usize,
-    pub is_current: bool,
-    pub title: String,
+    pub summary: Option<String>,
+    pub report: Option<ReportRef>,
+    pub artifacts: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// The list at a glance (the plan's final report and the worklog, never a
+/// gate): how many Todos are in each state, and which are open.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct TodoSummary {
+    pub total: usize,
+    pub counts: std::collections::BTreeMap<String, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
-    pub updated_at: String,
+    pub running: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paused: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct TaskListItem {
-    pub id: String,
-    pub r#type: String, // "task"
-    pub status: String,
-    pub purpose: String,
-    pub updated_at: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct TodoTool {
-    cfg: TodoToolConfig,
-}
-
-impl TodoTool {
-    pub fn new(cfg: TodoToolConfig) -> Self {
-        Self { cfg }
+impl TodoSummary {
+    /// `5 todos: 3 completed, 1 failed, 1 running (T05)`.
+    pub fn line(&self) -> String {
+        if self.total == 0 {
+            return "no todos".into();
+        }
+        let parts: Vec<String> = self
+            .counts
+            .iter()
+            .map(|(status, n)| {
+                let ids = match status.as_str() {
+                    "running" => &self.running,
+                    "pending" => &self.pending,
+                    "blocked" => &self.blocked,
+                    _ => return format!("{n} {status}"),
+                };
+                format!("{n} {status} ({})", ids.join(", "))
+            })
+            .collect();
+        let mut s = format!("{} todos: {}", self.total, parts.join(", "));
+        if !self.paused.is_empty() {
+            s.push_str(&format!("; paused: {}", self.paused.join(", ")));
+        }
+        s
     }
 }
 
-#[async_trait]
-impl TypedTool for TodoTool {
-    type Args = TodoArgs;
-    type Output = TodoOutput;
+fn invalid(msg: impl Into<String>) -> AgentToolError {
+    AgentToolError::InvalidArgs(msg.into())
+}
 
-    fn name(&self) -> &str {
-        TOOL_TODO
+/// First line of `text`, at most [`SUMMARY_CHARS`] characters.
+pub fn one_line(text: &str) -> String {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .unwrap_or("")
+        .trim_start_matches(['-', '*', ' ']);
+    let mut out: String = first.chars().take(SUMMARY_CHARS).collect();
+    if first.chars().count() > SUMMARY_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+impl TodoList {
+    pub fn get(&self, id: &str) -> Option<&TodoRecord> {
+        self.todos.iter().find(|t| t.todo_id == id)
     }
 
-    fn description(&self) -> &str {
-        "Session 级 Todo 工具：plan 写入下一步执行分支、DO 拉取 current todo、\
-         分支结束写 summary/report 回流到主干。"
+    fn get_mut(&mut self, id: &str) -> Result<&mut TodoRecord, AgentToolError> {
+        self.todos
+            .iter_mut()
+            .find(|t| t.todo_id == id)
+            .ok_or_else(|| AgentToolError::NotFound(format!("todo `{id}` not found")))
     }
 
-    fn calling(&self) -> CallingConventions {
-        CallingConventions::ALL
+    /// A change of the list: the dependents' blocks follow it, the
+    /// revision moves.
+    fn changed(&mut self, now_ms: u64) {
+        self.settle_dependents(now_ms);
+        self.rev += 1;
     }
 
-    fn usage(&self) -> Option<String> {
-        Some(
-            "todo add \"<title>\" --content <text> [--skill <name>]... [--context <text>]\n\
-             todo current\n\
-             todo list\n\
-             todo done \"<summary>\" [--report <text> | --report-file <path>]\n\
-             todo failed \"<summary>\" [--report <text> | --report-file <path>]\n\
-             todo finish --status <completed|failed|timeout|blocked> \"<summary>\" \
-                [--report <text> | --report-file <path>] [--id <todoID>]\n\
-             todo show [<todoID>]\n\
-             todo clean"
-                .to_string(),
-        )
-    }
-
-    fn parse_bash_args(
-        &self,
-        tokens: &[String],
-        _shell_cwd: Option<&Path>,
-    ) -> Result<Json, AgentToolError> {
-        parse_todo_cli_tokens(tokens)
-    }
-
-    fn parse_cli_args(
-        &self,
-        tokens: &[String],
-        _shell_cwd: Option<&Path>,
-    ) -> Result<CliInvocation, AgentToolError> {
-        let args = parse_todo_cli_tokens(tokens)?;
-        Ok(CliInvocation::Json {
-            args,
-            content_input: None,
-        })
-    }
-
-    fn build_cmd_line(&self, args: &Self::Args) -> Option<String> {
-        let line = match args {
-            TodoArgs::Add { .. } => "todo add",
-            TodoArgs::Current => "todo current",
-            TodoArgs::List => "todo list",
-            TodoArgs::Done { .. } => "todo done",
-            TodoArgs::Failed { .. } => "todo failed",
-            TodoArgs::Finish { .. } => "todo finish",
-            TodoArgs::Show { .. } => "todo show",
-            TodoArgs::Clean => "todo clean",
-        };
-        Some(line.to_string())
-    }
-
-    fn build_summary(&self, output: &Self::Output) -> String {
-        match output {
-            TodoOutput::Add {
-                todo_id,
-                is_current,
-                ..
-            } => format!(
-                "added {todo_id}{}",
-                if *is_current { " (current)" } else { "" }
-            ),
-            TodoOutput::Current { todo: Some(t) } => {
-                format!("current {} {:?}", t.todo_id, t.status)
+    /// The Todos `after` may name for `todo_id` (`None`: a new one): known
+    /// ids, never itself, never a chain that leads back to it.
+    fn check_after(&self, todo_id: Option<&str>, after: &[String]) -> Result<(), AgentToolError> {
+        for dep in after {
+            if self.get(dep).is_none() {
+                return Err(invalid(format!("--after {dep}: no such todo")));
             }
-            TodoOutput::Current { todo: None } => "no current todo".to_string(),
-            TodoOutput::List { todos, tasks } => {
-                format!("{} todos / {} delegated tasks", todos.len(), tasks.len())
-            }
-            TodoOutput::Done { todo_id, status }
-            | TodoOutput::Failed { todo_id, status }
-            | TodoOutput::Finish { todo_id, status } => format!("{todo_id} -> {:?}", status),
-            TodoOutput::Show { todo: Some(t) } => format!("show {} {:?}", t.todo_id, t.status),
-            TodoOutput::Show { todo: None } => "no such todo".to_string(),
-            TodoOutput::Clean { removed, kept } => {
-                format!("cleaned {} pending, kept {kept}", removed.len())
+            let Some(me) = todo_id else {
+                continue;
+            };
+            let mut stack = vec![dep.clone()];
+            let mut seen = std::collections::BTreeSet::new();
+            while let Some(id) = stack.pop() {
+                if id == me {
+                    return Err(invalid(format!(
+                        "--after {dep}: {me} would run after itself (through {dep})"
+                    )));
+                }
+                if seen.insert(id.clone()) {
+                    if let Some(t) = self.get(&id) {
+                        stack.extend(t.after.iter().cloned());
+                    }
+                }
             }
         }
+        Ok(())
     }
 
-    async fn execute(
-        &self,
-        ctx: &ToolCtx<'_>,
-        args: Self::Args,
-    ) -> Result<Self::Output, AgentToolError> {
-        let session_id = ctx.session().session_id.trim().to_string();
-        if session_id.is_empty() {
-            return Err(AgentToolError::InvalidArgs(
-                "session_id is empty — runtime must inject WORK_SESSION_ID".to_string(),
+    pub fn add(&mut self, new: NewTodo, now_ms: u64) -> Result<String, AgentToolError> {
+        let title = new.title.trim().to_string();
+        if title.is_empty() {
+            return Err(invalid("a todo needs a non-empty title"));
+        }
+        let content = new.content.trim().to_string();
+        if content.is_empty() {
+            return Err(invalid(
+                "a todo needs --content: what to do, in which scope, with what evidence",
             ));
         }
-        let todos_path = self.cfg.todos_path(&session_id);
-
-        match args {
-            TodoArgs::Add {
-                title,
-                content,
-                skills,
-                context,
-            } => execute_add(&todos_path, &session_id, title, content, skills, context).await,
-            TodoArgs::Current => execute_current(&todos_path),
-            TodoArgs::List => execute_list(ctx, &todos_path),
-            TodoArgs::Done {
-                summary,
-                report,
-                report_file,
-                todo_id,
-            } => {
-                let report = resolve_report(ctx, report, report_file)?;
-                execute_finish(
-                    &todos_path,
-                    todo_id.as_deref(),
-                    TodoStatus::Completed,
-                    summary,
-                    report,
-                    /*is_done_alias=*/ true,
-                )
-                .await
-            }
-            TodoArgs::Failed {
-                summary,
-                report,
-                report_file,
-                todo_id,
-            } => {
-                let report = resolve_report(ctx, report, report_file)?;
-                execute_failed(&todos_path, todo_id.as_deref(), summary, report).await
-            }
-            TodoArgs::Finish {
-                status,
-                summary,
-                report,
-                report_file,
-                todo_id,
-            } => {
-                let report = resolve_report(ctx, report, report_file)?;
-                execute_finish(
-                    &todos_path,
-                    todo_id.as_deref(),
-                    status,
-                    summary,
-                    report,
-                    /*is_done_alias=*/ false,
-                )
-                .await
-            }
-            TodoArgs::Show { todo_id } => execute_show(&todos_path, todo_id.as_deref()),
-            TodoArgs::Clean => execute_clean(&todos_path),
+        if new.skills.len() > MAX_SKILLS_PER_TODO {
+            return Err(invalid(format!(
+                "at most {MAX_SKILLS_PER_TODO} cmd_skills per todo (got {})",
+                new.skills.len()
+            )));
         }
-    }
-}
-
-async fn execute_failed(
-    todos_path: &Path,
-    todo_id: Option<&str>,
-    summary: String,
-    report: Option<String>,
-) -> Result<TodoOutput, AgentToolError> {
-    match execute_finish(
-        todos_path,
-        todo_id,
-        TodoStatus::Failed,
-        summary,
-        report,
-        /*is_done_alias=*/ false,
-    )
-    .await?
-    {
-        TodoOutput::Finish { todo_id, status } => Ok(TodoOutput::Failed { todo_id, status }),
-        other => Ok(other),
-    }
-}
-
-async fn execute_add(
-    todos_path: &Path,
-    session_id: &str,
-    title: String,
-    content: String,
-    skills: Vec<String>,
-    context: Option<String>,
-) -> Result<TodoOutput, AgentToolError> {
-    let title = title.trim().to_string();
-    if title.is_empty() {
-        return Err(AgentToolError::InvalidArgs(
-            "`title` must be non-empty".to_string(),
-        ));
-    }
-    let content = content.trim().to_string();
-    if content.is_empty() {
-        return Err(AgentToolError::InvalidArgs(
-            "`content` must be a non-empty natural-language description".to_string(),
-        ));
-    }
-    if skills.len() > MAX_SKILLS_PER_TODO {
-        return Err(AgentToolError::InvalidArgs(format!(
-            "at most {MAX_SKILLS_PER_TODO} skills per todo (got {})",
-            skills.len()
-        )));
-    }
-
-    let now = now_iso();
-    read_modify_write::<Vec<TodoRecord>, _, _>(todos_path, |list| {
-        let todo_id = next_todo_id(list);
-        let order_index = list.len();
-        let record = TodoRecord {
+        let after = match new.after {
+            Some(after) => clean(after),
+            // A chain: after the latest Todo that is not cancelled.
+            None => self
+                .todos
+                .iter()
+                .filter(|t| t.status != TodoStatus::Cancelled)
+                .max_by_key(|t| t.seq)
+                .map(|t| vec![t.todo_id.clone()])
+                .unwrap_or_default(),
+        };
+        self.check_after(None, &after)?;
+        let runtime_id = runtime_arg(new.runtime_id);
+        let workspace = workspace_arg(new.workspace)?;
+        let model = work_model_arg(new.model)?;
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let todo_id = format!("T{seq:02}");
+        let mut record = TodoRecord {
             todo_id: todo_id.clone(),
-            session_id: session_id.to_string(),
-            order_index,
+            seq,
+            rev: 0,
             status: TodoStatus::Pending,
-            title: title.clone(),
-            content: content.clone(),
-            skills,
-            creation_context: context,
-            report: None,
-            workspace: None,
-            created_at: now.clone(),
-            updated_at: now.clone(),
+            mode: new.mode,
+            title,
+            content,
+            accept: clean(new.accept),
+            scope: new.scope.filter(|s| !s.trim().is_empty()),
+            evidence: clean(new.evidence),
+            skills: clean(new.skills),
+            after,
+            blocked_by: Vec::new(),
+            block_reason: None,
+            batch: new.batch,
+            runtime_id,
+            workspace,
+            model,
+            behavior: new.behavior.map(|b| b.trim().to_string()).filter(|b| !b.is_empty()),
+            attempts: Vec::new(),
+            updates: Vec::new(),
+            retry: None,
+            cancel_reason: None,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
         };
-        list.push(record);
-
-        let is_current = list
-            .iter()
-            .find(|r| !r.status.is_terminal())
-            .map(|r| r.todo_id == todo_id)
-            .unwrap_or(false);
-        Ok(TodoOutput::Add {
-            todo_id,
-            status: TodoStatus::Pending,
-            order_index,
-            is_current,
-        })
-    })
-}
-
-fn execute_current(todos_path: &Path) -> Result<TodoOutput, AgentToolError> {
-    let todos = read_todos(todos_path)?;
-    let view = todos
-        .iter()
-        .find(|r| !r.status.is_terminal())
-        .map(TodoView::from);
-    Ok(TodoOutput::Current { todo: view })
-}
-
-fn execute_list(ctx: &ToolCtx<'_>, todos_path: &Path) -> Result<TodoOutput, AgentToolError> {
-    let todos = read_todos(todos_path)?;
-    let current_id = todos
-        .iter()
-        .find(|r| !r.status.is_terminal())
-        .map(|r| r.todo_id.clone());
-    let todo_items: Vec<TodoListItem> = todos
-        .iter()
-        .map(|r| TodoListItem {
-            id: r.todo_id.clone(),
-            r#type: "todo".to_string(),
-            status: r.status,
-            order_index: r.order_index,
-            is_current: Some(&r.todo_id) == current_id.as_ref(),
-            title: first_line(&r.title, 80),
-            skills: r.skills.clone(),
-            updated_at: r.updated_at.clone(),
-        })
-        .collect();
-
-    // Workspace 级 tasks.json：缺 workspace 时不报错，列空即可（脱机 bash 检查
-    // 仍然能直接读那个文件）。
-    let tasks = match resolve_workspace_dir(ctx) {
-        Ok(workspace) => read_tasks(&tasks_path(&workspace)).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    };
-    let task_items: Vec<TaskListItem> = tasks
-        .iter()
-        .map(|t| TaskListItem {
-            id: t.task_id.clone(),
-            r#type: "task".to_string(),
-            status: t
-                .cached_status
-                .clone()
-                .unwrap_or_else(|| "unknown".to_string()),
-            purpose: t.purpose.clone(),
-            updated_at: t.cached_at.clone().unwrap_or_else(|| t.added_at.clone()),
-        })
-        .collect();
-
-    Ok(TodoOutput::List {
-        todos: todo_items,
-        tasks: task_items,
-    })
-}
-
-async fn execute_finish(
-    todos_path: &Path,
-    todo_id: Option<&str>,
-    status: TodoStatus,
-    summary: String,
-    report: Option<String>,
-    is_done_alias: bool,
-) -> Result<TodoOutput, AgentToolError> {
-    if is_done_alias && status != TodoStatus::Completed {
-        // `todo done` 是 `finish --status completed` 的语义糖；非 completed 必须
-        // 走 `todo finish` 以保留显式信号。
-        return Err(AgentToolError::InvalidArgs(
-            "`todo done` only sets status=completed; use `todo finish --status ...`".to_string(),
-        ));
+        record.touch(now_ms);
+        self.todos.push(record);
+        self.changed(now_ms);
+        Ok(todo_id)
     }
-    let summary = summary.trim().to_string();
-    if summary.is_empty() {
-        return Err(AgentToolError::InvalidArgs(
-            "summary must be non-empty".to_string(),
-        ));
-    }
-    let now = now_iso();
-    let outcome = read_modify_write::<Vec<TodoRecord>, _, _>(todos_path, |list| {
-        let idx = if let Some(id) = todo_id {
-            list.iter()
-                .position(|r| r.todo_id == id)
-                .ok_or_else(|| AgentToolError::NotFound(format!("todo `{id}` not found")))?
-        } else {
-            list.iter()
-                .position(|r| !r.status.is_terminal())
-                .ok_or_else(|| {
-                    AgentToolError::InvalidArgs("no current todo to finish".to_string())
-                })?
-        };
-        let rec = &mut list[idx];
-        rec.status = status;
-        rec.report = report.or(Some(summary));
-        rec.updated_at = now.clone();
-        Ok((rec.todo_id.clone(), rec.status))
-    })?;
-    let (todo_id, status) = outcome;
-    if is_done_alias {
-        Ok(TodoOutput::Done { todo_id, status })
-    } else {
-        Ok(TodoOutput::Finish { todo_id, status })
-    }
-}
 
-fn execute_show(todos_path: &Path, todo_id: Option<&str>) -> Result<TodoOutput, AgentToolError> {
-    let todos = read_todos(todos_path)?;
-    let view = match todo_id {
-        Some(id) => todos.iter().find(|r| r.todo_id == id).map(TodoView::from),
-        None => todos
-            .iter()
-            .find(|r| !r.status.is_terminal())
-            .map(TodoView::from),
-    };
-    Ok(TodoOutput::Show { todo: view })
-}
-
-fn execute_clean(todos_path: &Path) -> Result<TodoOutput, AgentToolError> {
-    // 只清 `pending`：未执行过，无外部副作用，replan 时配合后续 `addTodo` 重建
-    // baseline。`running/blocked` 已经动过、`completed/failed/timeout` 是审计
-    // 终态，按 §8.2 "防掩盖历史" 原则都保留。orderIndex 在清理后顺序压紧到
-    // 0..N-1，保证 listTodo / currentTodo 的"按创建顺序"语义在 replan 之后仍
-    // 然成立。
-    read_modify_write::<Vec<TodoRecord>, _, _>(todos_path, |list| {
-        let mut removed = Vec::new();
-        let mut kept = Vec::with_capacity(list.len());
-        for rec in std::mem::take(list).into_iter() {
-            if rec.status == TodoStatus::Pending {
-                removed.push(rec.todo_id);
-            } else {
-                kept.push(rec);
+    /// Whether every Todo `t` runs after completed (`Ok`), is still on its
+    /// way (`Err(None)`), or ended without success (`Err(Some(ids))`).
+    fn deps_of(&self, t: &TodoRecord) -> Result<(), Option<Vec<String>>> {
+        let mut failed = Vec::new();
+        let mut waiting = false;
+        for dep in &t.after {
+            match self.get(dep).map(|d| d.status) {
+                Some(TodoStatus::Completed) => {}
+                Some(
+                    TodoStatus::Failed
+                    | TodoStatus::Timeout
+                    | TodoStatus::Stopped
+                    | TodoStatus::Cancelled,
+                )
+                | None => failed.push(dep.clone()),
+                Some(_) => waiting = true,
             }
         }
-        for (idx, rec) in kept.iter_mut().enumerate() {
-            rec.order_index = idx;
+        if !failed.is_empty() {
+            Err(Some(failed))
+        } else if waiting {
+            Err(None)
+        } else {
+            Ok(())
         }
-        let kept_count = kept.len();
-        *list = kept;
-        Ok(TodoOutput::Clean {
-            removed,
-            kept: kept_count,
+    }
+
+    /// A Todo waiting for an attempt whose prerequisite ended without
+    /// success is blocked by it; once that is retried, changed or the
+    /// prerequisite completes, it is pending again.
+    pub fn settle_dependents(&mut self, now_ms: u64) {
+        let blocks: Vec<(usize, Vec<String>)> = self
+            .todos
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let by = if t.awaits_attempt() {
+                    match self.deps_of(t) {
+                        Err(Some(failed)) => failed,
+                        _ => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
+                };
+                (i, by)
+            })
+            .collect();
+        for (i, by) in blocks {
+            let t = &mut self.todos[i];
+            if t.blocked_by != by {
+                t.blocked_by = by;
+                t.touch(now_ms);
+            }
+        }
+    }
+
+    /// Todos that start now: pending, every Todo they run after completed;
+    /// in creation order.
+    pub fn ready(&self) -> Vec<String> {
+        let mut out: Vec<&TodoRecord> = self
+            .todos
+            .iter()
+            .filter(|t| t.status == TodoStatus::Pending && self.deps_of(t).is_ok())
+            .collect();
+        out.sort_by_key(|t| t.seq);
+        out.into_iter().map(|t| t.todo_id.clone()).collect()
+    }
+
+    /// Whether `todo_id` may start now: pending and every Todo it runs
+    /// after completed. `Err`: why not.
+    pub fn admit(&self, todo_id: &str) -> Result<(), AgentToolError> {
+        let t = self
+            .get(todo_id)
+            .ok_or_else(|| AgentToolError::NotFound(format!("todo `{todo_id}` not found")))?;
+        if t.status != TodoStatus::Pending {
+            return Err(invalid(format!(
+                "todo {todo_id} is {}; only a pending todo is dispatched",
+                t.status.as_str()
+            )));
+        }
+        match self.deps_of(t) {
+            Ok(()) => Ok(()),
+            Err(Some(ids)) => Err(invalid(format!(
+                "todo {todo_id} runs after {}, which ended without success",
+                ids.join(", ")
+            ))),
+            Err(None) => Err(invalid(format!(
+                "todo {todo_id} runs after {}, which did not complete yet",
+                t.after.join(", ")
+            ))),
+        }
+    }
+
+    /// Record the dispatch of an attempt before its sub session is created.
+    /// A `dispatching` attempt of the same sub session is reused (a
+    /// dispatch redone after a crash).
+    pub fn begin_dispatch(
+        &mut self,
+        todo_id: &str,
+        child_sid: &str,
+        now_ms: u64,
+    ) -> Result<u32, AgentToolError> {
+        let t = self.get_mut(todo_id)?;
+        if let Some(a) = t
+            .attempts
+            .iter()
+            .find(|a| a.child_sid.as_deref() == Some(child_sid))
+        {
+            return Ok(a.attempt);
+        }
+        if t.status != TodoStatus::Pending {
+            return Err(invalid(format!(
+                "todo {todo_id} is {}; only a pending todo is dispatched",
+                t.status.as_str()
+            )));
+        }
+        let attempt = t.next_attempt();
+        let mode = t.mode;
+        t.attempts.push(TodoAttempt {
+            attempt,
+            mode,
+            child_sid: Some(child_sid.to_string()),
+            dispatch: Some(DispatchState::Dispatching),
+            runtime_id: t.runtime_id.clone(),
+            workspace_id: t.workspace.clone().filter(|w| w.starts_with("ws-")),
+            behavior: None,
+            status: TodoStatus::Running,
+            started_at_ms: now_ms,
+            ended_at_ms: None,
+            paused_at_ms: None,
+            resumed_at_ms: None,
+            error: None,
+            summary: None,
+            report: None,
+            artifacts: Vec::new(),
+            reason: t.retry.take(),
+        });
+        t.touch(now_ms);
+        self.changed(now_ms);
+        Ok(attempt)
+    }
+
+    /// The sub session of a dispatched attempt exists: bound, with where it
+    /// was resolved to execute.
+    pub fn bind_dispatch(
+        &mut self,
+        todo_id: &str,
+        attempt: u32,
+        now_ms: u64,
+        target: AttemptTarget,
+    ) -> Result<bool, AgentToolError> {
+        let t = self.get_mut(todo_id)?;
+        let a = t
+            .attempt_mut(attempt)
+            .ok_or_else(|| AgentToolError::NotFound(format!("todo {todo_id} has no attempt {attempt}")))?;
+        if a.dispatch == Some(DispatchState::Dispatched) {
+            return Ok(false);
+        }
+        a.dispatch = Some(DispatchState::Dispatched);
+        if target.runtime_id.is_some() {
+            a.runtime_id = target.runtime_id;
+        }
+        if target.workspace_id.is_some() {
+            a.workspace_id = target.workspace_id;
+        }
+        if target.behavior.is_some() {
+            a.behavior = target.behavior.clone();
+            t.behavior = target.behavior;
+        }
+        t.touch(now_ms);
+        self.changed(now_ms);
+        Ok(true)
+    }
+
+    /// A dispatch that did not create its sub session: the attempt is
+    /// withdrawn. `failure`: why it cannot be dispatched as it is — the
+    /// Todo is blocked until the plan changes it; `None` (held back by a
+    /// limit, interrupted): pending, the next scheduling point tries again.
+    pub fn withdraw_dispatch(
+        &mut self,
+        todo_id: &str,
+        attempt: u32,
+        failure: Option<&str>,
+        now_ms: u64,
+    ) -> Result<(), AgentToolError> {
+        let t = self.get_mut(todo_id)?;
+        let pos = t
+            .attempts
+            .iter()
+            .position(|a| a.attempt == attempt && a.dispatch == Some(DispatchState::Dispatching));
+        if let Some(pos) = pos {
+            let a = t.attempts.remove(pos);
+            if a.reason.is_some() {
+                t.retry = a.reason;
+            }
+        }
+        if let Some(why) = failure {
+            t.block_reason = Some(why.to_string());
+        }
+        t.touch(now_ms);
+        self.changed(now_ms);
+        Ok(())
+    }
+
+    /// What the host observed of an attempt's sub session (idempotent; an
+    /// ended attempt keeps its result, and only its own attempt changes — a
+    /// late result never reaches a newer attempt).
+    pub fn observe_child(
+        &mut self,
+        todo_id: &str,
+        attempt: u32,
+        seen: ChildObservation,
+        now_ms: u64,
+    ) -> Result<bool, AgentToolError> {
+        let t = self.get_mut(todo_id)?;
+        let Some(a) = t.attempt_mut(attempt) else {
+            return Ok(false);
+        };
+        if a.ended() {
+            return Ok(false);
+        }
+        if a.dispatch == Some(DispatchState::Dispatching) {
+            a.dispatch = Some(DispatchState::Dispatched);
+        }
+        if !seen.status.is_terminal() {
+            if a.status == seen.status {
+                return Ok(false);
+            }
+            a.status = seen.status;
+        } else {
+            apply_observation(a, seen, now_ms);
+        }
+        t.touch(now_ms);
+        self.changed(now_ms);
+        Ok(true)
+    }
+
+    /// Change a Todo (`todo update`). Its body, criteria, scope and evidence
+    /// change in any state but cancelled — a running attempt is told
+    /// (`UpdateOutcome.running`); where and in which order it runs
+    /// (`after`, runtime, workspace, cmd_skills) only while no attempt
+    /// runs. The change and its reason are kept in `updates`.
+    pub fn update(
+        &mut self,
+        todo_id: &str,
+        patch: TodoPatch,
+        reason: &str,
+        by: Option<String>,
+        now_ms: u64,
+    ) -> Result<UpdateOutcome, AgentToolError> {
+        if reason.trim().is_empty() {
+            return Err(invalid("update needs --reason: why the todo changes"));
+        }
+        if let Some(after) = &patch.after {
+            self.check_after(Some(todo_id), after)?;
+        }
+        let workspace = workspace_arg(patch.workspace.clone())?;
+        let model = patch.model.clone().map(|m| work_model_arg(Some(m))).transpose()?;
+        let t = self.get_mut(todo_id)?;
+        if t.status == TodoStatus::Cancelled {
+            return Err(invalid(format!("todo {todo_id} is cancelled; add a new one")));
+        }
+        let running = t
+            .running()
+            .and_then(|a| a.child_sid.clone().map(|c| (a.attempt, c)));
+        let placement = [
+            ("after", patch.after.is_some()),
+            ("runtime", patch.runtime_id.is_some()),
+            ("workspace", workspace.is_some()),
+            ("model", model.is_some()),
+            ("skills", patch.skills.is_some()),
+        ];
+        let fixed: Vec<&str> = placement.iter().filter(|(_, set)| *set).map(|(f, _)| *f).collect();
+        if t.in_flight() && !fixed.is_empty() {
+            return Err(invalid(format!(
+                "todo {todo_id} is running (attempt {}): its {} cannot change now; change only its body (--content, --accept, --scope, --evidence), or stop it and update it before the retry",
+                t.latest().map(|a| a.attempt).unwrap_or(0),
+                fixed.join(", ")
+            )));
+        }
+        if let Some(skills) = &patch.skills {
+            if skills.len() > MAX_SKILLS_PER_TODO {
+                return Err(invalid(format!(
+                    "at most {MAX_SKILLS_PER_TODO} cmd_skills per todo (got {})",
+                    skills.len()
+                )));
+            }
+        }
+        let mut changed = Vec::new();
+        if let Some(title) = patch.title.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            if title != t.title {
+                t.title = title;
+                changed.push("title");
+            }
+        }
+        if let Some(content) = patch.content.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            if content != t.content {
+                t.content = content;
+                changed.push("content");
+            }
+        }
+        if patch.clear_accept || !patch.accept.is_empty() {
+            let mut accept = if patch.clear_accept { Vec::new() } else { t.accept.clone() };
+            accept.extend(clean(patch.accept));
+            if accept != t.accept {
+                t.accept = accept;
+                changed.push("accept");
+            }
+        }
+        if let Some(scope) = patch.scope {
+            let scope = Some(scope.trim().to_string()).filter(|s| !s.is_empty());
+            if scope != t.scope {
+                t.scope = scope;
+                changed.push("scope");
+            }
+        }
+        let evidence = clean(patch.evidence);
+        if !evidence.is_empty() {
+            t.evidence.extend(evidence);
+            changed.push("evidence");
+        }
+        if let Some(after) = patch.after {
+            let after = clean(after);
+            if after != t.after {
+                t.after = after;
+                changed.push("after");
+            }
+        }
+        if let Some(runtime) = patch.runtime_id {
+            let runtime = runtime_arg(Some(runtime));
+            if runtime != t.runtime_id {
+                t.runtime_id = runtime;
+                changed.push("runtime");
+            }
+        }
+        if workspace.is_some() && workspace != t.workspace {
+            t.workspace = workspace;
+            changed.push("workspace");
+        }
+        if let Some(model) = model {
+            if model != t.model {
+                t.model = model;
+                changed.push("model");
+            }
+        }
+        if let Some(skills) = patch.skills {
+            let skills = clean(skills);
+            if skills != t.skills {
+                t.skills = skills;
+                changed.push("skills");
+            }
+        }
+        if changed.is_empty() {
+            return Err(invalid(format!("todo {todo_id}: nothing to change")));
+        }
+        // A failed dispatch is tried again with the changed Todo.
+        t.block_reason = None;
+        t.updates.push(TodoUpdate {
+            at_ms: now_ms,
+            reason: reason.trim().to_string(),
+            fields: changed.iter().map(|f| f.to_string()).collect(),
+            attempt: running.as_ref().map(|(n, _)| *n),
+            by,
+        });
+        t.touch(now_ms);
+        self.changed(now_ms);
+        Ok(UpdateOutcome {
+            changed: changed.into_iter().map(str::to_string).collect(),
+            running,
         })
-    })
-}
+    }
 
-fn resolve_report(
-    ctx: &ToolCtx<'_>,
-    report: Option<String>,
-    report_file: Option<String>,
-) -> Result<Option<String>, AgentToolError> {
-    match (report, report_file) {
-        (Some(_), Some(_)) => Err(AgentToolError::InvalidArgs(
-            "use exactly one of --report / --report-file".to_string(),
-        )),
-        (Some(text), None) => Ok(Some(text)),
-        (None, Some(path)) => {
-            let p = PathBuf::from(&path);
-            let resolved = if p.is_absolute() {
-                p
-            } else if let Some(cwd) = ctx.shell_cwd() {
-                cwd.join(p)
-            } else {
-                p
+    /// The attempt of `todo_id` the plan pauses / resumes: in flight, with
+    /// its work session. `Ok(None)`: already in that state.
+    pub fn mark_paused(
+        &mut self,
+        todo_id: &str,
+        paused: bool,
+        now_ms: u64,
+    ) -> Result<Option<(u32, String)>, AgentToolError> {
+        let t = self.get_mut(todo_id)?;
+        let Some(a) = t.attempts.last_mut().filter(|a| !a.ended()) else {
+            return Err(invalid(format!(
+                "todo {todo_id} is {}: only a running todo is {}",
+                t.status.as_str(),
+                if paused { "paused" } else { "resumed" }
+            )));
+        };
+        let Some(child) = a.child_sid.clone() else {
+            return Err(invalid(format!("todo {todo_id} has no work session yet")));
+        };
+        if a.paused() == paused {
+            return Ok(None);
+        }
+        if paused {
+            a.paused_at_ms = Some(now_ms);
+        } else {
+            a.resumed_at_ms = Some(now_ms);
+        }
+        let n = a.attempt;
+        t.touch(now_ms);
+        self.changed(now_ms);
+        Ok(Some((n, child)))
+    }
+
+    /// Cancel a Todo that is not running and did not complete; its history
+    /// stays.
+    pub fn cancel(&mut self, todo_id: &str, reason: &str, now_ms: u64) -> Result<(), AgentToolError> {
+        if reason.trim().is_empty() {
+            return Err(invalid("cancel needs --reason"));
+        }
+        let t = self.get_mut(todo_id)?;
+        if t.in_flight() || matches!(t.status, TodoStatus::Completed | TodoStatus::Cancelled) {
+            return Err(invalid(format!(
+                "todo {todo_id} is {}: only a todo that is not running and did not complete can be cancelled{}",
+                t.status.as_str(),
+                if t.in_flight() { " (stop it first: `todo stop`)" } else { "" }
+            )));
+        }
+        t.cancel_reason = Some(reason.trim().to_string());
+        t.retry = None;
+        t.touch(now_ms);
+        self.changed(now_ms);
+        Ok(())
+    }
+
+    /// Cancel every Todo that waits for an attempt (nothing is deleted, no
+    /// id is reused).
+    pub fn clean(&mut self, reason: &str, now_ms: u64) -> Result<Vec<String>, AgentToolError> {
+        let ids: Vec<String> = self
+            .todos
+            .iter()
+            .filter(|t| matches!(t.status, TodoStatus::Pending | TodoStatus::Blocked))
+            .map(|t| t.todo_id.clone())
+            .collect();
+        for id in &ids {
+            self.cancel(id, reason, now_ms)?;
+        }
+        Ok(ids)
+    }
+
+    /// Ask for a new attempt of a Todo whose latest attempt ended, or whose
+    /// dispatch failed; the old attempts and their reports stay.
+    pub fn retry(&mut self, todo_id: &str, reason: &str, now_ms: u64) -> Result<(), AgentToolError> {
+        if reason.trim().is_empty() {
+            return Err(invalid("retry needs --reason: what the new attempt must do differently"));
+        }
+        let t = self.get_mut(todo_id)?;
+        if t.block_reason.is_some() && !t.in_flight() {
+            t.block_reason = None;
+            if !t.attempts.is_empty() {
+                t.retry = Some(reason.trim().to_string());
+            }
+            t.touch(now_ms);
+            self.changed(now_ms);
+            return Ok(());
+        }
+        if t.attempts.is_empty() || t.in_flight() || t.status == TodoStatus::Cancelled {
+            return Err(invalid(format!(
+                "todo {todo_id} is {}: only a todo whose attempt ended can be retried",
+                t.status.as_str()
+            )));
+        }
+        if t.retry.is_some() {
+            return Ok(());
+        }
+        t.retry = Some(reason.trim().to_string());
+        t.touch(now_ms);
+        self.changed(now_ms);
+        Ok(())
+    }
+
+    /// Attempts in flight with their work sessions.
+    pub fn in_flight(&self) -> Vec<(String, u32, String)> {
+        self.todos
+            .iter()
+            .filter_map(|t| {
+                let a = t.running()?;
+                Some((t.todo_id.clone(), a.attempt, a.child_sid.clone().unwrap_or_default()))
+            })
+            .collect()
+    }
+
+    pub fn summary(&self) -> TodoSummary {
+        let mut s = TodoSummary {
+            total: self.todos.len(),
+            ..Default::default()
+        };
+        for t in &self.todos {
+            *s.counts.entry(t.status.as_str().to_string()).or_default() += 1;
+            let id = t.todo_id.clone();
+            match t.status {
+                TodoStatus::Running => s.running.push(id.clone()),
+                TodoStatus::Pending => s.pending.push(id.clone()),
+                TodoStatus::Blocked => s.blocked.push(id.clone()),
+                _ => {}
+            }
+            if t.latest().is_some_and(TodoAttempt::paused) {
+                s.paused.push(id);
+            }
+        }
+        s
+    }
+
+    /// The compact view the plan decides on: no execution detail.
+    pub fn render_view(&self) -> String {
+        let mut s = format!("<todo_list rev=\"{}\">\n", self.rev);
+        for t in &self.todos {
+            s.push_str(&t.view_line(self));
+            s.push('\n');
+        }
+        s.push_str("</todo_list>");
+        s
+    }
+
+    /// The whole list as the work session of `todo_id` is shown it, one line
+    /// per Todo: what else the plan has, and where its own stands in it.
+    pub fn lines_for_worker(&self, todo_id: &str) -> String {
+        let mut s = String::new();
+        for t in &self.todos {
+            let kind = match t.mode {
+                TodoMode::Serial => "work",
+                TodoMode::Explore => "explore",
             };
-            let body = std::fs::read_to_string(&resolved).map_err(|err| {
-                AgentToolError::InvalidArgs(format!(
-                    "read --report-file {} failed: {err}",
-                    resolved.display()
-                ))
-            })?;
-            Ok(Some(body))
+            s.push_str(&format!("- {} [{kind}", t.todo_id));
+            if t.todo_id == todo_id {
+                s.push_str(", yours");
+            } else {
+                s.push_str(&format!(", {}", t.status.as_str()));
+            }
+            if !t.after.is_empty() {
+                s.push_str(&format!(", after {}", t.after.join(" ")));
+            }
+            if let Some(m) = &t.model {
+                s.push_str(&format!(", {m}"));
+            }
+            s.push_str(&format!("] {}\n", t.title));
         }
-        (None, None) => Ok(None),
+        s
     }
 }
 
-fn first_line(s: &str, max_chars: usize) -> String {
-    let first = s.lines().next().unwrap_or("").trim();
-    if first.chars().count() <= max_chars {
-        first.to_string()
-    } else {
-        let truncated: String = first.chars().take(max_chars).collect();
-        format!("{truncated}…")
-    }
+fn clean(items: Vec<String>) -> Vec<String> {
+    items
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
-// ---------------------------------------------------------------------------
-// CLI 解析 —— 子命令 + 位置参 + `--flag value` / `--flag=value` / 可重复 flag
-// ---------------------------------------------------------------------------
-
-fn parse_todo_cli_tokens(tokens: &[String]) -> Result<Json, AgentToolError> {
-    let mut iter = tokens.iter();
-    let sub = iter.next().map(String::as_str).ok_or_else(|| {
-        AgentToolError::InvalidArgs(
-            "todo requires a subcommand (add|current|list|done|failed|finish|show|clean)"
-                .to_string(),
-        )
-    })?;
-    let rest: Vec<String> = iter.cloned().collect();
-
-    match sub {
-        "add" => parse_add(&rest),
-        "current" => {
-            ensure_no_extra(&rest, "todo current")?;
-            Ok(serde_json::json!({"op": "current"}))
-        }
-        "list" => {
-            ensure_no_extra(&rest, "todo list")?;
-            Ok(serde_json::json!({"op": "list"}))
-        }
-        "done" => parse_done(&rest),
-        "failed" => parse_failed(&rest),
-        "finish" => parse_finish(&rest),
-        "show" => parse_show(&rest),
-        "clean" => {
-            ensure_no_extra(&rest, "todo clean")?;
-            Ok(serde_json::json!({"op": "clean"}))
-        }
-        other => Err(AgentToolError::InvalidArgs(format!(
-            "unknown todo subcommand `{other}` (expected add|current|list|done|failed|finish|show|clean)"
-        ))),
-    }
+fn runtime_arg(runtime: Option<String>) -> Option<String> {
+    runtime
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty() && r != "inherit")
 }
 
-fn ensure_no_extra(rest: &[String], cmd: &str) -> Result<(), AgentToolError> {
-    if !rest.is_empty() {
-        return Err(AgentToolError::InvalidArgs(format!(
-            "{cmd} takes no arguments (got {:?})",
-            rest
+/// The LLM usecases a work session never runs on: the plan's own and the
+/// fallback LLM.
+pub const NOT_A_WORK_MODEL: [&str; 2] = ["llm.plan", "llm.fallback"];
+
+/// `--model <usecase>` of a work session or a Todo: an LLM usecase of the
+/// Zone's usecase table (`llm.<name>`), never a spec, a family or an exact
+/// model; `default` (or nothing): the behavior's model. Whether the Zone has
+/// the usecase is checked against AICC where the work is created.
+pub fn work_model_arg(model: Option<String>) -> Result<Option<String>, AgentToolError> {
+    let Some(model) = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != "default") else {
+        return Ok(None);
+    };
+    let name = model.strip_prefix("llm.").unwrap_or_default();
+    let one_segment = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if !one_segment {
+        return Err(invalid(format!(
+            "--model {model}: takes an LLM usecase such as llm.code or llm.write (`buckyos ai routing` lists them), not an exact model, a family or a spec"
         )));
+    }
+    if NOT_A_WORK_MODEL.contains(&model.as_str()) {
+        return Err(invalid(format!(
+            "--model {model}: not a model for work ({} is the plan session's own, llm.fallback is the administrator's stopgap); choose the usecase of what the work does, or leave --model out",
+            NOT_A_WORK_MODEL[0]
+        )));
+    }
+    Ok(Some(model))
+}
+
+fn workspace_arg(workspace: Option<String>) -> Result<Option<String>, AgentToolError> {
+    let workspace = workspace.map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
+    if let Some(w) = &workspace {
+        if w != "inherit" && w != "none" && !w.starts_with("ws-") {
+            return Err(invalid(format!(
+                "--workspace {w}: takes inherit | none | <workspace id>"
+            )));
+        }
+    }
+    Ok(workspace)
+}
+
+fn apply_observation(a: &mut TodoAttempt, seen: ChildObservation, now_ms: u64) {
+    a.status = seen.status;
+    if seen.status.is_terminal() {
+        a.ended_at_ms = Some(now_ms);
+    }
+    if seen.summary.is_some() {
+        a.summary = seen.summary;
+    }
+    if seen.report.is_some() {
+        a.report = seen.report;
+    }
+    if !seen.artifacts.is_empty() {
+        a.artifacts = seen.artifacts;
+    }
+    if seen.error.is_some() {
+        a.error = seen.error;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Store
+// ---------------------------------------------------------------------------
+
+/// The list file of one session (`<state_dir>/todos.json`) and its lock.
+#[derive(Clone, Debug)]
+pub struct TodoStore {
+    path: PathBuf,
+    lock_path: PathBuf,
+}
+
+impl TodoStore {
+    /// The store in a session's state directory.
+    pub fn in_dir(state_dir: impl AsRef<Path>) -> Self {
+        let dir = state_dir.as_ref();
+        Self {
+            path: dir.join(TODO_LIST_FILE),
+            lock_path: dir.join(TODO_LOCK_FILE),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The committed list (an empty one when there is none).
+    pub fn load(&self) -> Result<TodoList, AgentToolError> {
+        read_list(&self.path)
+    }
+
+    /// Read-modify-write under the store lock; the list is published by
+    /// atomic replace only when `mutate` succeeds and changed it.
+    pub fn update<R>(
+        &self,
+        mutate: impl FnOnce(&mut TodoList) -> Result<R, AgentToolError>,
+    ) -> Result<R, AgentToolError> {
+        let _guard = self.lock()?;
+        let mut list = read_list(&self.path)?;
+        let before = list.rev;
+        let out = mutate(&mut list)?;
+        if list.rev != before {
+            write_list(&self.path, &list)?;
+        }
+        Ok(out)
+    }
+
+    /// Hold the store lock (e.g. across a dispatch that creates a sub
+    /// session between two writes). Released on drop and with the process.
+    pub fn lock(&self) -> Result<StoreLock, AgentToolError> {
+        if let Some(parent) = self.lock_path.parent() {
+            std::fs::create_dir_all(parent).map_err(io(parent))?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.lock_path)
+            .map_err(io(&self.lock_path))?;
+        FileExt::lock_exclusive(&file).map_err(io(&self.lock_path))?;
+        Ok(StoreLock {
+            file,
+            path: self.path.clone(),
+        })
+    }
+}
+
+/// An exclusive hold on a session's list.
+pub struct StoreLock {
+    file: File,
+    path: PathBuf,
+}
+
+impl StoreLock {
+    pub fn load(&self) -> Result<TodoList, AgentToolError> {
+        read_list(&self.path)
+    }
+
+    pub fn update<R>(
+        &self,
+        mutate: impl FnOnce(&mut TodoList) -> Result<R, AgentToolError>,
+    ) -> Result<R, AgentToolError> {
+        let mut list = read_list(&self.path)?;
+        let before = list.rev;
+        let out = mutate(&mut list)?;
+        if list.rev != before {
+            write_list(&self.path, &list)?;
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.file);
+    }
+}
+
+fn io(path: &Path) -> impl Fn(std::io::Error) -> AgentToolError + '_ {
+    move |e| AgentToolError::ExecFailed(format!("{}: {e}", path.display()))
+}
+
+fn read_list(path: &Path) -> Result<TodoList, AgentToolError> {
+    let mut buf = String::new();
+    match File::open(path) {
+        Ok(mut f) => {
+            f.read_to_string(&mut buf).map_err(io(path))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(TodoList::default()),
+        Err(e) => return Err(io(path)(e)),
+    }
+    if buf.trim().is_empty() {
+        return Ok(TodoList::default());
+    }
+    let list: TodoList = serde_json::from_str(&buf).map_err(|e| {
+        AgentToolError::ExecFailed(format!("{}: not a todo list ({TODO_LIST_SCHEMA}): {e}", path.display()))
+    })?;
+    if list.schema != TODO_LIST_SCHEMA {
+        return Err(AgentToolError::ExecFailed(
+            buckyos_api::completed_install::pre_release_data(path.display(), &list.schema, TODO_LIST_SCHEMA),
+        ));
+    }
+    Ok(list)
+}
+
+fn write_list(path: &Path, list: &TodoList) -> Result<(), AgentToolError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| AgentToolError::ExecFailed(format!("{} has no directory", path.display())))?;
+    std::fs::create_dir_all(dir).map_err(io(dir))?;
+    let data = serde_json::to_vec_pretty(list)
+        .map_err(|e| AgentToolError::ExecFailed(format!("serialize todo list: {e}")))?;
+    let tmp = dir.join(format!(".{TODO_LIST_FILE}.{}.tmp", std::process::id()));
+    {
+        let mut f = File::create(&tmp).map_err(io(&tmp))?;
+        f.write_all(&data).map_err(io(&tmp))?;
+        f.sync_all().map_err(io(&tmp))?;
+    }
+    std::fs::rename(&tmp, path).map_err(io(path))?;
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
     }
     Ok(())
 }
 
-#[derive(Default)]
-struct ParsedFlags {
-    positionals: Vec<String>,
-    single: std::collections::HashMap<String, String>,
-    repeated: std::collections::HashMap<String, Vec<String>>,
-}
-
-fn parse_flags(tokens: &[String], repeated_flags: &[&str]) -> Result<ParsedFlags, AgentToolError> {
-    let mut out = ParsedFlags::default();
-    let mut i = 0;
-    while i < tokens.len() {
-        let tok = &tokens[i];
-        if let Some(rest) = tok.strip_prefix("--") {
-            // 支持 --flag=value 与 --flag value 两种形态。
-            let (name, value) = if let Some(eq) = rest.find('=') {
-                (rest[..eq].to_string(), Some(rest[eq + 1..].to_string()))
-            } else {
-                (rest.to_string(), None)
-            };
-            let value = match value {
-                Some(v) => v,
-                None => {
-                    i += 1;
-                    tokens.get(i).cloned().ok_or_else(|| {
-                        AgentToolError::InvalidArgs(format!("--{name} requires a value"))
-                    })?
-                }
-            };
-            if repeated_flags.contains(&name.as_str()) {
-                out.repeated.entry(name).or_default().push(value);
-            } else if out.single.insert(name.clone(), value).is_some() {
-                return Err(AgentToolError::InvalidArgs(format!(
-                    "--{name} specified more than once"
-                )));
-            }
-        } else {
-            out.positionals.push(tok.clone());
-        }
-        i += 1;
-    }
-    Ok(out)
-}
-
-fn parse_add(tokens: &[String]) -> Result<Json, AgentToolError> {
-    let flags = parse_flags(tokens, &["skill"])?;
-    if flags.positionals.len() != 1 {
-        return Err(AgentToolError::InvalidArgs(
-            "todo add takes exactly one positional <title>".to_string(),
-        ));
-    }
-    let title = flags.positionals.into_iter().next().unwrap();
-    let content = flags.single.get("content").cloned().ok_or_else(|| {
-        AgentToolError::InvalidArgs("todo add requires --content <text>".to_string())
-    })?;
-    let skills = flags.repeated.get("skill").cloned().unwrap_or_default();
-    let context = flags.single.get("context").cloned();
-    let unknown: Vec<&String> = flags
-        .single
-        .keys()
-        .filter(|k| !matches!(k.as_str(), "content" | "context"))
-        .collect();
-    if !unknown.is_empty() {
-        return Err(AgentToolError::InvalidArgs(format!(
-            "todo add: unknown flag(s) {:?}",
-            unknown
-        )));
-    }
-    Ok(serde_json::json!({
-        "op": "add",
-        "title": title,
-        "content": content,
-        "skills": skills,
-        "context": context,
-    }))
-}
-
-fn parse_done(tokens: &[String]) -> Result<Json, AgentToolError> {
-    parse_terminal_alias(tokens, "done", "todo done")
-}
-
-fn parse_failed(tokens: &[String]) -> Result<Json, AgentToolError> {
-    parse_terminal_alias(tokens, "failed", "todo failed")
-}
-
-fn parse_terminal_alias(tokens: &[String], op: &str, cmd: &str) -> Result<Json, AgentToolError> {
-    let flags = parse_flags(tokens, &[])?;
-    if flags.positionals.len() != 1 {
-        return Err(AgentToolError::InvalidArgs(format!(
-            "{cmd} takes exactly one positional <summary>"
-        )));
-    }
-    let summary = flags.positionals.into_iter().next().unwrap();
-    let report = flags.single.get("report").cloned();
-    let report_file = flags.single.get("report-file").cloned();
-    let unknown: Vec<&String> = flags
-        .single
-        .keys()
-        .filter(|k| !matches!(k.as_str(), "report" | "report-file"))
-        .collect();
-    if !unknown.is_empty() {
-        return Err(AgentToolError::InvalidArgs(format!(
-            "{cmd}: unknown flag(s) {unknown:?}"
-        )));
-    }
-    Ok(serde_json::json!({
-        "op": op,
-        "summary": summary,
-        "report": report,
-        "report_file": report_file,
-    }))
-}
-
-fn parse_finish(tokens: &[String]) -> Result<Json, AgentToolError> {
-    let flags = parse_flags(tokens, &[])?;
-    if flags.positionals.len() != 1 {
-        return Err(AgentToolError::InvalidArgs(
-            "todo finish takes exactly one positional <summary>".to_string(),
-        ));
-    }
-    let summary = flags.positionals.into_iter().next().unwrap();
-    let status = flags
-        .single
-        .get("status")
-        .cloned()
-        .ok_or_else(|| AgentToolError::InvalidArgs("--status is required".to_string()))?;
-    let report = flags.single.get("report").cloned();
-    let report_file = flags.single.get("report-file").cloned();
-    let todo_id = flags.single.get("id").cloned();
-    let unknown: Vec<&String> = flags
-        .single
-        .keys()
-        .filter(|k| !matches!(k.as_str(), "status" | "report" | "report-file" | "id"))
-        .collect();
-    if !unknown.is_empty() {
-        return Err(AgentToolError::InvalidArgs(format!(
-            "todo finish: unknown flag(s) {:?}",
-            unknown
-        )));
-    }
-    Ok(serde_json::json!({
-        "op": "finish",
-        "status": status,
-        "summary": summary,
-        "report": report,
-        "report_file": report_file,
-        "todo_id": todo_id,
-    }))
-}
-
-fn parse_show(tokens: &[String]) -> Result<Json, AgentToolError> {
-    let flags = parse_flags(tokens, &[])?;
-    if flags.positionals.len() > 1 {
-        return Err(AgentToolError::InvalidArgs(
-            "todo show takes at most one positional <todoID>".to_string(),
-        ));
-    }
-    if !flags.single.is_empty() {
-        return Err(AgentToolError::InvalidArgs(format!(
-            "todo show: unknown flag(s) {:?}",
-            flags.single.keys().collect::<Vec<_>>()
-        )));
-    }
-    let todo_id = flags.positionals.into_iter().next();
-    Ok(serde_json::json!({
-        "op": "show",
-        "todo_id": todo_id,
-    }))
-}
-
-// ---------------------------------------------------------------------------
-// DelegateTaskTool — delegateTask "<task>" [--to <target>] [--context <text>]
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-pub struct DelegateTaskArgs {
-    pub task: String,
-    #[serde(default)]
-    pub to: Option<String>,
-    #[serde(default)]
-    pub context: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct DelegateTaskOutput {
-    pub task_id: String,
-    pub status: String,
-    pub purpose: String,
-}
-
-pub struct DelegateTaskTool {
-    delegator: std::sync::Arc<dyn TaskDelegator>,
-}
-
-impl DelegateTaskTool {
-    pub fn new(delegator: std::sync::Arc<dyn TaskDelegator>) -> Self {
-        Self { delegator }
-    }
-
-    pub fn with_stub() -> Self {
-        Self::new(std::sync::Arc::new(StubTaskDelegator))
-    }
-}
-
-#[async_trait]
-impl TypedTool for DelegateTaskTool {
-    type Args = DelegateTaskArgs;
-    type Output = DelegateTaskOutput;
-
-    fn name(&self) -> &str {
-        TOOL_DELEGATE_TASK
-    }
-
-    fn description(&self) -> &str {
-        "委托一个系统级 Task（task_management 创建 / 路由），并把 taskID 登记到\
-         当前 workspace 的 .agent/tasks.json。"
-    }
-
-    fn calling(&self) -> CallingConventions {
-        CallingConventions::ALL
-    }
-
-    fn usage(&self) -> Option<String> {
-        Some("delegateTask \"<task>\" [--to <target>] [--context <text>]".to_string())
-    }
-
-    fn parse_bash_args(
-        &self,
-        tokens: &[String],
-        _shell_cwd: Option<&Path>,
-    ) -> Result<Json, AgentToolError> {
-        parse_delegate_cli_tokens(tokens)
-    }
-
-    fn parse_cli_args(
-        &self,
-        tokens: &[String],
-        _shell_cwd: Option<&Path>,
-    ) -> Result<CliInvocation, AgentToolError> {
-        let args = parse_delegate_cli_tokens(tokens)?;
-        Ok(CliInvocation::Json {
-            args,
-            content_input: None,
-        })
-    }
-
-    fn build_cmd_line(&self, _args: &Self::Args) -> Option<String> {
-        Some("delegateTask".to_string())
-    }
-
-    fn build_summary(&self, output: &Self::Output) -> String {
-        format!("delegated {} ({})", output.task_id, output.status)
-    }
-
-    async fn execute(
-        &self,
-        ctx: &ToolCtx<'_>,
-        args: Self::Args,
-    ) -> Result<Self::Output, AgentToolError> {
-        let task = args.task.trim().to_string();
-        if task.is_empty() {
-            return Err(AgentToolError::InvalidArgs(
-                "`task` must be a non-empty natural-language description".to_string(),
-            ));
-        }
-        let session_id = ctx.session().session_id.clone();
-        let purpose = args
-            .context
-            .clone()
-            .unwrap_or_else(|| first_line(&task, 120));
-
-        let (task_id, status) = self
-            .delegator
-            .delegate(ctx, &task, args.to.as_deref(), args.context.as_deref())
-            .await?;
-
-        // workspace 级登记。缺 workspace 时直接报错——delegated task 必须有
-        // 可见的落地点，不能静默丢失（见文档 §7.0）。
-        let workspace = resolve_workspace_dir(ctx)?;
-        let path = tasks_path(&workspace);
-        let now = now_iso();
-        let entry = TaskEntry {
-            task_id: task_id.clone(),
-            purpose: purpose.clone(),
-            origin_session_id: session_id,
-            label: args.to.clone(),
-            cached_status: Some(status.clone()),
-            cached_at: Some(now.clone()),
-            added_at: now,
-        };
-        read_modify_write::<Vec<TaskEntry>, _, _>(&path, |list| {
-            list.push(entry);
-            Ok(())
-        })?;
-
-        Ok(DelegateTaskOutput {
-            task_id,
-            status,
-            purpose,
-        })
-    }
-}
-
-fn parse_delegate_cli_tokens(tokens: &[String]) -> Result<Json, AgentToolError> {
-    let flags = parse_flags(tokens, &[])?;
-    if flags.positionals.len() != 1 {
-        return Err(AgentToolError::InvalidArgs(
-            "delegateTask takes exactly one positional <task> description".to_string(),
-        ));
-    }
-    let task = flags.positionals.into_iter().next().unwrap();
-    let to = flags.single.get("to").cloned();
-    let context = flags.single.get("context").cloned();
-    let unknown: Vec<&String> = flags
-        .single
-        .keys()
-        .filter(|k| !matches!(k.as_str(), "to" | "context"))
-        .collect();
-    if !unknown.is_empty() {
-        return Err(AgentToolError::InvalidArgs(format!(
-            "delegateTask: unknown flag(s) {:?}",
-            unknown
-        )));
-    }
-    Ok(serde_json::json!({
-        "task": task,
-        "to": to,
-        "context": context,
-    }))
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool::NullToolHost;
-    use crate::SessionRuntimeContext;
-    use tempfile::tempdir;
 
-    fn session(id: &str) -> SessionRuntimeContext {
-        SessionRuntimeContext {
-            trace_id: "t".into(),
-            agent_name: "a".into(),
-            behavior: "plan".into(),
-            step_idx: 0,
-            wakeup_id: "w".into(),
-            session_id: id.into(),
+    fn todo(title: &str) -> NewTodo {
+        NewTodo {
+            title: title.into(),
+            content: format!("do {title}"),
+            ..Default::default()
         }
     }
 
-    fn make_tool() -> (TodoTool, tempfile::TempDir) {
-        let dir = tempdir().unwrap();
-        let tool = TodoTool::new(TodoToolConfig::new(dir.path()));
-        (tool, dir)
-    }
-
-    fn run_with_cwd<F, Fut, R>(
-        tool: &TodoTool,
-        sess: &SessionRuntimeContext,
-        host: &NullToolHost,
-        cwd: Option<&Path>,
-        f: F,
-    ) -> R
-    where
-        F: FnOnce(ToolCtx<'_>) -> Fut,
-        Fut: std::future::Future<Output = R>,
-    {
-        let _ = tool; // silence unused
-        let ctx = ToolCtx::new(sess, host).with_shell_cwd(cwd);
-        tokio::runtime::Runtime::new().unwrap().block_on(f(ctx))
-    }
-
-    #[tokio::test]
-    async fn add_then_current_then_done_cycles_through_list() {
-        let (tool, _dir) = make_tool();
-        let sess = session("sess-001");
-        let host = NullToolHost;
-        let ws = tempdir().unwrap();
-
-        // add A
-        let ctx = ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path()));
-        let out = tool
-            .execute(
-                &ctx,
-                TodoArgs::Add {
-                    title: "write docs".into(),
-                    content: "write docs details".into(),
-                    skills: vec!["docs".into()],
-                    context: None,
-                },
-            )
-            .await
-            .unwrap();
-        match out {
-            TodoOutput::Add {
-                todo_id,
-                is_current,
-                order_index,
-                ..
-            } => {
-                assert_eq!(todo_id, "T01");
-                assert!(is_current);
-                assert_eq!(order_index, 0);
-            }
-            _ => panic!("expected Add"),
-        }
-
-        // add B
-        let _ = tool
-            .execute(
-                &ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path())),
-                TodoArgs::Add {
-                    title: "ship feature".into(),
-                    content: "ship feature details".into(),
-                    skills: vec![],
-                    context: None,
-                },
-            )
-            .await
-            .unwrap();
-
-        // current = T01
-        let cur = tool
-            .execute(
-                &ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path())),
-                TodoArgs::Current,
-            )
-            .await
-            .unwrap();
-        match cur {
-            TodoOutput::Current { todo: Some(t) } => assert_eq!(t.todo_id, "T01"),
-            _ => panic!("expected current T01"),
-        }
-
-        // done current
-        let done = tool
-            .execute(
-                &ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path())),
-                TodoArgs::Done {
-                    summary: "docs landed".into(),
-                    report: None,
-                    report_file: None,
-                    todo_id: None,
-                },
-            )
-            .await
-            .unwrap();
-        match done {
-            TodoOutput::Done { todo_id, status } => {
-                assert_eq!(todo_id, "T01");
-                assert_eq!(status, TodoStatus::Completed);
-            }
-            _ => panic!("expected Done"),
-        }
-
-        // current advances to T02
-        let cur = tool
-            .execute(
-                &ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path())),
-                TodoArgs::Current,
-            )
-            .await
-            .unwrap();
-        match cur {
-            TodoOutput::Current { todo: Some(t) } => assert_eq!(t.todo_id, "T02"),
-            _ => panic!("expected current T02"),
-        }
-    }
-
-    #[tokio::test]
-    async fn finish_with_failed_keeps_advancing() {
-        let (tool, _dir) = make_tool();
-        let sess = session("sess-x");
-        let host = NullToolHost;
-        let ws = tempdir().unwrap();
-        let make_ctx = || ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path()));
-
-        tool.execute(
-            &make_ctx(),
-            TodoArgs::Add {
-                title: "a".into(),
-                content: "a details".into(),
-                skills: vec![],
-                context: None,
-            },
-        )
-        .await
-        .unwrap();
-        tool.execute(
-            &make_ctx(),
-            TodoArgs::Finish {
-                status: TodoStatus::Failed,
-                summary: "blocked by upstream".into(),
-                report: None,
-                report_file: None,
-                todo_id: None,
-            },
-        )
-        .await
-        .unwrap();
-        let cur = tool.execute(&make_ctx(), TodoArgs::Current).await.unwrap();
-        // failed is terminal — no current todo.
-        match cur {
-            TodoOutput::Current { todo } => assert!(todo.is_none()),
-            _ => panic!(),
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_alias_marks_current_failed() {
-        let (tool, _dir) = make_tool();
-        let sess = session("sess-failed");
-        let host = NullToolHost;
-        let ws = tempdir().unwrap();
-        let make_ctx = || ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path()));
-
-        tool.execute(
-            &make_ctx(),
-            TodoArgs::Add {
-                title: "investigate failure".into(),
-                content: "investigate failure details".into(),
-                skills: vec![],
-                context: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let failed = tool
-            .execute(
-                &make_ctx(),
-                TodoArgs::Failed {
-                    summary: "upstream is unavailable".into(),
-                    report: None,
-                    report_file: None,
-                    todo_id: None,
-                },
-            )
-            .await
-            .unwrap();
-        match failed {
-            TodoOutput::Failed { todo_id, status } => {
-                assert_eq!(todo_id, "T01");
-                assert_eq!(status, TodoStatus::Failed);
-            }
-            _ => panic!("expected Failed"),
-        }
-
-        let cur = tool.execute(&make_ctx(), TodoArgs::Current).await.unwrap();
-        match cur {
-            TodoOutput::Current { todo } => assert!(todo.is_none()),
-            _ => panic!("expected Current"),
-        }
-    }
-
-    #[tokio::test]
-    async fn too_many_skills_rejected() {
-        let (tool, _dir) = make_tool();
-        let sess = session("sess-skills");
-        let host = NullToolHost;
-        let ws = tempdir().unwrap();
-        let ctx = ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path()));
-        let err = tool
-            .execute(
-                &ctx,
-                TodoArgs::Add {
-                    title: "x".into(),
-                    content: "x details".into(),
-                    skills: vec!["a".into(), "b".into(), "c".into(), "d".into()],
-                    context: None,
-                },
-            )
-            .await
-            .expect_err("must reject");
-        assert!(matches!(err, AgentToolError::InvalidArgs(_)));
-    }
-
-    #[tokio::test]
-    async fn done_alias_rejects_non_completed_status() {
-        // execute_finish 内部约束：done 别名只能 completed。
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("todos.json");
-        let err = execute_finish(&path, None, TodoStatus::Failed, "x".into(), None, true)
-            .await
-            .expect_err("must reject");
-        assert!(matches!(err, AgentToolError::InvalidArgs(_)));
-    }
-
-    #[test]
-    fn parse_add_cli_collects_repeated_skills() {
-        let tokens = vec![
-            "add".to_string(),
-            "do the thing".into(),
-            "--content".into(),
-            "do the thing details".into(),
-            "--skill".into(),
-            "docs".into(),
-            "--skill".into(),
-            "code-rust".into(),
-            "--context".into(),
-            "why".into(),
-        ];
-        let json = parse_todo_cli_tokens(&tokens).unwrap();
-        assert_eq!(json["op"], "add");
-        assert_eq!(json["title"], "do the thing");
-        assert_eq!(json["content"], "do the thing details");
-        assert_eq!(json["skills"][0], "docs");
-        assert_eq!(json["skills"][1], "code-rust");
-        assert_eq!(json["context"], "why");
-    }
-
-    #[test]
-    fn parse_add_cli_requires_content() {
-        let tokens = vec!["add".to_string(), "do the thing".into()];
-        let err = parse_todo_cli_tokens(&tokens).expect_err("must reject");
-        assert!(matches!(err, AgentToolError::InvalidArgs(_)));
-    }
-
-    #[test]
-    fn parse_failed_cli_accepts_report() {
-        let tokens = vec![
-            "failed".to_string(),
-            "upstream failed".into(),
-            "--report".into(),
-            "full failure report".into(),
-        ];
-        let json = parse_todo_cli_tokens(&tokens).unwrap();
-        assert_eq!(json["op"], "failed");
-        assert_eq!(json["summary"], "upstream failed");
-        assert_eq!(json["report"], "full failure report");
-    }
-
-    #[test]
-    fn parse_finish_requires_status() {
-        let tokens = vec!["finish".to_string(), "summary".into()];
-        let err = parse_todo_cli_tokens(&tokens).expect_err("must reject");
-        assert!(matches!(err, AgentToolError::InvalidArgs(_)));
-    }
-
-    #[test]
-    fn parse_show_optional_id() {
-        let json = parse_todo_cli_tokens(&["show".to_string()]).unwrap();
-        assert!(json["todo_id"].is_null());
-        let json = parse_todo_cli_tokens(&["show".to_string(), "T02".to_string()]).unwrap();
-        assert_eq!(json["todo_id"], "T02");
-    }
-
-    #[tokio::test]
-    async fn delegate_task_registers_workspace_entry() {
-        let host = NullToolHost;
-        let sess = session("sess-del");
-        let ws = tempdir().unwrap();
-        let ctx = ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path()));
-        let tool = DelegateTaskTool::with_stub();
-        let out = tool
-            .execute(
-                &ctx,
-                DelegateTaskArgs {
-                    task: "please review".into(),
-                    to: Some("reviewer".into()),
-                    context: Some("v2 protocol".into()),
-                },
-            )
-            .await
-            .unwrap();
-        assert!(out.task_id.starts_with("tsk_"));
-        let path = tasks_path(ws.path());
-        let entries = read_tasks(&path).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].task_id, out.task_id);
-        assert_eq!(entries[0].origin_session_id, "sess-del");
-        assert_eq!(entries[0].purpose, "v2 protocol");
-        assert_eq!(entries[0].label.as_deref(), Some("reviewer"));
-    }
-
-    #[tokio::test]
-    async fn clean_drops_pending_keeps_terminal_and_compacts_order() {
-        let (tool, _dir) = make_tool();
-        let sess = session("sess-clean");
-        let host = NullToolHost;
-        let ws = tempdir().unwrap();
-        let make_ctx = || ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path()));
-
-        // T01 → completed, T02 → pending, T03 → pending
-        tool.execute(
-            &make_ctx(),
-            TodoArgs::Add {
-                title: "first".into(),
-                content: "first details".into(),
-                skills: vec![],
-                context: None,
-            },
-        )
-        .await
-        .unwrap();
-        tool.execute(
-            &make_ctx(),
-            TodoArgs::Done {
-                summary: "done".into(),
-                report: None,
-                report_file: None,
-                todo_id: None,
-            },
-        )
-        .await
-        .unwrap();
-        tool.execute(
-            &make_ctx(),
-            TodoArgs::Add {
-                title: "second".into(),
-                content: "second details".into(),
-                skills: vec![],
-                context: None,
-            },
-        )
-        .await
-        .unwrap();
-        tool.execute(
-            &make_ctx(),
-            TodoArgs::Add {
-                title: "third".into(),
-                content: "third details".into(),
-                skills: vec![],
-                context: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let cleaned = tool.execute(&make_ctx(), TodoArgs::Clean).await.unwrap();
-        match cleaned {
-            TodoOutput::Clean { removed, kept } => {
-                assert_eq!(removed, vec!["T02".to_string(), "T03".to_string()]);
-                assert_eq!(kept, 1);
-            }
-            _ => panic!("expected Clean"),
-        }
-
-        // 终态 T01 还在，没有未完成项，current = None。
-        let cur = tool.execute(&make_ctx(), TodoArgs::Current).await.unwrap();
-        match cur {
-            TodoOutput::Current { todo } => assert!(todo.is_none()),
-            _ => panic!(),
-        }
-
-        // 后续 addTodo 接着 baseline 重建，new id 从 T02 起（按 list 长度）。
-        let out = tool
-            .execute(
-                &make_ctx(),
-                TodoArgs::Add {
-                    title: "replanned".into(),
-                    content: "replanned details".into(),
-                    skills: vec![],
-                    context: None,
-                },
-            )
-            .await
-            .unwrap();
-        match out {
-            TodoOutput::Add {
-                todo_id,
-                order_index,
-                is_current,
-                ..
-            } => {
-                assert_eq!(todo_id, "T02");
-                assert_eq!(order_index, 1);
-                assert!(is_current);
-            }
-            _ => panic!(),
+    fn free(title: &str) -> NewTodo {
+        NewTodo {
+            after: Some(Vec::new()),
+            ..todo(title)
         }
     }
 
     #[test]
-    fn parse_clean_takes_no_args() {
-        let json = parse_todo_cli_tokens(&["clean".to_string()]).unwrap();
-        assert_eq!(json["op"], "clean");
-        let err = parse_todo_cli_tokens(&["clean".to_string(), "x".to_string()])
-            .expect_err("must reject");
-        assert!(matches!(err, AgentToolError::InvalidArgs(_)));
+    fn a_worker_is_shown_the_whole_list_with_its_own_todo_marked() {
+        let mut l = TodoList::default();
+        l.add(todo("build"), 1).unwrap();
+        l.add(NewTodo { mode: TodoMode::Explore, ..todo("verify <build>") }, 2).unwrap();
+        l.add(free("docs"), 3).unwrap();
+        assert_eq!(
+            l.lines_for_worker("T01"),
+            "- T01 [work, yours] build\n- T02 [explore, pending, after T01] verify <build>\n- T03 [work, pending] docs\n"
+        );
+        l.cancel("T03", "not needed", 4).unwrap();
+        assert!(l.lines_for_worker("T02").contains("- T01 [work, pending] build\n- T02 [explore, yours, after T01]"));
+        assert!(l.lines_for_worker("T02").ends_with("- T03 [work, cancelled] docs\n"));
     }
 
-    #[tokio::test]
-    async fn current_returns_none_when_empty() {
-        let (tool, _dir) = make_tool();
-        let sess = session("sess-empty");
-        let host = NullToolHost;
-        let ws = tempdir().unwrap();
-        let out = tool
-            .execute(
-                &ToolCtx::new(&sess, &host).with_shell_cwd(Some(ws.path())),
-                TodoArgs::Current,
-            )
-            .await
-            .unwrap();
-        match out {
-            TodoOutput::Current { todo } => assert!(todo.is_none()),
-            _ => panic!(),
+    fn done(status: TodoStatus, summary: &str) -> ChildObservation {
+        ChildObservation {
+            status,
+            summary: Some(summary.into()),
+            report: Some(ReportRef {
+                session_id: "work-s".into(),
+                report_id: format!("r-{summary}"),
+            }),
+            artifacts: Vec::new(),
+            error: None,
         }
     }
 
-    // Suppress unused-imports warnings in test mode for helpers that may not be
-    // used by every test build.
-    #[allow(dead_code)]
-    fn _force_use(t: &TodoTool) {
-        run_with_cwd(t, &session("s"), &NullToolHost, None, |_| async { () });
+    /// Dispatch `id` as `child` and bind it.
+    fn start(l: &mut TodoList, id: &str, child: &str, now: u64) -> u32 {
+        let n = l.begin_dispatch(id, child, now).unwrap();
+        l.bind_dispatch(id, n, now, AttemptTarget::default()).unwrap();
+        n
+    }
+
+    /// Ids come from a persisted counter: cancelling never frees one.
+    #[test]
+    fn ids_are_monotonic_and_never_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TodoStore::in_dir(dir.path());
+        let a = store.update(|l| l.add(todo("a"), 1)).unwrap();
+        let b = store.update(|l| l.add(todo("b"), 2)).unwrap();
+        assert_eq!((a.as_str(), b.as_str()), ("T01", "T02"));
+        let cancelled = store.update(|l| l.clean("replan", 3)).unwrap();
+        assert_eq!(cancelled, vec!["T01", "T02"]);
+        let c = store.update(|l| l.add(todo("c"), 4)).unwrap();
+        assert_eq!(c, "T03");
+        let list = store.load().unwrap();
+        assert_eq!(list.todos.len(), 3, "cancel keeps the records");
+        assert_eq!(list.todos[0].status, TodoStatus::Cancelled);
+        assert_eq!(list.todos[0].cancel_reason.as_deref(), Some("replan"));
+        assert!(list.todos[2].after.is_empty(), "cancelled todos are no default prerequisite");
+        assert_eq!(list.next_seq, 4);
+    }
+
+    /// Without `--after` a Todo runs after the latest one; `--after none`
+    /// runs at once; what else runs never holds a ready Todo back.
+    #[test]
+    fn a_chain_by_default_and_ready_todos() {
+        let mut l = TodoList::default();
+        let a = l.add(todo("a"), 1).unwrap();
+        let b = l.add(todo("b"), 1).unwrap();
+        let c = l.add(free("c"), 1).unwrap();
+        let d = l.add(todo("d"), 1).unwrap();
+        let e = l
+            .add(NewTodo { after: Some(vec![a.clone(), c.clone()]), mode: TodoMode::Explore, ..todo("e") }, 1)
+            .unwrap();
+        assert!(l.get(&a).unwrap().after.is_empty());
+        assert_eq!(l.get(&b).unwrap().after, vec![a.clone()]);
+        assert!(l.get(&c).unwrap().after.is_empty());
+        assert_eq!(l.get(&d).unwrap().after, vec![c.clone()]);
+        assert_eq!(l.ready(), vec![a.clone(), c.clone()]);
+        let n = start(&mut l, &a, "work-a", 2);
+        assert_eq!(l.ready(), vec![c.clone()], "a running todo is not ready again; c is not held back");
+        assert!(l.admit(&b).unwrap_err().to_string().contains("did not complete yet"));
+        l.observe_child(&a, n, done(TodoStatus::Completed, "a done"), 3).unwrap();
+        assert_eq!(l.ready(), vec![b.clone(), c.clone()], "completed is enough: no review");
+        start(&mut l, &c, "work-c", 4);
+        l.observe_child(&c, 1, done(TodoStatus::Completed, "c done"), 5).unwrap();
+        assert_eq!(l.ready(), vec![b.clone(), d.clone(), e.clone()]);
+        let text = l.get(&e).unwrap().task_text(&l, 1);
+        assert!(
+            text.contains("- T01 a: a done (report work-s#r-a done; read it with `agent-session read-session work-s --report`)"),
+            "{text}"
+        );
+        assert!(l.add(NewTodo { after: Some(vec!["T99".into()]), ..todo("x") }, 6).is_err());
+    }
+
+    /// A prerequisite that ends without success blocks the Todos after it
+    /// until the plan retries it; its success unblocks them.
+    #[test]
+    fn a_failed_prerequisite_blocks_until_it_is_retried() {
+        let mut l = TodoList::default();
+        let a = l.add(todo("a"), 1).unwrap();
+        let b = l.add(todo("b"), 1).unwrap();
+        let c = l.add(todo("c"), 1).unwrap();
+        let first = start(&mut l, &a, "work-a1", 2);
+        l.observe_child(&a, first, done(TodoStatus::Failed, "no evidence"), 3).unwrap();
+        assert!(!l.observe_child(&a, first, done(TodoStatus::Completed, "late"), 3).unwrap());
+        let tb = l.get(&b).unwrap();
+        assert_eq!(tb.status, TodoStatus::Blocked);
+        assert_eq!(tb.blocked_by, vec![a.clone()]);
+        assert!(tb.view_line(&l).contains("blocked_by=\"T01:failed\""), "{}", tb.view_line(&l));
+        assert_eq!(l.get(&c).unwrap().status, TodoStatus::Pending, "only the direct dependents are blocked");
+        assert!(l.ready().is_empty());
+        assert!(l.retry(&a, "", 3).is_err());
+        l.retry(&a, "use the public entry", 4).unwrap();
+        assert_eq!(l.get(&a).unwrap().status, TodoStatus::Pending);
+        assert_eq!(l.get(&b).unwrap().status, TodoStatus::Pending, "unblocked by the retry");
+        assert_eq!(l.ready(), vec![a.clone()]);
+        let second = start(&mut l, &a, "work-a2", 5);
+        assert_eq!(second, 2);
+        let t = l.get(&a).unwrap();
+        assert_eq!(t.attempt(2).unwrap().reason.as_deref(), Some("use the public entry"));
+        assert_eq!(t.attempt(1).unwrap().summary.as_deref(), Some("no evidence"));
+        assert!(l.cancel(&a, "running", 6).unwrap_err().to_string().contains("todo stop"));
+        l.observe_child(&a, second, done(TodoStatus::Completed, "verified"), 7).unwrap();
+        assert_eq!(l.ready(), vec![b.clone()]);
+        // A cancelled prerequisite blocks too; changing `after` frees it.
+        let d = l.add(todo("d"), 8).unwrap();
+        assert_eq!(l.get(&d).unwrap().after, vec![c.clone()]);
+        l.cancel(&c, "not needed", 9).unwrap();
+        assert_eq!(l.get(&d).unwrap().status, TodoStatus::Blocked);
+        assert_eq!(l.get(&d).unwrap().blocked_by, vec![c.clone()]);
+        l.update(&d, TodoPatch { after: Some(vec![]), ..Default::default() }, "c is gone", None, 11)
+            .unwrap();
+        assert!(l.ready().contains(&d));
+    }
+
+    /// A Todo's model is an LLM usecase, shown in the list, kept for a retry
+    /// and fixed while an attempt runs; `default` goes back to the behavior's.
+    #[test]
+    fn a_todo_runs_on_the_usecase_chosen_for_it() {
+        let mut l = TodoList::default();
+        let a = l.add(NewTodo { model: Some("llm.research".into()), mode: TodoMode::Explore, ..free("study") }, 1).unwrap();
+        assert!(l.get(&a).unwrap().view_line(&l).contains(" model=\"llm.research\""));
+        for bad in ["llm.plan", "llm.fallback", "gpt-6@openai", "llm.gpt.mini", "research"] {
+            let err = l.add(NewTodo { model: Some(bad.into()), ..free("x") }, 2).unwrap_err();
+            assert!(err.to_string().contains(&format!("--model {bad}")), "{bad}: {err}");
+        }
+        start(&mut l, &a, "work-a1", 3);
+        let err = l
+            .update(&a, TodoPatch { model: Some("llm.write".into()), ..Default::default() }, "write it", None, 4)
+            .unwrap_err();
+        assert!(err.to_string().contains("model"), "{err}");
+        l.observe_child(&a, 1, done(TodoStatus::Failed, "no sources"), 5).unwrap();
+        l.update(&a, TodoPatch { model: Some("default".into()), ..Default::default() }, "the behavior's", None, 6)
+            .unwrap();
+        assert_eq!(l.get(&a).unwrap().model, None);
+    }
+
+    /// A dispatch held back by a limit leaves the Todo pending; one that
+    /// fails blocks it with the reason until it is changed or retried.
+    #[test]
+    fn withdrawn_dispatches() {
+        let mut l = TodoList::default();
+        let a = l.add(NewTodo { mode: TodoMode::Explore, ..free("a") }, 1).unwrap();
+        let n = l.begin_dispatch(&a, "work-a1", 2).unwrap();
+        l.withdraw_dispatch(&a, n, None, 3).unwrap();
+        let t = l.get(&a).unwrap();
+        assert_eq!(t.status, TodoStatus::Pending);
+        assert!(t.attempts.is_empty());
+        assert_eq!(l.begin_dispatch(&a, "work-a1", 4).unwrap(), 1);
+        l.withdraw_dispatch(&a, 1, Some("runtime r9 is not registered"), 5).unwrap();
+        let t = l.get(&a).unwrap();
+        assert_eq!(t.status, TodoStatus::Blocked);
+        assert!(t.view_line(&l).contains("dispatch failed: runtime r9 is not registered"));
+        assert!(l.ready().is_empty());
+        l.update(&a, TodoPatch { runtime_id: Some("inherit".into()), content: Some("look again".into()), ..Default::default() }, "the session's runtime", None, 6)
+            .unwrap();
+        assert_eq!(l.get(&a).unwrap().status, TodoStatus::Pending);
+        assert_eq!(l.ready(), vec![a.clone()]);
+        let n = l.begin_dispatch(&a, "work-a2", 7).unwrap();
+        l.withdraw_dispatch(&a, n, Some("no such workspace"), 8).unwrap();
+        l.retry(&a, "workspace registered now", 9).unwrap();
+        assert_eq!(l.get(&a).unwrap().status, TodoStatus::Pending);
+        let view = {
+            start(&mut l, &a, "work-a3", 10);
+            l.render_view()
+        };
+        assert!(view.contains("id=\"T01\" mode=\"explore\" status=\"running\" attempt=\"1\" child_sid=\"work-a3\""), "{view}");
+    }
+
+    /// The body of a running Todo changes (its work session is told);
+    /// where and in which order it runs does not; every change is kept.
+    #[test]
+    fn updates_and_their_history() {
+        let mut l = TodoList::default();
+        let a = l.add(todo("a"), 1).unwrap();
+        let b = l.add(todo("b"), 1).unwrap();
+        start(&mut l, &a, "work-a", 2);
+        let err = l
+            .update(&a, TodoPatch { after: Some(vec![]), ..Default::default() }, "x", None, 3)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is running") && err.contains("after"), "{err}");
+        assert!(l.update(&a, TodoPatch { content: Some("x".into()), ..Default::default() }, " ", None, 3).is_err());
+        let out = l
+            .update(
+                &a,
+                TodoPatch {
+                    content: Some("do a, in Rust".into()),
+                    accept: vec!["tests pass".into()],
+                    ..Default::default()
+                },
+                "the user wants Rust",
+                Some("did:user".into()),
+                4,
+            )
+            .unwrap();
+        assert_eq!(out.changed, vec!["content", "accept"]);
+        assert_eq!(out.running, Some((1, "work-a".to_string())));
+        let t = l.get(&a).unwrap();
+        assert_eq!(t.updates.len(), 1);
+        assert_eq!(t.updates[0].attempt, Some(1));
+        assert!(t.task_text(&l, 1).contains("do a, in Rust\n\nAcceptance criteria:\n- tests pass"));
+        let out = l
+            .update(&a, TodoPatch { accept: vec!["documented".into()], clear_accept: true, ..Default::default() }, "only docs", None, 5)
+            .unwrap();
+        assert_eq!(out.changed, vec!["accept"]);
+        assert_eq!(l.get(&a).unwrap().accept, vec!["documented"]);
+        assert!(l.update(&a, TodoPatch { title: Some("a".into()), ..Default::default() }, "same", None, 6).is_err(), "nothing changed");
+        // A cycle through `after` is refused.
+        let err = l
+            .update(&a, TodoPatch { content: Some("y".into()), ..Default::default() }, "y", None, 7)
+            .and_then(|_| l.update(&b, TodoPatch { after: Some(vec![b.clone()]), ..Default::default() }, "z", None, 8))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("after itself"), "{err}");
+        let pending = l
+            .update(&b, TodoPatch { workspace: Some("none".into()), ..Default::default() }, "read only", None, 9)
+            .unwrap();
+        assert_eq!(pending.running, None);
+        assert_eq!(l.get(&b).unwrap().workspace.as_deref(), Some("none"));
+        assert!(l.update(&b, TodoPatch { workspace: Some("bad".into()), ..Default::default() }, "x", None, 9).is_err());
+    }
+
+    /// Pause / resume mark the running attempt; a Todo without one is
+    /// refused; the summary counts states without judging them.
+    #[test]
+    fn pause_marks_and_summary() {
+        let mut l = TodoList::default();
+        let a = l.add(todo("a"), 1).unwrap();
+        let b = l.add(todo("b"), 1).unwrap();
+        let c = l.add(free("c"), 1).unwrap();
+        assert!(l.mark_paused(&b, true, 2).is_err());
+        start(&mut l, &a, "work-a", 2);
+        assert_eq!(l.mark_paused(&a, true, 3).unwrap(), Some((1, "work-a".to_string())));
+        assert_eq!(l.mark_paused(&a, true, 4).unwrap(), None, "already paused");
+        assert!(l.get(&a).unwrap().view_line(&l).contains("paused=\"true\""));
+        let s = l.summary();
+        assert_eq!(s.paused, vec![a.clone()]);
+        assert_eq!(s.line(), "3 todos: 2 pending (T02, T03), 1 running (T01); paused: T01");
+        assert_eq!(l.mark_paused(&a, false, 5).unwrap(), Some((1, "work-a".to_string())));
+        assert!(!l.get(&a).unwrap().latest().unwrap().paused());
+        l.observe_child(&a, 1, done(TodoStatus::Stopped, "stopped"), 6).unwrap();
+        l.cancel(&c, "dropped", 7).unwrap();
+        let s = l.summary();
+        assert_eq!(s.blocked, vec![b.clone()]);
+        assert_eq!(s.line(), "3 todos: 1 blocked (T02), 1 cancelled, 1 stopped");
+    }
+
+    #[test]
+    fn concurrent_updates_are_serialized_by_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TodoStore::in_dir(dir.path());
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let s = store.clone();
+                std::thread::spawn(move || s.update(|l| l.add(todo(&format!("t{i}")), 1)).unwrap())
+            })
+            .collect();
+        let mut ids: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        ids.sort();
+        assert_eq!(ids.len(), 8);
+        ids.dedup();
+        assert_eq!(ids.len(), 8);
+        assert_eq!(store.load().unwrap().todos.len(), 8);
     }
 }

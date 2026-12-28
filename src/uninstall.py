@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
 import os
 import platform
 import shutil
@@ -24,11 +25,12 @@ WINDOWS_TASK_NAME = "BuckyOSNodeDaemonKeepAlive"
 WINDOWS_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 WINDOWS_APP_KEY = r"Software\BuckyOS"
 WINDOWS_UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BuckyOS"
-WINDOWS_LEGACY_SERVICE = "buckyos"
 
-MACOS_DAEMON_PLIST = Path("/Library/LaunchDaemons/buckyos.service.plist")
-MACOS_AGENT_PLIST = Path("/Library/LaunchAgents/buckyos.service.plist")
-MACOS_SERVICE_LABEL = "buckyos.service"
+MACOS_RUNTIME_LABEL = "com.buckyos.runtime"
+MACOS_RUNTIME_EXECUTABLE = Path("bin", "node-daemon", "BuckyOS Runtime.app", "Contents", "MacOS", "node_daemon")
+# Pre-LaunchAgent installs; removed when found, never used to run the node.
+MACOS_LEGACY_DAEMON_PLIST = Path("/Library/LaunchDaemons/buckyos.service.plist")
+MACOS_LEGACY_LABEL = "buckyos.service"
 
 LINUX_SYSTEMD_UNIT = "buckyos.service"
 LINUX_SYSTEMD_PATHS = (
@@ -86,7 +88,10 @@ def _append_result(results: list[ActionResult], kind: str, target: str, status: 
 
 def _run_command(args: list[str]) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="ignore")
+        return subprocess.run(
+            args, capture_output=True, text=True, encoding="utf-8", errors="ignore",
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
     except FileNotFoundError:
         return subprocess.CompletedProcess(args=args, returncode=127, stdout="", stderr=f"command not found: {args[0]}")
 
@@ -107,6 +112,10 @@ def _safe_join(root: Path, rel_path: str | Path) -> Path:
     return candidate
 
 
+def _linux_needs_root() -> bool:
+    return platform.system() == "Linux" and os.geteuid() != 0
+
+
 def _remove_fs_path(path: Path, results: list[ActionResult], *, kind: str = "path") -> None:
     if not path.exists() and not path.is_symlink():
         _append_result(results, kind, str(path), "skipped", "not found")
@@ -118,6 +127,11 @@ def _remove_fs_path(path: Path, results: list[ActionResult], *, kind: str = "pat
         else:
             shutil.rmtree(path)
         _append_result(results, kind, str(path), "ok", "removed")
+    except PermissionError as exc:
+        if _linux_needs_root() and subprocess.run(["sudo", "rm", "-rf", "--", str(path)]).returncode == 0:
+            _append_result(results, kind, str(path), "ok", "removed with sudo")
+        else:
+            _append_result(results, kind, str(path), "failed", str(exc))
     except Exception as exc:
         _append_result(results, kind, str(path), "failed", str(exc))
 
@@ -171,8 +185,6 @@ def _detect_windows_root_candidates() -> list[str]:
         ("HKEY_CURRENT_USER", WINDOWS_APP_KEY, "InstallDir"),
         ("HKEY_CURRENT_USER", WINDOWS_APP_KEY, "BuckyOSUserDir"),
         ("HKEY_CURRENT_USER", WINDOWS_APP_KEY, "InstDir_buckyos"),
-        ("HKEY_LOCAL_MACHINE", r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "BUCKYOS_ROOT"),
-        ("HKEY_LOCAL_MACHINE", WINDOWS_APP_KEY, "BuckyOSServiceDir"),
     ):
         value = _read_windows_reg_value(root_key, subkey, value_name)
         if value:
@@ -262,61 +274,11 @@ def _delete_windows_task(task_name: str, results: list[ActionResult]) -> None:
         _append_result(results, "task", task_name, "failed", output or f"exit code {result.returncode}")
 
 
-def _windows_service_exists(name: str) -> bool:
-    result = _run_command(["sc", "query", name])
-    text = _safe_command_output(result).lower()
-    if "does not exist" in text or "failed 1060" in text:
-        return False
-    return result.returncode == 0 or bool(text)
-
-
-def _stop_delete_windows_service(name: str, results: list[ActionResult]) -> None:
-    if not _windows_service_exists(name):
-        _append_result(results, "service", name, "skipped", "not found")
-        return
-
-    stop_result = _run_command(["sc", "stop", name])
-    stop_output = _safe_command_output(stop_result)
-    if stop_result.returncode == 0:
-        _append_result(results, "service", f"{name} (stop)", "ok", stop_output or "stopped")
-    else:
-        lowered = stop_output.lower()
-        if "not started" in lowered or "service has not been started" in lowered:
-            _append_result(results, "service", f"{name} (stop)", "skipped", stop_output or "not running")
-        else:
-            _append_result(
-                results,
-                "service",
-                f"{name} (stop)",
-                "failed",
-                stop_output or f"exit code {stop_result.returncode}",
-            )
-
-    delete_result = _run_command(["sc", "delete", name])
-    delete_output = _safe_command_output(delete_result)
-    if delete_result.returncode == 0:
-        _append_result(results, "service", f"{name} (delete)", "ok", delete_output or "deleted")
-    else:
-        lowered = delete_output.lower()
-        if "does not exist" in lowered or "failed 1060" in lowered:
-            _append_result(results, "service", f"{name} (delete)", "skipped", delete_output or "not found")
-        else:
-            _append_result(
-                results,
-                "service",
-                f"{name} (delete)",
-                "failed",
-                delete_output or f"exit code {delete_result.returncode}",
-            )
-
-
 def _delete_windows_reg_value(
     root_key: str,
     subkey: str,
     value_name: str,
     results: list[ActionResult],
-    *,
-    only_if_matches: str | None = None,
 ) -> None:
     winreg = _import_winreg()
     if winreg is None:
@@ -335,11 +297,6 @@ def _delete_windows_reg_value(
     target = f"{root_key}\\{subkey}\\{value_name}"
     try:
         with winreg.OpenKey(hive, subkey, 0, access) as key:
-            value, _ = winreg.QueryValueEx(key, value_name)
-            value_text = value.strip() if isinstance(value, str) else str(value)
-            if only_if_matches and only_if_matches not in value_text:
-                _append_result(results, "registry", target, "skipped", f"value kept: {value_text}")
-                return
             winreg.DeleteValue(key, value_name)
             _append_result(results, "registry", target, "ok", "deleted")
     except FileNotFoundError:
@@ -417,68 +374,52 @@ def _cleanup_windows_platform(root: Path, results: list[ActionResult]) -> None:
     _delete_windows_task(WINDOWS_TASK_NAME, results)
     _delete_windows_reg_value("HKEY_CURRENT_USER", WINDOWS_RUN_KEY, "BuckyOSDaemon", results)
     _kill_process_windows(results)
-    _stop_delete_windows_service(WINDOWS_LEGACY_SERVICE, results)
 
-    root_text = str(root)
     _delete_windows_reg_value("HKEY_CURRENT_USER", "Environment", "BUCKYOS_ROOT", results)
-    _delete_windows_reg_value(
-        "HKEY_LOCAL_MACHINE",
-        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-        "BUCKYOS_ROOT",
-        results,
-        only_if_matches=root_text,
-    )
     _delete_windows_reg_key("HKEY_CURRENT_USER", WINDOWS_UNINSTALL_KEY, results)
     _delete_windows_reg_key("HKEY_CURRENT_USER", WINDOWS_APP_KEY, results)
-    _delete_windows_reg_key("HKEY_LOCAL_MACHINE", WINDOWS_APP_KEY, results)
     _broadcast_windows_environment_change(results)
 
 
+def _read_macos_binding(root: Path) -> dict | None:
+    try:
+        binding = json.loads((root / "etc" / "desktop_runtime.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return binding if isinstance(binding, dict) else None
+
+
 def _cleanup_macos_platform(root: Path, results: list[ActionResult]) -> None:
-    _kill_process_posix(results, root)
-
-    disable_result = _run_command(["launchctl", "disable", f"system/{MACOS_SERVICE_LABEL}"])
-    disable_output = _safe_command_output(disable_result)
-    if disable_result.returncode == 0:
-        _append_result(results, "service", f"launchctl disable system/{MACOS_SERVICE_LABEL}", "ok", "disabled")
+    """Remove this root's login item and binding. Runs after the installed
+    stop script, which still needs the binding to find the Runtime user."""
+    executable = root / MACOS_RUNTIME_EXECUTABLE
+    binding = _read_macos_binding(root)
+    if executable.is_file():
+        result = _run_command([str(executable), "service", "unregister", "--root", str(root)])
+        output = _safe_command_output(result)
+        status = "ok" if result.returncode == 0 else "failed"
+        _append_result(results, "service", f"{MACOS_RUNTIME_LABEL} unregister", status, output)
+    elif binding is not None:
+        target = f"gui/{binding.get('uid')}/{MACOS_RUNTIME_LABEL}"
+        bootout = _run_command(["launchctl", "bootout", target])
+        status = "ok" if bootout.returncode == 0 else "skipped"
+        _append_result(results, "service", f"launchctl bootout {target}", status, _safe_command_output(bootout))
+        home = binding.get("home")
+        if isinstance(home, str) and home:
+            _remove_fs_path(
+                Path(home) / "Library" / "LaunchAgents" / f"{MACOS_RUNTIME_LABEL}.plist",
+                results,
+                kind="service-file",
+            )
     else:
-        _append_result(
-            results,
-            "service",
-            f"launchctl disable system/{MACOS_SERVICE_LABEL}",
-            "skipped",
-            disable_output or "not enabled",
-        )
+        _append_result(results, "service", MACOS_RUNTIME_LABEL, "skipped", "root is not bound to an OS user")
 
-    for plist_path, scope in ((MACOS_DAEMON_PLIST, "system"), (MACOS_AGENT_PLIST, "gui")):
-        if plist_path.exists():
-            if scope == "system":
-                bootout = _run_command(["launchctl", "bootout", "system", str(plist_path)])
-            else:
-                console_user = _run_command(["stat", "-f%Su", "/dev/console"])
-                user_name = (console_user.stdout or "").strip()
-                if user_name and user_name not in {"root", "loginwindow"}:
-                    uid_result = _run_command(["id", "-u", user_name])
-                    uid = (uid_result.stdout or "").strip()
-                    if uid:
-                        bootout = _run_command(["launchctl", "bootout", f"gui/{uid}", str(plist_path)])
-                    else:
-                        bootout = None
-                else:
-                    bootout = None
-
-            if bootout is None:
-                _append_result(results, "service", str(plist_path), "skipped", "no console user launch agent")
-            else:
-                output = _safe_command_output(bootout)
-                if bootout.returncode == 0:
-                    _append_result(results, "service", str(plist_path), "ok", output or "booted out")
-                else:
-                    _append_result(results, "service", str(plist_path), "skipped", output or "not loaded")
-        else:
-            _append_result(results, "service", str(plist_path), "skipped", "not found")
-
-        _remove_fs_path(plist_path, results, kind="service-file")
+    if MACOS_LEGACY_DAEMON_PLIST.exists():
+        _run_command(["launchctl", "disable", f"system/{MACOS_LEGACY_LABEL}"])
+        bootout = _run_command(["launchctl", "bootout", "system", str(MACOS_LEGACY_DAEMON_PLIST)])
+        status = "ok" if bootout.returncode == 0 else "skipped"
+        _append_result(results, "service", str(MACOS_LEGACY_DAEMON_PLIST), status, _safe_command_output(bootout))
+        _remove_fs_path(MACOS_LEGACY_DAEMON_PLIST, results, kind="service-file")
 
 
 def _cleanup_linux_platform(root: Path, results: list[ActionResult]) -> None:
@@ -560,21 +501,19 @@ def _run_installed_stop_script(root: Path, results: list[ActionResult]) -> None:
         ])
     elif system_name == "darwin":
         script_path = root / "bin" / "stop_osx.sh"
-        if script_path.exists():
-            result = _run_command(["/bin/sh", str(script_path)])
-        else:
-            legacy_script_path = root / "bin" / "stop.py"
-            if not legacy_script_path.exists():
-                _append_result(results, "stop-script", str(script_path), "skipped", "not found")
-                return
-            script_path = legacy_script_path
-            result = _run_command(["python3", str(script_path)])
+        if not script_path.exists():
+            _append_result(results, "stop-script", str(script_path), "skipped", "not found")
+            return
+        result = _run_command(["/usr/bin/env", f"BUCKYOS_ROOT={root}", "/bin/sh", str(script_path)])
     else:
         script_path = root / "bin" / "stop.py"
         if not script_path.exists():
             _append_result(results, "stop-script", str(script_path), "skipped", "not found")
             return
-        result = _run_command(["python3", str(script_path)])
+        command = ["python3", str(script_path)]
+        if _linux_needs_root():
+            command = ["sudo", "env", f"BUCKYOS_ROOT={root}", *command]
+        result = _run_command(command)
 
     output = _safe_command_output(result)
     if result.returncode == 0:
@@ -664,8 +603,12 @@ def main() -> int:
         return 1
 
     results: list[ActionResult] = []
-    _cleanup_platform(root, results)
-    _run_installed_stop_script(root, results)
+    if platform.system().lower() == "darwin":
+        _run_installed_stop_script(root, results)
+        _cleanup_platform(root, results)
+    else:
+        _cleanup_platform(root, results)
+        _run_installed_stop_script(root, results)
     _remove_install_paths(root, app_info, results)
     if parsed.all:
         _remove_root_all(root, results)

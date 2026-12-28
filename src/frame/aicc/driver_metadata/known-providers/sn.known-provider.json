@@ -1,0 +1,47 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "catalog_id": "sn",
+  "providers": [
+    {
+      "provider_profile_id": "sn",
+      "display_name": "BuckyOS SN",
+      "base_url": "https://sn.buckyos.ai/api/v1/ai",
+      "protocol_adapter_id": "openai-responses",
+      "extra_protocol_adapters": [
+        {"id": "openai-chat-completions"},
+        {"id": "openai-embeddings"},
+        {"id": "openai-images"},
+        {"id": "openai-audio"},
+        {"id": "openai-videos"}
+      ],
+      "discovery_behavior_id": "sn-models",
+      "dynamic_login_behavior_id": "sn",
+      "connection_behavior_id": "sn",
+      "provider_rules_id": "sn",
+      "credential": { "kind": "bearer" },
+      "connection": {
+        "region": { "mode": "unsupported" },
+        "workspace": { "mode": "unsupported" },
+        "account": { "mode": "optional" }
+      },
+      "ui_hints": {
+        "balance_url": "{origin}/billing/ai-token",
+        "credential": {
+          "kind": "bearer",
+          "required": true,
+          "secret": true
+        },
+        "instance_fields": {
+          "region": { "mode": "unsupported" },
+          "workspace": { "mode": "unsupported" },
+          "account": {
+            "api_key": { "mode": "optional" },
+            "dynamic_login": { "mode": "required" }
+          }
+        }
+      }
+    }
+  ]
+}

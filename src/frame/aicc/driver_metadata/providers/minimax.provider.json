@@ -1,0 +1,275 @@
+{
+  "format": "buckyos.aicc.provider-rules-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "provider_profile_id": "minimax",
+  "static_inventory_models": [
+    "asr-1.0",
+    "speech-2.8-hd",
+    "speech-2.8-turbo",
+    "image-01",
+    "MiniMax-H3",
+    "MiniMax-H3-Max"
+  ],
+  "supplemental_inventory_api_types": [
+    "audio.asr",
+    "audio.tts",
+    "image.txt2img",
+    "image.img2img",
+    "video.generate"
+  ],
+  "models": [
+    {
+      "id": "asr-1.0",
+      "operations": {
+        "audio.asr": "minimax-media/speech_to_text.create"
+      }
+    },
+    {
+      "id": "speech-2.8-hd",
+      "operations": {
+        "audio.tts": "minimax-media/t2a.create"
+      },
+      "canonical_fields": {
+        "/voice": {
+          "converter": "minimax_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "image-01",
+      "operations": {
+        "image.txt2img": "minimax-media/image_generation.create",
+        "image.img2img": "minimax-media/image_generation.create"
+      }
+    },
+    {
+      "id": "MiniMax-H3",
+      "operations": {
+        "video.generate": "minimax-media/video_generation.v2.create"
+      }
+    },
+    {
+      "id": "MiniMax-H3-Max",
+      "operations": {
+        "video.generate": "minimax-media/video_generation.v2.create"
+      }
+    },
+    {
+      "id": "MiniMax-Hailuo-02",
+      "operations": {
+        "video.generate": "minimax-media/video_generation.create"
+      }
+    },
+    {
+      "id": "music-3.0",
+      "operations": {
+        "audio.music": "minimax-media/music_generation.create"
+      }
+    }
+  ],
+  "patterns": [
+    {
+      "match": {
+        "provider_model_id": [
+          "MiniMax-M3*",
+          "minimax-m3*"
+        ]
+      },
+      "operations": {
+        "llm": "messages.create",
+        "vision.ocr": "messages.create",
+        "vision.caption": "messages.create"
+      }, "remove_features": ["web_search"],
+      "request_rules": [
+        {
+          "defaults": {
+            "temperature": 1.0,
+            "top_p": 0.95
+          },
+          "remove": [
+            "/stop"
+          ]
+        }
+      ]
+    },
+    {
+      "match": "MiniMax-M2*",
+      "operations": {
+        "llm": "messages.create"
+      }, "remove_features": ["web_search"],
+      "request_rules": [
+        {
+          "defaults": {
+            "temperature": 1.0,
+            "top_p": 0.9
+          },
+          "remove": [
+            "/stop"
+          ]
+        }
+      ]
+    },
+    {
+      "match": "speech-*",
+      "operations": {
+        "audio.tts": "minimax-media/t2a.create"
+      },
+      "canonical_fields": {
+        "/voice": {
+          "converter": "minimax_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "match": "image-*",
+      "operations": {
+        "image.txt2img": "minimax-media/image_generation.create",
+        "image.img2img": "minimax-media/image_generation.create"
+      }
+    },
+    {
+      "match": "MiniMax-Hailuo-*",
+      "operations": {
+        "video.generate": "minimax-media/video_generation.create"
+      }
+    },
+    {
+      "match": "music-*",
+      "operations": {
+        "audio.music": "minimax-media/music_generation.create"
+      }
+    },
+    {
+      "match": "*",
+      "operations": {
+        "llm": "messages.create"
+      }, "remove_features": ["web_search"],
+      "request_rules": [
+        {
+          "remove": [
+            "/stop"
+          ]
+        }
+      ]
+    }
+  ],
+  "variants": [
+    {
+      "model_driver": "minimax",
+      "variant": "reasoning-none",
+      "match": {
+        "origin_model_id": "MiniMax-M3",
+        "variant": "reasoning-none"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "disabled"
+        }
+      }
+    },
+    {
+      "model_driver": "minimax",
+      "variant": "reasoning-low",
+      "match": {
+        "origin_model_id": [
+          "MiniMax-M3.1-Flash",
+          "MiniMax-M3.1-Flash-Preview"
+        ],
+        "variant": "reasoning-low"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "low"
+        }
+      }
+    },
+    {
+      "model_driver": "minimax",
+      "variant": "reasoning-medium",
+      "match": {
+        "origin_model_id": [
+          "MiniMax-M3.1-Flash",
+          "MiniMax-M3.1-Flash-Preview"
+        ],
+        "variant": "reasoning-medium"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "medium"
+        }
+      }
+    },
+    {
+      "model_driver": "minimax",
+      "variant": "reasoning-high",
+      "match": {
+        "origin_model_id": [
+          "MiniMax-M3.1-Flash",
+          "MiniMax-M3.1-Flash-Preview"
+        ],
+        "variant": "reasoning-high"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "high"
+        }
+      }
+    },
+    {
+      "model_driver": "minimax",
+      "variant": "reasoning-xhigh",
+      "match": {
+        "origin_model_id": [
+          "MiniMax-M3.1-Flash",
+          "MiniMax-M3.1-Flash-Preview"
+        ],
+        "variant": "reasoning-xhigh"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "xhigh"
+        }
+      }
+    },
+    {
+      "model_driver": "minimax",
+      "variant": "reasoning-max",
+      "match": {
+        "origin_model_id": [
+          "MiniMax-M3.1-Flash",
+          "MiniMax-M3.1-Flash-Preview"
+        ],
+        "variant": "reasoning-max"
+      },
+      "provider_options": {
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "max"
+        }
+      }
+    }
+  ]
+}

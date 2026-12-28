@@ -1,13 +1,6 @@
-import { BrainCircuit, Cloud, Cpu, Globe, Network, Zap } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 
-const providerPreviews = [
-  { label: 'SN Router', icon: Network },
-  { label: 'OpenAI', icon: Zap },
-  { label: 'Anthropic', icon: Cpu },
-  { label: 'Google', icon: Globe },
-  { label: 'OpenRouter', icon: Cloud },
-]
+const providerPreviews = ['SN Router', 'OpenAI', 'Anthropic', 'Google', 'OpenRouter']
 
 interface EnableAIGuideProps {
   onGetStarted: () => void
@@ -17,57 +10,47 @@ export function EnableAIGuide({ onGetStarted }: EnableAIGuideProps) {
   const { t } = useI18n()
 
   return (
-    <div className="flex flex-col items-center justify-center py-16 px-4 text-center">
-      <div className="mb-6" style={{ color: 'var(--cp-accent)' }}>
-        <BrainCircuit size={64} strokeWidth={1.5} />
-      </div>
-
-      <h1
-        className="text-xl font-semibold mb-3"
-        style={{ color: 'var(--cp-text)' }}
-      >
-        {t('aiCenter.enable.title', 'AI Features Not Enabled')}
+    <div className="mx-auto flex max-w-xl flex-col items-center justify-center px-4 py-16 text-center md:py-24">
+      <h1 className="aic-page-title mb-2">
+        {t('aiCenter.enable.title', 'AI is not set up yet')}
       </h1>
 
       <p
-        className="text-sm max-w-md mb-8"
+        className="mb-8 max-w-md text-sm leading-5"
         style={{ color: 'var(--cp-muted)' }}
       >
-        {t('aiCenter.enable.desc', 'Add at least one AI Provider to start using AI capabilities across your system.')}
+        {t('aiCenter.enable.desc', 'Add an AI Provider so apps and Agents in this Zone can use AI.')}
       </p>
 
-      <div className="flex items-center gap-3 mb-8">
+      <div className="mb-12 flex items-center gap-2">
         <button
           type="button"
           onClick={onGetStarted}
-          className="px-6 py-2.5 rounded-lg text-sm font-medium transition-opacity hover:opacity-80"
-          style={{ background: 'var(--cp-accent)', color: '#fff' }}
+          className="aic-btn aic-btn-primary aic-q-touch px-5"
         >
-          {t('aiCenter.enable.cta', 'Get Started')}
+          {t('aiCenter.enable.cta', 'Add a Provider')}
         </button>
         <button
           type="button"
-          className="text-sm hover:underline"
-          style={{ color: 'var(--cp-accent)' }}
+          className="aic-btn aic-btn-ghost aic-q-touch"
         >
           {t('aiCenter.enable.learnMore', 'Learn about Providers')}
         </button>
       </div>
 
-      <div className="flex flex-wrap justify-center gap-3">
-        {providerPreviews.map((p) => (
-          <div
-            key={p.label}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs"
+      <div className="flex flex-wrap justify-center gap-2">
+        {providerPreviews.map((label) => (
+          <span
+            key={label}
+            className="flex min-h-8 items-center rounded-lg px-3 text-[13px]"
             style={{
               background: 'var(--cp-surface)',
-              border: '1px solid var(--cp-border)',
+              border: '1px solid var(--aic-line)',
               color: 'var(--cp-muted)',
             }}
           >
-            <p.icon size={16} />
-            <span>{p.label}</span>
-          </div>
+            {label}
+          </span>
         ))}
       </div>
     </div>

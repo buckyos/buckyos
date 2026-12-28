@@ -1,0 +1,30 @@
+.cp-orb {
+  flex: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cp-orb__ink path {
+    stroke-dasharray: 100;
+    animation: cp-orb-trace 1.6s cubic-bezier(0.45, 0, 0.45, 1) -0.96s infinite;
+  }
+
+  .cp-orb__ink path + path {
+    animation-delay: -0.48s;
+  }
+}
+
+@keyframes cp-orb-trace {
+  0% { stroke-dashoffset: 100; }
+  40%, 60% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: -100; }
+}
+
+@keyframes cp-orb-pulse {
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cp-orb__ink {
+    animation: cp-orb-pulse 2.4s ease-in-out infinite !important;
+  }
+}

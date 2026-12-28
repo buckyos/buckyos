@@ -1,0 +1,12 @@
+{
+  "schema": "buckyos.garden/1",
+  "title": "我的阅读",
+  "language": "zh-CN",
+  "columns": [],
+  "params": {
+    "home_order": "time",
+    "per_column": 20,
+    "hide_topics": [],
+    "collapsed": []
+  }
+}

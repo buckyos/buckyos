@@ -1,0 +1,129 @@
+/* MessageHub's own parts: the notification cards and filters. The conversation styles are components/conversation/conversation.css. */
+
+.mh-filter-strip {
+  scrollbar-width: none;
+}
+
+.mh-filter-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.mh-filter-strip[data-fade='right'] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+}
+
+.mh-filter-strip[data-fade='left'] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 36px), transparent);
+}
+
+.mh-filter-strip[data-fade='both'] {
+  mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+}
+
+/* System Notify cards and the filter of a notification session. */
+.mh-notify-icon {
+  background: color-mix(in srgb, var(--cp-accent) 14%, transparent);
+  color: var(--cp-accent);
+}
+
+.mh-notify[data-kind="input"] .mh-notify-icon {
+  background: color-mix(in srgb, var(--cp-warning) 16%, transparent);
+  color: color-mix(in srgb, var(--cp-warning) 80%, var(--cp-text));
+}
+
+.mh-notify-chip {
+  --mh-chip: var(--cp-muted);
+  display: inline-flex;
+  min-height: 20px;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--mh-chip) 12%, transparent);
+  color: color-mix(in srgb, var(--mh-chip) 72%, var(--cp-text));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.mh-notify-chip[data-level="timely"] {
+  --mh-chip: var(--cp-warning);
+}
+
+.mh-notify-chip[data-level="urgent"] {
+  --mh-chip: var(--cp-danger);
+}
+
+.mh-notify-input {
+  width: 100%;
+  min-height: 40px;
+  resize: vertical;
+  padding: 8px 12px;
+  border: 1px solid var(--cp-border);
+  border-radius: 10px;
+  background: var(--cp-message-canvas);
+  color: var(--cp-text);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.mh-notify-input:focus {
+  border-color: color-mix(in srgb, var(--cp-accent) 45%, var(--cp-border));
+  outline: none;
+}
+
+.mh-notify-primary {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  padding: 0 16px;
+  border-radius: 8px;
+  background: var(--cp-accent);
+  /* white on the light theme's accent, dark on the dark theme's light accent */
+  color: var(--cp-surface-opaque);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color 150ms var(--cp-ease-smooth);
+}
+
+.mh-notify-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cp-accent) 88%, #000);
+}
+
+.mh-notify-primary:disabled {
+  opacity: 0.5;
+}
+
+.mh-notify-result {
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.mh-notify-filter {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: 999px;
+  color: var(--cp-muted);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color 150ms var(--cp-ease-smooth), color 150ms var(--cp-ease-smooth);
+}
+
+.mh-notify-filter:hover:not([aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--cp-text) 6%, transparent);
+  color: var(--cp-text);
+}
+
+/* Selected like the list's filters: neutral ink, so blue keeps meaning "yours" and "unread". */
+.mh-notify-filter[aria-pressed="true"] {
+  background: var(--cp-text);
+  color: var(--cp-surface-opaque);
+}
+
+/* A phone's conversation refreshing: a pill under the title row, over the history. */
+.mh-refresh-pill {
+  border: 1px solid var(--cp-border);
+  background: var(--cp-surface-opaque, var(--cp-surface));
+  color: var(--cp-muted);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--cp-shadow) 14%, transparent);
+}

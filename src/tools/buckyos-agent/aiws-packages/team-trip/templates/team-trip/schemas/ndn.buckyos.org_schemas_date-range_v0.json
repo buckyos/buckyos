@@ -1,0 +1,24 @@
+{
+  "$id": "https://ndn.buckyos.org/schemas/date-range/v0.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "From one day to another, both inclusive, named as an EventObject's start_date / end_date (websdk src/record_objects.ts): ISO 8601 calendar dates, YYYY-MM-DD.",
+  "properties": {
+    "end_date": {
+      "format": "date",
+      "title": "To",
+      "type": "string"
+    },
+    "start_date": {
+      "format": "date",
+      "title": "From",
+      "type": "string"
+    }
+  },
+  "required": [
+    "start_date",
+    "end_date"
+  ],
+  "title": "Dates",
+  "type": "object"
+}

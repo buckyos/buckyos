@@ -1,0 +1,32 @@
+{
+  "schema": "buckyos.site.browser/1",
+  "script": "order.mjs",
+  "url": null,
+  "args": {
+    "url": "https://shop.example/orders/112-0000001",
+    "documents": [
+      {
+        "kind": "invoice",
+        "number": "INV-2026-0042",
+        "issued_on": "2026-11-28",
+        "name": "Invoice INV-2026-0042",
+        "url": "https://shop.example/orders/112-0000001/invoice.pdf"
+      }
+    ]
+  },
+  "data": {
+    "url": "https://shop.example/orders/112-0000001",
+    "html": "<!doctype html><html lang=\"en\"><body>\n<main class=\"order\" data-id=\"112-0000001\" data-placed=\"2026-11-28\" data-status=\"shipped\">\n<h1>Order 112-0000001</h1>\n<ul class=\"items\"><li class=\"item\" data-sku=\"CP.MA.00000735.01\" data-qty=\"1\"><img src=\"/img/mini4.jpg\" alt=\"\"><a href=\"/p/mini-4-pro\">DJI Mini 4 Pro</a> <span class=\"unit\">$759.00</span></li>\n<li class=\"item\" data-sku=\"CP.MA.00000736.01\" data-qty=\"2\"><img src=\"/img/nd.jpg\" alt=\"\"><a href=\"/p/nd-filters\">ND Filter Set for Mini 4 Pro</a> <span class=\"unit\">$79.00</span></li></ul>\n<table class=\"charges\"><tr data-kind=\"subtotal\"><th>Items</th><td>$917.00</td></tr><tr data-kind=\"shipping\"><th>Shipping</th><td>$0.00</td></tr><tr data-kind=\"tax\"><th>Estimated tax</th><td>$80.24</td></tr><tr data-kind=\"discount\"><th>Promotion</th><td>$20.00</td></tr></table>\n<table><tr class=\"total\"><th>Order total</th><td>$977.24</td></tr></table>\n<div class=\"payment\" data-last4=\"4242\">Visa</div>\n<address class=\"ship-to\"><span class=\"name\">Alice Example</span> <span class=\"phone\">+1 650 555 0100</span> <span class=\"street\">1 Main St</span> <span class=\"city\">Palo Alto</span> <span class=\"region\">CA</span> <span class=\"zip\">94301</span> <span class=\"country\">US</span></address>\n<div class=\"shipment\" data-carrier=\"UPS\" data-tracking=\"1Z999AA10123456784\" data-status=\"in_transit\" data-shipped=\"2026-11-29\" data-expected=\"2026-12-03\"></div>\n</main></body></html>\n",
+    "documents": [
+      {
+        "kind": "invoice",
+        "number": "INV-2026-0042",
+        "issued_on": "2026-11-28",
+        "name": "Invoice INV-2026-0042",
+        "url": "https://shop.example/orders/112-0000001/invoice.pdf",
+        "mime": "application/pdf",
+        "content_base64": "JVBERi0xLjQKMSAwIG9iajw8L1R5cGUvQ2F0YWxvZz4+ZW5kb2JqCnRyYWlsZXI8PC9Sb290IDEgMCBSPj4KJSVFT0YK"
+      }
+    ]
+  }
+}

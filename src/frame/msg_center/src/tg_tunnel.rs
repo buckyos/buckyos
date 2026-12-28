@@ -1,33 +1,32 @@
-#![allow(dead_code)]
 
-use crate::msg_tunnel::MsgTunnel;
+use crate::msg_center::MessageCenter;
+use crate::msg_tunnel::{
+    DeliveryExecutor, EditCapability, EditFailure, TunnelIngressHandler, INGRESS_PRINCIPAL_KEY,
+};
 use anyhow::{bail, Context, Result as AnyResult};
 use async_trait::async_trait;
 use buckyos_api::{
-    build_telegram_ui_session_id, get_buckyos_api_runtime, DeliveryReportResult, IngressContext,
-    MsgCenterHandler, MsgRecordWithObject, MSG_CENTER_SERVICE_NAME, UI_SESSION_STATE_ACTIVE_KEY,
-    UI_SESSION_STATE_STATUS_LINE_KEY, UI_SESSION_STATE_TYPING_KEY,
+    build_telegram_ui_session_id, get_buckyos_api_runtime, DeliveryRecord,
+    DeliveryRecordWithObject, DeliveryReportResult, DeliveryState, IngressContext,
 };
-use buckyos_kit::get_buckyos_service_data_dir;
-use grammers_client::grammers_tl_types as tl;
 use grammers_client::session::defs::{PeerAuth, PeerId, PeerRef};
 use grammers_client::session::storages::SqliteSession;
 use grammers_client::session::updates::UpdatesLike;
 use grammers_client::types::update::Message as TgMessage;
 use grammers_client::types::{Media as TgMedia, Peer as TgPeer, Update};
 use grammers_client::{Client, InputMessage, UpdatesConfiguration};
-use grammers_mtsender::{SenderPool, SenderPoolHandle};
+use grammers_mtsender::{InvocationError, SenderPool, SenderPoolHandle};
 use kRPC::RPCContext;
 use log::{info, warn};
 use name_lib::DID;
 use ndn_lib::{
     load_named_obj, ChunkHasher, FileObject, MsgContent, MsgContentFormat, MsgObjKind, MsgObject,
-    NamedObject, ObjId, RefItem, RefRole, RefTarget,
+    MsgRelType, NamedObject, ObjId, RefItem, RefRole, RefTarget,
 };
 use reqwest::multipart::{Form as HttpForm, Part as HttpPart};
 use reqwest::Client as HttpClient;
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
@@ -35,46 +34,91 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::io::AsyncReadExt;
-use tokio::sync::{mpsc::UnboundedReceiver, Mutex};
+use tokio::sync::{mpsc::UnboundedReceiver, oneshot, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::Duration;
 
 const TELEGRAM_PLATFORM: &str = "telegram";
-const TG_API_ID_ENV_KEY: &str = "BUCKYOS_TG_API_ID";
-const TG_API_HASH_ENV_KEY: &str = "BUCKYOS_TG_API_HASH";
-const TG_SESSION_DIR_ENV_KEY: &str = "BUCKYOS_TG_SESSION_DIR";
 const TG_BINDING_EXTRA_BOT_TOKEN: &str = "bot_token";
 const TG_BOT_API_ENDPOINT: &str = "https://api.telegram.org";
-const TG_UI_SESSION_IDLE_TIMEOUT_MS: u64 = 10 * 60 * 1000;
-const TG_UI_SESSION_REFRESH_INTERVAL_MS: u64 = 5 * 1000;
+const TG_TASK_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
+const TG_BOT_API_OFFSET_CURSOR_KEY: &str = "bot_api_update_offset";
+const TG_EDIT_FALLBACK_KEY_PREFIX: &str = "edit_fallback:";
+/// A downloaded attachment is held until its message binds it in
+/// `attachments` (`buckets.rs`).
+const TG_INGRESS_HOLD_PREFIX: &str = "msg-center-ingress:";
+const TG_INGRESS_HOLD_SECS: u64 = 24 * 60 * 60;
+const TG_EDIT_ORIGINAL_PENDING_CODE: &str = "edit_original_pending";
 const TG_BUILTIN_COMMANDS: &[(&str, &str)] = &[
-    ("new", "Create a new session"),
-    ("clean", "Delete current session and create a new one"),
+    ("new", "Save this conversation and start a new one"),
+    ("clean", "Save this conversation and start a new one"),
     ("stop", "Stop current response"),
-    ("cancel", "Cancel current response"),
+    ("cancel", "Stop current response"),
+    ("resume", "Continue what a restart interrupted"),
     ("info", "Show current session status"),
     ("list", "List active sessions on this agent"),
     ("switch", "Bind this chat to another session"),
     ("help", "Show supported commands"),
 ];
 
+struct ManagedTask {
+    stop_tx: Option<oneshot::Sender<()>>,
+    handle: JoinHandle<()>,
+}
+
+impl ManagedTask {
+    fn new(stop_tx: oneshot::Sender<()>, handle: JoinHandle<()>) -> Self {
+        Self {
+            stop_tx: Some(stop_tx),
+            handle,
+        }
+    }
+
+    async fn stop(mut self, label: &str) {
+        if let Some(stop_tx) = self.stop_tx.take() {
+            let _ = stop_tx.send(());
+        }
+        let timeout = tokio::time::sleep(Duration::from_millis(TG_TASK_SHUTDOWN_TIMEOUT_MS));
+        tokio::pin!(timeout);
+        tokio::select! {
+            result = &mut self.handle => {
+                match result {
+                    Ok(()) => {}
+                    Err(error) if error.is_cancelled() => {}
+                    Err(error) => {
+                        warn!("telegram task join failed ({}): {}", label, error);
+                    }
+                }
+            }
+            _ = &mut timeout => {
+                warn!("telegram task graceful stop timed out ({}), aborting", label);
+                self.handle.abort();
+                if let Err(error) = self.handle.await {
+                    if !error.is_cancelled() {
+                        warn!("telegram task abort join failed ({}): {}", label, error);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TgTunnelConfig {
-    pub tunnel_did: DID,
-    /// Stable short tunnel id (e.g. `tg-main`) embedded in second-level DIDs.
-    /// Defaults to the tunnel DID subject when not set explicitly.
-    pub tunnel_id: String,
-    pub name: String,
+    /// The tunnel instance's DID: DELIVERY_QUEUE owner / delivery executor.
+    pub transport_did: DID,
+    /// Stable tunnel instance id (e.g. `tg-main-tunnel`) embedded in shadow
+    /// endpoint DIDs. Defaults to the transport DID subject when not set.
+    pub tunnel_instance_id: String,
     pub supports_ingress: bool,
     pub supports_egress: bool,
 }
 
 impl TgTunnelConfig {
-    pub fn new(tunnel_did: DID) -> Self {
+    pub fn new(transport_did: DID) -> Self {
         Self {
-            name: format!("{}-tg-tunnel", tunnel_did.to_string()),
-            tunnel_id: tunnel_did.id.clone(),
-            tunnel_did,
+            tunnel_instance_id: transport_did.id.clone(),
+            transport_did,
             supports_ingress: true,
             supports_egress: true,
         }
@@ -86,7 +130,6 @@ pub struct TgBotBinding {
     pub owner_did: DID,
     pub bot_account_id: String,
     pub bot_token_env_key: Option<String>,
-    pub default_chat_id: Option<String>,
     pub extra: HashMap<String, String>,
 }
 
@@ -108,7 +151,6 @@ pub struct TgEgressEnvelope {
     pub attachments: Vec<TgAttachmentRef>,
     pub payload: Value,
     pub record_id: String,
-    pub replace_message_id: Option<String>,
     /// Telegram message parse_mode. `None` means use the tunnel default
     /// (currently "Markdown"), set explicitly to `Some("None")` /
     /// `Some("Plain")` to send as plain text.
@@ -119,8 +161,6 @@ pub struct TgEgressEnvelope {
 /// to emit Markdown-flavored text and Telegram only renders formatting if a
 /// parse_mode is set explicitly.
 pub const TG_DEFAULT_PARSE_MODE: &str = "Markdown";
-const TG_TURN_NONCE_META_KEY: &str = "turn_nonce";
-const TG_NONCE_META_KEY: &str = "nonce";
 
 /// Resolve the effective parse_mode for an outgoing TG message. Returns
 /// `None` when the caller asked for explicit plain text (case-insensitive
@@ -152,6 +192,45 @@ fn build_grammers_input_message(text: String, parse_mode: Option<&str>) -> Input
     }
 }
 
+fn is_tg_entity_parse_error(error: &(impl std::fmt::Display + ?Sized)) -> bool {
+    let message = error.to_string().to_ascii_lowercase();
+    message.contains("can't parse entities")
+        || message.contains("can't find end of the entity")
+        || message.contains("unsupported start tag")
+}
+
+fn should_fallback_tg_plain(
+    parse_mode: Option<&str>,
+    error: &(impl std::fmt::Display + ?Sized),
+) -> bool {
+    parse_mode.is_some() && is_tg_entity_parse_error(error)
+}
+
+fn apply_tg_parse_mode(body: &mut Value, parse_mode: Option<&str>) {
+    if let Some(mode) = parse_mode {
+        body["parse_mode"] = Value::String(mode.to_string());
+    }
+}
+
+async fn with_tg_plain_fallback<T, E, F, Fut>(parse_mode: Option<&str>, mut send: F) -> Result<T, E>
+where
+    E: std::fmt::Display,
+    F: FnMut(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    match send(parse_mode.map(str::to_string)).await {
+        Ok(value) => Ok(value),
+        Err(error) if should_fallback_tg_plain(parse_mode, &error) => {
+            warn!(
+                "telegram entity parse failed, retrying the same content as plain text: {}",
+                error
+            );
+            send(None).await
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TgAttachmentRef {
     pub obj_id: ObjId,
@@ -177,213 +256,51 @@ struct TgIngressDispatch {
     idempotency_key: String,
 }
 
-#[derive(Debug, Clone)]
-struct TgUiSessionRuntime {
-    owner_did: DID,
-    bot_account_id: String,
-    chat_id: String,
-    last_activity_ms: u64,
-    status_message_id: Option<String>,
-    status_nonce: Option<String>,
-    completed_status_nonce: Option<String>,
-    last_status_line: String,
+/// Result of asking Telegram to replace a delivered message in place. A
+/// transient failure is an `Err` of the call, never one of these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TgEditOutcome {
+    /// The message now shows the new content (including "already shows it").
+    Edited,
+    Rejected(EditFailure),
 }
 
-#[derive(Debug, Clone)]
-struct TgUiStatusLine {
-    line: String,
-    nonce: Option<String>,
+/// Classify Telegram's answer to an edit. `code` is the API error code when
+/// Telegram answered at all; `None` means the outcome is unknown or temporary
+/// and the same edit must be retried.
+fn classify_tg_edit_error(code: Option<i32>, description: &str) -> Option<TgEditOutcome> {
+    let text = description.to_ascii_lowercase();
+    // The retry of an edit whose ACK was lost.
+    if text.contains("not modified") || text.contains("not_modified") {
+        return Some(TgEditOutcome::Edited);
+    }
+    let code = code?;
+    if code == 420 || code == 429 || code >= 500 {
+        return None;
+    }
+    let failure = if text.contains("edit_time_expired") || text.contains("can't be edited") {
+        EditFailure::WindowExpired
+    } else if text.contains("not found") || text.contains("message_id_invalid") {
+        EditFailure::OriginalMissing
+    } else {
+        EditFailure::NotReplaceable(description.to_string())
+    };
+    Some(TgEditOutcome::Rejected(failure))
 }
 
-#[derive(Clone)]
-pub struct TgUiSessionTracker {
-    sessions: Arc<Mutex<HashMap<String, TgUiSessionRuntime>>>,
-    dispatcher: Arc<RwLock<Option<Arc<dyn MsgCenterHandler>>>>,
-    session_ops: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
-}
-
-impl TgUiSessionTracker {
-    fn new(
-        sessions: Arc<Mutex<HashMap<String, TgUiSessionRuntime>>>,
-        dispatcher: Arc<RwLock<Option<Arc<dyn MsgCenterHandler>>>>,
-    ) -> Self {
-        Self {
-            sessions,
-            dispatcher,
-            session_ops: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    fn normalize_non_empty(value: Option<&str>) -> Option<String> {
-        value
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_string())
-    }
-
-    fn nonce_matches(message_nonce: Option<&str>, status_nonce: Option<&str>) -> bool {
-        match (message_nonce, status_nonce) {
-            (Some(message_nonce), Some(status_nonce)) => message_nonce == status_nonce,
-            (None, None) => true,
-            _ => false,
-        }
-    }
-
-    fn get_msg_center_handler(&self) -> Option<Arc<dyn MsgCenterHandler>> {
-        self.dispatcher.read().ok().and_then(|guard| guard.clone())
-    }
-
-    async fn update_state(&self, session_id: &str, key: &str, value: Value) {
-        let Some(handler) = self.get_msg_center_handler() else {
-            return;
-        };
-        if let Err(error) = handler
-            .handle_update_ui_session_state(
-                session_id.to_string(),
-                key.to_string(),
-                value,
-                RPCContext::default(),
-            )
-            .await
-        {
-            warn!(
-                "telegram ui session state update failed: session_id={}, key={}, error={}",
-                session_id, key, error
-            );
-        }
-    }
-
-    async fn mark_activity(
-        &self,
-        session_id: Option<&str>,
-        owner_did: DID,
-        bot_account_id: String,
-        chat_id: Option<&str>,
-    ) {
-        let Some(session_id) = Self::normalize_non_empty(session_id) else {
-            return;
-        };
-        let Some(chat_id) = Self::normalize_non_empty(chat_id) else {
-            return;
-        };
-
-        {
-            let mut guard = self.sessions.lock().await;
-            let status_message_id = guard
-                .get(&session_id)
-                .and_then(|session| session.status_message_id.clone());
-            let status_nonce = guard
-                .get(&session_id)
-                .and_then(|session| session.status_nonce.clone());
-            let completed_status_nonce = guard
-                .get(&session_id)
-                .and_then(|session| session.completed_status_nonce.clone());
-            let last_status_line = guard
-                .get(&session_id)
-                .map(|session| session.last_status_line.clone())
-                .unwrap_or_default();
-            guard.insert(
-                session_id.clone(),
-                TgUiSessionRuntime {
-                    owner_did,
-                    bot_account_id,
-                    chat_id,
-                    last_activity_ms: TgTunnel::now_ms(),
-                    status_message_id,
-                    status_nonce,
-                    completed_status_nonce,
-                    last_status_line,
-                },
-            );
-        }
-        self.update_state(&session_id, UI_SESSION_STATE_ACTIVE_KEY, json!(true))
-            .await;
-    }
-
-    async fn status_message_id_for_nonce(
-        &self,
-        session_id: Option<&str>,
-        owner_did: &DID,
-        bot_account_id: &str,
-        chat_id: Option<&str>,
-        message_nonce: Option<&str>,
-    ) -> Option<String> {
-        let session_id = Self::normalize_non_empty(session_id)?;
-        let chat_id = Self::normalize_non_empty(chat_id)?;
-        let guard = self.sessions.lock().await;
-        let session = guard.get(&session_id)?;
-        if &session.owner_did != owner_did
-            || session.bot_account_id != bot_account_id
-            || session.chat_id != chat_id
-        {
-            return None;
-        }
-        if !Self::nonce_matches(message_nonce, session.status_nonce.as_deref()) {
-            return None;
-        }
-        session.status_message_id.clone()
-    }
-
-    async fn mark_status_message_replaced(&self, session_id: Option<&str>, nonce: Option<&str>) {
-        let Some(session_id) = Self::normalize_non_empty(session_id) else {
-            return;
-        };
-        let current_status = if let Some(handler) = self.get_msg_center_handler() {
-            match handler
-                .handle_get_ui_session_state(
-                    session_id.clone(),
-                    UI_SESSION_STATE_STATUS_LINE_KEY.to_string(),
-                    RPCContext::default(),
-                )
-                .await
-            {
-                Ok(Some(entry)) => Some(TgTunnel::ui_session_state_status_line(&entry.value)),
-                Ok(None) => Some(TgUiStatusLine {
-                    line: String::new(),
-                    nonce: None,
-                }),
-                Err(error) => {
-                    warn!(
-                        "telegram ui session status_line read failed after final message replacement: session_id={}, error={}",
-                        session_id, error
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        let mut guard = self.sessions.lock().await;
-        if let Some(session) = guard.get_mut(&session_id) {
-            if session.status_message_id.is_some()
-                && !Self::nonce_matches(nonce, session.status_nonce.as_deref())
-            {
-                return;
-            }
-            session.status_message_id = None;
-            session.completed_status_nonce = nonce.map(str::to_string);
-            if let Some(status) = current_status {
-                session.last_status_line = status.line;
-                session.status_nonce = status.nonce;
-            }
-        }
-    }
-
-    async fn session_op_lock(&self, session_id: Option<&str>) -> Option<Arc<Mutex<()>>> {
-        let session_id = Self::normalize_non_empty(session_id)?;
-        let mut guard = self.session_ops.lock().await;
-        Some(
-            guard
-                .entry(session_id)
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone(),
-        )
-    }
-
-    async fn forget_session(&self, session_id: &str) {
-        self.session_ops.lock().await.remove(session_id);
-    }
+/// Durable progress of an edit that cannot be completed in place: the one
+/// ordinary message that still has to go out, and whether it already did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+enum TgEditFallback {
+    Pending {
+        /// False when the text was edited in place and only attachments remain.
+        with_text: bool,
+    },
+    Sent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external_msg_id: Option<String>,
+    },
 }
 
 struct TgMessageConverter;
@@ -564,7 +481,7 @@ impl TgMessageConverter {
         let payload = json!({
             "msg_content": &msg.content,
             "msg_meta": &msg.meta,
-            "thread_key": msg.thread.topic,
+            "thread_key": msg.to_session,
             "attachments": attachments
                 .iter()
                 .map(Self::attachment_to_payload_json)
@@ -580,7 +497,7 @@ impl TgMessageConverter {
                 error
             )
         })?;
-        let named_store = runtime.get_named_store().await.map_err(|error| {
+        let named_store = runtime.get_local_named_store().await.map_err(|error| {
             anyhow::anyhow!(
                 "get named_store for telegram attachment egress failed: {}",
                 error
@@ -637,7 +554,7 @@ impl TgMessageConverter {
             return None;
         }
         let runtime = get_buckyos_api_runtime().ok()?;
-        let named_store = runtime.get_named_store().await.ok()?;
+        let named_store = runtime.get_local_named_store().await.ok()?;
         let obj_str = named_store.get_object(obj_id).await.ok()?;
         let file_obj: FileObject = load_named_obj(&obj_str).ok()?;
         let name = file_obj.content_obj.name;
@@ -728,7 +645,7 @@ impl TgMessageConverter {
                 return Ok(None);
             }
         };
-        let named_store = match runtime.get_named_store().await {
+        let named_store = match runtime.get_local_named_store().await {
             Ok(store) => store,
             Err(error) => {
                 warn!(
@@ -761,6 +678,14 @@ impl TgMessageConverter {
             attachment.size,
             chunk_id.to_string(),
         );
+        file_obj.apply_media_meta(
+            &ndn_lib::probe_media_meta(
+                &ndn_lib::MemoryByteSource::new(&attachment.data),
+                &attachment.file_name,
+                attachment.mime_type.as_deref(),
+            )
+            .await,
+        );
         file_obj.meta.insert(
             "telegram_file_id".to_string(),
             json!(attachment.telegram_file_id),
@@ -769,11 +694,6 @@ impl TgMessageConverter {
             "telegram_media_kind".to_string(),
             json!(attachment.media_kind),
         );
-        if let Some(mime_type) = attachment.mime_type.as_ref() {
-            file_obj
-                .meta
-                .insert("mime_type".to_string(), json!(mime_type));
-        }
 
         let (file_obj_id, file_obj_json) = file_obj.gen_obj_id();
         named_store
@@ -782,6 +702,21 @@ impl TgMessageConverter {
             .map_err(|error| {
                 anyhow::anyhow!(
                     "store telegram attachment file object {} failed: {}",
+                    file_obj_id.to_string(),
+                    error
+                )
+            })?;
+        named_store
+            .pin(
+                &file_obj_id,
+                &format!("{TG_INGRESS_HOLD_PREFIX}{}", file_obj_id.to_string()),
+                named_store::PinScope::Recursive,
+                Some(Duration::from_secs(TG_INGRESS_HOLD_SECS)),
+            )
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "hold telegram attachment {} failed: {}",
                     file_obj_id.to_string(),
                     error
                 )
@@ -805,7 +740,7 @@ impl TgMessageConverter {
         chat: &TgPeer,
         sender_chat: &TgPeer,
         bot_account_id: &str,
-        tunnel_did: Option<DID>,
+        transport_did: Option<DID>,
         message: &TgMessage,
     ) -> AnyResult<TgIngressDispatch> {
         let chat_id = chat.id().bot_api_dialog_id();
@@ -922,10 +857,10 @@ impl TgMessageConverter {
                     .or_else(|| attachment_ref.file_name.clone()),
             });
         }
-        msg.thread.topic = Some(build_telegram_ui_session_id(bot_account_id, chat_id));
+        msg.to_session = Some(build_telegram_ui_session_id(bot_account_id, chat_id));
 
         let ingress_ctx = IngressContext {
-            tunnel_did,
+            transport_did,
             platform: Some(TELEGRAM_PLATFORM.to_string()),
             chat_id: Some(chat_id.to_string()),
             source_account_id: Some(sender_account_id),
@@ -934,6 +869,7 @@ impl TgMessageConverter {
             extra: Some(json!({
                 "tg_message_id": message.id(),
                 "chat_type": chat_type,
+                "tunnel_account_id": bot_account_id,
             })),
         };
 
@@ -945,43 +881,66 @@ impl TgMessageConverter {
     }
 }
 
+/// Who a private chat with the bot of Agent `agent` speaks for: the Agent's
+/// Owner when the sender's Telegram account is bound to the Owner in the
+/// Agent's contacts. Anything else, lookup failures included, stays
+/// unidentified and is never taken for the Owner.
+async fn private_chat_principal(
+    dispatcher: &Arc<dyn TunnelIngressHandler>,
+    agent: &DID,
+    sender_account_id: &str,
+) -> Option<DID> {
+    match dispatcher
+        .resolve_owner_principal(agent, TELEGRAM_PLATFORM, sender_account_id)
+        .await
+    {
+        Ok(principal) => principal,
+        Err(error) => {
+            warn!(
+                "telegram ingress principal lookup failed: agent={}, sender={}, error={}",
+                agent.to_string(),
+                sender_account_id,
+                error
+            );
+            None
+        }
+    }
+}
+
+fn set_ingress_principal(ingress: &mut IngressContext, principal: Option<DID>) {
+    let Some(principal) = principal else {
+        return;
+    };
+    if let Some(extra) = ingress
+        .extra
+        .get_or_insert_with(|| json!({}))
+        .as_object_mut()
+    {
+        extra.insert(
+            INGRESS_PRINCIPAL_KEY.to_string(),
+            Value::String(principal.to_string()),
+        );
+    }
+}
+
 #[async_trait]
 pub trait TgGateway: Send + Sync {
     async fn start(&self, bindings: &[TgBotBinding]) -> AnyResult<()>;
     async fn stop(&self) -> AnyResult<()>;
     async fn send(&self, envelope: TgEgressEnvelope) -> AnyResult<DeliveryReportResult>;
-    async fn set_typing(
+    /// Replace the text of the already sent message `message_id` with the
+    /// envelope's text. `Err` is a transient failure: retry the same edit.
+    async fn edit(
         &self,
-        owner_did: DID,
-        bot_account_id: String,
-        chat_id: String,
-    ) -> AnyResult<()>;
-    async fn set_status_line(
-        &self,
-        owner_did: DID,
-        bot_account_id: String,
-        chat_id: String,
-        message_id: Option<String>,
-        status_line: String,
-    ) -> AnyResult<Option<String>>;
-    async fn delete_message(
-        &self,
-        owner_did: DID,
-        bot_account_id: String,
-        chat_id: String,
+        envelope: TgEgressEnvelope,
         message_id: String,
-    ) -> AnyResult<()>;
+    ) -> AnyResult<TgEditOutcome>;
 
-    async fn set_dispatcher(&self, dispatcher: Option<Arc<dyn MsgCenterHandler>>) -> AnyResult<()> {
-        let _ = dispatcher;
-        Ok(())
-    }
-
-    async fn set_ui_session_tracker(
+    async fn set_dispatcher(
         &self,
-        tracker: Option<Arc<TgUiSessionTracker>>,
+        dispatcher: Option<Arc<dyn TunnelIngressHandler>>,
     ) -> AnyResult<()> {
-        let _ = tracker;
+        let _ = dispatcher;
         Ok(())
     }
 }
@@ -1010,17 +969,15 @@ impl TgGateway for DryRunTgGateway {
         }
 
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let ext_id = envelope.replace_message_id.clone().unwrap_or_else(|| {
-            format!(
-                "dry-tg-{}-{}",
-                envelope
-                    .chat_id
-                    .as_deref()
-                    .map(Self::sanitize)
-                    .unwrap_or_else(|| "unknown-chat".to_string()),
-                seq
-            )
-        });
+        let ext_id = format!(
+            "dry-tg-{}-{}",
+            envelope
+                .chat_id
+                .as_deref()
+                .map(Self::sanitize)
+                .unwrap_or_else(|| "unknown-chat".to_string()),
+            seq
+        );
 
         Ok(DeliveryReportResult {
             ok: true,
@@ -1030,34 +987,15 @@ impl TgGateway for DryRunTgGateway {
         })
     }
 
-    async fn set_typing(
+    async fn edit(
         &self,
-        _owner_did: DID,
-        _bot_account_id: String,
-        _chat_id: String,
-    ) -> AnyResult<()> {
-        Ok(())
-    }
-
-    async fn set_status_line(
-        &self,
-        _owner_did: DID,
-        _bot_account_id: String,
-        _chat_id: String,
-        message_id: Option<String>,
-        _status_line: String,
-    ) -> AnyResult<Option<String>> {
-        Ok(message_id.or_else(|| Some("dry-run-status".to_string())))
-    }
-
-    async fn delete_message(
-        &self,
-        _owner_did: DID,
-        _bot_account_id: String,
-        _chat_id: String,
+        _envelope: TgEgressEnvelope,
         _message_id: String,
-    ) -> AnyResult<()> {
-        Ok(())
+    ) -> AnyResult<TgEditOutcome> {
+        if !self.running.load(Ordering::SeqCst) {
+            bail!("dry-run tg gateway is not running");
+        }
+        Ok(TgEditOutcome::Edited)
     }
 }
 
@@ -1083,43 +1021,9 @@ pub struct GrammersTgGatewayConfig {
     pub api_id: i32,
     pub api_hash: String,
     pub session_dir: PathBuf,
-    pub tunnel_did: Option<DID>,
+    pub transport_did: Option<DID>,
     /// Stable short tunnel id embedded in second-level DIDs (e.g. `tg-main`).
-    pub tunnel_id: Option<String>,
-}
-
-impl GrammersTgGatewayConfig {
-    pub fn from_env() -> AnyResult<Self> {
-        let api_id = std::env::var(TG_API_ID_ENV_KEY)
-            .with_context(|| format!("{} is required", TG_API_ID_ENV_KEY))?
-            .trim()
-            .parse::<i32>()
-            .context("failed to parse BUCKYOS_TG_API_ID as i32")?;
-        if api_id <= 0 {
-            bail!("BUCKYOS_TG_API_ID must be > 0");
-        }
-
-        let api_hash = std::env::var(TG_API_HASH_ENV_KEY)
-            .with_context(|| format!("{} is required", TG_API_HASH_ENV_KEY))?;
-        if api_hash.trim().is_empty() {
-            bail!("BUCKYOS_TG_API_HASH cannot be empty");
-        }
-
-        let session_dir = std::env::var(TG_SESSION_DIR_ENV_KEY)
-            .unwrap_or_else(|_| default_tg_session_dir().to_string_lossy().to_string());
-
-        Ok(Self {
-            api_id,
-            api_hash,
-            session_dir: PathBuf::from(session_dir),
-            tunnel_did: None,
-            tunnel_id: None,
-        })
-    }
-}
-
-fn default_tg_session_dir() -> PathBuf {
-    get_buckyos_service_data_dir(MSG_CENTER_SERVICE_NAME).join("tg_sessions")
+    pub tunnel_instance_id: Option<String>,
 }
 
 fn resolve_binding_bot_token(binding: &TgBotBinding) -> AnyResult<String> {
@@ -1213,9 +1117,8 @@ struct GrammersTgRuntime {
 pub struct GrammersTgGateway {
     cfg: GrammersTgGatewayConfig,
     runtimes: Mutex<HashMap<String, GrammersTgRuntime>>,
-    dispatcher: Arc<Mutex<Option<Arc<dyn MsgCenterHandler>>>>,
-    ui_session_tracker: Arc<Mutex<Option<Arc<TgUiSessionTracker>>>>,
-    ingress_tasks: Mutex<HashMap<String, JoinHandle<()>>>,
+    dispatcher: Arc<Mutex<Option<Arc<dyn TunnelIngressHandler>>>>,
+    ingress_tasks: Mutex<HashMap<String, ManagedTask>>,
 }
 
 impl GrammersTgGateway {
@@ -1224,13 +1127,8 @@ impl GrammersTgGateway {
             cfg,
             runtimes: Mutex::new(HashMap::new()),
             dispatcher: Arc::new(Mutex::new(None)),
-            ui_session_tracker: Arc::new(Mutex::new(None)),
             ingress_tasks: Mutex::new(HashMap::new()),
         }
-    }
-
-    pub fn from_env() -> AnyResult<Self> {
-        Ok(Self::new(GrammersTgGatewayConfig::from_env()?))
     }
 
     fn session_file_name(binding: &TgBotBinding) -> String {
@@ -1334,7 +1232,7 @@ impl GrammersTgGateway {
     fn profile_hint_from_chat(
         chat: &TgPeer,
         bot_account_id: &str,
-        tunnel_id: Option<&str>,
+        tunnel_instance_id: Option<&str>,
     ) -> Value {
         let chat_id = chat.id().bot_api_dialog_id();
         let username = chat.username().map(|value| value.to_string());
@@ -1350,16 +1248,16 @@ impl GrammersTgGateway {
             "username": username,
             "display_id": display_id,
             "bot_account_id": bot_account_id,
-            "tunnel_id": tunnel_id.unwrap_or_default(),
+            "tunnel_instance_id": tunnel_instance_id.unwrap_or_default(),
         })
     }
 
     async fn resolve_chat_did(
-        dispatcher: &Arc<dyn MsgCenterHandler>,
+        dispatcher: &Arc<dyn TunnelIngressHandler>,
         owner_scope: Option<DID>,
         chat: &TgPeer,
         bot_account_id: &str,
-        tunnel_id: Option<&str>,
+        tunnel_instance_id: Option<&str>,
     ) -> AnyResult<(DID, String)> {
         let account_id = Self::chat_account_id(chat);
         let did = dispatcher
@@ -1369,7 +1267,7 @@ impl GrammersTgGateway {
                 Some(Self::profile_hint_from_chat(
                     chat,
                     bot_account_id,
-                    tunnel_id,
+                    tunnel_instance_id,
                 )),
                 owner_scope,
                 RPCContext::default(),
@@ -1380,12 +1278,11 @@ impl GrammersTgGateway {
 
     async fn dispatch_incoming_message(
         client: Client,
-        dispatcher: Arc<dyn MsgCenterHandler>,
-        ui_session_tracker: Option<Arc<TgUiSessionTracker>>,
+        dispatcher: Arc<dyn TunnelIngressHandler>,
         owner_did: DID,
         bot_account_id: String,
-        tunnel_did: Option<DID>,
-        tunnel_id: Option<String>,
+        transport_did: Option<DID>,
+        tunnel_instance_id: Option<String>,
         message: TgMessage,
     ) -> AnyResult<()> {
         if message.outgoing() {
@@ -1406,14 +1303,14 @@ impl GrammersTgGateway {
         };
         let sender_chat = message.sender().cloned().unwrap_or_else(|| chat.clone());
         let owner_scope = Some(owner_did.clone());
-        let tunnel_id_ref = tunnel_id.as_deref();
+        let tunnel_instance_id_ref = tunnel_instance_id.as_deref();
 
         let (sender_did, sender_account_id) = Self::resolve_chat_did(
             &dispatcher,
             owner_scope.clone(),
             &sender_chat,
             &bot_account_id,
-            tunnel_id_ref,
+            tunnel_instance_id_ref,
         )
         .await
         .map_err(|error| {
@@ -1432,7 +1329,7 @@ impl GrammersTgGateway {
                 owner_scope.clone(),
                 &chat,
                 &bot_account_id,
-                tunnel_id_ref,
+                tunnel_instance_id_ref,
             )
             .await
             .map_err(|error| {
@@ -1449,7 +1346,15 @@ impl GrammersTgGateway {
         } else {
             None
         };
-        let converted = TgMessageConverter::tg_message_to_msg_object(
+        let principal = if matches!(chat, TgPeer::User(_))
+            && matches!(sender_chat, TgPeer::User(_))
+            && sender_chat.id().bot_api_dialog_id() == chat.id().bot_api_dialog_id()
+        {
+            private_chat_principal(&dispatcher, &owner_did, &sender_account_id).await
+        } else {
+            None
+        };
+        let mut converted = TgMessageConverter::tg_message_to_msg_object(
             &client,
             owner_did.clone(),
             sender_did,
@@ -1458,7 +1363,7 @@ impl GrammersTgGateway {
             &chat,
             &sender_chat,
             &bot_account_id,
-            tunnel_did,
+            transport_did,
             &message,
         )
         .await
@@ -1475,6 +1380,7 @@ impl GrammersTgGateway {
             );
             error
         })?;
+        set_ingress_principal(&mut converted.ingress_ctx, principal);
         info!(
             "telegram ingress message received (gateway=grammers): owner={}, bot={}, chat_id={}, message_id={}",
             owner_did.to_string(),
@@ -1482,8 +1388,6 @@ impl GrammersTgGateway {
             converted.ingress_ctx.chat_id.as_deref().unwrap_or(""),
             message.id()
         );
-        let ui_session_id = converted.msg.thread.topic.clone();
-        let chat_id = converted.ingress_ctx.chat_id.clone();
 
         let dispatch_result = dispatcher
             .handle_dispatch(
@@ -1539,16 +1443,6 @@ impl GrammersTgGateway {
                 dispatch_result.reason.as_deref().unwrap_or("-"),
             );
         }
-        if let Some(tracker) = ui_session_tracker.as_ref() {
-            tracker
-                .mark_activity(
-                    ui_session_id.as_deref(),
-                    owner_did.clone(),
-                    bot_account_id.clone(),
-                    chat_id.as_deref(),
-                )
-                .await;
-        }
 
         Ok(())
     }
@@ -1559,12 +1453,12 @@ impl GrammersTgGateway {
         bot_account_id: String,
         client: Client,
         updates_rx: UnboundedReceiver<UpdatesLike>,
-    ) -> JoinHandle<()> {
+    ) -> ManagedTask {
         let dispatcher = self.dispatcher.clone();
-        let ui_session_tracker = self.ui_session_tracker.clone();
-        let tunnel_did = self.cfg.tunnel_did.clone();
-        let tunnel_id = self.cfg.tunnel_id.clone();
-        tokio::spawn(async move {
+        let transport_did = self.cfg.transport_did.clone();
+        let tunnel_instance_id = self.cfg.tunnel_instance_id.clone();
+        let (stop_tx, mut stop_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
             let mut updates = client.stream_updates(
                 updates_rx,
                 UpdatesConfiguration {
@@ -1573,7 +1467,11 @@ impl GrammersTgGateway {
                 },
             );
             loop {
-                match updates.next().await {
+                let update = tokio::select! {
+                    _ = &mut stop_rx => break,
+                    update = updates.next() => update,
+                };
+                match update {
                     Ok(Update::NewMessage(message)) => {
                         info!("tg_tunnel get tg msg:{}", message.text());
                         let dispatcher = {
@@ -1589,18 +1487,13 @@ impl GrammersTgGateway {
                             );
                             continue;
                         };
-                        let ui_session_tracker = {
-                            let guard = ui_session_tracker.lock().await;
-                            guard.clone()
-                        };
                         if let Err(error) = Self::dispatch_incoming_message(
                             client.clone(),
                             dispatcher,
-                            ui_session_tracker,
                             owner_did.clone(),
                             bot_account_id.clone(),
-                            tunnel_did.clone(),
-                            tunnel_id.clone(),
+                            transport_did.clone(),
+                            tunnel_instance_id.clone(),
                             message,
                         )
                         .await
@@ -1628,7 +1521,8 @@ impl GrammersTgGateway {
                     }
                 }
             }
-        })
+        });
+        ManagedTask::new(stop_tx, handle)
     }
 
     fn peer_ref_from_dialog_id(dialog_id: i64) -> AnyResult<PeerRef> {
@@ -1778,15 +1672,34 @@ impl TgGateway for GrammersTgGateway {
         }
 
         let mut started = HashMap::new();
-        let mut started_tasks: HashMap<String, JoinHandle<()>> = HashMap::new();
+        let mut started_tasks: HashMap<String, ManagedTask> = HashMap::new();
         for binding in bindings {
-            binding.validate()?;
-            let token = resolve_binding_bot_token(binding)?;
+            if let Err(error) = binding.validate() {
+                for (_, task) in started_tasks.drain() {
+                    task.stop("grammers-start-rollback").await;
+                }
+                for (_, runtime) in started.drain() {
+                    let _ = Self::stop_runtime(runtime).await;
+                }
+                return Err(error);
+            }
+            let token = match resolve_binding_bot_token(binding) {
+                Ok(token) => token,
+                Err(error) => {
+                    for (_, task) in started_tasks.drain() {
+                        task.stop("grammers-start-rollback").await;
+                    }
+                    for (_, runtime) in started.drain() {
+                        let _ = Self::stop_runtime(runtime).await;
+                    }
+                    return Err(error);
+                }
+            };
             let (runtime, updates_rx) = match self.start_binding(binding, &token).await {
                 Ok(runtime) => runtime,
                 Err(error) => {
                     for (_, task) in started_tasks.drain() {
-                        task.abort();
+                        task.stop("grammers-start-rollback").await;
                     }
                     for (_, runtime) in started.drain() {
                         let _ = Self::stop_runtime(runtime).await;
@@ -1808,7 +1721,7 @@ impl TgGateway for GrammersTgGateway {
         let mut guard = self.runtimes.lock().await;
         if !guard.is_empty() {
             for (_, task) in started_tasks.drain() {
-                task.abort();
+                task.stop("grammers-start-race").await;
             }
             for (_, runtime) in started.drain() {
                 let _ = Self::stop_runtime(runtime).await;
@@ -1832,7 +1745,7 @@ impl TgGateway for GrammersTgGateway {
         {
             let mut tasks_guard = self.ingress_tasks.lock().await;
             for (_, task) in tasks_guard.drain() {
-                task.abort();
+                task.stop("grammers-ingress").await;
             }
         }
 
@@ -1891,49 +1804,51 @@ impl TgGateway for GrammersTgGateway {
             envelope.attachments.len()
         );
 
-        let parse_mode = envelope.parse_mode.as_deref();
-
-        if envelope.attachments.is_empty() {
-            if let Some(message_id) = envelope.replace_message_id.as_deref() {
-                if let Ok(id) = message_id.parse::<i32>() {
-                    let edit_input = build_grammers_input_message(text.clone(), parse_mode);
-                    match client.edit_message(chat.clone(), id, edit_input).await {
-                        Ok(()) => {
-                            return Ok(DeliveryReportResult {
-                                ok: true,
-                                external_msg_id: Some(message_id.to_string()),
-                                delivered_at_ms: Some(TgTunnel::now_ms()),
-                                ..Default::default()
-                            });
-                        }
-                        Err(error) => warn!(
-                            "telegram final message edit failed, will send a new message: chat_id={}, message_id={}, record_id={}, error={}",
-                            chat_id, message_id, envelope.record_id, error
-                        ),
-                    }
-                }
-            }
-        }
+        let parse_mode = resolve_tg_parse_mode(envelope.parse_mode.as_deref());
 
         let sent = if let Some(attachment) = envelope.attachments.first() {
-            let attachment_bytes = TgMessageConverter::load_attachment_bytes(attachment).await?;
-            let file_name = TgMessageConverter::resolve_attachment_file_name(attachment).await;
-            let mut reader = Cursor::new(attachment_bytes);
-            let attachment_size = reader.get_ref().len();
-            let uploaded = client
-                .upload_stream(&mut reader, attachment_size, file_name)
-                .await
-                .with_context(|| {
-                    format!(
-                        "upload telegram attachment {} failed",
-                        attachment.obj_id.to_string()
-                    )
-                })?;
-            let input = build_grammers_input_message(text, parse_mode).document(uploaded);
-            client.send_message(chat, input).await?
+            with_tg_plain_fallback(parse_mode, |attempt_parse_mode| {
+                let text = text.clone();
+                let chat = chat.clone();
+                let client = client.clone();
+                async move {
+                    let attachment_bytes =
+                        TgMessageConverter::load_attachment_bytes(attachment).await?;
+                    let file_name =
+                        TgMessageConverter::resolve_attachment_file_name(attachment).await;
+                    let mut reader = Cursor::new(attachment_bytes);
+                    let attachment_size = reader.get_ref().len();
+                    let uploaded = client
+                        .upload_stream(&mut reader, attachment_size, file_name)
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "upload telegram attachment {} failed",
+                                attachment.obj_id.to_string()
+                            )
+                        })?;
+                    let input = match attempt_parse_mode.as_deref() {
+                        Some(mode) => {
+                            build_grammers_input_message(text, Some(mode)).document(uploaded)
+                        }
+                        None => InputMessage::new().text(text).document(uploaded),
+                    };
+                    client
+                        .send_message(chat, input)
+                        .await
+                        .map_err(anyhow::Error::from)
+                }
+            })
+            .await?
         } else {
-            let input = build_grammers_input_message(text, parse_mode);
-            client.send_message(chat, input).await?
+            with_tg_plain_fallback(parse_mode, |attempt_parse_mode| {
+                let input = match attempt_parse_mode.as_deref() {
+                    Some(mode) => build_grammers_input_message(text.clone(), Some(mode)),
+                    None => InputMessage::new().text(text.clone()),
+                };
+                client.send_message(chat.clone(), input)
+            })
+            .await?
         };
         Ok(DeliveryReportResult {
             ok: true,
@@ -1943,129 +1858,67 @@ impl TgGateway for GrammersTgGateway {
         })
     }
 
-    async fn set_typing(
+    async fn edit(
         &self,
-        owner_did: DID,
-        bot_account_id: String,
-        chat_id: String,
-    ) -> AnyResult<()> {
-        let (client, runtime_bot_account_id) = {
+        envelope: TgEgressEnvelope,
+        message_id: String,
+    ) -> AnyResult<TgEditOutcome> {
+        let sender_key = envelope.sender_did.to_string();
+        let client = {
             let guard = self.runtimes.lock().await;
-            let runtime = guard.get(&owner_did.to_string()).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no running telegram runtime for typing owner {}",
-                    owner_did.to_string()
-                )
+            let runtime = guard.get(&sender_key).ok_or_else(|| {
+                anyhow::anyhow!("no running telegram runtime for sender {}", sender_key)
             })?;
-            (runtime.client.clone(), runtime.bot_account_id.clone())
+            runtime.client.clone()
         };
-        if runtime_bot_account_id != bot_account_id {
-            bail!(
-                "typing owner {} bound bot {} mismatches requested bot {}",
-                owner_did.to_string(),
-                runtime_bot_account_id,
-                bot_account_id
-            );
-        }
-        let chat = Self::resolve_chat_peer(&client, &chat_id).await?;
-        client
-            .action(chat)
-            .oneshot(tl::enums::SendMessageAction::SendMessageTypingAction)
-            .await?;
-        Ok(())
-    }
-
-    async fn set_status_line(
-        &self,
-        owner_did: DID,
-        bot_account_id: String,
-        chat_id: String,
-        message_id: Option<String>,
-        status_line: String,
-    ) -> AnyResult<Option<String>> {
-        let (client, runtime_bot_account_id) = {
-            let guard = self.runtimes.lock().await;
-            let runtime = guard.get(&owner_did.to_string()).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no running telegram runtime for status_line owner {}",
-                    owner_did.to_string()
-                )
-            })?;
-            (runtime.client.clone(), runtime.bot_account_id.clone())
+        let chat_id = envelope.chat_id.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "chat_id is required for telegram edit ({})",
+                envelope.record_id
+            )
+        })?;
+        let Ok(id) = message_id.parse::<i32>() else {
+            return Ok(TgEditOutcome::Rejected(EditFailure::OriginalMissing));
         };
-        if runtime_bot_account_id != bot_account_id {
-            bail!(
-                "status_line owner {} bound bot {} mismatches requested bot {}",
-                owner_did.to_string(),
-                runtime_bot_account_id,
-                bot_account_id
-            );
-        }
-
-        let text = TgTunnel::render_status_line(&status_line);
-        let chat = Self::resolve_chat_peer(&client, &chat_id).await?;
-        if let Some(message_id) = message_id.as_deref() {
-            if let Ok(id) = message_id.parse::<i32>() {
-                match client.edit_message(chat.clone(), id, text.clone()).await {
-                    Ok(()) => return Ok(Some(message_id.to_string())),
-                    Err(error) => warn!(
-                        "telegram status_line edit failed, will send a new status message: chat_id={}, message_id={}, error={}",
-                        chat_id, message_id, error
-                    ),
-                }
+        let chat = Self::resolve_chat_peer(&client, chat_id).await?;
+        let text = Self::resolve_text(&envelope);
+        let parse_mode = resolve_tg_parse_mode(envelope.parse_mode.as_deref());
+        let result = with_tg_plain_fallback(parse_mode, |attempt_parse_mode| {
+            let input = match attempt_parse_mode.as_deref() {
+                Some(mode) => build_grammers_input_message(text.clone(), Some(mode)),
+                None => InputMessage::new().text(text.clone()),
+            };
+            client.edit_message(chat.clone(), id, input)
+        })
+        .await;
+        match result {
+            Ok(()) => Ok(TgEditOutcome::Edited),
+            Err(error) => {
+                let code = match &error {
+                    InvocationError::Rpc(rpc) => Some(rpc.code),
+                    _ => None,
+                };
+                classify_tg_edit_error(code, &error.to_string()).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "telegram edit failed: chat_id={}, message_id={}, record_id={}, error={}",
+                        chat_id,
+                        message_id,
+                        envelope.record_id,
+                        error
+                    )
+                })
             }
         }
-        let sent = client.send_message(chat, text).await?;
-        Ok(Some(sent.id().to_string()))
     }
 
-    async fn delete_message(
+    async fn set_dispatcher(
         &self,
-        owner_did: DID,
-        bot_account_id: String,
-        chat_id: String,
-        message_id: String,
+        dispatcher: Option<Arc<dyn TunnelIngressHandler>>,
     ) -> AnyResult<()> {
-        let (client, runtime_bot_account_id) = {
-            let guard = self.runtimes.lock().await;
-            let runtime = guard.get(&owner_did.to_string()).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no running telegram runtime for delete_message owner {}",
-                    owner_did.to_string()
-                )
-            })?;
-            (runtime.client.clone(), runtime.bot_account_id.clone())
-        };
-        if runtime_bot_account_id != bot_account_id {
-            bail!(
-                "delete_message owner {} bound bot {} mismatches requested bot {}",
-                owner_did.to_string(),
-                runtime_bot_account_id,
-                bot_account_id
-            );
-        }
-        let id = message_id
-            .parse::<i32>()
-            .with_context(|| format!("invalid telegram message_id {}", message_id))?;
-        let chat = Self::resolve_chat_peer(&client, &chat_id).await?;
-        client.delete_messages(chat, &[id]).await?;
-        Ok(())
-    }
-
-    async fn set_dispatcher(&self, dispatcher: Option<Arc<dyn MsgCenterHandler>>) -> AnyResult<()> {
         {
             let mut guard = self.dispatcher.lock().await;
             *guard = dispatcher;
         }
-        Ok(())
-    }
-
-    async fn set_ui_session_tracker(
-        &self,
-        tracker: Option<Arc<TgUiSessionTracker>>,
-    ) -> AnyResult<()> {
-        let mut guard = self.ui_session_tracker.lock().await;
-        *guard = tracker;
         Ok(())
     }
 }
@@ -2082,6 +1935,16 @@ struct TgBotApiResponse<T> {
     ok: bool,
     result: Option<T>,
     description: Option<String>,
+    error_code: Option<i32>,
+}
+
+/// Telegram answered the call with an error.
+#[derive(Debug, thiserror::Error)]
+#[error("telegram bot api {method} failed: {description}")]
+struct TgBotApiError {
+    method: String,
+    code: i32,
+    description: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2247,24 +2110,22 @@ struct TgBotApiSentMessage {
 pub struct BotApiTgGateway {
     http: HttpClient,
     runtimes: Mutex<HashMap<String, BotApiTgRuntime>>,
-    dispatcher: Arc<Mutex<Option<Arc<dyn MsgCenterHandler>>>>,
-    ui_session_tracker: Arc<Mutex<Option<Arc<TgUiSessionTracker>>>>,
-    ingress_tasks: Mutex<HashMap<String, JoinHandle<()>>>,
-    tunnel_did: Option<DID>,
-    tunnel_id: Option<String>,
+    dispatcher: Arc<Mutex<Option<Arc<dyn TunnelIngressHandler>>>>,
+    ingress_tasks: Mutex<HashMap<String, ManagedTask>>,
+    transport_did: Option<DID>,
+    tunnel_instance_id: Option<String>,
     poll_timeout_secs: u64,
 }
 
 impl BotApiTgGateway {
-    pub fn new(tunnel_did: Option<DID>, tunnel_id: Option<String>) -> Self {
+    pub fn new(transport_did: Option<DID>, tunnel_instance_id: Option<String>) -> Self {
         Self {
             http: HttpClient::new(),
             runtimes: Mutex::new(HashMap::new()),
             dispatcher: Arc::new(Mutex::new(None)),
-            ui_session_tracker: Arc::new(Mutex::new(None)),
             ingress_tasks: Mutex::new(HashMap::new()),
-            tunnel_did,
-            tunnel_id,
+            transport_did,
+            tunnel_instance_id,
             poll_timeout_secs: 20,
         }
     }
@@ -2301,10 +2162,14 @@ impl BotApiTgGateway {
             .with_context(|| format!("telegram bot api {} parse response failed", method))?;
 
         if !status.is_success() || !body.ok {
-            let desc = body
-                .description
-                .unwrap_or_else(|| "unknown telegram bot api error".to_string());
-            bail!("telegram bot api {} failed: {}", method, desc);
+            return Err(TgBotApiError {
+                method: method.to_string(),
+                code: body.error_code.unwrap_or(status.as_u16() as i32),
+                description: body
+                    .description
+                    .unwrap_or_else(|| "unknown telegram bot api error".to_string()),
+            }
+            .into());
         }
 
         body.result
@@ -2358,7 +2223,7 @@ impl BotApiTgGateway {
         display_name: Option<&str>,
         username: Option<&str>,
         bot_account_id: &str,
-        tunnel_id: Option<&str>,
+        tunnel_instance_id: Option<&str>,
     ) -> Value {
         let display_id = username
             .filter(|value| !value.trim().is_empty())
@@ -2372,7 +2237,7 @@ impl BotApiTgGateway {
             "username": username,
             "display_id": display_id,
             "bot_account_id": bot_account_id,
-            "tunnel_id": tunnel_id.unwrap_or_default(),
+            "tunnel_instance_id": tunnel_instance_id.unwrap_or_default(),
         })
     }
 
@@ -2385,21 +2250,15 @@ impl BotApiTgGateway {
             .unwrap_or_default()
     }
 
+    /// The attachment's own name under the file name rules (`portable_name::fix`,
+    /// design/path_usage.md), so a Chinese or Japanese name survives; empty when there
+    /// is none, and the caller names it from the message.
     fn sanitize_file_name(raw: &str) -> String {
-        let mut output = String::with_capacity(raw.len());
-        for ch in raw.chars() {
-            if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' {
-                output.push(ch);
-            } else if ch.is_whitespace() {
-                output.push('_');
-            }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
         }
-
-        if output.is_empty() {
-            "attachment.bin".to_string()
-        } else {
-            output
-        }
+        buckyos_api::portable_name::fix(trimmed)
     }
 
     fn default_file_extension(media_kind: &str, mime_type: Option<&str>) -> &'static str {
@@ -2624,15 +2483,14 @@ impl BotApiTgGateway {
     async fn dispatch_incoming_message(
         http: &HttpClient,
         bot_token: &str,
-        dispatcher: Arc<dyn MsgCenterHandler>,
-        ui_session_tracker: Option<Arc<TgUiSessionTracker>>,
+        dispatcher: Arc<dyn TunnelIngressHandler>,
         owner_did: DID,
         bot_account_id: String,
-        tunnel_did: Option<DID>,
-        tunnel_id: Option<String>,
+        transport_did: Option<DID>,
+        tunnel_instance_id: Option<String>,
         message: TgBotApiMessage,
     ) -> AnyResult<()> {
-        let tunnel_id_ref = tunnel_id.as_deref();
+        let tunnel_instance_id_ref = tunnel_instance_id.as_deref();
         let chat_kind = Self::normalize_chat_kind(message.chat.kind.as_str());
         let chat_id = message.chat.id;
         let sender_kind;
@@ -2651,6 +2509,14 @@ impl BotApiTgGateway {
             sender_username = message.chat.username.clone();
         }
         let sender_account_id = Self::chat_account_id(sender_kind, sender_chat_id);
+        let principal = if message.chat.kind == "private"
+            && message.from.is_some()
+            && sender_chat_id == chat_id
+        {
+            private_chat_principal(&dispatcher, &owner_did, &sender_account_id).await
+        } else {
+            None
+        };
         let sender_did = dispatcher
             .handle_resolve_did(
                 TELEGRAM_PLATFORM.to_string(),
@@ -2661,7 +2527,7 @@ impl BotApiTgGateway {
                     sender_name.as_deref(),
                     sender_username.as_deref(),
                     &bot_account_id,
-                    tunnel_id_ref,
+                    tunnel_instance_id_ref,
                 )),
                 Some(owner_did.clone()),
                 RPCContext::default(),
@@ -2689,7 +2555,7 @@ impl BotApiTgGateway {
                         Self::chat_name(&message.chat).as_deref(),
                         message.chat.username.as_deref(),
                         &bot_account_id,
-                        tunnel_id_ref,
+                        tunnel_instance_id_ref,
                     )),
                     Some(owner_did.clone()),
                     RPCContext::default(),
@@ -2836,10 +2702,10 @@ impl BotApiTgGateway {
                     .or_else(|| attachment_ref.file_name.clone()),
             });
         }
-        msg.thread.topic = Some(build_telegram_ui_session_id(&bot_account_id, chat_id));
+        msg.to_session = Some(build_telegram_ui_session_id(&bot_account_id, chat_id));
 
-        let ingress_ctx = IngressContext {
-            tunnel_did,
+        let mut ingress_ctx = IngressContext {
+            transport_did,
             platform: Some(TELEGRAM_PLATFORM.to_string()),
             chat_id: Some(chat_id.to_string()),
             source_account_id: Some(sender_account_id),
@@ -2848,8 +2714,10 @@ impl BotApiTgGateway {
             extra: Some(json!({
                 "tg_message_id": message.message_id,
                 "chat_type": chat_kind,
+                "tunnel_account_id": bot_account_id,
             })),
         };
+        set_ingress_principal(&mut ingress_ctx, principal);
         info!(
             "telegram ingress message received (gateway=bot_api): owner={}, bot={}, chat_id={}, message_id={}",
             owner_did.to_string(),
@@ -2857,8 +2725,6 @@ impl BotApiTgGateway {
             chat_id,
             message.message_id
         );
-        let ui_session_id = msg.thread.topic.clone();
-        let ui_session_chat_id = chat_id.to_string();
 
         let dispatch_result = dispatcher
             .handle_dispatch(
@@ -2914,16 +2780,6 @@ impl BotApiTgGateway {
                 dispatch_result.reason.as_deref().unwrap_or("-"),
             );
         }
-        if let Some(tracker) = ui_session_tracker.as_ref() {
-            tracker
-                .mark_activity(
-                    ui_session_id.as_deref(),
-                    owner_did.clone(),
-                    bot_account_id.clone(),
-                    Some(ui_session_chat_id.as_str()),
-                )
-                .await;
-        }
         Ok(())
     }
 
@@ -2955,27 +2811,150 @@ impl BotApiTgGateway {
         trimmed.to_string()
     }
 
-    fn spawn_ingress_task(&self, runtime: BotApiTgRuntime) -> JoinHandle<()> {
+    fn bot_api_cursor_tunnel_key(
+        owner_did: &DID,
+        bot_account_id: &str,
+        tunnel_instance_id: &str,
+    ) -> String {
+        format!(
+            "telegram:{}:{}:{}",
+            owner_did.to_string(),
+            bot_account_id,
+            tunnel_instance_id
+        )
+    }
+
+    async fn load_bot_api_offset(
+        dispatcher: &Arc<dyn TunnelIngressHandler>,
+        owner_did: &DID,
+        bot_account_id: &str,
+        tunnel_instance_id: &str,
+    ) -> AnyResult<i64> {
+        let tunnel_key =
+            Self::bot_api_cursor_tunnel_key(owner_did, bot_account_id, tunnel_instance_id);
+        match dispatcher
+            .handle_get_tunnel_cursor(
+                tunnel_key,
+                TG_BOT_API_OFFSET_CURSOR_KEY.to_string(),
+                RPCContext::default(),
+            )
+            .await
+        {
+            Ok(Some(entry)) => {
+                let offset = entry
+                    .as_i64()
+                    .or_else(|| entry.as_u64().and_then(|value| i64::try_from(value).ok()));
+                offset.filter(|value| *value >= 0).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "invalid telegram bot api offset state for owner={}, bot={}, value={}",
+                        owner_did.to_string(),
+                        bot_account_id,
+                        entry
+                    )
+                })
+            }
+            Ok(None) => Ok(0),
+            Err(error) => Err(anyhow::anyhow!(
+                "telegram bot api offset load failed, owner={}, bot={}, error={}",
+                owner_did.to_string(),
+                bot_account_id,
+                error
+            )),
+        }
+    }
+
+    async fn persist_bot_api_offset(
+        dispatcher: &Arc<dyn TunnelIngressHandler>,
+        owner_did: &DID,
+        bot_account_id: &str,
+        tunnel_instance_id: &str,
+        offset: i64,
+    ) -> AnyResult<()> {
+        let tunnel_key =
+            Self::bot_api_cursor_tunnel_key(owner_did, bot_account_id, tunnel_instance_id);
+        dispatcher
+            .handle_update_tunnel_cursor(
+                tunnel_key,
+                TG_BOT_API_OFFSET_CURSOR_KEY.to_string(),
+                json!(offset.max(0)),
+                RPCContext::default(),
+            )
+            .await
+            .map_err(|error| anyhow::anyhow!("persist telegram bot api offset failed: {}", error))
+    }
+
+    fn spawn_ingress_task(&self, runtime: BotApiTgRuntime) -> ManagedTask {
         let http = self.http.clone();
         let dispatcher = self.dispatcher.clone();
-        let ui_session_tracker = self.ui_session_tracker.clone();
-        let tunnel_did = self.tunnel_did.clone();
-        let tunnel_id = self.tunnel_id.clone();
+        let transport_did = self.transport_did.clone();
+        let tunnel_instance_id = self.tunnel_instance_id.clone();
+        let offset_tunnel_instance_id = tunnel_instance_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or("default")
+            .to_string();
         let poll_timeout_secs = self.poll_timeout_secs;
-        tokio::spawn(async move {
+        let (stop_tx, mut stop_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
             let mut offset = 0_i64;
-            loop {
-                let updates = Self::call_api_with_client::<Vec<TgBotApiUpdate>>(
-                    &http,
-                    &runtime.token,
-                    "getUpdates",
-                    Some(json!({
-                        "offset": offset,
-                        "timeout": poll_timeout_secs,
-                        "allowed_updates": ["message"]
-                    })),
-                )
-                .await;
+            let mut offset_loaded = false;
+            'poll_loop: loop {
+                let dispatcher = {
+                    let guard = dispatcher.lock().await;
+                    guard.clone()
+                };
+                let Some(dispatcher) = dispatcher else {
+                    warn!(
+                        "telegram ingress dispatcher missing, pause polling (gateway=bot_api): owner={}, bot={}",
+                        runtime.owner_did.to_string(),
+                        runtime.bot_account_id,
+                    );
+                    tokio::select! {
+                        _ = &mut stop_rx => break 'poll_loop,
+                        _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
+                    }
+                    continue;
+                };
+                if !offset_loaded {
+                    offset = match Self::load_bot_api_offset(
+                        &dispatcher,
+                        &runtime.owner_did,
+                        &runtime.bot_account_id,
+                        &offset_tunnel_instance_id,
+                    )
+                    .await
+                    {
+                        Ok(offset) => offset,
+                        Err(error) => {
+                            warn!(
+                                "telegram bot api offset load failed, pause polling: owner={}, bot={}, error={}",
+                                runtime.owner_did.to_string(),
+                                runtime.bot_account_id,
+                                error
+                            );
+                            tokio::select! {
+                                _ = &mut stop_rx => break 'poll_loop,
+                                _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
+                            }
+                            continue;
+                        }
+                    };
+                    offset_loaded = true;
+                }
+
+                let updates = tokio::select! {
+                    _ = &mut stop_rx => break 'poll_loop,
+                    updates = Self::call_api_with_client::<Vec<TgBotApiUpdate>>(
+                        &http,
+                        &runtime.token,
+                        "getUpdates",
+                        Some(json!({
+                            "offset": offset,
+                            "timeout": poll_timeout_secs,
+                            "allowed_updates": ["message"]
+                        })),
+                    ) => updates,
+                };
 
                 let updates = match updates {
                     Ok(updates) => updates,
@@ -2986,42 +2965,51 @@ impl BotApiTgGateway {
                             runtime.bot_account_id,
                             error
                         );
-                        tokio::time::sleep(Duration::from_millis(1000)).await;
+                        tokio::select! {
+                            _ = &mut stop_rx => break 'poll_loop,
+                            _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
+                        }
                         continue;
                     }
                 };
 
                 for update in updates {
-                    offset = offset.max(update.update_id.saturating_add(1));
+                    let next_offset = update.update_id.saturating_add(1);
                     let Some(message) = update.message else {
+                        if let Err(error) = Self::persist_bot_api_offset(
+                            &dispatcher,
+                            &runtime.owner_did,
+                            &runtime.bot_account_id,
+                            &offset_tunnel_instance_id,
+                            next_offset,
+                        )
+                        .await
+                        {
+                            warn!(
+                                "telegram bot api offset persist failed after skipped update, owner={}, bot={}, update_id={}, error={}",
+                                runtime.owner_did.to_string(),
+                                runtime.bot_account_id,
+                                update.update_id,
+                                error
+                            );
+                            tokio::select! {
+                                _ = &mut stop_rx => break 'poll_loop,
+                                _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
+                            }
+                            break;
+                        }
+                        offset = offset.max(next_offset);
                         continue;
                     };
-                    let dispatcher = {
-                        let guard = dispatcher.lock().await;
-                        guard.clone()
-                    };
-                    let Some(dispatcher) = dispatcher else {
-                        warn!(
-                            "telegram ingress dispatcher missing, dropping message (gateway=bot_api): owner={}, bot={}, message_id={}",
-                            runtime.owner_did.to_string(),
-                            runtime.bot_account_id,
-                            message.message_id,
-                        );
-                        continue;
-                    };
-                    let ui_session_tracker = {
-                        let guard = ui_session_tracker.lock().await;
-                        guard.clone()
-                    };
+                    let message_id = message.message_id;
                     if let Err(error) = Self::dispatch_incoming_message(
                         &http,
                         runtime.token.as_str(),
-                        dispatcher,
-                        ui_session_tracker,
+                        dispatcher.clone(),
                         runtime.owner_did.clone(),
                         runtime.bot_account_id.clone(),
-                        tunnel_did.clone(),
-                        tunnel_id.clone(),
+                        transport_did.clone(),
+                        tunnel_instance_id.clone(),
                         message,
                     )
                     .await
@@ -3032,10 +3020,39 @@ impl BotApiTgGateway {
                             runtime.bot_account_id,
                             error
                         );
+                        tokio::select! {
+                            _ = &mut stop_rx => break 'poll_loop,
+                            _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
+                        }
+                        break;
                     }
+                    if let Err(error) = Self::persist_bot_api_offset(
+                        &dispatcher,
+                        &runtime.owner_did,
+                        &runtime.bot_account_id,
+                        &offset_tunnel_instance_id,
+                        next_offset,
+                    )
+                    .await
+                    {
+                        warn!(
+                            "telegram bot api offset persist failed after dispatch, owner={}, bot={}, message_id={}, error={}",
+                            runtime.owner_did.to_string(),
+                            runtime.bot_account_id,
+                            message_id,
+                            error
+                        );
+                        tokio::select! {
+                            _ = &mut stop_rx => break 'poll_loop,
+                            _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
+                        }
+                        break;
+                    }
+                    offset = offset.max(next_offset);
                 }
             }
-        })
+        });
+        ManagedTask::new(stop_tx, handle)
     }
 }
 
@@ -3054,19 +3071,42 @@ impl TgGateway for BotApiTgGateway {
         }
 
         let mut started = HashMap::<String, BotApiTgRuntime>::new();
-        let mut started_tasks = HashMap::<String, JoinHandle<()>>::new();
+        let mut started_tasks = HashMap::<String, ManagedTask>::new();
         for binding in bindings {
-            binding.validate()?;
-            let token = resolve_binding_bot_token(binding)?;
-            let me = Self::call_api_with_client::<TgBotApiMe>(&self.http, &token, "getMe", None)
-                .await
-                .with_context(|| {
-                    format!(
-                        "telegram bot api getMe failed for owner {} (bot account {})",
-                        binding.owner_did.to_string(),
-                        binding.bot_account_id
-                    )
-                })?;
+            if let Err(error) = binding.validate() {
+                for (_, task) in started_tasks.drain() {
+                    task.stop("bot-api-start-rollback").await;
+                }
+                return Err(error);
+            }
+            let token = match resolve_binding_bot_token(binding) {
+                Ok(token) => token,
+                Err(error) => {
+                    for (_, task) in started_tasks.drain() {
+                        task.stop("bot-api-start-rollback").await;
+                    }
+                    return Err(error);
+                }
+            };
+            let me =
+                match Self::call_api_with_client::<TgBotApiMe>(&self.http, &token, "getMe", None)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "telegram bot api getMe failed for owner {} (bot account {})",
+                            binding.owner_did.to_string(),
+                            binding.bot_account_id
+                        )
+                    }) {
+                    Ok(me) => me,
+                    Err(error) => {
+                        warn!(
+                            "telegram bot api binding skipped, other bindings keep running: {:#}",
+                            error
+                        );
+                        continue;
+                    }
+                };
             info!(
                 "telegram bot api ready: owner={}, bot_id={}, username={:?}",
                 binding.owner_did.to_string(),
@@ -3096,7 +3136,7 @@ impl TgGateway for BotApiTgGateway {
         let mut guard = self.runtimes.lock().await;
         if !guard.is_empty() {
             for (_, task) in started_tasks.drain() {
-                task.abort();
+                task.stop("bot-api-start-race").await;
             }
             return Ok(());
         }
@@ -3116,7 +3156,7 @@ impl TgGateway for BotApiTgGateway {
         {
             let mut tasks_guard = self.ingress_tasks.lock().await;
             for (_, task) in tasks_guard.drain() {
-                task.abort();
+                task.stop("bot-api-ingress").await;
             }
         }
         let mut guard = self.runtimes.lock().await;
@@ -3164,42 +3204,6 @@ impl TgGateway for BotApiTgGateway {
 
         let parse_mode = resolve_tg_parse_mode(envelope.parse_mode.as_deref());
 
-        if envelope.attachments.is_empty() {
-            if let Some(message_id) = envelope.replace_message_id.as_deref() {
-                if let Ok(id) = message_id.parse::<i64>() {
-                    let mut body = json!({
-                        "chat_id": Self::normalize_chat_id_for_send(chat_id),
-                        "message_id": id,
-                        "text": text.clone(),
-                    });
-                    if let Some(mode) = parse_mode {
-                        body["parse_mode"] = Value::String(mode.to_string());
-                    }
-                    match Self::call_api_with_client::<Value>(
-                        &self.http,
-                        runtime.token.as_str(),
-                        "editMessageText",
-                        Some(body),
-                    )
-                    .await
-                    {
-                        Ok(_) => {
-                            return Ok(DeliveryReportResult {
-                                ok: true,
-                                external_msg_id: Some(message_id.to_string()),
-                                delivered_at_ms: Some(TgTunnel::now_ms()),
-                                ..Default::default()
-                            });
-                        }
-                        Err(error) => warn!(
-                            "telegram bot api final message edit failed, will send a new message: chat_id={}, message_id={}, record_id={}, error={}",
-                            chat_id, message_id, envelope.record_id, error
-                        ),
-                    }
-                }
-            }
-        }
-
         let sent = if let Some(attachment) = envelope.attachments.first() {
             let attachment_bytes = TgMessageConverter::load_attachment_bytes(attachment).await?;
             let file_name = TgMessageConverter::resolve_attachment_file_name(attachment).await;
@@ -3209,32 +3213,59 @@ impl TgGateway for BotApiTgGateway {
                 .text("chat_id", chat_id_text)
                 .part("document", document_part);
             if !text.trim().is_empty() {
-                form = form.text("caption", text);
+                form = form.text("caption", text.clone());
                 if let Some(mode) = parse_mode {
                     form = form.text("parse_mode", mode.to_string());
                 }
             }
-            Self::call_api_with_multipart::<TgBotApiSentMessage>(
+            match Self::call_api_with_multipart::<TgBotApiSentMessage>(
                 &self.http,
                 runtime.token.as_str(),
                 "sendDocument",
                 form,
             )
-            .await?
-        } else {
-            let mut body = json!({
-                "chat_id": Self::normalize_chat_id_for_send(chat_id),
-                "text": text,
-            });
-            if let Some(mode) = parse_mode {
-                body["parse_mode"] = Value::String(mode.to_string());
+            .await
+            {
+                Ok(sent) => sent,
+                Err(error) if should_fallback_tg_plain(parse_mode, &error) => {
+                    warn!(
+                        "telegram bot api sendDocument caption parse failed, retrying as plain text: chat_id={}, record_id={}, error={}",
+                        chat_id, envelope.record_id, error
+                    );
+                    let document_part = HttpPart::bytes(
+                        TgMessageConverter::load_attachment_bytes(attachment).await?,
+                    )
+                    .file_name(TgMessageConverter::resolve_attachment_file_name(attachment).await);
+                    let mut plain_form = HttpForm::new()
+                        .text("chat_id", Self::normalize_chat_id_for_send_text(chat_id))
+                        .part("document", document_part);
+                    if !text.trim().is_empty() {
+                        plain_form = plain_form.text("caption", text.clone());
+                    }
+                    Self::call_api_with_multipart::<TgBotApiSentMessage>(
+                        &self.http,
+                        runtime.token.as_str(),
+                        "sendDocument",
+                        plain_form,
+                    )
+                    .await?
+                }
+                Err(error) => return Err(error),
             }
-            Self::call_api_with_client::<TgBotApiSentMessage>(
-                &self.http,
-                runtime.token.as_str(),
-                "sendMessage",
-                Some(body),
-            )
+        } else {
+            with_tg_plain_fallback(parse_mode, |attempt_parse_mode| {
+                let mut body = json!({
+                    "chat_id": Self::normalize_chat_id_for_send(chat_id),
+                    "text": text.clone(),
+                });
+                apply_tg_parse_mode(&mut body, attempt_parse_mode.as_deref());
+                Self::call_api_with_client::<TgBotApiSentMessage>(
+                    &self.http,
+                    runtime.token.as_str(),
+                    "sendMessage",
+                    Some(body),
+                )
+            })
             .await?
         };
 
@@ -3246,158 +3277,59 @@ impl TgGateway for BotApiTgGateway {
         })
     }
 
-    async fn set_typing(
+    async fn edit(
         &self,
-        owner_did: DID,
-        bot_account_id: String,
-        chat_id: String,
-    ) -> AnyResult<()> {
+        envelope: TgEgressEnvelope,
+        message_id: String,
+    ) -> AnyResult<TgEditOutcome> {
+        let sender_key = envelope.sender_did.to_string();
         let runtime = {
             let guard = self.runtimes.lock().await;
-            guard.get(&owner_did.to_string()).cloned().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no running telegram runtime for typing owner {}",
-                    owner_did.to_string()
-                )
+            guard.get(&sender_key).cloned().ok_or_else(|| {
+                anyhow::anyhow!("no running telegram runtime for sender {}", sender_key)
             })?
         };
-        if runtime.bot_account_id != bot_account_id {
-            bail!(
-                "typing owner {} bound bot {} mismatches requested bot {}",
-                owner_did.to_string(),
-                runtime.bot_account_id,
-                bot_account_id
-            );
-        }
-
-        Self::call_api_with_client::<Value>(
-            &self.http,
-            runtime.token.as_str(),
-            "sendChatAction",
-            Some(json!({
-                "chat_id": Self::normalize_chat_id_for_send(&chat_id),
-                "action": "typing",
-            })),
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn set_status_line(
-        &self,
-        owner_did: DID,
-        bot_account_id: String,
-        chat_id: String,
-        message_id: Option<String>,
-        status_line: String,
-    ) -> AnyResult<Option<String>> {
-        let runtime = {
-            let guard = self.runtimes.lock().await;
-            guard.get(&owner_did.to_string()).cloned().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no running telegram runtime for status_line owner {}",
-                    owner_did.to_string()
-                )
-            })?
+        let chat_id = envelope.chat_id.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "chat_id is required for telegram edit ({})",
+                envelope.record_id
+            )
+        })?;
+        let Ok(id) = message_id.parse::<i64>() else {
+            return Ok(TgEditOutcome::Rejected(EditFailure::OriginalMissing));
         };
-        if runtime.bot_account_id != bot_account_id {
-            bail!(
-                "status_line owner {} bound bot {} mismatches requested bot {}",
-                owner_did.to_string(),
-                runtime.bot_account_id,
-                bot_account_id
-            );
-        }
-
-        let text = TgTunnel::render_status_line(&status_line);
-        if let Some(message_id) = message_id.as_deref() {
-            if let Ok(id) = message_id.parse::<i64>() {
-                match Self::call_api_with_client::<Value>(
-                    &self.http,
-                    runtime.token.as_str(),
-                    "editMessageText",
-                    Some(json!({
-                        "chat_id": Self::normalize_chat_id_for_send(&chat_id),
-                        "message_id": id,
-                        "text": text,
-                    })),
-                )
-                .await
-                {
-                    Ok(_) => return Ok(Some(message_id.to_string())),
-                    Err(error) => warn!(
-                        "telegram bot api status_line edit failed, will send a new status message: chat_id={}, message_id={}, error={}",
-                        chat_id, message_id, error
-                    ),
-                }
+        let text = GrammersTgGateway::resolve_text(&envelope);
+        let parse_mode = resolve_tg_parse_mode(envelope.parse_mode.as_deref());
+        let result = with_tg_plain_fallback(parse_mode, |attempt_parse_mode| {
+            let mut body = json!({
+                "chat_id": Self::normalize_chat_id_for_send(chat_id),
+                "message_id": id,
+                "text": text.clone(),
+            });
+            apply_tg_parse_mode(&mut body, attempt_parse_mode.as_deref());
+            Self::call_api_with_client::<Value>(
+                &self.http,
+                runtime.token.as_str(),
+                "editMessageText",
+                Some(body),
+            )
+        })
+        .await;
+        match result {
+            Ok(_) => Ok(TgEditOutcome::Edited),
+            Err(error) => {
+                let code = error.downcast_ref::<TgBotApiError>().map(|e| e.code);
+                classify_tg_edit_error(code, &error.to_string()).ok_or(error)
             }
         }
-
-        let sent = Self::call_api_with_client::<TgBotApiSentMessage>(
-            &self.http,
-            runtime.token.as_str(),
-            "sendMessage",
-            Some(json!({
-                "chat_id": Self::normalize_chat_id_for_send(&chat_id),
-                "text": text,
-            })),
-        )
-        .await?;
-        Ok(Some(sent.message_id.to_string()))
     }
 
-    async fn delete_message(
+    async fn set_dispatcher(
         &self,
-        owner_did: DID,
-        bot_account_id: String,
-        chat_id: String,
-        message_id: String,
+        dispatcher: Option<Arc<dyn TunnelIngressHandler>>,
     ) -> AnyResult<()> {
-        let runtime = {
-            let guard = self.runtimes.lock().await;
-            guard.get(&owner_did.to_string()).cloned().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no running telegram runtime for delete_message owner {}",
-                    owner_did.to_string()
-                )
-            })?
-        };
-        if runtime.bot_account_id != bot_account_id {
-            bail!(
-                "delete_message owner {} bound bot {} mismatches requested bot {}",
-                owner_did.to_string(),
-                runtime.bot_account_id,
-                bot_account_id
-            );
-        }
-        let id = message_id
-            .parse::<i64>()
-            .with_context(|| format!("invalid telegram message_id {}", message_id))?;
-        Self::call_api_with_client::<Value>(
-            &self.http,
-            runtime.token.as_str(),
-            "deleteMessage",
-            Some(json!({
-                "chat_id": Self::normalize_chat_id_for_send(&chat_id),
-                "message_id": id,
-            })),
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn set_dispatcher(&self, dispatcher: Option<Arc<dyn MsgCenterHandler>>) -> AnyResult<()> {
         let mut guard = self.dispatcher.lock().await;
         *guard = dispatcher;
-        Ok(())
-    }
-
-    async fn set_ui_session_tracker(
-        &self,
-        tracker: Option<Arc<TgUiSessionTracker>>,
-    ) -> AnyResult<()> {
-        let mut guard = self.ui_session_tracker.lock().await;
-        *guard = tracker;
         Ok(())
     }
 }
@@ -3406,10 +3338,8 @@ pub struct TgTunnel {
     cfg: TgTunnelConfig,
     running: AtomicBool,
     bindings: Arc<RwLock<HashMap<String, TgBotBinding>>>,
-    dispatcher: Arc<RwLock<Option<Arc<dyn MsgCenterHandler>>>>,
+    dispatcher: Arc<RwLock<Option<Arc<dyn TunnelIngressHandler>>>>,
     gateway: Arc<dyn TgGateway>,
-    ui_session_tracker: Arc<TgUiSessionTracker>,
-    ui_session_worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl TgTunnel {
@@ -3422,44 +3352,35 @@ impl TgTunnel {
         grammers_cfg: GrammersTgGatewayConfig,
     ) -> Self {
         let mut grammers_cfg = grammers_cfg;
-        if grammers_cfg.tunnel_did.is_none() {
-            grammers_cfg.tunnel_did = Some(cfg.tunnel_did.clone());
+        if grammers_cfg.transport_did.is_none() {
+            grammers_cfg.transport_did = Some(cfg.transport_did.clone());
         }
-        if grammers_cfg.tunnel_id.is_none() {
-            grammers_cfg.tunnel_id = Some(cfg.tunnel_id.clone());
+        if grammers_cfg.tunnel_instance_id.is_none() {
+            grammers_cfg.tunnel_instance_id = Some(cfg.tunnel_instance_id.clone());
         }
         Self::with_gateway(cfg, Arc::new(GrammersTgGateway::new(grammers_cfg)))
     }
 
-    pub fn with_grammers_gateway_from_env(cfg: TgTunnelConfig) -> AnyResult<Self> {
-        Ok(Self::with_grammers_gateway(
-            cfg,
-            GrammersTgGatewayConfig::from_env()?,
-        ))
-    }
-
     pub fn with_bot_api_gateway(cfg: TgTunnelConfig) -> Self {
-        let tunnel_did = Some(cfg.tunnel_did.clone());
-        let tunnel_id = Some(cfg.tunnel_id.clone());
-        Self::with_gateway(cfg, Arc::new(BotApiTgGateway::new(tunnel_did, tunnel_id)))
+        let transport_did = Some(cfg.transport_did.clone());
+        let tunnel_instance_id = Some(cfg.tunnel_instance_id.clone());
+        Self::with_gateway(
+            cfg,
+            Arc::new(BotApiTgGateway::new(transport_did, tunnel_instance_id)),
+        )
     }
 
     pub fn with_gateway(cfg: TgTunnelConfig, gateway: Arc<dyn TgGateway>) -> Self {
-        let dispatcher = Arc::new(RwLock::new(None));
-        let ui_sessions = Arc::new(Mutex::new(HashMap::new()));
-        let ui_session_tracker = Arc::new(TgUiSessionTracker::new(ui_sessions, dispatcher.clone()));
         Self {
             cfg,
             running: AtomicBool::new(false),
             bindings: Arc::new(RwLock::new(HashMap::new())),
-            dispatcher,
+            dispatcher: Arc::new(RwLock::new(None)),
             gateway,
-            ui_session_tracker,
-            ui_session_worker: Mutex::new(None),
         }
     }
 
-    pub fn bind_msg_center_handler(&self, handler: Arc<dyn MsgCenterHandler>) -> AnyResult<()> {
+    pub fn bind_msg_center_handler(&self, handler: Arc<dyn TunnelIngressHandler>) -> AnyResult<()> {
         let mut guard = self
             .dispatcher
             .write()
@@ -3468,16 +3389,7 @@ impl TgTunnel {
         Ok(())
     }
 
-    pub fn clear_msg_center_handler(&self) -> AnyResult<()> {
-        let mut guard = self
-            .dispatcher
-            .write()
-            .map_err(|_| anyhow::anyhow!("tg dispatcher lock poisoned"))?;
-        *guard = None;
-        Ok(())
-    }
-
-    fn get_msg_center_handler(&self) -> AnyResult<Option<Arc<dyn MsgCenterHandler>>> {
+    fn get_msg_center_handler(&self) -> AnyResult<Option<Arc<dyn TunnelIngressHandler>>> {
         let guard = self
             .dispatcher
             .read()
@@ -3497,22 +3409,22 @@ impl TgTunnel {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn bind_bot_simple(
         &self,
         owner_did: DID,
         bot_account_id: String,
         bot_token_env_key: Option<String>,
-        default_chat_id: Option<String>,
     ) -> AnyResult<()> {
         self.bind_bot(TgBotBinding {
             owner_did,
             bot_account_id,
             bot_token_env_key,
-            default_chat_id,
             extra: HashMap::new(),
         })
     }
 
+    #[cfg(test)]
     pub fn unbind_bot(&self, owner_did: &DID) -> AnyResult<Option<TgBotBinding>> {
         self.ensure_not_running("unbind_bot")?;
 
@@ -3556,115 +3468,41 @@ impl TgTunnel {
         msg.from.clone()
     }
 
-    fn parse_chat_id_from_route_extra(extra: &Value) -> Option<String> {
-        let raw = extra
-            .pointer("/route/chat_id")
-            .or_else(|| extra.get("chat_id"))
-            .and_then(Self::json_value_to_chat_id)?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        Some(trimmed.to_string())
-    }
-
-    fn parse_chat_id_from_account_id(account_id: &str) -> Option<String> {
-        let trimmed = account_id.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-
-        if Self::is_telegram_chat_id(trimmed) {
-            return Some(trimmed.to_string());
-        }
-
-        if let Some((_, tail)) = trimmed.split_once(':') {
-            let candidate = tail.trim();
-            if !candidate.is_empty() && Self::is_telegram_chat_id(candidate) {
-                return Some(candidate.to_string());
-            }
-        }
-        Self::parse_numeric_chat_id_tail(trimmed)
-    }
-
-    fn json_value_to_chat_id(value: &Value) -> Option<String> {
-        match value {
-            Value::String(text) => Some(text.to_string()),
-            Value::Number(number) => Some(number.to_string()),
-            _ => None,
-        }
-    }
-
-    fn is_telegram_chat_id(value: &str) -> bool {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        if GrammersTgGateway::username_from_chat_id(trimmed).is_some() {
-            return true;
-        }
-        trimmed.parse::<i64>().is_ok()
-    }
-
-    fn parse_numeric_chat_id_tail(value: &str) -> Option<String> {
-        let bytes = value.as_bytes();
-        if bytes.is_empty() {
-            return None;
-        }
-
-        let mut end = bytes.len();
-        while end > 0 && !bytes[end - 1].is_ascii_digit() {
-            end = end.saturating_sub(1);
-        }
-        if end == 0 {
-            return None;
-        }
-
-        let mut start = end;
-        while start > 0 && bytes[start - 1].is_ascii_digit() {
-            start = start.saturating_sub(1);
-        }
-        if start > 0 && bytes[start - 1] == b'-' {
-            start = start.saturating_sub(1);
-        }
-
-        let candidate = value[start..end].trim();
-        if candidate.is_empty() {
-            return None;
-        }
-        if candidate.parse::<i64>().is_ok() {
-            Some(candidate.to_string())
-        } else {
-            None
-        }
+    /// The delivery address comes exclusively from the envelope's resolved
+    /// address snapshot (`Message Tunnel Design.md` §5.2). A record without a
+    /// chat is incomplete and must fail — no `extra`/`account_id`/default-chat
+    /// guessing chain.
+    fn chat_id_from_envelope(record: &DeliveryRecordWithObject) -> AnyResult<String> {
+        let snapshot = record.record.envelope.address.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "delivery {} has no resolved address snapshot",
+                record.record.delivery_id
+            )
+        })?;
+        snapshot
+            .chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "delivery {} is missing the target chat_id in its address snapshot",
+                    record.record.delivery_id
+                )
+            })
     }
 
     async fn build_egress_envelope(
         &self,
-        record: &MsgRecordWithObject,
+        record: &DeliveryRecordWithObject,
         binding: &TgBotBinding,
+        msg: &MsgObject,
     ) -> AnyResult<TgEgressEnvelope> {
-        let msg = record
-            .get_msg()
-            .await
-            .map_err(|error| anyhow::anyhow!("load message for egress record failed: {}", error))?;
-        let sender_did = Self::resolve_sender_did(&msg);
-        let route = record.record.route.as_ref();
-        let chat_id = route
-            .and_then(|route| route.chat_id.clone())
-            .or_else(|| {
-                route
-                    .and_then(|route| route.extra.as_ref())
-                    .and_then(Self::parse_chat_id_from_route_extra)
-            })
-            .or_else(|| {
-                route
-                    .and_then(|route| route.account_id.as_deref())
-                    .and_then(Self::parse_chat_id_from_account_id)
-            })
-            .or_else(|| binding.default_chat_id.clone());
+        let sender_did = Self::resolve_sender_did(msg);
+        let chat_id = Self::chat_id_from_envelope(record)?;
 
-        let (text, payload, attachments) = TgMessageConverter::msg_object_to_tg_content(&msg);
+        let (text, payload, attachments) = TgMessageConverter::msg_object_to_tg_content(msg);
         let parse_mode = msg
             .meta
             .get("parse_mode")
@@ -3676,12 +3514,11 @@ impl TgTunnel {
         Ok(TgEgressEnvelope {
             sender_did,
             bot_account_id: binding.bot_account_id.clone(),
-            chat_id,
+            chat_id: Some(chat_id),
             text,
             attachments,
             payload,
-            record_id: record.record.record_id.clone(),
-            replace_message_id: None,
+            record_id: record.record.delivery_id.clone(),
             parse_mode,
         })
     }
@@ -3693,298 +3530,175 @@ impl TgTunnel {
             .as_millis() as u64
     }
 
-    fn ui_session_state_bool(value: &Value) -> bool {
-        match value {
-            Value::Bool(value) => *value,
-            Value::Object(map) => map
-                .get("value")
-                .or_else(|| map.get("active"))
-                .or_else(|| map.get("typing"))
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false),
-            _ => false,
-        }
+    fn edit_fallback_key(delivery_id: &str) -> String {
+        format!("{}{}", TG_EDIT_FALLBACK_KEY_PREFIX, delivery_id)
     }
 
-    fn ui_session_state_string(value: &Value) -> String {
-        Self::ui_session_state_status_line(value).line
+    async fn load_edit_fallback(
+        &self,
+        handler: &Arc<dyn TunnelIngressHandler>,
+        delivery_id: &str,
+    ) -> AnyResult<Option<TgEditFallback>> {
+        let value = handler
+            .handle_get_tunnel_cursor(
+                self.cfg.tunnel_instance_id.clone(),
+                Self::edit_fallback_key(delivery_id),
+                RPCContext::default(),
+            )
+            .await
+            .map_err(|error| anyhow::anyhow!("load telegram edit state failed: {}", error))?;
+        value
+            .map(serde_json::from_value)
+            .transpose()
+            .context("invalid telegram edit state")
     }
 
-    fn ui_session_state_status_line(value: &Value) -> TgUiStatusLine {
-        match value {
-            Value::String(value) => TgUiStatusLine {
-                line: value.trim().to_string(),
-                nonce: None,
-            },
-            Value::Object(map) => {
-                let line = map
-                    .get("value")
-                    .or_else(|| map.get("status_line"))
-                    .or_else(|| map.get("text"))
-                    .and_then(|value| value.as_str())
-                    .map(|value| value.trim().to_string())
-                    .unwrap_or_default();
-                let nonce = map
-                    .get(TG_TURN_NONCE_META_KEY)
-                    .or_else(|| map.get(TG_NONCE_META_KEY))
-                    .or_else(|| map.get("trace_id"))
-                    .and_then(|value| value.as_str())
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(|value| value.to_string());
-                TgUiStatusLine { line, nonce }
+    async fn persist_edit_fallback(
+        &self,
+        handler: &Arc<dyn TunnelIngressHandler>,
+        delivery_id: &str,
+        state: &TgEditFallback,
+    ) -> AnyResult<()> {
+        handler
+            .handle_update_tunnel_cursor(
+                self.cfg.tunnel_instance_id.clone(),
+                Self::edit_fallback_key(delivery_id),
+                json!(state),
+                RPCContext::default(),
+            )
+            .await
+            .map_err(|error| anyhow::anyhow!("persist telegram edit state failed: {}", error))
+    }
+
+    /// Deliver a generic edit (`relates_to = edit`) by editing the Telegram
+    /// message the original was delivered as. The edit body is only ever sent
+    /// as an ordinary message when Telegram finally refuses the edit, and
+    /// then once: that decision and its completion are persisted first.
+    async fn execute_edit(
+        &self,
+        record: &DeliveryRecord,
+        mut envelope: TgEgressEnvelope,
+        original: &ObjId,
+    ) -> AnyResult<DeliveryReportResult> {
+        let handler = self.get_msg_center_handler()?.ok_or_else(|| {
+            anyhow::anyhow!("msg_center handler is required to deliver a telegram edit")
+        })?;
+        let delivery_id = record.delivery_id.as_str();
+
+        let with_text = match self.load_edit_fallback(&handler, delivery_id).await? {
+            Some(TgEditFallback::Sent { external_msg_id }) => {
+                return Ok(DeliveryReportResult {
+                    ok: true,
+                    external_msg_id,
+                    ..Default::default()
+                });
             }
-            _ => TgUiStatusLine {
-                line: String::new(),
-                nonce: None,
-            },
-        }
-    }
-
-    fn msg_turn_nonce(msg: &MsgObject) -> Option<String> {
-        msg.meta
-            .get(TG_TURN_NONCE_META_KEY)
-            .or_else(|| msg.meta.get(TG_NONCE_META_KEY))
-            .or_else(|| msg.meta.get("trace_id"))
-            .and_then(|value| value.as_str())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| value.to_string())
-    }
-
-    fn render_status_line(status_line: &str) -> String {
-        let mut line = status_line.trim().replace('\n', " ");
-        const MAX_STATUS_CHARS: usize = 512;
-        if line.chars().count() > MAX_STATUS_CHARS {
-            line = line.chars().take(MAX_STATUS_CHARS).collect::<String>();
-            line.push_str("...");
-        }
-        if !Self::is_terminal_status_line(&line) && !line.ends_with("...") {
-            line.push_str("...");
-        }
-        format!("⏳ {line}")
-    }
-
-    fn is_terminal_status_line(status_line: &str) -> bool {
-        let line = status_line.to_ascii_lowercase();
-        line.contains("finished")
-            || line.contains("failed")
-            || line.contains("error")
-            || line.contains("done")
-            || line.contains("完成")
-            || line.contains("失敗")
-            || line.contains("失败")
-            || line.contains("完了")
-            || line.contains("완료")
-            || line.contains("실패")
-            || line.contains("finalizado")
-            || line.contains("falló")
-            || line.contains("terminé")
-            || line.contains("échoué")
-            || line.contains("abgeschlossen")
-            || line.contains("fehlgeschlagen")
-            || line.contains("заверш")
-            || line.contains("сбой")
-    }
-
-    async fn start_ui_session_worker(&self) {
-        let mut worker_guard = self.ui_session_worker.lock().await;
-        if worker_guard.is_some() {
-            return;
-        }
-
-        let tracker = self.ui_session_tracker.clone();
-        let gateway = self.gateway.clone();
-        *worker_guard = Some(tokio::spawn(async move {
-            let mut ticker =
-                tokio::time::interval(Duration::from_millis(TG_UI_SESSION_REFRESH_INTERVAL_MS));
-            ticker.tick().await;
-            loop {
-                ticker.tick().await;
-                Self::refresh_ui_sessions(tracker.as_ref(), gateway.as_ref()).await;
-            }
-        }));
-    }
-
-    async fn stop_ui_session_worker(&self) {
-        if let Some(worker) = self.ui_session_worker.lock().await.take() {
-            worker.abort();
-        }
-        let sessions = {
-            let mut guard = self.ui_session_tracker.sessions.lock().await;
-            guard.drain().collect::<Vec<_>>()
-        };
-        for (session_id, _) in sessions {
-            self.ui_session_tracker
-                .update_state(&session_id, UI_SESSION_STATE_ACTIVE_KEY, json!(false))
-                .await;
-            self.ui_session_tracker.forget_session(&session_id).await;
-        }
-    }
-
-    async fn refresh_ui_sessions(tracker: &TgUiSessionTracker, gateway: &dyn TgGateway) {
-        let now_ms = Self::now_ms();
-        let (active_sessions, expired_sessions) = {
-            let mut guard = tracker.sessions.lock().await;
-            let mut active_sessions = Vec::new();
-            let mut expired_sessions = Vec::new();
-            let expired_keys = guard
-                .iter()
-                .filter_map(|(session_id, session)| {
-                    let idle_ms = now_ms.saturating_sub(session.last_activity_ms);
-                    if idle_ms >= TG_UI_SESSION_IDLE_TIMEOUT_MS {
-                        Some(session_id.clone())
-                    } else {
-                        active_sessions.push((session_id.clone(), session.clone()));
-                        None
-                    }
-                })
-                .collect::<Vec<_>>();
-            for session_id in expired_keys {
-                if let Some(session) = guard.remove(&session_id) {
-                    expired_sessions.push((session_id, session));
-                }
-            }
-            (active_sessions, expired_sessions)
-        };
-
-        for (session_id, _) in expired_sessions {
-            tracker
-                .update_state(&session_id, UI_SESSION_STATE_ACTIVE_KEY, json!(false))
-                .await;
-            tracker.forget_session(&session_id).await;
-        }
-
-        let Some(handler) = tracker.get_msg_center_handler() else {
-            return;
-        };
-        for (session_id, session) in active_sessions {
-            match handler
-                .handle_get_ui_session_state(
-                    session_id.clone(),
-                    UI_SESSION_STATE_TYPING_KEY.to_string(),
-                    RPCContext::default(),
-                )
-                .await
-            {
-                Ok(Some(entry)) if Self::ui_session_state_bool(&entry.value) => {
-                    if let Err(error) = gateway
-                        .set_typing(
-                            session.owner_did.clone(),
-                            session.bot_account_id.clone(),
-                            session.chat_id.clone(),
-                        )
-                        .await
+            Some(TgEditFallback::Pending { with_text }) => with_text,
+            None => {
+                let original_delivery = handler
+                    .handle_get_delivery(
+                        MessageCenter::build_delivery_id(
+                            original,
+                            &record.envelope.target_did,
+                            &record.envelope.transport_did,
+                        ),
+                        RPCContext::default(),
+                    )
+                    .await
+                    .map_err(|error| anyhow::anyhow!("load original delivery failed: {}", error))?;
+                let has_text =
+                    !TgMessageConverter::extract_caption_from_envelope(&envelope).is_empty();
+                let outcome = match original_delivery {
+                    // Still on its way: the edit waits behind it.
+                    Some(delivery)
+                        if !matches!(delivery.state, DeliveryState::Sent | DeliveryState::Dead) =>
                     {
+                        return Ok(DeliveryReportResult {
+                            ok: false,
+                            error_code: Some(TG_EDIT_ORIGINAL_PENDING_CODE.to_string()),
+                            error_message: Some(format!(
+                                "original message {} is not delivered yet",
+                                original.to_string()
+                            )),
+                            retryable: Some(true),
+                            ..Default::default()
+                        });
+                    }
+                    Some(DeliveryRecord {
+                        state: DeliveryState::Sent,
+                        external_msg_id: Some(message_id),
+                        ..
+                    }) => {
+                        if !has_text {
+                            TgEditOutcome::Rejected(EditFailure::NotReplaceable(
+                                "edit has no text".to_string(),
+                            ))
+                        } else {
+                            match self
+                                .gateway
+                                .edit(envelope.clone(), message_id.clone())
+                                .await?
+                            {
+                                TgEditOutcome::Edited if envelope.attachments.is_empty() => {
+                                    return Ok(DeliveryReportResult {
+                                        ok: true,
+                                        external_msg_id: Some(message_id),
+                                        delivered_at_ms: Some(Self::now_ms()),
+                                        ..Default::default()
+                                    });
+                                }
+                                outcome => outcome,
+                            }
+                        }
+                    }
+                    _ => TgEditOutcome::Rejected(EditFailure::OriginalMissing),
+                };
+                let with_text = match outcome {
+                    // Text replaced in place; attachments follow separately.
+                    TgEditOutcome::Edited => false,
+                    TgEditOutcome::Rejected(failure) => {
                         warn!(
-                            "telegram typing state refresh failed: session_id={}, chat_id={}, error={}",
-                            session_id, session.chat_id, error
+                            "telegram edit cannot be applied in place, falling back to one ordinary message: delivery_id={}, original={}, reason={}",
+                            delivery_id,
+                            original.to_string(),
+                            failure
                         );
+                        true
                     }
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    warn!(
-                        "telegram ui session typing state read failed: session_id={}, error={}",
-                        session_id, error
-                    );
-                }
-            }
-
-            let Some(op_lock) = tracker.session_op_lock(Some(&session_id)).await else {
-                continue;
-            };
-            let _op_guard = op_lock.lock().await;
-            let current_session = {
-                let guard = tracker.sessions.lock().await;
-                guard.get(&session_id).cloned()
-            };
-            let Some(session) = current_session else {
-                continue;
-            };
-
-            let status = match handler
-                .handle_get_ui_session_state(
-                    session_id.clone(),
-                    UI_SESSION_STATE_STATUS_LINE_KEY.to_string(),
-                    RPCContext::default(),
+                };
+                self.persist_edit_fallback(
+                    &handler,
+                    delivery_id,
+                    &TgEditFallback::Pending { with_text },
                 )
-                .await
-            {
-                Ok(Some(entry)) => Self::ui_session_state_status_line(&entry.value),
-                Ok(None) => TgUiStatusLine {
-                    line: String::new(),
-                    nonce: None,
-                },
-                Err(error) => {
-                    warn!(
-                        "telegram ui session status_line read failed: session_id={}, error={}",
-                        session_id, error
-                    );
-                    TgUiStatusLine {
-                        line: String::new(),
-                        nonce: None,
-                    }
-                }
-            };
-            if status.line.is_empty()
-                || (status.line == session.last_status_line && status.nonce == session.status_nonce)
-            {
-                continue;
+                .await?;
+                with_text
             }
-            if session.status_message_id.is_none()
-                && status.nonce.is_some()
-                && status.nonce == session.completed_status_nonce
-            {
-                let mut guard = tracker.sessions.lock().await;
-                if let Some(current) = guard.get_mut(&session_id) {
-                    current.last_status_line = status.line;
-                    current.status_nonce = status.nonce;
-                }
-                continue;
-            }
-            match gateway
-                .set_status_line(
-                    session.owner_did.clone(),
-                    session.bot_account_id.clone(),
-                    session.chat_id.clone(),
-                    session.status_message_id.clone(),
-                    status.line.clone(),
-                )
-                .await
-            {
-                Ok(status_message_id) => {
-                    let mut guard = tracker.sessions.lock().await;
-                    if let Some(current) = guard.get_mut(&session_id) {
-                        current.status_message_id = status_message_id;
-                        current.status_nonce = status.nonce;
-                        current.completed_status_nonce = None;
-                        current.last_status_line = status.line;
-                    }
-                }
-                Err(error) => {
-                    warn!(
-                        "telegram status_line update failed: session_id={}, chat_id={}, error={}",
-                        session_id, session.chat_id, error
-                    );
-                }
-            }
+        };
+
+        if !with_text {
+            envelope.text = None;
+            envelope.payload = Value::Null;
         }
+        let report = self.gateway.send(envelope).await?;
+        if report.ok {
+            self.persist_edit_fallback(
+                &handler,
+                delivery_id,
+                &TgEditFallback::Sent {
+                    external_msg_id: report.external_msg_id.clone(),
+                },
+            )
+            .await?;
+        }
+        Ok(report)
     }
 }
 
 #[async_trait]
-impl MsgTunnel for TgTunnel {
-    fn tunnel_did(&self) -> DID {
-        self.cfg.tunnel_did.clone()
-    }
-
-    fn name(&self) -> &str {
-        &self.cfg.name
-    }
-
-    fn platform(&self) -> &str {
-        TELEGRAM_PLATFORM
+impl DeliveryExecutor for TgTunnel {
+    fn transport_did(&self) -> DID {
+        self.cfg.transport_did.clone()
     }
 
     fn supports_ingress(&self) -> bool {
@@ -3993,6 +3707,14 @@ impl MsgTunnel for TgTunnel {
 
     fn supports_egress(&self) -> bool {
         self.cfg.supports_egress
+    }
+
+    fn edit_capability(&self) -> EditCapability {
+        EditCapability {
+            supported: true,
+            edit_window_ms: None,
+            text_only: true,
+        }
     }
 
     async fn start(&self) -> AnyResult<()> {
@@ -4005,13 +3727,9 @@ impl MsgTunnel for TgTunnel {
             bail!("msg_center handler is required before starting ingress-enabled tg tunnel");
         }
         self.gateway.set_dispatcher(dispatcher).await?;
-        self.gateway
-            .set_ui_session_tracker(Some(self.ui_session_tracker.clone()))
-            .await?;
 
         let bindings = self.list_bindings()?;
         self.gateway.start(&bindings).await?;
-        self.start_ui_session_worker().await;
         self.running.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -4021,26 +3739,36 @@ impl MsgTunnel for TgTunnel {
             return Ok(());
         }
 
-        self.stop_ui_session_worker().await;
-        self.gateway.set_ui_session_tracker(None).await?;
         self.gateway.set_dispatcher(None).await?;
         self.gateway.stop().await?;
         self.running.store(false, Ordering::SeqCst);
         Ok(())
     }
 
-    async fn send_record(&self, record: MsgRecordWithObject) -> AnyResult<DeliveryReportResult> {
+    async fn execute_delivery(
+        &self,
+        record: DeliveryRecordWithObject,
+    ) -> AnyResult<DeliveryReportResult> {
         if !self.cfg.supports_egress {
             bail!(
                 "tg tunnel {} does not support egress",
-                self.cfg.tunnel_did.to_string()
+                self.cfg.transport_did.to_string()
             );
         }
 
         if !self.is_running() {
             bail!(
                 "tg tunnel {} is not running",
-                self.cfg.tunnel_did.to_string()
+                self.cfg.transport_did.to_string()
+            );
+        }
+
+        if record.record.envelope.transport_did != self.cfg.transport_did {
+            bail!(
+                "delivery {} belongs to executor {}, not tg tunnel {}",
+                record.record.delivery_id,
+                record.record.envelope.transport_did.to_string(),
+                self.cfg.transport_did.to_string()
             );
         }
 
@@ -4052,939 +3780,38 @@ impl MsgTunnel for TgTunnel {
         if record.msg.is_none() {
             record.msg = Some(msg.clone());
         }
-        let ui_session_id = record
-            .record
-            .ui_session_id
-            .clone()
-            .or_else(|| msg.thread.topic.clone());
-        let msg_turn_nonce = Self::msg_turn_nonce(&msg);
         let sender_did = Self::resolve_sender_did(&msg);
         let binding = self.get_binding(&sender_did)?.ok_or_else(|| {
             anyhow::anyhow!("missing tg bot binding for {}", sender_did.to_string())
         })?;
 
-        let mut envelope = self.build_egress_envelope(&record, &binding).await?;
-        let chat_id = envelope.chat_id.clone();
-        if let Some(op_lock) = self
-            .ui_session_tracker
-            .session_op_lock(ui_session_id.as_deref())
-            .await
+        // An incomplete envelope (no chat address) is a deterministic,
+        // non-retryable failure — never guessed around (DEAD in the queue).
+        let envelope = match self.build_egress_envelope(&record, &binding, &msg).await {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                return Ok(DeliveryReportResult {
+                    ok: false,
+                    error_code: Some("missing_delivery_address".to_string()),
+                    error_message: Some(error.to_string()),
+                    retryable: Some(false),
+                    ..Default::default()
+                });
+            }
+        };
+        if let Some(relation) = msg
+            .relates_to
+            .as_ref()
+            .filter(|relation| relation.rel == MsgRelType::Edit)
         {
-            let _op_guard = op_lock.lock().await;
-            let previous_status_message_id = self
-                .ui_session_tracker
-                .status_message_id_for_nonce(
-                    ui_session_id.as_deref(),
-                    &sender_did,
-                    &binding.bot_account_id,
-                    chat_id.as_deref(),
-                    msg_turn_nonce.as_deref(),
-                )
-                .await;
-            if envelope.attachments.is_empty() {
-                envelope.replace_message_id = previous_status_message_id.clone();
-            }
-            let report = self.gateway.send(envelope).await?;
-            if report.ok {
-                self.ui_session_tracker
-                    .mark_activity(
-                        ui_session_id.as_deref(),
-                        sender_did.clone(),
-                        binding.bot_account_id.clone(),
-                        chat_id.as_deref(),
-                    )
-                    .await;
-                if let Some(status_message_id) = previous_status_message_id.as_ref() {
-                    if report.external_msg_id.as_deref() != Some(status_message_id.as_str()) {
-                        if let Some(chat_id) = chat_id.as_ref() {
-                            if let Err(error) = self
-                                .gateway
-                                .delete_message(
-                                    sender_did,
-                                    binding.bot_account_id,
-                                    chat_id.clone(),
-                                    status_message_id.clone(),
-                                )
-                                .await
-                            {
-                                warn!(
-                                    "telegram old status message delete failed: session_id={:?}, chat_id={}, message_id={}, error={}",
-                                    ui_session_id, chat_id, status_message_id, error
-                                );
-                            }
-                        }
-                    }
-                }
-                if previous_status_message_id.is_some() || msg_turn_nonce.is_some() {
-                    self.ui_session_tracker
-                        .mark_status_message_replaced(
-                            ui_session_id.as_deref(),
-                            msg_turn_nonce.as_deref(),
-                        )
-                        .await;
-                }
-            }
-            return Ok(report);
-        }
-        let report = self.gateway.send(envelope).await?;
-        if report.ok {
-            self.ui_session_tracker
-                .mark_activity(
-                    ui_session_id.as_deref(),
-                    sender_did,
-                    binding.bot_account_id,
-                    chat_id.as_deref(),
-                )
+            return self
+                .execute_edit(&record.record, envelope, &relation.target)
                 .await;
         }
-        Ok(report)
+        self.gateway.send(envelope).await
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::msg_box_db::MsgBoxDbMgr;
-    use crate::msg_center::MessageCenter;
-    use buckyos_api::{BoxKind, MsgCenterHandler, MsgRecord, MsgState, RdbBackend, RouteInfo};
-    use ndn_lib::{
-        MsgContent, MsgContentFormat, MsgObjKind, MsgObject, NamedObject, ObjId, RefItem, RefRole,
-        RefTarget,
-    };
-    use serde_json::json;
-    use tempfile::tempdir;
-
-    #[derive(Default)]
-    struct CountingTgGateway {
-        running: AtomicBool,
-        seq: AtomicU64,
-        typing_count: AtomicU64,
-        status_line_count: AtomicU64,
-    }
-
-    #[async_trait]
-    impl TgGateway for CountingTgGateway {
-        async fn start(&self, _bindings: &[TgBotBinding]) -> AnyResult<()> {
-            self.running.store(true, Ordering::SeqCst);
-            Ok(())
-        }
-
-        async fn stop(&self) -> AnyResult<()> {
-            self.running.store(false, Ordering::SeqCst);
-            Ok(())
-        }
-
-        async fn send(&self, envelope: TgEgressEnvelope) -> AnyResult<DeliveryReportResult> {
-            if !self.running.load(Ordering::SeqCst) {
-                bail!("counting tg gateway is not running");
-            }
-            let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-            let external_msg_id = envelope
-                .replace_message_id
-                .clone()
-                .unwrap_or_else(|| format!("counting-{}-{}", envelope.record_id, seq));
-            Ok(DeliveryReportResult {
-                ok: true,
-                external_msg_id: Some(external_msg_id),
-                delivered_at_ms: Some(TgTunnel::now_ms()),
-                ..Default::default()
-            })
-        }
-
-        async fn set_typing(
-            &self,
-            _owner_did: DID,
-            _bot_account_id: String,
-            _chat_id: String,
-        ) -> AnyResult<()> {
-            self.typing_count.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-
-        async fn set_status_line(
-            &self,
-            _owner_did: DID,
-            _bot_account_id: String,
-            _chat_id: String,
-            message_id: Option<String>,
-            _status_line: String,
-        ) -> AnyResult<Option<String>> {
-            self.status_line_count.fetch_add(1, Ordering::SeqCst);
-            Ok(message_id.or_else(|| Some("counting-status".to_string())))
-        }
-
-        async fn delete_message(
-            &self,
-            _owner_did: DID,
-            _bot_account_id: String,
-            _chat_id: String,
-            _message_id: String,
-        ) -> AnyResult<()> {
-            Ok(())
-        }
-    }
-
-    struct BlockingStatusTgGateway {
-        running: AtomicBool,
-        status_entered: tokio::sync::Notify,
-        status_allow: tokio::sync::Notify,
-        operations: Mutex<Vec<String>>,
-    }
-
-    impl Default for BlockingStatusTgGateway {
-        fn default() -> Self {
-            Self {
-                running: AtomicBool::new(false),
-                status_entered: tokio::sync::Notify::new(),
-                status_allow: tokio::sync::Notify::new(),
-                operations: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl TgGateway for BlockingStatusTgGateway {
-        async fn start(&self, _bindings: &[TgBotBinding]) -> AnyResult<()> {
-            self.running.store(true, Ordering::SeqCst);
-            Ok(())
-        }
-
-        async fn stop(&self) -> AnyResult<()> {
-            self.running.store(false, Ordering::SeqCst);
-            Ok(())
-        }
-
-        async fn send(&self, envelope: TgEgressEnvelope) -> AnyResult<DeliveryReportResult> {
-            if !self.running.load(Ordering::SeqCst) {
-                bail!("blocking tg gateway is not running");
-            }
-            let text = envelope.text.clone().unwrap_or_default();
-            self.operations.lock().await.push(format!("send:{text}"));
-            Ok(DeliveryReportResult {
-                ok: true,
-                external_msg_id: envelope
-                    .replace_message_id
-                    .clone()
-                    .or_else(|| Some("blocking-sent".to_string())),
-                delivered_at_ms: Some(TgTunnel::now_ms()),
-                ..Default::default()
-            })
-        }
-
-        async fn set_typing(
-            &self,
-            _owner_did: DID,
-            _bot_account_id: String,
-            _chat_id: String,
-        ) -> AnyResult<()> {
-            Ok(())
-        }
-
-        async fn set_status_line(
-            &self,
-            _owner_did: DID,
-            _bot_account_id: String,
-            _chat_id: String,
-            message_id: Option<String>,
-            status_line: String,
-        ) -> AnyResult<Option<String>> {
-            self.status_entered.notify_waiters();
-            self.status_allow.notified().await;
-            self.operations
-                .lock()
-                .await
-                .push(format!("status:{status_line}"));
-            Ok(message_id.or_else(|| Some("status-1".to_string())))
-        }
-
-        async fn delete_message(
-            &self,
-            _owner_did: DID,
-            _bot_account_id: String,
-            _chat_id: String,
-            message_id: String,
-        ) -> AnyResult<()> {
-            self.operations
-                .lock()
-                .await
-                .push(format!("delete:{message_id}"));
-            Ok(())
-        }
-    }
-
-    async fn new_msg_center() -> (MessageCenter, tempfile::TempDir) {
-        let tmp = tempdir().unwrap();
-        let db_path = tmp.path().join("msg-center.db");
-        let conn = format!("sqlite://{}?mode=rwc", db_path.to_str().unwrap());
-        let cfg = buckyos_api::msg_center_default_rdb_instance_config();
-        let schema = cfg.schema.get(&RdbBackend::Sqlite).cloned();
-        let db = MsgBoxDbMgr::open(&conn, RdbBackend::Sqlite, schema.as_deref())
-            .await
-            .unwrap();
-        let center = MessageCenter::open_with_db(db).await.unwrap();
-        (center, tmp)
-    }
-
-    fn new_tunnel() -> TgTunnel {
-        let mut cfg = TgTunnelConfig::new(DID::new("bns", "tg-test"));
-        cfg.supports_ingress = false;
-        TgTunnel::new(cfg)
-    }
-
-    fn build_record(
-        from: DID,
-        to: Vec<DID>,
-        kind: MsgObjKind,
-        route_chat_id: Option<&str>,
-    ) -> MsgRecordWithObject {
-        let mut msg = MsgObject {
-            from,
-            to,
-            kind,
-            content: MsgContent {
-                format: Some(MsgContentFormat::TextPlain),
-                content: "hello".to_string(),
-                ..Default::default()
-            },
-            created_at_ms: 1,
-            ..Default::default()
-        };
-        msg.thread.topic = Some("thread-a".to_string());
-        let msg_id = msg.gen_obj_id().0;
-
-        let record = MsgRecord {
-            record_id: format!("tg-{}", msg_id.to_string()),
-            box_kind: BoxKind::TunnelOutbox,
-            msg_id: msg_id.clone(),
-            msg_kind: msg.kind,
-            state: MsgState::Wait,
-            from: msg.from.clone(),
-            from_name: None,
-            to: msg.to.first().cloned().unwrap_or_else(|| msg.from.clone()),
-            created_at_ms: 1,
-            updated_at_ms: 1,
-            route: Some(RouteInfo {
-                chat_id: route_chat_id.map(|value| value.to_string()),
-                ..Default::default()
-            }),
-            delivery: None,
-            ui_session_id: msg.thread.topic.clone(),
-            sort_key: 1,
-            tags: Vec::new(),
-        };
-
-        MsgRecordWithObject {
-            record,
-            msg: Some(msg),
-        }
-    }
-
-    #[tokio::test]
-    async fn binding_can_only_be_changed_before_start() {
-        let tunnel = new_tunnel();
-        let owner = DID::new("bns", "alice");
-
-        tunnel
-            .bind_bot_simple(
-                owner.clone(),
-                "@alice_bot".to_string(),
-                Some("ALICE_BOT_TOKEN".to_string()),
-                Some("10001".to_string()),
-            )
-            .unwrap();
-        assert!(tunnel.get_binding(&owner).unwrap().is_some());
-
-        tunnel.start().await.unwrap();
-        let bind_err = tunnel
-            .bind_bot_simple(DID::new("bns", "bob"), "@bob_bot".to_string(), None, None)
-            .unwrap_err();
-        assert!(bind_err
-            .to_string()
-            .contains("cannot bind_bot when tg tunnel is running"));
-
-        tunnel.stop().await.unwrap();
-        let removed = tunnel.unbind_bot(&owner).unwrap();
-        assert!(removed.is_some());
-    }
-
-    #[test]
-    fn bot_api_account_id_is_raw_id_and_profile_hint_has_account_type() {
-        assert_eq!(BotApiTgGateway::chat_account_id("user", 12345), "12345");
-        assert_eq!(
-            BotApiTgGateway::chat_account_id("group", -10012345),
-            "-10012345"
-        );
-
-        let hint = BotApiTgGateway::profile_hint(
-            "channel",
-            -10012345,
-            Some("Ops"),
-            Some("ops_channel"),
-            "@jarvis_bot",
-            Some("tg-main"),
-        );
-
-        assert_eq!(hint["account_type"], "channel");
-        assert_eq!(hint["chat_type"], "channel");
-        assert_eq!(hint["chat_id"], -10012345);
-        assert_eq!(hint["tunnel_id"], "tg-main");
-    }
-
-    #[tokio::test]
-    async fn send_uses_from_did_for_group_message() {
-        let tunnel = new_tunnel();
-        let agent_did = DID::new("bns", "agent-a");
-
-        tunnel
-            .bind_bot_simple(
-                agent_did.clone(),
-                "@agent_bot".to_string(),
-                Some("AGENT_BOT_TOKEN".to_string()),
-                Some("fallback-chat".to_string()),
-            )
-            .unwrap();
-
-        tunnel.start().await.unwrap();
-
-        let record = build_record(
-            agent_did,
-            vec![DID::new("bns", "group-a")],
-            MsgObjKind::GroupMsg,
-            Some("route-chat-1"),
-        );
-        let report = tunnel.send_record(record).await.unwrap();
-
-        assert!(report.ok);
-        assert!(report.external_msg_id.is_some());
-        assert!(report.delivered_at_ms.is_some());
-
-        tunnel.stop().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn egress_activity_updates_ui_session_and_typing_refresh() {
-        let (center, _tmp) = new_msg_center().await;
-        let gateway = Arc::new(CountingTgGateway::default());
-        let mut cfg = TgTunnelConfig::new(DID::new("bns", "tg-session-test"));
-        cfg.supports_ingress = false;
-        let tunnel = TgTunnel::with_gateway(cfg, gateway.clone());
-        let owner = DID::new("bns", "alice");
-
-        tunnel
-            .bind_msg_center_handler(Arc::new(center.clone()))
-            .unwrap();
-        tunnel
-            .bind_bot_simple(
-                owner.clone(),
-                "@alice_bot".to_string(),
-                Some("ALICE_BOT_TOKEN".to_string()),
-                None,
-            )
-            .unwrap();
-        tunnel.start().await.unwrap();
-
-        let record = build_record(
-            owner.clone(),
-            vec![DID::new("bns", "group-room")],
-            MsgObjKind::GroupMsg,
-            Some("route-chat-1"),
-        );
-        let session_id = record.record.ui_session_id.clone().unwrap();
-        let report = tunnel.send_record(record).await.unwrap();
-        assert!(report.ok);
-
-        let active = center
-            .handle_get_ui_session_state(
-                session_id.clone(),
-                UI_SESSION_STATE_ACTIVE_KEY.to_string(),
-                RPCContext::default(),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(active.value, json!(true));
-
-        center
-            .handle_update_ui_session_state(
-                session_id.clone(),
-                UI_SESSION_STATE_TYPING_KEY.to_string(),
-                json!(true),
-                RPCContext::default(),
-            )
-            .await
-            .unwrap();
-        TgTunnel::refresh_ui_sessions(tunnel.ui_session_tracker.as_ref(), gateway.as_ref()).await;
-        assert_eq!(gateway.typing_count.load(Ordering::SeqCst), 1);
-
-        center
-            .handle_update_ui_session_state(
-                session_id.clone(),
-                UI_SESSION_STATE_STATUS_LINE_KEY.to_string(),
-                json!({
-                    "value": "tool: exec_bash",
-                    "turn_nonce": "turn-1",
-                }),
-                RPCContext::default(),
-            )
-            .await
-            .unwrap();
-        TgTunnel::refresh_ui_sessions(tunnel.ui_session_tracker.as_ref(), gateway.as_ref()).await;
-        assert_eq!(gateway.status_line_count.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            TgTunnel::render_status_line("tool: exec_bash"),
-            "⏳ tool: exec_bash..."
-        );
-        assert_eq!(
-            TgTunnel::render_status_line("LLM finished"),
-            "⏳ LLM finished"
-        );
-
-        let mut final_record = build_record(
-            owner,
-            vec![DID::new("bns", "group-room")],
-            MsgObjKind::GroupMsg,
-            Some("route-chat-1"),
-        );
-        final_record
-            .msg
-            .as_mut()
-            .unwrap()
-            .meta
-            .insert(TG_TURN_NONCE_META_KEY.to_string(), json!("turn-1"));
-        let final_report = tunnel.send_record(final_record).await.unwrap();
-        assert!(final_report.ok);
-        assert_eq!(
-            final_report.external_msg_id.as_deref(),
-            Some("counting-status")
-        );
-        {
-            let guard = tunnel.ui_session_tracker.sessions.lock().await;
-            let session = guard.get(&session_id).unwrap();
-            assert!(session.status_message_id.is_none());
-            assert_eq!(session.last_status_line, "tool: exec_bash");
-        }
-        center
-            .handle_update_ui_session_state(
-                session_id.clone(),
-                UI_SESSION_STATE_STATUS_LINE_KEY.to_string(),
-                json!({
-                    "value": "LLM finished",
-                    "turn_nonce": "turn-1",
-                }),
-                RPCContext::default(),
-            )
-            .await
-            .unwrap();
-        TgTunnel::refresh_ui_sessions(tunnel.ui_session_tracker.as_ref(), gateway.as_ref()).await;
-        assert_eq!(gateway.status_line_count.load(Ordering::SeqCst), 1);
-        {
-            let guard = tunnel.ui_session_tracker.sessions.lock().await;
-            let session = guard.get(&session_id).unwrap();
-            assert!(session.status_message_id.is_none());
-            assert_eq!(session.status_nonce.as_deref(), Some("turn-1"));
-            assert_eq!(session.completed_status_nonce.as_deref(), Some("turn-1"));
-            assert_eq!(session.last_status_line, "LLM finished");
-        }
-
-        {
-            let mut guard = tunnel.ui_session_tracker.sessions.lock().await;
-            guard.get_mut(&session_id).unwrap().last_activity_ms =
-                TgTunnel::now_ms().saturating_sub(TG_UI_SESSION_IDLE_TIMEOUT_MS + 1);
-        }
-        TgTunnel::refresh_ui_sessions(tunnel.ui_session_tracker.as_ref(), gateway.as_ref()).await;
-        let inactive = center
-            .handle_get_ui_session_state(
-                session_id,
-                UI_SESSION_STATE_ACTIVE_KEY.to_string(),
-                RPCContext::default(),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(inactive.value, json!(false));
-
-        tunnel.stop().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn attachment_reply_deletes_previous_status_message() {
-        let (center, _tmp) = new_msg_center().await;
-        let gateway = Arc::new(BlockingStatusTgGateway::default());
-        let mut cfg = TgTunnelConfig::new(DID::new("bns", "tg-attachment-test"));
-        cfg.supports_ingress = false;
-        let tunnel = TgTunnel::with_gateway(cfg, gateway.clone());
-        let owner = DID::new("bns", "alice");
-        let session_id = "thread-a".to_string();
-        let chat_id = "route-chat-1".to_string();
-
-        tunnel
-            .bind_msg_center_handler(Arc::new(center.clone()))
-            .unwrap();
-        tunnel
-            .bind_bot_simple(
-                owner.clone(),
-                "@alice_bot".to_string(),
-                Some("ALICE_BOT_TOKEN".to_string()),
-                None,
-            )
-            .unwrap();
-        tunnel.start().await.unwrap();
-        {
-            let mut guard = tunnel.ui_session_tracker.sessions.lock().await;
-            guard.insert(
-                session_id.clone(),
-                TgUiSessionRuntime {
-                    owner_did: owner.clone(),
-                    bot_account_id: "@alice_bot".to_string(),
-                    chat_id: chat_id.clone(),
-                    last_activity_ms: TgTunnel::now_ms(),
-                    status_message_id: Some("status-1".to_string()),
-                    status_nonce: Some("turn-1".to_string()),
-                    completed_status_nonce: None,
-                    last_status_line: "tool: exec_bash".to_string(),
-                },
-            );
-        }
-
-        let mut record = build_record(
-            owner,
-            vec![DID::new("bns", "group-room")],
-            MsgObjKind::GroupMsg,
-            Some(chat_id.as_str()),
-        );
-        record
-            .msg
-            .as_mut()
-            .unwrap()
-            .meta
-            .insert(TG_TURN_NONCE_META_KEY.to_string(), json!("turn-1"));
-        record.msg.as_mut().unwrap().content.refs.push(RefItem {
-            role: RefRole::Output,
-            target: RefTarget::DataObj {
-                obj_id: ObjId::new("file:010203").unwrap(),
-                uri_hint: None,
-            },
-            label: Some("text/plain".to_string()),
-        });
-
-        let report = tunnel.send_record(record).await.unwrap();
-        assert!(report.ok);
-        assert_eq!(report.external_msg_id.as_deref(), Some("blocking-sent"));
-        assert_eq!(
-            gateway.operations.lock().await.clone(),
-            vec!["send:hello".to_string(), "delete:status-1".to_string()]
-        );
-        {
-            let guard = tunnel.ui_session_tracker.sessions.lock().await;
-            let session = guard.get(&session_id).unwrap();
-            assert!(session.status_message_id.is_none());
-        }
-
-        tunnel.stop().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn reply_does_not_replace_status_from_different_nonce() {
-        let (center, _tmp) = new_msg_center().await;
-        let gateway = Arc::new(BlockingStatusTgGateway::default());
-        let mut cfg = TgTunnelConfig::new(DID::new("bns", "tg-nonce-test"));
-        cfg.supports_ingress = false;
-        let tunnel = TgTunnel::with_gateway(cfg, gateway.clone());
-        let owner = DID::new("bns", "alice");
-        let session_id = "thread-a".to_string();
-        let chat_id = "route-chat-1".to_string();
-
-        tunnel
-            .bind_msg_center_handler(Arc::new(center.clone()))
-            .unwrap();
-        tunnel
-            .bind_bot_simple(
-                owner.clone(),
-                "@alice_bot".to_string(),
-                Some("ALICE_BOT_TOKEN".to_string()),
-                None,
-            )
-            .unwrap();
-        tunnel.start().await.unwrap();
-        {
-            let mut guard = tunnel.ui_session_tracker.sessions.lock().await;
-            guard.insert(
-                session_id.clone(),
-                TgUiSessionRuntime {
-                    owner_did: owner.clone(),
-                    bot_account_id: "@alice_bot".to_string(),
-                    chat_id: chat_id.clone(),
-                    last_activity_ms: TgTunnel::now_ms(),
-                    status_message_id: Some("status-1".to_string()),
-                    status_nonce: Some("old-turn".to_string()),
-                    completed_status_nonce: None,
-                    last_status_line: "tool: exec_bash".to_string(),
-                },
-            );
-        }
-
-        let mut record = build_record(
-            owner,
-            vec![DID::new("bns", "group-room")],
-            MsgObjKind::GroupMsg,
-            Some(chat_id.as_str()),
-        );
-        record
-            .msg
-            .as_mut()
-            .unwrap()
-            .meta
-            .insert(TG_TURN_NONCE_META_KEY.to_string(), json!("new-turn"));
-
-        let report = tunnel.send_record(record).await.unwrap();
-        assert!(report.ok);
-        assert_eq!(report.external_msg_id.as_deref(), Some("blocking-sent"));
-        assert_eq!(
-            gateway.operations.lock().await.clone(),
-            vec!["send:hello".to_string()]
-        );
-        {
-            let guard = tunnel.ui_session_tracker.sessions.lock().await;
-            let session = guard.get(&session_id).unwrap();
-            assert_eq!(session.status_message_id.as_deref(), Some("status-1"));
-            assert_eq!(session.status_nonce.as_deref(), Some("old-turn"));
-        }
-
-        tunnel.stop().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn final_reply_without_status_message_suppresses_late_terminal_status() {
-        let (center, _tmp) = new_msg_center().await;
-        let gateway = Arc::new(CountingTgGateway::default());
-        let mut cfg = TgTunnelConfig::new(DID::new("bns", "tg-fast-reply-test"));
-        cfg.supports_ingress = false;
-        let tunnel = TgTunnel::with_gateway(cfg, gateway.clone());
-        let owner = DID::new("bns", "alice");
-
-        tunnel
-            .bind_msg_center_handler(Arc::new(center.clone()))
-            .unwrap();
-        tunnel
-            .bind_bot_simple(
-                owner.clone(),
-                "@alice_bot".to_string(),
-                Some("ALICE_BOT_TOKEN".to_string()),
-                None,
-            )
-            .unwrap();
-        tunnel.start().await.unwrap();
-
-        let mut final_record = build_record(
-            owner,
-            vec![DID::new("bns", "group-room")],
-            MsgObjKind::GroupMsg,
-            Some("route-chat-1"),
-        );
-        let session_id = final_record.record.ui_session_id.clone().unwrap();
-        final_record
-            .msg
-            .as_mut()
-            .unwrap()
-            .meta
-            .insert(TG_TURN_NONCE_META_KEY.to_string(), json!("turn-1"));
-
-        let report = tunnel.send_record(final_record).await.unwrap();
-        assert!(report.ok);
-        {
-            let guard = tunnel.ui_session_tracker.sessions.lock().await;
-            let session = guard.get(&session_id).unwrap();
-            assert!(session.status_message_id.is_none());
-            assert_eq!(session.completed_status_nonce.as_deref(), Some("turn-1"));
-        }
-
-        center
-            .handle_update_ui_session_state(
-                session_id.clone(),
-                UI_SESSION_STATE_STATUS_LINE_KEY.to_string(),
-                json!({
-                    "value": "思考完成",
-                    "turn_nonce": "turn-1",
-                }),
-                RPCContext::default(),
-            )
-            .await
-            .unwrap();
-        TgTunnel::refresh_ui_sessions(tunnel.ui_session_tracker.as_ref(), gateway.as_ref()).await;
-        assert_eq!(gateway.status_line_count.load(Ordering::SeqCst), 0);
-        {
-            let guard = tunnel.ui_session_tracker.sessions.lock().await;
-            let session = guard.get(&session_id).unwrap();
-            assert!(session.status_message_id.is_none());
-            assert_eq!(session.status_nonce.as_deref(), Some("turn-1"));
-            assert_eq!(session.completed_status_nonce.as_deref(), Some("turn-1"));
-            assert_eq!(session.last_status_line, "思考完成");
-        }
-
-        tunnel.stop().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn final_reply_wins_race_with_terminal_status_refresh() {
-        let (center, _tmp) = new_msg_center().await;
-        let gateway = Arc::new(BlockingStatusTgGateway::default());
-        let mut cfg = TgTunnelConfig::new(DID::new("bns", "tg-race-test"));
-        cfg.supports_ingress = false;
-        let tunnel = Arc::new(TgTunnel::with_gateway(cfg, gateway.clone()));
-        let owner = DID::new("bns", "alice");
-        let session_id = "thread-a".to_string();
-        let chat_id = "route-chat-1".to_string();
-
-        tunnel
-            .bind_msg_center_handler(Arc::new(center.clone()))
-            .unwrap();
-        tunnel
-            .bind_bot_simple(
-                owner.clone(),
-                "@alice_bot".to_string(),
-                Some("ALICE_BOT_TOKEN".to_string()),
-                None,
-            )
-            .unwrap();
-        tunnel.start().await.unwrap();
-        {
-            let mut guard = tunnel.ui_session_tracker.sessions.lock().await;
-            guard.insert(
-                session_id.clone(),
-                TgUiSessionRuntime {
-                    owner_did: owner.clone(),
-                    bot_account_id: "@alice_bot".to_string(),
-                    chat_id: chat_id.clone(),
-                    last_activity_ms: TgTunnel::now_ms(),
-                    status_message_id: Some("status-1".to_string()),
-                    status_nonce: Some("turn-1".to_string()),
-                    completed_status_nonce: None,
-                    last_status_line: "tool: exec_bash".to_string(),
-                },
-            );
-        }
-        center
-            .handle_update_ui_session_state(
-                session_id.clone(),
-                UI_SESSION_STATE_STATUS_LINE_KEY.to_string(),
-                json!({
-                    "value": "思考完成",
-                    "turn_nonce": "turn-1",
-                }),
-                RPCContext::default(),
-            )
-            .await
-            .unwrap();
-
-        let refresh_task = tokio::spawn({
-            let tracker = tunnel.ui_session_tracker.clone();
-            let gateway = gateway.clone();
-            async move {
-                TgTunnel::refresh_ui_sessions(tracker.as_ref(), gateway.as_ref()).await;
-            }
-        });
-        gateway.status_entered.notified().await;
-
-        let mut final_record = build_record(
-            owner,
-            vec![DID::new("bns", "group-room")],
-            MsgObjKind::GroupMsg,
-            Some(chat_id.as_str()),
-        );
-        final_record
-            .msg
-            .as_mut()
-            .unwrap()
-            .meta
-            .insert(TG_TURN_NONCE_META_KEY.to_string(), json!("turn-1"));
-        let send_task = tokio::spawn({
-            let tunnel = tunnel.clone();
-            async move { tunnel.send_record(final_record).await.unwrap() }
-        });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        gateway.status_allow.notify_waiters();
-
-        refresh_task.await.unwrap();
-        let report = send_task.await.unwrap();
-        assert!(report.ok);
-        assert_eq!(report.external_msg_id.as_deref(), Some("status-1"));
-        assert_eq!(
-            gateway.operations.lock().await.clone(),
-            vec!["status:思考完成".to_string(), "send:hello".to_string()]
-        );
-        {
-            let guard = tunnel.ui_session_tracker.sessions.lock().await;
-            let session = guard.get(&session_id).unwrap();
-            assert!(session.status_message_id.is_none());
-            assert_eq!(session.last_status_line, "思考完成");
-        }
-
-        tunnel.stop().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn send_fails_when_sender_binding_is_missing() {
-        let tunnel = new_tunnel();
-        let sender = DID::new("bns", "no-binding");
-        let record = build_record(
-            sender,
-            vec![DID::new("bns", "receiver")],
-            MsgObjKind::Chat,
-            None,
-        );
-
-        tunnel.start().await.unwrap();
-        let err = tunnel.send_record(record).await.unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("missing tg bot binding for did:bns:no-binding"));
-        tunnel.stop().await.unwrap();
-    }
-
-    // 测试方式：
-    // 1. 填入 TG_TEST_BOT_TOKEN 常量
-    // 2. 设置 BUCKYOS_TG_API_ID / BUCKYOS_TG_API_HASH（环境变量）
-    // 3. 运行: cargo test -p msg_center tg_tunnel::tests::grammers_gateway_can_sign_in_with_constant_token -- --ignored --nocapture
-    #[tokio::test]
-    #[ignore = "requires valid telegram credentials and network"]
-    async fn grammers_gateway_can_sign_in_with_constant_token() {
-        const TG_TEST_BOT_TOKEN: &str = "";
-        if TG_TEST_BOT_TOKEN.trim().is_empty() {
-            panic!("set TG_TEST_BOT_TOKEN constant before running this test");
-        }
-
-        let cfg = GrammersTgGatewayConfig::from_env().unwrap();
-        let gateway = GrammersTgGateway::new(cfg);
-
-        let mut extra = HashMap::new();
-        extra.insert(
-            TG_BINDING_EXTRA_BOT_TOKEN.to_string(),
-            TG_TEST_BOT_TOKEN.to_string(),
-        );
-        let binding = TgBotBinding {
-            owner_did: DID::new("bns", "tg-live-test-owner"),
-            bot_account_id: "@tg_live_test_bot".to_string(),
-            bot_token_env_key: None,
-            default_chat_id: None,
-            extra,
-        };
-
-        gateway.start(std::slice::from_ref(&binding)).await.unwrap();
-        let send_err = gateway
-            .send(TgEgressEnvelope {
-                sender_did: binding.owner_did.clone(),
-                bot_account_id: binding.bot_account_id.clone(),
-                chat_id: None,
-                text: Some("health-check".to_string()),
-                attachments: Vec::new(),
-                payload: json!({}),
-                record_id: "rt-live-check".to_string(),
-                replace_message_id: None,
-                parse_mode: None,
-            })
-            .await
-            .unwrap_err();
-        assert!(send_err.to_string().contains("chat_id is required"));
-        gateway.stop().await.unwrap();
-    }
-}
+#[path = "tg_tunnel_tests.rs"]
+mod tests;

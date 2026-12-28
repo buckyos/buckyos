@@ -1,0 +1,64 @@
+{
+  "description": "UI session ui-notify holds a `_notify` observation of an `input` notification another session sent (agent_root/state/notifies/), shown in its conversation and not injected yet (it opened no Turn).",
+  "generated_by": "libopendan examples/fixtures.rs",
+  "next": {
+    "ui": {
+      "action": "show_the_observation_with_the_next_message",
+      "snapshot_line_starts_with": "[notify nt-296f4c89600c4af5b774ee23471c7636] input/timely",
+      "turns_opened_by_the_observation": 0
+    }
+  },
+  "scenario": "notify",
+  "sessions": [
+    {
+      "live_run": null,
+      "pending_events": [
+        {
+          "latest": {
+            "data_ref": null,
+            "event": "delivered",
+            "input": {
+              "index": 1,
+              "src": "q"
+            },
+            "key": "notify:nt-296f4c89600c4af5b774ee23471c7636:dm:did:bns:alice",
+            "received_at_ms": 1795768552681,
+            "seq": null,
+            "summary": "[notify nt-296f4c89600c4af5b774ee23471c7636] input/timely from session work-notify at 2026-10-02T00:00:00Z: Postgres or SQLite? (options: pg=Postgres, lite=SQLite) — check the current state with `agent-session notify show nt-296f4c89600c4af5b774ee23471c7636`"
+          },
+          "source": {
+            "id": "notify:nt-296f4c89600c4af5b774ee23471c7636",
+            "kind": "system"
+          },
+          "subscription_id": "_notify",
+          "superseded": 0,
+          "terminal": null
+        }
+      ],
+      "runs_on_disk": [],
+      "session_id": "ui-notify",
+      "state": {
+        "acceptance": "n/a",
+        "inputs": {
+          "q": {
+            "acked_index": 1
+          }
+        },
+        "last_run": null,
+        "open_turn": null,
+        "outcome": null,
+        "process_stack": [],
+        "rev": 2,
+        "run_state": "created",
+        "turn_seq": 0,
+        "turns_completed": 0
+      },
+      "worklog": {
+        "committed_bytes": 135,
+        "committed_seq": 1,
+        "file_bytes": 135,
+        "uncommitted_tail": false
+      }
+    }
+  ]
+}

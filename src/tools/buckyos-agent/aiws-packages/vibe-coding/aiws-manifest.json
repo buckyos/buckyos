@@ -1,0 +1,39 @@
+{
+  "manifest_version": 7,
+  "purpose": "aiws",
+  "host_api": {
+    "html": 8
+  },
+  "controls": [
+    {
+      "digest": "sha256:ba6375f7961c2a4191185ae3265b6e3daf0e6d46f79af2eb197a1d1b122985b7",
+      "dir": "controls/vibe-workbench/",
+      "ident": "did:bns:buckyos#vibe-workbench",
+      "kind": "html",
+      "name": "vibe-workbench",
+      "title": "开发工作台",
+      "version": 1
+    }
+  ],
+  "workspace_templates": [
+    {
+      "category": "workspace",
+      "description": "把便签和 GitHub Issue 整理成需求，拆给多个仓库的开发机执行，联合验证后由人验收，再创建主 Issue 和 PR。需要工作区所有者先授权设备。",
+      "digest": "sha256:5ec1eb5b55f45a7525fa4c161942863cf8f0477523051d8b055cdabdecf1b354",
+      "id": "vibe-coding",
+      "meta": {
+        "topic": "development"
+      },
+      "requires": {
+        "controls": [
+          "did:bns:buckyos#vibe-workbench"
+        ],
+        "host_api": {
+          "html": 8
+        }
+      },
+      "snapshot": "templates/vibe-coding/snapshot.json",
+      "title": "vibe coding工作台"
+    }
+  ]
+}

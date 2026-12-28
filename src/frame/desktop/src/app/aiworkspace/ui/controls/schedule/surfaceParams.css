@@ -1,0 +1,50 @@
+.aiws-surface-params {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  overflow-x: auto;
+  color: var(--cp-text);
+  background: var(--read-card, var(--cp-surface));
+  border: 1px solid var(--read-border, var(--cp-border));
+  border-radius: 12px;
+  pointer-events: auto;
+  overscroll-behavior-inline: contain;
+  white-space: nowrap;
+}
+.aiws-surface-params:not(.is-reading) {
+  position: absolute;
+  z-index: 5;
+  left: 12px;
+  top: 12px;
+  max-width: calc(100% - 24px);
+}
+.aiws-surface-params label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.aiws-surface-params :is(select, input) {
+  font: inherit;
+  color: inherit;
+  background: inherit;
+  min-height: 34px;
+  max-width: 12em;
+  padding: 4px 8px;
+  border: 1px solid var(--read-border, var(--cp-border));
+  border-radius: 8px;
+}
+.aiws-surface-params input { width: 8em; }
+.aiws-param-options { display: inline-flex; align-items: center; gap: 5px; font-size: 14px; }
+.aiws-param-options button {
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--read-border, var(--cp-border));
+  border-radius: 10px;
+  background: inherit;
+  color: inherit;
+  font: inherit;
+}
+.aiws-param-options button[aria-pressed=true] { background: var(--read-primary, var(--cp-accent)); color: white; }
+.aiws-surface-params [role="alert"] { color: var(--cp-danger); }
+@media (max-width: 760px) {
+  .aiws-surface-params :is(select, input) { min-height: 44px; font-size: 16px; }
+}

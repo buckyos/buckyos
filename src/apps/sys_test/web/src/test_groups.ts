@@ -5,14 +5,9 @@
  * `/sdk/appservice/selftest` (see ../../main.ts), so the user can compare
  * "in page" vs "in background service" results side by side.
  */
-import { buckyos, parseSessionTokenClaims } from 'buckyos'
+import { bns, bucket, buckyos, mailboxAddress, mailboxResource, ndm, ndm_proxy, parseSessionTokenClaims, sn } from 'buckyos'
 
 type Sdk = typeof buckyos
-
-// TaskStatus enum is not re-exported from the SDK barrel; mirror the
-// Completed value here. Keep in sync with src/task_mgr_client.ts in
-// buckyos-websdk and the systest backend's TASK_STATUS_COMPLETED.
-const TASK_STATUS_COMPLETED = 'Completed'
 
 export interface TestContext {
   sdk: Sdk
@@ -28,58 +23,9 @@ export interface TestCase {
 export interface TestGroup {
   id: string
   title: string
-  description: string
+  titleKey?: string
   cases: TestCase[]
-}
-
-type KEventStreamAckFrame = {
-  type: 'ack'
-  connection_id: string
-  keepalive_ms: number
-}
-
-type KEventStreamEventFrame = {
-  type: 'event'
-  event: {
-    eventid: string
-    source_node: string
-    ingress_node?: string | null
-    data?: Record<string, unknown>
-  }
-}
-
-type KEventStreamKeepaliveFrame = {
-  type: 'keepalive'
-  at_ms: number
-}
-
-type KEventStreamErrorFrame = {
-  type: 'error'
-  error: string
-}
-
-type KEventStreamFrame =
-  | KEventStreamAckFrame
-  | KEventStreamEventFrame
-  | KEventStreamKeepaliveFrame
-  | KEventStreamErrorFrame
-
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      reject(new Error(`${label} timed out after ${timeoutMs}ms`))
-    }, timeoutMs)
-    promise.then(
-      value => {
-        window.clearTimeout(timer)
-        resolve(value)
-      },
-      error => {
-        window.clearTimeout(timer)
-        reject(error)
-      },
-    )
-  })
+  backendOnly?: boolean
 }
 
 function getKEventBaseUrl(sdk: Sdk): string {
@@ -88,7 +34,7 @@ function getKEventBaseUrl(sdk: Sdk): string {
 }
 
 function getKEventRequestUrl(sdk: Sdk, path: 'publish' | 'stream'): string {
-  return new URL(path, getKEventBaseUrl(sdk)).toString()
+  return new URL(path, new URL(getKEventBaseUrl(sdk), window.location.origin)).toString()
 }
 
 async function readJsonResponse(response: Response): Promise<Record<string, unknown>> {
@@ -100,12 +46,47 @@ async function readJsonResponse(response: Response): Promise<Record<string, unkn
   }
 }
 
+/** The app's own `smoke` bucket (`dapp_meta/app.json`: data / temp, 1 day). */
+const SMOKE_BUCKET = 'smoke'
+
+function smokeKey(kind: string): string {
+  return `${kind}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.txt`
+}
+
+/** Reads a key through its data-plane URL with the page's cookies only, as an `<img src>` would. */
+async function readObjectUrl(client: bucket.BucketClient, bucketId: string, key: string): Promise<{ url: string; text: string }> {
+  const url = client.objectUrl(bucketId, key)
+  const response = await fetch(url, { credentials: 'include' })
+  if (!response.ok) throw new Error(`GET ${url} answered ${response.status}: ${(await response.text()).slice(0, 200)}`)
+  return { url, text: await response.text() }
+}
+
+/** `bucket.delete`, then the key must be gone (`no_such_key` by code, never by message). */
+async function deleteAndConfirm(client: bucket.BucketClient, bucketId: string, key: string): Promise<boolean> {
+  const deleted = await client.delete(bucketId, key)
+  try {
+    await client.fetchObject(bucketId, key)
+  } catch (error) {
+    if (error instanceof bucket.BucketError && error.code === 'no_such_key') return deleted.deleted
+    throw error
+  }
+  throw new Error(`${key} is still readable after bucket.delete`)
+}
+
 async function publishKEvent(sdk: Sdk, eventid: string, data: Record<string, unknown>): Promise<void> {
+  const account = await sdk.getAccountInfo()
+  if (!account?.session_token) {
+    throw new Error('KEvent publish requires a browser session')
+  }
   const response = await fetch(getKEventRequestUrl(sdk, 'publish'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${account.session_token}`,
+    },
     credentials: 'include',
     body: JSON.stringify({ eventid, data }),
+    signal: AbortSignal.timeout(5_000),
   })
   const payload = await readJsonResponse(response)
   if (!response.ok || payload.status !== 'ok') {
@@ -113,79 +94,40 @@ async function publishKEvent(sdk: Sdk, eventid: string, data: Record<string, unk
   }
 }
 
-async function openKEventStream(
-  sdk: Sdk,
-  patterns: string[],
-): Promise<{
-  next: (timeoutMs: number) => Promise<KEventStreamFrame>
-  close: () => Promise<void>
-}> {
-  const controller = new AbortController()
-  const response = await fetch(getKEventRequestUrl(sdk, 'stream'), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    credentials: 'include',
-    signal: controller.signal,
-    body: JSON.stringify({ patterns, keepalive_ms: 1_000 }),
-  })
-  if (!response.ok) {
-    const payload = await readJsonResponse(response)
-    throw new Error(String(payload.error ?? `kevent stream failed with status ${response.status}`))
-  }
-  if (!response.body) {
-    throw new Error('kevent stream response has no body')
-  }
-
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-
-  const readLine = async (timeoutMs: number): Promise<string> => {
-    while (true) {
-      const newlineIndex = buffer.indexOf('\n')
-      if (newlineIndex >= 0) {
-        const line = buffer.slice(0, newlineIndex).trim()
-        buffer = buffer.slice(newlineIndex + 1)
-        if (line.length > 0) {
-          return line
-        }
-        continue
-      }
-
-      const chunk = await withTimeout(
-        reader.read(),
-        timeoutMs,
-        'waiting for kevent stream frame',
-      )
-      if (chunk.done) {
-        throw new Error('kevent stream closed unexpectedly')
-      }
-      buffer += decoder.decode(chunk.value, { stream: true })
-    }
-  }
-
-  return {
-    next: async (timeoutMs: number) => {
-      const line = await readLine(timeoutMs)
-      return JSON.parse(line) as KEventStreamFrame
-    },
-    close: async () => {
-      try {
-        await reader.cancel()
-      } catch {
-        // ignore close failures
-      }
-      controller.abort()
-    },
-  }
-}
-
 export const TEST_GROUPS: TestGroup[] = [
+  {
+    id: 'xllm',
+    title: 'xllm subprocess identity (#640)',
+    titleKey: 'tests.xllm.title',
+    backendOnly: true,
+    cases: [],
+  },
+  {
+    id: 'runtime',
+    title: 'SDK runtime',
+    titleKey: 'tests.runtime.title',
+    cases: [
+      {
+        name: 'Runtime identity and service URL resolution',
+        run: async ({ sdk, appId }) => {
+          const actualAppId = sdk.getAppId()
+          const zoneHost = sdk.getZoneHostName()
+          if (actualAppId !== appId) {
+            throw new Error(`expected appId ${appId}, got ${actualAppId ?? 'null'}`)
+          }
+          if (!zoneHost) {
+            throw new Error('getZoneHostName() returned an empty value')
+          }
+          const services = ['system-config', 'task-manager', 'workflow', 'aicc', 'kmsg', 'msg-center', 'repo-service']
+          const serviceUrls = Object.fromEntries(services.map(name => [name, sdk.getZoneServiceURL(name)]))
+          return { runtimeType: sdk.getRuntimeType(), appId: actualAppId, zoneHost, serviceUrls }
+        },
+      },
+    ],
+  },
   {
     id: 'system_config',
     title: 'SystemConfigClient',
-    description:
-      '系统配置读写检测：读取 boot/config，并在 users/${userId}/apps/${appId}/info 下完成一次写入与回读。',
     cases: [
       {
         name: 'SystemConfigClient.get(boot/config)',
@@ -219,19 +161,31 @@ export const TEST_GROUPS: TestGroup[] = [
   {
     id: 'app_settings',
     title: 'AppSettings',
-    description:
-      '应用设置读写检测：getAppSetting / setAppSetting 在测试键上完成一次往返。',
     cases: [
       {
-        name: 'getAppSetting/setAppSetting round trip on namespaced key',
-        run: async ({ sdk }) => {
-          const settingPath = `test_settings.websdk_${Date.now()}`
-          await sdk.setAppSetting(settingPath, '"roundtrip"')
-          const read = await sdk.getAppSetting(settingPath)
-          if (read !== 'roundtrip') {
-            throw new Error(`settings round trip mismatch, got ${JSON.stringify(read)}`)
+        name: 'SystemConfigClient round trip on user app settings',
+        run: async ({ sdk, userId, appId }) => {
+          const client = sdk.getSystemConfigClient()
+          const key = `users/${userId}/apps/${appId}/settings`
+          let previous: string | null = null
+          try {
+            previous = (await client.get(key)).value
+          } catch (error) {
+            if (!(error instanceof Error) || error.message !== `system_config key not found: ${key}`) throw error
           }
-          return { settingPath }
+          const settingPath = `websdk_${crypto.randomUUID().replaceAll('-', '')}`
+          const settings = previous === null ? {} : JSON.parse(previous)
+          try {
+            await client.set(key, JSON.stringify({ ...settings, [settingPath]: 'roundtrip' }))
+            const read = JSON.parse((await client.get(key)).value)
+            if (read[settingPath] !== 'roundtrip') {
+              throw new Error(`settings round trip mismatch, got ${JSON.stringify(read[settingPath])}`)
+            }
+            return { key, settingPath }
+          } finally {
+            if (previous === null) await client.delete(key)
+            else await client.set(key, previous)
+          }
         },
       },
     ],
@@ -239,41 +193,44 @@ export const TEST_GROUPS: TestGroup[] = [
   {
     id: 'task_manager',
     title: 'TaskManagerClient',
-    description: '任务管理器生命周期检测：创建 → 更新进度/状态 → 查询 → 删除。',
     cases: [
       {
-        name: 'TaskManagerClient creates/updates/queries/deletes a namespaced task',
+        name: 'TaskManagerClient creates/runs/queries/archives a namespaced task',
         run: async ({ sdk, userId, appId }) => {
           const client = sdk.getTaskManagerClient()
           const name = `test-websdk-${Date.now()}`
           const created = await client.createTask({
             name,
-            taskType: 'test',
-            data: { createdBy: 'sys-test-panel' },
-            userId,
-            appId,
+            schema_id: 'raw/v1',
+            input: { createdBy: 'sys-test-panel', userId, appId },
+            executor: { kind: 'SelfApp' },
+            idempotency_key: `sys-test-${crypto.randomUUID()}`,
           })
+          const taskId = created.task_id
           try {
-            await client.updateTaskProgress(created.id, 1, 2)
-            // The TaskStatus enum is not in the SDK barrel; pass the string
-            // value directly. The runtime check below verifies the round trip.
-            await client.updateTaskStatus(created.id, TASK_STATUS_COMPLETED as any)
-            const fetched = await client.getTask(created.id)
-            if (fetched.status !== TASK_STATUS_COMPLETED) {
+            await client.runnerStart(taskId)
+            await client.runnerProgress(taskId, { completed: 1, total: 2 })
+            await client.runnerComplete(taskId, { ok: true })
+            const fetched = await client.getTask(taskId)
+            if (fetched.phase !== 'Terminal' || fetched.outcome !== 'Succeeded') {
               throw new Error(
-                `expected task ${created.id} to be Completed, got ${fetched.status}`,
+                `expected task ${taskId} to succeed, got ${fetched.phase}/${fetched.outcome}`,
               )
             }
-            const filtered = await client.listTasks({
-              filter: { root_id: String(created.id) },
-            })
-            if (!filtered.some((task) => task.id === created.id)) {
-              throw new Error(`task ${created.id} missing from filtered list`)
+            const page = await client.listTasks({ root_id: created.root_id })
+            if (!page.tasks.some((task) => task.task_id === taskId)) {
+              throw new Error(`task ${taskId} missing from filtered list`)
             }
-            return { taskId: created.id }
+            return { taskId }
           } finally {
             try {
-              await client.deleteTask(created.id)
+              const latest = await client.getTask(taskId)
+              if (latest.phase === 'Terminal' && latest.archived_at === undefined) {
+                await client.archiveTask({
+                  task_id: taskId,
+                  expected_revision: latest.revision,
+                })
+              }
             } catch {
               // best-effort cleanup, ignore
             }
@@ -284,8 +241,8 @@ export const TEST_GROUPS: TestGroup[] = [
   },
   {
     id: 'verify_hub',
-    title: 'VerifyHub / Session',
-    description: '会话身份检测：读取当前 accountInfo，并解析 session token 中的 claims。',
+    title: 'VerifyHub session',
+    titleKey: 'tests.verify_hub.title',
     cases: [
       {
         name: 'getAccountInfo + parseSessionTokenClaims',
@@ -311,7 +268,6 @@ export const TEST_GROUPS: TestGroup[] = [
   {
     id: 'kevent',
     title: 'KEvent',
-    description: '事件检测：通过 kevent HTTP stream 订阅唯一事件，再通过 publish 发布并确认页面端收到回环事件。',
     cases: [
       {
         name: 'KEvent stream/publish round trip on a unique eventid',
@@ -320,13 +276,11 @@ export const TEST_GROUPS: TestGroup[] = [
             .toString(36)
             .slice(2, 8)}`
           const marker = `page_${Date.now()}`
-          const stream = await openKEventStream(sdk, [eventid])
+          const reader = await sdk.createEventReader(eventid, {
+            keepaliveMs: 1_000,
+            signal: AbortSignal.timeout(10_000),
+          })
           try {
-            const ack = await stream.next(2_000)
-            if (ack.type !== 'ack') {
-              throw new Error(`expected kevent ack frame, got ${ack.type}`)
-            }
-
             await publishKEvent(sdk, eventid, {
               marker,
               origin: 'sys_test_web',
@@ -334,36 +288,221 @@ export const TEST_GROUPS: TestGroup[] = [
               appId,
             })
 
-            while (true) {
-              const frame = await stream.next(5_000)
-              if (frame.type === 'keepalive') {
-                continue
-              }
-              if (frame.type === 'error') {
-                throw new Error(frame.error)
-              }
-              if (frame.type !== 'event') {
-                throw new Error(`unexpected kevent frame type: ${frame.type}`)
-              }
+            const event = await reader.pullEvent(5_000)
+            if (!event) {
+              throw new Error('timed out waiting for the published kevent')
+            }
+            const eventData = event.data && typeof event.data === 'object'
+              ? event.data as Record<string, unknown>
+              : {}
+            if (event.eventid !== eventid) {
+              throw new Error(`received mismatched eventid: ${event.eventid}`)
+            }
+            if (eventData.marker !== marker) {
+              throw new Error(`received mismatched marker: ${JSON.stringify(eventData)}`)
+            }
 
-              const eventData = frame.event.data ?? {}
-              if (frame.event.eventid !== eventid) {
-                throw new Error(`received mismatched eventid: ${frame.event.eventid}`)
-              }
-              if (eventData.marker !== marker) {
-                throw new Error(`received mismatched marker: ${JSON.stringify(eventData)}`)
-              }
-
-              return {
-                eventid,
-                connectionId: ack.connection_id,
-                sourceNode: frame.event.source_node,
-                ingressNode: frame.event.ingress_node ?? null,
-              }
+            return {
+              eventid,
+              sourceNode: event.source_node,
+              sourcePid: event.source_pid,
+              ingressNode: event.ingress_node ?? null,
+              timestamp: event.timestamp,
             }
           } finally {
-            await stream.close()
+            await reader.close()
           }
+        },
+      },
+    ],
+  },
+  {
+    id: 'service_clients',
+    title: 'Service clients',
+    titleKey: 'tests.service_clients.title',
+    cases: [
+      {
+        name: 'WorkflowClient.listDefinitions',
+        run: async ({ sdk, userId, appId }) => {
+          const definitions = await sdk.getWorkflowClient().listDefinitions({
+            owner: { user_id: userId, app_id: appId },
+          })
+          return { definitions: definitions.length }
+        },
+      },
+      {
+        name: 'AiccClient.policyStatus',
+        run: async ({ sdk }) => {
+          const status = await sdk.getAiccClient().policyStatus({})
+          if (typeof status.user_id !== 'string' || !Array.isArray(status.limits)) {
+            throw new Error('policy.status returned no user or limit list')
+          }
+          return { user_id: status.user_id, limits: status.limits.length }
+        },
+      },
+      {
+        name: 'MsgCenterClient rejects an ungranted owner inbox read',
+        run: async ({ sdk, userId }) => {
+          const mailbox = mailboxAddress(bns.didBnsFromName(userId))
+          const resource = mailboxResource(mailbox, 'INBOX')
+          try {
+            await sdk.getMsgCenterClient().peekBox({
+              mailbox,
+              box_kind: 'INBOX',
+              limit: 1,
+              with_object: false,
+            })
+          } catch (error) {
+            if (
+              error instanceof Error
+              && error.message.startsWith('RPC call error: No permission:')
+              && error.message.includes(`resource:${resource},action:read`)
+            ) {
+              return { mailbox, resource, access: 'denied' }
+            }
+            throw error
+          }
+          throw new Error('sys_test has no MsgCenter grant but could read the owner inbox')
+        },
+      },
+      {
+        name: 'RepoClient.stat',
+        run: async ({ sdk }) => {
+          const stat = await sdk.getRepoClient().stat()
+          return { stat }
+        },
+      },
+      {
+        name: 'MsgQueueClient create/post/stat/delete lifecycle',
+        run: async ({ sdk, userId, appId }) => {
+          const client = sdk.getMsgQueueClient()
+          const owner = bns.didBnsFromName(userId)
+          const queueName = `sys-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+          const queueUrn = await client.createQueue(queueName, appId, owner)
+          try {
+            const msgIndex = await client.postMessage(queueUrn, {
+              index: 0,
+              created_at: Date.now(),
+              payload: Array.from(new TextEncoder().encode('sys_test')),
+              headers: { source: 'sys_test_web' },
+            })
+            const stats = await client.getQueueStats(queueUrn)
+            if (stats.message_count < 1) {
+              throw new Error(`expected at least one queued message, got ${stats.message_count}`)
+            }
+            return { queueUrn, msgIndex, stats }
+          } finally {
+            await client.deleteQueue(queueUrn)
+          }
+        },
+      },
+    ],
+  },
+  {
+    id: 'sdk_utilities',
+    title: 'BNS and SN utilities',
+    titleKey: 'tests.sdk_utilities.title',
+    cases: [
+      {
+        name: 'BNS name/DID canonical round trip',
+        run: async ({ userId }) => {
+          const canonicalName = bns.canonicalBnsName(userId)
+          const did = bns.didBnsFromName(canonicalName)
+          const roundTripName = bns.nameFromDidBns(did)
+          if (roundTripName !== canonicalName) {
+            throw new Error(`BNS round trip mismatch: ${roundTripName}`)
+          }
+          return { canonicalName, did }
+        },
+      },
+      {
+        name: 'SN URL and region normalization',
+        run: async () => {
+          const authUrl = sn.normalizeSnUrl('https://sn.example', 'auth')
+          const region = sn.normalizeSnRegionIdHint('  US__West / 2  ')
+          if (authUrl !== 'https://sn.example/kapi/sn/auth' || region !== 'us-west-2') {
+            throw new Error(`unexpected SN normalization: ${authUrl}, ${region}`)
+          }
+          return { authUrl, region }
+        },
+      },
+    ],
+  },
+  {
+    id: 'rdb',
+    title: 'Managed SQLite transactions (#880)',
+    titleKey: 'tests.rdb.title',
+    backendOnly: true,
+    cases: [],
+  },
+  {
+    id: 'bucket',
+    title: 'App object bucket smoke test',
+    titleKey: 'tests.bucket.title',
+    cases: [
+      {
+        name: 'putBytes → objectUrl → bucket.delete',
+        run: async ({ sdk, userId, appId }) => {
+          const client = sdk.getBucketClient()
+          const bucketId = bucket.userBucketId(appId, userId, SMOKE_BUCKET)
+          const key = smokeKey('put')
+          const body = `sys_test putBytes ${key}`
+          const put = await client.putBytes(bucketId, key, body, { contentType: 'text/plain', if_none_match: '*' })
+          try {
+            const read = await readObjectUrl(client, bucketId, key)
+            if (read.text !== body) throw new Error(`objectUrl returned ${JSON.stringify(read.text.slice(0, 80))}`)
+            return { bucketId, key, objId: put.obj_id, version: put.version, url: read.url, deleted: await deleteAndConfirm(client, bucketId, key) }
+          } catch (error) {
+            await client.delete(bucketId, key).catch(() => undefined)
+            throw error
+          }
+        },
+      },
+      {
+        name: 'ndm.importFiles + ensureUploaded({ bind }) → objectUrl → bucket.delete',
+        run: async ({ sdk, userId, appId }) => {
+          const client = sdk.getBucketClient()
+          const bucketId = bucket.userBucketId(appId, userId, SMOKE_BUCKET)
+          const key = smokeKey('upload')
+          const body = `sys_test upload direct to bucket ${key}`
+          const snapshot = await ndm.importFiles([new File([body], key.split('/').pop()!, { type: 'text/plain' })], { mode: 'single_file' })
+          try {
+            const status = await ndm.ensureUploaded(snapshot.sessionId, { bind: { bucketId, key, contentType: 'text/plain', ifNoneMatch: '*' } })
+            if (!status.binding || status.binding.key !== key) throw new Error(`finalize did not bind ${key}: ${JSON.stringify(status.binding)}`)
+            const read = await readObjectUrl(client, bucketId, key)
+            if (read.text !== body) throw new Error(`objectUrl returned ${JSON.stringify(read.text.slice(0, 80))}`)
+            return { bucketId, key, binding: status.binding, url: read.url, deleted: await deleteAndConfirm(client, bucketId, key) }
+          } catch (error) {
+            await client.delete(bucketId, key).catch(() => undefined)
+            throw error
+          } finally {
+            ndm.releaseImportSession(snapshot.sessionId)
+          }
+        },
+      },
+    ],
+  },
+  {
+    id: 'ndm_proxy',
+    title: 'NDM proxy',
+    titleKey: 'tests.ndm_proxy.title',
+    cases: [
+      {
+        name: 'ndm_proxy.outboxCount',
+        run: async ({ sdk }) => {
+          try {
+            await ndm_proxy.outboxCount()
+          } catch (error) {
+            if (
+              sdk.getRuntimeType() === 'Browser'
+              && error instanceof ndm_proxy.NdmProxyError
+              && error.code === 'PROXY_API_NOT_SUPPORTED_IN_RUNTIME'
+            ) {
+              return { supported: false, errorCode: error.code }
+            }
+            throw error
+          }
+          throw new Error('ndm_proxy unexpectedly allowed access in Browser runtime')
         },
       },
     ],

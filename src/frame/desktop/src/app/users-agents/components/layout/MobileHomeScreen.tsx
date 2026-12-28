@@ -1,26 +1,30 @@
 /* ── Users & Agents – mobile first screen (full-width card layout) ── */
 
-import { Plus, UserPlus, Server, MessageSquare, Crown, User } from 'lucide-react'
-import { IconButton } from '@mui/material'
+import { useMemo, type ReactNode } from 'react'
+import { Server, MessageSquare, Crown, User } from 'lucide-react'
+import { Chip } from '@mui/material'
+import type { HeaderMenuItem } from 'buckyos/app-frame'
 import { EntityAvatar } from '../shared/EntityAvatar'
-import { CollectionCard } from '../cards/CollectionCard'
+import { entityFilterOptions, filterInternalEntities, getInternalEntities, type InternalEntityFilter } from '../shared/entityFilters'
+import { useMobileHeader, useWindowMenu } from '../../../../desktop/windows/MobileNavContext'
+import { ManagementNav } from './ManagementNav'
 import {
   useSelf,
-  useAgent,
+  useAgents,
   useLocalUsers,
   useEntityGroups,
-  useCollections,
-  useUsersAgentsStore,
 } from '../../hooks/use-users-agents-store'
-import type { SidebarSelection } from '../../mock/types'
-import type { AnyEntity, LocalUserEntity, AgentEntity, SelfEntity, EntityGroupEntity } from '../../mock/types'
+import type { SidebarSelection } from '../../datamodel/types'
+import type { AnyEntity, LocalUserEntity, AgentEntity, SelfEntity, EntityGroupEntity } from '../../datamodel/types'
+import { useI18n } from '../../../../i18n/provider'
+import { agentStatusLabelKey } from '../shared/agentLabels'
 
 /* ── Role icons & colors ── */
 
-const roleConfig: Record<string, { icon: typeof Crown; label: string; color: string }> = {
-  admin: { icon: Crown, label: 'Admin', color: 'var(--cp-warning)' },
-  member: { icon: User, label: 'Member', color: 'var(--cp-accent)' },
-  guest: { icon: User, label: 'Guest', color: 'var(--cp-muted)' },
+const roleConfig: Record<string, { icon: typeof Crown; labelKey: string; color: string }> = {
+  admin: { icon: Crown, labelKey: 'usersAgents.role.admin', color: 'var(--cp-warning)' },
+  user: { icon: User, labelKey: 'usersAgents.role.user', color: 'var(--cp-accent)' },
+  limited: { icon: User, labelKey: 'usersAgents.role.limited', color: 'var(--cp-muted)' },
 }
 
 /* ── ID Badge Card (for self / local-user / agent) ── */
@@ -34,6 +38,7 @@ function BadgeCard({
   isActive: boolean
   onClick: () => void
 }) {
+  const { t } = useI18n()
   const isSelf = entity.kind === 'self'
   const isAgent = entity.kind === 'agent'
   const isLocalUser = entity.kind === 'local-user'
@@ -52,9 +57,9 @@ function BadgeCard({
 
   // Badge label
   const badgeLabel =
-    isSelf ? 'Owner' :
-    isAgent ? (entity as AgentEntity).agentType :
-    roleConfig[(entity as LocalUserEntity).role]?.label ?? 'User'
+    isSelf ? t(`usersAgents.role.${entity.role}`) :
+    isAgent ? t('usersAgents.kind.agent') :
+    t(roleConfig[(entity as LocalUserEntity).role]?.labelKey ?? 'usersAgents.role.user')
 
   const badgeColor =
     isSelf ? 'var(--cp-accent)' :
@@ -64,8 +69,8 @@ function BadgeCard({
   // Subtitle
   const subtitle =
     isSelf ? (entity as SelfEntity).bio ?? '' :
-    isAgent ? `v${(entity as AgentEntity).version} · ${(entity as AgentEntity).status}` :
-    `${(entity as LocalUserEntity).storageUsed} / ${(entity as LocalUserEntity).storageQuota}`
+    isAgent ? `@${(entity as AgentEntity).name} · ${t(agentStatusLabelKey((entity as AgentEntity).status))}` :
+    `${(entity as LocalUserEntity).source === 'primary-did' ? 'BNS / DID' : t('usersAgents.source.local')} · ${t(`usersAgents.userStatus.${(entity as LocalUserEntity).status}`)}`
 
   return (
     <button
@@ -156,6 +161,7 @@ function ServerCard({
   isActive: boolean
   onClick: () => void
 }) {
+  const { t } = useI18n()
   return (
     <button
       type="button"
@@ -232,7 +238,7 @@ function ServerCard({
             className="text-[10px] font-medium"
             style={{ color: 'var(--cp-muted)' }}
           >
-            {group.memberCount} members
+            {t('usersAgents.group.members', undefined, { count: group.memberCount })}
           </span>
 
           {/* badges */}
@@ -245,7 +251,7 @@ function ServerCard({
                   color: 'var(--cp-success)',
                 }}
               >
-                Hosted
+                {t('usersAgents.group.hosted')}
               </span>
             )}
             {group.canMessage && (
@@ -267,83 +273,117 @@ interface MobileHomeScreenProps {
   selection: SidebarSelection | null
   onSelect: (sel: SidebarSelection) => void
   onAddUser?: () => void
-  onRenameCollection?: (id: string, currentName: string) => void
-  onDeleteCollection?: (id: string) => void
+  /** An account that may not create Agents is told so when it asks. */
+  onAddAgent?: () => void
+  /** The search is the title row's; the shell keeps it while a page is open. */
+  query: string
+  onQueryChange: (query: string) => void
+  filter: InternalEntityFilter
+  onFilterChange: (filter: InternalEntityFilter) => void
+  /** Shown at the top of the list. */
+  notice?: ReactNode
+  /** The screen's scroller (the window's main one). */
+  scrollRef?: (element: HTMLElement | null) => void
 }
 
 export function MobileHomeScreen({
   selection,
   onSelect,
   onAddUser,
-  onRenameCollection,
-  onDeleteCollection,
+  onAddAgent,
+  query,
+  onQueryChange,
+  filter,
+  onFilterChange,
+  notice,
+  scrollRef,
 }: MobileHomeScreenProps) {
+  const { t } = useI18n()
+  // The title row holds the search; Add Agent and Add User are in its "more" menu.
+  useMobileHeader({ search: { placeholder: t('usersAgents.searchPlaceholder'), value: query } }, (event) => {
+    if (event.kind === 'search') onQueryChange(event.value ?? '')
+  })
+  const menu: HeaderMenuItem[] = []
+  if (onAddAgent) menu.push({ id: 'add-agent', label: t('usersAgents.addAgent'), icon: 'add' })
+  if (onAddUser) menu.push({ id: 'add-user', label: t('usersAgents.addUser'), icon: 'add' })
+  useWindowMenu(menu, (id) => {
+    if (id === 'add-agent') onAddAgent?.()
+    else if (id === 'add-user') onAddUser?.()
+  })
   const self = useSelf()
-  const agent = useAgent()
+  const agents = useAgents()
   const localUsers = useLocalUsers()
   const entityGroups = useEntityGroups()
-  const collections = useCollections()
-  const store = useUsersAgentsStore()
 
   const isEntityActive = (id: string) =>
-    selection?.kind === 'entity' && selection.entityId === id
+    selection?.kind === 'entity' ? selection.entityId === id : selection?.kind === 'self' && id === self.id
 
-  const isCollectionActive = (id: string) =>
-    selection?.kind === 'collection' && selection.collectionId === id
-
-  const handleNewCollection = () => {
-    const col = store.addCollection('New Collection')
-    onSelect({ kind: 'collection', collectionId: col.id })
-  }
-
-  const hostedGroups = entityGroups.filter((g) => g.isHostedBySelf)
+  const filteredEntities = useMemo(
+    () => filterInternalEntities(getInternalEntities(self, agents, localUsers, entityGroups), query, filter),
+    [agents, entityGroups, filter, localUsers, query, self],
+  )
+  const identityEntities = filteredEntities.filter((entity) => entity.kind !== 'entity-group')
+  const hostedGroups = filteredEntities.filter((entity) => entity.kind === 'entity-group') as EntityGroupEntity[]
+  const hasMatches = filteredEntities.length > 0
 
   return (
     <div
+      ref={scrollRef}
       className="flex flex-col h-full w-full overflow-y-auto desktop-scrollbar"
       style={{ background: 'var(--cp-bg)' }}
+      data-testid="users-agents-mobile-home"
     >
-      <div className="px-4 pt-4 pb-6 space-y-5">
-        {/* ── Section: Entities (ID badge grid) ── */}
+      {/* Below the floating title row; the list scrolls under it. */}
+      <div className="px-4 pb-6 space-y-5" style={{ paddingTop: 'calc(var(--buckyos-inset-top, 0px) + 8px)' }}>
+        {notice}
         <div>
-          <div className="flex items-center justify-between mb-2.5">
+          <div className="mb-2.5">
             <span
               className="text-[11px] font-semibold uppercase tracking-[0.18em]"
               style={{ color: 'var(--cp-muted)' }}
+              data-testid="users-agents-internal-label"
             >
-              Entities
+              <span>{t('usersAgents.internalEntities')}</span> <span className="ua-directory-count">{filteredEntities.length}</span>
             </span>
-            {onAddUser && (
-              <IconButton size="small" onClick={onAddUser} aria-label="Add user">
-                <UserPlus size={14} />
-              </IconButton>
-            )}
           </div>
 
-          {/* badge card grid – 3 columns, fill width */}
-          <div className="grid grid-cols-3 gap-2.5">
-            <BadgeCard
-              entity={self}
-              isActive={isEntityActive(self.id)}
-              onClick={() => onSelect({ kind: 'entity', entityId: self.id })}
-            />
-            <BadgeCard
-              entity={agent}
-              isActive={isEntityActive(agent.id)}
-              onClick={() => onSelect({ kind: 'entity', entityId: agent.id })}
-            />
-            {localUsers.map((u) => (
-              <BadgeCard
-                key={u.id}
-                entity={u}
-                isActive={isEntityActive(u.id)}
-                onClick={() => onSelect({ kind: 'entity', entityId: u.id })}
+          <div className="mb-3 flex flex-wrap gap-1" role="group" aria-label={t('usersAgents.searchOrFilter')} data-testid="users-agents-filters">
+            {entityFilterOptions.map((item) => (
+              <Chip
+                key={item.value}
+                label={t(item.labelKey)}
+                size="small"
+                variant={filter === item.value ? 'filled' : 'outlined'}
+                onClick={() => onFilterChange(item.value)}
               />
             ))}
           </div>
+
+          {identityEntities.length > 0 && (
+            <div className="grid grid-cols-2 gap-2.5 min-[390px]:grid-cols-3">
+              {identityEntities.map((entity) => (
+                <BadgeCard
+                  key={entity.id}
+                  entity={entity}
+                  isActive={isEntityActive(entity.id)}
+                  onClick={() => onSelect({ kind: 'entity', entityId: entity.id })}
+                />
+              ))}
+            </div>
+          )}
+
+          {!hasMatches && (
+            <div className="rounded-[16px] px-4 py-8 text-center text-sm" style={{
+              color: 'var(--cp-muted)',
+              border: '1px solid color-mix(in srgb, var(--cp-border) 50%, transparent)',
+            }}>
+              {t('usersAgents.noMatch')}
+            </div>
+          )}
         </div>
 
-        {/* ── Section: Hosted Servers ── */}
+        <ManagementNav selection={selection} onSelect={onSelect} />
+
         {hostedGroups.length > 0 && (
           <div>
             <div className="flex items-center justify-between mb-2.5">
@@ -351,7 +391,7 @@ export function MobileHomeScreen({
                 className="text-[11px] font-semibold uppercase tracking-[0.18em]"
                 style={{ color: 'var(--cp-muted)' }}
               >
-                Hosted Servers
+                {t('usersAgents.selfHostedGroups')}
               </span>
             </div>
 
@@ -367,42 +407,6 @@ export function MobileHomeScreen({
             </div>
           </div>
         )}
-
-        {/* divider */}
-        <div
-          style={{
-            height: 1,
-            background: 'color-mix(in srgb, var(--cp-border) 50%, transparent)',
-          }}
-        />
-
-        {/* ── Section: Collections ── */}
-        <div>
-          <div className="flex items-center justify-between mb-2.5">
-            <span
-              className="text-[11px] font-semibold uppercase tracking-[0.18em]"
-              style={{ color: 'var(--cp-muted)' }}
-            >
-              Collections
-            </span>
-            <IconButton size="small" onClick={handleNewCollection} aria-label="New collection">
-              <Plus size={14} />
-            </IconButton>
-          </div>
-
-          <div className="space-y-0.5">
-            {collections.map((col) => (
-              <CollectionCard
-                key={col.id}
-                collection={col}
-                isActive={isCollectionActive(col.id)}
-                onClick={() => onSelect({ kind: 'collection', collectionId: col.id })}
-                onRename={!col.isBuiltIn && onRenameCollection ? () => onRenameCollection(col.id, col.name) : undefined}
-                onDelete={!col.isBuiltIn && onDeleteCollection ? () => onDeleteCollection(col.id) : undefined}
-              />
-            ))}
-          </div>
-        </div>
       </div>
     </div>
   )

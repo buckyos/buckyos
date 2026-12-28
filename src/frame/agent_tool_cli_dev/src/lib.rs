@@ -6,75 +6,68 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use buckyos_api::{
-    get_buckyos_api_runtime, init_buckyos_api_runtime, load_app_identity_from_env,
-    parse_typed_task_data, BuckyOSRuntimeType, Task, TaskDataType, TaskManagerClient, TaskStatus,
-    ToolExecBashTaskData, TypedTaskData,
+    get_buckyos_api_runtime, load_app_identity_from_env,
+    parse_typed_task_data, CommitResultReq, FailTaskReq, RunnerWriteEnvelope,
+    Task, TaskDataType, TaskError, TaskManagerClient, TaskOutcome, TaskPhase, ToolShellTaskData,
+    TypedTaskData,
 };
 use kRPC::kRPC;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use tokio::fs;
 use tokio::io::{self, AsyncReadExt};
-use tokio::process::Command;
 
-use agent_tool::agent_memory::{AgentMemory, AgentMemoryConfig, AgentMemoryError, LoadOptions};
-use agent_tool::agent_notebook::{
-    self as nb, AgentNotebook, AgentNotebookConfig, AppendItemRemarkInput, AppendNoteInput,
-    BuildHintsInput, BuildRegistryContextInput, BuildSystemContextInput, Confidence,
-    CreateOrUpdateNotebookInput, ListItemRemarksInput, ListNotebooksInput, MarkNoteStatusInput,
-    NotebookError, NotebookItemStatus, NotebookKind, NotebookReadResult, PromoteToSystemInput,
-    PromoteToSystemResult, ReadNotebookInput, RemoveItemRemarkInput, WriteReason,
+use agent_did_object_lib::{
+    AgentDIDObjectRuntime, ObjectRouteConfig, ObjectUrlReader, XCallInput as ObjectXCallInput,
 };
-use agent_tool::llm_tool_carft::{self, CommandNotFoundRequest};
+use agent_tool::agent_memory::{
+    AddObservationOp, AgentMemory, AgentMemoryConfig, AgentMemoryError, FlatSetOp, LoadOptions,
+    ObjectAliasInput, OccasionAddInput, ReinforceObjectWeightOp, SetStatusOp, SourceRef,
+    UpsertObjectOp, UpsertRelationOp,
+};
 use agent_tool::{
     cli_error_result, cli_exit_code_for_error, cli_result_from_tool_result, cli_success_result,
-    normalize_abs_path, now_ms, render_cli_output, session_record_path, AgentToolError,
-    AgentToolManager, AgentToolPendingReason, AgentToolResult, AgentToolStatus, BindWorkspaceTool,
-    CliRunOutput, CreateWorkspaceTool, DcrontabTool, EditFileTool, FileToolConfig, GetSessionTool,
-    GlobTool, GrepTool, NoopFileWriteAudit, ReadFileTool, RuntimeContext, SessionRuntimeContext,
-    SessionViewBackend, TodoTool, TodoToolConfig, WorkspaceToolBackend, WriteFileTool,
+    normalize_abs_path, render_cli_output, session_record_path, AgentToolError,
+    AgentToolManager, AgentToolPendingReason, AgentToolResult, AgentToolStatus, CliRunOutput,
+    DcrontabTool, EditFileTool, FileToolConfig, GetSessionTool, GlobTool, GrepTool,
+    NoopFileWriteAudit, ReadFileTool, RuntimeContext, SessionRuntimeContext, SessionViewBackend,
+    WriteFileTool, DEFAULT_READ_TOKEN_LIMIT,
 };
 use agent_tool::{llm_explore, llm_understand_media, run_local_llm};
 
 const TOOL_CHECK_TASK: &str = "check_task";
 const TOOL_CANCEL_TASK: &str = "cancel_task";
 const TOOL_FINISH_TASK: &str = "finish_task";
+const TOOL_READ_OBJECT: &str = "read";
+const TOOL_XCALL: &str = "xcall";
+const XCALL_USAGE: &str = "xcall <alias-or-object-url> <action> [--params <json>] [key=value ...] [--idempotency-key <key>] [--confirm-token <token>] [--trace-id <id>] [--config <route.toml>]";
 const TOOL_AGENT_MEMORY: &str = "agent-memory";
 const TOOL_AGENT_MEMORY_SNAKE: &str = "agent_memory";
-const TOOL_AGENT_NOTEBOOK: &str = "agent-notebook";
-const TOOL_AGENT_NOTEBOOK_SNAKE: &str = "agent_notebook";
-const TOOL_NAMES: [&str; 17] = [
+const TOOL_NAMES: [&str; 14] = [
     "Glob",
     "Grep",
     "dcrontab",
+    TOOL_READ_OBJECT,
+    TOOL_XCALL,
     "read_file",
     "write_file",
     "edit_file",
-    "todo",
     "get_session",
-    "create_workspace",
-    "bind_workspace",
     TOOL_AGENT_MEMORY,
     TOOL_AGENT_MEMORY_SNAKE,
-    TOOL_AGENT_NOTEBOOK,
-    TOOL_AGENT_NOTEBOOK_SNAKE,
     TOOL_CHECK_TASK,
     TOOL_CANCEL_TASK,
     TOOL_FINISH_TASK,
 ];
 const AGENT_MEMORY_ROOT_ENV: &str = "AGENT_MEMORY_ROOT";
 const AGENT_MEMORY_DIR_NAME: &str = "memory";
-const AGENT_NOTEBOOK_ROOT_ENV: &str = "AGENT_NOTEBOOK_ROOT";
-const AGENT_NOTEBOOK_DIR_NAME: &str = "notebook";
 const EXIT_SUCCESS: i32 = agent_tool::CLI_EXIT_SUCCESS;
-const COMMAND_NOT_FOUND_PROXY: &str = agent_tool::CLI_COMMAND_NOT_FOUND_SUBCOMMAND;
 const MAIN_BINARY_NAME: &str = "agent_tool";
 const DEFAULT_AGENT_NAME: &str = "did:opendan:cli";
 const DEFAULT_WAKEUP_ID: &str = "cli-wakeup";
 const DEFAULT_BEHAVIOR: &str = "cli";
 const SESSION_RECORD_FILE: &str = "session.json";
-const SESSION_WORKSPACE_BINDINGS_REL_PATH: &str = "workspaces/session_workspace_bindings.json";
-const WORKSPACE_INDEX_FILE: &str = "index.json";
+const OBJECT_ROUTE_CONFIG_ENV: &str = "AGENT_DID_OBJECT_ROUTE_CONFIG";
+const OPENDAN_OBJECT_ROUTE_CONFIG_ENV: &str = "OPENDAN_AGENT_OBJECT_ROUTE_CONFIG";
 
 #[derive(Clone, Debug)]
 struct CliRuntimeEnv {
@@ -110,9 +103,10 @@ impl CliRuntimeEnv {
                 trace_id,
                 agent_name,
                 behavior: DEFAULT_BEHAVIOR.to_string(),
-                step_idx: 0,
+                tool_call_index: 0,
                 wakeup_id: DEFAULT_WAKEUP_ID.to_string(),
                 session_id,
+                read_token_limit: DEFAULT_READ_TOKEN_LIMIT,
             },
         })
     }
@@ -151,10 +145,6 @@ fn resolve_runtime_agent_name(runtime_context: &RuntimeContext) -> Result<String
 /// `finish_task`) stay as variants because they don't live in the tool registry.
 #[derive(Clone, Debug)]
 enum ParsedCommand {
-    CommandNotFound {
-        command: Option<String>,
-        argv: Vec<String>,
-    },
     Help {
         tool_name: Option<String>,
     },
@@ -162,28 +152,29 @@ enum ParsedCommand {
         tool_name: String,
         raw_tokens: Vec<String>,
     },
+    ObjectXCall {
+        tool_name: String,
+        route_config_path: Option<PathBuf>,
+        input: ObjectXCallInput,
+    },
     CheckTask {
         tool_name: String,
-        task_id: i64,
+        task_id: String,
     },
     CancelTask {
         tool_name: String,
-        task_id: i64,
+        task_id: String,
         recursive: bool,
     },
     FinishTask {
         tool_name: String,
-        task_id: i64,
+        task_id: String,
         outcome: FinishTaskOutcome,
         message: Option<String>,
     },
     AgentMemory {
         tool_name: String,
         invocation: AgentMemoryInvocation,
-    },
-    AgentNotebook {
-        tool_name: String,
-        invocation: AgentNotebookInvocation,
     },
 }
 
@@ -193,8 +184,8 @@ enum FinishTaskOutcome {
     Failed,
 }
 
-/// Parsed `agent-memory` command before execution. Mirrors §3.1/§4.x of the
-/// v2.8 contract. `root_override` is the resolved `--root` / env / default.
+/// Parsed `agent-memory` command before execution. Mirrors the v2.10 Memory
+/// Graph CLI while preserving the old flat `set/get/list/load` forms.
 #[derive(Clone, Debug)]
 struct AgentMemoryInvocation {
     root_override: Option<PathBuf>,
@@ -205,25 +196,60 @@ struct AgentMemoryInvocation {
 #[derive(Clone, Debug)]
 enum AgentMemoryVerb {
     Init,
+    OccasionAdd {
+        occasion_type: String,
+        summary: String,
+        occurred_at: Option<String>,
+        source_ref: Option<SourceRef>,
+        tags: Vec<String>,
+    },
     Set {
         key: String,
         /// `Some` → content was passed as positional argv (form A).
         /// `None` → content must come from stdin (form B).
         content: Option<String>,
         reason: String,
+        entities: Vec<String>,
+        tags: Vec<String>,
     },
     Remove {
         key: String,
         reason: Option<String>,
     },
     Get {
-        key: String,
+        kind: Option<String>,
+        id: String,
     },
     List {
         prefix: Option<String>,
     },
+    ListObjects {
+        kind: Option<String>,
+    },
+    ObserveAdd {
+        occasion_id: String,
+        op: AddObservationOp,
+    },
+    ObjectUpsert {
+        occasion_id: String,
+        op: UpsertObjectOp,
+    },
+    ObjectReinforce {
+        occasion_id: String,
+        op: ReinforceObjectWeightOp,
+    },
+    Relate {
+        occasion_id: String,
+        op: UpsertRelationOp,
+    },
+    SetStatus {
+        occasion_id: String,
+        op: SetStatusOp,
+    },
     Load {
         tags: Vec<String>,
+        objects: Vec<String>,
+        aliases: Vec<String>,
         max_records: Option<usize>,
         max_bytes: Option<usize>,
     },
@@ -233,14 +259,35 @@ enum AgentMemoryVerb {
     Compact,
 }
 
+/// Run the `agent_tool` command line and exit with its status: the
+/// `agent_tool` binary, and the multi-call `opendan` executable when it is
+/// invoked under a name [`handles_invocation_name`] accepts (aios image).
+pub fn main() -> ! {
+    let rt = tokio::runtime::Runtime::new().expect("create tokio runtime");
+    let output = rt.block_on(run_process());
+    if !output.stdout.is_empty() {
+        print!("{}", output.stdout);
+    }
+    if !output.stderr.is_empty() {
+        eprint!("{}", output.stderr);
+    }
+    std::process::exit(output.exit_code);
+}
+
+/// Whether a process invoked as `name` (the file name of argv[0]) is this
+/// CLI: `agent_tool` itself or one of the tools it serves by name.
+pub fn handles_invocation_name(name: &str) -> bool {
+    name == MAIN_BINARY_NAME || is_tool_name(name)
+}
+
 pub async fn run_process() -> CliRunOutput {
     let args = env::args_os().collect::<Vec<_>>();
 
-    // `agent_tool run_local_llm ...` / `agent_tool llm_explore ...` 走独立的
+    // `agent_tool xllm ...` / `agent_tool llm_explore ...` 走独立的
     // dev/test 子命令，不经过 tool dispatcher（它们不是 AgentTool）。这里
     // 短路掉，让它们自己负责 stdout / stderr / exit code（直接 println /
     // eprintln，避免 buffer 大段 JSON）。
-    if args.get(1).and_then(|v| v.to_str()) == Some("run_local_llm") {
+    if args.get(1).and_then(|v| v.to_str()) == Some("xllm") {
         let sub_args: Vec<String> = args
             .iter()
             .skip(2)
@@ -268,12 +315,7 @@ pub async fn run_process() -> CliRunOutput {
         };
     }
 
-    if args.get(1).and_then(|v| v.to_str()) == Some("llm_understand_media") {
-        let sub_args: Vec<String> = args
-            .iter()
-            .skip(2)
-            .map(|v| v.to_string_lossy().into_owned())
-            .collect();
+    if let Some(sub_args) = llm_understand_media_args(&args) {
         let exit_code = llm_understand_media::run_subcommand(sub_args).await;
         return CliRunOutput {
             exit_code,
@@ -290,6 +332,17 @@ pub async fn run_process() -> CliRunOutput {
         }
     };
 
+    if let Some(raw) = human_xcall_args(&args, &env) {
+        let root = buckyos_kit::get_buckyos_root_dir();
+        let launcher = root.join("bin").join(if cfg!(windows) { "buckyos.cmd" } else { "buckyos" });
+        match tokio::process::Command::new(launcher).args(["obj","call"]).args(raw).status().await {
+            Ok(status) => return CliRunOutput{exit_code:status.code().unwrap_or(1),stdout:String::new(),stderr:String::new()},
+            Err(_) => return render_object_error_output(Some("xcall"),agent_did_object_lib::AgentDIDObjectError::Business{
+                code:"IDENTITY_UNAVAILABLE".into(),message:"cannot start the installed BuckyOS login client".into(),detail:Json::Null,
+            }),
+        }
+    }
+
     match execute(args, env, None).await {
         Ok(output) => output,
         Err(err) => {
@@ -299,29 +352,62 @@ pub async fn run_process() -> CliRunOutput {
     }
 }
 
+fn human_xcall_args<'a>(args: &'a [OsString], env: &CliRuntimeEnv) -> Option<&'a [OsString]> {
+    if env.has_agent_env
+        || std::env::var_os("BUCKYOS_APP_ID").is_some()
+        || (std::env::var_os("BUCKYOS_APPCLIENT_SESSION_TOKEN").is_some() && std::env::var_os("BUCKYOS_TOOL_ENDPOINT").is_some())
+    {
+        return None;
+    }
+    let name = Path::new(args.first()?).file_stem()?.to_str()?;
+    let raw = if name == "xcall" {
+        &args[1..]
+    } else if name == MAIN_BINARY_NAME && args.get(1).is_some_and(|s| s == "xcall") {
+        &args[2..]
+    } else {
+        return None;
+    };
+    if raw.is_empty()
+        || raw.iter().any(|arg|arg=="--help" || arg=="-h")
+    {
+        return None;
+    }
+    let profile_dir = std::env::var_os("BUCKYOS_TOOL_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(|home| PathBuf::from(home).join(".buckyos_tool"))
+        });
+    (profile_dir
+        .is_some_and(|dir| dir.join("config.json").is_file() || dir.join("profiles").is_dir())
+        || [
+            "BUCKYOS_TOOL_ZONE",
+            "BUCKYOS_TOOL_PROFILE",
+            "BUCKYOS_TOOL_IDENTITY",
+            "BUCKYOS_TOOL_ENDPOINT",
+        ]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some()))
+    .then_some(raw)
+}
+
 async fn execute(
     args: Vec<OsString>,
     env: CliRuntimeEnv,
     stdin_override: Option<String>,
 ) -> Result<CliRunOutput, AgentToolError> {
-    let parsed = parse_command(&args, &env.current_dir)?;
-    match parsed {
-        ParsedCommand::CommandNotFound { command, argv } => {
-            // Delegate to `llm_tool_carft` — the intent-engine-bypass scaffold.
-            // Today the scaffold's step 1 always skips (no behavior cfg toggle
-            // wired yet), so the visible behavior matches the old placeholder:
-            // exit 127 + a one-liner explaining why. Once behavior cfg can flip
-            // the bypass on, the same dispatch will start exercising step 2-4
-            // without further changes here.
-            let req = CommandNotFoundRequest {
-                command,
-                argv,
-                current_dir: env.current_dir.clone(),
-                agent_env_root: env.has_agent_env.then(|| env.agent_env_root.clone()),
-            };
-            let (result, exit_code) = llm_tool_carft::run_subcommand(req).await;
-            Ok(render_cli_output(&result, exit_code))
+    let parsed = match parse_command(&args, &env.current_dir) {
+        Ok(parsed) => parsed,
+        Err(err) if args.iter().take(2).any(|arg| {
+            Path::new(arg).file_stem().is_some_and(|name| name == "xcall")
+        }) => {
+            let mut result = cli_error_result(Some("xcall"), &err);
+            result.details = json!({"error": {"code": "INVALID_PARAMS", "message": err.to_string()}});
+            return Ok(render_cli_output(&result, cli_exit_code_for_error(&err)));
         }
+        Err(err) => return Err(err),
+    };
+    match parsed {
         ParsedCommand::Help { tool_name } => Ok(render_cli_output(
             &build_help_result(&env, tool_name.as_deref()).await,
             EXIT_SUCCESS,
@@ -330,6 +416,9 @@ async fn execute(
             tool_name,
             raw_tokens,
         } => {
+            if tool_name == TOOL_READ_OBJECT && raw_tokens.iter().any(|t| t.contains("://") && !t.contains("file://")) {
+                ensure_zone_runtime().await;
+            }
             let mgr = build_cli_tool_manager(&env).await?;
             let Some(tool) = mgr.get_any_tool(&tool_name) else {
                 return Err(AgentToolError::NotFound(tool_name));
@@ -352,9 +441,14 @@ async fn execute(
                 EXIT_SUCCESS,
             ))
         }
+        ParsedCommand::ObjectXCall {
+            tool_name,
+            route_config_path,
+            input,
+        } => dispatch_object_x_call(&env, &tool_name, route_config_path, input).await,
         ParsedCommand::CheckTask { tool_name, task_id } => {
             let task_mgr = build_task_manager_client(&env).await?;
-            let task = task_mgr.get_task(task_id).await.map_err(|err| {
+            let task = task_mgr.get_task(&task_id).await.map_err(|err| {
                 AgentToolError::ExecFailed(format!("get task `{task_id}` failed: {err}"))
             })?;
             Ok(render_cli_output(
@@ -366,31 +460,23 @@ async fn execute(
             tool_name,
             invocation,
         } => Ok(dispatch_agent_memory(&env, &tool_name, invocation, stdin_override).await),
-        ParsedCommand::AgentNotebook {
-            tool_name,
-            invocation,
-        } => Ok(dispatch_agent_notebook(&env, &tool_name, invocation, stdin_override).await),
         ParsedCommand::CancelTask {
             tool_name,
             task_id,
             recursive,
         } => {
             let task_mgr = build_task_manager_client(&env).await?;
-            let before = task_mgr.get_task(task_id).await.map_err(|err| {
-                AgentToolError::ExecFailed(format!("get task `{task_id}` failed: {err}"))
-            })?;
             task_mgr
-                .cancel_task(task_id, recursive)
+                .cancel_task(&task_id, recursive)
                 .await
                 .map_err(|err| {
                     AgentToolError::ExecFailed(format!("cancel task `{task_id}` failed: {err}"))
                 })?;
-            let interrupt_error = interrupt_task_if_supported(&before).await;
-            let after = task_mgr.get_task(task_id).await.map_err(|err| {
+            let after = task_mgr.get_task(&task_id).await.map_err(|err| {
                 AgentToolError::ExecFailed(format!("reload task `{task_id}` failed: {err}"))
             })?;
             Ok(render_cli_output(
-                &build_cancel_task_result(&tool_name, after, recursive, interrupt_error),
+                &build_cancel_task_result(&tool_name, after, recursive),
                 EXIT_SUCCESS,
             ))
         }
@@ -401,29 +487,47 @@ async fn execute(
             message,
         } => {
             let task_mgr = build_task_manager_client(&env).await?;
-            match outcome {
-                FinishTaskOutcome::Completed => {
-                    task_mgr
-                        .update_task(
-                            task_id,
-                            Some(TaskStatus::Completed),
-                            Some(100.0),
-                            message.clone(),
-                            None,
-                        )
-                        .await
-                }
-                FinishTaskOutcome::Failed => {
-                    let error_message = message
-                        .clone()
-                        .unwrap_or_else(|| "failed by finish_task".to_string());
-                    task_mgr.update_task_error(task_id, &error_message).await
-                }
-            }
-            .map_err(|err| {
-                AgentToolError::ExecFailed(format!("finish task `{task_id}` failed: {err}"))
+            let current = task_mgr.get_task(&task_id).await.map_err(|err| {
+                AgentToolError::ExecFailed(format!("get task `{task_id}` failed: {err}"))
             })?;
-            let task = task_mgr.get_task(task_id).await.map_err(|err| {
+            if !current.phase.is_terminal() {
+                match outcome {
+                    FinishTaskOutcome::Completed => {
+                        task_mgr
+                            .commit_result(CommitResultReq {
+                                task_id: current.task_id.clone(),
+                                result: serde_json::json!({
+                                    "message": message.clone(),
+                                    "finished_by": "finish_task",
+                                }),
+                                app_instance_id: None,
+                                runner_epoch: Some(current.runner_epoch),
+                                expected_revision: current.revision,
+                            })
+                            .await
+                    }
+                    FinishTaskOutcome::Failed => {
+                        let error_message = message
+                            .clone()
+                            .unwrap_or_else(|| "failed by finish_task".to_string());
+                        task_mgr
+                            .fail_task(FailTaskReq {
+                                envelope: RunnerWriteEnvelope {
+                                    task_id: current.task_id.clone(),
+                                    app_instance_id: None,
+                                    runner_epoch: current.runner_epoch,
+                                    expected_revision: current.revision,
+                                },
+                                error: TaskError::new("finish_task_failed", error_message),
+                            })
+                            .await
+                    }
+                }
+                .map_err(|err| {
+                    AgentToolError::ExecFailed(format!("finish task `{task_id}` failed: {err}"))
+                })?;
+            }
+            let task = task_mgr.get_task(&task_id).await.map_err(|err| {
                 AgentToolError::ExecFailed(format!("reload task `{task_id}` failed: {err}"))
             })?;
             Ok(render_cli_output(
@@ -464,6 +568,83 @@ async fn dispatch_tool(
     }
 }
 
+async fn dispatch_object_x_call(
+    env: &CliRuntimeEnv,
+    tool_name: &str,
+    route_config_path: Option<PathBuf>,
+    mut input: ObjectXCallInput,
+) -> Result<CliRunOutput, AgentToolError> {
+    if input.session_id.is_none() {
+        input.session_id = Some(env.call_ctx.session_id.clone());
+    }
+    if input.trace_id.is_none() {
+        input.trace_id = Some(env.call_ctx.trace_id.clone());
+    }
+    ensure_zone_runtime().await;
+    let runtime = build_object_runtime(env, route_config_path).await?;
+    match runtime.x_call_in(input, &env.current_dir).await {
+        Ok(result) => {
+            let exit_code = result.return_code.unwrap_or_else(|| {
+                if result.status == AgentToolStatus::Error {
+                    agent_tool::CLI_EXIT_ERROR
+                } else {
+                    EXIT_SUCCESS
+                }
+            });
+            Ok(render_cli_output(
+                &success_result(tool_name, result),
+                exit_code,
+            ))
+        }
+        Err(err) => Ok(render_object_error_output(Some(tool_name), err)),
+    }
+}
+
+/// Object URLs are read with this process's Zone identity (the session's token in an Agent's shell); without one
+/// the object library reports that there is no Zone here.
+async fn ensure_zone_runtime() {
+    if std::env::var_os("BUCKYOS_TOOL_ENDPOINT").is_none() {
+        let _ = agent_tool::xllm::ensure_buckyos_runtime().await;
+    }
+}
+
+async fn build_object_runtime(
+    env: &CliRuntimeEnv,
+    route_config_path: Option<PathBuf>,
+) -> Result<AgentDIDObjectRuntime, AgentToolError> {
+    let config = load_object_route_config(env, route_config_path).await?;
+    AgentDIDObjectRuntime::new(config).map_err(object_error_to_agent_tool_error)
+}
+
+async fn load_object_route_config(
+    env: &CliRuntimeEnv,
+    route_config_path: Option<PathBuf>,
+) -> Result<ObjectRouteConfig, AgentToolError> {
+    if let Some(path) = route_config_path.or_else(|| {
+        first_path_env(
+            &[OBJECT_ROUTE_CONFIG_ENV, OPENDAN_OBJECT_ROUTE_CONFIG_ENV],
+            &env.current_dir,
+        )
+    }) {
+        return ObjectRouteConfig::from_toml_file(&path)
+            .await
+            .map_err(object_error_to_agent_tool_error);
+    }
+    Ok(ObjectRouteConfig::builtin())
+}
+
+fn render_object_error_output(
+    tool_name: Option<&str>,
+    err: agent_did_object_lib::AgentDIDObjectError,
+) -> CliRunOutput {
+    let detail = err.detail();
+    let agent_err = object_error_to_agent_tool_error(err);
+    let exit_code = cli_exit_code_for_error(&agent_err);
+    let mut result = cli_error_result(tool_name, &agent_err);
+    result.details = json!({"error":detail});
+    render_cli_output(&result, exit_code)
+}
+
 async fn resolve_content_input(
     input: agent_tool::ContentInput,
     stdin_override: Option<String>,
@@ -485,6 +666,21 @@ async fn resolve_content_input(
     }
 }
 
+/// The arguments of `llm_understand_media` when this process runs it:
+/// `agent_tool llm_understand_media …`, or this program named
+/// `llm_understand_media` (the Windows session helper).
+fn llm_understand_media_args(args: &[OsString]) -> Option<Vec<String>> {
+    let invoked = args.first().and_then(|a| Path::new(a).file_stem()).and_then(|s| s.to_str());
+    let skip = if invoked == Some("llm_understand_media") {
+        1
+    } else if args.get(1).and_then(|v| v.to_str()) == Some("llm_understand_media") {
+        2
+    } else {
+        return None;
+    };
+    Some(args.iter().skip(skip).map(|v| v.to_string_lossy().into_owned()).collect())
+}
+
 fn parse_command(args: &[OsString], current_dir: &Path) -> Result<ParsedCommand, AgentToolError> {
     let argv0 = args
         .first()
@@ -499,22 +695,6 @@ fn parse_command(args: &[OsString], current_dir: &Path) -> Result<ParsedCommand,
 
     if is_tool_name(argv0) {
         return parse_tool_command(argv0.to_string(), &rest, current_dir);
-    }
-
-    if rest.first().map(|value| value.as_str()) == Some(COMMAND_NOT_FOUND_PROXY) {
-        let Some(tool_name) = rest.get(1) else {
-            return Ok(ParsedCommand::CommandNotFound {
-                command: None,
-                argv: vec![],
-            });
-        };
-        if !is_tool_name(tool_name) {
-            return Ok(ParsedCommand::CommandNotFound {
-                command: Some(tool_name.clone()),
-                argv: rest[1..].to_vec(),
-            });
-        }
-        return parse_tool_command(tool_name.to_string(), &rest[2..], current_dir);
     }
 
     if rest.is_empty() || matches!(rest[0].as_str(), "--help" | "-h" | "help") {
@@ -545,14 +725,12 @@ fn parse_tool_command(
     }
 
     match tool_name.as_str() {
+        TOOL_XCALL => parse_object_x_call_cli_command(tool_name, tokens, current_dir),
         TOOL_CHECK_TASK => parse_check_task_cli_command(tool_name, tokens),
         TOOL_CANCEL_TASK => parse_cancel_task_cli_command(tool_name, tokens),
         TOOL_FINISH_TASK => parse_finish_task_cli_command(tool_name, tokens),
         TOOL_AGENT_MEMORY | TOOL_AGENT_MEMORY_SNAKE => {
             parse_agent_memory_cli_command(tool_name, tokens)
-        }
-        TOOL_AGENT_NOTEBOOK | TOOL_AGENT_NOTEBOOK_SNAKE => {
-            parse_agent_notebook_cli_command(tool_name, tokens)
         }
         _ => {
             // All real tools defer their argv parsing to the registry's
@@ -565,6 +743,185 @@ fn parse_tool_command(
             })
         }
     }
+}
+
+fn parse_object_x_call_cli_command(
+    tool_name: String,
+    tokens: &[String],
+    current_dir: &Path,
+) -> Result<ParsedCommand, AgentToolError> {
+    let mut route_config_path = None;
+    let mut object = None;
+    let mut action = None;
+    let mut params = json!({});
+    let mut session_id = None;
+    let mut idempotency_key = None;
+    let mut confirm_token = None;
+    let mut trace_id = None;
+    let mut positionals = Vec::new();
+    let mut param_pairs = serde_json::Map::new();
+    let mut idx = 0usize;
+
+    while idx < tokens.len() {
+        let token = &tokens[idx];
+        match token.as_str() {
+            "--config" | "--route-config" => {
+                idx += 1;
+                let Some(path) = tokens.get(idx) else {
+                    return Err(with_tool_usage("missing route config path", &tool_name));
+                };
+                route_config_path = Some(resolve_cli_path(path, current_dir));
+            }
+            "--params" => {
+                idx += 1;
+                params = parse_json_arg(
+                    &required_token(tokens, idx, "--params", &tool_name)?,
+                    "--params",
+                    &tool_name,
+                )?;
+            }
+            "--session-id" => {
+                idx += 1;
+                session_id = Some(required_token(tokens, idx, "--session-id", &tool_name)?);
+            }
+            "--idempotency-key" => {
+                idx += 1;
+                idempotency_key = Some(required_token(
+                    tokens,
+                    idx,
+                    "--idempotency-key",
+                    &tool_name,
+                )?);
+            }
+            "--confirm-token" => {
+                idx += 1;
+                confirm_token = Some(required_token(tokens, idx, "--confirm-token", &tool_name)?);
+            }
+            "--trace-id" => {
+                idx += 1;
+                trace_id = Some(required_token(tokens, idx, "--trace-id", &tool_name)?);
+            }
+            _ if token.starts_with("--") => {
+                if let Some((key, value)) =
+                    token.strip_prefix("--").and_then(|arg| arg.split_once('='))
+                {
+                    match key {
+                        "config" | "route-config" => {
+                            route_config_path = Some(resolve_cli_path(value, current_dir));
+                        }
+                        "params" => {
+                            params = parse_json_arg(value, "--params", &tool_name)?;
+                        }
+                        "session_id" | "session-id" => session_id = Some(value.to_string()),
+                        "idempotency_key" | "idempotency-key" => {
+                            idempotency_key = Some(value.to_string())
+                        }
+                        "confirm_token" | "confirm-token" => {
+                            confirm_token = Some(value.to_string())
+                        }
+                        "trace_id" | "trace-id" => trace_id = Some(value.to_string()),
+                        key if !key.trim().is_empty() && !key.starts_with('-') => {
+                            param_pairs.insert(key.to_string(), parse_scalar_json_value(value));
+                        }
+                        _ => {
+                            return Err(with_tool_usage(
+                                format!("unsupported flag `{token}`"),
+                                &tool_name,
+                            ));
+                        }
+                    }
+                } else {
+                    return Err(with_tool_usage(
+                        format!("unsupported flag `{token}`"),
+                        &tool_name,
+                    ));
+                }
+            }
+            _ => {
+                let is_url = token.split_once("://").is_some_and(|(scheme, _)| {
+                    scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                        && scheme.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+                });
+                if is_url && positionals.is_empty() && object.is_none() {
+                    positionals.push(token.clone());
+                } else if let Some((key, value)) = token.split_once('=') {
+                    match key {
+                        "object" => object = Some(value.to_string()),
+                        "action" => action = Some(value.to_string()),
+                        "params" => params = parse_json_arg(value, "params", &tool_name)?,
+                        "session_id" | "session-id" => session_id = Some(value.to_string()),
+                        "idempotency_key" | "idempotency-key" => {
+                            idempotency_key = Some(value.to_string())
+                        }
+                        "confirm_token" | "confirm-token" => {
+                            confirm_token = Some(value.to_string())
+                        }
+                        "trace_id" | "trace-id" => trace_id = Some(value.to_string()),
+                        key => {
+                            param_pairs.insert(key.to_string(), parse_scalar_json_value(value));
+                        }
+                    }
+                } else {
+                    positionals.push(token.clone());
+                }
+            }
+        }
+        idx += 1;
+    }
+
+    if object.is_none() {
+        object = positionals.first().cloned();
+    }
+    if action.is_none() {
+        action = positionals.get(1).cloned();
+    }
+    if let Some(raw_params) = positionals.get(2) {
+        params = parse_json_arg(raw_params, "params", &tool_name)?;
+    }
+    if positionals.len() > 3 {
+        return Err(with_tool_usage(
+            format!(
+                "unexpected positional argument `{}`",
+                positionals.get(3).unwrap()
+            ),
+            &tool_name,
+        ));
+    }
+    if !param_pairs.is_empty() {
+        if params.as_object().is_some_and(|map| map.is_empty()) {
+            params = Json::Object(param_pairs);
+        } else if let Some(map) = params.as_object_mut() {
+            map.extend(param_pairs);
+        } else {
+            return Err(with_tool_usage(
+                "key=value params require object params",
+                &tool_name,
+            ));
+        }
+    }
+
+    let object = object
+        .map(|value| canonical_object_url_for_cli(&value, current_dir))
+        .transpose()?
+        .ok_or_else(|| with_tool_usage("missing object", &tool_name))?;
+    let action = action
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| with_tool_usage("missing action", &tool_name))?;
+
+    Ok(ParsedCommand::ObjectXCall {
+        tool_name,
+        route_config_path,
+        input: ObjectXCallInput {
+            object,
+            action,
+            params,
+            session_id,
+            idempotency_key,
+            confirm_token,
+            trace_id,
+        },
+    })
 }
 
 fn parse_check_task_cli_command(
@@ -681,12 +1038,12 @@ fn parse_finish_task_outcome(value: &str) -> Result<FinishTaskOutcome, AgentTool
     }
 }
 
-fn parse_task_id_arg(tokens: &[String], tool_name: &str) -> Result<i64, AgentToolError> {
+fn parse_task_id_arg(tokens: &[String], tool_name: &str) -> Result<String, AgentToolError> {
     if tokens.is_empty() {
         return Err(with_tool_usage("missing required arg `task_id`", tool_name));
     }
 
-    let mut task_id: Option<i64> = None;
+    let mut task_id: Option<String> = None;
     let mut idx = 0usize;
     while idx < tokens.len() {
         match tokens[idx].as_str() {
@@ -735,10 +1092,12 @@ fn parse_task_id_arg(tokens: &[String], tool_name: &str) -> Result<i64, AgentToo
     task_id.ok_or_else(|| with_tool_usage("missing required arg `task_id`", tool_name))
 }
 
-fn parse_task_id_value(raw: &str, tool_name: &str) -> Result<i64, AgentToolError> {
-    raw.trim()
-        .parse::<i64>()
-        .map_err(|_| with_tool_usage(format!("invalid task_id `{}`", raw.trim()), tool_name))
+fn parse_task_id_value(raw: &str, tool_name: &str) -> Result<String, AgentToolError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(with_tool_usage("invalid empty task_id", tool_name));
+    }
+    Ok(trimmed.to_string())
 }
 
 // =================================================================
@@ -746,7 +1105,7 @@ fn parse_task_id_value(raw: &str, tool_name: &str) -> Result<i64, AgentToolError
 // =================================================================
 
 const AGENT_MEMORY_USAGE: &str = "agent-memory [--root <path>] [--quiet] \
-<init|set|remove|get|list|load|verify|compact> [...]";
+<init|occasion|object|observe|relate|set-status|set|remove|get|list|load|verify|compact> [...]";
 
 fn agent_memory_invalid(message: impl Into<String>) -> AgentToolError {
     AgentToolError::InvalidArgs(format!("{}\nUsage: {}", message.into(), AGENT_MEMORY_USAGE))
@@ -795,6 +1154,11 @@ fn parse_agent_memory_cli_command(
 
     let verb = match verb_token.as_str() {
         "init" => parse_agent_memory_init(rest)?,
+        "occasion" => parse_agent_memory_occasion(rest)?,
+        "object" => parse_agent_memory_object(rest)?,
+        "observe" => parse_agent_memory_observe(rest)?,
+        "relate" => parse_agent_memory_relate(rest)?,
+        "set-status" => parse_agent_memory_set_status(rest)?,
         "set" => parse_agent_memory_set(rest)?,
         "remove" => parse_agent_memory_remove(rest)?,
         "get" => parse_agent_memory_get(rest)?,
@@ -827,9 +1191,325 @@ fn parse_agent_memory_init(rest: &[String]) -> Result<AgentMemoryVerb, AgentTool
     Ok(AgentMemoryVerb::Init)
 }
 
+fn parse_agent_memory_occasion(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
+    if rest.first().map(String::as_str) != Some("add") {
+        return Err(agent_memory_invalid("`occasion` expects subcommand `add`"));
+    }
+    let mut occasion_type: Option<String> = None;
+    let mut summary: Option<String> = None;
+    let mut occurred_at: Option<String> = None;
+    let mut source_ref: Option<SourceRef> = None;
+    let mut tags = Vec::new();
+    let mut idx = 1usize;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--type" => {
+                idx += 1;
+                occasion_type = Some(required_flag_value(rest, idx, "--type")?);
+            }
+            v if v.starts_with("--type=") => occasion_type = Some(v["--type=".len()..].to_string()),
+            "--summary" => {
+                idx += 1;
+                summary = Some(required_flag_value(rest, idx, "--summary")?);
+            }
+            v if v.starts_with("--summary=") => summary = Some(v["--summary=".len()..].to_string()),
+            "--occurred-at" => {
+                idx += 1;
+                occurred_at = Some(required_flag_value(rest, idx, "--occurred-at")?);
+            }
+            v if v.starts_with("--occurred-at=") => {
+                occurred_at = Some(v["--occurred-at=".len()..].to_string())
+            }
+            "--source" => {
+                idx += 1;
+                source_ref = Some(parse_source_ref(&required_flag_value(
+                    rest, idx, "--source",
+                )?)?);
+            }
+            v if v.starts_with("--source=") => {
+                source_ref = Some(parse_source_ref(&v["--source=".len()..])?)
+            }
+            "--tags" => {
+                idx += 1;
+                tags = split_csv(&required_flag_value(rest, idx, "--tags")?);
+            }
+            v if v.starts_with("--tags=") => tags = split_csv(&v["--tags=".len()..]),
+            v => {
+                return Err(agent_memory_invalid(format!(
+                    "unsupported argument `{v}` for `occasion add`"
+                )))
+            }
+        }
+        idx += 1;
+    }
+    Ok(AgentMemoryVerb::OccasionAdd {
+        occasion_type: occasion_type
+            .ok_or_else(|| agent_memory_invalid("`occasion add` requires `--type`"))?,
+        summary: summary
+            .ok_or_else(|| agent_memory_invalid("`occasion add` requires `--summary`"))?,
+        occurred_at,
+        source_ref,
+        tags,
+    })
+}
+
+fn parse_agent_memory_object(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
+    match rest.first().map(String::as_str) {
+        Some("upsert") => parse_agent_memory_object_upsert(&rest[1..]),
+        Some("reinforce") => parse_agent_memory_object_reinforce(&rest[1..]),
+        _ => Err(agent_memory_invalid(
+            "`object` expects subcommand `upsert` or `reinforce`",
+        )),
+    }
+}
+
+fn parse_agent_memory_object_upsert(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
+    let mut occasion_id = None;
+    let mut kind = None;
+    let mut name = None;
+    let mut object_id = None;
+    let mut aliases: Vec<ObjectAliasInput> = Vec::new();
+    let mut pending_alias: Option<String> = None;
+    let mut pending_alias_type: Option<String> = None;
+    let mut evidence = Vec::new();
+    let mut weight = None;
+    let mut confidence = None;
+    let mut idx = 0usize;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--occasion" => {
+                idx += 1;
+                occasion_id = Some(required_flag_value(rest, idx, "--occasion")?);
+            }
+            v if v.starts_with("--occasion=") => {
+                occasion_id = Some(v["--occasion=".len()..].to_string())
+            }
+            "--kind" => {
+                idx += 1;
+                kind = Some(required_flag_value(rest, idx, "--kind")?);
+            }
+            v if v.starts_with("--kind=") => kind = Some(v["--kind=".len()..].to_string()),
+            "--name" => {
+                idx += 1;
+                name = Some(required_flag_value(rest, idx, "--name")?);
+            }
+            v if v.starts_with("--name=") => name = Some(v["--name=".len()..].to_string()),
+            "--object" => {
+                idx += 1;
+                object_id = Some(required_flag_value(rest, idx, "--object")?);
+            }
+            v if v.starts_with("--object=") => object_id = Some(v["--object=".len()..].to_string()),
+            "--alias" => {
+                idx += 1;
+                pending_alias = Some(required_flag_value(rest, idx, "--alias")?);
+            }
+            v if v.starts_with("--alias=") => {
+                pending_alias = Some(v["--alias=".len()..].to_string())
+            }
+            "--alias-type" => {
+                idx += 1;
+                pending_alias_type = Some(required_flag_value(rest, idx, "--alias-type")?);
+            }
+            v if v.starts_with("--alias-type=") => {
+                pending_alias_type = Some(v["--alias-type=".len()..].to_string())
+            }
+            "--evidence" => {
+                idx += 1;
+                evidence = split_csv(&required_flag_value(rest, idx, "--evidence")?);
+            }
+            v if v.starts_with("--evidence=") => evidence = split_csv(&v["--evidence=".len()..]),
+            "--weight" => {
+                idx += 1;
+                weight = Some(parse_f64_flag(
+                    &required_flag_value(rest, idx, "--weight")?,
+                    "weight",
+                )?);
+            }
+            v if v.starts_with("--weight=") => {
+                weight = Some(parse_f64_flag(&v["--weight=".len()..], "weight")?)
+            }
+            "--confidence" => {
+                idx += 1;
+                confidence = Some(parse_f64_flag(
+                    &required_flag_value(rest, idx, "--confidence")?,
+                    "confidence",
+                )?);
+            }
+            v if v.starts_with("--confidence=") => {
+                confidence = Some(parse_f64_flag(&v["--confidence=".len()..], "confidence")?)
+            }
+            v => {
+                return Err(agent_memory_invalid(format!(
+                    "unsupported argument `{v}` for `object upsert`"
+                )))
+            }
+        }
+        idx += 1;
+    }
+    if let Some(alias) = pending_alias {
+        aliases.push(ObjectAliasInput {
+            alias,
+            alias_type: parse_memory_enum(pending_alias_type.as_deref().unwrap_or("name"))?,
+            confidence: confidence.unwrap_or(0.5),
+        });
+    }
+    Ok(AgentMemoryVerb::ObjectUpsert {
+        occasion_id: occasion_id
+            .ok_or_else(|| agent_memory_invalid("`object upsert` requires `--occasion`"))?,
+        op: UpsertObjectOp {
+            object_id,
+            kind: parse_memory_enum(
+                &kind.ok_or_else(|| agent_memory_invalid("`object upsert` requires `--kind`"))?,
+            )?,
+            canonical_name: name
+                .ok_or_else(|| agent_memory_invalid("`object upsert` requires `--name`"))?,
+            aliases,
+            evidence,
+            weight,
+            confidence: confidence
+                .ok_or_else(|| agent_memory_invalid("`object upsert` requires `--confidence`"))?,
+            merge_into: None,
+        },
+    })
+}
+
+fn parse_agent_memory_object_reinforce(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
+    let mut occasion_id = None;
+    let mut object_id = None;
+    let mut delta = None;
+    let mut evidence = Vec::new();
+    let mut reason = None;
+    let mut idx = 0usize;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--occasion" => {
+                idx += 1;
+                occasion_id = Some(required_flag_value(rest, idx, "--occasion")?);
+            }
+            v if v.starts_with("--occasion=") => {
+                occasion_id = Some(v["--occasion=".len()..].to_string())
+            }
+            "--object" => {
+                idx += 1;
+                object_id = Some(required_flag_value(rest, idx, "--object")?);
+            }
+            v if v.starts_with("--object=") => object_id = Some(v["--object=".len()..].to_string()),
+            "--delta" => {
+                idx += 1;
+                delta = Some(parse_f64_flag(
+                    &required_flag_value(rest, idx, "--delta")?,
+                    "delta",
+                )?);
+            }
+            v if v.starts_with("--delta=") => {
+                delta = Some(parse_f64_flag(&v["--delta=".len()..], "delta")?)
+            }
+            "--evidence" => {
+                idx += 1;
+                evidence = split_csv(&required_flag_value(rest, idx, "--evidence")?);
+            }
+            v if v.starts_with("--evidence=") => evidence = split_csv(&v["--evidence=".len()..]),
+            "--reason" => {
+                idx += 1;
+                reason = Some(required_flag_value(rest, idx, "--reason")?);
+            }
+            v if v.starts_with("--reason=") => reason = Some(v["--reason=".len()..].to_string()),
+            v => {
+                return Err(agent_memory_invalid(format!(
+                    "unsupported argument `{v}` for `object reinforce`"
+                )))
+            }
+        }
+        idx += 1;
+    }
+    Ok(AgentMemoryVerb::ObjectReinforce {
+        occasion_id: occasion_id
+            .ok_or_else(|| agent_memory_invalid("`object reinforce` requires `--occasion`"))?,
+        op: ReinforceObjectWeightOp {
+            object_id: object_id
+                .ok_or_else(|| agent_memory_invalid("`object reinforce` requires `--object`"))?,
+            delta: delta
+                .ok_or_else(|| agent_memory_invalid("`object reinforce` requires `--delta`"))?,
+            reason: reason
+                .ok_or_else(|| agent_memory_invalid("`object reinforce` requires `--reason`"))?,
+            evidence,
+        },
+    })
+}
+
+fn parse_agent_memory_observe(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
+    if rest.first().map(String::as_str) != Some("add") {
+        return Err(agent_memory_invalid("`observe` expects subcommand `add`"));
+    }
+    let mut occasion_id = None;
+    let mut kind = None;
+    let mut entities = Vec::new();
+    let mut confidence = None;
+    let mut content_parts = Vec::new();
+    let mut idx = 1usize;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--occasion" => {
+                idx += 1;
+                occasion_id = Some(required_flag_value(rest, idx, "--occasion")?);
+            }
+            v if v.starts_with("--occasion=") => {
+                occasion_id = Some(v["--occasion=".len()..].to_string())
+            }
+            "--kind" => {
+                idx += 1;
+                kind = Some(required_flag_value(rest, idx, "--kind")?);
+            }
+            v if v.starts_with("--kind=") => kind = Some(v["--kind=".len()..].to_string()),
+            "--entities" => {
+                idx += 1;
+                entities = split_csv(&required_flag_value(rest, idx, "--entities")?);
+            }
+            v if v.starts_with("--entities=") => entities = split_csv(&v["--entities=".len()..]),
+            "--confidence" => {
+                idx += 1;
+                confidence = Some(parse_f64_flag(
+                    &required_flag_value(rest, idx, "--confidence")?,
+                    "confidence",
+                )?);
+            }
+            v if v.starts_with("--confidence=") => {
+                confidence = Some(parse_f64_flag(&v["--confidence=".len()..], "confidence")?)
+            }
+            v if v.starts_with("--") => {
+                return Err(agent_memory_invalid(format!(
+                    "unsupported flag `{v}` for `observe add`"
+                )))
+            }
+            v => content_parts.push(v.to_string()),
+        }
+        idx += 1;
+    }
+    Ok(AgentMemoryVerb::ObserveAdd {
+        occasion_id: occasion_id
+            .ok_or_else(|| agent_memory_invalid("`observe add` requires `--occasion`"))?,
+        op: AddObservationOp {
+            observation_id: None,
+            kind: parse_memory_enum(
+                &kind.ok_or_else(|| agent_memory_invalid("`observe add` requires `--kind`"))?,
+            )?,
+            entities,
+            content: content_parts.join(" "),
+            source_excerpt: None,
+            source_ref: None,
+            occurred_at: None,
+            scope: None,
+            confidence: confidence
+                .ok_or_else(|| agent_memory_invalid("`observe add` requires `--confidence`"))?,
+        },
+    })
+}
+
 fn parse_agent_memory_set(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
     let mut positionals: Vec<String> = Vec::new();
     let mut reason: Option<String> = None;
+    let mut entities = Vec::new();
+    let mut tags = Vec::new();
     let mut idx = 0usize;
     while idx < rest.len() {
         let token = &rest[idx];
@@ -843,6 +1523,20 @@ fn parse_agent_memory_set(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolE
             }
             v if v.starts_with("--reason=") => {
                 reason = Some(v["--reason=".len()..].to_string());
+            }
+            "--entities" => {
+                idx += 1;
+                entities = split_csv(&required_flag_value(rest, idx, "--entities")?);
+            }
+            v if v.starts_with("--entities=") => {
+                entities = split_csv(&v["--entities=".len()..]);
+            }
+            "--tags" => {
+                idx += 1;
+                tags = split_csv(&required_flag_value(rest, idx, "--tags")?);
+            }
+            v if v.starts_with("--tags=") => {
+                tags = split_csv(&v["--tags=".len()..]);
             }
             v if v.starts_with("--") => {
                 return Err(agent_memory_invalid(format!(
@@ -866,6 +1560,8 @@ fn parse_agent_memory_set(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolE
                 key,
                 content: Some(content),
                 reason,
+                entities,
+                tags,
             })
         }
         1 => {
@@ -874,6 +1570,8 @@ fn parse_agent_memory_set(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolE
                 key,
                 content: None,
                 reason,
+                entities,
+                tags,
             })
         }
         n => Err(agent_memory_invalid(format!(
@@ -921,18 +1619,48 @@ fn parse_agent_memory_remove(rest: &[String]) -> Result<AgentMemoryVerb, AgentTo
 }
 
 fn parse_agent_memory_get(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
+    if rest.len() == 1 {
+        return Ok(AgentMemoryVerb::Get {
+            kind: None,
+            id: rest[0].clone(),
+        });
+    }
+    if rest.len() == 2 {
+        return Ok(AgentMemoryVerb::Get {
+            kind: Some(rest[0].clone()),
+            id: rest[1].clone(),
+        });
+    }
     if rest.len() != 1 {
         return Err(agent_memory_invalid(format!(
-            "`get` expects exactly 1 positional argument (key), got {}",
+            "`get` expects `<key>` or `<item|object|observation> <id>`, got {} arguments",
             rest.len()
         )));
     }
-    Ok(AgentMemoryVerb::Get {
-        key: rest[0].clone(),
-    })
+    unreachable!()
 }
 
 fn parse_agent_memory_list(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
+    if rest.first().map(String::as_str) == Some("objects") {
+        let mut kind = None;
+        let mut idx = 1usize;
+        while idx < rest.len() {
+            match rest[idx].as_str() {
+                "--kind" => {
+                    idx += 1;
+                    kind = Some(required_flag_value(rest, idx, "--kind")?);
+                }
+                v if v.starts_with("--kind=") => kind = Some(v["--kind=".len()..].to_string()),
+                v => {
+                    return Err(agent_memory_invalid(format!(
+                        "unsupported argument `{v}` for `list objects`"
+                    )))
+                }
+            }
+            idx += 1;
+        }
+        return Ok(AgentMemoryVerb::ListObjects { kind });
+    }
     match rest.len() {
         0 => Ok(AgentMemoryVerb::List { prefix: None }),
         1 => Ok(AgentMemoryVerb::List {
@@ -946,6 +1674,8 @@ fn parse_agent_memory_list(rest: &[String]) -> Result<AgentMemoryVerb, AgentTool
 
 fn parse_agent_memory_load(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
     let mut tags_arg: Option<String> = None;
+    let mut objects = Vec::new();
+    let mut aliases = Vec::new();
     let mut max_records: Option<usize> = None;
     let mut max_bytes: Option<usize> = None;
     let mut idx = 0usize;
@@ -975,6 +1705,21 @@ fn parse_agent_memory_load(rest: &[String]) -> Result<AgentMemoryVerb, AgentTool
             v if v.starts_with("--max-bytes=") => {
                 max_bytes = Some(parse_load_count(&v["--max-bytes=".len()..], "max-bytes")?);
             }
+            "--tags" => {
+                idx += 1;
+                tags_arg = Some(required_flag_value(rest, idx, "--tags")?);
+            }
+            v if v.starts_with("--tags=") => tags_arg = Some(v["--tags=".len()..].to_string()),
+            "--objects" => {
+                idx += 1;
+                objects = split_csv(&required_flag_value(rest, idx, "--objects")?);
+            }
+            v if v.starts_with("--objects=") => objects = split_csv(&v["--objects=".len()..]),
+            "--aliases" => {
+                idx += 1;
+                aliases = split_csv(&required_flag_value(rest, idx, "--aliases")?);
+            }
+            v if v.starts_with("--aliases=") => aliases = split_csv(&v["--aliases=".len()..]),
             v if v.starts_with("--") => {
                 return Err(agent_memory_invalid(format!(
                     "unsupported flag `{v}` for `load`"
@@ -1005,15 +1750,218 @@ fn parse_agent_memory_load(rest: &[String]) -> Result<AgentMemoryVerb, AgentTool
 
     Ok(AgentMemoryVerb::Load {
         tags,
+        objects,
+        aliases,
         max_records,
         max_bytes,
     })
+}
+
+fn parse_agent_memory_relate(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
+    let mut occasion_id = None;
+    let mut subject = None;
+    let mut predicate = None;
+    let mut object = None;
+    let mut weight = None;
+    let mut confidence = None;
+    let mut evidence = Vec::new();
+    let mut reason = None;
+    let mut idx = 0usize;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--occasion" => {
+                idx += 1;
+                occasion_id = Some(required_flag_value(rest, idx, "--occasion")?);
+            }
+            v if v.starts_with("--occasion=") => {
+                occasion_id = Some(v["--occasion=".len()..].to_string())
+            }
+            "--subject" => {
+                idx += 1;
+                subject = Some(required_flag_value(rest, idx, "--subject")?);
+            }
+            v if v.starts_with("--subject=") => subject = Some(v["--subject=".len()..].to_string()),
+            "--predicate" => {
+                idx += 1;
+                predicate = Some(required_flag_value(rest, idx, "--predicate")?);
+            }
+            v if v.starts_with("--predicate=") => {
+                predicate = Some(v["--predicate=".len()..].to_string())
+            }
+            "--object" => {
+                idx += 1;
+                object = Some(required_flag_value(rest, idx, "--object")?);
+            }
+            v if v.starts_with("--object=") => object = Some(v["--object=".len()..].to_string()),
+            "--weight" => {
+                idx += 1;
+                weight = Some(parse_f64_flag(
+                    &required_flag_value(rest, idx, "--weight")?,
+                    "weight",
+                )?);
+            }
+            v if v.starts_with("--weight=") => {
+                weight = Some(parse_f64_flag(&v["--weight=".len()..], "weight")?)
+            }
+            "--confidence" => {
+                idx += 1;
+                confidence = Some(parse_f64_flag(
+                    &required_flag_value(rest, idx, "--confidence")?,
+                    "confidence",
+                )?);
+            }
+            v if v.starts_with("--confidence=") => {
+                confidence = Some(parse_f64_flag(&v["--confidence=".len()..], "confidence")?)
+            }
+            "--evidence" => {
+                idx += 1;
+                evidence = split_csv(&required_flag_value(rest, idx, "--evidence")?);
+            }
+            v if v.starts_with("--evidence=") => evidence = split_csv(&v["--evidence=".len()..]),
+            "--reason" => {
+                idx += 1;
+                reason = Some(required_flag_value(rest, idx, "--reason")?);
+            }
+            v if v.starts_with("--reason=") => reason = Some(v["--reason=".len()..].to_string()),
+            v => {
+                return Err(agent_memory_invalid(format!(
+                    "unsupported argument `{v}` for `relate`"
+                )))
+            }
+        }
+        idx += 1;
+    }
+    Ok(AgentMemoryVerb::Relate {
+        occasion_id: occasion_id
+            .ok_or_else(|| agent_memory_invalid("`relate` requires `--occasion`"))?,
+        op: UpsertRelationOp {
+            item_id: None,
+            subject: subject
+                .ok_or_else(|| agent_memory_invalid("`relate` requires `--subject`"))?,
+            predicate: predicate
+                .ok_or_else(|| agent_memory_invalid("`relate` requires `--predicate`"))?,
+            object: object.ok_or_else(|| agent_memory_invalid("`relate` requires `--object`"))?,
+            weight: weight.ok_or_else(|| agent_memory_invalid("`relate` requires `--weight`"))?,
+            confidence: confidence
+                .ok_or_else(|| agent_memory_invalid("`relate` requires `--confidence`"))?,
+            evidence,
+            write_reason: reason
+                .ok_or_else(|| agent_memory_invalid("`relate` requires `--reason`"))?,
+            replaces: Vec::new(),
+            expected_revision: None,
+            meta: Default::default(),
+        },
+    })
+}
+
+fn parse_agent_memory_set_status(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
+    let mut occasion_id = None;
+    let mut target_kind = None;
+    let mut target_id = None;
+    let mut status = None;
+    let mut reason = None;
+    let mut replaced_by = None;
+    let mut idx = 0usize;
+    while idx < rest.len() {
+        match rest[idx].as_str() {
+            "--occasion" => {
+                idx += 1;
+                occasion_id = Some(required_flag_value(rest, idx, "--occasion")?);
+            }
+            v if v.starts_with("--occasion=") => {
+                occasion_id = Some(v["--occasion=".len()..].to_string())
+            }
+            "--target-kind" => {
+                idx += 1;
+                target_kind = Some(required_flag_value(rest, idx, "--target-kind")?);
+            }
+            v if v.starts_with("--target-kind=") => {
+                target_kind = Some(v["--target-kind=".len()..].to_string())
+            }
+            "--target" => {
+                idx += 1;
+                target_id = Some(required_flag_value(rest, idx, "--target")?);
+            }
+            v if v.starts_with("--target=") => target_id = Some(v["--target=".len()..].to_string()),
+            "--status" => {
+                idx += 1;
+                status = Some(required_flag_value(rest, idx, "--status")?);
+            }
+            v if v.starts_with("--status=") => status = Some(v["--status=".len()..].to_string()),
+            "--reason" => {
+                idx += 1;
+                reason = Some(required_flag_value(rest, idx, "--reason")?);
+            }
+            v if v.starts_with("--reason=") => reason = Some(v["--reason=".len()..].to_string()),
+            "--replaced-by" => {
+                idx += 1;
+                replaced_by = Some(required_flag_value(rest, idx, "--replaced-by")?);
+            }
+            v if v.starts_with("--replaced-by=") => {
+                replaced_by = Some(v["--replaced-by=".len()..].to_string())
+            }
+            v => {
+                return Err(agent_memory_invalid(format!(
+                    "unsupported argument `{v}` for `set-status`"
+                )))
+            }
+        }
+        idx += 1;
+    }
+    Ok(AgentMemoryVerb::SetStatus {
+        occasion_id: occasion_id
+            .ok_or_else(|| agent_memory_invalid("`set-status` requires `--occasion`"))?,
+        op: SetStatusOp {
+            target_kind: parse_memory_enum(
+                &target_kind
+                    .ok_or_else(|| agent_memory_invalid("`set-status` requires `--target-kind`"))?,
+            )?,
+            target_id: target_id
+                .ok_or_else(|| agent_memory_invalid("`set-status` requires `--target`"))?,
+            status: status
+                .ok_or_else(|| agent_memory_invalid("`set-status` requires `--status`"))?,
+            reason: reason
+                .ok_or_else(|| agent_memory_invalid("`set-status` requires `--reason`"))?,
+            replaced_by,
+            expected_revision: None,
+            evidence: Vec::new(),
+        },
+    })
+}
+
+fn parse_memory_enum<T: std::str::FromStr<Err = AgentMemoryError>>(
+    raw: &str,
+) -> Result<T, AgentToolError> {
+    raw.parse::<T>()
+        .map_err(|e| agent_memory_invalid(e.to_string()))
 }
 
 fn parse_load_count(raw: &str, name: &str) -> Result<usize, AgentToolError> {
     raw.trim()
         .parse::<usize>()
         .map_err(|_| agent_memory_invalid(format!("invalid `--{name}` value `{raw}`")))
+}
+
+fn parse_f64_flag(raw: &str, name: &str) -> Result<f64, AgentToolError> {
+    raw.trim()
+        .parse::<f64>()
+        .map_err(|_| agent_memory_invalid(format!("invalid `--{name}` value `{raw}`")))
+}
+
+fn required_flag_value(
+    tokens: &[String],
+    idx: usize,
+    flag: &str,
+) -> Result<String, AgentToolError> {
+    tokens
+        .get(idx)
+        .cloned()
+        .ok_or_else(|| agent_memory_invalid(format!("missing value for `{flag}`")))
+}
+
+fn parse_source_ref(raw: &str) -> Result<SourceRef, AgentToolError> {
+    serde_json::from_str(raw)
+        .map_err(|err| agent_memory_invalid(format!("invalid `--source` JSON: {err}")))
 }
 
 fn parse_agent_memory_verify(rest: &[String]) -> Result<AgentMemoryVerb, AgentToolError> {
@@ -1051,22 +1999,6 @@ fn resolve_agent_memory_root(env: &CliRuntimeEnv, override_path: Option<PathBuf>
         }
     }
     cli_state_root(env).join(AGENT_MEMORY_DIR_NAME)
-}
-
-fn resolve_agent_notebook_root(env: &CliRuntimeEnv, override_path: Option<PathBuf>) -> PathBuf {
-    if let Some(p) = override_path {
-        return canonicalize_or_normalize(p, Some(env.current_dir.as_path()));
-    }
-    if env.allow_dev_overrides() {
-        if let Some(value) = first_path_env(&[AGENT_NOTEBOOK_ROOT_ENV], &env.current_dir) {
-            return value;
-        }
-    }
-    cli_state_root(env).join(AGENT_NOTEBOOK_DIR_NAME)
-}
-
-fn resolve_agent_notebook_session_id(env: &CliRuntimeEnv) -> Option<String> {
-    Some(env.runtime_context.session_id.clone()).filter(|v| !v.trim().is_empty())
 }
 
 fn require_runtime_token_for_rpc(env: &CliRuntimeEnv) -> Result<(), AgentToolError> {
@@ -1125,6 +2057,18 @@ async fn dispatch_agent_memory(
 
     let root = resolve_agent_memory_root(env, root_override);
 
+    // Cognitions change only through the self improvement Goal's
+    // consolidation (its host tools, under the consolidation lease). The CLI
+    // writes are administrative: refused inside a Session shell.
+    if agent_memory_verb_writes(&verb) && !env.allow_dev_overrides() {
+        return agent_memory_error_output(
+            AgentMemoryError::ReadOnly(
+                "agent-memory writes are administrative and refused inside a session: cognitions change only through the self improvement goal's consolidation (perceive with `agent-session ctl perceive`)".to_string(),
+            ),
+            quiet,
+        );
+    }
+
     // `set` form B reads content from stdin BEFORE spawn_blocking so we can
     // surface the same async stdin path as the rest of the CLI.
     let resolved_verb = match verb {
@@ -1132,6 +2076,8 @@ async fn dispatch_agent_memory(
             key,
             content,
             reason,
+            entities,
+            tags,
         } if content.is_none() => match read_stdin_content(stdin_override).await {
             Ok(content) => {
                 if content.is_empty() {
@@ -1150,6 +2096,8 @@ async fn dispatch_agent_memory(
                     key,
                     content: Some(content),
                     reason,
+                    entities,
+                    tags,
                 }
             }
             Err(err) => {
@@ -1205,6 +2153,18 @@ async fn read_stdin_content(stdin_override: Option<String>) -> Result<String, Ag
 /// Synchronous worker: opens the memory root and dispatches a single verb.
 /// The returned `String` is the verb's stdout body per §5 (or empty for
 /// verbs with no stdout output).
+/// Verbs that change the Graph or its root.
+fn agent_memory_verb_writes(verb: &AgentMemoryVerb) -> bool {
+    !matches!(
+        verb,
+        AgentMemoryVerb::Get { .. }
+            | AgentMemoryVerb::List { .. }
+            | AgentMemoryVerb::ListObjects { .. }
+            | AgentMemoryVerb::Load { .. }
+            | AgentMemoryVerb::Verify { repair: false }
+    )
+}
+
 fn run_agent_memory_blocking(
     root: &Path,
     verb: AgentMemoryVerb,
@@ -1217,16 +2177,39 @@ fn run_agent_memory_blocking(
             key,
             content,
             reason,
+            entities,
+            tags,
         } => {
             let content = content.expect("stdin form resolved earlier");
-            mem.set(&key, &content, &reason)?;
+            mem.set_free(FlatSetOp {
+                key,
+                content,
+                reason,
+                entities,
+                weight: None,
+                confidence: None,
+                evidence: Vec::new(),
+                expected_revision: None,
+                meta: agent_tool::agent_memory::ItemMeta {
+                    tags,
+                    ..Default::default()
+                },
+            })?;
             Ok(String::new())
         }
         AgentMemoryVerb::Remove { key, reason } => {
             mem.remove(&key, reason.as_deref())?;
             Ok(String::new())
         }
-        AgentMemoryVerb::Get { key } => mem.get(&key),
+        AgentMemoryVerb::Get { kind, id } => match kind.as_deref() {
+            None => mem.get(&id),
+            Some("item") => mem.get_item_json(&id),
+            Some("object") => mem.get_object_json(&id),
+            Some("observation") => mem.get_observation_json(&id),
+            Some(other) => Err(AgentMemoryError::Invalid(format!(
+                "unsupported get kind `{other}`"
+            ))),
+        },
         AgentMemoryVerb::List { prefix } => {
             let keys = mem.list(prefix.as_deref())?;
             let mut out = keys.join("\n");
@@ -1235,12 +2218,63 @@ fn run_agent_memory_blocking(
             }
             Ok(out)
         }
+        AgentMemoryVerb::ListObjects { kind } => {
+            let ids = mem.list_objects(kind.as_deref())?;
+            let mut out = ids.join("\n");
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            Ok(out)
+        }
+        AgentMemoryVerb::OccasionAdd {
+            occasion_type,
+            summary,
+            occurred_at,
+            source_ref,
+            tags,
+        } => {
+            let result = mem.add_occasion(OccasionAddInput {
+                occasion_type,
+                summary,
+                occurred_at,
+                source_ref,
+                tags,
+            })?;
+            Ok(format!(
+                "OCCASION {}\nSEQ {}\n",
+                result.occasion_id, result.seq
+            ))
+        }
+        AgentMemoryVerb::ObserveAdd { occasion_id, op } => {
+            let r = mem.observe(&occasion_id, op)?;
+            Ok(format_commit_result(&r, "added"))
+        }
+        AgentMemoryVerb::ObjectUpsert { occasion_id, op } => {
+            let r = mem.upsert_object(&occasion_id, op)?;
+            Ok(format_commit_result(&r, "updated"))
+        }
+        AgentMemoryVerb::ObjectReinforce { occasion_id, op } => {
+            let r = mem.reinforce_object(&occasion_id, op)?;
+            Ok(format_commit_result(&r, "reinforced"))
+        }
+        AgentMemoryVerb::Relate { occasion_id, op } => {
+            let r = mem.relate(&occasion_id, op)?;
+            Ok(format_commit_result(&r, "related"))
+        }
+        AgentMemoryVerb::SetStatus { occasion_id, op } => {
+            let r = mem.set_status(&occasion_id, op)?;
+            Ok(format_commit_result(&r, "updated"))
+        }
         AgentMemoryVerb::Load {
             tags,
+            objects,
+            aliases,
             max_records,
             max_bytes,
         } => {
             let mut opts = LoadOptions::default();
+            opts.objects = objects;
+            opts.aliases = aliases;
             if let Some(n) = max_records {
                 opts.max_records = n;
             }
@@ -1252,6 +2286,9 @@ fn run_agent_memory_blocking(
         }
         AgentMemoryVerb::Verify { repair } => {
             let report = mem.verify(repair)?;
+            if report.has_unrecoverable() {
+                return Err(AgentMemoryError::Corrupted(format_verify_report(&report)));
+            }
             Ok(format_verify_report(&report))
         }
         AgentMemoryVerb::Compact => {
@@ -1261,916 +2298,56 @@ fn run_agent_memory_blocking(
     }
 }
 
-fn format_verify_report(report: &agent_tool::VerifyReport) -> String {
-    let mut out = String::new();
-    out.push_str(&format!("OK_KEYS {}\n", report.ok_keys));
-    out.push_str(&format!("ORPHAN_FILES {}\n", report.orphan_files.len()));
-    for p in &report.orphan_files {
-        out.push_str(&format!("  orphan {}\n", p.display()));
+/// `OCCASION` plus the real ids the operation produced (TD-17).
+fn format_commit_result(r: &agent_tool::agent_memory::CommitResult, status: &str) -> String {
+    use agent_tool::agent_memory::ObjectOutcome;
+    let mut out = format!("OCCASION {}\n", r.occasion_id);
+    for o in &r.report.observations {
+        out.push_str(&format!("OBSERVATION {o}\n"));
     }
-    out.push_str(&format!(
-        "TOMBSTONE_RESIDUE {}\n",
-        report.tombstone_residue.len()
-    ));
-    for p in &report.tombstone_residue {
-        out.push_str(&format!("  tombstone {}\n", p.display()));
+    for o in &r.report.objects {
+        let outcome = match o.outcome {
+            ObjectOutcome::Created => "created",
+            ObjectOutcome::Updated => "updated",
+            ObjectOutcome::Merged => "merged",
+        };
+        out.push_str(&format!("OBJECT {} {outcome}\n", o.object_id));
+        for shared in &o.shared_aliases {
+            out.push_str(&format!(
+                "ALIAS_SHARED {} {}\n",
+                shared.alias,
+                shared.other_objects.join(",")
+            ));
+        }
     }
-    out.push_str(&format!(
-        "MISSING_CONTENT {}\n",
-        report.missing_content.len()
-    ));
-    for k in &report.missing_content {
-        out.push_str(&format!("  missing {}\n", k));
+    for i in &r.report.items {
+        out.push_str(&format!("ITEM {}@{} {}\n", i.item_id, i.revision, i.status));
     }
-    out.push_str(&format!(
-        "DIGEST_MISMATCH {}\n",
-        report.digest_mismatch.len()
-    ));
-    for k in &report.digest_mismatch {
-        out.push_str(&format!("  mismatch {}\n", k));
-    }
-    if report.repaired_index {
-        out.push_str("REPAIRED_INDEX 1\n");
-    }
+    out.push_str(&format!("STATUS {status}\n"));
     out
 }
 
-// =================================================================
-//  agent-notebook CLI (doc/opendan/Agent Notebook.md §9)
-// =================================================================
-
-const AGENT_NOTEBOOK_USAGE: &str = "agent-notebook [--root <path> | env AGENT_NOTEBOOK_ROOT] \
-<list|read|append|status|promote|create-notebook|registry-context|\
-system-context|hints|remarks> [...]";
-const DEFAULT_AGENT_NOTEBOOK_ID: &str = "user/actions";
-
-#[derive(Clone, Debug)]
-struct AgentNotebookInvocation {
-    root_override: Option<PathBuf>,
-    verb: AgentNotebookVerb,
-}
-
-#[derive(Clone, Debug)]
-enum AgentNotebookVerb {
-    List {
-        include_archived: bool,
-    },
-    Read {
-        notebook_id: String,
-        tags: Option<Vec<String>>,
-        title: Option<String>,
-        latest_n: Option<usize>,
-        item_ids: Option<Vec<String>>,
-        since_version: Option<String>,
-        include_status: Option<Vec<NotebookItemStatus>>,
-        include_superseded: bool,
-        max_items: Option<usize>,
-        max_bytes: Option<usize>,
-        allow_unchanged: bool,
-    },
-    Append {
-        notebook_id: String,
-        title: String,
-        /// `Some` → content from positional arg. `None` → read stdin.
-        content: Option<String>,
-        source_excerpt: Option<String>,
-        write_reason: WriteReason,
-        confidence: Option<Confidence>,
-        valid_from: Option<String>,
-        valid_until: Option<String>,
-        tags: Vec<String>,
-        detect_conflicts: bool,
-    },
-    Status {
-        item_id: String,
-        status: NotebookItemStatus,
-        reason: String,
-        superseded_by: Option<String>,
-        expected_item_revision: Option<i64>,
-    },
-    Promote {
-        item_id: String,
-        reason: String,
-        replace_item_id: Option<String>,
-    },
-    CreateNotebook {
-        notebook_id: String,
-        kind: Option<NotebookKind>,
-        title: Option<String>,
-        description: Option<String>,
-    },
-    RegistryContext {
-        max_notebooks: Option<usize>,
-    },
-    SystemContext {
-        max_items: Option<usize>,
-    },
-    Hints {
-        topic_tags: Option<Vec<String>>,
-        candidate_notebook_ids: Option<Vec<String>>,
-        max_hints: Option<usize>,
-    },
-    RemarkList {
-        item_id: String,
-        remark_type: Option<String>,
-    },
-    RemarkAppend {
-        item_id: String,
-        remark_type: String,
-        content: Option<String>,
-    },
-    RemarkRemove {
-        item_id: String,
-        remark_id: String,
-    },
-}
-
-fn agent_notebook_invalid(message: impl Into<String>) -> AgentToolError {
-    AgentToolError::InvalidArgs(format!(
-        "{}\nUsage: {}",
-        message.into(),
-        AGENT_NOTEBOOK_USAGE
-    ))
-}
-
-fn parse_agent_notebook_cli_command(
-    tool_name: String,
-    tokens: &[String],
-) -> Result<ParsedCommand, AgentToolError> {
-    // Global flags ahead of the verb.
-    let mut root_override: Option<PathBuf> = None;
-    let mut idx = 0usize;
-
-    while idx < tokens.len() {
-        let token = &tokens[idx];
-        match token.as_str() {
-            "--root" => {
-                idx += 1;
-                let value = tokens
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--root`"))?;
-                root_override = Some(PathBuf::from(value));
-            }
-            v if v.starts_with("--root=") => {
-                root_override = Some(PathBuf::from(&v["--root=".len()..]));
-            }
-            // First non-global token ends the global-flag region.
-            _ => break,
-        }
-        idx += 1;
-    }
-
-    let verb_token = tokens
-        .get(idx)
-        .ok_or_else(|| agent_notebook_invalid("missing verb"))?
-        .clone();
-    let rest = &tokens[idx + 1..];
-
-    let verb = match verb_token.as_str() {
-        "list" => parse_agent_notebook_list(rest)?,
-        "read" => parse_agent_notebook_read(rest)?,
-        "append" => parse_agent_notebook_append(rest)?,
-        "status" => parse_agent_notebook_status(rest)?,
-        "promote" | "promote-to-system" => parse_agent_notebook_promote(rest)?,
-        "create-notebook" | "create" => parse_agent_notebook_create(rest)?,
-        "registry-context" => parse_agent_notebook_registry_context(rest)?,
-        "system-context" => parse_agent_notebook_system_context(rest)?,
-        "hints" => parse_agent_notebook_hints(rest)?,
-        "remarks" | "remark" => parse_agent_notebook_remarks(rest)?,
-        "remark-list" => parse_agent_notebook_remark_list(rest)?,
-        "remark-append" => parse_agent_notebook_remark_append(rest)?,
-        "remark-remove" => parse_agent_notebook_remark_remove(rest)?,
-        other => return Err(agent_notebook_invalid(format!("unknown verb `{other}`"))),
-    };
-
-    Ok(ParsedCommand::AgentNotebook {
-        tool_name,
-        invocation: AgentNotebookInvocation {
-            root_override,
-            verb,
-        },
-    })
-}
-
-fn parse_agent_notebook_list(rest: &[String]) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut include_archived = false;
-    for token in rest {
-        match token.as_str() {
-            "--include-archived" => include_archived = true,
-            v => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported argument `{v}` for `list`"
-                )))
-            }
+fn format_verify_report(report: &agent_tool::VerifyReport) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "OCCASIONS {}\nOBJECTS {}\nOBSERVATIONS {}\nITEMS {}\n",
+        report.occasions, report.objects, report.observations, report.items
+    ));
+    for (name, list) in [
+        ("LOG_ERRORS", &report.log_errors),
+        ("REFERENCE_ERRORS", &report.reference_errors),
+        ("ALIAS_CONFLICTS", &report.alias_conflicts),
+        ("DERIVED_ISSUES", &report.derived_issues),
+    ] {
+        out.push_str(&format!("{name} {}\n", list.len()));
+        for e in list {
+            out.push_str(&format!("  {e}\n"));
         }
     }
-    Ok(AgentNotebookVerb::List { include_archived })
-}
-
-fn parse_agent_notebook_read(rest: &[String]) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut positionals: Vec<String> = Vec::new();
-    let mut notebook_id: Option<String> = None;
-    let mut tags: Option<Vec<String>> = None;
-    let mut title: Option<String> = None;
-    let mut latest_n: Option<usize> = None;
-    let mut item_ids: Option<Vec<String>> = None;
-    let mut since_version: Option<String> = None;
-    let mut include_status: Option<Vec<NotebookItemStatus>> = None;
-    let mut include_superseded = false;
-    let mut max_items: Option<usize> = None;
-    let mut max_bytes: Option<usize> = None;
-    let mut allow_unchanged = true;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            "--bookid" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--bookid`"))?;
-                notebook_id = Some(value.clone());
-            }
-            v if v.starts_with("--bookid=") => {
-                notebook_id = Some(v["--bookid=".len()..].to_string());
-            }
-            "--tags" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--tags`"))?;
-                tags = Some(split_csv(value));
-            }
-            v if v.starts_with("--tags=") => {
-                tags = Some(split_csv(&v["--tags=".len()..]));
-            }
-            "--title" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--title`"))?;
-                title = Some(value.clone());
-            }
-            v if v.starts_with("--title=") => {
-                title = Some(v["--title=".len()..].to_string());
-            }
-            "--latest" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--latest`"))?;
-                latest_n = Some(parse_usize(value, "latest")?);
-            }
-            v if v.starts_with("--latest=") => {
-                latest_n = Some(parse_usize(&v["--latest=".len()..], "latest")?);
-            }
-            "--items" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--items`"))?;
-                item_ids = Some(split_csv(value));
-            }
-            v if v.starts_with("--items=") => {
-                item_ids = Some(split_csv(&v["--items=".len()..]));
-            }
-            "--since-version" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--since-version`"))?;
-                since_version = Some(value.clone());
-            }
-            v if v.starts_with("--since-version=") => {
-                since_version = Some(v["--since-version=".len()..].to_string());
-            }
-            "--include-status" => {
-                idx += 1;
-                let value = rest.get(idx).ok_or_else(|| {
-                    agent_notebook_invalid("missing value for `--include-status`")
-                })?;
-                include_status = Some(parse_status_list(value)?);
-            }
-            v if v.starts_with("--include-status=") => {
-                include_status = Some(parse_status_list(&v["--include-status=".len()..])?);
-            }
-            "--include-superseded" => include_superseded = true,
-            "--max-items" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--max-items`"))?;
-                max_items = Some(parse_usize(value, "max-items")?);
-            }
-            v if v.starts_with("--max-items=") => {
-                max_items = Some(parse_usize(&v["--max-items=".len()..], "max-items")?);
-            }
-            "--max-bytes" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--max-bytes`"))?;
-                max_bytes = Some(parse_usize(value, "max-bytes")?);
-            }
-            v if v.starts_with("--max-bytes=") => {
-                max_bytes = Some(parse_usize(&v["--max-bytes=".len()..], "max-bytes")?);
-            }
-            "--no-unchanged" => allow_unchanged = false,
-            v if v.starts_with("--") => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported flag `{v}` for `read`"
-                )))
-            }
-            v => positionals.push(v.to_string()),
-        }
-        idx += 1;
+    if report.repaired {
+        out.push_str("REPAIRED_DERIVED 1\n");
     }
-    if !positionals.is_empty() {
-        return Err(agent_notebook_invalid(format!(
-            "`read` does not accept positional notebook_id; use `--bookid <notebook_id>` (got {} positional arguments)",
-            positionals.len()
-        )));
-    }
-    Ok(AgentNotebookVerb::Read {
-        notebook_id: notebook_id.unwrap_or_else(|| DEFAULT_AGENT_NOTEBOOK_ID.to_string()),
-        tags,
-        title,
-        latest_n,
-        item_ids,
-        since_version,
-        include_status,
-        include_superseded,
-        max_items,
-        max_bytes,
-        allow_unchanged,
-    })
-}
-
-fn parse_agent_notebook_append(rest: &[String]) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut positionals: Vec<String> = Vec::new();
-    let mut notebook_id: Option<String> = None;
-    let mut use_stdin = false;
-    let mut source_excerpt: Option<String> = None;
-    let mut confidence: Option<Confidence> = None;
-    let mut valid_from: Option<String> = None;
-    let mut valid_until: Option<String> = None;
-    let mut tags: Vec<String> = Vec::new();
-    let mut detect_conflicts = true;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            "--bookid" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--bookid`"))?;
-                notebook_id = Some(value.clone());
-            }
-            v if v.starts_with("--bookid=") => {
-                notebook_id = Some(v["--bookid=".len()..].to_string());
-            }
-            "--stdin" => use_stdin = true,
-            "--source-excerpt" => {
-                idx += 1;
-                let value = rest.get(idx).ok_or_else(|| {
-                    agent_notebook_invalid("missing value for `--source-excerpt`")
-                })?;
-                source_excerpt = Some(value.clone());
-            }
-            v if v.starts_with("--source-excerpt=") => {
-                source_excerpt = Some(v["--source-excerpt=".len()..].to_string());
-            }
-            "--confidence" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--confidence`"))?;
-                confidence = Some(parse_confidence(value)?);
-            }
-            v if v.starts_with("--confidence=") => {
-                confidence = Some(parse_confidence(&v["--confidence=".len()..])?);
-            }
-            "--valid-from" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--valid-from`"))?;
-                valid_from = Some(value.clone());
-            }
-            v if v.starts_with("--valid-from=") => {
-                valid_from = Some(v["--valid-from=".len()..].to_string());
-            }
-            "--valid-until" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--valid-until`"))?;
-                valid_until = Some(value.clone());
-            }
-            v if v.starts_with("--valid-until=") => {
-                valid_until = Some(v["--valid-until=".len()..].to_string());
-            }
-            "--tags" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--tags`"))?;
-                tags = split_csv(value);
-            }
-            v if v.starts_with("--tags=") => {
-                tags = split_csv(&v["--tags=".len()..]);
-            }
-            "--no-detect-conflicts" => detect_conflicts = false,
-            v if v.starts_with("--") => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported flag `{v}` for `append`"
-                )))
-            }
-            v => positionals.push(v.to_string()),
-        }
-        idx += 1;
-    }
-    let (title, content) = match (use_stdin, positionals.len()) {
-        (false, 2) => {
-            let mut it = positionals.into_iter();
-            (it.next().unwrap(), Some(it.next().unwrap()))
-        }
-        (true, 1) => {
-            let mut it = positionals.into_iter();
-            (it.next().unwrap(), None)
-        }
-        (false, 1) => {
-            return Err(agent_notebook_invalid(
-                "`append` expects positional `<content>` or `--stdin`",
-            ));
-        }
-        (true, 2) => {
-            return Err(agent_notebook_invalid(
-                "`append --stdin` does not accept a positional `<content>`",
-            ));
-        }
-        (_, n) => {
-            return Err(agent_notebook_invalid(format!(
-                "`append` expects 1-2 positional arguments (title[, content]); use `--bookid <notebook_id>` to select a notebook, got {n}"
-            )));
-        }
-    };
-
-    Ok(AgentNotebookVerb::Append {
-        notebook_id: notebook_id.unwrap_or_else(|| DEFAULT_AGENT_NOTEBOOK_ID.to_string()),
-        title,
-        content,
-        source_excerpt,
-        write_reason: WriteReason::UserExplicit,
-        confidence,
-        valid_from,
-        valid_until,
-        tags,
-        detect_conflicts,
-    })
-}
-
-fn parse_agent_notebook_status(rest: &[String]) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut positionals: Vec<String> = Vec::new();
-    let mut reason: Option<String> = None;
-    let mut superseded_by: Option<String> = None;
-    let mut expected_item_revision: Option<i64> = None;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            "--reason" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--reason`"))?;
-                reason = Some(value.clone());
-            }
-            v if v.starts_with("--reason=") => {
-                reason = Some(v["--reason=".len()..].to_string());
-            }
-            "--superseded-by" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--superseded-by`"))?;
-                superseded_by = Some(value.clone());
-            }
-            v if v.starts_with("--superseded-by=") => {
-                superseded_by = Some(v["--superseded-by=".len()..].to_string());
-            }
-            "--expected-item-revision" => {
-                idx += 1;
-                let value = rest.get(idx).ok_or_else(|| {
-                    agent_notebook_invalid("missing value for `--expected-item-revision`")
-                })?;
-                expected_item_revision = Some(parse_i64(value, "expected-item-revision")?);
-            }
-            v if v.starts_with("--expected-item-revision=") => {
-                expected_item_revision = Some(parse_i64(
-                    &v["--expected-item-revision=".len()..],
-                    "expected-item-revision",
-                )?);
-            }
-            v if v.starts_with("--") => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported flag `{v}` for `status`"
-                )))
-            }
-            v => positionals.push(v.to_string()),
-        }
-        idx += 1;
-    }
-    if positionals.len() != 2 {
-        return Err(agent_notebook_invalid(format!(
-            "`status` expects 2 positional arguments (item_id, new_status), got {}",
-            positionals.len()
-        )));
-    }
-    let mut it = positionals.into_iter();
-    let item_id = it.next().unwrap();
-    let status = parse_item_status(&it.next().unwrap())?;
-    let reason = reason.ok_or_else(|| agent_notebook_invalid("`status` requires `--reason`"))?;
-    Ok(AgentNotebookVerb::Status {
-        item_id,
-        status,
-        reason,
-        superseded_by,
-        expected_item_revision,
-    })
-}
-
-fn parse_agent_notebook_promote(rest: &[String]) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut positionals: Vec<String> = Vec::new();
-    let mut reason: Option<String> = None;
-    let mut replace_item_id: Option<String> = None;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            "--reason" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--reason`"))?;
-                reason = Some(value.clone());
-            }
-            v if v.starts_with("--reason=") => {
-                reason = Some(v["--reason=".len()..].to_string());
-            }
-            "--replace" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--replace`"))?;
-                replace_item_id = Some(value.clone());
-            }
-            v if v.starts_with("--replace=") => {
-                replace_item_id = Some(v["--replace=".len()..].to_string());
-            }
-            v if v.starts_with("--") => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported flag `{v}` for `promote`"
-                )))
-            }
-            v => positionals.push(v.to_string()),
-        }
-        idx += 1;
-    }
-    if positionals.len() != 1 {
-        return Err(agent_notebook_invalid(format!(
-            "`promote` expects 1 positional argument (item_id), got {}",
-            positionals.len()
-        )));
-    }
-    let reason = reason.ok_or_else(|| agent_notebook_invalid("`promote` requires `--reason`"))?;
-    Ok(AgentNotebookVerb::Promote {
-        item_id: positionals.into_iter().next().unwrap(),
-        reason,
-        replace_item_id,
-    })
-}
-
-fn parse_agent_notebook_create(rest: &[String]) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut positionals: Vec<String> = Vec::new();
-    let mut notebook_id: Option<String> = None;
-    let mut kind: Option<NotebookKind> = None;
-    let mut title: Option<String> = None;
-    let mut description: Option<String> = None;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            "--bookid" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--bookid`"))?;
-                notebook_id = Some(value.clone());
-            }
-            v if v.starts_with("--bookid=") => {
-                notebook_id = Some(v["--bookid=".len()..].to_string());
-            }
-            "--kind" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--kind`"))?;
-                kind = Some(parse_notebook_kind(value)?);
-            }
-            v if v.starts_with("--kind=") => {
-                kind = Some(parse_notebook_kind(&v["--kind=".len()..])?);
-            }
-            "--title" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--title`"))?;
-                title = Some(value.clone());
-            }
-            v if v.starts_with("--title=") => {
-                title = Some(v["--title=".len()..].to_string());
-            }
-            "--description" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--description`"))?;
-                description = Some(value.clone());
-            }
-            v if v.starts_with("--description=") => {
-                description = Some(v["--description=".len()..].to_string());
-            }
-            v if v.starts_with("--") => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported flag `{v}` for `create-notebook`"
-                )))
-            }
-            v => positionals.push(v.to_string()),
-        }
-        idx += 1;
-    }
-    if !positionals.is_empty() {
-        return Err(agent_notebook_invalid(format!(
-            "`create-notebook` does not accept positional notebook_id; use `--bookid <notebook_id>` (got {} positional arguments)",
-            positionals.len()
-        )));
-    }
-    let notebook_id = notebook_id
-        .ok_or_else(|| agent_notebook_invalid("`create-notebook` requires `--bookid`"))?;
-    Ok(AgentNotebookVerb::CreateNotebook {
-        notebook_id,
-        kind,
-        title,
-        description,
-    })
-}
-
-fn parse_agent_notebook_registry_context(
-    rest: &[String],
-) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut max_notebooks: Option<usize> = None;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            "--max-notebooks" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--max-notebooks`"))?;
-                max_notebooks = Some(parse_usize(value, "max-notebooks")?);
-            }
-            v if v.starts_with("--max-notebooks=") => {
-                max_notebooks = Some(parse_usize(
-                    &v["--max-notebooks=".len()..],
-                    "max-notebooks",
-                )?);
-            }
-            v => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported argument `{v}` for `registry-context`"
-                )))
-            }
-        }
-        idx += 1;
-    }
-    Ok(AgentNotebookVerb::RegistryContext { max_notebooks })
-}
-
-fn parse_agent_notebook_system_context(
-    rest: &[String],
-) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut max_items: Option<usize> = None;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            "--max-items" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--max-items`"))?;
-                max_items = Some(parse_usize(value, "max-items")?);
-            }
-            v if v.starts_with("--max-items=") => {
-                max_items = Some(parse_usize(&v["--max-items=".len()..], "max-items")?);
-            }
-            v => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported argument `{v}` for `system-context`"
-                )))
-            }
-        }
-        idx += 1;
-    }
-    Ok(AgentNotebookVerb::SystemContext { max_items })
-}
-
-fn parse_agent_notebook_hints(rest: &[String]) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut topic_tags: Option<Vec<String>> = None;
-    let mut candidate_notebook_ids: Option<Vec<String>> = None;
-    let mut max_hints: Option<usize> = None;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            "--topic-tags" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--topic-tags`"))?;
-                topic_tags = Some(split_csv(value));
-            }
-            v if v.starts_with("--topic-tags=") => {
-                topic_tags = Some(split_csv(&v["--topic-tags=".len()..]));
-            }
-            "--candidate-notebooks" => {
-                idx += 1;
-                let value = rest.get(idx).ok_or_else(|| {
-                    agent_notebook_invalid("missing value for `--candidate-notebooks`")
-                })?;
-                candidate_notebook_ids = Some(split_csv(value));
-            }
-            v if v.starts_with("--candidate-notebooks=") => {
-                candidate_notebook_ids = Some(split_csv(&v["--candidate-notebooks=".len()..]));
-            }
-            "--max-hints" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--max-hints`"))?;
-                max_hints = Some(parse_usize(value, "max-hints")?);
-            }
-            v if v.starts_with("--max-hints=") => {
-                max_hints = Some(parse_usize(&v["--max-hints=".len()..], "max-hints")?);
-            }
-            v => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported argument `{v}` for `hints`"
-                )))
-            }
-        }
-        idx += 1;
-    }
-    Ok(AgentNotebookVerb::Hints {
-        topic_tags,
-        candidate_notebook_ids,
-        max_hints,
-    })
-}
-
-fn parse_agent_notebook_remarks(rest: &[String]) -> Result<AgentNotebookVerb, AgentToolError> {
-    let sub = rest
-        .first()
-        .ok_or_else(|| agent_notebook_invalid("`remarks` requires list|append|remove"))?;
-    match sub.as_str() {
-        "list" => parse_agent_notebook_remark_list(&rest[1..]),
-        "append" => parse_agent_notebook_remark_append(&rest[1..]),
-        "remove" => parse_agent_notebook_remark_remove(&rest[1..]),
-        other => Err(agent_notebook_invalid(format!(
-            "unknown `remarks` subcommand `{other}`"
-        ))),
-    }
-}
-
-fn parse_agent_notebook_remark_list(rest: &[String]) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut positionals: Vec<String> = Vec::new();
-    let mut remark_type: Option<String> = None;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            "--type" => {
-                idx += 1;
-                let value = rest
-                    .get(idx)
-                    .ok_or_else(|| agent_notebook_invalid("missing value for `--type`"))?;
-                remark_type = Some(value.clone());
-            }
-            v if v.starts_with("--type=") => {
-                remark_type = Some(v["--type=".len()..].to_string());
-            }
-            v if v.starts_with("--") => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported flag `{v}` for `remarks list`"
-                )))
-            }
-            v => positionals.push(v.to_string()),
-        }
-        idx += 1;
-    }
-    if positionals.len() != 1 {
-        return Err(agent_notebook_invalid(format!(
-            "`remarks list` expects 1 positional argument (item_id), got {}",
-            positionals.len()
-        )));
-    }
-    Ok(AgentNotebookVerb::RemarkList {
-        item_id: positionals.into_iter().next().unwrap(),
-        remark_type,
-    })
-}
-
-fn parse_agent_notebook_remark_append(
-    rest: &[String],
-) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut positionals: Vec<String> = Vec::new();
-    let mut use_stdin = false;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            "--stdin" => use_stdin = true,
-            v if v.starts_with("--") => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported flag `{v}` for `remarks append`"
-                )))
-            }
-            v => positionals.push(v.to_string()),
-        }
-        idx += 1;
-    }
-    let (item_id, remark_type, content) = match (use_stdin, positionals.len()) {
-        (false, 3) => {
-            let mut it = positionals.into_iter();
-            (
-                it.next().unwrap(),
-                it.next().unwrap(),
-                Some(it.next().unwrap()),
-            )
-        }
-        (true, 2) => {
-            let mut it = positionals.into_iter();
-            (it.next().unwrap(), it.next().unwrap(), None)
-        }
-        (false, n) => {
-            return Err(agent_notebook_invalid(format!(
-                "`remarks append` expects 3 positional arguments (item_id, type, content), got {n}"
-            )))
-        }
-        (true, n) => {
-            return Err(agent_notebook_invalid(format!(
-                "`remarks append --stdin` expects 2 positional arguments (item_id, type), got {n}"
-            )))
-        }
-    };
-    Ok(AgentNotebookVerb::RemarkAppend {
-        item_id,
-        remark_type,
-        content,
-    })
-}
-
-fn parse_agent_notebook_remark_remove(
-    rest: &[String],
-) -> Result<AgentNotebookVerb, AgentToolError> {
-    let mut positionals: Vec<String> = Vec::new();
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        let token = &rest[idx];
-        match token.as_str() {
-            v if v.starts_with("--") => {
-                return Err(agent_notebook_invalid(format!(
-                    "unsupported flag `{v}` for `remarks remove`"
-                )))
-            }
-            v => positionals.push(v.to_string()),
-        }
-        idx += 1;
-    }
-    if positionals.len() != 2 {
-        return Err(agent_notebook_invalid(format!(
-            "`remarks remove` expects 2 positional arguments (item_id, remark_id), got {}",
-            positionals.len()
-        )));
-    }
-    let mut it = positionals.into_iter();
-    Ok(AgentNotebookVerb::RemarkRemove {
-        item_id: it.next().unwrap(),
-        remark_id: it.next().unwrap(),
-    })
+    out
 }
 
 fn split_csv(raw: &str) -> Vec<String> {
@@ -2180,503 +2357,12 @@ fn split_csv(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn parse_usize(raw: &str, name: &str) -> Result<usize, AgentToolError> {
-    raw.trim()
-        .parse::<usize>()
-        .map_err(|_| agent_notebook_invalid(format!("invalid `--{name}` value `{raw}`")))
-}
-
-fn parse_i64(raw: &str, name: &str) -> Result<i64, AgentToolError> {
-    raw.trim()
-        .parse::<i64>()
-        .map_err(|_| agent_notebook_invalid(format!("invalid `--{name}` value `{raw}`")))
-}
-
-fn parse_confidence(raw: &str) -> Result<Confidence, AgentToolError> {
-    Ok(match raw.trim() {
-        "low" => Confidence::Low,
-        "medium" => Confidence::Medium,
-        "high" => Confidence::High,
-        other => {
-            return Err(agent_notebook_invalid(format!(
-                "invalid confidence `{other}` (expected low|medium|high)"
-            )))
-        }
-    })
-}
-
-fn parse_item_status(raw: &str) -> Result<NotebookItemStatus, AgentToolError> {
-    Ok(match raw.trim() {
-        "active" => NotebookItemStatus::Active,
-        "stale" => NotebookItemStatus::Stale,
-        "superseded" => NotebookItemStatus::Superseded,
-        "deleted" => NotebookItemStatus::Deleted,
-        other => {
-            return Err(agent_notebook_invalid(format!(
-                "invalid item status `{other}` (expected active|stale|superseded|deleted)"
-            )))
-        }
-    })
-}
-
-fn parse_status_list(raw: &str) -> Result<Vec<NotebookItemStatus>, AgentToolError> {
-    let mut out = Vec::new();
-    for piece in raw.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        out.push(parse_item_status(piece)?);
-    }
-    if out.is_empty() {
-        return Err(agent_notebook_invalid(
-            "`--include-status` must list at least one status",
-        ));
-    }
-    Ok(out)
-}
-
-fn parse_notebook_kind(raw: &str) -> Result<NotebookKind, AgentToolError> {
-    Ok(match raw.trim() {
-        "normal" => NotebookKind::Normal,
-        "project" => NotebookKind::Project,
-        "system" => NotebookKind::System,
-        "agent" => NotebookKind::Agent,
-        other => {
-            return Err(agent_notebook_invalid(format!(
-                "invalid notebook kind `{other}` (expected normal|project|system|agent)"
-            )))
-        }
-    })
-}
-
-fn agent_notebook_exit_code(err: &NotebookError) -> i32 {
-    match err {
-        NotebookError::NotFound(_) => 3,
-        NotebookError::PermissionDenied(_) => 4,
-        NotebookError::InvalidInput(_) | NotebookError::InvalidTag(_) => 2,
-        NotebookError::VersionConflict(_) => 5,
-        NotebookError::LimitExceeded(_) => 6,
-        NotebookError::ItemSearchUnavailable(_) => 7,
-        _ => 1,
-    }
-}
-
-fn agent_notebook_error_output(err: NotebookError) -> CliRunOutput {
-    let exit_code = agent_notebook_exit_code(&err);
-    let payload = json!({
-        "status": "error",
-        "code": err.code(),
-        "message": err.to_string(),
-    });
-    CliRunOutput {
-        exit_code,
-        stdout: format!("{payload}\n"),
-        stderr: String::new(),
-    }
-}
-
-async fn dispatch_agent_notebook(
-    env: &CliRuntimeEnv,
-    _tool_name: &str,
-    invocation: AgentNotebookInvocation,
-    stdin_override: Option<String>,
-) -> CliRunOutput {
-    let AgentNotebookInvocation {
-        root_override,
-        verb,
-    } = invocation;
-
-    let session_id = resolve_agent_notebook_session_id(env);
-
-    let root = resolve_agent_notebook_root(env, root_override);
-
-    // Stdin pickup for `append --stdin`.
-    let resolved_verb = match verb {
-        AgentNotebookVerb::Append {
-            notebook_id,
-            title,
-            content,
-            source_excerpt,
-            write_reason,
-            confidence,
-            valid_from,
-            valid_until,
-            tags,
-            detect_conflicts,
-        } if content.is_none() => match read_stdin_content(stdin_override).await {
-            Ok(body) => {
-                if body.is_empty() {
-                    return CliRunOutput {
-                        exit_code: 2,
-                        stdout: format!(
-                            "{}\n",
-                            json!({
-                                "status": "error",
-                                "code": "invalid_input",
-                                "message": "stdin produced 0 bytes; refusing empty content",
-                            })
-                        ),
-                        stderr: String::new(),
-                    };
-                }
-                AgentNotebookVerb::Append {
-                    notebook_id,
-                    title,
-                    content: Some(body),
-                    source_excerpt,
-                    write_reason,
-                    confidence,
-                    valid_from,
-                    valid_until,
-                    tags,
-                    detect_conflicts,
-                }
-            }
-            Err(err) => {
-                return CliRunOutput {
-                    exit_code: 1,
-                    stdout: format!(
-                        "{}\n",
-                        json!({
-                            "status": "error",
-                            "code": "storage_error",
-                            "message": err.to_string(),
-                        })
-                    ),
-                    stderr: String::new(),
-                };
-            }
-        },
-        AgentNotebookVerb::RemarkAppend {
-            item_id,
-            remark_type,
-            content,
-        } if content.is_none() => match read_stdin_content(stdin_override).await {
-            Ok(body) => {
-                if body.is_empty() {
-                    return CliRunOutput {
-                        exit_code: 2,
-                        stdout: format!(
-                            "{}\n",
-                            json!({
-                                "status": "error",
-                                "code": "invalid_input",
-                                "message": "stdin produced 0 bytes; refusing empty remark content",
-                            })
-                        ),
-                        stderr: String::new(),
-                    };
-                }
-                AgentNotebookVerb::RemarkAppend {
-                    item_id,
-                    remark_type,
-                    content: Some(body),
-                }
-            }
-            Err(err) => {
-                return CliRunOutput {
-                    exit_code: 1,
-                    stdout: format!(
-                        "{}\n",
-                        json!({
-                            "status": "error",
-                            "code": "storage_error",
-                            "message": err.to_string(),
-                        })
-                    ),
-                    stderr: String::new(),
-                };
-            }
-        },
-        v => v,
-    };
-
-    let session_arg = session_id.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        run_agent_notebook_blocking(&root, session_arg.as_deref(), resolved_verb)
-    })
-    .await
-    .unwrap_or_else(|join| {
-        Err(NotebookError::Storage(format!(
-            "agent-notebook worker panicked: {join}"
-        )))
-    });
-
-    match result {
-        Ok(value) => {
-            // Append a trailing newline so the JSON line plays nice with shell consumers.
-            let mut stdout =
-                serde_json::to_string(&value).unwrap_or_else(|_| "{\"status\":\"ok\"}".to_string());
-            stdout.push('\n');
-            CliRunOutput {
-                exit_code: 0,
-                stdout,
-                stderr: String::new(),
-            }
-        }
-        Err(err) => agent_notebook_error_output(err),
-    }
-}
-
-fn run_agent_notebook_blocking(
-    root: &Path,
-    session_id: Option<&str>,
-    verb: AgentNotebookVerb,
-) -> nb::Result<Json> {
-    let cfg = AgentNotebookConfig::new(root);
-    let notebook = AgentNotebook::open(cfg)?;
-    match verb {
-        AgentNotebookVerb::List { include_archived } => {
-            let entries = notebook.list_notebooks(ListNotebooksInput { include_archived })?;
-            Ok(json!({
-                "status": "ok",
-                "notebooks": entries,
-            }))
-        }
-        AgentNotebookVerb::Read {
-            notebook_id,
-            tags,
-            title,
-            latest_n,
-            item_ids,
-            since_version,
-            include_status,
-            include_superseded,
-            max_items,
-            max_bytes,
-            allow_unchanged,
-        } => {
-            let result = notebook.read_notebook(ReadNotebookInput {
-                session_id: session_id.map(|s| s.to_string()),
-                notebook_id,
-                tags,
-                title,
-                latest_n,
-                item_ids,
-                since_version,
-                include_status,
-                include_superseded,
-                max_items,
-                max_bytes,
-                allow_unchanged,
-            })?;
-            Ok(serde_json::to_value(NotebookReadResultWire(result))?)
-        }
-        AgentNotebookVerb::Append {
-            notebook_id,
-            title,
-            content,
-            source_excerpt,
-            write_reason,
-            confidence,
-            valid_from,
-            valid_until,
-            tags,
-            detect_conflicts,
-        } => {
-            let result = notebook.append_note(AppendNoteInput {
-                session_id: session_id.map(|s| s.to_string()),
-                notebook_id,
-                title,
-                content: content.expect("stdin form resolved earlier"),
-                source_excerpt,
-                source_ref: None,
-                source_session_id: session_id.map(|s| s.to_string()),
-                write_reason,
-                valid_from,
-                valid_until,
-                confidence,
-                tags,
-                detect_conflicts,
-            })?;
-            Ok(serde_json::to_value(result)?)
-        }
-        AgentNotebookVerb::Status {
-            item_id,
-            status,
-            reason,
-            superseded_by,
-            expected_item_revision,
-        } => {
-            let result = notebook.mark_note_status(MarkNoteStatusInput {
-                session_id: session_id.map(|s| s.to_string()),
-                item_id,
-                status,
-                reason,
-                superseded_by,
-                expected_item_revision,
-            })?;
-            Ok(serde_json::to_value(result)?)
-        }
-        AgentNotebookVerb::Promote {
-            item_id,
-            reason,
-            replace_item_id,
-        } => {
-            let result = notebook.promote_to_system_notebook(PromoteToSystemInput {
-                item_id,
-                reason,
-                replace_item_id,
-            })?;
-            Ok(serde_json::to_value(PromoteResultWire(result))?)
-        }
-        AgentNotebookVerb::CreateNotebook {
-            notebook_id,
-            kind,
-            title,
-            description,
-        } => {
-            let result = notebook.create_or_update_notebook(CreateOrUpdateNotebookInput {
-                notebook_id,
-                kind,
-                title,
-                description,
-            })?;
-            Ok(json!({
-                "status": "ok",
-                "created": result.created,
-                "notebook": result.notebook,
-            }))
-        }
-        AgentNotebookVerb::RegistryContext { max_notebooks } => {
-            let result = notebook
-                .build_notebook_registry_context(BuildRegistryContextInput { max_notebooks })?;
-            Ok(json!({
-                "status": "ok",
-                "registry": result,
-            }))
-        }
-        AgentNotebookVerb::SystemContext { max_items } => {
-            let result =
-                notebook.build_system_notebook_context(BuildSystemContextInput { max_items })?;
-            Ok(json!({
-                "status": "ok",
-                "system": result,
-            }))
-        }
-        AgentNotebookVerb::Hints {
-            topic_tags,
-            candidate_notebook_ids,
-            max_hints,
-        } => {
-            let session_id = session_id
-                .map(|s| s.to_string())
-                .ok_or_else(|| NotebookError::InvalidInput("current session id is empty".into()))?;
-            let result = notebook.build_notebook_hints(BuildHintsInput {
-                session_id,
-                topic_tags,
-                candidate_notebook_ids,
-                max_hints,
-            })?;
-            Ok(json!({
-                "status": "ok",
-                "hints_block": result,
-            }))
-        }
-        AgentNotebookVerb::RemarkList {
-            item_id,
-            remark_type,
-        } => {
-            let remarks = notebook.list_item_remarks(ListItemRemarksInput {
-                item_id: item_id.clone(),
-                remark_type,
-            })?;
-            Ok(json!({
-                "status": "ok",
-                "item_id": item_id,
-                "remarks": remarks,
-            }))
-        }
-        AgentNotebookVerb::RemarkAppend {
-            item_id,
-            remark_type,
-            content,
-        } => {
-            let result = notebook.append_item_remark(AppendItemRemarkInput {
-                session_id: session_id.map(|s| s.to_string()),
-                item_id,
-                remark_type,
-                content: content.expect("stdin form resolved earlier"),
-            })?;
-            Ok(serde_json::to_value(result)?)
-        }
-        AgentNotebookVerb::RemarkRemove { item_id, remark_id } => {
-            let result = notebook.remove_item_remark(RemoveItemRemarkInput {
-                session_id: session_id.map(|s| s.to_string()),
-                item_id,
-                remark_id,
-            })?;
-            Ok(serde_json::to_value(result)?)
-        }
-    }
-}
-
-/// Thin wrapper so we can emit the tagged-enum directly without an extra
-/// envelope (the enum already serializes a `status` discriminant per §5.3).
-struct NotebookReadResultWire(NotebookReadResult);
-
-impl Serialize for NotebookReadResultWire {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-
-struct PromoteResultWire(PromoteToSystemResult);
-
-impl Serialize for PromoteResultWire {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-
 fn cli_state_root(env: &CliRuntimeEnv) -> PathBuf {
     if env.has_agent_env {
         env.agent_env_root.clone()
     } else {
         env.current_dir.join(".opendan-cli")
     }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct CliLocalWorkspaceSessionBinding {
-    session_id: String,
-    bound_at_ms: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct CliWorkspaceRecord {
-    workspace_id: String,
-    name: String,
-    relative_path: Option<String>,
-    created_by_session: Option<String>,
-    created_at_ms: u64,
-    updated_at_ms: u64,
-    bound_sessions: Vec<CliLocalWorkspaceSessionBinding>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct CliWorkspaceIndex {
-    agent_did: String,
-    workspaces: Vec<CliWorkspaceRecord>,
-    updated_at_ms: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct CliSessionWorkspaceBinding {
-    session_id: String,
-    local_workspace_id: String,
-    workspace_path: String,
-    workspace_rel_path: String,
-    agent_env_root: String,
-    bound_at_ms: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct CliSessionBindingsFile {
-    bindings: Vec<CliSessionWorkspaceBinding>,
 }
 
 #[derive(Clone)]
@@ -2689,234 +2375,6 @@ impl SessionViewBackend for CliSessionBackend {
     async fn session_view(&self, session_id: &str) -> Result<Json, AgentToolError> {
         let session = load_session_json(&self.state_root, session_id).await?;
         Ok(build_session_summary_view(&session))
-    }
-}
-
-#[derive(Clone)]
-struct CliWorkspaceBackend {
-    state_root: PathBuf,
-    agent_id: String,
-}
-
-#[async_trait]
-impl WorkspaceToolBackend for CliWorkspaceBackend {
-    async fn create_workspace(
-        &self,
-        ctx: &SessionRuntimeContext,
-        name: String,
-        summary: String,
-    ) -> Result<Json, AgentToolError> {
-        let session_id = ctx.session_id.trim();
-        if session_id.is_empty() {
-            return Err(AgentToolError::InvalidArgs(
-                "session_id is required".to_string(),
-            ));
-        }
-        let session = load_session_json(&self.state_root, session_id).await?;
-        if build_session_summary_view(&session)
-            .get("local_workspace_id")
-            .and_then(Json::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .is_some()
-        {
-            return Err(AgentToolError::InvalidArgs(format!(
-                "session `{session_id}` already bound local workspace"
-            )));
-        }
-
-        let now = now_ms();
-        let workspace_id = format!("ws-{now:x}-{:x}", std::process::id());
-        let mut index = load_workspace_index(&self.state_root).await?;
-        let workspace_dir_name =
-            allocate_cli_workspace_dir_name(&self.state_root, &index, &name).await?;
-        let workspace_rel_path = format!("workspaces/{workspace_dir_name}");
-        let workspace_path = self.state_root.join(&workspace_rel_path);
-        fs::create_dir_all(&workspace_path).await.map_err(|err| {
-            AgentToolError::ExecFailed(format!(
-                "create workspace dir `{}` failed: {err}",
-                workspace_path.display()
-            ))
-        })?;
-        let summary_path = workspace_path.join("SUMMARY.md");
-        fs::write(&summary_path, format!("{}\n", summary.trim()))
-            .await
-            .map_err(|err| {
-                AgentToolError::ExecFailed(format!(
-                    "write workspace summary failed: path={} err={err}",
-                    summary_path.display()
-                ))
-            })?;
-
-        let workspace = CliWorkspaceRecord {
-            workspace_id: workspace_id.clone(),
-            name: name.trim().to_string(),
-            relative_path: Some(workspace_rel_path.clone()),
-            created_by_session: Some(session_id.to_string()),
-            created_at_ms: now,
-            updated_at_ms: now,
-            bound_sessions: vec![CliLocalWorkspaceSessionBinding {
-                session_id: session_id.to_string(),
-                bound_at_ms: now,
-            }],
-        };
-        index.workspaces.push(workspace.clone());
-        index.agent_did = self.agent_id.clone();
-        index.updated_at_ms = now;
-        save_workspace_index(&self.state_root, &index).await?;
-
-        let binding = CliSessionWorkspaceBinding {
-            session_id: session_id.to_string(),
-            local_workspace_id: workspace_id.clone(),
-            workspace_path: workspace_path.to_string_lossy().to_string(),
-            workspace_rel_path,
-            agent_env_root: self.state_root.to_string_lossy().to_string(),
-            bound_at_ms: now,
-        };
-        save_session_binding(&self.state_root, &binding).await?;
-        let session_updated = persist_session_workspace_binding(
-            &self.state_root,
-            session_id,
-            &workspace_id,
-            Some(workspace.name.as_str()),
-            &binding,
-        )
-        .await?;
-
-        Ok(json!({
-            "ok": true,
-            "workspace": workspace,
-            "binding": binding,
-            "summary_path": summary_path.to_string_lossy().to_string(),
-            "session_id": session_id,
-            "session_updated": session_updated
-        }))
-    }
-
-    async fn resolve_workspace_id(
-        &self,
-        workspace_ref: &str,
-        shell_cwd: Option<&Path>,
-    ) -> Result<String, AgentToolError> {
-        let workspace_ref = workspace_ref.trim();
-        if workspace_ref.is_empty() {
-            return Err(AgentToolError::InvalidArgs(
-                "workspace argument cannot be empty".to_string(),
-            ));
-        }
-
-        let index = load_workspace_index(&self.state_root).await?;
-        if let Some(found) = index
-            .workspaces
-            .iter()
-            .find(|item| item.workspace_id == workspace_ref)
-        {
-            return Ok(found.workspace_id.clone());
-        }
-
-        let parsed = Path::new(workspace_ref);
-        let candidate = if parsed.is_absolute() {
-            parsed.to_path_buf()
-        } else if let Some(cwd) = shell_cwd {
-            cwd.join(parsed)
-        } else {
-            std::env::current_dir()
-                .map_err(|err| {
-                    AgentToolError::ExecFailed(format!("read current_dir failed: {err}"))
-                })?
-                .join(parsed)
-        };
-        let normalized_candidate = canonicalize_or_normalize(candidate, None);
-        for item in index.workspaces {
-            let workspace_path = workspace_root_for_record(&self.state_root, &item);
-            if canonicalize_or_normalize(workspace_path, None) == normalized_candidate {
-                return Ok(item.workspace_id);
-            }
-        }
-
-        Err(AgentToolError::InvalidArgs(format!(
-            "workspace not found: `{workspace_ref}`; expected workspace_id or workspace_path"
-        )))
-    }
-
-    async fn bind_workspace(
-        &self,
-        _ctx: &SessionRuntimeContext,
-        session_id: &str,
-        workspace_id: &str,
-    ) -> Result<Json, AgentToolError> {
-        let session = load_session_json(&self.state_root, session_id).await?;
-        if build_session_summary_view(&session)
-            .get("local_workspace_id")
-            .and_then(Json::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .is_some()
-        {
-            return Err(AgentToolError::InvalidArgs(format!(
-                "session `{session_id}` already bound local workspace"
-            )));
-        }
-        if load_session_binding(&self.state_root, session_id)
-            .await?
-            .is_some()
-        {
-            return Err(AgentToolError::InvalidArgs(format!(
-                "session `{session_id}` already bound local workspace"
-            )));
-        }
-
-        let mut index = load_workspace_index(&self.state_root).await?;
-        let Some(workspace) = index
-            .workspaces
-            .iter_mut()
-            .find(|item| item.workspace_id == workspace_id)
-        else {
-            return Err(AgentToolError::InvalidArgs(format!(
-                "workspace not found: `{workspace_id}`"
-            )));
-        };
-
-        let now = now_ms();
-        workspace.updated_at_ms = now;
-        workspace
-            .bound_sessions
-            .push(CliLocalWorkspaceSessionBinding {
-                session_id: session_id.to_string(),
-                bound_at_ms: now,
-            });
-        let workspace_snapshot = workspace.clone();
-        index.updated_at_ms = now;
-        save_workspace_index(&self.state_root, &index).await?;
-
-        let workspace_path = workspace_root_for_record(&self.state_root, &workspace_snapshot);
-        let binding = CliSessionWorkspaceBinding {
-            session_id: session_id.to_string(),
-            local_workspace_id: workspace_id.to_string(),
-            workspace_path: workspace_path.to_string_lossy().to_string(),
-            workspace_rel_path: workspace_snapshot
-                .relative_path
-                .clone()
-                .unwrap_or_else(|| format!("workspaces/{workspace_id}")),
-            agent_env_root: self.state_root.to_string_lossy().to_string(),
-            bound_at_ms: now,
-        };
-        save_session_binding(&self.state_root, &binding).await?;
-        let session_updated = persist_session_workspace_binding(
-            &self.state_root,
-            session_id,
-            workspace_id,
-            Some(workspace_snapshot.name.as_str()),
-            &binding,
-        )
-        .await?;
-
-        Ok(json!({
-            "ok": true,
-            "binding": binding,
-            "session_id": session_id,
-            "session_updated": session_updated
-        }))
     }
 }
 
@@ -2934,13 +2392,6 @@ async fn build_cli_tool_manager(env: &CliRuntimeEnv) -> Result<AgentToolManager,
         state_root: state_root.clone(),
     })))?;
 
-    let workspace_backend = Arc::new(CliWorkspaceBackend {
-        state_root: state_root.clone(),
-        agent_id: env.call_ctx.agent_name.clone(),
-    });
-    mgr.register_typed_tool(CreateWorkspaceTool::new(workspace_backend.clone()))?;
-    mgr.register_typed_tool(BindWorkspaceTool::new(workspace_backend))?;
-
     // NOTE: agent-memory is no longer a TypedTool — it has its own
     // top-level CLI dispatch (see `dispatch_agent_memory`) so the agent
     // can invoke it directly via shell per the v2.8 contract.
@@ -2950,15 +2401,21 @@ async fn build_cli_tool_manager(env: &CliRuntimeEnv) -> Result<AgentToolManager,
     mgr.register_typed_tool(GrepTool::new(file_cfg.clone()))?;
     mgr.register_typed_tool(DcrontabTool::new())?;
     mgr.register_typed_tool(ReadFileTool::new(file_cfg.clone()))?;
+    // The Session's `read` (agent_tool ReadTool) with the same object reader OpenDAN gives it.
+    let routes = load_object_route_config(env, None).await?;
+    let objects = AgentDIDObjectRuntime::new(routes).map_err(object_error_to_agent_tool_error)?;
+    mgr.register_tool_arc(Arc::new(
+        agent_tool::read_tool::ReadTool::new(file_cfg.clone())
+            .with_urls(Some(Arc::new(ObjectUrlReader::new(objects)))),
+    ))?;
     mgr.register_typed_tool(WriteFileTool::new(file_cfg.clone(), audit.clone()))?;
     mgr.register_typed_tool(EditFileTool::new(file_cfg, audit))?;
-    mgr.register_typed_tool(TodoTool::new(TodoToolConfig::new(state_root)))?;
-
     Ok(mgr)
 }
 
 fn build_cli_file_tool_config(env: &CliRuntimeEnv) -> FileToolConfig {
     let mut cfg = FileToolConfig::new(env.current_dir.clone());
+    cfg.dfs_root = Some(buckyos_kit::get_buckyos_root_dir().join("data"));
     cfg.allowed_read_roots.clear();
     if !env.has_agent_env {
         cfg.allowed_write_roots.clear();
@@ -3006,6 +2463,7 @@ async fn build_help_result(env: &CliRuntimeEnv, tool_name: Option<&str>) -> Agen
             }
         }
         match name {
+            TOOL_XCALL => XCALL_USAGE.to_string(),
             TOOL_CHECK_TASK => "check_task <task_id>".to_string(),
             TOOL_CANCEL_TASK => "cancel_task <task_id> [--recursive]".to_string(),
             TOOL_FINISH_TASK => "finish_task <task_id> [failed] [--message <text>]".to_string(),
@@ -3034,12 +2492,99 @@ async fn build_help_result(env: &CliRuntimeEnv, tool_name: Option<&str>) -> Agen
 
 fn with_tool_usage(message: impl Into<String>, tool_name: &str) -> AgentToolError {
     let usage = match tool_name {
+        TOOL_XCALL => XCALL_USAGE,
         TOOL_CHECK_TASK => "check_task <task_id>",
         TOOL_CANCEL_TASK => "cancel_task <task_id> [--recursive]",
         TOOL_FINISH_TASK => "finish_task <task_id> [failed] [--message <text>]",
         _ => "agent_tool <tool> ...",
     };
     AgentToolError::InvalidArgs(format!("{}\nUsage: {usage}", message.into()))
+}
+
+fn required_token(
+    tokens: &[String],
+    idx: usize,
+    flag: &str,
+    tool_name: &str,
+) -> Result<String, AgentToolError> {
+    tokens
+        .get(idx)
+        .cloned()
+        .ok_or_else(|| with_tool_usage(format!("missing value for `{flag}`"), tool_name))
+}
+
+fn parse_json_arg(raw: &str, name: &str, tool_name: &str) -> Result<Json, AgentToolError> {
+    serde_json::from_str(raw).map_err(|err| {
+        with_tool_usage(
+            format!("invalid `{name}` JSON value `{raw}`: {err}"),
+            tool_name,
+        )
+    })
+}
+
+fn parse_scalar_json_value(raw: &str) -> Json {
+    let value = raw.trim();
+    match value {
+        "true" => Json::Bool(true),
+        "false" => Json::Bool(false),
+        "null" => Json::Null,
+        _ => value
+            .parse::<i64>()
+            .map(|n| json!(n))
+            .or_else(|_| value.parse::<f64>().map(|n| json!(n)))
+            .unwrap_or_else(|_| Json::String(raw.to_string())),
+    }
+}
+
+fn canonical_object_url_for_cli(raw: &str, current_dir: &Path) -> Result<String, AgentToolError> {
+    let raw = raw.trim();
+    if raw.contains("://") || buckyos_api::object_extensions::object_alias_name(raw) {
+        return Ok(raw.to_string());
+    }
+    let path = resolve_cli_path(raw, current_dir);
+    Ok(format!("file://{}", percent_encode_file_path(&path)))
+}
+
+fn resolve_cli_path(raw: &str, current_dir: &Path) -> PathBuf {
+    let path = PathBuf::from(raw);
+    canonicalize_or_normalize(path, Some(current_dir))
+}
+
+fn percent_encode_file_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut out = String::new();
+    for byte in raw.as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(*byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+fn object_error_to_agent_tool_error(
+    err: agent_did_object_lib::AgentDIDObjectError,
+) -> AgentToolError {
+    use agent_did_object_lib::AgentDIDObjectError as ObjErr;
+    match err {
+        ObjErr::Business{..} => AgentToolError::ExecFailed(err.to_string()),
+        ObjErr::InvalidConfig(message)
+        | ObjErr::RouteNotFound(message)
+        | ObjErr::UnsupportedObjectRef(message)
+        | ObjErr::UnsupportedMethod(message)
+        | ObjErr::DeclaredCapabilityNotFound(message)
+        | ObjErr::SchemaError(message) => AgentToolError::InvalidArgs(message),
+        ObjErr::AdapterNotFound(message)
+        | ObjErr::AdapterUnavailable(message)
+        | ObjErr::ResolveError(message)
+        | ObjErr::HttpError(message)
+        | ObjErr::ProtocolError(message)
+        | ObjErr::KEventError(message)
+        | ObjErr::EventBridgeError(message)
+        | ObjErr::AdapterError(message) => AgentToolError::ExecFailed(message),
+    }
 }
 
 fn generic_usage() -> String {
@@ -3100,30 +2645,6 @@ async fn load_session_json(state_root: &Path, session_id: &str) -> Result<Json, 
     })
 }
 
-async fn save_session_json(
-    state_root: &Path,
-    session_id: &str,
-    session: &Json,
-) -> Result<(), AgentToolError> {
-    let path = session_file_path(state_root, session_id)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).await.map_err(|err| {
-            AgentToolError::ExecFailed(format!(
-                "create session dir `{}` failed: {err}",
-                parent.display()
-            ))
-        })?;
-    }
-    let bytes = serde_json::to_vec_pretty(session)
-        .map_err(|err| AgentToolError::ExecFailed(format!("serialize session failed: {err}")))?;
-    fs::write(&path, bytes).await.map_err(|err| {
-        AgentToolError::ExecFailed(format!(
-            "write session file `{}` failed: {err}",
-            path.display()
-        ))
-    })
-}
-
 fn build_session_summary_view(session: &Json) -> Json {
     let runtime_state = session
         .pointer("/meta/runtime_state")
@@ -3162,238 +2683,6 @@ fn build_session_summary_view(session: &Json) -> Json {
     })
 }
 
-async fn load_workspace_index(state_root: &Path) -> Result<CliWorkspaceIndex, AgentToolError> {
-    let path = state_root.join(WORKSPACE_INDEX_FILE);
-    match fs::read_to_string(&path).await {
-        Ok(raw) => serde_json::from_str(&raw).map_err(|err| {
-            AgentToolError::ExecFailed(format!(
-                "parse workspace index `{}` failed: {err}",
-                path.display()
-            ))
-        }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(CliWorkspaceIndex::default()),
-        Err(err) => Err(AgentToolError::ExecFailed(format!(
-            "read workspace index `{}` failed: {err}",
-            path.display()
-        ))),
-    }
-}
-
-async fn save_workspace_index(
-    state_root: &Path,
-    index: &CliWorkspaceIndex,
-) -> Result<(), AgentToolError> {
-    let path = state_root.join(WORKSPACE_INDEX_FILE);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).await.map_err(|err| {
-            AgentToolError::ExecFailed(format!(
-                "create workspace index dir `{}` failed: {err}",
-                parent.display()
-            ))
-        })?;
-    }
-    let bytes = serde_json::to_vec_pretty(index).map_err(|err| {
-        AgentToolError::ExecFailed(format!("serialize workspace index failed: {err}"))
-    })?;
-    fs::write(&path, bytes).await.map_err(|err| {
-        AgentToolError::ExecFailed(format!(
-            "write workspace index `{}` failed: {err}",
-            path.display()
-        ))
-    })
-}
-
-async fn load_session_bindings_file(
-    state_root: &Path,
-) -> Result<CliSessionBindingsFile, AgentToolError> {
-    let path = state_root.join(SESSION_WORKSPACE_BINDINGS_REL_PATH);
-    match fs::read_to_string(&path).await {
-        Ok(raw) => serde_json::from_str(&raw).map_err(|err| {
-            AgentToolError::ExecFailed(format!(
-                "parse session bindings `{}` failed: {err}",
-                path.display()
-            ))
-        }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Ok(CliSessionBindingsFile::default())
-        }
-        Err(err) => Err(AgentToolError::ExecFailed(format!(
-            "read session bindings `{}` failed: {err}",
-            path.display()
-        ))),
-    }
-}
-
-async fn save_session_bindings_file(
-    state_root: &Path,
-    file: &CliSessionBindingsFile,
-) -> Result<(), AgentToolError> {
-    let path = state_root.join(SESSION_WORKSPACE_BINDINGS_REL_PATH);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).await.map_err(|err| {
-            AgentToolError::ExecFailed(format!(
-                "create session bindings dir `{}` failed: {err}",
-                parent.display()
-            ))
-        })?;
-    }
-    let bytes = serde_json::to_vec_pretty(file).map_err(|err| {
-        AgentToolError::ExecFailed(format!("serialize session bindings failed: {err}"))
-    })?;
-    fs::write(&path, bytes).await.map_err(|err| {
-        AgentToolError::ExecFailed(format!(
-            "write session bindings `{}` failed: {err}",
-            path.display()
-        ))
-    })
-}
-
-async fn load_session_binding(
-    state_root: &Path,
-    session_id: &str,
-) -> Result<Option<CliSessionWorkspaceBinding>, AgentToolError> {
-    let file = load_session_bindings_file(state_root).await?;
-    Ok(file
-        .bindings
-        .into_iter()
-        .find(|item| item.session_id.trim() == session_id))
-}
-
-async fn save_session_binding(
-    state_root: &Path,
-    binding: &CliSessionWorkspaceBinding,
-) -> Result<(), AgentToolError> {
-    let mut file = load_session_bindings_file(state_root).await?;
-    file.bindings
-        .retain(|item| item.session_id.trim() != binding.session_id.trim());
-    file.bindings.push(binding.clone());
-    save_session_bindings_file(state_root, &file).await
-}
-
-async fn persist_session_workspace_binding(
-    state_root: &Path,
-    session_id: &str,
-    workspace_id: &str,
-    workspace_name: Option<&str>,
-    binding: &CliSessionWorkspaceBinding,
-) -> Result<bool, AgentToolError> {
-    let mut session = load_session_json(state_root, session_id).await?;
-    let Some(root_map) = session.as_object_mut() else {
-        return Err(AgentToolError::ExecFailed(
-            "session record must be a json object".to_string(),
-        ));
-    };
-    let meta = root_map
-        .entry("meta".to_string())
-        .or_insert_with(|| json!({}));
-    if !meta.is_object() {
-        *meta = json!({});
-    }
-    let meta_map = meta.as_object_mut().expect("meta object");
-    if !meta_map.contains_key("runtime_state") {
-        meta_map.insert("runtime_state".to_string(), json!({}));
-    }
-    let runtime_state = meta_map
-        .get_mut("runtime_state")
-        .expect("runtime_state present");
-    if !runtime_state.is_object() {
-        *runtime_state = json!({});
-    }
-    let workspace_info = json!({
-        "workspace_id": workspace_id,
-        "local_workspace_id": workspace_id,
-        "workspace_name": workspace_name.unwrap_or(""),
-        "workspace_type": "local",
-        "binding": binding
-    });
-    let runtime_map = runtime_state.as_object_mut().expect("runtime_state object");
-    runtime_map.insert(
-        "local_workspace_id".to_string(),
-        Json::String(workspace_id.to_string()),
-    );
-    runtime_map.insert("workspace_info".to_string(), workspace_info);
-    let now = now_ms();
-    root_map.insert("updated_at_ms".to_string(), json!(now));
-    root_map.insert("last_activity_ms".to_string(), json!(now));
-    save_session_json(state_root, session_id, &session).await?;
-    Ok(true)
-}
-
-fn workspace_root_for_record(state_root: &Path, record: &CliWorkspaceRecord) -> PathBuf {
-    record
-        .relative_path
-        .as_deref()
-        .map(|rel| state_root.join(rel))
-        .unwrap_or_else(|| state_root.join("workspaces").join(&record.workspace_id))
-}
-
-async fn allocate_cli_workspace_dir_name(
-    state_root: &Path,
-    index: &CliWorkspaceIndex,
-    workspace_name: &str,
-) -> Result<String, AgentToolError> {
-    let base_name = sanitize_cli_workspace_dir_name(workspace_name);
-
-    for suffix in 1u32.. {
-        let candidate = if suffix == 1 {
-            base_name.clone()
-        } else {
-            format!("{base_name}-{suffix}")
-        };
-
-        let already_indexed = index.workspaces.iter().any(|item| {
-            item.relative_path
-                .as_deref()
-                .and_then(|rel| Path::new(rel).file_name())
-                .and_then(|value| value.to_str())
-                == Some(candidate.as_str())
-        });
-        if already_indexed {
-            continue;
-        }
-
-        let candidate_path = state_root.join("workspaces").join(&candidate);
-        if !fs::try_exists(&candidate_path).await.map_err(|err| {
-            AgentToolError::ExecFailed(format!(
-                "check workspace dir `{}` failed: {err}",
-                candidate_path.display()
-            ))
-        })? {
-            return Ok(candidate);
-        }
-    }
-
-    unreachable!("workspace dir allocation should always find a candidate")
-}
-
-fn sanitize_cli_workspace_dir_name(workspace_name: &str) -> String {
-    let mut out = String::new();
-    let mut pending_dash = false;
-
-    for ch in workspace_name.trim().chars() {
-        let is_forbidden =
-            ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
-        if is_forbidden {
-            if !out.is_empty() {
-                pending_dash = true;
-            }
-            continue;
-        }
-
-        if pending_dash && !out.ends_with('-') {
-            out.push('-');
-        }
-        pending_dash = false;
-        out.push(ch);
-    }
-
-    let sanitized = out.trim_matches([' ', '.']).trim();
-    match sanitized {
-        "" | "." | ".." => "workspace".to_string(),
-        _ => sanitized.to_string(),
-    }
-}
-
 async fn build_task_manager_client(
     env: &CliRuntimeEnv,
 ) -> Result<TaskManagerClient, AgentToolError> {
@@ -3405,20 +2694,23 @@ async fn build_task_manager_client(
         });
     }
 
-    if env.allow_dev_overrides() {
+    if env.allow_dev_overrides() && env.runtime_context.appclient_session_token.is_none() {
         if let Some(client) = resolve_dev_task_manager_client() {
             return Ok(client);
         }
     }
 
     require_runtime_token_for_rpc(env)?;
-    let runtime = init_buckyos_api_runtime("opendan", None, BuckyOSRuntimeType::FrameService)
+    agent_tool::xllm::ensure_buckyos_runtime()
         .await
         .map_err(|err| {
             AgentToolError::ExecFailed(format!(
                 "init runtime for task-manager access failed: {err}"
             ))
         })?;
+    let runtime = get_buckyos_api_runtime().map_err(|err| {
+        AgentToolError::ExecFailed(format!("get runtime for task-manager access failed: {err}"))
+    })?;
     runtime.get_task_mgr_client().await.map_err(|err| {
         AgentToolError::ExecFailed(format!("init task-manager client failed: {err}"))
     })
@@ -3428,34 +2720,34 @@ fn build_check_task_result(tool_name: &str, task: Task) -> AgentToolResult {
     let top_status = task_protocol_status(&task);
     let summary = task_summary(&task, top_status);
     let pending_reason = task_pending_reason(&task);
-    let exec_bash_task = tool_exec_bash_task_data(&task);
-    let is_exec_bash_task = exec_bash_task.is_some();
-    let mut detail = if is_exec_bash_task {
+    let shell_task = tool_shell_task_data(&task);
+    let is_shell_task = shell_task.is_some();
+    let mut detail = if is_shell_task {
         json!({})
     } else {
         normalized_task_detail(&task)
     };
-    if !is_exec_bash_task {
+    if !is_shell_task {
         if let Some(map) = detail.as_object_mut() {
             map.insert("task".to_string(), json!(task.clone()));
         }
     }
 
-    let cmd_line = if is_exec_bash_task {
-        exec_bash_task
+    let cmd_line = if is_shell_task {
+        shell_task
             .as_ref()
             .and_then(|data| data.command.clone())
     } else {
-        Some(format!("{tool_name} {}", task.id))
+        Some(format!("{tool_name} {}", task.task_id))
     };
-    let output = exec_bash_task.as_ref().and_then(|data| data.output.clone());
-    let return_code = exec_bash_task
+    let output = shell_task.as_ref().and_then(|data| data.output.clone());
+    let return_code = shell_task
         .as_ref()
         .and_then(|data| data.return_code.or(data.exit_code));
-    let estimated_wait = exec_bash_task
+    let estimated_wait = shell_task
         .as_ref()
         .and_then(|data| data.estimated_wait.clone());
-    let check_after = exec_bash_task
+    let check_after = shell_task
         .as_ref()
         .and_then(|data| data.check_after)
         .or_else(|| (top_status == AgentToolStatus::Pending).then_some(5));
@@ -3463,8 +2755,8 @@ fn build_check_task_result(tool_name: &str, task: Task) -> AgentToolResult {
     let mut result = AgentToolResult::from_details(detail)
         .with_status(top_status)
         .with_result(summary)
-        .with_task_id(task.id.to_string());
-    if !is_exec_bash_task {
+        .with_task_id(task.task_id.clone());
+    if !is_shell_task {
         result = result.with_tool(tool_name);
     }
     if let Some(cmd_line) = cmd_line.as_deref() {
@@ -3492,29 +2784,22 @@ fn build_cancel_task_result(
     tool_name: &str,
     task: Task,
     recursive: bool,
-    interrupt_error: Option<String>,
 ) -> AgentToolResult {
     let mut detail = normalized_task_detail(&task);
     if let Some(map) = detail.as_object_mut() {
         map.insert("task".to_string(), json!(task.clone()));
         map.insert("recursive".to_string(), Json::Bool(recursive));
-        if let Some(err) = interrupt_error.as_ref() {
-            map.insert("interrupt_error".to_string(), Json::String(err.clone()));
-        }
     }
 
-    let summary = match interrupt_error {
-        Some(err) => format!("canceled task {} (interrupt failed: {err})", task.id),
-        None => format!("canceled task {}", task.id),
-    };
+    let summary = format!("canceled task {}", task.task_id);
 
     AgentToolResult::from_details(detail)
         .with_status(AgentToolStatus::Success)
         .with_result(summary)
-        .with_title(format!("{tool_name} {} => success", task.id))
+        .with_title(format!("{tool_name} {} => success", task.task_id))
         .with_tool(tool_name)
-        .with_cmd_line(format!("{tool_name} {}", task.id))
-        .with_task_id(task.id.to_string())
+        .with_cmd_line(format!("{tool_name} {}", task.task_id))
+        .with_task_id(task.task_id.clone())
 }
 
 fn build_finish_task_result(
@@ -3543,33 +2828,51 @@ fn build_finish_task_result(
 
     AgentToolResult::from_details(detail)
         .with_status(AgentToolStatus::Success)
-        .with_result(format!("{outcome_text} task {}", task.id))
-        .with_title(format!("{tool_name} {} {outcome_text} => success", task.id))
+        .with_result(format!("{outcome_text} task {}", task.task_id))
+        .with_title(format!(
+            "{tool_name} {} {outcome_text} => success",
+            task.task_id
+        ))
         .with_tool(tool_name)
         .with_cmd_line(match outcome {
-            FinishTaskOutcome::Completed => format!("{tool_name} {}", task.id),
-            FinishTaskOutcome::Failed => format!("{tool_name} {} failed", task.id),
+            FinishTaskOutcome::Completed => format!("{tool_name} {}", task.task_id),
+            FinishTaskOutcome::Failed => format!("{tool_name} {} failed", task.task_id),
         })
-        .with_task_id(task.id.to_string())
+        .with_task_id(task.task_id.clone())
+}
+
+fn task_data_payload(task: &Task) -> Json {
+    task.result
+        .clone()
+        .or_else(|| task.progress.clone())
+        .unwrap_or_else(|| task.input.clone())
+}
+
+fn task_status_text(task: &Task) -> String {
+    match task.outcome {
+        Some(outcome) => outcome.to_string(),
+        None => task.phase.to_string(),
+    }
 }
 
 fn normalized_task_detail(task: &Task) -> Json {
-    let mut detail = if task.data.is_object() {
-        task.data.clone()
+    let payload = task_data_payload(task);
+    let mut detail = if payload.is_object() {
+        payload
     } else {
-        json!({ "task_data": task.data.clone() })
+        json!({ "task_data": payload })
     };
     if let Some(map) = detail.as_object_mut() {
         map.entry("task_id".to_string())
-            .or_insert_with(|| Json::String(task.id.to_string()));
+            .or_insert_with(|| Json::String(task.task_id.clone()));
         map.entry("task_status".to_string())
-            .or_insert_with(|| Json::String(task.status.to_string()));
+            .or_insert_with(|| Json::String(task_status_text(task)));
         map.entry("task_name".to_string())
             .or_insert_with(|| Json::String(task.name.clone()));
         map.entry("task_type".to_string())
-            .or_insert_with(|| Json::String(task.task_type.clone()));
+            .or_insert_with(|| Json::String(task.schema_id.clone()));
         map.entry("task_progress".to_string())
-            .or_insert_with(|| json!(task.progress));
+            .or_insert_with(|| task.progress.clone().unwrap_or(Json::Null));
         if let Some(message) = task.message.as_ref() {
             map.entry("task_message".to_string())
                 .or_insert_with(|| Json::String(message.clone()));
@@ -3579,24 +2882,23 @@ fn normalized_task_detail(task: &Task) -> Json {
 }
 
 fn task_protocol_status(task: &Task) -> AgentToolStatus {
-    match task.status {
-        TaskStatus::Completed => match tool_exec_bash_task_data(task)
-            .and_then(|data| data.status)
-            .as_deref()
-        {
-            Some("error") => AgentToolStatus::Error,
-            _ => AgentToolStatus::Success,
-        },
-        TaskStatus::Failed | TaskStatus::Canceled => AgentToolStatus::Error,
-        TaskStatus::Pending
-        | TaskStatus::Running
-        | TaskStatus::Paused
-        | TaskStatus::WaitingForApproval => AgentToolStatus::Pending,
+    match (task.phase, task.outcome) {
+        (TaskPhase::Terminal, Some(TaskOutcome::Succeeded)) => {
+            match tool_shell_task_data(task)
+                .and_then(|data| data.status)
+                .as_deref()
+            {
+                Some("error") => AgentToolStatus::Error,
+                _ => AgentToolStatus::Success,
+            }
+        }
+        (TaskPhase::Terminal, _) => AgentToolStatus::Error,
+        _ => AgentToolStatus::Pending,
     }
 }
 
 fn task_summary(task: &Task, protocol_status: AgentToolStatus) -> String {
-    let exec_summary = tool_exec_bash_task_data(task).and_then(|data| data.summary);
+    let exec_summary = tool_shell_task_data(task).and_then(|data| data.summary);
     exec_summary
         .as_deref()
         .map(str::trim)
@@ -3604,70 +2906,45 @@ fn task_summary(task: &Task, protocol_status: AgentToolStatus) -> String {
         .map(|value| value.to_string())
         .or_else(|| task.message.as_ref().map(|value| value.trim().to_string()))
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| match (protocol_status, task.status) {
-            (AgentToolStatus::Pending, TaskStatus::WaitingForApproval) => {
-                format!("task {} is waiting for approval", task.id)
+        .unwrap_or_else(|| match (protocol_status, task.phase, task.outcome) {
+            (AgentToolStatus::Pending, TaskPhase::Waiting, _) => {
+                format!("task {} is waiting for approval", task.task_id)
             }
-            (AgentToolStatus::Pending, _) => format!("task {} is still running", task.id),
-            (AgentToolStatus::Success, _) => format!("task {} completed", task.id),
-            (AgentToolStatus::Error, TaskStatus::Canceled) => {
-                format!("task {} was canceled", task.id)
+            (AgentToolStatus::Pending, _, _) => {
+                format!("task {} is still running", task.task_id)
             }
-            (AgentToolStatus::Error, _) => format!("task {} failed", task.id),
+            (AgentToolStatus::Success, _, _) => format!("task {} completed", task.task_id),
+            (AgentToolStatus::Error, _, Some(TaskOutcome::Canceled)) => {
+                format!("task {} was canceled", task.task_id)
+            }
+            (AgentToolStatus::Error, _, _) => format!("task {} failed", task.task_id),
         })
 }
 
 fn task_pending_reason(task: &Task) -> Option<AgentToolPendingReason> {
-    let pending_reason = tool_exec_bash_task_data(task).and_then(|data| data.pending_reason);
+    let pending_reason = tool_shell_task_data(task).and_then(|data| data.pending_reason);
     pending_reason
         .as_deref()
         .and_then(|value| match value {
             "user_approval" => Some(AgentToolPendingReason::UserApproval),
-            "wait_for_install" | "external_callback" => {
-                Some(AgentToolPendingReason::WaitForInstall)
-            }
+            "wait_for_install" => Some(AgentToolPendingReason::WaitForInstall),
             "long_running" => Some(AgentToolPendingReason::LongRunning),
             _ => None,
         })
-        .or_else(|| match task.status {
-            TaskStatus::WaitingForApproval => Some(AgentToolPendingReason::UserApproval),
-            TaskStatus::Pending | TaskStatus::Running | TaskStatus::Paused => {
+        .or_else(|| match task.phase {
+            TaskPhase::Waiting => Some(AgentToolPendingReason::UserApproval),
+            TaskPhase::Promised | TaskPhase::Accepted | TaskPhase::Running | TaskPhase::Paused => {
                 Some(AgentToolPendingReason::LongRunning)
             }
-            _ => None,
+            TaskPhase::Terminal => None,
         })
 }
 
-async fn interrupt_task_if_supported(task: &Task) -> Option<String> {
-    let tmux_target = tool_exec_bash_task_data(task)?.tmux_target?;
-    let tmux_target = tmux_target.trim();
-    if tmux_target.is_empty() {
-        return None;
-    }
-
-    let output = match Command::new("tmux")
-        .args(["send-keys", "-t", tmux_target, "C-c"])
-        .output()
-        .await
+fn tool_shell_task_data(task: &Task) -> Option<ToolShellTaskData> {
+    match parse_typed_task_data(TaskDataType::ToolShell.as_str(), task_data_payload(task))
+        .ok()?
     {
-        Ok(output) => output,
-        Err(err) => return Some(format!("tmux interrupt `{tmux_target}` failed: {err}")),
-    };
-    if output.status.success() {
-        return None;
-    }
-
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    Some(if stderr.is_empty() {
-        format!("tmux interrupt `{tmux_target}` failed")
-    } else {
-        format!("tmux interrupt `{tmux_target}` failed: {stderr}")
-    })
-}
-
-fn tool_exec_bash_task_data(task: &Task) -> Option<ToolExecBashTaskData> {
-    match parse_typed_task_data(TaskDataType::ToolExecBash.as_str(), task.data.clone()).ok()? {
-        TypedTaskData::ToolExecBash(data) if data.kind == TaskDataType::ToolExecBash.as_str() => {
+        TypedTaskData::ToolShell(data) if data.kind == TaskDataType::ToolShell.as_str() => {
             Some(data)
         }
         _ => None,
@@ -3684,1591 +2961,4 @@ fn canonicalize_or_normalize(path: PathBuf, base_dir: Option<&Path>) -> PathBuf 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    use std::sync::Mutex;
-
-    use agent_tool::RuntimeContextSource;
-    use tempfile::tempdir;
-    use tokio::fs;
-
-    /// Env-mutating tests must hold this lock so they don't race with each
-    /// other or with notebook tests that rely on `AGENT_NOTEBOOK_ROOT` /
-    /// `OPENDAN_*` being unset. cargo runs tests on a thread pool, so any
-    /// notebook CLI test acquires this lock — the cost is fully serializing
-    /// six fast tests against each other, which beats flakiness.
-    static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn nb_lock() -> std::sync::MutexGuard<'static, ()> {
-        ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    fn test_env(agent_env_root: PathBuf, current_dir: PathBuf) -> CliRuntimeEnv {
-        let agent_env_root = canonicalize_or_normalize(agent_env_root, None);
-        seed_agent_identity(&agent_env_root, "alice", "did:example:agent");
-        let runtime_context = RuntimeContext::from_agent_root(
-            agent_env_root.clone(),
-            "session-test".to_string(),
-            Some("test-token".to_string()),
-            "trace-test".to_string(),
-            RuntimeContextSource::StableEnv,
-        )
-        .expect("runtime context");
-        CliRuntimeEnv {
-            agent_env_root,
-            has_agent_env: true,
-            current_dir: canonicalize_or_normalize(current_dir, None),
-            stdout_is_terminal: true,
-            runtime_context,
-            call_ctx: SessionRuntimeContext {
-                trace_id: "trace-test".to_string(),
-                agent_name: "did:example:agent".to_string(),
-                behavior: "cli".to_string(),
-                step_idx: 0,
-                wakeup_id: "wakeup-test".to_string(),
-                session_id: "session-test".to_string(),
-            },
-        }
-    }
-
-    fn dev_test_env(agent_env_root: PathBuf, current_dir: PathBuf) -> CliRuntimeEnv {
-        let agent_env_root = canonicalize_or_normalize(agent_env_root, None);
-        let runtime_context = RuntimeContext::from_agent_root(
-            agent_env_root.clone(),
-            "session-test".to_string(),
-            None,
-            "trace-test".to_string(),
-            RuntimeContextSource::DevFallback,
-        )
-        .expect("runtime context");
-        CliRuntimeEnv {
-            agent_env_root,
-            has_agent_env: false,
-            current_dir: canonicalize_or_normalize(current_dir, None),
-            stdout_is_terminal: true,
-            runtime_context,
-            call_ctx: SessionRuntimeContext {
-                trace_id: "trace-test".to_string(),
-                agent_name: "did:example:agent".to_string(),
-                behavior: "cli".to_string(),
-                step_idx: 0,
-                wakeup_id: "wakeup-test".to_string(),
-                session_id: "session-test".to_string(),
-            },
-        }
-    }
-
-    async fn seed_session(agent_env_root: &Path, session_id: &str, pwd: &Path) {
-        let now = now_ms();
-        let session = json!({
-            "session_id": session_id,
-            "owner_agent": "did:example:agent",
-            "title": "CLI Session",
-            "summary": "",
-            "status": "wait",
-            "created_at_ms": now,
-            "updated_at_ms": now,
-            "last_activity_ms": now,
-            "meta": {
-                "runtime_state": {
-                    "state": "wait",
-                    "current_behavior": "plan",
-                    "step_index": 0,
-                    "local_workspace_id": Json::Null,
-                    "workspace_info": {
-                        "workspace_path": pwd.to_string_lossy().to_string()
-                    }
-                }
-            }
-        });
-        save_session_json(agent_env_root, session_id, &session)
-            .await
-            .expect("save session");
-    }
-
-    fn seed_agent_identity(agent_root: &Path, owner_user_id: &str, agent_id: &str) {
-        std::fs::create_dir_all(agent_root).expect("create agent root");
-        std::fs::write(
-            agent_root.join("agent.toml"),
-            format!(
-                "[identity]\nowner_user_id = \"{}\"\nagent_id = \"{}\"\n",
-                owner_user_id, agent_id
-            ),
-        )
-        .expect("write agent identity");
-    }
-
-    #[tokio::test]
-    async fn read_file_alias_returns_structured_json() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-        fs::write(cwd.join("demo.txt"), "line-1\nline-2\n")
-            .await
-            .expect("write demo file");
-
-        let output = execute(
-            vec![
-                OsString::from("/tmp/read_file"),
-                OsString::from("demo.txt"),
-                OsString::from("1-1"),
-            ],
-            test_env(root, cwd),
-            None,
-        )
-        .await
-        .expect("run read_file");
-
-        assert_eq!(output.exit_code, EXIT_SUCCESS);
-        let payload: Json = serde_json::from_str(&output.stdout).expect("parse json");
-        assert_eq!(payload["status"], "success");
-        assert_eq!(payload["cmd_name"], "read_file");
-        let cmd_args = payload["cmd_args"].as_str().expect("cmd_args string");
-        assert!(cmd_args.ends_with("/demo.txt range=1-1"));
-        assert_eq!(payload["detail"]["content"], "line-1\n");
-    }
-
-    #[tokio::test]
-    async fn write_and_edit_commands_update_file() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        let write_output = execute(
-            vec![
-                OsString::from(MAIN_BINARY_NAME),
-                OsString::from("write_file"),
-                OsString::from("notes.txt"),
-                OsString::from("--mode"),
-                OsString::from("write"),
-                OsString::from("--content-stdin"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            Some("hello world\n".to_string()),
-        )
-        .await
-        .expect("run write_file");
-        assert_eq!(write_output.exit_code, EXIT_SUCCESS);
-
-        let edit_output = execute(
-            vec![
-                OsString::from("/tmp/edit_file"),
-                OsString::from("notes.txt"),
-                OsString::from("--old-string"),
-                OsString::from("world"),
-                OsString::from("--new-string"),
-                OsString::from("buckyos"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run edit_file");
-        assert_eq!(edit_output.exit_code, EXIT_SUCCESS);
-
-        let content = fs::read_to_string(cwd.join("notes.txt"))
-            .await
-            .expect("read updated file");
-        assert_eq!(content, "hello buckyos\n");
-    }
-
-    #[tokio::test]
-    async fn generic_help_lists_all_cli_tools() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let output = execute(
-            vec![OsString::from(MAIN_BINARY_NAME), OsString::from("--help")],
-            test_env(root.clone(), root),
-            None,
-        )
-        .await
-        .expect("run help");
-
-        let payload: Json = serde_json::from_str(&output.stdout).expect("parse help json");
-        assert_eq!(payload["status"], "success");
-        assert_eq!(
-            payload["detail"]["tools"].as_array().map(|v| v.len()),
-            Some(TOOL_NAMES.len())
-        );
-    }
-
-    #[tokio::test]
-    async fn todo_cli_writes_session_todos_under_agent_env() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        let add_output = execute(
-            vec![
-                OsString::from("/tmp/todo"),
-                OsString::from("add"),
-                OsString::from("first task"),
-                OsString::from("--content"),
-                OsString::from("task body"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run todo add");
-        assert_eq!(add_output.exit_code, EXIT_SUCCESS);
-
-        let todos_path = root
-            .join("sessions")
-            .join("session-test")
-            .join("todos.json");
-        let todos: Json = serde_json::from_str(
-            &fs::read_to_string(&todos_path)
-                .await
-                .expect("read todos.json"),
-        )
-        .expect("parse todos");
-        assert_eq!(todos[0]["todo_id"], "T01");
-        assert_eq!(todos[0]["session_id"], "session-test");
-        assert_eq!(todos[0]["title"], "first task");
-
-        let current_output = execute(
-            vec![
-                OsString::from(MAIN_BINARY_NAME),
-                OsString::from("todo"),
-                OsString::from("current"),
-            ],
-            test_env(root, cwd),
-            None,
-        )
-        .await
-        .expect("run todo current");
-        assert_eq!(current_output.exit_code, EXIT_SUCCESS);
-        let payload: Json = serde_json::from_str(&current_output.stdout).expect("parse json");
-        assert_eq!(payload["detail"]["todo"]["todo_id"], "T01");
-    }
-
-    #[tokio::test]
-    async fn agent_memory_set_get_remove_roundtrip() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        // set
-        let set_output = execute(
-            vec![
-                OsString::from("/tmp/agent-memory"),
-                OsString::from("set"),
-                OsString::from("/user/preference/style"),
-                OsString::from("concise english"),
-                OsString::from("--reason"),
-                OsString::from("user conversation;c=1"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run agent-memory set");
-        assert_eq!(set_output.exit_code, EXIT_SUCCESS);
-
-        let memory_path = root
-            .join("memory")
-            .join("user")
-            .join("preference")
-            .join("style");
-        let content = fs::read_to_string(&memory_path)
-            .await
-            .expect("read memory file");
-        assert_eq!(content, "concise english");
-
-        // get echoes content directly (no envelope, per §4.5)
-        let get_output = execute(
-            vec![
-                OsString::from("/tmp/agent-memory"),
-                OsString::from("get"),
-                OsString::from("/user/preference/style"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run agent-memory get");
-        assert_eq!(get_output.exit_code, EXIT_SUCCESS);
-        assert_eq!(get_output.stdout, "concise english");
-
-        // remove
-        let remove_output = execute(
-            vec![
-                OsString::from("/tmp/agent-memory"),
-                OsString::from("remove"),
-                OsString::from("/user/preference/style"),
-                OsString::from("--reason"),
-                OsString::from("user removed"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run agent-memory remove");
-        assert_eq!(remove_output.exit_code, EXIT_SUCCESS);
-        assert!(fs::metadata(&memory_path).await.is_err());
-
-        // get after remove → exit 1
-        let get_after = execute(
-            vec![
-                OsString::from("/tmp/agent-memory"),
-                OsString::from("get"),
-                OsString::from("/user/preference/style"),
-            ],
-            test_env(root.clone(), cwd),
-            None,
-        )
-        .await
-        .expect("run agent-memory get-after-remove");
-        assert_eq!(get_after.exit_code, 1);
-    }
-
-    #[tokio::test]
-    async fn agent_memory_set_form_b_reads_stdin() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        let body = "Importance: 3\nExpired-At: 2030-01-01T00:00:00Z\n\nbody text";
-        let output = execute(
-            vec![
-                OsString::from("/tmp/agent-memory"),
-                OsString::from("set"),
-                OsString::from("/user/note"),
-                OsString::from("--reason"),
-                OsString::from("user conversation;c=1"),
-            ],
-            test_env(root.clone(), cwd),
-            Some(body.to_string()),
-        )
-        .await
-        .expect("run agent-memory set form B");
-        assert_eq!(output.exit_code, EXIT_SUCCESS);
-
-        let stored = fs::read_to_string(root.join("memory").join("user").join("note"))
-            .await
-            .expect("read stored content");
-        assert_eq!(stored, body);
-    }
-
-    #[tokio::test]
-    async fn agent_memory_load_emits_size_prefixed_records() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        execute(
-            vec![
-                OsString::from("/tmp/agent-memory"),
-                OsString::from("set"),
-                OsString::from("/user/dental"),
-                OsString::from("Dental followup at 10am"),
-                OsString::from("--reason"),
-                OsString::from("user conversation;c=1"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("seed");
-
-        let load_output = execute(
-            vec![
-                OsString::from("/tmp/agent-memory"),
-                OsString::from("load"),
-                OsString::from("dental"),
-            ],
-            test_env(root.clone(), cwd),
-            None,
-        )
-        .await
-        .expect("run agent-memory load");
-        assert_eq!(load_output.exit_code, EXIT_SUCCESS);
-        assert!(load_output.stdout.contains("KEY /user/dental\n"));
-        assert!(load_output.stdout.contains("---\n"));
-        assert!(load_output.stdout.contains("\nEND\n"));
-        assert!(load_output.stdout.contains("MATCHED dental"));
-    }
-
-    #[tokio::test]
-    async fn agent_memory_list_returns_keys_per_line() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        for k in ["/user/a", "/user/b", "/kb/c"] {
-            execute(
-                vec![
-                    OsString::from("/tmp/agent-memory"),
-                    OsString::from("set"),
-                    OsString::from(k),
-                    OsString::from("x"),
-                    OsString::from("--reason"),
-                    OsString::from("r"),
-                ],
-                test_env(root.clone(), cwd.clone()),
-                None,
-            )
-            .await
-            .expect("seed");
-        }
-
-        let output = execute(
-            vec![
-                OsString::from("/tmp/agent-memory"),
-                OsString::from("list"),
-                OsString::from("/user/"),
-            ],
-            test_env(root.clone(), cwd),
-            None,
-        )
-        .await
-        .expect("run agent-memory list");
-        assert_eq!(output.exit_code, EXIT_SUCCESS);
-        assert_eq!(output.stdout, "/user/a\n/user/b\n");
-    }
-
-    #[tokio::test]
-    async fn agent_memory_set_missing_reason_returns_invalid_args() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        let result = execute(
-            vec![
-                OsString::from("/tmp/agent-memory"),
-                OsString::from("set"),
-                OsString::from("/user/k"),
-                OsString::from("v"),
-            ],
-            dev_test_env(root, cwd),
-            None,
-        )
-        .await;
-        let err = result.expect_err("set without --reason must fail at parse");
-        assert!(matches!(err, AgentToolError::InvalidArgs(_)));
-    }
-
-    #[test]
-    fn agent_memory_load_parser_splits_tags_and_flags() {
-        let parsed = parse_agent_memory_cli_command(
-            "agent-memory".into(),
-            &[
-                "load".into(),
-                "dental,phone case,reminder".into(),
-                "--max-records".into(),
-                "10".into(),
-                "--max-bytes=4096".into(),
-            ],
-        )
-        .expect("parse load");
-        match parsed {
-            ParsedCommand::AgentMemory {
-                invocation:
-                    AgentMemoryInvocation {
-                        verb:
-                            AgentMemoryVerb::Load {
-                                tags,
-                                max_records,
-                                max_bytes,
-                            },
-                        ..
-                    },
-                ..
-            } => {
-                assert_eq!(tags, vec!["dental", "phone case", "reminder"]);
-                assert_eq!(max_records, Some(10));
-                assert_eq!(max_bytes, Some(4096));
-            }
-            other => panic!("unexpected parsed command: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn agent_memory_root_override_resolves_relative_to_cwd() {
-        let parsed = parse_agent_memory_cli_command(
-            "agent-memory".into(),
-            &["--root".into(), "/tmp/custom-root".into(), "init".into()],
-        )
-        .expect("parse init with --root");
-        match parsed {
-            ParsedCommand::AgentMemory {
-                invocation:
-                    AgentMemoryInvocation {
-                        root_override,
-                        verb: AgentMemoryVerb::Init,
-                        ..
-                    },
-                ..
-            } => {
-                assert_eq!(root_override, Some(PathBuf::from("/tmp/custom-root")));
-            }
-            other => panic!("unexpected parsed command: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_check_task_alias_accepts_positional_task_id() {
-        let parsed = parse_command(
-            &[OsString::from("/tmp/check_task"), OsString::from("42")],
-            Path::new("/tmp"),
-        )
-        .expect("parse check_task");
-
-        match parsed {
-            ParsedCommand::CheckTask { tool_name, task_id } => {
-                assert_eq!(tool_name, TOOL_CHECK_TASK);
-                assert_eq!(task_id, 42);
-            }
-            other => panic!("unexpected parsed command: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_cancel_task_subcommand_accepts_recursive_flag() {
-        let parsed = parse_command(
-            &[
-                OsString::from(MAIN_BINARY_NAME),
-                OsString::from(TOOL_CANCEL_TASK),
-                OsString::from("--recursive"),
-                OsString::from("task_id=7"),
-            ],
-            Path::new("/tmp"),
-        )
-        .expect("parse cancel_task");
-
-        match parsed {
-            ParsedCommand::CancelTask {
-                tool_name,
-                task_id,
-                recursive,
-            } => {
-                assert_eq!(tool_name, TOOL_CANCEL_TASK);
-                assert_eq!(task_id, 7);
-                assert!(recursive);
-            }
-            other => panic!("unexpected parsed command: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_finish_task_subcommand_accepts_task_id() {
-        let parsed = parse_command(
-            &[
-                OsString::from(MAIN_BINARY_NAME),
-                OsString::from(TOOL_FINISH_TASK),
-                OsString::from("task_id=9"),
-            ],
-            Path::new("/tmp"),
-        )
-        .expect("parse finish_task");
-
-        match parsed {
-            ParsedCommand::FinishTask {
-                tool_name,
-                task_id,
-                outcome,
-                message,
-            } => {
-                assert_eq!(tool_name, TOOL_FINISH_TASK);
-                assert_eq!(task_id, 9);
-                assert_eq!(outcome, FinishTaskOutcome::Completed);
-                assert_eq!(message, None);
-            }
-            other => panic!("unexpected parsed command: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_finish_task_failed_accepts_message() {
-        let parsed = parse_command(
-            &[
-                OsString::from(MAIN_BINARY_NAME),
-                OsString::from(TOOL_FINISH_TASK),
-                OsString::from("9"),
-                OsString::from("failed"),
-                OsString::from("--message"),
-                OsString::from("cannot route task"),
-            ],
-            Path::new("/tmp"),
-        )
-        .expect("parse finish_task failed");
-
-        match parsed {
-            ParsedCommand::FinishTask {
-                tool_name,
-                task_id,
-                outcome,
-                message,
-            } => {
-                assert_eq!(tool_name, TOOL_FINISH_TASK);
-                assert_eq!(task_id, 9);
-                assert_eq!(outcome, FinishTaskOutcome::Failed);
-                assert_eq!(message.as_deref(), Some("cannot route task"));
-            }
-            other => panic!("unexpected parsed command: {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn read_file_without_agent_env_has_no_scope_limit() {
-        let temp = tempdir().expect("create tempdir");
-        let outside = temp.path().join("outside");
-        fs::create_dir_all(&outside)
-            .await
-            .expect("create outside dir");
-        fs::write(outside.join("demo.txt"), "free\n")
-            .await
-            .expect("write outside file");
-
-        let output = execute(
-            vec![
-                OsString::from("/tmp/read_file"),
-                OsString::from(outside.join("demo.txt")),
-            ],
-            dev_test_env(temp.path().join("cwd"), temp.path().join("cwd")),
-            None,
-        )
-        .await
-        .expect("run read_file");
-
-        let payload: Json = serde_json::from_str(&output.stdout).expect("parse json");
-        assert_eq!(payload["status"], "success");
-        assert_eq!(payload["detail"]["content"], "free\n");
-    }
-
-    #[tokio::test]
-    async fn read_file_with_agent_env_has_no_scope_limit() {
-        let temp = tempdir().expect("create tempdir");
-        let agent_root = temp.path().join("agent");
-        let cwd = temp.path().join("workspace");
-        let outside = temp.path().join("outside");
-        fs::create_dir_all(&agent_root).await.expect("create agent");
-        fs::create_dir_all(&cwd).await.expect("create cwd");
-        fs::create_dir_all(&outside)
-            .await
-            .expect("create outside dir");
-        fs::write(outside.join("demo.txt"), "free\n")
-            .await
-            .expect("write outside file");
-
-        let output = execute(
-            vec![
-                OsString::from("/tmp/read_file"),
-                OsString::from(outside.join("demo.txt")),
-            ],
-            test_env(agent_root, cwd),
-            None,
-        )
-        .await
-        .expect("run read_file");
-
-        let payload: Json = serde_json::from_str(&output.stdout).expect("parse json");
-        assert_eq!(payload["status"], "success");
-        assert_eq!(payload["detail"]["content"], "free\n");
-    }
-
-    #[tokio::test]
-    async fn glob_with_agent_env_has_no_scope_limit() {
-        let temp = tempdir().expect("create tempdir");
-        let agent_root = temp.path().join("agent");
-        let cwd = temp.path().join("workspace");
-        let outside = temp.path().join("outside");
-        fs::create_dir_all(&agent_root).await.expect("create agent");
-        fs::create_dir_all(&cwd).await.expect("create cwd");
-        fs::create_dir_all(&outside)
-            .await
-            .expect("create outside dir");
-        fs::write(outside.join("demo.txt"), "free\n")
-            .await
-            .expect("write outside file");
-
-        let output = execute(
-            vec![
-                OsString::from("/tmp/Glob"),
-                OsString::from("pattern=*.txt"),
-                OsString::from(format!("path={}", outside.display())),
-            ],
-            test_env(agent_root, cwd),
-            None,
-        )
-        .await
-        .expect("run Glob");
-
-        let payload: Json = serde_json::from_str(&output.stdout).expect("parse json");
-        assert_eq!(payload["status"], "success");
-        assert_eq!(payload["detail"]["numFiles"], 1);
-    }
-
-    #[tokio::test]
-    async fn grep_with_agent_env_has_no_scope_limit() {
-        let temp = tempdir().expect("create tempdir");
-        let agent_root = temp.path().join("agent");
-        let cwd = temp.path().join("workspace");
-        let outside = temp.path().join("outside");
-        fs::create_dir_all(&agent_root).await.expect("create agent");
-        fs::create_dir_all(&cwd).await.expect("create cwd");
-        fs::create_dir_all(&outside)
-            .await
-            .expect("create outside dir");
-        fs::write(outside.join("demo.txt"), "free\n")
-            .await
-            .expect("write outside file");
-
-        let output = execute(
-            vec![
-                OsString::from("/tmp/Grep"),
-                OsString::from("pattern=free"),
-                OsString::from(format!("path={}", outside.display())),
-            ],
-            test_env(agent_root, cwd),
-            None,
-        )
-        .await
-        .expect("run Grep");
-
-        let payload: Json = serde_json::from_str(&output.stdout).expect("parse json");
-        assert_eq!(payload["status"], "success");
-        assert_eq!(payload["detail"]["numFiles"], 1);
-    }
-
-    #[tokio::test]
-    async fn read_file_without_agent_env_and_without_tty_returns_plain_text() {
-        let temp = tempdir().expect("create tempdir");
-        let outside = temp.path().join("outside");
-        fs::create_dir_all(&outside)
-            .await
-            .expect("create outside dir");
-        fs::write(outside.join("demo.txt"), "free\n")
-            .await
-            .expect("write outside file");
-
-        let output = execute(
-            vec![
-                OsString::from("/tmp/read_file"),
-                OsString::from(outside.join("demo.txt")),
-            ],
-            {
-                let mut env = dev_test_env(temp.path().join("cwd"), temp.path().join("cwd"));
-                env.stdout_is_terminal = false;
-                env
-            },
-            None,
-        )
-        .await
-        .expect("run read_file");
-
-        assert_eq!(output.exit_code, EXIT_SUCCESS);
-        assert_eq!(output.stdout, "free\n");
-        assert!(output.stderr.is_empty());
-    }
-
-    #[tokio::test]
-    async fn command_not_found_proxy_returns_127_for_unknown_command() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-
-        let output = execute(
-            vec![
-                OsString::from(MAIN_BINARY_NAME),
-                OsString::from(COMMAND_NOT_FOUND_PROXY),
-                OsString::from("missing_tool"),
-            ],
-            test_env(root.clone(), root),
-            None,
-        )
-        .await
-        .expect("run command_not_found proxy");
-
-        // The dispatcher now delegates to `llm_tool_carft::run_subcommand`.
-        // Until step 1 reads behavior cfg, every call falls through with
-        // exit 127 + a structured AgentToolResult on stdout (stderr stays
-        // empty — render_cli_output puts the envelope on stdout). The shell
-        // hook's own `printf 'bash: %s: command not found\n'` is responsible
-        // for re-emitting the canonical error to stderr, not this CLI.
-        assert_eq!(output.exit_code, agent_tool::CLI_EXIT_COMMAND_NOT_FOUND);
-        assert!(output.stderr.is_empty());
-        assert!(output.stdout.contains("llm_tool_carft"));
-        assert!(output.stdout.contains("missing_tool"));
-        assert!(output.stdout.contains("skipped"));
-    }
-
-    #[tokio::test]
-    async fn create_workspace_and_get_session_aliases_share_local_state() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-        seed_session(&root, "session-test", &cwd).await;
-
-        let create_output = execute(
-            vec![
-                OsString::from("/tmp/create_workspace"),
-                OsString::from("demo"),
-                OsString::from("workspace summary"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run create_workspace");
-        let create_payload: Json =
-            serde_json::from_str(&create_output.stdout).expect("parse create json");
-        assert_eq!(create_payload["status"], "success");
-        let workspace_id = create_payload["detail"]["workspace"]["workspace_id"]
-            .as_str()
-            .expect("workspace id");
-
-        let session_output = execute(
-            vec![OsString::from("/tmp/get_session")],
-            test_env(root.clone(), cwd),
-            None,
-        )
-        .await
-        .expect("run get_session");
-        let session_payload: Json =
-            serde_json::from_str(&session_output.stdout).expect("parse session json");
-        assert_eq!(session_payload["status"], "success");
-        assert_eq!(
-            session_payload["detail"]["session"]["local_workspace_id"],
-            workspace_id
-        );
-    }
-
-    #[tokio::test]
-    async fn create_workspace_alias_uses_title_for_workspace_dir() {
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-        seed_session(&root, "session-test", &cwd).await;
-
-        let output = execute(
-            vec![
-                OsString::from("/tmp/create_workspace"),
-                OsString::from("My Workspace"),
-                OsString::from("workspace summary"),
-            ],
-            test_env(root.clone(), cwd),
-            None,
-        )
-        .await
-        .expect("run create_workspace");
-
-        let payload: Json = serde_json::from_str(&output.stdout).expect("parse create json");
-        assert_eq!(payload["status"], "success");
-        assert_eq!(
-            payload["detail"]["binding"]["workspace_rel_path"],
-            "workspaces/My Workspace"
-        );
-        let workspace_path = payload["detail"]["binding"]["workspace_path"]
-            .as_str()
-            .expect("workspace path");
-        assert!(workspace_path.ends_with("workspaces/My Workspace"));
-        assert!(!workspace_path
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .starts_with("ws-"));
-    }
-
-    // ----------------------------- agent-notebook CLI tests
-
-    #[tokio::test]
-    async fn agent_notebook_append_then_list_and_read() {
-        let _lock = nb_lock();
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        // Append (auto-creates notebook).
-        let append_output = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("append"),
-                OsString::from("concise replies"),
-                OsString::from("user prefers terse output"),
-                OsString::from("--bookid"),
-                OsString::from("user/preferences"),
-                OsString::from("--confidence"),
-                OsString::from("high"),
-                OsString::from("--tags"),
-                OsString::from("reply-style,tone"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run agent-notebook append");
-        assert_eq!(append_output.exit_code, EXIT_SUCCESS);
-        let append_payload: Json =
-            serde_json::from_str(append_output.stdout.trim()).expect("parse append json");
-        assert_eq!(append_payload["status"], "ok");
-        assert_eq!(append_payload["notebook_id"], "user/preferences");
-        let item_id = append_payload["item_id"]
-            .as_str()
-            .expect("item_id string")
-            .to_string();
-
-        // List should now show the notebook.
-        let list_output = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("list"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run agent-notebook list");
-        assert_eq!(list_output.exit_code, EXIT_SUCCESS);
-        let list_payload: Json =
-            serde_json::from_str(list_output.stdout.trim()).expect("parse list json");
-        assert_eq!(list_payload["status"], "ok");
-        let notebooks = list_payload["notebooks"]
-            .as_array()
-            .expect("notebooks array");
-        assert_eq!(notebooks.len(), 1);
-        assert_eq!(notebooks[0]["id"], "user/preferences");
-        assert_eq!(notebooks[0]["active_entry_count"], 1);
-
-        // Read by tags returns the item we just appended.
-        let read_output = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("read"),
-                OsString::from("--bookid"),
-                OsString::from("user/preferences"),
-                OsString::from("--tags"),
-                OsString::from("reply-style"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run agent-notebook read");
-        assert_eq!(read_output.exit_code, EXIT_SUCCESS);
-        let read_payload: Json =
-            serde_json::from_str(read_output.stdout.trim()).expect("parse read json");
-        assert_eq!(read_payload["status"], "ok");
-        let entries = read_payload["entries"].as_array().expect("entries array");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0]["item_id"], item_id);
-        assert_eq!(entries[0]["title"], "concise replies");
-
-        // Re-reading the same scope returns `unchanged`.
-        let read_again = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("read"),
-                OsString::from("--bookid"),
-                OsString::from("user/preferences"),
-                OsString::from("--tags"),
-                OsString::from("reply-style"),
-            ],
-            test_env(root.clone(), cwd),
-            None,
-        )
-        .await
-        .expect("run agent-notebook read again");
-        assert_eq!(read_again.exit_code, EXIT_SUCCESS);
-        let unchanged: Json =
-            serde_json::from_str(read_again.stdout.trim()).expect("parse unchanged json");
-        assert_eq!(unchanged["status"], "unchanged");
-        assert!(unchanged.get("entries").is_none());
-    }
-
-    #[tokio::test]
-    async fn agent_notebook_append_stdin_reads_content_from_stdin() {
-        let _lock = nb_lock();
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        let body = "long body line 1\nlong body line 2\n";
-        let output = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("append"),
-                OsString::from("design notes"),
-                OsString::from("--stdin"),
-                OsString::from("--bookid"),
-                OsString::from("projects/demo"),
-                OsString::from("--tags"),
-                OsString::from("design,notes"),
-            ],
-            test_env(root.clone(), cwd),
-            Some(body.to_string()),
-        )
-        .await
-        .expect("run agent-notebook append --stdin");
-        assert_eq!(output.exit_code, EXIT_SUCCESS);
-        let payload: Json = serde_json::from_str(output.stdout.trim()).expect("parse append json");
-        assert_eq!(payload["status"], "ok");
-    }
-
-    #[tokio::test]
-    async fn agent_notebook_remarks_roundtrip() {
-        let _lock = nb_lock();
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        let seed = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("append"),
-                OsString::from("fact"),
-                OsString::from("body"),
-                OsString::from("--bookid"),
-                OsString::from("user/preferences"),
-                OsString::from("--tags"),
-                OsString::from("fact"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("seed notebook item");
-        assert_eq!(seed.exit_code, EXIT_SUCCESS);
-        let seed_payload: Json = serde_json::from_str(seed.stdout.trim()).expect("parse seed json");
-        let item_id = seed_payload["item_id"]
-            .as_str()
-            .expect("item_id string")
-            .to_string();
-
-        let append = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("remarks"),
-                OsString::from("append"),
-                OsString::from(item_id.clone()),
-                OsString::from("red"),
-                OsString::from("needs confirmation"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("append remark");
-        assert_eq!(append.exit_code, EXIT_SUCCESS);
-        let append_payload: Json =
-            serde_json::from_str(append.stdout.trim()).expect("parse remark append json");
-        assert_eq!(append_payload["status"], "ok");
-        let remark_id = append_payload["remark_id"]
-            .as_str()
-            .expect("remark_id string")
-            .to_string();
-
-        let list = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("remarks"),
-                OsString::from("list"),
-                OsString::from(item_id.clone()),
-                OsString::from("--type"),
-                OsString::from("red"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("list remarks");
-        assert_eq!(list.exit_code, EXIT_SUCCESS);
-        let list_payload: Json =
-            serde_json::from_str(list.stdout.trim()).expect("parse remark list json");
-        let remarks = list_payload["remarks"].as_array().expect("remarks array");
-        assert_eq!(remarks.len(), 1);
-        assert_eq!(remarks[0]["remark_id"], remark_id);
-        assert_eq!(remarks[0]["content"], "needs confirmation");
-
-        let remove = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("remarks"),
-                OsString::from("remove"),
-                OsString::from(item_id.clone()),
-                OsString::from(remark_id),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("remove remark");
-        assert_eq!(remove.exit_code, EXIT_SUCCESS);
-
-        let after = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("remarks"),
-                OsString::from("list"),
-                OsString::from(item_id),
-            ],
-            test_env(root, cwd),
-            None,
-        )
-        .await
-        .expect("list remarks after remove");
-        assert_eq!(after.exit_code, EXIT_SUCCESS);
-        let after_payload: Json =
-            serde_json::from_str(after.stdout.trim()).expect("parse remark list after remove");
-        let remarks = after_payload["remarks"].as_array().expect("remarks array");
-        assert!(remarks.is_empty());
-    }
-
-    #[tokio::test]
-    async fn agent_notebook_read_and_append_default_to_owner_action_notebook() {
-        let _lock = nb_lock();
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        let append_output = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("append"),
-                OsString::from("Tokyo lunch"),
-                OsString::from("Lunch with Lucy in Tokyo."),
-                OsString::from("--tags"),
-                OsString::from("travel,appointment"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run default append");
-        assert_eq!(append_output.exit_code, EXIT_SUCCESS);
-        let append_payload: Json =
-            serde_json::from_str(append_output.stdout.trim()).expect("parse append json");
-        assert_eq!(append_payload["status"], "ok");
-        assert_eq!(append_payload["notebook_id"], DEFAULT_AGENT_NOTEBOOK_ID);
-
-        let read_output = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("read"),
-                OsString::from("--title"),
-                OsString::from("Tokyo lunch"),
-            ],
-            test_env(root, cwd),
-            None,
-        )
-        .await
-        .expect("run default read");
-        assert_eq!(read_output.exit_code, EXIT_SUCCESS);
-        let read_payload: Json =
-            serde_json::from_str(read_output.stdout.trim()).expect("parse read json");
-        assert_eq!(read_payload["status"], "ok");
-        assert_eq!(read_payload["notebook_id"], DEFAULT_AGENT_NOTEBOOK_ID);
-        let entries = read_payload["entries"].as_array().expect("entries array");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0]["title"], "Tokyo lunch");
-    }
-
-    #[tokio::test]
-    async fn agent_notebook_create_notebook_requires_bookid_flag() {
-        let _lock = nb_lock();
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        let missing_bookid = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("create-notebook"),
-                OsString::from("--title"),
-                OsString::from("Project Demo"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect_err("create-notebook without bookid should fail during parse");
-        assert!(missing_bookid
-            .to_string()
-            .contains("`create-notebook` requires `--bookid`"));
-
-        let old_id = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("create-notebook"),
-                OsString::from("--id"),
-                OsString::from("projects/demo"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect_err("old --id flag should fail during parse");
-        assert!(old_id
-            .to_string()
-            .contains("unsupported flag `--id` for `create-notebook`"));
-
-        let created = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("create-notebook"),
-                OsString::from("--bookid"),
-                OsString::from("projects/demo"),
-                OsString::from("--kind"),
-                OsString::from("project"),
-                OsString::from("--title"),
-                OsString::from("Project Demo"),
-            ],
-            test_env(root, cwd),
-            None,
-        )
-        .await
-        .expect("run create-notebook with id");
-        assert_eq!(created.exit_code, EXIT_SUCCESS);
-        let created_payload: Json =
-            serde_json::from_str(created.stdout.trim()).expect("parse created json");
-        assert_eq!(created_payload["status"], "ok");
-        assert_eq!(created_payload["notebook"]["id"], "projects/demo");
-        assert_eq!(created_payload["created"], true);
-    }
-
-    #[tokio::test]
-    async fn agent_notebook_owner_user_defaults_to_agent_appid() {
-        let _lock = nb_lock();
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-        seed_agent_identity(&root, "alice", "did:opendan:test");
-
-        let output = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("list"),
-            ],
-            dev_test_env(root, cwd),
-            None,
-        )
-        .await
-        .expect("run agent-notebook list with agent identity");
-        assert_eq!(output.exit_code, EXIT_SUCCESS);
-        let payload: Json = serde_json::from_str(output.stdout.trim()).expect("parse list json");
-        assert_eq!(payload["status"], "ok");
-        assert_eq!(
-            payload["notebooks"]
-                .as_array()
-                .expect("notebooks array")
-                .len(),
-            0
-        );
-    }
-
-    #[tokio::test]
-    async fn agent_notebook_status_marks_item_stale() {
-        let _lock = nb_lock();
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        // Seed an item.
-        let seed = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("append"),
-                OsString::from("old fact"),
-                OsString::from("a stale fact"),
-                OsString::from("--bookid"),
-                OsString::from("user/preferences"),
-                OsString::from("--tags"),
-                OsString::from("fact"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("seed item");
-        assert_eq!(seed.exit_code, EXIT_SUCCESS);
-        let seed_payload: Json = serde_json::from_str(seed.stdout.trim()).expect("parse seed json");
-        let item_id = seed_payload["item_id"]
-            .as_str()
-            .expect("item_id")
-            .to_string();
-
-        // Mark stale.
-        let status_output = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("status"),
-                OsString::from(item_id.clone()),
-                OsString::from("stale"),
-                OsString::from("--reason"),
-                OsString::from("no longer applies"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run status");
-        assert_eq!(status_output.exit_code, EXIT_SUCCESS);
-        let payload: Json =
-            serde_json::from_str(status_output.stdout.trim()).expect("parse status json");
-        assert_eq!(payload["status"], "ok");
-
-        // Default read (active only) returns no entries.
-        let read_output = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("read"),
-                OsString::from("--bookid"),
-                OsString::from("user/preferences"),
-            ],
-            test_env(root, cwd),
-            None,
-        )
-        .await
-        .expect("run read after stale");
-        assert_eq!(read_output.exit_code, EXIT_SUCCESS);
-        let read_payload: Json =
-            serde_json::from_str(read_output.stdout.trim()).expect("parse read json");
-        assert_eq!(read_payload["status"], "ok");
-        let entries = read_payload["entries"].as_array().expect("entries");
-        assert!(entries.is_empty());
-    }
-
-    #[tokio::test]
-    async fn agent_notebook_invalid_tag_returns_structured_error() {
-        let _lock = nb_lock();
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        let output = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("append"),
-                OsString::from("bad"),
-                OsString::from("x"),
-                OsString::from("--bookid"),
-                OsString::from("user/preferences"),
-                OsString::from("--tags"),
-                OsString::from("bad\"tag"),
-            ],
-            test_env(root, cwd),
-            None,
-        )
-        .await
-        .expect("run agent-notebook append with bad tag");
-        assert_eq!(output.exit_code, 2);
-        let payload: Json = serde_json::from_str(output.stdout.trim()).expect("parse error json");
-        assert_eq!(payload["status"], "error");
-        assert_eq!(payload["code"], "invalid_tag");
-    }
-
-    #[tokio::test]
-    async fn agent_notebook_identity_and_root_override_resolve_context() {
-        // Default notebook scope belongs to the agent appid; --root comes
-        // from the dev override.
-        // Env vars are process-global, so hold ENV_TEST_LOCK to keep other
-        // notebook tests from seeing them.
-        let _lock = nb_lock();
-        let temp = tempdir().expect("create tempdir");
-        let nb_root = temp.path().join("nb-root");
-        let agent_root = temp.path().join("agent-env");
-        let cwd = temp.path().join("cwd");
-        fs::create_dir_all(&cwd).await.expect("create cwd");
-        seed_agent_identity(&agent_root, "alice", "did:opendan:test");
-
-        struct EnvGuard(&'static str);
-        impl Drop for EnvGuard {
-            fn drop(&mut self) {
-                std::env::remove_var(self.0);
-            }
-        }
-        std::env::set_var(AGENT_NOTEBOOK_ROOT_ENV, &nb_root);
-        let _g1 = EnvGuard(AGENT_NOTEBOOK_ROOT_ENV);
-
-        // Append with zero CLI flags beyond verb-specific ones.
-        let out = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("append"),
-                OsString::from("from env"),
-                OsString::from("body via env-resolved scope"),
-                OsString::from("--bookid"),
-                OsString::from("user/preferences"),
-                OsString::from("--tags"),
-                OsString::from("env-test"),
-            ],
-            dev_test_env(agent_root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run append via env");
-        assert_eq!(out.exit_code, EXIT_SUCCESS, "stdout={:?}", out.stdout);
-        assert!(nb_root.join("notebook.sqlite").exists());
-
-        // Read also picks the identity/root up.
-        let read = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("read"),
-                OsString::from("--bookid"),
-                OsString::from("user/preferences"),
-                OsString::from("--tags"),
-                OsString::from("env-test"),
-            ],
-            dev_test_env(agent_root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run read via env");
-        assert_eq!(read.exit_code, EXIT_SUCCESS);
-        let payload: Json = serde_json::from_str(read.stdout.trim()).expect("parse env read json");
-        assert_eq!(payload["status"], "ok");
-        let entries = payload["entries"].as_array().expect("entries array");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0]["title"], "from env");
-
-        let list = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("list"),
-            ],
-            dev_test_env(agent_root, cwd),
-            None,
-        )
-        .await
-        .expect("run list via env");
-        assert_eq!(list.exit_code, EXIT_SUCCESS);
-        let list_payload: Json =
-            serde_json::from_str(list.stdout.trim()).expect("parse env list json");
-        let notebooks = list_payload["notebooks"]
-            .as_array()
-            .expect("notebooks array");
-        assert_eq!(notebooks.len(), 1);
-        assert_eq!(notebooks[0]["id"], "user/preferences");
-    }
-
-    #[tokio::test]
-    async fn agent_notebook_registry_and_hints_smoke() {
-        let _lock = nb_lock();
-        let temp = tempdir().expect("create tempdir");
-        let root = temp.path().join("agent");
-        let cwd = root.join("workspace");
-        fs::create_dir_all(&cwd)
-            .await
-            .expect("create workspace dir");
-
-        // Seed two notebooks.
-        for (nb_id, title) in [
-            ("user/preferences", "tone preference"),
-            ("projects/demo", "scope decision"),
-        ] {
-            let out = execute(
-                vec![
-                    OsString::from("/tmp/agent-notebook"),
-                    OsString::from("append"),
-                    OsString::from(title),
-                    OsString::from("seed content"),
-                    OsString::from("--bookid"),
-                    OsString::from(nb_id),
-                    OsString::from("--tags"),
-                    OsString::from("tone,style"),
-                ],
-                test_env(root.clone(), cwd.clone()),
-                None,
-            )
-            .await
-            .expect("seed notebook");
-            assert_eq!(out.exit_code, EXIT_SUCCESS);
-        }
-
-        // registry-context returns metadata only.
-        let registry_out = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("registry-context"),
-            ],
-            test_env(root.clone(), cwd.clone()),
-            None,
-        )
-        .await
-        .expect("run registry-context");
-        assert_eq!(registry_out.exit_code, EXIT_SUCCESS);
-        let payload: Json =
-            serde_json::from_str(registry_out.stdout.trim()).expect("parse registry json");
-        assert_eq!(payload["status"], "ok");
-        let text = payload["registry"]["text"].as_str().expect("registry text");
-        assert!(text.contains("user/preferences"));
-        assert!(text.contains("projects/demo"));
-        // Body content must not leak into registry.
-        assert!(!text.contains("seed content"));
-
-        // hints with topic_tags works.
-        let hints_out = execute(
-            vec![
-                OsString::from("/tmp/agent-notebook"),
-                OsString::from("hints"),
-                OsString::from("--topic-tags"),
-                OsString::from("tone"),
-            ],
-            test_env(root, cwd),
-            None,
-        )
-        .await
-        .expect("run hints");
-        assert_eq!(hints_out.exit_code, EXIT_SUCCESS);
-        let payload: Json =
-            serde_json::from_str(hints_out.stdout.trim()).expect("parse hints json");
-        assert_eq!(payload["status"], "ok");
-        assert!(payload["hints_block"]["hints"].is_array());
-    }
-}
+mod tests;

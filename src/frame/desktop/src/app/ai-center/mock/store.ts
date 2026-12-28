@@ -1,11 +1,16 @@
+import { createCustomRulesDraft, parseProviderRulesFile, ruleObject } from '../../../api/custom_provider_rules'
+import { parseProviderAdvancedRules, toProviderInstanceRules } from '../../../api/provider_model_selection'
 import type {
   AIStatus,
   ApiNamespace,
   LocalModel,
   ModelMetadata,
+  ProviderProbeClient,
+  ProviderProbeResult,
+  ProviderProbeStatus,
   ProviderView,
   RouteTrace,
-  SessionConfig,
+  GlobalRoutingView,
   StoreSnapshot,
   UsageEvent,
   UsageSummary,
@@ -14,13 +19,20 @@ import type {
   WizardDraft,
 } from './types'
 import { getEmptySeed, getPopulatedSeed, model } from './seed'
+import { MOCK_USECASE_REQUIREMENTS } from './usecases'
 
-function getScenarioFromURL(): 'empty' | 'populated' {
-  const params = new URLSearchParams(window.location.search)
-  return params.get('scenario') === 'populated' ? 'populated' : 'empty'
+function isManagedSnProvider(provider: ProviderView): boolean {
+  return provider.config.provider_profile_id === 'sn'
+    && provider.config.auth_mode === 'dynamic_login'
+}
+
+export function getScenarioFromURL(): 'empty' | 'populated' {
+  const params = new URLSearchParams(globalThis.location?.search ?? '')
+  return (params.get('aiccScenario') ?? params.get('scenario')) === 'populated' ? 'populated' : 'empty'
 }
 
 function namespaceFromApiType(apiType: string): ApiNamespace {
+  if (apiType === 'decision') return 'decision'
   if (apiType === 'rerank') return 'rerank'
   const namespace = apiType.split('.')[0]
   if (
@@ -37,21 +49,163 @@ function namespaceFromApiType(apiType: string): ApiNamespace {
   return 'llm'
 }
 
+function usageFinanceAmount(event: UsageEvent): number {
+  return event.finance_snapshot?.amount ?? 0
+}
+
 const discoveredModelsByType: Record<string, string[]> = {
-  sn_router: ['sn-router-balanced@sn-router', 'sn-router-image@sn-router'],
+  sn: ['sn-router-balanced@sn-router', 'sn-router-image@sn-router'],
   openai: ['gpt-5.1@openai-main', 'gpt-5.1-mini@openai-main', 'text-embedding-3-large@openai-main'],
-  anthropic: ['claude-opus-4.7@anthropic-work', 'claude-sonnet-4.5@anthropic-work'],
-  google: ['gemini-2.5-pro@google-main', 'gemini-2.5-flash@google-main'],
+  claude: ['claude-opus-4.7@anthropic-work', 'claude-sonnet-4.5@anthropic-work'],
+  gemini: ['gemini-2.5-pro@google-main', 'gemini-2.5-flash@google-main'],
   openrouter: ['openrouter-auto@openrouter-main', 'deepseek-r1@openrouter-main'],
+  minimax: ['MiniMax-M2.1@minimax-main'],
+  kimi: ['kimi-k2@kimi-main'],
+  glm: ['glm-5@glm-main'],
+  deepseek: ['deepseek-chat@deepseek-main'],
+  doubao: ['doubao-seed-2.0@doubao-main'],
+  'doubao-speech': ['doubao-seed-tts-2.0@doubao-speech-main', 'doubao-seed-icl-2.0@doubao-speech-main'],
+  qwen: ['qwen3-max@qwen-main'],
+  fal: ['fal-ai/flux@fal-main'],
   custom: ['custom-chat-model@custom-provider', 'custom-embedding@custom-provider'],
+  'zone-aicc': ['openai-main/gpt-5.1@zone-aicc', 'anthropic-work/claude-sonnet-4.5@zone-aicc'],
+}
+
+/** `provider.validate` of a BuckyOS AICC: hosts starting `old.` have no Provider view, `closed.` open nothing to us;
+ * a token must have the `bkai_` form. */
+function zoneAiccValidation(draft: WizardDraft): ValidationResult {
+  let host = ''
+  try { host = new URL(draft.base_url).host } catch { host = '' }
+  const fail = (kind: NonNullable<ValidationResult['error_details']>[number]['kind'], message: string, authValid = true): ValidationResult => ({
+    base_url_reachable: kind !== 'base_url', auth_valid: authValid, models_discovered: [], balance_available: false, errors: [message], error_details: [{ kind, message }],
+  })
+  if (!host) return fail('base_url', 'the endpoint is not a URL', false)
+  if (draft.auth_mode === 'api_key' && !/^bkai_[0-9a-f]{16}_[0-9a-f]{64}$/.test(draft.api_key.trim())) return fail('authentication', 'the upstream AICC refused the API Token', false)
+  if (host.startsWith('old.')) return fail('protocol', 'the upstream AICC has no Provider view (models.list view=provider)')
+  if (host.startsWith('closed.')) return fail('models', 'the upstream AICC lists no model for this caller')
+  return { base_url_reachable: true, auth_valid: true, models_discovered: discoveredModelsByType['zone-aicc'], balance_available: false, resolved_protocol_adapter_id: 'aicc-krpc', errors: [], error_details: [] }
+}
+
+function draftModelNames(draft: WizardDraft): string[] {
+  if (draft.provider_profile_id === 'custom' && draft.manual_models?.length) return draft.manual_models
+  return discoveredModelsByType[draft.provider_profile_id ?? 'custom'] ?? []
+}
+
+/** The probe paths of the clients a custom instance may list, in default-client preference order. */
+const MOCK_PROBED_CLIENTS: Array<[string, string, string, string]> = [
+  ['legacy-openai-chat-completions', 'openai', 'POST', '{base}/chat/completions'],
+  ['openai-chat-completions', 'openai', 'POST', '{base}/chat/completions'],
+  ['openai-responses', 'openai', 'POST', '{base}/responses'],
+  ['legacy-claude-messages', 'claude', 'POST', '{origin}/v1/messages'],
+  ['claude-messages', 'claude', 'POST', '{origin}/v1/messages'],
+  ['gemini-generate-content', 'gemini', 'GET', '{origin}/v1beta/models'],
+  ['openai-audio', 'openai', 'POST', '{base}/audio/speech'],
+  ['openai-embeddings', 'openai', 'POST', '{base}/embeddings'],
+  ['openai-images', 'openai', 'POST', '{base}/images/generations'],
+  ['openai-videos', 'openai', 'POST', '{base}/videos'],
+]
+
+const MOCK_DERIVED_FROM: Record<string, string> = {
+  'legacy-openai-chat-completions': 'openai-chat-completions',
+  'legacy-claude-messages': 'claude-messages',
+}
+
+/**
+ * A deterministic stand-in for `provider.probe`, chosen by the address:
+ * `:11434` is an Ollama server, `gateway` also serves Claude Messages with a
+ * Bearer token, `responses` serves only Responses, `flaky` leaves Gemini
+ * undecided, `down` never answers; the key `wrong` is refused everywhere.
+ */
+export function mockProbe(baseUrl: string, apiKey: string): ProviderProbeResult {
+  let url: URL
+  try { url = new URL(baseUrl.trim()) } catch { throw new Error('probe base URL must be an http(s) URL') }
+  const origin = url.origin
+  const base = url.pathname.replace(/\/+$/, '') ? baseUrl.trim().replace(/\/+$/, '') : `${origin}/v1`
+  const text = baseUrl.toLowerCase()
+  const present = new Set(text.includes('responses')
+    ? ['openai-responses']
+    : ['legacy-openai-chat-completions', 'openai-chat-completions', 'openai-embeddings',
+      ...(text.includes('gateway') ? ['openai-responses', 'legacy-claude-messages', 'claude-messages'] : [])])
+  const status = (id: string): ProviderProbeStatus => {
+    if (text.includes('down')) return 'unknown'
+    if (apiKey.trim() === 'wrong') return 'unauthorized'
+    if (id === 'gemini-generate-content' && text.includes('flaky')) return 'unknown'
+    return present.has(id) ? 'present' : 'absent'
+  }
+  const statusCode = (value: ProviderProbeStatus, method: string) => value === 'present'
+    ? method === 'GET' ? 200 : 400
+    : value === 'unauthorized' ? 401 : value === 'absent' ? 404 : value === 'unknown' && !text.includes('down') ? 503 : undefined
+  const bearerClaude = text.includes('gateway') && apiKey.trim() !== ''
+  const clients: ProviderProbeClient[] = MOCK_PROBED_CLIENTS.map(([protocol_adapter_id, protocol_family_id, method, template]) => {
+    const value = status(protocol_adapter_id)
+    const http_status = statusCode(value, method)
+    const clientBase = protocol_family_id === 'claude' ? '{origin}' : protocol_family_id === 'gemini' ? '{origin}/v1beta' : undefined
+    return {
+      protocol_adapter_id,
+      protocol_family_id,
+      status: value,
+      evidence: {
+        method,
+        url: template.replace('{base}', base).replace('{origin}', origin),
+        ...(http_status ? { http_status } : { error: 'HTTP request timed out after 5s' }),
+      },
+      selected: false,
+      needs_confirmation: value === 'unknown' || value === 'unauthorized',
+      ...(clientBase ? { base_url: clientBase } : {}),
+      ...(protocol_family_id === 'claude' && bearerClaude && value === 'present' ? { credential: { kind: 'bearer' as const } } : {}),
+    }
+  })
+  const superseded = new Set(clients
+    .filter((client) => client.status === 'present' && MOCK_DERIVED_FROM[client.protocol_adapter_id])
+    .map((client) => MOCK_DERIVED_FROM[client.protocol_adapter_id]))
+  for (const client of clients) client.selected = client.status === 'present' && !superseded.has(client.protocol_adapter_id)
+  const family = (protocol_family_id: string, url: string, models: string[]) => {
+    const value = protocol_family_id === 'gemini' ? status('gemini-generate-content') : status(protocol_family_id === 'claude' ? 'claude-messages' : 'openai-chat-completions')
+    const http_status = statusCode(value, 'GET')
+    return {
+      protocol_family_id,
+      status: value,
+      evidence: { method: 'GET', url, ...(http_status ? { http_status } : { error: 'HTTP request timed out after 5s' }) },
+      models: value === 'present' ? models : [],
+    }
+  }
+  return {
+    base_url: base,
+    recognized: url.port === '11434' && !text.includes('down')
+      ? [{ provider_profile_id: 'ollama', display_name: 'Ollama', evidence: { method: 'GET', url: `${origin}/api/version`, http_status: 200 } }]
+      : [],
+    families: [
+      family('openai', `${base}/models`, ['custom-chat-model', 'custom-embedding']),
+      family('claude', `${origin}/v1/models`, ['claude-sonnet-5']),
+      family('gemini', `${origin}/v1beta/models`, []),
+    ],
+    clients,
+    protocol_adapters: clients.filter((client) => client.selected).map((client) => ({
+      id: client.protocol_adapter_id,
+      ...(client.base_url ? { base_url: client.base_url } : {}),
+      ...(client.credential ? { credential: client.credential } : {}),
+    })),
+    needs_confirmation: clients.some((client) => client.needs_confirmation),
+  }
 }
 
 function modelsForDraft(draft: WizardDraft, instanceName: string): ModelMetadata[] {
-  const names = discoveredModelsByType[draft.provider_type ?? 'custom'] ?? []
+  const selection = draft.selected_inventory_models
+  const names = draftModelNames(draft)
+    .filter((exactName) => {
+      if (!Array.isArray(selection)) return true
+      const providerModelId = exactName.split('@')[0] ?? exactName
+      return selection.includes(providerModelId)
+    })
   return names.map((exactName) => {
     const providerModelId = exactName.split('@')[0] ?? exactName
-    const apiTypes = providerModelId.includes('embedding') ? ['embedding.text' as const] : ['llm.chat' as const]
-    const mount = providerModelId.includes('embedding') ? 'embedding.large' : `llm.${draft.provider_type ?? 'custom'}`
+    const isSpeech = providerModelId.startsWith('doubao-seed-tts') || providerModelId.startsWith('doubao-seed-icl')
+    const apiTypes = providerModelId.includes('embedding')
+      ? ['embedding.text' as const]
+      : isSpeech ? ['audio.tts' as const] : ['llm' as const]
+    const mount = providerModelId.includes('embedding')
+      ? 'embedding.large'
+      : isSpeech ? 'audio.tts.doubao' : `llm.${draft.provider_profile_id ?? 'custom'}`
     return model(providerModelId, instanceName, [mount], apiTypes)
   })
 }
@@ -59,7 +213,7 @@ function modelsForDraft(draft: WizardDraft, instanceName: string): ModelMetadata
 export class MockDataStore {
   private providers: Map<string, ProviderView>
   private usageEvents: UsageEvent[]
-  private sessionConfig: SessionConfig
+  private routingView: GlobalRoutingView
   private routeTraces: RouteTrace[]
   private localModels: LocalModel[]
   private snapshot: StoreSnapshot
@@ -68,13 +222,12 @@ export class MockDataStore {
   private listeners: Set<() => void> = new Set()
   private snapshotVersion = 0
 
-  constructor() {
-    const scenario = getScenarioFromURL()
+  constructor(scenario = getScenarioFromURL()) {
     const seed = scenario === 'populated' ? getPopulatedSeed() : getEmptySeed()
 
     this.providers = new Map(seed.providers.map((p) => [p.config.id, p]))
     this.usageEvents = seed.usageEvents
-    this.sessionConfig = seed.sessionConfig
+    this.routingView = seed.routingView
     this.routeTraces = seed.routeTraces
     this.localModels = seed.localModels
     this.snapshot = this.buildSnapshot()
@@ -105,23 +258,27 @@ export class MockDataStore {
     return {
       providers: Array.from(this.providers.values()),
       usageEvents: this.usageEvents,
-      sessionConfig: this.sessionConfig,
+      routingView: this.routingView,
       routeTraces: this.routeTraces,
       localModels: this.localModels,
       aiStatus: this.computeAIStatus(),
+      settingsRevision: this.snapshotVersion,
+      usecaseRequirements: MOCK_USECASE_REQUIREMENTS,
     }
   }
 
   private allModels(): ModelMetadata[] {
     return [
-      ...Array.from(this.providers.values()).flatMap((p) => p.status.discovered_models),
+      ...Array.from(this.providers.values())
+        .filter((provider) => provider.config.enabled)
+        .flatMap((p) => p.status.discovered_models),
       ...this.localModels,
     ]
   }
 
   private computeAIStatus(): AIStatus {
     const providers = Array.from(this.providers.values())
-    const cloudProviderCount = providers.filter((p) => p.config.provider_runtime_type === 'cloud_api' || p.config.provider_runtime_type === 'proxy_unknown').length
+    const cloudProviderCount = providers.filter((p) => p.config.enabled && (p.config.provider_runtime_type === 'cloud_api' || p.config.provider_runtime_type === 'proxy_unknown')).length
     const models = this.allModels()
     const hasProviderOrModel = cloudProviderCount > 0 || models.length > 0
     const healthCounts = {
@@ -139,7 +296,7 @@ export class MockDataStore {
       state,
       provider_count: cloudProviderCount,
       model_count: models.length,
-      default_routing_ok: this.sessionConfig.logical_tree.length > 0,
+      default_routing_ok: this.routingView.logical_tree.length > 0,
       health_counts: healthCounts,
       quota_warnings: quotaWarnings,
       inventory_ok: providers.every((p) => p.status.model_sync_status === 'ok'),
@@ -159,32 +316,50 @@ export class MockDataStore {
   }
 
   addProvider(draft: WizardDraft): ProviderView {
+    const view = this.providerForDraft(draft)
+    this.providers.set(view.config.id, view)
+    this.notify()
+    return view
+  }
+
+  /** The snapshot as it would be with the Provider of `draft` added (`provider.validate` coverage). */
+  previewWithProvider(draft: WizardDraft): StoreSnapshot {
+    return { ...this.snapshot, providers: [...this.snapshot.providers, this.providerForDraft(draft)] }
+  }
+
+  private providerForDraft(draft: WizardDraft): ProviderView {
     const id = `provider-${Date.now()}`
-    const providerType = draft.provider_type ?? 'custom'
-    const instanceName = `${providerType}-${Date.now().toString(36)}`
+    const providerType = draft.provider_profile_id ?? 'custom'
+    const instanceName = draft.provider_instance_name ?? `${providerType}-${Date.now().toString(36)}`
     const models = modelsForDraft(draft, instanceName)
-    const isSnRouter = providerType === 'sn_router'
 
     const view: ProviderView = {
       config: {
         id,
-        name: draft.name || providerType,
+        name: draft.display_name || providerType,
+        enabled: true,
         provider_type: providerType,
         provider_instance_name: instanceName,
-        provider_runtime_type: isSnRouter ? 'proxy_unknown' : 'cloud_api',
-        provider_driver: isSnRouter ? 'sn' : providerType,
-        provider_origin: isSnRouter ? 'builtin' : 'user_config',
-        auth_mode: draft.api_key ? 'api_key' : 'oauth',
-        endpoint: draft.endpoint || undefined,
-        protocol_type: draft.protocol_type ?? undefined,
+        provider_runtime_type: 'cloud_api',
+        provider_profile_id: providerType,
+        protocol_adapter_id: draft.protocol_adapters[0]?.id ?? 'mock-adapter',
+        ...(providerType === 'custom' ? { protocol_adapters: draft.protocol_adapters } : {}),
+        provider_origin: 'user_config',
+        provider_rules_id: draft.provider_rules_id,
+        instance_rules: toProviderInstanceRules(draft),
+        discovered_model_ids: [...new Set(models.map((model) => model.provider_model_id))],
+        auth_mode: providerType === 'zone-aicc' && draft.auth_mode === 'dynamic_login' ? 'dynamic_login' : draft.api_key ? 'api_key' : undefined,
+        credential_configured: Boolean(draft.api_key),
+        base_url: draft.base_url,
         auto_sync_models: draft.auto_sync_models,
         created_at: new Date().toISOString(),
       },
       inventory: {
         provider_instance_name: instanceName,
-        provider_type: isSnRouter ? 'proxy_unknown' : 'cloud_api',
-        provider_driver: isSnRouter ? 'sn' : providerType,
-        provider_origin: isSnRouter ? 'builtin' : 'user_config',
+        provider_type: 'cloud_api',
+        provider_profile_id: providerType,
+        protocol_adapter_id: draft.protocol_adapters[0]?.id ?? 'mock-adapter',
+        provider_origin: 'user_config',
         inventory_revision: `${instanceName}-rev-now`,
         version: 'mock',
         models,
@@ -203,76 +378,143 @@ export class MockDataStore {
       account: {
         provider_instance_name: instanceName,
         usage_supported: true,
-        cost_supported: !isSnRouter,
+        cost_supported: true,
         balance_supported: providerType !== 'custom',
-        pricing_mode: isSnRouter ? 'free_quota' : 'per_token',
-        balance_unit: isSnRouter ? 'credit' : 'usd',
-        balance_value: isSnRouter ? 500 : undefined,
+        pricing_mode: 'per_token',
+        balance_unit: 'usd',
       },
     }
-
-    this.providers.set(id, view)
-    this.notify()
     return view
   }
 
   deleteProvider(id: string): void {
+    const provider = this.providers.get(id)
+    if (provider && isManagedSnProvider(provider)) {
+      throw new Error('sn_provider_is_system_managed')
+    }
     this.providers.delete(id)
     this.notify()
   }
 
-  refreshProviderModels(_id: string): void {
+  refreshProviderModels(): void {
+    this.notify()
+  }
+
+  updateProviderRules(id: string, draft: Partial<WizardDraft>): void {
+    const provider = this.providers.get(id)
+    if (!provider) return
+    const file = draft.rules_config_json ? parseProviderRulesFile(draft.rules_config_json, createCustomRulesDraft(provider.config)) : undefined
+    this.providers.set(id, { ...provider, config: { ...provider.config,
+      provider_rules_id: file?.provider_rules_id || draft.provider_rules_id || undefined,
+      rules_catalog: file ? ruleObject(file.instance_rules.catalog) : provider.config.rules_catalog,
+      instance_rules: file?.instance_rules ?? { ...provider.config.instance_rules, ...parseProviderAdvancedRules(draft) },
+    } })
+    this.notify()
+  }
+
+  updateProviderKey(id: string): void {
+    const provider = this.providers.get(id)
+    if (!provider) return
+    this.providers.set(id, {
+      ...provider,
+      config: {
+        ...provider.config,
+        auth_mode: 'api_key',
+      },
+      status: {
+        ...provider.status,
+        auth_status: 'ok',
+        is_connected: true,
+        model_sync_status: 'ok',
+        last_verified_at: new Date().toISOString(),
+        last_model_sync_at: new Date().toISOString(),
+      },
+    })
+    this.notify()
+  }
+
+  setProviderEnabled(id: string, enabled: boolean): void {
+    const provider = this.providers.get(id)
+    if (!provider) {
+      throw new Error('provider_not_found')
+    }
+    this.providers.set(id, {
+      ...provider,
+      config: { ...provider.config, enabled },
+      status: {
+        ...provider.status,
+        is_connected: enabled,
+        auth_status: enabled ? 'ok' : 'unknown',
+        model_sync_status: enabled ? 'ok' : 'failed',
+      },
+    })
+    this.notify()
+  }
+
+  setProviderMarkedFaulty(id: string, marked: boolean): void {
+    const provider = this.providers.get(id)
+    if (!provider) throw new Error('provider_not_found')
+    this.providers.set(id, { ...provider, config: { ...provider.config, marked_faulty: marked } })
     this.notify()
   }
 
   setProviderWeight(providerInstanceName: string, weight: number): void {
-    const nextWeights = { ...this.sessionConfig.provider_weights }
+    const nextWeights = { ...this.routingView.provider_weights }
     if (weight === 1) {
       delete nextWeights[providerInstanceName]
     } else {
       nextWeights[providerInstanceName] = weight
     }
-    this.sessionConfig = {
-      ...this.sessionConfig,
+    this.routingView = {
+      ...this.routingView,
       provider_weights: nextWeights,
     }
     this.notify()
   }
 
+  probe(baseUrl: string, apiKey: string): ProviderProbeResult {
+    return mockProbe(baseUrl, apiKey)
+  }
+
   validateConnection(draft: WizardDraft): ValidationResult {
+    if (draft.provider_profile_id === 'zone-aicc') return zoneAiccValidation(draft)
     const errors: string[] = []
-    let endpointReachable = true
+    const errorDetails: ValidationResult['error_details'] = []
+    let baseUrlReachable = true
     let authValid = true
 
-    if (draft.provider_type === 'custom' && !draft.endpoint) {
-      endpointReachable = false
-      errors.push('Endpoint URL is required for custom providers')
+    if (draft.provider_profile_id === 'custom' && !draft.base_url) {
+      baseUrlReachable = false
+      const message = 'Base URL is required for custom providers'
+      errors.push(message)
+      errorDetails.push({ kind: 'base_url', message })
     }
 
-    if (draft.provider_type !== 'sn_router' && !draft.api_key) {
+    if (draft.provider_profile_id !== 'sn' && !draft.credential_optional && !draft.api_key) {
       authValid = false
-      errors.push('API Key is required')
+      const message = 'API Key is required'
+      errors.push(message)
+      errorDetails.push({ kind: 'authentication', message })
     }
 
-    const models =
-      endpointReachable && authValid
-        ? discoveredModelsByType[draft.provider_type ?? 'custom'] ?? []
-        : []
+    const models = baseUrlReachable && authValid ? draftModelNames(draft) : []
 
     return {
-      endpoint_reachable: endpointReachable,
+      base_url_reachable: baseUrlReachable,
       auth_valid: authValid,
       models_discovered: models,
-      balance_available: draft.provider_type !== 'custom' && authValid,
+      balance_available: draft.provider_profile_id !== 'custom' && authValid,
+      resolved_protocol_adapter_id: draft.protocol_adapters[0]?.id,
       errors,
+      error_details: errorDetails,
     }
   }
 
-  getUsageSummary(): UsageSummary {
-    return this.usageSummary
+  getUsageSummary(events?: UsageEvent[]): UsageSummary {
+    return events ? this.computeUsageSummary(events) : this.usageSummary
   }
 
-  private computeUsageSummary(): UsageSummary {
+  private computeUsageSummary(events = this.usageEvents): UsageSummary {
     const now = new Date()
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime()
@@ -280,7 +522,8 @@ export class MockDataStore {
     const byApiNamespace: Record<ApiNamespace, number> = {
       llm: 0,
       embedding: 0,
-      rerank: 0,
+      decision: 0,
+    rerank: 0,
       image: 0,
       vision: 0,
       audio: 0,
@@ -293,19 +536,24 @@ export class MockDataStore {
 
     let totalTokens = 0
     let totalRequests = 0
-    let totalCost = 0
+    const financeTotals = new Map<string, number>()
     let todayTokens = 0
     let monthTokens = 0
+    let creditMicro = 0
+    let creditComplete = true
 
-    for (const evt of this.usageEvents) {
+    for (const evt of events) {
       const tokens = evt.token_equivalent ?? (evt.tokens_in ?? 0) + (evt.tokens_out ?? 0)
       const ts = new Date(evt.timestamp).getTime()
       const namespace = namespaceFromApiType(evt.api_type)
 
       totalTokens += tokens
       totalRequests++
-      totalCost += evt.estimated_cost ?? 0
+      const currency = evt.finance_snapshot?.currency?.toUpperCase()
+      if (currency) financeTotals.set(currency, (financeTotals.get(currency) ?? 0) + usageFinanceAmount(evt))
 
+      creditMicro += Math.round(Number(evt.credit ?? 0) * 1_000_000)
+      if (evt.credit_status === 'unpriced' || evt.credit_status === 'unknown_usage') creditComplete = false
       if (ts >= todayStart) todayTokens += tokens
       if (ts >= monthStart) monthTokens += tokens
 
@@ -318,7 +566,13 @@ export class MockDataStore {
     return {
       total_tokens: totalTokens,
       total_requests: totalRequests,
-      total_estimated_cost: Number(totalCost.toFixed(2)),
+      finance_totals: Array.from(financeTotals, ([currency, amount]) => ({
+        currency,
+        amount: Number(amount.toFixed(4)),
+      })).sort((left, right) => right.amount - left.amount),
+      finance_complete: true,
+      credit_total: (creditMicro / 1_000_000).toFixed(6).replace(/\.?0+$/, '') || '0',
+      credit_complete: creditComplete,
       today_tokens: todayTokens,
       this_month_tokens: monthTokens,
       by_api_namespace: byApiNamespace,
@@ -328,11 +582,11 @@ export class MockDataStore {
     }
   }
 
-  getUsageTrend(_granularity: string): UsageTrendPoint[] {
-    return this.usageTrend
+  getUsageTrend(events?: UsageEvent[]): UsageTrendPoint[] {
+    return events ? this.computeUsageTrend(events) : this.usageTrend
   }
 
-  private computeUsageTrend(): UsageTrendPoint[] {
+  private computeUsageTrend(events = this.usageEvents): UsageTrendPoint[] {
     const now = Date.now()
     const day = 24 * 60 * 60 * 1000
     const points: UsageTrendPoint[] = []
@@ -341,20 +595,24 @@ export class MockDataStore {
       const dayStart = now - (i + 1) * day
       const dayEnd = now - i * day
       let tokens = 0
-      let cost = 0
+      const financeTotals = new Map<string, number>()
 
-      for (const evt of this.usageEvents) {
+      for (const evt of events) {
         const ts = new Date(evt.timestamp).getTime()
         if (ts >= dayStart && ts < dayEnd) {
           tokens += evt.token_equivalent ?? (evt.tokens_in ?? 0) + (evt.tokens_out ?? 0)
-          cost += evt.estimated_cost ?? 0
+          const currency = evt.finance_snapshot?.currency?.toUpperCase()
+          if (currency) financeTotals.set(currency, (financeTotals.get(currency) ?? 0) + usageFinanceAmount(evt))
         }
       }
 
       points.push({
         timestamp: new Date(dayEnd).toISOString().slice(5, 10),
         tokens,
-        estimated_cost: Number(cost.toFixed(4)),
+        finance_totals: Array.from(financeTotals, ([currency, amount]) => ({
+          currency,
+          amount: Number(amount.toFixed(4)),
+        })).sort((left, right) => right.amount - left.amount),
       })
     }
     return points
@@ -375,8 +633,8 @@ export class MockDataStore {
     return this.localModels
   }
 
-  getSessionConfig(): SessionConfig {
-    return this.sessionConfig
+  getGlobalRoutingView(): GlobalRoutingView {
+    return this.routingView
   }
 
   getRouteTraces(): RouteTrace[] {

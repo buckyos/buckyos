@@ -1,12 +1,14 @@
 {
+  "license": "AGPL-3.0-only",
   "name": "app-installer-test",
   "private": true,
   "type": "module",
   "scripts": {
     "demo": "node app_client_demo.mjs",
-    "test": "node --test app_installer_flow.test.mjs"
+    "generate:pikg-samples": "node generate_pikg_samples.mjs",
+    "test": "node --test --test-force-exit app_installer_flow.test.mjs"
   },
   "dependencies": {
-    "buckyos": "github:buckyos/buckyos-websdk#beta2.2"
+    "buckyos": "latest"
   }
 }

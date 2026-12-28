@@ -1,166 +1,247 @@
-import { Monitor, Smartphone, Globe, Copy as CopyIcon } from 'lucide-react'
-import { Button, TextField } from '@mui/material'
-import { useState } from 'react'
+import { Button, Dialog, DialogActions, DialogContent, DialogTitle, Slider, TextField } from '@mui/material'
+import { useEffect, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
+import { localeLabels } from '../../../i18n/language'
 import { useSettingsSnapshot, useSettingsStore } from '../hooks/use-settings-store'
-import { Section, InfoRow } from '../components/shared/Section'
-import { SettingsPageIntro } from '../components/shared/SettingsPageIntro'
-import { localeLabels } from '../../../mock/data'
+import { Section } from '../components/shared/Section'
+import { WallpaperSection } from '../components/WallpaperSection'
+import { ZoneColorSection } from '../components/ZoneColorSection'
+import { mobileFeeds, type MobileFeed } from '../../../shared/appearance/model.ts'
 import type { AppContentLoaderProps } from '../../types'
-import type { FontSize } from '../mock/types'
+import type { GridDensity } from '../../../models/layout'
+import type { SupportedLocale, SystemPreferencesInput, ThemeMode } from '../../../models/ui'
+import { useDesktopUIStore, useDesktopUISnapshot } from '../../../models/DesktopUIDataModel'
+import { SessionConflict } from '../../../desktop/session/DesktopNotices'
+import { deviceTypes, useDeviceType, type DeviceTypeChoice } from '../../../desktop/session/deviceType'
+import { deviceTypeStore, useDesktopSession } from '../../../desktop/session/store'
+import type { HeldReason } from '../../../desktop/session/sync'
+import { OwnLook } from '../components/OwnLook'
+import { deviceTypeNames, useDeviceTypeName } from '../../../desktop/session/typeName'
 
-const fontSizeOptions: { value: FontSize; label: string }[] = [
+const mobileFeedLabels: Record<MobileFeed, string> = { homestation: 'HomeStation', activity: 'All activity' }
+
+const iconSizeOptions: { value: GridDensity; label: string }[] = [
   { value: 'small', label: 'Small' },
   { value: 'medium', label: 'Medium' },
   { value: 'large', label: 'Large' },
-]
-
-const wallpaperOptions = [
-  { value: 'wallpaper_01', label: 'Default Blue' },
-  { value: 'wallpaper_02', label: 'Mountain' },
-  { value: 'wallpaper_03', label: 'Ocean' },
-  { value: 'wallpaper_04', label: 'Forest' },
-  { value: 'wallpaper_05', label: 'Abstract' },
 ]
 
 interface AppearancePageProps {
   appProps: AppContentLoaderProps
 }
 
-export function AppearancePage({ appProps }: AppearancePageProps) {
+/** The desktop's current preferences, so one changed field is saved with all the others intact. */
+function currentPreferences(appProps: AppContentLoaderProps, locale: SupportedLocale): SystemPreferencesInput {
+  return {
+    locale,
+    theme: appProps.themeMode === 'dark' ? 'dark' : 'light',
+    deadZoneTop: appProps.layoutState.deadZone.top,
+    deadZoneBottom: appProps.layoutState.deadZone.bottom,
+    deadZoneLeft: appProps.layoutState.deadZone.left,
+    deadZoneRight: appProps.layoutState.deadZone.right,
+    titleBarOpacity: appProps.windowAppearance.titleBarOpacity,
+    backgroundOpacity: appProps.windowAppearance.backgroundOpacity,
+  }
+}
+
+function OpacitySlider({
+  label,
+  value,
+  onCommit,
+  testId,
+}: {
+  label: string
+  value: number
+  onCommit: (value: number) => void
+  testId: string
+}) {
+  const [draft, setDraft] = useState<number | null>(null)
+  const shown = draft ?? value
+  return (
+    <div>
+      <div className="flex items-center justify-between text-sm">
+        <span style={{ color: 'var(--cp-text)' }}>{label}</span>
+        <span style={{ color: 'var(--cp-muted)' }}>{shown}%</span>
+      </div>
+      <Slider
+        size="small"
+        min={0}
+        max={100}
+        value={shown}
+        onChange={(_, next) => setDraft(next as number)}
+        onChangeCommitted={(_, next) => {
+          setDraft(null)
+          onCommit(next as number)
+        }}
+        slotProps={{ input: { 'aria-label': label, 'data-testid': testId } as never }}
+      />
+    </div>
+  )
+}
+
+const heldText: Record<HeldReason, [string, string]> = {
+  server: ['settings.desktop.sync.server', 'This Zone runs an older system that cannot sync the desktop yet.'],
+  format: ['settings.desktop.sync.format', 'Another device saved this with a newer version. Update this device to sync again.'],
+  size: ['settings.desktop.sync.size', 'There are too many items on the desktop to sync their arrangement.'],
+}
+
+function DeviceDesktop() {
   const { t } = useI18n()
-  const { session } = useSettingsSnapshot()
+  const { choice, source, remembered } = useDeviceType(deviceTypeStore)
+  const type = useDeviceTypeName()
+  const { scope, status } = useDesktopSession()
+  const sourceText = !remembered
+    ? t('settings.desktop.device.notKept', 'This browser could not remember your choice; it lasts until the page is closed.')
+    : source === 'manual'
+      ? t('settings.desktop.device.manual', 'You chose {{type}}. Only this device remembers it.', { type })
+      : source === 'host'
+        ? t('settings.desktop.device.host', 'The BuckyOS app says this is a {{type}}.', { type })
+        : t('settings.desktop.device.detected', 'Detected as a {{type}}.', { type })
+  return (
+    <div className="mb-4 space-y-2" data-testid="settings-device-desktop" data-device-type={deviceTypeStore.getSnapshot().type}>
+      <TextField
+        select
+        size="small"
+        className="w-full sm:w-1/2"
+        label={t('settings.desktop.device', 'This device uses the desktop of')}
+        helperText={`${sourceText} ${t('settings.desktop.device.shared', 'Devices of one kind share how the desktop is arranged.')}`}
+        value={choice}
+        onChange={(event) => deviceTypeStore.choose(event.target.value as DeviceTypeChoice)}
+        SelectProps={{ native: true }}
+        inputProps={{ 'data-testid': 'settings-device-type' }}
+      >
+        <option value="auto">{t('settings.desktop.device.auto', 'Automatic')}</option>
+        {deviceTypes.map((value) => (
+          <option key={value} value={value}>{t(`settings.desktop.device.${value}`, deviceTypeNames[value])}</option>
+        ))}
+      </TextField>
+      {scope ? (
+        <div className="space-y-1 text-sm leading-6" data-testid="settings-desktop-sync" data-state={status.state}>
+          <p style={{ color: status.state === 'synced' ? 'var(--cp-muted)' : 'var(--cp-text)' }} role="status">
+            {status.state === 'synced'
+              ? t('settings.desktop.sync.synced', 'Synced')
+              : status.state === 'conflict'
+                ? t('settings.desktop.sync.conflict', 'Needs your choice')
+                : t('settings.desktop.sync.local', 'Saved on this device only')}
+            {status.state === 'local' ? ` · ${status.held ? t(...heldText[status.held]) : t('settings.desktop.sync.later', 'It is sent as soon as the Zone can be reached.')}` : ''}
+          </p>
+          {status.stored ? null : (
+            <p style={{ color: 'var(--cp-warning)' }} role="alert">
+              {t('settings.desktop.sync.storage', 'This browser could not keep the change. Leave this page open until it is synced.')}
+            </p>
+          )}
+          {status.conflicts.map((key) => <SessionConflict key={key} stateKey={key} />)}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function ConfirmedAction({ testId, label, hint, title, detail, action, run }: {
+  testId: string
+  label: string
+  hint: string
+  title: string
+  detail: string
+  action: string
+  run: () => Promise<string | null>
+}) {
+  const { t } = useI18n()
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState<string | null>(null)
+  const confirm = async () => {
+    setBusy(true)
+    const result = await run()
+    setBusy(false)
+    setConfirming(false)
+    setDone(result)
+  }
+  return (
+    <div className="mt-4 space-y-2">
+      <Button size="small" variant="outlined" disabled={busy} onClick={() => setConfirming(true)} data-testid={testId}>
+        {label}
+      </Button>
+      <p className="text-xs leading-5" style={{ color: 'var(--cp-muted)' }} role={done ? 'status' : undefined} data-testid={`${testId}-note`}>
+        {done ?? hint}
+      </p>
+      <Dialog open={confirming} onClose={busy ? undefined : () => setConfirming(false)} fullWidth maxWidth="xs" data-testid={`${testId}-dialog`}>
+        <DialogTitle>{title}</DialogTitle>
+        <DialogContent>
+          <p className="text-sm leading-6" style={{ color: 'var(--cp-muted)' }}>{detail}</p>
+        </DialogContent>
+        <DialogActions>
+          <Button variant="text" disabled={busy} onClick={() => setConfirming(false)}>{t('common.cancel', 'Cancel')}</Button>
+          <Button variant="contained" disabled={busy} onClick={() => void confirm()} data-testid={`${testId}-confirm`}>
+            {action}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </div>
+  )
+}
+
+function RestoreDesktop() {
+  const { t } = useI18n()
+  const desktop = useDesktopUIStore()
+  const type = useDeviceTypeName()
+  const { scope } = useDesktopSession()
+  return (
+    <>
+      {scope ? (
+        <ConfirmedAction
+          testId="settings-restore-desktop"
+          label={t('settings.desktop.restoreLayout', 'Restore the default {{type}} layout', { type })}
+          hint={t('settings.desktop.restoreLayoutHint', 'Puts the icons and widgets of your {{type}} desktop back in the default arrangement, on every {{type}} you use. Other kinds of devices, the items on the desktop and open windows stay as they are.', { type })}
+          title={t('settings.desktop.restoreLayoutConfirm', 'Restore the default {{type}} layout?', { type })}
+          detail={t('settings.desktop.restoreLayoutHint', 'Puts the icons and widgets of your {{type}} desktop back in the default arrangement, on every {{type}} you use. Other kinds of devices, the items on the desktop and open windows stay as they are.', { type })}
+          action={t('settings.appearance.restoreDesktopAction', 'Restore')}
+          run={async () => (desktop.restoreLayout() ? t('settings.desktop.restoreLayoutDone', 'The {{type}} desktop is back in the default arrangement.', { type }) : null)}
+        />
+      ) : null}
+      <ConfirmedAction
+        testId="settings-restore-items"
+        label={t('settings.desktop.restoreItems', 'Add back missing default items')}
+        hint={t('settings.desktop.restoreItemsHint', 'Puts the default shortcuts and widgets you removed back into the Desktop folder. They appear on the desktop of all your devices. Nothing you added is removed.')}
+        title={t('settings.desktop.restoreItemsConfirm', 'Add back the missing default items?')}
+        detail={t('settings.desktop.restoreItemsHint', 'Puts the default shortcuts and widgets you removed back into the Desktop folder. They appear on the desktop of all your devices. Nothing you added is removed.')}
+        action={t('settings.desktop.restoreItemsAction', 'Add back')}
+        run={async () => {
+          const added = await desktop.restoreMissingItems()
+          if (added === null) return null
+          return added
+            ? t('settings.desktop.restoreItemsDone', 'Added back {{count}} default items.', { count: added })
+            : t('settings.desktop.restoreItemsNone', 'All default items are on the desktop already.')
+        }}
+      />
+    </>
+  )
+}
+
+export function AppearancePage({ appProps }: AppearancePageProps) {
+  const { t, preferredLocale } = useI18n()
+  const { desktopIconSize, mobileFeed } = useSettingsSnapshot()
   const store = useSettingsStore()
-  const { appearance } = session
-  const [renaming, setRenaming] = useState(false)
-  const [newName, setNewName] = useState(session.session.name)
-
-  const environmentIcon = {
-    desktop: Monitor,
-    mobile: Smartphone,
-    browser: Globe,
-  }[session.session.environment] ?? Monitor
-
-  const EnvironmentIcon = environmentIcon
-
-  const handleRename = () => {
-    if (renaming && newName.trim()) {
-      store.renameSession(newName.trim())
-    }
-    setRenaming(!renaming)
-  }
-
-  const handleClone = () => {
-    store.cloneToDeviceSession()
-  }
+  const desktop = useDesktopUIStore()
+  const { layoutState } = useDesktopUISnapshot()
+  const hasSystemInfo = layoutState?.pages.some((page) => page.items.some((item) => item.type === 'widget' && item.widgetType === 'system-info'))
+  const save = (patch: Partial<SystemPreferencesInput>) => appProps.onSaveSettings({ ...currentPreferences(appProps, preferredLocale), ...patch })
+  useEffect(() => {
+    void desktop.loadDesktopFolder()
+  }, [desktop])
 
   return (
-    <div className="space-y-4">
-      <SettingsPageIntro
-        page="appearance"
-        title={t('settings.appearance.title', 'Appearance')}
-        description={t(
-          'settings.appearance.description',
-          'Customize the look and feel for your current session.',
-        )}
-      />
-
-      <Section title={t('settings.appearance.currentSession', 'Current Session')}>
-        <div className="space-y-0.5">
-          <InfoRow label={t('settings.appearance.sessionName', 'Session Name')} value={session.session.name} />
-          <InfoRow
-            label={t('settings.appearance.sessionType', 'Session Type')}
-            value={
-              <span
-                className="px-2 py-0.5 rounded-full text-xs font-medium"
-                style={{
-                  color: session.session.type === 'shared' ? 'var(--cp-accent)' : 'var(--cp-success)',
-                  background: session.session.type === 'shared'
-                    ? 'color-mix(in srgb, var(--cp-accent) 14%, transparent)'
-                    : 'color-mix(in srgb, var(--cp-success) 14%, transparent)',
-                }}
-              >
-                {session.session.type === 'shared' ? 'Shared' : 'Device'}
-              </span>
-            }
-          />
-          <InfoRow
-            label={t('settings.appearance.environment', 'Environment')}
-            value={
-              <span className="inline-flex items-center gap-1.5">
-                <EnvironmentIcon size={14} />
-                {session.session.environment.charAt(0).toUpperCase() + session.session.environment.slice(1)}
-              </span>
-            }
-          />
-        </div>
-      </Section>
-
-      {/* Session Management */}
-      <Section
-        title={t('settings.appearance.sessionManagement', 'Session Management')}
-      >
-        <div className="space-y-3">
-          <div className="flex items-center gap-2">
-            {renaming ? (
-              <TextField
-                size="small"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                className="flex-1"
-              />
-            ) : (
-              <span className="flex-1 text-sm" style={{ color: 'var(--cp-text)' }}>
-                {session.session.name}
-              </span>
-            )}
-            <Button size="small" variant="outlined" onClick={handleRename}>
-              {renaming
-                ? t('common.save', 'Save')
-                : t('settings.appearance.rename', 'Rename')}
-            </Button>
-          </div>
-
-          {session.session.type === 'shared' && (
-            <div
-              className="rounded-lg p-3"
-              style={{ background: 'color-mix(in srgb, var(--cp-surface) 82%, transparent)' }}
-            >
-              <p className="text-xs mb-2" style={{ color: 'var(--cp-muted)' }}>
-                {t('settings.appearance.cloneHint', 'Clone this session to create a device-specific configuration that won\'t sync with other devices.')}
-              </p>
-              <Button size="small" variant="outlined" onClick={handleClone}>
-                <CopyIcon size={14} className="mr-1.5" />
-                {t('settings.appearance.cloneToDevice', 'Clone to Device Session')}
-              </Button>
-            </div>
-          )}
-        </div>
-      </Section>
-
-      {/* Theme & Display */}
-      <Section title={t('settings.appearance.themeDisplay', 'Theme & Display')}>
+    <div className="space-y-4" data-testid="settings-appearance-page">
+      <Section title={t('settings.appearance.themeLanguage', 'Theme & Language')}>
         <div className="grid gap-3 sm:grid-cols-2">
           <TextField
             select
             size="small"
             label={t('common.theme', 'Theme')}
-            value={appearance.theme}
-            onChange={(e) => {
-              store.setTheme(e.target.value as 'light' | 'dark')
-              appProps.onSaveSettings({
-                locale: appearance.language as 'en',
-                theme: e.target.value as 'light' | 'dark',
-                runtimeContainer: appProps.runtimeContainer as 'browser',
-                deadZoneTop: appProps.layoutState.deadZone.top,
-                deadZoneBottom: appProps.layoutState.deadZone.bottom,
-                deadZoneLeft: appProps.layoutState.deadZone.left,
-                deadZoneRight: appProps.layoutState.deadZone.right,
-                titleBarOpacity: appProps.windowAppearance.titleBarOpacity,
-                backgroundOpacity: appProps.windowAppearance.backgroundOpacity,
-              })
-            }}
+            value={appProps.themeMode === 'dark' ? 'dark' : 'light'}
+            onChange={(event) => save({ theme: event.target.value as ThemeMode })}
             SelectProps={{ native: true }}
+            inputProps={{ 'data-testid': 'settings-theme' }}
           >
             <option value="light">{t('common.light', 'Light')}</option>
             <option value="dark">{t('common.dark', 'Dark')}</option>
@@ -170,22 +251,10 @@ export function AppearancePage({ appProps }: AppearancePageProps) {
             select
             size="small"
             label={t('common.language', 'Language')}
-            value={appearance.language}
-            onChange={(e) => {
-              store.setLanguage(e.target.value)
-              appProps.onSaveSettings({
-                locale: e.target.value as 'en',
-                theme: appearance.theme,
-                runtimeContainer: appProps.runtimeContainer as 'browser',
-                deadZoneTop: appProps.layoutState.deadZone.top,
-                deadZoneBottom: appProps.layoutState.deadZone.bottom,
-                deadZoneLeft: appProps.layoutState.deadZone.left,
-                deadZoneRight: appProps.layoutState.deadZone.right,
-                titleBarOpacity: appProps.windowAppearance.titleBarOpacity,
-                backgroundOpacity: appProps.windowAppearance.backgroundOpacity,
-              })
-            }}
+            value={preferredLocale}
+            onChange={(event) => save({ locale: event.target.value as SupportedLocale })}
             SelectProps={{ native: true }}
+            inputProps={{ 'data-testid': 'settings-language' }}
           >
             {Object.entries(localeLabels).map(([value, label]) => (
               <option key={value} value={value}>
@@ -193,47 +262,86 @@ export function AppearancePage({ appProps }: AppearancePageProps) {
               </option>
             ))}
           </TextField>
-
-          <TextField
-            select
-            size="small"
-            label={t('settings.appearance.fontSize', 'Font Size')}
-            value={appearance.fontSize}
-            onChange={(e) => store.setFontSize(e.target.value as FontSize)}
-            SelectProps={{ native: true }}
-          >
-            {fontSizeOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {t(`settings.appearance.fontSize.${opt.value}`, opt.label)}
-              </option>
-            ))}
-          </TextField>
-
-          <TextField
-            select
-            size="small"
-            label={t('settings.appearance.wallpaper', 'Wallpaper')}
-            value={appearance.wallpaper}
-            onChange={(e) => store.setWallpaper(e.target.value)}
-            SelectProps={{ native: true }}
-          >
-            {wallpaperOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </TextField>
         </div>
       </Section>
 
-      {/* Desktop Layout (read-only info) */}
-      <Section
-        title={t('settings.appearance.desktopLayout', 'Desktop Layout')}
-        description={t('settings.appearance.desktopLayoutDesc', 'Window positions and layout state are managed automatically by the system.')}
-      >
-        <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>
-          {t('settings.appearance.desktopLayoutReadonly', 'Desktop layout settings are saved as part of your session and restored when you reconnect.')}
-        </p>
+      <ZoneColorSection />
+
+      <WallpaperSection pageCount={appProps.layoutState.pages.length} />
+
+      <Section title={t('settings.appearance.desktop', 'Desktop')}>
+        <DeviceDesktop />
+        <div className="mb-4 space-y-2">
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={!desktop.canEditDesktop() || hasSystemInfo}
+            onClick={() => void desktop.addWidgetToDesktop('system-info')}
+            data-testid="settings-add-system-info"
+          >
+            {hasSystemInfo ? t('systemInfo.added', 'System info is on your desktop') : t('systemInfo.add', 'Add system info to desktop')}
+          </Button>
+          <p className="text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>
+            {t('systemInfo.addHint', 'Shows the system version, signed-in account and Zone. Drag to move; use its context menu to remove.')}
+          </p>
+        </div>
+        <TextField
+          select
+          size="small"
+          className="w-full sm:w-1/2"
+          label={t('settings.appearance.iconSize', 'Desktop icon size')}
+          value={desktopIconSize}
+          onChange={(event) => store.setDesktopIconSize(event.target.value as GridDensity)}
+          SelectProps={{ native: true }}
+          inputProps={{ 'data-testid': 'settings-icon-size' }}
+        >
+          {iconSizeOptions.map((option) => (
+            <option key={option.value} value={option.value}>
+              {t(`settings.appearance.iconSize.${option.value}`, option.label)}
+            </option>
+          ))}
+        </TextField>
+        <div className="mt-2">
+          <OwnLook field="iconSize" />
+        </div>
+        <RestoreDesktop />
+      </Section>
+
+      <Section title={t('settings.appearance.windows', 'Windows')}>
+        <div className="space-y-3 sm:w-1/2">
+          <OpacitySlider
+            label={t('settings.titleBarOpacity', 'Window title bar opacity')}
+            value={appProps.windowAppearance.titleBarOpacity}
+            onCommit={(value) => save({ titleBarOpacity: value })}
+            testId="settings-titlebar-opacity"
+          />
+          <OpacitySlider
+            label={t('settings.backgroundOpacity', 'Window background opacity')}
+            value={appProps.windowAppearance.backgroundOpacity}
+            onCommit={(value) => save({ backgroundOpacity: value })}
+            testId="settings-background-opacity"
+          />
+        </div>
+      </Section>
+
+      <Section title={t('settings.mobileFeed.title', 'BuckyOS APP on your phone')}>
+        <TextField
+          select
+          size="small"
+          className="w-full sm:w-1/2"
+          label={t('settings.mobileFeed.label', 'Feed tab opens on')}
+          helperText={t('settings.mobileFeed.hint', 'What the feed tab shows first; you can switch between the two there.')}
+          value={mobileFeed}
+          onChange={(event) => store.setMobileFeed(event.target.value as MobileFeed)}
+          SelectProps={{ native: true }}
+          inputProps={{ 'data-testid': 'settings-mobile-feed' }}
+        >
+          {mobileFeeds.map((feed) => (
+            <option key={feed} value={feed}>
+              {t(`settings.mobileFeed.${feed}`, mobileFeedLabels[feed])}
+            </option>
+          ))}
+        </TextField>
       </Section>
     </div>
   )

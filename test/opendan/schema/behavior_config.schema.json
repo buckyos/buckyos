@@ -1,0 +1,528 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "BehaviorBudget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_completion_tokens": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_consecutive_errors": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_tool_iterations": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_total_tokens": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_wallclock_ms": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wrap_up_tools": {
+          "description": "Functions still offered once `max_tool_iterations` is used up (`None`: `report` / `ask_user` of an explicit-report session; `[]`: none). Calling them costs no iteration, at most 2 batches.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BehaviorCapabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "action_whitelist": {
+          "description": "Named tools offered as actions (behavior loop).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "call_intent": {
+          "description": "Every native function call carries a non-empty `intent` argument: why the call is made now and what it should yield.",
+          "type": "boolean"
+        },
+        "cmd_skills": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/CmdSkillsUse"
+            }
+          ],
+          "description": "What a session entered with this behavior does with the manuals named for it: `frozen` (default) takes them into its prompt; `candidates` (a plan) only sees their names, to choose from for its Todos."
+        },
+        "tool_whitelist": {
+          "description": "Tools offered as native functions (`None`: the session's tools). An entry is a tool name or `group:<builtin group>`.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WorkspaceAccess"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The access a session entered with this behavior takes to its workspace (`None`: what its creator asked). A plan reads the workspace; the work sessions of its Todos write it."
+        }
+      },
+      "type": "object"
+    },
+    "BehaviorEntryConfig": {
+      "additionalProperties": false,
+      "description": "How the behavior is entered (decided by the target, §3.3). `mode` may only be left out by a session's entry behavior (`switch_context`).",
+      "properties": {
+        "inherit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/InheritMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BehaviorLoop": {
+      "description": "Loop of the behavior's own context.",
+      "enum": [
+        "function_call",
+        "behavior"
+      ],
+      "type": "string"
+    },
+    "BehaviorMeta": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "next": {
+          "description": "Behaviors this one may hand over to or call: the frozen closure.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "objective": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "BehaviorModel": {
+      "additionalProperties": false,
+      "properties": {
+        "fallbacks": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "preferred": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "temperature": {
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BehaviorPromptConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "goal_activation": {
+          "description": "Goal Sessions: template of the Goal header (variable `goal`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BehaviorLoop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None`: the session's `prompt.llm_context.loop_model`."
+        },
+        "on_context_switch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_init": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on_input": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "system": {
+          "description": "System template of the behavior's context.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BehaviorReply": {
+      "additionalProperties": false,
+      "description": "`[reply]`: the reply contract of a behavior's context. The final reply (an assistant text without tool calls) is one JSON value matching `schema`: the provider enforces it natively where it can, the host checks it and asks for one correction (`OutputSpec::Json { max_repairs: Some(1) }`). Function call loop only.",
+      "properties": {
+        "asks_field": {
+          "description": "A field the host adds to the reply: every question the context asked the user (`ask_user`) with the user's answer, as the notification holds them. The schema does not declare it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contract": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ReplyContract"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Checks of the reply a schema cannot state, by name."
+        },
+        "schema": {
+          "description": "JSON Schema of the reply (an object schema)."
+        }
+      },
+      "required": [
+        "schema"
+      ],
+      "type": "object"
+    },
+    "BehaviorToolConfig": {
+      "additionalProperties": false,
+      "description": "`[tool]`: a sub context behavior offered to its callers as a named function. Calling it runs the behavior exactly like `call_behavior` does; the declaration only decides what the caller's model sees.",
+      "properties": {
+        "description": {
+          "default": "",
+          "description": "When to call it: the caller's routing guide.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Function name (letters, digits, `_`); default: the behavior name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parameters": {
+          "description": "JSON Schema of the arguments (an object); default: `{task: string}`."
+        },
+        "task": {
+          "description": "Template of the sub context's task (`{{args.<name>}}` only); default: the arguments as JSON (or `args.task` with the default parameters).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CmdSkillsUse": {
+      "enum": [
+        "frozen",
+        "candidates"
+      ],
+      "type": "string"
+    },
+    "ContextMode": {
+      "description": "How a behavior is entered when a hand-over (`next_behavior`) or a `call_behavior` tool call names it. Decided by the target behavior, never by the session as a whole; there is no default mode.",
+      "oneOf": [
+        {
+          "description": "The target has its own context (system, tools, history, run): created on first entry, resumed from its own snapshot afterwards.",
+          "enum": [
+            "switch_context"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A new sub context per call with the target's system and task input, plus an explicit selection of the caller's history; its result returns to the caller.",
+          "enum": [
+            "create_sub_context"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A new branch per call that keeps the caller's system and its complete effective history at the fork point; its result returns to the caller.",
+          "enum": [
+            "fork"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "InheritMode": {
+      "description": "History a new context starts with (besides its system and task input).",
+      "oneOf": [
+        {
+          "enum": [
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The session history rendered by the host (summary + recent worklog records): a filtered view, labelled `<session_history>`.",
+          "enum": [
+            "recent_dialogue"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The caller's completed steps as structured records (`create_sub_context`, both contexts in the behavior loop).",
+          "enum": [
+            "steps"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "InputMedia": {
+      "description": "Whether attachments also enter the context as image / document blocks.",
+      "oneOf": [
+        {
+          "description": "Text references only (`<attachment .../>` lines); the agent reads attachments with tools.",
+          "enum": [
+            "reference"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Image / document attachments additionally as content blocks (at most [`MAX_INLINE_MEDIA`] per batch).",
+          "enum": [
+            "inline"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "InputMode": {
+      "description": "How many selected inputs one `on_input` batch takes.",
+      "oneOf": [
+        {
+          "description": "One msg / Input event per batch; the rest stays queued.",
+          "enum": [
+            "single"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "As many as the batch budget allows.",
+          "enum": [
+            "batch"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "InputSection": {
+      "additionalProperties": false,
+      "description": "Input consumption policy of a context (separate from its templates).",
+      "properties": {
+        "media": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/InputMedia"
+            }
+          ],
+          "default": "reference"
+        },
+        "mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/InputMode"
+            }
+          ],
+          "default": "batch"
+        }
+      },
+      "type": "object"
+    },
+    "ReplyContract": {
+      "description": "Host checks of a reply beyond its schema (`[reply] contract`).",
+      "oneOf": [
+        {
+          "description": "The result of an intent analysis: a report, and with each outcome what it claims — the work session this context created, a goal there is, the goal or plan the request was handed to.",
+          "enum": [
+            "intent_analysis"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceAccess": {
+      "enum": [
+        "read_only",
+        "read_write"
+      ],
+      "type": "string"
+    }
+  },
+  "description": "One behavior of the agent, includes expanded.",
+  "properties": {
+    "budget": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BehaviorBudget"
+        }
+      ],
+      "default": {}
+    },
+    "capabilities": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BehaviorCapabilities"
+        }
+      ],
+      "default": {}
+    },
+    "entry": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BehaviorEntryConfig"
+        }
+      ],
+      "default": {}
+    },
+    "hooks": {
+      "additionalProperties": true,
+      "description": "Host hooks (`on_context_limit_reached` …): carried, not interpreted.",
+      "type": "object"
+    },
+    "input": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/InputSection"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "meta": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BehaviorMeta"
+        }
+      ],
+      "default": {
+        "name": ""
+      }
+    },
+    "model": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BehaviorModel"
+        }
+      ],
+      "default": {}
+    },
+    "prompt": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BehaviorPromptConfig"
+        }
+      ],
+      "default": {}
+    },
+    "reply": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/BehaviorReply"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tool": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/BehaviorToolConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "title": "BehaviorConfig",
+  "type": "object"
+}

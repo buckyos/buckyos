@@ -1,12 +1,19 @@
+import type { ReactNode } from 'react'
 import { useI18n } from '../../../../i18n/provider'
+import { Modal } from './Modal'
 
 interface ConfirmDialogProps {
   open: boolean
   title: string
   message: string
   confirmLabel?: string
+  confirmingLabel?: string
+  confirming?: boolean
+  error?: string | null
   onConfirm: () => void
   onCancel: () => void
+  /** Extra content below the message, such as what the action affects. */
+  children?: ReactNode
 }
 
 export function ConfirmDialog({
@@ -14,52 +21,46 @@ export function ConfirmDialog({
   title,
   message,
   confirmLabel,
+  confirmingLabel,
+  confirming = false,
+  error,
   onConfirm,
   onCancel,
+  children,
 }: ConfirmDialogProps) {
   const { t } = useI18n()
 
   if (!open) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div
-        className="absolute inset-0"
-        style={{ background: 'rgba(0,0,0,0.4)' }}
-        onClick={onCancel}
-      />
-      <div
-        className="relative rounded-xl p-6 max-w-sm w-full mx-4 shadow-lg"
-        style={{ background: 'var(--cp-surface)' }}
-      >
-        <h3
-          className="text-base font-semibold mb-2"
-          style={{ color: 'var(--cp-text)' }}
+    <Modal title={title} onClose={onCancel} busy={confirming} small>
+      <p className={`text-sm leading-5 ${children ? 'mb-3' : 'mb-6'}`} style={{ color: 'var(--cp-muted)' }}>
+        {message}
+      </p>
+      {children && <div className="mb-6">{children}</div>}
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end sm:gap-3">
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={confirming}
+          className="aic-btn aic-btn-ghost min-h-10"
         >
-          {title}
-        </h3>
-        <p className="text-sm mb-6" style={{ color: 'var(--cp-muted)' }}>
-          {message}
-        </p>
-        <div className="flex justify-end gap-3">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="px-4 py-2 rounded-lg text-sm"
-            style={{ color: 'var(--cp-muted)' }}
-          >
-            {t('common.cancel', 'Cancel')}
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            className="px-4 py-2 rounded-lg text-sm font-medium"
-            style={{ background: 'var(--cp-danger)', color: '#fff' }}
-          >
-            {confirmLabel ?? t('common.confirm', 'Confirm')}
-          </button>
-        </div>
+          {t('common.cancel', 'Cancel')}
+        </button>
+        <button
+          type="button"
+          onClick={onConfirm}
+          disabled={confirming}
+          className="aic-btn aic-btn-danger-solid min-h-10"
+        >
+          {confirming ? confirmingLabel ?? t('common.deleting', 'Deleting') : confirmLabel ?? t('common.confirm', 'Confirm')}
+        </button>
       </div>
-    </div>
+      {error && (
+        <div className="aic-ink-error mt-3 text-xs">
+          {error}
+        </div>
+      )}
+    </Modal>
   )
 }

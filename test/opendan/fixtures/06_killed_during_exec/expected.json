@@ -1,0 +1,47 @@
+{
+  "description": "The runner was killed while `shell` ran: the latest snapshot, taken before the call, has no result for c1; its execution directory has no exit. No process identity is recorded.",
+  "generated_by": "libopendan examples/fixtures.rs",
+  "next": {
+    "action": "resume_and_dispatch_c1_again_by_call_id",
+    "process_verification": "none",
+    "rerun_tool": false,
+    "result_text": "runtime-specific: the task's end when the execution directory has one (exit code and output tail), otherwise 'may still be running', effect unknown",
+    "unresolved": [
+      "c1"
+    ]
+  },
+  "scenario": "killed_during_exec",
+  "sessions": [
+    {
+      "live_run": {
+        "applied_input_seq": 1,
+        "host_commit_pending": null,
+        "in_flight": "c1",
+        "run_id": "20261126-223551-f3217c",
+        "run_status": "running"
+      },
+      "runs_on_disk": [
+        "20261126-223551-f3217c"
+      ],
+      "session_id": "work-fixture-kill",
+      "state": {
+        "acceptance": "n/a",
+        "inputs": {},
+        "last_run": null,
+        "open_turn": 1,
+        "outcome": null,
+        "process_stack": [],
+        "rev": 2,
+        "run_state": "running",
+        "turn_seq": 1,
+        "turns_completed": 0
+      },
+      "worklog": {
+        "committed_bytes": 142,
+        "committed_seq": 1,
+        "file_bytes": 142,
+        "uncommitted_tail": false
+      }
+    }
+  ]
+}

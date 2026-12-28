@@ -1,62 +1,39 @@
-import type { ReactNode } from 'react'
-
 interface SummaryCardProps {
-  icon: ReactNode
   title: string
   value: string | number
   subtitle?: string
-  variant?: 'default' | 'warning' | 'error'
-  action?: { label: string; onClick: () => void }
+  /** A state worth a dot next to the label; the figure itself stays in the text colour. */
+  tone?: 'default' | 'ok' | 'warning' | 'error'
+  onClick?: () => void
 }
 
-const variantBorderColor: Record<string, string> = {
-  default: 'transparent',
-  warning: 'var(--cp-warning)',
-  error: 'var(--cp-danger)',
-}
-
-export function SummaryCard({
-  icon,
-  title,
-  value,
-  subtitle,
-  variant = 'default',
-  action,
-}: SummaryCardProps) {
+/** One figure: a label, the figure and a line of context. */
+export function SummaryCard({ title, value, subtitle, tone = 'default', onClick }: SummaryCardProps) {
   return (
     <div
-      className="rounded-xl p-4 flex flex-col gap-1"
-      style={{
-        background: 'var(--cp-surface)',
-        border: '1px solid var(--cp-border)',
-        borderLeft: variant !== 'default'
-          ? `4px solid ${variantBorderColor[variant]}`
-          : '1px solid var(--cp-border)',
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onClick={onClick}
+      onKeyDown={(event) => {
+        if (!onClick) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onClick()
+        }
       }}
+      className={`aic-card flex flex-col p-4 text-left transition-colors md:p-5 ${onClick ? 'cursor-pointer hover:bg-[color:var(--cp-surface-2)]' : ''}`}
     >
-      <div className="flex items-center gap-2 mb-1">
-        <span style={{ color: 'var(--cp-accent)' }}>{icon}</span>
-        <span className="text-xs font-medium" style={{ color: 'var(--cp-muted)' }}>
-          {title}
-        </span>
+      <div className="aic-label flex items-center gap-2">
+        {tone !== 'default' && <span className="aic-dot" data-tone={tone} />}
+        <span className="min-w-0 truncate">{title}</span>
       </div>
-      <div className="text-lg font-semibold" style={{ color: 'var(--cp-text)' }}>
+      <div className="aic-num mt-2 whitespace-pre-line break-words text-lg font-medium leading-7 md:mt-3 md:text-2xl md:leading-8" style={{ color: 'var(--cp-text)' }}>
         {value}
       </div>
       {subtitle && (
-        <div className="text-xs" style={{ color: 'var(--cp-muted)' }}>
+        <div className="aic-label mt-2">
           {subtitle}
         </div>
-      )}
-      {action && (
-        <button
-          type="button"
-          onClick={action.onClick}
-          className="self-end text-xs font-medium mt-1 hover:underline"
-          style={{ color: 'var(--cp-accent)' }}
-        >
-          {action.label}
-        </button>
       )}
     </div>
   )

@@ -1,80 +1,48 @@
 import { useEffect, useState } from 'react'
 import { useI18n } from '../i18n/provider'
-import type { AppDefinition, FormFactor } from '../models/ui'
+import type { AppDefinition } from '../models/ui'
+import { headerKind, type HeaderKind } from '../shared/appframe/header'
+import { desktopWindowTitleBarHeight } from './windows/geometry'
 
-const statusBarHeights = {
-  desktop: 42,
-  mobileHome: 40,
-  mobileCompact: 46,
-  mobileStandard: 58,
+// Desktop has no status bar: a floating avatar in the top-left corner opens
+// a narrow taskbar (dock) on the left, which can be pinned open. The avatar
+// fits inside the title-bar row of a maximized window and lands centred in
+// the taskbar's top slot.
+export const desktopTaskbarWidth = 60
+export const desktopAvatarSize = 28
+export const desktopAvatarRowHeight = desktopWindowTitleBarHeight
+export const desktopAvatarOffset = {
+  left: (desktopTaskbarWidth - desktopAvatarSize) / 2,
+  top: (desktopAvatarRowHeight - desktopAvatarSize) / 2,
 } as const
 
-export type ConnectionState = 'online' | 'degraded' | 'offline'
-
-export type StatusTipTone = 'success' | 'error' | 'progress'
-
-export type StatusTip = {
-  id: string
-  tone: StatusTipTone
-  taskLabel: string
-  title: string
-  body: string
-  statusLabel: string
-  timeLabel: string
+/** Space the desktop shell takes from the window workspace. */
+export function desktopWorkspaceInsets(taskbarPinned: boolean) {
+  return { top: 0, left: taskbarPinned ? desktopTaskbarWidth : 0 }
 }
 
-export type StatusTrayState = {
-  backupActive: boolean
-  messageCount: number
-  notificationCount: number
-  tips: StatusTip[]
-}
+/**
+ * The phone home keeps a row for the page dots above its bottom (the safe area, or the client's tabs); the wallpaper
+ * runs edge to edge under it, as on a phone home screen.
+ */
+export const mobilePagerRowHeight = 24
 
-export function mobileStatusBarMode(app?: AppDefinition) {
-  return app?.manifest.mobileStatusBarMode ?? 'compact'
-}
+export type ConnectionState = 'online' | 'offline'
 
-export function shellStatusBarHeight(
-  formFactor: FormFactor,
-  activeApp?: AppDefinition,
-) {
-  if (formFactor === 'desktop') {
-    return statusBarHeights.desktop
-  }
-
-  if (!activeApp) {
-    return statusBarHeights.mobileHome
-  }
-
-  return mobileStatusBarMode(activeApp) === 'standard'
-    ? statusBarHeights.mobileStandard
-    : statusBarHeights.mobileCompact
+/** The App's phone title row (`immersive` unless it declares `standard`). */
+export function mobileHeaderKind(app?: AppDefinition): HeaderKind {
+  return headerKind(app?.manifest.mobileStatusBarMode)
 }
 
 export function connectionTone(state: ConnectionState) {
-  if (state === 'online') {
-    return 'var(--cp-success)'
-  }
-
-  if (state === 'degraded') {
-    return 'var(--cp-warning)'
-  }
-
-  return 'var(--cp-danger)'
+  return state === 'online' ? 'var(--cp-success)' : 'var(--cp-danger)'
 }
 
 type TranslateFn = ReturnType<typeof useI18n>['t']
 
-export function connectionLabel(state: ConnectionState, t: TranslateFn) {
-  if (state === 'online') {
-    return t('shell.online')
-  }
-
-  if (state === 'degraded') {
-    return t('shell.connectionDegraded', 'Relay')
-  }
-
-  return t('shell.offline', 'Offline')
+export function sessionLabel(runtimeContainer: string, state: ConnectionState, t: TranslateFn) {
+  const runtime = t(`runtime.${runtimeContainer}`, runtimeContainer)
+  return state === 'online' ? runtime : `${runtime} · ${t('shell.offline', 'Offline')}`
 }
 
 export function useMinuteClock() {

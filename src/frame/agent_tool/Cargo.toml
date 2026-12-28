@@ -1,4 +1,6 @@
 [package]
+license-file.workspace = true
+license.workspace = true
 name = "agent_tool"
 version.workspace = true
 edition = "2021"
@@ -12,10 +14,13 @@ serde_json = { workspace = true }
 schemars = { workspace = true }
 thiserror = { workspace = true }
 buckyos-api = { path = "../../kernel/buckyos-api" }
+buckyos-kit = { workspace = true }
+name-lib = { workspace = true }
 llm_context = { path = "../llm_context" }
 ndn-lib = { workspace = true }
 kRPC = { workspace = true }
 tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
 reqwest = { workspace = true }
 log = { workspace = true }
 rusqlite = { workspace = true }
@@ -25,6 +30,8 @@ hex = { workspace = true }
 blake3 = { workspace = true }
 fs2 = { workspace = true }
 percent-encoding = { workspace = true }
+upon = { workspace = true }
+serde_yaml = "0.9"
 
 [dev-dependencies]
 tempfile = { workspace = true }

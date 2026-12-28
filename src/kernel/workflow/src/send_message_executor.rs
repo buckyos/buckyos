@@ -1,6 +1,7 @@
 use buckyos_api::{
-    parse_typed_task_data, MsgCenterClient, SendMessageTaskData, TaskFilter, TaskManagerClient,
-    TaskStatus, TypedTaskData,
+    get_buckyos_api_runtime, parse_typed_task_data, CommitResultReq, FailTaskReq, ListTasksReq,
+    MsgCenterClient, ReportStartedReq, RunnerWriteEnvelope, SendMessageTaskData, Task, TaskError,
+    TaskExecutor, TaskManagerClient, TaskPhase, TypedTaskData,
 };
 use log::{info, warn};
 use serde_json::{json, Value};
@@ -12,29 +13,36 @@ use tokio::time::{sleep, Duration};
 use crate::scheduled_task_manager::ScheduleStore;
 
 const TASK_TYPE: &str = "workflow.send_message";
-const RUNNER: &str = "workflow";
+const TASK_SCHEMA_ID: &str = "workflow.send_message/v1";
 const SWEEP_INTERVAL: Duration = Duration::from_secs(10);
 
 pub struct SendMessageTaskExecutor {
-    task_mgr: Arc<TaskManagerClient>,
-    msg_center: Arc<MsgCenterClient>,
     schedules: Arc<ScheduleStore>,
     buckyos_root: PathBuf,
 }
 
 impl SendMessageTaskExecutor {
-    pub fn new(
-        task_mgr: Arc<TaskManagerClient>,
-        msg_center: Arc<MsgCenterClient>,
-        schedules: Arc<ScheduleStore>,
-        buckyos_root: PathBuf,
-    ) -> Arc<Self> {
+    pub fn from_runtime(schedules: Arc<ScheduleStore>, buckyos_root: PathBuf) -> Arc<Self> {
         Arc::new(Self {
-            task_mgr,
-            msg_center,
             schedules,
             buckyos_root,
         })
+    }
+
+    async fn task_mgr_client(&self) -> Result<Arc<TaskManagerClient>, String> {
+        let runtime = get_buckyos_api_runtime().map_err(|err| err.to_string())?;
+        Box::pin(runtime.get_task_mgr_client())
+            .await
+            .map(Arc::new)
+            .map_err(|err| err.to_string())
+    }
+
+    async fn msg_center_client(&self) -> Result<Arc<MsgCenterClient>, String> {
+        let runtime = get_buckyos_api_runtime().map_err(|err| err.to_string())?;
+        Box::pin(runtime.get_msg_center_client())
+            .await
+            .map(Arc::new)
+            .map_err(|err| err.to_string())
     }
 
     pub fn start(self: Arc<Self>) {
@@ -46,61 +54,105 @@ impl SendMessageTaskExecutor {
         });
     }
 
+    /// Sweep this service's own task schema. `workflow.send_message` tasks
+    /// are created by the scheduled-task manager in this process (SelfApp,
+    /// so not-yet-started means phase Accepted); there is no cross-service
+    /// runner inbox.
     async fn sweep_pending(&self) {
-        let filter = TaskFilter {
-            task_type: Some(TASK_TYPE.to_string()),
-            runner: Some(RUNNER.to_string()),
-            status: Some(TaskStatus::Pending),
-            ..Default::default()
+        let task_mgr = match self.task_mgr_client().await {
+            Ok(client) => client,
+            Err(err) => {
+                warn!("workflow.send_message executor get task_manager client failed: {err}");
+                return;
+            }
         };
-        let tasks = match self.task_mgr.list_tasks(Some(filter), None, None).await {
-            Ok(tasks) => tasks,
+        let page = match task_mgr
+            .list_tasks(ListTasksReq {
+                schema_id: Some(TASK_SCHEMA_ID.to_string()),
+                phase: Some(TaskPhase::Accepted),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(page) => page,
             Err(err) => {
                 warn!("workflow.send_message executor list_tasks failed: {err:?}");
                 return;
             }
         };
-        for task in tasks {
-            if let Err(err) = self
-                .execute_task(task.id, task.data.clone(), task.root_id)
-                .await
-            {
-                warn!("workflow.send_message task {} failed: {}", task.id, err);
-                if let Err(update_err) = self.task_mgr.mark_task_as_failed(task.id, &err).await {
+        for summary in page.tasks {
+            let task = match task_mgr.get_task(&summary.task_id).await {
+                Ok(task) => task,
+                Err(_) => continue,
+            };
+            if let Err(err) = self.execute_task(&task).await {
+                warn!(
+                    "workflow.send_message task {} failed: {}",
+                    task.task_id, err
+                );
+                if let Err(update_err) = self.fail_task(&task.task_id, &err).await {
                     warn!(
-                        "workflow.send_message task {} mark failed failed: {update_err:?}",
-                        task.id
+                        "workflow.send_message task {} mark failed failed: {update_err}",
+                        task.task_id
                     );
                 }
             }
         }
     }
 
-    async fn execute_task(&self, task_id: i64, data: Value, root_id: String) -> Result<(), String> {
-        self.task_mgr
-            .update_task(
-                task_id,
-                Some(TaskStatus::Running),
-                Some(0.1),
-                Some("sending message".to_string()),
-                None,
-            )
+    async fn fail_task(&self, task_id: &str, message: &str) -> Result<(), String> {
+        let client = self.task_mgr_client().await?;
+        let task = client
+            .get_task(task_id)
+            .await
+            .map_err(|err| err.to_string())?;
+        if task.phase.is_terminal() {
+            return Ok(());
+        }
+        client
+            .fail_task(FailTaskReq {
+                envelope: runner_envelope(&task),
+                error: TaskError::new("send_message_failed", message),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+
+    async fn execute_task(&self, task: &Task) -> Result<(), String> {
+        let task_id = task.task_id.clone();
+        let client = self.task_mgr_client().await?;
+        let task = client
+            .report_started(ReportStartedReq {
+                envelope: runner_envelope(task),
+            })
             .await
             .map_err(|err| format!("mark running failed: {err:?}"))?;
 
-        let mut task_data = parse_send_message_data(data)?;
+        let mut task_data = parse_send_message_data(task.input.clone())?;
         let schedule_id = task_data
             .request
             .trigger
             .as_ref()
             .and_then(|trigger| trigger.schedule_id.clone())
             .filter(|value| !value.trim().is_empty())
-            .unwrap_or(root_id);
+            .unwrap_or_else(|| task.root_id.clone());
         let schedule = self
             .schedules
             .get(&schedule_id)
             .await
             .ok_or_else(|| format!("schedule `{schedule_id}` not found"))?;
+        if task.creator.user_id != schedule.owner.user_id
+            || task.creator.app_id != schedule.owner.app_id
+        {
+            return Err(format!(
+                "task creator {}/{} does not match schedule owner {}/{}",
+                task.creator.user_id,
+                task.creator.app_id,
+                schedule.owner.user_id,
+                schedule.owner.app_id
+            ));
+        }
         let sender = resolve_sender_did(
             &self.buckyos_root,
             &schedule.owner.user_id,
@@ -112,12 +164,7 @@ impl SendMessageTaskExecutor {
                 schedule.owner.user_id, schedule.owner.app_id
             )
         })?;
-        let recipient = resolve_delivery_recipient_did(
-            self.msg_center.as_ref(),
-            &task_data.request.to,
-            &schedule.owner.user_id,
-        )
-        .await?;
+        let recipient = resolve_recipient_did(&task_data.request.to, &schedule.owner.user_id)?;
         let text = task_data.request.text.trim();
         if text.is_empty() {
             return Err("send_message text is empty".to_string());
@@ -126,7 +173,8 @@ impl SendMessageTaskExecutor {
         let msg = build_text_message(sender.as_str(), recipient.as_str(), text)?;
         let idempotency_key = Some(format!("{TASK_TYPE}:{task_id}"));
         let result = self
-            .msg_center
+            .msg_center_client()
+            .await?
             .post_send(msg, idempotency_key)
             .await
             .map_err(|err| format!("msg_center.post_send failed: {err:?}"))?;
@@ -144,22 +192,36 @@ impl SendMessageTaskExecutor {
         }));
         let updated_data = serde_json::to_value(&task_data)
             .map_err(|err| format!("serialize send_message result failed: {err}"))?;
-        self.task_mgr
-            .update_task_data(task_id, updated_data)
-            .await
-            .map_err(|err| format!("update result data failed: {err:?}"))?;
-        self.task_mgr
-            .update_task(
-                task_id,
-                Some(TaskStatus::Completed),
-                Some(1.0),
-                Some("message sent".to_string()),
-                None,
-            )
+        client
+            .commit_result(CommitResultReq {
+                task_id: task.task_id.clone(),
+                result: updated_data,
+                app_instance_id: runner_app_instance_id(&task),
+                runner_epoch: Some(task.runner_epoch),
+                expected_revision: task.revision,
+            })
             .await
             .map_err(|err| format!("mark completed failed: {err:?}"))?;
         info!("workflow.send_message task {} sent", task_id);
         Ok(())
+    }
+}
+
+fn runner_app_instance_id(task: &Task) -> Option<String> {
+    match &task.executor {
+        TaskExecutor::App {
+            app_instance_id, ..
+        } => app_instance_id.clone(),
+        _ => None,
+    }
+}
+
+fn runner_envelope(task: &Task) -> RunnerWriteEnvelope {
+    RunnerWriteEnvelope {
+        task_id: task.task_id.clone(),
+        app_instance_id: runner_app_instance_id(task),
+        runner_epoch: task.runner_epoch,
+        expected_revision: task.revision,
     }
 }
 
@@ -174,6 +236,10 @@ fn parse_send_message_data(data: Value) -> Result<SendMessageTaskData, String> {
     }
 }
 
+/// Normalize the configured recipient into a determined DID. `post_send` only
+/// accepts confirmed targets (shareable DID → MessageHub, shadow endpoint DID
+/// → its tunnel instance); there is no contact→channel resolution on the send
+/// path — the schedule author picks the exact DID when authoring the task.
 fn resolve_recipient_did(raw: &str, owner_user_id: &str) -> Result<String, String> {
     let target = raw.trim();
     if target.eq_ignore_ascii_case("owner") || target.eq_ignore_ascii_case("self") {
@@ -183,40 +249,6 @@ fn resolve_recipient_did(raw: &str, owner_user_id: &str) -> Result<String, Strin
         return Ok(target.to_string());
     }
     Err(format!("unsupported send_message recipient `{target}`"))
-}
-
-async fn resolve_delivery_recipient_did(
-    msg_center: &MsgCenterClient,
-    raw: &str,
-    owner_user_id: &str,
-) -> Result<String, String> {
-    let recipient = resolve_recipient_did(raw, owner_user_id)?;
-    if recipient.starts_with("did:msgtunnel:") {
-        return Ok(recipient);
-    }
-
-    let contact_did = build_did_probe_message(&recipient)?.from;
-    let owner_did = build_did_probe_message(&format!("did:bns:{owner_user_id}"))?.from;
-    let mut errors = Vec::new();
-    for selector in ["telegram", "tg-main"] {
-        match msg_center
-            .resolve_target(
-                contact_did.clone(),
-                selector.to_string(),
-                Some(owner_did.clone()),
-            )
-            .await
-        {
-            Ok(endpoint) => return Ok(endpoint.to_string()),
-            Err(err) => errors.push(format!("{selector}: {err:?}")),
-        }
-    }
-
-    Err(format!(
-        "resolve recipient endpoint failed for {}: {}",
-        recipient,
-        errors.join("; ")
-    ))
 }
 
 fn resolve_sender_did(root: &Path, user_id: &str, app_id: &str) -> Option<String> {
@@ -304,21 +336,6 @@ fn build_text_message(
     serde_json::from_value(value).map_err(|err| format!("build MsgObject failed: {err}"))
 }
 
-fn build_did_probe_message(raw: &str) -> Result<ndn_lib::MsgObject, String> {
-    let value = json!({
-        "from": raw,
-        "to": [raw],
-        "kind": "chat",
-        "created_at_ms": now_ms(),
-        "content": {
-            "format": "text/plain",
-            "content": "",
-        },
-    });
-    serde_json::from_value::<ndn_lib::MsgObject>(value)
-        .map_err(|err| format!("invalid DID `{raw}`: {err}"))
-}
-
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -360,9 +377,17 @@ mod tests {
     }
 
     #[test]
-    fn did_probe_message_parses_did_strings() {
-        let msg = build_did_probe_message("did:bns:devtest").unwrap();
-        assert_eq!(msg.from.to_string(), "did:bns:devtest");
-        assert_eq!(msg.to[0].to_string(), "did:bns:devtest");
+    fn recipient_keeps_determined_dids_as_is() {
+        // Shareable DIDs and shadow endpoint DIDs both pass through untouched:
+        // post_send resolves them deterministically, no selector lookup here.
+        assert_eq!(
+            resolve_recipient_did("did:bns:bob", "devtest").unwrap(),
+            "did:bns:bob"
+        );
+        assert_eq!(
+            resolve_recipient_did("did:msgtunnel:1.user.tg-main-tunnel", "devtest").unwrap(),
+            "did:msgtunnel:1.user.tg-main-tunnel"
+        );
+        assert!(resolve_recipient_did("telegram", "devtest").is_err());
     }
 }

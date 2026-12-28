@@ -1,0 +1,11 @@
+{
+  "schema": "buckyos.site.source/1",
+  "id": "shop-example",
+  "title": "Shop Example",
+  "home_url": "https://shop.example/",
+  "match": [{ "host": "shop.example" }],
+  "lang": "en",
+  "kind": "blog",
+  "needs": "login",
+  "every_secs": 86400
+}

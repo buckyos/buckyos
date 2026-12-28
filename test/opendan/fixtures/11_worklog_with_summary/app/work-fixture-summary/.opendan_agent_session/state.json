@@ -1,0 +1,29 @@
+{
+  "acceptance": "n/a",
+  "activity": {
+    "heartbeat_ms": 0,
+    "summary": ""
+  },
+  "bootstrap_done": false,
+  "inputs": {},
+  "last_run": null,
+  "live_run": null,
+  "one_line_status": "",
+  "perception_seq": 0,
+  "recent_keys": [],
+  "reported_rev": 0,
+  "rev": 2,
+  "run_state": "created",
+  "schema": "opendan.session_state/6",
+  "stop_requested": false,
+  "topic": {
+    "title": ""
+  },
+  "turn_seq": 0,
+  "turns_completed": 0,
+  "updated_at_ms": 1795768551947,
+  "worklog": {
+    "committed_bytes": 17219,
+    "committed_seq": 201
+  }
+}

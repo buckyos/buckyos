@@ -1,47 +1,92 @@
-/* ── Shared entity header section ── */
+/* ── Shared entity card section ── */
 
-import { Copy } from 'lucide-react'
-import { IconButton } from '@mui/material'
+import { Copy, ExternalLink, ImagePlus, Pencil } from 'lucide-react'
+import { Button, IconButton } from '@mui/material'
 import { EntityAvatar } from '../shared/EntityAvatar'
-import type { EntityKind } from '../../mock/types'
+import type { EntityAvatarKind } from '../shared/EntityAvatar'
+import { useI18n } from '../../../../i18n/provider'
 
 interface HeaderSectionProps {
   name: string
-  kind: EntityKind
+  kind: EntityAvatarKind
   avatarUrl?: string
   did?: string
   subtitle?: string
   badges?: React.ReactNode
   isOnline?: boolean
+  previewUrl?: string
+  onAvatarEdit?: () => void
+  onSubtitleEdit?: () => void
 }
 
-export function HeaderSection({ name, kind, avatarUrl, did, subtitle, badges, isOnline }: HeaderSectionProps) {
+export function HeaderSection({
+  name,
+  kind,
+  avatarUrl,
+  did,
+  subtitle,
+  badges,
+  isOnline,
+  previewUrl,
+  onAvatarEdit,
+  onSubtitleEdit,
+}: HeaderSectionProps) {
+  const { t } = useI18n()
   const copyDid = () => {
     if (did) navigator.clipboard.writeText(did)
   }
 
+  const openPreview = () => {
+    if (previewUrl) {
+      window.open(previewUrl, '_blank', 'noopener,noreferrer')
+    }
+  }
+
   return (
     <div
-      className="flex items-start gap-4 px-5 py-5 rounded-[22px]"
+      className="flex flex-col gap-4 px-5 py-5 rounded-[22px] sm:flex-row sm:items-start"
       style={{
         background: 'color-mix(in srgb, var(--cp-surface-2) 50%, var(--cp-surface))',
         border: '1px solid color-mix(in srgb, var(--cp-border) 60%, transparent)',
       }}
     >
-      <EntityAvatar name={name} kind={kind} avatarUrl={avatarUrl} size="lg" isOnline={isOnline} />
+      <div className="flex items-center gap-3 sm:flex-col sm:items-start">
+        <EntityAvatar name={name} kind={kind} avatarUrl={avatarUrl} size="lg" isOnline={isOnline} />
+        {onAvatarEdit && (
+          <Button size="small" variant="text" startIcon={<ImagePlus size={13} />} onClick={onAvatarEdit}>
+            {t('usersAgents.header.avatar')}
+          </Button>
+        )}
+      </div>
 
       <div className="flex-1 min-w-0">
-        <h2
-          className="font-display text-xl font-semibold truncate"
-          style={{ color: 'var(--cp-text)' }}
-        >
-          {name}
-        </h2>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0">
+            <h2
+              className="font-display text-xl font-semibold truncate"
+              style={{ color: 'var(--cp-text)' }}
+            >
+              {name}
+            </h2>
 
-        {subtitle && (
-          <div className="text-sm mt-0.5" style={{ color: 'var(--cp-muted)' }}>
-            {subtitle}
+            {subtitle && (
+              <div className="text-sm mt-0.5" style={{ color: 'var(--cp-muted)' }}>
+                {subtitle}
+              </div>
+            )}
           </div>
+
+          {previewUrl && (
+            <Button size="small" variant="outlined" startIcon={<ExternalLink size={13} />} onClick={openPreview}>
+              {t('usersAgents.header.preview')}
+            </Button>
+          )}
+        </div>
+
+        {onSubtitleEdit && (
+          <Button size="small" variant="text" startIcon={<Pencil size={13} />} onClick={onSubtitleEdit}>
+            {t('usersAgents.header.bio')}
+          </Button>
         )}
 
         {did && (
@@ -55,7 +100,7 @@ export function HeaderSection({ name, kind, avatarUrl, did, subtitle, badges, is
             >
               {did}
             </code>
-            <IconButton size="small" onClick={copyDid} aria-label="Copy DID">
+            <IconButton size="small" onClick={copyDid} aria-label={t('usersAgents.header.copyDid')}>
               <Copy size={12} />
             </IconButton>
           </div>

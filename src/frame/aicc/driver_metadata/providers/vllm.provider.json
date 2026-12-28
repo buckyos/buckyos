@@ -1,0 +1,17 @@
+{
+  "format": "buckyos.aicc.provider-rules-catalog",
+  "schema_version": 1,
+  "schema_revision": 3,
+  "provider_profile_id": "vllm",
+  "auto_server_defaults": true,
+  "models": [],
+  "patterns": [
+    {
+      "match": "*",
+      "remove_features": [
+        "web_search"
+      ]
+    }
+  ],
+  "variants": []
+}

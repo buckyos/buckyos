@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+windev_require_sdk
+windev_select_openssl "$BUCKYOS_REPO/src"
+export CARGO_TARGET_DIR="$WINDEV/app-target" CARGO_BUILD_JOBS="${APP_JOBS:-4}"
+cargo xwin build --locked --offline --target "$WINDEV_TARGET" --features custom-protocol --bin buckyosapp

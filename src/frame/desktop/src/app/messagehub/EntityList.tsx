@@ -1,15 +1,17 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMessageHubClock } from './store'
+import { relativeActivity } from '../../components/conversation/model/activity'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import {
   ArrowLeft,
   BellOff,
-  Bot,
+  Check,
   ChevronRight,
   Pin,
+  Plus,
   Search,
-  SlidersHorizontal,
-  User,
-  Users,
+  X,
 } from 'lucide-react'
+import { useAppScrollContainer, useMobileBackHandler, useMobileHeader } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
 import type {
   Entity,
@@ -17,13 +19,30 @@ import type {
   EntityFilter,
   EntityType,
 } from './types'
+import { HubAvatar, ProfileAvatarButton } from './HubAvatar'
+import { HubProfileContext } from './hubProfile'
+import { UNASSIGNED_ENTITY_ID } from '../../shared/messagehub/projection.ts'
+import { EntityListHeader, type HeaderMenuItem, type HubIdentity } from './EntityListHeader'
+import { hubButtonClass } from '../../components/conversation/DialogFocus'
+import { INSET_TOP, useHubWindowMenu, useInsetBottom } from './phoneChrome'
+
+/** Pin and mute apply to every session of the chosen entities. */
+export type EntityPreferencePatch = { pinned: boolean } | { muted: boolean }
 
 interface EntityListProps {
   entities: Entity[]
   selectedEntityId: string | null
   filter: EntityFilter
   searchQuery: string
-  headerActions?: ReactNode
+  identity: HubIdentity
+  /** Shown in place of the identity while the list is not in sync. */
+  syncStatus?: string
+  createItems: HeaderMenuItem[]
+  moreItems: HeaderMenuItem[]
+  /** Edit mode is offered only with this; absent for an observer. */
+  onEntityPreferences?: (entityIds: string[], patch: EntityPreferencePatch) => Promise<void>
+  /** Whether an entity has sessions that pin and mute can apply to. */
+  isEditable?: (entity: Entity) => boolean
   enableDrilldownNavigation?: boolean
   useCompactInlineChildren?: boolean
   childNavigationTrigger?: 'row' | 'icon'
@@ -32,6 +51,13 @@ interface EntityListProps {
   onSelectEntity: (id: string) => void
   onFilterChange: (filter: EntityFilter) => void
   onSearchChange: (query: string) => void
+  /** More sessions exist on the backend beyond the loaded page. */
+  hasMore?: boolean
+  onLoadMore?: () => Promise<void>
+  /** Shown as the first row of the Groups filter. */
+  onCreateGroup?: () => void
+  /** The phone's layout: the title, search, filters and menus go to the host's title row (TODO.md T4.2). */
+  phone?: boolean
 }
 
 const filters: { key: EntityFilter; labelKey: string }[] = [
@@ -40,7 +66,14 @@ const filters: { key: EntityFilter; labelKey: string }[] = [
   { key: 'people', labelKey: 'messagehub.filter.people' },
   { key: 'agents', labelKey: 'messagehub.filter.agents' },
   { key: 'groups', labelKey: 'messagehub.filter.groups' },
+  { key: 'requests', labelKey: 'messagehub.filter.requests' },
 ]
+
+const searchPlaceholderOf = (t: ReturnType<typeof useI18n>['t'], filter: EntityFilter) => {
+  const label = t('messagehub.search', 'Search')
+  const active = filters.find((item) => item.key === filter)
+  return filter === 'all' || !active ? label : `${label} · ${t(active.labelKey, filter)}`
+}
 
 function entityMatchesFilter(entity: Entity, filter: EntityFilter): boolean {
   switch (filter) {
@@ -50,6 +83,7 @@ function entityMatchesFilter(entity: Entity, filter: EntityFilter): boolean {
     case 'agents': return entity.type === 'agent'
     case 'groups': return entity.type === 'group'
     case 'people': return entity.type === 'person'
+    case 'requests': return (entity.requestCount ?? 0) > 0 || (entity.children ?? []).some(child => (child.requestCount ?? 0) > 0)
   }
 }
 
@@ -58,8 +92,19 @@ function entityMatchesSearch(entity: Entity, query: string): boolean {
   const q = query.toLowerCase()
   return (
     entity.name.toLowerCase().includes(q) ||
+    entity.id.toLowerCase().includes(q) ||
     (entity.lastMessage?.text.toLowerCase().includes(q) ?? false)
   )
+}
+
+function previewText(text: string): string {
+  return text
+    .replace(/^\s{0,3}(`{3,}|~{3,}).*$/gm, '')
+    .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d{1,9}[.)]\s+)/gm, '')
+    .replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
+    .replace(/\*\*|__|~~|`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 function findEntityInTree(entities: Entity[], id: string): Entity | null {
@@ -91,17 +136,10 @@ function hasDrilldownChildren(entity: Entity): boolean {
   return Boolean(entity.children?.length) && entity.childrenMode === 'drilldown'
 }
 
-function formatTime(ts: number): string {
-  const now = Date.now()
-  const diff = now - ts
-  const mins = Math.floor(diff / 60_000)
-  if (mins < 1) return 'now'
-  if (mins < 60) return `${mins}m`
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours}h`
-  const days = Math.floor(hours / 24)
-  if (days < 7) return `${days}d`
-  return new Date(ts).toLocaleDateString()
+function EntityActivityTime({ time }: { time: number }) {
+  const { t, locale } = useI18n()
+  const now = useMessageHubClock()
+  return <time title={time ? new Date(time).toLocaleString(locale) : undefined}>{relativeActivity(time, now, t('messagehub.now'), locale)}</time>
 }
 
 function getEntityTypeLabel(type: EntityType, t: (key: string, fallback: string) => string) {
@@ -117,7 +155,7 @@ function getEntityTypeLabel(type: EntityType, t: (key: string, fallback: string)
   }
 }
 
-function getChildrenSections(entity: Entity): Array<EntityChildrenSection & { items: Entity[] }> {
+function getChildrenSections(entity: Entity, t: ReturnType<typeof useI18n>['t']): Array<EntityChildrenSection & { items: Entity[] }> {
   const children = entity.children ?? []
   if (children.length === 0) {
     return []
@@ -140,7 +178,7 @@ function getChildrenSections(entity: Entity): Array<EntityChildrenSection & { it
     return [
       {
         id: `${entity.id}-children`,
-        title: 'Items',
+        title: t('messagehub.entity.items'),
         childIds: children.map((child) => child.id),
         items: children,
       },
@@ -155,7 +193,7 @@ function getChildrenSections(entity: Entity): Array<EntityChildrenSection & { it
     ...configuredSections,
     {
       id: `${entity.id}-more`,
-      title: 'More',
+      title: t('messagehub.entity.more'),
       childIds: remainingChildren.map((child) => child.id),
       items: remainingChildren,
     },
@@ -192,43 +230,112 @@ function EntityAvatar({
   entity: Entity
   size?: number
 }) {
-  const colors: Record<EntityType, string> = {
-    person: 'var(--cp-accent)',
-    agent: 'var(--cp-success)',
-    group: 'var(--cp-warning)',
-    service: 'var(--cp-danger)',
-  }
-  const iconSize = size >= 46 ? 20 : size >= 38 ? 17 : 15
-  const icons: Record<EntityType, React.ReactNode> = {
-    person: <User size={iconSize} />,
-    agent: <Bot size={iconSize} />,
-    group: <Users size={iconSize} />,
-    service: <SlidersHorizontal size={iconSize} />,
-  }
+  return <HubAvatar type={entity.type} name={entity.name} did={entity.id} avatar={entity.avatar} size={size} isOnline={entity.isOnline} systemNotify={entity.systemNotify} />
+}
 
+/** Name, flags and time over the last message and unread count. */
+function EntityRowBody({ entity }: { entity: Entity }) {
   return (
-    <div
-      className="relative flex-shrink-0 flex items-center justify-center rounded-full"
-      style={{
-        width: size,
-        height: size,
-        background: `color-mix(in srgb, ${colors[entity.type]} 18%, transparent)`,
-        color: colors[entity.type],
-      }}
-    >
-      {icons[entity.type]}
-      {entity.isOnline ? (
-        <span
-          className="absolute bottom-0 right-0 rounded-full border-2"
-          style={{
-            width: Math.max(10, Math.round(size * 0.24)),
-            height: Math.max(10, Math.round(size * 0.24)),
-            background: 'var(--cp-success)',
-            borderColor: 'var(--cp-surface)',
-          }}
-        />
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span
+            className="truncate text-[15px] font-medium"
+            style={{ color: 'var(--cp-text)' }}
+          >
+            {entity.name}
+          </span>
+          {entity.isPinned ? (
+            <Pin size={12} style={{ color: 'var(--cp-muted)' }} />
+          ) : null}
+          {entity.isMuted ? (
+            <BellOff size={12} style={{ color: 'var(--cp-muted)' }} />
+          ) : null}
+        </div>
+        <div className="flex flex-shrink-0 items-center gap-1.5">
+          {entity.lastActiveAt ? (
+            <span
+              className="text-xs tabular-nums"
+              style={{ color: 'var(--cp-muted)' }}
+            >
+              <EntityActivityTime time={entity.lastActiveAt} />
+            </span>
+          ) : null}
+        </div>
+      </div>
+      {entity.lastMessage ? (
+        <div className="mt-0.5 flex items-center justify-between gap-2">
+          <p
+            className="truncate text-[13px]"
+            style={{ color: 'var(--cp-muted)' }}
+          >
+            {entity.lastMessage.senderName && entity.type !== 'person'
+              ? `${entity.lastMessage.senderName}: `
+              : ''}
+            {previewText(entity.lastMessage.text)}
+          </p>
+          {entity.unreadCount > 0 ? (
+            <span
+              className="flex h-5 min-w-5 flex-shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums"
+              style={{
+                background: entity.isMuted
+                  ? 'color-mix(in srgb, var(--cp-muted) 22%, transparent)'
+                  : 'var(--cp-accent)',
+                color: entity.isMuted ? 'var(--cp-muted)' : 'var(--cp-surface-opaque)',
+              }}
+            >
+              {entity.unreadCount}
+            </span>
+          ) : null}
+        </div>
       ) : null}
-    </div>
+    </>
+  )
+}
+
+/** A row in edit mode: the whole row toggles the entity's selection. */
+function SelectableEntityItem({
+  entity,
+  isSelected,
+  disabled,
+  disabledTitle,
+  onToggle,
+}: {
+  entity: Entity
+  isSelected: boolean
+  disabled: boolean
+  disabledTitle: string
+  onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      disabled={disabled}
+      aria-pressed={isSelected}
+      title={disabled ? disabledTitle : undefined}
+      className="relative flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors disabled:opacity-50"
+      style={{
+        background: isSelected
+          ? 'color-mix(in srgb, var(--cp-accent) 14%, transparent)'
+          : 'transparent',
+      }}
+      data-testid="entity-select-row"
+    >
+      <span
+        className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full border"
+        style={isSelected
+          ? { background: 'var(--cp-accent)', borderColor: 'var(--cp-accent)', color: 'var(--cp-surface-opaque)' }
+          : { borderColor: 'color-mix(in srgb, var(--cp-muted) 70%, transparent)' }}
+        aria-hidden
+      >
+        {isSelected ? <Check size={13} strokeWidth={3} /> : null}
+      </span>
+      <EntityAvatar entity={entity} />
+      <div className="min-w-0 flex-1">
+        <EntityRowBody entity={entity} />
+      </div>
+    </button>
   )
 }
 
@@ -249,6 +356,34 @@ function TopLevelEntityItem({
 }) {
   const canOpenChildren = hasInlineChildren(entity) || hasDrilldownChildren(entity)
   const usesIconTrigger = canOpenChildren && childNavigationTrigger === 'icon'
+  // The avatar is the entity's profile; the rest of the row still opens its conversation.
+  const { openProfile } = useContext(HubProfileContext)
+  const hasProfile = !!openProfile && !entity.systemNotify && entity.id !== UNASSIGNED_ENTITY_ID
+
+  if (!usesIconTrigger && hasProfile) {
+    return (
+      <div
+        className="relative flex w-full items-center gap-2.5 px-3 py-2.5 transition-colors"
+        style={{
+          background: isSelected
+            ? 'color-mix(in srgb, var(--cp-accent) 14%, transparent)'
+            : 'transparent',
+        }}
+      >
+        {hasInlineChildren(entity) ? <InlineExpandIndicator isExpanded={isExpanded} /> : null}
+        <ProfileAvatarButton did={entity.id} name={entity.name}>
+          <EntityAvatar entity={entity} />
+        </ProfileAvatarButton>
+        <button
+          type="button"
+          onClick={onSelect}
+          className="min-w-0 flex-1 text-left before:absolute before:inset-0 before:content-['']"
+        >
+          <EntityRowBody entity={entity} />
+        </button>
+      </div>
+    )
+  }
 
   if (!usesIconTrigger) {
     return (
@@ -265,58 +400,7 @@ function TopLevelEntityItem({
         {hasInlineChildren(entity) ? <InlineExpandIndicator isExpanded={isExpanded} /> : null}
         <EntityAvatar entity={entity} />
         <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span
-                className="truncate text-sm font-semibold"
-                style={{ color: 'var(--cp-text)' }}
-              >
-                {entity.name}
-              </span>
-              {entity.isPinned ? (
-                <Pin size={12} style={{ color: 'var(--cp-muted)' }} />
-              ) : null}
-              {entity.isMuted ? (
-                <BellOff size={12} style={{ color: 'var(--cp-muted)' }} />
-              ) : null}
-            </div>
-            <div className="flex flex-shrink-0 items-center gap-1.5">
-              {entity.lastMessage ? (
-                <span
-                  className="text-xs"
-                  style={{ color: 'var(--cp-muted)' }}
-                >
-                  {formatTime(entity.lastMessage.timestamp)}
-                </span>
-              ) : null}
-            </div>
-          </div>
-          {entity.lastMessage ? (
-            <div className="mt-0.5 flex items-center justify-between gap-2">
-              <p
-                className="truncate text-xs"
-                style={{ color: 'var(--cp-muted)' }}
-              >
-                {entity.lastMessage.senderName && entity.type !== 'person'
-                  ? `${entity.lastMessage.senderName}: `
-                  : ''}
-                {entity.lastMessage.text}
-              </p>
-              {entity.unreadCount > 0 ? (
-                <span
-                  className="flex h-5 min-w-5 flex-shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold"
-                  style={{
-                    background: entity.isMuted
-                      ? 'color-mix(in srgb, var(--cp-muted) 30%, transparent)'
-                      : 'var(--cp-accent)',
-                    color: entity.isMuted ? 'var(--cp-muted)' : '#fff',
-                  }}
-                >
-                  {entity.unreadCount}
-                </span>
-              ) : null}
-            </div>
-          ) : null}
+          <EntityRowBody entity={entity} />
         </div>
       </button>
     )
@@ -349,58 +433,7 @@ function TopLevelEntityItem({
         onClick={onSelect}
         className="min-w-0 flex-1 text-left"
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span
-              className="truncate text-sm font-semibold"
-              style={{ color: 'var(--cp-text)' }}
-            >
-              {entity.name}
-            </span>
-            {entity.isPinned ? (
-              <Pin size={12} style={{ color: 'var(--cp-muted)' }} />
-            ) : null}
-            {entity.isMuted ? (
-              <BellOff size={12} style={{ color: 'var(--cp-muted)' }} />
-            ) : null}
-          </div>
-          <div className="flex flex-shrink-0 items-center gap-1.5">
-            {entity.lastMessage ? (
-              <span
-                className="text-xs"
-                style={{ color: 'var(--cp-muted)' }}
-              >
-                {formatTime(entity.lastMessage.timestamp)}
-              </span>
-            ) : null}
-          </div>
-        </div>
-        {entity.lastMessage ? (
-          <div className="mt-0.5 flex items-center justify-between gap-2">
-            <p
-              className="truncate text-xs"
-              style={{ color: 'var(--cp-muted)' }}
-            >
-              {entity.lastMessage.senderName && entity.type !== 'person'
-                ? `${entity.lastMessage.senderName}: `
-                : ''}
-              {entity.lastMessage.text}
-            </p>
-            {entity.unreadCount > 0 ? (
-              <span
-                className="flex h-5 min-w-5 flex-shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold"
-                style={{
-                  background: entity.isMuted
-                    ? 'color-mix(in srgb, var(--cp-muted) 30%, transparent)'
-                    : 'var(--cp-accent)',
-                  color: entity.isMuted ? 'var(--cp-muted)' : '#fff',
-                }}
-              >
-                {entity.unreadCount}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
+        <EntityRowBody entity={entity} />
       </button>
     </div>
   )
@@ -435,7 +468,7 @@ function InlineChildItem({
       </span>
       {entity.unreadCount > 0 ? (
         <span
-          className="flex h-4.5 min-w-4.5 flex-shrink-0 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold"
+          className="flex h-5 min-w-5 flex-shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-medium tabular-nums"
           style={{
             background: 'color-mix(in srgb, var(--cp-accent) 16%, transparent)',
             color: 'var(--cp-accent)',
@@ -448,34 +481,19 @@ function InlineChildItem({
   )
 }
 
-function StatPill({
+/** A count in the drill-down summary line: the label muted, the figure in text colour. */
+function SummaryCount({
   label,
   value,
 }: {
   label: string
-  value: string
+  value: number
 }) {
   return (
-    <div
-      className="rounded-full px-3 py-1.5"
-      style={{
-        background: 'color-mix(in srgb, var(--cp-surface) 76%, var(--cp-accent) 8%)',
-        border: '1px solid color-mix(in srgb, var(--cp-border) 88%, var(--cp-accent) 12%)',
-      }}
-    >
-      <span
-        className="text-[10px] font-semibold uppercase tracking-[0.14em]"
-        style={{ color: 'var(--cp-muted)' }}
-      >
-        {label}
-      </span>
-      <span
-        className="ml-2 text-sm font-semibold"
-        style={{ color: 'var(--cp-text)' }}
-      >
-        {value}
-      </span>
-    </div>
+    <span className="whitespace-nowrap">
+      {label}{' '}
+      <span className="tabular-nums" style={{ color: 'var(--cp-text)' }}>{value}</span>
+    </span>
   )
 }
 
@@ -490,36 +508,31 @@ function DrilldownEntityRow({
   onSelect: () => void
   typeLabel: string
 }) {
-  const metaText = entity.lastMessage
-    ? formatTime(entity.lastMessage.timestamp)
-    : entity.statusText
+  const metaText = <EntityActivityTime time={entity.lastActiveAt} />
 
   return (
     <button
       onClick={onSelect}
-      className="flex w-full items-center gap-3 px-4 py-2 text-left transition-colors"
+      className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-1 text-left transition-colors hover:bg-[color:color-mix(in_srgb,var(--cp-text)_5%,transparent)]"
       style={{
         background: isSelected
           ? 'color-mix(in srgb, var(--cp-accent) 12%, transparent)'
-          : 'transparent',
+          : undefined,
       }}
       type="button"
     >
-      <EntityAvatar entity={entity} size={34} />
+      <EntityAvatar entity={entity} size={32} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span
-            className="truncate text-sm font-semibold"
+            className="truncate text-sm font-medium"
             style={{ color: 'var(--cp-text)' }}
           >
             {entity.name}
           </span>
           <span
-            className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-            style={{
-              background: 'color-mix(in srgb, var(--cp-text) 6%, transparent)',
-              color: 'var(--cp-muted)',
-            }}
+            className="shrink-0 text-xs"
+            style={{ color: 'var(--cp-muted)' }}
           >
             {typeLabel}
           </span>
@@ -528,7 +541,7 @@ function DrilldownEntityRow({
       <div className="flex flex-shrink-0 items-center gap-2">
         {metaText ? (
           <span
-            className="text-[11px]"
+            className="text-xs tabular-nums"
             style={{ color: 'var(--cp-muted)' }}
           >
             {metaText}
@@ -536,7 +549,7 @@ function DrilldownEntityRow({
         ) : null}
         {entity.unreadCount > 0 ? (
           <span
-            className="flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold"
+            className="flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-medium tabular-nums"
             style={{
               background: 'color-mix(in srgb, var(--cp-accent) 16%, transparent)',
               color: 'var(--cp-accent)',
@@ -545,9 +558,159 @@ function DrilldownEntityRow({
             {entity.unreadCount}
           </span>
         ) : null}
-        <ChevronRight size={15} style={{ color: 'var(--cp-muted)' }} />
+        <ChevronRight size={16} style={{ color: 'var(--cp-muted)' }} />
       </div>
     </button>
+  )
+}
+
+function FilterStrip({
+  filter,
+  onFilterChange,
+  searchQuery,
+  onSearchChange,
+}: {
+  filter: EntityFilter
+  onFilterChange: (filter: EntityFilter) => void
+  searchQuery: string
+  onSearchChange: (query: string) => void
+}) {
+  const { t } = useI18n()
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searching = searchOpen || searchQuery !== ''
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const searchToggleRef = useRef<HTMLButtonElement>(null)
+  const closeSearch = () => {
+    onSearchChange('')
+    setSearchOpen(false)
+    requestAnimationFrame(() => searchToggleRef.current?.focus())
+  }
+  const searchLabel = t('messagehub.search', 'Search')
+  const searchPlaceholder = searchPlaceholderOf(t, filter)
+
+  useEffect(() => {
+    if (searchOpen) searchInputRef.current?.focus()
+  }, [searchOpen])
+
+  const stripRef = useRef<HTMLDivElement>(null)
+  const [fade, setFade] = useState<'none' | 'left' | 'right' | 'both'>('none')
+  const updateFade = useCallback(() => {
+    const strip = stripRef.current
+    if (!strip) return
+    const left = strip.scrollLeft > 1
+    const right = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1
+    setFade(left && right ? 'both' : left ? 'left' : right ? 'right' : 'none')
+  }, [])
+
+  useLayoutEffect(() => {
+    const strip = stripRef.current
+    if (!strip) return
+    updateFade()
+    const observer = new ResizeObserver(updateFade)
+    observer.observe(strip)
+    return () => observer.disconnect()
+  }, [updateFade])
+
+  useEffect(() => {
+    const strip = stripRef.current
+    const chip = strip?.querySelector<HTMLElement>('[aria-pressed="true"]')
+    if (!strip || !chip) return
+    const box = strip.getBoundingClientRect()
+    const item = chip.getBoundingClientRect()
+    const margin = 36
+    if (item.left < box.left + margin) strip.scrollBy({ left: item.left - box.left - margin, behavior: 'smooth' })
+    else if (item.right > box.right - margin) strip.scrollBy({ left: item.right - box.right + margin, behavior: 'smooth' })
+  }, [filter])
+
+  return (
+    <div data-testid="entity-filters" className="flex items-center pl-3">
+      {searching ? (
+        <div className="flex min-h-11 min-w-0 flex-1 items-center pl-1 pr-3 md:min-h-9">
+          <div
+            className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full pl-3 pr-0.5"
+            style={{ background: 'color-mix(in srgb, var(--cp-text) 6%, transparent)' }}
+          >
+            <Search size={15} className="shrink-0" style={{ color: 'var(--cp-muted)' }} aria-hidden />
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={searchQuery}
+              onChange={(event) => onSearchChange(event.target.value)}
+              onFocus={() => setSearchOpen(true)}
+              onBlur={() => { if (searchQuery === '') setSearchOpen(false) }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  closeSearch()
+                }
+              }}
+              placeholder={searchPlaceholder}
+              aria-label={searchLabel}
+              className="min-w-0 flex-1 border-none bg-transparent text-sm outline-none [&::-webkit-search-cancel-button]:hidden"
+              style={{ color: 'var(--cp-text)' }}
+              data-testid="entity-search-input"
+            />
+            <button
+              type="button"
+              onClick={closeSearch}
+              aria-label={t('messagehub.search.close', 'Close search')}
+              title={t('messagehub.search.close', 'Close search')}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[color:var(--cp-muted)] transition-colors hover:text-[color:var(--cp-text)]"
+              data-testid="entity-search-close"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          ref={searchToggleRef}
+          type="button"
+          onClick={() => setSearchOpen(true)}
+          aria-label={searchLabel}
+          title={searchLabel}
+          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center px-1 md:min-h-9"
+          data-testid="entity-search-toggle"
+        >
+          <span
+            className="flex h-7 w-7 items-center justify-center rounded-full transition-colors"
+            style={{ background: 'color-mix(in srgb, var(--cp-text) 6%, transparent)', color: 'var(--cp-muted)' }}
+          >
+            <Search size={15} />
+          </span>
+        </button>
+      )}
+      <div
+        ref={stripRef}
+        onScroll={updateFade}
+        data-fade={fade}
+        className={`mh-filter-strip min-w-0 flex-1 items-center overflow-x-auto pr-3 ${searching ? 'hidden' : 'flex'}`}
+      >
+        {filters.map((item) => (
+          <button
+            key={item.key}
+            onClick={() => onFilterChange(item.key)}
+            aria-pressed={filter === item.key}
+            className="flex min-h-11 min-w-11 shrink-0 items-center justify-center px-1 md:min-h-9"
+            type="button"
+          >
+            <span
+              className="whitespace-nowrap rounded-full px-3 py-1 text-[13px] font-medium leading-5 transition-colors"
+              style={{
+                background:
+                  filter === item.key
+                    ? 'var(--cp-text)'
+                    : 'color-mix(in srgb, var(--cp-text) 6%, transparent)',
+                color: filter === item.key ? 'var(--cp-surface-opaque)' : 'var(--cp-muted)',
+              }}
+            >
+              {t(item.labelKey, item.key)}
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
   )
 }
 
@@ -555,90 +718,77 @@ function DrilldownPanel({
   entity,
   selectedEntityId,
   onSelectEntity,
+  scrollRef,
+  style,
 }: {
   entity: Entity
   selectedEntityId: string | null
   onSelectEntity: (id: string) => void
+  scrollRef?: RefObject<HTMLDivElement | null>
+  style?: CSSProperties
 }) {
   const { t } = useI18n()
-  const sections = getChildrenSections(entity)
+  const sections = getChildrenSections(entity, t)
   const children = entity.children ?? []
   const unreadTotal = countUnread(children)
 
   return (
-    <div className="flex-1 overflow-y-auto px-3 pb-3 shell-scrollbar">
-      <section
-        className="mx-1 rounded-[24px] px-4 py-4"
-        style={{
-          background:
-            'linear-gradient(180deg, color-mix(in srgb, var(--cp-accent) 8%, var(--cp-surface) 92%), color-mix(in srgb, var(--cp-surface-2) 92%, transparent))',
-          border: '1px solid color-mix(in srgb, var(--cp-border) 86%, var(--cp-accent) 14%)',
-        }}
-      >
+    <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 pb-4 shell-scrollbar" style={style}>
+      <section className="pt-2">
         <div className="flex items-start gap-3">
-          <EntityAvatar entity={entity} size={42} />
+          <EntityAvatar entity={entity} size={40} />
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
+            <div className="flex items-baseline gap-2">
               <h2
-                className="truncate text-base font-semibold"
+                className="truncate text-base font-medium"
                 style={{ color: 'var(--cp-text)' }}
               >
                 {entity.name}
               </h2>
               {entity.statusText ? (
                 <span
-                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em]"
-                  style={{
-                    background: 'color-mix(in srgb, var(--cp-text) 6%, transparent)',
-                    color: 'var(--cp-muted)',
-                  }}
+                  className="shrink-0 text-xs"
+                  style={{ color: 'var(--cp-muted)' }}
                 >
                   {entity.statusText}
                 </span>
               ) : null}
             </div>
             <p
-              className="mt-1 text-sm leading-6"
+              className="mt-1 text-[13px] leading-5"
               style={{ color: 'var(--cp-muted)' }}
             >
               {entity.drilldownDescription
                 ?? entity.lastMessage?.text
                 ?? entity.statusText}
             </p>
+            <p
+              className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs"
+              style={{ color: 'var(--cp-muted)' }}
+            >
+              <SummaryCount label={t('messagehub.drilldownItems', 'Items')} value={children.length} />
+              <SummaryCount label={t('messagehub.drilldownSections', 'Sections')} value={sections.length} />
+              {unreadTotal > 0 ? (
+                <SummaryCount label={t('messagehub.filter.unread', 'Unread')} value={unreadTotal} />
+              ) : null}
+            </p>
           </div>
-        </div>
-
-        <div className="mt-4 flex flex-wrap gap-2">
-          <StatPill
-            label={t('messagehub.drilldownItems', 'Items')}
-            value={`${children.length}`}
-          />
-          <StatPill
-            label={t('messagehub.drilldownSections', 'Sections')}
-            value={`${sections.length}`}
-          />
-          {unreadTotal > 0 ? (
-            <StatPill
-              label={t('messagehub.filter.unread', 'Unread')}
-              value={`${unreadTotal}`}
-            />
-          ) : null}
         </div>
       </section>
 
-      <div className="mt-4 space-y-4">
+      <div className="mt-6 space-y-6">
         {sections.map((section) => (
-          <section key={section.id} className="mx-1">
+          <section key={section.id}>
             <div className="mb-2 px-1">
-              <div className="flex items-end justify-between gap-3">
+              <div className="flex items-baseline justify-between gap-3">
                 <h3
-                  className="text-xs font-semibold uppercase tracking-[0.14em]"
+                  className="text-[13px] font-medium"
                   style={{ color: 'var(--cp-muted)' }}
                 >
                   {section.title}
                 </h3>
                 <span
-                  className="text-[11px]"
+                  className="text-xs tabular-nums"
                   style={{ color: 'var(--cp-muted)' }}
                 >
                   {section.items.length}
@@ -654,10 +804,10 @@ function DrilldownPanel({
               ) : null}
             </div>
             <div
-              className="rounded-[20px] p-1.5"
+              className="rounded-xl p-1"
               style={{
-                background: 'color-mix(in srgb, var(--cp-text) 4%, transparent)',
-                border: '1px solid color-mix(in srgb, var(--cp-border) 92%, transparent)',
+                background: 'var(--cp-surface-opaque)',
+                border: '1px solid var(--cp-border)',
               }}
             >
               {section.items.map((child) => (
@@ -682,7 +832,12 @@ export function EntityList({
   selectedEntityId,
   filter,
   searchQuery,
-  headerActions,
+  identity,
+  syncStatus,
+  createItems,
+  moreItems,
+  onEntityPreferences,
+  isEditable = () => true,
   enableDrilldownNavigation = true,
   useCompactInlineChildren = true,
   childNavigationTrigger = 'row',
@@ -691,11 +846,23 @@ export function EntityList({
   onSelectEntity,
   onFilterChange,
   onSearchChange,
+  hasMore = false,
+  onLoadMore,
+  onCreateGroup,
+  phone = false,
 }: EntityListProps) {
   const { t } = useI18n()
+  const [loadingMore, setLoadingMore] = useState(false)
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [internalDrilldownPath, setInternalDrilldownPath] = useState<string[]>([])
   const resolvedDrilldownPath = drilldownPath ?? internalDrilldownPath
+  const [editing, setEditing] = useState(false)
+  const [editSelection, setEditSelection] = useState<Set<string>>(new Set())
+  const [editPending, setEditPending] = useState(false)
+  const [editFailed, setEditFailed] = useState(false)
+  const isEditing = editing && Boolean(onEntityPreferences)
+  const editTargets = isEditing ? entities.filter(entity => editSelection.has(entity.id) && isEditable(entity)) : []
+  const unreadTotal = entities.reduce((total, entity) => total + (entity.isMuted ? 0 : entity.unreadCount), 0)
 
   const setDrilldownPath = (next: string[] | ((prev: string[]) => string[])) => {
     const current = resolvedDrilldownPath
@@ -751,38 +918,107 @@ export function EntityList({
 
   const breadcrumbLabel = drilldownEntities.map((entity) => entity.name).join(' / ')
 
+  const stopEditing = () => {
+    setEditing(false)
+    setEditSelection(new Set())
+    setEditFailed(false)
+  }
+  const toggleEditing = () => {
+    if (isEditing) {
+      stopEditing()
+      return
+    }
+    setDrilldownPath([])
+    setEditing(true)
+  }
+  const toggleEditSelection = (id: string) => {
+    setEditFailed(false)
+    setEditSelection((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+  const applyEdit = (patch: EntityPreferencePatch) => {
+    if (!onEntityPreferences || editPending || editTargets.length === 0) return
+    setEditPending(true)
+    setEditFailed(false)
+    void onEntityPreferences(editTargets.map(entity => entity.id), patch)
+      .then(stopEditing, () => setEditFailed(true))
+      .finally(() => setEditPending(false))
+  }
+  const allPinned = editTargets.length > 0 && editTargets.every(entity => entity.isPinned)
+  const allMuted = editTargets.length > 0 && editTargets.every(entity => entity.isMuted)
+
+  // A phone: the host's title row holds the title (the filter, when it is not All), the unread count, the search, the
+  // filters (in the title's menu) and the menus; Back leaves edit mode or the drill-down.
+  const drilling = enableDrilldownNavigation && drilldownEntity !== null && !isEditing
+  const insetBottom = useInsetBottom()
+  const scrollRef = useRef<HTMLDivElement>(null)
+  useAppScrollContainer(phone ? scrollRef : null)
+  useMobileHeader(!phone ? null : isEditing ? {
+    title: editTargets.length > 0 ? t('messagehub.header.selected', undefined, { count: editTargets.length }) : t('messagehub.header.selectChats'),
+    subtitle: null,
+    title_menu: [],
+    search: null,
+    second_row: null,
+  } : drilling ? {
+    title: drilldownEntity.name,
+    subtitle: drilldownEntities.length > 1 ? drilldownEntities.slice(0, -1).map((entity) => entity.name).join(' / ') : null,
+    title_menu: [],
+    search: null,
+    second_row: null,
+  } : {
+    title: filter === 'all' ? t('messagehub.mobile.title', 'Messages') : t(filters.find((item) => item.key === filter)?.labelKey ?? '', filter),
+    subtitle: syncStatus ?? (unreadTotal > 0 ? t('messagehub.header.unread', undefined, { count: unreadTotal }) : null),
+    title_menu: filters.map((item) => ({ id: item.key, label: t(item.labelKey, item.key), active: filter === item.key })),
+    search: { placeholder: searchPlaceholderOf(t, filter), value: searchQuery },
+    second_row: null,
+  }, (event) => {
+    if (event.kind === 'search') onSearchChange(event.value ?? '')
+    else if (event.kind === 'title' && filters.some((item) => item.key === event.id)) onFilterChange(event.id as EntityFilter)
+  })
+  useMobileBackHandler(!phone ? null : isEditing ? stopEditing : drilling ? () => setDrilldownPath((prev) => prev.slice(0, -1)) : null)
+  useHubWindowMenu(!phone || drilling ? [] : [
+    ...(onEntityPreferences ? [{ key: 'edit', label: t(isEditing ? 'messagehub.header.done' : 'messagehub.header.edit'), icon: null, menuIcon: isEditing ? 'check' : 'select', onSelect: toggleEditing }] : []),
+    ...(isEditing ? [] : [...createItems, ...moreItems]),
+  ])
+  const phoneTop: CSSProperties | undefined = phone ? { paddingTop: `calc(${INSET_TOP} + 4px)` } : undefined
+
   return (
     <div
       className="flex h-full flex-col"
       style={{ background: 'var(--cp-surface)' }}
+      onKeyDown={(event) => {
+        if (isEditing && event.key === 'Escape' && !event.defaultPrevented) {
+          event.preventDefault()
+          stopEditing()
+        }
+      }}
     >
-      <div className="px-4 pt-4 pb-2">
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <h1
-            className="min-w-0 text-lg font-bold"
-            style={{ color: 'var(--cp-text)' }}
-          >
-            {t('messagehub.title', 'MessageHub')}
-          </h1>
-          {headerActions ? (
-            <div className="flex flex-shrink-0 items-center gap-2">
-              {headerActions}
-            </div>
-          ) : null}
-        </div>
+      {phone ? null : <div className="px-4 pt-4">
+        <EntityListHeader
+          identity={identity}
+          unreadTotal={unreadTotal}
+          status={syncStatus}
+          editing={isEditing}
+          selectedCount={editTargets.length}
+          canEdit={Boolean(onEntityPreferences)}
+          onToggleEditing={toggleEditing}
+          createItems={createItems}
+          moreItems={moreItems}
+        />
 
-        {enableDrilldownNavigation && drilldownEntity ? (
-          <div className="flex items-center gap-2">
+        {enableDrilldownNavigation && drilldownEntity && !isEditing ? (
+          <div className="flex items-center gap-2 pb-2">
             <button
               type="button"
               onClick={() => setDrilldownPath((prev) => prev.slice(0, -1))}
-              className="flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-medium"
-              style={{
-                color: 'var(--cp-accent)',
-                background: 'color-mix(in srgb, var(--cp-accent) 12%, transparent)',
-              }}
+              className="-ml-2 flex h-9 items-center gap-1.5 rounded-lg px-2 text-sm font-medium transition-colors hover:bg-[color:color-mix(in_srgb,var(--cp-text)_6%,transparent)]"
+              style={{ color: 'var(--cp-text)' }}
             >
-              <ArrowLeft size={14} />
+              <ArrowLeft size={16} style={{ color: 'var(--cp-muted)' }} />
               {t('messagehub.backToEntities', 'Back to entities')}
             </button>
             <span
@@ -792,61 +1028,65 @@ export function EntityList({
               {breadcrumbLabel}
             </span>
           </div>
-        ) : (
-          <div
-            className="flex items-center gap-2 rounded-xl px-3 py-2"
-            style={{
-              background: 'color-mix(in srgb, var(--cp-text) 6%, transparent)',
-            }}
-          >
-            <Search size={16} style={{ color: 'var(--cp-muted)' }} />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(event) => onSearchChange(event.target.value)}
-              placeholder={t('messagehub.search', 'Search...')}
-              className="flex-1 border-none bg-transparent text-sm outline-none"
-              style={{ color: 'var(--cp-text)' }}
-            />
-          </div>
-        )}
-      </div>
+        ) : null}
+      </div>}
 
-      {enableDrilldownNavigation && drilldownEntity ? (
+      {enableDrilldownNavigation && drilldownEntity && !isEditing ? (
         <DrilldownPanel
           entity={drilldownEntity}
           selectedEntityId={selectedEntityId}
           onSelectEntity={onSelectEntity}
+          scrollRef={scrollRef}
+          style={phone ? { ...phoneTop, paddingBottom: `calc(${insetBottom} + 16px)` } : undefined}
         />
       ) : (
         <>
-          <div className="flex items-center gap-1.5 overflow-x-auto px-4 py-2">
-            {filters.map((item) => (
-              <button
-                key={item.key}
-                onClick={() => onFilterChange(item.key)}
-                className="whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition-colors"
-                style={{
-                  background:
-                    filter === item.key
-                      ? 'var(--cp-accent)'
-                      : 'color-mix(in srgb, var(--cp-text) 8%, transparent)',
-                  color: filter === item.key ? '#fff' : 'var(--cp-muted)',
-                }}
-                type="button"
-              >
-                {t(item.labelKey, item.key)}
-              </button>
-            ))}
-          </div>
+          {phone ? null : <FilterStrip filter={filter} onFilterChange={onFilterChange} searchQuery={searchQuery} onSearchChange={onSearchChange} />}
 
-          <div className="flex-1 overflow-y-auto pb-2 shell-scrollbar">
+          <div
+            ref={scrollRef}
+            className="flex-1 overflow-y-auto pb-2 pt-1 shell-scrollbar"
+            style={phone ? { ...phoneTop, paddingBottom: isEditing ? undefined : `calc(${insetBottom} + 8px)` } : undefined}
+            data-testid="entity-list-scroller"
+          >
+            {filter === 'groups' && onCreateGroup && !isEditing ? (
+              <button
+                type="button"
+                onClick={onCreateGroup}
+                className="mb-1 flex w-full items-center gap-2.5 px-3 py-2.5 text-left"
+                data-testid="entity-list-create-group"
+              >
+                <span
+                  className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-full border border-dashed"
+                  style={{ borderColor: 'color-mix(in srgb, var(--cp-accent) 55%, transparent)', color: 'var(--cp-accent)' }}
+                  aria-hidden
+                >
+                  <Plus size={20} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[15px] font-medium" style={{ color: 'var(--cp-accent)' }}>{t('messagehub.group.create', 'New group')}</span>
+                  <span className="block truncate text-[13px]" style={{ color: 'var(--cp-muted)' }}>{t('messagehub.group.createHint', 'Pick contacts and start a group chat')}</span>
+                </span>
+              </button>
+            ) : null}
             {filtered.length === 0 ? (
-              <div className="flex h-32 items-center justify-center">
+              <div className="flex h-32 items-center justify-center" role="status">
                 <p className="text-sm" style={{ color: 'var(--cp-muted)' }}>
-                  {t('messagehub.noResults', 'No conversations found')}
+                  {t(searchQuery ? 'messagehub.noSearchResults' : filter === 'unread' ? 'messagehub.noUnread' : filter === 'requests' ? 'messagehub.noRequests' : 'messagehub.noResults')}
                 </p>
               </div>
+            ) : isEditing ? (
+              filtered.map((entity) => (
+                <div key={entity.id} className="mb-1">
+                  <SelectableEntityItem
+                    entity={entity}
+                    isSelected={editSelection.has(entity.id) && isEditable(entity)}
+                    disabled={!isEditable(entity)}
+                    disabledTitle={t('messagehub.edit.noSession')}
+                    onToggle={() => toggleEditSelection(entity.id)}
+                  />
+                </div>
+              ))
             ) : (
               filtered.map((entity) => {
                 const isExpanded = expandedGroups.has(entity.id)
@@ -918,7 +1158,51 @@ export function EntityList({
                 )
               })
             )}
+            {hasMore && onLoadMore ? (
+              <div className="px-4 py-2">
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  className="min-h-11 w-full rounded-lg border border-[color:var(--cp-border)] text-sm disabled:opacity-40"
+                  data-testid="entity-load-more"
+                  onClick={() => { setLoadingMore(true); void onLoadMore().catch(error => console.warn('MessageHub load more failed.', error)).finally(() => setLoadingMore(false)) }}
+                >
+                  {t('messagehub.loadMore', 'Load more')}
+                </button>
+              </div>
+            ) : null}
           </div>
+          {isEditing ? (
+            <div
+              className="flex flex-shrink-0 flex-col gap-2 border-t px-4 py-3"
+              style={{ borderColor: 'var(--cp-border)', paddingBottom: phone ? `calc(${insetBottom} + 12px)` : undefined }}
+              role="toolbar"
+              aria-label={t('messagehub.header.edit')}
+              data-testid="entity-edit-actions"
+            >
+              {editFailed ? <p role="alert" className="text-xs" style={{ color: 'var(--cp-danger)' }}>{t('messagehub.edit.failed')}</p> : null}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className={`${hubButtonClass} flex flex-1 items-center justify-center gap-1.5`}
+                  disabled={editTargets.length === 0 || editPending}
+                  onClick={() => applyEdit({ pinned: !allPinned })}
+                >
+                  <Pin size={15} />
+                  {t(allPinned ? 'messagehub.edit.unpin' : 'messagehub.pin')}
+                </button>
+                <button
+                  type="button"
+                  className={`${hubButtonClass} flex flex-1 items-center justify-center gap-1.5`}
+                  disabled={editTargets.length === 0 || editPending}
+                  onClick={() => applyEdit({ muted: !allMuted })}
+                >
+                  <BellOff size={15} />
+                  {t(allMuted ? 'messagehub.edit.unmute' : 'messagehub.mute')}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </>
       )}
     </div>

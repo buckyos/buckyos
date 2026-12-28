@@ -1,0 +1,33 @@
+[package]
+name = "config_feed"
+version.workspace = true
+license.workspace = true
+edition = "2021"
+
+[lib]
+name = "config_feed"
+path = "src/lib.rs"
+
+[[bin]]
+name = "config-feed"
+path = "src/main.rs"
+
+[dependencies]
+ndn-lib.workspace = true
+name-lib.workspace = true
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rand.workspace = true
+log.workspace = true
+clap = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+axum.workspace = true

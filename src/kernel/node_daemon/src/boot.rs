@@ -1,8 +1,12 @@
 // Boot 阶段的角色识别、LAN OOD 发现、boot route 生成与 system-config 入口选择。
 //
-// 设计参考 doc/arch/gateway/boot_gateway的配置生成.md `角色启动流程` 章节。
+// 设计参考 design/arch/gateway/boot_gateway的配置生成.md `角色启动流程` 章节。
 // 三个角色（OOD / 非 OOD ZoneGateway / 普通 Node）流程虽不同，但下面的工具
 // 都可被复用，差异只在调用顺序与目标。
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
 
 use buckyos_api::{
     KLOG_CLUSTER_ADMIN_PORT, KLOG_CLUSTER_ADMIN_SERVICE_NAME, KLOG_CLUSTER_INTER_PORT,
@@ -11,16 +15,19 @@ use buckyos_api::{
 };
 use jsonwebtoken::{DecodingKey, EncodingKey};
 use log::*;
-use name_lib::{DeviceConfig, ZoneBootConfig};
+use name_lib::{DeviceDocument, ZoneDocument};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
 use crate::finder::{DiscoveredNode, NodeFinderClient};
+use crate::sn_zone_info::device_requires_sn_keep_tunnel;
 
 const DEFAULT_RTCP_PORT: u32 = 2980;
 const DEFAULT_NODE_GATEWAY_HTTP_PORT: u16 = 3180;
 const SYSTEM_CONFIG_PORT: u16 = 3200;
 const KLOG_CLUSTER_ROUTE_PREFIX: &str = "/.cluster/klog";
+pub const CROSS_ZONE_SOCKS_FILE: &str = "cross_zone_socks.json";
+pub const CROSS_ZONE_SOCKS_PARAMS_FILE: &str = "cross_zone_socks_params.json";
+const CROSS_ZONE_SOCKS_USERNAME: &str = "buckyos";
 const FINDER_DISCOVERY_TIMEOUT_SECS: u64 = 3;
 // 仅用于 VM/dev 集成测试：VM 的 /etc/hosts 会写入同 Zone OOD 主机名，
 // 此时可以让 boot 阶段生成 tcp_direct node-gateway 路由，绕过 RTCP tunnel 依赖。
@@ -36,10 +43,21 @@ pub enum NodeRole {
 }
 
 impl NodeRole {
-    pub fn from_zone_boot_config(zone_boot_config: &ZoneBootConfig, device_name: &str) -> Self {
-        if zone_boot_config.device_is_ood(device_name) {
+    pub fn from_zone_document(zone_document: &ZoneDocument, device_name: &str) -> Self {
+        let device_node_type = zone_document
+            .oods
+            .iter()
+            .find(|ood| ood.name == device_name)
+            .map(|ood| &ood.node_type);
+        if device_node_type
+            .map(|node_type| node_type.is_ood())
+            .unwrap_or(false)
+        {
             NodeRole::Ood
-        } else if zone_boot_config.device_is_gateway(device_name) {
+        } else if device_node_type
+            .map(|node_type| node_type.is_gateway())
+            .unwrap_or(false)
+        {
             NodeRole::ZoneGateway
         } else {
             NodeRole::Node
@@ -64,7 +82,7 @@ impl NodeRole {
 pub async fn discover_oods_in_lan(
     this_device_jwt: String,
     device_private_key: EncodingKey,
-    zone_boot_config: ZoneBootConfig,
+    zone_document: ZoneDocument,
     owner_public_key: DecodingKey,
     role: NodeRole,
 ) -> HashMap<String, DiscoveredNode> {
@@ -74,13 +92,13 @@ pub async fn discover_oods_in_lan(
         NodeRole::Ood => NodeFinderClient::new_for_zone(
             this_device_jwt,
             device_private_key,
-            zone_boot_config,
+            zone_document,
             owner_public_key,
         ),
         NodeRole::ZoneGateway | NodeRole::Node => NodeFinderClient::new_as_lan_client(
             this_device_jwt,
             device_private_key,
-            zone_boot_config,
+            zone_document,
             owner_public_key,
         ),
     };
@@ -117,28 +135,29 @@ pub async fn discover_oods_in_lan(
 }
 
 // Boot 阶段为本节点构造一份最小 `node_gateway_info.json` 内容。
-// 目的：让 cyfs-gateway 在 scheduler 还没产出正式 routes 时，也能通过 boot routes
-// 转发 `127.0.0.1:3180/kapi/system_config` 到 OOD。默认 route 仍是 RTCP；
-// DEV VM 场景可用 `BUCKYOS_DEV_BOOT_LAN_ROUTE_KIND=tcp_direct` 切到 tcp_direct。
+// 目的：让 cyfs-gateway 在 scheduler 还没产出正式 routes 时也能用 RTCP 直连/relay
+// 转发 `127.0.0.1:3180/kapi/system_config` 到 OOD。
 //
 // 写入字段：
 //  - node_info.this_node_id / this_zone_host
 //  - service_info.system_config 的 selector 指向所有 OOD
-//  - node_route_map 提供 OOD/ZoneGateway 的 boot URL（默认 RTCP，DEV 可为 tcp_direct）
-//  - cluster_route_map.klog-service 提供 klog 集群启动期的 gateway proxy route
+//  - node_route_map 提供 OOD/ZoneGateway 的 RTCP URL（兼容现有 boot_gateway.yaml）
 //  - routes 为新格式（per doc 设计）的 direct + via-sn 候选
+//  - cluster_route_map.klog-service 提供 klog 集群启动期的 gateway proxy route
 //  - app_info / trust_key 留空，等 scheduler 接管
+//
+// 默认 route 是 RTCP；DEV VM 场景可用 `BUCKYOS_DEV_BOOT_LAN_ROUTE_KIND=tcp_direct` 切换。
 pub fn build_boot_node_gateway_info(
     this_node_id: &str,
     zone_host: &str,
-    zone_boot_config: &ZoneBootConfig,
+    zone_document: &ZoneDocument,
     discovered_oods: &HashMap<String, DiscoveredNode>,
     sn_host_name: Option<&str>,
 ) -> Value {
     build_boot_node_gateway_info_inner(
         this_node_id,
         zone_host,
-        zone_boot_config,
+        zone_document,
         discovered_oods,
         sn_host_name,
         dev_boot_lan_tcp_direct_enabled(),
@@ -148,36 +167,28 @@ pub fn build_boot_node_gateway_info(
 fn build_boot_node_gateway_info_inner(
     this_node_id: &str,
     zone_host: &str,
-    zone_boot_config: &ZoneBootConfig,
+    zone_document: &ZoneDocument,
     discovered_oods: &HashMap<String, DiscoveredNode>,
     sn_host_name: Option<&str>,
     prefer_tcp_direct: bool,
 ) -> Value {
-    let oods_in_zone: Vec<&str> = zone_boot_config
+    let oods_in_zone = zone_document
         .oods
         .iter()
-        .filter(|ood| ood.node_type.is_ood() && ood.name != this_node_id)
-        .map(|ood| ood.name.as_str())
-        .collect();
+        .filter(|ood| ood.node_type.is_ood() && ood.name != this_node_id);
 
     let mut node_route_map: HashMap<String, String> = HashMap::new();
     let mut routes: HashMap<String, Vec<Value>> = HashMap::new();
 
-    for ood_name in oods_in_zone.iter() {
-        let discovered = discovered_oods.get(*ood_name);
-        let port = discovered
+    for ood in oods_in_zone {
+        let ood_name = ood.name.as_str();
+        let port = discovered_oods
+            .get(ood_name)
             .map(|node| node.rtcp_port as u32)
             .unwrap_or(DEFAULT_RTCP_PORT);
-        let rtcp_host = discovered_ood_rtcp_host(discovered);
-        let direct_route = build_lan_direct_route(
-            ood_name,
-            zone_host,
-            rtcp_host.as_deref(),
-            port,
-            prefer_tcp_direct,
-        );
+        let direct_route = build_direct_route(ood_name, zone_host, port, prefer_tcp_direct);
         let direct_url = direct_route.url;
-        node_route_map.insert((*ood_name).to_string(), direct_url.clone());
+        node_route_map.insert(ood_name.to_string(), direct_url.clone());
 
         let mut candidates = vec![build_route_candidate(
             "direct",
@@ -186,12 +197,14 @@ fn build_boot_node_gateway_info_inner(
             false,
             direct_route.keep_tunnel,
             &direct_url,
-            "zone_boot_config",
+            "zone_document",
             None,
-            evidence_for_direct(discovered_oods.get(*ood_name)),
+            evidence_for_direct(discovered_oods.get(ood_name)),
         )];
 
-        if let Some(sn) = sn_host_name {
+        // 固定公网 IP 的目标不连 relay；本机是固定公网 IP 时 sn_host_name 为空。
+        let target_has_relay = ood.net_id.as_deref() != Some("wan");
+        if let Some(sn) = sn_host_name.filter(|_| target_has_relay) {
             let relay_url = format_relay_rtcp_url(sn, ood_name, zone_host, port);
             candidates.push(build_route_candidate(
                 "via-sn",
@@ -200,17 +213,17 @@ fn build_boot_node_gateway_info_inner(
                 true,
                 true,
                 &relay_url,
-                "zone_boot_config",
+                "zone_document",
                 Some(sn),
                 None,
             ));
         }
 
-        routes.insert((*ood_name).to_string(), candidates);
+        routes.insert(ood_name.to_string(), candidates);
     }
 
     // 非 OOD ZoneGateway 也是 boot 阶段需要 keep_tunnel 的目标之一
-    for ood in zone_boot_config.oods.iter() {
+    for ood in zone_document.oods.iter() {
         if ood.name == this_node_id {
             continue;
         }
@@ -220,10 +233,9 @@ fn build_boot_node_gateway_info_inner(
         if !ood.node_type.is_gateway() {
             continue;
         }
-        let direct_route = build_lan_direct_route(
+        let direct_route = build_direct_route(
             ood.name.as_str(),
             zone_host,
-            None,
             DEFAULT_RTCP_PORT,
             prefer_tcp_direct,
         );
@@ -239,7 +251,7 @@ fn build_boot_node_gateway_info_inner(
                 false,
                 direct_route.keep_tunnel,
                 &direct_url,
-                "zone_boot_config",
+                "zone_document",
                 None,
                 None,
             )]
@@ -250,7 +262,7 @@ fn build_boot_node_gateway_info_inner(
     // OOD 上的 system_config 服务。selector 指向所有 OOD；本节点是 OOD 时，
     // forward_to_service 会先检测 THIS_NODE_ID 命中，走本机 127.0.0.1。
     let mut sysconfig_selector = serde_json::Map::new();
-    for ood in zone_boot_config.oods.iter() {
+    for ood in zone_document.oods.iter() {
         if !ood.node_type.is_ood() {
             continue;
         }
@@ -271,56 +283,87 @@ fn build_boot_node_gateway_info_inner(
         );
     }
 
-    let mut klog_cluster_nodes = serde_json::Map::new();
-    for ood in zone_boot_config.oods.iter() {
-        if !ood.node_type.is_ood() {
-            continue;
+    let cross_zone_relay = match zone_document.get_default_zone_gateway() {
+        Some(gateway) if gateway != this_node_id => {
+            let port = discovered_oods
+                .get(gateway.as_str())
+                .map(|node| node.rtcp_port as u32)
+                .unwrap_or(DEFAULT_RTCP_PORT);
+            format_rtcp_did_url(gateway.as_str(), zone_host, port)
         }
-        let mut ports = serde_json::Map::new();
-        ports.insert(
-            KLOG_CLUSTER_RAFT_SERVICE_NAME.to_string(),
-            json!(KLOG_CLUSTER_RAFT_PORT),
-        );
-        ports.insert(
-            KLOG_CLUSTER_INTER_SERVICE_NAME.to_string(),
-            json!(KLOG_CLUSTER_INTER_PORT),
-        );
-        ports.insert(
-            KLOG_CLUSTER_ADMIN_SERVICE_NAME.to_string(),
-            json!(KLOG_CLUSTER_ADMIN_PORT),
-        );
-        klog_cluster_nodes.insert(
-            ood.name.clone(),
-            json!({
-                "ports": Value::Object(ports),
-            }),
-        );
-    }
-
-    let mut cluster_route_map = serde_json::Map::new();
-    if !klog_cluster_nodes.is_empty() {
-        cluster_route_map.insert(
-            KLOG_SERVICE_UNIQUE_ID.to_string(),
-            json!({
-                "route_prefix": KLOG_CLUSTER_ROUTE_PREFIX,
-                "ingress_port": DEFAULT_NODE_GATEWAY_HTTP_PORT,
-                "nodes": Value::Object(klog_cluster_nodes),
-            }),
-        );
-    }
+        _ => String::new(),
+    };
 
     json!({
         "node_info": {
             "this_node_id": this_node_id,
             "this_zone_host": zone_host,
+            "cross_zone_relay": cross_zone_relay,
         },
         "app_info": {},
         "service_info": service_info,
         "node_route_map": node_route_map,
         "routes": routes,
-        "cluster_route_map": Value::Object(cluster_route_map),
+        "cluster_route_map": build_boot_cluster_route_map(zone_document),
         "trust_key": {},
     })
+}
+
+// klog 的 quorum 要先于 system_config 建立，而正式路由由 scheduler 写进 system_config，
+// 所以 boot 阶段就必须给出所有 OOD 的 klog 集群路由。
+fn build_boot_cluster_route_map(zone_document: &ZoneDocument) -> Value {
+    let nodes: serde_json::Map<String, Value> = zone_document
+        .oods
+        .iter()
+        .filter(|ood| ood.node_type.is_ood())
+        .map(|ood| {
+            (
+                ood.name.clone(),
+                json!({
+                    "ports": {
+                        KLOG_CLUSTER_RAFT_SERVICE_NAME: KLOG_CLUSTER_RAFT_PORT,
+                        KLOG_CLUSTER_INTER_SERVICE_NAME: KLOG_CLUSTER_INTER_PORT,
+                        KLOG_CLUSTER_ADMIN_SERVICE_NAME: KLOG_CLUSTER_ADMIN_PORT,
+                    }
+                }),
+            )
+        })
+        .collect();
+    if nodes.is_empty() {
+        return json!({});
+    }
+    json!({
+        KLOG_SERVICE_UNIQUE_ID: {
+            "route_prefix": KLOG_CLUSTER_ROUTE_PREFIX,
+            "ingress_port": DEFAULT_NODE_GATEWAY_HTTP_PORT,
+            "nodes": nodes,
+        }
+    })
+}
+
+/// boot_gateway.yaml 的 `CLUSTER_ROUTE_MAP` 要求 `node_gateway_info.json` 里有
+/// `cluster_route_map`，缺了这个字段 cyfs-gateway 无法启动；升级前的 scheduler 写出的
+/// gateway_info 没有它。还没有 klog 路由时沿用本机文件里 boot 阶段写的那份，
+/// 避免 system_config 依赖 klog quorum、klog quorum 又依赖网关路由的环。
+pub fn ensure_cluster_route_map(gateway_info: &mut Value, local_gateway_info: Option<&Value>) {
+    let Some(gateway_info) = gateway_info.as_object_mut() else {
+        return;
+    };
+    let cluster_route_map = gateway_info
+        .entry("cluster_route_map")
+        .or_insert_with(|| json!({}));
+    if !cluster_route_map.is_object() {
+        *cluster_route_map = json!({});
+    }
+    if cluster_route_map.get(KLOG_SERVICE_UNIQUE_ID).is_some() {
+        return;
+    }
+    if let Some(route) = local_gateway_info
+        .and_then(|info| info.get("cluster_route_map"))
+        .and_then(|route_map| route_map.get(KLOG_SERVICE_UNIQUE_ID))
+    {
+        cluster_route_map[KLOG_SERVICE_UNIQUE_ID] = route.clone();
+    }
 }
 
 struct BootDirectRoute {
@@ -329,32 +372,31 @@ struct BootDirectRoute {
     keep_tunnel: bool,
 }
 
-fn build_lan_direct_route(
+fn build_direct_route(
     node_id: &str,
     zone_host: &str,
-    rtcp_host: Option<&str>,
     rtcp_port: u32,
     prefer_tcp_direct: bool,
 ) -> BootDirectRoute {
     if prefer_tcp_direct {
-        // dev-only tcp_direct 指向对端 node-gateway 主机名；它不是直连 klog 端口。
-        // 生产默认路径仍为下面的 rtcp_direct DID URL。
+        // 指向对端 node-gateway 主机名，不是直连 klog 端口；端口由 boot_gateway.yaml 追加。
         return BootDirectRoute {
             kind: "tcp_direct",
-            url: format_tcp_direct_node_url(node_id, zone_host),
+            url: format!("tcp:///{}.{}", node_id, zone_host),
             keep_tunnel: false,
         };
     }
-
-    let rtcp_host = rtcp_host
-        .filter(|host| !host.trim().is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("{}.{}", node_id, zone_host));
     BootDirectRoute {
         kind: "rtcp_direct",
-        url: format_rtcp_host_url(rtcp_host.as_str(), rtcp_port),
+        url: format_rtcp_did_url(node_id, zone_host, rtcp_port),
         keep_tunnel: true,
     }
+}
+
+pub fn dev_boot_lan_tcp_direct_enabled() -> bool {
+    std::env::var(ENV_DEV_BOOT_LAN_ROUTE_KIND)
+        .map(|value| value.trim().eq_ignore_ascii_case(DEV_BOOT_LAN_ROUTE_TCP_DIRECT))
+        .unwrap_or(false)
 }
 
 fn build_route_candidate(
@@ -398,31 +440,11 @@ fn evidence_for_direct(node: Option<&DiscoveredNode>) -> Option<Value> {
 }
 
 fn format_rtcp_did_url(node_id: &str, zone_host: &str, port: u32) -> String {
-    format_rtcp_host_url(format!("{}.{}", node_id, zone_host).as_str(), port)
-}
-
-fn format_rtcp_host_url(host: &str, port: u32) -> String {
     if port == DEFAULT_RTCP_PORT {
-        format!("rtcp://{}/", host)
+        format!("rtcp://{}.{}/", node_id, zone_host)
     } else {
-        format!("rtcp://{}:{}/", host, port)
+        format!("rtcp://{}.{}:{}/", node_id, zone_host, port)
     }
-}
-
-fn discovered_ood_rtcp_host(node: Option<&DiscoveredNode>) -> Option<String> {
-    node.map(|node| node.device_doc.id.to_host_name())
-        .filter(|host| !host.trim().is_empty())
-}
-
-fn format_tcp_direct_node_url(node_id: &str, zone_host: &str) -> String {
-    // cyfs-gateway tunnel URL uses the path as "host:port"; boot_gateway.yaml appends the port.
-    format!("tcp:///{}.{}", node_id, zone_host)
-}
-
-fn dev_boot_lan_tcp_direct_enabled() -> bool {
-    std::env::var(ENV_DEV_BOOT_LAN_ROUTE_KIND)
-        .map(|value| value.eq_ignore_ascii_case(DEV_BOOT_LAN_ROUTE_TCP_DIRECT))
-        .unwrap_or(false)
 }
 
 fn format_relay_rtcp_url(
@@ -431,7 +453,10 @@ fn format_relay_rtcp_url(
     zone_host: &str,
     target_port: u32,
 ) -> String {
-    let bootstrap_url = format!("rtcp://{}/", sn_host);
+    let bootstrap_url = format!(
+        "rtcp://{}/{}.{}:{}",
+        sn_host, target_node_id, zone_host, target_port
+    );
     let encoded: String = url::form_urlencoded::byte_serialize(bootstrap_url.as_bytes()).collect();
     if target_port == DEFAULT_RTCP_PORT {
         format!("rtcp://{}@{}.{}/", encoded, target_node_id, zone_host)
@@ -443,65 +468,20 @@ fn format_relay_rtcp_url(
     }
 }
 
-fn rtcp_keep_tunnel_target_from_url(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if !raw.starts_with("rtcp://") {
-        return Some(raw.to_string());
-    }
-
-    let url = match url::Url::parse(raw) {
-        Ok(url) => url,
-        Err(err) => {
-            warn!("ignore invalid rtcp keep_tunnel url {}: {}", raw, err);
-            return None;
-        }
-    };
-    if url.scheme() != "rtcp" {
-        return Some(raw.to_string());
-    }
-
-    let host = match url.host_str() {
-        Some(host) if !host.is_empty() => host,
-        _ => return None,
-    };
-
-    let mut target = String::new();
-    if !url.username().is_empty() {
-        target.push_str(url.username());
-        if let Some(password) = url.password() {
-            target.push(':');
-            target.push_str(password);
-        }
-        target.push('@');
-    }
-    target.push_str(host);
-    if let Some(port) = url.port() {
-        target.push(':');
-        target.push_str(port.to_string().as_str());
-    }
-
-    Some(target)
-}
-
 // 启动 cyfs-gateway 前写入 node_rtcp.keep_tunnel 的目标。
-// SN：本机非 wan 系时，需要它 keep tunnel 解决"被动可达"。
+// SN：本机不是固定公网 IP（wan）时，需要它 keep tunnel 解决"被动可达"。
 // 其它 OOD：作为 RTCP direct 的 keep_tunnel 目标。
 pub fn build_keep_tunnel_targets(
     role: NodeRole,
-    device_doc: &DeviceConfig,
-    zone_boot_config: &ZoneBootConfig,
-    discovered_oods: &HashMap<String, DiscoveredNode>,
+    device_doc: &DeviceDocument,
+    zone_document: &ZoneDocument,
     zone_host: &str,
     sn_host_name: Option<&str>,
 ) -> Vec<String> {
     build_keep_tunnel_targets_inner(
         role,
         device_doc,
-        zone_boot_config,
-        discovered_oods,
+        zone_document,
         zone_host,
         sn_host_name,
         dev_boot_lan_tcp_direct_enabled(),
@@ -510,67 +490,54 @@ pub fn build_keep_tunnel_targets(
 
 fn build_keep_tunnel_targets_inner(
     role: NodeRole,
-    device_doc: &DeviceConfig,
-    zone_boot_config: &ZoneBootConfig,
-    discovered_oods: &HashMap<String, DiscoveredNode>,
+    device_doc: &DeviceDocument,
+    zone_document: &ZoneDocument,
     zone_host: &str,
     sn_host_name: Option<&str>,
     prefer_tcp_direct: bool,
 ) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
 
-    let net_id_is_wan = device_doc
-        .net_id
-        .as_ref()
-        .map(|n| n.starts_with("wan"))
-        .unwrap_or(false);
-    if !net_id_is_wan {
+    if device_requires_sn_keep_tunnel(device_doc) {
         if let Some(sn) = sn_host_name {
             targets.push(sn.to_string());
         }
     }
 
+    // tcp_direct 模式不生成 OOD 的 RTCP route，也就不需要到 OOD 的 keep_tunnel。
+    if prefer_tcp_direct {
+        return targets;
+    }
+
     // boot 阶段对其它节点的 rtcp_port 没有可信来源，统一用默认 2980；
     // scheduler 接管后可生成包含真实端口的 routes。
-    // dev tcp_direct 模式下不会生成 OOD RTCP route，因此这里也不写入 OOD
-    // keep_tunnel，避免 VM 测试环境被 RTCP 连通性影响。
     match role {
         NodeRole::Ood | NodeRole::ZoneGateway => {
-            for ood in zone_boot_config.oods.iter() {
+            for ood in zone_document.oods.iter() {
                 if ood.name == device_doc.name {
                     continue;
                 }
-                if prefer_tcp_direct {
-                    continue;
-                }
-                let rtcp_host = discovered_ood_rtcp_host(discovered_oods.get(ood.name.as_str()))
-                    .unwrap_or_else(|| format!("{}.{}", ood.name, zone_host));
-                if let Some(target) = rtcp_keep_tunnel_target_from_url(
-                    format_rtcp_host_url(&rtcp_host, DEFAULT_RTCP_PORT).as_str(),
-                ) {
-                    targets.push(target);
-                }
+                targets.push(format_rtcp_did_url(
+                    ood.name.as_str(),
+                    zone_host,
+                    DEFAULT_RTCP_PORT,
+                ));
             }
         }
         NodeRole::Node => {
             // 普通 Node：与至少 1 个、最多 2 个 OOD 维持 keep_tunnel，
             // 让"ZoneGateway 失效时也能走 OOD"。
-            for ood in zone_boot_config
+            for ood in zone_document
                 .oods
                 .iter()
                 .filter(|ood| ood.node_type.is_ood())
                 .take(2)
             {
-                if prefer_tcp_direct {
-                    continue;
-                }
-                let rtcp_host = discovered_ood_rtcp_host(discovered_oods.get(ood.name.as_str()))
-                    .unwrap_or_else(|| format!("{}.{}", ood.name, zone_host));
-                if let Some(target) = rtcp_keep_tunnel_target_from_url(
-                    format_rtcp_host_url(&rtcp_host, DEFAULT_RTCP_PORT).as_str(),
-                ) {
-                    targets.push(target);
-                }
+                targets.push(format_rtcp_did_url(
+                    ood.name.as_str(),
+                    zone_host,
+                    DEFAULT_RTCP_PORT,
+                ));
             }
         }
     }
@@ -602,9 +569,7 @@ pub fn extract_keep_tunnel_targets_from_gateway_info(gateway_info: &Value) -> Ve
             if url.trim().is_empty() {
                 continue;
             }
-            if let Some(target) = rtcp_keep_tunnel_target_from_url(url) {
-                targets.push(target);
-            }
+            targets.push(url.to_string());
         }
     }
 
@@ -644,9 +609,9 @@ pub fn read_local_gateway_keep_tunnel_targets() -> Vec<String> {
 pub fn dedup_keep_tunnel_targets(targets: &mut Vec<String>) {
     let mut deduped = Vec::with_capacity(targets.len());
     for target in targets.drain(..) {
-        let Some(target) = rtcp_keep_tunnel_target_from_url(target.as_str()) else {
+        if target.trim().is_empty() {
             continue;
-        };
+        }
         if !deduped.iter().any(|item| item == &target) {
             deduped.push(target);
         }
@@ -680,83 +645,99 @@ pub fn merge_keep_tunnel_into_gateway_config(
     gateway_config
 }
 
-pub fn merge_missing_boot_klog_gateway_info(
-    mut gateway_info: Value,
-    boot_gateway_info: &Value,
+/// 本节点访问自己的 Zone resolver 要经过的 RTCP 主机：本机 3180 的 `/1.0/identifiers`
+/// 按 ROUTES 转发到跑 system_config 的节点，路由、NODE_ROUTE_MAP 与 keep-tunnel 目标里
+/// 出现的目标主机和中继主机都在这条路上。cyfs-gateway 解析它们的身份时必须跳过 Zone
+/// locker：否则解析要经 3180 → RTCP 转发，而转发又要先解析它们，形成回环（buckyos#710）。
+pub fn zone_locker_bypass_hosts(gateway_info: Option<&Value>, keep_tunnels: &[String]) -> Vec<String> {
+    let mut targets: Vec<&str> = Vec::new();
+    if let Some(gateway_info) = gateway_info {
+        if let Some(routes) = gateway_info.get("routes").and_then(Value::as_object) {
+            for candidates in routes.values() {
+                for candidate in candidates.as_array().into_iter().flatten() {
+                    if let Some(url) = candidate.get("url").and_then(Value::as_str) {
+                        targets.push(url);
+                    }
+                }
+            }
+        }
+        if let Some(route_map) = gateway_info.get("node_route_map").and_then(Value::as_object) {
+            targets.extend(route_map.values().filter_map(Value::as_str));
+        }
+    }
+    targets.extend(keep_tunnels.iter().map(String::as_str));
+
+    let mut hosts = Vec::new();
+    for target in targets {
+        collect_rtcp_target_hosts(target, &mut hosts);
+    }
+    // 固定顺序：名单进 node_gateway.json，顺序变化不应触发网关 reload。
+    hosts.sort();
+    hosts.dedup();
+    hosts
+}
+
+/// `rtcp://[<编码后的引导 URL>@]<host>[:port]/...` 或裸主机名：收集目标主机，并递归展开
+/// 引导 URL（经 SN / ZoneGateway 中继的路由）。
+fn collect_rtcp_target_hosts(target: &str, hosts: &mut Vec<String>) {
+    let target = target.trim();
+    if target.contains("://") && !target.starts_with("rtcp://") {
+        return;
+    }
+    let authority = target
+        .strip_prefix("rtcp://")
+        .unwrap_or(target)
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    let host_port = match authority.rsplit_once('@') {
+        Some((bootstrap, host_port)) => {
+            if let Some((bootstrap_url, _)) = url::form_urlencoded::parse(bootstrap.as_bytes()).next() {
+                collect_rtcp_target_hosts(bootstrap_url.as_ref(), hosts);
+            }
+            host_port
+        }
+        None => authority,
+    };
+    let host = match host_port.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => host_port,
+    };
+    if !host.is_empty() {
+        hosts.push(host.to_string());
+    }
+}
+
+/// 写入 cyfs-gateway 顶层 `name_client.zone_locker_bypass`。
+pub fn merge_zone_locker_bypass_into_gateway_config(
+    mut gateway_config: Value,
+    hosts: &[String],
 ) -> Value {
-    // klog voter 集群启动时，scheduler 可能还没来得及产出完整 runtime
-    // gateway_info。保留 boot 阶段的 klog cluster route 可以避免 system_config
-    // 依赖 klog quorum、klog quorum 又依赖 gateway route 的启动环。
-    // 这里只补缺失字段，不覆盖 scheduler 已经发布的正式 gateway_info。
-    let Some(boot_klog_route) = boot_gateway_info
-        .get("cluster_route_map")
-        .and_then(Value::as_object)
-        .and_then(|cluster_route_map| cluster_route_map.get(KLOG_SERVICE_UNIQUE_ID))
-        .cloned()
-    else {
-        return gateway_info;
-    };
-
-    if !gateway_info.is_object() {
-        return gateway_info;
+    if !gateway_config.is_object() {
+        gateway_config = json!({});
     }
-
-    let has_klog_route = gateway_info
-        .get("cluster_route_map")
+    if gateway_config
+        .get("name_client")
         .and_then(Value::as_object)
-        .and_then(|cluster_route_map| cluster_route_map.get(KLOG_SERVICE_UNIQUE_ID))
-        .is_some();
-    if !has_klog_route {
-        if gateway_info
-            .get("cluster_route_map")
-            .and_then(Value::as_object)
-            .is_none()
-        {
-            gateway_info["cluster_route_map"] = json!({});
-        }
-        if let Some(cluster_route_map) = gateway_info
-            .get_mut("cluster_route_map")
-            .and_then(Value::as_object_mut)
-        {
-            cluster_route_map.insert(KLOG_SERVICE_UNIQUE_ID.to_string(), boot_klog_route);
-        }
+        .is_none()
+    {
+        gateway_config["name_client"] = json!({});
     }
-
-    merge_missing_object_field(&mut gateway_info, boot_gateway_info, "node_info");
-    merge_missing_object_field(&mut gateway_info, boot_gateway_info, "app_info");
-    merge_missing_object_field(&mut gateway_info, boot_gateway_info, "service_info");
-    merge_missing_object_field(&mut gateway_info, boot_gateway_info, "node_route_map");
-    merge_missing_object_field(&mut gateway_info, boot_gateway_info, "routes");
-    merge_missing_object_field(&mut gateway_info, boot_gateway_info, "trust_key");
-
-    gateway_info
+    gateway_config["name_client"]["zone_locker_bypass"] = json!(hosts);
+    gateway_config
 }
 
-fn merge_missing_object_field(target: &mut Value, source: &Value, field: &str) {
-    let Some(source_map) = source.get(field).and_then(Value::as_object) else {
-        return;
-    };
-
-    if target.get(field).and_then(Value::as_object).is_none() {
-        target[field] = Value::Object(serde_json::Map::new());
-    }
-    let Some(target_map) = target.get_mut(field).and_then(Value::as_object_mut) else {
-        return;
-    };
-    for (key, value) in source_map.iter() {
-        target_map
-            .entry(key.clone())
-            .or_insert_with(|| value.clone());
-    }
-}
-
-pub fn write_boot_node_gateway_config(keep_tunnels: &[String]) -> std::io::Result<()> {
+pub fn write_boot_node_gateway_config(
+    keep_tunnels: &[String],
+    zone_locker_bypass: &[String],
+) -> std::io::Result<()> {
     let path = buckyos_kit::get_buckyos_system_etc_dir().join("node_gateway.json");
     let existing_config = std::fs::read_to_string(&path)
         .ok()
         .and_then(|content| serde_json::from_str::<Value>(content.as_str()).ok())
         .unwrap_or_else(|| json!({}));
     let content = merge_keep_tunnel_into_gateway_config(existing_config, keep_tunnels);
+    let content = merge_zone_locker_bypass_into_gateway_config(content, zone_locker_bypass);
     let body = serde_json::to_string_pretty(&content).unwrap_or_else(|_| "{}".to_string());
     std::fs::write(&path, body.as_bytes())?;
     info!("write boot node_gateway.json -> {}", path.display());
@@ -773,9 +754,322 @@ pub fn write_boot_node_gateway_info(content: &Value) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Credentials of the loopback `cross_zone_entry` SOCKS5 exit: services read
+/// `cross_zone_socks.json`, the gateway includes the same values as params.
+/// Existing credentials are kept so running clients stay valid.
+pub fn write_cross_zone_socks_credentials(etc_dir: &Path) -> std::io::Result<()> {
+    let path = etc_dir.join(CROSS_ZONE_SOCKS_FILE);
+    let existing = std::fs::read(&path)
+        .ok()
+        .and_then(|content| serde_json::from_slice::<Value>(&content).ok())
+        .and_then(|value| {
+            let username = value.get("username")?.as_str()?.to_string();
+            let password = value.get("password")?.as_str()?.to_string();
+            (!username.is_empty() && !password.is_empty()).then_some((username, password))
+        });
+    let (username, password) = existing.unwrap_or_else(|| {
+        (
+            CROSS_ZONE_SOCKS_USERNAME.to_string(),
+            hex::encode(rand::random::<[u8; 32]>()),
+        )
+    });
+    write_private_json(
+        &path,
+        &json!({ "username": username, "password": password }),
+    )?;
+    write_private_json(
+        &etc_dir.join(CROSS_ZONE_SOCKS_PARAMS_FILE),
+        &json!({
+            "params": {
+                "cross_zone_socks_username": username,
+                "cross_zone_socks_password": password,
+            }
+        }),
+    )
+}
+
+pub(crate) fn write_private_json(path: &Path, value: &Value) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(&serde_json::to_vec_pretty(value)?)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn address_test_device_and_zone() -> (DeviceDocument, ZoneDocument) {
+        let mut device = DeviceDocument::new("ood1", "test-key".to_string());
+        device.net_id = Some("wan_dyn".to_string());
+        let zone = ZoneDocument::new(
+            name_lib::DID::new("bns", "test-zone"),
+            name_lib::DID::new("bns", "test-owner"),
+            device.get_default_key().unwrap(),
+        );
+        (device, zone)
+    }
+
+    fn encode_bootstrap(url: &str) -> String {
+        url::form_urlencoded::byte_serialize(url.as_bytes()).collect()
+    }
+
+    #[test]
+    fn zone_locker_bypass_covers_every_host_on_the_route_paths() {
+        let via_sn = format!(
+            "rtcp://{}@ood2.zone.example/",
+            encode_bootstrap("rtcp://sn.example.com/")
+        );
+        // 经 ZoneGateway 的路由，ZoneGateway 自身又经 SN 中继。
+        let via_gateway = format!(
+            "rtcp://{}@ood3.zone.example:2981/",
+            encode_bootstrap(
+                format!(
+                    "rtcp://{}@gw.zone.example/",
+                    encode_bootstrap("rtcp://sn.example.com/")
+                )
+                .as_str()
+            )
+        );
+        let gateway_info = json!({
+            "routes": {
+                "ood2": [
+                    {"url": "rtcp://ood2.zone.example:2981/", "keep_tunnel": true},
+                    {"url": via_sn, "keep_tunnel": false}
+                ],
+                "ood3": [{"url": via_gateway}]
+            },
+            "node_route_map": {"ood4": "rtcp://ood4.zone.example/"}
+        });
+
+        let hosts = zone_locker_bypass_hosts(
+            Some(&gateway_info),
+            &["relay.example.net".to_string()],
+        );
+        assert_eq!(
+            hosts,
+            vec![
+                "gw.zone.example",
+                "ood2.zone.example",
+                "ood3.zone.example",
+                "ood4.zone.example",
+                "relay.example.net",
+                "sn.example.com",
+            ]
+        );
+        let config = merge_zone_locker_bypass_into_gateway_config(json!({}), &hosts);
+        assert_eq!(config["name_client"]["zone_locker_bypass"], json!(hosts));
+        assert_eq!(zone_locker_bypass_hosts(None, &[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn boot_routes_feed_the_zone_locker_bypass() {
+        let (_, mut zone) = address_test_device_and_zone();
+        zone.oods = vec!["ood1".parse().unwrap(), "ood2".parse().unwrap()];
+        let info = build_boot_node_gateway_info(
+            "node1",
+            "test-zone.example",
+            &zone,
+            &HashMap::new(),
+            Some("sn.example.com"),
+        );
+        assert_eq!(
+            zone_locker_bypass_hosts(Some(&info), &[]),
+            vec![
+                "ood1.test-zone.example",
+                "ood2.test-zone.example",
+                "sn.example.com",
+            ]
+        );
+    }
+
+    fn decode_bootstrap(route_url: &str) -> (String, String) {
+        let authority = route_url
+            .strip_prefix("rtcp://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let (bootstrap, remote) = authority.rsplit_once('@').unwrap();
+        let (bootstrap, _) = url::form_urlencoded::parse(bootstrap.as_bytes())
+            .next()
+            .unwrap();
+        (bootstrap.into_owned(), remote.to_string())
+    }
+
+    // P1-6: the relay hop names its target, otherwise the relay is asked to
+    // open a stream with an empty destination.
+    #[test]
+    fn via_sn_route_carries_the_relay_target() {
+        let (_, mut zone) = address_test_device_and_zone();
+        zone.oods = vec!["ood1".parse().unwrap(), "ood2".parse().unwrap()];
+        let info = build_boot_node_gateway_info(
+            "ood1",
+            "test-zone.example",
+            &zone,
+            &HashMap::new(),
+            Some("sn.example.com"),
+        );
+        let via_sn = info["routes"]["ood2"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|candidate| candidate["id"] == "via-sn")
+            .unwrap();
+        let (bootstrap, remote) = decode_bootstrap(via_sn["url"].as_str().unwrap());
+        assert_eq!(
+            bootstrap,
+            "rtcp://sn.example.com/ood2.test-zone.example:2980"
+        );
+        assert_eq!(remote, "ood2.test-zone.example");
+        let bootstrap = url::Url::parse(&bootstrap).unwrap();
+        assert_eq!(bootstrap.host_str(), Some("sn.example.com"));
+        assert_eq!(bootstrap.path(), "/ood2.test-zone.example:2980");
+    }
+
+    #[test]
+    fn a_fixed_wan_target_has_no_relay_route() {
+        let (_, mut zone) = address_test_device_and_zone();
+        zone.oods = vec!["ood1".parse().unwrap(), "ood2@wan".parse().unwrap(), "ood3@wan_dyn".parse().unwrap()];
+        let info = build_boot_node_gateway_info(
+            "ood1",
+            "test-zone.example",
+            &zone,
+            &HashMap::new(),
+            Some("sn.example.com"),
+        );
+        let ids = |node: &str| {
+            info["routes"][node]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|route| route["id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("ood2"), vec!["direct"]);
+        assert_eq!(ids("ood3"), vec!["direct", "via-sn"]);
+    }
+
+    // P1-9: nodes other than the default Zone gateway leave the Zone through it.
+    #[test]
+    fn cross_zone_relay_points_at_the_default_zone_gateway() {
+        let (_, mut zone) = address_test_device_and_zone();
+        zone.oods = vec!["ood1".parse().unwrap(), "ood2".parse().unwrap()];
+        let relay = |node: &str| {
+            build_boot_node_gateway_info(node, "test-zone.example", &zone, &HashMap::new(), None)
+                ["node_info"]["cross_zone_relay"]
+                .clone()
+        };
+        assert_eq!(relay("node1"), json!("rtcp://ood1.test-zone.example/"));
+        assert_eq!(relay("ood2"), json!("rtcp://ood1.test-zone.example/"));
+        assert_eq!(relay("ood1"), json!(""));
+    }
+
+    #[test]
+    fn cross_zone_socks_credentials_are_private_and_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        write_cross_zone_socks_credentials(dir.path()).unwrap();
+        let read = |name: &str| -> Value {
+            serde_json::from_slice(&std::fs::read(dir.path().join(name)).unwrap()).unwrap()
+        };
+        let credentials = read(CROSS_ZONE_SOCKS_FILE);
+        let password = credentials["password"].as_str().unwrap().to_string();
+        assert_eq!(credentials["username"], "buckyos");
+        assert_eq!(password.len(), 64);
+        assert_eq!(
+            read(CROSS_ZONE_SOCKS_PARAMS_FILE),
+            json!({"params": {
+                "cross_zone_socks_username": "buckyos",
+                "cross_zone_socks_password": password,
+            }})
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for name in [CROSS_ZONE_SOCKS_FILE, CROSS_ZONE_SOCKS_PARAMS_FILE] {
+                let mode = std::fs::metadata(dir.path().join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o600, "{name}");
+            }
+        }
+
+        write_cross_zone_socks_credentials(dir.path()).unwrap();
+        assert_eq!(read(CROSS_ZONE_SOCKS_FILE)["password"], json!(password));
+
+        std::fs::write(dir.path().join(CROSS_ZONE_SOCKS_FILE), b"{}").unwrap();
+        write_cross_zone_socks_credentials(dir.path()).unwrap();
+        let regenerated = read(CROSS_ZONE_SOCKS_FILE)["password"].clone();
+        assert_ne!(regenerated, json!(password));
+        assert_eq!(
+            read(CROSS_ZONE_SOCKS_PARAMS_FILE)["params"]["cross_zone_socks_password"],
+            regenerated
+        );
+    }
+
+    #[test]
+    fn addressless_wan_bootstrap_keeps_sn_for_every_node_role() {
+        let (device, zone) = address_test_device_and_zone();
+        for role in [NodeRole::Ood, NodeRole::ZoneGateway, NodeRole::Node] {
+            let targets = build_keep_tunnel_targets(
+                role,
+                &device,
+                &zone,
+                "test-zone.example",
+                Some("sn.example.com"),
+            );
+            assert_eq!(targets, vec!["sn.example.com".to_string()]);
+            let config = merge_keep_tunnel_into_gateway_config(json!({}), &targets);
+            assert_eq!(
+                config["stacks"]["node_rtcp"]["keep_tunnel"],
+                json!(["sn.example.com"])
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_wan_bootstrap_does_not_add_sn() {
+        let (mut device, zone) = address_test_device_and_zone();
+        device.net_id = Some("wan".to_string());
+        for role in [NodeRole::Ood, NodeRole::ZoneGateway, NodeRole::Node] {
+            assert!(build_keep_tunnel_targets(
+                role,
+                &device,
+                &zone,
+                "test-zone.example",
+                Some("sn.example.com"),
+            )
+            .is_empty());
+        }
+    }
+
+    #[test]
+    fn addressless_wan_bootstrap_does_not_invent_an_sn() {
+        let (device, zone) = address_test_device_and_zone();
+        assert!(build_keep_tunnel_targets(
+            NodeRole::Ood,
+            &device,
+            &zone,
+            "test-zone.example",
+            None,
+        )
+        .is_empty());
+    }
 
     #[test]
     fn merge_keep_tunnel_preserves_existing_gateway_config() {
@@ -792,14 +1086,17 @@ mod tests {
 
         let merged = merge_keep_tunnel_into_gateway_config(
             config,
-            &["ood2.zone".to_string(), "ood3.zone".to_string()],
+            &[
+                "rtcp://ood2.zone/".to_string(),
+                "rtcp://ood3.zone/".to_string(),
+            ],
         );
 
         assert_eq!(merged["acme"]["enabled"], true);
         assert_eq!(merged["stacks"]["zone_tls"]["protocol"], "tls");
         assert_eq!(
             merged["stacks"]["node_rtcp"]["keep_tunnel"],
-            json!(["ood2.zone", "ood3.zone"])
+            json!(["rtcp://ood2.zone/", "rtcp://ood3.zone/"])
         );
     }
 
@@ -819,143 +1116,19 @@ mod tests {
 
         assert_eq!(
             extract_keep_tunnel_targets_from_gateway_info(&gateway_info),
-            vec!["ood2.zone".to_string(), "ood3.zone".to_string()]
+            vec![
+                "rtcp://ood2.zone/".to_string(),
+                "rtcp://ood3.zone/".to_string()
+            ]
         );
     }
 
     #[test]
-    fn merge_missing_boot_klog_gateway_info_preserves_boot_routes() {
-        let runtime_gateway_info = json!({
-            "node_info": {
-                "this_node_id": "ood1",
-                "this_zone_host": "test.zone"
-            },
-            "app_info": {},
-            "service_info": {},
-            "node_route_map": {},
-            "routes": {},
-            "cluster_route_map": {},
-            "trust_key": {},
-        });
-        let boot_gateway_info = json!({
-            "cluster_route_map": {
-                "klog-service": {
-                    "route_prefix": KLOG_CLUSTER_ROUTE_PREFIX,
-                    "ingress_port": DEFAULT_NODE_GATEWAY_HTTP_PORT,
-                    "nodes": {
-                        "ood1": {"ports": {"admin": KLOG_CLUSTER_ADMIN_PORT}},
-                        "ood2": {"ports": {"admin": KLOG_CLUSTER_ADMIN_PORT}}
-                    }
-                }
-            },
-            "node_route_map": {
-                "ood2": "tcp:///ood2.test.zone"
-            },
-            "routes": {
-                "ood2": [
-                    {
-                        "id": "direct",
-                        "kind": "tcp_direct",
-                        "url": "tcp:///ood2.test.zone",
-                        "priority": 10,
-                        "weight": 100,
-                        "backup": false,
-                        "keep_tunnel": false,
-                        "source": "zone_boot_config"
-                    }
-                ]
-            }
-        });
-
-        let merged = merge_missing_boot_klog_gateway_info(runtime_gateway_info, &boot_gateway_info);
-
-        assert_eq!(
-            merged["cluster_route_map"][KLOG_SERVICE_UNIQUE_ID]["nodes"]["ood2"]["ports"]["admin"],
-            KLOG_CLUSTER_ADMIN_PORT
-        );
-        assert_eq!(merged["node_route_map"]["ood2"], "tcp:///ood2.test.zone");
-        assert_eq!(merged["routes"]["ood2"][0]["kind"], "tcp_direct");
-    }
-
-    #[test]
-    fn merge_missing_boot_klog_gateway_info_preserves_boot_identity() {
-        let runtime_gateway_info = json!({
-            "cluster_route_map": {},
-            "node_route_map": {},
-            "routes": {},
-        });
-        let boot_gateway_info = json!({
-            "node_info": {
-                "this_node_id": "ood2",
-                "this_zone_host": "test.zone"
-            },
-            "service_info": {
-                "system_config": {
-                    "selector": {
-                        "ood1": {"port": SYSTEM_CONFIG_PORT, "weight": 100},
-                        "ood2": {"port": SYSTEM_CONFIG_PORT, "weight": 100}
-                    }
-                }
-            },
-            "cluster_route_map": {
-                "klog-service": {
-                    "route_prefix": KLOG_CLUSTER_ROUTE_PREFIX,
-                    "ingress_port": DEFAULT_NODE_GATEWAY_HTTP_PORT,
-                    "nodes": {
-                        "ood1": {"ports": {"inter": KLOG_CLUSTER_INTER_PORT}},
-                        "ood2": {"ports": {"inter": KLOG_CLUSTER_INTER_PORT}}
-                    }
-                }
-            }
-        });
-
-        let merged = merge_missing_boot_klog_gateway_info(runtime_gateway_info, &boot_gateway_info);
-
-        assert_eq!(merged["node_info"]["this_node_id"], "ood2");
-        assert_eq!(merged["node_info"]["this_zone_host"], "test.zone");
-        assert_eq!(
-            merged["service_info"]["system_config"]["selector"]["ood1"]["port"],
-            SYSTEM_CONFIG_PORT
-        );
-    }
-
-    #[test]
-    fn dedup_keep_tunnel_targets_keeps_order() {
-        let mut targets = vec![
-            "rtcp://ood2.zone/".to_string(),
-            "".to_string(),
-            "ood2.zone".to_string(),
-            "rtcp://ood3.zone:2981/".to_string(),
-        ];
-
-        dedup_keep_tunnel_targets(&mut targets);
-
-        assert_eq!(
-            targets,
-            vec!["ood2.zone".to_string(), "ood3.zone:2981".to_string()]
-        );
-    }
-
-    #[test]
-    fn build_boot_node_gateway_info_adds_klog_cluster_route() {
-        let zone_boot_config = ZoneBootConfig {
-            id: None,
-            oods: vec!["ood1".parse().unwrap(), "$ood2".parse().unwrap()],
-            sn: None,
-            exp: 0,
-            owner: None,
-            owner_key: None,
-            extra_info: HashMap::new(),
-        };
-
-        let gateway_info = build_boot_node_gateway_info(
-            "ood1",
-            "test.zone",
-            &zone_boot_config,
-            &HashMap::new(),
-            None,
-        );
-        let route = &gateway_info["cluster_route_map"][KLOG_SERVICE_UNIQUE_ID];
+    fn boot_gateway_info_carries_the_klog_cluster_route_of_every_ood() {
+        let (_, mut zone) = address_test_device_and_zone();
+        zone.oods = vec!["ood1".parse().unwrap(), "$ood2".parse().unwrap()];
+        let info = build_boot_node_gateway_info("ood1", "test.zone", &zone, &HashMap::new(), None);
+        let route = &info["cluster_route_map"][KLOG_SERVICE_UNIQUE_ID];
 
         assert_eq!(route["route_prefix"], KLOG_CLUSTER_ROUTE_PREFIX);
         assert_eq!(route["ingress_port"], DEFAULT_NODE_GATEWAY_HTTP_PORT);
@@ -970,126 +1143,95 @@ mod tests {
     }
 
     #[test]
-    fn build_boot_node_gateway_info_defaults_to_rtcp_direct_for_lan_ood() {
-        let zone_boot_config = ZoneBootConfig {
-            id: None,
-            oods: vec!["ood1".parse().unwrap(), "$ood2".parse().unwrap()],
-            sn: None,
-            exp: 0,
-            owner: None,
-            owner_key: None,
-            extra_info: HashMap::new(),
+    fn dev_tcp_direct_replaces_the_rtcp_route_and_its_keep_tunnel() {
+        let (device, mut zone) = address_test_device_and_zone();
+        zone.oods = vec!["ood1".parse().unwrap(), "ood2".parse().unwrap()];
+        let direct_route = |prefer_tcp_direct: bool| {
+            let info = build_boot_node_gateway_info_inner(
+                "ood1",
+                "test.zone",
+                &zone,
+                &HashMap::new(),
+                None,
+                prefer_tcp_direct,
+            );
+            assert_eq!(info["node_route_map"]["ood2"], info["routes"]["ood2"][0]["url"]);
+            info["routes"]["ood2"][0].clone()
         };
-        let mut discovered_oods = HashMap::new();
-        discovered_oods.insert(
-            "ood2".to_string(),
-            DiscoveredNode {
-                node_id: "ood2".to_string(),
-                device_doc: DeviceConfig::new("ood2", "test_public_key".to_string()),
-                device_doc_jwt: "test_device_doc_jwt".to_string(),
-                addr: "192.168.64.22:2981".parse().unwrap(),
-                rtcp_port: 2981,
-                last_seen: 42,
-                from_cache: false,
-            },
-        );
+        let keep_tunnels = |prefer_tcp_direct: bool| {
+            build_keep_tunnel_targets_inner(
+                NodeRole::Ood,
+                &device,
+                &zone,
+                "test.zone",
+                Some("sn.example.com"),
+                prefer_tcp_direct,
+            )
+        };
 
-        let gateway_info = build_boot_node_gateway_info_inner(
-            "ood1",
-            "test.zone",
-            &zone_boot_config,
-            &discovered_oods,
-            None,
-            false,
-        );
-        let direct_route = &gateway_info["routes"]["ood2"][0];
-
+        let rtcp = direct_route(false);
+        assert_eq!(rtcp["kind"], "rtcp_direct");
+        assert_eq!(rtcp["url"], "rtcp://ood2.test.zone/");
+        assert_eq!(rtcp["keep_tunnel"], true);
         assert_eq!(
-            gateway_info["node_route_map"]["ood2"],
-            "rtcp://test_public_key.dev.did:2981/"
+            keep_tunnels(false),
+            vec!["sn.example.com".to_string(), "rtcp://ood2.test.zone/".to_string()]
         );
-        assert_eq!(direct_route["kind"], "rtcp_direct");
-        assert_eq!(direct_route["url"], "rtcp://test_public_key.dev.did:2981/");
-        assert_eq!(direct_route["keep_tunnel"], true);
+
+        let tcp = direct_route(true);
+        assert_eq!(tcp["kind"], "tcp_direct");
+        assert_eq!(tcp["url"], "tcp:///ood2.test.zone");
+        assert_eq!(tcp["keep_tunnel"], false);
+        assert_eq!(keep_tunnels(true), vec!["sn.example.com".to_string()]);
+        assert!(zone_locker_bypass_hosts(
+            Some(&json!({"node_route_map": {"ood2": tcp["url"]}})),
+            &[]
+        )
+        .is_empty());
     }
 
     #[test]
-    fn build_boot_node_gateway_info_uses_tcp_direct_for_lan_ood() {
-        let zone_boot_config = ZoneBootConfig {
-            id: None,
-            oods: vec!["ood1".parse().unwrap(), "$ood2".parse().unwrap()],
-            sn: None,
-            exp: 0,
-            owner: None,
-            owner_key: None,
-            extra_info: HashMap::new(),
-        };
-        let mut discovered_oods = HashMap::new();
-        discovered_oods.insert(
-            "ood2".to_string(),
-            DiscoveredNode {
-                node_id: "ood2".to_string(),
-                device_doc: DeviceConfig::new("ood2", "test_public_key".to_string()),
-                device_doc_jwt: "test_device_doc_jwt".to_string(),
-                addr: "192.168.64.22:2980".parse().unwrap(),
-                rtcp_port: DEFAULT_RTCP_PORT as u16,
-                last_seen: 42,
-                from_cache: false,
-            },
-        );
+    fn ensure_cluster_route_map_fills_only_what_is_missing() {
+        let local = json!({
+            "cluster_route_map": {KLOG_SERVICE_UNIQUE_ID: {"nodes": {"ood1": {}}}},
+            "app_info": {"removed-app": {}},
+        });
 
-        let gateway_info = build_boot_node_gateway_info_inner(
-            "ood1",
-            "test.zone",
-            &zone_boot_config,
-            &discovered_oods,
-            None,
-            true,
-        );
-        let direct_route = &gateway_info["routes"]["ood2"][0];
+        // gateway_info written by a scheduler that predates the field.
+        let mut legacy = json!({"app_info": {}, "routes": {}});
+        ensure_cluster_route_map(&mut legacy, Some(&local));
+        assert_eq!(legacy["cluster_route_map"], local["cluster_route_map"]);
+        assert_eq!(legacy["app_info"], json!({}));
 
-        assert_eq!(
-            gateway_info["node_route_map"]["ood2"],
-            "tcp:///ood2.test.zone"
-        );
-        assert_eq!(direct_route["kind"], "tcp_direct");
-        assert_eq!(direct_route["url"], "tcp:///ood2.test.zone");
-        assert_eq!(direct_route["keep_tunnel"], false);
+        let mut without_local = json!({"app_info": {}});
+        ensure_cluster_route_map(&mut without_local, None);
+        assert_eq!(without_local["cluster_route_map"], json!({}));
+
+        let published = json!({
+            "cluster_route_map": {KLOG_SERVICE_UNIQUE_ID: {"nodes": {"ood1": {}, "ood2": {}}}},
+        });
+        let mut current = published.clone();
+        ensure_cluster_route_map(&mut current, Some(&local));
+        assert_eq!(current, published);
     }
 
     #[test]
-    fn build_keep_tunnel_targets_defaults_to_rtcp_and_dev_tcp_direct_skips_ood_rtcp() {
-        let zone_boot_config = ZoneBootConfig {
-            id: None,
-            oods: vec!["ood1".parse().unwrap(), "$ood2".parse().unwrap()],
-            sn: None,
-            exp: 0,
-            owner: None,
-            owner_key: None,
-            extra_info: HashMap::new(),
-        };
-        let device_doc = DeviceConfig::new("ood1", "test_public_key".to_string());
+    fn dedup_keep_tunnel_targets_keeps_order() {
+        let mut targets = vec![
+            "rtcp://ood2.zone/".to_string(),
+            "".to_string(),
+            "rtcp://ood2.zone/".to_string(),
+            "rtcp://ood3.zone/".to_string(),
+        ];
 
-        let default_targets = build_keep_tunnel_targets_inner(
-            NodeRole::Ood,
-            &device_doc,
-            &zone_boot_config,
-            &HashMap::new(),
-            "test.zone",
-            None,
-            false,
-        );
-        assert_eq!(default_targets, vec!["ood2.test.zone".to_string()]);
+        dedup_keep_tunnel_targets(&mut targets);
 
-        let dev_tcp_targets = build_keep_tunnel_targets_inner(
-            NodeRole::Ood,
-            &device_doc,
-            &zone_boot_config,
-            &HashMap::new(),
-            "test.zone",
-            None,
-            true,
+        assert_eq!(
+            targets,
+            vec![
+                "rtcp://ood2.zone/".to_string(),
+                "rtcp://ood3.zone/".to_string()
+            ]
         );
-        assert!(dev_tcp_targets.is_empty());
     }
 }

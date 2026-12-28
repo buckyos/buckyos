@@ -1,22 +1,14 @@
+import type { WorkspaceTarget } from '../shared/workspaceApps'
 import { z } from 'zod'
+import type { AppWindowDeclaration } from 'buckyos/open-app'
+import { supportedLocales } from '../../../../apps/shared/locale'
+export { matchSupportedLocale, supportedLocales, type SupportedLocale } from '../../../../apps/shared/locale'
 
-export const supportedLocales = [
-  'en',
-  'zh-CN',
-  'ja',
-  'ko',
-  'fr',
-  'de',
-  'es',
-  'ar',
-] as const
-
-export type SupportedLocale = (typeof supportedLocales)[number]
 export type ThemeMode = 'light' | 'dark'
 export type RuntimeContainer = 'browser' | 'desktop-app' | 'mobile-app'
 export type FormFactor = 'desktop' | 'mobile'
 export type MockScenario = 'normal' | 'empty' | 'error'
-export type DesktopItemType = 'app' | 'widget'
+export type DesktopItemType = 'app' | 'widget' | 'file'
 
 /**
  * Placement provenance — tracks how an item ended up at its current slot.
@@ -25,13 +17,19 @@ export type DesktopItemType = 'app' | 'widget'
  * - `reflow`: system re-placed due to resize / init recovery
  */
 export type PlacementType = 'manual' | 'auto' | 'reflow'
-export type DesktopWallpaperMode = 'panorama' | 'tile' | 'infinite'
+/**
+ * `infinite` is the built-in theme background. With an image: `fill` covers the screen (cropping), `fit` shows
+ * the whole image, `stretch` distorts it to the screen, `tile` repeats it, `center` shows it at its own pixel
+ * size, and `panorama` spans it across the desktop pages and pans with them.
+ */
+export type DesktopWallpaperMode = 'panorama' | 'tile' | 'infinite' | 'fill' | 'fit' | 'stretch' | 'center'
 export type WidgetType = string
 export type DisplayMode = 'windowed' | 'maximized' | 'fullscreen'
 export type WindowState = 'windowed' | 'maximized' | 'minimized'
 export type LoadingState = 'idle' | 'loading' | 'success' | 'error'
 export type IntegrationTier = 'system' | 'sdk' | 'external'
-export type MobileStatusBarMode = 'compact' | 'standard'
+/** The phone title row: `immersive` (全面屏) floats over the App's content, `standard` sits on its own ground. */
+export type MobileStatusBarMode = 'immersive' | 'standard'
 
 export interface DeadZone {
   top: number
@@ -74,7 +72,16 @@ export interface WidgetItem extends LayoutItemBase {
   config: Record<string, unknown>
 }
 
-export type LayoutItem = AppIconItem | WidgetItem
+/** A document or folder in the Desktop folder (see models/desktopFolder.ts). */
+export interface FileIconItem extends LayoutItemBase {
+  type: 'file'
+  fileKind: 'file' | 'folder'
+  /** As Files shows it, e.g. `/home/alice/Desktop/photo.jpg`. */
+  path: string
+  size?: number
+}
+
+export type LayoutItem = AppIconItem | WidgetItem | FileIconItem
 
 export interface DesktopPageState {
   id: string
@@ -91,7 +98,16 @@ export interface LayoutState {
 export interface DesktopWallpaper {
   mode: DesktopWallpaperMode
   imageUrl?: string
+  /** Square tile of the built-in pattern, in CSS px. */
   tileSize?: number
+  /** Pixel size of `imageUrl`; `center` and `tile` show the image at it (device pixels). */
+  imageWidth?: number
+  imageHeight?: number
+  /** `tile` with an image: percent of the image's own size. */
+  tileScale?: number
+  /** `fill` / `panorama`: the point of the image kept in view when it is cropped, 0–100 on each axis. */
+  focusX?: number
+  focusY?: number
 }
 
 export interface WindowAppearancePreferences {
@@ -110,37 +126,63 @@ export const windowAppearancePreferencesSchema = z.object({
 })
 
 export interface DesktopWindowSizing {
-  width: number
-  height: number
+  width?: number
+  height?: number
   minWidth?: number
   minHeight?: number
 }
 
 export interface WindowManifest {
   defaultMode: DisplayMode
+  /** One window (the default) or several. */
+  instance?: 'single' | 'multi'
+  /** False fixes the size; the default is resizable. */
+  resizable?: boolean
   allowMinimize: boolean
   allowMaximize: boolean
   allowClose: boolean
   allowFullscreen: boolean
-  mobileFullscreenBehavior: 'cover_dead_zone' | 'keep_dead_zone'
   mobileStatusBarMode: MobileStatusBarMode
+  mobileBrowserOpen?: AppWindowDeclaration['mobile_browser_open']
   titleBarMode: 'system' | 'custom'
   placement: 'inplace' | 'new-container'
   contentPadding?: 'default' | 'none'
-  mobileRedirectPath?: string
   desktopWindow?: DesktopWindowSizing
   supportedFormFactors?: FormFactor[]
   showInLauncher?: boolean
 }
 
 export interface AppDefinition {
+  workspace?: WorkspaceTarget & { title?: string }
+  workspaceRevoked?: boolean
   id: string
+  /** Logical app id; `id` is the instance id for backend-provided apps. */
+  logicalAppId?: string
+  appInstanceId?: string
+  ownerUserId?: string
+  /** Gateway Web hosts from the authoritative AppSpec, in launch preference order. */
+  webHosts?: string[]
+  isStaticWeb?: boolean
   iconKey: string
+  /** Image shown instead of the built-in icon (e.g. an Agent avatar); the icon is the fallback. */
+  iconUrl?: string
+  /** Small status mark on the launcher tile. */
+  iconBadge?: 'busy' | 'error'
+  /** i18n keys of the built-in catalog; `text` (when set) is shown instead. */
   labelKey: string
   summaryKey: string
+  /** The app's DID when it has one; built-in apps have none. */
+  did?: string
+  /** Literal display text from the app's own document (or an Agent's name), per language. */
+  text?: AppDisplayText
   accent: string
   tier: IntegrationTier
   manifest: WindowManifest
+}
+
+export interface AppDisplayText {
+  title?: string | Readonly<Record<string, string>>
+  summary?: string | Readonly<Record<string, string>>
 }
 
 export function supportsFormFactor(
@@ -170,27 +212,24 @@ export interface DataState<T> {
   error: string | null
 }
 
-export interface SystemSidebarAppItem {
+/** A taskbar button: a pinned app, an app with open windows, or both. */
+export interface TaskbarAppItem {
   appId: string
+  accent: string
   iconKey: string
+  iconUrl?: string
   labelKey: string
-}
-
-export interface SystemSidebarSwitchAppItem extends SystemSidebarAppItem {
-  minimizedOrder: number
-}
-
-export interface SystemSidebarDataModel {
-  currentAppId?: string
-  runningAppCount: number
-  switchApps: SystemSidebarSwitchAppItem[]
-  systemApps: SystemSidebarAppItem[]
+  text?: AppDisplayText
+  pinned: boolean
+  /** Open windows of the app, minimized ones included. */
+  windowCount: number
+  /** The app owns the front-most visible window. */
+  active: boolean
 }
 
 export const systemPreferencesInputSchema = z.object({
   locale: z.enum(supportedLocales),
   theme: z.enum(['light', 'dark']),
-  runtimeContainer: z.enum(['browser', 'desktop-app', 'mobile-app']),
   deadZoneTop: z.coerce.number().int().min(0).max(96),
   deadZoneBottom: z.coerce.number().int().min(0).max(120),
   deadZoneLeft: z.coerce.number().int().min(0).max(72),
@@ -201,22 +240,33 @@ export const systemPreferencesInputSchema = z.object({
 
 export type SystemPreferencesInput = z.infer<typeof systemPreferencesInputSchema>
 
-export const noteInputSchema = z.object({
-  content: z
-    .string()
-    .trim()
-    .min(1)
-    .max(180),
-})
-
-export type NoteInput = z.infer<typeof noteInputSchema>
+/**
+ * Launch request carried by a window (multi-instance apps such as Preview).
+ * `requestId` changes on every re-targeting of the same window so the app
+ * panel can react to a new request without comparing payloads.
+ */
+export interface WindowLaunch {
+  requestId: string
+  payload: unknown
+}
 
 export interface WindowRecord {
   id: string
   appId: string
   state: WindowState
+  /** The state a minimized window comes back to; unset until it is first minimized. */
+  restoreState?: Exclude<WindowState, 'minimized'>
   minimizedOrder: number | null
   titleKey: string
+  /** Literal title (e.g. the open file name); falls back to `titleKey`. */
+  title?: string
+  /** The window path the app names its windows by; empty for its main window. */
+  windowPath: string
+  /** The page shown, as the app reports it (app/pathContext.ts); unknown for an embedded App. */
+  path?: string
+  /** Order of use among the open windows; the highest was used last. */
+  lastActive: number
+  launch?: WindowLaunch
   x: number
   y: number
   width: number
@@ -236,7 +286,7 @@ export interface WindowRecord {
  * - 本分组收集其余外观相关的持久化设置
  */
 export interface AppearanceSettings {
-  /** 运行容器类型（影响连接状态显示等） */
+  /** 运行容器类型（SDK 识别得到；影响连接状态显示等） */
   runtimeContainer: RuntimeContainer
   /** 桌面壁纸配置 */
   wallpaper: DesktopWallpaper

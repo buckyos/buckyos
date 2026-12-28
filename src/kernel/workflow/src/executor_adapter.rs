@@ -6,12 +6,13 @@
 //!
 //! - [`ExecutorAdapter`]：实现某一类 executor 的真正调用逻辑（RPC、HTTP、AppService 等）。
 //! - [`ExecutorRegistry`]：编排器持有的 adapter 表。`schedule_apply` 在准备投递 Thunk 之前，
-//!   先在 registry 中查 adapter；命中即同步执行并把结果回填到 `node_outputs`。
+//!   先在 registry 中查 adapter；命中时只把这次调用记进 Run（`pending_calls`），由 driver
+//!   在放开 Run 的锁之后执行，结果像 Thunk 回执一样回到 Run。
 //!
 //! adapter 不感知 workflow 的状态机细节（缓存、重试、map shard），它只负责把
 //! `(executor, input)` 映射成 `Result<Value>`。
 //!
-//! 对应文档：`doc/workflow/executor list.md`。
+//! 对应文档：`design/workflow/executor list.md`。
 use crate::error::WorkflowResult;
 use crate::types::ExecutorRef;
 use async_trait::async_trait;
@@ -24,7 +25,7 @@ pub trait ExecutorAdapter: Send + Sync {
     /// 该 adapter 能否处理给定 executor。
     fn supports(&self, executor: &ExecutorRef) -> bool;
 
-    /// 同步（在编排器进程内）执行一次 Apply。返回值会原样回填为节点 output。
+    /// 在编排器进程内执行一次 Apply（不持有 Run 的锁）。返回值会原样回填为节点 output。
     async fn invoke(&self, executor: &ExecutorRef, input: &Value) -> WorkflowResult<Value>;
 }
 
@@ -152,7 +153,7 @@ mod tests {
     #[tokio::test]
     async fn namespace_adapter_matches_actual_only() {
         let adapter = make_adapter();
-        assert!(adapter.supports(&ExecutorRef::parse("service::aicc.complete").unwrap()));
+        assert!(adapter.supports(&ExecutorRef::parse("service::aicc.helper.llm_chat").unwrap()));
         assert!(!adapter.supports(&ExecutorRef::parse("http::endpoint.x").unwrap()));
         assert!(!adapter.supports(&ExecutorRef::parse("/skill/fs-scanner").unwrap()));
     }
@@ -161,13 +162,13 @@ mod tests {
     async fn registry_returns_first_match() {
         let mut registry = ExecutorRegistry::new();
         registry.register(Arc::new(make_adapter()));
-        let exec = ExecutorRef::parse("service::aicc.complete").unwrap();
+        let exec = ExecutorRef::parse("service::aicc.helper.llm_chat").unwrap();
         let adapter = registry.find(&exec).expect("should find adapter");
         let out = adapter
             .invoke(&exec, &serde_json::json!({"q": 1}))
             .await
             .unwrap();
-        assert_eq!(out["executor"], "service::aicc.complete");
+        assert_eq!(out["executor"], "service::aicc.helper.llm_chat");
         assert_eq!(out["input"]["q"], 1);
     }
 }

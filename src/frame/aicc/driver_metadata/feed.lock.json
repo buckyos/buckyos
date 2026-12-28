@@ -1,0 +1,491 @@
+{
+  "namespace": "aicc",
+  "items": [
+    {
+      "kind": "known_provider",
+      "id": "bailian",
+      "content_obj_id": "cfgcontent:7d6ea9735ed9562e7b05f140210b506670ba2928e68c8052a703554bb3f0418e",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "buckyos-local",
+      "content_obj_id": "cfgcontent:8cd62fdd29bde25fd84daa7f0af68bcfa3843158e24eb91c5b95a256ab125899",
+      "iat": 1796358559
+    },
+    {
+      "kind": "known_provider",
+      "id": "claude",
+      "content_obj_id": "cfgcontent:c8d2cc19a66046ca8af8156fdb96faea84a9a57bba4bfeb1addf40833f98a871",
+      "iat": 1796963188
+    },
+    {
+      "kind": "known_provider",
+      "id": "cliproxyapi",
+      "content_obj_id": "cfgcontent:8fbec68859cc45150852e8b5179fafbde2f9ca7bd01e2233d2d4e0dfe740d64a",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "deepseek",
+      "content_obj_id": "cfgcontent:5aaaa6752ca62f6cf94966e71f539247a2e57ab4df2ec0841dab7191d8b7cddf",
+      "iat": 1796963188
+    },
+    {
+      "kind": "known_provider",
+      "id": "doubao",
+      "content_obj_id": "cfgcontent:3223fa295d77d5841b7d4bf521002ebdbb6816511eff58b0c57618c41b64b354",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "fal",
+      "content_obj_id": "cfgcontent:1fe6783f9a0778419ce7dc463c187aeab68fb46ccb45d9c6deee402f5b11180d",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "gemini",
+      "content_obj_id": "cfgcontent:66ba8b2da88981cd953df67b8cac409049660055b04111f857ceed5a3807759e",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "glm",
+      "content_obj_id": "cfgcontent:2b77f07996e30043e4cccd246e704ff1895d195bba94529eaa531a04b51057f5",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "kimi",
+      "content_obj_id": "cfgcontent:f0be6ed19d33fd36244d61a37f8b1bbe8ba2598097f692cc93d995cfbc8b493d",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "litellm",
+      "content_obj_id": "cfgcontent:caf2fbb2c2f4117e90050ebaaca9dc302296a8c8803e28a15faf6eec23b4d2f1",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "llama-cpp",
+      "content_obj_id": "cfgcontent:547e9ca773442f7b556131f3d289ea9fc745bd09a625bcc3929c8ebee3384668",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "lmstudio",
+      "content_obj_id": "cfgcontent:1abdf7af33cb39a95b716a4eab5b684038b7d2c58339af361718fcdfadae6e9e",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "localai",
+      "content_obj_id": "cfgcontent:2dc3216a1683f47cd744f182942a4242db018437232eec88a9616350ae22139e",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "minimax",
+      "content_obj_id": "cfgcontent:27e922b7335cfe062bea875ba0d2e2f3317db08180b83a9939d6defb5bb88e7d",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "ollama",
+      "content_obj_id": "cfgcontent:301267bf45d43e9ed0bd56c2b0c358b017547747045c0f40731b1d3cc8a41a04",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "openai",
+      "content_obj_id": "cfgcontent:5ece63645f4f01b306b20a0c77962540130b8cc552ad048ee582ec4715b373ee",
+      "iat": 1796963188
+    },
+    {
+      "kind": "known_provider",
+      "id": "openrouter",
+      "content_obj_id": "cfgcontent:c1e057badb6268a4c0545c2c508856c89328df1fe2bb5fd5c69d7b5da4106c93",
+      "iat": 1796963188
+    },
+    {
+      "kind": "known_provider",
+      "id": "sglang",
+      "content_obj_id": "cfgcontent:29d66ff7716ec5ba566f9ad398d3750a9c733c2df3dd85cb4b6c137cc346dd8c",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "sn",
+      "content_obj_id": "cfgcontent:617bee001426ab89755becfd50effdf14b4fcb7f3bf04d426388f1a762c32b0c",
+      "iat": 1796963188
+    },
+    {
+      "kind": "known_provider",
+      "id": "typesafe",
+      "content_obj_id": "cfgcontent:5f1045d4cc297e821885cdfc09d52fc3de2fbbe0c4b79f6117566445c3d13628",
+      "iat": 1795974861
+    },
+    {
+      "kind": "known_provider",
+      "id": "vllm",
+      "content_obj_id": "cfgcontent:863e8a35477540d44d3c592a0ef5929217bdf1d86b75af5990678fcbd6f12d4b",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "vllm-omni",
+      "content_obj_id": "cfgcontent:c095498be04ffa05db9ab1f718b3598e6f31fe61f1ef062d14bc531f13c4087e",
+      "iat": 1796092555
+    },
+    {
+      "kind": "known_provider",
+      "id": "xinference",
+      "content_obj_id": "cfgcontent:a321ef3a0899a996c3c1ac455f28be8e93282e807ae7197254ea94948e32c541",
+      "iat": 1796433135
+    },
+    {
+      "kind": "known_provider",
+      "id": "zone-aicc",
+      "content_obj_id": "cfgcontent:95ee8021687090b16d7ad174c960b76796cbbdb2fdc72b753021e0a8f00c427c",
+      "iat": 1795974861
+    },
+    {
+      "kind": "logical_tree",
+      "id": "default",
+      "content_obj_id": "cfgcontent:0aecae3ca911ed92aac98c28880fc4e84b7f8d35245b8c38d867a95e77e6cbee",
+      "iat": 1798086666
+    },
+    {
+      "kind": "model_driver",
+      "id": "bytedance",
+      "content_obj_id": "cfgcontent:c2426bac2b3088743ab98bae0e19dcb35a22e1ee064e58eb0c72f19f237c12ef",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "claude",
+      "content_obj_id": "cfgcontent:49652d0d7774d71e1d2eb7fa318ee89ee3c54c1cb4485a472bc8366115a7a422",
+      "iat": 1796504484
+    },
+    {
+      "kind": "model_driver",
+      "id": "cohere",
+      "content_obj_id": "cfgcontent:9bfefb12cdd1ae00a0cdf5b72a2b1973fe761d5f4b544b69386149f0c586e8c2",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "deepseek",
+      "content_obj_id": "cfgcontent:d03d2f9c4bca8a8221306c4d24d0e9cae665247af5501970edb2a92eebad985f",
+      "iat": 1797634966
+    },
+    {
+      "kind": "model_driver",
+      "id": "doubao",
+      "content_obj_id": "cfgcontent:02ac4c4de590a973704faefc43c4db70a33edded20fba7ee388c66e59a52932c",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "fal",
+      "content_obj_id": "cfgcontent:ba87494a3f6946cf19d84ffb9e3eab0f6e88c0a3fce84cbb1b8bab3bcecd6d98",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "gemini",
+      "content_obj_id": "cfgcontent:0149ec7066fe8239812adc7edc9c8681d9f7b6d1e9d40a8f7856fb592c43765b",
+      "iat": 1796504484
+    },
+    {
+      "kind": "model_driver",
+      "id": "glm",
+      "content_obj_id": "cfgcontent:810d6f4d71d36f52dc9368eef5e2048ed180338be189702ef070080c67a9cee3",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "kimi",
+      "content_obj_id": "cfgcontent:51e0f43dec2b64c3610bae1a85ef5fbd3643a41caf2f8470709ccdc2733eb5c7",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "minimax",
+      "content_obj_id": "cfgcontent:16b3cd793336234406c3129f906a3a941962a19744ad8249df17f8e43a9a195e",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "mistral",
+      "content_obj_id": "cfgcontent:c12828f7a4b5e3c7391f69596cffaf1ac625d1d3e9556d438d799930b78da8b8",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "openai",
+      "content_obj_id": "cfgcontent:e15f808962b7d862f144288887a7a915604c4ecbb7c2b4b652eb97ed13fe4c87",
+      "iat": 1798086666
+    },
+    {
+      "kind": "model_driver",
+      "id": "qwen",
+      "content_obj_id": "cfgcontent:ed2cefd28cd0f021a4500a16836ae6e1d65071e3fb59c4359e9a0435e227c0c6",
+      "iat": 1796504484
+    },
+    {
+      "kind": "model_driver",
+      "id": "typesafe",
+      "content_obj_id": "cfgcontent:ce304014652a72d7c3e6741de93459add1640ee0e9013a9db4ddf181ba284fa5",
+      "iat": 1795974861
+    },
+    {
+      "kind": "model_driver",
+      "id": "xai",
+      "content_obj_id": "cfgcontent:2a31aaf5e2a65b52db1c87c40cdab9db57c36a608a2ed28192a229536922e123",
+      "iat": 1796504484
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "bailian",
+      "content_obj_id": "cfgcontent:dabedb903ec20bb5ca28c80a6a49c1a8128518a0e3765c4fdc0fd742caa19705",
+      "iat": 1795982097
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "claude",
+      "content_obj_id": "cfgcontent:b310c3e184024422c99a9cc78922ac6431be089f3d5ea64396edd311327e2817",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "deepseek",
+      "content_obj_id": "cfgcontent:9bb00ff789e97047ff9656aba538bbff75b98ce5eca8332a4e172b244b44a747",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "doubao",
+      "content_obj_id": "cfgcontent:87c2cca2e7299fb48f55ec196b7581fc02ef102513a0322a98fc5d7c985640ce",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "doubao-speech",
+      "content_obj_id": "cfgcontent:91214626ab283022f89948f65b98dec7ecdbae2443f158dd6d25bbb220b8a634",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "fal",
+      "content_obj_id": "cfgcontent:4fd51b79c6d119d6694b91febb657bae2c217d6bb76679a03b2bd021afcb714c",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "gemini",
+      "content_obj_id": "cfgcontent:af7ceb96934f6d19c87ada77f2d5db4eb3285d8b7592293b43b0eacd5d8b54f2",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "glm",
+      "content_obj_id": "cfgcontent:a64e3f10077490dd6381b9c453f1151a36db1f77efe23559b175053c41913d38",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "kimi",
+      "content_obj_id": "cfgcontent:6c1a3f60e00919e05bf847a0b7956cbeb0d51ab268980a825bcb0fcb935a1048",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "minimax",
+      "content_obj_id": "cfgcontent:e68f2287f07bd47e1dcb332c0c79efd59029c16f1fa8aa8022ef126fe49cc352",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "openai",
+      "content_obj_id": "cfgcontent:73ca7cb3820a8fa7c33cc0e2da7b3cbd06b6e5dfd29cfadda1b228193fd96cbb",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_pricing",
+      "id": "typesafe",
+      "content_obj_id": "cfgcontent:6e2fbc4001cabe882c7d372e0a463b872f4c0a3e8c42eb143fd74dc8fb40866d",
+      "iat": 1795977295
+    },
+    {
+      "kind": "provider_rules",
+      "id": "bailian",
+      "content_obj_id": "cfgcontent:dbdf415285dff4bba4d2bb982e3ba8a23382da225681e34adcc5de2092f3ceba",
+      "iat": 1796504484
+    },
+    {
+      "kind": "provider_rules",
+      "id": "buckyos-local",
+      "content_obj_id": "cfgcontent:af07c5747b7423c4f178acd6a6bfe131fb10aa924901f7325398c52718160e51",
+      "iat": 1796361620
+    },
+    {
+      "kind": "provider_rules",
+      "id": "claude",
+      "content_obj_id": "cfgcontent:29a3d46d696edd4834f87656afe784be0d069d2da76b4ec2e2c10050aa3c0a2a",
+      "iat": 1796430740
+    },
+    {
+      "kind": "provider_rules",
+      "id": "cliproxyapi",
+      "content_obj_id": "cfgcontent:00d0408ce85d249c7b9ad6af388bec6d8ff9edf31d031c2a4306145d4b97ba6d",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "custom",
+      "content_obj_id": "cfgcontent:dffe41be45f005fd44570620d79f18654a264ee786caca10c7c5c4b1f1159498",
+      "iat": 1796432028
+    },
+    {
+      "kind": "provider_rules",
+      "id": "deepseek",
+      "content_obj_id": "cfgcontent:2fc1ef7aaa067bb8b337e001e9507bea375a51b6434f158898bfb3bf62368dd9",
+      "iat": 1797634966
+    },
+    {
+      "kind": "provider_rules",
+      "id": "doubao",
+      "content_obj_id": "cfgcontent:fed72e3a3f6f7c1058505c1133fc2bf6db168a134829f2c94437f8fd148ee370",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "doubao-agent-plan",
+      "content_obj_id": "cfgcontent:b491d7e91643ebeb01815b727377c4932cf118476450c5f2cd536b26c7618fd6",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "doubao-speech",
+      "content_obj_id": "cfgcontent:2b80d56d06635051b63fe74d4588d20e162a95d4efa13e87a021b3c98e8cf0bb",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "fal",
+      "content_obj_id": "cfgcontent:47f9e7d8886ba88f763aefe6e80676f7e688c708ef136d9ea8d3850b143020b6",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "gemini",
+      "content_obj_id": "cfgcontent:58da2e77855d7eb22ed5606342881e346da3edcbf9f670dcdc3139d602bef858",
+      "iat": 1796430740
+    },
+    {
+      "kind": "provider_rules",
+      "id": "glm",
+      "content_obj_id": "cfgcontent:d3ac348361368eba21e53b9f655661e3a230a57da6c9494934019717bda858db",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "kimi",
+      "content_obj_id": "cfgcontent:20bf6fd56ab21ba992b2b3b80d78dd147a7b5e4c286d15dcf0527630c339ae20",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "litellm",
+      "content_obj_id": "cfgcontent:06cab42f07d212b5ffc3b240dc6f189ddb6a7c35b23b24bf2a8150ed782ace84",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "llama-cpp",
+      "content_obj_id": "cfgcontent:7352e26c71080f613df9e78b1a0c174737908d7827d17d45f3d0bff56156c3d7",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "lmstudio",
+      "content_obj_id": "cfgcontent:66c974107df36eb70aab3990e54479e14bdf6f2e90cad169a99e75b4cedd1911",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "localai",
+      "content_obj_id": "cfgcontent:220cb92bd1a445a3e69fd38a793469120360fb68f5c1953cb8d74ca3fe053d36",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "minimax",
+      "content_obj_id": "cfgcontent:8433996a2ed090ea3b4bc95d442b3cb70f38a0b961ad07aba046b2701534ea0d",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "ollama",
+      "content_obj_id": "cfgcontent:64b8d14914671b3549eea8644962a8e8e9af2017de7e03e960e3d0b6bffc2e60",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "openai",
+      "content_obj_id": "cfgcontent:bc7b331c8e264fd277d3bd85c66d01b7b277f0c7fb654203cbdb0e2f61013744",
+      "iat": 1797224352
+    },
+    {
+      "kind": "provider_rules",
+      "id": "openrouter",
+      "content_obj_id": "cfgcontent:0a54a2c9c67207a8acc4191fb364eaeac0b7ea307e5c13f52ce232399648dfdc",
+      "iat": 1797634966
+    },
+    {
+      "kind": "provider_rules",
+      "id": "sglang",
+      "content_obj_id": "cfgcontent:d51f4d1fd8632dcaa35ec6a506b3d6c053bd6e4d69735d342b90b234065cf078",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "sn",
+      "content_obj_id": "cfgcontent:3573c4ca7be803e146f128cd707a85b339b8bc8967740ef99ed02c61ef3b2bc4",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "typesafe",
+      "content_obj_id": "cfgcontent:253016ea2096b360746ef3d4e1ec88a26b78cd6e97142ec95758187f7849d764",
+      "iat": 1795974861
+    },
+    {
+      "kind": "provider_rules",
+      "id": "vllm",
+      "content_obj_id": "cfgcontent:261b8a48b5d23005b31d8d8518a4106fae1ae968cec36c5ae56dd15f0954934e",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "vllm-omni",
+      "content_obj_id": "cfgcontent:309b29f18f5b84a875bd808e202f638e79aefd214c51d022a4c29aef41a33f92",
+      "iat": 1796092555
+    },
+    {
+      "kind": "provider_rules",
+      "id": "xinference",
+      "content_obj_id": "cfgcontent:93d610e4926b87be7c4231fb2417925c1c3889492008fef21c6633ada27e4402",
+      "iat": 1796433135
+    },
+    {
+      "kind": "provider_rules",
+      "id": "zone-aicc",
+      "content_obj_id": "cfgcontent:3ef4931d04e3ca8acdd107fb203ae0d5a708e0c9e080cf4be131935539d6ee7a",
+      "iat": 1795974861
+    }
+  ]
+}

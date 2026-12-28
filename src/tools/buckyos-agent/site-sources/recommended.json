@@ -1,0 +1,46 @@
+{
+  "schema": "buckyos.spider.recommended/1",
+  "topics": [
+    {
+      "id": "tech",
+      "title": { "en": "Technology", "zh-CN": "科技", "ja": "テクノロジー" },
+      "lang": "en",
+      "keywords": {
+        "en": ["AI", "software", "startup", "programming", "open source", "science", "security"],
+        "zh-CN": ["人工智能", "软件", "创业", "编程", "开源", "科学", "安全"],
+        "ja": ["AI", "ソフトウェア", "スタートアップ", "プログラミング", "オープンソース", "科学", "セキュリティ"]
+      },
+      "sources": ["news-ycombinator-com", "solidot-org"]
+    },
+    {
+      "id": "japan",
+      "title": { "en": "Japan news", "zh-CN": "日本新闻", "ja": "日本のニュース" },
+      "lang": "ja",
+      "keywords": {
+        "en": ["Japan", "Tokyo"],
+        "zh-CN": ["日本", "东京"],
+        "ja": ["日本", "東京", "政府"]
+      },
+      "sources": ["news-yahoo-co-jp", "news-web-nhk"]
+    },
+    {
+      "id": "world",
+      "title": { "en": "World news", "zh-CN": "国际新闻", "ja": "国際ニュース" },
+      "lang": "en",
+      "keywords": {
+        "en": ["world", "international", "election", "diplomacy", "war", "economy", "climate"],
+        "zh-CN": ["国际", "选举", "外交", "战争", "经济", "气候"],
+        "ja": ["国際", "選挙", "外交", "戦争", "経済", "気候"]
+      },
+      "sources": ["npr-org", "bbc-com-zhongwen"]
+    }
+  ],
+  "sources": [
+    { "id": "news-ycombinator-com", "title": "Hacker News", "lang": "en", "needs": "http", "topics": ["tech"] },
+    { "id": "news-yahoo-co-jp", "title": "Yahoo!ニュース", "lang": "ja", "needs": "http", "topics": ["japan"] },
+    { "id": "news-web-nhk", "title": "NHKニュース", "lang": "ja", "needs": "http", "topics": ["japan"] },
+    { "id": "solidot-org", "title": "奇客 Solidot", "lang": "zh-CN", "needs": "http", "topics": ["tech"] },
+    { "id": "npr-org", "title": "NPR News", "lang": "en", "needs": "http", "topics": ["world"] },
+    { "id": "bbc-com-zhongwen", "title": "BBC News 中文", "lang": "zh-CN", "needs": "http", "topics": ["world"] }
+  ]
+}

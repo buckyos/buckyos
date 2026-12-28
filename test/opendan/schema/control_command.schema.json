@@ -1,0 +1,598 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "GoalSkill": {
+      "description": "A method / capability the Goal works with (architecture §10.2).",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ref": {
+          "description": "Where it is read (path, object id, behavior name).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ReplyMode": {
+      "description": "How a UI session's final reply is given. The model changes it (`agent-session ctl reply-mode`); it holds for the session, a new one starts with the default.",
+      "oneOf": [
+        {
+          "description": "The final text is the JSON of the behavior's `[reply]` schema.",
+          "enum": [
+            "schema"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The final text is what the user reads; a reply with a topic or artifacts goes through `submit_reply`.",
+          "enum": [
+            "compat"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "StopScope": {
+      "description": "What a `stop` ends.",
+      "oneOf": [
+        {
+          "description": "The session: a Work ends as stopped (with its sub sessions), a Goal Session's Goal goes dormant, a UI session refuses.",
+          "enum": [
+            "session"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The open Turn only; the session goes on.",
+          "enum": [
+            "turn"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A UI session is archived: it ends as stopped and the next message of its conversation opens a new one. Other sessions refuse.",
+          "enum": [
+            "archive"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "Subscription": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/definitions/SubscriptionMode"
+        },
+        "source": {
+          "$ref": "#/definitions/SubscriptionSource"
+        },
+        "watch": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "mode",
+        "source"
+      ],
+      "type": "object"
+    },
+    "SubscriptionMode": {
+      "oneOf": [
+        {
+          "description": "A matching event is an Input: it wakes the session and enters a controlled input batch.",
+          "enum": [
+            "active"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A matching event is an Observe: merged into `pending_events` and shown as the semi-subscription snapshot before the next controlled input; never triggers inference by itself.",
+          "enum": [
+            "semi"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "SubscriptionSource": {
+      "oneOf": [
+        {
+          "description": "Another session of the same agent (pull: registry rev compare; always observed). Also matches bus events with `source = session:<ref>`.",
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "session"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "ref",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Object events bridged into the bus (`source = object:<object>`). `event` empty or `*` matches every event name.",
+          "properties": {
+            "event": {
+              "default": "",
+              "type": "string"
+            },
+            "object": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "object_event"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "object",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A task (`source = task:<task_id>`).",
+          "properties": {
+            "task_id": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "task"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "task_id",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A timer (`source = timer:<name>`).",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "timer"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A system source (`source = system:<id>`).",
+          "properties": {
+            "id": {
+              "default": "",
+              "type": "string"
+            },
+            "type": {
+              "enum": [
+                "system"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Touching": {
+      "properties": {
+        "kind": {
+          "description": "`path | object | artifact`.",
+          "type": "string"
+        },
+        "mode": {
+          "default": "write",
+          "description": "`read | write`.",
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "since_ms": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "type": "object"
+    }
+  },
+  "description": "`type = \"control\"` payload: session control, executed by the runner. Never enters the LLM context and produces no input receipt.",
+  "oneOf": [
+    {
+      "properties": {
+        "command": {
+          "enum": [
+            "stop"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/StopScope"
+            }
+          ],
+          "description": "What it ends ([`StopScope`]); what `session` means follows the session's kind."
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The session infers no more until `resume`: no Turn opens, a run in progress stops at its next inference boundary; tasks it follows run on. Its sub sessions are paused too.",
+      "properties": {
+        "command": {
+          "enum": [
+            "pause"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Undo `pause`: a run it stopped goes on from its checkpoint, inputs that arrived meanwhile open the next Turn.",
+      "properties": {
+        "command": {
+          "enum": [
+            "resume"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The user takes back an input (`key`: the message's ObjId). Still queued: dropped as if never posted. Consumed and its Turn open: the Turn is stopped and the retraction recorded. Its Turn closed: nothing changes.",
+      "properties": {
+        "command": {
+          "enum": [
+            "retract"
+          ],
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "key"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The only input a finished session still accepts.",
+      "properties": {
+        "by": {
+          "default": "",
+          "type": "string"
+        },
+        "command": {
+          "enum": [
+            "decide"
+          ],
+          "type": "string"
+        },
+        "decision": {
+          "description": "`accept | discard`.",
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "decision"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "command": {
+          "enum": [
+            "subscribe"
+          ],
+          "type": "string"
+        },
+        "subscription": {
+          "$ref": "#/definitions/Subscription"
+        }
+      },
+      "required": [
+        "command",
+        "subscription"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "command": {
+          "enum": [
+            "unsubscribe"
+          ],
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Activity declaration (e.g. `agent-session activity --touch <ref>`).",
+      "properties": {
+        "clear": {
+          "default": false,
+          "type": "boolean"
+        },
+        "command": {
+          "enum": [
+            "activity"
+          ],
+          "type": "string"
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "touch": {
+          "items": {
+            "$ref": "#/definitions/Touching"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A perception of this session (Memory §4.2): the model gives content and hints, the driver binds identity, subjects, source event, time and policy through `Memory::record_perception`.",
+      "properties": {
+        "cites": {
+          "description": "Cognitions (`item_…@rev`) the observation derives from or corrects.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "enum": [
+            "perceive"
+          ],
+          "type": "string"
+        },
+        "kind": {
+          "default": "observation",
+          "type": "string"
+        },
+        "memory_intent": {
+          "description": "`explicit` when the user asked to remember.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mentions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "objects": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "occurred_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Input key of the message of this session the observation comes from (`None`: the observation itself is the event).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subjects": {
+          "description": "Narrows the session's default subjects (must stay within its grants).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "suggested_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "default": "",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "UI sessions: how the final reply is given from now on.",
+      "properties": {
+        "command": {
+          "enum": [
+            "reply_mode"
+          ],
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/definitions/ReplyMode"
+        }
+      },
+      "required": [
+        "command",
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The AICC routing group of the session and of its sub sessions without their own (`session_config.route_group`; `None` clears it). Takes effect at the next inference.",
+      "properties": {
+        "command": {
+          "enum": [
+            "route_group"
+          ],
+          "type": "string"
+        },
+        "route_group": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Goal Sessions: change the Goal's current skills (applied by the driver to the Goal State it owns).",
+      "properties": {
+        "add": {
+          "items": {
+            "$ref": "#/definitions/GoalSkill"
+          },
+          "type": "array"
+        },
+        "command": {
+          "enum": [
+            "goal_skills"
+          ],
+          "type": "string"
+        },
+        "remove": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "ControlCommand"
+}

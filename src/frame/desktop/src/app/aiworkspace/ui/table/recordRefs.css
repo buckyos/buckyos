@@ -1,0 +1,21 @@
+/* The list a record is chosen from (RecordPicker): a tree's "move to…", a record reference's editor. */
+.aiws-record-picker { display: flex; flex-direction: column; gap: 6px; min-width: 240px; max-width: 360px; }
+.aiws-record-picker ul { list-style: none; margin: 0; padding: 0; max-height: min(360px, 50vh); overflow-y: auto; }
+.aiws-root button.aiws-record-option { display: block; width: 100%; min-height: 32px; padding: 4px 8px; border: none; border-radius: 6px; background: none; color: var(--cp-text); text-align: start; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-root button.aiws-record-option:hover, .aiws-root button.aiws-record-option:focus-visible { background: var(--cp-surface-2); }
+.aiws-root button.aiws-record-option.is-on { background: var(--cp-accent-soft); font-weight: 500; }
+.aiws-root button.aiws-record-option.is-none { color: var(--cp-muted); }
+.aiws-root button.aiws-record-option.is-blocked { color: var(--cp-muted); opacity: 0.55; cursor: not-allowed; background: none; }
+.aiws-record-search { height: 30px; border: 1px solid var(--cp-border); border-radius: 6px; padding-inline: 8px; background: var(--cp-surface-opaque, var(--cp-surface)); color: var(--cp-text); }
+.aiws-record-empty { padding: 6px 8px; font-size: 12px; }
+@media (pointer: coarse) {
+  .aiws-root button.aiws-record-option { min-height: 44px; }
+}
+/* in a grid cell the list floats over the cells under it */
+.aiws-td .aiws-record-input { position: absolute; z-index: 6; left: 0; top: 0; padding: 6px; border: 1px solid var(--cp-border); border-radius: 8px; background: var(--cp-surface-opaque, var(--cp-surface)); box-shadow: 0 6px 20px rgb(0 0 0 / 0.14); }
+.aiws-place-link { color: var(--read-primary, var(--cp-accent)); display: inline-flex; align-items: center; flex-shrink: 0; max-width: 100%; }
+.aiws-place-link:has(svg) { padding: 4px; }
+.aiws-ref-create { display: grid; gap: 10px; max-height: min(440px, 65vh); overflow: auto; padding: 2px; }
+.aiws-ref-create .aiws-table-pop-actions { position: sticky; bottom: 0; padding: 5px; background: var(--cp-surface-opaque, var(--cp-surface)); }
+[data-testid=aiws-record-links] summary { padding-block: 6px; cursor: pointer; font-weight: 600; }

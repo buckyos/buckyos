@@ -1,0 +1,145 @@
+{
+  "format": "buckyos.aicc.provider-rules-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "provider_profile_id": "deepseek",
+  "model_driver_overrides": {
+    "deepseek-flash": "deepseek/deepseek-v4.1-flash-20261214",
+    "deepseek-v4-flash": "deepseek/deepseek-v4.1-flash-20261214",
+    "deepseek-v4-flash-vision-exp": "deepseek/deepseek-v4.1-flash-20261214"
+  },
+  "models": [
+    {
+      "id": "deepseek-chat",
+      "exclude": true
+    },
+    {
+      "id": "deepseek-reasoner",
+      "exclude": true
+    }
+  ],
+  "patterns": [
+    {
+      "match": "*",
+      "operations": {
+        "llm": "responses.create",
+        "vision.ocr": "responses.create",
+        "vision.caption": "responses.create"
+      }, "remove_features": ["web_search"],
+      "request_rules": [
+        {
+          "remove": [
+            "/background",
+            "/context_management",
+            "/conversation",
+            "/include",
+            "/max_tool_calls",
+            "/metadata",
+            "/parallel_tool_calls",
+            "/previous_response_id",
+            "/prompt",
+            "/prompt_cache_key",
+            "/prompt_cache_retention",
+            "/safety_identifier",
+            "/service_tier",
+            "/store",
+            "/stream_options",
+            "/truncation",
+            "/seed",
+            "/stop"
+          ]
+        },
+        {
+          "when": {
+            "/reasoning/effort": {
+              "not": "none"
+            }
+          },
+          "remove": [
+            "/frequency_penalty",
+            "/presence_penalty",
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ]
+    }
+  ],
+  "variants": [
+    {
+      "model_driver": "deepseek",
+      "variant": "reasoning-none",
+      "match": {
+        "origin_model_id": [
+          "deepseek-v4.1-flash",
+          "deepseek-v4.1-flash-20261214",
+          "deepseek-v4-flash",
+          "deepseek-v4-pro",
+          "deepseek-v4-flash-vision-exp"
+        ],
+        "variant": "reasoning-none"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "none"
+        }
+      }
+    },
+    {
+      "model_driver": "deepseek",
+      "variant": "reasoning-low",
+      "match": {
+        "origin_model_id": [
+          "deepseek-v4.1-flash",
+          "deepseek-v4.1-flash-20261214",
+          "deepseek-v4-flash",
+          "deepseek-v4-pro"
+        ],
+        "variant": "reasoning-low"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "low"
+        }
+      }
+    },
+    {
+      "model_driver": "deepseek",
+      "variant": "reasoning-high",
+      "match": {
+        "origin_model_id": [
+          "deepseek-v4.1-flash",
+          "deepseek-v4.1-flash-20261214",
+          "deepseek-v4-flash",
+          "deepseek-v4-pro",
+          "deepseek-v4-flash-vision-exp"
+        ],
+        "variant": "reasoning-high"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "high"
+        }
+      }
+    },
+    {
+      "model_driver": "deepseek",
+      "variant": "reasoning-max",
+      "match": {
+        "origin_model_id": [
+          "deepseek-v4.1-flash",
+          "deepseek-v4.1-flash-20261214",
+          "deepseek-v4-flash",
+          "deepseek-v4-pro",
+          "deepseek-v4-flash-vision-exp"
+        ],
+        "variant": "reasoning-max"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "max"
+        }
+      }
+    }
+  ]
+}

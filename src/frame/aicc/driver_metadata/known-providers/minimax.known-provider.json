@@ -1,0 +1,66 @@
+{
+  "format": "buckyos.aicc.known-provider-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "catalog_id": "minimax",
+  "providers": [
+    {
+      "provider_profile_id": "minimax",
+      "display_name": "MiniMax",
+      "base_url": "https://api.minimax.io/anthropic",
+      "protocol_adapter_id": "legacy-claude-messages",
+      "extra_protocol_adapters": [{"id": "minimax-media", "credential": {"kind": "bearer"}}],
+      "state_namespace": "minimax",
+      "discovery_behavior_id": "standard-models",
+      "provider_rules_id": "minimax",
+      "credential": { "kind": "named_header", "header_name": "x-api-key" },
+      "connection": {
+        "region": {
+          "mode": "optional",
+          "default_value": "global",
+          "allowed_values": ["china", "global"]
+        },
+        "workspace": { "mode": "unsupported" },
+        "account": { "mode": "unsupported" },
+        "region_base_urls": {
+          "china": "https://api.minimax.cn/anthropic",
+          "global": "https://api.minimax.io/anthropic"
+        }
+      },
+      "ui_hints": {
+        "credential": {
+          "kind": "named_header",
+          "header_name": "x-api-key",
+          "required": true,
+          "secret": true
+        },
+        "instance_fields": {
+          "region": {
+            "mode": "required",
+            "allowed_values": ["china", "global"]
+          },
+          "workspace": { "mode": "unsupported" },
+          "account": { "mode": "unsupported" }
+        },
+        "access_endpoints": {
+          "china": {
+            "label": "China",
+            "description": "Use API Keys created on the MiniMax China platform. China and global API Keys are not interchangeable."
+          },
+          "global": {
+            "label": "Global",
+            "description": "Use API Keys created on platform.minimax.io. China and global API Keys are not interchangeable."
+          }
+        },
+        "selectable_inventory_models": [
+          {"id": "asr-1.0", "label": "MiniMax Speech Recognition 1.0"},
+          {"id": "speech-2.8-hd", "label": "MiniMax Speech 2.8 HD"},
+          {"id": "speech-2.8-turbo", "label": "MiniMax Speech 2.8 Turbo"},
+          {"id": "image-01", "label": "MiniMax Image 01"},
+          {"id": "MiniMax-H3", "label": "MiniMax H3"},
+          {"id": "MiniMax-H3-Max", "label": "MiniMax H3 Max"}
+        ]
+      }
+    }
+  ]
+}

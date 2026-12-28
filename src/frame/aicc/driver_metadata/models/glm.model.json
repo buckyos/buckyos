@@ -1,0 +1,920 @@
+{
+  "format": "buckyos.aicc.model-driver-catalog",
+  "schema_version": 2,
+  "schema_revision": 0,
+  "model_driver_id": "glm",
+  "required_features": [],
+  "models": [
+    {
+      "id": "glm-5v-turbo",
+      "parameter_scale": "turbo",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 200000,
+        "max_output_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "vision": true
+      },
+      "llm": {
+        "spec": "glm-vision-code",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking", "none"],
+        "stability": "stable",
+        "weight": 50
+      }
+    },
+    {
+      "id": "glm-ocr",
+      "api_types": ["vision.ocr"],
+      "logical_mounts": ["vision.ocr.glm", "vision.ocr.{model}"],
+      "capabilities": {
+        "streaming": true,
+        "vision": true
+      }
+    },
+    {
+      "id": "glm-4.1v-thinking-flashx",
+      "parameter_scale": "flashx",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 65536,
+        "max_output_tokens": 16384,
+        "streaming": true,
+        "reasoning": true,
+        "vision": true
+      },
+      "llm": {
+        "spec": "glm-vision-flashx",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking"],
+        "stability": "stable",
+        "weight": 41
+      }
+    },
+    {
+      "id": "glm-4.1v-thinking-flash",
+      "parameter_scale": "flash",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 65536,
+        "max_output_tokens": 32768,
+        "streaming": true,
+        "reasoning": true,
+        "vision": true
+      },
+      "llm": {
+        "spec": "glm-vision-flash",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking"],
+        "stability": "stable",
+        "weight": 41
+      }
+    },
+    {
+      "id": "glm-4v-flash",
+      "parameter_scale": "flash",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 16384,
+        "max_output_tokens": 1024,
+        "streaming": true,
+        "vision": true
+      },
+      "llm": {
+        "spec": "glm-vision-flash",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "glm-4-long",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "streaming": true,
+        "tool_call": true,
+        "max_output_tokens": 4096
+      },
+      "llm": {
+        "spec": "glm-long",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "glm-4-flashx-250414",
+      "parameter_scale": "flashx",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "max_output_tokens": 16384
+      },
+      "llm": {
+        "spec": "glm-flashx",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "glm-4-flash-250414",
+      "parameter_scale": "flash",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "max_output_tokens": 32768
+      },
+      "llm": {
+        "spec": "glm-flash",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "charglm-4",
+      "api_types": ["llm"],
+      "capabilities": {
+        "streaming": true
+      },
+      "llm": {
+        "spec": "glm-character",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "emohaa",
+      "api_types": ["llm"],
+      "capabilities": {
+        "streaming": true
+      },
+      "llm": {
+        "spec": "glm-emohaa",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 1
+      }
+    },
+    {
+      "id": "codegeex-4",
+      "api_types": ["llm"],
+      "capabilities": {
+        "streaming": true,
+        "max_context_tokens": 131072,
+        "max_output_tokens": 32768
+      },
+      "llm": {
+        "spec": "glm-code",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "glm-image",
+      "api_types": ["image.txt2img"],
+      "logical_mounts": ["image.txt2img", "image.txt2img.glm", "image.txt2img.{model}"],
+      "capabilities": {
+        "image_generation": true
+      }
+    },
+    {
+      "id": "cogview-4-250304",
+      "api_types": ["image.txt2img"],
+      "logical_mounts": ["image.txt2img", "image.txt2img.glm", "image.txt2img.{model}"],
+      "capabilities": {
+        "image_generation": true
+      }
+    },
+    {
+      "id": "cogview-4",
+      "api_types": ["image.txt2img"],
+      "logical_mounts": ["image.txt2img", "image.txt2img.glm", "image.txt2img.{model}"],
+      "capabilities": {
+        "image_generation": true
+      }
+    },
+    {
+      "id": "cogview-3-flash",
+      "parameter_scale": "flash",
+      "api_types": ["image.txt2img"],
+      "logical_mounts": ["image.txt2img", "image.txt2img.glm", "image.txt2img.{model}"],
+      "capabilities": {
+        "image_generation": true
+      }
+    },
+    {
+      "id": "glm-asr-2512",
+      "api_types": ["audio.asr"],
+      "logical_mounts": ["audio.asr", "audio.asr.glm", "audio.asr.{model}"]
+    },
+    {
+      "id": "glm-tts",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts", "audio.tts.glm", "audio.tts.{model}"],
+      "canonical_fields": {
+        "/voice": {
+          "converter": "glm_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "embedding-3",
+      "api_types": ["embedding.text"],
+      "logical_mounts": ["embedding.text", "embedding.text.glm", "embedding.text.{model}"],
+      "capabilities": {
+        "max_context_tokens": 8192
+      }
+    },
+    {
+      "id": "embedding-2",
+      "api_types": ["embedding.text"],
+      "logical_mounts": ["embedding.text", "embedding.text.glm", "embedding.text.{model}"],
+      "capabilities": {
+        "max_context_tokens": 8192
+      }
+    },
+    {
+      "id": "cogvideox-3",
+      "api_types": ["video.generate"],
+      "logical_mounts": ["video.generate.glm", "video.generate.{model}"],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "keyframes": {"positions": ["start", "end"]},
+          "output": {
+            "durations": {"values": [5, 10]},
+            "aspect_ratios": ["16:9", "9:16", "1:1"],
+            "sizes": ["1280x720", "720x1280", "1024x1024", "1920x1080", "1080x1920", "3840x2160"],
+            "fps": [30, 60],
+            "audio": "optional",
+            "media_types": ["video/mp4"]
+          }
+        }
+      }
+    },
+    {
+      "id": "cogvideox-flash",
+      "parameter_scale": "flash",
+      "api_types": ["video.generate"],
+      "logical_mounts": ["video.generate.glm", "video.generate.{model}"],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "keyframes": {"positions": ["start"]},
+          "output": {
+            "durations": {"values": [5, 10]},
+            "aspect_ratios": ["16:9", "9:16", "1:1"],
+            "sizes": ["1280x720", "720x1280", "1024x1024", "1920x1080", "1080x1920"],
+            "fps": [30, 60],
+            "audio": "optional",
+            "media_types": ["video/mp4"]
+          }
+        }
+      }
+    },
+    {
+      "id": "viduq1-text",
+      "api_types": ["video.generate"],
+      "logical_mounts": ["video.generate.glm", "video.generate.{model}"],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": false,
+          "text_to_video": true,
+          "output": {"audio": "unknown", "media_types": ["video/mp4"]}
+        }
+      }
+    },
+    {
+      "id": "viduq1-image",
+      "api_types": ["video.generate"],
+      "logical_mounts": ["video.generate.vidu", "video.generate.glm", "video.generate.{model}"],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": false,
+          "text_to_video": false,
+          "keyframes": {"positions": ["start"]},
+          "output": {"audio": "unknown", "media_types": ["video/mp4"]}
+        }
+      }
+    },
+    {
+      "id": "viduq1-start-end",
+      "api_types": ["video.generate"],
+      "logical_mounts": ["video.generate.vidu", "video.generate.glm", "video.generate.{model}"],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": false,
+          "text_to_video": false,
+          "keyframes": {"positions": ["start", "end"], "require_all": true},
+          "output": {"audio": "unknown", "media_types": ["video/mp4"]}
+        }
+      }
+    },
+    {
+      "id": "vidu2-image",
+      "api_types": ["video.generate"],
+      "logical_mounts": ["video.generate.vidu", "video.generate.glm", "video.generate.{model}"],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": false,
+          "text_to_video": false,
+          "keyframes": {"positions": ["start"]},
+          "output": {"audio": "unknown", "media_types": ["video/mp4"]}
+        }
+      }
+    },
+    {
+      "id": "vidu2-start-end",
+      "api_types": ["video.generate"],
+      "logical_mounts": ["video.generate.vidu", "video.generate.glm", "video.generate.{model}"],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": false,
+          "text_to_video": false,
+          "keyframes": {"positions": ["start", "end"], "require_all": true},
+          "output": {"audio": "unknown", "media_types": ["video/mp4"]}
+        }
+      }
+    },
+    {
+      "id": "vidu2-reference",
+      "api_types": ["video.generate"],
+      "logical_mounts": ["video.generate.vidu", "video.generate.glm", "video.generate.{model}"],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": false,
+          "text_to_video": false,
+          "references": {"image": {"max": 3}},
+          "output": {"audio": "unknown", "media_types": ["video/mp4"]}
+        }
+      }
+    },
+    {
+      "id": "glm-5.1",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_output_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "max_context_tokens": 202752
+      },
+      "llm": {
+        "spec": "glm-standard",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking", "none"],
+        "stability": "stable",
+        "weight": 51
+      }
+    },
+    {
+      "id": "glm-5.3",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "glm-standard",
+        "effort": "max",
+        "default_effort": "max",
+        "supported_efforts": ["low", "high", "max"],
+        "stability": "stable",
+        "weight": 53
+      }
+    },
+    {
+      "id": "glm-5.3-flash",
+      "parameter_scale": "320B",
+      "api_types": [
+        "llm",
+        "vision.ocr",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "vision": true,
+        "active_parameters": 18000000000,
+        "thinking_required": true
+      },
+      "llm": {
+        "spec": "glm-flash",
+        "effort": "max",
+        "default_effort": "max",
+        "supported_efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "stability": "stable",
+        "weight": 53
+      }
+    },
+    {
+      "id": "glm-5.2",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "glm-standard",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["thinking", "none", "max", "high"],
+        "stability": "stable",
+        "weight": 52
+      }
+    },
+    {
+      "id": "glm-5-turbo",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_output_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "max_context_tokens": 200000
+      },
+      "llm": {
+        "spec": "glm-turbo",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking", "none"],
+        "stability": "stable",
+        "weight": 50
+      }
+    },
+    {
+      "id": "glm-5",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_output_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "max_context_tokens": 202752
+      },
+      "llm": {
+        "spec": "glm-standard",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking", "none"],
+        "stability": "stable",
+        "weight": 50
+      }
+    },
+    {
+      "id": "glm-4.7",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_output_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "max_context_tokens": 202752
+      },
+      "llm": {
+        "spec": "glm-standard",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking"],
+        "stability": "stable",
+        "weight": 47
+      }
+    },
+    {
+      "id": "glm-4.7-flash",
+      "parameter_scale": "flash",
+      "api_types": ["llm"],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "max_context_tokens": 202752,
+        "max_output_tokens": 131072
+      },
+      "llm": {
+        "spec": "glm-flash",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking"],
+        "stability": "stable",
+        "weight": 47
+      }
+    },
+    {
+      "id": "glm-4.7-flashx",
+      "parameter_scale": "flashx",
+      "api_types": ["llm"],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "max_context_tokens": 200000,
+        "max_output_tokens": 131072
+      },
+      "llm": {
+        "spec": "glm-flashx",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking"],
+        "stability": "stable",
+        "weight": 47
+      }
+    },
+    {
+      "id": "glm-4.6",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_output_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "max_context_tokens": 202752
+      },
+      "llm": {
+        "spec": "glm-standard",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking", "none"],
+        "stability": "stable",
+        "weight": 46
+      }
+    },
+    {
+      "id": "glm-4.6v",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "max_output_tokens": 32768,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "vision": true
+      },
+      "llm": {
+        "spec": "glm-vision",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking", "none"],
+        "stability": "stable",
+        "weight": 46
+      }
+    },
+    {
+      "id": "glm-4.6v-flash",
+      "parameter_scale": "flash",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "max_output_tokens": 32768,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "vision": true
+      },
+      "llm": {
+        "spec": "glm-vision-flash",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking", "none"],
+        "stability": "stable",
+        "weight": 46
+      }
+    },
+    {
+      "id": "glm-4.6v-flashx",
+      "parameter_scale": "flashx",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "max_output_tokens": 32768,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "vision": true
+      },
+      "llm": {
+        "spec": "glm-vision-flashx",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking", "none"],
+        "stability": "stable",
+        "weight": 46
+      }
+    },
+    {
+      "id": "glm-4.5",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "max_output_tokens": 98304,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "glm-standard",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking", "none"],
+        "stability": "stable",
+        "weight": 45
+      }
+    },
+    {
+      "id": "glm-4.5-x",
+      "parameter_scale": "x",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "max_output_tokens": 98304,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "glm-x",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking", "none"],
+        "stability": "stable",
+        "weight": 45
+      }
+    },
+    {
+      "id": "glm-4.5-air",
+      "parameter_scale": "air",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "max_output_tokens": 98304,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "glm-air",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking"],
+        "stability": "stable",
+        "weight": 45
+      }
+    },
+    {
+      "id": "glm-4.5-airx",
+      "parameter_scale": "airx",
+      "api_types": ["llm"],
+      "capabilities": {
+        "max_context_tokens": 131072,
+        "max_output_tokens": 98304,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true
+      },
+      "llm": {
+        "spec": "glm-airx",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking"],
+        "stability": "stable",
+        "weight": 45
+      }
+    },
+    {
+      "id": "glm-4.5v",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "max_context_tokens": 65536,
+        "max_output_tokens": 16384,
+        "streaming": true,
+        "tool_call": true,
+        "reasoning": true,
+        "vision": true
+      },
+      "llm": {
+        "spec": "glm-vision",
+        "effort": "thinking",
+        "default_effort": "thinking",
+        "supported_efforts": ["thinking"],
+        "stability": "stable",
+        "weight": 45
+      }
+    },
+    {
+      "id": "glm-4-32b-0414-128k",
+      "parameter_scale": "32b",
+      "api_types": ["llm"],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "max_context_tokens": 131072
+      },
+      "llm": {
+        "spec": "glm-dense-32b",
+        "effort": "native",
+        "default_effort": "native",
+        "supported_efforts": ["native"],
+        "stability": "stable",
+        "weight": 40
+      }
+    },
+    {
+      "id": "glm-5.3-flashx",
+      "parameter_scale": "320B",
+      "api_types": [
+        "llm",
+        "vision.ocr",
+        "vision.caption"
+      ],
+      "capabilities": {
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 131072,
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "reasoning": true,
+        "vision": true,
+        "active_parameters": 18000000000,
+        "thinking_required": true
+      },
+      "llm": {
+        "spec": "glm-flashx",
+        "effort": "max",
+        "default_effort": "max",
+        "supported_efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "stability": "stable",
+        "weight": 53
+      }
+    }
+  ],
+  "patterns": [],
+  "defaults": {},
+  "specs": [
+    {
+      "id": "glm-air",
+      "direct_only": true
+    },
+    {
+      "id": "glm-airx",
+      "direct_only": true
+    },
+    {
+      "id": "glm-character",
+      "direct_only": true
+    },
+    {
+      "id": "glm-code",
+      "direct_only": true
+    },
+    {
+      "id": "glm-dense-32b",
+      "direct_only": true
+    },
+    {
+      "id": "glm-emohaa",
+      "direct_only": true
+    },
+    {
+      "id": "glm-flash"
+    },
+    {
+      "id": "glm-flashx",
+      "direct_only": true
+    },
+    {
+      "id": "glm-long",
+      "direct_only": true
+    },
+    {
+      "id": "glm-standard"
+    },
+    {
+      "id": "glm-turbo",
+      "direct_only": true
+    },
+    {
+      "id": "glm-vision"
+    },
+    {
+      "id": "glm-vision-code"
+    },
+    {
+      "id": "glm-vision-flash"
+    },
+    {
+      "id": "glm-vision-flashx",
+      "direct_only": true
+    },
+    {
+      "id": "glm-x",
+      "direct_only": true
+    }
+  ],
+  "price_groups": [
+    {"id": "character", "base": {"model": "glm-tts", "dimension": "amount"}},
+    {"id": "request", "base": {"model": "cogvideox-3", "dimension": "amount"}},
+    {"id": "token", "base": {"model": "glm-4.6", "dimension": "input_token"}}
+  ],
+  "relative_pricing": [
+    {"id": "charglm-4", "group": "token", "input_token": 0.5, "output_token": 0.5},
+    {"id": "codegeex-4", "group": "token", "input_token": 0.05, "output_token": 0.05},
+    {"id": "cogvideox-3", "group": "request", "unit": "request", "amount": 1.0},
+    {"id": "cogvideox-flash", "group": "request", "unit": "request", "amount": 0.0},
+    {"id": "cogview-3-flash", "group": "request", "unit": "request", "amount": 0.0},
+    {"id": "cogview-4", "group": "request", "unit": "request", "amount": 0.06},
+    {"id": "cogview-4-250304", "group": "request", "unit": "request", "amount": 0.06},
+    {"id": "embedding-2", "group": "token", "input_token": 0.25},
+    {"id": "embedding-3", "group": "token", "input_token": 0.25},
+    {"id": "emohaa", "group": "token", "input_token": 7.5, "output_token": 7.5},
+    {"id": "glm-4-flash-250414", "group": "token", "input_token": 0.0, "output_token": 0.0},
+    {"id": "glm-4-flashx-250414", "group": "token", "input_token": 0.05, "output_token": 0.05, "cache_input_token": 0.025},
+    {"id": "glm-4-long", "group": "token", "input_token": 0.5, "output_token": 0.5, "cache_input_token": 0.25},
+    {"id": "glm-4.1v-thinking-flash", "group": "token", "input_token": 0.0, "output_token": 0.0},
+    {"id": "glm-4.1v-thinking-flashx", "group": "token", "input_token": 1.0, "output_token": 1.0},
+    {"id": "glm-4.5", "group": "token", "input_token": 1.0, "output_token": 4.0, "cache_input_token": 0.2},
+    {"id": "glm-4.5-air", "group": "token", "input_token": 0.4, "output_token": 3.0, "cache_input_token": 0.08, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.08, "input_token": 0.4, "output_token": 3.0, "up_to": 32768}, {"cache_input_token": 0.12, "input_token": 0.6, "output_token": 4.0}]}},
+    {"id": "glm-4.5-airx", "group": "token", "input_token": 2.0, "output_token": 6.0, "cache_input_token": 0.4},
+    {"id": "glm-4.5-x", "group": "token", "input_token": 4.0, "output_token": 8.0, "cache_input_token": 0.8},
+    {"id": "glm-4.5v", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.2, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.2, "input_token": 1.0, "output_token": 3.0, "up_to": 32768}, {"cache_input_token": 0.4, "input_token": 2.0, "output_token": 6.0}]}},
+    {"id": "glm-4.6", "group": "token", "input_token": 1.0, "output_token": 4.0, "cache_input_token": 0.2},
+    {"id": "glm-4.6v", "group": "token", "input_token": 0.5, "output_token": 1.5, "cache_input_token": 0.1, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.1, "input_token": 0.5, "output_token": 1.5, "up_to": 32768}, {"cache_input_token": 0.2, "input_token": 1.0, "output_token": 3.0}]}},
+    {"id": "glm-4.6v-flash", "group": "token", "input_token": 0.0, "output_token": 0.0, "cache_input_token": 0.0},
+    {"id": "glm-4.6v-flashx", "group": "token", "input_token": 0.075, "output_token": 0.75, "cache_input_token": 0.015, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.015, "input_token": 0.075, "output_token": 0.75, "up_to": 32768}, {"cache_input_token": 0.015, "input_token": 0.15, "output_token": 1.5}]}},
+    {"id": "glm-4.7", "group": "token", "input_token": 1.5, "output_token": 7.0, "cache_input_token": 0.3, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.3, "input_token": 1.5, "output_token": 7.0, "up_to": 32768}, {"cache_input_token": 0.4, "input_token": 2.0, "output_token": 8.0}]}},
+    {"id": "glm-4.7-flash", "group": "token", "input_token": 0.0, "output_token": 0.0, "cache_input_token": 0.0},
+    {"id": "glm-4.7-flashx", "group": "token", "input_token": 0.25, "output_token": 1.5, "cache_input_token": 0.05},
+    {"id": "glm-4v-flash", "group": "token", "input_token": 0.0, "output_token": 0.0},
+    {"id": "glm-5", "group": "token", "input_token": 2.0, "output_token": 9.0, "cache_input_token": 0.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.5, "input_token": 2.0, "output_token": 9.0, "up_to": 32768}, {"cache_input_token": 0.75, "input_token": 3.0, "output_token": 11.0}]}},
+    {"id": "glm-5-turbo", "group": "token", "input_token": 2.5, "output_token": 11.0, "cache_input_token": 0.6, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.6, "input_token": 2.5, "output_token": 11.0, "up_to": 32768}, {"cache_input_token": 0.9, "input_token": 3.5, "output_token": 13.0}]}},
+    {"id": "glm-5.1", "group": "token", "input_token": 3.0, "output_token": 12.0, "cache_input_token": 0.65, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.65, "input_token": 3.0, "output_token": 12.0, "up_to": 32768}, {"cache_input_token": 1.0, "input_token": 4.0, "output_token": 14.0}]}},
+    {"id": "glm-5.2", "group": "token", "input_token": 4.0, "output_token": 14.0, "cache_input_token": 1.0},
+    {"id": "glm-5.3", "group": "token", "input_token": 4.0, "output_token": 14.0, "cache_input_token": 1.0},
+    {"id": "glm-5.3-flash", "group": "token", "input_token": 0.4, "output_token": 1.4, "cache_input_token": 0.115},
+    {"id": "glm-5.3-flashx", "group": "token", "input_token": 1.0, "output_token": 3.5, "cache_input_token": 0.25},
+    {"id": "glm-5v-turbo", "group": "token", "input_token": 2.5, "output_token": 11.0, "cache_input_token": 0.6, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"cache_input_token": 0.6, "input_token": 2.5, "output_token": 11.0, "up_to": 32768}, {"cache_input_token": 0.9, "input_token": 3.5, "output_token": 13.0}]}},
+    {"id": "glm-asr-2512", "group": "token", "input_token": 8.0, "output_token": 0.0, "audio_input_token": 8.0},
+    {"id": "glm-image", "group": "request", "unit": "request", "amount": 0.1},
+    {"id": "glm-ocr", "group": "token", "input_token": 0.1, "output_token": 0.1},
+    {"id": "glm-tts", "group": "character", "unit": "character", "amount": 1.0},
+    {"id": "vidu2-image", "group": "request", "unit": "request", "amount": 1.25},
+    {"id": "vidu2-reference", "group": "request", "unit": "request", "amount": 2.5},
+    {"id": "vidu2-start-end", "group": "request", "unit": "request", "amount": 1.25},
+    {"id": "viduq1-image", "group": "request", "unit": "request", "amount": 2.5},
+    {"id": "viduq1-start-end", "group": "request", "unit": "request", "amount": 2.5},
+    {"id": "viduq1-text", "group": "request", "unit": "request", "amount": 2.5}
+  ]
+}

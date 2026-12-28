@@ -64,12 +64,17 @@ type TaskRecord = {
   message?: string | null;
   updated_at?: number;
   data?: {
-    aicc?: {
+    request?: {
       external_task_id?: string;
-      output?: JsonValue;
-      error?: JsonValue;
+    };
+    progress?: {
       status?: string;
     };
+    result?: {
+      output?: JsonValue;
+      provider_output?: JsonValue;
+    };
+    error?: JsonValue;
   };
 };
 
@@ -234,9 +239,11 @@ type CaseResult =
     reportDir: string;
   };
 
-const AICC_MODEL_ALIAS = getEnv("AICC_MODEL_ALIAS") ?? "llm.plan";
+const AICC_MODEL_ALIAS = getEnv("AICC_MODEL_ALIAS") ?? "llm.vision";
 const AICC_TEST_INPUT = getEnv("AICC_TEST_INPUT") ??
-  "今天天气如何，我在sanjose";
+  "Describe the main subject in this image in one sentence.";
+const AICC_TEST_IMAGE_URL = getEnv("AICC_TEST_IMAGE_URL") ??
+  "https://www.gstatic.com/webp/gallery/1.jpg";
 const AICC_WAIT_TIMEOUT_MS = Number(
   getEnv("AICC_WAIT_TIMEOUT_MS") ?? "90000",
 );
@@ -253,6 +260,11 @@ const videoResource: ResourceRef = {
   url: AICC_TEST_VIDEO_URL,
   mime_hint: "video/mp4",
 };
+const imageResource: ResourceRef = {
+  kind: "url",
+  url: AICC_TEST_IMAGE_URL,
+  mime_hint: "image/jpeg",
+};
 const audioResource: ResourceRef = AICC_TEST_AUDIO_BASE64
   ? {
     kind: "base64",
@@ -266,7 +278,7 @@ const audioResource: ResourceRef = AICC_TEST_AUDIO_BASE64
   };
 const allCases: SmokeCase[] = [
   {
-    method: "image.txt2img",
+    method: "images.generate",
     capability: "image",
     check: "artifact",
     capturesGeneratedImage: true,
@@ -280,38 +292,22 @@ const allCases: SmokeCase[] = [
     }),
   },
   {
-    method: "llm.chat",
+    method: "chat.completions.create",
     capability: "llm",
     defaultAlias: AICC_MODEL_ALIAS,
     check: "text",
-    requirements: { must_features: ["web_search"] },
+    requirements: { vision: true },
     buildPayload: () => ({
       input_json: {
         messages: [{
           role: "user",
-          content: [{ type: "text", text: AICC_TEST_INPUT }],
+          content: [
+            { type: "text", text: AICC_TEST_INPUT },
+            { type: "image", source: imageResource },
+          ],
         }],
         temperature: 0.2,
-        max_output_tokens: 2560,
-      },
-    }),
-  },
-  {
-    method: "llm.completion",
-    capability: "llm",
-    defaultAlias: AICC_MODEL_ALIAS,
-    check: "text",
-    buildPayload: () => ({
-      input_json: {
-        messages: [{
-          role: "user",
-          content: [{
-            type: "text",
-            text: `${AICC_TEST_INPUT}\n请用一句话回答。`,
-          }],
-        }],
-        temperature: 0.2,
-        max_output_tokens: 512,
+        max_output_tokens: 256,
       },
     }),
   },
@@ -486,7 +482,7 @@ const allCases: SmokeCase[] = [
     }),
   },
   {
-    method: "video.txt2video",
+    method: "video.generate",
     capability: "video",
     check: "video",
     returnsUnstructuredData: true,
@@ -497,20 +493,22 @@ const allCases: SmokeCase[] = [
     }),
   },
   {
-    method: "video.img2video",
+    // The same method with the generated image as its first frame.
+    method: "video.generate",
     capability: "video",
     check: "video",
     returnsUnstructuredData: true,
     requiresGeneratedImage: true,
     buildPayload: (_runId, context) => ({
       input_json: {
-        prompt: "Animate the source image with a subtle camera move.",
+        prompt: "Animate @{first} with a subtle camera move.",
+        conditions: [{ type: "keyframe", id: "first", position: "start" }],
       },
-      resources: [requireGeneratedImage(context, "video.img2video")],
+      resources: [requireGeneratedImage(context, "video.generate")],
     }),
   },
   {
-    method: "video.video2video",
+    method: "video.edit",
     capability: "video",
     check: "video",
     returnsUnstructuredData: true,
@@ -1103,11 +1101,11 @@ async function saveArtifacts(
 }
 
 function extractTaskResponse(task: TaskRecord): AiResponse | null {
-  return asAiResponse(task.data?.aicc?.output ?? null);
+  return asAiResponse(task.data?.result?.output ?? null);
 }
 
 function extractTaskError(task: TaskRecord): unknown {
-  return task.data?.aicc?.error ?? task.message ?? null;
+  return task.data?.error ?? task.message ?? null;
 }
 
 function isSkippableError(message: string): boolean {
@@ -1143,7 +1141,7 @@ async function findTaskByExternalId(
       (left, right) => (right.updated_at ?? 0) - (left.updated_at ?? 0),
     );
     const matched = tasks.find(
-      (task) => task.data?.aicc?.external_task_id === externalTaskId,
+      (task) => task.data?.request?.external_task_id === externalTaskId,
     );
     if (matched) {
       return matched;
@@ -1224,8 +1222,15 @@ async function loadModelEntries(
   }
 }
 
+function apiTypeForMethod(method: string): string {
+  if (method === "chat.completions.create") return "llm";
+  if (method === "images.generate") return "image.txt2img";
+  return method;
+}
+
 function supportsApiType(model: ModelEntry, method: string): boolean {
-  return Array.isArray(model.api_types) && model.api_types.includes(method);
+  return Array.isArray(model.api_types) &&
+    model.api_types.includes(apiTypeForMethod(method));
 }
 
 function selectModelAlias(
@@ -1250,19 +1255,20 @@ function selectModelAlias(
     return { modelAlias: testCase.method, supported: false };
   }
 
+  const logicalModel = apiTypeForMethod(testCase.method);
   const mounts = supportedModels.flatMap((model) => model.logical_mounts ?? []);
-  const exactMount = mounts.find((mount) => mount === testCase.method);
+  const exactMount = mounts.find((mount) => mount === logicalModel);
   if (exactMount) {
     return { modelAlias: exactMount, supported: true };
   }
   const defaultMount = mounts.find((mount) =>
-    mount === `${testCase.method}.default`
+    mount === `${logicalModel}.default`
   );
   if (defaultMount) {
     return { modelAlias: defaultMount, supported: true };
   }
   const prefixedMount = mounts.find((mount) =>
-    mount.startsWith(`${testCase.method}.`)
+    mount.startsWith(`${logicalModel}.`)
   );
   if (prefixedMount) {
     return { modelAlias: prefixedMount, supported: true };
@@ -1299,6 +1305,34 @@ async function buildMethodPayload(
   const payload = testCase.returnsUnstructuredData
     ? requestNamedObjectOutput(basePayload)
     : basePayload;
+  const input = payload.input_json ?? {};
+  if (testCase.method === "chat.completions.create") {
+    return {
+      exact_model: modelAlias,
+      messages: input.messages ?? [],
+      tools: input.tool_specs ?? [],
+      response_format: input.response_format,
+      temperature: input.temperature ?? payload.options?.temperature,
+      max_output_tokens: input.max_output_tokens ??
+        payload.options?.max_output_tokens,
+      idempotency_key: runId,
+    };
+  }
+  if (testCase.method === "images.generate") {
+    return {
+      exact_model: modelAlias,
+      prompt: input.prompt,
+      negative_prompt: input.negative_prompt,
+      n: input.n,
+      aspect_ratio: input.aspect_ratio,
+      size: input.size,
+      quality: input.quality,
+      style: input.style,
+      seed: input.seed,
+      output: input.output,
+      idempotency_key: runId,
+    };
+  }
   return {
     capability: testCase.capability,
     model: { alias: modelAlias },
@@ -1366,6 +1400,65 @@ function assertAiResponse(
       `${testCase.method}: expected video operation ref, artifact, or extra`,
     );
   }
+}
+
+function normalizeMethodResponse(
+  method: string,
+  raw: Record<string, unknown>,
+): AiccMethodResponse {
+  if (method === "chat.completions.create") {
+    return {
+      task_id: String(raw.task_id ?? ""),
+      status: raw.status as AiccMethodResponse["status"],
+      event_ref: typeof raw.event_ref === "string" ? raw.event_ref : null,
+      result: raw.message
+        ? {
+          message: raw.message as AiMessage,
+          usage: raw.usage as JsonValue,
+          cost: raw.cost as JsonValue,
+          finish_reason: typeof raw.finish_reason === "string"
+            ? raw.finish_reason
+            : null,
+          provider_task_ref: typeof raw.provider_task_ref === "string"
+            ? raw.provider_task_ref
+            : null,
+          extra: raw.route_trace
+            ? { route_trace: raw.route_trace as JsonValue }
+            : null,
+        }
+        : null,
+    };
+  }
+  if (method === "images.generate") {
+    const artifacts = Array.isArray(raw.artifacts)
+      ? raw.artifacts as AiArtifact[]
+      : [];
+    return {
+      task_id: String(raw.task_id ?? ""),
+      status: raw.status as AiccMethodResponse["status"],
+      event_ref: typeof raw.event_ref === "string" ? raw.event_ref : null,
+      result: artifacts.length > 0
+        ? {
+          message: {
+            role: "assistant",
+            content: artifacts.map((artifact) => ({
+              type: "image",
+              source: artifact.resource,
+            })),
+          },
+          usage: raw.usage as JsonValue,
+          cost: raw.cost as JsonValue,
+          provider_task_ref: typeof raw.provider_task_ref === "string"
+            ? raw.provider_task_ref
+            : null,
+          extra: raw.route_trace
+            ? { route_trace: raw.route_trace as JsonValue }
+            : null,
+        }
+        : null,
+    };
+  }
+  return raw as AiccMethodResponse;
 }
 
 async function runCase(args: {
@@ -1455,10 +1548,11 @@ async function runCase(args: {
 
   let response: AiccMethodResponse;
   try {
-    response = await aiccRpc.call(
+    const raw = await aiccRpc.call(
       testCase.method,
       requestPayload,
-    ) as AiccMethodResponse;
+    ) as Record<string, unknown>;
+    response = normalizeMethodResponse(testCase.method, raw);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (isSkippableError(message)) {
@@ -1625,7 +1719,7 @@ async function runCase(args: {
         status: "failed",
         task_id: response.task_id,
         error: message,
-        task_output: finalTask.data?.aicc?.output ?? null,
+        task_output: finalTask.data?.result?.output ?? null,
       });
       return {
         status: "failed",
@@ -1744,10 +1838,10 @@ function selectedCases(): SmokeCase[] {
   );
   if (
     needsGeneratedImage &&
-    !cases.some((testCase) => testCase.method === "image.txt2img")
+    !cases.some((testCase) => testCase.method === "images.generate")
   ) {
     const generator = allCases.find((testCase) =>
-      testCase.method === "image.txt2img"
+      testCase.method === "images.generate"
     );
     return generator ? [generator, ...cases] : cases;
   }
@@ -1839,6 +1933,7 @@ async function main(): Promise<void> {
   console.log(`Run ID: ${runId}`);
   console.log(`Cases: ${cases.length}`);
   console.log(`Report Dir: ${reportRoot}`);
+  console.log(`Image URL: ${AICC_TEST_IMAGE_URL}`);
   console.log(`Video URL: ${AICC_TEST_VIDEO_URL}`);
   console.log(
     `Audio URL: ${AICC_TEST_AUDIO_BASE64 ? "<base64>" : AICC_TEST_AUDIO_URL}`,

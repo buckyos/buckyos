@@ -1,0 +1,109 @@
+{
+  "description": "Goal g (agent_root/state/goals/<goal_id>/) with its epoch-1 Goal Session between Activations (waiting for an event). Activation 1 consumed a scheduled run opportunity and the end of the Goal's Work, its Turn close is committed in state.json (state.goal), but the Goal State and the Activation record are not written back to the Goal yet.",
+  "generated_by": "libopendan examples/fixtures.rs",
+  "next": {
+    "action": "publish_goal_state_and_append_activation_without_inference",
+    "activation": {
+      "decision": "no_action",
+      "epoch": 1,
+      "outcome": "completed",
+      "reasons": [
+        "scheduled",
+        "child"
+      ],
+      "seq": 1,
+      "works_absorbed": [
+        "work-20261126-2"
+      ]
+    },
+    "goal_state": {
+      "absorbed": [
+        "work-20261126-2"
+      ],
+      "activations": 1,
+      "distance": "TODO.md has no finished items left"
+    },
+    "goal_state_rev": 3,
+    "llm_calls": 0,
+    "session": {
+      "finished": false,
+      "needs_input": false,
+      "run_state": "waiting"
+    }
+  },
+  "scenario": "goal_session",
+  "sessions": [
+    {
+      "goal": {
+        "activation_open": false,
+        "epoch": 1,
+        "goal_id": "g-k9ed545152f8cdfcc3d3f30bc",
+        "needs_input": false,
+        "published_rev": 1,
+        "state_rev": 3,
+        "unwritten": [
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "live_run": null,
+      "runs_on_disk": [
+        "20261126-223552-700e07"
+      ],
+      "session_id": "goal-20261126-1",
+      "state": {
+        "acceptance": "n/a",
+        "inputs": {
+          "q": {
+            "acked_index": 1
+          }
+        },
+        "last_run": "20261126-223552-700e07",
+        "open_turn": null,
+        "outcome": null,
+        "process_stack": [],
+        "rev": 6,
+        "run_state": "waiting",
+        "turn_seq": 1,
+        "turns_completed": 1
+      },
+      "worklog": {
+        "committed_bytes": 5799,
+        "committed_seq": 8,
+        "file_bytes": 5799,
+        "uncommitted_tail": false
+      }
+    },
+    {
+      "live_run": null,
+      "runs_on_disk": [
+        "20261126-223552-73cbdb"
+      ],
+      "session_id": "work-20261126-2",
+      "state": {
+        "acceptance": "pending",
+        "inputs": {
+          "_bootstrap": {
+            "acked_index": 1
+          }
+        },
+        "last_run": "20261126-223552-73cbdb",
+        "open_turn": null,
+        "outcome": "failed",
+        "process_stack": [],
+        "rev": 5,
+        "run_state": "finished",
+        "turn_seq": 1,
+        "turns_completed": 0
+      },
+      "worklog": {
+        "committed_bytes": 2384,
+        "committed_seq": 10,
+        "file_bytes": 2384,
+        "uncommitted_tail": false
+      }
+    }
+  ]
+}

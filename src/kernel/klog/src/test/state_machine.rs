@@ -133,6 +133,35 @@ async fn test_state_store_manager_request_id_dedup() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn delayed_snapshot_cleanup_preserves_newer_snapshots() -> anyhow::Result<()> {
+    let root = unique_test_path("delayed_snapshot_cleanup");
+    let manager = SnapshotManager::new(root.clone());
+    let snapshots = root.join("snapshots");
+    let files: Vec<_> = [
+        "snapshot_100_T1-N1_1",
+        "snapshot_100_T1-N1_2",
+        "snapshot_100_T1-N1_3",
+        "snapshot_100_T1-N1_4",
+        "snapshot_100_T2-N1_5",
+    ]
+    .iter()
+    .map(|name| snapshots.join(name))
+    .collect();
+    for path in &files {
+        tokio::fs::write(path, b"snapshot").await?;
+    }
+
+    manager.clean_old_snapshots("100_T1-N1_1").await?;
+    assert!(files.iter().all(|path| path.exists()));
+
+    manager.clean_old_snapshots("100_T2-N1_5").await?;
+    let kept: Vec<_> = files.iter().map(|path| path.exists()).collect();
+    assert_eq!(kept, [false, false, true, true, true]);
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_state_machine_recovers_persisted_meta_after_restart() -> anyhow::Result<()> {
     let state_store_path = unique_test_path("state_machine_meta_restart.rocks");
     let snapshot_dir = unique_test_path("state_machine_meta_restart_snapshots");

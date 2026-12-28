@@ -9,34 +9,20 @@ interface EmptyStateProps {
 
 export function EmptyState({ icon, title, description, action }: EmptyStateProps) {
   return (
-    <div className="flex flex-col items-center justify-center py-16 px-4 text-center">
+    <div className="flex flex-col items-center justify-center px-4 py-8 text-center md:py-16">
       <div className="mb-4" style={{ color: 'var(--cp-muted)' }}>
         {icon}
       </div>
-      <h2
-        className="text-xl font-semibold mb-2"
-        style={{ color: 'var(--cp-text)' }}
-      >
+      <h2 className="mb-2 text-base font-medium md:text-lg" style={{ color: 'var(--cp-text)' }}>
         {title}
       </h2>
       {description && (
-        <p
-          className="text-sm max-w-md mb-6"
-          style={{ color: 'var(--cp-muted)' }}
-        >
+        <p className="mb-6 max-w-md text-sm" style={{ color: 'var(--cp-muted)' }}>
           {description}
         </p>
       )}
       {action && (
-        <button
-          type="button"
-          onClick={action.onClick}
-          className="px-5 py-2.5 rounded-lg text-sm font-medium transition-opacity hover:opacity-80"
-          style={{
-            background: 'var(--cp-accent)',
-            color: '#fff',
-          }}
-        >
+        <button type="button" onClick={action.onClick} className="aic-btn aic-btn-primary min-h-10 px-5">
           {action.label}
         </button>
       )}

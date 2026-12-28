@@ -1,0 +1,55 @@
+{
+  "format": "buckyos.aicc.provider-pricing-catalog",
+  "schema_version": 1,
+  "provider_profile_id": "openai",
+  "pricing_basis": [
+    {
+      "model_driver": "openai",
+      "group": "audio_second",
+      "base_urls": [
+        "https://api.openai.com/v1"
+      ],
+      "values": {
+        "USD": 0.0001
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-26"
+    },
+    {
+      "model_driver": "openai",
+      "group": "character",
+      "base_urls": [
+        "https://api.openai.com/v1"
+      ],
+      "values": {
+        "USD": 1.5e-05
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-26"
+    },
+    {
+      "model_driver": "openai",
+      "group": "token",
+      "base_urls": [
+        "https://api.openai.com/v1"
+      ],
+      "values": {
+        "USD": 1.0
+      },
+      "source_url": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+      "verified_at": "2026-10-26"
+    },
+    {
+      "model_driver": "openai",
+      "group": "video_second",
+      "base_urls": [
+        "https://api.openai.com/v1"
+      ],
+      "values": {
+        "USD": 0.1
+      },
+      "source_url": "https://developers.openai.com/api/docs/pricing",
+      "verified_at": "2026-09-26"
+    }
+  ]
+}

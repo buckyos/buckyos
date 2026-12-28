@@ -1,0 +1,483 @@
+{
+  "format": "buckyos.aicc.provider-rules-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "provider_profile_id": "gemini",
+  "models": [
+    {
+      "id": "gemini-4-argon",
+      "operations": {
+        "llm": "interactions.create",
+        "vision.ocr": "interactions.create",
+        "vision.caption": "interactions.create",
+        "vision.detect": "interactions.create",
+        "vision.segment": "interactions.create",
+        "audio.asr": "interactions.create"
+      },
+      "capability_limits": { "max_output_tokens": 65536 },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p",
+            "/top_k"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gemini-4-carbon",
+      "operations": {
+        "llm": "interactions.create",
+        "vision.ocr": "interactions.create",
+        "vision.caption": "interactions.create",
+        "vision.detect": "interactions.create",
+        "vision.segment": "interactions.create",
+        "audio.asr": "interactions.create"
+      },
+      "capability_limits": { "max_output_tokens": 65536 },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p",
+            "/top_k"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "operations": {
+        "llm": "interactions.create",
+        "vision.ocr": "interactions.create",
+        "vision.caption": "interactions.create",
+        "vision.detect": "interactions.create",
+        "vision.segment": "interactions.create",
+        "audio.asr": "interactions.create"
+      },
+      "capability_limits": { "max_output_tokens": 65536 },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p",
+            "/top_k"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gemini-4-neon",
+      "operations": {
+        "llm": "interactions.create",
+        "vision.ocr": "interactions.create",
+        "vision.caption": "interactions.create",
+        "vision.detect": "interactions.create",
+        "vision.segment": "interactions.create",
+        "audio.asr": "interactions.create"
+      },
+      "capability_limits": { "max_output_tokens": 65536 },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p",
+            "/top_k"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.8-flash-tts",
+      "operations": {
+        "audio.tts": "interactions.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ],
+      "canonical_fields": {
+        "/voice": {
+          "converter": "gemini_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-3.8-flash-lite-tts",
+      "operations": {
+        "audio.tts": "interactions.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ],
+      "canonical_fields": {
+        "/voice": {
+          "converter": "gemini_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-3.1-flash-tts-preview",
+      "operations": {
+        "audio.tts": "interactions.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ],
+      "canonical_fields": {
+        "/voice": {
+          "converter": "gemini_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-2.5-flash-preview-tts",
+      "operations": {
+        "audio.tts": "interactions.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ],
+      "canonical_fields": {
+        "/voice": {
+          "converter": "gemini_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-2.5-pro-preview-tts",
+      "operations": {
+        "audio.tts": "interactions.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ],
+      "canonical_fields": {
+        "/voice": {
+          "converter": "gemini_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "id": "gemini-omni-1.2-flash",
+      "operations": {
+        "video.generate": "interactions.create",
+        "video.edit": "interactions.create",
+        "video.extend": "interactions.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gemini-omni-1.1-flash",
+      "operations": {
+        "video.generate": "interactions.create",
+        "video.edit": "interactions.create",
+        "video.extend": "interactions.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ]
+    }
+  ],
+  "patterns": [
+    {
+      "match": "*",
+      "operations": {
+        "llm": "interactions.create",
+        "vision.ocr": "interactions.create",
+        "vision.caption": "interactions.create",
+        "vision.detect": "interactions.create",
+        "vision.segment": "interactions.create",
+        "audio.asr": "interactions.create",
+        "image.txt2img": "interactions.create",
+        "image.img2img": "interactions.create",
+        "audio.tts": "interactions.create",
+        "audio.music": "interactions.create",
+        "embedding.text": "gemini-generate-content/models.embedContent",
+        "embedding.multimodal": "gemini-generate-content/models.embedContent",
+        "video.generate": "gemini-generate-content/models.predictLongRunning",
+        "video.extend": "gemini-generate-content/models.predictLongRunning"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ]
+    }
+  ],
+  "variants": [
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-none",
+      "match": {
+        "origin_model_id": "gemini-2.5-flash-lite",
+        "variant": "reasoning-none"
+      },
+      "provider_options": {}
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-minimal",
+      "match": {
+        "origin_model_id": [
+          "gemini-3.6-flash",
+          "gemini-3.5-flash",
+          "gemini-3.5-flash-lite",
+          "gemma-4-26b-a4b-it",
+          "gemma-4-31b-it",
+          "gemini-robotics-er-2-preview",
+          "gemini-3-flash-preview"
+        ],
+        "variant": "reasoning-minimal"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "minimal"
+        }
+      }
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-low",
+      "match": {
+        "origin_model_id": [
+          "gemini-3.8-flash",
+          "gemini-4-argon",
+          "gemini-4-carbon",
+          "gemini-4-neon",
+          "gemini-4-hydrogen",
+          "gemini-3.7-flash",
+          "gemini-3.6-flash",
+          "gemini-3.5-flash",
+          "gemini-3.5-flash-lite",
+          "gemini-3.1-pro-preview",
+          "gemini-3.1-pro-preview-customtools",
+          "gemini-robotics-er-2-preview",
+          "gemini-3-flash-preview",
+          "gemini-2.5-flash",
+          "gemini-2.5-flash-lite",
+          "gemini-2.5-pro"
+        ],
+        "variant": "reasoning-low"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "low"
+        }
+      }
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-medium",
+      "match": {
+        "origin_model_id": "gemini-2.5-flash",
+        "variant": "reasoning-medium"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "high"
+        }
+      }
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-medium",
+      "match": {
+        "origin_model_id": [
+          "gemini-3.8-flash",
+          "gemini-4-argon",
+          "gemini-4-carbon",
+          "gemini-4-neon",
+          "gemini-4-hydrogen"
+        ],
+        "variant": "reasoning-medium"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "medium"
+        }
+      }
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-medium",
+      "match": {
+        "origin_model_id": [
+          "gemini-3.7-flash",
+          "gemini-3.6-flash",
+          "gemini-3.5-flash",
+          "gemini-3.5-flash-lite",
+          "gemini-3.1-pro-preview",
+          "gemini-3.1-pro-preview-customtools",
+          "gemini-robotics-er-2-preview",
+          "gemini-3-flash-preview",
+          "gemini-2.5-flash-lite",
+          "gemini-2.5-pro"
+        ],
+        "variant": "reasoning-medium"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "medium"
+        }
+      }
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-high",
+      "match": {
+        "origin_model_id": [
+          "gemini-3.8-flash",
+          "gemini-4-argon",
+          "gemini-4-carbon",
+          "gemini-4-neon",
+          "gemini-4-hydrogen",
+          "gemini-3.7-flash",
+          "gemini-3.6-flash",
+          "gemini-3.5-flash",
+          "gemini-3.5-flash-lite",
+          "gemma-4-26b-a4b-it",
+          "gemma-4-31b-it",
+          "gemini-3.1-pro-preview",
+          "gemini-3.1-pro-preview-customtools",
+          "gemini-robotics-er-2-preview",
+          "gemini-3-flash-preview",
+          "gemini-2.5-flash",
+          "gemini-2.5-flash-lite",
+          "gemini-2.5-pro"
+        ],
+        "variant": "reasoning-high"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "high"
+        }
+      }
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-xhigh",
+      "match": {
+        "origin_model_id": ["gemini-4-neon", "gemini-4-hydrogen"],
+        "variant": "reasoning-xhigh"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "xhigh"
+        }
+      }
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-minimal",
+      "match": {
+        "origin_model_id": "gemini-3.1-flash-lite",
+        "variant": "reasoning-minimal"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "minimal"
+        }
+      }
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-low",
+      "match": {
+        "origin_model_id": "gemini-3.1-flash-lite",
+        "variant": "reasoning-low"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "low"
+        }
+      }
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-medium",
+      "match": {
+        "origin_model_id": "gemini-3.1-flash-lite",
+        "variant": "reasoning-medium"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "medium"
+        }
+      }
+    },
+    {
+      "model_driver": "gemini",
+      "variant": "reasoning-high",
+      "match": {
+        "origin_model_id": "gemini-3.1-flash-lite",
+        "variant": "reasoning-high"
+      },
+      "provider_options": {
+        "generation_config": {
+          "thinking_level": "high"
+        }
+      }
+    }
+  ]
+}

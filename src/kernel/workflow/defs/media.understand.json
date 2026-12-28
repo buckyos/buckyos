@@ -1,0 +1,2223 @@
+{
+  "schema_version": "0.2.0",
+  "id": "media.understand",
+  "name": "media.understand",
+  "description": "Entry of llm_understand_media: probe the input exactly, judge it against the model's capabilities and limits, and return either one file the model takes (the original, a fitted image, a transcoded recording, a transcript, a converted PDF) or a folder (PDF pages, segments of a recording, speech and frames of a video).",
+  "trigger": {
+    "type": "manual",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "obj_id",
+        "model"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "obj_id": {
+          "type": "string"
+        },
+        "model": {
+          "type": "object",
+          "required": [
+            "exact_model"
+          ],
+          "properties": {
+            "exact_model": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "limits": {
+              "type": "object"
+            },
+            "mime_types": {
+              "type": "object"
+            }
+          }
+        },
+        "page_range": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxItems": 200,
+          "default": []
+        },
+        "max_pages": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 200
+        },
+        "ocr_lang": {
+          "type": "string",
+          "pattern": "^(auto|[a-z][a-z_]*(\\+[a-z][a-z_]*)*)$",
+          "default": "auto"
+        },
+        "segment_ms": {
+          "type": "integer",
+          "minimum": 15000,
+          "maximum": 600000,
+          "default": 60000
+        },
+        "frames_per_segment": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 4
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "obj_id",
+        "model",
+        "content_id",
+        "size"
+      ],
+      "properties": {
+        "obj_id": {
+          "type": "string"
+        },
+        "model": {
+          "type": "object",
+          "required": [
+            "exact_model"
+          ],
+          "properties": {
+            "exact_model": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "limits": {
+              "type": "object"
+            },
+            "mime_types": {
+              "type": "object"
+            }
+          }
+        },
+        "page_range": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "maxItems": 200,
+          "default": []
+        },
+        "max_pages": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 200
+        },
+        "ocr_lang": {
+          "type": "string",
+          "pattern": "^(auto|[a-z][a-z_]*(\\+[a-z][a-z_]*)*)$",
+          "default": "auto"
+        },
+        "segment_ms": {
+          "type": "integer",
+          "minimum": 15000,
+          "maximum": 600000,
+          "default": 60000
+        },
+        "frames_per_segment": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 4
+        },
+        "content_id": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "id": "capabilities",
+      "name": "Capabilities",
+      "executor": "/tool/media.capabilities@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {},
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "object"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "plan",
+      "name": "Plan",
+      "executor": "/tool/media.plan@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "name": "${trigger.output.name}",
+        "model": "${trigger.output.model}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "path",
+          "kind",
+          "mime",
+          "name",
+          "reason",
+          "facts",
+          "fit",
+          "transcode",
+          "office_format"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "enum": [
+              "original",
+              "fit_image",
+              "transcode",
+              "transcribe",
+              "video_folder",
+              "pdf_folder",
+              "office",
+              "unsupported"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "facts": {
+            "type": "object"
+          },
+          "fit": {
+            "type": "object",
+            "required": [
+              "max_long_edge",
+              "max_pixels",
+              "max_bytes"
+            ],
+            "properties": {
+              "max_long_edge": {
+                "type": "integer"
+              },
+              "max_pixels": {
+                "type": "integer"
+              },
+              "max_bytes": {
+                "type": "integer"
+              }
+            }
+          },
+          "transcode": {
+            "type": "object",
+            "required": [
+              "format",
+              "mime"
+            ],
+            "properties": {
+              "format": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              }
+            }
+          },
+          "office_format": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "120s"
+      }
+    },
+    {
+      "id": "result_original",
+      "name": "Result: the original",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "file",
+          "obj_id": "${trigger.output.obj_id}",
+          "mime": "${plan.output.mime}",
+          "name": "${plan.output.name}",
+          "reason": "${plan.output.reason}",
+          "transcript": false
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "fit_image",
+      "name": "Fit image",
+      "executor": "/tool/media.fit_image@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "max_long_edge": "${plan.output.fit.max_long_edge}",
+        "max_pixels": "${plan.output.fit.max_pixels}",
+        "max_bytes": "${plan.output.fit.max_bytes}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "model_media_obj_id",
+          "mime",
+          "original",
+          "sent",
+          "actions"
+        ],
+        "properties": {
+          "model_media_obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "original": {
+            "type": "object",
+            "properties": {
+              "mime": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "bytes": {
+                "type": "integer"
+              }
+            }
+          },
+          "sent": {
+            "type": "object",
+            "properties": {
+              "mime": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "bytes": {
+                "type": "integer"
+              }
+            }
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "120s"
+      }
+    },
+    {
+      "id": "result_fit_image",
+      "name": "Result: the fitted image",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "file",
+          "obj_id": "${fit_image.output.model_media_obj_id}",
+          "mime": "${fit_image.output.mime}",
+          "name": "${plan.output.name}",
+          "reason": "${plan.output.reason}",
+          "transcript": false,
+          "preprocess": {
+            "original": "${fit_image.output.original}",
+            "sent": "${fit_image.output.sent}",
+            "actions": "${fit_image.output.actions}"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "transcode",
+      "name": "Transcode audio",
+      "executor": "/tool/media.transcode_audio@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "format": "${plan.output.transcode.format}",
+        "max_duration_ms": 14400000
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "audio_obj_id",
+          "mime",
+          "bytes",
+          "duration_ms"
+        ],
+        "properties": {
+          "audio_obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "duration_ms": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "1200s"
+      }
+    },
+    {
+      "id": "result_transcode",
+      "name": "Result: the transcoded recording",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "file",
+          "obj_id": "${transcode.output.audio_obj_id}",
+          "mime": "${transcode.output.mime}",
+          "name": "${plan.output.name}",
+          "reason": "${plan.output.reason}",
+          "transcript": false,
+          "preprocess": {
+            "original": {
+              "mime": "${plan.output.mime}",
+              "bytes": "${trigger.output.size}"
+            },
+            "sent": {
+              "mime": "${transcode.output.mime}",
+              "bytes": "${transcode.output.bytes}"
+            },
+            "actions": [
+              "transcoded"
+            ]
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "split_audio",
+      "name": "Split audio",
+      "executor": "/tool/media.split_audio@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "segment_ms": "${trigger.output.segment_ms}",
+        "max_duration_ms": 14400000
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "status",
+          "duration_ms",
+          "segments",
+          "asr_items"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "absent"
+            ]
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "codec": {
+            "type": "string"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "asr_items": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "element_schema": {
+            "type": "object",
+            "required": [
+              "audio"
+            ],
+            "properties": {
+              "audio": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "1800s"
+      },
+      "output_mode": "finite_seekable"
+    },
+    {
+      "id": "asr_route",
+      "name": "Speech recognition model",
+      "executor": "service::aicc.route.resolve",
+      "type": "autonomous",
+      "idempotent": false,
+      "skippable": false,
+      "input": {
+        "api_type": "audio.asr",
+        "logical_model": "audio.asr"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "selected_exact_model"
+        ],
+        "properties": {
+          "selected_exact_model": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "asr",
+      "name": "Transcribe a segment",
+      "executor": "service::aicc.audio.asr",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "exact_model": "${asr_route.output.selected_exact_model}"
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "transcript",
+      "name": "Transcript",
+      "executor": "/tool/media.transcript@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "family": "${plan.output.kind}",
+        "split": "${split_audio.output}",
+        "asr": "${transcribe.output}",
+        "model": "${trigger.output.model}",
+        "reason": "${plan.output.reason}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "status",
+          "path",
+          "reason",
+          "transcript_obj_id",
+          "bytes",
+          "duration_ms",
+          "segments"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "no_text",
+              "absent"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder",
+              "video"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript_obj_id": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "120s"
+      }
+    },
+    {
+      "id": "result_transcript",
+      "name": "Result: the transcript",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "file",
+          "obj_id": "${transcript.output.transcript_obj_id}",
+          "mime": "text/plain",
+          "name": "${plan.output.name}",
+          "reason": "${transcript.output.reason}",
+          "transcript": true
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "audio_catalog",
+      "name": "Build catalog",
+      "executor": "/tool/media.build_catalog@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "family": "audio",
+        "source_content_id": "${trigger.output.content_id}",
+        "derived_content_id": null,
+        "probe": "${plan.output.facts}",
+        "transcript": "${transcript.output}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "manifest_obj_id",
+          "summary",
+          "complete"
+        ],
+        "properties": {
+          "manifest_obj_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "object"
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "result_audio_folder",
+      "name": "Result: folder of segments",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "folder",
+          "manifest_obj_id": "${audio_catalog.output.manifest_obj_id}",
+          "reason": "${transcript.output.reason}"
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "frames",
+      "name": "Extract frames",
+      "executor": "/tool/media.extract_frames@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "strategy": "segmented",
+        "max_frames": 1024,
+        "frame_max_edge": 1280,
+        "max_duration_ms": 14400000,
+        "segment_ms": "${trigger.output.segment_ms}",
+        "frames_per_segment": "${trigger.output.frames_per_segment}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "frames",
+          "duration_ms"
+        ],
+        "properties": {
+          "frames": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "duration_ms": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "1800s"
+      }
+    },
+    {
+      "id": "video_catalog",
+      "name": "Build catalog",
+      "executor": "/tool/media.build_catalog@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "family": "video",
+        "source_content_id": "${trigger.output.content_id}",
+        "derived_content_id": null,
+        "probe": "${plan.output.facts}",
+        "frames": "${frames.output}",
+        "transcript": "${transcript.output}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "manifest_obj_id",
+          "summary",
+          "complete"
+        ],
+        "properties": {
+          "manifest_obj_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "object"
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "result_video_folder",
+      "name": "Result: folder of speech and frames",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "folder",
+          "manifest_obj_id": "${video_catalog.output.manifest_obj_id}",
+          "reason": "${plan.output.reason}"
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "silent_transcript",
+      "name": "Transcript (no audio track)",
+      "executor": "/tool/media.transcript@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "family": "${plan.output.kind}",
+        "split": "${split_audio.output}",
+        "asr": [],
+        "model": "${trigger.output.model}",
+        "reason": "${plan.output.reason}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "status",
+          "path",
+          "reason",
+          "transcript_obj_id",
+          "bytes",
+          "duration_ms",
+          "segments"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "no_text",
+              "absent"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder",
+              "video"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript_obj_id": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "120s"
+      }
+    },
+    {
+      "id": "silent_frames",
+      "name": "Extract frames",
+      "executor": "/tool/media.extract_frames@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "strategy": "segmented",
+        "max_frames": 1024,
+        "frame_max_edge": 1280,
+        "max_duration_ms": 14400000,
+        "segment_ms": "${trigger.output.segment_ms}",
+        "frames_per_segment": "${trigger.output.frames_per_segment}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "frames",
+          "duration_ms"
+        ],
+        "properties": {
+          "frames": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "duration_ms": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "1800s"
+      }
+    },
+    {
+      "id": "silent_catalog",
+      "name": "Build catalog",
+      "executor": "/tool/media.build_catalog@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "family": "video",
+        "source_content_id": "${trigger.output.content_id}",
+        "derived_content_id": null,
+        "probe": "${plan.output.facts}",
+        "frames": "${silent_frames.output}",
+        "transcript": "${silent_transcript.output}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "manifest_obj_id",
+          "summary",
+          "complete"
+        ],
+        "properties": {
+          "manifest_obj_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "object"
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "result_silent_video_folder",
+      "name": "Result: folder of speech and frames",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "folder",
+          "manifest_obj_id": "${silent_catalog.output.manifest_obj_id}",
+          "reason": "${plan.output.reason}"
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "pdf_text",
+      "name": "Extract PDF text",
+      "executor": "/tool/media.extract_pdf_text@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "page_range": "${trigger.output.page_range}",
+        "max_pages": "${trigger.output.max_pages}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "pages",
+          "total_pages"
+        ],
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "total_pages": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "300s"
+      }
+    },
+    {
+      "id": "pdf_render",
+      "name": "Render PDF pages",
+      "executor": "/tool/media.render_pdf_pages@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "dpi": 144,
+        "max_long_edge": 2048,
+        "page_range": "${trigger.output.page_range}",
+        "max_pages": "${trigger.output.max_pages}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "pages",
+          "total_pages"
+        ],
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "total_pages": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "600s"
+      }
+    },
+    {
+      "id": "pdf_ocr",
+      "name": "OCR pages",
+      "executor": "/tool/media.ocr_pages@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "text": "${pdf_text.output}",
+        "images": "${pdf_render.output}",
+        "lang": "${trigger.output.ocr_lang}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "status",
+          "pages"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "lang": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "900s"
+      }
+    },
+    {
+      "id": "pdf_catalog",
+      "name": "Build catalog",
+      "executor": "/tool/media.build_catalog@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "family": "pdf",
+        "source_content_id": "${trigger.output.content_id}",
+        "derived_content_id": null,
+        "probe": "${plan.output.facts}",
+        "text": "${pdf_text.output}",
+        "images": "${pdf_render.output}",
+        "ocr": "${pdf_ocr.output}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "manifest_obj_id",
+          "summary",
+          "complete"
+        ],
+        "properties": {
+          "manifest_obj_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "object"
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "result_pdf_folder",
+      "name": "Result: folder of pages",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "folder",
+          "manifest_obj_id": "${pdf_catalog.output.manifest_obj_id}",
+          "reason": "${plan.output.reason}"
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "to_pdf",
+      "name": "Convert to PDF",
+      "executor": "/tool/media.to_pdf@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "format": "${plan.output.office_format}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "pdf_content_id",
+          "pdf_obj_id",
+          "pages"
+        ],
+        "properties": {
+          "pdf_content_id": {
+            "type": "string"
+          },
+          "pdf_obj_id": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "600s"
+      }
+    },
+    {
+      "id": "plan_pdf",
+      "name": "Plan the PDF",
+      "executor": "/tool/media.plan@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${to_pdf.output.pdf_content_id}",
+        "name": "${plan.output.name}",
+        "model": "${trigger.output.model}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "path",
+          "kind",
+          "mime",
+          "name",
+          "reason",
+          "facts",
+          "fit",
+          "transcode",
+          "office_format"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "enum": [
+              "original",
+              "fit_image",
+              "transcode",
+              "transcribe",
+              "video_folder",
+              "pdf_folder",
+              "office",
+              "unsupported"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "facts": {
+            "type": "object"
+          },
+          "fit": {
+            "type": "object",
+            "required": [
+              "max_long_edge",
+              "max_pixels",
+              "max_bytes"
+            ],
+            "properties": {
+              "max_long_edge": {
+                "type": "integer"
+              },
+              "max_pixels": {
+                "type": "integer"
+              },
+              "max_bytes": {
+                "type": "integer"
+              }
+            }
+          },
+          "transcode": {
+            "type": "object",
+            "required": [
+              "format",
+              "mime"
+            ],
+            "properties": {
+              "format": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              }
+            }
+          },
+          "office_format": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "120s"
+      }
+    },
+    {
+      "id": "result_office_pdf",
+      "name": "Result: the converted PDF",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "file",
+          "obj_id": "${to_pdf.output.pdf_obj_id}",
+          "mime": "application/pdf",
+          "name": "${plan.output.name}",
+          "reason": [
+            "${plan.output.reason}",
+            "${plan_pdf.output.reason}"
+          ],
+          "transcript": false
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "office_text",
+      "name": "Extract PDF text",
+      "executor": "/tool/media.extract_pdf_text@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${to_pdf.output.pdf_content_id}",
+        "page_range": "${trigger.output.page_range}",
+        "max_pages": "${trigger.output.max_pages}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "pages",
+          "total_pages"
+        ],
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "total_pages": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "300s"
+      }
+    },
+    {
+      "id": "office_render",
+      "name": "Render PDF pages",
+      "executor": "/tool/media.render_pdf_pages@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${to_pdf.output.pdf_content_id}",
+        "dpi": 144,
+        "max_long_edge": 2048,
+        "page_range": "${trigger.output.page_range}",
+        "max_pages": "${trigger.output.max_pages}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "pages",
+          "total_pages"
+        ],
+        "properties": {
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "total_pages": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "600s"
+      }
+    },
+    {
+      "id": "office_ocr",
+      "name": "OCR pages",
+      "executor": "/tool/media.ocr_pages@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "text": "${office_text.output}",
+        "images": "${office_render.output}",
+        "lang": "${trigger.output.ocr_lang}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "status",
+          "pages"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "lang": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "900s"
+      }
+    },
+    {
+      "id": "office_catalog",
+      "name": "Build catalog",
+      "executor": "/tool/media.build_catalog@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "family": "document",
+        "source_content_id": "${trigger.output.content_id}",
+        "derived_content_id": "${to_pdf.output.pdf_content_id}",
+        "probe": "${plan_pdf.output.facts}",
+        "text": "${office_text.output}",
+        "images": "${office_render.output}",
+        "ocr": "${office_ocr.output}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "manifest_obj_id",
+          "summary",
+          "complete"
+        ],
+        "properties": {
+          "manifest_obj_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "object"
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "result_office_folder",
+      "name": "Result: folder of pages",
+      "executor": "/tool/media.result@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "output": {
+          "kind": "folder",
+          "manifest_obj_id": "${office_catalog.output.manifest_obj_id}",
+          "reason": [
+            "${plan.output.reason}",
+            "${plan_pdf.output.reason}"
+          ]
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "folder"
+            ]
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "boolean"
+          },
+          "preprocess": {
+            "type": "object"
+          },
+          "manifest_obj_id": {
+            "type": "string"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "refuse",
+      "name": "Not taken",
+      "executor": "/tool/media.refuse@1",
+      "type": "autonomous",
+      "idempotent": false,
+      "skippable": false,
+      "input": {
+        "reason": "${plan.output.reason}"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "refuse_office",
+      "name": "Not taken",
+      "executor": "/tool/media.refuse@1",
+      "type": "autonomous",
+      "idempotent": false,
+      "skippable": false,
+      "input": {
+        "reason": "${plan_pdf.output.reason}"
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    }
+  ],
+  "nodes": [
+    {
+      "type": "branch",
+      "id": "route",
+      "on": "${plan.output.path}",
+      "max_iterations": 1,
+      "paths": {
+        "original": "result_original",
+        "fit_image": "fit_image",
+        "transcode": "transcode",
+        "transcribe": "split_audio",
+        "video_folder": "split_audio",
+        "pdf_folder": "pdf_text",
+        "office": "to_pdf",
+        "unsupported": "refuse"
+      }
+    },
+    {
+      "type": "branch",
+      "id": "speech",
+      "on": "${split_audio.output.status}",
+      "max_iterations": 1,
+      "paths": {
+        "ok": "asr_route",
+        "absent": "silent_transcript"
+      }
+    },
+    {
+      "type": "for_each",
+      "id": "transcribe",
+      "items": "${split_audio.output.asr_items}",
+      "steps": [
+        "asr"
+      ],
+      "max_items": 1000,
+      "concurrency": 4
+    },
+    {
+      "type": "branch",
+      "id": "deliver",
+      "on": "${transcript.output.path}",
+      "max_iterations": 1,
+      "paths": {
+        "file": "result_transcript",
+        "folder": "audio_catalog",
+        "video": "frames"
+      }
+    },
+    {
+      "type": "branch",
+      "id": "route_pdf",
+      "on": "${plan_pdf.output.path}",
+      "max_iterations": 1,
+      "paths": {
+        "original": "result_office_pdf",
+        "pdf_folder": "office_text",
+        "fit_image": "refuse_office",
+        "transcode": "refuse_office",
+        "transcribe": "refuse_office",
+        "video_folder": "refuse_office",
+        "office": "refuse_office",
+        "unsupported": "refuse_office"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "capabilities",
+      "to": "plan"
+    },
+    {
+      "from": "plan",
+      "to": "route"
+    },
+    {
+      "from": "result_original"
+    },
+    {
+      "from": "fit_image",
+      "to": "result_fit_image"
+    },
+    {
+      "from": "result_fit_image"
+    },
+    {
+      "from": "transcode",
+      "to": "result_transcode"
+    },
+    {
+      "from": "result_transcode"
+    },
+    {
+      "from": "split_audio",
+      "to": "speech"
+    },
+    {
+      "from": "asr_route",
+      "to": "transcribe"
+    },
+    {
+      "from": "transcribe",
+      "to": "transcript"
+    },
+    {
+      "from": "transcript",
+      "to": "deliver"
+    },
+    {
+      "from": "result_transcript"
+    },
+    {
+      "from": "audio_catalog",
+      "to": "result_audio_folder"
+    },
+    {
+      "from": "result_audio_folder"
+    },
+    {
+      "from": "frames",
+      "to": "video_catalog"
+    },
+    {
+      "from": "video_catalog",
+      "to": "result_video_folder"
+    },
+    {
+      "from": "result_video_folder"
+    },
+    {
+      "from": "silent_transcript",
+      "to": "silent_frames"
+    },
+    {
+      "from": "silent_frames",
+      "to": "silent_catalog"
+    },
+    {
+      "from": "silent_catalog",
+      "to": "result_silent_video_folder"
+    },
+    {
+      "from": "result_silent_video_folder"
+    },
+    {
+      "from": "pdf_text",
+      "to": "pdf_render"
+    },
+    {
+      "from": "pdf_render",
+      "to": "pdf_ocr"
+    },
+    {
+      "from": "pdf_ocr",
+      "to": "pdf_catalog"
+    },
+    {
+      "from": "pdf_catalog",
+      "to": "result_pdf_folder"
+    },
+    {
+      "from": "result_pdf_folder"
+    },
+    {
+      "from": "to_pdf",
+      "to": "plan_pdf"
+    },
+    {
+      "from": "plan_pdf",
+      "to": "route_pdf"
+    },
+    {
+      "from": "result_office_pdf"
+    },
+    {
+      "from": "office_text",
+      "to": "office_render"
+    },
+    {
+      "from": "office_render",
+      "to": "office_ocr"
+    },
+    {
+      "from": "office_ocr",
+      "to": "office_catalog"
+    },
+    {
+      "from": "office_catalog",
+      "to": "result_office_folder"
+    },
+    {
+      "from": "result_office_folder"
+    },
+    {
+      "from": "refuse"
+    },
+    {
+      "from": "refuse_office"
+    }
+  ],
+  "guards": {
+    "max_duration": "120m"
+  }
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>便签</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #fbfaf6; color: #222; }
+  h1 { font-size: 22px; margin: 0 0 8px; }
+  textarea { width: 100%; max-width: 640px; height: 220px; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid #bbb; box-sizing: border-box; }
+  p { color: #555; font-size: 14px; }
+</style>
+</head>
+<body>
+<!-- SYS-26 的样本：纯前端应用，没有后端。内容只存在这台设备的浏览器里。 -->
+<h1>便签</h1>
+<p data-testid="note-marker">纯前端样本页。写下的内容存在这台设备的浏览器里。</p>
+<textarea id="note" data-testid="note-text" placeholder="写点什么"></textarea>
+<p id="state" data-testid="note-state">未保存</p>
+<script>
+const box = document.getElementById('note')
+const state = document.getElementById('state')
+box.value = localStorage.getItem('rtp-note') || ''
+if (box.value) state.textContent = '已保存'
+box.addEventListener('input', () => {
+  localStorage.setItem('rtp-note', box.value)
+  state.textContent = '已保存 ' + box.value.length + ' 个字'
+})
+</script>
+</body>
+</html>

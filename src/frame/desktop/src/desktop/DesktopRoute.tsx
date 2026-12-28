@@ -1,79 +1,140 @@
 import {
-  Alert,
   Button,
+  Divider,
   Menu,
   MenuItem,
   useMediaQuery,
 } from '@mui/material'
+import { contentDescriptor, parseSystemOpen } from 'buckyos/content'
+import { parseSystemOpenApp } from 'buckyos/open-app'
+import { DEV_OVERRIDE_KEY, WORKSPACES_CHANGED } from '../app/aiworkspace/api/events'
+import { openContent } from '../app/content/open'
+import { openAppAddress, openAppRequest } from '../app/openApp'
+import { OpenWithHost, requestOpenWith } from '../app/content/OpenWithSheet'
+import { AiwsImportHost } from '../components/AiwsImportHost'
+import { openPreview } from '../app/preview/launch'
+import { agentGuide } from '../app/agent-setup/guide'
+import { notifyOwnProfileChanged } from '../app/agent-setup/events'
+import { agentSetupLaunchSchema, openAgentSetup } from '../app/agent-setup/launch'
+import { agentBrowserLaunchFromParams, agentBrowserLaunchParams, openAgentBrowser } from '../app/agent-browser/launch'
+import { openSettings } from '../app/settings/launch'
+import { isSettingsPage } from '../app/settings/components/layout/navigation'
+import { AGENT_GUIDE_APP_ID } from '../app/agent-setup/model'
 import clsx from 'clsx'
 import {
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
+  type MutableRefObject,
 } from 'react'
-import GridLayoutBase, {
-  type Layout,
-  type LayoutItem as GridLayoutItem,
-  noCompactor,
-} from 'react-grid-layout'
+import GridLayoutBase, { getCompactor } from 'react-grid-layout'
+import { calcGridColWidth, type PositionParams } from 'react-grid-layout/core'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { standaloneFrame } from '../app/standalone/frame'
+import { mobileSiteTarget, openSiteTab, openStandaloneWindow } from '../app/standalone/host'
+import type { Swiper as SwiperInstance } from 'swiper'
 import { Pagination } from 'swiper/modules'
 import { Swiper, SwiperSlide } from 'swiper/react'
-import { globalSettingsStore } from '../app/settings/mock/store'
+import { globalSettingsStore } from '../app/settings/data/store'
+import { useZoneReachable } from '../api/useZoneReachable'
+import { isMockRuntime } from '../runtime'
 import { findDesktopAppById } from '../app/registry'
+import type { DesktopAppItem } from '../app/types'
 import {
   AppIcon,
 } from '../components/DesktopVisuals'
+import { LoadingOrb } from '../components/LoadingOrb'
 import {
   appIconSurfaceStyle,
 } from '../components/DesktopVisualTokens'
 import { useDesktopBackground } from './DesktopBackgroundProvider'
-import { StatusBar } from './StatusBar'
-import { SystemSidebar } from './SystemSidebar'
+import { DesktopLoadError } from './DesktopLoadError'
+import {
+  resetDesktopViewportProgress,
+  setDesktopViewportProgress,
+} from './viewportProgress'
+import { DesktopTaskbar } from './DesktopTaskbar'
+import { AllAppsPanel } from './AllAppsPanel'
+import { MobileTaskbar } from './MobileTaskbar'
+import { MobileHomeHeader, MobileWindowHeader } from './StatusBar'
+import { useCurrentUser } from './taskbarHooks'
+import { touchSlop, useBackdropMenuGesture, useLauncherGesture, type LauncherCell } from './launcherGesture'
 import { DesktopWidgetRenderer } from './widgets/WidgetRenderer'
+import { isResizableWidget, widgetSizeLimits } from './widgets/catalog'
+import { ShellFailureDialog } from './ShellFailureDialog'
+import { WidgetResizeFrame } from './WidgetResizeFrame'
+import { AddToDesktopDialog } from './AddToDesktopDialog'
+import { openDesktopFile, showFolderInFiles } from './desktopFolderActions'
+import { watchDfsPath } from '../app/filebrowser/data/nfsp/invalidation'
+import { classifyFileKind } from '../app/filebrowser/data/fileKinds'
+import { fileIcon } from '../app/filebrowser/fileDisplay'
 import { DesktopWindowLayer } from './windows/DesktopWindowLayer'
 import {
   getDesktopWindowWorkspaceBounds,
 } from './windows/geometry'
 import { MobileNavProvider } from './windows/MobileNavContext'
-import { MobileWindowSheet } from './windows/MobileWindowSheet'
 import {
-  mobileStatusBarMode,
-  shellStatusBarHeight,
+  desktopAvatarRowHeight,
+  desktopWorkspaceInsets,
+  mobileHeaderKind,
+  mobilePagerRowHeight,
   type ConnectionState,
 } from './shell'
+import { headerMetrics } from '../shared/appframe/metrics'
+import { useSafeAreaInsets } from './safeArea'
+import { useTray } from './tray/trayModel'
+import { NotificationHint } from './tray/TrayButtons'
+import { useHasWallpaperPicture, useWallpaperSnapshot } from './wallpaper/store'
+import { AccountAppearanceSync } from './appearance/AccountAppearanceSync'
+import { DesktopNotices, RemoveDesktopItemDialog } from './session/DesktopNotices'
+import { DesktopSessionSync } from './session/DesktopSessionSync'
+import { useDeviceType } from './session/deviceType'
+import { desktopSession, deviceTypeStore } from './session/store'
+import { onZoneRecovered } from '../api/zone_link'
 import { useI18n } from '../i18n/provider'
+import { loadingTipKeys } from '../i18n/loading-tips'
+import { useAppText } from '../presentation/appText'
+import { useThemeColor } from '../presentation/themeColor'
 import type {
   AppDefinition,
+  DesktopWallpaper,
+  FileIconItem,
   FormFactor,
   LayoutItem,
+  LayoutState,
   MockScenario,
-  SupportedLocale,
   SystemPreferencesInput,
+  WindowRecord,
 } from '../models/ui'
-import { supportedLocales } from '../models/ui'
+import { isWorkspaceAppId } from '../shared/workspaceApps'
+import { matchesWorkspaceShortcut, resolveShortcutApp } from '../models/desktopFolder'
+import { isLauncherApp, supportsFormFactor } from '../models/ui'
+import { signOutToLogin } from '../auth/signOut'
+import { storedIdentity, usesRestrictedShell } from '../sso/identity'
 import { useThemeMode } from '../theme/provider'
 
 // --- New unified store ---
 import {
   useDesktopUIStore,
   useDesktopUISnapshot,
+  type DesktopPlacement,
 } from '../models/DesktopUIDataModel'
 import {
+  clamp,
   columnsForWidth,
   GRID_GAP,
   rowsForHeight,
   effectiveRowHeight,
-  desktopMinCanvasSize,
   mapPageToGrid,
   normalizeViewportProgress,
   getPageIndex,
   type GridDensity,
+  type GridRect,
 } from '../models/layout'
 
 // ---------------------------------------------------------------------------
@@ -81,52 +142,15 @@ import {
 // ---------------------------------------------------------------------------
 
 /**
- * Reads env(safe-area-inset-*) values for immersive fullscreen on mobile.
+ * Grid geometry derived from the grid container's measured size.
+ *
+ * Takes the container *element* (from a callback ref) rather than a ref
+ * object: the container is only mounted once the layout has loaded, so an
+ * effect keyed on a ref object would run before the node exists and never
+ * attach the ResizeObserver.
  */
-function useSafeAreaInsets() {
-  const [insets, setInsets] = useState({ top: 0, bottom: 0, left: 0, right: 0 })
-
-  useEffect(() => {
-    const probe = document.createElement('div')
-    probe.style.cssText =
-      'position:fixed;top:0;left:0;right:0;bottom:0;' +
-      'padding-top:env(safe-area-inset-top,0px);' +
-      'padding-bottom:env(safe-area-inset-bottom,0px);' +
-      'padding-left:env(safe-area-inset-left,0px);' +
-      'padding-right:env(safe-area-inset-right,0px);' +
-      'pointer-events:none;visibility:hidden;z-index:-9999;'
-    document.body.appendChild(probe)
-
-    const update = () => {
-      const cs = getComputedStyle(probe)
-      const top = parseFloat(cs.paddingTop) || 0
-      const bottom = parseFloat(cs.paddingBottom) || 0
-      const left = parseFloat(cs.paddingLeft) || 0
-      const right = parseFloat(cs.paddingRight) || 0
-      setInsets((prev) => {
-        if (prev.top === top && prev.bottom === bottom && prev.left === left && prev.right === right) {
-          return prev
-        }
-        return { top, bottom, left, right }
-      })
-    }
-
-    update()
-    window.addEventListener('resize', update)
-    window.addEventListener('orientationchange', update)
-
-    return () => {
-      window.removeEventListener('resize', update)
-      window.removeEventListener('orientationchange', update)
-      document.body.removeChild(probe)
-    }
-  }, [])
-
-  return insets
-}
-
 function useGridSpec(
-  containerRef: { current: HTMLElement | null },
+  container: HTMLElement | null,
   density: GridDensity,
   isMobile: boolean,
 ) {
@@ -134,14 +158,16 @@ function useGridSpec(
   const [containerHeight, setContainerHeight] = useState(720)
 
   useEffect(() => {
-    const el = containerRef.current
+    const el = container
     if (!el) return
 
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0]
       if (!entry) return
       const w = entry.contentRect.width
-      const h = entry.contentRect.height
+      // The mobile slide's own padding is not grid space (desktop reserves room for the dots inside the
+      // slide, so its rows are computed from the whole height as before).
+      const h = entry.contentRect.height - (isMobile ? mobileSlidePaddingY : 0)
       const nextCols = isMobile ? 4 : columnsForWidth(w)
       setCols(nextCols)
       setContainerHeight(h)
@@ -150,7 +176,7 @@ function useGridSpec(
 
     ro.observe(el)
     return () => ro.disconnect()
-  }, [containerRef, isMobile])
+  }, [container, isMobile])
 
   const rows = rowsForHeight(containerHeight, density, isMobile)
   const rowHeight = effectiveRowHeight(containerHeight, rows, density, isMobile)
@@ -158,27 +184,44 @@ function useGridSpec(
   return { cols, rows, rowHeight }
 }
 
-function useConnectionState(runtimeContainer: string): ConnectionState {
-  const [isNavigatorOnline, setIsNavigatorOnline] = useState(() => navigator.onLine)
-
-  useEffect(() => {
-    const handleOnline = () => setIsNavigatorOnline(true)
-    const handleOffline = () => setIsNavigatorOnline(false)
-    window.addEventListener('online', handleOnline)
-    window.addEventListener('offline', handleOffline)
-    return () => {
-      window.removeEventListener('online', handleOnline)
-      window.removeEventListener('offline', handleOffline)
-    }
-  }, [])
-
-  if (!isNavigatorOnline) return 'offline'
-  return runtimeContainer === 'browser' ? 'degraded' : 'online'
+function useConnectionState(): ConnectionState {
+  return useZoneReachable() ? 'online' : 'offline'
 }
 
-function nextSupportedLocale(locale: SupportedLocale) {
-  const currentIndex = supportedLocales.indexOf(locale)
-  return supportedLocales[(currentIndex + 1) % supportedLocales.length]
+// Dead-zone insets only apply on mobile; desktop windows and grid use the full viewport.
+const zeroDeadZone = { top: 0, bottom: 0, left: 0, right: 0 }
+
+// Space between the phone home's title row and the first row of icons.
+const mobileLauncherGap = 4
+// Breathing room of a mobile launcher page: 8px a side (vertical total 16), see the slide below. The side
+// padding is tight on purpose: four columns on a 390px phone leave 89px per cell, which is what an 11px
+// label like "HomeStation" needs on one line.
+const mobileSlidePaddingX = 8
+const mobileSlidePaddingY = 16
+// Selector of the pager row below the launcher; Swiper draws the mobile page dots into it.
+const mobilePagerSelector = '.desktop-mobile-pager'
+
+// react-grid-layout only places the tiles: no compaction or collision pass of its own (that one shoves items
+// downward, even past maxRows). Dragging is launcherGesture.ts, and the store resolves displacement on drop via
+// applyDragCollision.
+const launcherCompactor = getCompactor(null, true)
+const launcherDragConfig = { enabled: false }
+
+type WindowGeometryPatch = Partial<Pick<WindowRecord, 'x' | 'y' | 'width' | 'height'>>
+
+/** What the desktop asks of the launcher pages: the page shown, the cell under a point on it, and turning pages. */
+interface DesktopPagesController {
+  pageIndex: () => number
+  /** The cell of the shown page under a screen point (the nearest one when it is beside the grid). */
+  cellAt: (point: { x: number; y: number }) => { x: number; y: number } | undefined
+  slideTo: (pageIndex: number) => void
+}
+
+/** The menu of the desktop's empty space, and the page and cell it was opened on. */
+interface DesktopMenuState extends DesktopPlacement {
+  x: number
+  y: number
+  pageCount: number
 }
 
 // ---------------------------------------------------------------------------
@@ -188,23 +231,109 @@ function nextSupportedLocale(locale: SupportedLocale) {
 export function DesktopRoute() {
   const store = useDesktopUIStore()
   const snap = useDesktopUISnapshot()
-  const { resetBackground, setBackground } = useDesktopBackground()
   const { locale, setLocale, t } = useI18n()
+  const appText = useAppText()
   const { themeMode, setThemeMode } = useThemeMode()
   const isMobile = useMediaQuery('(max-width:768px)')
   const navigate = useNavigate()
   const formFactor: FormFactor = isMobile ? 'mobile' : 'desktop'
+  const deviceType = useDeviceType(deviceTypeStore).type
+  // In the BuckyOS phone client the desktop is a page of the client (its Home tab): the client draws the title row,
+  // the system drawer and the tabs, and opens Apps in its own views.
+  const framePage = useSyncExternalStore(standaloneFrame.subscribe, standaloneFrame.getPage)
+  const inMobileClient = framePage.container === 'mobile-app'
+  const clientTab = inMobileClient && framePage.presentation === 'tab'
+  const clientInsets = useSyncExternalStore(standaloneFrame.subscribe, standaloneFrame.getInsets)
+  const [homeQuery, setHomeQuery] = useState('')
+  const [clientAllApps, setClientAllApps] = useState(false)
   const [searchParams, setSearchParams] = useSearchParams()
-  const initialScenario =
-    (searchParams.get('scenario') as MockScenario | null) ?? 'normal'
-  const [scenario] = useState<MockScenario>(initialScenario)
+  const [scenario] = useState<MockScenario>(() => {
+    const value = isMockRuntime() ? searchParams.get('scenario') : null
+    return value === 'empty' || value === 'error' ? value : 'normal'
+  })
+  const [isLoggingOut, setIsLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState<string | null>(null)
+  const currentUser = useCurrentUser()
+  const launchHandled = useRef(false)
+  useEffect(() => {
+    const open = parseSystemOpen(searchParams)
+    if (snap.status !== 'success' || !open || launchHandled.current) return
+    launchHandled.current = true
+    const { request: { source, session }, hints } = open
+    if (open.target === 'preview') openPreview({ source, session })
+    else if (open.target === 'chooser') requestOpenWith({ source, session, name: hints.name ?? contentDescriptor(source).name ?? '', mediaType: hints.mime, size: hints.size, schema: hints.schema, exclude: open.from })
+    else void openContent({ source, session }, hints)
+  }, [snap.status, searchParams])
 
-  // Refs for drag suppression (view-only concern)
-  const suppressOpenItemId = useRef<string | null>(null)
-  const draggedOpenBlockItemId = useRef<string | null>(null)
-  const draggedOpenBlockTimeoutId = useRef<number | null>(null)
+  // Another App's page that is not in the desktop (`/?open-app=<app>&path=…&window=…&mode=…`).
+  const openAppHandled = useRef(false)
+  useEffect(() => {
+    if (snap.status !== 'success' || openAppHandled.current || !searchParams.has('open-app')) return
+    openAppHandled.current = true
+    const request = parseSystemOpenApp(searchParams)
+    const consume = async () => {
+      const available = request && (!isWorkspaceAppId(request.app) || await store.ensureWorkspaceApp(request.app))
+      const params = new URLSearchParams(window.location.search)
+      for (const name of ['open-app', 'path', 'window', 'mode']) params.delete(name)
+      setSearchParams(params, { replace: true })
+      if (request && (!available || !openAppRequest(request).ok)) store.setFailure(t('webFrame.unableToOpen', undefined, { app: request.app }))
+    }
+    void consume()
+  }, [snap.status, searchParams, setSearchParams, store, t])
+
+  // The Agent setup wizard comes back here after a sign-in (`?agent_setup=<source>[&agent_id=]`).
+  const agentSetupHandled = useRef(false)
+  useEffect(() => {
+    if (snap.status !== 'success' || agentSetupHandled.current || !searchParams.has('agent_setup')) return
+    agentSetupHandled.current = true
+    const launch = agentSetupLaunchSchema.safeParse({
+      source: searchParams.get('agent_setup'),
+      ...(searchParams.get('agent_id') ? { agent_id: searchParams.get('agent_id') } : {}),
+    })
+    const params = new URLSearchParams(searchParams)
+    params.delete('agent_setup')
+    params.delete('agent_id')
+    setSearchParams(params, { replace: true })
+    if (launch.success) openAgentSetup(launch.data)
+  }, [snap.status, searchParams, setSearchParams])
+
+  // A link from another app's page (`?settings=<page>`: the Agent home's "Add runtime") opens Settings on that page.
+  const settingsLinkHandled = useRef(false)
+  useEffect(() => {
+    if (snap.status !== 'success' || settingsLinkHandled.current || !searchParams.has('settings')) return
+    settingsLinkHandled.current = true
+    const page = searchParams.get('settings')
+    const params = new URLSearchParams(searchParams)
+    params.delete('settings')
+    setSearchParams(params, { replace: true })
+    if (isSettingsPage(page)) openSettings(page)
+  }, [snap.status, searchParams, setSearchParams])
+
+  // A link to an Agent's browser (`?agent_browser=<agent>[&mode=home|page][&url=…][&chat=1][&upgrade=…][&source=…][&garden=…][&thread=…]`: the Agent home, a conversation's Agent panel, a notification of the personal site; the `group` of an older link is dropped).
+  const agentBrowserLinkHandled = useRef(false)
+  useEffect(() => {
+    const launch = agentBrowserLaunchFromParams(searchParams)
+    if (snap.status !== 'success' || agentBrowserLinkHandled.current || !launch) return
+    agentBrowserLinkHandled.current = true
+    const params = new URLSearchParams(searchParams)
+    for (const name of ['agent_browser', 'group', ...agentBrowserLaunchParams]) params.delete(name)
+    setSearchParams(params, { replace: true })
+    openAgentBrowser(launch)
+  }, [snap.status, searchParams, setSearchParams])
+
+  // The Jarvis guide follows the signed-in user's own Agent created from it.
+  useEffect(() => {
+    if (snap.status === 'success') agentGuide.start()
+  }, [snap.status])
+
+
   const workspaceRef = useRef<HTMLDivElement | null>(null)
-  const gridContainerRef = useRef<HTMLDivElement | null>(null)
+  const [gridContainer, setGridContainer] = useState<HTMLDivElement | null>(null)
+  const pagesRef = useRef<DesktopPagesController | null>(null)
+  // Kept while the menu fades out, so its items do not change on the way.
+  const [desktopMenu, setDesktopMenu] = useState<(DesktopMenuState & { open: boolean }) | null>(null)
+  /** Where "Add…" puts what is chosen; the dialog is open while it is set. */
+  const [addPlacement, setAddPlacement] = useState<DesktopPlacement | null>(null)
 
   const [viewportSize, setViewportSize] = useState(() => ({
     width: window.innerWidth,
@@ -216,37 +345,68 @@ export function DesktopRoute() {
     globalSettingsStore.subscribe,
     globalSettingsStore.getSnapshot,
   )
-  const density = (settingsSnap.session.appearance.fontSize ?? 'medium') as GridDensity
-  const gridSpec = useGridSpec(gridContainerRef, density, isMobile)
+  const density = settingsSnap.desktopIconSize
 
-  // Sync grid spec into store
+  // Init store on mount; a formFactor change keeps the runtime and only switches the layout
+  const started = useRef(false)
   useEffect(() => {
-    store.setGridSpec(gridSpec.cols, gridSpec.rows, gridSpec.rowHeight)
-  }, [store, gridSpec.cols, gridSpec.rows, gridSpec.rowHeight])
-
-  // Init store on mount / formFactor change
-  useEffect(() => {
-    void store.init(formFactor, scenario)
+    if (started.current) void store.switchFormFactor(formFactor)
+    else void store.init(formFactor, scenario)
+    started.current = true
   }, [store, formFactor, scenario])
 
-  // Sync scenario to URL
+  const account = useRef(currentUser?.userId)
   useEffect(() => {
-    const current = searchParams.get('scenario') ?? 'normal'
-    if (current === scenario) return
-    const params = new URLSearchParams(searchParams)
-    params.set('scenario', scenario)
-    setSearchParams(params, { replace: true })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scenario])
-
-  // Cleanup drag timeout
-  useEffect(() => {
-    return () => {
-      if (draggedOpenBlockTimeoutId.current) {
-        window.clearTimeout(draggedOpenBlockTimeoutId.current)
+    const previous = account.current
+    account.current = currentUser?.userId
+    if (previous && previous !== account.current && account.current !== desktopSession.scope?.user) {
+      void store.init(formFactor, scenario, !!account.current || isMockRuntime())
+    }
+    const switched = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return
+      if (event.key === DEV_OVERRIDE_KEY) void store.init(formFactor, scenario, true)
+      if (!isMockRuntime() && (event.key === 'buckyos.identity' || event.key === null)) {
+        const identity = event.newValue && event.key ? storedIdentity() : null
+        if (identity?.kind !== 'account' || usesRestrictedShell(identity)) store.endSession()
+        else if (identity.user_id !== desktopSession.scope?.user) {
+          void store.init(formFactor, scenario, true)
+          notifyOwnProfileChanged()
+        }
       }
     }
-  }, [])
+    window.addEventListener('storage', switched)
+    return () => window.removeEventListener('storage', switched)
+  }, [currentUser?.userId, formFactor, scenario, store])
+
+  // The Desktop folder can change elsewhere (Files, another device): look again when the page comes back
+  // into view, now and then while it is shown, and right after Files changes it in this page.
+  const storeStatus = snap.status
+  useEffect(() => {
+    if (storeStatus !== 'success') return
+    const changed = () => { void store.refreshWorkspaces(true) }
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return
+      void store.refreshDesktopFolder()
+      void store.refreshWorkspaces()
+    }
+    window.addEventListener(WORKSPACES_CHANGED, changed)
+    const folderPath = store.getDesktopFolderPath()
+    const stopWatching = folderPath
+      ? watchDfsPath(folderPath, () => void store.refreshDesktopFolder({ force: true }))
+      : undefined
+    const timer = window.setInterval(refresh, 30_000)
+    const stopRecovered = onZoneRecovered(() => void store.refreshDesktopFolder({ force: true }))
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.removeEventListener(WORKSPACES_CHANGED, changed)
+      stopWatching?.()
+      stopRecovered()
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [store, storeStatus])
 
   // Observe workspace size
   useEffect(() => {
@@ -264,13 +424,6 @@ export function DesktopRoute() {
   }, [])
 
   // Viewport resize → normalise window positions
-  const normalizeOpenWindowsForViewport = useCallback(
-    (nextViewportSize: { width: number; height: number }) => {
-      store.normalizeOpenWindowsForViewport(nextViewportSize)
-    },
-    [store],
-  )
-
   useEffect(() => {
     const updateViewportSize = () => {
       const nextViewportSize = {
@@ -279,8 +432,11 @@ export function DesktopRoute() {
       }
       setViewportSize(nextViewportSize)
       if (formFactor === 'desktop') {
-        normalizeOpenWindowsForViewport(nextViewportSize)
+        store.normalizeOpenWindowsForViewport(nextViewportSize)
       }
+    }
+    if (formFactor === 'desktop') {
+      store.normalizeOpenWindowsForViewport({ width: window.innerWidth, height: window.innerHeight })
     }
     window.addEventListener('resize', updateViewportSize)
     window.addEventListener('orientationchange', updateViewportSize)
@@ -288,348 +444,441 @@ export function DesktopRoute() {
       window.removeEventListener('resize', updateViewportSize)
       window.removeEventListener('orientationchange', updateViewportSize)
     }
-  }, [formFactor, normalizeOpenWindowsForViewport])
+  }, [formFactor, store])
 
   // Read from snapshot — grouped by data tier
   const { status, apps, resolvedLayout } = snap
   const { appearance } = snap.syncData
   const { runtimeContainer, windowAppearance } = appearance
   const {
-    windows,
     activityLog,
-    snackbar,
     isSystemSidebarOpen,
+    isTaskbarPinned,
     selectedItemId,
-    viewportProgress,
     contextMenu,
+    resizingItemId,
   } = snap.runtime
 
   const isLoading = status === 'loading'
   const hasError = status === 'error'
-  const connectionState = useConnectionState(runtimeContainer)
+  const connectionState = useConnectionState()
 
-  const resolvedDeadZone = store.getResolvedDeadZone()
+  const resolvedDeadZone = isMobile ? store.getResolvedDeadZone() : zeroDeadZone
   const safeArea = useSafeAreaInsets()
-  const desktopWorkspaceTopInset =
-    safeArea.top + resolvedDeadZone.top + shellStatusBarHeight('desktop')
-  const desktopViewportBounds = getDesktopWindowWorkspaceBounds({
-    deadZone: resolvedDeadZone,
-    safeArea,
-    topInset: desktopWorkspaceTopInset,
-    viewportSize,
-  })
+  const mobileSafeTop = safeArea.top + resolvedDeadZone.top
+  // The phone home's pages sit between its floating title row and the page dots; the client's Home tab says what its
+  // own bars cover.
+  const mobileHomeTop = clientTab ? clientInsets.top : mobileSafeTop + headerMetrics.controlRow
+  const mobileHomeBottom = clientTab ? clientInsets.bottom : safeArea.bottom + resolvedDeadZone.bottom
+  const gridSpec = useGridSpec(gridContainer, density, isMobile)
+
+  // Sync grid spec into store
+  useEffect(() => {
+    store.setGridSpec(gridSpec.cols, gridSpec.rows, gridSpec.rowHeight)
+  }, [store, gridSpec.cols, gridSpec.rows, gridSpec.rowHeight])
+
+  // The client connects to this page as to any page of an App: Back, search in its title row, the scroll that hides its tabs.
+  useEffect(() => {
+    if (!inMobileClient) return
+    const disconnect = standaloneFrame.connect({
+      beforeClose: () => Promise.resolve(true),
+      back: () => false,
+      ownAppearance: false,
+      headerEvent: (event) => {
+        if (event.kind === 'search') setHomeQuery(event.value ?? '')
+        if (event.kind === 'menu' && event.id === 'all-apps') setClientAllApps(true)
+      },
+    })
+    const stopScroll = standaloneFrame.observeScroll()
+    // What opens a window from here (the Jarvis guide's setup, an Agent's home, a widget) opens in a view of the client,
+    // not in a sheet of this page under the client's title row.
+    store.setWindowOpener(openStandaloneWindow)
+    return () => { store.setWindowOpener(null); stopScroll(); disconnect() }
+  }, [inMobileClient, store])
+  useEffect(() => {
+    if (!isMobile || inMobileClient) return
+    store.setWindowOpener(openSiteTab, (app) => mobileSiteTarget(app) === 'tab')
+    return () => store.setWindowOpener(null)
+  }, [isMobile, inMobileClient, store])
+  useEffect(() => {
+    if (clientTab) {
+      standaloneFrame.setHeader({
+        title: '',
+        search: { placeholder: t('shell.searchApps', 'Search apps') },
+        menu: [{ id: 'all-apps', label: t('shell.allApps', 'All apps'), icon: 'select' }],
+      })
+    }
+  }, [clientTab, t])
+  // Desktop: windows get the whole viewport unless the taskbar is pinned.
+  const desktopInsets = desktopWorkspaceInsets(!isMobile && isTaskbarPinned)
+  const desktopWorkspaceTopInset = safeArea.top + desktopInsets.top
+  const desktopWorkspaceLeftInset = desktopInsets.left
+  const desktopViewportBounds = useMemo(
+    () =>
+      getDesktopWindowWorkspaceBounds({
+        safeArea,
+        topInset: desktopWorkspaceTopInset,
+        leftInset: desktopWorkspaceLeftInset,
+        viewportSize,
+      }),
+    [safeArea, desktopWorkspaceTopInset, desktopWorkspaceLeftInset, viewportSize],
+  )
   const workspaceInnerWidth = Math.max(
     workspaceSize.width -
       resolvedDeadZone.left -
       resolvedDeadZone.right -
       safeArea.left -
-      safeArea.right,
+      safeArea.right -
+      desktopWorkspaceLeftInset,
     320,
   )
 
   // ---------------------------------------------------------------------------
   // Action handlers (thin wrappers around store)
+  //
+  // All handlers are referentially stable so that the memoised subtrees
+  // (window slots, app panels, the launcher grid) do not re-render on every
+  // store update — e.g. on each pointermove while a window is dragged.
+  // They read the *current* snapshot from the store instead of closing over
+  // `windows`/`apps` from this render.
   // ---------------------------------------------------------------------------
 
-  const logActivity = (message: string) => store.logActivity(message, locale)
+  const logActivity = useCallback(
+    (message: string) => store.logActivity(message, locale),
+    [store, locale],
+  )
 
-  const handleOpenApp = (appId: string) => {
-    const app = findDesktopAppById(apps, appId)
-    if (!app) return
+  const handleOpenApp = useCallback(
+    (appId: string) => {
+      const app = findDesktopAppById(store.getSnapshot().apps, appId)
+      if (!app) return
 
-    if (isMobile && app.manifest.mobileRedirectPath) {
-      navigate(app.manifest.mobileRedirectPath)
-      return
-    }
-
-    if (app.manifest.placement === 'new-container' || app.tier === 'external') {
-      logActivity(
-        t('activity.external', 'Requested new-container launch for {{name}}', {
-          name: t(app.labelKey, app.id),
-        }),
-      )
-      store.setSnackbar(t('external.body'))
-      return
-    }
-
-    store.openApp(appId, {
-      isMobile,
-      navigate,
-      logActivity,
-      viewportBounds: desktopViewportBounds,
-    })
-    logActivity(
-      t('activity.opened', 'Opened {{name}}', { name: t(app.labelKey, app.id) }),
-    )
-  }
-
-  const handleCloseWindow = (windowId: string) => {
-    const closing = windows.find((w) => w.id === windowId)
-    if (closing) {
-      const app = findDesktopAppById(apps, closing.appId)
-      logActivity(
-        t('activity.closed', 'Closed {{name}}', {
-          name: t(app?.labelKey ?? closing.titleKey),
-        }),
-      )
-    }
-    store.closeWindow(windowId)
-  }
-
-  const minimizeWindow = (windowId: string) => {
-    const target = windows.find((w) => w.id === windowId)
-    if (target) {
-      const app = findDesktopAppById(apps, target.appId)
-      logActivity(
-        t('activity.minimized', 'Minimized {{name}}', {
-          name: t(app?.labelKey ?? target.titleKey),
-        }),
-      )
-    }
-    store.minimizeWindow(windowId)
-  }
-
-  const toggleMaximizeWindow = (windowId: string) => {
-    const target = windows.find((w) => w.id === windowId)
-    if (target) {
-      const app = findDesktopAppById(apps, target.appId)
-      logActivity(
-        t('activity.maximized', 'Toggled maximize for {{name}}', {
-          name: t(app?.labelKey ?? target.titleKey),
-        }),
-      )
-    }
-    store.toggleMaximizeWindow(windowId)
-  }
-
-  const focusWindow = (windowId: string) => store.focusWindow(windowId)
-  const updateWindowGeometry = (
-    windowId: string,
-    geometry: Partial<Pick<import('../models/ui').WindowRecord, 'x' | 'y' | 'width' | 'height'>>,
-  ) => store.updateWindowGeometry(windowId, geometry)
-
-  const applySettings = (values: SystemPreferencesInput) => {
-    store.applySettings(values, { setLocale, setThemeMode, viewportSize })
-    logActivity(t('activity.saved'))
-  }
-
-  const restoreDefaults = () => store.restoreDefaults()
-  const handleReturnDesktop = () => store.returnToDesktop()
-
-  const toggleSidebar = () => store.toggleSystemSidebar()
-  const closeSidebar = () => store.closeSystemSidebar()
-  const handleSelectSidebarApp = (appId: string) => {
-    handleOpenApp(appId)
-    closeSidebar()
-  }
-  const handleCycleLocale = () => setLocale(nextSupportedLocale(locale))
-  const handleToggleTheme = () =>
-    setThemeMode(themeMode === 'light' ? 'dark' : 'light')
-
-  // ---------------------------------------------------------------------------
-  // Drag suppression helpers (view-layer only)
-  // ---------------------------------------------------------------------------
-
-  const suppressNextOpen = (itemId: string) => {
-    suppressOpenItemId.current = itemId
-    window.setTimeout(() => {
-      if (suppressOpenItemId.current === itemId) suppressOpenItemId.current = null
-    }, 180)
-  }
-
-  const blockOpenAfterDrag = (itemId: string) => {
-    draggedOpenBlockItemId.current = itemId
-    if (draggedOpenBlockTimeoutId.current) {
-      window.clearTimeout(draggedOpenBlockTimeoutId.current)
-    }
-    draggedOpenBlockTimeoutId.current = window.setTimeout(() => {
-      if (draggedOpenBlockItemId.current === itemId) draggedOpenBlockItemId.current = null
-      draggedOpenBlockTimeoutId.current = null
-    }, 240)
-  }
-
-  const consumeOpenBlock = (itemId: string) => {
-    if (draggedOpenBlockItemId.current === itemId) {
-      draggedOpenBlockItemId.current = null
-      if (draggedOpenBlockTimeoutId.current) {
-        window.clearTimeout(draggedOpenBlockTimeoutId.current)
-        draggedOpenBlockTimeoutId.current = null
+      if (appId === AGENT_GUIDE_APP_ID) {
+        void agentGuide.open()
+        logActivity(t('activity.opened', 'Opened {{name}}', { name: appText(app).title }))
+        return
       }
-      return true
-    }
-    if (suppressOpenItemId.current === itemId) {
-      suppressOpenItemId.current = null
-      return true
-    }
-    return false
-  }
 
-  const handleGridDragStart = (
-    _pageId: string,
-    oldItem: GridLayoutItem | null,
-    newItem: GridLayoutItem | null,
-  ) => {
-    const itemId = newItem?.i ?? oldItem?.i
-    if (!itemId) return
-    blockOpenAfterDrag(itemId)
-    suppressNextOpen(itemId)
-  }
+      // The client opens the App in a view of its own.
+      if (inMobileClient) {
+        openStandaloneWindow(app, {})
+        return
+      }
 
-  const handleGridDragStop = (
-    pageId: string,
-    oldItem: GridLayoutItem | null,
-    newItem: GridLayoutItem | null,
-  ) => {
-    const itemId = newItem?.i ?? oldItem?.i
-    if (itemId) {
-      blockOpenAfterDrag(itemId)
-      suppressNextOpen(itemId)
+      // The store's own `logActivity` hook is intentionally not passed here:
+      // the translated "Opened …" entry below is the single activity entry.
+      store.openApp(appId, { viewportBounds: desktopViewportBounds })
+      logActivity(
+        t('activity.opened', 'Opened {{name}}', { name: appText(app).title }),
+      )
+    },
+    [store, inMobileClient, logActivity, t, appText, desktopViewportBounds],
+  )
+  // The trays' rows are pages of MessageHub and the Task Center: they open over the home, as the apps do.
+  const openAddress = useCallback((address: string) => {
+    if (openAppAddress(address)) return
+    if (address.startsWith('https://')) window.location.assign(address)
+    else navigate(address)
+  }, [navigate])
+
+  const describeWindow = useCallback(
+    (windowId: string) => {
+      const current = store.getSnapshot()
+      const target = current.runtime.windows.find((w) => w.id === windowId)
+      if (!target) return null
+      const app = findDesktopAppById(current.apps, target.appId)
+      return app ? appText(app).title : t(target.titleKey)
+    },
+    [store, t, appText],
+  )
+
+  const handleCloseWindow = useCallback(
+    (windowId: string) => {
+      const name = describeWindow(windowId)
+      if (name !== null) {
+        logActivity(t('activity.closed', 'Closed {{name}}', { name }))
+      }
+      store.closeWindow(windowId)
+    },
+    [store, describeWindow, logActivity, t],
+  )
+
+  const minimizeWindow = useCallback(
+    (windowId: string) => {
+      const name = describeWindow(windowId)
+      if (name !== null) {
+        logActivity(t('activity.minimized', 'Minimized {{name}}', { name }))
+      }
+      store.minimizeWindow(windowId)
+    },
+    [store, describeWindow, logActivity, t],
+  )
+
+  const toggleMaximizeWindow = useCallback(
+    (windowId: string) => {
+      const name = describeWindow(windowId)
+      if (name !== null) {
+        logActivity(
+          t('activity.maximized', 'Toggled maximize for {{name}}', { name }),
+        )
+      }
+      store.toggleMaximizeWindow(windowId)
+    },
+    [store, describeWindow, logActivity, t],
+  )
+
+  const focusWindow = useCallback(
+    (windowId: string) => store.focusWindow(windowId),
+    [store],
+  )
+  const updateWindowGeometry = useCallback(
+    (windowId: string, geometry: WindowGeometryPatch) =>
+      store.updateWindowGeometry(windowId, geometry),
+    [store],
+  )
+
+  const applySettings = useCallback(
+    (values: SystemPreferencesInput) => {
+      store.applySettings(values, { setLocale, setThemeMode, viewportSize })
+      logActivity(t('activity.saved'))
+    },
+    [store, setLocale, setThemeMode, viewportSize, logActivity, t],
+  )
+
+  const restoreDefaults = useCallback(() => store.restoreDefaults(), [store])
+
+  const toggleSidebar = useCallback(() => store.toggleSystemSidebar(), [store])
+  const closeSidebar = useCallback(() => store.closeSystemSidebar(), [store])
+  const toggleTaskbarPinned = useCallback(
+    () => store.setTaskbarPinned(!store.getSnapshot().runtime.isTaskbarPinned, viewportSize),
+    [store, viewportSize],
+  )
+  const handleSelectSidebarApp = useCallback(
+    (appId: string) => {
+      handleOpenApp(appId)
+      closeSidebar()
+    },
+    [handleOpenApp, closeSidebar],
+  )
+  const handleActivateTaskbarApp = useCallback(
+    (appId: string) => {
+      if (!store.activateTaskbarApp(appId)) handleOpenApp(appId)
+      closeSidebar()
+    },
+    [store, handleOpenApp, closeSidebar],
+  )
+  const handleCloseAppWindows = useCallback(
+    (appId: string) => {
+      for (const w of store.getSnapshot().runtime.windows) {
+        if (w.appId === appId) handleCloseWindow(w.id)
+      }
+    },
+    [store, handleCloseWindow],
+  )
+  const handleSetTaskbarAppPinned = useCallback(
+    (appId: string, pinned: boolean) => store.setTaskbarAppPinned(appId, pinned),
+    [store],
+  )
+  const handleMoveTaskbarApp = useCallback(
+    (appId: string, index: number) => store.moveTaskbarApp(appId, index),
+    [store],
+  )
+  const handleShowDesktop = useCallback(() => {
+    store.toggleShowDesktop()
+    closeSidebar()
+  }, [store, closeSidebar])
+  const handleLogout = useCallback(async () => {
+    if (isLoggingOut) return
+
+    setIsLoggingOut(true)
+    setLogoutError(null)
+    try {
+      if (!await store.prepareLogout()) { setIsLoggingOut(false); return }
+      await signOutToLogin()
+      store.endSession(null)
+    } catch (error) {
+      console.error('[logout] failed:', error)
+      setLogoutError(t('shell.logoutFailed', 'Log out failed. Please try again.'))
+      setIsLoggingOut(false)
     }
-    if (!newItem) return
-    store.handleGridDragStop(pageId, oldItem, newItem)
-  }
+  }, [isLoggingOut, store, t])
+  // apps ask for the Desktop's own sign-out (the AI Workspace identity menu)
+  useEffect(() => {
+    const onRequest = () => { void handleLogout() }
+    window.addEventListener('buckyos:request-logout', onRequest)
+    return () => window.removeEventListener('buckyos:request-logout', onRequest)
+  }, [handleLogout])
 
-  const handleLayoutChange = (_pageId: string, _nextLayout: Layout) => {}
+  // Tap, drag and hold on a tile are told apart in launcherGesture.ts; these only act on the outcome.
+  const handleMoveItem = useCallback(
+    (pageId: string, from: LauncherCell, to: LauncherCell): LauncherCell | null => {
+      store.handleGridDragStop(pageId, from, to)
+      const placed = store
+        .getSnapshot()
+        .resolvedLayout?.pages.find((page) => page.id === pageId)
+        ?.items.find((entry) => entry.id === from.i)
+      return placed?.x !== undefined && placed.y !== undefined ? { ...from, x: placed.x, y: placed.y } : null
+    },
+    [store],
+  )
+
+  const handleOpenItem = useCallback(
+    (item: LayoutItem) => {
+      if (item.type === 'file') return openDesktopFile(item)
+      if (item.type !== 'app') return
+      const { appId } = item
+      if (!isWorkspaceAppId(appId) || resolveShortcutApp(appId, store.getSnapshot().apps)) return handleOpenApp(appId)
+      void store.ensureWorkspaceApp(appId).then((app) => {
+        if (app) handleOpenApp(appId)
+        else store.setFailure(`${appId} · ${t('systemInfo.unavailable')}`)
+      })
+    },
+    [handleOpenApp, store, t],
+  )
+
+  const handleOpenItemContextMenu = useCallback(
+    (item: LayoutItem, point: { x: number; y: number }) => {
+      store.setSelectedItemId(item.id)
+      store.setContextMenu({
+        itemId: item.id,
+        mouseX: point.x + 2,
+        mouseY: point.y - 6,
+      })
+    },
+    [store],
+  )
+
+  const handleUpdateWidgetConfig = useCallback(
+    (itemId: string, patch: Record<string, unknown>) => store.updateWidgetConfig(itemId, patch),
+    [store],
+  )
+
+  const handleViewportProgress = useCallback(
+    (progress: number, pageCount: number) => {
+      store.setViewportProgress(normalizeViewportProgress(progress, pageCount))
+      // Turning the page takes the focus off a widget being resized.
+      store.setResizingItemId(null)
+    },
+    [store],
+  )
+
+  const handleOpenDesktopMenu = useCallback(
+    (point: { x: number; y: number }) => {
+      const pages = pagesRef.current
+      store.setContextMenu(null)
+      setDesktopMenu({
+        open: true,
+        x: point.x,
+        y: point.y,
+        pageIndex: pages?.pageIndex() ?? 0,
+        pageCount: store.getSnapshot().resolvedLayout?.pages.length ?? 1,
+        cell: pages?.cellAt(point),
+      })
+    },
+    [store],
+  )
+  const backdropGesture = useBackdropMenuGesture(handleOpenDesktopMenu)
+  const closeDesktopMenu = useCallback(() => setDesktopMenu((menu) => (menu ? { ...menu, open: false } : menu)), [])
+
+  /** Shows an item just added: selected, on its page (it may have gone to a later one when this page was full). */
+  const revealItem = useCallback(
+    (itemId: string) => {
+      store.setSelectedItemId(itemId)
+      const pageIndex = store.getSnapshot().resolvedLayout?.pages.findIndex((page) => page.items.some((item) => item.id === itemId)) ?? -1
+      // After the launcher has drawn the page the item is on.
+      if (pageIndex >= 0) requestAnimationFrame(() => pagesRef.current?.slideTo(pageIndex))
+    },
+    [store],
+  )
+  const handleAddWidget = useCallback(
+    (widgetType: string) => {
+      const itemId = store.addWidgetToDesktop(widgetType, addPlacement ?? undefined)
+      setAddPlacement(null)
+      if (itemId) revealItem(itemId)
+    },
+    [store, addPlacement, revealItem],
+  )
+  const handleAddApp = useCallback(
+    (appId: string, label: string) => {
+      const itemId = store.addAppToDesktop(appId, label, addPlacement ?? undefined)
+      setAddPlacement(null)
+      if (itemId) revealItem(itemId)
+    },
+    [store, addPlacement, revealItem],
+  )
+  const closeAddDialog = useCallback(() => setAddPlacement(null), [])
+
+  const handleResizeItem = useCallback(
+    (itemId: string, next: GridRect) => store.resizeWidget(itemId, next),
+    [store],
+  )
+
+  // A widget's resize handles go away once the focus leaves it: a press anywhere else, Escape, or another window.
+  useEffect(() => {
+    if (!resizingItemId) return
+    const stop = () => store.setResizingItemId(null)
+    const onPointerDown = (event: PointerEvent) => {
+      const owner = event.target instanceof Element ? event.target.closest('[data-item-id]') : null
+      if (owner?.getAttribute('data-item-id') !== resizingItemId) stop()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') stop()
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown)
+    window.addEventListener('blur', stop)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('blur', stop)
+    }
+  }, [store, resizingItemId])
 
   // ---------------------------------------------------------------------------
   // Derived data
   // ---------------------------------------------------------------------------
 
-  const windowLayerModel = useMemo(
-    () => store.getWindowLayerModel(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [apps, windows],
-  )
-  const topMobileWindow = windowLayerModel.topWindow
-  const activeMobileApp =
-    formFactor === 'mobile' && topMobileWindow ? topMobileWindow.app : undefined
-  const shellBarHeight = shellStatusBarHeight(formFactor, activeMobileApp)
-  const mobileSheetTopInset =
-    activeMobileApp && mobileStatusBarMode(activeMobileApp) === 'standard'
-      ? safeArea.top + resolvedDeadZone.top + shellBarHeight
-      : 0
+  // Memoised inside the store on (apps, windows) identity.
+  const windowLayerModel = store.getWindowLayerModel()
+  const topMobileWindow = isMobile ? windowLayerModel.topWindow : undefined
+  const activeMobileApp = topMobileWindow?.app
+  // On desktop the launcher grid starts below the floating avatar; the phone's pages start below its title row.
   const workspaceTopPadding =
-    formFactor === 'mobile' && topMobileWindow
-      ? safeArea.top + resolvedDeadZone.top
-      : desktopWorkspaceTopInset
+    formFactor === 'mobile' ? mobileHomeTop + mobileLauncherGap : safeArea.top + desktopAvatarRowHeight
+  // On mobile the launcher stops above the pager row (page dots). The row is reserved even while an app's sheet
+  // covers it, so opening an app never re-pages the launcher.
+  const workspaceBottomPadding =
+    formFactor === 'mobile' ? mobileHomeBottom + mobilePagerRowHeight : resolvedDeadZone.bottom + safeArea.bottom
   const workspaceInnerHeight = Math.max(
-    workspaceSize.height -
-      workspaceTopPadding -
-      resolvedDeadZone.bottom -
-      safeArea.bottom,
+    workspaceSize.height - workspaceTopPadding - workspaceBottomPadding,
     360,
   )
-  const shouldLockDesktopViewport =
-    formFactor === 'desktop' &&
-    viewportSize.width >= desktopMinCanvasSize.width &&
-    viewportSize.height >= desktopMinCanvasSize.height
-  const systemSidebarModel = store.getSystemSidebarDataModel(activeMobileApp?.id)
-
-  const trayState = useMemo(() => {
-    const statusTips = [
-      {
-        id: 'recent-shell-action',
-        tone: 'success' as const,
-        taskLabel: t('tips.task.shell'),
-        title: t('tips.card.recent.title'),
-        body: activityLog[0] ?? t('tips.card.recent.body'),
-        statusLabel: t('tips.status.completed'),
-        timeLabel: t('tips.time.justNow'),
-      },
-      {
-        id: 'mobile-touch-audit',
-        tone: 'error' as const,
-        taskLabel: t('tips.task.mobile'),
-        title: t('tips.card.touch.title'),
-        body: t('tips.card.touch.body'),
-        statusLabel: t('tips.status.failed'),
-        timeLabel: t('tips.time.twoMinutes'),
-      },
-      {
-        id: 'diagnostics-export',
-        tone: 'progress' as const,
-        taskLabel: t('tips.task.report'),
-        title: t('tips.card.report.title'),
-        body: t('tips.card.report.body'),
-        statusLabel: t('tips.status.running'),
-        timeLabel: t('tips.time.queue'),
-      },
-      {
-        id: 'runtime-cache-warmed',
-        tone: 'success' as const,
-        taskLabel: t('tips.task.runtime'),
-        title: t('tips.card.cache.title'),
-        body: t('tips.card.cache.body'),
-        statusLabel: t('tips.status.completed'),
-        timeLabel: '5m',
-      },
-      {
-        id: 'notes-sync-retry',
-        tone: 'error' as const,
-        taskLabel: t('tips.task.sync'),
-        title: t('tips.card.sync.title'),
-        body: t('tips.card.sync.body'),
-        statusLabel: t('tips.status.failed'),
-        timeLabel: '9m',
-      },
-      {
-        id: 'docs-index-refresh',
-        tone: 'progress' as const,
-        taskLabel: t('tips.task.index'),
-        title: t('tips.card.index.title'),
-        body: t('tips.card.index.body'),
-        statusLabel: t('tips.status.running'),
-        timeLabel: '12m',
-      },
-      {
-        id: 'launcher-metrics-pushed',
-        tone: 'success' as const,
-        taskLabel: t('tips.task.metrics'),
-        title: t('tips.card.metrics.title'),
-        body: t('tips.card.metrics.body'),
-        statusLabel: t('tips.status.completed'),
-        timeLabel: '18m',
-      },
-      {
-        id: 'widget-layout-reflow',
-        tone: 'progress' as const,
-        taskLabel: t('tips.task.layout'),
-        title: t('tips.card.layout.title'),
-        body: t('tips.card.layout.body'),
-        statusLabel: t('tips.status.running'),
-        timeLabel: '24m',
-      },
-    ]
-
-    return {
-      backupActive: windows.some(
-        (w) => w.appId === 'files' && w.state !== 'minimized',
-      ),
-      messageCount: Math.min(
-        windows.filter((w) => w.state !== 'minimized').length,
-        3,
-      ),
-      notificationCount: Math.min(statusTips.length, 9),
-      tips: statusTips,
-    }
-  }, [activityLog, t, windows])
-
-  // Background
-  const backgroundWallpaper = useMemo(
-    () => appearance.wallpaper ?? { mode: 'infinite' as const },
-    [appearance.wallpaper],
+  const shouldLockDesktopViewport = formFactor === 'desktop'
+  // The browser's bar takes the colour of the top of the page: the title row's ground for a standard App.
+  useThemeColor(
+    isMobile && !clientTab
+      ? activeMobileApp && mobileHeaderKind(activeMobileApp) === 'standard' ? '--cp-surface-2-opaque' : '--cp-bg'
+      : null,
   )
-  const backgroundPageCount = resolvedLayout?.pages.length ?? 1
-
+  // No rubber band dragging the whole home with its floating row, no pull-to-refresh of the page.
   useEffect(() => {
-    setBackground({
-      wallpaper: backgroundWallpaper,
-      pageCount: backgroundPageCount,
-      viewportProgress,
-    })
-  }, [backgroundPageCount, backgroundWallpaper, setBackground, viewportProgress])
+    if (!isMobile) return
+    document.documentElement.toggleAttribute('data-mobile-home', true)
+    return () => { document.documentElement.toggleAttribute('data-mobile-home', false) }
+  }, [isMobile])
+  const taskbarApps = store.getTaskbarApps()
+  const contextMenuItem = contextMenu
+    ? resolvedLayout?.pages.flatMap((page) => page.items).find((entry) => entry.id === contextMenu.itemId)
+    : undefined
+  const desktopFolderPath = status === 'success' ? store.getDesktopFolderPath() : ''
+  const canEditDesktop = status === 'success' && store.canEditDesktop()
 
-  useEffect(() => resetBackground, [resetBackground])
+  const showHints = framePage.container === 'browser'
+  const tray = useTray((isMobile || showHints) && !isLoading && !hasError, currentUser?.userId)
+
+  // Background (drawn by DesktopBackgroundSync below)
+  const hasWallpaperPicture = useHasWallpaperPicture()
+  const backgroundPageCount = resolvedLayout?.pages.length ?? 1
 
   // ---------------------------------------------------------------------------
   // Render
@@ -637,13 +886,19 @@ export function DesktopRoute() {
 
   return (
     <main
-      className="relative isolate bg-[color:var(--cp-bg)]"
+      // With a picture the desktop is see-through down to DesktopBackground; labels and page dots
+      // switch to light-on-dark (index.css) so they read on any image.
+      className={clsx('relative isolate', hasWallpaperPicture ? null : 'bg-[color:var(--cp-bg)]')}
+      data-wallpaper={hasWallpaperPicture ? 'image' : undefined}
       style={
         shouldLockDesktopViewport
           ? { height: '100dvh', overflow: 'hidden' }
           : { minHeight: '100dvh' }
       }
     >
+      <DesktopBackgroundSync fallback={appearance.wallpaper} pageCount={backgroundPageCount} />
+      {currentUser ? <AccountAppearanceSync key={currentUser.userId} userId={currentUser.userId} /> : null}
+      <DesktopSessionSync />
       <section
         className="relative z-10"
         style={
@@ -655,164 +910,142 @@ export function DesktopRoute() {
         <div ref={workspaceRef} className="relative h-dvh min-h-dvh">
           {!isLoading && !hasError && resolvedLayout ? (
             <MobileNavProvider>
-              <SystemSidebar
-                connectionState={connectionState}
-                deadZone={resolvedDeadZone}
-                onClose={closeSidebar}
-                onOpenApp={handleSelectSidebarApp}
-                onReturnDesktop={handleReturnDesktop}
-                open={isSystemSidebarOpen}
-                runtimeContainer={runtimeContainer}
-                safeAreaTop={safeArea.top}
-                safeAreaBottom={safeArea.bottom}
-                uiModel={systemSidebarModel}
-              />
-              <StatusBar
-                activeApp={activeMobileApp}
-                connectionState={connectionState}
-                deadZone={resolvedDeadZone}
-                formFactor={formFactor}
-                safeAreaTop={safeArea.top}
-                onCycleLocale={handleCycleLocale}
-                onMinimizeWindow={
-                  isMobile && topMobileWindow
-                    ? () => minimizeWindow(topMobileWindow.id)
-                    : undefined
-                }
-                onOpenDiagnostics={() => handleSelectSidebarApp('diagnostics')}
-                onOpenSettings={() => handleSelectSidebarApp('settings')}
-                onOpenSidebar={toggleSidebar}
-                onToggleTheme={handleToggleTheme}
-                themeMode={themeMode}
-                trayState={trayState}
-              />
+              {showHints && <NotificationHint key={currentUser?.userId} snapshot={tray} onNavigate={openAddress} />}
+              {clientTab ? null : isMobile ? (
+                <>
+                  <MobileTaskbar
+                    apps={apps}
+                    connectionState={connectionState}
+                    deadZone={resolvedDeadZone}
+                    isLoggingOut={isLoggingOut}
+                    logoutError={logoutError}
+                    onClose={closeSidebar}
+                    onCloseAppWindows={handleCloseAppWindows}
+                    onLogout={handleLogout}
+                    onOpenApp={handleSelectSidebarApp}
+                    onSetAppPinned={handleSetTaskbarAppPinned}
+                    onShowDesktop={handleShowDesktop}
+                    open={isSystemSidebarOpen}
+                    runtimeContainer={runtimeContainer}
+                    safeArea={safeArea}
+                    taskbarApps={taskbarApps}
+                    user={currentUser}
+                  />
+                  {activeMobileApp && topMobileWindow ? (
+                    <MobileWindowHeader
+                      app={activeMobileApp}
+                      connectionState={connectionState}
+                      mainWindow={!topMobileWindow.windowPath}
+                      onMinimize={() => minimizeWindow(topMobileWindow.id)}
+                      onOpenTab={!inMobileClient && mobileSiteTarget(activeMobileApp) === 'desktop'
+                        ? () => openSiteTab(activeMobileApp, { path: topMobileWindow.path, launch: topMobileWindow.launch })
+                        : undefined}
+                      onOpenSidebar={toggleSidebar}
+                      safeTop={mobileSafeTop}
+                      user={currentUser}
+                      windowId={topMobileWindow.id}
+                    />
+                  ) : (
+                    <MobileHomeHeader
+                      connectionState={connectionState}
+                      onNavigate={openAddress}
+                      onOpenSidebar={toggleSidebar}
+                      safeTop={mobileSafeTop}
+                      tray={tray}
+                      user={currentUser}
+                    />
+                  )}
+                </>
+              ) : (
+                <DesktopTaskbar
+                  apps={apps}
+                  connectionState={connectionState}
+                  isLoggingOut={isLoggingOut}
+                  logoutError={logoutError}
+                  onActivateApp={handleActivateTaskbarApp}
+                  onClose={closeSidebar}
+                  onCloseAppWindows={handleCloseAppWindows}
+                  onLogout={handleLogout}
+                  onMoveApp={handleMoveTaskbarApp}
+                  onOpenApp={handleSelectSidebarApp}
+                  onSetAppPinned={handleSetTaskbarAppPinned}
+                  onShowDesktop={handleShowDesktop}
+                  onToggleOpen={toggleSidebar}
+                  onTogglePinned={toggleTaskbarPinned}
+                  open={isSystemSidebarOpen}
+                  pinned={isTaskbarPinned}
+                  runtimeContainer={runtimeContainer}
+                  safeArea={safeArea}
+                  taskbarApps={taskbarApps}
+                  user={currentUser}
+                />
+              )}
               <div
-                ref={gridContainerRef}
-                className="relative overflow-hidden"
+                ref={setGridContainer}
+                // Its empty space has the desktop's own menu (right click, or a touch held still).
+                className={clsx(
+                  'relative overflow-hidden select-none [-webkit-touch-callout:none]',
+                  isMobile && gridSpec.rowHeight < 96 && '[--icon-padding-top:8px]',
+                )}
+                data-testid="desktop-workspace"
+                data-device-type={deviceType}
                 data-density={density}
+                data-form-factor={formFactor}
+                {...backdropGesture}
                 style={{
-                  minWidth: isMobile ? undefined : desktopMinCanvasSize.width,
-                  minHeight: isMobile ? undefined : desktopMinCanvasSize.height,
+                  // An App over the phone home: iOS 26 Safari ends fixed layers at its floating toolbar, and the
+                  // document below it would show through under the toolbar.
+                  visibility: isMobile && topMobileWindow ? 'hidden' : undefined,
                   paddingTop: workspaceTopPadding,
-                  paddingBottom: resolvedDeadZone.bottom + safeArea.bottom,
-                  paddingLeft: resolvedDeadZone.left + safeArea.left,
+                  paddingBottom: workspaceBottomPadding,
+                  paddingLeft: resolvedDeadZone.left + safeArea.left + desktopWorkspaceLeftInset,
                   paddingRight: resolvedDeadZone.right + safeArea.right,
                 }}
               >
-                {resolvedLayout.pages.length === 0 ||
-                resolvedLayout.pages.every((page) => page.items.length === 0) ? (
-                  <EmptyState onRestore={restoreDefaults} />
-                ) : (
-                  <Swiper
-                    modules={[Pagination]}
-                    allowTouchMove={isMobile}
-                    pagination={{ clickable: true }}
-                    className="h-full"
-                    style={{ height: workspaceInnerHeight }}
-                    onSwiper={(swiper) =>
-                      store.setViewportProgress(
-                        normalizeViewportProgress(
-                          swiper.progress,
-                          resolvedLayout.pages.length,
-                        ),
-                      )
-                    }
-                    onProgress={(swiper) =>
-                      store.setViewportProgress(
-                        normalizeViewportProgress(
-                          swiper.progress,
-                          resolvedLayout.pages.length,
-                        ),
-                      )
-                    }
-                    onSlideChange={(swiper) =>
-                      store.setViewportProgress(
-                        normalizeViewportProgress(
-                          swiper.progress,
-                          resolvedLayout.pages.length,
-                        ),
-                      )
-                    }
-                  >
-                    {resolvedLayout.pages.map((page) => (
-                      <SwiperSlide key={page.id} className="h-full">
-                        <div className="h-full px-4 pb-16 pt-6 sm:px-6">
-                          <GridLayoutBase
-                            className="layout h-full"
-                            gridConfig={{
-                              cols: gridSpec.cols,
-                              rowHeight: gridSpec.rowHeight,
-                              margin: [GRID_GAP, GRID_GAP],
-                              containerPadding: [0, 0],
-                              maxRows: gridSpec.rows,
-                            }}
-                            layout={mapPageToGrid(page)}
-                            width={workspaceInnerWidth - (isMobile ? 32 : 48)}
-                            resizeConfig={{ enabled: false }}
-                            dragConfig={{
-                              enabled: true,
-                              handle: '.desktop-tile-shell',
-                              cancel: '.widget-interactive',
-                              threshold: isMobile ? 5 : 4,
-                            }}
-                            compactor={noCompactor}
-                            onDragStart={(_, oldItem, newItem) =>
-                              handleGridDragStart(page.id, oldItem, newItem)
-                            }
-                            onLayoutChange={(next: Layout) =>
-                              handleLayoutChange(page.id, next)
-                            }
-                            onDragStop={(_, oldItem, newItem) =>
-                              handleGridDragStop(page.id, oldItem, newItem)
-                            }
-                          >
-                            {page.items.map((item) => (
-                              <div key={item.id}>
-                                <DesktopTile
-                                  app={
-                                    item.type === 'app'
-                                      ? findDesktopAppById(apps, item.appId)
-                                      : undefined
-                                  }
-                                  isDesktop={!isMobile}
-                                  item={item}
-                                  isSelected={selectedItemId === item.id}
-                                  onOpen={() =>
-                                    item.type === 'app'
-                                      ? consumeOpenBlock(item.id)
-                                        ? undefined
-                                        : handleOpenApp(item.appId)
-                                      : store.setSelectedItemId(item.id)
-                                  }
-                                  onOpenContextMenu={(event) => {
-                                    event.preventDefault()
-                                    store.setSelectedItemId(item.id)
-                                    store.setContextMenu({
-                                      itemId: item.id,
-                                      mouseX: event.clientX + 2,
-                                      mouseY: event.clientY - 6,
-                                    })
-                                  }}
-                                  onSaveNote={(itemId, content) =>
-                                    store.updateWidgetNote(itemId, content)
-                                  }
-                                />
-                              </div>
-                            ))}
-                          </GridLayoutBase>
-                        </div>
-                      </SwiperSlide>
-                    ))}
-                  </Swiper>
-                )}
+                <DesktopPages
+                  apps={apps}
+                  controllerRef={pagesRef}
+                  gridCols={gridSpec.cols}
+                  gridRowHeight={gridSpec.rowHeight}
+                  gridRows={gridSpec.rows}
+                  height={workspaceInnerHeight}
+                  isMobile={isMobile}
+                  layout={resolvedLayout}
+                  query={homeQuery}
+                  onMoveItem={handleMoveItem}
+                  onOpenItem={handleOpenItem}
+                  onOpenItemContextMenu={handleOpenItemContextMenu}
+                  onResizeItem={handleResizeItem}
+                  onRestore={restoreDefaults}
+                  onUpdateConfig={handleUpdateWidgetConfig}
+                  onViewportProgress={handleViewportProgress}
+                  resizingItemId={resizingItemId}
+                  selectedItemId={selectedItemId}
+                  width={workspaceInnerWidth - (isMobile ? mobileSlidePaddingX * 2 : 48)}
+                />
               </div>
 
-              {!isMobile && (
-                <DesktopWindowLayer
+              {isMobile && topMobileWindow ? null : <DesktopNotices top={workspaceTopPadding + 8} />}
+
+              {isMobile && (
+                <div
+                  data-testid="mobile-pager"
+                  className="pointer-events-none absolute inset-x-0 z-30"
+                  style={{
+                    visibility: topMobileWindow ? 'hidden' : undefined,
+                    bottom: mobileHomeBottom,
+                    height: mobilePagerRowHeight,
+                  }}
+                >
+                  <div className="swiper-pagination desktop-mobile-pager pointer-events-auto" style={{ height: mobilePagerRowHeight }} />
+                </div>
+              )}
+
+              <DesktopWindowLayer
                   activityLog={activityLog}
-                  deadZone={resolvedDeadZone}
                   layoutState={resolvedLayout}
                   locale={locale}
+                  mobile={isMobile ? { safeTop: mobileSafeTop, bottom: safeArea.bottom + resolvedDeadZone.bottom } : undefined}
                   onClose={handleCloseWindow}
                   onGeometryChange={updateWindowGeometry}
                   onFocus={focusWindow}
@@ -820,37 +1053,24 @@ export function DesktopRoute() {
                   onMinimize={minimizeWindow}
                   onSaveSettings={applySettings}
                   runtimeContainer={runtimeContainer}
+                  leftInset={desktopWorkspaceLeftInset}
                   safeArea={safeArea}
                   themeMode={themeMode}
                   topInset={desktopWorkspaceTopInset}
                   uiModel={windowLayerModel}
                   windowAppearance={windowAppearance}
                   workspaceSize={viewportSize}
-                />
-              )}
-
-              {isMobile && topMobileWindow && (
-                <MobileWindowSheet
-                  activityLog={activityLog}
-                  app={topMobileWindow.app}
-                  deadZone={resolvedDeadZone}
-                  safeAreaBottom={safeArea.bottom}
-                  layoutState={resolvedLayout}
-                  locale={locale}
-                  onSaveSettings={applySettings}
-                  runtimeContainer={runtimeContainer}
-                  themeMode={themeMode}
-                  topInset={mobileSheetTopInset}
-                  windowAppearance={windowAppearance}
-                />
-              )}
+              />
             </MobileNavProvider>
           ) : null}
 
           {isLoading ? <LoadingState /> : null}
-          {hasError ? (
-            <ErrorState
-              onRetry={() => void store.init(formFactor, scenario)}
+          {snap.error ? (
+            <DesktopLoadError
+              key={snap.error.time}
+              failure={isMockRuntime() ? null : snap.error}
+              refreshing={!hasError}
+              onRetry={() => store.init(formFactor, scenario)}
             />
           ) : null}
         </div>
@@ -867,25 +1087,45 @@ export function DesktopRoute() {
         }
       >
         <MenuItem
+          disabled={contextMenuItem?.type === 'widget'}
           onClick={() => {
-            const pageIndex =
-              contextMenu && resolvedLayout
-                ? getPageIndex(resolvedLayout, contextMenu.itemId)
-                : -1
-            const item =
-              pageIndex >= 0
-                ? resolvedLayout?.pages[pageIndex].items.find(
-                    (entry) => entry.id === contextMenu?.itemId,
-                  )
-                : null
-            if (item?.type === 'app') {
-              handleOpenApp(item.appId)
-            }
+            if (contextMenuItem) handleOpenItem(contextMenuItem)
             store.setContextMenu(null)
           }}
         >
           {t('common.open')}
         </MenuItem>
+        {contextMenuItem?.type === 'widget' && isResizableWidget(contextMenuItem.widgetType) ? (
+          <MenuItem
+            data-testid="desktop-menu-resize"
+            onClick={() => {
+              store.setContextMenu(null)
+              store.setResizingItemId(contextMenuItem.id)
+            }}
+          >
+            {t('desktop.menu.resize', 'Resize')}
+          </MenuItem>
+        ) : null}
+        <MenuItem
+          disabled={!desktopFolderPath}
+          data-testid="desktop-menu-show-in-files"
+          onClick={() => {
+            store.setContextMenu(null)
+            showFolderInFiles(desktopFolderPath)
+          }}
+        >
+          {t('desktop.menu.showInFiles', 'Show in Files')}
+        </MenuItem>
+        <MenuItem
+          disabled={!contextMenuItem || contextMenuItem.type === 'file' || !canEditDesktop}
+          data-testid="desktop-menu-remove"
+          onClick={() => {
+            if (contextMenuItem) store.askRemoveDesktopItem(contextMenuItem.id)
+          }}
+        >
+          {t('shell.removeFromDesktop', 'Remove from desktop')}
+        </MenuItem>
+        <Divider />
         <MenuItem
           disabled={
             !contextMenu ||
@@ -910,76 +1150,343 @@ export function DesktopRoute() {
         </MenuItem>
       </Menu>
 
-      <Alert
-        severity="success"
-        onClose={() => store.setSnackbar(null)}
-        sx={{
-          display: snackbar ? 'flex' : 'none',
-          position: 'fixed',
-          bottom: 20,
-          right: 20,
-          zIndex: 2000,
-          bgcolor: 'var(--cp-surface)',
-          color: 'var(--cp-text)',
+      <Menu
+        open={Boolean(desktopMenu?.open)}
+        onClose={closeDesktopMenu}
+        anchorReference="anchorPosition"
+        anchorPosition={desktopMenu ? { top: desktopMenu.y, left: desktopMenu.x } : undefined}
+        // A right click beside the open menu closes it instead of showing the browser's.
+        onContextMenu={(event) => {
+          event.preventDefault()
+          closeDesktopMenu()
         }}
       >
-        {snackbar}
-      </Alert>
+        <MenuItem
+          data-testid="desktop-menu-appearance"
+          onClick={() => {
+            closeDesktopMenu()
+            openSettings('appearance')
+          }}
+        >
+          {t('desktop.menu.appearance', 'Appearance settings')}
+        </MenuItem>
+        <Divider />
+        <MenuItem
+          data-testid="desktop-menu-next-page"
+          disabled={!desktopMenu || desktopMenu.pageIndex >= desktopMenu.pageCount - 1}
+          onClick={() => {
+            closeDesktopMenu()
+            if (desktopMenu) pagesRef.current?.slideTo(desktopMenu.pageIndex + 1)
+          }}
+        >
+          {t('desktop.menu.nextPage', 'Go to next screen')}
+        </MenuItem>
+        <MenuItem
+          data-testid="desktop-menu-previous-page"
+          disabled={!desktopMenu || desktopMenu.pageIndex <= 0}
+          onClick={() => {
+            closeDesktopMenu()
+            if (desktopMenu) pagesRef.current?.slideTo(desktopMenu.pageIndex - 1)
+          }}
+        >
+          {t('desktop.menu.previousPage', 'Go to previous screen')}
+        </MenuItem>
+        <Divider />
+        <MenuItem
+          data-testid="desktop-menu-add"
+          disabled={!canEditDesktop}
+          onClick={() => {
+            closeDesktopMenu()
+            if (desktopMenu) setAddPlacement({ pageIndex: desktopMenu.pageIndex, cell: desktopMenu.cell })
+          }}
+        >
+          {t('desktop.menu.add', 'Add…')}
+        </MenuItem>
+      </Menu>
+
+      <AddToDesktopDialog
+        apps={apps}
+        isMobile={isMobile}
+        layout={resolvedLayout}
+        onAddApp={handleAddApp}
+        onAddWidget={handleAddWidget}
+        onClose={closeAddDialog}
+        open={addPlacement !== null}
+      />
+
+      {clientTab && clientAllApps ? (
+        <AllAppsPanel
+          apps={apps}
+          insets={clientInsets}
+          onClose={() => setClientAllApps(false)}
+          onOpenApp={(appId) => {
+            setClientAllApps(false)
+            handleOpenApp(appId)
+          }}
+          variant="fullscreen"
+        />
+      ) : null}
+      <OpenWithHost />
+      <AiwsImportHost />
+      <ShellFailureDialog />
+      <RemoveDesktopItemDialog />
     </main>
   )
 }
 
 // ---------------------------------------------------------------------------
+// Launcher pages (Swiper + react-grid-layout)
+// ---------------------------------------------------------------------------
+
+interface DesktopPagesProps {
+  apps: DesktopAppItem[]
+  controllerRef: MutableRefObject<DesktopPagesController | null>
+  gridCols: number
+  gridRowHeight: number
+  gridRows: number
+  height: number
+  isMobile: boolean
+  layout: LayoutState
+  /** Shows the apps matching it instead of the pages (the client's search in its title row). */
+  query: string
+  onMoveItem: (pageId: string, from: LauncherCell, to: LauncherCell) => LauncherCell | null
+  onOpenItem: (item: LayoutItem) => void
+  onOpenItemContextMenu: (item: LayoutItem, point: { x: number; y: number }) => void
+  onResizeItem: (itemId: string, next: GridRect) => GridRect | null
+  onRestore: () => void
+  onUpdateConfig: (itemId: string, patch: Record<string, unknown>) => void
+  onViewportProgress: (progress: number, pageCount: number) => void
+  resizingItemId: string | null
+  selectedItemId: string | null
+  width: number
+}
+
+const noopLayoutChange = () => {}
+
+/**
+ * Memoised: the launcher grid only depends on the resolved layout, the grid
+ * spec and the selection. Window drag/resize, status-bar ticks and sidebar
+ * toggles update the store without touching any of these, so this subtree
+ * (and react-grid-layout's per-render layout synchronisation) is skipped.
+ */
+const DesktopPages = memo(function DesktopPages({
+  apps,
+  controllerRef,
+  gridCols,
+  gridRowHeight,
+  gridRows,
+  height,
+  isMobile,
+  layout,
+  query,
+  onMoveItem,
+  onOpenItem,
+  onOpenItemContextMenu,
+  onResizeItem,
+  onRestore,
+  onUpdateConfig,
+  onViewportProgress,
+  resizingItemId,
+  selectedItemId,
+  width,
+}: DesktopPagesProps) {
+  const { locale } = useI18n()
+  const direction = locale === 'ar' ? 'rtl' : 'ltr'
+  const pageCount = layout.pages.length
+  const gridLayouts = useMemo(
+    () => layout.pages.map((page) => mapPageToGrid(page)),
+    [layout],
+  )
+  const gridConfig = useMemo(
+    () => ({
+      cols: gridCols,
+      rowHeight: gridRowHeight,
+      margin: [GRID_GAP, GRID_GAP] as [number, number],
+      containerPadding: [0, 0] as [number, number],
+      maxRows: gridRows,
+    }),
+    [gridCols, gridRowHeight, gridRows],
+  )
+  const tileGrid = useMemo<PositionParams>(
+    () => ({ ...gridConfig, containerWidth: width }),
+    [gridConfig, width],
+  )
+  const swiperRef = useRef<SwiperInstance | null>(null)
+  useLayoutEffect(() => {
+    swiperRef.current?.changeLanguageDirection(direction)
+  }, [direction])
+  const lockPaging = useCallback((locked: boolean) => {
+    if (swiperRef.current) swiperRef.current.allowTouchMove = !locked
+  }, [])
+  // Per-frame progress (while swiping) only touches a CSS variable; the store
+  // learns about page changes once, when the slide settles.
+  const handleProgress = useCallback(
+    (swiper: { progress: number }) => setDesktopViewportProgress(swiper.progress, pageCount),
+    [pageCount],
+  )
+  const handleSlideSettled = useCallback(
+    (swiper: { progress: number }) => {
+      setDesktopViewportProgress(swiper.progress, pageCount)
+      onViewportProgress(swiper.progress, pageCount)
+    },
+    [onViewportProgress, pageCount],
+  )
+  const handleSwiper = useCallback(
+    (swiper: SwiperInstance) => {
+      swiperRef.current = swiper
+      handleSlideSettled(swiper)
+    },
+    [handleSlideSettled],
+  )
+  useEffect(() => resetDesktopViewportProgress, [])
+
+  useLayoutEffect(() => {
+    const shown = () => {
+      const swiper = swiperRef.current
+      return swiper && !swiper.destroyed ? swiper : null
+    }
+    controllerRef.current = {
+      pageIndex: () => shown()?.activeIndex ?? 0,
+      cellAt: (point) => {
+        const swiper = shown()
+        const grid = swiper?.slides[swiper.activeIndex]?.querySelector('.react-grid-layout')
+        if (!grid) return undefined
+        const rect = grid.getBoundingClientRect()
+        const colStep = calcGridColWidth(tileGrid) + tileGrid.margin[0]
+        const rowStep = tileGrid.rowHeight + tileGrid.margin[1]
+        return {
+          x: clamp(Math.floor((point.x - rect.left) / colStep), 0, tileGrid.cols - 1),
+          y: clamp(Math.floor((point.y - rect.top) / rowStep), 0, tileGrid.maxRows - 1),
+        }
+      },
+      slideTo: (pageIndex) => shown()?.slideTo(pageIndex),
+    }
+    return () => {
+      controllerRef.current = null
+    }
+  }, [controllerRef, tileGrid])
+
+  if (isMobile && query.trim()) {
+    return <HomeSearchResults apps={apps} query={query} onOpen={(appId) => onOpenItem({ id: appId, type: 'app', appId } as LayoutItem)} />
+  }
+
+  if (pageCount === 0 || layout.pages.every((page) => page.items.length === 0)) {
+    // As tall as the pages: the grid's row count is measured from this container.
+    return <EmptyState height={height} onRestore={onRestore} />
+  }
+
+  const pageGrid = (page: LayoutState['pages'][number], pageIndex: number) => (
+    <GridLayoutBase
+      className="layout h-full"
+      gridConfig={gridConfig}
+      layout={gridLayouts[pageIndex]}
+      width={width}
+      resizeConfig={{ enabled: false }}
+      dragConfig={launcherDragConfig}
+      compactor={launcherCompactor}
+      onLayoutChange={noopLayoutChange}
+    >
+      {page.items.map((item) => (
+        // Raised above its neighbours while its resize handles are shown.
+        <div key={item.id} data-resize-mode={resizingItemId === item.id ? '' : undefined}>
+          <DesktopTile
+            app={
+              item.type === 'app'
+                ? findDesktopAppById(apps, item.appId)
+                : undefined
+            }
+            grid={tileGrid}
+            isDesktop={!isMobile}
+            item={item}
+            isResizing={resizingItemId === item.id}
+            isSelected={selectedItemId === item.id}
+            lockPaging={lockPaging}
+            onMove={(from, to) => onMoveItem(page.id, from, to)}
+            onOpen={onOpenItem}
+            onOpenContextMenu={onOpenItemContextMenu}
+            onResize={onResizeItem}
+            onUpdateConfig={onUpdateConfig}
+          />
+        </div>
+      ))}
+    </GridLayoutBase>
+  )
+
+  return (
+    <Swiper
+      dir={direction}
+      modules={[Pagination]}
+      // A touch swipes pages on any screen (an iPad shows the desktop layout); the mouse drags tiles and uses the dots.
+      simulateTouch={false}
+      // As far as a tile tap may drift (launcherGesture.ts): a tap does not nudge the page or lose its click.
+      threshold={touchSlop}
+      // Mobile dots go into the pager row (DesktopRoute); desktop keeps them inside the pages.
+      pagination={isMobile ? { clickable: true, el: mobilePagerSelector } : { clickable: true }}
+      className="h-full"
+      data-testid="desktop-pages"
+      style={{ height }}
+      onSwiper={handleSwiper}
+      onProgress={handleProgress}
+      onSlideChange={handleSlideSettled}
+    >
+      {layout.pages.map((page, pageIndex) => (
+        <SwiperSlide key={page.id} className="h-full">
+          <div className={isMobile ? 'h-full px-2 py-2' : 'h-full px-6 pb-16 pt-6'}>
+            {pageGrid(page, pageIndex)}
+          </div>
+        </SwiperSlide>
+      ))}
+    </Swiper>
+  )
+})
+
+// ---------------------------------------------------------------------------
 // Sub-components (unchanged)
 // ---------------------------------------------------------------------------
 
+/**
+ * Hands the wallpaper to the app-wide DesktopBackground: the picture chosen in Settings, else the payload's
+ * built-in one. Kept apart so a preview drag in Settings re-renders this, not the whole desktop.
+ */
+function DesktopBackgroundSync({ fallback, pageCount }: { fallback: DesktopWallpaper | undefined; pageCount: number }) {
+  const { resetBackground, setBackground } = useDesktopBackground()
+  const picture = useWallpaperSnapshot().wallpaper
+  const wallpaper = useMemo(() => picture ?? fallback ?? { mode: 'infinite' as const }, [picture, fallback])
+
+  useEffect(() => {
+    setBackground({ wallpaper, pageCount })
+  }, [pageCount, wallpaper, setBackground])
+
+  useEffect(() => resetBackground, [resetBackground])
+
+  return null
+}
+
 function LoadingState() {
   const { t } = useI18n()
+  // One tip per load, kept across re-renders and language switches.
+  const [tipKey] = useState(() => loadingTipKeys[Math.floor(Math.random() * loadingTipKeys.length)])
   return (
-    <div className="absolute inset-0 flex items-center justify-center bg-[color:var(--cp-surface)]/72 backdrop-blur-xl">
-      <div className="shell-panel max-w-lg px-7 py-8 text-center">
-        <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-full bg-[color:color-mix(in_srgb,var(--cp-accent-soft)_16%,var(--cp-surface))]">
-          <div className="h-11 w-11 animate-pulse rounded-full border border-[color:color-mix(in_srgb,var(--cp-accent)_26%,transparent)] bg-[radial-gradient(circle_at_30%_30%,color-mix(in_srgb,var(--cp-accent-soft)_65%,white),color-mix(in_srgb,var(--cp-accent)_88%,transparent))]" />
-        </div>
-        <p className="shell-kicker">Prototype</p>
-        <p className="mt-2 font-display text-2xl font-semibold sm:text-[2rem]">
-          {t('states.loadingTitle')}
-        </p>
-        <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[color:var(--cp-muted)]">
-          {t('states.loadingBody')}
+    <div className="absolute inset-0 flex items-center justify-center bg-[color:var(--cp-bg)] px-4">
+      <div className="flex max-w-md flex-col items-center text-center">
+        <LoadingOrb size={48} label={t('states.loading')} />
+        <p className="mt-4 text-base font-medium text-[color:var(--cp-text)]">{t('states.loading')}</p>
+        <p className="mt-2 text-sm leading-6 text-[color:var(--cp-muted)]" data-testid="desktop-loading-tip">
+          <span className="font-medium text-[color:var(--cp-text)]">{t('states.tipLabel')}</span>
+          {' · '}
+          {t(tipKey)}
         </p>
       </div>
     </div>
   )
 }
 
-function ErrorState({ onRetry }: { onRetry: () => void }) {
+function EmptyState({ height, onRestore }: { height: number; onRestore: () => void }) {
   const { t } = useI18n()
   return (
-    <div className="absolute inset-0 flex items-center justify-center bg-[color:var(--cp-surface)]/78 backdrop-blur-xl">
-      <div className="shell-panel max-w-lg px-7 py-8 text-center">
-        <p className="shell-kicker">Recovery</p>
-        <p className="mt-2 font-display text-2xl font-semibold">
-          {t('states.errorTitle')}
-        </p>
-        <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[color:var(--cp-muted)]">
-          {t('states.errorBody')}
-        </p>
-        <Button onClick={onRetry} className="!mt-6">
-          {t('common.retry')}
-        </Button>
-      </div>
-    </div>
-  )
-}
-
-function EmptyState({ onRestore }: { onRestore: () => void }) {
-  const { t } = useI18n()
-  return (
-    <div className="flex h-full items-center justify-center px-4">
-      <div className="shell-panel max-w-lg border-dashed px-7 py-8 text-center">
-        <p className="shell-kicker">Layout</p>
-        <p className="mt-2 font-display text-2xl font-semibold">
+    <div className="flex items-center justify-center px-4" style={{ height }}>
+      <div className="shell-panel max-w-lg border-dashed p-8 text-center">
+        <p className="text-xl font-medium">
           {t('states.emptyTitle')}
         </p>
         <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[color:var(--cp-muted)]">
@@ -995,161 +1502,213 @@ function EmptyState({ onRestore }: { onRestore: () => void }) {
 
 function DesktopTile({
   app,
+  grid,
   isDesktop,
+  isResizing,
   item,
   isSelected,
+  lockPaging,
+  onMove,
   onOpen,
   onOpenContextMenu,
-  onSaveNote,
+  onResize,
+  onUpdateConfig,
 }: {
   app?: AppDefinition
+  grid: PositionParams
   isDesktop: boolean
+  isResizing: boolean
   item: LayoutItem
   isSelected: boolean
-  onOpen: () => void
-  onOpenContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void
-  onSaveNote: (itemId: string, content: string) => void
+  lockPaging: (locked: boolean) => void
+  onMove: (from: LauncherCell, to: LauncherCell) => LauncherCell | null
+  onOpen: (item: LayoutItem) => void
+  onOpenContextMenu: (item: LayoutItem, point: { x: number; y: number }) => void
+  onResize: (itemId: string, next: GridRect) => GridRect | null
+  onUpdateConfig: (itemId: string, patch: Record<string, unknown>) => void
 }) {
+  const appText = useAppText()
   const { t } = useI18n()
-  const touchStartRef = useRef<{
-    x: number
-    y: number
-    pointerId: number
-  } | null>(null)
-  const releaseAppPointerRef = useRef<(() => void) | null>(null)
+  const opens = item.type === 'app' || item.type === 'file'
+  const gesture = useLauncherGesture({
+    cell:
+      item.x !== undefined && item.y !== undefined
+        ? { i: item.id, x: item.x, y: item.y, w: item.w, h: item.h }
+        : null,
+    grid,
+    // A widget's own controls take a touch tap as a click.
+    onTap: opens ? () => onOpen(item) : undefined,
+    onMenu: (point) => onOpenContextMenu(item, point),
+    onMove,
+    lockPaging,
+  })
 
-  useEffect(() => {
-    return () => {
-      releaseAppPointerRef.current?.()
-      releaseAppPointerRef.current = null
+  const unavailable = item.type === 'app' && isWorkspaceAppId(item.appId) && !matchesWorkspaceShortcut(item.appId, app)
+  const tile = item.type === 'app' && unavailable
+    ? {
+      title: `${item.appId} · ${t('systemInfo.unavailable')}`,
+      testId: `desktop-unavailable-${item.appId}`,
+      icon: <span className="shrink-0 opacity-50" style={{ width: 'var(--icon-size)', height: 'var(--icon-size)' }}><AppIcon iconKey="aiworkspace" fill /></span>,
     }
-  }, [])
-
-  const clearAppPointer = () => {
-    touchStartRef.current = null
-    releaseAppPointerRef.current?.()
-    releaseAppPointerRef.current = null
-  }
-
-  const completeAppPointer = (
-    pointerId: number,
-    clientX: number,
-    clientY: number,
-    pointerType: string,
-  ) => {
-    if (isDesktop || pointerType === 'mouse') return
-    const start = touchStartRef.current
-    clearAppPointer()
-    if (!start || start.pointerId !== pointerId) return
-    const distance = Math.hypot(clientX - start.x, clientY - start.y)
-    if (distance <= 12) onOpen()
-  }
-
-  const handleAppPointerDown = (
-    event: ReactPointerEvent<HTMLButtonElement>,
-  ) => {
-    if (isDesktop || event.pointerType === 'mouse') return
-    clearAppPointer()
-    touchStartRef.current = {
-      x: event.clientX,
-      y: event.clientY,
-      pointerId: event.pointerId,
+    : item.type === 'app' && app
+    ? {
+      title: appText(app).title,
+      testId: `desktop-app-${app.id}`,
+      icon: (
+        <span
+          className="relative flex shrink-0 items-center justify-center overflow-hidden"
+          style={{
+            width: 'var(--icon-size)',
+            height: 'var(--icon-size)',
+            borderRadius: 'calc(var(--icon-size) * 0.28)',
+            ...appIconSurfaceStyle(app.accent, app.iconKey),
+          }}
+        >
+          <AppIcon iconKey={app.iconKey} iconUrl={app.iconUrl} fill className="text-white" />
+        </span>
+      ),
     }
+    : item.type === 'file'
+      ? { title: item.id, testId: `desktop-file-${item.id}`, icon: <DesktopFileIcon item={item} /> }
+      : null
 
-    const handleWindowPointerUp = (pointerEvent: PointerEvent) => {
-      completeAppPointer(
-        pointerEvent.pointerId,
-        pointerEvent.clientX,
-        pointerEvent.clientY,
-        pointerEvent.pointerType,
-      )
-    }
-
-    const handleWindowPointerCancel = (pointerEvent: PointerEvent) => {
-      if (touchStartRef.current?.pointerId === pointerEvent.pointerId) {
-        clearAppPointer()
-      }
-    }
-
-    window.addEventListener('pointerup', handleWindowPointerUp)
-    window.addEventListener('pointercancel', handleWindowPointerCancel)
-    releaseAppPointerRef.current = () => {
-      window.removeEventListener('pointerup', handleWindowPointerUp)
-      window.removeEventListener('pointercancel', handleWindowPointerCancel)
-    }
-  }
-
-  const handleAppPointerUp = (
-    event: ReactPointerEvent<HTMLButtonElement>,
-  ) => {
-    completeAppPointer(
-      event.pointerId,
-      event.clientX,
-      event.clientY,
-      event.pointerType,
-    )
-  }
+  const resizeCell = isResizing && item.type === 'widget' && item.x !== undefined && item.y !== undefined
+    ? { x: item.x, y: item.y, w: item.w, h: item.h }
+    : null
 
   return (
-    <div
-      data-testid={`desktop-item-${item.id}`}
-      className={clsx(
-        'desktop-tile-shell group relative h-full border border-transparent transition-[transform,border-color,box-shadow,background-color] duration-200 ease-[var(--cp-ease-emphasis)]',
-        item.type === 'widget' ? 'rounded-[22px]' : 'rounded-[28px]',
-        item.type === 'widget' ? 'overflow-hidden' : 'overflow-visible',
-        isDesktop ? 'cursor-grab active:cursor-grabbing' : '',
-        isSelected
-          ? 'border-[color:color-mix(in_srgb,var(--cp-accent)_46%,transparent)] shadow-[0_0_0_4px_color-mix(in_srgb,var(--cp-accent)_15%,transparent)]'
-          : item.type === 'widget'
-            ? 'hover:border-[color:color-mix(in_srgb,var(--cp-border)_84%,transparent)]'
-            : '',
-      )}
-      onContextMenu={onOpenContextMenu}
-    >
-      {item.type === 'app' && app ? (
-        <button
-          type="button"
-          onClick={isDesktop ? onOpen : undefined}
-          onPointerDown={handleAppPointerDown}
-          onPointerUp={handleAppPointerUp}
-          onPointerCancel={clearAppPointer}
-          data-testid={`desktop-app-${app.id}`}
-          title={t(app.labelKey, app.id)}
-          className={clsx(
-            'flex h-full w-full flex-col items-center rounded-[28px] bg-transparent text-center transition-[background-color,box-shadow] duration-200 ease-[var(--cp-ease-emphasis)] focus-visible:bg-[color:color-mix(in_srgb,var(--cp-accent-soft)_10%,var(--cp-surface))]',
-            isDesktop ? 'cursor-grab active:cursor-grabbing' : '',
-          )}
-          style={{ paddingTop: 'var(--icon-padding-top)' }}
-        >
-          <span
-            className="relative flex shrink-0 items-center justify-center overflow-hidden rounded-[20px] shadow-[0_8px_20px_color-mix(in_srgb,var(--cp-shadow)_10%,transparent)]"
-            style={{
-              width: 'var(--icon-size)',
-              height: 'var(--icon-size)',
-              ...appIconSurfaceStyle(app.accent),
-            }}
+    <>
+      <div
+        data-testid={`desktop-item-${item.id}`}
+        data-item-id={item.id}
+        data-item-type={item.type}
+        data-widget-type={item.type === 'widget' ? item.widgetType : undefined}
+        className={clsx(
+          'desktop-tile-shell group relative h-full border border-transparent transition-[border-color,background-color] duration-150 ease-[var(--cp-ease-smooth)]',
+          // The gesture owns touches on a tile: no browser pan or zoom, text selection or iOS callout.
+          'touch-none select-none [-webkit-touch-callout:none]',
+          'rounded-[16px]',
+          item.type === 'widget' ? 'overflow-hidden' : 'overflow-visible',
+          isDesktop ? 'cursor-grab active:cursor-grabbing' : '',
+          isSelected
+            ? 'border-[color:color-mix(in_srgb,var(--cp-accent)_50%,transparent)] bg-[color:color-mix(in_srgb,var(--cp-accent)_8%,transparent)]'
+            : item.type === 'widget'
+              ? 'border-[color:var(--cp-border)]'
+              : '',
+        )}
+        {...gesture}
+      >
+        {tile ? (
+          <button
+            type="button"
+            onClick={() => onOpen(item)}
+            data-testid={tile.testId}
+            title={tile.title}
+            className={clsx(
+              'flex h-full w-full flex-col items-center rounded-[16px] bg-transparent text-center transition-colors duration-150 focus-visible:bg-[color:color-mix(in_srgb,var(--cp-text)_6%,transparent)]',
+              isDesktop ? 'cursor-grab active:cursor-grabbing' : '',
+            )}
+            // Size-query container for the label: desktop cells are capped at
+            // ~110px wide and the fixed row height only leaves room for one
+            // label line, so the label scales with the cell instead of the
+            // viewport (see the label's fontSize below).
+            style={{ paddingTop: 'var(--icon-padding-top)', containerType: 'inline-size' }}
           >
-            <AppIcon iconKey={app.iconKey} className="text-white" />
-          </span>
-          <span
-            className="max-w-full overflow-hidden px-0.5 font-display font-semibold text-[color:var(--cp-text)]"
-            style={{
-              paddingTop: 'var(--label-padding-top)',
-              fontSize: 'var(--font-size-label)',
-              lineHeight: 'var(--line-height-label)',
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-            }}
-          >
-            {t(app.labelKey, app.id)}
-          </span>
-        </button>
-      ) : null}
+            {tile.icon}
+            {item.type === 'app' && !unavailable && app?.iconBadge ? (
+              <span
+                aria-hidden="true"
+                data-testid={`desktop-app-badge-${app.id}`}
+                className="pointer-events-none absolute z-20 size-3 rounded-full border-2 border-[color:var(--cp-surface)]"
+                style={{
+                  top: 'calc(var(--icon-padding-top) - 3px)',
+                  left: 'calc(50% + var(--icon-size) / 2 - 9px)',
+                  background: app.iconBadge === 'error' ? 'var(--cp-danger)' : 'var(--cp-warning)',
+                }}
+              />
+            ) : null}
+            <span
+              className="desktop-icon-label max-w-full break-words overflow-hidden px-0.5 font-medium text-[color:var(--cp-text)]"
+              style={{
+                paddingTop: 'var(--label-padding-top)',
+                fontSize: isDesktop
+                  ? 'clamp(11px, 12cqw, var(--font-size-label))'
+                  : 'var(--font-size-label)',
+                lineHeight: 'var(--line-height-label)',
+                display: '-webkit-box',
+                // Desktop rows are sized for a single label line; a second
+                // line would be clipped, so truncate with an ellipsis instead.
+                WebkitLineClamp: isDesktop ? 1 : 2,
+                WebkitBoxOrient: 'vertical',
+              }}
+            >
+              {tile.title}
+            </span>
+          </button>
+        ) : null}
 
-      {item.type === 'widget' ? (
-        <DesktopWidgetRenderer item={item} onSaveNote={onSaveNote} />
+        {item.type === 'widget' ? (
+          <DesktopWidgetRenderer item={item} onUpdateConfig={onUpdateConfig} />
+        ) : null}
+      </div>
+      {resizeCell && item.type === 'widget' ? (
+        <WidgetResizeFrame
+          cell={resizeCell}
+          grid={grid}
+          itemId={item.id}
+          limits={widgetSizeLimits(item.widgetType, { cols: grid.cols, rows: grid.maxRows })}
+          lockPaging={lockPaging}
+          onResize={(next) => onResize(item.id, next)}
+        />
       ) : null}
+    </>
+  )
+}
+
+/** The apps whose name has the query in it, in place of the pages (the client's search on its Home tab). */
+function HomeSearchResults({ apps, query, onOpen }: { apps: DesktopAppItem[]; query: string; onOpen: (appId: string) => void }) {
+  const { t } = useI18n()
+  const appText = useAppText()
+  const needle = query.trim().toLocaleLowerCase()
+  const matches = apps.filter((app) => isLauncherApp(app) && supportsFormFactor(app, 'mobile') && appText(app).title.toLocaleLowerCase().includes(needle))
+  return (
+    <div className="px-2 py-2" data-testid="desktop-search-results">
+      {matches.length === 0 ? (
+        <p className="px-4 py-10 text-center text-sm text-[color:var(--cp-muted)]">{t('shell.noMatchingApps', 'No matching apps')}</p>
+      ) : (
+        <div className="grid grid-cols-4 gap-y-3">
+          {matches.map((app) => (
+            <button
+              key={app.id}
+              type="button"
+              data-testid={`desktop-search-app-${app.id}`}
+              onClick={() => onOpen(app.id)}
+              className="flex flex-col items-center gap-1.5 rounded-[16px] px-1 py-2 text-center"
+            >
+              <span
+                className="relative flex shrink-0 items-center justify-center overflow-hidden"
+                style={{ width: 'var(--icon-size)', height: 'var(--icon-size)', borderRadius: 'calc(var(--icon-size) * 0.28)', ...appIconSurfaceStyle(app.accent, app.iconKey) }}
+              >
+                <AppIcon iconKey={app.iconKey} iconUrl={app.iconUrl} fill className="text-white" />
+              </span>
+              <span className="desktop-icon-label line-clamp-2 max-w-full text-[11px] font-medium leading-[14px] text-[color:var(--cp-text)]">{appText(app).title}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
+  )
+}
+
+/** A document or folder on the desktop: its kind's icon on a plain tile. */
+function DesktopFileIcon({ item }: { item: FileIconItem }) {
+  const kind = item.fileKind === 'folder' ? 'folder' : classifyFileKind(item.id)
+  return (
+    <span
+      className="relative flex shrink-0 items-center justify-center overflow-hidden border border-[color:var(--cp-border)] bg-[color:var(--cp-surface)]"
+      style={{ width: 'var(--icon-size)', height: 'var(--icon-size)', borderRadius: 'calc(var(--icon-size) * 0.28)' }}
+    >
+      {fileIcon({ kind, name: item.id }, 26)}
+    </span>
   )
 }

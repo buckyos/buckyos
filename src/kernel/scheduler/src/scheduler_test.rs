@@ -19,7 +19,6 @@ fn create_test_node(
     cpu: u32,
     memory: u64,
     labels: Vec<String>,
-    load: f64,
     state: NodeState,
     network_zone: &str,
 ) -> NodeItem {
@@ -39,6 +38,7 @@ fn create_test_node(
         support_container: true,
         resources: HashMap::new(),
         op_tasks: vec![],
+        model_runtime: None,
     }
 }
 
@@ -59,6 +59,7 @@ fn create_test_service_spec(id: &str) -> ServiceSpec {
         network_affinity: None,
         app_index: 0,
         service_ports_config: HashMap::new(),
+        model: None,
     }
 }
 
@@ -68,14 +69,24 @@ fn create_test_replica_instance(
     state: InstanceState,
     last_update_time: u64,
 ) -> ReplicaInstance {
+    let service = match spec_id.parse() {
+        Ok(app_instance_id) => ReplicaServiceIdentity::App { app_instance_id },
+        Err(_) => ReplicaServiceIdentity::System {
+            service_id: buckyos_api::SystemServiceId::parse(spec_id.to_string()).unwrap(),
+        },
+    };
     ReplicaInstance {
         node_id: node_id.to_string(),
         spec_id: spec_id.to_string(),
         res_limits: HashMap::new(),
-        instance_id: format!("{}@{}", spec_id, node_id),
+        replica_key: ReplicaKey {
+            service,
+            node_id: node_id.to_string(),
+        },
         last_update_time,
         state,
         service_ports: HashMap::new(),
+        model: None,
     }
 }
 
@@ -105,6 +116,77 @@ fn service_info_nodes(service_info: &ServiceInfo) -> HashSet<String> {
     }
 }
 
+#[test]
+fn app_www_ports_are_fetch_safe_and_unique() {
+    let mut ports = HashSet::new();
+    for app_index in 1..=buckyos_api::MAX_APP_INDEX {
+        let mut scheduler = NodeScheduler::new_empty(1);
+        scheduler.add_node(create_test_node(
+            "node1",
+            1000,
+            1024 * 1024 * 1024,
+            vec![],
+            NodeState::Ready,
+            "zone1",
+        ));
+        let mut spec = create_test_service_spec("app.example@alice");
+        spec.app_id = "app.example".to_string();
+        spec.owner_id = "alice".to_string();
+        spec.spec_type = ServiceSpecType::App;
+        spec.app_index = app_index;
+        spec.service_ports_config = HashMap::from([("www".to_string(), 80)]);
+        scheduler.add_service_spec(spec);
+
+        let actions = scheduler.schedule_spec_change().unwrap();
+        let instance = actions
+            .iter()
+            .find_map(|action| match action {
+                SchedulerAction::InstanceReplica(instance) => Some(instance),
+                _ => None,
+            })
+            .expect("app must be scheduled");
+        let port = instance.service_ports["www"];
+        assert!(port > 10000);
+        assert_ne!(port, 10080);
+        assert!(ports.insert(port), "duplicate app port {port}");
+        match app_index {
+            4 => assert_eq!(port, 10064),
+            5 => assert_eq!(port, 10081),
+            6 => assert_eq!(port, 10096),
+            buckyos_api::MAX_APP_INDEX => assert_eq!(port, 65520),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn system_and_explicit_service_ports_are_preserved() {
+    let mut scheduler = NodeScheduler::new_empty(1);
+    scheduler.add_node(create_test_node(
+        "node1",
+        1000,
+        1024 * 1024 * 1024,
+        vec![],
+        NodeState::Ready,
+        "zone1",
+    ));
+    let mut spec = create_test_service_spec("workflow");
+    spec.service_ports_config =
+        HashMap::from([("www".to_string(), 4070), ("custom".to_string(), 10080)]);
+    scheduler.add_service_spec(spec);
+
+    let actions = scheduler.schedule_spec_change().unwrap();
+    let instance = actions
+        .iter()
+        .find_map(|action| match action {
+            SchedulerAction::InstanceReplica(instance) => Some(instance),
+            _ => None,
+        })
+        .expect("system service must be scheduled");
+    assert_eq!(instance.service_ports["www"], 4070);
+    assert_eq!(instance.service_ports["custom"], 10080);
+}
+
 // test node state change
 // New -> Prepare
 // Removing -> Deleted
@@ -117,7 +199,6 @@ fn test_node_state_change() {
         1000,
         1024 * 1024 * 256,
         vec![],
-        0.0,
         NodeState::New,
         "zone1",
     );
@@ -126,7 +207,6 @@ fn test_node_state_change() {
         2000,
         1024 * 1025 * 256,
         vec![],
-        0.0,
         NodeState::Removing,
         "zone2",
     );
@@ -135,7 +215,6 @@ fn test_node_state_change() {
         3000,
         1024 * 1026 * 256,
         vec![],
-        0.0,
         NodeState::Ready,
         "zone3",
     );
@@ -178,6 +257,7 @@ fn test_create_pod_instance() {
         network_affinity: None,
         app_index: 0,
         service_ports_config: HashMap::new(),
+        model: None,
     };
 
     scheduler.add_service_spec(pod);
@@ -188,7 +268,6 @@ fn test_create_pod_instance() {
         1000,
         1024 * 1024 * 256,
         vec![],
-        0.0,
         NodeState::Ready,
         "zone1",
     );
@@ -197,7 +276,6 @@ fn test_create_pod_instance() {
         2000,
         1024 * 1024 * 1024,
         vec![],
-        0.0,
         NodeState::Ready,
         "zone2",
     );
@@ -243,6 +321,7 @@ fn test_pod_state_change() {
         network_affinity: None,
         app_index: 10,
         service_ports_config: HashMap::new(),
+        model: None,
     };
     let pod2 = ServiceSpec {
         id: "pod2".to_string(),
@@ -260,6 +339,7 @@ fn test_pod_state_change() {
         network_affinity: None,
         app_index: 12,
         service_ports_config: HashMap::new(),
+        model: None,
     };
 
     scheduler.add_service_spec(pod1);
@@ -271,7 +351,6 @@ fn test_pod_state_change() {
         1000,
         1024 * 1024 * 256,
         vec![],
-        0.0,
         NodeState::Ready,
         "zone1",
     );
@@ -327,8 +406,8 @@ fn test_app_disable_updates_instance_instead_of_removing_it() {
     let mut scheduler = NodeScheduler::new_empty(1);
 
     scheduler.add_service_spec(ServiceSpec {
-        id: "jarvis@alice".to_string(),
-        app_id: "jarvis".to_string(),
+        id: "jarvis.example@alice".to_string(),
+        app_id: "jarvis.example".to_string(),
         owner_id: "alice".to_string(),
         spec_type: ServiceSpecType::App,
         state: ServiceSpecState::Disable,
@@ -342,24 +421,31 @@ fn test_app_disable_updates_instance_instead_of_removing_it() {
         network_affinity: None,
         app_index: 11,
         service_ports_config: HashMap::new(),
+        model: None,
     });
 
     scheduler.add_replica_instance(ReplicaInstance {
         node_id: "node1".to_string(),
-        spec_id: "jarvis@alice".to_string(),
+        spec_id: "jarvis.example@alice".to_string(),
         res_limits: HashMap::new(),
-        instance_id: "jarvis@alice@node1".to_string(),
+        replica_key: ReplicaKey {
+            service: ReplicaServiceIdentity::App {
+                app_instance_id: "jarvis.example@alice".parse().unwrap(),
+            },
+            node_id: "node1".to_string(),
+        },
         last_update_time: buckyos_get_unix_timestamp(),
         state: InstanceState::Running,
         service_ports: HashMap::new(),
+        model: None,
     });
 
     let actions = scheduler.schedule_spec_change().unwrap();
     assert_eq!(actions.len(), 1);
     match &actions[0] {
-        SchedulerAction::UpdateInstance(instance_id, instance) => {
-            assert_eq!(instance_id, "jarvis@alice@node1");
-            assert_eq!(instance.instance_id, "jarvis@alice@node1");
+        SchedulerAction::UpdateInstance(replica_key, instance) => {
+            assert_eq!(replica_key.to_string(), "jarvis.example@alice@node1");
+            assert_eq!(instance.replica_key, *replica_key);
             assert_eq!(instance.state, InstanceState::Suspended);
         }
         other => panic!("unexpected action: {:?}", other),
@@ -387,6 +473,7 @@ fn test_create_pod_instance_no_suitable_node() {
         network_affinity: None,
         app_index: 10,
         service_ports_config: HashMap::new(),
+        model: None,
     };
 
     scheduler.add_service_spec(pod);
@@ -397,7 +484,6 @@ fn test_create_pod_instance_no_suitable_node() {
         500, // CPU不足
         1024 * 1024 * 256,
         vec![],
-        0.0,
         NodeState::Ready,
         "zone1",
     );
@@ -428,6 +514,7 @@ fn test_node_and_network_affinity() {
         network_affinity: Some("zone3".to_string()),
         app_index: 12,
         service_ports_config: HashMap::new(),
+        model: None,
     };
 
     scheduler.add_service_spec(pod);
@@ -438,7 +525,6 @@ fn test_node_and_network_affinity() {
         1000,
         1024 * 1024 * 256,
         vec!["gpu".to_string()],
-        0.0,
         NodeState::Ready,
         "zone1",
     );
@@ -447,7 +533,6 @@ fn test_node_and_network_affinity() {
         2000,
         1024 * 1025 * 256,
         vec!["cpu".to_string()],
-        0.0,
         NodeState::Ready,
         "zone2",
     );
@@ -456,7 +541,6 @@ fn test_node_and_network_affinity() {
         3000,
         1024 * 1026 * 256,
         vec!["gpu".to_string()],
-        0.0,
         NodeState::Ready,
         "zone3",
     );
@@ -488,7 +572,6 @@ fn test_large_cluster_multi_service_schedule() {
         4000,
         1024 * 1024 * 2048,
         vec!["gpu".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-a",
     );
@@ -499,7 +582,6 @@ fn test_large_cluster_multi_service_schedule() {
         4000,
         1024 * 1024 * 2048,
         vec!["gpu".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-b",
     );
@@ -510,7 +592,6 @@ fn test_large_cluster_multi_service_schedule() {
         4000,
         1024 * 1024 * 2048,
         vec!["db".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-b",
     );
@@ -519,7 +600,6 @@ fn test_large_cluster_multi_service_schedule() {
         4000,
         1024 * 1024 * 2048,
         vec!["db".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-c",
     );
@@ -528,7 +608,6 @@ fn test_large_cluster_multi_service_schedule() {
         4000,
         1024 * 1024 * 2048,
         vec!["edge".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-a",
     );
@@ -538,7 +617,6 @@ fn test_large_cluster_multi_service_schedule() {
         4000,
         1024 * 1024 * 2048,
         vec!["edge".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-b",
     );
@@ -547,7 +625,6 @@ fn test_large_cluster_multi_service_schedule() {
         4000,
         1024 * 1024 * 2048,
         vec!["frontend".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-a",
     );
@@ -556,7 +633,6 @@ fn test_large_cluster_multi_service_schedule() {
         4000,
         1024 * 1024 * 2048,
         vec!["frontend".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-c",
     );
@@ -650,7 +726,6 @@ fn test_scale_out_to_seven_nodes_keeps_existing_replica_sticky() {
         4000,
         1024 * 1024 * 2048,
         vec!["core".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-1",
     ));
@@ -674,7 +749,6 @@ fn test_scale_out_to_seven_nodes_keeps_existing_replica_sticky() {
             4000,
             1024 * 1024 * 2048,
             vec!["core".to_string()],
-            0.0,
             NodeState::New,
             format!("zone-{}", node_index).as_str(),
         ));
@@ -730,7 +804,6 @@ fn test_service_info_only_publishes_alive_running_replicas() {
             4000,
             1024 * 1024 * 2048,
             vec!["search".to_string()],
-            0.0,
             NodeState::Ready,
             "zone-search",
         ));
@@ -795,7 +868,12 @@ fn test_service_info_only_publishes_alive_running_replicas() {
     );
     scheduler
         .replica_instances
-        .get_mut("search-service@node2")
+        .get_mut(&ReplicaKey {
+            service: ReplicaServiceIdentity::System {
+                service_id: buckyos_api::SystemServiceId::parse("search-service").unwrap(),
+            },
+            node_id: "node2".to_string(),
+        })
         .unwrap()
         .last_update_time = buckyos_get_unix_timestamp();
 
@@ -829,7 +907,6 @@ fn test_service_info_preserves_spec_ports_when_runtime_reports_partial_ports() {
         4000,
         1024 * 1024 * 2048,
         vec!["core".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-1",
     ));
@@ -884,7 +961,6 @@ fn test_service_info_refresh_is_throttled_within_30_seconds() {
         4000,
         1024 * 1024 * 2048,
         vec!["core".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-1",
     ));
@@ -916,7 +992,6 @@ fn test_service_info_refresh_is_throttled_within_30_seconds() {
         4000,
         1024 * 1024 * 2048,
         vec!["core".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-1",
     ));
@@ -950,7 +1025,6 @@ fn test_service_info_refresh_allows_update_after_30_seconds() {
         4000,
         1024 * 1024 * 2048,
         vec!["core".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-1",
     ));
@@ -977,7 +1051,6 @@ fn test_service_info_refresh_allows_update_after_30_seconds() {
         4000,
         1024 * 1024 * 2048,
         vec!["core".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-1",
     ));
@@ -1007,6 +1080,58 @@ fn test_service_info_refresh_allows_update_after_30_seconds() {
 }
 
 #[test]
+fn test_service_info_refresh_time_ahead_of_the_clock_does_not_freeze_the_info() {
+    let mut last_snapshot = NodeScheduler::new_empty(1);
+    last_snapshot.add_node(create_test_node(
+        "node1",
+        4000,
+        1024 * 1024 * 2048,
+        vec!["core".to_string()],
+        NodeState::Ready,
+        "zone-1",
+    ));
+
+    let mut api_service = create_test_service_spec("api-service");
+    api_service.state = ServiceSpecState::Deployed;
+    last_snapshot.add_service_spec(api_service.clone());
+
+    let now = buckyos_get_unix_timestamp();
+    last_snapshot.add_replica_instance(create_test_replica_instance(
+        "api-service",
+        "node1",
+        InstanceState::Running,
+        now,
+    ));
+    last_snapshot.schedule(None).unwrap();
+    // The clock was days ahead when the info was last written.
+    last_snapshot
+        .service_info_refresh_times
+        .insert("api-service".to_string(), now + 5 * 24 * 3600);
+
+    let mut scheduler = NodeScheduler::new_empty(2);
+    scheduler.add_node(create_test_node(
+        "node1",
+        4000,
+        1024 * 1024 * 2048,
+        vec!["core".to_string()],
+        NodeState::Ready,
+        "zone-1",
+    ));
+    scheduler.add_service_spec(api_service);
+
+    let actions = scheduler.schedule(Some(&last_snapshot)).unwrap();
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert!(
+        scheduler
+            .service_info_refresh_times
+            .get("api-service")
+            .copied()
+            .unwrap()
+            <= buckyos_get_unix_timestamp()
+    );
+}
+
+#[test]
 fn test_deployed_service_without_instances_recreates_replica() {
     let mut scheduler = NodeScheduler::new_empty(1);
     scheduler.add_node(create_test_node(
@@ -1014,7 +1139,6 @@ fn test_deployed_service_without_instances_recreates_replica() {
         4000,
         1024 * 1024 * 2048,
         vec!["core".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-1",
     ));
@@ -1023,7 +1147,6 @@ fn test_deployed_service_without_instances_recreates_replica() {
         5000,
         1024 * 1024 * 2048,
         vec!["core".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-1",
     ));
@@ -1055,7 +1178,6 @@ fn test_best_instance_count_change_triggers_scale_out_for_deployed_service() {
         4000,
         1024 * 1024 * 2048,
         vec!["core".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-1",
     ));
@@ -1064,7 +1186,6 @@ fn test_best_instance_count_change_triggers_scale_out_for_deployed_service() {
         5000,
         1024 * 1024 * 2048,
         vec!["core".to_string()],
-        0.0,
         NodeState::Ready,
         "zone-1",
     ));

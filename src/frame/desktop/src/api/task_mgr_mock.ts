@@ -1,10 +1,8 @@
 /* ── TaskCenter mock store ── */
 
+import { HUMAN_INPUT_TASK_SCHEMA_ID, TaskExecutorKind, TaskPhase, WORKFLOW_SCHEDULE_TASK_SCHEMA_ID } from 'buckyos'
 import type {
   Task,
-  TaskStatus,
-  TaskType,
-  TaskSource,
   WorkflowScheduleTaskPayload,
   SystemNotification,
   SystemEvent,
@@ -34,12 +32,33 @@ function makeTask(
   }
 }
 
+/** The Task Manager record for a call in AI Center's populated usage fixture. */
+export async function mockAiccTask(taskId: string): Promise<Task | undefined> {
+  if (!taskId.startsWith('aicc-task-')) return
+  const { getMockUsageEvents } = await import('../app/ai-center/mock/seed.ts')
+  const event = getMockUsageEvents().find((call) => call.session_id === taskId)
+  if (!event) return
+  return makeTask({
+    taskId,
+    title: `AICC · ${event.requested_model}`,
+    summary: event.exact_model,
+    type: 'one-time',
+    source: event.agent_id ? 'agent' : 'app',
+    status: event.status === 'success' ? 'completed' : 'failed',
+    createdAt: event.timestamp,
+    startedAt: event.timestamp,
+    updatedAt: event.timestamp,
+    endedAt: event.timestamp,
+    payload: { usage: event },
+  })
+}
+
 const seedTasks: Task[] = [
   makeTask({
     taskId: 'task-001',
     rootTaskId: 'task-001',
     title: 'Install BuckyOS System Update v2.4.1',
-    summary: 'Downloading and installing system update package...',
+    summary: 'Downloading and installing the system update package',
     type: 'install',
     status: 'running',
     source: 'system',
@@ -76,7 +95,7 @@ const seedTasks: Task[] = [
         type: 'one-time',
         status: 'running',
         progress: 45,
-        summary: 'Applying patch 3 of 7...',
+        summary: 'Applying patch 3 of 7',
       }),
     ],
   }),
@@ -84,7 +103,7 @@ const seedTasks: Task[] = [
     taskId: 'task-002',
     rootTaskId: 'task-002',
     title: 'Sync Photos to Cloud Backup',
-    summary: 'Syncing 2,847 photos to remote storage...',
+    summary: 'Syncing 2,847 photos to remote storage',
     type: 'sync',
     status: 'running',
     source: 'user',
@@ -166,7 +185,7 @@ const seedTasks: Task[] = [
     status: 'running',
     source: 'system',
     progress: null,
-    schemaType: 'workflow/schedule',
+    schemaType: WORKFLOW_SCHEDULE_TASK_SCHEMA_ID,
     createdAt: '2026-05-01T09:00:00Z',
     updatedAt: '2026-05-24T09:45:00Z',
     startedAt: '2026-05-01T09:00:00Z',
@@ -184,10 +203,9 @@ const seedTasks: Task[] = [
         },
         target: {
           task_type: 'workflow.run',
-          runner: 'workflow',
           name_template: 'workflow/run: weekly-full-backup [${fire.fire_id}]',
           data_template: {
-            workflow_run: {
+            request: {
               workflow_id: 'wf_weekly_backup',
               input: { volume: '/data' },
             },
@@ -254,7 +272,7 @@ const seedTasks: Task[] = [
     status: 'running',
     source: 'agent',
     progress: null,
-    schemaType: 'workflow/schedule',
+    schemaType: WORKFLOW_SCHEDULE_TASK_SCHEMA_ID,
     createdAt: '2026-05-20T18:00:00Z',
     updatedAt: '2026-05-28T10:02:00Z',
     startedAt: '2026-05-20T18:00:00Z',
@@ -271,10 +289,9 @@ const seedTasks: Task[] = [
         },
         target: {
           task_type: 'workflow.run',
-          runner: 'workflow',
           name_template: 'workflow/run: scan-new-images [${fire.fire_id}]',
           data_template: {
-            workflow_run: {
+            request: {
               workflow_id: 'wf_scan_images',
               input: { album: 'camera-roll' },
             },
@@ -315,7 +332,7 @@ const seedTasks: Task[] = [
     status: 'paused',
     source: 'agent',
     progress: null,
-    schemaType: 'workflow/schedule',
+    schemaType: WORKFLOW_SCHEDULE_TASK_SCHEMA_ID,
     createdAt: '2026-05-03T12:30:00Z',
     updatedAt: '2026-05-26T16:20:00Z',
     startedAt: '2026-05-03T12:30:00Z',
@@ -332,11 +349,11 @@ const seedTasks: Task[] = [
         },
         target: {
           task_type: 'agent.delegate',
-          runner: 'jarvis',
           name_template: 'agent/delegate: monthly-agent-report [${fire.fire_id}]',
           data_template: {
-            agent_task: {
-              prompt: 'Summarize the previous month and notify the owner.',
+            request: {
+              title: 'Monthly agent report',
+              purpose: 'Summarize the previous month and notify the owner.',
             },
           },
         },
@@ -374,7 +391,7 @@ const seedTasks: Task[] = [
     status: 'failed',
     source: 'system',
     progress: null,
-    schemaType: 'workflow/schedule',
+    schemaType: WORKFLOW_SCHEDULE_TASK_SCHEMA_ID,
     createdAt: '2026-05-12T05:40:00Z',
     updatedAt: '2026-05-28T09:30:00Z',
     startedAt: '2026-05-12T05:40:00Z',
@@ -390,9 +407,8 @@ const seedTasks: Task[] = [
         },
         target: {
           task_type: 'service.rpc',
-          runner: 'storage.cleaner',
           name_template: 'service/rpc: cleanup-temp-files [${fire.fire_id}]',
-          data_template: { service: 'storage.cleaner', method: 'cleanup_temp' },
+          data_template: { request: { service: 'storage.cleaner', method: 'cleanup_temp' } },
         },
       },
       result: {
@@ -400,7 +416,7 @@ const seedTasks: Task[] = [
         last_fire_at: '2026-05-28T06:00:00Z',
         last_task_id: 'task-011-1',
         consecutive_failures: 3,
-        last_error: 'runner storage.cleaner is unavailable',
+        last_error: 'target executor storage.cleaner is unavailable',
       },
     } satisfies WorkflowScheduleTaskPayload,
     children: [
@@ -412,7 +428,7 @@ const seedTasks: Task[] = [
         type: 'one-time',
         status: 'failed',
         progress: null,
-        summary: 'runner storage.cleaner is unavailable',
+        summary: 'target executor storage.cleaner is unavailable',
         createdAt: '2026-05-28T06:00:00Z',
         updatedAt: '2026-05-28T06:00:05Z',
         startedAt: '2026-05-28T06:00:00Z',
@@ -421,6 +437,46 @@ const seedTasks: Task[] = [
     ],
   }),
 ]
+
+/**
+ * Two pending input tasks: a plain one, which gets an approve / reject card
+ * on the home page, and the task of a System Notify (MessageHub mock
+ * `nt-agent-work`), which is answered on its MessageHub card instead.
+ */
+seedTasks.push(
+  makeTask({
+    taskId: 'task-input-cleanup',
+    title: 'Confirm the temp file cleanup',
+    summary: 'Remove 3.2 GB of temporary files?',
+    type: 'one-time',
+    status: 'paused',
+    source: 'system',
+    schemaType: HUMAN_INPUT_TASK_SCHEMA_ID,
+    executorKind: TaskExecutorKind.HumanSet,
+    phase: TaskPhase.Waiting,
+    createdAt: '2026-04-04T09:05:00Z',
+    updatedAt: '2026-04-04T09:05:00Z',
+    payload: { prompt: { title: 'Confirm the temp file cleanup' } },
+  }),
+  makeTask({
+    taskId: 'task-nt-agent-work',
+    title: 'notify: Which branch should I deploy the docs preview from?',
+    summary: 'waiting for the user',
+    type: 'one-time',
+    status: 'paused',
+    source: 'agent',
+    schemaType: HUMAN_INPUT_TASK_SCHEMA_ID,
+    executorKind: TaskExecutorKind.HumanSet,
+    phase: TaskPhase.Waiting,
+    createdAt: '2026-04-04T09:10:00Z',
+    updatedAt: '2026-04-04T09:10:00Z',
+    notifyId: 'nt-agent-work',
+    payload: {
+      notify: { notify_id: 'nt-agent-work', kind: 'input', category: 'agent', level: 'timely', source: { agent_did: 'did:buckyos:agent:codeassistant', operation: 'Deploy the docs preview' }, url: '/messagehub?notify=nt-agent-work' },
+      prompt: { title: 'Which branch should I deploy the docs preview from?' },
+    },
+  }),
+)
 
 const seedNotifications: SystemNotification[] = [
   {
@@ -462,7 +518,7 @@ const seedEvents: SystemEvent[] = [
     source: 'system',
     relatedRootTaskId: 'task-001',
     relatedTaskId: 'task-001',
-    title: 'Task Created: Install BuckyOS System Update v2.4.1',
+    title: 'Install BuckyOS System Update v2.4.1',
     summary: 'System update installation initiated',
     occurredAt: '2026-04-04T08:30:00Z',
     actionState: 'none',
@@ -475,8 +531,8 @@ const seedEvents: SystemEvent[] = [
     source: 'system',
     relatedRootTaskId: 'task-001',
     relatedTaskId: 'task-001-1',
-    title: 'Download Complete: System Update Package',
-    summary: 'Package download finished, proceeding to verification',
+    title: 'Download update package',
+    summary: 'Package downloaded, verifying next',
     occurredAt: '2026-04-04T09:00:00Z',
     actionState: 'none',
     actionAt: null,
@@ -488,7 +544,7 @@ const seedEvents: SystemEvent[] = [
     source: 'user',
     relatedRootTaskId: 'task-002',
     relatedTaskId: 'task-002',
-    title: 'Task Created: Sync Photos to Cloud Backup',
+    title: 'Sync Photos to Cloud Backup',
     summary: 'User initiated photo sync job',
     occurredAt: '2026-04-04T07:00:00Z',
     actionState: 'none',
@@ -501,7 +557,7 @@ const seedEvents: SystemEvent[] = [
     source: 'system',
     relatedRootTaskId: 'task-004',
     relatedTaskId: 'task-004',
-    title: 'Task Failed: Download Large Dataset',
+    title: 'Download Large Dataset',
     summary: 'Network timeout after 3 retries at 82% progress',
     occurredAt: '2026-04-03T18:30:00Z',
     actionState: 'none',
@@ -514,7 +570,7 @@ const seedEvents: SystemEvent[] = [
     source: 'user',
     relatedRootTaskId: 'task-005',
     relatedTaskId: 'task-005',
-    title: 'Task Completed: Install App: Notion Connector',
+    title: 'Install App: Notion Connector',
     summary: 'Notion Connector v1.3.0 installed successfully',
     occurredAt: '2026-04-03T10:05:00Z',
     actionState: 'none',
@@ -553,7 +609,7 @@ const seedEvents: SystemEvent[] = [
     source: 'system',
     relatedRootTaskId: 'task-006',
     relatedTaskId: 'task-006',
-    title: 'Task Completed: Scheduled Backup: Weekly Full',
+    title: 'weekly-full-backup',
     summary: 'Backup completed in 1h 45m',
     occurredAt: '2026-03-31T03:45:00Z',
     actionState: 'none',
@@ -566,7 +622,7 @@ const seedEvents: SystemEvent[] = [
     source: 'user',
     relatedRootTaskId: 'task-007',
     relatedTaskId: 'task-007',
-    title: 'Task Cancelled: Directory Sync: /media → NAS',
+    title: 'Directory Sync: /media → NAS',
     summary: 'Cancelled by user',
     occurredAt: '2026-04-02T16:10:00Z',
     actionState: 'none',
@@ -579,7 +635,7 @@ const seedEvents: SystemEvent[] = [
     source: 'agent',
     relatedRootTaskId: 'task-008',
     relatedTaskId: 'task-008',
-    title: 'Task Paused: Agent Workflow: Data Pipeline',
+    title: 'Agent Workflow: Data Pipeline',
     summary: 'Waiting for user authorization to proceed',
     occurredAt: '2026-04-04T08:00:00Z',
     actionState: 'none',
@@ -599,53 +655,32 @@ export class TaskCenterMockStore {
 
   getRunningTasks(): Task[] {
     return this.tasks.filter(
-      (t) => t.schemaType !== 'workflow/schedule' && (t.status === 'running' || t.status === 'paused'),
+      (t) => t.schemaType !== WORKFLOW_SCHEDULE_TASK_SCHEMA_ID && (t.status === 'running' || t.status === 'paused'),
     )
   }
 
   getRecentFinishedTasks(): Task[] {
     return this.tasks.filter(
       (t) =>
-        t.schemaType !== 'workflow/schedule' &&
+        t.schemaType !== WORKFLOW_SCHEDULE_TASK_SCHEMA_ID &&
         (t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled'),
     )
   }
 
   getScheduledTasks(): Task[] {
-    return this.tasks.filter((t) => t.schemaType === 'workflow/schedule' || t.type === 'scheduled')
+    return this.tasks.filter((t) => t.schemaType === WORKFLOW_SCHEDULE_TASK_SCHEMA_ID || t.type === 'scheduled')
   }
 
   getTaskById(taskId: string): Task | null {
-    for (const task of this.tasks) {
-      if (task.taskId === taskId) return task
-      for (const child of task.children) {
-        if (child.taskId === taskId) return task // return root task
+    const find = (tasks: Task[]): Task | null => {
+      for (const task of tasks) {
+        if (task.taskId === taskId) return task
+        const child = find(task.children)
+        if (child) return child
       }
+      return null
     }
-    return null
-  }
-
-  filterTasks(opts: {
-    status?: TaskStatus
-    type?: TaskType
-    source?: TaskSource
-    search?: string
-  }): Task[] {
-    return this.tasks.filter((t) => {
-      if (opts.status && t.status !== opts.status) return false
-      if (opts.type && t.type !== opts.type) return false
-      if (opts.source && t.source !== opts.source) return false
-      if (opts.search) {
-        const q = opts.search.toLowerCase()
-        if (
-          !t.title.toLowerCase().includes(q) &&
-          !t.taskId.toLowerCase().includes(q) &&
-          !t.summary.toLowerCase().includes(q)
-        )
-          return false
-      }
-      return true
-    })
+    return find(this.tasks)
   }
 
   getPendingNotifications(): SystemNotification[] {

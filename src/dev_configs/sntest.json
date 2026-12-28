@@ -1,8 +1,14 @@
 {
+    "app_configs": {
+      "web3-gateway": "../../cyfs-gateway/src/dev_configs/apps/web3-gateway.json"
+    },
     "nodes": {
       "sn": {
         "node_id": "sn",
         "vm_template": "ubuntu_sn",
+        "vm_params": {
+          "disk": "8G"
+        },
         "network": {
           "lan_id": "wan",
           "type": "bridge"
@@ -14,12 +20,14 @@
         },
         "init_commands": [
           "sudo hostnamectl set-hostname sn",
-          "sudo chmod 777 /opt/",
+          "sudo mkdir -p /opt/web3-gateway",
+          "sudo chown -R ubuntu:ubuntu /opt/web3-gateway",
           "sudo iptables -I INPUT -p udp --dport 53 -j ACCEPT",
           "sudo iptables -I INPUT -p tcp --dport 53 -j ACCEPT"
         ],
         "instance_commands": [
-            "sudo sh -c \"echo '{{sn.ip}} sn.devtests.org' >> /etc/hosts\""
+            "sudo sh -c \"echo '{{sn.ip}} sn.devtests.org' >> /etc/hosts\"",
+            "sudo sh -c \"echo '{{sn.ip}} web3.devtests.org' >> /etc/hosts\""
           ],
         "directories": {
           "logs": "/opt/buckyos/logs"
@@ -29,6 +37,9 @@
       "alice-ood1": {
         "node_id": "alice_ood1",
         "vm_template": "ubuntu_basic",
+        "vm_params": {
+          "disk": "10G"
+        },
         "network": {
           "lan_id": "lan",
           "type": "nat"
@@ -40,15 +51,16 @@
         },
         "init_commands": [
           "hostnamectl set-hostname alice-ood1",
-          "sudo chmod 777 /opt/",
-          "sudo iptables -I INPUT 1 -i lo -j ACCEPT",
-          "sudo iptables -I INPUT 2 ! -i lo -p tcp -m multiport --dports 80,443,2980 -j REJECT"
+          "sudo mkdir -p /opt/buckyos",
+          "sudo chown -R ubuntu:ubuntu /opt/buckyos",
+          "sudo tee /etc/systemd/system/sntest-nat-firewall.service >/dev/null <<'EOF'\n[Unit]\nDescription=sntest: reject inbound 80/443/2980 to simulate a NAT OOD\nWants=network-pre.target\nBefore=network-pre.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/sbin/iptables -I INPUT 1 -i lo -j ACCEPT\nExecStart=/usr/sbin/iptables -I INPUT 2 ! -i lo -p tcp -m multiport --dports 80,443,2980 -j REJECT\n\n[Install]\nWantedBy=multi-user.target\nEOF",
+          "sudo systemctl daemon-reload && sudo systemctl enable --now sntest-nat-firewall.service"
         ],
         "instance_commands": [
-            "sudo sh -c \"echo '{{sn.ip}} sn.devtests.org' >> /etc/hosts\"",
             "sudo mkdir -p /etc/systemd/resolved.conf.d",
-            "sudo sh -c \"echo '[Resolve]\\nDNS={{sn.ip}}\\nFallbackDNS=8.8.8.8 1.1.1.1' > /etc/systemd/resolved.conf.d/buckyos-dns.conf\"",
-            "sudo systemctl restart systemd-resolved"
+            "sudo sh -c \"echo '[Resolve]\\nDNS={{sn.ip}}\\nDomains=~devtests.org\\nFallbackDNS=8.8.8.8 1.1.1.1\\nDNSStubListenerExtra=172.17.0.1' > /etc/systemd/resolved.conf.d/buckyos-dns.conf\"",
+            "sudo systemctl restart systemd-resolved",
+            "sudo sh -c \"echo '{\\\"dns\\\": [\\\"172.17.0.1\\\"]}' > /etc/docker/daemon.json\" && sudo systemctl restart docker"
         ],
         "directories": {
           "logs": "/opt/buckyos/logs"
@@ -57,5 +69,3 @@
     },
     "instance_order": ["sn", "alice-ood1"]
   }
-  
-  

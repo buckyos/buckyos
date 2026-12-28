@@ -1,0 +1,215 @@
+.ua-sidebar {
+  display: flex;
+  flex-flow: column nowrap;
+  gap: 20px;
+  flex: 0 0 clamp(246px, 22vw, 264px);
+  min-height: 0;
+  overflow-y: auto;
+  padding: 15px 12px 20px;
+  border-inline-end: 1px solid var(--cp-border);
+  background: var(--cp-surface-2);
+}
+
+.ua-directory-toolbar,
+.ua-directory-heading,
+.ua-directory-actions,
+.ua-directory-input,
+.ua-directory-filters,
+.ua-entity-row,
+.ua-entity-title {
+  display: flex;
+  align-items: center;
+}
+
+.ua-directory-toolbar {
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0 1px 8px;
+}
+
+.ua-directory-heading {
+  gap: 6px;
+  margin: 0;
+  color: var(--cp-text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ua-directory-count {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--cp-bg-strong);
+  color: var(--cp-muted);
+  font-size: 11px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ua-directory-actions {
+  flex: none;
+  gap: 2px;
+}
+
+.ua-directory-actions button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: var(--cp-muted);
+}
+
+.ua-directory-actions button:hover,
+.ua-directory-filters button:hover {
+  background: var(--cp-bg-strong);
+  color: var(--cp-text);
+}
+
+.ua-directory-actions button[aria-expanded='true'],
+.ua-directory-actions button[data-filtering],
+.ua-directory-filters button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--cp-accent) 10%, var(--cp-surface));
+  color: var(--cp-accent);
+}
+
+.ua-directory-actions button[aria-disabled='true'] {
+  opacity: 0.5;
+}
+
+.ua-directory-search {
+  margin-bottom: 10px;
+}
+
+.ua-directory-input {
+  gap: 6px;
+  padding: 7px 9px;
+  border: 1px solid var(--cp-border);
+  border-radius: 8px;
+  background: var(--cp-surface);
+  color: var(--cp-muted);
+}
+
+.ua-directory-input:focus-within {
+  border-color: var(--cp-accent);
+}
+
+.ua-directory-input input {
+  width: 100%;
+  min-width: 0;
+  outline: none;
+  background: transparent;
+  color: var(--cp-text);
+  font-size: 13px;
+}
+
+.ua-directory-filters {
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 6px;
+}
+
+.ua-directory-filters button {
+  padding: 3px 7px;
+  border-radius: 6px;
+  color: var(--cp-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.ua-entity-list {
+  padding: 3px;
+  border: 1px solid var(--cp-border);
+  border-radius: 14px;
+  background: var(--cp-surface);
+}
+
+.ua-entity-row {
+  position: relative;
+  width: 100%;
+  gap: 10px;
+  padding: 9px 8px;
+  border-radius: 8px;
+  text-align: start;
+}
+
+.ua-entity-row + .ua-entity-row::before {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 50px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--cp-border) 60%, transparent);
+  content: '';
+}
+
+.ua-entity-row:hover {
+  background: var(--cp-surface-2);
+}
+
+.ua-entity-row[aria-current='page'] {
+  background: color-mix(in srgb, var(--cp-accent) 9%, var(--cp-surface));
+}
+
+.ua-entity-row[aria-current='page']::before,
+.ua-entity-row[aria-current='page'] + .ua-entity-row::before {
+  opacity: 0;
+}
+
+.ua-entity-title {
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--cp-text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.ua-entity-row[aria-current='page'] .ua-entity-title {
+  color: var(--cp-accent);
+}
+
+.ua-entity-meta {
+  margin-top: 2px;
+  color: var(--cp-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.ua-entity-status {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-top: 1px;
+  max-width: 55%;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--status-color) 13%, var(--cp-surface));
+  color: color-mix(in srgb, var(--status-color) 42%, var(--cp-text));
+  font-size: 10px;
+  line-height: 15px;
+  text-align: center;
+}
+
+.ua-directory-empty {
+  padding: 18px 8px;
+  color: var(--cp-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.ua-entity-row:focus-visible,
+.ua-directory-actions button:focus-visible,
+.ua-directory-filters button:focus-visible {
+  outline: 2px solid var(--cp-accent);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+@media (pointer: coarse) {
+  .ua-directory-actions button {
+    width: 40px;
+    height: 40px;
+  }
+
+  .ua-directory-filters button {
+    padding: 8px;
+  }
+}

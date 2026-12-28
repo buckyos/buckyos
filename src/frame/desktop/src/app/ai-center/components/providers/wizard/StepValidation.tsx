@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Check, X, AlertTriangle, Loader2 } from 'lucide-react'
+import { Check, X, AlertTriangle } from 'lucide-react'
+import { LoadingOrb } from '../../../../../components/LoadingOrb'
 import { useI18n } from '../../../../../i18n/provider'
 import { useAICCStore } from '../../../hooks/use-aicc-store'
 import type { ValidationResult, WizardDraft } from '../../../../../api/aicc_mgr'
+import { ZONE_AICC_PROFILE, zoneAiccHintKind, type ZoneAiccHintKind } from './zoneAicc'
 
 interface StepValidationProps {
   draft: WizardDraft
@@ -20,12 +22,16 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
   const { t } = useI18n()
   const store = useAICCStore()
   const [checks, setChecks] = useState<CheckItem[]>([
-    { key: 'endpoint', label: t('aiCenter.wizard.checkEndpoint', 'Checking endpoint connectivity...'), status: 'pending' },
+    { key: 'base_url', label: t('aiCenter.wizard.checkBaseUrl', 'Checking base URL connectivity...'), status: 'checking' },
     { key: 'auth', label: t('aiCenter.wizard.checkAuth', 'Verifying authentication...'), status: 'pending' },
     { key: 'models', label: t('aiCenter.wizard.checkModels', 'Discovering available models...'), status: 'pending' },
     { key: 'balance', label: t('aiCenter.wizard.checkBalance', 'Checking balance capability...'), status: 'pending' },
   ])
   const [models, setModels] = useState<string[]>([])
+  const [readiness, setReadiness] = useState<ValidationResult | null>(null)
+
+  const detailFor = (result: ValidationResult, ...kinds: NonNullable<ValidationResult['error_details']>[number]['kind'][]) =>
+    result.error_details?.find((item) => kinds.includes(item.kind))?.message
 
   useEffect(() => {
     let cancelled = false
@@ -33,16 +39,18 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
 
     void store.validateConnection(draft).then((result) => {
       if (cancelled) return
+      setReadiness(result)
       const steps = [
         {
-          key: 'endpoint',
+          key: 'base_url',
           delay: 400,
           update: (): CheckItem => ({
-            key: 'endpoint',
-            label: result.endpoint_reachable
-              ? t('aiCenter.wizard.endpointOk', 'Endpoint reachable')
-              : t('aiCenter.wizard.endpointFail', 'Endpoint not reachable'),
-            status: result.endpoint_reachable ? 'ok' as const : 'error' as const,
+            key: 'base_url',
+            label: result.base_url_reachable
+              ? t('aiCenter.wizard.baseUrlOk', 'Base URL reachable')
+              : t('aiCenter.wizard.baseUrlFail', 'Base URL not reachable'),
+            status: result.base_url_reachable ? 'ok' as const : 'error' as const,
+            detail: detailFor(result, 'base_url'),
           }),
         },
         {
@@ -54,6 +62,7 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
               ? t('aiCenter.wizard.authOk', 'Authentication valid')
               : t('aiCenter.wizard.authFail', 'Authentication failed'),
             status: result.auth_valid ? 'ok' as const : 'error' as const,
+            detail: detailFor(result, 'authentication'),
           }),
         },
         {
@@ -62,7 +71,8 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
           update: (): CheckItem => ({
             key: 'models',
             label: t('aiCenter.wizard.modelsFound', '{{count}} models discovered', { count: result.models_discovered.length }),
-            status: result.models_discovered.length > 0 ? 'ok' as const : 'warning' as const,
+            status: detailFor(result, 'configuration', 'protocol', 'models') ? 'error' as const : result.models_discovered.length > 0 ? 'ok' as const : 'warning' as const,
+            detail: detailFor(result, 'configuration', 'protocol', 'models'),
           }),
         },
         {
@@ -101,21 +111,18 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
     }).catch((error) => {
       if (cancelled) return
       const result: ValidationResult = {
-        endpoint_reachable: false,
+        base_url_reachable: false,
         auth_valid: false,
         models_discovered: [],
         balance_available: false,
-        errors: [error instanceof Error ? error.message : 'Validation failed'],
+        errors: [error instanceof Error ? error.message : t('aiCenter.wizard.validationFailed', 'Validation failed')],
+        error_details: [{
+          kind: 'base_url',
+          message: error instanceof Error ? error.message : t('aiCenter.wizard.validationFailed', 'Validation failed'),
+        }],
       }
       setChecks((prev) => prev.map((item) => ({ ...item, status: 'error' as const })))
       onResult(result)
-    })
-
-    // Start first item as checking
-    setChecks((prev) => {
-      const next = [...prev]
-      next[0] = { ...next[0], status: 'checking' }
-      return next
     })
 
     return () => {
@@ -125,34 +132,85 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const zoneHint = draft.provider_profile_id === ZONE_AICC_PROFILE && readiness ? zoneAiccHintKind(readiness) : undefined
+  const zoneHintText = (kind: ZoneAiccHintKind) => {
+    switch (kind) {
+      case 'models': return t('aiCenter.wizard.zoneAicc.hintModels', 'The other Zone hasn’t opened AI access for you yet. Ask its administrator to allow use from outside for your account, or to issue you an API token with a quota policy.')
+      case 'authentication': return t('aiCenter.wizard.zoneAicc.hintAuth', 'The token is invalid or was revoked. Ask the other Zone’s administrator for a new one.')
+      case 'protocol': return t('aiCenter.wizard.zoneAicc.hintProtocol', 'The other Zone’s BuckyOS is too old to be added: it has no Provider view. It needs to be upgraded first.')
+    }
+  }
+
   const statusIcon = (status: CheckItem['status']) => {
     switch (status) {
-      case 'pending': return <div className="w-4 h-4 rounded-full" style={{ border: '2px solid var(--cp-border)' }} />
-      case 'checking': return <Loader2 size={16} className="animate-spin" style={{ color: 'var(--cp-accent)' }} />
-      case 'ok': return <Check size={16} style={{ color: 'var(--cp-success)' }} />
-      case 'warning': return <AlertTriangle size={16} style={{ color: 'var(--cp-warning)' }} />
-      case 'error': return <X size={16} style={{ color: 'var(--cp-danger)' }} />
+      case 'pending': return <div className="w-4 h-4 rounded-full" style={{ border: '2px solid var(--aic-line)' }} />
+      case 'checking': return <LoadingOrb size={16} decorative />
+      case 'ok': return <Check size={16} style={{ color: 'var(--aic-ink-ok)' }} />
+      case 'warning': return <AlertTriangle size={16} style={{ color: 'var(--aic-ink-warn)' }} />
+      case 'error': return <X size={16} style={{ color: 'var(--aic-ink-error)' }} />
     }
   }
 
   return (
     <div className="flex flex-col gap-4 max-w-lg">
+      {zoneHint && (
+        <div role="alert" data-testid="zone-aicc-hint" data-kind={zoneHint} className="aic-notice" data-tone="error">
+          {zoneHintText(zoneHint)}
+        </div>
+      )}
+      {readiness && (
+        <div className="rounded-lg border p-3 text-xs" style={{ borderColor: 'var(--aic-line)' }}>
+          <p>{t('aiCenter.wizard.recognizedModels', 'Recognized models')}: {readiness.models_recognized?.length ?? 0}</p>
+          <p>{t('aiCenter.wizard.coveredUsecases', 'Usecases with a model after adding it')}: {readiness.usecase_coverage?.filter((change) => change.after_coverage === 'covered').length ?? 0}</p>
+          <p>{t('aiCenter.wizard.unmappedPresets', 'Presets without channel mapping')}: {readiness.unavailable_presets?.length ?? 0}</p>
+          <p>{t('aiCenter.wizard.unknownModels', 'Models needing an identity mapping')}: {readiness.unmatched_models?.length ?? 0}</p>
+          {(readiness.filtered_capabilities?.length ?? 0) > 0 && (
+            <details className="rounded-lg border p-3 text-xs" style={{ borderColor: 'var(--aic-line)' }}>
+              <summary className="cursor-pointer" style={{ color: 'var(--aic-ink-warn)' }}>
+                {t('aiCenter.providers.filteredCapabilities', 'Unsupported capabilities filtered out')}: {readiness.filtered_capabilities?.length}
+              </summary>
+              <div className="mt-2 max-h-64 overflow-auto">
+                {readiness.filtered_capabilities?.map((item, index) => (
+                  <div key={index} className="border-t py-2 break-words" style={{ borderColor: 'var(--aic-line)' }}>
+                    <p className="font-mono">{item.provider_model_id} · {item.api_type}</p>
+                    <p className="font-mono">{item.protocol_adapter_id}{item.operation_id ? ` · ${item.operation_id}` : ''}</p>
+                    <p>{item.reason === 'unregistered_binding'
+                      ? t('aiCenter.providers.unregisteredBinding', 'No protocol binding for this capability and operation')
+                      : item.reason === 'unsupported_api_type'
+                        ? t('aiCenter.providers.unsupportedApiType', 'The selected protocol or discovery does not support this capability')
+                        : item.reason}</p>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+          {(readiness.warnings ?? []).map((warning) => <p key={warning} style={{ color: 'var(--aic-ink-warn)' }}>{warning}</p>)}
+          <p>{t('aiCenter.wizard.readinessScope', 'These checks validate configuration only. Access policies and a real model call are required to confirm conversation readiness.')}</p>
+        </div>
+      )}
       {checks.map((check) => (
-        <div key={check.key} className="flex items-center gap-3">
-          {statusIcon(check.status)}
-          <span
-            className="text-sm"
-            style={{ color: check.status === 'pending' ? 'var(--cp-muted)' : 'var(--cp-text)' }}
-          >
-            {check.label}
-          </span>
+        <div key={check.key} className="flex items-start gap-3">
+          <div className="pt-0.5">{statusIcon(check.status)}</div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <span
+              className="text-sm"
+              style={{ color: check.status === 'pending' ? 'var(--cp-muted)' : 'var(--cp-text)' }}
+            >
+              {check.label}
+            </span>
+            {check.detail && (
+              <span className="text-xs leading-5" style={{ color: 'var(--aic-ink-error)' }}>
+                {check.detail}
+              </span>
+            )}
+          </div>
         </div>
       ))}
 
       {models.length > 0 && (
         <div
           className="rounded-lg p-3 mt-2 max-h-48 overflow-y-auto"
-          style={{ background: 'var(--cp-bg)', border: '1px solid var(--cp-border)' }}
+          style={{ background: 'var(--cp-bg)', border: '1px solid var(--aic-line)' }}
         >
           <div className="text-xs font-medium mb-2" style={{ color: 'var(--cp-muted)' }}>
             {t('aiCenter.providers.models', 'Models')}
@@ -164,7 +222,7 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
           ))}
           {models.length > 10 && (
             <div className="text-xs pt-1" style={{ color: 'var(--cp-muted)' }}>
-              +{models.length - 10} more
+              {t('aiCenter.wizard.moreModels', '+{{count}} more', { count: models.length - 10 })}
             </div>
           )}
         </div>

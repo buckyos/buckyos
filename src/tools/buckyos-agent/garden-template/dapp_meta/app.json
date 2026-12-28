@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "did": "did:bns:garden-{{name}}.{{owner}}",
+  "name": "garden-{{name}}",
+  "version": "{{version}}",
+  "owner": "did:bns:{{owner}}",
+  "author": "did:bns:{{owner}}",
+  "show_name": "{{title}}",
+  "categories": [
+    "web",
+    "garden"
+  ],
+  "permissions": [],
+  "selector_type": "static",
+  "service_config_tips": {
+    "service_endpoints": {
+      "www": {
+        "protocol": "http",
+        "inner_port": 80,
+        "required": true,
+        "expose": { "route": { "type": "web" }, "scope": "", "allow_guest": false }
+      }
+    }
+  }
+}

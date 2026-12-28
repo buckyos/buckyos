@@ -1,7 +1,9 @@
+import useSWR from 'swr'
 import {
   createContext,
   useCallback,
   useContext,
+  useMemo,
   useSyncExternalStore,
 } from 'react'
 import type {
@@ -10,11 +12,12 @@ import type {
   LocalModel,
   ProviderView,
   RouteTrace,
-  SessionConfig,
+  GlobalRoutingView,
   UsageEvent,
   UsageSummary,
   UsageTrendPoint,
 } from '../../../api/aicc_mgr'
+import type { ModelMetadata } from '../mock/types'
 
 export const AICCStoreContext = createContext<AICCMgr>(null!)
 
@@ -62,10 +65,28 @@ export function useLocalModels(): LocalModel[] {
   return useStoreSnapshot().localModels
 }
 
-export function useSessionConfig(): SessionConfig {
-  return useStoreSnapshot().sessionConfig
+/** The models a usecase can be routed to: those of the enabled Providers and the local ones. */
+export function usePickableModels(): ModelMetadata[] {
+  const providers = useProviders()
+  const local = useLocalModels()
+  return useMemo(() => [...providers.filter((provider) => provider.config.enabled).flatMap((provider) => provider.inventory.models), ...local], [providers, local])
+}
+
+export function useGlobalRoutingView(): GlobalRoutingView {
+  return useStoreSnapshot().routingView
+}
+
+/** Hard requirements of each usecase, for the model picker. */
+export function useUsecaseRequirements() {
+  return useStoreSnapshot().usecaseRequirements
 }
 
 export function useRouteTraces(): RouteTrace[] {
   return useStoreSnapshot().routeTraces
+}
+
+export function useRoutingState() {
+  const store = useAICCStore()
+  const version = useSyncExternalStore(store.subscribe, store.getSnapshotVersion)
+  return useSWR(['aicc-routing-state', store, version], () => store.getRoutingState(), { keepPreviousData: true })
 }

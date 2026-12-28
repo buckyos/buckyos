@@ -1,0 +1,192 @@
+{
+  "schema_version": "0.2.0",
+  "id": "media.piece",
+  "name": "media.piece",
+  "description": "Measure a recording (`as: length`), or cut out exactly the piece of a video that may be passed on: a frame or a clip, without metadata, without sound unless `keep_sound`.",
+  "trigger": {
+    "type": "manual",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "obj_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "obj_id": {
+          "type": "string"
+        },
+        "as": {
+          "type": "string",
+          "enum": [
+            "length",
+            "first_frame",
+            "last_frame",
+            "clip"
+          ],
+          "default": "length"
+        },
+        "from_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "to_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "keep_sound": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "obj_id",
+        "as",
+        "from_ms",
+        "to_ms",
+        "keep_sound",
+        "content_id",
+        "size"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "obj_id": {
+          "type": "string"
+        },
+        "as": {
+          "type": "string",
+          "enum": [
+            "length",
+            "first_frame",
+            "last_frame",
+            "clip"
+          ],
+          "default": "length"
+        },
+        "from_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "to_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "keep_sound": {
+          "type": "boolean",
+          "default": false
+        },
+        "content_id": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "id": "capabilities",
+      "name": "Capabilities",
+      "executor": "/tool/media.capabilities@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {},
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "object"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "piece",
+      "name": "Cut the piece",
+      "executor": "/tool/media.piece@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "as": "${trigger.output.as}",
+        "from_ms": "${trigger.output.from_ms}",
+        "to_ms": "${trigger.output.to_ms}",
+        "keep_sound": "${trigger.output.keep_sound}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "duration_ms",
+          "media"
+        ],
+        "properties": {
+          "duration_ms": {
+            "type": "integer"
+          },
+          "media": {
+            "type": "object"
+          },
+          "obj_id": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "1200s"
+      }
+    }
+  ],
+  "nodes": [],
+  "edges": [
+    {
+      "from": "capabilities",
+      "to": "piece"
+    },
+    {
+      "from": "piece"
+    }
+  ],
+  "guards": {
+    "max_duration": "30m"
+  }
+}

@@ -1,0 +1,249 @@
+/* The directory editor and Block (框架 PRD §7.4). Three sizes: in a Block (`is-embedded`), a data mode tab (`is-tab`),
+   a phone's full screen (`is-full`). Every control a finger uses is at least 44 × 44 px on a touch screen. */
+
+.aiws-dir { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; container-type: inline-size; }
+.aiws-dir.is-tab { flex: 1 1 auto; }
+.aiws-dir.is-full { height: 100%; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
+.aiws-dir.is-dropping { outline: 2px dashed var(--cp-accent); outline-offset: 2px; border-radius: 8px; }
+.aiws-dir-dropping { position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center; pointer-events: none;
+  background: color-mix(in srgb, var(--cp-accent) 8%, transparent); color: var(--cp-accent); font-weight: 600; border-radius: 8px; }
+
+/* in a Block: a free canvas gives it its box (the list scrolls); a flow page lets it grow, up to a screenful */
+.aiws-block-directory { min-height: 0; }
+.aiws-frame-block .aiws-block-directory { flex: 1 1 auto; display: flex; flex-direction: column; padding: 8px; box-sizing: border-box; overflow: hidden;
+  background: var(--cp-surface-opaque, var(--cp-surface)); border: 1px solid var(--cp-border); border-radius: 10px; }
+.aiws-frame-block .aiws-dir.is-embedded { flex: 1 1 auto; }
+.aiws-frame-block .aiws-dir.is-embedded .aiws-dir-body { flex: 1 1 auto; min-height: 0; }
+.aiws-frame-block .aiws-dir.is-embedded .aiws-dir-list { overflow: auto; min-height: 0; }
+.aiws-frame-block .aiws-dir.is-static .aiws-dir-list { overflow: hidden; }
+.aiws-flow .aiws-dir.is-embedded .aiws-dir-list { max-height: 60vh; overflow: auto; }
+
+/* head: breadcrumb, add, view, more */
+.aiws-dir-topbar { display: flex; align-items: center; gap: 6px; min-height: 48px; }
+.aiws-dir-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+.aiws-dir-head { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.aiws-dir-head-icon { color: var(--cp-accent); flex: none; }
+.aiws-dir-crumbs { display: flex; align-items: center; gap: 2px; flex: 1 1 160px; min-width: 0; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+.aiws-dir-crumbs::-webkit-scrollbar { display: none; }
+.aiws-dir-crumbs > svg, .aiws-dir-crumb-step > svg { color: var(--cp-muted); flex: none; }
+.aiws-dir-crumb-step { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.aiws-root .aiws-dir-crumb { border: none; background: none; padding: 4px 6px; border-radius: 6px; min-height: 32px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cp-muted); }
+span.aiws-dir-crumb { display: inline-block; }
+.aiws-root .aiws-dir-crumb[aria-current='location'] { color: var(--cp-text); font-weight: 600; }
+.aiws-root .aiws-dir-crumb:hover:not(:disabled) { background: var(--cp-surface-2); color: var(--cp-text); }
+.aiws-root .aiws-dir-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; padding: 0; border: none; background: none; border-radius: 8px; color: var(--cp-muted); }
+.aiws-root .aiws-dir-icon:hover:not(:disabled) { background: var(--cp-surface-2); color: var(--cp-text); }
+.aiws-root .aiws-dir-add { display: inline-flex; align-items: center; gap: 4px; flex: none; min-height: 32px; padding: 0 12px 0 8px; border-radius: 16px; font-weight: 600; }
+.aiws-dir-note { font-size: 12px; }
+.aiws-dir > .aiws-error { display: flex; align-items: center; gap: 6px; }
+
+/* rows */
+.aiws-dir-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.aiws-dir-list { display: flex; flex-direction: column; min-height: 0; }
+.aiws-dir-row { position: relative; display: flex; align-items: center; gap: 2px; min-width: 0; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.aiws-dir-row + .aiws-dir-row { border-top: 1px solid color-mix(in srgb, var(--cp-border) 60%, transparent); }
+.aiws-dir-row.is-selected { background: var(--aiws-selected-bg); }
+.aiws-dir-row.is-shown { background: var(--aiws-pressed-bg); }
+.aiws-dir-row[draggable='true'] { cursor: grab; }
+.aiws-root .aiws-dir-main, span.aiws-dir-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 6px; border: none; background: none; border-radius: 8px; text-align: left; color: inherit; }
+.aiws-root .aiws-dir-main:hover:not(:disabled) { background: var(--cp-surface-2); }
+.aiws-dir-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-dir-meta { flex: none; color: var(--cp-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.aiws-dir-thumb { flex: none; width: 36px; height: 36px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; background: var(--cp-surface-2); color: var(--cp-muted); }
+.aiws-dir-thumb > img { width: 100%; height: 100%; object-fit: cover; }
+.aiws-dir-thumb.is-folder { color: var(--cp-accent); background: color-mix(in srgb, var(--cp-accent) 12%, transparent); }
+/* who added it (目录控件 TODO §3.1): their initial in the picture's corner */
+.aiws-dir-thumb { position: relative; }
+.aiws-dir-by { position: absolute; right: 2px; bottom: 2px; min-width: 16px; height: 16px; padding: 0 3px; box-sizing: border-box; border-radius: 8px; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center;
+  background: color-mix(in srgb, hsl(var(--aiws-avatar-hue, 210) 60% 50%) 30%, var(--cp-surface-opaque, var(--cp-surface))); color: hsl(var(--aiws-avatar-hue, 210) 55% 32%); box-shadow: 0 0 0 1px var(--cp-surface-opaque, var(--cp-surface)); }
+.aiws-dir-list.is-grid .aiws-dir-by { right: 4px; bottom: 4px; min-width: 20px; height: 20px; line-height: 20px; border-radius: 10px; font-size: 11px; }
+/* a rating (§3.4): the caller's own stars */
+.aiws-dir-stars { display: inline-flex; align-items: center; gap: 0; }
+.aiws-root button.aiws-dir-star { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; padding: 0; border: none; background: none; color: var(--cp-muted); cursor: pointer; }
+.aiws-root button.aiws-dir-star.is-on { color: var(--cp-accent); }
+.aiws-root button.aiws-dir-star.is-on > svg { fill: currentColor; }
+.aiws-root button.aiws-dir-star:disabled { cursor: default; }
+.aiws-dir-stars.is-compact { justify-content: center; padding: 0 4px 4px; }
+.aiws-root .aiws-dir-stars.is-compact button.aiws-dir-star { min-width: 24px; min-height: 28px; }
+.aiws-dir-stars-count { font-size: 12px; margin-left: 6px; }
+.aiws-dir-preview-rating { flex: none; display: flex; justify-content: center; padding: 4px 8px; border-top: 1px solid var(--cp-border); }
+/* a mounted directory says which folder of Files it is (§3.5) */
+.aiws-dir-mount { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.aiws-root button.aiws-dir-link { border: none; background: none; padding: 0; color: var(--cp-accent); font: inherit; cursor: pointer; }
+.aiws-dir-people { margin-left: auto; }
+.aiws-dir-tick { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--cp-border); box-sizing: border-box; }
+.aiws-dir-tick.is-on { border-color: var(--cp-accent); background: var(--cp-accent); box-shadow: inset 0 0 0 3px var(--cp-surface-opaque, var(--cp-surface)); }
+
+/* thumbnails */
+.aiws-dir-list.is-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; align-content: start; }
+.aiws-dir-list.is-grid > .aiws-dir-row { border: 1px solid var(--cp-border); border-radius: 8px; flex-direction: column; align-items: stretch; }
+.aiws-dir-list.is-grid > .aiws-dir-row + .aiws-dir-row { border-top: 1px solid var(--cp-border); }
+.aiws-root .aiws-dir-list.is-grid .aiws-dir-main, .aiws-dir-list.is-grid span.aiws-dir-main { flex-direction: column; align-items: stretch; gap: 4px; padding: 6px; }
+.aiws-dir-list.is-grid .aiws-dir-thumb { width: 100%; height: auto; aspect-ratio: 1; border-radius: 6px; }
+.aiws-dir-list.is-grid .aiws-dir-thumb > svg { width: 36px; height: 36px; }
+.aiws-dir-list.is-grid .aiws-dir-name { font-size: 12px; text-align: center; }
+.aiws-dir-list.is-grid .aiws-dir-meta { text-align: center; font-size: 11px; }
+.aiws-dir-list.is-grid .aiws-dir-tick { position: absolute; left: 10px; top: 10px; z-index: 1; background: var(--cp-surface-opaque, var(--cp-surface)); }
+.aiws-root .aiws-dir-list.is-grid .aiws-dir-row-more { position: absolute; right: 4px; top: 4px; background: color-mix(in srgb, var(--cp-surface-opaque, var(--cp-surface)) 85%, transparent); }
+
+/* empty, loading, foot, selection bar */
+.aiws-dir-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px 12px; border: 1px dashed var(--cp-border); border-radius: 10px; text-align: center; color: var(--cp-text); }
+.aiws-dir-empty > svg { color: var(--cp-accent); }
+.aiws-dir-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.aiws-root .aiws-dir-empty-actions > button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px; border-radius: 18px; }
+.aiws-dir-limits { font-size: 12px; }
+.aiws-dir-loading { padding: 12px 4px; }
+.aiws-dir-foot { display: flex; align-items: center; gap: 8px; justify-content: space-between; font-size: 12px; color: var(--cp-muted); }
+.aiws-dir-bar { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 6px; border: 1px solid var(--cp-border); border-radius: 12px;
+  background: var(--cp-surface-opaque, var(--cp-surface)); box-shadow: var(--cp-panel-shadow); }
+.aiws-dir-bar-count { font-weight: 600; padding: 0 4px; }
+.aiws-root .aiws-dir-bar > button:not(.aiws-dir-icon) { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 32px; min-width: 32px; padding: 0 10px; border-radius: 8px; }
+/* a narrow editor: the actions are their icons (named for assistive technology and in their tooltip) */
+@container (max-width: 520px) {
+  .aiws-root .aiws-dir-bar > button:not(.aiws-dir-icon) > span { display: none; }
+  .aiws-root .aiws-dir-bar > button:not(.aiws-dir-icon):has(> svg) { padding: 0; }
+}
+
+/* uploads */
+.aiws-dir-uploads { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.aiws-dir-upload { display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 10px; border: 1px solid var(--cp-border); border-radius: 8px; background: var(--cp-surface); }
+.aiws-dir-upload.is-failed { border-color: color-mix(in srgb, var(--cp-danger) 50%, var(--cp-border)); }
+.aiws-dir-upload-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.aiws-dir-upload-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.aiws-dir-upload-text > span:not(.aiws-dir-upload-name) { font-size: 12px; }
+.aiws-dir-upload-error { color: var(--cp-danger); }
+.aiws-dir-upload progress { width: 100%; height: 4px; accent-color: var(--cp-accent); }
+
+/* preview: under the list, beside it when there is room; the whole screen on a phone */
+.aiws-dir-preview { display: flex; flex-direction: column; min-height: 0; height: 360px; border: 1px solid var(--cp-border); border-radius: 10px; overflow: hidden; box-sizing: border-box; background: var(--cp-surface); }
+.aiws-dir-preview-body { flex: 1 1 auto; min-height: 0; }
+@container (min-width: 760px) {
+  .aiws-dir-body.has-preview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 42%); align-items: stretch; }
+  .aiws-dir-body.has-preview > .aiws-dir-preview { height: auto; min-height: 360px; max-height: 70vh; position: sticky; top: 0; }
+}
+.aiws-dir-preview.is-full { position: fixed; inset: 0; z-index: 90; height: auto; border: none; border-radius: 0; background: var(--cp-bg);
+  padding: var(--aiws-inset-top) env(safe-area-inset-right) var(--aiws-inset-bottom) env(safe-area-inset-left); }
+
+/* menus and dialogs (drawn over the workspace) */
+.aiws-dir-menu { display: flex; flex-direction: column; gap: 1px; margin: 0 -6px -4px; }
+/* in the framework's panel (its title is the menu's name), the entries reach its edges */
+.aiws-ctl-panel-body > .aiws-dir-menu, .aiws-ctl-sheet .aiws-sheet-body > .aiws-dir-menu { margin: -6px -8px; }
+.aiws-root .aiws-ctl-sheet .aiws-dir-menu-item { min-height: 48px; font-size: 15px; }
+.aiws-root .aiws-dir-menu-item { display: flex; align-items: center; gap: 10px; border: none; background: none; text-align: left; padding: 8px 10px; border-radius: 8px; font-size: 14px; color: var(--cp-text); min-height: 40px; }
+.aiws-root .aiws-dir-menu-item:hover:not(:disabled), .aiws-root .aiws-dir-menu-item:focus-visible { background: var(--cp-surface-2); outline: none; }
+.aiws-root .aiws-dir-menu-item:disabled { color: var(--cp-muted); }
+.aiws-root .aiws-dir-menu-item.is-danger { color: var(--cp-danger); }
+.aiws-dir-menu-icon { width: 20px; display: inline-flex; justify-content: center; color: var(--cp-muted); flex: none; }
+.aiws-dir-menu-item.is-danger .aiws-dir-menu-icon { color: inherit; }
+.aiws-dir-menu-label { display: flex; flex-direction: column; min-width: 0; }
+.aiws-dir-menu-label > small { color: var(--cp-muted); font-size: 11px; }
+.aiws-modal-backdrop.aiws-dir-backdrop { z-index: 85; align-items: center; }
+.aiws-modal-backdrop > .aiws-dialog.aiws-dir-dialog { width: min(480px, 100%); gap: 10px; padding: 14px 16px; }
+.aiws-dir-dialog-head { display: flex; align-items: center; gap: 8px; }
+.aiws-dir-dialog-head > h3 { flex: 1 1 auto; margin: 0; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
+.aiws-dir-dialog-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.aiws-dir-dialog-body > p { margin: 0; }
+.aiws-dir-dialog-actions { justify-content: flex-end; }
+.aiws-root .aiws-dir-dialog-actions > button { min-height: 34px; padding: 0 14px; border-radius: 8px; }
+.aiws-dir-form { display: flex; flex-direction: column; gap: 6px; }
+.aiws-dir-form .aiws-field, .aiws-dir-dialog .aiws-field { display: flex; flex-direction: column; gap: 4px; }
+.aiws-root .aiws-dir-dialog input:not([type='checkbox']) { min-height: 34px; font-size: 15px; padding: 4px 8px; }
+.aiws-dir-check { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.aiws-dir-crumbs.is-dialog { flex: none; flex-wrap: nowrap; }
+.aiws-dir-picklist { display: flex; flex-direction: column; max-height: min(50vh, 360px); overflow: auto; border: 1px solid var(--cp-border); border-radius: 8px; }
+.aiws-root .aiws-dir-pick { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 10px; border: none; border-radius: 0; background: none; text-align: left; }
+.aiws-root .aiws-dir-pick + .aiws-dir-pick { border-top: 1px solid color-mix(in srgb, var(--cp-border) 60%, transparent); }
+.aiws-root .aiws-dir-pick:hover:not(:disabled) { background: var(--cp-surface-2); }
+.aiws-root .aiws-dir-pick[aria-selected='true'] { background: var(--aiws-selected-bg); }
+.aiws-dir-pick > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-dir-pick > svg:first-child { color: var(--cp-accent); flex: none; }
+.aiws-dir-pick-empty { padding: 12px; }
+/* a phone: dialogs are sheets from the bottom */
+.aiws-modal-backdrop.aiws-dir-backdrop.is-sheet { align-items: flex-end; padding: 0; }
+.aiws-modal-backdrop.is-sheet > .aiws-dialog.aiws-dir-dialog { width: 100%; max-height: 86%; border-radius: 16px 16px 0 0; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+
+/* touch: every control a finger uses is at least 44 × 44 */
+@media (pointer: coarse) {
+  .aiws-root .aiws-dir-bar > button:not(.aiws-dir-icon) { min-width: 44px; }
+  .aiws-root .aiws-dir-icon { width: 44px; height: 44px; }
+  .aiws-root .aiws-dir-add, .aiws-root .aiws-dir-crumb, .aiws-root .aiws-dir-bar > button:not(.aiws-dir-icon), .aiws-root .aiws-dir-empty-actions > button,
+  .aiws-root .aiws-dir-dialog-actions > button, .aiws-root .aiws-dir-menu-item, .aiws-dir-check { min-height: 44px; }
+  .aiws-root .aiws-dir-main, span.aiws-dir-main { min-height: 52px; }
+  .aiws-root .aiws-dir-dialog input:not([type='checkbox']) { min-height: 44px; font-size: 16px; }
+  .aiws-root .aiws-dir-pick { min-height: 48px; }
+  .aiws-dir-check > input { width: 22px; height: 22px; }
+}
+
+.aiws-photo-bar,.aiws-photo-upload,.aiws-wall-tools,.aiws-wall-actions,.aiws-wall-caption,.aiws-photo-switch {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px;
+}
+.aiws-photo-bar { justify-content:space-between }
+.aiws-photo-avatar { display:inline-grid; place-items:center; width:24px; height:24px; overflow:hidden; border-radius:50%; background:var(--aiws-hover,#8882); margin-right:6px; vertical-align:middle }
+.aiws-photo-avatar img { width:100%; height:100%; object-fit:cover }
+.aiws-photo-bar > .aiws-photo-switch:last-child { margin-left:auto }
+.aiws-photo-switch { padding:3px; background:var(--cp-surface-2); border-radius:10px; gap:2px }
+.aiws-root .aiws-photo-switch button { background:none; border:none; padding:5px 10px; border-radius:8px; color:var(--cp-muted); font-weight:500 }
+.aiws-root .aiws-photo-switch button[aria-pressed=true] { color:var(--cp-accent); background:var(--cp-surface); box-shadow:0 1px 4px #19252c20 }
+.aiws-photo-fields,.aiws-photo-fields label { display:grid; gap:8px; min-width:0 }
+.aiws-photo-fields label { grid-template-columns:auto minmax(0,1fr); align-items:center }
+.aiws-photo-fields :is(input,select,textarea) { min-width:0; padding:6px; background:var(--cp-surface);color:inherit; border:1px solid var(--cp-border);border-radius:6px }
+.aiws-photo-fields textarea { min-height:90px }
+.aiws-photo-title { grid-column:1/-1; font-size:14px; font-weight:600; margin:12px 0 4px }
+.aiws-photo-jobs summary { cursor:pointer; display:flex; align-items:center; gap:8px; font-size:13px }
+.aiws-photo-jobs summary::after { content:'⌄' }
+.aiws-photo-jobs img { width:36px;height:36px;object-fit:cover;border-radius:5px }
+.aiws-photo-jobs ul { max-height:32vh;overflow:auto }
+.aiws-photo-score { white-space:nowrap; font-size:11px; font-variant-numeric:tabular-nums; padding:2px 5px; border-radius:6px }
+.aiws-dir-list.is-grid .aiws-dir-by { left:5px;right:auto;overflow:hidden }
+.aiws-dir-list.is-grid .aiws-photo-score { position:absolute; bottom:5px;right:5px;color:white;background:#111b;pointer-events:none }
+.aiws-dir-list.is-grid:not(.is-photos) .aiws-photo-score { bottom:50px }
+.aiws-dir-list.is-grid.size-l { grid-template-columns:repeat(auto-fill,minmax(min(230px,100%),1fr)) }
+.aiws-dir-list.is-grid.size-m { grid-template-columns:repeat(auto-fill,minmax(min(154px,100%),1fr)) }
+.aiws-dir-list.is-photos { gap:5px }
+.aiws-root .aiws-dir-list.is-photos [data-kind=file] .aiws-dir-main {padding:0}
+.aiws-dir-list.is-photos [data-kind=file] :is(.aiws-dir-name,.aiws-dir-meta) {display:none}
+.aiws-dir-list.is-photos [data-kind=dir] { grid-column:1/-1 }
+.aiws-root .aiws-dir-list.is-photos [data-kind=dir] .aiws-dir-main { flex-direction:row; align-items:center }
+.aiws-dir-list.is-photos [data-kind=dir] .aiws-dir-thumb { width:34px }
+.aiws-photo-pin { position:absolute;left:6px;top:6px; color:#c44934;filter:drop-shadow(0 1px 1px #fffc);pointer-events:none }
+.aiws-dir-body.has-preview {display:flex}
+.aiws-photo-detail {display:grid; gap:6px;text-align:center;padding:10px;background:var(--cp-surface);overflow-wrap:anywhere; font-size:13px}
+.aiws-photo-detail .aiws-wall-tools,.aiws-photo-detail .aiws-dir-preview-rating {justify-content:center}
+.aiws-photo-detail details { position:absolute;top:12px;right:64px;z-index:5;background:var(--cp-surface);border-radius:8px;padding:6px }
+.aiws-photo-detail summary { list-style:none;cursor:pointer;min-width:28px }
+.aiws-photo-detail details[open] button {display:block}
+.aiws-wall { overflow:auto; padding:18px 22px 30px; color:#3c2718; border-radius:10px; background-color:#d8ad7d;
+  background-image:radial-gradient(#63361729 .8px,transparent 1px),radial-gradient(#fff4cc45 1px,transparent 1.5px),linear-gradient(115deg,#ffdeae30,#87461412);
+  background-size:5px 7px,9px 6px,100% 100%;box-shadow:inset 0 2px 8px #462c1830 }
+.aiws-wall.is-linen { background-color:#e6e1d4;background-size:3px 3px,5px 5px,100% 100% }
+.aiws-wall.is-slate { background:#303b41;color:#f5f6ee }
+.aiws-wall h3 { margin:5px 0 16px;font-size:16px;color:inherit }
+.aiws-wall section + section {margin-top:24px}
+.aiws-wall-grid,.aiws-wall-picker { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:start }
+.aiws-wall-picker {gap:6px}
+.aiws-wall-picker .aiws-dir-thumb,.aiws-wall-frame .aiws-dir-thumb { width:100%;aspect-ratio:1;height:auto;border-radius:0 }
+.aiws-wall-frame { position:relative; padding:9px;box-shadow:1px 4px 8px #3f281a42;background:#fffef9;color:#262422;break-inside:avoid }
+.aiws-wall-frame.is-dark {background:#252524;color:#fff}
+.aiws-wall-frame.is-plain {padding:0}
+.aiws-wall-pin {position:absolute;top:-8px;left:50%;transform:translateX(-50%);color:#b8382d;filter:drop-shadow(1px 2px 1px #69271960)}
+.aiws-root button.aiws-wall-photo {width:100%;display:block;border:0;padding:0;line-height:0;background:none }
+.aiws-wall-caption,.aiws-wall-actions {justify-content:space-between;font-size:12px;gap:2px;padding:5px 2px 0;overflow-wrap:anywhere}
+.aiws-wall-caption > span:first-child {flex:1;min-width:0}
+.aiws-wall-note {padding:8px; margin:4px -3px;transform:rotate(-1deg);background:#fff1a6;color:#362e19;box-shadow:0 2px 3px #311c1020;white-space:pre-wrap;overflow-wrap:anywhere}
+.aiws-root .aiws-wall-actions button { padding:3px 5px; min-height:24px; font-size:12px }
+.aiws-root .aiws-wall-add { min-height:116px;aspect-ratio:1;width:100%;border:2px dashed #fff8;border-radius:4px;color:inherit;background:#fff2 }
+.aiws-wall-style {float:right}
+.aiws-wall-short {display:block;margin-top:14px}
+@container (min-width:980px) { .aiws-wall-grid {grid-template-columns:repeat(4,minmax(0,1fr))} }
+@container (max-width:600px) {
+  .aiws-photo-bar {flex-direction:column;align-items:flex-start}
+  .aiws-photo-bar > .aiws-photo-switch:last-child {margin-left:0}
+  .aiws-dir-list.is-grid.is-photos {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .aiws-wall {padding:12px}
+  .aiws-wall-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 10px}
+  .aiws-wall-frame {padding:6px}
+}
+@media print {
+  .aiws-wall {print-color-adjust:exact;overflow:visible}
+  .aiws-photo-bar,.aiws-dir-head,.aiws-wall-actions,.aiws-wall-style,.aiws-dir-foot,.aiws-wall-add,.aiws-wall-short,.aiws-dir-list.is-photos {display:none!important}
+}

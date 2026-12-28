@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "app_did": "did:bns:qwen3-5-4b-q4-k-m.buckyos",
+  "app_doc": {
+    "schema_version": 1,
+    "doc_type": "app",
+    "did": "did:bns:qwen3-5-4b-q4-k-m.buckyos",
+    "name": "qwen3-5-4b-q4-k-m",
+    "version": "1.0.0",
+    "app_type": "model",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "controller": "did:bns:buckyos",
+    "create_time": 1796256000,
+    "last_update_time": 1796256000,
+    "exp": 1953936000,
+    "categories": [
+      "model"
+    ],
+    "pkg_list": {
+      "model": {
+        "pkg_id": "all.model.qwen3-5-4b-q4-k-m.buckyos.bns.did#1.0.0",
+        "pkg_objid": "pkg:3fc0d37e90162214d47ff4c20164e23a9e3155d65b7fbeb6f5a7b3657edc1de0",
+        "source_url": "https://aimeta.buckyos.org/ndn/pkg:3fc0d37e90162214d47ff4c20164e23a9e3155d65b7fbeb6f5a7b3657edc1de0",
+        "selector": {},
+        "required": true
+      }
+    },
+    "show_name": "Qwen3.5 4B (Q4_K_M)",
+    "selector_type": "single",
+    "service_config_tips": {}
+  },
+  "package_meta": {
+    "name": "all.model.qwen3-5-4b-q4-k-m.buckyos.bns.did",
+    "author": "did:bns:buckyos",
+    "owner": "did:bns:buckyos",
+    "create_time": 1796256000,
+    "last_update_time": 1796256000,
+    "size": 3398986144,
+    "content": "cydir:2f827de61a9bbf4a21e587710b129725736a4ac669d0a1e3b4e8e2237802bba9",
+    "version": "1.0.0",
+    "model": {
+      "schema": "buckyos.model/1",
+      "catalog": {
+        "driver": "qwen",
+        "id": "qwen3.5-4b"
+      },
+      "variant": "q4_k_m",
+      "format": "gguf",
+      "mode": "chat",
+      "files": [
+        {
+          "role": "model",
+          "name": "Qwen3.5-4B-Q4_K_M.gguf"
+        },
+        {
+          "role": "mmproj",
+          "name": "mmproj-Qwen3.5-4B-Q8_0.gguf"
+        }
+      ],
+      "mem_mb": {
+        "base": 4300,
+        "per_1k_ctx": 32
+      },
+      "defaults": {
+        "ctx_size": 16384,
+        "parallel": 1
+      },
+      "license": {
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0"
+      },
+      "upstream": [
+        {
+          "name": "Qwen3.5-4B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/Qwen3.5-4B-Q4_K_M.gguf",
+          "sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+          "size": 3032091584
+        },
+        {
+          "name": "mmproj-Qwen3.5-4B-Q8_0.gguf",
+          "url": "https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/mmproj-Qwen3.5-4B-Q8_0.gguf",
+          "sha256": "5a5ba634d46f9888599963bfc52194eadf099e1efdbee46d71957d911cf62654",
+          "size": 366894560
+        }
+      ],
+      "origin": "ggml-org/Qwen3.5-4B-GGUF@8d43d974 (GGUF conversion by the llama.cpp project); base model Qwen/Qwen3.5-4B@851bf6e8, Apache-2.0"
+    }
+  }
+}

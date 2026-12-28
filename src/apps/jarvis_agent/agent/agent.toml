@@ -1,0 +1,147 @@
+# Jarvis agent package. Loaded by the OpenDAN Agent Loader (src/frame/opendan);
+# session templates are read by libopendan (SessionTemplate).
+
+[runtime]
+language = "zh"
+
+# Base `.llm_context` of the sessions the Loader creates. A behavior lays its
+# own model / loop / tools / budget over it. `context_window` is left out on
+# purpose: a run takes the window of the model its alias routes to (AICC
+# `max_context_tokens`, 128k when unknown); set it here (or in a session's
+# `llm_context`) only to override that. Compaction starts at 80% of it
+# (`context_yield_ratio`) and brings the request back to 30%.
+[llm_context]
+model = "llm.chat"
+max_tokens = 32768
+
+[llm_context.provider]
+type = "buckyos"
+
+[llm_context.tools]
+enabled = true
+
+[loader]
+agent_state_service = true
+webui = true
+idle_unload_secs = 900
+
+[[loader.ui]]
+on = "msg.chat"
+session_class = "ui"
+sid_strategy = "per_peer"
+idle_unload_secs = 900
+
+# Reached only by the owner's @ while the owner allows group chat; the
+# request comes with the group's latest messages as context.
+[[loader.ui]]
+on = "msg.group"
+session_class = "group"
+sid_strategy = "per_group"
+idle_unload_secs = 900
+
+# Goals of the agent: the Loader creates one Goal Session per goal and epoch
+# and offers scheduled run opportunities (local schedule).
+[loader.goals]
+enabled = true
+
+# A UI session's objective is the built-in design intent of a conversation
+# (`objective = "..."` replaces it); its command manuals are frozen with it.
+[session.ui]
+default_behavior = "chat_route"
+default_cmd_skills = ["ui_core"]
+max_process_depth = 4
+
+[session.group]
+base = "ui"
+default_behavior = "groupchat_route"
+default_cmd_skills = ["ui_core"]
+max_process_depth = 4
+
+# A work session's command manuals are chosen when it is created
+# (`create-worksession --cmd-skill`); there is no default. It has many Turns:
+# every reply closes one (the progress its caller sees), the end of a task it
+# started — or a tick while its tasks run — opens the next; only
+# `report(is_end=true)` ends it. A tick comes `tick_secs` after the last
+# reply, then after twice as long each time up to `tick_max_secs`; any other
+# input starts over. By default it is a plan session
+# (`plan_simple`): it keeps a TodoList whose Todos run in work sessions of
+# their own (`work_simple`, `explore`); `--behavior work_simple` makes it one
+# bounded task.
+[session.work]
+default_behavior = "plan_simple"
+completion = "explicit_report"
+tick_secs = 30
+tick_max_secs = 600
+max_process_depth = 8
+
+# The plan session of a conversation (`--class plan_simple`): its queue
+# brings it the user's messages forwarded from the conversation; it only
+# steers what runs, so its ticks are rare (30 minutes, up to 4 hours; a
+# Todo's end is its input). It may wait for something outside while nothing
+# runs (`waits_idle`: its tick brings it back), and lives at most 48 hours
+# (`max_life_secs`): then it only wraps up.
+[session.plan_simple]
+base = "work"
+default_behavior = "plan_simple"
+input = "queue"
+tick_secs = 1800
+tick_max_secs = 14400
+waits_idle = true
+max_life_secs = 172800
+max_process_depth = 8
+# A plan sees every runtime and workspace to place its Todos.
+runtime_view = "all"
+
+# Goal Sessions: every activation is one Turn. When a run opportunity
+# becomes an inference (architecture §12.1.1), and what a goal leaves out of
+# its budget and schedule:
+# - min_interval_secs: hard interval, no inference closer than this to the
+#   last one (scheduled checks and events alike);
+# - guarantee_secs: hard guarantee, one inference after this long without
+#   one, whatever the budget and the check say (0: off, otherwise at least
+#   3600);
+# - check_every_secs: the check timetable of a goal with a check script and
+#   no timetable of its own (at least 60);
+# - context: what an activation starts with besides its header: `fresh`
+#   (nothing of the earlier ones) or `carry` (their history);
+# - budget.period: tokens a goal may use in a period, its work included;
+# - agent_budget: the background total of every goal and its work together;
+# - early_activations / early_multiplier: a goal's first activations (every
+#   epoch counted) meet faults most: each gets this many times the
+#   activation budget (tokens and wall clock), and its tokens count against
+#   neither budget.period nor agent_budget (its work counts as usual);
+# - the owner may set the activation budget of every goal
+#   (`goals.settings_set`, `.meta/goal_settings.json`), and each goal its own.
+[session.goal]
+default_behavior = "goal"
+max_sub_sessions = 4
+min_interval_secs = 900
+guarantee_secs = 259200
+check_every_secs = 300
+context = "fresh"
+early_activations = 3
+early_multiplier = 10
+
+[session.goal.budget.activation]
+max_total_tokens = 300000
+max_runs = 6
+max_wall_secs = 1800
+
+[session.goal.budget.period]
+window_secs = 86400
+max_total_tokens = 2000000
+max_works = 24
+
+[session.goal.agent_budget]
+window_secs = 86400
+max_total_tokens = 5000000
+
+# The agent's self improvement Goal (lifecycle maintain, built in, the only
+# built-in one): consolidates perceptions into cognitions, keeps the manuals
+# in step with the work and makes the tools it lacks (goal skills
+# `self_improve_*`). Its check script (`goal_checks/self_improve.ts`, every 30
+# minutes) lets it infer only when there is material for a duty; it may
+# rewrite the script as it learns. The owner switches duties on the Skills
+# page; its own budget is set when it is seeded.
+[session.goal.self_improve]
+enabled = true

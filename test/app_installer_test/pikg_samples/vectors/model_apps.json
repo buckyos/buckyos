@@ -1,0 +1,13 @@
+[
+  {
+    "feed_item": "model-app.model_app.json",
+    "closure": "model-app.closure.json",
+    "app_did": "did:bns:vector-model-q4-k-m.buckyos",
+    "app_doc_object_id": "appdoc:5116f06c458e9d98756b06923e2451fbbe4c3fdff01fc64e4559ea769106a024",
+    "package_meta_id": "pkg:fc5a5cc9c800bc23dad322a1fd3539f0a22e5af82db47c02df1eee7afc0542ab",
+    "content": "cydir:ede5e0df49010845941491ee6a1d88b69c1fd3056117f1bc0d2408de77d5beba",
+    "size": 3004,
+    "weights_dir": "model-app-weights",
+    "note": "model App: AppDoc + weight PackageMeta (config_feed local-models item) and the cydir closure of model-app-weights/ (one small weight file); the Rust side parses the item and rebuilds the closure from the folder"
+  }
+]

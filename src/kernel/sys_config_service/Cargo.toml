@@ -1,4 +1,6 @@
 [package]
+license-file.workspace = true
+license.workspace = true
 name = "system_config"
 version.workspace = true
 edition = "2021"
@@ -20,9 +22,13 @@ sled = { workspace = true }
 lazy_static = { workspace = true }
 thiserror = { workspace = true }
 jsonwebtoken = { workspace = true }
+sha2 = { workspace = true }
 # rocksdb = "*"
 buckyos-kit = { workspace = true }
+buckyos-api = { path = "../buckyos-api" }
 name-lib = { workspace = true }
+name-client = { workspace = true }
+reqwest = { workspace = true }
 kRPC = { workspace = true }
 rbac = { workspace = true }
 buckyos-http-server = { workspace = true }
@@ -31,3 +37,5 @@ http = { workspace = true }
 http-body-util = { workspace = true }
 klog = { path = "../klog" }
 
+[dev-dependencies]
+tempfile.workspace = true

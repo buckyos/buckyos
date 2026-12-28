@@ -1,0 +1,926 @@
+{
+  "manifest_version": 4,
+  "ident": {
+    "author_did": "did:bns:buckyos",
+    "name": "map"
+  },
+  "kind": "builtin",
+  "version": 9,
+  "title": "Map",
+  "description": "Map of place tables with daily pins, point-to-point routes, transit transfers, dashed pedestrian routes, walking distances, time estimates and navigation.",
+  "default_size": {
+    "w": 720,
+    "h": 520
+  },
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "day": {
+        "title": "Day shown on a place map (default: all days)",
+        "oneOf": [
+          {
+            "type": "integer",
+            "minimum": 1
+          },
+          {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "format": "date"
+          },
+          {
+            "enum": [
+              "none",
+              "all"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "$param": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+              }
+            },
+            "required": [
+              "$param"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "show_unreferenced": {
+        "type": "boolean",
+        "default": false,
+        "title": "Include places with no visits on the unfiltered map"
+      },
+      "lines": {
+        "type": "boolean",
+        "default": true,
+        "title": "Show route lines"
+      },
+      "routes": {
+        "type": "array",
+        "title": "Point-to-point routes in display order",
+        "items": {
+          "type": "object",
+          "required": [
+            "from",
+            "to",
+            "mode"
+          ],
+          "properties": {
+            "from": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "title": "Unique record id in the bound place tables"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "entity_id",
+                    "record_id"
+                  ],
+                  "properties": {
+                    "entity_id": {
+                      "type": "string"
+                    },
+                    "record_id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            "to": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "title": "Unique record id in the bound place tables"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "entity_id",
+                    "record_id"
+                  ],
+                  "properties": {
+                    "entity_id": {
+                      "type": "string"
+                    },
+                    "record_id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            "mode": {
+              "enum": [
+                "driving",
+                "walking",
+                "bicycling",
+                "transit"
+              ]
+            },
+            "path": {
+              "type": "array",
+              "title": "Intermediate stops for pedestrian routing, in order",
+              "items": {
+                "type": "object",
+                "required": [
+                  "lat",
+                  "lon"
+                ],
+                "properties": {
+                  "lat": {
+                    "type": "number",
+                    "minimum": -90,
+                    "maximum": 90
+                  },
+                  "lon": {
+                    "type": "number",
+                    "minimum": -180,
+                    "maximum": 180
+                  }
+                }
+              }
+            },
+            "walk": {
+              "type": "object",
+              "title": "Precomputed pedestrian route, including both ends",
+              "required": [
+                "points",
+                "metres",
+                "seconds"
+              ],
+              "properties": {
+                "points": {
+                  "type": "array",
+                  "minItems": 2,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "lat",
+                      "lon"
+                    ],
+                    "properties": {
+                      "lat": {
+                        "type": "number",
+                        "minimum": -90,
+                        "maximum": 90
+                      },
+                      "lon": {
+                        "type": "number",
+                        "minimum": -180,
+                        "maximum": 180
+                      }
+                    }
+                  }
+                },
+                "metres": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "seconds": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              }
+            },
+            "segments": {
+              "type": "array",
+              "title": "Transit segments, each starting where the previous one ends",
+              "items": {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "driving",
+                      "walking",
+                      "bicycling",
+                      "transit"
+                    ]
+                  },
+                  "line": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "array",
+                    "title": "Intermediate stops for pedestrian routing, in order",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "lat",
+                        "lon"
+                      ],
+                      "properties": {
+                        "lat": {
+                          "type": "number",
+                          "minimum": -90,
+                          "maximum": 90
+                        },
+                        "lon": {
+                          "type": "number",
+                          "minimum": -180,
+                          "maximum": 180
+                        }
+                      }
+                    }
+                  },
+                  "walk": {
+                    "type": "object",
+                    "title": "Precomputed pedestrian route, including both ends",
+                    "required": [
+                      "points",
+                      "metres",
+                      "seconds"
+                    ],
+                    "properties": {
+                      "points": {
+                        "type": "array",
+                        "minItems": 2,
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "lat",
+                            "lon"
+                          ],
+                          "properties": {
+                            "lat": {
+                              "type": "number",
+                              "minimum": -90,
+                              "maximum": 90
+                            },
+                            "lon": {
+                              "type": "number",
+                              "minimum": -180,
+                              "maximum": 180
+                            }
+                          }
+                        }
+                      },
+                      "metres": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "seconds": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      }
+                    }
+                  },
+                  "to": {
+                    "title": "Transfer stop (omit on the final segment)",
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "title": "Unique record id in the bound place tables"
+                      },
+                      {
+                        "type": "object",
+                        "required": [
+                          "entity_id",
+                          "record_id"
+                        ],
+                        "properties": {
+                          "entity_id": {
+                            "type": "string"
+                          },
+                          "record_id": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "required": [
+                          "lat",
+                          "lon"
+                        ],
+                        "properties": {
+                          "lat": {
+                            "type": "number",
+                            "minimum": -90,
+                            "maximum": 90
+                          },
+                          "lon": {
+                            "type": "number",
+                            "minimum": -180,
+                            "maximum": 180
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "phone_overview": {
+        "type": "boolean",
+        "default": false,
+        "title": "Full-screen visit overview on phones"
+      },
+      "phone_presenter": {
+        "type": "object",
+        "properties": {
+          "entity_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ],
+        "title": "HTML control supplying visit progress and day colours"
+      },
+      "phone_prepare_walks": {
+        "type": "string",
+        "minLength": 1,
+        "title": "Action label for requesting a walking path from visit details"
+      },
+      "place_detail": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "presenter": {
+            "type": "object",
+            "properties": {
+              "entity_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "entity_id"
+            ],
+            "additionalProperties": false,
+            "title": "HTML instance on the same canvas supplying details"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "title": "Action IDs the presenter can offer"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "title": "Place image fields allowed in the title"
+          },
+          "overview": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "type": "string",
+                "minLength": 1
+              },
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true
+              },
+              "links": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true
+              }
+            }
+          },
+          "cover": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Cover image field"
+          },
+          "album": {
+            "type": "object",
+            "required": [
+              "page",
+              "cell"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "page": {
+                "type": "object",
+                "properties": {
+                  "entity_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entity_id"
+                ],
+                "additionalProperties": false
+              },
+              "cell": {
+                "type": "object",
+                "properties": {
+                  "entity_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entity_id"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      },
+      "list": {
+        "type": "object",
+        "properties": {
+          "entity_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_id"
+        ]
+      },
+      "stop_fields": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "date": {
+            "type": "string",
+            "minLength": 1
+          },
+          "time": {
+            "type": "string",
+            "minLength": 1
+          },
+          "period": {
+            "type": "string",
+            "minLength": 1
+          },
+          "duration_min": {
+            "type": "string",
+            "minLength": 1
+          },
+          "order": {
+            "type": "string",
+            "minLength": 1
+          },
+          "route": {
+            "type": "string",
+            "minLength": 1
+          },
+          "place": {
+            "type": "string",
+            "minLength": 1
+          },
+          "location_text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "choice": {
+            "type": "string",
+            "minLength": 1
+          },
+          "selected": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tags": {
+            "type": "string",
+            "minLength": 1
+          },
+          "timezone": {
+            "type": "string",
+            "minLength": 1
+          },
+          "origin": {
+            "type": "string",
+            "minLength": 1
+          },
+          "destination": {
+            "type": "string",
+            "minLength": 1
+          },
+          "exit_lat": {
+            "type": "string",
+            "minLength": 1
+          },
+          "exit_lon": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "segment_kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "method": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "walk": {
+            "type": "string",
+            "minLength": 1
+          },
+          "walk_asset": {
+            "type": "string",
+            "minLength": 1
+          },
+          "audience": {
+            "type": "string",
+            "minLength": 1
+          },
+          "all_value": {
+            "type": "string",
+            "minLength": 1
+          },
+          "group_ids": {
+            "type": "string",
+            "minLength": 1
+          },
+          "members": {
+            "type": "string",
+            "minLength": 1
+          },
+          "route_color": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default_color": {
+            "type": "string",
+            "minLength": 1
+          },
+          "route_param": {
+            "type": "string",
+            "minLength": 1
+          },
+          "prepare_walks": {
+            "type": "string",
+            "minLength": 1
+          },
+          "order_label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "view_order": {
+            "type": "boolean"
+          },
+          "method_modes": {
+            "type": "object",
+            "additionalProperties": {
+              "enum": [
+                "driving",
+                "walking",
+                "bicycling",
+                "transit"
+              ]
+            }
+          },
+          "period_hours": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 24
+            }
+          }
+        }
+      },
+      "item_fields": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "place": {
+            "type": "string",
+            "minLength": 1
+          },
+          "place_title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "origin": {
+            "type": "string",
+            "minLength": 1
+          },
+          "destination": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "segment_kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "stamp": {
+            "type": "string",
+            "minLength": 1
+          },
+          "date": {
+            "type": "string",
+            "minLength": 1
+          },
+          "time": {
+            "type": "string",
+            "minLength": 1
+          },
+          "duration": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "timezone": {
+            "type": "string",
+            "minLength": 1
+          },
+          "end_timezone": {
+            "type": "string",
+            "minLength": 1
+          },
+          "checkin": {
+            "type": "boolean"
+          },
+          "mine": {
+            "type": "boolean"
+          }
+        }
+      },
+      "travel_mode": {
+        "enum": [
+          "driving",
+          "walking",
+          "bicycling",
+          "transit"
+        ],
+        "title": "Travel mode of navigation links (absent: the maps app chooses)"
+      },
+      "tile_url": {
+        "type": "string",
+        "maxLength": 512,
+        "default": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        "title": "Raster tile address (https, {z} {x} {y})"
+      },
+      "tile_attribution": {
+        "type": "string",
+        "maxLength": 256,
+        "title": "The tiles' credit, shown before \"© OpenStreetMap contributors\""
+      },
+      "colors": {
+        "type": "object",
+        "title": "Colour per day (\"1\", \"2\", …: #rrggbb)"
+      }
+    }
+  },
+  "user_state": [
+    "day",
+    "lines",
+    "show_unreferenced"
+  ],
+  "bindings": {
+    "stops": {
+      "accepts": [
+        "buckyos.table-source"
+      ],
+      "explicit": true,
+      "title": "Visits"
+    },
+    "photos": {
+      "accepts": [
+        "buckyos.dir"
+      ],
+      "explicit": true,
+      "title": "Place photos"
+    },
+    "palette": {
+      "accepts": [
+        "buckyos.table-source"
+      ],
+      "explicit": true,
+      "title": "Route colours"
+    },
+    "choices": {
+      "accepts": [
+        "buckyos.table-source"
+      ],
+      "explicit": true,
+      "title": "Choices"
+    },
+    "footprints": {
+      "accepts": [
+        "buckyos.table-source"
+      ],
+      "explicit": true,
+      "schema_id": "buckyos.footprint@1",
+      "title": "Footprints"
+    },
+    "places": {
+      "accepts": [
+        "buckyos.table-source"
+      ],
+      "schema_id": "buckyos.place@1",
+      "required": true,
+      "many": true,
+      "title": "Places",
+      "owned": "created with the control"
+    }
+  },
+  "categories": [
+    "sight",
+    "food",
+    "lodging",
+    "transport",
+    "shop",
+    "other"
+  ],
+  "templates": {
+    "pin": {
+      "nodes": [
+        {
+          "id": "pin",
+          "view": "shape",
+          "role": "body",
+          "config": {
+            "shape": "svg",
+            "svg": {
+              "viewBox": "0 0 28 36",
+              "body": "<path d=\"M14 35C14 35 2 21.6 2 13.5a12 12 0 0 1 24 0C26 21.6 14 35 14 35z\" style=\"fill:var(--aiws-shape-fill);stroke:var(--aiws-shape-stroke);stroke-width:2\"/>"
+            },
+            "fill": "{{item.color}}",
+            "stroke": "{{item.stroke}}"
+          }
+        },
+        {
+          "id": "num",
+          "view": "label",
+          "role": "body",
+          "box": {
+            "x": 2,
+            "y": 4,
+            "w": 24,
+            "h": 19
+          },
+          "config": {
+            "value": "{{item.number}}",
+            "font_size": 12,
+            "font_color": "#ffffff",
+            "weight": "bold",
+            "align": "center",
+            "valign": "middle"
+          }
+        }
+      ]
+    }
+  },
+  "layouts": {
+    "map": {
+      "algorithm": "web_mercator",
+      "template": "pin",
+      "anchor": "the pin's bottom centre is the place (lat, lon)",
+      "tiles": "config.tile_url, 256 px, only the visible ones",
+      "route": "Routes by departure day, or the day in visiting order. Dashed pedestrian paths with walking distance and time per segment and day. Other modes use arcs.",
+      "unlocated": "listed under the map"
+    }
+  },
+  "gestures": [
+    {
+      "role": "body",
+      "press": "open the place",
+      "writes": "nothing"
+    },
+    {
+      "role": "background",
+      "drag": "pan (one finger or the mouse)",
+      "wheel": "zoom",
+      "pinch": "zoom",
+      "writes": "nothing"
+    },
+    {
+      "role": "background",
+      "long_press": "name a new place here",
+      "context_menu": "add a place here",
+      "writes": "on confirmation, table.insert_records { title, lat, lon, day?, date?, order? }"
+    },
+    {
+      "role": "background",
+      "press": "while placing: the point becomes the place's location",
+      "writes": "table.set_values lat, lon in one Commit (a new place: table.insert_records { title, lat, lon, day, order })"
+    }
+  ],
+  "events": {},
+  "actions": [
+    {
+      "id": "add",
+      "title": "Add a place",
+      "writes": "table.insert_records { title, lat, lon, day?, order }"
+    },
+    {
+      "id": "locate",
+      "title": "Set the location on the map",
+      "writes": "table.set_values lat, lon"
+    },
+    {
+      "id": "show_current_location",
+      "title": "Show this device’s current location on the map with permission",
+      "writes": "nothing"
+    },
+    {
+      "id": "share_location",
+      "title": "With explicit confirmation, show your last location to all map readers including guests for 24 hours",
+      "writes": "map.set_location { location: { lat, lon, avatar? } or null to withdraw }"
+    },
+    {
+      "id": "routes",
+      "title": "List, navigate and edit routes",
+      "writes": "entity.set_props config.routes"
+    },
+    {
+      "id": "plan_walks",
+      "title": "Plan pedestrian paths and estimate walking distance and time",
+      "writes": "nothing"
+    },
+    {
+      "id": "prepare_walks",
+      "title": "Prepare walking routes for visits",
+      "when": "stop_fields.view_order, walk and prepare_walks are configured, with write access",
+      "writes": "On request, save the routed walk and its input to the visit under read-set preconditions. Large paths use a workspace asset."
+    },
+    {
+      "id": "navigate_here",
+      "title": "Navigate here",
+      "link": "https://www.google.com/maps/dir/?api=1&destination=<lat,lon>"
+    },
+    {
+      "id": "open_place",
+      "title": "Open in maps",
+      "writes": "nothing"
+    },
+    {
+      "id": "share_place",
+      "title": "Share a link to the place",
+      "writes": "nothing"
+    },
+    {
+      "id": "navigate_day",
+      "title": "Navigate in order",
+      "link": "Google Maps directions through the day's places in order: at most 3 waypoints a link on a phone, 9 otherwise, and 2,048 characters; a longer day is cut into consecutive links"
+    },
+    {
+      "id": "copy_link",
+      "title": "Copy link",
+      "link": "?id=<surface>&block=<control>&record=<record>&occ=place:<table>"
+    },
+    {
+      "id": "annotate",
+      "title": "Annotate",
+      "anchor": {
+        "kind": "table_record"
+      }
+    },
+    {
+      "id": "delete",
+      "title": "Delete",
+      "writes": "table.delete_records"
+    }
+  ],
+  "agent": "# map — the map control\n\nA `buckyos.container` with `kind: \"map\"`. It shows the place tables (`schema_id: \"buckyos.place@1\"`) listed in\n`bindings.places` (a list, `[{ \"entity_id\": … }, …]`) as pins on an OpenStreetMap map: tapping a pin opens the place;\nthe route list shows trips and transfers. A person can show one day, navigate a route or go through a day's\nplaces in order in Google Maps. **The places are the table's records**: write the table, never Blocks.\n\n## The table (fields by id)\n\n| field | type | meaning |\n| --- | --- | --- |\n| `title` | text, required | the place's name |\n| `address` | text | street address |\n| `lat` / `lon` | number | WGS 84 decimal degrees (`lat` −90…90, `lon` −180…180). There is no geocoding service: **look the coordinates up yourself** (a web search, the place's page) and write both in one operation; a place without them is listed under the map, not pinned |\n| `category` | select | `sight`, `food`, `lodging`, `transport`, `shop`, `other` |\n| `day` | number | the trip day it belongs to: 1, 2, … |\n| `date` | date | the day's date (`YYYY-MM-DD`), when known |\n| `order` | text | an order key (base-36 fractional index, as `order_key`): the visiting order within its day |\n| `note` | text | |\n| `url` | text | an http(s) link (the place's site, a booking page) |\n| `ext` | json object | anything else; kept as it is |\n\nAn event (`buckyos.calendar@1`) or a booking that takes place at a place names it in `ext.place`:\n`{ \"entity_id\": \"<place table>\", \"record_id\": \"<place>\" }`.\n\n## The control\n\n`payload: { kind: \"map\", layout: { mode: \"data\" }, title?, bindings: { places: [{ entity_id }, …] }, config? }` with a numeric\nplacement. `config`: `day` (positive day number, date-only group YYYY-MM-DD, `none` for unscheduled places or\n`all` by default), `lines` (show route lines, default true),\n`travel_mode` (`driving` | `walking` | `bicycling` | `transit`; absent: the maps app chooses), `tile_url` (another\nraster tile address, `https://…/{z}/{x}/{y}.png`; absent: OpenStreetMap's), `tile_attribution` (its credit, shown next to\n\"© OpenStreetMap contributors\", which is always shown).\n\n## Place details\n\nPins close together share one panel. A title selects a place by its table and record IDs. Overview uses\n`note` and `url` by default. Set `config.place_detail.overview` to e.g.\n`{\"description\":\"intro\",\"attachments\":[\"manual\"],\"links\":[\"site\",\"booking\"]}` with field IDs.\nSet `config.place_detail.cover` to a place image field and bind `photos` to a directory for linked photos.\nNeither a visits table nor an extension is required. Sharing a place sends a record link and grants no access.\n\nTo add actions, title lines or tabs, name a trusted HTML instance on the same canvas, for example\n`config.place_detail: {\"presenter\":{\"entity_id\":\"inspector\"},\"actions\":[\"report\"],\"images\":[\"sign\"]}`.\nOn a supporting API 8 host, register `await aiws.placeDetail(mapId, render, onAction)`, or pass null for\nrender to unregister. Bind the same place tables and any visits, photos and footprints to the instance as\nwhole entities. The host calls render with `{mapId,place,records,routes,focus?,number?,canCommit}` where references are\n`{entity_id,selector:{kind:\"table_record\",record_id}}`. `canCommit` tells whether this instance can currently\nsubmit changes. For actions that write data, also check write access to the target table. Return plain data, e.g.\n`{titleLines:[\"Inspector: Li\"],actions:[{id:\"report\",icon:\"clipboard\",label:\"Report\"}],tabs:[{id:\"log\",title:\"Log\",rows:[{title:\"Checked\",time:\"09:00\"}]}]}`.\nAction targets are `[{label,record}]` from this place and its records. Only a user action triggers\n`onAction({mapId,place,action,target?})`. Verify current permissions and revisions there before writing.\nA missing or slow presenter leaves the built-in details available.\n\n## Visits\n\nWith optional `bindings.stops` map the visit fields explicitly, for example\n`config.stop_fields: { \"place\": \"room\", \"date\": \"when\", \"title\": \"topic\", \"time\": \"begin\", \"order\": \"position\" }`.\nThe place field references a record in a bound places table. Multiple visits to a place share a pin.\nFor alternative records, map `choice` to a reference into `bindings.choices` and `selected` to its reverse reference.\nOnly the selected alternative joins navigation. `route` groups routes and `period_hours` orders named time slots.\nBind stops with `selector: { \"kind\": \"table_view\", \"cell_id\": \"agenda\" }` to follow a saved table view,\nincluding its typed canvas parameters. For a custom HTML list on the same surface, bind stops with a\n`table_query` selector including its filter, optional `tree: true` and `sorts`. Set `config.list` to\n`{ \"entity_id\": \"agenda\" }` where agenda has the same table as its source. The map uses the list's\n`filter_presets` and photo bindings and sends the selected visit to its `aiws.on(\"record\", handler)`.\nThe place tags field accepts text or\nmulti-select options with labels, icons and colors. Set `config.show_unreferenced` to include places that have\nno visit in the entire table when no personal schedule filter is active. These pins do not join any route.\n\n## Visits in view order\n\nSet `stop_fields.view_order: true` for an ordered view of activities. Map `origin`, `destination`, `kind` and\n`method` to visit fields. Set `segment_kind` to the option ID that identifies explicit travel segments. Enter\na travel mode per segment. Optional `method_modes` maps local mode names to travel modes, e.g.\n`{ \"foot\": \"walking\" }`. The view order takes precedence over time fields. The map omits context ancestors,\nunselected alternatives and duplicate record IDs, and numbers pins in first-visit order. Place category option\ncolours apply to pins. With `bindings.palette`, `route_param` names the personal parameter holding its record ID and\n`route_color` names its hex colour column. Set `default_color` for the default route.\n\nMap `exit_lat` / `exit_lon` to optional place columns. The pin and entrance are the place coordinates. The exit\ndefaults to that entrance. Ordinary visits start at the origin or place entrance, and leave at the destination\nor same place exit. Segments start at the origin exit and finish at the destination entrance. Each needs both\nreferences. On days without segments, dotted arrows only indicate sequence. Configure `audience`, `all_value`,\n`group_ids` and `members` to break that sequence across parallel groups. Set `order_label` for a custom legend.\n\nFor an ordered view with a linked list, `config.phone_overview: true` enables a full-screen phone map.\nVisit labels start at 1 each day in the filtered itinerary. Unscheduled visits have their own sequence.\nOnly top-level activities contribute visits. Subactivities and ancestors shown only for context leave the\nroute between top-level activities intact. An explicit segment shares its endpoints with adjacent visits.\nOther adjacent visits on the same or consecutive days have schematic arcs, except across gaps or parallel\ngroups. A day selection keeps the same labels and only shows links within the day.\nPlaces without top-level visits in the full selected plan appear as subtle pins. They never affect the fitted\nview or route. Hiding visits with a day or member filter does not turn their places into unplanned pins.\nSet `config.phone_presenter` to the reference of an HTML control on this canvas supplying day colours and progress.\nTapping a pin opens visit details without changing progress. Set `config.phone_prepare_walks` to label\nthe action for requesting an unprepared walking path from these details.\n\nMap `path` to a JSON waypoint array and `walk` to a JSON result column. Map `walk_asset` to an object reference\ntargeting buckyos.asset-ref for geometry over 16 KiB. Set `prepare_walks` to a button label on an editing map.\nOnly pressing the button sends walking coordinates to the configured routing service. The result stores points,\nmetres, seconds and an input key covering the record, mode, references and coordinates. For larger results,\nthe cell holds the summary and the asset holds the full JSON up to the offline asset limit of 8 MiB.\nBrowsing reads matching results without contacting the routing service or writing to the table.\nUnprepared walks have no route geometry or estimate. For the same estimates in a table's mapped cards,\nset the same `stop_fields` on its cell and bind `places` and any `choices` there as single references.\nThe estimate does not change the duration entered by the person.\n\n## Routes\n\nSet the map's `config.routes` to an ordered list. Each route has `from` and `to` (place record ids, or\n`{ \"entity_id\": \"<table>\", \"record_id\": \"<place>\" }` when an id occurs in several bound tables) and a\n`mode` from the travel modes above. Routes belong to the departure day. A day with no routes keeps its\nautomatic connections in visiting order.\n\n```json\n{ \"routes\": [\n  { \"from\": \"hotel\", \"to\": \"park\", \"mode\": \"walking\", \"path\": [{ \"lat\": 35.002, \"lon\": 135.764 }] },\n  { \"from\": \"park\", \"to\": \"market\", \"mode\": \"transit\", \"segments\": [\n    { \"mode\": \"walking\", \"to\": \"station\" },\n    { \"mode\": \"transit\", \"line\": \"Bus 5\", \"to\": { \"title\": \"East gate\", \"lat\": 35.004, \"lon\": 135.766 } },\n    { \"mode\": \"walking\" }\n  ] }\n] }\n```\n\nTransit segments start at the departure place, then at the preceding stop. Give each intermediate segment\na `to` place or a stop with coordinates. The last ends at the route destination. Use `line` for the service name.\nWalking routes and walking segments use pedestrian routing. Optional WGS 84 `path` points are ordered waypoints.\nIf you already have a pedestrian routing result, provide `walk: {points: [{lat, lon}, …], metres, seconds}`\non that walk, with the full path including both ends. Omit it when unknown or when changing stops. Never invent\ngeometry or estimates. The map draws dashed routed walks and reports walking distance and estimated time,\nincluding walks during transit. Unrouted walks are flagged and excluded from totals. Other modes use arcs.\nTo change an existing map, write `routes` with `entity.set_props` on `config`, guarding `p:config.routes`.\n\n## Place one\n\n`buckyos aiws place map --workspace <ws> --surface <canvas> [--bind \"places=<t1>,<t2>\"]` runs the control's on_bind: no\nplace table → one is created on the canvas, otherwise every place table of the workspace is shown unless you give the list.\n\n## By hand (doc.commit)\n\nOnly when the command is not at hand: the control and its places in one Commit (the table as `buckyos aiws` creates a\nstandard table, every field above in its type).\n\n```json\n{ \"op\": \"entity.create\", \"entity_id\": \"map1\", \"type_id\": \"buckyos.container\", \"parent_id\": \"<surface>\", \"order_key\": \"d\",\n  \"placement\": { \"x\": 40, \"y\": 40, \"w\": 720, \"h\": 520 }, \"payload\": { \"kind\": \"map\", \"layout\": { \"mode\": \"data\" }, \"bindings\": { \"places\": [{ \"entity_id\": \"<place table>\" }] } } }\n{ \"op\": \"table.insert_records\", \"source_id\": \"<place table>\", \"records\": [\n  { \"record_id\": \"p1\", \"values\": { \"title\": \"Fushimi Inari Taisha\", \"lat\": 34.9671, \"lon\": 135.7727, \"category\": \"sight\", \"day\": 3, \"order\": \"i\" } },\n  { \"record_id\": \"p2\", \"values\": { \"title\": \"Nishiki Market\", \"lat\": 35.005, \"lon\": 135.7649, \"category\": \"food\", \"day\": 3, \"order\": \"r\" } }] }\n```\n\nThe placement is numbers (never `\"auto\"`): a data control is sized like a Block.\n"
+}

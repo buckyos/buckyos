@@ -1,16 +1,18 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::runtime::files::{FileBackend, LocalFileBackend, WholeWriteMode};
 use async_trait::async_trait;
 use log::warn;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
+#[cfg(test)]
 use tokio::fs;
 
 use crate::{
-    resolve_path_from_root, rewrite_path_with_shell_cwd, u64_to_usize_arg, AgentToolError,
-    CallingConventions, CliInvocation, ContentInput, SessionRuntimeContext, ToolCtx, TypedTool,
+    rewrite_path_with_shell_cwd, u64_to_usize_arg, AgentToolError, CallingConventions,
+    CliInvocation, ContentInput, SessionRuntimeContext, ToolCtx, TypedTool,
 };
 
 pub const TOOL_EDIT_FILE: &str = "edit_file";
@@ -19,15 +21,33 @@ pub const TOOL_READ_FILE: &str = "read_file";
 
 const CMD_PARAM_PREVIEW_KEEP_CHARS: usize = 32;
 const READ_FILE_PREVIEW_MAX_LINES: usize = 200;
+/// What the hints and the trailer of a read may add after its lines.
+const READ_FILE_PREVIEW_RESERVE_BYTES: usize = 2048;
+/// Bytes the preview takes at most at the default read limit.
+const READ_FILE_PREVIEW_DEFAULT_BYTES: usize =
+    crate::DEFAULT_READ_TOKEN_LIMIT as usize * 4 - READ_FILE_PREVIEW_RESERVE_BYTES;
+/// Key of the once hint on reading a file (or an object) part by part.
+pub const READ_PAGING_HINT_KEY: &str = "read.paging";
+const READ_PAGING_HINT: &str = "`range` reads any part: \"201-400\", \"201:+200\" (200 lines from 201), \"-50:$\" (the last 50). Line numbers are those of the whole text.";
+/// Leading bytes looked at for a NUL (git's binary test).
+const BINARY_PROBE_BYTES: usize = 8192;
+
+pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(BINARY_PROBE_BYTES).any(|b| *b == 0)
+}
 
 #[derive(Clone, Debug)]
 pub struct FileToolConfig {
     pub root_dir: PathBuf,
+    pub backend: Arc<dyn FileBackend>,
     pub allowed_read_roots: Vec<PathBuf>,
     pub allowed_write_roots: Vec<PathBuf>,
     pub allow_create: bool,
     pub max_write_bytes: usize,
     pub max_diff_lines: usize,
+    /// `$BUCKYOS_ROOT/data` when `backend` is this machine's filesystem: a file below it is the Zone file
+    /// `cyfs:///<path>`, which results name so the file can be referred to from elsewhere.
+    pub dfs_root: Option<PathBuf>,
 }
 
 impl FileToolConfig {
@@ -40,39 +60,16 @@ impl FileToolConfig {
             max_write_bytes: usize::MAX,
             max_diff_lines: usize::MAX,
             root_dir,
+            backend: Arc::new(LocalFileBackend),
+            dfs_root: None,
         }
     }
 
-    fn ensure_read_path_allowed(
-        &self,
-        abs_path: &Path,
-        raw_path: &str,
-    ) -> Result<(), AgentToolError> {
-        if self.allowed_read_roots.is_empty() {
-            return Ok(());
-        }
-        if is_path_under_any(abs_path, &self.allowed_read_roots) {
-            return Ok(());
-        }
-        Err(AgentToolError::InvalidArgs(format!(
-            "read path not allowed by policy: {raw_path}"
-        )))
-    }
-
-    fn ensure_write_path_allowed(
-        &self,
-        abs_path: &Path,
-        raw_path: &str,
-    ) -> Result<(), AgentToolError> {
-        if self.allowed_write_roots.is_empty() {
-            return Ok(());
-        }
-        if is_path_under_any(abs_path, &self.allowed_write_roots) {
-            return Ok(());
-        }
-        Err(AgentToolError::InvalidArgs(format!(
-            "write path not allowed by policy: {raw_path}"
-        )))
+    /// The Zone file reference of `abs_path`, when it is one.
+    pub fn cyfs_url(&self, abs_path: &Path) -> Option<String> {
+        let root = self.dfs_root.as_deref()?;
+        let reference = buckyos_api::persistent_object_ref(&abs_path.to_string_lossy(), root);
+        reference.starts_with("cyfs://").then_some(reference)
     }
 
     fn ensure_create_allowed(&self, raw_path: &str) -> Result<(), AgentToolError> {
@@ -82,6 +79,23 @@ impl FileToolConfig {
         Err(AgentToolError::InvalidArgs(format!(
             "creating new file is not allowed by policy: {raw_path}"
         )))
+    }
+
+    /// Names the write would create (missing folders and the file) must follow
+    /// the file name rules; existing files and folders keep whatever name they have.
+    async fn ensure_new_names_portable(
+        &self,
+        raw_path: &str,
+        abs_path: &Path,
+    ) -> Result<(), AgentToolError> {
+        for (prefix, name, rules) in crate::path_utils::unportable_names(abs_path) {
+            if !self.backend.exists(&prefix).await? {
+                return Err(crate::path_utils::unportable_name_error(
+                    raw_path, &name, &rules,
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn ensure_write_size_allowed(
@@ -150,13 +164,19 @@ impl EditFileTool {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct EditFileArgs {
+    /// File to edit, relative to the working directory.
     pub path: String,
+    /// The exact text to replace; it must occur exactly once.
     pub old_string: String,
+    /// The replacement text.
     pub new_string: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct EditFileOutput {
+    /// The Zone file this is (`cyfs:///…`), when it is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cyfs_url: Option<String>,
     pub matched: bool,
     pub changed: bool,
     #[serde(rename = "mode")]
@@ -178,7 +198,7 @@ impl TypedTool for EditFileTool {
         TOOL_EDIT_FILE
     }
     fn description(&self) -> &str {
-        "Edit file."
+        "Replace the one exact occurrence of old_string with new_string in a text file. Fails when old_string is absent or occurs more than once: include enough surrounding text to make it unique. Paths are relative to the working directory; paths outside it only where the run's filesystem policy allows."
     }
     fn calling(&self) -> CallingConventions {
         CallingConventions::ACTION
@@ -212,19 +232,19 @@ impl TypedTool for EditFileTool {
                 .line_no
                 .map(|line| format!(" at line {line}"))
                 .unwrap_or_default();
-            build_summary_with_optional_block(
-                format!(
-                    "edited {} with {}{line_text}",
-                    output.file_path, output.operation
-                ),
-                "diff",
-                &output.diff,
+            format!(
+                "edited {} with {}{line_text}",
+                output.file_path, output.operation
             )
         } else if !output.matched {
             format!("edit {} skipped, old_string not found", output.file_path)
         } else {
             format!("edit {} made no change", output.file_path)
         }
+    }
+
+    fn build_output(&self, output: &Self::Output) -> Option<String> {
+        (output.changed && !output.diff.trim().is_empty()).then(|| output.diff.clone())
     }
 
     fn build_title(&self, output: &Self::Output) -> Option<String> {
@@ -264,10 +284,45 @@ impl TypedTool for EditFileTool {
                 "`new_string` must be different from `old_string`".to_string(),
             ));
         }
-        let abs_path = resolve_path_from_root(&self.cfg.root_dir, &file_path)?;
-        self.cfg.ensure_write_path_allowed(&abs_path, &file_path)?;
+        let abs_path = self
+            .cfg
+            .backend
+            .resolve(
+                &self.cfg.root_dir,
+                &file_path,
+                &self.cfg.allowed_write_roots,
+            )
+            .await?;
 
-        let original_content = read_text_file_lossy(&abs_path).await?;
+        if let Some(result) = self
+            .cfg
+            .backend
+            .edit_once(&abs_path, &old_string, &new_string)
+            .await
+        {
+            let result = result?;
+            let original_content = String::from_utf8_lossy(&result.original).to_string();
+            let updated_content = original_content.replacen(old_string.as_str(), &new_string, 1);
+            let (diff, diff_truncated) = build_simple_diff(
+                &file_path,
+                &original_content,
+                &updated_content,
+                self.cfg.max_diff_lines,
+            );
+            return Ok(EditFileOutput {
+                cyfs_url: self.cfg.cyfs_url(&abs_path),
+                matched: true,
+                changed: result.changed,
+                operation: "replace".to_string(),
+                line_no: Some(result.line),
+                diff,
+                diff_truncated,
+                file_path,
+            });
+        }
+
+        let original_content =
+            String::from_utf8_lossy(&self.cfg.backend.read(&abs_path).await?).to_string();
         let matches: Vec<usize> = original_content
             .match_indices(old_string.as_str())
             .map(|(pos, _)| pos)
@@ -296,14 +351,10 @@ impl TypedTool for EditFileTool {
         if changed {
             self.cfg
                 .ensure_write_size_allowed(&file_path, updated_content.len())?;
-            if let Some(parent) = abs_path.parent() {
-                fs::create_dir_all(parent).await.map_err(|err| {
-                    AgentToolError::ExecFailed(format!("create parent dir failed: {err}"))
-                })?;
-            }
-            fs::write(&abs_path, updated_content.as_bytes())
-                .await
-                .map_err(|err| AgentToolError::ExecFailed(format!("write file failed: {err}")))?;
+            self.cfg
+                .backend
+                .write(&abs_path, updated_content.as_bytes())
+                .await?;
         }
 
         let (diff, diff_truncated) = build_simple_diff(
@@ -351,6 +402,7 @@ impl TypedTool for EditFileTool {
                 + 1,
         );
         Ok(EditFileOutput {
+                cyfs_url: self.cfg.cyfs_url(&abs_path),
             matched: true,
             changed,
             operation,
@@ -376,14 +428,21 @@ impl WriteFileTool {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct WriteFileArgs {
+    /// File to write, relative to the working directory.
     pub path: String,
+    /// The text to write.
     pub content: String,
+    /// `write` (default): create or overwrite; `append`: add to the end;
+    /// `new`: create, fail if the file exists.
     #[serde(default)]
     pub mode: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
 pub struct WriteFileOutput {
+    /// The Zone file this is (`cyfs:///…`), when it is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cyfs_url: Option<String>,
     pub created: bool,
     pub changed: bool,
     pub bytes_written: usize,
@@ -409,7 +468,7 @@ impl TypedTool for WriteFileTool {
         TOOL_WRITE_FILE
     }
     fn description(&self) -> &str {
-        "Write file."
+        "Write a text file: mode \"write\" (default) creates or overwrites it, \"append\" adds to its end, \"new\" creates it and fails if it exists. Parent directories are created. Paths are relative to the working directory; paths outside it only where the run's filesystem policy allows."
     }
     fn calling(&self) -> CallingConventions {
         CallingConventions::ACTION
@@ -470,10 +529,56 @@ impl TypedTool for WriteFileTool {
         }
         let content = args.content;
         let mode = normalize_write_mode(args.mode.as_deref())?;
-        let abs_path = resolve_path_from_root(&self.cfg.root_dir, &file_path)?;
-        self.cfg.ensure_write_path_allowed(&abs_path, &file_path)?;
+        let abs_path = self
+            .cfg
+            .backend
+            .resolve(
+                &self.cfg.root_dir,
+                &file_path,
+                &self.cfg.allowed_write_roots,
+            )
+            .await?;
 
-        let exists = fs::metadata(&abs_path).await.is_ok();
+        let whole_mode = match mode {
+            "append" => WholeWriteMode::Append,
+            "new" => WholeWriteMode::CreateNew,
+            _ => WholeWriteMode::Replace,
+        };
+        self.cfg.ensure_write_size_allowed(&file_path, content.len())?;
+        self.cfg
+            .ensure_new_names_portable(&file_path, &abs_path)
+            .await?;
+        if self.cfg.allow_create {
+            if let Some(result) = self
+                .cfg
+                .backend
+                .write_whole(&abs_path, whole_mode, content.as_bytes())
+                .await
+            {
+                let result = result?;
+                let operation = match mode {
+                    "append" => "append",
+                    "new" => "new",
+                    _ if result.created => "create",
+                    _ => "write",
+                }
+                .to_string();
+                return Ok(WriteFileOutput {
+                cyfs_url: self.cfg.cyfs_url(&abs_path),
+                    created: result.created,
+                    changed: result.changed,
+                    bytes_written: result.size,
+                    line_count: count_content_lines(&content),
+                    file_path,
+                    operation,
+                    content_preview: build_content_preview(&content),
+                    content_len: content.len(),
+                    bytes_after: result.size,
+                });
+            }
+        }
+
+        let exists = self.cfg.backend.exists(&abs_path).await?;
         if mode == "new" && exists {
             return Err(AgentToolError::InvalidArgs(format!(
                 "write mode `new` requires target file not exist: {file_path}"
@@ -481,7 +586,7 @@ impl TypedTool for WriteFileTool {
         }
 
         let original_content = if exists {
-            read_text_file_lossy(&abs_path).await?
+            String::from_utf8_lossy(&self.cfg.backend.read(&abs_path).await?).to_string()
         } else {
             String::new()
         };
@@ -506,14 +611,10 @@ impl TypedTool for WriteFileTool {
         self.cfg
             .ensure_write_size_allowed(&file_path, updated_content.len())?;
 
-        if let Some(parent) = abs_path.parent() {
-            fs::create_dir_all(parent).await.map_err(|err| {
-                AgentToolError::ExecFailed(format!("create parent dir failed: {err}"))
-            })?;
-        }
-        fs::write(&abs_path, updated_content.as_bytes())
-            .await
-            .map_err(|err| AgentToolError::ExecFailed(format!("write file failed: {err}")))?;
+        self.cfg
+            .backend
+            .write(&abs_path, updated_content.as_bytes())
+            .await?;
 
         let changed = original_content != updated_content;
         let (diff, diff_truncated) = build_simple_diff(
@@ -552,6 +653,7 @@ impl TypedTool for WriteFileTool {
 
         let written_lines = count_content_lines(&content);
         Ok(WriteFileOutput {
+                cyfs_url: self.cfg.cyfs_url(&abs_path),
             created: !exists,
             changed,
             bytes_written: updated_content.len(),
@@ -593,33 +695,84 @@ details:
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ReadFileArgs {
+    /// File to read, relative to the working directory.
     pub path: String,
+    /// 1-based line range: "120-200", "120:$" (to the end), "120:+20"
+    /// (20 lines from 120); negative numbers count from the end ("-50:$").
     #[serde(default)]
     pub range: Option<Json>,
+    /// Start the read at the first occurrence of this text (range then
+    /// counts from there).
     #[serde(default)]
     pub first_chunk: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
 pub struct ReadFileOutput {
+    /// What was read, resolved: the absolute path (an object's id or URL).
+    pub path: String,
+    /// The Zone file this is (`cyfs:///…`), when it is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cyfs_url: Option<String>,
     pub content: String,
     pub matched: bool,
     pub line_range: String,
     pub bytes: usize,
     pub line_count: usize,
+    /// Lines of the whole file.
+    pub total_lines: usize,
     pub start_line: Option<usize>,
     pub end_line: Option<usize>,
     pub preview_truncated: bool,
     #[serde(skip)]
     pub file_path: String,
     #[serde(skip)]
-    pub preview: String,
+    pub preview: ReadPreview,
+    #[serde(skip)]
+    pub first_chunk: bool,
     #[serde(skip)]
     pub cmd_line: String,
 }
 
+/// The numbered lines of a read the model is shown.
+#[derive(Debug, Default)]
+pub struct ReadPreview {
+    pub text: String,
+    /// Lines shown (a cut line counts).
+    pub shown: usize,
+    /// A line longer than the room left: (line number, bytes shown, bytes).
+    pub cut: Option<(usize, usize, usize)>,
+}
+
+impl ReadFileOutput {
+    fn last_shown(&self) -> Option<usize> {
+        self.start_line
+            .filter(|_| self.preview.shown > 0)
+            .map(|start| start + self.preview.shown - 1)
+    }
+
+    /// Lines of the read that are not shown (`(first, last)`).
+    fn not_shown(&self) -> Option<(usize, usize)> {
+        let end = self.end_line?;
+        let next = self.last_shown().map_or(self.start_line?, |last| last + 1);
+        (next <= end).then_some((next, end))
+    }
+
+    /// The read is shown in full but the file goes on after it: the last
+    /// line shown.
+    fn file_goes_on(&self) -> Option<usize> {
+        let last = self.last_shown()?;
+        (self.not_shown().is_none() && self.preview.cut.is_none() && last < self.total_lines)
+            .then_some(last)
+    }
+}
+
 #[async_trait]
 impl TypedTool for ReadFileTool {
+    fn idempotent(&self) -> bool {
+        true
+    }
+
     type Args = ReadFileArgs;
     type Output = ReadFileOutput;
 
@@ -627,7 +780,7 @@ impl TypedTool for ReadFileTool {
         TOOL_READ_FILE
     }
     fn description(&self) -> &str {
-        "Read file."
+        "Read a text file. range selects 1-based lines (\"120-200\", \"120:$\", \"120:+20\", \"-50:$\" for the last 50); first_chunk starts the read at the first occurrence of that text. Paths are relative to the working directory; paths outside it only where the run's filesystem policy allows."
     }
     fn calling(&self) -> CallingConventions {
         CallingConventions::from_legacy(true, false, true)
@@ -677,23 +830,84 @@ impl TypedTool for ReadFileTool {
     }
 
     fn build_summary(&self, output: &Self::Output) -> String {
-        if output.matched {
-            let lines_text = match (output.start_line, output.end_line) {
-                (Some(start), Some(end)) if start == end => format!("1 line at {start}"),
-                (Some(start), Some(end)) => {
-                    format!("{} lines at {start}-{end}", output.line_count)
-                }
-                _ => "0 lines".to_string(),
-            };
-            let base = format!("succeeded, read {} bytes across {lines_text}", output.bytes);
-            if output.preview.is_empty() {
-                base
-            } else {
-                format!("{base}\n```content\n{}\n```", output.preview)
-            }
-        } else {
-            "succeeded, first_chunk was not found, read 0 bytes across 0 lines".to_string()
+        if !output.matched {
+            return format!(
+                "first_chunk was not found in {}: nothing read",
+                output.file_path
+            );
         }
+        let Some(last) = output.last_shown() else {
+            return format!(
+                "{}: read 0 lines (the file has {})",
+                output.file_path,
+                describe_line_count(output.total_lines)
+            );
+        };
+        let first = output.start_line.unwrap_or(last);
+        let mut summary = format!(
+            "{}: shown lines {first}–{last} of {} ({} bytes read)",
+            output.file_path, output.total_lines, output.bytes
+        );
+        if let Some((line, shown, bytes)) = output.preview.cut {
+            summary.push_str(&format!("; line {line} cut at {shown} of {bytes} bytes"));
+        }
+        if let Some((next, end)) = output.not_shown() {
+            summary.push_str(&format!("; lines {next}–{end} not shown"));
+        }
+        summary
+    }
+
+    fn build_output(&self, output: &Self::Output) -> Option<String> {
+        if output.preview.text.is_empty() {
+            return None;
+        }
+        let mut text = output.preview.text.clone();
+        if let Some((line, shown, bytes)) = output.preview.cut {
+            text.push_str(&format!("\n[line {line} has {bytes} bytes, the first {shown} are shown"));
+            if Path::new(&output.path).is_absolute() {
+                text.push_str(&format!(
+                    "; read the rest with a command such as `sed -n '{line}p' {} | cut -b {}-{}`",
+                    output.path,
+                    shown + 1,
+                    shown + READ_FILE_PREVIEW_DEFAULT_BYTES
+                ));
+            }
+            text.push(']');
+        }
+        let without_chunk = if output.first_chunk {
+            " and without first_chunk (these are lines of the whole file)"
+        } else {
+            ""
+        };
+        let page = output.preview.shown.max(1);
+        if let Some((next, end)) = output.not_shown() {
+            text.push_str(&format!(
+                "\n[lines {next}–{end} not shown: read again with range={next}-{}{without_chunk}]",
+                end.min(next + page - 1),
+            ));
+        } else if let Some(last) = output.file_goes_on() {
+            text.push_str(&format!(
+                "\n[shown lines {}–{last} of {}; the next lines: range={}-{}{without_chunk}]",
+                output.start_line.unwrap_or(last),
+                output.total_lines,
+                last + 1,
+                output.total_lines.min(last + page),
+            ));
+        }
+        Some(text)
+    }
+
+    fn build_hints(&self, output: &Self::Output) -> Vec<crate::ResultHint> {
+        if output.not_shown().is_none()
+            && output.preview.cut.is_none()
+            && output.file_goes_on().is_none()
+        {
+            return Vec::new();
+        }
+        vec![crate::ResultHint {
+            text: READ_PAGING_HINT.to_string(),
+            once: Some(READ_PAGING_HINT_KEY.to_string()),
+        }]
     }
 
     fn build_title(&self, output: &Self::Output) -> Option<String> {
@@ -710,7 +924,7 @@ impl TypedTool for ReadFileTool {
 
     async fn execute(
         &self,
-        _ctx: &ToolCtx<'_>,
+        ctx: &ToolCtx<'_>,
         args: Self::Args,
     ) -> Result<Self::Output, AgentToolError> {
         let file_path = args.path.trim().to_string();
@@ -719,10 +933,24 @@ impl TypedTool for ReadFileTool {
                 "missing required arg `path`".to_string(),
             ));
         }
-        let abs_path = resolve_path_from_root(&self.cfg.root_dir, &file_path)?;
-        self.cfg.ensure_read_path_allowed(&abs_path, &file_path)?;
+        let preview_bytes = (ctx.session().effective_read_token_limit() as usize)
+            .saturating_mul(4)
+            .saturating_sub(READ_FILE_PREVIEW_RESERVE_BYTES)
+            .max(1024);
+        let abs_path = self
+            .cfg
+            .backend
+            .resolve(&self.cfg.root_dir, &file_path, &self.cfg.allowed_read_roots)
+            .await?;
 
-        let full_content = read_text_file_lossy(&abs_path).await?;
+        let raw = self.cfg.backend.read(&abs_path).await?;
+        if looks_binary(&raw) {
+            return Err(AgentToolError::InvalidArgs(format!(
+                "`{file_path}` is a binary file ({} bytes): read_file only reads text. Use llm_understand_media for images, PDFs and office documents, or a shell command that converts or inspects the format.",
+                raw.len()
+            )));
+        }
+        let full_content = String::from_utf8_lossy(&raw).to_string();
         let first_chunk = args.first_chunk.clone();
         let (chunk_content, matched, chunk_start_line) =
             if let Some(first_chunk) = first_chunk.as_deref() {
@@ -764,22 +992,26 @@ impl TypedTool for ReadFileTool {
             Some(chunk_start_line + selected_start_idx)
         };
         let end_line = start_line.map(|start| start + read_line_count.saturating_sub(1));
-        let preview = build_read_file_output_preview(start_line, &selected_lines);
-        let preview_truncated = read_line_count > READ_FILE_PREVIEW_MAX_LINES;
+        let preview = build_read_file_output_preview(start_line, &selected_lines, preview_bytes);
+        let preview_truncated = preview.shown < read_line_count || preview.cut.is_some();
         let bytes = content.len();
         let cmd_line =
             build_read_result_cmd_line(&file_path, first_chunk.as_deref(), args.range.as_ref());
         Ok(ReadFileOutput {
+            path: abs_path.to_string_lossy().to_string(),
+            cyfs_url: self.cfg.cyfs_url(&abs_path),
             content,
             matched,
             line_range: line_range_label,
             bytes,
             line_count: read_line_count,
+            total_lines: count_content_lines(&full_content),
             start_line,
             end_line,
             preview_truncated,
             file_path,
             preview,
+            first_chunk: first_chunk.is_some(),
             cmd_line,
         })
     }
@@ -1197,13 +1429,6 @@ fn resolve_line_marker(marker: LineMarker, total_lines: i64) -> i64 {
     }
 }
 
-async fn read_text_file_lossy(path: &Path) -> Result<String, AgentToolError> {
-    let bytes = fs::read(path)
-        .await
-        .map_err(|err| AgentToolError::ExecFailed(format!("read file failed: {err}")))?;
-    Ok(String::from_utf8_lossy(&bytes).to_string())
-}
-
 fn compact_cmd_param_preview(raw: &str) -> String {
     let escaped = raw
         .replace('\\', "\\\\")
@@ -1284,30 +1509,45 @@ fn split_lines_preserve_ending(content: &str) -> Vec<String> {
         .collect()
 }
 
-fn build_read_file_output_preview(start_line: Option<usize>, selected_lines: &[String]) -> String {
+fn build_read_file_output_preview(
+    start_line: Option<usize>,
+    selected_lines: &[String],
+    max_bytes: usize,
+) -> ReadPreview {
+    let mut preview = ReadPreview::default();
     let Some(start_line) = start_line else {
-        return String::new();
+        return preview;
     };
-
-    let mut out = String::new();
     for (idx, line) in selected_lines
         .iter()
         .take(READ_FILE_PREVIEW_MAX_LINES)
         .enumerate()
     {
-        if idx > 0 {
-            out.push('\n');
-        }
         let line_no = start_line + idx;
-        out.push_str(format!("{line_no}: {}", line.trim_end_matches(['\r', '\n'])).as_str());
-    }
-    if selected_lines.len() > READ_FILE_PREVIEW_MAX_LINES {
-        if !out.is_empty() {
-            out.push('\n');
+        let body = line.trim_end_matches(['\r', '\n']);
+        let prefix = format!("{line_no}: ");
+        let sep = usize::from(idx > 0);
+        if preview.text.len() + sep + prefix.len() + body.len() > max_bytes {
+            if idx == 0 {
+                let mut keep = max_bytes.saturating_sub(prefix.len()).min(body.len());
+                while !body.is_char_boundary(keep) {
+                    keep -= 1;
+                }
+                preview.text.push_str(&prefix);
+                preview.text.push_str(&body[..keep]);
+                preview.shown = 1;
+                preview.cut = Some((line_no, keep, body.len()));
+            }
+            break;
         }
-        out.push_str(format!("... truncated to {} lines", READ_FILE_PREVIEW_MAX_LINES).as_str());
+        if sep == 1 {
+            preview.text.push('\n');
+        }
+        preview.text.push_str(&prefix);
+        preview.text.push_str(body);
+        preview.shown += 1;
     }
-    out
+    preview
 }
 
 fn count_content_lines(content: &str) -> usize {
@@ -1345,14 +1585,6 @@ fn build_content_preview(content: &str) -> String {
         out.push_str(format!("... truncated to {} lines", READ_FILE_PREVIEW_MAX_LINES).as_str());
     }
     out
-}
-
-fn build_summary_with_optional_block(base: String, fence: &str, block: &str) -> String {
-    if block.trim().is_empty() {
-        base
-    } else {
-        format!("{base}\n```{fence}\n{block}\n```")
-    }
 }
 
 fn build_simple_diff(
@@ -1394,10 +1626,6 @@ fn build_simple_diff(
         return (diff.join("\n"), true);
     }
     (diff.join("\n"), false)
-}
-
-fn is_path_under_any(path: &Path, roots: &[PathBuf]) -> bool {
-    roots.iter().any(|root| path.starts_with(root))
 }
 
 /// Shared shape for the `write_file` and `edit_file` CLI parsers — the
@@ -1542,216 +1770,5 @@ pub(crate) fn parse_write_or_edit_cli(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::NullToolHost;
-    use tempfile::tempdir;
-
-    fn test_session() -> SessionRuntimeContext {
-        SessionRuntimeContext {
-            trace_id: "trace".to_string(),
-            agent_name: "agent".to_string(),
-            behavior: "test".to_string(),
-            step_idx: 0,
-            wakeup_id: "wake".to_string(),
-            session_id: "session".to_string(),
-        }
-    }
-
-    fn pr(value: Json, total: usize) -> Result<Option<(usize, usize)>, AgentToolError> {
-        parse_line_range(Some(&value), total)
-    }
-
-    #[test]
-    fn parse_line_range_text_formats() {
-        assert_eq!(pr(json!("10,20"), 100).expect("parse"), Some((10, 20)));
-        assert_eq!(pr(json!("10:20"), 100).expect("parse"), Some((10, 20)));
-        assert_eq!(pr(json!("10"), 100).expect("parse"), Some((10, 10)));
-        assert_eq!(pr(json!("10,+5"), 100).expect("parse"), Some((10, 14)));
-        assert_eq!(pr(json!(",30"), 100).expect("parse"), Some((1, 30)));
-        assert_eq!(pr(json!("-30,"), 100).expect("parse"), Some((71, 100)));
-        assert_eq!(pr(json!("-30,$"), 100).expect("parse"), Some((71, 100)));
-        assert_eq!(pr(json!("-1"), 100).expect("parse"), Some((100, 100)));
-        assert_eq!(pr(json!("-5,-1"), 100).expect("parse"), Some((96, 100)));
-        assert_eq!(pr(json!("10,$"), 100).expect("parse"), Some((10, 100)));
-        assert_eq!(pr(json!("$"), 100).expect("parse"), Some((100, 100)));
-        assert_eq!(pr(json!("1-2"), 100).expect("parse"), Some((1, 2)));
-        assert_eq!(pr(json!("-"), 100).expect("parse"), None);
-    }
-
-    #[test]
-    fn compact_cmd_param_preview_truncates_with_line_hint() {
-        let mut raw = String::new();
-        for i in 0..120 {
-            raw.push_str(format!("line-{i:04}\n").as_str());
-        }
-        let preview = compact_cmd_param_preview(&raw);
-        assert!(preview.contains("...(total 120 lines)..."));
-        assert!(preview.contains("line-0000\\nline-0001\\n"));
-        assert!(preview.contains("line-0118\\nline-0119\\n"));
-    }
-
-    #[test]
-    fn compact_cmd_param_preview_keeps_short_text() {
-        let preview = compact_cmd_param_preview("hello\nworld");
-        assert_eq!(preview, "hello\\nworld");
-    }
-
-    #[test]
-    fn build_read_result_cmd_line_uses_compact_preview_for_first_chunk() {
-        let mut chunk = String::new();
-        for _ in 0..80 {
-            chunk.push_str("line-x\n");
-        }
-        let cmd = build_read_result_cmd_line("demo.txt", Some(&chunk), Some(&json!("1-5")));
-        assert!(cmd.contains("read_file demo.txt first_chunk=\""));
-        assert!(cmd.contains(" range=1-5"));
-        assert!(cmd.contains("...(total 80 lines)..."));
-    }
-
-    #[test]
-    fn write_file_summary_omits_content_block() {
-        let tool = WriteFileTool::new(
-            FileToolConfig::new("/tmp"),
-            Arc::new(NoopFileWriteAudit::default()),
-        );
-        let summary = tool.build_summary(&WriteFileOutput {
-            created: true,
-            changed: true,
-            bytes_written: 12,
-            line_count: 2,
-            file_path: "demo.txt".to_string(),
-            operation: "create".to_string(),
-            content_preview: "secret\nbody".to_string(),
-            content_len: 12,
-            bytes_after: 12,
-        });
-
-        assert_eq!(summary, "created demo.txt, wrote 12 bytes across 2 lines");
-        assert!(!summary.contains("```content"));
-        assert!(!summary.contains("secret"));
-    }
-
-    #[tokio::test]
-    async fn edit_file_replaces_unique_old_string() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("demo.txt");
-        fs::write(&path, "alpha\nbeta\ngamma\n").await.unwrap();
-        let tool = EditFileTool::new(
-            FileToolConfig::new(dir.path()),
-            Arc::new(NoopFileWriteAudit::default()),
-        );
-        let session = test_session();
-        let host = NullToolHost;
-        let ctx = ToolCtx::new(&session, &host);
-
-        let output = tool
-            .execute(
-                &ctx,
-                EditFileArgs {
-                    path: "demo.txt".to_string(),
-                    old_string: "beta".to_string(),
-                    new_string: "delta".to_string(),
-                },
-            )
-            .await
-            .unwrap();
-
-        assert!(output.changed);
-        assert_eq!(output.line_no, Some(2));
-        assert_eq!(
-            fs::read_to_string(&path).await.unwrap(),
-            "alpha\ndelta\ngamma\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn edit_file_rejects_multiple_old_string_matches() {
-        let dir = tempdir().unwrap();
-        fs::write(dir.path().join("demo.txt"), "same\nsame\n")
-            .await
-            .unwrap();
-        let tool = EditFileTool::new(
-            FileToolConfig::new(dir.path()),
-            Arc::new(NoopFileWriteAudit::default()),
-        );
-        let session = test_session();
-        let host = NullToolHost;
-        let ctx = ToolCtx::new(&session, &host);
-
-        let err = tool
-            .execute(
-                &ctx,
-                EditFileArgs {
-                    path: "demo.txt".to_string(),
-                    old_string: "same".to_string(),
-                    new_string: "other".to_string(),
-                },
-            )
-            .await
-            .unwrap_err();
-
-        assert!(err.to_string().contains("match exactly once"));
-    }
-
-    #[tokio::test]
-    async fn edit_file_rejects_equal_new_string() {
-        let dir = tempdir().unwrap();
-        fs::write(dir.path().join("demo.txt"), "same\n")
-            .await
-            .unwrap();
-        let tool = EditFileTool::new(
-            FileToolConfig::new(dir.path()),
-            Arc::new(NoopFileWriteAudit::default()),
-        );
-        let session = test_session();
-        let host = NullToolHost;
-        let ctx = ToolCtx::new(&session, &host);
-
-        let err = tool
-            .execute(
-                &ctx,
-                EditFileArgs {
-                    path: "demo.txt".to_string(),
-                    old_string: "same".to_string(),
-                    new_string: "same".to_string(),
-                },
-            )
-            .await
-            .unwrap_err();
-
-        assert!(err.to_string().contains("must be different"));
-    }
-
-    #[test]
-    fn parse_line_range_json_formats() {
-        assert_eq!(
-            pr(json!({"start": 10, "end": 20}), 100).expect("parse"),
-            Some((10, 20))
-        );
-        assert_eq!(
-            pr(json!({"start": 10}), 100).expect("parse"),
-            Some((10, 10))
-        );
-        assert_eq!(
-            pr(json!({"start": -5}), 100).expect("parse"),
-            Some((96, 100))
-        );
-        assert_eq!(
-            pr(json!({"start": 10, "count": 5}), 100).expect("parse"),
-            Some((10, 14))
-        );
-        assert_eq!(pr(json!([10, 20]), 100).expect("parse"), Some((10, 20)));
-        assert_eq!(pr(json!([10]), 100).expect("parse"), Some((10, 10)));
-        assert_eq!(pr(json!(10), 100).expect("parse"), Some((10, 10)));
-    }
-
-    #[test]
-    fn parse_line_range_errors_on_invalid_forms() {
-        assert!(pr(json!("0"), 10).is_err());
-        assert!(pr(json!("10,+0"), 10).is_err());
-        assert!(pr(json!({"start": 1, "end": 2, "count": 3}), 10).is_err());
-        assert!(pr(json!({"count": 3}), 10).is_err());
-        assert!(pr(json!([1, 2, 3]), 10).is_err());
-    }
-}
+#[path = "file_tools_tests.rs"]
+mod tests;

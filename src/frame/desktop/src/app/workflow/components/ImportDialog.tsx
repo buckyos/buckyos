@@ -1,16 +1,22 @@
-/* ── Workflow Import dialog (file / URL / text) ─ purely simulated dry_run ── */
+/* ── Workflow Import dialog (file / URL / text): dry_run then submit_definition ── */
 
+import { useI18n } from '../../../i18n/provider'
 import { useState } from 'react'
 import { CheckCircle2, FileUp, Link2, Sparkles, X, XCircle } from 'lucide-react'
+import type { WorkflowDefinition as DslDefinition } from 'buckyos'
+import { usePickFiles } from '../../../sysdlg/select/pickFiles'
 import { useWorkflowStore } from '../hooks/use-workflow-store'
-import type { AnalysisIssue } from '../mock/types'
+import type { AnalysisIssue } from '../types'
 
 type Mode = 'text' | 'file' | 'url'
 
 interface DryRunResult {
   ok: boolean
   issues: AnalysisIssue[]
-  imported?: { id: string; name: string }
+  inputError?: string
+  message?: string
+  revision?: string
+  definition?: DslDefinition
 }
 
 interface ImportDialogProps {
@@ -19,119 +25,91 @@ interface ImportDialogProps {
   onImported: (definitionId: string) => void
 }
 
-function fakeDryRun(text: string): DryRunResult {
-  const issues: AnalysisIssue[] = []
+function parseDefinition(text: string): { definition?: DslDefinition; issue?: AnalysisIssue } {
   if (!text.trim()) {
-    return {
-      ok: false,
-      issues: [
-        {
-          severity: 'error',
-          code: 'empty_input',
-          message: 'No definition supplied.',
-        },
-      ],
-    }
+    return { issue: { severity: 'error', code: 'empty_input', message: 'No definition supplied.' } }
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    return {
-      ok: false,
-      issues: [
-        {
-          severity: 'error',
-          code: 'invalid_json',
-          message: 'Definition is not valid JSON.',
-        },
-      ],
-    }
+    return { issue: { severity: 'error', code: 'invalid_json', message: 'Definition is not valid JSON.' } }
   }
-  if (!parsed || typeof parsed !== 'object') {
-    return {
-      ok: false,
-      issues: [
-        {
-          severity: 'error',
-          code: 'invalid_root',
-          message: 'Definition root must be a JSON object.',
-        },
-      ],
-    }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { issue: { severity: 'error', code: 'invalid_root', message: 'Definition root must be a JSON object.' } }
   }
-  const obj = parsed as Record<string, unknown>
-  if (!obj.name || typeof obj.name !== 'string') {
-    issues.push({
-      severity: 'error',
-      code: 'missing_name',
-      message: 'Top-level "name" is required.',
-    })
-  }
-  if (!obj.schema_version) {
-    issues.push({
-      severity: 'warn',
-      code: 'missing_schema_version',
-      message: 'schema_version not specified; defaulting to current.',
-    })
-  }
-  if (!obj.nodes || !Array.isArray(obj.nodes) || obj.nodes.length === 0) {
-    issues.push({
-      severity: 'error',
-      code: 'no_nodes',
-      message: '"nodes" must be a non-empty array.',
-    })
-  }
-
-  const ok = !issues.some((i) => i.severity === 'error')
-  return {
-    ok,
-    issues,
-    imported: ok ? { id: `wf-imported-${Date.now()}`, name: String(obj.name) } : undefined,
-  }
+  return { definition: parsed as DslDefinition }
 }
 
 export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDialogProps) {
+  const { t } = useI18n()
   const store = useWorkflowStore()
   const [mode, setMode] = useState<Mode>('text')
   const [text, setText] = useState('')
   const [url, setUrl] = useState('')
+  const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<DryRunResult | null>(null)
+  const pickFiles = usePickFiles('workflow.import')
+  const [fileName, setFileName] = useState('')
+  const [fileError, setFileError] = useState('')
 
-  function loadFile(file: File) {
-    file.text().then(setText).catch(() => undefined)
-  }
-
-  function runDryRun() {
-    let payload = text
-    if (mode === 'url') {
-      payload = `{"name":"fetched_from_url","schema_version":"${store.schemaVersion}","nodes":[{"id":"a","type":"autonomous"}]}`
+  async function chooseFile() {
+    setFileError('')
+    try {
+      const file = (await pickFiles({ accept: '.json,.dsl,.txt' }))?.[0]
+      if (!file) return
+      setText(await file.text())
+      setFileName(file.name)
+      setResult(null)
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : String(error))
     }
-    setResult(fakeDryRun(payload))
   }
 
-  function submit() {
-    if (!result?.ok || !result.imported) return
-    // simulate addition by inserting a draft definition with the same shape as user-imported example
-    const def = store.getDefinition('wf-imported-001')
-    if (def) {
-      const cloned = {
-        ...def,
-        id: result.imported.id,
-        name: result.imported.name,
-        version: 1,
-        status: 'draft' as const,
-        source: 'user_imported' as const,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        graph: {
-          ...def.graph,
-          definitionId: result.imported.id,
-        },
+  async function sourceText(): Promise<string> {
+    if (mode !== 'url') return text
+    const resp = await fetch(url)
+    if (!resp.ok) throw new Error(t('workflow.fetchFailed', undefined, { url, status: resp.status }))
+    return await resp.text()
+  }
+
+  async function runDryRun() {
+    setBusy(true)
+    try {
+      const payload = await sourceText()
+      const parsed = parseDefinition(payload)
+      if (!parsed.definition) {
+        setResult({ ok: false, issues: parsed.issue ? [parsed.issue] : [], inputError: parsed.issue?.code })
+        return
       }
-      store.addDefinition(cloned)
-      onImported(cloned.id)
+      const outcome = await store.dryRun(parsed.definition)
+      setResult({
+        ok: outcome.ok,
+        issues: outcome.analysis.issues,
+        message: outcome.message,
+        revision: outcome.revision,
+        definition: parsed.definition,
+      })
+    } catch (err) {
+      setResult({
+        ok: false,
+        issues: [{ severity: 'error', code: 'load_failed', message: err instanceof Error ? err.message : String(err) }],
+      })
+    } finally {
+      setBusy(false)
     }
+  }
+
+  async function submit() {
+    if (!result?.ok || !result.definition) return
+    setBusy(true)
+    const outcome = await store.submitDefinition(result.definition)
+    setBusy(false)
+    if ('error' in outcome) {
+      setResult({ ...result, ok: false, message: outcome.error })
+      return
+    }
+    onImported(outcome.definitionId)
   }
 
   return (
@@ -154,7 +132,7 @@ export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDial
           style={{ borderBottom: '1px solid var(--cp-border)' }}
         >
           <div className="flex-1 text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>
-            Import Workflow Definition
+            {t('workflow.importTitle')}
           </div>
           <button
             type="button"
@@ -166,10 +144,11 @@ export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDial
               border: '1px solid var(--cp-border)',
             }}
           >
-            <Sparkles size={12} /> AI prompt
+            <Sparkles size={12} /> {t('workflow.aiPrompt')}
           </button>
           <button
             type="button"
+            aria-label={t('common.close')}
             onClick={onClose}
             className="flex h-6 w-6 items-center justify-center"
             style={{ color: 'var(--cp-muted)' }}
@@ -182,8 +161,8 @@ export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDial
           <div className="mb-3 flex gap-1">
             {(
               [
-                { k: 'text', icon: <FileUp size={12} />, label: 'Paste text' },
-                { k: 'file', icon: <FileUp size={12} />, label: 'File' },
+                { k: 'text', icon: <FileUp size={12} />, label: t('workflow.pasteText') },
+                { k: 'file', icon: <FileUp size={12} />, label: t('workflow.file') },
                 { k: 'url', icon: <Link2 size={12} />, label: 'URL' },
               ] as { k: Mode; icon: React.ReactNode; label: string }[]
             ).map((opt) => (
@@ -213,7 +192,7 @@ export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDial
             <textarea
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder='{"name": "my_pipeline", "schema_version": "0.4", "nodes": [...]}'
+              placeholder='{"schema_version": "0.2.0", "id": "my_pipeline", "name": "my_pipeline", "trigger": {"type": "manual"}, "steps": [...], "edges": [...]}'
               className="block h-44 w-full resize-none rounded-lg p-3 font-mono text-[11px]"
               style={{
                 background: 'var(--cp-surface-2)',
@@ -224,28 +203,24 @@ export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDial
           )}
 
           {mode === 'file' && (
-            <label
-              className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg py-10 text-xs"
+            <button
+              type="button"
+              onClick={() => void chooseFile()}
+              data-testid="workflow-import-choose-file"
+              className="flex w-full flex-col items-center justify-center gap-2 rounded-lg py-10 text-xs"
               style={{
                 background: 'var(--cp-surface-2)',
                 border: '1px dashed var(--cp-border)',
-                color: 'var(--cp-muted)',
+                color: fileError ? 'var(--cp-danger)' : 'var(--cp-muted)',
               }}
             >
               <FileUp size={20} />
-              {text
-                ? `Loaded ${text.length} chars. Click again to choose another.`
-                : 'Click to choose a JSON file.'}
-              <input
-                type="file"
-                accept=".json,.dsl,.txt"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0]
-                  if (f) loadFile(f)
-                }}
-              />
-            </label>
+              {fileError
+                ? t('workflow.readError', undefined, { detail: fileError })
+                : text && fileName
+                  ? t('workflow.loadedFile', undefined, { name: fileName, count: text.length })
+                  : t('workflow.chooseJson')}
+            </button>
           )}
 
           {mode === 'url' && (
@@ -281,10 +256,18 @@ export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDial
                 }}
               >
                 {result.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
-                {result.ok ? 'dry_run passed' : 'dry_run failed'}
+                {result.ok ? t('workflow.dryRunPassed') : t('workflow.dryRunFailed')}
+                {result.revision && (
+                  <span className="ml-2 font-mono normal-case" style={{ color: 'var(--cp-muted)' }}>
+                    {t('workflow.revisionValue', undefined, { revision: result.revision.slice(0, 12) })}
+                  </span>
+                )}
               </div>
+              {result.message && (
+                <div className="mb-1" style={{ color: 'var(--cp-danger)' }}>{result.message}</div>
+              )}
               {result.issues.length === 0 ? (
-                <div style={{ color: 'var(--cp-muted)' }}>No issues reported.</div>
+                <div style={{ color: 'var(--cp-muted)' }}>{t('workflow.noIssues')}</div>
               ) : (
                 <ul className="space-y-1">
                   {result.issues.map((iss, i) => (
@@ -300,12 +283,12 @@ export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDial
                                 : 'var(--cp-muted)',
                         }}
                       >
-                        {iss.severity}
+                        {t(`workflow.severity.${iss.severity}`, iss.severity)}
                       </span>
                       <span className="font-mono text-[10px]" style={{ color: 'var(--cp-muted)' }}>
                         {iss.code}
                       </span>
-                      <span>{iss.message}</span>
+                      <span>{result.inputError ? t(`workflow.error.${result.inputError}`, iss.message) : iss.message}</span>
                     </li>
                   ))}
                 </ul>
@@ -324,11 +307,12 @@ export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDial
                 border: '1px solid var(--cp-border)',
               }}
             >
-              Cancel
+              {t('common.cancel')}
             </button>
             <button
               type="button"
-              onClick={runDryRun}
+              onClick={() => void runDryRun()}
+              disabled={busy}
               className="rounded-lg px-3 py-1.5 text-xs"
               style={{
                 background: 'var(--cp-surface-2)',
@@ -336,12 +320,12 @@ export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDial
                 border: '1px solid var(--cp-border)',
               }}
             >
-              Run dry_run
+              {t('workflow.dryRun')}
             </button>
             <button
               type="button"
-              onClick={submit}
-              disabled={!result?.ok}
+              onClick={() => void submit()}
+              disabled={!result?.ok || busy}
               className="rounded-lg px-3 py-1.5 text-xs"
               style={{
                 background: result?.ok ? 'var(--cp-accent)' : 'var(--cp-surface-2)',
@@ -350,7 +334,7 @@ export function ImportDialog({ onClose, onShowAiPrompt, onImported }: ImportDial
                 opacity: result?.ok ? 1 : 0.6,
               }}
             >
-              Submit as draft
+              {t('workflow.submit')}
             </button>
           </div>
         </div>

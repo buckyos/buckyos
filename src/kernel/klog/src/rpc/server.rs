@@ -13,11 +13,10 @@ use crate::{
     rpc::{
         KLOG_JSON_RPC_PATH, KLOG_JSON_RPC_SERVICE_PATH, KLOG_JSON_RPC_VERSION,
         KLOG_RPC_ERR_INTERNAL, KLOG_RPC_ERR_INVALID_PARAMS, KLOG_RPC_ERR_INVALID_REQUEST,
-        KLOG_RPC_ERR_METHOD_NOT_FOUND, KLOG_RPC_METHOD_LOG_APPEND,
-        KLOG_RPC_METHOD_LOG_APPEND_LEGACY, KLOG_RPC_METHOD_LOG_QUERY,
-        KLOG_RPC_METHOD_LOG_QUERY_LEGACY, KLOG_RPC_METHOD_META_CHANGES,
-        KLOG_RPC_METHOD_META_DELETE, KLOG_RPC_METHOD_META_PUT, KLOG_RPC_METHOD_META_QUERY,
-        KLOG_RPC_METHOD_META_TX, KLogJsonRpcRequest, KLogJsonRpcResponse,
+        KLOG_RPC_ERR_METHOD_NOT_FOUND, KLOG_RPC_METHOD_LOG_APPEND, KLOG_RPC_METHOD_LOG_QUERY,
+        KLOG_RPC_METHOD_META_CHANGES, KLOG_RPC_METHOD_META_DELETE, KLOG_RPC_METHOD_META_PUT,
+        KLOG_RPC_METHOD_META_QUERY, KLOG_RPC_METHOD_META_TX, KLogJsonRpcRequest,
+        KLogJsonRpcResponse,
     },
 };
 use axum::Json;
@@ -476,7 +475,7 @@ impl KRpcServer {
         }
 
         match request.method.as_str() {
-            KLOG_RPC_METHOD_LOG_APPEND | KLOG_RPC_METHOD_LOG_APPEND_LEGACY => {
+            KLOG_RPC_METHOD_LOG_APPEND => {
                 let params: KLogAppendRequest = match serde_json::from_value(request.params) {
                     Ok(params) => params,
                     Err(e) => {
@@ -529,7 +528,7 @@ impl KRpcServer {
                     }
                 }
             }
-            KLOG_RPC_METHOD_LOG_QUERY | KLOG_RPC_METHOD_LOG_QUERY_LEGACY => {
+            KLOG_RPC_METHOD_LOG_QUERY => {
                 let params: KLogQueryRequest = if request.params.is_null() {
                     KLogQueryRequest::default()
                 } else {

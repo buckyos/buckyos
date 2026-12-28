@@ -1,29 +1,23 @@
-use lazy_static::lazy_static;
-use std::env;
-use std::fmt::format;
-use std::hash::Hash;
-use std::path::{Path, PathBuf};
+use std::net::IpAddr;
+use std::path::Path;
 use std::process::exit;
-use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use std::{collections::HashMap, fs::File};
-use time::macros::format_description;
+use std::collections::{BTreeSet, HashMap};
 use tokio::sync::RwLock;
 
-use clap::{Arg, ArgMatches, Command};
+use clap::ArgMatches;
 use futures::prelude::*;
 use log::*;
 use named_store::NamedDataMgr;
-use serde::{Deserialize, Serialize};
-use serde_json::{from_value, json, Value};
-use simplelog::*;
-use toml;
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use buckyos_api::*;
 use buckyos_kit::*;
-use jsonwebtoken::jwk::Jwk;
-use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use cyfs_dns_provider::SystemDnsLookup;
+use cyfs_gateway_api::{SnClient, SnZoneInfoResp};
+use jsonwebtoken::{DecodingKey, EncodingKey};
 use name_client::*;
 use name_lib::*;
 use ndn_lib::*;
@@ -31,24 +25,38 @@ use package_lib::*;
 
 use crate::active_server::*;
 use crate::app_mgr::*;
+use crate::app_sessions::AppSessions;
+use crate::background_call::BackgroundCall;
 use crate::boot::{
     build_boot_node_gateway_info, build_keep_tunnel_targets, dedup_keep_tunnel_targets,
-    discover_oods_in_lan, extract_keep_tunnel_targets_from_gateway_info,
-    merge_keep_tunnel_into_gateway_config, merge_missing_boot_klog_gateway_info,
-    read_local_gateway_keep_tunnel_targets, write_boot_node_gateway_config,
-    write_boot_node_gateway_info, NodeRole,
+    dev_boot_lan_tcp_direct_enabled,
+    discover_oods_in_lan, ensure_cluster_route_map, extract_keep_tunnel_targets_from_gateway_info,
+    merge_keep_tunnel_into_gateway_config, read_local_gateway_keep_tunnel_targets,
+    merge_zone_locker_bypass_into_gateway_config, write_boot_node_gateway_config,
+    write_boot_node_gateway_info, zone_locker_bypass_hosts, NodeRole,
 };
-use crate::finder::{DiscoveredNode, NodeFinder, NodeFinderClient};
-use crate::frame_service_mgr::*;
+use crate::domain::plan::SnNames;
+use crate::domain::remote::LocalOwnerKey;
+use crate::domain::runtime::{DomainRuntime, NodeFacts, RuntimeZone};
+use crate::domain::service::{DnsServices, DomainService, IdentityCertificates};
+use crate::finder::{add_discovered_device_cache, DiscoveredNode, NodeFinder};
 use crate::gateway_name_provider::register_node_gateway_name_provider;
 use crate::gateway_tunnel_probe::probe_key_tunnels_via_gateway;
 use crate::kernel_mgr::*;
 use crate::kevent_server::*;
 use crate::local_app_mgr::LocalAppRunItem;
 use crate::run_item::*;
+use crate::run_plist::{begin_run_plist_batch, last_run_plist_update};
 use crate::service_pkg::*;
-use buckyos_api::*;
+use crate::sn_zone_info::{load_sn_zone_info, relay_node_for_keep_tunnel, save_sn_zone_info};
+use crate::zone_boot_resolve::{
+    boot_resolve_zone_document, install_local_owner_trust, register_zone_resolver_cache,
+};
 use thiserror::Error;
+
+#[path = "static_web.rs"]
+mod static_web;
+use static_web::{StaticRoots, StaticWebRoutes};
 
 #[derive(Error, Debug)]
 enum NodeDaemonErrors {
@@ -76,144 +84,25 @@ const KLOG_RAFT_INSTALL_SNAPSHOT_TIMEOUT_MS: &str = "KLOG_RAFT_INSTALL_SNAPSHOT_
 const KLOG_WRITE_QUORUM_ACK_MAX_AGE_MS: &str = "KLOG_WRITE_QUORUM_ACK_MAX_AGE_MS";
 const KLOG_WRITE_QUORUM_ACK_WAIT_MS: &str = "KLOG_WRITE_QUORUM_ACK_WAIT_MS";
 const KLOG_WRITE_QUORUM_ACK_POLL_MS: &str = "KLOG_WRITE_QUORUM_ACK_POLL_MS";
-const ENV_DEV_BOOT_LAN_ROUTE_KIND: &str = "BUCKYOS_DEV_BOOT_LAN_ROUTE_KIND";
-const DEV_BOOT_LAN_ROUTE_TCP_DIRECT: &str = "tcp_direct";
 const ENV_DEV_KLOG_ADVERTISE_ADDR: &str = "BUCKYOS_DEV_KLOG_ADVERTISE_ADDR";
-const NODE_GATEWAY_HTTP_PORT: u16 = 3180;
-// VM/dev gateway configs can take longer to parse/link when verbose logs are enabled.
-// Keep this above the normal fast path so node-daemon does not tear down boot early.
-const CYFS_GATEWAY_READY_TIMEOUT_SECS: u64 = 60;
-const CYFS_GATEWAY_RESTART_INTERVAL_SECS: u64 = 2;
+/// Opening the raft log and the state store comes before klog's RPC port; until the port is
+/// up `ServicePkg` reports the process as stopped and would replace it.
+const KLOG_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// klog answers only with a quorum of OODs, which may start minutes apart. Shorter than the
+/// 15 minutes the boot token lives.
+const KLOG_SYSTEM_CONFIG_BOOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-async fn looking_zone_boot_config(node_identity: &NodeIdentityConfig) -> Result<ZoneBootConfig> {
-    //If local files exist, priority loads local files
-    let etc_dir = get_buckyos_system_etc_dir();
-    let json_config_path = etc_dir.join(format!(
-        "{}.zone.json",
-        node_identity.zone_did.to_raw_host_name()
-    ));
-    info!(
-        "check  {} is exist for debug ...",
-        json_config_path.display()
-    );
-    let mut zone_boot_config: ZoneBootConfig;
-    //在离线环境中，可以利用下面机制来绕开DNS查询
-    if json_config_path.exists() {
-        info!(
-            "try load zone boot config from {} for debug",
-            json_config_path.display()
-        );
-        let json_config = std::fs::read_to_string(json_config_path.clone());
-        if json_config.is_ok() {
-            let zone_boot_config_result = serde_json::from_str(&json_config.unwrap());
-            if zone_boot_config_result.is_ok() {
-                warn!(
-                    "debug load zone boot config from {} success!",
-                    json_config_path.display()
-                );
-                zone_boot_config = zone_boot_config_result.unwrap();
-            } else {
-                error!(
-                    "parse debug zone boot config {} failed! {}",
-                    json_config_path.display(),
-                    zone_boot_config_result.err().unwrap()
-                );
-                return Err(NodeDaemonErrors::ReasonError(
-                    "parse debug zone boot config from local file failed!".to_string(),
-                ));
-            }
-        } else {
-            return Err(NodeDaemonErrors::ReasonError(
-                "parse debug zone boot config from local file failed!".to_string(),
-            ));
-        }
-    } else {
-        let mut zone_did = node_identity.zone_did.clone();
-        info!(
-            "node_identity.owner_public_key: {:?}",
-            node_identity.owner_public_key
-        );
-        let owner_public_key =
-            DecodingKey::from_jwk(&node_identity.owner_public_key).map_err(|err| {
-                error!("parse owner public key failed! {}", err);
-                return NodeDaemonErrors::ReasonError("parse owner public key failed!".to_string());
-            })?;
+const PUBLISH_README: &str = include_str!("../../../rootfs/data/srv/publish/readme");
+const SN_ZONE_INFO_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const SN_ZONE_INFO_RETRY_BASE: std::time::Duration = std::time::Duration::from_secs(15);
+const SN_ZONE_INFO_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// A successful report is repeated with every device info update.
+const SN_REPORT_RETRY_BASE: std::time::Duration = std::time::Duration::from_secs(30);
+const SN_REPORT_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 
-        //owner zone is a NAME, need query NameInfo to get DID
-        // info!("owner zone is a NAME, try nameclient.query to get did");
-        // let zone_jwt = resolve(node_identity.zone_did.as_str(),RecordType::from_str("DID")).await
-        //     .map_err(|err| {
-        //         error!("query zone config by nameclient failed! {}", err);
-        //         return NodeDaemonErrors::ReasonError("query zone config failed!".to_string());
-        //     })?;
-        // let owner_from_resolve = zone_jwt.get_owner_pk();
-        // if owner_from_resolve.is_some() {
-        //     let owner_from_resolve = owner_from_resolve.unwrap();
-        //     //if owner_public_key != owner_from_resolve {
-        //     //    error!("owner public key from resolve is not match!");
-        //     //    return Err(NodeDaemonErrors::ReasonError("owner public key from resolve is not match!".to_string()));
-        //     //}
-        // }
-        // if zone_jwt.did_document.is_none() {
-        //     error!("get zone jwt failed!");
-        //     return Err(NodeDaemonErrors::ReasonError("get zone jwt failed!".to_string()));
-        // }
-        // let zone_jwt = zone_jwt.did_document.unwrap();
-        // info!("zone_jwt: {:?}",zone_jwt);
-
-        let zone_doc = resolve_did(&node_identity.zone_did, Some("boot"))
-            .await
-            .map_err(|err| {
-                error!("resolve zone did failed! {}", err);
-                return NodeDaemonErrors::ReasonError("resolve zone did failed!".to_string());
-            })?;
-
-        zone_boot_config =
-            ZoneBootConfig::decode(&zone_doc, Some(&owner_public_key)).map_err(|err| {
-                error!("parse zone config failed! {}", err);
-                return NodeDaemonErrors::ReasonError("parse zone config failed!".to_string());
-            })?;
-    }
-
-    zone_boot_config.id = Some(node_identity.zone_did.clone());
-    if zone_boot_config.owner.is_some() {
-        if zone_boot_config.owner.as_ref().unwrap() != &node_identity.owner_did {
-            error!("zone boot config's owner is not match node_identity's owner_did!");
-            return Err(NodeDaemonErrors::ReasonError(
-                "zone owner is not match!".to_string(),
-            ));
-        }
-    } else {
-        zone_boot_config.owner = Some(node_identity.owner_did.clone());
-    }
-    zone_boot_config.owner_key = Some(node_identity.owner_public_key.clone());
-
-    return Ok(zone_boot_config);
-}
-
-async fn load_app_info(
-    app_id: &str,
-    username: &str,
-    buckyos_api_client: &SystemConfigClient,
-) -> Result<AppDoc> {
-    let app_key = format!("users/{}/apps/{}/config", username, app_id);
-    let get_result = buckyos_api_client
-        .get(app_key.as_str())
-        .await
-        .map_err(|error| {
-            let err_str = format!("get app config failed from system_config! {}", error);
-            warn!("{}", err_str.as_str());
-            return NodeDaemonErrors::SystemConfigError(err_str);
-        })?;
-
-    let app_info = serde_json::from_str(&get_result.value);
-    if app_info.is_ok() {
-        return Ok(app_info.unwrap());
-    }
-    let err_str = format!("parse app info failed! {}", app_info.err().unwrap());
-    warn!("{}", err_str.as_str());
-    return Err(NodeDaemonErrors::SystemConfigError(err_str));
-}
+// Zone Document 的 Boot 阶段解析（resolve + accept 状态机、Last Known Good
+// State、smooth upgrade 检查）在 zone_boot_resolve.rs，设计依据
+// design/arch/BuckyOS Booting阶段 resolve-did-document的特殊处理说明.md。
 
 async fn load_node_gateway_config(
     node_host_name: &str,
@@ -257,6 +146,10 @@ async fn load_node_gateway_config(
     })?;
 
     Ok(gateway_config)
+}
+
+fn read_json_file(path: &Path) -> Option<Value> {
+    serde_json::from_str(std::fs::read_to_string(path).ok()?.as_str()).ok()
 }
 
 async fn load_node_gateway_info(
@@ -322,11 +215,10 @@ fn resolve_static_dir_pkg_id(app_info: &serde_json::Map<String, Value>) -> Resul
             })?
         }
         None => {
-            warn!(
-                "static web app dir package {} missing dir_pkg_objid, fallback to pkg id only",
+            return Err(NodeDaemonErrors::ReasonError(format!(
+                "static web app dir package {} is missing its Package Meta ObjectId",
                 dir_pkg_id
-            );
-            dir_pkg_id.to_string()
+            )))
         }
     };
 
@@ -377,21 +269,14 @@ async fn index_static_dir_pkg_meta_from_named_store(
         })
     })?;
 
-    let expected_pkg_name = if package_id.name.contains('.') {
-        package_id.name.clone()
-    } else {
-        format!(
-            "{}.{}",
-            new_package_env(pkg_env_path.to_path_buf()).get_prefix(),
-            package_id.name
-        )
-    };
-    let meta_obj_id_string = meta_obj_id.to_string();
-    let mut indexed_pkg_meta = pkg_meta.clone();
-    if indexed_pkg_meta.name != expected_pkg_name {
-        indexed_pkg_meta.name = expected_pkg_name;
+    if pkg_meta.name != package_id.name {
+        return Err(NodeDaemonErrors::ReasonError(format!(
+            "static dir PackageMeta name {} does not match exact PackageId name {}",
+            pkg_meta.name, package_id.name
+        )));
     }
-    let indexed_pkg_meta_str = serde_json::to_string(&indexed_pkg_meta).map_err(|err| {
+    let meta_obj_id_string = meta_obj_id.to_string();
+    let indexed_pkg_meta_str = serde_json::to_string(&pkg_meta).map_err(|err| {
         NodeDaemonErrors::ReasonError(format!(
             "serialize indexed static dir pkg meta {} failed: {}",
             meta_obj_id, err
@@ -407,7 +292,7 @@ async fn index_static_dir_pkg_meta_from_named_store(
     })?;
 
     let meta_db =
-        MetaIndexDb::new(pkg_env_path.join("pkgs/meta_index.db"), false).map_err(|err| {
+        MetaIndexDb::create_or_open(pkg_env_path.join("pkgs/meta_index.db")).map_err(|err| {
             NodeDaemonErrors::ReasonError(format!(
                 "open pkg env meta db for {} failed: {}",
                 resolved_pkg_id, err
@@ -417,7 +302,7 @@ async fn index_static_dir_pkg_meta_from_named_store(
         .add_pkg_meta(
             meta_obj_id_string.as_str(),
             indexed_pkg_meta_str.as_str(),
-            indexed_pkg_meta.author.as_str(),
+            pkg_meta.author.as_str(),
             None,
         )
         .map_err(|err| {
@@ -428,11 +313,11 @@ async fn index_static_dir_pkg_meta_from_named_store(
         })?;
     meta_db
         .set_pkg_version(
-            indexed_pkg_meta.name.as_str(),
-            indexed_pkg_meta.author.as_str(),
-            indexed_pkg_meta.version.as_str(),
+            pkg_meta.name.as_str(),
+            pkg_meta.author.as_str(),
+            pkg_meta.version.as_str(),
             meta_obj_id_string.as_str(),
-            indexed_pkg_meta.version_tag.as_deref(),
+            pkg_meta.version_tag.as_deref(),
         )
         .map_err(|err| {
             NodeDaemonErrors::ReasonError(format!(
@@ -464,7 +349,7 @@ async fn index_static_dir_pkg_meta_from_current_named_store(
             resolved_pkg_id, err
         ))
     })?;
-    let store_mgr = runtime.get_named_store().await.map_err(|err| {
+    let store_mgr = runtime.get_local_named_store().await.map_err(|err| {
         NodeDaemonErrors::ReasonError(format!(
             "get named store for static dir pkg {} failed: {}",
             resolved_pkg_id, err
@@ -474,17 +359,26 @@ async fn index_static_dir_pkg_meta_from_current_named_store(
     index_static_dir_pkg_meta_from_named_store(pkg_env_path, resolved_pkg_id, &store_mgr).await
 }
 
+#[derive(Default)]
+struct StaticDirPkgs {
+    roots: StaticRoots,
+    failures: HashMap<String, String>,
+    // cyfs-gateway skips a dir server whose root is missing, so an installed or repaired pkg is
+    // only served after a reload.
+    installed_any: bool,
+}
+
 async fn ensure_node_gateway_dir_pkgs_installed_in_env(
     pkg_env_path: &Path,
     node_gateway_info: &Value,
-) -> Result<()> {
+) -> StaticDirPkgs {
+    let mut pkgs = StaticDirPkgs::default();
     let Some(app_info_map) = node_gateway_info.get("app_info").and_then(Value::as_object) else {
-        return Ok(());
+        return pkgs;
     };
 
     let mut pkg_env = new_package_env(pkg_env_path.to_path_buf());
     let mut checked_pkg_ids = std::collections::HashSet::new();
-    let mut failures = Vec::new();
 
     for (host, app_entry) in app_info_map {
         let Some(app_info) = app_entry.as_object() else {
@@ -498,10 +392,10 @@ async fn ensure_node_gateway_dir_pkgs_installed_in_env(
             Ok(Some(pkg_id)) => pkg_id,
             Ok(None) => continue,
             Err(err) => {
-                failures.push(format!(
+                error!(
                     "resolve static web dir pkg for app {} failed: {}",
                     app_id, err
-                ));
+                );
                 continue;
             }
         };
@@ -510,15 +404,26 @@ async fn ensure_node_gateway_dir_pkgs_installed_in_env(
             continue;
         };
 
+        let friendly_path =
+            pkg_env_path.join(PackageId::get_pkg_id_unique_name(resolved_pkg_id.as_str()));
         match pkg_env.load(resolved_pkg_id.as_str()).await {
-            Ok(media_info) => {
+            Ok(media_info) if friendly_path.is_dir() => {
                 info!(
                     "static web dir pkg {} for app {} already installed at {}",
                     resolved_pkg_id,
                     app_id,
                     media_info.full_path.display()
                 );
+                pkgs.roots.insert(resolved_pkg_id, media_info.full_path);
                 continue;
+            }
+            Ok(_) => {
+                info!(
+                    "static web dir pkg {} for app {} friendly path {} is missing, will repair",
+                    resolved_pkg_id,
+                    app_id,
+                    friendly_path.display()
+                );
             }
             Err(err) => {
                 info!(
@@ -566,30 +471,136 @@ async fn ensure_node_gateway_dir_pkgs_installed_in_env(
                 );
             }
             Err(err) => {
-                failures.push(format!(
+                let failure = format!(
                     "install static web dir pkg {} for app {} failed: {}",
                     resolved_pkg_id, app_id, err
-                ));
+                );
+                error!("{failure}");
+                pkgs.failures.insert(resolved_pkg_id, failure);
                 continue;
             }
         }
 
-        if let Err(err) = pkg_env.load(resolved_pkg_id.as_str()).await {
-            failures.push(format!(
-                "load static web dir pkg {} for app {} after install failed: {}",
-                resolved_pkg_id, app_id, err
-            ));
+        let media_info = match pkg_env.load(resolved_pkg_id.as_str()).await {
+            Ok(media_info) => media_info,
+            Err(err) => {
+                let failure = format!(
+                    "load static web dir pkg {} for app {} after install failed: {}",
+                    resolved_pkg_id, app_id, err
+                );
+                error!("{failure}");
+                pkgs.failures.insert(resolved_pkg_id, failure);
+                continue;
+            }
+        };
+
+        if !friendly_path.is_dir() {
+            let failure = format!(
+                "static web dir pkg {} for app {} friendly path {} is missing after install",
+                resolved_pkg_id,
+                app_id,
+                friendly_path.display()
+            );
+            error!("{failure}");
+            pkgs.failures.insert(resolved_pkg_id, failure);
+            continue;
         }
+        pkgs.roots.insert(resolved_pkg_id, media_info.full_path);
+        pkgs.installed_any = true;
     }
 
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(NodeDaemonErrors::ReasonError(failures.join("; ")))
+    pkgs
+}
+
+// What this round did for each static web App: a package failure is only its own, and a gateway
+// that could not be reloaded still serves what it was serving. `None`: nothing new to report.
+fn static_web_outcome(
+    host: &str,
+    app: &serde_json::Map<String, Value>,
+    failures: &HashMap<String, String>,
+    gateway: std::result::Result<(), &str>,
+    served: &StaticWebRoutes,
+) -> Option<std::result::Result<(), String>> {
+    let failure = match resolve_static_dir_pkg_id(app) {
+        Ok(Some(pkg_id)) => failures.get(&pkg_id).cloned(),
+        Ok(None) => return None,
+        Err(err) => Some(err.to_string()),
+    };
+    match (failure, gateway) {
+        (Some(failure), _) => Some(Err(failure)),
+        (None, Ok(())) => Some(Ok(())),
+        (None, Err(_)) if served.serves(host, app) => None,
+        (None, Err(message)) => Some(Err(message.to_string())),
     }
 }
 
-async fn ensure_node_gateway_dir_pkgs_installed(node_gateway_info: &Value) -> Result<()> {
+async fn publish_static_web_deployment_evidence(
+    node_gateway_info: &Value,
+    client: &SystemConfigClient,
+    node_id: &str,
+    failures: &HashMap<String, String>,
+    gateway: std::result::Result<&str, &str>,
+    served: &StaticWebRoutes,
+) {
+    let Some(app_info) = node_gateway_info.get("app_info").and_then(Value::as_object) else {
+        return;
+    };
+    let now = buckyos_get_unix_timestamp();
+    for (host, entry) in app_info {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        let Some(dir_pkg_id) = entry.get("dir_pkg_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(outcome) =
+            static_web_outcome(host, entry, failures, gateway.map(|_| ()), served)
+        else {
+            continue;
+        };
+        let ready_at = if outcome.is_ok() { now } else { 0 };
+        let Some(app_instance_id) = entry.get("app_instance_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(deployment_value) = entry.get("deployment") else {
+            continue;
+        };
+        let Ok(deployment) = serde_json::from_value::<DeploymentIdentity>(deployment_value.clone())
+        else {
+            continue;
+        };
+        let content_id = entry
+            .get("dir_pkg_objid")
+            .and_then(Value::as_str)
+            .unwrap_or(dir_pkg_id)
+            .to_string();
+        let evidence = StaticWebDeploymentEvidence {
+            deployment,
+            node_id: node_id.to_string(),
+            content_id,
+            gateway_config_generation: gateway.unwrap_or_default().to_string(),
+            materialized_at: ready_at,
+            gateway_ready_at: ready_at,
+            observed_at: now,
+            expires_at: now.saturating_add(90),
+            deployment_error: outcome.err().map(|message| DeploymentError {
+                code: "static_web_materialization_failed".to_string(),
+                message,
+                detail: None,
+            }),
+        };
+        if let Ok(raw) = serde_json::to_string(&evidence) {
+            let key = format!("services/{app_instance_id}/static_evidence/{node_id}");
+            if let Err(error) = client.set(&key, &raw).await {
+                warn!("publish static web deployment evidence `{key}` failed: {error}");
+            }
+        }
+    }
+}
+
+async fn ensure_node_gateway_dir_pkgs_installed(
+    node_gateway_info: &Value,
+) -> StaticDirPkgs {
     ensure_node_gateway_dir_pkgs_installed_in_env(
         get_buckyos_system_bin_dir().as_path(),
         node_gateway_info,
@@ -730,23 +741,74 @@ async fn populate_network_observation(
     }
 }
 
-async fn update_device_info(device_info: &DeviceInfo, syste_config_client: &SystemConfigClient) {
+async fn update_device_info_checked(
+    device_info: &DeviceInfo,
+    syste_config_client: &SystemConfigClient,
+) -> SytemConfigResult<()> {
     let device_key = format!("devices/{}/info", device_info.name.as_str());
+    #[cfg(windows)]
+    let device_info = {
+        let mut report = device_info.clone();
+        let sampling = tokio::task::spawn_blocking(crate::windows_storage::collect);
+        if let Ok(Ok(volumes)) =
+            tokio::time::timeout(std::time::Duration::from_secs(1), sampling).await
+        {
+            report
+                .device_doc
+                .extra_info
+                .insert(STORAGE_VOLUMES_KEY.into(), json!(volumes));
+        }
+        report
+    };
     let device_info_str = serde_json::to_string(&device_info).unwrap();
-    let put_result = syste_config_client
+    syste_config_client
         .set(device_key.as_str(), device_info_str.as_str())
-        .await;
-    if put_result.is_err() {
-        error!(
-            "update device info to system_config failed! {}",
-            put_result.err().unwrap()
-        );
-    } else {
-        info!(
-            "update {} info to system_config success!",
-            device_info.name.as_str()
-        );
+        .await?;
+    info!(
+        "update {} info to system_config success!",
+        device_info.name.as_str()
+    );
+    Ok(())
+}
+
+async fn update_device_info(device_info: &DeviceInfo, syste_config_client: &SystemConfigClient) {
+    if let Err(err) = update_device_info_checked(device_info, syste_config_client).await {
+        error!("update device info to system_config failed! {}", err);
     }
+}
+
+async fn register_boot_device(
+    device_doc_jwt: &str,
+    device_doc: &DeviceDocument,
+    system_config_client: &SystemConfigClient,
+) -> std::result::Result<(), String> {
+    let device_doc_key = format!("devices/{}/doc", device_doc.name.as_str());
+    retry_system_config_boot(
+        "register device document",
+        SYSTEM_CONFIG_BOOT_TIMEOUT,
+        SYSTEM_CONFIG_REQUEST_TIMEOUT,
+        || system_config_client.set(device_doc_key.as_str(), device_doc_jwt),
+    )
+    .await?;
+    info!(
+        "register {} device doc to system_config success!",
+        device_doc.name.as_str()
+    );
+
+    let mut device_info = DeviceInfo::from_device_doc(device_doc);
+    device_info
+        .auto_fill_by_system_info()
+        .await
+        .map_err(|err| format!("auto fill device info failed! {}", err))?;
+    let mut boot_observer = NetworkObserver::new(NetworkObserverConfig::default());
+    populate_network_observation(&mut boot_observer, &mut device_info, system_config_client).await;
+    retry_system_config_boot(
+        "register device info",
+        SYSTEM_CONFIG_BOOT_TIMEOUT,
+        SYSTEM_CONFIG_REQUEST_TIMEOUT,
+        || update_device_info_checked(&device_info, system_config_client),
+    )
+    .await
 }
 
 static KEVENT_SERVICE: OnceLock<Arc<kevent::KEventService>> = OnceLock::new();
@@ -755,6 +817,47 @@ fn get_kevent_service(source_node: &str) -> Arc<kevent::KEventService> {
     KEVENT_SERVICE
         .get_or_init(|| Arc::new(kevent::KEventService::new(source_node.to_string())))
         .clone()
+}
+
+/// Body of the `/devices/{name}/info` event.
+///
+/// The full `DeviceInfo` is written to system_config immediately before this is
+/// published, and every consumer reads the record from there, so the event only
+/// has to say which device changed. Carrying the whole record instead overflows
+/// the kevent slot (`SLOT_DATA_SIZE`), and the flattened DID document would put
+/// key material on a bus any local process can drain.
+#[derive(Serialize)]
+struct DeviceInfoChangedEvent<'a> {
+    name: &'a str,
+    id: &'a DID,
+    device_type: &'a str,
+    owner: &'a DID,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zone_did: Option<&'a DID>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    net_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<&'a str>,
+    update_time: u64,
+}
+
+impl<'a> DeviceInfoChangedEvent<'a> {
+    fn from_device_info(device_info: &'a DeviceInfo) -> Self {
+        let doc = &device_info.device_doc;
+        Self {
+            name: doc.name.as_str(),
+            id: &doc.id,
+            device_type: doc.device_type.as_str(),
+            owner: &doc.owner,
+            zone_did: doc.zone_did.as_ref(),
+            net_id: doc.net_id.as_deref(),
+            version_seq: doc.version_seq,
+            state: device_info.state.as_deref(),
+            update_time: device_info.update_time,
+        }
+    }
 }
 
 async fn publish_device_info_kevent(device_info: &DeviceInfo) {
@@ -766,7 +869,8 @@ async fn publish_device_info_kevent(device_info: &DeviceInfo) {
         return;
     };
     let eventid = format!("/devices/{}/info", device_info.name.as_str());
-    let event_data = serde_json::to_value(device_info).unwrap();
+    let event_data =
+        serde_json::to_value(DeviceInfoChangedEvent::from_device_info(device_info)).unwrap();
 
     if let Err(err) = service
         .publish_local_global(eventid.as_str(), event_data)
@@ -786,86 +890,26 @@ async fn publish_device_info_kevent(device_info: &DeviceInfo) {
     }
 }
 
-fn build_discovered_device_info(
-    node: &DiscoveredNode,
-    existing_info: Option<DeviceInfo>,
-) -> DeviceInfo {
-    let mut device_info =
-        existing_info.unwrap_or_else(|| DeviceInfo::from_device_doc(&node.device_doc));
-    device_info.device_doc = node.device_doc.clone();
-    device_info.update_time = buckyos_get_unix_timestamp();
-
-    let observed_ip = node.addr.ip();
-    if !device_info.all_ip.contains(&observed_ip) {
-        device_info.all_ip.push(observed_ip);
+fn device_info_report_ip(device_info: &DeviceInfo) -> String {
+    if let Some(ip) = device_info.all_ip.first() {
+        return ip.to_string();
     }
-
-    device_info
-}
-
-async fn update_discovered_device_did_cache(node: &DiscoveredNode) {
-    let device_did = node.device_doc.id.clone();
-    let device_doc_enc: EncodedDocument = EncodedDocument::Jwt(node.device_doc_jwt.clone());
-    if let Err(err) = update_did_cache(device_did.clone(), None, device_doc_enc).await {
-        warn!(
-            "update did cache for discovered device failed, did={:?}, observed_addr={}, from_cache={}, err={}",
-            device_did, node.addr, node.from_cache, err
-        );
-    } else {
-        info!(
-            "update did cache for discovered device, did={:?}, doc_ips={:?}, observed_addr={}, from_cache={}",
-            device_did, node.device_doc.ips, node.addr, node.from_cache
-        );
+    if let Some(ip) = device_info.ips.first() {
+        return ip.to_string();
     }
-
-    // Do not resolve the previous info doc here: cache misses can trigger remote providers and
-    // delay boot. Finder's latest LAN observation is enough for early RTCP route resolution.
-    let device_info = build_discovered_device_info(node, None);
-    let info_doc = match serde_json::to_value(&device_info) {
-        Ok(value) => EncodedDocument::JsonLd(value),
-        Err(err) => {
-            warn!(
-                "serialize discovered device info failed, did={:?}, observed_addr={}, err={}",
-                device_did, node.addr, err
-            );
-            return;
-        }
-    };
-
-    if let Err(err) = update_did_cache(device_did.clone(), Some("info"), info_doc).await {
-        warn!(
-            "update did info cache for discovered device failed, did={:?}, observed_addr={}, from_cache={}, err={}",
-            device_did, node.addr, node.from_cache, err
-        );
-    } else {
-        info!(
-            "update did info cache for discovered device, did={:?}, observed_addr={}, all_ip={:?}, from_cache={}",
-            device_did, node.addr, device_info.all_ip, node.from_cache
-        );
-    }
+    "127.0.0.1".to_string()
 }
 
 //if register OK then return sn's real URL for this user
 async fn report_ood_info_to_sn(
     device_info: &DeviceInfo,
-    device_token_jwt: &str,
-    zone_config: &ZoneConfig,
+    device_private_key: &EncodingKey,
+    zone_config: &ZoneDocument,
 ) -> std::result::Result<(), String> {
-    let mut need_sn = false;
-    let mut sn_url = zone_config.get_sn_api_url();
-    if sn_url.is_some() {
-        need_sn = true;
-    } else {
-        if device_info.ddns_sn_url.is_some() {
-            need_sn = true;
-            sn_url = device_info.ddns_sn_url.clone();
-        }
-    }
-    if !need_sn {
+    let device_doc = &device_info.device_doc;
+    let Some(sn_url) = sn_api_url_for_device(device_doc, zone_config) else {
         return Ok(());
-    }
-
-    let sn_url = sn_url.unwrap();
+    };
 
     if zone_config
         .oods
@@ -883,14 +927,23 @@ async fn report_ood_info_to_sn(
         return Err(String::from("zone config owner_did is not set!"));
     }
 
-    sn_update_device_info(
-        sn_url.as_str(),
-        Some(device_token_jwt.to_string()),
-        &owner_did.id,
-        device_info.name.as_str(),
-        &device_info,
-    )
-    .await;
+    let (device_key_did, device_token_jwt) =
+        generate_sn_device_credentials(device_doc, device_private_key, zone_config)?;
+
+    let device_info_value = serde_json::to_value(device_info)
+        .map_err(|err| format!("serialize device info failed: {}", err))?;
+    let req = SnDeviceOnlineReportReq {
+        device_name: device_info.name.clone(),
+        device_did: Some(device_key_did),
+        device_ip: device_info_report_ip(device_info),
+        device_info: device_info_value,
+        endpoints: Vec::new(),
+        report_seq: None,
+        ttl: None,
+    };
+    sn_update_device_online(sn_url.as_str(), device_token_jwt, req)
+        .await
+        .map_err(|err| format!("update device online info to sn failed: {}", err))?;
 
     info!(
         "update {}'s info to sn {} success!",
@@ -900,33 +953,98 @@ async fn report_ood_info_to_sn(
     Ok(())
 }
 
-fn scheduler_session_token_env_key() -> String {
-    get_session_token_env_key(SCHEDULER_SERVICE_SERVICE_NAME, false)
+fn ood_device_names(zone_document: &ZoneDocument) -> Vec<String> {
+    zone_document
+        .oods
+        .iter()
+        .filter(|ood| ood.node_type.is_ood())
+        .map(|ood| ood.name.clone())
+        .collect()
 }
 
-async fn do_boot_schedule(session_token: &str) -> std::result::Result<(), String> {
-    if session_token.trim().is_empty() {
-        error!("scheduler session token is empty");
-        return Err(String::from("scheduler session token is empty"));
+fn first_ood_name(zone_document: &ZoneDocument) -> Option<&str> {
+    zone_document
+        .oods
+        .iter()
+        .find(|ood| ood.node_type.is_ood())
+        .map(|ood| ood.name.as_str())
+}
+
+fn is_first_ood(zone_document: &ZoneDocument, device_name: &str) -> bool {
+    first_ood_name(zone_document)
+        .map(|first_ood| first_ood == device_name)
+        .unwrap_or(false)
+}
+
+async fn missing_ood_device_infos(
+    zone_document: &ZoneDocument,
+    system_config_client: &SystemConfigClient,
+) -> Vec<String> {
+    let mut missing = Vec::new();
+    for ood_name in ood_device_names(zone_document) {
+        let info_key = format!("devices/{}/info", ood_name);
+        match system_config_client.get(info_key.as_str()).await {
+            Ok(value) => match serde_json::from_str::<DeviceInfo>(value.value.as_str()) {
+                Ok(device_info) => {
+                    if device_info.name != ood_name && device_info.device_doc.name != ood_name {
+                        warn!(
+                            "OOD device_info {} has mismatched name: info.name={}, doc.name={}",
+                            info_key,
+                            device_info.name.as_str(),
+                            device_info.device_doc.name.as_str()
+                        );
+                        missing.push(ood_name);
+                    }
+                }
+                Err(err) => {
+                    warn!("parse OOD device_info {} failed: {}", info_key, err);
+                    missing.push(ood_name);
+                }
+            },
+            Err(SystemConfigError::KeyNotFound(_)) => {
+                missing.push(ood_name);
+            }
+            Err(err) => {
+                warn!("read OOD device_info {} failed: {}", info_key, err);
+                missing.push(ood_name);
+            }
+        }
+    }
+    missing
+}
+
+async fn wait_ood_device_infos_before_boot_schedule(
+    zone_document: &ZoneDocument,
+    system_config_client: &SystemConfigClient,
+) {
+    let ood_names = ood_device_names(zone_document);
+    if ood_names.len() <= 1 {
+        return;
     }
 
-    let mut scheduler_pkg = ServicePkg::new("scheduler".to_string(), get_buckyos_system_bin_dir());
+    loop {
+        let missing = missing_ood_device_infos(zone_document, system_config_client).await;
+        if missing.is_empty() {
+            info!(
+                "all OOD device_info updated before boot schedule: {:?}",
+                ood_names
+            );
+            return;
+        }
+        warn!(
+            "wait OOD device_info before boot schedule, missing={:?}, expected={:?}",
+            missing, ood_names
+        );
+        tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+    }
+}
+
+async fn do_boot_schedule() -> std::result::Result<(), String> {
+    let scheduler_pkg = ServicePkg::new("scheduler".to_string(), get_buckyos_system_bin_dir());
     if !scheduler_pkg.try_load().await {
         error!("load scheduler pkg failed!");
         return Err(String::from("load scheduler pkg failed!"));
     }
-
-    let scheduler_token_env_key = scheduler_session_token_env_key();
-    let mut env_vars = HashMap::new();
-    env_vars.insert(scheduler_token_env_key.clone(), session_token.to_string());
-    // Boot scheduler is a one-shot child process. Scope its session token to this
-    // ServicePkg invocation instead of leaking it into node-daemon's global env.
-    scheduler_pkg.set_context(None, Some(&env_vars));
-    info!(
-        "boot scheduler session token prepared: env_key={}, len={}",
-        scheduler_token_env_key,
-        session_token.len()
-    );
 
     let params = vec!["--boot".to_string()];
     let start_result = scheduler_pkg.start(Some(&params)).await.map_err(|err| {
@@ -943,12 +1061,95 @@ async fn do_boot_schedule(session_token: &str) -> std::result::Result<(), String
     }
 }
 
-async fn wait_sysmte_config_sync() -> std::result::Result<(), String> {
-    return Ok(());
+const SYSTEM_CONFIG_BOOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const SYSTEM_CONFIG_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+async fn retry_system_config_boot<T, F, Fut>(
+    operation: &str,
+    timeout: std::time::Duration,
+    request_timeout: std::time::Duration,
+    mut request: F,
+) -> std::result::Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = SytemConfigResult<T>>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut delay = std::time::Duration::from_millis(200);
+    let mut attempts = 0;
+    let mut last_error = "no RPC attempt completed".to_string();
+    while tokio::time::Instant::now() < deadline {
+        attempts += 1;
+        let request_deadline = deadline.min(tokio::time::Instant::now() + request_timeout);
+        match tokio::time::timeout_at(request_deadline, request()).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(
+                error @ (SystemConfigError::Timeout(_) | SystemConfigError::TransportError(_)),
+            )) => {
+                last_error = error.to_string();
+            }
+            Ok(Err(error)) => return Err(format!("system-config {operation} failed: {error}")),
+            Err(_) => last_error = "RPC request timed out".to_string(),
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        warn!("system-config {operation} attempt {attempts} failed: {last_error}; retrying");
+        tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + delay)).await;
+        delay = (delay * 2).min(std::time::Duration::from_secs(2));
+    }
+    Err(format!(
+        "system-config {operation} timed out after {timeout:?} ({attempts} attempts): {last_error}"
+    ))
+}
+
+async fn wait_system_config_ready(
+    client: &SystemConfigClient,
+    timeout: std::time::Duration,
+    request_timeout: std::time::Duration,
+) -> std::result::Result<(), String> {
+    retry_system_config_boot("RPC readiness", timeout, request_timeout, || async {
+        match client.get("boot/config").await {
+            Ok(_) | Err(SystemConfigError::KeyNotFound(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    })
+    .await
+}
+
+/// Without a klog quorum system-config answers, but with errors of any kind; all of them are
+/// "not ready yet" until `timeout`. `keep_services` restarts what exited while waiting.
+async fn wait_klog_system_config_ready<F, Fut>(
+    client: &SystemConfigClient,
+    timeout: std::time::Duration,
+    request_timeout: std::time::Duration,
+    mut keep_services: F,
+) -> std::result::Result<(), String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<(), String>>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let attempt = SYSTEM_CONFIG_BOOT_TIMEOUT
+            .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+        let error = match wait_system_config_ready(client, attempt, request_timeout).await {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("klog-backed {error}"));
+        }
+        warn!("klog-backed system-config is not ready, wait for a quorum of OODs: {error}");
+        if let Err(error) = keep_services().await {
+            warn!("keep klog-backed system-config running failed: {error}");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
 }
 
 fn system_config_store_is_klog() -> bool {
-    env::var(ENV_SYSTEM_CONFIG_STORE)
+    std::env::var(ENV_SYSTEM_CONFIG_STORE)
         .map(|value| value.trim().eq_ignore_ascii_case(SYSTEM_CONFIG_STORE_KLOG))
         .unwrap_or(false)
 }
@@ -973,22 +1174,6 @@ fn build_klog_join_targets(this_node_name: &str, ood_names: &[String]) -> Vec<St
     targets
 }
 
-fn dev_boot_lan_tcp_direct_enabled_from_env(value: Option<&str>) -> bool {
-    value
-        .map(|value| {
-            value
-                .trim()
-                .eq_ignore_ascii_case(DEV_BOOT_LAN_ROUTE_TCP_DIRECT)
-        })
-        .unwrap_or(false)
-}
-
-fn dev_boot_lan_tcp_direct_enabled_for_klog() -> bool {
-    dev_boot_lan_tcp_direct_enabled_from_env(
-        std::env::var(ENV_DEV_BOOT_LAN_ROUTE_KIND).ok().as_deref(),
-    )
-}
-
 fn detect_lan_advertise_addr() -> Option<String> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
@@ -1010,7 +1195,7 @@ fn dev_klog_advertise_addr_override_from_env(value: Option<&str>) -> Option<Stri
 
 fn resolve_klog_advertise_addr() -> String {
     resolve_klog_advertise_addr_inner(
-        dev_boot_lan_tcp_direct_enabled_for_klog(),
+        dev_boot_lan_tcp_direct_enabled(),
         std::env::var(ENV_DEV_KLOG_ADVERTISE_ADDR).ok().as_deref(),
         detect_lan_advertise_addr(),
     )
@@ -1181,7 +1366,7 @@ fn load_klog_buckyos_settings_from_boot_template() -> KLogBuckyosSettings {
 }
 
 fn build_klog_service_env(
-    this_device_doc: &DeviceConfig,
+    this_device_doc: &DeviceDocument,
     zone_host: &str,
     ood_names: Vec<String>,
     klog_settings: Option<&KLogBuckyosSettings>,
@@ -1278,132 +1463,99 @@ fn build_klog_service_env(
     Ok(env_vars)
 }
 
-fn build_klog_service_env_from_zone_boot(
-    this_device_doc: &DeviceConfig,
-    zone_host: &str,
-    zone_boot_config: &ZoneBootConfig,
-) -> std::result::Result<HashMap<String, String>, String> {
-    let ood_names = zone_boot_config
-        .oods
-        .iter()
-        .filter(|ood| ood.node_type.is_ood())
-        .map(|ood| ood.name.clone())
-        .collect();
-    let klog_settings = load_klog_buckyos_settings_from_boot_template();
-    build_klog_service_env(this_device_doc, zone_host, ood_names, Some(&klog_settings))
-}
-
-fn build_klog_service_env_from_zone_config(
-    this_device_doc: &DeviceConfig,
-    zone_config: &ZoneConfig,
-    klog_settings: Option<&KLogBuckyosSettings>,
-) -> std::result::Result<HashMap<String, String>, String> {
-    let ood_names = zone_config
-        .oods
-        .iter()
-        .filter(|ood| ood.node_type.is_ood())
-        .map(|ood| ood.name.clone())
-        .collect();
-    build_klog_service_env(
-        this_device_doc,
-        zone_config.id.to_host_name().as_str(),
-        ood_names,
-        klog_settings,
-    )
-}
-
 fn insert_klog_service_session_token(
     env_vars: &mut HashMap<String, String>,
-    device_doc: &DeviceConfig,
+    device_doc: &DeviceDocument,
     device_private_key: &EncodingKey,
 ) -> std::result::Result<(), String> {
-    let timestamp = buckyos_get_unix_timestamp();
-    let service_session_token = kRPC::RPCSessionToken {
-        token_type: kRPC::RPCSessionTokenType::Normal,
-        appid: Some(KLOG_SERVICE_UNIQUE_ID.to_string()),
-        jti: Some(timestamp.to_string()),
-        session: None,
-        sub: Some(device_doc.name.clone()),
-        aud: None,
-        exp: Some(timestamp + VERIFY_HUB_TOKEN_EXPIRE_TIME * 2),
-        iss: Some(device_doc.name.clone()),
-        token: None,
-        extra: HashMap::new(),
-    };
-
-    let service_session_token_jwt = service_session_token
-        .generate_jwt(None, device_private_key)
-        .map_err(|err| {
-            error!("generate klog-service session token failed! {}", err);
-            String::from("generate klog-service session token failed!")
-        })?;
-
     // klog is started by the boot/system-config bring-up path, not by
-    // KernelServiceRunItem::start(). Pass the same service token explicitly so
-    // klog can enable BuckyOS runtime integration and report its instance info.
+    // KernelServiceRunItem::start(). Pass the same login assertion explicitly so
+    // klog can attach the BuckyOS runtime and report its instance info.
+    let (_, mut login_assertion) = generate_service_login_assertion(
+        device_doc.name.as_str(),
+        KLOG_SERVICE_UNIQUE_ID,
+        device_doc.name.as_str(),
+        device_private_key,
+    )
+    .map_err(|err| format!("generate klog-service login assertion failed: {err}"))?;
+    login_assertion.aud = Some(SYSTEM_CONFIG_BOOTSTRAP_AUDIENCE.to_string());
+    login_assertion.token = None;
+    let login_assertion_jwt = login_assertion
+        .generate_jwt(Some(device_doc.name.clone()), device_private_key)
+        .map_err(|err| format!("sign klog-service login assertion failed: {err}"))?;
     env_vars.insert(
-        get_session_token_env_key(KLOG_SERVICE_UNIQUE_ID, false),
-        service_session_token_jwt,
+        get_service_session_token_env_key(KLOG_SERVICE_UNIQUE_ID),
+        login_assertion_jwt,
     );
-
     Ok(())
 }
 
+/// Starts klog-service when system-config stores its data there. klog has to run first:
+/// system-config cannot serve anything without it.
+async fn keep_klog_service_for_system_config(
+    device_doc: &DeviceDocument,
+    device_private_key: &EncodingKey,
+    zone_host: &str,
+    zone_document: &ZoneDocument,
+    klog_settings: &KLogBuckyosSettings,
+) -> std::result::Result<(), String> {
+    let mut klog_env = build_klog_service_env(
+        device_doc,
+        zone_host,
+        ood_device_names(zone_document),
+        Some(klog_settings),
+    )?;
+    insert_klog_service_session_token(&mut klog_env, device_doc, device_private_key)?;
+    keep_klog_service(klog_env).await
+}
+
 async fn keep_klog_service(
-    env_vars: &HashMap<String, String>,
-    is_restart: bool,
+    env_vars: HashMap<String, String>,
 ) -> std::result::Result<(), String> {
     let mut klog_service_pkg = ServicePkg::new(
         KLOG_SERVICE_UNIQUE_ID.to_string(),
         get_buckyos_system_bin_dir(),
     );
-    klog_service_pkg.set_context(None, Some(env_vars));
+    klog_service_pkg.env_vars = env_vars;
 
     if !klog_service_pkg.try_load().await {
-        error!("load klog_service pkg failed!");
         let mut env = new_system_package_env();
-        let result = env.install_pkg(KLOG_SERVICE_UNIQUE_ID, false, false).await;
-        if result.is_err() {
-            error!("install klog_service pkg failed! {}", result.err().unwrap());
-            return Err(String::from("install klog_service pkg failed!"));
-        } else {
-            info!("install klog_service pkg success");
+        env.install_pkg(KLOG_SERVICE_UNIQUE_ID, false, false)
+            .await
+            .map_err(|err| format!("install klog-service pkg failed: {err}"))?;
+        info!("install klog-service pkg success");
+    }
+
+    let klog_status = || async {
+        klog_service_pkg
+            .status(None)
+            .await
+            .map_err(|err| format!("check klog-service running failed: {err}"))
+    };
+    if klog_status().await? != ServiceInstanceState::Stopped {
+        return Ok(());
+    }
+
+    warn!("klog-service is stopped, try to start it");
+    let start_result = klog_service_pkg
+        .start(None)
+        .await
+        .map_err(|err| format!("start klog-service failed: {err}"))?;
+    info!("start klog-service OK, result:{}", start_result);
+    let deadline = Instant::now() + KLOG_START_TIMEOUT;
+    while klog_status().await? != ServiceInstanceState::Started {
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "klog-service is not listening after {KLOG_START_TIMEOUT:?}"
+            ));
         }
-    }
-
-    let mut running_state = klog_service_pkg.status(None).await.map_err(|err| {
-        error!("check klog_service running failed! {}", err);
-        String::from("check klog_service running failed!")
-    })?;
-
-    if is_restart {
-        klog_service_pkg.stop(None).await.map_err(|err| {
-            error!("stop klog_service failed! {}", err);
-            String::from("stop klog_service failed!")
-        })?;
-        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-        running_state = ServiceInstanceState::Stopped;
-    }
-
-    if running_state == ServiceInstanceState::Stopped {
-        warn!("check klog_service is stopped, try to start klog_service");
-        let start_result = klog_service_pkg.start(None).await.map_err(|err| {
-            error!("start klog_service failed! {}", err);
-            String::from("start klog_service failed!")
-        })?;
-        info!("start klog_service OK!, result:{}", start_result);
-        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     Ok(())
 }
 
-async fn keep_system_config_service(
-    node_id: &str,
-    device_doc: &DeviceConfig,
-    device_private_key: &EncodingKey,
-    is_restart: bool,
-) -> std::result::Result<(), String> {
-    let mut system_config_service_pkg =
+async fn keep_system_config_service(is_restart: bool) -> std::result::Result<(), String> {
+    let system_config_service_pkg =
         ServicePkg::new("system-config".to_string(), get_buckyos_system_bin_dir());
 
     if !system_config_service_pkg.try_load().await {
@@ -1450,14 +1602,10 @@ async fn keep_system_config_service(
 }
 
 async fn keep_cyfs_gateway_service(
-    node_id: &str,
-    device_doc: &DeviceConfig,
-    node_private_key: &EncodingKey,
     is_reload: bool,
     is_restart: bool,
 ) -> std::result::Result<(), String> {
-    let _ = (node_id, node_private_key);
-    let mut cyfs_gateway_service_pkg =
+    let cyfs_gateway_service_pkg =
         ServicePkg::new("cyfs-gateway".to_string(), get_buckyos_system_bin_dir());
 
     let mut running_state = cyfs_gateway_service_pkg.status(None).await.map_err(|err| {
@@ -1509,133 +1657,139 @@ async fn keep_cyfs_gateway_service(
     if running_state == ServiceInstanceState::Stopped {
         warn!("check cyfs_gateway is stopped,try to start cyfs_gateway");
 
-        let start_params = cyfs_gateway_start_params();
-        let start_result = cyfs_gateway_service_pkg
-            .start(Some(&start_params))
-            .await
-            .map_err(|err| {
-                error!("start cyfs_gateway failed! {}", err);
-                return String::from("start cyfs_gateway failed!");
-            })?;
+        let start_result = cyfs_gateway_service_pkg.start(None).await.map_err(|err| {
+            error!("start cyfs_gateway failed! {}", err);
+            return String::from("start cyfs_gateway failed!");
+        })?;
 
         info!(
-            "start cyfs_gateway OK!,result:{}. wait up to {} seconds for ready...",
-            start_result, CYFS_GATEWAY_READY_TIMEOUT_SECS
+            "start cyfs_gateway OK!,result:{}. wait 2 seconds...",
+            start_result
         );
-        wait_cyfs_gateway_ready(
-            &cyfs_gateway_service_pkg,
-            &start_params,
-            CYFS_GATEWAY_READY_TIMEOUT_SECS,
-        )
-        .await?;
+        //wait 5 seconds
+        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
     }
 
     Ok(())
 }
 
-async fn wait_cyfs_gateway_ready(
-    cyfs_gateway_service_pkg: &ServicePkg,
-    start_params: &Vec<String>,
-    timeout_secs: u64,
-) -> std::result::Result<(), String> {
-    let start_at = Instant::now();
-    let mut last_start_attempt = Instant::now();
-    let mut restart_attempts = 0_u32;
-    loop {
-        // ServicePkg 的 native detached start 只能说明进程被 spawn 出来；
-        // cyfs-gateway 可能还在初始化，也可能启动失败后退出。轮询 3180
-        // 可以区分这两种情况，避免 VM 上短暂的 ready race 误杀 boot。
-        let running_state = cyfs_gateway_service_pkg.status(None).await.map_err(|err| {
-            error!("check cyfs_gateway ready failed! {}", err);
-            String::from("check cyfs_gateway ready failed!")
-        })?;
-        if running_state == ServiceInstanceState::Started {
-            info!("cyfs_gateway ready, state={:?}", running_state);
-            return Ok(());
-        }
-
-        if probe_local_node_gateway_port().await {
-            warn!(
-                "cyfs_gateway 3180 is reachable but service status is {:?}; keep waiting for a matching active process",
-                running_state
-            );
-        }
-
-        if start_at.elapsed() >= tokio::time::Duration::from_secs(timeout_secs) {
-            error!(
-                "cyfs_gateway did not become ready after {} seconds, last state={:?}, restart_attempts={}",
-                timeout_secs, running_state, restart_attempts
-            );
-            return Err(String::from(
-                "cyfs_gateway did not become ready after start",
-            ));
-        }
-
-        if running_state == ServiceInstanceState::Stopped
-            && last_start_attempt.elapsed()
-                >= tokio::time::Duration::from_secs(CYFS_GATEWAY_RESTART_INTERVAL_SECS)
-        {
-            restart_attempts += 1;
-            warn!(
-                "cyfs_gateway start attempt did not stay running, retry start: attempt={}",
-                restart_attempts
-            );
-            cyfs_gateway_service_pkg
-                .start(Some(start_params))
-                .await
-                .map_err(|err| {
-                    error!("retry start cyfs_gateway failed! {}", err);
-                    String::from("retry start cyfs_gateway failed!")
-                })?;
-            last_start_attempt = Instant::now();
-        }
-
-        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-    }
-}
-
-async fn probe_local_node_gateway_port() -> bool {
-    tokio::time::timeout(
-        tokio::time::Duration::from_millis(500),
-        tokio::net::TcpStream::connect(("127.0.0.1", NODE_GATEWAY_HTTP_PORT)),
-    )
-    .await
-    .map(|result| result.is_ok())
-    .unwrap_or(false)
-}
-
-fn cyfs_gateway_start_params() -> Vec<String> {
-    // 默认路径理论上也是 `$BUCKYOS_ROOT/etc/cyfs_gateway.yaml`，这里显式传入
-    // 是为了和 VM 排障时验证过的手工启动命令保持一致，并让启动日志直观看到
-    // node-daemon 实际使用的配置文件。
-    vec![
-        "--config_file".to_string(),
-        get_buckyos_system_etc_dir()
-            .join("cyfs_gateway.yaml")
-            .to_string_lossy()
-            .to_string(),
-    ]
-}
-
-// 把 ZoneBootConfig.sn 解析成 cyfs-gateway keep_tunnel 直接可用的 host name。
-// wan 系节点不需要走 SN，返回 None。
-async fn resolve_sn_host_for_keep_tunnel(
-    device_doc: &DeviceConfig,
-    sn: Option<&str>,
+fn sn_api_url_for_device(
+    device_doc: &DeviceDocument,
+    zone_document: &ZoneDocument,
 ) -> Option<String> {
-    let sn = sn?;
-    if let Some(net_id) = device_doc.net_id.as_ref() {
-        if net_id.starts_with("wan") {
-            return None;
-        }
+    zone_document
+        .get_sn_api_url()
+        .or_else(|| device_doc.ddns_sn_url.clone())
+}
+
+/// `public.<zone>/readme` tells that the Zone is up; it may have been removed
+/// from the kept data.
+fn restore_publish_readme(publish_dir: &Path) -> std::io::Result<bool> {
+    let path = publish_dir.join("readme");
+    if path.exists() {
+        return Ok(false);
     }
-    match get_real_sn_host_name(sn, device_doc.id.to_string().as_str()).await {
-        Ok(host) => Some(host),
-        Err(err) => {
-            warn!("resolve sn host name failed: {}", err);
-            None
-        }
-    }
+    std::fs::create_dir_all(publish_dir)?;
+    std::fs::write(&path, PUBLISH_README)?;
+    Ok(true)
+}
+
+fn build_domain_runtime(
+    node_identity: &LocalNodeIdentityConfig,
+    device_doc: &DeviceDocument,
+    device_private_key: &EncodingKey,
+    zone_document: &ZoneDocument,
+) -> std::result::Result<Arc<DomainRuntime>, String> {
+    let roots = buckyos_api::identity_roots()?;
+    let owner_name = node_identity.owner_did.id.clone();
+    let facts = NodeFacts {
+        hostname: zone_document_hostname(zone_document),
+        net_id: device_doc.net_id.clone().unwrap_or_default(),
+        public_ips: device_doc.ips.clone(),
+        owner_name: owner_name.clone(),
+        start_config: roots.security_root.join(START_CONFIG_FILE),
+        security_root: roots.security_root.clone(),
+        state_file: buckyos_kit::get_buckyos_service_local_data_dir("node_daemon")
+            .join("domain_state.json"),
+    };
+    let service = zone_document
+        .sn
+        .as_deref()
+        .and_then(SnNames::from_sn_host)
+        .map(|names| {
+            DomainService::new(
+                names,
+                SystemDnsLookup::new(),
+                Arc::new(DnsServices),
+                Arc::new(LocalOwnerKey {
+                    owner_name: owner_name.clone(),
+                    key: node_identity.owner_public_key.clone(),
+                }),
+                Arc::new(IdentityCertificates {
+                    roots: roots.clone(),
+                }),
+            )
+            .with_stored(roots.security_root)
+        });
+    let device_doc = device_doc.clone();
+    let device_private_key = device_private_key.clone();
+    let zone_document = zone_document.clone();
+    let sn_url = sn_api_url_for_device(&device_doc, &zone_document);
+    let zone = RuntimeZone {
+        owner_name,
+        sn_url,
+        sn_device: Arc::new(move || {
+            generate_sn_device_credentials(&device_doc, &device_private_key, &zone_document)
+        }),
+    };
+    Ok(Arc::new(DomainRuntime::new(facts, service, Arc::new(zone))))
+}
+
+pub(crate) fn generate_sn_device_credentials(
+    device_doc: &DeviceDocument,
+    device_private_key: &EncodingKey,
+    zone_document: &ZoneDocument,
+) -> std::result::Result<(String, String), String> {
+    let default_key = device_doc
+        .get_default_key()
+        .ok_or_else(|| String::from("device doc has no default verification key"))?;
+    let device_key_x = get_x_from_jwk(&default_key)
+        .map_err(|err| format!("extract device key x failed: {}", err))?;
+    let device_key_did = format!("did:dev:{}", device_key_x);
+    let device_scoped_did = if device_doc.id.method != "dev" {
+        device_doc.id.to_string()
+    } else {
+        format!(
+            "did:{}:{}.{}",
+            zone_document.id.method, device_doc.name, zone_document.id.id
+        )
+    };
+    let device_token = generate_sn_device_token(
+        device_key_did.as_str(),
+        device_scoped_did.as_str(),
+        None,
+        device_private_key,
+    )
+    .map_err(|err| format!("generate sn device token failed: {}", err))?;
+    Ok((device_key_did, device_token))
+}
+
+async fn refresh_sn_zone_info(
+    device_doc: &DeviceDocument,
+    device_private_key: &EncodingKey,
+    zone_document: &ZoneDocument,
+) -> std::result::Result<Option<SnZoneInfoResp>, String> {
+    let Some(sn_url) = sn_api_url_for_device(device_doc, zone_document) else {
+        return Ok(None);
+    };
+    let (_, device_token) =
+        generate_sn_device_credentials(device_doc, device_private_key, zone_document)?;
+    let zone_info = SnClient::new_krpc(sn_url.as_str(), Some(device_token))
+        .get_zone_info()
+        .await
+        .map_err(|err| format!("get zone info from SN {} failed: {}", sn_url, err))?;
+    save_sn_zone_info(&zone_info)?;
+    Ok(Some(zone_info))
 }
 
 async fn desktop_daemon_main(skip_app_ids: &Vec<String>) -> Result<()> {
@@ -1659,6 +1813,10 @@ async fn desktop_daemon_main(skip_app_ids: &Vec<String>) -> Result<()> {
     let app_list: HashMap<String, LocalAppInstanceConfig> = app_list.unwrap();
 
     let app_stream = stream::iter(app_list);
+    #[expect(
+        unused_variables,
+        reason = "the stream is never awaited, so applist.json apps are never ensured; awaiting it is a behavior change pending a decision"
+    )]
     let app_task = app_stream.for_each_concurrent(2, |(app_id_with_name, app_cfg)| async move {
         if skip_app_ids.contains(&app_id_with_name) {
             info!(
@@ -1702,8 +1860,6 @@ async fn desktop_daemon() -> Result<()> {
             return NodeDaemonErrors::SystemConfigError("desktop_daemon failed!".to_string());
         });
     }
-
-    Ok(())
 }
 
 async fn node_main(
@@ -1711,7 +1867,7 @@ async fn node_main(
     is_ood: bool,
     is_desktop: bool,
     buckyos_api_client: &SystemConfigClient,
-    device_doc: &DeviceConfig,
+    app_sessions: &mut AppSessions,
 ) -> Result<bool> {
     //control replica instance to target state
     let node_config = load_node_config(node_host_name, buckyos_api_client)
@@ -1726,6 +1882,28 @@ async fn node_main(
         return Ok(false);
     }
 
+    app_sessions.zone_reached(
+        buckyos_get_unix_timestamp(),
+        node_config
+            .apps
+            .iter()
+            .filter(|(_, app)| app.target_state == ServiceInstanceState::Started)
+            .map(|(app_instance_id, _)| app_instance_id.clone()),
+    );
+    let app_sessions = &*app_sessions;
+
+    let _run_plist_batch = begin_run_plist_batch();
+    stop_orphan_native_apps(&node_config).await;
+    let mut managed_service_names = node_config
+        .kernel
+        .keys()
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
+    managed_service_names.insert("cyfs-gateway".to_string());
+    if is_ood {
+        managed_service_names.insert("system-config".to_string());
+    }
+    begin_service_process_round(&managed_service_names).await;
     let kernel_stream = stream::iter(node_config.kernel);
     let kernel_task =
         kernel_stream.for_each_concurrent(4, |(kernel_service_name, kernel_cfg)| async move {
@@ -1760,11 +1938,35 @@ async fn node_main(
     //     .await;
 
     //app services is "userA-appB-service", run in docker container
-    let app_ids = node_config.apps.keys().cloned().collect::<Vec<String>>();
+    let app_ids = node_config
+        .apps
+        .keys()
+        .map(ToString::to_string)
+        .collect::<Vec<String>>();
 
-    let app_stream = stream::iter(node_config.apps);
-    let app_task = app_stream.for_each_concurrent(4, |(app_id_with_name, app_cfg)| async move {
+    let node_apps: Vec<AppServiceInstanceConfig> = node_config.apps.values().cloned().collect();
+    let node_apps = &node_apps;
+    crate::model_runtime::sweep(
+        &crate::model_runtime::ModelEnv::production(),
+        node_host_name,
+        node_apps,
+    )
+    .await;
+    let run_app = |(app_id_with_name, app_cfg): (AppInstanceId, AppServiceInstanceConfig)| async move {
         let app_run_item = AppRunItem::new(&app_id_with_name, app_cfg.clone());
+
+        if app_sessions.is_lost(&app_id_with_name) {
+            match app_run_item.stop(None).await {
+                Ok(()) => app_sessions.stopped(&app_id_with_name),
+                Err(err) => {
+                    error!(
+                        "stop app {} whose session ended failed: {}",
+                        app_id_with_name, err
+                    );
+                    return;
+                }
+            }
+        }
 
         let target_state = RunItemTargetState::from_instance_state(&app_cfg.target_state);
         let _ = ensure_run_item_state(&app_run_item, target_state)
@@ -1775,9 +1977,21 @@ async fn node_main(
                     app_id_with_name.clone(),
                     err
                 );
-                return NodeDaemonErrors::SystemConfigError(app_id_with_name.clone());
+                return NodeDaemonErrors::SystemConfigError(app_id_with_name.to_string());
             });
-    });
+        app_run_item.carry_out_removal(node_apps).await;
+    };
+    let (model_apps, other_apps): (Vec<_>, Vec<_>) = node_config
+        .apps
+        .into_iter()
+        .partition(|(_, app)| app.node_execution_spec.app_type == AppType::Model);
+    let app_task = stream::iter(other_apps).for_each_concurrent(4, &run_app);
+    // Model engines hold memory pools: what stops this round is stopped before anything starts.
+    let model_task = crate::model_runtime::stops_then_starts(
+        model_apps,
+        |(_, app)| app.target_state != ServiceInstanceState::Started,
+        &run_app,
+    );
 
     if is_desktop {
         let mut skip_app_ids = app_ids;
@@ -1787,71 +2001,81 @@ async fn node_main(
         });
     }
 
-    tokio::join!(kernel_task, app_task);
+    tokio::join!(kernel_task, app_task, model_task);
     Ok(true)
 }
 
-async fn get_system_config_client(
-    is_ood: bool,
-    session_token: String,
-) -> std::result::Result<SystemConfigClient, String> {
-    if is_ood {
-        let system_config_client = SystemConfigClient::new(None, Some(session_token.as_str()));
-        return Ok(system_config_client);
-    } else {
-        unimplemented!();
-    }
-}
-
-#[cfg(unix)]
-fn reap_exited_children_nonblocking() -> usize {
-    let mut reaped = 0usize;
-
-    loop {
-        let mut status = 0i32;
-        let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
-        if pid > 0 {
-            reaped += 1;
-            info!("reaped exited child process pid={} status={}", pid, status);
+/// Native app processes (`local/app_native`) whose instance this node no
+/// longer runs, e.g. an app uninstalled while node_daemon was down: stopped,
+/// so an old process never runs beside a new one.
+async fn stop_orphan_native_apps(node_config: &NodeConfig) {
+    let dir = get_buckyos_root_dir()
+        .join("local")
+        .join(crate::native_app::NATIVE_APP_STATE_DIR);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let wanted: std::collections::HashSet<String> = node_config
+        .apps
+        .values()
+        .filter(|app| app.target_state == ServiceInstanceState::Started)
+        .map(|app| app.node_execution_spec.app_instance_id.runtime_key())
+        .collect();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(key) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if key.ends_with(".failure") || wanted.contains(key) {
             continue;
         }
-
-        if pid == 0 {
-            break;
+        let process = crate::native_app::NativeProcess::new(dir.clone(), key);
+        if process.running().is_some() {
+            warn!("native app {key} is no longer scheduled on this node, stopping it");
         }
-
-        let err = std::io::Error::last_os_error();
-        match err.raw_os_error() {
-            Some(libc::ECHILD) => break,
-            Some(libc::EINTR) => continue,
-            _ => {
-                warn!("waitpid(-1, WNOHANG) failed: {}", err);
-                break;
-            }
+        if let Err(error) = process.stop().await {
+            warn!("stop orphan native app {key} failed: {error}");
         }
+        process.clear_failure();
     }
-
-    reaped
-}
-
-#[cfg(not(unix))]
-fn reap_exited_children_nonblocking() -> usize {
-    0
 }
 
 async fn node_daemon_main_loop(
-    node_id: &str,
     node_host_name: &str,
     is_ood: bool,
     is_desktop: bool,
 ) -> Result<()> {
+    crate::ext_tools::spawn_reconciler(node_host_name.to_string());
+    crate::model_runtime::spawn_detector(node_host_name.to_string());
     let mut loop_step = 0;
-    let mut is_running = true;
     let mut last_register_time = 0;
     let mut node_gateway_config_id: Option<ObjId> = None;
     let mut node_gateway_info_id: Option<ObjId> = None;
+    let mut static_routes = StaticWebRoutes::default();
+    let gateway_info_path = get_buckyos_system_etc_dir().join("node_gateway_info.json");
     let mut keep_tunnel_config_id: Option<ObjId> = None;
     let mut network_observer = NetworkObserver::new(NetworkObserverConfig::default());
+    let mut device_sampler = DeviceSystemInfoSampler::new();
+    let mut app_sessions = AppSessions::new(last_run_plist_update());
+    let mut zone_info_refresh = BackgroundCall::new(
+        SN_ZONE_INFO_REFRESH_INTERVAL,
+        SN_ZONE_INFO_RETRY_BASE,
+        SN_ZONE_INFO_RETRY_MAX,
+    );
+    let mut sn_report = BackgroundCall::new(
+        std::time::Duration::ZERO,
+        SN_REPORT_RETRY_BASE,
+        SN_REPORT_RETRY_MAX,
+    );
+    let mut device_ips: Option<BTreeSet<IpAddr>> = None;
+    let mut sn_zone_info = match load_sn_zone_info() {
+        Ok(zone_info) => zone_info,
+        Err(err) => {
+            warn!("load cached SN zone info failed: {}", err);
+            None
+        }
+    };
+
     // 进入正常工作状态后，把本机 cyfs-gateway 的 system_config 转发口
     // (http://127.0.0.1:3180/) 注册为 gateway 自己的 name provider；这样
     // gateway 内部 resolve 时能拿到 device 上报到 system_config 的 IP。
@@ -1860,13 +2084,20 @@ async fn node_daemon_main_loop(
     let mut name_provider_registered = false;
 
     loop {
-        let reaped = reap_exited_children_nonblocking();
+        let reaped = crate::service_pkg::reap_detached_children();
         if reaped > 0 {
             info!("node daemon reaped {} exited child process(es)", reaped);
         }
         tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
         loop_step += 1;
         info!("node daemon main loop step:{}", loop_step);
+        let loop_started = Instant::now();
+        match static_routes.expire(&gateway_info_path, loop_started) {
+            Ok(Some(id)) => node_gateway_info_id = Some(id),
+            Ok(None) => {}
+            Err(err) => warn!("expire previous static web assets failed: {err}"),
+        }
+        let (scans_before, pid_checks_before, fast_hits_before) = service_process_check_counts();
 
         let buckyos_runtime = get_buckyos_api_runtime();
         if buckyos_runtime.is_err() {
@@ -1887,11 +2118,44 @@ async fn node_daemon_main_loop(
         let system_config_client = system_config_client.unwrap();
         let device_doc = buckyos_runtime.device_config.as_ref().unwrap();
         let zone_config = buckyos_runtime.zone_config.as_ref().unwrap();
+        let zone_document = zone_config.zone_document().map_err(|err| {
+            error!("decode zone document from zone config failed! {}", err);
+            NodeDaemonErrors::SystemConfigError(
+                "decode zone document from zone config failed!".to_string(),
+            )
+        })?;
         let device_private_key = buckyos_runtime.device_private_key.as_ref().unwrap();
+        match zone_info_refresh.take_result().await {
+            Some(Ok(new_zone_info)) => {
+                let relay_node = |zone_info: &Option<SnZoneInfoResp>| {
+                    relay_node_for_keep_tunnel(
+                        device_doc,
+                        zone_document.sn.as_deref(),
+                        zone_info.as_ref(),
+                    )
+                };
+                let previous_relay_node = relay_node(&sn_zone_info);
+                let new_relay_node = relay_node(&new_zone_info);
+                if previous_relay_node != new_relay_node {
+                    info!(
+                        "SN relay node changed: {:?} -> {:?}",
+                        previous_relay_node, new_relay_node
+                    );
+                }
+                sn_zone_info = new_zone_info;
+            }
+            Some(Err(err)) => warn!("refresh SN zone info failed: {}", err),
+            None => {}
+        }
+        if let Some(Err(err)) = sn_report.take_result().await {
+            warn!("report ood info to sn failed: {}", err);
+        }
         let now = buckyos_get_unix_timestamp();
         if now - last_register_time > 30 {
             let mut device_info = DeviceInfo::from_device_doc(device_doc);
-            let fill_result = device_info.auto_fill_by_system_info().await;
+            let fill_result = device_info
+                .auto_fill_by_system_info_with_sampler(&mut device_sampler)
+                .await;
             if fill_result.is_err() {
                 error!(
                     "auto fill device info failed! {}",
@@ -1905,47 +2169,48 @@ async fn node_daemon_main_loop(
                 &system_config_client,
             )
             .await;
-            let device_info_str = serde_json::to_string(&device_info).unwrap();
             debug!("update device info: {:?}", device_info);
-            unsafe {
-                std::env::set_var("BUCKYOS_THIS_DEVICE_INFO", device_info_str);
-            }
             update_device_info(&device_info, &system_config_client).await;
             publish_device_info_kevent(&device_info).await;
+            let ips: BTreeSet<IpAddr> = device_info.all_ip.iter().copied().collect();
+            if device_ips.as_ref().is_some_and(|known| *known != ips) {
+                sn_report.network_changed();
+                zone_info_refresh.network_changed();
+            }
+            device_ips = Some(ips);
             //TODO：SN的上报频率不用那么快
-            let device_session_token_jwt = buckyos_runtime.get_session_token().await;
-            report_ood_info_to_sn(&device_info, device_session_token_jwt.as_str(), zone_config)
-                .await;
+            if sn_report.is_due() {
+                let zone_document = zone_document.clone();
+                sn_report.start(async move {
+                    report_ood_info_to_sn(&device_info, device_private_key, &zone_document).await
+                });
+            }
             last_register_time = now;
+        }
+        if zone_info_refresh.is_due() {
+            let zone_document = zone_document.clone();
+            zone_info_refresh.start(async move {
+                refresh_sn_zone_info(device_doc, device_private_key, &zone_document).await
+            });
         }
 
         if is_ood {
             if system_config_store_is_klog() {
                 let klog_settings = load_klog_buckyos_settings(&system_config_client).await;
-                let mut klog_env = build_klog_service_env_from_zone_config(
+                keep_klog_service_for_system_config(
                     device_doc,
-                    zone_config,
-                    Some(&klog_settings),
+                    device_private_key,
+                    zone_document_hostname(&zone_document).as_str(),
+                    &zone_document,
+                    &klog_settings,
                 )
+                .await
                 .map_err(|err| {
-                    error!("build klog_service env failed! {}", err);
-                    NodeDaemonErrors::SystemConfigError(
-                        "build klog_service env failed!".to_string(),
-                    )
-                })?;
-                insert_klog_service_session_token(&mut klog_env, device_doc, device_private_key)
-                    .map_err(|err| {
-                        error!("prepare klog_service session token failed! {}", err);
-                        NodeDaemonErrors::SystemConfigError(
-                            "prepare klog_service session token failed!".to_string(),
-                        )
-                    })?;
-                keep_klog_service(&klog_env, false).await.map_err(|err| {
-                    error!("start klog_service failed! {}", err);
-                    NodeDaemonErrors::SystemConfigError("start klog_service failed!".to_string())
+                    error!("keep klog-service failed! {}", err);
+                    NodeDaemonErrors::SystemConfigError("keep klog-service failed!".to_string())
                 })?;
             }
-            keep_system_config_service(node_id, device_doc, device_private_key, false)
+            keep_system_config_service(false)
                 .await
                 .map_err(|err| {
                     error!("start system_config_service failed! {}", err);
@@ -1960,54 +2225,72 @@ async fn node_daemon_main_loop(
             is_ood,
             is_desktop,
             &system_config_client,
-            device_doc,
+            &mut app_sessions,
         )
         .await;
 
         if main_result.is_err() {
             error!("node_main failed! {}", main_result.err().unwrap());
+            if let Err(err) =
+                keep_cyfs_gateway_service(false, false).await
+            {
+                warn!(
+                    "keep cyfs_gateway service after node_main failure failed! {}",
+                    err
+                );
+            }
             tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
         } else {
-            is_running = main_result.unwrap();
+            let is_running = main_result.unwrap();
             if !is_running {
                 break;
             }
             let mut gateway_info_keep_tunnels: Vec<String> = Vec::new();
-            let mut gateway_info_changed = false;
+            // 网关 Zone locker 例外名单的来源：与 keep-tunnel 同一份路由。
+            let mut gateway_info_routes: Option<Value> = None;
+            let mut pending_static_gateway_info = None;
             let new_node_gateway_info =
                 load_node_gateway_info(node_host_name, &system_config_client).await;
-            if let Ok(new_node_gateway_info) = new_node_gateway_info {
-                let gateway_info_path =
-                    buckyos_kit::get_buckyos_system_etc_dir().join("node_gateway_info.json");
-                let local_gateway_info = std::fs::read_to_string(&gateway_info_path)
-                    .ok()
-                    .and_then(|content| serde_json::from_str::<Value>(&content).ok());
-                let new_node_gateway_info = if let Some(local_gateway_info) = local_gateway_info {
-                    merge_missing_boot_klog_gateway_info(new_node_gateway_info, &local_gateway_info)
-                } else {
-                    new_node_gateway_info
-                };
+            if let Ok(mut new_node_gateway_info) = new_node_gateway_info {
+                ensure_cluster_route_map(
+                    &mut new_node_gateway_info,
+                    read_json_file(&gateway_info_path).as_ref(),
+                );
                 gateway_info_keep_tunnels =
                     extract_keep_tunnel_targets_from_gateway_info(&new_node_gateway_info);
-                let (new_node_gateway_info_id_value, new_node_gateway_info_str) =
-                    build_named_object_by_json("node_gateway_info", &new_node_gateway_info);
-                let need_write = match node_gateway_info_id.as_ref() {
-                    None => true,
-                    Some(old_id) => old_id != &new_node_gateway_info_id_value,
-                };
-                let ensure_result =
+                gateway_info_routes = Some(new_node_gateway_info.clone());
+                let static_pkgs =
                     ensure_node_gateway_dir_pkgs_installed(&new_node_gateway_info).await;
-                if let Err(err) = ensure_result {
-                    error!("ensure static web dir pkg installed failed! {}", err);
-                } else if need_write {
-                    node_gateway_info_id = Some(new_node_gateway_info_id_value);
-                    info!("node gateway_info changed, will write to node_gateway_info.json");
-                    std::fs::write(gateway_info_path, new_node_gateway_info_str.as_bytes())
-                        .unwrap();
-                    gateway_info_changed = true;
+                if static_pkgs.installed_any {
+                    // Force a gateway reload below even if the gateway config is unchanged.
+                    node_gateway_config_id = None;
                 }
+                let next = static_routes.prepare(
+                    &mut new_node_gateway_info,
+                    &static_pkgs.roots,
+                    Instant::now(),
+                );
+                let (info_id, content) =
+                    build_named_object_by_json("node_gateway_info", &new_node_gateway_info);
+                if node_gateway_info_id.as_ref() != Some(&info_id) {
+                    info!("node gateway_info changed, will write to node_gateway_info.json");
+                    atomic_write(&gateway_info_path, content.as_bytes())
+                        .map_err(NodeDaemonErrors::ReasonError)?;
+                    node_gateway_info_id = Some(info_id.clone());
+                }
+                pending_static_gateway_info = Some((
+                    new_node_gateway_info,
+                    info_id.to_string(),
+                    next,
+                    static_pkgs.failures,
+                ));
             } else {
                 error!("load node gateway_info from system_config failed!");
+                if let Some(local_gateway_info) = read_json_file(&gateway_info_path) {
+                    gateway_info_keep_tunnels =
+                        extract_keep_tunnel_targets_from_gateway_info(&local_gateway_info);
+                    gateway_info_routes = Some(local_gateway_info);
+                }
             }
 
             info!("node_main OK, load node gateway config ...");
@@ -2015,16 +2298,22 @@ async fn node_daemon_main_loop(
                 load_node_gateway_config(node_host_name, &system_config_client).await;
 
             if new_node_gateway_config.is_ok() {
-                let mut need_reload = false;
+                let need_reload;
                 let mut need_restart = false;
-                let mut gateway_config_changed = false;
                 let new_node_gateway_config = new_node_gateway_config.unwrap();
-                let sn = buckyos_runtime.zone_config.as_ref().unwrap().sn.clone();
-                info!("*** keep cyfs-gateway service with sn: {:?}", sn);
+                let sn = zone_document.sn.clone();
+                let relay_node = relay_node_for_keep_tunnel(
+                    device_doc,
+                    sn.as_deref(),
+                    sn_zone_info.as_ref(),
+                );
+                info!(
+                    "*** keep cyfs-gateway service with sn: {:?}, relay_node: {:?}",
+                    sn, relay_node
+                );
                 let mut keep_tunnels = gateway_info_keep_tunnels;
-                if let Some(host) = resolve_sn_host_for_keep_tunnel(device_doc, sn.as_deref()).await
-                {
-                    keep_tunnels.push(host);
+                if let Some(relay_node) = relay_node {
+                    keep_tunnels.push(relay_node);
                 }
                 dedup_keep_tunnel_targets(&mut keep_tunnels);
 
@@ -2047,51 +2336,72 @@ async fn node_daemon_main_loop(
                 }
                 keep_tunnel_config_id = Some(new_keep_tunnel_config_id);
 
+                let zone_locker_bypass =
+                    zone_locker_bypass_hosts(gateway_info_routes.as_ref(), &keep_tunnels);
                 let new_node_gateway_config =
                     merge_keep_tunnel_into_gateway_config(new_node_gateway_config, &keep_tunnels);
+                let mut new_node_gateway_config = merge_zone_locker_bypass_into_gateway_config(
+                    new_node_gateway_config,
+                    &zone_locker_bypass,
+                );
+                pending_static_gateway_info
+                    .as_ref()
+                    .map(|(_, _, routes, _)| routes)
+                    .unwrap_or(&static_routes)
+                    .configure(&mut new_node_gateway_config);
                 let (new_node_gateway_config_id, new_node_gateway_config_str) =
                     build_named_object_by_json("nodeconfig", &new_node_gateway_config);
                 if node_gateway_config_id.is_none() {
                     need_reload = true;
-                    gateway_config_changed = true;
                     node_gateway_config_id = Some(new_node_gateway_config_id);
                 } else {
                     if node_gateway_config_id.as_ref().unwrap() == &new_node_gateway_config_id {
                         need_reload = false;
                     } else {
                         need_reload = true;
-                        gateway_config_changed = true;
                         node_gateway_config_id = Some(new_node_gateway_config_id);
                     }
                 }
 
-                if gateway_info_changed {
-                    info!("node gateway_info changed, will reload cyfs_gateway");
-                    need_reload = true;
-                }
-
-                if gateway_config_changed {
+                if need_reload {
                     info!(
                         "node gateway_config changed, will write to node_gateway.json and reload"
                     );
 
                     let gateway_config_path =
                         buckyos_kit::get_buckyos_system_etc_dir().join("node_gateway.json");
-                    std::fs::write(gateway_config_path, new_node_gateway_config_str.as_bytes())
-                        .unwrap();
+                    atomic_write(&gateway_config_path, new_node_gateway_config_str.as_bytes())
+                        .map_err(NodeDaemonErrors::ReasonError)?;
                 }
 
-                let keep_result = keep_cyfs_gateway_service(
-                    node_id,
-                    device_doc,
-                    device_private_key,
-                    need_reload,
-                    need_restart,
-                )
-                .await
-                .map_err(|err| {
+                let keep_result = keep_cyfs_gateway_service(need_reload, need_restart).await;
+                if keep_result.is_err() {
+                    node_gateway_config_id = None;
+                }
+
+                if let Some((gateway_info, generation, next, failures)) =
+                    pending_static_gateway_info
+                {
+                    let reload_error = keep_result
+                        .as_ref()
+                        .err()
+                        .map(|err| format!("cyfs-gateway reload failed: {err}"));
+                    if reload_error.is_none() {
+                        static_routes = next;
+                    }
+                    publish_static_web_deployment_evidence(
+                        &gateway_info,
+                        &system_config_client,
+                        node_host_name,
+                        &failures,
+                        reload_error.as_deref().map_or(Ok(generation.as_str()), Err),
+                        &static_routes,
+                    )
+                    .await;
+                }
+                if let Err(err) = keep_result.as_ref() {
                     error!("keep cyfs_gateway service failed! {}", err);
-                });
+                }
 
                 if need_restart {
                     name_provider_registered = false;
@@ -2103,36 +2413,54 @@ async fn node_daemon_main_loop(
                 }
             } else {
                 error!("load node gateway_cconfig from system_config failed!");
+                if let Some((gateway_info, _, _, failures)) = pending_static_gateway_info.as_ref()
+                {
+                    publish_static_web_deployment_evidence(
+                        gateway_info,
+                        &system_config_client,
+                        node_host_name,
+                        failures,
+                        Err("load node gateway config failed"),
+                        &static_routes,
+                    )
+                    .await;
+                }
             }
         }
+        let (scans, pid_checks, fast_hits) = service_process_check_counts();
+        info!(
+            "node daemon main loop work: step={} elapsed_ms={} process_scans={} pid_checks={} fast_hits={}",
+            loop_step,
+            loop_started.elapsed().as_millis(),
+            scans - scans_before,
+            pid_checks - pid_checks_before,
+            fast_hits - fast_hits_before
+        );
     }
     Ok(())
 }
 
-async fn generate_device_session_token(
-    device_doc: &DeviceConfig,
+async fn generate_boot_session_token(
+    device_doc: &DeviceDocument,
     device_private_key: &EncodingKey,
-    is_boot: bool,
 ) -> std::result::Result<String, String> {
     let now = SystemTime::now();
     let since_the_epoch = now.duration_since(UNIX_EPOCH).expect("Time went backwards");
     let timestamp = since_the_epoch.as_secs();
     let login_jti = timestamp.to_string();
-    let mut userid = "kernel".to_string();
-    if !is_boot {
-        userid = device_doc.name.clone();
-    }
-
     let device_session_token = kRPC::RPCSessionToken {
         token_type: kRPC::RPCSessionTokenType::Normal,
         appid: Some("node-daemon".to_string()),
         jti: Some(login_jti),
-        session: Some(timestamp),
-        sub: Some(userid),
-        aud: None,
+        sub: Some("kernel".to_string()),
+        // This assertion exists only to break the System Config/Verify Hub
+        // bootstrap cycle. System Config validates this exact audience and
+        // restricts it to boot-time operations; it is never a session token.
+        aud: Some(SYSTEM_CONFIG_BOOTSTRAP_AUDIENCE.to_string()),
         exp: Some(timestamp + 60 * 15),
         iss: Some(device_doc.name.clone()),
         token: None,
+        sudo: false,
         extra: HashMap::new(),
     };
 
@@ -2146,20 +2474,51 @@ async fn generate_device_session_token(
     return Ok(device_session_token_jwt);
 }
 
+/// `None` only when the file is absent: a node that cannot read its identity must not activate again.
+fn local_node_identity(path: &Path) -> std::result::Result<Option<LocalNodeIdentityConfig>, String> {
+    match path.try_exists() {
+        Ok(false) => Ok(None),
+        Ok(true) => load_local_node_identity_config(path).map(Some),
+        Err(err) => Err(format!("check {} failed: {}", path.display(), err)),
+    }
+}
+
 async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
-    let node_id = matches.get_one::<String>("id");
     let enable_active = matches.get_flag("enable_active");
-    let is_desktop = matches.get_flag("desktop_daemon");
-    let default_node_id = "node".to_string();
-    let node_id = node_id.unwrap_or(&default_node_id);
+    // BuckyOS Desktop Lite is a desktop product: its node runs as the
+    // desktop user's node whatever the launcher passes (Node Executor in the
+    // user's session, the owner's Agents opened on it).
+    let is_desktop = matches.get_flag("desktop_daemon")
+        || crate::product::installed().is_ok_and(|product| product.is_lite());
 
     info!("node_daemon start...");
+    #[cfg(target_os = "macos")]
+    if is_desktop && crate::node_executor_host::desktop_mode(true) {
+        crate::desktop_runtime::spawn_desktop_status_writer();
+    }
     let mut real_machine_config = BuckyOSMachineConfig::default();
     let machine_config = BuckyOSMachineConfig::load_machine_config();
     if machine_config.is_some() {
         real_machine_config = machine_config.unwrap();
     }
     info!("machine_config: {:?}", &real_machine_config);
+    // The shipped product decides what this node may run; a broken profile
+    // stops here instead of running as some other edition.
+    let product = crate::product::installed().map_err(|error| {
+        error!("product profile unusable: {error}");
+        format!("product profile unusable: {error}")
+    })?;
+    info!(
+        "product edition: {} (containers {})",
+        product.edition,
+        if product.container_enabled() { "enabled" } else { "disabled" }
+    );
+    crate::paios_images::spawn_preload();
+    match restore_publish_readme(&get_buckyos_publish_dir()) {
+        Ok(true) => info!("restored the missing readme of the public directory"),
+        Ok(false) => {}
+        Err(error) => warn!("restore the public readme failed: {error}"),
+    }
 
     init_name_lib(&real_machine_config.web3_bridge)
         .await
@@ -2171,8 +2530,11 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
 
     //load node identity config
     let node_identity_file = get_buckyos_system_etc_dir().join("node_identity.json");
-    let mut node_identity = NodeIdentityConfig::load_node_identity_config(&node_identity_file);
-    if node_identity.is_err() {
+    let node_identity = local_node_identity(&node_identity_file).map_err(|err| {
+        error!("load node identity config failed! {}", err);
+        err
+    })?;
+    let Some(node_identity) = node_identity else {
         let desktop_task = if is_desktop {
             info!("start desktop daemon...");
             let task_handle = tokio::task::spawn(desktop_daemon());
@@ -2183,105 +2545,85 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
 
         if enable_active {
             //befor start node_active_service ,try check and upgrade self
-            info!("node_identity.json load error or not found, start node active service...");
+            info!("node_identity.json not found, start node active service...");
             start_node_active_service().await;
             info!("node active service returned,restart node_daemon ...");
             exit(0);
         } else {
-            error!(
-                "load node identity config failed! {}",
-                node_identity.err().unwrap()
-            );
+            error!("{} not found", node_identity_file.display());
             warn!("Would you like to enable activation mode? (Use `--enable_active` to proceed)");
         }
 
         if desktop_task.is_some() {
-            desktop_task.unwrap().await.unwrap();
+            if let Err(err) = desktop_task.unwrap().await.unwrap() {
+                error!("desktop daemon failed: {}", err);
+            }
             info!("desktop daemon returned,exit node_daemon...");
             exit(0);
         } else {
-            return Err(String::from("load node identity config failed!"));
+            return Err(String::from("node_identity.json not found"));
         }
-    }
-    let node_identity = node_identity.unwrap();
+    };
     info!(
         "node_identity.json load OK,  zone_did:{}, owner_did:{}.",
         node_identity.zone_did.to_string(),
         node_identity.owner_did.to_string()
     );
-    //verify device_doc by owner_public_key (skip now)
-    // {
-    //     //let owner_name = node_identity.owner_did.to_string();
-    //     let owner_config = resolve_did(&node_identity.owner_did,None).await;
-    //     match owner_config {
-    //         Ok(owner_config) => {
-    //             let owner_config = OwnerConfig::decode(&owner_config,None);
-    //             if owner_config.is_ok() {
-    //                 let owner_config = owner_config.unwrap();
-    //                 let default_key = owner_config.get_default_key();
-    //                 if default_key.is_none() {
-    //                     warn!("owner public key not defined in owner_config! ");
-    //                     return Err("owner public key not defined in owner_config!".to_string());
-    //                 }
 
-    //                 let default_key = default_key.unwrap();
-    //                 if default_key != node_identity.owner_public_key {
-    //                     warn!("owner_config's default key not match to node_identity's owner_public_key! ");
-    //                     return Err("owner_config's default key not match to node_identity's owner_public_key!".to_string());
-    //                 }
-    //             }
-    //         }
-    //         Err(err) => {
-    //             info!("skip resolve owner_config. {} ", err);
-    //         }
-    //     }
-    // }
+    // Boot 阶段的 Root Trust 只来自激活时写入的 node_identity，永不在线 resolve
+    // Owner Document（Boot 文档 §12/§13）。把本地 Owner 注入 name-client 的
+    // local authority override，让后续一切 owner 递归验签在本地闭环。
+    if let Err(err) = install_local_owner_trust(&node_identity) {
+        warn!("install local owner trust failed: {}", err);
+    }
 
-    let device_doc_json = decode_json_from_jwt_with_default_pk(
-        &node_identity.device_doc_jwt,
-        &node_identity.owner_public_key,
-    )
-    .map_err(|err| {
-        error!("decode device doc failed! {}", err);
-        return String::from("decode device doc from jwt failed!");
-    })?;
-    let device_doc: DeviceConfig = serde_json::from_value(device_doc_json).map_err(|err| {
-        error!("parse device doc failed! {}", err);
-        return String::from("parse device doc failed!");
-    })?;
+    let (device_doc_jwt, device_doc) =
+        load_local_device_config(&node_identity, true).map_err(|err| {
+            error!("load device doc from identity root failed! {}", err);
+            return String::from("load device doc from identity root failed!");
+        })?;
     info!("current node's device doc: {:?}", device_doc);
 
-    //load device private key
-    let device_private_key_file = get_buckyos_system_etc_dir().join("node_private_key.pem");
-    let device_private_key = load_private_key(&device_private_key_file).map_err(|error| {
-        error!(
-            "load device private key from node_private_key.pem failed! {}",
-            error
-        );
-        return String::from("load device private key failed!");
+    let device_private_key =
+        load_local_device_private_key(&node_identity.device_did).map_err(|error| {
+            error!(
+                "load device private key from identity root failed! {}",
+                error
+            );
+            return String::from("load device private key failed!");
+        })?;
+    save_node_gateway_params(
+        &get_buckyos_system_etc_dir(),
+        &node_identity.device_did,
+        device_doc.rtcp_port,
+    )
+    .map_err(|error| {
+        error!("write node_gateway_params.json failed! {}", error);
+        String::from("write node_gateway_params.json failed!")
     })?;
 
     //lookup zone config
     info!(
-        "looking {} zone_boot_config...",
+        "looking {} zone document...",
         node_identity.zone_did.to_host_name()
     );
-    let zone_boot_config = looking_zone_boot_config(&node_identity)
+    let zone_document = boot_resolve_zone_document(&node_identity)
         .await
         .map_err(|err| {
-            error!("looking zone config failed! {}", err);
-            String::from("looking zone config failed!")
+            error!("boot resolve zone document failed! {}", err);
+            String::from("boot resolve zone document failed!")
         })?;
-    let zone_config_json_str = serde_json::to_string_pretty(&zone_boot_config).unwrap();
-    info!("Load zone_boot_config OK, {}", zone_config_json_str);
+    let zone_config_json_str = serde_json::to_string_pretty(&zone_document).unwrap();
+    info!("Load zone document OK, {}", zone_config_json_str);
 
     //verify node_name is this device's hostname
     let device_name = device_doc.name.clone();
-    let role = NodeRole::from_zone_boot_config(&zone_boot_config, &device_name);
+    let role = NodeRole::from_zone_document(&zone_document, &device_name);
     let is_ood = matches!(role, NodeRole::Ood);
+    let this_is_first_ood = is_first_ood(&zone_document, &device_name);
     info!("Booting {} as {} ...", device_name, role.as_str());
 
-    let multi_ood = zone_boot_config
+    let multi_ood = zone_document
         .oods
         .iter()
         .filter(|ood| ood.node_type.is_ood())
@@ -2298,9 +2640,9 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
                 String::from("parse owner public key for finder failed!")
             })?;
         match NodeFinder::new_for_zone(
-            node_identity.device_doc_jwt.clone(),
+            device_doc_jwt.clone(),
             device_private_key.clone(),
-            zone_boot_config.clone(),
+            zone_document.clone(),
             owner_public_key,
         ) {
             Ok(finder) => {
@@ -2331,9 +2673,9 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
                 String::from("parse owner public key for finder client failed!")
             })?;
         discover_oods_in_lan(
-            node_identity.device_doc_jwt.clone(),
+            device_doc_jwt.clone(),
             device_private_key.clone(),
-            zone_boot_config.clone(),
+            zone_document.clone(),
             owner_public_key_for_finder,
             role,
         )
@@ -2342,26 +2684,30 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
         HashMap::new()
     };
 
-    // Finder returns the signed DeviceDocument and a locally observed UDP endpoint. Keep the
-    // signed document under the normal DID entry, and publish the endpoint as doc_type=info so
-    // name-client resolve_ips can use DeviceInfo::all_ip during early RTCP boot.
-    for node in discovered_oods.values() {
-        update_discovered_device_did_cache(node).await;
-    }
+    add_discovered_device_cache(&discovered_oods);
 
-    // SN host name 解析（wan 系节点不需要 SN keep_tunnel）。
-    let sn_host_name =
-        resolve_sn_host_for_keep_tunnel(&device_doc, zone_boot_config.sn.as_deref()).await;
+    let sn_zone_info = match load_sn_zone_info() {
+        Ok(zone_info) => zone_info,
+        Err(err) => {
+            warn!("load cached SN zone info for boot failed: {}", err);
+            None
+        }
+    };
+    let sn_host_name = relay_node_for_keep_tunnel(
+        &device_doc,
+        zone_document.sn.as_deref(),
+        sn_zone_info.as_ref(),
+    );
 
     // 在启动 cyfs-gateway 前，写入 boot 期 node_gateway_info.json：
     //  - service_info.system_config 让 boot_gateway.yaml 能把 /kapi/system_config 转发到 OOD；
     //  - node_route_map / routes 提供 OOD / ZoneGateway / SN-relay 的显式候选；
     // 这样 cyfs-gateway 起来时本机 3180 就已经能访问 system-config 了。
-    let zone_host = node_identity.zone_did.to_host_name();
+    let zone_host = zone_document_hostname(&zone_document);
     let boot_gateway_info = build_boot_node_gateway_info(
         &device_name,
         zone_host.as_str(),
-        &zone_boot_config,
+        &zone_document,
         &discovered_oods,
         sn_host_name.as_deref(),
     );
@@ -2373,37 +2719,38 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
     let mut keep_tunnels = build_keep_tunnel_targets(
         role,
         &device_doc,
-        &zone_boot_config,
-        &discovered_oods,
+        &zone_document,
         zone_host.as_str(),
         sn_host_name.as_deref(),
     );
     dedup_keep_tunnel_targets(&mut keep_tunnels);
-    if let Err(err) = write_boot_node_gateway_config(&keep_tunnels) {
+    let zone_locker_bypass = zone_locker_bypass_hosts(Some(&boot_gateway_info), &keep_tunnels);
+    if let Err(err) = write_boot_node_gateway_config(&keep_tunnels, &zone_locker_bypass) {
         warn!("write boot node_gateway.json failed: {}", err);
     }
+    if let Err(err) = crate::node_executor_host::write_boot_executor_acl() {
+        warn!("write boot node_executor_acl.json failed: {}", err);
+    }
+    crate::boot::write_cross_zone_socks_credentials(&get_buckyos_system_etc_dir()).map_err(
+        |err| {
+            error!("write cross_zone_socks.json failed! {}", err);
+            String::from("write cross_zone_socks.json failed!")
+        },
+    )?;
 
-    keep_cyfs_gateway_service(
-        node_id.as_str(),
-        &device_doc,
-        &device_private_key,
-        false,
-        true,
-    )
+    keep_cyfs_gateway_service(false, true)
     .await
     .map_err(|err| {
         error!("start cyfs_gateway for boot failed: {}", err);
         String::from("start cyfs_gateway for boot failed!")
     })?;
 
+    let local_device_doc = device_doc.clone();
+    let local_device_key = device_private_key.clone();
     unsafe {
         std::env::set_var(
-            "BUCKY_ZONE_OWNER",
-            serde_json::to_string(&node_identity.owner_public_key).unwrap(),
-        );
-        std::env::set_var(
-            "BUCKYOS_ZONE_BOOT_CONFIG",
-            serde_json::to_string(&zone_boot_config).unwrap(),
+            "BUCKYOS_ZONE_DOC",
+            serde_json::to_string(&zone_document).unwrap(),
         );
         std::env::set_var(
             "BUCKYOS_THIS_DEVICE",
@@ -2411,80 +2758,96 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
         );
     }
 
-    info!("set env var BUCKY_ZONE_OWNER,BUCKYOS_ZONE_BOOT_CONFIG,BUCKYOS_THIS_DEVICE OK!");
+    info!("set env var BUCKYOS_ZONE_DOC,BUCKYOS_THIS_DEVICE OK!");
 
-    let device_session_token_jwt =
-        generate_device_session_token(&device_doc, &device_private_key, true)
-            .await
-            .map_err(|err| {
-                error!("generate device session token failed! {}", err);
-                return String::from("generate device session token failed!");
-            })?;
+    let device_session_token_jwt = generate_boot_session_token(&device_doc, &device_private_key)
+        .await
+        .map_err(|err| {
+            error!("generate device session token failed! {}", err);
+            return String::from("generate device session token failed!");
+        })?;
 
     //init kernel_service:system_config service
-    let mut syc_cfg_client: SystemConfigClient;
-    let boot_config: serde_json::Value;
+    let syc_cfg_client: SystemConfigClient;
     let mut boot_config_result_str = "".to_string();
     if is_ood {
-        if system_config_store_is_klog() {
-            let mut klog_env = build_klog_service_env_from_zone_boot(
-                &device_doc,
-                zone_host.as_str(),
-                &zone_boot_config,
-            )
-            .map_err(|err| {
-                error!("build boot klog_service env failed! {}", err);
-                err
-            })?;
-            insert_klog_service_session_token(&mut klog_env, &device_doc, &device_private_key)
-                .map_err(|err| {
-                    error!("prepare boot klog_service session token failed! {}", err);
-                    err
-                })?;
-            keep_klog_service(&klog_env, false).await.map_err(|err| {
-                error!("start klog_service before system_config failed! {}", err);
-                String::from("start klog_service before system_config failed!")
-            })?;
-        }
-
-        keep_system_config_service(node_id.as_str(), &device_doc, &device_private_key, false)
+        let store_is_klog = system_config_store_is_klog();
+        let klog_settings = load_klog_buckyos_settings_from_boot_template();
+        let keep_system_config = || async {
+            if store_is_klog {
+                keep_klog_service_for_system_config(
+                    &device_doc,
+                    &device_private_key,
+                    zone_host.as_str(),
+                    &zone_document,
+                    &klog_settings,
+                )
+                .await?;
+            }
+            keep_system_config_service(false).await
+        };
+        keep_system_config()
             .await
             .map_err(|err| {
                 error!("start system_config_service failed! {}", err);
                 return String::from("start system_config_service failed!");
             })?;
-        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-        info!("wait system_config_service sync...");
-        wait_sysmte_config_sync().await?;
-        info!("system_config_service sync OK!,will connect to local system_config_service...");
-
         //This is ood, so we MUST connect to localhost's system_config_service
         syc_cfg_client = SystemConfigClient::new(None, Some(device_session_token_jwt.as_str()));
-        let mut device_info = DeviceInfo::from_device_doc(&device_doc);
-        let fill_result = device_info.auto_fill_by_system_info().await;
-        if fill_result.is_err() {
-            error!(
-                "auto fill device info failed! {}",
-                fill_result.err().unwrap()
-            );
-            return Err(String::from("auto fill device info failed!"));
+        info!("wait for local system-config RPC readiness...");
+        if store_is_klog {
+            wait_klog_system_config_ready(
+                &syc_cfg_client,
+                KLOG_SYSTEM_CONFIG_BOOT_TIMEOUT,
+                SYSTEM_CONFIG_REQUEST_TIMEOUT,
+                keep_system_config,
+            )
+            .await?;
+        } else {
+            wait_system_config_ready(
+                &syc_cfg_client,
+                SYSTEM_CONFIG_BOOT_TIMEOUT,
+                SYSTEM_CONFIG_REQUEST_TIMEOUT,
+            )
+            .await?;
         }
-        let mut boot_observer = NetworkObserver::new(NetworkObserverConfig::default());
-        populate_network_observation(&mut boot_observer, &mut device_info, &syc_cfg_client).await;
-        update_device_info(&device_info, &syc_cfg_client).await;
+        info!("local system-config RPC ready");
+        register_boot_device(device_doc_jwt.as_str(), &device_doc, &syc_cfg_client).await?;
 
         while boot_config_result_str.is_empty() {
             let get_result = syc_cfg_client.get("boot/config").await;
             match get_result {
                 buckyos_api::SytemConfigResult::Err(SystemConfigError::KeyNotFound(_)) => {
+                    if !this_is_first_ood {
+                        warn!(
+                            "boot/config is not ready and this OOD {} is not first OOD {:?}; wait first OOD boot scheduler.",
+                            device_name.as_str(),
+                            first_ood_name(&zone_document)
+                        );
+                        tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                        continue;
+                    }
                     warn!("BuckyOS is started for the first time, enter the BOOT_INIT process...");
                     warn!("Check and upgrade BuckyOS to latest version...");
                     //repo-server is not running, so we need to check and upgrade system by SN.
                     //Here is the only chance to upgrade system to latest version use SN.
                     do_boot_upgreade().await?;
 
+                    wait_ood_device_infos_before_boot_schedule(&zone_document, &syc_cfg_client)
+                        .await;
+
                     warn!("Do boot schedule to generate all system configs...");
-                    let boot_result = do_boot_schedule(device_session_token_jwt.as_str()).await;
+                    unsafe {
+                        std::env::set_var(
+                            "SCHEDULER_SESSION_TOKEN",
+                            device_session_token_jwt.clone(),
+                        );
+                    }
+                    debug!(
+                        "set var SCHEDULER_SESSION_TOKEN {}",
+                        device_session_token_jwt
+                    );
+                    let boot_result = do_boot_schedule().await;
                     if boot_result.is_ok() {
                         warn!("BuckyOS BOOT_INIT OK, will enter system after 2 secs.");
                         tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
@@ -2510,14 +2873,13 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
             }
         }
 
-        // In a klog-backed multi-OOD zone, the boot scheduler can be executed through
-        // another OOD's system-config instance. Refresh this local instance after
-        // boot/config exists so it loads the cluster-written trust keys and RBAC
-        // policy before node-daemon starts local kernel services with service tokens.
-        syc_cfg_client.refresh_trust_keys().await.map_err(|err| {
-            error!("refresh local system_config trust keys failed! {}", err);
-            String::from("refresh local system_config trust keys failed!")
-        })?;
+        if store_is_klog {
+            // boot/config may have been written through another OOD's system-config. Load the
+            // trust keys and RBAC policy here now instead of at this instance's next retry.
+            if let Err(err) = syc_cfg_client.refresh_trust_keys().await {
+                warn!("refresh local system-config trust keys failed: {}", err);
+            }
+        }
 
         let zone_config: ZoneConfig = serde_json::from_str(boot_config_result_str.as_str())
             .map_err(|err| {
@@ -2527,7 +2889,13 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
         unsafe {
             std::env::set_var("BUCKYOS_ZONE_CONFIG", boot_config_result_str);
         }
-        info!("--------------------------------");
+        info!("-------------BuckyOS Booted-----------------");
+
+        let node_daemon_login_token_jwt =
+            generate_node_daemon_login_token(&device_doc, &device_private_key).map_err(|err| {
+                error!("generate node-daemon login token failed! {}", err);
+                String::from("generate node-daemon login token failed!")
+            })?;
 
         let mut runtime = BuckyOSRuntime::new("node-daemon", None, BuckyOSRuntimeType::Kernel);
         runtime.fill_policy_by_load_config().await.map_err(|err| {
@@ -2537,10 +2905,9 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
 
         runtime.device_config = Some(device_doc);
         runtime.device_private_key = Some(device_private_key);
-        runtime.device_info = Some(device_info);
         runtime.zone_id = node_identity.zone_did.clone();
         runtime.zone_config = Some(zone_config);
-        runtime.session_token = Arc::new(RwLock::new(device_session_token_jwt.clone()));
+        runtime.session_token = Arc::new(RwLock::new(node_daemon_login_token_jwt));
         runtime.force_https = false;
         set_buckyos_api_runtime(runtime).map_err(|err| {
             error!("register global runtime failed: {}", err);
@@ -2555,6 +2922,11 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
             role.as_str(),
             keep_tunnels.len()
         );
+        let node_daemon_login_token_jwt =
+            generate_node_daemon_login_token(&device_doc, &device_private_key).map_err(|err| {
+                error!("generate node-daemon login token failed! {}", err);
+                String::from("generate node-daemon login token failed!")
+            })?;
         let mut runtime = init_buckyos_api_runtime("node-daemon", None, BuckyOSRuntimeType::Kernel)
             .await
             .map_err(|e| {
@@ -2564,6 +2936,11 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
         // 让 runtime.get_system_config_url() 走"非 OOD Kernel -> 本机 3180"分支
         // （buckyos-api/runtime.rs 的 get_system_config_url 已识别该 case）。
         runtime.force_https = false;
+        runtime.device_private_key = Some(device_private_key.clone());
+        {
+            let mut session_token = runtime.session_token.write().await;
+            *session_token = node_daemon_login_token_jwt;
+        }
 
         // 重试 login。两类失败都会进入 retry：
         //  1) cyfs-gateway 还没就绪：连 127.0.0.1:3180 拒连；
@@ -2585,6 +2962,18 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
                 }
             }
         }
+
+        let zone_config = runtime.zone_config.as_ref().ok_or_else(|| {
+            error!("non-ood boot login OK but zone_config is missing");
+            String::from("non-ood boot login OK but zone_config is missing")
+        })?;
+        let zone_config_str = serde_json::to_string(zone_config).map_err(|err| {
+            error!("serialize non-ood zone config failed! {}", err);
+            String::from("serialize non-ood zone config failed!")
+        })?;
+        unsafe {
+            std::env::set_var("BUCKYOS_ZONE_CONFIG", zone_config_str);
+        }
         set_buckyos_api_runtime(runtime).map_err(|err| {
             error!("register global runtime failed: {}", err);
             String::from("register global runtime failed!")
@@ -2598,19 +2987,39 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
         info!("OOD finder server stopped after boot.");
     }
 
+    // boot 完成后确认本机 3180（cyfs-gateway）作为独立 zone resolver cache。
+    // zone 内 did 命中时在本地闭环；unknown 时回落到 local cache + method provider 链。
+    register_zone_resolver_cache(&node_identity.zone_did).await;
+
     info!(
         "{}@{} boot OK, enter node daemon main loop.",
         &device_name,
         node_identity.zone_did.to_host_name()
     );
 
+    let domain_runtime = build_domain_runtime(
+        &node_identity,
+        &local_device_doc,
+        &local_device_key,
+        &zone_document,
+    )?;
+    // The gateway holds the certificate and the DNS credential.
+    if zone_document.get_default_zone_gateway().as_deref() == Some(device_name.as_str()) {
+        domain_runtime.spawn();
+    }
     let kevent_service = get_kevent_service(&device_name);
     tokio::task::spawn(async move {
-        start_node_kevent_service(kevent_service).await;
+        start_node_kevent_service(kevent_service, domain_runtime).await;
         warn!("kevent service returned, node_daemon will continue without kevent http endpoint");
     });
 
-    node_daemon_main_loop(node_id, &device_name, is_ood, is_desktop)
+    crate::node_executor_host::spawn_node_executor(
+        device_name.clone(),
+        node_identity.device_did.to_string(),
+        is_desktop,
+    );
+
+    node_daemon_main_loop(&device_name, is_ood, is_desktop)
         .await
         .map_err(|err| {
             error!("node daemon main loop failed! {}", err);
@@ -2630,516 +3039,23 @@ pub(crate) fn run(matches: ArgMatches) -> std::result::Result<(), String> {
         String::from("create tokio runtime failed!")
     })?;
 
-    runtime.block_on(async_main(matches))
+    runtime.block_on(async {
+        tokio::select! {
+            result = async_main(matches) => result,
+            signal = crate::desktop_runtime::termination_signal() => {
+                info!("node_daemon received {}, closing the node executor", signal);
+                crate::node_executor_host::shutdown_node_executor().await;
+                info!("node_daemon stopped; run items keep running");
+                std::process::exit(0);
+            }
+        }
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use named_store::{NamedLocalStore, StoreLayout, StoreTarget};
-    use std::sync::Arc;
-    use std::time::{SystemTime, UNIX_EPOCH};
+#[path = "system_config_boot_tests.rs"]
+mod system_config_boot_tests;
 
-    fn create_temp_pkg_env_path(test_name: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("node-daemon-{test_name}-{unique}"));
-        std::fs::create_dir_all(path.join("pkgs")).unwrap();
-        path
-    }
-
-    fn cleanup_temp_pkg_env_path(path: &Path) {
-        let _ = std::fs::remove_dir_all(path);
-    }
-
-    fn index_test_pkg(pkg_env_path: &Path, unique_name: &str, version: &str) -> (String, String) {
-        let owner = DID::from_str("did:bns:test").unwrap();
-        let pkg_name = format!("{}.{}", PackageEnvConfig::get_default_prefix(), unique_name);
-        let pkg_meta = PackageMeta::new(pkg_name.as_str(), version, "test", &owner, None);
-        let pkg_meta_str = serde_json::to_string(&pkg_meta).unwrap();
-        let (meta_obj_id, _) = pkg_meta.gen_obj_id();
-        let meta_obj_id_str = meta_obj_id.to_string();
-        let meta_db = MetaIndexDb::new(pkg_env_path.join("pkgs/meta_index.db"), false).unwrap();
-        let package_id = pkg_meta.get_package_id();
-
-        meta_db
-            .add_pkg_meta(
-                meta_obj_id_str.as_str(),
-                pkg_meta_str.as_str(),
-                pkg_meta.author.as_str(),
-                None,
-            )
-            .unwrap();
-        meta_db
-            .set_pkg_version(
-                package_id.name.as_str(),
-                pkg_meta.author.as_str(),
-                pkg_meta.version.as_str(),
-                meta_obj_id_str.as_str(),
-                pkg_meta.version_tag.as_deref(),
-            )
-            .unwrap();
-
-        (pkg_name, meta_obj_id_str)
-    }
-
-    fn build_static_web_gateway_info(dir_pkg_id: &str, dir_pkg_objid: &str) -> Value {
-        json!({
-            "app_info": {
-                "portal": {
-                    "app_id": "portal",
-                    "dir_pkg_id": dir_pkg_id,
-                    "dir_pkg_objid": dir_pkg_objid
-                }
-            }
-        })
-    }
-
-    fn test_device_doc(name: &str, did_suffix: &str) -> DeviceConfig {
-        DeviceConfig::new(name, did_suffix.to_string())
-    }
-
-    #[test]
-    fn derive_klog_node_id_from_device_is_stable_protocol() {
-        let device_doc = test_device_doc("ood2", "ood2-device-key");
-
-        assert_eq!(
-            derive_klog_node_id_from_device(&device_doc),
-            5_588_228_819_824_065_463
-        );
-    }
-
-    #[test]
-    fn scheduler_session_token_env_key_matches_runtime_key() {
-        assert_eq!(scheduler_session_token_env_key(), "SCHEDULER_SESSION_TOKEN");
-    }
-
-    #[test]
-    fn discovered_device_info_merges_observed_ip_with_existing_info() {
-        let mut device_doc = test_device_doc("ood2", "ood2-device-key");
-        device_doc.ips = vec!["192.0.2.10".parse().unwrap()];
-        let node = DiscoveredNode {
-            node_id: "ood2".to_string(),
-            device_doc: device_doc.clone(),
-            device_doc_jwt: "test_device_doc_jwt".to_string(),
-            addr: "192.168.64.22:2981".parse().unwrap(),
-            rtcp_port: 2981,
-            last_seen: 42,
-            from_cache: false,
-        };
-        let mut existing = DeviceInfo::from_device_doc(&test_device_doc("ood2", "old-key"));
-        existing.all_ip = vec!["192.168.64.21".parse().unwrap()];
-
-        let device_info = build_discovered_device_info(&node, Some(existing));
-
-        assert_eq!(device_info.device_doc.id, device_doc.id);
-        assert_eq!(device_info.device_doc.ips, device_doc.ips);
-        assert_eq!(
-            device_info.all_ip,
-            vec![
-                "192.168.64.21".parse::<std::net::IpAddr>().unwrap(),
-                "192.168.64.22".parse().unwrap(),
-            ]
-        );
-    }
-
-    #[test]
-    fn build_klog_service_env_bootstraps_first_ood() {
-        let device_doc = test_device_doc("ood1", "ood1-device-key");
-        let expected_node_id = derive_klog_node_id_from_device(&device_doc).to_string();
-        let expected_device_id = device_doc.id.to_string();
-        let env = build_klog_service_env(
-            &device_doc,
-            "test.zone",
-            vec!["ood1".to_string(), "ood2".to_string()],
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(
-            env.get("KLOG_NODE_ID").map(String::as_str),
-            Some(expected_node_id.as_str())
-        );
-        assert_eq!(
-            env.get("KLOG_ADVERTISE_DEVICE_ID").map(String::as_str),
-            Some(expected_device_id.as_str())
-        );
-        assert_eq!(
-            env.get("KLOG_ADVERTISE_ADDR").map(String::as_str),
-            Some("127.0.0.1")
-        );
-        assert_eq!(
-            env.get("KLOG_AUTO_BOOTSTRAP").map(String::as_str),
-            Some("true")
-        );
-        assert!(!env.contains_key("KLOG_JOIN_TARGETS"));
-        assert_eq!(
-            env.get("KLOG_CLUSTER_GATEWAY_ROUTE_PREFIX")
-                .map(String::as_str),
-            Some(KLOG_CLUSTER_ROUTE_PREFIX)
-        );
-    }
-
-    #[test]
-    fn dev_boot_lan_tcp_direct_enabled_from_env_matches_explicit_dev_value() {
-        assert!(dev_boot_lan_tcp_direct_enabled_from_env(Some("tcp_direct")));
-        assert!(dev_boot_lan_tcp_direct_enabled_from_env(Some(
-            " TCP_DIRECT "
-        )));
-        assert!(!dev_boot_lan_tcp_direct_enabled_from_env(None));
-        assert!(!dev_boot_lan_tcp_direct_enabled_from_env(Some(
-            "rtcp_direct"
-        )));
-    }
-
-    #[test]
-    fn dev_klog_advertise_addr_override_from_env_trims_empty_values() {
-        assert_eq!(
-            dev_klog_advertise_addr_override_from_env(Some(" 192.168.64.12 ")).as_deref(),
-            Some("192.168.64.12")
-        );
-        assert!(dev_klog_advertise_addr_override_from_env(None).is_none());
-        assert!(dev_klog_advertise_addr_override_from_env(Some("   ")).is_none());
-    }
-
-    #[test]
-    fn parse_klog_buckyos_settings_reads_raft_settings() {
-        let settings = parse_klog_buckyos_settings(
-            r#"{
-                "deployment": {
-                    "mode": "ood_voters"
-                },
-                "raft": {
-                    "election_timeout_min_ms": 1000,
-                    "election_timeout_max_ms": 2500,
-                    "heartbeat_interval_ms": 250,
-                    "install_snapshot_timeout_ms": 5000
-                },
-                "write": {
-                    "quorum_ack_max_age_ms": 3000,
-                    "quorum_ack_wait_ms": 800,
-                    "quorum_ack_poll_ms": 100
-                }
-            }"#,
-            KLOG_SERVICE_SETTINGS_KEY,
-        )
-        .unwrap();
-
-        let raft = settings.raft.unwrap();
-        assert_eq!(raft.election_timeout_min_ms, Some(1000));
-        assert_eq!(raft.election_timeout_max_ms, Some(2500));
-        assert_eq!(raft.heartbeat_interval_ms, Some(250));
-        assert_eq!(raft.install_snapshot_timeout_ms, Some(5000));
-
-        let write = settings.write.unwrap();
-        assert_eq!(write.quorum_ack_max_age_ms, Some(3000));
-        assert_eq!(write.quorum_ack_wait_ms, Some(800));
-        assert_eq!(write.quorum_ack_poll_ms, Some(100));
-    }
-
-    #[test]
-    fn build_klog_service_env_applies_formal_raft_settings() {
-        let device_doc = test_device_doc("ood1", "ood1-device-key");
-        let settings = KLogBuckyosSettings {
-            raft: Some(KLogRaftSettings {
-                election_timeout_min_ms: Some(1000),
-                election_timeout_max_ms: Some(2500),
-                heartbeat_interval_ms: Some(250),
-                install_snapshot_timeout_ms: Some(5000),
-            }),
-            write: Some(KLogWriteSettings {
-                quorum_ack_max_age_ms: Some(3000),
-                quorum_ack_wait_ms: Some(800),
-                quorum_ack_poll_ms: Some(100),
-            }),
-            ..Default::default()
-        };
-
-        let env = build_klog_service_env(
-            &device_doc,
-            "test.zone",
-            vec!["ood1".to_string(), "ood2".to_string()],
-            Some(&settings),
-        )
-        .unwrap();
-
-        assert_eq!(
-            env.get(KLOG_RAFT_ELECTION_TIMEOUT_MIN_MS)
-                .map(String::as_str),
-            Some("1000")
-        );
-        assert_eq!(
-            env.get(KLOG_RAFT_ELECTION_TIMEOUT_MAX_MS)
-                .map(String::as_str),
-            Some("2500")
-        );
-        assert_eq!(
-            env.get(KLOG_RAFT_HEARTBEAT_INTERVAL_MS).map(String::as_str),
-            Some("250")
-        );
-        assert_eq!(
-            env.get(KLOG_RAFT_INSTALL_SNAPSHOT_TIMEOUT_MS)
-                .map(String::as_str),
-            Some("5000")
-        );
-        assert_eq!(
-            env.get(KLOG_WRITE_QUORUM_ACK_MAX_AGE_MS)
-                .map(String::as_str),
-            Some("3000")
-        );
-        assert_eq!(
-            env.get(KLOG_WRITE_QUORUM_ACK_WAIT_MS).map(String::as_str),
-            Some("800")
-        );
-        assert_eq!(
-            env.get(KLOG_WRITE_QUORUM_ACK_POLL_MS).map(String::as_str),
-            Some("100")
-        );
-    }
-
-    #[test]
-    fn resolve_klog_advertise_addr_uses_dev_override_only_for_tcp_direct() {
-        assert_eq!(
-            resolve_klog_advertise_addr_inner(
-                true,
-                Some("192.168.64.12"),
-                Some("10.0.0.8".to_string())
-            ),
-            "192.168.64.12"
-        );
-        assert_eq!(
-            resolve_klog_advertise_addr_inner(
-                false,
-                Some("192.168.64.12"),
-                Some("10.0.0.8".to_string())
-            ),
-            "127.0.0.1"
-        );
-    }
-
-    #[test]
-    fn build_klog_service_env_joins_later_ood_to_seed() {
-        let device_doc = test_device_doc("ood2", "ood2-device-key");
-        let expected_node_id = derive_klog_node_id_from_device(&device_doc).to_string();
-        let expected_device_id = device_doc.id.to_string();
-        let env = build_klog_service_env(
-            &device_doc,
-            "test.zone",
-            vec!["ood1".to_string(), "ood2".to_string()],
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(
-            env.get("KLOG_NODE_ID").map(String::as_str),
-            Some(expected_node_id.as_str())
-        );
-        assert_eq!(
-            env.get("KLOG_ADVERTISE_DEVICE_ID").map(String::as_str),
-            Some(expected_device_id.as_str())
-        );
-        assert_eq!(
-            env.get("KLOG_AUTO_BOOTSTRAP").map(String::as_str),
-            Some("false")
-        );
-        assert_eq!(
-            env.get("KLOG_JOIN_TARGETS").map(String::as_str),
-            Some("http://127.0.0.1:3180/.cluster/klog/ood1/admin")
-        );
-    }
-
-    #[test]
-    fn build_klog_service_env_joins_later_ood_to_all_other_oods() {
-        let device_doc = test_device_doc("ood4", "ood4-device-key");
-        let env = build_klog_service_env(
-            &device_doc,
-            "test.zone",
-            vec![
-                "ood1".to_string(),
-                "ood2".to_string(),
-                "ood3".to_string(),
-                "ood4".to_string(),
-            ],
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(
-            env.get("KLOG_AUTO_BOOTSTRAP").map(String::as_str),
-            Some("false")
-        );
-        assert_eq!(
-            env.get("KLOG_JOIN_TARGETS").map(String::as_str),
-            Some(
-                "http://127.0.0.1:3180/.cluster/klog/ood1/admin,http://127.0.0.1:3180/.cluster/klog/ood2/admin,http://127.0.0.1:3180/.cluster/klog/ood3/admin"
-            )
-        );
-    }
-
-    #[test]
-    fn build_klog_join_targets_deduplicates_and_excludes_self() {
-        let targets = build_klog_join_targets(
-            "ood2",
-            &[
-                "ood1".to_string(),
-                "ood2".to_string(),
-                "ood1".to_string(),
-                "ood3".to_string(),
-            ],
-        );
-
-        assert_eq!(
-            targets,
-            vec![
-                "http://127.0.0.1:3180/.cluster/klog/ood1/admin".to_string(),
-                "http://127.0.0.1:3180/.cluster/klog/ood3/admin".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn build_klog_service_env_keeps_node_id_stable_when_ood_order_changes() {
-        let device_doc = test_device_doc("ood2", "ood2-device-key");
-        let env1 = build_klog_service_env(
-            &device_doc,
-            "test.zone",
-            vec!["ood1".to_string(), "ood2".to_string(), "ood3".to_string()],
-            None,
-        )
-        .unwrap();
-        let env2 = build_klog_service_env(
-            &device_doc,
-            "test.zone",
-            vec!["ood1".to_string(), "ood3".to_string(), "ood2".to_string()],
-            None,
-        )
-        .unwrap();
-
-        assert_eq!(env1.get("KLOG_NODE_ID"), env2.get("KLOG_NODE_ID"));
-        assert_eq!(
-            env1.get("KLOG_AUTO_BOOTSTRAP").map(String::as_str),
-            Some("false")
-        );
-        assert_eq!(
-            env2.get("KLOG_AUTO_BOOTSTRAP").map(String::as_str),
-            Some("false")
-        );
-    }
-
-    async fn create_test_store_mgr(base_dir: &Path) -> NamedDataMgr {
-        let store = NamedLocalStore::get_named_store_by_path(base_dir.join("named_store"))
-            .await
-            .unwrap();
-        let store_id = store.store_id().to_string();
-        let store_ref = Arc::new(tokio::sync::Mutex::new(store));
-
-        let store_mgr = NamedDataMgr::new();
-        store_mgr.register_store(store_ref).await;
-        store_mgr
-            .add_layout(StoreLayout::new(
-                1,
-                vec![StoreTarget {
-                    store_id,
-                    device_did: String::new(),
-                    capacity: None,
-                    used: None,
-                    readonly: false,
-                    enabled: true,
-                    weight: 1,
-                }],
-                0,
-                0,
-            ))
-            .await;
-
-        store_mgr
-    }
-
-    #[tokio::test]
-    async fn test_index_static_dir_pkg_meta_from_named_store_populates_env_meta_db() {
-        let pkg_env_path = create_temp_pkg_env_path("index_static_dir_pkg_meta_from_named_store");
-        let store_mgr = create_test_store_mgr(pkg_env_path.as_path()).await;
-        let owner = DID::from_str("did:bns:test").unwrap();
-        let pkg_name = "portal-web".to_string();
-        let pkg_meta = PackageMeta::new(pkg_name.as_str(), "1.0.0", "test", &owner, None);
-        let (meta_obj_id, pkg_meta_str) = pkg_meta.gen_obj_id();
-        store_mgr
-            .put_object(&meta_obj_id, pkg_meta_str.as_str())
-            .await
-            .unwrap();
-
-        let resolved_pkg_id = format!("portal-web#{}", meta_obj_id);
-        index_static_dir_pkg_meta_from_named_store(
-            pkg_env_path.as_path(),
-            resolved_pkg_id.as_str(),
-            &store_mgr,
-        )
-        .await
-        .unwrap();
-
-        let pkg_env = PackageEnv::new(pkg_env_path.clone());
-        let (indexed_meta_obj_id, indexed_meta) = pkg_env
-            .get_pkg_meta(resolved_pkg_id.as_str())
-            .await
-            .unwrap();
-
-        cleanup_temp_pkg_env_path(&pkg_env_path);
-        assert_eq!(indexed_meta_obj_id, meta_obj_id.to_string());
-        assert_eq!(
-            indexed_meta.name,
-            format!(
-                "{}.{}",
-                PackageEnvConfig::get_default_prefix(),
-                "portal-web"
-            )
-        );
-        assert_eq!(indexed_meta.version, pkg_meta.version);
-    }
-
-    #[tokio::test]
-    async fn test_ensure_node_gateway_dir_pkgs_installed_accepts_exact_strict_pkg() {
-        let pkg_env_path =
-            create_temp_pkg_env_path("ensure_node_gateway_dir_pkgs_installed_accepts_exact");
-        let (pkg_name, meta_obj_id) = index_test_pkg(&pkg_env_path, "portal-web", "1.0.0");
-        let strict_dir = pkg_env_path
-            .join("pkgs")
-            .join(pkg_name)
-            .join(ObjId::new(meta_obj_id.as_str()).unwrap().to_filename());
-        std::fs::create_dir_all(&strict_dir).unwrap();
-
-        let gateway_info = build_static_web_gateway_info("portal-web", meta_obj_id.as_str());
-        let result =
-            ensure_node_gateway_dir_pkgs_installed_in_env(pkg_env_path.as_path(), &gateway_info)
-                .await;
-
-        cleanup_temp_pkg_env_path(&pkg_env_path);
-        result.unwrap();
-    }
-
-    #[tokio::test]
-    async fn test_ensure_node_gateway_dir_pkgs_installed_does_not_accept_friendly_dir_for_exact_pkg(
-    ) {
-        let pkg_env_path =
-            create_temp_pkg_env_path("ensure_node_gateway_dir_pkgs_installed_requires_exact");
-        let (_, meta_obj_id) = index_test_pkg(&pkg_env_path, "portal-web", "1.0.0");
-        let friendly_dir = pkg_env_path.join("portal-web");
-        std::fs::create_dir_all(&friendly_dir).unwrap();
-
-        let gateway_info = build_static_web_gateway_info("portal-web", meta_obj_id.as_str());
-        let result =
-            ensure_node_gateway_dir_pkgs_installed_in_env(pkg_env_path.as_path(), &gateway_info)
-                .await;
-
-        cleanup_temp_pkg_env_path(&pkg_env_path);
-        let err = result.expect_err("friendly dir should not satisfy exact pkg objid");
-        match err {
-            NodeDaemonErrors::ReasonError(msg) => {
-                assert!(msg.contains("portal-web"));
-                assert!(msg.contains("after install failed") || msg.contains("install static web"));
-            }
-            other => panic!("unexpected error: {}", other),
-        }
-    }
-}
+#[cfg(test)]
+#[path = "node_daemon_tests.rs"]
+mod tests;

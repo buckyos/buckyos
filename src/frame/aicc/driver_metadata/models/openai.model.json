@@ -1,0 +1,840 @@
+{
+  "format": "buckyos.aicc.model-driver-catalog",
+  "schema_version": 2,
+  "schema_revision": 2,
+  "model_driver_id": "openai",
+  "protocol_family_id": "openai",
+  "specs": [
+    {"id": "gpt-nano"},
+    {"id": "gpt-mini"},
+    {"id": "gpt-standard"},
+    {"id": "gpt-pro"},
+    {"id": "gpt-max"},
+    {"id": "gpt-codex"},
+    {"id": "gpt-compose"},
+    {"id": "gpt-healthcare", "direct_only": true}
+  ],
+  "models": [
+    {
+      "id": "gpt-6.2-sol",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-pro",
+        "effort": "high",
+        "additional_specs": [
+          {"spec": "gpt-standard", "effort": "medium", "weight": 62},
+          {"spec": "gpt-codex", "effort": "xhigh", "weight": 62}
+        ],
+        "stability": "stable",
+        "weight": 62,
+        "default_effort": "medium",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-max",
+        "effort": "max",
+        "additional_specs": [
+          {"spec": "gpt-nano", "effort": "low", "weight": 63},
+          {"spec": "gpt-mini", "effort": "low", "weight": 63},
+          {"spec": "gpt-standard", "effort": "medium", "weight": 63},
+          {"spec": "gpt-pro", "effort": "high", "weight": 63},
+          {"spec": "gpt-codex", "effort": "xhigh", "weight": 63},
+          {"spec": "gpt-compose", "effort": "high", "weight": 63}
+        ],
+        "stability": "stable",
+        "weight": 63,
+        "default_effort": "medium",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-6.3-astra-healthcare",
+      "api_types": ["llm"],
+      "capabilities": {"web_search": true},
+      "llm": {
+        "spec": "gpt-healthcare",
+        "effort": "native",
+        "stability": "stable",
+        "weight": 63,
+        "default_effort": "native",
+        "supported_efforts": ["native"]
+      }
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-max",
+        "effort": "high",
+        "stability": "stable",
+        "weight": 62,
+        "default_effort": "high",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-6.1-sol",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-pro",
+        "effort": "high",
+        "additional_specs": [
+          {"spec": "gpt-standard", "effort": "medium", "weight": 61},
+          {"spec": "gpt-codex", "effort": "xhigh", "weight": 61}
+        ],
+        "stability": "stable",
+        "weight": 61,
+        "default_effort": "medium",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-mini",
+        "effort": "low",
+        "stability": "stable",
+        "weight": 61,
+        "default_effort": "medium",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-6-luna",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-nano",
+        "effort": "none",
+        "additional_specs": [
+          {"spec": "gpt-mini", "effort": "low", "weight": 60}
+        ],
+        "stability": "stable",
+        "weight": 60,
+        "default_effort": "medium",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-5.6-luna",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-nano",
+        "effort": "none",
+        "stability": "stable",
+        "weight": 56,
+        "default_effort": "medium",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-5.4-nano",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 400000,
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-nano",
+        "effort": "none",
+        "stability": "stable",
+        "weight": 54,
+        "default_effort": "none",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh"]
+      }
+    },
+    {
+      "id": "gpt-5.6-terra",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-mini",
+        "effort": "low",
+        "stability": "stable",
+        "weight": 56,
+        "default_effort": "medium",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-5.4-mini",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 400000,
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-mini",
+        "effort": "low",
+        "stability": "stable",
+        "weight": 54,
+        "default_effort": "none",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh"]
+      }
+    },
+    {
+      "id": "gpt-5.5",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000,
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-standard",
+        "effort": "medium",
+        "stability": "stable",
+        "weight": 55,
+        "default_effort": "medium",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh"]
+      }
+    },
+    {
+      "id": "gpt-5.4",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000,
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-standard",
+        "effort": "medium",
+        "stability": "stable",
+        "weight": 54,
+        "default_effort": "none",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh"]
+      }
+    },
+    {
+      "id": "gpt-6-sol",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-pro",
+        "effort": "high",
+        "additional_specs": [
+          {"spec": "gpt-standard", "effort": "medium", "weight": 60},
+          {"spec": "gpt-codex", "effort": "xhigh", "weight": 60}
+        ],
+        "stability": "stable",
+        "weight": 60,
+        "default_effort": "medium",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-5.6-sol",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-pro",
+        "effort": "high",
+        "stability": "stable",
+        "weight": 56,
+        "default_effort": "medium",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-5.6",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-pro",
+        "effort": "high",
+        "stability": "stable",
+        "weight": 56,
+        "default_effort": "medium",
+        "supported_efforts": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-5.5-pro",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img"],
+      "capabilities": {
+        "streaming": false, "tool_call": true, "web_search": true, "reasoning": true,
+        "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000,
+        "max_output_tokens": 128000,
+        "json_schema": true,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-pro",
+        "effort": "high",
+        "stability": "stable",
+        "weight": 55,
+        "default_effort": "high",
+        "supported_efforts": ["medium", "high", "xhigh"]
+      }
+    },
+    {
+      "id": "gpt-5.4-pro",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "web_search": true, "reasoning": true,
+        "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000,
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-pro",
+        "effort": "high",
+        "stability": "stable",
+        "weight": 54,
+        "default_effort": "medium",
+        "supported_efforts": ["medium", "high", "xhigh"]
+      }
+    },
+    {
+      "id": "gpt-6-astra",
+      "api_types": ["llm", "vision.ocr", "vision.caption", "image.txt2img", "image.img2img", "agent.computer_use"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "web_search": true,
+        "reasoning": true, "document": true, "vision": true, "image_generation": true,
+        "max_context_tokens": 1050000, "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-max",
+        "effort": "high",
+        "stability": "stable",
+        "weight": 60,
+        "default_effort": "high",
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
+      }
+    },
+    {
+      "id": "gpt-5.3-codex",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "streaming": true, "tool_call": true, "json_schema": true, "reasoning": true,
+        "document": true, "vision": true,
+        "max_context_tokens": 400000,
+        "max_output_tokens": 128000,
+        "image.max_input_bytes": 345600000,
+        "image.max_pixels": 30720000,
+        "image.mime_types": ["image/png", "image/jpeg", "image/webp", "image/gif"],
+        "document.max_input_bytes": 49000000,
+        "document.max_input_pages": 100,
+        "document.mime_types": ["application/pdf"]
+      },
+      "llm": {
+        "spec": "gpt-codex",
+        "effort": "high",
+        "stability": "stable",
+        "weight": 53,
+        "default_effort": "high",
+        "supported_efforts": ["low", "medium", "high", "xhigh"]
+      }
+    },
+    {
+      "id": "gpt-image-2",
+      "api_types": ["image.txt2img", "image.img2img", "image.inpaint"],
+      "logical_mounts": [
+        "image.txt2img", "image.txt2img.openai", "image.txt2img.{model}",
+        "image.img2img", "image.img2img.openai", "image.img2img.{model}",
+        "image.inpaint", "image.inpaint.openai", "image.inpaint.{model}", "image.txt2img.gpt_image", "image.img2img.gpt_image"],
+      "capabilities": {"streaming": false, "vision": true, "image_generation": true}
+    },
+    {
+      "id": "text-embedding-3-large",
+      "parameter_scale": "large",
+      "api_types": ["embedding.text"],
+      "logical_mounts": ["embedding.text", "embedding.text.openai", "embedding.text.{model}"],
+      "capabilities": {"max_context_tokens": 8192}
+    },
+    {
+      "id": "text-embedding-3-small",
+      "parameter_scale": "small",
+      "api_types": ["embedding.text"],
+      "logical_mounts": ["embedding.text", "embedding.text.openai", "embedding.text.{model}"],
+      "capabilities": {"max_context_tokens": 8192}
+    },
+    {
+      "id": "text-embedding-ada-002",
+      "api_types": ["embedding.text"],
+      "logical_mounts": ["embedding.text", "embedding.text.openai", "embedding.text.{model}"],
+      "capabilities": {"max_context_tokens": 8192}
+    },
+    {
+      "id": "whisper-1",
+      "api_types": ["audio.asr"],
+      "logical_mounts": ["audio.asr", "audio.asr.openai", "audio.asr.{model}"]
+    },
+    {
+      "id": "gpt-transcribe",
+      "api_types": ["audio.asr"],
+      "logical_mounts": ["audio.asr", "audio.asr.openai", "audio.asr.{model}"]
+    },
+    {
+      "id": "gpt-4o-transcribe",
+      "api_types": ["audio.asr"],
+      "logical_mounts": ["audio.asr", "audio.asr.openai", "audio.asr.{model}"],
+      "capabilities": {"max_context_tokens": 16000, "max_output_tokens": 2000}
+    },
+    {
+      "id": "gpt-4o-mini-transcribe",
+      "api_types": ["audio.asr"],
+      "logical_mounts": ["audio.asr", "audio.asr.openai", "audio.asr.{model}"],
+      "capabilities": {"max_context_tokens": 16000, "max_output_tokens": 2000}
+    },
+    {
+      "id": "gpt-4o-transcribe-diarize",
+      "api_types": ["audio.asr"],
+      "logical_mounts": ["audio.asr", "audio.asr.openai", "audio.asr.{model}"],
+      "capabilities": {"max_context_tokens": 16000, "max_output_tokens": 2000}
+    },
+    {
+      "id": "gpt-4o-mini-tts",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts", "audio.tts.openai", "audio.tts.{model}"],
+      "capabilities": {"max_context_tokens": 2000},
+      "canonical_fields": {
+        "/voice": {"converter": "openai_tts_voice_v2", "fallback": {"action": "default", "value": {}}}
+      }
+    },
+    {
+      "id": "tts-1",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts", "audio.tts.openai", "audio.tts.{model}"],
+      "canonical_fields": {
+        "/voice": {"converter": "openai_tts_voice_v1", "fallback": {"action": "default", "value": {}}}
+      }
+    },
+    {
+      "id": "tts-1-hd",
+      "api_types": ["audio.tts"],
+      "logical_mounts": ["audio.tts", "audio.tts.openai", "audio.tts.{model}"],
+      "canonical_fields": {
+        "/voice": {"converter": "openai_tts_voice_v1", "fallback": {"action": "default", "value": {}}}
+      }
+    },
+    {
+      "id": "sora-2",
+      "api_types": ["video.generate", "video.edit"],
+      "logical_mounts": [
+        "video.generate",
+        "video.generate.openai",
+        "video.generate.{model}",
+        "video.generate.sora",
+        "video.edit",
+        "video.edit.openai",
+        "video.edit.{model}"
+      ],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "keyframes": {"positions": ["start"]},
+          "output": {
+            "durations": {"values": [4, 8, 12]},
+            "aspect_ratios": ["16:9", "9:16"],
+            "sizes": ["1280x720", "720x1280"],
+            "audio": "always",
+            "media_types": ["video/mp4"]
+          }
+        }
+      }
+    },
+    {
+      "id": "sora-2-pro",
+      "parameter_scale": "pro",
+      "api_types": ["video.generate", "video.edit"],
+      "logical_mounts": [
+        "video.generate",
+        "video.generate.openai",
+        "video.generate.{model}",
+        "video.generate.sora",
+        "video.edit",
+        "video.edit.openai",
+        "video.edit.{model}"
+      ],
+      "capabilities": {
+        "video_generation": {
+          "prompt_required": true,
+          "keyframes": {"positions": ["start"]},
+          "output": {
+            "durations": {"values": [4, 8, 12]},
+            "aspect_ratios": ["16:9", "9:16", "7:4", "4:7"],
+            "sizes": ["1280x720", "720x1280", "1792x1024", "1024x1792"],
+            "audio": "always",
+            "media_types": ["video/mp4"]
+          }
+        }
+      }
+    },
+    {
+      "id": "gpt-image-2.5-flare",
+      "api_types": [
+        "image.txt2img",
+        "image.img2img",
+        "image.inpaint"
+      ],
+      "logical_mounts": [
+        "image.txt2img",
+        "image.txt2img.openai",
+        "image.txt2img.{model}",
+        "image.img2img",
+        "image.img2img.openai",
+        "image.img2img.{model}",
+        "image.inpaint",
+        "image.inpaint.openai",
+        "image.inpaint.{model}",
+        "image.txt2img.gpt_image",
+        "image.img2img.gpt_image"
+      ],
+      "capabilities": {
+        "streaming": false,
+        "vision": true,
+        "image_generation": true,
+        "tool_call": false,
+        "json_schema": false,
+        "image_generation_parameters": {
+          "quality": {
+            "values": [
+              "auto",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "auto"
+          },
+          "size": {
+            "default": "auto",
+            "automatic": true,
+            "edge_multiple": 16,
+            "max_edge": 3840,
+            "max_aspect_ratio": 3,
+            "min_pixels": 655360,
+            "max_pixels": 8294400,
+            "experimental_above_pixels": 3686400
+          },
+          "n": {
+            "min": 1,
+            "max": 10,
+            "default": 1
+          },
+          "background": {
+            "values": [
+              "auto",
+              "opaque",
+              "transparent"
+            ],
+            "default": "auto"
+          },
+          "output_format": {
+            "values": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
+            "default": "png"
+          },
+          "output_compression": {
+            "min": 0,
+            "max": 100,
+            "default": 100,
+            "formats": [
+              "jpeg",
+              "webp"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "gpt-image-2.5-sunburst",
+      "api_types": [
+        "image.txt2img",
+        "image.img2img",
+        "image.inpaint"
+      ],
+      "logical_mounts": [
+        "image.txt2img",
+        "image.txt2img.openai",
+        "image.txt2img.{model}",
+        "image.img2img",
+        "image.img2img.openai",
+        "image.img2img.{model}",
+        "image.inpaint",
+        "image.inpaint.openai",
+        "image.inpaint.{model}",
+        "image.txt2img.gpt_image",
+        "image.img2img.gpt_image"
+      ],
+      "capabilities": {
+        "streaming": false,
+        "vision": true,
+        "image_generation": true,
+        "tool_call": false,
+        "json_schema": false,
+        "image_generation_parameters": {
+          "quality": {
+            "values": [
+              "auto",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "auto"
+          },
+          "size": {
+            "default": "auto",
+            "automatic": true,
+            "edge_multiple": 16,
+            "max_edge": 3840,
+            "max_aspect_ratio": 3,
+            "min_pixels": 655360,
+            "max_pixels": 8294400,
+            "experimental_above_pixels": 3686400
+          },
+          "n": {
+            "min": 1,
+            "max": 10,
+            "default": 1
+          },
+          "background": {
+            "values": [
+              "auto",
+              "opaque",
+              "transparent"
+            ],
+            "default": "auto"
+          },
+          "output_format": {
+            "values": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
+            "default": "png"
+          },
+          "output_compression": {
+            "min": 0,
+            "max": 100,
+            "default": 100,
+            "formats": [
+              "jpeg",
+              "webp"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "price_groups": [
+    {"id": "audio_second", "base": {"model": "whisper-1", "dimension": "amount"}},
+    {"id": "character", "base": {"model": "tts-1", "dimension": "amount"}},
+    {"id": "token", "base": {"model": "gpt-6.1-terra", "dimension": "input_token"}},
+    {"id": "video_second", "base": {"model": "sora-2", "dimension": "amount"}}
+  ],
+  "relative_pricing": [
+    {"id": "gpt-4o-mini-transcribe", "group": "token", "input_token": 1.25, "output_token": 5.0},
+    {"id": "gpt-4o-mini-tts", "group": "token", "input_token": 0.6, "audio_output_token": 12.0},
+    {"id": "gpt-4o-transcribe", "group": "token", "input_token": 2.5, "output_token": 10.0},
+    {"id": "gpt-5.3-codex", "group": "token", "input_token": 1.75, "output_token": 14.0, "cache_input_token": 0.175},
+    {"id": "gpt-5.4", "group": "token", "input_token": 2.5, "output_token": 15.0, "cache_input_token": 0.25},
+    {"id": "gpt-5.4-mini", "group": "token", "input_token": 0.75, "output_token": 4.5, "cache_input_token": 0.075},
+    {"id": "gpt-5.4-nano", "group": "token", "input_token": 0.2, "output_token": 1.25, "cache_input_token": 0.02},
+    {"id": "gpt-5.4-pro", "group": "token", "input_token": 30.0, "output_token": 180.0},
+    {"id": "gpt-5.5", "group": "token", "input_token": 5.0, "output_token": 30.0, "cache_input_token": 0.5},
+    {"id": "gpt-5.5-pro", "group": "token", "input_token": 30.0, "output_token": 180.0},
+    {"id": "gpt-5.6", "group": "token", "input_token": 4.0, "output_token": 20.0, "cache_input_token": 0.4, "cache_write_input_token": 5.0},
+    {"id": "gpt-5.6-luna", "group": "token", "input_token": 0.2, "output_token": 1.2, "cache_input_token": 0.02, "cache_write_input_token": 0.25},
+    {"id": "gpt-5.6-sol", "group": "token", "input_token": 4.0, "output_token": 20.0, "cache_input_token": 0.4, "cache_write_input_token": 5.0},
+    {"id": "gpt-5.6-terra", "group": "token", "input_token": 2.0, "output_token": 12.0, "cache_input_token": 0.2, "cache_write_input_token": 2.5},
+    {"id": "gpt-6-astra", "group": "token", "input_token": 10.0, "output_token": 50.0, "cache_input_token": 1.0, "cache_write_input_token": 12.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 2.0, "cache_write_input_token": 25.0, "input_token": 20.0, "output_token": 75.0}]}},
+    {"id": "gpt-6-luna", "group": "token", "input_token": 0.1, "output_token": 0.5, "cache_input_token": 0.01, "cache_write_input_token": 0.125, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.02, "cache_write_input_token": 0.25, "input_token": 0.2, "output_token": 0.75}]}},
+    {"id": "gpt-6-sol", "group": "token", "input_token": 2.0, "output_token": 10.0, "cache_input_token": 0.2, "cache_write_input_token": 2.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.4, "cache_write_input_token": 5.0, "input_token": 4.0, "output_token": 15.0}]}},
+    {"id": "gpt-6.1-sol", "group": "token", "input_token": 2.0, "output_token": 10.0, "cache_input_token": 0.1, "cache_write_input_token": 2.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.2, "cache_write_input_token": 5.0, "input_token": 4.0, "output_token": 15.0}]}},
+    {"id": "gpt-6.1-terra", "group": "token", "input_token": 1.0, "output_token": 5.0, "cache_input_token": 0.05, "cache_write_input_token": 1.25, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.1, "cache_write_input_token": 2.5, "input_token": 2.0, "output_token": 7.5}]}},
+    {"id": "gpt-6.2-astra", "group": "token", "input_token": 8.0, "output_token": 40.0, "cache_input_token": 0.4, "cache_write_input_token": 10.0, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.8, "cache_write_input_token": 20.0, "input_token": 16.0, "output_token": 60.0}]}},
+    {"id": "gpt-6.2-sol", "group": "token", "input_token": 2.0, "output_token": 10.0, "cache_input_token": 0.1, "cache_write_input_token": 2.5, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.2, "cache_write_input_token": 5.0, "input_token": 4.0, "output_token": 15.0}]}},
+    {"id": "gpt-6.3-astra", "group": "token", "input_token": 8.0, "output_token": 40.0, "cache_input_token": 0.4, "cache_write_input_token": 10.0, "tiers": {"dimension": "input_tokens", "mode": "volume", "steps": [{"up_to": 272001}, {"cache_input_token": 0.8, "cache_write_input_token": 20.0, "input_token": 16.0, "output_token": 60.0}]}},
+    {"id": "gpt-6.3-astra-healthcare", "group": "token", "input_token": 8.0, "output_token": 40.0, "cache_input_token": 0.4, "cache_write_input_token": 10.0},
+    {"id": "gpt-image-2", "group": "token", "input_token": 5.0, "cache_input_token": 1.25, "image_input_token": 8.0, "image_output_token": 30.0},
+    {"id": "gpt-image-2.5-flare", "group": "token", "input_token": 5.0, "cache_input_token": 1.25, "image_input_token": 8.0, "image_output_token": 30.0},
+    {"id": "gpt-image-2.5-sunburst", "group": "token", "input_token": 5.0, "cache_input_token": 1.25, "image_input_token": 8.0, "image_output_token": 30.0},
+    {"id": "gpt-transcribe", "group": "audio_second", "unit": "audio_second", "amount": 0.75},
+    {"id": "sora-2", "group": "video_second", "unit": "video_second", "amount": 1.0},
+    {"id": "sora-2-pro", "group": "video_second", "unit": "video_second", "amount": 3.0},
+    {"id": "text-embedding-3-large", "group": "token", "input_token": 0.13},
+    {"id": "text-embedding-3-small", "group": "token", "input_token": 0.02},
+    {"id": "text-embedding-ada-002", "group": "token", "input_token": 0.1},
+    {"id": "tts-1", "group": "character", "unit": "character", "amount": 1.0},
+    {"id": "tts-1-hd", "group": "character", "unit": "character", "amount": 2.0},
+    {"id": "whisper-1", "group": "audio_second", "unit": "audio_second", "amount": 1.0}
+  ]
+}

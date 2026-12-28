@@ -1,0 +1,8 @@
+{
+  "compilerOptions": { "lib": ["deno.ns", "esnext", "dom", "dom.iterable"] },
+  "nodeModulesDir": "manual",
+  "unstable": ["sloppy-imports"],
+  "imports": {
+    "../../src/app/aiworkspace/wasm/aiworkspace_wasm_bg.wasm?url": "data:application/javascript,export%20default%20%27%27"
+  }
+}

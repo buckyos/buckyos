@@ -4,21 +4,11 @@ use crate::service_pkg::*;
 use async_trait::async_trait;
 use buckyos_api::*;
 use buckyos_kit::*;
-use jsonwebtoken::{DecodingKey, EncodingKey};
 use log::*;
-use name_lib::DeviceConfig;
 use ndn_lib::ObjId;
 use package_lib::*;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::HashMap;
-use std::hash::Hash;
-use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
-use tokio::sync::RwLock;
 //use package_installer::*;
 
-use crate::run_item::*;
 
 pub struct KernelServiceRunItem {
     pub service_name: String,
@@ -30,11 +20,12 @@ impl KernelServiceRunItem {
     pub fn new(app_id: &str, kernel_config: &KernelServiceInstanceConfig) -> Self {
         let service_doc = &kernel_config.service_sepc.service_doc;
         let pkg_desc = current_platform_service_pkg_desc(service_doc)
-            .unwrap_or_else(|| SubPkgDesc::new(service_doc.get_package_id().to_string()));
+            .unwrap_or_else(|| SubPkgDesc::new(app_id.to_string()));
         let pkg_id = pkg_desc
             .get_pkg_id_with_objid()
             .unwrap_or_else(|| pkg_desc.pkg_id.clone());
-        let service_pkg = ServicePkg::new(pkg_id.clone(), get_buckyos_system_bin_dir());
+        let mut service_pkg = ServicePkg::new(pkg_id.clone(), get_buckyos_system_bin_dir());
+        service_pkg.service_identity = app_id.to_string();
         Self {
             service_name: app_id.to_string(),
             pkg_desc,
@@ -74,7 +65,7 @@ impl KernelServiceRunItem {
                 ),
             )
         })?;
-        let store_mgr = runtime.get_named_store().await.map_err(|error| {
+        let store_mgr = runtime.get_local_named_store().await.map_err(|error| {
             ControlRuntItemErrors::ExecuteError(
                 "index_pkg_meta".to_string(),
                 format!(
@@ -186,7 +177,7 @@ impl RunItemControl for KernelServiceRunItem {
         "kernel_service"
     }
 
-    async fn deploy(&self, params: Option<&Vec<String>>) -> Result<()> {
+    async fn deploy(&self, _params: Option<&Vec<String>>) -> Result<()> {
         //这个逻辑是不区分新装和升级的
         let pkg_id = self.resolved_pkg_id();
         self.ensure_exact_pkg_meta_indexed().await?;
@@ -205,36 +196,33 @@ impl RunItemControl for KernelServiceRunItem {
 
     async fn start(&self, params: Option<&Vec<String>>) -> Result<()> {
         self.ensure_exact_pkg_meta_indexed().await?;
-        let timestamp = buckyos_get_unix_timestamp();
         let app_id = self.service_name.clone();
         let runtime = get_buckyos_api_runtime().unwrap();
         let device_doc = runtime.device_config.as_ref().unwrap();
         let device_private_key = runtime.device_private_key.as_ref().unwrap();
-        let device_session_token = kRPC::RPCSessionToken {
-            token_type: kRPC::RPCSessionTokenType::Normal,
-            appid: Some(app_id.clone()),
-            jti: Some(timestamp.to_string()),
-            session: None,
-            sub: Some(device_doc.name.clone()),
-            aud: None,
-            exp: Some(timestamp + VERIFY_HUB_TOKEN_EXPIRE_TIME * 2),
-            iss: Some(device_doc.name.clone()),
-            token: None,
-            extra: HashMap::new(),
-        };
-
-        let device_session_token_jwt = device_session_token
-            .generate_jwt(None, device_private_key)
+        let (_, mut login_assertion) = generate_service_login_assertion(
+            device_doc.name.as_str(),
+            app_id.as_str(),
+            device_doc.name.as_str(),
+            device_private_key,
+        )
+        .map_err(|err| {
+            error!(
+                "generate session token for {} failed! {}",
+                self.resolved_pkg_id(),
+                err
+            );
+            return ControlRuntItemErrors::ExecuteError("start".to_string(), err.to_string());
+        })?;
+        login_assertion.aud = Some(SYSTEM_CONFIG_BOOTSTRAP_AUDIENCE.to_string());
+        login_assertion.token = None;
+        let device_session_token_jwt = login_assertion
+            .generate_jwt(Some(device_doc.name.clone()), device_private_key)
             .map_err(|err| {
-                error!(
-                    "generate session token for {} failed! {}",
-                    self.resolved_pkg_id(),
-                    err
-                );
-                return ControlRuntItemErrors::ExecuteError("start".to_string(), err.to_string());
+                ControlRuntItemErrors::ExecuteError("start".to_string(), err.to_string())
             })?;
 
-        let env_key = get_session_token_env_key(&self.service_name, false);
+        let env_key = get_service_session_token_env_key(&self.service_name);
         unsafe {
             std::env::set_var(env_key.as_str(), device_session_token_jwt);
         }
@@ -253,7 +241,7 @@ impl RunItemControl for KernelServiceRunItem {
         }
     }
 
-    async fn stop(&self, params: Option<&Vec<String>>) -> Result<()> {
+    async fn stop(&self, _params: Option<&Vec<String>>) -> Result<()> {
         let result = self.service_pkg.stop(None).await.map_err(|err| {
             return ControlRuntItemErrors::ExecuteError("stop".to_string(), err.to_string());
         })?;
@@ -267,7 +255,7 @@ impl RunItemControl for KernelServiceRunItem {
         }
     }
 
-    async fn get_state(&self, params: Option<&Vec<String>>) -> Result<ServiceInstanceState> {
+    async fn get_state(&self, _params: Option<&Vec<String>>) -> Result<ServiceInstanceState> {
         self.ensure_exact_pkg_meta_indexed().await?;
         let result = self.service_pkg.status(None).await.map_err(|err| {
             return ControlRuntItemErrors::ExecuteError("get_state".to_string(), err.to_string());
@@ -280,8 +268,8 @@ impl RunItemControl for KernelServiceRunItem {
 mod tests {
     use super::KernelServiceRunItem;
     use buckyos_api::{
-        AppDoc, AppType, KernelServiceInstanceConfig, KernelServiceSpec, ServiceInstallConfig,
-        ServiceInstanceState, ServiceState, SubPkgDesc,
+        AppDoc, AppType, KernelServiceInstanceConfig, KernelServiceSpec, ServiceInstanceState,
+        ServiceSpecConfig, ServiceState, SubPkgDesc,
     };
     use name_lib::DID;
     use ndn_lib::ObjId;
@@ -337,7 +325,7 @@ mod tests {
                     app_index: 0,
                     expected_instance_count: 1,
                     state: ServiceState::default(),
-                    install_config: ServiceInstallConfig::default(),
+                    spec_config: ServiceSpecConfig::default(),
                 },
             },
         );

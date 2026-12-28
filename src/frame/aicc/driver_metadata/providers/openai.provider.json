@@ -1,0 +1,409 @@
+{
+  "format": "buckyos.aicc.provider-rules-catalog",
+  "schema_version": 1,
+  "schema_revision": 2,
+  "provider_profile_id": "openai",
+  "models": [
+    {
+      "id": "gpt-6.3-astra",
+      "operations": {
+        "llm": "responses.create",
+        "vision.ocr": "responses.create",
+        "vision.caption": "responses.create",
+        "image.txt2img": "responses.create",
+        "image.img2img": "responses.create",
+        "agent.computer_use": "responses.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p",
+            "/logprobs",
+            "/top_logprobs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gpt-6.3-astra-healthcare",
+      "operations": {"llm": "responses.create"},
+      "request_rules": [
+        {"remove": ["/temperature", "/top_p", "/logprobs", "/top_logprobs"]}
+      ]
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "operations": {
+        "llm": "responses.create",
+        "vision.ocr": "responses.create",
+        "vision.caption": "responses.create",
+        "image.txt2img": "responses.create",
+        "image.img2img": "responses.create",
+        "agent.computer_use": "responses.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p",
+            "/logprobs",
+            "/top_logprobs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gpt-6-astra",
+      "operations": {
+        "llm": "responses.create",
+        "vision.ocr": "responses.create",
+        "vision.caption": "responses.create",
+        "image.txt2img": "responses.create",
+        "image.img2img": "responses.create",
+        "agent.computer_use": "responses.create"
+      },
+      "request_rules": [
+        {
+          "remove": [
+            "/temperature",
+            "/top_p",
+            "/logprobs",
+            "/top_logprobs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gpt-4o-mini-tts",
+      "operations": {
+        "audio.tts": "openai-audio/audio.speech"
+      },
+      "canonical_fields": {
+        "/voice": {
+          "converter": "openai_tts_voice_v2",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    }
+  ],
+  "patterns": [
+    {
+      "match": "gpt-5*",
+      "operations": {
+        "llm": "responses.create",
+        "vision.ocr": "responses.create",
+        "vision.caption": "responses.create",
+        "image.txt2img": "responses.create",
+        "image.img2img": "responses.create",
+        "agent.computer_use": "responses.create"
+      },
+      "request_rules": [
+        {
+          "when": {
+            "/reasoning/effort": {
+              "not": "none"
+            }
+          },
+          "remove": [
+            "/temperature",
+            "/top_p"
+          ]
+        }
+      ]
+    },
+    {
+      "match": {
+        "origin_model_id": ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"]
+      },
+      "operations": {
+        "llm": "responses.create",
+        "vision.ocr": "responses.create",
+        "vision.caption": "responses.create",
+        "image.txt2img": "responses.create",
+        "image.img2img": "responses.create",
+        "agent.computer_use": "responses.create"
+      },
+      "request_rules": [
+        {
+          "when": {
+            "/reasoning/effort": {
+              "not": "none"
+            }
+          },
+          "remove": [
+            "/temperature",
+            "/top_p",
+            "/logprobs",
+            "/top_logprobs"
+          ]
+        }
+      ]
+    },
+    {
+      "match": "tts-*",
+      "operations": {
+        "audio.tts": "openai-audio/audio.speech"
+      },
+      "canonical_fields": {
+        "/voice": {
+          "converter": "openai_tts_voice_v1",
+          "fallback": {
+            "action": "default",
+            "value": {}
+          }
+        }
+      }
+    },
+    {
+      "match": "*",
+      "operations": {
+        "llm": "responses.create",
+        "embedding.text": "openai-embeddings/embeddings.create",
+        "image.txt2img": "openai-images/images.generate",
+        "image.img2img": "openai-images/images.edit",
+        "image.inpaint": "openai-images/images.edit",
+        "audio.tts": "openai-audio/audio.speech",
+        "audio.asr": "openai-audio/audio.transcriptions",
+        "video.generate": "openai-videos/videos.create",
+        "video.edit": "openai-videos/videos.create"
+      }
+    }
+  ],
+  "variants": [
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-none",
+      "match": {
+        "origin_model_id": [
+          "gpt-6.1-terra",
+          "gpt-6-luna",
+          "gpt-6-sol",
+          "gpt-5.6-luna",
+          "gpt-5.4-nano",
+          "gpt-5.6-terra",
+          "gpt-5.4-mini",
+          "gpt-5.5",
+          "gpt-5.4",
+          "gpt-5.6-sol",
+          "gpt-5.6"
+        ],
+        "variant": "reasoning-none"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "none"
+        }
+      }
+    },
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-low",
+      "match": {
+        "origin_model_id": [
+          "gpt-6.1-terra",
+          "gpt-6-luna",
+          "gpt-6.2-sol",
+          "gpt-6.1-sol",
+          "gpt-6-sol",
+          "gpt-5.6-luna",
+          "gpt-5.4-nano",
+          "gpt-5.6-terra",
+          "gpt-5.4-mini",
+          "gpt-5.5",
+          "gpt-5.4",
+          "gpt-5.6-sol",
+          "gpt-5.6",
+          "gpt-5.3-codex"
+        ],
+        "variant": "reasoning-low"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "low"
+        }
+      }
+    },
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-medium",
+      "match": {
+        "origin_model_id": [
+          "gpt-6.1-terra",
+          "gpt-6-luna",
+          "gpt-6.2-sol",
+          "gpt-6.1-sol",
+          "gpt-6-sol",
+          "gpt-5.6-luna",
+          "gpt-5.4-nano",
+          "gpt-5.6-terra",
+          "gpt-5.4-mini",
+          "gpt-5.5",
+          "gpt-5.4",
+          "gpt-5.6-sol",
+          "gpt-5.6",
+          "gpt-5.5-pro",
+          "gpt-5.4-pro",
+          "gpt-5.3-codex"
+        ],
+        "variant": "reasoning-medium"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "medium"
+        }
+      }
+    },
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-high",
+      "match": {
+        "origin_model_id": [
+          "gpt-6.1-terra",
+          "gpt-6-luna",
+          "gpt-6.2-sol",
+          "gpt-6.1-sol",
+          "gpt-6-sol",
+          "gpt-5.6-luna",
+          "gpt-5.4-nano",
+          "gpt-5.6-terra",
+          "gpt-5.4-mini",
+          "gpt-5.5",
+          "gpt-5.4",
+          "gpt-5.6-sol",
+          "gpt-5.6",
+          "gpt-5.5-pro",
+          "gpt-5.4-pro",
+          "gpt-5.3-codex"
+        ],
+        "variant": "reasoning-high"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "high"
+        }
+      }
+    },
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-xhigh",
+      "match": {
+        "origin_model_id": [
+          "gpt-6.1-terra",
+          "gpt-6-luna",
+          "gpt-6.2-sol",
+          "gpt-6.1-sol",
+          "gpt-6-sol",
+          "gpt-5.6-luna",
+          "gpt-5.4-nano",
+          "gpt-5.6-terra",
+          "gpt-5.4-mini",
+          "gpt-5.5",
+          "gpt-5.4",
+          "gpt-5.6-sol",
+          "gpt-5.6",
+          "gpt-5.5-pro",
+          "gpt-5.4-pro",
+          "gpt-5.3-codex"
+        ],
+        "variant": "reasoning-xhigh"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "xhigh"
+        }
+      }
+    },
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-max",
+      "match": {
+        "origin_model_id": [
+          "gpt-6.1-terra",
+          "gpt-6-luna",
+          "gpt-6.2-sol",
+          "gpt-6.1-sol",
+          "gpt-6-sol",
+          "gpt-5.6-luna",
+          "gpt-5.6-terra",
+          "gpt-5.6-sol",
+          "gpt-5.6"
+        ],
+        "variant": "reasoning-max"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "max"
+        }
+      }
+    },
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-low",
+      "match": {
+        "origin_model_id": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra"],
+        "variant": "reasoning-low"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "low"
+        }
+      }
+    },
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-medium",
+      "match": {
+        "origin_model_id": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra"],
+        "variant": "reasoning-medium"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "medium"
+        }
+      }
+    },
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-high",
+      "match": {
+        "origin_model_id": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra"],
+        "variant": "reasoning-high"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "high"
+        }
+      }
+    },
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-xhigh",
+      "match": {
+        "origin_model_id": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra"],
+        "variant": "reasoning-xhigh"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "xhigh"
+        }
+      }
+    },
+    {
+      "model_driver": "openai",
+      "variant": "reasoning-max",
+      "match": {
+        "origin_model_id": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra"],
+        "variant": "reasoning-max"
+      },
+      "provider_options": {
+        "reasoning": {
+          "effort": "max"
+        }
+      }
+    }
+  ]
+}

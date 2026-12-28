@@ -1,0 +1,7 @@
+{
+  "namespace": "aicc",
+  "compat_version": 1,
+  "channel": "stable",
+  "commit": "196d8350e01066106b5f2606598ecfa463fb1814",
+  "source": "src/frame/aicc/driver_metadata"
+}

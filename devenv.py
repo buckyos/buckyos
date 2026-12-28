@@ -31,17 +31,19 @@ LINUX_CORE_PACKAGES = {
         "curl",
         "wget",
         "git",
+        "unzip",
         "pkg-config",
+        "cmake",
         "libssl-dev",
         "clang",
         "libclang-dev",
         "llvm-dev",
         "unzip",
     ],
-    "dnf": ["gcc", "gcc-c++", "make", "curl", "wget", "git", "pkgconf-pkg-config", "openssl-devel", "unzip"],
-    "yum": ["gcc", "gcc-c++", "make", "curl", "wget", "git", "pkgconfig", "openssl-devel", "unzip"],
-    "pacman": ["base-devel", "curl", "wget", "git", "pkgconf", "openssl", "unzip"],
-    "zypper": ["gcc", "gcc-c++", "make", "curl", "wget", "git", "pkg-config", "libopenssl-devel", "unzip"],
+    "dnf": ["gcc", "gcc-c++", "make", "cmake", "curl", "wget", "git", "unzip", "pkgconf-pkg-config", "openssl-devel"],
+    "yum": ["gcc", "gcc-c++", "make", "cmake", "curl", "wget", "git", "unzip", "pkgconfig", "openssl-devel"],
+    "pacman": ["base-devel", "cmake", "curl", "wget", "git", "unzip", "pkgconf", "openssl"],
+    "zypper": ["gcc", "gcc-c++", "make", "cmake", "curl", "wget", "git", "unzip", "pkg-config", "libopenssl-devel"],
 }
 
 LINUX_PYTHON_CHOICES = {
@@ -95,14 +97,6 @@ LINUX_DENO_CHOICES = {
     "zypper": [["deno"]],
 }
 
-LINUX_TMUX_CHOICES = {
-    "apt-get": [["tmux"]],
-    "dnf": [["tmux"]],
-    "yum": [["tmux"]],
-    "pacman": [["tmux"]],
-    "zypper": [["tmux"]],
-}
-
 LINUX_CROSS_PACKAGE_CHOICES = {
     "apt-get": [["musl-tools"], ["gcc-aarch64-linux-gnu"]],
     "dnf": [["musl-gcc"], ["gcc-aarch64-linux-gnu"]],
@@ -139,7 +133,7 @@ LINUX_BINDGEN_PACKAGE_CHOICES = {
     ],
 }
 
-BREW_FORMULAE = ["git", "wget", "pkgconf", "openssl@3", "python@3.12", "node", "pnpm", "rustup", "uv", "deno", "tmux"]
+BREW_FORMULAE = ["git", "wget", "pkgconf", "cmake", "openssl@3", "python@3.12", "node", "pnpm", "rustup", "uv", "deno"]
 BREW_CASKS = ["docker"]
 
 WINGET_PACKAGE_CHOICES = {
@@ -150,7 +144,9 @@ WINGET_PACKAGE_CHOICES = {
     "rustup": [["Rustlang.Rustup"]],
     "uv": [["astral-sh.uv"]],
     "deno": [["DenoLand.Deno"]],
+    "cmake": [["Kitware.CMake"]],
     "docker": [["Docker.DockerDesktop"]],
+    "wsl": [["Microsoft.WSL"]],
     "msvc": [["Microsoft.VisualStudio.2022.BuildTools"]],
     "llvm": [["LLVM.LLVM"]],
 }
@@ -720,22 +716,6 @@ class Bootstrapper:
         if rustup_path and not shutil.which(Path(rustup_path).name):
             self.notes.append(f"rustup was installed at {rustup_path}; reopen the terminal if it is not yet in PATH")
 
-    def ensure_tmux(self) -> None:
-        if shutil.which("tmux"):
-            return
-
-        if self.args.user or self.args.doctor:
-            command = self.linux_install_command(["tmux"], update=self.package_manager == "apt-get")
-            self.warnings.append(f"tmux not found; install it with privileges if you need Jarvis debugging: {command}")
-            return
-
-        if self.system == "Windows":
-            self.warnings.append("tmux is needed by OpenDAN Runtime; use WSL2 if you need tmux;Otherwise, you will not be able to debug and run Jarvis under Windows. You can only officially run Jarvis using Docker.")
-            return
-
-        if self.system == "Linux":
-            self.install_first_resolved_set("tmux", LINUX_TMUX_CHOICES[self.package_manager])
-
     def installed_node_version(self) -> str | None:
         node_path = self.find_node()
         if not node_path:
@@ -978,7 +958,6 @@ class Bootstrapper:
         self.ensure_linux_rustup()
         self.ensure_uv()
         self.ensure_deno()
-        self.ensure_tmux()
         self.ensure_pnpm_user()
         self.ensure_rust_toolchain()
 
@@ -1017,7 +996,6 @@ class Bootstrapper:
         self.ensure_linux_rustup()
         self.ensure_uv()
         self.ensure_deno()
-        self.ensure_tmux()
 
         if not self.args.skip_docker:
             self.install_first_resolved_set("Docker", LINUX_DOCKER_CHOICES[self.package_manager], optional=True)
@@ -1070,7 +1048,6 @@ class Bootstrapper:
         self.ensure_rust_toolchain()
         self.ensure_uv()
         self.ensure_deno()
-        self.ensure_tmux()
 
         if not self.args.skip_cross_tools:
             self.ensure_macos_musl_cross()
@@ -1100,7 +1077,7 @@ class Bootstrapper:
     def install_windows_environment(self) -> None:
         self.update_package_index()
 
-        for feature in ("git", "python", "node", "pnpm", "rustup", "uv", "deno"):
+        for feature in ("git", "python", "node", "pnpm", "rustup", "uv", "deno", "cmake"):
             package_ids = self.resolve_package_set(WINGET_PACKAGE_CHOICES[feature], kind="winget")
             if not package_ids:
                 raise BootstrapError(f"winget could not find the package for {feature}")
@@ -1108,17 +1085,21 @@ class Bootstrapper:
             if not self.package_installed(package_id, kind="winget"):
                 self.install_winget_package(package_id)
 
-        self.ensure_tmux()
-
         if not self.args.skip_docker:
-            package_ids = self.resolve_package_set(WINGET_PACKAGE_CHOICES["docker"], kind="winget")
-            if package_ids:
-                package_id = package_ids[0]
-                if not self.package_installed(package_id, kind="winget"):
-                    self.install_winget_package(package_id)
-                self.notes.append("Docker Desktop may require enabling virtualization or a system restart on first launch")
+            runtime = os.environ.get("BUCKYOS_CONTAINER_RUNTIME", "wslc")
+            if runtime not in ("docker", "wslc"):
+                raise BootstrapError(f"unknown BUCKYOS_CONTAINER_RUNTIME: {runtime}")
+            feature = "docker" if runtime == "docker" else "wsl"
+            package_ids = self.resolve_package_set(WINGET_PACKAGE_CHOICES[feature], kind="winget")
+            if not package_ids:
+                raise BootstrapError(f"winget could not find {feature}")
+            package_id = package_ids[0]
+            if not self.package_installed(package_id, kind="winget"):
+                self.install_winget_package(package_id)
+            if runtime == "wslc":
+                self.notes.append("Run wsl --install --no-distribution and wsl --update in an administrator terminal, then restart if requested. Verify wslc version and wslc run --rm hello-world; Docker Desktop is not required.")
             else:
-                self.warnings.append("winget could not find Docker Desktop, skipped")
+                self.notes.append("Docker Desktop may require enabling virtualization or a system restart on first launch")
 
         if not self.args.skip_msvc:
             package_ids = self.resolve_package_set(WINGET_PACKAGE_CHOICES["msvc"], kind="winget")
@@ -1401,10 +1382,8 @@ class Bootstrapper:
         print("- Python 3")
         print("- uv")
         print("- Deno")
-        if self.system != "Windows":
-            print("- tmux")
         if not self.args.skip_docker:
-            print("- Docker / Docker Desktop")
+            print("- WSL containers / Docker" if self.system == "Windows" else "- Docker / Docker Desktop")
         if self.system == "Linux" and not self.args.skip_cross_tools:
             print("- Linux cross-compilation helpers (best effort)")
         if self.system != "Windows" and not self.args.skip_buckyos_dir:
@@ -1422,9 +1401,8 @@ class Bootstrapper:
 
         print("\nNext steps:")
         if self.system == "Windows":
-            print("- Reopen terminal to ensure winget-installed software is in PATH")
-            print("- `cd buckyos`")
-            print("- `uv run src\\buckyos-build.py --no-build-web-apps`")
+            print("- Open a new terminal so that the software winget installed is in PATH")
+            print("- Continue with \"Building BuckyOS from source\" in sdk/dev-environment.md (build cyfs-gateway, then BuckyOS)")
         elif self.args.user:
             print(f"- `export BUCKYOS_ROOT={shlex.quote(str(self.buckyos_root()))}`")
             print("- `cd src`")
@@ -1433,9 +1411,8 @@ class Bootstrapper:
             print("- Resolve the warnings above")
             print("- For non-root Linux setup, run `python3 devenv.py --user`")
         else:
-            print("- Reopen terminal to ensure rustup/uv/deno are in PATH")
-            print("- `cd buckyos`")
-            print("- `uv run build.py`")
+            print("- Open a new terminal so that the rustup, uv and deno installed here are in PATH")
+            print("- Continue with the next step of \"Getting Started\" in README.md (build cyfs-gateway, then BuckyOS)")
 
 
 def parse_args() -> argparse.Namespace:
@@ -1444,7 +1421,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--doctor", action="store_true", help="Check the development environment without changing it")
     parser.add_argument("--user", action="store_true", help="Prepare a Linux user-mode development environment without sudo/root changes")
     parser.add_argument("--buckyos-root", help="Override the prepared BuckyOS rootfs path")
-    parser.add_argument("--skip-docker", action="store_true", help="Skip Docker / Docker Desktop")
+    parser.add_argument("--skip-docker", action="store_true", help="Skip container runtime installation (WSL containers on Windows, Docker elsewhere)")
     parser.add_argument("--skip-cross-tools", action="store_true", help="Skip Linux cross-compilation dependencies")
     parser.add_argument("--skip-buckyos-dir", action="store_true", help="Skip BuckyOS rootfs directory preparation")
     parser.add_argument("--skip-msvc", action="store_true", help="Skip Visual Studio Build Tools on Windows")

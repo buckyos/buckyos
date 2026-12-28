@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "ident": { "author_did": "did:bns:alice", "name": "trip-days" },
+  "kind": "html",
+  "host_api": 3,
+  "title": "Trip days",
+  "allow_no_source": true,
+  "default_size": { "w": 336, "h": 56 },
+  "entry": { "html": "view.html", "css": "style.css", "js": "behavior.js" }
+}

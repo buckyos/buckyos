@@ -1,0 +1,10 @@
+{
+  "schema": "buckyos.garden/1",
+  "title": "{{title}}",
+  "language": "en",
+  "user": "{{owner}}",
+  "app": "garden-{{name}}.{{owner}}.bns.did@{{owner}}",
+  "home": null,
+  "columns": [],
+  "params": { "home_order": "time", "per_column": 20, "hide_topics": [], "collapsed": [] }
+}

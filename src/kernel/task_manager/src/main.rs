@@ -1,7 +1,7 @@
-mod download_executor;
+mod acl;
+mod dispatcher;
 mod server;
-mod task;
-mod task_db;
+mod task_store;
 
 use buckyos_api::TASK_MANAGER_SERVICE_NAME;
 use buckyos_kit::{get_buckyos_service_data_dir, init_logging};

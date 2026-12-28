@@ -1,4 +1,5 @@
 {
+  "license": "AGPL-3.0-only",
   "name": "workflow-test",
   "private": true,
   "type": "module",
@@ -7,6 +8,6 @@
     "test": "pnpm run dv"
   },
   "dependencies": {
-    "buckyos": "github:buckyos/buckyos-websdk#beta2.2"
+    "buckyos": "latest"
   }
 }

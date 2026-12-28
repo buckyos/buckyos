@@ -1,0 +1,1461 @@
+use crate::canonical::{
+    resolve_canonical_field, resolve_missing_canonical_field, CanonicalFieldMapping,
+    CanonicalMatchQuality,
+};
+use crate::catalog::{CatalogSnapshot, Pricing, ResolvedProviderRule};
+use crate::error::{CallLoweringError, CatalogResolveError, ModelRegistryError};
+use crate::matching::MatchContext;
+use crate::model::ExactModelName;
+use crate::protocol::{
+    CodecContext, CodecInput, CodecLimits, CodecRegistry, CredentialAudit, ExecutionMode,
+    ResolvedCredential,
+};
+use crate::resource::ResourceAccessContext;
+use crate::routing::{RouteDecision, SelectedRoute};
+use crate::video::{VideoGenerationContract, VideoMaterialFacts, VIDEO_PLAN_PARAMETER};
+use buckyos_api::{
+    AiccCall, AiccErrorCode, AiccExecutionMode, ApiType, CanonicalFieldRequirement, Money,
+    ResourceRef,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PricingSource {
+    Discovery,
+    ProviderBasis,
+    RouteEstimate,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct ResolvedPricing {
+    pub source: PricingSource,
+    pub pricing: Option<Pricing>,
+    pub matched_amount: Option<f64>,
+    pub estimated_cost: Option<Money>,
+    /// The basis entry of a `ProviderBasis` price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub basis: Option<crate::catalog::PricingBasisRef>,
+}
+
+/// Where a pinned Provider price came from, kept with the usage it prices
+/// and the Credit charged from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PricingOrigin {
+    pub source: PricingSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<crate::catalog::PricingBasisRef>,
+}
+
+impl ResolvedPricing {
+    pub(crate) fn origin(&self) -> Option<PricingOrigin> {
+        self.pricing.as_ref().map(|_| PricingOrigin {
+            source: self.source,
+            basis: self.basis.clone(),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ProviderCallTarget {
+    pub provider_rules_id: Option<String>,
+    /// The instance's protocol clients; rules may bind any of them.
+    pub protocol_clients: crate::protocol::ProtocolClientSet,
+    pub state_namespace: Option<String>,
+    pub use_server_defaults: bool,
+    pub base_url: String,
+    /// Each protocol client's base URL, rendered from its template.
+    pub client_base_urls: BTreeMap<String, String>,
+    pub operation_base_urls: BTreeMap<String, String>,
+    pub credential: ResolvedCredential,
+    pub credential_reference: String,
+    pub credential_header_name: Option<String>,
+    pub limits: CodecLimits,
+    pub pricing: Option<ResolvedPricing>,
+    pub match_dimensions: MatchContext,
+    /// The model ID the endpoint takes, when it differs from the AICC one.
+    pub upstream_model_id: Option<String>,
+    /// The selected inventory model's video contract (`video.generate` only).
+    pub video_contract: Option<VideoGenerationContract>,
+    /// Facts measured for the request's conditions before the final route.
+    pub video_facts: VideoMaterialFacts,
+}
+
+impl fmt::Debug for ProviderCallTarget {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ProviderCallTarget")
+            .field("provider_rules_id", &self.provider_rules_id)
+            .field("base_url", &self.base_url)
+            .field("client_base_urls", &self.client_base_urls)
+            .field("operation_base_urls", &self.operation_base_urls)
+            .field("credential", &self.credential.audit())
+            .field("limits", &self.limits)
+            .field("pricing", &self.pricing)
+            .field(
+                "match_dimension_names",
+                &self.match_dimensions.keys().collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ResourceRequirement {
+    pub request_pointer: String,
+    pub resource: ResourceRef,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct LoweringRevisions {
+    pub catalog_target_seq: u64,
+    /// `iat` of the Model Driver and Provider Rules items the call used.
+    pub model_driver_iat: Option<u64>,
+    pub provider_rules_iat: Option<u64>,
+    pub inventory_revision: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct ResolvedProviderCall {
+    pub exact_model: String,
+    pub provider_model_id: String,
+    pub provider_instance_name: String,
+    pub provider_profile_id: String,
+    pub protocol_adapter_id: String,
+    pub model_driver_id: String,
+    pub origin_model_id: String,
+    pub variant: Option<String>,
+    pub method: String,
+    pub api_type: ApiType,
+    pub operation: String,
+    pub execution_mode: ExecutionMode,
+    pub input: CodecInput,
+    pub context: CodecContext,
+    pub credential: CredentialAudit,
+    pub credential_reference: String,
+    pub credential_header_name: Option<String>,
+    pub resource_requirements: Vec<ResourceRequirement>,
+    pub resource_access_context: Option<ResourceAccessContext>,
+    pub resource_leases: Vec<crate::resource::ResourceLease>,
+    /// The selected model's capabilities and input ceilings, from the route:
+    /// what its inputs are checked against before the Provider is called.
+    pub enabled_capabilities: Vec<String>,
+    pub input_limits: BTreeMap<String, u64>,
+    pub pricing: ResolvedPricing,
+    pub reported_cost_currency: Option<String>,
+    /// Request dimensions Credit price rules match against.
+    pub pricing_context: MatchContext,
+    pub revisions: LoweringRevisions,
+    /// The exact model this call replaces under the usecase's
+    /// "when unavailable" policy.
+    pub fallback_from: Option<String>,
+}
+
+impl fmt::Debug for ResolvedProviderCall {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ResolvedProviderCall")
+            .field("exact_model", &self.exact_model)
+            .field("provider_model_id", &self.provider_model_id)
+            .field("provider_instance_name", &self.provider_instance_name)
+            .field("provider_profile_id", &self.provider_profile_id)
+            .field("protocol_adapter_id", &self.protocol_adapter_id)
+            .field("model_driver_id", &self.model_driver_id)
+            .field("origin_model_id", &self.origin_model_id)
+            .field("variant", &self.variant)
+            .field("method", &self.method)
+            .field("api_type", &self.api_type)
+            .field("operation", &self.operation)
+            .field("execution_mode", &self.execution_mode)
+            .field("input", &self.input)
+            .field("context", &self.context)
+            .field("credential", &self.credential)
+            .field(
+                "resource_requirement_pointers",
+                &self
+                    .resource_requirements
+                    .iter()
+                    .map(|requirement| requirement.request_pointer.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .field("pricing", &self.pricing)
+            .field("revisions", &self.revisions)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Serialize)]
+pub(crate) struct DeterministicCallView<'a> {
+    exact_model: &'a str,
+    provider_model_id: &'a str,
+    provider_instance_name: &'a str,
+    provider_profile_id: &'a str,
+    protocol_adapter_id: &'a str,
+    model_driver_id: &'a str,
+    origin_model_id: &'a str,
+    variant: Option<&'a str>,
+    method: &'a str,
+    api_type: &'static str,
+    operation: &'a str,
+    execution_mode: &'static str,
+    resolved_parameters: &'a BTreeMap<String, Value>,
+    credential_kind: &'static str,
+    credential_ref: &'a str,
+    resource_pointers: Vec<&'a str>,
+    pricing: &'a ResolvedPricing,
+    revisions: &'a LoweringRevisions,
+}
+
+impl ResolvedProviderCall {
+    #[cfg(test)]
+    pub(crate) fn deterministic_view(&self) -> DeterministicCallView<'_> {
+        DeterministicCallView {
+            exact_model: &self.exact_model,
+            provider_model_id: &self.provider_model_id,
+            provider_instance_name: &self.provider_instance_name,
+            provider_profile_id: &self.provider_profile_id,
+            protocol_adapter_id: &self.protocol_adapter_id,
+            model_driver_id: &self.model_driver_id,
+            origin_model_id: &self.origin_model_id,
+            variant: self.variant.as_deref(),
+            method: &self.method,
+            api_type: api_type_name(self.api_type),
+            operation: &self.operation,
+            execution_mode: execution_mode_name(self.execution_mode),
+            resolved_parameters: &self.input.resolved_parameters,
+            credential_kind: self.credential.kind.as_str(),
+            credential_ref: self.credential.anonymous_ref.as_str(),
+            resource_pointers: self
+                .resource_requirements
+                .iter()
+                .map(|requirement| requirement.request_pointer.as_str())
+                .collect(),
+            pricing: &self.pricing,
+            revisions: &self.revisions,
+        }
+    }
+}
+
+impl CallLoweringError {
+    pub(crate) fn code(&self) -> AiccErrorCode {
+        match self {
+            Self::UnsupportedExecutionMode { .. } => AiccErrorCode::UnsupportedExecutionMode,
+            Self::Video(error) => error.code,
+            _ => AiccErrorCode::InvalidRequest,
+        }
+    }
+}
+
+impl fmt::Display for CallLoweringError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedCanonicalCall(v) => write!(f, "{v} is not a typed inference call"),
+            Self::InvalidCanonicalRequest(v) => write!(f, "invalid canonical request: {v}"),
+            Self::InvalidExactModel(v) => v.fmt(f),
+            Self::RouteMismatch(v) => write!(f, "route decision mismatch: {v}"),
+            Self::Catalog(v) => v.fmt(f),
+            Self::MissingProviderVariant {
+                provider_rules_id,
+                variant,
+            } => write!(
+                f,
+                "provider rules `{provider_rules_id}` do not lower variant `{variant}`"
+            ),
+            Self::AmbiguousProviderVariant {
+                provider_rules_id,
+                variant,
+            } => write!(
+                f,
+                "provider rules `{provider_rules_id}` lower variant `{variant}` more than once"
+            ),
+            Self::UnknownAdapter(v) => write!(f, "unknown adapter `{v}`"),
+            Self::MissingDefaultOperation {
+                adapter_id,
+                api_type,
+            } => write!(
+                f,
+                "adapter `{adapter_id}` has no default operation for `{api_type}`"
+            ),
+            Self::AmbiguousDefaultOperation {
+                adapter_id,
+                api_type,
+            } => write!(
+                f,
+                "adapter `{adapter_id}` has multiple default operations for `{api_type}`"
+            ),
+            Self::RouteOperationMismatch { routed, lowered } => write!(
+                f,
+                "routed operation `{routed}` differs from lowered operation `{lowered}`"
+            ),
+            Self::UnsupportedOperation(v) => f.write_str(v),
+            Self::UnsupportedExecutionMode {
+                adapter_id,
+                operation,
+                api_type,
+                execution_mode,
+            } => write!(
+                f,
+                "adapter `{adapter_id}` operation `{operation}` does not support `{execution_mode}` execution for `{api_type}`"
+            ),
+            Self::InvalidRule(v) => write!(f, "invalid request rule: {v}"),
+            Self::Video(v) => f.write_str(&v.message),
+        }
+    }
+}
+
+impl Error for CallLoweringError {}
+impl From<CatalogResolveError> for CallLoweringError {
+    fn from(value: CatalogResolveError) -> Self {
+        Self::Catalog(value)
+    }
+}
+impl From<ModelRegistryError> for CallLoweringError {
+    fn from(value: ModelRegistryError) -> Self {
+        Self::InvalidExactModel(value)
+    }
+}
+
+pub(crate) struct CallResolver<'a> {
+    catalog: &'a CatalogSnapshot,
+    codecs: &'a CodecRegistry,
+}
+
+impl<'a> CallResolver<'a> {
+    pub(crate) fn new(catalog: &'a CatalogSnapshot, codecs: &'a CodecRegistry) -> Self {
+        Self { catalog, codecs }
+    }
+
+    pub(crate) fn lower(
+        &self,
+        decision: &RouteDecision,
+        canonical_request: &AiccCall,
+        target: ProviderCallTarget,
+    ) -> Result<ResolvedProviderCall, CallLoweringError> {
+        let api_type = call_api_type(canonical_request)?;
+        let requested_execution_mode = call_execution_mode(canonical_request)?;
+        let video_contract = target.video_contract.clone();
+        let video_facts = target.video_facts.clone();
+        let method = canonical_request.method().to_owned();
+        let exact_model = call_exact_model(canonical_request)?;
+        validate_route(&decision.selected, exact_model, api_type)?;
+        let parsed_exact = ExactModelName::parse(exact_model)?;
+        let api_name = api_type_name(api_type);
+        let mut identity_context = target.match_dimensions.clone();
+        identity_context.extend([
+            (
+                "provider_model_id".into(),
+                Value::String(decision.selected.provider_model_id.clone()),
+            ),
+            (
+                "origin_model_id".into(),
+                Value::String(decision.selected.origin_model_id.clone()),
+            ),
+            (
+                "model_driver_id".into(),
+                Value::String(decision.selected.model_driver_id.clone()),
+            ),
+            ("api_type".into(), Value::String(api_name.into())),
+        ]);
+        if let Some(variant) = parsed_exact.variant() {
+            identity_context.insert("variant".into(), Value::String(variant.into()));
+        }
+        let provider_rule = target
+            .provider_rules_id
+            .as_deref()
+            .map(|rules_id| {
+                self.catalog.resolve_provider_rule(
+                    rules_id,
+                    &decision.selected.provider_model_id,
+                    &identity_context,
+                )
+            })
+            .transpose()?
+            .flatten();
+        let operation = self.resolve_operation(
+            &decision.selected,
+            &target.protocol_clients,
+            provider_rule.as_ref(),
+            api_type,
+        )?;
+        let mut canonical_json = serialize_call(canonical_request)?;
+        let option_keys = canonical_option_keys(canonical_request)?;
+        let mut normalized = Value::Object(Map::new());
+        if let Some(rule) = &provider_rule {
+            merge_overwrite(
+                &mut normalized,
+                &Value::Object(rule.action.provider_options.clone().into_iter().collect()),
+            );
+        }
+        let variant_options = self.resolve_variant(
+            target.provider_rules_id.as_deref(),
+            &target.protocol_clients.default,
+            &decision.selected,
+            parsed_exact.variant(),
+            &identity_context,
+        )?;
+        merge_overwrite(
+            &mut normalized,
+            &Value::Object(variant_options.clone().into_iter().collect()),
+        );
+        let model = self.catalog.resolve_model(
+            &decision.selected.model_driver_id,
+            &decision.selected.origin_model_id,
+        )?;
+        let capabilities = model.semantics.capabilities.clone().unwrap_or_default();
+        let capabilities = provider_rule.as_ref().map_or(capabilities.clone(), |rule| {
+            rule.action.narrow(&BTreeSet::new(), &capabilities).capabilities
+        });
+        if let AiccCall::ImagesGenerate(request) = canonical_request {
+            if request
+                .n
+                .map(u64::from)
+                .zip(capabilities.get("max_images").and_then(Value::as_u64))
+                .is_some_and(|(requested, limit)| requested > limit)
+            {
+                return Err(CallLoweringError::InvalidCanonicalRequest(
+                    "image count exceeds the selected model or channel max_images limit".into(),
+                ));
+            }
+        }
+        let model_max_output_tokens = capabilities
+            .get("max_output_tokens")
+            .and_then(Value::as_u64);
+        let mut canonical_fields = model.semantics.canonical_fields.unwrap_or_default();
+        if let Some(rule) = &provider_rule {
+            canonical_fields.extend(rule.action.canonical_fields.clone());
+            let canonical_context = request_match_context(api_name, &operation, &normalized);
+            for request_rule in rule.matching_request_rules(&canonical_context) {
+                canonical_fields.extend(request_rule.canonical_fields.clone());
+            }
+        }
+        let mut canonical_provider_options =
+            apply_canonical_mappings(&mut canonical_json, &mut normalized, &canonical_fields)?;
+        merge_user_options(&mut normalized, &canonical_json, option_keys);
+        if let Some(rule) = &provider_rule {
+            let defaults_context = request_match_context(api_name, &operation, &normalized);
+            for request_rule in rule.matching_request_rules(&defaults_context) {
+                fill_defaults(
+                    &mut normalized,
+                    &Value::Object(request_rule.defaults.clone().into_iter().collect()),
+                );
+            }
+            let rewrite_context = request_match_context(api_name, &operation, &normalized);
+            for request_rule in rule.matching_request_rules(&rewrite_context) {
+                merge_overwrite(
+                    &mut normalized,
+                    &Value::Object(request_rule.set.clone().into_iter().collect()),
+                );
+                for pointer in &request_rule.remove {
+                    remove_pointer(&mut normalized, pointer)?;
+                }
+            }
+        }
+        if parsed_exact
+            .variant()
+            .is_some_and(|variant| variant.starts_with("reasoning-"))
+        {
+            for key in [
+                "reasoning",
+                "reasoning_effort",
+                "thinking",
+                "thinking_budget",
+                "enable_thinking",
+                "preserve_thinking",
+            ] {
+                if let Some(value) = variant_options.get(key) {
+                    normalized
+                        .as_object_mut()
+                        .expect("normalized object")
+                        .insert(key.into(), value.clone());
+                } else {
+                    normalized
+                        .as_object_mut()
+                        .expect("normalized object")
+                        .remove(key);
+                }
+            }
+        }
+        if parsed_exact
+            .variant()
+            .is_some_and(|variant| variant.starts_with("reasoning-"))
+        {
+            if let Some(config) = normalized
+                .get_mut("generation_config")
+                .and_then(Value::as_object_mut)
+            {
+                for key in ["thinking_level", "thinking_budget", "thinking_config"] {
+                    config.remove(key);
+                }
+            }
+            if let Some(config) = variant_options.get("generation_config") {
+                merge_overwrite(
+                    &mut normalized,
+                    &serde_json::json!({"generation_config": config}),
+                );
+            }
+        }
+        if target.use_server_defaults && api_type == ApiType::Llm {
+            for key in [
+                "reasoning",
+                "reasoning_effort",
+                "thinking",
+                "thinking_budget",
+                "enable_thinking",
+                "preserve_thinking",
+            ] {
+                normalized
+                    .as_object_mut()
+                    .expect("normalized object")
+                    .remove(key);
+                canonical_provider_options.remove(key);
+            }
+            if let Some(config) = normalized
+                .get_mut("generation_config")
+                .and_then(Value::as_object_mut)
+            {
+                for key in ["thinking_level", "thinking_budget", "thinking_config"] {
+                    config.remove(key);
+                }
+            }
+        }
+        let descriptor = self
+            .codecs
+            .operation_descriptor(&decision.selected.protocol_adapter_id, &operation, api_type)
+            .map_err(|error| CallLoweringError::UnsupportedOperation(error.to_string()))?;
+        let binding = descriptor
+            .binding(api_type)
+            .map_err(|error| CallLoweringError::UnsupportedOperation(error.to_string()))?;
+        if normalized
+            .get("max_output_tokens")
+            .and_then(Value::as_u64)
+            .zip(model_max_output_tokens)
+            .is_some_and(|(requested, limit)| requested > limit)
+        {
+            return Err(CallLoweringError::InvalidCanonicalRequest(
+                "max_output_tokens exceeds the selected channel limit".into(),
+            ));
+        }
+        if let Some(default) = binding.default_max_output_tokens {
+            fill_default_max_output_tokens(
+                &mut normalized,
+                option_keys,
+                default,
+                model_max_output_tokens,
+            );
+        }
+        apply_execution_mode(&mut normalized, requested_execution_mode)?;
+        let rewritten_json = rewrite_canonical_options(&canonical_json, &normalized, option_keys)?;
+        let rewritten_request =
+            AiccCall::from_method_and_params(&method, rewritten_json.clone())
+                .map_err(|error| CallLoweringError::InvalidCanonicalRequest(error.to_string()))?;
+        let mut resolved_parameters =
+            provider_parameters(&normalized, option_keys, &canonical_provider_options);
+        resolved_parameters.insert(
+            "provider_model_id".into(),
+            Value::String(
+                target
+                    .upstream_model_id
+                    .clone()
+                    .unwrap_or_else(|| decision.selected.provider_model_id.clone()),
+            ),
+        );
+        // Any binding that declares `web_search` can act on it. Gemini grounds
+        // image generation through the same `google_search` tool, so gating the
+        // injection on `llm` silently dropped the caller's request.
+        if binding
+            .supported_features
+            .contains(buckyos_api::features::WEB_SEARCH)
+        {
+            let enabled = decision
+                .selected
+                .enabled_capabilities
+                .iter()
+                .any(|feature| feature == buckyos_api::features::WEB_SEARCH)
+                && !decision
+                    .selected
+                    .disabled_capabilities
+                    .iter()
+                    .any(|feature| feature == buckyos_api::features::WEB_SEARCH);
+            resolved_parameters.insert(buckyos_api::features::WEB_SEARCH.into(), json!(enabled));
+        }
+        let mut video_dimensions = BTreeMap::new();
+        if let AiccCall::VideoGenerate(request) = &rewritten_request {
+            let contract = video_contract.as_ref().ok_or_else(|| {
+                CallLoweringError::UnsupportedOperation(
+                    "the selected model declares no video generation contract".into(),
+                )
+            })?;
+            let plan = crate::video::plan_video(contract, request, &video_facts)
+                .map_err(CallLoweringError::Video)?;
+            video_dimensions = plan.pricing_dimensions();
+            resolved_parameters.insert(
+                VIDEO_PLAN_PARAMETER.into(),
+                serde_json::to_value(&plan)
+                    .map_err(|error| CallLoweringError::InvalidRule(error.to_string()))?,
+            );
+        }
+        let input = CodecInput {
+            canonical_request: rewritten_request,
+            resolved_parameters,
+        };
+        let Some(execution_mode) =
+            internal_execution_mode(requested_execution_mode, &binding.execution_modes)
+        else {
+            return Err(CallLoweringError::UnsupportedExecutionMode {
+                adapter_id: decision.selected.protocol_adapter_id.clone(),
+                operation,
+                api_type: api_name.into(),
+                execution_mode: execution_mode_name(requested_execution_mode).into(),
+            });
+        };
+        input
+            .validate_for(binding)
+            .map_err(|error| CallLoweringError::InvalidCanonicalRequest(error.to_string()))?;
+        let resources = if api_type == ApiType::Decision {
+            Vec::new()
+        } else {
+            collect_resource_requirements(&rewritten_json)
+        };
+        self.catalog
+            .model_driver(&decision.selected.model_driver_id)
+            .ok_or_else(|| {
+                CallLoweringError::RouteMismatch(format!(
+                    "model driver `{}` is absent from the catalog snapshot",
+                    decision.selected.model_driver_id
+                ))
+            })?;
+        let model_revision = self.catalog.item_iat(
+            crate::catalog::CatalogKind::ModelDriver,
+            &decision.selected.model_driver_id,
+        );
+        let provider_revision = target
+            .provider_rules_id
+            .as_deref()
+            .map(|rules_id| {
+                self.catalog
+                    .provider_rules(rules_id)
+                    .map(|_| {
+                        self.catalog
+                            .item_iat(crate::catalog::CatalogKind::ProviderRules, rules_id)
+                    })
+                    .ok_or_else(|| {
+                        CallLoweringError::RouteMismatch(format!(
+                            "provider rules `{rules_id}` are absent from the catalog snapshot"
+                        ))
+                    })
+            })
+            .transpose()?;
+        let mut pricing_context = request_match_context(api_name, &operation, &normalized);
+        pricing_context.extend(video_dimensions);
+        let pricing_context = pricing_context;
+        let mut target_pricing = target.pricing;
+        if let Some(target) = target_pricing.as_mut() {
+            if target.matched_amount.is_none() {
+                target.matched_amount = target
+                    .pricing
+                    .as_ref()
+                    .and_then(|pricing| matched_rule_amount(pricing, &pricing_context));
+            }
+        }
+        let pricing = resolve_pricing(target_pricing, decision.selected.estimated_cost.clone());
+        let credential = target.credential.audit().clone();
+        let credential_reference = target.credential_reference;
+        let credential_header_name = target.credential_header_name;
+        let base_url = target
+            .operation_base_urls
+            .get(&operation)
+            .or_else(|| {
+                target
+                    .client_base_urls
+                    .get(&decision.selected.protocol_adapter_id)
+            })
+            .cloned()
+            .unwrap_or(target.base_url);
+        let context = CodecContext {
+            state_namespace: target.state_namespace,
+            base_url,
+            state_coordinate: buckyos_api::ProviderStateCoordinate {
+                provider_profile_id: decision.selected.provider_profile_id.clone(),
+                adapter_type: decision.selected.protocol_adapter_id.clone(),
+                origin_provider: decision.selected.model_driver_id.clone(),
+                origin_model: decision.selected.origin_model_id.clone(),
+            },
+            credential: Some(target.credential),
+            resources: BTreeMap::new(),
+            limits: target.limits,
+        };
+        context
+            .validate()
+            .map_err(|error| CallLoweringError::InvalidCanonicalRequest(error.to_string()))?;
+        let reported_cost_currency = target
+            .provider_rules_id
+            .as_deref()
+            .and_then(|id| self.catalog.provider_rules(id))
+            .and_then(|rules| rules.reported_cost.as_ref())
+            .and_then(|policy| policy.currency_for(&context.base_url));
+        let mut input = input;
+        if decision.selected.protocol_adapter_id == crate::protocol::AICC_KRPC_ADAPTER_ID {
+            input.resolved_parameters.insert(
+                crate::protocol::AICC_UPSTREAM_BASE_URL_PARAMETER.into(),
+                Value::String(context.base_url.clone()),
+            );
+        }
+        Ok(ResolvedProviderCall {
+            exact_model: exact_model.into(),
+            provider_model_id: decision.selected.provider_model_id.clone(),
+            provider_instance_name: decision.selected.provider_instance_name.clone(),
+            provider_profile_id: decision.selected.provider_profile_id.clone(),
+            protocol_adapter_id: decision.selected.protocol_adapter_id.clone(),
+            model_driver_id: decision.selected.model_driver_id.clone(),
+            origin_model_id: decision.selected.origin_model_id.clone(),
+            variant: parsed_exact.variant().map(str::to_owned),
+            method,
+            api_type,
+            operation,
+            execution_mode,
+            input,
+            context,
+            credential,
+            credential_reference,
+            credential_header_name,
+            resource_requirements: resources,
+            resource_access_context: None,
+            resource_leases: Vec::new(),
+            enabled_capabilities: decision.selected.enabled_capabilities.clone(),
+            input_limits: decision.selected.input_limits.clone(),
+            pricing,
+            pricing_context,
+            reported_cost_currency,
+            revisions: LoweringRevisions {
+                catalog_target_seq: self.catalog.target_revision_seq(),
+                model_driver_iat: model_revision,
+                provider_rules_iat: provider_revision.flatten(),
+                inventory_revision: decision.selected.inventory_revision.clone(),
+            },
+            fallback_from: None,
+        })
+    }
+
+    fn resolve_operation(
+        &self,
+        selected: &SelectedRoute,
+        clients: &crate::protocol::ProtocolClientSet,
+        rule: Option<&ResolvedProviderRule>,
+        api_type: ApiType,
+    ) -> Result<String, CallLoweringError> {
+        let empty = BTreeMap::new();
+        let mappings = rule.map_or(&empty, |rule| &rule.action.operations);
+        let routed = crate::protocol::BindingRef::new(
+            selected.protocol_adapter_id.clone(),
+            selected.operation.clone(),
+        );
+        let lowered = if mappings.is_empty() {
+            self.codecs
+                .operation_descriptor(&routed.protocol_adapter_id, &routed.operation_id, api_type)
+                .map_err(|error| CallLoweringError::UnsupportedOperation(error.to_string()))?;
+            routed.clone()
+        } else {
+            select_operation(
+                self.codecs,
+                clients,
+                rule.and_then(|rule| rule.action.protocol_adapter_id.as_deref()),
+                mappings,
+                api_type,
+                self.catalog.model_protocol_family(&selected.model_driver_id),
+            )?
+        };
+        if routed != lowered {
+            return Err(CallLoweringError::RouteOperationMismatch {
+                routed: routed.qualified(),
+                lowered: lowered.qualified(),
+            });
+        }
+        Ok(selected.operation.clone())
+    }
+
+    fn resolve_variant(
+        &self,
+        rules_id: Option<&str>,
+        default_adapter_id: &str,
+        selected: &SelectedRoute,
+        variant: Option<&str>,
+        context: &MatchContext,
+    ) -> Result<BTreeMap<String, Value>, CallLoweringError> {
+        let Some(variant) = variant else {
+            return Ok(BTreeMap::new());
+        };
+        if rules_id
+            .and_then(|rules_id| self.catalog.provider_rules(rules_id))
+            .is_some_and(|rules| rules.discovered_variants)
+        {
+            return Ok(BTreeMap::new());
+        }
+        let rules_id = rules_id
+            .or_else(|| {
+                if selected.provider_profile_id == "custom" || !variant.starts_with("reasoning-") {
+                    return None;
+                }
+                self.catalog
+                    .llm_model(&selected.model_driver_id, &selected.origin_model_id)?;
+                let adapter = self.codecs.adapter(default_adapter_id)?;
+                self.catalog.protocol_default_rules_id(
+                    &adapter.protocol_family_id,
+                    &adapter.protocol_adapter_id,
+                )
+            })
+            .unwrap_or_default();
+        let matches = if self.catalog.provider_rules(rules_id).is_some() {
+            self.catalog
+                .executable_variants(
+                    rules_id,
+                    &selected.model_driver_id,
+                    &selected.origin_model_id,
+                    context,
+                )?
+                .into_iter()
+                .filter(|candidate| {
+                    candidate.model_driver == selected.model_driver_id
+                        && candidate.variant == variant
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        match matches.as_slice() {
+            [] => Err(CallLoweringError::MissingProviderVariant {
+                provider_rules_id: rules_id.into(),
+                variant: variant.into(),
+            }),
+            [matched] => Ok(matched.provider_options.clone()),
+            _ => Err(CallLoweringError::AmbiguousProviderVariant {
+                provider_rules_id: rules_id.into(),
+                variant: variant.into(),
+            }),
+        }
+    }
+}
+
+fn select_operation(
+    codecs: &CodecRegistry,
+    clients: &crate::protocol::ProtocolClientSet,
+    rule_adapter_id: Option<&str>,
+    mappings: &BTreeMap<String, String>,
+    api_type: ApiType,
+    model_protocol_family: Option<&str>,
+) -> Result<crate::protocol::BindingRef, CallLoweringError> {
+    let query = crate::protocol::BindingQuery {
+        clients,
+        rule_adapter_id,
+        overrides: mappings,
+        remote_methods: None,
+        api_type,
+        default_operation: None,
+        model_protocol_family,
+    };
+    let adapter_id = query.primary_adapter_id().to_owned();
+    let binding = crate::protocol::resolve_binding(codecs, &query)
+        .map_err(|error| match error {
+            crate::protocol::BindingResolveError::UnknownAdapter(adapter) => {
+                CallLoweringError::UnknownAdapter(adapter)
+            }
+            crate::protocol::BindingResolveError::Ambiguous { .. } => {
+                CallLoweringError::AmbiguousDefaultOperation {
+                    adapter_id: adapter_id.clone(),
+                    api_type: api_type_name(api_type).into(),
+                }
+            }
+            error => CallLoweringError::UnsupportedOperation(error.to_string()),
+        })?
+        .ok_or_else(|| CallLoweringError::MissingDefaultOperation {
+            adapter_id: adapter_id.clone(),
+            api_type: api_type_name(api_type).into(),
+        })?;
+    codecs
+        .operation_descriptor(&binding.protocol_adapter_id, &binding.operation_id, api_type)
+        .map_err(|error| CallLoweringError::UnsupportedOperation(error.to_string()))?;
+    Ok(binding)
+}
+
+fn validate_route(
+    selected: &SelectedRoute,
+    exact_model: &str,
+    _api_type: ApiType,
+) -> Result<(), CallLoweringError> {
+    if selected.exact_model != exact_model {
+        return Err(CallLoweringError::RouteMismatch(
+            "canonical exact_model differs from the selected route".into(),
+        ));
+    }
+    let parsed = ExactModelName::parse(exact_model)?;
+    if parsed.provider_model_id() != selected.provider_model_id
+        || parsed.provider_instance_name() != selected.provider_instance_name
+    {
+        return Err(CallLoweringError::RouteMismatch(
+            "exact model identity differs from the selected route".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn call_api_type(call: &AiccCall) -> Result<ApiType, CallLoweringError> {
+    if is_routing_only(call) {
+        return Err(CallLoweringError::UnsupportedCanonicalCall(
+            call.method().into(),
+        ));
+    }
+    call.api_type()
+        .ok_or_else(|| CallLoweringError::UnsupportedCanonicalCall(call.method().into()))
+}
+
+fn execution_mode_name(mode: ExecutionMode) -> &'static str {
+    match mode {
+        ExecutionMode::Immediate => "immediate",
+        ExecutionMode::Stream => "stream",
+        ExecutionMode::NativeTask => "native_task",
+    }
+}
+
+fn call_execution_mode(call: &AiccCall) -> Result<ExecutionMode, CallLoweringError> {
+    Ok(match call.execution_mode() {
+        AiccExecutionMode::Immediate => ExecutionMode::Immediate,
+        AiccExecutionMode::Stream => ExecutionMode::Stream,
+    })
+}
+
+fn internal_execution_mode(
+    requested: ExecutionMode,
+    supported: &BTreeSet<ExecutionMode>,
+) -> Option<ExecutionMode> {
+    if supported.contains(&requested) {
+        Some(requested)
+    } else if requested == ExecutionMode::Immediate
+        && supported.contains(&ExecutionMode::NativeTask)
+    {
+        Some(ExecutionMode::NativeTask)
+    } else {
+        None
+    }
+}
+
+fn is_routing_only(call: &AiccCall) -> bool {
+    matches!(
+        call,
+        AiccCall::RouteResolve(_)
+            | AiccCall::HelperLlmChat(_)
+            | AiccCall::HelperTextToImage(_)
+            | AiccCall::HelperVideoGenerate(_)
+    )
+}
+
+fn serialize_call(call: &AiccCall) -> Result<Value, CallLoweringError> {
+    if is_routing_only(call) {
+        return Err(CallLoweringError::UnsupportedCanonicalCall(
+            call.method().into(),
+        ));
+    }
+    call.to_params()
+        .map_err(|error| CallLoweringError::InvalidCanonicalRequest(error.to_string()))
+}
+
+fn call_exact_model(call: &AiccCall) -> Result<&str, CallLoweringError> {
+    call.exact_model()
+        .ok_or_else(|| CallLoweringError::UnsupportedCanonicalCall(call.method().into()))
+}
+
+fn canonical_option_keys(call: &AiccCall) -> Result<&'static [&'static str], CallLoweringError> {
+    Ok(match call {
+        AiccCall::ChatCompletionsCreate(_) => &[
+            "response_format",
+            "temperature",
+            "top_p",
+            "max_output_tokens",
+            "seed",
+            "stop",
+            "output",
+        ],
+        AiccCall::ImagesGenerate(_) => &[
+            "negative_prompt",
+            "n",
+            "aspect_ratio",
+            "size",
+            "quality",
+            "style",
+            "seed",
+            "output",
+        ],
+        AiccCall::EmbeddingText(_) => &[
+            "chunking",
+            "embedding_space_id",
+            "dimensions",
+            "normalize",
+            "prefer_artifact",
+        ],
+        AiccCall::EmbeddingMultimodal(_) => &["dimensions", "normalize"],
+        AiccCall::DecisionEvaluate(_) => &[],
+        AiccCall::Rerank(_) => &["n", "return_documents"],
+        AiccCall::ImageToImage(_) => &[
+            "negative_prompt",
+            "aspect_ratio",
+            "quality",
+            "seed",
+            "strength",
+            "output",
+        ],
+        AiccCall::ImageInpaint(_) => &["mask_semantics", "output"],
+        AiccCall::ImageUpscale(_) => &[
+            "scale",
+            "target_width",
+            "target_height",
+            "preserve_faces",
+            "output",
+        ],
+        AiccCall::ImageBackgroundRemove(_) => &["mode", "output"],
+        AiccCall::VisionOcr(_) => &[
+            "level",
+            "language_hints",
+            "return_layout",
+            "return_artifacts",
+        ],
+        AiccCall::VisionCaption(_) => &["style", "language", "n"],
+        AiccCall::VisionDetect(_) => &["classes", "score_threshold", "bbox_spec"],
+        AiccCall::VisionSegment(_) => &["mask_format", "return_bitmap_mask"],
+        AiccCall::AudioTextToSpeech(_) => &["voice", "speed", "output"],
+        AiccCall::AudioSpeechRecognition(_) => {
+            &["language", "timestamps", "diarization", "output_formats"]
+        }
+        AiccCall::AudioCaption(_) => &["time_range", "style", "language", "n", "return_segments"],
+        AiccCall::AudioMusic(_) => &[
+            "duration_seconds",
+            "instrumental",
+            "lyrics",
+            "seed",
+            "output",
+        ],
+        AiccCall::AudioEnhance(_) => &["strength", "return_stems"],
+        // The video plan maps these requests field by field, so provider
+        // rules never see (or rewrite) their content.
+        AiccCall::VideoGenerate(_) | AiccCall::VideoEdit(_) => &[],
+        AiccCall::VideoExtend(_) => &["continuation_handle", "duration_seconds", "resolution"],
+        AiccCall::VideoUpscale(_) => &["denoise", "sharpen", "output"],
+        AiccCall::ComputerUse(_) => &[],
+        AiccCall::RouteResolve(_)
+        | AiccCall::HelperLlmChat(_)
+        | AiccCall::HelperTextToImage(_)
+        | AiccCall::HelperVideoGenerate(_) => {
+            return Err(CallLoweringError::UnsupportedCanonicalCall(
+                call.method().into(),
+            ));
+        }
+    })
+}
+
+fn api_type_name(api_type: ApiType) -> &'static str {
+    match api_type {
+        ApiType::Llm => "llm",
+        ApiType::EmbeddingText => "embedding.text",
+        ApiType::EmbeddingMultimodal => "embedding.multimodal",
+        ApiType::Rerank => "rerank",
+        ApiType::Decision => "decision",
+        ApiType::ImageTextToImage => "image.txt2img",
+        ApiType::ImageImageToImage => "image.img2img",
+        ApiType::ImageInpaint => "image.inpaint",
+        ApiType::ImageUpscale => "image.upscale",
+        ApiType::ImageBackgroundRemove => "image.bg_remove",
+        ApiType::VisionOcr => "vision.ocr",
+        ApiType::VisionCaption => "vision.caption",
+        ApiType::VisionDetect => "vision.detect",
+        ApiType::VisionSegment => "vision.segment",
+        ApiType::AudioTextToSpeech => "audio.tts",
+        ApiType::AudioSpeechRecognition => "audio.asr",
+        ApiType::AudioCaption => "audio.caption",
+        ApiType::AudioMusic => "audio.music",
+        ApiType::AudioEnhance => "audio.enhance",
+        ApiType::VideoGenerate => "video.generate",
+        ApiType::VideoEdit => "video.edit",
+        ApiType::VideoExtend => "video.extend",
+        ApiType::VideoUpscale => "video.upscale",
+        ApiType::AgentComputerUse => "agent.computer_use",
+    }
+}
+
+fn merge_user_options(target: &mut Value, canonical: &Value, keys: &[&str]) {
+    let (Some(target), Some(canonical)) = (target.as_object_mut(), canonical.as_object()) else {
+        return;
+    };
+    for key in keys {
+        if let Some(value) = canonical.get(*key) {
+            match target.get_mut(*key) {
+                Some(existing) if existing.is_object() && value.is_object() => {
+                    merge_overwrite(existing, value);
+                }
+                _ => {
+                    target.insert((*key).into(), value.clone());
+                }
+            }
+        }
+    }
+}
+
+fn apply_canonical_mappings(
+    canonical: &mut Value,
+    normalized: &mut Value,
+    mappings: &BTreeMap<String, CanonicalFieldMapping>,
+) -> Result<BTreeMap<String, Value>, CallLoweringError> {
+    let mut provider_options = BTreeMap::new();
+    for (pointer, mapping) in mappings {
+        let (resolved, strict) = match canonical.pointer(pointer).cloned() {
+            Some(value) => {
+                let requirement = inferred_canonical_requirement(value);
+                let strict = requirement.strict;
+                (resolve_canonical_field(Some(mapping), &requirement), strict)
+            }
+            None => (resolve_missing_canonical_field(mapping), false),
+        };
+        if resolved.quality == CanonicalMatchQuality::Unsupported
+            || (strict && resolved.quality < CanonicalMatchQuality::Fuzzy)
+        {
+            return Err(CallLoweringError::InvalidCanonicalRequest(format!(
+                "canonical field `{pointer}` cannot be mapped for the selected model"
+            )));
+        }
+        if resolved.omit {
+            if canonical.pointer(pointer).is_some() {
+                remove_pointer(canonical, pointer)?;
+            }
+            continue;
+        }
+        let Some(resolution) = resolved.resolution else {
+            continue;
+        };
+        set_pointer(canonical, pointer, resolution.resolved)?;
+        provider_options.extend(resolution.provider_options.clone());
+        merge_overwrite(
+            normalized,
+            &Value::Object(resolution.provider_options.into_iter().collect()),
+        );
+    }
+    Ok(provider_options)
+}
+
+fn set_pointer(
+    document: &mut Value,
+    pointer: &str,
+    replacement: Value,
+) -> Result<(), CallLoweringError> {
+    if document.pointer(pointer).is_some() {
+        return replace_pointer(document, pointer, replacement);
+    }
+    let Some((parent_pointer, token)) = pointer.rsplit_once('/') else {
+        return Err(CallLoweringError::InvalidRule(format!(
+            "canonical field pointer `{pointer}` is invalid"
+        )));
+    };
+    let token = token.replace("~1", "/").replace("~0", "~");
+    let parent = document.pointer_mut(parent_pointer).ok_or_else(|| {
+        CallLoweringError::InvalidRule(format!(
+            "canonical field pointer `{pointer}` has a missing parent"
+        ))
+    })?;
+    let parent = parent.as_object_mut().ok_or_else(|| {
+        CallLoweringError::InvalidRule(format!(
+            "canonical field pointer `{pointer}` does not target an object member"
+        ))
+    })?;
+    parent.insert(token, replacement);
+    Ok(())
+}
+
+fn inferred_canonical_requirement(value: Value) -> CanonicalFieldRequirement {
+    CanonicalFieldRequirement::new(value)
+}
+
+fn replace_pointer(
+    document: &mut Value,
+    pointer: &str,
+    replacement: Value,
+) -> Result<(), CallLoweringError> {
+    if pointer.is_empty() {
+        *document = replacement;
+        return Ok(());
+    }
+    let target = document.pointer_mut(pointer).ok_or_else(|| {
+        CallLoweringError::InvalidRule(format!("canonical field pointer `{pointer}` is invalid"))
+    })?;
+    *target = replacement;
+    Ok(())
+}
+
+fn merge_overwrite(target: &mut Value, overlay: &Value) {
+    match (target, overlay) {
+        (Value::Object(target), Value::Object(overlay)) => {
+            for (key, value) in overlay {
+                match target.get_mut(key) {
+                    Some(existing) if existing.is_object() && value.is_object() => {
+                        merge_overwrite(existing, value);
+                    }
+                    _ => {
+                        target.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (target, overlay) => *target = overlay.clone(),
+    }
+}
+
+fn fill_defaults(target: &mut Value, defaults: &Value) {
+    if let (Value::Object(target), Value::Object(defaults)) = (target, defaults) {
+        for (key, value) in defaults {
+            match target.get_mut(key) {
+                Some(existing) if existing.is_object() && value.is_object() => {
+                    fill_defaults(existing, value);
+                }
+                Some(_) => {}
+                None => {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Gives protocols that require an output cap a value when neither the caller
+/// nor the provider rules chose one, never above what the model can emit.
+fn fill_default_max_output_tokens(
+    normalized: &mut Value,
+    option_keys: &[&str],
+    default: u64,
+    model_limit: Option<u64>,
+) {
+    if !option_keys.contains(&"max_output_tokens") {
+        return;
+    }
+    let Some(parameters) = normalized.as_object_mut() else {
+        return;
+    };
+    let value = model_limit
+        .filter(|limit| *limit > 0)
+        .map_or(default, |limit| default.min(limit));
+    parameters
+        .entry("max_output_tokens")
+        .or_insert_with(|| Value::from(value));
+}
+
+fn apply_execution_mode(
+    normalized: &mut Value,
+    execution_mode: ExecutionMode,
+) -> Result<(), CallLoweringError> {
+    let parameters = normalized.as_object_mut().ok_or_else(|| {
+        CallLoweringError::InvalidRule("normalized options must be an object".into())
+    })?;
+    parameters.remove("stream");
+    if execution_mode == ExecutionMode::Stream {
+        parameters.insert("stream".into(), Value::Bool(true));
+    }
+    Ok(())
+}
+
+fn remove_pointer(value: &mut Value, pointer: &str) -> Result<(), CallLoweringError> {
+    if pointer.is_empty() || !pointer.starts_with('/') {
+        return Err(CallLoweringError::InvalidRule(format!(
+            "invalid normalized JSON Pointer `{pointer}`"
+        )));
+    }
+    let mut parts = pointer[1..]
+        .split('/')
+        .map(unescape_pointer)
+        .collect::<Result<Vec<_>, _>>()?;
+    let last = parts
+        .pop()
+        .ok_or_else(|| CallLoweringError::InvalidRule("empty remove pointer".into()))?;
+    let mut parent = value;
+    for part in parts {
+        parent = match parent {
+            Value::Object(object) => match object.get_mut(&part) {
+                Some(value) => value,
+                None => return Ok(()),
+            },
+            Value::Array(array) => {
+                match part
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| array.get_mut(index))
+                {
+                    Some(value) => value,
+                    None => return Ok(()),
+                }
+            }
+            _ => return Ok(()),
+        };
+    }
+    match parent {
+        Value::Object(object) => {
+            object.remove(&last);
+        }
+        Value::Array(array) => {
+            if let Ok(index) = last.parse::<usize>() {
+                if index < array.len() {
+                    array.remove(index);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn unescape_pointer(value: &str) -> Result<String, CallLoweringError> {
+    let mut output = String::new();
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        if character != '~' {
+            output.push(character);
+            continue;
+        }
+        match chars.next() {
+            Some('0') => output.push('~'),
+            Some('1') => output.push('/'),
+            _ => {
+                return Err(CallLoweringError::InvalidRule(
+                    "invalid JSON Pointer escape".into(),
+                ));
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn request_match_context(api_type: &str, operation: &str, normalized: &Value) -> MatchContext {
+    let mut context = MatchContext::from([
+        ("api_type".into(), Value::String(api_type.into())),
+        ("operation".into(), Value::String(operation.into())),
+    ]);
+    flatten_match_dimensions(normalized, "", &mut context);
+    context
+}
+
+fn flatten_match_dimensions(value: &Value, pointer: &str, context: &mut MatchContext) {
+    if !pointer.is_empty() {
+        context.insert(pointer.into(), value.clone());
+    }
+    match value {
+        Value::Object(object) => {
+            for (key, value) in object {
+                flatten_match_dimensions(
+                    value,
+                    &format!("{pointer}/{}", escape_pointer(key)),
+                    context,
+                );
+            }
+        }
+        Value::Array(array) => {
+            for (index, value) in array.iter().enumerate() {
+                flatten_match_dimensions(value, &format!("{pointer}/{index}"), context);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn escape_pointer(value: &str) -> String {
+    value.replace('~', "~0").replace('/', "~1")
+}
+
+fn rewrite_canonical_options(
+    canonical: &Value,
+    normalized: &Value,
+    keys: &[&str],
+) -> Result<Value, CallLoweringError> {
+    let mut rewritten = canonical.clone();
+    let object = rewritten.as_object_mut().ok_or_else(|| {
+        CallLoweringError::InvalidCanonicalRequest("request must serialize as an object".into())
+    })?;
+    let normalized = normalized.as_object().ok_or_else(|| {
+        CallLoweringError::InvalidRule("normalized options must be an object".into())
+    })?;
+    for key in keys {
+        object.remove(*key);
+        if let Some(value) = normalized.get(*key) {
+            object.insert((*key).into(), value.clone());
+        }
+    }
+    Ok(rewritten)
+}
+
+fn provider_parameters(
+    normalized: &Value,
+    canonical_keys: &[&str],
+    canonical_provider_options: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    let mut parameters = normalized
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| !canonical_keys.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect::<BTreeMap<_, _>>();
+    parameters.extend(canonical_provider_options.clone());
+    parameters
+}
+
+pub(crate) fn collect_resource_requirements(value: &Value) -> Vec<ResourceRequirement> {
+    fn visit(value: &Value, pointer: &str, output: &mut Vec<ResourceRequirement>) {
+        if value.get("kind").and_then(Value::as_str).is_some() {
+            if let Ok(resource) = serde_json::from_value::<ResourceRef>(value.clone()) {
+                output.push(ResourceRequirement {
+                    request_pointer: pointer.into(),
+                    resource,
+                });
+                return;
+            }
+        }
+        match value {
+            Value::Object(object) => {
+                for (key, value) in object {
+                    visit(value, &format!("{pointer}/{}", escape_pointer(key)), output);
+                }
+            }
+            Value::Array(array) => {
+                for (index, value) in array.iter().enumerate() {
+                    visit(value, &format!("{pointer}/{index}"), output);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut output = Vec::new();
+    visit(value, "", &mut output);
+    output
+}
+
+/// The first price rule of an inventory price that matches the request.
+pub(crate) fn matched_rule_amount(pricing: &Pricing, context: &MatchContext) -> Option<f64> {
+    pricing.rules.iter().find_map(|rule| {
+        crate::matching::CompiledMatchRule::compile(
+            rule.when.clone(),
+            &crate::matching::PRICING_RULE_MATCH_SCHEMA,
+        )
+        .ok()?
+        .matches(context)
+        .then_some(rule.amount)
+    })
+}
+
+/// The inventory price the caller pinned, else only the route's estimate.
+fn resolve_pricing(target: Option<ResolvedPricing>, estimated_cost: Option<Money>) -> ResolvedPricing {
+    target.unwrap_or(ResolvedPricing {
+        source: PricingSource::RouteEstimate,
+        pricing: None,
+        matched_amount: None,
+        estimated_cost,
+        basis: None,
+    })
+}
+
+#[cfg(test)]
+mod tests;

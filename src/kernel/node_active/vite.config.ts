@@ -14,11 +14,14 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: "index.html",
-      }
+      },
+      // One script: nothing may be left to load after activation closes the port.
+      output: { inlineDynamicImports: true },
     }
 
   },
   resolve: {
+    dedupe: ["react"],
     alias: {
       "@": resolve(__dirname, "src"),
     }

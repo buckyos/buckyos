@@ -8,13 +8,14 @@ mod meta_compaction;
 use buckyos_api::{
     BuckyOSRuntime, BuckyOSRuntimeType, KLOG_CLUSTER_ADMIN_PORT, KLOG_CLUSTER_INTER_PORT,
     KLOG_CLUSTER_RAFT_PORT, KLOG_SERVICE_PORT, KLOG_SERVICE_UNIQUE_ID,
-    derive_klog_node_id_from_device, get_session_token_env_key, init_buckyos_api_runtime,
+    derive_klog_node_id_from_device, get_service_session_token_env_key, init_buckyos_api_runtime,
     set_buckyos_api_runtime,
 };
 use cluster::{initialize_cluster_if_needed, spawn_auto_join_task};
 use config::{
-    BuckyosKlogConfig, KLogClusterConfigPatch, KLogClusterNetworkConfigPatch, KLogJoinConfigPatch,
-    KLogJoinTargetRole, KLogNetworkConfigPatch, KLogRuntimeConfig, KLogRuntimeConfigSource,
+    KLogClusterConfigPatch, KLogClusterNetworkConfigPatch, KLogJoinConfigPatch,
+    KLogJoinTargetRole, KLogNetworkConfigPatch, KLogRuntimeConfig, KLogRuntimeConfigPatch,
+    KLogRuntimeConfigSource,
 };
 use klog::logs::RocksDbLogStorage;
 use klog::network::{KNetworkFactory, KNetworkServer};
@@ -36,7 +37,7 @@ use std::time::Duration;
 async fn main() {
     init_logging();
 
-    let (mut cfg, source, runtime) = match load_runtime_config().await {
+    let (cfg, source, runtime) = match load_runtime_config().await {
         Ok(result) => result,
         Err(e) => {
             error!("Failed to load runtime config: {}", e);
@@ -45,17 +46,13 @@ async fn main() {
     };
     info!("klog runtime config source: {}", source);
 
-    if let Err(e) = init_buckyos_runtime_if_needed(&mut cfg, runtime).await {
-        if should_retry_buckyos_runtime_init(e.as_str()) {
-            warn!(
-                "BuckyOS runtime integration is not ready yet; klog core will start and runtime init will retry in background: {}",
-                e
-            );
-            spawn_buckyos_runtime_init_retry(cfg.clone());
-        } else {
-            error!("Failed to initialize BuckyOS runtime integration: {}", e);
-            std::process::exit(1);
-        }
+    let runtime_init = match runtime {
+        Some(runtime) => register_buckyos_runtime(&cfg, runtime).await,
+        None => start_buckyos_runtime_init(&cfg),
+    };
+    if let Err(e) = runtime_init {
+        error!("Failed to initialize BuckyOS runtime integration: {}", e);
+        std::process::exit(1);
     }
 
     if let Err(e) = run(cfg).await {
@@ -75,7 +72,7 @@ async fn load_runtime_config() -> Result<
     match KLogRuntimeConfig::load() {
         Ok((cfg, source)) => Ok((cfg, source, None)),
         Err(err) => {
-            let session_token_env_key = get_session_token_env_key(KLOG_SERVICE_UNIQUE_ID, false);
+            let session_token_env_key = get_service_session_token_env_key(KLOG_SERVICE_UNIQUE_ID);
             if env::var_os(&session_token_env_key).is_none() || is_explicit_klog_config_requested()
             {
                 return Err(err);
@@ -93,7 +90,7 @@ async fn load_runtime_config() -> Result<
 }
 
 fn is_explicit_klog_config_requested() -> bool {
-    let session_token_env_key = get_session_token_env_key(KLOG_SERVICE_UNIQUE_ID, false);
+    let session_token_env_key = get_service_session_token_env_key(KLOG_SERVICE_UNIQUE_ID);
     env::vars_os().any(|(key, _)| {
         let key = key.to_string_lossy();
         key.starts_with("KLOG_") && key.as_ref() != session_token_env_key
@@ -130,7 +127,7 @@ async fn load_runtime_config_from_buckyos(
     runtime: &BuckyOSRuntime,
 ) -> Result<(KLogRuntimeConfig, KLogRuntimeConfigSource), String> {
     let mut patch = match runtime.get_my_settings().await {
-        Ok(settings) => serde_json::from_value::<BuckyosKlogConfig>(settings).map_err(|e| {
+        Ok(settings) => serde_json::from_value::<KLogRuntimeConfigPatch>(settings).map_err(|e| {
             format!(
                 "Failed to parse services/{}/settings as klog runtime patch: {}",
                 KLOG_SERVICE_UNIQUE_ID, e
@@ -141,15 +138,18 @@ async fn load_runtime_config_from_buckyos(
                 "services/{}/settings is unavailable; use runtime-derived klog defaults: {}",
                 KLOG_SERVICE_UNIQUE_ID, err
             );
-            BuckyosKlogConfig::default()
+            KLogRuntimeConfigPatch::default()
         }
     };
     apply_buckyos_runtime_defaults(&mut patch, runtime)?;
-    KLogRuntimeConfig::load_from_buckyos(&patch)
+    Ok((
+        KLogRuntimeConfig::from_patch(patch)?,
+        KLogRuntimeConfigSource::Buckyos,
+    ))
 }
 
 fn apply_buckyos_runtime_defaults(
-    patch: &mut BuckyosKlogConfig,
+    patch: &mut KLogRuntimeConfigPatch,
     runtime: &BuckyOSRuntime,
 ) -> Result<(), String> {
     let device = runtime.device_config.as_ref().ok_or_else(|| {
@@ -177,18 +177,6 @@ fn apply_buckyos_runtime_defaults(
 
     if patch.node_id.is_none() {
         patch.node_id = Some(derive_klog_node_id_from_device(device));
-    }
-
-    let storage = patch
-        .storage
-        .get_or_insert_with(config::KLogStorageConfigPatch::default);
-    if storage.data_dir.is_none() {
-        storage.data_dir = Some(runtime.get_data_folder().map_err(|e| {
-            format!(
-                "Failed to resolve BuckyOS runtime data dir for {}: {}",
-                KLOG_SERVICE_UNIQUE_ID, e
-            )
-        })?);
     }
 
     let network = patch
@@ -299,7 +287,13 @@ fn buckyos_runtime_ood_names(
             KLOG_SERVICE_UNIQUE_ID
         )
     })?;
-    let ood_names: Vec<String> = zone_config
+    let zone_document = zone_config.zone_document().map_err(|e| {
+        format!(
+            "Invalid zone document while deriving BuckyOS runtime config for {}: {}",
+            KLOG_SERVICE_UNIQUE_ID, e
+        )
+    })?;
+    let ood_names: Vec<String> = zone_document
         .oods
         .iter()
         .filter(|ood| ood.node_type.is_ood())
@@ -359,11 +353,11 @@ fn normalize_gateway_route_prefix(prefix: &str) -> String {
     format!("/{trimmed}")
 }
 
-async fn init_buckyos_runtime_if_needed(
-    cfg: &mut KLogRuntimeConfig,
-    runtime: Option<BuckyOSRuntime>,
-) -> Result<(), String> {
-    let session_token_env_key = get_session_token_env_key(KLOG_SERVICE_UNIQUE_ID, false);
+/// With explicit env/file config klog never waits for the BuckyOS runtime: login needs
+/// system_config, and system_config may itself be stored in this klog cluster. The raft core
+/// starts first and the runtime is attached in the background.
+fn start_buckyos_runtime_init(cfg: &KLogRuntimeConfig) -> Result<(), String> {
+    let session_token_env_key = get_service_session_token_env_key(KLOG_SERVICE_UNIQUE_ID);
     if env::var_os(&session_token_env_key).is_none() {
         info!(
             "BuckyOS runtime integration disabled because env {} is not set; running in standalone mode",
@@ -371,29 +365,56 @@ async fn init_buckyos_runtime_if_needed(
         );
         return Ok(());
     }
+    buckyos_runtime_rpc_port(cfg)?;
 
+    let cfg = cfg.clone();
+    tokio::task::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(5));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            timer.tick().await;
+            let runtime = match init_logged_in_buckyos_runtime().await {
+                Ok(runtime) => runtime,
+                Err(err) => {
+                    warn!(
+                        "BuckyOS runtime init for {} failed, retry: {}",
+                        KLOG_SERVICE_UNIQUE_ID, err
+                    );
+                    continue;
+                }
+            };
+            if let Err(err) = register_buckyos_runtime(&cfg, runtime).await {
+                error!(
+                    "BuckyOS runtime integration for {} is off: {}",
+                    KLOG_SERVICE_UNIQUE_ID, err
+                );
+            }
+            break;
+        }
+    });
+    Ok(())
+}
+
+fn buckyos_runtime_rpc_port(cfg: &KLogRuntimeConfig) -> Result<u16, String> {
     if !cfg.enable_rpc_server {
-        let msg = format!(
-            "Invalid config for BuckyOS runtime: enable_rpc_server=false is not allowed when {} is set",
-            session_token_env_key
-        );
-        error!("{}", msg);
-        return Err(msg);
+        return Err(format!(
+            "Invalid config for BuckyOS runtime: enable_rpc_server=false is not allowed for {}",
+            KLOG_SERVICE_UNIQUE_ID
+        ));
     }
-
-    let rpc_port = parse_port_from_addr(&cfg.rpc_listen_addr).ok_or_else(|| {
-        let msg = format!(
+    parse_port_from_addr(&cfg.rpc_listen_addr).ok_or_else(|| {
+        format!(
             "Invalid rpc_listen_addr for BuckyOS runtime integration: {}",
             cfg.rpc_listen_addr
-        );
-        error!("{}", msg);
-        msg
-    })?;
+        )
+    })
+}
 
-    let runtime = match runtime {
-        Some(runtime) => runtime,
-        None => init_logged_in_buckyos_runtime().await?,
-    };
+async fn register_buckyos_runtime(
+    cfg: &KLogRuntimeConfig,
+    runtime: BuckyOSRuntime,
+) -> Result<(), String> {
+    let rpc_port = buckyos_runtime_rpc_port(cfg)?;
     validate_buckyos_cluster_transport_identity(
         cfg.cluster_network.mode,
         cfg.advertise_node_name.as_deref(),
@@ -408,32 +429,11 @@ async fn init_buckyos_runtime_if_needed(
             .map(|device| device.id.to_string()),
     )?;
     runtime.set_main_service_port(rpc_port).await;
-
-    let runtime_data_dir = runtime.get_data_folder().map_err(|e| {
-        let msg = format!(
-            "Failed to resolve BuckyOS data dir for {}: {}",
-            KLOG_SERVICE_UNIQUE_ID, e
-        );
-        error!("{}", msg);
-        msg
-    })?;
-
-    if cfg.data_dir != runtime_data_dir {
-        info!(
-            "Overriding klog data dir with BuckyOS runtime data dir: old={}, new={}",
-            cfg.data_dir.display(),
-            runtime_data_dir.display()
-        );
-        cfg.data_dir = runtime_data_dir;
-    }
-
     set_buckyos_api_runtime(runtime).map_err(|e| {
-        let msg = format!(
+        format!(
             "Failed to register BuckyOS runtime for {}: {}",
             KLOG_SERVICE_UNIQUE_ID, e
-        );
-        error!("{}", msg);
-        msg
+        )
     })?;
 
     info!(
@@ -442,108 +442,13 @@ async fn init_buckyos_runtime_if_needed(
         rpc_port,
         cfg.data_dir.display()
     );
-
     if rpc_port != KLOG_SERVICE_PORT {
         warn!(
             "klog-service is running with a non-default rpc port: configured={}, default={}",
             rpc_port, KLOG_SERVICE_PORT
         );
     }
-
     Ok(())
-}
-
-fn should_retry_buckyos_runtime_init(error: &str) -> bool {
-    error.contains("get boot config")
-        || error.contains("error sending request")
-        || error.contains("Service not valid")
-        || error.contains("LeaderUnavailable")
-}
-
-fn spawn_buckyos_runtime_init_retry(cfg: KLogRuntimeConfig) {
-    let Some(rpc_port) = parse_port_from_addr(&cfg.rpc_listen_addr) else {
-        warn!(
-            "skip BuckyOS runtime init retry because rpc_listen_addr is invalid: {}",
-            cfg.rpc_listen_addr
-        );
-        return;
-    };
-    let transport_mode = cfg.cluster_network.mode;
-    let advertise_node_name = cfg.advertise_node_name.clone();
-    let advertise_device_id = cfg.advertise_device_id.clone();
-    let data_dir = cfg.data_dir.clone();
-
-    tokio::task::spawn(async move {
-        let mut timer = tokio::time::interval(Duration::from_secs(5));
-        loop {
-            timer.tick().await;
-
-            let runtime = match init_logged_in_buckyos_runtime().await {
-                Ok(runtime) => runtime,
-                Err(err) => {
-                    warn!(
-                        "BuckyOS runtime init retry for {} failed: {}",
-                        KLOG_SERVICE_UNIQUE_ID, err
-                    );
-                    continue;
-                }
-            };
-
-            if let Err(err) = validate_buckyos_cluster_transport_identity(
-                transport_mode,
-                advertise_node_name.as_deref(),
-                advertise_device_id.as_deref(),
-                runtime
-                    .device_config
-                    .as_ref()
-                    .map(|device| device.name.as_str()),
-                runtime
-                    .device_config
-                    .as_ref()
-                    .map(|device| device.id.to_string()),
-            ) {
-                error!(
-                    "BuckyOS runtime init retry for {} failed identity validation: {}",
-                    KLOG_SERVICE_UNIQUE_ID, err
-                );
-                break;
-            }
-
-            runtime.set_main_service_port(rpc_port).await;
-            match runtime.get_data_folder() {
-                Ok(runtime_data_dir) if runtime_data_dir != data_dir => {
-                    warn!(
-                        "BuckyOS runtime data dir differs after klog startup; keep current data dir={}, runtime data dir={}",
-                        data_dir.display(),
-                        runtime_data_dir.display()
-                    );
-                }
-                Err(err) => {
-                    warn!(
-                        "BuckyOS runtime init retry could not resolve data dir for {}: {}",
-                        KLOG_SERVICE_UNIQUE_ID, err
-                    );
-                }
-                _ => {}
-            }
-
-            match set_buckyos_api_runtime(runtime) {
-                Ok(()) => {
-                    info!(
-                        "BuckyOS runtime integration enabled after retry: service_name={}, service_port={}",
-                        KLOG_SERVICE_UNIQUE_ID, rpc_port
-                    );
-                }
-                Err(err) => {
-                    warn!(
-                        "BuckyOS runtime integration retry finished but runtime was already registered: {}",
-                        err
-                    );
-                }
-            }
-            break;
-        }
-    });
 }
 
 fn parse_port_from_addr(addr: &str) -> Option<u16> {
@@ -705,23 +610,6 @@ mod tests {
         .expect_err("mismatched advertise_device_id should be rejected");
         assert!(err.contains("advertise_device_id(BuckyOS device id)=did:dev:replacement"));
         assert!(err.contains("runtime_device_id=did:dev:ood1"));
-    }
-
-    #[test]
-    fn retry_buckyos_runtime_init_for_boot_dependency_errors() {
-        assert!(should_retry_buckyos_runtime_init(
-            "Failed to login BuckyOS runtime for klog-service: get boot config failed"
-        ));
-        assert!(should_retry_buckyos_runtime_init(
-            "Failed due to reason: error sending request for url (http://127.0.0.1:3200)"
-        ));
-    }
-
-    #[test]
-    fn do_not_retry_buckyos_runtime_init_for_bad_token() {
-        assert!(!should_retry_buckyos_runtime_init(
-            "Failed to decode session token: parts.len != 3"
-        ));
     }
 }
 

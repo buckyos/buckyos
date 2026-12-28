@@ -1,70 +1,195 @@
-use ::kRPC::{RPCSessionToken, RPCSessionTokenType};
 use anyhow::{anyhow, Result};
 use buckyos_api::msg_queue::{
     generate_kmsg_service_doc, KMSG_SERVICE_MAIN_PORT, KMSG_SERVICE_UNIQUE_ID,
 };
 use buckyos_api::{
-    default_klog_buckyos_settings, generate_aicc_service_doc, generate_control_panel_service_doc,
-    generate_klog_service_doc, generate_msg_center_service_doc, generate_opendan_service_doc,
-    generate_repo_service_doc, generate_scheduler_service_doc, generate_smb_service_doc,
+    generate_aicc_service_doc, generate_aiworkspace_doc, generate_control_panel_service_doc,
+    default_klog_buckyos_settings, generate_homestation_doc, generate_klog_service_doc,
+    generate_msg_center_service_doc, generate_nfs_server_doc, generate_repo_service_doc, generate_scheduler_service_doc,
     generate_task_manager_service_doc, generate_verify_hub_service_doc,
-    generate_workflow_service_doc, AppDoc, AppServiceSpec, AppType, GatewaySettings,
-    GatewayShortcut, KernelServiceSpec, NodeConfig, NodeState, SelectorType, ServiceExposeConfig,
-    ServiceInfo, ServiceInstallConfig, ServiceInstanceReportInfo, ServiceInstanceState,
-    ServiceNode, ServiceState, SubPkgDesc, UserContactSettings, UserSettings, UserState,
-    UserTunnelBinding, UserType, OPENDAN_SERVICE_PORT, OPENDAN_SERVICE_UNIQUE_ID,
-    SCHEDULER_SERVICE_UNIQUE_ID, VERIFY_HUB_UNIQUE_ID,
+    generate_workflow_service_doc, AppDoc, AppRegistry, BuckyOSDevConfig, BuckyOSInfo,
+    DomainHosting, KernelServiceSpec, MsgCenterSettings, NodeConfig, NodeState, ShortcutTarget,
+    ServiceEndpointConfig, ServiceExposeConfig, ServiceExposeRouteConfig, ServiceProtocol,
+    ServiceSpecConfig, ServiceState, SubPkgDesc, UserPrivateProfile, UserProfile, UserSettings,
+    TelegramGatewayMode, TelegramGatewaySettings, TelegramTunnelSettings, UserState, UserType,
+    ZoneConfig, ZoneGatewaySettings, APP_REGISTRY_KEY, BUCKYOS_DEV_CONFIG_KEY, BUCKYOS_INFO_KEY,
+    DOMAIN_HOSTING_KEY, SCHEDULER_SERVICE_UNIQUE_ID, START_CONFIG_DOMAIN_HOSTING,
+    VERIFY_HUB_UNIQUE_ID, ZONE_OWNER_USER_ID_KEY,
 };
 use buckyos_api::{
-    AICC_SERVICE_SERVICE_PORT, AICC_SERVICE_UNIQUE_ID, CONTROL_PANEL_SERVICE_PORT,
-    CONTROL_PANEL_SERVICE_UNIQUE_ID, KLOG_CLUSTER_ADMIN_PORT, KLOG_CLUSTER_ADMIN_SERVICE_NAME,
+    AiWorkspaceSettings, HomeStationSettings, NfsServerSettings, AICC_SERVICE_SERVICE_PORT,
+    AICC_SERVICE_UNIQUE_ID, AIWORKSPACE_SERVICE_PORT, AIWORKSPACE_UNIQUE_ID,
+    CONTROL_PANEL_SERVICE_PORT, CONTROL_PANEL_SERVICE_UNIQUE_ID, HOMESTATION_SERVICE_PORT,
+    HOMESTATION_UNIQUE_ID, KLOG_CLUSTER_ADMIN_PORT, KLOG_CLUSTER_ADMIN_SERVICE_NAME,
     KLOG_CLUSTER_INTER_PORT, KLOG_CLUSTER_INTER_SERVICE_NAME, KLOG_CLUSTER_RAFT_PORT,
-    KLOG_CLUSTER_RAFT_SERVICE_NAME, KLOG_SERVICE_PORT, KLOG_SERVICE_UNIQUE_ID,
-    MSG_CENTER_SERVICE_PORT, MSG_CENTER_SERVICE_UNIQUE_ID, REPO_SERVICE_UNIQUE_ID,
-    SMB_SERVICE_UNIQUE_ID, TASK_MANAGER_SERVICE_PORT, TASK_MANAGER_SERVICE_UNIQUE_ID,
-    WORKFLOW_SERVICE_PORT, WORKFLOW_SERVICE_UNIQUE_ID,
+    KLOG_CLUSTER_RAFT_SERVICE_NAME, KLOG_SERVICE_PORT, KLOG_SERVICE_UNIQUE_ID, MSG_CENTER_SERVICE_PORT, MSG_CENTER_SERVICE_UNIQUE_ID,
+    NFS_SERVER_SERVICE_PORT, NFS_SERVER_UNIQUE_ID, REPO_SERVICE_UNIQUE_ID,
+    TASK_MANAGER_SERVICE_PORT,
+    TASK_MANAGER_SERVICE_UNIQUE_ID, WORKFLOW_SERVICE_PORT, WORKFLOW_SERVICE_UNIQUE_ID,
 };
-use buckyos_kit::{buckyos_get_unix_timestamp, get_buckyos_system_etc_dir};
+use buckyos_kit::{
+    buckyos_get_unix_timestamp, get_channel, get_target, get_version,
+};
 use jsonwebtoken::jwk::Jwk;
-use log::{debug, info, warn};
-use name_lib::{
-    generate_ed25519_key_pair, load_private_key, AgentDocument, OwnerConfig, VerifyHubInfo,
-    ZoneBootConfig, ZoneConfig, DID,
-};
+use log::info;
+use name_lib::{OwnerDocument, VerifyHubInfo};
 use package_lib::PackageId;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::TryFrom;
+use url::Url;
 
-const DEFAULT_OOD_ID: &str = "ood1";
-const DEFAULT_SN_AI_PROVIDER_MODELS: &[&str] =
-    &["gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.4-pro"];
-const DEFAULT_SN_AI_PROVIDER_IMAGE_MODELS: &[&str] = &["dall-e-3", "dall-e-2"];
-const SN_AI_PROVIDER_MODELS_API: &str = "https://sn.buckyos.ai/api/v1/ai/models";
-const SN_AI_PROVIDER_RESPONSES_API: &str = "https://sn.buckyos.ai/api/v1/ai/";
+const DEFAULT_PROVIDER_TIMEOUT_MS: u64 = 600_000;
+const MANAGED_SN_PROVIDER_INSTANCE_NAME: &str = "sn-ai-provider-default";
+const MANAGED_SN_DEVICE_TOKEN_REF: &str = "runtime://device-jwt";
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-pub struct AIProviderConfigSummary {
-    #[serde(default)]
-    pub openai_api_token: String,
-    #[serde(default)]
-    pub claude_api_token: String,
-    #[serde(default)]
-    pub google_api_token: String,
-    #[serde(default)]
-    pub openrouter_api_token: String,
-    #[serde(default)]
-    pub glm_api_token: String,
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) struct SnAiProviderEndpoints {
+    pub login_url: String,
+    pub responses_url: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-pub struct JarvisMsgTunnelConfigSummary {
-    #[serde(default)]
-    pub telegram_bot_api_token: String,
-    #[serde(default)]
-    pub telegram_account_id: String,
+pub(crate) fn derive_sn_ai_provider_endpoints(
+    zone_sn: Option<&str>,
+) -> Result<SnAiProviderEndpoints> {
+    let zone_sn = zone_sn
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| anyhow!("ZoneDocument.sn is required for the SN AI provider"))?;
+    let normalized = if zone_sn.contains("://") {
+        zone_sn.to_string()
+    } else {
+        format!("https://{zone_sn}")
+    };
+    let mut origin = Url::parse(&normalized)
+        .map_err(|err| anyhow!("invalid ZoneDocument.sn {zone_sn:?}: {err}"))?;
+    if origin.scheme() != "https" {
+        return Err(anyhow!("ZoneDocument.sn must use https"));
+    }
+    if origin.host_str().is_none() {
+        return Err(anyhow!("ZoneDocument.sn must include a host"));
+    }
+    if !origin.username().is_empty() || origin.password().is_some() {
+        return Err(anyhow!("ZoneDocument.sn must not include user info"));
+    }
+    if !matches!(origin.path(), "" | "/") || origin.query().is_some() || origin.fragment().is_some()
+    {
+        return Err(anyhow!(
+            "ZoneDocument.sn must be an HTTPS origin without path, query, or fragment"
+        ));
+    }
+
+    origin.set_path("/");
+    let login_url = origin
+        .join("api/user/login_by_device_token")
+        .map_err(|err| anyhow!("failed to derive SN user login URL: {err}"))?
+        .to_string();
+    let responses_url = origin
+        .join("api/v1/ai/")
+        .map_err(|err| anyhow!("failed to derive SN AI responses URL: {err}"))?
+        .to_string();
+    Ok(SnAiProviderEndpoints {
+        login_url,
+        responses_url,
+    })
+}
+
+pub(crate) fn reconcile_managed_sn_ai_provider(
+    current: &Value,
+    endpoints: std::result::Result<&SnAiProviderEndpoints, &anyhow::Error>,
+    user_name: Option<&str>,
+) -> Result<Option<Value>> {
+    let mut next = current.clone();
+    let Some(root) = next.as_object_mut() else {
+        return Ok(None);
+    };
+    let Some(providers) = root.get_mut("providers").and_then(Value::as_array_mut) else {
+        return Ok(None);
+    };
+    let (endpoints, user_name) = match (endpoints, user_name.map(str::trim)) {
+        (Ok(endpoints), Some(user_name)) if !user_name.is_empty() => (endpoints, user_name),
+        _ => return Ok(None),
+    };
+    let mut changed = false;
+    for provider in providers.iter_mut().filter_map(Value::as_object_mut) {
+        if provider
+            .get("provider_instance_name")
+            .and_then(Value::as_str)
+            != Some(MANAGED_SN_PROVIDER_INSTANCE_NAME)
+        {
+            continue;
+        }
+        if provider.get("enabled").and_then(Value::as_bool) == Some(false) {
+            return Ok(None);
+        }
+        if provider.get("provider_profile_id").and_then(Value::as_str) != Some("sn") {
+            return Ok(None);
+        }
+        if provider.get("base_url").and_then(Value::as_str)
+            != Some(endpoints.responses_url.as_str())
+        {
+            provider.insert(
+                "base_url".to_string(),
+                Value::String(endpoints.responses_url.clone()),
+            );
+            changed = true;
+        }
+        if provider.get("account").and_then(Value::as_str) != Some(user_name) {
+            provider.insert("account".to_string(), Value::String(user_name.to_string()));
+            changed = true;
+        }
+        let credentials = json!({
+            "device_token_ref": {
+                "runtime_ref": MANAGED_SN_DEVICE_TOKEN_REF
+            }
+        });
+        if provider.get("credentials") != Some(&credentials) {
+            provider.insert("credentials".to_string(), credentials);
+            changed = true;
+        }
+        let Some(auth) = provider.get_mut("auth").and_then(Value::as_object_mut) else {
+            return Ok(None);
+        };
+        if auth.get("mode").and_then(Value::as_str) != Some("dynamic_login")
+            || auth.get("login_profile").and_then(Value::as_str) != Some("device_jwt")
+        {
+            return Ok(None);
+        }
+        if auth.get("login_endpoint").and_then(Value::as_str) != Some(endpoints.login_url.as_str())
+        {
+            auth.insert(
+                "login_endpoint".to_string(),
+                Value::String(endpoints.login_url.clone()),
+            );
+            changed = true;
+        }
+        return Ok(changed.then_some(next));
+    }
+    Ok(None)
+}
+
+fn managed_sn_ai_provider_instance(endpoints: &SnAiProviderEndpoints, user_name: &str) -> Value {
+    json!({
+        "provider_instance_name": MANAGED_SN_PROVIDER_INSTANCE_NAME,
+        "provider_type": "cloud_api",
+        "provider_profile_id": "sn",
+        "provider_rules_id": "sn",
+        "base_url": endpoints.responses_url,
+        "credentials": {
+            "device_token_ref": {
+                "runtime_ref": MANAGED_SN_DEVICE_TOKEN_REF
+            }
+        },
+        "auth": {
+            "mode": "dynamic_login",
+            "login_profile": "device_jwt",
+            "login_endpoint": endpoints.login_url
+        },
+        "account": user_name,
+        "enabled": true,
+        "timeout_ms": DEFAULT_PROVIDER_TIMEOUT_MS,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -77,31 +202,12 @@ pub struct EnabledFeaturesSummary {
 pub struct StartConfigSummary {
     pub user_name: String,
     pub admin_password_hash: String,
-    pub public_key: Jwk,
+    pub owner_document: OwnerDocument,
     pub zone_name: String, //zone hostname
-    #[serde(default)]
-    pub sn_active_code: String,
-    #[serde(default)]
-    pub ood_jwt: Option<String>,
     #[serde(default)]
     pub enabled_features: EnabledFeaturesSummary,
     #[serde(default)]
-    pub ai_provider_config: AIProviderConfigSummary,
-    #[serde(default)]
-    pub jarvis_msg_tunnel_config: JarvisMsgTunnelConfigSummary,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct SystemInstallSettings {
-    pub pre_install_apps: HashMap<String, PreInstallAppConfig>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct PreInstallAppConfig {
-    #[serde(alias = "app-doc")]
-    pub app_doc: AppDoc,
-    #[serde(flatten)]
-    pub install_config: ServiceInstallConfig,
+    pub domain_hosting: Option<DomainHosting>,
 }
 
 pub struct SystemConfigBuilder {
@@ -114,144 +220,107 @@ impl SystemConfigBuilder {
     }
 
     pub fn add_default_accounts(&mut self, config: &StartConfigSummary) -> Result<&mut Self> {
-        let admin_contact = build_zone_user_contact_settings(config)?;
         let root_settings = UserSettings {
             user_type: UserType::Root,
             user_id: config.user_name.clone(),
-            show_name: config.user_name.clone(),
             password: config.admin_password_hash.clone(),
             state: UserState::Active,
             res_pool_id: "default".to_string(),
-            contact: None,
+            is_local: true,
+            allow_password_change: None,
+            allow_contact_edit: None,
+            groups: Vec::new(),
+            password_state: buckyos_api::PasswordState::Set,
         };
-        self.insert_json_if_absent("users/root/settings", &root_settings)?;
+        self.insert_json("users/root/settings", &root_settings)?;
 
         let admin_key = format!("users/{}/settings", config.user_name);
         let admin_settings = UserSettings {
             user_type: UserType::Admin,
             user_id: config.user_name.clone(),
-            show_name: config.user_name.clone(),
             password: config.admin_password_hash.clone(),
             state: UserState::Active,
             res_pool_id: "default".to_string(),
-            contact: admin_contact,
+            is_local: true,
+            allow_password_change: None,
+            allow_contact_edit: None,
+            groups: Vec::new(),
+            password_state: buckyos_api::PasswordState::Set,
         };
-        self.insert_json_if_absent(&admin_key, &admin_settings)?;
-        self.append_policy(&format!("g, {}, admin", config.user_name));
+        self.insert_json(&admin_key, &admin_settings)?;
+        self.insert_json_if_absent(ZONE_OWNER_USER_ID_KEY, &config.user_name)?;
+        self.append_policy(&format!("g, {}, admin", config.user_name))?;
         Ok(self)
     }
 
     pub fn add_user_doc(&mut self, config: &StartConfigSummary) -> Result<&mut Self> {
-        let user_did = DID::new("bns", &config.user_name);
-        let owner_jwk = config.public_key.clone();
-
-        let owner_config = OwnerConfig::new(
-            user_did,
-            config.user_name.clone(),
-            config.user_name.clone(),
-            owner_jwk,
-        );
+        let owner_config = config.owner_document.clone();
+        if owner_config.name != config.user_name {
+            return Err(anyhow!(
+                "OwnerDocument name {} does not match start config user {}",
+                owner_config.name,
+                config.user_name
+            ));
+        }
 
         let key = format!("users/{}/doc", config.user_name);
         self.insert_json(&key, &owner_config)?;
-        Ok(self)
-    }
 
-    pub async fn add_default_agents(&mut self, config: &StartConfigSummary) -> Result<&mut Self> {
-        //add jarvis agent as default agent
-        // agents/jarvis/doc -> agent doc
-        let zone_did = DID::from_str(&config.zone_name)?;
-        let jarvis_did = DID::new(
-            zone_did.method.as_str(),
-            format!("jarvis.{}", zone_did.id.as_str()).as_str(),
-        );
-        let owner_did = DID::new("bns", &config.user_name);
-
-        let (jarvis_private_key_pem, jarvis_public_key_jwk) = generate_ed25519_key_pair();
-        let jarvis_public_key_jwk: Jwk = serde_json::from_value(jarvis_public_key_jwk)
-            .map_err(|e| anyhow!("invalid generated jarvis public key: {}", e))?;
-
-        let mut jarvis_doc = AgentDocument::new(jarvis_did, owner_did, jarvis_public_key_jwk);
-        jarvis_doc.public_description = Some("Default built-in OpenDAN agent for BuckyOS".into());
-
-        self.insert_json("agents/jarvis/doc", &jarvis_doc)?;
-        self.entries
-            .insert("agents/jarvis/key".to_string(), jarvis_private_key_pem);
-
-        let legacy_app_spec_key = format!("users/{}/apps/jarvis/spec", config.user_name);
-        if self.entries.remove(&legacy_app_spec_key).is_some() {
-            warn!(
-                "removed conflicting legacy jarvis app spec at {} while installing default agent spec",
-                legacy_app_spec_key
-            );
-        }
-
-        let jarvis_spec_key = format!("users/{}/agents/jarvis/spec", config.user_name);
-        let jarvis_spec = build_default_jarvis_agent_spec(config)?;
-        self.insert_json(&jarvis_spec_key, &jarvis_spec)?;
-
-        // agents/jarvis/settings -> agent settings,
-        let jarvis_settings = json!({
-            "enabled": true,
-            "auto_start": true
+        let profile = UserPrivateProfile::from(UserProfile {
+            did: owner_config.id.clone(),
+            name: Some(owner_config.name.clone()),
+            display_name: Some(owner_config.display_name.clone()),
+            avatar: owner_config.avatar.clone(),
+            meta: owner_config.meta.clone(),
+            headline: None,
+            bio: None,
+            location: None,
+            organization: None,
+            title: None,
+            birthday: None,
+            tags: Vec::new(),
+            bkg_image: None,
+            links: HashMap::new(),
+            public_contacts: HashMap::new(),
+            extra: owner_config.extra_info.clone(),
         });
-        self.insert_json_if_absent("agents/jarvis/settings", &jarvis_settings)?;
+        let profile_key = format!("users/{}/profile", config.user_name);
+        self.insert_json_if_absent(&profile_key, &profile)?;
         Ok(self)
     }
 
-    pub async fn add_default_apps(&mut self, config: &StartConfigSummary) -> Result<&mut Self> {
+    pub async fn add_default_apps(&mut self, _config: &StartConfigSummary) -> Result<&mut Self> {
         let install_settings = self.entries.get("system/install_settings");
         if install_settings.is_none() {
             return Err(anyhow!("system/install_settings not found"));
         }
-        let install_settings: SystemInstallSettings =
+        let install_settings: buckyos_api::SystemInstallSettings =
             serde_json::from_str(install_settings.unwrap())?;
-        let mut app_index = 10;
-        for (app_id, pre_install_app) in install_settings.pre_install_apps.iter() {
-            let app_doc = pre_install_app.app_doc.clone();
-            if app_doc.name != *app_id {
-                return Err(anyhow!(
-                    "pre_install_apps[{}].app_doc.name={} does not match app_id",
-                    app_id,
-                    app_doc.name
-                ));
-            }
-            let app_key = format!("users/{}/apps/{}/spec", config.user_name, app_id);
-            debug!("app_key: {}", app_key);
+        let _ = install_settings;
 
-            let app_spec = AppServiceSpec {
-                app_doc,
-                app_index: app_index,
-                user_id: config.user_name.clone(),
-                enable: true,
-                expected_instance_count: 1,
-                state: ServiceState::default(),
-                install_config: pre_install_app.install_config.clone(),
-            };
-
-            self.insert_json(&app_key, &app_spec)?;
-            app_index += 1;
-        }
-
-        Ok(self)
-    }
-
-    pub fn add_device_doc(
-        &mut self,
-        ood_name: &str,
-        config: &StartConfigSummary,
-    ) -> Result<&mut Self> {
-        let ood_jwt = config
-            .ood_jwt
-            .as_ref()
-            .ok_or_else(|| anyhow!("start_config.json missing ood_jwt"))?;
-        self.entries
-            .insert(format!("devices/{}/doc", ood_name), ood_jwt.clone());
         Ok(self)
     }
 
     pub fn add_system_defaults(&mut self) -> Result<&mut Self> {
-        self.insert_json("system/system_pkgs", &json!({}))?;
+        let installed_at = buckyos_get_unix_timestamp();
+        let release_channel = get_channel().to_string();
+        let buckyos_info = BuckyOSInfo::from_runtime(
+            get_version(),
+            release_channel.as_str(),
+            get_target(),
+            installed_at,
+        );
+        buckyos_info.validate().map_err(anyhow::Error::msg)?;
+        self.insert_json(BUCKYOS_INFO_KEY, &buckyos_info)?;
+        self.insert_json(BUCKYOS_DEV_CONFIG_KEY, &BuckyOSDevConfig::default())?;
+        self.insert_json_if_absent(APP_REGISTRY_KEY, &AppRegistry::default())?;
+        Ok(self)
+    }
+
+    pub fn add_domain_hosting(&mut self, config: &StartConfigSummary) -> Result<&mut Self> {
+        if let Some(hosting) = &config.domain_hosting {
+            self.insert_json(DOMAIN_HOSTING_KEY, hosting)?;
+        }
         Ok(self)
     }
 
@@ -261,13 +330,15 @@ impl SystemConfigBuilder {
         // control-panel available through the existing scheduling pipeline.
         let service_doc = generate_control_panel_service_doc();
 
-        let config = build_kernel_service_spec(
+        let mut config = build_kernel_service_spec(
             CONTROL_PANEL_SERVICE_UNIQUE_ID,
             CONTROL_PANEL_SERVICE_PORT,
             1,
             service_doc,
         )
         .await?;
+        config.spec_config.buckets = buckyos_api::control_panel_bucket_decls();
+        config.spec_config.storage_quota_mib = Some(buckyos_api::CONTROL_PANEL_STORAGE_QUOTA_MIB);
 
         self.insert_json("services/control-panel/spec", &config)?;
         Ok(self)
@@ -275,7 +346,7 @@ impl SystemConfigBuilder {
 
     pub async fn add_verify_hub(&mut self, verify_hub_private_key: &str) -> Result<&mut Self> {
         self.entries.insert(
-            "system/verify-hub/key".into(),
+            "security/verify-hub/key".into(),
             verify_hub_private_key.to_string(),
         );
 
@@ -283,9 +354,6 @@ impl SystemConfigBuilder {
 
         let config = build_kernel_service_spec(VERIFY_HUB_UNIQUE_ID, 3300, 1, service_doc).await?;
         self.insert_json("services/verify-hub/spec", &config)?;
-
-        let settings = VerifyHubSettings { trust_keys: vec![] };
-        self.insert_json_if_absent("services/verify-hub/settings", &settings)?;
 
         Ok(self)
     }
@@ -307,9 +375,15 @@ impl SystemConfigBuilder {
             service_doc,
         )
         .await?;
-        config.install_config.rdb_instances.insert(
+        config.spec_config.rdb_instances.insert(
             buckyos_api::TASK_MANAGER_RDB_INSTANCE_ID.to_string(),
             buckyos_api::task_manager_default_rdb_instance_config(),
+        );
+        // Task Dispatch Center rides in the same process/deployment unit but
+        // owns an independent rdb instance (no shared tables/schema/joins).
+        config.spec_config.rdb_instances.insert(
+            buckyos_api::TASK_DISPATCHER_RDB_INSTANCE_ID.to_string(),
+            buckyos_api::task_dispatcher_default_rdb_instance_config(),
         );
         self.insert_json("services/task-manager/spec", &config)?;
         Ok(self)
@@ -339,7 +413,11 @@ impl SystemConfigBuilder {
         Ok(self)
     }
 
-    pub async fn add_aicc(&mut self, config: &StartConfigSummary) -> Result<&mut Self> {
+    pub async fn add_aicc(
+        &mut self,
+        config: &StartConfigSummary,
+        zone_sn: Option<&str>,
+    ) -> Result<&mut Self> {
         let service_doc = generate_aicc_service_doc();
         let mut service_spec = build_kernel_service_spec(
             AICC_SERVICE_UNIQUE_ID,
@@ -348,18 +426,32 @@ impl SystemConfigBuilder {
             service_doc,
         )
         .await?;
-        service_spec.install_config.rdb_instances.insert(
+        service_spec.spec_config.rdb_instances.insert(
             buckyos_api::AICC_USAGE_LOG_RDB_INSTANCE_ID.to_string(),
             buckyos_api::aicc_usage_log_default_rdb_instance_config(),
         );
+        service_spec.spec_config.buckets = buckyos_api::aicc_bucket_decls();
+        service_spec.spec_config.storage_quota_mib = Some(buckyos_api::AICC_STORAGE_QUOTA_MIB);
         self.insert_json("services/aicc/spec", &service_spec)?;
-        let sn_ai_provider_models = if config.llm_router_enabled() {
-            fetch_sn_ai_provider_models(config.user_name.as_str()).await
+        let sn_ai_provider_endpoints = if config.llm_router_enabled() {
+            Some(derive_sn_ai_provider_endpoints(zone_sn)?)
         } else {
             None
         };
-        let settings = build_aicc_settings_with_sn_models(config, sn_ai_provider_models.as_deref());
-        self.insert_json_if_absent("services/aicc/settings", &settings)?;
+        if let Some(input) = self.entries.get("services/aicc/settings") {
+            anyhow::ensure!(
+                serde_json::from_str::<buckyos_api::StoredAiccSettings<Value>>(input).is_ok(),
+                "invalid services/aicc/settings in the scheduler boot template: \
+                 expected a JSON object with schema buckyos.aicc.settings.v1"
+            );
+            return Ok(self);
+        }
+        let settings =
+            build_aicc_settings_with_endpoints(config, sn_ai_provider_endpoints.as_ref());
+        self.insert_json(
+            "services/aicc/settings",
+            &buckyos_api::StoredAiccSettings::V1(settings),
+        )?;
         Ok(self)
     }
 
@@ -372,51 +464,48 @@ impl SystemConfigBuilder {
             service_doc,
         )
         .await?;
-        service_spec.install_config.rdb_instances.insert(
+        service_spec.spec_config.rdb_instances.insert(
             buckyos_api::MSG_CENTER_RDB_INSTANCE_ID.to_string(),
             buckyos_api::msg_center_default_rdb_instance_config(),
         );
+        service_spec.spec_config.buckets = buckyos_api::msg_center_bucket_decls();
+        service_spec.spec_config.storage_quota_mib =
+            Some(buckyos_api::MSG_CENTER_STORAGE_QUOTA_MIB);
         self.insert_json("services/msg-center/spec", &service_spec)?;
-        let settings = build_msg_center_settings(config)?;
-        self.insert_json_if_absent("services/msg-center/settings", &settings)?;
+        let settings = build_msg_center_settings(config);
+        self.insert_settings_if_absent(
+            buckyos_api::MSG_CENTER_SETTINGS_KEY,
+            &settings,
+            MsgCenterSettings::parse,
+        )?;
         Ok(self)
     }
 
     pub async fn add_workflow(&mut self) -> Result<&mut Self> {
         let service_doc = generate_workflow_service_doc();
-        let config = build_kernel_service_spec(
+        let mut config = build_kernel_service_spec(
             WORKFLOW_SERVICE_UNIQUE_ID,
             WORKFLOW_SERVICE_PORT,
             1,
             service_doc,
         )
         .await?;
+        config.spec_config.buckets = buckyos_api::workflow_bucket_decls();
         self.insert_json("services/workflow/spec", &config)?;
         Ok(self)
     }
 
-    pub fn add_gateway_settings(&mut self, config: &StartConfigSummary) -> Result<&mut Self> {
-        let settings = GatewaySettings {
-            shortcuts: HashMap::from([
-                // (
-                //     "www".to_string(),
-                //     GatewayShortcut {
-                //         target_type: "app".to_string(),
-                //         user_id: Some(config.user_name.clone()),
-                //         app_id: "buckyos_filebrowser".to_string(),
-                //     },
-                // ),
-                (
-                    "_".to_string(),
-                    GatewayShortcut {
-                        target_type: "service".to_string(),
-                        user_id: None,
-                        app_id: "control-panel".to_string(),
-                    },
-                ),
-            ]),
+    pub fn add_gateway_settings(&mut self) -> Result<&mut Self> {
+        let settings = ZoneGatewaySettings {
+            shortcuts: HashMap::from([(
+                "_".to_string(),
+                ShortcutTarget::System {
+                    service_id: "control-panel".to_string(),
+                },
+            )]),
+            ..Default::default()
         };
-        self.insert_json("services/gateway/settings", &settings)?;
+        self.insert_json(buckyos_api::ZONE_GATEWAY_SETTINGS_KEY, &settings)?;
         Ok(self)
     }
 
@@ -424,79 +513,137 @@ impl SystemConfigBuilder {
         let service_doc = generate_repo_service_doc();
         let mut config =
             build_kernel_service_spec(REPO_SERVICE_UNIQUE_ID, 4000, 1, service_doc).await?;
-        config.install_config.rdb_instances.insert(
+        config.spec_config.rdb_instances.insert(
             buckyos_api::REPO_SERVICE_RDB_INSTANCE_ID.to_string(),
             buckyos_api::repo_service_default_rdb_instance_config(),
         );
+        config.spec_config.buckets = buckyos_api::repo_service_bucket_decls();
+        config.spec_config.storage_quota_mib = Some(buckyos_api::REPO_SERVICE_STORAGE_QUOTA_MIB);
         self.insert_json("services/repo-service/spec", &config)?;
-
-        let settings = RepoServiceSettings {
-            remote_source: HashMap::from([(
-                "default".to_string(),
-                "https://buckyos.ai/ndn/repo/meta_index.db".to_string(),
-            )]),
-            enable_dev_mode: true,
-        };
-        self.insert_json_if_absent("services/repo-service/settings", &settings)?;
-
-        let pkg_list = HashMap::from([
-            (
-                "nightly-linux-amd64.node_daemon".to_string(),
-                "no".to_string(),
-            ),
-            (
-                "nightly-linux-aarch64.node_daemon".to_string(),
-                "no".to_string(),
-            ),
-            (
-                "nightly-windows-amd64.node_daemon".to_string(),
-                "no".to_string(),
-            ),
-            (
-                "nightly-apple-amd64.node_daemon".to_string(),
-                "no".to_string(),
-            ),
-            (
-                "nightly-apple-aarch64.node_daemon".to_string(),
-                "no".to_string(),
-            ),
-            ("nightly-linux-amd64.buckycli".to_string(), "no".to_string()),
-            (
-                "nightly-linux-aarch64.buckycli".to_string(),
-                "no".to_string(),
-            ),
-            (
-                "nightly-windows-amd64.buckycli".to_string(),
-                "no".to_string(),
-            ),
-            ("nightly-apple-amd64.buckycli".to_string(), "no".to_string()),
-            (
-                "nightly-apple-aarch64.buckycli".to_string(),
-                "no".to_string(),
-            ),
-        ]);
-        self.insert_json("services/repo-service/pkg_list", &pkg_list)?;
         Ok(self)
     }
 
-    pub async fn add_smb_service(&mut self) -> Result<&mut Self> {
-        let service_doc = generate_smb_service_doc();
-        let config = build_kernel_service_spec(SMB_SERVICE_UNIQUE_ID, 4100, 1, service_doc).await?;
-        self.insert_json("services/smb-service/spec", &config)?;
+    pub async fn add_nfs_server(&mut self) -> Result<&mut Self> {
+        let service_doc = generate_nfs_server_doc();
+        let mut config = build_kernel_service_spec(
+            NFS_SERVER_UNIQUE_ID,
+            NFS_SERVER_SERVICE_PORT,
+            1,
+            service_doc,
+        )
+        .await?;
+        // NFSP is a zone-level protocol: the gateway exposes it at the root
+        // `/nfs/v1/*` path (see boot_gateway.yaml get_service_info_from_req),
+        // not under /kapi/<service>; the NDM protocols `/ndm/*` go to this
+        // service the same way. Keep the spec metadata in sync.
+        if let Some(expose) = config.spec_config.expose_config.get_mut("www") {
+            expose.route = ServiceExposeRouteConfig::Web {
+                sub_hostname: Vec::new(),
+                expose_uri: Some("/nfs/v1".to_string()),
+            };
+        }
+        config.spec_config.rdb_instances.insert(
+            buckyos_api::BUCKET_INDEX_RDB_INSTANCE_ID.to_string(),
+            buckyos_api::bucket_index_rdb_instance_config(),
+        );
+        config.spec_config.buckets = buckyos_api::nfs_server_bucket_decls();
+        config.spec_config.storage_quota_mib = Some(buckyos_api::NFS_SERVER_STORAGE_QUOTA_MIB);
+        self.insert_json("services/nfs-server/spec", &config)?;
+
+        let settings = NfsServerSettings::default();
+        self.insert_settings_if_absent(
+            "services/nfs-server/settings",
+            &settings,
+            NfsServerSettings::parse,
+        )?;
+        Ok(self)
+    }
+
+    pub async fn add_aiworkspace(&mut self) -> Result<&mut Self> {
+        let service_doc = generate_aiworkspace_doc();
+        // reached through the generic /kapi/aiworkspace gateway route
+        let mut config = build_kernel_service_spec(
+            AIWORKSPACE_UNIQUE_ID,
+            AIWORKSPACE_SERVICE_PORT,
+            1,
+            service_doc,
+        )
+        .await?;
+        config.spec_config.buckets = buckyos_api::aiworkspace_bucket_decls();
+        config.spec_config.storage_quota_mib = Some(buckyos_api::AIWORKSPACE_STORAGE_QUOTA_MIB);
+        self.insert_json("services/aiworkspace/spec", &config)?;
+
+        let settings = AiWorkspaceSettings::default();
+        self.insert_settings_if_absent(
+            "services/aiworkspace/settings",
+            &settings,
+            AiWorkspaceSettings::parse,
+        )?;
+        Ok(self)
+    }
+
+    pub async fn add_homestation(&mut self) -> Result<&mut Self> {
+        let service_doc = generate_homestation_doc();
+        // owner kRPC through the generic /kapi/homestation route; the zone-level /home/
+        // protocol paths are forwarded by boot_gateway.yaml
+        let mut config = build_kernel_service_spec(
+            HOMESTATION_UNIQUE_ID,
+            HOMESTATION_SERVICE_PORT,
+            1,
+            service_doc,
+        )
+        .await?;
+        config.spec_config.rdb_instances.insert(
+            buckyos_api::HOMESTATION_RDB_INSTANCE_ID.to_string(),
+            buckyos_api::homestation_default_rdb_instance_config(),
+        );
+        config.spec_config.buckets = buckyos_api::homestation_bucket_decls();
+        config.spec_config.storage_quota_mib = Some(buckyos_api::HOMESTATION_STORAGE_QUOTA_MIB);
+        self.insert_json("services/homestation/spec", &config)?;
+
+        let settings = HomeStationSettings::default();
+        self.insert_settings_if_absent(
+            "services/homestation/settings",
+            &settings,
+            HomeStationSettings::parse,
+        )?;
+        Ok(self)
+    }
+
+    pub async fn add_local_models(&mut self) -> Result<&mut Self> {
+        let service_doc = AppDoc::builder(
+            buckyos_api::AppType::Service,
+            buckyos_api::LOCAL_MODELS_UNIQUE_ID,
+            env!("CARGO_PKG_VERSION"),
+            "did:bns:buckyos",
+            &name_lib::DID::new("bns", "buckyos"),
+        )
+        .show_name("Local Models Service")
+        .selector_type(buckyos_api::SelectorType::Single)
+        .build()
+        .map_err(|e| anyhow!("local-models doc: {e}"))?;
+        let config = build_kernel_service_spec(
+            buckyos_api::LOCAL_MODELS_UNIQUE_ID,
+            buckyos_api::LOCAL_MODELS_SERVICE_PORT,
+            1,
+            service_doc,
+        )
+        .await?;
+        self.insert_json("services/local-models/spec", &config)?;
         Ok(self)
     }
 
     pub fn append_policy(&mut self, policy: &str) -> Result<&mut Self> {
-        let policy_str = self.entries.get("system/rbac/base_policy");
+        let policy_str = self.entries.get("system/rbac/policy");
         if policy_str.is_none() {
             self.entries
-                .insert("system/rbac/base_policy".to_string(), policy.to_string());
+                .insert("system/rbac/policy".to_string(), policy.to_string());
             return Ok(self);
         }
         let policy_str = policy_str.unwrap();
         let new_policy_str = format!("{}\n{}", policy_str, policy);
         self.entries
-            .insert("system/rbac/base_policy".to_string(), new_policy_str);
+            .insert("system/rbac/policy".to_string(), new_policy_str);
         Ok(self)
     }
 
@@ -508,6 +655,8 @@ impl SystemConfigBuilder {
             apps: HashMap::new(),
             frame_services: HashMap::new(),
             state: NodeState::Running,
+            executor: None,
+            ext_tools: Default::default(),
         };
         self.insert_json(&format!("nodes/{}/config", ood_name), &config)?;
 
@@ -521,35 +670,27 @@ impl SystemConfigBuilder {
         self.insert_json(&format!("nodes/{}/gateway_info", ood_name), &gateway_info)?;
 
         self.append_policy(&format!("g, {ood_name}, ood"))?;
+        self.insert_json_if_absent(buckyos_api::DEFAULT_DEVICE_KEY, &json!(ood_name))?;
         Ok(self)
     }
 
     pub fn add_boot_config(
         &mut self,
-        config: &StartConfigSummary,
+        _config: &StartConfigSummary,
         verify_hub_public_key: &Jwk,
-        zone_boot_config: &ZoneBootConfig,
+        zone_document: &str,
     ) -> Result<&mut Self> {
         let public_key_value = verify_hub_public_key.clone();
-        //TODO: add zoone did here:
-        let zone_did = DID::from_str(&config.zone_name)?;
-        let mut zone_config = ZoneConfig::new(
-            zone_did,
-            DID::new("bns", &config.user_name),
-            config.public_key.clone(),
-        );
-
         let verify_hub_info = VerifyHubInfo {
             public_key: public_key_value,
         };
-        let boot_jwt = config.ood_jwt.clone().unwrap_or_default();
-        zone_config.init_by_boot_config(zone_boot_config, &boot_jwt);
-        zone_config.verify_hub_info = Some(verify_hub_info);
+        let mut boot_config = ZoneConfig::new(zone_document.to_string());
+        boot_config.verify_hub_info = Some(verify_hub_info);
         info!(
-            "add_boot_config: zone_config: {}",
-            serde_json::to_string_pretty(&zone_config)?
+            "add_boot_config: boot_config: {}",
+            serde_json::to_string_pretty(&boot_config)?
         );
-        self.insert_json("boot/config", &zone_config)?;
+        self.insert_json("boot/config", &boot_config)?;
         Ok(self)
     }
 
@@ -573,57 +714,21 @@ impl SystemConfigBuilder {
         }
         self.insert_json(key, value)
     }
-}
 
-fn default_jarvis_agent_doc(config: &StartConfigSummary) -> Value {
-    let jarvis_did = config
-        .zone_name
-        .strip_prefix("did:web:")
-        .map(|zone_host| format!("did:web:jarvis.{zone_host}"))
-        .unwrap_or_else(|| "did:web:jarvis.test.buckyos.io".to_string());
-    json!({
-        "id": jarvis_did,
-        "name": "Jarvis",
-        "kind": "root-agent",
-        "description": "Default built-in OpenDAN agent for BuckyOS"
-    })
-}
-
-fn build_default_jarvis_agent_spec(config: &StartConfigSummary) -> Result<AppServiceSpec> {
-    const VERSION: &str = env!("CARGO_PKG_VERSION");
-    const JARVIS_APP_ID: &str = "jarvis";
-    const JARVIS_PKG_NAME: &str = "buckyos_jarvis";
-
-    let owner_did = DID::from_str("did:bns:buckyos")?;
-    let app_doc = AppDoc::builder(
-        AppType::Agent,
-        JARVIS_APP_ID,
-        VERSION,
-        "did:bns:buckyos",
-        &owner_did,
-    )
-    .show_name("Jarvis")
-    .description_detail("Default built-in OpenDAN agent for BuckyOS")
-    .selector_type(SelectorType::Single)
-    .service_port("www", OPENDAN_SERVICE_PORT)
-    .agent_pkg(SubPkgDesc::new(format!("{JARVIS_PKG_NAME}")))
-    .build()
-    .map_err(|err| anyhow!("build default jarvis app doc failed: {err}"))?;
-
-    let mut install_config = ServiceInstallConfig::default();
-    install_config
-        .expose_config
-        .insert("www".to_string(), ServiceExposeConfig::default());
-
-    Ok(AppServiceSpec {
-        app_doc,
-        app_index: 1,
-        user_id: config.user_name.clone(),
-        enable: true,
-        expected_instance_count: 1,
-        state: ServiceState::default(),
-        install_config,
-    })
+    /// A service's settings, unless the boot template gives them; then those must read.
+    fn insert_settings_if_absent<T: serde::Serialize>(
+        &mut self,
+        key: &str,
+        value: &T,
+        parse: fn(&str) -> std::result::Result<T, String>,
+    ) -> Result<()> {
+        match self.entries.get(key) {
+            Some(seeded) => parse(seeded)
+                .map(|_| ())
+                .map_err(|e| anyhow!("the scheduler boot template: {e}")),
+            None => self.insert_json(key, value),
+        }
+    }
 }
 
 fn trim_to_option(value: &str) -> Option<String> {
@@ -635,482 +740,44 @@ fn trim_to_option(value: &str) -> Option<String> {
     }
 }
 
-fn resolve_jarvis_agent_did(config: &StartConfigSummary) -> Result<DID> {
-    let zone_did = DID::from_str(&config.zone_name)?;
-    Ok(DID::new(
-        zone_did.method.as_str(),
-        format!("jarvis.{}", zone_did.id.as_str()).as_str(),
-    ))
-}
-
-fn resolve_telegram_tunnel_did(config: &StartConfigSummary) -> String {
+/// The Telegram tunnel instance's transport DID (DELIVERY_QUEUE owner).
+fn resolve_telegram_transport_did(config: &StartConfigSummary) -> String {
     config
         .zone_name
         .strip_prefix("did:web:")
         .map(|zone_host| format!("did:web:tg-tunnel.{}", zone_host))
-        .unwrap_or_else(|| "did:bns:msg-center-default-tunnel".to_string())
+        .unwrap_or_else(|| buckyos_api::MSG_CENTER_DEFAULT_TG_TUNNEL_DID.to_string())
 }
 
-fn normalize_telegram_contact_account_id(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if trimmed.starts_with("user:")
-        || trimmed.starts_with("group:")
-        || trimmed.starts_with("channel:")
-    {
-        trimmed.to_string()
-    } else if trimmed.parse::<i64>().is_ok() {
-        format!("user:{}", trimmed)
-    } else {
-        trimmed.to_string()
-    }
-}
-
-fn normalize_telegram_default_chat_id(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some((kind, value)) = trimmed.split_once(':') {
-        if matches!(kind, "user" | "group" | "channel") {
-            return value.trim().to_string();
-        }
-    }
-    trimmed.to_string()
-}
-
-fn build_zone_user_contact_settings(
+fn build_aicc_settings_with_endpoints(
     config: &StartConfigSummary,
-) -> Result<Option<UserContactSettings>> {
-    let Some(account_id) =
-        trim_to_option(config.jarvis_msg_tunnel_config.telegram_account_id.as_str())
-    else {
-        return Ok(None);
-    };
-
-    let tunnel_id = resolve_telegram_tunnel_did(config);
-    let normalized_account_id = normalize_telegram_contact_account_id(&account_id);
-    if normalized_account_id.is_empty() {
-        return Ok(None);
-    }
-
-    Ok(Some(UserContactSettings {
-        did: Some(DID::new("bns", &config.user_name).to_string()),
-        note: None,
-        groups: vec!["zone_user".to_string()],
-        tags: vec!["zone_user".to_string()],
-        bindings: vec![UserTunnelBinding {
-            platform: "telegram".to_string(),
-            account_id: normalized_account_id,
-            display_id: Some(account_id),
-            tunnel_id: Some(tunnel_id),
-            meta: HashMap::new(),
-        }],
-    }))
-}
-
-fn build_aicc_settings(config: &StartConfigSummary) -> Value {
-    build_aicc_settings_with_sn_models(config, None)
-}
-
-fn build_aicc_settings_with_sn_models(
-    config: &StartConfigSummary,
-    sn_ai_provider_models: Option<&[String]>,
+    sn_ai_provider_endpoints: Option<&SnAiProviderEndpoints>,
 ) -> Value {
-    const DEFAULT_PROVIDER_TIMEOUT_MS: u64 = 600_000;
-    let mut settings = serde_json::Map::new();
-    let mut openai_alias_map = serde_json::Map::new();
-    let mut openai_instances = Vec::<Value>::new();
-    let mut sn_ai_provider_alias_map = serde_json::Map::new();
-    let mut sn_ai_provider_instances = Vec::<Value>::new();
-    let openai_api_token =
-        trim_to_option(config.ai_provider_config.openai_api_token.as_str()).unwrap_or_default();
-
-    if !openai_api_token.is_empty() {
-        openai_alias_map.insert("gpt-fast".to_string(), json!("gpt-5-mini"));
-        openai_alias_map.insert("gpt-plan".to_string(), json!("gpt-5"));
-        openai_instances.push(json!({
-            "instance_id": "openai-default",
-            "provider_type": "openai",
-            "base_url": "https://api.openai.com/v1",
-            "timeout_ms": DEFAULT_PROVIDER_TIMEOUT_MS,
-            "models": ["gpt-5", "gpt-5-mini", "gpt-5-nono", "gpt-5-pro"],
-            "default_model": "gpt-5-mini",
-            "image_models": ["dall-e-3", "dall-e-2"],
-            "default_image_model": "dall-e-3",
-            "features": ["plan", "json_output", "tool_calling", "web_search"]
-        }));
-    }
-
+    let mut providers = Vec::new();
     if config.llm_router_enabled() {
-        let sn_model_settings = build_sn_ai_provider_model_settings(sn_ai_provider_models);
-        if !sn_ai_provider_alias_map.contains_key("llm.default") {
-            sn_ai_provider_alias_map.insert(
-                "llm.default".to_string(),
-                json!(sn_model_settings.default_model.as_str()),
-            );
-        }
-        if !sn_ai_provider_alias_map.contains_key("llm.chat.default") {
-            sn_ai_provider_alias_map.insert(
-                "llm.chat.default".to_string(),
-                json!(sn_model_settings.default_model.as_str()),
-            );
-        }
-        if !sn_ai_provider_alias_map.contains_key("llm.plan.default") {
-            sn_ai_provider_alias_map.insert(
-                "llm.plan.default".to_string(),
-                json!(sn_model_settings.plan_default_model.as_str()),
-            );
-        }
-        if !sn_ai_provider_alias_map.contains_key("llm.code.default") {
-            sn_ai_provider_alias_map.insert(
-                "llm.code.default".to_string(),
-                json!(sn_model_settings.default_model.as_str()),
-            );
-        }
-
-        sn_ai_provider_instances.push(json!({
-            "provider_instance_name": "sn-ai-provider-default",
-            "provider_type": "cloud_api",
-            "provider_driver": "sn-ai-provider",
-            "base_url": SN_AI_PROVIDER_RESPONSES_API,
-            "timeout_ms": DEFAULT_PROVIDER_TIMEOUT_MS,
-            "models": sn_model_settings.models,
-            "default_model": sn_model_settings.default_model,
-            "image_models": sn_model_settings.image_models,
-            "default_image_model": sn_model_settings.default_image_model,
-            "features": ["plan", "json_output", "tool_calling", "web_search"],
-            "auth_mode": "device_jwt"
-        }));
+        let endpoints = sn_ai_provider_endpoints
+            .expect("SN AI endpoints are validated before building enabled provider settings");
+        providers.push(managed_sn_ai_provider_instance(
+            endpoints,
+            config.user_name.as_str(),
+        ));
     }
 
-    if !openai_instances.is_empty() {
-        settings.insert(
-            "openai".to_string(),
-            json!({
-                "enabled": true,
-                "api_token": openai_api_token,
-                "alias_map": Value::Object(openai_alias_map),
-                "instances": openai_instances
-            }),
-        );
-    }
-
-    if !sn_ai_provider_instances.is_empty() {
-        settings.insert(
-            "sn-ai-provider".to_string(),
-            json!({
-                "enabled": true,
-                "api_token": "",
-                "alias_map": Value::Object(sn_ai_provider_alias_map),
-                "instances": sn_ai_provider_instances
-            }),
-        );
-    }
-
-    if let Some(api_token) = trim_to_option(config.ai_provider_config.google_api_token.as_str()) {
-        settings.insert(
-            "google".to_string(),
-            json!({
-                "enabled": true,
-                "api_token": api_token,
-                "alias_map": {
-                    "gemini-ops": "gemini-2.5-flash"
-                },
-                "instances": [
-                    {
-                        "instance_id": "google-gimini-default",
-                        "provider_type": "google-gimini",
-                        "base_url": "https://generativelanguage.googleapis.com/v1beta",
-                        "timeout_ms": DEFAULT_PROVIDER_TIMEOUT_MS,
-                        "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
-                        "default_model": "gemini-2.5-flash",
-                        "image_models": [
-                            "gemini-2.0-flash-exp-image-generation",
-                            "gemini-2.5-flash-image-preview"
-                        ],
-                        "default_image_model": "gemini-2.5-flash-image-preview",
-                        "features": ["plan", "json_output"]
-                    }
-                ]
-            }),
-        );
-    }
-
-    if let Some(api_token) = trim_to_option(config.ai_provider_config.claude_api_token.as_str()) {
-        settings.insert(
-            "claude".to_string(),
-            json!({
-                "enabled": true,
-                "api_token": api_token,
-                "alias_map": {
-                    "claude-reasoning": "claude-3-7-sonnet-20250219"
-                },
-                "instances": [
-                    {
-                        "instance_id": "claude-default",
-                        "provider_type": "claude",
-                        "base_url": "https://api.anthropic.com/v1",
-                        "timeout_ms": DEFAULT_PROVIDER_TIMEOUT_MS,
-                        "models": ["claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022"],
-                        "default_model": "claude-3-7-sonnet-20250219",
-                        "features": ["plan", "json_output", "tool_calling"]
-                    }
-                ]
-            }),
-        );
-    }
-
-    if settings.is_empty() {
-        json!({
-            "openai": {
-                "enabled": false,
-                "api_token": "",
-                "alias_map": {},
-                "instances": []
-            }
-        })
-    } else {
-        Value::Object(settings)
-    }
+    json!({ "providers": providers })
 }
 
-#[derive(Debug)]
-struct SnAIProviderModelSettings {
-    models: Vec<String>,
-    default_model: String,
-    plan_default_model: String,
-    image_models: Vec<String>,
-    default_image_model: String,
-}
-
-fn build_sn_ai_provider_model_settings(
-    sn_ai_provider_models: Option<&[String]>,
-) -> SnAIProviderModelSettings {
-    let mut models = sn_ai_provider_models
-        .unwrap_or(&[])
-        .iter()
-        .map(|item| item.trim())
-        .filter(|item| !item.is_empty())
-        .map(|item| item.to_string())
-        .collect::<Vec<_>>();
-    if models.is_empty() {
-        models = DEFAULT_SN_AI_PROVIDER_MODELS
-            .iter()
-            .map(|item| item.to_string())
-            .collect::<Vec<_>>();
-    }
-
-    let default_model = pick_preferred_model(models.as_slice(), &["gpt-5.4-mini", "gpt-5.4"])
-        .unwrap_or_else(|| models[0].clone());
-    let plan_default_model = pick_preferred_model(models.as_slice(), &["gpt-5.4", "gpt-5.4-mini"])
-        .unwrap_or_else(|| default_model.clone());
-
-    let mut image_models = models
-        .iter()
-        .filter(|item| is_image_model(item.as_str()))
-        .cloned()
-        .collect::<Vec<_>>();
-    if image_models.is_empty() {
-        image_models = DEFAULT_SN_AI_PROVIDER_IMAGE_MODELS
-            .iter()
-            .map(|item| item.to_string())
-            .collect::<Vec<_>>();
-    }
-    let default_image_model =
-        pick_preferred_model(image_models.as_slice(), &["dall-e-3", "gpt-image-1"])
-            .unwrap_or_else(|| image_models[0].clone());
-
-    SnAIProviderModelSettings {
-        models,
-        default_model,
-        plan_default_model,
-        image_models,
-        default_image_model,
-    }
-}
-
-fn pick_preferred_model(models: &[String], preferred: &[&str]) -> Option<String> {
-    for target in preferred.iter() {
-        if let Some(matched) = models.iter().find(|item| item == target) {
-            return Some(matched.clone());
-        }
-    }
-    None
-}
-
-fn is_image_model(model_id: &str) -> bool {
-    let value = model_id.to_ascii_lowercase();
-    value.contains("dall-e")
-        || value.contains("gpt-image")
-        || value.contains("image")
-        || value.contains("vision")
-}
-
-async fn fetch_sn_ai_provider_models(user_name: &str) -> Option<Vec<String>> {
-    match fetch_sn_ai_provider_models_impl(user_name).await {
-        Ok(models) => Some(models),
-        Err(err) => {
-            warn!(
-                "fetch sn-ai-provider models from {} failed: {}",
-                SN_AI_PROVIDER_MODELS_API, err
-            );
-            None
-        }
-    }
-}
-
-async fn fetch_sn_ai_provider_models_impl(user_name: &str) -> Result<Vec<String>> {
-    let token = build_device_jwt_token_for_sn(user_name)?;
-    let client = Client::new();
-    let response = client
-        .get(SN_AI_PROVIDER_MODELS_API)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(|err| anyhow!("request failed: {}", err))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(anyhow!("request failed with status {}", status));
-    }
-    let response_text = response
-        .text()
-        .await
-        .map_err(|err| anyhow!("failed to read models response body: {}", err))?;
-    info!(
-        "sn-ai-provider models endpoint raw response: {}",
-        response_text
-    );
-    let body: Value = serde_json::from_str(response_text.as_str())
-        .map_err(|err| anyhow!("invalid models response json: {}", err))?;
-    let models = extract_model_ids_from_response(&body);
-    if models.is_empty() {
-        return Err(anyhow!("models response does not contain model ids"));
-    }
-
-    info!(
-        "fetched {} sn-ai-provider models: {:?}",
-        models.len(),
-        models
-    );
-    Ok(models)
-}
-
-fn build_device_jwt_token_for_sn(user_name: &str) -> Result<String> {
-    let device_name = read_default_device_subject();
-    let private_key_path = get_buckyos_system_etc_dir().join("node_private_key.pem");
-    let private_key = load_private_key(private_key_path.as_path()).map_err(|err| {
-        anyhow!(
-            "failed to load device private key '{}': {}",
-            private_key_path.display(),
-            err
-        )
-    })?;
-    let now = buckyos_get_unix_timestamp();
-    let claims = RPCSessionToken {
-        token_type: RPCSessionTokenType::JWT,
-        token: None,
-        aud: None,
-        exp: Some(now + 60 * 15),
-        iss: Some(device_name),
-        jti: None,
-        session: None,
-        sub: Some(user_name.to_string()),
-        appid: Some("aicc".to_string()),
-        extra: HashMap::new(),
-    };
-    claims
-        .generate_jwt(None, &private_key)
-        .map_err(|err| anyhow!("generate sn models jwt failed: {}", err))
-}
-
-fn read_default_device_subject() -> String {
-    let device_cfg_path = get_buckyos_system_etc_dir().join("node_device_config.json");
-    let content = std::fs::read_to_string(device_cfg_path.as_path());
-    if let Ok(content) = content {
-        if let Ok(json_value) = serde_json::from_str::<Value>(content.as_str()) {
-            if let Some(name) = json_value
-                .get("name")
-                .and_then(|value| value.as_str())
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                return name.to_string();
-            }
-        }
-    }
-    DEFAULT_OOD_ID.to_string()
-}
-
-fn extract_model_ids_from_response(payload: &Value) -> Vec<String> {
-    let mut result = Vec::<String>::new();
-
-    if let Some(items) = payload.get("items").and_then(|value| value.as_array()) {
-        for item in items {
-            if let Some(model_id) = item
-                .get("model")
-                .and_then(|value| value.as_str())
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                result.push(model_id.to_string());
-            }
-        }
-    }
-
-    if let Some(default_model) = payload
-        .get("default_model")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        result.push(default_model.to_string());
-    }
-
-    result.sort_unstable();
-    result.dedup();
-    result
-}
-
-fn build_msg_center_settings(config: &StartConfigSummary) -> Result<Value> {
-    let tunnel_did = resolve_telegram_tunnel_did(config);
-    let bot_token = trim_to_option(
-        config
-            .jarvis_msg_tunnel_config
-            .telegram_bot_api_token
-            .as_str(),
-    );
-    let telegram_account_id =
-        trim_to_option(config.jarvis_msg_tunnel_config.telegram_account_id.as_str());
-
-    let (gateway_mode, bindings) =
-        if let (Some(bot_token), Some(account_id)) = (bot_token, telegram_account_id) {
-            let jarvis_did = resolve_jarvis_agent_did(config)?;
-            let default_chat_id = normalize_telegram_default_chat_id(&account_id);
-            (
-                "bot_api",
-                vec![json!({
-                    "owner_did": jarvis_did.to_string(),
-                    "bot_token": bot_token,
-                    "default_chat_id": default_chat_id
-                })],
-            )
-        } else {
-            ("dry_run", Vec::new())
-        };
-
-    Ok(json!({
-        "telegram_tunnel": {
-            "enabled": true,
-            "tunnel_did": tunnel_did,
-            "tunnel_id": "tg-main",
-            "supports_ingress": true,
-            "supports_egress": true,
-            "gateway": {
-                "mode": gateway_mode
+fn build_msg_center_settings(config: &StartConfigSummary) -> MsgCenterSettings {
+    MsgCenterSettings {
+        telegram_tunnel: TelegramTunnelSettings {
+            transport_did: resolve_telegram_transport_did(config),
+            gateway: TelegramGatewaySettings {
+                mode: TelegramGatewayMode::BotApi,
+                ..Default::default()
             },
-            "bindings": bindings
-        }
-    }))
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 async fn build_kernel_service_spec(
@@ -1120,14 +787,25 @@ async fn build_kernel_service_spec(
     mut service_doc: AppDoc,
 ) -> Result<KernelServiceSpec> {
     let _service_did = PackageId::unique_name_to_did(pkg_name);
-    attach_current_platform_service_pkg(&mut service_doc);
+    attach_current_platform_service_pkg(&mut service_doc, pkg_name);
 
-    let mut install_config = ServiceInstallConfig::default();
+    let mut install_config = ServiceSpecConfig::default();
     let service_expose_config = ServiceExposeConfig {
-        sub_hostname: Vec::new(),
-        expose_uri: Some(format!("/kapi/{}", pkg_name)),
-        expose_port: Some(port),
+        route: ServiceExposeRouteConfig::Web {
+            sub_hostname: Vec::new(),
+            expose_uri: Some(format!("/kapi/{}", pkg_name)),
+        },
+        scope: String::new(),
+        allow_guest: false,
+        bind_address: None,
     };
+    install_config.service_config.insert(
+        "www".to_string(),
+        ServiceEndpointConfig {
+            protocol: ServiceProtocol::Http,
+            inner_port: port,
+        },
+    );
     install_config
         .expose_config
         .insert("www".to_string(), service_expose_config);
@@ -1138,7 +816,7 @@ async fn build_kernel_service_spec(
         enable: true,
         expected_instance_count,
         state: ServiceState::default(),
-        install_config,
+        spec_config: install_config,
     })
 }
 
@@ -1146,35 +824,26 @@ async fn build_klog_service_spec(service_doc: AppDoc) -> Result<KernelServiceSpe
     let mut config =
         build_kernel_service_spec(KLOG_SERVICE_UNIQUE_ID, KLOG_SERVICE_PORT, 1, service_doc)
             .await?;
-    config.install_config.expose_config.insert(
-        KLOG_CLUSTER_RAFT_SERVICE_NAME.to_string(),
-        ServiceExposeConfig {
-            sub_hostname: Vec::new(),
-            expose_uri: None,
-            expose_port: Some(KLOG_CLUSTER_RAFT_PORT),
-        },
-    );
-    config.install_config.expose_config.insert(
-        KLOG_CLUSTER_INTER_SERVICE_NAME.to_string(),
-        ServiceExposeConfig {
-            sub_hostname: Vec::new(),
-            expose_uri: None,
-            expose_port: Some(KLOG_CLUSTER_INTER_PORT),
-        },
-    );
-    config.install_config.expose_config.insert(
-        KLOG_CLUSTER_ADMIN_SERVICE_NAME.to_string(),
-        ServiceExposeConfig {
-            sub_hostname: Vec::new(),
-            expose_uri: None,
-            expose_port: Some(KLOG_CLUSTER_ADMIN_PORT),
-        },
-    );
+    // Declared so that the scheduler can publish them in cluster_route_map; the cluster planes
+    // are reached through node-gateway only and get no expose_config.
+    for (name, inner_port) in [
+        (KLOG_CLUSTER_RAFT_SERVICE_NAME, KLOG_CLUSTER_RAFT_PORT),
+        (KLOG_CLUSTER_INTER_SERVICE_NAME, KLOG_CLUSTER_INTER_PORT),
+        (KLOG_CLUSTER_ADMIN_SERVICE_NAME, KLOG_CLUSTER_ADMIN_PORT),
+    ] {
+        config.spec_config.service_config.insert(
+            name.to_string(),
+            ServiceEndpointConfig {
+                protocol: ServiceProtocol::Http,
+                inner_port,
+            },
+        );
+    }
     Ok(config)
 }
 
-fn attach_current_platform_service_pkg(service_doc: &mut AppDoc) {
-    let current_pkg = SubPkgDesc::new(service_doc.get_package_id().to_string());
+fn attach_current_platform_service_pkg(service_doc: &mut AppDoc, service_id: &str) {
+    let current_pkg = SubPkgDesc::new(service_id.to_string());
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
@@ -1214,28 +883,18 @@ fn attach_current_platform_service_pkg(service_doc: &mut AppDoc) {
     }
 }
 
-#[derive(Serialize)]
-struct VerifyHubSettings {
-    trust_keys: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct RepoServiceSettings {
-    remote_source: HashMap<String, String>,
-    enable_dev_mode: bool,
-}
-
 impl TryFrom<&Value> for StartConfigSummary {
     type Error = anyhow::Error;
 
     fn try_from(value: &Value) -> Result<Self> {
-        let user_public_key: Jwk = serde_json::from_value(
+        buckyos_api::validate_start_config_schema(value).map_err(anyhow::Error::msg)?;
+        let owner_document: OwnerDocument = serde_json::from_value(
             value
-                .get("public_key")
+                .get("owner_document")
                 .cloned()
-                .ok_or_else(|| anyhow!("start_config.json missing public_key"))?,
+                .ok_or_else(|| anyhow!("start_config.json missing owner_document"))?,
         )
-        .map_err(|e| anyhow!("Failed to parse public key: {}", e))?;
+        .map_err(|e| anyhow!("Failed to parse OwnerDocument: {}", e))?;
         let sn_active_code = value
             .get("sn_active_code")
             .and_then(Value::as_str)
@@ -1262,35 +921,36 @@ impl TryFrom<&Value> for StartConfigSummary {
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("start_config.json missing admin_password_hash"))?
                 .to_string(),
-            public_key: user_public_key,
+            owner_document,
             zone_name: value
                 .get("zone_name")
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("start_config.json missing zone_name"))?
                 .to_string(),
-            sn_active_code,
-
-            ood_jwt: value
-                .get("ood_jwt")
-                .and_then(Value::as_str)
-                .map(|s| s.to_string()),
             enabled_features,
-            ai_provider_config: serde_json::from_value(
-                value
-                    .get("ai_provider_config")
-                    .cloned()
-                    .unwrap_or_else(|| json!({})),
-            )
-            .map_err(|e| anyhow!("Failed to parse ai_provider_config: {}", e))?,
-            jarvis_msg_tunnel_config: serde_json::from_value(
-                value
-                    .get("jarvis_msg_tunnel_config")
-                    .cloned()
-                    .unwrap_or_else(|| json!({})),
-            )
-            .map_err(|e| anyhow!("Failed to parse jarvis_msg_tunnel_config: {}", e))?,
+            domain_hosting: parse_domain_hosting(value)?,
         })
     }
+}
+
+fn parse_domain_hosting(start_config: &Value) -> Result<Option<DomainHosting>> {
+    let Some(value) = start_config.get(START_CONFIG_DOMAIN_HOSTING) else {
+        return Ok(None);
+    };
+    let hosting: DomainHosting = serde_json::from_value(value.clone())
+        .map_err(|err| anyhow!("invalid domain_hosting in start_config.json: {err}"))?;
+    hosting
+        .validate()
+        .map_err(|err| anyhow!("invalid domain_hosting in start_config.json: {err}"))?;
+    let access_hostname = start_config.get("access_hostname").and_then(Value::as_str);
+    if access_hostname != Some(hosting.domain.as_str()) {
+        return Err(anyhow!(
+            "domain_hosting in start_config.json is for {}, access_hostname is {:?}",
+            hosting.domain,
+            access_hostname
+        ));
+    }
+    Ok(Some(hosting))
 }
 
 impl StartConfigSummary {
@@ -1304,555 +964,421 @@ impl StartConfigSummary {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        build_aicc_settings, build_aicc_settings_with_sn_models, build_default_jarvis_agent_spec,
-        build_kernel_service_spec, build_msg_center_settings, build_zone_user_contact_settings,
-        extract_model_ids_from_response, StartConfigSummary, SystemConfigBuilder,
-    };
-    use buckyos_api::{
-        generate_verify_hub_service_doc, AppDoc, AppServiceSpec, AppType, OPENDAN_SERVICE_PORT,
-    };
-    use name_lib::DID;
-    use serde_json::json;
-    use std::collections::HashMap;
+mod beta22_tests {
+    use super::*;
+    use buckyos_api::AppId;
 
-    fn sample_preinstall_app_doc(app_id: &str, version: &str) -> AppDoc {
-        let owner = DID::from_str("did:web:example.com").expect("valid owner did");
-        AppDoc::builder(
-            AppType::Service,
-            app_id,
-            version,
-            "did:web:example.com",
-            &owner,
+    fn assert_no_legacy_aicc_fields(value: &Value) {
+        match value {
+            Value::Object(fields) => {
+                for (field, value) in fields {
+                    assert!(
+                        !matches!(
+                            field.as_str(),
+                            "provider_driver"
+                                | "instance_id"
+                                | "api_key"
+                                | "instances"
+                                | "models"
+                                | "features"
+                                | "alias_map"
+                        ),
+                        "legacy AICC field `{field}` remains in {value}"
+                    );
+                    assert_no_legacy_aicc_fields(value);
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    assert_no_legacy_aicc_fields(value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn assert_canonical_aicc_settings(value: &Value) {
+        assert_no_legacy_aicc_fields(value);
+        let root = value.as_object().unwrap();
+        assert!(root
+            .keys()
+            .all(|field| matches!(field.as_str(), "providers" | "routing")));
+        for provider in root["providers"].as_array().unwrap() {
+            assert!(provider["provider_instance_name"].is_string());
+            assert!(provider["provider_profile_id"].is_string());
+            assert!(
+                provider.get("protocol_adapter_id").is_none_or(Value::is_string),
+                "a Known Provider takes its protocol clients from the catalog"
+            );
+            assert!(provider["base_url"].is_string());
+            let credentials: buckyos_api::ProviderCredentials =
+                serde_json::from_value(provider["credentials"].clone())
+                    .expect("AICC provider credentials must match the shared API schema");
+            assert!(!credentials.is_empty());
+            assert!(credentials
+                .values()
+                .any(|credential| !credential.value().is_empty()));
+        }
+    }
+
+    fn start_config_value() -> Value {
+        json!({
+            "schema": buckyos_api::START_CONFIG_SCHEMA,
+            "user_name": "alice",
+            "admin_password_hash": "hashed",
+            "owner_document": {
+                "@context": [
+                    "https://www.w3.org/ns/did/v1",
+                    "https://buckyos.org/ns/owner/v1"
+                ],
+                "id": "did:bns:alice",
+                "verificationMethod": [{
+                    "type": "Ed25519VerificationKey2020",
+                    "id": "#main_key",
+                    "controller": "did:bns:alice",
+                    "publicKeyJwk": {
+                        "kty": "OKP",
+                        "crv": "Ed25519",
+                        "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
+                    }
+                }],
+                "authentication": ["#main_key"],
+                "assertion_method": ["#main_key"],
+                "capabilityInvocation": ["#main_key"],
+                "exp": 4102444800u64,
+                "iat": 1700000000u64,
+                "name": "alice",
+                "display_name": "Alice"
+            },
+            "zone_name": "did:web:alice.example.com",
+            "access_hostname": "alice.example.com"
+        })
+    }
+
+    fn start_config() -> StartConfigSummary {
+        StartConfigSummary::from_value(&start_config_value()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn generated_kernel_service_uses_system_service_package_id() {
+        let spec = build_kernel_service_spec(
+            VERIFY_HUB_UNIQUE_ID,
+            3300,
+            1,
+            generate_verify_hub_service_doc(),
         )
-        .show_name("Demo App")
-        .build()
-        .expect("build sample app doc")
+        .await
+        .unwrap();
+        let packages = spec.service_doc.pkg_list.iter();
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].1.pkg_id, VERIFY_HUB_UNIQUE_ID);
     }
 
-    #[test]
-    fn start_config_summary_parses_optional_bootstrap_configs() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com",
-            "ai_provider_config": {
-                "openai_api_token": "sk-openai",
-                "google_api_token": "google-token"
-            },
-            "jarvis_msg_tunnel_config": {
-                "telegram_bot_api_token": "123:bot",
-                "telegram_account_id": "@alice"
-            }
-        });
-
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-
-        assert_eq!(summary.ai_provider_config.openai_api_token, "sk-openai");
-        assert_eq!(summary.ai_provider_config.google_api_token, "google-token");
-        assert_eq!(
-            summary.jarvis_msg_tunnel_config.telegram_bot_api_token,
-            "123:bot"
-        );
-        assert_eq!(
-            summary.jarvis_msg_tunnel_config.telegram_account_id,
-            "@alice"
-        );
-    }
-
-    #[test]
-    fn build_aicc_settings_uses_supported_boot_tokens() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com",
-            "ai_provider_config": {
-                "openai_api_token": "sk-openai",
-                "google_api_token": "google-token",
-                "claude_api_token": "claude-token"
-            }
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-
-        let settings = build_aicc_settings(&summary);
-
-        assert_eq!(settings["openai"]["api_token"], "sk-openai");
-        assert_eq!(settings["openai"]["alias_map"]["gpt-fast"], "gpt-5-mini");
-        assert_eq!(
-            settings["openai"]["instances"][0]["default_model"],
-            "gpt-5-mini"
-        );
-        assert_eq!(settings["openai"]["instances"][0]["timeout_ms"], 600000);
-        assert_eq!(settings["google"]["api_token"], "google-token");
-        assert_eq!(
-            settings["google"]["alias_map"]["gemini-ops"],
-            "gemini-2.5-flash"
-        );
-        assert_eq!(
-            settings["google"]["instances"][0]["provider_type"],
-            "google-gimini"
-        );
-        assert_eq!(settings["google"]["instances"][0]["timeout_ms"], 600000);
-        assert_eq!(settings["claude"]["api_token"], "claude-token");
-        assert_eq!(
-            settings["claude"]["alias_map"]["claude-reasoning"],
-            "claude-3-7-sonnet-20250219"
-        );
-        assert_eq!(
-            settings["claude"]["instances"][0]["default_model"],
-            "claude-3-7-sonnet-20250219"
-        );
-    }
-
-    #[test]
-    fn build_aicc_settings_adds_sn_provider_when_active_code_present() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com",
-            "sn_active_code": "invite-code-001"
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-
-        let settings = build_aicc_settings(&summary);
-
-        assert_eq!(settings["sn-ai-provider"]["enabled"], true);
-        assert_eq!(
-            settings["sn-ai-provider"]["instances"][0]["provider_instance_name"],
-            "sn-ai-provider-default"
-        );
-        assert_eq!(
-            settings["sn-ai-provider"]["instances"][0]["provider_type"],
-            "cloud_api"
-        );
-        assert_eq!(
-            settings["sn-ai-provider"]["instances"][0]["provider_driver"],
-            "sn-ai-provider"
-        );
-        assert_eq!(
-            settings["sn-ai-provider"]["instances"][0]["base_url"],
-            "https://sn.buckyos.ai/api/v1/ai/"
-        );
-        assert_eq!(
-            settings["sn-ai-provider"]["instances"][0]["auth_mode"],
-            "device_jwt"
-        );
-        assert_eq!(
-            settings["sn-ai-provider"]["alias_map"]["llm.plan.default"],
-            "gpt-5.4"
-        );
-    }
-
-    #[test]
-    fn build_aicc_settings_adds_sn_provider_when_llm_router_feature_enabled() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com",
-            "enabled_features": {
-                "llm_router": true
-            }
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-
-        let settings = build_aicc_settings(&summary);
-
-        assert_eq!(summary.llm_router_enabled(), true);
-        assert_eq!(settings["sn-ai-provider"]["enabled"], true);
-        assert_eq!(
-            settings["sn-ai-provider"]["instances"][0]["provider_instance_name"],
-            "sn-ai-provider-default"
-        );
-    }
-
-    #[test]
-    fn extract_model_ids_from_response_supports_items_models_and_data_shapes() {
-        let payload = json!({
-            "items": [
-                { "provider": "openai", "model": "gpt-5.4" },
-                { "provider": "openai", "model": "gpt-5.4-mini" }
-            ],
-            "default_model": "gpt-5.4-mini",
-            "models": ["legacy-ignored"],
-            "data": [{ "model_id": "legacy-ignored" }]
-        });
-        let models = extract_model_ids_from_response(&payload);
-        assert!(models.iter().any(|m| m == "gpt-5.4"));
-        assert!(models.iter().any(|m| m == "gpt-5.4-mini"));
-        assert!(!models.iter().any(|m| m == "legacy-ignored"));
-    }
-
-    #[test]
-    fn build_aicc_settings_uses_fetched_sn_model_list() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com",
-            "sn_active_code": "invite-code-001"
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-        let sn_models = vec![
-            "gpt-5".to_string(),
-            "gpt-5-mini".to_string(),
-            "gpt-image-1".to_string(),
-        ];
-
-        let settings = build_aicc_settings_with_sn_models(&summary, Some(sn_models.as_slice()));
-
-        assert_eq!(
-            settings["sn-ai-provider"]["instances"][0]["models"],
-            json!(["gpt-5", "gpt-5-mini", "gpt-image-1"])
-        );
-        assert_eq!(
-            settings["sn-ai-provider"]["instances"][0]["default_image_model"],
-            "gpt-image-1"
-        );
-    }
-
-    #[test]
-    fn build_msg_center_settings_maps_jarvis_tunnel_to_bot_api() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com",
-            "jarvis_msg_tunnel_config": {
-                "telegram_bot_api_token": "123:bot",
-                "telegram_account_id": "5397330802"
-            }
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-
-        let settings = build_msg_center_settings(&summary).expect("build msg-center settings");
-
-        assert_eq!(settings["telegram_tunnel"]["gateway"]["mode"], "bot_api");
-        assert_eq!(
-            settings["telegram_tunnel"]["tunnel_did"],
-            "did:web:tg-tunnel.alice.example.com"
-        );
-        assert_eq!(
-            settings["telegram_tunnel"]["bindings"][0]["owner_did"],
-            "did:web:jarvis.alice.example.com"
-        );
-        assert_eq!(
-            settings["telegram_tunnel"]["bindings"][0]["default_chat_id"],
-            "5397330802"
-        );
-    }
-
-    #[test]
-    fn build_zone_user_contact_settings_maps_telegram_user_binding() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com",
-            "jarvis_msg_tunnel_config": {
-                "telegram_bot_api_token": "123:bot",
-                "telegram_account_id": "5397330802"
-            }
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-
-        let contact =
-            build_zone_user_contact_settings(&summary).expect("build zone user contact settings");
-        let contact = contact.expect("contact should exist");
-
-        assert_eq!(contact.did.as_deref(), Some("did:bns:alice"));
-        assert_eq!(contact.bindings.len(), 1);
-        assert_eq!(contact.bindings[0].platform, "telegram");
-        assert_eq!(contact.bindings[0].account_id, "user:5397330802");
-        assert_eq!(
-            contact.bindings[0].tunnel_id.as_deref(),
-            Some("did:web:tg-tunnel.alice.example.com")
-        );
-    }
-
-    #[test]
-    fn build_default_jarvis_agent_spec_uses_agent_pkg() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com"
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-
-        let spec = build_default_jarvis_agent_spec(&summary).expect("build jarvis spec");
-        assert_eq!(spec.user_id, "alice");
-        assert_eq!(spec.app_doc.get_app_type(), buckyos_api::AppType::Agent);
-        assert_eq!(spec.app_doc.show_name, "Jarvis");
-        assert_eq!(spec.app_doc.name, "jarvis");
-        assert_eq!(
-            spec.app_doc.install_config_tips.service_ports.get("www"),
-            Some(&OPENDAN_SERVICE_PORT)
-        );
-        assert!(spec.install_config.expose_config.contains_key("www"));
-        assert_eq!(
-            spec.app_doc
-                .pkg_list
-                .agent
-                .as_ref()
-                .map(|pkg| pkg.pkg_id.as_str()),
-            Some("buckyos_jarvis")
-        );
-    }
-
-    #[test]
-    fn add_default_agents_writes_user_scoped_agent_spec() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com"
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-
-        let mut builder = SystemConfigBuilder::new(HashMap::new());
-        let rt = tokio::runtime::Runtime::new().expect("create runtime");
-        rt.block_on(builder.add_default_agents(&summary))
-            .expect("add default agents");
-
-        let entries = builder.build();
-        let spec = entries
-            .get("users/alice/agents/jarvis/spec")
-            .expect("jarvis spec should exist");
-        let spec: buckyos_api::AppServiceSpec =
-            serde_json::from_str(spec).expect("parse jarvis spec");
-
-        assert_eq!(spec.user_id, "alice");
-        assert_eq!(spec.app_doc.name, "jarvis");
-        assert_eq!(
-            spec.app_doc.install_config_tips.service_ports.get("www"),
-            Some(&OPENDAN_SERVICE_PORT)
-        );
-        assert!(spec.install_config.expose_config.contains_key("www"));
-        assert_eq!(
-            spec.app_doc
-                .pkg_list
-                .agent
-                .as_ref()
-                .map(|pkg| pkg.pkg_id.as_str()),
-            Some("buckyos_jarvis")
-        );
-    }
-
-    #[test]
-    fn add_default_agents_removes_conflicting_legacy_app_spec() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com"
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-
-        let mut entries = HashMap::new();
-        entries.insert(
-            "users/alice/apps/jarvis/spec".to_string(),
-            json!({
-                "app_doc": {
-                    "name": "jarvis",
-                    "show_name": "Jarvis",
-                    "categories": ["dapp"],
-                    "pkg_list": {
-                        "amd64_docker_image": {
-                            "pkg_id": "jarvis#0.1.0"
-                        }
-                    },
-                    "service_dock": {},
-                    "permission": {},
-                    "install_config_tips": {
-                        "service_ports": {}
-                    }
-                },
-                "app_index": 42,
-                "user_id": "alice",
-                "enable": true,
-                "expected_instance_count": 1,
-                "state": {},
-                "install_config": {
-                    "data_mount_point": {},
-                    "cache_mount_point": [],
-                    "local_cache_mount_point": [],
-                    "service_ports": {},
-                    "expose_config": {},
-                    "bind_address": "0.0.0.0",
-                    "res_pool_id": "default"
-                }
-            })
-            .to_string(),
-        );
-
-        let mut builder = SystemConfigBuilder::new(entries);
-        let rt = tokio::runtime::Runtime::new().expect("create runtime");
-        rt.block_on(builder.add_default_agents(&summary))
-            .expect("add default agents");
-
-        let entries = builder.build();
-        assert!(
-            !entries.contains_key("users/alice/apps/jarvis/spec"),
-            "legacy app spec should be removed"
-        );
-        assert!(
-            entries.contains_key("users/alice/agents/jarvis/spec"),
-            "agent spec should exist"
-        );
-    }
-
-    #[test]
-    fn build_kernel_service_spec_inserts_current_platform_native_pkg() {
-        let rt = tokio::runtime::Runtime::new().expect("create runtime");
-        let spec = rt
-            .block_on(build_kernel_service_spec(
-                "verify-hub",
-                3300,
-                1,
-                generate_verify_hub_service_doc(),
-            ))
-            .expect("build kernel service spec");
-
-        assert_eq!(
-            spec.service_doc.pkg_list.get_app_pkg_id().as_deref(),
-            Some("verify-hub")
-        );
-    }
-
-    #[test]
-    fn add_default_apps_uses_app_doc_from_preinstall_settings() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com"
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-        let app_doc = sample_preinstall_app_doc("demo_app", "1.2.3");
-
-        let mut entries = HashMap::new();
-        entries.insert(
-            "system/install_settings".to_string(),
-            json!({
-                "pre_install_apps": {
-                    "demo_app": {
-                        "app_doc": app_doc,
-                        "data_mount_point": {},
-                        "cache_mount_point": [],
-                        "local_cache_mount_point": [],
-                        "res_pool_id": "default"
-                    }
-                }
-            })
-            .to_string(),
-        );
-
-        let mut builder = SystemConfigBuilder::new(entries);
-        let rt = tokio::runtime::Runtime::new().expect("create runtime");
-        rt.block_on(builder.add_default_apps(&summary))
-            .expect("add default apps");
-
-        let entries = builder.build();
-        let spec = entries
-            .get("users/alice/apps/demo_app/spec")
-            .expect("demo app spec should exist");
-        let spec: AppServiceSpec = serde_json::from_str(spec).expect("parse app spec");
-
-        assert_eq!(spec.user_id, "alice");
-        assert_eq!(spec.app_doc.name, "demo_app");
-        assert_eq!(spec.app_doc.version, "1.2.3");
-    }
-
-    #[test]
-    fn add_default_apps_requires_app_doc_in_preinstall_settings() {
-        let value = json!({
-            "user_name": "alice",
-            "admin_password_hash": "hashed",
-            "public_key": {
-                "kty": "OKP",
-                "crv": "Ed25519",
-                "x": "mWQ4l0Q4v0m2lj9g0WW4MZ6z9M0D7u2xN3Zf3nq4Lys"
-            },
-            "zone_name": "did:web:alice.example.com"
-        });
-        let summary = StartConfigSummary::from_value(&value).expect("parse start config");
-
-        let mut entries = HashMap::new();
-        entries.insert(
-            "system/install_settings".to_string(),
-            json!({
-                "pre_install_apps": {
-                    "demo_app": {
-                        "data_mount_point": {},
-                        "cache_mount_point": [],
-                        "local_cache_mount_point": [],
-                        "res_pool_id": "default"
-                    }
-                }
-            })
-            .to_string(),
-        );
-
-        let mut builder = SystemConfigBuilder::new(entries);
-        let rt = tokio::runtime::Runtime::new().expect("create runtime");
-        let err = match rt.block_on(builder.add_default_apps(&summary)) {
-            Ok(_) => panic!("missing app_doc should fail"),
-            Err(err) => err,
+    #[tokio::test]
+    async fn bootstrap_preserves_preinstall_seed_without_execution_or_registry_allocation() {
+        let config = start_config();
+        let app_id = AppId::parse("app.buckyos.bns.did").unwrap();
+        let preinstall = buckyos_api::PreInstallAppConfig {
+            schema_version: buckyos_api::PRE_INSTALL_APP_SCHEMA_VERSION,
+            pikg_path: "data/cache/app.buckyos.bns.did-1.0.0.pikg".to_string(),
+            install_plan: buckyos_api::PreInstallPlanSeed::default(),
+            desktop_shortcut: None,
         };
+        let mut builder = SystemConfigBuilder::new(HashMap::from([(
+            "system/install_settings".to_string(),
+            serde_json::to_string(&buckyos_api::SystemInstallSettings {
+                pre_install_apps: HashMap::from([(app_id.to_string(), preinstall)]),
+                agent_templates: HashMap::new(),
+            })
+            .unwrap(),
+        )]));
+        builder.add_system_defaults().unwrap();
+        builder.add_default_apps(&config).await.unwrap();
 
-        assert!(
-            err.to_string().contains("app_doc"),
-            "unexpected error: {}",
-            err
+        let registry: AppRegistry =
+            serde_json::from_str(builder.entries.get(APP_REGISTRY_KEY).unwrap()).unwrap();
+        assert!(registry.apps.is_empty());
+        assert!(registry.instances.is_empty());
+        assert!(!builder.entries.keys().any(|key| key.starts_with("users/")
+            && key.contains("/apps/")
+            && key.ends_with("/spec")));
+        let records = builder
+            .entries
+            .iter()
+            .filter(|(key, _)| key.starts_with("system/scheduler/install_plan_executions/"))
+            .collect::<Vec<_>>();
+        assert!(records.is_empty());
+        let persisted: buckyos_api::SystemInstallSettings =
+            serde_json::from_str(builder.entries.get("system/install_settings").unwrap()).unwrap();
+        assert_eq!(persisted.pre_install_apps.len(), 1);
+    }
+
+    #[test]
+    fn msg_center_settings_enable_bot_api_without_bindings() {
+        let settings = serde_json::to_value(build_msg_center_settings(&start_config())).unwrap();
+        assert_eq!(
+            settings,
+            json!({
+                "schema": buckyos_api::MSG_CENTER_SETTINGS_SCHEMA,
+                "telegram_tunnel": {
+                    "enabled": true,
+                    "transport_did": "did:web:tg-tunnel.alice.example.com",
+                    "tunnel_instance_id": "tg-main-tunnel",
+                    "supports_ingress": true,
+                    "supports_egress": true,
+                    "gateway": {"mode": "bot_api"},
+                    "bindings": []
+                }
+            })
         );
+        MsgCenterSettings::parse(&settings.to_string()).unwrap();
+    }
+
+    #[test]
+    fn domain_hosting_of_the_start_config_becomes_the_zone_setting() {
+        let mut builder = SystemConfigBuilder::new(HashMap::new());
+        builder.add_domain_hosting(&start_config()).unwrap();
+        assert!(!builder.entries.contains_key(DOMAIN_HOSTING_KEY));
+
+        for hosting in [
+            json!({"schema_version": 1, "mode": "sn", "certificate": "acme", "domain": "alice.example.com"}),
+            json!({"schema_version": 1, "mode": "manual", "certificate": "upload", "domain": "alice.example.com"}),
+            json!({
+                "schema_version": 1, "mode": "dns_api", "certificate": "acme", "domain": "alice.example.com",
+                "provider": "cloudflare", "credential_id": "alice-example-com",
+                "acme_issuer": "https://acme-staging-v02.api.letsencrypt.org/directory"
+            }),
+        ] {
+            let mut value = start_config_value();
+            value["domain_hosting"] = hosting.clone();
+            let config = StartConfigSummary::from_value(&value).unwrap();
+            let mut builder = SystemConfigBuilder::new(HashMap::new());
+            builder.add_domain_hosting(&config).unwrap();
+            let stored: Value =
+                serde_json::from_str(&builder.entries[DOMAIN_HOSTING_KEY]).unwrap();
+            assert_eq!(stored, hosting);
+        }
+
+        for hosting in [
+            json!({"schema_version": 1, "mode": "manual", "certificate": "acme", "domain": "alice.example.com"}),
+            json!({"schema_version": 1, "mode": "sn", "certificate": "acme", "domain": "other.example.com"}),
+            json!({"schema_version": 1, "mode": "sn", "certificate": "acme", "domain": "alice.example.com", "token": "x"}),
+            json!({"mode": "sn", "certificate": "acme", "domain": "alice.example.com"}),
+        ] {
+            let mut value = start_config_value();
+            value["domain_hosting"] = hosting;
+            let error = StartConfigSummary::from_value(&value).unwrap_err().to_string();
+            assert!(error.contains("domain_hosting"), "{error}");
+        }
+        let mut value = start_config_value();
+        value["domain_hosting"] =
+            json!({"schema_version": 1, "mode": "sn", "certificate": "acme", "domain": "alice.example.com"});
+        value.as_object_mut().unwrap().remove("access_hostname");
+        assert!(StartConfigSummary::from_value(&value).is_err());
+    }
+
+    #[tokio::test]
+    async fn llm_router_adds_the_sn_provider_from_the_zone_sn() {
+        for (extra, expected) in [
+            (json!({}), 0),
+            (json!({"enabled_features": {"llm_router": true}}), 1),
+            (json!({"sn_active_code": "invite"}), 1),
+        ] {
+            let mut value = start_config_value();
+            value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let config = StartConfigSummary::from_value(&value).unwrap();
+            let mut builder = SystemConfigBuilder::new(HashMap::new());
+            builder.add_aicc(&config, Some("sn.buckyos.ai")).await.unwrap();
+            let buckyos_api::StoredAiccSettings::V1(settings) =
+                serde_json::from_str::<buckyos_api::StoredAiccSettings<Value>>(
+                    &builder.entries["services/aicc/settings"],
+                )
+                .unwrap();
+            let providers = settings["providers"].as_array().unwrap();
+            assert_eq!(providers.len(), expected, "{value}");
+            assert!(providers.iter().all(|provider| provider["provider_profile_id"] == "sn"));
+        }
+    }
+
+    #[test]
+    fn aicc_empty_settings_use_canonical_provider_array() {
+        let settings = build_aicc_settings_with_endpoints(&start_config(), None);
+
+        assert_eq!(settings, json!({"providers": []}));
+        assert_canonical_aicc_settings(&settings);
+    }
+
+    #[tokio::test]
+    async fn aicc_boot_override_requires_the_explicit_schema_before_writing_system_config() {
+        let key = "services/aicc/settings";
+        let example = include_str!("../../../dev_configs/aicc.json");
+        let mut builder = SystemConfigBuilder::new(HashMap::from([(key.into(), example.into())]));
+        builder.add_aicc(&start_config(), None).await.unwrap();
+        assert_eq!(builder.entries[key], example);
+        for invalid in [
+            r#"{"schema":"buckyos.aicc.settings.v2","providers":[]}"#,
+            r#"{"providers":[]}"#,
+            r#"{"providers":["not-for-logs"]"#,
+        ] {
+            let mut builder =
+                SystemConfigBuilder::new(HashMap::from([(key.into(), invalid.into())]));
+            let error = builder
+                .add_aicc(&start_config(), None)
+                .await
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.contains(key));
+            assert!(error.contains("buckyos.aicc.settings.v1"));
+            assert!(!error.contains("not-for-logs"));
+        }
+    }
+
+    #[tokio::test]
+    async fn service_settings_from_the_boot_template_must_read() {
+        let key = buckyos_api::MSG_CENTER_SETTINGS_KEY;
+        let example = include_str!("../../../dev_configs/msg_center.json");
+        let mut builder = SystemConfigBuilder::new(HashMap::from([(key.into(), example.into())]));
+        builder.add_msg_center(&start_config()).await.unwrap();
+        assert_eq!(builder.entries[key], example);
+        let unmarked = r#"{"telegram_tunnel":{"enabled":false}}"#;
+        let mut builder = SystemConfigBuilder::new(HashMap::from([(key.into(), unmarked.into())]));
+        let error = builder.add_msg_center(&start_config()).await.err().unwrap().to_string();
+        assert!(error.contains(key) && error.contains(buckyos_api::MSG_CENTER_SETTINGS_SCHEMA));
+        let sample: toml::Value =
+            toml::from_str(include_str!("../../../rootfs/etc/scheduler/buckyos_boot.toml.sample")).unwrap();
+        MsgCenterSettings::parse(sample[key].as_str().unwrap()).unwrap();
+        let template: toml::Value =
+            toml::from_str(include_str!("../../../rootfs/etc/scheduler/boot.template.toml")).unwrap();
+        ZoneGatewaySettings::parse(template[buckyos_api::ZONE_GATEWAY_SETTINGS_KEY].as_str().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn checked_in_aicc_dev_and_rootfs_settings_are_canonical() {
+        let dev: Value = serde_json::from_str(include_str!("../../../dev_configs/aicc.json"))
+            .expect("dev AICC settings must be valid JSON");
+        let buckyos_api::StoredAiccSettings::V1(dev) = serde_json::from_value(dev).unwrap();
+        assert_canonical_aicc_settings(&dev);
+
+        let rootfs: toml::Value = toml::from_str(include_str!(
+            "../../../rootfs/etc/scheduler/buckyos_boot.toml.sample"
+        ))
+        .expect("rootfs boot sample must be valid TOML");
+        let raw = rootfs["services/aicc/settings"]
+            .as_str()
+            .expect("rootfs boot sample must contain AICC settings");
+        let buckyos_api::StoredAiccSettings::V1(settings) = serde_json::from_str(raw)
+            .expect("rootfs AICC settings must match the persisted schema");
+        assert_canonical_aicc_settings(&settings);
+    }
+
+    #[test]
+    fn aicc_settings_add_canonical_managed_sn_provider() {
+        let mut config = start_config();
+        config.enabled_features.llm_router = true;
+        let endpoints = derive_sn_ai_provider_endpoints(Some("sn.buckyos.ai")).unwrap();
+
+        let settings = build_aicc_settings_with_endpoints(&config, Some(&endpoints));
+        let provider = &settings["providers"][0];
+
+        assert_eq!(provider["provider_profile_id"], "sn");
+        assert!(provider.get("protocol_adapter_id").is_none());
+        assert_eq!(provider["auth"]["mode"], "dynamic_login");
+        assert_eq!(provider["auth"]["login_profile"], "device_jwt");
+        assert_eq!(provider["account"], "alice");
+        assert_eq!(
+            provider["credentials"]["device_token_ref"]["runtime_ref"],
+            MANAGED_SN_DEVICE_TOKEN_REF
+        );
+        assert_canonical_aicc_settings(&settings);
+    }
+
+    #[test]
+    fn reconcile_does_not_activate_unrequested_sn_router() {
+        let endpoints = derive_sn_ai_provider_endpoints(Some("sn.buckyos.ai")).unwrap();
+
+        let reconciled = reconcile_managed_sn_ai_provider(
+            &json!({"providers": []}),
+            Ok(&endpoints),
+            Some("did:bns:alice"),
+        )
+        .unwrap();
+
+        assert!(reconciled.is_none());
+    }
+
+    #[test]
+    fn reconcile_updates_only_the_canonical_managed_sn_provider() {
+        let old_endpoints = derive_sn_ai_provider_endpoints(Some("old-sn.buckyos.ai")).unwrap();
+        let endpoints = derive_sn_ai_provider_endpoints(Some("sn.buckyos.ai")).unwrap();
+        let mut current = json!({
+            "providers": [
+                managed_sn_ai_provider_instance(&old_endpoints, "old-user"),
+                {
+                    "provider_instance_name": "custom-sn",
+                    "provider_type": "cloud_api",
+                    "provider_profile_id": "sn",
+                    "provider_rules_id": "sn",
+                    "base_url": "https://custom.example/v1",
+                    "credentials": {"api_token": {"inline_secret": "secret"}},
+                    "enabled": true
+                }
+            ]
+        });
+        current["providers"][0]["credentials"] = json!({
+            "device_token_ref": MANAGED_SN_DEVICE_TOKEN_REF
+        });
+
+        let reconciled =
+            reconcile_managed_sn_ai_provider(&current, Ok(&endpoints), Some("did:bns:alice"))
+                .unwrap()
+                .unwrap();
+
+        assert_eq!(
+            reconciled["providers"][0]["base_url"],
+            endpoints.responses_url
+        );
+        assert_eq!(
+            reconciled["providers"][0]["auth"]["login_endpoint"],
+            endpoints.login_url
+        );
+        assert_eq!(reconciled["providers"][0]["account"], "did:bns:alice");
+        assert_eq!(
+            reconciled["providers"][0]["credentials"]["device_token_ref"]["runtime_ref"],
+            MANAGED_SN_DEVICE_TOKEN_REF
+        );
+        assert_canonical_aicc_settings(&reconciled);
+        assert_eq!(
+            reconciled["providers"][1]["base_url"],
+            "https://custom.example/v1"
+        );
+    }
+
+    #[test]
+    fn reconcile_preserves_explicitly_disabled_sn_router() {
+        let endpoints = derive_sn_ai_provider_endpoints(Some("sn.buckyos.ai")).unwrap();
+        let mut provider = managed_sn_ai_provider_instance(&endpoints, "did:bns:alice");
+        provider["enabled"] = json!(false);
+        let current = json!({"providers": [provider]});
+
+        let reconciled =
+            reconcile_managed_sn_ai_provider(&current, Ok(&endpoints), Some("did:bns:alice"))
+                .unwrap();
+
+        assert!(reconciled.is_none());
+    }
+
+    #[test]
+    fn reconcile_keeps_managed_config_when_endpoint_is_temporarily_invalid() {
+        let endpoints = derive_sn_ai_provider_endpoints(Some("sn.example")).unwrap();
+        let current = json!({
+            "providers": [managed_sn_ai_provider_instance(&endpoints, "did:bns:alice")]
+        });
+        let endpoint_error = anyhow!("temporary endpoint error");
+
+        let reconciled =
+            reconcile_managed_sn_ai_provider(&current, Err(&endpoint_error), None).unwrap();
+
+        assert!(reconciled.is_none());
     }
 }

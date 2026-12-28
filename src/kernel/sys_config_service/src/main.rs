@@ -1,12 +1,11 @@
+use system_config::{kv_provider, sled_provider};
+mod foreign_profile;
+mod install_info;
 mod klog_provider;
-mod kv_provider;
-//mod etcd_provider;
-//mod rocksdb_provider;
-mod sled_provider;
 mod zone_did_resolver;
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -16,14 +15,20 @@ use log::*;
 use async_trait::async_trait;
 use lazy_static::lazy_static;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use tokio::time::{sleep, Duration};
 
 use ::kRPC::*;
+use buckyos_api::{
+    build_current_rbac_config, token_is_external, token_session_ceiling, user_did_from_doc_value,
+    validate_verify_hub_token_claims, AccessDenial, DenyReason, SessionScope, SystemServiceId,
+    TokenPrincipalKind, TokenUse, ZoneConfig, BUCKYOS_DEV_CONFIG_KEY, RBAC_POLICY_KEY,
+    SYSTEM_CONFIG_BOOTSTRAP_AUDIENCE, VERIFY_HUB_TOKEN_ISSUER,
+};
 use buckyos_http_server::*;
 use buckyos_http_server::{
-    serve_http_by_rpc_handler, server_err, HttpServer, ServerError, ServerErrorCode, ServerResult,
-    StreamInfo,
+    serve_http_by_rpc_handler_with_limit, server_err, HttpServer, ServerError, ServerErrorCode,
+    ServerResult, StreamInfo, DEFAULT_MAX_RPC_BODY_SIZE,
 };
 use buckyos_kit::*;
 use bytes::Bytes;
@@ -37,21 +42,74 @@ use sled_provider::SledStore;
 
 use crate::zone_did_resolver::ZoneDidResolver;
 
-lazy_static! {
-    static ref TRUST_KEYS: Arc<Mutex<HashMap<String, DecodingKey>>> = {
-        let hashmap: HashMap<String, DecodingKey> = HashMap::new();
-        Arc::new(Mutex::new(hashmap))
-    };
-}
+const SYS_CONFIG_URI_PERFIX: &str = "obj://config/";
+const NODE_DAEMON_SERVICE_ID: &str = "node-daemon";
+const SYSTEM_CONFIG_SERVICE_NAME: &str = "system-config";
+
+// A brand-new zone needs the boot scheduler to populate System Config before
+// Verify Hub can start. The mode closes permanently when bootstrap explicitly
+// refreshes trust keys or the first valid Verify Hub session arrives.
+static BOOTSTRAP_CONFIG_MODE: AtomicBool = AtomicBool::new(false);
+
+type TrustKeys = HashMap<String, DecodingKey>;
+
+static SECURITY_RELOAD_PENDING: RwLock<Option<TrustReload>> = RwLock::const_new(None);
+
+// Set once a reload has seen both boot/config and the RBAC policy in the store.
+static SECURITY_CONFIG_LOADED: AtomicBool = AtomicBool::new(false);
 
 lazy_static! {
+    static ref TRUST_KEYS: Mutex<TrustKeys> = Mutex::new(TrustKeys::new());
     pub(crate) static ref SYS_STORE: Arc<Mutex<dyn KVStoreProvider>> = create_sys_store();
 }
 
-static RBAC_LOADED_FROM_KV: AtomicBool = AtomicBool::new(false);
-static RBAC_RELOAD_RETRY_RUNNING: AtomicBool = AtomicBool::new(false);
-
 const INTERNAL_META_PREFIX: &str = "__meta/";
+const RESOLVER_CACHE_KEY_PREFIX: &str = "resolver/cache/";
+
+// resolver/cache/* 是 zone 解析控制面（zone_did_resolver 消费的 override 登记，
+// 见 zone_did_resolver.rs 文件头）。写权限由 RBAC allow-list 承担（kernel/system
+// 角色与 root/su_admin），这里补需求要求的审计日志；强负状态（revoked/tombstoned/
+// missing）会屏蔽该名字的后续解析，用 warn 级别突出。
+fn value_carries_strong_negative_status(value: &str) -> bool {
+    serde_json::from_str::<Value>(value)
+        .ok()
+        .and_then(|v| {
+            v.get("document_status")
+                .and_then(|s| s.as_str())
+                .map(|s| matches!(s, "revoked" | "tombstoned" | "missing"))
+        })
+        .unwrap_or(false)
+}
+
+fn audit_resolver_cache_write(
+    op: &str,
+    real_key_path: &str,
+    value: Option<&str>,
+    userid: &str,
+    appid: &str,
+) {
+    if !real_key_path.starts_with(RESOLVER_CACHE_KEY_PREFIX) {
+        return;
+    }
+    if value
+        .map(value_carries_strong_negative_status)
+        .unwrap_or(false)
+    {
+        warn!(
+            "AUDIT resolver-cache {} (strong negative document_status): key={} userid={} appid={}",
+            op, real_key_path, userid, appid
+        );
+    } else {
+        info!(
+            "AUDIT resolver-cache {}: key={} userid={} appid={}",
+            op, real_key_path, userid, appid
+        );
+    }
+}
+
+fn strip_config_key_prefix(key_path: &str) -> &str {
+    buckyos_api::config_key_from_url(key_path)
+}
 
 // Optional. Selects the system_config storage backend.
 // Supported values: "sled" (default) or "klog".
@@ -76,9 +134,9 @@ const SYSTEM_CONFIG_BOOTSTRAP_PREFIXES: &[&str] = &[
     "nodes/",
 ];
 
-const RBAC_RELOAD_FAST_RETRY_ATTEMPTS: u64 = 30;
-const RBAC_RELOAD_FAST_RETRY_SECS: u64 = 2;
-const RBAC_RELOAD_SLOW_RETRY_SECS: u64 = 10;
+const SECURITY_RELOAD_FAST_RETRY_ATTEMPTS: u64 = 30;
+const SECURITY_RELOAD_FAST_RETRY_SECS: u64 = 2;
+const SECURITY_RELOAD_SLOW_RETRY_SECS: u64 = 10;
 
 fn normalize_system_config_store_kind(raw: Option<String>) -> String {
     raw.unwrap_or_else(|| "sled".to_string())
@@ -138,11 +196,11 @@ fn env_flag_enabled(key: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn rbac_reload_retry_delay_secs(attempt: u64) -> u64 {
-    if attempt <= RBAC_RELOAD_FAST_RETRY_ATTEMPTS {
-        RBAC_RELOAD_FAST_RETRY_SECS
+fn security_reload_retry_delay_secs(attempt: u64) -> u64 {
+    if attempt <= SECURITY_RELOAD_FAST_RETRY_ATTEMPTS {
+        SECURITY_RELOAD_FAST_RETRY_SECS
     } else {
-        RBAC_RELOAD_SLOW_RETRY_SECS
+        SECURITY_RELOAD_SLOW_RETRY_SECS
     }
 }
 
@@ -216,28 +274,383 @@ async fn bootstrap_klog_from_sled_if_enabled() -> std::result::Result<(), String
 }
 
 fn is_internal_meta_key(key_path: &str) -> bool {
-    let key = key_path
-        .trim_start_matches("/config/")
-        .trim_start_matches('/')
-        .trim_start_matches('\\');
-    key.starts_with(INTERNAL_META_PREFIX)
+    strip_config_key_prefix(key_path).starts_with(INTERNAL_META_PREFIX)
 }
 
 fn get_full_res_path(key_path: &str) -> Result<(String, String)> {
-    let mut real_key_path = key_path;
-    if key_path.starts_with("/config/") {
-        real_key_path = &key_path[8..];
-    }
-
-    let key = real_key_path
-        .trim_start_matches('/')
-        .trim_start_matches('\\');
+    let key = strip_config_key_prefix(key_path);
     let normalized_path = normalize_path(key);
 
     return Ok((
-        format!("/config/{}", normalized_path.as_str()),
+        format!("{}{}", SYS_CONFIG_URI_PERFIX, normalized_path),
         normalized_path,
     ));
+}
+
+fn get_sudo_mode(session_token: &RPCSessionToken, userid: &str) -> Option<SudoMode> {
+    if session_token.sudo {
+        Some(SudoMode::Sudo(RPCSessionToken::get_default_sudo_userid(
+            userid,
+        )))
+    } else {
+        None
+    }
+}
+
+fn require_session_identity(session_token: &RPCSessionToken) -> Result<(&str, String)> {
+    let userid = session_token
+        .sub
+        .as_deref()
+        .filter(|userid| !userid.trim().is_empty())
+        .ok_or_else(|| RPCErrors::ParseRequestError("Missing userid".to_string()))?;
+    match validate_verify_hub_token_claims(session_token, TokenUse::Session) {
+        Ok(claims) => Ok((userid, claims.target.authorization_key())),
+        Err(session_error) => {
+            let device_name = current_bootstrap_device()?.name;
+            validate_system_config_bootstrap_assertion(session_token, device_name.as_str())
+                .map_err(|_| session_error)?;
+            let service_id =
+                SystemServiceId::parse(session_token.appid.as_deref().unwrap_or_default())
+                    .map_err(RPCErrors::InvalidToken)?;
+            Ok((userid, format!("system:{service_id}")))
+        }
+    }
+}
+
+fn current_bootstrap_device() -> Result<DeviceDocument> {
+    let raw = std::env::var("BUCKYOS_THIS_DEVICE").map_err(|_| {
+        RPCErrors::InvalidToken("system config bootstrap device is unavailable".to_string())
+    })?;
+    let device: DeviceDocument = serde_json::from_str(raw.as_str()).map_err(|error| {
+        RPCErrors::InvalidToken(format!(
+            "invalid system config bootstrap device document: {error}"
+        ))
+    })?;
+    Ok(device)
+}
+
+fn validate_system_config_bootstrap_assertion(
+    token: &RPCSessionToken,
+    expected_device_name: &str,
+) -> Result<()> {
+    let service_id_is_valid = token
+        .appid
+        .as_deref()
+        .is_some_and(|appid| SystemServiceId::parse(appid).is_ok());
+    let valid = token.iss.as_deref() == Some(expected_device_name)
+        && token
+            .sub
+            .as_deref()
+            .is_some_and(|subject| subject == "kernel" || subject == expected_device_name)
+        && service_id_is_valid
+        && token.aud.as_deref() == Some(SYSTEM_CONFIG_BOOTSTRAP_AUDIENCE)
+        && token.exp.is_some()
+        && token
+            .jti
+            .as_deref()
+            .is_some_and(|jti| !jti.trim().is_empty())
+        && !token.sudo
+        && token.extra.is_empty();
+    if !valid {
+        return Err(RPCErrors::InvalidToken(
+            "invalid system config bootstrap assertion".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn request_key(params: &Value) -> Option<&str> {
+    params.get("key").and_then(Value::as_str)
+}
+
+fn request_writes_key(method: &str, params: &Value, matches: impl Fn(&str) -> bool) -> bool {
+    match method {
+        "sys_config_create"
+        | "sys_config_set"
+        | "sys_config_set_by_json_path"
+        | "sys_config_delete"
+        | "sys_config_append" => request_key(params).is_some_and(matches),
+        "sys_config_exec_tx" => params
+            .get("actions")
+            .and_then(Value::as_object)
+            .is_some_and(|actions| actions.keys().any(|key| matches(key))),
+        _ => false,
+    }
+}
+
+fn require_sudo_for_protected_write(
+    method: &str,
+    params: &Value,
+    token: &RPCSessionToken,
+) -> Result<()> {
+    if !token.sudo
+        && request_writes_key(method, params, |key| {
+            strip_config_key_prefix(key) == BUCKYOS_DEV_CONFIG_KEY
+        })
+    {
+        return Err(RPCErrors::NoPermission(
+            "sudo permission is required to write system/buckyos_dev_config".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Restricted sessions (contract §3.3) reach only the `account_self` keys: their own
+/// settings and profile to read, their own profile to write; RBAC still applies.
+/// External sessions have no account here and reach nothing.
+fn authorize_restricted_session(
+    method: &str,
+    params: &Value,
+    token: &RPCSessionToken,
+) -> Result<()> {
+    let ceiling = token_session_ceiling(token)?;
+    if !ceiling.restricted {
+        return Ok(());
+    }
+    let denied = |reason| {
+        AccessDenial::new(reason)
+            .at(SYSTEM_CONFIG_SERVICE_NAME, method)
+            .into_rpc_error()
+    };
+    let user_id = token.sub.as_deref().unwrap_or_default();
+    if token_is_external(token) || user_id.is_empty() {
+        return Err(denied(DenyReason::SessionKindNotAllowed));
+    }
+    let key = match request_key(params) {
+        Some(key) => Some(get_full_res_path(key)?.1),
+        None => None,
+    };
+    let own = |name: &str| key.as_deref() == Some(format!("users/{user_id}/{name}").as_str());
+    let opened = match method {
+        "sys_config_get" => own("settings") || own("profile"),
+        "sys_config_set" | "sys_config_set_by_json_path" => own("profile"),
+        _ => false,
+    };
+    if !opened {
+        return Err(denied(DenyReason::SessionKindNotAllowed));
+    }
+    if !ceiling.allows(SessionScope::AccountSelf) {
+        return Err(denied(DenyReason::SessionCeilingExceeded));
+    }
+    Ok(())
+}
+
+/// `users/<id>/profile` → `<id>`.
+fn profile_owner(real_key_path: &str) -> Option<&str> {
+    let user_id = real_key_path
+        .strip_prefix("users/")?
+        .strip_suffix("/profile")?;
+    (!user_id.is_empty() && !user_id.contains('/')).then_some(user_id)
+}
+
+/// The value `action` leaves at a key now holding `current` (`None`: removed), computed
+/// as the store does.
+fn preview_kv_action(key: &str, current: Option<&str>, action: &KVAction) -> Result<Option<String>> {
+    let existing = || current.ok_or_else(|| RPCErrors::KeyNotExist(key.to_string()));
+    Ok(match action {
+        KVAction::Create(value) | KVAction::Update(value) => Some(value.clone()),
+        KVAction::Append(value) => Some(format!("{}{}", existing()?, value)),
+        KVAction::SetByJsonPath(paths) => {
+            let mut value: Value = serde_json::from_str(existing()?)
+                .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
+            for (path, sub_value) in paths.iter() {
+                set_json_by_path(&mut value, path, sub_value.as_ref());
+            }
+            Some(value.to_string())
+        }
+        KVAction::Remove => None,
+    })
+}
+
+/// The profile names `bound` in `did`, and has no `id` a reader could take for it.
+fn profile_keeps_did(profile: &str, bound: &DID) -> bool {
+    let Ok(Value::Object(profile)) = serde_json::from_str::<Value>(profile) else {
+        return false;
+    };
+    !profile.contains_key("id")
+        && profile
+            .get("did")
+            .and_then(Value::as_str)
+            .and_then(|did| DID::from_str(did).ok())
+            .as_ref()
+            == Some(bound)
+}
+
+async fn user_is_privileged(store: &dyn KVStoreProvider, user_name: &str) -> Result<bool> {
+    let user_settings = store
+        .get(format!("users/{}/settings", user_name))
+        .await
+        .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
+    if let Some(user_settings) = user_settings.as_ref() {
+        let user_settings_json: Value = serde_json::from_str(user_settings).map_err(|err| {
+            RPCErrors::ReasonError(format!("parse user settings failed: {}", err))
+        })?;
+        if user_settings_json
+            .get("type")
+            .and_then(|value| value.as_str())
+            .is_some_and(is_privileged_user_type)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(store
+        .get("system/rbac/policy".to_string())
+        .await
+        .map_err(|err| RPCErrors::ReasonError(err.to_string()))?
+        .is_some_and(|policy| user_has_privileged_role_in_policy(&policy, user_name)))
+}
+
+/// Identity managers (contract §3.5): kernel, system and frame services, devices, root and
+/// admins. Only the node's own bootstrap assertion arrives without a verify-hub session.
+async fn writer_manages_identities(
+    store: &dyn KVStoreProvider,
+    token: &RPCSessionToken,
+    userid: &str,
+) -> Result<bool> {
+    let Ok(claims) = validate_verify_hub_token_claims(token, TokenUse::Session) else {
+        return Ok(true);
+    };
+    match claims.principal_kind {
+        TokenPrincipalKind::System | TokenPrincipalKind::Device => Ok(true),
+        TokenPrincipalKind::App | TokenPrincipalKind::Agent => Ok(false),
+        TokenPrincipalKind::User => {
+            if token_session_ceiling(token)?.restricted {
+                return Ok(false);
+            }
+            user_is_privileged(store, userid).await
+        }
+    }
+}
+
+async fn guard_config_write(
+    store: &dyn KVStoreProvider,
+    token: &RPCSessionToken,
+    userid: &str,
+    real_key_path: &str,
+    action: &KVAction,
+) -> Result<()> {
+    if matches!(real_key_path, "boot/config" | RBAC_POLICY_KEY) {
+        let current = match action {
+            KVAction::Append(_) | KVAction::SetByJsonPath(_) => store
+                .get(real_key_path.to_string())
+                .await
+                .map_err(|err| RPCErrors::ReasonError(err.to_string()))?,
+            _ => None,
+        };
+        let next = preview_kv_action(real_key_path, current.as_deref(), action)?;
+        if real_key_path == "boot/config" {
+            let raw = next
+                .ok_or_else(|| RPCErrors::ReasonError("cannot remove boot/config".to_string()))?;
+            build_trust_keys(Some(&raw))?;
+        } else if let Some(policy) = next {
+            validate_policy_rules(&policy)?;
+        }
+        return Ok(());
+    }
+    guard_profile_write(store, token, userid, real_key_path, action).await
+}
+
+/// PRE-02: whoever does not manage identities must leave a profile carrying the DID that
+/// `users/<id>/doc` binds, the only trusted account→DID binding, and cannot remove it.
+async fn guard_profile_write(
+    store: &dyn KVStoreProvider,
+    token: &RPCSessionToken,
+    userid: &str,
+    real_key_path: &str,
+    action: &KVAction,
+) -> Result<()> {
+    let Some(owner) = profile_owner(real_key_path) else {
+        return Ok(());
+    };
+    if writer_manages_identities(store, token, userid).await? {
+        return Ok(());
+    }
+    let current = store
+        .get(real_key_path.to_string())
+        .await
+        .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
+    let Some(profile) = preview_kv_action(real_key_path, current.as_deref(), action)? else {
+        return Err(RPCErrors::NoPermission(format!(
+            "only an identity manager may remove {}",
+            real_key_path
+        )));
+    };
+    let doc_key = format!("users/{}/doc", owner);
+    let bound = store
+        .get(doc_key.clone())
+        .await
+        .map_err(|err| RPCErrors::ReasonError(err.to_string()))?
+        .and_then(|doc| user_did_from_doc_value(&doc_key, &doc).ok())
+        .ok_or_else(|| RPCErrors::NoPermission(format!("{} binds no DID", doc_key)))?;
+    if !profile_keeps_did(&profile, &bound) {
+        warn!(
+            "profile write denied: userid={} key={} must keep did {}",
+            userid,
+            real_key_path,
+            bound.to_string()
+        );
+        return Err(RPCErrors::NoPermission(format!(
+            "{} must keep the DID of {}",
+            real_key_path, doc_key
+        )));
+    }
+    Ok(())
+}
+
+fn bootstrap_request_allowed_after_boot(
+    method: &str,
+    params: &Value,
+    device_name: &str,
+    service_id: &str,
+) -> bool {
+    let key = request_key(params).map(strip_config_key_prefix);
+    let own_device_doc = format!("devices/{device_name}/doc");
+    let own_device_info = format!("devices/{device_name}/info");
+    match method {
+        "sys_config_get" | "sys_config_list" => true,
+        "sys_config_set" if service_id == NODE_DAEMON_SERVICE_ID => {
+            key.is_some_and(|key| key == own_device_doc || key == own_device_info)
+        }
+        _ => false,
+    }
+}
+
+fn bootstrap_request_allowed_during_boot(method: &str, service_id: &str) -> bool {
+    service_id == NODE_DAEMON_SERVICE_ID
+        && matches!(
+            method,
+            "sys_config_create"
+                | "sys_config_get"
+                | "sys_config_set"
+                | "sys_config_set_by_json_path"
+                | "sys_config_exec_tx"
+                | "sys_config_delete"
+                | "sys_config_append"
+                | "sys_config_list"
+                | "dump_configs_for_scheduler"
+                | "sys_refresh_trust_keys"
+        )
+}
+
+async fn authorize_bootstrap_request(
+    method: &str,
+    params: &Value,
+    token: &RPCSessionToken,
+) -> Result<()> {
+    let device_name = current_bootstrap_device()?.name;
+    validate_system_config_bootstrap_assertion(token, device_name.as_str())?;
+    let service_id = token.appid.as_deref().unwrap_or_default();
+
+    let allowed = (BOOTSTRAP_CONFIG_MODE.load(Ordering::Acquire)
+        && bootstrap_request_allowed_during_boot(method, service_id))
+        || bootstrap_request_allowed_after_boot(method, params, device_name.as_str(), service_id);
+    if allowed {
+        return Ok(());
+    }
+
+    Err(RPCErrors::NoPermission(
+        "system config bootstrap assertion is not authorized for this request".to_string(),
+    ))
 }
 
 async fn handle_get(params: Value, session_token: &RPCSessionToken) -> Result<Value> {
@@ -259,25 +672,33 @@ async fn handle_get(params: Value, session_token: &RPCSessionToken) -> Result<Va
         ));
     }
 
-    if session_token.sub.is_none() {
-        return Err(RPCErrors::NoPermission("No sub(userid)".to_string()));
-    }
-    let userid = session_token.sub.as_ref().unwrap();
-
-    let appid = session_token.appid.as_deref().unwrap_or("kernel");
+    let (userid, appid) = require_session_identity(session_token)?;
 
     let (full_res_path, real_key_path) = get_full_res_path(key)?;
-    info!(
+    // Reads are most of the traffic (tens a second): writes are logged at info, reads at debug.
+    debug!(
         "GET: full_res_path:{},real_key_path:{:?},appid:{},userid:{}",
         full_res_path, real_key_path, appid, userid
     );
-    let is_allowed = enforce(userid, Some(appid), full_res_path.as_str(), "read").await;
+    let is_allowed = enforce(
+        userid,
+        appid.as_str(),
+        full_res_path.as_str(),
+        "read",
+        get_sudo_mode(session_token, userid),
+    )
+    .await;
     if !is_allowed {
         warn!("No read permission");
         return Err(RPCErrors::NoPermission("No read permission".to_string()));
     };
 
     let store = SYS_STORE.lock().await;
+    if real_key_path == buckyos_api::BUCKYOS_INFO_KEY {
+        install_info::refresh(&get_buckyos_root_dir(), &*store)
+            .await
+            .map_err(RPCErrors::ReasonError)?;
+    }
     let result = store
         .get_with_revision(real_key_path)
         .await
@@ -313,24 +734,20 @@ async fn handle_set(params: Value, session_token: &RPCSessionToken) -> Result<Va
     }
 
     //check access control
-    if session_token.sub.is_none() {
-        return Err(RPCErrors::NoPermission("No sub(userid)".to_string()));
-    }
-    let userid = session_token.sub.as_ref().unwrap();
+    let (userid, appid) = require_session_identity(session_token)?;
     let (full_res_path, real_key_path) = get_full_res_path(key)?;
     if !enforce(
         userid,
-        session_token.appid.as_deref(),
+        appid.as_str(),
         full_res_path.as_str(),
         "write",
+        get_sudo_mode(session_token, userid),
     )
     .await
     {
         warn!(
             "set denied: appid={} userid={} key={}",
-            session_token.appid.as_deref().unwrap_or("kernel"),
-            userid,
-            full_res_path
+            appid, userid, full_res_path
         );
         return Err(RPCErrors::NoPermission(format!(
             "No write permission for key: {}",
@@ -339,20 +756,27 @@ async fn handle_set(params: Value, session_token: &RPCSessionToken) -> Result<Va
     }
 
     //do business logic
+    audit_resolver_cache_write(
+        "set",
+        real_key_path.as_str(),
+        Some(new_value),
+        userid,
+        appid.as_str(),
+    );
     let store = SYS_STORE.lock().await;
+    guard_config_write(
+        &*store,
+        session_token,
+        userid,
+        &real_key_path,
+        &KVAction::Update(new_value.to_string()),
+    )
+    .await?;
     info!("Set key:[{}], value_len={}", key, new_value.len());
     store
         .set(real_key_path, String::from(new_value))
         .await
         .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
-    drop(store);
-    if should_reload_security_state(&full_res_path) {
-        info!(
-            "security config changed via set, reloading trust keys and rbac: {}",
-            full_res_path
-        );
-        handle_refresh_trust_keys().await?;
-    }
 
     return Ok(Value::Null);
 }
@@ -379,24 +803,20 @@ async fn handle_create(params: Value, session_token: &RPCSessionToken) -> Result
     }
 
     //check access control
-    if session_token.sub.is_none() {
-        return Err(RPCErrors::NoPermission("No sub(userid)".to_string()));
-    }
-    let userid = session_token.sub.as_ref().unwrap();
+    let (userid, appid) = require_session_identity(session_token)?;
     let (full_res_path, real_key_path) = get_full_res_path(key)?;
     if !enforce(
         userid,
-        session_token.appid.as_deref(),
+        appid.as_str(),
         full_res_path.as_str(),
         "write",
+        get_sudo_mode(session_token, userid),
     )
     .await
     {
         warn!(
             "create denied: appid={} userid={} key={}",
-            session_token.appid.as_deref().unwrap_or("kernel"),
-            userid,
-            full_res_path
+            appid, userid, full_res_path
         );
         return Err(RPCErrors::NoPermission(format!(
             "No write permission for key: {}",
@@ -405,22 +825,27 @@ async fn handle_create(params: Value, session_token: &RPCSessionToken) -> Result
     }
 
     //do business logic
+    audit_resolver_cache_write(
+        "create",
+        real_key_path.as_str(),
+        Some(new_value),
+        userid,
+        appid.as_str(),
+    );
     let store = SYS_STORE.lock().await;
+    guard_config_write(
+        &*store,
+        session_token,
+        userid,
+        &real_key_path,
+        &KVAction::Create(new_value.to_string()),
+    )
+    .await?;
     info!("Create key:[{}], value_len={}", key, new_value.len());
     store
         .create(&real_key_path, new_value)
         .await
         .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
-    drop(store);
-    if should_reload_security_state(&full_res_path) {
-        info!(
-            "security config changed via create, reloading trust keys and rbac: {}",
-            full_res_path
-        );
-        handle_refresh_trust_keys().await?;
-    }
-
-    //if key is boot/config,will update trust_keys
 
     return Ok(Value::Null);
 }
@@ -440,24 +865,20 @@ async fn handle_delete(params: Value, session_token: &RPCSessionToken) -> Result
     }
 
     //check access control
-    if session_token.sub.is_none() {
-        return Err(RPCErrors::NoPermission("No sub(userid)".to_string()));
-    }
-    let userid = session_token.sub.as_ref().unwrap();
+    let (userid, appid) = require_session_identity(session_token)?;
     let (full_res_path, real_key_path) = get_full_res_path(key)?;
     if !enforce(
         userid,
-        session_token.appid.as_deref(),
+        appid.as_str(),
         full_res_path.as_str(),
         "write",
+        get_sudo_mode(session_token, userid),
     )
     .await
     {
         warn!(
             "delete denied: appid={} userid={} key={}",
-            session_token.appid.as_deref().unwrap_or("kernel"),
-            userid,
-            full_res_path
+            appid, userid, full_res_path
         );
         return Err(RPCErrors::NoPermission(format!(
             "No write permission for key: {}",
@@ -466,20 +887,27 @@ async fn handle_delete(params: Value, session_token: &RPCSessionToken) -> Result
     }
 
     //do business logic
+    audit_resolver_cache_write(
+        "delete",
+        real_key_path.as_str(),
+        None,
+        userid,
+        appid.as_str(),
+    );
     let store = SYS_STORE.lock().await;
+    guard_config_write(
+        &*store,
+        session_token,
+        userid,
+        &real_key_path,
+        &KVAction::Remove,
+    )
+    .await?;
     info!("Delete key:[{}]", key);
     store
         .delete(&real_key_path)
         .await
         .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
-    drop(store);
-    if should_reload_security_state(&full_res_path) {
-        info!(
-            "security config changed via delete, reloading trust keys and rbac: {}",
-            full_res_path
-        );
-        handle_refresh_trust_keys().await?;
-    }
 
     return Ok(Value::Null);
 }
@@ -505,24 +933,20 @@ async fn handle_append(params: Value, session_token: &RPCSessionToken) -> Result
     }
 
     //check access control
-    if session_token.sub.is_none() {
-        return Err(RPCErrors::NoPermission("No sub(userid)".to_string()));
-    }
-    let userid = session_token.sub.as_ref().unwrap();
+    let (userid, appid) = require_session_identity(session_token)?;
     let (full_res_path, real_key_path) = get_full_res_path(key)?;
     if !enforce(
         userid,
-        session_token.appid.as_deref(),
+        appid.as_str(),
         full_res_path.as_str(),
         "write",
+        get_sudo_mode(session_token, userid),
     )
     .await
     {
         warn!(
             "append denied: appid={} userid={} key={}",
-            session_token.appid.as_deref().unwrap_or("kernel"),
-            userid,
-            full_res_path
+            appid, userid, full_res_path
         );
         return Err(RPCErrors::NoPermission(format!(
             "No write permission for key: {}",
@@ -531,7 +955,22 @@ async fn handle_append(params: Value, session_token: &RPCSessionToken) -> Result
     }
 
     //read and append
+    audit_resolver_cache_write(
+        "append",
+        real_key_path.as_str(),
+        Some(append_value),
+        userid,
+        appid.as_str(),
+    );
     let store = SYS_STORE.lock().await;
+    guard_config_write(
+        &*store,
+        session_token,
+        userid,
+        &real_key_path,
+        &KVAction::Append(append_value.to_string()),
+    )
+    .await?;
     let result = store
         .get(real_key_path.clone())
         .await
@@ -581,24 +1020,20 @@ async fn handle_set_by_json_path(params: Value, session_token: &RPCSessionToken)
     let json_path = json_path.as_str().unwrap();
 
     //check access control
-    if session_token.sub.is_none() {
-        return Err(RPCErrors::NoPermission("No sub(userid)".to_string()));
-    }
-    let userid = session_token.sub.as_ref().unwrap();
+    let (userid, appid) = require_session_identity(session_token)?;
     let (full_res_path, real_key_path) = get_full_res_path(key)?;
     if !enforce(
         userid,
-        session_token.appid.as_deref(),
+        appid.as_str(),
         full_res_path.as_str(),
         "write",
+        get_sudo_mode(session_token, userid),
     )
     .await
     {
         warn!(
             "set_by_json_path denied: appid={} userid={} key={}",
-            session_token.appid.as_deref().unwrap_or("kernel"),
-            userid,
-            full_res_path
+            appid, userid, full_res_path
         );
         return Err(RPCErrors::NoPermission(format!(
             "No write permission for key: {}",
@@ -607,137 +1042,73 @@ async fn handle_set_by_json_path(params: Value, session_token: &RPCSessionToken)
     }
 
     //do business logic
+    audit_resolver_cache_write(
+        "set_by_json_path",
+        real_key_path.as_str(),
+        None,
+        userid,
+        appid.as_str(),
+    );
     let store = SYS_STORE.lock().await;
+    guard_config_write(
+        &*store,
+        session_token,
+        userid,
+        &real_key_path,
+        &KVAction::SetByJsonPath(HashMap::from([(
+            json_path.to_string(),
+            Some(new_value.clone()),
+        )])),
+    )
+    .await?;
     store
         .set_by_path(real_key_path, String::from(json_path), &new_value)
         .await
         .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
-    //let result = store.get(String::from(key)).await.map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
-    drop(store);
-    if should_reload_security_state(&full_res_path) {
-        info!(
-            "security config changed via set_by_json_path, reloading trust keys and rbac: {}",
-            full_res_path
-        );
-        handle_refresh_trust_keys().await?;
-    }
     Ok(Value::Null)
 }
 
 fn should_reload_security_state(full_res_path: &str) -> bool {
-    full_res_path == "/config/boot/config" || full_res_path.starts_with("/config/system/rbac/")
-}
-
-async fn load_rbac_from_kv_store() -> Result<bool> {
-    let store = SYS_STORE.lock().await;
-    let rbac_model = match store.get("system/rbac/model".to_string()).await {
-        Ok(value) => value,
-        Err(err) => {
-            warn!("load rbac model from kv store failed: {}", err);
-            RBAC_LOADED_FROM_KV.store(false, Ordering::SeqCst);
-            return Ok(false);
-        }
-    };
-    let rbac_policy = match store.get("system/rbac/policy".to_string()).await {
-        Ok(value) => value,
-        Err(err) => {
-            warn!("load rbac policy from kv store failed: {}", err);
-            RBAC_LOADED_FROM_KV.store(false, Ordering::SeqCst);
-            return Ok(false);
-        }
-    };
-    drop(store);
-
-    let Some(rbac_model) = rbac_model else {
-        RBAC_LOADED_FROM_KV.store(false, Ordering::SeqCst);
-        return Ok(false);
-    };
-    let Some(rbac_policy) = rbac_policy else {
-        RBAC_LOADED_FROM_KV.store(false, Ordering::SeqCst);
-        return Ok(false);
-    };
-
-    info!("model config loaded, bytes={}", rbac_model.len());
-    info!("policy config loaded, bytes={}", rbac_policy.len());
-    rbac::create_enforcer(Some(rbac_model.trim()), Some(rbac_policy.trim()))
-        .await
-        .unwrap();
-    RBAC_LOADED_FROM_KV.store(true, Ordering::SeqCst);
-    info!("load rbac model and policy from kv store successfully!");
-    Ok(true)
-}
-
-async fn load_default_rbac() {
-    rbac::create_enforcer(None, None).await.unwrap();
-    RBAC_LOADED_FROM_KV.store(false, Ordering::SeqCst);
-    info!("load rbac model and policy default setting successfully!");
-}
-
-fn should_start_rbac_reload_retry(uses_klog_store: bool, loaded_from_kv: bool) -> bool {
-    // With the klog backend, non-seed OODs can start system-config before
-    // scheduler has committed the final RBAC policy. Default RBAC keeps the
-    // service available, and this retry lets it self-heal once klog can serve
-    // system/rbac/model + system/rbac/policy. The sled backend still relies on
-    // the existing synchronous load path.
-    uses_klog_store && !loaded_from_kv
-}
-
-fn start_rbac_reload_retry_if_needed(loaded_from_kv: bool) {
-    if !should_start_rbac_reload_retry(system_config_uses_klog(), loaded_from_kv) {
-        return;
+    if let Some(key) = full_res_path.strip_prefix(SYS_CONFIG_URI_PERFIX) {
+        return key == "boot/config" || key.starts_with("system/rbac/");
     }
-    if RBAC_RELOAD_RETRY_RUNNING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return;
-    }
-
-    tokio::spawn(async {
-        retry_load_rbac_from_kv().await;
-    });
+    false
 }
 
-async fn retry_load_rbac_from_kv() {
-    info!("start background rbac reload retry until kv policy is available");
+fn needs_security_reload_retry(uses_klog_store: bool, security_config_loaded: bool) -> bool {
+    // klog is shared by every OOD: it can be unreachable while this process
+    // starts, and boot/config with the RBAC policy can be committed by another
+    // OOD later on. The sled store is local, so its startup load is final.
+    uses_klog_store && !security_config_loaded
+}
+
+async fn retry_security_reload() {
+    info!("start background security reload until klog serves boot/config and RBAC policy");
     let mut attempt = 0;
     loop {
-        if RBAC_LOADED_FROM_KV.load(Ordering::SeqCst) {
-            break;
-        }
-
         attempt += 1;
-        sleep(Duration::from_secs(rbac_reload_retry_delay_secs(attempt))).await;
+        sleep(Duration::from_secs(security_reload_retry_delay_secs(
+            attempt,
+        )))
+        .await;
 
-        if RBAC_LOADED_FROM_KV.load(Ordering::SeqCst) {
+        // Same lock as a security write, so a reload never interleaves with one.
+        let mut pending = SECURITY_RELOAD_PENDING.write().await;
+        if !needs_security_reload_retry(true, SECURITY_CONFIG_LOADED.load(Ordering::Acquire)) {
             break;
         }
-
-        match load_rbac_from_kv_store().await {
-            Ok(true) => {
-                info!(
-                    "background rbac reload retry succeeded after {} attempts",
-                    attempt
-                );
-                break;
+        match handle_refresh_trust_keys(TrustReload::Startup).await {
+            Ok(()) => *pending = None,
+            Err(err) if attempt == 1 || attempt % 10 == 0 => {
+                warn!("background security reload failed, attempts={attempt}: {err}");
             }
-            Ok(false) => {
-                if attempt == 1 || attempt % 10 == 0 {
-                    info!(
-                        "background rbac reload retry waiting for kv policy, attempts={}",
-                        attempt
-                    );
-                }
-            }
-            Err(err) => {
-                warn!(
-                    "background rbac reload retry failed, attempts={}, err={}",
-                    attempt, err
-                );
-            }
+            Err(_) => {}
+        }
+        if SECURITY_CONFIG_LOADED.load(Ordering::Acquire) {
+            break;
         }
     }
-    RBAC_RELOAD_RETRY_RUNNING.store(false, Ordering::SeqCst);
+    info!("background security reload finished after {attempt} attempts");
 }
 
 async fn handle_exec_tx(params: Value, session_token: &RPCSessionToken) -> Result<Value> {
@@ -754,14 +1125,9 @@ async fn handle_exec_tx(params: Value, session_token: &RPCSessionToken) -> Resul
     }
 
     // Check access control for all keys
-    if session_token.sub.is_none() {
-        return Err(RPCErrors::NoPermission("No sub(userid)".to_string()));
-    }
-    let userid = session_token.sub.as_ref().unwrap();
-    let appid = session_token.appid.as_deref().unwrap_or("kernel");
+    let (userid, appid) = require_session_identity(session_token)?;
 
     let mut tx_actions = HashMap::new();
-    let mut need_reload_security_state = false;
 
     // Process each action into KVAction
     for (key, action) in actions.as_object().unwrap() {
@@ -774,9 +1140,10 @@ async fn handle_exec_tx(params: Value, session_token: &RPCSessionToken) -> Resul
         let (full_res_path, real_key_path) = get_full_res_path(key)?;
         if !enforce(
             userid,
-            session_token.appid.as_deref(),
+            appid.as_str(),
             full_res_path.as_str(),
             "write",
+            get_sudo_mode(session_token, userid),
         )
         .await
         {
@@ -788,9 +1155,6 @@ async fn handle_exec_tx(params: Value, session_token: &RPCSessionToken) -> Resul
                 "No write permission for key: {}",
                 &real_key_path
             )));
-        }
-        if should_reload_security_state(&full_res_path) {
-            need_reload_security_state = true;
         }
 
         let action_type = action
@@ -853,31 +1217,49 @@ async fn handle_exec_tx(params: Value, session_token: &RPCSessionToken) -> Resul
                 )))
             }
         };
+        audit_resolver_cache_write(
+            action_type,
+            real_key_path.as_str(),
+            action.get("value").and_then(|v| v.as_str()),
+            userid,
+            appid.as_str(),
+        );
         tx_actions.insert(real_key_path.clone(), kv_action);
     }
-    let mut real_main_key = None;
-    let main_key = params.get("main_key");
-    if main_key.is_some() {
-        let main_key = main_key.unwrap();
-        let main_key = main_key.as_str().unwrap();
-        let main_key = main_key.split(":").collect::<Vec<&str>>();
-        let main_key = (main_key[0].to_string(), main_key[1].parse::<u64>().unwrap());
-        real_main_key = Some(main_key);
-    }
+    let real_main_key = parse_tx_main_key(&params)?;
 
     let store = SYS_STORE.lock().await;
+    for (key, action) in tx_actions.iter() {
+        guard_config_write(&*store, session_token, userid, key, action).await?;
+    }
     store
         .exec_tx(tx_actions, real_main_key)
         .await
         .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
-    drop(store);
-
-    if need_reload_security_state {
-        info!("exec_tx touched security config, reloading trust keys and rbac");
-        handle_refresh_trust_keys().await?;
-    }
 
     Ok(Value::Null)
+}
+
+fn parse_tx_main_key(params: &Value) -> Result<Option<(String, u64)>> {
+    let Some(main_key) = params.get("main_key") else {
+        return Ok(None);
+    };
+    let main_key = main_key
+        .as_object()
+        .ok_or_else(|| RPCErrors::ParseRequestError("main_key must be an object".to_string()))?;
+    let key = main_key
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| RPCErrors::ParseRequestError("main_key.key is required".to_string()))?;
+    let revision = main_key
+        .get("revision")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            RPCErrors::ParseRequestError("main_key.revision must be a u64".to_string())
+        })?;
+    let (_, real_key_path) = get_full_res_path(key)?;
+    Ok(Some((real_key_path, revision)))
 }
 
 async fn handle_list(params: Value, session_token: &RPCSessionToken) -> Result<Value> {
@@ -895,22 +1277,18 @@ async fn handle_list(params: Value, session_token: &RPCSessionToken) -> Result<V
     }
 
     //check access control
-    if session_token.sub.is_none() {
-        return Err(RPCErrors::NoPermission("No sub(userid)".to_string()));
-    }
-    let userid = session_token.sub.as_ref().unwrap();
+    let (userid, appid) = require_session_identity(session_token)?;
     let (full_res_path, real_key_path) = get_full_res_path(key)?;
-    info!(
-        "full_res_path: {},userid: {},appid: {}",
-        full_res_path,
-        userid,
-        session_token.appid.as_deref().unwrap()
+    debug!(
+        "LIST: full_res_path:{},userid:{},appid:{}",
+        full_res_path, userid, appid
     );
     if !enforce(
         userid,
-        session_token.appid.as_deref(),
+        appid.as_str(),
         full_res_path.as_str(),
         "read",
+        get_sudo_mode(session_token, userid),
     )
     .await
     {
@@ -928,108 +1306,126 @@ async fn handle_list(params: Value, session_token: &RPCSessionToken) -> Result<V
     ))
 }
 
-async fn handle_refresh_trust_keys() -> Result<Value> {
-    TRUST_KEYS.lock().await.clear();
-    info!("TRUST_KEYS cleared,refresh_trust_keys");
+fn validate_policy_rules(policy: &str) -> Result<()> {
+    for (index, line) in policy.lines().enumerate() {
+        let mut fields = line.split(',').map(str::trim);
+        let valid = match fields.next() {
+            Some("g") => fields.count() >= 2,
+            Some("p") => fields.count() == 4,
+            _ => true,
+        };
+        if !valid {
+            return Err(RPCErrors::ReasonError(format!(
+                "invalid RBAC rule at line {}",
+                index + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn trust_key(source: &str, jwk: &jsonwebtoken::jwk::Jwk) -> Result<DecodingKey> {
+    let bytes = jwk_to_ed25519_pk(jwk)
+        .map_err(|err| RPCErrors::ReasonError(format!("invalid {source} public key: {err}")))?;
+    Ok(DecodingKey::from_ed_der(&bytes))
+}
+
+fn boot_trust_keys(raw: &str) -> Result<TrustKeys> {
+    let config: ZoneConfig = serde_json::from_str(raw).map_err(|err| {
+        RPCErrors::ReasonError(format!(
+            "Failed to parse zone config from boot/config: {err}"
+        ))
+    })?;
+    let zone = config.zone_document().map_err(|err| {
+        RPCErrors::ReasonError(format!(
+            "Failed to parse zone document from boot/config: {err}"
+        ))
+    })?;
+    let hub = config.verify_hub_info.ok_or_else(|| {
+        RPCErrors::ReasonError("Missing verify_hub_info from zone_config".to_string())
+    })?;
+    let hub_key = trust_key(VERIFY_HUB_TOKEN_ISSUER, &hub.public_key)?;
+    let mut keys = TrustKeys::from([(VERIFY_HUB_TOKEN_ISSUER.to_string(), hub_key)]);
+    if zone.owner.is_valid() {
+        let jwk = zone.get_default_key().ok_or_else(|| {
+            RPCErrors::ReasonError("missing owner public key in boot/config".to_string())
+        })?;
+        let key = trust_key("owner", &jwk)?;
+        keys.insert(zone.owner.to_string(), key.clone());
+        keys.insert("root".to_string(), key.clone());
+        keys.insert("$default".to_string(), key);
+    }
+    Ok(keys)
+}
+
+fn build_trust_keys(boot: Option<&str>) -> Result<TrustKeys> {
+    let mut keys = boot.map(boot_trust_keys).transpose()?.unwrap_or_default();
+    let device = current_bootstrap_device()?;
+    let jwk = device
+        .get_default_key()
+        .ok_or_else(|| RPCErrors::ReasonError("missing local device public key".to_string()))?;
+    let key = trust_key("local device", &jwk)?;
+    if device.name == VERIFY_HUB_TOKEN_ISSUER || keys.contains_key(&device.name) {
+        return Err(RPCErrors::ReasonError(
+            "local device name conflicts with a trust key".to_string(),
+        ));
+    }
+    keys.insert(device.name, key.clone());
+    keys.insert(device.id.to_string(), key);
+    Ok(keys)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrustReload {
+    Startup,
+    ConfigWrite,
+    Explicit,
+}
+
+async fn handle_refresh_trust_keys(reason: TrustReload) -> Result<()> {
     let store = SYS_STORE.lock().await;
-    let zone_config = store.get("boot/config".to_string()).await;
-    if zone_config.is_ok() {
-        let zone_config = zone_config.unwrap();
-        if zone_config.is_some() {
-            let zone_config_str = zone_config.unwrap();
-            //info!("boot_info: {}",boot_info_str);
-            let zone_config: ZoneConfig =
-                serde_json::from_str(&zone_config_str).map_err(|err| {
-                    error!("Failed to parse zone config from boot/config: {}", err);
-                    RPCErrors::ReasonError(err.to_string())
-                })?;
-
-            if zone_config.verify_hub_info.is_some() {
-                let verify_hub_info = zone_config.verify_hub_info.as_ref().unwrap();
-                let verify_hub_public_key = DecodingKey::from_jwk(&verify_hub_info.public_key)
-                    .map_err(|err| {
-                        error!(
-                            "Failed to parse verify_hub_public_key from zone_config: {}",
-                            err
-                        );
-                        RPCErrors::ReasonError(err.to_string())
-                    })?;
-
-                TRUST_KEYS
-                    .lock()
-                    .await
-                    .insert("verify-hub".to_string(), verify_hub_public_key.clone());
-                info!("update verify_hub_public_key to trust keys");
-            } else {
-                error!("Missing verify_hub_info from zone_config");
-            }
-            if zone_config.owner.is_valid() {
-                let owner_did = zone_config.owner.clone();
-                if let Some(owner_key) = zone_config.get_default_key() {
-                    let owner_public_key = DecodingKey::from_jwk(&owner_key).map_err(|err| {
-                        error!("Failed to parse owner_public_key from zone_config: {}", err);
-                        RPCErrors::ReasonError(err.to_string())
-                    })?;
-                    let mut trust_keys = TRUST_KEYS.lock().await;
-                    trust_keys.insert(owner_did.to_string(), owner_public_key.clone());
-                    trust_keys.insert("root".to_string(), owner_public_key.clone());
-                    trust_keys.insert("$default".to_string(), owner_public_key.clone());
-                    info!(
-                        "update owner_public_key [{}],[{}] to trust keys",
-                        owner_did.to_string(),
-                        owner_did.id
-                    );
-                }
-            }
-        }
+    let boot = store
+        .get("boot/config".to_string())
+        .await
+        .map_err(|err| RPCErrors::ReasonError(format!("read boot/config: {err}")))?;
+    let allow_unconfigured = match reason {
+        TrustReload::Startup => true,
+        TrustReload::ConfigWrite => BOOTSTRAP_CONFIG_MODE.load(Ordering::Acquire),
+        TrustReload::Explicit => false,
+    };
+    if boot.is_none() && !allow_unconfigured {
+        return Err(RPCErrors::KeyNotExist("boot/config".to_string()));
     }
-
-    let device_doc_str = std::env::var("BUCKYOS_THIS_DEVICE");
-    if device_doc_str.is_ok() {
-        let device_doc_str = device_doc_str.unwrap();
-        let device_doc: DeviceConfig = serde_json::from_str(&device_doc_str).unwrap();
-        //device_doc.iss
-        let devcie_key = device_doc.get_default_key();
-
-        if devcie_key.is_some() {
-            let devcie_key = devcie_key.unwrap();
-            let real_key = DecodingKey::from_jwk(&devcie_key).unwrap();
-            TRUST_KEYS
-                .lock()
-                .await
-                .insert(device_doc.name.clone(), real_key.clone());
-            info!("Insert device name:[{}] to trust keys", device_doc.name);
-
-            TRUST_KEYS
-                .lock()
-                .await
-                .insert(device_doc.id.to_string(), real_key);
-            info!(
-                "Insert device did:[{}] to trust keys",
-                device_doc.id.to_string()
-            );
-        }
-    } else {
-        error!("Missing BUCKYOS_THIS_DEVICE");
+    let keys = build_trust_keys(boot.as_deref())?;
+    let policy = store
+        .get(RBAC_POLICY_KEY.to_string())
+        .await
+        .map_err(|err| RPCErrors::ReasonError(format!("read system/rbac/policy: {err}")))?;
+    if let Some(policy) = &policy {
+        validate_policy_rules(policy)?;
     }
-
-    drop(store);
-
-    let loaded_from_kv = load_rbac_from_kv_store().await?;
-    if !loaded_from_kv {
-        load_default_rbac().await;
+    let config = build_current_rbac_config(policy.as_deref());
+    let changed = rbac::apply_enforcer_policy(&config.model, &config.policy)
+        .await
+        .map_err(|err| RPCErrors::ReasonError(format!("apply RBAC policy: {err}")))?;
+    let count = keys.len();
+    *TRUST_KEYS.lock().await = keys;
+    match reason {
+        TrustReload::Startup => BOOTSTRAP_CONFIG_MODE.store(boot.is_none(), Ordering::Release),
+        TrustReload::Explicit => BOOTSTRAP_CONFIG_MODE.store(false, Ordering::Release),
+        TrustReload::ConfigWrite => {}
     }
-    start_rbac_reload_retry_if_needed(loaded_from_kv);
-
-    Ok(Value::Null)
+    SECURITY_CONFIG_LOADED.store(boot.is_some() && policy.is_some(), Ordering::Release);
+    info!("published trust keys: count={count}, rbac_changed={changed}");
+    Ok(())
 }
 
 async fn dump_configs_for_scheduler(
     _params: Value,
     session_token: &RPCSessionToken,
 ) -> Result<Value> {
-    let appid = session_token.appid.as_deref().unwrap();
-    if appid != "scheduler" && appid != "node-daemon" {
+    let (_userid, appid) = require_session_identity(session_token)?;
+    if appid != "system:scheduler" && appid != "system:node-daemon" {
         return Err(RPCErrors::NoPermission("No permission".to_string()));
     }
 
@@ -1085,13 +1481,53 @@ impl SystemConfigServer {
         param: Value,
         session_token: Option<String>,
     ) -> ::kRPC::Result<Value> {
-        //check session_token
+        let writes_security = request_writes_key(&method, &param, |key| {
+            get_full_res_path(key).is_ok_and(|(path, _)| should_reload_security_state(&path))
+        });
+        if !writes_security && method != "sys_refresh_trust_keys" {
+            let pending = SECURITY_RELOAD_PENDING.read().await;
+            if pending.is_none() {
+                return self.dispatch(method, param, session_token).await;
+            }
+        }
+
+        let mut pending = SECURITY_RELOAD_PENDING.write().await;
+        if let Some(reason) = *pending {
+            handle_refresh_trust_keys(reason).await?;
+            *pending = None;
+        }
+        let result = self.dispatch(method, param, session_token).await?;
+        if writes_security {
+            *pending = Some(TrustReload::ConfigWrite);
+            handle_refresh_trust_keys(TrustReload::ConfigWrite)
+                .await
+                .map_err(|err| {
+                    error!("security config committed but reload failed: {err}");
+                    RPCErrors::ReasonError(format!(
+                        "security config committed but reload failed: {err}"
+                    ))
+                })?;
+            *pending = None;
+        }
+        Ok(result)
+    }
+
+    async fn dispatch(
+        &self,
+        method: String,
+        param: Value,
+        session_token: Option<String>,
+    ) -> ::kRPC::Result<Value> {
         if session_token.is_some() {
             let session_token = session_token.unwrap();
             let rpc_session_token = verify_trusted_jwt(session_token.as_str()).await?;
-            //let mut rpc_session_token = RPCSessionToken::from_string(session_token.as_str())?;
-            //veruft session token (need access trust did_list)
-            //verify_session_token(&mut rpc_session_token).await?;
+            if validate_verify_hub_token_claims(&rpc_session_token, TokenUse::Session).is_ok() {
+                BOOTSTRAP_CONFIG_MODE.store(false, Ordering::Release);
+                authorize_restricted_session(method.as_str(), &param, &rpc_session_token)?;
+                require_sudo_for_protected_write(method.as_str(), &param, &rpc_session_token)?;
+            } else {
+                authorize_bootstrap_request(method.as_str(), &param, &rpc_session_token).await?;
+            }
             debug!("ready to handle request : {}", method.as_str());
             match method.as_str() {
                 "sys_config_create" => {
@@ -1118,11 +1554,19 @@ impl SystemConfigServer {
                 "sys_config_list" => {
                     return handle_list(param, &rpc_session_token).await;
                 }
+                "sys_config_resolve_oauth_did" => {
+                    require_session_identity(&rpc_session_token)?;
+                    let source_zone=param["source_zone"].as_str().ok_or_else(||RPCErrors::ParseRequestError("source_zone is required".into()))?;
+                    let did=param["did"].as_str().ok_or_else(||RPCErrors::ParseRequestError("did is required".into()))?;
+                    return (ZoneDidResolver {}).resolve_oauth_subject(source_zone,did).await.map_err(RPCErrors::ReasonError);
+                }
                 "dump_configs_for_scheduler" => {
                     return dump_configs_for_scheduler(param, &rpc_session_token).await;
                 }
                 "sys_refresh_trust_keys" => {
-                    return handle_refresh_trust_keys().await;
+                    let _ = require_session_identity(&rpc_session_token)?;
+                    handle_refresh_trust_keys(TrustReload::Explicit).await?;
+                    return Ok(Value::Null);
                 }
                 // Add more methods here
                 _ => Err(RPCErrors::UnknownMethod(String::from(method))),
@@ -1146,6 +1590,8 @@ impl RPCHandler for SystemConfigServer {
 
         match result {
             Ok(value) => Ok(RPCResponse::new(RPCResult::Success(value), req.seq)),
+            // A detailed failure (a D-4 denial) keeps its code on the wire.
+            Err(err @ RPCErrors::Detailed(_)) => Err(err),
             Err(err) => Ok(RPCResponse::new(
                 RPCResult::Failed(err.to_string()),
                 req.seq,
@@ -1162,7 +1608,17 @@ impl HttpServer for SystemConfigServer {
         info: StreamInfo,
     ) -> ServerResult<http::Response<BoxBody<Bytes, ServerError>>> {
         if *req.method() == Method::POST {
-            return serve_http_by_rpc_handler(req, info, self).await;
+            let local = info
+                .conn_src_addr
+                .as_deref()
+                .and_then(|addr| addr.parse::<SocketAddr>().ok())
+                .is_some_and(|addr| addr.ip().is_loopback());
+            let limit = if local {
+                2 * DEFAULT_MAX_RPC_BODY_SIZE
+            } else {
+                DEFAULT_MAX_RPC_BODY_SIZE
+            };
+            return serve_http_by_rpc_handler_with_limit(req, info, self, limit).await;
         }
         return Err(server_err!(
             ServerErrorCode::BadRequest,
@@ -1183,7 +1639,7 @@ impl HttpServer for SystemConfigServer {
     }
 }
 
-async fn load_device_doc(device_name: &str) -> Result<DeviceConfig> {
+async fn load_device_doc(device_name: &str) -> Result<DeviceDocument> {
     let store = SYS_STORE.lock().await;
     let device_doc = store
         .get(format!("devices/{}/doc", device_name))
@@ -1198,16 +1654,14 @@ async fn load_device_doc(device_name: &str) -> Result<DeviceConfig> {
     let device_doc_str = device_doc.unwrap();
     let device_doc: EncodedDocument = EncodedDocument::from_str(device_doc_str.clone())
         .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
-    let device_doc: DeviceConfig = DeviceConfig::decode(&device_doc, None)
+    let device_doc: DeviceDocument = DeviceDocument::decode(&device_doc, None)
         .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
     return Ok(device_doc);
 }
 
+/// Both the account `type` and the RBAC role group of an Admin are `admin`.
 fn is_privileged_user_type(user_type: &str) -> bool {
-    matches!(
-        user_type.trim().to_ascii_lowercase().as_str(),
-        "admin" | "root"
-    )
+    buckyos_api::UserType::parse(user_type.trim()).is_some_and(buckyos_api::UserType::is_privileged)
 }
 
 fn user_has_privileged_role_in_policy(policy: &str, user_name: &str) -> bool {
@@ -1226,39 +1680,9 @@ fn user_has_privileged_role_in_policy(policy: &str, user_name: &str) -> bool {
     })
 }
 
-async fn load_privileged_user_doc(user_name: &str) -> Result<OwnerConfig> {
+async fn load_privileged_user_doc(user_name: &str) -> Result<OwnerDocument> {
     let store = SYS_STORE.lock().await;
-    let mut is_privileged = false;
-
-    let user_settings = store
-        .get(format!("users/{}/settings", user_name))
-        .await
-        .map_err(|err| RPCErrors::ReasonError(err.to_string()))?;
-
-    if let Some(user_settings) = user_settings.as_ref() {
-        let user_settings_json: Value = serde_json::from_str(user_settings).map_err(|err| {
-            RPCErrors::ReasonError(format!("parse user settings failed: {}", err))
-        })?;
-        let user_type = user_settings_json
-            .get("type")
-            .or_else(|| user_settings_json.get("user_type"))
-            .and_then(|value| value.as_str());
-        if let Some(user_type) = user_type {
-            is_privileged = is_privileged_user_type(user_type);
-        }
-    }
-
-    if !is_privileged {
-        if let Some(policy) = store
-            .get("system/rbac/policy".to_string())
-            .await
-            .map_err(|err| RPCErrors::ReasonError(err.to_string()))?
-        {
-            is_privileged = user_has_privileged_role_in_policy(&policy, user_name);
-        }
-    }
-
-    if !is_privileged {
+    if !user_is_privileged(&*store, user_name).await? {
         return Err(RPCErrors::NoPermission(format!(
             "user {} is not granted admin/root privilege",
             user_name
@@ -1275,7 +1699,7 @@ async fn load_privileged_user_doc(user_name: &str) -> Result<OwnerConfig> {
         owner_doc.ok_or_else(|| RPCErrors::KeyNotExist(format!("users/{}/doc", user_name)))?;
     let encoded_doc = EncodedDocument::from_str(owner_doc)
         .map_err(|err| RPCErrors::ReasonError(format!("parse owner doc failed: {}", err)))?;
-    let owner_config = OwnerConfig::decode(&encoded_doc, None)
+    let owner_config = OwnerDocument::decode(&encoded_doc, None)
         .map_err(|err| RPCErrors::ReasonError(format!("decode owner doc failed: {}", err)))?;
     Ok(owner_config)
 }
@@ -1293,7 +1717,6 @@ async fn verify_trusted_jwt(jwt: &str) -> Result<RPCSessionToken> {
         ));
     }
 
-    // Decode claims without verification so we can pick a key fallback (iss) when kid is missing
     let claims = decode_jwt_claim_without_verify(jwt).map_err(|error| {
         error!("decode_jwt_claim_without_verify error: {}", error);
         RPCErrors::ReasonError("decode_jwt_claim_without_verify error".to_string())
@@ -1306,12 +1729,15 @@ async fn verify_trusted_jwt(jwt: &str) -> Result<RPCSessionToken> {
         .unwrap_or_else(|| "$default".to_string());
 
     // Fast path: try current trust keys
-    let mut trust_keys = TRUST_KEYS.lock().await;
-    let mut public_key = trust_keys.get(&key_id);
-
-    // If missing, attempt to load a privileged user doc first, then a device doc, and cache its public key.
-    if public_key.is_none() {
-        drop(trust_keys); // release lock before awaiting
+    let cached = TRUST_KEYS.lock().await.get(&key_id).cloned();
+    let public_key = if let Some(key) = cached {
+        key
+    } else {
+        if key_id == VERIFY_HUB_TOKEN_ISSUER {
+            return Err(RPCErrors::InvalidToken(
+                "verify-hub trust key is unavailable".to_string(),
+            ));
+        }
         let real_key = match load_privileged_user_doc(&key_id).await {
             Ok(owner_config) => {
                 let owner_key = owner_config.get_default_key().ok_or_else(|| {
@@ -1349,110 +1775,60 @@ async fn verify_trusted_jwt(jwt: &str) -> Result<RPCSessionToken> {
             }
         };
 
-        // cache and reuse
-        trust_keys = TRUST_KEYS.lock().await;
-        trust_keys.insert(key_id.clone(), real_key);
-        public_key = trust_keys.get(&key_id);
-    }
-
-    let public_key = public_key.ok_or(RPCErrors::KeyNotExist(key_id.clone()))?;
+        TRUST_KEYS
+            .lock()
+            .await
+            .entry(key_id)
+            .or_insert(real_key)
+            .clone()
+    };
 
     // Build token from string and verify signature/claims using the selected key
     let mut rpc_token = RPCSessionToken::from_string(jwt)?;
-    rpc_token.verify_by_key(public_key)?;
+    rpc_token.verify_by_key(&public_key)?;
 
     Ok(rpc_token)
 }
 
-// async fn verify_session_token(token: &mut RPCSessionToken) -> Result<()> {
-//     if token.is_self_verify() {
-//         let mut trust_keys = TRUST_KEYS.lock().await;
-//         let kid = token.verify_by_key_map(&trust_keys);
-
-//         if kid.is_err() {
-//             let kid_err = kid.err().unwrap();
-//             match kid_err {
-//                 RPCErrors::KeyNotExist(kid) => {
-//                     info!("kid not exist: {},try to load device doc", kid);
-//                     //kid is device name, try load device doc
-//                     let device_doc = load_device_doc(kid.as_str()).await?;
-//                     if device_doc.device_type != "ood" && device_doc.device_type != "node" {
-//                         return Err(RPCErrors::ReasonError(format!("device type is not ood or node: {}", kid)));
-//                     }
-//                     let device_key = device_doc.get_default_key();
-//                     if device_key.is_some() {
-//                         let device_key = device_key.unwrap();
-//                         info!("load device {} doc successfully, insert public key to trust keys", kid);
-//                         trust_keys.insert(kid.clone(), DecodingKey::from_jwk(&device_key).unwrap());
-//                     }
-//                     token.verify_by_key_map(&trust_keys)?;
-//                     return Ok(());
-//                 },
-//                 _ => {
-//                     return Err(kid_err);
-//                 }
-//             }
-//         }
-//         debug!("verify_session_token: {:?}", token);
-//         return Ok(())
-//     } else {
-//         return Err(RPCErrors::ReasonError("Not a self verify token".to_string()));
-//     }
-
-// }
-
-async fn init_by_boot_config() -> Result<()> {
-    let r = handle_refresh_trust_keys().await;
-    if r.is_err() {
-        error!("Failed to refresh trust keys: {}", r.err().unwrap());
-    }
-
-    let device_doc_str = std::env::var("BUCKYOS_THIS_DEVICE");
-    if device_doc_str.is_ok() {
-        let device_doc_str = device_doc_str.unwrap();
-        let device_doc: DeviceConfig = serde_json::from_str(&device_doc_str).unwrap();
-        //device_doc.iss
-        let devcie_key = device_doc.get_default_key();
-
-        if devcie_key.is_some() {
-            let devcie_key = devcie_key.unwrap();
-            let device_key_str = serde_json::to_string(&devcie_key).unwrap();
-            let real_key = DecodingKey::from_jwk(&devcie_key).unwrap();
-            TRUST_KEYS
-                .lock()
-                .await
-                .insert(device_doc.name.clone(), real_key.clone());
-            info!(
-                "Insert device name:[{}] - key:[{}] to trust keys",
-                device_doc.name, device_key_str
-            );
-
-            TRUST_KEYS
-                .lock()
-                .await
-                .insert(device_doc.id.to_string(), real_key);
-            info!(
-                "Insert device did:[{}] - key:[{}] to trust keys",
-                device_doc.id.to_string(),
-                device_key_str
-            );
-        }
-    } else {
-        error!("Missing BUCKYOS_THIS_DEVICE");
-    }
-
-    Ok(())
-}
-
-async fn service_main() {
-    //std::env::set_var("BUCKY_LOG","debug");
+async fn service_main() -> Result<()> {
     init_logging("system_config_service", true);
-    info!("Starting system config service............................");
-    if let Err(err) = bootstrap_klog_from_sled_if_enabled().await {
-        error!("system_config klog bootstrap failed: {}", err);
-        panic!("system_config klog bootstrap failed: {}", err);
+    info!("Starting system config service.");
+    bootstrap_klog_from_sled_if_enabled()
+        .await
+        .map_err(|err| RPCErrors::ReasonError(format!("klog bootstrap from sled: {err}")))?;
+    if let Err(err) = handle_refresh_trust_keys(TrustReload::Startup).await {
+        if !system_config_uses_klog() {
+            return Err(err);
+        }
+        warn!("security config is not readable from klog yet, retry in background: {err}");
+        *SECURITY_RELOAD_PENDING.write().await = Some(TrustReload::Startup);
     }
-    init_by_boot_config().await.unwrap();
+    if needs_security_reload_retry(
+        system_config_uses_klog(),
+        SECURITY_CONFIG_LOADED.load(Ordering::Acquire),
+    ) {
+        tokio::spawn(retry_security_reload());
+    }
+    info!(
+        "system config bootstrap mode: {}",
+        BOOTSTRAP_CONFIG_MODE.load(Ordering::Acquire)
+    );
+    tokio::spawn(install_info::monitor(
+        get_buckyos_root_dir(),
+        SYS_STORE.clone(),
+        std::time::Duration::from_secs(30),
+    ));
+    let web3_bridge = BuckyOSMachineConfig::load_machine_config()
+        .unwrap_or_default()
+        .web3_bridge;
+    let name_config = name_client::NameClientConfig {
+        enable_zone_locker: false,
+        cache_backend: name_client::CacheBackend::Memory,
+        ..Default::default()
+    };
+    if let Err(error) = name_client::init_name_lib_ex(&web3_bridge, name_config).await {
+        warn!("name lib init failed, profiles of other Zones cannot be fetched: {error}");
+    }
 
     let server = SystemConfigServer::new();
     let service_port = selected_system_config_port();
@@ -1463,366 +1839,15 @@ async fn service_main() {
     let resolver = ZoneDidResolver {};
     let _ = runner.add_http_server("/".to_string(), Arc::new(resolver));
     let _ = runner.run().await;
+    Ok(())
 }
 
 #[tokio::main]
-async fn main() {
-    service_main().await;
+async fn main() -> Result<()> {
+    service_main()
+        .await
+        .inspect_err(|err| error!("system-config failed: {err}"))
 }
 
 #[cfg(test)]
-mod test {
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-    use jsonwebtoken::EncodingKey;
-    use serde_json::json;
-    use tokio::{task, time::sleep};
-
-    use super::*;
-
-    #[test]
-    fn normalizes_system_config_store_kind() {
-        assert_eq!(normalize_system_config_store_kind(None), "sled");
-        assert_eq!(
-            normalize_system_config_store_kind(Some(" KLOG ".to_string())),
-            "klog"
-        );
-        assert_eq!(
-            normalize_system_config_store_kind(Some("sled".to_string())),
-            "sled"
-        );
-    }
-
-    #[test]
-    fn resolves_system_config_port() {
-        assert_eq!(
-            resolve_system_config_port(None),
-            DEFAULT_SYSTEM_CONFIG_SERVICE_MAIN_PORT
-        );
-        assert_eq!(
-            resolve_system_config_port(Some(" 43210 ".to_string())),
-            43210
-        );
-        assert_eq!(
-            resolve_system_config_port(Some("invalid".to_string())),
-            DEFAULT_SYSTEM_CONFIG_SERVICE_MAIN_PORT
-        );
-        assert_eq!(
-            resolve_system_config_port(Some("".to_string())),
-            DEFAULT_SYSTEM_CONFIG_SERVICE_MAIN_PORT
-        );
-    }
-
-    #[test]
-    fn parses_bootstrap_env_flag() {
-        for value in ["1", "true", "TRUE", "yes", "on"] {
-            assert!(env_flag_enabled_value(value));
-        }
-        for value in ["", "0", "false", "off", "no"] {
-            assert!(!env_flag_enabled_value(value));
-        }
-    }
-
-    #[test]
-    fn rbac_retry_only_starts_for_klog_missing_policy() {
-        assert!(should_start_rbac_reload_retry(true, false));
-        assert!(!should_start_rbac_reload_retry(true, true));
-        assert!(!should_start_rbac_reload_retry(false, false));
-    }
-
-    #[test]
-    fn rbac_retry_uses_fast_then_slow_delay() {
-        assert_eq!(rbac_reload_retry_delay_secs(1), RBAC_RELOAD_FAST_RETRY_SECS);
-        assert_eq!(
-            rbac_reload_retry_delay_secs(RBAC_RELOAD_FAST_RETRY_ATTEMPTS),
-            RBAC_RELOAD_FAST_RETRY_SECS
-        );
-        assert_eq!(
-            rbac_reload_retry_delay_secs(RBAC_RELOAD_FAST_RETRY_ATTEMPTS + 1),
-            RBAC_RELOAD_SLOW_RETRY_SECS
-        );
-    }
-
-    #[allow(dead_code)]
-    //#[tokio::test(flavor = "current_thread")]
-    async fn test_server_interface() {
-        {
-            let jwk = json!(
-                {
-                    "kty": "OKP",
-                    "crv": "Ed25519",
-                    "x": "vZ2kEJdazmmmmxTYIuVPCt0gGgMOnBP6mMrQmqminB0"
-                }
-            );
-            let result_key: jsonwebtoken::jwk::Jwk = serde_json::from_value(jwk).unwrap();
-            let mut hashmap = TRUST_KEYS.lock().await;
-
-            hashmap.insert(
-                "{owner}".to_string(),
-                DecodingKey::from_jwk(&result_key).unwrap(),
-            );
-        }
-
-        let server = task::spawn(async {
-            service_main().await;
-        });
-
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let test_owner_private_key_pem = r#"
-        -----BEGIN PRIVATE KEY-----
-        MC4CAQAwBQYDK2VwBCIEIK45kLWIAx3CHmbEmyCST4YB3InSCA4XAV6udqHtRV5P
-        -----END PRIVATE KEY-----
-        "#;
-
-        let private_key = EncodingKey::from_ed_pem(test_owner_private_key_pem.as_bytes()).unwrap();
-        let token = RPCSessionToken {
-            sub: Some("alice".to_string()),
-            appid: Some("test".to_string()),
-            exp: Some(now + 5), //5 seconds
-            token_type: RPCSessionTokenType::Normal,
-            token: None,
-            iss: Some("{owner}".to_string()),
-            jti: None,
-            session: None,
-            aud: None,
-            extra: HashMap::new(),
-        };
-        let jwt = token.generate_jwt(None, &private_key).unwrap();
-
-        sleep(Duration::from_millis(1000)).await;
-
-        let client = kRPC::new("http://127.0.0.1:3200/kapi/system_config", Some(jwt));
-        //test create
-        println!("test create");
-        client
-            .call(
-                "sys_config_create",
-                json!( {"key":"users/alice/test_key","value":"test_value_create"}),
-            )
-            .await
-            .unwrap();
-        //test set
-        println!("test set");
-        let _ = client
-            .call(
-                "sys_config_set",
-                json!( {"key":"users/alice/test_key","value":"test_value"}),
-            )
-            .await
-            .unwrap();
-
-        //test no permission set
-        println!("test no permission set");
-        let result = client
-            .call(
-                "sys_config_set",
-                json!( {"key":"users/bob/test_key","value":"test_value"}),
-            )
-            .await;
-        assert!(result.is_err());
-        //test already exist create
-        println!("test already exist create");
-        let result = client
-            .call(
-                "sys_config_create",
-                json!( {"key":"users/alice/test_key","value":"test_value_create"}),
-            )
-            .await;
-        assert!(result.is_err());
-        //test delete
-        println!("test delete");
-        client
-            .call("sys_config_delete", json!( {"key":"users/alice/test_key"}))
-            .await
-            .unwrap();
-        //test delete not exist
-        println!("test delete not exist");
-        let result = client
-            .call("sys_config_delete", json!( {"key":"users/alice/test_key"}))
-            .await;
-        assert!(result.is_err());
-
-        //test set by json pathf
-        println!("test set by json path");
-        client
-            .call(
-                "sys_config_create",
-                json!( {"key":"users/alice/test_json_key","value":"{\"field\":\"old_value\"}"}),
-            )
-            .await
-            .unwrap();
-        client.call("sys_config_set_by_json_path", json!( {"key":"users/alice/test_json_key","json_path":"/field","value":"\"new_value\""})).await.unwrap();
-        let result = client
-            .call(
-                "sys_config_get",
-                json!( {"key":"users/alice/test_json_key"}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            result
-                .get("value")
-                .and_then(|value| value.as_str())
-                .unwrap(),
-            "{\"field\":\"new_value\"}"
-        );
-        //test token expired
-        sleep(Duration::from_millis(8000)).await;
-        println!("test token expired");
-        let result = client
-            .call(
-                "sys_config_set",
-                json!( {"key":"users/alice/test_key","value":"test_value"}),
-            )
-            .await;
-        assert!(result.is_err());
-
-        drop(server);
-    }
-
-    #[allow(dead_code)]
-    //#[tokio::test(flavor = "current_thread")]
-    async fn test_transaction_processing() {
-        // Setup trust keys like in the existing test
-        {
-            let jwk = json!(
-                {
-                    "kty": "OKP",
-                    "crv": "Ed25519",
-                    "x": "vZ2kEJdazmmmmxTYIuVPCt0gGgMOnBP6mMrQmqminB0"
-                }
-            );
-            let result_key: jsonwebtoken::jwk::Jwk = serde_json::from_value(jwk).unwrap();
-            let mut hashmap = TRUST_KEYS.lock().await;
-            hashmap.insert(
-                "{owner}".to_string(),
-                DecodingKey::from_jwk(&result_key).unwrap(),
-            );
-        }
-
-        let server = task::spawn(async {
-            service_main().await;
-        });
-
-        // Create JWT token for authentication
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let test_owner_private_key_pem = r#"
-        -----BEGIN PRIVATE KEY-----
-        MC4CAQAwBQYDK2VwBCIEIK45kLWIAx3CHmbEmyCST4YB3InSCA4XAV6udqHtRV5P
-        -----END PRIVATE KEY-----
-        "#;
-
-        let private_key = EncodingKey::from_ed_pem(test_owner_private_key_pem.as_bytes()).unwrap();
-        let token = RPCSessionToken {
-            sub: Some("alice".to_string()),
-            appid: Some("test".to_string()),
-            aud: None,
-            exp: Some(now + 30),
-            token_type: RPCSessionTokenType::Normal,
-            token: None,
-            iss: Some("alice".to_string()),
-            jti: None,
-            session: None,
-            extra: HashMap::new(),
-        };
-        let jwt = token.generate_jwt(None, &private_key).unwrap();
-
-        sleep(Duration::from_millis(1000)).await;
-        let client = kRPC::new("http://127.0.0.1:3200/kapi/system_config", Some(jwt));
-
-        // Test transaction with multiple operations
-        println!("Testing transaction processing");
-        let tx_request = json!({
-            "actions": {
-                "users/alice/key1": {
-                    "action": "create",
-                    "value": "value1"
-                },
-                "users/alice/key2": {
-                    "action": "create",
-                    "value": "value2"
-                }
-            }
-        });
-
-        // Execute transaction
-        let result = client.call("sys_config_exec_tx", tx_request).await;
-        assert!(result.is_ok(), "Transaction should succeed");
-
-        // Verify the results
-        let get_key1 = client
-            .call("sys_config_get", json!({"key": "users/alice/key1"}))
-            .await;
-        assert_eq!(
-            get_key1
-                .unwrap()
-                .get("value")
-                .and_then(|value| value.as_str())
-                .unwrap(),
-            "value1",
-            "Key1 should have correct value"
-        );
-
-        let get_key2 = client
-            .call("sys_config_get", json!({"key": "users/alice/key2"}))
-            .await;
-        assert_eq!(
-            get_key2
-                .unwrap()
-                .get("value")
-                .and_then(|value| value.as_str())
-                .unwrap(),
-            "value2",
-            "Key2 should have correct value"
-        );
-
-        // Test transaction rollback
-        println!("Testing transaction rollback");
-        let invalid_tx = json!({
-            "actions": {
-                "users/alice/key3": {
-                    "action": "create",
-                    "value": "value3"
-                },
-                "users/alice/key1": { // This should fail due to permissions
-                    "action": "create",
-                    "value": "value4"
-                }
-            }
-        });
-
-        let result = client.call("sys_config_exec_tx", invalid_tx).await;
-        assert!(
-            result.is_err(),
-            "Transaction should fail due to permissions"
-        );
-
-        // Verify that no changes were made
-        let get_key3 = client
-            .call("sys_config_get", json!({"key": "users/alice/key3"}))
-            .await;
-        assert!(
-            get_key3.unwrap().is_null(),
-            "Key3 should not exist after failed transaction"
-        );
-
-        // Cleanup
-        client
-            .call("sys_config_delete", json!({"key": "users/alice/key1"}))
-            .await
-            .unwrap();
-        client
-            .call("sys_config_delete", json!({"key": "users/alice/key2"}))
-            .await
-            .unwrap();
-        //client.call("buckyos_api_delete", json!({"key": "users/alice/json_key"})).await.unwrap();
-
-        drop(server);
-    }
-}
+mod test;

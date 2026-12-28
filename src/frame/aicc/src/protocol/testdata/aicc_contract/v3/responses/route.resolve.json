@@ -1,0 +1,13 @@
+{
+  "selected_exact_model": "model-a@primary",
+  "selected_model_uid": "model-uid-a",
+  "provider_instance_name": "primary",
+  "provider_profile_id": "openai",
+  "protocol_adapter_id": "openai-responses",
+  "model_driver_id": "model-a",
+  "origin_model_id": "model-a",
+  "provider_model_id": "model-a",
+  "operation": "chat.completions.create",
+  "supports_task_input_omission": true,
+  "inventory_revision": "inventory-1"
+}

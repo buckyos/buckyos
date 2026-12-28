@@ -1,0 +1,42 @@
+{
+  "acceptance": "pending",
+  "activity": {
+    "heartbeat_ms": 0,
+    "summary": ""
+  },
+  "bootstrap_done": true,
+  "finished_at_ms": 1795768550784,
+  "inputs": {},
+  "last_run": "20261126-223550-b711ee",
+  "live_run": null,
+  "one_line_status": "finished: done: notes.txt written",
+  "outcome": "succeeded",
+  "perception_seq": 0,
+  "recent_keys": [],
+  "reported_rev": 3,
+  "result": {
+    "answer": "done: notes.txt written",
+    "answer_ref": "report.md"
+  },
+  "rev": 4,
+  "run_state": "finished",
+  "schema": "opendan.session_state/6",
+  "stop_requested": false,
+  "topic": {
+    "title": ""
+  },
+  "turn_seq": 1,
+  "turns_completed": 1,
+  "updated_at_ms": 1795768550784,
+  "worklog": {
+    "committed_bytes": 1460,
+    "committed_seq": 8
+  },
+  "writer": {
+    "host": "${FIXTURE_HOST}",
+    "lock_epoch": 1,
+    "pid": 2689237,
+    "principal": "app:app2@alice",
+    "runner_id": "rn-cb560892bafc42ef"
+  }
+}

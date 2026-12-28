@@ -1,0 +1,11 @@
+{
+  "schema": "buckyos.site.source/1",
+  "id": "mail-google-com",
+  "title": "Gmail",
+  "home_url": "https://mail.google.com/mail/u/0/",
+  "match": [{ "host": "mail.google.com" }],
+  "lang": "en",
+  "kind": "blog",
+  "needs": "login",
+  "every_secs": 900
+}

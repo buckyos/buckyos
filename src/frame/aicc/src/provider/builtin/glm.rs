@@ -1,0 +1,231 @@
+#[cfg(test)]
+use super::super::{
+    DiscoveredModel, DiscoveryMode, ModelAvailability, ProviderConnectionContract,
+    ProviderConnectionInput, ProviderDiscoverySnapshot, ProviderHealthState, ProviderProfile,
+    ProviderResult, ResolvedProviderConnection,
+};
+#[cfg(test)]
+use crate::catalog::ProviderRulesCatalog;
+#[cfg(test)]
+use crate::catalog::{CurrentCatalogFile, ModelDriverCatalog};
+#[cfg(test)]
+use crate::protocol::{CredentialKind, OPENAI_CHAT_COMPLETIONS_OPERATION_ID};
+#[cfg(test)]
+use buckyos_api::ApiType;
+#[cfg(test)]
+use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(test)]
+pub(crate) const GLM_PROVIDER_PROFILE_ID: &str = "glm";
+
+#[cfg(test)]
+pub(crate) fn glm_profile() -> ProviderProfile {
+    glm_profile_with_credential(CredentialKind::Bearer)
+}
+
+#[cfg(test)]
+pub(crate) fn glm_jwt_profile() -> ProviderProfile {
+    glm_profile_with_credential(CredentialKind::GlmJwt)
+}
+
+#[cfg(test)]
+fn glm_profile_with_credential(kind: CredentialKind) -> ProviderProfile {
+    super::builtin_profile_with_credential(GLM_PROVIDER_PROFILE_ID, DiscoveryMode::MachineApi, kind)
+}
+
+#[cfg(test)]
+pub(crate) fn glm_connection_contract() -> ProviderConnectionContract {
+    super::builtin_connection_contract(GLM_PROVIDER_PROFILE_ID)
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_glm_connection(
+    input: ProviderConnectionInput<'_>,
+) -> ProviderResult<ResolvedProviderConnection> {
+    glm_connection_contract().resolve(input)
+}
+
+#[cfg(test)]
+pub(crate) fn glm_known_provider() -> crate::catalog::KnownProvider {
+    super::builtin_known_provider(GLM_PROVIDER_PROFILE_ID)
+}
+
+#[cfg(test)]
+pub(crate) fn glm_provider_rules(_revision_seq: u64) -> ProviderRulesCatalog {
+    super::builtin_provider_rules(GLM_PROVIDER_PROFILE_ID)
+}
+
+#[cfg(test)]
+pub(crate) fn glm_model_driver() -> ModelDriverCatalog {
+    super::builtin_model_driver(GLM_PROVIDER_PROFILE_ID)
+}
+
+#[cfg(test)]
+pub(crate) fn glm_catalog_files() -> Vec<CurrentCatalogFile> {
+    super::builtin_catalog_files(&[GLM_PROVIDER_PROFILE_ID])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canonical::{CanonicalFallback, CanonicalFieldConverter};
+    use crate::catalog::{CatalogBuildOptions, CatalogDocuments, CatalogSnapshot};
+    use crate::protocol::LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID;
+    use crate::provider::{CredentialReference, InventoryBuilder, ProviderInstanceConfig};
+
+    #[test]
+    fn profiles_connection_rules_and_credentials_are_stable() {
+        assert_eq!(glm_profile().credential.kind, CredentialKind::Bearer);
+        assert_eq!(glm_jwt_profile().credential.kind, CredentialKind::GlmJwt);
+        assert_eq!(
+            resolve_glm_connection(ProviderConnectionInput::default())
+                .unwrap()
+                .base_url,
+            "https://api.z.ai/api/paas/v4"
+        );
+        assert_eq!(
+            resolve_glm_connection(ProviderConnectionInput {
+                region: Some("china"),
+                ..ProviderConnectionInput::default()
+            })
+            .unwrap()
+            .base_url,
+            "https://open.bigmodel.cn/api/paas/v4"
+        );
+        let unknown = resolve_glm_connection(ProviderConnectionInput {
+            region: Some("unknown"),
+            ..ProviderConnectionInput::default()
+        })
+        .unwrap();
+        assert_eq!(unknown.base_url, "https://api.z.ai/api/paas/v4");
+        assert_eq!(unknown.region.as_deref(), Some("unknown"));
+        assert_eq!(
+            glm_known_provider().protocol_adapter_id,
+            LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID
+        );
+        assert_eq!(
+            glm_known_provider().discovery_behavior_id,
+            "standard-models"
+        );
+        assert_eq!(glm_profile().discovery_mode, DiscoveryMode::MachineApi);
+        assert_eq!(
+            glm_provider_rules(5)
+                .patterns
+                .iter()
+                .find_map(|rule| rule.operations.get("llm")),
+            Some(&OPENAI_CHAT_COMPLETIONS_OPERATION_ID.to_owned())
+        );
+        assert!(glm_provider_rules(5)
+            .static_inventory_models
+            .contains(&"glm-image".to_owned()));
+    }
+
+    #[test]
+    fn inventory_uses_glm_metadata_after_models_discovery() {
+        let catalog = CatalogSnapshot::build(
+            crate::settings::BUILTIN_CATALOG_REVISION_SEQ,
+            CatalogDocuments {
+                model_drivers: vec![glm_model_driver()],
+                provider_rules: vec![glm_provider_rules(1)],
+                known_providers: Vec::new(),
+                ..Default::default()
+            },
+            &CatalogBuildOptions::default(),
+        )
+        .unwrap();
+        let codecs = crate::protocol::builtin_codecs_for_test();
+        let discovery = ProviderDiscoverySnapshot {
+            revision: Some("models-etag".to_owned()),
+            discovered_at_ms: 1,
+            health: ProviderHealthState::Healthy,
+            models: vec![DiscoveredModel {
+                match_id: None,
+                provider_model_id: "glm-5.3".to_owned(),
+                api_types: None,
+                supported_features: None,
+                unsupported_features: BTreeSet::new(),
+                identity: None,
+                variants: None,
+                remote_methods: None,
+                availability: ModelAvailability::Available,
+                deprecated: false,
+                pricing: None,
+                video: None,
+                max_context_tokens: None,
+            }],
+        };
+        let inventory = InventoryBuilder::build(
+            &glm_profile(),
+            &ProviderInstanceConfig {
+                provider_instance_name: "glm-main".to_owned(),
+                provider_profile_id: GLM_PROVIDER_PROFILE_ID.to_owned(),
+                protocol_adapter_id: LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID.to_owned(),
+                protocol_clients: Vec::new(),
+                base_url: glm_known_provider().base_url,
+                operation_base_urls: BTreeMap::new(),
+                credential: CredentialReference {
+                    reference: "secret://glm".to_owned(),
+                },
+                credential_kind: None,
+                provider_rules_id: Some(GLM_PROVIDER_PROFILE_ID.to_owned()),
+                region: Some("global".to_owned()),
+                workspace: None,
+                account: None,
+                request_timeout: std::time::Duration::from_secs(120),
+                auto_sync_models: true,
+                instance_rules: None,
+            },
+            discovery,
+            &catalog,
+            &codecs,
+        )
+        .unwrap();
+
+        let glm_53 = inventory
+            .models
+            .iter()
+            .find(|model| model.provider_model_id == "glm-5.3")
+            .unwrap();
+        assert_eq!(glm_53.api_types, vec![ApiType::Llm]);
+        assert_eq!(
+            glm_53.operation_ids()["llm"],
+            OPENAI_CHAT_COMPLETIONS_OPERATION_ID
+        );
+        assert!(glm_53.logical_mounts.is_empty());
+        assert_eq!(
+            catalog.llm_model("glm", "glm-5.3").unwrap().semantics.spec,
+            "glm-standard"
+        );
+
+        let glm_image = inventory
+            .models
+            .iter()
+            .find(|model| model.provider_model_id == "glm-image")
+            .unwrap();
+        assert_eq!(glm_image.api_types, vec![ApiType::ImageTextToImage]);
+        assert_eq!(
+            glm_image.operation_ids()["image.txt2img"],
+            "images.generate"
+        );
+        assert!(glm_image
+            .logical_mounts
+            .contains(&"image.txt2img".to_owned()));
+
+        let glm_tts = inventory
+            .models
+            .iter()
+            .find(|model| model.provider_model_id == "glm-tts")
+            .unwrap();
+        assert_eq!(glm_tts.api_types, vec![ApiType::AudioTextToSpeech]);
+        assert_eq!(glm_tts.operation_ids()["audio.tts"], "audio.speech");
+        assert!(glm_tts.logical_mounts.contains(&"audio.tts".to_owned()));
+        let voice = glm_tts.canonical_fields.get("/voice").unwrap();
+        assert_eq!(voice.converter, CanonicalFieldConverter::GlmTtsVoiceV1);
+        assert_eq!(
+            voice.fallback,
+            CanonicalFallback::Default {
+                value: serde_json::json!({})
+            }
+        );
+    }
+}

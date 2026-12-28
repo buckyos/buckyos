@@ -8,19 +8,24 @@
  *   Step 3. getXxxClient().foo()           — exercise individual ServiceClients
  *
  * The page is split into "service groups". Each group offers two run buttons:
- *   - 在页面中运行检测 → run the cases through the in-page browser SDK
- *   - 在后台服务中运行检测 → POST /sdk/appservice/selftest so the AppService
+ *   - Run tests in page → run the cases through the in-page browser SDK
+ *   - Run tests on backend service → POST /sdk/appservice/selftest so the AppService
  *     runtime in main.ts runs the same cases on the server side
  *
  * Each group also leaves a placeholder area for future per-service manual
  * call panels (point 4 of the task brief).
  */
-import { buckyos, ndm, ndn } from 'buckyos'
+import { AppFrameClient, embedderOrigin, originInZone } from 'buckyos/app-frame'
+import { bindText, hasTranslation, localize, locale, setLocale, t } from './src/i18n'
+import { buckyos, ndm, RuntimeType } from 'buckyos'
+import { NfspClient } from 'buckyos/nfsp'
 import { TEST_GROUPS, TestCase, TestContext, TestGroup } from './src/test_groups'
+import { renderCustomerTicket } from './src/customer_ticket'
+import { renderSupportGroupPanel } from './src/support_group'
+import { renderTransferPanel, transferHandlers } from './src/transfer_panel'
 
-const APP_ID = 'buckyos_systest'
+const APP_ID = 'buckyos-systest.buckyos.bns.did'
 const SELFTEST_BASE_URL = '/sdk/appservice/selftest'
-const NDM_CHUNK_SIZE = 32 * 1024 * 1024
 
 type CaseResult = {
   name: string
@@ -40,34 +45,6 @@ type AuthState =
 
 let authState: AuthState = { kind: 'init' }
 
-function isChunkListContentId(contentId: string | undefined): contentId is string {
-  return typeof contentId === 'string' && (contentId.startsWith('clist:') || contentId.startsWith('chunklist:'))
-}
-
-async function sha256Bytes(bytes: Uint8Array): Promise<Uint8Array> {
-  return ndn.sha256Bytes(bytes)
-}
-
-async function buildChunkListPayload(file: File, expectedContentId: string): Promise<string[]> {
-  const chunkList = new ndn.SimpleChunkList()
-  let offset = 0
-
-  while (offset < file.size) {
-    const end = Math.min(offset + NDM_CHUNK_SIZE, file.size)
-    const bytes = new Uint8Array(await file.slice(offset, end).arrayBuffer())
-    const hash = await sha256Bytes(bytes)
-    chunkList.appendChunk(ndn.ChunkId.fromMix256Result(bytes.length, hash))
-    offset = end
-  }
-
-  const [chunkListObjId] = chunkList.genObjId()
-  if (chunkListObjId.toString() !== expectedContentId) {
-    throw new Error(`chunkList objId mismatch: expected ${expectedContentId}, got ${chunkListObjId.toString()}`)
-  }
-
-  return chunkList.body.map(chunk => chunk.toString())
-}
-
 function $<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
   if (!el) {
@@ -85,23 +62,23 @@ function setAuthStatus(state: AuthState) {
   status.classList.remove('ok', 'err')
   switch (state.kind) {
     case 'init':
-      status.textContent = '正在初始化 SDK...'
+      bindText(status, 'auth.init')
       loginBtn.disabled = true
       logoutBtn.disabled = true
       break
     case 'logged-out':
-      status.textContent = '未登录'
+      bindText(status, 'auth.loggedOut')
       loginBtn.disabled = false
       logoutBtn.disabled = true
       break
     case 'logged-in':
-      status.textContent = `已登录: ${state.userName} (${state.userId})`
+      bindText(status, 'auth.loggedIn', { name: state.userName, id: state.userId })
       status.classList.add('ok')
       loginBtn.disabled = true
       logoutBtn.disabled = false
       break
     case 'error':
-      status.textContent = `错误: ${state.message}`
+      bindText(status, 'auth.error', { error: state.message })
       status.classList.add('err')
       loginBtn.disabled = false
       logoutBtn.disabled = true
@@ -131,11 +108,10 @@ async function refreshAuthFromSdk(): Promise<void> {
 
 async function ensureLoggedInContext(): Promise<TestContext> {
   if (authState.kind !== 'logged-in') {
-    // Try to refresh once in case the cookie just landed.
     await refreshAuthFromSdk()
   }
   if (authState.kind !== 'logged-in') {
-    throw new Error('not logged in — click Login to start an SSO session first')
+    throw new Error(t('auth.needed'))
   }
   return {
     sdk: buckyos,
@@ -201,12 +177,12 @@ async function runGroupOnServer(group: TestGroup): Promise<CaseResult[]> {
       `non-json response from ${url} (status=${response.status}): ${text.slice(0, 200)}`,
     )
   }
-  if (!response.ok && (!payload || !Array.isArray(payload.results))) {
+  if (!Array.isArray(payload?.results) || payload.results.length === 0) {
     throw new Error(
       payload?.error ?? `selftest endpoint returned status ${response.status}`,
     )
   }
-  return payload.results ?? []
+  return payload.results
 }
 
 function renderResults(container: HTMLElement, origin: RunOrigin, results: CaseResult[] | null, error?: string) {
@@ -224,11 +200,11 @@ function renderResults(container: HTMLElement, origin: RunOrigin, results: CaseR
   header.className = 'run-header'
   const badge = document.createElement('span')
   badge.className = `badge ${origin}`
-  badge.textContent = origin === 'in-page' ? '在页面中运行' : '在后台服务中运行'
+  bindText(badge, origin === 'in-page' ? 'group.browser' : 'group.server')
   header.appendChild(badge)
 
   const ts = document.createElement('span')
-  ts.textContent = new Date().toLocaleTimeString()
+  ts.textContent = new Date().toLocaleTimeString(locale)
   header.appendChild(ts)
 
   block.appendChild(header)
@@ -238,7 +214,7 @@ function renderResults(container: HTMLElement, origin: RunOrigin, results: CaseR
     errEl.className = 'case err'
     errEl.innerHTML =
       '<span class="icon">✕</span>' +
-      '<span class="name">运行失败</span>' +
+      '<span class="name" data-i18n="group.fail">运行失败</span>' +
       '<span class="duration"></span>' +
       `<div class="details error">${escapeHtml(error)}</div>`
     block.appendChild(errEl)
@@ -251,16 +227,19 @@ function renderResults(container: HTMLElement, origin: RunOrigin, results: CaseR
         ? result.details && Object.keys(result.details).length > 0
           ? `<div class="details">${escapeHtml(JSON.stringify(result.details, null, 2))}</div>`
           : ''
-        : `<div class="details error">${escapeHtml(result.error ?? 'unknown error')}</div>`
+        : `<div class="details error">${escapeHtml(result.error ?? t('group.unknown'))}</div>`
       caseEl.innerHTML =
         `<span class="icon">${icon}</span>` +
         `<span class="name">${escapeHtml(result.name)}</span>` +
         `<span class="duration">${result.durationMs}ms</span>` +
         detailsHtml
+      const labelKey = `cases.${result.name}`
+      if (hasTranslation(labelKey)) bindText(caseEl.querySelector('.name')!, labelKey)
       block.appendChild(caseEl)
     }
   }
 
+  localize(block)
   container.appendChild(block)
 }
 
@@ -273,10 +252,9 @@ function setRunningPlaceholder(container: HTMLElement, origin: RunOrigin) {
   block.className = 'run-block'
   block.dataset.origin = origin
   block.innerHTML =
-    `<div class="run-header"><span class="badge ${origin}">${
-      origin === 'in-page' ? '在页面中运行' : '在后台服务中运行'
-    }</span><span>运行中...</span></div>` +
-    `<div class="case run"><span class="icon">⏳</span><span class="name">running</span><span class="duration"></span></div>`
+    `<div class="run-header"><span class="badge ${origin}" data-i18n="${origin === 'in-page' ? 'group.browser' : 'group.server'}"></span><span data-i18n="group.running">运行中...</span></div>` +
+    `<div class="case run"><span class="icon">⏳</span><span class="name" data-i18n="group.running">running</span><span class="duration"></span></div>`
+  localize(block)
   container.appendChild(block)
 }
 
@@ -303,11 +281,12 @@ function renderGroups() {
     header.innerHTML =
       `<h2 class="group-title">${escapeHtml(group.title)}</h2>` +
       `<span class="group-id">${escapeHtml(group.id)}</span>`
+    if (group.titleKey) bindText(header.querySelector('h2')!, group.titleKey)
     card.appendChild(header)
 
     const desc = document.createElement('p')
     desc.className = 'group-desc'
-    desc.textContent = group.description
+    bindText(desc, `tests.${group.id}.description`)
     card.appendChild(desc)
 
     const actions = document.createElement('div')
@@ -315,7 +294,7 @@ function renderGroups() {
 
     const runInPage = document.createElement('button')
     runInPage.className = 'btn primary'
-    runInPage.textContent = '在页面中运行检测'
+    bindText(runInPage, 'group.runBrowser')
     runInPage.addEventListener('click', async () => {
       runInPage.disabled = true
       try {
@@ -328,11 +307,11 @@ function renderGroups() {
         runInPage.disabled = false
       }
     })
-    actions.appendChild(runInPage)
+    if (!group.backendOnly) actions.appendChild(runInPage)
 
     const runOnServer = document.createElement('button')
     runOnServer.className = 'btn secondary'
-    runOnServer.textContent = '在后台服务中运行检测'
+    bindText(runOnServer, 'group.runServer')
     runOnServer.addEventListener('click', async () => {
       runOnServer.disabled = true
       try {
@@ -356,7 +335,7 @@ function renderGroups() {
     // Placeholder for the future "manual call" sub-panel for each service.
     const placeholder = document.createElement('div')
     placeholder.className = 'placeholder'
-    placeholder.textContent = '手动调用面板（占位）：后续将在此暴露该 service 的逐个方法调用 UI。'
+    bindText(placeholder, 'group.manual')
     card.appendChild(placeholder)
 
     container.appendChild(card)
@@ -366,43 +345,72 @@ function renderGroups() {
 // ── NDM Client Demo Panel ──────────────────────────────────────────
 
 type NdmDemoState = {
-  sessionId: string | null
-  fileObjId: string | null
-  uploadStatus: string
-  pollTimer: ReturnType<typeof setInterval> | null
+  snapshot: ndm.ImportSessionSnapshot<unknown> | null
+  abort: AbortController | null
+  busy: boolean
+  entries: NdmLogEntry[]
+  committed: Set<string>
 }
 
 const ndmState: NdmDemoState = {
-  sessionId: null,
-  fileObjId: null,
-  uploadStatus: 'idle',
-  pollTimer: null,
+  snapshot: null, abort: null, busy: false, entries: [], committed: new Set(),
 }
 
 function renderNdmDemoPanel() {
-  const container = $('groups') as HTMLElement
-
   const card = document.createElement('section')
   card.className = 'group'
   card.dataset.group = 'ndm_client'
-
   card.innerHTML = `
-    <div class="group-header">
-      <h2 class="group-title">NDM Client</h2>
-      <span class="group-id">ndm_client</span>
-    </div>
-    <p class="group-desc">
-      NDM 文件上传演示：选择文件 → 本地计算 ObjectId → 上传到 NDM → 轮询上传进度 → 通知后端查询 FileObjId 及 ChunkId 状态。
-    </p>
+    <div class="group-header"><h2 class="group-title" data-i18n="ndm.title">NDM 文件 / 目录导入</h2></div>
+    <p class="group-desc" data-i18n="ndm.about">SDK：QCID 查询 → 对象标识 → 缺失内容上传 → 元数据登记 → 强依赖就绪。默认只取得 ObjId，不落盘。相同内容可再次选择以验证去重。</p>
     <div class="group-actions">
-      <button id="ndm-upload-btn" class="btn primary">选择文件并上传</button>
+      <button id="ndm-single-btn" class="btn primary" data-i18n="ndm.one">选择文件</button>
+      <button id="ndm-multi-btn" class="btn" data-i18n="ndm.many">选择多个文件</button>
+      <button id="ndm-folder-btn" class="btn" data-i18n="ndm.folder">选择文件夹</button>
+      <button id="ndm-cancel-btn" class="btn" disabled data-i18n="cancel">取消</button>
+      <button id="ndm-retry-btn" class="btn" disabled data-i18n="ndm.retry">重试此任务</button>
+      <button id="ndm-release-btn" class="btn" disabled data-i18n="ndm.release">释放任务</button>
     </div>
+    <p id="ndm-capability" class="group-desc"></p>
+    <div class="group-actions">
+      <input id="ndm-target-path" type="text" data-i18n-label="ndm.target" aria-label="目标父目录" data-i18n-placeholder="ndm.example" placeholder="目标父目录，例如 /home/alice" />
+      <button id="ndm-extract-btn" class="btn" disabled data-i18n="ndm.extract">按 ObjId 本地提取到目标目录</button>
+    </div>
+    <p class="group-desc" data-i18n="ndm.help">本地提取通过 NFSP 提交，服务端重新校验权限及目标冲突，不覆盖已有路径。多根目录/文件分别提交；部分失败会保留已完成项，重试仅处理未确认项。响应丢失后的冲突需检查目标，不自动覆盖。</p>
     <div id="ndm-results" class="results"></div>
   `
-  container.appendChild(card)
+  localize(card)
+  $('groups').appendChild(card)
+  const folderSupported = ndm.getImportProvider().getCapabilities().canPickDirectory
+  bindText($('ndm-capability'), folderSupported ? 'ndm.canFolder' : 'ndm.noFolder')
+  ;($('ndm-folder-btn') as HTMLButtonElement).disabled = !folderSupported
+  ;(['single', 'multi', 'folder'] as const).forEach(kind => {
+    $(`ndm-${kind}-btn`).addEventListener('click', () => void handleNdmUpload(kind === 'single' ? 'single_file' : kind === 'multi' ? 'multi_file' : 'single_dir'))
+  })
+  $('ndm-cancel-btn').addEventListener('click', () => {
+    ndmState.abort?.abort()
+    if (ndmState.snapshot) ndm.cancelImportSession(ndmState.snapshot.sessionId)
+  })
+  $('ndm-retry-btn').addEventListener('click', () => void handleNdmUpload())
+  $('ndm-release-btn').addEventListener('click', () => {
+    if (ndmState.snapshot) ndm.releaseImportSession(ndmState.snapshot.sessionId)
+    ndmState.snapshot = null
+    ndmState.committed.clear()
+    ndmState.entries.push({ icon: '✓', label: t('ndm.released'), status: 'ok' })
+    renderNdmLog($('ndm-results'), ndmState.entries)
+    updateNdmButtons(false)
+  })
+  $('ndm-extract-btn').addEventListener('click', () => void extractNdmObjects())
+}
 
-  const uploadBtn = card.querySelector('#ndm-upload-btn') as HTMLButtonElement
-  uploadBtn.addEventListener('click', () => void handleNdmUpload(uploadBtn))
+function updateNdmButtons(ready: boolean) {
+  for (const kind of ['single', 'multi', 'folder']) {
+    ;($(`ndm-${kind}-btn`) as HTMLButtonElement).disabled = ndmState.busy || (kind === 'folder' && !ndm.getImportProvider().getCapabilities().canPickDirectory)
+  }
+  ;($('ndm-cancel-btn') as HTMLButtonElement).disabled = !ndmState.busy
+  ;($('ndm-retry-btn') as HTMLButtonElement).disabled = ndmState.busy || !ndmState.snapshot || ready
+  ;($('ndm-release-btn') as HTMLButtonElement).disabled = ndmState.busy || !ndmState.snapshot
+  ;($('ndm-extract-btn') as HTMLButtonElement).disabled = ndmState.busy || !ready
 }
 
 function renderNdmLog(container: HTMLElement, entries: NdmLogEntry[]) {
@@ -414,10 +422,10 @@ function renderNdmLog(container: HTMLElement, entries: NdmLogEntry[]) {
   header.className = 'run-header'
   const badge = document.createElement('span')
   badge.className = 'badge in-page'
-  badge.textContent = 'NDM 上传'
+  bindText(badge, 'ndm.upload')
   header.appendChild(badge)
   const ts = document.createElement('span')
-  ts.textContent = new Date().toLocaleTimeString()
+  ts.textContent = new Date().toLocaleTimeString(locale)
   header.appendChild(ts)
   block.appendChild(header)
 
@@ -431,10 +439,12 @@ function renderNdmLog(container: HTMLElement, entries: NdmLogEntry[]) {
       (entry.detail ? `<div class="details${entry.status === 'err' ? ' error' : ''}">${escapeHtml(entry.detail)}</div>` : '')
     block.appendChild(el)
   }
+  localize(block)
   container.appendChild(block)
 }
 
 type NdmLogEntry = {
+  progress?: boolean
   icon: string
   label: string
   status: 'ok' | 'err' | 'run'
@@ -462,14 +472,15 @@ function renderProgressBar(container: HTMLElement, entries: NdmLogEntry[], progr
     : ''
 
   const progressEntry: NdmLogEntry = {
+    progress: true,
     icon: '⏳',
-    label: `上传进度: ${pct}%  (${formatBytes(progress.uploadedBytes)} / ${formatBytes(progress.totalBytes)})  对象: ${progress.uploadedObjects}/${progress.totalObjects}`,
+    label: t('ndm.progress', { pct, uploaded: formatBytes(progress.uploadedBytes), total: formatBytes(progress.totalBytes), objects: progress.uploadedObjects, count: progress.totalObjects }),
     status: 'run',
-    extra: [speedStr, etaStr ? `剩余 ${etaStr}` : ''].filter(Boolean).join(' | '),
+    extra: [speedStr, etaStr ? t('ndm.remaining', { time: etaStr }) : ''].filter(Boolean).join(' | '),
   }
 
   // Replace or append progress entry
-  const idx = entries.findIndex(e => e.label.startsWith('上传进度:'))
+  const idx = entries.findIndex(e => e.progress)
   if (idx >= 0) {
     entries[idx] = progressEntry
   } else {
@@ -507,215 +518,89 @@ function formatDuration(ms: number): string {
   return `${m}m${s % 60}s`
 }
 
-function describePreUploadState(materializationStatus: string, uploadStatus: string): {
-  label: string
-  detail: string
-} {
-  if (materializationStatus === 'all_in_store') {
-    return {
-      label: '上传前查询状态: InStore',
-      detail: 'QCID 秒传命中，文件内容已在 NDM Store 中，无需再次上传。',
-    }
+async function handleNdmUpload(mode?: 'single_file' | 'multi_file' | 'single_dir') {
+  if (ndmState.busy) return
+  ndmState.busy = true
+  ndmState.abort = new AbortController()
+  if (mode) {
+    if (ndmState.snapshot) ndm.releaseImportSession(ndmState.snapshot.sessionId)
+    ndmState.snapshot = null
+    ndmState.committed.clear()
+    ndmState.entries = [{ icon: '⏳', label: t('ndm.selecting'), status: 'run' }]
   }
-
-  if (materializationStatus === 'on_cache') {
-    return {
-      label: '上传前查询状态: OnCache',
-      detail: '文件已命中本地缓存，但还不在 NDM Store 中，仍需上传。',
+  const entries = ndmState.entries
+  const container = $('ndm-results')
+  updateNdmButtons(false)
+  let ready = false
+  try {
+    if (mode) {
+      ndmState.snapshot = await ndm.pickupAndImport({ mode, signal: ndmState.abort.signal,
+        onProgress: progress => {
+          entries[0] = { icon: '⏳', label: `${progress.phase}: ${progress.fileName} (${progress.fileIndex + 1}/${progress.fileCount})`, status: 'run' }
+          renderNdmLog(container, entries)
+        },
+      })
     }
-  }
-
-  return {
-    label: '上传前查询状态: NotInStore',
-    detail: `materializationStatus=${materializationStatus}, uploadStatus=${uploadStatus}`,
+    const snapshot = ndmState.snapshot
+    if (!snapshot) return
+    entries.push({ icon: '✓', label: t('ndm.identify'), status: 'ok', detail: JSON.stringify({
+      roots: snapshot.items.map(item => ({ kind: item.kind, name: item.name, objectId: item.objectId })),
+      summary: snapshot.summary, materializationStatus: snapshot.materializationStatus,
+    }, null, 2) })
+    const status = await ndm.ensureUploaded(snapshot.sessionId, {
+      signal: ndmState.abort.signal,
+      onProgress: progress => renderProgressBar(container, entries, progress),
+    })
+    const progress = await ndm.getUploadProgress(snapshot.sessionId)
+    ready = status.objectStatus === 'ready'
+    entries.push({ icon: '✓', label: t('ndm.ready'), status: 'ok', detail: JSON.stringify({
+      objectStatus: status.objectStatus, uploadStatus: status.uploadStatus,
+      logicalBytes: progress.uploadedBytes, transmittedBytes: progress.transmittedBytes,
+      roots: snapshot.items.map(item => item.objectId),
+    }, null, 2) })
+    for (const warning of status.warnings) entries.push({ icon: '!', label: t('ndm.warn'), status: 'run', detail: warning })
+  } catch (error) {
+    entries.push({ icon: '✕', label: ndmState.abort.signal.aborted ? t('ndm.cancelled') : t('ndm.notReady'), status: 'err', detail: error instanceof Error ? error.message : String(error) })
+  } finally {
+    ndmState.busy = false
+    ndmState.abort = null
+    renderNdmLog(container, entries)
+    updateNdmButtons(ready)
   }
 }
 
-async function handleNdmUpload(btn: HTMLButtonElement) {
-  btn.disabled = true
-  const resultsContainer = document.getElementById('ndm-results')!
-  const entries: NdmLogEntry[] = []
-
-  // Clean up previous poll timer
-  if (ndmState.pollTimer) {
-    clearInterval(ndmState.pollTimer)
-    ndmState.pollTimer = null
+async function extractNdmObjects() {
+  const snapshot = ndmState.snapshot
+  if (!snapshot || ndmState.busy) return
+  const target = ($('ndm-target-path') as HTMLInputElement).value.trim()
+  if (!target) {
+    ndmState.entries.push({ icon: '✕', label: t('ndm.needTarget'), status: 'err' })
+    renderNdmLog($('ndm-results'), ndmState.entries)
+    return
   }
-
+  ndmState.busy = true
+  updateNdmButtons(true)
+  ;($('ndm-cancel-btn') as HTMLButtonElement).disabled = true // NFSP commit itself is not cancellable.
+  const client = new NfspClient({ baseUrl: window.location.origin, sessionToken: async () => (await buckyos.getAccountInfo())?.session_token ?? null })
   try {
-    // Step 1: Pick file and materialize (compute objectId locally)
-    entries.push({ icon: '⏳', label: '正在选择文件...', status: 'run' })
-    renderNdmLog(resultsContainer, entries)
-
-    let snapshot: Awaited<ReturnType<typeof ndm.pickupAndImport>>
-    try {
-      snapshot = await ndm.pickupAndImport({
-        mode: 'single_file',
-        autoStartUpload: false,
-      })
-    } catch (e: any) {
-      if (e?.code === 'USER_CANCELLED') {
-        entries[entries.length - 1] = { icon: '✕', label: '用户取消了文件选择', status: 'err' }
-        renderNdmLog(resultsContainer, entries)
-        return
-      }
-      throw e
+    const status = await ndm.getImportSessionStatus(snapshot.sessionId)
+    if (status.objectStatus !== 'ready') throw new Error(t('ndm.objectNotReady'))
+    await client.hello()
+    const parent = await client.resolve(target)
+    for (const item of snapshot.items) {
+      const key = `${target}/${item.name}:${item.objectId}`
+      if (ndmState.committed.has(key)) continue
+      const committed = await client.commitObject(parent.ref, item.name, item.objectId, { overwrite: false })
+      ndmState.committed.add(key)
+      ndmState.entries.push({ icon: '✓', label: t('ndm.committed', { path: `${target}/${item.name}` }), status: 'ok', detail: JSON.stringify(committed, null, 2) })
     }
-
-    const sel = snapshot.selection
-    ndmState.sessionId = snapshot.sessionId
-    ndmState.fileObjId = sel.objectId
-    ndmState.uploadStatus = snapshot.uploadStatus
-
-    entries[entries.length - 1] = {
-      icon: '✓',
-      label: `文件已选择: ${sel.name} (${formatBytes(sel.size)})`,
-      status: 'ok',
-    }
-
-    const ndnFileObject = sel._ndnFileObject
-    const fileObjContent = ndnFileObject ? (ndnFileObject as any).content as string : undefined
-    let chunkList: string[] | null = null
-
-    entries.push({
-      icon: '✓',
-      label: `FileObjId 已计算`,
-      status: 'ok',
-      detail: `objectId: ${sel.objectId}\ncontent (chunk ref): ${fileObjContent ?? 'N/A'}`,
-    })
-
-    const preUploadState = describePreUploadState(
-      snapshot.materializationStatus,
-      snapshot.uploadStatus,
-    )
-    entries.push({
-      icon: snapshot.materializationStatus === 'all_in_store' ? '✓' : '⏳',
-      label: preUploadState.label,
-      status: 'ok',
-      detail: preUploadState.detail,
-    })
-
-    if (sel._file && isChunkListContentId(fileObjContent)) {
-      chunkList = await buildChunkListPayload(sel._file, fileObjContent)
-      entries.push({
-        icon: '✓',
-        label: 'ChunkList 已计算',
-        status: 'ok',
-        detail: `${chunkList.length} chunks`,
-      })
-    }
-
-    // Step 1b: Compute QCID for instant-upload optimization
-    let qcid: string | null = null
-    if (sel._file) {
-      try {
-        qcid = await ndm.calculateQcidFromFile(sel._file)
-        entries.push({
-          icon: '✓',
-          label: 'QCID 已计算（用于秒传优化）',
-          status: 'ok',
-          detail: qcid,
-        })
-      } catch {
-        entries.push({
-          icon: '✓',
-          label: 'QCID 跳过（文件过小，不适用）',
-          status: 'ok',
-        })
-      }
-    }
-    renderNdmLog(resultsContainer, entries)
-
-    // Step 2: Start upload
-    if (snapshot.uploadStatus === 'not_required' || snapshot.materializationStatus === 'all_in_store') {
-      entries.push({
-        icon: '✓',
-        label: '跳过上传',
-        status: 'ok',
-        detail: '上传前查询已命中 InStore，QCID 秒传成功。',
-      })
-      renderNdmLog(resultsContainer, entries)
-    } else {
-      entries.push({ icon: '⏳', label: '开始上传...', status: 'run' })
-      renderNdmLog(resultsContainer, entries)
-
-      await ndm.startUpload(snapshot.sessionId)
-      entries[entries.length - 1] = { icon: '✓', label: '上传已启动', status: 'ok' }
-
-      // Step 3: Poll upload progress
-      await new Promise<void>((resolve, reject) => {
-        ndmState.pollTimer = setInterval(async () => {
-          try {
-            const progress = await ndm.getUploadProgress(snapshot.sessionId)
-            ndmState.uploadStatus = progress.uploadStatus
-            renderProgressBar(resultsContainer, entries, progress)
-
-            if (progress.uploadStatus === 'completed') {
-              clearInterval(ndmState.pollTimer!)
-              ndmState.pollTimer = null
-              const idx = entries.findIndex(e => e.label.startsWith('上传进度:'))
-              if (idx >= 0) {
-                entries[idx] = {
-                  icon: '✓',
-                  label: `上传完成: ${formatBytes(progress.totalBytes)}, ${progress.totalObjects} 个对象`,
-                  status: 'ok',
-                  extra: progress.elapsedMs != null ? `${(progress.elapsedMs / 1000).toFixed(1)}s` : '',
-                }
-              }
-              renderNdmLog(resultsContainer, entries)
-              resolve()
-            } else if (progress.uploadStatus === 'failed') {
-              clearInterval(ndmState.pollTimer!)
-              ndmState.pollTimer = null
-              reject(new Error('上传失败'))
-            }
-          } catch (err) {
-            clearInterval(ndmState.pollTimer!)
-            ndmState.pollTimer = null
-            reject(err)
-          }
-        }, 500)
-      })
-    }
-
-    // Step 4: Notify backend with FileObjId, FileObject, chunkList, qcid
-    entries.push({ icon: '⏳', label: '正在通知后端，查询对象和Chunk状态...', status: 'run' })
-    renderNdmLog(resultsContainer, entries)
-
-    const queryResp = await fetch('/sdk/appservice/ndm_query', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        fileObjId: sel.objectId,
-        fileObject: ndnFileObject,
-        chunkList,
-        qcid,
-        preUploadState: {
-          materializationStatus: snapshot.materializationStatus,
-          uploadStatus: snapshot.uploadStatus,
-        },
-      }),
-    })
-    const queryResult = await queryResp.json()
-
-    entries[entries.length - 1] = {
-      icon: queryResult.ok ? '✓' : '✕',
-      label: '后端查询结果',
-      status: queryResult.ok ? 'ok' : 'err',
-      detail: JSON.stringify(queryResult, null, 2),
-    }
-    renderNdmLog(resultsContainer, entries)
-
   } catch (error) {
-    entries.push({
-      icon: '✕',
-      label: '操作失败',
-      status: 'err',
-      detail: error instanceof Error ? error.message : String(error),
-    })
-    renderNdmLog(resultsContainer, entries)
+    ndmState.entries.push({ icon: '✕', label: t('ndm.failed'), status: 'err', detail: error instanceof Error ? error.message : String(error) })
   } finally {
-    btn.disabled = false
+    await client.bye().catch(() => undefined)
+    ndmState.busy = false
+    updateNdmButtons(true)
+    renderNdmLog($('ndm-results'), ndmState.entries)
   }
 }
 
@@ -724,28 +609,60 @@ async function handleNdmUpload(btn: HTMLButtonElement) {
 async function main() {
   renderGroups()
   renderNdmDemoPanel()
+  renderTransferPanel()
   setAuthStatus({ kind: 'init' })
 
   try {
-    await buckyos.initBuckyOS(APP_ID)
+    const response = await fetch('/sdk/appservice/runtime')
+    const runtime = await response.json()
+    if (!response.ok || !runtime.ok) {
+      throw new Error(runtime.error ?? `AppService runtime returned ${response.status}`)
+    }
+    if (
+      runtime.appId !== APP_ID
+      || typeof runtime.ownerUserId !== 'string'
+      || !runtime.ownerUserId
+      || runtime.appInstanceId !== `${APP_ID}@${runtime.ownerUserId}`
+      || typeof runtime.zoneHost !== 'string'
+      || !runtime.zoneHost
+    ) {
+      throw new Error('AppService runtime is missing its app instance identity or Zone hostname')
+    }
+    const shellOrigin = embedderOrigin(origin => originInZone(origin, runtime.zoneHost))
+    if (shellOrigin) {
+      // On a phone the host draws the only title row (`header.v2`) with this title, and the page hides its own heading
+      // (`data-form-factor`, styles.css). The document is the page's scroller.
+      const applyLocale = (tag: string) => { setLocale(tag); frame.setHeader({ title: t('title') }) }
+      const frame: AppFrameClient = new AppFrameClient({ shellOrigin, appId: APP_ID, transfer: transferHandlers(() => frame), onLocale: applyLocale,
+        onInit: init => { document.documentElement.dataset.formFactor = init.formFactor; applyLocale(init.locale) } })
+      frame.setHeader({ title: t('title') })
+      frame.observeScroll()
+    }
+    await buckyos.initBuckyOS(APP_ID, {
+      appId: APP_ID,
+      appInstanceId: runtime.appInstanceId,
+      ownerUserId: runtime.ownerUserId,
+      zoneHost: runtime.zoneHost,
+      runtimeType: RuntimeType.Browser,
+      defaultProtocol: `${window.location.protocol}//`,
+    })
   } catch (error) {
     setAuthStatus({
       kind: 'error',
-      message: `initBuckyOS 失败: ${error instanceof Error ? error.message : String(error)}`,
+      message: t('auth.initFailed', { error: error instanceof Error ? error.message : String(error) }),
     })
     return
   }
 
+  if (location.pathname === '/support/ticket') {
+    await renderCustomerTicket()
+    return
+  }
+  renderSupportGroupPanel()
   await refreshAuthFromSdk()
 
   ;($('btn-login') as HTMLButtonElement).addEventListener('click', async () => {
     try {
-      // Pass autoLogin=false: when the user explicitly clicks Login we want
-      // the SDK to skip its localStorage account_info cache and force a real
-      // SSO redirect. With the default (autoLogin=true), a stale cached
-      // entry under `buckyos.account_info.${appId}` makes loginByBrowserSSO
-      // return early without ever calling AuthClient.login(), so the page
-      // never redirects. See sdk_core.ts:loginByBrowserSSO.
       await buckyos.login()
       // The line above may navigate away (window.location.assign in
       // AuthClient.login). If the SDK returns synchronously, refresh state.
