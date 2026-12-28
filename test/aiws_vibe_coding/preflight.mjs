@@ -65,6 +65,8 @@ for (const [role, wanted] of Object.entries(config.devices))
     if (os && seen.os !== os) throw Error(seen.name + ' runs ' + seen.os)
     const missing = wanted.commands.filter((name) => seen.tools?.[name]?.present !== true)
     if (missing.length) throw Error(seen.name + ' lacks ' + missing.join(', '))
+    const played = wanted.commands.filter((name) => /rehearsal/i.test(seen.tools[name].version ?? ''))
+    if (played.length && !config.rehearsal) throw Error(played.join(', ') + ' on ' + seen.name + ' is a stand-in: install the real program')
     return [seen.name, seen.os, seen.arch, ...wanted.commands.map((name) => name + ' ' + (seen.tools[name].version ?? '')), 'checked ' + seen.checked_at].join(' · ')
   })
 

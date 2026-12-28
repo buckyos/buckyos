@@ -87,3 +87,5 @@ node reclaim.mjs --config /secure/vibe/config.json --run aiws-20261227-0a1b2c --
 1. 每台开发机删掉 `/usr/local/bin/codex`、`/usr/local/bin/claude` 和 `/usr/local/bin/answer`。Windows 删掉 `rehearsal/install.ps1` 写进去的同名文件。
 2. OOD1 把 `/usr/bin/gh` 换回真正的 `gh`，并去掉运行账号 git 配置里指向 `~/.aiws-rehearsal/origin/` 的 `insteadOf`。
 3. 从配置里删掉 `rehearsal`，把 `github` 换成测试组织的仓库。
+
+配置里没有 `rehearsal` 而设备上还有替身时，预检不通过。
