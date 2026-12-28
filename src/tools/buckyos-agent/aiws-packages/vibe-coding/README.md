@@ -36,7 +36,7 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 
 - `.aiws/verify.sh`：单仓检查，开发和联合验证都会跑。
 - `.aiws/integration.sh`（可选）：联合检查。本次参与的仓库按工作区里的仓库名并排放，例如 `../sdk`。
-- 候选构建的产物里放 `VERSION`、`SHA256SUMS` 和 `release-test.sh`，后者依次以 `install`、`upgrade`、`regress` 调用。
+- 候选构建的产物里放 `VERSION`、`SHA256SUMS` 和 `release-test.sh`，后者依次以 `depends`、`install`、`upgrade`、`regress` 调用。`depends` 检查测试机上有没有产物需要的服务和命令，不满足就阻断，后面不再执行。
 
 验证机可在工作目录放 `hooks/claim.sh`、`hooks/release.sh` 占用和归还环境。样例仓库、测试环境和真机验收见 [test/aiws_vibe_coding](../../../../../test/aiws_vibe_coding/README.md)。
 

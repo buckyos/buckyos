@@ -421,6 +421,10 @@ Deno.test("A release is blocked until every platform has a verified candidate", 
       await Deno.writeTextFile(dir + "/SHA256SUMS", await sh(dir, "sha256sum", "app.bin", "VERSION", "release-test.sh") + "\n");
       await b.github((s: Row) => s.repos[APP].runs[build] = { headSha: "a".repeat(40), headBranch: "main", status: "completed", conclusion: "success", workflowName: "Build", url: "https://github.com/x" });
     };
+    await made("Linux", 7, 'echo "$1"\n[ "$1" != depends ] || { echo "no database" >&2; exit 1; }\n');
+    await b.run("test", { release: "Linux" });
+    assert.deepEqual([b.tables.releases[0].依赖, b.tables.releases[0].安装, b.tables.releases[0].结论], ["失败", "", "阻断"]);
+    assert.match(b.tables.releases[0].问题, /no database/);
     await made("Linux", 7, 'echo "$1"\n[ "$1" != upgrade ]\n');
     await b.run("test", { release: "Linux" });
     assert.deepEqual([b.tables.releases[0].安装, b.tables.releases[0].升级, b.tables.releases[0].结论], ["通过", "失败", "阻断"]);

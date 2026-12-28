@@ -528,6 +528,15 @@ test('V07 a pull request has one card, one page, and a report for each head', as
   expect(both[1].提交).not.toBe(review_pull.sha)
   expect((await cards()).filter((row) => row.标识 === card.标识)).toHaveLength(1)
   expect(mine('app').pulls.find((one) => one.number === number)!.state).toBe('open')
+  const kept = (await cards()).find((row) => row.标识 === card.标识)
+  for (const [way, stage, shut] of [['close', '已关闭', true], ['reopen', kept.阶段, false]] as [string, string, boolean][]) {
+    gh.write(repoPath(config, 'app'), ['pr', way, String(number)])
+    await listed()
+    await scan()
+    const [now, ...others] = (await cards()).filter((row) => row.标识 === card.标识)
+    expect(others).toEqual([])
+    expect([now._id, now.画布, now.提交, now.阶段, now.关闭 === true]).toEqual([card._id, canvas, both[1].提交, stage, shut])
+  }
   keep({ review: { pull: review_pull.url, canvas, heads: both.map((row) => row.提交) } })
 })
 
@@ -586,6 +595,41 @@ test('V08 a lost window, network or device never starts the work twice', async (
   const closed = await begin('双击和关窗', true)
   await page.goto('https://' + config.zone.host + '/')
   await ended(closed)
+  await finish()
+
+  await write(owner, 'plan', closed, { 状态: '待办', 执行状态: '待确认' })
+  await open(developer, 'req-' + item._id)
+  const on = async (role: Role, prompt: string, wanted = 'succeeded', hint = '') => {
+    await panel.getByRole('button', { name: '继续执行' }).click()
+    await dialog(page).locator(`[data-target="dev"] [data-runtime-id="${config.devices[role].runtime}"] input`).check()
+    for (const [name, text] of [['prompt', prompt], ['hint', hint]]) {
+      const area = dialog(page).locator(`[data-param="${name}"] textarea`)
+      await area.fill(text)
+      await area.blur()
+    }
+    await confirm(page, wanted)
+    const last = await lastOf(owner, 'step')
+    expect(devicesOf(last).dev.runtime_id).toBe(config.devices[role].runtime)
+    return { agents: started(last, ...AGENTS).length, row: await todo('双击和关窗') }
+  }
+  const { 提交: verified } = await todo('双击和关窗')
+  const ASK = '在 README.md 末尾加一行 "half"。然后停下来，用 status needs_input 问我这一行最后写什么，不要自己决定。'
+  tell('spare', { run: "printf 'half\\n' >> README.md", answer: { status: 'needs_input', summary: '加了一行', questions: ['这一行最后写什么？'] } })
+  const half = await on('spare', ASK)
+  expect(half.agents).toBe(1)
+  expect(half.row).toMatchObject({ 执行状态: '等待指令', 提交: verified, 未提交: '1 个文件' })
+  const refused = await on('linux', '在 README.md 末尾加一行 "other"。', 'failed')
+  expect(refused.agents).toBe(0)
+  expect(refused.row).toMatchObject({ 执行状态: '等待指令', 设备: half.row.设备, 提交: verified, 未提交: '1 个文件' })
+  tell('spare', { run: "sed 's/^half$/answered/' README.md > README.new && mv README.new README.md", answer: { status: 'done', summary: '写好了' } })
+  const answered = await on('spare', ASK, 'succeeded', '把这一行改成 "answered"，然后完成，status 用 done。')
+  expect(answered.row).toMatchObject({ 执行状态: '待确认', 设备: half.row.设备, 未提交: '' })
+  expect(answered.row.提交).not.toBe(verified)
+  tell('linux', { run: "printf 'back\\n' >> README.md", answer: { status: 'done', summary: '接着做' } })
+  const back = await on('linux', '在 README.md 末尾加一行 "back"。只改这个文件。')
+  expect(back.row.设备).not.toBe(half.row.设备)
+  expect(back.row.提交).not.toBe(answered.row.提交)
+  keep({ switched: { from: verified, spare: answered.row.提交, back: back.row.提交 } })
   await finish()
 
   const cut = await begin('断网')
@@ -696,6 +740,7 @@ test('V09 a release needs every platform, tested on its own machine', async ({ a
     await confirm(page)
     const row = (await rows(owner, 'releases')).find((one) => one._id === `${os.toLowerCase()}-${run.slice(-6)}`)
     expect(row.结论, row.问题).toBe('通过')
+    expect(row.依赖).toBe('通过')
     expect(row.提交).toBe(complete.headSha)
     expect(devicesOf(await lastOf(owner, 'test')).box.runtime_id).toBe(config.devices[role].runtime)
   }

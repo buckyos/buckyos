@@ -11,13 +11,13 @@ async function run(aiws) {
   if (!Number.isInteger(build) || !row.产物) throw Error('请填写 Actions 运行编号和产物名称。')
   const gh = aiws.runtime('github')
   const box = aiws.runtime('box')
-  const after = { _id: id, CI: '', 提交: '', 校验: '', 签名: '', 安装: '', 升级: '', 回归: '', 问题: '', 环境: box.info.name + ' · ' + SYSTEMS[box.info.os], 时间: aiws.request.now }
+  const after = { _id: id, CI: '', 提交: '', 校验: '', 签名: '', 依赖: '', 安装: '', 升级: '', 回归: '', 问题: '', 环境: box.info.name + ' · ' + SYSTEMS[box.info.os], 时间: aiws.request.now }
   const notes = []
   const problems = []
   await examine()
   after.问题 = problems.join('\n')
   after.结论 = problems.length ? '阻断' : '通过'
-  aiws.result.rows('releases', 'releases', [after], { fields: ['CI', '提交', '校验', '签名', '安装', '升级', '回归', '问题', '环境', '时间', '结论'] })
+  aiws.result.rows('releases', 'releases', [after], { fields: ['CI', '提交', '校验', '签名', '依赖', '安装', '升级', '回归', '问题', '环境', '时间', '结论'] })
   record(aiws, { subject: line(row.版本) + ' · ' + row.平台, result: after.结论, device: after.环境, report: [...(problems.length ? ['### 问题', bullets(problems)] : []), ...notes].join('\n\n') || '安装、升级和回归均通过。' })
 
   async function examine() {
@@ -49,11 +49,13 @@ async function run(aiws) {
     await must(box, 'space', {}, '准备测试目录')
     await aiws.copy('github:out', 'box:in')
     await must(box, 'unpack', {}, '展开产物')
-    for (const [part, name] of [['install', '安装'], ['upgrade', '升级'], ['regress', '回归']]) {
+    for (const [part, name] of [['depends', '依赖'], ['install', '安装'], ['upgrade', '升级'], ['regress', '回归']]) {
       const r = await box.exec('try', { part })
       after[name] = r.exit_code === 0 ? '通过' : '失败'
       notes.push('### ' + name + '　' + after[name], '```\n' + clip((r.stdout + '\n' + r.stderr).trim().slice(-3000), 3000) + '\n```')
-      if (r.exit_code !== 0) problems.push(name + '测试失败，退出码 ' + r.exit_code + '。')
+      if (r.exit_code === 0) continue
+      problems.push(part === 'depends' ? '测试环境不满足产物的依赖。' + why(r) : name + '测试失败，退出码 ' + r.exit_code + '。')
+      if (part === 'depends') break
     }
     const freed = await box.exec('release')
     if (freed.exit_code !== 0) problems.push('测试环境没有正常释放，请检查 hooks/release.sh。')

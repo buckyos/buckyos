@@ -31,7 +31,7 @@ const logs = ['运行', '操作', '对象', '结果', '报告', '设备', '执�
 const candidate = ['标识', '标题', '类型', '来源', '正文', '验收条件', '待决问题', '差异', '需求', '原文摘要', '运行', '时间']
 const pullItem = ['标识', '编号', '标题', '类型', '阶段', '仓库', '仓库 ID', '分支', '目标分支', '提交', '检查', '作者', '来源', 'PR 号', '关闭', '更新时间']
 const delivery = ['需求标题', '验收', '交付状态', '验收时间', '主仓库', '草稿 PR', '交付清单', '正文', '验证记录', '版本摘要', '主 Issue', '需求', '交付标识']
-const release = ['版本', '平台', '仓库', 'Actions 运行', '产物', '结论', '提交', '校验', 'CI', '签名', '安装', '升级', '回归', '环境', '样例']
+const release = ['版本', '平台', '仓库', 'Actions 运行', '产物', '结论', '提交', '校验', 'CI', '签名', '依赖', '安装', '升级', '回归', '环境', '样例']
 
 const tool = { type: 'command', target: 'dev', title: '执行器', values: ['codex', 'claude'], default: 'codex' }
 const prompt = (title = '提示词') => ({ type: 'text', title, editable: true, max: 60000 })
@@ -168,7 +168,7 @@ export const macros = {
   },
   test: {
     title: '运行发布测试',
-    about: '下载 CI 产物，核对校验和、版本和签名，再在干净环境里安装、升级和回归。',
+    about: '下载 CI 产物，核对校验和、版本和签名，再到干净环境里检查依赖、安装、升级和回归。',
     targets: targets.test,
     params: {
       release: { type: 'record', input: 'releases', title: '候选构建', show: ['版本', '平台', '仓库', 'Actions 运行', '产物'] },
@@ -177,7 +177,7 @@ export const macros = {
     confirm: true,
     exclusive: 'release',
     inputs: { ...config, releases: release },
-    results: { releases: ['CI', '提交', '校验', '签名', '安装', '升级', '回归', '问题', '环境', '时间', '结论'] },
+    results: { releases: ['CI', '提交', '校验', '签名', '依赖', '安装', '升级', '回归', '问题', '环境', '时间', '结论'] },
   },
   pack: {
     title: '生成交付清单',

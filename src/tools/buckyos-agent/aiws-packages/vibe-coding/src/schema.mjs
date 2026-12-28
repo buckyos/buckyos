@@ -251,6 +251,7 @@ export const tables = {
       field('digest', '校验'),
       field('ci', 'CI'),
       field('signature', '签名'),
+      field('depends', '依赖'),
       field('install', '安装'),
       field('upgrade', '升级'),
       field('regress', '回归'),

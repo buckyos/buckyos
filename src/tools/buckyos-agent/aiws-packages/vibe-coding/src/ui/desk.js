@@ -232,14 +232,14 @@ async function paintRelease() {
   const pack = log.filter((row) => row.操作 === '生成交付清单').sort((a, b) => (a.时间 < b.时间 ? 1 : -1))[0]
   return [
     h('div', { class: 'row wrap' }, h('h2', { class: 'grow' }, version ? '版本 ' + version : '请在「同步与交付」填写版本'), act('生成交付清单', async () => aiws.emit('run_pack', {}), true)),
-    h('p', { class: 'quiet' }, '在下表登记每个平台的候选构建：Actions 运行编号和产物名称。测试会核对校验和、版本与签名，再到干净环境安装、升级和回归。'),
+    h('p', { class: 'quiet' }, '在下表登记每个平台的候选构建：Actions 运行编号和产物名称。测试会核对校验和、版本与签名，再到干净环境检查依赖、安装、升级和回归。'),
     Object.entries(SYSTEMS).map(([os, name]) => {
       const row = mine.find((one) => one.平台 && platform(one.平台) === os)
       return h(
         'div',
         { class: 'box' },
         h('div', { class: 'row wrap' }, h('h3', {}, name), row ? badge(row.结论 || '待测试') : badge('缺少构建'), row?.样例 ? badge('样例') : null, h('span', { class: 'grow' }), row ? act('运行发布测试', () => launch('test', { release: row._id, os })) : null),
-        row ? h('p', { class: 'quiet text' }, row.仓库 + '　Actions ' + row['Actions 运行'] + '　' + row.产物 + (row.结论 ? '\n安装' + (row.安装 || '未测') + '　升级' + (row.升级 || '未测') + '　回归' + (row.回归 || '未测') + '　签名' + (row.签名 || '未知') : '')) : null,
+        row ? h('p', { class: 'quiet text' }, row.仓库 + '　Actions ' + row['Actions 运行'] + '　' + row.产物 + (row.结论 ? '\n依赖' + (row.依赖 || '未测') + '　安装' + (row.安装 || '未测') + '　升级' + (row.升级 || '未测') + '　回归' + (row.回归 || '未测') + '　签名' + (row.签名 || '未知') : '')) : null,
         row?.问题 ? h('p', { class: 'text' }, row.问题) : null,
       )
     }),

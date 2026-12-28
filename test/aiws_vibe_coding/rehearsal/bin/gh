@@ -253,7 +253,7 @@ else:
         out(pull_json(repo, p)["url"])
     elif not pull and kind == "pr":
         fail("GraphQL: Could not resolve to a PullRequest with the number of %d." % number)
-    elif kind == "pr" and verb in ("close", "ready", "merge"):
+    elif kind == "pr" and verb in ("close", "reopen", "ready", "merge"):
         if verb == "merge":
             sha = pull_json(repo, pull)["headRefOid"]
             tree = git(repo, "merge-tree", "--write-tree", "refs/heads/" + pull["base"], sha).split("\n")[0]
@@ -261,7 +261,7 @@ else:
             if not commit:
                 fail("GraphQL: Pull Request is not mergeable (mergePullRequest)")
             git(repo, "update-ref", "refs/heads/" + pull["base"], commit)
-        change = {"close": {"state": "CLOSED"}, "ready": {"draft": False}, "merge": {"state": "MERGED"}}[verb]
+        change = {"close": {"state": "CLOSED"}, "reopen": {"state": "OPEN"}, "ready": {"draft": False}, "merge": {"state": "MERGED"}}[verb]
         pull.update(updated=now(), **change)
         for i in r["issues"]:
             if i["number"] == number and verb != "ready":

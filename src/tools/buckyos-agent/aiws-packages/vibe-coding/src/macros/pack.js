@@ -22,7 +22,7 @@ async function run(aiws) {
     '### 产物',
     builds.length ? bullets(builds.map((row) => row.平台 + '　' + row.产物 + '　CI ' + (row.CI || '未知') + '　校验' + (row.校验 || '未知') + '　签名' + (row.签名 || '未知') + '　' + String(row.提交 ?? '').slice(0, 12))) : '没有。',
     '### 测试',
-    builds.length ? bullets(builds.map((row) => row.平台 + '　安装' + (row.安装 || '未测') + '　升级' + (row.升级 || '未测') + '　回归' + (row.回归 || '未测') + '　' + (row.环境 ?? ''))) : '没有。',
+    builds.length ? bullets(builds.map((row) => row.平台 + '　依赖' + (row.依赖 || '未测') + '　安装' + (row.安装 || '未测') + '　升级' + (row.升级 || '未测') + '　回归' + (row.回归 || '未测') + '　' + (row.环境 ?? ''))) : '没有。',
     '### 已交付的需求',
     deliveries.length ? deliveries.map((row) => '- ' + row.需求标题 + '　' + (row['主 Issue'] || '没有主 Issue') + pulls.filter((p) => p.交付标识 === row.交付标识).map((p) => '\n  - ' + p['PR 地址']).join('')).join('\n') : '没有。',
     ...(open.length ? ['### 遗留', bullets(open.map((row) => row.编号 + '　' + row.标题 + '　' + row.阶段))] : []),

@@ -82,7 +82,7 @@ node reclaim.mjs --config /secure/vibe/config.json --run aiws-20261227-0a1b2c --
 }
 ```
 
-`answers` 是把下一次的回答交给那台设备的命令。`workbench-app`、`workbench-sdk` 之外，设备、Zone、提交和浏览器操作都是真的。
+`answers` 是把下一次的回答交给那台设备的命令，`linux`、`windows`、`macos`、`spare` 各一条。`workbench-app`、`workbench-sdk` 之外，设备、Zone、提交和浏览器操作都是真的。
 
 改做真实验收前先卸掉替身，再装真正的程序并登录：
 

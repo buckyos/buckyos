@@ -3,6 +3,9 @@ set -eu
 prefix=$PWD/installed
 version=$(cat VERSION)
 case ${1:-} in
+  depends)
+    for one in cat cp grep mkdir rm; do command -v "$one" >/dev/null || { echo "$one is missing" >&2; exit 1; }; done
+    ;;
   install)
     rm -rf "$prefix" && mkdir -p "$prefix" && cp workbench-app "$prefix/"
     [ "$(sh "$prefix/workbench-app" --version)" = "$version" ]
@@ -16,6 +19,6 @@ case ${1:-} in
   regress)
     sh "$prefix/workbench-app" app.log | grep -q connected
     ;;
-  *) echo "install, upgrade or regress" >&2; exit 2 ;;
+  *) echo "depends, install, upgrade or regress" >&2; exit 2 ;;
 esac
 echo "$1 passed on $(uname -s)"

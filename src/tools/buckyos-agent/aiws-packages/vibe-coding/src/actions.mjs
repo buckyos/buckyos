@@ -173,7 +173,7 @@ const titles = {
   pack: '打包产物',
   space: '准备测试目录',
   unpack: '解开产物',
-  try: '运行安装、升级或回归',
+  try: '检查依赖，运行安装、升级或回归',
 }
 const pick = (from, names) => Object.fromEntries(names.map((name) => [name, from[name]]))
 const target = (title, actions, files = [], os) => ({
@@ -280,10 +280,10 @@ const box = {
   release: hook('release'),
   space: action(['git', 'init', '--quiet', 'runs/{run_id}/candidate']),
   unpack: action(['tar', '-xf', '{file:in}', '-C', 'runs/{run_id}/candidate'], {}, { timeout_secs: 900 }),
-  try: action(['git', '-c', 'alias.aiws-check=!sh ./release-test.sh', 'aiws-check', '{part}'], { part: { type: 'enum', values: ['install', 'upgrade', 'regress'] } }, {
+  try: action(['git', '-c', 'alias.aiws-check=!sh ./release-test.sh', 'aiws-check', '{part}'], { part: { type: 'enum', values: ['depends', 'install', 'upgrade', 'regress'] } }, {
     cwd: 'runs/{run_id}/candidate',
     timeout_secs: 3600,
-    max_calls: 3,
+    max_calls: 4,
   }),
 }
 
