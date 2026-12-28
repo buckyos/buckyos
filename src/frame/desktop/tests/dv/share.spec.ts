@@ -11,6 +11,7 @@
  */
 
 import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { randomBytes } from 'node:crypto'
 import { deflateSync } from 'node:zlib'
 
 const zone = process.env.BUCKYOS_TEST_ZONE_HOST || 'test.buckyos.io'
@@ -19,6 +20,7 @@ const user = process.env.BUCKYOS_TEST_SHARE_USER || 'bob'
 const peer = process.env.BUCKYOS_TEST_SHARE_PEER || 'alice'
 const password = process.env.BUCKYOS_TEST_USER_PASSWORD || 'buckyos2026'
 const folder = `share-dv-${Date.now().toString(36)}`
+let photo: Buffer
 
 async function login(browser: Browser, userId: string): Promise<{ context: BrowserContext; page: Page; token: string }> {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 1000 } })
@@ -63,6 +65,7 @@ class Nfsp {
   }
 }
 
+/** A picture nobody has seen: one that was posted before is registered in HomeStation already and hides #992. */
 function png(): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type), data])
@@ -73,7 +76,8 @@ function png(): Buffer {
     return out
   }
   const size = 64
-  const rows = Buffer.concat(Array.from({ length: size }, (_, y) => Buffer.from([0, ...Array.from({ length: size }, (_, x) => [40 + x * 3, 80 + y * 2, 200 - x * 2]).flat()])))
+  const [red, green, blue] = randomBytes(3)
+  const rows = Buffer.concat(Array.from({ length: size }, (_, y) => Buffer.from([0, ...Array.from({ length: size }, (_, x) => [(red + x * 3) & 255, (green + y * 2) & 255, (blue + x * 2) & 255]).flat()])))
   const header = Buffer.alloc(13); header.writeUInt32BE(size, 0); header.writeUInt32BE(size, 4); header.set([8, 2, 0, 0, 0], 8)
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
 }
@@ -105,7 +109,7 @@ test.describe.serial('sharing on a real zone', () => {
     await nfsp.hello()
     await nfsp.write('mkdir', {}, { path: `/home/${user}/${folder}` })
     await nfsp.upload(`/home/${user}/${folder}`, 'notes.txt', Buffer.from('share dv notes\n'))
-    await nfsp.upload(`/home/${user}/${folder}`, 'photo.png', png())
+    await nfsp.upload(`/home/${user}/${folder}`, 'photo.png', photo = png())
     await nfsp.upload(`/home/${user}/${folder}`, 'report.pdf', Buffer.from('%PDF-1.4 share dv'))
   })
 
@@ -164,6 +168,8 @@ test.describe.serial('sharing on a real zone', () => {
     await expect(dialog.getByTestId('share-dialog-target-homestation')).toContainText('added to a new post')
     await dialog.getByTestId('share-dialog-target-continue').click()
     const hs = page.getByTestId('window-homestation')
+    // An account that never posted agrees to the publishing terms first.
+    await page.addLocatorHandler(hs.getByTestId('hs-terms-gate'), (gate) => gate.locator('.hs-terms-actions .is-primary').click())
     await expect(hs.getByTestId('hs-publish-attachments')).toContainText('photo.png', { timeout: 30_000 })
     await hs.getByTestId('hs-publish-text').fill(`Share DV ${folder}`)
     await hs.getByTestId('hs-publish-submit').click()
@@ -175,7 +181,7 @@ test.describe.serial('sharing on a real zone', () => {
     const anon = await browser.newContext({ ignoreHTTPSErrors: true })
     const image = await anon.request.get(`${origin}/home/${user}/objects/${delivery.obj_id}/content`)
     expect(image.status()).toBe(200)
-    expect((await image.body()).equals(png())).toBe(true)
+    expect((await image.body()).equals(photo)).toBe(true)
     await anon.close()
   })
 
