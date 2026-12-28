@@ -103,7 +103,7 @@
 .aiws-modal-backdrop > .aiws-dialog.aiws-wd.is-wide { width: min(880px, 100%); }
 .aiws-modal-backdrop.aiws-wd-backdrop.is-phone { padding: 0; align-items: stretch; }
 .aiws-modal-backdrop.aiws-wd-backdrop.is-phone > .aiws-dialog.aiws-wd { width: 100%; height: 100%; max-height: none; border-radius: 0; border: none;
-  padding: max(12px, env(safe-area-inset-top)) 16px max(12px, env(safe-area-inset-bottom)); }
+  padding: max(12px, var(--aiws-inset-top)) 16px max(12px, var(--aiws-inset-bottom)); }
 .aiws-wd-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aiws-wd-body { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
 .aiws-wd-text { white-space: pre-wrap; overflow-wrap: anywhere; }

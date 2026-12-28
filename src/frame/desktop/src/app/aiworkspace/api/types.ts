@@ -147,6 +147,7 @@ export interface Referrer { referrer: { zone?: string | null; workspace_id?: str
 
 /** Where a wish run executes (内核架构改进 §9, D14; 浏览器优先): this browser, or the starter's own Agent (2026-11-16). */
 export type WishExecutionMode = 'local' | 'hosted'
+export type WishRunMode = WishExecutionMode | 'delegated'
 
 /** Whose AICC a run uses: the starter's own, wherever it executes. */
 export type WishAiccMode = 'current_user'
@@ -496,7 +497,7 @@ export interface CellPayload {
 export type WishExecutor = 'xllm' | 'agent-work-session'
 /** A wish input: what is read (`entity`, a saved table view, a table query) and the stable name programs use (许愿格 §4.1). */
 export interface WishInput { entity_id: string; selector?: Selector; version?: { mode: 'follow' | 'fixed'; rev?: number; hash?: string }; label?: string; name?: string; appended_by?: string }
-export type WishResultType = 'richtext' | 'record' | 'table' | 'table_columns' | 'image' | 'asset' | 'html' | 'video' | 'control'
+export type WishResultType = 'richtext' | 'record' | 'table' | 'table_columns' | 'table_rows' | 'image' | 'asset' | 'html' | 'video' | 'control'
 export interface WishView { renderer: string; config?: Record<string, Json>; title?: string; size?: { w: number; h: number } }
 export interface WishContractResult { name: string; type: WishResultType; title?: string; approach: 'program' | 'direct'; key?: string[]; target?: string; views?: WishView[]; description?: string; fields?: string[] }
 /** An acceptance check (许愿格交互升级 D2): the analysis gives a program check its level — `error` fails the run, `warning`
@@ -665,10 +666,124 @@ export interface WishRunView {
   context?: Record<string, Json> | null
   /** Hosted runs: how the starter's Agent was reached; its goal and detail only for the starter and the Workspace's managers. */
   dispatch?: { status: string; at?: string; agent_id?: string; detail?: string } | null
-  execution?: { mode: WishExecutionMode; attempt: number; lease_until?: string | null; executor?: Json }
+  execution?: { mode: WishRunMode; attempt: number; lease_until?: string | null; executor?: Json }
+  delegation?: DeviceRunDelegation | null
+  cancel?: { at: string; by?: string; reason?: { code?: string; detail?: string } } | null
+  retry_write?: boolean
+  steps?: DeviceRunStep[]
+  trial_results?: Json
   /** Once, to the browser that started a local run: what claims it. */
   claim_token?: string
 }
+export interface DeviceRunDelegation { release_id: string; version: number; agent_id?: string; targets?: Record<string, { runtime_id: string; name?: string; os?: string }>; trial?: boolean; scheduled?: boolean }
+export interface DeviceRunStep {
+  seq: number
+  kind: 'exec' | 'write' | 'read' | 'copy'
+  target: string
+  action?: string | null
+  title?: string | null
+  device?: string | null
+  state: string
+  exit_code?: number | null
+  duration_ms?: number | null
+  error?: { code?: string; detail?: string } | null
+  started_at?: string | null
+  ended_at?: string | null
+  command?: string | null
+  cwd?: string | null
+  stdout?: string | null
+  stderr?: string | null
+}
+
+export interface DeviceMacroParam {
+  name: string
+  type: string
+  title?: string
+  description?: string
+  values?: Json[]
+  value?: Json
+  default?: Json
+  optional?: boolean
+  editable?: boolean
+  show?: Json
+  target?: string
+  input?: string
+  from?: string
+}
+export interface DeviceMacroAction { action: string; title?: string | null; argv: Json; timeout_secs?: number | null; max_calls?: number }
+export interface BoundDevice { runtime_id: string; name?: string; os?: string; arch?: string; root?: string; account?: string; hosts_buckyos?: boolean }
+export interface DeviceMacroTarget { alias: string; title?: string | null; os: string[]; commands: string[]; required?: string[]; actions: DeviceMacroAction[]; candidates?: BoundDevice[] }
+export interface DeviceMacroContract { params: DeviceMacroParam[]; targets: DeviceMacroTarget[]; confirm: boolean; exclusive?: Json }
+export interface DeviceMacroRelease extends DeviceMacroContract {
+  release_id: string
+  version: number
+  state: 'draft' | 'open' | 'ended' | 'trial' | string
+  created_by: string
+  created_at: string
+  opened_at?: string | null
+  agent_id?: string
+  limits?: { max_concurrent?: number }
+}
+export interface DeviceMacroSchedule { release_id: string; every_secs: number; state: string; reason?: { code?: string; detail?: string } | null; last_run_id?: string | null; updated_at?: string }
+export interface DeviceMacro {
+  wish_id: string
+  title?: string | null
+  declared: boolean
+  manage: boolean
+  runner: 'owner' | 'member' | null
+  release?: DeviceMacroRelease | null
+  outdated?: boolean
+  draft?: DeviceMacroContract | null
+  draft_digest?: string | null
+  schedule?: DeviceMacroSchedule | null
+  runners?: string[]
+  versions?: { release_id: string; version: number; state: string; created_at: string; opened_at?: string | null; ended_at?: string | null }[]
+}
+export interface DeviceTools { [command: string]: { present?: boolean; version?: string | null } }
+export interface DeviceError { code?: string; detail?: string; tools?: string[] }
+export interface OwnedDevice {
+  runtime_id: string
+  name?: string
+  os?: string
+  arch?: string
+  online?: boolean
+  exec?: boolean
+  tools?: DeviceTools
+  checked_at?: string | null
+  root?: string | null
+  roots?: string[]
+  account?: string | null
+  hosts_buckyos?: boolean
+  error?: DeviceError | null
+}
+export interface OwnedDevices { agents: { agent_id: string; did: string }[]; agent_id: string | null; devices: OwnedDevice[] }
+export interface CandidateDevice { runtime_id: string; name?: string; os?: string; arch?: string; online: boolean; exec: boolean; tools?: DeviceTools; checked_at?: string | null; usable: boolean; error?: DeviceError | null }
+export interface CandidateDevices { release_id: string; version: number; targets: { alias: string; title?: string | null; devices: CandidateDevice[] }[] }
+export interface DeviceRunProblem { param?: string; target?: string; code: string; detail?: string; runtime_id?: string; tools?: string[]; system?: string }
+export interface PreparedDeviceRun {
+  release: DeviceMacroRelease
+  params: DeviceMacroParam[]
+  targets: { alias: string; title?: string | null; device: CandidateDevice; actions: DeviceMacroAction[] }[]
+  problems: DeviceRunProblem[]
+  ready: boolean
+  running?: { run_id: string; state: string } | null
+  confirm_token?: string
+  expires_at?: string
+}
+export interface DeviceMacroCalls {
+  'macro.get': DeviceMacro
+  'macro.list': { macros: DeviceMacro[] }
+  'macro.devices': OwnedDevices
+  'macro.targets': CandidateDevices
+  'macro.publish': DeviceMacro
+  'macro.open': DeviceMacro
+  'macro.stop': { stopped: Json }
+  'macro.schedule': { schedule: DeviceMacroSchedule | null }
+  'macro.prepare': PreparedDeviceRun
+  'proc.resume': WishRunView
+  'proc.retry_write': WishRunView
+}
+export type DeviceMacroMethod = keyof DeviceMacroCalls
 /** What a rollback would lose (许愿格交互升级 §2.1): later edits of what it puts back; entities the caller cannot read only count. */
 export interface WishRollbackLoss { entity_id: string; title?: string; type_id?: string; what: 'edited' | 'deleted' }
 /** `proc.rollback`: asks first when later changes would be lost, else one commit and the new `rollback` record. */
@@ -921,6 +1036,7 @@ export interface FreshnessInfo {
   model_judgment?: boolean
   /** Wishes only. */
   wish?: boolean
+  on_devices?: boolean
   needs_analysis?: boolean
   analysis_status?: 'ready' | null
   input_problems?: { entity_id: string; reason: string }[]

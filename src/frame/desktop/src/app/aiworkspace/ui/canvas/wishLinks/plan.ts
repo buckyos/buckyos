@@ -136,7 +136,7 @@ export function planWishLinks(data: WishLinkData, laid: ReadonlyMap<string, Laid
     let cells = (binding.cells ?? []).filter((c) => c !== data.cellId && laid.has(c))
     // a control result is its own container; derived columns are drawn to the Block their table is read from
     if (!cells.length && binding.type === 'control' && binding.entity_id !== data.cellId && laid.has(binding.entity_id)) cells = [binding.entity_id]
-    if (!cells.length && binding.type === 'table_columns') {
+    if (!cells.length && (binding.type === 'table_columns' || binding.type === 'table_rows')) {
       const b = links.find((l) => l.kind === 'input' && l.entityId === binding.entity_id)?.from ?? nearestBlock(laid, bySource.get(binding.entity_id) ?? [], wish.rect, data.cellId)
       if (b) cells = [b]
     }

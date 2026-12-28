@@ -14,6 +14,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[1] / "finish_agent_tools_copy.py"
 PAPER = Path(__file__).resolve().parents[1] / "buckyos-agent" / "aiws-packages" / "paper"
 TEAM_TRIP = Path(__file__).resolve().parents[1] / "buckyos-agent" / "aiws-packages" / "team-trip"
+VIBE_CODING = Path(__file__).resolve().parents[1] / "buckyos-agent" / "aiws-packages" / "vibe-coding"
 
 
 def _load():
@@ -176,6 +177,29 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
             self.assertEqual(t["meta"]["kind"], "reading")
             self.assertLessEqual(len(json.dumps(t["meta"], ensure_ascii=False, separators=(",", ":")).encode()), 4096)
             self.assertIn(f"templates/{t['id']}/snapshot.json", files)
+
+    def test_vibe_coding_is_bundled_as_a_development_workspace(self) -> None:
+        module = _load()
+        app = json.loads((VIBE_CODING / "app.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = self._copy(temporary, {})
+            source = directory / "aiws-packages" / "vibe-coding"
+            shutil.copytree(VIBE_CODING, source)
+            self.assertEqual(module.finish(directory, "/nonexistent/deno"), 0)
+            self.assertFalse(source.exists())
+            app_doc, _, files = self._read_pikg(source.parent / f"vibe-coding-{app['version']}.pikg")
+        self.assertEqual(app_doc["pkg_list"]["aiws"]["pkg_id"], f"all.aiws.vibe-coding.buckyos.bns.did#{app['version']}")
+        manifest = json.loads(files["aiws-manifest.json"])
+        template = next(t for t in manifest["workspace_templates"] if t["id"] == "vibe-coding")
+        self.assertEqual((template["title"], template["category"], template["meta"]["topic"]),
+                         ("vibe coding工作台", "workspace", "development"))
+        self.assertTrue(manifest["controls"])
+        self.assertEqual(set(template["requires"]["controls"]), {c["ident"] for c in manifest["controls"]})
+        self.assertEqual(template["requires"]["host_api"], manifest["host_api"])
+        snapshot = json.loads(files[template["snapshot"]])
+        self.assertEqual(snapshot["format"], "aiws-template/1")
+        kind, digest = snapshot["content_root"].split(":")
+        self.assertIn(f"templates/vibe-coding/objects/{digest}.{kind}", files)
 
     def test_controls_with_dependencies_and_a_template_pack_from_a_clean_copy(self) -> None:
         module = _load()

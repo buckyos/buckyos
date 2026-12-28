@@ -3861,6 +3861,8 @@
   "messagehub.group.hasGuests": "含外部成員",
   "messagehub.group.invitationExpired": "此邀請已失效。",
   "messagehub.group.invite": "邀請",
+  "messagehub.group.inviteMembers": "邀請群組成員",
+  "messagehub.group.inviteDenied": "只有管理員能邀請群組成員",
   "messagehub.group.inviteFailed": "部分邀請沒有發出",
   "messagehub.group.inviteHint": "所選聯絡人會收到邀請，接受後加入群聊。",
   "messagehub.group.inviteLink": "邀請連結",

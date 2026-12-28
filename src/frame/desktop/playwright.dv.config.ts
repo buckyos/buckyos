@@ -1,6 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
 const zoneHost = process.env.BUCKYOS_TEST_ZONE_HOST || 'test.buckyos.io'
+const address = process.env.BUCKYOS_TEST_ZONE_ADDRESS
+const resolver = address ? [`--host-resolver-rules=MAP ${zoneHost} ${address},MAP *.${zoneHost} ${address}`] : []
 
 export default defineConfig({
   testDir: './tests/dv',
@@ -19,7 +21,7 @@ export default defineConfig({
     {
       name: 'chromium-real-zone',
       // the Zone's self-signed CA: ignoreHTTPSErrors does not cover the service worker's script fetch
-      use: { ...devices['Desktop Chrome'], launchOptions: { args: ['--ignore-certificate-errors'] } },
+      use: { ...devices['Desktop Chrome'], launchOptions: { args: ['--ignore-certificate-errors', ...resolver] } },
     },
   ],
 })

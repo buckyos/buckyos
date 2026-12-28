@@ -1470,6 +1470,13 @@ impl RemoteNodeTarget {
         })
     }
 
+    pub fn in_run(self, run_id: &str) -> Self {
+        if let Some(b) = self.client.run.lock().expect("run binding").as_mut() {
+            b.run_id = run_id.into();
+        }
+        self
+    }
+
     pub fn described(&self) -> &ExecutorDescribeOk {
         &self.described
     }
@@ -1485,6 +1492,49 @@ impl RemoteNodeTarget {
 
     pub fn workdir_roots(&self) -> &[String] {
         &self.described.target.workdir_roots
+    }
+
+    pub fn store_id(&self) -> &str {
+        self.client.expected_store.as_deref().unwrap_or_default()
+    }
+
+    pub async fn submit_command(
+        &self,
+        op_id: &str,
+        cmd: &str,
+        cwd: &str,
+        env: &BTreeMap<String, String>,
+        timeout_ms: u64,
+        patience: Duration,
+    ) -> Result<ExecutorOpStatus, ExecutorError> {
+        let op = RemoteOp::Exec { cmd, cwd, env, timeout_ms };
+        let loc = OperationLocator {
+            version: LOCATOR_VERSION,
+            node_did: self.described.target.node_did.clone(),
+            executor_target: None,
+            profile_id: self.described.target.profile_id.clone(),
+            runtime_id: self.client.runtime_id.clone(),
+            store_id: self.store_id().into(),
+            run_id: self.client.run_id(),
+            call_id: op_id.into(),
+            op_id: op_id.into(),
+            kind: op.kind().into(),
+            request_digest: op.digest(),
+            created_at_ms: now_ms(),
+        };
+        self.client.submit_until(&loc, &op, Instant::now() + patience).await
+    }
+
+    pub async fn operation(&self, op_id: &str, wait: Duration) -> Result<ExecutorOpStatus, ExecutorError> {
+        self.client.query(op_id, None, 0, wait.as_millis() as u64).await.map(|(status, _)| status)
+    }
+
+    pub async fn cancel_operation(&self, op_id: &str) -> Result<ExecutorOpStatus, ExecutorError> {
+        self.client.cancel(op_id).await
+    }
+
+    pub async fn operation_output(&self, op_id: &str, channel: ExecutorChannel, max: usize) -> Result<Vec<u8>, ExecutorError> {
+        self.client.read_channel(op_id, channel, max).await
     }
 
     async fn op(&self, what: &str, op: RemoteOp<'_>) -> Result<ExecutorOpStatus, AgentToolError> {

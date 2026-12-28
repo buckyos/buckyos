@@ -7,6 +7,12 @@ This directory holds the VM-based distributed test environments driven by `bucky
 - `templates/<vm_template>.yaml`: Multipass cloud-init templates.
 - `aicc.json`, `msg_center.json`: service configuration samples, not devtest groups.
 
+For groups that run `web3-gateway`, check out the `main` branches of
+[`cyfs-gateway`](https://github.com/buckyos/cyfs-gateway) and
+[`BNS`](https://github.com/buckyos/BNS) alongside `buckyos`. If BNS is elsewhere,
+set `BNS_ROOT` to its absolute checkout path. A full build stages the contract
+sources from the BNS commit and builds `bns_dv` in the BNS workspace.
+
 Groups:
 
 - `sntest`: the most commonly used environment, 2 VMs: SN (`web3-gateway` from the sibling `cyfs-gateway` repo) + `alice-ood1` (OOD behind a simulated NAT, reached through the SN relay).
@@ -21,6 +27,8 @@ export BUCKYOS_PVE_VM_PARAMS='{"image": "/var/lib/vz/template/iso/noble-server-c
 ```
 
 The host does not use the SN for DNS: point clients at the SN (`dig @<sn ip> <host>`, Node `dns.Resolver`) or map hosts to IPs (Chromium `--host-resolver-rules`). To exercise relay paths, explicitly map Alice and Charlie to the SN IP; normal Bob/Charlie DNS answers exercise direct access. Trust the development CA for browser tests: certificate-error retries can greatly increase the number of TLS connections and trigger RTCP admission limits. RTCP retries temporary admission failures within the stream-open deadline.
+
+A Zone asks its SN which AICC to use (`provider.profile` of `https://sn.devtests.org/kapi/aicc`). `ssotest` can test this without any online service, see [AICC Servers of the SN](#aicc-servers-of-the-sn).
 
 Note: the current development machine is `ood1@test.buckyos.io`, and it always acts as a WAN node without SN.
 
@@ -68,6 +76,44 @@ Show VM IPs:
 ```
 uv run buckyos-devtest $group_name info_vms
 ```
+
+## AICC Servers of the SN
+
+In `ssotest`, bob and charlie act as the two AICC servers of the SN and alice is their user. `make_sn_config.ts` (cyfs-gateway) writes the assignment to `/opt/web3-gateway/sn_aicc.json` on the SN: everyone uses bob, bob and charlie themselves use none. alice starts with the SN as her AI Provider (`llm_router` in `devenv_config.ts`), so she needs no AI configuration.
+
+After `install` and `start` of the group:
+
+1. Run the fake vendor on the host, in its own terminal. It answers like the OpenAI API and needs no API key; use an address of the host that the VMs reach.
+
+   ```
+   cd test/aicc_test && pnpm install
+   node --experimental-strip-types acceptance/mock_provider.ts --host <host ip> --port 18080
+   ```
+
+2. Prepare bob and charlie, from the repository root. On each, this creates the account `alice` for `did:bns:alice`, lets it use the AICC from another Zone, gives it 100 Credit and adds the vendor as the Provider `sn-models`. It can be run again.
+
+   ```
+   export BUCKYOS_TEST_DNS=<sn ip>
+   SN_AICC_VENDOR_URL=http://<host ip>:18080/v1 node test/aicc_test/sn_aicc_env.mjs prepare
+   ```
+
+   For a real vendor set `SN_AICC_VENDOR_URL`, `SN_AICC_VENDOR_PROFILE` (for example `gemini`) and `SN_AICC_VENDOR_KEY_FILE`.
+
+3. Change what the SN answers. Both commands edit `sn_aicc.json` on the SN, and the next query sees it; the SN is not restarted.
+
+   ```
+   node test/aicc_test/sn_aicc_env.mjs switch charlie     # move alice's balance to charlie, then assign her there
+   node test/aicc_test/sn_aicc_env.mjs state switching    # or pending, blocked, ineligible; ready undoes it
+   ```
+
+`node test/aicc_test/sn_aicc_env.mjs verify` checks the SN's side with the real device keys of alice and bob; the head of the script says how to provide them.
+
+Keep in mind:
+
+- The Provider has the same name on both servers because it is part of the model names alice sees. Different names would break her exact model names at a switch.
+- bob and charlie keep the account `alice` afterwards. Take a snapshot first if other tests need them without it.
+- The SN is also the DNS server of the three Zones. To test that alice keeps working while the SN is down, first add bob's address to `/etc/hosts` on alice.
+- An SN installed before this was added has no `aicc_config_path` and answers `ineligible`. Reinstall it. Only replacing the program is not enough.
 
 
 ## Typical User Designs (cover typical cases with as few users as possible)

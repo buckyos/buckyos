@@ -82,6 +82,7 @@ const NOTICE_LABEL: Record<string, string> = {
   deleted_field: 'aiworkspace.wishcard.notice.deletedField', changed_type: 'aiworkspace.wishcard.notice.changedType',
   changed_structure: 'aiworkspace.wishcard.notice.changedStructure', not_produced: 'aiworkspace.wishcard.notice.notProduced',
   recreated_column: 'aiworkspace.wishcard.notice.recreatedColumn', discarded_edits: 'aiworkspace.wishcard.notice.discardedEdits',
+  rows_gone: 'aiworkspace.wishcard.notice.rowsGone',
 }
 
 /** A warning of a record in the reader's language: the model's text as it wrote it, the service's by its code. */

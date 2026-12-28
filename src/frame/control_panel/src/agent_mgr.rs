@@ -1671,8 +1671,20 @@ fn cancel_allowed(record: &AgentInstallRecord) -> bool {
     }
 }
 
+/// What is left of a removed Agent's settings until its runtime App is uninstalled: the runtime it runs on.
+/// Without it the scheduler takes the App for one that needs a container (`native_agent_node`); a Zone without
+/// containers then has no node for it, and an install still in flight never ends.
+fn placement_only(settings: AgentSettings) -> AgentSettings {
+    AgentSettings {
+        runtimes: settings.runtimes,
+        default_runtime_id: settings.default_runtime_id,
+        ..Default::default()
+    }
+}
+
 /// Deletion step 1: the record becomes `removed` and every identity key the
-/// runtime could load goes away in the same transaction.
+/// runtime could load goes away in the same transaction. Of the settings only
+/// the placement of the runtime App stays, until `finish_removal`.
 pub(crate) async fn begin_agent_removal(
     kv: &dyn AgentKv,
     owner: &str,
@@ -1690,16 +1702,25 @@ pub(crate) async fn begin_agent_removal(
         record.last_error = None;
         record.pending_spec = None;
         record.updated_at = now;
-        let actions = [
+        let settings = match load_agent_settings(kv, owner, agent_id).await {
+            Ok(Some(settings)) => KVAction::Update(to_json(&placement_only(settings))?),
+            Ok(None) => KVAction::Remove,
+            // Settings that cannot be read place nothing, and do not keep the Agent from being removed.
+            Err(error) => {
+                warn!("settings of removed Agent {agent_id} are dropped: {error}");
+                KVAction::Remove
+            }
+        };
+        let mut actions: HashMap<_, _> = [
             agent_spec_key(owner, agent_id),
             agent_key_path(owner, agent_id),
-            agent_settings_key(owner, agent_id),
             agent_profile_key(owner, agent_id),
             agent_info_key(owner, agent_id),
         ]
         .into_iter()
         .map(|key| (key, KVAction::Remove))
         .collect();
+        actions.insert(agent_settings_key(owner, agent_id), settings);
         if commit_record(kv, owner, &record, version, actions)
             .await?
             .is_some()
@@ -1987,7 +2008,10 @@ async fn step_runtime(
             record.updated_at = ops.now();
             match commit_record(ops.kv(), owner, &record, version, HashMap::new()).await? {
                 Some(next) => version = next,
-                None => return Ok(true),
+                None => {
+                    hand_install_to_removal(ops, owner, &record.agent_id, &task_id).await?;
+                    return Ok(true);
+                }
             }
         }
         loop {
@@ -2018,6 +2042,31 @@ async fn step_runtime(
     record.updated_at = ops.now();
     commit_record(ops.kv(), owner, &record, version, HashMap::new()).await?;
     Ok(true)
+}
+
+/// The creation was cancelled while its runtime install was being submitted, so the removal does not know the task:
+/// it gets it here, and waits for it as for one it found in the record. Otherwise the install would put the App in
+/// place after the Agent is gone.
+async fn hand_install_to_removal(
+    ops: &dyn AgentDriverOps,
+    owner: &str,
+    agent_id: &AgentId,
+    task_id: &str,
+) -> Result<(), RPCErrors> {
+    while let Some((mut record, version)) = load_record(ops.kv(), owner, agent_id).await? {
+        if record.state != AgentInstallState::Removed {
+            return Ok(());
+        }
+        record.runtime_task_id = Some(task_id.to_string());
+        record.updated_at = ops.now();
+        if commit_record(ops.kv(), owner, &record, version, HashMap::new())
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 /// The installed runtime AppDoc names the template it was built from.
@@ -2372,6 +2421,7 @@ async fn finish_removal(
     let mut actions = HashMap::from([
         (key.clone(), KVAction::Remove),
         (reservation_key(&record.agent_id), KVAction::Remove),
+        (agent_settings_key(owner, &record.agent_id), KVAction::Remove),
     ]);
     // The runtime App is uninstalled and its instances stopped: the run
     // slot is free for another Agent.
@@ -4310,6 +4360,8 @@ pub(crate) mod tests {
         uninstalls: Mutex<VecDeque<Option<String>>>,
         telegram: Mutex<Option<Result<String, AgentFailure>>>,
         msg_center_error: Mutex<Option<String>>,
+        /// `agent.create.cancel` arrives while the runtime install is being submitted.
+        cancel_in_submit: Mutex<bool>,
         calls: Mutex<Vec<String>>,
         start_timeout: u64,
     }
@@ -4359,10 +4411,13 @@ pub(crate) mod tests {
 
         async fn submit_runtime(
             &self,
-            _owner: &str,
-            _record: &AgentInstallRecord,
+            owner: &str,
+            record: &AgentInstallRecord,
         ) -> Result<RuntimeSubmit, AgentFailure> {
             self.call("submit_runtime");
+            if std::mem::take(&mut *self.cancel_in_submit.lock().unwrap()) {
+                begin_agent_removal(&self.kv, owner, &record.agent_id, 2).await.unwrap();
+            }
             self.submits
                 .lock()
                 .unwrap()
@@ -5959,12 +6014,12 @@ pub(crate) mod tests {
         for key in [
             agent_spec_key(OWNER, &agent_id),
             agent_key_path(OWNER, &agent_id),
-            agent_settings_key(OWNER, &agent_id),
             agent_profile_key(OWNER, &agent_id),
             agent_info_key(OWNER, &agent_id),
         ] {
             assert!(!ops.kv.has(&key), "{key} survived removal");
         }
+        assert!(ops.kv.has(&agent_settings_key(OWNER, &agent_id)), "the runtime App is still placed");
         assert_eq!(ops.record(&agent_id).state, AgentInstallState::Removed);
         assert!(ops.kv.has(&reservation_key(&agent_id)));
         begin_agent_removal(&ops.kv, OWNER, &agent_id, 3)
@@ -5991,8 +6046,95 @@ pub(crate) mod tests {
         );
         assert!(!ops.kv.has(&agent_install_record_key(OWNER, &agent_id)));
         assert!(!ops.kv.has(&reservation_key(&agent_id)));
+        assert!(!ops.kv.has(&agent_settings_key(OWNER, &agent_id)));
         let index = AgentNameIndex::load(&ops.kv, &zone()).await.unwrap();
         assert!(index.check("xiaobai").is_ok());
+    }
+
+    /// On a product without containers the scheduler can only place the runtime App by the Agent's settings. They
+    /// went away with the identity, so the App of a cancelled creation had no node, every scheduling round failed on
+    /// it and the install the removal waits for never ended.
+    #[tokio::test]
+    async fn a_removed_agent_keeps_the_placement_of_its_app_and_nothing_else_of_its_settings() {
+        let ops = FakeOps::new();
+        let agent_id = reserve(&ops, "xiaobai", Some("123456:abcdefghijklmnopqrstuvwxyzABCDEFGHI")).await;
+        let key = agent_settings_key(OWNER, &agent_id);
+        let mut settings: AgentSettings = ops.kv.read(&key);
+        assert!(!settings.msg_tunnels.is_empty());
+        settings.role_supplement = "private".to_string();
+        settings.sync_secrets.entry("mail".to_string()).or_default().insert("password".to_string(), "s".to_string());
+        settings.runtimes.insert(
+            "host".to_string(),
+            serde_json::from_value(json!({
+                "enabled": true,
+                "target": {"kind": "node", "node_id": "ood1", "node_did": "did:web:ood1.test.buckyos.io"},
+            }))
+            .unwrap(),
+        );
+        settings.default_runtime_id = Some("host".to_string());
+        ops.kv.put(&key, &settings);
+
+        let app_id = AppId::parse(agent_id.as_str()).unwrap();
+        let node = || {
+            let input = HashMap::from([
+                (buckyos_api::ZONE_OWNER_USER_ID_KEY.to_string(), json!(OWNER).to_string()),
+                (buckyos_api::PRODUCT_PROFILE_KEY.to_string(), include_str!("../../../product/lite.json").to_string()),
+                (
+                    buckyos_api::node_settings_key("ood1"),
+                    json!({"executor": {"enabled": true, "owner_agents": {"enabled": true, "workdir_roots": ["/home/u"]}}})
+                        .to_string(),
+                ),
+                (key.clone(), json!(ops.kv.read::<AgentSettings>(&key)).to_string()),
+            ]);
+            buckyos_api::native_agent_node(&input, OWNER, &app_id)
+        };
+        assert_eq!(node().as_deref(), Some("ood1"));
+        begin_agent_removal(&ops.kv, OWNER, &agent_id, 2).await.unwrap();
+        assert_eq!(node().as_deref(), Some("ood1"), "the App has no node while its install is awaited");
+        let left: AgentSettings = ops.kv.read(&key);
+        assert_eq!(
+            left,
+            AgentSettings {
+                runtimes: settings.runtimes,
+                default_runtime_id: settings.default_runtime_id,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_that_cannot_be_read_do_not_keep_an_agent_from_being_removed() {
+        let ops = FakeOps::new();
+        let agent_id = reserve(&ops, "xiaobai", None).await;
+        let key = agent_settings_key(OWNER, &agent_id);
+        ops.kv.put(&key, &json!({"schema_version": 99}));
+        begin_agent_removal(&ops.kv, OWNER, &agent_id, 2).await.unwrap();
+        assert!(!ops.kv.has(&key));
+    }
+
+    /// The cancellation wins the record before the driver has written the task it just submitted. The install still
+    /// runs, so the removal has to wait for it and uninstall the App.
+    #[tokio::test]
+    async fn an_install_submitted_during_the_cancellation_is_awaited_and_uninstalled() {
+        let ops = FakeOps::new();
+        let agent_id = reserve(&ops, "xiaobai", None).await;
+        *ops.cancel_in_submit.lock().unwrap() = true;
+        ops.submits.lock().unwrap().push_back(Ok(RuntimeSubmit::Task("t-install".to_string())));
+        ops.task("t-install", TaskKind::Install, vec![TaskState::Running, TaskState::Running, TaskState::Succeeded]);
+        ops.uninstalls.lock().unwrap().push_back(Some("t-uninstall".to_string()));
+        ops.task("t-uninstall", TaskKind::Uninstall, vec![TaskState::Running, TaskState::Succeeded]);
+
+        assert!(drive_agent_step(&ops, OWNER, &agent_id).await.unwrap());
+        let record = ops.record(&agent_id);
+        assert_eq!(record.state, AgentInstallState::Removed);
+        assert_eq!(record.runtime_task_id.as_deref(), Some("t-install"));
+        ops.drive(&agent_id).await;
+        assert_eq!(
+            ops.calls(),
+            vec!["submit_runtime", "refresh_rbac", "reload_msg_center", "start_uninstall spec_present=false after=-"]
+        );
+        assert!(!ops.kv.has(&agent_install_record_key(OWNER, &agent_id)));
+        assert!(!ops.kv.has(&reservation_key(&agent_id)));
     }
 
     /// A product that runs one Agent (Desktop Lite): of two creations only

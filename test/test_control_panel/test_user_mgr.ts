@@ -13,6 +13,12 @@
  * 通过 deno 直接运行：
  *   deno run --allow-net --allow-read --allow-env \
  *     --unsafely-ignore-certificate-errors test_user_mgr.ts
+ *
+ * agent.* 能测到哪一步取决于 Zone（创建途中取消的用例不受主 Agent 影响，只要还能创建 Agent 就运行）：
+ *   - 调用者已有主 Agent，且版本不限 Agent 数量：完整测试，最后删除测试 Agent。
+ *   - 调用者还没有主 Agent：测试 Agent 会成为主 Agent，而主 Agent 不能删除，所以默认跳过创建和之后的用例。
+ *     BUCKYOS_TEST_KEEP_AGENT=1 时完整测试，测试 Agent 作为主 Agent 留在 Zone 里（只用于可丢弃的 Zone）。
+ *   - 只运行一个 Agent 的版本（Lite）已有 Agent：只验证创建被拒绝，其余跳过。
  */
 
 import { buckyos } from "buckyos";
@@ -42,6 +48,7 @@ import {
   type AgentStatus,
   type AgentsListResponse,
   type AgentTemplatesResponse,
+  type ProductInfo,
   type UserContactSettings,
   type UserType,
   type SimpleOkResponse,
@@ -56,6 +63,7 @@ type TestResult = {
   ok: boolean;
   durationMs: number;
   error?: string;
+  skipped?: boolean;
 };
 
 async function runCase(
@@ -74,6 +82,11 @@ async function runCase(
     console.error(`  ❌ ${name} (${ms}ms): ${msg}`);
     return { name, ok: false, durationMs: ms, error: msg };
   }
+}
+
+function skipCase(name: string, reason: string): TestResult {
+  console.log(`  - ${name}: skipped, ${reason}`);
+  return { name, ok: true, durationMs: 0, skipped: true };
 }
 
 function assert(condition: boolean, message: string): void {
@@ -104,12 +117,6 @@ function localSystemContactFromDetail(
   return systemContact as UserContactSettings | null;
 }
 
-function visibleSystemContactFromDetail(
-  detail: UserDetail,
-): UserContactSettings | null {
-  return localSystemContactFromDetail(detail);
-}
-
 const DV_DEFAULT_TEMPLATE_ID = getEnv(
   "BUCKYOS_TEST_AGENT_TEMPLATE_ID",
   "bundled:jarvis.buckyos.bns.did",
@@ -119,10 +126,7 @@ const DV_DEFAULT_TEMPLATE_ID = getEnv(
 const AGENT_READY_TIMEOUT_MS = Number(
   getEnv("BUCKYOS_TEST_AGENT_READY_TIMEOUT_MS", "600000"),
 );
-// Fake sha256 hash for change_password — format doesn't matter to the backend,
-// it only stores the string verbatim (no login happens after this point).
-const FAKE_PW_HASH_B =
-  "b2".padEnd(64, "0");
+const KEEP_TEST_AGENT = getEnv("BUCKYOS_TEST_KEEP_AGENT", "") === "1";
 
 function getEnv(name: string, fallback: string): string {
   const val = Deno.env.get(name);
@@ -323,7 +327,6 @@ async function updateUserContactWithToken(
     userId?: string;
     did?: string;
     note?: string;
-    groups?: string[];
     tags?: string[];
   },
 ): Promise<{
@@ -334,7 +337,6 @@ async function updateUserContactWithToken(
   if (input.userId) params.user_id = input.userId;
   if (input.did !== undefined) params.did = input.did;
   if (input.note !== undefined) params.note = input.note;
-  if (input.groups !== undefined) params.groups = input.groups;
   if (input.tags !== undefined) params.tags = input.tags;
   return callControlPanelWithToken<
     SimpleOkResponse & { contact?: UserContactSettings }
@@ -360,7 +362,6 @@ async function setUserProfileWithToken(
   if (input.name !== undefined) params.name = input.name;
   if (input.displayName !== undefined) params.display_name = input.displayName;
   if (input.avatar !== undefined) params.avatar = input.avatar;
-  if (input.avatarUrl !== undefined) params.avatar = input.avatarUrl;
   if (input.headline !== undefined) params.headline = input.headline;
   if (input.title !== undefined) params.title = input.title;
   if (input.bio !== undefined) params.bio = input.bio;
@@ -461,6 +462,7 @@ function createUserInviteWithToken(
 ): ReturnType<typeof createUserInvite> {
   const params: Record<string, unknown> = {};
   if (input.inviteId !== undefined) params.invite_id = input.inviteId;
+  if (input.credential !== undefined) params.credential = input.credential;
   if (input.userId !== undefined) params.user_id = input.userId;
   if (input.targetDid !== undefined) params.target_did = input.targetDid;
   if (input.showName !== undefined) params.show_name = input.showName;
@@ -468,7 +470,6 @@ function createUserInviteWithToken(
   if (input.expiresAt !== undefined) params.expires_at = input.expiresAt;
   if (input.ttlSecs !== undefined) params.ttl_secs = input.ttlSecs;
   if (input.groups !== undefined) params.groups = input.groups;
-  if (input.appIds !== undefined) params.app_ids = input.appIds;
   return callControlPanelWithToken(token, "user.invite.create", params);
 }
 
@@ -514,6 +515,25 @@ async function waitForAgentState(
   throw new Error(
     `agent ${agentId} did not reach ${states.join("|")}: ${JSON.stringify(last)}`,
   );
+}
+
+async function waitForAgentNameReleased(name: string): Promise<void> {
+  const deadline = Date.now() + AGENT_READY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const { data } = await callControlPanel<AgentNameCheck>("agent.check_name", { name });
+    if (data?.available) return;
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+  throw new Error(`the Agent name ${name} was not released`);
+}
+
+/** Whether the runtime App of an Agent is installed; an uninstalled App keeps a deleted spec. */
+async function runtimeAppInstalled(agentId: string, ownerUserId: string): Promise<boolean> {
+  const { data, error } = await callControlPanel<{ apps: { app_instance_id?: string }[] }>("apps.list", {
+    user_id: ownerUserId,
+  });
+  assert(!error, `apps.list should not error: ${error}`);
+  return data!.apps.some((app) => app.app_instance_id === `${agentId}@${ownerUserId}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -624,7 +644,7 @@ async function main() {
         requireRecord(data!.local_profile, "local_profile");
       }
       // Calling yourself should include contact
-      const contact = visibleSystemContactFromDetail(data!);
+      const contact = localSystemContactFromDetail(data!);
       if (contact !== null) {
         assert(
           typeof contact === "object" && contact !== null,
@@ -853,9 +873,13 @@ async function main() {
         "local_profile.private_extra.system_contact should exist",
       );
       assert(
-        Array.isArray(systemContact!.groups) &&
-          systemContact!.groups.includes("users"),
-        "system_contact.groups should include default 'users'",
+        typeof systemContact!.did === "string" &&
+          systemContact!.did.startsWith("did:"),
+        `system_contact.did should be the account DID, got '${systemContact!.did}'`,
+      );
+      assert(
+        Array.isArray(data!.groups) && data!.groups.length === 0,
+        `a new account is in no user group, got ${JSON.stringify(data!.groups)}`,
       );
     }),
   );
@@ -907,7 +931,6 @@ async function main() {
         {
           did: `did:bns:${testUserId}`,
           note: "created by test_user_mgr",
-          groups: ["dv-test"],
           tags: ["automation", "temporary"],
         },
       );
@@ -924,15 +947,21 @@ async function main() {
         `contact.note mismatch`,
       );
       assert(
-        Array.isArray(data!.contact!.groups) &&
-          data!.contact!.groups!.includes("dv-test"),
-        "contact.groups should contain 'dv-test'",
-      );
-      assert(
         Array.isArray(data!.contact!.tags) &&
           data!.contact!.tags!.length === 2,
         "contact.tags should have 2 entries",
       );
+    }),
+  );
+
+  results.push(
+    await runCase("user.update_contact refuses user groups", async () => {
+      const { error } = await callControlPanelWithToken(
+        requireNewUserToken(),
+        "user.update_contact",
+        { groups: ["dv-test"] },
+      );
+      assert(errorIncludes(error, "user_group.set_members"), `got ${error}`);
     }),
   );
 
@@ -945,26 +974,22 @@ async function main() {
       );
       assert(!error, `fetchUserDetail should not error: ${error}`);
       assert(data !== null, "data should not be null");
-      // Caller is the user, so contact must be included.
-      assert(!!data!.contact, "contact should be visible to self caller");
       const localSystemContact = localSystemContactFromDetail(data!);
       assert(
         localSystemContact !== null,
         "local_profile.private_extra.system_contact should persist",
       );
       assert(
-        data!.contact!.did === `did:bns:${testUserId}`,
-        "contact.did should persist",
+        localSystemContact!.did === `did:bns:${testUserId}`,
+        "system_contact.did should persist",
       );
       assert(
-        localSystemContact!.did === data!.contact!.did,
-        "compat contact should match local_profile.private_extra.system_contact",
+        localSystemContact!.note === "created by test_user_mgr",
+        "system_contact.note should persist",
       );
       assert(
-        Array.isArray(localSystemContact!.groups) &&
-          localSystemContact!.groups.includes("users") &&
-          localSystemContact!.groups.includes("dv-test"),
-        "system_contact.groups should include default and updated groups",
+        localSystemContact!.tags?.join() === "automation,temporary",
+        `system_contact.tags should persist, got ${JSON.stringify(localSystemContact!.tags)}`,
       );
       contactAfterUpdate = localSystemContact;
     }),
@@ -1170,8 +1195,6 @@ async function main() {
           localSystemContact !== null,
           "local_profile.private_extra.system_contact should be present",
         );
-        const contact = visibleSystemContactFromDetail(data!);
-        assert(contact !== null, "contact should be visible to self caller");
         const bindings = localSystemContact!.bindings ?? [];
         const found = bindings.find((b) => b.platform === userPlatform);
         assert(
@@ -1181,10 +1204,6 @@ async function main() {
         assert(
           found!.account_id === "dv-user-account",
           "binding account_id should round-trip",
-        );
-        assert(
-          contact!.bindings?.some((b) => b.platform === userPlatform) === true,
-          "compat contact.bindings should include the same binding",
         );
       },
     ),
@@ -1220,31 +1239,40 @@ async function main() {
   );
 
   results.push(
-    await runCase("new user can update their password hash", async () => {
+    await runCase("new user can change their password", async () => {
+      const changedPassword = `${NEW_USER_PASSWORD}-changed`;
       const { data, error } = await changeUserPasswordWithToken(
         requireNewUserSudoToken(),
         {
-          newPasswordHash: FAKE_PW_HASH_B,
+          newPasswordHash: hashPassword(testUserId, changedPassword),
         },
       );
       assert(!error, `changeUserPassword should not error: ${error}`);
       assert(data !== null, "data should not be null");
       assert(data!.ok === true, "ok should be true");
+
+      const res = await loginByPassword(testUserId, changedPassword);
+      assert(!!res.session_token, "the new password should log in");
+      const old = await loginByPassword(testUserId, NEW_USER_PASSWORD).catch(
+        () => null,
+      );
+      assert(!old?.session_token, "the old password should no longer log in");
     }),
   );
 
   results.push(
-    await runCase("new user password change rejects empty hash", async () => {
-      const { data, error } = await changeUserPasswordWithToken(
-        requireNewUserSudoToken(),
-        {
-          newPasswordHash: "",
-        },
-      );
-      assert(
-        error !== null || data === null,
-        "empty password hash should be rejected",
-      );
+    await runCase("password change rejects an empty or malformed hash", async () => {
+      // 64 hex digits: the length of a SHA-256 digest in hex, not in base64.
+      for (const newPasswordHash of ["", "b2".padEnd(64, "0")]) {
+        const { data, error } = await changeUserPasswordWithToken(
+          requireNewUserSudoToken(),
+          { newPasswordHash },
+        );
+        assert(
+          error !== null || data === null,
+          `password hash '${newPasswordHash}' should be rejected`,
+        );
+      }
     }),
   );
 
@@ -1429,17 +1457,28 @@ async function main() {
 
   const inviteTargetUserId = `dvinvite${Date.now()}`;
   let createdInviteId: string | null = null;
+  let inviteSecret = "";
+
+  results.push(
+    await runCase("user.invite.create needs a recipient or a password link", async () => {
+      const { error } = await createUserInviteWithToken(requireSudoToken(), {
+        userId: inviteTargetUserId,
+        userType: "user",
+      });
+      assert(errorIncludes(error, "Select a recipient DID"), `got ${error}`);
+    }),
+  );
 
   results.push(
     await runCase("user.invite.create generates a pending invite", async () => {
       const { data, error } = await createUserInviteWithToken(
         requireSudoToken(),
         {
+          credential: "password",
           userId: inviteTargetUserId,
           showName: `Invited ${inviteTargetUserId}`,
           userType: "user",
           ttlSecs: 3600,
-          groups: ["dv-test"],
         },
       );
       assert(!error, `createUserInvite should not error: ${error}`);
@@ -1459,9 +1498,10 @@ async function main() {
         data!.invite.target_user_id === inviteTargetUserId,
         `invite target_user_id should be '${inviteTargetUserId}'`,
       );
+      inviteSecret = new URL(data!.invite_url ?? "").hash.replace(/^#s=/, "");
       assert(
-        typeof data!.invite_url === "string" && data!.invite_url!.length > 0,
-        "response should include an invite_url",
+        inviteSecret.length > 0,
+        "a password invitation's invite_url should carry its secret in the fragment",
       );
     }),
   );
@@ -1469,7 +1509,7 @@ async function main() {
   results.push(
     await runCase("user.invite.get reads the invite back (public)", async () => {
       assert(createdInviteId !== null, "createdInviteId should be populated");
-      const { data, error } = await fetchUserInvite(createdInviteId!);
+      const { data, error } = await fetchUserInvite(createdInviteId!, inviteSecret);
       assert(!error, `fetchUserInvite should not error: ${error}`);
       assert(data !== null, "data should not be null");
       assert(
@@ -1480,6 +1520,11 @@ async function main() {
         data!.invite.state === "pending",
         `invite state should be 'pending', got '${data!.invite.state}'`,
       );
+      assert(data!.credential === "password", `credential should be 'password', got '${data!.credential}'`);
+      assert(data!.available === true, "a new invitation should be available");
+      assert(data!.link_valid === true, "the link's secret should be valid");
+      const { data: noSecret } = await fetchUserInvite(createdInviteId!);
+      assert(noSecret!.link_valid === false, "without its secret the link should be invalid");
       // Public invite view must carry zone routing info for the accept page.
       assert(
         typeof data!.zone_host === "string" && data!.zone_host!.length > 0,
@@ -1599,179 +1644,268 @@ async function main() {
     }),
   );
 
+  let slotHolder = "";
+  let hasMainAgent = false;
+
   results.push(
-    await runCase("agent.create reserves the identity and starts provisioning", async () => {
-      const { data, error } = await callControlPanel<AgentCreateResponse>(
-        "agent.create",
-        createRequest,
-      );
-      assert(!error, `agent.create should not error: ${error}`);
-      assert(data!.agent_id === testAgentId, `agent_id should be ${testAgentId}`);
-      assert(
-        data!.agent_did.startsWith("did:") && data!.agent_did.includes(testAgentName),
-        `agent_did should name ${testAgentName}, got ${data!.agent_did}`,
-      );
-      assert(data!.status.owner_user_id === callerUserId, "owner should be the caller");
-      assert(
-        ["provisioning", "bound", "ready"].includes(data!.status.state),
-        `unexpected state ${data!.status.state}`,
-      );
+    await runCase("system.product.get and user.main_agent.get tell what can be tested", async () => {
+      const product = await callControlPanel<ProductInfo>("system.product.get");
+      assert(!product.error, `system.product.get should not error: ${product.error}`);
+      slotHolder = product.data!.agent_slot?.agent_id ?? "";
+      const main = await callControlPanel<{ agent_id: string | null }>("user.main_agent.get");
+      assert(!main.error, `user.main_agent.get should not error: ${main.error}`);
+      hasMainAgent = !!main.data!.agent_id;
     }),
   );
 
-  results.push(
-    await runCase("agent.create is idempotent and guards the name", async () => {
-      const replay = await callControlPanel<AgentCreateResponse>(
-        "agent.create",
-        createRequest,
-      );
-      assert(!replay.error, `replay should not error: ${replay.error}`);
-      assert(replay.data!.agent_id === testAgentId, "replay returns the same Agent");
-      const conflict = await callControlPanel("agent.create", {
-        ...createRequest,
-        allow_group: true,
-      });
-      assert(
-        errorIncludes(conflict.error, "idempotency_conflict"),
-        `same key with another request should conflict: ${conflict.error}`,
-      );
-      const taken = await callControlPanel("agent.create", {
-        ...createRequest,
-        idempotency_key: crypto.randomUUID(),
-      });
-      assert(errorIncludes(taken.error, "name_conflict"), `got ${taken.error}`);
-      const { data } = await callControlPanel<AgentNameCheck>("agent.check_name", {
-        name: testAgentName,
-      });
-      assert(data!.reason === "agent_exists", "the name is reserved while creating");
-    }),
-  );
+  // The runtime App is installed in the background. The cancellation has to wait for an install it finds, uninstall
+  // the App and only then free the name and the slot, or the next Agent cannot start.
+  const cancelCases = [
+    { name: "agent.create.cancel right after agent.create", suffix: "a", waitForTask: false },
+    { name: "agent.create.cancel while the runtime App installs", suffix: "b", waitForTask: true },
+  ];
+  for (const { name, suffix, waitForTask } of cancelCases) {
+    if (slotHolder) {
+      results.push(skipCase(name, `this edition runs one Agent and ${slotHolder} is it`));
+      continue;
+    }
+    results.push(
+      await runCase(name, async () => {
+        const agentName = `${testAgentName}${suffix}`;
+        const created = await callControlPanel<AgentCreateResponse>("agent.create", {
+          ...createRequest,
+          idempotency_key: crypto.randomUUID(),
+          name: agentName,
+        });
+        assert(!created.error, `agent.create should not error: ${created.error}`);
+        const agentId = created.data!.agent_id;
+        const deadline = Date.now() + 120_000;
+        while (waitForTask) {
+          const { data, error } = await callControlPanel<AgentStatus>("agent.create.status", { agent_id: agentId });
+          assert(!error, `agent.create.status should not error: ${error}`);
+          if (data!.runtime_task_id) break;
+          assert(Date.now() < deadline, `no install task: ${JSON.stringify(data)}`);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const canceled = await callControlPanel<SimpleOkResponse>("agent.create.cancel", { agent_id: agentId });
+        assert(!canceled.error, `agent.create.cancel should not error: ${canceled.error}`);
+        await waitForAgentNameReleased(agentName);
+        const product = await callControlPanel<ProductInfo>("system.product.get");
+        assert(!product.data?.agent_slot?.agent_id, `the slot is still taken: ${JSON.stringify(product.data)}`);
+        // An install nobody waited for would show up within seconds.
+        for (let i = 0; i < 10; i++) {
+          assert(!(await runtimeAppInstalled(agentId, callerUserId)), `the App of ${agentId} was left installed`);
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+      }),
+    );
+  }
 
-  results.push(
-    await runCase("agent.create reaches ready with a runtime App and spec", async () => {
-      const status = await waitForAgentState(
-        testAgentId,
-        ["ready", "failed"],
-        AGENT_READY_TIMEOUT_MS,
-      );
-      assert(
-        status.state === "ready",
-        `creation failed: ${JSON.stringify(status.last_error)}`,
-      );
-      assert(status.step === "done", "a ready Agent finished every step");
-    }),
-  );
+  const lifecycleCases = [
+    "agent.create reserves the identity and starts provisioning",
+    "agent.create is idempotent and guards the name",
+    "agent.create reaches ready with a runtime App and spec",
+    "agent.list and agent.get describe the new Agent",
+    "agent.update toggles allow_group",
+    "agent.update toggles auto_share_results and homestation",
+    "agent.profile.set then agent.profile.get round-trips",
+    "finished creations cannot be retried or canceled",
+    "agent.delete",
+  ];
 
-  console.log("\n[agent.list / agent.get / agent.update / agent.profile]");
-
-  results.push(
-    await runCase("agent.list and agent.get describe the new Agent", async () => {
-      const list = await callControlPanel<AgentsListResponse>("agent.list");
-      assert(!list.error, `agent.list should not error: ${list.error}`);
-      const listed = list.data!.agents.find((agent) => agent.agent_id === testAgentId);
-      assert(!!listed, "agent.list should include the new Agent");
-      const { data, error } = await callControlPanel<AgentEntry>("agent.get", {
-        agent_id: testAgentId,
-      });
-      assert(!error, `agent.get should not error: ${error}`);
-      assert(data!.name === testAgentName, "name is the first label");
-      assert(data!.owner_user_id === callerUserId, "owner_user_id");
-      assert(data!.display_name === `DV ${testAgentName}`, "display_name");
-      assert(data!.settings.allow_group === false, "allow_group defaults to false");
-      assert(data!.settings.template_auto_update === true, "auto update");
-      assert(data!.settings.homestation === true, "homestation defaults to true");
-      assert(data!.settings.auto_share_results === true, "auto_share_results defaults to true");
-      assert(data!.template?.template_id === DV_DEFAULT_TEMPLATE_ID, "template");
-      assert(
-        data!.runtime?.app_instance_id === `${testAgentId}@${callerUserId}`,
-        `runtime App instance: ${JSON.stringify(data!.runtime)}`,
-      );
-      assert(
-        data!.settings.msg_tunnels.every((tunnel) => !("bot_token" in tunnel)),
-        "bot tokens are never listed",
-      );
-    }),
-  );
-
-  results.push(
-    await runCase("agent.update toggles allow_group", async () => {
-      const { data, error } = await callControlPanel<AgentEntry>("agent.update", {
-        agent_id: testAgentId,
-        allow_group: true,
-      });
-      assert(!error, `agent.update should not error: ${error}`);
-      assert(data!.settings.allow_group === true, "allow_group should be true");
-    }),
-  );
-
-  results.push(
-    await runCase("agent.update toggles auto_share_results and homestation", async () => {
-      const off = await callControlPanel<AgentEntry>("agent.update", {
-        agent_id: testAgentId,
-        auto_share_results: false,
-      });
-      assert(!off.error, `agent.update should not error: ${off.error}`);
-      assert(off.data!.settings.auto_share_results === false, "auto_share_results should be false");
-      assert(off.data!.settings.homestation === true, "homestation stays on");
-      const on = await callControlPanel<AgentEntry>("agent.update", {
-        agent_id: testAgentId,
-        auto_share_results: true,
-        homestation: true,
-      });
-      assert(!on.error, `agent.update should not error: ${on.error}`);
-      assert(on.data!.settings.auto_share_results === true, "auto_share_results should be true");
-    }),
-  );
-
-  results.push(
-    await runCase("agent.profile.set then agent.profile.get round-trips", async () => {
-      const set = await callControlPanel<{ profile: AgentProfile }>(
-        "agent.profile.set",
-        { agent_id: testAgentId, bio: "round-trip check" },
-      );
-      assert(!set.error, `agent.profile.set should not error: ${set.error}`);
-      const { data, error } = await callControlPanel<{ profile: AgentProfile }>(
-        "agent.profile.get",
-        { agent_id: testAgentId },
-      );
-      assert(!error, `agent.profile.get should not error: ${error}`);
-      assert(data!.profile.bio === "round-trip check", "bio should round-trip");
-      assert(data!.profile.display_name === `DV ${testAgentName}`, "display_name kept");
-    }),
-  );
-
-  results.push(
-    await runCase("finished creations cannot be retried or canceled", async () => {
-      const retry = await callControlPanel("agent.create.retry", { agent_id: testAgentId });
-      assert(errorIncludes(retry.error, "not_failed"), `got ${retry.error}`);
-      const cancel = await callControlPanel("agent.create.cancel", { agent_id: testAgentId });
-      assert(errorIncludes(cancel.error, "cancel_unavailable"), `got ${cancel.error}`);
-    }),
-  );
-
-  console.log("\n[agent.delete]");
-
-  results.push(
-    await runCase("agent.delete removes the Agent and releases its name", async () => {
-      const { data, error } = await callControlPanel<SimpleOkResponse>("agent.delete", {
-        agent_id: testAgentId,
-      });
-      assert(!error, `agent.delete should not error: ${error}`);
-      assert(data!.ok === true, "ok should be true");
-      const after = await callControlPanel("agent.get", { agent_id: testAgentId });
-      assert(errorIncludes(after.error, "agent_not_found"), `got ${after.error}`);
-      const deadline = Date.now() + AGENT_READY_TIMEOUT_MS;
-      while (Date.now() < deadline) {
-        const { data: check } = await callControlPanel<AgentNameCheck>(
-          "agent.check_name",
-          { name: testAgentName },
+  if (slotHolder) {
+    results.push(
+      await runCase("agent.create is refused while the only Agent slot is taken", async () => {
+        const { error } = await callControlPanel("agent.create", createRequest);
+        assert(errorIncludes(error, "agent_slot_occupied"), `got ${error}`);
+        assert(errorIncludes(error, slotHolder), `the error should name ${slotHolder}: ${error}`);
+      }),
+    );
+    for (const name of lifecycleCases) {
+      results.push(skipCase(name, `this edition runs one Agent and ${slotHolder} is it`));
+    }
+  } else if (!hasMainAgent && !KEEP_TEST_AGENT) {
+    for (const name of lifecycleCases) {
+      results.push(skipCase(name, "the caller has no main Agent; see BUCKYOS_TEST_KEEP_AGENT"));
+    }
+  } else {
+    results.push(
+      await runCase("agent.create reserves the identity and starts provisioning", async () => {
+        const { data, error } = await callControlPanel<AgentCreateResponse>(
+          "agent.create",
+          createRequest,
         );
-        if (check?.available) return;
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-      }
-      throw new Error("the Agent name was not released after deletion");
-    }),
-  );
+        assert(!error, `agent.create should not error: ${error}`);
+        assert(data!.agent_id === testAgentId, `agent_id should be ${testAgentId}`);
+        assert(
+          data!.agent_did.startsWith("did:") && data!.agent_did.includes(testAgentName),
+          `agent_did should name ${testAgentName}, got ${data!.agent_did}`,
+        );
+        assert(data!.status.owner_user_id === callerUserId, "owner should be the caller");
+        assert(
+          ["provisioning", "bound", "ready"].includes(data!.status.state),
+          `unexpected state ${data!.status.state}`,
+        );
+      }),
+    );
+
+    results.push(
+      await runCase("agent.create is idempotent and guards the name", async () => {
+        const replay = await callControlPanel<AgentCreateResponse>(
+          "agent.create",
+          createRequest,
+        );
+        assert(!replay.error, `replay should not error: ${replay.error}`);
+        assert(replay.data!.agent_id === testAgentId, "replay returns the same Agent");
+        const conflict = await callControlPanel("agent.create", {
+          ...createRequest,
+          allow_group: true,
+        });
+        assert(
+          errorIncludes(conflict.error, "idempotency_conflict"),
+          `same key with another request should conflict: ${conflict.error}`,
+        );
+        const taken = await callControlPanel("agent.create", {
+          ...createRequest,
+          idempotency_key: crypto.randomUUID(),
+        });
+        assert(errorIncludes(taken.error, "name_conflict"), `got ${taken.error}`);
+        const { data } = await callControlPanel<AgentNameCheck>("agent.check_name", {
+          name: testAgentName,
+        });
+        assert(data!.reason === "agent_exists", "the name is reserved while creating");
+      }),
+    );
+
+
+    results.push(
+      await runCase("agent.create reaches ready with a runtime App and spec", async () => {
+        const status = await waitForAgentState(
+          testAgentId,
+          ["ready", "failed"],
+          AGENT_READY_TIMEOUT_MS,
+        );
+        assert(
+          status.state === "ready",
+          `creation failed: ${JSON.stringify(status.last_error)}`,
+        );
+        assert(status.step === "done", "a ready Agent finished every step");
+      }),
+    );
+
+    console.log("\n[agent.list / agent.get / agent.update / agent.profile]");
+
+    results.push(
+      await runCase("agent.list and agent.get describe the new Agent", async () => {
+        const list = await callControlPanel<AgentsListResponse>("agent.list");
+        assert(!list.error, `agent.list should not error: ${list.error}`);
+        const listed = list.data!.agents.find((agent) => agent.agent_id === testAgentId);
+        assert(!!listed, "agent.list should include the new Agent");
+        const { data, error } = await callControlPanel<AgentEntry>("agent.get", {
+          agent_id: testAgentId,
+        });
+        assert(!error, `agent.get should not error: ${error}`);
+        assert(data!.name === testAgentName, "name is the first label");
+        assert(data!.owner_user_id === callerUserId, "owner_user_id");
+        assert(data!.display_name === `DV ${testAgentName}`, "display_name");
+        assert(data!.settings.allow_group === false, "allow_group defaults to false");
+        assert(data!.settings.template_auto_update === true, "auto update");
+        assert(data!.settings.homestation === true, "homestation defaults to true");
+        assert(data!.settings.auto_share_results === true, "auto_share_results defaults to true");
+        assert(data!.template?.template_id === DV_DEFAULT_TEMPLATE_ID, "template");
+        assert(
+          data!.runtime?.app_instance_id === `${testAgentId}@${callerUserId}`,
+          `runtime App instance: ${JSON.stringify(data!.runtime)}`,
+        );
+        assert(
+          data!.settings.msg_tunnels.every((tunnel) => !("bot_token" in tunnel)),
+          "bot tokens are never listed",
+        );
+      }),
+    );
+
+    results.push(
+      await runCase("agent.update toggles allow_group", async () => {
+        const { data, error } = await callControlPanel<AgentEntry>("agent.update", {
+          agent_id: testAgentId,
+          allow_group: true,
+        });
+        assert(!error, `agent.update should not error: ${error}`);
+        assert(data!.settings.allow_group === true, "allow_group should be true");
+      }),
+    );
+
+    results.push(
+      await runCase("agent.update toggles auto_share_results and homestation", async () => {
+        const off = await callControlPanel<AgentEntry>("agent.update", {
+          agent_id: testAgentId,
+          auto_share_results: false,
+        });
+        assert(!off.error, `agent.update should not error: ${off.error}`);
+        assert(off.data!.settings.auto_share_results === false, "auto_share_results should be false");
+        assert(off.data!.settings.homestation === true, "homestation stays on");
+        const on = await callControlPanel<AgentEntry>("agent.update", {
+          agent_id: testAgentId,
+          auto_share_results: true,
+          homestation: true,
+        });
+        assert(!on.error, `agent.update should not error: ${on.error}`);
+        assert(on.data!.settings.auto_share_results === true, "auto_share_results should be true");
+      }),
+    );
+
+    results.push(
+      await runCase("agent.profile.set then agent.profile.get round-trips", async () => {
+        const set = await callControlPanel<{ profile: AgentProfile }>(
+          "agent.profile.set",
+          { agent_id: testAgentId, bio: "round-trip check" },
+        );
+        assert(!set.error, `agent.profile.set should not error: ${set.error}`);
+        const { data, error } = await callControlPanel<{ profile: AgentProfile }>(
+          "agent.profile.get",
+          { agent_id: testAgentId },
+        );
+        assert(!error, `agent.profile.get should not error: ${error}`);
+        assert(data!.profile.bio === "round-trip check", "bio should round-trip");
+        assert(data!.profile.display_name === `DV ${testAgentName}`, "display_name kept");
+      }),
+    );
+
+    results.push(
+      await runCase("finished creations cannot be retried or canceled", async () => {
+        const retry = await callControlPanel("agent.create.retry", { agent_id: testAgentId });
+        assert(errorIncludes(retry.error, "not_failed"), `got ${retry.error}`);
+        const cancel = await callControlPanel("agent.create.cancel", { agent_id: testAgentId });
+        assert(errorIncludes(cancel.error, "cancel_unavailable"), `got ${cancel.error}`);
+      }),
+    );
+
+    console.log("\n[agent.delete]");
+
+    if (hasMainAgent) {
+      results.push(
+        await runCase("agent.delete removes the Agent and releases its name", async () => {
+          const { data, error } = await callControlPanel<SimpleOkResponse>("agent.delete", {
+            agent_id: testAgentId,
+          });
+          assert(!error, `agent.delete should not error: ${error}`);
+          assert(data!.ok === true, "ok should be true");
+          const after = await callControlPanel("agent.get", { agent_id: testAgentId });
+          assert(errorIncludes(after.error, "agent_not_found"), `got ${after.error}`);
+          await waitForAgentNameReleased(testAgentName);
+        }),
+      );
+    } else {
+      results.push(
+        await runCase("agent.delete refuses the main Agent", async () => {
+          const { error } = await callControlPanel("agent.delete", { agent_id: testAgentId });
+          assert(errorIncludes(error, "main_agent_undeletable"), `got ${error}`);
+          const { data } = await callControlPanel<AgentEntry>("agent.get", { agent_id: testAgentId });
+          assert(data?.agent_id === testAgentId, "the main Agent should still be there");
+        }),
+      );
+    }
+  }
 
   results.push(
     await runCase("agent.get for a non-existent agent returns agent_not_found", async () => {
@@ -1786,11 +1920,12 @@ async function main() {
   // Summary
   // -----------------------------------------------------------------------
   console.log("\n=== Summary ===");
-  const passed = results.filter((r) => r.ok).length;
+  const skipped = results.filter((r) => r.skipped).length;
+  const passed = results.filter((r) => r.ok && !r.skipped).length;
   const failed = results.filter((r) => !r.ok).length;
   const totalMs = results.reduce((sum, r) => sum + r.durationMs, 0);
   console.log(
-    `${passed} passed, ${failed} failed, ${results.length} total (${totalMs}ms)`,
+    `${passed} passed, ${failed} failed, ${skipped} skipped, ${results.length} total (${totalMs}ms)`,
   );
 
   if (failed > 0) {
@@ -1801,7 +1936,7 @@ async function main() {
     Deno.exit(1);
   }
 
-  console.log("\nAll tests passed!");
+  console.log(skipped > 0 ? "\nNo failures." : "\nAll tests passed!");
 }
 
 main().catch((err) => {

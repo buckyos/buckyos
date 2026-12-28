@@ -271,7 +271,7 @@ Control Panel 在校验 App session token 后读取绑定 Agent 的权限模式�
 Task Center 和另存为确认页发起的下载由 control-panel 自己执行（与 `diagnostic.collect` 同一模式），实现在 `download_mgr.rs`：
 
 * 请求：`download.create {url, filename?, dir?, idempotency_key}`，需登录的 Zone 用户（用户名要能作为 `data/home` 下的目录名）。只接受 `http(s)` URL；`filename` 净化为单个路径段，缺省时依次取响应的 `Content-Disposition`、最终 URL 的最后一段、`download`。返回 `{task_id}`。
-* 任务：以调用者为 creator 调 `create_delegated_task`，schema `download/v1` 的第 2 版（`presentation_schema.system_notify = progress`，见 TaskMgr 2.0 §9.1），`storage_domain = User`，input 是 `DownloadTaskData`（只有 `request`，`options.local_path` 为选中目录）。task-manager 还没种下这一版时，control-panel 作为发布者自己 `register_task_schema` 后重试。
+* 任务：以调用者为 creator 调 `create_delegated_task`，schema `download/v1` 的第 3 版（`presentation_schema.system_notify = progress`，见 TaskMgr 2.0 §9.1；`terminal_notify = server`，结束时的通知由服务端发），`storage_domain = User`，input 是 `DownloadTaskData`（只有 `request`，`options.local_path` 为选中目录）。task-manager 还没种下这一版时，control-panel 作为发布者自己 `register_task_schema` 后重试。
 * 执行：文件先写成目标目录下的 `.download-<task_id>.part`，完成后改名为最终文件名（重名追加 ` (1)`、` (2)`…）。进度每 0.5 秒以 `TaskDataProgress {bytes: {completed, total}}` 写入，message 为 `已下载 / 总大小`。声明 `cancel = Safe`：收到取消请求后删除临时文件并 `ack_control(applied)`。超过 120 秒收不到数据即失败。结果是 `DownloadTaskResult {state: completed, local_path: <dir>/<name>, downloaded_bytes, total_bytes, completed_at, output?: {content_type}}`；失败码 `download_failed`。
 * 重启：不续传。control-panel 启动时把上次遗留的非终态下载以 `download_interrupted` 失败，并删除它们的临时文件。
 * `dir` 为 Zone 绝对路径，默认 `/home/<user>/Downloads`。只能保存到本人 home 下，拒绝目录回退、符号链接和只读目录。自选目录需已存在。任务重启清理从原请求读取目录。

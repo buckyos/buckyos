@@ -97,6 +97,42 @@ test('quick entry points: groups filter row, empty-state button and contact deta
   await expect(dialog).toHaveCount(0)
 })
 
+test('the group header opens the member picker next to search and sends invitations', async ({ page }) => {
+  await openHub(page, TEAM)
+  await page.evaluate(({ context, group, did }) => window.__messageHubMock.removeGroupMember(context, group, did), { context: OWN, group: TEAM, did: DAVE })
+  const button = page.getByRole('button', { name: 'Invite group members' })
+  await expect(button).toBeVisible()
+  await expect(page.locator('[data-testid="conversation-search-open"] + [data-testid="conversation-invite-members"]')).toBeVisible()
+  await button.click()
+  const picker = page.getByRole('dialog', { name: 'Invite to Product Team' })
+  await expect(picker.getByTestId('people-picker-row').filter({ hasText: 'Alice Chen' })).toContainText('Member')
+  await picker.getByRole('button', { name: 'Dave Li', exact: true }).click()
+  await picker.getByRole('button', { name: 'Invite', exact: true }).click()
+  await expect(picker).toHaveCount(0)
+  await expect(page.getByTestId('action-message').last()).toHaveText('You invited Dave Li')
+})
+
+test('the invite shortcut is absent in direct chats and explains missing permissions in a group', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
+  await openHub(page, BOB)
+  const button = page.getByRole('button', { name: '邀请群成员' })
+  await expect(button).toHaveCount(0)
+  const card = page.getByTestId('group-notice')
+  await card.getByRole('button', { name: '加入群聊' }).click()
+  await card.getByRole('button', { name: '打开' }).click()
+  await button.click()
+  await expect(page.getByRole('dialog', { name: '邀请群成员' }).getByRole('alert')).toHaveText('只有管理员能邀请群成员')
+  await expect(page.getByTestId('people-picker')).toHaveCount(0)
+})
+
+test('the phone group menu opens the same invitation picker', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto(`/messagehub?entityId=${encodeURIComponent(TEAM)}`)
+  await page.getByTestId('mobile-header-more').click()
+  await page.getByRole('menuitem', { name: 'Invite group members' }).click()
+  await expect(page.getByTestId('people-picker')).toBeVisible()
+})
+
 test('an invitation card joins the group and opens it; an admin manages the seeded group', async ({ page }) => {
   await openHub(page, BOB)
   const card = page.getByTestId('group-notice')
@@ -326,6 +362,7 @@ test('message relations: edit, reaction, reply, recall, admin delete, mentions a
   await expect(bubble('Draft one')).toBeVisible()
   await expect(bubble('Draft one').getByTestId('read-receipt')).toContainText('Read by 2')
 
+  await bubble('Draft one').hover()
   await bubble('Draft one').getByTestId('message-actions').click()
   await page.getByRole('menuitem', { name: 'Edit' }).click()
   await expect(page.getByTestId('composer-relation')).toHaveAttribute('data-kind', 'edit')
@@ -336,6 +373,7 @@ test('message relations: edit, reaction, reply, recall, admin delete, mentions a
   await expect(bubble('Draft two').getByTestId('edited-marker')).toHaveText('edited')
   await expect(history.getByText('Draft one', { exact: true })).toHaveCount(0)
 
+  await bubble('Draft two').hover()
   await bubble('Draft two').getByRole('button', { name: 'React with 👍' }).click()
   await expect(bubble('Draft two').getByTestId('reactions')).toContainText('👍 1')
   await expect(bubble('Draft two').getByTestId('reactions').getByRole('button', { pressed: true })).toHaveCount(1)
@@ -346,6 +384,7 @@ test('message relations: edit, reaction, reply, recall, admin delete, mentions a
   await page.evaluate(({ owner, id, target }) => window.__messageHubMock.injectRelation(owner, id, 'did:buckyos:person:bob', target!, { rel: 'thread' }, 'Looks good'), { owner: SELF, id: SESSION, target: targetId as string })
   await expect(replyBubble('Looks good').getByTestId('reply-quote')).toContainText('Draft two')
 
+  await bubble('Draft two').hover()
   await bubble('Draft two').getByTestId('message-reply').click()
   await expect(page.getByTestId('composer-relation')).toContainText('Replying to You')
   await page.getByTestId('mention-button').click()
@@ -365,9 +404,11 @@ test('message relations: edit, reaction, reply, recall, admin delete, mentions a
   await expect(bubble('Hey you').getByTestId('mention-badge')).toBeVisible()
   await page.screenshot({ path: 'test-results/messagehub-group-relations.png' })
 
+  await bubble('Hey you').hover()
   await bubble('Hey you').getByTestId('message-delete').click()
   await page.getByRole('menuitem', { name: 'Delete for everyone' }).click()
   await expect(history.getByTestId('message-redacted').filter({ hasText: 'deleted by You' })).toBeVisible()
+  await bubble('Draft two').hover()
   await bubble('Draft two').getByTestId('message-delete').click()
   await page.getByRole('menuitem', { name: 'Recall' }).click()
   await expect(history.getByTestId('message-redacted').filter({ hasText: 'Message recalled' })).toBeVisible()

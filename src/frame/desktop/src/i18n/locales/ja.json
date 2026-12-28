@@ -3861,6 +3861,8 @@
   "messagehub.group.hasGuests": "ゲストがいます",
   "messagehub.group.invitationExpired": "この招待はもはや有効ではありません。",
   "messagehub.group.invite": "招待",
+  "messagehub.group.inviteMembers": "グループにメンバーを招待",
+  "messagehub.group.inviteDenied": "グループにメンバーを招待できるのは管理者だけです。",
   "messagehub.group.inviteFailed": "いくつかの招待メールが送信されなかった",
   "messagehub.group.inviteHint": "選択した連絡先に招待を送ります。相手が承諾するとグループに参加します。",
   "messagehub.group.inviteLink": "招待リンク",

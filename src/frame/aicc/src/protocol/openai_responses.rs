@@ -856,6 +856,13 @@ fn normalize_responses_api_output(mut output: ProtocolOutput, api_type: ApiType)
     output
 }
 
+pub(super) fn serialize_tool_arguments(
+    args: &HashMap<String, Value>,
+) -> serde_json::Result<String> {
+    let ordered = args.iter().collect::<BTreeMap<_, _>>();
+    serde_json::to_string(&ordered)
+}
+
 fn encode_response_input(
     messages: &[AiMessage],
     call: &CodecCall<'_>,
@@ -971,7 +978,7 @@ fn encode_response_input(
                         "type": "function_call",
                         "call_id": call_id,
                         "name": name,
-                        "arguments": serde_json::to_string(args).map_err(|_| {
+                        "arguments": serialize_tool_arguments(args).map_err(|_| {
                             ProtocolError::invalid_request("tool arguments are not serializable")
                         })?
                     }));

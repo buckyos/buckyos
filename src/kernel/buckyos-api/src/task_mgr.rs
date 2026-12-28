@@ -1034,9 +1034,11 @@ pub const RAW_TASK_SCHEMA_ID: &str = "raw/v1";
 pub const HUMAN_APPROVAL_SCHEMA_ID: &str = "human.approval/v1";
 
 pub const DOWNLOAD_TASK_SCHEMA_ID: &str = "download/v1";
-/// The revision of `download/v1` run by control-panel's URL downloader
-/// (`download.create`): user-creatable and shown in system notifications.
+/// The revision of `download/v1` shown in system notifications, where the
+/// client announces the end. Model weight downloads use it.
 pub const DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION: u32 = 2;
+/// The same with the end announced by the server. Control-panel's URL
+/// downloader (`download.create`) uses it.
 pub const DOWNLOAD_TASK_SCHEMA_SERVER_VERSION: u32 = 3;
 pub const SCHEDULER_DISPATCH_THUNK_TASK_SCHEMA_ID: &str = "scheduler.dispatch_thunk/v1";
 pub const WORKFLOW_RUN_TREE_TASK_SCHEMA_ID: &str = "workflow.run_tree/v1";

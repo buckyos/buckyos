@@ -11,8 +11,8 @@ import { workspaceTemplates, type TemplateTopic, type WorkspaceTemplate } from '
 import './newFromTemplate.css'
 
 const TemplateCover = memo(function TemplateCover({ item }: { item: WorkspaceTemplate }) {
-  const design = item.builtin ?? (item.topic === 'travel' ? 'travel' : 'library')
-  const hue = { sample: 218, quarterly: 163, film: 18, longread: 36, travel: 185, library: hueOf(item.key) }[design]
+  const design = item.builtin ?? (item.topic === 'travel' || item.topic === 'development' ? item.topic : 'library')
+  const hue = { sample: 218, quarterly: 163, film: 18, longread: 36, travel: 185, development: 234, library: hueOf(item.key) }[design]
   return (
     <span className="aiws-template-cover" style={{ '--cover-hue': hue } as CSSProperties} aria-hidden="true">
       <svg viewBox="0 0 128 72" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -23,6 +23,17 @@ const TemplateCover = memo(function TemplateCover({ item }: { item: WorkspaceTem
           <circle cx="26" cy="45" r="4" fill="var(--paper)" />
           <path d="M96 36c-2-3-11-11-11-17a11 11 0 0 1 22 0c0 6-9 14-11 17Z" fill="currentColor" />
           <circle cx="96" cy="19" r="4" fill="var(--paper)" stroke="none" />
+        </>}
+        {design === 'development' && <>
+          <rect x="15" y="9" width="86" height="54" rx="6" fill="var(--paper)" stroke="none" />
+          <path d="M15 22h86" opacity=".25" />
+          <path d="M24 16h1m5 0h1m5 0h1" strokeWidth="3" />
+          <path d="m28 33 9 8-9 8m15 0h14" strokeWidth="4" />
+          <rect x="72" y="27" width="41" height="38" rx="8" fill="currentColor" stroke="none" />
+          <g stroke="var(--paper)" strokeWidth="2.5">
+            <path d="M85 39v14m0-2c0-7 15-2 15-12" />
+            <circle cx="85" cy="36" r="3" /><circle cx="100" cy="36" r="3" /><circle cx="85" cy="56" r="3" />
+          </g>
         </>}
         {design === 'sample' && <>
           <rect x="20" y="10" width="76" height="54" rx="5" fill="var(--paper)" stroke="none" />
@@ -117,7 +128,12 @@ export function NewFromTemplate({ client, onlyPackage, tabs, onOpen }: {
   }
 
   const onlyState = error ? 'error' : !packages ? 'loading' : items.length ? 'ok' : packages.some((pkg) => pkg.pkg_id === only) ? 'canvas_only' : 'missing'
-  const topics = { all: t('aiworkspace.home.tab.all'), travel: t('aiworkspace.shell.new.template.travel'), demo: t('aiworkspace.shell.new.template.demo') }
+  const topics = {
+    all: t('aiworkspace.home.tab.all'),
+    travel: t('aiworkspace.shell.new.template.travel'),
+    development: t('aiworkspace.shell.new.template.development'),
+    demo: t('aiworkspace.shell.new.template.demo'),
+  }
   const matching = topic === 'all' ? items : items.filter((item) => item.topic === topic)
   const schemas = new Map<string, string>()
   for (const { template: { data } } of matching) {

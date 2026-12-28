@@ -69,6 +69,7 @@ pub struct StageOptions {
     pub materialize: bool,
     /// Running a stored macro: its manifest (only these inputs and fields, under their coding names).
     pub manifest: Option<Value>,
+    pub release: Option<JsonMap>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,9 +292,12 @@ fn selected_rows(snap: &WishSnapshot, table: &EntityRow, selector: Option<&Value
 
 impl Stage {
     pub fn open(snap: WishSnapshot, wish_id: &str, run_id: &str, workdir: &Path, opts: &StageOptions) -> WsResult<Stage> {
-        let wish = snap.readable(wish_id)?;
+        let mut wish = snap.readable(wish_id)?;
         if wish.type_id != TYPE_WISH {
             return Err(WsError::invalid_op(format!("{wish_id} is not a wish")));
+        }
+        if let Some(frozen) = &opts.release {
+            wish.payload = super::releases::released_payload(&wish.payload, frozen);
         }
         let canvas = {
             let ctx = snap.ctx();

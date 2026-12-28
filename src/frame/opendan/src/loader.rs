@@ -464,6 +464,8 @@ impl Loader {
         let deno = libopendan::sync::DenoSyncRunner::discover().is_some();
         module("sync", true, deno, (!deno).then_some("no Deno on this host: sync programs cannot run"));
         tasks.push(tokio::spawn(sync.clone().serve()));
+        let macros = libopendan::macros::MacroHost::new(agent.clone(), &env.agent_root, Arc::new(libopendan::macros::ZoneMacroService));
+        module("macros", true, macros.ready(), (!macros.ready()).then_some("no Deno on this host: macros cannot run commands on devices"));
 
         if config.loader.agent_state_service || config.loader.webui {
             let runner = Runner::new(env.port);
@@ -475,6 +477,7 @@ impl Loader {
                     ui: ui.clone(),
                     browser: browser.clone(),
                     sync: Some(sync.clone()),
+                    macros: Some(macros.clone()),
                     access: env.access.clone(),
                     sessions: match libopendan::session_context::SessionService::new(
                         &env.agent_root,

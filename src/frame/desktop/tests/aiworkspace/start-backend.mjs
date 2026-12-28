@@ -101,7 +101,8 @@ const publicBase = process.env.AIWS_E2E_PUBLIC_BASE ? ['--public-base', process.
 // The suite builds its production print renderer while this service starts. It is read when a print package is requested.
 const webDir = process.env.AIWS_E2E_WEB ?? resolve(here, '../../dist')
 const web = ['--web', webDir]
-const startService = () => spawn(binary, ['--data-dir', data, '--listen', `127.0.0.1:${port}`, '--auth-file', auth, '--preinstalled', preinstalled, '--fixture-sources', '--wish-config', wishConfig, '--nfs-server', ndmBase, '--named-store-config', storeConfig, '--zone-root', zone, ...publicBase, ...web, '--log-level', 'warn'], { stdio: 'inherit', env })
+const agents = process.env.AIWS_E2E_AGENT_PORT ? ['--agent-gateway', `http://127.0.0.1:${process.env.AIWS_E2E_AGENT_PORT}/kapi`] : []
+const startService = () => spawn(binary, ['--data-dir', data, '--listen', `127.0.0.1:${port}`, '--auth-file', auth, '--preinstalled', preinstalled, '--fixture-sources', '--wish-config', wishConfig, '--nfs-server', ndmBase, '--named-store-config', storeConfig, '--zone-root', zone, ...publicBase, ...web, ...agents, '--log-level', 'warn'], { stdio: 'inherit', env })
 
 let child = startService()
 let stopping = false

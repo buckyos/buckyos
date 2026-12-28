@@ -242,16 +242,26 @@ jobs:
         name: ext-tools-manifest
         path: ${{ runner.temp }}/ext-tools-manifest/ext_tools.json
         if-no-files-found: error
+  build-date:
+    # One date for the version of every platform. Re-running only the failed jobs keeps this
+    # output, so a platform rebuilt on a later day still matches the others.
+    runs-on: ubuntu-24.04
+    outputs:
+      value: ${{ steps.date.outputs.value }}
+    steps:
+    - id: date
+      run: echo "value=$(date -u +%y%m%d)" >> "$GITHUB_OUTPUT"
   build-windows:
     strategy:
       fail-fast: false
       matrix:
         arch: ["x86_64"]
-    needs: [resolve-paios-images, resolve-ext-tools]
-    if: ${{ !cancelled() && needs.resolve-paios-images.result == 'success' && needs.resolve-ext-tools.result == 'success' }}
+    needs: [build-date, resolve-paios-images, resolve-ext-tools]
+    if: ${{ !cancelled() && needs.build-date.result == 'success' && needs.resolve-paios-images.result == 'success' && needs.resolve-ext-tools.result == 'success' }}
     uses: ./.github/workflows/build-windows.yml
     with:
       arch: ${{ matrix.arch }}
+      build_date: ${{ needs.build-date.outputs.value }}
       enable_tests: ${{ github.event_name == 'workflow_dispatch' && inputs.enable_tests }}
       paios_images: ${{ needs.resolve-paios-images.outputs.pinned == 'true' }}
       ext_tools: ${{ needs.resolve-ext-tools.outputs.pinned == 'true' }}
@@ -260,11 +270,12 @@ jobs:
       fail-fast: false
       matrix:
         arch: ["x86_64", "aarch64"]
-    needs: [resolve-paios-images, resolve-ext-tools]
-    if: ${{ !cancelled() && needs.resolve-paios-images.result == 'success' && needs.resolve-ext-tools.result == 'success' }}
+    needs: [build-date, resolve-paios-images, resolve-ext-tools]
+    if: ${{ !cancelled() && needs.build-date.result == 'success' && needs.resolve-paios-images.result == 'success' && needs.resolve-ext-tools.result == 'success' }}
     uses: ./.github/workflows/build-linux.yml
     with:
       arch: ${{ matrix.arch }}
+      build_date: ${{ needs.build-date.outputs.value }}
       enable_tests: ${{ github.event_name == 'workflow_dispatch' && inputs.enable_tests }}
       paios_images: ${{ needs.resolve-paios-images.outputs.pinned == 'true' }}
       ext_tools: ${{ needs.resolve-ext-tools.outputs.pinned == 'true' }}
@@ -273,11 +284,12 @@ jobs:
       fail-fast: false
       matrix:
         arch: ["x86_64", "aarch64"]
-    needs: [resolve-paios-images, resolve-ext-tools]
-    if: ${{ !cancelled() && needs.resolve-paios-images.result == 'success' && needs.resolve-ext-tools.result == 'success' }}
+    needs: [build-date, resolve-paios-images, resolve-ext-tools]
+    if: ${{ !cancelled() && needs.build-date.result == 'success' && needs.resolve-paios-images.result == 'success' && needs.resolve-ext-tools.result == 'success' }}
     uses: ./.github/workflows/build-macos.yml
     with:
       arch: ${{ matrix.arch }}
+      build_date: ${{ needs.build-date.outputs.value }}
       enable_tests: ${{ github.event_name == 'workflow_dispatch' && inputs.enable_tests }}
       paios_images: ${{ needs.resolve-paios-images.outputs.pinned == 'true' }}
       ext_tools: ${{ needs.resolve-ext-tools.outputs.pinned == 'true' }}

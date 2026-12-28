@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AppInstanceId, ExecutorConfig, ExecutorLimits, ExecutorProfile, TokenPrincipalKind, TokenUse,
+    AppInstanceId, ExecutorConfig, ExecutorLimits, ExecutorOp, ExecutorPrincipalBinding,
+    ExecutorProfile, ExecutorRunAs, RuntimeBaseline, TokenPrincipalKind, TokenUse,
 };
 
 pub const AGENT_DAEMON_PROTOCOL_VERSION: u32 = 1;
@@ -85,6 +86,59 @@ pub enum AgentDaemonClientMessage {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(remote = "ExecutorConfig", deny_unknown_fields)]
+struct ManagementConfig {
+    enabled: bool,
+    revision: String,
+    generation: u64,
+    auth_valid_until_ms: u64,
+    #[serde(default)]
+    allowed_devices: Vec<String>,
+    #[serde(default)]
+    principal_bindings: BTreeMap<String, ExecutorPrincipalBinding>,
+    #[serde(default, deserialize_with = "management_profiles")]
+    profiles: BTreeMap<String, ExecutorProfile>,
+    #[serde(default)]
+    limits: ExecutorLimits,
+}
+
+fn management_profiles<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, ExecutorProfile>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ManagementProfile {
+        run_as: Option<ExecutorRunAs>,
+        workdir_roots: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+        #[serde(default)]
+        principals: Vec<String>,
+        ops: Vec<ExecutorOp>,
+        #[serde(rename = "baseline")]
+        _baseline: Option<RuntimeBaseline>,
+    }
+
+    let profiles = BTreeMap::<String, ManagementProfile>::deserialize(deserializer)?;
+    Ok(profiles
+        .into_iter()
+        .map(|(id, profile)| {
+            let current = ExecutorProfile {
+                run_as: profile.run_as,
+                workdir_roots: profile.workdir_roots,
+                env: profile.env,
+                principals: profile.principals,
+                ops: profile.ops,
+            };
+            (id, current)
+        })
+        .collect())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentDaemonServerMessage {
@@ -97,12 +151,14 @@ pub enum AgentDaemonServerMessage {
         expires_at_ms: Option<u64>,
         heartbeat_interval_ms: u64,
         lease_timeout_ms: u64,
+        #[serde(deserialize_with = "ManagementConfig::deserialize")]
         config: ExecutorConfig,
     },
     Snapshot {
         generation: u64,
         server_time_ms: u64,
         expires_at_ms: Option<u64>,
+        #[serde(deserialize_with = "ManagementConfig::deserialize")]
         config: ExecutorConfig,
     },
     OpenStream {

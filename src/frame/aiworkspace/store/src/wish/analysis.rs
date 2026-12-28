@@ -344,8 +344,8 @@ impl Stage {
             if ty == "table" && !r.get("key").and_then(Value::as_array).is_some_and(|k| !k.is_empty()) {
                 problems.push(format!("{at}: a table result needs a key (one or more logical key columns), which keeps record identity across reruns"));
             }
-            if ty == "table_columns" && !table_inputs.contains(r["target"].as_str().unwrap_or("")) {
-                problems.push(format!("{at}: the target of table_columns must be the input name of a table input"));
+            if matches!(ty, "table_columns" | "table_rows") && !table_inputs.contains(r["target"].as_str().unwrap_or("")) {
+                problems.push(format!("{at}: the target of {ty} must be the input name of a table input"));
             }
             if ty == "video" {
                 problems.push(format!("{at}: a video clip is an `asset` result (generated with aiws.ai.video, written with aiws.result.file)"));

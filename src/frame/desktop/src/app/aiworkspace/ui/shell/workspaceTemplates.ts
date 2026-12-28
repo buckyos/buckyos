@@ -20,7 +20,7 @@ const DEMOS = [
   { id: 'longread', title: 'aiworkspace.shell.template.longread.title', description: 'aiworkspace.shell.template.longread.description', preview: 'aiworkspace.shell.template.longread.preview' },
 ] as const
 
-export type TemplateTopic = 'travel' | 'demo'
+export type TemplateTopic = 'travel' | 'development' | 'demo'
 export type WorkspaceTemplate = { key: string; topic?: TemplateTopic; template: LibraryTemplate } & (
   | { builtin: 'sample' | DemoKind; preview: string; pkgId?: never }
   | { builtin?: never; preview?: never; pkgId: string }
@@ -28,7 +28,7 @@ export type WorkspaceTemplate = { key: string; topic?: TemplateTopic; template: 
 
 function topicOf(template: LibraryTemplate): TemplateTopic | undefined {
   const topic = template.meta?.topic
-  if (topic === 'travel' || topic === 'demo') return topic
+  if (topic === 'travel' || topic === 'development' || topic === 'demo') return topic
 }
 
 export function workspaceTemplates(packages: LibraryPackage[], only: string | null, t: AiwsText['t']): WorkspaceTemplate[] {

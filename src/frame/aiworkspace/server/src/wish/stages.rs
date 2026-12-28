@@ -102,7 +102,7 @@ fn wish_payload(stage: &Stage) -> Value {
 /// The stored macro of a wish this host runs (program API v3): its source and manifest.
 fn stored_macro(stage: &Stage) -> Option<(String, Value)> {
     let prog = stage.wish.payload.get("program")?;
-    if prog.get("api_version").and_then(Value::as_u64) != Some(aiworkspace_core::wish::PROGRAM_API_VERSION) {
+    if prog.get("api_version").and_then(Value::as_u64) != Some(aiworkspace_core::wish::api_version_of(&prog["manifest"])) {
         return None;
     }
     let src = String::from_utf8(stage.snap.asset_bytes(prog.get("source")?.as_str()?).ok()?).ok()?;
@@ -167,12 +167,15 @@ pub fn open_stage(state: &Arc<AppState>, caller: &Caller, ws_id: &str, run_id: &
     let as_macro = Caller { macro_of: super::macro_scope(&run), ..caller.clone() };
     let snap = state.with_ws(ws_id, |ws| ws.wish_snapshot(&as_macro))?;
     // running the stored macro: only what its manifest declares is materialized
-    let manifest = if kind == StageKind::Run {
-        snap.readable(&wish_id)?.payload.get("program").and_then(|p| p.get("manifest")).cloned().filter(|m| m.is_object())
-    } else {
-        None
+    let release = state.with_ws(ws_id, |ws| ws.run_release(&run))?;
+    let frozen = release.as_ref().and_then(|r| r["body"]["payload"].as_object().cloned());
+    let manifest = match &frozen {
+        Some(p) => p.get("program").map(|p| p["manifest"].clone()),
+        None if kind == StageKind::Run => snap.readable(&wish_id)?.payload.get("program").and_then(|p| p.get("manifest")).cloned().filter(|m| m.is_object()),
+        None => None,
     };
-    let request = request_params(&params);
+    let mut request = request_params(&params);
+    request["run_id"] = json!(run_id);
     let opts = StageOptions {
         kind,
         location: params.get("location").cloned().unwrap_or(json!({})),
@@ -182,6 +185,7 @@ pub fn open_stage(state: &Arc<AppState>, caller: &Caller, ws_id: &str, run_id: &
         map_budget_chars: state.wish.config.map_budget_chars,
         materialize: kind != StageKind::Analyze,
         manifest,
+        release: frozen,
     };
     let stage = Stage::open(snap, &wish_id, run_id, &workdir, &opts)?;
     // the snapshot is fixed: the stage runs from here on (a cancel that came first stays)
@@ -216,7 +220,11 @@ pub fn open_stage(state: &Arc<AppState>, caller: &Caller, ws_id: &str, run_id: &
         payload["analysis"]["context_prompt"].as_str().unwrap_or("").to_string(),
         feedback.clone().unwrap_or_default(),
     ];
-    let stored = if kind == StageKind::Run { stored_macro(&stage) } else { None };
+    let stored = match &release {
+        Some(r) => r["body"]["source"].as_str().map(|s| (s.to_string(), r["body"]["payload"]["program"]["manifest"].clone())),
+        None if kind == StageKind::Run => stored_macro(&stage),
+        None => None,
+    };
     let st = Arc::new(StageState {
         runtime: state.wish.clone(),
         active: active.clone(),
@@ -228,6 +236,7 @@ pub fn open_stage(state: &Arc<AppState>, caller: &Caller, ws_id: &str, run_id: &
         collector: Mutex::new(Collector::default()),
         analysis: Mutex::new(None),
         feedback,
+        released: release.is_some(),
         stored,
         failure: Mutex::new(None),
         last_trial_error: Mutex::new(None),
@@ -297,6 +306,10 @@ async fn finish_stage(state: &Arc<AppState>, caller: &Caller, ws_id: &str, st: &
         let mut d = detail;
         d["progress"] = progress;
         d["progress"]["phase"] = json!("applying");
+        if run["params"]["trial"] == json!(true) {
+            d["progress"]["phase"] = json!("succeeded");
+            return ws.wish_run_set(&rid, Some("succeeded"), Some(&candidate), Some(&evidence), None, Some(&d));
+        }
         ws.wish_run_set(&rid, Some("validating"), Some(&candidate), Some(&evidence), None, Some(&d))?;
         let run = ws.wish_run(&c, &rid)?;
         super::commit_stage(ws, &c, &run, &log)
@@ -632,7 +645,11 @@ async fn stage_files(state: &Arc<AppState>, caller: &Caller, ws_id: &str, cand: 
 /// The stored macro, written into the stage for its run; refused (`NEEDS_CODING`) when it no longer fits its inputs.
 fn run_prepare(st: &Arc<StageState>) -> WsResult<(String, Value)> {
     let stage = st.stage.lock().unwrap();
-    super::ready(&stage.ctx(), &stage.wish.payload, STAGE_RUN)?;
+    if st.released {
+        super::macros::released_ready(&stage.ctx(), &stage.wish.payload)?;
+    } else {
+        super::ready(&stage.ctx(), &stage.wish.payload, STAGE_RUN)?;
+    }
     let (src, manifest) = st.stored.clone().ok_or_else(|| WsError::sub(Code::InvalidOperation, "NEEDS_CODING", "This wish has no macro this service can run: code it first"))?;
     write(&stage.workdir.join("program/main.js"), &src)?;
     *st.collector.lock().unwrap() = collector_for(&stage, Some(manifest.clone()))?;
@@ -649,6 +666,11 @@ fn judge_run(st: &Arc<StageState>, results: Option<&Value>, log: &str) -> WsResu
         // a refusal of the AI the macro called is the run's reason, as for any model call (§7.4)
         if let Some(c) = raw.get("error_code").and_then(Value::as_str).filter(|c| AI_REFUSALS.contains(c)) {
             return Err(WsError::sub(Code::DependencyUnavailable, ai_code(c), format!("The macro's AI call was refused: {}", e.lines().next().unwrap_or(""))).with_data(json!({ "program_log": log })));
+        }
+        if let Some(c) = raw.get("error_code").and_then(Value::as_str).and_then(|c| DEVICE_FAILURES.iter().copied().find(|k| *k == c)) {
+            let said = e.lines().next().unwrap_or("").trim_start_matches("Error: ");
+            let said = said.strip_prefix("aiws.runtime.").and_then(|rest| rest.split_once(": ")).map_or(said, |(_, rest)| rest);
+            return Err(WsError::sub(Code::DependencyUnavailable, c, said).with_data(json!({ "program_log": log })));
         }
         return Err(fail("PROGRAM_FAILED", format!("The macro threw an error: {}", e.lines().next().unwrap_or(""))));
     }
@@ -684,6 +706,11 @@ const AI_REFUSALS: &[&str] = &[
     "AI_UNSUPPORTED_OPERATION", "AI_POLICY_DENIED", "AI_UNAVAILABLE",
 ];
 
+const DEVICE_FAILURES: &[&str] = &[
+    "TARGET_OFFLINE", "TARGET_REVOKED", "TARGET_BUSY", "TARGET_REFUSED", "COMMAND_TIMED_OUT", "COMMAND_INTERRUPTED", "COMMAND_FAILED", "FILE_FAILED", "FILE_NOT_TEXT",
+    "FILE_TOO_LARGE", "RUN_HALTED", "OUTCOME_UNKNOWN",
+];
+
 /// A refusal's sub-code; one this service does not know is "no AI available", never a used-up quota.
 fn ai_code(c: &str) -> &'static str {
     AI_REFUSALS.iter().copied().find(|k| *k == c).unwrap_or("AI_UNAVAILABLE")
@@ -701,7 +728,10 @@ async fn run_tail(state: &Arc<AppState>, caller: &Caller, ws_id: &str, st: &Arc<
             return Err(WsError::sub(Code::InvalidOperation, "PROGRAM_FAILED", "The macro did not run"));
         };
         c.finished = Some(json!({ "summary": "Ran the macro (no model loop)" }));
-        let (cand, ev) = candidate_from(st, &stage, &c)?;
+        let (mut cand, ev) = candidate_from(st, &stage, &c)?;
+        if let Some(results) = cand["results"].as_array_mut() {
+            aiworkspace_store::wish::plan::guard_rows(&stage.ctx(), results)?;
+        }
         (cand, ev, log)
     };
     stage_files(state, caller, ws_id, &mut candidate).await?;
@@ -1037,6 +1067,10 @@ pub async fn drive_host(state: Arc<AppState>, caller: Caller, ws_id: String, run
     settle(&state, caller, &ws_id, &run_id, &st.active, res, log).await;
     state.wish.drop_hosted(&run_id);
     state.wish.unregister(&run_id);
+    if st.released {
+        let wish_id = st.stage.lock().unwrap().wish.entity_id.clone();
+        super::macros::pump(&state, &ws_id, &wish_id).await;
+    }
 }
 
 async fn host_finish(state: &Arc<AppState>, caller: &Caller, ws_id: &str, st: &Arc<StageState>) -> WsResult<()> {

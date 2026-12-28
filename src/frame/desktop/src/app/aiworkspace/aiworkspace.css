@@ -296,6 +296,8 @@
 :root[data-theme='dark'] .aiws-root .aiws-pill[data-tone='6'], .aiws-root .cp-theme-dark .aiws-pill[data-tone='6'] { background: #643a4f; }
 :root[data-theme='dark'] .aiws-root .aiws-pill[data-tone='7'], .aiws-root .cp-theme-dark .aiws-pill[data-tone='7'] { background: #6e3b35; }
 .aiws-root button.aiws-cell-annotate { border: none; background: none; padding: 0 2px; visibility: hidden; color: var(--cp-muted); }
+.aiws-td > .aiws-chip-derived { position: absolute; right: 4px; background: var(--cp-surface-opaque, var(--cp-surface)); visibility: hidden; }
+.aiws-td:hover > .aiws-chip-derived, .aiws-td:focus-within > .aiws-chip-derived, .aiws-td.is-picked > .aiws-chip-derived { visibility: visible; }
 .aiws-td:hover button.aiws-cell-annotate, .aiws-root button.aiws-cell-annotate:focus-visible { visibility: visible; }
 .aiws-root button.aiws-row-delete { width: 26px; height: 24px; padding: 0; border: none; background: none; color: var(--cp-muted); border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; opacity: 0; }
 .aiws-tr:hover button.aiws-row-delete, .aiws-root button.aiws-row-delete:focus-visible { opacity: 1; }

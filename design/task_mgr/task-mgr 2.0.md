@@ -719,8 +719,8 @@ pub struct TaskSchemaDefinition {
 `TASK_PRESENTATION_SYSTEM_NOTIFY` / `TaskSystemNotify`），表示这一版 schema 的 Task 要出现在
 creator 用户的系统通知里（Desktop 移动端状态栏的铃铛）：`progress` 运行中就显示进度、结束后显示
 结果，`completion` 只在结束后显示。它只影响展示，不改变执行语义；和 schema 的其它内容一样发布后
-不可变，所以给已有 schema 打开它要发布新的 `schema_version`（例如 `download/v1` 第 2 版，由
-control-panel 的 URL 下载执行）。“标记”放在 schema 而不是 Task 上：Task 没有可扩展的展示字段
+不可变，所以给已有 schema 打开它要发布新的 `schema_version`（例如 `download/v1` 第 2 版）。
+“标记”放在 schema 而不是 Task 上：Task 没有可扩展的展示字段
 （§15.8），而按 schema 过滤正好是现有 `list_tasks` 能做的查询。单个 Task 需要另行告知用户时，
 由 creator 发 System Notify。
 

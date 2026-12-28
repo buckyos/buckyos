@@ -652,7 +652,7 @@ buckyos aiws template export --workspace $WS --surfaces <画布 id> --id team-bo
 - `--data`：额外带上的数据实体；`--meta`：附加信息。
 - `--install`：同时存进你自己的控件库，`pkg_id` 是 `--name`。
 
-Desktop 的“新建工作区”会按主题展示模板卡片。工作区模板可用 `--meta '{"topic":"travel"}'` 进入“旅游”，用 `--meta '{"topic":"demo"}'` 进入“Demo”。所有可用的工作区模板都在“全部”中。Team Trip 从 0.1.11 起在包内声明“旅游”主题。未声明主题的旧包仍可在“全部”中找到。模板的 `category` 仍决定它能用于新建工作区还是添加画布。
+Desktop 的“新建工作区”会按主题展示模板卡片。工作区模板可用 `--meta '{"topic":"travel"}'` 进入“旅游”，用 `--meta '{"topic":"development"}'` 进入“开发”，用 `--meta '{"topic":"demo"}'` 进入“Demo”。所有可用的工作区模板都在“全部”中。Team Trip 从 0.1.11 起在包内声明“旅游”主题。预装的“vibe coding工作台”声明“开发”主题，其模板引用为 `vibe-coding.buckyos.bns.did#vibe-coding`。未声明主题的旧包仍可在“全部”中找到。模板的 `category` 仍决定它能用于新建工作区还是添加画布。
 
 导出结果是 `templates/<id>/`（`snapshot.json`、`objects/`、`chunks/`）加上清单里 `workspace_templates` 的一项，控件随包。装包本身不会创建工作区。使用：
 

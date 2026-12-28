@@ -32,7 +32,7 @@ flowchart LR
 | 层 | 回答的问题 | 主要实现 |
 | --- | --- | --- |
 | DID 与 DID 文档 | 这个主体是谁，它的公钥是什么，文档是谁签的 | buckyos-base 仓库的 `name-lib`（DID 与文档类型）、`name-client`（解析与验证） |
-| BNS | 名字归谁，名字下每类文档的当前版本是什么 | cyfs-gateway 仓库的 BNS 合约与 `bns-*` 组件；SN 的 BNS 代理 |
+| BNS | 名字归谁，名字下每类文档的当前版本是什么 | BNS 仓库的 BNS 合约与 `bns-*` 组件；SN 的 BNS 代理 |
 | rtcp | 连上的对端是否持有某台设备的私钥 | cyfs-gateway 仓库的 rtcp 实现 |
 
 ## DID：身份
@@ -191,7 +191,7 @@ flowchart LR
     SRV -- "/1.0/identifiers/" --> NC["name-client<br/>BnsProvider"]
 ```
 
-- 合约（cyfs-gateway 仓库 `src/apps/bns/`）是 EVM 上的 Solidity 实现，是 BNS 唯一的真相源。写操作都是签名的 EVM 交易，合约按交易签名者判断有没有权限，不相信调用者自报的身份。
+- 合约（BNS 仓库 `src/apps/bns/`）是 EVM 上的 Solidity 实现，是 BNS 唯一的真相源。写操作都是签名的 EVM 交易，合约按交易签名者判断有没有权限，不相信调用者自报的身份。
 - `bns-indexer` 监听合约事件，整理成 SQLite 里的读投影。投影可以从链上数据完整重建，不是权威状态。
 - `bns-server` 是读投影加交易转发：kRPC 接口 `/kapi/bns` 提供名字状态、authority key、文档、事件等只读查询，以及准备交易、转发已签名交易（`tx.submit_raw`）和查询交易状态的接口。它不持有私钥，也不解释交易内容。它同时提供 HTTP 解析接口 `/1.0/identifiers/`，只对 `did:bns` 作权威回答，也回答历史版本查询：`versionTime=T` 给出签发时间早于 `T` 的最近一版，`versionId` 按签发时间精确查一版；设备槽位的设备文档和 Zone 文档按同一时间点取，撤销线（所有者文档的 `valid_iat`、名字的 `min_document_iat`）以当前为准，被撤销的旧版本不会被选中。Zone 的解析器不保存历史，对这类查询返回 `501`，客户端转而问 BNS。msg-center 验证签名消息时先用签名设备当前的公钥，验不过、而当前文档又签发于消息之后，就取消息创建那一刻的设备文档，所以 OOD 重装、设备换了密钥以后，之前签的消息仍能验证；查不到历史版本时报暂时不可用，不拿当前公钥顶替。
 - `bns-client` 是 Rust 客户端；`name-client` 的 `BnsProvider` 通过 HTTP 解析接口读 BNS。
@@ -292,8 +292,8 @@ Zone 之间的系统服务调用也使用 rtcp。msg-center 和 HomeStation 经�
 - `src/frame/aicc/src/provider/builtin/zone_aicc.rs`：AICC 以另一个 Zone 的 AICC 为提供方时的跨 Zone 调用
 - `src/frame/agent-did-object-lib/`：DID Object 的调用与事件订阅库
 - `src/kernel/scheduler/src/zone_route_builder.rs`：Zone 内节点之间的 rtcp 路由
-- cyfs-gateway 仓库 `src/apps/bns/`：BNS 合约
-- cyfs-gateway 仓库 `src/components/bns-client/`、`bns-evm/`、`bns-indexer/`、`bns-server/`：BNS 客户端（含 SN 的 controller 策略）、EVM 交易、事件索引与读投影、kRPC 和 HTTP 解析服务
+- BNS 仓库 `src/apps/bns/`：BNS 合约
+- BNS 仓库 `src/components/bns-client/`、`bns-evm/`、`bns-indexer/`、`bns-server/`：BNS 客户端（含 SN 的 controller 策略）、EVM 交易、事件索引与读投影、kRPC 和 HTTP 解析服务
 - cyfs-gateway 仓库 `src/components/cyfs-sn/`：SN（账号、BNS 代理、DNS 解析、设备在线信息、中继分配）
 - cyfs-gateway 仓库 `src/components/cyfs-gateway-lib/src/rtcp/`：rtcp
 - buckyos-websdk 仓库 `cli/modules/provision.ts`：不经 SN 和 BNS 的本机开通

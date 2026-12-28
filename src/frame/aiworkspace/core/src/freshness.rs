@@ -323,7 +323,7 @@ fn wish_freshness(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) -> WsResult
                 results.push(json!({ "name": name, "type": ty, "entity_id": id, "approach": approach, "status": "unavailable", "reason": "missing" }));
                 continue;
             }
-            if ty == "table_columns" || ty == "control" {
+            if matches!(ty, "table_columns" | "table_rows" | "control") {
                 // derived columns live on an input table, a control on the canvas without a generation record:
                 // their record is the run's read set
                 let (mut st, ls, up) = record_freshness(ctx, access, &read_set, &mut visited.clone(), 0)?;
@@ -398,6 +398,7 @@ fn wish_freshness(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) -> WsResult
         "checks": last_run.and_then(|r| r.get("checks")).cloned().unwrap_or(Value::Null),
         "produced": produced,
         "wish": true,
+        "on_devices": e.payload.get("program").is_some_and(|p| crate::targets::has_targets(&p["manifest"])),
     }))
 }
 

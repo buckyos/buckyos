@@ -45,7 +45,7 @@ impl FsRuntimes {
 
     async fn lock(&self) -> Result<FileLock> {
         let path = self.layout.lock_path("runtimes")?;
-        for _ in 0..100 {
+        for _ in 0..1000 {
             if let Some(l) = FileLock::try_acquire(&path)? {
                 return Ok(l);
             }
@@ -266,9 +266,8 @@ impl FsRuntimes {
     }
 
     /// Reachability and what the machine is (platform, desktop, roots) of
-    /// one record; writes it when anything changed. Nothing installed on it
-    /// is looked for.
-    async fn check_record(&self, mut record: RuntimeRecord) -> Result<RuntimeRecord> {
+    /// one record. Nothing installed on it is looked for.
+    async fn examine(&self, mut record: RuntimeRecord) -> RuntimeRecord {
         let identity = |r: &RuntimeRecord| {
             (r.availability, r.last_error.clone(), r.grant.clone(), r.caps.clone(), r.connector.clone())
         };
@@ -281,8 +280,7 @@ impl FsRuntimes {
             record.revision += 1;
             record.updated_at_ms = crate::now_ms();
         }
-        self.write(&record)?;
-        Ok(record)
+        record
     }
 }
 
@@ -335,8 +333,7 @@ impl RuntimeRegistry for FsRuntimes {
             record
         };
         // Checked at once (R-C2): the record says whether it answers.
-        let _lock = self.lock().await?;
-        self.check_record(record).await
+        self.check(&record.runtime_id).await
     }
 
     async fn update(&self, runtime_id: &str, req: &RuntimeUpdate, _who: &str) -> Result<RuntimeRecord> {
@@ -367,9 +364,20 @@ impl RuntimeRegistry for FsRuntimes {
     }
 
     async fn check(&self, runtime_id: &str) -> Result<RuntimeRecord> {
-        let _lock = self.lock().await?;
-        let record = self.require(canonical_runtime(runtime_id))?;
-        self.check_record(record).await
+        let id = canonical_runtime(runtime_id);
+        for _ in 0..3 {
+            let before = self.require(id)?;
+            let revision = before.revision;
+            let found = self.examine(before).await;
+            let _lock = self.lock().await?;
+            let record = self.require(id)?;
+            if record.revision == revision {
+                let record = RuntimeRecord { usage: record.usage, ..found };
+                self.write(&record)?;
+                return Ok(record);
+            }
+        }
+        self.require(id)
     }
 
     async fn check_commands(&self, runtime_id: &str, commands: &[String], full: bool) -> Result<ToolsCheck> {
@@ -480,7 +488,9 @@ impl RuntimeRegistry for FsRuntimes {
                             r.grant = req.grant.clone();
                             r.caps = RuntimeCaps::default();
                         }
-                        r.name = req.name.clone();
+                        if reconnected || req.name != req.runtime_id {
+                            r.name = req.name.clone();
+                        }
                         r.desc = req.desc.clone();
                     }
                     self.observe(&mut r);

@@ -102,6 +102,8 @@ export interface OODGroupParams {
   sn_base_host: string;
   /** false: the node runs no containers (BuckyOS Desktop Lite edition). */
   support_container?: boolean;
+  /** true: AICC starts with the SN as its AI Provider, as a Zone activated through an SN does. */
+  llm_router?: boolean;
   bns_host: string;
   web3_bridge: string;
   trust_did: string[];
@@ -173,6 +175,7 @@ export const OOD_GROUPS: Record<string, OODGroupParams> = {
     netid: "lan",
     rtcp_port: 2980,
     sn_base_host: "devtests.org",
+    llm_router: true,
     bns_host: "bns.devtests.org",
     web3_bridge: "web3.devtests.org",
     trust_did: DEFAULT_TRUST_DID,

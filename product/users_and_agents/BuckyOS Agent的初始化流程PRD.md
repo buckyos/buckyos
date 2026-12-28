@@ -979,12 +979,13 @@ p, agent, obj://config/users/{user}/agents/{agent}/profile,read|write,allow
 **删除**（`agent.delete`，以及第 3 步之前的 `agent.create.cancel`）
 
 按以下顺序执行：
-1. 把 `install_record` 改为 `Removed`，删除 `spec`、`key`、`settings`、`profile`、`info`。
+1. 把 `install_record` 改为 `Removed`，删除 `spec`、`key`、`profile`、`info`；`settings` 只留下运行时的选择（`runtimes`、`default_runtime_id`），其余内容（通道凭据、同步口令等）在这一步清掉。没有容器的产品靠运行时的选择给构造的 App 定节点，App 还在时删掉它，调度每一轮都会失败。
 2. 刷新 RBAC。
 3. 调用 msg-center 的 `reload_settings`。
 4. 卸载构造的 App：先删 AgentSpec，`uninstall_app` 的 `ensure_runtime_has_no_agent_bindings` 检查才会通过。
-5. 删除 `install_record`。
+5. 删除 `settings` 和 `install_record`。
 
+- 取消时安装任务可能正在进行，也可能刚提交、还没写进 `install_record`。两种情况都要等它结束再卸载，否则会留下没有主人的 App。
 - 卸载会保留 `Deleted` 状态的 AppSpec、Registry 分配和数据目录。同名重建会复用同一个 AppDID、主机名和数据目录，由 B.7 的 AgentRoot 身份保护保证新 Agent 不继承旧数据（AC-47）。
 - 删除与卸载之间，OpenDAN 处于“没有绑定 Agent”的状态，按 B.7 持续等待，不会反复重启。
 

@@ -61,6 +61,11 @@ export interface MessageHubContext {
 
 export type GroupMemberState = 'invited' | 'pending_admin_approval' | 'active' | 'left' | 'removed' | 'rejected' | 'expired' | 'revoked'
 
+export interface GroupInviteAction {
+  open: () => void
+  pending: boolean
+}
+
 export interface GroupMember {
   did: string
   role: GroupRole

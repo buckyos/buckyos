@@ -208,6 +208,9 @@ Deno.test("seed materialization validates owner passwords and preserves the devi
       const claims = (jwt: string) => JSON.parse(atob(jwt.split('.')[1].replaceAll('-', '+').replaceAll('_', '/')));
       const boot = claims(saved.boot_config_jwt);
       const zone = claims(saved.zone_document_jwt);
+      if ((saved.enabled_features.llm_router === true) !== (group === "alice.ood1")) {
+        throw new Error(`${group}: only alice starts with the SN as its AI Provider`);
+      }
       const device = claims(saved.device_doc_jwt);
       if (!device.ddns_sn_url) throw new Error(`missing DDNS endpoint for ${group}`);
       if (params.netid === "wan_dyn") {

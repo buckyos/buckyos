@@ -41,6 +41,8 @@ Beta2.2 仍在持续完善。服务或界面的存在并不代表所有规划能
 
 开发 Windows 版时，官方推荐在 Windows 上构建和调试。日常使用 Linux 的贡献者也可以[交叉编译 Windows x64 Lite 开发包](sdk/zh_CN/dev-windows-cross-build.md)，只在测试时使用 Windows 虚拟机。
 
+要在 Linux 构建机上生成节点程序、Docker 镜像、安装包或 Windows 开发包，见[在 Linux 上构建 BuckyOS 全部产物](sdk/zh_CN/dev-linux-build.md)。构建机可以不安装或启动 BuckyOS。
+
 下面是在 macOS 或 Linux 上得到一个本地开发 Zone 的最短路径。依赖要求、Windows、其他配置组以及每一步做了什么，见[搭建开发环境](sdk/zh_CN/dev-environment.md)。
 
 ```bash

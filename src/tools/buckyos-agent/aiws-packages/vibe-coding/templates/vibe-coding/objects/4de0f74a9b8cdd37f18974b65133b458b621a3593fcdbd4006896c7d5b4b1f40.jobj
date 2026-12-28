@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"alias","width":95},{"field_id":"url","width":340},{"field_id":"base","width":118},{"field_id":"primary","width":90},{"field_id":"sample","width":70}],"source_ref":{"entity_id":"repos-data","version":{"mode":"live_head"}},"title":"GitHub 仓库","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

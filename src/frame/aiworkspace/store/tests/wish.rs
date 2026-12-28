@@ -35,7 +35,7 @@ fn opts(kind: StageKind) -> StageOptions {
         controls: json!({ "controls": [] }),
         map_budget_chars: 16_000,
         materialize: kind != StageKind::Analyze,
-        manifest: None,
+        manifest: None, release: None,
     }
 }
 
@@ -362,7 +362,7 @@ fn code_collect_plan_apply_then_run_the_macro() {
     assert_eq!(candidate["model_judgment"], json!(["monthly", "commentary"]));
     drop(st);
     // preview → apply: the trial run is the first run, the macro is written with its results
-    let plan = ws.wish_plan(&alice(), &PlanRequest { run_id: &e1, candidate: &candidate, location: &json!({ "cell_id": "blk-wish" }) }).unwrap();
+    let plan = ws.wish_plan(&alice(), &PlanRequest { run_id: &e1, candidate: &candidate, location: &json!({ "cell_id": "blk-wish" }), release: None, overwrite_rows: false }).unwrap();
     assert!(plan.ready, "{}", plan.summary);
     let results = plan.summary["results"].as_array().unwrap();
     assert_eq!(results.iter().map(|r| r["action"].as_str().unwrap()).collect::<Vec<_>>(), ["create", "create"]);
@@ -429,7 +429,7 @@ fn code_collect_plan_apply_then_run_the_macro() {
     let cand2 = build_candidate(&mut ws, &c2, &st2, &p2, "run");
     assert!(cand2["program"].is_null(), "running never writes the macro");
     drop(st2);
-    let plan2 = ws.wish_plan(&alice(), &PlanRequest { run_id: &p2, candidate: &cand2, location: &json!({}) }).unwrap();
+    let plan2 = ws.wish_plan(&alice(), &PlanRequest { run_id: &p2, candidate: &cand2, location: &json!({}), release: None, overwrite_rows: false }).unwrap();
     assert!(plan2.ready, "{}", plan2.summary);
     assert_eq!(plan2.summary["program"], Value::Null);
     let rec_ids_before: Vec<String> = ids(&ws, &monthly);
@@ -468,7 +468,7 @@ fn code_collect_plan_apply_then_run_the_macro() {
     c3.program = Some(program_output(&c3, &out, SOURCE, "").unwrap());
     let cand3 = build_candidate(&mut ws, &c3, &st3, &p3, "run");
     drop(st3);
-    let plan3 = ws.wish_plan(&alice(), &PlanRequest { run_id: &p3, candidate: &cand3, location: &json!({}) }).unwrap();
+    let plan3 = ws.wish_plan(&alice(), &PlanRequest { run_id: &p3, candidate: &cand3, location: &json!({}), release: None, overwrite_rows: false }).unwrap();
     assert!(plan3.ready && plan3.summary["destructive"] == json!(true), "{}", plan3.summary);
     assert_eq!(plan3.warnings, [json!({ "code": "overwrote_manual", "name": "monthly" }), json!({ "code": "deleted_rows", "name": "monthly", "count": 1 })], "{:?}", plan3.warnings);
     apply(&mut ws, &p3, &plan3);
@@ -476,7 +476,7 @@ fn code_collect_plan_apply_then_run_the_macro() {
     assert_eq!(view_months(&ws, &table_cell), ["2026-09-01", "2026-08-01", "2026-07-01"], "the user's sort stays");
     assert_eq!(ids(&ws, &monthly).len(), 3);
     // the stale preview of an older run cannot be applied: the wish's last run moved on
-    let again = ws.wish_plan(&alice(), &PlanRequest { run_id: &p2, candidate: &cand2, location: &json!({}) }).unwrap();
+    let again = ws.wish_plan(&alice(), &PlanRequest { run_id: &p2, candidate: &cand2, location: &json!({}), release: None, overwrite_rows: false }).unwrap();
     assert!(!again.ready && again.summary["problems"].to_string().contains("another set of results"));
 }
 
@@ -516,7 +516,7 @@ fn derived_columns_are_owned_and_do_not_stale_themselves() {
         assert!(program_output(&c, &own, "src", "").is_err());
         let cand = build_candidate(ws, &c, &st, run, "code");
         drop(st);
-        ws.wish_plan(&alice(), &PlanRequest { run_id: run, candidate: &cand, location: &json!({}) }).unwrap()
+        ws.wish_plan(&alice(), &PlanRequest { run_id: run, candidate: &cand, location: &json!({}), release: None, overwrite_rows: false }).unwrap()
     };
     let plan = run(&mut ws, "run-c1");
     assert!(plan.ready, "{}", plan.summary);
@@ -879,7 +879,7 @@ fn html_code_is_fixed_when_coding() {
     c.program = Some(run);
     let cand = build_candidate(&mut ws, &c, &st, &e1, "code");
     drop(st);
-    let plan = ws.wish_plan(&alice(), &PlanRequest { run_id: &e1, candidate: &cand, location: &json!({}) }).unwrap();
+    let plan = ws.wish_plan(&alice(), &PlanRequest { run_id: &e1, candidate: &cand, location: &json!({}), release: None, overwrite_rows: false }).unwrap();
     assert!(plan.ready, "{}", plan.summary);
     apply(&mut ws, &e1, &plan);
     let (html, version) = def_html(&ws);
@@ -901,7 +901,7 @@ fn html_code_is_fixed_when_coding() {
     };
     let (r2, cand2, changed) = run_with(&mut ws, "render(1)", &[("2026-07-01", 2.0, 1), ("2026-08-01", 3.0, 1)]);
     assert!(changed.is_empty());
-    let plan2 = ws.wish_plan(&alice(), &PlanRequest { run_id: &r2, candidate: &cand2, location: &json!({}) }).unwrap();
+    let plan2 = ws.wish_plan(&alice(), &PlanRequest { run_id: &r2, candidate: &cand2, location: &json!({}), release: None, overwrite_rows: false }).unwrap();
     assert!(plan2.ready, "{}", plan2.summary);
     let def_id = bindings(&ws)["page"]["entity_id"].as_str().unwrap().to_string();
     // its dependency record is re-recorded (`entity.set_derived`); its keys, the code among them, are not written
@@ -914,7 +914,7 @@ fn html_code_is_fixed_when_coding() {
     // other code: caught (MACRO_CODE_CHANGED), and even a plan made from it leaves the definition alone
     let (r3, cand3, changed) = run_with(&mut ws, "render(2)", &[("2026-07-01", 2.0, 1)]);
     assert_eq!(changed, ["page"]);
-    let plan3 = ws.wish_plan(&alice(), &PlanRequest { run_id: &r3, candidate: &cand3, location: &json!({}) }).unwrap();
+    let plan3 = ws.wish_plan(&alice(), &PlanRequest { run_id: &r3, candidate: &cand3, location: &json!({}), release: None, overwrite_rows: false }).unwrap();
     assert!(!writes_def(&plan3.operations), "running never rewrites the code: {:?}", plan3.operations);
 }
 
@@ -946,7 +946,7 @@ fn a_run_may_replace_every_block_of_a_text_result() {
         c.program = Some(program_output(&c, &out, SOURCE, "").unwrap());
         let cand = build_candidate(ws, &c, &st, &r, kind.as_str());
         drop(st);
-        let plan = ws.wish_plan(&alice(), &PlanRequest { run_id: &r, candidate: &cand, location: &json!({}) }).unwrap();
+        let plan = ws.wish_plan(&alice(), &PlanRequest { run_id: &r, candidate: &cand, location: &json!({}), release: None, overwrite_rows: false }).unwrap();
         assert!(plan.ready, "{}", plan.summary);
         apply(ws, &r, &plan);
     };
@@ -987,7 +987,7 @@ fn a_run_reads_the_fields_its_view_filters_on() {
     c.program = Some(program_output(&c, &out, SOURCE, "").unwrap());
     let cand = build_candidate(&mut ws, &c, &st, &run, "run");
     drop(st);
-    let plan = ws.wish_plan(&alice(), &PlanRequest { run_id: &run, candidate: &cand, location: &json!({}) }).unwrap();
+    let plan = ws.wish_plan(&alice(), &PlanRequest { run_id: &run, candidate: &cand, location: &json!({}), release: None, overwrite_rows: false }).unwrap();
     assert!(plan.ready, "{}", plan.summary);
     apply(&mut ws, &run, &plan);
     assert_eq!(ws.freshness(&alice(), &["wish-q3".into()]).unwrap()["items"][0]["status"], "current");

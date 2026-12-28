@@ -650,7 +650,7 @@ fn kernel_wish_stage() {
     for (name, kind) in [("analysis", StageKind::Analyze), ("coding", StageKind::Code)] {
         let dir = tempfile::tempdir().unwrap();
         let o = StageOptions { kind, location: Value::Null, request: json!({}), catalog: json!([]), controls: json!({ "controls": [] }), map_budget_chars: 16_000,
-                               materialize: kind != StageKind::Analyze, manifest: None };
+                               materialize: kind != StageKind::Analyze, manifest: None, release: None };
         let before = rss_mb();
         let t = Instant::now();
         Stage::open(ws.wish_snapshot(&alice()).unwrap(), "wish", "run", &dir.path().join("run"), &o).unwrap();

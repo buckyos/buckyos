@@ -1,0 +1,13 @@
+{"record_id":"audit","values":{"prompt":"审查 {{PR}}《{{需求}}》从 {{分支}} 到 {{目标分支}} 的改动。检查正确性、改动范围、回归风险和测试覆盖，结论写清文件和行。","title":"执行 Review"}}
+{"record_id":"develop","values":{"prompt":"把《{{需求}}》拆成开发任务。每项只改一个仓库、用一个分支，写明开发环境和可以运行的验证方法。","title":"开始开发"}}
+{"record_id":"draft","values":{"prompt":"把下面的便签和 Issue 按用户目标归纳成需求。同一目标合并，保留每条来源，写清验收条件，拿不准的列为待决问题。","title":"整理意图"}}
+{"record_id":"gh-status","values":{"title":"检查 OOD1 GitHub CLI"}}
+{"record_id":"plan","values":{"prompt":"根据补充意图修订《{{需求}}》，列出有变化的验收标准和边界条件，不要删掉仍然有效的内容。","title":"更新需求"}}
+{"record_id":"pr","values":{"title":"创建主 Issue 和 PR"}}
+{"record_id":"return","values":{"title":"发送审查意见"}}
+{"record_id":"scan-pr","values":{"title":"扫描 PR"}}
+{"record_id":"start","values":{"title":"批准开发计划"}}
+{"record_id":"step","values":{"prompt":"实现《{{需求}}》中的「{{任务}}」。\n仅修改 {{仓库}}，在分支 {{分支}} 上工作，目标分支是 {{目标分支}}。\n在 {{开发环境}} 上检查现有实现，补齐回归测试。验证方法：{{验证方法}}。\n完成后汇报变更与验证结果。","title":"执行下一项"}}
+{"record_id":"sync","values":{"title":"同步 Issue"}}
+{"record_id":"test","values":{"title":"运行发布测试"}}
+{"record_id":"verify","values":{"title":"运行 DV"}}

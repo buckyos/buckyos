@@ -105,7 +105,7 @@ const ndn = sdkNdn as unknown as {
   sha256Bytes(d: Uint8Array): Uint8Array;
   ChunkId: { fromMix256Result(len: number, hash: Uint8Array): { toString(): string } };
   SimpleChunkList: new () => { appendChunk(id: unknown): void; genObjId(): [{ toString(): string }, string] };
-  FileObject: new (name: string, size: number, content: string) => { genObjId(): [{ toString(): string }, string] };
+  FileObject: new (name: string, size: number, content: string) => { meta: Record<string, unknown>; genObjId(): [{ toString(): string }, string] };
 };
 
 async function writeChunk(piece: Uint8Array): Promise<unknown> {
@@ -126,7 +126,10 @@ const key = `uploads/ndn-dv-${stamp}/movie.mp4`;
 const list = new ndn.SimpleChunkList();
 for (let at = 0; at < movie.length; at += CHUNK) list.appendChunk(await writeChunk(movie.subarray(at, Math.min(at + CHUNK, movie.length))));
 const [listId, listBody] = list.genObjId();
-const [fileObjId, fileBody] = new ndn.FileObject("movie.mp4", movie.length, listId.toString()).genObjId();
+const file = new ndn.FileObject("movie.mp4", movie.length, listId.toString());
+// HomeStation takes the media type of an attachment from the object itself.
+file.meta.mime = "video/mp4";
+const [fileObjId, fileBody] = file.genObjId();
 const fileId = fileObjId.toString();
 const finalized = await fetch(`${ZONE}/ndm/v1/import/finalize`, {
   method: "POST",
@@ -217,7 +220,7 @@ if (STANDALONE) {
     return new TextDecoder().decode(r!.stdout);
   };
   assert((await status()) === "404", "not public yet");
-  await hs.call("object.register", { objId: fileId, metadata: { mime: "video/mp4" }, key });
+  await hs.call("object.register", { objId: fileId, key });
   const attachments = [{ id: "movie", kind: "video", name: "movie.mp4", status: "uploaded", object: fileId }];
   const task = await hs.call("publish.create", { key: `ndn-dv-${stamp}`, input: { text: "ndn dv", attachments, audience: { kind: "public" } } });
   const entry = task.entry as string;

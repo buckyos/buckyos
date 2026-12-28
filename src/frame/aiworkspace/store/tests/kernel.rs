@@ -520,7 +520,7 @@ fn layout(conn: &rusqlite::Connection) -> Vec<(String, String)> {
 /// opening one never adds to it.
 #[test]
 fn a_new_workspace_has_its_whole_layout_from_creation() {
-    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL};
+    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL, MACRO_DDL};
     let env = env();
     let id = env.svc.create_workspace(&alice(), "t", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
     let dir = env.svc.workspace(&id).unwrap().lock().unwrap().dir.clone();
@@ -533,7 +533,7 @@ fn a_new_workspace_has_its_whole_layout_from_creation() {
     let doc = rusqlite::Connection::open(dir.join("doc.sqlite")).unwrap();
     let local = rusqlite::Connection::open(dir.join("local.sqlite")).unwrap();
     assert_eq!(layout(&doc), reference(DOC_DDL));
-    assert_eq!(layout(&local), reference(LOCAL_DDL));
+    assert_eq!(layout(&local), reference(&format!("{LOCAL_DDL}{MACRO_DDL}")));
     let names = |conn: &rusqlite::Connection| layout(conn).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     assert!(names(&doc).contains(&"table_records_created".to_string()));
     assert!(names(&local).contains(&"registered_entries".to_string()) && names(&local).contains(&"entry_acceptances".to_string()));

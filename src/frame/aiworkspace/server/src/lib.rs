@@ -221,6 +221,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             // a stage left by an executor that went away (余下任务 D2)
             let st = state.clone();
             let _ = tokio::task::spawn_blocking(move || wish::release_lapsed(&st)).await;
+            wish::macros::tick(&state).await;
             if ticks % 5 == 1 {
                 // Sources on a schedule (D24)
                 let st = state.clone();
@@ -529,6 +530,15 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
         match ws {
             Some(ws) => wish::exec::tool(&state, caller.as_ref().expect("authenticated above"), &ws, &params).await,
             None => Err(WsError::invalid_op("workspace_id required")),
+        }
+    } else if method.starts_with("macro.") {
+        wish::macros::handle(&state, &method, &params, caller.as_ref().expect("authenticated above")).await
+    } else if method == "proc.resume" || method == "proc.retry_write" {
+        let c = caller.as_ref().expect("authenticated above");
+        match (params.get("workspace_id").and_then(Value::as_str), params.get("run_id").and_then(Value::as_str)) {
+            (Some(ws), Some(run)) if method == "proc.resume" => wish::macros::resume(&state, c, ws, run).await,
+            (Some(ws), Some(run)) => wish::macros::retry_write(&state, c, ws, run, params["overwrite"] == true).await,
+            _ => Err(WsError::invalid_op("workspace_id and run_id required")),
         }
     } else if method == "doc.wait_changes" {
         wait_changes(&state, &params, caller.as_ref().expect("authenticated above")).await
@@ -859,6 +869,7 @@ fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller, ses
         "proc.report" => wish::exec::report(state, caller, ws_id()?, p)?,
         "proc.program" => wish::exec::program(state, caller, ws_id()?, p)?,
         "proc.files" => wish::exec::files(state, caller, ws_id()?, p)?,
+        "proc.step" => wish::macros::step(state, caller, ws_id()?, p)?,
         "lock.acquire" => state.with_ws(ws_id()?, |ws| ws.lock_acquire(caller, &strings(p, "entity_ids")?, s(p, "session_id")?))?,
         "lock.renew" => state.with_ws(ws_id()?, |ws| ws.lock_renew(caller, &strings(p, "lock_ids")?))?,
         "lock.release" => state.with_ws(ws_id()?, |ws| ws.lock_release(caller, &strings(p, "lock_ids")?))?,
@@ -891,7 +902,7 @@ fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller, ses
 }
 
 /// Methods a run token may call: the run's own lifecycle and reads of the Workspace it runs in.
-const RUN_TOKEN_METHODS: &[&str] = &["proc.get", "proc.heartbeat", "proc.report", "proc.tool", "proc.program", "proc.files", "proc.list", "ws.get_info", "doc.read", "doc.query", "doc.resolve", "doc.outline", "doc.list"];
+const RUN_TOKEN_METHODS: &[&str] = &["proc.get", "proc.heartbeat", "proc.report", "proc.tool", "proc.program", "proc.files", "proc.step", "proc.list", "ws.get_info", "doc.read", "doc.query", "doc.resolve", "doc.outline", "doc.list"];
 
 enum TokenRefusal {
     Invalid(String),

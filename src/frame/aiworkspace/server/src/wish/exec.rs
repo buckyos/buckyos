@@ -17,6 +17,7 @@ use std::sync::Arc;
 pub enum Mode {
     Local,
     Hosted,
+    Delegated,
 }
 
 impl Mode {
@@ -24,6 +25,7 @@ impl Mode {
         match s {
             "local" => Some(Mode::Local),
             "hosted" => Some(Mode::Hosted),
+            "delegated" => Some(Mode::Delegated),
             _ => None,
         }
     }
@@ -31,12 +33,13 @@ impl Mode {
         match self {
             Mode::Local => "local",
             Mode::Hosted => "hosted",
+            Mode::Delegated => "delegated",
         }
     }
 }
 
 /// A run's context lasts this long: an attempt reporting after it is refused.
-const CONTEXT_TTL_MS: i64 = 24 * 3_600_000;
+pub(super) const CONTEXT_TTL_MS: i64 = 24 * 3_600_000;
 
 /// The Agent a hosted run is handed to (2026-11-16): one of the starter's own — `requested` (its DID or AgentId), or the
 /// only one the starter has. Only an account has Agents. `(AgentId, DID)`.
@@ -74,7 +77,7 @@ pub fn execution_context(ws: &Workspace, caller: &Caller, wish_id: &str, payload
     }
     let (executor, compute) = match mode {
         Mode::Local => (json!({ "kind": "browser", "principal": caller.principal }), json!({ "principal": caller.principal, "kind": "browser" })),
-        Mode::Hosted => {
+        Mode::Hosted | Mode::Delegated => {
             let (agent, did) = agent.ok_or_else(|| missing("no Agent to execute it"))?;
             (json!({ "kind": "agent", "principal": agent, "did": did, "owner": caller.principal }), json!({ "principal": caller.principal, "kind": "agent" }))
         }
@@ -144,9 +147,20 @@ pub fn claim(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> 
     if program == super::PROGRAM_XLLM {
         // the run's own principal opens the stage: what the executor may read is what the trigger may
         let run = state.with_ws(ws_id, |ws| ws.wish_run(caller, run_id))?;
+        if super::macros::is_delegated(&run) && !run["detail"]["cancel"].is_null() {
+            let mut stage = json!({ "cancel": true });
+            super::macros::claimed(state, ws_id, &run, &mut stage)?;
+            claimed["stage"] = stage;
+            return Ok(claimed);
+        }
         let as_run = tokio::runtime::Handle::current().block_on(super::delegated(state, ws_id, &run));
         match stages::host_open(state, &as_run, ws_id, run_id) {
-            Ok(stage) => claimed["stage"] = stage,
+            Ok(mut stage) => {
+                if super::macros::is_delegated(&run) {
+                    super::macros::claimed(state, ws_id, &run, &mut stage)?;
+                }
+                claimed["stage"] = stage
+            }
             Err(e) => {
                 let _ = state.with_ws(ws_id, |ws| ws.wish_run_fail(run_id, &e.to_json(), None));
                 return Err(e);
@@ -163,7 +177,8 @@ fn hosted_stage(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) 
     state.with_ws(ws_id, |ws| {
         let run = ws.wish_run(caller, &run_id)?;
         check_executor(caller, &run)?;
-        ws.wish_run_check_attempt(&run, attempt)
+        ws.wish_run_check_attempt(&run, attempt)?;
+        super::macros::stage_open(ws, &state.wish, &run)
     })?;
     let st = state.wish.hosted(&run_id).ok_or_else(|| WsError::invalid_op("the run has no open stage: claim it first"))?;
     Ok((st, run_id, attempt))
@@ -202,11 +217,15 @@ pub fn files(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> 
 pub fn heartbeat(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> WsResult<Value> {
     let run_id = p.get("run_id").and_then(Value::as_str).ok_or_else(|| WsError::invalid_op("run_id required"))?;
     let attempt = p.get("attempt").and_then(Value::as_u64).ok_or_else(|| WsError::invalid_op("attempt required"))?;
-    let v = state.with_ws(ws_id, |ws| {
+    let (run, mut v) = state.with_ws(ws_id, |ws| {
         let run = ws.wish_run(caller, run_id)?;
         check_executor(caller, &run)?;
-        ws.wish_run_heartbeat(run_id, attempt, p.get("progress"))
+        ws.wish_run_check_attempt(&run, attempt)?;
+        super::macros::stage_open(ws, &state.wish, &run)?;
+        let v = ws.wish_run_heartbeat(run_id, attempt, p.get("progress").filter(|_| run["detail"]["cancel"].is_null()))?;
+        Ok((run, v))
     })?;
+    super::macros::heartbeat(state, ws_id, &run, &mut v)?;
     note_progress(state, run_id, p.get("progress"));
     Ok(v)
 }
@@ -237,6 +256,29 @@ pub fn report(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) ->
     let attempt = p.get("attempt").and_then(Value::as_u64).ok_or_else(|| WsError::invalid_op("attempt required"))?;
     if p.get("results").is_some() {
         return Err(WsError::invalid_op("results come from the macro: hand in its run with proc.program, then report finished"));
+    }
+    if p["cancelled"] == json!(true) || p["interrupted"] == json!(true) {
+        let run = state.with_ws(ws_id, |ws| {
+            let run = ws.wish_run(caller, &run_id)?;
+            check_executor(caller, &run)?;
+            ws.wish_run_check_attempt(&run, attempt)?;
+            if !super::macros::is_delegated(&run) || run["state"] != json!("running") {
+                return Err(WsError::invalid_op("only a running delegated run is reported cancelled or interrupted"));
+            }
+            Ok(run)
+        })?;
+        if p["cancelled"] == json!(true) {
+            super::macros::cancelled(state, ws_id, &run)?;
+        } else {
+            super::macros::interrupted(state, ws_id, &run, &p["error"])?;
+        }
+        state.wish.drop_hosted(&run_id);
+        state.wish.unregister(&run_id);
+        super::macros::after(state, ws_id, run["params"]["wish_id"].as_str().unwrap_or(""));
+        return Ok(json!({ "ok": true, "run_id": run_id }));
+    }
+    if p.get("finished") == Some(&json!(true)) {
+        hosted_stage(state, caller, ws_id, p)?;
     }
     let has_analysis = p.get("analysis").is_some_and(Value::is_object);
     let usage = p.get("usage").filter(|u| u.is_object()).map(|u| {
@@ -300,6 +342,10 @@ pub fn report(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) ->
     } else if p.get("error").is_some_and(|e| !e.is_null()) {
         state.wish.drop_hosted(&run_id);
         state.wish.unregister(&run_id);
+        let run = state.with_ws(ws_id, |ws| ws.wish_run(caller, &run_id))?;
+        if super::macros::is_delegated(&run) {
+            super::macros::after(state, ws_id, run["params"]["wish_id"].as_str().unwrap_or(""));
+        }
     } else {
         note_progress(state, &run_id, p.get("progress"));
     }
@@ -320,7 +366,7 @@ fn merge_exec_field(old: &Value, mut patch: Value) -> Value {
 
 /// Only the run's executor speaks for it: the run token's holder, or a session of the run's own
 /// principal (the browser that started a local run) or of the Agent a hosted run was handed to.
-fn check_executor(caller: &Caller, run: &Value) -> WsResult<()> {
+pub(super) fn check_executor(caller: &Caller, run: &Value) -> WsResult<()> {
     if caller.kind.as_deref() == Some("run") {
         if caller.run_scope.as_deref() != run["run_id"].as_str() {
             return Err(WsError::denied("this run token belongs to another run"));
@@ -329,7 +375,7 @@ fn check_executor(caller: &Caller, run: &Value) -> WsResult<()> {
     }
     // the executor the context names, as `proc.claim` judged it (an Agent named by its AgentId signs in with its DID)
     let named = run["detail"]["context"]["executor"]["principal"].as_str().unwrap_or("");
-    if run["principal"] == json!(caller.principal) || is_executor(caller, named) {
+    if is_executor(caller, named) || run["principal"] == json!(caller.principal) && !super::macros::is_delegated(run) {
         return Ok(());
     }
     Err(WsError::denied("only the run's executor reports on it"))

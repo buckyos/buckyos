@@ -106,7 +106,7 @@ fn builtin_catalog_has_no_duplicate_ids() {
 }
 
 #[test]
-fn download_notify_revision_is_the_latest_and_marked() {
+fn download_server_revision_is_the_latest_and_marked() {
     let schemas = builtin_task_schemas();
     let downloads: Vec<&TaskSchemaDefinition> = schemas
         .iter()
@@ -116,7 +116,7 @@ fn download_notify_revision_is_the_latest_and_marked() {
         .iter()
         .max_by_key(|schema| schema.schema_version)
         .unwrap();
-    assert_eq!(latest.schema_version, DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION);
+    assert_eq!(latest.schema_version, DOWNLOAD_TASK_SCHEMA_SERVER_VERSION);
     assert_eq!(latest.system_notify(), Some(TaskSystemNotify::Progress));
     assert!(latest.user_creatable);
     let first = downloads
