@@ -96,6 +96,15 @@ export class GitHub {
     return r.out.trim()
   }
 
+  refused(repo) {
+    if (!this.config.github.allow.includes(repo)) throw Error(repo + ' is not in github.allow')
+    const invalid = { issues: {}, pulls: {}, 'git/refs': { ref: 'refs/heads/none', sha: '0'.repeat(40) }, 'actions/workflows/none.yml/dispatches': {} }
+    return Object.entries(invalid).filter(([path, body]) => {
+      const r = this.run(['api', '--method', 'POST', 'repos/' + repo + '/' + path, '--input', '-'], { input: JSON.stringify(body) })
+      return !/HTTP (422|404)/.test(r.err)
+    }).map(([path]) => path)
+  }
+
   git(cwd, args) {
     const r = command(['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', ...args], { cwd, env: this.env, timeout: 600_000 })
     if (!r.ok) throw Error('git ' + args[0] + ': ' + r.err.trim())

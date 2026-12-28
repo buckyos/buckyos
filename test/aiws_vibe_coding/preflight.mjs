@@ -77,6 +77,8 @@ for (const alias of ['app', 'sdk'])
     const repo = repoPath(config, alias)
     const info = gh.json(['repo', 'view', repo, '--json', 'nameWithOwner,viewerPermission,hasIssuesEnabled'])
     if (!info.hasIssuesEnabled) throw Error('Issues are switched off')
+    const refused = config.rehearsal ? [] : gh.refused(repo)
+    if (refused.length) throw Error('the login of the test account may not write ' + refused.join(', ') + ': give it Contents, Issues, Pull requests and Actions of this repository')
     return info.viewerPermission + '  ' + config.github.repos[alias].base + ' ' + gh.read(['api', 'repos/' + repo + '/git/ref/heads/' + config.github.repos[alias].base, '--jq', '.object.sha'])
   })
 

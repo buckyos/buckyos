@@ -22,6 +22,7 @@ export class GitHub {
   constructor(config: Config)
   json(args: string[]): Json
   write(repo: string, args: string[], body?: string): string
+  refused(repo: string): string[]
   git(cwd: string, args: string[]): string
   clone(repo: string, dir: string): void
   push(repo: string, dir: string, branch: string): void
