@@ -7,7 +7,7 @@
  * Nothing here runs because of change events: every run is started by the user. */
 
 import { describeError } from '../../api/session'
-import { devModelEndpoint, isGuestPrincipal } from '../../api/transport'
+import { devModelEndpoint, isGuestPrincipal, TransportError } from '../../api/transport'
 import type { FreshnessInfo, Json, WishExecutionMode, WishMainStatus, WishPayloadRead, WishRecord, WishRollbackResult, WishRunView, WishStage } from '../../api/types'
 import { loadCore } from '../../api/wasm'
 import { createInfer } from '../../executor/infer'
@@ -15,6 +15,7 @@ import { claims, LocalExecutor } from '../../executor/localExecutor'
 import { aiwsT } from '../../i18n'
 import type { WorkspaceStore } from '../../state/store'
 import { panelAgent, type PanelAgent } from '../jarvis/session'
+import { onDevices, runOnDevices } from './deviceRuns'
 import { latestRecord } from './records'
 
 const ACTIVE = new Set(['queued', 'snapshotting', 'running', 'validating', 'applying'])
@@ -151,11 +152,18 @@ export class WishService {
       let delay = 250
       for (;;) {
         if (this.disposed) throw new Error(aiwsT('aiworkspace.wish.error.windowClosed'))
-        const run = await this.store.session.wishGet(runId)
+        const run = await this.store.session.wishGet(runId).catch((error: unknown) => {
+          if (error instanceof TransportError && (error.kind === 'network' || (error.status ?? 0) >= 500)) return null
+          throw error
+        })
+        if (!run) {
+          await new Promise((resolve) => window.setTimeout(resolve, 3000))
+          continue
+        }
         if (this.runs.get(wishId)?.run_id === runId || !this.runs.has(wishId) || run.created_at >= (this.runs.get(wishId)?.created_at ?? '')) this.setRun(run)
         if (!ACTIVE.has(run.state)) return run
         await new Promise((resolve) => window.setTimeout(resolve, delay))
-        delay = Math.min(1000, delay + 150)
+        delay = Math.min(run.execution?.mode === 'delegated' ? 3000 : 1000, delay + 150)
       }
     } finally {
       this.polling.delete(runId)
@@ -266,8 +274,41 @@ export class WishService {
 
   /** Run the stored macro (no model loop); its results are written when it ends. `event` / `idempotencyKey`: the run an
    * event handler starts (扩展控件 P2): `request.event` names it, and it is keyed like the event's writes. */
-  async runMacro(wishId: string, options: { cellId?: string; event?: Json; idempotencyKey?: string } = {}): Promise<WishRunView> {
+  async runMacro(wishId: string, options: { cellId?: string; event?: Json; idempotencyKey?: string } = {}): Promise<WishRunView | null> {
+    const { payload } = await this.payload(wishId)
+    if (onDevices(payload.program)) {
+      try {
+        return await runOnDevices(this.store, wishId, payload.program, options)
+      } catch (error) {
+        this.errors.set(wishId, describeError(error))
+        this.changed()
+        throw error
+      }
+    }
     return this.guard(wishId, 'running', () => this.start(wishId, 'run', {}, options.cellId, options.event && options.idempotencyKey ? { event: options.event, key: options.idempotencyKey } : undefined))
+  }
+
+  async beginOnDevices(wishId: string, confirmToken: string, idempotencyKey?: string): Promise<WishRunView> {
+    const started = await this.store.session.wishStart('wish.xllm@1', { wish_id: wishId, stage: 'run', session_id: this.store.session.sessionId, execution: { mode: 'delegated', confirm_token: confirmToken } }, idempotencyKey)
+    this.errors.delete(wishId)
+    this.setRun(started)
+    void this.poll(started.run_id, wishId).catch(() => undefined)
+    return started
+  }
+
+  async startOnDevices(wishId: string, confirmToken: string, idempotencyKey?: string): Promise<WishRunView> {
+    return this.guard(wishId, 'running', async () => this.poll((await this.beginOnDevices(wishId, confirmToken, idempotencyKey)).run_id, wishId))
+  }
+
+  async follow(runId: string, wishId: string): Promise<void> {
+    const run = await this.store.session.wishGet(runId)
+    this.setRun(run)
+    if (isActive(run)) void this.poll(runId, wishId).catch(() => undefined)
+  }
+
+  async continueOnDevices(run: WishRunView, method: 'proc.resume' | 'proc.retry_write', params: Record<string, Json> = {}): Promise<void> {
+    await this.store.session.deviceMacro(method, { run_id: run.run_id, ...params })
+    await this.follow(run.run_id, run.wish_id)
   }
 
   /** What the page knows of a wish's runs, in the shape `wish_main_status` reads: the run under way, and the last
@@ -291,6 +332,7 @@ export class WishService {
   /** The wish's next action — analyze, code (repairing a macro that failed) or run — as an event handler asks for it. */
   async next(wishId: string, options: { cellId?: string; event?: Json; idempotencyKey?: string } = {}): Promise<WishRunView | null> {
     const read = await this.payload(wishId)
+    if (onDevices(read.payload.program)) return this.runMacro(wishId, options)
     const fresh = (await this.store.session.freshness([wishId]))[0]
     const status = await this.mainStatus(wishId, fresh, read.payload)
     switch (status?.next_action) {
@@ -306,7 +348,7 @@ export class WishService {
     await this.guard(run.wish_id, 'cancelling', async () => {
       this.locals.get(run.run_id)?.cancel()
       await this.store.session.procCancel(run.run_id)
-      this.setRun(await this.store.session.wishGet(run.run_id))
+      await this.follow(run.run_id, run.wish_id)
     })
   }
 
@@ -344,7 +386,7 @@ export class WishService {
     const manifest = read.payload.program?.manifest ?? { inputs: {}, results: {} }
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source + '\n' + JSON.stringify(manifest))))).map((b) => b.toString(16).padStart(2, '0')).join('')
     const uploaded = await this.store.session.uploadAsset(new Blob([bytes], { type: 'text/plain' }), 'main.js')
-    const program = { language: 'js', api_version: 3, source: uploaded.object_id, digest, manifest, produces: read.payload.program?.produces ?? [], edited_by: this.store.session.principal ?? 'user' }
+    const program = { language: 'js', api_version: read.payload.program?.api_version ?? 3, source: uploaded.object_id, digest, manifest, produces: read.payload.program?.produces ?? [], edited_by: this.store.session.principal ?? 'user' }
     const outcome = await this.store.submit({
       editId: `wish:${wishId}:program`, label: aiwsT('aiworkspace.wish.edit.program'),
       operations: [{ op: 'entity.set_keys', entity_id: wishId, keys: [{ key: 'program', value: program as unknown as Json, expect: { rev: read.key_revs.program ?? 0 } }] }],
