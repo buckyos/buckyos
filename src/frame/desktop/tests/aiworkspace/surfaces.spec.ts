@@ -119,6 +119,8 @@ test('§15-4 300 canvases three folders deep: the picker opens, searches and swi
   await again.getByTestId(`aiws-surface-item-${canvasId(2, 0, 0, 1)}`).getByRole('menuitem').click()
   await expect(canvas).toHaveAttribute('data-surface-id', canvasId(2, 0, 0, 1))
   const third = await openPicker(page)
+  await expect(third.getByTestId(`aiws-surface-item-${canvasId(2, 0, 0, 1)}`)).toBeInViewport()
+  await third.getByTestId('aiws-surface-rows').evaluate(el => { el.scrollTop = 0 })
   await expect(third.locator('[data-testid^="aiws-surface-recent-"]').first()).toHaveAttribute('data-testid', `aiws-surface-recent-${canvasId(2, 0, 0, 1)}`)
 
   // the canvas to move, its link, and bob's rights on it before
@@ -164,6 +166,27 @@ async function scopedTree(api: Api, title: string): Promise<{ workspace_id: stri
   expect(made.status, JSON.stringify(made).slice(0, 400)).toBe('accepted')
   return ws
 }
+
+test('canvas picker highlights the whole row on hover and keeps the current canvas selected', async ({ page, api }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const { workspace_id } = await scopedTree(api, 'Canvas hover')
+  await openWorkspacePage(page, ALICE, workspace_id, 'c-board')
+  const list = await openPicker(page)
+  const current = list.getByTestId('aiws-surface-item-c-board')
+  const other = list.getByTestId('aiws-surface-item-c-week')
+  const selected = await current.evaluate(el => getComputedStyle(el).backgroundColor)
+  const transparent = 'rgba(0, 0, 0, 0)'
+  expect(selected).not.toBe(transparent)
+
+  await current.getByRole('menuitem').hover()
+  await expect(current.getByRole('menuitem')).toHaveCSS('background-color', transparent)
+  await expect(current).toHaveCSS('background-color', selected)
+
+  await other.getByRole('menuitem').hover()
+  await expect(other.getByRole('menuitem')).toHaveCSS('background-color', transparent)
+  await expect(other).not.toHaveCSS('background-color', transparent)
+  await expect(other).not.toHaveCSS('background-color', selected)
+})
 
 test('a manager can set and clear a shared default canvas without overriding direct links or a refresh', async ({ page, api, browser }) => {
   const { workspace_id } = await scopedTree(api, 'Default canvas')
