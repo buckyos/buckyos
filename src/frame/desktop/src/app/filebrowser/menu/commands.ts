@@ -1,4 +1,5 @@
 import type { FileMenuContext } from './types'
+import { downloadWay } from '../data/downloads'
 import { folderOps } from '../data/folderOps'
 import { permissionSource } from '../data/permissions'
 import { dfsPathOf } from '../data/urls'
@@ -50,7 +51,8 @@ export function commandState(command: string, ctx: FileMenuContext): CommandStat
   }
   if (command === 'add-existing' && !ctx.capabilities.acceptsReferences) return unsupported('This location does not accept references')
   if (['remove-from-collection', 'remove-broken'].includes(command) && (ctx.capabilities.removal !== 'remove-ref' || ctx.searching)) return unsupported('Select references in a writable collection')
-  if (command === 'download' && ctx.entries.length && ctx.entries.every((entry) => entry.kind === 'folder')) return unsupported('Browsers cannot download a folder. Open it and select its files')
+  const download = command === 'download' ? downloadWay(ctx.entries) : null
+  if (download?.way === 'unsupported') return unsupported(download.reason)
   if (command === 'copy-image' || command === 'send-copy') {
     if (ctx.entries.length !== 1 || ctx.entries[0].kind === 'folder') return unsupported('Select one file')
     if (command === 'send-copy' && ctx.delivery?.sendCopy !== 'ready') return { state: 'loading', reason: 'Preparing a copy' }
@@ -62,6 +64,9 @@ export function commandState(command: string, ctx: FileMenuContext): CommandStat
       if (value && value !== 'available') return { state: value, reason: value === 'loading' ? 'Permissions are loading' : value === 'denied' ? 'You do not have permission for this action' : 'This item does not support this action' }
     }
   }
-  if (ctx.items.some((item) => item.ref?.broken || item.entry.link?.broken) && ['copy', 'copy-to', 'copy-other', 'open', 'preview-new-window', 'download', 'copy-image', 'send-copy', 'import-aiws', 'cut', 'rename', 'move-to'].includes(command)) return unsupported('The original file is unavailable')
+  const broken = ctx.items.filter((item) => item.ref?.broken || item.entry.link?.broken).length
+  // A download of several items lists the broken ones as not included.
+  const together = (download?.way === 'zip' || download?.way === 'app') && broken < ctx.items.length
+  if (broken && !together && ['copy', 'copy-to', 'copy-other', 'open', 'preview-new-window', 'download', 'copy-image', 'send-copy', 'import-aiws', 'cut', 'rename', 'move-to'].includes(command)) return unsupported('The original file is unavailable')
   return available
 }

@@ -4,7 +4,7 @@
 use crate::acl::{with_host_grant, Actor, HostGrant, Level, HOST_ROOT};
 use crate::auth::{authenticate, Credentials};
 use crate::error::*;
-use crate::fsutil::{content_type_for, join_root, native_meta_of};
+use crate::fsutil::content_type_for;
 use crate::namespace::{ListArgs, Node};
 use crate::state::SharedState;
 use crate::types::*;
@@ -45,6 +45,7 @@ pub fn build_router(state: SharedState) -> Router {
         .route(&format!("{}/{{*rest}}", crate::obj_provider::OBJ_PATH), axum::routing::any(move |req| crate::obj_provider::serve(objects.clone(), req)))
         .route("/nfs/v1/watch", get(watch_handler))
         .route("/nfs/v1/read/{node_id}", get(read_handler))
+        .route("/nfs/v1/zip/{id}/{name}", get(crate::zip_download::handler))
         .route(
             "/nfs/v1/uploads/{fb}",
             patch(upload_patch).head(upload_head).layer(axum::extract::DefaultBodyLimit::disable()),
@@ -177,6 +178,12 @@ async fn control_in_session(
             Err(error) => envelope_error(&state, error),
         };
     }
+    if method.starts_with("zip_") {
+        return match crate::zip_download::dispatch(&state, &actor, &method, &env.args).await {
+            Ok(value) => envelope_ok(&state, value),
+            Err(error) => envelope_error(&state, error),
+        };
+    }
     // Exactly-once for write ops (NFSP §6.3).
     let is_write = WRITE_METHODS.contains(&method.as_str())
         || crate::share::rpc::WRITE_METHODS.contains(&method.as_str());
@@ -241,7 +248,7 @@ fn envelope_ok(state: &SharedState, result: Value) -> Response {
     (StatusCode::OK, axum::Json(body)).into_response()
 }
 
-fn envelope_error(state: &SharedState, e: NfsError) -> Response {
+pub(crate) fn envelope_error(state: &SharedState, e: NfsError) -> Response {
     let status = StatusCode::from_u16(e.code.http_status()).unwrap_or(StatusCode::BAD_REQUEST);
     let body = json!({
         "ok": false,
@@ -306,6 +313,7 @@ fn op_hello(state: &SharedState, env: &Envelope, actor: Actor, grant: Option<Hos
         "realms": realms,
         "repr": repr.map(|p| p.describe()).unwrap_or_else(|| json!({"available": false, "detail": "the named store is not configured"})),
         "archive": crate::archive::describe(state),
+        "zip": state.zips.describe(),
     });
     if let Some(g) = grant {
         out["sudo_exp"] = json!(g.exp);
@@ -555,15 +563,9 @@ async fn read_node(state: SharedState, node_id: String, q: HashMap<String, Strin
     if let Node::Archive(a) = &node {
         return crate::archive::read_member(&state, &actor, a, &headers, &q).await;
     }
-    if matches!(&node, Node::Native { meta, .. } if meta.special) {
-        return envelope_error(
-            &state,
-            NfsError::new(ErrorCode::PermissionDenied, "device files, FIFOs and sockets cannot be read").with("reason", json!("special_file")),
-        );
-    }
-    let (root, rel, name) = match &node {
+    let (root, rel, link, name) = match &node {
         Node::Native { root, rel, meta, .. } if meta.kind != "dir" => {
-            (root.clone(), rel.clone(), node.display_name())
+            (root.clone(), rel.clone(), meta.clone(), node.display_name())
         }
         _ => {
             return envelope_error(
@@ -572,27 +574,11 @@ async fn read_node(state: SharedState, node_id: String, q: HashMap<String, Strin
             )
         }
     };
-    let cfg = match state.config.root(&root) {
-        Some(c) => c,
-        None => return envelope_error(&state, stale("root gone")),
-    };
-    let full = join_root(&cfg.path, &rel);
-    if matches!(&node, Node::Native { meta, .. } if meta.kind == "symlink") {
-        if let Err(e) = state.require_symlink_target(&actor, &full) {
-            return envelope_error(&state, e);
-        }
-    }
-    // Follows a symlink. Length and version come from the opened file, so they belong to the
-    // bytes sent even when the path is replaced meanwhile.
-    let opened = tokio::task::spawn_blocking(move || {
-        let file = std::fs::File::open(&full)?;
-        let meta = native_meta_of(&file)?;
-        Ok::<_, std::io::Error>((file, meta))
-    })
-    .await;
+    let opener = state.clone();
+    let opened = tokio::task::spawn_blocking(move || opener.open_file(&actor, &root, &rel, &link)).await;
     let (file, meta) = match opened {
         Ok(Ok(opened)) => opened,
-        Ok(Err(e)) => return envelope_error(&state, NfsError::from(e)),
+        Ok(Err(e)) => return envelope_error(&state, e),
         Err(e) => return envelope_error(&state, internal(format!("open task: {}", e))),
     };
     let len = meta.size;

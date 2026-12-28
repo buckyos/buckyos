@@ -8,7 +8,7 @@
 use crate::acl::*;
 use crate::error::*;
 use crate::filedb::CollectionRow;
-use crate::fsutil::{join_root, lstat, normalize_rel, unix_now};
+use crate::fsutil::{join_root, lstat, native_meta_of, node_meta, normalize_rel, unix_now, NodeMeta};
 use crate::namespace::{canonical_path, current_zone_cyfs_path, Node};
 use crate::state::AppState;
 use crate::types::{Locator, WireRef};
@@ -45,6 +45,13 @@ pub fn host_audit(actor: &Actor, op: &str, detail: std::fmt::Arguments) {
 
 pub fn is_host(node: &Node) -> bool {
     matches!(node, Node::Native { root, .. } if root == HOST_ROOT)
+}
+
+fn readable_kind(meta: &NodeMeta) -> NfsResult<()> {
+    if meta.special {
+        return Err(NfsError::new(ErrorCode::PermissionDenied, "device files, FIFOs and sockets cannot be read").with("reason", json!("special_file")));
+    }
+    Ok(())
 }
 
 fn collection_level(actor: &Actor, c: &CollectionRow) -> Level {
@@ -167,6 +174,35 @@ impl AppState {
             }
         }
         Err(denied("read", actor).with("reason", json!("symlink")))
+    }
+
+    /// What a symlink leads to, when that is a file the actor may read.
+    pub fn follow_symlink(&self, actor: &Actor, full: &std::path::Path) -> NfsResult<NodeMeta> {
+        let meta = std::fs::metadata(full).map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => NfsError::from(e),
+            _ => not_found(format!("the link leads nowhere: {e}")).with("reason", json!("broken_link")),
+        })?;
+        self.require_symlink_target(actor, full)?;
+        let meta = node_meta(&meta);
+        if meta.kind == "dir" {
+            return Err(invalid("the link leads to a directory").with("reason", json!("directory_link")));
+        }
+        readable_kind(&meta)?;
+        Ok(meta)
+    }
+
+    /// Opens a file the way the data plane reads it. Length and version come from the opened
+    /// file, so they belong to the bytes read even when the path is replaced meanwhile.
+    pub fn open_file(&self, actor: &Actor, root: &str, rel: &str, meta: &NodeMeta) -> NfsResult<(std::fs::File, NodeMeta)> {
+        readable_kind(meta)?;
+        let cfg = self.config.root(root).ok_or_else(|| stale("root gone"))?;
+        let full = join_root(&cfg.path, rel);
+        if meta.kind == "symlink" {
+            self.follow_symlink(actor, &full)?;
+        }
+        let file = std::fs::File::open(&full)?;
+        let meta = native_meta_of(&file)?;
+        Ok((file, meta))
     }
 
     /// Level of a `cyfs:///` path string, without touching the filesystem.

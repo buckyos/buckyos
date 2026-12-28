@@ -831,3 +831,57 @@ Zone owner 用 BuckyOS sudo 解锁后可以浏览、读写运行该节点的这�
 - 复制任务进出挂载用真实的复制执行器跑过（`tests/e2e/pages/filebrowser.mounts.nfsp.spec.ts`，`file://` 挂载）；
   `smb://` 挂载上的复制没有单独跑。
 - 挂载表登记的是路径：旁路把链接改名后，旧记录在下一轮维护时被清掉，新名字下只是一个普通符号链接。
+
+## 16. ZIP 批量下载（zip，实现扩展）
+
+2026-12-28 实现（issue #824）。浏览器不能把文件夹写到用户的设备上，所以在 Files 里下载文件夹或多项时，由
+nfs-server 先打成一个临时 ZIP，再让浏览器下载。BuckyOS App 自己写目录，不走这里（BuckyOSApp `doc/BuckyApi.md` 的
+`files.download`）。代码在 `src/frame/nfs_server/src/zip_download.rs`，回归见 `tests/zip_download.rs`；客户端是
+Desktop Files 的“下载到本设备”。
+
+### 16.1 接口
+
+`hello` 返回 `zip: {max_bytes, max_items}`，没有这个字段就是不支持。只有 owner 和登录用户能用；应用凭目录授权、
+委托凭证和匿名访问得到 `PERMISSION_DENIED`。
+
+| 方法 | 参数 | 结果 |
+|---|---|---|
+| `zip_start` | `items: [{at: Locator, name?}]`、`name`（不带 `.zip`）、`utc_offset_minutes?` | 任务状态 |
+| `zip_status` | `id` | 任务状态 |
+| `zip_cancel` | `id` | 停止任务并删除临时文件；已经打好的也删 |
+| `GET /nfs/v1/zip/{id}/{name}` | — | ZIP 内容，地址用状态里的 `url`；支持 `Range`，强 ETag，总是 `Content-Disposition: attachment`。`name` 只给从地址取文件名的客户端用（Android 的 WebView），服务端不看 |
+
+任务状态是 `{id, state, name, items, bytes, packed_items, packed_bytes, omitted_count}`，`state` 依次为
+`queued`、`counting`、`packing`，最后是 `ready` 或 `failed`。结束后另带 `omitted: [{path, reason}]`；`ready` 带
+`size`、`expires_at`（Unix 秒）、`url`；`failed` 带 `error`。任务只属于发起的用户，别人查询、取消、下载都得到
+`NOT_FOUND`。
+
+### 16.2 包里有什么
+
+- 范围是这个用户在 Files 里看得到、读得到的内容：逐层用列目录的同一套命名空间和权限，不直接扫磁盘。保留目录层级、
+  名称、空目录和修改时间。
+- 指向文件的符号链接存成目标的内容，检查和下载单个文件相同。没有进包的内容逐项列在 `omitted`，`path` 是包内路径，
+  `reason` 是：`directory_link`（链到目录，不跟随）、`broken_link`（断开或成环）、`denied`、`special`
+  （设备文件、FIFO 等）、`offline`（没连上的挂载）、`name`（名称不是合法的 UTF-8 或含非法字符）、`unreadable`、
+  `gone`、`unsupported`。用户添加的挂载是普通目录。
+- 选中的项目重名时，后面的改成 `名称 (2)`；只差大小写也算重名。
+- 每个文件在读之前和读完之后比较版本（和列目录的 `rev` 相同的依据），变了就截掉重读，最多读 4 次；还在变就整个任务失败
+  （`reason: "source_changing"`，带 `path`），包里不会出现混了两个版本的文件。
+- 名称按 UTF-8 写入。已经压缩过的格式只存储，其余用 Deflate。修改时间写两份：按 `utc_offset_minutes` 换算的本地时间
+  （ZIP 自带字段，精度 2 秒）和 UTC 的扩展时间戳（0x5455）。
+
+暂不支持压缩包里的内容（`UNSUPPORTED`，`reason: "archive"`）和本机目录（§14）。
+
+### 16.3 限制与清理
+
+`ServerConfig.zip` 的初始值：原始大小 2 GiB、10,000 项、所有临时包合计 8 GiB、保留 1 小时、同时打 2 个。
+
+| `error.reason` | 含义 |
+|---|---|
+| `zip_too_large` | 超过一个包的上限，不打包；带 `items`、`bytes`、`max_items`、`max_bytes`。超限后最多再统计 10 秒，没数完时 `partial: true`，数字是下限 |
+| `zip_busy` | 别的临时包占满了总额度 |
+| `zip_disk_full` | 磁盘剩余空间不够（另留 512 MiB） |
+| `zip_empty` | 没有可以下载的内容 |
+
+打包时继续检查上限和空间。临时包在 `<data_dir>/zip_downloads`，取消或失败立即删除，打好后保留 1 小时，服务启动时
+清空；任务只在内存里，不跨重启恢复。

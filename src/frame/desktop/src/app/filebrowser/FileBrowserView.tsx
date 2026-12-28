@@ -50,6 +50,7 @@ import { NamePromptDialog } from './dialogs/NamePromptDialog'
 import type { NamePromptRequest } from './dialogs/NamePromptDialog'
 import { asCollectionReader } from './data/CollectionModel'
 import { collectionDirectory, useCollections } from './data/collectionDirectory'
+import { downloadStore, downloadWay } from './data/downloads'
 import { availableName, folderOps } from './data/folderOps'
 import type { OperationResult, OperationConflict, ConflictChoice } from './data/folderOps'
 import { CopyTasks } from './dialogs/CopyTasks'
@@ -274,6 +275,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
   useEffect(() => { const refresh = () => refreshCopyCapability((n) => n + 1); window.addEventListener('files-copy-capability', refresh); return () => window.removeEventListener('files-copy-capability', refresh) }, [])
   const [closedTabs, setClosedTabs] = useState<BrowserTab[]>([])
   const transfersPanel = useTransfersPanelState()
+  useEffect(() => { void downloadStore.resumeApp().catch(() => undefined) }, [])
   const [focusedSide, setFocusedSide] = useState<'left' | 'right'>('left')
   // A launch that names a folder (the Desktop folder, a folder on the desktop) shows it in the left pane.
   const handledOpenRequest = useRef<string | null>(null)
@@ -1311,8 +1313,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     if (!items.length) return
     setDeleteRequest({ items, location: displayPath(pane.currentUrl), references: false, submit: () => void runBatch(pane, items, 'delete') })
   }
-  const downloadEntries = async (entries: FileEntry[]) => {
-    if (entries.some((entry) => parseDeviceUrl(entry.path)) && !isHostUnlocked(hostKey) && !await unlockComputer()) return
+  const downloadOneByOne = (entries: FileEntry[]) => {
     const results: OperationResult[] = entries.map((entry) => {
       const url = folderOps().downloadUrl(entry)
       if (!url) return { entry, status: 'skipped', error: { code: 'UNSUPPORTED', messageKey: entry.kind === 'folder' ? 'filebrowser.operation.folderDownloadUnsupported' : 'filebrowser.toast.downloadUnavailable', fallback: entry.kind === 'folder' ? 'Browsers cannot download a folder. Open it and select its files' : 'Download is not available here', retryable: false } }
@@ -1321,6 +1322,20 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
       return { entry, status: 'success' }
     })
     setBatchTask({ ownerId: windowId, title: t('filebrowser.operation.browserDownload', 'Downloads handed to the browser'), results, total: entries.length, running: false, cancel: () => {}, retry: () => {} })
+  }
+  const downloadEntries = async (pane: BrowserPane, entries: FileEntry[]) => {
+    if (entries.some((entry) => parseDeviceUrl(entry.path)) && !isHostUnlocked(hostKey) && !await unlockComputer()) return
+    const { way } = downloadWay(entries)
+    try {
+      if (way === 'app') await downloadStore.startApp(entries)
+      else if (way === 'zip') {
+        const filesOnly = entries.every((entry) => entry.kind !== 'folder')
+        await downloadStore.startZip(entries, entries.length === 1 ? entries[0].name : placeName(pane), filesOnly ? () => downloadOneByOne(entries) : undefined)
+      } else downloadOneByOne(entries)
+    } catch (reason) {
+      const error = toUiError(reason)
+      showToast(t(error.messageKey, error.fallback))
+    }
   }
 
   const moveItems = async (pane: BrowserPane, items: FileItem[], delta: -1 | 1) => {
@@ -1559,7 +1574,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
         requestNewGroup(pane)
         break
       case 'download':
-        void downloadEntries(entries)
+        void downloadEntries(pane, entries)
         break
       case 'import-aiws':
         void importEntries(items)

@@ -143,7 +143,7 @@ const openProvider: FileMenuProvider = {
 /** One file the share sheet of this device can take now (its copy read): "Send a copy…" is offered. */
 const sendsCopy = (ctx: FileMenuContext) => isItem(ctx) && ctx.entries[0]?.kind !== 'folder' && !!ctx.delivery && ctx.delivery.sendCopy !== 'unavailable' && ctx.delivery.sendCopy !== 'failed'
 
-/** Download to this device — files and multi-selections (TODO #798 §3 B; a phone sends a copy instead, when it can). */
+/** Download to this device — files, folders and multi-selections (TODO #798 §3 B; a phone sends a copy instead, when it can). */
 const transferProvider: FileMenuProvider = {
   id: 'default.transfer',
   order: 200,
@@ -152,7 +152,7 @@ const transferProvider: FileMenuProvider = {
     const section: FileMenuSection = []
     // first in this group: Files has no "Save to My Files…" (TODO aiws-import-quick-entry §3)
     if (ctx.aiwsImport) section.push(action('import-aiws', { key: 'delivery.importAiws', fallback: 'Import to AI Workspace…' }, { icon: 'import' }))
-    const download = !(ctx.delivery?.phone && sendsCopy(ctx)) && (isSelection(ctx) || ctx.entries[0]?.kind !== 'folder')
+    const download = !(ctx.delivery?.phone && sendsCopy(ctx))
     if (download) section.push(action('download', { key: 'delivery.download', fallback: 'Download to this device' }, { icon: 'download' }))
     return section.length ? [section] : []
   },

@@ -77,6 +77,33 @@ impl Default for NdmConfig {
     }
 }
 
+/// ZIP downloads of folders and selections (zip_download.rs).
+#[derive(Debug, Clone)]
+pub struct ZipConfig {
+    /// Original size of everything in one ZIP.
+    pub max_bytes: u64,
+    /// Files and directories in one ZIP.
+    pub max_items: u64,
+    /// Space all temporary ZIPs together may take.
+    pub max_stored_bytes: u64,
+    /// How long a finished ZIP can be downloaded.
+    pub keep_secs: u64,
+    /// ZIPs counted and packed at the same time.
+    pub workers: usize,
+}
+
+impl Default for ZipConfig {
+    fn default() -> Self {
+        ZipConfig {
+            max_bytes: 2 * 1024 * 1024 * 1024,
+            max_items: 10_000,
+            max_stored_bytes: 8 * 1024 * 1024 * 1024,
+            keep_secs: 3600,
+            workers: 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HostRealm {
     pub export: ExportRoot,
@@ -140,6 +167,7 @@ pub struct ServerConfig {
     pub public_cache_app_bytes: u64,
     /// Archive browsing limits (index, decode workers, disk budget).
     pub archive: crate::archive::ArchiveConfig,
+    pub zip: ZipConfig,
 }
 
 impl ServerConfig {
@@ -168,6 +196,7 @@ impl ServerConfig {
             ndn_anonymous_bytes_per_sec: buckyos_api::NfsServerSettings::default().ndn_anonymous_bytes_per_sec,
             public_cache_app_bytes: buckyos_api::NfsServerSettings::default().public_cache_app_mib * 1024 * 1024,
             archive: Default::default(),
+            zip: Default::default(),
         }
     }
 
@@ -184,6 +213,10 @@ impl ServerConfig {
 
     pub fn staging_dir(&self) -> PathBuf {
         self.data_dir.join("staging")
+    }
+
+    pub fn zip_dir(&self) -> PathBuf {
+        self.data_dir.join("zip_downloads")
     }
 
     pub fn ndm_staging_dir(&self) -> PathBuf {

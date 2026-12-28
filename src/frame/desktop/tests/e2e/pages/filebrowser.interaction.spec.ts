@@ -225,14 +225,3 @@ for (const layout of LAYOUTS) {
     })
   })
 }
-
-test('selected folders say why they cannot be downloaded before anything starts', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  const win = await openFiles(page, false)
-  await win.getByRole('cell', { name: 'Documents', exact: true }).click()
-  await win.getByRole('cell', { name: 'Pictures', exact: true }).click({ modifiers: ['Control'] })
-  await win.getByRole('cell', { name: 'Pictures', exact: true }).click({ button: 'right' })
-  const download = page.getByRole('menuitem', { name: /^Download to this device/ })
-  await expect(download).toBeDisabled()
-  await expect(download).toContainText('Browsers cannot download a folder. Open it and select its files')
-})
