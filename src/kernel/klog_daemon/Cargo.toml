@@ -19,3 +19,5 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 reqwest = { workspace = true }
 rand = { workspace = true }
+
+name-lib = { workspace = true }

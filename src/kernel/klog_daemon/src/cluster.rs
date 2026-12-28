@@ -1,6 +1,7 @@
 use crate::config::{
     KLogJoinRetryConfig, KLogJoinRetryStrategy, KLogJoinTargetRole, KLogRuntimeConfig,
 };
+use klog::auth::{KLogSigner, send_request};
 use klog::network::{KLogAdminRequestType, KLogClusterStateResponse};
 use klog::{KNode, KRaftRef};
 use log::{error, info, warn};
@@ -12,7 +13,10 @@ use tokio::task::JoinHandle;
 
 const CONFIG_CHANGE_CONFLICT_MARKER: &str = "undergoing a configuration change";
 
-pub async fn initialize_cluster_if_needed(cfg: &KLogRuntimeConfig, raft: &KRaftRef) {
+pub async fn initialize_cluster_if_needed(
+    cfg: &KLogRuntimeConfig,
+    raft: &KRaftRef,
+) -> Result<bool, String> {
     if cfg.auto_bootstrap {
         let mut members = BTreeMap::new();
         members.insert(
@@ -30,30 +34,25 @@ pub async fn initialize_cluster_if_needed(cfg: &KLogRuntimeConfig, raft: &KRaftR
                 },
             },
         );
-        match raft.initialize(members).await {
-            Ok(()) => {
-                info!(
-                    "Raft cluster initialized: node_id={}, cluster_name={}",
-                    cfg.node_id, cfg.cluster_name
-                );
-            }
-            Err(e) => {
-                warn!(
-                    "Raft initialize skipped/failed (possibly already initialized): {}",
-                    e
-                );
-            }
-        }
+        raft.initialize(members)
+            .await
+            .map_err(|error| format!("Initialize klog cluster failed: {error}"))?;
+        info!(
+            "Raft cluster initialized: node_id={}, cluster_id={}",
+            cfg.node_id, cfg.cluster_id
+        );
+        return Ok(true);
     } else {
         info!("Skip raft initialize because KLOG_AUTO_BOOTSTRAP=false");
     }
+    Ok(false)
 }
 
-pub fn spawn_auto_join_task(cfg: &KLogRuntimeConfig) -> Option<JoinHandle<()>> {
+pub fn spawn_auto_join_task(cfg: &KLogRuntimeConfig, signer: KLogSigner) -> Option<JoinHandle<()>> {
     if !cfg.auto_bootstrap && !cfg.join_targets.is_empty() {
         let join_cfg = cfg.clone();
         Some(tokio::spawn(async move {
-            run_auto_join_loop(join_cfg).await;
+            run_auto_join_loop(join_cfg, signer).await;
         }))
     } else {
         if !cfg.auto_bootstrap {
@@ -65,8 +64,9 @@ pub fn spawn_auto_join_task(cfg: &KLogRuntimeConfig) -> Option<JoinHandle<()>> {
     }
 }
 
-async fn run_auto_join_loop(cfg: KLogRuntimeConfig) {
+async fn run_auto_join_loop(cfg: KLogRuntimeConfig, signer: KLogSigner) {
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(cfg.join_retry.request_timeout_ms))
         .build();
     let client = match client {
@@ -88,7 +88,7 @@ async fn run_auto_join_loop(cfg: KLogRuntimeConfig) {
         }
         attempts += 1;
 
-        match try_join_once(&client, &cfg).await {
+        match try_join_once(&client, &cfg, &signer).await {
             Ok(msg) => {
                 info!(
                     "Auto-join succeeded: node_id={}, attempt={}, join_target_role={}, {}",
@@ -111,6 +111,7 @@ async fn run_auto_join_loop(cfg: KLogRuntimeConfig) {
 async fn try_join_once(
     client: &reqwest::Client,
     cfg: &KLogRuntimeConfig,
+    signer: &KLogSigner,
 ) -> Result<String, String> {
     let cluster_state_path = KLogAdminRequestType::ClusterState.klog_path();
     let mut errors = Vec::new();
@@ -122,13 +123,14 @@ async fn try_join_once(
     }
 
     for target in &seed_targets {
-        let seed_state = match fetch_cluster_state(client, target, &cluster_state_path).await {
-            Ok(state) => state,
-            Err(err) => {
-                errors.push(format!("target='{}': {}", target, err));
-                continue;
-            }
-        };
+        let seed_state =
+            match fetch_cluster_state(client, target, &cluster_state_path, signer).await {
+                Ok(state) => state,
+                Err(err) => {
+                    errors.push(format!("target='{}': {}", target, err));
+                    continue;
+                }
+            };
         if let Err(err) =
             ensure_cluster_identity_matches(cfg, &seed_state, target, "seed-cluster-state")
         {
@@ -147,7 +149,7 @@ async fn try_join_once(
         dedup_targets(&mut admin_targets);
 
         for admin_target in admin_targets {
-            match join_and_promote_once(client, cfg, &admin_target).await {
+            match join_and_promote_once(client, cfg, &admin_target, signer).await {
                 Ok(msg) => {
                     return Ok(format!(
                         "seed_target='{}', admin_target='{}', {}",
@@ -203,12 +205,14 @@ async fn join_and_promote_once(
     client: &reqwest::Client,
     cfg: &KLogRuntimeConfig,
     admin_target: &str,
+    signer: &KLogSigner,
 ) -> Result<String, String> {
     let cluster_state_path = KLogAdminRequestType::ClusterState.klog_path();
     let add_learner_path = KLogAdminRequestType::AddLearner.klog_path();
-    let change_membership_path = KLogAdminRequestType::ChangeMembership.klog_path();
+    let change_membership_path = KLogAdminRequestType::PromoteLearner.klog_path();
 
-    let state_before = fetch_cluster_state(client, admin_target, &cluster_state_path).await?;
+    let state_before =
+        fetch_cluster_state(client, admin_target, &cluster_state_path, signer).await?;
     ensure_cluster_identity_matches(cfg, &state_before, admin_target, "before-change")?;
     info!(
         "Auto-join state before change: admin_target={}, cluster_name={}, cluster_id={}, node_id={}, leader={:?}, voters={:?}, learners={:?}",
@@ -220,6 +224,29 @@ async fn join_and_promote_once(
         state_before.voters,
         state_before.learners
     );
+
+    let expected_node = KNode {
+        id: cfg.node_id,
+        addr: cfg.advertise_addr.clone(),
+        port: cfg.advertise_port,
+        inter_port: cfg.advertise_inter_port,
+        admin_port: cfg.advertise_admin_port,
+        rpc_port: if cfg.enable_rpc_server {
+            cfg.rpc_advertise_port
+        } else {
+            0
+        },
+    };
+    if state_before
+        .nodes
+        .get(&cfg.node_id)
+        .is_some_and(|existing| existing != &expected_node)
+    {
+        return Err(format!(
+            "Node ID {} already belongs to another endpoint; refusing auto-join",
+            cfg.node_id
+        ));
+    }
 
     if state_before.voters.contains(&cfg.node_id) {
         if cfg.join_target_role == KLogJoinTargetRole::Learner {
@@ -263,7 +290,8 @@ async fn join_and_promote_once(
             advertised_rpc_port,
             cfg.join_blocking
         );
-        let add_result = send_admin_post(client, add_url, "add-learner").await?;
+        let add_result =
+            send_admin_post(client, add_url, "add-learner", signer, state_before.node_id).await?;
         info!(
             "Auto-join add-learner succeeded: admin_target={}, node_id={}, response={}",
             admin_target, cfg.node_id, add_result
@@ -275,7 +303,8 @@ async fn join_and_promote_once(
         );
     }
 
-    let state_after_add = fetch_cluster_state(client, admin_target, &cluster_state_path).await?;
+    let state_after_add =
+        fetch_cluster_state(client, admin_target, &cluster_state_path, signer).await?;
     ensure_cluster_identity_matches(cfg, &state_after_add, admin_target, "after-add-learner")?;
     if cfg.join_target_role == KLogJoinTargetRole::Learner {
         return Ok(format!(
@@ -291,25 +320,31 @@ async fn join_and_promote_once(
         ));
     }
 
-    let voters_csv = build_promote_voters_csv(&state_after_add.voters, cfg.node_id);
     let mut change_url = build_admin_url(admin_target, &change_membership_path)?;
     {
         let mut q = change_url.query_pairs_mut();
-        q.append_pair("voters", &voters_csv);
-        q.append_pair("retain", "true");
+        q.append_pair("node_id", &cfg.node_id.to_string());
     }
 
     info!(
-        "Auto-join promote learner to voter: admin_target={}, node_id={}, voters={}",
-        admin_target, cfg.node_id, voters_csv
+        "Auto-join promote learner to voter: admin_target={}, node_id={}",
+        admin_target, cfg.node_id
     );
-    let change_result = send_admin_post(client, change_url, "change-membership").await?;
+    let change_result = send_admin_post(
+        client,
+        change_url,
+        "promote-learner",
+        signer,
+        state_after_add.node_id,
+    )
+    .await?;
     info!(
         "Auto-join change-membership succeeded: admin_target={}, node_id={}, response={}",
         admin_target, cfg.node_id, change_result
     );
 
-    let state_after_change = fetch_cluster_state(client, admin_target, &cluster_state_path).await?;
+    let state_after_change =
+        fetch_cluster_state(client, admin_target, &cluster_state_path, signer).await?;
     ensure_cluster_identity_matches(
         cfg,
         &state_after_change,
@@ -333,14 +368,17 @@ async fn fetch_cluster_state(
     client: &reqwest::Client,
     target: &str,
     cluster_state_path: &str,
+    signer: &KLogSigner,
 ) -> Result<KLogClusterStateResponse, String> {
     let url = build_admin_url(target, cluster_state_path)?;
-    let response = client.get(url.clone()).send().await.map_err(|e| {
-        format!(
-            "cluster-state request send failed: target='{}', url={}, err={}",
-            target, url, e
-        )
-    })?;
+    let response = send_request(client.get(url.clone()), Some(signer), None)
+        .await
+        .map_err(|e| {
+            format!(
+                "cluster-state request send failed: target='{}', url={}, err={}",
+                target, url, e
+            )
+        })?;
     let status = response.status();
     if !status.is_success() {
         let body = response
@@ -368,15 +406,19 @@ async fn send_admin_post(
     client: &reqwest::Client,
     url: reqwest::Url,
     action: &str,
+    signer: &KLogSigner,
+    recipient: u64,
 ) -> Result<String, String> {
-    let response = client.post(url.clone()).send().await.map_err(|e| {
-        format!(
-            "{} request send failed: url={}, err={}",
-            action,
-            url.as_str(),
-            e
-        )
-    })?;
+    let response = send_request(client.post(url.clone()), Some(signer), Some(recipient))
+        .await
+        .map_err(|e| {
+            format!(
+                "{} request send failed: url={}, err={}",
+                action,
+                url.as_str(),
+                e
+            )
+        })?;
     let status = response.status();
     let body = response
         .text()
@@ -396,26 +438,21 @@ async fn send_admin_post(
     }
 }
 
-fn build_promote_voters_csv(existing_voters: &[u64], node_id: u64) -> String {
-    let mut voters = existing_voters.iter().copied().collect::<BTreeSet<_>>();
-    voters.insert(node_id);
-    voters
-        .into_iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 fn ensure_cluster_identity_matches(
     cfg: &KLogRuntimeConfig,
     state: &KLogClusterStateResponse,
     target: &str,
     stage: &str,
 ) -> Result<(), String> {
-    if state.cluster_id != cfg.cluster_id {
+    if state.cluster_id != cfg.cluster_id || state.bootstrap_node_id != cfg.bootstrap_node_id {
         let msg = format!(
-            "cluster identity mismatch at stage={}: target='{}', expected_cluster_id='{}', got_cluster_id='{}'",
-            stage, target, cfg.cluster_id, state.cluster_id
+            "cluster identity mismatch at stage={}: target='{}', expected_cluster_id='{}', got_cluster_id='{}', expected_bootstrap={}, got_bootstrap={}",
+            stage,
+            target,
+            cfg.cluster_id,
+            state.cluster_id,
+            cfg.bootstrap_node_id,
+            state.bootstrap_node_id
         );
         error!("{}", msg);
         return Err(msg);
@@ -479,8 +516,7 @@ fn build_admin_url(target: &str, path: &str) -> Result<reqwest::Url, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        admin_target_from_node, build_admin_url, build_promote_voters_csv, dedup_targets,
-        ensure_cluster_identity_matches,
+        admin_target_from_node, build_admin_url, dedup_targets, ensure_cluster_identity_matches,
     };
     use crate::config::{
         KLogJoinRetryConfig, KLogJoinTargetRole, KLogRaftConfig, KLogRuntimeConfig,
@@ -505,12 +541,6 @@ mod tests {
         let path = klog::network::KLogAdminRequestType::AddLearner.klog_path();
         let err = build_admin_url("  ", &path).expect_err("should fail");
         assert!(err.contains("empty join target"));
-    }
-
-    #[test]
-    fn test_build_promote_voters_csv_sorted_and_deduped() {
-        let csv = build_promote_voters_csv(&[3, 1, 3, 2], 2);
-        assert_eq!(csv, "1,2,3");
     }
 
     #[test]
@@ -558,6 +588,11 @@ mod tests {
 
     fn sample_cfg(cluster_name: &str, cluster_id: &str) -> KLogRuntimeConfig {
         KLogRuntimeConfig {
+            security: klog::auth::KLogSecurityConfig {
+                local_did: "did:dev:test".into(),
+                private_key_file: "test.pem".into(),
+                principals: vec![],
+            },
             node_id: 1,
             listen_addr: "0.0.0.0:21001".to_string(),
             inter_node_listen_addr: "0.0.0.0:21002".to_string(),
@@ -573,6 +608,7 @@ mod tests {
             cluster_name: cluster_name.to_string(),
             cluster_id: cluster_id.to_string(),
             auto_bootstrap: false,
+            bootstrap_node_id: 1,
             state_store_sync_write: true,
             join_targets: vec![],
             join_blocking: false,
@@ -589,6 +625,8 @@ mod tests {
             node_id: 2,
             cluster_name: cluster_name.to_string(),
             cluster_id: cluster_id.to_string(),
+            bootstrap_node_id: 1,
+            membership_version: Some(1),
             server_state: "Follower".to_string(),
             current_leader: Some(1),
             voters: vec![1, 2, 3],

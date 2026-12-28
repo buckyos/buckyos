@@ -1,6 +1,7 @@
 mod cluster;
 mod config;
 mod constants;
+mod identity;
 mod lifecycle;
 mod logging;
 
@@ -38,13 +39,19 @@ async fn main() {
 }
 
 async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
-    std::fs::create_dir_all(&cfg.data_dir).map_err(|e| {
-        format!(
-            "Failed to create data dir {}: {}",
-            cfg.data_dir.display(),
-            e
-        )
-    })?;
+    let auth = klog::auth::KLogAuth::from_config(
+        &cfg.security,
+        &cfg.cluster_id,
+        cfg.bootstrap_node_id,
+        cfg.node_id,
+    )?;
+    let mut identity = identity::IdentityGuard::open(
+        &cfg.data_dir,
+        &cfg.cluster_id,
+        cfg.node_id,
+        cfg.bootstrap_node_id,
+        &cfg.security.local_did,
+    )?;
 
     info!(
         "klog startup config: node_id={}, raft_listen_addr={}, inter_node_listen_addr={}, admin_listen_addr={}, rpc_enabled={}, rpc_listen_addr={}, advertise_addr={}, advertise_port={}, advertise_inter_port={}, advertise_admin_port={}, rpc_advertise_port={}, data_dir={}, cluster_name={}, cluster_id={}, auto_bootstrap={}, state_store_sync_write={}, join_targets={:?}, join_blocking={}, join_target_role={}, join_retry(strategy={}, initial_interval_ms={}, max_interval_ms={}, multiplier={}, jitter_ratio={}, max_attempts={}, request_timeout_ms={}, shuffle_targets_each_round={}, config_change_conflict_extra_backoff_ms={}), raft(election_timeout_min_ms={}, election_timeout_max_ms={}, heartbeat_interval_ms={}, install_snapshot_timeout_ms={}, max_payload_entries={}, replication_lag_threshold={}, snapshot_policy={}, snapshot_max_chunk_size_bytes={}, max_in_snapshot_log_to_keep={}, purge_batch_size={}), admin_local_only={}, rpc_append(timeout_ms={}, body_limit_bytes={}, concurrency={}), rpc_query(timeout_ms={}, body_limit_bytes={}, concurrency={}), rpc_jsonrpc(timeout_ms={}, body_limit_bytes={}, concurrency={})",
@@ -137,6 +144,7 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         RocksDbSnapshotMode::BackupEngine,
         cfg.state_store_sync_write
     );
+    identity.mark_stores_ready()?;
     let state_store = Arc::new(Box::new(state_store) as Box<dyn KLogStateStore>);
     let state_store_manager = Arc::new(
         KLogStateStoreManager::new(state_store)
@@ -164,7 +172,7 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
     let raft = openraft::Raft::new(
         cfg.node_id,
         Arc::new(raft_config),
-        KNetworkFactory::new(cfg.node_id),
+        KNetworkFactory::new(cfg.node_id).with_signer(auth.signer()),
         log_storage,
         state_machine,
     )
@@ -173,15 +181,32 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
     let raft = Arc::new(raft);
     info!("Raft node created: node_id={}", cfg.node_id);
 
-    initialize_cluster_if_needed(&cfg, &raft).await;
-    let join_task = spawn_auto_join_task(&cfg);
+    let initialized = raft
+        .is_initialized()
+        .await
+        .map_err(|e| format!("Read raft initialization state: {e}"))?;
+    if identity.was_initialized() && !initialized {
+        return Err(
+            "Previously initialized klog node has empty Raft state; refusing bootstrap".into(),
+        );
+    }
+    if initialized || initialize_cluster_if_needed(&cfg, &raft).await? {
+        identity.mark_initialized()?;
+    }
+    let join_task = if initialized {
+        None
+    } else {
+        spawn_auto_join_task(&cfg, auth.signer())
+    };
 
     let network_server = KNetworkServer::new(cfg.listen_addr.clone(), raft.clone())
         .with_inter_node_addr(cfg.inter_node_listen_addr.clone())
         .with_admin_addr(cfg.admin_listen_addr.clone())
         .with_state_store_manager(state_store_manager.clone())
         .with_admin_local_only(cfg.admin_local_only)
-        .with_cluster_identity(cfg.cluster_name.clone(), cfg.cluster_id.clone());
+        .with_cluster_identity(cfg.cluster_name.clone(), cfg.cluster_id.clone())
+        .with_bootstrap_node_id(cfg.bootstrap_node_id)
+        .with_auth(auth.clone());
     info!(
         "Starting network server: raft_listen_addr={}, inter_node_listen_addr={}, admin_listen_addr={}",
         cfg.listen_addr, cfg.inter_node_listen_addr, cfg.admin_listen_addr
@@ -194,7 +219,8 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         );
         Some(
             KRpcServer::new(cfg.rpc_listen_addr.clone(), raft, state_store_manager)
-                .with_policy(cfg.rpc.into()),
+                .with_policy(cfg.rpc.into())
+                .with_auth(auth.clone()),
         )
     } else {
         warn!("Client RPC server is disabled by config");

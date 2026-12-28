@@ -250,3 +250,5 @@ pub const DEFAULT_RAFT_PURGE_BATCH_SIZE: u64 = 1;
 
 /// Service name used to derive default data dir.
 pub const KLOG_SERVICE_NAME: &str = "klog";
+
+pub const ENV_BOOTSTRAP_NODE_ID: &str = "KLOG_BOOTSTRAP_NODE_ID";

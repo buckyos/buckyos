@@ -1,3 +1,4 @@
+use crate::constants::ENV_BOOTSTRAP_NODE_ID;
 use crate::constants::{
     DEFAULT_ADMIN_LOCAL_ONLY, DEFAULT_ADMIN_PORT, DEFAULT_ADVERTISE_ADDR, DEFAULT_AUTO_BOOTSTRAP,
     DEFAULT_ENABLE_RPC_SERVER, DEFAULT_INTER_NODE_PORT, DEFAULT_JOIN_BLOCKING,
@@ -33,13 +34,14 @@ use crate::constants::{
 };
 use buckyos_kit::get_buckyos_service_data_dir;
 use klog::KNodeId;
+use klog::auth::KLogSecurityConfig;
 use klog::rpc::{KRpcRoutePolicy, KRpcServerPolicy};
 use log::error;
 use openraft::{Config as OpenRaftConfig, SnapshotPolicy};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const DEFAULT_JOIN_TARGET_ROLE: KLogJoinTargetRole = KLogJoinTargetRole::Voter;
+const DEFAULT_JOIN_TARGET_ROLE: KLogJoinTargetRole = KLogJoinTargetRole::Learner;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -292,6 +294,7 @@ impl Default for KLogJoinRetryConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KLogRuntimeConfig {
+    pub security: KLogSecurityConfig,
     /// Raft node id in current cluster, must be greater than 0.
     pub node_id: KNodeId,
 
@@ -336,6 +339,7 @@ pub struct KLogRuntimeConfig {
 
     /// Whether this node should bootstrap a new single-node cluster.
     pub auto_bootstrap: bool,
+    pub bootstrap_node_id: KNodeId,
 
     /// Whether state store writes use sync/fdatasync for durability.
     pub state_store_sync_write: bool,
@@ -417,6 +421,7 @@ pub struct KLogClusterConfigPatch {
 
     /// Optional override for auto bootstrap switch.
     pub auto_bootstrap: Option<bool>,
+    pub bootstrap_node_id: Option<KNodeId>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -536,6 +541,7 @@ pub struct KLogRpcConfigPatch {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KLogRuntimeConfigPatch {
+    pub security: Option<KLogSecurityConfig>,
     /// Optional grouped network section.
     pub network: Option<KLogNetworkConfigPatch>,
 
@@ -586,6 +592,22 @@ impl KLogRuntimeConfig {
 
     pub fn from_env() -> Result<Self, String> {
         let patch = KLogRuntimeConfigPatch {
+            security: match parse_env_string("KLOG_SECURITY_FILE")? {
+                Some(path) => {
+                    let path = Path::new(&path);
+                    let mut security: KLogSecurityConfig =
+                        toml::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+                            .map_err(|e| format!("Invalid security config: {e}"))?;
+                    if security.private_key_file.is_relative() {
+                        security.private_key_file = path
+                            .parent()
+                            .unwrap_or(Path::new("."))
+                            .join(&security.private_key_file);
+                    }
+                    Some(security)
+                }
+                None => None,
+            },
             node_id: parse_env_u64(ENV_NODE_ID)?,
             network: Some(KLogNetworkConfigPatch {
                 listen_addr: parse_env_string(ENV_LISTEN_ADDR)?,
@@ -607,6 +629,7 @@ impl KLogRuntimeConfig {
                 name: parse_env_string(ENV_CLUSTER_NAME)?,
                 id: parse_env_string(ENV_CLUSTER_ID)?,
                 auto_bootstrap: parse_env_bool(ENV_AUTO_BOOTSTRAP)?,
+                bootstrap_node_id: parse_env_u64(ENV_BOOTSTRAP_NODE_ID)?,
             }),
             join: Some(KLogJoinConfigPatch {
                 targets: parse_env_string_list(ENV_JOIN_TARGETS)?,
@@ -660,7 +683,6 @@ impl KLogRuntimeConfig {
                     concurrency: parse_env_usize(ENV_RPC_JSONRPC_CONCURRENCY)?,
                 }),
             }),
-            ..Default::default()
         };
 
         Self::from_patch(patch)
@@ -684,11 +706,19 @@ impl KLogRuntimeConfig {
             )
         })?;
 
-        Self::from_patch(patch)
+        let mut cfg = Self::from_patch(patch)?;
+        if cfg.security.private_key_file.is_relative() {
+            cfg.security.private_key_file = path_ref
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join(&cfg.security.private_key_file);
+        }
+        Ok(cfg)
     }
 
     fn from_patch(patch: KLogRuntimeConfigPatch) -> Result<Self, String> {
         let KLogRuntimeConfigPatch {
+            security,
             network,
             storage,
             cluster,
@@ -752,6 +782,20 @@ impl KLogRuntimeConfig {
             return Err(msg);
         }
 
+        let bootstrap_node_id =
+            cluster
+                .bootstrap_node_id
+                .filter(|id| *id > 0)
+                .ok_or_else(|| {
+                    "Missing or invalid cluster.bootstrap_node_id (or KLOG_BOOTSTRAP_NODE_ID)"
+                        .to_string()
+                })?;
+        if auto_bootstrap && node_id != bootstrap_node_id {
+            return Err(format!(
+                "Only bootstrap_node_id={bootstrap_node_id} may initialize cluster; configured node_id={node_id}"
+            ));
+        }
+
         let default_data_dir = default_data_dir();
         let rpc_cfg = merge_rpc_config(rpc)?;
         let join_retry_cfg = merge_join_retry_config(join.retry.unwrap_or_default())?;
@@ -805,6 +849,7 @@ impl KLogRuntimeConfig {
         }
 
         Ok(Self {
+            security: security.ok_or("Missing required security configuration")?,
             node_id,
             listen_addr,
             inter_node_listen_addr,
@@ -826,6 +871,7 @@ impl KLogRuntimeConfig {
             cluster_name,
             cluster_id,
             auto_bootstrap,
+            bootstrap_node_id,
             state_store_sync_write: storage
                 .state_store_sync_write
                 .unwrap_or(DEFAULT_STATE_STORE_SYNC_WRITE),
@@ -1290,6 +1336,7 @@ data_dir = "/tmp/klog_cfg_test_full"
 state_store_sync_write = false
 
 [cluster]
+bootstrap_node_id = 1
 name = "cluster_a"
 id = "cluster_a_id"
 auto_bootstrap = false
@@ -1340,7 +1387,7 @@ timeout_ms = 3300
 body_limit_bytes = 1048576
 concurrency = 128
 "#;
-        std::fs::write(&file, content).expect("write file");
+        std::fs::write(&file, format!("{content}\n[security]\nlocal_did = \"did:dev:test\"\nprivate_key_file = \"test.pem\"\nprincipals = []\n")).expect("write file");
 
         let cfg = KLogRuntimeConfig::from_file(&file).expect("parse file");
         assert_eq!(cfg.node_id, 9);
@@ -1415,7 +1462,7 @@ join_retry_max_attempts = 5
 join_blocking = true
 join_target_role = "learner"
 "#;
-        std::fs::write(&file, content).expect("write file");
+        std::fs::write(&file, format!("{content}\n[security]\nlocal_did = \"did:dev:test\"\nprivate_key_file = \"test.pem\"\nprincipals = []\n")).expect("write file");
 
         let err = KLogRuntimeConfig::from_file(&file).expect_err("legacy flat fields must fail");
         assert!(err.contains("unknown field"));
@@ -1433,10 +1480,11 @@ node_id = 7
 advertise_addr = "192.168.2.7"
 
 [cluster]
+bootstrap_node_id = 7
 name = "cluster_partial"
 id = "cluster_partial_id"
 "#;
-        std::fs::write(&file, content).expect("write file");
+        std::fs::write(&file, format!("{content}\n[security]\nlocal_did = \"did:dev:test\"\nprivate_key_file = \"test.pem\"\nprincipals = []\n")).expect("write file");
 
         let cfg = KLogRuntimeConfig::from_file(&file).expect("parse file");
         assert_eq!(cfg.node_id, 7);
@@ -1546,9 +1594,10 @@ id = "cluster_partial_id"
 node_id = 7
 
 [cluster]
+bootstrap_node_id = 1
 id = "cluster_id_only"
 "#;
-        std::fs::write(&file, content).expect("write file");
+        std::fs::write(&file, format!("{content}\n[security]\nlocal_did = \"did:dev:test\"\nprivate_key_file = \"test.pem\"\nprincipals = []\n")).expect("write file");
 
         let err = KLogRuntimeConfig::from_file(&file).expect_err("missing cluster.name must fail");
         assert!(err.contains("Missing required field: cluster.name"));
@@ -1563,9 +1612,10 @@ id = "cluster_id_only"
 node_id = 7
 
 [cluster]
+bootstrap_node_id = 1
 name = "cluster_name_only"
 "#;
-        std::fs::write(&file, content).expect("write file");
+        std::fs::write(&file, format!("{content}\n[security]\nlocal_did = \"did:dev:test\"\nprivate_key_file = \"test.pem\"\nprincipals = []\n")).expect("write file");
 
         let err = KLogRuntimeConfig::from_file(&file).expect_err("missing cluster.id must fail");
         assert!(err.contains("Missing required field: cluster.id"));
@@ -1580,7 +1630,7 @@ name = "cluster_name_only"
 [network]
 listen_addr = "0.0.0.0:22001"
 "#;
-        std::fs::write(&file, content).expect("write file");
+        std::fs::write(&file, format!("{content}\n[security]\nlocal_did = \"did:dev:test\"\nprivate_key_file = \"test.pem\"\nprincipals = []\n")).expect("write file");
 
         let err = KLogRuntimeConfig::from_file(&file).expect_err("missing node_id must fail");
         assert!(err.contains("Missing required field: node_id"));
@@ -1595,6 +1645,7 @@ listen_addr = "0.0.0.0:22001"
 node_id = 9
 
 [cluster]
+bootstrap_node_id = 1
 name = "cluster_x"
 id = "cluster_x_id"
 auto_bootstrap = true
@@ -1602,7 +1653,7 @@ auto_bootstrap = true
 [join]
 targets = ["127.0.0.1:21001"]
 "#;
-        std::fs::write(&file, content).expect("write file");
+        std::fs::write(&file, format!("{content}\n[security]\nlocal_did = \"did:dev:test\"\nprivate_key_file = \"test.pem\"\nprincipals = []\n")).expect("write file");
 
         let err =
             KLogRuntimeConfig::from_file(&file).expect_err("bootstrap+join.targets must fail");
@@ -1623,10 +1674,11 @@ inter_node_listen_addr = "0.0.0.0:21002"
 admin_listen_addr = "0.0.0.0:21001"
 
 [cluster]
+bootstrap_node_id = 1
 name = "cluster_admin_conflict"
 id = "cluster_admin_conflict_id"
 "#;
-        std::fs::write(&file, content).expect("write file");
+        std::fs::write(&file, format!("{content}\n[security]\nlocal_did = \"did:dev:test\"\nprivate_key_file = \"test.pem\"\nprincipals = []\n")).expect("write file");
 
         let err = KLogRuntimeConfig::from_file(&file).expect_err("admin listener must be distinct");
         assert!(err.contains("admin_listen_addr"));
@@ -1637,6 +1689,11 @@ id = "cluster_admin_conflict_id"
     #[test]
     fn test_from_patch() {
         let patch = KLogRuntimeConfigPatch {
+            security: Some(KLogSecurityConfig {
+                local_did: "did:dev:test".into(),
+                private_key_file: "test.pem".into(),
+                principals: vec![],
+            }),
             network: Some(KLogNetworkConfigPatch {
                 listen_addr: Some("0.0.0.0:23001".to_string()),
                 inter_node_listen_addr: Some("0.0.0.0:23002".to_string()),
@@ -1657,6 +1714,7 @@ id = "cluster_admin_conflict_id"
                 name: Some("bk".to_string()),
                 id: Some("bk-id".to_string()),
                 auto_bootstrap: Some(false),
+                bootstrap_node_id: Some(1),
             }),
             join: Some(KLogJoinConfigPatch {
                 targets: Some(vec!["10.0.0.1:21001".to_string()]),
@@ -1745,13 +1803,14 @@ id = "cluster_admin_conflict_id"
 node_id = 7
 
 [cluster]
+bootstrap_node_id = 1
 name = "cluster_rpc_invalid"
 id = "cluster_rpc_invalid_id"
 
 [rpc.append]
 concurrency = 0
 "#;
-        std::fs::write(&file, content).expect("write file");
+        std::fs::write(&file, format!("{content}\n[security]\nlocal_did = \"did:dev:test\"\nprivate_key_file = \"test.pem\"\nprincipals = []\n")).expect("write file");
 
         let err =
             KLogRuntimeConfig::from_file(&file).expect_err("rpc.append.concurrency=0 must fail");

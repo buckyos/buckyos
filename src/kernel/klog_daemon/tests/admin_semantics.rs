@@ -31,7 +31,7 @@ async fn post_admin(
 
     let resp = client
         .post(url.clone())
-        .send()
+        .send_signed()
         .await
         .map_err(|e| format!("admin request {} failed: {}", url, e))?;
     let status = resp.status();
@@ -56,6 +56,14 @@ async fn post_change_membership(
         &KLogAdminRequestType::ChangeMembership.klog_path(),
         &[
             ("voters", voters_csv),
+            (
+                "expected_membership",
+                fetch_cluster_state(client, port)
+                    .await?
+                    .membership_version
+                    .unwrap_or(0)
+                    .to_string(),
+            ),
             ("retain", if retain { "true" } else { "false" }.to_string()),
         ],
     )

@@ -141,7 +141,7 @@ pub fn normalize_trace_id(raw: Option<&str>) -> String {
 
 pub fn map_http_status_to_error_code(http_status: u16) -> KLogErrorCode {
     match http_status {
-        400 => KLogErrorCode::InvalidArgument,
+        400 | 428 => KLogErrorCode::InvalidArgument,
         401 => KLogErrorCode::AuthRequired,
         403 => KLogErrorCode::Forbidden,
         408 | 504 => KLogErrorCode::Timeout,

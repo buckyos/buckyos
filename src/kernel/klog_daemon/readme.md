@@ -2,6 +2,8 @@
 
 当前模块尚未随系统安装。feature/klog 使用内部协议与持久格式 2，拒绝旧实验数据；同一集群节点需使用同一版本。对外 JSON-RPC 参数未变，原子写入、去重与快照恢复约束见 [klog](../klog/readme.md) 和 [持久状态设计](../../../design/klog/durable-state.md)。
 
+身份目录和配置要求见 [控制面设计](../../../design/klog/control-plane.md)。peer 客户端当前使用 HTTP，跨机器需安全隧道或本地代理保护整个链路；仅把远端 gateway 配成 HTTPS 并不能保护当前 peer 请求。
+
 本文说明在 BuckyOS 场景下，通过 gateway 转发访问 `klog_daemon` 时，监听地址与端口应如何规划。
 
 ## 1. 核心结论
@@ -31,7 +33,7 @@
 - 必须支持跨节点访问（通过 gateway 转发）。
 
 3. `network.admin_listen_addr`（集群管理面）
-- 用于 `add-learner / remove-learner / change-membership / cluster-state`。
+- 用于 `add-learner / promote-learner / remove-learner / change-membership / cluster-state`。
 - auto-join 流程依赖该端口访问其他节点。
 - 通常应只在“集群内网/gateway 内部”可达，不应公网裸暴露。
 
@@ -77,12 +79,12 @@ rpc_advertise_port = 21101
 
 `admin_local_only = true` 会在 server 侧检查来源地址是否 loopback。
 
-在“本机 gateway -> 本机 daemon”模型下，daemon 看到的来源通常是 `127.0.0.1`，因此请求会被允许。
+在“本机 gateway -> 本机 daemon”模型下，daemon 看到的来源通常是 `127.0.0.1`，因此只通过来源地址检查；请求仍须通过 daemon 的签名认证。
 
 这意味着：
 
 - `admin_local_only=true` 的真实效果更接近“只允许本机进程（包括本机 gateway）访问”；
-- 外部是否能调用 admin，取决于 gateway 的鉴权和路由策略；
+- 外部能否访问 admin 取决于 gateway 路由；执行管理操作还必须具备 daemon 信任配置中的角色；
 - 建议在 gateway 层对 admin 路径加严格 ACL/鉴权。
 
 ## 6. 常见误配
@@ -103,14 +105,15 @@ rpc_advertise_port = 21101
 2. `advertise_port/inter/admin` 是否都配置了 gateway 转发。
 3. `join.targets` 是否使用了远端节点 admin 可达地址，而不是 localhost。
 4. `network.rpc_listen_addr` 是否只本机暴露（默认建议）。
-5. gateway 是否对 admin 接口实施了鉴权/访问控制。
+5. gateway 是否对 admin 接口实施了访问控制，并保留已签名的 method、path/query 和 body。
+6. 所有节点的 cluster.id、bootstrap_node_id、可信 DID/角色配置是否一致；私钥是否仅节点运行账号可读。
 
 ## 8. 压测工具（klog_bench）
 
 为了验证吞吐和延迟，`klog_daemon` 新增了本地压测二进制：
 
 - 路径：`kernel/klog_daemon/src/bin/klog_bench.rs`
-- 能力：自动拉起本地集群（默认 3 节点），并发发起 append，输出 TPS 和延迟分位数（P50/P95/P99）。
+- 能力：生成临时独立设备凭据，自动拉起本地集群（默认 3 节点），并发发起 append，输出 TPS 和延迟分位数（P50/P95/P99）。
 
 ### 8.1 快速开始
 
@@ -177,3 +180,44 @@ cargo run -p klog_daemon --bin klog_bench -- \
 - `operation_stats`：按 `append/query/meta-put/meta-query` 维度拆分统计。
 - `correctness`：append 返回 ID 去重统计、各节点最大日志 ID 一致性。
 - `fault`：故障注入是否触发、切主耗时、故障后首个成功请求恢复耗时。
+
+
+## 9. 必填身份与安全配置
+
+以下需与 network/storage 配置组合，DID 占位值须换成真实设备 DID。节点 2 使用自己的 local_did/私钥、node_id=2、auto_bootstrap=false，以及节点 1 的 admin join target；所有节点保持 bootstrap_node_id=1。auto-join 默认 learner，只有显式设置 target_role="voter" 才申请晋升。
+
+```toml
+node_id = 1
+
+[cluster]
+name = "example"
+id = "replace-with-new-unique-cluster-id"
+bootstrap_node_id = 1
+auto_bootstrap = true
+
+[security]
+local_did = "<node-1-device-did>"
+private_key_file = "security/node-1.pem"
+
+[[security.principals]]
+did = "<node-1-device-did>"
+node_id = 1
+roles = ["node"]
+
+[[security.principals]]
+did = "<node-2-device-did>"
+node_id = 2
+roles = ["node"]
+
+[[security.principals]]
+did = "<operator-device-did>"
+roles = ["admin"]
+
+[[security.principals]]
+did = "<application-device-did>"
+roles = ["read", "write"]
+```
+
+数据目录内 identity.json（schema 1）固定逻辑集群、node_id、bootstrap_node_id 和设备 DID。不得复制目录给另一节点，也不得删除身份文件重建集群；缺失、损坏和身份不匹配会拒绝启动。正常重启恢复已有 membership，已移除的节点不会自动重新加入。全盘恢复、密钥轮换和节点换址需要后续系统运维流程。
+
+完整替换 voter 集合时，先读 cluster-state.membership_version，再提供 expected_membership；缺失返回 428、过期返回 409。新增 voter 优先用 promote-learner，leader 要求 learner 已追上。remove-learner 不能删除 voter。

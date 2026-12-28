@@ -169,7 +169,7 @@ nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个�
 > - 跨节点的文件系统 DCFS；
 > - 分布式 RDB；
 > - NamedStore 跨设备的分片放置：cyfs-ndn 里有远端后端和带设备的布局，但 BuckyOS 目前只配置本机分片；
-> - 多个 OOD 之间 system-config 的复制：仓库里有基于 Raft 的 `src/kernel/klog`，没有接入 system-config，也不随系统安装。
+> - 多个 OOD 之间 system-config 的复制规划直接依赖 etcd。仓库里的 `src/kernel/klog` 是独立的 Raft 日志复制组件，不承担 system-config 冷启动，也不随系统安装。
 
 ## 对应实现
 

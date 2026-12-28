@@ -60,6 +60,7 @@ impl RaftRequestType {
 pub enum KLogAdminRequestType {
     AddLearner,
     RemoveLearner,
+    PromoteLearner,
     ChangeMembership,
     ClusterState,
 }
@@ -69,6 +70,7 @@ impl KLogAdminRequestType {
         match self {
             KLogAdminRequestType::AddLearner => "add-learner",
             KLogAdminRequestType::RemoveLearner => "remove-learner",
+            KLogAdminRequestType::PromoteLearner => "promote-learner",
             KLogAdminRequestType::ChangeMembership => "change-membership",
             KLogAdminRequestType::ClusterState => "cluster-state",
         }
@@ -191,6 +193,8 @@ pub struct KLogClusterStateResponse {
     pub node_id: KNodeId,
     pub cluster_name: String,
     pub cluster_id: String,
+    pub bootstrap_node_id: KNodeId,
+    pub membership_version: Option<u64>,
     pub server_state: String,
     pub current_leader: Option<KNodeId>,
     pub voters: Vec<KNodeId>,

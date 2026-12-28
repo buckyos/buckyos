@@ -14,7 +14,7 @@ klog 是 BuckyOS 尚未接入系统的 Raft 日志与 meta 复制库，服务入
 
 内部 Raft 网络、持久 envelope、state store 和快照均使用格式 2。klog 未随正式系统发布，本分支不转换旧实验格式。无版本的非空库、旧版或未知版本会报错，服务不会清空旧目录；测试请使用新目录，所有节点使用同一格式版本。
 
-格式与原子性设计见 [持久状态设计](../../../design/klog/durable-state.md)。首次正式接入前还需完成 Node Updater reader、集群身份与成员管理、鉴权、去重及日志容量治理。
+格式与原子性设计见 [持久状态设计](../../../design/klog/durable-state.md)。本分支已增加持久身份、唯一 bootstrap 配置、成员变更前置条件与四类入口的签名认证，见 [控制面设计](../../../design/klog/control-plane.md)。首次正式接入前还需完成 Node Updater reader、系统凭据和信任配置供应、传输保护、去重及日志容量治理。
 
 ## 验证
 
@@ -29,3 +29,10 @@ cargo clippy -p klog -p klog_daemon --all-targets
 现有 GCC 15 环境编译 RocksDB 8.10 时需要补充 `CXXFLAGS='-include cstdint'`；这是构建环境参数，不改变依赖版本。
 
 快照期间 apply 会等待，恢复时可能重新生成完整快照；尚未进行大数据量的停顿和吞吐验收。
+
+
+## 客户端认证
+
+真实 daemon 必须配置 `[security]`，没有匿名运行模式。业务调用者用已授权的设备 DID 和对应 PEM 创建 `auth::KLogSigner`，并调用 `rpc::KLogClient::with_signer(signer, recipient_node_id)`；同一业务请求的重试每次重新签名。读和写分别需要 read、write 角色，管理使用 admin，Raft 与内部转发使用 node。配置格式与接入边界见控制面设计。
+
+JWT 绑定请求、集群与接收者，30 秒有效、5 秒时钟容差；防重放缓存仅在当前进程有效。HTTP 响应未签名，peer URL 当前为 HTTP，跨机器部署需要系统安全隧道或本地受控代理提供传输保护，不能只靠请求签名。

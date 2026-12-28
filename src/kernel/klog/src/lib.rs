@@ -135,3 +135,5 @@ pub type KLogId = LogId<KNodeId>;
 
 pub type KRaft = Raft<KTypeConfig>;
 pub type KRaftRef = Arc<KRaft>;
+
+pub mod auth;

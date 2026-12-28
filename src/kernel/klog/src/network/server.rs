@@ -3,7 +3,8 @@ use super::request::{
     KLogMetaDeleteRequest, KLogMetaPutRequest, KLogMetaQueryRequest, KLogQueryRequest, RaftRequest,
     RaftRequestType, RaftResponse,
 };
-use crate::error::{KLogErrorEnvelope, KLogServiceError, generate_trace_id};
+use crate::auth::{KLogAccess, KLogAuth, KLogAuthLayer, KLogPrincipal, authenticate};
+use crate::error::{KLogErrorCode, KLogErrorEnvelope, KLogServiceError, generate_trace_id};
 use crate::service::{KLogQueryService, KLogWriteService};
 use crate::state_store::KLogStateStoreManagerRef;
 use crate::{KNode, KNodeId, KRaftRef};
@@ -21,7 +22,9 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Mutex;
 use tower::BoxError;
 use tower::ServiceBuilder;
 use tower::limit::ConcurrencyLimitLayer;
@@ -53,6 +56,7 @@ struct AddLearnerQuery {
 #[derive(Debug, Deserialize)]
 struct ChangeMembershipQuery {
     voters: String,
+    expected_membership: Option<u64>,
     retain: Option<bool>,
 }
 
@@ -63,12 +67,15 @@ struct RemoveLearnerQuery {
 
 #[derive(Clone)]
 struct KNetworkServerState {
+    membership_changes: Arc<Mutex<()>>,
     raft: KRaftRef,
     write_service: Option<KLogWriteService>,
     query_service: Option<KLogQueryService>,
     admin_local_only: bool,
     cluster_name: String,
     cluster_id: String,
+    bootstrap_node_id: KNodeId,
+    auth: Option<Arc<KLogAuth>>,
 }
 
 pub struct KNetworkServer {
@@ -80,6 +87,8 @@ pub struct KNetworkServer {
     admin_local_only: bool,
     cluster_name: String,
     cluster_id: String,
+    bootstrap_node_id: KNodeId,
+    auth: Option<Arc<KLogAuth>>,
 }
 
 impl KNetworkServer {
@@ -93,6 +102,8 @@ impl KNetworkServer {
             admin_local_only: false,
             cluster_name: "klog".to_string(),
             cluster_id: "klog".to_string(),
+            bootstrap_node_id: 1,
+            auth: None,
         }
     }
 
@@ -125,6 +136,16 @@ impl KNetworkServer {
         self
     }
 
+    pub fn with_auth(mut self, auth: Arc<KLogAuth>) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
+    pub fn with_bootstrap_node_id(mut self, node_id: KNodeId) -> Self {
+        self.bootstrap_node_id = node_id;
+        self
+    }
+
     pub async fn run(&self) -> Result<(), String> {
         self.run_with_shutdown(std::future::pending::<()>()).await
     }
@@ -150,17 +171,37 @@ impl KNetworkServer {
             return Err(msg);
         }
 
+        let auth = self
+            .auth
+            .clone()
+            .ok_or("Klog network authentication is required")?;
+        let auth_layer = |access, body_limit| {
+            axum::middleware::from_fn_with_state(
+                KLogAuthLayer {
+                    auth: auth.clone(),
+                    raft: self.raft.clone(),
+                    access,
+                    body_limit,
+                },
+                authenticate,
+            )
+        };
         let state = KNetworkServerState {
+            auth: Some(auth.clone()),
+            membership_changes: Arc::new(Mutex::new(())),
             raft: self.raft.clone(),
             write_service: self.state_store_manager.clone().map(|state_store_manager| {
                 KLogWriteService::new("KNetworkServer", self.raft.clone(), state_store_manager)
+                    .with_signer(auth.signer())
             }),
             query_service: self.state_store_manager.clone().map(|state_store_manager| {
                 KLogQueryService::new("KNetworkServer", self.raft.clone(), state_store_manager)
+                    .with_signer(auth.signer())
             }),
             admin_local_only: self.admin_local_only,
             cluster_name: self.cluster_name.clone(),
             cluster_id: self.cluster_id.clone(),
+            bootstrap_node_id: self.bootstrap_node_id,
         };
 
         let raft_control_rpc_middleware = ServiceBuilder::new()
@@ -206,8 +247,13 @@ impl KNetworkServer {
                 post(Self::handle_append_entries_request),
             )
             .route(&vote_path, post(Self::handle_vote_request))
+            .route_layer(auth_layer(KLogAccess::Peer, CONTROL_RPC_BODY_LIMIT_BYTES))
             .route_layer(raft_control_rpc_middleware);
         let admin_routes = Router::new()
+            .route(
+                &KLogAdminRequestType::PromoteLearner.klog_path(),
+                post(Self::handle_promote_learner_request),
+            )
             .route(
                 &admin_add_learner_path,
                 post(Self::handle_add_learner_request),
@@ -224,6 +270,7 @@ impl KNetworkServer {
                 &admin_cluster_state_path,
                 get(Self::handle_cluster_state_request),
             )
+            .route_layer(auth_layer(KLogAccess::Admin, ADMIN_RPC_BODY_LIMIT_BYTES))
             .route_layer(admin_rpc_middleware);
         let inter_node_data_routes = Router::new()
             .route(&data_append_path, post(Self::handle_data_append_request))
@@ -234,6 +281,7 @@ impl KNetworkServer {
                 post(Self::handle_meta_delete_request),
             )
             .route(&data_meta_query_path, get(Self::handle_meta_query_request))
+            .route_layer(auth_layer(KLogAccess::Peer, CONTROL_RPC_BODY_LIMIT_BYTES))
             .route_layer(inter_node_rpc_middleware);
 
         let snapshot_rpc_middleware = ServiceBuilder::new()
@@ -251,6 +299,7 @@ impl KNetworkServer {
                 &install_snapshot_path,
                 post(Self::handle_install_snapshot_request),
             )
+            .route_layer(auth_layer(KLogAccess::Peer, SNAPSHOT_RPC_BODY_LIMIT_BYTES))
             .route_layer(snapshot_rpc_middleware);
         let raft_app = Router::new()
             .merge(raft_control_routes)
@@ -440,6 +489,7 @@ impl KNetworkServer {
 
     async fn handle_append_entries_request(
         State(state): State<KNetworkServerState>,
+        axum::Extension(principal): axum::Extension<KLogPrincipal>,
         body: Bytes,
     ) -> Response {
         let req = match Self::decode_request(RaftRequestType::AppendEntries, &body) {
@@ -464,6 +514,12 @@ impl KNetworkServer {
             body.len()
         );
 
+        if principal.node_id != Some(req.vote.leader_id.node_id) {
+            return Self::error_response(
+                StatusCode::FORBIDDEN,
+                "Raft sender does not match signed node identity".into(),
+            );
+        }
         match state.raft.append_entries(req).await {
             Ok(resp) => Self::encode_response(
                 RaftRequestType::AppendEntries,
@@ -481,6 +537,7 @@ impl KNetworkServer {
 
     async fn handle_install_snapshot_request(
         State(state): State<KNetworkServerState>,
+        axum::Extension(principal): axum::Extension<KLogPrincipal>,
         body: Bytes,
     ) -> Response {
         let req = match Self::decode_request(RaftRequestType::InstallSnapshot, &body) {
@@ -508,6 +565,12 @@ impl KNetworkServer {
             body.len()
         );
 
+        if principal.node_id != Some(req.vote.leader_id.node_id) {
+            return Self::error_response(
+                StatusCode::FORBIDDEN,
+                "Raft sender does not match signed node identity".into(),
+            );
+        }
         match state.raft.install_snapshot(req).await {
             Ok(resp) => Self::encode_response(
                 RaftRequestType::InstallSnapshot,
@@ -525,6 +588,7 @@ impl KNetworkServer {
 
     async fn handle_vote_request(
         State(state): State<KNetworkServerState>,
+        axum::Extension(principal): axum::Extension<KLogPrincipal>,
         body: Bytes,
     ) -> Response {
         let req = match Self::decode_request(RaftRequestType::Vote, &body) {
@@ -550,6 +614,12 @@ impl KNetworkServer {
             body.len()
         );
 
+        if principal.node_id != Some(req.vote.leader_id.node_id) {
+            return Self::error_response(
+                StatusCode::FORBIDDEN,
+                "Raft sender does not match signed node identity".into(),
+            );
+        }
         match state.raft.vote(req).await {
             Ok(resp) => Self::encode_response(RaftRequestType::Vote, RaftResponse::Vote(resp)),
             Err(e) => {
@@ -660,6 +730,11 @@ impl KNetworkServer {
             return resp;
         }
 
+        let _change = state.membership_changes.lock().await;
+        let metrics = match Self::membership_state(&state).await {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
         let blocking = query.blocking.unwrap_or(true);
         let node = KNode {
             id: query.node_id,
@@ -671,6 +746,25 @@ impl KNetworkServer {
                 .unwrap_or_else(|| query.inter_port.unwrap_or(query.port)),
             rpc_port: query.rpc_port.unwrap_or(query.port),
         };
+        if node.id == 0
+            || node.addr.trim().is_empty()
+            || node.port == 0
+            || node.inter_port == 0
+            || node.admin_port == 0
+        {
+            return Self::error_response(
+                StatusCode::BAD_REQUEST,
+                "Invalid learner identity or endpoint".into(),
+            );
+        }
+        if let Some(existing) = metrics.membership_config.membership().get_node(&node.id)
+            && existing != &node
+        {
+            return Self::error_response(
+                StatusCode::CONFLICT,
+                format!("Node ID {} already belongs to another endpoint", node.id),
+            );
+        }
         info!(
             "KNetworkServer admin add-learner request: node_id={}, addr={}, raft_port={}, inter_port={}, admin_port={}, rpc_port={}, blocking={}",
             query.node_id,
@@ -682,6 +776,16 @@ impl KNetworkServer {
             blocking
         );
 
+        if !state
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.has_node(query.node_id))
+        {
+            return Self::error_response(
+                StatusCode::FORBIDDEN,
+                "Learner node_id has no trusted signing identity".into(),
+            );
+        }
         match state.raft.add_learner(query.node_id, node, blocking).await {
             Ok(resp) => {
                 let msg = format!(
@@ -708,6 +812,26 @@ impl KNetworkServer {
             return resp;
         }
 
+        let _change = state.membership_changes.lock().await;
+        let metrics = match Self::membership_state(&state).await {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+        let Some(expected) = query.expected_membership else {
+            return Self::error_response(
+                StatusCode::PRECONDITION_REQUIRED,
+                "expected_membership is required for replacing voters".into(),
+            );
+        };
+        let version = metrics.membership_config.log_id().map(|id| id.index);
+        if version != Some(expected) {
+            return Self::service_error_response(KLogServiceError::new(
+                StatusCode::CONFLICT.as_u16(),
+                KLogErrorCode::VersionConflict,
+                format!("Stale membership version: expected={expected}, current={version:?}"),
+                generate_trace_id(),
+            ));
+        }
         let retain = query.retain.unwrap_or(true);
         let voter_ids = match parse_voter_ids_csv(&query.voters) {
             Ok(ids) => ids,
@@ -721,6 +845,11 @@ impl KNetworkServer {
             }
         };
 
+        for node_id in &voter_ids {
+            if let Err(response) = Self::check_promotion_ready(&metrics, *node_id) {
+                return response;
+            }
+        }
         info!(
             "KNetworkServer admin change-membership request: voters={:?}, retain={}",
             voter_ids, retain
@@ -754,6 +883,30 @@ impl KNetworkServer {
             return resp;
         }
 
+        let _change = state.membership_changes.lock().await;
+        let metrics = match Self::membership_state(&state).await {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+        if metrics
+            .membership_config
+            .membership()
+            .voter_ids()
+            .any(|id| id == query.node_id)
+        {
+            return Self::error_response(
+                StatusCode::BAD_REQUEST,
+                "remove-learner cannot remove a voter; change membership first".into(),
+            );
+        }
+        if metrics
+            .membership_config
+            .membership()
+            .get_node(&query.node_id)
+            .is_none()
+        {
+            return (StatusCode::OK, "learner already absent").into_response();
+        }
         info!(
             "KNetworkServer admin remove-learner request: node_id={}",
             query.node_id
@@ -776,6 +929,112 @@ impl KNetworkServer {
             }
             Err(err) => Self::raft_client_write_error_response("remove-learner", err),
         }
+    }
+
+    async fn handle_promote_learner_request(
+        State(state): State<KNetworkServerState>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        Query(query): Query<RemoveLearnerQuery>,
+    ) -> Response {
+        if let Some(response) =
+            Self::reject_non_loopback_admin_access(state.admin_local_only, peer, "promote-learner")
+        {
+            return response;
+        }
+        let _change = state.membership_changes.lock().await;
+        let metrics = match Self::membership_state(&state).await {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+        if let Err(response) = Self::check_promotion_ready(&metrics, query.node_id) {
+            return response;
+        }
+        if metrics
+            .membership_config
+            .membership()
+            .voter_ids()
+            .any(|id| id == query.node_id)
+        {
+            return (StatusCode::OK, "node is already voter").into_response();
+        }
+        match state
+            .raft
+            .change_membership(
+                ChangeMembers::AddVoterIds(BTreeSet::from([query.node_id])),
+                true,
+            )
+            .await
+        {
+            Ok(response) => (
+                StatusCode::OK,
+                format!(
+                    "promote-learner committed: node_id={}, log_id={}",
+                    query.node_id, response.log_id
+                ),
+            )
+                .into_response(),
+            Err(error) => Self::raft_client_write_error_response("promote-learner", error),
+        }
+    }
+
+    async fn membership_state(
+        state: &KNetworkServerState,
+    ) -> Result<openraft::RaftMetrics<KNodeId, KNode>, Response> {
+        if let Err(error) = state.raft.ensure_linearizable().await {
+            let status = if error.forward_to_leader::<KNode>().is_some() {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            return Err(Self::error_response(
+                status,
+                format!("Membership operation requires current leader quorum: {error}"),
+            ));
+        }
+        let metrics = state.raft.metrics().borrow().clone();
+        if metrics
+            .membership_config
+            .membership()
+            .get_joint_config()
+            .len()
+            != 1
+            || *metrics.membership_config.log_id() > metrics.last_applied
+        {
+            return Err(Self::error_response(
+                StatusCode::CONFLICT,
+                "undergoing a configuration change".into(),
+            ));
+        }
+        Ok(metrics)
+    }
+
+    fn check_promotion_ready(
+        metrics: &openraft::RaftMetrics<KNodeId, KNode>,
+        node_id: KNodeId,
+    ) -> Result<(), Response> {
+        let membership = metrics.membership_config.membership();
+        if membership.voter_ids().any(|id| id == node_id) {
+            return Ok(());
+        }
+        if !membership.learner_ids().any(|id| id == node_id) {
+            return Err(Self::error_response(
+                StatusCode::BAD_REQUEST,
+                format!("Node {node_id} must be added as learner before promotion"),
+            ));
+        }
+        let replicated = metrics
+            .replication
+            .as_ref()
+            .and_then(|nodes| nodes.get(&node_id))
+            .copied()
+            .flatten();
+        if replicated.is_none() || replicated < metrics.last_applied {
+            return Err(Self::error_response(
+                StatusCode::CONFLICT,
+                format!("Learner {node_id} has not caught up to applied state"),
+            ));
+        }
+        Ok(())
     }
 
     async fn handle_cluster_state_request(
@@ -804,6 +1063,8 @@ impl KNetworkServer {
             node_id: metrics.id,
             cluster_name: state.cluster_name.clone(),
             cluster_id: state.cluster_id.clone(),
+            bootstrap_node_id: state.bootstrap_node_id,
+            membership_version: metrics.membership_config.log_id().map(|id| id.index),
             server_state: format!("{:?}", metrics.state),
             current_leader: metrics.current_leader,
             voters,

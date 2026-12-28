@@ -319,3 +319,26 @@ async fn test_network_corrupted_packet_maps_to_unreachable() -> anyhow::Result<(
     assert!(matches!(err, RPCError::Unreachable(_)));
     Ok(())
 }
+
+#[tokio::test]
+async fn test_connection_refusal_uses_raft_backoff() -> anyhow::Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    let node = KNode {
+        id: 2,
+        addr: "127.0.0.1".into(),
+        port,
+        inter_port: port,
+        admin_port: port,
+        rpc_port: port,
+    };
+    let mut client = KNetworkClient::new(1, 2, node);
+    let err = client
+        .vote(vote_request(), RPCOption::new(Duration::from_secs(1)))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RPCError::Unreachable(_)));
+    assert!(client.backoff().next().unwrap() >= Duration::from_millis(100));
+    Ok(())
+}

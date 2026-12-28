@@ -45,6 +45,11 @@ impl KLogWriteService {
         }
     }
 
+    pub fn with_signer(mut self, signer: crate::auth::KLogSigner) -> Self {
+        self.data_client = self.data_client.with_signer(signer);
+        self
+    }
+
     pub async fn append(
         &self,
         headers: &HeaderMap,
@@ -891,6 +896,11 @@ impl KLogQueryService {
             state_store_manager,
             data_client: KDataClient::new(),
         }
+    }
+
+    pub fn with_signer(mut self, signer: crate::auth::KLogSigner) -> Self {
+        self.data_client = self.data_client.with_signer(signer);
+        self
     }
 
     pub async fn query(

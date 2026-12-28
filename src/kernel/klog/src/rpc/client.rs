@@ -4,6 +4,7 @@ use super::{
     KLOG_RPC_METHOD_META_QUERY, KLogJsonRpcRequest, KLogJsonRpcResponse,
 };
 use crate::KNode;
+use crate::auth::{KLogSigner, send_request};
 use crate::error::{
     KLogErrorCode, KLogErrorEnvelope, generate_trace_id, map_http_status_to_error_code,
     map_json_rpc_error_code_to_klog_error_code, parse_error_envelope_json,
@@ -76,6 +77,8 @@ impl KLogClientError {
 }
 
 pub struct KLogClient {
+    signer: Option<KLogSigner>,
+    recipient: Option<u64>,
     endpoint: String,
     client: reqwest::Client,
     next_id: AtomicU64,
@@ -86,8 +89,13 @@ pub struct KLogClient {
 impl KLogClient {
     pub fn new(endpoint: impl Into<String>, request_node_id: u64) -> Self {
         Self {
+            signer: None,
+            recipient: None,
             endpoint: normalize_endpoint(endpoint.into()),
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("Build HTTP client"),
             next_id: AtomicU64::new(1),
             timeout: DEFAULT_RPC_TIMEOUT,
             request_node_id,
@@ -103,6 +111,12 @@ impl KLogClient {
 
     pub fn local_default(request_node_id: u64) -> Self {
         Self::from_daemon_addr("127.0.0.1:21101", request_node_id)
+    }
+
+    pub fn with_signer(mut self, signer: KLogSigner, recipient: u64) -> Self {
+        self.signer = Some(signer);
+        self.recipient = Some(recipient);
+        self
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -237,24 +251,26 @@ impl KLogClient {
             id,
         };
 
-        let response = self
-            .client
-            .post(self.endpoint.as_str())
-            .timeout(self.timeout)
-            .header(KLOG_TRACE_ID_HEADER, request_trace_id.clone())
-            .json(&request)
-            .send()
-            .await
-            .map_err(|e| {
-                KLogClientError::internal(
-                    self.endpoint.as_str(),
-                    method,
-                    format!(
-                        "Failed to send json-rpc request: endpoint={}, method={}, id={}, err={}",
-                        self.endpoint, method, id, e
-                    ),
-                )
-            })?;
+        let response = send_request(
+            self.client
+                .post(self.endpoint.as_str())
+                .timeout(self.timeout)
+                .header(KLOG_TRACE_ID_HEADER, request_trace_id.clone())
+                .json(&request),
+            self.signer.as_ref(),
+            self.recipient,
+        )
+        .await
+        .map_err(|e| {
+            KLogClientError::internal(
+                self.endpoint.as_str(),
+                method,
+                format!(
+                    "Failed to send json-rpc request: endpoint={}, method={}, id={}, err={}",
+                    self.endpoint, method, id, e
+                ),
+            )
+        })?;
 
         let status = response.status();
         if !status.is_success() {

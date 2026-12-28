@@ -41,7 +41,7 @@ async fn append_log_rich(
     let resp = client
         .post(&url)
         .json(&body)
-        .send()
+        .send_signed()
         .await
         .map_err(|e| format!("request {} failed: {}", url, e))?;
     let status = resp.status();
@@ -71,7 +71,7 @@ async fn query_logs_with_filters(
 
     let resp = client
         .get(url.clone())
-        .send()
+        .send_signed()
         .await
         .map_err(|e| format!("request {} failed: {}", url, e))?;
     let status = resp.status();

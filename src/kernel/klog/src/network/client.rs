@@ -4,6 +4,7 @@ use super::request::{
     KLogMetaPutRequest, KLogMetaPutResponse, KLogMetaQueryRequest, KLogMetaQueryResponse,
     KLogQueryRequest, KLogQueryResponse, RaftRequest, RaftResponse,
 };
+use crate::auth::{KLogSigner, send_request};
 use crate::error::{KLogErrorCode, KLogServiceError, parse_error_envelope_json};
 use crate::{KNode, KNodeId, KTypeConfig};
 use openraft::error::{
@@ -19,12 +20,23 @@ use std::time::Duration;
 const DEFAULT_DATA_RPC_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct KNetworkFactory {
+    signer: Option<KLogSigner>,
     local: KNodeId,
 }
 
 impl KNetworkFactory {
     pub fn new(local: KNodeId) -> Self {
-        Self { local }
+        Self {
+            local,
+            signer: None,
+        }
+    }
+}
+
+impl KNetworkFactory {
+    pub fn with_signer(mut self, signer: KLogSigner) -> Self {
+        self.signer = Some(signer);
+        self
     }
 }
 
@@ -32,12 +44,17 @@ impl RaftNetworkFactory<KTypeConfig> for KNetworkFactory {
     type Network = KNetworkClient;
 
     async fn new_client(&mut self, target: KNodeId, node: &KNode) -> Self::Network {
-        KNetworkClient::new(self.local.clone(), target, node.clone())
+        {
+            let mut client = KNetworkClient::new(self.local, target, node.clone());
+            client.signer = self.signer.clone();
+            client
+        }
     }
 }
 
 pub struct KNetworkClient {
     client: reqwest::Client,
+    signer: Option<KLogSigner>,
     local: KNodeId,
     target: KNodeId,
     node: KNode,
@@ -47,6 +64,7 @@ pub struct KNetworkClient {
 pub struct KDataClient {
     client: reqwest::Client,
     timeout: Duration,
+    signer: Option<KLogSigner>,
 }
 
 impl Default for KDataClient {
@@ -58,9 +76,18 @@ impl Default for KDataClient {
 impl KDataClient {
     pub fn new() -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("Build HTTP client"),
             timeout: DEFAULT_DATA_RPC_TIMEOUT,
+            signer: None,
         }
+    }
+
+    pub fn with_signer(mut self, signer: KLogSigner) -> Self {
+        self.signer = Some(signer);
+        self
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -79,28 +106,30 @@ impl KDataClient {
         let path = KLogDataRequestType::Append.klog_path();
         let endpoint_port = Self::inter_node_port(target);
         let url = format!("http://{}:{}{}", target.addr, endpoint_port, path);
-        let response = self
-            .client
-            .post(&url)
-            .timeout(self.timeout)
-            .header(KLOG_FORWARD_HOPS_HEADER, forward_hops.to_string())
-            .header(KLOG_FORWARDED_BY_HEADER, forwarded_by.to_string())
-            .header(KLOG_TRACE_ID_HEADER, trace_id)
-            .json(req)
-            .send()
-            .await
-            .map_err(|e| {
-                let msg = format!(
-                    "forward data append send failed: target={}({}:{}), url={}, err={}",
-                    target.id, target.addr, endpoint_port, url, e
-                );
-                KLogServiceError::new(
-                    reqwest::StatusCode::BAD_GATEWAY.as_u16(),
-                    KLogErrorCode::Unavailable,
-                    msg,
-                    trace_id.to_string(),
-                )
-            })?;
+        let response = send_request(
+            self.client
+                .post(&url)
+                .timeout(self.timeout)
+                .header(KLOG_FORWARD_HOPS_HEADER, forward_hops.to_string())
+                .header(KLOG_FORWARDED_BY_HEADER, forwarded_by.to_string())
+                .header(KLOG_TRACE_ID_HEADER, trace_id)
+                .json(req),
+            self.signer.as_ref(),
+            Some(target.id),
+        )
+        .await
+        .map_err(|e| {
+            let msg = format!(
+                "forward data append send failed: target={}({}:{}), url={}, err={}",
+                target.id, target.addr, endpoint_port, url, e
+            );
+            KLogServiceError::new(
+                reqwest::StatusCode::BAD_GATEWAY.as_u16(),
+                KLogErrorCode::Unavailable,
+                msg,
+                trace_id.to_string(),
+            )
+        })?;
 
         let status = response.status();
         if !status.is_success() {
@@ -151,28 +180,30 @@ impl KDataClient {
         let path = KLogDataRequestType::Query.klog_path();
         let endpoint_port = Self::inter_node_port(target);
         let url = format!("http://{}:{}{}", target.addr, endpoint_port, path);
-        let response = self
-            .client
-            .get(&url)
-            .timeout(self.timeout)
-            .header(KLOG_FORWARD_HOPS_HEADER, forward_hops.to_string())
-            .header(KLOG_FORWARDED_BY_HEADER, forwarded_by.to_string())
-            .header(KLOG_TRACE_ID_HEADER, trace_id)
-            .query(req)
-            .send()
-            .await
-            .map_err(|e| {
-                let msg = format!(
-                    "forward data query send failed: target={}({}:{}), url={}, err={}",
-                    target.id, target.addr, endpoint_port, url, e
-                );
-                KLogServiceError::new(
-                    reqwest::StatusCode::BAD_GATEWAY.as_u16(),
-                    KLogErrorCode::Unavailable,
-                    msg,
-                    trace_id.to_string(),
-                )
-            })?;
+        let response = send_request(
+            self.client
+                .get(&url)
+                .timeout(self.timeout)
+                .header(KLOG_FORWARD_HOPS_HEADER, forward_hops.to_string())
+                .header(KLOG_FORWARDED_BY_HEADER, forwarded_by.to_string())
+                .header(KLOG_TRACE_ID_HEADER, trace_id)
+                .query(req),
+            self.signer.as_ref(),
+            Some(target.id),
+        )
+        .await
+        .map_err(|e| {
+            let msg = format!(
+                "forward data query send failed: target={}({}:{}), url={}, err={}",
+                target.id, target.addr, endpoint_port, url, e
+            );
+            KLogServiceError::new(
+                reqwest::StatusCode::BAD_GATEWAY.as_u16(),
+                KLogErrorCode::Unavailable,
+                msg,
+                trace_id.to_string(),
+            )
+        })?;
 
         let status = response.status();
         if !status.is_success() {
@@ -223,28 +254,30 @@ impl KDataClient {
         let path = KLogDataRequestType::MetaPut.klog_path();
         let endpoint_port = Self::inter_node_port(target);
         let url = format!("http://{}:{}{}", target.addr, endpoint_port, path);
-        let response = self
-            .client
-            .post(&url)
-            .timeout(self.timeout)
-            .header(KLOG_FORWARD_HOPS_HEADER, forward_hops.to_string())
-            .header(KLOG_FORWARDED_BY_HEADER, forwarded_by.to_string())
-            .header(KLOG_TRACE_ID_HEADER, trace_id)
-            .json(req)
-            .send()
-            .await
-            .map_err(|e| {
-                let msg = format!(
-                    "forward meta put send failed: target={}({}:{}), url={}, err={}",
-                    target.id, target.addr, endpoint_port, url, e
-                );
-                KLogServiceError::new(
-                    reqwest::StatusCode::BAD_GATEWAY.as_u16(),
-                    KLogErrorCode::Unavailable,
-                    msg,
-                    trace_id.to_string(),
-                )
-            })?;
+        let response = send_request(
+            self.client
+                .post(&url)
+                .timeout(self.timeout)
+                .header(KLOG_FORWARD_HOPS_HEADER, forward_hops.to_string())
+                .header(KLOG_FORWARDED_BY_HEADER, forwarded_by.to_string())
+                .header(KLOG_TRACE_ID_HEADER, trace_id)
+                .json(req),
+            self.signer.as_ref(),
+            Some(target.id),
+        )
+        .await
+        .map_err(|e| {
+            let msg = format!(
+                "forward meta put send failed: target={}({}:{}), url={}, err={}",
+                target.id, target.addr, endpoint_port, url, e
+            );
+            KLogServiceError::new(
+                reqwest::StatusCode::BAD_GATEWAY.as_u16(),
+                KLogErrorCode::Unavailable,
+                msg,
+                trace_id.to_string(),
+            )
+        })?;
 
         let status = response.status();
         if !status.is_success() {
@@ -295,28 +328,30 @@ impl KDataClient {
         let path = KLogDataRequestType::MetaDelete.klog_path();
         let endpoint_port = Self::inter_node_port(target);
         let url = format!("http://{}:{}{}", target.addr, endpoint_port, path);
-        let response = self
-            .client
-            .post(&url)
-            .timeout(self.timeout)
-            .header(KLOG_FORWARD_HOPS_HEADER, forward_hops.to_string())
-            .header(KLOG_FORWARDED_BY_HEADER, forwarded_by.to_string())
-            .header(KLOG_TRACE_ID_HEADER, trace_id)
-            .json(req)
-            .send()
-            .await
-            .map_err(|e| {
-                let msg = format!(
-                    "forward meta delete send failed: target={}({}:{}), url={}, err={}",
-                    target.id, target.addr, endpoint_port, url, e
-                );
-                KLogServiceError::new(
-                    reqwest::StatusCode::BAD_GATEWAY.as_u16(),
-                    KLogErrorCode::Unavailable,
-                    msg,
-                    trace_id.to_string(),
-                )
-            })?;
+        let response = send_request(
+            self.client
+                .post(&url)
+                .timeout(self.timeout)
+                .header(KLOG_FORWARD_HOPS_HEADER, forward_hops.to_string())
+                .header(KLOG_FORWARDED_BY_HEADER, forwarded_by.to_string())
+                .header(KLOG_TRACE_ID_HEADER, trace_id)
+                .json(req),
+            self.signer.as_ref(),
+            Some(target.id),
+        )
+        .await
+        .map_err(|e| {
+            let msg = format!(
+                "forward meta delete send failed: target={}({}:{}), url={}, err={}",
+                target.id, target.addr, endpoint_port, url, e
+            );
+            KLogServiceError::new(
+                reqwest::StatusCode::BAD_GATEWAY.as_u16(),
+                KLogErrorCode::Unavailable,
+                msg,
+                trace_id.to_string(),
+            )
+        })?;
 
         let status = response.status();
         if !status.is_success() {
@@ -370,28 +405,30 @@ impl KDataClient {
         let path = KLogDataRequestType::MetaQuery.klog_path();
         let endpoint_port = Self::inter_node_port(target);
         let url = format!("http://{}:{}{}", target.addr, endpoint_port, path);
-        let response = self
-            .client
-            .get(&url)
-            .timeout(self.timeout)
-            .header(KLOG_FORWARD_HOPS_HEADER, forward_hops.to_string())
-            .header(KLOG_FORWARDED_BY_HEADER, forwarded_by.to_string())
-            .header(KLOG_TRACE_ID_HEADER, trace_id)
-            .query(req)
-            .send()
-            .await
-            .map_err(|e| {
-                let msg = format!(
-                    "forward meta query send failed: target={}({}:{}), url={}, err={}",
-                    target.id, target.addr, endpoint_port, url, e
-                );
-                KLogServiceError::new(
-                    reqwest::StatusCode::BAD_GATEWAY.as_u16(),
-                    KLogErrorCode::Unavailable,
-                    msg,
-                    trace_id.to_string(),
-                )
-            })?;
+        let response = send_request(
+            self.client
+                .get(&url)
+                .timeout(self.timeout)
+                .header(KLOG_FORWARD_HOPS_HEADER, forward_hops.to_string())
+                .header(KLOG_FORWARDED_BY_HEADER, forwarded_by.to_string())
+                .header(KLOG_TRACE_ID_HEADER, trace_id)
+                .query(req),
+            self.signer.as_ref(),
+            Some(target.id),
+        )
+        .await
+        .map_err(|e| {
+            let msg = format!(
+                "forward meta query send failed: target={}({}:{}), url={}, err={}",
+                target.id, target.addr, endpoint_port, url, e
+            );
+            KLogServiceError::new(
+                reqwest::StatusCode::BAD_GATEWAY.as_u16(),
+                KLogErrorCode::Unavailable,
+                msg,
+                trace_id.to_string(),
+            )
+        })?;
 
         let status = response.status();
         if !status.is_success() {
@@ -444,9 +481,13 @@ impl KNetworkClient {
     pub fn new(local: KNodeId, target: KNodeId, node: KNode) -> Self {
         Self {
             local,
+            signer: None,
             target,
             node,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("Build HTTP client"),
         }
     }
 
@@ -466,31 +507,33 @@ impl KNetworkClient {
             RPCError::Unreachable(Unreachable::new(&e))
         })?;
 
-        let resp = self
-            .client
-            .post(&url)
-            .timeout(option.soft_ttl())
-            .header("Content-Type", "application/octet-stream")
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| {
-                let msg = format!("Failed to send request to {}: {}", url, e);
-                error!("{}", msg);
-                if e.is_connect() {
-                    RPCError::Network(NetworkError::new(&e))
-                } else if e.is_timeout() {
-                    let timeout = Timeout {
-                        action: req.rpc_type(),
-                        id: self.local,
-                        target: self.target,
-                        timeout: option.hard_ttl(),
-                    };
-                    RPCError::Timeout(timeout)
-                } else {
-                    RPCError::Unreachable(Unreachable::new(&e))
-                }
-            })?;
+        let resp = send_request(
+            self.client
+                .post(&url)
+                .timeout(option.soft_ttl())
+                .header("Content-Type", "application/octet-stream")
+                .body(body),
+            self.signer.as_ref(),
+            Some(self.target),
+        )
+        .await
+        .map_err(|e| {
+            let msg = format!("Failed to send request to {}: {}", url, e);
+            error!("{}", msg);
+            if e.is_connect() {
+                RPCError::Unreachable(Unreachable::new(&e))
+            } else if e.is_timeout() {
+                let timeout = Timeout {
+                    action: req.rpc_type(),
+                    id: self.local,
+                    target: self.target,
+                    timeout: option.hard_ttl(),
+                };
+                RPCError::Timeout(timeout)
+            } else {
+                RPCError::Unreachable(Unreachable::new(&e))
+            }
+        })?;
 
         if !resp.status().is_success() {
             let status = resp.status();

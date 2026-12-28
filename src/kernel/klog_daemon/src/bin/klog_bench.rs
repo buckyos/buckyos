@@ -1,9 +1,11 @@
+#[path = "../../test_support/security.rs"]
+mod security;
 use klog::KLogLevel;
 use klog::network::{
     KLogAppendRequest, KLogClusterStateResponse, KLogDataRequestType, KLogMetaPutRequest,
     KLogMetaQueryRequest, KLogQueryRequest,
 };
-use klog::rpc::KLogClient;
+use security::SignedTestRequest;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -739,6 +741,7 @@ async fn run_main() -> Result<(), String> {
     if !cfg.keep_data {
         for node in &nodes {
             let _ = fs::remove_file(&node.config_path);
+            let _ = fs::remove_file(node.config_path.with_extension("pem"));
             let _ = fs::remove_dir_all(&node.data_dir);
         }
     }
@@ -784,6 +787,7 @@ async fn spawn_managed_cluster(
             idx == 0,
             &join_targets,
             cfg.sync_write,
+            cfg.nodes,
         )?;
 
         let mut child = Command::new(daemon_bin)
@@ -900,14 +904,12 @@ async fn run_workload_phase(
             let mut rr = worker_id;
             let mut append_seq = 0_u64;
             let timeout = Duration::from_secs(4);
-            let leader_client =
-                KLogClient::from_daemon_addr(leader_endpoint.as_str(), request_node_id)
-                    .with_timeout(timeout);
+            let leader_client = security::rpc_client(leader_endpoint.as_str(), request_node_id)
+                .with_timeout(timeout);
             let clients = endpoint_addrs
                 .iter()
                 .map(|endpoint| {
-                    KLogClient::from_daemon_addr(endpoint.as_str(), request_node_id)
-                        .with_timeout(timeout)
+                    security::rpc_client(endpoint.as_str(), request_node_id).with_timeout(timeout)
                 })
                 .collect::<Vec<_>>();
             let base_append_req = KLogAppendRequest {
@@ -1211,9 +1213,8 @@ async fn collect_node_max_log_ids(
 ) -> BTreeMap<u64, u64> {
     let mut out = BTreeMap::new();
     for (node_id, rpc_port) in rpc_ports {
-        let client =
-            KLogClient::from_daemon_addr(&format!("127.0.0.1:{}", rpc_port), request_node_id)
-                .with_timeout(Duration::from_secs(3));
+        let client = security::rpc_client(&format!("127.0.0.1:{}", rpc_port), request_node_id)
+            .with_timeout(Duration::from_secs(3));
         let req = KLogQueryRequest {
             start_id: None,
             end_id: None,
@@ -1771,6 +1772,7 @@ fn write_config_file(
     auto_bootstrap: bool,
     join_targets: &[String],
     sync_write: bool,
+    node_count: usize,
 ) -> Result<(), String> {
     let join_targets_toml = join_targets
         .iter()
@@ -1797,6 +1799,7 @@ data_dir = "{data_dir}"
 state_store_sync_write = {sync_write}
 
 [cluster]
+bootstrap_node_id = 1
 name = "{cluster_name}"
 id = "{cluster_name}"
 auto_bootstrap = {auto_bootstrap}
@@ -1859,6 +1862,15 @@ concurrency = 1024
         sync_write = sync_write,
     );
 
+    let content = content
+        + &security::configure(
+            path,
+            cluster_name,
+            1,
+            node_id,
+            [raft_port, inter_node_port, admin_port, rpc_port],
+            node_count,
+        )?;
     fs::write(path, content)
         .map_err(|e| format!("failed to write config {}: {}", path.display(), e))
 }
@@ -1903,9 +1915,9 @@ async fn wait_node_http_ready(
                     KLogDataRequestType::Query.klog_path()
                 );
 
-                match client.get(&inter_url).send().await {
+                match client.get(&inter_url).send_signed().await {
                     Ok(resp) if resp.status().is_success() => {
-                        match client.get(&rpc_url).send().await {
+                        match client.get(&rpc_url).send_signed().await {
                             Ok(resp) if resp.status().is_success() => return Ok(()),
                             Ok(resp) => {
                                 last_err = format!("rpc query not ready status={}", resp.status());
@@ -1946,7 +1958,7 @@ async fn fetch_cluster_state(
     let url = format!("http://127.0.0.1:{}/klog/admin/cluster-state", admin_port);
     let resp = client
         .get(&url)
-        .send()
+        .send_signed()
         .await
         .map_err(|e| format!("request {} failed: {}", url, e))?;
     let status = resp.status();

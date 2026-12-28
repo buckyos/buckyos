@@ -113,7 +113,7 @@ async fn test_sigterm_during_admin_request_does_not_stall_cluster() -> Result<()
 
         let request_task = tokio::spawn(async move {
             let start = Instant::now();
-            let resp = client.post(&admin_url).send().await;
+            let resp = client.post(&admin_url).send_signed().await;
             (start.elapsed(), resp)
         });
 

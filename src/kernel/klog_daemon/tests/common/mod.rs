@@ -1,5 +1,9 @@
 #![allow(dead_code)]
 
+#[path = "../../test_support/security.rs"]
+pub mod security;
+pub use security::SignedTestRequest;
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -13,6 +17,7 @@ use tokio::time::{Instant, sleep};
 #[derive(Debug, Clone, Deserialize)]
 pub struct ClusterState {
     pub node_id: u64,
+    pub membership_version: Option<u64>,
     pub server_state: String,
     pub current_leader: Option<u64>,
     pub voters: Vec<u64>,
@@ -77,6 +82,7 @@ impl Drop for TestNode {
         unregister_admin_port(self.port);
         unregister_node_ports(self.port);
         let _ = std::fs::remove_file(&self.config_path);
+        let _ = std::fs::remove_file(self.config_path.with_extension("pem"));
         let _ = std::fs::remove_dir_all(&self.data_dir);
     }
 }
@@ -84,6 +90,7 @@ impl Drop for TestNode {
 static RAFT_TO_ADMIN_PORT_MAP: OnceLock<Mutex<HashMap<u16, u16>>> = OnceLock::new();
 static RAFT_TO_NODE_PORTS_MAP: OnceLock<Mutex<HashMap<u16, TestNodePorts>>> = OnceLock::new();
 static RESERVED_PORTS: OnceLock<Mutex<HashSet<u16>>> = OnceLock::new();
+static CLUSTER_BOOTSTRAP_IDS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 static TMP_PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy)]
@@ -309,6 +316,12 @@ install_snapshot_timeout_ms = {}
         })
         .unwrap_or_default();
 
+    let bootstrap_node_id = *CLUSTER_BOOTSTRAP_IDS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .entry(cluster_name.to_string())
+        .or_insert(if auto_bootstrap { node_id } else { 1 });
     let content = format!(
         r#"
 node_id = {node_id}
@@ -330,6 +343,7 @@ state_store_sync_write = true
 {raft_section}
 
 [cluster]
+bootstrap_node_id = {bootstrap_node_id}
 name = "{cluster_name}"
 id = "{cluster_name}"
 auto_bootstrap = {auto_bootstrap}
@@ -363,6 +377,15 @@ config_change_conflict_extra_backoff_ms = 0
         target_role = target_role,
     );
 
+    let content = content
+        + &security::configure(
+            path,
+            cluster_name,
+            bootstrap_node_id,
+            node_id,
+            [port, inter_node_port, admin_port, rpc_port],
+            32,
+        )?;
     std::fs::write(path, content)
         .map_err(|e| format!("failed to write config {}: {}", path.display(), e))
 }
@@ -540,6 +563,11 @@ async fn spawn_node_with_optional_raft_timing(
     {
         unregister_admin_port(port);
         unregister_node_ports(port);
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        let _ = std::fs::remove_file(&config_path);
+        let _ = std::fs::remove_file(config_path.with_extension("pem"));
+        let _ = std::fs::remove_dir_all(&data_dir);
         return Err(e);
     }
 
@@ -580,6 +608,7 @@ pub async fn restart_node(node: &mut TestNode) -> Result<(), String> {
 async fn spawn_daemon_child(config_path: &PathBuf) -> Result<Child, String> {
     let (daemon_bin, candidates) = resolve_daemon_bin()?;
     let mut cmd = Command::new(&daemon_bin);
+    cmd.kill_on_drop(true);
     cmd.env("KLOG_CONFIG_FILE", config_path)
         .env("RUST_LOG", "warn")
         .stdout(Stdio::inherit())
@@ -672,7 +701,7 @@ pub async fn fetch_cluster_state(
     let url = format!("http://127.0.0.1:{}/klog/admin/cluster-state", admin_port);
     let resp = client
         .get(&url)
-        .send()
+        .send_signed()
         .await
         .map_err(|e| format!("request {} failed: {}", url, e))?;
     let status = resp.status();
@@ -714,7 +743,7 @@ pub async fn append_log_with_request_id(
     let resp = client
         .post(&url)
         .json(&body)
-        .send()
+        .send_signed()
         .await
         .map_err(|e| format!("request {} failed: {}", url, e))?;
     let status = resp.status();
@@ -771,7 +800,7 @@ pub async fn query_logs_with_strong_read(
 
     let resp = client
         .get(url.clone())
-        .send()
+        .send_signed()
         .await
         .map_err(|e| format!("request {} failed: {}", url, e))?;
     let status = resp.status();
@@ -883,7 +912,7 @@ pub async fn send_remove_learner(port: u16, node_id: u64) -> Result<String, Stri
     );
     let resp = client
         .post(&url)
-        .send()
+        .send_signed()
         .await
         .map_err(|e| format!("request {} failed: {}", url, e))?;
     let status = resp.status();
@@ -921,7 +950,7 @@ pub async fn send_add_learner(
     );
     let resp = client
         .post(&url)
-        .send()
+        .send_signed()
         .await
         .map_err(|e| format!("request {} failed: {}", url, e))?;
     let status = resp.status();
@@ -1261,15 +1290,26 @@ async fn spawn_three_voter_cluster_with_optional_raft_timing(
         .find(|node| node.node_id == leader)
         .ok_or_else(|| format!("cannot find leader node process for id={leader}"))?
         .admin_port;
-    reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
-        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+    client
         .post(format!(
             "http://127.0.0.1:{leader_admin_port}/klog/admin/change-membership"
         ))
-        .query(&[("voters", "1,2,3")])
-        .send()
+        .query(&[
+            ("voters", "1,2,3".to_string()),
+            (
+                "expected_membership",
+                fetch_cluster_state(&client, leader_admin_port)
+                    .await?
+                    .membership_version
+                    .unwrap()
+                    .to_string(),
+            ),
+        ])
+        .send_signed()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|err| format!("could not commit three voters: {err}"))?;

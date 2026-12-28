@@ -1,3 +1,4 @@
+use crate::auth::{KLogAccess, KLogAuth, KLogAuthLayer, authenticate};
 use crate::error::{
     KLogErrorCode, KLogErrorEnvelope, KLogServiceError, generate_trace_id, normalize_trace_id,
 };
@@ -98,6 +99,7 @@ struct KRpcServerState {
 }
 
 pub struct KRpcServer {
+    auth: Option<std::sync::Arc<KLogAuth>>,
     addr: String,
     raft: KRaftRef,
     state_store_manager: KLogStateStoreManagerRef,
@@ -112,10 +114,16 @@ impl KRpcServer {
     ) -> Self {
         Self {
             addr,
+            auth: None,
             raft,
             state_store_manager,
             policy: KRpcServerPolicy::default(),
         }
+    }
+
+    pub fn with_auth(mut self, auth: std::sync::Arc<KLogAuth>) -> Self {
+        self.auth = Some(auth);
+        self
     }
 
     pub fn with_policy(mut self, policy: KRpcServerPolicy) -> Self {
@@ -131,17 +139,34 @@ impl KRpcServer {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        let auth = self
+            .auth
+            .clone()
+            .ok_or("Klog RPC authentication is required")?;
+        let auth_layer = |body_limit| {
+            axum::middleware::from_fn_with_state(
+                KLogAuthLayer {
+                    auth: auth.clone(),
+                    raft: self.raft.clone(),
+                    access: KLogAccess::Client,
+                    body_limit,
+                },
+                authenticate,
+            )
+        };
         let state = KRpcServerState {
             write_service: KLogWriteService::new(
                 "KRpcServer",
                 self.raft.clone(),
                 self.state_store_manager.clone(),
-            ),
+            )
+            .with_signer(auth.signer()),
             query_service: KLogQueryService::new(
                 "KRpcServer",
                 self.raft.clone(),
                 self.state_store_manager.clone(),
-            ),
+            )
+            .with_signer(auth.signer()),
         };
 
         self.policy.append.validate("append")?;
@@ -195,17 +220,20 @@ impl KRpcServer {
                         &data_meta_delete_path,
                         post(Self::handle_meta_delete_request),
                     )
+                    .route_layer(auth_layer(self.policy.append.body_limit_bytes))
                     .route_layer(append_middleware),
             )
             .merge(
                 Router::new()
                     .route(&data_query_path, get(Self::handle_data_query_request))
                     .route(&data_meta_query_path, get(Self::handle_meta_query_request))
+                    .route_layer(auth_layer(self.policy.query.body_limit_bytes))
                     .route_layer(query_middleware),
             )
             .merge(
                 Router::new()
                     .route(KLOG_JSON_RPC_PATH, post(Self::handle_json_rpc_request))
+                    .route_layer(auth_layer(self.policy.jsonrpc.body_limit_bytes))
                     .route_layer(jsonrpc_middleware),
             )
             .layer(TraceLayer::new_for_http())

@@ -1932,15 +1932,12 @@ impl KLogStateStore for RocksDbStateStore {
                         if query.end_id.map(|end| id > end).unwrap_or(false) {
                             break;
                         }
-                        let Some(raw) =
-                            self.db
-                                .get_cf(&logs_cf, entry_key(id).as_ref())
-                                .map_err(|e| {
-                                    klog_err_with_context(
-                                        "Failed to read state entry by source index from rocksdb",
-                                        e,
-                                    )
-                                })?
+                        let Some(raw) = self.db.get_cf(&logs_cf, entry_key(id)).map_err(|e| {
+                            klog_err_with_context(
+                                "Failed to read state entry by source index from rocksdb",
+                                e,
+                            )
+                        })?
                         else {
                             continue;
                         };
@@ -1986,15 +1983,12 @@ impl KLogStateStore for RocksDbStateStore {
                         if query.start_id.map(|start| id < start).unwrap_or(false) {
                             break;
                         }
-                        let Some(raw) =
-                            self.db
-                                .get_cf(&logs_cf, entry_key(id).as_ref())
-                                .map_err(|e| {
-                                    klog_err_with_context(
-                                        "Failed to read state entry by source index from rocksdb",
-                                        e,
-                                    )
-                                })?
+                        let Some(raw) = self.db.get_cf(&logs_cf, entry_key(id)).map_err(|e| {
+                            klog_err_with_context(
+                                "Failed to read state entry by source index from rocksdb",
+                                e,
+                            )
+                        })?
                         else {
                             continue;
                         };
@@ -2048,15 +2042,12 @@ impl KLogStateStore for RocksDbStateStore {
                         if query.end_id.map(|end| id > end).unwrap_or(false) {
                             break;
                         }
-                        let Some(raw) =
-                            self.db
-                                .get_cf(&logs_cf, entry_key(id).as_ref())
-                                .map_err(|e| {
-                                    klog_err_with_context(
-                                        "Failed to read state entry by level index from rocksdb",
-                                        e,
-                                    )
-                                })?
+                        let Some(raw) = self.db.get_cf(&logs_cf, entry_key(id)).map_err(|e| {
+                            klog_err_with_context(
+                                "Failed to read state entry by level index from rocksdb",
+                                e,
+                            )
+                        })?
                         else {
                             continue;
                         };
@@ -2099,15 +2090,12 @@ impl KLogStateStore for RocksDbStateStore {
                         if query.start_id.map(|start| id < start).unwrap_or(false) {
                             break;
                         }
-                        let Some(raw) =
-                            self.db
-                                .get_cf(&logs_cf, entry_key(id).as_ref())
-                                .map_err(|e| {
-                                    klog_err_with_context(
-                                        "Failed to read state entry by level index from rocksdb",
-                                        e,
-                                    )
-                                })?
+                        let Some(raw) = self.db.get_cf(&logs_cf, entry_key(id)).map_err(|e| {
+                            klog_err_with_context(
+                                "Failed to read state entry by level index from rocksdb",
+                                e,
+                            )
+                        })?
                         else {
                             continue;
                         };

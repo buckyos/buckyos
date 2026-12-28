@@ -7,7 +7,7 @@ use klog::rpc::KLogClient;
 use std::time::Duration;
 
 fn client_for_rpc_port(rpc_port: u16, node_id: u64) -> KLogClient {
-    KLogClient::from_daemon_addr(format!("127.0.0.1:{}", rpc_port).as_str(), node_id)
+    security::rpc_client(format!("127.0.0.1:{}", rpc_port).as_str(), node_id)
         .with_timeout(Duration::from_secs(3))
 }
 
