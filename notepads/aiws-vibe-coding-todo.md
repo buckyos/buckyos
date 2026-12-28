@@ -162,7 +162,7 @@
 | V02 | 通过 | 566 | V09 | 通过 | 135 |
 | V03 | 通过 | 109 | 第二次运行 | 通过 | 50 |
 
-- **环境。** 测试 Zone 兼 OOD1（`gh` 2.108.0），两台 Linux 和一台 Windows 10（Codex 0.180.0），一台 Intel macOS（Claude Code 2.1.352），一台可回滚的 DV 机。OOD1 的 GitHub 账号是 `lzcpp`，只能写两个测试仓库。测试数据和合入用另一个账号。
+- **环境。** 机器、账号、资料位置和维护方法见 [测试环境](aiws-vibe-coding-test-env.md)。测试 Zone 兼 OOD1（`gh` 2.108.0），两台 Linux 和一台 Windows 10（Codex 0.180.0），一台 Intel macOS（Claude Code 2.1.352），一台可回滚的 DV 机。OOD1 的 GitHub 账号是 `lzcpp`，只能写两个测试仓库。测试数据和合入用另一个账号。
 - **工作区。** 内核 `ws_26124nki`，业务 `ws_2612rz7z`。需求 `nnsvwwh9puabc`、`njnnt7j4nh5gs`、`nu9tyk7x8cq9u`。宏由工作区主人发布，由开发者和主人发起。
 - **故障。** 未登录、仓库无权、回执丢失由 OOD1 上包在真 `gh` 外面的脚本（`test/aiws_vibe_coding/faults/`）注入，没有真的退出登录或收回权限。停机、断网、重启执行器、撤权和取消是真的。
 - **设备操作。** 66 次运行，857 个操作，编号没有重复。执行器启动 22 次：工作机 17、备用机 2、Windows 2、Mac 1。

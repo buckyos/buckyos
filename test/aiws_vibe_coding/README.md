@@ -2,6 +2,8 @@
 
 用真实的 Zone、设备、浏览器和专用 GitHub 组织，跑 [TODO](../../notepads/aiws-vibe-coding-todo.md) 里的 K01–K04 和 V01–V09。浏览器用例在 `src/frame/desktop/tests/dv/aiworkspace.devices.spec.ts` 和 `aiworkspace.vibe-coding.spec.ts`，这里是搭建、预检、执行和回收的脚本。
 
+已经搭好的一套环境见 [测试环境](../../notepads/aiws-vibe-coding-test-env.md)。本文说明怎么另搭一套，以及怎么执行和回收。
+
 所有脚本默认只读，加 `--write` 才写。只会写配置里列出的两个测试仓库，遇到 `buckyos`、`buckyos-enterprise`、`fogworks`、`xunleiopen` 直接拒绝。
 
 ## 要准备什么
