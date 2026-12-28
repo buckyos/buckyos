@@ -1,11 +1,25 @@
 import assert from "node:assert/strict";
 import { Bench, type Row } from "./macros_testkit.ts";
-import { targets } from "./src/actions.mjs";
-import { answerOf, configuration, expand, issueText, nextTodo, planOf, platform, readPlan, repoPath, stamp, validRef, withPulls } from "./src/workflow.mjs";
+import { assets, macroOps, macros } from "./src/macros.mjs";
+import {
+  answerOf,
+  configuration,
+  deliveryList,
+  expand,
+  finalCheck,
+  issueText,
+  nextTodo,
+  planOf,
+  platform,
+  readPlan,
+  repoPath,
+  stamp,
+  validRef,
+} from "./src/workflow.mjs";
 
 const APP = "acme/workbench-app", SDK = "acme/workbench-sdk";
 const check = "#!/bin/sh\nset -e\ngrep -q ok app.txt\n";
-const joint = "#!/bin/sh\nset -e\n[ \"$(cat version.txt)\" = \"$(cat ../sdk/version.txt)\" ]\n";
+const joint = '#!/bin/sh\nset -e\n[ "$(cat version.txt)" = "$(cat ../sdk/version.txt)" ]\n';
 
 async function bench() {
   const b = await Bench.start();
@@ -29,11 +43,21 @@ function requirement(b: Bench, more: Row = {}) {
 }
 
 function todo(id: string, order: string, repo: string, branch: string, more: Row = {}) {
-  return { _id: id, 需求: "need1", 任务: id, 状态: "待办", 顺序: order, 仓库: repo, 分支: branch, 命令提示词: "做「{{任务}}」，仓库 {{仓库}}，分支 {{分支}}，环境 {{开发环境}}", ...more };
+  return {
+    _id: id,
+    需求: "need1",
+    任务: id,
+    状态: "待办",
+    顺序: order,
+    仓库: repo,
+    分支: branch,
+    命令提示词: "做「{{任务}}」，仓库 {{仓库}}，分支 {{分支}}，环境 {{开发环境}}",
+    ...more,
+  };
 }
 
 const github = (b: Bench) => b.calls.filter((c) => c.alias === "github").map((c) => c.action);
-const writes = ["push", "issue_create", "issue_edit", "pull_create", "pull_draft", "comment", "request"];
+const writes = ["push", "issue", "propose", "review"];
 
 async function step(b: Bench, id: string, files: Row, answer: Row = { status: "done", summary: "改好了 " + id }, params: Row = {}) {
   await b.agent({ files, answer });
@@ -45,7 +69,15 @@ Deno.test("Repository settings refuse what is not a plain GitHub repository or a
   const row = { 仓库: "os", "GitHub URL": "https://github.com/acme/os.git/", 目标分支: "main", "主 Issue": true };
   const policy = [{ "自动同步 Issue": true }];
   assert.equal(configuration([row], policy).primary.path, "acme/os");
-  for (const url of ["https://github.com.example.org/acme/os", "https://me:token@github.com/acme/os", "http://github.com/acme/os", "https://gitlab.com/acme/os", "https://github.com/acme"]) {
+  for (
+    const url of [
+      "https://github.com.example.org/acme/os",
+      "https://me:token@github.com/acme/os",
+      "http://github.com/acme/os",
+      "https://gitlab.com/acme/os",
+      "https://github.com/acme",
+    ]
+  ) {
     assert.throws(() => repoPath(url), Error);
   }
   assert.throws(() => configuration([row, { ...row, 仓库: "two" }], policy), /重复/);
@@ -69,7 +101,7 @@ Deno.test("The plan gives each task one repository, one branch and one known sys
   assert.throws(() => readPlan(config, [{ ...a, 分支: "main" }]), /独立开发分支/);
   assert.throws(() => readPlan(config, [{ ...a, 开发环境: "BeOS" }]), /无法识别/);
   assert.deepEqual(["", "OSX", "macOS", "OSX / macOS", "Win", "linux", "?"].map(platform), ["linux", "macos", "macos", "macos", "windows", "linux", null]);
-  assert.equal(expand("{{任务}} {{ 任务 }} {{其它}}", { 任务: "a {{其它}}", }), "a {{其它}} a {{其它}} {{其它}}");
+  assert.equal(expand("{{任务}} {{ 任务 }} {{其它}}", { 任务: "a {{其它}}" }), "a {{其它}} a {{其它}} {{其它}}");
   assert.deepEqual(planOf([a, { ...a, 需求: "x" }], "need1").map((r) => r._id), ["a"]);
 });
 
@@ -77,21 +109,23 @@ Deno.test("The Issue text stands on its own outside the workspace", () => {
   const text = issueText({
     item: { 编号: "REQ-1", 标题: "日志带版本号" },
     doc: "# 日志带版本号\n\n见 [便签](entity:n1)。\n\n### 验收条件\n\n- 一致\n\n```sh\n# 注释\n```\n\n**来源　**[便签](entity:n1)",
-    sources: [{ label: "便签", note: true }, { label: "app#7　导出日志", issue: { "Issue 地址": "https://github.com/acme/workbench-app/issues/7", 标题: "导出日志" } }],
+    sources: [{ label: "便签", note: true }, {
+      label: "app#7　导出日志",
+      issue: { "Issue 地址": "https://github.com/acme/workbench-app/issues/7", 标题: "导出日志" },
+    }],
     check: { 环境: "DV", 运行: "run_1" },
     todos: [{ repo: { path: APP }, branch: "feat/x", head: "a".repeat(40) }],
   });
   assert.equal(
     text,
-    "## 需求\n\nREQ-1　日志带版本号\n\n见 便签。\n\n### 验收条件\n\n- 一致\n\n```sh\n# 注释\n```\n\n## 来源\n\n- https://github.com/acme/workbench-app/issues/7　导出日志\n- 工作区里的 1 条便签\n\n## 联合验证\n\n通过，环境 DV，记录 run_1\n\n## 提交\n\n- acme/workbench-app `feat/x` " + "a".repeat(40),
+    "## 需求\n\nREQ-1　日志带版本号\n\n见 便签。\n\n### 验收条件\n\n- 一致\n\n```sh\n# 注释\n```\n\n## 来源\n\n- https://github.com/acme/workbench-app/issues/7　导出日志\n- 工作区里的 1 条便签\n\n## 联合验证\n\n通过，环境 DV，记录 run_1\n\n## 提交\n\n- acme/workbench-app `feat/x` " +
+      "a".repeat(40),
   );
 });
 
-Deno.test("Answers, marks and digests survive the text around them", () => {
+Deno.test("Answers and digests survive the text around them", () => {
   assert.deepEqual(answerOf('说明 {x}\n```json\n{"status":"done","summary":"a } \\" {b"}\n```\n完成。'), { status: "done", summary: 'a } " {b' });
   assert.equal(answerOf("没有结果"), null);
-  const body = withPulls("人工写的\n", ["- a"]);
-  assert.equal(withPulls(body.replace("人工写的", "改过的"), ["- b"]), "改过的\n\n<!-- aiws:pulls -->\n- b\n<!-- /aiws:pulls -->\n");
   assert.equal(stamp("- **能导出**\n"), stamp("* 能导出"));
   assert.notEqual(stamp("能导出 1"), stamp("能导出 2"));
 });
@@ -114,7 +148,7 @@ Deno.test("The OOD1 check tells the problems apart and never writes", async () =
     b.tables.repos[1].目标分支 = "gone";
     assert.equal((await state()).sdk, "分支不存在");
     b.tables.policy[0]["GitHub 账号"] = "someone";
-    assert.deepEqual(await state(), { app: "账号不符", sdk: "账号不符" });
+    assert.deepEqual(await state(), { app: "不能交付", sdk: "分支不存在" });
     assert.deepEqual(await state((s) => s.login = ""), { app: "未登录", sdk: "未登录" });
     assert.ok(!JSON.stringify(b.tables).includes("gho_"));
     assert.ok(!github(b).some((action) => writes.includes(action)));
@@ -125,7 +159,15 @@ Deno.test("The OOD1 check tells the problems apart and never writes", async () =
 
 Deno.test("Issues arrive once per repository and number, and keep what people wrote", async () => {
   const b = await bench();
-  const issue = (number: number, title: string, updated: string, more: Row = {}) => ({ number, title, state: "open", updated, body: "正文", author: "dev", ...more });
+  const issue = (number: number, title: string, updated: string, more: Row = {}) => ({
+    number,
+    title,
+    state: "open",
+    updated,
+    body: "正文",
+    author: "dev",
+    ...more,
+  });
   try {
     await b.github((s: Row) => {
       s.repos[APP].issues = [
@@ -153,7 +195,12 @@ Deno.test("Issues arrive once per repository and number, and keep what people wr
       s.repos[SDK].hidden = true;
     });
     await b.run("sync", {}, { schedule: true });
-    assert.deepEqual([b.tables.inbox[0].标题, b.tables.inbox[0]["GitHub 状态"], b.tables.inbox[0].人工补充, b.tables.inbox[0].处理], ["日志导出", "closed", "要导出 CSV", "已规划"]);
+    assert.deepEqual([b.tables.inbox[0].标题, b.tables.inbox[0]["GitHub 状态"], b.tables.inbox[0].人工补充, b.tables.inbox[0].处理], [
+      "日志导出",
+      "closed",
+      "要导出 CSV",
+      "已规划",
+    ]);
     const failed = b.find("sync", { 仓库: "sdk" });
     assert.match(failed.问题, /不可见/);
     assert.equal(failed.已同步到, "2026-01-01T00:00:00Z");
@@ -178,8 +225,22 @@ Deno.test("Scattered intents become candidates that only name their own sources"
   try {
     b.notes = { note1: { body: "导出日志" }, note2: { body: "还要时间戳", target: { entity_id: "note1" } }, note3: { body: "已经规划" } };
     b.tables.items.push({ _id: "old", 类型: "需求", 标题: "旧需求", 来源: "note3" });
-    b.tables.inbox = [{ _id: "i1", 仓库: "app", 编号: 1, 标题: "日志", 正文: "正文", 处理: "待整理", "GitHub 状态": "open" }, { _id: "i2", 仓库: "app", 编号: 2, 标题: "不要", 处理: "不处理" }];
-    await b.agent({ answer: { requirements: [{ title: "导出日志", sources: ["note1", "i1"], body: "做", acceptance: ["能导出"], questions: [] }, { title: "编造", sources: ["note9"], body: "" }] } });
+    b.tables.inbox = [{ _id: "i1", 仓库: "app", 编号: 1, 标题: "日志", 正文: "正文", 处理: "待整理", "GitHub 状态": "open" }, {
+      _id: "i2",
+      仓库: "app",
+      编号: 2,
+      标题: "不要",
+      处理: "不处理",
+    }];
+    await b.agent({
+      answer: {
+        requirements: [{ title: "导出日志", sources: ["note1", "i1"], body: "做", acceptance: ["能导出"], questions: [] }, {
+          title: "编造",
+          sources: ["note9"],
+          body: "",
+        }],
+      },
+    });
     await b.run("draft", { prompt: "整理" });
     assert.deepEqual(b.tables.candidates.map((c) => [c.标题, c.来源, c.决定]), [["导出日志", "note1,i1", "待决定"]]);
     const [{ prompt, args }] = await b.prompts();
@@ -207,12 +268,28 @@ Deno.test("A revision and a plan wait for a person and leave the branches alone"
     await assert.rejects(b.run("develop", { need: "need1", prompt: "拆分" }), /一个已配置的仓库/);
     await b.agent({ answer: { plan: [{ title: "目标分支", repo: "app", branch: "main" }] } });
     await assert.rejects(b.run("develop", { need: "need1", prompt: "拆分" }), /独立开发分支/);
-    await b.agent({ tool: "claude", answer: { plan: [{ title: "应用", repo: "app", branch: "feat/log", os: "linux", prompt: "注意编码", checks: "sh .aiws/verify.sh" }, { title: "SDK", repo: "sdk", branch: "feat/log", os: "windows" }] } });
+    await b.agent({
+      tool: "claude",
+      answer: {
+        plan: [{ title: "应用", repo: "app", branch: "feat/log", os: "linux", prompt: "注意编码", checks: "sh .aiws/verify.sh" }, {
+          title: "SDK",
+          repo: "sdk",
+          branch: "feat/log",
+          os: "windows",
+        }],
+      },
+    });
     await b.run("develop", { need: "need1", prompt: "拆分", tool: "claude" });
-    assert.deepEqual(b.tables.plan.map((r) => [r.任务, r.仓库, r.开发环境, r.状态, r.执行状态]), [["应用", "app", "Linux", "待办", "待批准"], ["SDK", "sdk", "Windows", "待办", "待批准"]]);
+    assert.deepEqual(b.tables.plan.map((r) => [r.任务, r.仓库, r.开发环境, r.状态, r.执行状态]), [["应用", "app", "Linux", "待办", "待批准"], [
+      "SDK",
+      "sdk",
+      "Windows",
+      "待办",
+      "待批准",
+    ]]);
     assert.ok(b.tables.plan[0].命令提示词.startsWith(b.tables.templates[0].提示词) && b.tables.plan[0].命令提示词.includes("注意编码"));
     await assert.rejects(b.run("step", { todo: b.tables.plan[0]._id }), /还没有批准/);
-    assert.ok(!github(b).includes("open_branch"));
+    assert.ok(!github(b).includes("prepare"));
   } finally {
     await b.close();
   }
@@ -235,7 +312,7 @@ Deno.test("One requirement goes through two repositories to one Issue and two pu
     let row = await step(b, "t1", {}, { status: "needs_input", summary: "", questions: ["用哪种格式？"] });
     assert.deepEqual([row.执行状态, row.待决问题, row.状态], ["等待指令", "用哪种格式？", "进行中"]);
     row = await step(b, "t1", { "app.txt": "坏了\n" });
-    assert.deepEqual([row.执行状态, row.验证], ["验证未通过", ".aiws/verify.sh 退出码 1"]);
+    assert.deepEqual([row.执行状态, row.验证], ["验证未通过", "单仓验证未通过"]);
     const first = row.提交;
     row = await step(b, "t1", { "app.txt": "ok 日志\n", "version.txt": "2\n" }, undefined, { hint: "用 CSV", prompt: "临时提示词 {{任务}}" });
     assert.deepEqual([row.执行状态, row.设备, row.执行器, row.状态], ["待确认", "工作机", "Codex", "进行中"]);
@@ -257,8 +334,22 @@ Deno.test("One requirement goes through two repositories to one Issue and two pu
     await b.run("verify", { need: "need1" });
     assert.deepEqual([b.tables.verify[1].结论, b.tables.verify[1].最终组合, item.阶段], ["通过", true, "待验收"]);
 
-    const list = b.tables.plan.map((r) => ({ repo: r.仓库 === "app" ? APP : SDK, alias: r.仓库, branch: r.分支, base: r.仓库 === "app" ? "main" : "dev", head: r.提交, title: r.任务 }));
-    const delivery = { _id: "d1", 交付标识: "dlv-1", 需求: "need1", 需求标题: "导出日志", 验收: "通过", 交付状态: "待创建", 验收时间: new Date().toISOString(), 主仓库: APP, "草稿 PR": false, 交付清单: JSON.stringify(list), 正文: "## 需求\n导出日志", 验证记录: b.tables.verify[1].运行, 版本摘要: b.tables.verify[1].版本摘要 };
+    const list = acceptance(b);
+    const delivery = {
+      _id: "d1",
+      交付标识: "dlv-1",
+      需求: "need1",
+      需求标题: "导出日志",
+      验收: "通过",
+      交付状态: "待创建",
+      验收时间: new Date().toISOString(),
+      主仓库: APP,
+      "草稿 PR": false,
+      交付清单: JSON.stringify(list),
+      正文: "## 需求\n导出日志",
+      验证记录: b.tables.verify[1].运行,
+      版本摘要: b.tables.verify[1].版本摘要,
+    };
     b.tables.deliveries = [{ ...delivery, _id: "d0", 验收: "退回" }, delivery];
     await assert.rejects(b.run("pr", { delivery: "d0" }), /没有通过/);
     assert.ok(!github(b).some((action) => writes.includes(action)));
@@ -273,7 +364,7 @@ Deno.test("One requirement goes through two repositories to one Issue and two pu
       })
     );
     await b.run("pr", { delivery: "d1" });
-    assert.equal(github(b).filter((action) => action === "issue_create").length, 1);
+    assert.equal((await b.github()).repos[APP].issues.filter((one: Row) => !one.pull).length, 1);
     assert.deepEqual([b.tables.deliveries[1].交付状态, item.阶段], ["部分完成", "部分完成"]);
     assert.match(b.tables.deliveries[1].问题, /权限不足/);
     assert.deepEqual(b.tables.pulls.map((p) => [p.仓库, p.状态]), [["app", "已打开"], ["sdk", "失败"]]);
@@ -317,15 +408,31 @@ Deno.test("Two branches of one repository conflict in the lab, or become two dra
     await b.run("verify", { need: "need1" });
     assert.deepEqual([b.tables.verify[1].结论, b.tables.verify[1].最终组合], ["失败", true]);
     assert.match(b.tables.verify[1].报告, /integration\.sh 没有通过/);
-    b.tables.verify.push({ _id: "v", 需求: "need1", 结论: "通过", 最终组合: true, 运行: "v", 版本摘要: b.tables.verify[1].版本摘要 });
-    const list = b.tables.plan.map((r) => ({ repo: APP, alias: "app", branch: r.分支, base: "main", head: r.提交, title: r.任务 }));
-    b.tables.deliveries = [{ _id: "d1", 交付标识: "dlv-2", 需求: "need1", 需求标题: "同仓两分支", 验收: "通过", 验收时间: new Date().toISOString(), 主仓库: APP, "草稿 PR": true, 交付清单: JSON.stringify(list), 正文: "正文", 版本摘要: b.tables.verify[1].版本摘要 }];
+    b.tables.verify.push({ ...b.tables.verify[1], _id: "v", 结论: "通过", 运行: "v", 时间: new Date().toISOString() });
+    const list = acceptance(b);
+    b.tables.deliveries = [{
+      _id: "d1",
+      交付标识: "dlv-2",
+      需求: "need1",
+      需求标题: "同仓两分支",
+      验收: "通过",
+      验收时间: new Date().toISOString(),
+      主仓库: APP,
+      "草稿 PR": true,
+      交付清单: JSON.stringify(list),
+      正文: "正文",
+      验证记录: "v",
+      版本摘要: b.tables.verify[1].版本摘要,
+    }];
     await b.run("pr", { delivery: "d1" });
     assert.deepEqual(b.tables.pulls.map((p) => [p.仓库, p.分支, p.状态]), [["app", "feat/a", "草稿"], ["app", "feat/b", "草稿"]]);
     assert.equal(b.tables.deliveries[0].交付状态, "已交付");
 
-    const made = () => github(b).filter((action) => writes.includes(action) && action !== "issue_edit").length;
-    const before = made();
+    const made = async () => {
+      const state = await b.github();
+      return state.repos[APP].issues.length + state.repos[APP].pulls.length;
+    };
+    const before = await made();
     for (const [kind, said] of [["issues", /2 个带同一交付标识的主 Issue，请人工核对/], ["pulls", /多个带同一标识的 PR，请人工核对/]] as const) {
       await b.github((s: Row) => {
         const all = s.repos[APP][kind];
@@ -334,7 +441,7 @@ Deno.test("Two branches of one repository conflict in the lab, or become two dra
       await b.run("pr", { delivery: "d1" });
       assert.match(b.tables.deliveries[0].问题, said);
       assert.notEqual(b.tables.deliveries[0].交付状态, "已交付");
-      assert.equal(made(), before);
+      assert.equal(await made(), before + 1);
       await b.github((s: Row) => s.repos[APP][kind].pop());
     }
     await b.run("pr", { delivery: "d1" });
@@ -386,7 +493,19 @@ Deno.test("Pull requests from GitHub get one card each and a new round per commi
     };
     await sh(seed, "git", "checkout", "--quiet", "-b", "fix/x");
     await push("ok x\n");
-    const pull = (number: number, draft: boolean) => ({ number, title: "修复 " + number, state: "OPEN", draft, author: "dev", base: "dev", head: "fix/x", sha: "", updated: "2026-01-01T00:00:00Z", body: "说明", reviews: [] });
+    const pull = (number: number, draft: boolean) => ({
+      number,
+      title: "修复 " + number,
+      state: "OPEN",
+      draft,
+      author: "dev",
+      base: "dev",
+      head: "fix/x",
+      sha: "",
+      updated: "2026-01-01T00:00:00Z",
+      body: "说明",
+      reviews: [],
+    });
     await b.github((s: Row) => s.repos[SDK].pulls = [pull(5, false), pull(6, true)]);
     await b.run("scan-pr");
     await b.run("scan-pr");
@@ -435,7 +554,16 @@ Deno.test("A release is blocked until every platform has a verified candidate", 
       await Deno.writeTextFile(dir + "/release-test.sh", test);
       const { sh } = await import("./macros_testkit.ts");
       await Deno.writeTextFile(dir + "/SHA256SUMS", await sh(dir, "sha256sum", "app.bin", "VERSION", "release-test.sh") + "\n");
-      await b.github((s: Row) => s.repos[APP].runs[build] = { headSha: "a".repeat(40), headBranch: "main", status: "completed", conclusion: "success", workflowName: "Build", url: "https://github.com/x" });
+      await b.github((s: Row) =>
+        s.repos[APP].runs[build] = {
+          headSha: "a".repeat(40),
+          headBranch: "main",
+          status: "completed",
+          conclusion: "success",
+          workflowName: "Build",
+          url: "https://github.com/x",
+        }
+      );
     };
     await made("Linux", 7, 'echo "$1"\n[ "$1" != depends ] || { echo "no database" >&2; exit 1; }\n');
     await b.run("test", { release: "Linux" });
@@ -457,6 +585,7 @@ Deno.test("A release is blocked until every platform has a verified candidate", 
     await b.run("pack");
     assert.equal(b.tables.log.at(-1)!.结果, "齐备");
     await Deno.mkdir(b.root("box") + "/hooks", { recursive: true });
+    await Deno.writeTextFile(b.root("box") + "/hooks/release.sh", "exit 0\n");
     await Deno.writeTextFile(b.root("box") + "/hooks/claim.sh", "echo busy >&2\nexit 1\n");
     await assert.rejects(b.run("test", { release: "macOS", os: "macos" }), /busy/);
   } finally {
@@ -464,14 +593,212 @@ Deno.test("A release is blocked until every platform has a verified candidate", 
   }
 });
 
-Deno.test("A device that may be a Windows computer needs only git, tar and the coding tool", () => {
-  for (const [macro, all] of Object.entries(targets) as [string, Row][]) {
-    for (const [alias, target] of Object.entries(all)) {
-      if (target.os && !target.os.includes("windows")) continue;
-      for (const [name, one] of Object.entries(target.actions) as [string, Row][]) {
-        assert.match(one.argv[0], /^(git|tar|codex|claude)$/, macro + "." + alias + "." + name);
-        assert.ok(one.argv.every((part: string) => !part.includes('"')), macro + "." + alias + "." + name);
+function acceptance(b: Bench) {
+  const plan = readPlan(configuration(b.tables.repos, b.tables.policy, true), b.tables.plan);
+  const result = finalCheck(plan, b.tables.verify, b.docs["doc-need1"]);
+  assert.ok(result.ok, result.why);
+  return deliveryList(plan, result.bases);
+}
+
+Deno.test("All fifteen macros ask only for controlled operations and separate external writes", () => {
+  const keys = Object.keys(macros) as (keyof typeof macros)[];
+  assert.equal(keys.length, 15);
+  for (const key of keys) {
+    const { program } = macroOps(key, "macros-content", "a").payload;
+    const source = atob(assets.find((a) => a.placeholder === program.source)!.base64);
+    assert.equal(program.api_version, 4);
+    assert.ok(!program.manifest.targets);
+    assert.equal(program.manifest.commands.length === 0, ["config", "pack"].includes(key));
+    assert.doesNotMatch(source, /aiws\.(runtime|copy)\(|executor\.exec|\balias\.aiws-|\bargv\b|\bstdin\b/);
+    for (const command of program.manifest.commands) {
+      assert.equal(command.version, 1);
+      const [module, operation] = command.id.split(".");
+      assert.ok(["github", "coding"].includes(module));
+      if (module === "github" && writes.includes(operation)) {
+        assert.equal(key, operation === "review" ? "return" : "pr");
+        assert.equal(program.manifest.confirm, true);
       }
     }
   }
+});
+
+Deno.test("A moved target, a later failure or a stale verification run blocks every write", async () => {
+  const b = await bench();
+  try {
+    requirement(b);
+    b.tables.plan = [todo("t1", "a", "app", "feat/a"), todo("t2", "b", "sdk", "feat/b")];
+    await b.run("start", { need: "need1" });
+    (await step(b, "t1", { "a.txt": "a" })).状态 = "已完成";
+    (await step(b, "t2", { "b.txt": "b" })).状态 = "已完成";
+    await b.run("verify", { need: "need1" });
+    const passed = b.tables.verify[0];
+    assert.equal(passed.结论, "通过");
+    const delivery = {
+      _id: "d",
+      交付标识: "d3",
+      需求: "need1",
+      需求标题: "联合验证",
+      验收: "通过",
+      主仓库: APP,
+      正文: "正文",
+      交付清单: JSON.stringify(acceptance(b)),
+      验证记录: passed.运行,
+      版本摘要: passed.版本摘要,
+    };
+    b.tables.deliveries = [delivery];
+    const run = () => b.run("pr", { delivery: "d" });
+    b.tables.verify.push({ ...passed, _id: "f", 运行: "f", 结论: "失败", 时间: new Date().toISOString() });
+    await assert.rejects(run(), /最新一次最终组合/);
+    b.tables.verify[1].结论 = "通过";
+    await assert.rejects(run(), /最新一次联合验证/);
+    b.tables.verify.pop();
+    b.tables.repos[1].目标分支 = "de-v";
+    await assert.rejects(run(), /重新运行 DV/);
+    b.tables.repos[1].目标分支 = "dev";
+    b.tables.repos[1]["GitHub URL"] = "https://github.com/acme/workbenchsdk";
+    await assert.rejects(run(), /重新运行 DV/);
+    b.tables.repos[1]["GitHub URL"] = "https://github.com/" + SDK;
+    const { sh } = await import("./macros_testkit.ts");
+    const seed = b.dir + "/seed/" + SDK;
+    await sh(seed, "git", "-c", "user.name=S", "-c", "user.email=s@x", "commit", "--allow-empty", "-m", "base advanced");
+    await sh(seed, "git", "push", b.dir + "/github/origin/" + SDK + ".git", "HEAD:refs/heads/dev");
+    await assert.rejects(run(), /目标分支已变化/);
+    assert.ok(!github(b).some((action) => writes.includes(action)));
+    await b.run("verify", { need: "need1" });
+    assert.equal(b.tables.verify[1].结论, "通过");
+    assert.notEqual(passed.版本摘要, b.tables.verify[1].版本摘要);
+    assert.ok(b.tables.verify[1].版本.includes(await sh(seed, "git", "rev-parse", "HEAD")));
+    await assert.rejects(run(), /重新验收/);
+    assert.ok(!github(b).some((action) => writes.includes(action)));
+  } finally {
+    await b.close();
+  }
+});
+
+Deno.test("Device rejection launches no tools and replay returns the first receipt", async () => {
+  const b = await bench();
+  try {
+    const job = { id: "github.status", version: 1, run_id: "r", operation_id: "o", trigger: "manual", args: { repo: APP, base: "main" } };
+    for (
+      const patch of [
+        { id: "executor.exec" },
+        { id: "obj.call" },
+        { id: "agent.runtime" },
+        { version: 2 },
+        { workspace_id: "unknown" },
+        { args: { ...job.args, repo: "acme/other" } },
+        { args: { ...job.args, argv: ["git"] } },
+        { args: { ...job.args, token: "x" } },
+        { id: "github.prepare", trigger: "schedule", args: { ...job.args, branch: "feat/x" } },
+      ]
+    ) {
+      const response = await b.job("github", { ...job, ...patch });
+      assert.ok(!response.ok);
+      assert.match(response.error.message, /授权|无效|拒绝/);
+    }
+    const ghLog = b.dir + "/github/gh.log";
+    await assert.rejects(Deno.stat(ghLog), Deno.errors.NotFound);
+    const reply = await b.job("github", job);
+    assert.ok(reply.ok, JSON.stringify(reply));
+    const calls = await Deno.readTextFile(ghLog);
+    assert.deepEqual(await b.job("github", job), reply);
+    const changed = await b.job("github", { ...job, args: { repo: SDK, base: "dev" } });
+    assert.match(changed.error.message, /操作编号/);
+    assert.equal(await Deno.readTextFile(ghLog), calls);
+  } finally {
+    await b.close();
+  }
+});
+
+Deno.test("Failed jobs release both environments and the next claim recovers an interrupted lease", async () => {
+  const b = await bench();
+  const artifact = { id: "a".repeat(64), sha256: "a".repeat(64) };
+  try {
+    for (const alias of ["dv", "box"]) {
+      const dir = b.root(alias);
+      await Deno.mkdir(dir + "/hooks", { recursive: true });
+      await Deno.writeTextFile(dir + "/hooks/claim.sh", "mkdir .claimed || exit 3\necho claim >> trace\n");
+      await Deno.writeTextFile(dir + "/hooks/release.sh", "rmdir .claimed || exit 3\necho release >> trace\n");
+      await Deno.mkdir(dir + "/.claimed");
+      await Deno.writeTextFile(dir + "/.leased", crypto.randomUUID());
+      const args = alias === "dv"
+        ? {
+          primary: "app",
+          repos: [{ name: "app", repo: APP, base: "main", sha: "b".repeat(40), branches: [{ branch: "feat/test", head: "c".repeat(40) }], artifact }],
+        }
+        : { os: "linux", artifact };
+      for (const operation_id of ["1", "2"]) {
+        const reply = await b.job(alias, {
+          id: alias === "dv" ? "coding.verify" : "coding.test",
+          version: 1,
+          run_id: "r",
+          operation_id,
+          trigger: "manual",
+          args,
+        });
+        assert.equal(reply.ok, false);
+        await assert.rejects(Deno.stat(dir + "/.claimed"), Deno.errors.NotFound);
+      }
+      assert.equal(await Deno.readTextFile(dir + "/trace"), "release\nclaim\nrelease\nclaim\nrelease\n");
+    }
+  } finally {
+    await b.close();
+  }
+});
+
+Deno.test({
+  name: "Interrupting a claim releases only this lease and cannot replay the original job",
+  ignore: Deno.build.os === "windows",
+  async fn() {
+    const b = await bench();
+    const artifact = { id: "a".repeat(64), sha256: "a".repeat(64) };
+    try {
+      for (const alias of ["dv", "box"]) {
+        const dir = b.root(alias);
+        const hooks = new URL("../../../../../test/aiws_vibe_coding/hooks/", import.meta.url);
+        await Deno.mkdir(dir + "/hooks", { recursive: true });
+        await Deno.copyFile(new URL("release.sh", hooks), dir + "/hooks/release.sh");
+        const claim = await Deno.readTextFile(new URL("claim.sh", hooks));
+        const args = alias === "dv"
+          ? {
+            primary: "app",
+            repos: [{ name: "app", repo: APP, base: "main", sha: "b".repeat(40), branches: [{ branch: "feat/test", head: "c".repeat(40) }], artifact }],
+          }
+          : { os: "linux", artifact };
+        const request = { id: alias === "dv" ? "coding.verify" : "coding.test", version: 1, run_id: "r", trigger: "manual", args };
+        const held = dir + "/.claimed";
+        for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+          await Deno.writeTextFile(dir + "/hooks/claim.sh", claim + "exec sleep 1\n");
+          const job = { ...request, operation_id: signal };
+          const interrupted = b.job(alias, job, async (child) => {
+            for (let n = 0; n < 300; n++) {
+              if (await Deno.stat(held).catch(() => null)) {
+                child.kill(signal);
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            throw Error("claim was not reached");
+          });
+          if (signal === "SIGKILL") {
+            await assert.rejects(interrupted);
+            assert.equal(await Deno.readTextFile(dir + "/.leased"), (await Deno.readTextFile(held)).trim());
+          } else {
+            assert.equal((await interrupted).ok, false);
+            await assert.rejects(Deno.stat(held), Deno.errors.NotFound);
+          }
+          assert.equal((await b.job(alias, job)).error.code, "OUTCOME_UNKNOWN");
+          await Deno.writeTextFile(dir + "/hooks/claim.sh", claim);
+          assert.equal((await b.job(alias, { ...request, operation_id: signal + "-next" })).ok, false);
+          await assert.rejects(Deno.stat(held), Deno.errors.NotFound);
+          await assert.rejects(Deno.stat(dir + "/.leased"), Deno.errors.NotFound);
+        }
+        await Deno.writeTextFile(held, "other owner");
+        assert.equal((await b.job(alias, { ...request, operation_id: "busy" })).ok, false);
+        assert.equal(await Deno.readTextFile(held), "other owner");
+      }
+    } finally {
+      await b.close();
+    }
+  },
 });

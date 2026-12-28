@@ -1,4 +1,7 @@
 #!/bin/sh
 set -eu
-rm -f .claimed/at
-rmdir .claimed 2> /dev/null || true
+owner=$1
+if [ "$(cat .claimed 2>/dev/null || true)" = "$owner" ]; then
+  rm -f .claimed
+fi
+rm -f ".lease-$owner"

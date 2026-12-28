@@ -166,6 +166,18 @@ pub struct ExecutorExecRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ExecutorAiwsJobRequest {
+    pub request_id: String,
+    pub store_id: String,
+    pub op_id: String,
+    pub run_id: String,
+    pub call_id: String,
+    pub job: serde_json::Value,
+    pub execution_timeout_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExecutorReadRequest {
     pub request_id: String,
     pub store_id: String,
@@ -336,6 +348,7 @@ pub enum ExecutorClientMessage {
     Login(ExecutorLogin),
     Describe(ExecutorDescribeRequest),
     Exec(ExecutorExecRequest),
+    AiwsJob(ExecutorAiwsJobRequest),
     Read(ExecutorReadRequest),
     Write(ExecutorWriteRequest),
     UploadEnd(ExecutorUploadEnd),
@@ -356,6 +369,7 @@ impl ExecutorClientMessage {
             ExecutorClientMessage::Login(m) => m.request_id.as_deref(),
             ExecutorClientMessage::Describe(m) => Some(&m.request_id),
             ExecutorClientMessage::Exec(m) => Some(&m.request_id),
+            ExecutorClientMessage::AiwsJob(m) => Some(&m.request_id),
             ExecutorClientMessage::Read(m) => Some(&m.request_id),
             ExecutorClientMessage::Write(m) => Some(&m.request_id),
             ExecutorClientMessage::UploadEnd(m) => Some(&m.request_id),
@@ -460,6 +474,7 @@ pub struct ExecutorDescribeOk {
 #[serde(rename_all = "snake_case")]
 pub enum ExecutorOpKind {
     Exec,
+    AiwsJob,
     Read,
     Write,
     Edit,
@@ -476,6 +491,7 @@ impl ExecutorOpKind {
     pub fn op(&self) -> ExecutorOp {
         match self {
             ExecutorOpKind::Exec => ExecutorOp::Exec,
+            ExecutorOpKind::AiwsJob => ExecutorOp::AiwsJob,
             ExecutorOpKind::Read => ExecutorOp::Read,
             ExecutorOpKind::Write => ExecutorOp::Write,
             ExecutorOpKind::Edit => ExecutorOp::Edit,
@@ -678,6 +694,10 @@ pub enum ExecutorServerMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExecutorOpSpec {
+    AiwsJob {
+        job: serde_json::Value,
+        execution_timeout_ms: u64,
+    },
     Computer { request: crate::ComputerRequest },
     Exec {
         cmd: String,
@@ -731,6 +751,7 @@ impl ExecutorOpSpec {
                 _ => ExecutorOpKind::ComputerAct,
             },
             ExecutorOpSpec::Exec { .. } => ExecutorOpKind::Exec,
+            ExecutorOpSpec::AiwsJob { .. } => ExecutorOpKind::AiwsJob,
             ExecutorOpSpec::Read { .. } => ExecutorOpKind::Read,
             ExecutorOpSpec::Write { .. } => ExecutorOpKind::Write,
             ExecutorOpSpec::Edit { .. } => ExecutorOpKind::Edit,

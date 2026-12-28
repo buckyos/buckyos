@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { archive, command, GitHub, load, options, repoPath, runId } from './env.mjs'
 
@@ -31,8 +32,12 @@ for (const alias of ['app', 'sdk']) {
   }
 }
 const script = readFileSync(new URL('clean.sh', import.meta.url), 'utf8')
+const scopes = [config.workspaces.devices, config.workspaces.flow].map((id) => {
+  if (!/^ws_[a-z0-9_-]+$/i.test(id)) throw Error('missing workspace ID')
+  return createHash('sha256').update(id).digest('hex')
+})
 const clean = (shell, ...more) => {
-  const r = command([...shell, run, ...more], { input: script, timeout: 600_000 })
+  const r = command([...shell, run, ...scopes, ...more], { input: script, timeout: 600_000 })
   if (!r.ok) throw Error(r.err.trim() || 'exit code ' + r.code)
   return r.out.split('\n').map((line) => line.trim()).filter(Boolean)
 }

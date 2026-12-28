@@ -619,7 +619,7 @@ impl Workspace {
                 self.check_entry(&data, &subject, allow).map_err(at)?;
             }
             let old = data.entries.iter().find(|x| x.scope == scope && x.subject == subject).cloned();
-            if allow.has(Cap::Run) && !old.as_ref().is_some_and(|o| o.allow.has(Cap::Run)) && !scope.is_empty() && self.runs_on_devices(&scope)? {
+            if allow.has(Cap::Run) && !old.as_ref().is_some_and(|o| o.allow.has(Cap::Run)) && !scope.is_empty() && self.is_background_macro(&scope)? {
                 self.require_macro_owner(caller).map_err(at)?;
             }
             let touches_manage = allow.union(deny).has(Cap::Manage) || old.as_ref().is_some_and(|o| o.allow.union(o.deny).has(Cap::Manage));

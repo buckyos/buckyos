@@ -6,7 +6,7 @@
   },
   "controls": [
     {
-      "digest": "sha256:ba6375f7961c2a4191185ae3265b6e3daf0e6d46f79af2eb197a1d1b122985b7",
+      "digest": "sha256:240401e36122361db8df5e770cd6354c8a36253e2138d7314dcb671be9776ea6",
       "dir": "controls/vibe-workbench/",
       "ident": "did:bns:buckyos#vibe-workbench",
       "kind": "html",
@@ -18,8 +18,8 @@
   "workspace_templates": [
     {
       "category": "workspace",
-      "description": "把便签和 GitHub Issue 整理成需求，拆给多个仓库的开发机执行，联合验证后由人验收，再创建主 Issue 和 PR。需要工作区所有者先授权设备。",
-      "digest": "sha256:5ec1eb5b55f45a7525fa4c161942863cf8f0477523051d8b055cdabdecf1b354",
+      "description": "把便签和 GitHub Issue 整理成需求，拆给多个仓库的开发机执行，联合验证后由人验收，再创建主 Issue 和 PR。需要工作区主人先授权命令和资源。",
+      "digest": "sha256:b090e8abe0db252d07e6fcb3d02d3c15cf233089b22af768b2f6dac950a84845",
       "id": "vibe-coding",
       "meta": {
         "topic": "development"

@@ -398,7 +398,7 @@ fn wish_freshness(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) -> WsResult
         "checks": last_run.and_then(|r| r.get("checks")).cloned().unwrap_or(Value::Null),
         "produced": produced,
         "wish": true,
-        "on_devices": e.payload.get("program").is_some_and(|p| crate::targets::has_targets(&p["manifest"])),
+        "delegated": e.payload.get("program").is_some_and(|p| crate::commands::has_commands(&p["manifest"])),
     }))
 }
 

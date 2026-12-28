@@ -48,15 +48,12 @@ export const tables = {
       field('title', '工作区'),
       field('auto', '自动同步 Issue', 'boolean'),
       field('draft', '草稿 PR', 'boolean'),
-      field('account', 'GitHub 账号'),
-      field('author', '提交署名'),
-      field('email', '提交邮箱'),
       field('version', '版本'),
     ],
   },
   templates: {
-    title: '默认设备和提示词',
-    fields: [field('title', '操作'), field('runtime', '默认设备'), field('prompt', '提示词')],
+    title: '宏提示词',
+    fields: [field('title', '操作'), field('prompt', '提示词')],
   },
   checks: {
     title: 'OOD1 检查结果',

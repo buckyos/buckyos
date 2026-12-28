@@ -189,6 +189,16 @@ pub async fn tool(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value
     let (st, c, w, body) = (state.clone(), caller.clone(), ws_id.to_string(), p.clone());
     let (stage, _, _) = tokio::task::spawn_blocking(move || hosted_stage(&st, &c, &w, &body)).await.map_err(|e| WsError::io(e.to_string()))??;
     let name = p.get("name").and_then(Value::as_str).ok_or_else(|| WsError::invalid_op("name required"))?;
+    if stage.released && name != "sql" {
+        return Err(WsError::denied("delegated command macros may only use the snapshot SQL tool"));
+    }
+    if name == "command_preview" {
+        let a = &p["args"];
+        return Ok(match buckyos_api::aiws_command::invoke(json!({"op":"preview","id":a["id"],"version":a["version"],"args":a["args"],"max_calls":a["max_calls"]})).await {
+            Ok(_) => json!({"ok":true,"status":"ok","simulated":true}),
+            Err(e) => json!({"ok":true,"status":"error","text":e["message"],"code":e["code"]}),
+        });
+    }
     Ok(stages::host_tool(&stage, name, p.get("args").unwrap_or(&Value::Null)).await)
 }
 

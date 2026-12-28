@@ -75,7 +75,7 @@ add(
   page('release', '发布准备', 'c', 'flow', 'current'),
   page('settings', '工作区配置', 'p'),
   page('intents', '原始意图与候选需求', 'q'),
-  page('macros', '设备与授权', 'r', 'free'),
+  page('macros', '宏与授权', 'r', 'free'),
   page('records', '交付记录', 's'),
   page('history', '操作记录', 't'),
   page('backlog', '未规划版本', 'u', 'free'),
@@ -143,9 +143,9 @@ add(
   text('settings-nav', 'settings', 'a', null, '[版本主画布](#main)　[原始意图](#intents)　[操作记录](#history)'),
   work('settings-work', 'settings', 'b', '配置检查'),
   grid('repos-grid', 'settings', 'c', 'repos', [['alias', 95], ['url', 340], ['base', 118], ['primary', 90], ['sample', 70]]),
-  grid('policy-grid', 'settings', 'd', 'policy', [['title', 130], ['version', 90], ['auto', 120], ['draft', 84], ['account', 120], ['author', 120], ['email', 170]]),
-  text('settings-tip', 'settings', 'e', null, 'GitHub 账号填 OOD1 上 gh 登录的机器账号，用来核对，不用填令牌。\n### 提示词和默认设备\n默认设备填设备名称，可以写多台，用逗号隔开，会按开发环境匹配。修改「执行下一项」的提示词只影响之后新建的 TODO。可用 {{需求}}、{{任务}}、{{仓库}}、{{分支}}、{{目标分支}}、{{开发环境}} 和 {{验证方法}}。'),
-  grid('templates-grid', 'settings', 'f', 'templates', [['title', 150], ['runtime', 150], ['prompt', 430]]),
+  grid('policy-grid', 'settings', 'd', 'policy', [['title', 130], ['version', 90], ['auto', 120], ['draft', 84]]),
+  text('settings-tip', 'settings', 'e', null, '工作区主人在设置的「系统命令与资源」里绑定仓库、设备和执行身份。此处填写的地址不会授予访问权限。\n### 提示词\n修改「执行下一项」的提示词只影响之后新建的 TODO。可用 {{需求}}、{{任务}}、{{仓库}}、{{分支}}、{{目标分支}}、{{开发环境}} 和 {{验证方法}}。'),
+  grid('templates-grid', 'settings', 'f', 'templates', [['title', 150], ['prompt', 430]]),
   text('intents-nav', 'intents', 'a', null, '[版本主画布](#main)　[工作区配置](#settings)'),
   work('intents-work', 'intents', 'b', '候选需求'),
   grid('inbox-grid', 'intents', 'c', 'inbox', [['title', 230], ['repo', 70], ['number', 70], ['state', 90], ['handled', 90], ['note', 180], ['url', 220]]),
@@ -164,8 +164,8 @@ add(
 )
 
 const groups = [
-  ['github', '## OOD1 上的 GitHub 操作\n选择装有 gh 的 Linux 设备。「同步 Issue」和「扫描 PR」可以设定周期。', ['gh-status', 'sync', 'scan-pr', 'start', 'pr', 'return']],
-  ['dev', '## 开发机上的 Agent\n为 Linux、macOS、Windows 各选可用的设备，设备上要装好 git，以及 Codex 或 Claude Code。', ['draft', 'plan', 'develop', 'step', 'audit']],
+  ['github', '## OOD1 上的 GitHub 操作\n选择已获授权的仓库。「同步 Issue」和「扫描 PR」可以设定周期。', ['gh-status', 'sync', 'scan-pr', 'start', 'pr', 'return']],
+  ['dev', '## 开发机上的 Agent\n只读分析与单仓开发分别授权，开发作业需要隔离环境。', ['draft', 'plan', 'develop', 'step', 'audit']],
   ['dv', '## DV 和发布测试\n选择独立的测试环境，不要用开发机或 OOD1。', ['verify', 'test']],
   ['local', '## 不需要设备\n这两项只读取工作区里的内容。', ['config', 'pack']],
 ]
@@ -181,8 +181,8 @@ const shelves = groups.flatMap(([id, title, keys], g) => {
   ]
 })
 add(
-  '布置设备与授权',
-  text('macros-nav', 'macros', 'a', rect(0, 0, 1260, 84), '[版本主画布](#main)　[工作区配置](#settings)\n每个操作由工作区所有者发布一次，选好允许使用的设备，再开放给成员。发布时能看到它会执行的全部命令。'),
+  '布置宏与授权',
+  text('macros-nav', 'macros', 'a', rect(0, 0, 1260, 84), '[版本主画布](#main)　[工作区配置](#settings)\n主人先在工作区设置的「系统命令与资源」中批准命令和资源，再发布宏并开放给成员。更换绑定后需重新发布。'),
   shelves,
 )
 if (groups.flatMap(([, , keys]) => keys).sort().join() !== Object.keys(macros).sort().join()) throw Error('Every macro needs a place on the devices page')

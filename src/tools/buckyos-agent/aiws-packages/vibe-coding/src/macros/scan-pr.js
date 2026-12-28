@@ -6,18 +6,18 @@ async function run(aiws) {
   const byKey = new Map(items.map((row) => [row.标识, row]))
   const out = []
   if (!(scheduled && !config.auto)) {
-    const gh = aiws.runtime('github')
-    if (!(await ok(gh, 'login', {}))) throw Error('OOD1 上的 gh 未登录或登录已失效，请管理员处理。已保留上次的 PR。')
     const problems = []
     for (const repo of config.repos) {
-      const seen = await gh.exec('repo', { repo: repo.path })
-      const got = seen.exit_code === 0 ? await gh.exec('pulls', { repo: repo.path }) : seen
-      if (got.exit_code !== 0 || got.truncated) {
-        problems.push(repo.alias + '　' + (got.truncated ? '打开的 PR 太多，没有读完。' : why(got)))
+      let got
+      try {
+        got = await aiws.buckyos.command('github.pulls', { resource: 'github', repo: repo.path })
+        if (got.truncated) throw Error('打开的 PR 太多，没有读完。')
+      } catch (error) {
+        problems.push(repo.alias + '　' + clip(error.message, 400))
         continue
       }
-      const id = JSON.parse(seen.stdout).id
-      const open = new Map(JSON.parse(got.stdout).map((pull) => [pull.number, pull]))
+      const { id } = got
+      const open = new Map(got.items.map((pull) => [pull.number, pull]))
       for (const pull of open.values()) {
         const row = pullRow(repo, id, pull)
         const old = byKey.get(row.标识)
@@ -26,9 +26,12 @@ async function run(aiws) {
       }
       for (const old of items) {
         if (old['仓库 ID'] !== id || old.关闭 === true || open.has(old['PR 号'])) continue
-        const now = await gh.exec('pull', { repo: repo.path, number: old['PR 号'] })
-        if (now.exit_code !== 0) problems.push(old.编号 + '　' + why(now))
-        else push(pullRow(repo, id, JSON.parse(now.stdout)), old)
+        try {
+          const { pull } = await aiws.buckyos.command('github.pull', { resource: 'github', repo: repo.path, number: old['PR 号'] })
+          push(pullRow(repo, id, pull), old)
+        } catch (error) {
+          problems.push(old.编号 + '　' + clip(error.message, 400))
+        }
       }
     }
     if (problems.length && !out.length && !scheduled) throw Error(problems.join('\n'))

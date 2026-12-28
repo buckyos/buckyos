@@ -1,5 +1,5 @@
 // Types of host.js: the executor's side of a macro's bridge (AI Native 第一期 §2.3–§2.6).
-export type BridgeOp = 'sql' | 'ai.complete' | 'llm.map' | 'zone.fetch' | 'ai.image' | 'ai.video' | 'runtime.exec' | 'runtime.write' | 'runtime.read' | 'runtime.copy'
+export type BridgeOp = 'sql' | 'ai.complete' | 'llm.map' | 'zone.fetch' | 'ai.image' | 'ai.video' | 'buckyos.command'
 export interface InferMessage { role: 'system' | 'user' | 'assistant'; text: string }
 export interface InferRequest { model: string; messages: InferMessage[]; schema: unknown | null; max_tokens: number }
 /** One inference's answer: the output and input tokens and the model that answered, when the executor can tell. */

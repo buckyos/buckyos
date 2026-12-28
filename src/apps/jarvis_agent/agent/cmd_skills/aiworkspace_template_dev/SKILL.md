@@ -1,7 +1,7 @@
 ---
 name: aiworkspace_template_dev
 description: Build and maintain AI Workspaces from the command line — find or create a workspace by name, add folders, canvases, text and picture Blocks (aiws new / add) or tables, documents and Blocks by committing operations, read the comments and sticky notes people leave on canvases, import table files and Word / PowerPoint documents, put mind maps (Block-controls) on a canvas from a Markdown outline, develop controls (component.json in a home folder, build, pull, events and handlers, upgrades with migrations, export to the library or a .pikg, import), save templates and create workspaces or canvases in an existing workspace from them, export and import packages, reference data across workspaces, run wish blocks, publish data by path and insert published links.
-requires: the buckyos command (agent container: /opt/buckyos/bin/agent-tools/buckyos; host: $BUCKYOS_ROOT/bin/buckyos) signed in; Deno for scripts that use the websdk directly; the workspace must give you the capability each step needs (structure/update to write, manage to share, publish or write HTML control code, update on a wish to analyze, code or run it — a run writes its results as whoever starts it, so `run` alone runs nothing yet); while a workspace names nothing for you as an Agent you act with your owner's rights
+requires: the buckyos command (agent container: /opt/buckyos/bin/agent-tools/buckyos; host: $BUCKYOS_ROOT/bin/buckyos) signed in; Deno for scripts that use the websdk directly; the workspace must give you the capability each step needs (structure/update to write, manage to share, publish or write HTML control code, update on a wish to analyze, code or run a personal macro, explicit read and run access to trigger a published background macro); while a workspace names nothing for you as an Agent you act with your owner's rights
 commands: deno, node
 ---
 #### Find, write and verify
@@ -18,6 +18,8 @@ Preserve manual edits. Check stored results before retrying, confirm writes and 
 
 #### Package controls
 Use HTML host API 8 for exposed Surface parameters, record navigation, context actions and on-demand pages. See `references/controls.md` for declarations and `references/content.md` for a page example. Put business rules and schema documents in the package. A workspace retains the definitions it uses when someone removes a library copy.
+
+For background macros, declare only approved system commands and logical resource names. Keep grants and credentials out of template data. Read [Background macros](references/controls.md#background-macros) for the owner’s setup and the sandbox boundary.
 
 #### Reading layouts and themes
 Use existing Cell and data-control IDs for reading regions. Source headings from readable fields and counts. Installations, definition upgrades, theme imports and legacy conversions are separate actions. Review conversion warnings with the owner before confirming a versioned preview. Keep personal page filters out of shared commits. Check the real table fields and the caller’s capabilities before applying a shared change. Follow the reading and theme instructions in `references/sharing.md` for old workspaces, artwork, fonts and export.

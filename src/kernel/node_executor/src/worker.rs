@@ -23,6 +23,10 @@ pub const WORKER_ARG: &str = "--executor-worker";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum WorkerJob {
+    AiwsDir {
+        root: String,
+        artifacts: bool,
+    },
     ResolveDir {
         path: String,
         roots: Vec<String>,
@@ -158,8 +162,48 @@ fn run_worker() -> io::Result<()> {
     out.flush()
 }
 
+fn private_aiws_dir(dir: &Path, root: &str) -> Result<(), ExecutorError> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    if let Err(e) = builder.create(dir) {
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            return Err(io_err(root, e));
+        }
+    }
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| io_err(root, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err(err(ExecutorErrorCode::Forbidden, "unsafe AIWS directory ownership or permissions"));
+        }
+    }
+    if !meta.is_dir() || std::fs::canonicalize(dir).map_err(|e| io_err(root, e))? != dir {
+        return Err(err(ExecutorErrorCode::Forbidden, "AIWS directory must be a real directory"));
+    }
+    Ok(())
+}
+
 fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8>), ExecutorError> {
     match job {
+        WorkerJob::AiwsDir { root, artifacts } => {
+            let dir = std::fs::canonicalize(&root).map_err(|e| io_err(&root, e))?.join(".buckyos-aiws");
+            private_aiws_dir(&dir, &root)?;
+            let files = dir.join("artifacts");
+            private_aiws_dir(&files, &root)?;
+            let path = sys::display(if artifacts { &files } else { &dir });
+            Ok((WorkerReply {
+                path: Some(path.clone()),
+                file: artifacts.then(|| ExecutorFileResult {
+                    path,
+                    path_type: Some(ExecutorPathType::Directory),
+                    created: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }, Vec::new()))
+        }
         WorkerJob::ResolveDir { path, roots } => {
             let roots = canonical_roots(&roots);
             let real = std::fs::canonicalize(&path).map_err(|e| io_err(&path, e))?;

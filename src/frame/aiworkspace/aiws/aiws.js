@@ -28,7 +28,7 @@ function join(...parts) {
 }
 
 const DECLARE_KEYS = ['inputs', 'ai', 'zone', 'params', 'resources']
-const TARGET_DECLARE_KEYS = ['inputs', 'params', 'resources', 'targets', 'confirm', 'exclusive']
+const COMMAND_DECLARE_KEYS = ['inputs', 'params', 'resources', 'commands', 'confirm', 'exclusive']
 
 const RESULT_NAME = /^[^/\\:*?"<>|]{1,64}$/
 
@@ -302,8 +302,20 @@ export class ProgramHost {
   #declare(spec) {
     if (this.declared) throw new Error('aiws.declare is called once, at the start of the macro')
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('aiws.declare({ inputs: { name: [fields…] }, ai?, zone?, params?, resources? })')
-    const keys = spec.targets ? TARGET_DECLARE_KEYS : DECLARE_KEYS
-    for (const k of Object.keys(spec)) if (!keys.includes(k)) throw new Error(`aiws.declare: unknown key ${k}${spec.targets && DECLARE_KEYS.includes(k) ? ' (a macro with targets makes no AI calls and reads no Zone resources)' : ''}`)
+    const keys = spec.commands ? COMMAND_DECLARE_KEYS : DECLARE_KEYS
+    for (const k of Object.keys(spec)) if (!keys.includes(k)) throw new Error(`aiws.declare: unknown key ${k}${spec.commands && DECLARE_KEYS.includes(k) ? ' (a macro with commands makes no AI calls and reads no Zone resources)' : ''}`)
+    if ('commands' in spec) {
+      if (!Array.isArray(spec.commands) || spec.commands.length > 64) throw new Error('commands must be an array of at most 64 requests')
+      const seen = new Set()
+      for (const c of spec.commands) {
+        const key = c && `${c.id}/${c.resource}`
+        if (!c || seen.has(key) || Object.keys(c).some((k) => !['id', 'version', 'resource', 'max_calls'].includes(k)) ||
+          !/^[a-z0-9_-]+\.[a-z0-9_-]+$/.test(c.id) || /^(executor|agent|obj|aiws|rpc)\./.test(c.id) ||
+          !Number.isSafeInteger(c.version) || c.version < 1 || typeof c.resource !== 'string' || !/^[a-zA-Z_]\w{0,63}$/.test(c.resource) ||
+          !Number.isSafeInteger(c.max_calls) || c.max_calls <= 0 || c.max_calls > 500) throw new Error('invalid or unavailable command request')
+        seen.add(key)
+      }
+    }
     const inputs = {}
     for (const [name, want] of Object.entries(spec.inputs ?? {})) {
       const info = this.inputs[name]
@@ -328,42 +340,18 @@ export class ProgramHost {
     return new Input(this, name, info, new Set(fields))
   }
 
-  #target(alias) {
-    const target = this.declared?.targets?.[alias]
-    if (!target) throw new Error(`target ${alias} is not declared: add it to aiws.declare({ targets: { ${alias}: { actions: { … } } } })`)
-    return target
-  }
+  #calls = new Map()
 
-  #runtime(alias) {
-    const target = this.#target(alias)
-    const file = (name) => {
-      if (!target.files?.[name]) throw new Error(`target ${alias} has no file ${name}: add it to targets.${alias}.files`)
-      return name
-    }
-    return Object.freeze({
-      info: Object.freeze({ alias, ...(this.request.targets?.[alias] ?? {}) }),
-      exec: async (action, params = {}) => {
-        if (!target.actions?.[action]) throw new Error(`target ${alias} has no action ${action}: add it to targets.${alias}.actions`)
-        const body = await bridge('runtime.exec', { target: alias, action, params, declare: this.declared })
-        return { exit_code: body.exit_code, stdout: body.stdout ?? '', stderr: body.stderr ?? '', truncated: Boolean(body.truncated), duration_ms: body.duration_ms ?? 0, simulated: Boolean(body.simulated) }
-      },
-      write: async (name, text) => {
-        if (typeof text !== 'string') throw new Error(`runtime(${alias}).write(${name}): text must be a string`)
-        const body = await bridge('runtime.write', { target: alias, file: file(name), text, declare: this.declared })
-        return { digest: body.digest, size: body.size }
-      },
-      read: async (name) => (await bridge('runtime.read', { target: alias, file: file(name), declare: this.declared })).text,
-    })
-  }
-
-  async #copy(from, to) {
-    const end = (v) => {
-      const [alias, name, more] = String(v).split(':')
-      if (!name || more !== undefined || !this.#target(alias).files?.[name]) throw new Error(`aiws.copy(from, to): "${v}" is not a declared "target:file"`)
-      return { target: alias, file: name }
-    }
-    const body = await bridge('runtime.copy', { from: end(from), to: end(to), declare: this.declared })
-    return { digest: body.digest, size: body.size }
+  async #command(id, options) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('command needs a resource and named parameters')
+    const { resource, ...args } = options
+    const spec = this.declared?.commands?.find((c) => c.id === id && c.resource === resource)
+    if (!spec) throw new Error(`command ${id} on ${resource} is not declared`)
+    const n = this.#calls.get(spec) ?? 0
+    if (n >= spec.max_calls) throw new Error(`command ${id} exceeded max_calls`)
+    this.#calls.set(spec, n + 1)
+    const body = await bridge('buckyos.command', { id, version: spec.version, resource, args, declare: this.declared })
+    return body.result
   }
 
   #push(result) {
@@ -453,10 +441,7 @@ export class ProgramHost {
           return { ok: body.status >= 200 && body.status < 300, status: body.status, headers: body.headers ?? {}, text: async () => body.text ?? dec.decode(bytes()), json: async () => JSON.parse(body.text ?? dec.decode(bytes())), bytes: async () => bytes() }
         },
       },
-      /** A declared target: `exec(action, params)`, `write(file, text)`, `read(file)`. */
-      runtime: (alias) => host.#runtime(alias),
-      /** `copy('dev:bundle', 'ood1:bundle')`: one declared file from one target to another, checked by its digest. */
-      copy: (from, to) => host.#copy(from, to),
+      buckyos: Object.freeze({ command: (id, options) => host.#command(id, options) }),
       result: {
         /** A table: rows of `{ 字段: 值 }`, `key` (logical key columns), optional `fields` types. */
         table(name, rows, opts = {}) {

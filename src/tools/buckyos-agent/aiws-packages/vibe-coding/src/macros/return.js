@@ -7,21 +7,12 @@ async function run(aiws) {
   const repo = item && config.byName.get(String(item.仓库).toLowerCase())
   if (!repo) throw Error('这个 PR 的仓库不在配置里。')
   if (!body.trim()) throw Error('请填写要发送的意见。')
-  const gh = aiws.runtime('github')
-  const at = { repo: repo.path, number: item['PR 号'] }
-  if (!(await ok(gh, 'login', {}))) throw Error('OOD1 上的 gh 未登录或登录已失效，请管理员处理。')
-  const pull = JSON.parse(await must(gh, 'pull', at, '读取 PR'))
+  const at = { resource: 'github', repo: repo.path, number: item['PR 号'] }
+  const { pull } = await aiws.buckyos.command('github.pull', at)
   if (pull.state !== 'OPEN') throw Error(item.编号 + ' 已经不是打开状态。')
   if (pull.headRefOid !== review.提交) throw Error('PR 有新的提交，这份审查已经过期。请重新 Review。')
-  const mark = '<!-- aiws:review ' + review._id + ' ' + stamp(body) + ' -->'
-  const find = async () => jsonLines(await must(gh, 'reviews', at, '核对已发送的意见')).find((r) => r.body.includes(mark))
-  let sent = await find()
-  if (!sent) {
-    await gh.write('body', body.trim() + '\n\n审查的提交 ' + review.提交 + '\n\n' + mark + '\n')
-    const made = await gh.exec(kind === 'request' ? 'request' : 'comment', at)
-    if (!refused(made)) sent = await settle(find)
-    if (!sent) throw Error(made.exit_code === 0 ? '意见已发送，但没有读回，请再次运行以核对。' : '发送审查意见失败。' + why(made))
-  }
+  const key = review._id + '-' + stamp(kind + body)
+  const sent = await aiws.buckyos.command('github.review', { ...at, key, head: review.提交, kind, body: body.trim() })
   aiws.result.rows('reviews', 'reviews', [{ _id: review._id, 已发送: sent.html_url }], { fields: ['已发送'] })
-  record(aiws, { subject: item.编号 + ' · ' + item.标题, need: item._id, result: kind === 'request' ? '已要求修改' : '已发送意见', device: gh.info.name, report: sent.html_url + '\n\n' + body })
+  record(aiws, { subject: item.编号 + ' · ' + item.标题, need: item._id, result: kind === 'request' ? '已要求修改' : '已发送意见', report: sent.html_url + '\n\n' + body })
 }

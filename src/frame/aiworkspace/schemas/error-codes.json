@@ -52,9 +52,9 @@
     "PRINT_PATH_REQUIRED",
     "PRINT_PATH_UNUSABLE",
     "PRINT_FRAME_UNUSABLE",
-    "RUNS_ON_DEVICES",
+    "DELEGATION_REQUIRED",
+    "COMMAND_REFUSED",
     "NOT_PUBLISHED",
-    "CONFIRM_BUCKYOS_HOST",
     "PARAM_REFUSED",
     "NEEDS_PERSON",
     "REPLAY_DIVERGED"
@@ -67,7 +67,7 @@
    "meaning": "A size, count or depth limit was exceeded.",
    "sub_codes": [
     "SNAPSHOT_TOO_LARGE",
-    "ACTION_CALLS_EXCEEDED"
+    "COMMAND_CALLS_EXCEEDED"
    ]
   },
   {
@@ -97,10 +97,7 @@
     "MACRO_CANNOT_WRITE",
     "NOT_RUNNER",
     "OWNER_ONLY",
-    "TARGET_NOT_ALLOWED",
-    "TARGET_CHANGED",
-    "ACTION_NOT_DECLARED",
-    "FILE_NOT_DECLARED",
+    "COMMAND_DENIED",
     "AI_ATTRIBUTION_UNAVAILABLE"
    ]
   },
@@ -153,6 +150,8 @@
     "PRINT_RENDERER_MISSING",
     "AGENT_UNAVAILABLE",
     "NOT_DISPATCHED",
+    "DISPATCH_LIMIT",
+    "COMMAND_UNAVAILABLE",
     "TARGET_UNAVAILABLE",
     "TARGET_OFFLINE",
     "TARGET_BUSY",
@@ -287,7 +286,8 @@
    "status": "rejected",
    "meaning": "The task configuration changed since the delegation was confirmed; someone with edit rights must confirm it again (D16, D22).",
    "sub_codes": [
-    "CONFIRMATION_STALE"
+    "CONFIRMATION_STALE",
+    "GRANTS_CHANGED"
    ]
   },
   {
@@ -296,7 +296,10 @@
    "status": "rejected",
    "meaning": "The run's authorization was revoked, or an older execution attempt reports after a newer one took over (§9.5).",
    "sub_codes": [
-    "RELEASE_REVOKED"
+    "RELEASE_REVOKED",
+    "GRANT_REVOKED",
+    "RECORD_CHANGED",
+    "LEGACY_RELEASE"
    ]
   },
   {

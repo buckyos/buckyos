@@ -1,0 +1,119 @@
+diff --git a/buckyos-websdk/cli/core/aiws_policy.ts b/buckyos-websdk/cli/core/aiws_policy.ts
+--- a/buckyos-websdk/cli/core/aiws_policy.ts
++++ b/buckyos-websdk/cli/core/aiws_policy.ts
+@@ -6,6 +6,7 @@
+ const policy = new Map<string, string>([
+   ['system.info@1', 'control-panel/system.buckyos_info.get'],
+   ['bucket.ls@1', 'nfs-server/bucket.list_objects'],
++  ['task.get@1', 'task-manager/get_task'],
+   ...[
+     'github.status',
+     'github.issues',
+diff --git a/buckyos-websdk/cli/modules/task.ts b/buckyos-websdk/cli/modules/task.ts
+--- a/buckyos-websdk/cli/modules/task.ts
++++ b/buckyos-websdk/cli/modules/task.ts
+@@ -1,3 +1,4 @@
++import { objectSchema, zoneRead } from '../core/aiws_policy.ts'
+ import type { CommandDefinition, CommandModule, JsonSchema } from '../core/command.ts'
+ import { EXIT_INTERNAL, ToolError, UsageError } from '../core/errors.ts'
+ import {
+@@ -88,9 +89,48 @@
+   }
+ }
+
++const taskRef: JsonSchema = { type: 'string', minLength: 1, maxLength: 256 }
++const counter = objectSchema({ completed: { type: 'number' }, total: { type: 'number' } })
++
+ function getCommand(): CommandDefinition {
+   return {
+     verb: 'get',
++    aiws: {
++      ...zoneRead('task', objectSchema({
++        task_id: taskRef,
++        children: { type: 'array', items: taskRef, maxItems: 100, default: [] },
++      }, ['task_id']), ({ task_id, children }) => {
++        const approved = children as string[]
++        if ([task_id as string, ...approved].some(id => id.trim() !== id) || approved.includes(task_id as string)) {
++          throw new UsageError('RESOURCE_SCOPE', 'invalid task binding')
++        }
++        return { task_id, children: [...new Set(approved)].sort() }
++      }),
++      input_schema: objectSchema({ child: taskRef }),
++      output_schema: objectSchema({
++        task: objectSchema({
++          task_id: taskRef, parent_id: taskRef, phase: { type: 'string' }, outcome: { type: 'string' },
++          progress: objectSchema({ percent: { type: 'number' }, items: counter, bytes: counter }),
++          updated_at: { type: 'integer' },
++        }, ['task_id', 'phase']),
++      }, ['task']),
++      resolve: ({ task_id, children }, { child }) => {
++        if (child !== undefined && !(children as string[]).includes(child as string)) {
++          throw new UsageError('RESOURCE_SCOPE', 'this child task was not granted')
++        }
++        return { task_id: child ?? task_id }
++      },
++      project: (result, binding, input) => {
++        const task = expectObject(result.task, 'task')
++        if (task.task_id !== input.task_id || (input.task_id !== binding.task_id && task.parent_id !== binding.task_id)) {
++          throw new ToolError('RESOURCE_SCOPE', 'service returned an unrelated task')
++        }
++        const projected = { ...task }
++        if (task.task_id === binding.task_id) delete projected.parent_id
++        if (typeof task.progress === 'number') projected.progress = { percent: task.progress }
++        return { task: projected }
++      },
++    },
+     summary: 'Get one Task snapshot and its direct children',
+     positionals: [{ name: 'task_id', description: 'Opaque Task ID', required: true }],
+     options: [
+@@ -125,8 +165,13 @@
+     examples: ['buckyos task get t-0123456789abcdef0123456789abcdef'],
+     handler: async (ctx, input) => {
+       const taskId = requiredInputString(input, 'task_id')
++      const snapshot = callService(ctx, TASK_MANAGER, 'get_task', { task_id: taskId })
++      if (ctx.aiws) {
++        const envelope = expectObject(await snapshot, 'TaskManager get_task response')
++        return { task: expectObject(envelope.task ?? envelope, 'TaskManager task') }
++      }
+       const [taskResponse, childrenResponse] = await Promise.all([
+-        callService(ctx, TASK_MANAGER, 'get_task', { task_id: taskId }),
++        snapshot,
+         callService(
+           ctx,
+           TASK_MANAGER,
+diff --git a/buckyos/src/frame/aiworkspace/examples/media-progress/grants.example.json b/buckyos/src/frame/aiworkspace/examples/media-progress/grants.example.json
+new file mode 100644
+--- /dev/null
++++ b/buckyos/src/frame/aiworkspace/examples/media-progress/grants.example.json
+@@ -0,0 +1,11 @@
++[
++  {
++    "id": "task.get",
++    "version": 1,
++    "resource": "transcode",
++    "max_calls": 2,
++    "binding": { "task_id": "transcode-main", "children": ["transcode-720p"] },
++    "agent": "media.example",
++    "schedule": false
++  }
++]
+diff --git a/buckyos/src/frame/aiworkspace/examples/media-progress/main.js b/buckyos/src/frame/aiworkspace/examples/media-progress/main.js
+new file mode 100644
+--- /dev/null
++++ b/buckyos/src/frame/aiworkspace/examples/media-progress/main.js
+@@ -0,0 +1,15 @@
++export default async function main(aiws) {
++  aiws.declare({
++    inputs: {},
++    commands: [{ id: 'task.get', version: 1, resource: 'transcode', max_calls: 2 }],
++  })
++  const { buckyos } = aiws
++  const root = await buckyos.command('task.get', { resource: 'transcode' })
++  const child = await buckyos.command('task.get', { resource: 'transcode', child: 'transcode-720p' })
++  function describe({ task, simulated }) {
++    if (simulated) return '预览'
++    const percent = task.progress?.percent
++    return [task.task_id, task.phase, percent == null ? '' : percent + '%'].join(' ').trim()
++  }
++  aiws.result.text('progress', [root, child].map(describe).join('\n'))
++}

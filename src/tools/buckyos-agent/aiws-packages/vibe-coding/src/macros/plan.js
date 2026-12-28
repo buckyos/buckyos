@@ -10,9 +10,7 @@ async function run(aiws) {
   const item = theItem(aiws, need, '需求')
   const doc = docOf(aiws, item)
   const asked = [expand(prompt, { 需求: item.标题 }), '## 补充意图\n' + (hint?.trim() || '没有补充。检查边界条件和验收标准是否完整。'), '## 当前文档\n' + doc].join('\n\n')
-  const dev = aiws.runtime('dev')
-  const answer = await consult(dev, tool, asked + CONTRACT)
-  if (!answer.ok) throw Error('执行器没有完成修订。' + answer.problem)
+  const answer = await consult(aiws, tool, asked + CONTRACT)
   const body = clip(answer.answer?.document, 60000)
   if (!body) throw Error('执行器没有按约定返回修订稿，可以换一个执行器再试。\n' + clip(answer.text, 800))
   const changes = texts(answer.answer.changes)
@@ -41,7 +39,7 @@ async function run(aiws) {
     subject: item.编号 + ' · ' + item.标题,
     need: item._id,
     result: '修订稿待确认',
-    device: dev.info.name + ' · ' + SYSTEMS[dev.info.os],
+    device: answer.device,
     tool,
     prompt: asked,
     report: changes.length ? bullets(changes) : '没有列出改动，请对照原文查看。',

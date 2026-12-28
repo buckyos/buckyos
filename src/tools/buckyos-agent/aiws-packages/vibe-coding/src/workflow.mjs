@@ -10,10 +10,10 @@ export function line(value, max = 200) {
   return clip(String(value ?? '').replace(/[\s\u0000-\u001f]+/g, ' '), max)
 }
 
-export function stamp(value) {
+export function stamp(value, exact = false) {
   let a = 0xdeadbeef
   let b = 0x41c6ce57
-  for (const c of String(value ?? '').replace(/[\s*_#>`~\-\\[\]()|]/g, '')) {
+  for (const c of exact ? String(value) : String(value ?? '').replace(/[\s*_#>`~\-\\[\]()|]/g, '')) {
     const n = c.codePointAt(0)
     a = Math.imul(a ^ n, 2654435761)
     b = Math.imul(b ^ n, 1597334677)
@@ -38,14 +38,13 @@ export function validRef(ref) {
   return (
     typeof ref === 'string' &&
     ref.length <= 200 &&
-    /^[A-Za-z0-9_+][A-Za-z0-9._/+-]*$/.test(ref) &&
+    /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/.test(ref) &&
     !/\.\.|\/\/|\/\.|[./]$/.test(ref) &&
     !ref.split('/').some((part) => part.endsWith('.lock'))
   )
 }
 
 export const validSha = (value) => /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(String(value ?? ''))
-export const slugOf = (path) => path.toLowerCase().replaceAll('/', '--')
 
 export function repoPath(value, name = '仓库') {
   const text = String(value ?? '').trim()
@@ -69,7 +68,7 @@ export function configuration(repos, policy, own = false) {
     const base = String(row.目标分支 ?? '').trim()
     if (byName.has(alias.toLowerCase()) || byPath.has(path.toLowerCase())) throw Error(alias + ' 的名称或 GitHub 地址重复。')
     if (!validRef(base)) throw Error(alias + ' 的目标分支无效。')
-    const repo = { alias, path, base, url: 'https://github.com/' + path, slug: slugOf(path), record: row._id, sample: row.样例 === true }
+    const repo = { alias, path, base, url: 'https://github.com/' + path, record: row._id, sample: row.样例 === true }
     byName.set(alias.toLowerCase(), repo)
     byPath.set(path.toLowerCase(), repo)
     if (row['主 Issue'] === true) {
@@ -86,9 +85,6 @@ export function configuration(repos, policy, own = false) {
     repos: [...byName.values()],
     auto: row['自动同步 Issue'] === true,
     draft: row['草稿 PR'] === true,
-    account: String(row['GitHub 账号'] ?? '').trim(),
-    author: line(row.提交署名, 80) || 'AIWS vibe coding',
-    email: line(row.提交邮箱, 120) || 'aiws@users.noreply.github.com',
     version: line(row.版本, 40),
   }
 }
@@ -163,20 +159,31 @@ export const todoVars = (need, item) => ({
 export const planLines = (items) =>
   items.map((item) => item.title + '　' + item.repo.path + ' · ' + item.branch + ' → ' + item.repo.base).join('\n')
 
-export const versions = (items) =>
-  [...items]
-    .map((item) => item.repo.alias + ' ' + item.branch + ' ' + item.head)
-    .sort()
-    .join('\n')
-export const accepted = (items, doc) => stamp(versions(items) + '\n' + doc)
+export const versions = (items, bases) =>
+  items.map(({ repo, branch, head }) => [repo.alias, repo.path, repo.base, bases.get(repo.path), branch, head].join(' ')).sort().join('\n')
+
+export const accepted = (items, doc, bases) => stamp(versions(items, bases) + '\n' + stamp(doc), true)
 
 export function finalCheck(items, checks, doc) {
   if (items.some((item) => !item.done)) return { ok: false, why: '还有 ' + items.filter((item) => !item.done).length + ' 项任务没有完成。' }
   if (items.some((item) => !item.head)) return { ok: false, why: '「' + items.find((item) => !item.head).title + '」还没有收回的提交。' }
-  const digest = accepted(items, doc)
-  const found = checks.filter((row) => row.版本摘要 === digest && row.结论 === '通过' && row.最终组合 === true)
-  if (found.length) return { ok: true, digest, check: found.at(-1) }
-  return { ok: false, digest, why: checks.length ? '提交或需求文档在上次联合验证之后改过，请重新运行 DV。' : '还没有通过联合验证，请先运行 DV。' }
+  const finals = checks.filter((row) => row.最终组合 === true)
+  if (finals.some((row) => !Number.isFinite(Date.parse(row.时间)))) return { ok: false, why: '联合验证记录缺少时间，请核对记录。' }
+  const check = finals.sort((a, b) => Date.parse(a.时间) - Date.parse(b.时间) || Number(b.结论 === '通过') - Number(a.结论 === '通过')).at(-1)
+  if (!check) return { ok: false, why: '还没有通过联合验证，请先运行 DV。' }
+  const bases = new Map(String(check.版本 ?? '').split('\n').map((row) => {
+    const [, path, , sha] = row.split(' ')
+    return [path, sha]
+  }))
+  const digest = accepted(items, doc, bases)
+  if (!check.运行 || items.some(({ repo }) => !validSha(bases.get(repo.path))) || check.版本 !== versions(items, bases) || check.版本摘要 !== digest)
+    return { ok: false, why: '仓库、分支、提交或需求文档在上次联合验证之后改过，请重新运行 DV。' }
+  if (check.结论 !== '通过') return { ok: false, digest, why: '最新一次最终组合验证没有通过，请重新运行 DV。' }
+  return { ok: true, digest, check, bases }
+}
+
+export function deliveryList(items, bases) {
+  return items.map(({ repo, branch, head, title }) => ({ repo: repo.path, alias: repo.alias, branch, base: repo.base, base_sha: bases.get(repo.path), head, title }))
 }
 
 export function pullChecks(rollup) {
@@ -186,10 +193,6 @@ export function pullChecks(rollup) {
   if (states.some((s) => !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(s))) return '进行中'
   return '通过'
 }
-
-export const deliveryMark = (id) => '<!-- ' + MARK + ' ' + id + ' -->'
-export const pullMark = (id, repo, branch) => '<!-- ' + MARK + ' ' + id + ' ' + repo + ' ' + branch + ' -->'
-export const PULLS = ['<!-- aiws:pulls -->', '<!-- /aiws:pulls -->']
 
 export function issueText({ item, doc, sources, check, todos }) {
   const lines = String(doc ?? '').replace(/\[([^\]]*)\]\(entity:[^)]*\)/g, '$1').trim().split('\n').filter((text) => !/^\*\*来源[\s　]*\*\*/.test(text))
@@ -209,13 +212,6 @@ export function issueText({ item, doc, sources, check, todos }) {
     '## 联合验证\n\n通过，环境 ' + check.环境 + '，记录 ' + check.运行,
     '## 提交\n\n' + todos.map((todo) => '- ' + todo.repo.path + ' `' + todo.branch + '` ' + todo.head).join('\n'),
   ].join('\n\n')
-}
-
-export function withPulls(body, lines) {
-  const block = PULLS[0] + '\n' + lines.join('\n') + '\n' + PULLS[1]
-  const from = body.indexOf(PULLS[0])
-  const to = body.indexOf(PULLS[1])
-  return from >= 0 && to > from ? body.slice(0, from) + block + body.slice(to + PULLS[1].length) : body.trimEnd() + '\n\n' + block + '\n'
 }
 
 export function answerOf(text) {

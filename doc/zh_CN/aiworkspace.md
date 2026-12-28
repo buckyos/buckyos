@@ -225,10 +225,10 @@ Block 负责一个节点的表现；控件（Block-control）负责一组 Block 
 
 宏是一个 JavaScript 模块（`program/main.js`），只能使用宿主给的 `aiws` 对象（API 见 `src/frame/aiworkspace/aiws/README.md`）：
 
-- 先用 `aiws.declare` 声明要读的输入和字段、要用的 AI 能力及其上限、要访问的 Zone 路径。没声明的读不到。
+- 先用 `aiws.declare` 声明要读的输入和字段。个人宏可以申请 AI 能力和 Zone 只读路径，后台宏用 `commands` 申请系统命令。
 - 集合计算用 `aiws.sql`：在这次运行的快照上，对声明的输入表执行一条只读 SQLite 查询。
 - AI 调用用 `aiws.ai.complete`、`aiws.llm.map`、`aiws.ai.image`、`aiws.ai.video`。答案按内容缓存，下次运行相同的请求不再花钱。
-- 只能读本 Zone 的资源（`aiws.zone.fetch`，只允许 GET、HEAD 和声明的路径前缀），不能访问 Zone 外的网络，不能读时钟（日期从 `aiws.request` 取）。
+- 个人宏通过 `aiws.zone.fetch` 读取本 Zone 中已声明路径前缀下的资源，只允许 GET 和 HEAD，不能使用后台宏的委托。后台宏通过 `aiws.buckyos.command` 调用获准的单项操作。宏不能直接发网络请求，日期从 `aiws.request` 取。
 - 不直接写工作区。结果交给宿主（`aiws.result.table`、`text`、`record`、`file`、`html`、`control` 等），阶段结束时服务把结果规划成一个 Commit 写入，并记录依赖。
 
 ### 谁来执行
@@ -237,25 +237,24 @@ Block 负责一个节点的表现；控件（Block-control）负责一组 Block 
 
 - 本地执行（默认）：发起者的浏览器。宏在隐藏的沙箱 iframe 里的 Worker 中运行，没有同源权限，CSP 禁止网络，只能通过受限的消息桥调用 `sql`、AI 和 Zone 读取。
 - 托管执行：发起者自己的 Agent。Agent 用 `buckyos aiws run-claim` 领取运行、`run-files` 取得阶段目录、`run-program` 在受限的 Deno 子进程里执行宏（只读阶段目录、只写 `output/`、只联网到 Zone 主机），最后 `run-report` 交回。
-
-- 在设备上执行：声明了 `targets` 的宏只走这一种，见下一节。
+- 后台执行由工作区主人选定的 Agent 负责。声明了 `commands` 的宏只走这一种，见下一节。
 
 前两种执行者的 AI 调用都记在发起者自己的 AICC 账户上。运行时读写工作区用的身份是“宏身份”：默认就是触发者，许愿格还可以绑定一个逻辑组，用交集给宏设上限（`acl.bind_macro`）。写入范围不超过宏身份和输出声明的交集。
 
 多人同时刷新同一个许愿格时，应用结果的 Commit 带着前置条件（人能编辑的输入，以及许愿格自己的 `last_run`），只有一个结果被接受，另一方得到冲突。数据源在运行期间被刷新不算冲突：结果照常写入，记下它读到的版本，随即显示为过期。
 
-### 在设备上执行命令
+### 后台宏的系统命令与资源
 
-宏可以声明要用的设备（`targets`）和每台设备上允许执行的命令模板。这样的宏由工作区主人的 Agent 执行，命令经 Agent 已登记的设备（OOD，或装了 Agent daemon 的 Linux、Windows、macOS 电脑）运行。
+后台宏可以查询本 Zone 的版本、列举项目桶中某个目录里的对象，或者查看一个转码任务的进度。调用这些服务无需绑定物理设备。只有平台明确开放的命令和版本能进入后台宏。包括主人和管理员在内，任何人都不能让宏运行 Shell、任意可执行文件或 `executor.exec`，也不能转发任意 RPC。
 
-1. 工作区主人在宏卡片点“发布”，看过要执行的命令，为每个目标选设备，再选谁可以运行。选中跑着 BuckyOS 的机器时要单独确认。能编辑工作区不等于能发布。
-2. 有权运行的成员点运行，在确认框里选设备、填参数，核对系统、已装的程序和检查时间，再确认。宏改过、设备换过、所选记录变过，或过了 10 分钟，都要重新确认。
-3. 确认后窗口可以关。命令开始前先登记操作编号，设备按编号去重。断网、刷新或 Agent 重启后按原编号查结果，查不到时标“待核实”，不会自动重跑。
-4. 结果由服务写回工作区。运行期间有人改了同一格时不覆盖，让人选择重新写入结果或覆盖后写入，两种都不会再执行命令。
+1. 工作区主人打开“工作区 → 系统命令与资源”，核对申请的命令、资源、影响的宏和定时任务。勾选要允许的项目，填写资源范围、执行 Agent 和每次运行的调用上限，再点“保存授权”。同一个宏的命令要交给同一个 Agent。多个宏共用同一资源别名时，资源类型、绑定和 Agent 必须一致。例如，将 `bucket.ls` 的 `builds` 绑定到项目桶的 `releases/` 前缀。此项授权不包括 `releases-old/`，也不能列出所有桶。
+2. 在许愿格的“宏”页点“发布”，检查本版命令、范围和限额，选择能运行的人或组。缺少授权的宏会列出缺项。**主人的试跑会真实调用命令**，工作区结果只做预览。浏览器编码时的预览只使用模拟结果。
+3. 运行者需要能读取该许愿格和所选输入，且对该许愿格有运行权限。执行 Agent 的权限决定命令能做什么，管理员触发也不能扩大范围。确认前检查版本、参数和所选记录。记录、授权或版本变化后需重新确认。
+4. 运行中可以关闭窗口。每步先记录操作编号，再派发。回执丢失时先核实原操作。结果不明时查看“待核实”的步骤，避免重复创建外部对象。若仅写回冲突，重新写入不会重复执行命令。日志与结果各自遵循访问权限。
 
-命令是固定的参数模板，参数按类型校验，长文本走文件或标准输入，不经 shell 拼接。命令的完整输出只有工作区管理者能看到，已知格式的令牌会被抹掉。主人撤回运行权限、把人移出工作区或停用宏后，正在执行的命令会被停止，还没开始的不再启动。克隆、模板和安装包只带定义，不带发布和授权，要由新工作区的主人重新发布。
+发布冻结宏源码、契约、资源、执行身份和限额。以后扩大授权不会扩大旧版的权限。取消勾选并保存后，新步骤和新周期都受限。更换绑定、改变操作语义或想用更大权限时，需要重新发布。导入模板和克隆工作区不会继承授权。旧设备宏需要显式升级、重新授权和发布，原业务数据保留。
 
-只读且不需要确认的宏可以定时运行：主人在宏卡片打开“定时运行”并选间隔，关掉所有窗口后仍继续，同一周期只运行一次。
+定时采集还需要命令提供方允许定时执行。主人先在工作区授权时勾选“允许定时运行”，发布后再在宏卡片设置间隔。设为 `confirm: false` 不会自动开启定时。
 
 ### 新鲜度
 
@@ -293,15 +292,15 @@ Block 负责一个节点的表现；控件（Block-control）负责一组 Block 
 开始用之前：
 
 1. 工作区主人在“工作区配置”点“清除样例”，填写自己的仓库、目标分支和主 Issue 所在仓库。
-2. 主人逐个发布画布下方的宏，把 `github` 目标绑到装了 `gh` 并已登录的 OOD，把开发目标绑到装了 Codex 或 Claude Code 的电脑，把 DV 目标绑到验证机，再选能运行的成员。
+2. 主人在“系统命令与资源”分别批准读仓、开发、验证、提交和评审操作。把 GitHub 操作绑定到持有该仓库权限的 OOD，将开发和验证作业绑定到隔离环境。设备也必须允许该作业、工作区和仓库。设备管理员可参考[工作台的隔离环境配置](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/README.md)。在“宏与授权”中逐个发布宏，为每个宏单独选择能运行的成员。需要切换开发或测试设备时，先更换相应命令的资源绑定，再发布受影响的宏。
 3. 点“检查 OOD1 GitHub CLI”。它在 OOD 上只读检查 `gh`、登录账号和每个仓库，逐项给出“未登录”“仓库不可见”“只读”等结果。你自己电脑上的 `gh` 不参与。
 
 日常流程：
 
 - “同步 Issue”收录各仓的 Issue，同一条不重复。“整理意图”让执行器把 Issue 和便签归成候选需求，由人接受、合并或忽略。
 - 需求页依次是更新需求、拆分计划、批准、逐项开发、运行 DV、验收、交付。一条 TODO 只改一个仓库的一个分支，并记住创建时的提示词。改工作区提示词只影响之后新建的 TODO。
-- “执行下一项”只列出系统相符的设备，未指定时用 Linux。执行器在独立工作树里改代码、跑这一项的检查，把提交打包交给 OOD。换设备继续时接着已收到的提交做。TODO 由人确认完成。
-- “运行 DV”把各仓的提交合到各自目标分支的最新位置，再跑仓库自己的 `.aiws/verify.sh` 和 `.aiws/integration.sh`。任何提交变化都会让旧结果失效。
+- “执行下一项”在授权的隔离环境中处理指定仓库的提交。开发作业返回提交包及验证回执，OOD 核验产物。TODO 由人确认完成。
+- “运行 DV”先刷新目标分支，再对指定的提交组合做隔离验证。交付时要核对仓库、目标分支、实际提交和最近一次最终验证记录。目标分支前进或最新验证失败后需要重验。
 - “验收通过”后才会写 GitHub：推送各开发分支，建一个主 Issue 和每分支一个 PR，正文互相链接。中途失败时点“继续交付”，已建好的不会重复创建。退回时不写 GitHub。
 - “扫描 PR”给每个打开的 PR 建一张卡，同一 PR 始终一张。“开始 Review”按当前提交写审查记录，有新提交后旧结论保留并提示重新审查。审查意见由人预览后发送，合入在 GitHub 上由人完成。
 - 发布页登记各平台的候选构建并逐个跑发布测试，全部通过后生成交付清单。模板不做生产发布。
@@ -483,6 +482,7 @@ AiWorkspace 是系统服务 `aiworkspace`，在 `127.0.0.1:4120` 监听，经网
 | `acl.*` | 权限条目、逻辑组、查询与解释、操作记录 |
 | `control.*` | 控件目录与契约、脑图等控件的导入导出 |
 | `ext.*` | 扩展控件：构建、导出、打包、安装、引入、升级、模板 |
+| `macro.*` | 主人用 `macro.commands` 查看命令目录和当前授权，用 `macro.grant` 提交完整授权清单和读取时的 `revision`。按宏发布、停用或设定周期，运行者用 `macro.prepare` 获取本次确认凭证 |
 | `proc.*` | 运行：许愿格与数据源刷新的启动、领取、心跳、阶段工具、交回、取消、回滚 |
 | `asset.*` | 资源导入、预览授权、上传查重（`asset.begin_upload`）、上传并写入成员（`asset.finish_upload`）和评分（`asset.rate`）。`asset.stream_url` 提供流媒体和原图下载地址。目录下载要求 `export`，传入 `entity_id` 和 `object_id`，挂载目录用成员路径 `name` 代替 `object_id` |
 | `dir.*` | `dir.list` 可用 `names` 增量读取，`dir.query` 跨可读目录筛选、排序、分组取照片，`dir.mount_*` 修改挂载文件夹。成员关联通过 `doc.commit` 的 `dir.link` 操作写入，评分变更通过 `doc.wait_changes` 的 `dir.rated` 事件返回 |
@@ -495,7 +495,7 @@ Commit 的操作目录、引用、组件清单、模板等 JSON Schema 在 `src/
 
 ### 命令行
 
-`buckyos aiws` 是 Agent 和脚本的主要入口：按路径浏览和读取（`ls`、`find`、`grep`、`cat`、`read`、`stat`）、SQL 查询（`sql`）、写表格和富文本（`table`、`text`）、建画布和 Block（`new`、`add`、`place`）、权限（`acl`、`acl-edit`）、控件和模板（`build`、`pull`、`ext-export`、`library`、`ext-import`、`ext-upgrade`、`template`），以及作为执行者完成许愿格运行（`run-claim`、`run-files`、`run-program`、`run-report` 等）。`buckyos command describe aiws <命令>` 给出机器可读的参数说明。
+`buckyos aiws` 是 Agent 和脚本的主要入口：按路径浏览和读取（`ls`、`find`、`grep`、`cat`、`read`、`stat`）、SQL 查询（`sql`）、写表格和富文本（`table`、`text`）、建画布和 Block（`new`、`add`、`place`）、权限（`acl`、`acl-edit`）、控件和模板（`build`、`pull`、`ext-export`、`library`、`ext-import`、`ext-upgrade`、`template`），后台宏管理与触发（`buckyos aiws macro --help`），以及作为执行者完成许愿格运行（`run-claim`、`run-files`、`run-program`、`run-report` 等）。`buckyos command describe aiws <命令>` 给出机器可读的参数说明。
 
 ### 浏览器
 
@@ -524,7 +524,7 @@ Desktop 的 AiWorkspace 应用通过 WebSDK 调用服务，在浏览器里维护
 除了上文各节标出的规划，下面这些设计已经确定方向、还没有实现：
 
 - 许愿格之外没有独立的宏（带入口和参数、作用于工作区或画布的脚本）；控件事件的处理器、扩展声明的动作和宏还没有统一成一个有参数、有结果的动作目录。
-- 许愿格由人触发，或（在设备上执行的宏）定时运行，没有由数据变化驱动的自动重算。
+- 许愿格由人触发，或由获准的后台宏定时运行，没有由数据变化驱动的自动重算。
 - 可选的“心流”工作模式与建议区。
 - 看板里拖动卡片改状态。表单里的输入向画布上已有的地图请求选点（现在由表单自己打开临时地图），在表单里新建被引用的地点并和本条记录一起提交。用代码扩展字段编辑器和整块显示模式，目前只能为摘要卡片编写单条记录的显示函数。
 - 不可变发布，以及把工作区内容登记到用户的内容库。
@@ -550,10 +550,12 @@ Desktop 的 AiWorkspace 应用通过 WebSDK 调用服务，在浏览器里维护
 - `src/kernel/buckyos-api/src/aiworkspace_client.rs`：服务名、端口、默认设置与客户端
 - `src/kernel/node_updater/src/readers/config.rs`：升级和恢复备份时迁移工作区配置
 - `src/kernel/workflow/src/functions/media/`：打印用的 `media.page`，视频剪辑用的 `media.shots`、`media.speech`、`media.piece`、`media.montage`
-- `src/tools/buckyos-agent/aiws-packages/vibe-coding/` 下的 `make.ts`、`src/seed.mjs` 和 `src/step.mjs` 生成开发模板、画布及执行宏
+- `src/tools/buckyos-agent/aiws-packages/vibe-coding/` 下的 `make.ts`、`src/seed.mjs` 和 `src/macros.mjs` 生成开发模板、画布及执行宏
 - `src/tools/buckyos-agent/aiws-packages/team-trip/src/creation.ts` 定义团队旅行的四步向导、Agent 任务和预订页配置
 - `src/tools/buckyos-agent/commands/import_table.ts`、`import_office.ts`：Agent 的导入命令
 - `src/frame/aiworkspace/video-edit/`、`src/frame/desktop/src/app/aiworkspace/ui/video/`、`src/tools/buckyos-agent/commands/video_edit.ts`：智能视频剪辑的数据模型、界面和 Agent 命令
+- `src/frame/aiworkspace/server/src/wish/macros.rs`、`src/frame/aiworkspace/store/src/wish/releases.rs` 和 `src/frame/desktop/src/app/aiworkspace/ui/wish/CommandGrantsDialog.tsx` 管理后台宏的授权、发布和步骤
+- `../buckyos-websdk/cli/core/aiws_policy.ts` 定义后台宏命令的准入策略
 - `../buckyos-websdk/cli/modules/aiws.ts`、`aiws_place.ts`：`buckyos aiws` 命令与放置流程
 - `../buckyos-websdk/src/aiws_bind.ts`：默认绑定规则
 

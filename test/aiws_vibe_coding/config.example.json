@@ -6,8 +6,9 @@
     "owner": { "user": "devtest", "password_file": "/secure/vibe/owner.password" },
     "developer": { "user": "vibedev", "password_file": "/secure/vibe/developer.password" },
     "observer": { "user": "vibeview", "password_file": "/secure/vibe/observer.password" },
-    "agent": ""
+    "agent": null
   },
+  "workspaces": { "devices": "", "flow": "" },
   "github": {
     "org": "YOUR-DEDICATED-TEST-ORG",
     "repos": {
@@ -18,22 +19,22 @@
     "reviewer_config_dir": "/secure/vibe/gh-reviewer"
   },
   "devices": {
-    "ood1": { "runtime": "", "commands": ["gh", "git"], "shell": ["ssh", "dev@ood1.example.org", "sh -s --"] },
+    "ood1": { "binding": { "profile_id": "vibe-ood1", "account": "dev", "isolated": false, "os": "linux" }, "runtime": "", "commands": ["gh", "git"], "shell": ["ssh", "dev@ood1.example.org", "cd work && sh -s --"] },
     "linux": {
-      "runtime": "", "tool": "codex", "commands": ["codex", "git"],
+      "binding": { "profile_id": "vibe-linux", "account": "dev", "isolated": true, "os": "linux" }, "runtime": "", "tool": "codex", "commands": ["codex", "git"],
       "shell": ["ssh", "dev@linux.example.org", "cd work && sh -s --"],
       "stop": ["ssh", "dev@linux.example.org", "systemctl", "--user", "stop", "buckyos-agent-daemon"],
       "start": ["ssh", "dev@linux.example.org", "systemctl", "--user", "start", "buckyos-agent-daemon"]
     },
-    "windows": { "runtime": "", "tool": "codex", "commands": ["codex", "git"], "shell": ["ssh", "dev@windows.example.org", "cd /d C:\\work && \"C:\\Program Files\\Git\\bin\\sh.exe\" -s --"] },
+    "windows": { "binding": { "profile_id": "vibe-windows", "account": "dev", "isolated": true, "os": "windows" }, "runtime": "", "tool": "codex", "commands": ["codex", "git"], "shell": ["ssh", "dev@windows.example.org", "cd /d C:\\work && \"C:\\Program Files\\Git\\bin\\sh.exe\" -s --"] },
     "macos": {
-      "runtime": "", "tool": "claude", "commands": ["claude", "git"],
+      "binding": { "profile_id": "vibe-macos", "account": "dev", "isolated": true, "os": "macos" }, "runtime": "", "tool": "claude", "commands": ["claude", "git"],
       "shell": ["ssh", "dev@mac.example.org", "cd work && sh -s --"],
       "stop": ["ssh", "-n", "dev@mac.example.org", "launchctl kill TERM gui/501/org.buckyos.agent-daemon"],
       "start": ["ssh", "-n", "dev@mac.example.org", "launchctl kickstart gui/501/org.buckyos.agent-daemon"]
     },
-    "spare": { "runtime": "", "tool": "codex", "commands": ["codex", "git"], "shell": ["ssh", "dev@spare.example.org", "cd work && sh -s --"] },
-    "dv": { "runtime": "", "commands": ["git"] }
+    "spare": { "binding": { "profile_id": "vibe-spare", "account": "dev", "isolated": true, "os": "linux" }, "runtime": "", "tool": "codex", "commands": ["codex", "git"], "shell": ["ssh", "dev@spare.example.org", "cd work && sh -s --"] },
+    "dv": { "binding": { "profile_id": "vibe-dv", "account": "dev", "isolated": true, "os": "linux" }, "runtime": "", "commands": ["git"], "shell": ["ssh", "dev@dv.example.org", "cd work && sh -s --"] }
   },
   "dv_reset": ["ssh", "pve", "sudo", "qm", "rollback", "391", "clean"],
   "faults": ["ssh", "dev@ood1.example.org", "fault"],

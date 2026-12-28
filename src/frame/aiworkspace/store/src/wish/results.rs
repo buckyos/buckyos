@@ -1035,7 +1035,7 @@ fn resolve_manifest(c: &Collector, declare: &Value, results: &[Value], errs: &mu
         produced.insert(r["name"].as_str().unwrap_or("").to_string(), x);
     }
     let mut m = json!({ "inputs": inputs, "results": produced });
-    for k in ["ai", "zone", "params", "resources", "targets", "confirm", "exclusive"] {
+    for k in ["ai", "zone", "params", "resources", "commands", "confirm", "exclusive"] {
         if let Some(x) = d.get(k).filter(|x| !x.is_null()) {
             m[k] = x.clone();
         }

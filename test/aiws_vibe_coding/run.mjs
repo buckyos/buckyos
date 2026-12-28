@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { archive, command, load, newRun, options, runId } from './env.mjs'
 
 const CASES = {
-  K01: 'git status on the chosen Linux machine', K02: 'gh on OOD1: tool, login, repository, a file across', K03: 'permission, once only, recovery', K04: 'scheduled collection with the window closed',
+  K01: 'controlled command and resource binding', K02: 'GitHub account and repository status, verified bundle transfer', K03: 'permission, once only, recovery', K04: 'scheduled collection with the window closed',
   V01: 'workspace, configuration, status of OOD1', V02: 'sync, intents, requirement', V03: 'plan and development on two systems', V04: 'device matching and confirmation', V05: 'joint verification and acceptance',
   V06: 'delivery to GitHub', V07: 'pull request Review', V08: 'recovery', V09: 'release candidate', 'second-run': 'every writing step once more',
 }

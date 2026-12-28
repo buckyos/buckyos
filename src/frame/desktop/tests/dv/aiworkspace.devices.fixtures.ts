@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test as base, type FrameLocator, type Page } from '@playwright/test'
 import { archive, command, GitHub, load, repoPath, runId, type Config, type Who } from '../../../../../test/aiws_vibe_coding/env.mjs'
+import { grantRows } from '../../src/app/aiworkspace/ui/wish/commandGrants'
 import { login, workspaceOrigin, type Actor } from './aiworkspace.fixtures'
 
 export { command, repoPath }
@@ -14,8 +15,8 @@ export type Person = 'owner' | 'developer' | 'observer'
 
 export const PACKAGE = 'vibe-coding.buckyos.bns.did'
 export const EDITOR = ['read', 'comment', 'append', 'update', 'delete', 'structure', 'run']
-export const HOSTS: Record<string, Role[]> = { github: ['ood1'], dev: ['linux', 'windows', 'macos', 'spare'], dv: ['dv'], box: ['dv', 'windows', 'macos'] }
-export const AGENTS = ['codex', 'claude']
+const HOSTS: Record<string, Role> = { github: 'ood1', dev: 'linux', dv: 'dv', box: 'dv' }
+export const AGENTS = ['coding.analyze', 'coding.develop']
 
 export let config: Config
 export let gh: GitHub
@@ -126,18 +127,35 @@ export async function insert(actor: Actor, name: string, record_id: string, valu
 export const read = (actor: Actor, run_id: string) => actor.client.ok<Json>('proc.get', { workspace_id: state.workspace_id, run_id })
 export const runsOf = async (actor: Actor, macro: string) => (await actor.client.ok<{ runs: Json[] }>('proc.list', { workspace_id: state.workspace_id, wish_id: 'macro-' + macro, limit: 500 })).runs
 export const lastOf = async (actor: Actor, macro: string) => read(actor, (await runsOf(actor, macro)).sort((a, b) => (a.created_at < b.created_at ? 1 : -1))[0].run_id)
-export const started = (one: Json, ...actions: string[]) => (one.steps ?? []).filter((step: Json) => step.kind === 'exec' && actions.includes(step.action))
+export const started = (one: Json, ...actions: string[]) => (one.steps ?? []).filter((step: Json) => step.kind === 'command' && actions.includes(step.action))
 
-export async function publish(owner: Actor, keys: string[] | null = null, subjects = [config.zone.developer.user]) {
-  const { entities } = await owner.client.ok<{ entities: Json[] }>('doc.outline', { workspace_id: state.workspace_id })
+export async function grant(owner: Actor, overrides: Record<string, Role> = {}) {
+  const { workspace_id } = state
+  const data = await owner.client.ok<Json>('macro.commands', { workspace_id })
+  const agent = config.zone.agent ?? (data.agents.length === 1 ? data.agents[0].agent_id : null)
+  expect(data.agents.some((one: Json) => one.agent_id === agent), 'Set zone.agent to a workspace owner Agent').toBe(true)
+  const repos = [repoPath(config, 'app'), repoPath(config, 'sdk')]
+  const roles = { ...state.roles, ...overrides }
+  const grants = grantRows(data).filter(({ request }) => request.max_calls > 0).map(({ request, definition }) => {
+    const { id, version, resource, max_calls } = request
+    const role: Role = roles[id] ?? HOSTS[resource]
+    const device = config.devices[role]
+    expect(device?.runtime, 'Configure devices.' + role + ' for ' + id).toBeTruthy()
+    const binding = { runtime_id: device.runtime, ...device.binding, name: device.binding.name ?? device.runtime, repos }
+    const schedule = id.startsWith('github.') && definition?.triggers.includes('schedule') && definition.effect === 'read'
+    return { id, version, resource, max_calls, agent, binding, schedule: Boolean(schedule) }
+  })
+  const saved = await owner.client.ok<Json>('macro.grant', { workspace_id, grants, revision: data.revision })
+  keep({ roles, approvals: [...(state.approvals ?? []), { at: new Date().toISOString(), revision: saved.revision, before: data.grants, after: saved.grants }] })
+  return { ...saved, agent }
+}
+
+export async function publish(owner: Actor, keys: string[] | null = null, subjects = [config.zone.developer.user], overrides: Record<string, Role> = {}) {
+  const { macros, revision, agent } = await grant(owner, overrides)
   const versions: Json = { ...state.versions }
-  for (const { entity_id: wish_id } of entities.filter((one) => one.type_id === 'buckyos.wish')) {
-    if (keys && !keys.includes(wish_id.replace('macro-', ''))) continue
-    const targets = ((await owner.client.ok<Json>('doc.read', { workspace_id: state.workspace_id, entity_id: wish_id })).content.payload.program?.manifest ?? {}).targets
-    if (!targets) continue
-    const roles = (alias: string) => HOSTS[alias].filter((role) => config.devices[role].runtime)
-    const bindings = Object.fromEntries(Object.keys(targets).map((alias) => [alias, roles(alias).map((role) => ({ runtime_id: config.devices[role].runtime, ...(config.devices[role].root ? { root: config.devices[role].root } : {}) }))]))
-    const done = await owner.client.ok<Json>('macro.publish', { workspace_id: state.workspace_id, wish_id, bindings, confirm_buckyos: [config.devices.ood1.runtime], open: true, subjects })
+  for (const { wish_id, draft, draft_digest } of macros) {
+    if (!draft || keys && !keys.includes(wish_id.replace('macro-', ''))) continue
+    const done = await owner.client.ok<Json>('macro.publish', { workspace_id: state.workspace_id, wish_id, revision, draft_digest, agent, open: true, subjects })
     expect(done.release?.state, JSON.stringify(done)).toBe('open')
     versions[wish_id] = done.release.version
   }
@@ -157,7 +175,12 @@ export async function settled(page: Page, wanted = 'succeeded') {
   await expect(dialog(page)).toHaveCount(0)
 }
 
-export const devicesOf = (one: Json): Record<string, Json> => Object.fromEntries((one.delegation?.targets ?? []).map((target: Json) => [target.alias, target]))
+export const devicesOf = (one: Json): Record<string, Json> => Object.fromEntries((one.steps ?? []).filter((step: Json) => step.kind === 'command').map((step: Json) => {
+  const match = Object.values(config.devices).filter((device) => device.runtime && (device.binding.name ?? device.runtime) === step.device)
+  expect(match, JSON.stringify(step)).toHaveLength(1)
+  expect(step.op_id).toBeTruthy()
+  return [step.target, { runtime_id: match[0].runtime, name: step.device }]
+}))
 export const onSchedule = (one: Json) => Boolean(one.params?.request?.trigger?.schedule)
 export function acceptance(file: string, workspace = 'state.json') {
   name = workspace

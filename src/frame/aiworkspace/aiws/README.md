@@ -2,7 +2,7 @@
 
 A wish's **macro** is the program that produces its results. It is written once, in the coding stage — by the model, an Agent or a person — and every later run of the wish runs it again on the current data, with no model loop: only the AI calls the macro itself makes. This guide is the one reference for all three; the coding prompt embeds it, the hosted run manual (`aiworkspace_run`) points to it.
 
-A macro is an ES module, `program/main.js`, whose default export is `async function main(aiws)`. It reads the run's snapshot and hands its **results** to the host; it never writes the workspace itself — the service writes what a run produced when it ends (a trial run while coding writes nothing). Use only JavaScript built-ins and `aiws`: no imports, no clock, no network outside the Zone. A macro that runs commands on the owner's devices declares them as targets (section 9).
+A macro is an ES module, `program/main.js`, whose default export is `async function main(aiws)`. It reads the run's snapshot and hands its **results** to the host; it never writes the workspace itself — the service writes what a run produced when it ends (a trial run while coding writes nothing). Use only JavaScript built-ins and `aiws`: no imports, no clock, no network outside the Zone. Background macros declare their system operations in `commands` (section 9).
 
 ## 1. Declare first
 
@@ -128,7 +128,7 @@ aiws.check('total', Math.abs(sumOfMonths - total) < 0.01, { sumOfMonths, total }
 
 Report each program check of the contract truthfully: when the data does not satisfy it, report a failure with the violating rows; do not narrow it to make it pass. The analysis gave each program check a level: a failed `error` check fails the run and nothing is written (and a coding whose last trial run still fails one keeps no macro); a failed `warning` check is written and shown first in the run's record. A check the macro reports beyond the contract counts as a warning.
 
-## 7. Zone resources
+## 7. Zone resources (v3)
 
 ```js
 const res = await aiws.zone.fetch('/kapi/some-service/…')      // a path of this Zone, or a URL on its hosts
@@ -139,44 +139,47 @@ The request goes with the session of whoever runs the wish (the user's browser, 
 
 ## 8. What a macro does not do
 
-- Reach anything outside the Zone (`fetch` of external URLs, WebSocket, importing modules), or start a program: commands run only on declared targets.
+- Reach anything outside the Zone (`fetch` of external URLs, WebSocket, importing modules), or start a program. Background macros can only call approved commands.
 - Read the clock: use `aiws.request.today` / `aiws.request.timezone`.
 - Write the workspace, or files outside `output/`.
 - Read inputs or fields it did not declare, or the rest of the workspace.
 
-## 9. Commands on devices: targets
+## 9. System commands in background macros
+
+Declare the ID, version, resource alias and per-run call limit for each operation in `commands`. Supply the alias and business parameters at each call. The host looks up the version and execution context from the approved release.
 
 ```js
-const params = { todo: { type: 'record', input: 'tasks', show: ['Title', 'State'], title: 'Task' },
-                 tool: { type: 'command', target: 'dev', values: ['codex', 'claude'], default: 'codex' },
-                 prompt: { type: 'text', from: 'todo.Prompt', editable: true } }
-const targets = { dev: { title: 'Development machine', os: ['linux', 'macos'], files: { prompt: 'runs/{run_id}/prompt.md' },
-  actions: {
-    status: { argv: ['git', 'status', '--short', '--branch'], cwd: 'app' },
-    codex: { argv: ['codex', 'exec', '-'], stdin: 'prompt', cwd: 'app', timeout_secs: 3600 },
-    claude: { argv: ['claude', '-p'], stdin: 'prompt', cwd: 'app', timeout_secs: 3600 } } } }
-
 export default async function main(aiws) {
-  aiws.declare({ inputs: { tasks: ['No', 'Title', 'State', 'Prompt'] }, params, targets, confirm: true, exclusive: 'todo' })
-  const { todo, tool, prompt } = aiws.request.params
-  const dev = aiws.runtime('dev')                       // dev.info: { runtime_id, name, os, arch }
-  await dev.write('prompt', prompt)                     // only declared files; { digest, size }
-  const run = await dev.exec(tool)                      // { exit_code, stdout, stderr, truncated, duration_ms }
-  const status = await dev.exec('status')
-  aiws.result.rows('tasks', 'tasks', [{ No: todo, State: run.exit_code === 0 ? 'Developed' : 'Failed' }], { key: ['No'], fields: ['No', 'State'] })
-  aiws.result.text('report', [`exit code ${run.exit_code}`, status.stdout].join('\n\n'))
+  aiws.declare({
+    inputs: {},
+    commands: [
+      { id: 'system.info', version: 1, resource: 'zone', max_calls: 1 },
+      { id: 'bucket.ls', version: 1, resource: 'builds', max_calls: 1 },
+    ],
+  })
+  const { buckyos } = aiws
+  const info = await buckyos.command('system.info', { resource: 'zone' })
+  const page = await buckyos.command('bucket.ls', { resource: 'builds', limit: 20 })
+  aiws.result.text('report', JSON.stringify({ info, page }))
 }
 ```
 
-- Such a macro runs only after the workspace's owner published it: the owner chooses the devices behind each target and who may run it, the runner chooses one of those devices and the parameters and confirms. The macro never names a device, an account or an absolute path, and there is no way to run a command that is not declared.
-- An action is a fixed `argv` template: `{name}` places one of the action's own `params` (typed: `id`, `line`, `enum`, `integer`, `git_commit`, `git_ref`, `github_repo`, `time`; a free `line` only as `--option={name}`), `{file:name}` the path of a declared file, `{run_id}` the run. No shell is involved; a `bash -c` script may be declared, but parameters reach it only as arguments. Long or free text (a prompt, the body of an issue) goes into a file or `stdin`, never into `argv`. On Windows a `line` with `& | < > ^ % !` is refused, because a program found as a batch file would act on it: name the program with `.exe` (`gh.exe`) in an action that needs such text, or pass it through a file.
-- `cwd` and `files` are relative to the directory the owner bound. `env`, `timeout_secs` (120 by default, at most an hour), `max_calls` (1 by default), `quiet: true` (only the exit code is kept; for a command whose output must not leave the device) and `example` (what the action answers in a trial run while coding) are optional. A program that changes its behaviour when it has a terminal gets none: pass its non-interactive option.
-- `params` are what the runner fills in: `record` (a row of a table input: its id), `command` (one of the target's programs that the device has), `system` (`linux`, `macos` or `windows`: only the target's bound devices with that system are offered), `text`, `line`, `enum`, `integer`, `boolean`, `id`, `git_commit`, `git_ref`, `github_repo`, `time`. `from: '<record param>.<field>'` takes the value of the chosen row; `editable: true` lets the runner change it. Read them from `aiws.request.params`, the event that opened the dialog from `aiws.request.event`. A page that knows which devices to suggest puts their names, separated by commas, in the event's `device`; the first one that fits is preselected and the runner still chooses. `aiws.request.trigger.schedule` is set in a run a schedule started. `aiws.request.run_id` is this run's id.
-- `confirm: true` asks the runner before every run (always so for a macro that writes something outside); leave it out for a read-only one. `exclusive: '<param>'` allows one run at a time for the same value.
-- `aiws.copy('dev:bundle', 'ood:bundle')` moves one declared file between targets and checks its digest; `aiws.runtime(alias).read(file)` reads a text file of at most 1 MiB.
-- A non-zero exit code is an answer: report it. A command that timed out, was cancelled or refused throws, and nothing is started after it. When a run is taken up again the macro runs from its beginning and every step answers what it answered before: keep it deterministic — the same steps in the same order for the same answers.
-- No AI calls and no Zone resources here. Of a command that prints more than a few MiB the end is kept (`truncated: true`); the results and output files of the whole run stay under 8 MiB. Never print credentials; the host blanks known token shapes, which is a net, not a licence.
-- While coding nothing is executed: `exec` answers the action's `example` (exit code 0 and no output without one) with `simulated: true`.
+1. The workspace owner reviews the contracts returned by `macro.commands` in System commands and resources. Bind `zone` to the current Zone and `builds` to the project's `releases/` prefix. Keep bindings, Agent identities, device paths and tokens out of the template. A copy needs its own grants.
+2. After checking the source, scope and limits, the owner publishes a version. Members need read and run access to that wish. Zone queries need no device. A schedule requires provider support, owner approval and a separately enabled interval. Set `confirm: true` to require a person every time.
+3. Read `record`, `text`, `line`, `enum`, `integer`, `boolean`, `id` and `time` parameters through `aiws.request.params`. Use `exclusive` to name the parameter that serializes runs with the same value. Read declared inputs with `aiws.sql`. Background macros have no AI, `zone.fetch`, subprocess, command-line or arbitrary file transfer access.
+4. Browser and coding previews return `{ simulated: true }`. An owner's trial makes real calls and skips writing results to the workspace. Device jobs accept scoped references. The provider checks the device, account, repository, commit and artifact digest.
+5. A failed call throws a structured error. Recovery restarts the macro from the beginning. Given the same inputs and receipts, issue the same calls in the same order. The host reuses completed receipts and checks pending jobs by their original operation IDs. Investigate `OUTCOME_UNKNOWN` before starting another run. Use `proc.retry_write` to retry only the write to the workspace.
+
+The owner can use these grants for the example above after substituting the actual Agent and bucket. Optional `prefix` values start at the bucket root, e.g. `releases/2026/`. Omitting it lists the approved prefix.
+
+```json
+[
+  { "id": "system.info", "version": 1, "resource": "zone", "max_calls": 1, "agent": "build.example", "binding": {}, "schedule": false },
+  { "id": "bucket.ls", "version": 1, "resource": "builds", "max_calls": 1, "agent": "build.example", "binding": { "target": "obj://bucket/user/app/alice/project/releases/" }, "schedule": false }
+]
+```
+
+The [media workspace example](../examples/media-progress/main.js) calls `task.get` on a transcoding task and a named child. Declare a text output named `progress` on the wish. Adapt the Agent and task IDs in the [sample grants](../examples/media-progress/grants.example.json). The child must belong directly to the bound task. Submit the complete `grants` list, including grants still needed by other macros, and the current workspace `revision` to `macro.grant`.
 
 ## Running it by hand
 

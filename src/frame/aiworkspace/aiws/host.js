@@ -11,8 +11,6 @@
 //   ai.video       one video generation (`helper.video_generate`), with the executor's session; the output goes into
 //                  the Workspace as a staged asset (`importAsset`), so the macro holds an object id, never the bytes.
 //                  Cached in `proc.tool llm_cache` by the request: the same request gives the same picture.
-//   runtime.*    → simulated: the `example` a declared action gives, files held in memory. A device is reached only by
-//                  a published macro, which the bound Agent runs with its own bridge (lib_opendan `macros`).
 //
 // The executor gives: `tool(name, args)` (its `proc.tool`), `infer({ model, messages, schema, max_tokens })` →
 // `{ text, tokens?, input_tokens?, model? }` (the output and input tokens, the model that answered; throws with the
@@ -524,40 +522,6 @@ export function createBridgeHost({ tool, infer, zoneFetch, aicc = null, task = n
     }
   }
 
-  const written = new Map()
-
-  function runtime(op, req) {
-    const targets = declaredOf(req)?.targets ?? {}
-    const missing = (end) => (targets[end?.target]?.files?.[end?.file] ? null : { error: `${end?.target}:${end?.file} is not a declared file`, code: 'FILE_NOT_DECLARED' })
-    const at = (end) => `${end.target}:${end.file}`
-    const held = (end) => written.get(at(end)) ?? String(targets[end.target].files[end.file].example ?? '')
-    const receipt = (text) => ({ size: new TextEncoder().encode(text).length, digest: `simulated:${text.length}`, simulated: true })
-    if (op === 'runtime.exec') {
-      const action = targets[req.target]?.actions?.[req.action]
-      if (!action) return { error: `${req.target}.${req.action} is not a declared action`, code: 'ACTION_NOT_DECLARED' }
-      const specs = action.params ?? {}
-      const extra = Object.keys(req.params ?? {}).find((k) => !(k in specs))
-      if (extra) return { error: `${req.action} takes no parameter ${extra}`, code: 'PARAM_REFUSED' }
-      const absent = Object.keys(specs).find((k) => (req.params?.[k] ?? specs[k]?.default) === undefined && specs[k]?.optional !== true)
-      if (absent) return { error: `${req.action} needs parameter ${absent}`, code: 'PARAM_REFUSED' }
-      const { exit_code = 0, stdout = '', stderr = '' } = action.example ?? {}
-      return { exit_code, stdout, stderr, truncated: false, duration_ms: 0, simulated: true }
-    }
-    if (op === 'runtime.copy') {
-      const refused = missing(req.from) ?? missing(req.to)
-      if (refused) return refused
-      written.set(at(req.to), held(req.from))
-      return receipt(held(req.to))
-    }
-    const refused = missing(req)
-    if (refused) return refused
-    if (op === 'runtime.write') {
-      written.set(at(req), String(req.text ?? ''))
-      return receipt(held(req))
-    }
-    return { text: held(req), simulated: true }
-  }
-
   return {
     async handle(op, req) {
       try {
@@ -568,7 +532,13 @@ export function createBridgeHost({ tool, infer, zoneFetch, aicc = null, task = n
           case 'zone.fetch': return await fetchZone(req ?? {})
           case 'ai.image': return await media('image', req ?? {})
           case 'ai.video': return await media('video', req ?? {})
-          case 'runtime.exec': case 'runtime.write': case 'runtime.read': case 'runtime.copy': return runtime(op, req ?? {})
+          case 'buckyos.command': {
+            const allowed = declaredOf(req)?.commands?.find((c) => c.id === req.id && c.resource === req.resource && c.version === req.version)
+            if (!allowed || /^(executor|obj|aiws|agent|rpc)\./.test(req.id)) return { error: 'command unavailable', code: 'COMMAND_DENIED' }
+            const answer = await tool('command_preview', { id: req.id, version: req.version, args: req.args, max_calls: allowed.max_calls })
+            if (answer.status !== 'ok') return { error: answer.text || 'command unavailable', code: answer.code || 'COMMAND_DENIED' }
+            return { result: { simulated: true } }
+          }
           default: return { error: `unknown bridge call ${op}` }
         }
       } catch (error) {

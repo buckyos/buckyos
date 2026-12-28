@@ -21,10 +21,10 @@ import { openDataSourceRequest } from '../sources/sourceRequest'
 import { runMacro } from '../framework/macros'
 import { useInvalidation } from './confirm'
 import { holdsMacro, macroUsesAi } from './macro'
-import { DeviceMacroSection } from './DeviceMacroSection'
-import { useDeviceMacro } from './useDeviceMacro'
-import { DeviceRunProgress } from './DeviceRunProgress'
-import { onDevices, openPublish } from './deviceRuns'
+import { DelegatedMacroSection } from './DelegatedMacroSection'
+import { useDelegatedMacro } from './useDelegatedMacro'
+import { CommandRunProgress } from './CommandRunProgress'
+import { isDelegated, openPublish } from './commandRuns'
 import { failureText, latestRecord, stageRecords } from './records'
 import { WishRecords } from './WishRecords'
 import { EXECUTION_LABEL, isCodingFailure } from './WishService'
@@ -92,7 +92,7 @@ function statusLine(w: WishState, store: WorkspaceStore, text: AiwsText): { kind
   }
   if (w.payload && w.payload.executor !== 'xllm') return { kind: 'failed', text: t('aiworkspace.wishcard.status.noExecutor') }
   const latest = latestRecord(w.payload?.history)
-  if (onDevices(w.payload?.program) && w.run?.state === 'interrupted') return { kind: 'warn', text: t('aiworkspace.devicerun.state.interrupted') }
+  if (isDelegated(w.payload?.program) && w.run?.state === 'interrupted') return { kind: 'warn', text: t('aiworkspace.devicerun.state.interrupted') }
   // a run this window followed fails before its record arrives
   if (w.run?.state === 'failed' && (!latest || latest.at < w.run.created_at)) {
     return { kind: 'failed', text: t(STAGE_FAILED[w.run.stage], { reason: runErrorText(w.run.error) ?? t('aiworkspace.wishcard.record.failedUnknown') }) }
@@ -121,7 +121,7 @@ function staleReason(freshness: FreshnessInfo | undefined, text: AiwsText): stri
 interface Facts {
   canUpdate: boolean
   canRun: boolean
-  devices: boolean
+  delegated: boolean
   /** Why nothing of the wish can be changed here now, or null. */
   writeReason: string | null
   results: number
@@ -134,11 +134,11 @@ interface Facts {
 
 function factsOf(w: WishState, mode: 'edit' | 'view', readOnly: boolean, windowReason: string | null, text: AiwsText): Facts {
   const canUpdate = Boolean(w.entity?.capabilities.includes('update'))
-  const devices = onDevices(w.payload?.program)
+  const delegated = isDelegated(w.payload?.program)
   const writeReason = windowReason ?? (readOnly || mode !== 'edit' ? text.t('aiworkspace.wishcard.reason.readOnly') : !canUpdate ? text.t('aiworkspace.blocks.noPermission') : null)
   const payload = w.payload
   return {
-    canUpdate, devices, canRun: canUpdate || (devices && Boolean(w.entity?.capabilities.includes('run'))), writeReason,
+    canUpdate, delegated, canRun: delegated ? Boolean(w.entity?.capabilities.includes('run') && w.entity.capabilities.includes('read')) : canUpdate, writeReason,
     results: payload?.history?.results_count ?? 0,
     hasAnalysis: Boolean(payload?.analysis),
     hasMacro: Boolean(payload?.program),
@@ -149,7 +149,7 @@ function factsOf(w: WishState, mode: 'edit' | 'view', readOnly: boolean, windowR
 }
 
 /** Which tabs have something to show (a failed record counts: it says why), or are the stage under way. */
-const ranOnDevices = (w: WishState) => w.run?.stage === 'run' && Boolean(w.run.delegation)
+const ranDelegated = (w: WishState) => w.run?.stage === 'run' && Boolean(w.run.delegation)
 
 function enabledTabs(w: WishState, f: Facts): Record<WishTab, boolean> {
   const history = w.payload?.history
@@ -157,7 +157,7 @@ function enabledTabs(w: WishState, f: Facts): Record<WishTab, boolean> {
     prompt: true,
     analysis: f.hasAnalysis || stageRecords(history, 'analyze').length > 0 || w.runningStage === 'analyze',
     macro: f.hasMacro || stageRecords(history, 'code').length > 0 || w.runningStage === 'code',
-    results: f.results > 0 || stageRecords(history, 'run').length > 0 || w.runningStage === 'run' || ranOnDevices(w),
+    results: f.results > 0 || stageRecords(history, 'run').length > 0 || w.runningStage === 'run' || ranDelegated(w),
   }
 }
 
@@ -168,7 +168,7 @@ function defaultTab(w: WishState, f: Facts, enabled: Record<WishTab, boolean>): 
   else switch (w.main?.next_action) {
     case 'analyze': tab = 'prompt'; break
     case 'code': tab = 'analysis'; break
-    case 'run': tab = f.results > 0 || ranOnDevices(w) ? 'results' : 'macro'; break
+    case 'run': tab = f.results > 0 || ranDelegated(w) ? 'results' : 'macro'; break
     default: tab = f.results > 0 || stageRecords(w.payload?.history, 'run').length > 0 ? 'results' : f.hasMacro ? 'macro' : f.hasAnalysis ? 'analysis' : 'prompt'
   }
   for (let i = TABS.indexOf(tab); i > 0; i--) if (enabled[TABS[i]]) return TABS[i]
@@ -269,7 +269,7 @@ function nextStep(tab: WishTab, w: WishState, f: Facts, store: WorkspaceStore, w
       go: () => { void store.wish.code(wishId, { cellId, parentRunId: repair ?? undefined }).catch(() => undefined) } }
   }
   if (publish) return { kind: 'publish', label: t('aiworkspace.devicerun.publishOpen'), primary: next === 'run', reason: blocked, go: () => openPublish(store, wishId) }
-  const reason = blocked ?? (f.devices ? null : f.needsAnalysis ? t('aiworkspace.wishcard.reason.analysisStale')
+  const reason = blocked ?? (f.delegated ? f.canRun ? null : t('aiworkspace.blocks.noPermission') : f.needsAnalysis ? t('aiworkspace.wishcard.reason.analysisStale')
     : !f.hasMacro ? t('aiworkspace.wishcard.reason.codeFirst')
       : f.needsCoding ? t('aiworkspace.wishcard.reason.recodeFirst', { reason: needsCodingReasonText(f.needsCoding[0]) })
         : macroUsesAi(w.payload?.program) ? noModel : null)
@@ -284,7 +284,7 @@ function runReason(w: WishState, f: Facts, readOnly: boolean, windowReason: stri
   if (!f.canRun) return t(w.entity?.capabilities.includes('run') ? 'aiworkspace.wish.runOnlyUnavailable' : 'aiworkspace.blocks.noPermission')
   if (!f.executorOk) return t('aiworkspace.wishcard.status.noExecutor')
   if (w.runningStage && w.runningStage !== 'run') return t('aiworkspace.wishcard.reason.busy')
-  if (f.devices) return null
+  if (f.delegated) return null
   if (f.needsAnalysis) return t('aiworkspace.wishcard.reason.analysisStale')
   if (f.needsCoding) return t('aiworkspace.wishcard.reason.recodeFirst', { reason: needsCodingReasonText(f.needsCoding[0]) })
   return null
@@ -376,7 +376,7 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
   const w = useWish(wishId)
   const cell = useEntity(cellId ?? '')
   const f = factsOf(w, mode, readOnly, windowReason, text)
-  const device = useDeviceMacro(store, wishId, f.devices && !compact)
+  const macro = useDelegatedMacro(store, wishId, f.delegated && !compact)
   const enabled = enabledTabs(w, f)
   const [chosen, setChosen] = useState<WishTab | null>(null)
   // a stage that ends (a new record, from this window or another) shows its product: its tab (§3.2), also when it failed;
@@ -434,7 +434,7 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
   }
   if (compact) return <div {...common}>{head}{state}</div>
   const canEdit = mode === 'edit' && f.writeReason === null && f.executorOk
-  const next = mode === 'edit' && f.canUpdate ? nextStep(tab, w, f, store, wishId, cellId, text, f.devices && device.data?.runner === 'owner' && !device.data.release) : null
+  const next = mode === 'edit' && f.canUpdate ? nextStep(tab, w, f, store, wishId, cellId, text, f.delegated && macro.data?.runner === 'owner' && !macro.data.release) : null
   const stale: Record<WishTab, boolean> = {
     prompt: false,
     analysis: f.hasAnalysis && f.needsAnalysis,
@@ -442,7 +442,7 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
     results: f.results > 0 && Boolean(w.main?.stale),
   }
   const steps = stepStates(w, f, stale)
-  const pickExecutor = next !== null && next.kind !== 'cancel' && next.kind !== 'resume' && next.kind !== 'publish' && !(f.devices && next.kind === 'run') && store.wish.executionModes().length > 1
+  const pickExecutor = next !== null && next.kind !== 'cancel' && next.kind !== 'resume' && next.kind !== 'publish' && !(f.delegated && next.kind === 'run') && store.wish.executionModes().length > 1
   let body: ReactNode
   if (tab === 'prompt') body = <PromptTab wishId={wishId} w={w} canEdit={canEdit} cellId={cellId} />
   else {
@@ -451,8 +451,8 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
       <>
         {w.runningStage === stage && <div className="aiws-wc-working" data-testid="aiws-wish-working">{t(STAGE_RUNNING[stage])}{runDoing(w.active, text) ? ` · ${runDoing(w.active, text)}` : ''}</div>}
         {tab === 'results' && stale.results && <div className="aiws-warning aiws-wc-stale" data-testid="aiws-wish-results-stale">{t('aiworkspace.wishcard.status.withReason', { state: t('aiworkspace.wish.main.stale'), reason: staleReason(w.freshness, text) ?? t('aiworkspace.wish.status.stale') })}</div>}
-        {f.devices && tab === 'macro' && <DeviceMacroSection wishId={wishId} macro={device.data} error={device.error} readOnly={mode !== 'edit' || readOnly || windowReason !== null} />}
-        {f.devices && tab === 'results' && w.run && ranOnDevices(w) && <DeviceRunProgress run={w.run} />}
+        {f.delegated && tab === 'macro' && <DelegatedMacroSection wishId={wishId} macro={macro.data} error={macro.error} readOnly={mode !== 'edit' || readOnly || windowReason !== null} />}
+        {tab === 'results' && w.run && ranDelegated(w) && <CommandRunProgress run={w.run} />}
         <WishRecords wishId={wishId} stage={stage} readOnly={mode !== 'edit' || readOnly} />
       </>
     )

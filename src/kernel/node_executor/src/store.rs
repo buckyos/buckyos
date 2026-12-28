@@ -486,6 +486,7 @@ impl Store {
             // Per stream: the first bytes, the ring of the latest ones, and
             // the file that replaces the first.
             ExecutorOpSpec::Exec { cmd, .. } => cmd.len() as u64 + 2 * 3 * budget.max_output_bytes,
+            ExecutorOpSpec::AiwsJob { job, .. } => job.to_string().len() as u64 + 2 * 3 * budget.max_output_bytes,
             ExecutorOpSpec::Read { .. } => budget.max_file_bytes,
             ExecutorOpSpec::Write { content_length, .. } => *content_length,
             ExecutorOpSpec::Edit { edits, .. } => {

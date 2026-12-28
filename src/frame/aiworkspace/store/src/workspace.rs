@@ -5,7 +5,7 @@
 
 use crate::docdb::{apply_changes, db_err, meta_get, meta_set, DocCache, SqlCtx, WriteStats};
 use crate::objects::{bucket_id, ObjectStore, ASSETS, OBJECTS};
-use crate::schema::{DOC_DDL, LOCAL_DDL, LOCAL_SCHEMA_VERSION, MACRO_DDL, STORAGE_SCHEMA_VERSION};
+use crate::schema::{COMMAND_DDL, DOC_DDL, LOCAL_DDL, LOCAL_SCHEMA_VERSION, MACRO_DDL, STORAGE_SCHEMA_VERSION};
 use aiworkspace_core::access::Cap;
 use aiworkspace_core::canonical::{canonical_json, sha256_hex};
 use aiworkspace_core::id::{check_id, check_idempotency_key, is_prefixed_id, prefixed_id};
@@ -672,7 +672,7 @@ impl Workspace {
         configure_db(&doc, true)?;
         configure_db(&local, false)?;
         doc.execute_batch(DOC_DDL).map_err(db_err)?;
-        buckyos_sqlite_schema::initialize(&local, LOCAL_SCHEMA_VERSION, &[LOCAL_DDL, MACRO_DDL]).map_err(db_err)?;
+        buckyos_sqlite_schema::initialize(&local, LOCAL_SCHEMA_VERSION, &[LOCAL_DDL, MACRO_DDL, COMMAND_DDL]).map_err(db_err)?;
         let now = format_utc_ms(clock());
         let epoch = random_id("ep_");
         let peer_id: u64 = rand::random::<u64>() >> 1;

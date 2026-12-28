@@ -24,6 +24,16 @@ Windows 输入监视线程出现心跳断档后会持续禁用桌面能力，休
 
 Windows 数据默认保存在 `%LOCALAPPDATA%\buckyos-agent-daemon`；macOS 使用 `~/Library/Application Support/buckyos-agent-daemon`；Linux 使用 `$XDG_DATA_HOME/buckyos-agent-daemon` 或 `~/.local/share/buckyos-agent-daemon`。可用全局 `--data-dir` 覆盖；更新保留其中 `ledger/` 以查询原操作，不重放 unknown/partial 动作。
 
+## 可选的 AIWS 设备作业
+
+独立 daemon 的下载包和 `uv run buckyos-build.py --agent-daemon` 只提供执行端。接收 AIWS 设备作业还需安装同平台的 BuckyOS Tool。普通 Zone 服务命令无需设备。
+
+1. 从可信的同版本 BuckyOS 安装介质取得整个 `libexec/buckyos-tool/` 目录。也可在目标平台的源码树 `src/` 下运行 `uv run buckyos-build.py --skip-web`，使用生成的 `rootfs/libexec/buckyos-tool/`。目录中应有 `distribution.json`、`runtime/deno`（Windows 为 `deno.exe`）、`cli/deno.json`、`cli/runtime/aiws_job.ts` 和 `cli/runtime/aiws_device.ts`。一并保留清单列出的所有文件。
+2. 将完整目录安装到 `$BUCKYOS_ROOT/libexec/buckyos-tool/`，放在作业目录外，限制为只有安装管理员能修改。不要用符号链接替代分发文件。独立部署可在启动进程的环境中设置绝对路径 `BUCKYOS_ROOT`，默认在 Linux、macOS 使用 `/opt/buckyos`，Windows 使用 `C:\buckyos`。升级后重启 daemon。启动时核对清单中各文件和 Deno 的 SHA-256，缺失或不匹配会关闭 `aiws_job`，运行前发现文件变化也会拒绝启动。清单只能核对完整性，安装者仍需验证分发来源。
+3. 在授予指定 Agent 的执行配置中显式加入 `aiws_job`，保留 `open_stream`、`describe`、`query` 和 `cancel`。此通道无需 `exec`。在该配置的 `env` 中列出 `AIWS_WORKSPACES`（工作区 ID）和 `AIWS_REPOS`（如 `acme/app,acme/sdk`），每项用逗号分隔，不支持通配符。用非管理员专用账号运行，确保首个 `workdir_roots` 已存在且属于该账号。设备入口只在该根目录的 `.buckyos-aiws/` 中处理作业和产物。工作区主人还需在 AIWS 中将具体命令和资源绑定到相同的设备、配置和账号。
+4. 开发、验证和测试作业只能使用独立、隔离、没有 GitHub 凭据的开发或验证环境，由管理员在该配置的 `env` 中显式设置 `AIWS_ISOLATED=1` 并在绑定中选择隔离环境。这个标记只声明管理员已完成的隔离，无法替代虚拟机或其他实际隔离措施。持有 GitHub 凭据的设备保持非隔离作业配置，只处理 GitHub 类作业。节点内置执行端不开放编码与测试作业。
+5. 跨设备传送产物时，把文件操作限制在专用工作目录。源端额外需要 `stat` 和 `read`，接收端需要 `mkdir`、`write`、`stat`、`rename` 和 `remove`。仅查询 GitHub 状态的配置无需这些文件权限。
+
 ## 下载
 
 GitHub Actions 为 Linux x86_64（静态 musl）/ARM64、macOS Apple silicon/Intel、Windows x64/ARM64 构建 release 包。稳定链接（始终指向最新版本）：

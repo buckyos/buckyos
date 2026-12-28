@@ -357,13 +357,11 @@ impl Workspace {
         Ok(out)
     }
 
-    /// Stage the large parts of a record as content objects of this Workspace (as its owner: the service writes them):
-    /// `{ name: object_id }`.
-    pub fn wish_stage_objects(&mut self, parts: Vec<(&str, Vec<u8>)>) -> WsResult<Value> {
-        let owner = Caller::internal(&self.owner()?.unwrap_or_default());
+    /// The principal staging each object must also be the one submitting the history commit.
+    pub fn wish_stage_objects(&mut self, writer: &Caller, parts: Vec<(&str, Vec<u8>)>) -> WsResult<Value> {
         let mut out = Map::new();
         for (name, bytes) in parts {
-            let staged = self.stage_asset(&owner, &bytes)?;
+            let staged = self.stage_asset(writer, &bytes)?;
             out.insert(name.to_string(), staged["object_id"].clone());
         }
         Ok(Value::Object(out))
@@ -417,14 +415,14 @@ impl Workspace {
         if stage != STAGE_ANALYZE && !log.is_empty() {
             parts.push(("log", log_head(log).as_bytes().to_vec()));
         }
-        match self.wish_stage_objects(parts) {
+        let owner = Caller::internal(&self.owner()?.unwrap_or_default());
+        match self.wish_stage_objects(&owner, parts) {
             Ok(o) => r["objects"] = o,
             Err(e) => log::warn!("the objects of the failed run {run_id} were not kept: {e}"),
         }
         let r = bounded(r);
         let history = with_record(wish.payload.get("history"), &r);
         let ops = json!([{ "op": "entity.set_keys", "entity_id": wish_id, "keys": [{ "key": "history", "value": history, "expect": { "rev": wish.key_rev("history") } }] }]);
-        let owner = Caller::internal(&self.owner()?.unwrap_or_default());
         let opts = CommitOpts { internal: true, as_principal: run["principal"].as_str().map(str::to_string), ..CommitOpts::default() };
         let result = self.commit(&self.request(&format!("run/{run_id}/record"), "Record a failed wish run", ops, None), &owner, &opts);
         if result["status"] != json!("accepted") {

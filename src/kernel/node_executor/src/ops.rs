@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{broadcast, watch};
 
 use crate::now_ms;
-use crate::spawn::{run_file_job, spawn_shell, FileJobOutcome, WorkerLauncher};
+use crate::spawn::{aiws_command, run_file_job, shell_command, spawn_process, FileJobOutcome, WorkerLauncher};
 use crate::store::{Dedupe, OpBudget, OpIdentity, OpRequestRecord, Store, STORE_SCHEMA_VERSION};
 use crate::worker::WorkerJob;
 
@@ -146,6 +146,7 @@ pub struct OpsManager {
     /// Host directories searched first by every command (the host's agent
     /// tool directory).
     path_prefix: Vec<PathBuf>,
+    aiws_tool: Option<Arc<crate::aiws::InstalledProvider>>,
 }
 
 fn err(code: ExecutorErrorCode, msg: impl Into<String>) -> ExecutorError {
@@ -167,6 +168,11 @@ fn validate_spec(spec: &ExecutorOpSpec, limits: &ExecutorLimits) -> Result<(), E
         Ok(())
     };
     match spec {
+        ExecutorOpSpec::AiwsJob { execution_timeout_ms, .. } => {
+            if *execution_timeout_ms == 0 {
+                return Err(err(ExecutorErrorCode::InvalidArgument, "AIWS job timeout must be positive"));
+            }
+        }
         ExecutorOpSpec::Computer { request } => request.validate().map_err(|msg| err(ExecutorErrorCode::InvalidArgument, msg))?,
         ExecutorOpSpec::Exec {
             cmd,
@@ -254,10 +260,12 @@ impl OpsManager {
             computer,
             executor_id,
             path_prefix: Vec::new(),
+            aiws_tool: None,
         }
     }
 
-    pub fn with_path_prefix(mut self, dirs: Vec<PathBuf>) -> Self {
+    pub fn with_tools(mut self, dirs: Vec<PathBuf>, aiws_tool: Option<crate::aiws::InstalledProvider>) -> Self {
+        self.aiws_tool = aiws_tool.map(Arc::new);
         self.path_prefix = dirs;
         self
     }
@@ -331,6 +339,7 @@ impl OpsManager {
         }
         let budget = OpBudget {
             execution_timeout_ms: match &spec {
+                ExecutorOpSpec::AiwsJob { execution_timeout_ms, .. } => (*execution_timeout_ms).min(ctx.limits.max_execution_ms),
                 ExecutorOpSpec::Computer { request } => request.execution_timeout_ms().min(ctx.limits.max_execution_ms),
                 ExecutorOpSpec::Exec {
                     execution_timeout_ms,
@@ -663,7 +672,7 @@ impl OpsManager {
 
     async fn run(self: Arc<Self>, op: Arc<ActiveOp>, record: OpRequestRecord) {
         let result = match &record.spec {
-            ExecutorOpSpec::Exec { .. } => self.run_exec(&op, &record).await,
+            ExecutorOpSpec::Exec { .. } | ExecutorOpSpec::AiwsJob { .. } => self.run_process(&op, &record).await,
             ExecutorOpSpec::Computer { .. } => self.run_computer(&op, &record).await,
             _ => self.run_file(&op, &record).await,
         };
@@ -846,30 +855,40 @@ impl OpsManager {
         env
     }
 
-    async fn run_exec(&self, op: &Arc<ActiveOp>, record: &OpRequestRecord) -> ExecutorOpResult {
-        let ExecutorOpSpec::Exec {
-            cmd,
-            cwd,
-            env_overrides,
-            ..
-        } = &record.spec
-        else {
-            unreachable!()
+    async fn run_process(&self, op: &Arc<ActiveOp>, record: &OpRequestRecord) -> ExecutorOpResult {
+        let (command, input, mut env, workdir) = match &record.spec {
+            ExecutorOpSpec::Exec { cmd, cwd, env_overrides, .. } => (
+                shell_command(&self.shell),
+                cmd.as_bytes().to_vec(),
+                self.base_env(&op.profile, env_overrides),
+                WorkerJob::ResolveDir { path: cwd.clone(), roots: op.profile.workdir_roots.clone() },
+            ),
+            ExecutorOpSpec::AiwsJob { job, .. } => {
+                let Some(root) = op.profile.workdir_roots.first() else {
+                    return Self::failed(internal("no workspace root"), ExecutorOpState::Failed)
+                };
+                let Some(tool) = self.aiws_tool.clone() else {
+                    return Self::failed(internal("no installed AIWS provider"), ExecutorOpState::Failed)
+                };
+                let command = aiws_command(&tool.root);
+                if !tokio::task::spawn_blocking(move || tool.unchanged()).await.unwrap_or(false) {
+                    return Self::failed(err(ExecutorErrorCode::Capability, "installed AIWS provider changed"), ExecutorOpState::Failed);
+                }
+                let mut profile = op.profile.clone();
+                profile.env.retain(|k, _| matches!(k.as_str(), "PATH" | "AIWS_ISOLATED" | "AIWS_REPOS" | "AIWS_WORKSPACES"));
+                let mut env = self.base_env(&profile, &BTreeMap::new());
+                env.insert("DENO_NO_UPDATE_CHECK".into(), "1".into());
+                (
+                    command,
+                    job.to_string().into_bytes(),
+                    env,
+                    WorkerJob::AiwsDir { root: root.clone(), artifacts: false },
+                )
+            }
+            _ => unreachable!(),
         };
         let run_as = op.profile.run_as.clone();
-        let cwd = match self
-            .worker_job(
-                op,
-                run_as.as_ref(),
-                &WorkerJob::ResolveDir {
-                    path: cwd.clone(),
-                    roots: op.profile.workdir_roots.clone(),
-                },
-                &[],
-                0,
-            )
-            .await
-        {
+        let cwd = match self.worker_job(op, run_as.as_ref(), &workdir, &[], 0).await {
             FileJobOutcome::Reply(reply, _) => match (reply.error, reply.path) {
                 (None, Some(path)) => PathBuf::from(path),
                 (Some(e), _) => return Self::failed(e, ExecutorOpState::Failed),
@@ -880,7 +899,6 @@ impl OpsManager {
                 return Self::failed(e, state)
             }
         };
-        let mut env = self.base_env(&op.profile, env_overrides);
         // The operation's own identity: a command that answers for its
         // call (an Agent's ask-user) finds it here.
         env.insert(buckyos_api::ENV_EXECUTOR_CALL_ID.into(), record.identity.call_id.clone());
@@ -893,24 +911,27 @@ impl OpsManager {
                 ExecutorOpState::Cancelled,
             );
         }
-        let mut shell = match spawn_shell(&self.shell, &self.identity, run_as.as_ref(), &cwd, &env) {
+        let mut process = match spawn_process(command, &self.identity, run_as.as_ref(), &cwd, &env) {
             Ok(c) => c,
             Err(e) => {
                 drop(gate);
                 return Self::failed(
-                    err(ExecutorErrorCode::Internal, format!("cannot start shell: {e}")),
+                    err(ExecutorErrorCode::Internal, format!("cannot start operation: {e}")),
                     ExecutorOpState::Failed,
                 );
             }
         };
-        let pid = shell.pid();
+        let pid = process.pid();
         drop(gate);
-        self.mark_running(op, Some(pid)).await;
+        if !self.mark_running(op, Some(pid)).await {
+            process.terminate().await;
+            let _ = process.child.wait().await;
+            return Self::failed(internal("failed to record process startup"), ExecutorOpState::Failed);
+        }
 
-        let mut stdin = shell.child.stdin.take().expect("piped stdin");
-        let script = cmd.clone().into_bytes();
+        let mut stdin = process.child.stdin.take().expect("piped stdin");
         tokio::spawn(async move {
-            let _ = stdin.write_all(&script).await;
+            let _ = stdin.write_all(&input).await;
             let _ = stdin.shutdown().await;
         });
         let dir = self.store.op_dir(&op.key);
@@ -919,8 +940,8 @@ impl OpsManager {
         let storage_failed = Arc::new(Mutex::new(false));
         let mut collectors = Vec::new();
         for (channel, pipe) in [
-            (ExecutorChannel::Stdout, shell.child.stdout.take().map(Pipe::Out)),
-            (ExecutorChannel::Stderr, shell.child.stderr.take().map(Pipe::Err)),
+            (ExecutorChannel::Stdout, process.child.stdout.take().map(Pipe::Out)),
+            (ExecutorChannel::Stderr, process.child.stderr.take().map(Pipe::Err)),
         ] {
             let Some(pipe) = pipe else { continue };
             collectors.push(tokio::spawn(collect(
@@ -941,23 +962,23 @@ impl OpsManager {
         let mut timed_out = false;
         let mut cancelled = *cancel_rx.borrow();
         if cancelled.is_some() {
-            shell.terminate().await;
+            process.terminate().await;
         }
         let sleep = tokio::time::sleep(timeout);
         tokio::pin!(sleep);
         let status = loop {
             tokio::select! {
-                status = shell.child.wait() => break status,
+                status = process.child.wait() => break status,
                 _ = &mut sleep, if !timed_out && cancelled.is_none() => {
                     timed_out = true;
-                    shell.terminate().await;
+                    process.terminate().await;
                 }
                 changed = cancel_rx.changed(), if cancelled.is_none() && !timed_out => {
                     if changed.is_err() { continue; }
                     let reason = *cancel_rx.borrow();
                     if let Some(reason) = reason {
                         cancelled = Some(reason);
-                        shell.terminate().await;
+                        process.terminate().await;
                     }
                 }
             }
@@ -1155,6 +1176,12 @@ impl OpsManager {
                 },
                 Vec::new(),
             ),
+            ExecutorOpSpec::Mkdir { path }
+                if op.profile.ops.contains(&buckyos_api::ExecutorOp::AiwsJob)
+                    && roots.first().is_some_and(|r| Path::new(r).join(".buckyos-aiws/artifacts") == Path::new(path)) => (
+                WorkerJob::AiwsDir { root: roots[0].clone(), artifacts: true },
+                Vec::new(),
+            ),
             ExecutorOpSpec::Mkdir { path } => (
                 WorkerJob::Mkdir {
                     path: path.clone(),
@@ -1186,7 +1213,7 @@ impl OpsManager {
                 },
                 Vec::new(),
             ),
-            ExecutorOpSpec::Exec { .. } | ExecutorOpSpec::Computer { .. } => unreachable!(),
+            ExecutorOpSpec::Exec { .. } | ExecutorOpSpec::AiwsJob { .. } | ExecutorOpSpec::Computer { .. } => unreachable!(),
         };
 
         let gate = self.gate.lock().await;

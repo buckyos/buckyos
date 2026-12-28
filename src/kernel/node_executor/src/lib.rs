@@ -2,6 +2,7 @@
 //! operations (design/arch/node_exector.md). Embedded by node_daemon (form A);
 //! the same crate is meant for the standalone/embedded Agent Daemon.
 
+mod aiws;
 mod auth;
 mod computer;
 pub use computer::{ComputerCancellation, ComputerContext, ComputerDriver, ComputerOutput};
@@ -190,6 +191,11 @@ impl NodeExecutor {
             host_caps.extend([ExecutorOp::ComputerInspect, ExecutorOp::ComputerObserve, ExecutorOp::ComputerAct]);
         }
         let store = Arc::new(Store::open(&host.store_dir, &host.node_did)?);
+        let root = options.buckyos_root.clone().unwrap_or_else(buckyos_api::aiws_command::installation_root);
+        let tool = aiws::InstalledProvider::load(&root);
+        if host_caps.contains(&ExecutorOp::Mkdir) && tool.is_some() {
+            host_caps.insert(ExecutorOp::AiwsJob);
+        }
         if store.has_unknown_computer_actions() {
             if let Some(driver) = &computer { driver.set_paused(true); }
         }
@@ -202,7 +208,7 @@ impl NodeExecutor {
             identity.clone(),
             computer.clone(),
             host.node_id.clone(),
-        ).with_path_prefix(options.path_prefix.clone()));
+        ).with_tools(options.path_prefix.clone(), tool));
         let inner = Arc::new(ExecutorInner {
             node_id: host.node_id,
             node_did: host.node_did,

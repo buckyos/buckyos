@@ -12,7 +12,7 @@ import { JarvisHost } from '../jarvis/JarvisPanel'
 import { PrintHost } from '../print/PrintDialog'
 import { ShareReceiver } from '../share/ShareReceiver'
 import { ShareTargetsHost } from '../share/ShareTargetsDialog'
-import { DeviceRunsHost } from '../wish/DeviceRunsHost'
+import { CommandRunsHost } from '../wish/CommandRunsHost'
 import { DataSourceRequestHost } from '../sources/DataSourceRequestDialog'
 import { onCustomizeRequest } from './appMode'
 import { PresenceKeeper } from './members'
@@ -29,7 +29,7 @@ export function FrameworkHost() {
       <PrintHost />
       <JarvisHost />
       <DataSourceRequestHost />
-      <DeviceRunsHost />
+      <CommandRunsHost />
       <ShareTargetsHost />
       <ShareReceiver />
     </>

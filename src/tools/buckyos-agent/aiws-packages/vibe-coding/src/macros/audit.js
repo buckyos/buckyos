@@ -11,32 +11,17 @@ async function run(aiws) {
   const item = theItem(aiws, id, 'PR')
   const repo = config.byName.get(String(item.仓库).toLowerCase())
   if (!repo) throw Error('请先在工作区配置仓库 ' + item.仓库 + '。')
-  const { slug } = repo
-  const number = item['PR 号']
-  const gh = aiws.runtime('github')
-  const dev = aiws.runtime('dev')
-  if (!(await ok(gh, 'login', {}))) throw Error('OOD1 上的 gh 未登录或登录已失效，请管理员处理。')
-  const pull = JSON.parse(await must(gh, 'pull', { repo: repo.path, number }, '读取 PR'))
+  const { pull, diff, artifact } = await aiws.buckyos.command('github.pull', { resource: 'github', repo: repo.path, number: item['PR 号'], detail: true })
   if (pull.state !== 'OPEN') throw Error(item.编号 + ' 已经' + (pull.state === 'MERGED' ? '合并' : '关闭') + '，请重新扫描 PR。')
   const head = pull.headRefOid
-  const diff = await gh.exec('diff', { repo: repo.path, number })
-  if (diff.exit_code !== 0) throw Error('读取改动失败。' + why(diff))
-  const seen = await gh.exec('pull_checks', { repo: repo.path, number })
-  const checks = seen.stdout.split('\n').map((row) => row.split('\t')).filter((row) => row.length > 2)
-  await must(gh, 'init', { slug }, '准备受管仓库')
-  await must(gh, 'fetch_pull', { slug, repo: repo.path, number }, '读取 PR 的提交')
-  if (!(await ok(gh, 'has', { slug, sha: head }))) throw Error('PR 刚有新的提交，请重新审查。')
-  await carry(aiws, gh, dev, 'dev', { slug, ref: 'refs/aiws/pull/' + number, branch: 'pull-' + number, sha: head })
-  await must(dev, 'open', { slug, sha: head }, '打开只读工作树')
+  if (!artifact || !validSha(head)) throw Error('缺少 PR 的受管提交包，请重新审查。')
   const asked = [
     expand(prompt, { 需求: item.标题, PR: item.编号, 分支: pull.headRefName, 目标分支: pull.baseRefName, 仓库: repo.path }),
     '## ' + item.编号 + '　' + pull.title + '\n' + clip(pull.body, 6000),
-    '## 检查\n' + (checks.length ? bullets(checks.map(([name, state]) => name + '　' + state)) : '没有检查'),
-    '## 改动' + (diff.truncated || diff.stdout.length > 300000 ? '（太长，只附前面一部分，其余请直接看代码）' : '') + '\n```diff\n' + diff.stdout.slice(0, 300000) + '\n```',
+    '## 检查\n' + pullChecks(pull.statusCheckRollup),
+    '## 改动' + (diff.length > 300000 ? '（太长，只附前面一部分，其余请直接看代码）' : '') + '\n```diff\n' + diff.slice(0, 300000) + '\n```',
   ].join('\n\n')
-  const answer = await consult(dev, tool, asked + CONTRACT)
-  await dev.exec('close', { slug })
-  if (!answer.ok) throw Error('执行器没有完成审查。' + answer.problem)
+  const answer = await consult(aiws, tool, asked + CONTRACT, artifact)
   const said = answer.answer ?? {}
   const verdict = ['可以合入', '需要修改', '有疑问'].includes(said.verdict) ? said.verdict : '有疑问'
   const findings = (Array.isArray(said.findings) ? said.findings : []).slice(0, 60)
@@ -59,7 +44,7 @@ async function run(aiws) {
     subject: item.编号 + ' · ' + item.标题,
     need: item._id,
     result: '第 ' + round + ' 轮 · ' + verdict,
-    device: dev.info.name + ' · ' + SYSTEMS[dev.info.os],
+    device: answer.device,
     tool,
     prompt: expand(prompt, { 需求: item.标题 }),
     report: '审查的提交 ' + head + '\n\n' + report,

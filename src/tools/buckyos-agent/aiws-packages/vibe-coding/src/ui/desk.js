@@ -8,13 +8,13 @@ async function paintSettings() {
   const state = (repo) => {
     const row = checks.find((one) => one.仓库 === repo.alias)
     if (!row) return { text: '还没有检查', name: '待检查' }
-    if (row.地址 !== repo.path || row.目标分支 !== repo.base || (config.account && row.账号 && row.账号.toLowerCase() !== config.account.toLowerCase())) return { text: '配置在检查之后改过', name: '已过期', row }
+    if (row.地址 !== repo.path || row.目标分支 !== repo.base) return { text: '配置在检查之后改过', name: '已过期', row }
     if (Date.now() - Date.parse(row.检查时间) > 86400000) return { text: '检查已超过一天', name: '已过期', row }
     return { text: row.问题 || row.目标分支 + '　' + String(row.目标分支提交).slice(0, 12), name: row.状态, row }
   }
   return [
     onlySamples
-      ? h('div', { class: 'box next' }, h('ol', { class: 'list steps' }, ['在下面的「GitHub 仓库」添加自己的仓库，勾选一个收主 Issue。', '打开「设备与授权」，发布要用的宏并选好设备。', '回来检查 OOD1，再同步 Issue。'].map((text) => h('li', {}, text))), h('div', { class: 'actions' }, act('设备与授权', () => go('macros'), true)))
+      ? h('div', { class: 'box next' }, h('ol', { class: 'list steps' }, ['在下面的「GitHub 仓库」添加自己的仓库，勾选一个收主 Issue。', '主人在设置的「系统命令与资源」里授权，再打开「宏与授权」发布。', '回来检查 OOD1，再同步 Issue。'].map((text) => h('li', {}, text))), h('div', { class: 'actions' }, act('宏与授权', () => go('macros'), true)))
       : null,
     problem ? h('div', { class: 'box bad' }, problem) : null,
     real.length
@@ -48,11 +48,11 @@ async function paintSettings() {
       }),
       act('检查 OOD1 GitHub CLI', () => launch('gh-status'), real.length > 0),
       act('同步 Issue', () => launch('sync')),
-      act('设备与授权', () => go('macros')),
+      act('宏与授权', () => go('macros')),
       act('查看原始意图', () => go('intents')),
       samples ? act('清除样例', clearSamples) : null,
     ),
-    policy.length === 1 && policy[0]['自动同步 Issue'] === true ? h('p', { class: 'quiet' }, '自动同步已打开。还需要工作区所有者在「设备与授权」里为「同步 Issue」设定周期，关掉画布后才会继续运行。') : null,
+    policy.length === 1 && policy[0]['自动同步 Issue'] === true ? h('p', { class: 'quiet' }, '自动同步已打开。还需要工作区所有者在「宏与授权」里为「同步 Issue」设定周期，关掉画布后才会继续运行。') : null,
   ]
 }
 

@@ -17,6 +17,8 @@ jq -r .stage.system claim.json > rules.md
 Use `--workspace "$WS" --run "$RUN" --attempt "$attempt"` on each subsequent executor command. Call `buckyos aiws run-heartbeat` with these options at least every minute, within `lease_ms`. Stop on `RUN_REVOKED`. Claim again only when `run-get` says `interrupted`.
 
 #### Execute the assigned stage
+For a delegated background macro, the host handles execution. See [Background macros](references/stages.md#background-macros) before coding one or diagnosing a delegated run. Never replay its commands yourself.
+
 Read `task.md` for snapshot inputs, output contract, checks and fixed parameters. Follow `rules.md` for schemas, stage tools and the macro guide.
 
 - **Analyze.** Inspect the snapshot with `run-tool --name ws_profile|ws_read|ws_find|ws_query`. Submit `wish.analysis.v3` with `run-tool --name submit_analysis --args-file analysis.json`. Bind existing inputs and give every check a level (`error` blocks delivery, `warning` allows it). For missing inputs submit `status: needs_input` with blockers. For external data follow the owner rule in the stage reference.

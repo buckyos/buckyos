@@ -419,14 +419,31 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 
 预装包 `vibe-coding.buckyos.bns.did#vibe-coding` 在 `category` 中声明 `workspace`，用 `meta.topic` 的 `development` 进入“开发”分类。可在 AIWS 里新建“vibe coding工作台”查看一份完整的多仓开发示例。
 
-生成器用 `ext.build` 构建按钮和 HTML 控件，分别用 `ext.export_template`、`ext.export` 导出工作区快照和控件源码。按钮发事件，绑定的宏在主人发布过的设备上执行命令，确认框、进度、取消和写回冲突都由 Desktop 提供，控件不用自己做。
+生成器用 `ext.build` 构建按钮和 HTML 控件，分别用 `ext.export_template`、`ext.export` 导出工作区快照和控件源码。按钮发事件，由绑定的宏按主人批准的版本调用命令。Desktop 负责确认、进度、取消和写回冲突。
 
-自己写这类模板时注意：
+### 给后台宏申请系统命令
 
-- 宏用 `aiws.declare({ targets, params, confirm })` 声明设备、命令模板和参数，写法见 `src/frame/aiworkspace/aiws/README.md` 第 9 节。
-- 模板只带宏的定义。设备绑定、开放给谁和定时都不会导出，新工作区的主人要重新发布。
-- 样例数据要能和真实数据区分，并且不能触发执行。这个包给每行样例加了标记，宏遇到标记就拒绝。
-- 宏按操作编号去重只管设备上的命令。写外部系统之前仍要先查询已有结果，再决定是否创建。
+后台宏的 v4 声明用 `commands` 列出精确的操作、契约版本、资源别名和每次运行的调用上限。模板只带申请，服务端保存主人的授权和实际绑定。只有工作区数据处理的后台宏可声明 `commands: []`。普通个人宏继续使用 v3。
+
+例如媒体工作区要显示转码进度，可把以下代码放入许愿格的 `program/main.js`，并在输出契约里声明名为 `progress` 的富文本结果。
+
+```js
+export default async function main(aiws) {
+  aiws.declare({
+    inputs: {},
+    commands: [{ id: 'task.get', version: 1, resource: 'transcode', max_calls: 1 }],
+  })
+  const { task } = await aiws.buckyos.command('task.get', { resource: 'transcode' })
+  aiws.result.text('progress', JSON.stringify({ phase: task.phase, progress: task.progress }))
+}
+```
+
+工作区主人在“工作区 → 系统命令与资源”里勾选该项，绑定 `task_id`，再选择执行 Agent 和限额。可选的 `children` 列出允许查询的子任务 ID，每行一个。宏要查询子任务时在调用参数中传 `child`，它必须属于该父任务且在批准清单内。随后主人在宏卡片确认发布并选择运行成员。模板导入、复制、克隆不会继承授权。新绑定或扩权需重新发布。
+
+- 控件事件只传业务参数。身份、Zone、会话、资源范围和确认由宿主确定。API 和参数类型见 `src/frame/aiworkspace/aiws/README.md`。
+- 不能提供脚本、原始参数列表、设备路径、账号、令牌或通用转发命令。`executor.exec` 永远不可用。`buckyos aiws macro` 是人在 CLI 上管理和触发宏的入口。
+- 编码预览使用模拟结果，主人的授权试跑会真实执行外部操作。给样例行加标记，并在调用命令前拒绝样例。执行失败先按操作编号查结果，写回冲突只重试写回。
+- 自动采集的命令要允许定时执行。主人还要批准定时权限，再为发布版本选择周期。
 
 ### 规划：随包发布升级脚本
 
@@ -480,7 +497,8 @@ pnpm exec playwright test --config=playwright.aiworkspace.config.ts activity-tem
 - `src/frame/aiworkspace/server/tests/ext.rs`：`template_rich_texts_are_filled_and_template_controls_upgrade` 覆盖占位符替换和模板控件升级
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/SaveTemplateDialog.tsx`：“保存为模板”对话框；同目录的 `outdated.ts` 找出可以升级的控件
 - `src/tools/buckyos-agent/aiws-packages/team-trip/`：团队旅行模板的生成脚本、升级脚本和测试
-- `src/tools/buckyos-agent/aiws-packages/vibe-coding/` 下的 `make.ts`、`src/macros.mjs` 和 `src/ui/step.js` 演示预装模板生成、宏绑定与执行前确认
+- `src/tools/buckyos-agent/aiws-packages/vibe-coding/` 下的 `make.ts`、`src/macros.mjs` 和 `src/ui/need.js` 演示预装模板生成、宏绑定与执行前确认
 - `src/tools/finish_agent_tools_copy.py`：构建系统时把 `aiws-packages/` 下的模板打成预装包
 - buckyos-websdk `src/aiws_write.ts`：`canvasCreate`、`fieldAdd`、`markdownToBlocks`、`commitOps`
+- `src/frame/aiworkspace/aiws/aiws.js` 和 buckyos-websdk `cli/modules/task.ts` 提供后台宏接口及转码进度示例使用的命令
 - buckyos-websdk `cli/modules/aiws.ts`：`buckyos aiws template` 命令

@@ -15,7 +15,7 @@ import { claims, LocalExecutor } from '../../executor/localExecutor'
 import { aiwsT } from '../../i18n'
 import type { WorkspaceStore } from '../../state/store'
 import { panelAgent, type PanelAgent } from '../jarvis/session'
-import { onDevices, runOnDevices } from './deviceRuns'
+import { isDelegated, runDelegated } from './commandRuns'
 import { latestRecord } from './records'
 
 const ACTIVE = new Set(['queued', 'snapshotting', 'running', 'validating', 'applying'])
@@ -276,9 +276,9 @@ export class WishService {
    * event handler starts (扩展控件 P2): `request.event` names it, and it is keyed like the event's writes. */
   async runMacro(wishId: string, options: { cellId?: string; event?: Json; idempotencyKey?: string } = {}): Promise<WishRunView | null> {
     const { payload } = await this.payload(wishId)
-    if (onDevices(payload.program)) {
+    if (isDelegated(payload.program)) {
       try {
-        return await runOnDevices(this.store, wishId, payload.program, options)
+        return await runDelegated(this.store, wishId, options)
       } catch (error) {
         this.errors.set(wishId, describeError(error))
         this.changed()
@@ -288,7 +288,7 @@ export class WishService {
     return this.guard(wishId, 'running', () => this.start(wishId, 'run', {}, options.cellId, options.event && options.idempotencyKey ? { event: options.event, key: options.idempotencyKey } : undefined))
   }
 
-  async beginOnDevices(wishId: string, confirmToken: string, idempotencyKey?: string): Promise<WishRunView> {
+  async beginDelegated(wishId: string, confirmToken: string, idempotencyKey?: string): Promise<WishRunView> {
     const started = await this.store.session.wishStart('wish.xllm@1', { wish_id: wishId, stage: 'run', session_id: this.store.session.sessionId, execution: { mode: 'delegated', confirm_token: confirmToken } }, idempotencyKey)
     this.errors.delete(wishId)
     this.setRun(started)
@@ -296,8 +296,8 @@ export class WishService {
     return started
   }
 
-  async startOnDevices(wishId: string, confirmToken: string, idempotencyKey?: string): Promise<WishRunView> {
-    return this.guard(wishId, 'running', async () => this.poll((await this.beginOnDevices(wishId, confirmToken, idempotencyKey)).run_id, wishId))
+  async startDelegated(wishId: string, confirmToken: string, idempotencyKey?: string): Promise<WishRunView> {
+    return this.guard(wishId, 'running', async () => this.poll((await this.beginDelegated(wishId, confirmToken, idempotencyKey)).run_id, wishId))
   }
 
   async follow(runId: string, wishId: string): Promise<void> {
@@ -306,8 +306,8 @@ export class WishService {
     if (isActive(run)) void this.poll(runId, wishId).catch(() => undefined)
   }
 
-  async continueOnDevices(run: WishRunView, method: 'proc.resume' | 'proc.retry_write', params: Record<string, Json> = {}): Promise<void> {
-    await this.store.session.deviceMacro(method, { run_id: run.run_id, ...params })
+  async continueDelegated(run: WishRunView, method: 'proc.resume' | 'proc.retry_write', params: Record<string, Json> = {}): Promise<void> {
+    await this.store.session.delegatedMacro(method, { run_id: run.run_id, ...params })
     await this.follow(run.run_id, run.wish_id)
   }
 
@@ -332,7 +332,7 @@ export class WishService {
   /** The wish's next action — analyze, code (repairing a macro that failed) or run — as an event handler asks for it. */
   async next(wishId: string, options: { cellId?: string; event?: Json; idempotencyKey?: string } = {}): Promise<WishRunView | null> {
     const read = await this.payload(wishId)
-    if (onDevices(read.payload.program)) return this.runMacro(wishId, options)
+    if (isDelegated(read.payload.program)) return this.runMacro(wishId, options)
     const fresh = (await this.store.session.freshness([wishId]))[0]
     const status = await this.mainStatus(wishId, fresh, read.payload)
     switch (status?.next_action) {

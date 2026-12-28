@@ -73,7 +73,7 @@ function nextMove({ item, plan, todos, config, doc, history, delivery, revise })
   if (next) return upNext(next, item, plan)
   const final = finalCheck(todos, history, doc)
   if (!final.ok) return box('全部任务已确认。' + final.why, act('运行 DV', () => launch('verify', { need: NEED }), true))
-  if (!delivery || delivery.版本摘要 !== final.digest || delivery.验收 !== '通过')
+  if (!delivery || delivery.版本摘要 !== final.digest || delivery.验证记录 !== final.check.运行 || delivery.验收 !== '通过')
     return box('联合验证通过。请人工验收，再决定是否交付到 GitHub。', act('验收', () => accept(item, todos, config, final), true), act('重新运行 DV', () => launch('verify', { need: NEED })))
   return null
 }
@@ -128,7 +128,7 @@ async function editTodo(item, row, plan) {
     仓库: h('select', {}, repos.filter((r) => Boolean(r.样例) === Boolean(item.样例) || r.仓库 === row?.仓库).map((r) => h('option', { value: r.仓库 }, r.仓库))),
     分支: h('input', { value: row?.分支 ?? '', placeholder: 'feat/…', maxLength: 200 }),
     开发环境: h('select', {}, h('option', { value: '' }, '未指定（用 Linux）'), Object.values(SYSTEMS).map((name) => h('option', { value: name }, name))),
-    验证方法: h('input', { value: row?.验证方法 ?? '', placeholder: '例如 sh .aiws/verify.sh', maxLength: 400 }),
+    验证方法: h('input', { value: row?.验证方法 ?? '', placeholder: '例如检查导出的 CSV 内容', maxLength: 400 }),
     命令提示词: h('textarea', { rows: 8, maxLength: 12000, value: row ? (row.命令提示词 ?? '') : template }),
   }
   if (row) {
@@ -167,7 +167,7 @@ async function editTodo(item, row, plan) {
 
 function verified(history, todos, doc, item) {
   const [latest, ...older] = history
-  const current = todos.length && todos.every((todo) => todo.head) && latest.版本摘要 === accepted(todos, doc)
+  const current = todos.length && todos.every((todo) => todo.head) && Boolean(finalCheck(todos, [latest], doc).digest)
   return h(
     'div',
     { class: 'box' },
@@ -204,8 +204,10 @@ async function accept(item, todos, config, final) {
   const reason = h('textarea', { rows: 3, maxLength: 2000, placeholder: '退回时写明原因' })
   const decide = async (pass, close) => {
     const [all, checks, doc] = await Promise.all([rows('plan'), rows('verify'), aiws.input('doc').markdown()])
-    const now = finalCheck(readPlan(config, planOf(all, NEED), all), checks.filter((row) => row.需求 === NEED), doc)
-    if (!now.ok || now.digest !== final.digest) throw Error('提交、文档或验证结果刚变过，请重新验收。')
+    const current = (await settings()).config
+    if (!current || current.primary.path !== config.primary.path || current.draft !== config.draft) throw Error('仓库设置刚变过，请重新验收。')
+    const now = finalCheck(readPlan(current, planOf(all, NEED), all), checks.filter((row) => row.需求 === NEED), doc)
+    if (!now.ok || now.digest !== final.digest || now.check.运行 !== final.check.运行) throw Error('提交、文档或验证结果刚变过，请重新验收。')
     if (!pass && !reason.value.trim()) throw Error('请写明退回的原因。')
     const id = 'd' + uid()
     await commit(
@@ -221,7 +223,7 @@ async function accept(item, todos, config, final) {
           说明: reason.value.trim(),
           主仓库: config.primary.path,
           '草稿 PR': config.draft,
-          交付清单: JSON.stringify(todos.map((todo) => ({ repo: todo.repo.path, alias: todo.repo.alias, branch: todo.branch, base: todo.repo.base, head: todo.head, title: todo.title }))),
+          交付清单: JSON.stringify(deliveryList(todos, final.bases)),
           正文: body.value,
           验证记录: final.check.运行,
           版本摘要: final.digest,
@@ -236,7 +238,7 @@ async function accept(item, todos, config, final) {
   openDialog(
     '人工验收',
     [
-      h('ul', { class: 'list' }, todos.map((todo) => h('li', {}, h('div', {}, todo.title), h('div', { class: 'mono text quiet' }, todo.repo.path + '　' + todo.branch + ' → ' + todo.repo.base + '\n' + todo.head)))),
+      h('ul', { class: 'list' }, todos.map((todo) => h('li', {}, h('div', {}, todo.title), h('div', { class: 'mono text quiet' }, todo.repo.path + '　' + todo.branch + ' → ' + todo.repo.base + '　' + final.bases.get(todo.repo.path) + '\n' + todo.head)))),
       h('p', {}, '主 Issue 建在 ' + config.primary.path + '，另有 ' + todos.length + ' 个' + (config.draft ? '草稿 PR' : 'PR') + '。验收后还会再确认一次才写 GitHub。'),
       report('联合验证记录', final.check.报告),
       field('主 Issue 正文', body),

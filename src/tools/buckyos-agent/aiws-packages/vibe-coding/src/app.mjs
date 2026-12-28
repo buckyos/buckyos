@@ -5,9 +5,9 @@ import { needDoc, needPage, PLAN_COLUMNS } from './need.mjs'
 import { sourceId, tables } from './schema.mjs'
 
 const PLACEHOLDER = '__app_control__'
-const PARAMS = ['need', 'todo', 'pull', 'delivery', 'review', 'release', 'os', 'device', 'prompt', 'hint', 'body', 'picked']
+const PARAMS = ['need', 'todo', 'pull', 'delivery', 'review', 'release', 'os', 'prompt', 'hint', 'body', 'picked']
 const eventOf = (key) => 'run_' + key.replaceAll('-', '_')
-const lines = (key) => [...PARAMS.filter((name) => macros[key].params?.[name]), ...(macros[key].targets ? ['device'] : [])]
+const lines = (key) => PARAMS.filter((name) => macros[key].params?.[name])
 
 const events = {
   go: { title: '打开画布', params: { page: { type: 'string', required: true } } },

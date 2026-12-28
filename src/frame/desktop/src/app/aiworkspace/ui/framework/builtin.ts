@@ -21,6 +21,7 @@ import { listMacros, runMacro } from './macros'
 import { requestPageSettings } from './pageSettings'
 import { requestCoverDialog } from '../cover/cover'
 import { beginPrint, requestPrintFonts } from '../print/request'
+import { openGrants } from '../wish/commandRuns'
 import { requestShareTargets } from '../share/targets'
 import { publishToHomeStation } from '../homestation/publish'
 
@@ -147,6 +148,10 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
   // what it takes when its user shares something from another App of the device (Workspace settings `share_targets`)
   { id: 'ws.share-targets', label: () => aiwsT('aiworkspace.receive.menu'), phone: true, visible: member,
     menu: { group: 'workspace', order: 67, id: 'share-targets' }, run: ({ store }) => requestShareTargets(store) },
+  { id: 'ws.commands', label: () => aiwsT('aiworkspace.devicerun.settings'), phone: true, visible: (ctx) => member(ctx) && !!ctx.store.session.info().owner,
+    menu: { group: 'workspace', order: 68, id: 'commands' },
+    reason: (ctx) => live(ctx) ? null : aiwsT('aiworkspace.shell.needsOnline'),
+    run: ({ store }) => openGrants(store, true) },
   { id: 'ws.offline', label: () => aiwsT('aiworkspace.shell.menu.offline'), visible: member,
     menu: { group: 'workspace', order: 70, id: 'offline', submenu: true },
     candidates: (ctx) => {
