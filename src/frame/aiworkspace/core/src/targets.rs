@@ -19,6 +19,7 @@ pub const DEFAULT_TEXT_CHARS: usize = 20_000;
 pub const MAX_LINE_CHARS: usize = 256;
 pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
 pub const OSES: &[&str] = &["linux", "macos", "windows"];
+const MAX_INTEGER: i64 = (1 << 53) - 1;
 pub const PARAM_TYPES: &[&str] = &["record", "command", "system", "text", "line", "enum", "integer", "boolean", "id", "git_commit", "git_ref", "github_repo", "time"];
 const ACTION_PARAM_TYPES: &[&str] = &["text", "line", "enum", "integer", "id", "git_commit", "git_ref", "github_repo", "time"];
 const RUN_ID: &str = "run_id";
@@ -188,7 +189,7 @@ pub fn check_param(name: &str, spec: &Value, v: &Value) -> WsResult<Value> {
     }
     if ty == "integer" {
         let n = v.as_i64().ok_or_else(|| refuse("an integer"))?;
-        let (min, max) = (spec["min"].as_i64().unwrap_or(0), spec["max"].as_i64().unwrap_or(i64::from(i32::MAX)));
+        let (min, max) = (spec["min"].as_i64().unwrap_or(0), spec["max"].as_i64().unwrap_or(MAX_INTEGER));
         return if (min..=max).contains(&n) { Ok(json!(n)) } else { Err(refuse(&format!("between {min} and {max}"))) };
     }
     let s = v.as_str().ok_or_else(|| refuse("a text"))?;
@@ -886,6 +887,8 @@ mod tests {
     #[test]
     fn value_types() {
         let ok = |t: &str, v: &str| check_param("x", &json!(t), &json!(v)).is_ok();
+        assert_eq!(check_param("x", &json!("integer"), &json!(20_123_456_789_i64)).unwrap(), json!(20_123_456_789_i64));
+        assert!(check_param("x", &json!("integer"), &json!(1_i64 << 53)).is_err() && check_param("x", &json!("integer"), &json!(-1)).is_err());
         assert!(ok("git_ref", "feature/DEV-1_a") && !ok("git_ref", "-x") && !ok("git_ref", "a..b") && !ok("git_ref", "a b") && !ok("git_ref", "a;b") && !ok("git_ref", "x.lock") && !ok("git_ref", "+main"));
         assert!(ok("github_repo", "acme/app.js") && !ok("github_repo", "acme") && !ok("github_repo", "acme/app/x") && !ok("github_repo", "../app") && !ok("github_repo", "-a/b"));
         assert!(ok("git_commit", &"A".repeat(40)) && !ok("git_commit", "abc1234"));
