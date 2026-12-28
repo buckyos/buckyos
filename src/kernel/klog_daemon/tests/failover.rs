@@ -112,8 +112,8 @@ async fn test_request_id_dedup_survives_leader_restart() -> Result<(), String> {
         let retry = append_log_with_request_id(
             &client,
             restarted_node_rpc_port,
-            "leader-restart-dedup-retry",
-            Some(501),
+            "leader-restart-dedup-original",
+            Some(500),
             Some(nodes[leader_idx].node_id),
             Some(request_id.as_str()),
         )
@@ -124,6 +124,14 @@ async fn test_request_id_dedup_survives_leader_restart() -> Result<(), String> {
                 first.id, retry.id
             ));
         }
+
+        let response = client.post(format!("http://127.0.0.1:{restarted_node_rpc_port}/klog/data/append"))
+            .json(&serde_json::json!({ "message": "changed after restart", "timestamp": 500, "node_id": leader_id, "request_id": request_id }))
+            .send_signed().await.map_err(|error| error.to_string())?;
+        assert_eq!(response.status().as_u16(), 409);
+        let error: serde_json::Value = response.json().await.map_err(|error| error.to_string())?;
+        assert_eq!(error["error_code"], "IDEMPOTENCY_CONFLICT");
+        assert_eq!(error["retryable"], false);
 
         let queried = query_logs(
             &client,
@@ -232,9 +240,9 @@ async fn test_request_id_dedup_survives_leader_failover() -> Result<(), String> 
         let retry = append_log_with_request_id(
             &client,
             retry_rpc_port,
-            "leader-failover-dedup-retry",
-            Some(601),
-            Some(retry_node_id),
+            "leader-failover-dedup-original",
+            Some(600),
+            Some(leader_id),
             Some(request_id.as_str()),
         )
         .await?;

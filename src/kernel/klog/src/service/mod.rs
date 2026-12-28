@@ -1,13 +1,15 @@
+mod cursor;
 use crate::error::{KLogErrorCode, KLogServiceError, normalize_trace_id};
 use crate::network::{
     KDataClient, KLOG_FORWARD_HOPS_HEADER, KLOG_FORWARDED_BY_HEADER, KLOG_TRACE_ID_HEADER,
-    KLogAppendRequest, KLogAppendResponse, KLogMetaDeleteRequest, KLogMetaDeleteResponse,
-    KLogMetaPutRequest, KLogMetaPutResponse, KLogMetaQueryRequest, KLogMetaQueryResponse,
-    KLogQueryRequest, KLogQueryResponse,
+    KLogAppendRequest, KLogAppendResponse, KLogForwardAppendRequest, KLogMetaDeleteRequest,
+    KLogMetaDeleteResponse, KLogMetaPutRequest, KLogMetaPutResponse, KLogMetaQueryRequest,
+    KLogMetaQueryResponse, KLogQueryRequest, KLogQueryResponse,
 };
 use crate::state_store::{KLogQuery, KLogQueryOrder, KLogStateStoreManagerRef};
 use crate::{KLogEntry, KLogLevel, KLogMetaEntry, KLogRequest, KLogResponse, KNode, KRaftRef};
 use axum::http::{HeaderMap, StatusCode};
+use cursor::MetaCursor;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DATA_QUERY_DEFAULT_LIMIT: usize = 200;
@@ -54,6 +56,7 @@ impl KLogWriteService {
         &self,
         headers: &HeaderMap,
         req: KLogAppendRequest,
+        principal_did: &str,
     ) -> KServiceResult<KLogAppendResponse> {
         let trace_id = self.resolve_trace_id(headers);
         if req.message.trim().is_empty() {
@@ -83,6 +86,18 @@ impl KLogWriteService {
             ));
         }
 
+        if req
+            .request_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
+        {
+            return Err(self.service_error(
+                StatusCode::BAD_REQUEST,
+                KLogErrorCode::InvalidArgument,
+                "request_id must not be blank".into(),
+                &trace_id,
+            ));
+        }
         let request_id = req
             .request_id
             .as_ref()
@@ -148,8 +163,8 @@ impl KLogWriteService {
         let attrs = req.attrs.unwrap_or_default();
         let req = KLogAppendRequest {
             message: req.message,
-            timestamp: req.timestamp.or_else(|| Some(now_millis())),
-            node_id: req.node_id.or(Some(local_node_id)),
+            timestamp: req.timestamp,
+            node_id: req.node_id,
             level: Some(level),
             source: source.clone(),
             attrs: Some(attrs.clone()),
@@ -158,7 +173,7 @@ impl KLogWriteService {
 
         let item = self.state_store_manager.prepare_append_entry(KLogEntry {
             id: 0,
-            timestamp: req.timestamp.unwrap_or(0),
+            timestamp: req.timestamp.unwrap_or_else(now_millis),
             node_id: req.node_id.unwrap_or(local_node_id),
             request_id,
             level,
@@ -191,6 +206,7 @@ impl KLogWriteService {
             .client_write(KLogRequest::AppendLog {
                 item,
                 accepted_at_ms: now_millis(),
+                idempotency: req.idempotency(principal_did),
             })
             .await
         {
@@ -199,6 +215,12 @@ impl KLogWriteService {
                     info!("{} data append committed: id={}", self.service_name, id);
                     Ok(KLogAppendResponse { id })
                 }
+                KLogResponse::IdempotencyConflict { request_id } => Err(self.service_error(
+                    StatusCode::CONFLICT,
+                    KLogErrorCode::IdempotencyConflict,
+                    format!("request_id {request_id:?} was already used with different content"),
+                    &trace_id,
+                )),
                 KLogResponse::Err(err_msg) => {
                     let msg = format!(
                         "{} data append failed in state machine: requested_id={}, err={}",
@@ -286,7 +308,16 @@ impl KLogWriteService {
                     );
                     match self
                         .data_client
-                        .append_to_node(&leader_node, &req, target_hops, local_node_id, &trace_id)
+                        .append_to_node(
+                            &leader_node,
+                            &KLogForwardAppendRequest {
+                                request: req,
+                                origin_did: Some(principal_did.to_owned()),
+                            },
+                            target_hops,
+                            local_node_id,
+                            &trace_id,
+                        )
                         .await
                     {
                         Ok(resp) => {
@@ -312,7 +343,6 @@ impl KLogWriteService {
                                 forward_err
                             );
                             error!("{}", msg);
-                            forward_err.http_status = StatusCode::BAD_GATEWAY.as_u16();
                             forward_err.error.message = msg;
                             if forward_err.error.leader_hint.is_none() {
                                 forward_err.error.leader_hint = Some(leader_node);
@@ -456,7 +486,7 @@ impl KLogWriteService {
                     );
                     Ok(KLogMetaPutResponse { key, revision })
                 }
-                KLogResponse::MetaPutConflict {
+                KLogResponse::MetaConflict {
                     key,
                     expected_revision,
                     current_revision,
@@ -467,7 +497,7 @@ impl KLogWriteService {
                     );
                     warn!("{}", msg);
                     Err(self.service_error(
-                        StatusCode::CONFLICT,
+                        StatusCode::PRECONDITION_FAILED,
                         KLogErrorCode::VersionConflict,
                         msg,
                         &trace_id,
@@ -591,7 +621,6 @@ impl KLogWriteService {
                                 self.service_name, local_node_id, key, leader_node.id, forward_err
                             );
                             error!("{}", msg);
-                            forward_err.http_status = StatusCode::BAD_GATEWAY.as_u16();
                             forward_err.error.message = msg;
                             if forward_err.error.leader_hint.is_none() {
                                 forward_err.error.leader_hint = Some(leader_node);
@@ -677,7 +706,7 @@ impl KLogWriteService {
         );
         match self
             .raft
-            .client_write(KLogRequest::DeleteMeta { key: key.clone() })
+            .client_write(KLogRequest::DeleteMeta { key: key.clone(), expected_revision: req.expected_revision })
             .await
         {
             Ok(resp) => match resp.data {
@@ -698,6 +727,10 @@ impl KLogWriteService {
                         existed,
                         prev_meta,
                     })
+                }
+                KLogResponse::MetaConflict { key, expected_revision, current_revision } => {
+                    Err(self.service_error(StatusCode::PRECONDITION_FAILED, KLogErrorCode::VersionConflict,
+                        format!("meta delete version conflict: key={key}, expected_revision={expected_revision}, current_revision={current_revision:?}"), &trace_id))
                 }
                 KLogResponse::Err(err_msg) => {
                     let msg = format!(
@@ -788,7 +821,7 @@ impl KLogWriteService {
                         .data_client
                         .delete_meta_to_node(
                             &leader_node,
-                            &KLogMetaDeleteRequest { key: key.clone() },
+                            &KLogMetaDeleteRequest { key: key.clone(), expected_revision: req.expected_revision },
                             target_hops,
                             local_node_id,
                             &trace_id,
@@ -814,7 +847,6 @@ impl KLogWriteService {
                                 self.service_name, local_node_id, key, leader_node.id, forward_err
                             );
                             error!("{}", msg);
-                            forward_err.http_status = StatusCode::BAD_GATEWAY.as_u16();
                             forward_err.error.message = msg;
                             if forward_err.error.leader_hint.is_none() {
                                 forward_err.error.leader_hint = Some(leader_node);
@@ -1233,6 +1265,42 @@ impl KLogQueryService {
             ));
         }
 
+        if prefix
+            .as_ref()
+            .is_some_and(|prefix| prefix.len() > META_KEY_MAX_BYTES)
+            || (key.is_some() && query.cursor.is_some())
+        {
+            return Err(self.service_error(
+                StatusCode::BAD_REQUEST,
+                KLogErrorCode::InvalidArgument,
+                "Invalid meta prefix or cursor with exact key".into(),
+                &trace_id,
+            ));
+        }
+        let cursor = query
+            .cursor
+            .as_deref()
+            .map(MetaCursor::decode)
+            .transpose()
+            .map_err(|error| {
+                self.service_error(
+                    StatusCode::BAD_REQUEST,
+                    KLogErrorCode::InvalidArgument,
+                    error,
+                    &trace_id,
+                )
+            })?;
+        if cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.prefix != prefix || cursor.strong_read != strong_read)
+        {
+            return Err(self.service_error(
+                StatusCode::BAD_REQUEST,
+                KLogErrorCode::InvalidArgument,
+                "Meta cursor does not match query prefix or consistency".into(),
+                &trace_id,
+            ));
+        }
         if strong_read {
             if forward_hops > META_RW_MAX_FORWARD_HOPS {
                 let msg = format!(
@@ -1322,6 +1390,7 @@ impl KLogQueryService {
                             .query_meta_to_node(
                                 &leader_node,
                                 &KLogMetaQueryRequest {
+                                    cursor: query.cursor.clone(),
                                     key: key.clone(),
                                     prefix: prefix.clone(),
                                     limit: query.limit,
@@ -1332,19 +1401,11 @@ impl KLogQueryService {
                                 &trace_id,
                             )
                             .await
-                            .map_err(|forward_err| {
-                                let msg = format!(
-                                    "{} meta query forward failed: local_node_id={}, leader_id={}, err={}",
-                                    self.service_name, local_node_id, leader_node.id, forward_err
-                                );
-                                error!("{}", msg);
-                                self.service_error(
-                                    StatusCode::BAD_GATEWAY,
-                                    KLogErrorCode::LeaderUnavailable,
-                                    msg,
-                                    &trace_id,
-                                )
-                                .with_leader_hint(Some(leader_node.clone()))
+                            .map_err(|mut forward_err| {
+                                if forward_err.error.leader_hint.is_none() {
+                                    forward_err.error.leader_hint = Some(leader_node.clone());
+                                }
+                                forward_err
                             });
                     }
                     let msg = format!(
@@ -1389,43 +1450,57 @@ impl KLogQueryService {
             forwarded_by
         );
 
-        let items = if let Some(key) = key.as_deref() {
-            let item = self
-                .state_store_manager
-                .get_meta_entry(key)
-                .await
-                .map_err(|e| {
-                    let msg = format!("{} meta query get failed: {}", self.service_name, e);
-                    error!("{}", msg);
-                    self.service_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        KLogErrorCode::Internal,
-                        msg,
-                        &trace_id,
+        let page = self
+            .state_store_manager
+            .query_meta_page(
+                key.as_deref(),
+                prefix.as_deref(),
+                cursor.as_ref().map(|cursor| cursor.after.as_str()),
+                limit + 1,
+                cursor.as_ref().map(|cursor| cursor.revision),
+            )
+            .await
+            .map_err(|error| {
+                self.service_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    KLogErrorCode::Internal,
+                    error.to_string(),
+                    &trace_id,
+                )
+            })?;
+        match page {
+            crate::state_store::KLogMetaPage::Stale { revision } => Err(self.service_error(
+                StatusCode::CONFLICT,
+                KLogErrorCode::CursorStale,
+                format!("Meta cursor is stale: current_revision={revision}; restart listing"),
+                &trace_id,
+            )),
+            crate::state_store::KLogMetaPage::Page {
+                mut items,
+                revision,
+            } => {
+                let next_cursor = if items.len() > limit {
+                    items.truncate(limit);
+                    Some(
+                        MetaCursor {
+                            version: 1,
+                            prefix,
+                            strong_read,
+                            after: items.last().unwrap().key.clone(),
+                            revision,
+                        }
+                        .encode(),
                     )
-                })?;
-            item.into_iter().collect::<Vec<_>>()
-        } else {
-            self.state_store_manager
-                .list_meta_entries(prefix.as_deref(), limit)
-                .await
-                .map_err(|e| {
-                    let msg = format!("{} meta query list failed: {}", self.service_name, e);
-                    error!("{}", msg);
-                    self.service_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        KLogErrorCode::Internal,
-                        msg,
-                        &trace_id,
-                    )
-                })?
-        };
-        info!(
-            "{} meta query response: items={}",
-            self.service_name,
-            items.len()
-        );
-        Ok(KLogMetaQueryResponse { items })
+                } else {
+                    None
+                };
+                Ok(KLogMetaQueryResponse {
+                    items,
+                    next_cursor,
+                    revision,
+                })
+            }
+        }
     }
 
     fn parse_forward_hops(&self, headers: &HeaderMap, op: &str) -> Result<u32, String> {

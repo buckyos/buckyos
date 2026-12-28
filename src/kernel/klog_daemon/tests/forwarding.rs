@@ -160,9 +160,9 @@ async fn test_three_node_retry_same_request_id_via_followers_dedups() -> Result<
         let retry = append_log_with_request_id(
             &client,
             follower2_rpc_port,
-            "forward-dedup-retry",
-            Some(401),
-            Some(follower2_id),
+            "forward-dedup-original",
+            Some(400),
+            Some(follower1_id),
             Some(request_id.as_str()),
         )
         .await?;

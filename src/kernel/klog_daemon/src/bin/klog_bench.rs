@@ -975,6 +975,7 @@ async fn run_workload_phase(
                     BenchOperation::MetaQuery => {
                         let key_idx = rand::random::<u64>() % workload.meta_key_space;
                         let req = KLogMetaQueryRequest {
+                            cursor: None,
                             key: Some(format!("bench/meta/{}", key_idx)),
                             prefix: None,
                             limit: Some(1),

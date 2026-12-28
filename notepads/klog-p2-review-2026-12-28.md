@@ -31,6 +31,8 @@ system-config 的多 OOD 复制规划直接使用 etcd，klog 不再承担其冷
 
 ## 2. 业务接入前明确：CAS、幂等和分页契约
 
+后续进展：已按 [API 契约](../design/klog/api-contracts.md) 实现，验证与边界见 [实施记录](klog-p2-api-contracts-2026-12-28.md)。以下发现保留为 P1 基线的历史审查依据。
+
 ### 已确认的代码事实
 
 - `src/kernel/klog/src/state_store/store.rs::apply_entry` 的 meta revision 取当前记录 revision + 1；删除移除记录，重建从 1 开始。因此 `put -> revision 1 -> delete -> put -> revision 1` 后，持有旧 revision 1 的请求仍能通过数值相等的 CAS。这是跨删除生命周期的 ABA，需要明确版本承诺，不能把当前计数当成跨生命周期唯一版本。本轮为源码推导，未新增动态复现。

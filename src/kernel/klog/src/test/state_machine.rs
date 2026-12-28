@@ -1,3 +1,4 @@
+use super::common::TestManagerWrites;
 use super::common::{TestMemoryContext, sample_membership, unique_test_path};
 use crate::state_machine::{KLogStateMachine, SnapshotManager};
 use crate::state_store::{
@@ -66,6 +67,10 @@ async fn test_state_machine_apply_keeps_prepared_id() -> anyhow::Result<()> {
         log_id: LogId::new(CommittedLeaderId::new(2, 0), 1),
         payload: EntryPayload::Normal(KLogRequest::AppendLog {
             accepted_at_ms: 200,
+            idempotency: Some(crate::KLogIdempotency {
+                scope: "test-origin".into(),
+                fingerprint: [1; 32],
+            }),
             item: KLogEntry {
                 id: prepared_id,
                 timestamp: 200,
@@ -109,13 +114,13 @@ async fn test_state_store_manager_request_id_dedup() -> anyhow::Result<()> {
 
     let retry = manager.prepare_append_entry(KLogEntry {
         id: 0,
-        timestamp: 301,
+        timestamp: 300,
         node_id: 1,
         request_id: Some("idem-1".to_string()),
         level: Default::default(),
         source: None,
         attrs: Default::default(),
-        message: "retry-write-should-dedup".to_string(),
+        message: "first-write".to_string(),
     });
     let retry_id = manager.append_prepared_entry(retry).await?;
 
@@ -228,6 +233,7 @@ async fn test_state_machine_apply_meta_put_and_delete() -> anyhow::Result<()> {
     let del = Entry {
         log_id: LogId::new(CommittedLeaderId::new(4, 0), 2),
         payload: EntryPayload::Normal(KLogRequest::DeleteMeta {
+            expected_revision: None,
             key: "cluster/config/epoch".to_string(),
         }),
     };
@@ -307,7 +313,7 @@ async fn test_state_machine_apply_meta_put_with_optional_cas() -> anyhow::Result
     ));
     assert!(matches!(
         responses[2],
-        KLogResponse::MetaPutConflict {
+        KLogResponse::MetaConflict {
             expected_revision: 1,
             current_revision: Some(2),
             ..

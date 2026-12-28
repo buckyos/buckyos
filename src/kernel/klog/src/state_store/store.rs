@@ -7,29 +7,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
-pub const KLOG_STATE_SCHEMA_VERSION: u64 = 2;
+pub const KLOG_STATE_SCHEMA_VERSION: u64 = 3;
 pub(crate) const REQUEST_DEDUP_WINDOW_MS: u64 = 5 * 60 * 1000;
 
 pub struct KLogStateSnapshot {
     pub data: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KLogMetaPutResult {
-    Stored(KLogMetaEntry),
-    VersionConflict {
-        expected_revision: u64,
-        current_revision: Option<u64>,
-    },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KLogRequestDedup {
     pub log_id: u64,
     pub seen_at_ms: u64,
+    pub fingerprint: [u8; 32],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +72,7 @@ pub struct KLogStateMachineMeta {
     pub last_applied_log_id: Option<KLogId>,
     pub last_membership: StoredMembership<KNodeId, KNode>,
     pub dedup_clock_ms: u64,
+    pub meta_revision: u64,
 }
 
 #[derive(Debug, Default)]
@@ -97,10 +89,13 @@ pub trait KLogStateStore: Send + Sync {
     async fn commit_apply(&self, update: KLogStateUpdate) -> KResult<()>;
     async fn append(&self, entries: Vec<KLogEntry>) -> KResult<()>;
     async fn query(&self, query: KLogQuery) -> KResult<Vec<KLogEntry>>;
-    async fn put_meta(&self, item: KLogMetaEntry) -> KResult<KLogMetaEntry>;
-    async fn delete_meta(&self, key: &str) -> KResult<Option<KLogMetaEntry>>;
     async fn get_meta(&self, key: &str) -> KResult<Option<KLogMetaEntry>>;
-    async fn list_meta(&self, prefix: Option<&str>, limit: usize) -> KResult<Vec<KLogMetaEntry>>;
+    async fn list_meta(
+        &self,
+        prefix: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> KResult<Vec<KLogMetaEntry>>;
     async fn build_snapshot(&self) -> KResult<KLogStateSnapshot>;
     async fn install_snapshot(
         &self,
@@ -111,8 +106,11 @@ pub trait KLogStateStore: Send + Sync {
     async fn save_next_log_id(&self, next_log_id: u64) -> KResult<()>;
     async fn load_state_machine_meta(&self) -> KResult<Option<KLogStateMachineMeta>>;
     async fn save_state_machine_meta(&self, meta: KLogStateMachineMeta) -> KResult<()>;
-    async fn lookup_recent_request_id(&self, request_id: &str, now_ms: u64)
-    -> KResult<Option<u64>>;
+    async fn lookup_recent_request_id(
+        &self,
+        request_id: &str,
+        now_ms: u64,
+    ) -> KResult<Option<KLogRequestDedup>>;
 }
 
 pub type KLogStateStoreRef = Arc<Box<dyn KLogStateStore>>;
@@ -159,34 +157,54 @@ impl KLogStateStoreManager {
             EntryPayload::Normal(KLogRequest::AppendLog {
                 item,
                 accepted_at_ms,
+                idempotency,
             }) => {
                 meta.dedup_clock_ms = meta.dedup_clock_ms.max(accepted_at_ms);
-                let existing = match normalize_request_id(item.request_id.as_deref()) {
-                    Some(id) => {
+                let dedup_key = match (
+                    normalize_request_id(item.request_id.as_deref()),
+                    idempotency.as_ref(),
+                ) {
+                    (Some(id), Some(context)) if !context.scope.is_empty() => Some(context.key(id)),
+                    (None, None) => None,
+                    _ => {
+                        return Err(KLogError::InvalidFormat(
+                            "Append idempotency context is inconsistent".into(),
+                        ));
+                    }
+                };
+                let existing = match dedup_key.as_deref() {
+                    Some(key) => {
                         self.state_store
-                            .lookup_recent_request_id(id, meta.dedup_clock_ms)
+                            .lookup_recent_request_id(key, meta.dedup_clock_ms)
                             .await?
                     }
                     None => None,
                 };
-                if let Some(id) = existing {
-                    KLogResponse::AppendOk { id }
+                if let Some(record) = existing {
+                    if record.fingerprint == idempotency.as_ref().unwrap().fingerprint {
+                        KLogResponse::AppendOk { id: record.log_id }
+                    } else {
+                        KLogResponse::IdempotencyConflict {
+                            request_id: item.request_id.unwrap(),
+                        }
+                    }
                 } else {
-                    update.request_dedup =
-                        normalize_request_id(item.request_id.as_deref()).map(|id| {
-                            (
-                                id.to_string(),
-                                KLogRequestDedup {
-                                    log_id: item.id,
-                                    seen_at_ms: meta.dedup_clock_ms,
-                                },
-                            )
-                        });
+                    update.request_dedup = dedup_key.map(|key| {
+                        (
+                            key,
+                            KLogRequestDedup {
+                                log_id: item.id,
+                                seen_at_ms: meta.dedup_clock_ms,
+                                fingerprint: idempotency.as_ref().unwrap().fingerprint,
+                            },
+                        )
+                    });
                     let id = item.id;
                     update.append = Some(item);
                     KLogResponse::AppendOk { id }
                 }
             }
+
             EntryPayload::Normal(KLogRequest::PutMeta {
                 mut item,
                 expected_revision,
@@ -200,13 +218,14 @@ impl KLogStateStoreManager {
                         current_revision != Some(*expected)
                     }
                 }) {
-                    KLogResponse::MetaPutConflict {
+                    KLogResponse::MetaConflict {
                         key: item.key,
                         expected_revision: expected,
                         current_revision,
                     }
                 } else {
-                    item.revision = current_revision.unwrap_or(0).saturating_add(1);
+                    meta.meta_revision = next_meta_revision(meta.meta_revision)?;
+                    item.revision = meta.meta_revision;
                     let result = KLogResponse::MetaPutOk {
                         key: item.key.clone(),
                         revision: item.revision,
@@ -215,13 +234,30 @@ impl KLogStateStoreManager {
                     result
                 }
             }
-            EntryPayload::Normal(KLogRequest::DeleteMeta { key }) => {
+            EntryPayload::Normal(KLogRequest::DeleteMeta {
+                key,
+                expected_revision,
+            }) => {
                 let prev_meta = self.state_store.get_meta(&key).await?;
-                update.delete_meta = Some(key.clone());
-                KLogResponse::MetaDeleteOk {
-                    key,
-                    existed: prev_meta.is_some(),
-                    prev_meta,
+                let current_revision = prev_meta.as_ref().map(|item| item.revision);
+                if let Some(expected) =
+                    expected_revision.filter(|expected| current_revision.unwrap_or(0) != *expected)
+                {
+                    KLogResponse::MetaConflict {
+                        key,
+                        expected_revision: expected,
+                        current_revision,
+                    }
+                } else {
+                    if prev_meta.is_some() {
+                        meta.meta_revision = next_meta_revision(meta.meta_revision)?;
+                        update.delete_meta = Some(key.clone());
+                    }
+                    KLogResponse::MetaDeleteOk {
+                        key,
+                        existed: prev_meta.is_some(),
+                        prev_meta,
+                    }
                 }
             }
         };
@@ -259,34 +295,6 @@ impl KLogStateStoreManager {
         item
     }
 
-    pub async fn find_recent_request_id(&self, request_id: &str) -> KResult<Option<u64>> {
-        match normalize_request_id(Some(request_id)) {
-            Some(id) => {
-                self.state_store
-                    .lookup_recent_request_id(id, now_millis())
-                    .await
-            }
-            None => Ok(None),
-        }
-    }
-
-    pub async fn append_prepared_entry(&self, item: KLogEntry) -> KResult<u64> {
-        let _guard = self.mutation.lock().await;
-        if let Some(request_id) = normalize_request_id(item.request_id.as_deref())
-            && let Some(id) = self
-                .state_store
-                .lookup_recent_request_id(request_id, now_millis())
-                .await?
-        {
-            return Ok(id);
-        }
-        let id = item.id;
-        self.state_store.append(vec![item]).await?;
-        self.next_log_id
-            .fetch_max(id.saturating_add(1), Ordering::SeqCst);
-        Ok(id)
-    }
-
     pub async fn build_snapshot(&self) -> KResult<KLogStateSnapshot> {
         let _guard = self.mutation.lock().await;
         self.state_store.build_snapshot().await
@@ -306,38 +314,7 @@ impl KLogStateStoreManager {
     pub async fn query_entries(&self, query: KLogQuery) -> KResult<Vec<KLogEntry>> {
         self.state_store.query(query).await
     }
-    pub async fn put_meta_entry(&self, item: KLogMetaEntry) -> KResult<KLogMetaEntry> {
-        let _guard = self.mutation.lock().await;
-        self.state_store.put_meta(item).await
-    }
-    pub async fn put_meta_entry_with_expected_revision(
-        &self,
-        item: KLogMetaEntry,
-        expected_revision: Option<u64>,
-    ) -> KResult<KLogMetaPutResult> {
-        let _guard = self.mutation.lock().await;
-        if let Some(expected) = expected_revision {
-            let current = self.state_store.get_meta(&item.key).await?;
-            let revision = current.as_ref().map(|v| v.revision);
-            if if expected == 0 {
-                current.is_some()
-            } else {
-                revision != Some(expected)
-            } {
-                return Ok(KLogMetaPutResult::VersionConflict {
-                    expected_revision: expected,
-                    current_revision: revision,
-                });
-            }
-        }
-        Ok(KLogMetaPutResult::Stored(
-            self.state_store.put_meta(item).await?,
-        ))
-    }
-    pub async fn delete_meta_key(&self, key: &str) -> KResult<Option<KLogMetaEntry>> {
-        let _guard = self.mutation.lock().await;
-        self.state_store.delete_meta(key).await
-    }
+
     pub async fn get_meta_entry(&self, key: &str) -> KResult<Option<KLogMetaEntry>> {
         self.state_store.get_meta(key).await
     }
@@ -346,8 +323,34 @@ impl KLogStateStoreManager {
         prefix: Option<&str>,
         limit: usize,
     ) -> KResult<Vec<KLogMetaEntry>> {
-        self.state_store.list_meta(prefix, limit).await
+        self.state_store.list_meta(prefix, None, limit).await
     }
+    pub async fn query_meta_page(
+        &self,
+        key: Option<&str>,
+        prefix: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+        expected_revision: Option<u64>,
+    ) -> KResult<KLogMetaPage> {
+        let _guard = self.mutation.lock().await;
+        let revision = self
+            .state_store
+            .load_state_machine_meta()
+            .await?
+            .unwrap_or_default()
+            .meta_revision;
+        if expected_revision.is_some_and(|expected| expected != revision) {
+            return Ok(KLogMetaPage::Stale { revision });
+        }
+        let items = if let Some(key) = key {
+            self.state_store.get_meta(key).await?.into_iter().collect()
+        } else {
+            self.state_store.list_meta(prefix, after, limit).await?
+        };
+        Ok(KLogMetaPage::Page { items, revision })
+    }
+
     pub async fn install_snapshot(&self, snapshot: KLogStateSnapshot) -> KResult<()> {
         self.install_state_snapshot(snapshot, None).await
     }
@@ -379,11 +382,21 @@ pub(crate) fn normalize_request_id(id: Option<&str>) -> Option<&str> {
     id.map(str::trim).filter(|s| !s.is_empty())
 }
 
-pub(crate) fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+fn next_meta_revision(current: u64) -> KResult<u64> {
+    current
+        .checked_add(1)
+        .ok_or_else(|| KLogError::InvalidFormat("Meta revision exhausted".into()))
+}
+
+#[derive(Debug)]
+pub enum KLogMetaPage {
+    Page {
+        items: Vec<KLogMetaEntry>,
+        revision: u64,
+    },
+    Stale {
+        revision: u64,
+    },
 }
 
 pub(crate) fn validate_snapshot_meta(

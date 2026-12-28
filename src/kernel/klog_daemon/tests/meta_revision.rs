@@ -119,6 +119,7 @@ async fn test_three_node_meta_revision_optional_cas_via_client() -> Result<(), S
 
         let queried = leader_client
             .query_meta(KLogMetaQueryRequest {
+                cursor: None,
                 key: Some(key.clone()),
                 prefix: None,
                 limit: Some(1),
@@ -210,6 +211,7 @@ async fn test_three_node_meta_revision_kept_after_leader_failover() -> Result<()
         let after_failover_client = client_for_rpc_port(new_leader_rpc_port, 9012);
         let queried = after_failover_client
             .query_meta(KLogMetaQueryRequest {
+                cursor: None,
                 key: Some(key.clone()),
                 prefix: None,
                 limit: Some(1),

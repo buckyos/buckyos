@@ -96,6 +96,7 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
                     last_applied_log_id: meta.last_log_id,
                     last_membership: meta.last_membership.clone(),
                     dedup_clock_ms: 0,
+                    meta_revision: 0,
                 }),
             )
             .await

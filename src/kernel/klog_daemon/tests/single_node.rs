@@ -139,8 +139,8 @@ async fn test_single_node_request_id_dedup_survives_process_restart() -> Result<
         let retry = append_log_with_request_id(
             &client,
             rpc_port,
-            "restart-dedup-message-retry",
-            Some(901),
+            "restart-dedup-message",
+            Some(900),
             Some(1),
             Some(request_id.as_str()),
         )

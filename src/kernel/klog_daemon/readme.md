@@ -1,6 +1,6 @@
 # klog_daemon Gateway Deployment Notes
 
-当前模块尚未随系统安装。feature/klog 使用内部协议与持久格式 2，拒绝旧实验数据；同一集群节点需使用同一版本。对外 JSON-RPC 参数未变，原子写入、去重与快照恢复约束见 [klog](../klog/readme.md) 和 [持久状态设计](../../../design/klog/durable-state.md)。
+当前模块尚未随系统安装。feature/klog 使用内部协议与持久格式 3，拒绝旧实验数据；同一集群节点需使用同一版本。meta delete 增加可选 CAS 参数，meta query 增加 cursor 并返回集合版本与 next_cursor；append 按认证 DID 隔离幂等键并拒绝内容冲突，详见 [API 契约](../../../design/klog/api-contracts.md)。原子写入、去重与快照恢复约束见 [klog](../klog/readme.md) 和 [持久状态设计](../../../design/klog/durable-state.md)。
 
 身份目录和配置要求见 [控制面设计](../../../design/klog/control-plane.md)。peer 客户端当前使用 HTTP，跨机器需安全隧道或本地代理保护整个链路；仅把远端 gateway 配成 HTTPS 并不能保护当前 peer 请求。
 

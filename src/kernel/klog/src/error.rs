@@ -9,6 +9,8 @@ pub enum KLogErrorCode {
     NotLeader,
     LeaderUnavailable,
     VersionConflict,
+    IdempotencyConflict,
+    CursorStale,
     ConfigChangeInProgress,
     PayloadTooLarge,
     Timeout,

@@ -33,20 +33,22 @@ fn put(index: u64, value: &str, expected_revision: Option<u64>) -> Entry<KTypeCo
 }
 
 fn append(index: u64, id: u64, request_id: &str, accepted_at_ms: u64) -> Entry<KTypeConfig> {
+    let item = KLogEntry {
+        id,
+        timestamp: u64::MAX,
+        node_id: 1,
+        request_id: Some(request_id.into()),
+        level: Default::default(),
+        source: None,
+        attrs: Default::default(),
+        message: "message".into(),
+    };
     entry(
         index,
         EntryPayload::Normal(KLogRequest::AppendLog {
+            idempotency: super::common::append_context(&item),
+            item,
             accepted_at_ms,
-            item: KLogEntry {
-                id,
-                timestamp: u64::MAX,
-                node_id: 1,
-                request_id: Some(request_id.into()),
-                level: Default::default(),
-                source: None,
-                attrs: Default::default(),
-                message: format!("message-{id}"),
-            },
         }),
     )
 }
@@ -99,7 +101,7 @@ async fn failed_meta_batch_keeps_previous_state_and_restart_applies_once() -> an
             KLogResponse::MetaPutOk { revision: 2, .. }
         ));
         let reply = sm.apply([put(4, "conflict", Some(1))]).await?;
-        assert!(matches!(reply[0], KLogResponse::MetaPutConflict { .. }));
+        assert!(matches!(reply[0], KLogResponse::MetaConflict { .. }));
         assert_eq!(sm.applied_state().await?.0.unwrap().index, 4);
         assert_eq!(manager.get_meta_entry("key").await?.unwrap().revision, 2);
     }
@@ -132,7 +134,13 @@ async fn failed_append_commits_neither_log_dedup_nor_applied_position() -> anyho
                 .await?
                 .is_empty()
         );
-        assert_eq!(store.lookup_recent_request_id("request", 100).await?, None);
+        assert_eq!(
+            store
+                .lookup_recent_request_id(&serde_json::to_string(&("test-origin", "request"))?, 100)
+                .await?
+                .map(|record| record.log_id),
+            None
+        );
         assert_eq!(store.load_next_log_id().await?, Some(1));
         assert_eq!(sm.applied_state().await?.0.unwrap().index, 1);
     }
@@ -142,7 +150,10 @@ async fn failed_append_commits_neither_log_dedup_nor_applied_position() -> anyho
         assert_eq!(manager.peek_next_log_id(), 1);
         sm.apply([append(2, 1, "request", 100)]).await?;
         assert_eq!(
-            store.lookup_recent_request_id("request", 100).await?,
+            store
+                .lookup_recent_request_id(&serde_json::to_string(&("test-origin", "request"))?, 100)
+                .await?
+                .map(|record| record.log_id),
             Some(1)
         );
         assert_eq!(store.load_next_log_id().await?, Some(2));
@@ -163,7 +174,10 @@ async fn failed_delete_and_dedup_read_do_not_advance_state() -> anyhow::Result<(
     assert!(
         sm.apply([entry(
             2,
-            EntryPayload::Normal(KLogRequest::DeleteMeta { key: "key".into() })
+            EntryPayload::Normal(KLogRequest::DeleteMeta {
+                key: "key".into(),
+                expected_revision: None
+            })
         )])
         .await
         .is_err()
@@ -198,11 +212,20 @@ async fn dedup_replay_uses_replicated_clock_and_reads_never_expire_state() -> an
         let (mut sm, _) = machine(Box::new(store.clone()), &root).await?;
         sm.apply([initial.clone()]).await?;
         assert_eq!(
-            store.lookup_recent_request_id("request", u64::MAX).await?,
+            store
+                .lookup_recent_request_id(
+                    &serde_json::to_string(&("test-origin", "request"))?,
+                    u64::MAX
+                )
+                .await?
+                .map(|record| record.log_id),
             None
         );
         assert_eq!(
-            store.lookup_recent_request_id("request", 100).await?,
+            store
+                .lookup_recent_request_id(&serde_json::to_string(&("test-origin", "request"))?, 100)
+                .await?
+                .map(|record| record.log_id),
             Some(1)
         );
     }
@@ -332,17 +355,16 @@ impl KLogStateStore for GatedStore {
     async fn query(&self, v: KLogQuery) -> KResult<Vec<KLogEntry>> {
         self.inner.query(v).await
     }
-    async fn put_meta(&self, v: KLogMetaEntry) -> KResult<KLogMetaEntry> {
-        self.inner.put_meta(v).await
-    }
-    async fn delete_meta(&self, k: &str) -> KResult<Option<KLogMetaEntry>> {
-        self.inner.delete_meta(k).await
-    }
     async fn get_meta(&self, k: &str) -> KResult<Option<KLogMetaEntry>> {
         self.inner.get_meta(k).await
     }
-    async fn list_meta(&self, p: Option<&str>, n: usize) -> KResult<Vec<KLogMetaEntry>> {
-        self.inner.list_meta(p, n).await
+    async fn list_meta(
+        &self,
+        p: Option<&str>,
+        after: Option<&str>,
+        n: usize,
+    ) -> KResult<Vec<KLogMetaEntry>> {
+        self.inner.list_meta(p, after, n).await
     }
     async fn build_snapshot(&self) -> KResult<KLogStateSnapshot> {
         self.entered.notify_one();
@@ -368,7 +390,7 @@ impl KLogStateStore for GatedStore {
     async fn save_state_machine_meta(&self, v: KLogStateMachineMeta) -> KResult<()> {
         self.inner.save_state_machine_meta(v).await
     }
-    async fn lookup_recent_request_id(&self, k: &str, n: u64) -> KResult<Option<u64>> {
+    async fn lookup_recent_request_id(&self, k: &str, n: u64) -> KResult<Option<KLogRequestDedup>> {
         self.inner.lookup_recent_request_id(k, n).await
     }
 }
@@ -517,7 +539,7 @@ async fn mismatched_snapshot_metadata_is_rejected_without_state_changes() -> any
 
 #[test]
 fn rocksdb_rejects_missing_and_unknown_schema_without_clearing_data() -> anyhow::Result<()> {
-    for version in [None, Some(1_u64), Some(3_u64)] {
+    for version in [None, Some(1_u64), Some(2_u64), Some(4_u64)] {
         let root = unique_test_path("schema_rejection");
         drop(rocks(&root, RocksDbSnapshotMode::Enumerate)?);
         {

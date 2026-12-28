@@ -53,17 +53,7 @@ impl KLogStateStore for MemoryStateStore {
 
     async fn append(&self, entries: Vec<KLogEntry>) -> KResult<()> {
         let mut state = self.data.lock().await;
-        let now = now_millis();
         for entry in entries {
-            if let Some(key) = normalize_request_id(entry.request_id.as_deref()) {
-                state.request_dedup.insert(
-                    key.to_string(),
-                    KLogRequestDedup {
-                        log_id: entry.id,
-                        seen_at_ms: now,
-                    },
-                );
-            }
             state.next_log_id = state.next_log_id.max(entry.id.saturating_add(1));
             state.entries.retain(|existing| existing.id != entry.id);
             state.entries.push(entry);
@@ -133,27 +123,6 @@ impl KLogStateStore for MemoryStateStore {
         Ok(entries)
     }
 
-    async fn put_meta(&self, mut item: KLogMetaEntry) -> KResult<KLogMetaEntry> {
-        let mut state = self.data.lock().await;
-        item.revision = state
-            .meta_entries
-            .iter()
-            .find(|entry| entry.key == item.key)
-            .map(|entry| entry.revision)
-            .unwrap_or(0)
-            .saturating_add(1);
-        state.meta_entries.retain(|entry| entry.key != item.key);
-        state.meta_entries.push(item.clone());
-        Ok(item)
-    }
-    async fn delete_meta(&self, key: &str) -> KResult<Option<KLogMetaEntry>> {
-        let mut state = self.data.lock().await;
-        Ok(state
-            .meta_entries
-            .iter()
-            .position(|item| item.key == key)
-            .map(|index| state.meta_entries.remove(index)))
-    }
     async fn get_meta(&self, key: &str) -> KResult<Option<KLogMetaEntry>> {
         Ok(self
             .data
@@ -164,13 +133,21 @@ impl KLogStateStore for MemoryStateStore {
             .find(|item| item.key == key)
             .cloned())
     }
-    async fn list_meta(&self, prefix: Option<&str>, limit: usize) -> KResult<Vec<KLogMetaEntry>> {
+    async fn list_meta(
+        &self,
+        prefix: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> KResult<Vec<KLogMetaEntry>> {
         let state = self.data.lock().await;
         let prefix = prefix.map(str::trim).filter(|s| !s.is_empty());
         let mut items: Vec<_> = state
             .meta_entries
             .iter()
-            .filter(|item| prefix.is_none_or(|p| item.key.starts_with(p)))
+            .filter(|item| {
+                prefix.is_none_or(|p| item.key.starts_with(p))
+                    && after.is_none_or(|key| item.key.as_str() > key)
+            })
             .cloned()
             .collect();
         items.sort_by(|a, b| a.key.cmp(&b.key));
@@ -221,12 +198,12 @@ impl KLogStateStore for MemoryStateStore {
         &self,
         request_id: &str,
         now_ms: u64,
-    ) -> KResult<Option<u64>> {
+    ) -> KResult<Option<KLogRequestDedup>> {
         let state = self.data.lock().await;
         Ok(state
             .request_dedup
             .get(request_id.trim())
             .filter(|record| now_ms.saturating_sub(record.seen_at_ms) <= REQUEST_DEDUP_WINDOW_MS)
-            .map(|record| record.log_id))
+            .cloned())
     }
 }

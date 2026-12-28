@@ -1,5 +1,5 @@
 use super::request::{
-    KLogAdminRequestType, KLogAppendRequest, KLogClusterStateResponse, KLogDataRequestType,
+    KLogAdminRequestType, KLogClusterStateResponse, KLogDataRequestType, KLogForwardAppendRequest,
     KLogMetaDeleteRequest, KLogMetaPutRequest, KLogMetaQueryRequest, KLogQueryRequest, RaftRequest,
     RaftRequestType, RaftResponse,
 };
@@ -658,7 +658,8 @@ impl KNetworkServer {
     async fn handle_data_append_request(
         State(state): State<KNetworkServerState>,
         headers: HeaderMap,
-        Json(req): Json<KLogAppendRequest>,
+        axum::Extension(principal): axum::Extension<KLogPrincipal>,
+        Json(req): Json<KLogForwardAppendRequest>,
     ) -> Response {
         let Some(write_service) = state.write_service.as_ref() else {
             let msg = "KNetworkServer data append rejected: state store manager is not configured"
@@ -667,7 +668,18 @@ impl KNetworkServer {
             return Self::error_response(StatusCode::INTERNAL_SERVER_ERROR, msg);
         };
 
-        match write_service.append(&headers, req).await {
+        let origin = req.origin_did.as_deref().unwrap_or(&principal.did);
+        if !state
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.may_write(origin))
+        {
+            return Self::error_response(
+                StatusCode::FORBIDDEN,
+                "Forwarded origin lacks write permission".into(),
+            );
+        }
+        match write_service.append(&headers, req.request, origin).await {
             Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
             Err(err) => Self::service_error_response(err),
         }

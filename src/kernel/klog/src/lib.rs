@@ -66,10 +66,23 @@ pub struct KLogMetaEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KLogIdempotency {
+    pub scope: String,
+    pub fingerprint: [u8; 32],
+}
+
+impl KLogIdempotency {
+    pub fn key(&self, request_id: &str) -> String {
+        serde_json::to_string(&(&self.scope, request_id)).expect("serialize idempotency key")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum KLogRequest {
     AppendLog {
         item: KLogEntry,
         accepted_at_ms: u64,
+        idempotency: Option<KLogIdempotency>,
     },
     PutMeta {
         item: KLogMetaEntry,
@@ -77,6 +90,7 @@ pub enum KLogRequest {
     },
     DeleteMeta {
         key: String,
+        expected_revision: Option<u64>,
     },
 }
 
@@ -87,11 +101,14 @@ pub enum KLogResponse {
     AppendOk {
         id: u64,
     },
+    IdempotencyConflict {
+        request_id: String,
+    },
     MetaPutOk {
         key: String,
         revision: u64,
     },
-    MetaPutConflict {
+    MetaConflict {
         key: String,
         expected_revision: u64,
         current_revision: Option<u64>,

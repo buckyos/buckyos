@@ -1,6 +1,6 @@
 use super::request::{
-    KLOG_FORWARD_HOPS_HEADER, KLOG_FORWARDED_BY_HEADER, KLOG_TRACE_ID_HEADER, KLogAppendRequest,
-    KLogAppendResponse, KLogDataRequestType, KLogMetaDeleteRequest, KLogMetaDeleteResponse,
+    KLOG_FORWARD_HOPS_HEADER, KLOG_FORWARDED_BY_HEADER, KLOG_TRACE_ID_HEADER, KLogAppendResponse,
+    KLogDataRequestType, KLogForwardAppendRequest, KLogMetaDeleteRequest, KLogMetaDeleteResponse,
     KLogMetaPutRequest, KLogMetaPutResponse, KLogMetaQueryRequest, KLogMetaQueryResponse,
     KLogQueryRequest, KLogQueryResponse, RaftRequest, RaftResponse,
 };
@@ -98,7 +98,7 @@ impl KDataClient {
     pub async fn append_to_node(
         &self,
         target: &KNode,
-        req: &KLogAppendRequest,
+        req: &KLogForwardAppendRequest,
         forward_hops: u32,
         forwarded_by: KNodeId,
         trace_id: &str,

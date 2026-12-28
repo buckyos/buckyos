@@ -1,3 +1,4 @@
+mod api_contracts;
 mod common;
 mod log_storage;
 mod network;

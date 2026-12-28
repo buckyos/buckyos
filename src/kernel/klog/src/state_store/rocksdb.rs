@@ -26,10 +26,10 @@ const CF_LOGS: &str = "logs";
 const CF_META: &str = "meta";
 const CF_INDEX_LEVEL: &str = "idx_level";
 const CF_INDEX_SOURCE: &str = "idx_source";
-const CHECKPOINT_SNAPSHOT_MAGIC: &str = "klog-rdb-checkpoint-v2";
-const CHECKPOINT_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_CP2";
-const BACKUP_ENGINE_SNAPSHOT_MAGIC: &str = "klog-rdb-backup-v2";
-const BACKUP_ENGINE_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_BK2";
+const CHECKPOINT_SNAPSHOT_MAGIC: &str = "klog-rdb-checkpoint-v3";
+const CHECKPOINT_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_CP3";
+const BACKUP_ENGINE_SNAPSHOT_MAGIC: &str = "klog-rdb-backup-v3";
+const BACKUP_ENGINE_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_BK3";
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
 type RequestDedupMeta = KLogRequestDedup;
@@ -213,13 +213,6 @@ fn decode_meta_entry(raw: &[u8]) -> KResult<KLogMetaEntry> {
         bincode::serde::decode_from_slice(raw, bincode::config::legacy())
             .map_err(|e| klog_err_with_context("Failed to decode rocksdb data meta entry", e))?;
     Ok(item)
-}
-
-fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 fn unique_temp_dir(prefix: &str) -> PathBuf {
@@ -1839,12 +1832,6 @@ impl KLogStateStore for RocksDbStateStore {
             error!("{}", msg);
             klog_err(msg)
         })?;
-        let meta_cf = self.db.cf_handle(CF_META).ok_or_else(|| {
-            let msg = format!("Missing column family '{}'", CF_META);
-            error!("{}", msg);
-            klog_err(msg)
-        })?;
-        let now_ms = now_millis();
         let mut batch = WriteBatch::default();
         for entry in entries {
             let key = entry_key(entry.id);
@@ -1856,18 +1843,6 @@ impl KLogStateStore for RocksDbStateStore {
             batch.put_cf(&idx_level_cf, level_index_key(entry.level, entry.id), []);
             if let Some(source) = normalize_source(entry.source.as_deref()) {
                 batch.put_cf(&idx_source_cf, source_index_key(source, entry.id), []);
-            }
-            if let Some(request_id) = normalize_request_id(entry.request_id.as_deref()) {
-                let dedup_key = request_dedup_meta_key(request_id);
-                let dedup_value = bincode::serde::encode_to_vec(
-                    &RequestDedupMeta {
-                        log_id: entry.id,
-                        seen_at_ms: now_ms,
-                    },
-                    bincode::config::legacy(),
-                )
-                .map_err(|e| klog_err_with_context("Failed to encode request dedup index", e))?;
-                batch.put_cf(&meta_cf, dedup_key, dedup_value);
             }
         }
 
@@ -2206,61 +2181,6 @@ impl KLogStateStore for RocksDbStateStore {
         Ok(out)
     }
 
-    async fn put_meta(&self, item: KLogMetaEntry) -> KResult<KLogMetaEntry> {
-        let meta_cf = self.db.cf_handle(CF_META).ok_or_else(|| {
-            let msg = format!("Missing column family '{}'", CF_META);
-            error!("{}", msg);
-            klog_err(msg)
-        })?;
-        let meta_key = data_meta_key(item.key.as_str());
-        let prev = self
-            .db
-            .get_cf(&meta_cf, meta_key.as_slice())
-            .map_err(|e| klog_err_with_context("Failed to read rocksdb data meta entry", e))?;
-        let next_revision = match prev {
-            Some(raw) => decode_meta_entry(raw.as_ref())?.revision.saturating_add(1),
-            None => 1,
-        };
-
-        let mut stored = item;
-        stored.revision = next_revision;
-
-        let encoded = bincode::serde::encode_to_vec(&stored, bincode::config::legacy())
-            .map_err(|e| klog_err_with_context("Failed to encode rocksdb data meta entry", e))?;
-        let write_opts = self.write_options();
-        self.db
-            .put_cf_opt(&meta_cf, meta_key, encoded, &write_opts)
-            .map_err(|e| klog_err_with_context("Failed to persist rocksdb data meta entry", e))?;
-        Ok(stored)
-    }
-
-    async fn delete_meta(&self, key: &str) -> KResult<Option<KLogMetaEntry>> {
-        let key = key.trim();
-        if key.is_empty() {
-            return Ok(None);
-        }
-
-        let meta_cf = self.db.cf_handle(CF_META).ok_or_else(|| {
-            let msg = format!("Missing column family '{}'", CF_META);
-            error!("{}", msg);
-            klog_err(msg)
-        })?;
-        let meta_key = data_meta_key(key);
-        let Some(raw) = self
-            .db
-            .get_cf(&meta_cf, meta_key.as_slice())
-            .map_err(|e| klog_err_with_context("Failed to read rocksdb data meta entry", e))?
-        else {
-            return Ok(None);
-        };
-        let prev_meta = decode_meta_entry(raw.as_ref())?;
-        let write_opts = self.write_options();
-        self.db
-            .delete_cf_opt(&meta_cf, meta_key.as_slice(), &write_opts)
-            .map_err(|e| klog_err_with_context("Failed to delete rocksdb data meta entry", e))?;
-        Ok(Some(prev_meta))
-    }
-
     async fn get_meta(&self, key: &str) -> KResult<Option<KLogMetaEntry>> {
         let key = key.trim();
         if key.is_empty() {
@@ -2284,7 +2204,12 @@ impl KLogStateStore for RocksDbStateStore {
         Ok(Some(item))
     }
 
-    async fn list_meta(&self, prefix: Option<&str>, limit: usize) -> KResult<Vec<KLogMetaEntry>> {
+    async fn list_meta(
+        &self,
+        prefix: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> KResult<Vec<KLogMetaEntry>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -2295,7 +2220,8 @@ impl KLogStateStore for RocksDbStateStore {
             klog_err(msg)
         })?;
         let normalized_prefix = prefix.map(str::trim).filter(|v| !v.is_empty());
-        let seek_key = normalized_prefix
+        let seek_key = after
+            .or(normalized_prefix)
             .map(data_meta_key)
             .unwrap_or_else(|| KEY_DATA_META_PREFIX.to_vec());
 
@@ -2316,6 +2242,9 @@ impl KLogStateStore for RocksDbStateStore {
             if let Some(prefix) = normalized_prefix
                 && !key.starts_with(prefix)
             {
+                break;
+            }
+            if after.is_some_and(|after| key <= after) {
                 continue;
             }
             let item = decode_meta_entry(v.as_ref())?;
@@ -2395,7 +2324,7 @@ impl KLogStateStore for RocksDbStateStore {
         &self,
         request_id: &str,
         now_ms: u64,
-    ) -> KResult<Option<u64>> {
+    ) -> KResult<Option<KLogRequestDedup>> {
         #[cfg(test)]
         if self.fail_dedup_read.swap(false, Ordering::SeqCst) {
             return Err(klog_err("Injected dedup read failure"));
@@ -2425,6 +2354,6 @@ impl KLogStateStore for RocksDbStateStore {
             return Ok(None);
         }
 
-        Ok(Some(record.log_id))
+        Ok(Some(record))
     }
 }

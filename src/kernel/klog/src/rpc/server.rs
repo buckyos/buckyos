@@ -312,6 +312,7 @@ impl KRpcServer {
     async fn handle_data_append_request(
         State(state): State<KRpcServerState>,
         headers: HeaderMap,
+        axum::Extension(principal): axum::Extension<crate::auth::KLogPrincipal>,
         Json(req): Json<KLogAppendRequest>,
     ) -> Response {
         let trace_id = normalize_trace_id(
@@ -320,7 +321,11 @@ impl KRpcServer {
                 .and_then(|v| v.to_str().ok()),
         );
         let headers = Self::inject_trace_id_header(headers, &trace_id);
-        match state.write_service.append(&headers, req).await {
+        match state
+            .write_service
+            .append(&headers, req, &principal.did)
+            .await
+        {
             Ok(resp) => {
                 Self::with_trace_id((StatusCode::OK, Json(resp)).into_response(), &trace_id)
             }
@@ -407,6 +412,7 @@ impl KRpcServer {
     async fn handle_json_rpc_request(
         State(state): State<KRpcServerState>,
         headers: HeaderMap,
+        axum::Extension(principal): axum::Extension<crate::auth::KLogPrincipal>,
         Json(request): Json<KLogJsonRpcRequest>,
     ) -> Response {
         let req_id = request.id;
@@ -462,7 +468,11 @@ impl KRpcServer {
                     }
                 };
 
-                match state.write_service.append(&headers, params).await {
+                match state
+                    .write_service
+                    .append(&headers, params, &principal.did)
+                    .await
+                {
                     Ok(result) => Self::with_trace_id(
                         (
                             StatusCode::OK,

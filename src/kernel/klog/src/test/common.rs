@@ -278,3 +278,69 @@ pub(crate) fn decode_entry_ids(snapshot: &KLogStateSnapshot) -> anyhow::Result<V
         bincode::serde::decode_from_slice(&snapshot.data, bincode::config::legacy())?;
     Ok(snapshot_data.entries.into_iter().map(|e| e.id).collect())
 }
+
+pub(crate) fn append_context(item: &KLogEntry) -> Option<crate::KLogIdempotency> {
+    crate::network::KLogAppendRequest {
+        message: item.message.clone(),
+        timestamp: Some(item.timestamp),
+        node_id: Some(item.node_id),
+        level: Some(item.level),
+        source: item.source.clone(),
+        attrs: Some(item.attrs.clone()),
+        request_id: item.request_id.clone(),
+    }
+    .idempotency("test-origin")
+}
+
+pub(crate) trait TestManagerWrites {
+    async fn append_prepared_entry(&self, item: KLogEntry) -> anyhow::Result<u64>;
+    async fn put_meta_entry(
+        &self,
+        item: crate::KLogMetaEntry,
+    ) -> anyhow::Result<crate::KLogMetaEntry>;
+}
+
+impl TestManagerWrites for KLogStateStoreManager {
+    async fn append_prepared_entry(&self, item: KLogEntry) -> anyhow::Result<u64> {
+        let index = self
+            .load_state_machine_meta()
+            .await?
+            .and_then(|meta| meta.last_applied_log_id)
+            .map_or(1, |log| log.index + 1);
+        let result = self
+            .apply_entry(Entry {
+                log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
+                payload: EntryPayload::Normal(crate::KLogRequest::AppendLog {
+                    idempotency: append_context(&item),
+                    item,
+                    accepted_at_ms: 1000,
+                }),
+            })
+            .await?;
+        match result {
+            crate::KLogResponse::AppendOk { id } => Ok(id),
+            other => anyhow::bail!("Unexpected append result: {other:?}"),
+        }
+    }
+
+    async fn put_meta_entry(
+        &self,
+        item: crate::KLogMetaEntry,
+    ) -> anyhow::Result<crate::KLogMetaEntry> {
+        let key = item.key.clone();
+        let index = self
+            .load_state_machine_meta()
+            .await?
+            .and_then(|meta| meta.last_applied_log_id)
+            .map_or(1, |log| log.index + 1);
+        self.apply_entry(Entry {
+            log_id: LogId::new(CommittedLeaderId::new(1, 1), index),
+            payload: EntryPayload::Normal(crate::KLogRequest::PutMeta {
+                item,
+                expected_revision: None,
+            }),
+        })
+        .await?;
+        Ok(self.get_meta_entry(&key).await?.unwrap())
+    }
+}

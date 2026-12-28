@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const NETWORK_MAGIC: &[u8; 8] = b"KLOGRPC1";
-const NETWORK_VERSION: u16 = 2;
+const NETWORK_VERSION: u16 = 3;
 const NETWORK_CODEC_BINCODE_LEGACY: u8 = 1;
 const NETWORK_HEADER_LEN: usize = 8 + 2 + 1 + 1 + 1 + 4;
 pub const KLOG_FORWARD_HOPS_HEADER: &str = "x-klog-forward-hops";
@@ -120,6 +120,37 @@ pub struct KLogAppendRequest {
     pub request_id: Option<String>,
 }
 
+impl KLogAppendRequest {
+    pub(crate) fn idempotency(&self, scope: &str) -> Option<crate::KLogIdempotency> {
+        use sha2::{Digest, Sha256};
+        self.request_id.as_ref()?;
+        let canonical = serde_json::to_vec(&(
+            "klog-append-v3",
+            &self.message,
+            self.timestamp,
+            self.node_id,
+            self.level.unwrap_or_default(),
+            self.source
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty()),
+            self.attrs.clone().unwrap_or_default(),
+        ))
+        .expect("serialize append content");
+        Some(crate::KLogIdempotency {
+            scope: scope.to_owned(),
+            fingerprint: Sha256::digest(canonical).into(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KLogForwardAppendRequest {
+    #[serde(flatten)]
+    pub request: KLogAppendRequest,
+    pub origin_did: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KLogAppendResponse {
     pub id: u64,
@@ -165,6 +196,7 @@ pub struct KLogMetaPutResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KLogMetaDeleteRequest {
     pub key: String,
+    pub expected_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -176,6 +208,7 @@ pub struct KLogMetaDeleteResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct KLogMetaQueryRequest {
+    pub cursor: Option<String>,
     pub key: Option<String>,
     pub prefix: Option<String>,
     pub limit: Option<usize>,
@@ -185,6 +218,8 @@ pub struct KLogMetaQueryRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KLogMetaQueryResponse {
+    pub next_cursor: Option<String>,
+    pub revision: u64,
     pub items: Vec<KLogMetaEntry>,
 }
 

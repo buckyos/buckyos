@@ -129,6 +129,7 @@ async fn test_three_voter_full_restart_recovers_membership_leader_and_writes() -
         let meta_client_after = rpc_client(leader_rpc_after, 9202);
         let meta_queried = meta_client_after
             .query_meta(KLogMetaQueryRequest {
+                cursor: None,
                 key: Some(meta_key.clone()),
                 prefix: None,
                 limit: Some(1),

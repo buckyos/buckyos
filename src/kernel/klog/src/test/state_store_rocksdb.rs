@@ -1,3 +1,4 @@
+use super::common::TestManagerWrites;
 use super::common::{decode_entry_ids, sample_membership, sample_state_entries, unique_test_path};
 use crate::state_store::{
     KLogQuery, KLogQueryOrder, KLogStateMachineMeta, KLogStateSnapshot, KLogStateStore,
@@ -65,18 +66,15 @@ async fn test_rocksdb_request_id_dedup_persists_after_reopen() -> anyhow::Result
     let reopened = Arc::new(Box::new(reopened) as Box<dyn KLogStateStore>);
     let manager = KLogStateStoreManager::new(reopened).await?;
 
-    let found = manager.find_recent_request_id("rk-dedup-1").await?;
-    assert_eq!(found, Some(first_id));
-
     let retry = manager.prepare_append_entry(KLogEntry {
         id: 0,
-        timestamp: 124,
+        timestamp: 123,
         node_id: 1,
         request_id: Some("rk-dedup-1".to_string()),
         level: Default::default(),
         source: None,
         attrs: Default::default(),
-        message: "retry-write".to_string(),
+        message: "first-write".to_string(),
     });
     let retry_id = manager.append_prepared_entry(retry).await?;
     assert_eq!(retry_id, first_id);
@@ -213,6 +211,7 @@ async fn test_rocksdb_state_store_state_machine_meta_persistence_after_reopen() 
     let membership = openraft::StoredMembership::new(Some(log_id), sample_membership(1));
     let meta = KLogStateMachineMeta {
         dedup_clock_ms: 0,
+        meta_revision: 0,
         last_applied_log_id: Some(log_id),
         last_membership: membership.clone(),
     };

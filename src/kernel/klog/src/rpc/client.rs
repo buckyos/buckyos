@@ -140,7 +140,7 @@ impl KLogClient {
         &self,
         req: KLogAppendRequest,
     ) -> Result<(KLogAppendResponse, KLogCallTrace), KLogClientError> {
-        let req = self.fill_append_defaults(req);
+        let req = self.prepare_append(req);
         self.call_with_trace(KLOG_RPC_METHOD_LOG_APPEND, &req).await
     }
 
@@ -366,17 +366,12 @@ impl KLogClient {
         Ok((resp, KLogCallTrace { trace_id }))
     }
 
-    fn fill_append_defaults(&self, mut req: KLogAppendRequest) -> KLogAppendRequest {
-        let request_id = req
-            .request_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(|v| v.to_string());
-        req.request_id = Some(request_id.unwrap_or_else(|| {
-            let request_node_id = req.node_id.unwrap_or(self.request_node_id);
-            Self::generate_request_id(request_node_id)
-        }));
+    pub fn prepare_append(&self, mut req: KLogAppendRequest) -> KLogAppendRequest {
+        if req.request_id.is_none() {
+            req.request_id = Some(Self::generate_request_id(
+                req.node_id.unwrap_or(self.request_node_id),
+            ));
+        }
         req
     }
 }
@@ -692,6 +687,8 @@ mod tests {
                         let response = KLogJsonRpcResponse::success(
                             request.id,
                             KLogMetaQueryResponse {
+                                next_cursor: None,
+                                revision: 7,
                                 items: vec![crate::KLogMetaEntry {
                                     key: "cluster/config/epoch".to_string(),
                                     value: "42".to_string(),
@@ -751,6 +748,7 @@ mod tests {
 
         let query = client
             .query_meta(KLogMetaQueryRequest {
+                cursor: None,
                 key: Some("cluster/config/epoch".to_string()),
                 prefix: None,
                 limit: None,
@@ -763,6 +761,7 @@ mod tests {
 
         let del = client
             .delete_meta(KLogMetaDeleteRequest {
+                expected_revision: None,
                 key: "cluster/config/epoch".to_string(),
             })
             .await

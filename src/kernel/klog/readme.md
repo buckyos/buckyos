@@ -12,7 +12,7 @@ klog 是 BuckyOS 尚未接入系统的 Raft 日志与 meta 复制库，服务入
 
 ## 格式边界
 
-内部 Raft 网络、持久 envelope、state store 和快照均使用格式 2。klog 未随正式系统发布，本分支不转换旧实验格式。无版本的非空库、旧版或未知版本会报错，服务不会清空旧目录；测试请使用新目录，所有节点使用同一格式版本。
+内部 Raft 网络、持久 envelope、state store 和快照均使用格式 3。klog 未随正式系统发布，本分支不转换旧实验格式。无版本的非空库、旧版或未知版本会报错，服务不会清空旧目录；测试请使用新目录，所有节点使用同一格式版本。
 
 格式与原子性设计见 [持久状态设计](../../../design/klog/durable-state.md)。本分支已增加持久身份、唯一 bootstrap 配置、成员变更前置条件与四类入口的签名认证，见 [控制面设计](../../../design/klog/control-plane.md)。首次正式接入前还需完成 Node Updater reader、系统凭据和信任配置供应、传输保护、去重及日志容量治理。
 
@@ -40,3 +40,20 @@ JWT 绑定请求、集群与接收者，30 秒有效、5 秒时钟容差；防�
 ## 运行健康与认证容量
 
 admin 提供签名保护的 `/klog/admin/health` 和 `/klog/admin/ready`，仅 node/admin 可访问。readiness 包含限时多数派确认；失去多数派时保留进程等待恢复，Raft Fatal 则触发 daemon 非零退出。Raft、转发、管理和业务认证缓存额度独立，容量耗尽返回 429 `OVERLOADED`。配置、状态字段和验证边界见 [运行健康设计](../../../design/klog/runtime-health.md)。
+
+## CAS、幂等与分页
+
+meta put/delete 的 `expected_revision` 缺省为无条件，0 要求 key 不存在，正数要求当前版本相等。成功 put 和实际 delete 原子推进全局版本，删除重建不复用旧版本；CAS 冲突返回 `VERSION_CONFLICT`。
+
+append 的去重作用域为认证 DID，同一 request_id 在五分钟窗口内必须保持规范化内容相同，否则返回 `IDEMPOTENCY_CONFLICT`。缺省 timestamp/node_id 在转发和重试时仍保持缺省，服务端补值不改变幂等身份。首次发送前保存准备好的请求，例如已配置 signer 的 `client` 和业务参数 `request`：
+
+```rust
+let prepared = client.prepare_append(request);
+let first_attempt = client.append_log(prepared.clone()).await;
+```
+
+发生断连、超时或可重试错误后，调用方在退避、确认目标节点与五分钟窗口后，仍使用 `client.append_log(prepared.clone())`。如果要跨进程重试，调用方须持久保存该请求或直接提供稳定业务 request_id。不要再次准备一个缺 ID 的新请求；超时只表示结果未知。CAS/幂等冲突需要业务处理，不直接重发。
+
+meta 列表通过 `next_cursor` 续页，每页返回集合 `revision`。保持 prefix 和 strong_read 不变，将游标原样传回 `cursor`；任何 meta 修改使后续页面返回 `CURSOR_STALE`，此时丢弃已收集页面、重新遍历。日志 append 不使游标失效。没有跨请求 MVCC，也没有永久 exactly-once 承诺。
+
+REST 错误分别为 412（CAS）、409（幂等/游标），且 `retryable=false`。JSON-RPC 保持 HTTP 200 的错误响应，通过 `error.data.error_code` 和 `retryable` 区分。完整边界见 [API 契约](../../../design/klog/api-contracts.md)。

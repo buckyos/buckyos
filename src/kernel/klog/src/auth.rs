@@ -427,6 +427,11 @@ impl KLogAuth {
     pub fn signer(&self) -> KLogSigner {
         self.signer.clone()
     }
+    pub fn may_write(&self, did: &str) -> bool {
+        self.principals.get(did).is_some_and(|(principal, _)| {
+            principal.roles.contains(&KLogRole::Write) || principal.roles.contains(&KLogRole::Node)
+        })
+    }
     pub fn has_node(&self, id: KNodeId) -> bool {
         self.principals.values().any(|(p, _)| p.node_id == Some(id))
     }
