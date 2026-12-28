@@ -204,12 +204,22 @@ const PRINT_HTML = `<!doctype html>
 `
 function aiwsPrintRenderer(): Plugin {
   let outDir = 'dist'
-  // wasm-bindgen's fallback `new URL('<name>_bg.wasm', import.meta.url)` would inline each module a second time: the
-  // renderer always hands init() the inlined module
+  // the fallback `new URL('<name>.wasm', import.meta.url)` of wasm-bindgen and sqlite-wasm would inline each module a
+  // second time: the renderer always hands over the inlined module (init(), `locateFile`). sqlite-wasm's OPFS proxy
+  // script is only started inside a Worker. Left in, each is one source line of up to a megabyte of base64, which some
+  // rolldown versions print whole with their EMPTY_IMPORT_META warning.
   const noWasmFallback: Plugin = {
     name: 'aiws-print-no-wasm-fallback',
     enforce: 'pre',
-    transform(code, id) { return /_wasm\.js$/.test(id) ? code.replace(/new URL\((['"])[\w.-]+_bg\.wasm\1,\s*import\.meta\.url\)/g, 'undefined') : null },
+    transform(code, id) {
+      if (/_wasm\.js$/.test(id)) return code.replace(/new URL\((['"])[\w.-]+_bg\.wasm\1,\s*import\.meta\.url\)/g, 'undefined')
+      if (/\/sqlite-wasm\/dist\/index\.mjs$/.test(id)) {
+        return code
+          .replace(/new URL\((['"])sqlite3\.wasm\1,\s*import\.meta\.url\)\.href/g, 'undefined')
+          .replace(/new URL\((['"])sqlite3-opfs-async-proxy\.js\1,\s*import\.meta\.url\)/g, "new URL('data:,')")
+      }
+      return null
+    },
   }
   // a print loads nothing from the network (the Desktop's web fonts included) and starts no Worker: no wish program,
   // no replica, no importer, no pdf.js — their scripts stay out of the package
