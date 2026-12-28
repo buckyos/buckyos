@@ -28,6 +28,8 @@ if (!write) {
 }
 
 const box = archive(config, run)
+const launch = { at: new Date().toISOString(), source: command(['git', 'rev-parse', 'HEAD']).out.trim(), changed: command(['git', 'status', '--porcelain', '--untracked-files=no']).out.trim().split('\n').filter(Boolean) }
+box.write('launch.json', launch)
 let stop = ''
 if (config.dv_reset?.length) {
   const done = command(config.dv_reset, { timeout: 600_000 })
@@ -40,7 +42,7 @@ for (let i = 0; !stop && !node('./preflight.mjs'); i++) {
 if (!stop && !node('./seed.mjs', '--write')) stop = 'the Issues and pull requests of this run could not be created'
 if (!stop) {
   const env = {
-    ...process.env, AIWS_VIBE_CONFIG: config.path, AIWS_VIBE_RUN: run, BUCKYOS_TEST_ZONE_HOST: config.zone.host, BUCKYOS_TEST_ZONE_ADDRESS: config.zone.address ?? '',
+    ...process.env, AIWS_VIBE_CONFIG: config.path, AIWS_VIBE_RUN: run, AIWS_VIBE_LAUNCH: launch.at, BUCKYOS_TEST_ZONE_HOST: config.zone.host, BUCKYOS_TEST_ZONE_ADDRESS: config.zone.address ?? '',
     BUCKYOS_UI_DV_BASE_URL: 'https://' + config.zone.host, PLAYWRIGHT_JSON_OUTPUT_NAME: box.dir + '/playwright.json',
   }
   for (const spec of ['devices', 'vibe-coding']) {

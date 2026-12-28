@@ -176,7 +176,7 @@ export function acceptance(file: string, workspace = 'state.json') {
 
   test.afterEach(async ({ as }, info) => {
     const code = info.title.split(' ')[0]
-    if (state.workspace_id) keep({ cases: { ...state.cases, [code]: { result: info.status, at: new Date().toISOString(), seconds: Math.round(info.duration / 1000) } } })
+    if (state.workspace_id) keep({ cases: { ...state.cases, [code]: { result: info.status, at: new Date().toISOString(), seconds: Math.round(info.duration / 1000), launch: process.env.AIWS_VIBE_LAUNCH ?? null } } })
     if (!state.workspace_id) return
     const owner = await as('owner')
     const { entities } = await owner.client.ok<{ entities: Json[] }>('doc.outline', { workspace_id: state.workspace_id })
