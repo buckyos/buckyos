@@ -95,7 +95,7 @@
 
 | 位置 | 版本 2 的新写法 | 约束 |
 | --- | --- | --- |
-| `share_operations.input_json` | 保留既有操作字段，增加 `input_version n`、`source_kind text`、`root_id id`、`cap_id text?`、`caption text?`。应用在后台按路径分享时，`cap_id` 记下所用的目录授权，恢复执行前再核对。对象来源的 `source` 为 `{bucket_id,key,version}` 或 `{obj_id}` | 只接受核对过来源和权限的本地标准根。新增 `target_instance id?` 和 `handoff_deadline time?`，新交接必填，其他方式均为空。幂等比较覆盖目标、授权范围、分享策略和内容。恢复准备中的操作若无法重新核验，要求用户重新授权 |
+| `share_operations.input_json` | 保留既有操作字段，增加 `input_version n`、`source_kind text`、`root_id id`、`cap_id text?`、`caption text?`。应用在后台按路径分享时，`cap_id` 记下所用的目录授权，恢复执行前再核对。对象来源的 `source` 为 `{bucket_id,key,version}`、`{obj_id}` 或 `{obj_ids}`（多张图片，`source_kind` 为 `images`）。多张图片的 `result_json` 带 `images`，按顺序记每张的 `{obj_id,name,mime,size}`，交接期间目标应用据此逐张读取 | 只接受核对过来源和权限的本地标准根。新增 `target_instance id?` 和 `handoff_deadline time?`，新交接必填，其他方式均为空。幂等比较覆盖目标、授权范围、分享策略和内容。恢复准备中的操作若无法重新核验，要求用户重新授权 |
 | `shares.source_path` 和新建的 `share_versions.source_path` | 对对象来源记录逻辑标识 `object:<root_id>` | 不参与路径 ACL 或文件路径解析。相同根可对应多条分享。身份、受众、过期时间与访问权始终按单份分享判定 |
 
 交接同时核验 `shares.owner_user_id`、`share_deliveries.target_app` 与新输入中的目标实例。新交接从发起时起最长等待 **24 小时**，`handoff_deadline` 以毫秒表示，沿用旧表的秒级字段时显式换算。超时未回报记为 `unknown`，拒绝迟到回报。交接超时不改变独立分享链接的有效期。

@@ -3,7 +3,7 @@
  * `VITE_MY_CONTENT_USE_MOCK`, `?shareData=mock`). It follows nfs-server's
  * `share.*` contract closely enough for the dialog, My Content and e2e tests:
  * sources containing "big" run as background operations, PDFs and folders go
- * to HomeStation as links, and seeded shares carry 30 days of statistics.
+ * to HomeStation as links, only `cyfile:` objects are pictures, and seeded shares carry 30 days of statistics.
  */
 
 import type {
@@ -53,7 +53,7 @@ function mimeOf(name: string): string | null {
 }
 
 function kindOf(mime: string | null, dir: boolean): ShareInfo['content_kind'] {
-  if (dir) return 'folder'
+  if (dir) return mime === 'image/*' ? 'images' : 'folder'
   const major = mime?.split('/')[0]
   return major === 'image' || major === 'video' || major === 'audio' ? major : 'file'
 }
@@ -67,9 +67,20 @@ interface MockSource {
   mime: string | null
   size: number
   items: number
+  images?: NonNullable<ShareHandoff['images']>
 }
 
 function describe(source: ShareSource): MockSource {
+  if (typeof source !== 'string' && 'obj_ids' in source) {
+    const images = source.obj_ids.map((id, index) => {
+      const image = describe({ obj_id: id })
+      if (image.dir) throw new ShareError('not an image', 'UNSUPPORTED', 'not_an_image', { index })
+      return { obj_id: id, name: `picture-${id.slice(-2)}.png`, mime: image.mime, size: image.size }
+    })
+    if (images.length === 1) return describe({ obj_id: source.obj_ids[0] })
+    const id = `cydir:${hash(source.obj_ids.join()).toString(16)}`
+    return { source: `object:${id}`, path: id, name: images[0].name, dir: true, mime: 'image/*', size: images.reduce((sum, image) => sum + image.size, 0), items: images.length, images }
+  }
   if (typeof source !== 'string') {
     const id = 'obj_id' in source ? source.obj_id : `cydir:${hash(`${source.bucket_id}/${source.key}@${source.version}`).toString(16)}`
     const dir = !id.startsWith('cyfile:')
@@ -88,6 +99,7 @@ const leftOut = (src: MockSource) => (src.dir && !src.source.startsWith('object:
 
 function fit(target: ShareTargetApp, src: MockSource): ShareTargetFit {
   const kind = kindOf(src.mime, src.dir) ?? 'file'
+  if (src.images) return { app: target, mode: 'attachment', reason: null, kind }
   if (src.dir) return { app: target, mode: 'link', reason: 'folder', kind }
   if (target === 'homestation') {
     if (!['image', 'video', 'audio'].includes(kind)) return { app: target, mode: 'link', reason: 'not_media', kind }
@@ -100,6 +112,7 @@ function fit(target: ShareTargetApp, src: MockSource): ShareTargetFit {
 
 interface Record_ {
   info: ShareInfo
+  images?: MockSource['images']
   password?: string
   caption?: string
   audit: ShareDetail['audit']
@@ -179,7 +192,7 @@ export function createMockShareService(): ShareService {
       info.allow_download ??= true
       info.url = `${SHARE_BASE}/s/${randomId('t').slice(2)}${randomId('t').slice(2)}`
     }
-    const rec: Record_ = { info, audit: [audit('create', 1)], series }
+    const rec: Record_ = { info, images: src.images, audit: [audit('create', 1)], series }
     shares.set(id, rec)
     return rec
   }
@@ -218,7 +231,7 @@ export function createMockShareService(): ShareService {
     return {
       share_id: d.share_id, name: d.name ?? d.title, size: d.total_size ?? 0, mime: d.mime, kind: d.content_kind ?? 'file',
       mode: link ? 'link' : 'attachment', open, delivery_state: d.delivery_state ?? 'unknown', deadline: ((d.handoff_at ?? now()) + DAY) * 1000,
-      ...(open ? { obj_id: d.obj_id, title: d.title, caption: delivery.caption ?? null, link_share_id: link?.info.share_id ?? null, url: link?.info.url ?? null } : {}),
+      ...(open ? { obj_id: d.obj_id, ...(delivery.images ? { images: delivery.images } : {}), title: d.title, caption: delivery.caption ?? null, link_share_id: link?.info.share_id ?? null, url: link?.info.url ?? null } : {}),
       launch: { appId: d.target_app as ShareTargetApp, payload: { shareId: d.share_id } },
     }
   }
@@ -249,7 +262,7 @@ export function createMockShareService(): ShareService {
         access: ['holder', 'password'],
         expiry_presets: [DAY, 7 * DAY, 30 * DAY, null],
         default_expiry: 7 * DAY,
-        limits: { sync_threshold: 64 * MIB, max_total_size: 64 * 1024 * MIB, max_items: 20000 },
+        limits: { sync_threshold: 64 * MIB, max_total_size: 64 * 1024 * MIB, max_items: 20000, max_images: 9 },
         targets: [
           { app: 'messagehub', accepts: 'any', max_item_size: MESSAGEHUB_MAX, fallback: 'link' },
           { app: 'homestation', accepts: ['image', 'video', 'audio'], max_item_size: HOMESTATION_MAX, fallback: 'link' },
@@ -266,10 +279,10 @@ export function createMockShareService(): ShareService {
       const inPublish = src.path.startsWith('/srv/publish/')
       return {
         plan_fingerprint: hash(src.path).toString(16),
-        source: { path: src.source, name: src.name, kind: src.dir ? 'dir' : 'file', mime: src.mime },
+        source: { path: src.source, name: src.name, kind: src.images ? 'images' : src.dir ? 'dir' : 'file', mime: src.mime },
         estimate: {
           total_size: src.size, item_count: src.items, excluded: leftOut(src),
-          files: src.dir ? Array.from({ length: src.items }, (_, i) => ({ path: i ? `images/${i}.png` : 'index.html', size: Math.floor(src.size / src.items) })) : [],
+          files: src.images ? src.images.map(({ name, size }, i) => ({ path: `${i + 1}-${name}`, size })) : src.dir ? Array.from({ length: src.items }, (_, i) => ({ path: i ? `images/${i}.png` : 'index.html', size: Math.floor(src.size / src.items) })) : [],
         },
         warnings: [...(leftOut(src).length ? ['excluded_items'] : []), ...(src.size > 64 * MIB ? ['runs_in_background'] : []), ...(inPublish ? ['already_public'] : [])],
         requires_task: src.size > 64 * MIB,

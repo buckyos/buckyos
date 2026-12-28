@@ -1,6 +1,6 @@
 /**
  * A share handed over from the system share dialog (`sysdlg/share`): pick who
- * gets it, send it as a data_obj attachment (or the link text, for folders
+ * gets it, send it as data_obj attachments (or the link text, for folders
  * and large files) with the words that came with it, and report the outcome
  * to nfs-server.
  */
@@ -17,11 +17,9 @@ import type { MessageObject } from '../../components/conversation/model/msgobj'
 import type { MessageHubContext } from './types'
 
 function shareMessage(context: MessageHubContext, share: ShareHandoff): MessageObject {
-  const attached = share.mode === 'attachment' ? share.obj_id : undefined
-  const refs = attached
-    ? [{ role: 'input' as const, target: { type: 'data_obj' as const, obj_id: attached, uri_hint: `cyfs://${attached}` }, label: share.name }]
-    : []
-  const text = [share.caption, ...(attached ? [] : [share.title ?? share.name, share.url])].filter(Boolean).join('\n')
+  const objects = share.mode === 'attachment' ? share.images ?? (share.obj_id ? [{ obj_id: share.obj_id, name: share.name }] : []) : []
+  const refs = objects.map(({ obj_id, name }) => ({ role: 'input' as const, target: { type: 'data_obj' as const, obj_id, uri_hint: `cyfs://${obj_id}` }, label: name }))
+  const text = [share.caption, ...(refs.length ? [] : [share.title ?? share.name, share.url])].filter(Boolean).join('\n')
   return {
     from: context.viewerDid,
     to: [],
@@ -53,7 +51,7 @@ export function ShareIntake({ context, shareId, confirmationFor }: { context: Me
       const message = shareMessage(context, share)
       let settled = false
       await dialog.open({
-        title: t('share.handoff.messagehub.banner', 'Choose who to send {{name}} to', { name: share.name }),
+        title: t('share.handoff.messagehub.banner', 'Choose who to send {{name}} to', { name: share.images && share.title ? share.title : share.name }),
         size: 'sm',
         dismissible: false,
         renderBody: (controls) => (

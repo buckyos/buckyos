@@ -34,12 +34,23 @@ pub struct ObjectSource {
     pub obj_id: String,
 }
 
+/// Pictures shared together, in this order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImagesSource {
+    pub obj_ids: Vec<String>,
+}
+
+/// What a post holds; also keeps their numbers one digit, so that names sort in this order.
+pub const MAX_IMAGES: usize = 9;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum ShareSource {
     Path(Locator),
     Bucket(BucketSource),
     Object(ObjectSource),
+    Images(ImagesSource),
 }
 
 impl ShareSource {
@@ -51,6 +62,14 @@ impl ShareSource {
         if v.get("obj_id").is_some() {
             return Ok(ShareSource::Object(serde_json::from_value(v.clone()).map_err(bad)?));
         }
+        if v.get("obj_ids").is_some() {
+            let images: ImagesSource = serde_json::from_value(v.clone()).map_err(bad)?;
+            if !(1..=MAX_IMAGES).contains(&images.obj_ids.len()) {
+                return Err(reason(ErrorCode::InvalidArgument, "image_count", format!("share 1 to {MAX_IMAGES} images at a time"))
+                    .with("max", json!(MAX_IMAGES)));
+            }
+            return Ok(ShareSource::Images(images));
+        }
         Ok(ShareSource::Path(serde_json::from_value(v.clone()).map_err(bad)?))
     }
 
@@ -60,6 +79,7 @@ impl ShareSource {
             ShareSource::Path(_) => "path",
             ShareSource::Bucket(_) => "bucket",
             ShareSource::Object(_) => "object",
+            ShareSource::Images(_) => "images",
         }
     }
 }
@@ -121,7 +141,7 @@ pub async fn object_root(
     let apps = apps_of(&session, source_app);
     let buckets = state.buckets.store(state).await.map_err(bucket_err)?;
     match source {
-        ShareSource::Path(_) => Err(internal("a path has no object root")),
+        ShareSource::Path(_) | ShareSource::Images(_) => Err(internal("this source has no object root")),
         ShareSource::Bucket(b) => {
             let id: BucketId = b.bucket_id.parse().map_err(bucket_err)?;
             let info = buckets.bucket(&id).map_err(bucket_err)?;
@@ -259,5 +279,57 @@ pub async fn plan_object(state: &SharedState, root: ObjId, fallback_name: &str) 
         mtime: 0,
         fingerprint: hex::encode(&Sha256::digest(root_id.as_bytes())[..12]),
         root: PlanNode::Stored(root),
+        images: Vec::new(),
+    })
+}
+
+/// The media type of pictures shared together: a folder with nothing else in it.
+pub const IMAGES_MIME: &str = "image/*";
+
+/// Pictures shared together become one folder of them, so that one share keeps and ends them all. An error
+/// says which one it is about (`index`, from 0); none is left out. A single one is shared as itself.
+pub async fn plan_images(
+    state: &SharedState,
+    owner: &str,
+    source_app: Option<&str>,
+    bearer: Option<&str>,
+    source: &ImagesSource,
+) -> NfsResult<SourcePlan> {
+    let mut images = Vec::new();
+    let mut files = Vec::new();
+    let mut dir = DirObject::new(None);
+    for (index, obj_id) in source.obj_ids.iter().enumerate() {
+        let at = |e: NfsError| e.with("index", json!(index));
+        let one = ShareSource::Object(ObjectSource { obj_id: obj_id.clone() });
+        let id = object_root(state, owner, source_app, bearer, &one).await.map_err(at)?;
+        let image = plan_object(state, id.clone(), "").await.map_err(at)?;
+        if !image.mime.as_deref().is_some_and(|m| m.starts_with("image/")) {
+            return Err(at(reason(ErrorCode::Unsupported, "not_an_image", format!("'{}' is not an image", image.name))));
+        }
+        if source.obj_ids.len() == 1 {
+            return Ok(image);
+        }
+        let member = format!("{}-{}", index + 1, image.name.replace(|c: char| c.is_control() || "/\\".contains(c), "_"));
+        dir.total_size += image.total_size;
+        dir.file_size += image.total_size;
+        dir.file_count += 1;
+        files.push(json!({"path": member, "size": image.total_size}));
+        images.push(json!({"obj_id": obj_id, "name": image.name, "mime": image.mime, "size": image.total_size}));
+        dir.object_map.insert(member, SimpleMapItem::ObjId(id));
+    }
+    let root_id = dir.gen_obj_id().map_err(ndn_err)?.0.to_string();
+    Ok(SourcePlan {
+        source_path: format!("{OBJECT_SOURCE}{root_id}"),
+        name: images[0]["name"].as_str().unwrap_or_default().to_string(),
+        kind: "images",
+        mime: Some(IMAGES_MIME.into()),
+        total_size: dir.total_size,
+        item_count: dir.file_count,
+        excluded: Vec::new(),
+        files,
+        mtime: 0,
+        fingerprint: hex::encode(&Sha256::digest(root_id.as_bytes())[..12]),
+        root: PlanNode::Images(Box::new(dir)),
+        images,
     })
 }

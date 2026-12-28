@@ -221,7 +221,7 @@ export function ShareDetail({
             </button>
           </Row>
         )}
-        <Row label={t('myContent.detail.size')}>{formatBytes(detail.total_size)}{detail.content_kind === 'folder' && detail.item_count != null ? ` · ${t('share.dialog.items', '', { count: detail.item_count })}` : ''}</Row>
+        <Row label={t('myContent.detail.size')}>{formatBytes(detail.total_size)}{(detail.content_kind === 'folder' || detail.content_kind === 'images') && detail.item_count != null ? ` · ${t(detail.content_kind === 'images' ? 'share.dialog.images' : 'share.dialog.items', '', { count: detail.item_count })}` : ''}</Row>
         <Row label={t('myContent.detail.created')}>{formatTime(detail.created_at, locale)}</Row>
         <Row label={t('myContent.detail.source')}><span className="font-mono text-xs">{displaySource(t, detail)}</span></Row>
         {detail.created_by_app?.includes('@') && <Row label={t('myContent.detail.requestedBy', 'Asked for by')} testId="mc-detail-requested-by">{detail.created_by_app.replace(/^app:/, '').split('@')[0]}</Row>}

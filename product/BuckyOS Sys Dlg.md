@@ -175,6 +175,7 @@ interface ShareDialogParams {
   source:
     | { kind: 'cyfs-path'; path: string }                                   // cyfs:///home/alice/report.pdf
     | { kind: 'object-id'; objectId: string }
+    | { kind: 'images'; objectIds: string[] }                               // 1 到 9 张图片，按这个顺序
     | { kind: 'bucket'; bucketId: string; key: string; version: number }    // 必须指明版本
   title?: string      // 最多 200 字符
   caption?: string    // 最多 5000 字符，交给消息或动态作为正文，用户可以改
@@ -184,7 +185,11 @@ interface ShareDialogParams {
 
 App 只能分享它和当前用户都读得到的内容，由服务端检查；标题下显示该 App 的名称（取自系统的应用清单）。App 的后台服务不经
 过这个窗口时，按路径只能分享用户授权给它的目录里的文件（`selectContent` 的 `grant`，要有 `read`）。Desktop 内置应用的
-`source` 直接写 DFS 路径或 `{ obj_id }`、`{ bucket_id, key, version }`。
+`source` 直接写 DFS 路径或 `{ obj_id }`、`{ obj_ids }`、`{ bucket_id, key, version }`。
+
+几张图片是一次分享：一次确认、一份配文、一个 `shareId`。链接打开的是按顺序排列的图片文件夹，HomeStation 收到一条动态的
+几个附件，MessageHub 收到一条消息的几个附件。有一张不能分享就整组都不分享，窗口指明是第几张。32 MiB 的附件上限按单张算，
+有一张超过就整组改用链接。
 
 ### 流程
 

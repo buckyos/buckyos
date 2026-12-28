@@ -1430,6 +1430,130 @@ mod objects {
         assert_eq!(read(user_token("alice"), id).await, 403);
     }
 
+    /// Several pictures go out as one share, in the order they were picked, and end together.
+    #[tokio::test]
+    async fn pictures_picked_together_are_one_share_in_their_order() {
+        let srv = server().await;
+        let mut ids = Vec::new();
+        // Two of them have the same name.
+        for (key, name, bytes) in [("p/1", "zoo.png", b"\x89PNG zoo".as_slice()), ("p/2", "map.png", b"\x89PNG map"), ("p/3", "zoo.png", b"\x89PNG zoo, later")] {
+            let id = file(&srv, name, bytes).await.gen_obj_id().0;
+            bind(&srv, NOTES, key, &id).await;
+            ids.push(id.to_string());
+        }
+        let source = json!({"obj_ids": ids});
+        let system = srv.client("alice").await;
+        let notes = srv.client_with(Some(on_page("alice", "notes"))).await;
+        let plan = notes.ok("share.plan", json!({"source": source, "intent": "app_handoff", "target": "homestation"})).await;
+        assert_eq!((&plan["source"]["kind"], &plan["source"]["name"]), (&json!("images"), &json!("zoo.png")), "{plan}");
+        let files: Vec<_> = plan["estimate"]["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(files, ["1-zoo.png", "2-map.png", "3-zoo.png"]);
+        assert_eq!(plan["target_fit"]["mode"], "attachment", "{plan}");
+
+        let http = reqwest::Client::new();
+        let read = |token: String, id: &str| {
+            let call = http.post(format!("{}/ndm/v1/store/get_object", srv.base)).bearer_auth(token).json(&json!({"obj_id": id}));
+            async move { call.send().await.unwrap().status().as_u16() }
+        };
+        assert_eq!(read(user_token("alice"), &ids[1]).await, 403);
+        let op = handoff(&system, source.clone(), "h1").await;
+        let images = op["handoff"]["images"].as_array().unwrap();
+        assert_eq!(images.iter().map(|i| i["obj_id"].as_str().unwrap()).collect::<Vec<_>>(), ids);
+        assert_eq!(images[1], json!({"obj_id": ids[1], "name": "map.png", "mime": "image/png", "size": 8}));
+        assert_eq!((&op["handoff"]["mode"], &op["share"]["content_kind"]), (&json!("attachment"), &json!("images")), "{op}");
+        // Asked again, it is the same handoff; in another order, it is not the same request.
+        assert_eq!(handoff(&system, source.clone(), "h1").await["share_id"], op["share_id"]);
+        for id in &ids {
+            assert_eq!(read(user_token("alice"), id).await, 200);
+            for other in [user_token("bob"), on_page("alice", "other")] {
+                assert_eq!(read(other, id).await, 403);
+            }
+        }
+        system.ok("share.app.report", json!({"share_id": op["share_id"], "delivery_state": "confirmed"})).await;
+        for id in &ids {
+            assert_eq!(read(user_token("alice"), id).await, 403);
+        }
+        assert!(system.ok("share.operation", json!({"share_id": op["share_id"]})).await["handoff"].get("images").is_none());
+
+        // As a link: one folder, and it holds every picture after the App lets go of them.
+        let op = notes.ok("share.create", link(source)).await;
+        let url = op["url"].as_str().unwrap().to_string();
+        let buckets = srv.state.buckets.store(&srv.state).await.unwrap();
+        for key in ["p/1", "p/2", "p/3"] {
+            buckets.delete(&NOTES.parse().unwrap(), &Caller::system(), key, None, None).await.unwrap();
+        }
+        srv.state.share.store(&srv.state.config).await.unwrap().maintenance_round(true).await.unwrap();
+        nfs_server::share::reconcile_retention(&srv.state, 0).await.unwrap();
+        for (name, bytes) in [("1-zoo.png", b"\x89PNG zoo".to_vec()), ("2-map.png", b"\x89PNG map".to_vec()), ("3-zoo.png", b"\x89PNG zoo, later".to_vec())] {
+            assert_eq!(body(&format!("{url}/d/{name}")).await, (200, bytes));
+        }
+        let share = notes.ok("share.get", json!({"share_id": op["share_id"]})).await;
+        notes.ok("share.stop", json!({"share_id": op["share_id"], "revision": share["revision"]})).await;
+        assert_eq!(body(&format!("{url}/d/2-map.png")).await.0, 404);
+    }
+
+    /// The limit of a target is for one attachment, not for all of them together.
+    #[tokio::test]
+    async fn pictures_go_as_a_link_when_one_is_too_large_to_attach() {
+        let srv = server().await;
+        let store = srv.state.share.store(&srv.state.config).await.unwrap();
+        let mut ids = Vec::new();
+        for (key, mib) in [("a", 17), ("b", 18), ("c", 33)] {
+            let mut picture = file(&srv, &format!("{key}.png"), key.as_bytes()).await;
+            picture.size = mib << 20;
+            let (id, body) = picture.gen_obj_id();
+            store.put_object(&id, &body).await.unwrap();
+            bind(&srv, NOTES, key, &id).await;
+            ids.push(id.to_string());
+        }
+        let notes = srv.client_with(Some(on_page("alice", "notes"))).await;
+        for target in ["homestation", "messagehub"] {
+            let ask = |ids: &[String]| json!({"source": {"obj_ids": ids}, "intent": "app_handoff", "target": target});
+            assert_eq!(notes.ok("share.plan", ask(&ids[..2])).await["target_fit"]["mode"], "attachment");
+            let plan = notes.ok("share.plan", ask(&ids)).await;
+            assert_eq!((&plan["target_fit"]["mode"], &plan["target_fit"]["reason"]), (&json!("link"), &json!("too_large")), "{plan}");
+        }
+    }
+
+    /// One that cannot go stops them all, and the error says which.
+    #[tokio::test]
+    async fn a_picture_that_cannot_be_shared_is_named() {
+        let srv = server().await;
+        let good = file(&srv, "one.png", b"\x89PNG one").await.gen_obj_id().0;
+        let text = file(&srv, "notes.txt", b"words").await.gen_obj_id().0;
+        let theirs = file(&srv, "theirs.png", b"\x89PNG theirs").await.gen_obj_id().0;
+        let folder = page(&srv, b"{}").await;
+        bind(&srv, NOTES, "a", &good).await;
+        bind(&srv, NOTES, "b", &text).await;
+        bind(&srv, NOTES, "c", &folder).await;
+        bind(&srv, "user/notes/bob/library", "d", &theirs).await;
+        let notes = srv.client_with(Some(on_page("alice", "notes"))).await;
+        let (good, text, theirs, folder) = (good.to_string(), text.to_string(), theirs.to_string(), folder.to_string());
+        for (ids, index, why) in [
+            (vec![&good, &text], 1, "not_an_image"),
+            (vec![&folder, &good], 0, "not_an_image"),
+            (vec![&good, &good, &theirs], 2, "source_not_shareable"),
+        ] {
+            for (method, args) in [
+                ("share.plan", json!({"source": {"obj_ids": ids}})),
+                ("share.create", link(json!({"obj_ids": ids}))),
+            ] {
+                let e = notes.err(method, args).await;
+                assert_eq!((&e["index"], &e["reason"]), (&json!(index), &json!(why)), "{method}: {e}");
+            }
+        }
+        assert_eq!(notes.ok("share.list", json!({"include_hidden": true})).await["items"], json!([]));
+        for count in [0, 10] {
+            let e = notes.err("share.plan", json!({"source": {"obj_ids": vec![&good; count]}})).await;
+            assert_eq!((&e["code"], &e["reason"], &e["max"]), (&json!("INVALID_ARGUMENT"), &json!("image_count"), &json!(9)), "{e}");
+        }
+        // A single one is shared as itself, not as a folder.
+        let single = notes.ok("share.create", link(json!({"obj_ids": [&good]}))).await;
+        assert_eq!((&single["share"]["obj_id"], &single["share"]["content_kind"]), (&json!(good), &json!("image")));
+        let nine = notes.ok("share.plan", json!({"source": {"obj_ids": vec![&good; 9]}})).await;
+        assert_eq!(nine["estimate"]["item_count"], 9);
+    }
+
     #[tokio::test]
     async fn a_handoff_without_a_report_ends_after_a_day() {
         let srv = server().await;

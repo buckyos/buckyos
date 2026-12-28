@@ -79,6 +79,12 @@ export function expiryLabel(t: T, expiresAt: number | null | undefined, locale?:
 
 export function shareErrorMessage(t: T, err: ShareError | null | undefined): string {
   if (!err) return ''
+  const message = errorText(t, err)
+  const { index } = err.details
+  return typeof index === 'number' ? t('share.error.atImage', 'Image {{number}}: {{message}}', { number: index + 1, message }) : message
+}
+
+function errorText(t: T, err: ShareError): string {
   if (err.reason) {
     const key = `share.error.${err.reason}`
     const text = t(key, '')
