@@ -1,0 +1,1 @@
+{"content":{"doc":{"content":[{"attrs":{"block_id":"p1","level":2},"content":[{"text":"OOD1 上的 GitHub 操作","type":"text"}],"type":"heading"},{"attrs":{"block_id":"p2"},"content":[{"text":"选择装有 gh 的 Linux 设备。「同步 Issue」和「扫描 PR」可以设定周期。","type":"text"}],"type":"paragraph"}],"type":"doc"},"editor_schema":"buckyos.richtext.basic.v1"},"schema_version":1,"ws_type":"buckyos.richtext"}

@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"result","width":80},{"field_id":"final","width":90},{"field_id":"versions","width":260},{"field_id":"device","width":120},{"field_id":"at","width":130},{"field_id":"report","width":260}],"source_ref":{"entity_id":"verify-data","version":{"mode":"live_head"}},"title":"联合验证记录","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

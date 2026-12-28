@@ -415,6 +415,19 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 
 `make.ts` 用到的 `aiworkspace` 和 `nfs_server` 两个程序要从 BuckyOS 源码构建，适合在这个仓库里开发的人。第三方开发者连开发 Zone 就行，像上面的 `make.mjs` 那样。
 
+### 开发模板示例
+
+预装包 `vibe-coding.buckyos.bns.did#vibe-coding` 在 `category` 中声明 `workspace`，用 `meta.topic` 的 `development` 进入“开发”分类。可在 AIWS 里新建“vibe coding工作台”查看一份完整的多仓开发示例。
+
+生成器用 `ext.build` 构建按钮和 HTML 控件，分别用 `ext.export_template`、`ext.export` 导出工作区快照和控件源码。按钮发事件，绑定的宏在主人发布过的设备上执行命令，确认框、进度、取消和写回冲突都由 Desktop 提供，控件不用自己做。
+
+自己写这类模板时注意：
+
+- 宏用 `aiws.declare({ targets, params, confirm })` 声明设备、命令模板和参数，写法见 `src/frame/aiworkspace/aiws/README.md` 第 9 节。
+- 模板只带宏的定义。设备绑定、开放给谁和定时都不会导出，新工作区的主人要重新发布。
+- 样例数据要能和真实数据区分，并且不能触发执行。这个包给每行样例加了标记，宏遇到标记就拒绝。
+- 宏按操作编号去重只管设备上的命令。写外部系统之前仍要先查询已有结果，再决定是否创建。
+
 ### 规划：随包发布升级脚本
 
 目前升级脚本不能放进 `.pikg`，用户也不能在 Desktop 里运行它，要由你把脚本交给能执行它的人，或者在对方授权后代为执行。下面几项还没有实现：
@@ -467,6 +480,7 @@ pnpm exec playwright test --config=playwright.aiworkspace.config.ts activity-tem
 - `src/frame/aiworkspace/server/tests/ext.rs`：`template_rich_texts_are_filled_and_template_controls_upgrade` 覆盖占位符替换和模板控件升级
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/SaveTemplateDialog.tsx`：“保存为模板”对话框；同目录的 `outdated.ts` 找出可以升级的控件
 - `src/tools/buckyos-agent/aiws-packages/team-trip/`：团队旅行模板的生成脚本、升级脚本和测试
+- `src/tools/buckyos-agent/aiws-packages/vibe-coding/` 下的 `make.ts`、`src/macros.mjs` 和 `src/ui/step.js` 演示预装模板生成、宏绑定与执行前确认
 - `src/tools/finish_agent_tools_copy.py`：构建系统时把 `aiws-packages/` 下的模板打成预装包
 - buckyos-websdk `src/aiws_write.ts`：`canvasCreate`、`fieldAdd`、`markdownToBlocks`、`commitOps`
 - buckyos-websdk `cli/modules/aiws.ts`：`buckyos aiws template` 命令

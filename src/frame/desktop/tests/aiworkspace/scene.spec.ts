@@ -233,14 +233,21 @@ test('a large gallery scrolls in three columns and keeps the search and position
   const templates = Array.from({ length: 24 }, (_, i) => ({
     surfaces: ['free'], template: { id: `route-${i}`, category: 'workspace', title: `Route ${i}`, description: `Itinerary for ${pkg}/${i}`, meta: { topic: 'travel' } },
   }))
-  const result = await api.rpc(ALICE, 'ext.install', { from: { workspace_id: ws.workspace_id, templates }, package: { name: pkg, version: '1.0.0' } })
-  expect(result.templates, JSON.stringify(result)).toHaveLength(templates.length)
+  const development = { surfaces: ['free'], template: { id: 'code', category: 'workspace', title: 'Code', meta: { topic: 'development' } } }
+  const result = await api.rpc(ALICE, 'ext.install', { from: { workspace_id: ws.workspace_id, templates: [...templates, development] }, package: { name: pkg, version: '1.0.0' } })
+  expect(result.templates, JSON.stringify(result)).toHaveLength(templates.length + 1)
   try {
     await page.setViewportSize({ width: 390, height: 680 })
     await asUser(page, ALICE)
     await page.goto('/workspace')
     await page.getByTestId('aiws-new').click()
+    await page.getByTestId('aiws-template-category-development').click()
+    const code = page.getByTestId(`aiws-template-lib-${pkg}-code`)
+    await expect(code).toBeVisible()
+    await expect(page.getByTestId(`aiws-template-lib-${pkg}-route-0`)).toHaveCount(0)
+    await expect(page.getByTestId('aiws-template-sample')).toHaveCount(0)
     await page.getByTestId('aiws-template-category-travel').click()
+    await expect(code).toHaveCount(0)
     const gallery = page.getByTestId('aiws-new-page')
     const search = gallery.getByRole('searchbox')
     await search.fill(pkg)
