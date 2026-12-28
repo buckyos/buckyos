@@ -808,7 +808,7 @@ export function copyIdentityOutputs(
   startConfig.device_doc_jwt = localIdentity.deviceDocJwt;
   startConfig.device_mini_doc_jwt = localIdentity.deviceMiniDocJwt;
   startConfig.ood_jwt = localIdentity.deviceDocJwt;
-  startConfig.enabled_features ??= {};
+  startConfig.enabled_features ??= params.llm_router ? { llm_router: true } : {};
   delete startConfig.BUCKYOS_ROOT;
   delete startConfig.gateway_type;
   delete startConfig.private_key;
