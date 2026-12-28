@@ -152,6 +152,7 @@ class ValidationTests(unittest.TestCase):
                   "config":{"entries":20000,"meta_entries":1000,"iterations":1},
                   "verified_logs":20000,"verified_meta":1000,"restored_next_log_id":20001,
                   "snapshot_bytes":100000,"process_vm_hwm_bytes":100000,
+                  "snapshot_budget":{"source_peak_reserved_bytes":1000,"target_peak_reserved_bytes":1000,"source_remaining_bytes":0,"target_remaining_bytes":0,"limits":{"max_temporary_bytes":2000}},
                   "query_limits":{"max_scan_rows":10000,"max_scan_bytes":1000000},
                   "resources":{name:{"samples":1,"sample_errors":0,"rss_peak_bytes":1000} for name in phases}}
         for name in ["query_page", "query_sparse", "query_source_sparse", "query_level_sparse"]:
@@ -161,6 +162,12 @@ class ValidationTests(unittest.TestCase):
                 "usage":{"scanned_rows":1,"scanned_bytes":128}}]}
         scenario = {"entries":20000}
         self.assertEqual(validation.resource_verdict(report, scenario)[0], "passed")
+        report["snapshot_budget"]["source_remaining_bytes"] = 1
+        self.assertEqual(validation.resource_verdict(report, scenario)[0], "failed")
+        report["snapshot_budget"]["source_remaining_bytes"] = 0
+        report["snapshot_budget"]["target_peak_reserved_bytes"] = 3000
+        self.assertEqual(validation.resource_verdict(report, scenario)[0], "failed")
+        report["snapshot_budget"]["target_peak_reserved_bytes"] = 1000
         report["resources"]["snapshot_restore"]["sample_errors"] = 1
         self.assertEqual(validation.resource_verdict(report, scenario)[0], "failed")
         report["resources"]["snapshot_restore"]["sample_errors"] = 0

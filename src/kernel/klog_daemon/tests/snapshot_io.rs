@@ -26,6 +26,13 @@ fn configure(node: &TestNode) -> Result<(), String> {
     let mut config: toml::Value =
         toml::from_str(&std::fs::read_to_string(&node.config_path).map_err(string)?)
             .map_err(string)?;
+    config["storage"].as_table_mut().unwrap().insert(
+        "snapshots".into(),
+        toml::Value::Table(toml::map::Map::from_iter([
+            ("max_snapshot_bytes".into(), (16_i64 * 1024 * 1024).into()),
+            ("max_temporary_bytes".into(), (64_i64 * 1024 * 1024).into()),
+        ])),
+    );
     let raft = config
         .as_table_mut()
         .unwrap()
@@ -88,6 +95,12 @@ async fn snapshot_io_reclaims_restart_scratch_and_catches_up_a_purged_follower()
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
+    let generation_root = nodes[offline]
+        .data_dir
+        .join("state_store.rocks/generations");
+    let abandoned = generation_root.join("gen-00000000-0000-4000-8000-000000000002");
+    std::fs::create_dir_all(&abandoned).map_err(string)?;
+    std::fs::write(abandoned.join("partial"), b"unfinished candidate").map_err(string)?;
     let scratch = nodes[offline]
         .data_dir
         .join("state_store.rocks/.snapshot-work");
@@ -123,6 +136,27 @@ async fn snapshot_io_reclaims_restart_scratch_and_catches_up_a_purged_follower()
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert!(!abandoned.exists());
+    let capacity: klog::capacity::KLogCapacityReport = reqwest::Client::new()
+        .get(format!(
+            "http://127.0.0.1:{}{}",
+            nodes[offline].admin_port,
+            klog::capacity::CAPACITY_PATH
+        ))
+        .send_signed()
+        .await
+        .map_err(string)?
+        .error_for_status()
+        .map_err(string)?
+        .json()
+        .await
+        .map_err(string)?;
+    let budget = capacity
+        .snapshots
+        .ok_or("missing snapshot resource report")?;
+    assert_eq!(budget.limits.max_temporary_bytes, 64 * 1024 * 1024);
+    assert!(budget.peak_reserved_bytes > 0);
+    assert!(budget.peak_reserved_bytes <= budget.limits.max_temporary_bytes);
     assert!(!orphan.exists());
     assert!(!staged.exists());
     assert!(scratch.join("keep").exists());

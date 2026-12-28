@@ -151,12 +151,15 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
     );
 
     let state_store_path = cfg.data_dir.join("state_store.rocks");
+    let snapshot_resources = klog::snapshot_io::SnapshotResources::new(cfg.snapshots)?;
+    let store_resources = snapshot_resources.clone();
     let store_path = state_store_path.clone();
     let state_store = tokio::task::spawn_blocking(move || {
-        RocksDbStateStore::open_with_mode_and_sync(
+        RocksDbStateStore::open_with_resources(
             store_path,
             RocksDbSnapshotMode::BackupEngine,
             sync_write,
+            store_resources,
         )
     })
     .await
@@ -183,7 +186,10 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
             .map_err(|e| format!("Configure query budgets: {e}"))?,
     );
 
-    let snapshot_manager = Arc::new(SnapshotManager::new(cfg.data_dir.clone()));
+    let snapshot_manager = Arc::new(SnapshotManager::with_resources(
+        cfg.data_dir.clone(),
+        snapshot_resources,
+    ));
     snapshot_manager
         .cleanup_incomplete_snapshots()
         .await

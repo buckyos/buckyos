@@ -16,7 +16,7 @@
 
 KLogStateMachineMeta 增加 maintenance：last_log_id、retention_target、retained_through、dedup_removed、logs_removed，初值均为 0。成功 append 在状态机应用时取 max(预分配 ID, last_log_id + 1)，原子更新 last_log_id；并发预分配后晚提交的请求不能重新落到已清理水位之前，ID 耗尽则停止应用。清理不改变 ID 分配游标和 meta_revision。
 
-meta 列族增加 m:exp:<seen_at_ms 的 8 字节大端编码><scoped_request_key>，与 m:req: 索引在同一 WriteBatch 中插入、替换和删除。按 (首次时间, scoped key) 有序扫描；内存后端维护等价的派生有序索引。枚举快照和数据库快照安装从去重记录重建过期索引，并清除旧索引。
+meta 列族增加 m:exp:<seen_at_ms 的 8 字节大端编码><scoped_request_key>，与 m:req: 索引在同一 WriteBatch 中插入、替换和删除。按 (首次时间, scoped key) 有序扫描；内存后端维护等价的派生有序索引。枚举快照安装从去重记录重建过期索引；数据库快照保留完整索引并校验记录和索引逐项对应，在候选 generation 中完成后整体切换。
 
 新增已复制命令 Maintain { accepted_at_ms }，应用时只使用 max(已复制 dedup_clock_ms, accepted_at_ms)。每批最多回收 128 个严格超过五分钟窗口的去重项和 128 条不超过 retention_target 的日志，日志及 level/source 索引同步删除；清理进度和 applied position 同事务提交。窗口端点不回收，回拨不倒退，未过期去重结果保留，即使对应日志已被 retention 删除也继续返回原日志 ID。
 
@@ -65,3 +65,5 @@ health/ready 与 capacity 的 maintenance 字段报告本进程策略、轮数�
 当前未接入首个消费者、系统监控采集器和外部磁盘告警。同步 RocksDB 操作、快照锁、compaction、临时盘峰值和物理释放仍需下一阶段测量治理；独立磁盘轮询不提供线程池或操作系统级隔离。
 
 后续已将生产存储 IO 移入有界 blocking 任务，并把快照暂存区迁入状态库所在文件系统，补齐取消与重启清理；见 [快照与 IO 设计](snapshot-io.md)。这不改变上述磁盘准入、GC 和 retention 契约。
+
+快照空间现使用节点共享预算；capacity 的 snapshots 字段返回 limits、reserved_bytes 和 peak_reserved_bytes，详见 [流式快照设计](snapshot-streaming.md)。它不改变业务磁盘背压和复制 GC 规则，预留峰值不等于实际磁盘占用峰值。

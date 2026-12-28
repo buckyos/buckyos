@@ -4,13 +4,18 @@ use super::store::{
     KLogStateSnapshot, KLogStateSnapshotData, KLogStateStore, KLogStateUpdate,
     REQUEST_DEDUP_WINDOW_MS, validate_snapshot_meta,
 };
+use crate::snapshot_io::{
+    Reservation, SnapshotLimits, SnapshotPath, SnapshotPayload, SnapshotResources, directory_bytes,
+};
 use crate::{KLogEntry, KLogError, KLogLevel, KLogMetaEntry, KResult};
 use rocksdb::backup::{BackupEngine, BackupEngineOptions, RestoreOptions};
 use rocksdb::checkpoint::Checkpoint;
 use rocksdb::{
     ColumnFamilyDescriptor, DB, Direction, Env, IteratorMode, Options, WriteBatch, WriteOptions,
 };
-use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+mod generation;
+pub use generation::RocksDbStateStore;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -27,10 +32,10 @@ const CF_LOGS: &str = "logs";
 const CF_META: &str = "meta";
 const CF_INDEX_LEVEL: &str = "idx_level";
 const CF_INDEX_SOURCE: &str = "idx_source";
-const CHECKPOINT_SNAPSHOT_MAGIC: &str = "klog-rdb-checkpoint-v4";
-const CHECKPOINT_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_CP4";
-const BACKUP_ENGINE_SNAPSHOT_MAGIC: &str = "klog-rdb-backup-v4";
-const BACKUP_ENGINE_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_BK4";
+
+const CHECKPOINT_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_CP5";
+
+const BACKUP_ENGINE_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_BK5";
 
 type RequestDedupMeta = KLogRequestDedup;
 
@@ -223,6 +228,7 @@ fn decode_meta_entry(raw: &[u8]) -> KResult<KLogMetaEntry> {
 
 struct SnapshotScratch {
     root: PathBuf,
+    reservation: Option<Reservation>,
 }
 
 impl SnapshotScratch {
@@ -234,6 +240,9 @@ impl SnapshotScratch {
 impl Drop for SnapshotScratch {
     fn drop(&mut self) {
         if let Err(error) = fs::remove_dir_all(&self.root) {
+            if let Some(reservation) = self.reservation.take() {
+                std::mem::forget(reservation);
+            }
             warn!(
                 "Failed to remove snapshot scratch {}: {error}",
                 self.root.display()
@@ -299,7 +308,7 @@ fn open_rocksdb_with_cfs(path: &Path, create_if_missing: bool) -> Result<DB, Str
 
     let mut opts = Options::default();
     opts.create_if_missing(create_if_missing);
-    opts.create_missing_column_families(true);
+    opts.create_missing_column_families(create_if_missing);
     opts.set_atomic_flush(true);
 
     let mut logs_cf_opts = Options::default();
@@ -333,81 +342,6 @@ fn build_write_options(sync_write: bool) -> WriteOptions {
     opts
 }
 
-fn rebuild_log_indexes_if_needed(db: &DB) -> Result<(), String> {
-    let logs_cf = db.cf_handle(CF_LOGS).ok_or_else(|| {
-        let msg = format!("Missing column family '{}'", CF_LOGS);
-        error!("{}", msg);
-        msg
-    })?;
-    let idx_level_cf = db.cf_handle(CF_INDEX_LEVEL).ok_or_else(|| {
-        let msg = format!("Missing column family '{}'", CF_INDEX_LEVEL);
-        error!("{}", msg);
-        msg
-    })?;
-    let idx_source_cf = db.cf_handle(CF_INDEX_SOURCE).ok_or_else(|| {
-        let msg = format!("Missing column family '{}'", CF_INDEX_SOURCE);
-        error!("{}", msg);
-        msg
-    })?;
-
-    let has_logs = db
-        .iterator_cf(&logs_cf, IteratorMode::Start)
-        .find_map(|item| match item {
-            Ok((k, _)) if decode_entry_key(k.as_ref()).is_some() => Some(true),
-            Ok(_) => None,
-            Err(_) => Some(false),
-        })
-        .unwrap_or(false);
-    if !has_logs {
-        return Ok(());
-    }
-
-    let has_level_index = db
-        .iterator_cf(&idx_level_cf, IteratorMode::Start)
-        .next()
-        .is_some();
-    if has_level_index {
-        return Ok(());
-    }
-
-    info!("RocksDbStateStore rebuilding secondary indexes from logs");
-    let mut batch = WriteBatch::default();
-    for item in db.iterator_cf(&idx_level_cf, IteratorMode::Start) {
-        let (k, _) = item.map_err(|e| format!("Failed to iterate level index cf: {}", e))?;
-        batch.delete_cf(&idx_level_cf, k.as_ref());
-    }
-    for item in db.iterator_cf(&idx_source_cf, IteratorMode::Start) {
-        let (k, _) = item.map_err(|e| format!("Failed to iterate source index cf: {}", e))?;
-        batch.delete_cf(&idx_source_cf, k.as_ref());
-    }
-
-    let mut rebuilt = 0usize;
-    for item in db.iterator_cf(&logs_cf, IteratorMode::Start) {
-        let (k, v) =
-            item.map_err(|e| format!("Failed to iterate logs cf for index rebuild: {}", e))?;
-        if decode_entry_key(k.as_ref()).is_none() {
-            continue;
-        }
-        let (entry, _): (KLogEntry, usize) =
-            bincode::serde::decode_from_slice(v.as_ref(), bincode::config::legacy())
-                .map_err(|e| format!("Failed to decode entry while rebuilding indexes: {}", e))?;
-        batch.put_cf(&idx_level_cf, level_index_key(entry.level, entry.id), []);
-        if let Some(source) = normalize_source(entry.source.as_deref()) {
-            batch.put_cf(&idx_source_cf, source_index_key(source, entry.id), []);
-        }
-        rebuilt += 1;
-    }
-
-    let write_opts = build_write_options(true);
-    db.write_opt(batch, &write_opts)
-        .map_err(|e| format!("Failed to persist rebuilt log indexes: {}", e))?;
-    info!(
-        "RocksDbStateStore rebuilt secondary indexes from logs: entries={}",
-        rebuilt
-    );
-    Ok(())
-}
-
 fn validate_state_schema(db: &DB, allow_empty: bool) -> Result<(), String> {
     let cf = db.cf_handle(CF_META).ok_or("Missing meta column family")?;
     match db
@@ -415,7 +349,7 @@ fn validate_state_schema(db: &DB, allow_empty: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
     {
         Some(raw) if raw.as_slice() == KLOG_STATE_SCHEMA_VERSION.to_be_bytes() => Ok(()),
-        Some(_) => Err("Unsupported klog state schema: expected version 2".into()),
+        Some(_) => Err("Unsupported klog state schema: expected version 4".into()),
         None => {
             if !allow_empty {
                 return Err("Missing klog state schema version".into());
@@ -440,7 +374,6 @@ fn validate_state_schema(db: &DB, allow_empty: bool) -> Result<(), String> {
 fn create_rocksdb(path: &Path) -> Result<DB, String> {
     let db = open_rocksdb_with_cfs(path, true)?;
     validate_state_schema(&db, true)?;
-    rebuild_log_indexes_if_needed(&db)?;
     Ok(db)
 }
 
@@ -451,50 +384,32 @@ pub enum RocksDbSnapshotMode {
     BackupEngine,
 }
 
-pub trait RocksDbSnapshotStrategy: Send + Sync {
+trait RocksDbSnapshotStrategy: Send + Sync {
     fn mode(&self) -> RocksDbSnapshotMode;
 
-    fn build_snapshot(&self, store: &RocksDbStateStore) -> KResult<KLogStateSnapshot>;
+    fn build_snapshot(&self, store: &RocksDbGeneration) -> KResult<KLogStateSnapshot>;
 
     fn try_install_snapshot(
         &self,
-        store: &RocksDbStateStore,
+        store: &RocksDbGeneration,
         snapshot: &KLogStateSnapshot,
         expected: Option<&KLogStateMachineMeta>,
     ) -> KResult<bool>;
 }
 
 #[derive(Debug, Default)]
-pub struct EnumerateSnapshotStrategy;
+struct EnumerateSnapshotStrategy;
 
 #[derive(Debug, Default)]
-pub struct CheckpointSnapshotStrategy;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SnapshotFileBlob {
-    relative_path: String,
-    data: Vec<u8>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CheckpointSnapshotArchive {
-    magic: String,
-    files: Vec<SnapshotFileBlob>,
-}
-
-#[derive(Debug, Default)]
-pub struct BackupEngineSnapshotStrategy;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct BackupEngineSnapshotArchive {
-    magic: String,
-    files: Vec<SnapshotFileBlob>,
-}
+struct CheckpointSnapshotStrategy;
 
 /// RocksDB-backed state store for high-write kernel logs.
 #[derive(Clone)]
-pub struct RocksDbStateStore {
+struct RocksDbGeneration {
     db: Arc<DB>,
+    lifetime: Option<Arc<SnapshotPath>>,
+    root_lock: Option<Arc<fs::File>>,
+    resources: Arc<SnapshotResources>,
     workspace: PathBuf,
     snapshot_mode: RocksDbSnapshotMode,
     sync_write: bool,
@@ -508,34 +423,29 @@ pub struct RocksDbStateStore {
     fail_after_state_write: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl std::fmt::Debug for RocksDbStateStore {
+impl std::fmt::Debug for RocksDbGeneration {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RocksDbStateStore")
+        f.debug_struct("RocksDbGeneration")
             .field("snapshot_mode", &self.snapshot_mode)
             .field("sync_write", &self.sync_write)
             .finish()
     }
 }
 
-impl RocksDbStateStore {
+impl RocksDbGeneration {
+    #[cfg(test)]
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, String> {
         Self::open_with_mode_and_sync(path, RocksDbSnapshotMode::Checkpoint, true)
     }
 
-    pub fn open_with_mode<P: AsRef<Path>>(
-        path: P,
-        snapshot_mode: RocksDbSnapshotMode,
-    ) -> Result<Self, String> {
-        Self::open_with_mode_and_sync(path, snapshot_mode, true)
-    }
-
+    #[cfg(test)]
     pub fn open_with_mode_and_sync<P: AsRef<Path>>(
         path: P,
         snapshot_mode: RocksDbSnapshotMode,
         sync_write: bool,
     ) -> Result<Self, String> {
         info!(
-            "RocksDbStateStore open_with_mode: path={}, snapshot_mode={:?}, sync_write={}",
+            "RocksDbGeneration open_with_mode: path={}, snapshot_mode={:?}, sync_write={}",
             path.as_ref().display(),
             snapshot_mode,
             sync_write
@@ -559,6 +469,9 @@ impl RocksDbStateStore {
 
         Ok(Self {
             db: Arc::new(db),
+            lifetime: None,
+            root_lock: None,
+            resources: SnapshotResources::new(SnapshotLimits::default()).unwrap(),
             workspace,
             snapshot_mode,
             sync_write,
@@ -813,10 +726,11 @@ impl RocksDbStateStore {
             return Ok(None);
         };
 
-        let (meta, _): (KLogStateMachineMeta, usize) =
-            bincode::serde::decode_from_slice(raw.as_ref(), bincode::config::legacy()).map_err(
-                |e| klog_err_with_context("Failed to decode rocksdb state-machine metadata", e),
-            )?;
+        let (meta, _): (KLogStateMachineMeta, usize) = bincode::serde::decode_from_slice(
+            raw.as_ref(),
+            bincode::config::legacy().with_limit::<1048576>(),
+        )
+        .map_err(|e| klog_err_with_context("Failed to decode rocksdb state-machine metadata", e))?;
         Ok(Some(meta))
     }
 
@@ -847,12 +761,12 @@ impl RocksDbStateStore {
         if resolved != from_meta {
             self.persist_next_log_id(resolved)?;
             info!(
-                "RocksDbStateStore next_log_id metadata reconciled: meta={}, entries={}, resolved={}",
+                "RocksDbGeneration next_log_id metadata reconciled: meta={}, entries={}, resolved={}",
                 from_meta, from_entries, resolved
             );
         } else {
             debug!(
-                "RocksDbStateStore next_log_id metadata loaded: {}",
+                "RocksDbGeneration next_log_id metadata loaded: {}",
                 resolved
             );
         }
@@ -862,7 +776,7 @@ impl RocksDbStateStore {
 
     fn read_all_entries(&self) -> KResult<Vec<KLogEntry>> {
         debug!(
-            "RocksDbStateStore read_all_entries start: snapshot_mode={:?}",
+            "RocksDbGeneration read_all_entries start: snapshot_mode={:?}",
             self.snapshot_mode
         );
         let logs_cf = self.db.cf_handle(CF_LOGS).ok_or_else(|| {
@@ -886,7 +800,7 @@ impl RocksDbStateStore {
             entries.push(entry);
         }
         debug!(
-            "RocksDbStateStore read_all_entries done: snapshot_mode={:?}, entries={}",
+            "RocksDbGeneration read_all_entries done: snapshot_mode={:?}, entries={}",
             self.snapshot_mode,
             summarize_entry_ids(&entries)
         );
@@ -919,7 +833,7 @@ impl RocksDbStateStore {
             let entry = decode_meta_entry(v.as_ref())?;
             if entry.key != key {
                 warn!(
-                    "RocksDbStateStore meta key mismatch, key_from_index='{}', key_in_value='{}'",
+                    "RocksDbGeneration meta key mismatch, key_from_index='{}', key_in_value='{}'",
                     key, entry.key
                 );
             }
@@ -931,7 +845,7 @@ impl RocksDbStateStore {
 
     fn clear_entries_in_batch(&self, batch: &mut WriteBatch) -> KResult<()> {
         debug!(
-            "RocksDbStateStore clear_entries_in_batch start: snapshot_mode={:?}",
+            "RocksDbGeneration clear_entries_in_batch start: snapshot_mode={:?}",
             self.snapshot_mode
         );
         let logs_cf = self.db.cf_handle(CF_LOGS).ok_or_else(|| {
@@ -950,7 +864,7 @@ impl RocksDbStateStore {
             }
         }
         debug!(
-            "RocksDbStateStore clear_entries_in_batch done: deleted_entries={}",
+            "RocksDbGeneration clear_entries_in_batch done: deleted_entries={}",
             deleted
         );
         Ok(())
@@ -993,7 +907,7 @@ impl RocksDbStateStore {
             deleted += 1;
         }
         debug!(
-            "RocksDbStateStore clear_request_dedup_in_batch done: deleted={}",
+            "RocksDbGeneration clear_request_dedup_in_batch done: deleted={}",
             deleted
         );
         Ok(())
@@ -1021,7 +935,7 @@ impl RocksDbStateStore {
             deleted += 1;
         }
         debug!(
-            "RocksDbStateStore clear_data_meta_in_batch done: deleted={}",
+            "RocksDbGeneration clear_data_meta_in_batch done: deleted={}",
             deleted
         );
         Ok(())
@@ -1058,7 +972,7 @@ impl RocksDbStateStore {
         }
 
         debug!(
-            "RocksDbStateStore clear_indexes_in_batch done: deleted_level={}, deleted_source={}",
+            "RocksDbGeneration clear_indexes_in_batch done: deleted_level={}, deleted_source={}",
             deleted_level, deleted_source
         );
         Ok(())
@@ -1079,7 +993,7 @@ impl RocksDbStateStore {
             ..
         } = snapshot;
         info!(
-            "RocksDbStateStore replace_with_entries start: snapshot_mode={:?}, incoming_entries={}, incoming_meta_entries={}",
+            "RocksDbGeneration replace_with_entries start: snapshot_mode={:?}, incoming_entries={}, incoming_meta_entries={}",
             self.snapshot_mode,
             summarize_entry_ids(&entries),
             meta_entries.len()
@@ -1151,375 +1065,75 @@ impl RocksDbStateStore {
         }
         self.write_state_batch(batch)?;
         info!(
-            "RocksDbStateStore replace_with_entries completed: snapshot_mode={:?}, next_log_id={}",
+            "RocksDbGeneration replace_with_entries completed: snapshot_mode={:?}, next_log_id={}",
             self.snapshot_mode, next_log_id
         );
 
         Ok(())
     }
 
-    fn replace_with_db(
-        &self,
-        source_db: &DB,
-        expected: Option<&KLogStateMachineMeta>,
-    ) -> KResult<()> {
-        info!(
-            "RocksDbStateStore replace_with_db start: snapshot_mode={:?}",
-            self.snapshot_mode
-        );
-        let mut batch = WriteBatch::default();
-        self.clear_entries_in_batch(&mut batch)?;
-        self.clear_request_dedup_in_batch(&mut batch)?;
-        self.clear_data_meta_in_batch(&mut batch)?;
-        self.clear_indexes_in_batch(&mut batch)?;
-        let logs_cf = self.db.cf_handle(CF_LOGS).ok_or_else(|| {
-            let msg = format!("Missing column family '{}'", CF_LOGS);
-            error!("{}", msg);
-            klog_err(msg)
-        })?;
-        let idx_level_cf = self.db.cf_handle(CF_INDEX_LEVEL).ok_or_else(|| {
-            let msg = format!("Missing column family '{}'", CF_INDEX_LEVEL);
-            error!("{}", msg);
-            klog_err(msg)
-        })?;
-        let idx_source_cf = self.db.cf_handle(CF_INDEX_SOURCE).ok_or_else(|| {
-            let msg = format!("Missing column family '{}'", CF_INDEX_SOURCE);
-            error!("{}", msg);
-            klog_err(msg)
-        })?;
-        let meta_cf = self.db.cf_handle(CF_META).ok_or_else(|| {
-            let msg = format!("Missing column family '{}'", CF_META);
-            error!("{}", msg);
-            klog_err(msg)
-        })?;
-        let source_logs_cf = source_db.cf_handle(CF_LOGS).ok_or_else(|| {
-            let msg = format!("Missing source column family '{}'", CF_LOGS);
-            error!("{}", msg);
-            klog_err(msg)
-        })?;
-        let source_meta_cf = source_db.cf_handle(CF_META).ok_or_else(|| {
-            let msg = format!("Missing source column family '{}'", CF_META);
-            error!("{}", msg);
-            klog_err(msg)
-        })?;
-
-        validate_state_schema(source_db, false).map_err(klog_err)?;
-        let state_meta_bytes = source_db
-            .get_cf(&source_meta_cf, KEY_STATE_MACHINE_META)
-            .map_err(|e| klog_err_with_context("Read snapshot state metadata", e))?;
-        let state_meta = state_meta_bytes
-            .as_ref()
-            .map(|bytes| {
-                bincode::serde::decode_from_slice::<KLogStateMachineMeta, _>(
-                    bytes,
-                    bincode::config::legacy(),
-                )
-                .map(|(meta, _)| meta)
-                .map_err(|e| klog_err_with_context("Decode snapshot state metadata", e))
-            })
-            .transpose()?;
-        validate_snapshot_meta(state_meta.as_ref(), expected)?;
-        match state_meta_bytes {
-            Some(bytes) => batch.put_cf(&meta_cf, KEY_STATE_MACHINE_META, bytes),
-            None => batch.delete_cf(&meta_cf, KEY_STATE_MACHINE_META),
+    fn build_file_archive(&self, backup: bool) -> KResult<KLogStateSnapshot> {
+        self.resolve_next_log_id()?;
+        let limit = self.resources.limits.max_snapshot_bytes;
+        if self.estimate_snapshot_bytes()? > limit {
+            return Err(klog_err("Snapshot source exceeds byte limit"));
         }
-        let saved_next = source_db
-            .get_cf(&source_meta_cf, KEY_NEXT_LOG_ID_META)
-            .map_err(|e| klog_err_with_context("Read snapshot next log id", e))?
-            .map(|bytes| decode_u64_be(&bytes))
-            .transpose()?
-            .unwrap_or(1);
-        let mut copied = 0usize;
-        let mut copied_dedup = 0usize;
-        let mut copied_meta = 0usize;
-        let mut max_id = 0u64;
-        for item in source_db.iterator_cf(&source_logs_cf, IteratorMode::Start) {
-            let (k, v) = item
-                .map_err(|e| klog_err_with_context("Failed to iterate source checkpoint db", e))?;
-            let Some(id) = decode_entry_key(&k) else {
-                continue;
-            };
-            let (entry, _): (KLogEntry, usize) =
-                bincode::serde::decode_from_slice(v.as_ref(), bincode::config::legacy()).map_err(
-                    |e| klog_err_with_context("Failed to decode source entry for index rebuild", e),
-                )?;
-            batch.put_cf(&logs_cf, k.as_ref(), v.as_ref());
-            batch.put_cf(&idx_level_cf, level_index_key(entry.level, entry.id), []);
-            if let Some(source) = normalize_source(entry.source.as_deref()) {
-                batch.put_cf(&idx_source_cf, source_index_key(source, entry.id), []);
-            }
-            copied += 1;
-            if id > max_id {
-                max_id = id;
-            }
+        let native_budget = self
+            .estimate_snapshot_bytes()?
+            .saturating_add(16 * 1024 * 1024)
+            .min(limit);
+        let scratch = self.snapshot_scratch(native_budget)?;
+        let source = scratch.payload();
+        if backup {
+            fs::create_dir(&source).map_err(klog_err_io)?;
+            let env = Env::new().map_err(klog_err_io)?;
+            let opts = BackupEngineOptions::new(&source).map_err(klog_err_io)?;
+            let mut engine = BackupEngine::open(&opts, &env).map_err(klog_err_io)?;
+            engine
+                .create_new_backup_flush(&self.db, true)
+                .map_err(klog_err_io)?;
+        } else {
+            Checkpoint::new(&self.db)
+                .and_then(|cp| cp.create_checkpoint(&source))
+                .map_err(klog_err_io)?;
         }
-        let next_log_id = max_id.saturating_add(1).max(saved_next).max(1);
-        batch.put_cf(&meta_cf, KEY_NEXT_LOG_ID_META, next_log_id.to_be_bytes());
-
-        let dedup_iter = source_db.iterator_cf(
-            &source_meta_cf,
-            IteratorMode::From(KEY_REQUEST_DEDUP_PREFIX, Direction::Forward),
-        );
-        for item in dedup_iter {
-            let (k, v) = item.map_err(|e| {
-                klog_err_with_context("Failed to iterate source request dedup index", e)
-            })?;
-            if !k.as_ref().starts_with(KEY_REQUEST_DEDUP_PREFIX) {
-                break;
-            }
-            batch.put_cf(&meta_cf, k.as_ref(), v.as_ref());
-            let (record, _): (KLogRequestDedup, usize) =
-                bincode::serde::decode_from_slice(&v, bincode::config::legacy())
-                    .map_err(|e| klog_err_with_context("Decode restored dedup", e))?;
-            let key = std::str::from_utf8(&k[KEY_REQUEST_DEDUP_PREFIX.len()..])
-                .map_err(|e| klog_err_with_context("Decode restored dedup key", e))?;
-            batch.put_cf(&meta_cf, expiry_key(record.seen_at_ms, key), []);
-            copied_dedup += 1;
+        if directory_bytes(&source).map_err(klog_err_io)? > native_budget {
+            return Err(klog_err("Snapshot native stage exceeds byte limit"));
         }
-        let meta_iter = source_db.iterator_cf(
-            &source_meta_cf,
-            IteratorMode::From(KEY_DATA_META_PREFIX, Direction::Forward),
-        );
-        for item in meta_iter {
-            let (k, v) = item.map_err(|e| {
-                klog_err_with_context("Failed to iterate source data meta entries", e)
-            })?;
-            if !k.as_ref().starts_with(KEY_DATA_META_PREFIX) {
-                break;
-            }
-            batch.put_cf(&meta_cf, k.as_ref(), v.as_ref());
-            copied_meta += 1;
+        let archive_budget = directory_bytes(&source)
+            .map_err(klog_err_io)?
+            .saturating_add(4096 * 1068 + 64)
+            .min(limit);
+        let reservation = self
+            .resources
+            .reserve(archive_budget, &self.workspace)
+            .map_err(klog_err_io)?;
+        let path = self
+            .workspace
+            .join(format!("stage-{}", uuid::Uuid::now_v7()));
+        let guard = SnapshotPath::new(path.clone(), reservation, true);
+        if let Some(lock) = &self.root_lock {
+            guard.hold_root_lock(lock.clone());
         }
-
-        self.write_state_batch(batch)?;
-        info!(
-            "RocksDbStateStore replace_with_db completed: copied_entries={}, copied_dedup={}, copied_meta={}, next_log_id={}",
-            copied, copied_dedup, copied_meta, next_log_id
-        );
-
-        Ok(())
-    }
-
-    fn build_checkpoint_archive(&self) -> KResult<CheckpointSnapshotArchive> {
-        let scratch = self.snapshot_scratch(self.estimate_snapshot_bytes()?)?;
-        let checkpoint_dir = scratch.payload();
-        info!(
-            "RocksDbStateStore build_checkpoint_archive start: checkpoint_dir={}, mode={:?}",
-            checkpoint_dir.display(),
-            self.snapshot_mode
-        );
-        (|| -> KResult<CheckpointSnapshotArchive> {
-            let checkpoint = Checkpoint::new(self.db.as_ref()).map_err(|e| {
-                klog_err_with_context("Failed to create rocksdb checkpoint object", e)
-            })?;
-
-            checkpoint.create_checkpoint(&checkpoint_dir).map_err(|e| {
-                klog_err_with_context(
-                    format!(
-                        "Failed to create rocksdb checkpoint in {}",
-                        checkpoint_dir.display()
-                    ),
-                    e,
-                )
-            })?;
-
-            let files = collect_snapshot_files(&checkpoint_dir)?;
-            info!(
-                "RocksDbStateStore build_checkpoint_archive files collected: checkpoint_dir={}, files={}",
-                checkpoint_dir.display(),
-                files.len()
-            );
-            Ok(CheckpointSnapshotArchive {
-                magic: CHECKPOINT_SNAPSHOT_MAGIC.to_string(),
-                files,
-            })
-        })()
-    }
-
-    fn apply_checkpoint_archive(
-        &self,
-        archive: &CheckpointSnapshotArchive,
-        expected: Option<&KLogStateMachineMeta>,
-    ) -> KResult<()> {
-        let scratch = self.snapshot_scratch(snapshot_file_bytes(&archive.files)?)?;
-        let checkpoint_dir = scratch.payload();
-        info!(
-            "RocksDbStateStore apply_checkpoint_archive start: checkpoint_dir={}, files={}",
-            checkpoint_dir.display(),
-            archive.files.len()
-        );
-        (|| -> KResult<()> {
-            fs::create_dir_all(&checkpoint_dir).map_err(|e| {
-                klog_err_with_context(
-                    format!(
-                        "Failed to create checkpoint install dir {}",
-                        checkpoint_dir.display()
-                    ),
-                    e,
-                )
-            })?;
-
-            materialize_snapshot_files(&checkpoint_dir, &archive.files)?;
-
-            let checkpoint_db = open_rocksdb_with_cfs(&checkpoint_dir, false)
-                .map_err(|e| klog_err_with_context("Failed to open restored checkpoint db", e))?;
-
-            self.replace_with_db(&checkpoint_db, expected)?;
-            info!(
-                "RocksDbStateStore apply_checkpoint_archive completed: checkpoint_dir={}",
-                checkpoint_dir.display()
-            );
-            Ok(())
-        })()
-    }
-
-    fn build_backup_engine_archive(&self) -> KResult<BackupEngineSnapshotArchive> {
-        let scratch = self.snapshot_scratch(self.estimate_snapshot_bytes()?)?;
-        let backup_dir = scratch.payload();
-        info!(
-            "RocksDbStateStore build_backup_engine_archive start: backup_dir={}, mode={:?}",
-            backup_dir.display(),
-            self.snapshot_mode
-        );
-        (|| -> KResult<BackupEngineSnapshotArchive> {
-            fs::create_dir_all(&backup_dir).map_err(|e| {
-                klog_err_with_context(
-                    format!(
-                        "Failed to create backup engine dir {}",
-                        backup_dir.display()
-                    ),
-                    e,
-                )
-            })?;
-
-            let backup_opts = BackupEngineOptions::new(&backup_dir).map_err(|e| {
-                klog_err_with_context(
-                    format!(
-                        "Failed to create backup engine options for {}",
-                        backup_dir.display()
-                    ),
-                    e,
-                )
-            })?;
-            let env = Env::new().map_err(|e| {
-                klog_err_with_context("Failed to create rocksdb env for backup engine", e)
-            })?;
-            let mut backup_engine = BackupEngine::open(&backup_opts, &env).map_err(|e| {
-                klog_err_with_context(
-                    format!("Failed to open backup engine at {}", backup_dir.display()),
-                    e,
-                )
-            })?;
-            backup_engine
-                .create_new_backup_flush(self.db.as_ref(), true)
-                .map_err(|e| {
-                    klog_err_with_context("Failed to create rocksdb backup snapshot", e)
-                })?;
-
-            let files = collect_snapshot_files(&backup_dir)?;
-            info!(
-                "RocksDbStateStore build_backup_engine_archive files collected: backup_dir={}, files={}",
-                backup_dir.display(),
-                files.len()
-            );
-            Ok(BackupEngineSnapshotArchive {
-                magic: BACKUP_ENGINE_SNAPSHOT_MAGIC.to_string(),
-                files,
-            })
-        })()
-    }
-
-    fn apply_backup_engine_archive(
-        &self,
-        archive: &BackupEngineSnapshotArchive,
-        expected: Option<&KLogStateMachineMeta>,
-    ) -> KResult<()> {
-        let scratch = self.snapshot_scratch(
-            snapshot_file_bytes(&archive.files)?
-                .checked_mul(2)
-                .ok_or_else(|| klog_err("Snapshot size overflow"))?,
-        )?;
-        let restore_root = scratch.payload();
-        let backup_dir = restore_root.join("backup");
-        let restored_db_dir = restore_root.join("restored_db");
-        info!(
-            "RocksDbStateStore apply_backup_engine_archive start: restore_root={}, files={}",
-            restore_root.display(),
-            archive.files.len()
-        );
-        (|| -> KResult<()> {
-            fs::create_dir_all(&backup_dir).map_err(|e| {
-                klog_err_with_context(
-                    format!(
-                        "Failed to create backup restore dir {}",
-                        backup_dir.display()
-                    ),
-                    e,
-                )
-            })?;
-            fs::create_dir_all(&restored_db_dir).map_err(|e| {
-                klog_err_with_context(
-                    format!(
-                        "Failed to create restored db dir {}",
-                        restored_db_dir.display()
-                    ),
-                    e,
-                )
-            })?;
-
-            materialize_snapshot_files(&backup_dir, &archive.files)?;
-
-            let backup_opts = BackupEngineOptions::new(&backup_dir).map_err(|e| {
-                klog_err_with_context(
-                    format!(
-                        "Failed to create backup engine options for restore {}",
-                        backup_dir.display()
-                    ),
-                    e,
-                )
-            })?;
-            let env = Env::new().map_err(|e| {
-                klog_err_with_context("Failed to create rocksdb env for backup restore", e)
-            })?;
-            let mut backup_engine = BackupEngine::open(&backup_opts, &env).map_err(|e| {
-                klog_err_with_context(
-                    format!(
-                        "Failed to open backup engine for restore {}",
-                        backup_dir.display()
-                    ),
-                    e,
-                )
-            })?;
-            let mut restore_opts = RestoreOptions::default();
-            restore_opts.set_keep_log_files(false);
-            backup_engine
-                .restore_from_latest_backup(&restored_db_dir, &restored_db_dir, &restore_opts)
-                .map_err(|e| {
-                    klog_err_with_context(
-                        format!(
-                            "Failed to restore latest backup to {}",
-                            restored_db_dir.display()
-                        ),
-                        e,
-                    )
-                })?;
-
-            let restored_db = open_rocksdb_with_cfs(&restored_db_dir, false)
-                .map_err(|e| klog_err_with_context("Failed to open restored backup db", e))?;
-            self.replace_with_db(&restored_db, expected)?;
-            info!(
-                "RocksDbStateStore apply_backup_engine_archive completed: restore_root={}",
-                restore_root.display()
-            );
-            Ok(())
-        })()
+        let mut output = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .map_err(klog_err_io)?;
+        let length = write_file_archive(&source, &mut output, backup, limit)?;
+        output.sync_all().map_err(klog_err_io)?;
+        guard.shrink(length).map_err(klog_err_io)?;
+        Ok(KLogStateSnapshot {
+            data: SnapshotPayload::File {
+                file: guard,
+                offset: 0,
+                length,
+            },
+        })
     }
 
     fn estimate_snapshot_bytes(&self) -> KResult<u64> {
-        let db_path = self
-            .workspace
-            .parent()
-            .ok_or_else(|| klog_err("Missing database parent"))?;
+        let db_path = self.db.path();
         let mut size = 0_u64;
         for entry in
             fs::read_dir(db_path).map_err(|e| klog_err_with_context("Inspect database files", e))?
@@ -1552,6 +1166,10 @@ impl RocksDbStateStore {
     }
 
     fn snapshot_scratch(&self, required_bytes: u64) -> KResult<SnapshotScratch> {
+        let reservation = self
+            .resources
+            .reserve(required_bytes, &self.workspace)
+            .map_err(klog_err_io)?;
         let available = fs2::available_space(&self.workspace)
             .map_err(|e| klog_err_with_context("Inspect snapshot workspace free space", e))?;
         if available < required_bytes {
@@ -1563,11 +1181,10 @@ impl RocksDbStateStore {
             .workspace
             .join(format!("stage-{}", uuid::Uuid::now_v7()));
         fs::create_dir(&root).map_err(|e| klog_err_with_context("Create snapshot scratch", e))?;
-        Ok(SnapshotScratch { root })
-    }
-
-    pub fn snapshot_mode(&self) -> RocksDbSnapshotMode {
-        self.snapshot_mode
+        Ok(SnapshotScratch {
+            root,
+            reservation: Some(reservation),
+        })
     }
 }
 
@@ -1575,250 +1192,195 @@ fn strategy_for_mode(mode: RocksDbSnapshotMode) -> Arc<dyn RocksDbSnapshotStrate
     match mode {
         RocksDbSnapshotMode::Enumerate => Arc::new(EnumerateSnapshotStrategy),
         RocksDbSnapshotMode::Checkpoint => Arc::new(CheckpointSnapshotStrategy),
-        RocksDbSnapshotMode::BackupEngine => Arc::new(BackupEngineSnapshotStrategy),
+        RocksDbSnapshotMode::BackupEngine => Arc::new(CheckpointSnapshotStrategy),
     }
 }
 
-fn snapshot_file_bytes(files: &[SnapshotFileBlob]) -> KResult<u64> {
-    files.iter().try_fold(0_u64, |size, file| {
-        size.checked_add(file.data.len() as u64)
-            .ok_or_else(|| klog_err("Snapshot size overflow"))
-    })
+fn klog_err_io(error: impl std::fmt::Display) -> KLogError {
+    klog_err(error.to_string())
 }
 
-fn collect_snapshot_files(root: &Path) -> KResult<Vec<SnapshotFileBlob>> {
-    debug!("Collect snapshot files start: root={}", root.display());
-    let mut files = Vec::new();
-    collect_snapshot_files_recursive(root, root, &mut files)?;
-    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-    debug!(
-        "Collect snapshot files done: root={}, files={}",
-        root.display(),
-        files.len()
-    );
-    Ok(files)
+fn archive_paths(root: &Path, directory: &Path, files: &mut Vec<(String, u64)>) -> KResult<()> {
+    for entry in fs::read_dir(directory).map_err(klog_err_io)? {
+        let entry = entry.map_err(klog_err_io)?;
+        let kind = entry.file_type().map_err(klog_err_io)?;
+        if kind.is_dir() {
+            archive_paths(root, &entry.path(), files)?;
+        } else if kind.is_file() {
+            let path = entry
+                .path()
+                .strip_prefix(root)
+                .map_err(klog_err_io)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            validate_archive_path(&path)?;
+            if files.len() >= 4096 {
+                return Err(klog_err("Snapshot file count exceeds 4096"));
+            }
+            files.push((path, entry.metadata().map_err(klog_err_io)?.len()));
+        } else {
+            return Err(klog_err("Snapshot archive contains a non-regular file"));
+        }
+    }
+    Ok(())
 }
 
-fn collect_snapshot_files_recursive(
+fn validate_archive_path(path: &str) -> KResult<()> {
+    if path.is_empty()
+        || path.len() > 1024
+        || path.contains(['\\', ':', '\0'])
+        || path.split('/').count() > 16
+        || path
+            .split('/')
+            .any(|s| s.is_empty() || s == "." || s == "..")
+        || Path::new(path)
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(klog_err("Invalid snapshot archive path"));
+    }
+    Ok(())
+}
+
+fn copy_digest(reader: &mut dyn Read, writer: &mut dyn Write, length: u64) -> KResult<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut buffer = [0; crate::snapshot_io::COPY_BUFFER_BYTES];
+    let mut remaining = length;
+    while remaining != 0 {
+        let count = remaining.min(buffer.len() as u64) as usize;
+        reader
+            .read_exact(&mut buffer[..count])
+            .map_err(klog_err_io)?;
+        writer.write_all(&buffer[..count]).map_err(klog_err_io)?;
+        hash.update(&buffer[..count]);
+        remaining -= count as u64;
+    }
+    Ok(hash.finalize().into())
+}
+
+fn write_file_archive(
     root: &Path,
-    current: &Path,
-    files: &mut Vec<SnapshotFileBlob>,
-) -> KResult<()> {
-    let entries = fs::read_dir(current).map_err(|e| {
-        klog_err_with_context(
-            format!("Failed to read snapshot dir {}", current.display()),
-            e,
-        )
-    })?;
-
-    for entry in entries {
-        let entry =
-            entry.map_err(|e| klog_err_with_context("Failed to read snapshot dir entry", e))?;
-
-        let path = entry.path();
-        let file_type = entry.file_type().map_err(|e| {
-            klog_err_with_context(
-                format!("Failed to read snapshot file type {}", path.display()),
-                e,
-            )
+    output: &mut fs::File,
+    backup: bool,
+    limit: u64,
+) -> KResult<u64> {
+    let mut files = Vec::new();
+    archive_paths(root, root, &mut files)?;
+    files.sort();
+    let prefix = if backup {
+        BACKUP_ENGINE_SNAPSHOT_PREFIX
+    } else {
+        CHECKPOINT_SNAPSHOT_PREFIX
+    };
+    let size = files
+        .iter()
+        .try_fold(prefix.len() as u64 + 4, |size, (path, len)| {
+            size.checked_add(path.len() as u64 + 4 + 8 + 32)
+                .and_then(|s| s.checked_add(*len))
+                .ok_or_else(|| klog_err("Snapshot size overflow"))
         })?;
-
-        if file_type.is_dir() {
-            collect_snapshot_files_recursive(root, &path, files)?;
-            continue;
-        }
-
-        if !file_type.is_file() {
-            continue;
-        }
-
-        let rel_path = path.strip_prefix(root).map_err(|e| {
-            klog_err_with_context(
-                format!(
-                    "Failed to derive relative snapshot path {} from {}",
-                    path.display(),
-                    root.display()
-                ),
-                e,
-            )
-        })?;
-
-        let relative_path = normalize_relative_path(rel_path)?;
-        let data = fs::read(&path).map_err(|e| {
-            klog_err_with_context(
-                format!("Failed to read snapshot file {}", path.display()),
-                e,
-            )
-        })?;
-
-        files.push(SnapshotFileBlob {
-            relative_path,
-            data,
-        });
+    if size > limit {
+        return Err(klog_err("Snapshot archive exceeds byte limit"));
     }
-
-    Ok(())
+    output.write_all(prefix).map_err(klog_err_io)?;
+    output
+        .write_all(&(files.len() as u32).to_be_bytes())
+        .map_err(klog_err_io)?;
+    for (path, length) in files {
+        output
+            .write_all(&(path.len() as u32).to_be_bytes())
+            .map_err(klog_err_io)?;
+        output.write_all(path.as_bytes()).map_err(klog_err_io)?;
+        output
+            .write_all(&length.to_be_bytes())
+            .map_err(klog_err_io)?;
+        let digest = copy_digest(
+            &mut fs::File::open(root.join(&path)).map_err(klog_err_io)?,
+            output,
+            length,
+        )?;
+        output.write_all(&digest).map_err(klog_err_io)?;
+    }
+    Ok(size)
 }
 
-fn normalize_relative_path(path: &Path) -> KResult<String> {
-    let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(s) => {
-                parts.push(s.to_string_lossy().to_string());
-            }
-            _ => {
-                let msg = format!("Invalid checkpoint path component: {}", path.display());
-                error!("{}", msg);
-                return Err(klog_err(msg));
-            }
-        }
+fn read_file_archive(
+    snapshot: &SnapshotPayload,
+    directory: &Path,
+    limit: u64,
+) -> KResult<Option<bool>> {
+    if snapshot.len() > limit {
+        return Err(klog_err("Snapshot archive exceeds byte limit"));
     }
-
-    if parts.is_empty() {
-        let msg = "Checkpoint file path is empty";
-        error!("{}", msg);
-        return Err(klog_err(msg));
-    }
-
-    Ok(parts.join("/"))
-}
-
-fn safe_join_relative(root: &Path, relative: &str) -> KResult<PathBuf> {
-    let mut path = PathBuf::new();
-    for component in Path::new(relative).components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(s) => path.push(s),
-            _ => {
-                let msg = format!("Unsafe checkpoint relative path: {}", relative);
-                error!("{}", msg);
-                return Err(klog_err(msg));
-            }
-        }
-    }
-
-    if path.as_os_str().is_empty() {
-        let msg = format!("Checkpoint relative path is empty: {}", relative);
-        error!("{}", msg);
-        return Err(klog_err(msg));
-    }
-
-    Ok(root.join(path))
-}
-
-fn materialize_snapshot_files(root: &Path, files: &[SnapshotFileBlob]) -> KResult<()> {
-    debug!(
-        "Materialize snapshot files start: root={}, files={}",
-        root.display(),
-        files.len()
-    );
-    for file in files {
-        let dst = safe_join_relative(root, &file.relative_path)?;
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                klog_err_with_context(
-                    format!("Failed to create snapshot restore dir {}", parent.display()),
-                    e,
-                )
-            })?;
-        }
-
-        fs::write(&dst, &file.data).map_err(|e| {
-            klog_err_with_context(
-                format!("Failed to write snapshot file {}", dst.display()),
-                e,
-            )
-        })?;
-    }
-    debug!(
-        "Materialize snapshot files done: root={}, files={}",
-        root.display(),
-        files.len()
-    );
-
-    Ok(())
-}
-
-fn try_decode_checkpoint_archive(data: &[u8]) -> KResult<Option<CheckpointSnapshotArchive>> {
-    if !data.starts_with(CHECKPOINT_SNAPSHOT_PREFIX) {
-        debug!(
-            "Checkpoint snapshot prefix not matched: payload_bytes={}",
-            data.len()
-        );
+    let mut reader = snapshot.reader().map_err(klog_err_io)?;
+    let mut prefix = vec![0; CHECKPOINT_SNAPSHOT_PREFIX.len()];
+    if reader.read_exact(&mut prefix).is_err() {
         return Ok(None);
     }
-
-    let payload = &data[CHECKPOINT_SNAPSHOT_PREFIX.len()..];
-    let decoded: Result<(CheckpointSnapshotArchive, usize), _> =
-        bincode::serde::decode_from_slice(payload, bincode::config::legacy());
-
-    let Ok((archive, _)) = decoded else {
-        warn!(
-            "Checkpoint snapshot payload decode failed: payload_bytes={}",
-            payload.len()
-        );
+    let backup = if prefix == CHECKPOINT_SNAPSHOT_PREFIX {
+        false
+    } else if prefix == BACKUP_ENGINE_SNAPSHOT_PREFIX {
+        true
+    } else {
         return Ok(None);
     };
-
-    if archive.magic != CHECKPOINT_SNAPSHOT_MAGIC {
-        warn!(
-            "Checkpoint snapshot magic mismatch: got={}, expected={}",
-            archive.magic, CHECKPOINT_SNAPSHOT_MAGIC
-        );
-        return Ok(None);
+    let mut count = [0; 4];
+    reader.read_exact(&mut count).map_err(klog_err_io)?;
+    let count = u32::from_be_bytes(count);
+    if count == 0 || count > 4096 {
+        return Err(klog_err("Invalid snapshot file count"));
     }
-
-    debug!(
-        "Checkpoint snapshot payload decoded: files={}",
-        archive.files.len()
-    );
-    Ok(Some(archive))
-}
-
-fn try_decode_backup_engine_archive(data: &[u8]) -> KResult<Option<BackupEngineSnapshotArchive>> {
-    if !data.starts_with(BACKUP_ENGINE_SNAPSHOT_PREFIX) {
-        debug!(
-            "BackupEngine snapshot prefix not matched: payload_bytes={}",
-            data.len()
-        );
-        return Ok(None);
+    let mut remaining = snapshot
+        .len()
+        .checked_sub(prefix.len() as u64 + 4)
+        .ok_or_else(|| klog_err("Truncated snapshot"))?;
+    for _ in 0..count {
+        let mut path_len = [0; 4];
+        reader.read_exact(&mut path_len).map_err(klog_err_io)?;
+        let path_len = u32::from_be_bytes(path_len) as usize;
+        if path_len == 0 || path_len > 1024 {
+            return Err(klog_err("Invalid snapshot path length"));
+        }
+        let mut path = vec![0; path_len];
+        reader.read_exact(&mut path).map_err(klog_err_io)?;
+        let path = String::from_utf8(path).map_err(klog_err_io)?;
+        validate_archive_path(&path)?;
+        let mut length = [0; 8];
+        reader.read_exact(&mut length).map_err(klog_err_io)?;
+        let length = u64::from_be_bytes(length);
+        remaining = remaining
+            .checked_sub(path_len as u64 + 4 + 8 + 32)
+            .and_then(|s| s.checked_sub(length))
+            .ok_or_else(|| klog_err("Snapshot file exceeds archive length"))?;
+        let path = directory.join(path);
+        fs::create_dir_all(path.parent().unwrap()).map_err(klog_err_io)?;
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .map_err(klog_err_io)?;
+        let actual = copy_digest(&mut reader, &mut file, length)?;
+        let mut expected = [0; 32];
+        reader.read_exact(&mut expected).map_err(klog_err_io)?;
+        if actual != expected {
+            return Err(klog_err("Snapshot file checksum mismatch"));
+        }
+        file.sync_all().map_err(klog_err_io)?;
     }
-
-    let payload = &data[BACKUP_ENGINE_SNAPSHOT_PREFIX.len()..];
-    let decoded: Result<(BackupEngineSnapshotArchive, usize), _> =
-        bincode::serde::decode_from_slice(payload, bincode::config::legacy());
-
-    let Ok((archive, _)) = decoded else {
-        warn!(
-            "BackupEngine snapshot payload decode failed: payload_bytes={}",
-            payload.len()
-        );
-        return Ok(None);
-    };
-
-    if archive.magic != BACKUP_ENGINE_SNAPSHOT_MAGIC {
-        warn!(
-            "BackupEngine snapshot magic mismatch: got={}, expected={}",
-            archive.magic, BACKUP_ENGINE_SNAPSHOT_MAGIC
-        );
-        return Ok(None);
+    if remaining != 0 || reader.read(&mut [0]).map_err(klog_err_io)? != 0 {
+        return Err(klog_err("Trailing snapshot archive bytes"));
     }
-
-    debug!(
-        "BackupEngine snapshot payload decoded: files={}",
-        archive.files.len()
-    );
-    Ok(Some(archive))
+    Ok(Some(backup))
 }
 
 fn decode_snapshot_data(data: &[u8]) -> KResult<KLogStateSnapshotData> {
-    let (snapshot_data, _): (KLogStateSnapshotData, usize) =
-        bincode::serde::decode_from_slice(data, bincode::config::legacy()).map_err(|e| {
-            klog_err_with_context("Failed to decode rocksdb enumerate snapshot payload", e)
-        })?;
-    if snapshot_data.schema_version != KLOG_STATE_SCHEMA_VERSION {
+    let (snapshot_data, used): (KLogStateSnapshotData, usize) =
+        bincode::serde::decode_from_slice(data, bincode::config::legacy().with_limit::<16777216>())
+            .map_err(|e| {
+                klog_err_with_context("Failed to decode rocksdb enumerate snapshot payload", e)
+            })?;
+    if snapshot_data.schema_version != KLOG_STATE_SCHEMA_VERSION || used != data.len() {
         return Err(klog_err("Unsupported enumerate snapshot schema"));
     }
     Ok(snapshot_data)
@@ -1829,11 +1391,26 @@ impl RocksDbSnapshotStrategy for EnumerateSnapshotStrategy {
         RocksDbSnapshotMode::Enumerate
     }
 
-    fn build_snapshot(&self, store: &RocksDbStateStore) -> KResult<KLogStateSnapshot> {
+    fn build_snapshot(&self, store: &RocksDbGeneration) -> KResult<KLogStateSnapshot> {
         info!(
             "RocksDb enumerate build_snapshot start: mode={:?}",
             store.snapshot_mode
         );
+        let mut total = 0u64;
+        for name in [CF_LOGS, CF_META] {
+            for item in store
+                .db
+                .iterator_cf(&store.db.cf_handle(name).unwrap(), IteratorMode::Start)
+            {
+                let (key, value) = item.map_err(klog_err_io)?;
+                total = total.saturating_add((key.len() + value.len()) as u64);
+                if total > crate::snapshot_io::MAX_INLINE_BYTES {
+                    return Err(klog_err(
+                        "Enumerate snapshot exceeds 16 MiB; use file snapshots",
+                    ));
+                }
+            }
+        }
         let entries = store.read_all_entries()?;
         let meta_entries = store.read_all_meta_entries()?;
         let snapshot_data = KLogStateSnapshotData {
@@ -1854,26 +1431,22 @@ impl RocksDbSnapshotStrategy for EnumerateSnapshotStrategy {
             snapshot_data.meta_entries.len(),
             data.len()
         );
-        Ok(KLogStateSnapshot { data })
+        if data.len() as u64 > crate::snapshot_io::MAX_INLINE_BYTES {
+            return Err(klog_err(
+                "Enumerate snapshot exceeds 16 MiB; use file snapshots",
+            ));
+        }
+        Ok(KLogStateSnapshot { data: data.into() })
     }
 
     fn try_install_snapshot(
         &self,
-        store: &RocksDbStateStore,
+        store: &RocksDbGeneration,
         snapshot: &KLogStateSnapshot,
         expected: Option<&KLogStateMachineMeta>,
     ) -> KResult<bool> {
-        if snapshot.data.starts_with(CHECKPOINT_SNAPSHOT_PREFIX)
-            || snapshot.data.starts_with(BACKUP_ENGINE_SNAPSHOT_PREFIX)
-        {
-            debug!(
-                "RocksDb enumerate install_snapshot skipped by prefix: payload_bytes={}",
-                snapshot.data.len()
-            );
-            return Ok(false);
-        }
-
-        let snapshot_data = match decode_snapshot_data(&snapshot.data) {
+        let data = snapshot.data.read_small().map_err(klog_err_io)?;
+        let snapshot_data = match decode_snapshot_data(&data) {
             Ok(v) => v,
             Err(_) => {
                 warn!(
@@ -1898,100 +1471,21 @@ impl RocksDbSnapshotStrategy for CheckpointSnapshotStrategy {
     fn mode(&self) -> RocksDbSnapshotMode {
         RocksDbSnapshotMode::Checkpoint
     }
-
-    fn build_snapshot(&self, store: &RocksDbStateStore) -> KResult<KLogStateSnapshot> {
-        info!(
-            "RocksDb checkpoint build_snapshot start: mode={:?}",
-            store.snapshot_mode
-        );
-        let archive = store.build_checkpoint_archive()?;
-        let mut payload = bincode::serde::encode_to_vec(&archive, bincode::config::legacy())
-            .map_err(|e| {
-                klog_err_with_context("Failed to serialize checkpoint snapshot archive", e)
-            })?;
-
-        let mut data = Vec::with_capacity(CHECKPOINT_SNAPSHOT_PREFIX.len() + payload.len());
-        data.extend_from_slice(CHECKPOINT_SNAPSHOT_PREFIX);
-        data.append(&mut payload);
-        info!(
-            "RocksDb checkpoint build_snapshot done: files={}, payload_bytes={}",
-            archive.files.len(),
-            data.len()
-        );
-
-        Ok(KLogStateSnapshot { data })
+    fn build_snapshot(&self, store: &RocksDbGeneration) -> KResult<KLogStateSnapshot> {
+        store.build_file_archive(store.snapshot_mode == RocksDbSnapshotMode::BackupEngine)
     }
-
     fn try_install_snapshot(
         &self,
-        store: &RocksDbStateStore,
-        snapshot: &KLogStateSnapshot,
-        expected: Option<&KLogStateMachineMeta>,
+        _: &RocksDbGeneration,
+        _: &KLogStateSnapshot,
+        _: Option<&KLogStateMachineMeta>,
     ) -> KResult<bool> {
-        let Some(archive) = try_decode_checkpoint_archive(&snapshot.data)? else {
-            return Ok(false);
-        };
-
-        info!(
-            "RocksDb checkpoint install_snapshot apply: files={}, payload_bytes={}",
-            archive.files.len(),
-            snapshot.data.len()
-        );
-        store.apply_checkpoint_archive(&archive, expected)?;
-        Ok(true)
-    }
-}
-
-impl RocksDbSnapshotStrategy for BackupEngineSnapshotStrategy {
-    fn mode(&self) -> RocksDbSnapshotMode {
-        RocksDbSnapshotMode::BackupEngine
-    }
-
-    fn build_snapshot(&self, store: &RocksDbStateStore) -> KResult<KLogStateSnapshot> {
-        info!(
-            "RocksDb backup-engine build_snapshot start: mode={:?}",
-            store.snapshot_mode
-        );
-        let archive = store.build_backup_engine_archive()?;
-        let mut payload = bincode::serde::encode_to_vec(&archive, bincode::config::legacy())
-            .map_err(|e| {
-                klog_err_with_context("Failed to serialize backup engine snapshot archive", e)
-            })?;
-
-        let mut data = Vec::with_capacity(BACKUP_ENGINE_SNAPSHOT_PREFIX.len() + payload.len());
-        data.extend_from_slice(BACKUP_ENGINE_SNAPSHOT_PREFIX);
-        data.append(&mut payload);
-        info!(
-            "RocksDb backup-engine build_snapshot done: files={}, payload_bytes={}",
-            archive.files.len(),
-            data.len()
-        );
-
-        Ok(KLogStateSnapshot { data })
-    }
-
-    fn try_install_snapshot(
-        &self,
-        store: &RocksDbStateStore,
-        snapshot: &KLogStateSnapshot,
-        expected: Option<&KLogStateMachineMeta>,
-    ) -> KResult<bool> {
-        let Some(archive) = try_decode_backup_engine_archive(&snapshot.data)? else {
-            return Ok(false);
-        };
-
-        info!(
-            "RocksDb backup-engine install_snapshot apply: files={}, payload_bytes={}",
-            archive.files.len(),
-            snapshot.data.len()
-        );
-        store.apply_backup_engine_archive(&archive, expected)?;
-        Ok(true)
+        Ok(false)
     }
 }
 
 #[async_trait::async_trait]
-impl KLogStateStore for RocksDbStateStore {
+impl KLogStateStore for RocksDbGeneration {
     async fn expired_requests(&self, clock_ms: u64, limit: usize) -> KResult<Vec<String>> {
         let cf = self
             .db
@@ -2067,7 +1561,7 @@ impl KLogStateStore for RocksDbStateStore {
 
     async fn append(&self, entries: Vec<KLogEntry>) -> KResult<()> {
         debug!(
-            "RocksDbStateStore append start: mode={:?}, entries={}",
+            "RocksDbGeneration append start: mode={:?}, entries={}",
             self.snapshot_mode,
             summarize_entry_ids(&entries)
         );
@@ -2105,7 +1599,7 @@ impl KLogStateStore for RocksDbStateStore {
             .write_opt(batch, &write_opts)
             .map_err(|e| klog_err_with_context("Failed to write state entries to rocksdb", e))?;
         debug!(
-            "RocksDbStateStore append done: mode={:?}",
+            "RocksDbGeneration append done: mode={:?}",
             self.snapshot_mode
         );
         Ok(())
@@ -2551,7 +2045,7 @@ impl KLogStateStore for RocksDbStateStore {
 
     async fn build_snapshot(&self) -> KResult<KLogStateSnapshot> {
         info!(
-            "RocksDbStateStore build_snapshot dispatch: mode={:?}",
+            "RocksDbGeneration build_snapshot dispatch: mode={:?}",
             self.snapshot_mode
         );
         self.snapshot_builder.build_snapshot(self)
@@ -2563,7 +2057,7 @@ impl KLogStateStore for RocksDbStateStore {
         expected: Option<KLogStateMachineMeta>,
     ) -> KResult<()> {
         info!(
-            "RocksDbStateStore install_snapshot start: mode={:?}, payload_bytes={}, installers={}",
+            "RocksDbGeneration install_snapshot start: mode={:?}, payload_bytes={}, installers={}",
             self.snapshot_mode,
             snapshot.data.len(),
             self.snapshot_installers.len()
@@ -2571,7 +2065,7 @@ impl KLogStateStore for RocksDbStateStore {
         for installer in &self.snapshot_installers {
             if installer.try_install_snapshot(self, &snapshot, expected.as_ref())? {
                 info!(
-                    "RocksDbStateStore install_snapshot handled by mode={:?}",
+                    "RocksDbGeneration install_snapshot handled by mode={:?}",
                     installer.mode()
                 );
                 return Ok(());
@@ -2598,7 +2092,7 @@ impl KLogStateStore for RocksDbStateStore {
         if target != current {
             self.persist_next_log_id(target)?;
             debug!(
-                "RocksDbStateStore save_next_log_id updated: {} -> {}",
+                "RocksDbGeneration save_next_log_id updated: {} -> {}",
                 current, target
             );
         }
@@ -2658,7 +2152,7 @@ mod scratch_tests {
     #[test]
     fn snapshot_scratch_is_local_guarded_cleaned_and_recovered() -> anyhow::Result<()> {
         let root = std::env::temp_dir().join(format!("klog-scratch-{}", uuid::Uuid::now_v7()));
-        let store = RocksDbStateStore::open(&root).map_err(anyhow::Error::msg)?;
+        let store = RocksDbGeneration::open(&root).map_err(anyhow::Error::msg)?;
         let workspace = root.join(".snapshot-work");
         assert_eq!(store.workspace, workspace);
         assert!(store.snapshot_scratch(u64::MAX).is_err());
@@ -2667,25 +2161,16 @@ mod scratch_tests {
         let path = scratch.root.clone();
         fs::create_dir(scratch.payload())?;
         fs::write(scratch.payload().join("file"), b"partial")?;
-        assert!(RocksDbStateStore::open(&root).is_err());
+        assert!(RocksDbGeneration::open(&root).is_err());
         assert!(path.exists());
         drop(scratch);
         assert!(!path.exists());
-        let bad = CheckpointSnapshotArchive {
-            magic: CHECKPOINT_SNAPSHOT_MAGIC.into(),
-            files: vec![SnapshotFileBlob {
-                relative_path: "../outside".into(),
-                data: vec![1],
-            }],
-        };
-        assert!(store.apply_checkpoint_archive(&bad, None).is_err());
-        assert_eq!(fs::read_dir(&workspace)?.count(), 0);
         let orphan = workspace.join(format!("stage-{}", uuid::Uuid::now_v7()));
         fs::create_dir(&orphan)?;
         fs::write(orphan.join("partial"), b"partial")?;
         fs::write(workspace.join("unrelated"), b"keep")?;
         drop(store);
-        let reopened = RocksDbStateStore::open(&root).map_err(anyhow::Error::msg)?;
+        let reopened = RocksDbGeneration::open(&root).map_err(anyhow::Error::msg)?;
         assert!(!orphan.exists());
         assert!(workspace.join("unrelated").exists());
         drop(reopened);
@@ -2702,20 +2187,20 @@ mod scratch_tests {
         let outside = root.join("outside");
         fs::create_dir_all(&outside)?;
         fs::write(outside.join("keep"), b"keep")?;
-        let store = RocksDbStateStore::open(&db).map_err(anyhow::Error::msg)?;
+        let store = RocksDbGeneration::open(&db).map_err(anyhow::Error::msg)?;
         let workspace = store.workspace.clone();
         drop(store);
         std::os::unix::fs::symlink(
             &outside,
             workspace.join(format!("stage-{}", uuid::Uuid::now_v7())),
         )?;
-        let store = RocksDbStateStore::open(&db).map_err(anyhow::Error::msg)?;
+        let store = RocksDbGeneration::open(&db).map_err(anyhow::Error::msg)?;
         assert!(outside.join("keep").exists());
         assert_eq!(fs::read_dir(&workspace)?.count(), 0);
         drop(store);
         fs::remove_dir(&workspace)?;
         std::os::unix::fs::symlink(&outside, &workspace)?;
-        assert!(RocksDbStateStore::open(&db).is_err());
+        assert!(RocksDbGeneration::open(&db).is_err());
         assert!(outside.join("keep").exists());
         fs::remove_file(workspace)?;
         fs::remove_dir_all(root)?;

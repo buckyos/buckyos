@@ -1,6 +1,6 @@
 # klog_daemon Gateway Deployment Notes
 
-当前模块尚未随系统安装。feature/klog 使用内部协议与持久格式 4，拒绝旧实验数据；同一集群节点需使用同一版本。meta delete 增加可选 CAS 参数，meta query 增加 cursor 并返回集合版本与 next_cursor；append 按认证 DID 隔离幂等键并拒绝内容冲突，详见 [API 契约](../../../design/klog/api-contracts.md)。原子写入、去重与快照恢复约束见 [klog](../klog/readme.md) 和 [持久状态设计](../../../design/klog/durable-state.md)。
+当前模块尚未随系统安装。feature/klog 使用内部协议与状态 schema 4、快照格式 5、状态目录布局 1，拒绝旧实验数据；同一集群节点需使用同一版本。meta delete 增加可选 CAS 参数，meta query 增加 cursor 并返回集合版本与 next_cursor；append 按认证 DID 隔离幂等键并拒绝内容冲突，详见 [API 契约](../../../design/klog/api-contracts.md)。原子写入、去重与快照恢复约束见 [klog](../klog/readme.md) 和 [持久状态设计](../../../design/klog/durable-state.md)。
 
 身份目录和配置要求见 [控制面设计](../../../design/klog/control-plane.md)。peer 客户端当前使用 HTTP，跨机器需安全隧道或本地代理保护整个链路；仅把远端 gateway 配成 HTTPS 并不能保护当前 peer 请求。
 
@@ -258,7 +258,7 @@ admin 可查询 `GET /klog/admin/capacity` 获取本节点的安全目标、清�
 
 checkpoint/backup 的构建和恢复工作区使用 `data_dir/state_store.rocks/.snapshot-work/stage-<UUID>/payload`，不再占用独立的系统临时盘。成功/错误时清理本次 stage；重启在数据库独占锁之后清理合法遗留 stage，保留未知名字。daemon 在节点身份锁下、监听服务前清理 `snapshots/snapshot.temp` 和未发布的 save/install 文件。已发布快照保留并继续按应用位置校验；旧版 `/tmp` 残留不自动扫描删除。
 
-状态存储和 Raft RocksDB 操作通过有界 blocking 任务执行。请求超时/取消不表示已开始的 IO 被撤销，锁和额度一直持有到完成；快照安装结束前后续 apply 等待。关闭 listener/Raft 后再限时五秒排空存储，未完成时非零退出并在下次启动恢复。容量检查是复制前的余量检查，不是磁盘预留；仍需给 WAL、compaction 和快照峰值留空间。详细边界及回归见 [快照与 IO 设计](../../../design/klog/snapshot-io.md)。
+状态存储和 Raft RocksDB 操作通过有界 blocking 任务执行。请求超时/取消不表示已开始的 IO 被撤销，锁和额度一直持有到完成；快照安装结束前后续 apply 等待。关闭 listener/Raft 后再限时五秒排空存储，未完成时非零退出并在下次启动恢复。快照使用节点级逻辑预留预算，并在复制前检查磁盘余量；它不是文件系统硬配额，仍需给 WAL、compaction 和快照峰值留空间。详细边界及回归见 [快照与 IO 设计](../../../design/klog/snapshot-io.md)。
 
 ## 恢复运维
 
@@ -271,3 +271,9 @@ checkpoint/backup 的构建和恢复工作区使用 `data_dir/state_store.rocks/
 `[storage.query]` 默认限制 10000 个候选行、32 MiB 原始扫描、4 MiB JSON 响应和 1000 ms 存储查询时间，配置修改需重启。超限返回 `QUERY_BUDGET_EXCEEDED`（REST 422，非重试错误），不返回部分成功；缩小范围/页大小后再查询。Raft apply、GC 和快照操作不使用业务查询预算。
 
 `klog_bench resource` 可生成固定种子的大状态数据，记录查询、BackupEngine 快照/恢复的耗时及 RSS/目录空间；统一入口 `--suite resource --timeout 600` 显式运行 2 万/10 万/50 万条基线，常规 `--suite all` 不运行这组。结果是本机状态库测量，不是集群性能承诺。配置、错误契约和测量边界见 [查询资源设计](../../../design/klog/query-resources.md)。
+
+## 流式快照与恢复预算
+
+`[storage.snapshots]` 的 `max_snapshot_bytes` 默认 2 GiB，`max_temporary_bytes` 默认 8 GiB；环境入口为 `KLOG_SNAPSHOT_MAX_BYTES`、`KLOG_SNAPSHOT_TEMPORARY_BYTES`。接收、归档、恢复候选库、退役旧库和已发布快照共享额度，文件仍有发送句柄时保留额度。`/klog/admin/capacity` 的 `snapshots` 提供当前/峰值预留。超限返回存储错误，可能触发 Raft Fatal；不自动增配或清数据。配置需重启，旧实验目录不迁移。
+
+恢复先校验完整候选库，再原子切换 CURRENT_STATE；普通用户无需参与正常追赶和中断清理。原生引擎临时文件并非硬配额，Windows、硬断电和真实 ENOSPC 尚未实测。格式、回归与同配置资源对比见 [流式快照设计](../../../design/klog/snapshot-streaming.md)。

@@ -217,17 +217,22 @@ impl KLogStateStore for MemoryStateStore {
         state.meta_entries.sort_by(|a, b| a.key.cmp(&b.key));
         let data = bincode::serde::encode_to_vec(&state, bincode::config::legacy())
             .map_err(|e| KLogError::InvalidFormat(e.to_string()))?;
-        Ok(KLogStateSnapshot { data })
+        Ok(KLogStateSnapshot { data: data.into() })
     }
     async fn install_snapshot(
         &self,
         snapshot: KLogStateSnapshot,
         expected: Option<KLogStateMachineMeta>,
     ) -> KResult<()> {
-        let (data, used): (KLogStateSnapshotData, usize) =
-            bincode::serde::decode_from_slice(&snapshot.data, bincode::config::legacy())
-                .map_err(|e| KLogError::InvalidFormat(e.to_string()))?;
-        if data.schema_version != KLOG_STATE_SCHEMA_VERSION || used != snapshot.data.len() {
+        let (data, used): (KLogStateSnapshotData, usize) = bincode::serde::decode_from_slice(
+            &snapshot
+                .data
+                .read_small()
+                .map_err(|e| KLogError::InvalidFormat(e.to_string()))?,
+            bincode::config::legacy(),
+        )
+        .map_err(|e| KLogError::InvalidFormat(e.to_string()))?;
+        if data.schema_version != KLOG_STATE_SCHEMA_VERSION || used as u64 != snapshot.data.len() {
             return Err(KLogError::InvalidFormat(
                 "Unsupported state snapshot schema or trailing bytes".into(),
             ));

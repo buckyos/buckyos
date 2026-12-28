@@ -589,6 +589,7 @@ mod tests {
     fn sample_cfg(cluster_name: &str, cluster_id: &str) -> KLogRuntimeConfig {
         KLogRuntimeConfig {
             query: Default::default(),
+            snapshots: Default::default(),
             disk: Default::default(),
             maintenance_interval_ms: 1000,
             maintenance_max_batches: 8,

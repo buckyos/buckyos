@@ -1,6 +1,6 @@
 mod api_contracts;
 mod capacity;
-mod common;
+pub(crate) mod common;
 mod log_storage;
 mod network;
 mod openraft_suite;

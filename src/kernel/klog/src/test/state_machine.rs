@@ -50,7 +50,7 @@ async fn test_prepare_append_entry_assigns_id_on_leader_only() -> anyhow::Result
 
     let snapshot = manager.build_snapshot().await?;
     let (decoded, _): (KLogStateSnapshotData, usize) =
-        bincode::serde::decode_from_slice(&snapshot.data, bincode::config::legacy())?;
+        bincode::serde::decode_from_slice(&snapshot.data.read_small()?, bincode::config::legacy())?;
     assert_eq!(decoded.entries.len(), 1);
     assert_eq!(decoded.entries[0].id, allocated_id);
 
@@ -363,7 +363,7 @@ async fn snapshot_files_clean_incomplete_data_and_reject_invalid_ids() -> anyhow
     let loaded = manager
         .load_snapshot_from_file(Some(&meta), &published)
         .await?;
-    assert_eq!(loaded.klog_data, vec![1, 2, 3]);
+    assert_eq!(loaded.klog_data.read_small()?, vec![1, 2, 3]);
     let mut received = manager.begin_receiving_snapshot().await?;
     received
         .write_all(&tokio::fs::read(&published).await?)
@@ -371,8 +371,8 @@ async fn snapshot_files_clean_incomplete_data_and_reject_invalid_ids() -> anyhow
     received.flush().await?;
     let (received_path, decoded) = manager.stage_snapshot(&meta, received).await?;
     assert_eq!(decoded.meta, meta);
-    assert_eq!(decoded.klog_data, vec![1, 2, 3]);
-    tokio::fs::remove_file(received_path).await?;
+    assert_eq!(decoded.klog_data.read_small()?, vec![1, 2, 3]);
+    tokio::fs::remove_file(received_path.path()).await?;
 
     for id in ["../escape", "foo/bar", "foo\\bar", ""] {
         let mut invalid = meta.clone();
@@ -384,7 +384,9 @@ async fn snapshot_files_clean_incomplete_data_and_reject_invalid_ids() -> anyhow
                 .is_err()
         );
     }
-    let input = Box::new(tokio::fs::File::open(&published).await?);
+    let input = Box::new(crate::snapshot_io::SnapshotFile::untracked(
+        tokio::fs::File::open(&published).await?,
+    ));
     let (staged, _) = manager.stage_snapshot(&meta, input).await?;
     let mut blocked_meta = meta.clone();
     blocked_meta.snapshot_id = "blocked".into();
@@ -395,7 +397,9 @@ async fn snapshot_files_clean_incomplete_data_and_reject_invalid_ids() -> anyhow
             .await
             .is_err()
     );
-    assert!(!staged.exists());
+    let staged_path = staged.path();
+    drop(staged);
+    assert!(!staged_path.exists());
     assert!(published.exists());
     tokio::fs::remove_dir_all(root).await?;
     Ok(())

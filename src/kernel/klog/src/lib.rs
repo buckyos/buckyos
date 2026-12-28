@@ -163,7 +163,7 @@ declare_raft_types!(
        D            = KLogRequest,
        R            = KLogResponse,
        Node = KNode,
-       SnapshotData = tokio::fs::File,
+       SnapshotData = crate::snapshot_io::SnapshotFile,
 );
 
 pub type StorageResult<T> = Result<T, openraft::StorageError<KNodeId>>;
@@ -173,3 +173,5 @@ pub type KRaft = Raft<KTypeConfig>;
 pub type KRaftRef = Arc<KRaft>;
 
 pub mod auth;
+
+pub mod snapshot_io;

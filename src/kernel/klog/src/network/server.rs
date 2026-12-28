@@ -821,6 +821,7 @@ impl KNetworkServer {
                 (
                     StatusCode::OK,
                     Json(crate::capacity::KLogCapacityReport {
+                        snapshots: manager.snapshot_resource_report(),
                         node_id: metrics.id,
                         current_leader: metrics.current_leader,
                         state: capacity,

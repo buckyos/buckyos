@@ -45,13 +45,15 @@ impl RaftStateMachine<KTypeConfig> for FailingMachine {
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
         self.inner.get_snapshot_builder().await
     }
-    async fn begin_receiving_snapshot(&mut self) -> StorageResult<Box<tokio::fs::File>> {
+    async fn begin_receiving_snapshot(
+        &mut self,
+    ) -> StorageResult<Box<klog::snapshot_io::SnapshotFile>> {
         self.inner.begin_receiving_snapshot().await
     }
     async fn install_snapshot(
         &mut self,
         meta: &SnapshotMeta<u64, KNode>,
-        snapshot: Box<tokio::fs::File>,
+        snapshot: Box<klog::snapshot_io::SnapshotFile>,
     ) -> StorageResult<()> {
         self.inner.install_snapshot(meta, snapshot).await
     }

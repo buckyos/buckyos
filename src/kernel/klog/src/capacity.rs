@@ -151,6 +151,7 @@ pub const CAPACITY_PATH: &str = "/klog/admin/capacity";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KLogCapacityReport {
+    pub snapshots: Option<crate::snapshot_io::SnapshotResourceReport>,
     pub node_id: crate::KNodeId,
     pub current_leader: Option<crate::KNodeId>,
     pub state: KLogCapacityState,

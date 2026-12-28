@@ -1,0 +1,1172 @@
+{
+  "schema_version": 1,
+  "kind": "klog_streaming_snapshot_resource_baseline",
+  "source": {
+    "commit": "8979ab672e100cde57ba5c0240da55d0d6a2d519",
+    "branch": "feature/klog",
+    "dirty_paths": "M design/klog/api-contracts.md\n M design/klog/capacity.md\n M design/klog/durable-state.md\n M design/klog/query-resources.md\n M design/klog/recovery.md\n M design/klog/snapshot-io.md\n M design/klog/validation.md\n M src/kernel/klog/readme.md\n M src/kernel/klog/src/capacity.rs\n M src/kernel/klog/src/lib.rs\n M src/kernel/klog/src/network/server.rs\n M src/kernel/klog/src/state_machine/machine.rs\n M src/kernel/klog/src/state_machine/snapshot.rs\n M src/kernel/klog/src/state_store/memory.rs\n M src/kernel/klog/src/state_store/rocksdb.rs\n M src/kernel/klog/src/state_store/store.rs\n M src/kernel/klog/src/test/common.rs\n M src/kernel/klog/src/test/mod.rs\n M src/kernel/klog/src/test/state_machine.rs\n M src/kernel/klog/src/test/state_machine_safety.rs\n M src/kernel/klog_daemon/readme.md\n M src/kernel/klog_daemon/src/bin/klog_bench/resource.rs\n M src/kernel/klog_daemon/src/cluster.rs\n M src/kernel/klog_daemon/src/config.rs\n M src/kernel/klog_daemon/src/identity.rs\n M src/kernel/klog_daemon/src/lifecycle_tests.rs\n M src/kernel/klog_daemon/src/main.rs\n M src/kernel/klog_daemon/tests/snapshot_io.rs\n M src/kernel/klog_daemon/tools/run_validation.py\n M src/kernel/klog_daemon/tools/tests/test_validation.py\n M src/kernel/klog_daemon/validation.toml\n M src/kernel/node_updater/readers.toml\n?? design/klog/snapshot-streaming.md\n?? src/kernel/klog/src/snapshot_io.rs\n?? src/kernel/klog/src/state_store/rocksdb/",
+    "source_sha256": {
+      "src/kernel/klog_daemon/Cargo.toml": "237bdecbf4a64c50237c918d3e6fdf2b77bfb7733874b5c8c410179f71ed7233",
+      "src/kernel/klog_daemon/bench.example.toml": "8b54ebd54c56605878d5119693a9bfb50943a05772dc5ca16a79bca293fd15b5",
+      "src/kernel/klog_daemon/src/admin.rs": "ef1ab4929bb14ecee9349465f58ac6c1069a4617d305ce81fb75470b420c39cb",
+      "src/kernel/klog_daemon/src/bin/klog_bench/resource.rs": "b300970d20d1401532ca0758fb922f603e1b0e477c1458eaf6f9214f698ec1c9",
+      "src/kernel/klog_daemon/src/bin/klog_bench/stats.rs": "7f3dc2d242975a062552e09a821c5ef9cb87ea0886eb6e6ac28890dca1667172",
+      "src/kernel/klog_daemon/src/bin/klog_bench.rs": "e17029992760073d0fa52c2e09cf7bbd2bee46104d79103dab3e341b20ac854f",
+      "src/kernel/klog_daemon/src/cluster.rs": "4d555bd2fc96b07a58904ddd66f43fbc3699319730351729edd190dc2b036c9e",
+      "src/kernel/klog_daemon/src/config.rs": "316c438101dcf0b5ece4f3c182fe933533f9aef0dd134bdc91e6e19c9f179d6e",
+      "src/kernel/klog_daemon/src/constants.rs": "fe8fc29a0b39644d2bc1e345b941277885355341bfc2fa6129e680df68b84152",
+      "src/kernel/klog_daemon/src/identity.rs": "b5ccf0db0b1f261551b44dbfd15c031663f17d5b55349622b13aba2b0867dd3c",
+      "src/kernel/klog_daemon/src/lifecycle.rs": "79912f0972385995fe4a447fe029d4a7edc0e57d9c553e6a89b6828347eb61a3",
+      "src/kernel/klog_daemon/src/lifecycle_tests.rs": "f0fb285afadb4d7b62af1e4eb307869e80b12c7b805daa8578535836e3d7000d",
+      "src/kernel/klog_daemon/src/logging.rs": "09cd484eb553e500c57dd10b5131d0a06a3079e20c7b012c64378c21add81d70",
+      "src/kernel/klog_daemon/src/main.rs": "678a395ea5184428c314f54a4a98a9f9c6c31c897fdb0ae6001903b10b388767",
+      "src/kernel/klog_daemon/src/maintenance.rs": "9c815ca709fa31dbbe934fd9d7c0ea12d0bbfdbc645547f12e359d96087761af",
+      "src/kernel/klog_daemon/test_support/security.rs": "59ceae3f66c5ddee46bfee18e1935262e4ae48fe66e91d8399d21f660479180c",
+      "src/kernel/klog_daemon/tests/admin_semantics.rs": "73d21190f49863190f66642c9b84321f46b78126f0387ec920195684c5d0ce69",
+      "src/kernel/klog_daemon/tests/api_contracts.rs": "3732e29037cffa00b69a12099ae51b6982e4b0d0e7c6ea1177a9a2780529b907",
+      "src/kernel/klog_daemon/tests/bootstrap_conflict.rs": "4c9820502840ee079980285ede8bc72517faf5e6a79e3da73e4a6a9b85906d76",
+      "src/kernel/klog_daemon/tests/capacity.rs": "73861a4c3b17ba0662671e4700d412dad82560ae65eba2e3a5c60a3e0cda455c",
+      "src/kernel/klog_daemon/tests/cluster_identity.rs": "0fb948bb48d7f74b11d0e2a42cf707269d418d684c585edb572ea4bcf0cec623",
+      "src/kernel/klog_daemon/tests/common/fault_proxy.rs": "181a7c32c35ba4024b24f5437a5d76aeceb49ced5e7aa67e36a822382b34b256",
+      "src/kernel/klog_daemon/tests/common/mod.rs": "26e8e510f227a8502da7eb81ce4d75f4b91ce8a41387e2e245e48bc0cc0a901e",
+      "src/kernel/klog_daemon/tests/control_plane.rs": "ec6af0feaaa3272e2861586e48cd1a566b98da8930a292cee6785aef14b2f8b2",
+      "src/kernel/klog_daemon/tests/failover.rs": "f331b0c61dd2bde9734a7a708e8a50eb37f5be004d96cbe3e347c28e874c3736",
+      "src/kernel/klog_daemon/tests/forwarding.rs": "887acfd97959abb63df8b741f91e41e839f46fc97ac57ffc8bf8dbc3abbe1521",
+      "src/kernel/klog_daemon/tests/lifecycle.rs": "5f359cf1d9cc6def87531a06087b41a5e27e82f975b964db5c8fb84d29dc12ae",
+      "src/kernel/klog_daemon/tests/membership.rs": "8ba9418c15fbbc94136aa1ac0531ad8916ba2597e300d42b5e1edbfb128cbff1",
+      "src/kernel/klog_daemon/tests/meta_revision.rs": "5b33307337c8cded4e2de4e20ae7452b5b5f5e42c3d16b3f45c59405e64c3bce",
+      "src/kernel/klog_daemon/tests/multi_node_rw.rs": "871186edef8bc2b6591f619f5abf0aca95ae0f33214b785efe8a5e1eea6c2b63",
+      "src/kernel/klog_daemon/tests/query_budget.rs": "c361d1a02a0f225a39c3ca47290da7d61fdd17f8082a8c7830e76fe0aced0fde",
+      "src/kernel/klog_daemon/tests/recovery.rs": "e26c12df0235bb0eec29a8d7e9a7f290674f04797403da8dd38b8d55e5553d2b",
+      "src/kernel/klog_daemon/tests/restart_recovery.rs": "b4819639effb9c725036123321ea7699e0597a6554ea1db0fd2383fad4b15a75",
+      "src/kernel/klog_daemon/tests/runtime_health.rs": "9421a827b26147df7754e77649e23775b3ec50ae9f2c9bb993b13c7ae4c4502b",
+      "src/kernel/klog_daemon/tests/single_node.rs": "ed5a934247fd090e57c1615d6f7818d4f5712560cce7f9fb3e2057b90b0778cf",
+      "src/kernel/klog_daemon/tests/snapshot_io.rs": "ac5a4467af189b4830338b0b4b9b7642d50aa2fca8776e6c103cadfa7eb66c75",
+      "src/kernel/klog_daemon/tests/startup.rs": "5e164c91502f857c8b273cbcf332db9f9e1ee68909eafbd3988b4d4474adcf7b",
+      "src/kernel/klog_daemon/tools/run_validation.py": "db09fa6bfcc5bc79d82fe255aa273aedbd103a1d97445b3473c4d91b78d1f917",
+      "src/kernel/klog_daemon/tools/tests/test_validation.py": "70f5e1ed05eb2f7f7b9ecb734f30e49d363e240ec9f245ef3236aaafb2e015cf",
+      "src/kernel/klog_daemon/validation.toml": "d7c135bc89d6443119a9b9ca047d2148974ff2926a4200a4baa4fd302ef423fa",
+      "src/kernel/klog/Cargo.toml": "9c377848bde94a043dc0458777474cfb1eb414e9cdd7f498a9cb7020d32942e2",
+      "src/kernel/klog/src/auth.rs": "85abd052621540db510ea200edb6be430baf84a81f6adb2d1e0601c7824cb1dc",
+      "src/kernel/klog/src/capacity.rs": "f62d512de2b93e529801ab8e00b9367c486af9a3c7b71e78001ea6efab5e4377",
+      "src/kernel/klog/src/error.rs": "20e2c2ff6ae58bc3bc8dfc2f7334f5e6a867bc156a6b723fdaf03a84c54563e8",
+      "src/kernel/klog/src/health.rs": "37442fe1c7b49c2b09b47e0cd760d200bd4189bc4e8ac462279d7f2b88a9441f",
+      "src/kernel/klog/src/lib.rs": "873f359ff2828cdb21a8cc8c16abb665254aa8d885184cadd74107371bdfb046",
+      "src/kernel/klog/src/logs/memory.rs": "58af1ca67cf0eef2088f087992f722bfa2d1bde167e20afc1887a4b52b60ab7d",
+      "src/kernel/klog/src/logs/mod.rs": "b26691758e5e34d6bf68e2c4d0ab1ae6c1097b37a2fe888b303b6998adbcf9fd",
+      "src/kernel/klog/src/logs/rocksdb.rs": "3b442c7e995a9d0be26d868d85019f4276814f67bdfe9271a23aa92d4c388223",
+      "src/kernel/klog/src/logs/sqlite.rs": "c0c6eafe12b27232af1212e20ba83ec3f8d7aa8fe74b2e385652b4fed48a99af",
+      "src/kernel/klog/src/network/client.rs": "9122ca3d49323aebb78b719a8a792cae7c6bd1a940ab0113cc40badff86769ae",
+      "src/kernel/klog/src/network/mod.rs": "3954049cf6e19f29c9c5fea22eb998388be46eef0af9296701ca10c63d15223d",
+      "src/kernel/klog/src/network/request.rs": "d7573ad739dd5396601e7a59f73ea9c310ebfa6228eb02c64b2dc71ca173286b",
+      "src/kernel/klog/src/network/server.rs": "a134be7aced162a8e67d6a074792d92be748ea31cafa0098d37cbdbe0326c7ff",
+      "src/kernel/klog/src/recovery.rs": "bcc5d4951539c1507c36bd5d8c2f8d58bfb8d2168213d4579568e10001715f57",
+      "src/kernel/klog/src/rpc/client.rs": "0b82cdcb9773a84b46678bc1a69d1d0743b4b037277474364bb5f73fcee0cb6f",
+      "src/kernel/klog/src/rpc/mod.rs": "51197caaa27c4eebbb46f2e4ac862be810f92270462bef3765ba7a43414be735",
+      "src/kernel/klog/src/rpc/server.rs": "c4a1d7cae5bedc3c7a66ef4b5d984b12c12385a3ca33f246951c776e535a642b",
+      "src/kernel/klog/src/service/cursor.rs": "750d355f6242c48fba05092055c3a178afa030b8f6709fcca6c66da42b76175f",
+      "src/kernel/klog/src/service/mod.rs": "d7f8ef3c8b1990879ccb75381e6098eb066e470c1762c2284adf5a6c473543ad",
+      "src/kernel/klog/src/snapshot_io.rs": "8c30701a196fa80906c826d2b8e52d367591cafaaead97a6e9de53489f203e08",
+      "src/kernel/klog/src/state_machine/machine.rs": "59328406c1717f40b9d70a451651af3f538d126e8f71b5d39b285336c5189734",
+      "src/kernel/klog/src/state_machine/mod.rs": "8bebf9c50387058eae30304392aa9e4953e14a707070803fe5a710d22ffb9eda",
+      "src/kernel/klog/src/state_machine/snapshot.rs": "ca745431b7c6b9fda1c89ff3e87c7324e371cde8897e24b4b6890e61e58076a0",
+      "src/kernel/klog/src/state_store/memory.rs": "35eb918cc4c6ae50c831de6881d670063f7b1fdf22238666ec91cf54710e5e9d",
+      "src/kernel/klog/src/state_store/mod.rs": "b06364241eb2d59610901f851df57ceaa5202454e7ee89bbe43831a9145f97f1",
+      "src/kernel/klog/src/state_store/query_budget.rs": "5a1b5f4bd508ab4686ee76a7b59d5be05dc3441cb72d777e5eeabff101b9005b",
+      "src/kernel/klog/src/state_store/rocksdb/generation.rs": "83594611def43ba4a59ef2442e83c897d9c10d8a54fda2a582ef3ea9df7e6973",
+      "src/kernel/klog/src/state_store/rocksdb.rs": "56a3c9e660b09f012ba3121281fbcc9f0247219118e8a117da44c29986ee214e",
+      "src/kernel/klog/src/state_store/store.rs": "0a60e6599edbf2bc2b8aa4b5939901f12ed43ab5ccbb928d6a6557f36853afd6",
+      "src/kernel/klog/src/test/api_contracts.rs": "1607484b59d452970aeccb39a20ce3fc8122b605ad93825c8cce660fee074fec",
+      "src/kernel/klog/src/test/capacity.rs": "5e35c115c2bd4aa31c0ff30574dea4a39cc2a3ea788d0c48dbfc75d981fffe69",
+      "src/kernel/klog/src/test/common.rs": "dfb1d32723cb23da2a1e535c534cb60a4bf46f8c1b1f14f63d119367688c3e38",
+      "src/kernel/klog/src/test/log_storage.rs": "741ceeef43ca0959ab62d068e3e67f71bea9347dca546143bc8e638c0de465a6",
+      "src/kernel/klog/src/test/mod.rs": "d6840b14ada7a3773fa04207c8996bc053550534f190ef9a87801d1a466c5846",
+      "src/kernel/klog/src/test/network.rs": "d0d49ccbe9c7f0a029483496eae141e72ae2b54f5421f36586a4fbd7da6a1703",
+      "src/kernel/klog/src/test/openraft_suite.rs": "1e09c9dde5a3f4f2b3e337ee3b054906952e3e1cbd8d39fc3f891d55c33bfb6e",
+      "src/kernel/klog/src/test/query_budget.rs": "c71c5d959564da66c5ba433df29991e4a3f037fd7a041e4347c9450cbee80ab4",
+      "src/kernel/klog/src/test/state_machine.rs": "bfd6236e0c34b6976913e4d47eac85976c818216e0a2e53a01313ff932e82085",
+      "src/kernel/klog/src/test/state_machine_safety.rs": "ec5730ec4ce4d9996ceeee3305b6b8068a0e9534e58d1d79e55a35a93bcfe247",
+      "src/kernel/klog/src/test/state_store_rocksdb.rs": "f3fa443d6d0eb66472ed6569bc638f0e50fc174c46354b9cf0d02d5dd77eec7d",
+      "src/kernel/klog/src/util/mod.rs": "4a9778be3e387eaec16d4c616d51f5ad68873a80b36439ad5814247a53d61a68",
+      "src/kernel/klog/src/util/persist_format.rs": "803cf9dd64eb15ea3413dd54b604169be18bd53a5b4fdd250cc8427636d7a244"
+    }
+  },
+  "previous_baseline": "notepads/klog-resource-baseline-2026-12-28.json",
+  "scope": "Linux debug, sync-write BackupEngine, deterministic batch seed, warm caches, no Raft/network/dedup or outer SnapshotManager file publication; 100ms sampled directory/RSS peaks are lower bounds; VmHWM is the OS-reported process-lifetime peak",
+  "cases": [
+    {
+      "scenario": "resource-20000",
+      "raw_report": "src/target/klog-validation/snapshot-resource-final/cases/resource-20000/resource-20000-6aab1584/benchmark.json",
+      "build_profile": "debug",
+      "config": {
+        "entries": 20000,
+        "iterations": 5,
+        "meta_entries": 1000,
+        "payload_bytes": 1024,
+        "report_json": "/home/bucky/work/buckyos-klog/src/target/klog-validation/snapshot-resource-final/cases/resource-20000/resource-20000-6aab1584/benchmark.json",
+        "seed": 1,
+        "work_dir": "/home/bucky/work/buckyos-klog/src/target/klog-validation/snapshot-resource-final/cases/resource-20000/resource-20000-6aab1584/state/resource"
+      },
+      "cpu_model": "model name\t: AMD Ryzen 7 5800X 8-Core Processor",
+      "elapsed_ms": 6023,
+      "error": null,
+      "kind": "resource_baseline",
+      "memory_total": "MemTotal:       49326668 kB",
+      "process_vm_hwm_bytes": 80736256,
+      "query_level_sparse": {
+        "latency": {
+          "avg_ms": 57.629599999999996,
+          "count": 5,
+          "max_ms": 58.578,
+          "p50_ms": 58.578,
+          "p95_ms": 58.578,
+          "p99_ms": 58.578
+        },
+        "observations": [
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          }
+        ]
+      },
+      "query_limits": {
+        "max_response_bytes": 4194304,
+        "max_scan_bytes": 33554432,
+        "max_scan_rows": 10000,
+        "timeout_ms": 1000
+      },
+      "query_page": {
+        "latency": {
+          "avg_ms": 3.362,
+          "count": 5,
+          "max_ms": 3.615,
+          "p50_ms": 3.455,
+          "p95_ms": 3.615,
+          "p99_ms": 3.615
+        },
+        "observations": [
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          }
+        ]
+      },
+      "query_source_sparse": {
+        "latency": {
+          "avg_ms": 63.998400000000004,
+          "count": 5,
+          "max_ms": 64.745,
+          "p50_ms": 64.745,
+          "p95_ms": 64.745,
+          "p99_ms": 64.745
+        },
+        "observations": [
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          }
+        ]
+      },
+      "query_sparse": {
+        "latency": {
+          "avg_ms": 23.3734,
+          "count": 5,
+          "max_ms": 24.024,
+          "p50_ms": 23.551,
+          "p95_ms": 24.024,
+          "p99_ms": 24.024
+        },
+        "observations": [
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          }
+        ]
+      },
+      "resources": {
+        "open": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 85781,
+          "rss_peak_bytes": 22368256,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 110592
+        },
+        "query_level_sparse": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 24063271,
+          "rss_peak_bytes": 49278976,
+          "sample_errors": 0,
+          "samples": 5,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 24088576
+        },
+        "query_page": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 24063271,
+          "rss_peak_bytes": 49168384,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 24088576
+        },
+        "query_source_sparse": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 24063271,
+          "rss_peak_bytes": 49262592,
+          "sample_errors": 0,
+          "samples": 5,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 24088576
+        },
+        "query_sparse": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 24063271,
+          "rss_peak_bytes": 49172480,
+          "sample_errors": 0,
+          "samples": 4,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 24088576
+        },
+        "seed": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 24063271,
+          "rss_peak_bytes": 49111040,
+          "sample_errors": 0,
+          "samples": 23,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 24088576
+        },
+        "snapshot_build": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 63029817,
+          "rss_peak_bytes": 51752960,
+          "sample_errors": 0,
+          "samples": 6,
+          "snapshot_work_logical_peak_bytes": 39086503,
+          "unique_allocated_peak_bytes": 63078400
+        },
+        "snapshot_restore": {
+          "candidate_generation_logical_peak_bytes": 23940260,
+          "directory_logical_peak_bytes": 95680554,
+          "rss_peak_bytes": 57466880,
+          "sample_errors": 0,
+          "samples": 12,
+          "snapshot_work_logical_peak_bytes": 47711191,
+          "unique_allocated_peak_bytes": 95780864
+        },
+        "verify_restore": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 47884944,
+          "rss_peak_bytes": 81428480,
+          "sample_errors": 0,
+          "samples": 18,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 47939584
+        }
+      },
+      "restored_next_log_id": 20001,
+      "sampling": "100ms and phase boundaries; directory bytes are namespace lengths, allocated bytes deduplicate inode hard links; sampled peaks are lower bounds",
+      "schema_version": 1,
+      "scope": "single-process state-store baseline; seeded in batches without Raft/network; sync writes; BackupEngine; no dedup dataset",
+      "seed_ms": 2146,
+      "snapshot_budget": {
+        "limits": {
+          "max_snapshot_bytes": 2147483648,
+          "max_temporary_bytes": 8589934592
+        },
+        "source_peak_reserved_bytes": 95817163,
+        "source_remaining_bytes": 0,
+        "target_peak_reserved_bytes": 138676645,
+        "target_remaining_bytes": 0
+      },
+      "snapshot_build_ms": 470,
+      "snapshot_bytes": 23855927,
+      "snapshot_restore_ms": 916,
+      "status": "passed",
+      "verified_logs": 20000,
+      "verified_meta": 1000
+    },
+    {
+      "scenario": "resource-100000",
+      "raw_report": "src/target/klog-validation/snapshot-resource-final/cases/resource-100000/resource-100000-0548fbb9/benchmark.json",
+      "build_profile": "debug",
+      "config": {
+        "entries": 100000,
+        "iterations": 5,
+        "meta_entries": 1000,
+        "payload_bytes": 1024,
+        "report_json": "/home/bucky/work/buckyos-klog/src/target/klog-validation/snapshot-resource-final/cases/resource-100000/resource-100000-0548fbb9/benchmark.json",
+        "seed": 1,
+        "work_dir": "/home/bucky/work/buckyos-klog/src/target/klog-validation/snapshot-resource-final/cases/resource-100000/resource-100000-0548fbb9/state/resource"
+      },
+      "cpu_model": "model name\t: AMD Ryzen 7 5800X 8-Core Processor",
+      "elapsed_ms": 23695,
+      "error": null,
+      "kind": "resource_baseline",
+      "memory_total": "MemTotal:       49326668 kB",
+      "process_vm_hwm_bytes": 114909184,
+      "query_level_sparse": {
+        "latency": {
+          "avg_ms": 128.7224,
+          "count": 5,
+          "max_ms": 130.6,
+          "p50_ms": 130.6,
+          "p95_ms": 130.6,
+          "p99_ms": 130.6
+        },
+        "observations": [
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          }
+        ]
+      },
+      "query_limits": {
+        "max_response_bytes": 4194304,
+        "max_scan_bytes": 33554432,
+        "max_scan_rows": 10000,
+        "timeout_ms": 1000
+      },
+      "query_page": {
+        "latency": {
+          "avg_ms": 3.443,
+          "count": 5,
+          "max_ms": 3.998,
+          "p50_ms": 3.327,
+          "p95_ms": 3.998,
+          "p99_ms": 3.998
+        },
+        "observations": [
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          }
+        ]
+      },
+      "query_source_sparse": {
+        "latency": {
+          "avg_ms": 143.4216,
+          "count": 5,
+          "max_ms": 147.17,
+          "p50_ms": 147.17,
+          "p95_ms": 147.17,
+          "p99_ms": 147.17
+        },
+        "observations": [
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          }
+        ]
+      },
+      "query_sparse": {
+        "latency": {
+          "avg_ms": 36.355199999999996,
+          "count": 5,
+          "max_ms": 52.646,
+          "p50_ms": 32.767,
+          "p95_ms": 52.646,
+          "p99_ms": 52.646
+        },
+        "observations": [
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          }
+        ]
+      },
+      "resources": {
+        "open": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 85789,
+          "rss_peak_bytes": 22347776,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 110592
+        },
+        "query_level_sparse": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 114984388,
+          "rss_peak_bytes": 110317568,
+          "sample_errors": 0,
+          "samples": 8,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 115023872
+        },
+        "query_page": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 114984388,
+          "rss_peak_bytes": 110055424,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 115023872
+        },
+        "query_source_sparse": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 114984388,
+          "rss_peak_bytes": 110170112,
+          "sample_errors": 0,
+          "samples": 9,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 115023872
+        },
+        "query_sparse": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 114984388,
+          "rss_peak_bytes": 110063616,
+          "sample_errors": 0,
+          "samples": 4,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 115023872
+        },
+        "seed": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 141300215,
+          "rss_peak_bytes": 109813760,
+          "sample_errors": 0,
+          "samples": 82,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 141344768
+        },
+        "snapshot_build": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 341571280,
+          "rss_peak_bytes": 112844800,
+          "sample_errors": 0,
+          "samples": 21,
+          "snapshot_work_logical_peak_bytes": 226735117,
+          "unique_allocated_peak_bytes": 341663744
+        },
+        "snapshot_restore": {
+          "candidate_generation_logical_peak_bytes": 114818746,
+          "directory_logical_peak_bytes": 459209951,
+          "rss_peak_bytes": 114737152,
+          "sample_errors": 0,
+          "samples": 50,
+          "snapshot_work_logical_peak_bytes": 229469245,
+          "unique_allocated_peak_bytes": 459374592
+        },
+        "verify_restore": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 229670017,
+          "rss_peak_bytes": 114913280,
+          "sample_errors": 0,
+          "samples": 75,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 229769216
+        }
+      },
+      "restored_next_log_id": 100001,
+      "sampling": "100ms and phase boundaries; directory bytes are namespace lengths, allocated bytes deduplicate inode hard links; sampled peaks are lower bounds",
+      "schema_version": 1,
+      "scope": "single-process state-store baseline; seeded in batches without Raft/network; sync writes; BackupEngine; no dedup dataset",
+      "seed_ms": 7754,
+      "snapshot_budget": {
+        "limits": {
+          "max_snapshot_bytes": 2147483648,
+          "max_temporary_bytes": 8589934592
+        },
+        "source_peak_reserved_bytes": 302782933,
+        "source_remaining_bytes": 0,
+        "target_peak_reserved_bytes": 411314320,
+        "target_remaining_bytes": 0
+      },
+      "snapshot_build_ms": 1904,
+      "snapshot_bytes": 114735152,
+      "snapshot_restore_ms": 4801,
+      "status": "passed",
+      "verified_logs": 100000,
+      "verified_meta": 1000
+    },
+    {
+      "scenario": "resource-500000",
+      "raw_report": "src/target/klog-validation/snapshot-resource-final/cases/resource-500000/resource-500000-4b010625/benchmark.json",
+      "build_profile": "debug",
+      "config": {
+        "entries": 500000,
+        "iterations": 5,
+        "meta_entries": 1000,
+        "payload_bytes": 1024,
+        "report_json": "/home/bucky/work/buckyos-klog/src/target/klog-validation/snapshot-resource-final/cases/resource-500000/resource-500000-4b010625/benchmark.json",
+        "seed": 1,
+        "work_dir": "/home/bucky/work/buckyos-klog/src/target/klog-validation/snapshot-resource-final/cases/resource-500000/resource-500000-4b010625/state/resource"
+      },
+      "cpu_model": "model name\t: AMD Ryzen 7 5800X 8-Core Processor",
+      "elapsed_ms": 106014,
+      "error": null,
+      "kind": "resource_baseline",
+      "memory_total": "MemTotal:       49326668 kB",
+      "process_vm_hwm_bytes": 123748352,
+      "query_level_sparse": {
+        "latency": {
+          "avg_ms": 136.6626,
+          "count": 5,
+          "max_ms": 139.82,
+          "p50_ms": 139.263,
+          "p95_ms": 139.82,
+          "p99_ms": 139.82
+        },
+        "observations": [
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          }
+        ]
+      },
+      "query_limits": {
+        "max_response_bytes": 4194304,
+        "max_scan_bytes": 33554432,
+        "max_scan_rows": 10000,
+        "timeout_ms": 1000
+      },
+      "query_page": {
+        "latency": {
+          "avg_ms": 3.3968000000000003,
+          "count": 5,
+          "max_ms": 3.762,
+          "p50_ms": 3.327,
+          "p95_ms": 3.762,
+          "p99_ms": 3.762
+        },
+        "observations": [
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          },
+          {
+            "error": null,
+            "rows": 100,
+            "usage": {
+              "response_item_bytes": 116219,
+              "scanned_bytes": 109500,
+              "scanned_rows": 100
+            }
+          }
+        ]
+      },
+      "query_source_sparse": {
+        "latency": {
+          "avg_ms": 148.101,
+          "count": 5,
+          "max_ms": 149.23,
+          "p50_ms": 149.23,
+          "p95_ms": 149.23,
+          "p99_ms": 149.23
+        },
+        "observations": [
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 11060000,
+              "scanned_rows": 10000
+            }
+          }
+        ]
+      },
+      "query_sparse": {
+        "latency": {
+          "avg_ms": 37.323800000000006,
+          "count": 5,
+          "max_ms": 60.506,
+          "p50_ms": 31.743,
+          "p95_ms": 60.506,
+          "p99_ms": 60.506
+        },
+        "observations": [
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          },
+          {
+            "error": "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size",
+            "rows": 0,
+            "usage": {
+              "response_item_bytes": 0,
+              "scanned_bytes": 10950000,
+              "scanned_rows": 10000
+            }
+          }
+        ]
+      },
+      "resources": {
+        "open": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 85789,
+          "rss_peak_bytes": 22376448,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 110592
+        },
+        "query_level_sparse": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 569437468,
+          "rss_peak_bytes": 113946624,
+          "sample_errors": 0,
+          "samples": 9,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 569556992
+        },
+        "query_page": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 569437468,
+          "rss_peak_bytes": 113836032,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 569556992
+        },
+        "query_source_sparse": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 569437468,
+          "rss_peak_bytes": 113930240,
+          "sample_errors": 0,
+          "samples": 9,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 569556992
+        },
+        "query_sparse": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 569437468,
+          "rss_peak_bytes": 113844224,
+          "sample_errors": 0,
+          "samples": 4,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 569556992
+        },
+        "seed": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 615115180,
+          "rss_peak_bytes": 113713152,
+          "sample_errors": 0,
+          "samples": 377,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 615239680
+        },
+        "snapshot_build": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 1707581685,
+          "rss_peak_bytes": 120283136,
+          "sample_errors": 0,
+          "samples": 87,
+          "snapshot_work_logical_peak_bytes": 1138263630,
+          "unique_allocated_peak_bytes": 1707806720
+        },
+        "snapshot_restore": {
+          "candidate_generation_logical_peak_bytes": 569229278,
+          "directory_logical_peak_bytes": 2276909588,
+          "rss_peak_bytes": 123568128,
+          "sample_errors": 0,
+          "samples": 221,
+          "snapshot_work_logical_peak_bytes": 1138263630,
+          "unique_allocated_peak_bytes": 2277269504
+        },
+        "verify_restore": {
+          "candidate_generation_logical_peak_bytes": 0,
+          "directory_logical_peak_bytes": 1138548703,
+          "rss_peak_bytes": 123744256,
+          "sample_errors": 0,
+          "samples": 360,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 1138782208
+        }
+      },
+      "restored_next_log_id": 500001,
+      "sampling": "100ms and phase boundaries; directory bytes are namespace lengths, allocated bytes deduplicate inode hard links; sampled peaks are lower bounds",
+      "schema_version": 1,
+      "scope": "single-process state-store baseline; seeded in batches without Raft/network; sync writes; BackupEngine; no dedup dataset",
+      "seed_ms": 36051,
+      "snapshot_budget": {
+        "limits": {
+          "max_snapshot_bytes": 2147483648,
+          "max_temporary_bytes": 8589934592
+        },
+        "source_peak_reserved_bytes": 1190660639,
+        "source_remaining_bytes": 0,
+        "target_peak_reserved_bytes": 1774509037,
+        "target_remaining_bytes": 0
+      },
+      "snapshot_build_ms": 8513,
+      "snapshot_bytes": 569133391,
+      "snapshot_restore_ms": 22146,
+      "status": "passed",
+      "verified_logs": 500000,
+      "verified_meta": 1000
+    }
+  ]
+}

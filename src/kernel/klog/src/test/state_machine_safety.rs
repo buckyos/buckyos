@@ -565,10 +565,14 @@ fn rocksdb_rejects_missing_and_unknown_schema_without_clearing_data() -> anyhow:
     for version in [None, Some(1_u64), Some(2_u64), Some(3_u64), Some(5_u64)] {
         let root = unique_test_path("schema_rejection");
         drop(rocks(&root, RocksDbSnapshotMode::Enumerate)?);
+        let pointer = std::fs::read_to_string(root.join("CURRENT_STATE"))?;
+        let generation = root
+            .join("generations")
+            .join(pointer.split_once('\n').unwrap().1);
         {
             let db = rocksdb::DB::open_cf(
                 &rocksdb::Options::default(),
-                &root,
+                &generation,
                 ["logs", "meta", "idx_level", "idx_source"],
             )?;
             let cf = db.cf_handle("meta").unwrap();
@@ -583,7 +587,7 @@ fn rocksdb_rejects_missing_and_unknown_schema_without_clearing_data() -> anyhow:
         {
             let db = rocksdb::DB::open_cf(
                 &rocksdb::Options::default(),
-                &root,
+                &generation,
                 ["logs", "meta", "idx_level", "idx_source"],
             )?;
             assert_eq!(
@@ -701,7 +705,10 @@ async fn invalid_snapshot_state_never_replaces_a_current_snapshot() -> anyhow::R
     let stream = tokio::fs::File::open(incoming_path).await?;
     assert!(
         target
-            .install_snapshot(&valid.meta, Box::new(stream))
+            .install_snapshot(
+                &valid.meta,
+                Box::new(crate::snapshot_io::SnapshotFile::untracked(stream))
+            )
             .await
             .is_err()
     );

@@ -28,7 +28,7 @@ Rust 客户端提供 `prepare_append`：在第一次发送前生成并保留 req
 
 ## 持久格式与接入
 
-本批契约最初使用格式 3；后续容量治理已将未发布的内部网络、持久 envelope、state store 和各类快照升为 4。状态元信息增加 meta_revision；去重记录增加内容摘要，索引键是无歧义序列化的 `(DID, request_id)`。原子性仍由既有 WriteBatch 和 mutation 锁提供。旧实验格式拒绝读取，不自动清库或迁移；正式启用前仍须提供 Node Updater reader。
+本批契约最初使用格式 3；后续容量治理已将未发布的内部网络、持久 envelope、state store 升为 4；后续流式快照采用独立版本 5、状态根目录布局 1，见 [流式快照设计](snapshot-streaming.md)。状态元信息增加 meta_revision；去重记录增加内容摘要，索引键是无歧义序列化的 `(DID, request_id)`。业务 apply 原子性仍由 WriteBatch 和 mutation 锁提供；快照恢复使用完整 generation 原子切换。旧实验格式拒绝读取，不自动清库或迁移；正式启用前仍须提供 Node Updater reader。
 
 本批只修改 klog 的既有 HTTP/JSON-RPC 接口与内部转发协议，不把服务切换到另一个 RPC 框架，本批 API 契约不新增依赖，不接入 system-config 冷启动。后续容量治理已获批准复用 fs2。
 
@@ -44,7 +44,7 @@ Rust 客户端提供 `prepare_append`：在第一次发送前生成并保留 req
 
 ## 容量诊断
 
-admin 签名的 GET /klog/admin/capacity 返回本节点已应用的水位、累计删除计数和有界过期采样，以及本地磁盘与维护任务运行统计。沿用 admin 的 loopback 限制，不经过 Leader 屏障，不转发；不是集群一致性或读取就绪证明。过期采样最多 128 项，has_more 指示是否截断，不能解释为全量条数。字段与统计生命周期见 [容量治理](capacity.md)。此接口与新增 health 运行字段不改变格式 4 的持久结构或 Raft 命令。
+admin 签名的 GET /klog/admin/capacity 返回本节点已应用的水位、累计删除计数和有界过期采样，以及本地磁盘、维护任务和 snapshots 空间预留统计。沿用 admin 的 loopback 限制，不经过 Leader 屏障，不转发；不是集群一致性或读取就绪证明。过期采样最多 128 项，has_more 指示是否截断，不能解释为全量条数。字段与统计生命周期见 [容量治理](capacity.md)。此接口与新增 health 运行字段不改变格式 4 的持久结构或 Raft 命令。
 
 ## 日志保留范围
 

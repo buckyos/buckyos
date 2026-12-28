@@ -88,6 +88,7 @@ struct ResourcePeak {
     directory_logical_peak_bytes: u64,
     unique_allocated_peak_bytes: u64,
     snapshot_work_logical_peak_bytes: u64,
+    candidate_generation_logical_peak_bytes: u64,
     sample_errors: u64,
 }
 
@@ -110,11 +111,27 @@ fn rss_field(_name: &str) -> Result<u64, String> {
     Err("KLOG_TEST_NOT_RUN: resource RSS sampling currently requires Linux".into())
 }
 
-fn directory_bytes(root: &Path) -> std::io::Result<(u64, u64, u64)> {
+fn directory_bytes(root: &Path) -> std::io::Result<(u64, u64, u64, u64)> {
     let mut pending = vec![root.to_path_buf()];
     let mut total = 0;
     let mut allocated = 0;
     let mut scratch = 0;
+    let mut candidate_bytes = 0;
+    let mut candidates = Vec::new();
+    for name in ["source", "restored"] {
+        let state = root.join(name);
+        if let Ok(pointer) = std::fs::read_to_string(state.join("CURRENT_STATE")) {
+            let active = pointer.split_once('\n').map(|(_, id)| id).unwrap_or("");
+            if let Ok(entries) = std::fs::read_dir(state.join("generations")) {
+                for entry in entries {
+                    let entry = entry?;
+                    if entry.file_name() != active {
+                        candidates.push(entry.path());
+                    }
+                }
+            }
+        }
+    }
     let mut seen = BTreeSet::<(u64, u64)>::new();
     while let Some(path) = pending.pop() {
         let entries = match std::fs::read_dir(&path) {
@@ -133,6 +150,9 @@ fn directory_bytes(root: &Path) -> std::io::Result<(u64, u64, u64)> {
                 pending.push(path);
             } else if metadata.is_file() {
                 total += metadata.len();
+                if candidates.iter().any(|root| path.starts_with(root)) {
+                    candidate_bytes += metadata.len();
+                }
                 if path
                     .components()
                     .any(|part| part.as_os_str() == ".snapshot-work")
@@ -149,7 +169,7 @@ fn directory_bytes(root: &Path) -> std::io::Result<(u64, u64, u64)> {
             }
         }
     }
-    Ok((total, allocated, scratch))
+    Ok((total, allocated, scratch, candidate_bytes))
 }
 
 struct Monitor {
@@ -167,7 +187,9 @@ fn sample(root: &Path, current: &Mutex<(String, BTreeMap<String, ResourcePeak>)>
     let peak = current.1.entry(phase).or_default();
     peak.samples += 1;
     match (rss, disk) {
-        (Ok(rss), Ok((logical, allocated, scratch))) => {
+        (Ok(rss), Ok((logical, allocated, scratch, candidate))) => {
+            peak.candidate_generation_logical_peak_bytes =
+                peak.candidate_generation_logical_peak_bytes.max(candidate);
             peak.rss_peak_bytes = peak.rss_peak_bytes.max(rss);
             peak.directory_logical_peak_bytes = peak.directory_logical_peak_bytes.max(logical);
             peak.unique_allocated_peak_bytes = peak.unique_allocated_peak_bytes.max(allocated);
@@ -276,6 +298,7 @@ async fn workload(config: &Config, monitor: &Monitor, report: &mut Value) -> Res
     })
     .await
     .map_err(string)??;
+    let source_resources = store.snapshot_resources();
     monitor.phase("seed");
     let started = Instant::now();
     let seed_store = store.clone();
@@ -390,6 +413,7 @@ async fn workload(config: &Config, monitor: &Monitor, report: &mut Value) -> Res
     })
     .await
     .map_err(string)??;
+    let target_resources = target.snapshot_resources();
     let target = KLogStateStoreManager::new(Arc::new(Box::new(target)))
         .await
         .map_err(string)?;
@@ -437,6 +461,7 @@ async fn workload(config: &Config, monitor: &Monitor, report: &mut Value) -> Res
     if target.peek_next_log_id() != config.entries + 1 {
         return Err("restored next_log_id mismatch".into());
     }
+    report["snapshot_budget"] = json!({"source_peak_reserved_bytes": source_resources.peak(), "target_peak_reserved_bytes": target_resources.peak(), "source_remaining_bytes": source_resources.used(), "target_remaining_bytes": target_resources.used(), "limits": source_resources.limits});
     manager.wait_io_idle().await.map_err(string)?;
     target.wait_io_idle().await.map_err(string)?;
     Ok(())

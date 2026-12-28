@@ -84,7 +84,15 @@ impl IdentityGuard {
                 }
                 if stored.stores_ready {
                     for name in ["raft_log.rocks", "state_store.rocks"] {
-                        if !directory.join(name).join("CURRENT").is_file() {
+                        if !directory
+                            .join(name)
+                            .join(if name == "state_store.rocks" {
+                                "CURRENT_STATE"
+                            } else {
+                                "CURRENT"
+                            })
+                            .is_file()
+                        {
                             return Err(format!(
                                 "Missing initialized klog store {name}; refusing to recreate it"
                             ));
@@ -228,7 +236,15 @@ mod tests {
         let mut guard = IdentityGuard::open(&path, "cluster-a", 1, 1, "did:dev:test")?;
         for name in ["raft_log.rocks", "state_store.rocks"] {
             std::fs::create_dir(path.join(name)).unwrap();
-            std::fs::write(path.join(name).join("CURRENT"), "manifest").unwrap();
+            std::fs::write(
+                path.join(name).join(if name == "state_store.rocks" {
+                    "CURRENT_STATE"
+                } else {
+                    "CURRENT"
+                }),
+                "manifest",
+            )
+            .unwrap();
         }
         guard.mark_stores_ready()?;
         guard.mark_initialized()?;

@@ -1,10 +1,15 @@
-use crate::util::persist_format::{PersistPayloadType, decode_with_header, encode_with_header};
+use crate::snapshot_io::{
+    MAX_META_BYTES, SnapshotFile, SnapshotLimits, SnapshotPath, SnapshotPayload, SnapshotResources,
+    copy_exact,
+};
 use crate::{KLogId, StorageResult};
 use crate::{KNode, KNodeId};
 use openraft::{StorageError, StorageIOError};
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncSeekExt;
@@ -12,46 +17,79 @@ use tokio::io::AsyncWriteExt;
 
 pub type KSnapshotMeta = openraft::SnapshotMeta<KNodeId, KNode>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+const SNAPSHOT_MAGIC: &[u8; 8] = b"KLOGSNP5";
+
+#[derive(Debug, Clone)]
 pub struct KSnapshotData {
     pub meta: KSnapshotMeta,
-    pub klog_data: Vec<u8>,
+    pub klog_data: SnapshotPayload,
 }
 
 impl KSnapshotData {
-    pub fn new(meta: KSnapshotMeta, klog_data: Vec<u8>) -> Self {
-        Self { meta, klog_data }
+    pub fn new(meta: KSnapshotMeta, klog_data: impl Into<SnapshotPayload>) -> Self {
+        Self {
+            meta,
+            klog_data: klog_data.into(),
+        }
     }
 
-    pub fn serialize(&self) -> Result<Vec<u8>, String> {
-        let buf = encode_with_header(PersistPayloadType::SnapshotData, self).map_err(|e| {
-            let msg = format!("Failed to serialize KSnapshotData with header: {}", e);
-            error!("{}", msg);
-            msg
-        })?;
-
-        Ok(buf)
-    }
-
-    pub fn deserialize(data: &[u8]) -> Result<Self, String> {
-        let snapshot = decode_with_header(PersistPayloadType::SnapshotData, data).map_err(|e| {
-            let msg = format!("Failed to deserialize KSnapshotData with header: {}", e);
-            error!("{}", msg);
-            msg
-        })?;
-
-        Ok(snapshot)
+    fn read(file: Arc<SnapshotPath>, limit: u64) -> std::io::Result<Self> {
+        let mut input = std::fs::File::open(file.path())?;
+        let length = input.metadata()?.len();
+        if length > limit {
+            return Err(std::io::Error::other("Snapshot exceeds byte limit"));
+        }
+        let mut magic = [0; 8];
+        input.read_exact(&mut magic)?;
+        if &magic != SNAPSHOT_MAGIC {
+            return Err(std::io::Error::other(
+                "Unsupported snapshot format; expected version 5",
+            ));
+        }
+        let mut meta_len = [0; 4];
+        input.read_exact(&mut meta_len)?;
+        let meta_len = u32::from_be_bytes(meta_len) as u64;
+        if meta_len > MAX_META_BYTES {
+            return Err(std::io::Error::other("Snapshot metadata exceeds limit"));
+        }
+        let mut bytes = vec![0; meta_len as usize];
+        input.read_exact(&mut bytes)?;
+        let meta = serde_json::from_slice(&bytes)?;
+        let mut payload_len = [0; 8];
+        input.read_exact(&mut payload_len)?;
+        let payload_len = u64::from_be_bytes(payload_len);
+        let offset = 20 + meta_len;
+        if payload_len.checked_add(offset) != Some(length) {
+            return Err(std::io::Error::other("Snapshot length mismatch"));
+        }
+        Ok(Self {
+            meta,
+            klog_data: SnapshotPayload::File {
+                file,
+                offset,
+                length: payload_len,
+            },
+        })
     }
 }
 
 #[derive(Debug)]
 pub struct SnapshotManager {
     data_dir: PathBuf,
+    resources: Arc<SnapshotResources>,
+    files: Arc<Mutex<BTreeMap<PathBuf, Arc<SnapshotPath>>>>,
     file_io: Arc<tokio::sync::Semaphore>,
 }
 
 impl SnapshotManager {
     pub fn new(parent_dir: PathBuf) -> Self {
+        Self::with_resources(
+            parent_dir,
+            SnapshotResources::new(SnapshotLimits::default()).unwrap(),
+        )
+    }
+
+    pub fn with_resources(parent_dir: PathBuf, resources: Arc<SnapshotResources>) -> Self {
         let data_dir = parent_dir.join("snapshots");
         if let Err(e) = std::fs::create_dir_all(&data_dir) {
             error!("Failed to create snapshot directory: {}", e);
@@ -61,6 +99,8 @@ impl SnapshotManager {
 
         Self {
             data_dir,
+            resources,
+            files: Arc::new(Mutex::new(BTreeMap::new())),
             file_io: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
@@ -107,6 +147,8 @@ impl SnapshotManager {
 
     pub async fn cleanup_incomplete_snapshots(&self) -> StorageResult<()> {
         let directory = self.data_dir.clone();
+        let files = self.files.clone();
+        let resources = self.resources.clone();
         self.run_file_io(move || {
             let metadata = std::fs::symlink_metadata(&directory).map_err(Self::file_error)?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -117,8 +159,14 @@ impl SnapshotManager {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 let staged = name.starts_with(".snapshot_")
-                    && (name.contains("_install_") || name.contains("_save_"));
+                    && (name.contains("_install_")
+                        || name.contains("_save_")
+                        || name.contains("_receive_"));
                 if name != "snapshot.temp" && !staged {
+                    if Self::parse_snapshot_file_name(&name).is_some() {
+                        register_snapshot(&files, &resources, &entry.path())
+                            .map_err(Self::file_error)?;
+                    }
                     continue;
                 }
                 let kind = entry.file_type().map_err(Self::file_error)?;
@@ -183,10 +231,6 @@ impl SnapshotManager {
         Self::parse_snapshot_id(sid)
     }
 
-    fn get_temp_snapshot_path(&self) -> PathBuf {
-        self.data_dir.join("snapshot.temp")
-    }
-
     fn make_atomic_temp_path(&self, snapshot_id: &str, reason: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -201,143 +245,124 @@ impl SnapshotManager {
         ))
     }
 
-    async fn sync_snapshot_dir(&self) -> std::io::Result<()> {
-        let dir = self.data_dir.clone();
-        tokio::task::spawn_blocking(move || {
-            let dir_handle = std::fs::File::open(&dir)?;
-            dir_handle.sync_all()
+    pub async fn begin_receiving_snapshot(&self) -> StorageResult<Box<SnapshotFile>> {
+        let path = self.make_atomic_temp_path("incoming", "receive");
+        let directory = self.data_dir.clone();
+        let resources = self.resources.clone();
+        self.run_file_io(move || {
+            let limit = resources.limits.max_snapshot_bytes;
+            let reservation = resources
+                .reserve(limit, &directory)
+                .map_err(Self::file_error)?;
+            let guard = SnapshotPath::new(path.clone(), reservation, true);
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(Self::file_error)?;
+            Ok(Box::new(SnapshotFile::new(
+                tokio::fs::File::from_std(file),
+                guard,
+                limit,
+            )))
         })
         .await
-        .map_err(|e| std::io::Error::other(format!("Failed to join dir fsync task: {}", e)))?
-    }
-
-    async fn write_stream_to_temp<R>(&self, tmp: &Path, src: &mut R) -> std::io::Result<u64>
-    where
-        R: tokio::io::AsyncRead + Unpin,
-    {
-        let mut tmp_file = tokio::fs::File::create_new(tmp).await?;
-        let copied = tokio::io::copy(src, &mut tmp_file).await?;
-        tmp_file.flush().await?;
-        tmp_file.sync_all().await?;
-        Ok(copied)
-    }
-
-    async fn commit_temp_as_snapshot(&self, tmp: &Path, dest: &Path) -> std::io::Result<()> {
-        tokio::fs::rename(tmp, dest).await?;
-        self.sync_snapshot_dir().await
-    }
-
-    pub async fn begin_receiving_snapshot(&self) -> StorageResult<Box<tokio::fs::File>> {
-        let path = self.get_temp_snapshot_path();
-        info!("Saving incoming snapshot to {:?}", path);
-
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(Self::file_error(error)),
-        }
-        match tokio::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .await
-        {
-            Ok(file) => Ok(Box::new(file)),
-            Err(err) => {
-                error!("Failed to create snapshot file: {}", err);
-                Err(StorageError::IO {
-                    source: StorageIOError::write(&err),
-                })
-            }
-        }
     }
 
     pub async fn stage_snapshot(
         &self,
         meta: &KSnapshotMeta,
-        mut snapshot: Box<tokio::fs::File>,
-    ) -> StorageResult<(PathBuf, KSnapshotData)> {
+        mut snapshot: Box<SnapshotFile>,
+    ) -> StorageResult<(Arc<SnapshotPath>, KSnapshotData)> {
         Self::validate_id(&meta.snapshot_id)?;
-        let tmp = self.make_atomic_temp_path(&meta.snapshot_id, "install");
-        info!("Staging snapshot {} at {:?}", meta.snapshot_id, tmp);
-
+        snapshot.flush().await.map_err(Self::file_error)?;
+        snapshot.sync_all().await.map_err(Self::file_error)?;
         snapshot
             .seek(std::io::SeekFrom::Start(0))
             .await
-            .map_err(|err| {
-                let msg = format!(
-                    "Failed to rewind incoming snapshot stream for {}: {}",
-                    meta.snapshot_id, err
-                );
-                error!("{}", msg);
-                let io_err = std::io::Error::other(msg);
-                StorageError::IO {
-                    source: StorageIOError::write_snapshot(Some(meta.signature()), &io_err),
-                }
-            })?;
-
+            .map_err(Self::file_error)?;
         let length = snapshot.metadata().await.map_err(Self::file_error)?.len();
+        let limit = self.resources.limits.max_snapshot_bytes;
+        if length > limit {
+            return Err(Self::file_error("Snapshot exceeds byte limit"));
+        }
+        let path = self.make_atomic_temp_path(&meta.snapshot_id, "install");
         let directory = self.data_dir.clone();
-        self.run_file_io(move || {
-            let available = fs2::available_space(directory).map_err(Self::file_error)?;
-            if available < length {
-                return Err(Self::file_error(format!(
-                    "Insufficient snapshot staging space: required={length}, available={available}"
-                ))
-                .into());
-            }
-            Ok(())
-        })
-        .await?;
-        if let Err(error) = self.write_stream_to_temp(&tmp, &mut snapshot).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(Self::file_error(format!(
-                "Persist staged snapshot {}: {error}",
-                tmp.display()
-            )));
+        let resources = self.resources.clone();
+        let (guard, mut file) = self
+            .run_file_io(move || {
+                let guard = SnapshotPath::new(
+                    path.clone(),
+                    resources
+                        .reserve(length, &directory)
+                        .map_err(Self::file_error)?,
+                    true,
+                );
+                let file = std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(path)
+                    .map_err(Self::file_error)?;
+                Ok((guard, tokio::fs::File::from_std(file)))
+            })
+            .await?;
+        let copied = tokio::io::copy(
+            &mut tokio::io::AsyncReadExt::take(&mut snapshot, length + 1),
+            &mut file,
+        )
+        .await
+        .map_err(Self::file_error)?;
+        if copied != length {
+            return Err(Self::file_error("Snapshot stream length changed"));
         }
-
-        let loaded = match self.load_snapshot_from_file(Some(meta), &tmp).await {
-            Ok(data) => data,
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                return Err(error);
-            }
-        };
-        if &loaded.meta != meta {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            let message = format!(
-                "Snapshot metadata mismatch: expected={meta:?}, actual={:?}",
-                loaded.meta
-            );
-            error!("{}", message);
-            return Err(StorageError::IO {
-                source: StorageIOError::write_snapshot(
-                    Some(meta.signature()),
-                    &std::io::Error::other(message),
-                ),
-            });
+        file.flush().await.map_err(Self::file_error)?;
+        file.sync_all().await.map_err(Self::file_error)?;
+        drop(file);
+        drop(snapshot);
+        let retained = guard.clone();
+        let data = self
+            .run_file_io(
+                move || Ok(KSnapshotData::read(retained, limit).map_err(Self::file_error)?),
+            )
+            .await?;
+        if data.meta != *meta {
+            return Err(Self::file_error("Snapshot metadata mismatch"));
         }
-
-        Ok((tmp, loaded))
+        Ok((guard, data))
     }
 
     pub async fn publish_staged_snapshot(
         &self,
         meta: &KSnapshotMeta,
-        tmp: &Path,
+        guard: &Arc<SnapshotPath>,
     ) -> StorageResult<()> {
         Self::validate_id(&meta.snapshot_id)?;
-        let dest = self.data_dir.join(format!("snapshot_{}", meta.snapshot_id));
-        if let Err(error) = self.commit_temp_as_snapshot(tmp, &dest).await {
-            let _ = tokio::fs::remove_file(tmp).await;
-            return Err(Self::file_error(format!(
-                "Publish installed snapshot {}: {error}",
-                meta.snapshot_id
-            )));
-        }
-        Ok(())
+        let target = self.data_dir.join(format!("snapshot_{}", meta.snapshot_id));
+        let guard = guard.clone();
+        let directory = self.data_dir.clone();
+        let files = self.files.clone();
+        let resources = self.resources.clone();
+        self.run_file_io(move || {
+            if target.exists() {
+                if same_snapshot_file(&guard.path(), &target).map_err(Self::file_error)? {
+                    register_snapshot(&files, &resources, &target).map_err(Self::file_error)?;
+                    return Ok(());
+                }
+                return Err(
+                    Self::file_error("Snapshot ID already exists with different contents").into(),
+                );
+            }
+            std::fs::rename(guard.path(), &target).map_err(Self::file_error)?;
+            guard.set_path(target.clone());
+            guard.keep();
+            files.lock().unwrap().insert(target, guard);
+            std::fs::File::open(directory)
+                .and_then(|f| f.sync_all())
+                .map_err(Self::file_error)?;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn load_snapshot_from_file(
@@ -347,27 +372,29 @@ impl SnapshotManager {
     ) -> StorageResult<KSnapshotData> {
         let meta = meta.cloned();
         let path = path.to_owned();
+        let resources = self.resources.clone();
+        let files = self.files.clone();
         self.run_file_io(move || {
-            let bytes = std::fs::read(&path).map_err(|e| {
-                let msg = format!("Failed to read snapshot file {:?}: {}", path, e);
-                error!("{}", msg);
-                StorageError::IO {
-                    source: StorageIOError::read_snapshot(meta.as_ref().map(|m| m.signature()), &e),
-                }
-            })?;
+            let guard = register_snapshot(&files, &resources, &path).map_err(Self::file_error)?;
+            let data = KSnapshotData::read(guard, resources.limits.max_snapshot_bytes)
+                .map_err(Self::file_error)?;
+            Self::validate_id(&data.meta.snapshot_id)?;
+            if meta.as_ref().is_some_and(|meta| *meta != data.meta) {
+                return Err(Self::file_error("Snapshot metadata mismatch").into());
+            }
+            Ok(data)
+        })
+        .await
+    }
 
-            let snapshot = KSnapshotData::deserialize(&bytes).map_err(|e| {
-                let msg = format!("Failed to deserialize snapshot data: {}", e);
-                error!("{}", msg);
-                StorageError::IO {
-                    source: StorageIOError::read_snapshot(
-                        meta.as_ref().map(|m| m.signature()),
-                        &std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
-                    ),
-                }
-            })?;
-
-            Ok(snapshot)
+    pub async fn open_snapshot(&self, path: &Path) -> StorageResult<SnapshotFile> {
+        let path = path.to_owned();
+        let resources = self.resources.clone();
+        let files = self.files.clone();
+        self.run_file_io(move || {
+            let guard = register_snapshot(&files, &resources, &path).map_err(Self::file_error)?;
+            let file = std::fs::File::open(&path).map_err(Self::file_error)?;
+            Ok(SnapshotFile::new(tokio::fs::File::from_std(file), guard, 0))
         })
         .await
     }
@@ -379,39 +406,58 @@ impl SnapshotManager {
             .join(format!("snapshot_{}", snapshot.meta.snapshot_id));
         let tmp = self.make_atomic_temp_path(&snapshot.meta.snapshot_id, "save");
         let directory = self.data_dir.clone();
+        let resources = self.resources.clone();
+        let files = self.files.clone();
         self.run_file_io(move || {
-            use std::io::Write;
-            let result: Result<_, Box<StorageError<KNodeId>>> = (|| {
-                if path.exists() {
-                    return Err(Self::file_error("Snapshot file already exists").into());
-                }
-                let bytes = snapshot.serialize().map_err(Self::file_error)?;
-                let available = fs2::available_space(&directory).map_err(Self::file_error)?;
-                if available < bytes.len() as u64 {
-                    return Err(Self::file_error(format!(
-                        "Insufficient snapshot file space: required={}, available={available}",
-                        bytes.len()
-                    ))
-                    .into());
-                }
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&tmp)
-                    .map_err(Self::file_error)?;
-                file.write_all(&bytes).map_err(Self::file_error)?;
-                file.sync_all().map_err(Self::file_error)?;
-                drop(file);
-                std::fs::rename(&tmp, &path).map_err(Self::file_error)?;
-                std::fs::File::open(&directory)
-                    .and_then(|dir| dir.sync_all())
-                    .map_err(Self::file_error)?;
-                Ok(path)
-            })();
-            if result.is_err() {
-                let _ = std::fs::remove_file(&tmp);
+            if path.exists() {
+                return Err(Self::file_error("Snapshot file already exists").into());
             }
-            result
+            let meta = serde_json::to_vec(&snapshot.meta).map_err(Self::file_error)?;
+            if meta.len() as u64 > MAX_META_BYTES {
+                return Err(Self::file_error("Snapshot metadata exceeds limit").into());
+            }
+            let length = snapshot
+                .klog_data
+                .len()
+                .checked_add(20 + meta.len() as u64)
+                .ok_or_else(|| Self::file_error("Snapshot length overflow"))?;
+            if length > resources.limits.max_snapshot_bytes {
+                return Err(Self::file_error("Snapshot exceeds byte limit").into());
+            }
+            let guard = SnapshotPath::new(
+                tmp.clone(),
+                resources
+                    .reserve(length, &directory)
+                    .map_err(Self::file_error)?,
+                true,
+            );
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&tmp)
+                .map_err(Self::file_error)?;
+            file.write_all(SNAPSHOT_MAGIC).map_err(Self::file_error)?;
+            file.write_all(&(meta.len() as u32).to_be_bytes())
+                .map_err(Self::file_error)?;
+            file.write_all(&meta).map_err(Self::file_error)?;
+            file.write_all(&snapshot.klog_data.len().to_be_bytes())
+                .map_err(Self::file_error)?;
+            copy_exact(
+                &mut snapshot.klog_data.reader().map_err(Self::file_error)?,
+                &mut file,
+                snapshot.klog_data.len(),
+            )
+            .map_err(Self::file_error)?;
+            file.sync_all().map_err(Self::file_error)?;
+            drop(file);
+            std::fs::rename(&tmp, &path).map_err(Self::file_error)?;
+            guard.set_path(path.clone());
+            guard.keep();
+            files.lock().unwrap().insert(path.clone(), guard);
+            std::fs::File::open(directory)
+                .and_then(|f| f.sync_all())
+                .map_err(Self::file_error)?;
+            Ok(path)
         })
         .await
     }
@@ -524,8 +570,12 @@ impl SnapshotManager {
         // Delete all old snapshots
         for path in snapshots {
             info!("Removing old snapshot file {:?}", path);
-            if let Err(e) = tokio::fs::remove_file(&path).await {
-                error!("Failed to remove old snapshot file {:?}: {}", path, e);
+            if let Some(guard) = self.files.lock().unwrap().remove(&path) {
+                guard.retire();
+            } else {
+                tokio::fs::remove_file(&path)
+                    .await
+                    .map_err(Self::file_error)?;
             }
         }
 
@@ -535,37 +585,192 @@ impl SnapshotManager {
 
     /// Remove all snapshots in the snapshots directory
     pub async fn clean_all_snapshots(&self) -> StorageResult<()> {
-        if !self.data_dir.exists() {
-            warn!("Snapshots directory does not exist: {:?}", self.data_dir);
-            return Ok(());
-        }
-
-        // Remove the snapshots directory and all its contents
-        info!("Removing all snapshots in directory {:?}", self.data_dir);
-        if let Err(e) = tokio::fs::remove_dir_all(&self.data_dir).await {
-            error!(
-                "Failed to remove snapshots directory {:?}: {}",
-                self.data_dir, e
-            );
-            return Err(StorageError::IO {
-                source: StorageIOError::write(&e),
-            });
-        }
-
-        // Recreate the snapshots directory
-        if let Err(e) = tokio::fs::create_dir_all(&self.data_dir).await {
-            error!(
-                "Failed to recreate snapshots directory {:?}: {}",
-                self.data_dir, e
-            );
-            return Err(StorageError::IO {
-                source: StorageIOError::write(&e),
-            });
-        }
-
-        info!("All snapshots removed and directory recreated.");
-        Ok(())
+        let directory = self.data_dir.clone();
+        let files = self.files.clone();
+        self.run_file_io(move || {
+            for entry in std::fs::read_dir(directory).map_err(Self::file_error)? {
+                let entry = entry.map_err(Self::file_error)?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if Self::parse_snapshot_file_name(&name).is_none() {
+                    continue;
+                }
+                if let Some(guard) = files.lock().unwrap().remove(&entry.path()) {
+                    guard.retire();
+                } else {
+                    std::fs::remove_file(entry.path()).map_err(Self::file_error)?;
+                }
+            }
+            Ok(())
+        })
+        .await
     }
 }
 
 pub type SnapshotManagerRef = Arc<SnapshotManager>;
+
+fn register_snapshot(
+    files: &Mutex<BTreeMap<PathBuf, Arc<SnapshotPath>>>,
+    resources: &Arc<SnapshotResources>,
+    path: &Path,
+) -> std::io::Result<Arc<SnapshotPath>> {
+    let mut files = files.lock().unwrap();
+    if let Some(file) = files.get(path) {
+        return Ok(file.clone());
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > resources.limits.max_snapshot_bytes {
+        return Err(std::io::Error::other(
+            "Invalid snapshot file or byte limit exceeded",
+        ));
+    }
+    let guard = SnapshotPath::new(
+        path.to_owned(),
+        resources.reserve_existing(meta.len())?,
+        false,
+    );
+    files.insert(path.to_owned(), guard.clone());
+    Ok(guard)
+}
+
+fn same_snapshot_file(left: &Path, right: &Path) -> std::io::Result<bool> {
+    let mut left = std::fs::File::open(left)?;
+    let mut right = std::fs::File::open(right)?;
+    let length = left.metadata()?.len();
+    if !right.metadata()?.is_file() || right.metadata()?.len() != length {
+        return Ok(false);
+    }
+    let mut a = [0; crate::snapshot_io::COPY_BUFFER_BYTES];
+    let mut b = [0; crate::snapshot_io::COPY_BUFFER_BYTES];
+    let mut remaining = length;
+    while remaining > 0 {
+        let n = remaining.min(a.len() as u64) as usize;
+        left.read_exact(&mut a[..n])?;
+        right.read_exact(&mut b[..n])?;
+        if a[..n] != b[..n] {
+            return Ok(false);
+        }
+        remaining -= n as u64;
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn snapshot_retired_send_handles_keep_bytes_accounted_and_startup_recounts_files()
+    -> anyhow::Result<()> {
+        use tokio::io::AsyncReadExt;
+        let root = crate::test::common::unique_test_path("published_quota");
+        let resources = SnapshotResources::new(SnapshotLimits::default()).unwrap();
+        let manager = SnapshotManager::with_resources(root.clone(), resources.clone());
+        let old = manager
+            .save_snapshot_to_file(KSnapshotData::new(
+                KSnapshotMeta {
+                    last_log_id: None,
+                    last_membership: Default::default(),
+                    snapshot_id: "100_0".into(),
+                },
+                vec![1; 1024],
+            ))
+            .await?;
+        let mut send = manager.open_snapshot(&old).await?;
+        let old_size = std::fs::metadata(&old)?.len();
+        let new = manager
+            .save_snapshot_to_file(KSnapshotData::new(
+                KSnapshotMeta {
+                    last_log_id: None,
+                    last_membership: Default::default(),
+                    snapshot_id: "200_0".into(),
+                },
+                vec![2; 1024],
+            ))
+            .await?;
+        let new_size = std::fs::metadata(&new)?.len();
+        manager.clean_old_snapshots("200_0").await?;
+        assert_eq!(resources.used(), old_size + new_size);
+        let mut bytes = Vec::new();
+        send.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes.len() as u64, old_size);
+        assert!(old.exists());
+        drop(send);
+        assert!(!old.exists());
+        assert_eq!(resources.used(), new_size);
+        drop(manager);
+        assert_eq!(resources.used(), 0);
+        let manager = SnapshotManager::with_resources(root.clone(), resources.clone());
+        manager.cleanup_incomplete_snapshots().await?;
+        assert_eq!(resources.used(), new_size);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snapshot_identical_publication_retry_keeps_existing_send_handle_valid()
+    -> anyhow::Result<()> {
+        use tokio::io::AsyncReadExt;
+        let root = crate::test::common::unique_test_path("snapshot_retry");
+        let resources = SnapshotResources::new(SnapshotLimits::default()).unwrap();
+        let manager = SnapshotManager::with_resources(root.clone(), resources.clone());
+        let meta = KSnapshotMeta {
+            last_log_id: None,
+            last_membership: Default::default(),
+            snapshot_id: "100_0".into(),
+        };
+        let path = manager
+            .save_snapshot_to_file(KSnapshotData::new(meta.clone(), vec![1, 2, 3]))
+            .await?;
+        let size = std::fs::metadata(&path)?.len();
+        let outgoing = manager.open_snapshot(&path).await?;
+        let (stage, data) = manager.stage_snapshot(&meta, Box::new(outgoing)).await?;
+        manager.publish_staged_snapshot(&meta, &stage).await?;
+        drop(data);
+        drop(stage);
+        assert_eq!(resources.used(), size);
+        let mut stream = manager.open_snapshot(&path).await?;
+        manager.clean_all_snapshots().await?;
+        assert_eq!(resources.used(), size);
+        let mut data = Vec::new();
+        stream.read_to_end(&mut data).await?;
+        assert_eq!(data.len() as u64, size);
+        drop(stream);
+        assert_eq!(resources.used(), 0);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snapshot_stream_rejects_metadata_bombs_truncation_and_old_versions()
+    -> anyhow::Result<()> {
+        let root = crate::test::common::unique_test_path("snapshot_header_limits");
+        let resources = SnapshotResources::new(SnapshotLimits::default()).unwrap();
+        let manager = SnapshotManager::with_resources(root.clone(), resources.clone());
+        let meta = KSnapshotMeta {
+            last_log_id: None,
+            last_membership: Default::default(),
+            snapshot_id: "100_0".into(),
+        };
+        let mut oversized = SNAPSHOT_MAGIC.to_vec();
+        oversized.extend(u32::MAX.to_be_bytes());
+        let valid = manager
+            .save_snapshot_to_file(KSnapshotData::new(meta.clone(), vec![3; 64]))
+            .await?;
+        let mut truncated = std::fs::read(&valid)?;
+        truncated.pop();
+        let mut trailing = std::fs::read(&valid)?;
+        trailing.push(0);
+        let before = resources.used();
+        for bytes in [oversized, truncated, trailing, b"KLOGFMT1old".to_vec()] {
+            let mut incoming = manager.begin_receiving_snapshot().await?;
+            incoming.write_all(&bytes).await?;
+            assert!(manager.stage_snapshot(&meta, incoming).await.is_err());
+            assert_eq!(resources.used(), before);
+            assert_eq!(std::fs::read_dir(root.join("snapshots"))?.count(), 1);
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}

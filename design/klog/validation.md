@@ -82,3 +82,5 @@ loopback 不可用时使用 `KLOG_TEST_NOT_RUN:` 标记；原来静默返回成�
 - `src/kernel/klog_daemon/tests/common/mod.rs`
 - `src/kernel/klog/src/rpc/client.rs`
 - `src/kernel/klog/src/test/network.rs`
+
+流式快照回归纳入 unit-library 和 cluster-snapshot-io：归档边界、共享预算、取消 IO、发送句柄、同 ID 重试、完整 generation 原子发布及三个真实子进程中断边界；三节点用小预算验证 purge 后快照追赶和容量计量。resource 报告除原有恢复比对和资源样本外，必须具备 source/target 峰值预留、不超过配置上限且完成后释放为零；缺失或泄漏均失败。候选 generation 的采样独立于 `.snapshot-work`，二者不能混用比较。

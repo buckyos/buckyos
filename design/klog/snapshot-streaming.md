@@ -1,0 +1,56 @@
+# klog 流式快照与恢复资源
+
+## 格式和数据范围
+
+klog 尚未随正式系统分发。本次保留 Raft 网络/日志 envelope 4、状态 schema 4 和 identity 1；外层快照改用独立 magic `KLOGSNP5`，Checkpoint/BackupEngine 归档使用 `KLOG_RDB_CP5` / `KLOG_RDB_BK5`。状态根目录新增布局 1 的 `CURRENT_STATE`，内容为 `KLOG_STATE_LAYOUT_1\n<gen-UUID>`。这是未发布格式的直接变更，旧实验目录和快照显式拒绝，不自动清空或迁移；正式接入仍需要 Node Updater reader，边界已同步到 readers.toml。
+
+外层文件按顺序保存 8 字节 magic、4 字节大端 JSON 元数据长度、元数据、8 字节大端状态 payload 长度及 payload。元数据最多 1 MiB；整体文件必须恰好匹配声明长度。payload 使用文件范围引用，加载、发送和安装不再读取整个文件到 Vec。
+
+原生归档依次保存 magic、4 字节大端文件数，每个文件是 4 字节路径长度、UTF-8 相对路径、8 字节文件长度、内容、32 字节 SHA-256 校验和。最多 4096 个文件，路径最多 1024 字节、16 层，拒绝绝对路径、空组件、父路径、反斜线、冒号、符号链接、重复文件、长度溢出、截断、尾部数据和校验和错误。文件列表排序；复制和摘要使用 64 KiB 缓冲。校验和用于发现损坏，节点身份和权限仍由既有认证负责。
+
+Memory/Enumerate 是小状态测试后端；枚举先扫描原始大小，超过 16 MiB 拒绝，安装解码也有 16 MiB 限额。生产 daemon 继续使用 BackupEngine。原生恢复逐条校验日志/索引、meta 键、去重/过期索引、next_log_id 和内部 Raft 元数据，不再把整个状态放进一个 WriteBatch。单条恢复记录最多 16 MiB；底层 RocksDB 缓存、memtable 和原生恢复内存仍由引擎管理，不能将流缓冲大小解释为进程 RSS 上限。
+
+## 原子发布
+
+活动数据库位于 `state_store.rocks/generations/gen-<UUID>/`。`STATE_LOCK` 对整个根目录加排他锁；每个归档文件/reader 也保持该锁，避免源 store 释放后重新打开清掉仍被使用的归档。初次建库先同步新库与 generations 目录再发布指针。缺失指针但存在 generation、缺失活动库、未知布局或旧的根目录 RocksDB 均拒绝打开，不猜测最新目录、不重新建空库。
+
+安装先流式解包到 `.snapshot-work/stage-<UUID>`。Checkpoint 解包目录在尚未打开时移动到候选 generation；BackupEngine 恢复到独立 generation。校验完整候选库，刷新 WAL/各列族并同步文件和父目录；此时失败只删除候选，活动库不变。
+
+发布时取得 generation 写锁，等待现有读者离开；同步临时指针文件后原子替换 `CURRENT_STATE`，切换内存 DB 句柄，再同步根目录。原生 DB 打开后不改名，后台 compaction 的路径保持稳定。旧库在指针目录同步成功且句柄关闭后删除。若 rename 已成功但目录同步失败，当前进程使用完整新库，并保留旧库及其预算到重启，返回存储错误；不能将这类错误解释为旧状态未提交。
+
+业务 apply 仍使用一个 WriteBatch；mutation、installation 和快照生命周期锁延续原有规则。快照等待方取消不会提前释放后台任务的锁。状态提交后才发布外层文件；外层发布失败，重启/get_current_snapshot 从已应用状态重建。相同 ID、相同内容的外层快照允许重复发布，已有发送句柄继续有效；不同内容的同 ID 不覆盖。
+
+启动时持有根锁并成功打开/验证活动库后，删除合法 UUID 的非活动 generation 和识别到的快照暂存项；未知文件保留，链接不递归跟随。进程中断回归覆盖候选已同步、指针已 rename、根目录已同步三个边界。它验证真实子进程退出后的文件状态，不等价于硬件断电、损坏文件系统或控制器写缓存演练。
+
+## 节点级空间预算
+
+```toml
+[storage.snapshots]
+max_snapshot_bytes = 2147483648
+max_temporary_bytes = 8589934592
+```
+
+默认单份快照上限 2 GiB、共享预算 8 GiB。单份配置范围为 16 MiB–1 TiB，共享预算必须至少覆盖单份上限且不超过 8 TiB；文件配置只写其中一个字段时其余取默认值。纯环境配置入口是 `KLOG_SNAPSHOT_MAX_BYTES`、`KLOG_SNAPSHOT_TEMPORARY_BYTES`，沿用文件/环境配置选择规则。修改需重启，应按集群最大状态和并行复制余量配置各副本。
+
+同一 daemon 的状态库与 SnapshotManager 共享一个额度池，统计以下内容：
+
+- 接收中的文件：开始接收前预留单份上限，每次写入按当前位置检查边界；seek 后也不能绕过上限。
+- 构建工作区、流式归档、安装暂存文件和候选库。构建原生阶段按当前文件/memtable 估算加 16 MiB 预留，归档按文件总长度加最大路径/摘要开销预留，均受单份上限约束；恢复候选预留 `min(2 × payload 字节 + 64 MiB, 单份上限)`，解包另计一份 payload。
+- 已发布快照文件也计入，启动时重新统计；清理旧文件时，发送句柄仍在使用的文件保持路径和额度，最后一个句柄关闭后删除。
+- 切换后暂未删除的旧 generation：使用现有目录字节数预留，删除完成才释放。活动状态库本身、Raft 日志、普通 WAL/compaction 不属于此快照临时预算。
+
+预留在复制或原生操作前取得，完成后可缩减到实际大小；共享额度不足则拒绝继续，不自动提高上限或删除业务数据。文件守卫随读取/发送/后台任务存活。取消 Tokio 文件 IO 后，守卫等底层阻塞操作完成并关闭文件才释放；清理失败会记录路径并保守保留额度直到进程重启。管理员可从 `/klog/admin/capacity` 的 `snapshots` 查看 limits、reserved_bytes、peak_reserved_bytes；峰值是本进程预留量，不是物理盘实际峰值，重启归零。
+
+这个预算限制 klog 管理的预留总量，不是文件系统硬配额。原生 BackupEngine/restore/flush 的内部文件增长无法逐字节拦截：调用前检查余量并预留，调用后核对目录大小；原生阶段仍可能暂时超出估算并失败。目录逻辑大小可能重复计算硬链接，其他进程、RocksDB 后台写入和共享磁盘不受该计数器约束。需要严格物理上限时还需独立卷/文件系统配额和真实 ENOSPC 演练。
+
+存储或额度错误经既有 OpenRaft 路径可能触发 Fatal；不承诺它等同于业务写入的可重试低磁盘背压。持续不足需管理员扩容或调整预算；不自动 bootstrap、清空或绕过验证。
+
+## 验证与资源比较
+
+统一验证入口见 [验证目录](validation.md)。本批覆盖归档损坏和超长声明、旧格式、共享额度耗尽、接收边界、取消后的阻塞写、发送句柄、重复发布、缺失指针/活动库、索引/元数据错误、根目录锁生命周期及进程中断。真实三节点回归在 16 MiB 单份/64 MiB 总预算下，让停机 Follower 越过 Leader purge 后经快照追赶，同时检查未发布 generation 清理、幂等结果和容量报告。
+
+大状态沿用前一轮的 2 万/10 万/50 万条、1 KiB 内容、1000 meta、seed=1、debug、同步写和 BackupEngine。报告增加 source/target 峰值预留及完成后的剩余额度，剩余非零不能通过；同时采样未发布 generation 的逻辑字节。原有 `.snapshot-work` 字段含义不变，新字段另计候选库，避免把目录位置变化误当成空间改善。结果与比较记录见 notepads/klog-snapshot-resource-comparison-2026-12-28.md。
+
+基线仍是单进程状态库，不含外层 SnapshotManager、Raft 网络/日志及业务去重播种；真实 daemon 路径另由回归覆盖。100 ms 采样峰值是下界，VmHWM 为进程生命周期峰值；单次本机耗时不是生产 SLO。Windows/macOS、真实磁盘耗尽、硬断电、多 OOD 与长时间压力演练仍未覆盖。
+
+对应实现：src/kernel/klog/src/snapshot_io.rs、state_store/rocksdb.rs、state_store/rocksdb/generation.rs、state_machine/snapshot.rs、state_machine/machine.rs；src/kernel/klog_daemon/src/config.rs、main.rs、bin/klog_bench/resource.rs、tests/snapshot_io.rs。

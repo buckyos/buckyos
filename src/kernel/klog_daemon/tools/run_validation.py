@@ -177,6 +177,12 @@ def resource_verdict(report, scenario):
             raise ValueError("restored metadata or next ID mismatch")
         if report["snapshot_bytes"] <= 0 or report["process_vm_hwm_bytes"] <= 0:
             raise ValueError("snapshot or process memory observation missing")
+        budget = report["snapshot_budget"]
+        for side in ["source", "target"]:
+            if not 0 < budget[f"{side}_peak_reserved_bytes"] <= budget["limits"]["max_temporary_bytes"]:
+                raise ValueError("snapshot temporary reservation exceeded budget or was not observed")
+            if budget[f"{side}_remaining_bytes"] != 0:
+                raise ValueError("snapshot temporary reservation leaked after restore")
         for phase in ["seed", "query_page", "query_sparse", "query_source_sparse", "query_level_sparse", "snapshot_build", "snapshot_restore", "verify_restore"]:
             resource = report["resources"][phase]
             if resource["samples"] <= 0 or resource["sample_errors"] or resource["rss_peak_bytes"] <= 0:

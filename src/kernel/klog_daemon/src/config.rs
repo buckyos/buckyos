@@ -294,6 +294,7 @@ impl Default for KLogJoinRetryConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KLogRuntimeConfig {
+    pub snapshots: klog::snapshot_io::SnapshotLimits,
     pub query: klog::state_store::KLogQueryLimits,
     pub disk: klog::capacity::KLogDiskPolicy,
     pub maintenance_interval_ms: u64,
@@ -408,6 +409,7 @@ pub struct KLogNetworkConfigPatch {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KLogStorageConfigPatch {
+    pub snapshots: Option<klog::snapshot_io::SnapshotLimits>,
     pub query: Option<klog::state_store::KLogQueryLimits>,
     pub disk: Option<klog::capacity::KLogDiskPolicy>,
     pub maintenance_interval_ms: Option<u64>,
@@ -632,6 +634,12 @@ impl KLogRuntimeConfig {
                 rpc_advertise_port: parse_env_u16(ENV_RPC_ADVERTISE_PORT)?,
             }),
             storage: Some(KLogStorageConfigPatch {
+                snapshots: Some(klog::snapshot_io::SnapshotLimits {
+                    max_snapshot_bytes: parse_env_u64("KLOG_SNAPSHOT_MAX_BYTES")?
+                        .unwrap_or(2 * 1024 * 1024 * 1024),
+                    max_temporary_bytes: parse_env_u64("KLOG_SNAPSHOT_TEMPORARY_BYTES")?
+                        .unwrap_or(8 * 1024 * 1024 * 1024),
+                }),
                 query: Some(klog::state_store::KLogQueryLimits {
                     max_scan_rows: parse_env_u64("KLOG_QUERY_MAX_SCAN_ROWS")?.unwrap_or(10_000),
                     max_scan_bytes: parse_env_u64("KLOG_QUERY_MAX_SCAN_BYTES")?
@@ -764,6 +772,8 @@ impl KLogRuntimeConfig {
         if !(10..=60000).contains(&maintenance_interval_ms) {
             return Err("storage.maintenance_interval_ms must be in 10..=60000".into());
         }
+        let snapshots = storage.snapshots.unwrap_or_default();
+        snapshots.validate()?;
         let query = storage.query.unwrap_or_default();
         query.validate()?;
         let maintenance_max_batches = storage.maintenance_max_batches.unwrap_or(8);
@@ -916,6 +926,7 @@ impl KLogRuntimeConfig {
             maintenance_max_batches,
             maintenance_budget_ms,
             query,
+            snapshots,
             cluster_name,
             cluster_id,
             auto_bootstrap,
@@ -1735,6 +1746,31 @@ id = "cluster_admin_conflict_id"
     }
 
     #[test]
+    fn snapshot_limits_parse_defaults_and_reject_invalid_budgets() {
+        let defaults: KLogStorageConfigPatch = toml::from_str("").unwrap();
+        assert_eq!(
+            defaults.snapshots.unwrap_or_default().max_snapshot_bytes,
+            2 * 1024 * 1024 * 1024
+        );
+        let patch: KLogStorageConfigPatch = toml::from_str(
+            "[snapshots]\nmax_snapshot_bytes = 16777216\nmax_temporary_bytes = 33554432",
+        )
+        .unwrap();
+        assert!(patch.snapshots.unwrap().validate().is_ok());
+        for (single, total) in [(0, 33554432), (16777216, 1), (u64::MAX, u64::MAX)] {
+            assert!(
+                klog::snapshot_io::SnapshotLimits {
+                    max_snapshot_bytes: single,
+                    max_temporary_bytes: total
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        assert!(toml::from_str::<KLogStorageConfigPatch>("[snapshots]\nunknown = 1").is_err());
+    }
+
+    #[test]
     fn test_from_patch() {
         let patch = KLogRuntimeConfigPatch {
             security: Some(KLogSecurityConfig {
@@ -1757,6 +1793,7 @@ id = "cluster_admin_conflict_id"
             }),
             storage: Some(KLogStorageConfigPatch {
                 query: None,
+                snapshots: None,
                 disk: None,
                 maintenance_interval_ms: None,
                 maintenance_max_batches: None,

@@ -12,7 +12,7 @@ klog 是 BuckyOS 尚未接入系统的 Raft 日志与 meta 复制库，服务入
 
 ## 格式边界
 
-内部 Raft 网络、持久 envelope、state store 和快照均使用格式 4。klog 未随正式系统发布，本分支不转换旧实验格式。无版本的非空库、旧版或未知版本会报错，服务不会清空旧目录；测试请使用新目录，所有节点使用同一格式版本。
+内部 Raft 网络、持久 envelope 和 state store 使用格式 4；流式快照使用独立版本 5，状态根目录 CURRENT_STATE 使用布局 1。klog 未随正式系统发布，本分支不转换旧实验格式。无版本的非空库、旧版或未知版本会报错，服务不会清空旧目录；测试请使用新目录，所有节点使用同一格式版本。
 
 格式与原子性设计见 [持久状态设计](../../../design/klog/durable-state.md)。本分支已增加持久身份、唯一 bootstrap 配置、成员变更前置条件与四类入口的签名认证，见 [控制面设计](../../../design/klog/control-plane.md)。首次正式接入前还需完成 Node Updater reader、系统凭据和信任配置供应、传输保护，以及具体消费者的安全水位汇总和容量验收。
 
@@ -87,3 +87,5 @@ admin 的 `GET /klog/admin/capacity` 返回本节点清理进度、有界过期�
 `[storage.query]` 默认限制 10000 个候选行、32 MiB 原始扫描、4 MiB JSON 响应和 1000 ms 存储查询时间，配置修改需重启。超限返回 `QUERY_BUDGET_EXCEEDED`（REST 422，非重试错误），不返回部分成功；缩小范围/页大小后再查询。Raft apply、GC 和快照操作不使用业务查询预算。
 
 `klog_bench resource` 可生成固定种子的大状态数据，记录查询、BackupEngine 快照/恢复的耗时及 RSS/目录空间；统一入口 `--suite resource --timeout 600` 显式运行 2 万/10 万/50 万条基线，常规 `--suite all` 不运行这组。结果是本机状态库测量，不是集群性能承诺。配置、错误契约和测量边界见 [查询资源设计](../../../design/klog/query-resources.md)。
+
+生产快照已改为逐文件流式归档，安装在独立 generation 完成校验后原子切换，移除全量 payload 和整库恢复 WriteBatch。共享快照空间预算、目录布局、格式与验证边界见 [流式快照设计](../../../design/klog/snapshot-streaming.md)。

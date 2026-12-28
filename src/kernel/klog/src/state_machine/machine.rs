@@ -77,9 +77,7 @@ impl KLogStateMachine {
             .snapshot_manager
             .save_snapshot_to_file(snapshot)
             .await?;
-        let file = tokio::fs::File::open(&path)
-            .await
-            .map_err(|e| storage_error("Open built snapshot", e))?;
+        let file = self.snapshot_manager.open_snapshot(&path).await?;
         if let Err(error) = self
             .snapshot_manager
             .clean_old_snapshots(&meta.snapshot_id)
@@ -133,14 +131,16 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
         self.clone()
     }
-    async fn begin_receiving_snapshot(&mut self) -> StorageResult<Box<tokio::fs::File>> {
+    async fn begin_receiving_snapshot(
+        &mut self,
+    ) -> StorageResult<Box<crate::snapshot_io::SnapshotFile>> {
         self.snapshot_manager.begin_receiving_snapshot().await
     }
 
     async fn install_snapshot(
         &mut self,
         meta: &KSnapshotMeta,
-        snapshot: Box<tokio::fs::File>,
+        snapshot: Box<crate::snapshot_io::SnapshotFile>,
     ) -> StorageResult<()> {
         let meta = meta.clone();
         let installation = self.installation.clone().write_owned().await;
@@ -170,11 +170,13 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
                 .await
                 .map_err(|e| storage_error("Install state snapshot", e));
             if let Err(error) = result {
-                let _ = tokio::fs::remove_file(&staged).await;
                 return Err(error);
             }
             this.snapshot_manager
                 .publish_staged_snapshot(meta, &staged)
+                .await?;
+            this.snapshot_manager
+                .clean_old_snapshots(&meta.snapshot_id)
                 .await?;
             info!("Installed state snapshot: id={}", meta.snapshot_id);
             Ok(())
@@ -191,9 +193,7 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
                 .await?
                 && snapshot.meta.last_log_id == applied
             {
-                let file = tokio::fs::File::open(&path)
-                    .await
-                    .map_err(|e| storage_error("Open state snapshot", e))?;
+                let file = this.snapshot_manager.open_snapshot(&path).await?;
                 return Ok(Some(Snapshot {
                     meta: snapshot.meta,
                     snapshot: Box::new(file),

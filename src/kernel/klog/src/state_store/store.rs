@@ -15,7 +15,7 @@ pub const MAINTENANCE_BATCH_SIZE: usize = 128;
 pub(crate) const REQUEST_DEDUP_WINDOW_MS: u64 = 5 * 60 * 1000;
 
 pub struct KLogStateSnapshot {
-    pub data: Vec<u8>,
+    pub data: crate::snapshot_io::SnapshotPayload,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +100,9 @@ pub struct KLogStateUpdate {
 
 #[async_trait::async_trait]
 pub trait KLogStateStore: Send + Sync {
+    fn snapshot_resources(&self) -> Option<Arc<crate::snapshot_io::SnapshotResources>> {
+        None
+    }
     async fn expired_requests(&self, clock_ms: u64, limit: usize) -> KResult<Vec<String>>;
     async fn commit_apply(&self, update: KLogStateUpdate) -> KResult<()>;
     async fn append(&self, entries: Vec<KLogEntry>) -> KResult<()>;
@@ -157,6 +160,9 @@ impl std::fmt::Debug for KLogStateStoreManager {
 }
 
 impl KLogStateStoreManager {
+    pub fn snapshot_resource_report(&self) -> Option<crate::snapshot_io::SnapshotResourceReport> {
+        self.state_store.snapshot_resources().map(|r| r.report())
+    }
     pub async fn new(state_store: KLogStateStoreRef) -> KResult<Self> {
         let backend = state_store.clone();
         let runtime = tokio::runtime::Handle::current();
