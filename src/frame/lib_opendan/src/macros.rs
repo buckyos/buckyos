@@ -209,6 +209,16 @@ enum Stop {
     Gone,
 }
 
+impl Stop {
+    fn cancel(&mut self) -> bool {
+        if *self != Self::No {
+            return false;
+        }
+        *self = Self::Cancelled;
+        true
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Outcome {
     Finished,
@@ -253,6 +263,20 @@ fn thrown(code: &str, detail: impl Into<String>) -> Value {
     json!({ "error": { "code": code, "detail": detail.into() } })
 }
 
+// The final heartbeat may see cancellation before the periodic one. Notify the
+// entire run and still settle the already recorded step before reporting.
+fn before_dispatch(stop: &watch::Sender<Stop>, heartbeat: std::result::Result<Value, ServiceError>) -> Option<Ended> {
+    if matches!(&heartbeat, Ok(v) if v["cancel"] == true) {
+        stop.send_if_modified(Stop::cancel);
+    }
+    match *stop.borrow() {
+        Stop::Gone => Some(Ended::Stopped),
+        Stop::Cancelled => Some(Ended::Done(thrown("RUN_CANCELLED", "the job was cancelled before dispatch"))),
+        Stop::No if heartbeat.is_err() => Some(Ended::Done(thrown("COMMAND_DENIED", "the workspace could not confirm this job"))),
+        Stop::No => None,
+    }
+}
+
 impl MacroRun {
     async fn call(&self, method: &str, mut params: Value) -> std::result::Result<Value, ServiceError> {
         params["workspace_id"] = json!(self.ws);
@@ -283,13 +307,7 @@ impl MacroRun {
             let p = json!({ "workspace_id": self.ws, "run_id": self.run_id, "attempt": self.attempt });
             match self.service.call("proc.heartbeat", p).await {
                 Ok(v) if v["cancel"] == json!(true) => {
-                    self.stop.send_if_modified(|s| {
-                        let first = *s == Stop::No;
-                        if first {
-                            *s = Stop::Cancelled;
-                        }
-                        first
-                    });
+                    self.stop.send_if_modified(Stop::cancel);
                 }
                 Err(e) if e.answered && e.code == "RUN_REVOKED" => {
                     let _ = self.stop.send(Stop::Gone);
@@ -515,10 +533,7 @@ impl MacroRun {
         let begun = match self.call("proc.step", p).await {
             Ok(v) => v,
             Err(e) if e.code == "RUN_CANCELLED" => {
-                self.stop.send_if_modified(|s| {
-                    *s = if *s == Stop::No { Stop::Cancelled } else { *s };
-                    true
-                });
+                self.stop.send_if_modified(Stop::cancel);
                 return Err(Outcome::Cancelled);
             }
             Err(e) if e.answered => return Ok(json!({ "error": e.detail, "code": e.code })),
@@ -673,7 +688,8 @@ impl MacroRun {
             };
             for file in plan["imports"].as_array().into_iter().flatten() {
                 if let Err(e) = self.transfer(alias, file, op_id).await {
-                    return e;
+                    // An interrupted import cannot have dispatched this new job.
+                    return if matches!(e, Ended::Stopped) { self.unsent() } else { e };
                 }
             }
         }
@@ -698,10 +714,8 @@ impl MacroRun {
                 continue;
             }
             if !sent {
-                match self.call("proc.heartbeat", json!({})).await {
-                    Ok(v) if v["cancel"] == true => return Ended::Done(thrown("RUN_CANCELLED", "the job was cancelled before dispatch")),
-                    Ok(_) => {}
-                    Err(_) => return Ended::Done(thrown("COMMAND_DENIED", "the workspace could not confirm this job")),
+                if let Some(ended) = before_dispatch(&self.stop, self.call("proc.heartbeat", json!({})).await) {
+                    return ended;
                 }
             }
             let submitted = if sent {
@@ -1077,5 +1091,30 @@ fn collect(base: &Path, dir: &Path, out: &mut Map<String, Value>) {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_on_the_first_dispatch_heartbeat_stops_the_run_and_settles_the_step() {
+        let (stop, stopped) = watch::channel(Stop::No);
+        let Some(Ended::Done(result)) = before_dispatch(&stop, Ok(json!({ "cancel": true }))) else {
+            panic!("an unsent step must have a known outcome");
+        };
+        assert_eq!(result["error"]["code"], "RUN_CANCELLED");
+        assert_eq!(*stopped.borrow(), Stop::Cancelled);
+        assert!(matches!(before_dispatch(&stop, Ok(json!({}))), Some(Ended::Done(_))));
+    }
+
+    #[test]
+    fn dispatch_heartbeat_cannot_revive_a_replaced_attempt() {
+        let (stop, stopped) = watch::channel(Stop::No);
+        assert!(before_dispatch(&stop, Ok(json!({}))).is_none());
+        stop.send(Stop::Gone).unwrap();
+        assert!(matches!(before_dispatch(&stop, Ok(json!({ "cancel": true }))), Some(Ended::Stopped)));
+        assert_eq!(*stopped.borrow(), Stop::Gone);
     }
 }

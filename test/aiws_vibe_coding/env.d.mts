@@ -3,7 +3,7 @@ export interface Config {
   zone: { host: string; address?: string; owner: Who; developer: Who; observer: Who; agent?: string }
   workspaces: {devices: string; flow: string}
   github: { org: string; repos: Record<'app' | 'sdk', { name: string; base: string }>; allow: string[]; reviewer_config_dir?: string }
-  devices: Record<'ood1' | 'linux' | 'windows' | 'macos' | 'spare' | 'dv', { runtime: string; binding: {profile_id: string; executor_id?: string; node_did?: string; account: string; isolated: boolean; os: string; name?: string}; tool?: string; root?: string; commands: string[]; stop?: string[]; start?: string[] }>
+  devices: Record<'ood1' | 'linux' | 'windows' | 'macos' | 'spare' | 'dv', { runtime: string; binding: {profile_id: string; executor_id?: string; node_did?: string; account: string; isolated: boolean; os: string; name?: string}; tool?: string; root?: string; path?: string; commands: string[]; shell: string[]; stop?: string[]; start?: string[] }>
   faults?: string[]
   dv_reset?: string[]
   archive: string
@@ -23,7 +23,6 @@ export class GitHub {
   constructor(config: Config)
   json(args: string[]): Json
   write(repo: string, args: string[], body?: string): string
-  refused(repo: string): string[]
   git(cwd: string, args: string[]): string
   clone(repo: string, dir: string): void
   push(repo: string, dir: string, branch: string): void

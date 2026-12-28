@@ -2,9 +2,9 @@
 
 用真实的 Zone、设备、浏览器和专用 GitHub 组织，跑 [TODO](../../notepads/aiws-vibe-coding-todo.md) 里的 K01–K04 和 V01–V09。浏览器用例在 `src/frame/desktop/tests/dv/aiworkspace.devices.spec.ts` 和 `aiworkspace.vibe-coding.spec.ts`，这里是搭建、预检、执行和回收的脚本。
 
-已经搭好的一套环境见 [测试环境](../../notepads/aiws-vibe-coding-test-env.md)。本文说明怎么另搭一套，以及怎么执行和回收。
+[测试环境](../../notepads/aiws-vibe-coding-test-env.md) 记录了上一版的机器分工。旧配置中的设备登记、工作区和快照需要按本文重新核对。请先更新 Zone、Agent、桌面、设备 daemon 及其命令提供方，再按下面的步骤登记。
 
-所有脚本默认只读，加 `--write` 才写。只会写配置里列出的两个测试仓库，遇到 `buckyos`、`buckyos-enterprise`、`fogworks`、`xunleiopen` 直接拒绝。
+脚本默认只读，加 `--write` 才会修改测试环境。运行记录和报告保存在本机归档目录。只会写配置里列出的两个测试仓库，遇到 `buckyos`、`buckyos-enterprise`、`fogworks`、`xunleiopen` 直接拒绝。
 
 ## 要准备什么
 
@@ -14,7 +14,7 @@
 | Zone | 一台可还原的 Linux 虚拟机，装好新版 BuckyOS 与 WebSDK。OOD1 专用账号上有 `git` 和 `gh`，只授权 GitHub 命令 |
 | 账号 | 工作区主人（Zone 管理员）、开发者、观察者 |
 | 开发机 | Linux 加 Codex 两台（一台备用）、Windows 加 Codex 一台、macOS 加 Claude Code 一台，执行器已登录 |
-| 验证机 | 一台干净的 Linux，有 `clean` 快照 |
+| 验证机 | 一台干净的 Linux。启用回滚时，在当前 daemon 完成登记后重新制作专用快照 |
 | 本机 | Node 22 以上、`gh`、仓库里 `src/frame/desktop` 的依赖和 Playwright Chromium |
 
 凭据只放在各自的机器上。GitHub 登录只在 OOD1 和本机，开发机和验证机不要登录 `gh`。
@@ -23,32 +23,34 @@
 
 1. 在网页上建测试组织，GitHub 没有给个人账号建组织的接口。再建两个空的公开仓库。OOD1 用一个单独的 GitHub 账号，只邀请它为这两个仓库的协作者（写权限）。写测试数据可以用组织所有者的细粒度令牌，资源所有者选测试组织，只选这两个仓库，给 Contents、Issues、Pull requests、Actions 写权限。两边必须是不同账号，GitHub 不允许要求修改自己的 PR。
 2. 在 OOD1 上以运行命令的账号（绑定中指定的专用系统账号）登录：`gh auth login --hostname github.com`。浏览器里要用这个单独的账号授权，用无痕窗口免得误用自己的账号。预检会核对：这个账号能写测试仓库以外的仓库，或与审查账号相同，都不能开跑。要演练故障时，把 `faults/gh` 和 `faults/fault` 装到 `/usr/local/bin`，它包在真正的 `gh` 外面，平时原样转交。
-3. 复制 `config.example.json` 到仓库外，填 Zone、账号的密码文件、组织和归档目录。`reviewer_config_dir` 用 `GH_CONFIG_DIR=<目录> gh auth login` 单独登录，不使用你自己的 `gh`。
-4. 创建两份专用工作区。把输出中的 `workspaces` 对象写回配置。下一轮换新工作区时需要重新登记授权。
+3. 复制 `config.example.json` 到仓库外，填 Zone、账号的密码文件、组织和归档目录。主人有多个 Agent 时，`zone.agent` 填 `macro.commands` 列出的完整 `agent_id`，所选 Agent 需要启用并有读写权限。`reviewer_config_dir` 用 `GH_CONFIG_DIR=<目录> gh auth login` 单独登录，不使用你自己的 `gh`。
+4. 创建两份专用工作区。脚本会检查预装包版本和工作台的命令声明。把输出中的 `workspaces` 对象写回配置，并在后续步骤沿用同一运行编号。下一轮换新工作区时需要重新登记授权。
 
    ```sh
    cd test/aiws_vibe_coding
    node workspace.mjs --config /secure/vibe/config.json --run aiws-20261227-0a1b2c --write
    ```
 
-5. 先隔离开发和验证环境。每个设备都使用独立的非特权账号和专用工作目录。除 OOD1 外，均需在独立的隔离环境中运行 Agent daemon，保证作业看不到 GitHub、BuckyOS 或设备接入凭据。隔离标记仅用于确认这些前提已满足。Deno、Git、sh、对应的工具都必须在该账号的 PATH 上。登记前核对各角色的 `binding.account`、`profile_id`、`os` 和 `isolated`。
+5. 先隔离开发和验证环境。每个设备都使用独立的非特权账号和专用工作目录。除 OOD1 外，均需在独立的隔离环境中运行 Agent daemon，保证作业看不到 GitHub、BuckyOS 或设备接入凭据。隔离标记仅用于确认这些前提已满足。每台都要安装与 Zone 对应的 BuckyOS 工具包，包括其中的 Deno。Git、sh、对应的工具必须在作业的 PATH 上。登记前核对各角色的 `binding.account`、`profile_id`、`os` 和 `isolated`。
 
-6. 按设备角色登记，每台设备执行一次，包括 OOD1。用生成的访问 URL 启动 Agent daemon 后删除 URL 文件。
+   Unix 下，作业不会读取登录 shell 的配置。Linux 默认搜索 `/usr/local/bin:/usr/bin:/bin`，macOS 默认搜索 `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`。需要增加工具目录时，登记前将完整的绝对路径列表写到 `devices.<角色>.path`，例如 macOS 配置中的 `/Users/dev/.local/bin` 要改成实际安装位置。
+
+6. 按设备角色逐台登记，包括 OOD1。脚本只为 Agent 增加当前设备，随后读回并核对原来的设备和默认设置。用生成的访问 URL 启动 Agent daemon 后删除 URL 文件。
 
    ```sh
    node enroll.mjs --config /secure/vibe/config.json linux 工作机 /home/dev/work /secure/vibe/linux.url --write
    ```
 
-   将输出的 `exec-…` 写入 `devices.<角色>.runtime`。登记脚本为每个 profile 开通 `aiws_job` 和产物传输，将 `AIWS_REPOS`、`AIWS_WORKSPACES` 限定到这次验收的仓库和工作区。不要开通通用 `exec`。配置中的 `stop`、`start` 供 V04 和 V08 演练重启。`shell` 是测试管理员从本机进入授权工作目录的命令，只供预检和回收使用。
+   将输出的 `exec-…` 写入 `devices.<角色>.runtime`。登记脚本为每个 profile 开通 `aiws_job` 和产物传输，将 `AIWS_REPOS`、`AIWS_WORKSPACES` 限定到这次验收的仓库和工作区。不要开通通用 `exec`。配置中的 `linux.stop`、`linux.start` 供 V08 演练重启。`shell` 是测试管理员从本机进入授权工作目录的命令，只供预检和回收使用。
 7. `node setup.mjs --config … --write` 把两个样例仓库的首个提交推上去，并各建一个同号 Issue。
-8. 需要独占验证机时，按 [hooks](hooks/README.md) 放占用脚本。`dv_reset` 是回滚快照的命令，整轮开始和回收时执行。
+8. 需要独占验证机时，按 [hooks](hooks/README.md) 放占用脚本。`dv_reset` 默认为空。需要还原验证机时，核对目标机器、快照和重新登记的设备身份后，再填入回滚命令参数列表。整轮、包含 V05、V06 或 V09 的局部执行以及回收时才会使用这一命令。
 
 各系统的注意点：
 
 - Windows：设备上要有完整的 Git for Windows（宏通过 git 自带的 `sh` 跑检查脚本，MinGit 不够）。Codex 要先配置沙箱，否则它会忽略 `workspace-write`、按只读运行，一条命令也执行不了。用管理员终端执行 `codex sandbox setup --elevated --user <机器名>\<用户> --codex-home <用户目录>\.codex`。访问 URL 文件必须属于运行 daemon 的用户。
-- macOS：daemon 要在有图形登录的会话里启动。由 `launchd` 启动时，系统的“本地网络”权限会挡住同网段的连接，要在“系统设置 → 隐私与安全性 → 本地网络”放行，或让 Zone 走路由可达的地址。
+- macOS：daemon 要在有图形登录的会话里启动。由 `launchd` 启动时，系统的“本地网络”权限会挡住同网段的连接，要在“系统设置 → 隐私与安全性 → 本地网络”放行，或让 Zone 走路由可达的地址。若沙箱限制写入 `/tmp`，可在受信工具目录用启动脚本为 Claude 设置 `CLAUDE_CODE_TMPDIR` 和 `TMPDIR`，指向隔离目录中的可写临时目录。预检只读版本。正式运行前可在同一隔离环境用无敏感内容的简短请求验证 Claude 非交互模式，这会使用模型额度。若登录过期，在测试机上用官方客户端刷新登录。
 - Linux：Ubuntu 24.04 默认禁止普通程序建用户命名空间，Codex 的沙箱会报 `bwrap: loopback: Failed RTM_NEWADDR`。给 Codex 自带的 `bwrap` 加一份放行 `userns` 的 AppArmor 配置，不要关掉沙箱。
-- 测试 Zone 用自签证书时，给 daemon 设 `SSL_CERT_FILE`，在配置里填 `ca_file`。执行器会继承这个变量，所以文件里要同时有系统的公共根证书，否则 Claude Code 连不上自己的服务。`address` 是没有 DNS 时的 Zone 地址。
+- 测试 Zone 用自签证书时，给 daemon 设 `SSL_CERT_FILE`，在配置里填 `ca_file`。Unix 作业不继承 daemon 的 `SSL_CERT_FILE`，请确保外部工具可直接使用系统的公共根证书。`address` 是没有 DNS 时的 Zone 地址。
 
 ## 执行
 
@@ -58,9 +60,13 @@ node run.mjs --config /secure/vibe/config.json
 node run.mjs --config /secure/vibe/config.json --run aiws-20261227-0a1b2c --write
 ```
 
-第一条只读检查登录、预装模板、每台设备的系统和工具、两个仓库的权限。第二条列出将要做的事。第三条依次还原验证机、预检、写入本轮的 Issue 和 PR、跑全部用例，最后把写入步骤再跑一遍确认数量不变。预检不过就停，不会把缺设备、缺凭据记成跳过。可以用 `--cases=K01,K03` 只跑一部分。V 组依赖前一个用例留下的状态，要从 V01 按顺序跑。用同一个 `--run` 可以接着跑，便于排查。只有全部用例在同一次 `run.mjs` 里通过，且操作记录完整、无重复编号，`counts_as_acceptance` 才是 `true`。
+第一条检查登录、预装模板、两个工作区声明的命令、Agent 分配、设备 profile、隔离策略、在线状态、工具和仓库。GitHub 检查只读，能确认账号的仓库角色。细粒度令牌的写权限和设备实际执行能力要在对应操作中确认。第二条预演运行计划。
 
-V02 和 K04 要等两到三个定时周期（最短 5 分钟）。真实执行器每次可能要几十分钟，整轮按一天安排。
+第三条先预检，成功后按配置还原验证机并再次预检，再跑浏览器用例。K 组结束后，只有选中了 V02 或 V07 才会为 V 组准备 Issue 和 PR。最后把写入步骤再跑一遍确认数量不变。预检失败会停止运行。用 `--cases=K01,K03` 可以只跑一部分，K 组从 K01 开始，V 组从 V01 开始并按顺序跑。沿用同一个 `--run` 可以接着跑后续用例。只有全部用例在同一次 `run.mjs` 里通过，且操作记录完整、无重复编号，`counts_as_acceptance` 才是 `true`。
+
+第二轮先等两个仓库的 Issue 同步和 PR 扫描分别完成。V09 合入接口分支后，两个交付清单的目标提交都已过期。重复请求必须复用同一运行编号，核对仓库状态后以「目标分支已变化」拒绝旧清单，不能调用推送、创建 Issue 或提交 PR 的命令。任何其他失败都不算通过。GitHub 数量、收件箱、卡片和模型调用次数要保持不变。
+
+K03 包含一小时的超时验证。V02 和 K04 要等两到三个定时周期（最短 5 分钟）。真实执行器每次可能要几十分钟，整轮按一天安排。
 
 归档在 `<archive>/<运行编号>/`，权限 0600：
 

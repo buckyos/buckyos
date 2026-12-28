@@ -19,7 +19,8 @@ const NAMES = ['K01', 'K02', 'K03', 'K04', 'V01', 'V02', 'V03', 'V04', 'V05', 'V
 const seen = { ...devices.cases, ...flow.cases }
 let failed = ''
 const cases = Object.fromEntries(NAMES.map((name) => {
-  const one = seen[name]
+  const current = seen[name]
+  const one = launch?.wanted?.includes(name) && current?.launch !== launch.at ? null : current
   if (one?.result === 'passed') return [name, { state: 'ran and passed', at: one.at, seconds: one.seconds }]
   if (one && one.result !== 'skipped') {
     failed = name
@@ -37,7 +38,7 @@ const passed = Object.values(cases).every((one) => one.state === 'ran and passed
 const whole = Boolean(launch) && NAMES.every((name) => seen[name]?.launch === launch.at)
 const source = launch ? launch.source + (launch.changed.length ? ' with uncommitted changes in ' + launch.changed.length + ' files' : '') : 'unknown'
 const report = {
-  run, at: new Date().toISOString(), counts_as_acceptance: !config.rehearsal && passed && whole && recorded, in_one_go: whole, rehearsal: config.rehearsal?.note ?? null,
+  run, at: new Date().toISOString(), counts_as_acceptance: !stopped.reason && !config.rehearsal && passed && whole && recorded, in_one_go: whole, rehearsal: config.rehearsal?.note ?? null,
   source, zone: config.zone.host, environment: preflight.results, cases, stopped: stopped.reason,
   workspaces: { devices: devices.workspace_id, flow: flow.workspace_id }, started_by: flow.started_by, requirements: [flow.need, flow.second?.need, flow.drills?.need].filter(Boolean), versions: { ...devices.versions, ...flow.versions },
   grants: { devices: devices.approvals, flow: flow.approvals }, seed, heads: flow.heads, delivered: flow.delivered, review: flow.review, release: flow.release, recovery: { restarted: flow.restarted, drills: flow.drills }, second_run: flow.again,

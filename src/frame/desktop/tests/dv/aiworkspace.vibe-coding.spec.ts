@@ -97,12 +97,15 @@ test('V02 Issues of both repositories arrive once and become one requirement', a
   const [policy] = await rows(owner, 'policy')
   await write(owner, 'policy', policy._id, { '自动同步 Issue': false })
   await owner.client.ok('macro.schedule', { workspace_id: state.workspace_id, wish_id: 'macro-sync', every_secs: 300 })
-  await page.waitForTimeout(330_000)
-  expect((await runsOf(owner, 'sync')).length).toBeGreaterThan(0)
-  expect(await rows(owner, 'inbox')).toEqual([])
-  await write(owner, 'policy', policy._id, { '自动同步 Issue': true })
-  await expect.poll(async () => (await rows(owner, 'inbox')).length, { timeout: 360_000 }).toBeGreaterThan(0)
-  await owner.client.ok('macro.schedule', { workspace_id: state.workspace_id, wish_id: 'macro-sync', every_secs: null })
+  try {
+    await page.waitForTimeout(330_000)
+    expect((await runsOf(owner, 'sync')).length).toBeGreaterThan(0)
+    expect(await rows(owner, 'inbox')).toEqual([])
+    await write(owner, 'policy', policy._id, { '自动同步 Issue': true })
+    await expect.poll(async () => (await rows(owner, 'inbox')).length, { timeout: 360_000 }).toBeGreaterThan(0)
+  } finally {
+    await owner.client.ok('macro.schedule', { workspace_id: state.workspace_id, wish_id: 'macro-sync', every_secs: null })
+  }
   expect(onSchedule(await lastOf(owner, 'sync'))).toBe(true)
 
   await open(developer, 'intents')
@@ -212,7 +215,7 @@ test('V03 two repositories are developed on two systems, each step once', async 
   tell('windows', { files: { 'README.md': `# workbench-sdk\n\nThis version still speaks interface ${state.api - 1}.\n` }, answer: { status: 'done', summary: `说明仍是接口 ${state.api - 1}` } })
   const once = async (title: string, role: Role, prompt?: string) => {
     await expect(panel.locator('.box.next h3')).toHaveText(title)
-    await publish(owner, ['step'], undefined, { 'coding.develop': role })
+    await publish(owner, ['step'], undefined, { dev: role })
     await panel.getByRole('button', { name: '执行下一项' }).click()
     await expect(dialog(page).locator('[data-command="coding.develop"][data-resource="dev"]')).toBeVisible()
     if (prompt) {
@@ -280,22 +283,24 @@ test('V04 nothing starts without an approved device, a fresh confirmation and th
   await open(developer, 'req-' + need)
   const panel = control(page, `req-${need}-work`)
   const before = (await runsOf(owner, 'step')).length
+  const planned = async () => (await rows(owner, 'plan')).find((row) => row._id === todo)!
+  const original = await planned()
 
-  await publish(owner, ['step'], undefined, { 'coding.develop': 'macos' })
+  await publish(owner, ['step'], undefined, { dev: 'macos' })
   const ready = async () => {
-    await panel.getByRole('button', { name: '执行下一项' }).click()
+    await panel.getByRole('button', { name: /^(执行下一项|继续执行)$/ }).click()
     await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled({ timeout: 60_000 })
     await expect(dialog(page).locator('[data-command="coding.develop"][data-resource="dev"]')).toBeVisible()
   }
   await ready()
-  await grant(owner, { 'coding.develop': 'linux' })
+  await grant(owner, { dev: 'linux' })
   await dialog(page).getByTestId('aiws-device-confirm').click()
   await expect(dialog(page).getByTestId('aiws-device-error')).toBeVisible()
   await dialog(page).getByTestId('aiws-device-cancel').click()
   expect(await runsOf(owner, 'step')).toHaveLength(before)
-  await publish(owner, ['step'], undefined, { 'coding.develop': 'macos' })
+  await publish(owner, ['step'], undefined, { dev: 'macos' })
   await ready()
-  await write(owner, 'plan', todo, { 任务: 'README 写清用法' })
+  await write(owner, 'plan', todo, { 任务: original.任务 === 'README 写清用法' ? 'README 写用法' : 'README 写清用法' })
   await dialog(page).getByTestId('aiws-device-confirm').click()
   await expect(dialog(page).getByTestId('aiws-device-error')).toBeVisible()
   expect(await runsOf(owner, 'step')).toHaveLength(before)
@@ -326,6 +331,12 @@ test('V04 nothing starts without an approved device, a fresh confirmation and th
   const last = await lastOf(owner, 'step')
   expect(devicesOf(last).dev.runtime_id).toBe(config.devices.macos.runtime)
   expect(started(last, 'coding.develop')).toHaveLength(1)
+  const result = await planned()
+  expect(result.执行状态, result.摘要).toBe('待确认')
+  expect(result.提交).toMatch(/^[0-9a-f]{40}$/)
+  expect(result.提交).not.toBe(original.提交 || original.基线)
+  expect(started(last, 'github.accept')).toHaveLength(1)
+  expect(await runsOf(owner, 'step')).toHaveLength(before + 1)
   await panel.getByRole('button', { name: '确认完成' }).click()
 })
 
@@ -349,7 +360,7 @@ test('V05 a mismatch is caught by the joint check, a refusal writes nothing, the
 
   const sdk = state.todos.sdk
   await write(developer, 'plan', sdk, { 状态: '待办', 执行状态: '待确认', 命令提示词: `把 API_VERSION 改成 ${state.api}，README.md 写明这一版说接口 ${state.api}。` })
-  await publish(owner, ['step'], undefined, { 'coding.develop': 'windows' })
+  await publish(owner, ['step'], undefined, { dev: 'windows' })
   tell('windows', { files: { API_VERSION: `${state.api}\n`, 'README.md': `# workbench-sdk\n\nThis version speaks interface ${state.api}.\n` }, answer: { status: 'done', summary: `接口升到 ${state.api}` } })
   await panel.getByRole('button', { name: '继续执行' }).click()
   await confirm(page)
@@ -428,7 +439,7 @@ test('V06 delivery makes one main Issue and one pull request per branch, whateve
   await add('sdk', line('sdk', 'usage'), '说明输入格式', '在 README.md 写明输入每行是时间、空格和内容。只改这个文件。')
   await panel.getByRole('button', { name: '批准开发计划' }).click()
   await confirm(page)
-  await publish(owner, ['step'], undefined, { 'coding.develop': 'linux' })
+  await publish(owner, ['step'], undefined, { dev: 'linux' })
   tell('linux', { files: { 'samples/two.log': '10:01:00 opened\n10:01:05 closed\n' }, answer: { status: 'done', summary: '加了样例' } }, { files: { 'README.md': '# workbench-sdk\n\nEach input line is a time, a space and the text.\n' }, answer: { status: 'done', summary: '写了格式' } })
   for (const title of ['多一个样例', '说明输入格式']) {
     await expect(panel.locator('.box.next h3')).toHaveText(title)
@@ -460,6 +471,7 @@ test('V07 a pull request has one card, one page, and a report for each head', as
   const owner = await as('owner')
   const developer = await as('developer')
   const { page } = developer
+  await publish(owner, ['audit'], undefined, { dev: 'linux' })
   const { review_pull } = box.read('seed.json')
   const number = Number(review_pull.url.split('/').at(-1))
   const cards = async () => (await rows(owner, 'items')).filter((row) => row.类型 === 'PR')
@@ -578,7 +590,7 @@ test('V08 a lost window, network or device never starts the work twice', async (
     await expect(panel.getByRole('button', { name: '确认完成' })).toHaveCount(0)
   }
 
-  await publish(owner, ['step'], undefined, { 'coding.develop': 'linux' })
+  await publish(owner, ['step'], undefined, { dev: 'linux' })
   const closed = await begin('双击和关窗', true)
   await page.goto('https://' + config.zone.host + '/')
   await ended(closed)
@@ -587,7 +599,7 @@ test('V08 a lost window, network or device never starts the work twice', async (
   await write(owner, 'plan', closed, { 状态: '待办', 执行状态: '待确认' })
   await open(developer, 'req-' + item._id)
   const on = async (role: Role, prompt: string, wanted = 'succeeded', hint = '') => {
-    await publish(owner, ['step'], undefined, { 'coding.develop': role })
+    await publish(owner, ['step'], undefined, { dev: role })
     await panel.getByRole('button', { name: '继续执行' }).click()
     for (const [name, text] of [['prompt', prompt], ['hint', hint]]) {
       const area = dialog(page).locator(`[data-param="${name}"] textarea`)
@@ -647,12 +659,21 @@ test('V08 a lost window, network or device never starts the work twice', async (
   await finish()
 
   const written = await begin('写回冲突')
-  await write(owner, 'plan', written, { 摘要: '有人在运行中改了这一格' })
+  // The selected TODO must remain unchanged for github.accept. Race the
+  // workbench's log upsert using its real key, the current run ID.
+  const [writing] = await runsFor(written)
+  const entry = async () => (await rows(owner, 'log')).filter((row) => row.运行 === writing.run_id)
+  await insert(owner, 'log', 'conflict-' + writing.run_id, { 运行: writing.run_id, 报告: '有人在运行中改了这一格' })
   await expect(dialog(page).getByTestId('aiws-device-run-rewrite')).toBeVisible({ timeout: patience })
-  expect((await todo('写回冲突')).摘要).toBe('有人在运行中改了这一格')
+  expect((await entry()).map((row) => row.报告)).toEqual(['有人在运行中改了这一格'])
   await dialog(page).getByTestId('aiws-device-run-overwrite').click()
   await settled(page)
-  await ended(written)
+  const rewritten = await ended(written)
+  expect(rewritten.run_id).toBe(writing.run_id)
+  expect(started(rewritten, ...AGENTS)[0].op_id).toBe(started(writing, ...AGENTS)[0].op_id)
+  const log = await entry()
+  expect(log).toHaveLength(1)
+  expect(log[0].报告).toContain('执行后')
   await panel.getByRole('button', { name: '确认完成' }).click()
 
   const cancelled = await begin('取消')
@@ -724,7 +745,7 @@ test('V09 a release needs every platform, tested on its own machine', async ({ a
   const complete = await build(['ubuntu-latest', 'windows-latest', 'macos-15-intel'])
   for (const os of ['Linux', 'Windows', 'macOS']) await release(os, complete.databaseId)
   for (const [os, role] of [['Linux', 'dv'], ['Windows', 'windows'], ['macOS', 'macos']] as [string, Role][]) {
-    await publish(owner, ['test'], undefined, { 'coding.test': role })
+    await publish(owner, ['test'], undefined, { box: role })
     await panel.locator('.box').filter({ has: page.locator('h3', { hasText: os }) }).getByRole('button', { name: '运行发布测试' }).click()
     await confirm(page)
     const row = (await rows(owner, 'releases')).find((one) => one._id === `${os.toLowerCase()}-${run.slice(-6)}`)
@@ -748,25 +769,56 @@ test('second-run repeats every step that writes and adds nothing', async ({ as }
   const before = { github: totals(), inbox: (await rows(owner, 'inbox')).map((row) => row.仓库 + '#' + row.编号).sort(), cards: (await rows(owner, 'items')).map((row) => row._id).sort(), agents: 0 }
   const starts = async () => { let all = 0; for (const macro of ['draft', 'plan', 'develop', 'step', 'audit']) for (const one of await runsOf(owner, macro)) all += started(await read(owner, one.run_id), ...AGENTS).length; return all }
   before.agents = await starts()
-  await open(developer, 'intents')
-  await control(page, 'intents-work').getByRole('button', { name: '同步 Issue' }).click()
-  await open(developer, 'main')
-  await control(page, 'task-card').getByRole('button', { name: '扫描 PR' }).click()
-  for (const macro of ['sync', 'scan-pr']) await expect.poll(async () => (await runsOf(owner, macro)).every((one) => ['succeeded', 'failed', 'cancelled'].includes(one.state)), { timeout: 240_000 }).toBe(true)
+  // Navigation can interrupt a pending click. Wait for the new run, not just
+  // the old terminal runs, before giving the next job to the same OOD.
+  for (const [macro, surface, widget, name, action] of [
+    ['sync', 'intents', 'intents-work', '同步 Issue', 'github.issues'],
+    ['scan-pr', 'main', 'task-card', '扫描 PR', 'github.pulls'],
+  ]) {
+    const seen = new Set((await runsOf(owner, macro)).map((one) => one.run_id))
+    await open(developer, surface)
+    await control(page, widget).getByRole('button', { name }).click()
+    const fresh = async () => (await runsOf(owner, macro)).filter((one) => !seen.has(one.run_id))
+    await expect.poll(async () => (await fresh()).map((one) => one.state), { timeout: 240_000 }).toEqual(['succeeded'])
+    const calls = started(await read(owner, (await fresh())[0].run_id), action)
+    expect(calls).toHaveLength(2)
+    for (const call of calls) expect(call.error).toBeFalsy()
+  }
   const deliveries = (await rows(owner, 'deliveries')).filter((row) => row.交付状态 === '已交付')
   expect(deliveries).toHaveLength(2)
-  for (const { _id: delivery } of deliveries) {
+  const replays = []
+  for (const { _id: delivery, 交付清单: manifest } of deliveries) {
+    const count = (await runsOf(owner, 'pr')).length
     const asked = await developer.client.ok<Json>('macro.prepare', { workspace_id: state.workspace_id, wish_id: 'macro-pr', params: { delivery } })
     expect(asked.confirm_token, JSON.stringify(asked.problems)).toBeTruthy()
     const go = { workspace_id: state.workspace_id, program: 'wish.xllm@1', params: { wish_id: 'macro-pr', stage: 'run', execution: { mode: 'delegated', confirm_token: asked.confirm_token } }, idempotency_key: `again-${run}-${delivery}-${Date.now()}` }
     const one = await developer.client.ok<Json>('proc.start', go)
     const same = await developer.client.ok<Json>('proc.start', go)
     expect(same.run_id).toBe(one.run_id)
-    await expect.poll(async () => (await read(owner, one.run_id)).state, { timeout: 240_000 }).toBe('succeeded')
-    expect(started(await read(owner, one.run_id), 'github.issue', 'github.propose', 'github.push')).toEqual([])
+    await expect.poll(async () => (await read(owner, one.run_id)).state, { timeout: 240_000 }).toMatch(/^(succeeded|failed)$/)
+    const result = await read(owner, one.run_id)
+    expect(await runsOf(owner, 'pr')).toHaveLength(count + 1)
+    expect(started(result, 'github.issue', 'github.propose', 'github.push')).toEqual([])
+    if (state.release) {
+      // V09 merged the interface branches. Both deliveries used the old app
+      // base, so C07 requires a fresh DV before a new delivery can be approved.
+      const app = repoPath(config, 'app')
+      const base = JSON.parse(manifest).find((entry: Json) => entry.repo === app).base_sha
+      expect(base).toMatch(/^[0-9a-f]{40}$/)
+      expect(base).not.toBe(state.release.sha)
+      const checks = started(result, 'github.status')
+      expect(checks).toHaveLength(1)
+      expect(checks[0].error).toBeFalsy()
+      expect(result.state).toBe('failed')
+      expect(result.error.sub_code).toBe('PROGRAM_FAILED')
+      expect(result.error.detail).toContain(app + ' 的目标分支已变化，请重新运行 DV 并验收。')
+    } else {
+      expect(result.state).toBe('succeeded')
+    }
+    replays.push({ delivery, run_id: one.run_id, state: result.state, reason: result.error?.detail })
   }
   await listed()
   const after = { github: totals(), inbox: (await rows(owner, 'inbox')).map((row) => row.仓库 + '#' + row.编号).sort(), cards: (await rows(owner, 'items')).map((row) => row._id).sort(), agents: await starts() }
   expect(after).toEqual(before)
-  keep({ again: after })
+  keep({ again: { ...after, replays } })
 })

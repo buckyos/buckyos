@@ -307,7 +307,14 @@ pub fn report(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) ->
         if let Some(u) = &usage {
             ws.wish_run_set(&rid, None, None, None, None, Some(&json!({ "usage": u })))?;
         }
-        if let Some(err) = body.get("error").filter(|e| !e.is_null()) {
+        let failure = body.get("error").filter(|e| !e.is_null());
+        // Cancellation can be accepted while the executor is preparing its final report.
+        // Settle it under the same lock as the attempt check, including unknown device outcomes.
+        if (failure.is_some() || body["finished"] == true) && super::macros::is_delegated(&run) && !run["detail"]["cancel"].is_null() {
+            super::macros::end_cancelled(ws, &run)?;
+            return Ok(None);
+        }
+        if let Some(err) = failure {
             ws.wish_run_fail(&rid, err, Some(&json!({ "progress": { "attempt": attempt } })))?;
             return Ok(None);
         }
@@ -329,7 +336,7 @@ pub fn report(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) ->
         ws.wish_run_set(&rid, Some("validating"), None, None, None, Some(&json!({ "exec": merge_exec_field(&run["detail"]["exec"], json!({ "provided": provided.clone() })), "progress": { "phase": "validating", "attempt": attempt } })))?;
         Ok(Some(provided))
     })?;
-    if let Some(provided) = provided.filter(|v| v.get("progress").is_none()) {
+    if let Some(provided) = provided.as_ref().filter(|v| v.get("progress").is_none()) {
         let run = state.with_ws(ws_id, |ws| ws.wish_run(caller, &run_id))?;
         let as_run = tokio::runtime::Handle::current().block_on(super::delegated(state, ws_id, &run));
         let (st, ws, rid) = (state.clone(), ws_id.to_string(), run_id.clone());
@@ -349,7 +356,7 @@ pub fn report(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) ->
                 stages::drive(st, as_run, ws, rid, active).await;
             });
         }
-    } else if p.get("error").is_some_and(|e| !e.is_null()) {
+    } else if provided.is_none() {
         state.wish.drop_hosted(&run_id);
         state.wish.unregister(&run_id);
         let run = state.with_ws(ws_id, |ws| ws.wish_run(caller, &run_id))?;
