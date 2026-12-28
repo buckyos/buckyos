@@ -1,4 +1,4 @@
-import { archive, GitHub, load, options, redact, repoPath, Zone } from './env.mjs'
+import { archive, command, GitHub, load, options, redact, repoPath, Zone } from './env.mjs'
 
 const { config: path, run } = options()
 const config = load(path)
@@ -71,6 +71,20 @@ for (const [role, wanted] of Object.entries(config.devices))
   })
 
 await check('the test account of the reviewer', () => new GitHub(config).read(['api', 'user', '--jq', '.login']))
+if (!config.rehearsal)
+  await check('the GitHub account of OOD1', () => {
+    if (!config.devices.ood1.shell) throw Error('devices.ood1.shell is not set')
+    const script = "gh api user --jq .login && gh api --paginate 'user/repos?per_page=100' --jq '.[] | select(.permissions.push) | .full_name'\n"
+    const done = command(config.devices.ood1.shell, { input: script })
+    if (!done.ok) throw Error('gh on OOD1: ' + done.err.trim())
+    const [login, ...open] = done.out.trim().split('\n')
+    if (login === new GitHub(config).read(['api', 'user', '--jq', '.login'])) throw Error(login + ' is also the test account of the reviewer: GitHub lets nobody request changes to their own pull request')
+    const beyond = open.filter((one) => !config.github.allow.includes(one))
+    if (beyond.length) throw Error(login + ' may write ' + beyond.length + ' repositories outside github.allow: sign OOD1 in with an account of its own')
+    const missing = config.github.allow.filter((one) => !open.includes(one))
+    if (missing.length) throw Error(login + ' may not write ' + missing.join(', '))
+    return login
+  })
 for (const alias of ['app', 'sdk'])
   await check('repository ' + repoPath(config, alias), () => {
     const gh = new GitHub(config)
