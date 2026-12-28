@@ -1,5 +1,7 @@
 # klog_daemon Gateway Deployment Notes
 
+当前模块尚未随系统安装。feature/klog 使用内部协议与持久格式 2，拒绝旧实验数据；同一集群节点需使用同一版本。对外 JSON-RPC 参数未变，原子写入、去重与快照恢复约束见 [klog](../klog/readme.md) 和 [持久状态设计](../../../design/klog/durable-state.md)。
+
 本文说明在 BuckyOS 场景下，通过 gateway 转发访问 `klog_daemon` 时，监听地址与端口应如何规划。
 
 ## 1. 核心结论

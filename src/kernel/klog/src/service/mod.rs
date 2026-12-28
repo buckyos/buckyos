@@ -101,19 +101,6 @@ impl KLogWriteService {
             ));
         }
 
-        if let Some(request_id) = request_id.as_ref()
-            && let Some(existing_id) = self
-                .state_store_manager
-                .find_recent_request_id(request_id)
-                .await
-        {
-            info!(
-                "{} data append dedup hit before raft write: request_id={}, existing_id={}",
-                self.service_name, request_id, existing_id
-            );
-            return Ok(KLogAppendResponse { id: existing_id });
-        }
-
         let forward_hops = self
             .parse_forward_hops(headers, "data append")
             .map_err(|msg| {
@@ -196,7 +183,10 @@ impl KLogWriteService {
 
         match self
             .raft
-            .client_write(KLogRequest::AppendLog { item })
+            .client_write(KLogRequest::AppendLog {
+                item,
+                accepted_at_ms: now_millis(),
+            })
             .await
         {
             Ok(resp) => match resp.data {

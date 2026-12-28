@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub(crate) const PERSIST_MAGIC: &[u8; 8] = b"KLOGFMT1";
-const PERSIST_VERSION_V1: u16 = 1;
+const PERSIST_VERSION: u16 = 2;
 const CODEC_BINCODE_LEGACY: u8 = 1;
 const HEADER_LEN: usize = 8 + 2 + 2 + 1 + 8;
 
@@ -66,7 +66,7 @@ pub(crate) fn encode_with_header<T: Serialize>(
 
     let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
     out.extend_from_slice(PERSIST_MAGIC);
-    out.extend_from_slice(&PERSIST_VERSION_V1.to_be_bytes());
+    out.extend_from_slice(&PERSIST_VERSION.to_be_bytes());
     out.extend_from_slice(&(payload_type as u16).to_be_bytes());
     out.push(CODEC_BINCODE_LEGACY);
     out.extend_from_slice(&payload_len.to_be_bytes());
@@ -92,7 +92,7 @@ pub(crate) fn decode_with_header<T: DeserializeOwned>(
     }
 
     let version = u16::from_be_bytes([data[8], data[9]]);
-    if version != PERSIST_VERSION_V1 {
+    if version != PERSIST_VERSION {
         return Err(format!(
             "Unsupported payload version for {}: {}",
             expected_type, version

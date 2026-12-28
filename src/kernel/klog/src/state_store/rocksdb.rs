@@ -1,6 +1,7 @@
 use super::store::{
-    KLogQuery, KLogQueryOrder, KLogStateMachineMeta, KLogStateSnapshot, KLogStateSnapshotData,
-    KLogStateStore, REQUEST_DEDUP_WINDOW_MS,
+    KLOG_STATE_SCHEMA_VERSION, KLogQuery, KLogQueryOrder, KLogRequestDedup, KLogStateMachineMeta,
+    KLogStateSnapshot, KLogStateSnapshotData, KLogStateStore, KLogStateUpdate,
+    REQUEST_DEDUP_WINDOW_MS, validate_snapshot_meta,
 };
 use crate::{KLogEntry, KLogError, KLogLevel, KLogMetaEntry, KResult};
 use rocksdb::backup::{BackupEngine, BackupEngineOptions, RestoreOptions};
@@ -16,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const KEY_PREFIX_ENTRY: u8 = b'e';
+const KEY_SCHEMA_VERSION: &[u8] = b"m:schema_version";
 const KEY_NEXT_LOG_ID_META: &[u8] = b"m:next_log_id";
 const KEY_STATE_MACHINE_META: &[u8] = b"m:state_machine_meta";
 const KEY_REQUEST_DEDUP_PREFIX: &[u8] = b"m:req:";
@@ -24,17 +26,13 @@ const CF_LOGS: &str = "logs";
 const CF_META: &str = "meta";
 const CF_INDEX_LEVEL: &str = "idx_level";
 const CF_INDEX_SOURCE: &str = "idx_source";
-const CHECKPOINT_SNAPSHOT_MAGIC: &str = "klog-rdb-checkpoint-v1";
-const CHECKPOINT_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_CP1";
-const BACKUP_ENGINE_SNAPSHOT_MAGIC: &str = "klog-rdb-backup-v1";
-const BACKUP_ENGINE_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_BK1";
+const CHECKPOINT_SNAPSHOT_MAGIC: &str = "klog-rdb-checkpoint-v2";
+const CHECKPOINT_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_CP2";
+const BACKUP_ENGINE_SNAPSHOT_MAGIC: &str = "klog-rdb-backup-v2";
+const BACKUP_ENGINE_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_BK2";
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RequestDedupMeta {
-    log_id: u64,
-    seen_at_ms: u64,
-}
+type RequestDedupMeta = KLogRequestDedup;
 
 fn entry_key(id: u64) -> [u8; 9] {
     let mut key = [0u8; 9];
@@ -366,8 +364,38 @@ fn rebuild_log_indexes_if_needed(db: &DB) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_state_schema(db: &DB, allow_empty: bool) -> Result<(), String> {
+    let cf = db.cf_handle(CF_META).ok_or("Missing meta column family")?;
+    match db
+        .get_cf(&cf, KEY_SCHEMA_VERSION)
+        .map_err(|e| e.to_string())?
+    {
+        Some(raw) if raw.as_slice() == KLOG_STATE_SCHEMA_VERSION.to_be_bytes() => Ok(()),
+        Some(_) => Err("Unsupported klog state schema: expected version 2".into()),
+        None => {
+            if !allow_empty {
+                return Err("Missing klog state schema version".into());
+            }
+            for name in ["default", CF_LOGS, CF_META, CF_INDEX_LEVEL, CF_INDEX_SOURCE] {
+                let cf = db.cf_handle(name).ok_or("Missing state column family")?;
+                if db.iterator_cf(&cf, IteratorMode::Start).next().is_some() {
+                    return Err("Missing klog state schema version in non-empty store".into());
+                }
+            }
+            db.put_cf_opt(
+                &cf,
+                KEY_SCHEMA_VERSION,
+                KLOG_STATE_SCHEMA_VERSION.to_be_bytes(),
+                &build_write_options(true),
+            )
+            .map_err(|e| e.to_string())
+        }
+    }
+}
+
 fn create_rocksdb(path: &Path) -> Result<DB, String> {
     let db = open_rocksdb_with_cfs(path, true)?;
+    validate_state_schema(&db, true)?;
     rebuild_log_indexes_if_needed(&db)?;
     Ok(db)
 }
@@ -388,6 +416,7 @@ pub trait RocksDbSnapshotStrategy: Send + Sync {
         &self,
         store: &RocksDbStateStore,
         snapshot: &KLogStateSnapshot,
+        expected: Option<&KLogStateMachineMeta>,
     ) -> KResult<bool>;
 }
 
@@ -426,6 +455,12 @@ pub struct RocksDbStateStore {
     sync_write: bool,
     snapshot_builder: Arc<dyn RocksDbSnapshotStrategy>,
     snapshot_installers: Vec<Arc<dyn RocksDbSnapshotStrategy>>,
+    #[cfg(test)]
+    fail_next_state_write: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    fail_dedup_read: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    fail_after_state_write: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for RocksDbStateStore {
@@ -482,7 +517,92 @@ impl RocksDbStateStore {
             sync_write,
             snapshot_builder,
             snapshot_installers,
+            #[cfg(test)]
+            fail_next_state_write: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            fail_dedup_read: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            fail_after_state_write: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_state_write(&self) {
+        self.fail_next_state_write.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_dedup_read(&self) {
+        self.fail_dedup_read.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_after_state_write(&self) {
+        self.fail_after_state_write.store(true, Ordering::SeqCst);
+    }
+
+    fn write_state_batch(&self, batch: WriteBatch) -> KResult<()> {
+        #[cfg(test)]
+        if self.fail_next_state_write.swap(false, Ordering::SeqCst) {
+            return Err(klog_err(
+                "Injected state batch failure before atomic commit",
+            ));
+        }
+        self.db
+            .write_opt(batch, &self.write_options())
+            .map_err(|e| klog_err_with_context("Failed to commit state batch", e))?;
+        #[cfg(test)]
+        if self.fail_after_state_write.swap(false, Ordering::SeqCst) {
+            return Err(klog_err("Injected failure after atomic state commit"));
+        }
+        Ok(())
+    }
+
+    fn stage_entry(&self, batch: &mut WriteBatch, entry: &KLogEntry) -> KResult<()> {
+        let logs = self
+            .db
+            .cf_handle(CF_LOGS)
+            .ok_or_else(|| klog_err("Missing logs cf"))?;
+        let level = self
+            .db
+            .cf_handle(CF_INDEX_LEVEL)
+            .ok_or_else(|| klog_err("Missing level cf"))?;
+        let source = self
+            .db
+            .cf_handle(CF_INDEX_SOURCE)
+            .ok_or_else(|| klog_err("Missing source cf"))?;
+        let value = bincode::serde::encode_to_vec(entry, bincode::config::legacy())
+            .map_err(|e| klog_err_with_context("Encode state entry", e))?;
+        batch.put_cf(&logs, entry_key(entry.id), value);
+        batch.put_cf(&level, level_index_key(entry.level, entry.id), []);
+        if let Some(value) = normalize_source(entry.source.as_deref()) {
+            batch.put_cf(&source, source_index_key(value, entry.id), []);
+        }
+        Ok(())
+    }
+
+    fn read_request_dedup(&self) -> KResult<std::collections::BTreeMap<String, KLogRequestDedup>> {
+        let cf = self
+            .db
+            .cf_handle(CF_META)
+            .ok_or_else(|| klog_err("Missing meta cf"))?;
+        let mut records = std::collections::BTreeMap::new();
+        for item in self.db.iterator_cf(
+            &cf,
+            IteratorMode::From(KEY_REQUEST_DEDUP_PREFIX, Direction::Forward),
+        ) {
+            let (key, value) = item.map_err(|e| klog_err_with_context("Read dedup records", e))?;
+            if !key.starts_with(KEY_REQUEST_DEDUP_PREFIX) {
+                break;
+            }
+            let id = std::str::from_utf8(&key[KEY_REQUEST_DEDUP_PREFIX.len()..])
+                .map_err(|e| klog_err_with_context("Decode dedup key", e))?;
+            let (record, _): (KLogRequestDedup, usize) =
+                bincode::serde::decode_from_slice(&value, bincode::config::legacy())
+                    .map_err(|e| klog_err_with_context("Decode dedup record", e))?;
+            records.insert(id.to_string(), record);
+        }
+        Ok(records)
     }
 
     fn write_options(&self) -> WriteOptions {
@@ -799,9 +919,18 @@ impl RocksDbStateStore {
 
     fn replace_with_entries(
         &self,
-        entries: Vec<KLogEntry>,
-        meta_entries: Vec<KLogMetaEntry>,
+        snapshot: KLogStateSnapshotData,
+        expected: Option<&KLogStateMachineMeta>,
     ) -> KResult<()> {
+        validate_snapshot_meta(snapshot.state_machine_meta.as_ref(), expected)?;
+        let KLogStateSnapshotData {
+            entries,
+            meta_entries,
+            request_dedup,
+            state_machine_meta,
+            next_log_id: saved_next,
+            ..
+        } = snapshot;
         info!(
             "RocksDbStateStore replace_with_entries start: snapshot_mode={:?}, incoming_entries={}, incoming_meta_entries={}",
             self.snapshot_mode,
@@ -850,7 +979,7 @@ impl RocksDbStateStore {
                 batch.put_cf(&idx_source_cf, source_index_key(source, entry.id), []);
             }
         }
-        let next_log_id = max_id.saturating_add(1).max(1);
+        let next_log_id = max_id.saturating_add(1).max(saved_next).max(1);
         batch.put_cf(&meta_cf, KEY_NEXT_LOG_ID_META, next_log_id.to_be_bytes());
         for item in meta_entries {
             let encoded = bincode::serde::encode_to_vec(&item, bincode::config::legacy())
@@ -859,10 +988,20 @@ impl RocksDbStateStore {
             batch.put_cf(&meta_cf, key, encoded);
         }
 
-        let write_opts = self.write_options();
-        self.db.write_opt(batch, &write_opts).map_err(|e| {
-            klog_err_with_context("Failed to write entries during rocksdb snapshot install", e)
-        })?;
+        for (key, record) in request_dedup {
+            let bytes = bincode::serde::encode_to_vec(&record, bincode::config::legacy())
+                .map_err(|e| klog_err_with_context("Encode snapshot dedup record", e))?;
+            batch.put_cf(&meta_cf, request_dedup_meta_key(&key), bytes);
+        }
+        match state_machine_meta {
+            Some(meta) => {
+                let bytes = bincode::serde::encode_to_vec(&meta, bincode::config::legacy())
+                    .map_err(|e| klog_err_with_context("Encode snapshot state metadata", e))?;
+                batch.put_cf(&meta_cf, KEY_STATE_MACHINE_META, bytes);
+            }
+            None => batch.delete_cf(&meta_cf, KEY_STATE_MACHINE_META),
+        }
+        self.write_state_batch(batch)?;
         info!(
             "RocksDbStateStore replace_with_entries completed: snapshot_mode={:?}, next_log_id={}",
             self.snapshot_mode, next_log_id
@@ -871,7 +1010,11 @@ impl RocksDbStateStore {
         Ok(())
     }
 
-    fn replace_with_db(&self, source_db: &DB) -> KResult<()> {
+    fn replace_with_db(
+        &self,
+        source_db: &DB,
+        expected: Option<&KLogStateMachineMeta>,
+    ) -> KResult<()> {
         info!(
             "RocksDbStateStore replace_with_db start: snapshot_mode={:?}",
             self.snapshot_mode
@@ -912,6 +1055,32 @@ impl RocksDbStateStore {
             klog_err(msg)
         })?;
 
+        validate_state_schema(source_db, false).map_err(klog_err)?;
+        let state_meta_bytes = source_db
+            .get_cf(&source_meta_cf, KEY_STATE_MACHINE_META)
+            .map_err(|e| klog_err_with_context("Read snapshot state metadata", e))?;
+        let state_meta = state_meta_bytes
+            .as_ref()
+            .map(|bytes| {
+                bincode::serde::decode_from_slice::<KLogStateMachineMeta, _>(
+                    bytes,
+                    bincode::config::legacy(),
+                )
+                .map(|(meta, _)| meta)
+                .map_err(|e| klog_err_with_context("Decode snapshot state metadata", e))
+            })
+            .transpose()?;
+        validate_snapshot_meta(state_meta.as_ref(), expected)?;
+        match state_meta_bytes {
+            Some(bytes) => batch.put_cf(&meta_cf, KEY_STATE_MACHINE_META, bytes),
+            None => batch.delete_cf(&meta_cf, KEY_STATE_MACHINE_META),
+        }
+        let saved_next = source_db
+            .get_cf(&source_meta_cf, KEY_NEXT_LOG_ID_META)
+            .map_err(|e| klog_err_with_context("Read snapshot next log id", e))?
+            .map(|bytes| decode_u64_be(&bytes))
+            .transpose()?
+            .unwrap_or(1);
         let mut copied = 0usize;
         let mut copied_dedup = 0usize;
         let mut copied_meta = 0usize;
@@ -936,7 +1105,7 @@ impl RocksDbStateStore {
                 max_id = id;
             }
         }
-        let next_log_id = max_id.saturating_add(1).max(1);
+        let next_log_id = max_id.saturating_add(1).max(saved_next).max(1);
         batch.put_cf(&meta_cf, KEY_NEXT_LOG_ID_META, next_log_id.to_be_bytes());
 
         let dedup_iter = source_db.iterator_cf(
@@ -968,10 +1137,7 @@ impl RocksDbStateStore {
             copied_meta += 1;
         }
 
-        let write_opts = self.write_options();
-        self.db.write_opt(batch, &write_opts).map_err(|e| {
-            klog_err_with_context("Failed to apply checkpoint snapshot into rocksdb", e)
-        })?;
+        self.write_state_batch(batch)?;
         info!(
             "RocksDbStateStore replace_with_db completed: copied_entries={}, copied_dedup={}, copied_meta={}, next_log_id={}",
             copied, copied_dedup, copied_meta, next_log_id
@@ -1018,7 +1184,11 @@ impl RocksDbStateStore {
         result
     }
 
-    fn apply_checkpoint_archive(&self, archive: &CheckpointSnapshotArchive) -> KResult<()> {
+    fn apply_checkpoint_archive(
+        &self,
+        archive: &CheckpointSnapshotArchive,
+        expected: Option<&KLogStateMachineMeta>,
+    ) -> KResult<()> {
         let checkpoint_dir = unique_temp_dir("checkpoint_install");
         info!(
             "RocksDbStateStore apply_checkpoint_archive start: checkpoint_dir={}, files={}",
@@ -1041,7 +1211,7 @@ impl RocksDbStateStore {
             let checkpoint_db = open_rocksdb_with_cfs(&checkpoint_dir, false)
                 .map_err(|e| klog_err_with_context("Failed to open restored checkpoint db", e))?;
 
-            self.replace_with_db(&checkpoint_db)?;
+            self.replace_with_db(&checkpoint_db, expected)?;
             info!(
                 "RocksDbStateStore apply_checkpoint_archive completed: checkpoint_dir={}",
                 checkpoint_dir.display()
@@ -1111,7 +1281,11 @@ impl RocksDbStateStore {
         result
     }
 
-    fn apply_backup_engine_archive(&self, archive: &BackupEngineSnapshotArchive) -> KResult<()> {
+    fn apply_backup_engine_archive(
+        &self,
+        archive: &BackupEngineSnapshotArchive,
+        expected: Option<&KLogStateMachineMeta>,
+    ) -> KResult<()> {
         let restore_root = unique_temp_dir("backup_engine_install");
         let backup_dir = restore_root.join("backup");
         let restored_db_dir = restore_root.join("restored_db");
@@ -1179,7 +1353,7 @@ impl RocksDbStateStore {
 
             let restored_db = open_rocksdb_with_cfs(&restored_db_dir, false)
                 .map_err(|e| klog_err_with_context("Failed to open restored backup db", e))?;
-            self.replace_with_db(&restored_db)?;
+            self.replace_with_db(&restored_db, expected)?;
             info!(
                 "RocksDbStateStore apply_backup_engine_archive completed: restore_root={}",
                 restore_root.display()
@@ -1436,6 +1610,9 @@ fn decode_snapshot_data(data: &[u8]) -> KResult<KLogStateSnapshotData> {
         bincode::serde::decode_from_slice(data, bincode::config::legacy()).map_err(|e| {
             klog_err_with_context("Failed to decode rocksdb enumerate snapshot payload", e)
         })?;
+    if snapshot_data.schema_version != KLOG_STATE_SCHEMA_VERSION {
+        return Err(klog_err("Unsupported enumerate snapshot schema"));
+    }
     Ok(snapshot_data)
 }
 
@@ -1452,8 +1629,12 @@ impl RocksDbSnapshotStrategy for EnumerateSnapshotStrategy {
         let entries = store.read_all_entries()?;
         let meta_entries = store.read_all_meta_entries()?;
         let snapshot_data = KLogStateSnapshotData {
+            schema_version: KLOG_STATE_SCHEMA_VERSION,
             entries,
             meta_entries,
+            request_dedup: store.read_request_dedup()?,
+            state_machine_meta: store.read_persisted_state_machine_meta()?,
+            next_log_id: store.resolve_next_log_id()?,
         };
         let data = bincode::serde::encode_to_vec(&snapshot_data, bincode::config::legacy())
             .map_err(|e| {
@@ -1472,6 +1653,7 @@ impl RocksDbSnapshotStrategy for EnumerateSnapshotStrategy {
         &self,
         store: &RocksDbStateStore,
         snapshot: &KLogStateSnapshot,
+        expected: Option<&KLogStateMachineMeta>,
     ) -> KResult<bool> {
         if snapshot.data.starts_with(CHECKPOINT_SNAPSHOT_PREFIX)
             || snapshot.data.starts_with(BACKUP_ENGINE_SNAPSHOT_PREFIX)
@@ -1499,7 +1681,7 @@ impl RocksDbSnapshotStrategy for EnumerateSnapshotStrategy {
             summarize_entry_ids(&snapshot_data.entries),
             snapshot_data.meta_entries.len()
         );
-        store.replace_with_entries(snapshot_data.entries, snapshot_data.meta_entries)?;
+        store.replace_with_entries(snapshot_data, expected)?;
         Ok(true)
     }
 }
@@ -1536,6 +1718,7 @@ impl RocksDbSnapshotStrategy for CheckpointSnapshotStrategy {
         &self,
         store: &RocksDbStateStore,
         snapshot: &KLogStateSnapshot,
+        expected: Option<&KLogStateMachineMeta>,
     ) -> KResult<bool> {
         let Some(archive) = try_decode_checkpoint_archive(&snapshot.data)? else {
             return Ok(false);
@@ -1546,7 +1729,7 @@ impl RocksDbSnapshotStrategy for CheckpointSnapshotStrategy {
             archive.files.len(),
             snapshot.data.len()
         );
-        store.apply_checkpoint_archive(&archive)?;
+        store.apply_checkpoint_archive(&archive, expected)?;
         Ok(true)
     }
 }
@@ -1583,6 +1766,7 @@ impl RocksDbSnapshotStrategy for BackupEngineSnapshotStrategy {
         &self,
         store: &RocksDbStateStore,
         snapshot: &KLogStateSnapshot,
+        expected: Option<&KLogStateMachineMeta>,
     ) -> KResult<bool> {
         let Some(archive) = try_decode_backup_engine_archive(&snapshot.data)? else {
             return Ok(false);
@@ -1593,13 +1777,47 @@ impl RocksDbSnapshotStrategy for BackupEngineSnapshotStrategy {
             archive.files.len(),
             snapshot.data.len()
         );
-        store.apply_backup_engine_archive(&archive)?;
+        store.apply_backup_engine_archive(&archive, expected)?;
         Ok(true)
     }
 }
 
 #[async_trait::async_trait]
 impl KLogStateStore for RocksDbStateStore {
+    async fn commit_apply(&self, update: KLogStateUpdate) -> KResult<()> {
+        let cf = self
+            .db
+            .cf_handle(CF_META)
+            .ok_or_else(|| klog_err("Missing meta cf"))?;
+        let mut batch = WriteBatch::default();
+        if let Some(item) = update.append {
+            self.stage_entry(&mut batch, &item)?;
+            let next = self
+                .read_persisted_next_log_id()?
+                .unwrap_or(1)
+                .max(item.id.saturating_add(1));
+            batch.put_cf(&cf, KEY_NEXT_LOG_ID_META, next.to_be_bytes());
+        }
+        if let Some(item) = update.put_meta {
+            let bytes = bincode::serde::encode_to_vec(&item, bincode::config::legacy())
+                .map_err(|e| klog_err_with_context("Encode applied meta", e))?;
+            batch.put_cf(&cf, data_meta_key(&item.key), bytes);
+        }
+        if let Some(key) = update.delete_meta {
+            batch.delete_cf(&cf, data_meta_key(&key));
+        }
+        if let Some((key, record)) = update.request_dedup {
+            let bytes = bincode::serde::encode_to_vec(&record, bincode::config::legacy())
+                .map_err(|e| klog_err_with_context("Encode applied dedup", e))?;
+            batch.put_cf(&cf, request_dedup_meta_key(&key), bytes);
+        }
+        let bytes =
+            bincode::serde::encode_to_vec(&update.state_machine_meta, bincode::config::legacy())
+                .map_err(|e| klog_err_with_context("Encode applied state metadata", e))?;
+        batch.put_cf(&cf, KEY_STATE_MACHINE_META, bytes);
+        self.write_state_batch(batch)
+    }
+
     async fn append(&self, entries: Vec<KLogEntry>) -> KResult<()> {
         debug!(
             "RocksDbStateStore append start: mode={:?}, entries={}",
@@ -2129,7 +2347,11 @@ impl KLogStateStore for RocksDbStateStore {
         self.snapshot_builder.build_snapshot(self)
     }
 
-    async fn install_snapshot(&self, snapshot: KLogStateSnapshot) -> KResult<()> {
+    async fn install_snapshot(
+        &self,
+        snapshot: KLogStateSnapshot,
+        expected: Option<KLogStateMachineMeta>,
+    ) -> KResult<()> {
         info!(
             "RocksDbStateStore install_snapshot start: mode={:?}, payload_bytes={}, installers={}",
             self.snapshot_mode,
@@ -2137,7 +2359,7 @@ impl KLogStateStore for RocksDbStateStore {
             self.snapshot_installers.len()
         );
         for installer in &self.snapshot_installers {
-            if installer.try_install_snapshot(self, &snapshot)? {
+            if installer.try_install_snapshot(self, &snapshot, expected.as_ref())? {
                 info!(
                     "RocksDbStateStore install_snapshot handled by mode={:?}",
                     installer.mode()
@@ -2186,6 +2408,10 @@ impl KLogStateStore for RocksDbStateStore {
         request_id: &str,
         now_ms: u64,
     ) -> KResult<Option<u64>> {
+        #[cfg(test)]
+        if self.fail_dedup_read.swap(false, Ordering::SeqCst) {
+            return Err(klog_err("Injected dedup read failure"));
+        }
         let Some(request_id) = normalize_request_id(Some(request_id)) else {
             return Ok(None);
         };
@@ -2208,12 +2434,6 @@ impl KLogStateStore for RocksDbStateStore {
                 .map_err(|e| klog_err_with_context("Failed to decode request dedup index", e))?;
 
         if now_ms.saturating_sub(record.seen_at_ms) > REQUEST_DEDUP_WINDOW_MS {
-            let write_opts = self.write_options();
-            self.db
-                .delete_cf_opt(&meta_cf, key.as_slice(), &write_opts)
-                .map_err(|e| {
-                    klog_err_with_context("Failed to delete expired request dedup index", e)
-                })?;
             return Ok(None);
         }
 

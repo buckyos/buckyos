@@ -65,6 +65,7 @@ async fn test_state_machine_apply_keeps_prepared_id() -> anyhow::Result<()> {
     let entry = Entry {
         log_id: LogId::new(CommittedLeaderId::new(2, 0), 1),
         payload: EntryPayload::Normal(KLogRequest::AppendLog {
+            accepted_at_ms: 200,
             item: KLogEntry {
                 id: prepared_id,
                 timestamp: 200,

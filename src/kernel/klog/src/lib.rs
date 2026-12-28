@@ -1,4 +1,3 @@
-
 #[macro_use]
 extern crate log;
 
@@ -69,6 +68,7 @@ pub struct KLogMetaEntry {
 pub enum KLogRequest {
     AppendLog {
         item: KLogEntry,
+        accepted_at_ms: u64,
     },
     PutMeta {
         item: KLogMetaEntry,

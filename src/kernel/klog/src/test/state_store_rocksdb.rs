@@ -65,7 +65,7 @@ async fn test_rocksdb_request_id_dedup_persists_after_reopen() -> anyhow::Result
     let reopened = Arc::new(Box::new(reopened) as Box<dyn KLogStateStore>);
     let manager = KLogStateStoreManager::new(reopened).await?;
 
-    let found = manager.find_recent_request_id("rk-dedup-1").await;
+    let found = manager.find_recent_request_id("rk-dedup-1").await?;
     assert_eq!(found, Some(first_id));
 
     let retry = manager.prepare_append_entry(KLogEntry {
@@ -212,6 +212,7 @@ async fn test_rocksdb_state_store_state_machine_meta_persistence_after_reopen() 
     let log_id = LogId::new(CommittedLeaderId::new(9, 2), 88);
     let membership = openraft::StoredMembership::new(Some(log_id), sample_membership(1));
     let meta = KLogStateMachineMeta {
+        dedup_clock_ms: 0,
         last_applied_log_id: Some(log_id),
         last_membership: membership.clone(),
     };

@@ -1,1 +1,31 @@
-<TODO>
+# klog
+
+klog 是 BuckyOS 尚未接入系统的 Raft 日志与 meta 复制库，服务入口见 `../klog_daemon/`。当前不在系统安装清单中，system-config 不依赖它。
+
+## 应用与恢复约束
+
+- 每条已提交的 Raft entry 通过 `KLogStateStoreManager::apply_entry` 应用。业务数据、去重结果、ID 游标、last_applied 和 membership 在同一个存储事务内提交。
+- 存储错误返回 OpenRaft `StorageError`，停止当前批次。CAS 冲突是可提交的业务结果。
+- append 的五分钟去重窗口基于 Raft entry 中的 `accepted_at_ms`，由 leader 生成；状态机使用其单调最大值。副本应用、快速重放和重启不读取本地墙钟来判断去重，用户的 `timestamp` 不参与判断。request_id 命中不续期，过期后同键可以产生新日志。
+- 快照在应用锁内取得业务数据、去重、游标和元信息。安装先暂存文件，校验后原子替换状态，成功才发布文件；状态已提交而文件尚未发布时，当前快照从持久状态重建。
+- RocksDB 默认同步写。`state_store_sync_write=false` 保留为性能实验选项，不提供掉电后的持久性保证。内存后端用于测试，不跨进程保留数据。
+
+## 格式边界
+
+内部 Raft 网络、持久 envelope、state store 和快照均使用格式 2。klog 未随正式系统发布，本分支不转换旧实验格式。无版本的非空库、旧版或未知版本会报错，服务不会清空旧目录；测试请使用新目录，所有节点使用同一格式版本。
+
+格式与原子性设计见 [持久状态设计](../../../design/klog/durable-state.md)。首次正式接入前还需完成 Node Updater reader、集群身份与成员管理、鉴权、去重及日志容量治理。
+
+## 验证
+
+在仓库 `src/` 下运行：
+
+```bash
+cargo test -p klog -p klog_daemon -- --test-threads=1
+cargo test -p klog state_machine_safety -- --test-threads=1
+cargo clippy -p klog -p klog_daemon --all-targets
+```
+
+现有 GCC 15 环境编译 RocksDB 8.10 时需要补充 `CXXFLAGS='-include cstdint'`；这是构建环境参数，不改变依赖版本。
+
+快照期间 apply 会等待，恢复时可能重新生成完整快照；尚未进行大数据量的停顿和吞吐验收。

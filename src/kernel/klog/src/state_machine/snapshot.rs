@@ -5,6 +5,7 @@ use openraft::{StorageError, StorageIOError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncSeekExt;
 use tokio::io::AsyncWriteExt;
@@ -62,19 +63,25 @@ impl SnapshotManager {
 
     // Generate a unique snapshot ID based on the current timestamp and last log id
     pub fn generate_snapshot_id(last_log_id: Option<&KLogId>) -> String {
-        let now = chrono::Utc::now();
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let process = std::process::id();
         match last_log_id {
             Some(log_id) => {
-                format!("{}_{}_{}", now.timestamp(), log_id.leader_id, log_id.index)
+                format!(
+                    "{now}_{}_{process}_{sequence}_{}",
+                    log_id.leader_id, log_id.index
+                )
             }
             None => {
-                format!("{}_0_0", now.timestamp())
+                format!("{now}_0_{process}_{sequence}_0")
             }
         }
     }
 
     // Parse a snapshot ID into its timestamp and log id components
-    fn parse_snapshot_id(sid: &str) -> Option<(i64, i64)> {
+    fn parse_snapshot_id(sid: &str) -> Option<(i64, u64)> {
         // First part is the timestamp, last part is the log id
         let Some((ts, _)) = sid.split_once('_') else {
             return None;
@@ -88,14 +95,14 @@ impl SnapshotManager {
             return None;
         };
 
-        let Ok(log_id) = log_id.parse::<i64>() else {
+        let Ok(log_id) = log_id.parse::<u64>() else {
             return None;
         };
 
         Some((ts, log_id))
     }
 
-    fn parse_snapshot_file_name(file_name: &str) -> Option<(i64, i64)> {
+    fn parse_snapshot_file_name(file_name: &str) -> Option<(i64, u64)> {
         if !file_name.starts_with("snapshot_") {
             return None;
         }
@@ -182,23 +189,13 @@ impl SnapshotManager {
         }
     }
 
-    pub async fn install_snapshot(
+    pub async fn stage_snapshot(
         &self,
         meta: &KSnapshotMeta,
         mut snapshot: Box<tokio::fs::File>,
-    ) -> StorageResult<KSnapshotData> {
-        // TODO Should we remove the temp snapshot file after installation?
-        // let src = self.get_temp_snapshot_path();
-
-        let dest = self.data_dir.join(format!("snapshot_{}", meta.snapshot_id));
+    ) -> StorageResult<(PathBuf, KSnapshotData)> {
         let tmp = self.make_atomic_temp_path(&meta.snapshot_id, "install");
-        info!("Installing snapshot {} to {:?}", meta.snapshot_id, dest);
-        if dest.exists() {
-            warn!(
-                "Snapshot file already exists: {:?}, replacing with atomic rename",
-                dest
-            );
-        }
+        info!("Staging snapshot {} at {:?}", meta.snapshot_id, tmp);
 
         snapshot
             .seek(std::io::SeekFrom::Start(0))
@@ -230,49 +227,46 @@ impl SnapshotManager {
                 }
             })?;
 
-        self.commit_temp_as_snapshot(&tmp, &dest)
+        let loaded = self.load_snapshot_from_file(Some(meta), &tmp).await?;
+        if &loaded.meta != meta {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            let message = format!(
+                "Snapshot metadata mismatch: expected={meta:?}, actual={:?}",
+                loaded.meta
+            );
+            error!("{}", message);
+            return Err(StorageError::IO {
+                source: StorageIOError::write_snapshot(
+                    Some(meta.signature()),
+                    &std::io::Error::other(message),
+                ),
+            });
+        }
+
+        Ok((tmp, loaded))
+    }
+
+    pub async fn publish_staged_snapshot(
+        &self,
+        meta: &KSnapshotMeta,
+        tmp: &Path,
+    ) -> StorageResult<()> {
+        let dest = self.data_dir.join(format!("snapshot_{}", meta.snapshot_id));
+        self.commit_temp_as_snapshot(tmp, &dest)
             .await
-            .map_err(|err| {
-                let _ = std::fs::remove_file(&tmp);
-                let msg = format!(
-                    "Failed to atomically replace snapshot file {:?} with {:?}: {}",
-                    dest, tmp, err
+            .map_err(|error| {
+                let message = format!(
+                    "Failed to publish installed snapshot {}: {}",
+                    meta.snapshot_id, error
                 );
-                error!("{}", msg);
-                let io_err = std::io::Error::other(msg);
+                error!("{}", message);
                 StorageError::IO {
-                    source: StorageIOError::write_snapshot(Some(meta.signature()), &io_err),
+                    source: StorageIOError::write_snapshot(
+                        Some(meta.signature()),
+                        &std::io::Error::other(message),
+                    ),
                 }
-            })?;
-
-        /*
-        info!("Installing snapshot from {:?} to {:?}", src, dest);
-        tokio::fs::copy(&src, &dest).await.map_err(|err| {
-            let msg = format!("Failed to copy snapshot file: {}", err);
-            error!("{}", msg);
-            StorageError::IO {
-                source: StorageIOError::write(&err),
-            }
-        })?;
-
-        // Remove the temp file after successful copy
-        tokio::fs::remove_file(src).await.map_err(|err| {
-            let msg = format!("Failed to remove temp snapshot file: {}", err);
-            error!("{}", msg);
-            StorageError::IO {
-                source: StorageIOError::write(&err),
-            }
-        })?;
-        */
-
-        let snapshot = self.load_snapshot_from_file(Some(meta), &dest).await?;
-
-        // Check that the loaded snapshot matches the meta
-        debug_assert_eq!(meta.snapshot_id, snapshot.meta.snapshot_id);
-        debug_assert_eq!(meta.last_log_id, snapshot.meta.last_log_id);
-        debug_assert_eq!(meta.last_membership, snapshot.meta.last_membership);
-
-        Ok(snapshot)
+            })
     }
 
     pub async fn load_snapshot_from_file(
@@ -280,8 +274,6 @@ impl SnapshotManager {
         meta: Option<&KSnapshotMeta>,
         path: &Path,
     ) -> StorageResult<KSnapshotData> {
-        assert!(path.exists(), "Snapshot file does not exist: {:?}", path);
-
         let bytes = tokio::fs::read(&path).await.map_err(|e| {
             let msg = format!("Failed to read snapshot file {:?}: {}", path, e);
             error!("{}", msg);
@@ -366,97 +358,61 @@ impl SnapshotManager {
 
     // Load the most recent snapshot from the snapshots directory
     pub async fn load_current_snapshot(&self) -> StorageResult<Option<(PathBuf, KSnapshotData)>> {
+        self.load_snapshot_matching(None).await
+    }
+
+    pub async fn load_snapshot_at_or_before(
+        &self,
+        applied: Option<KLogId>,
+    ) -> StorageResult<Option<(PathBuf, KSnapshotData)>> {
+        self.load_snapshot_matching(Some(applied)).await
+    }
+
+    async fn load_snapshot_matching(
+        &self,
+        applied: Option<Option<KLogId>>,
+    ) -> StorageResult<Option<(PathBuf, KSnapshotData)>> {
         if !self.data_dir.exists() {
-            warn!("Snapshots directory does not exist: {:?}", self.data_dir);
             return Ok(None);
         }
-
-        // Read the snapshots directory and find the latest snapshot file
-        let mut list = tokio::fs::read_dir(&self.data_dir).await.map_err(|err| {
-            let msg = format!("Failed to read snapshots directory: {}", err);
-            error!("{}", msg);
-            StorageError::IO {
-                source: StorageIOError::read(&err),
-            }
-        })?;
-
-        let mut latest_ts: Option<i64> = None;
-        let mut latest_file_name = None;
-        while let Ok(Some(entry)) = list.next_entry().await {
-            let file_name = entry.file_name();
-            let name = file_name.to_str().unwrap_or_default();
-            if !name.starts_with("snapshot_") {
-                info!("Ignoring non-snapshot file in snapshots dir: {}", name);
-                continue;
-            }
-
-            let meta = entry.metadata().await.map_err(|err| {
-                let msg = format!("Failed to get metadata for snapshot file {}: {}", name, err);
-                error!("{}", msg);
-                StorageError::IO {
-                    source: StorageIOError::read(&err),
-                }
+        let mut list = tokio::fs::read_dir(&self.data_dir)
+            .await
+            .map_err(|e| StorageError::IO {
+                source: StorageIOError::read(&e),
             })?;
-            if meta.is_dir() {
-                warn!("Ignoring directory in snapshots dir: {}", name);
+        let mut files = Vec::new();
+        while let Some(entry) = list.next_entry().await.map_err(|e| StorageError::IO {
+            source: StorageIOError::read(&e),
+        })? {
+            let name = entry.file_name();
+            let Some((timestamp, index)) =
+                Self::parse_snapshot_file_name(name.to_str().unwrap_or_default())
+            else {
+                continue;
+            };
+            if !entry
+                .file_type()
+                .await
+                .map_err(|e| StorageError::IO {
+                    source: StorageIOError::read(&e),
+                })?
+                .is_file()
+            {
                 continue;
             }
-
-            let (ts, log_id) = match Self::parse_snapshot_file_name(name) {
-                Some((ts, log_id)) => (ts, log_id),
-                None => {
-                    warn!("Invalid filename in snapshots dir: {}", name);
-                    continue;
-                }
-            };
-
-            if let Some(latest) = latest_ts {
-                if ts > latest {
-                    latest_ts = Some(ts);
-                    latest_file_name = Some(name.to_string());
-                } else if ts == latest {
-                    // Maybe two different nodes created snapshot at the same second
-                    // Then we pick the one with the larger log id
-
-                    let last_name = latest_file_name.as_deref().unwrap_or_default();
-                    let last_log_id = match Self::parse_snapshot_file_name(last_name) {
-                        Some((_, id)) => id,
-                        None => {
-                            warn!("Invalid filename in snapshots dir: {}", last_name);
-                            continue;
-                        }
-                    };
-
-                    if log_id > last_log_id {
-                        latest_ts = Some(ts);
-                        latest_file_name = Some(name.to_string());
-                    } else {
-                        // keep the existing one
-                        info!("Keeping existing snapshot file {} over {}", last_name, name);
-                        continue;
-                    }
-                }
-            } else {
-                latest_ts = Some(ts);
-                latest_file_name = Some(name.to_string());
+            if applied.is_some_and(|max| index > max.map(|id| id.index).unwrap_or(0)) {
+                continue;
+            }
+            files.push((index, timestamp, entry.path()));
+        }
+        files.sort_by(|a, b| b.cmp(a));
+        for (_, _, path) in files {
+            let snapshot = self.load_snapshot_from_file(None, &path).await?;
+            if applied.is_none_or(|max| snapshot.meta.last_log_id <= max) {
+                return Ok(Some((path, snapshot)));
             }
         }
-
-        if latest_ts.is_none() {
-            warn!(
-                "No valid snapshot files found in snapshots dir {}",
-                self.data_dir.display()
-            );
-            return Ok(None);
-        }
-
-        assert!(latest_file_name.is_some());
-        let path = self.data_dir.join(latest_file_name.unwrap());
-        info!("Loading latest snapshot from file {:?}", path);
-
-        let data = self.load_snapshot_from_file(None, &path).await?;
-
-        Ok(Some((path, data)))
+        Ok(None)
     }
 
     pub async fn clean_old_snapshots(&self, last_snapshot_id: &str) -> StorageResult<()> {
@@ -498,7 +454,9 @@ impl SnapshotManager {
                 continue;
             }
 
-            if Self::parse_snapshot_file_name(name).is_some_and(|order| order < keep_from) {
+            if Self::parse_snapshot_file_name(name)
+                .is_some_and(|(ts, index)| (index, ts) < (keep_from.1, keep_from.0))
+            {
                 snapshots.push(entry.path());
             }
         }

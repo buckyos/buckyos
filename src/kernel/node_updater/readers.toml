@@ -1,7 +1,7 @@
 [review]
 commit = "f2b2f20434304a8e208ade6caac0d4f69bde0206"
 date = 2026-12-26
-changed = 2026-12-26
+changed = 2026-12-28
 conclusion = """
 0.7.1（beta2.2-ver1）发布前复核，对照 ver0（tag beta2.2-ver0）上的本文件。ver0 之前的构建写下的数据仍一律返回 unsupported_schema。
 
@@ -59,6 +59,8 @@ ver0 的数据在 0.7.1 上读得出的变化，不用转换：
 - 安全目录：设备私钥 security/<device>/authentication.private.pem 沿 node_identity 找到；security/<host>/*.keyref.json 和 local/identity 的证书一起校验；证书私钥 PEM 只由证书安装方读，不校验。security 下登记成 areas 的只有 start_config.json 和 dns_credentials。
 - <root> 外的会话目录：沿 state/sessions 的登记找到，只读固定的协议文件。
 - Spider 站点作业的数据（state/goals/*/jobs/*/data/）在 agent-storage 的 area 里，格式归 site CLI：它的源文件列在 agent-storage 的 audit 里，reader 不校验内容。
+
+未发布的 klog/klog_daemon：feature/klog 将内部网络、Raft 持久 envelope、state store 与快照升到格式 2，增加原子应用、复制的去重时钟和完整快照元信息。ver0 与当前 bucky_project.yaml 均未分发该模块，不转换旧实验数据，不增加已发布数据的 reader；正式接入前需补可执行 reader 与升级测试。服务拒绝旧版和无版本的非空状态库，不自动删除。详见 design/klog/durable-state.md。
 
 不登记：开发环境专用的 etc/.buckycli/、etc/ca.cert、security/ca_key.pem、security/scheduler/、security/readme，AgentRoot 的 state/notifies/、shares/，Desktop 不部署的 slog_server 库。用户文件、App 数据、第三方和手写格式原样保留：storage/apps/*、data/home/*/.local/share/*、Desktop 的 .lnk 与 .widget、agents/.archived/*、security/oauth/*、msg-center 的 tg_sessions、手写的 gateway yaml、用户文件的桶。
 

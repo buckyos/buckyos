@@ -1248,8 +1248,13 @@ async fn spawn_three_voter_cluster_with_optional_raft_timing(
         )
         .await?,
     );
-    wait_cluster_membership(&[port1, port2, port3], &[1, 2], &[3], Duration::from_secs(40))
-        .await?;
+    wait_cluster_membership(
+        &[port1, port2, port3],
+        &[1, 2],
+        &[3],
+        Duration::from_secs(40),
+    )
+    .await?;
     let leader = wait_consistent_leader_on_ports(&[port1, port2], Duration::from_secs(40)).await?;
     let leader_admin_port = nodes
         .iter()
@@ -1260,7 +1265,9 @@ async fn spawn_three_voter_cluster_with_optional_raft_timing(
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|err| err.to_string())?
-        .post(format!("http://127.0.0.1:{leader_admin_port}/klog/admin/change-membership"))
+        .post(format!(
+            "http://127.0.0.1:{leader_admin_port}/klog/admin/change-membership"
+        ))
         .query(&[("voters", "1,2,3")])
         .send()
         .await

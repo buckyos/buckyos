@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const NETWORK_MAGIC: &[u8; 8] = b"KLOGRPC1";
-const NETWORK_VERSION_V1: u16 = 1;
+const NETWORK_VERSION: u16 = 2;
 const NETWORK_CODEC_BINCODE_LEGACY: u8 = 1;
 const NETWORK_HEADER_LEN: usize = 8 + 2 + 1 + 1 + 1 + 4;
 pub const KLOG_FORWARD_HOPS_HEADER: &str = "x-klog-forward-hops";
@@ -254,7 +254,7 @@ fn encode_network_frame<T: Serialize>(
 
     let mut out = Vec::with_capacity(NETWORK_HEADER_LEN + payload.len());
     out.extend_from_slice(NETWORK_MAGIC);
-    out.extend_from_slice(&NETWORK_VERSION_V1.to_be_bytes());
+    out.extend_from_slice(&NETWORK_VERSION.to_be_bytes());
     out.push(kind as u8);
     out.push(rpc_type.to_code());
     out.push(NETWORK_CODEC_BINCODE_LEGACY);
@@ -288,10 +288,10 @@ fn decode_network_frame<T: DeserializeOwned>(
     }
 
     let version = u16::from_be_bytes([data[8], data[9]]);
-    if version != NETWORK_VERSION_V1 {
+    if version != NETWORK_VERSION {
         let msg = format!(
             "Unsupported network frame version: expected={}, got={}",
-            NETWORK_VERSION_V1, version
+            NETWORK_VERSION, version
         );
         error!("{}", msg);
         return Err(KLogError::InvalidFormat(msg));
