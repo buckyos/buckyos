@@ -218,3 +218,38 @@ suite = "planned"
 kind = "planned"
 assertions = "灾备校验与新集群导入工具未完成"
 reason = "灾备校验与新集群导入工具未完成"
+
+[[scenario]]
+id = "cluster-query-budget"
+suite = "cluster"
+kind = "rust"
+target = "query_budget"
+assertions = "查询扫描与响应预算、Follower 转发、meta 预读与游标、预算失败后写入和 readiness"
+loopback = true
+
+[[scenario]]
+id = "resource-20000"
+suite = "resource"
+kind = "resource"
+manual = true
+entries = 20000
+assertions = "大状态查询预算、BackupEngine 快照/恢复、全量日志及 meta 校验、RSS 与目录空间采样；仅本机状态库基线"
+args = ["--entries", "20000", "--meta-entries", "1000", "--payload-bytes", "1024", "--iterations", "5", "--seed", "1"]
+
+[[scenario]]
+id = "resource-100000"
+suite = "resource"
+kind = "resource"
+manual = true
+entries = 100000
+assertions = "大状态查询预算、BackupEngine 快照/恢复、全量日志及 meta 校验、RSS 与目录空间采样；仅本机状态库基线"
+args = ["--entries", "100000", "--meta-entries", "1000", "--payload-bytes", "1024", "--iterations", "5", "--seed", "1"]
+
+[[scenario]]
+id = "resource-500000"
+suite = "resource"
+kind = "resource"
+manual = true
+entries = 500000
+assertions = "大状态查询预算、BackupEngine 快照/恢复、全量日志及 meta 校验、RSS 与目录空间采样；仅本机状态库基线"
+args = ["--entries", "500000", "--meta-entries", "1000", "--payload-bytes", "1024", "--iterations", "5", "--seed", "1"]

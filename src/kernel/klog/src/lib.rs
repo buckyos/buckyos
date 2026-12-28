@@ -23,6 +23,10 @@ pub(crate) mod util;
 
 #[derive(Serialize, Deserialize, Debug, Clone, thiserror::Error)]
 pub enum KLogError {
+    #[error(
+        "Query budget exceeded: resource={resource}, limit={limit}; narrow the range or reduce the page size"
+    )]
+    QueryBudgetExceeded { resource: String, limit: u64 },
     #[error("Invalid format: {0}")]
     InvalidFormat(String),
 }

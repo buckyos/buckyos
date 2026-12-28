@@ -1,3 +1,4 @@
+use super::{KLogQueryBudget, KLogQueryLimits, query_budget_error};
 use crate::{
     KLogEntry, KLogError, KLogId, KLogLevel, KLogMetaEntry, KLogRequest, KLogResponse, KNode,
     KNodeId, KResult, KTypeConfig,
@@ -102,13 +103,22 @@ pub trait KLogStateStore: Send + Sync {
     async fn expired_requests(&self, clock_ms: u64, limit: usize) -> KResult<Vec<String>>;
     async fn commit_apply(&self, update: KLogStateUpdate) -> KResult<()>;
     async fn append(&self, entries: Vec<KLogEntry>) -> KResult<()>;
-    async fn query(&self, query: KLogQuery) -> KResult<Vec<KLogEntry>>;
-    async fn get_meta(&self, key: &str) -> KResult<Option<KLogMetaEntry>>;
+    async fn query(
+        &self,
+        query: KLogQuery,
+        budget: &mut KLogQueryBudget,
+    ) -> KResult<Vec<KLogEntry>>;
+    async fn get_meta(
+        &self,
+        key: &str,
+        budget: &mut KLogQueryBudget,
+    ) -> KResult<Option<KLogMetaEntry>>;
     async fn list_meta(
         &self,
         prefix: Option<&str>,
         after: Option<&str>,
         limit: usize,
+        budget: &mut KLogQueryBudget,
     ) -> KResult<Vec<KLogMetaEntry>>;
     async fn build_snapshot(&self) -> KResult<KLogStateSnapshot>;
     async fn install_snapshot(
@@ -132,6 +142,7 @@ pub type KLogStateStoreRef = Arc<Box<dyn KLogStateStore>>;
 #[derive(Clone)]
 pub struct KLogStateStoreManager {
     state_store: KLogStateStoreRef,
+    query_limits: KLogQueryLimits,
     next_log_id: Arc<AtomicU64>,
     mutation: Arc<Mutex<()>>,
     readers: Arc<tokio::sync::Semaphore>,
@@ -156,10 +167,44 @@ impl KLogStateStoreManager {
                 .unwrap_or(1);
         Ok(Self {
             state_store,
+            query_limits: KLogQueryLimits::default(),
             next_log_id: Arc::new(AtomicU64::new(next)),
             mutation: Arc::new(Mutex::new(())),
             readers: Arc::new(tokio::sync::Semaphore::new(4)),
         })
+    }
+
+    pub fn with_query_limits(mut self, limits: KLogQueryLimits) -> KResult<Self> {
+        limits.validate().map_err(KLogError::InvalidFormat)?;
+        self.query_limits = limits;
+        Ok(self)
+    }
+
+    pub fn query_limits(&self) -> KLogQueryLimits {
+        self.query_limits
+    }
+
+    async fn run_query<T, F, Fut>(&self, locked: bool, operation: F) -> KResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self, KLogQueryBudget) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = KResult<T>>,
+    {
+        let budget = KLogQueryBudget::new(self.query_limits);
+        let _cancellation = budget.cancellation();
+        let task = async {
+            if locked {
+                self.run_locked(move |this| operation(this, budget)).await
+            } else {
+                self.run_read(move |this| operation(this, budget)).await
+            }
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_millis(self.query_limits.timeout_ms),
+            task,
+        )
+        .await
+        .map_err(|_| query_budget_error("elapsed_ms", self.query_limits.timeout_ms))?
     }
 
     pub async fn wait_io_idle(&self) -> KResult<()> {
@@ -256,11 +301,14 @@ impl KLogStateStoreManager {
                     if state.retained_through < state.retention_target {
                         update.delete_logs = this
                             .state_store
-                            .query(KLogQuery {
-                                end_id: Some(state.retention_target),
-                                limit: MAINTENANCE_BATCH_SIZE,
-                                ..Default::default()
-                            })
+                            .query(
+                                KLogQuery {
+                                    end_id: Some(state.retention_target),
+                                    limit: MAINTENANCE_BATCH_SIZE,
+                                    ..Default::default()
+                                },
+                                &mut KLogQueryBudget::unlimited(),
+                            )
                             .await?;
                         state.retained_through =
                             if update.delete_logs.len() == MAINTENANCE_BATCH_SIZE {
@@ -345,7 +393,10 @@ impl KLogStateStoreManager {
                     mut item,
                     expected_revision,
                 }) => {
-                    let current = this.state_store.get_meta(&item.key).await?;
+                    let current = this
+                        .state_store
+                        .get_meta(&item.key, &mut KLogQueryBudget::unlimited())
+                        .await?;
                     let current_revision = current.as_ref().map(|v| v.revision);
                     if let Some(expected) = expected_revision.filter(|expected| {
                         if *expected == 0 {
@@ -374,7 +425,10 @@ impl KLogStateStoreManager {
                     key,
                     expected_revision,
                 }) => {
-                    let prev_meta = this.state_store.get_meta(&key).await?;
+                    let prev_meta = this
+                        .state_store
+                        .get_meta(&key, &mut KLogQueryBudget::unlimited())
+                        .await?;
                     let current_revision = prev_meta.as_ref().map(|item| item.revision);
                     if let Some(expected) = expected_revision
                         .filter(|expected| current_revision.unwrap_or(0) != *expected)
@@ -500,7 +554,8 @@ impl KLogStateStoreManager {
     }
 
     pub async fn query_retained_entries(&self, query: KLogQuery) -> KResult<KLogQueryPage> {
-        self.run_locked(move |this| async move {
+        self.run_query(true, move |this, mut budget| async move {
+            budget.check()?;
             let retained_through = this
                 .state_store
                 .load_state_machine_meta()
@@ -515,7 +570,7 @@ impl KLogStateStoreManager {
                 return Ok(KLogQueryPage::Trimmed { retained_through });
             }
             Ok(KLogQueryPage::Page {
-                items: this.state_store.query(query).await?,
+                items: this.state_store.query(query, &mut budget).await?,
                 retained_through,
             })
         })
@@ -523,14 +578,20 @@ impl KLogStateStoreManager {
     }
 
     pub async fn query_entries(&self, query: KLogQuery) -> KResult<Vec<KLogEntry>> {
-        self.run_read(move |this| async move { this.state_store.query(query).await })
-            .await
+        self.run_query(false, move |this, mut budget| async move {
+            budget.check()?;
+            this.state_store.query(query, &mut budget).await
+        })
+        .await
     }
 
     pub async fn get_meta_entry(&self, key: &str) -> KResult<Option<KLogMetaEntry>> {
         let key = key.to_owned();
-        self.run_read(move |this| async move { this.state_store.get_meta(&key).await })
-            .await
+        self.run_query(false, move |this, mut budget| async move {
+            budget.check()?;
+            this.state_store.get_meta(&key, &mut budget).await
+        })
+        .await
     }
     pub async fn list_meta_entries(
         &self,
@@ -538,9 +599,10 @@ impl KLogStateStoreManager {
         limit: usize,
     ) -> KResult<Vec<KLogMetaEntry>> {
         let prefix = prefix.map(str::to_owned);
-        self.run_read(move |this| async move {
+        self.run_query(false, move |this, mut budget| async move {
+            budget.check()?;
             this.state_store
-                .list_meta(prefix.as_deref(), None, limit)
+                .list_meta(prefix.as_deref(), None, limit, &mut budget)
                 .await
         })
         .await
@@ -556,7 +618,8 @@ impl KLogStateStoreManager {
         let key = key.map(str::to_owned);
         let prefix = prefix.map(str::to_owned);
         let after = after.map(str::to_owned);
-        self.run_locked(move |this| async move {
+        self.run_query(true, move |this, mut budget| async move {
+            budget.check()?;
             let revision = this
                 .state_store
                 .load_state_machine_meta()
@@ -566,14 +629,32 @@ impl KLogStateStoreManager {
             if expected_revision.is_some_and(|expected| expected != revision) {
                 return Ok(KLogMetaPage::Stale { revision });
             }
-            let items = if let Some(key) = &key {
-                this.state_store.get_meta(key).await?.into_iter().collect()
+            budget.limit_response_items(limit);
+            let mut items = if let Some(key) = &key {
+                this.state_store
+                    .get_meta(key, &mut budget)
+                    .await?
+                    .into_iter()
+                    .collect()
             } else {
                 this.state_store
-                    .list_meta(prefix.as_deref(), after.as_deref(), limit)
+                    .list_meta(
+                        prefix.as_deref(),
+                        after.as_deref(),
+                        limit.saturating_add(1),
+                        &mut budget,
+                    )
                     .await?
             };
-            Ok(KLogMetaPage::Page { items, revision })
+            let has_more = key.is_none() && items.len() > limit;
+            if has_more {
+                items.truncate(limit);
+            }
+            Ok(KLogMetaPage::Page {
+                items,
+                revision,
+                has_more,
+            })
         })
         .await
     }
@@ -623,6 +704,7 @@ fn next_meta_revision(current: u64) -> KResult<u64> {
 #[derive(Debug)]
 pub enum KLogMetaPage {
     Page {
+        has_more: bool,
         items: Vec<KLogMetaEntry>,
         revision: u64,
     },
@@ -733,5 +815,131 @@ mod blocking_tests {
         }
         fifth.await.unwrap().unwrap();
         assert!(!premature);
+    }
+}
+
+#[cfg(test)]
+mod query_cancellation_tests {
+    use super::*;
+    use std::time::Duration;
+
+    async fn manager(timeout_ms: u64) -> KLogStateStoreManager {
+        KLogStateStoreManager::new(Arc::new(Box::new(super::super::MemoryStateStore::new())))
+            .await
+            .unwrap()
+            .with_query_limits(KLogQueryLimits {
+                timeout_ms,
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn query_budget_cancelled_scan_releases_mutation_lock_and_reader_slot() {
+        for locked in [false, true] {
+            let manager = manager(1_000).await;
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (stopped, finished) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn({
+                let manager = manager.clone();
+                async move {
+                    manager
+                        .run_query(locked, move |_, budget| async move {
+                            entered.send(()).unwrap();
+                            loop {
+                                if let Err(error) = budget.check() {
+                                    stopped.send(error).unwrap();
+                                    return Ok(());
+                                }
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
+                        })
+                        .await
+                }
+            });
+            started.await.unwrap();
+            task.abort();
+            let _ = task.await;
+            let error = tokio::time::timeout(Duration::from_secs(1), finished)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(error, KLogError::QueryBudgetExceeded { resource, .. } if resource == "cancelled")
+            );
+            tokio::time::timeout(Duration::from_secs(1), manager.wait_io_idle())
+                .await
+                .unwrap()
+                .unwrap();
+            manager
+                .save_state_machine_meta(KLogStateMachineMeta::default())
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn query_budget_deadline_includes_waiting_for_mutation_lock() {
+        let manager = manager(20).await;
+        let guard = manager.mutation.lock().await;
+        let result = manager.query_retained_entries(KLogQuery::default()).await;
+        assert!(
+            matches!(result, Err(KLogError::QueryBudgetExceeded { resource, .. }) if resource == "elapsed_ms")
+        );
+        drop(guard);
+        manager.wait_io_idle().await.unwrap();
+        assert!(
+            manager
+                .query_entries(KLogQuery::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn query_budget_does_not_restrict_raft_meta_apply() {
+        let manager = manager(1_000)
+            .await
+            .with_query_limits(KLogQueryLimits {
+                max_scan_rows: 1,
+                max_response_bytes: 1024,
+                ..Default::default()
+            })
+            .unwrap();
+        for index in 1..=2 {
+            let response = manager
+                .apply_entry(Entry {
+                    log_id: openraft::LogId::new(openraft::CommittedLeaderId::new(1, 1), index),
+                    payload: EntryPayload::Normal(KLogRequest::PutMeta {
+                        item: KLogMetaEntry {
+                            key: "large".into(),
+                            value: "x".repeat(4096),
+                            updated_at: index,
+                            updated_by: 1,
+                            revision: 0,
+                        },
+                        expected_revision: None,
+                    }),
+                })
+                .await
+                .unwrap();
+            assert!(
+                matches!(response, KLogResponse::MetaPutOk { revision, .. } if revision == index)
+            );
+        }
+        assert!(matches!(
+            manager.get_meta_entry("large").await,
+            Err(KLogError::QueryBudgetExceeded { .. })
+        ));
+        assert_eq!(
+            manager
+                .load_state_machine_meta()
+                .await
+                .unwrap()
+                .unwrap()
+                .meta_revision,
+            2
+        );
     }
 }

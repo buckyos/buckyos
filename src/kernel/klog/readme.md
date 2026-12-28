@@ -81,3 +81,9 @@ admin 的 `GET /klog/admin/capacity` 返回本节点清理进度、有界过期�
 逻辑删除不保证立刻释放磁盘：RocksDB compaction、快照和 Raft log 也占空间。低磁盘准入不是磁盘预留，不停止副本复制，仍需为复制、compaction 和快照留足余量。
 
 恢复诊断、管理员成员操作、自动恢复与灾备边界见 [恢复运维与故障验证](../../../design/klog/recovery.md)。
+
+## 查询预算与大状态基线
+
+`[storage.query]` 默认限制 10000 个候选行、32 MiB 原始扫描、4 MiB JSON 响应和 1000 ms 存储查询时间，配置修改需重启。超限返回 `QUERY_BUDGET_EXCEEDED`（REST 422，非重试错误），不返回部分成功；缩小范围/页大小后再查询。Raft apply、GC 和快照操作不使用业务查询预算。
+
+`klog_bench resource` 可生成固定种子的大状态数据，记录查询、BackupEngine 快照/恢复的耗时及 RSS/目录空间；统一入口 `--suite resource --timeout 600` 显式运行 2 万/10 万/50 万条基线，常规 `--suite all` 不运行这组。结果是本机状态库测量，不是集群性能承诺。配置、错误契约和测量边界见 [查询资源设计](../../../design/klog/query-resources.md)。

@@ -766,6 +766,7 @@ impl KRpcServer {
             code,
             KLogErrorCode::InvalidArgument
                 | KLogErrorCode::PayloadTooLarge
+                | KLogErrorCode::QueryBudgetExceeded
                 | KLogErrorCode::VersionConflict
         ) {
             KLOG_RPC_ERR_INVALID_PARAMS

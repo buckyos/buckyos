@@ -1,3 +1,4 @@
+use super::KLogQueryBudget;
 use super::store::*;
 use crate::{KLogEntry, KLogError, KLogMetaEntry, KResult};
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,7 +86,15 @@ impl KLogStateStore for MemoryStateStore {
         }
         Ok(())
     }
-    async fn query(&self, query: KLogQuery) -> KResult<Vec<KLogEntry>> {
+    async fn query(
+        &self,
+        query: KLogQuery,
+        budget: &mut KLogQueryBudget,
+    ) -> KResult<Vec<KLogEntry>> {
+        budget.check()?;
+        if query.limit == 0 {
+            return Ok(Vec::new());
+        }
         let state = self.data.lock().await;
         let logs = &state.entries;
         let source_filter = query
@@ -106,36 +115,35 @@ impl KLogStateStore for MemoryStateStore {
         if attr_key_filter.is_none() && attr_value_filter.is_some() {
             return Ok(Vec::new());
         }
-        let mut entries = logs
-            .iter()
-            .filter(|e| {
-                query.start_id.map(|start| e.id >= start).unwrap_or(true)
-                    && query.end_id.map(|end| e.id <= end).unwrap_or(true)
-                    && query.level.map(|level| e.level == level).unwrap_or(true)
-                    && source_filter
-                        .map(|source| {
-                            e.source
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|v| !v.is_empty())
-                                .map(|v| v == source)
-                                .unwrap_or(false)
+        let mut entries = Vec::new();
+        for e in logs {
+            budget.scan_memory_item(e)?;
+            if query.start_id.map(|start| e.id >= start).unwrap_or(true)
+                && query.end_id.map(|end| e.id <= end).unwrap_or(true)
+                && query.level.map(|level| e.level == level).unwrap_or(true)
+                && source_filter
+                    .map(|source| {
+                        e.source
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                            .map(|v| v == source)
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(true)
+                && attr_key_filter
+                    .map(|key| {
+                        e.attrs.get(key).is_some_and(|value| {
+                            attr_value_filter
+                                .map(|expect| value == expect)
+                                .unwrap_or(true)
                         })
-                        .unwrap_or(true)
-                    && attr_key_filter
-                        .map(|key| {
-                            e.attrs.get(key).is_some_and(|value| {
-                                attr_value_filter
-                                    .map(|expect| value == expect)
-                                    .unwrap_or(true)
-                            })
-                        })
-                        .unwrap_or(true)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        drop(state);
-
+                    })
+                    .unwrap_or(true)
+            {
+                entries.push(e);
+            }
+        }
         entries.sort_by_key(|e| e.id);
         if query.order == KLogQueryOrder::Desc {
             entries.reverse();
@@ -145,39 +153,63 @@ impl KLogStateStore for MemoryStateStore {
             entries.truncate(query.limit);
         }
 
-        Ok(entries)
+        entries
+            .into_iter()
+            .map(|item| {
+                budget.emit(item)?;
+                Ok(item.clone())
+            })
+            .collect()
     }
 
-    async fn get_meta(&self, key: &str) -> KResult<Option<KLogMetaEntry>> {
-        Ok(self
-            .data
-            .lock()
-            .await
-            .meta_entries
-            .iter()
-            .find(|item| item.key == key)
-            .cloned())
+    async fn get_meta(
+        &self,
+        key: &str,
+        budget: &mut KLogQueryBudget,
+    ) -> KResult<Option<KLogMetaEntry>> {
+        budget.check()?;
+        let state = self.data.lock().await;
+        for item in &state.meta_entries {
+            budget.scan_memory_item(item)?;
+            if item.key == key.trim() {
+                budget.emit(item)?;
+                return Ok(Some(item.clone()));
+            }
+        }
+        Ok(None)
     }
+
     async fn list_meta(
         &self,
         prefix: Option<&str>,
         after: Option<&str>,
         limit: usize,
+        budget: &mut KLogQueryBudget,
     ) -> KResult<Vec<KLogMetaEntry>> {
+        budget.check()?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let state = self.data.lock().await;
         let prefix = prefix.map(str::trim).filter(|s| !s.is_empty());
-        let mut items: Vec<_> = state
-            .meta_entries
-            .iter()
-            .filter(|item| {
-                prefix.is_none_or(|p| item.key.starts_with(p))
-                    && after.is_none_or(|key| item.key.as_str() > key)
-            })
-            .cloned()
-            .collect();
+        let mut items = Vec::new();
+        for item in &state.meta_entries {
+            budget.scan_memory_item(item)?;
+            if prefix.is_none_or(|p| item.key.starts_with(p))
+                && after.is_none_or(|key| item.key.as_str() > key)
+            {
+                items.push(item);
+            }
+        }
         items.sort_by(|a, b| a.key.cmp(&b.key));
         items.truncate(limit);
-        Ok(items)
+        items
+            .into_iter()
+            .map(|item| {
+                budget.emit(item)?;
+                Ok(item.clone())
+            })
+            .collect()
     }
     async fn build_snapshot(&self) -> KResult<KLogStateSnapshot> {
         let mut state = self.data.lock().await.clone();

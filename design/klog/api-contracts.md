@@ -51,3 +51,7 @@ admin 签名的 GET /klog/admin/capacity 返回本节点已应用的水位、累
 日志查询响应增加 retained_through，表示实际已经清除的 ID 前缀。显式 start_id/end_id 落入该范围时返回 410 LOG_TRIMMED、retryable=false；客户端需从消费者的恢复点或保留范围之外重新查询，不能把它当成空页。无显式下界的查询返回现存日志与水位。数据与水位在同一 mutation 锁下读取。
 
 业务日志删除与幂等结果保留相互独立：窗口内重试仍返回首次 ID，该日志可能已经被管理员确认的安全水位清除。未过期幂等结果不能为了腾空间提前删除。
+
+## 查询资源预算
+
+日志与 meta 查询增加本地扫描/响应字节和时间预算。超限返回 HTTP 422、`QUERY_BUDGET_EXCEEDED`、`retryable=false`；JSON-RPC 仍以 error.data 表达。不会返回部分成功页面或伪造结束游标。meta 的下一项预读只计扫描，不计本页响应；游标版本与 CAS 规则不变。默认值、取消边界与调用方处理见 [查询资源设计](query-resources.md)。

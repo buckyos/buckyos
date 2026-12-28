@@ -146,6 +146,30 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(report["counts"], {"passed":1,"failed":1,"not_run":1})
             self.assertIn("interrupted", report["cases"][1]["reason"])
 
+    def test_resource_baseline_requires_complete_restore_and_real_samples(self):
+        phases = ["seed", "query_page", "query_sparse", "query_source_sparse", "query_level_sparse", "snapshot_build", "snapshot_restore", "verify_restore"]
+        report = {"schema_version":1,"kind":"resource_baseline","status":"passed",
+                  "config":{"entries":20000,"meta_entries":1000,"iterations":1},
+                  "verified_logs":20000,"verified_meta":1000,"restored_next_log_id":20001,
+                  "snapshot_bytes":100000,"process_vm_hwm_bytes":100000,
+                  "query_limits":{"max_scan_rows":10000,"max_scan_bytes":1000000},
+                  "resources":{name:{"samples":1,"sample_errors":0,"rss_peak_bytes":1000} for name in phases}}
+        for name in ["query_page", "query_sparse", "query_source_sparse", "query_level_sparse"]:
+            report[name] = {"latency":{"count":1},"observations":[{
+                "rows":1 if name == "query_page" else 0,
+                "error":None if name == "query_page" else "Query budget exceeded",
+                "usage":{"scanned_rows":1,"scanned_bytes":128}}]}
+        scenario = {"entries":20000}
+        self.assertEqual(validation.resource_verdict(report, scenario)[0], "passed")
+        report["resources"]["snapshot_restore"]["sample_errors"] = 1
+        self.assertEqual(validation.resource_verdict(report, scenario)[0], "failed")
+        report["resources"]["snapshot_restore"]["sample_errors"] = 0
+        report["verified_meta"] -= 1
+        self.assertEqual(validation.resource_verdict(report, scenario)[0], "failed")
+        report["verified_meta"] += 1
+        del report["query_sparse"]["observations"]
+        self.assertEqual(validation.resource_verdict(report, scenario)[0], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

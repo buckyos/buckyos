@@ -292,7 +292,9 @@ async fn page_order_revision_and_atomic_failure_match_on_both_stores() -> anyhow
         for key in ["p/中", "p/é", "p/a", "p/aa", "q/end"] {
             apply(&m, put(key, None)).await?;
         }
-        if let KLogMetaPage::Page { items, revision } = m
+        if let KLogMetaPage::Page {
+            items, revision, ..
+        } = m
             .query_meta_page(None, Some("p/"), Some("p/a"), 2, Some(5))
             .await?
         {

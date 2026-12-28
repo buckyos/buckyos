@@ -362,19 +362,24 @@ impl KLogStateStore for GatedStore {
     async fn append(&self, v: Vec<KLogEntry>) -> KResult<()> {
         self.inner.append(v).await
     }
-    async fn query(&self, v: KLogQuery) -> KResult<Vec<KLogEntry>> {
-        self.inner.query(v).await
+    async fn query(&self, v: KLogQuery, budget: &mut KLogQueryBudget) -> KResult<Vec<KLogEntry>> {
+        self.inner.query(v, budget).await
     }
-    async fn get_meta(&self, k: &str) -> KResult<Option<KLogMetaEntry>> {
-        self.inner.get_meta(k).await
+    async fn get_meta(
+        &self,
+        k: &str,
+        budget: &mut KLogQueryBudget,
+    ) -> KResult<Option<KLogMetaEntry>> {
+        self.inner.get_meta(k, budget).await
     }
     async fn list_meta(
         &self,
         p: Option<&str>,
         after: Option<&str>,
         n: usize,
+        budget: &mut KLogQueryBudget,
     ) -> KResult<Vec<KLogMetaEntry>> {
-        self.inner.list_meta(p, after, n).await
+        self.inner.list_meta(p, after, n, budget).await
     }
     async fn build_snapshot(&self) -> KResult<KLogStateSnapshot> {
         self.entered.notify_one();

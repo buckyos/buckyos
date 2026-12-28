@@ -178,7 +178,9 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
     let state_store_manager = Arc::new(
         KLogStateStoreManager::new(state_store)
             .await
-            .map_err(|e| format!("Failed to initialize state store manager: {}", e))?,
+            .map_err(|e| format!("Failed to initialize state store manager: {}", e))?
+            .with_query_limits(cfg.query)
+            .map_err(|e| format!("Configure query budgets: {e}"))?,
     );
 
     let snapshot_manager = Arc::new(SnapshotManager::new(cfg.data_dir.clone()));

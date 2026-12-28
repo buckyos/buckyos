@@ -962,6 +962,35 @@ impl KLogQueryService {
         headers: &HeaderMap,
         query: KLogQueryRequest,
     ) -> KServiceResult<KLogQueryResponse> {
+        let response = self.query_inner(headers, query).await?;
+        self.state_store_manager
+            .query_limits()
+            .check_response(&response)
+            .map_err(|error| self.query_error(error, &self.resolve_trace_id(headers)))?;
+        Ok(response)
+    }
+
+    fn query_error(&self, error: crate::KLogError, trace_id: &str) -> KLogServiceError {
+        let (status, code) = if matches!(error, crate::KLogError::QueryBudgetExceeded { .. }) {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                KLogErrorCode::QueryBudgetExceeded,
+            )
+        } else {
+            (StatusCode::INTERNAL_SERVER_ERROR, KLogErrorCode::Internal)
+        };
+        warn!(
+            "{} query rejected: trace_id={}, error={}",
+            self.service_name, trace_id, error
+        );
+        self.service_error(status, code, error.to_string(), trace_id)
+    }
+
+    async fn query_inner(
+        &self,
+        headers: &HeaderMap,
+        query: KLogQueryRequest,
+    ) -> KServiceResult<KLogQueryResponse> {
         let trace_id = self.resolve_trace_id(headers);
         let strong_read = query.strong_read.unwrap_or(false);
         let forward_hops = self
@@ -1194,16 +1223,7 @@ impl KLogQueryService {
                 attr_value,
             })
             .await
-            .map_err(|e| {
-                let msg = format!("{} data query failed: {}", self.service_name, e);
-                error!("{}", msg);
-                self.service_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    KLogErrorCode::Internal,
-                    msg,
-                    &trace_id,
-                )
-            })?;
+            .map_err(|error| self.query_error(error, &trace_id))?;
 
         match entries {
             crate::state_store::KLogQueryPage::Page {
@@ -1224,6 +1244,19 @@ impl KLogQueryService {
     }
 
     pub async fn query_meta(
+        &self,
+        headers: &HeaderMap,
+        query: KLogMetaQueryRequest,
+    ) -> KServiceResult<KLogMetaQueryResponse> {
+        let response = self.query_meta_inner(headers, query).await?;
+        self.state_store_manager
+            .query_limits()
+            .check_response(&response)
+            .map_err(|error| self.query_error(error, &self.resolve_trace_id(headers)))?;
+        Ok(response)
+    }
+
+    async fn query_meta_inner(
         &self,
         headers: &HeaderMap,
         query: KLogMetaQueryRequest,
@@ -1480,18 +1513,11 @@ impl KLogQueryService {
                 key.as_deref(),
                 prefix.as_deref(),
                 cursor.as_ref().map(|cursor| cursor.after.as_str()),
-                limit + 1,
+                limit,
                 cursor.as_ref().map(|cursor| cursor.revision),
             )
             .await
-            .map_err(|error| {
-                self.service_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    KLogErrorCode::Internal,
-                    error.to_string(),
-                    &trace_id,
-                )
-            })?;
+            .map_err(|error| self.query_error(error, &trace_id))?;
         match page {
             crate::state_store::KLogMetaPage::Stale { revision } => Err(self.service_error(
                 StatusCode::CONFLICT,
@@ -1500,11 +1526,11 @@ impl KLogQueryService {
                 &trace_id,
             )),
             crate::state_store::KLogMetaPage::Page {
-                mut items,
+                items,
                 revision,
+                has_more,
             } => {
-                let next_cursor = if items.len() > limit {
-                    items.truncate(limit);
+                let next_cursor = if has_more {
                     Some(
                         MetaCursor {
                             version: 1,

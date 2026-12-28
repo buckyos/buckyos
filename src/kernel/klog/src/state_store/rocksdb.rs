@@ -1,3 +1,4 @@
+use super::KLogQueryBudget;
 use super::store::{
     KLOG_STATE_SCHEMA_VERSION, KLogQuery, KLogQueryOrder, KLogRequestDedup, KLogStateMachineMeta,
     KLogStateSnapshot, KLogStateSnapshotData, KLogStateStore, KLogStateUpdate,
@@ -2110,7 +2111,12 @@ impl KLogStateStore for RocksDbStateStore {
         Ok(())
     }
 
-    async fn query(&self, query: KLogQuery) -> KResult<Vec<KLogEntry>> {
+    async fn query(
+        &self,
+        query: KLogQuery,
+        budget: &mut KLogQueryBudget,
+    ) -> KResult<Vec<KLogEntry>> {
+        budget.check()?;
         let logs_cf = self.db.cf_handle(CF_LOGS).ok_or_else(|| {
             let msg = format!("Missing column family '{}'", CF_LOGS);
             error!("{}", msg);
@@ -2145,9 +2151,11 @@ impl KLogStateStore for RocksDbStateStore {
                         IteratorMode::From(&start_key, Direction::Forward),
                     );
                     for item in iter {
-                        let (k, _) = item.map_err(|e| {
+                        budget.check()?;
+                        let (k, v) = item.map_err(|e| {
                             klog_err_with_context("Failed to iterate rocksdb source index", e)
                         })?;
+                        budget.scan_row(k.len() + v.len())?;
                         if !k.as_ref().starts_with(&source_prefix) {
                             break;
                         }
@@ -2169,6 +2177,7 @@ impl KLogStateStore for RocksDbStateStore {
                         else {
                             continue;
                         };
+                        budget.scan_bytes(raw.len())?;
                         let (entry, _): (KLogEntry, usize) = bincode::serde::decode_from_slice(
                             raw.as_ref(),
                             bincode::config::legacy(),
@@ -2182,6 +2191,7 @@ impl KLogStateStore for RocksDbStateStore {
                         if !entry_matches_query(&entry, &query) {
                             continue;
                         }
+                        budget.emit(&entry)?;
                         out.push(entry);
                         if out.len() >= query.limit {
                             break;
@@ -2196,9 +2206,11 @@ impl KLogStateStore for RocksDbStateStore {
                         IteratorMode::From(&start_key, Direction::Reverse),
                     );
                     for item in iter {
-                        let (k, _) = item.map_err(|e| {
+                        budget.check()?;
+                        let (k, v) = item.map_err(|e| {
                             klog_err_with_context("Failed to iterate rocksdb source index", e)
                         })?;
+                        budget.scan_row(k.len() + v.len())?;
                         if !k.as_ref().starts_with(&source_prefix) {
                             break;
                         }
@@ -2220,6 +2232,7 @@ impl KLogStateStore for RocksDbStateStore {
                         else {
                             continue;
                         };
+                        budget.scan_bytes(raw.len())?;
                         let (entry, _): (KLogEntry, usize) = bincode::serde::decode_from_slice(
                             raw.as_ref(),
                             bincode::config::legacy(),
@@ -2233,6 +2246,7 @@ impl KLogStateStore for RocksDbStateStore {
                         if !entry_matches_query(&entry, &query) {
                             continue;
                         }
+                        budget.emit(&entry)?;
                         out.push(entry);
                         if out.len() >= query.limit {
                             break;
@@ -2258,9 +2272,11 @@ impl KLogStateStore for RocksDbStateStore {
                         IteratorMode::From(&start_key, Direction::Forward),
                     );
                     for item in iter {
-                        let (k, _) = item.map_err(|e| {
+                        budget.check()?;
+                        let (k, v) = item.map_err(|e| {
                             klog_err_with_context("Failed to iterate rocksdb level index", e)
                         })?;
+                        budget.scan_row(k.len() + v.len())?;
                         let Some(id) = decode_level_index_id(k.as_ref(), level) else {
                             break;
                         };
@@ -2279,6 +2295,7 @@ impl KLogStateStore for RocksDbStateStore {
                         else {
                             continue;
                         };
+                        budget.scan_bytes(raw.len())?;
                         let (entry, _): (KLogEntry, usize) = bincode::serde::decode_from_slice(
                             raw.as_ref(),
                             bincode::config::legacy(),
@@ -2292,6 +2309,7 @@ impl KLogStateStore for RocksDbStateStore {
                         if !entry_matches_query(&entry, &query) {
                             continue;
                         }
+                        budget.emit(&entry)?;
                         out.push(entry);
                         if out.len() >= query.limit {
                             break;
@@ -2306,9 +2324,11 @@ impl KLogStateStore for RocksDbStateStore {
                         IteratorMode::From(&start_key, Direction::Reverse),
                     );
                     for item in iter {
-                        let (k, _) = item.map_err(|e| {
+                        budget.check()?;
+                        let (k, v) = item.map_err(|e| {
                             klog_err_with_context("Failed to iterate rocksdb level index", e)
                         })?;
+                        budget.scan_row(k.len() + v.len())?;
                         let Some(id) = decode_level_index_id(k.as_ref(), level) else {
                             break;
                         };
@@ -2327,6 +2347,7 @@ impl KLogStateStore for RocksDbStateStore {
                         else {
                             continue;
                         };
+                        budget.scan_bytes(raw.len())?;
                         let (entry, _): (KLogEntry, usize) = bincode::serde::decode_from_slice(
                             raw.as_ref(),
                             bincode::config::legacy(),
@@ -2340,6 +2361,7 @@ impl KLogStateStore for RocksDbStateStore {
                         if !entry_matches_query(&entry, &query) {
                             continue;
                         }
+                        budget.emit(&entry)?;
                         out.push(entry);
                         if out.len() >= query.limit {
                             break;
@@ -2361,8 +2383,10 @@ impl KLogStateStore for RocksDbStateStore {
                 };
 
                 for item in iter {
+                    budget.check()?;
                     let (k, v) = item
                         .map_err(|e| klog_err_with_context("Failed to iterate rocksdb entry", e))?;
+                    budget.scan_row(k.len() + v.len())?;
                     let Some(id) = decode_entry_key(&k) else {
                         continue;
                     };
@@ -2384,6 +2408,7 @@ impl KLogStateStore for RocksDbStateStore {
                     if !entry_matches_query(&entry, &query) {
                         continue;
                     }
+                    budget.emit(&entry)?;
                     out.push(entry);
                     if out.len() >= query.limit {
                         break;
@@ -2400,8 +2425,10 @@ impl KLogStateStore for RocksDbStateStore {
                 };
 
                 for item in iter {
+                    budget.check()?;
                     let (k, v) = item
                         .map_err(|e| klog_err_with_context("Failed to iterate rocksdb entry", e))?;
+                    budget.scan_row(k.len() + v.len())?;
                     let Some(id) = decode_entry_key(&k) else {
                         continue;
                     };
@@ -2423,6 +2450,7 @@ impl KLogStateStore for RocksDbStateStore {
                     if !entry_matches_query(&entry, &query) {
                         continue;
                     }
+                    budget.emit(&entry)?;
                     out.push(entry);
                     if out.len() >= query.limit {
                         break;
@@ -2434,7 +2462,12 @@ impl KLogStateStore for RocksDbStateStore {
         Ok(out)
     }
 
-    async fn get_meta(&self, key: &str) -> KResult<Option<KLogMetaEntry>> {
+    async fn get_meta(
+        &self,
+        key: &str,
+        budget: &mut KLogQueryBudget,
+    ) -> KResult<Option<KLogMetaEntry>> {
+        budget.check()?;
         let key = key.trim();
         if key.is_empty() {
             return Ok(None);
@@ -2453,7 +2486,9 @@ impl KLogStateStore for RocksDbStateStore {
         else {
             return Ok(None);
         };
+        budget.scan_row(meta_key.len() + raw.len())?;
         let item = decode_meta_entry(raw.as_ref())?;
+        budget.emit(&item)?;
         Ok(Some(item))
     }
 
@@ -2462,7 +2497,9 @@ impl KLogStateStore for RocksDbStateStore {
         prefix: Option<&str>,
         after: Option<&str>,
         limit: usize,
+        budget: &mut KLogQueryBudget,
     ) -> KResult<Vec<KLogMetaEntry>> {
+        budget.check()?;
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -2484,8 +2521,10 @@ impl KLogStateStore for RocksDbStateStore {
             IteratorMode::From(seek_key.as_slice(), Direction::Forward),
         );
         for item in iter {
+            budget.check()?;
             let (k, v) =
                 item.map_err(|e| klog_err_with_context("Failed to iterate rocksdb data meta", e))?;
+            budget.scan_row(k.len() + v.len())?;
             if !k.as_ref().starts_with(KEY_DATA_META_PREFIX) {
                 break;
             }
@@ -2501,6 +2540,7 @@ impl KLogStateStore for RocksDbStateStore {
                 continue;
             }
             let item = decode_meta_entry(v.as_ref())?;
+            budget.emit(&item)?;
             out.push(item);
             if out.len() >= limit {
                 break;

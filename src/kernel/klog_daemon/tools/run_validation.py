@@ -36,7 +36,7 @@ def load_catalog(path):
     if len(ids) != len(set(ids)):
         raise ValueError("Duplicate scenario IDs")
     for item in scenarios:
-        if item["kind"] not in {"rust", "python", "bench", "planned"}:
+        if item["kind"] not in {"rust", "python", "bench", "resource", "planned"}:
             raise ValueError(f"Unknown scenario kind: {item}")
         if not item.get("assertions") or not re.fullmatch(r"[a-z0-9_-]+", item["id"]):
             raise ValueError(f"Invalid scenario definition: {item}")
@@ -165,6 +165,39 @@ def bench_verdict(report, scenario):
     return "passed", "smoke criteria passed; sampled IDs/local maxima do not prove full-history correctness"
 
 
+
+def resource_verdict(report, scenario):
+    try:
+        if report["schema_version"] != 1 or report["kind"] != "resource_baseline" or report["status"] != "passed":
+            raise ValueError("resource report is incomplete or failed")
+        config = report["config"]
+        if report["verified_logs"] != scenario["entries"] or config["entries"] != scenario["entries"]:
+            raise ValueError("log restore verification count mismatch")
+        if report["verified_meta"] != config["meta_entries"] or report["restored_next_log_id"] != config["entries"] + 1:
+            raise ValueError("restored metadata or next ID mismatch")
+        if report["snapshot_bytes"] <= 0 or report["process_vm_hwm_bytes"] <= 0:
+            raise ValueError("snapshot or process memory observation missing")
+        for phase in ["seed", "query_page", "query_sparse", "query_source_sparse", "query_level_sparse", "snapshot_build", "snapshot_restore", "verify_restore"]:
+            resource = report["resources"][phase]
+            if resource["samples"] <= 0 or resource["sample_errors"] or resource["rss_peak_bytes"] <= 0:
+                raise ValueError(f"missing or failed resource samples: {phase}")
+        for phase in ["query_page", "query_sparse", "query_source_sparse", "query_level_sparse"]:
+            query = report[phase]
+            if query["latency"]["count"] != config["iterations"] or len(query["observations"]) != config["iterations"]:
+                raise ValueError("query iterations were not completed")
+            for observation in query["observations"]:
+                usage = observation["usage"]
+                if usage["scanned_rows"] > report["query_limits"]["max_scan_rows"] or usage["scanned_bytes"] > report["query_limits"]["max_scan_bytes"]:
+                    raise ValueError("query work accounting exceeded budget")
+                if phase == "query_page" and (observation["error"] or observation["rows"] <= 0):
+                    raise ValueError("normal query page failed")
+                if phase != "query_page" and config["entries"] > report["query_limits"]["max_scan_rows"] and not observation["error"]:
+                    raise ValueError("sparse query did not encounter its budget")
+    except (KeyError, TypeError, ValueError) as error:
+        return "failed", f"resource criterion: {error}"
+    return "passed", "state-store resource baseline and restore checks passed; sampled peaks are lower bounds"
+
+
 def retain_or_clean(state, case_dir, status, keep_passed=False):
     if status != "passed" or keep_passed:
         return
@@ -226,7 +259,7 @@ def run(args):
         return 0
     selected = [s for s in scenarios if
                 (args.scenario and s["id"] in args.scenario) or
-                (not args.scenario and s["kind"] != "planned" and (args.suite == "all" or s["suite"] == args.suite))]
+                (not args.scenario and s["kind"] != "planned" and ((args.suite == "all" and not s.get("manual", False)) or s["suite"] == args.suite))]
     output = args.output or REPO / "src/target/klog-validation" / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
     output = output.absolute()
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
@@ -252,7 +285,7 @@ def run(args):
             for item in report["cases"]:
                 item["reason"] = "isolated process-group runner currently requires POSIX"
             return finish(report, report_path)
-        if any(s["kind"] in {"rust", "bench"} for s in selected):
+        if any(s["kind"] in {"rust", "bench", "resource"} for s in selected):
             command = ["cargo", "test", "-p", "klog", "-p", "klog_daemon", "--no-run", "--message-format=json"]
             if not args.online:
                 command.append("--offline")
@@ -271,7 +304,7 @@ def run(args):
             pending = next(item for item in report["cases"] if item["scenario"] == scenario["id"])
             kind = scenario["kind"]
             reason = (scenario.get("reason", "planned scenario has no executable") if kind == "planned" else
-                      build_error if kind in {"rust", "bench"} else None)
+                      build_error if kind in {"rust", "bench", "resource"} else None)
             if reason:
                 pending["reason"] = reason
                 write_json(report_path, report)
@@ -315,6 +348,8 @@ def run(args):
                         command = [tests[scenario["target"]], name, "--exact", "--nocapture", "--test-threads=1"]
                     elif kind == "python":
                         command = [sys.executable, "-m", "unittest", "discover", "-s", str(MODULE / "tools/tests"), "-p", "test_*.py"]
+                    elif kind == "resource":
+                        command = [bins["klog_bench"], "resource", "--work-dir", str(state / "resource"), "--report-json", str(case_dir / "benchmark.json"), *scenario["args"]]
                     else:
                         command = [bins["klog_bench"], "--daemon-bin", bins["klog_daemon"], "--report-json", str(case_dir / "benchmark.json"), *scenario["args"]]
                     item.update(status="running", reason="case started", command=[str(v) for v in command])
@@ -327,11 +362,14 @@ def run(args):
                         status, reason = rust_verdict(execution, text)
                     elif kind == "python":
                         status, reason = python_verdict(execution, text)
+                    elif kind == "resource" and NOT_RUN in text:
+                        status, reason = "not_run", "resource sampling platform unavailable"
                     elif execution["exit_code"] != 0 or execution["termination"]:
                         status, reason = "failed", execution["termination"] or "benchmark process failed"
                     else:
                         try:
-                            status, reason = bench_verdict(json.loads((case_dir / "benchmark.json").read_text()), scenario)
+                            verdict = resource_verdict if kind == "resource" else bench_verdict
+                            status, reason = verdict(json.loads((case_dir / "benchmark.json").read_text()), scenario)
                         except (OSError, ValueError) as error:
                             status, reason = "failed", f"benchmark report missing/invalid: {error}"
                     item.update(status=status, reason=reason)
@@ -368,7 +406,7 @@ def finish(report, path):
 def main():
     parser = argparse.ArgumentParser(description="Run catalogued klog validation with strict execution accounting and failure artifacts")
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--suite", choices=["all", "unit", "cluster", "bench"], default="all")
+    parser.add_argument("--suite", choices=["all", "unit", "cluster", "bench", "resource"], default="all")
     parser.add_argument("--scenario", action="append")
     parser.add_argument("--case", help="case name glob; zero matches is not_run")
     parser.add_argument("--output", type=Path, help="new artifact directory; existing paths are refused")

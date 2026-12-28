@@ -294,6 +294,7 @@ impl Default for KLogJoinRetryConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KLogRuntimeConfig {
+    pub query: klog::state_store::KLogQueryLimits,
     pub disk: klog::capacity::KLogDiskPolicy,
     pub maintenance_interval_ms: u64,
     pub maintenance_max_batches: u64,
@@ -407,6 +408,7 @@ pub struct KLogNetworkConfigPatch {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KLogStorageConfigPatch {
+    pub query: Option<klog::state_store::KLogQueryLimits>,
     pub disk: Option<klog::capacity::KLogDiskPolicy>,
     pub maintenance_interval_ms: Option<u64>,
     pub maintenance_max_batches: Option<u64>,
@@ -630,6 +632,14 @@ impl KLogRuntimeConfig {
                 rpc_advertise_port: parse_env_u16(ENV_RPC_ADVERTISE_PORT)?,
             }),
             storage: Some(KLogStorageConfigPatch {
+                query: Some(klog::state_store::KLogQueryLimits {
+                    max_scan_rows: parse_env_u64("KLOG_QUERY_MAX_SCAN_ROWS")?.unwrap_or(10_000),
+                    max_scan_bytes: parse_env_u64("KLOG_QUERY_MAX_SCAN_BYTES")?
+                        .unwrap_or(32 * 1024 * 1024),
+                    max_response_bytes: parse_env_u64("KLOG_QUERY_MAX_RESPONSE_BYTES")?
+                        .unwrap_or(4 * 1024 * 1024),
+                    timeout_ms: parse_env_u64("KLOG_QUERY_TIMEOUT_MS")?.unwrap_or(1_000),
+                }),
                 disk: Some(klog::capacity::KLogDiskPolicy {
                     min_free_bytes: parse_env_u64("KLOG_DISK_MIN_FREE_BYTES")?
                         .unwrap_or(128 * 1024 * 1024),
@@ -754,6 +764,8 @@ impl KLogRuntimeConfig {
         if !(10..=60000).contains(&maintenance_interval_ms) {
             return Err("storage.maintenance_interval_ms must be in 10..=60000".into());
         }
+        let query = storage.query.unwrap_or_default();
+        query.validate()?;
         let maintenance_max_batches = storage.maintenance_max_batches.unwrap_or(8);
         if !(1..=64).contains(&maintenance_max_batches) {
             return Err("storage.maintenance_max_batches must be in 1..=64".into());
@@ -903,6 +915,7 @@ impl KLogRuntimeConfig {
             maintenance_interval_ms,
             maintenance_max_batches,
             maintenance_budget_ms,
+            query,
             cluster_name,
             cluster_id,
             auto_bootstrap,
@@ -1743,6 +1756,7 @@ id = "cluster_admin_conflict_id"
                 rpc_advertise_port: Some(23101),
             }),
             storage: Some(KLogStorageConfigPatch {
+                query: None,
                 disk: None,
                 maintenance_interval_ms: None,
                 maintenance_max_batches: None,

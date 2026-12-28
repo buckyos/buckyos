@@ -1,0 +1,545 @@
+{
+  "schema_version": 1,
+  "kind": "klog_state_store_resource_baseline",
+  "source_commit": "4e24a0cdc795572998ad5aa430c8a903e2c998ad",
+  "source_tree_dirty": true,
+  "source_sha256": {
+    "src/kernel/klog_daemon/src/bin/klog_bench/resource.rs": "25a29e5c92db8d4ef161f45bd3690cc7ca44902a94ac921f4825bef3015a5fe5",
+    "src/kernel/klog_daemon/tests/query_budget.rs": "c361d1a02a0f225a39c3ca47290da7d61fdd17f8082a8c7830e76fe0aced0fde",
+    "src/kernel/klog_daemon/tools/run_validation.py": "64d78316adf35d8b3b7a7ede520d33965838589f075bd0ad314b0c5d6e6810e8",
+    "src/kernel/klog/src/logs/rocksdb.rs": "3b442c7e995a9d0be26d868d85019f4276814f67bdfe9271a23aa92d4c388223",
+    "src/kernel/klog/src/state_store/query_budget.rs": "5a1b5f4bd508ab4686ee76a7b59d5be05dc3441cb72d777e5eeabff101b9005b",
+    "src/kernel/klog/src/state_store/rocksdb.rs": "6f383430c4504ee83db7c40986b0e5c55369483c1c1f14f5522f83aca9034dfa",
+    "src/kernel/klog/src/state_store/store.rs": "69fcfca7f9ab0a896c7746e7f76c3ed27588e66f0b1ab8ea7729970a5844de9f",
+    "src/kernel/klog/src/test/query_budget.rs": "c71c5d959564da66c5ba433df29991e4a3f037fd7a041e4347c9450cbee80ab4",
+    "src/kernel/klog/src/test/state_store_rocksdb.rs": "f3fa443d6d0eb66472ed6569bc638f0e50fc174c46354b9cf0d02d5dd77eec7d"
+  },
+  "scope": "Linux debug, sync-write BackupEngine, deterministic batch seed, warm caches, no Raft/network/dedup or outer SnapshotManager file publication; 100ms sampled directory/RSS peaks are lower bounds; VmHWM is the OS-reported process-lifetime peak",
+  "cases": [
+    {
+      "scenario": "resource-20000",
+      "raw_report": "src/target/klog-validation/query-resource-final/cases/resource-20000/resource-20000-6aab1584/benchmark.json",
+      "config": {
+        "entries": 20000,
+        "iterations": 5,
+        "meta_entries": 1000,
+        "payload_bytes": 1024,
+        "seed": 1
+      },
+      "build_profile": "debug",
+      "cpu_model": "model name\t: AMD Ryzen 7 5800X 8-Core Processor",
+      "memory_total": "MemTotal:       49326668 kB",
+      "query_limits": {
+        "max_response_bytes": 4194304,
+        "max_scan_bytes": 33554432,
+        "max_scan_rows": 10000,
+        "timeout_ms": 1000
+      },
+      "resources": {
+        "open": {
+          "directory_logical_peak_bytes": 84897,
+          "rss_peak_bytes": 21610496,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 106496
+        },
+        "query_level_sparse": {
+          "directory_logical_peak_bytes": 24062380,
+          "rss_peak_bytes": 48648192,
+          "sample_errors": 0,
+          "samples": 5,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 24080384
+        },
+        "query_page": {
+          "directory_logical_peak_bytes": 24062380,
+          "rss_peak_bytes": 48545792,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 24080384
+        },
+        "query_source_sparse": {
+          "directory_logical_peak_bytes": 24062380,
+          "rss_peak_bytes": 48640000,
+          "sample_errors": 0,
+          "samples": 6,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 24080384
+        },
+        "query_sparse": {
+          "directory_logical_peak_bytes": 24062380,
+          "rss_peak_bytes": 48562176,
+          "sample_errors": 0,
+          "samples": 3,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 24080384
+        },
+        "seed": {
+          "directory_logical_peak_bytes": 24062380,
+          "rss_peak_bytes": 48476160,
+          "sample_errors": 0,
+          "samples": 25,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 24080384
+        },
+        "snapshot_build": {
+          "directory_logical_peak_bytes": 47905722,
+          "rss_peak_bytes": 76296192,
+          "sample_errors": 0,
+          "samples": 13,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 47931392
+        },
+        "snapshot_restore": {
+          "directory_logical_peak_bytes": 95668347,
+          "rss_peak_bytes": 147214336,
+          "sample_errors": 0,
+          "samples": 16,
+          "snapshot_work_logical_peak_bytes": 47795009,
+          "unique_allocated_peak_bytes": 95756288
+        },
+        "verify_restore": {
+          "directory_logical_peak_bytes": 47873702,
+          "rss_peak_bytes": 90075136,
+          "sample_errors": 0,
+          "samples": 18,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 47915008
+        }
+      },
+      "queries": {
+        "query_page": {
+          "latency_ms": {
+            "avg_ms": 3.2614,
+            "count": 5,
+            "max_ms": 3.356,
+            "p50_ms": 3.327,
+            "p95_ms": 3.356,
+            "p99_ms": 3.356
+          },
+          "errors": [],
+          "usage_max": {
+            "scanned_rows": 100,
+            "scanned_bytes": 109500,
+            "response_item_bytes": 116219
+          }
+        },
+        "query_sparse": {
+          "latency_ms": {
+            "avg_ms": 25.6172,
+            "count": 5,
+            "max_ms": 26.759,
+            "p50_ms": 26.623,
+            "p95_ms": 26.759,
+            "p99_ms": 26.759
+          },
+          "errors": [
+            "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size"
+          ],
+          "usage_max": {
+            "scanned_rows": 10000,
+            "scanned_bytes": 10950000,
+            "response_item_bytes": 0
+          }
+        },
+        "query_source_sparse": {
+          "latency_ms": {
+            "avg_ms": 67.6772,
+            "count": 5,
+            "max_ms": 74.356,
+            "p50_ms": 65.535,
+            "p95_ms": 74.356,
+            "p99_ms": 74.356
+          },
+          "errors": [
+            "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size"
+          ],
+          "usage_max": {
+            "scanned_rows": 10000,
+            "scanned_bytes": 11060000,
+            "response_item_bytes": 0
+          }
+        },
+        "query_level_sparse": {
+          "latency_ms": {
+            "avg_ms": 59.6394,
+            "count": 5,
+            "max_ms": 61.687,
+            "p50_ms": 59.391,
+            "p95_ms": 61.687,
+            "p99_ms": 61.687
+          },
+          "errors": [
+            "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size"
+          ],
+          "usage_max": {
+            "scanned_rows": 10000,
+            "scanned_bytes": 10950000,
+            "response_item_bytes": 0
+          }
+        }
+      },
+      "snapshot_bytes": 23855732,
+      "snapshot_build_ms": 1163,
+      "snapshot_restore_ms": 1388,
+      "process_vm_hwm_bytes": 157847552,
+      "seed_ms": 2317,
+      "elapsed_ms": 7321,
+      "verified_logs": 20000,
+      "verified_meta": 1000,
+      "restored_next_log_id": 20001
+    },
+    {
+      "scenario": "resource-100000",
+      "raw_report": "src/target/klog-validation/query-resource-final/cases/resource-100000/resource-100000-0548fbb9/benchmark.json",
+      "config": {
+        "entries": 100000,
+        "iterations": 5,
+        "meta_entries": 1000,
+        "payload_bytes": 1024,
+        "seed": 1
+      },
+      "build_profile": "debug",
+      "cpu_model": "model name\t: AMD Ryzen 7 5800X 8-Core Processor",
+      "memory_total": "MemTotal:       49326668 kB",
+      "query_limits": {
+        "max_response_bytes": 4194304,
+        "max_scan_bytes": 33554432,
+        "max_scan_rows": 10000,
+        "timeout_ms": 1000
+      },
+      "resources": {
+        "open": {
+          "directory_logical_peak_bytes": 84905,
+          "rss_peak_bytes": 21536768,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 106496
+        },
+        "query_level_sparse": {
+          "directory_logical_peak_bytes": 114983398,
+          "rss_peak_bytes": 109408256,
+          "sample_errors": 0,
+          "samples": 9,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 115019776
+        },
+        "query_page": {
+          "directory_logical_peak_bytes": 114983398,
+          "rss_peak_bytes": 109154304,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 115019776
+        },
+        "query_source_sparse": {
+          "directory_logical_peak_bytes": 114983398,
+          "rss_peak_bytes": 109268992,
+          "sample_errors": 0,
+          "samples": 9,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 115019776
+        },
+        "query_sparse": {
+          "directory_logical_peak_bytes": 114983398,
+          "rss_peak_bytes": 109170688,
+          "sample_errors": 0,
+          "samples": 4,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 115019776
+        },
+        "seed": {
+          "directory_logical_peak_bytes": 140761078,
+          "rss_peak_bytes": 108933120,
+          "sample_errors": 0,
+          "samples": 86,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 140800000
+        },
+        "snapshot_build": {
+          "directory_logical_peak_bytes": 264387998,
+          "rss_peak_bytes": 384483328,
+          "sample_errors": 0,
+          "samples": 52,
+          "snapshot_work_logical_peak_bytes": 102442912,
+          "unique_allocated_peak_bytes": 264433664
+        },
+        "snapshot_restore": {
+          "directory_logical_peak_bytes": 459310682,
+          "rss_peak_bytes": 547811328,
+          "sample_errors": 0,
+          "samples": 67,
+          "snapshot_work_logical_peak_bytes": 229552326,
+          "unique_allocated_peak_bytes": 459448320
+        },
+        "verify_restore": {
+          "directory_logical_peak_bytes": 229758720,
+          "rss_peak_bytes": 230785024,
+          "sample_errors": 0,
+          "samples": 71,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 229818368
+        }
+      },
+      "queries": {
+        "query_page": {
+          "latency_ms": {
+            "avg_ms": 3.7725999999999997,
+            "count": 5,
+            "max_ms": 4.162,
+            "p50_ms": 3.711,
+            "p95_ms": 4.162,
+            "p99_ms": 4.162
+          },
+          "errors": [],
+          "usage_max": {
+            "scanned_rows": 100,
+            "scanned_bytes": 109500,
+            "response_item_bytes": 116219
+          }
+        },
+        "query_sparse": {
+          "latency_ms": {
+            "avg_ms": 37.639,
+            "count": 5,
+            "max_ms": 54.28,
+            "p50_ms": 34.815,
+            "p95_ms": 54.28,
+            "p99_ms": 54.28
+          },
+          "errors": [
+            "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size"
+          ],
+          "usage_max": {
+            "scanned_rows": 10000,
+            "scanned_bytes": 10950000,
+            "response_item_bytes": 0
+          }
+        },
+        "query_source_sparse": {
+          "latency_ms": {
+            "avg_ms": 144.88039999999998,
+            "count": 5,
+            "max_ms": 145.216,
+            "p50_ms": 145.216,
+            "p95_ms": 145.216,
+            "p99_ms": 145.216
+          },
+          "errors": [
+            "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size"
+          ],
+          "usage_max": {
+            "scanned_rows": 10000,
+            "scanned_bytes": 11060000,
+            "response_item_bytes": 0
+          }
+        },
+        "query_level_sparse": {
+          "latency_ms": {
+            "avg_ms": 138.88279999999997,
+            "count": 5,
+            "max_ms": 148.316,
+            "p50_ms": 139.263,
+            "p95_ms": 148.316,
+            "p99_ms": 148.316
+          },
+          "errors": [
+            "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size"
+          ],
+          "usage_max": {
+            "scanned_rows": 10000,
+            "scanned_bytes": 10950000,
+            "response_item_bytes": 0
+          }
+        }
+      },
+      "snapshot_bytes": 114734847,
+      "snapshot_build_ms": 5007,
+      "snapshot_restore_ms": 6475,
+      "process_vm_hwm_bytes": 570527744,
+      "seed_ms": 8155,
+      "elapsed_ms": 28594,
+      "verified_logs": 100000,
+      "verified_meta": 1000,
+      "restored_next_log_id": 100001
+    },
+    {
+      "scenario": "resource-500000",
+      "raw_report": "src/target/klog-validation/query-resource-final/cases/resource-500000/resource-500000-4b010625/benchmark.json",
+      "config": {
+        "entries": 500000,
+        "iterations": 5,
+        "meta_entries": 1000,
+        "payload_bytes": 1024,
+        "seed": 1
+      },
+      "build_profile": "debug",
+      "cpu_model": "model name\t: AMD Ryzen 7 5800X 8-Core Processor",
+      "memory_total": "MemTotal:       49326668 kB",
+      "query_limits": {
+        "max_response_bytes": 4194304,
+        "max_scan_bytes": 33554432,
+        "max_scan_rows": 10000,
+        "timeout_ms": 1000
+      },
+      "resources": {
+        "open": {
+          "directory_logical_peak_bytes": 84905,
+          "rss_peak_bytes": 21524480,
+          "sample_errors": 0,
+          "samples": 2,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 106496
+        },
+        "query_level_sparse": {
+          "directory_logical_peak_bytes": 569435812,
+          "rss_peak_bytes": 113451008,
+          "sample_errors": 0,
+          "samples": 9,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 569548800
+        },
+        "query_page": {
+          "directory_logical_peak_bytes": 569435812,
+          "rss_peak_bytes": 113344512,
+          "sample_errors": 0,
+          "samples": 3,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 569548800
+        },
+        "query_source_sparse": {
+          "directory_logical_peak_bytes": 569435812,
+          "rss_peak_bytes": 113438720,
+          "sample_errors": 0,
+          "samples": 10,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 569548800
+        },
+        "query_sparse": {
+          "directory_logical_peak_bytes": 569435812,
+          "rss_peak_bytes": 113360896,
+          "sample_errors": 0,
+          "samples": 3,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 569548800
+        },
+        "seed": {
+          "directory_logical_peak_bytes": 615113598,
+          "rss_peak_bytes": 113324032,
+          "sample_errors": 0,
+          "samples": 377,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 615227392
+        },
+        "snapshot_build": {
+          "directory_logical_peak_bytes": 1154942339,
+          "rss_peak_bytes": 1786667008,
+          "sample_errors": 0,
+          "samples": 230,
+          "snapshot_work_logical_peak_bytes": 569130238,
+          "unique_allocated_peak_bytes": 1155100672
+        },
+        "snapshot_restore": {
+          "directory_logical_peak_bytes": 2277495650,
+          "rss_peak_bytes": 2422767616,
+          "sample_errors": 0,
+          "samples": 317,
+          "snapshot_work_logical_peak_bytes": 1138358909,
+          "unique_allocated_peak_bytes": 2277834752
+        },
+        "verify_restore": {
+          "directory_logical_peak_bytes": 1139137105,
+          "rss_peak_bytes": 730738688,
+          "sample_errors": 0,
+          "samples": 342,
+          "snapshot_work_logical_peak_bytes": 0,
+          "unique_allocated_peak_bytes": 1139269632
+        }
+      },
+      "queries": {
+        "query_page": {
+          "latency_ms": {
+            "avg_ms": 3.4124,
+            "count": 5,
+            "max_ms": 3.692,
+            "p50_ms": 3.455,
+            "p95_ms": 3.692,
+            "p99_ms": 3.692
+          },
+          "errors": [],
+          "usage_max": {
+            "scanned_rows": 100,
+            "scanned_bytes": 109500,
+            "response_item_bytes": 116219
+          }
+        },
+        "query_sparse": {
+          "latency_ms": {
+            "avg_ms": 36.980599999999995,
+            "count": 5,
+            "max_ms": 53.175,
+            "p50_ms": 34.815,
+            "p95_ms": 53.175,
+            "p99_ms": 53.175
+          },
+          "errors": [
+            "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size"
+          ],
+          "usage_max": {
+            "scanned_rows": 10000,
+            "scanned_bytes": 10950000,
+            "response_item_bytes": 0
+          }
+        },
+        "query_source_sparse": {
+          "latency_ms": {
+            "avg_ms": 148.657,
+            "count": 5,
+            "max_ms": 149.273,
+            "p50_ms": 149.273,
+            "p95_ms": 149.273,
+            "p99_ms": 149.273
+          },
+          "errors": [
+            "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size"
+          ],
+          "usage_max": {
+            "scanned_rows": 10000,
+            "scanned_bytes": 11060000,
+            "response_item_bytes": 0
+          }
+        },
+        "query_level_sparse": {
+          "latency_ms": {
+            "avg_ms": 138.68079999999998,
+            "count": 5,
+            "max_ms": 140.341,
+            "p50_ms": 139.263,
+            "p95_ms": 140.341,
+            "p99_ms": 140.341
+          },
+          "errors": [
+            "Query budget exceeded: resource=scan_rows, limit=10000; narrow the range or reduce the page size"
+          ],
+          "usage_max": {
+            "scanned_rows": 10000,
+            "scanned_bytes": 10950000,
+            "response_item_bytes": 0
+          }
+        }
+      },
+      "snapshot_bytes": 569132496,
+      "snapshot_build_ms": 22941,
+      "snapshot_restore_ms": 31601,
+      "process_vm_hwm_bytes": 2423668736,
+      "seed_ms": 36121,
+      "elapsed_ms": 128099,
+      "verified_logs": 500000,
+      "verified_meta": 1000,
+      "restored_next_log_id": 500001
+    }
+  ]
+}

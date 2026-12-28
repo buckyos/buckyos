@@ -1,3 +1,5 @@
+#[path = "klog_bench/resource.rs"]
+mod resource;
 #[path = "klog_bench/stats.rs"]
 mod stats;
 use stats::{LatencyHistogram, LatencySummary, MERGED_APPEND_SAMPLES, WORKER_APPEND_SAMPLES};
@@ -575,6 +577,9 @@ const HELP: &str = r#"klog_bench: local stress benchmark for klog_daemon
 
 Usage:
   cargo run -p klog_daemon --bin klog_bench -- [options]
+  cargo run -p klog_daemon --bin klog_bench -- resource --work-dir NEW_DIRECTORY --report-json FILE
+    [--entries 100000 --meta-entries 1000 --payload-bytes 1024 --seed 1 --iterations 5]
+    Linux state-store resource baseline; preserves its work directory.
 
 Options:
   --config <PATH>            Load benchmark config from TOML file
@@ -612,7 +617,11 @@ async fn main() {
 }
 
 async fn run_main() -> Result<(), String> {
-    let cfg = parse_args(std::env::args().skip(1).collect())?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "resource") {
+        return resource::run(args.into_iter().skip(1).collect()).await;
+    }
+    let cfg = parse_args(args)?;
     cfg.validate()?;
 
     let daemon_bin = resolve_daemon_bin(cfg.daemon_bin.clone())?;
