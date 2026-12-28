@@ -590,6 +590,8 @@ mod tests {
         KLogRuntimeConfig {
             disk: Default::default(),
             maintenance_interval_ms: 1000,
+            maintenance_max_batches: 8,
+            maintenance_budget_ms: 250,
             security: klog::auth::KLogSecurityConfig {
                 replay: Default::default(),
                 local_did: "did:dev:test".into(),

@@ -207,7 +207,10 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         raft.clone(),
         state_store_manager.clone(),
         disk,
+        health.maintenance(),
         cfg.maintenance_interval_ms,
+        cfg.maintenance_max_batches,
+        cfg.maintenance_budget_ms,
     );
     let network_server = KNetworkServer::new(cfg.listen_addr.clone(), raft.clone())
         .with_inter_node_addr(cfg.inter_node_listen_addr.clone())

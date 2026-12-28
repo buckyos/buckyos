@@ -333,3 +333,98 @@ async fn capacity_late_preallocated_ids_never_reappear_behind_retention() -> any
     assert_eq!(m.load_state_machine_meta().await?.unwrap(), state);
     Ok(())
 }
+
+#[tokio::test]
+async fn capacity_large_backlog_sampling_is_read_only_and_survives_restart() -> anyhow::Result<()> {
+    for disk in [false, true] {
+        let root = unique_test_path("capacity_backlog");
+        let store: Box<dyn KLogStateStore> = if disk {
+            Box::new(RocksDbStateStore::open(&root).map_err(anyhow::Error::msg)?)
+        } else {
+            Box::new(MemoryStateStore::new())
+        };
+        let mut m = KLogStateStoreManager::new(Arc::new(store)).await?;
+        let count = MAINTENANCE_BATCH_SIZE * 32 + 17;
+        fill(&m, count).await?;
+        let last_id = m
+            .load_state_machine_meta()
+            .await?
+            .unwrap()
+            .maintenance
+            .last_log_id;
+        let boundary = 100 + REQUEST_DEDUP_WINDOW_MS;
+        assert_eq!(
+            m.capacity_state(boundary).await?.expired_requests_sampled,
+            0
+        );
+        let before = m.load_state_machine_meta().await?.unwrap();
+        let report = m.capacity_state(boundary + 1).await?;
+        assert_eq!(report.expired_requests_sampled, MAINTENANCE_BATCH_SIZE);
+        assert!(report.expired_requests_has_more);
+        assert_eq!(report.dedup_clock_ms, 100);
+        assert_eq!(report.evaluated_at_ms, boundary + 1);
+        assert_eq!(m.load_state_machine_meta().await?.unwrap(), before);
+        assert_eq!(m.capacity_state(0).await?.expired_requests_sampled, 0);
+        apply(
+            &m,
+            KLogRequest::AdvanceRetention {
+                through: last_id,
+                expected_target: 0,
+            },
+        )
+        .await?;
+        for batch in 1..=33 {
+            apply(&m, maintain(boundary + 1)).await?;
+            if batch == 16 {
+                if disk {
+                    drop(m);
+                    m = KLogStateStoreManager::new(Arc::new(Box::new(
+                        RocksDbStateStore::open(&root).map_err(anyhow::Error::msg)?,
+                    )))
+                    .await?;
+                } else {
+                    let snapshot = m.build_state_snapshot().await?;
+                    let fresh =
+                        KLogStateStoreManager::new(Arc::new(Box::new(MemoryStateStore::new())))
+                            .await?;
+                    fresh
+                        .install_state_snapshot(snapshot.1, Some(snapshot.0))
+                        .await?;
+                    m = fresh;
+                }
+            }
+            let report = m.capacity_state(0).await?;
+            let removed = (batch * MAINTENANCE_BATCH_SIZE).min(count);
+            assert_eq!(report.evaluated_at_ms, boundary + 1);
+            assert_eq!(report.retention.dedup_removed, removed as u64);
+            assert_eq!(report.retention.logs_removed, removed as u64);
+            assert_eq!(
+                report.expired_requests_sampled,
+                (count - removed).min(MAINTENANCE_BATCH_SIZE)
+            );
+            assert_eq!(
+                report.expired_requests_has_more,
+                count - removed > MAINTENANCE_BATCH_SIZE
+            );
+            assert_eq!(report.retention_pending, removed < count);
+            assert_eq!(
+                report.last_applied,
+                m.load_state_machine_meta()
+                    .await?
+                    .unwrap()
+                    .last_applied_log_id
+            );
+        }
+        assert!(!m.maintenance_needed(boundary + 1).await?);
+        assert!(m.query_entries(KLogQuery::default()).await?.is_empty());
+        assert_eq!(
+            m.capacity_state(0).await?.retention.retained_through,
+            last_id
+        );
+        drop(m);
+        if disk {
+            std::fs::remove_dir_all(root)?;
+        }
+    }
+    Ok(())
+}

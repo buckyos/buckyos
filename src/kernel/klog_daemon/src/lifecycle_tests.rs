@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 struct FailingMachine {
     inner: KLogStateMachine,
     fail: Arc<AtomicBool>,
+    apply_delay_ms: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl RaftStateMachine<KTypeConfig> for FailingMachine {
@@ -28,6 +29,10 @@ impl RaftStateMachine<KTypeConfig> for FailingMachine {
         I: IntoIterator<Item = Entry<KTypeConfig>> + Send,
         I::IntoIter: Send,
     {
+        let delay = self.apply_delay_ms.load(Ordering::Acquire);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
         if self.fail.load(Ordering::Acquire) {
             return Err(openraft::StorageError::IO {
                 source: openraft::StorageIOError::write(&std::io::Error::other(
@@ -62,6 +67,7 @@ struct Fixture {
     health: Arc<KLogHealth>,
     manager: Arc<KLogStateStoreManager>,
     fail: Arc<AtomicBool>,
+    apply_delay_ms: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Fixture {
@@ -80,6 +86,7 @@ impl Fixture {
             .unwrap(),
         );
         let fail = Arc::new(AtomicBool::new(false));
+        let apply_delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let machine = FailingMachine {
             inner: KLogStateMachine::new(
                 manager.clone(),
@@ -88,6 +95,7 @@ impl Fixture {
             .await
             .unwrap(),
             fail: fail.clone(),
+            apply_delay_ms: apply_delay_ms.clone(),
         };
         let raft = Arc::new(
             openraft::Raft::new(
@@ -149,6 +157,7 @@ impl Fixture {
             health,
             manager,
             fail,
+            apply_delay_ms,
         }
     }
 
@@ -407,4 +416,141 @@ async fn maintenance_task_failure_stops_the_daemon() {
     assert!(result.contains("injected maintenance failure"), "{result}");
     assert!(fixture.health.report().draining);
     assert!(!fixture.health.report().live);
+}
+
+#[tokio::test]
+async fn capacity_round_limits_slow_apply_idle_and_storage_failure() {
+    let fixture = Fixture::new().await;
+    let append = |id| KLogRequest::AppendLog {
+        item: klog::KLogEntry {
+            id,
+            timestamp: 1,
+            node_id: 1,
+            message: format!("budget-{id}"),
+            request_id: None,
+            level: Default::default(),
+            source: None,
+            attrs: Default::default(),
+        },
+        idempotency: None,
+        accepted_at_ms: 1,
+    };
+    for id in 1..=800 {
+        fixture.raft.client_write(append(id)).await.unwrap();
+    }
+    fixture
+        .raft
+        .client_write(KLogRequest::AdvanceRetention {
+            through: 800,
+            expected_target: 0,
+        })
+        .await
+        .unwrap();
+    let monitor = fixture.health.maintenance();
+    crate::maintenance::run_round(
+        &fixture.raft,
+        &fixture.manager,
+        &monitor,
+        2,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(monitor.report().last_round_batches, 2);
+    assert_eq!(
+        monitor.report().last_round_stop.as_deref(),
+        Some("batch_limit")
+    );
+    assert_eq!(
+        fixture
+            .manager
+            .capacity_state(1)
+            .await
+            .unwrap()
+            .retention
+            .logs_removed,
+        256
+    );
+
+    fixture.apply_delay_ms.store(100, Ordering::Release);
+    crate::maintenance::run_round(
+        &fixture.raft,
+        &fixture.manager,
+        &monitor,
+        8,
+        Duration::from_millis(50),
+    )
+    .await
+    .unwrap();
+    assert_eq!(monitor.report().last_round_batches, 1);
+    assert_eq!(
+        monitor.report().last_round_stop.as_deref(),
+        Some("time_budget")
+    );
+    assert!(monitor.report().last_round_elapsed_ms.unwrap() >= 100);
+    fixture.apply_delay_ms.store(0, Ordering::Release);
+    crate::maintenance::run_round(
+        &fixture.raft,
+        &fixture.manager,
+        &monitor,
+        8,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(monitor.report().last_round_batches, 4);
+    assert_eq!(monitor.report().last_round_stop.as_deref(), Some("idle"));
+    assert_eq!(monitor.report().batches_committed, 7);
+    let state = fixture.manager.capacity_state(1).await.unwrap();
+    assert!(!state.retention_pending);
+    assert_eq!(state.retention.logs_removed, 800);
+    let last_applied = state.last_applied;
+    crate::maintenance::run_round(
+        &fixture.raft,
+        &fixture.manager,
+        &monitor,
+        8,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fixture
+            .manager
+            .capacity_state(1)
+            .await
+            .unwrap()
+            .last_applied,
+        last_applied
+    );
+    assert_eq!(monitor.report().last_round_batches, 0);
+
+    fixture.raft.client_write(append(801)).await.unwrap();
+    fixture
+        .raft
+        .client_write(KLogRequest::AdvanceRetention {
+            through: 801,
+            expected_target: 800,
+        })
+        .await
+        .unwrap();
+    fixture.fail.store(true, Ordering::Release);
+    crate::maintenance::run_round(
+        &fixture.raft,
+        &fixture.manager,
+        &monitor,
+        8,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        monitor.report().last_round_stop.as_deref(),
+        Some("write_error")
+    );
+    assert_eq!(monitor.report().write_failures, 1);
+    assert_eq!(monitor.report().batches_committed, 7);
+    assert!(monitor.report().last_error.is_some());
+    assert!(monitor.report().in_flight_ms.is_none());
+    fixture.raft.shutdown().await.unwrap();
 }

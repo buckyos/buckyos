@@ -134,6 +134,29 @@ async fn retention_resumes_after_leader_loss_and_reports_removed_ranges() -> Res
     assert_eq!(pending.retained_through, 0);
     assert_eq!(pending.retention_target, last);
     nodes[leader_index].stop().await;
+    let other = nodes
+        .iter()
+        .position(|node| node.node_id != leader)
+        .unwrap();
+    nodes[other].stop().await;
+    let observer = nodes
+        .iter()
+        .enumerate()
+        .find(|(i, _)| *i != leader_index && *i != other)
+        .unwrap()
+        .1;
+    let report = capacity(observer).await?;
+    assert_eq!(report.node_id, observer.node_id);
+    assert!(report.maintenance.enabled);
+    let ready = reqwest::Client::new()
+        .get(format!(
+            "http://127.0.0.1:{}{READY_PATH}",
+            observer.admin_port
+        ))
+        .send_signed()
+        .await
+        .map_err(string)?;
+    assert_eq!(ready.status().as_u16(), 503);
     for node in nodes.iter_mut().filter(|node| node.node_id != leader) {
         configure(node, false, 10)?;
         restart_node(node).await?;
@@ -321,5 +344,122 @@ async fn low_disk_blocks_growth_but_keeps_replication_reads_and_retention() -> R
     for node in &mut nodes {
         node.stop().await;
     }
+    Ok(())
+}
+
+async fn capacity(node: &TestNode) -> Result<klog::capacity::KLogCapacityReport, String> {
+    reqwest::Client::new()
+        .get(format!(
+            "http://127.0.0.1:{}{}",
+            node.admin_port,
+            klog::capacity::CAPACITY_PATH
+        ))
+        .send_signed()
+        .await
+        .map_err(string)?
+        .error_for_status()
+        .map_err(string)?
+        .json()
+        .await
+        .map_err(string)
+}
+
+#[tokio::test]
+async fn capacity_catches_up_multiple_batches_and_obeys_round_pause() -> Result<(), String> {
+    if !can_bind_localhost() {
+        return Ok(());
+    }
+    let port = choose_unique_ports(1)?[0];
+    let cluster = format!("capacity_budget_{port}");
+    let mut node = spawn_node(1, port, &cluster, true, &[], "voter").await?;
+    configure(&node, false, 2000)?;
+    let mut config: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&node.config_path).map_err(string)?)
+            .map_err(string)?;
+    config["storage"]
+        .as_table_mut()
+        .unwrap()
+        .insert("maintenance_max_batches".into(), 8.into());
+    config["storage"]
+        .as_table_mut()
+        .unwrap()
+        .insert("maintenance_budget_ms".into(), 1000.into());
+    std::fs::write(&node.config_path, toml::to_string(&config).map_err(string)?).map_err(string)?;
+    restart_node(&mut node).await?;
+    wait_single_node_leader(port, 1, Duration::from_secs(20)).await?;
+    let rpc = client(&node);
+    let started = Instant::now();
+    let mut last = 0;
+    for id in 1..=1537 {
+        last = rpc.append_log(append(id)).await.map_err(string)?.id;
+    }
+    let write_elapsed = started.elapsed();
+    assert_eq!(advance(&node, last, 0).await?.status().as_u16(), 200);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(15);
+    let limited = loop {
+        let report = capacity(&node).await?;
+        if report.maintenance.last_round_stop.as_deref() == Some("batch_limit")
+            && report.maintenance.last_round_batches == 8
+        {
+            break report;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Missing bounded catch-up round: {report:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(limited.state.retention.logs_removed, 1024);
+    assert!(limited.state.retention_pending);
+    assert_eq!(limited.maintenance.max_batches, 8);
+    assert_eq!(limited.maintenance.interval_ms, 2000);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(capacity(&node).await?.state.retention.logs_removed, 1024);
+    let completed = wait_retained(&node, last).await?;
+    assert_eq!(completed.logs_removed, 1537);
+    let report = capacity(&node).await?;
+    assert!(!report.state.retention_pending);
+    assert_eq!(report.maintenance.batches_committed, 13);
+    assert_eq!(report.maintenance.write_failures, 0);
+    assert_eq!(report.state.expired_requests_sampled, 0);
+    eprintln!(
+        "capacity_smoke: logs=1537 write_ms={} retention_ms={} batches={}",
+        write_elapsed.as_millis(),
+        started.elapsed().as_millis(),
+        report.maintenance.batches_committed
+    );
+    for principal in [33, 34, 1001] {
+        let signer = security::signer(&cluster, 1, principal);
+        let forbidden = send_request(
+            reqwest::Client::new().get(format!(
+                "http://127.0.0.1:{}{}",
+                node.admin_port,
+                klog::capacity::CAPACITY_PATH
+            )),
+            Some(&signer),
+            Some(1),
+        )
+        .await
+        .map_err(string)?;
+        assert_eq!(forbidden.status().as_u16(), 403);
+    }
+    let unauthenticated = reqwest::Client::new()
+        .get(format!(
+            "http://127.0.0.1:{}{}",
+            node.admin_port,
+            klog::capacity::CAPACITY_PATH
+        ))
+        .send()
+        .await
+        .map_err(string)?;
+    assert_eq!(unauthenticated.status().as_u16(), 401);
+    node.stop().await;
+    restart_node(&mut node).await?;
+    wait_single_node_leader(port, 1, Duration::from_secs(20)).await?;
+    let report = capacity(&node).await?;
+    assert_eq!(report.maintenance.batches_committed, 0);
+    assert_eq!(report.state.retention.logs_removed, 1537);
+    node.stop().await;
     Ok(())
 }

@@ -147,6 +147,112 @@ impl KLogDiskGuard {
     }
 }
 
+pub const CAPACITY_PATH: &str = "/klog/admin/capacity";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KLogCapacityReport {
+    pub node_id: crate::KNodeId,
+    pub current_leader: Option<crate::KNodeId>,
+    pub state: KLogCapacityState,
+    pub disk: KLogDiskReport,
+    pub maintenance: KLogMaintenanceReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KLogCapacityState {
+    pub last_applied: Option<crate::KLogId>,
+    pub evaluated_at_ms: u64,
+    pub dedup_clock_ms: u64,
+    pub retention: crate::state_store::KLogMaintenanceState,
+    pub retention_pending: bool,
+    pub expired_requests_sampled: usize,
+    pub expired_requests_has_more: bool,
+    pub sample_limit: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KLogMaintenanceReport {
+    pub enabled: bool,
+    pub interval_ms: u64,
+    pub max_batches: u64,
+    pub budget_ms: u64,
+    pub rounds: u64,
+    pub batches_committed: u64,
+    pub write_failures: u64,
+    pub slow_batches: u64,
+    pub last_round_batches: u64,
+    pub last_round_elapsed_ms: Option<u64>,
+    pub last_round_stop: Option<String>,
+    pub last_error: Option<String>,
+    pub in_flight_ms: Option<u64>,
+    pub last_success_age_ms: Option<u64>,
+}
+
+#[derive(Default)]
+struct MaintenanceSample {
+    report: KLogMaintenanceReport,
+    in_flight: Option<Instant>,
+    last_success: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct KLogMaintenanceMonitor {
+    sample: Mutex<MaintenanceSample>,
+}
+
+impl KLogMaintenanceMonitor {
+    pub fn configure(&self, interval_ms: u64, max_batches: u64, budget_ms: u64) {
+        let mut sample = self.sample.lock().unwrap();
+        sample.report.enabled = true;
+        sample.report.interval_ms = interval_ms;
+        sample.report.max_batches = max_batches;
+        sample.report.budget_ms = budget_ms;
+    }
+
+    pub fn start_round(&self) {
+        let mut sample = self.sample.lock().unwrap();
+        sample.report.rounds = sample.report.rounds.saturating_add(1);
+    }
+
+    pub fn start_batch(&self) {
+        self.sample.lock().unwrap().in_flight = Some(Instant::now());
+    }
+
+    pub fn slow_batch(&self) {
+        let mut sample = self.sample.lock().unwrap();
+        sample.report.slow_batches = sample.report.slow_batches.saturating_add(1);
+    }
+
+    pub fn finish_batch(&self, error: Option<String>) {
+        let mut sample = self.sample.lock().unwrap();
+        sample.in_flight = None;
+        if error.is_some() {
+            sample.report.write_failures = sample.report.write_failures.saturating_add(1);
+        } else {
+            sample.report.batches_committed = sample.report.batches_committed.saturating_add(1);
+            sample.last_success = Some(Instant::now());
+        }
+        sample.report.last_error = error;
+    }
+
+    pub fn finish_round(&self, batches: u64, elapsed: Duration, stop: &str) {
+        let mut sample = self.sample.lock().unwrap();
+        sample.report.last_round_batches = batches;
+        sample.report.last_round_elapsed_ms = Some(elapsed.as_millis() as u64);
+        sample.report.last_round_stop = Some(stop.into());
+    }
+
+    pub fn report(&self) -> KLogMaintenanceReport {
+        let sample = self.sample.lock().unwrap();
+        let mut report = sample.report.clone();
+        report.in_flight_ms = sample.in_flight.map(|at| at.elapsed().as_millis() as u64);
+        report.last_success_age_ms = sample
+            .last_success
+            .map(|at| at.elapsed().as_millis() as u64);
+        report
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

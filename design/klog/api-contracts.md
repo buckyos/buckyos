@@ -42,6 +42,10 @@ Rust 客户端提供 `prepare_append`：在第一次发送前生成并保留 req
 
 正式文档中 klog 仍是未随系统安装的模块；未新增系统 SDK、前端或管理手册入口。
 
+## 容量诊断
+
+admin 签名的 GET /klog/admin/capacity 返回本节点已应用的水位、累计删除计数和有界过期采样，以及本地磁盘与维护任务运行统计。沿用 admin 的 loopback 限制，不经过 Leader 屏障，不转发；不是集群一致性或读取就绪证明。过期采样最多 128 项，has_more 指示是否截断，不能解释为全量条数。字段与统计生命周期见 [容量治理](capacity.md)。此接口与新增 health 运行字段不改变格式 4 的持久结构或 Raft 命令。
+
 ## 日志保留范围
 
 日志查询响应增加 retained_through，表示实际已经清除的 ID 前缀。显式 start_id/end_id 落入该范围时返回 410 LOG_TRIMMED、retryable=false；客户端需从消费者的恢复点或保留范围之外重新查询，不能把它当成空页。无显式下界的查询返回现存日志与水位。数据与水位在同一 mutation 锁下读取。

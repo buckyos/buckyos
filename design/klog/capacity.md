@@ -36,9 +36,13 @@ No-compat，仅限未发布 klog：格式 3 及更旧实验库明确拒绝，不
 
 ## 7. 扩展与运行规则
 
-Leader 按 storage.maintenance_interval_ms 检查是否有过期去重记录或未完成 retention，仅有工作时提交一批 Maintain；默认 1000 ms，范围 10..=60000 ms，可按实测产生速率调节，每批上限仍为 128。副本不自主删除。维护任务接受正常关闭，意外退出由 daemon 监督；失去多数派不把清理视为成功，待恢复后继续。
+Leader 在每轮连续检查并提交 Maintain，仅在有过期去重记录或未完成 retention 时写入。每轮受 storage.maintenance_max_batches（默认 8，范围 1..=64）和 storage.maintenance_budget_ms（默认 250 ms，范围 10..=1000 ms）双重限制，每批上限仍为 128；每轮结束后至少等待 maintenance_interval_ms（默认 1000 ms，范围 10..=60000 ms），不补发错过的轮次。下一批提交前复核 Leader 与 term，预算耗尽、角色变化或写入失败则结束本轮。每批后让出任务调度机会。
 
-[storage.disk] 配置 min_free_bytes（默认 128 MiB）和 resume_free_bytes（默认 256 MiB），后者必须大于前者且前者非零。以 fs2 查询数据目录所在文件系统，启动时采样，随后每秒在阻塞任务中刷新。低于最小值拒绝增长型业务写入，达到恢复值才解除；检测错误、无样本或样本超过五秒按不可写处理。未接入磁盘目录的库测试使用无检测模式，真实 daemon 必须配置有效默认策略。
+时间预算限制继续发起批次，不中断已提交的 Raft 写入，也不承诺一个批次的最大耗时。提交超过两秒记录慢请求后仍等待同一个 future，结果未明时不叠加维护请求。此时磁盘采样继续独立轮询。每个 daemon 最多有一个维护提案等待完成；切主时旧 Leader 的未决提案仍由 Raft 解决，不承诺集群里只有一个未决提案。维护任务接受正常关闭，意外退出由 daemon 监督；失去多数派不把清理视为成功，待恢复后继续。
+
+默认每轮最多处理 1024 个去重项和 1024 条日志，这只是上限；实际吞吐取决于复制、同步持久化、预算以及轮间休息。副本不自主删除，也不改变复制命令和应用时的确定性批量上限。
+
+[storage.disk] 配置 min_free_bytes（默认 128 MiB）和 resume_free_bytes（默认 256 MiB），后者必须大于前者且前者非零。以 fs2 查询数据目录所在文件系统，启动时采样，随后每秒在阻塞任务中刷新，与维护提案等待分开轮询。低于最小值拒绝增长型业务写入，达到恢复值才解除；检测错误、无样本或样本超过五秒按不可写处理。未接入磁盘目录的库测试使用无检测模式，真实 daemon 必须配置有效默认策略。
 
 append/meta put 在公共接口和内部转发入口均检查，返回 507 INSUFFICIENT_STORAGE、retryable=true；JSON-RPC 使用错误信封。查询、meta delete、Raft 复制和 admin retention 不受此限制。health 报告 disk 与 write_ready，readiness 在背压时为 false；引擎 liveness 不因此失败。进程保留等待恢复，不能把低磁盘等同于 Raft Fatal。
 
@@ -48,4 +52,14 @@ append/meta put 在公共接口和内部转发入口均检查，返回 507 INSUF
 
 GC 使用过期时间索引，按批量上限读取，不扫描全部去重键；retention 从日志主键最小值顺序读取有界批次，删除时同步维护二级索引。查询现存日志使用原有主键/level/source 索引。维护状态与 disk 诊断可分别从 admin retention 和 health/ready 查询。
 
+GET /klog/admin/capacity 需 admin 签名并遵循 loopback 限制，返回本节点已应用状态，不做多数派屏障或转发，Follower、Learner 或失去多数派时仍可诊断。state 内的 last_applied、dedup_clock_ms、retention 和过期采样在同一 mutation 锁下读取；node_id/current_leader 是本地 Raft 观察。响应不是集群一致性快照，也不是 readiness 结论。
+
+过期采样只从索引读取最多 129 项，expired_requests_sampled 最多为 128；expired_requests_has_more=true 表示至少还有一项，不是全量计数。sample_limit 明示此上限。evaluated_at_ms 使用 max(本机现在, 已复制逻辑时钟)，仅用于诊断，不推进逻辑时钟或删除记录。retention_pending 直接比较安全目标与已清理水位，不把日志 ID 差值当成条目数量。累计 dedup_removed/logs_removed 属于复制状态；逻辑删除量不能当作已释放物理字节数。
+
+health/ready 与 capacity 的 maintenance 字段报告本进程策略、轮数、已确认批数、失败/慢请求次数、上一轮批数/耗时/停止原因、当前请求等待时间、最近成功距今时间及最近写入错误。last_round_stop 为 idle、batch_limit、time_budget、leader_changed 或 write_error；batch_limit/time_budget 表示预算停止，本身不证明仍有积压，应结合 state 判断。进行中的轮次由 in_flight_ms 观察，last_round_* 仍代表上一轮。计数在进程重启后归零，不等同于持久化的删除计数；副本只应用 Leader 提案，本地 batches_committed 可为 0。容量接口失败返回现有错误信封，不伪造空状态。
+
 验证覆盖窗口端点、替换记录、时钟回拨、批次大小、低磁盘状态与恢复、采样错误/过期、索引清理、全部日志清除后 ID 单调、原子写失败、快照/重启和切主恢复、角色限制、REST/JSON-RPC/转发错误语义。所有破坏性测试使用临时目录，不填满真实文件系统。
+
+连续清理回归额外覆盖批数预算、慢应用超过时间预算后不再发起下一批、空闲不追加日志、未决请求不重提、等待六秒时磁盘样本仍新鲜，以及 4113 项积压分批清理中的内存快照安装/RocksDB 重启。真实 daemon 的 1537 条短跑检查两轮共 13 批、轮间休息、持久进度与运行统计的不同生命周期，以及诊断权限。它是回归烟测，不代表生产吞吐或容量长跑验收。
+
+当前未接入首个消费者、系统监控采集器和外部磁盘告警。同步 RocksDB 操作、快照锁、compaction、临时盘峰值和物理释放仍需下一阶段测量治理；独立磁盘轮询不提供线程池或操作系统级隔离。

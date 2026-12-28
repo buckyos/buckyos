@@ -380,6 +380,31 @@ impl KLogStateStoreManager {
         Ok((meta, snapshot))
     }
 
+    pub async fn capacity_state(&self, now_ms: u64) -> KResult<crate::capacity::KLogCapacityState> {
+        let _guard = self.mutation.lock().await;
+        let meta = self
+            .state_store
+            .load_state_machine_meta()
+            .await?
+            .unwrap_or_default();
+        let evaluated_at_ms = now_ms.max(meta.dedup_clock_ms);
+        let expired = self
+            .state_store
+            .expired_requests(evaluated_at_ms, MAINTENANCE_BATCH_SIZE + 1)
+            .await?;
+        Ok(crate::capacity::KLogCapacityState {
+            last_applied: meta.last_applied_log_id,
+            evaluated_at_ms,
+            dedup_clock_ms: meta.dedup_clock_ms,
+            retention_pending: meta.maintenance.retained_through
+                < meta.maintenance.retention_target,
+            retention: meta.maintenance,
+            expired_requests_sampled: expired.len().min(MAINTENANCE_BATCH_SIZE),
+            expired_requests_has_more: expired.len() > MAINTENANCE_BATCH_SIZE,
+            sample_limit: MAINTENANCE_BATCH_SIZE,
+        })
+    }
+
     pub async fn maintenance_needed(&self, now_ms: u64) -> KResult<bool> {
         let _guard = self.mutation.lock().await;
         let meta = self

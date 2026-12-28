@@ -233,14 +233,18 @@ admin 提供签名保护的 `/klog/admin/health` 和 `/klog/admin/ready`，仅 n
 ```toml
 [storage]
 maintenance_interval_ms = 1000
+maintenance_max_batches = 8
+maintenance_budget_ms = 250
 
 [storage.disk]
 min_free_bytes = 134217728
 resume_free_bytes = 268435456
 ```
 
-maintenance_interval_ms 范围 10..=60000，每批最多清理 128 个过期去重项和 128 条获准删除的日志。按实际写入速率调节周期；清理速率不足时仍会积压。磁盘每秒单独采样，样本超过五秒或采样失败则暂停增长型写入；恢复需达到 resume_free_bytes，要求 `0 < min_free_bytes < resume_free_bytes`。
+每轮最多 maintenance_max_batches 批（1..=64），发起新批次的时间预算为 maintenance_budget_ms（10..=1000）；每批最多清理 128 个过期去重项和 128 条获准删除的日志。每轮结束后等待 maintenance_interval_ms（10..=60000），按实际写入/清理速率调节；默认每轮最多 8 批并不保证每秒完成 1024 项。已提交的批次可以超过时间预算，超过两秒时记录慢请求并等待原提案，不叠加请求。磁盘每秒单独采样，样本超过五秒或采样失败则暂停增长型写入；恢复需达到 resume_free_bytes，要求 `0 < min_free_bytes < resume_free_bytes`。
 
-使用环境变量配置时对应 `KLOG_MAINTENANCE_INTERVAL_MS`、`KLOG_DISK_MIN_FREE_BYTES`、`KLOG_DISK_RESUME_FREE_BYTES`。文件模式从 storage 读取，不叠加环境覆盖；更改配置需重启。默认启用磁盘检测和去重 GC，但 retention_target 保持 0，直到管理员显式确认安全消费水位。
+使用环境变量配置时对应 `KLOG_MAINTENANCE_INTERVAL_MS`、`KLOG_MAINTENANCE_MAX_BATCHES`、`KLOG_MAINTENANCE_BUDGET_MS`、`KLOG_DISK_MIN_FREE_BYTES`、`KLOG_DISK_RESUME_FREE_BYTES`。文件模式从 storage 读取，不叠加环境覆盖；更改配置需重启。默认启用磁盘检测和去重 GC，但 retention_target 保持 0，直到管理员显式确认安全消费水位。
 
-维护任务纳入 daemon 退出监督，正常排空时取消；任务意外结束会停止进程并报告原因。失去多数派时维护延后，恢复后继续，水位和统计随快照与重启保留。磁盘不足本身不触发退出。
+维护任务纳入 daemon 退出监督，正常排空时取消；任务意外结束会停止进程并报告原因。失去多数派时维护延后，恢复后继续，水位和累计删除计数随快照与重启保留。磁盘不足本身不触发退出。
+
+admin 可查询 `GET /klog/admin/capacity` 获取本节点的安全目标、清理水位、有界过期积压采样、磁盘余量和维护任务进度；Follower 和失去多数派时也可读取，不提供线性一致性保证。`expired_requests_has_more=true` 表示采样达到上限后仍有过期项，不能把 sampled 当作精确总量。health/ready 也提供 maintenance 运行统计，其批数、错误和慢请求计数在重启后归零。接入监控时对持久删除计数求差观察实际清理速率，并结合持续积压、预算停止原因、未决时长和磁盘余量判断，勿把逻辑删除计数换算成物理释放空间。

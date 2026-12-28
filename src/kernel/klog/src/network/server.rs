@@ -277,6 +277,10 @@ impl KNetworkServer {
             .route(crate::health::HEALTH_PATH, get(Self::handle_health_request))
             .route(crate::health::READY_PATH, get(Self::handle_ready_request))
             .route(
+                crate::capacity::CAPACITY_PATH,
+                get(Self::handle_capacity_status),
+            )
+            .route(
                 &KLogAdminRequestType::PromoteLearner.klog_path(),
                 post(Self::handle_promote_learner_request),
             )
@@ -782,6 +786,49 @@ impl KNetworkServer {
             )
             .with_leader_hint(hint),
         )
+    }
+
+    async fn handle_capacity_status(
+        State(state): State<KNetworkServerState>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ) -> Response {
+        if let Some(response) =
+            Self::reject_non_loopback_admin_access(state.admin_local_only, peer, "capacity")
+        {
+            return response;
+        }
+        let health = &state.health;
+        let Some(manager) = &state.state_store_manager else {
+            return Self::error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Missing capacity context".into(),
+            );
+        };
+        let now = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(value) => value.as_millis() as u64,
+            Err(error) => {
+                return Self::error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+            }
+        };
+        match manager.capacity_state(now).await {
+            Ok(capacity) => {
+                let metrics = state.raft.metrics().borrow().clone();
+                (
+                    StatusCode::OK,
+                    Json(crate::capacity::KLogCapacityReport {
+                        node_id: metrics.id,
+                        current_leader: metrics.current_leader,
+                        state: capacity,
+                        disk: health.disk().report(),
+                        maintenance: health.maintenance().report(),
+                    }),
+                )
+                    .into_response()
+            }
+            Err(error) => {
+                Self::error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            }
+        }
     }
 
     async fn handle_retention_status(

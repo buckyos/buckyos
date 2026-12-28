@@ -14,6 +14,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KLogHealthReport {
     pub disk: crate::capacity::KLogDiskReport,
+    pub maintenance: crate::capacity::KLogMaintenanceReport,
     pub write_ready: bool,
     pub node_id: KNodeId,
     pub live: bool,
@@ -37,6 +38,7 @@ pub struct KLogHealthReport {
 }
 
 pub struct KLogHealth {
+    maintenance: Arc<crate::capacity::KLogMaintenanceMonitor>,
     disk: Arc<crate::capacity::KLogDiskGuard>,
     raft: KRaftRef,
     auth: Arc<KLogAuth>,
@@ -49,6 +51,10 @@ impl KLogHealth {
         Self::new_with_disk(raft, auth, crate::capacity::KLogDiskGuard::disabled())
     }
 
+    pub fn maintenance(&self) -> Arc<crate::capacity::KLogMaintenanceMonitor> {
+        self.maintenance.clone()
+    }
+
     pub fn disk(&self) -> Arc<crate::capacity::KLogDiskGuard> {
         self.disk.clone()
     }
@@ -59,6 +65,7 @@ impl KLogHealth {
         disk: Arc<crate::capacity::KLogDiskGuard>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            maintenance: Arc::new(Default::default()),
             disk,
             raft,
             auth,
@@ -112,6 +119,7 @@ impl KLogHealth {
             Self::unavailable(&metrics, draining).or_else(|| cache.as_ref().err().cloned());
         let disk = self.disk.report();
         KLogHealthReport {
+            maintenance: self.maintenance.report(),
             write_ready: reason.is_none() && !disk.blocked,
             disk,
             node_id: metrics.id,

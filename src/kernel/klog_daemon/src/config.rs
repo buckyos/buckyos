@@ -296,6 +296,8 @@ impl Default for KLogJoinRetryConfig {
 pub struct KLogRuntimeConfig {
     pub disk: klog::capacity::KLogDiskPolicy,
     pub maintenance_interval_ms: u64,
+    pub maintenance_max_batches: u64,
+    pub maintenance_budget_ms: u64,
     pub security: KLogSecurityConfig,
     /// Raft node id in current cluster, must be greater than 0.
     pub node_id: KNodeId,
@@ -407,6 +409,8 @@ pub struct KLogNetworkConfigPatch {
 pub struct KLogStorageConfigPatch {
     pub disk: Option<klog::capacity::KLogDiskPolicy>,
     pub maintenance_interval_ms: Option<u64>,
+    pub maintenance_max_batches: Option<u64>,
+    pub maintenance_budget_ms: Option<u64>,
     /// Optional override for root data directory.
     pub data_dir: Option<PathBuf>,
 
@@ -633,6 +637,8 @@ impl KLogRuntimeConfig {
                         .unwrap_or(256 * 1024 * 1024),
                 }),
                 maintenance_interval_ms: parse_env_u64("KLOG_MAINTENANCE_INTERVAL_MS")?,
+                maintenance_max_batches: parse_env_u64("KLOG_MAINTENANCE_MAX_BATCHES")?,
+                maintenance_budget_ms: parse_env_u64("KLOG_MAINTENANCE_BUDGET_MS")?,
                 data_dir: parse_env_pathbuf(ENV_DATA_DIR)?,
                 state_store_sync_write: parse_env_bool(ENV_STATE_STORE_SYNC_WRITE)?,
             }),
@@ -747,6 +753,14 @@ impl KLogRuntimeConfig {
         let maintenance_interval_ms = storage.maintenance_interval_ms.unwrap_or(1000);
         if !(10..=60000).contains(&maintenance_interval_ms) {
             return Err("storage.maintenance_interval_ms must be in 10..=60000".into());
+        }
+        let maintenance_max_batches = storage.maintenance_max_batches.unwrap_or(8);
+        if !(1..=64).contains(&maintenance_max_batches) {
+            return Err("storage.maintenance_max_batches must be in 1..=64".into());
+        }
+        let maintenance_budget_ms = storage.maintenance_budget_ms.unwrap_or(250);
+        if !(10..=1000).contains(&maintenance_budget_ms) {
+            return Err("storage.maintenance_budget_ms must be in 10..=1000".into());
         }
         let cluster = cluster.unwrap_or_default();
         let join = join.unwrap_or_default();
@@ -887,6 +901,8 @@ impl KLogRuntimeConfig {
             data_dir: storage.data_dir.unwrap_or(default_data_dir),
             disk,
             maintenance_interval_ms,
+            maintenance_max_batches,
+            maintenance_budget_ms,
             cluster_name,
             cluster_id,
             auto_bootstrap,
@@ -1729,6 +1745,8 @@ id = "cluster_admin_conflict_id"
             storage: Some(KLogStorageConfigPatch {
                 disk: None,
                 maintenance_interval_ms: None,
+                maintenance_max_batches: None,
+                maintenance_budget_ms: None,
                 data_dir: None,
                 state_store_sync_write: Some(false),
             }),
@@ -1843,12 +1861,17 @@ concurrency = 0
     #[test]
     fn storage_capacity_config_validation() {
         let file = unique_test_file("capacity_config");
-        for (interval, min, resume, valid) in [
-            (10, 100, 200, true),
-            (9, 100, 200, false),
-            (60001, 100, 200, false),
-            (1000, 0, 100, false),
-            (1000, 100, 100, false),
+        for (interval, batches, budget, min, resume, valid) in [
+            (10, 1, 10, 100, 200, true),
+            (60000, 64, 1000, 100, 200, true),
+            (9, 8, 250, 100, 200, false),
+            (60001, 8, 250, 100, 200, false),
+            (1000, 0, 250, 100, 200, false),
+            (1000, 65, 250, 100, 200, false),
+            (1000, 8, 9, 100, 200, false),
+            (1000, 8, 1001, 100, 200, false),
+            (1000, 8, 250, 0, 100, false),
+            (1000, 8, 250, 100, 100, false),
         ] {
             let content = format!(
                 r#"
@@ -1859,6 +1882,8 @@ id = "capacity-test"
 bootstrap_node_id = 1
 [storage]
 maintenance_interval_ms = {interval}
+maintenance_max_batches = {batches}
+maintenance_budget_ms = {budget}
 [storage.disk]
 min_free_bytes = {min}
 resume_free_bytes = {resume}

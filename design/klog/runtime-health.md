@@ -15,7 +15,7 @@ readiness 的多数派探测限时 800 ms。Leader 调用 OpenRaft `ensure_linea
 
 readiness 是某个时刻的服务能力检查，不能保证紧随其后的请求一定成功；调用方仍须处理切主、超时和重试。它也不保证 Follower 的所有业务数据已追平。普通查询保持最终一致；强一致查询沿用 Leader 屏障。失去多数派时，health 仍可返回 200，readiness 返回 503；不因此重启进程，等待网络或副本恢复。
 
-响应还包含 `reason`、`raft_error`、Raft 角色、term、Leader、最后日志与应用位置、snapshot/purged 位置、membership log ID、成员集合、Leader 复制进度、最近多数派确认间隔，以及四类认证缓存的容量、占用、缓存准入的累计接纳/拒绝数。计数只在本进程有效，health 本身会占用 admin 凭据额度。响应还包含 disk（可用字节、阈值、采样年龄、背压原因）和 write_ready。低磁盘/探测失效时 live 与 local_ready 可保持 true，但 write_ready=false、readiness 返回 503；append/meta put 返回 507，读取、Raft 和管理继续可用。磁盘状态变化记录 warning；尚未接入系统监控采集器、外部容量告警和快照耗时指标。
+响应还包含 `reason`、`raft_error`、Raft 角色、term、Leader、最后日志与应用位置、snapshot/purged 位置、membership log ID、成员集合、Leader 复制进度、最近多数派确认间隔，以及四类认证缓存的容量、占用、缓存准入的累计接纳/拒绝数。计数只在本进程有效，health 本身会占用 admin 凭据额度。响应还包含 maintenance（清理预算、已确认批数、失败和慢请求、上一轮停止原因与当前等待时间；见 [容量治理](capacity.md)）以及 disk（可用字节、阈值、采样年龄、背压原因）和 write_ready。低磁盘/探测失效时 live 与 local_ready 可保持 true，但 write_ready=false、readiness 返回 503；append/meta put 返回 507，读取、Raft 和管理继续可用。磁盘状态变化记录 warning；尚未接入系统监控采集器、外部容量告警和快照耗时指标。
 
 ## Fatal 与退出
 
