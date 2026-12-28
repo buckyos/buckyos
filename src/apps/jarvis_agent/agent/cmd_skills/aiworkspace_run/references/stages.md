@@ -15,6 +15,13 @@ Read with `aiws.input(name)` and `aiws.sql`. Use `aiws.ai.complete` with facts, 
 
 Each `run-tool` / `run-program` returns `{status,text}`. Correct `status:"error"` and retry inside an active stage. Finish requires a successful trial, manifest, all contract results and passing error-level checks. A failed `warning` check is recorded with usable results. An `error` check that fails validation gives `CHECKS_FAILED` and no stage output.
 
+#### Macros on devices
+A macro that declares `targets` runs commands on the devices its workspace's owner bound to it. You may analyze and code one. In a trial `exec` answers each action's `example` and starts nothing, so give every action one. The rules are in section 9 of the macro guide in `stage.system`: fixed `argv` templates, typed parameters, long text through `stdin` or a declared file, `confirm: true` for anything that writes outside.
+
+- Publishing, binding devices, opening it to others and schedules belong to the owner, signed in as themselves. Ask the owner to press Publish on the macro's card. Do not look for another way.
+- `proc.start` without a confirmation answers `RUNS_ON_DEVICES`. The person who runs it confirms in Desktop. A run handed to the owner's Agent is carried out by its host, not by you: never repeat its commands in a shell.
+- `interrupted` with `OUTCOME_UNKNOWN` means a device can no longer tell how a command ended. Report the operation and the device. A person decides between resuming and giving up.
+
 #### Diagnose the final record
 `run-get` moves through `validating` and `applying`. On success inspect `applied` and the record's checks, warnings, reads, writes and usage. On failure inspect `error.code`, `sub_code`, `detail` and `record`. A changed wish, missing output destination, type conflict, over-limit Commit or `DELEGATION_STALE` during apply records a failure only. Have the user start a fresh run. Cancelled and interrupted runs have no record.
 

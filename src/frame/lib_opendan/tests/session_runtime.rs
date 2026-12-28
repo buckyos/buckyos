@@ -194,7 +194,7 @@ struct Devices;
 #[async_trait::async_trait]
 impl libopendan::runtime::ExecutorResolver for Devices {
     async fn resolve(&self, _executor_id: &str, _profile_id: &str) -> libopendan::Result<libopendan::runtime::ExecutorRoute> {
-        Ok(libopendan::runtime::ExecutorRoute { connector: std::sync::Arc::new(Device), profile_id: "default".into(), expires_at_ms: None })
+        Ok(libopendan::runtime::ExecutorRoute { connector: std::sync::Arc::new(Device), profile_id: "default".into(), name: None, expires_at_ms: None })
     }
 }
 

@@ -51,7 +51,13 @@
     "NOT_CURRENT_RECORD",
     "PRINT_PATH_REQUIRED",
     "PRINT_PATH_UNUSABLE",
-    "PRINT_FRAME_UNUSABLE"
+    "PRINT_FRAME_UNUSABLE",
+    "RUNS_ON_DEVICES",
+    "NOT_PUBLISHED",
+    "CONFIRM_BUCKYOS_HOST",
+    "PARAM_REFUSED",
+    "NEEDS_PERSON",
+    "REPLAY_DIVERGED"
    ]
   },
   {
@@ -60,7 +66,8 @@
    "status": "rejected",
    "meaning": "A size, count or depth limit was exceeded.",
    "sub_codes": [
-    "SNAPSHOT_TOO_LARGE"
+    "SNAPSHOT_TOO_LARGE",
+    "ACTION_CALLS_EXCEEDED"
    ]
   },
   {
@@ -87,7 +94,14 @@
    "status": "rejected",
    "meaning": "The trusted principal lacks the capability.",
    "sub_codes": [
-    "MACRO_CANNOT_WRITE"
+    "MACRO_CANNOT_WRITE",
+    "NOT_RUNNER",
+    "OWNER_ONLY",
+    "TARGET_NOT_ALLOWED",
+    "TARGET_CHANGED",
+    "ACTION_NOT_DECLARED",
+    "FILE_NOT_DECLARED",
+    "AI_ATTRIBUTION_UNAVAILABLE"
    ]
   },
   {
@@ -136,7 +150,24 @@
     "AI_UNAVAILABLE",
     "CODING_UNFINISHED",
     "SYNC_UNAVAILABLE",
-    "PRINT_RENDERER_MISSING"
+    "PRINT_RENDERER_MISSING",
+    "AGENT_UNAVAILABLE",
+    "NOT_DISPATCHED",
+    "TARGET_UNAVAILABLE",
+    "TARGET_OFFLINE",
+    "TARGET_BUSY",
+    "TARGET_REFUSED",
+    "TARGET_REVOKED",
+    "COMMAND_TIMED_OUT",
+    "COMMAND_INTERRUPTED",
+    "COMMAND_FAILED",
+    "FILE_FAILED",
+    "FILE_NOT_TEXT",
+    "FILE_TOO_LARGE",
+    "RUN_HALTED",
+    "TOOL_MISSING",
+    "OUTCOME_UNKNOWN",
+    "STEP_UNVERIFIED"
    ]
   },
   {
@@ -254,13 +285,19 @@
    "code": "DELEGATION_STALE",
    "retryable": false,
    "status": "rejected",
-   "meaning": "The task configuration changed since the delegation was confirmed; someone with edit rights must confirm it again (D16, D22)."
+   "meaning": "The task configuration changed since the delegation was confirmed; someone with edit rights must confirm it again (D16, D22).",
+   "sub_codes": [
+    "CONFIRMATION_STALE"
+   ]
   },
   {
    "code": "RUN_REVOKED",
    "retryable": false,
    "status": "rejected",
-   "meaning": "The run's authorization was revoked, or an older execution attempt reports after a newer one took over (§9.5)."
+   "meaning": "The run's authorization was revoked, or an older execution attempt reports after a newer one took over (§9.5).",
+   "sub_codes": [
+    "RELEASE_REVOKED"
+   ]
   },
   {
    "code": "BUILD_FAILED",

@@ -508,3 +508,46 @@ export default async function main(aiws) {
   const noSlots = await workdir(`export default async function main(aiws) { aiws.result.control('x', { def: 'did:bns:alice#board' }) }`)
   assert((await run(noSlots)).results.error.includes('slots is required'))
 })
+
+const TARGETS = `{ dev: { os: ['linux', 'macos'], files: { prompt: 'runs/{run_id}/prompt.md', out: { path: 'runs/{run_id}/out.json', example: '{"ok":true}' } },
+  actions: { head: { argv: ['git', 'rev-parse', '{ref}'], params: { ref: 'git_ref' }, example: { stdout: 'abc\\n' } }, fail: { argv: ['git', 'status'], example: { exit_code: 128, stderr: 'not a repository' } } } },
+  ood1: { files: { copy: 'in/out.json' }, actions: { gh: { argv: ['gh', '--version'] } } } }`
+
+Deno.test('targets: a trial gets the declared examples and reaches no device', async () => {
+  const dir = await workdir(`export default async function main(aiws) {
+    aiws.declare({ inputs: { sales: ['月份', '客户'] }, params: { ref: 'git_ref' }, targets: ${TARGETS} })
+    const dev = aiws.runtime('dev')
+    const r = await dev.exec('head', { ref: 'main' })
+    const f = await dev.exec('fail')
+    await dev.write('prompt', '正文')
+    const errors = []
+    for (const t of [() => dev.exec('nope'), () => dev.exec('head'), () => dev.exec('head', { ref: 'x', cwd: '/' }), () => aiws.runtime('x'), () => dev.read('nope'), () => aiws.copy('dev:out', 'ood1:nope')]) {
+      try { await t() } catch (e) { errors.push(e.code ?? 'thrown') }
+    }
+    const copied = await aiws.copy('dev:out', 'ood1:copy')
+    aiws.facts({ out: r.stdout.trim(), simulated: r.simulated, fail: [f.exit_code, f.stderr], prompt: await dev.read('prompt'), copy: await aiws.runtime('ood1').read('copy'), size: copied.size, errors })
+    aiws.result.rows('changes', 'sales', [{ 客户: '甲', 状态: '已结算' }, { _id: 'r2', 状态: '未结算' }], { key: '客户' })
+    aiws.result.rows('nothing', 'sales', [], { key: ['客户'], fields: ['状态'] })
+  }`)
+  const host = createBridgeHost({ tool: async () => ({ status: 'ok' }), infer: async () => ({ text: '' }) })
+  const { code, results, stderr } = await runBridged(dir, (op, req) => host.handle(op, req))
+  assertEquals(code, 0, stderr)
+  assertEquals(results.facts, { out: 'abc', simulated: true, fail: [128, 'not a repository'], prompt: '正文', copy: '{"ok":true}', size: 11,
+    errors: ['thrown', 'PARAM_REFUSED', 'PARAM_REFUSED', 'thrown', 'thrown', 'thrown'] })
+  assertEquals(results.results[0], { name: 'changes', type: 'rows', input: 'sales', rows: [{ 客户: '甲', 状态: '已结算' }, { _id: 'r2', 状态: '未结算' }], key: ['客户'], fields: ['客户', '状态'] })
+  assertEquals(results.results[1].fields, ['客户', '状态'])
+  assertEquals(Object.keys(results.declare.targets), ['dev', 'ood1'])
+})
+
+Deno.test('targets: no AI, Zone or keyless rows beside them', async () => {
+  for (const [body, why] of [
+    [`aiws.declare({ inputs: {}, ai: { complete: { max_calls: 1 } }, targets: {} })`, 'makes no AI calls'],
+    [`aiws.declare({ inputs: { sales: ['客户'] }, targets: {} }); aiws.result.rows('x', 'sales', [{ 状态: '已结算' }])`, 'needs _id or its key'],
+    [`aiws.declare({ inputs: { sales: ['客户'] }, targets: {} }); aiws.result.rows('x', 'sales', [])`, 'name the fields'],
+    [`aiws.declare({ inputs: { sales: ['客户'] } }); await aiws.runtime('dev').exec('x')`, 'target dev is not declared'],
+  ]) {
+    const { code, results } = await run(await workdir(`export default async function main(aiws) { ${body} }`))
+    assertEquals(code, 1)
+    assert(results.error.includes(why), results.error)
+  }
+})

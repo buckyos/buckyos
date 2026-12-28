@@ -78,7 +78,7 @@ fn open(ws: &Workspace, kind: StageKind, manifest: Option<Value>, dir: &std::pat
         controls: json!({ "controls": [] }),
         map_budget_chars: 8_000,
         materialize: true,
-        manifest,
+        manifest, release: None,
     };
     Stage::open(snap, "w", "run-1", &dir.join("run-1"), &o).unwrap()
 }

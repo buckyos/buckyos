@@ -200,6 +200,23 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    pub fn wish_run_rearm(&mut self, run_id: &str) -> WsResult<String> {
+        let run = self.wish_row(run_id)?;
+        let token = random_id("ct_");
+        self.wish_run_set(run_id, None, None, None, None, Some(&merge_exec(&run["detail"], json!({ "exec": { "claim_hash": sha256_hex(token.as_bytes()) } }))))?;
+        Ok(token)
+    }
+
+    pub fn wish_run_requeue(&mut self, run_id: &str) -> WsResult<()> {
+        self.wish_run_set(run_id, Some("queued"), None, None, None, Some(&json!({ "error": Value::Null, "progress": { "phase": "queued" }, "dispatch": { "status": "waiting", "at": self.now() } })))
+    }
+
+    pub fn wish_run_by_key(&self, principal: &str, idem_key: &str) -> WsResult<Option<String>> {
+        self.local.query_row("SELECT run_id FROM runs WHERE principal = ?1 AND idem_key = ?2", params![principal, idem_key], |r| r.get(0)).optional().map_err(db_err)
+    }
+}
+
 /// Lease an executor must renew with `proc.heartbeat` (D15); `AIWS_RUN_LEASE_MS` shortens it for tests.
 pub fn run_lease_ms() -> i64 {
     static LEASE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
@@ -245,18 +262,22 @@ impl Workspace {
         Ok(())
     }
 
-    /// The caller's runs of one wish, newest first.
+    /// The caller's runs of one wish, newest first; whoever manages the wish also sees what others ran on devices with it.
     pub fn wish_runs_list(&self, caller: &Caller, wish_id: Option<&str>, limit: usize) -> WsResult<Vec<Value>> {
-        self.require_ws_any(caller)?;
+        let access = self.require_ws_any(caller)?;
+        let manages = match wish_id {
+            Some(w) => access.caps(&self.ctx(&self.now()), w)?.has(Cap::Manage),
+            None => false,
+        };
         let mut st = self
             .local
             .prepare(
-                "SELECT run_id FROM runs WHERE principal = ?1 AND program = ?2 AND (?3 IS NULL OR json_extract(params_json, '$.wish_id') = ?3) \
+                "SELECT run_id FROM runs WHERE (principal = ?1 OR (?5 AND json_extract(params_json, '$.release_id') IS NOT NULL)) AND program = ?2 AND (?3 IS NULL OR json_extract(params_json, '$.wish_id') = ?3) \
                  ORDER BY created_at DESC, run_id DESC LIMIT ?4",
             )
             .map_err(db_err)?;
         let ids: Vec<String> = st
-            .query_map(params![caller.principal, PROGRAM_XLLM, wish_id, limit.clamp(1, 100) as i64], |r| r.get(0))
+            .query_map(params![caller.principal, PROGRAM_XLLM, wish_id, limit.clamp(1, 100) as i64, manages], |r| r.get(0))
             .map_err(db_err)?
             .collect::<rusqlite::Result<_>>()
             .map_err(db_err)?;
@@ -329,12 +350,13 @@ impl Workspace {
         let wish_id = run["params"]["wish_id"].as_str().unwrap_or("").to_string();
         let now = self.now();
         let ctx = self.ctx(&now);
-        let Some(wish) = ctx.entity(&wish_id)? else { return Ok(()) };
+        let Some(mut wish) = ctx.entity(&wish_id)? else { return Ok(()) };
+        wish.payload = self.run_payload(run, &wish.payload)?;
         let output = wish.payload.get("output").cloned().unwrap_or(Value::Null);
         let container = output.get("container_id").and_then(Value::as_str).map(str::to_string).or_else(|| ctx.edge(&wish_id).ok().flatten().map(|e| e.parent_id));
         let mut allowed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         allowed.insert(wish_id.clone());
-        for (_, b) in aiworkspace_core::wish::current_results(&wish.payload) {
+        for (_, b) in aiworkspace_core::wish::current_results(&wish.payload).into_iter().filter(|(_, b)| b["type"] != json!("table_rows")) {
             if let Some(id) = b.get("entity_id").and_then(Value::as_str) {
                 allowed.insert(id.to_string());
             }
@@ -371,6 +393,22 @@ impl Workspace {
                 }
             }
         }
+        let mut row_fields: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = std::collections::BTreeMap::new();
+        let manifest = &wish.payload.get("program").map(|p| p["manifest"].clone()).unwrap_or(json!({}));
+        for r in manifest["results"].as_object().into_iter().flatten().map(|(_, r)| r).filter(|r| r["type"] == json!("table_rows")) {
+            if let Some(id) = manifest["inputs"][r["input"].as_str().unwrap_or("")]["entity_id"].as_str() {
+                row_fields.entry(id.to_string()).or_default().extend(r["fields"].as_array().into_iter().flatten().filter_map(|f| f["field_id"].as_str()).map(str::to_string));
+            }
+        }
+        let declared_rows = |op: &Value| -> bool {
+            let Some(fields) = op["source_id"].as_str().and_then(|s| row_fields.get(s)) else { return false };
+            match op["op"].as_str().unwrap_or("") {
+                "table.add_option" => op["field_id"].as_str().is_some_and(|f| fields.contains(f)),
+                "table.set_values" | "table.unset_values" => op["values"].as_array().is_some_and(|a| a.iter().all(|v| v["field_id"].as_str().is_some_and(|f| fields.contains(f)))),
+                "table.insert_records" => op["records"].as_array().is_some_and(|a| a.iter().all(|r| r["values"].as_object().is_some_and(|v| v.keys().all(|k| fields.contains(k))))),
+                _ => false,
+            }
+        };
         // inside a declared place: the entity itself, or anything under one of them (results folders included)
         let inside = |id: &str| -> WsResult<bool> {
             if exact.contains(id) {
@@ -396,7 +434,7 @@ impl Workspace {
                     }
                     fine
                 }
-                _ => created.contains(target) || inside(target)?,
+                _ => declared_rows(op) || created.contains(target) || inside(target)?,
             };
             if !ok {
                 return Err(WsError::sub(Code::PermissionDenied, "OUTPUT_NOT_DECLARED", format!("the run would write {target}, which the task did not declare as an output")).with_data(json!({ "entity_id": target, "op": name })));

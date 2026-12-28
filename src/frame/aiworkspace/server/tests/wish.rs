@@ -711,7 +711,7 @@ fn executors_claim_report_and_the_service_writes_what_their_stage_collected() {
     let start = srv.rpc("proc.start", json!({ "program": "wish.xllm@1", "idempotency_key": "loc-e2", "params": { "wish_id": "wish-q3", "stage": "code", "location": loc(), "execution": { "mode": "local" } } })).await;
     let (run_id, claim_token) = (start["run_id"].as_str().unwrap().to_string(), start["claim_token"].as_str().unwrap().to_string());
     let claimed = srv.rpc("proc.claim", json!({ "run_id": run_id, "claim_token": claim_token })).await;
-    let ex = Exec { srv: &srv, rt: claimed["run_token"].as_str().unwrap().to_string(), run_id: run_id.clone(), attempt: 1, manifest: Value::Null, turns: Default::default(), said: Default::default() };
+    let ex = Exec::of(&srv, claimed["run_token"].as_str().unwrap(), &run_id, 1, Value::Null);
     ex.run_macro(PROGRAM).await.unwrap();
     assert_eq!(ex.tool("finish", json!({ "summary": "done" })).await.unwrap()["status"], "ok");
     let program = srv.wish().await["program"].clone();
@@ -916,7 +916,7 @@ fn an_executor_works_on_the_services_stage_through_proc_tool_and_proc_program() 
     let claimed = srv.rpc("proc.claim", json!({ "run_id": run_id, "claim_token": claim_token })).await;
     let stage = &claimed["stage"];
     assert!(stage["user"].as_str().unwrap().contains("## Output contract") && stage["source"].is_null(), "{claimed}");
-    assert!(stage["system"].as_str().unwrap().contains("# Writing a wish macro (aiws v3)"), "the coding prompt embeds the guide");
+    assert!(stage["system"].as_str().unwrap().contains("# Writing a wish macro (aiws v4)"), "the coding prompt embeds the guide");
     let names: Vec<&str> = stage["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"run_program") && !names.contains(&"put_result"), "{names:?}");
     let rt = claimed["run_token"].as_str().unwrap().to_string();

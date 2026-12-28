@@ -39,6 +39,7 @@ pub fn node_connector() -> Arc<dyn NodeExecutorConnector> {
 pub struct ExecutorRoute {
     pub connector: Arc<dyn NodeExecutorConnector>,
     pub profile_id: String,
+    pub name: Option<String>,
     pub expires_at_ms: Option<u64>,
 }
 
@@ -88,7 +89,7 @@ impl ExecutorResolver for BuckyosExecutorResolver {
                 store_id: target.store_id.clone(),
             })
             .map_err(OpenDanError::Bind)?;
-        Ok(ExecutorRoute { connector, profile_id: profile, expires_at_ms: target.expires_at_ms })
+        Ok(ExecutorRoute { connector, profile_id: profile, name: Some(target.name.trim().to_string()).filter(|n| !n.is_empty()), expires_at_ms: target.expires_at_ms })
     }
 }
 
@@ -126,12 +127,12 @@ pub fn node_config_of(runtime_id: &str, exec: &serde_json::Value) -> Result<Runt
 }
 
 /// The connector a node runtime configuration executes through, and the
-/// configuration with the executor's profile resolved; `expires_at_ms`
-/// when a standalone executor's route has a term.
+/// configuration with the executor's profile resolved, and what a standalone
+/// executor's route says of the device.
 pub async fn connector_for(
     runtime_id: &str,
     config: &RuntimeConfig,
-) -> Result<(Arc<dyn NodeExecutorConnector>, RuntimeConfig, Option<u64>)> {
+) -> Result<(Arc<dyn NodeExecutorConnector>, RuntimeConfig, RouteFacts)> {
     let mut config = config.clone();
     let node = config.remote_node.clone().unwrap_or_default();
     match node.executor_id.as_deref().filter(|e| !e.is_empty()) {
@@ -143,22 +144,32 @@ pub async fn connector_for(
             if let Some(n) = config.remote_node.as_mut() {
                 n.profile_id = Some(route.profile_id);
             }
-            Ok((route.connector, config, route.expires_at_ms))
+            Ok((route.connector, config, RouteFacts { name: route.name, expires_at_ms: route.expires_at_ms }))
         }
-        None => Ok((node_connector(), config, None)),
+        None => Ok((node_connector(), config, RouteFacts::default())),
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RouteFacts {
+    pub name: Option<String>,
+    pub expires_at_ms: Option<u64>,
 }
 
 /// A node runtime opened as a target directory, with what its route said.
 pub struct NodeTarget {
     target: RemoteNodeTarget,
-    expires_at_ms: Option<u64>,
+    facts: RouteFacts,
 }
 
 impl NodeTarget {
     /// When a standalone executor's grant ends, as its route reports.
     pub fn expires_at_ms(&self) -> Option<u64> {
-        self.expires_at_ms
+        self.facts.expires_at_ms
+    }
+
+    pub fn device_name(&self) -> Option<String> {
+        self.facts.name.clone()
     }
 
     pub fn into_files(self) -> Box<dyn RuntimeFiles> {
@@ -188,7 +199,7 @@ pub async fn open_node_target(record: &RuntimeRecord, ops_dir: &Path) -> Result<
 }
 
 pub async fn open_node_target_of(runtime_id: &str, config: &RuntimeConfig, ops_dir: &Path) -> Result<NodeTarget> {
-    let (connector, config, expires_at_ms) = connector_for(runtime_id, config).await?;
+    let (connector, config, facts) = connector_for(runtime_id, config).await?;
     let node = config.remote_node.clone().unwrap_or_default();
     let target = RemoteNodeTarget::open(
         connector,
@@ -199,7 +210,7 @@ pub async fn open_node_target_of(runtime_id: &str, config: &RuntimeConfig, ops_d
     )
     .await
     .map_err(|e| OpenDanError::Bind(format!("runtime `{runtime_id}`: {e}")))?;
-    Ok(NodeTarget { target, expires_at_ms })
+    Ok(NodeTarget { target, facts })
 }
 
 const NODE_SESSIONS_DIR: &str = "sessions";

@@ -168,6 +168,10 @@ pub fn check_value(ty: &str, v: &Value) -> bool {
         ("multi_select", Value::Array(a)) => a.iter().all(Value::is_string),
         ("multi_select", Value::String(_)) => true,
         ("text", _) => true,
+        ("object_ref", Value::String(_) | Value::Object(_)) => true,
+        ("json", Value::Object(_) | Value::Array(_)) => true,
+        ("person", Value::String(_)) => true,
+        ("person", Value::Array(a)) => a.iter().all(Value::is_string),
         _ => false,
     }
 }
@@ -330,6 +334,7 @@ impl Collector {
         let ty = match kind {
             "table" => "table",
             "columns" | "table_columns" => "table_columns",
+            "rows" | "table_rows" => "table_rows",
             "record" => "record",
             "text" | "richtext" | "markdown" => "richtext",
             "file" | "image" | "asset" => "file",
@@ -475,6 +480,53 @@ impl Collector {
                 }
                 out["columns"] = json!({ "target": input, "target_id": info.entity_id, "fields": fields, "values": values });
                 "table_columns"
+            }
+            "table_rows" => {
+                let input = raw["input"].as_str().unwrap_or("").to_string();
+                let Some(info) = self.inputs.get(&input).filter(|i| i.type_id == aiworkspace_core::model::TYPE_TABLE) else {
+                    return Err(vec![format!("The target {input} of result \"{name}\" is not a table input")]);
+                };
+                if contract.as_ref().and_then(|c| c["target"].as_str()).is_some_and(|t| t != input) {
+                    errs.push(format!("Result \"{name}\" is contracted to write into {}, not {input}", contract.as_ref().unwrap()["target"]));
+                }
+                let names = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+                let (key, wanted) = (names(&raw["key"]), names(&raw["fields"]));
+                let writable: Vec<(String, String, String)> = match &self.stored_manifest {
+                    Some(m) => m["results"][&name]["fields"].as_array().into_iter().flatten()
+                        .filter_map(|f| Some((f["field_id"].as_str()?.to_string(), f["name"].as_str()?.to_string(), f["type"].as_str()?.to_string()))).collect(),
+                    None => info.fields.clone(),
+                };
+                let mut fields = Vec::new();
+                for w in wanted.iter().chain(key.iter().filter(|k| !wanted.contains(k))) {
+                    match writable.iter().find(|(_, n, _)| n == w) {
+                        Some((id, n, t)) => fields.push(json!({ "field_id": id, "name": n, "type": t })),
+                        None => errs.push(format!("Result \"{name}\" writes field {w}, which {} (fields: {})", if self.stored_manifest.is_some() { "the published macro did not declare" } else { "the table does not have" }, writable.iter().map(|(_, n, _)| n.as_str()).collect::<Vec<_>>().join(", "))),
+                    }
+                }
+                let rows = raw["rows"].as_array().cloned().unwrap_or_default();
+                if rows.len() > MAX_TABLE_ROWS {
+                    errs.push(format!("Result \"{name}\" has {} rows, over the limit of {MAX_TABLE_ROWS} rows", rows.len()));
+                }
+                let mut seen = BTreeSet::new();
+                for r in &rows {
+                    let id = r["_id"].as_str().map(|i| format!("_id:{i}"));
+                    let by_key = || (!key.is_empty() && key.iter().all(|k| !r[k].is_null() && r[k] != json!(""))).then(|| serde_json::to_string(&key.iter().map(|k| &r[k]).collect::<Vec<_>>()).unwrap_or_default());
+                    match id.or_else(by_key) {
+                        None => errs.push(format!("Result \"{name}\" has a row without _id or its key: {r}")),
+                        Some(k) if !seen.insert(k.clone()) => errs.push(format!("Result \"{name}\" writes one row twice: {k}")),
+                        Some(_) => continue,
+                    }
+                    break;
+                }
+                for f in &fields {
+                    let (n, t) = (f["name"].as_str().unwrap_or(""), f["type"].as_str().unwrap_or(""));
+                    let bad: Vec<String> = rows.iter().filter_map(|r| r.get(n)).filter(|v| !v.is_null() && **v != json!("") && !check_value(t, v)).take(3).map(Value::to_string).collect();
+                    if !bad.is_empty() {
+                        errs.push(format!("Field \"{n}\" of result \"{name}\" is {t}, but some values do not match: {}", bad.join(", ")));
+                    }
+                }
+                out["rows"] = json!({ "target": input, "target_id": info.entity_id, "key": key, "fields": fields, "rows": rows });
+                "table_rows"
             }
             "record" => {
                 let props = raw["props"].as_object().cloned().unwrap_or_default();
@@ -764,6 +816,14 @@ impl Collector {
                 p["records"] = json!(c["values"].as_object().map_or(0, Map::len));
                 p["first_values"] = json!(c["values"].as_object().into_iter().flatten().take(PREVIEW_ROWS).map(|(k, v)| json!({ "_id": k, "values": v })).collect::<Vec<_>>());
             }
+            "table_rows" => {
+                let t = &r["rows"];
+                p["target"] = t["target"].clone();
+                p["fields"] = json!(t["fields"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>());
+                p["key"] = t["key"].clone();
+                p["rows"] = json!(t["rows"].as_array().map_or(0, Vec::len));
+                p["first_rows"] = json!(t["rows"].as_array().into_iter().flatten().take(PREVIEW_ROWS).collect::<Vec<_>>());
+            }
             "record" => p["props"] = r["record"]["props"].clone(),
             "richtext" => {
                 let md = r["markdown"].as_str().unwrap_or("");
@@ -847,6 +907,7 @@ impl Collector {
         for r in &p.results {
             collect_numbers(&r["table"]["rows"], &mut known);
             collect_numbers(&r["columns"]["values"], &mut known);
+            collect_numbers(&r["rows"]["rows"], &mut known);
             for v in r["record"]["props"].as_object().into_iter().flatten().map(|(_, v)| v).filter(|v| v.is_number()) {
                 collect_numbers(v, &mut known);
             }
@@ -967,10 +1028,14 @@ fn resolve_manifest(c: &Collector, declare: &Value, results: &[Value], errs: &mu
         if r["type"] == json!("html") {
             x["code_digest"] = json!(html_code_digest(&r["html"]));
         }
+        if r["type"] == json!("table_rows") {
+            x["input"] = r["rows"]["target"].clone();
+            x["fields"] = r["rows"]["fields"].clone();
+        }
         produced.insert(r["name"].as_str().unwrap_or("").to_string(), x);
     }
     let mut m = json!({ "inputs": inputs, "results": produced });
-    for k in ["ai", "zone", "params", "resources"] {
+    for k in ["ai", "zone", "params", "resources", "targets", "confirm", "exclusive"] {
         if let Some(x) = d.get(k).filter(|x| !x.is_null()) {
             m[k] = x.clone();
         }

@@ -1493,7 +1493,7 @@ in the wish's `history`. Nothing waits for a confirmation; what a run wrote is u
 
 | Program | `params` |
 | --- | --- |
-| `wish.xllm@1` | `wish_id`, `stage: analyze \| code \| run`, `parent_run_id?` (code: a failed run to repair, or the previous round) + `feedback?` (a feedback round), `location?` (`{ surface_id, cell_id, selection, viewport }`, the task location of the map), `request?` (`aiws.request`), `execution?: { mode: local \| hosted, agent? }`, `session_id?` (the session the stage's Commit is written in: write locks it holds count) |
+| `wish.xllm@1` | `wish_id`, `stage: analyze \| code \| run`, `parent_run_id?` (code: a failed run to repair, or the previous round) + `feedback?` (a feedback round), `location?` (`{ surface_id, cell_id, selection, viewport }`, the task location of the map), `request?` (`aiws.request`), `execution?: { mode: local \| hosted, agent? }` or, for a macro with targets, `{ mode: delegated, confirm_token }`, `session_id?` (the session the stage's Commit is written in: write locks it holds count) |
 
 States: `queued → snapshotting → running → validating → applying → succeeded`, or `failed | cancelled | interrupted` (active:
 `queued snapshotting running validating applying`). An executor's lapsed lease makes its run `interrupted` (resumed as a new
@@ -1658,6 +1658,41 @@ runtime the dispatch is recorded `unavailable` and the run waits to be claimed. 
 why it failed) shows to the starter and managers; others see its `status` and `at`. The stage's end checks the delegation: a changed
 wish configuration is `DELEGATION_STALE`, the work of a superseded attempt or a cancelled run is `RUN_REVOKED`, and results may only
 land where the task declared (`OUTPUT_NOT_DECLARED`).
+
+**Macros on devices (后端宏 Target Runtime PRD; vibe coding TODO P0).** A macro of API version 4 may declare `targets` (devices), their
+`actions` (command templates), `files` and typed run `params` ([core/src/targets.rs](core/src/targets.rs); the guide's section 9). It
+runs in one mode only, `delegated`; `local`, `hosted` and an event's plain `run` are `RUNS_ON_DEVICES`. What may run is a **release**
+(`macro_releases` of `local.sqlite`): the wish's payload and macro as they were when the **owner of the Workspace, signed in as
+themselves** published them, the owner's Agent that carries it out, and the devices bound to each target (`runtime_id`,
+`profile_id`, `executor_id` / `node_did`, the directory `root`). Neither the wish nor a table holds any of it, so previews, copies,
+clones, templates and packages carry no permission to run; a changed macro or device needs a new release. `macro.open` lets others
+run a release: it writes `run` on this wish for them (`acl_entries`), and only `run` given on the wish itself counts — not one
+inherited from a folder, nor other rights. A run belongs to who started it and is carried out and written as the owner
+(`detail.delegation`: trigger, owner, release, devices).
+
+1. `macro.prepare` resolves the parameters (records as the runner may read them), asks the Agent about the chosen devices
+   (`macro.targets` of the Agent: online, may run commands, the declared programs) and answers what would run with a `confirm_token`:
+   this person, this release, these parameters, these records at their revisions, these devices; 10 minutes. `proc.start` with that
+   token checks all of it again; anything else than what was confirmed is `CONFIRMATION_STALE`. One token is one run, however often it is sent.
+2. The run waits in `queued` while the wish's `max_concurrent` runs are at work, then goes to the Agent (`macro.start { workspace_id, run_id,
+   claim_token }`), which claims it. A run nobody claims is offered again with the same ids; after 5 attempts it is `NOT_DISPATCHED`. `exclusive` refuses a second run for the same value while one is unfinished: the first is answered (`existing`).
+3. Before anything reaches a device the step is written to `run_steps` (`proc.step { phase: begin }`): its number, kind, target, action, the
+   command this service rendered from the release, and its operation id `<run>.<seq>.<digest>`. The Node Executor keeps
+   operations by that id, so an attempt that takes the run over asks about the same operation instead of starting another. A repeated macro must ask for the
+   same steps (`REPLAY_DIVERGED` otherwise). What a device cannot tell any more is `unknown`: the run is `interrupted` (`OUTCOME_UNKNOWN`)
+   until a person looks: `proc.resume` asks again, `proc.cancel` gives it up. `STEP_UNVERIFIED` is a device that cannot be
+   reached: `proc.resume` asks it once it is back. A run whose Agent or whose service restarted is handed over again by the timer.
+4. Outputs are redacted (known token shapes, authorization headers, private keys) before they are kept; commands, directories and outputs show to
+   who may `manage`, the others see the action, the exit code and the time. A write that met rows changed meanwhile leaves the run `failed` with its
+   results (`retry_write`): `proc.retry_write { overwrite? }` writes them again, no command runs.
+5. `proc.cancel` stops the command on the device and then ends the run. When nobody is at work on a run that has started a command, it is handed
+   over once more, only to stop that command (`proc.claim` answers `cancel: true`); after 10 minutes without an answer it is
+   `OUTCOME_UNKNOWN`, and cancelling again gives it up. `macro.stop`, a new binding, a deleted macro or lost `run` stops a run the same way and starts no
+   further step (`RELEASE_REVOKED`).
+6. Only the publisher's Agent speaks for the devices: whoever started a run reads it and cancels it, but every executor method (`proc.step`,
+   `proc.program`, `proc.report`, …) refuses them.
+7. `macro.schedule { every_secs, params?, targets? }` runs an open release for its owner, once per window (`<wish>/<window>` is the
+   idempotency key), never over an unfinished run; it ends (`ended_reason`) with the release, and never applies to a macro with `confirm: true`.
 
 **The macro identity (权限需求 §4.5, Q31–Q32).** Coding and running read and write as the macro identity: the trigger's permissions
 as they are now, bounded by the wish's group when it is bound with `intersection` (`acl.bind_macro`; `union` adds nothing until
@@ -2578,7 +2613,14 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `source.bind_contacts` | experimental | `workspace_id, epoch, entity_id, idempotency_key, mode?`, with `create {parent_id,order_key,name}` or `expect_content_rev` → refresh run or `configured` |
 | `proc.start` / `proc.get` / `proc.cancel` | stable | `program` (`wish.xllm@1`, `source.refresh@1`), `params`, `idempotency_key`; `run_id` — wish programs below; another program is `MISSING_EXTENSION` |
 | `proc.rollback` | stable | `run_id`, `confirm?`, `session_id?` — rolls a wish stage's current record back (“Wish runs”) → `{ status: needs_confirm, lost, hidden_lost }` or `{ status: accepted, commit, record }`; another record is `INVALID_OPERATION` / `NOT_CURRENT_RECORD` |
-| `proc.list` | stable | `wish_id?`, `limit?` — wish runs, newest first |
+| `proc.list` | stable | `wish_id?`, `limit?` (at most 100) — the caller's own wish runs, newest first; with `wish_id`, whoever manages the wish also gets the runs others started on devices |
+| `macro.list` / `macro.get` | experimental | `wish_id` (get) — the macros on devices: whether one is declared, what the caller may run (`runner`, `release`), for the owner the draft, the versions and the schedule — “Macros on devices” |
+| `macro.devices` / `macro.targets` | experimental | `agent?`, `commands?` (programs to look for), `refresh?` — the devices of the owner's Agent; `wish_id`, `refresh?` — the devices bound to a macro's targets, with system, state, programs and when they were asked |
+| `macro.publish` / `macro.open` / `macro.stop` | experimental | `wish_id`, `bindings: { <target>: [{ runtime_id, profile_id?, root? }] }`, `agent?`, `confirm_buckyos?: [runtime_id]`, `limits?: { max_concurrent }`, `draft_digest?`, `open?`, `subjects?` (everyone who may run it: whoever had `run` on this wish and is left out loses it; absent: unchanged); `release_id`, `subjects?`; `wish_id` |
+| `macro.schedule` | experimental | `wish_id`, `every_secs?` (without it: off), `params?`, `targets?`, `timezone?` |
+| `macro.prepare` | experimental | `wish_id`, `params?`, `targets?: { <target>: runtime_id }`, `location?`, `event?`, `refresh?`, `trial?: { bindings, … }` (the owner: the draft, writes nothing) → what would run, its `problems` and, when there are none, a `confirm_token` |
+| `proc.step` | experimental | `run_id`, `attempt`, `phase: begin` with `kind: exec \| write \| read \| copy`, `target`, `action \| file`, `params?`, `text?`, `from?`, `nth`, `device` → `{ state: new \| repeat \| done \| unknown, key, op_id, request \| result }`; `phase: end` with `key`, `state: done \| unknown`, `result` |
+| `proc.resume` / `proc.retry_write` | experimental | `run_id`, `overwrite?` — an interrupted run on a device is taken up again; the kept results of one are written again |
 | `proc.claim` | stable | `run_id`, `claim_token`, `executor?` — an executor takes the run (M3): the next attempt, a `run_token` (bearer for `proc.heartbeat` / `proc.report` / reads of this Workspace), a lease (90 s), and the stage it works on: `{ kind: model, stage, system, user, tools, model, iterations, source?, budget }` (analyze, code) or `{ kind: program, stage: run, source, manifest, budget }` |
 | `proc.heartbeat` | stable | `run_id`, `attempt`, `progress?` — renews the lease; a lapsed lease makes the run `interrupted` (D15) |
 | `proc.report` | stable | `run_id`, `attempt`, then `progress?`, or `error` (`{ code, detail }`: `EXECUTOR_FAILED`, an `AI_*` refusal, …), or `finished: true` (what the stage collected is written), or `analysis` (an analyze run whose analysis was made elsewhere); with any of them `usage?: { model?, input_tokens?, output_tokens?, calls? }` (the executor's model loop). Results are never reported directly (they come from the macro). The service validates, plans and writes; a superseded attempt or a cancelled run gets `RUN_REVOKED` |
@@ -2721,6 +2763,18 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `proc.tool` | stable | the run's token, while its attempt is current and running |
 | `proc.program` | stable | the run's token, while its attempt is current and running |
 | `proc.files` | stable | the run's token, while its attempt is current and running |
+| `proc.step` | experimental | the Agent a delegated run was handed to, while its attempt is current; whoever started the run may still run the macro and its release holds |
+| `proc.resume` | experimental | one's own run, or `update` / `manage` on its wish |
+| `proc.retry_write` | experimental | one's own run, or `update` / `manage` on its wish |
+| `macro.list` | experimental | may enter; `read` on each entity |
+| `macro.get` | experimental | `read` on `wish_id` |
+| `macro.devices` | experimental | the owner; signed in as themselves, not through an Agent |
+| `macro.targets` | experimental | the owner, or whoever the owner gave `run` on this wish |
+| `macro.publish` | experimental | the owner; signed in as themselves, not through an Agent |
+| `macro.open` | experimental | the owner; signed in as themselves, not through an Agent |
+| `macro.stop` | experimental | `manage` on `wish_id` |
+| `macro.schedule` | experimental | the owner; signed in as themselves, not through an Agent |
+| `macro.prepare` | experimental | the owner, or whoever the owner gave `run` on this wish; a trial: the owner |
 | `user.get_prefs` | experimental | a person's session (not a guest or a link): its own preferences only |
 | `user.set_prefs` | experimental | a person's session (not a guest or a link): its own preferences only |
 | `ws.publish` | experimental | `manage` on `entity_id` |

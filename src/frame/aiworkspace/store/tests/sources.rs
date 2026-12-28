@@ -228,7 +228,7 @@ fn large_contacts_snapshot_feeds_sql_and_wish_and_restore_requires_consent() {
     let stage_dir = tempfile::tempdir().unwrap();
     let opts = StageOptions {
         kind: StageKind::Code, location: json!({}), request: json!({}), catalog: json!([]), controls: json!({ "controls": [] }),
-        map_budget_chars: 4000, materialize: true, manifest: None,
+        map_budget_chars: 4000, materialize: true, manifest: None, release: None,
     };
     let stage = Stage::open(ws.wish_snapshot(&alice()).unwrap(), "directory-wish", "contact-wish-run", stage_dir.path(), &opts).unwrap();
     let materialized = std::fs::read_to_string(stage_dir.path().join("context/entities/contacts/rows.jsonl")).unwrap();

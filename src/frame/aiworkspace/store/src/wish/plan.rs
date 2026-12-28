@@ -272,6 +272,8 @@ pub struct PlanRequest<'a> {
     pub candidate: &'a Value,
     /// `{ cell_id?, surface_id? }`
     pub location: &'a Value,
+    pub release: Option<&'a JsonMap>,
+    pub overwrite_rows: bool,
 }
 
 /// What a candidate changes of the wish's configuration (§11.4): the inputs the coding appended, the refinements it
@@ -317,7 +319,7 @@ fn config_keys(wish: &EntityRow, cand: &Value, run_id: &str) -> ConfigKeys {
     if let Some(prog) = cand.get("program").filter(|p| p.is_object() && p.get("digest").is_some()) {
         let before = payload.get("program").and_then(|p| p.get("digest")).cloned();
         if before.as_ref() != prog.get("digest") {
-            let stored = json!({ "language": "js", "api_version": aiworkspace_core::wish::PROGRAM_API_VERSION, "source": prog["object_id"], "digest": prog["digest"],
+            let stored = json!({ "language": "js", "api_version": aiworkspace_core::wish::api_version_of(&prog["manifest"]), "source": prog["object_id"], "digest": prog["digest"],
                                  "manifest": prog.get("manifest").cloned().unwrap_or(json!({ "inputs": {}, "results": {} })),
                                  "produces": prog.get("produces").cloned().unwrap_or(json!([])), "run_id": run_id });
             if let Some(source) = prog.get("object_id").and_then(Value::as_str) {
@@ -344,9 +346,12 @@ impl Workspace {
         let ctx = self.ctx(&now);
         let cand = req.candidate;
         let wish_id = cand["wish_id"].as_str().ok_or_else(|| WsError::invalid_op("candidate.wish_id missing"))?.to_string();
-        let wish = aiworkspace_core::read::readable_entity(&ctx, &access, &wish_id)?;
+        let mut wish = aiworkspace_core::read::readable_entity(&ctx, &access, &wish_id)?;
         if !wish.alive() {
             return Err(WsError::deleted("the wish was deleted"));
+        }
+        if let Some(frozen) = req.release {
+            wish.payload = super::releases::released_payload(&wish.payload, frozen);
         }
         let mut p = Planner {
             ctx,
@@ -367,8 +372,11 @@ impl Workspace {
         // the wish as it was when the run started: any change since means the candidate answers an old question
         let basis = cand.get("basis").and_then(|b| b.get("key_revs")).cloned().unwrap_or(json!({}));
         let guarded = super::readset::guarded(&p.ctx, cand["read_set"].as_array().map(Vec::as_slice).unwrap_or(&[]));
-        let mut preconditions: Vec<Value> = super::readset::preconditions(&guarded);
+        let mut preconditions: Vec<Value> = if req.release.is_some() { Vec::new() } else { super::readset::preconditions(&guarded) };
         for k in GUARDED_KEYS {
+            if req.release.is_some() {
+                break;
+            }
             let at_start = basis.get(*k).and_then(Value::as_u64).unwrap_or(0);
             preconditions.push(json!({ "target": { "entity_id": wish_id, "selector": { "kind": "doc_key", "key": k } }, "expect": { "rev": at_start } }));
             if wish.key_rev(k) != at_start {
@@ -480,20 +488,22 @@ impl Workspace {
             }
             let mut entity_id = match (&binding, ty.as_str()) {
                 (_, "table_columns") => r["columns"]["target_id"].as_str().unwrap_or("").to_string(),
+                (_, "table_rows") => r["rows"]["target_id"].as_str().unwrap_or("").to_string(),
                 (Some(b), _) => b["entity_id"].as_str().unwrap_or("").to_string(),
                 (None, _) => make_id(&[&group_id, &slug(&name)]),
             };
-            let existing = if ty == "table_columns" { None } else { p.alive(&entity_id)? };
+            let on_input = matches!(ty.as_str(), "table_columns" | "table_rows");
+            let existing = if on_input { None } else { p.alive(&entity_id)? };
             if let (Some(b), Some(e)) = (&binding, &existing) {
                 let was = b["type"].as_str().unwrap_or("");
-                if was != ty && ty != "table_columns" {
+                if was != ty {
                     p.problems.push(format!("The type of result \"{name}\" changed from {was} to {ty}: it cannot be converted in place; use a different result name, or switch to \"Create a new set each time\""));
                 }
                 if e.derived.as_ref().and_then(|d| d.get("wish_id")).and_then(Value::as_str) != Some(wish_id.as_str()) {
                     p.problems.push(format!("The target {} of result \"{name}\" does not belong to this wish block: it will not be taken over", e.entity_id));
                 }
             }
-            if existing.is_none() && ty != "table_columns" {
+            if existing.is_none() && !on_input {
                 if let Some(other) = p.ctx.entity(&entity_id)? {
                     if other.alive() || other.type_id != type_for(&ty) {
                         // a deleted result of the same type would be revived by an id clash: take a fresh id instead
@@ -518,8 +528,14 @@ impl Workspace {
         p.code_digests = after.get("program").and_then(|g| g["manifest"]["results"].as_object()).map(|r| r.iter().map(|(n, x)| (n.clone(), x["code_digest"].clone())).collect()).unwrap_or_default();
         let config = config_digest(&after);
         let program_digest = after.get("program").and_then(|p| p.get("digest")).cloned();
+        let mut read_set = cand["read_set"].clone();
+        for input in read_set.as_array_mut().into_iter().flatten() {
+            if items.iter().any(|it| it.ty == "table_rows" && input["entity_id"] == json!(it.entity_id)) {
+                input["version"]["mode"] = json!("fixed");
+            }
+        }
         let derived_base = |name: &str, approach: &Value| {
-            let mut d = json!({ "wish_id": wish_id, "run_id": req.run_id, "executor": cand["executor"], "inputs": cand["read_set"],
+            let mut d = json!({ "wish_id": wish_id, "run_id": req.run_id, "executor": cand["executor"], "inputs": read_set,
                                 "at": cand["executed_at"], "output_mode": mode, "group": group_id,
                                 "config_digest": config, "result_key": name, "mode": cand.get("mode").cloned().unwrap_or(json!("generate")) });
             if approach.is_string() {
@@ -573,6 +589,7 @@ impl Workspace {
                 "record" | "video" => plan_record(&mut p, it, &parent)?,
                 "table" => plan_table(&mut p, it, &parent, &mut binding, &mut row_order)?,
                 "table_columns" => plan_columns(&mut p, it, &wish_id, req.run_id, &mut binding)?,
+                "table_rows" => plan_rows(&mut p, it, &wish_id, req, &mut binding)?,
                 "image" | "asset" => plan_asset(&mut p, it, &parent)?,
                 "html" => plan_html(&mut p, it, &parent, &wish_id, &mut binding)?,
                 t => {
@@ -583,7 +600,8 @@ impl Workspace {
             if it.existing.is_some() && !changed {
                 action = "unchanged";
             }
-            if it.ty != "table_columns" {
+            let on_input = matches!(it.ty.as_str(), "table_columns" | "table_rows");
+            if !on_input {
                 p.ops.push(json!({ "op": "entity.set_derived", "entity_id": it.entity_id, "derived": derived_base(&it.name, &approach) }));
                 produced.push(it.entity_id.clone());
             }
@@ -599,7 +617,7 @@ impl Workspace {
             if it.existing.is_some() && cells.is_empty() {
                 cells = p.cells_of(&it.entity_id)?.into_iter().map(|c| c.entity_id).collect();
             }
-            if surface.is_some() && cells.is_empty() && it.ty != "table_columns" {
+            if surface.is_some() && cells.is_empty() && !on_input {
                 let views: Vec<Value> = match it.r.get("views").and_then(Value::as_array).filter(|v| !v.is_empty()) {
                     Some(v) => v.clone(),
                     None => vec![json!({ "renderer": it.r.get("renderer").and_then(Value::as_str).unwrap_or(default_renderer(&it.ty)) })],
@@ -766,7 +784,7 @@ impl Workspace {
         let last = json!({
             "run_id": req.run_id, "state": "succeeded", "at": cand["executed_at"], "seq": seq, "mode": cand.get("mode").cloned().unwrap_or(json!("generate")),
             "executor": cand["executor"], "group": group_id,
-            "config_digest": config, "program_digest": program_digest, "read_set": cand["read_set"], "produced": produced,
+            "config_digest": config, "program_digest": program_digest, "read_set": read_set, "produced": produced,
             "missing": missing.iter().map(|m| m["entity_id"].clone()).collect::<Vec<_>>(), "checks": check_summary,
             "result_bindings": { "group": group_id, "folder": folder_id, "results": bindings_out },
         });
@@ -1043,7 +1061,7 @@ struct FieldPlan {
     /// label → option id
     options: BTreeMap<String, String>,
     new_options: Vec<(String, String)>,
-    exists: bool,
+    rev: Option<u64>,
     /// An existing decimal field too narrow for the values: its `def_rev`, migrated to `scale`.
     widen: Option<u64>,
     def: Value,
@@ -1135,7 +1153,7 @@ fn field_plans(spec: &[Value], rows: &[&Map<String, Value>], existing: &[FieldRo
             opts.sort_by_key(|(_, id)| id[1..].parse::<u64>().unwrap_or(u64::MAX));
             def["options"] = json!(opts.iter().map(|(l, id)| json!({ "option_id": id, "label": l })).collect::<Vec<_>>());
         }
-        out.push(FieldPlan { field_id, name, ty, scale, options, new_options, exists: cur.is_some(), widen, def });
+        out.push(FieldPlan { field_id, name, ty, scale, options, new_options, rev: cur.map(|c| c.def_rev), widen, def });
     }
     out
 }
@@ -1256,7 +1274,7 @@ fn plan_table(p: &mut Planner, it: &Item, parent: &str, binding: &mut Value, row
                 }
             }
             for f in &fps {
-                if !f.exists {
+                if f.rev.is_none() {
                     if existing_fields.iter().any(|x| x.def.name == f.name) {
                         let old = existing_fields.iter().find(|x| x.def.name == f.name).unwrap();
                         if prev_fields.values().any(|id| *id == old.field_id) {
@@ -1274,7 +1292,7 @@ fn plan_table(p: &mut Planner, it: &Item, parent: &str, binding: &mut Value, row
                 } else {
                     widen_op(f, &sid, &mut changes, &mut ops);
                     for (label, oid) in &f.new_options {
-                        ops.push(json!({ "op": "table.add_option", "source_id": sid, "field_id": f.field_id, "option": { "option_id": oid, "label": label } }));
+                        ops.push(json!({ "op": "table.add_option", "source_id": sid, "field_id": f.field_id, "option": { "option_id": oid, "label": label }, "expect": { "rev": f.rev } }));
                     }
                 }
             }
@@ -1390,7 +1408,7 @@ fn plan_columns(p: &mut Planner, it: &Item, wish_id: &str, run_id: &str, binding
             p.warnings.push(warning("recreated_column", json!({ "name": it.name(), "field": f.name })));
             changes.push(json!({ "kind": "recreate_field", "field": f.name }));
         }
-        if !f.exists {
+        if f.rev.is_none() {
             if fields.iter().any(|x| x.def.name == f.name) {
                 p.problems.push(format!("Derived column \"{}\" has the same name as an existing field of the table: use a different column name", f.name));
                 continue;
@@ -1401,7 +1419,7 @@ fn plan_columns(p: &mut Planner, it: &Item, wish_id: &str, run_id: &str, binding
         } else {
             widen_op(&f, &tid, &mut changes, &mut ops);
             for (label, oid) in &f.new_options {
-                ops.push(json!({ "op": "table.add_option", "source_id": tid, "field_id": f.field_id, "option": { "option_id": oid, "label": label } }));
+                ops.push(json!({ "op": "table.add_option", "source_id": tid, "field_id": f.field_id, "option": { "option_id": oid, "label": label }, "expect": { "rev": f.rev } }));
             }
         }
     }
@@ -1453,6 +1471,168 @@ fn plan_columns(p: &mut Planner, it: &Item, wish_id: &str, run_id: &str, binding
     let changed = !ops.is_empty();
     p.ops.extend(ops);
     let _ = table;
+    Ok(changed)
+}
+
+type NamedField = (String, FieldRow, BTreeMap<String, String>);
+
+fn stored_cell(r: &Map<String, Value>, (name, f, options): &NamedField) -> Option<Option<Value>> {
+    r.get(name).map(|v| store_value(f.def.ty, f.def.scale, options, v))
+}
+
+fn row_key(key: &[String], fields: &[NamedField], r: &Map<String, Value>) -> Vec<Value> {
+    key.iter().filter_map(|k| fields.iter().find(|f| f.0 == *k)).map(|f| stored_cell(r, f).flatten().unwrap_or(Value::Null)).collect()
+}
+
+fn named_rows(ctx: &SqlCtx, tid: &str, key: &[String], fields: &[NamedField], rows: &[&Map<String, Value>]) -> WsResult<Vec<Option<String>>> {
+    let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+    if !key.is_empty() {
+        let ids: Vec<String> = key.iter().filter_map(|k| fields.iter().find(|f| f.0 == *k)).map(|f| f.1.field_id.clone()).collect();
+        ctx.scan_records(tid, &mut |r| {
+            if r.alive() {
+                let k: Vec<Value> = ids.iter().map(|f| r.values.get(f).cloned().unwrap_or(Value::Null)).collect();
+                by_key.entry(json!(k).to_string()).or_insert_with(|| r.record_id.clone());
+            }
+            Ok(true)
+        })?;
+    }
+    Ok(rows
+        .iter()
+        .map(|r| r.get("_id").and_then(Value::as_str).map(str::to_string).or_else(|| (!key.is_empty()).then(|| by_key.get(&json!(row_key(key, fields, r)).to_string()).cloned()).flatten()))
+        .collect())
+}
+
+pub fn guard_rows(ctx: &SqlCtx, results: &mut [Value]) -> WsResult<()> {
+    for t in results.iter_mut().filter_map(|r| r.get_mut("rows")).filter(|t| t["target_id"].is_string()) {
+        let tid = t["target_id"].as_str().unwrap_or("").to_string();
+        let live = live_fields(ctx, &tid)?;
+        let key: Vec<String> = t["key"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let fields: Vec<NamedField> = t["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                let row = live.iter().find(|x| Some(x.field_id.as_str()) == f["field_id"].as_str())?;
+                Some((f["name"].as_str()?.to_string(), row.clone(), row.def.options.iter().flatten().map(|o| (o.label.clone(), o.option_id.clone())).collect()))
+            })
+            .collect();
+        let ids = {
+            let rows: Vec<&Map<String, Value>> = t["rows"].as_array().into_iter().flatten().filter_map(Value::as_object).collect();
+            named_rows(ctx, &tid, &key, &fields, &rows)?
+        };
+        for (row, id) in t["rows"].as_array_mut().into_iter().flatten().zip(ids) {
+            let Some(rec) = id.map(|i| ctx.record(&tid, &i)).transpose()?.flatten().filter(|r| r.alive()) else { continue };
+            row["_id"] = json!(rec.record_id);
+            row["_revs"] = fields.iter().map(|f| (f.1.field_id.clone(), json!(rec.value_rev(&f.1.field_id)))).collect::<Map<String, Value>>().into();
+        }
+    }
+    Ok(())
+}
+
+fn plan_rows(p: &mut Planner, it: &Item, wish_id: &str, req: &PlanRequest, binding: &mut Value) -> WsResult<bool> {
+    let t = &it.r()["rows"];
+    let tid = t["target_id"].as_str().unwrap_or("").to_string();
+    if p.alive(&tid)?.is_none_or(|t| t.type_id != TYPE_TABLE) {
+        p.problems.push(format!("The target table of result \"{}\" does not exist", it.name()));
+        return Ok(false);
+    }
+    let live = live_fields(&p.ctx, &tid)?;
+    let key: Vec<String> = t["key"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    let rows: Vec<&Map<String, Value>> = t["rows"].as_array().into_iter().flatten().filter_map(Value::as_object).collect();
+    let mut fields: Vec<(String, FieldRow, BTreeMap<String, String>)> = Vec::new();
+    let mut ops = Vec::new();
+    for f in t["fields"].as_array().into_iter().flatten() {
+        let (id, name) = (f["field_id"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or("").to_string());
+        let Some(row) = live.iter().find(|x| x.field_id == id && Some(x.def.ty.as_str()) == f["type"].as_str()) else {
+            p.problems.push(format!("Field \"{name}\" that result \"{}\" writes was deleted or changed to another type", it.name()));
+            return Ok(false);
+        };
+        let mut options: BTreeMap<String, String> = row.def.options.iter().flatten().map(|o| (o.label.clone(), o.option_id.clone())).collect();
+        if matches!(row.def.ty, FieldType::Select | FieldType::MultiSelect) {
+            for r in &rows {
+                let labels: Vec<&str> = match r.get(&name) {
+                    Some(Value::String(s)) if !s.is_empty() => vec![s.as_str()],
+                    Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
+                    _ => continue,
+                };
+                for l in labels {
+                    if !options.contains_key(l) {
+                        let oid = (options.len() + 1..).map(|n| format!("o{n}")).find(|o| !options.values().any(|x| x == o)).unwrap_or_default();
+                        ops.push(json!({ "op": "table.add_option", "source_id": tid, "field_id": id, "option": { "option_id": oid, "label": l }, "expect": { "rev": row.def_rev } }));
+                        options.insert(l.to_string(), oid);
+                    }
+                }
+            }
+        }
+        fields.push((name, row.clone(), options));
+    }
+    let ids = named_rows(&p.ctx, &tid, &key, &fields, &rows)?;
+    let (mut inserts, mut sets, mut unsets, mut gone, mut over) = (Vec::new(), Vec::new(), Vec::new(), 0, 0);
+    for (r, id) in rows.iter().zip(ids) {
+        let current = match &id {
+            Some(i) => p.ctx.record(&tid, i)?.filter(|x| x.alive()),
+            None => None,
+        };
+        let Some(cur) = current else {
+            if id.is_some() {
+                gone += 1;
+                continue;
+            }
+            let values: Map<String, Value> = fields.iter().filter_map(|f| Some((f.1.field_id.clone(), stored_cell(r, f)??))).collect();
+            let base = record_id_for_key(&row_key(&key, &fields, r));
+            let rid = if p.ctx.record(&tid, &base)?.is_some() { make_id(&[&base, req.run_id]) } else { base };
+            inserts.push(json!({ "record_id": rid, "values": values }));
+            continue;
+        };
+        for f in &fields {
+            let Some(want) = stored_cell(r, f) else { continue };
+            let fid = &f.1.field_id;
+            if want.as_ref() == cur.values.get(fid) || want == Some(json!("")) && !cur.values.contains_key(fid) {
+                continue;
+            }
+            let now = cur.value_rev(fid);
+            let read = r.get("_revs").and_then(|v| v.get(fid)).and_then(Value::as_u64).unwrap_or(0);
+            let changed = read != now;
+            if changed && req.overwrite_rows {
+                over += 1;
+            }
+            let expect = json!({ "rev": if changed && !req.overwrite_rows { read } else { now } });
+            match want {
+                Some(v) => sets.push(json!({ "record_id": cur.record_id, "field_id": fid, "value": v, "expect": expect })),
+                None => unsets.push(json!({ "record_id": cur.record_id, "field_id": fid, "expect": expect })),
+            }
+        }
+    }
+    if gone > 0 {
+        p.warnings.push(warning("rows_gone", json!({ "name": it.name(), "count": gone })));
+    }
+    if over > 0 {
+        p.warnings.push(warning("overwrote_manual_cells", json!({ "name": it.name(), "count": over })));
+    }
+    let mut changes = Vec::new();
+    for (kind, list) in [("insert_rows", &inserts), ("update_values", &sets), ("clear_values", &unsets)] {
+        if !list.is_empty() {
+            changes.push(json!({ "kind": kind, "count": list.len() }));
+        }
+    }
+    let derived = json!({ "wish_id": wish_id, "run_id": req.run_id, "result_key": it.name() });
+    for chunk in inserts.chunks(CHUNK) {
+        ops.push(json!({ "op": "table.insert_records", "source_id": tid, "records": chunk }));
+    }
+    for chunk in sets.chunks(CHUNK * 4) {
+        ops.push(json!({ "op": "table.set_values", "source_id": tid, "values": chunk, "derived": derived }));
+    }
+    for chunk in unsets.chunks(CHUNK * 4) {
+        ops.push(json!({ "op": "table.unset_values", "source_id": tid, "values": chunk }));
+    }
+    if !changes.is_empty() {
+        p.structure.push(json!({ "name": it.name(), "entity_id": tid, "changes": changes }));
+    }
+    binding["target"] = t["target"].clone();
+    binding["key"] = json!(key);
+    binding["fields"] = json!(fields.iter().map(|(n, f, _)| (n.clone(), json!(f.field_id))).collect::<Map<String, Value>>());
+    let changed = !ops.is_empty();
+    p.ops.extend(ops);
     Ok(changed)
 }
 

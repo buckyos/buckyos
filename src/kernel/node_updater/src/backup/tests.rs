@@ -1040,7 +1040,9 @@ fn assert_ver0_workspace_converted(source: &Path, target: &Path) {
     );
     assert_eq!(version, "1.4");
     assert_eq!(values, json!({"title": "门票", "price": "30.00", "n": 2}), "the formula cell is empty, the others stay");
-    for name in ["library.sqlite", "users.sqlite", "sessions.sqlite", "workspaces/ws_ver0aaaa/local.sqlite"] {
+    let local = rusqlite::Connection::open(target.join("data/aiworkspace/workspaces/ws_ver0aaaa/local.sqlite")).unwrap();
+    assert_eq!(local.query_row("SELECT count(*) FROM macro_releases", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    for name in ["library.sqlite", "users.sqlite", "sessions.sqlite"] {
         let file = |root: &Path| fs::read(root.join("data/aiworkspace").join(name)).unwrap();
         assert_eq!(file(target), file(source), "{name}");
     }

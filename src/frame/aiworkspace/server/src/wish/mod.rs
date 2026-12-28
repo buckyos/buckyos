@@ -6,6 +6,7 @@
 //! waits for a confirmation; a record is rolled back instead (`proc.rollback`). It calls no model and runs no program.
 
 pub mod exec;
+pub mod macros;
 pub mod stages;
 pub mod tools;
 
@@ -152,11 +153,13 @@ pub struct WishRuntime {
     active: Mutex<HashMap<String, Arc<ActiveRun>>>,
     /// run id → the stage an executor works on, from its claim to its report
     hosted: Mutex<HashMap<String, Arc<StageState>>>,
+    confirmations: Mutex<HashMap<String, macros::Confirmed>>,
+    watched: Mutex<Option<std::collections::BTreeSet<String>>>,
 }
 
 impl WishRuntime {
     pub fn new(config: WishConfig) -> Arc<WishRuntime> {
-        Arc::new(WishRuntime { config, active: Mutex::default(), hosted: Mutex::default() })
+        Arc::new(WishRuntime { config, active: Mutex::default(), hosted: Mutex::default(), confirmations: Mutex::default(), watched: Mutex::default() })
     }
 
     pub fn active(&self, run_id: &str) -> Option<Arc<ActiveRun>> {
@@ -170,7 +173,7 @@ impl WishRuntime {
         a
     }
 
-    pub(super) fn unregister(&self, run_id: &str) {
+    pub fn unregister(&self, run_id: &str) {
         self.active.lock().unwrap().remove(run_id);
     }
 
@@ -202,6 +205,7 @@ pub struct StageState {
     pub collector: Mutex<Collector>,
     pub analysis: Mutex<Option<aiworkspace_store::wish::analysis::Validated>>,
     pub feedback: Option<String>,
+    pub released: bool,
     /// Running a stored macro: its source and manifest.
     pub stored: Option<(String, Value)>,
     /// What ends a run of the stored macro that failed (`PROGRAM_FAILED`, `MACRO_CODE_CHANGED`).
@@ -358,6 +362,9 @@ fn s<'a>(p: &'a Value, k: &str) -> WsResult<&'a str> {
 pub async fn delegated(state: &Arc<AppState>, ws_id: &str, run: &Value) -> Caller {
     let principal = run["principal"].as_str().unwrap_or("");
     let context = &run["detail"]["context"];
+    if macros::is_delegated(run) {
+        return macros::executor_caller(state, ws_id, context["executor"]["did"].as_str().unwrap_or("")).await;
+    }
     let identity = &context["trigger_identity"];
     let trigger = if identity.is_object() { Caller::delegated(identity, principal) } else { Caller::delegated(&json!({ "class": "account", "restricted": true }), principal) };
     let mut c = acting_as(trigger, context["executor"]["did"].as_str());
@@ -423,6 +430,7 @@ fn view_for(ws: &aiworkspace_store::workspace::Workspace, caller: &Caller, rt: &
     if v["dispatch"].is_object() && run["principal"] != json!(caller.principal) && !ws.access(caller)?.ws_caps.has(Cap::Manage) {
         v["dispatch"] = json!({ "status": v["dispatch"]["status"], "at": v["dispatch"]["at"] });
     }
+    macros::decorate(ws, caller, run, &mut v, full)?;
     Ok(v)
 }
 
@@ -440,7 +448,11 @@ pub fn start(state: &Arc<AppState>, caller: &Caller, ws_id: &str, program: &str,
     let agent = match mode {
         exec::Mode::Hosted => Some(tokio::runtime::Handle::current().block_on(exec::starters_agent(state, caller, params["execution"]["agent"].as_str()))?),
         exec::Mode::Local => None,
+        exec::Mode::Delegated => return tokio::runtime::Handle::current().block_on(macros::start(state, caller, ws_id, params)),
     };
+    if let Some(k) = ["release_id", "exclusive", "trial", "scheduled", "targets"].iter().find(|k| params.get(**k).is_some_and(|v| !v.is_null())) {
+        return Err(WsError::invalid_op(format!("{k} belongs to a run on devices")));
+    }
     // who the run acts as: the starter, or the starter's Agent a hosted run is handed to
     let actor = acting_as(caller.clone(), agent.as_ref().map(|(_, did)| did.as_str()));
     let run_id = state.with_ws(ws_id, |ws| {
@@ -469,6 +481,9 @@ pub fn start(state: &Arc<AppState>, caller: &Caller, ws_id: &str, program: &str,
         }
         let payload = read["content"]["payload"].as_object().cloned().unwrap_or_default();
         ws.read_ctx(|ctx| ready(ctx, &payload, &stage))?;
+        if stage == STAGE_RUN && payload.get("program").is_some_and(|p| aiworkspace_core::targets::has_targets(&p["manifest"])) {
+            return Err(WsError::sub(Code::InvalidOperation, "RUNS_ON_DEVICES", "this macro runs commands on devices: it runs through the owner's Agent, after it was published (macro.prepare)"));
+        }
         // a run is written as its macro identity — this phase the trigger, or its Agent a hosted run is handed to, bounded
         // by an `intersection` group; only a trusted executor could write more (§4.5, Q12): a run that could never be
         // written does not start, and spends nobody's AI — a collaborator holding only `run` waits for trusted executors
@@ -530,26 +545,32 @@ pub fn release_lapsed(state: &Arc<AppState>) {
 pub fn get(state: &Arc<AppState>, caller: &Caller, ws_id: &str, run_id: &str) -> WsResult<Value> {
     let rt = state.wish.clone();
     state.with_ws(ws_id, |ws| {
-        let mut run = ws.wish_run(caller, run_id)?;
-        if exec::expire_if_due(ws, &run)? {
-            rt.drop_hosted(run_id);
-            rt.unregister(run_id);
-            run = ws.wish_run(caller, run_id)?;
-        }
-        let st = run["state"].as_str().unwrap_or("").to_string();
-        // a run an executor owns waits for its claim (queued) or its lease (running), not for a service worker
-        let executor_owned = run["detail"]["exec"]["mode"].as_str().is_some_and(|m| exec::Mode::parse(m).is_some()) && matches!(st.as_str(), "queued" | "running");
-        if ACTIVE_STATES.contains(&st.as_str()) && st != "applying" && !executor_owned && rt.active(run_id).is_none() {
-            // nobody owns it any more (service restart): interrupted, never silently re-run (§13.1)
-            ws.wish_run_set(run_id, Some("interrupted"), None, None, None, Some(&json!({ "error": { "code": "INTERRUPTED", "detail": "The service restarted or was interrupted during the run; the run does not restart automatically" } })))?;
-            run = ws.wish_run(caller, run_id)?;
-        }
-        if st == "applying" && rt.active(run_id).is_none() {
-            ws.wish_reconcile_apply(run_id)?;
-            run = ws.wish_run(caller, run_id)?;
-        }
+        let run = ws.wish_run(caller, run_id)?;
+        let run = settle_lapsed(ws, &rt, caller, run)?;
         view_for(ws, caller, &rt, &run, true)
     })
+}
+
+fn settle_lapsed(ws: &mut aiworkspace_store::workspace::Workspace, rt: &WishRuntime, caller: &Caller, mut run: Value) -> WsResult<Value> {
+    let run_id = run["run_id"].as_str().unwrap_or("").to_string();
+    if exec::expire_if_due(ws, &run)? {
+        rt.drop_hosted(&run_id);
+        rt.unregister(&run_id);
+        run = ws.wish_run(caller, &run_id)?;
+    }
+    let st = run["state"].as_str().unwrap_or("").to_string();
+    // a run an executor owns waits for its claim (queued) or its lease (running), not for a service worker
+    let executor_owned = run["detail"]["exec"]["mode"].as_str().is_some_and(|m| exec::Mode::parse(m).is_some()) && matches!(st.as_str(), "queued" | "running");
+    if !ACTIVE_STATES.contains(&st.as_str()) || executor_owned || rt.active(&run_id).is_some() {
+        return Ok(run);
+    }
+    if st == "applying" {
+        ws.wish_reconcile_apply(&run_id)?;
+    } else {
+        // nobody owns it any more (service restart): interrupted, never silently re-run (§13.1)
+        ws.wish_run_set(&run_id, Some("interrupted"), None, None, None, Some(&json!({ "error": { "code": "INTERRUPTED", "detail": "The service restarted or was interrupted during the run; the run does not restart automatically" } })))?;
+    }
+    ws.wish_run(caller, &run_id)
 }
 
 /// What a stage writes: the analysis write-back, the macro, or the results.
@@ -562,7 +583,9 @@ pub fn plan_for(ws: &mut aiworkspace_store::workspace::Workspace, caller: &Calle
         Some(STAGE_CODE) => return ws.wish_macro_plan(caller, run_id, cand),
         _ => {}
     }
-    let mut plan = ws.wish_plan(caller, &PlanRequest { run_id, candidate: cand, location: &run["params"]["location"] })?;
+    let release = ws.run_release(run)?;
+    let request = PlanRequest { run_id, candidate: cand, location: &run["params"]["location"], release: release.as_ref().and_then(|r| r["body"]["payload"].as_object()), overwrite_rows: run["detail"]["overwrite"] == json!(true) };
+    let mut plan = ws.wish_plan(caller, &request)?;
     if plan.ready {
         // a dry run of the very commit: validation the planner cannot see (values, permissions, locks)
         let req = json!({ "protocol_version": aiworkspace_core::model::PROTOCOL_VERSION, "workspace_id": ws.workspace_id, "epoch": ws.epoch,
@@ -585,6 +608,9 @@ pub fn plan_for(ws: &mut aiworkspace_store::workspace::Workspace, caller: &Calle
 /// The delegation a run was started under still holds (D16, §9.5): the task configuration it bound, its context's life,
 /// and the attempt that produced what it hands in.
 fn delegation_holds(ws: &aiworkspace_store::workspace::Workspace, caller: &Caller, run: &Value) -> WsResult<()> {
+    if macros::is_delegated(run) {
+        return ws.release_holds(run);
+    }
     if let Some(bound) = run["detail"]["context"]["task"]["digest"].as_str() {
         let wish_id = run["params"]["wish_id"].as_str().unwrap_or("");
         let payload = ws.read(caller, wish_id, None)?["content"]["payload"].as_object().cloned().unwrap_or_default();
@@ -620,6 +646,7 @@ pub fn commit_stage(ws: &mut aiworkspace_store::workspace::Workspace, trigger: &
     let (run_id, wish_id) = (run["run_id"].as_str().unwrap_or(""), run["params"]["wish_id"].as_str().unwrap_or(""));
     let stage = run["params"]["stage"].as_str().unwrap_or(STAGE_RUN);
     let payload = ws.read(trigger, wish_id, None)?["content"]["payload"].as_object().cloned().unwrap_or_default();
+    let payload = ws.run_payload(run, &payload)?;
     let cand = &run["candidate"];
     let mut record = ws.wish_stage_record(run, cand, &run["evidence"], &plan, &payload)?;
     // what is large is kept as content objects: the request, the task contract as written, the macro, its log
@@ -653,8 +680,11 @@ pub fn commit_stage(ws: &mut aiworkspace_store::workspace::Workspace, trigger: &
         objects["source"] = json!(src);
     }
     record["objects"] = objects;
-    let attribution = json!({ "triggered_by": run["principal"], "executed_by": run["detail"]["exec"]["executor"]["principal"],
+    let mut attribution = json!({ "triggered_by": run["principal"], "executed_by": run["detail"]["exec"]["executor"]["principal"],
                               "judged_as": identity.principal, "macro": ws.macro_binding(wish_id)?.map(|(g, m)| json!({ "group_id": g, "mode": m })) });
+    if macros::is_delegated(run) {
+        attribution["release"] = json!({ "release_id": run["params"]["release_id"], "version": run["detail"]["delegation"]["version"] });
+    }
     ws.wish_commit_stage(trigger, run_id, &plan, &record, Some(identity), Some(attribution))?;
     Ok(())
 }
@@ -672,6 +702,15 @@ pub fn cancel(state: &Arc<AppState>, caller: &Caller, ws_id: &str, run_id: &str)
         let run = ws.wish_run(caller, run_id)?;
         match run["state"].as_str() {
             Some("succeeded") => return Ok(json!({ "ok": true, "state": "succeeded", "already_applied": true, "commit_id": run["detail"]["applied"]["commit"]["commit_id"] })),
+            Some("queued" | "running" | "interrupted") if macros::is_delegated(&run) => {
+                let v = macros::cancel(ws, caller, &run)?;
+                if v["cancelling"] != json!(true) {
+                    rt.drop_hosted(run_id);
+                    rt.unregister(run_id);
+                }
+                macros::after(state, ws_id, run["params"]["wish_id"].as_str().unwrap_or(""));
+                return Ok(v);
+            }
             Some("cancelled" | "failed" | "interrupted") => return Ok(json!({ "ok": true, "state": run["state"], "already_applied": false })),
             _ => {}
         }

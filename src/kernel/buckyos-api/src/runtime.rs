@@ -25,7 +25,7 @@ use name_lib::*;
 use named_store::NamedDataMgr;
 
 use crate::aicc_client::*;
-use crate::NFS_SERVER_SERVICE_NAME;
+use crate::{AIWORKSPACE_SERVICE_NAME, NFS_SERVER_SERVICE_NAME};
 use crate::app_mgr::*;
 use crate::control_panel::*;
 use crate::kevent_client::{
@@ -3139,7 +3139,7 @@ impl BuckyOSRuntime {
                 return Ok(self.get_appclient_service_url(service_name, https_only));
             }
             BuckyOSRuntimeType::AppService | BuckyOSRuntimeType::FrameService => {
-                if service_name == NFS_SERVER_SERVICE_NAME {
+                if [NFS_SERVER_SERVICE_NAME, AIWORKSPACE_SERVICE_NAME].contains(&service_name) {
                     return Ok(format!(
                         "http://{}:{}/kapi/{}",
                         self.resolve_local_service_host(),
