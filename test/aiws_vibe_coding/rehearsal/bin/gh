@@ -122,11 +122,11 @@ def rest_pull(repo, p):
 def candidate(repo, r, ref):
     r["last_run"] = r.get("last_run", 20000001000) + 1
     number = r["last_run"]
-    platforms = json.loads(option("-f", default="platforms=" + json.dumps(["ubuntu-latest", "windows-latest", "macos-latest"])).split("=", 1)[1])
+    platforms = json.loads(option("-f", default="platforms=" + json.dumps(["ubuntu-latest", "windows-latest", "macos-15-intel"])).split("=", 1)[1])
     with tempfile.TemporaryDirectory() as work:
         subprocess.run(["git", "clone", "--quiet", "--branch", ref, os.path.join(HOME, "origin", repo + ".git"), work], check=True)
         sha = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-        for name, system in (("ubuntu-latest", "Linux"), ("windows-latest", "Windows"), ("macos-latest", "macOS")):
+        for name, system in (("ubuntu-latest", "Linux"), ("windows-latest", "Windows"), ("macos-15-intel", "macOS")):
             if name in platforms:
                 subprocess.run(["sh", "build.sh", os.path.join(HOME, "artifacts", str(number), "candidate-" + system)], cwd=work, check=True)
     r["runs"][str(number)] = {"databaseId": number, "headSha": sha, "headBranch": ref, "status": "completed", "conclusion": "success", "workflowName": "Candidate", "url": "https://github.com/%s/actions/runs/%d" % (repo, number)}

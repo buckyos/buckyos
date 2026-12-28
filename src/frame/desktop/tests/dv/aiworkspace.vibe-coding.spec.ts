@@ -654,13 +654,23 @@ test('V09 a release needs every platform, tested on its own machine', async ({ a
     const latest = () => (gh.json(['run', 'list', '-R', repo, '--workflow', 'candidate.yml', '--limit', '1', '--json', 'databaseId,status,conclusion,headSha']) ?? [])[0]
     const before = latest()?.databaseId ?? 0
     gh.write(repo, ['workflow', 'run', 'candidate.yml', '--ref', config.github.repos.app.base, '-f', 'platforms=' + JSON.stringify(platforms)])
-    await expect.poll(() => { const now = latest(); return now && now.databaseId !== before && now.status === 'completed' ? now.conclusion : 'waiting' }, { timeout: 1_800_000, intervals: [5000, 20_000] }).toBe('success')
+    const ended = () => expect.poll(() => { const now = latest(); return Boolean(now) && now.databaseId !== before && now.status === 'completed' }, { timeout: 1_800_000, intervals: [5000, 20_000] }).toBe(true)
+    await ended()
+    for (let again = 0; again < 3 && latest().conclusion !== 'success'; again++) {
+      const { jobs } = gh.json(['run', 'view', String(latest().databaseId), '-R', repo, '--json', 'jobs'])
+      if (jobs.some((job: Json) => job.conclusion !== 'success' && job.steps.length)) break
+      gh.write(repo, ['run', 'rerun', String(latest().databaseId), '--failed'])
+      await page.waitForTimeout(10_000)
+      await ended()
+    }
+    expect(latest().conclusion).toBe('success')
     return latest()
   }
-  const partial = await build(['ubuntu-latest', 'windows-latest'])
-  const release = (os: string, build_id: number) => insert(owner, 'releases', `${os.toLowerCase()}-${run.slice(-6)}`, { 版本: version, 平台: os, 仓库: 'app', 'Actions 运行': build_id, 产物: 'candidate-' + os })
-  await release('Linux', partial.databaseId)
-  await release('Windows', partial.databaseId)
+  const release = async (os: string, build_id: number) => {
+    const id = `${os.toLowerCase()}-${run.slice(-6)}`
+    if ((await rows(owner, 'releases')).some((row) => row._id === id)) await write(owner, 'releases', id, { 'Actions 运行': build_id })
+    else await insert(owner, 'releases', id, { 版本: version, 平台: os, 仓库: 'app', 'Actions 运行': build_id, 产物: 'candidate-' + os })
+  }
   await open(developer, 'release')
   const panel = control(page, 'release-work')
   const pack = async () => {
@@ -669,13 +679,18 @@ test('V09 a release needs every platform, tested on its own machine', async ({ a
     await expect.poll(async () => (await rows(owner, 'log')).filter((row) => row.操作 === '生成交付清单').length, { timeout: 60_000 }).toBeGreaterThan(count)
     return (await rows(owner, 'log')).filter((row) => row.操作 === '生成交付清单').sort((a, b) => (a.时间 < b.时间 ? 1 : -1))[0]
   }
-  const blocked = await pack()
-  expect(blocked.结果).toContain('阻断')
-  expect(blocked.报告).toContain('缺少 macOS 的候选构建')
+  if (!state.incomplete) {
+    const partial = await build(['ubuntu-latest', 'windows-latest'])
+    await release('Linux', partial.databaseId)
+    await release('Windows', partial.databaseId)
+    const blocked = await pack()
+    expect(blocked.结果).toContain('阻断')
+    expect(blocked.报告).toContain('缺少 macOS 的候选构建')
+    keep({ incomplete: blocked.结果 })
+  }
 
-  const complete = await build(['ubuntu-latest', 'windows-latest', 'macos-latest'])
-  for (const os of ['Linux', 'Windows']) await write(owner, 'releases', `${os.toLowerCase()}-${run.slice(-6)}`, { 'Actions 运行': complete.databaseId })
-  await release('macOS', complete.databaseId)
+  const complete = await build(['ubuntu-latest', 'windows-latest', 'macos-15-intel'])
+  for (const os of ['Linux', 'Windows', 'macOS']) await release(os, complete.databaseId)
   for (const [os, role] of [['Linux', 'dv'], ['Windows', 'windows'], ['macOS', 'macos']] as [string, Role][]) {
     await panel.locator('.box').filter({ has: page.locator('h3', { hasText: os }) }).getByRole('button', { name: '运行发布测试' }).click()
     await confirm(page)
