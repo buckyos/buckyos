@@ -14,7 +14,7 @@
  *   deno run --allow-net --allow-read --allow-env \
  *     --unsafely-ignore-certificate-errors test_user_mgr.ts
  *
- * agent.* 能测到哪一步取决于 Zone：
+ * agent.* 能测到哪一步取决于 Zone（创建途中取消的用例不受主 Agent 影响，只要还能创建 Agent 就运行）：
  *   - 调用者已有主 Agent，且版本不限 Agent 数量：完整测试，最后删除测试 Agent。
  *   - 调用者还没有主 Agent：测试 Agent 会成为主 Agent，而主 Agent 不能删除，所以默认跳过创建和之后的用例。
  *     BUCKYOS_TEST_KEEP_AGENT=1 时完整测试，测试 Agent 作为主 Agent 留在 Zone 里（只用于可丢弃的 Zone）。
@@ -515,6 +515,25 @@ async function waitForAgentState(
   throw new Error(
     `agent ${agentId} did not reach ${states.join("|")}: ${JSON.stringify(last)}`,
   );
+}
+
+async function waitForAgentNameReleased(name: string): Promise<void> {
+  const deadline = Date.now() + AGENT_READY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const { data } = await callControlPanel<AgentNameCheck>("agent.check_name", { name });
+    if (data?.available) return;
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+  throw new Error(`the Agent name ${name} was not released`);
+}
+
+/** Whether the runtime App of an Agent is installed; an uninstalled App keeps a deleted spec. */
+async function runtimeAppInstalled(agentId: string, ownerUserId: string): Promise<boolean> {
+  const { data, error } = await callControlPanel<{ apps: { app_instance_id?: string }[] }>("apps.list", {
+    user_id: ownerUserId,
+  });
+  assert(!error, `apps.list should not error: ${error}`);
+  return data!.apps.some((app) => app.app_instance_id === `${agentId}@${ownerUserId}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1639,6 +1658,49 @@ async function main() {
     }),
   );
 
+  // The runtime App is installed in the background. The cancellation has to wait for an install it finds, uninstall
+  // the App and only then free the name and the slot, or the next Agent cannot start.
+  const cancelCases = [
+    { name: "agent.create.cancel right after agent.create", suffix: "a", waitForTask: false },
+    { name: "agent.create.cancel while the runtime App installs", suffix: "b", waitForTask: true },
+  ];
+  for (const { name, suffix, waitForTask } of cancelCases) {
+    if (slotHolder) {
+      results.push(skipCase(name, `this edition runs one Agent and ${slotHolder} is it`));
+      continue;
+    }
+    results.push(
+      await runCase(name, async () => {
+        const agentName = `${testAgentName}${suffix}`;
+        const created = await callControlPanel<AgentCreateResponse>("agent.create", {
+          ...createRequest,
+          idempotency_key: crypto.randomUUID(),
+          name: agentName,
+        });
+        assert(!created.error, `agent.create should not error: ${created.error}`);
+        const agentId = created.data!.agent_id;
+        const deadline = Date.now() + 120_000;
+        while (waitForTask) {
+          const { data, error } = await callControlPanel<AgentStatus>("agent.create.status", { agent_id: agentId });
+          assert(!error, `agent.create.status should not error: ${error}`);
+          if (data!.runtime_task_id) break;
+          assert(Date.now() < deadline, `no install task: ${JSON.stringify(data)}`);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const canceled = await callControlPanel<SimpleOkResponse>("agent.create.cancel", { agent_id: agentId });
+        assert(!canceled.error, `agent.create.cancel should not error: ${canceled.error}`);
+        await waitForAgentNameReleased(agentName);
+        const product = await callControlPanel<ProductInfo>("system.product.get");
+        assert(!product.data?.agent_slot?.agent_id, `the slot is still taken: ${JSON.stringify(product.data)}`);
+        // An install nobody waited for would show up within seconds.
+        for (let i = 0; i < 10; i++) {
+          assert(!(await runtimeAppInstalled(agentId, callerUserId)), `the App of ${agentId} was left installed`);
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+      }),
+    );
+  }
+
   const lifecycleCases = [
     "agent.create reserves the identity and starts provisioning",
     "agent.create is idempotent and guards the name",
@@ -1830,16 +1892,7 @@ async function main() {
           assert(data!.ok === true, "ok should be true");
           const after = await callControlPanel("agent.get", { agent_id: testAgentId });
           assert(errorIncludes(after.error, "agent_not_found"), `got ${after.error}`);
-          const deadline = Date.now() + AGENT_READY_TIMEOUT_MS;
-          while (Date.now() < deadline) {
-            const { data: check } = await callControlPanel<AgentNameCheck>(
-              "agent.check_name",
-              { name: testAgentName },
-            );
-            if (check?.available) return;
-            await new Promise((resolve) => setTimeout(resolve, 3000));
-          }
-          throw new Error("the Agent name was not released after deletion");
+          await waitForAgentNameReleased(testAgentName);
         }),
       );
     } else {
