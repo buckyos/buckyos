@@ -1040,33 +1040,20 @@ async fn public_projection_and_host_guard() {
     assert_eq!(blocked.status(), 404);
 }
 
-async fn local_store(state: &SharedState) -> std::sync::Arc<tokio::sync::Mutex<named_store::NamedStore>> {
-    let mgr = state.share.store(&state.config).await.unwrap();
-    let id = mgr.get_store_ids().await.pop().unwrap();
-    mgr.get_store(&id).await.unwrap()
-}
-
 async fn content_chunk(state: &SharedState, file: &ndn_lib::ObjId) -> ndn_lib::ObjId {
     let mgr = state.share.store(&state.config).await.unwrap();
     let body: Value = serde_json::from_str(&mgr.get_object(file).await.unwrap()).unwrap();
     ndn_lib::ObjId::new(body["content"].as_str().unwrap()).unwrap()
 }
 
-/// One GC pass as a deployment would run it: deliver pending pin cascades, then evict.
+/// One GC pass as a deployment would run it a day later: deliver pending pin
+/// cascades, then evict.
 async fn run_gc(state: &SharedState) -> named_store::GcReport {
-    let store = local_store(state).await;
-    let store = store.lock().await;
-    loop {
-        let batch = store.fetch_outbox_ready(100).await.unwrap();
-        if batch.is_empty() {
-            break;
-        }
-        for entry in batch {
-            store.apply_edge(entry.msg.clone()).await.unwrap();
-            store.complete_outbox_entry(entry.seq).await.unwrap();
-        }
-    }
-    store.gc_round(0).await.unwrap()
+    let mgr = state.share.store(&state.config).await.unwrap();
+    mgr.maintenance_round(false).await.unwrap();
+    let report = mgr.evict_unprotected(std::time::Duration::ZERO, 0).await.unwrap();
+    assert!(!report.deferred);
+    report
 }
 
 #[tokio::test]
@@ -1132,7 +1119,7 @@ async fn snapshots_are_retained_by_the_shares_bucket() {
     assert!(matches!(mgr.anchor_state(&oid, &owner).await, Err(ndn_lib::NdnError::NotFound(_))));
     assert_eq!(run_gc(&srv.state).await.evicted_objects, 1);
     assert!(!mgr.is_object_exist(&oid).await.unwrap());
-    assert_eq!(mgr.debug_dump_expand_state(&chunk).await.unwrap().eviction_class, 0);
+    assert!(!mgr.have_chunk(&ndn_lib::ChunkId::from_obj_id(&chunk)).await, "its bytes go with it");
 }
 
 /// Shares of what is an object already: a version in a bucket of the user, or an upload.
@@ -1249,8 +1236,7 @@ mod objects {
         assert_eq!(notes.err("share.create", link(source)).await["reason"], "source_changed");
         let buckets = srv.state.buckets.store(&srv.state).await.unwrap();
         buckets.delete(&NOTES.parse().unwrap(), &Caller::system(), "notes/trip", None, None).await.unwrap();
-        let store = srv.state.share.store(&srv.state.config).await.unwrap();
-        store.maintenance_round(true).await.unwrap();
+        run_gc(&srv.state).await;
         nfs_server::share::reconcile_retention(&srv.state, 0).await.unwrap();
         shared().await;
 
@@ -1482,7 +1468,7 @@ mod objects {
         for key in ["p/1", "p/2", "p/3"] {
             buckets.delete(&NOTES.parse().unwrap(), &Caller::system(), key, None, None).await.unwrap();
         }
-        srv.state.share.store(&srv.state.config).await.unwrap().maintenance_round(true).await.unwrap();
+        run_gc(&srv.state).await;
         nfs_server::share::reconcile_retention(&srv.state, 0).await.unwrap();
         for (name, bytes) in [("1-zoo.png", b"\x89PNG zoo".to_vec()), ("2-map.png", b"\x89PNG map".to_vec()), ("3-zoo.png", b"\x89PNG zoo, later".to_vec())] {
             assert_eq!(body(&format!("{url}/d/{name}")).await, (200, bytes));

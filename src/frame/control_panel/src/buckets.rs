@@ -611,6 +611,63 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A payload of more than one chunk is kept as a list; the file bound here names
+    /// the chunk it adds up to, which only refers to that list.
+    #[tokio::test]
+    async fn a_large_payload_stays_readable_through_gc() {
+        use sha2::Digest;
+        use tokio::io::AsyncReadExt;
+        let root =
+            std::env::temp_dir().join(format!("cp-packages-gc-{}", uuid::Uuid::new_v4().simple()));
+        let store = crate::app_staging::tests::test_named_store(&root).await;
+        let bytes: Vec<u8> = (0..33 * 1024 * 1024u32).map(|i| (i / 4096) as u8).collect();
+        let path = root.join("payload.tar.gz");
+        std::fs::write(&path, &bytes).unwrap();
+        let content = ChunkId::from_mix_hash_result(
+            bytes.len() as u64,
+            &sha2::Sha256::digest(&bytes),
+            ndn_lib::ChunkType::Mix256,
+        );
+        crate::app_install_driver::store_pikg_payload(&store, &path, &content)
+            .await
+            .unwrap();
+        let state = store.query_chunk_state(&content).await.unwrap().0;
+        assert!(matches!(state, named_store::ChunkStoreState::SameAs(_)));
+        let (file_id, file) = payload_file(&store, "payload.tar.gz", &content.to_obj_id())
+            .await
+            .unwrap()
+            .unwrap();
+        store.put_object(&file_id, &file).await.unwrap();
+        // What binding a key of the `packages` bucket does in the store.
+        store
+            .pin(&file_id, "bucket:packages", named_store::PinScope::Recursive, None)
+            .await
+            .unwrap();
+
+        // GC as the Zone's host runs it, two days later.
+        for db in walk(&root).into_iter().filter(|path| path.ends_with("named_store.db")) {
+            let db = rusqlite::Connection::open(db).unwrap();
+            db.execute_batch(
+                "UPDATE objects SET create_time = create_time - 172800, last_access_time = last_access_time - 172800;
+                 UPDATE chunk_items SET create_time = create_time - 172800, update_time = update_time - 172800, last_access_time = 0;",
+            )
+            .unwrap();
+        }
+        for _ in 0..5 {
+            store.maintenance_round(true).await.unwrap();
+        }
+        let (mut reader, _) = store.open_reader(&file_id, None).await.unwrap();
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).await.unwrap();
+        assert!(read == bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let entries = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path());
+        entries.flat_map(|path| if path.is_dir() { walk(&path) } else { vec![path] }).collect()
+    }
+
     #[tokio::test]
     async fn an_upgrade_keeps_the_previous_version_and_its_pikg() {
         let buckets = PackageBuckets {

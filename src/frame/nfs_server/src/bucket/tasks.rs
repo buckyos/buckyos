@@ -13,8 +13,12 @@ const LIFECYCLE_EVERY: Duration = Duration::from_secs(3600);
 /// How long one `bucket.collect_garbage` call may keep evicting.
 pub const MANUAL_GC_BUDGET: Duration = Duration::from_secs(30);
 
+/// Pause before trying again when the store put an eviction off.
+const DEFERRED_RETRY: Duration = Duration::from_secs(1);
+
 /// What a manual collection did; `complete` is false when the time budget ran
-/// out with garbage still left (the caller may run it again).
+/// out with garbage still left, or before the store could tell what is garbage
+/// (the caller may run it again).
 #[derive(Debug, Default, serde::Serialize)]
 pub struct GarbageReport {
     pub freed_bytes: u64,
@@ -91,7 +95,7 @@ impl GcLog {
 /// Manual GC: the periodic round evicts one batch per store every 30 minutes,
 /// this repeats eviction rounds until one finds nothing to evict. It evicts even
 /// when `named_store_gc_evict` is off (the admin asked for it), under the same
-/// protection rules: pins, incoming refs, fs anchors and the 24 h chunk grace.
+/// protection rules: pins, incoming refs, fs anchors and the 24 h grace period.
 pub async fn collect_garbage(ndm: &named_store::NamedDataMgr, budget: Duration) -> ndn_lib::NdnResult<GarbageReport> {
     let started = std::time::Instant::now();
     let mut report = GarbageReport::default();
@@ -102,6 +106,15 @@ pub async fn collect_garbage(ndm: &named_store::NamedDataMgr, budget: Duration) 
         report.evicted_objects += round.gc.evicted_objects;
         report.evicted_chunks += round.gc.evicted_chunks;
         report.pins_expired += round.pins_expired;
+        // The store evicts nothing while a new reference is on its way to the
+        // bucket of the object it protects.
+        if round.gc.deferred {
+            if started.elapsed() + DEFERRED_RETRY >= budget {
+                break;
+            }
+            tokio::time::sleep(DEFERRED_RETRY).await;
+            continue;
+        }
         // A round delivers pending cascade edges before it evicts, so a round
         // that evicts nothing has left nothing evictable behind.
         if round.gc.evicted_objects + round.gc.evicted_chunks == 0 {

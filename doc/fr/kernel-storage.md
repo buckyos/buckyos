@@ -75,7 +75,7 @@ Les processus n’accèdent pas tous à NamedStore de la même façon :
 Un identifiant d’objet n’emporte par lui-même ni responsabilité de conservation ni droit de lecture. Qu’un objet soit conservé ou non dépend de l’existence d’un pin (une marque de conservation) :
 
 - Chaque pin enregistre un détenteur et une portée. `Recursive` conserve l’objet avec ses objets enfants et ses chunks, `Lease` ne conserve que l’objet lui-même, et `Skeleton` conserve l’objet lui-même et arrête la cascade vers le bas.
-- Les objets et les chunks qui n’ont aucun pin et ne sont référencés ni par un autre objet ni par le système de fichiers sont supprimés par le ramasse-miettes (GC, garbage collection). Un chunk n’est supprimé que 24 heures après sa dernière lecture ou écriture.
+- Les objets et les chunks qui n’ont aucun pin et ne sont référencés ni par un autre objet ni par le système de fichiers sont supprimés par le ramasse-miettes (GC, garbage collection). Ni les uns ni les autres ne sont supprimés moins de 24 heures après leur dernière lecture ou écriture, ce qui laisse à celui qui les a écrits le temps de les conserver.
 
 Sur une Zone de développement, dans le premier shard, la grande majorité des pins ont un détenteur qui commence par `bucket:`, c’est-à-dire un bucket. Il y a aussi quelques détentions de courte durée pendant un traitement, comme `ndm-hold:` et `ndm-upload:`.
 
@@ -112,7 +112,7 @@ nfs-server est le seul processus de la Zone chargé de l’entretien en arrière
 
 | Fréquence | Ce qu’il fait |
 | --- | --- |
-| Toutes les 30 minutes | Propage les références en cascade, rafraîchit les enregistrements d’accès récents, supprime les pins expirés et, selon le paramètre `named_store_gc_evict` (activé par défaut), récupère les objets non conservés (au plus 100 par shard et par passe, selon la date de dernière utilisation) |
+| Toutes les 30 minutes | Propage les références en cascade, rafraîchit les enregistrements d’accès récents, supprime les pins expirés et, selon le paramètre `named_store_gc_evict` (activé par défaut), récupère les objets et les chunks non conservés (au plus 100 de chaque par shard et par passe, selon la date de dernière utilisation). Rien n’est récupéré tant qu’une nouvelle référence n’a pas atteint le shard de l’objet qu’elle protège |
 | Toutes les 10 minutes | Vérifie que l’index des buckets et les pins concordent |
 | Chaque jour | Effectue une vérification de cohérence approfondie |
 | Toutes les heures | Exécute les règles de cycle de vie des buckets |

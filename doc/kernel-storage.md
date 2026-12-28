@@ -75,7 +75,7 @@ Different processes access NamedStore in different ways:
 An object ID itself carries neither a responsibility to retain the object nor read permission. Whether an object is kept depends on whether it has a pin (a retention mark):
 
 - Each pin records a holder and a scope. `Recursive` keeps the object together with its child objects and chunks, `Lease` keeps only the object itself, and `Skeleton` keeps the object itself and stops the cascade downward.
-- Objects and chunks that have no pin, are not referenced by other objects and are not referenced by the file system are deleted by garbage collection (GC). A chunk is deleted only 24 hours after its last read or write.
+- Objects and chunks that have no pin, are not referenced by other objects and are not referenced by the file system are deleted by garbage collection (GC). Either is deleted only 24 hours after its last read or write, so that whoever wrote it has time to retain it.
 
 On a development Zone, the holders of the vast majority of pins in the first shard start with `bucket:`, that is, they are buckets. There are also a few short-term holds during processing, such as `ndm-hold:` and `ndm-upload:`.
 
@@ -112,7 +112,7 @@ nfs-server is the only process in the Zone responsible for NamedStore's backgrou
 
 | Interval | What it does |
 | --- | --- |
-| Every 30 minutes | Propagates cascading references, refreshes recent-access records, clears expired pins, and, according to the setting `named_store_gc_evict` (on by default), reclaims unretained objects (at most 100 per shard per round, by last use time) |
+| Every 30 minutes | Propagates cascading references, refreshes recent-access records, clears expired pins, and, according to the setting `named_store_gc_evict` (on by default), reclaims unretained objects and chunks (at most 100 of each per shard per round, by last use time). While a new reference has not yet reached the shard of the object it protects, nothing is reclaimed |
 | Every 10 minutes | Checks that the bucket index and the pins are consistent |
 | Daily | Runs one deep consistency check |
 | Hourly | Runs the buckets' lifecycle rules |

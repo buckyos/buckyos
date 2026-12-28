@@ -4,6 +4,15 @@ use std::io::Write;
 use std::sync::Mutex;
 use zip::write::SimpleFileOptions;
 
+/// Evicts everything nothing holds, however recently it was written.
+async fn collect_all(store: &NamedDataMgr) {
+    store.maintenance_round(false).await.unwrap();
+    store
+        .evict_unprotected(std::time::Duration::ZERO, 0)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn imported_file_sniffs_mime_and_request_retention_protects_content_until_last_guard() {
     let root = tempfile::tempdir().unwrap();
@@ -34,15 +43,15 @@ async fn imported_file_sniffs_mime_and_request_retention_protects_content_until_
     let last_guard = guard.clone();
     let inspected = resource.inspect(&obj_id).await.unwrap();
     assert_eq!(inspected.mime.as_deref(), Some("image/png"));
-    assert!(store.forced_gc_until(u64::MAX).await.is_err());
+    collect_all(&store).await;
     assert_eq!(resource.read(&obj_id, 32768).await.unwrap(), bytes);
     drop(guard);
-    assert!(store.forced_gc_until(u64::MAX).await.is_err());
+    collect_all(&store).await;
     assert_eq!(resource.read(&obj_id, 32768).await.unwrap(), bytes);
     drop(last_guard);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
-            let _ = store.forced_gc_until(u64::MAX).await;
+            collect_all(&store).await;
             if resource.read(&obj_id, 32768).await.is_err() {
                 break;
             }
