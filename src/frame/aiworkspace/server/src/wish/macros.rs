@@ -4,7 +4,7 @@ use crate::{blocking, prepare_caller, AppState};
 use aiworkspace_core::access::Cap;
 use aiworkspace_core::freshness::pending_inputs;
 use aiworkspace_core::model::JsonMap;
-use aiworkspace_core::targets::{self, check_param, check_params, commands_of, file_path, has_targets, redact, render_action, step_digest, system_of, target_oses, type_of, Site, MAX_CANDIDATES};
+use aiworkspace_core::targets::{self, check_param, check_params, commands_of, enum_values, file_path, has_targets, redact, render_action, step_digest, system_of, target_oses, type_of, Site, MAX_CANDIDATES};
 use aiworkspace_core::value::format_utc_ms;
 use aiworkspace_core::wish::{macro_check, STAGE_RUN};
 use aiworkspace_core::{Code, WsError, WsResult};
@@ -493,8 +493,9 @@ async fn resolve(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, c
     let body = &release["body"];
     let manifest = body["payload"]["program"]["manifest"].clone();
     let given = p.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
+    let named: BTreeSet<String> = given.iter().filter(|(_, v)| !v.is_null()).map(|(k, _)| k.clone()).collect();
     let (c, m, w, frozen) = (caller.clone(), manifest.clone(), wish_id.to_string(), body["payload"].as_object().cloned().unwrap_or_default());
-    let (params, shown, records, mut problems) = with_ws(state, ws_id, move |ws| {
+    let (mut params, mut shown, records, mut problems) = with_ws(state, ws_id, move |ws| {
         let current = released_payload(ws.read(&c, &w, None)?["content"]["payload"].as_object().unwrap_or(&JsonMap::new()), &frozen);
         ws.read_ctx(|ctx| released_ready(ctx, &current))?;
         parameters(ws, &c, &m, &given)
@@ -521,16 +522,27 @@ async fn resolve(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, c
     let mut targets = Map::new();
     let mut devices = Vec::new();
     for (alias, t) in manifest["targets"].as_object().into_iter().flatten() {
-        let (_, mut required) = commands_of(&manifest, alias);
-        for (name, spec) in manifest["params"].as_object().into_iter().flatten().filter(|(_, s)| type_of(s) == "command" && s["target"] == json!(alias)) {
-            let _ = spec;
-            required.extend(params.get(name).and_then(Value::as_str).map(str::to_string));
-        }
+        let (_, required) = commands_of(&manifest, alias);
+        let programs: Vec<(&String, &Value)> = manifest["params"].as_object().into_iter().flatten().filter(|(_, s)| type_of(s) == "command" && s["target"] == json!(alias)).collect();
         let asked = chosen.get(alias).and_then(Value::as_str);
-        let mut views: Vec<Value> = bindings[alias.as_str()].as_array().into_iter().flatten().filter(|b| asked.is_none_or(|a| b["runtime_id"] == json!(a)))
-            .map(|b| device_view(b, probed.iter().find(|d| d["alias"] == json!(alias) && d["runtime_id"] == b["runtime_id"]), &required)).collect();
-        views.sort_by_key(|d| prefer.iter().position(|p| d["name"] == json!(p) || d["runtime_id"] == json!(p)).unwrap_or(prefer.len()));
-        let Some(pick) = views.iter().find(|d| d["usable"] == json!(true)).or(views.first()).cloned() else {
+        let mut views: Vec<(Value, Vec<(String, String)>)> = bindings[alias.as_str()].as_array().into_iter().flatten().filter(|b| asked.is_none_or(|a| b["runtime_id"] == json!(a)))
+            .map(|b| {
+                let d = probed.iter().find(|d| d["alias"] == json!(alias) && d["runtime_id"] == b["runtime_id"]);
+                let absent = |c: &str| d.is_some_and(|d| d["tools"][c]["present"] == json!(false));
+                let (mut required, mut instead) = (required.clone(), Vec::new());
+                for (name, spec) in &programs {
+                    let Some(value) = params.get(*name).and_then(Value::as_str) else { continue };
+                    let program = if absent(value) && !named.contains(*name) { enum_values(spec).into_iter().find(|c| !absent(c)).unwrap_or(value) } else { value };
+                    if program != value {
+                        instead.push((name.to_string(), program.to_string()));
+                    }
+                    required.push(program.to_string());
+                }
+                (device_view(b, d, &required), instead)
+            })
+            .collect();
+        views.sort_by_key(|(d, instead)| (prefer.iter().position(|p| d["name"] == json!(p) || d["runtime_id"] == json!(p)).unwrap_or(prefer.len()), instead.len()));
+        let Some((pick, instead)) = views.iter().find(|(d, _)| d["usable"] == json!(true)).or(views.first()).cloned() else {
             problems.push(match system_of(&manifest, alias, &params) {
                 Some(os) => json!({ "target": alias, "code": "SYSTEM_NOT_BOUND", "system": os, "detail": format!("no {os} device is bound to {alias}") }),
                 None => json!({ "target": alias, "code": "TARGET_REQUIRED", "detail": format!("no device is bound to {alias}") }),
@@ -540,6 +552,12 @@ async fn resolve(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, c
         if pick["usable"] != json!(true) {
             problems.push(json!({ "target": alias, "runtime_id": pick["runtime_id"], "code": pick["error"]["code"].as_str().unwrap_or("TARGET_UNAVAILABLE"), "tools": pick["error"]["tools"],
                                   "detail": format!("{}: {}", pick["name"].as_str().unwrap_or(alias), pick["error"]["detail"].as_str().unwrap_or("commands may not run on it")) }));
+        }
+        for (name, program) in instead {
+            for item in shown.iter_mut().filter(|item| item["name"] == json!(name)) {
+                item["value"] = json!(program);
+            }
+            params.insert(name, json!(program));
         }
         targets.insert(alias.clone(), pick["runtime_id"].clone());
         devices.push(json!({ "alias": alias, "title": t["title"], "device": pick }));

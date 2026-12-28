@@ -360,6 +360,34 @@ fn a_run_goes_to_a_device_of_its_system() {
 }
 
 #[test]
+fn a_run_uses_the_program_its_device_has() {
+    run_test(|| async {
+        let (bot, _state) = start().await;
+        let srv = bot.srv();
+        publish(srv, &["rt_linux", "rt_mac"], &["bob"]).await;
+        let ask = |params: Value, more: Value| async move {
+            let mut p = json!({ "wish_id": "w", "params": params });
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            srv.call_as("tok-bob", "macro.prepare", p).await["result"].clone()
+        };
+        let picked = |v: &Value| (v["targets"][0]["device"]["runtime_id"].as_str().unwrap_or("").to_string(), v["params"].as_array().unwrap().iter().find(|p| p["name"] == "tool").unwrap()["value"].as_str().unwrap_or("").to_string(), v["ready"].clone());
+        let of = |device: &str, tool: &str, ready: bool| (device.to_string(), tool.to_string(), json!(ready));
+        bot.set("rt_mac", |m| m.missing = vec!["codex"]);
+        assert_eq!(picked(&ask(json!({ "todo": "t1", "os": "macos" }), json!({})).await), of("rt_mac", "claude", true));
+        assert_eq!(picked(&ask(json!({ "todo": "t1", "os": "macos", "tool": "codex" }), json!({})).await), of("rt_mac", "codex", false));
+        assert_eq!(picked(&ask(json!({ "todo": "t1" }), json!({})).await), of("rt_linux", "codex", true));
+        assert_eq!(picked(&ask(json!({ "todo": "t1" }), json!({ "prefer": "Mac" })).await), of("rt_mac", "claude", true));
+        bot.set("rt_linux", |m| m.missing = vec!["codex", "claude"]);
+        assert_eq!(picked(&ask(json!({ "todo": "t1" }), json!({ "targets": { "dev": "rt_linux" } })).await), of("rt_linux", "codex", false));
+        let ready = ask(json!({ "todo": "t1" }), json!({})).await;
+        assert_eq!(picked(&ready), of("rt_mac", "claude", true));
+        let started = go(srv, "tok-bob", &ready["confirm_token"]).await;
+        let done = srv.wait_as("tok-bob", started["result"]["run_id"].as_str().unwrap_or_else(|| panic!("{started}"))).await;
+        assert_eq!((done["params"]["params"]["tool"].clone(), done["state"].clone()), (json!("claude"), json!("succeeded")), "{done}");
+    });
+}
+
+#[test]
 fn a_row_deleted_meanwhile_is_not_brought_back() {
     run_test(|| async {
         let (bot, state) = start().await;
@@ -402,10 +430,11 @@ fn what_changed_after_the_confirmation_starts_nothing() {
         assert_eq!((offline["problems"][0]["code"].clone(), offline["confirm_token"].clone()), (json!("TARGET_OFFLINE"), Value::Null), "{offline}");
         bot.set("rt_linux", |m| {
             m.online = true;
-            m.missing = vec!["codex"];
+            m.missing = vec!["codex", "claude"];
         });
         let missing = prepare(srv, "tok-bob", "t1").await;
         assert_eq!((missing["problems"][0]["code"].clone(), missing["problems"][0]["tools"].clone()), (json!("TOOL_MISSING"), json!(["codex"])), "{missing}");
+        bot.set("rt_linux", |m| m.missing = vec!["codex"]);
         let other = srv.call_as("tok-bob", "macro.prepare", json!({ "wish_id": "w", "params": { "todo": "t1", "tool": "claude" } })).await["result"].clone();
         assert_eq!(other["ready"], true, "{other}");
         bot.set("rt_linux", |m| m.missing = vec![]);

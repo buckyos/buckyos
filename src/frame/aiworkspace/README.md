@@ -1671,7 +1671,7 @@ inherited from a folder, nor other rights. A run belongs to who started it and i
 (`detail.delegation`: trigger, owner, release, devices).
 
 1. `macro.prepare` resolves the parameters (records as the runner may read them), asks the Agent about the chosen devices
-   (`macro.targets` of the Agent: online, may run commands, the declared programs) and answers what would run with a `confirm_token`:
+   (`macro.targets` of the Agent: online, may run commands, the declared programs; a program parameter nobody chose takes the first of its values the device has) and answers what would run with a `confirm_token`:
    this person, this release, these parameters, these records at their revisions, these devices; 10 minutes. `proc.start` with that
    token checks all of it again; anything else than what was confirmed is `CONFIRMATION_STALE`. One token is one run, however often it is sent.
 2. The run waits in `queued` while the wish's `max_concurrent` runs are at work, then goes to the Agent (`macro.start { workspace_id, run_id,

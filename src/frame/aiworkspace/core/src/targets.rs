@@ -99,7 +99,7 @@ fn is_time(s: &str) -> bool {
         })
 }
 
-fn enum_values(spec: &Value) -> Vec<&str> {
+pub fn enum_values(spec: &Value) -> Vec<&str> {
     spec.get("values").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect()
 }
 
