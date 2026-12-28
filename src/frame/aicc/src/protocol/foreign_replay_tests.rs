@@ -11,7 +11,7 @@ use buckyos_api::{
 use bytes::Bytes;
 use reqwest::{header::HeaderMap, StatusCode};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 const RESPONSES_ANSWER: &str = "responses-answer-7f3a";
@@ -34,7 +34,7 @@ fn coordinate(adapter: &str, model: &str) -> ProviderStateCoordinate {
 
 fn context(state_coordinate: ProviderStateCoordinate) -> CodecContext {
     let credential = match state_coordinate.adapter_type.as_str() {
-        "claude-messages" => {
+        "claude-messages" | "legacy-claude-messages" => {
             ResolvedCredential::named_header("secret://test", "x-api-key", "test-key")
         }
         "gemini-interactions" | "gemini-generate-content" => {
@@ -208,7 +208,7 @@ fn encoded(
     (adapter, operation): (&str, &str),
     request: &AiccCall,
     target: ProviderStateCoordinate,
-) -> String {
+) -> Value {
     let wire = registry
         .encode(
             adapter,
@@ -221,7 +221,127 @@ fn encoded(
     let HttpBody::Json(body) = wire.body else {
         panic!("{adapter}: expected a JSON body");
     };
-    body.to_string()
+    body
+}
+
+#[test]
+fn appending_tool_rounds_preserves_the_wire_prompt_prefix() {
+    let registry = builtin_codecs_for_test();
+    let mut covered = BTreeSet::new();
+    for client in registry.adapters() {
+        let adapter = client.protocol_adapter_id.as_str();
+        for operation in client.operations.values() {
+            let Ok(binding) = operation.binding(ApiType::Llm) else {
+                continue;
+            };
+            if !binding
+                .supported_features
+                .contains(buckyos_api::features::TOOL_CALL)
+            {
+                continue;
+            }
+            for mode in &binding.execution_modes {
+                let mode = match mode {
+                    ExecutionMode::Immediate => "immediate",
+                    ExecutionMode::Stream => "stream",
+                    ExecutionMode::NativeTask => continue,
+                };
+                assert_tool_history_prefix(&registry, adapter, &operation.operation_id, mode);
+                covered.insert((adapter, mode));
+            }
+        }
+    }
+    for adapter in [
+        LEGACY_OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+        OPENAI_CHAT_COMPLETIONS_ADAPTER_ID,
+        OPENAI_RESPONSES_ADAPTER_ID,
+    ] {
+        for mode in ["immediate", "stream"] {
+            assert!(
+                covered.contains(&(adapter, mode)),
+                "missing {adapter} {mode}"
+            );
+        }
+    }
+}
+
+fn append_tool_round(params: &mut Value, round: usize) {
+    let weather = format!("weather-{round}");
+    let alerts = format!("alerts-{round}");
+    let messages = params["messages"].as_array_mut().unwrap();
+    messages.push(json!({"role":"assistant","content":[
+        {"type":"tool_use","call_id":weather,"name":"weather","args":{
+            "city":"北京","days":round,"units":"C","options":{"hours":[18,9],"wind":true}
+        }},
+        {"type":"tool_use","call_id":alerts,"name":"alerts","args":{}}
+    ]}));
+    messages.push(json!(tool_result(&alerts)));
+    messages.push(json!(tool_result(&weather)));
+}
+
+fn assert_tool_history_prefix(
+    registry: &CodecRegistry,
+    adapter: &str,
+    operation: &str,
+    mode: &str,
+) {
+    let mut params = json!({
+        "exact_model": "upstream/test-model@zone-b",
+        "execution_mode": mode,
+        "max_output_tokens": 256,
+        "messages": [
+            AiMessage::text(AiRole::System, "Use local weather reports."),
+            AiMessage::text(AiRole::User, "Compare the forecasts."),
+        ],
+        "tools": [
+            {"name":"weather","description":"Look up a forecast","args_json_schema":{
+                "type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"}}
+            }},
+            {"name":"alerts","description":"List alerts","args_json_schema":{"type":"object"}}
+        ]
+    });
+    let key = match operation {
+        OPENAI_RESPONSES_OPERATION_ID | GEMINI_INTERACTIONS_OPERATION_ID => "input",
+        GEMINI_GENERATE_CONTENT_OPERATION_ID => "contents",
+        _ => "messages",
+    };
+    let mut previous = None;
+    for round in 0..=4 {
+        if round > 0 {
+            append_tool_round(&mut params, round);
+        }
+        let call =
+            AiccCall::from_method_and_params(ApiType::Llm.typed_method(), params.clone()).unwrap();
+        let mut body = encoded(
+            registry,
+            (adapter, operation),
+            &call,
+            coordinate(adapter, "target-model"),
+        );
+        let prompt = if adapter == AICC_KRPC_ADAPTER_ID {
+            &mut body["params"]
+        } else {
+            &mut body
+        };
+        let case = format!("{adapter}/{operation} {mode} round {round}");
+        let current = prompt.to_string();
+        assert!(current.contains("Use local weather reports."), "{case}");
+        assert!(
+            current.contains("Look up a forecast") && current.contains("List alerts"),
+            "{case}"
+        );
+        let items = prompt[key]
+            .as_array_mut()
+            .unwrap_or_else(|| panic!("{case}: missing {key}"));
+        let count = items.len();
+        if let Some((old_count, old_body)) = previous {
+            assert!(count > old_count, "{case}");
+            assert_eq!(current.matches("北京").count(), round, "{case}");
+            items.truncate(old_count);
+            assert_eq!(prompt.to_string(), old_body, "{case}");
+        }
+        previous = Some((count, current));
+    }
 }
 
 #[tokio::test]
@@ -279,8 +399,7 @@ async fn flash_upgrade_keeps_parallel_calls_and_images_without_replaying_foreign
             &history,
             target.clone(),
         );
-        assert_eq!(body.contains("private-1017"), target == source);
-        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body.to_string().contains("private-1017"), target == source);
         let items = body["input"].as_array().unwrap();
         assert_eq!(items[1]["content"][0]["type"], "input_image");
         let calls = items
@@ -316,7 +435,8 @@ async fn another_source_gets_each_answer_once_and_no_reasoning() {
             target,
             &request,
             coordinate(target.0, "target-model"),
-        );
+        )
+        .to_string();
         let adapter = target.0;
         for answer in [RESPONSES_ANSWER, GEMINI_ANSWER] {
             assert_eq!(
@@ -367,7 +487,6 @@ async fn replayed_tool_arguments_are_stable_across_requests() {
         for _ in 0..8 {
             let fresh = AiccCall::from_method_and_params(call.method(), params.clone()).unwrap();
             let body = encoded(&registry, target, &fresh, destination.clone());
-            let body: Value = serde_json::from_str(&body).unwrap();
             let arguments = if target == RESPONSES {
                 &body["input"][1]["arguments"]
             } else {
@@ -383,11 +502,11 @@ async fn the_same_source_still_replays_the_native_items() {
     let registry = builtin_codecs_for_test();
     let source = coordinate("openai-responses", "history-model");
     let request = request(responses_history(&registry, &source).await);
-    let body = encoded(&registry, RESPONSES, &request, source);
+    let wire = encoded(&registry, RESPONSES, &request, source);
+    assert_eq!(wire["input"][2]["arguments"], RESPONSES_ARGUMENTS);
+    let body = wire.to_string();
     assert!(body.contains("\"rs_1\""), "{body}");
     assert!(body.contains(RESPONSES_SUMMARY), "{body}");
     assert_eq!(body.matches(RESPONSES_ANSWER).count(), 1, "{body}");
     assert!(!body.contains("degraded to text"), "{body}");
-    let body: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(body["input"][2]["arguments"], RESPONSES_ARGUMENTS);
 }

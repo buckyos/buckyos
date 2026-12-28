@@ -167,6 +167,8 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token auth whoami
 
 这一节写给要修改 BuckyOS 本身的贡献者，也适合想在 Linux 上搭一个完整开发 Zone 的应用开发者。
 
+只想在 Linux 上构建、打包和检查产物，可以直接看[在 Linux 上构建 BuckyOS 全部产物](dev-linux-build.md)。其中的构建步骤可以在没有安装 BuckyOS 的机器上执行。
+
 开发 Windows 版时，官方推荐在 Windows 上完成构建、调试和测试，尤其是涉及安装器、桌面集成或 WSL 容器的改动。日常使用 Linux 的开发者也可以[在 Linux 上交叉编译 Windows x64 Lite 开发包](dev-windows-cross-build.md)，把 ZIP 交给 Windows 真机或虚拟机验证。选这条路径时，请按该文的步骤准备源码和工具链。
 
 ### 获取源码
