@@ -589,6 +589,7 @@ mod tests {
     fn sample_cfg(cluster_name: &str, cluster_id: &str) -> KLogRuntimeConfig {
         KLogRuntimeConfig {
             security: klog::auth::KLogSecurityConfig {
+                replay: Default::default(),
                 local_did: "did:dev:test".into(),
                 private_key_file: "test.pem".into(),
                 principals: vec![],

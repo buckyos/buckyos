@@ -1690,6 +1690,7 @@ id = "cluster_admin_conflict_id"
     fn test_from_patch() {
         let patch = KLogRuntimeConfigPatch {
             security: Some(KLogSecurityConfig {
+                replay: Default::default(),
                 local_did: "did:dev:test".into(),
                 private_key_file: "test.pem".into(),
                 principals: vec![],

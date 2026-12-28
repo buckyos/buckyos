@@ -30,7 +30,7 @@ async fn send_sigterm(_node: &mut TestNode) -> Result<(), String> {
 }
 
 async fn wait_node_exit(node: &mut TestNode, timeout_dur: Duration) -> Result<(), String> {
-    timeout(timeout_dur, node.child.wait())
+    let status = timeout(timeout_dur, node.child.wait())
         .await
         .map_err(|_| {
             format!(
@@ -39,6 +39,9 @@ async fn wait_node_exit(node: &mut TestNode, timeout_dur: Duration) -> Result<()
             )
         })?
         .map_err(|e| format!("wait process failed for node {}: {}", node.node_id, e))?;
+    if !status.success() {
+        return Err(format!("SIGTERM shutdown failed: {status}"));
+    }
     Ok(())
 }
 

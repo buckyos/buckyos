@@ -72,6 +72,7 @@ pub fn configure(
         });
     }
     let config = KLogSecurityConfig {
+        replay: Default::default(),
         local_did: local_key.did,
         private_key_file,
         principals,

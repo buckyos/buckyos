@@ -33,7 +33,7 @@ async fn main() {
     info!("klog runtime config source: {}", source);
 
     if let Err(e) = run(cfg).await {
-        error!("klog startup failed: {}", e);
+        error!("klog daemon failed: {}", e);
         std::process::exit(1);
     }
 }
@@ -199,6 +199,7 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         spawn_auto_join_task(&cfg, auth.signer())
     };
 
+    let health = klog::health::KLogHealth::new(raft.clone(), auth.clone());
     let network_server = KNetworkServer::new(cfg.listen_addr.clone(), raft.clone())
         .with_inter_node_addr(cfg.inter_node_listen_addr.clone())
         .with_admin_addr(cfg.admin_listen_addr.clone())
@@ -206,7 +207,8 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         .with_admin_local_only(cfg.admin_local_only)
         .with_cluster_identity(cfg.cluster_name.clone(), cfg.cluster_id.clone())
         .with_bootstrap_node_id(cfg.bootstrap_node_id)
-        .with_auth(auth.clone());
+        .with_auth(auth.clone())
+        .with_health(health.clone());
     info!(
         "Starting network server: raft_listen_addr={}, inter_node_listen_addr={}, admin_listen_addr={}",
         cfg.listen_addr, cfg.inter_node_listen_addr, cfg.admin_listen_addr
@@ -218,14 +220,19 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
             cfg.rpc_listen_addr
         );
         Some(
-            KRpcServer::new(cfg.rpc_listen_addr.clone(), raft, state_store_manager)
-                .with_policy(cfg.rpc.into())
-                .with_auth(auth.clone()),
+            KRpcServer::new(
+                cfg.rpc_listen_addr.clone(),
+                raft.clone(),
+                state_store_manager,
+            )
+            .with_policy(cfg.rpc.into())
+            .with_auth(auth.clone())
+            .with_health(health.clone()),
         )
     } else {
         warn!("Client RPC server is disabled by config");
         None
     };
 
-    run_server_lifecycle(network_server, rpc_server, join_task).await
+    run_server_lifecycle(network_server, rpc_server, join_task, raft, health).await
 }

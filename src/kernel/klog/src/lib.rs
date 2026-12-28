@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub mod error;
+pub mod health;
 pub mod logs;
 pub mod network;
 pub mod rpc;

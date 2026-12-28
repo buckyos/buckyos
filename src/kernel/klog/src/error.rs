@@ -13,6 +13,7 @@ pub enum KLogErrorCode {
     PayloadTooLarge,
     Timeout,
     Unavailable,
+    Overloaded,
     AuthRequired,
     Forbidden,
     Internal,
@@ -27,6 +28,7 @@ impl KLogErrorCode {
                 | Self::ConfigChangeInProgress
                 | Self::Timeout
                 | Self::Unavailable
+                | Self::Overloaded
         )
     }
 }
@@ -147,6 +149,7 @@ pub fn map_http_status_to_error_code(http_status: u16) -> KLogErrorCode {
         408 | 504 => KLogErrorCode::Timeout,
         409 => KLogErrorCode::NotLeader,
         412 => KLogErrorCode::VersionConflict,
+        429 => KLogErrorCode::Overloaded,
         413 => KLogErrorCode::PayloadTooLarge,
         502 => KLogErrorCode::LeaderUnavailable,
         503 => KLogErrorCode::Unavailable,

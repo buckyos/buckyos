@@ -196,6 +196,17 @@ async fn membership_guards_and_removed_node_restart() -> Result<(), String> {
     let after = fetch_cluster_state(&http, ports[0]).await?;
     assert_eq!(after.voters, vec![1]);
     assert!(!after.learners.contains(&2));
+    assert_eq!(
+        http.get(format!(
+            "http://127.0.0.1:{}/klog/admin/ready",
+            second.admin_port
+        ))
+        .send_signed()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     first.stop().await;
     second.stop().await;
     Ok(())

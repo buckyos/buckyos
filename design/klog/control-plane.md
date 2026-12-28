@@ -20,7 +20,7 @@ auto-join 默认只加入 learner；明确指定 voter 才请求晋升。重启�
 
 ## 认证实现边界
 
-复用 workspace 的 name-lib、jsonwebtoken、sha2。信任配置声明主体 DID、节点 ID 和授予的角色，私钥从节点本地 security 文件读取；权限不由请求自报。主体使用含 Ed25519 公钥的 did:dev；本地 PEM 私钥必须与 local_did 匹配，节点 ID 与 DID 在信任表中一一对应。请求签名绑定集群、接收节点、方法、URI、请求体摘要、有效期和唯一请求 ID。Raft、转发、管理和业务 RPC 均在执行前校验；节点加入/晋升只允许操作自身，整组成员管理需要 admin，业务读写分权。loopback 限制保留为网络约束，不代替认证。只读 cluster-state 允许已认证调用方发现接收节点 ID。JWT 使用 EdDSA，aud 同时包含 cluster.id 和 bootstrap_node_id，最长有效期 30 秒，允许 5 秒时钟偏差。所有 listener 共享进程内重放缓存，上限 100,000 条，满时拒绝新凭据；缓存不跨重启保留，因此不能声称重启窗口内的全局防重放。应保持设备时钟同步。内部业务转发还要求主体属于本地已知 membership。Raft 的接收主体依据静态信任表，不能用落后副本的旧 membership 拦截新 leader 的快照/日志；Raft 协议继续判断 term 和成员状态。Raft 请求中的发起节点必须与签名节点一致，转发来源头不能冒用其他节点。
+复用 workspace 的 name-lib、jsonwebtoken、sha2。信任配置声明主体 DID、节点 ID 和授予的角色，私钥从节点本地 security 文件读取；权限不由请求自报。主体使用含 Ed25519 公钥的 did:dev；本地 PEM 私钥必须与 local_did 匹配，节点 ID 与 DID 在信任表中一一对应。请求签名绑定集群、接收节点、方法、URI、请求体摘要、有效期和唯一请求 ID。Raft、转发、管理和业务 RPC 均在执行前校验；节点加入/晋升只允许操作自身，整组成员管理需要 admin，业务读写分权。loopback 限制保留为网络约束，不代替认证。只读 cluster-state 允许已认证调用方发现接收节点 ID。JWT 使用 EdDSA，aud 同时包含 cluster.id 和 bootstrap_node_id，最长有效期 30 秒，允许 5 秒时钟偏差。所有 listener 共享进程内重放索引，Raft、转发、管理和业务入口分别设置总容量与单主体额度；满时返回可重试的 429，拒绝新凭据；缓存不跨重启保留，因此不能声称重启窗口内的全局防重放。应保持设备时钟同步。内部业务转发还要求主体属于本地已知 membership。Raft 的接收主体依据静态信任表，不能用落后副本的旧 membership 拦截新 leader 的快照/日志；Raft 协议继续判断 term 和成员状态。Raft 请求中的发起节点必须与签名节点一致，转发来源头不能冒用其他节点。
 
 认证不替代传输保护；当前 Raft/inter-node 客户端使用 HTTP，签名只验证请求，响应没有独立签名。跨机器链路必须由安全隧道或受控本地代理提供双向身份校验与机密性；仅在远端放 TLS 终结点不能直接兼容当前 HTTP peer 地址。禁止在不可信明文链路上部署。正式接入时信任配置和凭据由系统身份及配置链路供应，不能把这里的静态配置当作已接入的动态 RBAC 或吊销服务。
 
@@ -42,3 +42,5 @@ Rust 业务客户端使用 `KLogSigner::from_pem(did, pem, cluster_id, bootstrap
 默认 bootstrap 配置只约束可信部署中的唯一初始化者，不提供全盘丢失后的集群世代判断。集成 system-config/etcd 时须由其分配不可复用的 cluster.id、bootstrap 节点与身份；klog 自身不承担 system-config 冷启动。
 
 节点连接拒绝返回 OpenRaft Unreachable，触发默认 500 ms 退避，避免断连时的立即重试循环。
+
+运行健康、Raft Fatal 退出、readiness 与认证缓存配额见 [运行健康与控制面隔离](runtime-health.md)。

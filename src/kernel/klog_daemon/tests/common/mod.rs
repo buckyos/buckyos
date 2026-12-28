@@ -550,7 +550,7 @@ async fn spawn_node_with_optional_raft_timing(
     register_admin_port(port, admin_port);
     register_node_ports(port, inter_node_port, admin_port, rpc_port);
 
-    if let Err(e) = wait_node_http_ready_after_spawn(
+    if let Err(e) = wait_node_listeners_after_spawn(
         &mut child,
         node_id,
         port,
@@ -587,7 +587,7 @@ pub async fn restart_node(node: &mut TestNode) -> Result<(), String> {
     node.stop().await;
     let mut child = spawn_daemon_child(&node.config_path).await?;
     register_admin_port(node.port, node.admin_port);
-    if let Err(e) = wait_node_http_ready_after_spawn(
+    if let Err(e) = wait_node_listeners_after_spawn(
         &mut child,
         node.node_id,
         node.port,
@@ -634,7 +634,7 @@ async fn spawn_daemon_child(config_path: &PathBuf) -> Result<Child, String> {
     })
 }
 
-pub async fn wait_node_http_ready_after_spawn(
+pub async fn wait_node_listeners_after_spawn(
     child: &mut Child,
     node_id: u64,
     port: u16,
@@ -656,35 +656,39 @@ pub async fn wait_node_http_ready_after_spawn(
             .map_err(|e| format!("failed to poll node process status: {}", e))?
         {
             return Err(format!(
-                "node process exited before HTTP ready: node_id={}, port={}, status={}, last_err={}",
+                "node process exited before listeners available: node_id={}, port={}, status={}, last_err={}",
                 node_id, port, status, last_err
             ));
         }
 
-        match fetch_cluster_state(&client, admin_port).await {
-            Ok(_) => {
-                match query_logs(&client, inter_node_port, None, None, Some(1), Some(false)).await {
-                    Ok(_) => match query_logs(&client, rpc_port, None, None, Some(1), Some(false))
-                        .await
-                    {
-                        Ok(_) => return Ok(()),
-                        Err(e) => {
-                            last_err = format!("raft/inter ready but rpc not ready: {}", e);
-                        }
-                    },
-                    Err(e) => {
-                        last_err = format!("cluster-state ok but inter-node data not ready: {}", e);
-                    }
+        let mut listening = true;
+        for (target, path) in [
+            (admin_port, "/klog/admin/health"),
+            (inter_node_port, "/klog/data/query"),
+            (rpc_port, "/klog/data/query"),
+        ] {
+            match client
+                .get(format!("http://127.0.0.1:{target}{path}"))
+                .send_signed()
+                .await
+            {
+                Ok(response)
+                    if response.status().is_success()
+                        || response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE => {}
+                result => {
+                    listening = false;
+                    last_err = format!("listener {target}: {result:?}");
+                    break;
                 }
             }
-            Err(e) => {
-                last_err = e;
-            }
+        }
+        if listening {
+            return Ok(());
         }
 
         if Instant::now() > deadline {
             return Err(format!(
-                "timeout waiting node HTTP ready: node_id={}, port={}, last_err={}",
+                "timeout waiting node listeners: node_id={}, port={}, last_err={}",
                 node_id, port, last_err
             ));
         }

@@ -1,104 +1,131 @@
 use klog::network::KNetworkServer;
 use klog::rpc::KRpcServer;
+use klog::{KRaftRef, health::KLogHealth};
 use log::{error, info};
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
+
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub async fn run_server_lifecycle(
     network_server: KNetworkServer,
     rpc_server: Option<KRpcServer>,
     auto_join_task: Option<JoinHandle<()>>,
+    raft: KRaftRef,
+    health: Arc<KLogHealth>,
 ) -> Result<(), String> {
-    let (raft_shutdown_tx_raw, raft_shutdown_rx) = oneshot::channel::<()>();
-    let mut raft_shutdown_tx = Some(raft_shutdown_tx_raw);
-
-    let mut raft_task = tokio::spawn(async move {
+    let mut servers = JoinSet::new();
+    let mut shutdowns = Vec::new();
+    let (tx, rx) = oneshot::channel();
+    shutdowns.push(tx);
+    servers.spawn(async move {
         network_server
             .run_with_shutdown(async move {
-                let _ = raft_shutdown_rx.await;
+                let _ = rx.await;
             })
             .await
     });
-
-    enum Exit {
-        Signal,
-        Raft(Result<Result<(), String>, tokio::task::JoinError>),
-        Rpc(Result<Result<(), String>, tokio::task::JoinError>),
-    }
-
-    let (mut rpc_shutdown_tx, mut rpc_task) = if let Some(rpc_server) = rpc_server {
-        let (rpc_shutdown_tx_raw, rpc_shutdown_rx) = oneshot::channel::<()>();
-        let rpc_task = tokio::spawn(async move {
-            rpc_server
+    if let Some(server) = rpc_server {
+        let (tx, rx) = oneshot::channel();
+        shutdowns.push(tx);
+        servers.spawn(async move {
+            server
                 .run_with_shutdown(async move {
-                    let _ = rpc_shutdown_rx.await;
+                    let _ = rx.await;
                 })
                 .await
         });
-        (Some(rpc_shutdown_tx_raw), Some(rpc_task))
-    } else {
-        (None, None)
-    };
+    }
+    supervise(
+        servers,
+        shutdowns,
+        auto_join_task,
+        raft,
+        health,
+        shutdown_signal(),
+    )
+    .await
+}
 
-    let server_result = if let Some(mut rpc_task_handle) = rpc_task.take() {
-        match tokio::select! {
-            _ = shutdown_signal() => Exit::Signal,
-            raft_result = &mut raft_task => Exit::Raft(raft_result),
-            rpc_result = &mut rpc_task_handle => Exit::Rpc(rpc_result),
-        } {
-            Exit::Signal => {
-                info!("Shutdown signal received, stopping raft and rpc servers");
-                if let Some(tx) = raft_shutdown_tx.take() {
-                    let _ = tx.send(());
-                }
-                if let Some(tx) = rpc_shutdown_tx.take() {
-                    let _ = tx.send(());
-                }
-                let raft_result = join_server_task("raft", raft_task).await;
-                let rpc_result = join_server_task("rpc", rpc_task_handle).await;
-                combine_server_results(raft_result, rpc_result)
-            }
-            Exit::Raft(raft_result) => {
-                if let Some(tx) = rpc_shutdown_tx.take() {
-                    let _ = tx.send(());
-                }
-                let raft_result = map_join_result("raft", raft_result);
-                let rpc_result = join_server_task("rpc", rpc_task_handle).await;
-                combine_server_results(raft_result, rpc_result)
-            }
-            Exit::Rpc(rpc_result) => {
-                if let Some(tx) = raft_shutdown_tx.take() {
-                    let _ = tx.send(());
-                }
-                let rpc_result = map_join_result("rpc", rpc_result);
-                let raft_result = join_server_task("raft", raft_task).await;
-                combine_server_results(raft_result, rpc_result)
-            }
-        }
-    } else {
-        tokio::select! {
-            _ = shutdown_signal() => {
-                info!("Shutdown signal received, stopping raft server");
-                if let Some(tx) = raft_shutdown_tx.take() {
-                    let _ = tx.send(());
-                }
-                join_server_task("raft", raft_task).await
-            }
-            raft_result = &mut raft_task => {
-                map_join_result("raft", raft_result)
+async fn supervise(
+    mut servers: JoinSet<Result<(), String>>,
+    shutdowns: Vec<oneshot::Sender<()>>,
+    auto_join_task: Option<JoinHandle<()>>,
+    raft: KRaftRef,
+    health: Arc<KLogHealth>,
+    signal: impl std::future::Future<Output = ()>,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    tokio::select! {
+        biased;
+        reason = wait_for_raft_exit(&raft) => errors.push(reason),
+        result = servers.join_next() => errors.push(format!("HTTP server exited unexpectedly: {result:?}")),
+        _ = signal => info!("Shutdown signal received"),
+    }
+    health.start_draining();
+    if let Some(handle) = &auto_join_task {
+        handle.abort();
+    }
+    if let Some(reason) = errors.first() {
+        error!("Stopping klog: {reason}");
+    }
+    for tx in shutdowns {
+        let _ = tx.send(());
+    }
+    let drain = async {
+        stop_auto_join_task(auto_join_task).await;
+        while let Some(result) = servers.join_next().await {
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => errors.push(error),
+                Err(error) => errors.push(format!("HTTP task failed: {error}")),
             }
         }
     };
+    if tokio::time::timeout(DRAIN_TIMEOUT, drain).await.is_err() {
+        servers.abort_all();
+        errors.push("HTTP drain timed out; pending server tasks aborted".into());
+    }
+    if let Err(error) = &raft.metrics().borrow().running_state {
+        errors.push(format!("Raft stopped: {error}"));
+    }
+    match tokio::time::timeout(DRAIN_TIMEOUT, raft.shutdown()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => errors.push(format!("Raft shutdown failed: {error}")),
+        Err(_) => errors.push("Raft shutdown timed out".into()),
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
 
-    stop_auto_join_task(auto_join_task).await;
-    server_result
+async fn wait_for_raft_exit(raft: &KRaftRef) -> String {
+    let mut metrics = raft.metrics();
+    loop {
+        {
+            let current = metrics.borrow_and_update();
+            if let Err(error) = &current.running_state {
+                return format!("Raft Fatal: {error}");
+            }
+            if current.state == openraft::ServerState::Shutdown {
+                return "Raft stopped unexpectedly".into();
+            }
+        }
+        if metrics.changed().await.is_err() {
+            return "Raft metrics channel closed unexpectedly".into();
+        }
+    }
 }
 
 pub async fn stop_auto_join_task(join_task: Option<JoinHandle<()>>) {
     if let Some(handle) = join_task {
         handle.abort();
         let _ = handle.await;
-        info!("Auto-join task stopped because network server exited");
+        info!("Auto-join task stopped");
     }
 }
 
@@ -134,30 +161,6 @@ async fn shutdown_signal() {
     }
 }
 
-fn map_join_result(
-    server_name: &str,
-    result: Result<Result<(), String>, tokio::task::JoinError>,
-) -> Result<(), String> {
-    match result {
-        Ok(inner) => inner,
-        Err(e) => Err(format!("{} server task join failed: {}", server_name, e)),
-    }
-}
-
-async fn join_server_task(
-    server_name: &str,
-    handle: JoinHandle<Result<(), String>>,
-) -> Result<(), String> {
-    map_join_result(server_name, handle.await)
-}
-
-fn combine_server_results(a: Result<(), String>, b: Result<(), String>) -> Result<(), String> {
-    match (a, b) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
-        (Err(e1), Err(e2)) => Err(format!(
-            "both servers failed: raft_or_rpc_err='{}'; other_err='{}'",
-            e1, e2
-        )),
-    }
-}
+#[cfg(test)]
+#[path = "lifecycle_tests.rs"]
+mod tests;

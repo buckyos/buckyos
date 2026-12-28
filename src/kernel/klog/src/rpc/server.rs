@@ -99,6 +99,7 @@ struct KRpcServerState {
 }
 
 pub struct KRpcServer {
+    health: Option<std::sync::Arc<crate::health::KLogHealth>>,
     auth: Option<std::sync::Arc<KLogAuth>>,
     addr: String,
     raft: KRaftRef,
@@ -113,12 +114,18 @@ impl KRpcServer {
         state_store_manager: KLogStateStoreManagerRef,
     ) -> Self {
         Self {
+            health: None,
             addr,
             auth: None,
             raft,
             state_store_manager,
             policy: KRpcServerPolicy::default(),
         }
+    }
+
+    pub fn with_health(mut self, health: std::sync::Arc<crate::health::KLogHealth>) -> Self {
+        self.health = Some(health);
+        self
     }
 
     pub fn with_auth(mut self, auth: std::sync::Arc<KLogAuth>) -> Self {
@@ -143,9 +150,14 @@ impl KRpcServer {
             .auth
             .clone()
             .ok_or("Klog RPC authentication is required")?;
+        let health = self
+            .health
+            .clone()
+            .unwrap_or_else(|| crate::health::KLogHealth::new(self.raft.clone(), auth.clone()));
         let auth_layer = |body_limit| {
             axum::middleware::from_fn_with_state(
                 KLogAuthLayer {
+                    health: health.clone(),
                     auth: auth.clone(),
                     raft: self.raft.clone(),
                     access: KLogAccess::Client,

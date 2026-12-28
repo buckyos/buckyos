@@ -33,7 +33,7 @@
 - 必须支持跨节点访问（通过 gateway 转发）。
 
 3. `network.admin_listen_addr`（集群管理面）
-- 用于 `add-learner / promote-learner / remove-learner / change-membership / cluster-state`。
+- 用于 `add-learner / promote-learner / remove-learner / change-membership / cluster-state / health / ready`。
 - auto-join 流程依赖该端口访问其他节点。
 - 通常应只在“集群内网/gateway 内部”可达，不应公网裸暴露。
 
@@ -221,3 +221,7 @@ roles = ["read", "write"]
 数据目录内 identity.json（schema 1）固定逻辑集群、node_id、bootstrap_node_id 和设备 DID。不得复制目录给另一节点，也不得删除身份文件重建集群；缺失、损坏和身份不匹配会拒绝启动。正常重启恢复已有 membership，已移除的节点不会自动重新加入。全盘恢复、密钥轮换和节点换址需要后续系统运维流程。
 
 完整替换 voter 集合时，先读 cluster-state.membership_version，再提供 expected_membership；缺失返回 428、过期返回 409。新增 voter 优先用 promote-learner，leader 要求 learner 已追上。remove-learner 不能删除 voter。
+
+## 运行健康与认证容量
+
+admin 提供签名保护的 `/klog/admin/health` 和 `/klog/admin/ready`，仅 node/admin 可访问。readiness 包含限时多数派确认；失去多数派时保留进程等待恢复，Raft Fatal 则触发 daemon 非零退出。Raft、转发、管理和业务认证缓存额度独立，容量耗尽返回 429 `OVERLOADED`。配置、状态字段和验证边界见 [运行健康设计](../../../design/klog/runtime-health.md)。

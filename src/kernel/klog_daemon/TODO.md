@@ -1,38 +1,40 @@
 # klog_daemon TODO
 
-## Security / Admin API
-- [ ] Integrate BuckyOS node token mechanism for `/klog/admin/*` authentication.
-- [ ] Add role-based authorization:
-  - write admin APIs: `add-learner`, `remove-learner`, `change-membership`
-  - read admin APIs: `cluster-state`
-- [ ] Add token rotation/reload support without daemon restart.
+本清单以 feature/klog 的 P1 提交 `719fc8a44` 为基线。详细依据、顺序和验收条件见 [P2 复核记录](../../../notepads/klog-p2-review-2026-12-28.md)。当前实现及安全边界见 [控制面设计](../../../design/klog/control-plane.md)。P2 第一组的实现与验证见 [运行健康实施记录](../../../notepads/klog-p2-runtime-health-2026-12-28.md)。
 
-## Current Temporary Policy
-- [x] Restrict admin APIs to loopback source by default (`admin.local_only = true`).
-- [ ] For multi-machine cluster management, define secure deployment guideline:
-  - set `admin.local_only = false` only on trusted internal network
-  - enforce firewall/ACL for admin endpoints
+## 已完成
 
-## Cluster Follow-ups
-- [x] Add cluster identity fields in `cluster-state` (e.g. cluster name/id) and verify during auto-join.
-- [ ] Add integration test for wrong-cluster seed target rejection.
-- [ ] Add dual-bootstrap conflict test (2 nodes with `auto_bootstrap=true`).
+- [x] P0：原子应用、存储错误传播、完整快照与复制逻辑时钟去重。
+- [x] 持久集群/节点/设备身份、目录锁和指定唯一 bootstrap。
+- [x] learner 默认加入、增量晋升、复制进度检查和整组成员版本前置条件。
+- [x] 四类入口的签名认证及 node/admin/read/write 角色；管理入口保留 loopback 限制。
+- [x] 错误集群 seed 拒绝、重复 bootstrap 拒绝及带认证的集群回归。
+- [x] strong_read 在 leader 经线性一致性屏障读取，follower/learner 转发；普通查询默认最终一致。
+- [x] 不可达 peer 使用 OpenRaft 退避。
 
-## Read Consistency Strategy
-- [x] Keep Scheme 1 as default for `strong_read=true`:
-  - read must be served by leader after linearizable barrier
-  - follower/learner auto-forward to leader via raft network path
-  - keep eventual read as default for normal query (`strong_read=false`)
-- [ ] Consider Scheme 2 optimization later: follower performs ReadIndex/barrier and returns local read.
-  - apply only when follower read traffic is high and leader read path becomes bottleneck
-  - require strict timeout/retry/error mapping design to avoid hidden stale-read risk
-  - require additional observability: barrier latency, fallback-to-leader count, stale-read guard metrics
-  - keep Scheme 1 as fallback path during rollout/canary
+- [x] Raft Fatal 联动限时退出，health/readiness 区分引擎存活、本地状态与多数派可用。
+- [x] Raft/forward/admin/client 认证重放容量与主体配额隔离，保留跨入口防重放。
+- [x] 存储故障触发 Fatal、排空、跨入口重放、三节点多数派恢复与缓存耗尽回归。
+- [x] 日志/应用/快照/purge 位置、复制进度、最近多数派确认间隔与缓存占用统计。
 
-## Notes
-- Current design target:
-  - reliability and correctness first
-  - performance optimization (Scheme 2) second
-- Strong read forwarding loop safety:
-  - keep and validate hop limit headers in every forward
-  - reject/record abnormal loops with clear warn/error logs
+## 下一阶段，按建议顺序
+
+- [ ] 明确 meta 删除重建 CAS、request_id 范围/重试契约及 meta 分页。
+- [ ] 确定性去重 GC、业务 retention/消费水位、索引同步回收及低磁盘背压。
+- [ ] 磁盘容量告警、快照耗时指标与系统监控采集器。
+- [ ] 阻塞 IO 隔离，查询扫描/响应字节预算和有界任务队列。
+- [ ] 大状态快照的锁时长、内存、临时盘与恢复优化，保留 P0 原子性。
+- [ ] 成员维护、节点替换、端点迁移、一致备份/恢复工具和操作流程。
+- [ ] 随各项实现补网络分区、存储故障、快照中断、长离线追赶与长跑验收。
+
+## 正式启用前必须完成
+
+- [ ] 验证并接入双向安全传输，不能把 HTTP 请求签名当作响应认证或加密。
+- [ ] 接入 BuckyOS 身份/权限与配置供应，支持可信更新、撤销和明确的轮换流程。
+- [ ] 在 system-config/etcd 之后接入构建、安装、node-daemon/scheduler 与监控；不承担 system-config 冷启动。
+- [ ] 注册正式持久格式 reader，完成升级、灾备与真实多 OOD 验证。
+
+## 后续按测量结果决定
+
+- [ ] follower ReadIndex/本地强一致读优化；当前 leader 转发方案保留，先证明读流量确实构成瓶颈。
+- [ ] 批量写入、group commit、进一步索引和压缩优化；不能牺牲默认同步持久性和确定性应用。

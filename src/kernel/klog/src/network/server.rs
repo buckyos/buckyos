@@ -42,6 +42,13 @@ const ADMIN_RPC_CONCURRENCY_LIMIT: usize = 32;
 const CONTROL_RPC_TIMEOUT_MS: u64 = 3_000;
 const SNAPSHOT_RPC_TIMEOUT_MS: u64 = 30_000;
 const ADMIN_RPC_TIMEOUT_MS: u64 = 5_000;
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadyQuery {
+    #[serde(default)]
+    leader_only: bool,
+}
+
 #[derive(Debug, Deserialize)]
 struct AddLearnerQuery {
     node_id: KNodeId,
@@ -67,6 +74,7 @@ struct RemoveLearnerQuery {
 
 #[derive(Clone)]
 struct KNetworkServerState {
+    health: Arc<crate::health::KLogHealth>,
     membership_changes: Arc<Mutex<()>>,
     raft: KRaftRef,
     write_service: Option<KLogWriteService>,
@@ -79,6 +87,7 @@ struct KNetworkServerState {
 }
 
 pub struct KNetworkServer {
+    health: Option<std::sync::Arc<crate::health::KLogHealth>>,
     raft_addr: String,
     inter_node_addr: String,
     admin_addr: String,
@@ -94,6 +103,7 @@ pub struct KNetworkServer {
 impl KNetworkServer {
     pub fn new(addr: String, raft: KRaftRef) -> Self {
         Self {
+            health: None,
             raft_addr: addr.clone(),
             inter_node_addr: addr.clone(),
             admin_addr: addr,
@@ -136,6 +146,11 @@ impl KNetworkServer {
         self
     }
 
+    pub fn with_health(mut self, health: std::sync::Arc<crate::health::KLogHealth>) -> Self {
+        self.health = Some(health);
+        self
+    }
+
     pub fn with_auth(mut self, auth: Arc<KLogAuth>) -> Self {
         self.auth = Some(auth);
         self
@@ -175,9 +190,14 @@ impl KNetworkServer {
             .auth
             .clone()
             .ok_or("Klog network authentication is required")?;
+        let health = self
+            .health
+            .clone()
+            .unwrap_or_else(|| crate::health::KLogHealth::new(self.raft.clone(), auth.clone()));
         let auth_layer = |access, body_limit| {
             axum::middleware::from_fn_with_state(
                 KLogAuthLayer {
+                    health: health.clone(),
                     auth: auth.clone(),
                     raft: self.raft.clone(),
                     access,
@@ -187,6 +207,7 @@ impl KNetworkServer {
             )
         };
         let state = KNetworkServerState {
+            health: health.clone(),
             auth: Some(auth.clone()),
             membership_changes: Arc::new(Mutex::new(())),
             raft: self.raft.clone(),
@@ -247,9 +268,11 @@ impl KNetworkServer {
                 post(Self::handle_append_entries_request),
             )
             .route(&vote_path, post(Self::handle_vote_request))
-            .route_layer(auth_layer(KLogAccess::Peer, CONTROL_RPC_BODY_LIMIT_BYTES))
+            .route_layer(auth_layer(KLogAccess::Raft, CONTROL_RPC_BODY_LIMIT_BYTES))
             .route_layer(raft_control_rpc_middleware);
         let admin_routes = Router::new()
+            .route(crate::health::HEALTH_PATH, get(Self::handle_health_request))
+            .route(crate::health::READY_PATH, get(Self::handle_ready_request))
             .route(
                 &KLogAdminRequestType::PromoteLearner.klog_path(),
                 post(Self::handle_promote_learner_request),
@@ -281,7 +304,10 @@ impl KNetworkServer {
                 post(Self::handle_meta_delete_request),
             )
             .route(&data_meta_query_path, get(Self::handle_meta_query_request))
-            .route_layer(auth_layer(KLogAccess::Peer, CONTROL_RPC_BODY_LIMIT_BYTES))
+            .route_layer(auth_layer(
+                KLogAccess::Forward,
+                CONTROL_RPC_BODY_LIMIT_BYTES,
+            ))
             .route_layer(inter_node_rpc_middleware);
 
         let snapshot_rpc_middleware = ServiceBuilder::new()
@@ -299,7 +325,7 @@ impl KNetworkServer {
                 &install_snapshot_path,
                 post(Self::handle_install_snapshot_request),
             )
-            .route_layer(auth_layer(KLogAccess::Peer, SNAPSHOT_RPC_BODY_LIMIT_BYTES))
+            .route_layer(auth_layer(KLogAccess::Raft, SNAPSHOT_RPC_BODY_LIMIT_BYTES))
             .route_layer(snapshot_rpc_middleware);
         let raft_app = Router::new()
             .merge(raft_control_routes)
@@ -1035,6 +1061,43 @@ impl KNetworkServer {
             ));
         }
         Ok(())
+    }
+
+    async fn handle_health_request(
+        State(state): State<KNetworkServerState>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ) -> Response {
+        if let Some(response) =
+            Self::reject_non_loopback_admin_access(state.admin_local_only, peer, "health")
+        {
+            return response;
+        }
+        let report = state.health.report();
+        let status = if report.live && !report.draining {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        (status, axum::Json(report)).into_response()
+    }
+
+    async fn handle_ready_request(
+        State(state): State<KNetworkServerState>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        Query(query): Query<ReadyQuery>,
+    ) -> Response {
+        if let Some(response) =
+            Self::reject_non_loopback_admin_access(state.admin_local_only, peer, "ready")
+        {
+            return response;
+        }
+        let report = state.health.readiness(query.leader_only).await;
+        let status = if report.ready == Some(true) {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        (status, axum::Json(report)).into_response()
     }
 
     async fn handle_cluster_state_request(
