@@ -711,7 +711,7 @@ pub fn render_action(target: &Value, action: &str, params: &Value, site: &Site<'
             Some(p) => format!("Get-Content -Raw -Encoding UTF8 -LiteralPath {} | & {line}", quote_windows(p)?),
             None => format!("& {line}"),
         };
-        format!("$OutputEncoding = New-Object System.Text.UTF8Encoding $false; [Console]::OutputEncoding = $OutputEncoding; {made}$global:LASTEXITCODE = 127; {run}{quiet}; exit $LASTEXITCODE")
+        format!("{made}$global:LASTEXITCODE = 127; {run}{quiet}; exit $LASTEXITCODE")
     } else {
         let made = dirs.iter().map(|d| format!("mkdir -p {} && ", quote_unix(d))).collect::<String>();
         let line = format!("{made}{}", argv.iter().map(|x| quote_unix(x)).collect::<Vec<_>>().join(" "));
@@ -914,6 +914,7 @@ mod tests {
         assert_eq!((r.cmd.as_str(), r.cwd.as_str(), r.timeout_secs), ("codex exec - < '/srv/work/runs/run_1/a b.md'", "/srv/work/trees/t1", 900));
         let r = render_action(&t, "ask", &json!({ "todo": "t1" }), &site("windows")).unwrap();
         assert!(r.cmd.contains("Get-Content -Raw -Encoding UTF8 -LiteralPath 'C:\\work\\runs\\run_1\\a b.md' | & 'codex' 'exec' '-'; exit $LASTEXITCODE"), "{}", r.cmd);
+        assert!(!r.cmd.contains("OutputEncoding"), "{}", r.cmd);
         assert_eq!(r.cwd, "C:\\work\\trees\\t1");
         let r = render_action(&t, "new", &json!({ "title": "it’s 'ok'; $x" }), &site("windows")).unwrap();
         assert!(r.cmd.contains("'--title=it’’s ''ok''; $x'"), "{}", r.cmd);
