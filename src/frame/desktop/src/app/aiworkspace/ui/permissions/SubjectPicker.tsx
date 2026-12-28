@@ -10,7 +10,7 @@ import { ALL, CREATOR, GUEST } from './model'
 
 const OTHER = '__other'
 
-export function SubjectPicker({ value, onChange, labels, people = true, groups = true, testId = 'aiws-perm-subject' }: {
+export function SubjectPicker({ value, onChange, labels, people = true, groups = true, fixed = true, testId = 'aiws-perm-subject' }: {
   value: string
   onChange: (subject: string) => void
   labels: Labels
@@ -18,11 +18,12 @@ export function SubjectPicker({ value, onChange, labels, people = true, groups =
   people?: boolean
   /** Offer the fixed and logical groups. */
   groups?: boolean
+  fixed?: boolean
   testId?: string
 }) {
   const { t } = useAiwsText()
   const persons = labels.directory.candidates.filter((c) => !c.subject.startsWith('group:'))
-  const known = (groups && ([ALL, GUEST, CREATOR].includes(value) || labels.groups.some((g) => g.subject === value))) || (people && persons.some((p) => p.subject === value))
+  const known = (groups && ((fixed && [ALL, GUEST, CREATOR].includes(value)) || labels.groups.some((g) => g.subject === value))) || (people && persons.some((p) => p.subject === value))
   const [other, setOther] = useState(() => value !== '' && !known)
   const selected = other ? OTHER : value
   const problem = other && value ? subjectProblem(value, labels.groups) : null
@@ -33,7 +34,7 @@ export function SubjectPicker({ value, onChange, labels, people = true, groups =
           if (event.target.value === OTHER) { setOther(true); onChange('') } else { setOther(false); onChange(event.target.value) }
         }}>
         <option value="" disabled>{t('aiworkspace.perm.subject.choose')}</option>
-        {groups && (
+        {groups && fixed && (
           <optgroup label={t('aiworkspace.perm.fixedGroups')}>
             {[ALL, GUEST, CREATOR].map((s) => <option key={s} value={s}>{labels.subject(s)}</option>)}
           </optgroup>

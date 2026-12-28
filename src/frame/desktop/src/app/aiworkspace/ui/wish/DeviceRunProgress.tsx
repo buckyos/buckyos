@@ -1,0 +1,99 @@
+import { useState } from 'react'
+import { Check, CircleDashed, HelpCircle, Minus, X } from 'lucide-react'
+import { describeError, runErrorText } from '../../api/session'
+import type { DeviceRunStep, WishRunView } from '../../api/types'
+import { useStore } from '../../state/hooks'
+import { useAiwsText } from '../../useAiwsText'
+import { stepState, stepText, type StepState } from './deviceRuns'
+import { durationText } from './records'
+import { isActive } from './WishService'
+import './deviceRuns.css'
+
+const STATE_TEXT: Record<WishRunView['state'], string> = {
+  queued: 'aiworkspace.devicerun.state.queued', snapshotting: 'aiworkspace.devicerun.state.running', running: 'aiworkspace.devicerun.state.running',
+  validating: 'aiworkspace.devicerun.state.writing', applying: 'aiworkspace.devicerun.state.writing', succeeded: 'aiworkspace.devicerun.state.succeeded',
+  failed: 'aiworkspace.devicerun.state.failed', cancelled: 'aiworkspace.devicerun.state.cancelled', interrupted: 'aiworkspace.devicerun.state.interrupted',
+}
+const STEP_LABEL: Record<StepState, string> = {
+  done: 'aiworkspace.devicerun.stepState.done', failed: 'aiworkspace.devicerun.stepState.failed', running: 'aiworkspace.devicerun.stepState.running', unknown: 'aiworkspace.devicerun.stepState.unknown',
+}
+
+function StepIcon({ state, handled }: { state: StepState; handled: boolean }) {
+  const { t } = useAiwsText()
+  const Icon = state === 'done' ? Check : handled ? Minus : state === 'failed' ? X : state === 'unknown' ? HelpCircle : CircleDashed
+  return <Icon size={16} className={`aiws-dr-step-icon${handled ? '' : ` is-${state}`}`} aria-label={t(STEP_LABEL[state])} />
+}
+
+function StepRow({ step, ended, last }: { step: DeviceRunStep; ended: boolean; last: boolean }) {
+  const text = useAiwsText()
+  const { t } = text
+  const state = stepState(step)
+  const shown = state === 'running' && ended ? 'unknown' : state
+  const handled = shown === 'failed' && !last && !step.error
+  const meta = [
+    typeof step.exit_code === 'number' ? t('aiworkspace.devicerun.exitCode', { code: step.exit_code }) : '',
+    typeof step.duration_ms === 'number' ? durationText(step.duration_ms, text) : '',
+    step.error ? runErrorText({ code: step.error.code ?? '', detail: step.error.detail, retryable: false }) ?? '' : '',
+  ].filter(Boolean).join(' · ')
+  const output = [step.stdout, step.stderr].filter(Boolean).join('\n')
+  return (
+    <li className="aiws-dr-step" data-testid="aiws-device-step" data-state={shown} data-kind={step.kind} data-action={step.action ?? ''}>
+      <StepIcon state={shown} handled={handled} />
+      <div className="aiws-dr-step-body">
+        <div>{stepText(step)}</div>
+        {meta && <div className={shown === 'failed' && !handled ? 'aiws-error' : 'aiws-muted'}>{meta}</div>}
+        {(step.command || output) && (
+          <details>
+            <summary>{t('aiworkspace.devicerun.output')}</summary>
+            {step.command && <pre className="aiws-dr-code">{step.command}</pre>}
+            {output && <pre className="aiws-dr-code">{output}</pre>}
+          </details>
+        )}
+      </div>
+    </li>
+  )
+}
+
+export function DeviceRunProgress({ run }: { run: WishRunView }) {
+  const store = useStore()
+  const { t } = useAiwsText()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const active = isActive(run)
+  const cancelling = active && Boolean(run.cancel)
+  const steps = run.steps ?? []
+  const act = (work: () => Promise<unknown>) => {
+    setBusy(true)
+    setError(null)
+    work().catch((e: unknown) => setError(describeError(e))).finally(() => setBusy(false))
+  }
+  const said = run.state === 'failed' || run.state === 'interrupted' || run.state === 'cancelled' ? runErrorText(run.error) : undefined
+  return (
+    <div className="aiws-dr-progress" data-testid="aiws-device-run" data-run-id={run.run_id} data-state={run.state}>
+      <div className={`aiws-dr-state is-${run.state}`} role="status" data-testid="aiws-device-run-state">
+        <b>{t(cancelling ? 'aiworkspace.devicerun.state.cancelling' : STATE_TEXT[run.state])}</b>
+        {said && <span>{said}</span>}
+      </div>
+      {active && <div className="aiws-muted">{t('aiworkspace.devicerun.keepsRunning')}</div>}
+      {steps.length > 0 && <ol className="aiws-dr-steps">{steps.map((step, i) => <StepRow key={step.seq} step={step} ended={!active} last={i === steps.length - 1} />)}</ol>}
+      {run.state === 'interrupted' && <div className="aiws-warning">{t('aiworkspace.devicerun.interruptedHint')}</div>}
+      <div className="aiws-inline-form">
+        {active && !cancelling && <button type="button" data-testid="aiws-device-run-cancel" disabled={busy} onClick={() => act(() => store.wish.cancel(run))}>{t('aiworkspace.devicerun.cancelRun')}</button>}
+        {run.state === 'interrupted' && (
+          <>
+            <button type="button" className="is-primary" data-testid="aiws-device-run-resume" disabled={busy} onClick={() => act(() => store.wish.continueOnDevices(run, 'proc.resume'))}>{t('aiworkspace.devicerun.resume')}</button>
+            <button type="button" data-testid="aiws-device-run-abandon" disabled={busy} onClick={() => act(() => store.wish.cancel(run))}>{t('aiworkspace.devicerun.abandon')}</button>
+          </>
+        )}
+        {run.retry_write && (
+          <>
+            <button type="button" className="is-primary" data-testid="aiws-device-run-rewrite" disabled={busy} onClick={() => act(() => store.wish.continueOnDevices(run, 'proc.retry_write'))}>{t('aiworkspace.devicerun.rewrite')}</button>
+            <button type="button" data-testid="aiws-device-run-overwrite" disabled={busy} onClick={() => act(() => store.wish.continueOnDevices(run, 'proc.retry_write', { overwrite: true }))}>{t('aiworkspace.devicerun.overwrite')}</button>
+          </>
+        )}
+      </div>
+      {run.retry_write && <div className="aiws-muted">{t('aiworkspace.devicerun.rewriteHint')}</div>}
+      {error && <div className="aiws-error" role="alert">{error}</div>}
+    </div>
+  )
+}

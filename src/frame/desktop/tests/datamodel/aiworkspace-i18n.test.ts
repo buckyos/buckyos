@@ -27,6 +27,7 @@ import * as common from '../../src/i18n/aiworkspace/common.ts'
 import * as core from '../../src/i18n/aiworkspace/core.ts'
 import * as data from '../../src/i18n/aiworkspace/data.ts'
 import * as demos from '../../src/i18n/aiworkspace/demos.ts'
+import * as devicerun from '../../src/i18n/aiworkspace/devicerun.ts'
 import * as directory from '../../src/i18n/aiworkspace/directory.ts'
 import * as ext from '../../src/i18n/aiworkspace/ext.ts'
 import * as imports from '../../src/i18n/aiworkspace/import.ts'
@@ -94,6 +95,7 @@ const PARTS: Part[] = [
   { name: 'core', prefixes: ['core'], ...core },
   { name: 'pdf', prefixes: ['pdf'], ...pdf },
   { name: 'demos', prefixes: ['demo'], ...demos },
+  { name: 'devicerun', prefixes: ['devicerun'], ...devicerun },
   { name: 'ext', prefixes: ['ext'], ...ext },
   { name: 'import', prefixes: ['import'], ...imports },
   { name: 'office', prefixes: ['office'], ...office },

@@ -1,0 +1,2 @@
+{"record_id":"os","values":{"alias":"os","base":"main","primary":true,"sample":true,"url":"https://github.com/buckyos/buckyos"}}
+{"record_id":"sdk","values":{"alias":"sdk","base":"main","primary":false,"sample":true,"url":"https://github.com/buckyos/buckyos-websdk"}}

@@ -31,6 +31,7 @@ process.env.AIWS_E2E_NDM_PORT ??= freePort()
 process.env.AIWS_E2E_WEB_PORT ??= freePort()
 process.env.AIWS_E2E_PREVIEW_PORT ??= freePort()
 process.env.AIWS_E2E_LLM_PORT ??= freePort()
+process.env.AIWS_E2E_AGENT_PORT ??= freePort()
 // the Zone's files (`<zone>/home/<user>/…`): a spec puts a folder there for a mounted directory
 process.env.AIWS_E2E_ZONE ??= join(tmpdir(), `aiws-e2e-zone-${process.env.AIWS_E2E_BACKEND_PORT}`)
 // the service's data folder: a spec truncates a Workspace's history there as the hourly sweep does after 30 days

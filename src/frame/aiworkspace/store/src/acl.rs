@@ -619,6 +619,9 @@ impl Workspace {
                 self.check_entry(&data, &subject, allow).map_err(at)?;
             }
             let old = data.entries.iter().find(|x| x.scope == scope && x.subject == subject).cloned();
+            if allow.has(Cap::Run) && !old.as_ref().is_some_and(|o| o.allow.has(Cap::Run)) && !scope.is_empty() && self.runs_on_devices(&scope)? {
+                self.require_macro_owner(caller).map_err(at)?;
+            }
             let touches_manage = allow.union(deny).has(Cap::Manage) || old.as_ref().is_some_and(|o| o.allow.union(o.deny).has(Cap::Manage));
             if touches_manage && !access.is_owner() {
                 return Err(at(WsError::sub(Code::PermissionDenied, "OWNER_ONLY", "only the owner gives or takes the manage capability (权限需求 R17)")));

@@ -29,6 +29,9 @@
 //!   the owner's Agent; the AI Workspace service runs and reads them
 //!   (`sync.run`, `sync.get`); only the owner, signed in as themselves,
 //!   enters a credential (`sync.set_secret`).
+//! - `macro.*`, macros on the owner's devices ([`libopendan::macros`]): the
+//!   AI Workspace service asks what a device offers (`macro.targets`) and
+//!   names a run to claim (`macro.start`); no Agent starts one.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
@@ -132,6 +135,8 @@ pub struct StateService {
     pub browser: Arc<BrowserModule>,
     /// The agent's sync tasks (`sync.*`). `None`: this host runs none.
     pub sync: Option<Arc<libopendan::sync::SyncHost>>,
+    /// Runs the macros the owner opened on the owner's devices (`macro.*`). `None`: this host runs none.
+    pub macros: Option<Arc<libopendan::macros::MacroHost>>,
     pub access: Access,
     pub home: Home,
     /// Session processes on other runtimes: their session tokens and
@@ -651,6 +656,12 @@ impl StateService {
                 let trigger = if who == AIWORKSPACE_CALLER { "aiworkspace" } else { "manual" };
                 libopendan::sync::call(sync, m, params, trigger).await
             }
+            m if m.starts_with("macro.") => {
+                let macros = self.macros.as_ref().ok_or_else(|| {
+                    OpenDanError::InvalidArgument("this host runs no macros".into())
+                })?;
+                libopendan::macros::call(macros, m, params).await
+            }
             "goals.settings" => Ok(libopendan::goal::settings_view(self.agent.agent_root())),
             "goals.settings_set" => {
                 let root = crate::home::agent_root_of(self.agent.as_ref())
@@ -706,8 +717,9 @@ impl StateService {
 
 /// A Zone service's own session (a System or Device principal for a system
 /// service): the AI Workspace service runs and reads the sync tasks behind
-/// its data sources (`sync.run`, `sync.get`); nothing else here is open to
-/// a Zone service. `None`: not the AI Workspace service.
+/// its data sources (`sync.run`, `sync.get`), asks for the devices a macro may
+/// use and hands over its runs (`macro.targets`, `macro.start`); nothing else
+/// here is open to a Zone service. `None`: not the AI Workspace service.
 fn zone_service(kind: TokenPrincipalKind, target: &AuthTarget, method: &str) -> Option<Result<String, RPCErrors>> {
     let AuthTarget::System { service_id } = target else {
         return None;
@@ -715,11 +727,11 @@ fn zone_service(kind: TokenPrincipalKind, target: &AuthTarget, method: &str) -> 
     if !matches!(kind, TokenPrincipalKind::System | TokenPrincipalKind::Device) || service_id.as_str() != AIWORKSPACE_SERVICE_NAME {
         return None;
     }
-    Some(if matches!(method, "sync.run" | "sync.get") {
+    Some(if matches!(method, "sync.run" | "sync.get" | "macro.targets" | "macro.start") {
         Ok(AIWORKSPACE_CALLER.to_string())
     } else {
         Err(RPCErrors::NoPermission(format!(
-            "the AI Workspace service calls sync.run and sync.get of an Agent, not {method}"
+            "the AI Workspace service calls sync.run, sync.get, macro.targets and macro.start of an Agent, not {method}"
         )))
     })
 }
@@ -782,6 +794,8 @@ fn authorize_agent_method(
             format!("{method} is the owner's: an Agent archives a Goal, the owner deletes it (the Agent's home page)")
         } else if method == "goals.settings_set" {
             format!("{method} is the owner's: how many tokens the Agent's goals may spend is the owner's to give")
+        } else if method == "macro.start" {
+            format!("{method} is the AI Workspace service's: an Agent asks for a run of a macro in the workspace (`buckyos aiws macro-run`)")
         } else if method.starts_with("agent.msg_tunnel") {
             format!("{method} is the owner's: an Agent does not bind or unbind its message channel (Edit profile on the Agent's home page)")
         } else {
@@ -842,6 +856,7 @@ fn is_owner_only(method: &str) -> bool {
             | "browser.visits_clear"
             | "browser.screen"
             | "sync.set_secret"
+            | "macro.start"
             | "agent.msg_tunnel_set"
             | "agent.msg_tunnel_remove"
     )
@@ -943,6 +958,7 @@ fn is_read(method: &str) -> bool {
             | "sync.list"
             | "sync.get"
             | "sync.runs"
+            | "macro.targets"
     )
 }
 
@@ -997,6 +1013,7 @@ fn is_operation(method: &str) -> bool {
             | "sync.set_secret"
             | "sync.try"
             | "sync.run"
+            | "macro.start"
     )
 }
 
@@ -1197,7 +1214,7 @@ mod permission_tests {
             "session.work_tree", "ui.conversation",
             "home.summary", "memory.overview", "memory.list", "memory.read", "deliveries.recent",
             "agent.profile", "agent.msg_tunnel", "usage.models", "ui.bindings", "home.workspaces", "loader.status", "runtimes.settings", "runtimes.impact",
-            "browser.status", "browser.page_hint", "sync.list", "sync.get", "sync.runs",
+            "browser.status", "browser.page_hint", "sync.list", "sync.get", "sync.runs", "macro.targets",
         ] {
             for target in [OWN_APP, OTHER_APP] {
                 assert!(authorize(Some(AgentPermissionMode::ReadOnly), method, target), "{method}");
@@ -1296,7 +1313,7 @@ mod permission_tests {
             // Whether what the owner looks at is recorded, and forgetting it, is the owner's.
             "browser.visits_set_enabled", "browser.visits_clear",
             // The credentials of a sync task are entered by the owner only.
-            "sync.set_secret",
+            "sync.set_secret", "macro.start",
             // So is a message channel's bot token: an Agent neither binds nor unbinds its channel.
             "agent.msg_tunnel_set", "agent.msg_tunnel_remove",
         ] {
@@ -1418,6 +1435,24 @@ mod permission_tests {
                 // Any other Zone service is judged as its subject (a device: refused as no owner).
                 assert!(zone_service(kind, &service("control-panel"), method).is_none(), "{method}");
             }
+        }
+    }
+
+    /// `macro.*` by caller kind: the AI Workspace service asks for devices and hands over runs; the owner's Agents only
+    /// look; no other Zone service any.
+    #[test]
+    fn macros_by_caller_kind() {
+        use TokenPrincipalKind::*;
+        assert!(is_read("macro.targets") && is_operation("macro.start"));
+        for method in ["macro.targets", "macro.start"] {
+            for kind in [System, Device] {
+                assert_eq!(zone_service(kind, &service("aiworkspace"), method).unwrap().unwrap(), AIWORKSPACE_CALLER);
+                assert!(zone_service(kind, &service("control-panel"), method).is_none(), "{method}");
+            }
+            assert!(zone_service(User, &service("aiworkspace"), method).is_none(), "{method}");
+        }
+        for mode in [None, Some(AgentPermissionMode::ReadOnly), Some(AgentPermissionMode::ReadWrite)] {
+            assert!(!authorize(mode, "macro.start", OWN_APP), "{mode:?}");
         }
     }
 

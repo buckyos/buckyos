@@ -5,7 +5,7 @@ import type {
   AnnotationRead, BucketBinding, BucketDownload, ChangesPage, ClonedFrom, CollabState, CommitRequest, CommitResult, ExportResult, AclChange, AclEntryList, AclGroup, ListAnnotationsParams, LockInfo, OutlineRead, PrepareResult, StagedAsset,
   QueryPage, QueryParams, ReadResult, Result, RunView, SqlParams, SqlResult, Selector, WorkspaceInfo, WorkspaceSummary, Json,
   WorkspaceListItem,
-  DerivedRecord, FreshnessInfo, Operation, MediaMoments, RelationsInfo, Subject, VersionInfo, WishRollbackResult, WishRunView,
+  DerivedRecord, DeviceMacroCalls, DeviceMacroMethod, FreshnessInfo, Operation, MediaMoments, RelationsInfo, Subject, VersionInfo, WishRollbackResult, WishRunView,
   ShowLockInfo, ShowStart, ShowState, ShowWatch, ShareEntry, EntryJoin, WishClaim, WishToolAnswer, WishStageFiles, Publication, Referrer,
   ExtAddFromTemplateResult, TemplateThemeRequest, TemplateThemeResult, ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSchemaInfo, TemplateSpec,
   AclAuditItem, AclCanvasView, AclEntityView, AclExplain, AclSubjectView,
@@ -266,6 +266,7 @@ export class AiwsClient {
   }
   wishGet(ws: Ws, run_id: string) { return this.call<Result<WishRunView>>('proc.get', { ...ws, run_id }) }
   wishList(ws: Ws, wish_id: string, limit: number) { return this.call<Result<{ runs: WishRunView[] }>>('proc.list', { ...ws, wish_id, limit }) }
+  deviceMacro<M extends DeviceMacroMethod>(ws: Ws, method: M, params: Record<string, Json>) { return this.call<Result<DeviceMacroCalls[M]>>(method, { ...ws, ...params }) }
   procRollback(ws: Ws, run_id: string, confirm: boolean, session_id: string) {
     return this.call<Result<WishRollbackResult>>('proc.rollback', { ...ws, run_id, ...(confirm ? { confirm: true } : {}), session_id })
   }
@@ -294,6 +295,7 @@ export class AiwsClient {
 export class ServiceFailure extends Error {
   readonly code: string
   readonly subCode?: string
+  readonly detail: string
   readonly data?: Record<string, unknown>
   readonly retryable: boolean
   /** Why access was refused (D-4), when it was: the reason and who can change it. */
@@ -303,6 +305,7 @@ export class ServiceFailure extends Error {
     this.name = 'ServiceFailure'
     this.code = error.code
     this.subCode = error.sub_code
+    this.detail = error.detail ?? ''
     this.data = error.data
     this.retryable = error.retryable ?? false
     this.denial = parseAccessDenial(error.denial)

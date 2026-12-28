@@ -24,6 +24,7 @@ pub const ANALYSIS_SCHEMA: &str = "wish.analysis.v3";
 pub const RESULTS_SCHEMA: &str = "wish.results.v2";
 /// The `aiws` program API a stored macro is written for (`declare`, `sql`, `ai.complete`, `zone.fetch`).
 pub const PROGRAM_API_VERSION: u64 = 3;
+pub const TARGETS_API_VERSION: u64 = 4;
 /// Stages of `wish.xllm@1` (第一期 §2.1): analysis → task contract; coding → macro + trial run; running the macro.
 pub const STAGE_ANALYZE: &str = "analyze";
 pub const STAGE_CODE: &str = "code";
@@ -75,7 +76,7 @@ fn warning_ok(w: &Value) -> bool {
 }
 /// Result types of `wish.results.v2`. A `control` result is a Block-control instance on the canvas (a mind map…):
 /// no data entity, its tree in the result.
-pub const RESULT_TYPES: &[&str] = &["richtext", "record", "table", "table_columns", "image", "asset", "html", "video", "control"];
+pub const RESULT_TYPES: &[&str] = &["richtext", "record", "table", "table_columns", "table_rows", "image", "asset", "html", "video", "control"];
 
 fn bad(detail: impl Into<String>) -> WsError {
     WsError::invalid_schema(detail)
@@ -163,8 +164,12 @@ pub fn check_program(v: &Value) -> WsResult<&str> {
     if !o.get("digest").and_then(Value::as_str).is_some_and(is_hex_digest) {
         return Err(bad("program.digest must be a sha256 hex digest"));
     }
-    if o.get("api_version").and_then(Value::as_u64) == Some(PROGRAM_API_VERSION) {
-        check_manifest(o.get("manifest").ok_or_else(|| bad("program.manifest required (api_version 3)"))?)?;
+    if let Some(v @ (PROGRAM_API_VERSION | TARGETS_API_VERSION)) = o.get("api_version").and_then(Value::as_u64) {
+        let manifest = o.get("manifest").ok_or_else(|| bad(format!("program.manifest required (api_version {v})")))?;
+        check_manifest(manifest)?;
+        if api_version_of(manifest) != v {
+            return Err(bad(format!("program.api_version is {TARGETS_API_VERSION} for a macro with targets and {PROGRAM_API_VERSION} for one without")));
+        }
     }
     let produces = o.get("produces").and_then(Value::as_array).ok_or_else(|| bad("program.produces must be an array"))?;
     if produces.len() > MAX_CONTRACT_RESULTS || !produces.iter().all(|n| n.as_str().is_some_and(is_result_name)) {
@@ -200,7 +205,8 @@ fn positive(v: Option<&Value>) -> bool {
 /// ```
 pub fn check_manifest(v: &Value) -> WsResult<()> {
     let o = v.as_object().ok_or_else(|| bad("manifest must be an object"))?;
-    only(o, &["inputs", "results", "ai", "zone", "params", "resources"], "manifest")?;
+    let targets = crate::targets::has_targets(v);
+    only(o, if targets { &["inputs", "results", "params", "resources", "targets", "confirm", "exclusive"] } else { &["inputs", "results", "ai", "zone", "params", "resources"] }, "manifest")?;
     let inputs = o.get("inputs").and_then(Value::as_object).ok_or_else(|| bad("manifest.inputs must be an object"))?;
     if inputs.len() > MAX_MANIFEST_INPUTS {
         return Err(WsError::limit(format!("a macro declares at most {MAX_MANIFEST_INPUTS} inputs")));
@@ -233,7 +239,12 @@ pub fn check_manifest(v: &Value) -> WsResult<()> {
     }
     for (name, r) in results {
         let ro = r.as_object().filter(|_| is_result_name(name)).ok_or_else(|| bad(format!("manifest result {name:?} is invalid")))?;
-        only(ro, &["type", "code_digest"], "manifest result")?;
+        only(ro, &["type", "code_digest", "input", "fields"], "manifest result")?;
+        let rows = ro.get("type").and_then(Value::as_str) == Some("table_rows");
+        let fields_ok = ro.get("fields").and_then(Value::as_array).is_some_and(|a| !a.is_empty() && a.len() <= MAX_MANIFEST_FIELDS && a.iter().all(manifest_field_ok));
+        if rows && (!ro.get("input").and_then(Value::as_str).is_some_and(|i| inputs.contains_key(i)) || !fields_ok) || !rows && (ro.contains_key("input") || ro.contains_key("fields")) {
+            return Err(bad(format!("manifest result {name}: table_rows names a declared input and the fields it writes; no other type does")));
+        }
         if !text_ok(ro.get("type"), 32) || ro.get("code_digest").is_some_and(|d| !d.as_str().is_some_and(is_hex_digest)) {
             return Err(bad(format!("manifest result {name}: type, and code_digest a sha256 hex digest")));
         }
@@ -265,8 +276,13 @@ pub fn check_manifest(v: &Value) -> WsResult<()> {
             }
         }
     }
-    if !str_list(o.get("zone"), 32, 512) || !str_list(o.get("params"), 16, 64) {
-        return Err(bad("manifest.zone and manifest.params are lists of short strings"));
+    if targets {
+        crate::targets::check_targets(o)?;
+    } else if !str_list(o.get("params"), 16, 64) {
+        return Err(bad("manifest.params is a list of short strings"));
+    }
+    if !str_list(o.get("zone"), 32, 512) {
+        return Err(bad("manifest.zone is a list of short strings"));
     }
     if let Some(r) = o.get("resources") {
         let ro = r.as_object().ok_or_else(|| bad("manifest.resources must be an object"))?;
@@ -276,6 +292,20 @@ pub fn check_manifest(v: &Value) -> WsResult<()> {
         }
     }
     Ok(())
+}
+
+fn manifest_field_ok(f: &Value) -> bool {
+    f.as_object().is_some_and(|f| {
+        f.len() == 3 && f.get("field_id").and_then(Value::as_str).is_some_and(is_valid_id) && f.get("name").and_then(Value::as_str).is_some_and(|n| !n.is_empty() && n.chars().count() <= 128) && text_ok(f.get("type"), 32)
+    })
+}
+
+pub fn api_version_of(manifest: &Value) -> u64 {
+    if crate::targets::has_targets(manifest) {
+        TARGETS_API_VERSION
+    } else {
+        PROGRAM_API_VERSION
+    }
 }
 
 /// The digest of a macro version: its source and its manifest (§2.2).
@@ -289,10 +319,12 @@ pub fn macro_digest(source: &str, manifest: &Value) -> String {
 pub fn macro_check(ctx: &dyn crate::model::ReadCtx, payload: &JsonMap) -> WsResult<Vec<Value>> {
     let Some(prog) = payload.get("program").filter(|p| p.is_object()) else { return Ok(vec![json!({ "code": "no_macro" })]) };
     let version = prog.get("api_version").and_then(Value::as_u64);
-    if version != Some(PROGRAM_API_VERSION) {
+    if !matches!(version, Some(PROGRAM_API_VERSION | TARGETS_API_VERSION)) {
         return Ok(vec![json!({ "code": "api_version", "found": version, "expected": PROGRAM_API_VERSION })]);
     }
     let Some(inputs) = prog.get("manifest").and_then(|m| m.get("inputs")).and_then(Value::as_object) else { return Ok(vec![json!({ "code": "no_macro" })]) };
+    let written = prog["manifest"]["results"].as_object().into_iter().flatten().filter(|(_, r)| r["type"] == json!("table_rows")).filter_map(|(_, r)| Some((r["input"].as_str()?, r["fields"].as_array()?)));
+    let written: Vec<(&str, &Vec<Value>)> = written.collect();
     let bound: Vec<&Value> = payload.get("inputs").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
     let mut out = Vec::new();
     for (name, decl) in inputs {
@@ -318,7 +350,7 @@ pub fn macro_check(ctx: &dyn crate::model::ReadCtx, payload: &JsonMap) -> WsResu
             continue;
         }
         let live = crate::filter::live_fields(ctx, id)?;
-        for f in fields {
+        for f in fields.iter().chain(written.iter().filter(|(i, _)| *i == name.as_str()).flat_map(|(_, f)| f.iter())) {
             let fid = f.get("field_id").and_then(Value::as_str).unwrap_or("");
             let fname = f.get("name").cloned().unwrap_or(Value::Null);
             match live.iter().find(|x| x.field_id == fid) {
@@ -380,11 +412,12 @@ pub fn check_contract_result(r: &Value) -> WsResult<()> {
             }
         }
     }
-    if ty == "table_columns" && !o.get("target").and_then(Value::as_str).is_some_and(is_input_name) {
-        return Err(bad(format!("result {name}: table_columns needs target (an input name)")));
+    let on_input = matches!(ty, "table_columns" | "table_rows");
+    if on_input && !o.get("target").and_then(Value::as_str).is_some_and(is_input_name) {
+        return Err(bad(format!("result {name}: {ty} needs target (an input name)")));
     }
-    if ty != "table_columns" && o.contains_key("target") {
-        return Err(bad(format!("result {name}: target is only valid on table_columns")));
+    if !on_input && o.contains_key("target") {
+        return Err(bad(format!("result {name}: target is only valid on table_columns and table_rows")));
     }
     match o.get("kind") {
         Some(k) if ty != "control" || !k.as_str().is_some_and(crate::types::is_control_kind) => {

@@ -28,7 +28,7 @@ import { aiwsT, localizedLabels } from '../i18n'
 import {
   PROTOCOL_VERSION,
   type CollabState, type CommitEvent, type CommitOutcome, type CommitRequest, type CommitResult, type EntityEnvelope, type Json, type LockInfo,
-  type Operation, type PrepareResult, type QueryPage, type QueryParams, type RunView, type Selector, type SqlParams, type Touched, type WorkspaceInfo,
+  type DeviceMacroMethod, type Operation, type PrepareResult, type QueryPage, type QueryParams, type RunView, type Selector, type SqlParams, type Touched, type WorkspaceInfo,
   type AnnotationContent, type ListAnnotationsParams, type ShowLockInfo, type ExtMigration, type ExtPackResult, type TemplateSpec,
 } from '../api/types'
 import { StorageFailure, describeStorageFailure, type ReplicaClient } from './client'
@@ -851,6 +851,11 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
   async wishGet(runId: string) {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.core.replica.offline.readRun'))
     return this.direct.wishGet(runId)
+  }
+  async deviceMacro<M extends DeviceMacroMethod>(method: M, params: Record<string, Json>) {
+    if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.core.replica.offline.wishStart'))
+    if (method === 'macro.prepare' && this.offline.pending().some((row) => row.state === 'queued' || row.state === 'sending' || row.state === 'unknown')) throw new ServiceFailure({ code: 'PENDING_LOCAL_EDITS', retryable: true, detail: aiwsT('aiworkspace.core.replica.pendingLocalEdits') })
+    return this.direct.deviceMacro(method, params)
   }
   async procRollback(runId: string, confirm?: boolean) {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.wishcard.offline.rollback'))

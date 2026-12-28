@@ -224,7 +224,7 @@ async fn bucket_clients_use_gateway_and_preserve_token_lifecycle() {
 }
 
 #[tokio::test]
-async fn container_nfs_rpc_uses_the_named_store_gateway() {
+async fn a_container_reaches_loopback_services_through_the_node_gateway() {
     let _env = RefreshTestEnv::new();
     env::set_var(BUCKYOS_HOST_GATEWAY_ENV, "192.0.2.20");
     for runtime_type in [BuckyOSRuntimeType::AppService, BuckyOSRuntimeType::FrameService] {
@@ -234,10 +234,9 @@ async fn container_nfs_rpc_uses_the_named_store_gateway() {
             runtime.device_config = Some(DeviceDocument::new("ood1", "test-key".into()));
             let expected = format!("http://192.0.2.20:{gateway_port}");
             assert_eq!(runtime.named_store_base_url(), expected);
-            assert_eq!(
-                runtime.get_zone_service_url(NFS_SERVER_SERVICE_NAME, false).await.unwrap(),
-                format!("{expected}/kapi/nfs-server")
-            );
+            for service in [NFS_SERVER_SERVICE_NAME, AIWORKSPACE_SERVICE_NAME] {
+                assert_eq!(runtime.get_zone_service_url(service, false).await.unwrap(), format!("{expected}/kapi/{service}"));
+            }
             assert!(runtime.system_config_client.get().is_none());
         }
     }

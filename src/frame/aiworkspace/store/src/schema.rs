@@ -8,7 +8,7 @@
 //! its ast and block index too and still apply). Only the current document and local formats are accepted.
 
 pub const STORAGE_SCHEMA_VERSION: u32 = 8;
-pub const LOCAL_SCHEMA_VERSION: u32 = 1;
+pub const LOCAL_SCHEMA_VERSION: u32 = 2;
 
 /// The document database: the working form of one portable Workspace.
 pub const DOC_DDL: &str = r#"
@@ -353,5 +353,54 @@ CREATE TABLE registered_entries (
 CREATE TABLE entry_acceptances (
   entry_id TEXT NOT NULL, member TEXT NOT NULL, reserved_until INTEGER NOT NULL, committed INTEGER NOT NULL,
   PRIMARY KEY(entry_id, member)
+) WITHOUT ROWID;
+"#;
+
+pub const MACRO_DDL: &str = r#"
+CREATE TABLE macro_releases (
+  release_id TEXT PRIMARY KEY,
+  wish_id    TEXT NOT NULL,
+  version    INTEGER NOT NULL,
+  state      TEXT NOT NULL,
+  digest     TEXT NOT NULL,
+  body_json  TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  opened_by  TEXT,
+  opened_at  TEXT,
+  ended_by   TEXT,
+  ended_at   TEXT
+) WITHOUT ROWID;
+CREATE INDEX macro_releases_wish ON macro_releases(wish_id, version);
+
+CREATE TABLE macro_schedules (
+  wish_id     TEXT PRIMARY KEY,
+  release_id  TEXT NOT NULL,
+  every_secs  INTEGER NOT NULL,
+  params_json TEXT NOT NULL,
+  state       TEXT NOT NULL,
+  reason      TEXT,
+  last_window INTEGER,
+  last_run_id TEXT,
+  updated_by  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE run_steps (
+  run_id       TEXT NOT NULL,
+  step_key     TEXT NOT NULL,
+  seq          INTEGER NOT NULL,
+  attempt      INTEGER NOT NULL,
+  kind         TEXT NOT NULL,
+  target       TEXT NOT NULL,
+  action       TEXT NOT NULL,
+  op_id        TEXT NOT NULL,
+  device_json  TEXT NOT NULL,
+  request_json TEXT NOT NULL,
+  state        TEXT NOT NULL,
+  result_json  TEXT,
+  started_at   TEXT NOT NULL,
+  ended_at     TEXT,
+  PRIMARY KEY (run_id, step_key)
 ) WITHOUT ROWID;
 "#;

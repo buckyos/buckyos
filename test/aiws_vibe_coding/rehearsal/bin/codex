@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+import json
+import os
+import subprocess
+import sys
+
+HOME = os.environ.get("AIWS_REHEARSAL") or os.path.expanduser("~/.aiws-rehearsal")
+name = os.path.splitext(os.path.basename(sys.argv[0]))[0]
+for stream in (sys.stdin, sys.stdout):
+    stream.reconfigure(encoding="utf-8", newline="\n" if stream is sys.stdout else None)
+args = sys.argv[1:]
+if "--version" in args:
+    print(name + " rehearsal")
+    sys.exit(0)
+prompt = sys.stdin.read()
+script = os.path.join(HOME, "agent.json")
+queue = json.load(open(script, encoding="utf-8")) if os.path.exists(script) else []
+index = next((i for i, step in enumerate(queue) if all(word in prompt for word in step.get("match", []))), None)
+step = queue.pop(index) if index is not None else {"answer": {"status": "needs_input", "summary": "", "questions": ["rehearsal has no answer for this prompt"]}}
+with open(script, "w", encoding="utf-8") as f:
+    json.dump(queue, f, ensure_ascii=False)
+with open(os.path.join(HOME, "agent.log"), "a", encoding="utf-8") as f:
+    f.write(json.dumps({"tool": name, "args": args, "cwd": os.getcwd(), "prompt": prompt, "step": step}, ensure_ascii=False) + "\n")
+for path, text in step.get("files", {}).items():
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+if step.get("run"):
+    subprocess.run(step["run"], shell=True, check=True)
+text = step.get("text") or "done\n```json\n" + json.dumps(step["answer"], ensure_ascii=False) + "\n```\n"
+if name == "claude":
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": bool(step.get("error")), "result": text, "session_id": "rehearsal"}, ensure_ascii=False))
+else:
+    print(text)
+    if "--output-last-message" in args:
+        with open(args[args.index("--output-last-message") + 1], "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+sys.exit(step.get("exit", 0))

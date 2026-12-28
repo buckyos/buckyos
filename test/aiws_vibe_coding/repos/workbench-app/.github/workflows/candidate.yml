@@ -1,0 +1,35 @@
+name: Candidate
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: JSON list of runners to build on
+        default: '["ubuntu-latest","windows-latest","macos-15-intel"]'
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: ${{ fromJSON(inputs.platforms) }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - run: sh .aiws/verify.sh
+      - run: sh build.sh out
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            out/workbench-app
+            out/app.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ runner.os }}
+          path: out/
+          if-no-files-found: error

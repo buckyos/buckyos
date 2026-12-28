@@ -753,7 +753,7 @@ sent by reference (`assetUploader`, Q22).
   On phones, the whole flow occupies a full page with the host's title row. Back goes one step at a time
   and returns to the previous screen from the gallery or blank workspace form. Desktop keeps the dialog.
   The All filter includes workspace and uncategorized library templates alongside the four built-in demos. The topic filters use
-  `meta.topic` (`travel` or `demo`). Team Trip declares `travel` in its package. The gallery can also
+  `meta.topic` (`travel`, `development` or `demo`). Team Trip declares `travel` and the Vibe Coding workbench declares `development`. The gallery can also
   filter by schema and search larger libraries. Picking a card opens its details. Ordinary templates take parameters
   and the name there. Confirming creates the workspace (`ext.create_from_template` for library templates).
 - **Scene templates** (notepads/aiws-scene-template-schema-todo.md S13, S14): for a template with `data`,

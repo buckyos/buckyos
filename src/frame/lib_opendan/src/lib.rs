@@ -36,6 +36,7 @@ pub mod goal_time;
 pub mod host;
 pub mod ids;
 pub mod lock;
+pub mod macros;
 pub mod memory;
 pub mod msg_parser;
 pub mod notify;

@@ -937,7 +937,7 @@ fn non_sqlite_declaration_fails_even_if_instance_was_never_created() {
 
 #[test]
 fn workspaces_require_current_explicit_versions_for_both_databases() {
-    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL};
+    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL, LOCAL_SCHEMA_VERSION, MACRO_DDL};
     let root = tempdir().unwrap();
     let id = "ws_2611abcd";
     let dir = format!("data/aiworkspace/workspaces/{id}");
@@ -954,6 +954,22 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     let probe = || run(root.path(), tempdir().unwrap().path());
     assert!(probe().unwrap_err().unsupported);
     local.pragma_update(None, "user_version", 1).unwrap();
+    local.execute("INSERT INTO local_meta (key, value) VALUES ('acl_rev', '7')", []).unwrap();
+    let work = tempdir().unwrap();
+    let changes = run(root.path(), work.path()).unwrap();
+    assert_eq!(changes.len(), 2);
+    let staged = Connection::open(changes.iter().find(|c| c.target.ends_with("local.sqlite")).unwrap().staged.as_ref().unwrap()).unwrap();
+    assert_eq!(staged.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)).unwrap(), LOCAL_SCHEMA_VERSION);
+    assert_eq!(staged.query_row("SELECT value FROM local_meta WHERE key='acl_rev'", [], |r| r.get::<_, String>(0)).unwrap(), "7");
+    for table in ["macro_releases", "macro_schedules", "run_steps"] {
+        assert_eq!(staged.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+    assert_eq!(local.query_row("SELECT count(*) FROM sqlite_schema WHERE name='macro_releases'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    local.execute_batch("CREATE TABLE stray (a TEXT)").unwrap();
+    assert!(probe().unwrap_err().unsupported);
+    local.execute_batch("DROP TABLE stray").unwrap();
+    local.execute_batch(MACRO_DDL).unwrap();
+    local.pragma_update(None, "user_version", LOCAL_SCHEMA_VERSION).unwrap();
     let work = tempdir().unwrap();
     let changes = run(root.path(), work.path()).unwrap();
     assert_eq!(changes.len(), 1);
@@ -3086,7 +3102,7 @@ fn trash_holds_workspaces_of_its_own_category_converted_like_the_ones_in_use() {
     let changes = run(&root, work.path()).unwrap();
     let mut targets: Vec<_> = changes.iter().map(|c| c.target.clone()).collect();
     targets.sort();
-    assert_eq!(targets, vec![replaced.join("doc.sqlite"), deleted.join("doc.sqlite")]);
+    assert_eq!(targets, vec![replaced.join("doc.sqlite"), replaced.join("local.sqlite"), deleted.join("doc.sqlite"), deleted.join("local.sqlite")]);
     assert_eq!(workspace_state(&deleted.join("doc.sqlite")).0, "1.0", "the folder is not changed before apply");
     store.apply(&changes, work.path(), "test").unwrap();
     for folder in [&deleted, &replaced] {

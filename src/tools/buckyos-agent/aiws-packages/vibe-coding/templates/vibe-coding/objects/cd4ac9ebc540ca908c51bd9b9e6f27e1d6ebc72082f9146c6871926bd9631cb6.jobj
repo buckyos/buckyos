@@ -1,0 +1,1 @@
+{"content":{"config":{"dash":"dashed","end_cap":"none","start_cap":"none","stroke":"#819bb6","width":2},"end":{"anchor":{"id":"w","kind":"named"},"entity_id":"task-card"},"flip":{"v":true},"route":"curve","start":{"anchor":{"id":"e","kind":"named"},"entity_id":"permission"},"view":{"type":"connector","version":1}},"schema_version":1,"ws_type":"buckyos.cell"}

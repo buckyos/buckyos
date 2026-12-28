@@ -11,6 +11,7 @@ pub mod outline;
 pub mod plan;
 pub mod profile;
 pub mod readset;
+pub mod releases;
 pub mod results;
 pub mod runs;
 pub mod snapshot;

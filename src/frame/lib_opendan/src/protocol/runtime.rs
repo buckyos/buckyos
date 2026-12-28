@@ -23,6 +23,7 @@ pub const RUNTIME_RECORD_VERSION: u32 = 5;
 pub const PRIVATE_RUNTIME: &str = "private";
 /// The owner's desktop node (an id of the owner's settings).
 pub const HOST_RUNTIME: &str = "host";
+pub const HOST_NAME: &str = "Owner's desktop";
 /// The name of [`PRIVATE_RUNTIME`] in the owner's Agent settings
 /// (`default_runtime_id`) and in what is placed by them (workspace locations).
 pub const CONTAINER_RUNTIME: &str = buckyos_api::CONTAINER_RUNTIME_ID;
@@ -511,7 +512,7 @@ pub fn builtin_runtimes(settings: &AgentSettings, agent_did: &str, private: &Pri
         let (connector, name, desc) = match &rs.target {
             AgentRuntimeTarget::Node { node_id, node_did } => (
                 RuntimeConnector::node(node_did, agent_did),
-                if id == HOST_RUNTIME { "Owner's desktop".to_string() } else { id.clone() },
+                if id == HOST_RUNTIME { HOST_NAME.to_string() } else { id.clone() },
                 if id == HOST_RUNTIME {
                     format!("The owner's own machine (node `{node_id}`), shared with the owner: the owner's files and tools are here; commands and files go through its node executor.")
                 } else {

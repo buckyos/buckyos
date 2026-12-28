@@ -120,7 +120,7 @@ async function signIn(page: Page, userId: string, value: string) {
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
 }
 
-async function login(page: Page, userId: string, value: string): Promise<Actor> {
+export async function login(page: Page, userId: string, value: string): Promise<Actor> {
   await page.goto('/')
   await signIn(page, userId, value)
   await expect(page.getByTestId('desktop-taskbar').or(page.getByTestId('mobile-taskbar'))).toBeAttached({ timeout: 30_000 })

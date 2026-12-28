@@ -61,6 +61,9 @@ pub fn base_record(run: &Value, now: &str, ok: bool) -> Value {
         "duration_ms": (ms(now) - ms(at)).max(0), "by": run["principal"],
         "warnings": [], "summary": {}, "basis": {}, "inputs": [], "outputs": {}, "objects": {},
     });
+    if run["detail"]["delegation"].is_object() {
+        r["delegation"] = run["detail"]["delegation"].clone();
+    }
     let aicc = &run["detail"]["aicc"];
     if aicc.is_object() {
         r["aicc"] = json!({ "mode": aicc["mode"], "user_id": aicc["user_id"] });
@@ -393,7 +396,7 @@ impl Workspace {
         let error = &run["detail"]["error"];
         let mut r = base_record(&run, &now, false);
         r["error"] = record_error(error);
-        r["basis"] = basis_of(&wish.payload, &stage);
+        r["basis"] = basis_of(&self.run_payload(&run, &wish.payload)?, &stage);
         let read: Vec<Value> = run["evidence"]["inputs"].as_array().cloned().unwrap_or_default();
         r["inputs"] = json!(self.record_inputs(&read)?);
         let checks: Vec<Value> = error["data"]["checks"].as_array().cloned().unwrap_or_default();

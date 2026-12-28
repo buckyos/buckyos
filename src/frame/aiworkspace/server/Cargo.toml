@@ -60,3 +60,10 @@ nfs_server = { path = "../../nfs_server" }
 zip = { workspace = true }
 flate2 = { workspace = true }
 tar = { workspace = true }
+agent_tool = { path = "../../agent_tool" }
+libopendan = { path = "../../lib_opendan" }
+node_executor = { path = "../../../kernel/node_executor" }
+
+[[test]]
+name = "device_real"
+harness = false

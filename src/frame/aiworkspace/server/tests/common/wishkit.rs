@@ -173,7 +173,7 @@ impl Srv {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("run {run_id} did not settle");
+        panic!("run {run_id} did not settle: {}", self.call_as(token, "proc.get", json!({ "run_id": run_id })).await["result"]);
     }
 
     pub async fn commit(&self, ops: Value) -> Value {
@@ -221,14 +221,23 @@ impl Srv {
 
     /// The test executor for one run (the browser's local executor): claim, the stage's work, report.
     pub async fn execute(&self, token: &str, run_id: &str, claim_token: &str) {
+        self.execute_on(token, run_id, claim_token, None).await;
+    }
+
+    pub async fn execute_on(&self, token: &str, run_id: &str, claim_token: &str, devices: Option<Devices>) {
         let claimed = self.call_as(token, "proc.claim", json!({ "run_id": run_id, "claim_token": claim_token })).await;
         let claimed = claimed["result"].clone();
         if claimed.get("error").is_some() || claimed.get("run_token").is_none() {
             return;
         }
         let attempt = claimed["attempt"].as_u64().unwrap_or(1);
-        let ex = Exec { srv: self, rt: claimed["run_token"].as_str().unwrap().to_string(), run_id: run_id.to_string(), attempt, manifest: claimed["stage"]["manifest"].clone(), turns: AtomicU64::new(0), said: std::sync::Mutex::new(None) };
+        let mut ex = Exec::of(self, claimed["run_token"].as_str().unwrap(), run_id, attempt, claimed["stage"]["manifest"].clone());
+        ex.devices = devices;
+        ex.targets = claimed["stage"]["targets"].clone();
         let stage = claimed["stage"].clone();
+        for step in stage["steps"].as_array().into_iter().flatten() {
+            ex.device(step).await;
+        }
         *self.model.budget.lock().unwrap() = stage["budget"].clone();
         let outcome = if stage["kind"] == json!("program") { ex.run_macro(stage["source"].as_str().unwrap_or("")).await.map(|_| ()) } else { ex.model_loop(&stage).await };
         // what the model loop spent, as a browser executor reports it: 100 tokens in and 10 out a turn
@@ -298,6 +307,8 @@ pub fn model() -> Arc<ScriptedModel> {
     })
 }
 
+pub type Devices = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
+
 /// One claimed attempt of the test executor.
 pub struct Exec<'a> {
     pub srv: &'a Srv,
@@ -309,13 +320,20 @@ pub struct Exec<'a> {
     pub turns: AtomicU64,
     /// What the model said when it stopped (`proc.report { summary }`).
     pub said: std::sync::Mutex<Option<String>>,
+    pub devices: Option<Devices>,
+    pub targets: Value,
+    pub asked: std::sync::Mutex<std::collections::HashMap<String, u64>>,
 }
 
 fn key_of(v: &Value) -> String {
     sha256_hex(canonical_json(v).unwrap_or_default().as_bytes())
 }
 
-impl Exec<'_> {
+impl<'a> Exec<'a> {
+    pub fn of(srv: &'a Srv, rt: &str, run_id: &str, attempt: u64, manifest: Value) -> Exec<'a> {
+        Exec { srv, rt: rt.to_string(), run_id: run_id.to_string(), attempt, manifest, turns: AtomicU64::new(0), said: std::sync::Mutex::new(None), devices: None, targets: Value::Null, asked: Default::default() }
+    }
+
     /// A call of the executor protocol with the run token; the raw kRPC answer.
     pub async fn call(&self, method: &str, mut params: Value) -> Value {
         params["workspace_id"] = json!(self.srv.ws);
@@ -456,12 +474,51 @@ impl Exec<'_> {
         Ok(ran["result"]["text"].as_str().unwrap_or("").to_string())
     }
 
+    async fn device(&self, step: &Value) -> Option<Value> {
+        let result = (self.devices.as_ref()?)(step)?;
+        let ended = self.call("proc.step", json!({ "phase": "end", "key": step["key"], "state": "done", "result": result })).await;
+        Some(ended["result"]["result"].clone())
+    }
+
+    async fn step(&self, kind: &str, req: &Value) -> Value {
+        let mut p = json!({ "phase": "begin", "kind": kind, "target": req["target"], "action": req["action"], "params": req["params"], "file": req["file"], "text": req["text"] });
+        if kind == "copy" {
+            p["target"] = req["to"]["target"].clone();
+            p["file"] = req["to"]["file"].clone();
+            p["from"] = req["from"].clone();
+        }
+        let nth = {
+            let mut asked = self.asked.lock().unwrap();
+            let n = asked.entry(format!("{kind}/{}/{}", p["target"], if kind == "exec" { &p["action"] } else { &p["file"] })).or_insert(0);
+            *n += 1;
+            *n - 1
+        };
+        p["nth"] = json!(nth);
+        let mut device = self.targets[p["target"].as_str().unwrap_or("")].clone();
+        device["store_id"] = json!("st_1");
+        p["device"] = device;
+        let begun = self.call("proc.step", p).await;
+        let v = begun["result"].clone();
+        if let Some(e) = v["error"].as_object().or(begun["error"].as_object()) {
+            return json!({ "error": e["detail"], "code": e.get("sub_code").filter(|c| !c.is_null()).or(e.get("code")) });
+        }
+        match v["state"].as_str() {
+            Some("done") => v["result"].clone(),
+            Some("unknown") => json!({ "error": "not known", "code": "OUTCOME_UNKNOWN" }),
+            _ => match self.device(&v).await {
+                Some(r) => r,
+                None => std::future::pending().await,
+            },
+        }
+    }
+
     /// The executor's side of the macro's bridge (what host.js does in the browser and the hosted runner).
     async fn bridge(&self, op: &str, req: &Value) -> Value {
         let m = &self.srv.model;
         let declared = if self.manifest.is_object() { self.manifest.clone() } else { req["declare"].clone() };
         let refused = *m.refuse.lock().unwrap();
         match op {
+            _ if op.starts_with("runtime.") => self.step(&op[8..], req).await,
             "sql" => {
                 let mut args = json!({ "query": req["query"], "params": req["params"] });
                 if !self.manifest.is_object() {

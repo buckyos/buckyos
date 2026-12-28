@@ -1,4 +1,4 @@
-// aiws v3 — the program host of a wish macro (许愿格详细设计 §9.4; AI Native 第一期 §2).
+// aiws v4 — the program host of a wish macro (许愿格详细设计 §9.4; AI Native 第一期 §2).
 //
 // A macro reads the run's snapshot directory and writes candidate results; it never writes the Workspace. It starts
 // with `aiws.declare` (the inputs and fields it reads, the AI it calls): only declared inputs and fields can be read,
@@ -26,6 +26,9 @@ function readJson(path, fallback) {
 function join(...parts) {
   return parts.join('/').replace(/\/+/g, '/')
 }
+
+const DECLARE_KEYS = ['inputs', 'ai', 'zone', 'params', 'resources']
+const TARGET_DECLARE_KEYS = ['inputs', 'params', 'resources', 'targets', 'confirm', 'exclusive']
 
 const RESULT_NAME = /^[^/\\:*?"<>|]{1,64}$/
 
@@ -299,7 +302,8 @@ export class ProgramHost {
   #declare(spec) {
     if (this.declared) throw new Error('aiws.declare is called once, at the start of the macro')
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('aiws.declare({ inputs: { name: [fields…] }, ai?, zone?, params?, resources? })')
-    for (const k of Object.keys(spec)) if (!['inputs', 'ai', 'zone', 'params', 'resources'].includes(k)) throw new Error(`aiws.declare: unknown key ${k}`)
+    const keys = spec.targets ? TARGET_DECLARE_KEYS : DECLARE_KEYS
+    for (const k of Object.keys(spec)) if (!keys.includes(k)) throw new Error(`aiws.declare: unknown key ${k}${spec.targets && DECLARE_KEYS.includes(k) ? ' (a macro with targets makes no AI calls and reads no Zone resources)' : ''}`)
     const inputs = {}
     for (const [name, want] of Object.entries(spec.inputs ?? {})) {
       const info = this.inputs[name]
@@ -324,6 +328,44 @@ export class ProgramHost {
     return new Input(this, name, info, new Set(fields))
   }
 
+  #target(alias) {
+    const target = this.declared?.targets?.[alias]
+    if (!target) throw new Error(`target ${alias} is not declared: add it to aiws.declare({ targets: { ${alias}: { actions: { … } } } })`)
+    return target
+  }
+
+  #runtime(alias) {
+    const target = this.#target(alias)
+    const file = (name) => {
+      if (!target.files?.[name]) throw new Error(`target ${alias} has no file ${name}: add it to targets.${alias}.files`)
+      return name
+    }
+    return Object.freeze({
+      info: Object.freeze({ alias, ...(this.request.targets?.[alias] ?? {}) }),
+      exec: async (action, params = {}) => {
+        if (!target.actions?.[action]) throw new Error(`target ${alias} has no action ${action}: add it to targets.${alias}.actions`)
+        const body = await bridge('runtime.exec', { target: alias, action, params, declare: this.declared })
+        return { exit_code: body.exit_code, stdout: body.stdout ?? '', stderr: body.stderr ?? '', truncated: Boolean(body.truncated), duration_ms: body.duration_ms ?? 0, simulated: Boolean(body.simulated) }
+      },
+      write: async (name, text) => {
+        if (typeof text !== 'string') throw new Error(`runtime(${alias}).write(${name}): text must be a string`)
+        const body = await bridge('runtime.write', { target: alias, file: file(name), text, declare: this.declared })
+        return { digest: body.digest, size: body.size }
+      },
+      read: async (name) => (await bridge('runtime.read', { target: alias, file: file(name), declare: this.declared })).text,
+    })
+  }
+
+  async #copy(from, to) {
+    const end = (v) => {
+      const [alias, name, more] = String(v).split(':')
+      if (!name || more !== undefined || !this.#target(alias).files?.[name]) throw new Error(`aiws.copy(from, to): "${v}" is not a declared "target:file"`)
+      return { target: alias, file: name }
+    }
+    const body = await bridge('runtime.copy', { from: end(from), to: end(to), declare: this.declared })
+    return { digest: body.digest, size: body.size }
+  }
+
   #push(result) {
     checkName(result.name)
     if (this.results.some((r) => r.name === result.name)) throw new Error(`result ${result.name} was written twice`)
@@ -338,7 +380,7 @@ export class ProgramHost {
       return host.declared
     }
     return {
-      version: 3,
+      version: 4,
       host: 'program',
       request: host.request,
       /** What this macro reads and may call; once, at its start. Every later run materializes exactly this. */
@@ -411,6 +453,10 @@ export class ProgramHost {
           return { ok: body.status >= 200 && body.status < 300, status: body.status, headers: body.headers ?? {}, text: async () => body.text ?? dec.decode(bytes()), json: async () => JSON.parse(body.text ?? dec.decode(bytes())), bytes: async () => bytes() }
         },
       },
+      /** A declared target: `exec(action, params)`, `write(file, text)`, `read(file)`. */
+      runtime: (alias) => host.#runtime(alias),
+      /** `copy('dev:bundle', 'ood1:bundle')`: one declared file from one target to another, checked by its digest. */
+      copy: (from, to) => host.#copy(from, to),
       result: {
         /** A table: rows of `{ 字段: 值 }`, `key` (logical key columns), optional `fields` types. */
         table(name, rows, opts = {}) {
@@ -428,6 +474,17 @@ export class ProgramHost {
           if (i.kind !== 'table') throw new Error(`result.columns(${name}): ${inputName} is not a table input`)
           const values = valuesById instanceof Map ? Object.fromEntries(valuesById) : valuesById
           host.#push({ name, type: 'columns', input: inputName, values, fields: fieldList(opts.fields), title: opts.title })
+        },
+        /** Rows written into a table input by `key` (or `_id`): the fields given are set, new rows are added, nothing is deleted. */
+        rows(name, inputName, rows, opts = {}) {
+          const i = input(inputName)
+          if (i.kind !== 'table') throw new Error(`result.rows(${name}): ${inputName} is not a table input`)
+          if (!Array.isArray(rows)) throw new Error(`result.rows(${name}): rows must be an array`)
+          const key = opts.key === undefined ? [] : Array.isArray(opts.key) ? opts.key : [opts.key]
+          const fields = [...new Set([...key, ...(opts.fields ?? []), ...rows.flatMap((r) => Object.keys(r))])].filter((f) => f !== '_id')
+          if (!fields.length) throw new Error(`result.rows(${name}): name the fields it writes ({ fields: [...] }) when there may be no rows`)
+          for (const r of rows) if (r._id === undefined && (!key.length || key.some((k) => r[k] === undefined || r[k] === null || r[k] === ''))) throw new Error(`result.rows(${name}): every row needs _id or its key (${key.join(', ') || 'no key given'})`)
+          host.#push({ name, type: 'rows', input: inputName, rows: rows.map((r) => ({ ...r })), key, fields, title: opts.title })
         },
         record(name, props, schema) {
           host.#push({ name, type: 'record', props, schema: schema ? fieldList(schema) : undefined, title: undefined })
@@ -527,6 +584,7 @@ export class ProgramHost {
         lines.push(`table ${r.name}: ${r.rows.length} rows, fields ${r.fields.map((f) => f.name + (f.type ? ':' + f.type : '')).join(', ')}, key ${JSON.stringify(r.key ?? null)}`)
         for (const row of r.rows.slice(0, 3)) lines.push('  ' + JSON.stringify(row))
       } else if (r.type === 'columns') lines.push(`columns ${r.name} on ${r.input}: ${Object.keys(r.values ?? {}).length} records`)
+      else if (r.type === 'rows') lines.push(`rows ${r.name} into ${r.input}: ${r.rows.length} rows, fields ${r.fields.join(', ')}`)
       else if (r.type === 'text') lines.push(`text ${r.name}: ${r.markdown.length} chars`)
       else if (r.type === 'control' && r.def) lines.push(`control ${r.name}: ${r.def} (${Object.keys(r.slots || {}).join(', ')})`)
       else if (r.type === 'control') lines.push(`control ${r.name}: ${r.kind}${r.under ? ` under ${r.under}` : ''}`)

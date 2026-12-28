@@ -1184,7 +1184,7 @@ pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
 /// One Workspace folder (`doc.sqlite` and `local.sqlite`), in use or in the trash: an older document becomes the
 /// current format; `id` is the Workspace the folder must hold, when its name says which.
 fn workspace_folder(ctx: &mut Context, dir: &Path, id: Option<&str>) -> Result<(), Failure> {
-    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL};
+    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL, LOCAL_SCHEMA_VERSION, MACRO_DDL};
     let doc = Database::copy(ctx, &dir.join("doc.sqlite"))?
         .ok_or_else(|| ctx.unsupported(dir.display(), "workspace document missing"))?;
     let local = Database::copy(ctx, &dir.join("local.sqlite"))?
@@ -1204,6 +1204,12 @@ fn workspace_folder(ctx: &mut Context, dir: &Path, id: Option<&str>) -> Result<(
         "UPDATE workspace_meta SET value='8' WHERE key='storage_schema_version' AND value='7'",
         [],
     ).map_err(|e| ctx.unsupported(dir.display(), e))? == 1;
+    let local_version: u32 = local.conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(|e| ctx.unsupported(dir.display(), e))?;
+    let extended = local_version == 1;
+    if extended {
+        check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL])?)?;
+        local.conn.execute_batch(MACRO_DDL).and_then(|_| local.conn.pragma_update(None, "user_version", LOCAL_SCHEMA_VERSION)).map_err(|e| ctx.unsupported(dir.display(), e))?;
+    }
     aiworkspace_store::workspace::validate_workspace_storage(&doc.conn, &local.conn)
         .map_err(|e| ctx.unsupported(dir.display(), e))?;
     let stored_id = doc
@@ -1223,9 +1229,12 @@ fn workspace_folder(ctx: &mut Context, dir: &Path, id: Option<&str>) -> Result<(
         &[DOC_DDL],
         &[("session_events", aiworkspace_store::session::EVENTS_DDL)],
     )?;
-    check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL])?)?;
+    check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL, MACRO_DDL])?)?;
     if upgraded || restamped {
         doc.stage(ctx)?;
+    }
+    if extended {
+        local.stage(ctx)?;
     }
     Ok(())
 }
