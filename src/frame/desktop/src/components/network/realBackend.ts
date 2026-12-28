@@ -5,8 +5,8 @@ import type { MsgCenterClient } from 'buckyos'
 import { fetchUserDetail } from '../../api/user_mgr'
 import { onZoneRecovered, subscribeZoneEvents } from '../../api/zone_link'
 import { GROUP_INVITATION_INTENT } from './relation'
-import { attributeSession, canonicalizeDid } from '../../shared/messagehub/projection.ts'
-import type { SessionSummary } from '../../shared/messagehub/wire.ts'
+import { attributeSession, canonicalizeDid } from '@buckyos/desktop-shared/messagehub/projection'
+import type { SessionSummary } from '@buckyos/desktop-shared/messagehub/wire'
 import type {
   GroupDocInfo,
   GroupInvitationItem,

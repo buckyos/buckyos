@@ -168,7 +168,7 @@ L’implémentation est `CrossZoneClient` dans `buckyos-api`. Les règles de la 
 - `src/frame/control_panel/src/main.rs` : point d’entrée RPC du panneau de configuration, répartition des méthodes et méthodes qu’un Agent en lecture seule peut appeler
 - `src/frame/control_panel/src/sys_auth_backend.rs` : extraction du jeton, authentification par méthode, connexion et cookies SSO
 - `src/frame/control_panel/src/dashboard.rs` : `system.metrics`
-- `src/frame/desktop/src/shared/controlPanel/call.ts`, `systemMetrics.ts` : appels côté Desktop
+- `@buckyos/desktop-shared/controlPanel/call`, `controlPanel/systemMetrics` (buckyos-client-libs) : appels côté Desktop
 - buckyos-websdk `src/krpc_client.ts`, `src/runtime.ts` : client côté navigateur, URL des services et `/sso_refresh`
 
 ## Pour aller plus loin

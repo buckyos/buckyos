@@ -1,7 +1,7 @@
-<!-- source: doc/zh_CN/licensing.md blob: 30c02adbf992c4471afacf84bd1a05d65e148abd -->
+<!-- source: doc/zh_CN/licensing.md blob: 583b1102eb8e509c376e4385980faf770b7d1d08 -->
 # Licences et éléments de distribution
 
-Le code propre à ce dépôt est sous licence `AGPL-3.0-only` ; le texte intégral standard se trouve dans `LICENSE`, à la racine. Le code propre aux dépôts publics associés à BuckyOS (`buckyos-base`, `cyfs-gateway`, `cyfs-ndn`, `buckyos-websdk`, `buckyos-devkit`) est sous licence `Apache-2.0` ; les dépôts privés ne relèvent pas de cette déclaration open source. `NOTICE`, à la racine, liste les exceptions de code source tiers. Les dépendances, le code source tiers copié, les polices et les outils autonomes conservent leur licence d’origine ; leurs licences et mentions de droit d’auteur ne doivent pas être réécrites en masse.
+Le code propre à ce dépôt est sous licence `AGPL-3.0-only` ; le texte intégral standard se trouve dans `LICENSE`, à la racine. Le code propre aux dépôts publics associés à BuckyOS (`buckyos-base`, `cyfs-gateway`, `cyfs-ndn`, `buckyos-websdk`, `buckyos-client-libs`, `buckyos-devkit`) est sous licence `Apache-2.0` ; les dépôts privés ne relèvent pas de cette déclaration open source. `NOTICE`, à la racine, liste les exceptions de code source tiers. Les dépendances, le code source tiers copié, les polices et les outils autonomes conservent leur licence d’origine ; leurs licences et mentions de droit d’auteur ne doivent pas être réécrites en masse.
 
 ## Paquets de distribution de BuckyOS
 

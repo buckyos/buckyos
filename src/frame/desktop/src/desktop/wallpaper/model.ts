@@ -1,11 +1,11 @@
 /* ── The user's desktop picture: preferences and what the desktop draws from them ──
  *
  * Pure helpers shared by the store, the desktop background and the Settings preview. What the account holds is
- * `shared/appearance/wallpaper.ts`.
+ * `@buckyos/desktop-shared/appearance/wallpaper`.
  */
 
 import type { DesktopWallpaper } from '../../models/ui'
-import type { WallpaperFit, WallpaperPreferences } from '../../shared/appearance/wallpaper.ts'
+import type { WallpaperFit, WallpaperPreferences } from '@buckyos/desktop-shared/appearance/wallpaper'
 
 export {
   defaultAccountWallpaper,
@@ -19,7 +19,7 @@ export {
   type AccountWallpaperImage,
   type WallpaperFit,
   type WallpaperPreferences,
-} from '../../shared/appearance/wallpaper.ts'
+} from '@buckyos/desktop-shared/appearance/wallpaper'
 
 /** The picture as the page draws it. */
 export interface WallpaperImageRef {

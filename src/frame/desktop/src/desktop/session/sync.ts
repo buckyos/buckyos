@@ -1,5 +1,5 @@
-import { DesktopStateConflict, type DesktopStateRead } from '../../shared/controlPanel/desktopState.ts'
-import { sameValue } from '../../shared/appearance/model.ts'
+import { DesktopStateConflict, type DesktopStateRead } from '@buckyos/desktop-shared/controlPanel/desktopState'
+import { sameValue } from '@buckyos/desktop-shared/appearance/model'
 import type { DeviceType } from './deviceType.ts'
 import {
   SESSION_VALUE_LIMIT,

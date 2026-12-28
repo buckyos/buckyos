@@ -47,6 +47,7 @@ hex = { workspace = true }
 unicode-normalization = "0.1.22"
 
 buckyos-kit = { workspace = true }
+buckyos-node-control = { workspace = true }
 package-lib = { workspace = true }
 name-lib = { workspace = true }
 name-client = { workspace = true }

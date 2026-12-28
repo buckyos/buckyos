@@ -34,10 +34,10 @@ import {
   type ActivityMessageItem,
   type ActivityNotifyItem,
   type ActivityTaskItem,
-} from '../../shared/activity/model.ts'
+} from '@buckyos/desktop-shared/activity/model'
 import { standaloneFrame } from '../../app/standalone/frame'
 import { getNotifyWatch } from '../../app/messagehub/notify'
-import { notificationTarget } from '../../shared/activity/notifies.ts'
+import { notificationTarget } from '@buckyos/desktop-shared/activity/notifies'
 import { nextNotificationHint, type HintBaseline } from './notificationHints'
 import { notificationCount, trayStore, type TraySnapshot } from './trayModel'
 

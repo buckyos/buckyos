@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { MOCK_APP_LAUNCH_KEY, openFromAllApps, pinTaskbarApps, routeAppHost, seedDefaultDesktopWith, seedDeviceState } from '../fixtures/desktop'
-import { headerMetrics, taskbarBottom, taskbarMetrics, taskbarTop } from '../../../src/shared/appframe/metrics'
+import { headerMetrics, taskbarBottom, taskbarMetrics, taskbarTop } from '@buckyos/desktop-shared/appframe/metrics'
 
 // The taskbar tests below exercise its mechanics with these pins rather than the defaults.
 const systemPins = ['settings', 'diagnostics', 'users-agents', 'my-network']

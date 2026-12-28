@@ -1,6 +1,6 @@
 # 许可证与发行材料
 
-本仓库自有代码采用 `AGPL-3.0-only`；标准全文在根目录 `LICENSE`。BuckyOS 的公开关联仓库（`buckyos-base`、`cyfs-gateway`、`cyfs-ndn`、`buckyos-websdk`、`buckyos-devkit`）自有代码采用 `Apache-2.0`；私有仓库不纳入此开源声明。根目录 `NOTICE` 列出第三方源码例外；依赖、复制的第三方源码、字体和独立工具保留原许可证，不能批量改写其许可证或版权声明。
+本仓库自有代码采用 `AGPL-3.0-only`；标准全文在根目录 `LICENSE`。BuckyOS 的公开关联仓库（`buckyos-base`、`cyfs-gateway`、`cyfs-ndn`、`buckyos-websdk`、`buckyos-client-libs`、`buckyos-devkit`）自有代码采用 `Apache-2.0`；私有仓库不纳入此开源声明。根目录 `NOTICE` 列出第三方源码例外；依赖、复制的第三方源码、字体和独立工具保留原许可证，不能批量改写其许可证或版权声明。
 
 ## BuckyOS 发行包
 

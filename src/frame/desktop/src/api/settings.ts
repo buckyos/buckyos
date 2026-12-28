@@ -1,5 +1,5 @@
 import { bucket, buckyos } from 'buckyos'
-import { readZonePresentation, type ZonePresentationFields, type ZonePresentationResponse } from '../shared/controlPanel/zonePresentation.ts'
+import { readZonePresentation, type ZonePresentationFields, type ZonePresentationResponse } from '@buckyos/desktop-shared/controlPanel/zonePresentation'
 import { publicChannel } from './channel.ts'
 import { callRpc, type RpcCallOptions } from './rpc.ts'
 import { isMockRuntime } from '../runtime.ts'

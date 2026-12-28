@@ -8,9 +8,9 @@
 import clsx from 'clsx'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useWindowScrollState } from '../desktop/windows/MobileNavContext'
-import { badgeLabel } from '../shared/activity/model'
-import { footerMetrics } from '../shared/appframe/metrics'
-import { nextScrollHide, scrollHideStart, watchScroll } from '../shared/appframe/scrollHide'
+import { badgeLabel } from '@buckyos/desktop-shared/activity/model'
+import { footerMetrics } from '@buckyos/desktop-shared/appframe/metrics'
+import { nextScrollHide, scrollHideStart, watchScroll } from '@buckyos/desktop-shared/appframe/scrollHide'
 
 export interface FloatingTabItem {
   id: string

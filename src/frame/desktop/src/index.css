@@ -1,4 +1,4 @@
-@import './shared/tokens.css';
+@import '@buckyos/desktop-shared/tokens.css';
 
 @tailwind base;
 @tailwind components;

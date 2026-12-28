@@ -15,7 +15,7 @@ import {
   snUsernameField,
   snUsernameRejection,
   type SnUsernameAvailability,
-} from "../../../../../frame/desktop/src/shared/snUsername";
+} from "@buckyos/desktop-shared/snUsername";
 import {
   WEB3_BASE_HOST,
   buildWebOwnerDocument,

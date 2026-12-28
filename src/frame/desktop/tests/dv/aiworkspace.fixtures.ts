@@ -6,7 +6,7 @@ import { expect, test as base, type BrowserContext, type Page, type TestInfo } f
 import { ServiceFailure, unwrap } from '../../src/app/aiworkspace/api/client'
 import { queryBySql } from '../../src/app/aiworkspace/api/tableQuery'
 import { PROTOCOL_VERSION, type CommitResult, type Operation, type QueryPage, type QueryParams, type Result, type RichTextContent, type SqlResult, type WorkspaceInfo, type WorkspaceSummary } from '../../src/app/aiworkspace/api/types'
-import { workspaceAppId } from '../../src/shared/workspaceApps'
+import { workspaceAppId } from '@buckyos/desktop-shared/workspaceApps'
 import { backToList, chooseFromDevice, core, desktopLabel, expectAllCommitted, openedPicker, workspaceWindow, zoneGoto, type PickedFile } from '../aiworkspace/fixtures'
 import { openFromAllApps } from '../e2e/fixtures/desktop'
 import { selectRow } from '../e2e/fixtures/selectDialog'

@@ -26,7 +26,7 @@ export const ROLE_KEY: Readonly<Record<Role, string>> = {
 }
 
 /** A hue from the workspace id: cards without a cover still tell apart. */
-export { workspaceHue as hueOf } from '../../../../shared/workspaceApps'
+export { workspaceHue as hueOf } from '@buckyos/desktop-shared/workspaceApps'
 
 /** What a click on a public class card does: go in (live, not started), replay (ended, saved), nothing (expired). */
 export type SessionAction = 'enter' | 'replay' | 'expired'

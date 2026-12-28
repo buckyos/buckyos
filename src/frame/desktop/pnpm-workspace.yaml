@@ -1,2 +1,6 @@
 allowBuilds:
   '@swc/core': true
+# our own packages: used as soon as they are published
+minimumReleaseAgeExclude:
+  - buckyos
+  - '@buckyos/desktop-shared'

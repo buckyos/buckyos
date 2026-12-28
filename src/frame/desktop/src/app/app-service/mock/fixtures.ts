@@ -7,7 +7,7 @@ import type {
   RuntimeView,
 } from '../types'
 import type { InstallInput } from '../schemas'
-import { NOTIFY_PERMISSION } from '../../../shared/permissions.ts'
+import { NOTIFY_PERMISSION } from '@buckyos/desktop-shared/permissions'
 
 export const targets: InstallTarget[] = [
   {

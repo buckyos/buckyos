@@ -533,7 +533,7 @@ Desktop 的 AiWorkspace 应用通过 WebSDK 调用服务，在浏览器里维护
 
 - `src/frame/aiworkspace/controls/placeDetail.ts` 定义地点详情契约，`src/frame/desktop/src/app/aiworkspace/ui/controls/map/` 提供地图和地点面板
 
-- `src/frame/desktop/src/shared/workspaceApps.ts` 定义工作区启动标识与条目映射，供 Web 和客户端共用
+- `@buckyos/desktop-shared/workspaceApps`（buckyos-client-libs）定义工作区启动标识与条目映射，供 Web 和客户端共用
 - `src/frame/desktop/src/models/workspaceDirectory.ts` 将当前身份可见的工作区合并到桌面运行时目录
 
 - `src/frame/aiworkspace/core/`：数据内核：对象模型、操作规划与校验（`plan.rs`）、权限（`access.rs`）、标准表（`standard.rs`）、定义的信任标记（`types.rs`）、新鲜度、许愿格契约

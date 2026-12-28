@@ -1,7 +1,7 @@
-<!-- source: doc/zh_CN/licensing.md blob: 30c02adbf992c4471afacf84bd1a05d65e148abd -->
+<!-- source: doc/zh_CN/licensing.md blob: 583b1102eb8e509c376e4385980faf770b7d1d08 -->
 # Licenses and distribution materials
 
-The first-party code in this repository is licensed under `AGPL-3.0-only`; the full standard text is in `LICENSE` in the root directory. The first-party code of the public repositories related to BuckyOS (`buckyos-base`, `cyfs-gateway`, `cyfs-ndn`, `buckyos-websdk`, `buckyos-devkit`) is licensed under `Apache-2.0`; private repositories are not covered by this open-source statement. `NOTICE` in the root directory lists the third-party source exceptions. Dependencies, copied third-party source code, fonts and standalone tools keep their original licenses; their licenses and copyright notices must not be rewritten in bulk.
+The first-party code in this repository is licensed under `AGPL-3.0-only`; the full standard text is in `LICENSE` in the root directory. The first-party code of the public repositories related to BuckyOS (`buckyos-base`, `cyfs-gateway`, `cyfs-ndn`, `buckyos-websdk`, `buckyos-client-libs`, `buckyos-devkit`) is licensed under `Apache-2.0`; private repositories are not covered by this open-source statement. `NOTICE` in the root directory lists the third-party source exceptions. Dependencies, copied third-party source code, fonts and standalone tools keep their original licenses; their licenses and copyright notices must not be rewritten in bulk.
 
 ## BuckyOS release packages
 

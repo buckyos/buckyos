@@ -1,6 +1,6 @@
 import type { MessageHubStore } from '../../app/messagehub/store/types'
 import type { MessageHubContext } from '../../app/messagehub/types'
-import { unreadConversations, type UnreadConversations } from '../../shared/activity/messages.ts'
+import { unreadConversations, type UnreadConversations } from '@buckyos/desktop-shared/activity/messages'
 
 /** The unread conversations of the MessageHub store. */
 export function messageRows(store: MessageHubStore, context: MessageHubContext): UnreadConversations {

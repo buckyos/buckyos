@@ -6,7 +6,7 @@ import { useSettingsSnapshot, useSettingsStore } from '../hooks/use-settings-sto
 import { Section } from '../components/shared/Section'
 import { WallpaperSection } from '../components/WallpaperSection'
 import { ZoneColorSection } from '../components/ZoneColorSection'
-import { mobileFeeds, type MobileFeed } from '../../../shared/appearance/model.ts'
+import { mobileFeeds, type MobileFeed } from '@buckyos/desktop-shared/appearance/model'
 import type { AppContentLoaderProps } from '../../types'
 import type { GridDensity } from '../../../models/layout'
 import type { SupportedLocale, SystemPreferencesInput, ThemeMode } from '../../../models/ui'

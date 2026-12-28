@@ -1,7 +1,7 @@
 import type { AiwsClient } from '../app/aiworkspace/api/client'
 import type { Transport, TransportError } from '../app/aiworkspace/api/transport'
 import type { ServiceError } from '../app/aiworkspace/api/types'
-import { isWorkspaceId, normalizeZoneHost, workspaceApps, workspaceCoverPreview, type WorkspaceAppItem } from '../shared/workspaceApps'
+import { isWorkspaceId, normalizeZoneHost, workspaceApps, workspaceCoverPreview, type WorkspaceAppItem } from '@buckyos/desktop-shared/workspaceApps'
 import type { AppDefinition } from './ui'
 
 function denied(error: ServiceError | TransportError) {

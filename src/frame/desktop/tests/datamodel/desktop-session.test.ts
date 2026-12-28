@@ -11,7 +11,7 @@ import {
   type SessionLayout,
 } from '../../src/desktop/session/model.ts'
 import { SessionSync, sessionRecordKey, type SessionScope, type SessionSyncIo } from '../../src/desktop/session/sync.ts'
-import { DesktopApiError, DesktopStateConflict, type DesktopStateRead } from '../../src/shared/controlPanel/desktopState.ts'
+import { DesktopApiError, DesktopStateConflict, type DesktopStateRead } from '@buckyos/desktop-shared/controlPanel/desktopState'
 import { buildDesktopLayout, parseDesktopEntry } from '../../src/models/desktopFolder.ts'
 import { layoutStorageKey } from '../../src/models/layout.ts'
 import type { AppDefinition, LayoutState } from '../../src/models/ui.ts'

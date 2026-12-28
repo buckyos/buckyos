@@ -26,6 +26,7 @@
     "vite-plugin-html": "^3.2.2"
   },
   "dependencies": {
+    "@buckyos/desktop-shared": "^0.1.0",
     "@emotion/react": "^11.13.3",
     "@emotion/styled": "^11.13.0",
     "@material/web": "^2.2.0",

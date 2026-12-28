@@ -169,7 +169,7 @@ Desktop 发出的请求体大致是：
 - `src/frame/control_panel/src/main.rs`：控制面板的 RPC 入口、方法分发与只读 Agent 可调的方法
 - `src/frame/control_panel/src/sys_auth_backend.rs`：令牌提取、按方法认证、登录与 SSO Cookie
 - `src/frame/control_panel/src/dashboard.rs`：`system.metrics`
-- `src/frame/desktop/src/shared/controlPanel/call.ts`、`systemMetrics.ts`：Desktop 侧的调用
+- `@buckyos/desktop-shared/controlPanel/call`、`controlPanel/systemMetrics`（buckyos-client-libs）：Desktop 侧的调用
 - buckyos-websdk `src/krpc_client.ts`、`src/runtime.ts`：浏览器侧客户端、服务 URL 与 `/sso_refresh`
 
 ## 深入阅读

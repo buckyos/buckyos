@@ -85,7 +85,7 @@ mod kevent_bridge;
 mod kevent_client;
 mod kevent_ringbuffer;
 pub mod network_observation;
-pub mod node_control;
+pub use buckyos_node_control as node_control;
 mod computer;
 pub use computer::*;
 mod node_executor;

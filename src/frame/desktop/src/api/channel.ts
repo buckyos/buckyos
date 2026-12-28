@@ -1,5 +1,5 @@
 import { buckyos, getActiveSessionToken } from 'buckyos'
-import type { ZoneChannel } from '../shared/channel.ts'
+import type { ZoneChannel } from '@buckyos/desktop-shared/channel'
 
 async function authHeaders(): Promise<Record<string, string>> {
   // The session cookie also authenticates; the header covers a browser that keeps no cookie for the page.

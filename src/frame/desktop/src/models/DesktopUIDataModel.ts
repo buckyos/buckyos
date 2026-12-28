@@ -73,7 +73,7 @@ import { isMockRuntime } from '../runtime'
 import { loadDesktopMock } from '../desktopMock'
 import { getBootIdentity, loadCurrentIdentity, storedIdentity, usesRestrictedShell } from '../sso/identity'
 import { WorkspaceDirectory } from './workspaceDirectory'
-import { isWorkspaceTargetQuery, workspaceAppId, workspaceTarget } from '../shared/workspaceApps'
+import { isWorkspaceTargetQuery, workspaceAppId, workspaceTarget } from '@buckyos/desktop-shared/workspaceApps'
 import { workspaceLinkForLocale, workspaceOriginOn, workspacePageUrl } from '../app/aiworkspace/links'
 import { isLauncherApp, supportsFormFactor } from './ui'
 import type {

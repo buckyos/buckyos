@@ -163,7 +163,7 @@ sudo /opt/buckyos/bin/node-updater/node_updater reset \
 - `src/kernel/node_updater/src/backup/verify.rs`：恢复后的地址验收
 - `src/kernel/node_updater/src/backup/live.rs`：判断服务是否在运行，停止和启动服务
 - `src/kernel/node_updater/src/backup/device_doc.rs`：换版本类型时重签的设备文档
-- `src/kernel/buckyos-api/src/node_control.rs`：Linux 上通过 systemd 停止、启动 `buckyos.service`
+- `buckyos-node-control`（[buckyos-client-libs](https://github.com/buckyos/buckyos-client-libs) 的 `crates/node-control`）：Linux 上通过 systemd 停止、启动 `buckyos.service`
 - `src/kernel/buckyos-api/src/backup_checklist.rs`：验收清单的共享类型；各服务的清单在 `src/frame/nfs_server/src/backup_checklist.rs`、`src/frame/homestation/src/backup_checklist.rs`、`src/frame/aiworkspace/store/src/backup_checklist.rs`
 - `src/kernel/buckyos-api/src/portable_name.rs`：跨宿主系统的文件名规则
 

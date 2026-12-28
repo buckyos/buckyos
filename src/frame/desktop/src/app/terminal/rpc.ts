@@ -1,7 +1,7 @@
 import { buckyos, RPCError } from 'buckyos'
 import { shellChannel } from '../../api/channel'
 import { isMockRuntime } from '../../runtime'
-import { callControlPanel } from '../../shared/controlPanel/call'
+import { callControlPanel } from '@buckyos/desktop-shared/controlPanel/call'
 
 export interface Target {
   device_id: string

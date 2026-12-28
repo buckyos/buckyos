@@ -1,4 +1,5 @@
 allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
-  - buckyos@0.7.116
+  - buckyos
+  - "@buckyos/desktop-shared"

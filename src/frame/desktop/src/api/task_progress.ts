@@ -1,1 +1,1 @@
-export { toProgressPercent } from '../shared/activity/taskProgress.ts'
+export { toProgressPercent } from '@buckyos/desktop-shared/activity/taskProgress'

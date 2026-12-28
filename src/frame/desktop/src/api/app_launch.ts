@@ -1,4 +1,4 @@
-import { prepareAppLaunch, usableAppLaunch, type AppLaunchResult, type LaunchTarget } from '../shared/controlPanel/appLaunch.ts'
+import { prepareAppLaunch, usableAppLaunch, type AppLaunchResult, type LaunchTarget } from '@buckyos/desktop-shared/controlPanel/appLaunch'
 import { isMockRuntime } from '../runtime'
 import { shellChannel } from './channel.ts'
 

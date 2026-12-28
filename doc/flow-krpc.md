@@ -168,7 +168,7 @@ The implementation is `CrossZoneClient` in `buckyos-api`. For the rules of cross
 - `src/frame/control_panel/src/main.rs`: Control Panel's RPC entry point, method dispatch, and the methods a read-only Agent may call
 - `src/frame/control_panel/src/sys_auth_backend.rs`: token extraction, per-method authentication, login and SSO cookies
 - `src/frame/control_panel/src/dashboard.rs`: `system.metrics`
-- `src/frame/desktop/src/shared/controlPanel/call.ts`, `systemMetrics.ts`: calls on the Desktop side
+- `@buckyos/desktop-shared/controlPanel/call`, `controlPanel/systemMetrics` (buckyos-client-libs): calls on the Desktop side
 - buckyos-websdk `src/krpc_client.ts`, `src/runtime.ts`: browser-side client, service URLs and `/sso_refresh`
 
 ## Further reading

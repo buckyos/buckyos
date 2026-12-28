@@ -18,7 +18,7 @@
 import type { DesktopFolderEntry, DesktopSeedItem } from '../api/desktop_items'
 import { desktopCatalogIdForLogicalApp } from '../app/backend-apps'
 import { clampWidgetSize, defaultWidgetSize } from '../desktop/widgets/catalog'
-import { isWorkspaceAppId, workspaceAppId } from '../shared/workspaceApps'
+import { isWorkspaceAppId, workspaceAppId } from '@buckyos/desktop-shared/workspaceApps'
 import { coordToSlot } from './layout'
 import type {
   AppDefinition,

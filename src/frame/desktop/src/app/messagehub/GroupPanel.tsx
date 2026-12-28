@@ -15,7 +15,7 @@ import { MemberAvatar } from './HubAvatar'
 import { GroupExtensionPanels } from './extensions/GroupExtensionPanels'
 import { GroupDisplaySection, GroupHooksSection } from './extensions/GroupDisplaySection'
 import { groupHooks, mockPanelOrigins } from './extensions/model'
-import type { UnverifiedGroupMessage } from '../../shared/messagehub/wire.ts'
+import type { UnverifiedGroupMessage } from '@buckyos/desktop-shared/messagehub/wire'
 
 const MUTE_MS = 3600_000
 

@@ -1,4 +1,4 @@
-/* ── The desktop state of the signed-in account (`shared/controlPanel/desktopState.ts`) ──
+/* ── The desktop state of the signed-in account (`@buckyos/desktop-shared/controlPanel/desktopState`) ──
  *
  * Wallpaper pictures are kept in the account's `user/control-panel/{user}/wallpapers` bucket, keyed by content
  * hash and read back straight from the bucket data plane. The mock runtime keeps both in this browser.
@@ -8,10 +8,10 @@ import { bucket, buckyos } from 'buckyos'
 import { bucketObjectUrl } from '../components/preview/bucketSource'
 import { deviceTypes } from '../desktop/session/deviceType.ts'
 import { isMockRuntime } from '../runtime'
-import * as state from '../shared/controlPanel/desktopState.ts'
+import * as state from '@buckyos/desktop-shared/controlPanel/desktopState'
 import { shellChannel } from './channel.ts'
 
-export { DESKTOP_API, DESKTOP_SESSION_ID, DesktopApiError, DesktopStateConflict, type DesktopStateRead } from '../shared/controlPanel/desktopState.ts'
+export { DESKTOP_API, DESKTOP_SESSION_ID, DesktopApiError, DesktopStateConflict, type DesktopStateRead } from '@buckyos/desktop-shared/controlPanel/desktopState'
 
 export const WALLPAPER_APP_ID = 'control-panel'
 export const WALLPAPER_BUCKET = 'wallpapers'

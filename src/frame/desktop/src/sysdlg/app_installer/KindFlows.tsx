@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CheckCircle2 } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
 import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
-import { NOTIFY_PERMISSION } from '../../shared/permissions.ts'
+import { NOTIFY_PERMISSION } from '@buckyos/desktop-shared/permissions'
 import {
   extToolsEnable,
   extToolsImport,

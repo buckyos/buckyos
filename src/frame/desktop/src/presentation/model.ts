@@ -1,1 +1,1 @@
-export * from '../shared/presentation/model.ts'
+export * from '@buckyos/desktop-shared/presentation/model'

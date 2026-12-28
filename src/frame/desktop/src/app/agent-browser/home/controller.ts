@@ -5,7 +5,7 @@
  * is shown; the tokens and the storage at most once a minute, and once for the desktop's status bar. One controller per
  * App window. */
 
-import type { ActivityNotifyItem } from '../../../shared/activity/model.ts'
+import type { ActivityNotifyItem } from '@buckyos/desktop-shared/activity/model'
 import { getBrowserBackend } from '../api/backend'
 import { agentBrowserLaunchFromParams, openAgentBrowserLink } from '../launch'
 import { siteControllerOf } from '../site/controller'
