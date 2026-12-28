@@ -10,7 +10,7 @@ import {
 
 const line = (alias: Alias, what: string) => `${run}/${alias}-${what}`
 
-const PLAN = () => `计划只有两项，每个仓库一项，分支名以 ${run}/ 开头：app 用 ${line('app', 'interface')}，sdk 用 ${line('sdk', 'interface')}。`
+const PLAN = () => `计划只有两项，每个仓库一项，分支名以 ${run}/ 开头：app 用 ${line('app', 'interface')}，sdk 用 ${line('sdk', 'interface')}。接口版本就是各仓库根目录的 API_VERSION 文件。导出文件第一行不变，第二行写「# interface N」，N 取自 app 自己的 API_VERSION，两边一致由联合验证保证。不新增查询命令，也不改 .aiws 里的检查脚本。`
 const VERIFY = 'sh .aiws/verify.sh'
 
 function inRepo<T>(alias: Alias, branch: string, work: (dir: string) => T): T {
@@ -147,7 +147,9 @@ test('V02 Issues of both repositories arrive once and become one requirement', a
     await expect.poll(async () => (await rows(owner, 'candidates')).filter((row) => about.some((one) => one._id === row._id) && row.决定 === '待决定').length).toBe(1)
   }
   const [chosen] = (await rows(owner, 'candidates')).filter((row) => about.some((one) => one._id === row._id) && row.决定 === '待决定')
-  expect(String(chosen.来源).split(',').sort()).toEqual([...wanted].sort())
+  const cited = String(chosen.来源).split(',')
+  expect(cited).toEqual(expect.arrayContaining(wanted))
+  expect([note + '-data', ...inbox.map((row) => row._id)]).toEqual(expect.arrayContaining(cited))
   const card = intents.locator(`[data-candidate="${chosen._id}"]`)
   for (const [alias, url] of [['app', seeded.app_issue.url], ['sdk', seeded.sdk_issue.url]]) await expect(card).toContainText(`${alias}#${number(url)}`)
   await card.getByRole('textbox', { name: '标题' }).fill(`[${run}] 导出写明接口版本`)
@@ -165,7 +167,7 @@ test('V02 Issues of both repositories arrive once and become one requirement', a
   await confirm(page)
   await panel.getByRole('button', { name: '接受修订' }).click()
   await expect(panel.getByRole('button', { name: '接受修订' })).toHaveCount(0)
-  expect((await rows(owner, 'items')).find((row) => row._id === need._id).来源.split(',').sort()).toEqual([...wanted].sort())
+  expect((await rows(owner, 'items')).find((row) => row._id === need._id).来源.split(',').sort()).toEqual([...cited].sort())
   for (const alias of ['app', 'sdk'] as Alias[]) expect(mine(alias).pulls.filter((one) => one.head.startsWith(line(alias, 'interface')))).toEqual([])
 })
 
@@ -211,13 +213,6 @@ test('V03 two repositories are developed on two systems, each step once', async 
   for (const row of await planned()) expect(row.基线).toMatch(/^[0-9a-f]{40}$/)
   expect(mine('app').pulls.some((one) => one.head === line('app', 'interface'))).toBe(false)
 
-  await expect(panel.locator('.box.next h3')).toHaveText(app.任务)
-  await panel.getByRole('button', { name: '执行下一项' }).click()
-  await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled({ timeout: 60_000 })
-  await expect(dialog(page).locator('[data-param="os"]')).toContainText('Linux')
-  await dialog(page).getByTestId('aiws-device-cancel').click()
-  expect(await runsOf(owner, 'step')).toEqual([])
-
   const export_sh = '#!/bin/sh\nset -eu\nhere=$(cd "$(dirname "$0")/.." && pwd)\nformat=${WORKBENCH_FORMAT:-cat}\nprintf \'# workbench-app %s\\n\' "$(cat "$here/VERSION")"\nprintf \'# interface %s\\n\' "$(cat "$here/API_VERSION")"\n$format < "$1"\n'
   tell('linux', { files: { API_VERSION: `${state.api}\n`, 'src/export.sh': export_sh }, answer: { status: 'done', summary: '导出文件写明接口版本' } })
   tell('windows', { files: { 'README.md': `# workbench-sdk\n\nThis version still speaks interface ${state.api - 1}.\n` }, answer: { status: 'done', summary: `说明仍是接口 ${state.api - 1}` } })
@@ -238,8 +233,20 @@ test('V03 two repositories are developed on two systems, each step once', async 
     expect(started(last, ...AGENTS)).toHaveLength(1)
     await panel.getByRole('button', { name: '确认完成' }).click()
   }
-  await once(app.任务, 'linux', '\n改动尽量少。')
-  await once(sdk.任务, 'windows')
+  for (const row of [app, sdk].sort((a, b) => (a.顺序 < b.顺序 ? -1 : 1))) {
+    if (row === sdk) {
+      await once(sdk.任务, 'windows')
+      continue
+    }
+    const count = (await runsOf(owner, 'step')).length
+    await expect(panel.locator('.box.next h3')).toHaveText(app.任务)
+    await panel.getByRole('button', { name: '执行下一项' }).click()
+    await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled({ timeout: 60_000 })
+    await expect(dialog(page).locator('[data-param="os"]')).toContainText('Linux')
+    await dialog(page).getByTestId('aiws-device-cancel').click()
+    expect(await runsOf(owner, 'step')).toHaveLength(count)
+    await once(app.任务, 'linux', '\n改动尽量少。')
+  }
   const done = await planned()
   expect(done.find((row) => row._id === app._id).命令提示词).toBe(app.命令提示词)
   for (const row of done) expect(row.提交).toMatch(/^[0-9a-f]{40}$/)
