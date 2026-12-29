@@ -424,3 +424,187 @@ async fn independent_model_matches_memory_and_all_rocksdb_snapshot_modes() {
         }
     }
 }
+
+async fn cleanup_step(
+    store: &KLogStateStoreManager,
+    model: &mut Model,
+    actions: &mut Vec<Action>,
+    action: Action,
+) -> Reply {
+    let expected = model.apply(&action);
+    let actual = store
+        .apply_entry(Entry {
+            log_id: LogId::new(CommittedLeaderId::new(1, 1), actions.len() as u64 + 1),
+            payload: EntryPayload::Normal(request(&action)),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        project(actual, &action),
+        expected,
+        "step={} {action:?}",
+        actions.len()
+    );
+    actions.push(action);
+    expected
+}
+
+#[tokio::test]
+async fn cleanup_model_restores_pending_gc_and_retention_across_ttl_epochs() {
+    let root = common::unique_tmp_path("cleanup_model");
+    std::fs::create_dir_all(&root).unwrap();
+    for (backend, mode) in [
+        None,
+        Some(RocksDbSnapshotMode::Enumerate),
+        Some(RocksDbSnapshotMode::Checkpoint),
+        Some(RocksDbSnapshotMode::BackupEngine),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let store = open(&root.join(format!("leader-{backend}")), mode).await;
+        let follower_path = root.join(format!("follower-{backend}"));
+        let mut follower = open(&follower_path, mode).await;
+        let mut model = Model::default();
+        let mut actions = Vec::new();
+        for epoch in 0..3_u64 {
+            let at = 1 + epoch * 600_002;
+            let mut first = 0;
+            for n in 0..320 {
+                let reply = cleanup_step(
+                    &store,
+                    &mut model,
+                    &mut actions,
+                    append("cleanup", format!("{epoch}-{n}"), format!("body-{n}"), at),
+                )
+                .await;
+                if n == 0 {
+                    let Reply::Append(id) = reply else {
+                        panic!("missing ACK");
+                    };
+                    first = id;
+                }
+            }
+            let target = model.last - 32;
+            let previous = model.target;
+            cleanup_step(
+                &store,
+                &mut model,
+                &mut actions,
+                Action::Retain {
+                    through: target,
+                    expected: previous,
+                },
+            )
+            .await;
+            cleanup_step(&store, &mut model, &mut actions, Action::Maintain { at }).await;
+            let retry = cleanup_step(
+                &store,
+                &mut model,
+                &mut actions,
+                append("cleanup", format!("{epoch}-0"), "body-0", at + 300_000),
+            )
+            .await;
+            assert_eq!(retry, Reply::Append(first));
+            assert!(!model.logs.contains_key(&first));
+            let now = at + 300_001;
+            cleanup_step(
+                &store,
+                &mut model,
+                &mut actions,
+                Action::Maintain { at: now },
+            )
+            .await;
+            let pending = store.capacity_state(now).await.unwrap();
+            assert!(pending.retention_pending && pending.expired_requests_has_more);
+            assert_eq!(pending.expired_requests_sampled, 128);
+            let cut = actions.len();
+            let captured = model.clone();
+            let (meta, snapshot) = store.build_state_snapshot().await.unwrap();
+            for n in 0..32 {
+                cleanup_step(
+                    &store,
+                    &mut model,
+                    &mut actions,
+                    append("fresh", format!("{epoch}-{n}"), format!("fresh-{n}"), now),
+                )
+                .await;
+            }
+            for _ in 0..3 {
+                cleanup_step(
+                    &store,
+                    &mut model,
+                    &mut actions,
+                    Action::Maintain { at: now },
+                )
+                .await;
+            }
+            let retry = cleanup_step(
+                &store,
+                &mut model,
+                &mut actions,
+                append("cleanup", format!("{epoch}-0"), "after-expiry", now),
+            )
+            .await;
+            assert!(matches!(retry, Reply::Append(id) if id > target && id != first));
+            let expected = model.revision;
+            cleanup_step(
+                &store,
+                &mut model,
+                &mut actions,
+                Action::Put {
+                    key: "cleanup/sentinel".into(),
+                    value: format!("epoch-{epoch}"),
+                    expected: Some(expected),
+                },
+            )
+            .await;
+            verify(&store, &model, actions.len() - 1).await;
+            follower
+                .install_state_snapshot(snapshot, Some(meta))
+                .await
+                .unwrap();
+            verify(&follower, &captured, cut - 1).await;
+            let restored_pending = follower.capacity_state(now).await.unwrap();
+            assert_eq!(restored_pending.retention, pending.retention);
+            assert!(
+                restored_pending.retention_pending && restored_pending.expired_requests_has_more
+            );
+            if mode.is_some() {
+                follower.wait_io_idle().await.unwrap();
+                drop(follower);
+                follower = open(&follower_path, mode).await;
+                verify(&follower, &captured, cut - 1).await;
+            }
+            let mut restored = captured;
+            let mut replay = actions[..cut].to_vec();
+            for action in &actions[cut..] {
+                cleanup_step(&follower, &mut restored, &mut replay, action.clone()).await;
+                verify(&follower, &restored, replay.len() - 1).await;
+            }
+            verify(&follower, &model, actions.len() - 1).await;
+            for node in [&store, &follower] {
+                let settled = node.capacity_state(now).await.unwrap();
+                assert!(!settled.retention_pending);
+                assert_eq!(settled.expired_requests_sampled, 0);
+                assert_eq!(settled.retention.retained_through, target);
+                let all_dedup = node.capacity_state(u64::MAX).await.unwrap();
+                assert_eq!(all_dedup.expired_requests_sampled, 33);
+                assert!(!all_dedup.expired_requests_has_more);
+            }
+            assert_eq!(model.logs.len(), 65);
+            assert!(model.dedup_removed >= 320 * (epoch + 1));
+            if mode.is_some() {
+                follower.wait_io_idle().await.unwrap();
+                drop(follower);
+                follower = open(&follower_path, mode).await;
+                verify(&follower, &model, actions.len() - 1).await;
+            }
+            std::fs::write(
+                root.join("cleanup-model-trace.json"),
+                serde_json::to_vec_pretty(&actions).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+}

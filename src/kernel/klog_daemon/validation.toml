@@ -507,3 +507,35 @@ kind = "rust"
 target = "business_history"
 assertions = "业务提交后丢响应、Follower 转发、切主重试、并发 CAS/ABA 与强读、无 quorum 强读拒绝"
 loopback = true
+
+
+[[scenario]]
+id = "unit-cleanup-oracle"
+suite = "unit"
+kind = "rust"
+target = "retention_recovery"
+case = "cleanup*"
+assertions = "retention 已消费前缀、ID 空洞、误删/复活/内容损坏负例与长跑参数上限"
+loopback = false
+
+[[scenario]]
+id = "cluster-retention-recovery"
+suite = "cluster"
+kind = "rust"
+target = "retention_recovery"
+case = "retention_gc_snapshot_recovery_cycles"
+cleanup_report = true
+assertions = "持续写入/消费/retention、三轮 purge 后快照追赶与重启、TTL 内去重、全副本保留尾部与索引、积压收敛及资源边界"
+loopback = true
+
+[[scenario]]
+id = "local-cleanup-soak"
+suite = "soak"
+kind = "rust"
+target = "retention_recovery"
+case = "retention_gc_cleanup_soak"
+cleanup_report = true
+run_ignored = true
+manual = true
+assertions = "参数化本机清理长跑、真实 TTL GC、持续写入/retention 与反复 Follower 快照追赶和重启、完整剩余记录及资源窗口"
+loopback = true

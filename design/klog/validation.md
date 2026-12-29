@@ -93,3 +93,5 @@ unit-library 还覆盖 capacity 在安装锁被占用时的真实签名 HTTP 响
 
 
 快照构建隔离回归纳入 unit-library：`prepared_snapshot_*` 用确定性暂停验证写入/维护继续推进、捕获边界恢复、取消后的额度与排空、安装串行、预算失败和 generation/根锁引用。cluster-snapshot-io 在真实本机三进程快照追赶中检查 checkpoint/capture/backup/archive/sync/materialize/publish/cleanup 计时日志。完整 50 万追赶与小时长跑仍需操作者执行；本机用例通过不替代跨 VM 验收。
+
+清理恢复回归新增 `unit-cleanup-oracle`、`cluster-retention-recovery`，并扩展 `unit-state-model`。手动 `local-cleanup-soak` 单列 `soak` 层，不由普通 Cargo、all 或 cluster 套件启动；参数、真实 TTL 覆盖及资源判定见 [清理恢复手册](retention-recovery.md)。统一入口保留三个 `cleanup-*` 报告/历史文件白名单，成功时仍删除数据库及测试私钥；清理报告缺失、时间不足、范围不符或副本证据不全均失败。

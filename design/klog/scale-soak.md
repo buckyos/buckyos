@@ -101,3 +101,7 @@ dm-flakey 可提供周期性 I/O 错误，dm-delay 可提供延迟；后续只�
 - `src/kernel/klog_daemon/tools/{run_vm_drills,prepare_vm_drills,vm_resource_probe}.py`
 - `src/kernel/klog_daemon/tools/tests/{test_vm_drills,test_vm_resource_probe}.py`
 - `src/kernel/klog_daemon/validation.toml`
+
+## 单独的本机清理型长跑
+
+本页 `vm-soak` 仍保留增长型负载和零 retention 水位契约。持续消费、retention/GC、重复快照追赶和重启使用新的 [本机清理恢复入口](retention-recovery.md)；它不访问这三台 VM，可以独立执行。短回归没有等待真实 TTL，不能替代手动清理型 soak 的资源趋势和真实 GC 验收。

@@ -210,6 +210,53 @@ def resource_verdict(report, scenario):
     return "passed", "state-store resource baseline and restore checks passed; sampled peaks are lower bounds"
 
 
+def cleanup_verdict(state, require_gc):
+    try:
+        paths = list(state.rglob("cleanup-report.json"))
+        if len(paths) != 1 or paths[0].stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("requires one bounded cleanup report")
+        report = json.loads(paths[0].read_text())
+        config = report["config"]
+        if report["schema_version"] != 1 or report["status"] != "passed":
+            raise ValueError("cleanup report is incomplete")
+        if config["require_gc"] is not require_gc:
+            raise ValueError("cleanup TTL scope differs from selected scenario")
+        windows = report["windows"]
+        if report["cycles"] != len(windows) or len(windows) < 3:
+            raise ValueError("missing recovery cycles")
+        if not math.isfinite(report["elapsed_seconds"]) or report["elapsed_seconds"] <= 0:
+            raise ValueError("invalid cleanup observation duration")
+        if require_gc and (config["seconds"] < 660 or report["elapsed_seconds"] < config["seconds"] or report["gc_removed"] <= 0):
+            raise ValueError("required real TTL GC was not observed")
+        final = report["final"]
+        if final["retired"] <= 0 or final["verified_live"] != config["keep"] or final["total"] != final["retired"] + config["keep"]:
+            raise ValueError("final consumer history is incomplete")
+        for kind in ("overlap_retired", "overlap_writes"):
+            if report[kind]["recovery"] <= 0 or report[kind]["restart"] <= 0:
+                raise ValueError("writes/retention did not overlap recovery/restart")
+        stopped = report["shutdown"]
+        ids = {n["node"] for n in stopped}
+        if len(stopped) != 3 or len(ids) != 3:
+            raise ValueError("missing stopped replicas")
+        for node in stopped:
+            if (node["clean_shutdown"] is not True or node["scratch_entries"] != 0 or node["generations"] != 1
+                or node["reopened_live_count"] != config["keep"] or not 0 <= node["dedup_count"] <= node["dedup_limit"]):
+                raise ValueError("reopened cleanup or resource state differs")
+        trends = report["resource_trends"]
+        if len(trends) != 3 or {n["node"] for n in trends} != ids:
+            raise ValueError("missing replica resource trends")
+        for window in [*windows, final]:
+            nodes = window["nodes"]
+            if len(nodes) != 3 or {n["node"] for n in nodes} != ids or window["verified_live"] <= 0:
+                raise ValueError("missing live-state verification")
+        histories = list(state.rglob("cleanup-history.jsonl"))
+        if len(histories) != 1 or histories[0].stat().st_size == 0:
+            raise ValueError("missing cleanup operation history")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return "failed", f"cleanup evidence missing/invalid: {error}"
+    return "passed", "cleanup history, recovery, resource and TTL scope verified"
+
+
 def retain_or_clean(state, case_dir, status, keep_passed=False):
     if status != "passed" or keep_passed:
         return
@@ -217,7 +264,7 @@ def retain_or_clean(state, case_dir, status, keep_passed=False):
     for path in state.rglob("*"):
         if path.is_symlink() or not path.is_file():
             continue
-        if path.name.endswith((".daemon.log", ".processes.jsonl", ".toml")):
+        if path.name.endswith((".daemon.log", ".processes.jsonl", ".toml")) or path.name in {"cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json"}:
             target = evidence / path.relative_to(state)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
@@ -380,6 +427,8 @@ def run(args):
                     text = (case_dir / "command.log").read_text(errors="replace")
                     if kind == "rust":
                         status, reason = rust_verdict(execution, text)
+                        if status == "passed" and scenario.get("cleanup_report"):
+                            status, reason = cleanup_verdict(state, scenario.get("manual", False))
                     elif kind == "python":
                         status, reason = python_verdict(execution, text)
                     elif kind == "resource" and NOT_RUN in text:
@@ -426,7 +475,7 @@ def finish(report, path):
 def main():
     parser = argparse.ArgumentParser(description="Run catalogued klog validation with strict execution accounting and failure artifacts")
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--suite", choices=["all", "unit", "cluster", "bench", "resource", "storage", "vm"], default="all")
+    parser.add_argument("--suite", choices=["all", "unit", "cluster", "bench", "resource", "storage", "vm", "soak"], default="all")
     parser.add_argument("--scenario", action="append")
     parser.add_argument("--case", help="case name glob; zero matches is not_run")
     parser.add_argument("--output", type=Path, help="new artifact directory; existing paths are refused")

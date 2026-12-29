@@ -47,6 +47,9 @@ class ValidationTests(unittest.TestCase):
             (state / "node_data").mkdir()
             (state / "node_data" / "WAL").write_bytes(b"committed state")
             (state / "node.pem").write_text("synthetic secret")
+            (state / "credentials.json").write_text('{"private":"synthetic secret"}')
+            for name in ("cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json"):
+                (state / name).write_text('{"synthetic":"evidence"}')
             (state / "node.toml").write_text('node_id=1')
             (state / "node.daemon.log").write_text("failure evidence")
             for outcome in ["failed", "not_run"]:
@@ -57,6 +60,39 @@ class ValidationTests(unittest.TestCase):
             self.assertFalse(state.exists())
             self.assertEqual((case / "diagnostics/node.daemon.log").read_text(), "failure evidence")
             self.assertFalse((case / "diagnostics/node.pem").exists())
+            self.assertFalse((case / "diagnostics/credentials.json").exists())
+            for name in ("cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json"):
+                self.assertEqual((case / "diagnostics" / name).read_text(), '{"synthetic":"evidence"}')
+
+    def test_cleanup_report_rejects_missing_cycles_gc_scope_and_final_state(self):
+        node = lambda n: {"node":n,"clean_shutdown":True,"scratch_entries":0,"generations":1,"reopened_live_count":64,"dedup_count":100,"dedup_limit":500}
+        window = {"total":364,"retired":300,"verified_live":64,"nodes":[{"node":n} for n in range(1,4)]}
+        report = {"schema_version":1,"status":"passed","config":{"require_gc":True,"seconds":660,"keep":64},
+                  "cycles":3,"elapsed_seconds":665,"gc_removed":50,"windows":[window]*3,"final":window,
+                  "overlap_retired":{"recovery":20,"restart":10},"overlap_writes":{"recovery":4,"restart":3},"shutdown":[node(n) for n in range(1,4)],
+                  "resource_trends":[{"node":n} for n in range(1,4)]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(validation.cleanup_verdict(root, True)[0], "failed")
+            (root / "cleanup-report.json").write_text(json.dumps(report))
+            self.assertEqual(validation.cleanup_verdict(root, True)[0], "failed")
+            (root / "cleanup-history.jsonl").write_text('{"event":"fixture"}\n')
+            self.assertEqual(validation.cleanup_verdict(root, True)[0], "passed")
+            self.assertEqual(validation.cleanup_verdict(root, False)[0], "failed")
+            for key, value in [("gc_removed",0),("cycles",2),("elapsed_seconds",659),("elapsed_seconds",float("nan")),("shutdown",[node(1)]),
+                               ("overlap_retired",{"recovery":0,"restart":10}),("overlap_writes",{"recovery":0,"restart":3}),("final",{**window,"verified_live":63}),
+                               ("resource_trends",[]),("windows",[window,window,{**window,"nodes":[{"node":1}]*3}])]:
+                with self.subTest(key=key):
+                    (root / "cleanup-report.json").write_text(json.dumps({**report,key:value}))
+                    self.assertEqual(validation.cleanup_verdict(root, True)[0], "failed")
+
+    def test_cleanup_soak_is_manual_and_outside_default_cluster_suite(self):
+        catalog = validation.load_catalog(validation.MODULE / "validation.toml")
+        scenario = next(s for s in catalog if s["id"] == "local-cleanup-soak")
+        self.assertTrue(scenario["manual"])
+        self.assertTrue(scenario["run_ignored"])
+        self.assertNotIn(scenario["suite"], ["unit", "cluster", "all"])
+        self.assertTrue(scenario["cleanup_report"])
 
     def test_real_process_failure_evidence_is_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:
