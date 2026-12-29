@@ -26,13 +26,19 @@ def validate(args):
         raise ValueError('resource run moved outside the dedicated data volume')
 
 
-def admission(run):
+def admission(run, entries=20000):
+    if entries not in [20000, 100000]:
+        raise ValueError("unsupported large-state scale")
+    large = entries == 100000
+    disk_required = (4096 if large else 3072) * MIB
+    temporary = (1024 if large else 512) * MIB
+    live = (1024 if large else 512) * MIB
     mem = memory()
     disk = os.statvfs(run)
     available = disk.f_bavail * disk.f_frsize
-    if mem['MemAvailable'] < 1024 * MIB or available < 3072 * MIB:
-        raise ValueError('20k baseline requires 1 GiB available memory and 3 GiB free data space')
-    return {'memory': mem, 'disk_free_bytes': available, 'minimum_memory_bytes': 1024 * MIB, 'minimum_disk_bytes': 3072 * MIB, 'snapshot_temporary_budget_bytes': 512 * MIB, 'live_and_wal_allowance_bytes': 512 * MIB, 'artifacts_allowance_bytes': 512 * MIB, 'safety_margin_bytes': 1536 * MIB}
+    if mem['MemAvailable'] < 1024 * MIB or available < disk_required:
+        raise ValueError(f'{entries//1000}k baseline requires 1 GiB available memory and {disk_required//(1024*MIB)} GiB free data space')
+    return {'memory': mem, 'disk_free_bytes': available, 'minimum_memory_bytes': 1024 * MIB, 'entries': entries, 'minimum_disk_bytes': disk_required, 'snapshot_temporary_budget_bytes': temporary, 'live_and_wal_allowance_bytes': live, 'artifacts_allowance_bytes': 512 * MIB, 'safety_margin_bytes': 1536 * MIB}
 
 
 def directory_bytes(root):
@@ -158,11 +164,12 @@ def main():
     parser.add_argument('--node', type=int, required=True)
     parser.add_argument('--vmid', type=int, required=True)
     parser.add_argument('--data-uuid', required=True)
+    parser.add_argument('--entries', type=int, choices=[20000, 100000], default=20000)
     args = parser.parse_args()
     os.umask(0o077)
     validate(args)
     if args.action == 'preflight':
-        print(json.dumps(admission(args.run)))
+        print(json.dumps(admission(args.run, args.entries)))
         return 0
     report = monitor(args)
     print(json.dumps({'status': report['status'], 'samples': report['samples']}))

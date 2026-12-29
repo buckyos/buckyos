@@ -26,6 +26,20 @@ class ResourceProbeTests(unittest.TestCase):
         for key,value in [('VmRSS',1537*probe.MIB),('MemAvailable',255*probe.MIB),('disk_free_bytes',1023*probe.MIB)]:
             with self.assertRaises(ValueError):probe.check_limits(dict(good,**{key:value}))
 
+    def test_larger_scale_has_separate_admission_and_rejects_unknown_scale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(probe, 'memory', return_value={'MemAvailable': 1024 * probe.MIB}), patch.object(probe.os, 'statvfs', return_value=SimpleNamespace(f_bavail=4095 * probe.MIB, f_frsize=1)):
+                probe.admission(root, 20000)
+                with self.assertRaisesRegex(ValueError, '100k baseline'):
+                    probe.admission(root, 100000)
+            with patch.object(probe, 'memory', return_value={'MemAvailable': 1024 * probe.MIB}), patch.object(probe.os, 'statvfs', return_value=SimpleNamespace(f_bavail=4096 * probe.MIB, f_frsize=1)):
+                report = probe.admission(root, 100000)
+                self.assertEqual(report['snapshot_temporary_budget_bytes'], 1024 * probe.MIB)
+                self.assertEqual(sum(report[k] for k in ['live_and_wal_allowance_bytes', 'snapshot_temporary_budget_bytes', 'artifacts_allowance_bytes', 'safety_margin_bytes']), report['minimum_disk_bytes'])
+            with self.assertRaisesRegex(ValueError, 'unsupported'):
+                probe.admission(root, 500000)
+
     def test_directory_accounting_distinguishes_generations_scratch_and_hardlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

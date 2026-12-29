@@ -1029,3 +1029,102 @@ async fn restart_purges_only_after_loading_durable_installed_state() -> anyhow::
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn snapshot_reuse_survives_new_writes_and_replays_tail_without_rebuilding()
+-> anyhow::Result<()> {
+    let root = unique_test_path("snapshot_reuse");
+    let (mut source, _) = machine(Box::new(MemoryStateStore::new()), &root.join("source")).await?;
+    source.apply([put(1, "value-1", None)]).await?;
+    let published = source.build_snapshot().await?.meta;
+    for index in 2..=17 {
+        source
+            .apply([put(index, &format!("value-{index}"), Some(index - 1))])
+            .await?;
+        let current = source.get_current_snapshot().await?.unwrap();
+        assert_eq!(current.meta, published);
+    }
+    let mut reads = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let mut copy = source.clone();
+        reads.spawn(async move { copy.get_current_snapshot().await });
+    }
+    while let Some(read) = reads.join_next().await {
+        assert_eq!(read??.unwrap().meta, published);
+    }
+    let current = source.get_current_snapshot().await?.unwrap();
+    let (mut target, manager) =
+        machine(Box::new(MemoryStateStore::new()), &root.join("target")).await?;
+    target
+        .install_snapshot(&current.meta, current.snapshot)
+        .await?;
+    for index in 2..=17 {
+        target
+            .apply([put(index, &format!("value-{index}"), Some(index - 1))])
+            .await?;
+    }
+    assert_eq!(manager.get_meta_entry("key").await?.unwrap().revision, 17);
+    assert_eq!(
+        manager.get_meta_entry("key").await?.unwrap().value,
+        "value-17"
+    );
+    let refreshed = source.build_snapshot().await?.meta;
+    assert_ne!(refreshed.snapshot_id, published.snapshot_id);
+    source.apply([put(18, "value-18", Some(17))]).await?;
+    assert_eq!(
+        source.get_current_snapshot().await?.unwrap().meta,
+        refreshed
+    );
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn snapshot_reuse_rebuilds_to_restart_watermark_once_then_reuses() -> anyhow::Result<()> {
+    let root = unique_test_path("snapshot_reuse_restart");
+    let database = root.join("db");
+    let old;
+    {
+        let (mut source, _) = machine(
+            Box::new(rocks(&database, RocksDbSnapshotMode::BackupEngine)?),
+            &root.join("snapshots"),
+        )
+        .await?;
+        source.apply([put(1, "before", None)]).await?;
+        old = source.build_snapshot().await?.meta;
+        source.apply([put(2, "durable-tail", Some(1))]).await?;
+        assert_eq!(source.get_current_snapshot().await?.unwrap().meta, old);
+    }
+    {
+        let (mut source, _) = machine(
+            Box::new(rocks(&database, RocksDbSnapshotMode::BackupEngine)?),
+            &root.join("snapshots"),
+        )
+        .await?;
+        let recovered = source.get_current_snapshot().await?.unwrap();
+        assert_ne!(recovered.meta.snapshot_id, old.snapshot_id);
+        assert_eq!(recovered.meta.last_log_id.unwrap().index, 2);
+        let expected = recovered.meta.clone();
+        let (mut target, manager) = machine(
+            Box::new(rocks(
+                &root.join("target-db"),
+                RocksDbSnapshotMode::BackupEngine,
+            )?),
+            &root.join("target"),
+        )
+        .await?;
+        target
+            .install_snapshot(&recovered.meta, recovered.snapshot)
+            .await?;
+        assert_eq!(
+            manager.get_meta_entry("key").await?.unwrap().value,
+            "durable-tail"
+        );
+        source.apply([put(3, "new-tail", Some(2))]).await?;
+        for _ in 0..5 {
+            assert_eq!(source.get_current_snapshot().await?.unwrap().meta, expected);
+        }
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

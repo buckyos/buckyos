@@ -329,7 +329,7 @@ macro_rules! storage_test {
                     area: $area,
                     leader: $leader,
                 }),
-                false,
+                None,
             )
             .await
         }

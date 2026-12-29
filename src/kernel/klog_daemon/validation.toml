@@ -419,3 +419,14 @@ target = "cross_vm"
 case = "large_state::tests::*"
 assertions = "大状态日志全字段与 meta/CAS 历史拒绝遗漏、重复、错误版本；选主重试不掩盖不确定结果"
 loopback = false
+
+[[scenario]]
+id = "vm-large-state-100k"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+case = "large_state::snapshot_catchup_100k_and_meta_history"
+manual = true
+run_ignored = true
+loopback = true
+assertions = "10 万条全日志/meta/CAS 历史、purge 后真实快照追赶与复用计数、内存/临时预算及完整清理"

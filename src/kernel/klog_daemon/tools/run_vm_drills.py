@@ -74,7 +74,7 @@ def run(inventory_path, output, scenario="cross-vm-recovery"):
         return 2
     env = dict(os.environ, KLOG_VM_INVENTORY=str(inventory_path.resolve()), KLOG_VM_RUN_ID=run_id)
     command = [sys.executable, str(MODULE / "tools/run_validation.py"), "--scenario", scenario, "--timeout", "900", "--build-timeout", "120", "--output", str(output / "validation")]
-    if scenario == "vm-large-state-20k":
+    if scenario in ["vm-large-state-20k", "vm-large-state-100k"]:
         command.append("--keep-passed")
     try:
         executed = tracked_execute(command, REPO, env, output / "runner.log", 1050)

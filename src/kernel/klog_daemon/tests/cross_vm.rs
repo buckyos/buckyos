@@ -43,7 +43,7 @@ struct Lab {
     owned: Vec<u16>,
     network_faults: bool,
     storage_case: Option<storage::Case>,
-    large_state: bool,
+    large_state: Option<large_state::Scale>,
     samplers: BTreeMap<u16, tokio::sync::Mutex<Child>>,
     history: BTreeMap<u64, String>,
     sequence: u64,
@@ -421,8 +421,8 @@ impl Lab {
             )?;
             let mut parsed: toml::Value =
                 toml::from_str(&fs::read_to_string(&config).map_err(error)?).map_err(error)?;
-            if self.large_state {
-                large_state::configure(&mut parsed);
+            if let Some(scale) = self.large_state {
+                large_state::configure(&mut parsed, scale);
             }
             if let Some(case) = self.storage_case {
                 case.configure(&mut parsed);
@@ -460,7 +460,7 @@ impl Lab {
                 self.events
                     .push(json!({"phase":"storage-preflight","node":n,"proof":proof}));
             }
-            if self.large_state {
+            if self.large_state.is_some() {
                 for name in ["vm_network_fault.py", "vm_resource_probe.py"] {
                     let worker = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .join("tools")
@@ -468,10 +468,9 @@ impl Lab {
                     self.copy(n, &worker, &format!("{}/{name}", self.remote))
                         .await?;
                 }
-                let proof = self
-                    .resource_command(n, "preflight")
-                    .await
-                    .map_err(|e| format!("KLOG_TEST_NOT_RUN: 20k resource admission: {e}"))?;
+                let proof = self.resource_command(n, "preflight").await.map_err(|e| {
+                    format!("KLOG_TEST_NOT_RUN: large-state resource admission: {e}")
+                })?;
                 self.events
                     .push(json!({"phase":"large-state-admission","node":n,"evidence":proof}));
             }
@@ -692,7 +691,7 @@ impl Lab {
             errors.push(error);
         }
         for node in self.owned.clone() {
-            if self.large_state {
+            if self.large_state.is_some() {
                 let script = format!(
                     "if test -f {0}/resources.json; then python3 -c 'import json; assert json.load(open(\"{0}/resources.json\"))[\"status\"] in [\"complete\",\"failed\"], \"resource monitor still running; retain owner\"'; fi",
                     self.remote
@@ -767,7 +766,7 @@ impl Lab {
 async fn run_case(
     network_faults: bool,
     storage_case: Option<storage::Case>,
-    large_state: bool,
+    large_state: Option<large_state::Scale>,
 ) -> Result<(), String> {
     let path = std::env::var_os("KLOG_VM_INVENTORY")
         .ok_or("KLOG_TEST_NOT_RUN: set KLOG_VM_INVENTORY to three prepared dedicated guests")?;
@@ -823,7 +822,7 @@ async fn run_case(
         sequence: 0,
         events: Vec::new(),
     };
-    let result = if large_state {
+    let result = if large_state.is_some() {
         lab.run_large_state().await
     } else if let Some(case) = storage_case {
         lab.run_storage(case).await
@@ -844,11 +843,11 @@ async fn run_case(
 #[tokio::test]
 #[ignore = "requires three dedicated prepared VMs and KLOG_VM_INVENTORY"]
 async fn cross_vm_bootstrap_crash_reboot_partition_and_full_history() -> Result<(), String> {
-    run_case(false, None, false).await
+    run_case(false, None, None).await
 }
 
 #[tokio::test]
 #[ignore = "requires three dedicated prepared VMs and KLOG_VM_INVENTORY"]
 async fn cross_vm_asymmetric_netem_and_full_history() -> Result<(), String> {
-    run_case(true, None, false).await
+    run_case(true, None, None).await
 }

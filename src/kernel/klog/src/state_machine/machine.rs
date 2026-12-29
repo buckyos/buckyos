@@ -15,6 +15,7 @@ pub struct KLogStateMachine {
     snapshot_operation: std::sync::Arc<tokio::sync::Mutex<()>>,
     installation: std::sync::Arc<tokio::sync::RwLock<()>>,
     durable_state: tokio::sync::watch::Sender<Result<Option<KLogId>, String>>,
+    snapshot_recovery_floor: Option<KLogId>,
 }
 
 fn storage_error(context: &str, error: impl std::fmt::Display) -> StorageError<KNodeId> {
@@ -42,6 +43,7 @@ impl KLogStateMachine {
             snapshot_operation: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             installation: std::sync::Arc::new(tokio::sync::RwLock::new(())),
             durable_state: tokio::sync::watch::channel(Ok(applied)).0,
+            snapshot_recovery_floor: applied,
         })
     }
     fn record_durable_state(&self, result: Result<Option<KLogId>, String>) {
@@ -232,9 +234,10 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
                 .snapshot_manager
                 .load_snapshot_at_or_before(applied)
                 .await?
-                && snapshot.meta.last_log_id == applied
+                && snapshot.meta.last_log_id >= this.snapshot_recovery_floor
             {
                 let file = this.snapshot_manager.open_snapshot(&path).await?;
+                info!("Reusing current snapshot: id={}, last_log_id={:?}, applied={:?}, recovery_floor={:?}", snapshot.meta.snapshot_id, snapshot.meta.last_log_id, applied, this.snapshot_recovery_floor);
                 return Ok(Some(Snapshot {
                     meta: snapshot.meta,
                     snapshot: Box::new(file),

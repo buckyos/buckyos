@@ -1,7 +1,9 @@
 use super::*;
 use klog::capacity::{CAPACITY_PATH, KLogCapacityReport};
 use klog::error::KLogErrorCode;
-use klog::network::{KLogMetaDeleteRequest, KLogMetaPutRequest, KLogMetaQueryRequest};
+use klog::network::{
+    KLogMetaDeleteRequest, KLogMetaPutRequest, KLogMetaQueryRequest, KLogMetaQueryResponse,
+};
 use klog::rpc::{KLogClient, KLogClientError};
 use klog::{KLogEntry, KLogMetaEntry};
 use rand::{Rng, SeedableRng};
@@ -13,21 +15,54 @@ use std::sync::{Arc, Mutex};
 mod stats;
 use stats::LatencyHistogram;
 
-const ENTRIES: u64 = 20_000;
 const META_KEYS: u64 = 1_000;
 const SNAPSHOT_INTERVAL: u64 = 5_000;
-const SNAPSHOT_BYTES: u64 = 128 * 1024 * 1024;
-const TEMPORARY_BYTES: u64 = 512 * 1024 * 1024;
+#[derive(Clone, Copy)]
+pub(super) enum Scale {
+    TwentyK,
+    HundredK,
+}
+impl Scale {
+    fn entries(self) -> u64 {
+        match self {
+            Self::TwentyK => 20_000,
+            Self::HundredK => 100_000,
+        }
+    }
+    fn concurrent_entries(self) -> u64 {
+        match self {
+            Self::TwentyK => 3_968,
+            Self::HundredK => 32_768,
+        }
+    }
+    fn snapshot_bytes(self) -> u64 {
+        (match self {
+            Self::TwentyK => 128,
+            Self::HundredK => 256,
+        }) * 1024
+            * 1024
+    }
+    fn temporary_bytes(self) -> u64 {
+        (match self {
+            Self::TwentyK => 512,
+            Self::HundredK => 1024,
+        }) * 1024
+            * 1024
+    }
+}
 type Journal = Arc<Mutex<fs::File>>;
 
-pub(super) fn configure(config: &mut toml::Value) {
+pub(super) fn configure(config: &mut toml::Value, scale: Scale) {
     config["storage"].as_table_mut().unwrap().insert(
         "snapshots".into(),
         toml::Value::Table(toml::map::Map::from_iter([
-            ("max_snapshot_bytes".into(), (SNAPSHOT_BYTES as i64).into()),
+            (
+                "max_snapshot_bytes".into(),
+                (scale.snapshot_bytes() as i64).into(),
+            ),
             (
                 "max_temporary_bytes".into(),
-                (TEMPORARY_BYTES as i64).into(),
+                (scale.temporary_bytes() as i64).into(),
             ),
         ])),
     );
@@ -177,6 +212,116 @@ async fn retry_meta<
     unreachable!()
 }
 
+fn uncertain_meta(error: &KLogClientError) -> bool {
+    error.retryable
+        && matches!(
+            error.error_code,
+            KLogErrorCode::Timeout | KLogErrorCode::Unavailable
+        )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Confirmation {
+    Unchanged,
+    Applied,
+    OtherWinner,
+}
+
+struct MetaTransition<'a> {
+    key: &'a str,
+    before: Option<(&'a str, u64)>,
+    after: Option<(&'a str, u64)>,
+    revision: u64,
+}
+
+impl MetaTransition<'_> {
+    fn confirm(&self, observed: &KLogMetaQueryResponse) -> Result<Confirmation, String> {
+        if observed.next_cursor.is_some()
+            || observed.items.len() > 1
+            || observed.items.iter().any(|m| m.key != self.key)
+        {
+            return Err("CAS confirmation returned an unexpected key or page".into());
+        }
+        let value = observed
+            .items
+            .first()
+            .map(|m| (m.value.as_str(), m.revision));
+        if observed.revision == self.revision && value == self.before {
+            return Ok(Confirmation::Unchanged);
+        }
+        if observed.revision == self.revision + 1 {
+            if value == self.after {
+                return Ok(Confirmation::Applied);
+            }
+            if self.before.is_some()
+                && self.after.is_some()
+                && value.is_some_and(|(_, revision)| revision == observed.revision)
+            {
+                return Ok(Confirmation::OtherWinner);
+            }
+        }
+        Err("CAS confirmation found an unexpected value or global revision".into())
+    }
+}
+
+async fn confirmed_meta<
+    T: std::fmt::Debug,
+    F: std::future::Future<Output = Result<T, KLogClientError>>,
+>(
+    client: &KLogClient,
+    file: &Journal,
+    phase: &str,
+    transition: MetaTransition<'_>,
+    resolved: &AtomicU64,
+    mut call: impl FnMut() -> F,
+) -> Result<Result<Option<T>, KLogClientError>, String> {
+    timeout(Duration::from_secs(30), async {
+        let mut uncertain = false;
+        for attempt in 0..128 {
+            let response = call().await;
+            journal(file, json!({"event":"meta-attempt","phase":phase,"attempt":attempt,"response":format!("{response:?}")}))?;
+            let mut failure = match response {
+                Ok(reply) => return Ok(Ok(Some(reply))),
+                Err(e) => e,
+            };
+            uncertain |= uncertain_meta(&failure);
+            if uncertain_meta(&failure) || (uncertain && failure.error_code == KLogErrorCode::VersionConflict) {
+                let observed = loop {
+                    let read = client.query_meta(KLogMetaQueryRequest {
+                        key: Some(transition.key.into()), strong_read: Some(true), ..Default::default()
+                    }).await;
+                    journal(file, json!({"event":"meta-confirm-read","phase":phase,"key":transition.key,"response":format!("{read:?}")}))?;
+                    match read {
+                        Ok(value) => break value,
+                        Err(e) if retry_meta_error(&e) || uncertain_meta(&e) => sleep(Duration::from_millis(250)).await,
+                        Err(e) => return Err(error(e)),
+                    }
+                };
+                let confirmation = transition.confirm(&observed)?;
+                journal(file, json!({"event":"meta-confirmed","phase":phase,"key":transition.key,"outcome":format!("{confirmation:?}"),"observed":observed}))?;
+                match confirmation {
+                    Confirmation::Applied => {
+                        resolved.fetch_add(1, Ordering::Relaxed);
+                        return Ok(Ok(None));
+                    }
+                    Confirmation::OtherWinner => {
+                        resolved.fetch_add(1, Ordering::Relaxed);
+                        failure.error_code = KLogErrorCode::VersionConflict;
+                        failure.retryable = false;
+                        failure.message = "CAS loser confirmed by linearizable value/revision read".into();
+                        return Ok(Err(failure));
+                    }
+                    Confirmation::Unchanged => {}
+                }
+            } else if !retry_meta_error(&failure) {
+                return Ok(Err(failure));
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+        Err("CAS confirmation retry budget exhausted".into())
+    }).await.map_err(|_| "CAS confirmation deadline expired with an unconfirmed outcome".to_string())?
+}
+
 async fn seed_meta(client: &KLogClient, ledger: &mut Ledger, file: &Journal) -> Result<(), String> {
     for index in 0..META_KEYS {
         let req = KLogMetaPutRequest {
@@ -212,6 +357,7 @@ async fn meta_history(
 ) -> Result<Value, String> {
     let mut latencies = LatencyHistogram::default();
     let mut intervals = Vec::new();
+    let resolved = AtomicU64::new(0);
     for index in range {
         let key = format!("vm-meta/{index:05}");
         let old = ledger.meta.get(&key).ok_or("CAS key missing")?.clone();
@@ -230,8 +376,32 @@ async fn meta_history(
         )?;
         let start = origin.elapsed().as_micros() as u64;
         let (a, b) = tokio::join!(
-            retry_meta(file, phase, || clients[0].put_meta(left.clone())),
-            retry_meta(file, phase, || clients[1].put_meta(right.clone()))
+            confirmed_meta(
+                &clients[0],
+                file,
+                phase,
+                MetaTransition {
+                    key: &key,
+                    before: Some((&old.0, old.1)),
+                    after: Some((&left.value, ledger.revision + 1)),
+                    revision: ledger.revision,
+                },
+                &resolved,
+                || clients[0].put_meta(left.clone())
+            ),
+            confirmed_meta(
+                &clients[1],
+                file,
+                phase,
+                MetaTransition {
+                    key: &key,
+                    before: Some((&old.0, old.1)),
+                    after: Some((&right.value, ledger.revision + 1)),
+                    revision: ledger.revision,
+                },
+                &resolved,
+                || clients[1].put_meta(right.clone())
+            )
         );
         let (a, b) = (a?, b?);
         let end = origin.elapsed().as_micros() as u64;
@@ -257,7 +427,10 @@ async fn meta_history(
             }
         };
         ledger.revision += 1;
-        if reply.key != key || reply.revision != ledger.revision {
+        if reply
+            .as_ref()
+            .is_some_and(|reply| reply.key != key || reply.revision != ledger.revision)
+        {
             return Err("CAS revision did not advance exactly once".into());
         }
         ledger.conflicts += 1;
@@ -281,25 +454,38 @@ async fn meta_history(
         ledger.conflicts += 1;
         let deletion = KLogMetaDeleteRequest {
             key: key.clone(),
-            expected_revision: Some(reply.revision),
+            expected_revision: Some(ledger.revision),
         };
         journal(
             file,
             json!({"event":"meta-intent","phase":phase,"operation":"delete","request":deletion}),
         )?;
-        let deleted = retry_meta(file, phase, || clients[0].delete_meta(deletion.clone()))
-            .await?
-            .map_err(error)?;
+        let deleted = confirmed_meta(
+            &clients[0],
+            file,
+            phase,
+            MetaTransition {
+                key: &key,
+                before: Some((&winner, ledger.revision)),
+                after: None,
+                revision: ledger.revision,
+            },
+            &resolved,
+            || clients[0].delete_meta(deletion.clone()),
+        )
+        .await?
+        .map_err(error)?;
         journal(
             file,
-            json!({"event":"meta-delete-ack","phase":phase,"response":deleted}),
+            json!({"event":"meta-delete-result","phase":phase,"confirmed_by_read":deleted.is_none(),"response":deleted}),
         )?;
-        if !deleted.existed
-            || deleted
-                .prev_meta
-                .as_ref()
-                .is_none_or(|m| m.value != winner || m.revision != reply.revision)
-        {
+        if deleted.as_ref().is_some_and(|deleted| {
+            !deleted.existed
+                || deleted
+                    .prev_meta
+                    .as_ref()
+                    .is_none_or(|m| m.value != winner || m.revision != ledger.revision)
+        }) {
             return Err("CAS delete returned wrong predecessor".into());
         }
         ledger.revision += 1;
@@ -312,20 +498,35 @@ async fn meta_history(
             file,
             json!({"event":"meta-intent","phase":phase,"operation":"recreate","request":recreated}),
         )?;
-        let created = retry_meta(file, phase, || clients[1].put_meta(recreated.clone()))
-            .await?
-            .map_err(error)?;
+        let created = confirmed_meta(
+            &clients[1],
+            file,
+            phase,
+            MetaTransition {
+                key: &key,
+                before: None,
+                after: Some((&recreated.value, ledger.revision + 1)),
+                revision: ledger.revision,
+            },
+            &resolved,
+            || clients[1].put_meta(recreated.clone()),
+        )
+        .await?
+        .map_err(error)?;
         journal(
             file,
-            json!({"event":"meta-ack","phase":phase,"response":created}),
+            json!({"event":"meta-result","phase":phase,"confirmed_by_read":created.is_none(),"response":created}),
         )?;
         ledger.revision += 1;
-        if created.revision != ledger.revision {
+        if created
+            .as_ref()
+            .is_some_and(|created| created.key != key || created.revision != ledger.revision)
+        {
             return Err("delete/recreate lost global revision".into());
         }
         ledger
             .meta
-            .insert(key.clone(), (recreated.value, created.revision));
+            .insert(key.clone(), (recreated.value.clone(), ledger.revision));
         let stale = KLogMetaPutRequest {
             key: key.clone(),
             value: "must-not-appear".into(),
@@ -348,20 +549,39 @@ async fn meta_history(
         if index % 4 == 0 {
             let deletion = KLogMetaDeleteRequest {
                 key: key.clone(),
-                expected_revision: Some(created.revision),
+                expected_revision: Some(ledger.revision),
             };
             journal(
                 file,
                 json!({"event":"meta-intent","phase":phase,"operation":"final-delete","request":deletion}),
             )?;
-            let response = retry_meta(file, phase, || clients[1].delete_meta(deletion.clone()))
-                .await?
-                .map_err(error)?;
+            let response = confirmed_meta(
+                &clients[1],
+                file,
+                phase,
+                MetaTransition {
+                    key: &key,
+                    before: Some((&recreated.value, ledger.revision)),
+                    after: None,
+                    revision: ledger.revision,
+                },
+                &resolved,
+                || clients[1].delete_meta(deletion.clone()),
+            )
+            .await?
+            .map_err(error)?;
             journal(
                 file,
-                json!({"event":"meta-delete-ack","phase":phase,"response":response}),
+                json!({"event":"meta-delete-result","phase":phase,"confirmed_by_read":response.is_none(),"response":response}),
             )?;
-            if !response.existed {
+            if response.as_ref().is_some_and(|response| {
+                !response.existed
+                    || response.key != key
+                    || response
+                        .prev_meta
+                        .as_ref()
+                        .is_none_or(|m| m.value != recreated.value || m.revision != ledger.revision)
+            }) {
                 return Err("final CAS delete did not remove the key".into());
             }
             ledger.revision += 1;
@@ -370,7 +590,7 @@ async fn meta_history(
         sleep(Duration::from_millis(10)).await;
     }
     Ok(
-        json!({"race_latency":latencies.summary(),"intervals_us":intervals,"revision":ledger.revision,"conflicts":ledger.conflicts}),
+        json!({"race_latency":latencies.summary(),"intervals_us":intervals,"confirmed_after_unknown":resolved.load(Ordering::Relaxed),"revision":ledger.revision,"conflicts":ledger.conflicts}),
     )
 }
 
@@ -433,7 +653,7 @@ async fn workload(
                 }
                 load.acknowledged.push((accepted.ok_or("append retry budget exhausted")?,seq));
                 if seq % 2000 == 0 { println!("VM large workload: {phase}, sequence={seq}"); }
-                if began.elapsed() > Duration::from_secs(240) { return Err("workload time budget exhausted".into()); }
+                if began.elapsed() > Duration::from_secs(if phase == "offline_write" && last > 20_000 {700} else {240}) { return Err("workload time budget exhausted".into()); }
                 sleep(Duration::from_millis(if phase == "catchup" || phase == "pre_catchup" {20} else {10})).await;
             }
             Ok::<_,String>(load)
@@ -463,8 +683,11 @@ impl Lab {
     fn resource_script(&self, node: u16, action: &str) -> String {
         let guest = &self.inventory.nodes[(node - 1) as usize];
         format!(
-            "python3 {0}/vm_resource_probe.py {action} --run {0} --node {node} --vmid {1} --data-uuid {2}",
-            self.remote, guest.vmid, guest.data_uuid
+            "python3 {0}/vm_resource_probe.py {action} --run {0} --node {node} --vmid {1} --data-uuid {2} --entries {3}",
+            self.remote,
+            guest.vmid,
+            guest.data_uuid,
+            self.large_state.unwrap().entries()
         )
     }
 
@@ -663,9 +886,9 @@ impl Lab {
             for node in 1..=3 {
                 let capacity = self.capacity_report(node).await?;
                 let budget = capacity.snapshots.ok_or("missing temporary space budget")?;
-                if budget.limits.max_temporary_bytes != TEMPORARY_BYTES
-                    || budget.reserved_bytes > TEMPORARY_BYTES
-                    || budget.peak_reserved_bytes > TEMPORARY_BYTES
+                if budget.limits.max_temporary_bytes != self.large_state.unwrap().temporary_bytes()
+                    || budget.reserved_bytes > self.large_state.unwrap().temporary_bytes()
+                    || budget.peak_reserved_bytes > self.large_state.unwrap().temporary_bytes()
                 {
                     return Err("snapshot budget invalid/exceeded".into());
                 }
@@ -694,7 +917,7 @@ impl Lab {
             }
             if Instant::now() > deadline {
                 return Err(format!(
-                    "20k snapshot catch-up did not reach fixed goal {goal}: {state:?}"
+                    "large snapshot catch-up did not reach fixed goal {goal}: {state:?}"
                 ));
             }
             sleep(Duration::from_millis(200)).await;
@@ -801,6 +1024,7 @@ impl Lab {
     }
 
     pub(super) async fn run_large_state(&mut self) -> Result<(), String> {
+        let entries = self.large_state.unwrap().entries();
         self.prepare().await?;
         self.start_resource_monitors().await?;
         let origin = Instant::now();
@@ -852,12 +1076,12 @@ impl Lab {
         let before = self.health_report(victim).await?;
         self.storage_partition(victim, true).await?;
         self.resource_phase("offline_write").await?;
-        println!("VM large phase: offline follower {victim}, seeding {ENTRIES} logs");
+        println!("VM large phase: offline follower {victim}, seeding {entries} logs");
         let seed = self
             .guarded(workload(
                 self.large_clients(leader),
                 self.remote.clone(),
-                129..=ENTRIES,
+                129..=entries,
                 None,
                 file.clone(),
                 "offline_write",
@@ -934,7 +1158,7 @@ impl Lab {
             .guarded(workload(
                 self.large_clients(leader),
                 self.remote.clone(),
-                (ENTRIES + 1)..=(ENTRIES + 128),
+                (entries + 1)..=(entries + 128),
                 None,
                 file.clone(),
                 "pre_catchup",
@@ -959,7 +1183,8 @@ impl Lab {
                     workload(
                         self.large_clients(leader),
                         self.remote.clone(),
-                        (ENTRIES + 129)..=(ENTRIES + 4096),
+                        (entries + 129)
+                            ..=(entries + 128 + self.large_state.unwrap().concurrent_entries()),
                         Some(done.clone()),
                         file.clone(),
                         "catchup",
@@ -1044,15 +1269,20 @@ impl Lab {
         let drained_at = origin.elapsed().as_micros() as u64;
         self.resource_phase("verification").await?;
         self.verify_large(&ledger).await?;
+        let dedup_sequence = if entries == 20_000 {
+            1
+        } else {
+            entries - 2 * SNAPSHOT_INTERVAL
+        };
         let first = *ledger
             .logs
             .iter()
-            .find(|(_, seq)| **seq == 1)
-            .ok_or("first log missing")?
+            .find(|(_, seq)| **seq == dedup_sequence)
+            .ok_or("dedup anchor missing")?
             .0;
         if self
             .client(victim)
-            .append_log(request(&self.remote, 1))
+            .append_log(request(&self.remote, dedup_sequence))
             .await
             .map_err(error)?
             .id
@@ -1075,8 +1305,8 @@ impl Lab {
                 .snapshots
                 .ok_or("missing final snapshot budget")?;
             if budget.peak_reserved_bytes == 0
-                || budget.peak_reserved_bytes > TEMPORARY_BYTES
-                || budget.reserved_bytes > TEMPORARY_BYTES
+                || budget.peak_reserved_bytes > self.large_state.unwrap().temporary_bytes()
+                || budget.reserved_bytes > self.large_state.unwrap().temporary_bytes()
             {
                 return Err("invalid final snapshot reservation peak".into());
             }
@@ -1120,7 +1350,25 @@ impl Lab {
         for (&id, &seq) in &ledger.logs {
             self.history.insert(id, payload(seq));
         }
-        let report = json!({"schema_version":1,"status":"passed","base_entries":ENTRIES,"payload_bytes":1024,"meta_seed_keys":META_KEYS,"verified_logs":ledger.logs.len(),"verified_meta_keys":ledger.meta.len(),"meta_revision":ledger.revision,"expected_cas_conflicts":ledger.conflicts,"victim":victim,"minimum_snapshot_index":minimum_snapshot,"snapshot_interval":SNAPSHOT_INTERVAL,"generation_before":generation_before,"generation_after":generation_after,"before":before,"leader_before":leader_before,"catchup":catchup,"drained_at_us":drained_at,"parallel_write_attempts_overlapping_recovery":overlap,"parallel_cas_races_overlapping_recovery":meta_overlap,"seed_latency":seed.latency.summary(),"pre_catchup_latency":comparison.latency.summary(),"concurrent_latency":concurrent.latency.summary(),"recovery_overlap_latency":recovery_latency.summary(),"recovery_overlap_failure_latency":recovery_failures.summary(),"concurrent_failure_latency":concurrent.failures.summary(),"concurrent_errors":concurrent.errors,"seed_errors":seed.errors,"meta_history":[offline_meta,concurrent_meta,recovered_meta],"snapshot_budgets":budgets,"sampling":"guest 100ms filesystem/RSS samples are lower bounds; VmHWM and reservation peaks are process lifetime values; recovery latency includes tunnel restore and polling; no production SLO"});
+        let mut snapshot_activity = Vec::new();
+        for node in 1..=3 {
+            let log = self
+                .ssh(node, &format!("cat {}/daemon.log", self.remote))
+                .await?;
+            let rebuilt = log
+                .matches("Rebuilding current snapshot from applied state")
+                .count();
+            let reused = log.matches("Reusing current snapshot:").count();
+            let built = log.matches("Built consistent state snapshot:").count();
+            let installed = log.matches("Installed state snapshot:").count();
+            if rebuilt > 1 || (node == leader && reused == 0) {
+                return Err(format!(
+                    "unexpected snapshot rebuild/reuse activity on node {node}: rebuild={rebuilt}, reuse={reused}"
+                ));
+            }
+            snapshot_activity.push(json!({"node":node,"rebuilt_on_demand":rebuilt,"reused":reused,"built_total":built,"installed_total":installed}));
+        }
+        let report = json!({"schema_version":1,"status":"passed","base_entries":entries,"concurrent_entry_budget":self.large_state.unwrap().concurrent_entries(),"dedup_sequence":dedup_sequence,"snapshot_activity":snapshot_activity,"payload_bytes":1024,"meta_seed_keys":META_KEYS,"verified_logs":ledger.logs.len(),"verified_meta_keys":ledger.meta.len(),"meta_revision":ledger.revision,"expected_cas_conflicts":ledger.conflicts,"victim":victim,"minimum_snapshot_index":minimum_snapshot,"snapshot_interval":SNAPSHOT_INTERVAL,"generation_before":generation_before,"generation_after":generation_after,"before":before,"leader_before":leader_before,"catchup":catchup,"drained_at_us":drained_at,"parallel_write_attempts_overlapping_recovery":overlap,"parallel_cas_races_overlapping_recovery":meta_overlap,"seed_latency":seed.latency.summary(),"pre_catchup_latency":comparison.latency.summary(),"concurrent_latency":concurrent.latency.summary(),"recovery_overlap_latency":recovery_latency.summary(),"recovery_overlap_failure_latency":recovery_failures.summary(),"concurrent_failure_latency":concurrent.failures.summary(),"concurrent_errors":concurrent.errors,"seed_errors":seed.errors,"meta_history":[offline_meta,concurrent_meta,recovered_meta],"snapshot_budgets":budgets,"sampling":"guest 100ms filesystem/RSS samples are lower bounds; VmHWM and reservation peaks are process lifetime values; recovery latency includes tunnel restore and polling; no production SLO"});
         fs::write(
             self.local.join("large-state.json"),
             serde_json::to_vec_pretty(&report).map_err(error)?,
@@ -1141,12 +1389,98 @@ impl Lab {
 #[tokio::test]
 #[ignore = "requires three dedicated VMs with 20k resource admission"]
 async fn snapshot_catchup_20k_and_meta_history() -> Result<(), String> {
-    run_case(false, None, true).await
+    run_case(false, None, Some(Scale::TwentyK)).await
+}
+
+#[tokio::test]
+#[ignore = "requires three dedicated VMs with 100k resource admission"]
+async fn snapshot_catchup_100k_and_meta_history() -> Result<(), String> {
+    run_case(false, None, Some(Scale::HundredK)).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cas_confirmation_requires_exact_value_and_single_global_revision_change() {
+        let transition = MetaTransition {
+            key: "key",
+            before: Some(("old", 4)),
+            after: Some(("left", 11)),
+            revision: 10,
+        };
+        let response = |value: Option<(&str, u64)>, revision| KLogMetaQueryResponse {
+            next_cursor: None,
+            revision,
+            items: value
+                .into_iter()
+                .map(|(value, revision)| KLogMetaEntry {
+                    key: "key".into(),
+                    value: value.into(),
+                    revision,
+                    updated_at: 1,
+                    updated_by: 1,
+                })
+                .collect(),
+        };
+        assert_eq!(
+            transition.confirm(&response(Some(("old", 4)), 10)).unwrap(),
+            Confirmation::Unchanged
+        );
+        assert_eq!(
+            transition
+                .confirm(&response(Some(("left", 11)), 11))
+                .unwrap(),
+            Confirmation::Applied
+        );
+        assert_eq!(
+            transition
+                .confirm(&response(Some(("right", 11)), 11))
+                .unwrap(),
+            Confirmation::OtherWinner
+        );
+        for bad in [
+            response(Some(("left", 10)), 11),
+            response(Some(("left", 11)), 12),
+            response(None, 11),
+            response(Some(("wrong", 4)), 10),
+        ] {
+            assert!(transition.confirm(&bad).is_err());
+        }
+        let mut wrong_key = response(Some(("left", 11)), 11);
+        wrong_key.items[0].key = "different".into();
+        assert!(transition.confirm(&wrong_key).is_err());
+        let mut duplicate = response(Some(("left", 11)), 11);
+        duplicate.items.push(duplicate.items[0].clone());
+        assert!(transition.confirm(&duplicate).is_err());
+        let mut partial = response(Some(("left", 11)), 11);
+        partial.next_cursor = Some("cursor".into());
+        assert!(transition.confirm(&partial).is_err());
+        let deletion = MetaTransition {
+            after: None,
+            ..transition
+        };
+        assert_eq!(
+            deletion.confirm(&response(None, 11)).unwrap(),
+            Confirmation::Applied
+        );
+        assert!(deletion.confirm(&response(None, 10)).is_err());
+        let creation = MetaTransition {
+            before: None,
+            after: Some(("new", 11)),
+            ..transition
+        };
+        assert_eq!(
+            creation.confirm(&response(Some(("new", 11)), 11)).unwrap(),
+            Confirmation::Applied
+        );
+        assert!(
+            creation
+                .confirm(&response(Some(("other", 11)), 11))
+                .is_err()
+        );
+    }
 
     #[test]
     fn meta_retry_does_not_hide_conflicts_unknown_outcomes_or_fatal_errors() {

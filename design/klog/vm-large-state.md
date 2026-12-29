@@ -2,19 +2,32 @@
 
 ## 当前范围
 
-`vm-large-state-20k` 是显式选择的 manual/ignored 场景，复用三个专用 VM 的身份、认证隧道、归属锁、失败留证与清理入口。只验证独立 klog daemon，不涉及完整 BuckyOS/多 OOD 接入。现有 VM 共用 PVE/底层存储，不能代表独立物理故障域。
+`vm-large-state-20k` 与 `vm-large-state-100k` 是显式选择的 manual/ignored 场景，复用三个专用 VM 的身份、认证隧道、归属锁、失败留证与清理入口。只验证独立 klog daemon，不涉及完整 BuckyOS/多 OOD 接入。现有 VM 共用 PVE/底层存储，不能代表独立物理故障域。
 
 ```bash
 CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.py --inventory src/target/klog-lab/lab-104-106/inventory.json --scenario vm-large-state-20k
 ```
 
-先准备与当前构建摘要一致的 daemon，并按[故障演练](fault-drills.md)安排专用客体更新维护窗口。调用方以普通用户运行；peer service 的启停通过既有 sudo，采样器与 daemon 使用普通用户。不安装依赖、不扩大 VM 配置、不清理历史现场。入口为这一场景保留成功的完整本地 state 目录，包含临时凭据，不能公开上传。
+10 万档将上述 `--scenario` 改为 `vm-large-state-100k`，不会从 2 万档自动晋级。
+
+先准备与当前构建摘要一致的 daemon，并按[故障演练](fault-drills.md)安排专用客体更新维护窗口。调用方以普通用户运行；peer service 的启停通过既有 sudo，采样器与 daemon 使用普通用户。不安装依赖、不扩大 VM 配置、不清理历史现场。入口为两个场景保留成功的完整本地 state 目录，包含临时凭据，不能公开上传。
 
 ## 资源准入与边界
 
-每台开始前要求至少 1 GiB MemAvailable、3 GiB 数据卷可用空间。准入记录拆分为 512 MiB live DB/WAL、512 MiB 快照临时预算、512 MiB 现场文件余量与 1.5 GiB 安全余量；它是当前 2 万档的保守实验准入，不是存储增长预测。
+每台开始前要求至少 1 GiB MemAvailable，并按显式规模检查数据卷余量。未知规模拒绝执行。准入为保守实验预算，不是存储增长预测。
 
-快照配置为单份 128 MiB、共享临时额度 512 MiB，网络使用产品默认 3 MiB 原始分块（二进制帧受 8 MiB body 限制）。Raft 每 5000 条已应用日志触发快照、保留 1 条已在快照内的日志、purge batch 1；心跳 250 ms、选主 1000–2000 ms、安装超时 30 秒。它们是本场景固定配置，不代表产品默认配置。业务请求/查询预算和默认认证容量保持不变。
+| 配置 | 2 万条 | 10 万条 |
+| --- | --- | --- |
+| 最少数据卷可用 | 3 GiB | 4 GiB |
+| live DB/WAL 余量 | 512 MiB | 1 GiB |
+| 单份快照上限 | 128 MiB | 256 MiB |
+| 共享快照临时预算 | 512 MiB | 1 GiB |
+| 现场文件余量 | 512 MiB | 512 MiB |
+| 安全余量 | 1.5 GiB | 1.5 GiB |
+| 离线阶段造数时限 | 240 秒 | 700 秒 |
+| 恢复并发阶段最多追加 | 3968 条 | 32768 条 |
+
+两档均使用产品默认 3 MiB 原始网络分块（二进制帧受 8 MiB body 限制）。Raft 每 5000 条已应用日志触发快照、保留 1 条已在快照内的日志、purge batch 1；心跳 250 ms、选主 1000–2000 ms、安装超时 30 秒。它们是本场景固定配置，不代表产品默认配置。业务请求/查询预算和默认认证容量保持不变。
 
 `vm_resource_probe.py` 在 guest 上每 100 ms 读取实际 daemon PID 的 VmRSS/VmHWM、系统 MemAvailable、整个数据卷余量和本轮数据目录。记录 PID start ticks/boot ID，PID 重用、缺失采样字段、未知 phase 或读取错误均失败。RSS 超过 1.5 GiB、MemAvailable 低于 256 MiB、卷余量低于 1 GiB 时失败；控制端检查采样进程是否提前退出，停止负载并进入清理。采样器最多运行 900 秒，归属变化时退出；这是实验停止条件，非内核内存/磁盘硬配额。
 
@@ -25,21 +38,23 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 ## 工作负载和判定
 
 1. 初始写 128 条日志、1000 个 meta 键，在所有副本完成逐页核对。日志消息恰为 1024 字节，由固定种子生成非重复可打印内容；JSON 传输和字段开销不包含在 1 KiB 内。meta 初始值也是 1 KiB。
-2. 切断选定 Follower 的四条入向/出向 peer 隧道，保留管理通路和进程。健康多数派继续写满 20000 条日志，并执行第一组 32 个键的 CAS 历史。必须看到 Leader 的 snapshot index 不落后造数完成后的实际 Raft applied 超过一个 5000 条间隔、purge 已超过 Follower 原 applied，且 Follower applied 未移动。
+2. 切断选定 Follower 的四条入向/出向 peer 隧道，保留管理通路和进程。健康多数派继续写满所选的 20000 或 100000 条日志，并执行第一组 32 个键的 CAS 历史。必须看到 Leader 的 snapshot index 不落后造数完成后的实际 Raft applied 超过一个 5000 条间隔、purge 已超过 Follower 原 applied，且 Follower applied 未移动。
 3. 写 128 条恢复前对照日志；与恢复并发阶段均为 4 个客户端，每次调用结束后等待 20 ms。批量造数每次等待 10 ms；发送率受 RPC 时长影响，不是固定吞吐。使用现有固定桶延迟直方图，统计成功和失败；原始请求/结果另外落盘，规模及重试次数有上限。
-4. 恢复隧道，同时持续业务日志写入与第二组 32 个键的 CAS 竞争。日志至少持续 3 秒且覆盖追赶观察窗口；追加最多 3968 条、追赶最多 120 秒、单请求最多 128 次且总重试窗口 30 秒。可重试错误只放行 Timeout/Unavailable/NotLeader/LeaderUnavailable/Overloaded，用原 request ID/内容重试；其他错误或预算耗尽直接失败。meta 只对可重试的 LeaderUnavailable/NotLeader/Overloaded 保持原 expected_revision/内容重试，最多 128 次、间隔 250 ms、总重试窗口 30 秒；逐次结果保留。Timeout/Unavailable 等结果不明直接失败；不把重试后的 VersionConflict 合成为成功，丢失确认时保守留证失败。
+4. 恢复隧道，同时持续业务日志写入与第二组 32 个键的 CAS 竞争。日志至少持续 3 秒且覆盖追赶观察窗口；追加上限分别为 3968 / 32768 条、追赶最多 120 秒、单请求最多 128 次且总重试窗口 30 秒。可重试错误只放行 Timeout/Unavailable/NotLeader/LeaderUnavailable/Overloaded，用原 request ID/内容重试；其他错误或预算耗尽直接失败。meta 保留原 expected_revision/内容，可重试的 LeaderUnavailable/NotLeader/Overloaded 有界重试。可能提交的 put/delete 遇到 Timeout/Unavailable 时，先以 strong_read 查询该键及全局 revision：只有完整前态且全局版本未变才重试；精确后态且版本仅前进一次才确认提交；并发竞争中读到另一候选值时确认落败。重试后的 VersionConflict 只有此前存在未知结果才进入读回确认，不直接合成为成功。读回发现额外变更、错误键/版本或不完整页面立即失败；最多 128 次、间隔 250 ms，含读回的整体窗口 30 秒。原始超时、读回内容和确认方式分别留证，报告单列读回确认次数；应当被拒绝的 stale/ABA 操作仍要求收到明确 VersionConflict。
 5. Follower 必须安装新的大快照（snapshot index 满足同一实际水位下界，并验证 CURRENT_STATE generation 切换），并达到恢复前固定 applied 水位且 ready。恢复时间从开始恢复隧道计量，另记录全部隧道命令返回到观察到追平的时间；包含控制命令/轮询成本，不是内部 install 的纯 CPU/IO 时长。必须有业务写入和 CAS 请求的调用区间与该窗口相交。报告恢复前、整个并发阶段及与追赶窗口重叠部分的延迟，成功/失败分开。
-6. 通过恢复后的节点执行第三组 CAS 历史，等待全部副本到达最终固定水位。逐页核对每一条已确认日志的 ID、消息、时间戳、node_id、request_id、level、source 和 attrs；拒绝缺失、额外、重复或倒序项。meta 使用稳定 revision 游标分页，逐 key/value/revision 对照历史模型，并在副本间比较全部字段。旧游标必须返回 CursorStale；重试原首条日志必须返回原 ID；身份文件保持不变。
+6. 通过恢复后的节点执行第三组 CAS 历史，等待全部副本到达最终固定水位。逐页核对每一条已确认日志的 ID、消息、时间戳、node_id、request_id、level、source 和 attrs；拒绝缺失、额外、重复或倒序项。meta 使用稳定 revision 游标分页，逐 key/value/revision 对照历史模型，并在副本间比较全部字段。旧游标必须返回 CursorStale；幂等重试必须返回原 ID；身份文件保持不变。2 万档重试首条，10 万档重试第 90000 条，使验证锚点仍位于产品默认 5 分钟去重窗口内；不扩大 TTL，也不声称窗口外永久去重。
 
-每组 CAS 历史对 32 个独立键执行同 revision 的两个并发 put，必须恰有一个成功、一个不可重试的 VersionConflict；旧版本 delete 被拒绝，正确版本 delete 返回原值，按 expected=0 重建后拒绝旧版本 ABA 更新，每四个键最终保留一次删除。全局 revision 必须按成功变更逐次递增，失败不得消费版本。三组共 96 次竞争、288 次预期冲突，最终 976 个键、revision 1312；实际报告为准，任一不符合即失败。这是有明确期望的有限历史，不是通用线性一致性检查器。
+每组 CAS 历史对 32 个独立键执行同 revision 的两个并发 put，必须恰有一个提交、一个 VersionConflict（包含严格读回确认的落败）；旧版本 delete 被拒绝，正确版本 delete 返回原值，按 expected=0 重建后拒绝旧版本 ABA 更新，每四个键最终保留一次删除。全局 revision 必须按已确认变更逐次递增，失败不得消费版本。三组共 96 次竞争、288 次预期冲突，最终 976 个键、revision 1312；实际报告为准，任一不符合即失败。读回确认只适用于这里可穷举的两个候选值、单个 meta 历史执行器和唯一下一版本；不能当作通用客户端重试机制。这是有明确期望的有限历史，不是通用线性一致性检查器。
 
 ## 结果与清理
 
 `large-history.daemon.log` 保存调用意图及结果，包含原 payload 和区间；`capacity-history.daemon.log` 保存预算采样；每个节点保存 `resources.json`、`resource-samples.jsonl`；`large-state.json` 汇总固定水位、追赶时间、延迟、历史计数和预算。统一入口记录源代码/二进制摘要和执行判定。采样失败或缺少任一 phase 的数据不能通过。
 
+每轮检查三个节点的快照日志：按需重建至多一次，原 Leader 的复用次数必须大于零；正常 snapshot policy 构建另列 `built_total`，实际安装完成另列 `installed_total`。10 万档中，若首份快照传输/安装期间新策略快照推进 purge，Follower 可能需要再次安装；不能把重复安装与获取时按需重建混为同一计数。报告缺少复用、反复按需重建、无追赶重叠业务或历史不一致均失败。
+
 正常和失败收尾都先要求采样器停止，再停止 daemon/peer 服务，释放 run owner。采样器无法确认停止时保留 owner，外层 finally 再尝试；历史数据与日志保留。资源监控使用本轮目录，不接管其他进程或旧 run。
 
-2 万条只是第一档实测。10 万/50 万、更多独立重复轮次、meta 的任意并发历史、快照安装中断、长跑和独立物理故障域仍需另行准入与验证；本场景不自动晋级，不据一次 P99 或采样峰值制定生产 SLO。
+2 万与 10 万档需分别记录重复轮次，失败轮次不能从结果中删除。50 万、meta 的任意并发历史、快照安装中断、长跑和独立物理故障域仍需另行准入与验证；本场景不自动晋级，不据少量 P99 或采样峰值制定生产 SLO。
 
 ## 对应实现
 
