@@ -136,6 +136,8 @@ export const en: Record<string, string> = {
   'aiworkspace.devicerun.binding.override': 'Use a different account or repository list for this device',
   'aiworkspace.devicerun.binding.noDevice': 'No devices available. Enable a device for this Agent in Settings → Agent Runtimes. Check that it allows aiws_job for workspace {{workspace}} and the selected repositories.',
   'aiworkspace.devicerun.binding.nodeHint': 'Check that the node allows aiws_job for workspace {{workspace}} and the selected repositories.',
+  'aiworkspace.devicerun.binding.nodeMissing': 'Node detected. Grant the selected Agent permission to run aiws_job for workspace {{workspace}} and the selected repositories, then refresh.',
+  'aiworkspace.devicerun.binding.nodeConflict': 'GitHub and development jobs on the same node need separate OS accounts and profile IDs (profile_id).',
   'aiworkspace.devicerun.binding.deviceDetails': 'View device IDs',
   'aiworkspace.devicerun.binding.conflict': 'Several devices match. Select one.',
   'aiworkspace.devicerun.binding.device': 'Execution device',
@@ -153,7 +155,7 @@ export const en: Record<string, string> = {
   'aiworkspace.devicerun.binding.optional': 'Device name and platform (optional)',
   'aiworkspace.devicerun.binding.name': 'Display name',
   'aiworkspace.devicerun.binding.os': 'Operating system',
-  'aiworkspace.devicerun.binding.isolated': 'I confirm that the standalone Agent daemon runs in an isolated environment with no access to credentials and AIWS_ISOLATED=1.',
+  'aiworkspace.devicerun.binding.isolated': 'I confirm that jobs run in an isolated environment with no access to credentials and that AIWS_ISOLATED=1 is set.',
   'aiworkspace.devicerun.binding.github': 'Check that this account is signed in to GitHub CLI on the device and that AIWS_ISOLATED=0 is set.',
 }
 
@@ -295,6 +297,8 @@ export const zh: Record<string, string> = {
   'aiworkspace.devicerun.binding.override': '单独设置此设备的账号和仓库',
   'aiworkspace.devicerun.binding.noDevice': '未找到可用设备。请在「设置 → Agent 运行环境」为此 Agent 启用设备，并确认设备已为工作区 {{workspace}} 和所选仓库开放 aiws_job。',
   'aiworkspace.devicerun.binding.nodeHint': '请确认节点已为工作区 {{workspace}} 和所选仓库开放 aiws_job。',
+  'aiworkspace.devicerun.binding.nodeMissing': '已识别此节点。请为执行 Agent 配置允许工作区 {{workspace}} 和所选仓库的 aiws_job 权限，然后刷新。',
+  'aiworkspace.devicerun.binding.nodeConflict': '同一节点上的 GitHub 和开发作业需要分别配置不同的执行账号和配置 ID（profile_id）。',
   'aiworkspace.devicerun.binding.deviceDetails': '查看设备标识',
   'aiworkspace.devicerun.binding.conflict': '有多个匹配的设备，请选择一个。',
   'aiworkspace.devicerun.binding.device': '执行设备',
@@ -312,6 +316,6 @@ export const zh: Record<string, string> = {
   'aiworkspace.devicerun.binding.optional': '设备名称和平台（可选）',
   'aiworkspace.devicerun.binding.name': '显示名称',
   'aiworkspace.devicerun.binding.os': '操作系统',
-  'aiworkspace.devicerun.binding.isolated': '我已确认独立 Agent daemon 运行在无法访问凭据的隔离环境中，且已设置 AIWS_ISOLATED=1。',
+  'aiworkspace.devicerun.binding.isolated': '我已确认作业在无法访问凭据的隔离环境中运行，且已设置 AIWS_ISOLATED=1。',
   'aiworkspace.devicerun.binding.github': '请确认该账号已在设备上登录 GitHub CLI，并设置了 AIWS_ISOLATED=0。',
 }

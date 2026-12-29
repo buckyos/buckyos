@@ -149,6 +149,76 @@ test('an assigned OOD supplies its runtime, node DID and Agent profile before re
   expect((await api.rpc(ALICE, 'macro.commands', { workspace_id })).grants).toEqual([])
 })
 
+test('one OOD can host GitHub and isolated development on separate profiles', async ({ page, api }) => {
+  const title = `vibe local OOD ${Date.now()}`
+  await create(page, title)
+  const { workspace_id } = await workspaceOf(api, title)
+  const did = await directory(page, api, workspace_id)
+  const { agents: [agent] } = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+  const owner = 'agent-' + createHash('sha256').update(did).digest('hex').slice(0, 12)
+  const node_did = 'did:dev:ood1'
+  const setProfiles = (ready: boolean) => page.evaluate(({ profiles }) => {
+    const key = 'buckyos.mock.control-panel.v1'
+    const state = JSON.parse(localStorage.getItem(key)!)
+    state.runtime_offers[0].aiws_profiles = profiles
+    localStorage.setItem(key, JSON.stringify(state))
+  }, { profiles: ready ? [
+    { profile_id: owner, isolated: false, repos: [APP], workdir_roots: ['/home/developer'] },
+    { profile_id: 'build', isolated: true, repos: [APP], workdir_roots: ['/home/builder'] },
+  ] : [] })
+  await setProfiles(false)
+  const host = {
+    runtime_id: 'project_host', name: 'OOD1', builtin: true, enabled: true, lifecycle: 'active', caps: { os: 'linux' },
+    connector: { type: 'node_executor', node_did, profile_id: owner },
+  }
+  await page.route(`**/kapi/${agent.agent_id}`, async (route) => {
+    const request = route.request().postDataJSON()
+    if (request.method !== 'runtimes.list') return route.fallback()
+    const result = [
+      host,
+      { ...host, runtime_id: 'ood_dev', name: 'OOD1 · dev', builtin: false, connector: { ...host.connector, profile_id: 'build' } },
+      { ...host, runtime_id: 'disabled', name: 'Disabled', enabled: false, connector: { ...host.connector, profile_id: 'disabled' } },
+    ]
+    await route.fulfill({ json: { result, sys: [request.sys[0]] } })
+  })
+  const board = control(page, 'task-card')
+  await board.getByLabel('GitHub 仓库').fill(APP)
+  await board.getByRole('button', { name: '保存并继续' }).click()
+  await board.getByRole('button', { name: '设置自动化' }).click()
+  const setup = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-setup"]')
+  await setup.locator('[data-group="coding:dev"]').check()
+  const next = setup.getByTestId('aiws-setup-next')
+  await next.click()
+  const dev = setup.locator('[data-resource="dev"]')
+  await expect(dev.locator('[data-field="device"] option:checked')).toContainText('OOD1')
+  await expect(dev).toContainText('aiws_job')
+  await expect(dev).toContainText(workspace_id)
+  await expect(dev.locator('[data-field="executor_id"], [data-field="profile_id"]')).toHaveCount(0)
+  await expect(next).toBeDisabled()
+  await shot(page, 'ood-needs-grant')
+  await setProfiles(true)
+  await dev.getByRole('button', { name: '刷新' }).click()
+  await expect(dev.locator('[data-field="device"] option:checked')).toContainText('OOD1 · dev')
+  await expect(dev).not.toContainText('Disabled')
+  await expect(dev.locator('[data-field="account"]')).toHaveValue('builder')
+  await expect(dev.locator('[data-field="isolated"]')).not.toBeChecked()
+  await expect(setup.locator('[data-resource="github"] [data-field="device"] option:checked')).toContainText('OOD1')
+  await next.click()
+  await expect(dev.locator('[data-field="isolated"]')).toBeVisible()
+  await shot(page, 'ood-both')
+  await dev.locator('[data-field="isolated"]').check()
+  await next.click()
+  await expect(setup).toContainText('ood_dev')
+  await expect(setup).toContainText(node_did)
+  await next.click()
+  await expect(setup).toHaveCount(0, { timeout: 60_000 })
+  const saved = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+  const binding = (resource: string) => saved.grants.find((g: Json) => g.resource === resource).binding
+  expect(binding('github')).toMatchObject({ node_did, runtime_id: 'project_host', profile_id: owner, account: 'developer', isolated: false })
+  expect(binding('dev')).toMatchObject({ node_did, runtime_id: 'ood_dev', profile_id: 'build', account: 'builder', isolated: true })
+  expect(binding('dev')).not.toHaveProperty('executor_id')
+})
+
 test('an Agent can supply device defaults when the workspace cannot read the control panel', async ({ page, api }) => {
   const title = `vibe runtimes ${Date.now()}`
   await create(page, title)
@@ -185,6 +255,15 @@ test('an Agent can supply device defaults when the workspace cannot read the con
   await expect(setup.locator('[data-field="repos"]')).toHaveValue(APP)
   await expect(setup).not.toContainText(/Blocked|Private/)
   await shot(page, 'combined')
+  const dev = setup.locator('[data-resource="dev"]')
+  await dev.locator('[data-field="device"]').selectOption('id:remote')
+  await expect(next).toBeDisabled()
+  await expect(setup).toContainText('同一节点')
+  await dev.locator('[data-field="device"]').selectOption('manual')
+  await expect(dev.locator('[data-field="node_did"]')).toBeVisible()
+  await dev.locator('[data-field="target"]').selectOption('executor_id')
+  await expect(dev.locator('[data-field="executor_id"]')).toBeVisible()
+  await dev.locator('[data-field="device"]').selectOption('id:dev')
   await setup.locator('[data-field="isolated"]').check()
   await next.click()
   await expect(setup).toContainText('project-github')

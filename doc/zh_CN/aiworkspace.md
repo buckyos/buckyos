@@ -291,9 +291,10 @@ Block 负责一个节点的表现；控件（Block-control）负责一组 Block 
 
 1. 工作区主人在版本主画布的“初始化工作台”里填写 GitHub 地址或 `owner/repo`、简称和目标分支。简称可以留空，默认从仓库名生成。第一个仓库用来接收主 Issue，更多仓库在“工作区配置”里添加。保存仓库不会访问 GitHub。也可以点“先手动使用”，在看板“新建需求”，无需 Agent 或设备授权。
 2. 想使用自动化时，在向导、主画布或“工作区配置”中点“设置自动化”。可以先勾选“读取 GitHub”，也可以单选“同步 Issue”。选定执行 Agent 后，每个资源只绑定一次。确认仓库范围和命令限额，再点“授权并发布”。向导只发布选中的未发布宏，默认仅主人可用。它不会运行宏或启用定时任务。
-   - “配置资源”会预选唯一匹配的设备。如果有多台，会优先选择符合条件的 Agent 默认运行环境。点“查看设备标识”可以核对运行环境、设备和配置 ID。未找到设备时，可以打开“Agent 运行环境”启用设备，再返回向导刷新。也可以选择“手动填写设备信息”。
-   - 请核对设备上的系统账号。向导会根据设备的用户主目录或已有绑定建议账号。多台新设备共用一份账号和仓库清单，勾选“单独设置此设备的账号和仓库”可以为其中一台另填。
-   - GitHub 操作使用已登录 `gh` 的 OOD。开发、验证和发布测试使用隔离环境。设备管理员要提前允许该作业、工作区和仓库，详见[工作台的隔离环境配置](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/README.md)。
+   - “配置资源”可以选择本机 OOD、其他节点或独立 Agent daemon。向导优先匹配已授权的工作区、仓库和隔离配置，有多个匹配项时优先选 Agent 的默认运行环境。点“查看设备标识”可核对运行环境、节点 DID 或执行器 ID、配置 ID。也可以选择“手动填写设备信息”。
+   - 请核对设备上的系统账号。向导会根据用户主目录或已有绑定建议账号。新设备默认共用账号和仓库清单，识别出不同账号时会自动勾选“单独设置此设备的账号和仓库”。
+   - GitHub 操作使用已登录 `gh` 的账号。开发、验证和发布测试需要无法读取凭据的隔离环境。两类作业可以使用同一台 OOD，需分别配置执行账号和配置 ID。确认隔离后才能继续。
+   - 未找到设备时，在“Agent 运行环境”中为所选 Agent 启用设备。已识别节点却提示缺少 `aiws_job` 时，请节点管理员[为此工作区和仓库配置作业权限](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/README.md#节点上的设备作业)，再返回向导刷新。仅启用运行环境不会授予作业权限。
    - 追加功能时沿用原有绑定。修改设备、仓库范围、定时授权或撤权，进入“系统命令与资源”中的“逐条管理命令”。需要重新发布、指定成员或设置周期时，打开“宏与授权”中的相应宏。
 3. 启用只读检查后，在“工作区配置”点“检查 OOD1 GitHub CLI”。它在 OOD 上只读检查 `gh`、登录账号和每个仓库，逐项给出“未登录”“仓库不可见”“只读”等结果。你自己电脑上的 `gh` 不参与。
 
@@ -307,7 +308,7 @@ Block 负责一个节点的表现；控件（Block-control）负责一组 Block 
 - “扫描 PR”给每个打开的 PR 建一张卡，同一 PR 始终一张。“开始 Review”按当前提交写审查记录，有新提交后旧结论保留并提示重新审查。审查意见由人预览后发送，合入在 GitHub 上由人完成。
 - 发布页登记各平台的候选构建并逐个跑发布测试，全部通过后生成交付清单。模板不做生产发布。
 
-工作区、提示词和开发机都不保存 GitHub 令牌。提示词和报告会存进工作区，请勿填写凭据。
+GitHub 令牌只保存在执行 GitHub 操作的账号下，隔离开发环境不能读取它。提示词和报告会存进工作区，请勿填写凭据。
 
 ### 阅读排版和个人选择
 
@@ -557,6 +558,8 @@ Desktop 的 AiWorkspace 应用通过 WebSDK 调用服务，在浏览器里维护
 - `src/tools/buckyos-agent/commands/import_table.ts`、`import_office.ts`：Agent 的导入命令
 - `src/frame/aiworkspace/video-edit/`、`src/frame/desktop/src/app/aiworkspace/ui/video/`、`src/tools/buckyos-agent/commands/video_edit.ts`：智能视频剪辑的数据模型、界面和 Agent 命令
 - `src/frame/aiworkspace/server/src/wish/macros.rs`、`src/frame/aiworkspace/store/src/wish/releases.rs` 和 `src/frame/desktop/src/app/aiworkspace/ui/wish/CommandGrantsDialog.tsx` 管理后台宏的授权、发布和步骤
+- `src/frame/control_panel/src/agent_runtimes.rs` 和 `src/frame/desktop/src/app/aiworkspace/ui/wish/deviceDirectory.ts` 查询 Agent 可用的节点和设备配置
+- `src/frame/lib_opendan/src/macros.rs`、`src/kernel/node_executor/src/aiws.rs` 和 `../buckyos-websdk/cli/runtime/aiws_device.ts` 核验目标并执行设备作业
 - `../buckyos-websdk/cli/core/aiws_policy.ts` 定义后台宏命令的准入策略
 - `../buckyos-websdk/cli/modules/aiws.ts`、`aiws_place.ts`：`buckyos aiws` 命令与放置流程
 - `../buckyos-websdk/src/aiws_bind.ts`：默认绑定规则

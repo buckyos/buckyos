@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use agent_tool::runtime::files::{RuntimeFiles, WholeWriteMode, WriteChunk};
 use agent_tool::runtime::node::RemoteNodeTarget;
+use agent_tool::runtime::RuntimeConfig;
 use async_trait::async_trait;
 use base64::Engine;
 use buckyos_api::{ExecutorChannel, ExecutorError, ExecutorErrorCode, ExecutorOp, ExecutorOpState, ExecutorOpStatus, AIWORKSPACE_SERVICE_NAME};
@@ -13,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 
 use crate::error::{OpenDanError, Result};
-use crate::protocol::RuntimeLifecycle;
+use crate::protocol::{is_private_runtime, RuntimeConnector, RuntimeLifecycle, RuntimeRecord, PRIVATE_RUNTIME};
 use crate::state::AgentStateClient;
 
 pub const MACRO_RUNS_DIR: &str = "macro_runs";
@@ -200,6 +201,29 @@ fn identity(node: &RemoteNodeTarget) -> (Option<String>, Option<String>) {
         Some(e) => (Some(e), None),
         None => (None, Some(t.node_did.clone()).filter(|d| !d.is_empty())),
     }
+}
+
+fn device_config(record: &RuntimeRecord, id: &str, agent_did: &str) -> std::result::Result<RuntimeConfig, String> {
+    let denied = || format!("the Agent may no longer use {}", record.name);
+    if record.lifecycle != RuntimeLifecycle::Active || !record.enabled || is_private_runtime(id) {
+        return Err(denied());
+    }
+    let exec = match &record.connector {
+        RuntimeConnector::NodeExecutor { .. } if record.runtime_id == id => record.connector.exec(),
+        RuntimeConnector::Native { aliases, computer: Some(computer) }
+            if record.builtin
+                && record.runtime_id == PRIVATE_RUNTIME
+                && record.runtime_host == crate::runtime::native_host_id()
+                && matches!(aliases.as_slice(), [alias] if alias == id)
+                && !computer.endpoint.trim().is_empty()
+                && name_lib::DID::from_str(&computer.node_did).is_ok()
+                && computer.profile_id == buckyos_api::owner_agent_profile_id(agent_did) =>
+        {
+            RuntimeConnector::node(&computer.node_did, agent_did).exec()
+        }
+        _ => return Err(denied()),
+    };
+    crate::runtime::node_config_of(id, &exec).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -633,10 +657,8 @@ impl MacroRun {
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("the Agent has no device {id}"))?;
-        if record.lifecycle != RuntimeLifecycle::Active || !record.enabled || record.is_private() || !record.connector.is_node() {
-            return Err(format!("the Agent may no longer use {}", record.name));
-        }
-        let target = crate::runtime::open_node_target(&record, &self.dir.join("ops")).await.map_err(|e| e.to_string())?;
+        let config = device_config(&record, id, self.agent.agent_did())?;
+        let target = crate::runtime::open_node_target_of(id, &config, &self.dir.join("ops")).await.map_err(|e| e.to_string())?;
         let expires_at_ms = target.expires_at_ms();
         let d = Arc::new(Device {
             node: target.into_inner().in_run(&self.run_id),
@@ -1097,6 +1119,67 @@ fn collect(base: &Path, dir: &Path, out: &mut Map<String, Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{builtin_runtimes, PrivateRuntimeInfo};
+
+    #[tokio::test]
+    async fn a_native_owner_alias_uses_the_node_executor_and_only_the_agents_own_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let did = "did:web:agent.example.com";
+        let node = "did:web:ood.example.com";
+        let state = crate::FsAgentStateClient::open(temp.path(), did, None, None).unwrap();
+        let mut settings = buckyos_api::AgentSettings::default();
+        settings.runtimes.insert("host".into(), buckyos_api::AgentRuntimeSettings {
+            enabled: true,
+            target: buckyos_api::AgentRuntimeTarget::Node { node_id: "ood".into(), node_did: node.into() },
+        });
+        let mut private = PrivateRuntimeInfo {
+            native_service: true,
+            native_node_did: Some(node.into()),
+            computer_endpoint: Some("local.sock".into()),
+            ..Default::default()
+        };
+        let builtins = builtin_runtimes(&settings, did, &private);
+        state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
+        let host = state.runtimes().lookup("host").await.unwrap().unwrap();
+        assert!(host.is_private());
+        let config = device_config(&host, "host", did).unwrap();
+        assert_eq!(config.kind(), "remote_node");
+        let target = config.remote_node.unwrap();
+        assert_eq!(target.node_did.as_deref(), Some(node));
+        assert_eq!(target.profile_id, Some(buckyos_api::owner_agent_profile_id(did)));
+        assert!(target.executor_id.is_none());
+        for id in ["private", "container", "elsewhere"] {
+            assert!(device_config(&host, id, did).is_err());
+        }
+        assert!(device_config(&host, "host", "did:web:other.example.com").is_err());
+        let mut ambiguous = host.clone();
+        if let RuntimeConnector::Native { aliases, .. } = &mut ambiguous.connector {
+            aliases.push("other".into());
+        }
+        for invalid in [
+            ambiguous,
+            RuntimeRecord { builtin: false, ..host.clone() },
+            RuntimeRecord { enabled: false, ..host.clone() },
+            RuntimeRecord { runtime_host: "another".into(), ..host.clone() },
+            RuntimeRecord { lifecycle: RuntimeLifecycle::Retired, ..host },
+        ] {
+            assert!(device_config(&invalid, "host", did).is_err());
+        }
+        for (enabled, endpoint) in [(false, Some("local.sock")), (true, None)] {
+            settings.runtimes.get_mut("host").unwrap().enabled = enabled;
+            private.computer_endpoint = endpoint.map(str::to_owned);
+            let builtins = builtin_runtimes(&settings, did, &private);
+            state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
+            let host = state.runtimes().lookup("host").await.unwrap().unwrap();
+            assert!(device_config(&host, "host", did).is_err());
+        }
+        settings.runtimes.get_mut("host").unwrap().enabled = true;
+        private.native_node_did = None;
+        let builtins = builtin_runtimes(&settings, did, &private);
+        state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
+        let separate = state.runtimes().lookup("host").await.unwrap().unwrap();
+        assert_eq!(device_config(&separate, "host", did).unwrap().remote_node, Some(target));
+    }
 
     #[test]
     fn cancellation_on_the_first_dispatch_heartbeat_stops_the_run_and_settles_the_step() {

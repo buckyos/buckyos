@@ -58,13 +58,14 @@ export function DeviceBinding({ kind, binding, change, directory, shared }: Prop
   const { t: desktopText } = useI18n()
   const { workspaceId } = useStore().session
   const coding = kind === 'coding'
-  const target = !coding && 'node_did' in binding ? 'node_did' : 'executor_id'
+  const target = 'node_did' in binding ? 'node_did' : 'executor_id'
   const repos = Array.isArray(binding.repos) ? binding.repos.map(String) : []
   const { options, matching } = deviceOptions(directory.data?.choices ?? [], coding, repos)
   const current = options.find(({ fields }) => fields.runtime_id === binding.runtime_id && !!fields[target] && fields[target] === binding[target] &&
     (!fields.profile_id || fields.profile_id === binding.profile_id))
   const allowed = current?.repos
   const outside = allowed && repos.some((repo) => !allowed.includes(repo.toLowerCase()))
+  const missing = current?.missingGrant ? t('aiworkspace.devicerun.binding.nodeMissing', { workspace: workspaceId }) : ''
   const manual = !current && binding.runtime_id !== undefined
   const scope = { account: binding.account ?? '', repos }
   const reset = (fields: Binding) => change({ ...scope, isolated: false, ...fields })
@@ -92,10 +93,10 @@ export function DeviceBinding({ kind, binding, change, directory, shared }: Prop
         <label className="aiws-dr-param">
           <span>{t('aiworkspace.devicerun.binding.device')} *</span>
           <select required data-field="device" disabled={directory.isLoading} value={manual ? 'manual' : current ? 'id:' + current.fields.runtime_id : ''}
-            ref={(el) => { el?.setCustomValidity(outside ? t('aiworkspace.devicerun.binding.outside') : '') }}
+            ref={(el) => { el?.setCustomValidity(outside ? t('aiworkspace.devicerun.binding.outside') : missing) }}
             onChange={(e) => {
               const selected = options.find((d) => 'id:' + d.fields.runtime_id === e.target.value)
-              if (!selected) return reset(manualFields(!coding))
+              if (!selected) return reset(manualFields(!coding || !!current?.fields.node_did))
               const useHint = (!shared || shared.override) && (!scope.account || scope.account === current?.account)
               reset({ ...selected.fields, account: (useHint && selected.account) || scope.account })
             }}>
@@ -114,12 +115,10 @@ export function DeviceBinding({ kind, binding, change, directory, shared }: Prop
           <div className="aiws-dr-value">{[binding.runtime_id, binding[target], binding.profile_id].filter(Boolean).join(' · ')}</div>
         </details>}
       </div>
-      {!manual && !directory.isLoading && !options.length && <div className="aiws-muted">
-        {t('aiworkspace.devicerun.binding.noDevice', { workspace: workspaceId })}
-        <div className="aiws-inline-form">
-          <button type="button" className="aiws-link" onClick={openRuntimes}>{desktopText('settings.nav.agentRuntimes')}</button>
-          <button type="button" className="aiws-link" disabled={directory.isValidating} onClick={() => void directory.mutate()}>{t('aiworkspace.common.refresh')}</button>
-        </div>
+      {!manual && !directory.isLoading && (!options.length || missing) && <div className={missing ? 'aiws-warning' : 'aiws-muted'}>
+        {missing || t('aiworkspace.devicerun.binding.noDevice', { workspace: workspaceId })}{' '}
+        {!missing && <button type="button" className="aiws-link" onClick={openRuntimes}>{desktopText('settings.nav.agentRuntimes')}</button>}{' '}
+        <button type="button" className="aiws-link" disabled={directory.isValidating} onClick={() => void directory.mutate()}>{t('aiworkspace.common.refresh')}</button>
       </div>}
       {(outside || (!manual && options.length > 0 && !matching.length)) && <span className="aiws-warning">{t('aiworkspace.devicerun.binding.outside')}</span>}
       {!manual && !current && matching.length > 1 && <div className="aiws-muted">{t('aiworkspace.devicerun.binding.conflict')}</div>}
@@ -131,13 +130,13 @@ export function DeviceBinding({ kind, binding, change, directory, shared }: Prop
       {manual && <>
         <div className="aiws-muted">{t('aiworkspace.devicerun.binding.manualHint', { workspace: workspaceId })}</div>
         <div className="aiws-dr-fields">
-          {!coding && <label className="aiws-dr-param">
+          <label className="aiws-dr-param">
             <span>{t('aiworkspace.devicerun.binding.target')}</span>
             <select data-field="target" value={target} onChange={(e) => reset(manualFields(e.target.value === 'node_did'))}>
               <option value="node_did">OOD</option>
               <option value="executor_id">Agent daemon</option>
             </select>
-          </label>}
+          </label>
           {field(target, target === 'node_did' ? t('aiworkspace.devicerun.binding.node_did') : t('aiworkspace.devicerun.binding.executor_id'))}
           {field('runtime_id', t('aiworkspace.devicerun.binding.runtime_id'))}
           {field('profile_id', t('aiworkspace.devicerun.binding.profile_id'))}
@@ -162,13 +161,13 @@ export function DeviceBinding({ kind, binding, change, directory, shared }: Prop
         </details>
       </>}
       {current && !current.fields.profile_id && field('profile_id', t('aiworkspace.devicerun.binding.profile_id'))}
-      {current?.fields.node_did && <div className="aiws-muted">{t('aiworkspace.devicerun.binding.nodeHint', { workspace: workspaceId })}</div>}
-      {coding ? (
+      {current?.fields.node_did && !missing && current.isolated === undefined && <div className="aiws-muted">{t('aiworkspace.devicerun.binding.nodeHint', { workspace: workspaceId })}</div>}
+      {!missing && (coding ? (
         <label className="aiws-dr-check">
           <input type="checkbox" required data-field="isolated" checked={binding.isolated === true} onChange={(e) => change({ ...binding, isolated: e.target.checked })} />
           {t('aiworkspace.devicerun.binding.isolated')}
         </label>
-      ) : <div className="aiws-muted">{t('aiworkspace.devicerun.binding.github')}</div>}
+      ) : <div className="aiws-muted">{t('aiworkspace.devicerun.binding.github')}</div>)}
     </>
   )
 }

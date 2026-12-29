@@ -5944,6 +5944,8 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.override': '이 기기의 계정과 저장소를 별도로 설정',
   'aiworkspace.devicerun.binding.noDevice': '사용 가능한 기기가 없습니다. ‘설정 → 에이전트 실행 환경’에서 이 에이전트의 기기를 활성화하고 기기가 작업 공간 {{workspace}} 및 선택한 저장소에 대해 aiws_job을 허용하는지 확인하세요.',
   'aiworkspace.devicerun.binding.nodeHint': '노드가 작업 공간 {{workspace}} 및 선택한 저장소에 대해 aiws_job을 허용하는지 확인하세요.',
+  'aiworkspace.devicerun.binding.nodeMissing': '노드를 찾았습니다. 실행을 맡은 에이전트에 작업 공간 {{workspace}} 및 선택한 저장소에서 aiws_job을 실행할 권한을 부여한 다음 새로고침하세요.',
+  'aiworkspace.devicerun.binding.nodeConflict': '같은 노드에서 GitHub 작업과 개발 작업을 실행하려면 서로 다른 실행 계정과 프로필 ID(profile_id)를 설정하세요.',
   'aiworkspace.devicerun.binding.deviceDetails': '기기 식별자 보기',
   'aiworkspace.devicerun.binding.conflict': '조건에 맞는 기기가 여러 대입니다. 하나를 선택하세요.',
   'aiworkspace.devicerun.binding.device': '실행 기기',
@@ -5961,7 +5963,7 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.optional': '기기 이름 및 플랫폼(선택 사항)',
   'aiworkspace.devicerun.binding.name': '표시 이름',
   'aiworkspace.devicerun.binding.os': '운영 체제',
-  'aiworkspace.devicerun.binding.isolated': '독립 실행형 에이전트 데몬이 인증 정보에 접근할 수 없는 격리 환경에서 실행되며 AIWS_ISOLATED=1로 설정되어 있음을 확인했습니다.',
+  'aiworkspace.devicerun.binding.isolated': '작업이 인증 정보에 접근할 수 없는 격리 환경에서 실행되며 AIWS_ISOLATED=1로 설정되어 있음을 확인했습니다.',
   'aiworkspace.devicerun.binding.github': '기기에서 이 계정으로 GitHub CLI에 로그인했고 AIWS_ISOLATED=0으로 설정했는지 확인하세요.',
 }
 

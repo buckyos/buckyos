@@ -3,7 +3,7 @@ import { describeError } from '../../api/session'
 import type { CommandGrant, Json, ResourceSchema, WorkspaceCommands } from '../../api/types'
 import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { callsRequested, commandKey, deviceKind, deviceOptions, grantRows, newGrant, setupGroups } from './commandGrants'
+import { callsRequested, commandKey, conflictingNodeGrants, deviceKind, deviceOptions, grantRows, newGrant, setupGroups } from './commandGrants'
 import { AdvancedDeviceBinding, DeviceBinding, DeviceScope } from './DeviceBinding'
 import { useDeviceDirectory } from './deviceDirectory'
 import { WishDialog } from './confirm'
@@ -74,6 +74,7 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const rows = grantRows(data)
+  const nodeConflict = conflictingNodeGrants([...selected.values()], data.catalog)
   const close = () => { if (!busy) openGrants(store, false) }
   const save = async () => {
     setError(null)
@@ -100,12 +101,13 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
   return (
     <WishDialog title={t('aiworkspace.devicerun.settings')} kind="command-grants" onClose={close} wide actions={<>
       <button type="button" disabled={busy} onClick={close}>{t('aiworkspace.common.cancel')}</button>
-      <button type="submit" form={formId} className="is-primary" disabled={busy || !rows.length} data-testid="aiws-grants-save">{t('aiworkspace.devicerun.apply')}</button>
+      <button type="submit" form={formId} className="is-primary" disabled={busy || !rows.length || nodeConflict} data-testid="aiws-grants-save">{t('aiworkspace.devicerun.apply')}</button>
     </>}>
       <b>{template ? template.pkg_id + '#' + template.template_id + ' · ' + template.version : workspace.title}</b>
       <span className="aiws-muted">{t('aiworkspace.devicerun.grantHint')}</span>
       {!rows.length && <span>{t('aiworkspace.devicerun.noRequests')}</span>}
-      <form id={formId} className="aiws-dr-grants" onSubmit={(e) => { e.preventDefault(); if (!busy) void save() }}>
+      {nodeConflict && <span className="aiws-warning">{t('aiworkspace.devicerun.binding.nodeConflict')}</span>}
+      <form id={formId} className="aiws-dr-grants" onSubmit={(e) => { e.preventDefault(); if (!busy && !nodeConflict) void save() }}>
         {rows.map(({ request, definition, key, macros }) => {
           const grant = selected.get(key)
           const schema = definition?.resource_schema
@@ -204,7 +206,7 @@ function DeviceSetup({ data, groups, repos, advanced }: {
   })
   const [bindings, setBindings] = useState(new Map<string, Record<string, Json>>())
   const [defaults, setDefaults] = useState<Record<string, Json>>({})
-  const [overrides, setOverrides] = useState(new Set<string>())
+  const [overrideChoices, setOverrideChoices] = useState(new Map<string, boolean>())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [partial, setPartial] = useState(false)
@@ -223,14 +225,17 @@ function DeviceSetup({ data, groups, repos, advanced }: {
   const accounts = new Set(known.map((g) => String(g.binding.account)))
   const sharedRepos = Array.isArray(defaults.repos) ? defaults.repos.map(String) : repos
   const suggestions = fresh.map((id) => deviceOptions(directory.data?.choices ?? [], resources.get(id) === 'coding', sharedRepos).recommended)
-  const hints = new Set(suggestions.flatMap((d) => d?.account ? [d.account] : []))
-  const account = hints.size === 1 ? [...hints][0] : !hints.size && accounts.size === 1 ? [...accounts][0] : ''
-  const scope = { account: defaults.account ?? account ?? '', repos: sharedRepos }
+  const account = suggestions.find((d, i) => d?.account && resources.get(fresh[i]) === 'github')?.account ??
+    suggestions.find((d) => d?.account)?.account ?? (accounts.size === 1 ? [...accounts][0] : '')
+  const scope = { account: defaults.account ?? account, repos: sharedRepos }
   const shared = fresh.length > 1
+  const overrides = new Set<string>()
   for (const [index, id] of fresh.entries()) {
     const draft = bindings.get(id)
-    const suggested = draft?.runtime_id === undefined ? suggestions[index]?.fields : undefined
-    const values = { ...scope, isolated: false, ...suggested, ...draft }
+    const choice = suggestions[index]
+    if (shared && (overrideChoices.get(id) ?? (choice?.account && choice.account !== account))) overrides.add(id)
+    const suggested = draft?.runtime_id === undefined ? choice?.fields : undefined
+    const values = { ...scope, account: (overrides.has(id) && choice?.account) || scope.account, isolated: false, ...suggested, ...draft }
     bound.set(id, shared && !overrides.has(id) && step === 1 ? { ...values, ...scope } : values)
   }
   const bindingOf = (resource: string) => bound.get(resource)!
@@ -238,7 +243,7 @@ function DeviceSetup({ data, groups, repos, advanced }: {
     setChoice(id)
     setDefaults({})
     setBindings(new Map())
-    setOverrides(new Set())
+    setOverrideChoices(new Map())
   }
   const editDefaults = (value: Record<string, Json>) => {
     setDefaults(value)
@@ -249,10 +254,7 @@ function DeviceSetup({ data, groups, repos, advanced }: {
     setBindings(next)
   }
   const toggleOverride = (resource: string, on: boolean) => {
-    const next = new Set(overrides)
-    if (on) next.add(resource)
-    else next.delete(resource)
-    setOverrides(next)
+    setOverrideChoices(new Map(overrideChoices).set(resource, on))
     const binding = bindingOf(resource)
     const device = directory.data?.choices.find((d) => d.fields.runtime_id === binding.runtime_id)
     const account = on && device?.account ? device.account : scope.account
@@ -312,7 +314,8 @@ function DeviceSetup({ data, groups, repos, advanced }: {
       <div className="aiws-muted">{[binding.runtime_id, binding.executor_id || binding.node_did, binding.profile_id, binding.os].filter(Boolean).join(' · ')}</div>
     </div>
   }
-  const disabled = busy || partial || !macros.length || conflict || !data.agents.length || (step === 1 && directory.isLoading) || (step > 0 && !data.agents.some((a) => a.agent_id === agent))
+  const nodeConflict = step > 0 && conflictingNodeGrants([...grants.values()], data.catalog)
+  const disabled = busy || partial || !macros.length || conflict || nodeConflict || !data.agents.length || (step === 1 && directory.isLoading) || (step > 0 && !data.agents.some((a) => a.agent_id === agent))
   return (
     <WishDialog title={t('aiworkspace.devicerun.setup.start')} kind="device-setup" wide onClose={close} actions={<>
       {step === 0 && <button type="button" onClick={advanced} data-testid="aiws-setup-advanced">{t('aiworkspace.devicerun.setup.advanced')}</button>}
@@ -379,6 +382,7 @@ function DeviceSetup({ data, groups, repos, advanced }: {
                     shared={shared ? { override: overrides.has(resource), toggle: (on) => toggleOverride(resource, on) } : undefined} />}
             </fieldset>
           ))}
+          {nodeConflict && <span className="aiws-warning">{t('aiworkspace.devicerun.binding.nodeConflict')}</span>}
         </>}
         {step === 2 && <>
           <span>{t('aiworkspace.devicerun.setup.reviewHint')}</span>

@@ -86,6 +86,7 @@ export function setupGroups(data: WorkspaceCommands) {
 export interface DeviceChoice {
   fields: { runtime_id: string; name: string; profile_id: string; node_did?: string; executor_id?: string; os?: string }
   isolated?: boolean
+  missingGrant?: boolean
   default: boolean
   repos?: string[]
   account?: string
@@ -104,10 +105,19 @@ export function accountHint(roots?: string[]) {
 }
 
 export function deviceOptions(choices: DeviceChoice[], coding: boolean, repos: string[]) {
-  const options = choices.filter((d) => (!coding || d.fields.executor_id) && (d.isolated === undefined || d.isolated === coding))
+  const options = choices.filter((d) => d.isolated === undefined || d.isolated === coding)
   const matching = options.filter(({ repos: allowed }) => !allowed || repos.every((repo) => allowed.includes(repo.toLowerCase())))
   const known = matching.filter((d) => d.isolated !== undefined)
-  const candidates = known.length ? known : matching
+  const available = matching.filter((d) => !d.missingGrant)
+  const preferred = available.filter((d) => coding ? d.fields.executor_id : d.fields.node_did)
+  const candidates = known.length ? known : preferred.length ? preferred : available.length ? available : matching
   const recommended = candidates.length === 1 ? candidates[0] : candidates.find((d) => d.default)
   return { options, recommended, matching }
+}
+
+export function conflictingNodeGrants(grants: CommandGrant[], catalog: CommandDefinition[]) {
+  const github = grants.filter((g) => g.binding.node_did && deviceKind(definitionOf(catalog, g)) === 'github')
+  return grants.some((g) => g.binding.node_did && deviceKind(definitionOf(catalog, g)) === 'coding' &&
+    github.some(({ binding }) => binding.node_did === g.binding.node_did &&
+      ((binding.profile_id && binding.profile_id === g.binding.profile_id) || (binding.account && binding.account === g.binding.account))))
 }

@@ -1095,6 +1095,7 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
         r#"
         const job = await new Response(Deno.stdin.readable).json()
         if (Deno.args.length || Deno.env.get("SECRET")) throw Error("unexpected authority")
+        if (job.binding.isolated !== (Deno.env.get("AIWS_ISOLATED") === "1")) throw Error("wrong isolation policy")
         await Deno.writeTextFile("operations", job.operation_id + "\n", { append: true })
         if (job.operation_id === "op-cancel") await new Promise(resolve => setTimeout(resolve, 30000))
         console.log(JSON.stringify({ ok: true, result: { id: job.id } }))
@@ -1298,20 +1299,14 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
         status = target.operation("op-cancel", wait).await.unwrap();
     }
     assert_eq!(status.state, ExecutorOpState::Cancelled);
-    std::fs::write(tool.join("cli/runtime/aiws_device.ts"), "changed").unwrap();
-    let mut altered = job.clone();
-    altered["operation_id"] = json!("op-changed");
-    let mut status = target
-        .submit_aiws_job("op-changed", &altered, 10_000, wait)
-        .await
-        .unwrap();
-    while !status.state.is_terminal() {
-        status = target.operation("op-changed", wait).await.unwrap();
-    }
-    assert_eq!(status.state, ExecutorOpState::Failed);
+    let mut coding = job.clone();
+    coding["id"] = json!("coding.analyze");
+    coding["args"] = json!({"tool":"codex","prompt":"Analyze the project"});
+    coding["binding"]["isolated"] = json!(true);
+    coding["operation_id"] = json!("op-test");
     assert_eq!(
-        status.result.unwrap().error.unwrap().code,
-        ExecutorErrorCode::Capability
+        target.submit_aiws_job("op-test", &coding, 10_000, wait).await.unwrap_err().code,
+        ExecutorErrorCode::Forbidden
     );
     cfg.generation += 1;
     cfg.revision = "sha256:r2".into();
@@ -1325,17 +1320,39 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
         .await
         .unwrap()
         .in_run("run-1");
-    let mut coding = job.clone();
-    coding["id"] = json!("coding.test");
-    coding["binding"]["isolated"] = json!(true);
-    coding["operation_id"] = json!("op-test");
+    for (path, value) in [
+        ("/trigger", json!("schedule")),
+        ("/id", json!("github.status")),
+        ("/binding/isolated", json!(false)),
+        ("/binding/node_did", json!("did:web:other")),
+        ("/binding/account", json!("root")),
+        ("/binding/repos", json!(["acme/other"])),
+        ("/workspace_id", json!("foreign")),
+    ] {
+        let mut forged = coding.clone();
+        *forged.pointer_mut(path).unwrap() = value;
+        let denied = target.submit_aiws_job("op-test", &forged, 10_000, wait).await.unwrap_err();
+        assert_eq!(denied.code, ExecutorErrorCode::Forbidden, "{path}: {denied:?}");
+    }
+    let mut status = target.submit_aiws_job("op-test", &coding, 10_000, wait).await.unwrap();
+    while !status.state.is_terminal() {
+        status = target.operation("op-test", wait).await.unwrap();
+    }
+    assert_eq!(status.state, ExecutorOpState::Succeeded, "{status:?}");
+    std::fs::write(tool.join("cli/runtime/aiws_device.ts"), "changed").unwrap();
+    let mut altered = coding.clone();
+    altered["operation_id"] = json!("op-changed");
+    let mut status = target
+        .submit_aiws_job("op-changed", &altered, 10_000, wait)
+        .await
+        .unwrap();
+    while !status.state.is_terminal() {
+        status = target.operation("op-changed", wait).await.unwrap();
+    }
+    assert_eq!(status.state, ExecutorOpState::Failed);
     assert_eq!(
-        target
-            .submit_aiws_job("op-test", &coding, 10_000, wait)
-            .await
-            .unwrap_err()
-            .code,
-        ExecutorErrorCode::Forbidden
+        status.result.unwrap().error.unwrap().code,
+        ExecutorErrorCode::Capability
     );
     cfg.generation += 1;
     cfg.revision = "sha256:r3".into();
@@ -1356,5 +1373,5 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
             .code,
         ExecutorErrorCode::Forbidden
     );
-    assert_eq!(std::fs::read_to_string(&operations).unwrap(), "op-1\nop-cancel\n");
+    assert_eq!(std::fs::read_to_string(&operations).unwrap(), "op-1\nop-cancel\nop-test\n");
 }

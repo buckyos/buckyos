@@ -1,6 +1,6 @@
 import { deepEqual, equal } from 'node:assert/strict'
 import type { CommandDefinition, CommandGrant, DelegatedMacro, MacroCommand, WorkspaceCommands } from '../../src/app/aiworkspace/api/types.ts'
-import { accountHint, commandKey, deviceOptions, grantRows, newGrant, nodeProfileId, publication, type DeviceChoice } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
+import { accountHint, commandKey, conflictingNodeGrants, deviceOptions, grantRows, newGrant, nodeProfileId, publication, type DeviceChoice } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
 
 const read = { id: 'bucket.ls', version: 1, resource: 'project', max_calls: 2 }
 const task = { id: 'task.get', version: 1, resource: 'project', max_calls: 1 }
@@ -78,4 +78,28 @@ Deno.test('device defaults respect isolation and repository scope, and leave amb
   dev.default = true
   equal(deviceOptions(all, true, ['org/a']).recommended, dev)
   equal(deviceOptions(all, true, ['org/b']).recommended, dv)
+  const host = { ...node, isolated: undefined }
+  equal(deviceOptions([host], true, ['org/a']).recommended, host)
+  equal(deviceOptions([host, dev], true, ['org/a']).recommended, dev)
+  const isolated = { ...node, isolated: true, repos: ['org/a'] }
+  equal(deviceOptions([isolated], false, ['org/a']).recommended, undefined)
+  equal(deviceOptions([isolated], true, ['org/a']).recommended, isolated)
+  equal(deviceOptions([isolated], true, ['org/b']).recommended, undefined)
+  const missing = { ...host, missingGrant: true }
+  equal(deviceOptions([missing], true, ['org/a']).recommended, missing)
+  equal(deviceOptions([missing, dev], true, ['org/a']).recommended, dev)
+})
+
+Deno.test('GitHub and coding on the same node must use separate accounts and profiles', () => {
+  const catalog = ['coding', 'github'].map((kind) => ({
+    ...definition(kind, kind), resource_schema: { type: 'object', properties: { runtime_id: { type: 'string' } } },
+  }))
+  const node = { node_did: 'did:dev:ood', account: 'alice', profile_id: 'gh' }
+  const github = { ...grant, id: 'github', binding: node }
+  const conflict = (patch: Partial<typeof node>) =>
+    conflictingNodeGrants([github, { ...grant, id: 'coding', binding: { ...node, ...patch } }], catalog)
+  equal(conflict({ account: 'builder' }), true)
+  equal(conflict({ profile_id: 'build' }), true)
+  equal(conflict({ profile_id: 'build', account: 'builder' }), false)
+  equal(conflict({ node_did: 'did:dev:other' }), false)
 })

@@ -6076,6 +6076,8 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.override': 'Configurar la cuenta y los repositorios de este dispositivo por separado',
   'aiworkspace.devicerun.binding.noDevice': 'No hay dispositivos disponibles. Activa uno para este agente en Ajustes → Entornos de los agentes. Comprueba que permita usar aiws_job en el espacio de trabajo {{workspace}} y los repositorios seleccionados.',
   'aiworkspace.devicerun.binding.nodeHint': 'Comprueba que el nodo permita usar aiws_job en el espacio de trabajo {{workspace}} y los repositorios seleccionados.',
+  'aiworkspace.devicerun.binding.nodeMissing': 'Nodo detectado. Permite al agente ejecutar aiws_job en el espacio de trabajo {{workspace}} y los repositorios seleccionados. Luego actualiza la página.',
+  'aiworkspace.devicerun.binding.nodeConflict': 'Las tareas de GitHub y de desarrollo en el mismo nodo requieren cuentas de ejecución e ID de perfil (profile_id) distintos.',
   'aiworkspace.devicerun.binding.deviceDetails': 'Ver identificadores del dispositivo',
   'aiworkspace.devicerun.binding.conflict': 'Hay varios dispositivos compatibles. Elige uno.',
   'aiworkspace.devicerun.binding.device': 'Dispositivo de ejecución',
@@ -6093,7 +6095,7 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.optional': 'Nombre y plataforma del dispositivo (opcionales)',
   'aiworkspace.devicerun.binding.name': 'Nombre visible',
   'aiworkspace.devicerun.binding.os': 'Sistema operativo',
-  'aiworkspace.devicerun.binding.isolated': 'Confirmo que el demonio independiente del agente se ejecuta en un entorno aislado sin acceso a credenciales y con AIWS_ISOLATED=1.',
+  'aiworkspace.devicerun.binding.isolated': 'Confirmo que las tareas se ejecutan en un entorno aislado sin acceso a las credenciales y con AIWS_ISOLATED=1.',
   'aiworkspace.devicerun.binding.github': 'Comprueba que esta cuenta haya iniciado sesión en GitHub CLI en el dispositivo y que se haya configurado AIWS_ISOLATED=0.',
 }
 

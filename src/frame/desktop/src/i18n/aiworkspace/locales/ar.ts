@@ -5964,6 +5964,8 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.override': 'تعيين الحساب والمستودعات لهذا الجهاز بشكل منفصل',
   'aiworkspace.devicerun.binding.noDevice': 'لا توجد أجهزة متاحة. فعّل جهازًا لهذا الوكيل في «الإعدادات ← بيئات تشغيل الوكلاء» وتأكد من أنه يسمح بتشغيل aiws_job لمساحة العمل {{workspace}} والمستودعات المحددة.',
   'aiworkspace.devicerun.binding.nodeHint': 'تأكد من أن العقدة تسمح بتشغيل aiws_job لمساحة العمل {{workspace}} والمستودعات المحددة.',
+  'aiworkspace.devicerun.binding.nodeMissing': 'تم التعرف على العقدة. امنح الوكيل المنفّذ إذن تشغيل aiws_job لمساحة العمل {{workspace}} والمستودعات المحددة، ثم حدّث الصفحة.',
+  'aiworkspace.devicerun.binding.nodeConflict': 'على العقدة نفسها، استخدم حسابَي تشغيل ومعرّفَي ملف تعريف (profile_id) مختلفين لمهام GitHub ومهام التطوير.',
   'aiworkspace.devicerun.binding.deviceDetails': 'عرض معرّفات الجهاز',
   'aiworkspace.devicerun.binding.conflict': 'توجد عدة أجهزة مطابقة. اختر جهازًا واحدًا.',
   'aiworkspace.devicerun.binding.device': 'جهاز التنفيذ',
@@ -5981,7 +5983,7 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.optional': 'اسم الجهاز والمنصة (اختياري)',
   'aiworkspace.devicerun.binding.name': 'اسم العرض',
   'aiworkspace.devicerun.binding.os': 'نظام التشغيل',
-  'aiworkspace.devicerun.binding.isolated': 'أؤكد أن خدمة الوكيل المستقلة تعمل في بيئة معزولة لا يمكنها الوصول إلى بيانات الاعتماد وأن الإعداد AIWS_ISOLATED=1 مفعّل.',
+  'aiworkspace.devicerun.binding.isolated': 'أؤكد أن المهام تعمل في بيئة معزولة لا يمكنها الوصول إلى بيانات الاعتماد وأن الإعداد AIWS_ISOLATED=1 مفعّل.',
   'aiworkspace.devicerun.binding.github': 'تأكد من تسجيل الدخول إلى GitHub CLI بهذا الحساب على الجهاز وضبط AIWS_ISOLATED=0.',
 }
 

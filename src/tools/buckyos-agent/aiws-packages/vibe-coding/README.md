@@ -25,11 +25,26 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 | `test` | `github`、`box` | 下载候选构建、核对散列和来源，在对应平台上跑发布测试 |
 | `config`、`pack` | 不用设备 | 检查配置、生成交付清单 |
 
-`github` 绑到有 `gh` 登录的 OOD。只有它能访问 GitHub，代码以 bundle 在设备之间传递，开发机、验证机和工作区都拿不到令牌。`github` 从不检出或执行候选代码。
+`github` 绑定到已登录 `gh` 的执行账号。只有该账号能访问 GitHub，代码以 bundle 在执行环境之间传递，开发作业、验证作业和工作区都拿不到令牌。`github` 从不检出或执行候选代码。
 
 15 个宏使用 v4 声明。主人点「设置自动化」，选择需要的功能、执行 Agent 和设备。每个资源别名只填一次，仓库清单由控件预填，已有绑定沿用原范围。核对后点「授权并发布」，只发布所选的未发布宏，保留原有授权。配置检查、交付清单的命令清单为空，只需选 Agent。要调整范围、撤权或允许定时运行，打开「系统命令与资源」里的「逐条管理命令」。到「宏与授权」重新发布受影响的宏、设置运行成员和定时周期。模板不能选择设备路径、注入环境变量或指定运行脚本。
 
-设备账号必须与绑定一致。给专用 profile 授权 `aiws_job` 操作，以 `AIWS_WORKSPACES` 和 `AIWS_REPOS` 限定工作区 ID 和允许访问的 owner/repo 清单。开发、验证和发布测试必须用独立的 Agent daemon、非特权账号和真实隔离环境，设置 `AIWS_ISOLATED=1`，绑定 `isolated=true`。这些标记只表示管理员确认已隔离。禁止将 GitHub 或 BuckyOS 凭据、daemon 接入 URL、个人文件暴露给这些作业。受管作业在 profile 首个工作目录的 `.buckyos-aiws/` 下运行。
+## 节点上的设备作业
+
+本机 OOD 和其他 Zone 节点通过内置 Node Executor 执行作业，使用 `node_did`。独立 Agent daemon 使用 `executor_id`。两者都需要已安装的 BuckyOS Tool、可读写的执行 Agent 和管理员显式授予的作业权限。工作区授权不会更改设备策略。
+
+1. 在“Agent 运行环境”中启用目标节点。用 `xagent runtime list --json` 核对所选 Agent 的运行环境 ID、连接器和配置 ID。节点通常使用 `host`，以实际登记值为准。原生 Agent 的本机别名仍通过节点执行器处理作业，不能绑定 `private`。
+2. 节点管理员在 `nodes/<node>/settings` 的 `executor.profiles` 中给作业配置指定 Agent DID（`principals`）、非特权账号和专用 `workdir_roots`。Linux 的切换用户模式用 `run_as.uid` 和 `run_as.gid`。实际账号必须和绑定一致。显式配置与自动派生的配置同名时会覆盖它，建议为作业单设配置，保留原有 `host` 权限。
+3. `ops` 包含 `open_stream`、`describe`、`query`、`cancel` 和 `aiws_job`。传送产物还需要源端的 `stat`、`read` 和接收端的 `mkdir`、`write`、`stat`、`rename`、`remove`。作业在首个工作目录的 `.buckyos-aiws/` 下运行。配置的 `env` 用 `AIWS_WORKSPACES` 和 `AIWS_REPOS` 指定工作区 ID 和 `owner/repo` 清单，均用逗号分隔。
+4. `github` 使用 `AIWS_ISOLATED=0`。开发、验证和发布测试使用 `AIWS_ISOLATED=1`，绑定 `isolated=true`，只允许手动触发。管理员应先隔离作业，确保其无法读取 GitHub 或 BuckyOS 凭据、daemon 接入 URL 和个人文件。勾选确认和设置环境变量都不会创建沙箱。
+5. 同一 OOD 同时承担这两类作业时，需要不同账号、工作目录和配置 ID。每个配置对应一个已登记的运行环境。在目标 Agent 的开发环境中，确认 `OPENDAN_AGENT_DID` 和 `OPENDAN_AGENT_ROOT` 指向该 Agent，按实际设置提供节点 DID、配置 ID 和绝对路径，再登记额外的运行环境。确认 `check` 结果包含 `aiws_job`，再回向导刷新。
+
+```sh
+xagent runtime register ood_dev --connector node_executor --node-did "$NODE_DID" --profile "$DEV_PROFILE" --root "$DEV_ROOT" --name "OOD · dev"
+xagent runtime check ood_dev
+```
+
+只能按当前用户执行的机器无法在同一个宿主账号下隔离 GitHub 凭据，请使用另一受隔离的执行环境。
 
 开发机要先配置执行器的沙箱。
 

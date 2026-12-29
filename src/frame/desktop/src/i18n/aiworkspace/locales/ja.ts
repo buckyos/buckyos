@@ -5944,6 +5944,8 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.override': 'このデバイスのアカウントとリポジトリを個別に設定',
   'aiworkspace.devicerun.binding.noDevice': '利用可能なデバイスがありません。「設定 → エージェントの実行環境」でこのエージェントのデバイスを有効にし、ワークスペース {{workspace}} と選択したリポジトリで aiws_job の実行が許可されていることを確認してください。',
   'aiworkspace.devicerun.binding.nodeHint': 'ワークスペース {{workspace}} と選択したリポジトリで、ノードが aiws_job の実行を許可していることを確認してください。',
+  'aiworkspace.devicerun.binding.nodeMissing': 'ノードを検出しました。実行を担当するエージェントに、ワークスペース {{workspace}} と選択したリポジトリで aiws_job を実行する権限を付与し、再読み込みしてください。',
+  'aiworkspace.devicerun.binding.nodeConflict': '同じノードで GitHub ジョブと開発ジョブを実行する場合は、それぞれ異なる実行アカウントとプロファイル ID（profile_id）を設定してください。',
   'aiworkspace.devicerun.binding.deviceDetails': 'デバイス識別子を表示',
   'aiworkspace.devicerun.binding.conflict': '該当するデバイスが複数あります。1 台選択してください。',
   'aiworkspace.devicerun.binding.device': '実行デバイス',
@@ -5961,7 +5963,7 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.optional': 'デバイス名とプラットフォーム（任意）',
   'aiworkspace.devicerun.binding.name': '表示名',
   'aiworkspace.devicerun.binding.os': 'OS',
-  'aiworkspace.devicerun.binding.isolated': 'スタンドアロンのエージェントデーモンが認証情報にアクセスできない隔離環境で動作し、AIWS_ISOLATED=1 が設定されていることを確認しました。',
+  'aiworkspace.devicerun.binding.isolated': 'ジョブが認証情報にアクセスできない隔離環境で実行され、AIWS_ISOLATED=1 が設定されていることを確認しました。',
   'aiworkspace.devicerun.binding.github': 'デバイス上でこのアカウントが GitHub CLI にログイン済みで、AIWS_ISOLATED=0 が設定されていることを確認してください。',
 }
 

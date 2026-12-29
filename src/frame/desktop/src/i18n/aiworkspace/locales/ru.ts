@@ -6083,6 +6083,8 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.override': 'Задать учётную запись и репозитории отдельно для этого устройства',
   'aiworkspace.devicerun.binding.noDevice': 'Нет доступных устройств. В разделе «Настройки → Среды выполнения агентов» включите устройство для этого агента. Убедитесь, что на нём разрешена операция aiws_job для рабочего пространства {{workspace}} и выбранных репозиториев.',
   'aiworkspace.devicerun.binding.nodeHint': 'Убедитесь, что узел разрешает aiws_job для рабочего пространства {{workspace}} и выбранных репозиториев.',
+  'aiworkspace.devicerun.binding.nodeMissing': 'Узел обнаружен. Разрешите агенту-исполнителю запускать aiws_job для рабочего пространства {{workspace}} и выбранных репозиториев, затем обновите страницу.',
+  'aiworkspace.devicerun.binding.nodeConflict': 'Для задач GitHub и задач разработки на одном узле нужны разные системные учётные записи и разные ID профилей (profile_id).',
   'aiworkspace.devicerun.binding.deviceDetails': 'Показать идентификаторы устройства',
   'aiworkspace.devicerun.binding.conflict': 'Подходит несколько устройств. Выберите одно.',
   'aiworkspace.devicerun.binding.device': 'Устройство выполнения',
@@ -6100,7 +6102,7 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.optional': 'Имя и платформа устройства (необязательно)',
   'aiworkspace.devicerun.binding.name': 'Отображаемое имя',
   'aiworkspace.devicerun.binding.os': 'Операционная система',
-  'aiworkspace.devicerun.binding.isolated': 'Подтверждаю, что автономный демон агента работает в изолированной среде без доступа к учётным данным и с параметром AIWS_ISOLATED=1.',
+  'aiworkspace.devicerun.binding.isolated': 'Подтверждаю, что задания выполняются в изолированной среде без доступа к учётным данным и с параметром AIWS_ISOLATED=1.',
   'aiworkspace.devicerun.binding.github': 'Убедитесь, что на устройстве выполнен вход в GitHub CLI под этой учётной записью и задано AIWS_ISOLATED=0.',
 }
 

@@ -310,6 +310,7 @@ export interface AgentRuntimeInfo {
 
 /** One runtime of the owner's directory as one Agent sees it (`agent.runtime_directory`). */
 export interface AgentRuntimeOffer extends AgentRuntimeInfo {
+  aiws_profiles?: { profile_id: string; isolated: boolean; repos: string[]; workdir_roots: string[] }[]
   assigned: boolean
   enabled: boolean
   /** The other Agent that has this device switched on. */
@@ -1062,8 +1063,11 @@ export const fetchProductInfo = async (): Promise<{ data: ProductInfo | null; er
 
 export const fetchAgentRuntimeDirectory = async (
   agentId?: string,
+  aiwsWorkspaceId?: string,
 ): Promise<{ data: AgentRuntimeDirectory | null; error: unknown }> =>
-  callControlPanel<AgentRuntimeDirectory>('agent.runtime_directory', agentId ? { agent_id: agentId } : {})
+  callControlPanel<AgentRuntimeDirectory>('agent.runtime_directory', agentId ? {
+    agent_id: agentId, ...(aiwsWorkspaceId ? { aiws_workspace_id: aiwsWorkspaceId } : {}),
+  } : {})
 
 export const fetchAgentRuntimeCatalog = async (): Promise<{ data: AgentRuntimeCatalog | null; error: unknown }> =>
   callControlPanel<AgentRuntimeCatalog>('agent.runtime_catalog', {})

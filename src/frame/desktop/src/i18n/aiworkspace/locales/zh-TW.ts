@@ -5944,6 +5944,8 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.override': '單獨設定此裝置的帳號和存放庫',
   'aiworkspace.devicerun.binding.noDevice': '找不到可用的裝置。請在「設定 → 代理程式執行環境」為此 Agent 啟用裝置，並確認裝置允許工作區 {{workspace}} 和所選存放庫使用 aiws_job。',
   'aiworkspace.devicerun.binding.nodeHint': '請確認節點允許工作區 {{workspace}} 和所選存放庫使用 aiws_job。',
+  'aiworkspace.devicerun.binding.nodeMissing': '已識別此節點。請授予負責執行的 Agent 在工作區 {{workspace}} 和所選存放庫執行 aiws_job 的權限，然後重新整理。',
+  'aiworkspace.devicerun.binding.nodeConflict': '同一節點上的 GitHub 和開發作業必須使用不同的執行帳號和設定檔 ID（profile_id）。',
   'aiworkspace.devicerun.binding.deviceDetails': '查看裝置識別碼',
   'aiworkspace.devicerun.binding.conflict': '有多個符合條件的裝置，請選擇一個。',
   'aiworkspace.devicerun.binding.device': '執行裝置',
@@ -5961,7 +5963,7 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.optional': '裝置名稱和平台（選填）',
   'aiworkspace.devicerun.binding.name': '顯示名稱',
   'aiworkspace.devicerun.binding.os': '作業系統',
-  'aiworkspace.devicerun.binding.isolated': '我已確認獨立的 Agent 常駐程式在無法存取認證資訊的隔離環境中執行，且已設定 AIWS_ISOLATED=1。',
+  'aiworkspace.devicerun.binding.isolated': '我已確認作業在無法存取認證資訊的隔離環境中執行，且已設定 AIWS_ISOLATED=1。',
   'aiworkspace.devicerun.binding.github': '請確認此帳號已在裝置上登入 GitHub CLI，且已設定 AIWS_ISOLATED=0。',
 }
 

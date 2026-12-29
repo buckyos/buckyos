@@ -6071,6 +6071,8 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.override': 'Konto und Repositorys für dieses Gerät separat festlegen',
   'aiworkspace.devicerun.binding.noDevice': 'Kein Gerät verfügbar. Aktiviere unter Einstellungen → Agenten-Laufzeitumgebungen ein Gerät für diesen Agenten. Prüfe, ob es aiws_job für den Arbeitsbereich {{workspace}} und die ausgewählten Repositorys erlaubt.',
   'aiworkspace.devicerun.binding.nodeHint': 'Prüfe, ob der Knoten aiws_job für den Arbeitsbereich {{workspace}} und die ausgewählten Repositorys erlaubt.',
+  'aiworkspace.devicerun.binding.nodeMissing': 'Knoten erkannt. Erlaube dem ausführenden Agenten, aiws_job für den Arbeitsbereich {{workspace}} und die ausgewählten Repositorys auszuführen. Lade dann die Seite neu.',
+  'aiworkspace.devicerun.binding.nodeConflict': 'GitHub- und Entwicklungsaufträge auf demselben Knoten benötigen unterschiedliche Systemkonten und Profil-IDs (profile_id).',
   'aiworkspace.devicerun.binding.deviceDetails': 'Gerätekennungen anzeigen',
   'aiworkspace.devicerun.binding.conflict': 'Mehrere Geräte passen. Wähle eines aus.',
   'aiworkspace.devicerun.binding.device': 'Ausführungsgerät',
@@ -6088,7 +6090,7 @@ const text: Record<string, string> = {
   'aiworkspace.devicerun.binding.optional': 'Gerätename und Plattform (optional)',
   'aiworkspace.devicerun.binding.name': 'Anzeigename',
   'aiworkspace.devicerun.binding.os': 'Betriebssystem',
-  'aiworkspace.devicerun.binding.isolated': 'Ich bestätige, dass der eigenständige Agenten-Daemon in einer isolierten Umgebung ohne Zugriff auf Anmeldedaten und mit AIWS_ISOLATED=1 läuft.',
+  'aiworkspace.devicerun.binding.isolated': 'Ich bestätige, dass die Aufträge in einer isolierten Umgebung ohne Zugriff auf Anmeldedaten laufen und AIWS_ISOLATED=1 gesetzt ist.',
   'aiworkspace.devicerun.binding.github': 'Prüfe, ob dieses Konto auf dem Gerät bei GitHub CLI angemeldet und AIWS_ISOLATED=0 gesetzt ist.',
 }
 
