@@ -41,7 +41,7 @@ fn managed_provider(enabled: bool, sn: &str) -> Value {
     })
 }
 
-/// The managed instance of a Zone activated up to 0.7.1.
+/// The managed instance of a Zone activated before `sn-aicc-provider`.
 fn legacy_provider(enabled: bool, sn: &str) -> Value {
     json!({
         "provider_instance_name": "sn-ai-provider-default",
@@ -149,57 +149,29 @@ fn task009_reconciliation_is_noop_when_managed_instance_is_current() {
 }
 
 #[test]
-fn a_zone_activated_earlier_gets_the_new_instance_in_place_of_the_old_one() {
-    let mut current = settings(vec![legacy_provider(true, "sn.buckyos.ai"), custom_provider()]);
-    current["routing"] = json!({
-        "provider_weights": {"sn-ai-provider-default": 2.5, "custom-provider": 1.0},
-        "routing_commands": []
-    });
-    let next = reconcile(&current, "sn.buckyos.ai").expect("the old instance is replaced");
-
-    assert_eq!(
-        next["providers"],
-        json!([managed_provider(true, "sn.buckyos.ai"), custom_provider()])
-    );
-    // The weight follows the instance, or saving weights in AI Center would
-    // name a Provider that no longer exists.
-    assert_eq!(
-        next["routing"],
-        json!({
-            "provider_weights": {"sn-aicc-provider": 2.5, "custom-provider": 1.0},
-            "routing_commands": []
-        })
-    );
-    // Done once.
-    assert!(reconcile(&next, "sn.buckyos.ai").is_none());
-}
-
-#[test]
-fn an_old_instance_the_user_disabled_is_replaced_by_a_disabled_one() {
-    let current = settings(vec![custom_provider(), legacy_provider(false, "sn.buckyos.ai")]);
-    let next = reconcile(&current, "sn.buckyos.ai").expect("the old instance is replaced");
-
-    assert_eq!(
-        next,
-        settings(vec![custom_provider(), managed_provider(false, "sn.buckyos.ai")])
-    );
-    assert!(reconcile(&next, "sn.buckyos.ai").is_none());
-}
-
-#[test]
-fn an_old_instance_the_user_changed_is_left_alone() {
-    let mut other_protocol = legacy_provider(true, "sn.buckyos.ai");
-    other_protocol["provider_profile_id"] = json!("openai");
-    let mut api_key = legacy_provider(true, "sn.buckyos.ai");
-    api_key["auth"] = json!({"mode": "api_key"});
-    api_key["credentials"] = json!({"api_key": {"inline_secret": "sk-user"}});
-    let mut other_login = legacy_provider(true, "sn.buckyos.ai");
-    other_login["auth"]["login_profile"] = json!("zone-aicc");
-
-    for provider in [other_protocol, api_key, other_login] {
-        let current = settings(vec![provider, custom_provider()]);
+fn the_instance_of_a_zone_activated_earlier_is_left_alone() {
+    for enabled in [true, false] {
+        let mut current = settings(vec![legacy_provider(enabled, "sn.buckyos.ai"), custom_provider()]);
+        current["routing"] = json!({
+            "provider_weights": {"sn-ai-provider-default": 2.5, "custom-provider": 1.0}
+        });
         assert!(reconcile(&current, "sn.buckyos.ai").is_none(), "{current}");
+        assert!(reconcile(&current, "sn.buckyos.io").is_none(), "{current}");
     }
+
+    // Next to a new instance, which still follows the Zone's SN.
+    let current = settings(vec![
+        legacy_provider(true, "sn.buckyos.ai"),
+        managed_provider(true, "sn.buckyos.ai"),
+    ]);
+    assert!(reconcile(&current, "sn.buckyos.ai").is_none());
+    assert_eq!(
+        reconcile(&current, "sn.buckyos.io"),
+        Some(settings(vec![
+            legacy_provider(true, "sn.buckyos.ai"),
+            managed_provider(true, "sn.buckyos.io"),
+        ]))
+    );
 }
 
 #[test]
@@ -214,25 +186,4 @@ fn a_new_instance_the_user_changed_is_left_alone() {
         let current = settings(vec![provider]);
         assert!(reconcile(&current, "sn.buckyos.io").is_none(), "{current}");
     }
-}
-
-#[test]
-fn an_old_instance_next_to_a_new_one_is_dropped() {
-    let mut current = settings(vec![
-        legacy_provider(true, "sn.buckyos.ai"),
-        managed_provider(false, "sn.buckyos.ai"),
-    ]);
-    current["routing"] = json!({
-        "provider_weights": {"sn-ai-provider-default": 2.0, "sn-aicc-provider": 0.5}
-    });
-    let next = reconcile(&current, "sn.buckyos.ai").expect("the old instance is dropped");
-
-    assert_eq!(
-        next["providers"],
-        json!([managed_provider(false, "sn.buckyos.ai")])
-    );
-    assert_eq!(
-        next["routing"]["provider_weights"],
-        json!({"sn-aicc-provider": 0.5})
-    );
 }

@@ -248,4 +248,4 @@ SN 连不上时，已经登录的实例照常调用。重启 AICC 要在实际�
 
 `provider.list` 的每个实例多一个可选字段 `upstream`（SN 最近一次的回答：`state`、`base_url`、`recharge_url`、`manage_url`、`message`），实例没有模型时也返回；普通 AICC 没有这个字段。AICC 不查询、不显示上游余额。
 
-旧的 `sn` Profile（SN 自己的 OpenAI 族协议加设备 token 登录，`provider/builtin/sn.rs`）保留，调度器不再写入。
+旧的 `sn` Profile（SN 自己的 OpenAI 族协议加设备 token 登录，`provider/builtin/sn.rs`）保留，调度器不再写入。在这之前激活的 Zone 里的 `sn-ai-provider-default` 不自动替换（2026-12-29 owner：老 SN 账号先不处理）：调度器不动它，owner 可以在添加 Provider 时一键加上 `sn-aicc-provider`。

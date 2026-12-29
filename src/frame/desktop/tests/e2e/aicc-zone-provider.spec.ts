@@ -459,6 +459,8 @@ test('the SN Provider of a Zone activated earlier (the SN’s own protocol) stay
     await route.fulfill({ response, body })
   })
   await openAiCenter(page)
+  // The Home card comes from the instance the SN answered for, wherever it is listed.
+  await expect(page.getByRole('link', { name: /SN Credit/ })).toHaveAttribute('href', 'https://sn.buckyos.ai/account/recharge')
   await openPage(page, 'Providers')
   const card = page.getByRole('button').filter({ hasText: 'sn-ai-provider-default/sn' })
   await expect(card).toContainText('SN Router')

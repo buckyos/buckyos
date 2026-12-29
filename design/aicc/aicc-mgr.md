@@ -322,7 +322,7 @@ Known Provider 的客户端集合由 catalog 决定；小型 `custom` Provider �
 - 派生 Adapter 必须有独立 ID 和可选 `base_adapter_id`，并与基础 Adapter 同属一个协议族；基础 Adapter 不读取派生 Provider 配置。
 - 官方 Profile 默认选择新接口；自定义 Provider 保存时只验证所选客户端，保存后运行时不在新旧接口之间静默切换。
 
-Zone 的 SN 提供的 AI 由调度器写入实例 `sn-aicc-provider`（Profile `zone-aicc`，地址是 SN 的 `/kapi/aicc`，见 [frozen_provider_implementation.md](frozen_provider_implementation.md) “SN 指派的 AICC”）；0.7.1 及以前激活的 Zone 是 `sn-ai-provider-default`，由调度器换成新实例。下面这个旧的 `sn` Profile 保留，调度器不再写入。
+Zone 的 SN 提供的 AI 由调度器写入实例 `sn-aicc-provider`（Profile `zone-aicc`，地址是 SN 的 `/kapi/aicc`，见 [frozen_provider_implementation.md](frozen_provider_implementation.md) “SN 指派的 AICC”）；在这之前激活的 Zone 是 `sn-ai-provider-default`，调度器不动它，要用新实例由 owner 在添加 Provider 时加上。下面这个旧的 `sn` Profile 保留，调度器不再写入。
 
 `sn-ai-provider` 使用独立 Profile，客户端都是 OpenAI 族的标准客户端（默认 `openai-responses`，extra 为 `openai-chat-completions`、`openai-embeddings`、`openai-images`、`openai-audio`、`openai-videos`），没有专用客户端。`auth.mode=api_key` 时使用静态 Bearer API Key；`auth.mode=dynamic_login` 时由 SN 动态登录行为（`dynamic_login_behavior_id: "sn"`）使用登录凭据换取并刷新短期 token，再交给所选客户端。OpenAI 客户端不包含 SN 登录或 Provider 分支。模型能力仍由 Model Driver catalog 声明，SN discovery 只能收窄可用集合；实际价格优先来自 discovery，无法发现时使用 Provider Rules 中的静态价格。
 

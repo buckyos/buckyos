@@ -411,7 +411,7 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
       : `${currencyInteraction} · ${t('aiCenter.home.partialFinance', 'Partial financial total')}`
 
   // AI Center does not read the SN balance: the card only leads to the SN's top-up page.
-  const snTopUpUrl = providers.find(isManagedSnProvider)?.upstream?.recharge_url
+  const snTopUpUrl = providers.filter(isManagedSnProvider).map((provider) => provider.upstream?.recharge_url).find(Boolean)
   const balanceProviders = providers.filter((p) => p.account.balance_supported && p.account.balance_value != null)
   const usageOnlyProviders = providers.filter((p) => p.account.usage_supported && !p.account.balance_supported)
   const trend = totals?.trend ?? []

@@ -43,9 +43,6 @@ const DEFAULT_PROVIDER_TIMEOUT_MS: u64 = 600_000;
 /// as itself (notepads/sn-aicc-provider-todo.md §3.5).
 const MANAGED_SN_PROVIDER_INSTANCE_NAME: &str = "sn-aicc-provider";
 const MANAGED_SN_SESSION_REF: &str = "runtime://zone-aicc-login";
-/// The managed instance of a Zone activated before `sn-aicc-provider`: the
-/// SN's own protocol behind a device-token login.
-const LEGACY_SN_PROVIDER_INSTANCE_NAME: &str = "sn-ai-provider-default";
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) struct SnAiProviderEndpoints {
@@ -96,15 +93,6 @@ pub(crate) fn derive_sn_ai_provider_endpoints(
     })
 }
 
-fn provider_named(providers: &[Value], name: &str) -> Option<usize> {
-    providers.iter().position(|provider| {
-        provider
-            .get("provider_instance_name")
-            .and_then(Value::as_str)
-            == Some(name)
-    })
-}
-
 /// A managed instance as the scheduler wrote it: the user did not move it to
 /// another protocol or login.
 fn signs_in_with(provider: &Value, provider_profile_id: &str, login_profile: &str) -> bool {
@@ -117,11 +105,10 @@ fn signs_in_with(provider: &Value, provider_profile_id: &str, login_profile: &st
             == Some(login_profile)
 }
 
-/// Keeps the managed SN Provider of a Zone that has an SN pointing at it, and
-/// replaces the one of an older Zone (`sn-ai-provider-default`) with
-/// `sn-aicc-provider`, disabled if that one was. A Provider the user deleted
-/// is not created again, and one the user changed to another protocol or
-/// login is left alone.
+/// Keeps the managed SN Provider of a Zone that has an SN pointing at it. A
+/// Provider the user deleted is not created again, and one the user disabled
+/// or changed to another protocol or login is left alone. So is the instance
+/// of a Zone activated before `sn-aicc-provider` (`sn-ai-provider-default`).
 pub(crate) fn reconcile_managed_sn_ai_provider(
     current: &Value,
     endpoints: std::result::Result<&SnAiProviderEndpoints, &anyhow::Error>,
@@ -137,20 +124,14 @@ pub(crate) fn reconcile_managed_sn_ai_provider(
         return Ok(None);
     };
     let mut changed = false;
-    let legacy = provider_named(providers, LEGACY_SN_PROVIDER_INSTANCE_NAME)
-        .filter(|index| signs_in_with(&providers[*index], "sn", "device_jwt"));
-    if let Some(index) = legacy {
-        if provider_named(providers, MANAGED_SN_PROVIDER_INSTANCE_NAME).is_some() {
-            providers.remove(index);
-        } else {
-            let enabled = providers[index].get("enabled").and_then(Value::as_bool) != Some(false);
-            providers[index] = managed_sn_ai_provider_instance(endpoints);
-            providers[index]["enabled"] = Value::Bool(enabled);
-        }
-        changed = true;
-    }
-    let managed = provider_named(providers, MANAGED_SN_PROVIDER_INSTANCE_NAME)
-        .map(|index| &mut providers[index])
+    let managed = providers
+        .iter_mut()
+        .find(|provider| {
+            provider
+                .get("provider_instance_name")
+                .and_then(Value::as_str)
+                == Some(MANAGED_SN_PROVIDER_INSTANCE_NAME)
+        })
         .filter(|provider| {
             provider.get("enabled").and_then(Value::as_bool) != Some(false)
                 && signs_in_with(provider, "zone-aicc", "zone-aicc")
@@ -166,19 +147,6 @@ pub(crate) fn reconcile_managed_sn_ai_provider(
         if provider["auth"]["login_endpoint"] != expected["auth"]["login_endpoint"] {
             provider["auth"]["login_endpoint"] = expected["auth"]["login_endpoint"].clone();
             changed = true;
-        }
-    }
-    if legacy.is_some() {
-        let weights = root
-            .get_mut("routing")
-            .and_then(|routing| routing.get_mut("provider_weights"))
-            .and_then(Value::as_object_mut);
-        if let Some(weights) = weights {
-            if let Some(weight) = weights.remove(LEGACY_SN_PROVIDER_INSTANCE_NAME) {
-                weights
-                    .entry(MANAGED_SN_PROVIDER_INSTANCE_NAME)
-                    .or_insert(weight);
-            }
         }
     }
     Ok(changed.then_some(next))
