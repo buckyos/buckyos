@@ -390,7 +390,7 @@ impl Account {
 
     fn device_client(&self, request: &CommitActiveReq) -> (String, SnClient) {
         let key = EncodingKey::from_ed_pem(request.device_private_key.as_bytes()).unwrap();
-        let (did, token) = crate::node_daemon::generate_sn_device_credentials(
+        let (did, token) = buckyos_api::generate_sn_device_credentials(
             &request.prepared.device_document,
             &key,
             &request.signed_documents.zone_document,

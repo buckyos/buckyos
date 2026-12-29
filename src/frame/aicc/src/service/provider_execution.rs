@@ -210,6 +210,74 @@ impl RuntimeProviderExecutionPort {
         error.kind == ProtocolErrorKind::Authentication && error.usage.is_none()
     }
 
+    /// Another AICC that says this Zone is out of Credit, or still refuses
+    /// it after signing in again, may no longer be the one the SN assigned
+    /// (notepads/sn-aicc-provider-todo.md §3.4).
+    fn may_have_moved(provider_profile_id: &str, error: &ProtocolError) -> bool {
+        provider_profile_id == crate::provider::ZONE_AICC_PROVIDER_PROFILE_ID
+            && (error.provider_code.as_deref() == Some("upstream_credit_insufficient")
+                || Self::is_credential_rejection(error))
+    }
+
+    /// The failure of a call whose AICC no longer serves this Zone, or is
+    /// being set up or changed: one to retry. It is not repeated at the new
+    /// address, and nobody is told to top up.
+    fn moved_failure(
+        recheck: crate::provider::UpstreamRecheck,
+        provider_accepted: bool,
+    ) -> Option<ProviderStartFailure> {
+        let (code, message) = match recheck {
+            crate::provider::UpstreamRecheck::Moved => (
+                UPSTREAM_MOVED_CODE,
+                "this Zone's AI service moved to another server; send the request again",
+            ),
+            crate::provider::UpstreamRecheck::NotReady(_) => (
+                "upstream_not_ready",
+                "this Zone's AI service is being set up or moved to another server; try again later",
+            ),
+            crate::provider::UpstreamRecheck::Unchanged => return None,
+        };
+        Some(ProviderStartFailure {
+            error: ProtocolError::new(ProtocolErrorKind::Transport, message)
+                .with_provider_code(Some(code.to_owned())),
+            provider_accepted,
+            retryable: true,
+            retry_same_model: false,
+        })
+    }
+
+    /// Asks the SN where the Zone is served before a Credit or session
+    /// failure counts.
+    async fn upstream_moved(
+        &self,
+        call: &ResolvedProviderCall,
+        failure: &ProviderStartFailure,
+    ) -> Option<ProviderStartFailure> {
+        if !Self::may_have_moved(&call.provider_profile_id, &failure.error) {
+            return None;
+        }
+        let snapshot = self.runtime.capture().await;
+        let provider = snapshot.providers.get(&call.provider_instance_name)?;
+        let used = call
+            .input
+            .resolved_parameters
+            .get(crate::protocol::AICC_UPSTREAM_BASE_URL_PARAMETER)
+            .and_then(Value::as_str)
+            .unwrap_or(&call.context.base_url);
+        let moved =
+            Self::moved_failure(provider.recheck_upstream(used).await, failure.provider_accepted)?;
+        log::warn!(
+            "provider {}: {} (the call failed with: {})",
+            call.provider_instance_name,
+            moved.error,
+            failure.error
+        );
+        if moved.error.provider_code.as_deref() == Some(UPSTREAM_MOVED_CODE) {
+            self.model_health.clear_provider(&call.provider_instance_name);
+        }
+        Some(moved)
+    }
+
     fn has_passthrough_url(call: &ResolvedProviderCall) -> bool {
         call.resource_requirements.iter().any(|requirement| {
             matches!(requirement.resource, buckyos_api::ResourceRef::Url { .. })
@@ -1809,6 +1877,13 @@ impl ProviderExecutionPort for RuntimeProviderExecutionPort {
                 }
             }
         }
+        let mut moved = false;
+        if let Err(failure) = &result {
+            if let Some(failure) = self.upstream_moved(&attempted_call, failure).await {
+                moved = failure.error.provider_code.as_deref() == Some(UPSTREAM_MOVED_CODE);
+                result = Err(failure);
+            }
+        }
         let result = match result {
             Ok(ProviderExecution::Stream(stream)) => {
                 // Providers may fetch URL-backed input after the response stream
@@ -1845,14 +1920,18 @@ impl ProviderExecutionPort for RuntimeProviderExecutionPort {
                         lease.keep_until_expiry();
                     }
                 }
-                let kind = health_failure_kind(&failure.error);
-                self.model_health.record_failure(
-                    &call.exact_model,
-                    &call.provider_instance_name,
-                    latency_ms,
-                    kind,
-                    now_ms(),
-                );
+                // A failure at the address the Zone was moved away from says
+                // nothing about the model at the new one.
+                if !moved {
+                    let kind = health_failure_kind(&failure.error);
+                    self.model_health.record_failure(
+                        &call.exact_model,
+                        &call.provider_instance_name,
+                        latency_ms,
+                        kind,
+                        now_ms(),
+                    );
+                }
             }
         }
         result
@@ -2194,6 +2273,10 @@ fn merge_continuation_usage(target: &mut buckyos_api::AiUsage, source: buckyos_a
     }
     Ok(())
 }
+
+/// `provider_code` of a call that failed at the address this Zone's AICC
+/// was moved away from.
+const UPSTREAM_MOVED_CODE: &str = "upstream_moved";
 
 fn health_failure_kind(error: &ProtocolError) -> HealthFailureKind {
     if error.is_balance_exhausted() {

@@ -4,11 +4,17 @@
 //! Discovery `aicc-models` reads the upstream's Provider view; dynamic login
 //! `zone-aicc` signs in to the upstream as this Zone's owner with the node's
 //! cross-Zone client, so the two Zones exchange no secret.
+//!
+//! The configured address is first asked `provider.profile`
+//! (notepads/sn-aicc-provider-todo.md §3): an SN answers with the AICC that
+//! serves this Zone, an ordinary AICC does not know the method and serves
+//! itself.
 
 use super::super::{
     validate_discovery, DiscoveredModel, DiscoveryContext, DynamicLoginContext,
     DynamicLoginCredentialResolver, ModelAvailability, ProviderDiscovery,
     ProviderDiscoverySnapshot, ProviderError, ProviderHealthState, ProviderResult,
+    UpstreamProfile,
 };
 use crate::catalog::{ModelIdentity, Pricing};
 use crate::protocol::aicc_krpc::{
@@ -21,7 +27,8 @@ use async_trait::async_trait;
 use buckyos_api::{
     AiccErrorCode, AiccProviderView, AiccProviderViewAvailability, AiccProviderViewModel,
     CreditPriceState, CrossZoneClient, CrossZoneError, CrossZoneLoginError, ModelCreditPrice,
-    Principal, ProtocolExecutionMode, AICC_CONTRACT_VERSION, AICC_CONTRACT_VERSION_PARAM,
+    Principal, ProtocolExecutionMode, SnProviderProfileResp, SnProviderState,
+    AICC_CONTRACT_VERSION, AICC_CONTRACT_VERSION_PARAM,
 };
 use name_lib::DID;
 use reqwest::header::{HeaderValue, CONTENT_TYPE};
@@ -37,6 +44,74 @@ pub(crate) const ZONE_AICC_LOGIN_PROFILE: &str = "zone-aicc";
 /// The verify-hub target service of the cross-Zone login.
 const AICC_LOGIN_SERVICE: &str = "aicc";
 const VIEW_RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
+/// The kRPC method an SN answers at `/kapi/aicc` (cyfs-gateway SN-API.md §11).
+const PROVIDER_PROFILE_METHOD: &str = "provider.profile";
+const PROFILE_RESPONSE_LIMIT: usize = 64 * 1024;
+
+/// Who asks `provider.profile`: this Zone's owner, and towards the Zone's own
+/// SN the device token that proves it. Any other address gets the DID only,
+/// or it could present the token to the SN as this device.
+pub(crate) struct ZoneUpstreamIdentity {
+    owner: String,
+    sn: Option<String>,
+    device_token: Box<dyn Fn() -> Result<String, String> + Send + Sync>,
+}
+
+impl ZoneUpstreamIdentity {
+    /// `zone_sn` is `ZoneDocument.sn`: a host, with a port or as an https
+    /// origin when it is not the default one.
+    pub(crate) fn new(
+        owner: &DID,
+        zone_sn: Option<&str>,
+        device_token: impl Fn() -> Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
+        let sn = zone_sn
+            .map(str::trim)
+            .filter(|sn| !sn.is_empty())
+            .and_then(|sn| {
+                if sn.contains("://") {
+                    https_authority(sn)
+                } else {
+                    https_authority(&format!("https://{sn}"))
+                }
+            });
+        Self {
+            owner: owner.to_string(),
+            sn,
+            device_token: Box::new(device_token),
+        }
+    }
+
+    fn is_own_sn(&self, base_url: &str) -> bool {
+        self.sn.is_some() && https_authority(base_url) == self.sn
+    }
+}
+
+/// `host:port` of an https URL.
+fn https_authority(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok().filter(|url| url.scheme() == "https")?;
+    Some(format!(
+        "{}:{}",
+        url.host_str()?.trim_end_matches('.').to_ascii_lowercase(),
+        url.port_or_known_default()?
+    ))
+}
+
+static ZONE_UPSTREAM_IDENTITY: LazyLock<RwLock<Option<Arc<ZoneUpstreamIdentity>>>> =
+    LazyLock::new(|| RwLock::new(None));
+
+/// Installed once at startup (`run_service`) with the Zone document and the
+/// node's device key; without it no address is asked and every instance is
+/// served at its configured one.
+pub(crate) fn install_zone_upstream_identity(identity: ZoneUpstreamIdentity) {
+    if let Ok(mut current) = ZONE_UPSTREAM_IDENTITY.write() {
+        *current = Some(Arc::new(identity));
+    }
+}
+
+fn installed_upstream_identity() -> Option<Arc<ZoneUpstreamIdentity>> {
+    ZONE_UPSTREAM_IDENTITY.read().ok()?.clone()
+}
 
 /// Why a cross-Zone session could not be had.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,7 +203,9 @@ fn installed_session_source() -> Option<Arc<dyn ZoneSessionSource>> {
 }
 
 /// `https://<host>` (or `did:web:<host>` turned into it by the caller) to
-/// the host the cross-Zone login addresses.
+/// the Zone host the cross-Zone login addresses. `sys.<zone>`, a Zone's
+/// desktop entry, names that Zone: its verify-hub accepts a login addressed
+/// to the Zone's own hostname only.
 pub(crate) fn login_host(login_endpoint: &str) -> ProviderResult<String> {
     let url = Url::parse(login_endpoint).map_err(|_| {
         ProviderError::InvalidConfiguration("login_endpoint must be https://<zone host>".into())
@@ -141,9 +218,10 @@ pub(crate) fn login_host(login_endpoint: &str) -> ProviderResult<String> {
         })?
         .trim_end_matches('.')
         .to_ascii_lowercase();
+    let host = host.strip_prefix("sys.").unwrap_or(&host);
     Ok(match url.port() {
         Some(port) => format!("{host}:{port}"),
-        None => host,
+        None => host.to_owned(),
     })
 }
 
@@ -208,8 +286,13 @@ impl DynamicLoginCredentialResolver for ZoneAiccLoginResolver {
                     ))
                 }
             })?;
-        if let Ok(mut hosts) = self.hosts.lock() {
-            hosts.insert(context.cache_key().to_owned(), host);
+        let previous = self
+            .hosts
+            .lock()
+            .ok()
+            .and_then(|mut hosts| hosts.insert(context.cache_key().to_owned(), host.clone()));
+        if let Some(previous) = previous.filter(|previous| *previous != host) {
+            source.forget(&previous);
         }
         ResolvedCredential::bearer(
             &format!("zone-aicc-login://{}", context.cache_key()),
@@ -245,19 +328,131 @@ impl ViewTransport for HttpTransport {
 /// Discovery `aicc-models`: the upstream's `models.list {view: "provider"}`.
 pub(crate) struct AiccModelsDiscovery {
     transport: Arc<dyn ViewTransport>,
+    identity: Option<Arc<ZoneUpstreamIdentity>>,
 }
 
 impl AiccModelsDiscovery {
     pub(crate) fn new(transport: HttpTransport) -> Self {
         Self {
             transport: Arc::new(transport),
+            identity: None,
         }
     }
 
     #[cfg(test)]
     fn with_transport(transport: Arc<dyn ViewTransport>) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            identity: None,
+        }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_identity(mut self, identity: ZoneUpstreamIdentity) -> Self {
+        self.identity = Some(Arc::new(identity));
+        self
+    }
+
+    fn identity(&self) -> Option<Arc<ZoneUpstreamIdentity>> {
+        self.identity.clone().or_else(installed_upstream_identity)
+    }
+
+    async fn view_snapshot(
+        &self,
+        context: &DiscoveryContext<'_>,
+        base_url: &str,
+    ) -> ProviderResult<ProviderDiscoverySnapshot> {
+        let token = context.credential.bearer_token().ok_or_else(|| {
+            ProviderError::Credential(
+                "another AICC is listed with a Bearer API Token or session".into(),
+            )
+        })?;
+        let response = self
+            .transport
+            .send(provider_view_request(base_url, token))
+            .await
+            .map_err(|error| {
+                ProviderError::Discovery(format!("the upstream AICC cannot be reached: {error}"))
+            })?;
+        let view = parse_provider_view(&response)?;
+        record_upstream_contract(base_url, view.contract_version);
+        // The currency stays the configured address's, so the exchange rate
+        // the user set for it outlives a move to another AICC.
+        let snapshot = provider_view_snapshot(
+            &view,
+            &upstream_credit_currency(&context.instance.base_url)?,
+            super::super::now_ms()?,
+        );
+        validate_discovery(&snapshot)?;
+        Ok(snapshot)
+    }
+}
+
+/// The kRPC request of `provider.profile`; the device token, when there is
+/// one, in `sys[1]`.
+pub(crate) fn provider_profile_request(base_url: &str, did: &str, token: Option<&str>) -> HttpRequest {
+    let mut request = HttpRequest::new(Method::POST, base_url.to_owned());
+    request
+        .headers
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    request.body = HttpBody::Json(json!({
+        "method": PROVIDER_PROFILE_METHOD,
+        "params": {"did": did},
+        "sys": match token {
+            Some(token) => json!([0, token]),
+            None => json!([0]),
+        },
+    }));
+    request.timeout = Some(Duration::from_secs(20));
+    request.max_response_bytes = Some(PROFILE_RESPONSE_LIMIT);
+    request
+}
+
+fn https_url(url: Option<String>) -> Option<String> {
+    url.filter(|url| https_authority(url).is_some())
+}
+
+/// What the configured address said. Only `Unknown method` makes it an
+/// ordinary AICC, and never the Zone's own SN (`own_sn`). The answer is not
+/// asked again at the address it names, and an address that is not https is
+/// dropped.
+pub(crate) fn parse_provider_profile(response: &HttpResponse, own_sn: bool) -> UpstreamProfile {
+    let unavailable = |detail: String| {
+        UpstreamProfile::Unavailable(format!(
+            "the address did not say which AICC serves this Zone: {detail}"
+        ))
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&response.body) else {
+        return unavailable(format!("HTTP {}, no kRPC answer", response.status));
+    };
+    if let Some(error) = value.get("error").and_then(Value::as_str) {
+        if !error.contains("Unknown method") {
+            return unavailable(error.to_owned());
+        }
+        return if own_sn {
+            UpstreamProfile::SnTooOld
+        } else {
+            UpstreamProfile::Direct
+        };
+    }
+    let Some(mut answer) = value
+        .get("result")
+        .cloned()
+        .and_then(|result| serde_json::from_value::<SnProviderProfileResp>(result).ok())
+    else {
+        return unavailable(format!("HTTP {}, an answer that cannot be read", response.status));
+    };
+    answer.recharge_url = https_url(answer.recharge_url);
+    answer.manage_url = https_url(answer.manage_url);
+    if answer.state != SnProviderState::Ready {
+        answer.base_url = None;
+        return UpstreamProfile::NotReady(answer);
+    }
+    answer.base_url = https_url(answer.base_url);
+    if answer.base_url.is_none() {
+        return unavailable("it is ready without an https base_url".into());
+    }
+    UpstreamProfile::Ready(answer)
 }
 
 /// The kRPC request of the Provider view, token in `sys[1]`.
@@ -535,28 +730,37 @@ impl ProviderDiscovery for AiccModelsDiscovery {
         &self,
         context: &DiscoveryContext<'_>,
     ) -> ProviderResult<ProviderDiscoverySnapshot> {
-        let token = context.credential.bearer_token().ok_or_else(|| {
-            ProviderError::Credential(
-                "another AICC is listed with a Bearer API Token or session".into(),
-            )
-        })?;
-        let base_url = &context.instance.base_url;
-        let response = self
-            .transport
-            .send(provider_view_request(base_url, token))
-            .await
-            .map_err(|error| {
-                ProviderError::Discovery(format!("the upstream AICC cannot be reached: {error}"))
-            })?;
-        let view = parse_provider_view(&response)?;
-        record_upstream_contract(base_url, view.contract_version);
-        let snapshot = provider_view_snapshot(
-            &view,
-            &upstream_credit_currency(base_url)?,
-            super::super::now_ms()?,
-        );
-        validate_discovery(&snapshot)?;
-        Ok(snapshot)
+        self.view_snapshot(context, &context.instance.base_url).await
+    }
+
+    async fn discover_at(
+        &self,
+        context: &DiscoveryContext<'_>,
+        base_url: &str,
+    ) -> ProviderResult<ProviderDiscoverySnapshot> {
+        self.view_snapshot(context, base_url).await
+    }
+
+    async fn upstream_profile(&self, base_url: &str) -> UpstreamProfile {
+        let Some(identity) = self.identity() else {
+            return UpstreamProfile::Direct;
+        };
+        let own_sn = identity.is_own_sn(base_url);
+        let token = match own_sn.then(|| (identity.device_token)()).transpose() {
+            Ok(token) => token,
+            Err(error) => {
+                return UpstreamProfile::Unavailable(format!(
+                    "no device token to ask the SN which AICC serves this Zone: {error}"
+                ))
+            }
+        };
+        let request = provider_profile_request(base_url, &identity.owner, token.as_deref());
+        match self.transport.send(request).await {
+            Ok(response) => parse_provider_profile(&response, own_sn),
+            Err(error) => UpstreamProfile::Unavailable(format!(
+                "the address cannot be asked which AICC serves this Zone: {error}"
+            )),
+        }
     }
 }
 

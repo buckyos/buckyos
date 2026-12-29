@@ -39,6 +39,17 @@ Provider Instance、Provider Profile 和 Protocol Adapter 是不同身份：
 
 `provider.list` 返回带 `settings_revision` 的强类型 `ProviderInstanceView` 列表，包括 disabled 或尚未加载 runtime 的配置实例。view 中的 auth 只允许包含 `mode`、`credential_kind` 和 `configured` 状态，不得返回 secret 或 credential reference。Provider settings CAS 冲突统一返回 `settings_revision_conflict`，其 `details` 固定为 `expected_revision` 与 `actual_revision`。
 
+地址是 SN 的 `zone-aicc` 实例（`sn-aicc-provider`）在 view 里多一个可选字段 `upstream`，是 SN 最近一次对 `provider.profile` 的回答：
+
+| 字段 | 含义 |
+| --- | --- |
+| `state` | `ready`、`pending`（正在开通）、`switching`（正在换服务器）、`blocked`（需要人工处理）、`ineligible`（这个 SN 不为该账号提供 AI） |
+| `base_url` | 实际提供服务的 AICC，只在 `ready` 时有 |
+| `recharge_url`、`manage_url` | 充值页、账号管理页，https，SN 没给就没有 |
+| `message` | 未就绪时 SN 给用户看的说明 |
+
+实例没有加载到模型时也返回；地址是普通 AICC 的实例没有这个字段。类型是 `buckyos-api` 的 `SnProviderProfileResp`。机制见 [frozen_provider_implementation.md](frozen_provider_implementation.md) “SN 指派的 AICC”。
+
 管理面只保留 `service.reload_settings`；`buckyos-api::aicc_client` 和全部调用方同步更新，不保留 `reload_settings` 旧接口、`service.*` 双入口、错误拼写或其它旧名称兼容别名。
 
 Provider Instance 的库存刷新定时任务是实例级运行时资源。`provider.update` 把实例从 enabled 改为 disabled、更新导致实例重建、`provider.delete`、reload 移除或替换实例，以及 AICC 服务停止时，管理层必须先把实例标记为 stopping，向其定时任务循环发送幂等 `Stop` 事件并等待循环优雅退出，再完成 registry 切换或资源清理。停止后不得接受新的定时刷新，也不得提交迟到的 inventory/health 结果。
@@ -268,7 +279,7 @@ Response：
 
 | Provider Profile | 默认 instance name |
 | --- | --- |
-| `sn` | `sn-ai-provider-main` |
+| `zone-aicc`，地址是本 Zone 的 SN | `sn-aicc-provider`（向导的 “SN Router” 一键添加，不能改名） |
 | `openai` | `openai-main` |
 | `claude` | `claude-main` |
 | `gemini` | `google-gemini-main` |
@@ -310,6 +321,8 @@ Known Provider 的客户端集合由 catalog 决定；小型 `custom` Provider �
 - `provider_type` 只表示部署类型（例如 `cloud_api`），不能代替 `provider_profile_id`。新配置不读取旧 `provider_driver` 字段。
 - 派生 Adapter 必须有独立 ID 和可选 `base_adapter_id`，并与基础 Adapter 同属一个协议族；基础 Adapter 不读取派生 Provider 配置。
 - 官方 Profile 默认选择新接口；自定义 Provider 保存时只验证所选客户端，保存后运行时不在新旧接口之间静默切换。
+
+Zone 的 SN 提供的 AI 由调度器写入实例 `sn-aicc-provider`（Profile `zone-aicc`，地址是 SN 的 `/kapi/aicc`，见 [frozen_provider_implementation.md](frozen_provider_implementation.md) “SN 指派的 AICC”）；在这之前激活的 Zone 是 `sn-ai-provider-default`，调度器不动它，要用新实例由 owner 在添加 Provider 时加上。下面这个旧的 `sn` Profile 保留，调度器不再写入。
 
 `sn-ai-provider` 使用独立 Profile，客户端都是 OpenAI 族的标准客户端（默认 `openai-responses`，extra 为 `openai-chat-completions`、`openai-embeddings`、`openai-images`、`openai-audio`、`openai-videos`），没有专用客户端。`auth.mode=api_key` 时使用静态 Bearer API Key；`auth.mode=dynamic_login` 时由 SN 动态登录行为（`dynamic_login_behavior_id: "sn"`）使用登录凭据换取并刷新短期 token，再交给所选客户端。OpenAI 客户端不包含 SN 登录或 Provider 分支。模型能力仍由 Model Driver catalog 声明，SN discovery 只能收窄可用集合；实际价格优先来自 discovery，无法发现时使用 Provider Rules 中的静态价格。
 
@@ -557,6 +570,8 @@ Rust 契约统一定义在 `buckyos-api::aicc_client` 的 `MetadataFeedReq`、`M
 状态：保留。
 
 管理写接口默认在写成功后内部调用 reload。仍保留显式 reload，用于调试和外部工具修改 `services/aicc/settings` 后手动刷新。
+
+AICC 之外也有人写这个 key：调度器每轮校正托管的 SN Provider。AICC 每 30 秒读一次 `services/aicc/settings`，版本和正在用的不一样就走同一套加载流程（`AiccService::load_stored_settings`、`follow_stored_settings`），不用重启；读不懂的配置保持原来的运行状态并在日志里报一次。
 
 ## 5. Routing 配置管理
 

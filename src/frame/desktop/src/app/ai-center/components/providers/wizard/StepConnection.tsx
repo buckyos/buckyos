@@ -287,7 +287,6 @@ export function StepConnection({ draft, catalog, onUpdate: update, onSwitchProfi
       : partial,
   )
   const profile = catalog?.providers.find((item) => item.provider_profile_id === providerType)
-  const isDynamicSn = providerType === 'sn' && draft.auth_mode === 'dynamic_login'
   const usesCustomBase = profile && draft.base_url && ![profile.base_url, ...Object.values(profile.region_base_urls)]
     .some((url) => isEndpointOf(url, draft.base_url))
   const inheritedOperationUrls = Object.fromEntries(Object.entries(profile?.operation_base_urls ?? {})
@@ -347,18 +346,6 @@ export function StepConnection({ draft, catalog, onUpdate: update, onSwitchProfi
         placeholder={`${providerType ?? 'provider'}-main`}
       />
 
-      {isDynamicSn && (
-        <div
-          className="rounded-lg px-4 py-3 text-sm"
-          style={{
-            background: 'color-mix(in oklch, var(--cp-success), transparent 90%)',
-            color: 'var(--aic-ink-ok)',
-          }}
-        >
-          {t('aiCenter.wizard.snRouterHint', 'Account is activated')}
-        </div>
-      )}
-
       {draft.auth_mode === 'api_key' && (
         <InputField
           label={t('aiCenter.wizard.apiKey', 'API Key')}
@@ -370,55 +357,51 @@ export function StepConnection({ draft, catalog, onUpdate: update, onSwitchProfi
         />
       )}
 
-      {!isDynamicSn && (
-        <>
-          <EditableUrlCombobox
-            label={t('aiCenter.wizard.baseUrl', 'Base URL')}
-            value={draft.base_url}
-            onChange={updateBaseUrl}
-            options={endpointOptions}
-            placeholder={profile?.base_url || 'https://'}
-            required
-          />
-          {profile && (
-            <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>
-              {t('aiCenter.wizard.endpointHelp', 'Choose a configured endpoint or enter a custom Base URL. The endpoint does not describe where the user lives.')}
-            </p>
-          )}
-          {selectedEndpointHint?.description && (
-            <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--aic-ink-warn)' }}>
-              {selectedEndpointHint.description}
-            </p>
-          )}
-          {usesCustomBase && (
-            <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--aic-ink-warn)' }}>
-              {t('aiCenter.wizard.customBaseNoPrice', 'This is not an official address of the provider, so its official prices do not apply here: models get a price only if this endpoint reports one.')}
-            </p>
-          )}
-          {operationBaseUrls.map(([operation, url]) => (
-            <EditableUrlCombobox
-              key={operation}
-              label={`${t('aiCenter.wizard.operationBaseUrl', 'Operation base URL')} · ${operation}`}
-              value={url}
-              onChange={(next) => {
-                const overrides = { ...draft.operation_base_urls }
-                if (!next.trim() || next === inheritedOperationUrls[operation]) delete overrides[operation]
-                else overrides[operation] = next
-                onUpdate({ operation_base_urls: overrides })
-              }}
-              options={profile?.operation_base_urls?.[operation]
-                ? [{
-                  key: operation,
-                  label: t('aiCenter.wizard.defaultEndpoint', 'Default'),
-                  url: inheritedOperationUrls[operation],
-                }]
-                : []}
-              placeholder={profile?.operation_base_urls?.[operation] || 'https://'}
-              required
-            />
-          ))}
-        </>
+      <EditableUrlCombobox
+        label={t('aiCenter.wizard.baseUrl', 'Base URL')}
+        value={draft.base_url}
+        onChange={updateBaseUrl}
+        options={endpointOptions}
+        placeholder={profile?.base_url || 'https://'}
+        required
+      />
+      {profile && (
+        <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>
+          {t('aiCenter.wizard.endpointHelp', 'Choose a configured endpoint or enter a custom Base URL. The endpoint does not describe where the user lives.')}
+        </p>
       )}
+      {selectedEndpointHint?.description && (
+        <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--aic-ink-warn)' }}>
+          {selectedEndpointHint.description}
+        </p>
+      )}
+      {usesCustomBase && (
+        <p className="-mt-2 text-xs leading-5" style={{ color: 'var(--aic-ink-warn)' }}>
+          {t('aiCenter.wizard.customBaseNoPrice', 'This is not an official address of the provider, so its official prices do not apply here: models get a price only if this endpoint reports one.')}
+        </p>
+      )}
+      {operationBaseUrls.map(([operation, url]) => (
+        <EditableUrlCombobox
+          key={operation}
+          label={`${t('aiCenter.wizard.operationBaseUrl', 'Operation base URL')} · ${operation}`}
+          value={url}
+          onChange={(next) => {
+            const overrides = { ...draft.operation_base_urls }
+            if (!next.trim() || next === inheritedOperationUrls[operation]) delete overrides[operation]
+            else overrides[operation] = next
+            onUpdate({ operation_base_urls: overrides })
+          }}
+          options={profile?.operation_base_urls?.[operation]
+            ? [{
+              key: operation,
+              label: t('aiCenter.wizard.defaultEndpoint', 'Default'),
+              url: inheritedOperationUrls[operation],
+            }]
+            : []}
+          placeholder={profile?.operation_base_urls?.[operation] || 'https://'}
+          required
+        />
+      ))}
 
       {profile && (['workspace', 'account'] as const).map((name) => {
         const field = profile.connection_fields[name]

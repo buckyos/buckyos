@@ -38,13 +38,18 @@ use std::convert::TryFrom;
 use url::Url;
 
 const DEFAULT_PROVIDER_TIMEOUT_MS: u64 = 600_000;
-const MANAGED_SN_PROVIDER_INSTANCE_NAME: &str = "sn-ai-provider-default";
-const MANAGED_SN_DEVICE_TOKEN_REF: &str = "runtime://device-jwt";
+/// The Provider a Zone with an SN gets without any configuration: the SN's
+/// `/kapi/aicc` says which AICC serves the Zone, and the Zone signs in there
+/// as itself (notepads/sn-aicc-provider-todo.md §3.5).
+const MANAGED_SN_PROVIDER_INSTANCE_NAME: &str = "sn-aicc-provider";
+const MANAGED_SN_SESSION_REF: &str = "runtime://zone-aicc-login";
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) struct SnAiProviderEndpoints {
+    /// `https://<sn>`: where the Zone signs in.
     pub login_url: String,
-    pub responses_url: String,
+    /// `https://<sn>/kapi/aicc`.
+    pub base_url: String,
 }
 
 pub(crate) fn derive_sn_ai_provider_endpoints(
@@ -78,25 +83,39 @@ pub(crate) fn derive_sn_ai_provider_endpoints(
     }
 
     origin.set_path("/");
-    let login_url = origin
-        .join("api/user/login_by_device_token")
-        .map_err(|err| anyhow!("failed to derive SN user login URL: {err}"))?
-        .to_string();
-    let responses_url = origin
-        .join("api/v1/ai/")
-        .map_err(|err| anyhow!("failed to derive SN AI responses URL: {err}"))?
+    let base_url = origin
+        .join("kapi/aicc")
+        .map_err(|err| anyhow!("failed to derive the SN AICC URL: {err}"))?
         .to_string();
     Ok(SnAiProviderEndpoints {
-        login_url,
-        responses_url,
+        login_url: origin.origin().ascii_serialization(),
+        base_url,
     })
 }
 
+/// A managed instance as the scheduler wrote it: the user did not move it to
+/// another protocol or login.
+fn signs_in_with(provider: &Value, provider_profile_id: &str, login_profile: &str) -> bool {
+    let auth = provider.get("auth");
+    provider.get("provider_profile_id").and_then(Value::as_str) == Some(provider_profile_id)
+        && auth.and_then(|auth| auth.get("mode")).and_then(Value::as_str) == Some("dynamic_login")
+        && auth
+            .and_then(|auth| auth.get("login_profile"))
+            .and_then(Value::as_str)
+            == Some(login_profile)
+}
+
+/// Keeps the managed SN Provider of a Zone that has an SN pointing at it. A
+/// Provider the user deleted is not created again, and one the user disabled
+/// or changed to another protocol or login is left alone. So is the instance
+/// of a Zone activated before `sn-aicc-provider` (`sn-ai-provider-default`).
 pub(crate) fn reconcile_managed_sn_ai_provider(
     current: &Value,
     endpoints: std::result::Result<&SnAiProviderEndpoints, &anyhow::Error>,
-    user_name: Option<&str>,
 ) -> Result<Option<Value>> {
+    let Ok(endpoints) = endpoints else {
+        return Ok(None);
+    };
     let mut next = current.clone();
     let Some(root) = next.as_object_mut() else {
         return Ok(None);
@@ -104,86 +123,51 @@ pub(crate) fn reconcile_managed_sn_ai_provider(
     let Some(providers) = root.get_mut("providers").and_then(Value::as_array_mut) else {
         return Ok(None);
     };
-    let (endpoints, user_name) = match (endpoints, user_name.map(str::trim)) {
-        (Ok(endpoints), Some(user_name)) if !user_name.is_empty() => (endpoints, user_name),
-        _ => return Ok(None),
-    };
     let mut changed = false;
-    for provider in providers.iter_mut().filter_map(Value::as_object_mut) {
-        if provider
-            .get("provider_instance_name")
-            .and_then(Value::as_str)
-            != Some(MANAGED_SN_PROVIDER_INSTANCE_NAME)
-        {
-            continue;
-        }
-        if provider.get("enabled").and_then(Value::as_bool) == Some(false) {
-            return Ok(None);
-        }
-        if provider.get("provider_profile_id").and_then(Value::as_str) != Some("sn") {
-            return Ok(None);
-        }
-        if provider.get("base_url").and_then(Value::as_str)
-            != Some(endpoints.responses_url.as_str())
-        {
-            provider.insert(
-                "base_url".to_string(),
-                Value::String(endpoints.responses_url.clone()),
-            );
-            changed = true;
-        }
-        if provider.get("account").and_then(Value::as_str) != Some(user_name) {
-            provider.insert("account".to_string(), Value::String(user_name.to_string()));
-            changed = true;
-        }
-        let credentials = json!({
-            "device_token_ref": {
-                "runtime_ref": MANAGED_SN_DEVICE_TOKEN_REF
-            }
+    let managed = providers
+        .iter_mut()
+        .find(|provider| {
+            provider
+                .get("provider_instance_name")
+                .and_then(Value::as_str)
+                == Some(MANAGED_SN_PROVIDER_INSTANCE_NAME)
+        })
+        .filter(|provider| {
+            provider.get("enabled").and_then(Value::as_bool) != Some(false)
+                && signs_in_with(provider, "zone-aicc", "zone-aicc")
         });
-        if provider.get("credentials") != Some(&credentials) {
-            provider.insert("credentials".to_string(), credentials);
+    if let Some(provider) = managed {
+        let expected = managed_sn_ai_provider_instance(endpoints);
+        for field in ["base_url", "credentials"] {
+            if provider.get(field) != expected.get(field) {
+                provider[field] = expected[field].clone();
+                changed = true;
+            }
+        }
+        if provider["auth"]["login_endpoint"] != expected["auth"]["login_endpoint"] {
+            provider["auth"]["login_endpoint"] = expected["auth"]["login_endpoint"].clone();
             changed = true;
         }
-        let Some(auth) = provider.get_mut("auth").and_then(Value::as_object_mut) else {
-            return Ok(None);
-        };
-        if auth.get("mode").and_then(Value::as_str) != Some("dynamic_login")
-            || auth.get("login_profile").and_then(Value::as_str) != Some("device_jwt")
-        {
-            return Ok(None);
-        }
-        if auth.get("login_endpoint").and_then(Value::as_str) != Some(endpoints.login_url.as_str())
-        {
-            auth.insert(
-                "login_endpoint".to_string(),
-                Value::String(endpoints.login_url.clone()),
-            );
-            changed = true;
-        }
-        return Ok(changed.then_some(next));
     }
-    Ok(None)
+    Ok(changed.then_some(next))
 }
 
-fn managed_sn_ai_provider_instance(endpoints: &SnAiProviderEndpoints, user_name: &str) -> Value {
+fn managed_sn_ai_provider_instance(endpoints: &SnAiProviderEndpoints) -> Value {
     json!({
         "provider_instance_name": MANAGED_SN_PROVIDER_INSTANCE_NAME,
         "provider_type": "cloud_api",
-        "provider_profile_id": "sn",
-        "provider_rules_id": "sn",
-        "base_url": endpoints.responses_url,
+        "provider_profile_id": "zone-aicc",
+        "base_url": endpoints.base_url,
         "credentials": {
-            "device_token_ref": {
-                "runtime_ref": MANAGED_SN_DEVICE_TOKEN_REF
+            "session": {
+                "runtime_ref": MANAGED_SN_SESSION_REF
             }
         },
         "auth": {
             "mode": "dynamic_login",
-            "login_profile": "device_jwt",
+            "login_profile": "zone-aicc",
             "login_endpoint": endpoints.login_url
         },
-        "account": user_name,
         "enabled": true,
         "timeout_ms": DEFAULT_PROVIDER_TIMEOUT_MS,
     })
@@ -743,10 +727,7 @@ fn build_aicc_settings_with_endpoints(
     if config.llm_router_enabled() {
         let endpoints = sn_ai_provider_endpoints
             .expect("SN AI endpoints are validated before building enabled provider settings");
-        providers.push(managed_sn_ai_provider_instance(
-            endpoints,
-            config.user_name.as_str(),
-        ));
+        providers.push(managed_sn_ai_provider_instance(endpoints));
     }
 
     json!({ "providers": providers })
@@ -1160,7 +1141,9 @@ mod beta22_tests {
                 .unwrap();
             let providers = settings["providers"].as_array().unwrap();
             assert_eq!(providers.len(), expected, "{value}");
-            assert!(providers.iter().all(|provider| provider["provider_profile_id"] == "sn"));
+            assert!(providers
+                .iter()
+                .all(|provider| provider["provider_instance_name"] == "sn-aicc-provider"));
         }
     }
 
@@ -1243,16 +1226,23 @@ mod beta22_tests {
         let endpoints = derive_sn_ai_provider_endpoints(Some("sn.buckyos.ai")).unwrap();
 
         let settings = build_aicc_settings_with_endpoints(&config, Some(&endpoints));
-        let provider = &settings["providers"][0];
 
-        assert_eq!(provider["provider_profile_id"], "sn");
-        assert!(provider.get("protocol_adapter_id").is_none());
-        assert_eq!(provider["auth"]["mode"], "dynamic_login");
-        assert_eq!(provider["auth"]["login_profile"], "device_jwt");
-        assert_eq!(provider["account"], "alice");
         assert_eq!(
-            provider["credentials"]["device_token_ref"]["runtime_ref"],
-            MANAGED_SN_DEVICE_TOKEN_REF
+            settings["providers"],
+            json!([{
+                "provider_instance_name": "sn-aicc-provider",
+                "provider_type": "cloud_api",
+                "provider_profile_id": "zone-aicc",
+                "base_url": "https://sn.buckyos.ai/kapi/aicc",
+                "credentials": {"session": {"runtime_ref": "runtime://zone-aicc-login"}},
+                "auth": {
+                    "mode": "dynamic_login",
+                    "login_profile": "zone-aicc",
+                    "login_endpoint": "https://sn.buckyos.ai"
+                },
+                "enabled": true,
+                "timeout_ms": 600000
+            }])
         );
         assert_canonical_aicc_settings(&settings);
     }
@@ -1261,12 +1251,8 @@ mod beta22_tests {
     fn reconcile_does_not_activate_unrequested_sn_router() {
         let endpoints = derive_sn_ai_provider_endpoints(Some("sn.buckyos.ai")).unwrap();
 
-        let reconciled = reconcile_managed_sn_ai_provider(
-            &json!({"providers": []}),
-            Ok(&endpoints),
-            Some("did:bns:alice"),
-        )
-        .unwrap();
+        let reconciled =
+            reconcile_managed_sn_ai_provider(&json!({"providers": []}), Ok(&endpoints)).unwrap();
 
         assert!(reconciled.is_none());
     }
@@ -1277,57 +1263,45 @@ mod beta22_tests {
         let endpoints = derive_sn_ai_provider_endpoints(Some("sn.buckyos.ai")).unwrap();
         let mut current = json!({
             "providers": [
-                managed_sn_ai_provider_instance(&old_endpoints, "old-user"),
+                managed_sn_ai_provider_instance(&old_endpoints),
                 {
-                    "provider_instance_name": "custom-sn",
+                    "provider_instance_name": "zone-b",
                     "provider_type": "cloud_api",
-                    "provider_profile_id": "sn",
-                    "provider_rules_id": "sn",
-                    "base_url": "https://custom.example/v1",
-                    "credentials": {"api_token": {"inline_secret": "secret"}},
+                    "provider_profile_id": "zone-aicc",
+                    "base_url": "https://old-sn.buckyos.ai/kapi/aicc",
+                    "credentials": {"session": {"runtime_ref": MANAGED_SN_SESSION_REF}},
+                    "auth": {
+                        "mode": "dynamic_login",
+                        "login_profile": "zone-aicc",
+                        "login_endpoint": "https://old-sn.buckyos.ai"
+                    },
                     "enabled": true
                 }
             ]
         });
-        current["providers"][0]["credentials"] = json!({
-            "device_token_ref": MANAGED_SN_DEVICE_TOKEN_REF
-        });
+        current["providers"][0]["credentials"] = json!({"session": MANAGED_SN_SESSION_REF});
 
-        let reconciled =
-            reconcile_managed_sn_ai_provider(&current, Ok(&endpoints), Some("did:bns:alice"))
-                .unwrap()
-                .unwrap();
+        let reconciled = reconcile_managed_sn_ai_provider(&current, Ok(&endpoints))
+            .unwrap()
+            .unwrap();
 
         assert_eq!(
-            reconciled["providers"][0]["base_url"],
-            endpoints.responses_url
-        );
-        assert_eq!(
-            reconciled["providers"][0]["auth"]["login_endpoint"],
-            endpoints.login_url
-        );
-        assert_eq!(reconciled["providers"][0]["account"], "did:bns:alice");
-        assert_eq!(
-            reconciled["providers"][0]["credentials"]["device_token_ref"]["runtime_ref"],
-            MANAGED_SN_DEVICE_TOKEN_REF
+            reconciled["providers"][0],
+            managed_sn_ai_provider_instance(&endpoints)
         );
         assert_canonical_aicc_settings(&reconciled);
-        assert_eq!(
-            reconciled["providers"][1]["base_url"],
-            "https://custom.example/v1"
-        );
+        assert_eq!(reconciled["providers"][1], current["providers"][1]);
     }
 
     #[test]
     fn reconcile_preserves_explicitly_disabled_sn_router() {
         let endpoints = derive_sn_ai_provider_endpoints(Some("sn.buckyos.ai")).unwrap();
-        let mut provider = managed_sn_ai_provider_instance(&endpoints, "did:bns:alice");
+        let old_endpoints = derive_sn_ai_provider_endpoints(Some("old-sn.buckyos.ai")).unwrap();
+        let mut provider = managed_sn_ai_provider_instance(&old_endpoints);
         provider["enabled"] = json!(false);
         let current = json!({"providers": [provider]});
 
-        let reconciled =
-            reconcile_managed_sn_ai_provider(&current, Ok(&endpoints), Some("did:bns:alice"))
-                .unwrap();
+        let reconciled = reconcile_managed_sn_ai_provider(&current, Ok(&endpoints)).unwrap();
 
         assert!(reconciled.is_none());
     }
@@ -1336,12 +1310,11 @@ mod beta22_tests {
     fn reconcile_keeps_managed_config_when_endpoint_is_temporarily_invalid() {
         let endpoints = derive_sn_ai_provider_endpoints(Some("sn.example")).unwrap();
         let current = json!({
-            "providers": [managed_sn_ai_provider_instance(&endpoints, "did:bns:alice")]
+            "providers": [managed_sn_ai_provider_instance(&endpoints)]
         });
         let endpoint_error = anyhow!("temporary endpoint error");
 
-        let reconciled =
-            reconcile_managed_sn_ai_provider(&current, Err(&endpoint_error), None).unwrap();
+        let reconciled = reconcile_managed_sn_ai_provider(&current, Err(&endpoint_error)).unwrap();
 
         assert!(reconciled.is_none());
     }

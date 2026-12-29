@@ -30,10 +30,11 @@ interface ProviderCardProps {
 
 export function ProviderCard({ provider, selected, onClick }: ProviderCardProps) {
   const { t } = useI18n()
-  const Icon = providerIcons[provider.config.provider_type] ?? Server
+  const managedSn = isManagedSnProvider(provider)
+  const Icon = managedSn ? Network : providerIcons[provider.config.provider_type] ?? Server
   const modelCount = provider.status.discovered_models.length
   const degradedCount = provider.status.discovered_models.filter((m) => m.health.status !== 'available').length
-  const managed = isManagedSnProvider(provider) || isLocalModelsProvider(provider)
+  const managed = managedSn || isLocalModelsProvider(provider)
   const statusVariant = !provider.config.enabled
     ? 'unknown'
     : provider.config.marked_faulty

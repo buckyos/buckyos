@@ -7,7 +7,7 @@ import { openFromAllApps } from './fixtures/desktop'
 
 const KEY = /^bkai_[0-9a-f]{16}_[0-9a-f]{64}$/
 
-async function openAiCenter(page: Page, options: { user?: string; chinese?: boolean } = {}) {
+async function openAiCenter(page: Page, options: { user?: string; chinese?: boolean; snState?: string } = {}) {
   await page.addInitScript(({ user, locale }) => {
     localStorage.setItem('buckyos.prototype.locale.v1', locale)
     localStorage.setItem('buckyos.mock.control-panel.v1', JSON.stringify({
@@ -15,7 +15,7 @@ async function openAiCenter(page: Page, options: { user?: string; chinese?: bool
       ...(user ? { account: { user_id: user, user_name: user, user_type: 'user', did: `did:bns:${user}` } } : {}),
     }))
   }, { user: options.user, locale: options.chinese ? 'zh-CN' : 'en' })
-  await page.goto('/?aiccScenario=populated')
+  await page.goto(`/?aiccScenario=populated${options.snState ? `&aiccSnState=${options.snState}` : ''}`)
   await openFromAllApps(page, 'ai-center')
 }
 
@@ -306,5 +306,190 @@ test.describe('touch viewport', () => {
     await expect(tokensPage.locator('[data-testid="api-token"][data-kind="group"]')).toBeVisible()
     expect(await tokensPage.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath('api-tokens-mobile.png'), fullPage: true })
+  })
+})
+
+// The managed SN Provider `sn-aicc-provider` is a BuckyOS AICC at the Zone's SN. The mock SN (sn.buckyos.ai) says
+// `ready`, or the state named by `?aiccSnState=` (src/app/ai-center/mock/seed.ts).
+
+function snRouterCard(page: Page) {
+  return page.getByRole('button').filter({ hasText: 'sn-aicc-provider/zone-aicc' })
+}
+
+async function deleteSnRouter(page: Page) {
+  await snRouterCard(page).click()
+  await page.getByRole('button', { name: 'Provider actions', exact: true }).click()
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('You can add SN Router again from Add Provider.')
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(snRouterCard(page)).toHaveCount(0)
+}
+
+test('SN Router: system managed, deletable, with Top up and Manage from the SN and a Home card that opens the top-up page', async ({ page }, testInfo) => {
+  const errors = trackErrors(page)
+  await page.context().route('https://sn.buckyos.ai/**', (route) => route.fulfill({ contentType: 'text/html', body: '<title>SN account</title>' }))
+  await openAiCenter(page)
+
+  const credit = page.getByRole('link', { name: /SN Credit/ })
+  await expect(credit).toContainText('Top up')
+  await expect(credit).toHaveAttribute('href', 'https://sn.buckyos.ai/account/recharge')
+  await expect(page.getByText('SN Router does not expose a balance query.')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('sn-home-card.png') })
+  const [topUpPage] = await Promise.all([page.waitForEvent('popup'), credit.click()])
+  await expect(topUpPage).toHaveURL('https://sn.buckyos.ai/account/recharge')
+  await topUpPage.close()
+
+  await openPage(page, 'Providers')
+  const card = snRouterCard(page)
+  await expect(card).toContainText('SN Router')
+  await expect(card).toContainText('System managed')
+  await card.click()
+  const notice = page.getByTestId('provider-notice')
+  await expect(notice).toHaveAttribute('data-upstream-state', 'ready')
+  await expect(notice).toHaveText('Your SN account provides AI for this Zone. Nothing needs to be set up.')
+  await expect(page.getByTestId('provider-upstream-message')).toHaveCount(0)
+  await expect(page.getByText('aicc-1.buckyos.ai', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('provider-top-up')).toHaveText('Top up')
+  await expect(page.getByTestId('provider-top-up')).toHaveAttribute('href', 'https://sn.buckyos.ai/account/recharge')
+  await expect(page.getByTestId('provider-manage')).toHaveText('Manage')
+  await page.screenshot({ path: testInfo.outputPath('sn-provider-ready.png') })
+  const [managePage] = await Promise.all([page.waitForEvent('popup'), page.getByTestId('provider-manage').click()])
+  await expect(managePage).toHaveURL('https://sn.buckyos.ai/account')
+  await managePage.close()
+
+  await page.getByRole('button', { name: 'Provider actions', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Disable Provider', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Update Key', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Delete', exact: true })).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+const SN_STATES: Array<[state: string, explained: string, snMessage: string, pages: boolean]> = [
+  ['pending', 'The SN is still setting up AI for your account. You don’t need to do anything', 'AI service is being set up for your SN account. It will be ready shortly.', true],
+  ['switching', 'The SN is moving your account to another AI server.', 'Your SN account is moving to another AI server. Service resumes automatically when it is done.', true],
+  ['blocked', 'AI for your SN account is on hold and has to be sorted out by the SN operator.', 'AI service for your SN account is on hold. Check your account on the SN website.', true],
+  ['ineligible', 'This SN does not provide AI for your account. To use AI in this Zone, add another Provider.', 'This SN does not provide AI service for your account.', false],
+  ['maintenance', 'The SN reported a status this version of BuckyOS does not know: maintenance.', 'AI service for your SN account is not available right now.', true],
+]
+
+for (const [state, explained, snMessage, pages] of SN_STATES) {
+  test(`SN Router while the SN says ${state}: the state is explained, with the SN's own message`, async ({ page }, testInfo) => {
+    const errors = trackErrors(page)
+    await openAiCenter(page, { snState: state })
+    await expect(page.getByRole('link', { name: /SN Credit/ })).toHaveCount(pages ? 1 : 0)
+    await openPage(page, 'Providers')
+    await snRouterCard(page).click()
+    const notice = page.getByTestId('provider-notice')
+    await expect(notice).toHaveAttribute('data-upstream-state', state)
+    await expect(notice).toContainText(explained)
+    await expect(page.getByTestId('provider-upstream-message')).toHaveText(`Message from the SN: ${snMessage}`)
+    await expect(page.getByTestId('provider-top-up')).toHaveCount(pages ? 1 : 0)
+    await expect(page.getByTestId('provider-manage')).toHaveCount(pages ? 1 : 0)
+    await page.screenshot({ path: testInfo.outputPath(`sn-provider-${state}.png`) })
+    expect(errors).toEqual([])
+  })
+}
+
+test('SN Router in Chinese: 充值 and 管理', async ({ page }) => {
+  await openAiCenter(page, { chinese: true, snState: 'blocked' })
+  await expect(page.getByRole('link', { name: /SN 积分/ })).toContainText('充值')
+  await openPage(page, '提供商')
+  await snRouterCard(page).click()
+  await expect(page.getByTestId('provider-notice')).toContainText('你的 SN 账号的 AI 已暂停')
+  await expect(page.getByTestId('provider-top-up')).toHaveText('充值')
+  await expect(page.getByTestId('provider-manage')).toHaveText('管理')
+})
+
+test('Add Provider: a deleted SN Router is added back in one click, and offered only while it is missing', async ({ page }, testInfo) => {
+  const errors = trackErrors(page)
+  await openAiCenter(page)
+  await openPage(page, 'Providers')
+  await page.getByRole('button', { name: 'Add Provider' }).click()
+  await expect(page.getByTestId('provider-group-cloud')).toBeVisible()
+  await expect(page.getByTestId('provider-group-sn')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /SN Router/ })).toHaveCount(0)
+
+  await openPage(page, 'Providers')
+  await deleteSnRouter(page)
+  await openPage(page, 'Home')
+  await expect(page.getByTestId('usage-scope-content')).toBeVisible()
+  await expect(page.getByRole('link', { name: /SN Credit/ })).toHaveCount(0)
+
+  await openPage(page, 'Providers')
+  await page.getByRole('button', { name: 'Add Provider' }).click()
+  const entry = page.getByTestId('provider-group-sn')
+  await expect(entry).toContainText('SN Router')
+  await expect(entry).toContainText('https://sn.buckyos.ai/kapi/aicc')
+  await page.screenshot({ path: testInfo.outputPath('sn-add-entry.png'), fullPage: true })
+  await entry.getByTestId('provider-add-sn').click()
+  await expect(page.getByTestId('provider-created')).toContainText('sn-aicc-provider is added')
+  await page.getByTestId('provider-created-done').click()
+
+  await openPage(page, 'Providers')
+  const card = snRouterCard(page)
+  await expect(card).toContainText('SN Router')
+  await expect(card).toContainText('System managed')
+  await card.click()
+  await expect(page.getByTestId('provider-notice')).toHaveAttribute('data-upstream-state', 'ready')
+  await page.getByRole('button', { name: 'Add Provider' }).click()
+  await expect(page.getByTestId('provider-group-cloud')).toBeVisible()
+  await expect(page.getByTestId('provider-group-sn')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('Add Provider: SN Router is not added while the SN is not ready, and the SN’s reason is shown', async ({ page }) => {
+  await openAiCenter(page, { snState: 'pending' })
+  await openPage(page, 'Providers')
+  await deleteSnRouter(page)
+  await page.getByRole('button', { name: 'Add Provider' }).click()
+  await page.getByTestId('provider-add-sn').click()
+  const error = page.getByTestId('provider-add-sn-error')
+  await expect(error).toContainText('SN Router could not be added:')
+  await expect(error).toContainText('AI service is being set up for your SN account. It will be ready shortly.')
+  await expect(page.getByTestId('provider-created')).toHaveCount(0)
+  await openPage(page, 'Providers')
+  await expect(snRouterCard(page)).toHaveCount(0)
+})
+
+test('the SN Provider of a Zone activated earlier (the SN’s own protocol) stays listed as SN Router, without Delete', async ({ page }) => {
+  await page.route('**/src/app/ai-center/mock/seed.ts*', async (route) => {
+    const response = await route.fetch()
+    const body = (await response.text()).replace(/const providers = \[/, "const providers = [provider('sn-legacy-1', 'SN Router', 'sn', 'sn-ai-provider-default', 'sn', snModels),")
+    await route.fulfill({ response, body })
+  })
+  await openAiCenter(page)
+  // The Home card comes from the instance the SN answered for, wherever it is listed.
+  await expect(page.getByRole('link', { name: /SN Credit/ })).toHaveAttribute('href', 'https://sn.buckyos.ai/account/recharge')
+  await openPage(page, 'Providers')
+  const card = page.getByRole('button').filter({ hasText: 'sn-ai-provider-default/sn' })
+  await expect(card).toContainText('SN Router')
+  await expect(card).toContainText('System managed')
+  await card.click()
+  await expect(page.getByText('SN SSO via device login')).toBeVisible()
+  await expect(page.getByTestId('provider-top-up')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Provider actions', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Disable Provider', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Update Key', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0)
+})
+
+test.describe('phone', () => {
+  test.use({ hasTouch: true })
+
+  test('SN Router on a phone: the SN’s state and its actions fit, and the App menu offers Delete without Update Key', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openAiCenter(page, { snState: 'blocked' })
+    await page.getByRole('tab', { name: 'Providers', exact: true }).click()
+    await snRouterCard(page).tap()
+    for (const part of ['provider-notice', 'provider-upstream-message', 'provider-top-up', 'provider-manage']) {
+      const box = await page.getByTestId(part).boundingBox()
+      expect(box && box.x >= 0 && box.x + box.width <= 390, part).toBe(true)
+    }
+    await page.screenshot({ path: testInfo.outputPath('sn-provider-phone.png') })
+    await page.getByTestId('mobile-header-more').tap()
+    await expect(page.getByRole('menuitem', { name: 'Disable Provider', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Update Key', exact: true })).toHaveCount(0)
   })
 })

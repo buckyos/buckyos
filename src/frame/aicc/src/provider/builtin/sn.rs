@@ -495,6 +495,32 @@ impl CredentialResolver for SnCredentialBroker {
         self.api_key_resolver.resolve(descriptor, reference).await
     }
 
+    async fn resolve_at(
+        &self,
+        descriptor: &CredentialDescriptor,
+        reference: &CredentialReference,
+        base_url: &str,
+    ) -> ProviderResult<ResolvedCredential> {
+        let instance = self
+            .dynamic_instances
+            .read()
+            .await
+            .get(&reference.reference)
+            .cloned();
+        let Some(mut instance) = instance else {
+            return self.api_key_resolver.resolve(descriptor, reference).await;
+        };
+        if descriptor != &bearer_credential_descriptor() {
+            return Err(ProviderError::Credential(
+                "SN dynamic login resolves only Bearer credentials".to_owned(),
+            ));
+        }
+        if let ProviderAuthConfig::DynamicLogin { login_endpoint, .. } = &mut instance.auth {
+            *login_endpoint = base_url.to_owned();
+        }
+        self.resolve(&instance).await
+    }
+
     /// Only a dynamic-login instance (SN, another AICC) has a session to
     /// retire; an API Key stays as it is.
     async fn invalidate(&self, reference: &CredentialReference) -> bool {

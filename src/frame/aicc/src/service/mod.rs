@@ -592,7 +592,7 @@ async fn serve_service(
     let server = Arc::new(AiccHttpServer::new(service));
     let runner = Runner::new(buckyos_api::AICC_SERVICE_SERVICE_PORT);
     runner
-        .add_http_server("/kapi/aicc".to_string(), server)
+        .add_http_server("/kapi/aicc".to_string(), server.clone())
         .context("register /kapi/aicc failed")?;
     let mut generations = feed.subscribe();
     let event_runtime = runtime.clone();
@@ -624,6 +624,7 @@ async fn serve_service(
         }
     });
     let retry_task = tokio::spawn(runtime.clone().retry_lagging_providers());
+    let settings_task = tokio::spawn(follow_stored_settings(server));
     feed.start().await;
     let result = tokio::select! {
         result = runner.run() => result.context("AICC HTTP runner failed"),
@@ -632,12 +633,50 @@ async fn serve_service(
     feed.shutdown().await;
     retry_task.abort();
     let _ = retry_task.await;
+    settings_task.abort();
+    let _ = settings_task.await;
     convergence_task.abort();
     let _ = convergence_task.await;
     provider_convergence_task.abort();
     let _ = provider_convergence_task.await;
     runtime.shutdown().await;
     result
+}
+
+/// How often the stored settings are compared with the ones in use.
+const STORED_SETTINGS_POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Settings are also written without this service: the scheduler keeps the
+/// managed SN Provider pointing at the Zone's SN, and replaces the one of an
+/// older Zone. They are loaded like `service.reload_settings` does, without
+/// a restart.
+async fn follow_stored_settings(server: Arc<AiccHttpServer>) {
+    let mut interval = tokio::time::interval(STORED_SETTINGS_POLL_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    interval.tick().await;
+    let mut last_error = None;
+    loop {
+        interval.tick().await;
+        let token = match get_buckyos_api_runtime() {
+            Ok(api_runtime) => api_runtime.get_session_token().await,
+            Err(_) => continue,
+        };
+        match server.handler.0.load_stored_settings(&token, true).await {
+            Ok(loaded) => {
+                if let Some(revision) = loaded {
+                    log::info!("AICC settings changed in system-config: loaded revision {revision}");
+                }
+                last_error = None;
+            }
+            Err(error) => {
+                let error = error.to_string();
+                if last_error.as_ref() != Some(&error) {
+                    log::warn!("AICC settings in system-config were not loaded: {error}");
+                }
+                last_error = Some(error);
+            }
+        }
+    }
 }
 
 pub(crate) async fn run_service() -> anyhow::Result<()> {
@@ -665,6 +704,7 @@ pub(crate) async fn run_service() -> anyhow::Result<()> {
                 .get_zone_config()
                 .and_then(|config| config.zone_document().ok())
                 .map(|zone| zone.owner);
+            install_zone_upstream_identity(&api_runtime);
             match (buckyos_api::CrossZoneClient::from_runtime(&api_runtime), owner) {
                 (Ok(client), Some(owner)) => {
                     crate::provider::install_cross_zone_login(Arc::new(client), owner)
@@ -825,6 +865,32 @@ pub(crate) async fn run_service() -> anyhow::Result<()> {
     .with_events(events)
     .with_artifact_url_reader(provider_execution);
     serve_service(service, runtime, feed, metadata_changes, provider_events).await
+}
+
+/// An SN added as a Provider is asked which AICC serves this Zone, as the
+/// Zone's owner; the device token goes with the question to the Zone's own
+/// SN only.
+fn install_zone_upstream_identity(api_runtime: &buckyos_api::BuckyOSRuntime) {
+    let zone = api_runtime
+        .get_zone_config()
+        .and_then(|config| config.zone_document().ok());
+    let (Some(zone), Some(device), Some(key)) = (
+        zone,
+        api_runtime.device_config.clone(),
+        api_runtime.device_private_key.clone(),
+    ) else {
+        log::warn!("no Zone document or device identity: an SN is not asked which AICC serves this Zone");
+        return;
+    };
+    let owner = zone.owner.clone();
+    let sn = zone.sn.clone();
+    crate::provider::install_zone_upstream_identity(crate::provider::ZoneUpstreamIdentity::new(
+        &owner,
+        sn.as_deref(),
+        move || {
+            buckyos_api::generate_sn_device_credentials(&device, &key, &zone).map(|(_, token)| token)
+        },
+    ));
 }
 
 /// `validate_merged` builds the candidate registry with the inventories the
@@ -1062,6 +1128,10 @@ fn provider_view_entries(
 #[async_trait]
 pub(crate) trait ServiceRuntime: Send + Sync {
     async fn capture(&self) -> Result<RuntimeAdminSnapshot, RPCErrors>;
+    /// The revision of the settings the runtime runs.
+    async fn settings_revision(&self) -> Result<u64, RPCErrors> {
+        Ok(self.capture().await?.settings_revision)
+    }
     async fn preview_provider_rules(&self, request: ProviderRulesPreviewRequest) -> Result<ProviderRulesPreviewResponse, RPCErrors>;
     async fn prepare_settings(
         &self,
@@ -1372,6 +1442,34 @@ impl AiccService {
                 format!("canonical inference response is invalid: {error}"),
             )
         })
+    }
+
+    /// Loads the stored settings into the runtime and answers their
+    /// revision. With `only_changed`, nothing is loaded (`None`) while the
+    /// runtime already runs the stored revision: what this service writes it
+    /// loads itself, another writer (the scheduler keeps the managed SN
+    /// Provider current) is found by asking.
+    pub(crate) async fn load_stored_settings(
+        &self,
+        token: &str,
+        only_changed: bool,
+    ) -> Result<Option<u64>, RPCErrors> {
+        let _guard = self.settings_mutation.lock().await;
+        let current = self.settings.load(token).await?;
+        if only_changed && self.runtime.settings_revision().await? == current.document.revision {
+            return Ok(None);
+        }
+        let prepared = self
+            .runtime
+            .prepare_settings(current.document.clone())
+            .await?;
+        if prepared.settings_revision() != current.document.revision {
+            prepared.discard().await;
+            return Err(RPCErrors::ReasonError(
+                "runtime prepared a different settings revision".to_string(),
+            ));
+        }
+        Ok(Some(prepared.publish().await?.settings_revision))
     }
 
     async fn mutate_settings<F>(
@@ -2147,6 +2245,7 @@ fn runtime_admin_snapshot(
                 operation_base_urls: settings.operation_base_urls.clone(),
                 enabled: settings.enabled,
                 marked_faulty: settings.marked_faulty,
+                upstream: runtime.and_then(|provider| provider.upstream_status()),
                 auth,
                 inventory,
                 health,

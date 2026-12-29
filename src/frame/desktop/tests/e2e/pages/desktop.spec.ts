@@ -326,16 +326,14 @@ test('SN Router is shown as a system-managed provider', async ({ page }) => {
   await expect(page.getByText('System managed', { exact: true }).first()).toBeVisible()
   await page.getByRole('button', { name: 'Provider actions' }).click()
   await expect(page.getByText('Refresh models', { exact: true })).toBeVisible()
-  await expect(page.getByText('Update key', { exact: true })).toHaveCount(0)
-  await expect(page.getByText('Delete', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Update Key', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Delete', { exact: true })).toBeVisible()
 
+  // It is already there, so Add Provider does not offer it.
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Add Provider' }).click()
-  const snRouter = page.getByRole('button', { name: /SN Router/ })
-  await expect(snRouter).toBeEnabled()
-  await expect(snRouter).toContainText('System managed')
-  await snRouter.click()
-  await expect(page.getByRole('button', { name: 'Providers', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /BuckyOS AICC/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /SN Router/ })).toHaveCount(0)
 })
 
 test('systest opens its zone subdomain inside a desktop window', async ({ page }) => {
