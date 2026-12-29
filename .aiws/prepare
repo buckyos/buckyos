@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+import json
+from pathlib import Path
+import re
+import sys
+
+
+FILES = {
+    "buckyos": "src/buckyos-build.py",
+    "buckyos-websdk": "package.json",
+    "cyfs-gateway": "src/Cargo.toml",
+}
+
+
+def require(ok, why):
+    if not ok:
+        raise SystemExit(why)
+
+
+def prepare(data, task):
+    phase = data["phase"]
+    require(phase in ("plan", "apply"), "Invalid prepare phase")
+    require(data["primary"] == "buckyos", "Use the product repository name buckyos")
+    requested = {row["name"]: row for row in data["repos"]}
+    require(len(requested) == len(data["repos"]), "Duplicate repository")
+    require(task == data.get("task"), "Task name differs from the approved task")
+    if task is not None:
+        require(re.fullmatch("[a-z][a-z0-9-]{0,47}", task) and not task.endswith("-"), "Invalid task name")
+    expected = set(FILES) if task or phase == "apply" else {"buckyos"}
+    require(set(requested) == expected, "Unexpected BuckyOS repository set")
+    repos = []
+    for name in FILES:
+        row = requested.get(name)
+        repo = "buckyos/" + name
+        base = row["base"] if name == "buckyos" else "main"
+        if row:
+            require(row["repo"].lower() == repo and row["base"] == base, "Unexpected repository or base")
+        role = row["role"] if task else ("write" if name == "buckyos" else "read")
+        require(role in ("read", "write", "skip"), "Invalid repository role")
+        item = dict(name=name, repo=repo, base=base, role=role)
+        if task and role == "write":
+            item["branch"] = row.get("branch") or f"feature/{data['version']}/{task}"
+        if phase == "apply":
+            require(row["role"] == role and row.get("branch") == item.get("branch"), "Plan changed")
+            tree = Path(data["root"]) / name
+            if role == "skip":
+                require(not tree.exists() and not tree.is_symlink(), "Excluded tree present")
+            else:
+                require(tree.is_dir() and not tree.is_symlink(), "Missing worktree")
+                require((tree / ".git").is_file() and (tree / FILES[name]).is_file(), "Incomplete BuckyOS worktree")
+        repos.append(item)
+    writable = [r["name"] for r in repos if r["role"] == "write"]
+    require(writable, "Select a repository to change")
+    cwd = writable[0] if task and len(writable) == 1 else "."
+    return dict(cwd=cwd, repos=repos)
+
+
+if __name__ == "__main__":
+    require(len(sys.argv) <= 2, "Expected zero or one task name")
+    print(json.dumps(prepare(json.load(sys.stdin), sys.argv[1] if len(sys.argv) == 2 else None)))

@@ -1,7 +1,26 @@
+function worktreeSettings(policy, available) {
+  if (!available) return h('p', { class: 'quiet' }, '升级工作区的表和宏后，可在这里配置工作树脚本。')
+  const editable = aiws.bindings.policy?.capabilities?.includes('update')
+  const input = h('input', { id: 'worktree-hook', value: policy.工作树脚本 ?? '', placeholder: '留空使用内置 git worktree', readOnly: !editable, autoComplete: 'off', spellcheck: false })
+  const apply = async () => {
+    const hook = validateHook(input.value.trim())
+    await seen('policy', [policy], ['工作树脚本'])
+    await save('policy', policy._id, { 工作树脚本: hook }, '设置工作树脚本')
+    notice(hook ? '已保存工作树脚本。' : '已切换到内置 git worktree。')
+  }
+  return h(
+    'section',
+    { class: 'box' },
+    h('h3', {}, h('label', { htmlFor: input.id }, '工作树脚本')),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, input), editable ? act('保存脚本', apply) : null),
+    h('p', { class: 'quiet text' }, '留空使用内置 git worktree。自定义时只填短名，如 buckyos，对应开发设备上预装的 ', h('code', {}, '~/.buckyos-aiws/hooks/worktrees/buckyos.sh'), '。'),
+    h('p', { class: 'quiet' }, '脚本接收一个英文任务名，按仓库清单创建同级工作树。拆分计划时只读源码，开发时只改当前 TODO 的仓库。'),
+  )
+}
+
 async function paintSettings() {
   const { repos, policy, config, problem } = await settings()
-  const checks = await rows('checks')
-  const progress = await rows('sync')
+  const [checks, progress, hasHook, hasProject] = await Promise.all([rows('checks'), issueSyncByRepo(), hasTextField('policy', '工作树脚本'), hasTextField('policy', '产品主仓')])
   const samples = repos.some((row) => row.样例 === true)
   const real = config?.repos.filter((repo) => !repo.sample) ?? []
   const state = (repo) => {
@@ -15,6 +34,7 @@ async function paintSettings() {
     !repos.some((row) => !row.样例)
       ? h('div', { class: 'box next' }, h('h3', {}, '还没有自己的仓库'), h('p', {}, '在下表填写 GitHub 地址和目标分支，勾选一个主 Issue 仓库。也可以在主画布点「设置自动化」，按向导设置。'), act('返回主画布', () => go('main')))
       : problem ? h('div', { class: 'box bad' }, problem) : null,
+    hasProject && policy.length === 1 ? projectSettings(repos, policy[0], config) : null,
     real.length
       ? h(
           'div',
@@ -25,12 +45,14 @@ async function paintSettings() {
             { class: 'list' },
             real.map((repo) => {
               const { text, name, row } = state(repo)
-              const cursor = progress.find((one) => one.仓库 === repo.alias)
+              const cursor = progress.get(repo.alias)
               return h(
                 'li',
                 {},
-                h('div', { class: 'row wrap' }, h('strong', {}, repo.alias), h('span', { class: 'mono cut quiet' }, repo.path), h('span', { class: 'grow' }), repo === config.primary ? badge('主 Issue') : null, badge(name)),
-                h('p', { class: 'quiet text' }, text + (row ? '\n' + row.设备 + '　' + (row.账号 || '未知账号') + '　权限 ' + (row.仓库权限 || '未知') + '　写入' + (row.写权限 || '未知') + '　' + when(row.检查时间) : '') + (cursor ? '\nIssue 同步　' + (cursor.问题 || cursor.上次结果) + '　' + when(cursor.时间) : '')),
+                h('div', { class: 'row wrap' }, h('strong', {}, repo.alias), h('span', { class: 'mono cut quiet' }, repo.path), h('span', { class: 'grow' }), repo === config.product ? badge('产品主仓') : null, repo === config.primary ? badge('主 Issue') : null, badge(name)),
+                h('p', { class: 'quiet text' }, text + (row ? '\n' + row.设备 + '　' + (row.账号 || '未知账号') + '　权限 ' + (row.仓库权限 || '未知') + '　写入' + (row.写权限 || '未知') + '　' + when(row.检查时间) : '')),
+                cursor ? h('p', { class: 'quiet text' }, 'Issue 同步　', cursor.上次结果, '　', when(cursor.时间)) : null,
+                cursor?.问题 ? h('p', { class: 'setup-error text' }, cursor.问题) : null,
               )
             }),
           ),
@@ -39,7 +61,7 @@ async function paintSettings() {
     h(
       'div',
       { class: 'actions' },
-      real.length && canConfigure ? act('设置自动化', () => automation(config), true) : null,
+      real.length && canConfigure ? act('设置自动化', () => automation(config, matchingPreview(config, policy[0]) || config.project), true) : null,
       real.length ? act('检查配置', () => launch('config')) : null,
       real.length ? act('检查 OOD1 GitHub CLI', () => launch('gh-status')) : null,
       real.length ? act('同步 Issue', () => launch('sync')) : null,
@@ -48,6 +70,7 @@ async function paintSettings() {
       samples ? act('清除样例', clearSamples) : null,
     ),
     policy.length === 1 && policy[0]['自动同步 Issue'] === true ? h('p', { class: 'quiet' }, '自动同步已打开。还需要工作区所有者在「宏与授权」里为「同步 Issue」设定周期，关掉画布后才会继续运行。') : null,
+    policy.length === 1 && !policy[0].产品主仓 ? worktreeSettings(policy[0], hasHook) : null,
   ]
 }
 
@@ -69,9 +92,9 @@ async function clearSamples() {
   notice('样例已清除。')
 }
 
-async function sourcesOf() {
+async function sourcesOf(inbox) {
   const notes = await aiws.outline('main-content', 1)
-  const inbox = await rows('inbox')
+  inbox ??= await rows('inbox')
   const names = new Map(inbox.map((row) => [row._id, { label: row.仓库 + '#' + row.编号 + '　' + row.标题, issue: row }]))
   for (const entry of notes) if (entry.type_id === 'buckyos.annotation') names.set(entry.entity_id, { label: line(entry.title || entry.name || '便签', 40), note: true })
   return names
@@ -79,13 +102,15 @@ async function sourcesOf() {
 
 const refs = (text) => String(text ?? '').split(/[\s,]+/).filter(Boolean)
 const picked = new Set()
+const pendingRequirements = (candidates) => candidates.filter((row) => row.类型 !== '修订' && row.决定 === '待决定')
 
 async function paintIntents() {
   const [candidates, inbox] = await Promise.all([rows('candidates'), rows('inbox')])
-  const names = await sourcesOf()
-  const open = candidates.filter((row) => row.类型 !== '修订' && row.决定 === '待决定')
+  const names = await sourcesOf(inbox)
+  const open = pendingRequirements(candidates)
   for (const id of picked) if (!open.some((row) => row._id === id)) picked.delete(id)
-  const waiting = inbox.filter((row) => row.处理 === '待整理' && row['GitHub 状态'] !== 'closed').length
+  const linked = new Set(open.flatMap((row) => refs(row.来源)))
+  const waiting = inbox.filter((row) => row.处理 === '待整理' && !row.样例 && row['GitHub 状态'] !== 'closed' && !linked.has(row._id)).length
   return [
     h('div', { class: 'row wrap' }, h('span', { class: 'grow' }, open.length ? open.length + ' 条候选需求等你决定' : '没有等待决定的候选需求'), h('span', { class: 'quiet' }, waiting + ' 条 Issue 待整理')),
     h(
@@ -99,7 +124,7 @@ async function paintIntents() {
   ]
 }
 
-function candidateBox(row, names) {
+function candidateBox(row, names, done) {
   const title = h('input', { value: row.标题, maxLength: 120, 'aria-label': '标题' })
   const body = h('textarea', { rows: 6, maxLength: 12000, value: row.正文 ?? '', 'aria-label': '正文' })
   const checks = h('textarea', { rows: 3, maxLength: 6000, value: row.验收条件 ?? '', 'aria-label': '验收条件' })
@@ -108,11 +133,12 @@ function candidateBox(row, names) {
   const keep = async () => {
     await seen('candidates', [row])
     await save('candidates', row._id, edited(), '修改候选需求')
+    done?.()
   }
   return h(
     'div',
     { class: 'box', 'data-candidate': row._id },
-    h('label', { class: 'pick' }, box, '选中后可以合并', row.样例 ? badge('样例') : null),
+    done ? null : h('label', { class: 'pick' }, box, '选中后可以合并', row.样例 ? badge('样例') : null),
     field('标题', title),
     field('做什么', body),
     field('验收条件，每行一条', checks),
@@ -126,8 +152,13 @@ function candidateBox(row, names) {
       act('拆成两条', async () => {
         await seen('candidates', [row])
         await commit([...(await revise('candidates', { [row._id]: edited() })), insert('candidates', 'c' + uid(), { ...edited(), 标题: edited().标题 + '（2）', 标识: uid(), 类型: row.类型, 来源: row.来源, 决定: '待决定', 待决问题: row.待决问题, 运行: row.运行, 时间: new Date(aiws.serverNow()).toISOString(), 样例: row.样例 })], '拆分候选需求')
+        done?.()
       }),
-      act('退回', () => save('candidates', row._id, { 决定: '已退回' }, '退回候选需求')),
+      act('退回', async () => {
+        await seen('candidates', [row])
+        await save('candidates', row._id, { 决定: '已退回' }, '退回候选需求')
+        done?.()
+      }),
     ),
   )
 }
@@ -159,7 +190,7 @@ async function adopt(row, edited, names) {
   const order = 'm' + Date.now().toString(36) + 'a'
   const body = '# ' + edited.标题 + '\n' + edited.正文 + (edited.验收条件 ? '\n### 验收条件\n' + edited.验收条件.split('\n').filter((one) => one.trim()).map((one) => '- ' + one.replace(/^[-*]\s*/, '')).join('\n') : '') + (row.待决问题 ? '\n### 待决问题\n' + row.待决问题 : '')
   const doc = needDoc({ need, title: edited.标题, body, order, sources: ids.map((id) => [names.get(id).note ? id : 'inbox-data', names.get(id).label]) })
-  const page = needPage({ need, title: edited.标题, order, panel: { def_ref, bindings: { ...bindings, doc: { entity_id: 'doc-' + need } }, on } })
+  const page = needPage({ need, title: edited.标题, order, panel: { def_ref, bindings: { ...bindings, doc: { entity_id: 'doc-' + need } }, on: directoryHandlers(on, 'req-' + need) } })
   const issues = ids.filter((id) => names.get(id).issue)
   await commit(
     [
@@ -194,9 +225,25 @@ async function threads(need, notes) {
 async function paintPlan() {
   const [plan, items] = await Promise.all([rows('plan'), rows('items')])
   const needs = items.filter((item) => item.类型 === '需求' && item.关闭 !== true)
+  const ready = plan.filter((row) => {
+    if (!isDone(row) || !row.基线 || !row.项目基线) return false
+    try {
+      const project = projectFrom(row)
+      return project?.task && !project.reclaimed
+    } catch { return false }
+  })
   const loose = plan.filter((row) => !row.需求 || !items.some((item) => item._id === row.需求))
   return [
     h('p', { class: 'quiet' }, '所有需求的 TODO 都在这里。执行从各自的需求画布开始。'),
+    ready.length ? h('section', { class: 'box' },
+      h('h3', {}, '待回收目录'),
+      h('ul', { class: 'list' }, ready.map((row) => h('li', {},
+        h('strong', { class: 'text' }, row.任务),
+        h('p', { class: 'quiet text mono' }, row.任务目录),
+        row.未提交 ? badge('未提交 ' + row.未提交) : null,
+        lifecycleActions(row),
+      ))),
+    ) : null,
     loose.length
       ? h(
           'div',

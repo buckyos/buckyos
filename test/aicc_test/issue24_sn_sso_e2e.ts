@@ -36,7 +36,7 @@ type TaskRecord = {
   };
 };
 
-const PROVIDER_NAME = env("ISSUE24_PROVIDER_NAME") ?? "sn-ai-provider-default";
+const PROVIDER_NAME = env("ISSUE24_PROVIDER_NAME") ?? "sn-aicc-provider";
 const MODEL_ALIAS_OVERRIDE = env("ISSUE24_MODEL_ALIAS");
 const WAIT_TIMEOUT_MS = Number(env("ISSUE24_WAIT_TIMEOUT_MS") ?? "90000");
 const REQUIRE_CACHE_EVIDENCE = env("ISSUE24_REQUIRE_CACHE_EVIDENCE") === "1";

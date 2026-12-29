@@ -45,3 +45,26 @@ function theItem(aiws, id, kind) {
 }
 
 const bullets = (list) => list.map((item) => '- ' + item).join('\n')
+
+function reviewRepositories(aiws, config) {
+  const repos = new Map(config.byPath)
+  for (const r of config.project?.repos ?? []) {
+    if (r.role !== 'skip' && !repos.has(r.repo.toLowerCase())) repos.set(r.repo.toLowerCase(), projectRepository(r))
+  }
+  for (const row of aiws.input('pulls').rows()) {
+    const link = row['PR 地址']
+    if (!link || !/\/pull\/[1-9][0-9]*$/.test(link)) continue
+    const path = repoPath(link.split('/pull/')[0])
+    if (!repos.has(path.toLowerCase())) repos.set(path.toLowerCase(), { path, alias: row.仓库 })
+  }
+  return repos
+}
+
+function reviewRepository(aiws, config, item) {
+  if (!item) return
+  if (!item.来源) return config.byName.get(String(item.仓库).toLowerCase())
+  const suffix = '/pull/' + item['PR 号']
+  if (!item.来源.endsWith(suffix)) throw Error('PR 来源与编号不符，请重新扫描。')
+  const path = repoPath(item.来源.slice(0, -suffix.length))
+  return reviewRepositories(aiws, config).get(path.toLowerCase())
+}

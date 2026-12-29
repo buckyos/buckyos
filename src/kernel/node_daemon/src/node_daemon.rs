@@ -1283,35 +1283,6 @@ fn build_domain_runtime(
     Ok(Arc::new(DomainRuntime::new(facts, service, Arc::new(zone))))
 }
 
-pub(crate) fn generate_sn_device_credentials(
-    device_doc: &DeviceDocument,
-    device_private_key: &EncodingKey,
-    zone_document: &ZoneDocument,
-) -> std::result::Result<(String, String), String> {
-    let default_key = device_doc
-        .get_default_key()
-        .ok_or_else(|| String::from("device doc has no default verification key"))?;
-    let device_key_x = get_x_from_jwk(&default_key)
-        .map_err(|err| format!("extract device key x failed: {}", err))?;
-    let device_key_did = format!("did:dev:{}", device_key_x);
-    let device_scoped_did = if device_doc.id.method != "dev" {
-        device_doc.id.to_string()
-    } else {
-        format!(
-            "did:{}:{}.{}",
-            zone_document.id.method, device_doc.name, zone_document.id.id
-        )
-    };
-    let device_token = generate_sn_device_token(
-        device_key_did.as_str(),
-        device_scoped_did.as_str(),
-        None,
-        device_private_key,
-    )
-    .map_err(|err| format!("generate sn device token failed: {}", err))?;
-    Ok((device_key_did, device_token))
-}
-
 async fn refresh_sn_zone_info(
     device_doc: &DeviceDocument,
     device_private_key: &EncodingKey,

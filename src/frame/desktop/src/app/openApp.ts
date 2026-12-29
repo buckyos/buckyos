@@ -10,6 +10,7 @@ import { launchOfPath } from './launchPath'
 import { isZoneWorkspaceUrl, workspaceIdOfHost } from './aiworkspace/links'
 import { isWorkspaceAppId, isWorkspacePage } from '@buckyos/desktop-shared/workspaceApps'
 import { systemAppOfAddress } from './standalone/address'
+import { siteAppOfAddress } from './standalone/host'
 
 export function openAppRequest(request: Omit<AppOpenRequest, 'zone'>): AppOpenReply {
   const { apps } = desktopUIStore.getSnapshot()
@@ -31,8 +32,8 @@ export function openAppRequest(request: Omit<AppOpenRequest, 'zone'>): AppOpenRe
   return { ok: true }
 }
 
-/** A system app's own address (`/messagehub?…`, `/app/files?path=…`) opens that app where this page opens apps; false
- * for any other address. */
+/** A system app's own address (`/messagehub?…`, `/app/files?path=…`) or a page of an installed App's own site
+ * (`https://<host>.<zone>/…`) opens that app where this page opens apps; false for any other address. */
 export function openAppAddress(address: string): boolean {
   if (!desktopUIStore.isStandalone() && isZoneWorkspaceUrl(address)) {
     const url = new URL(address)
@@ -44,7 +45,7 @@ export function openAppAddress(address: string): boolean {
     })
     return true
   }
-  const target = systemAppOfAddress(address)
+  const target = systemAppOfAddress(address) ?? siteAppOfAddress(desktopUIStore.getSnapshot().apps, address)
   return target !== null && openAppRequest(target).ok
 }
 

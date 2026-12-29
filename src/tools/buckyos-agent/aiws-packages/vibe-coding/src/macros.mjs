@@ -27,6 +27,12 @@ const config = {
 }
 const item = ['标题', '编号', '类型', '阶段', '仓库', '来源', '文档', 'PR 号', '仓库 ID', '标识', '关闭', '样例']
 const plan = ['任务', '状态', '顺序', '需求', '仓库', '分支', '开发环境', '命令提示词', '验证方法', '基线', '提交', '执行状态', '设备', '未提交', '待决问题']
+const taskFields = [...plan, '任务英文名', '仓库清单', '项目基线', '任务目录']
+const taskConfig = { ...config, policy: [...config.policy, '工作树脚本', '产品主仓', '版本ID', '项目预览', '版本目录', '版本记录', '目录摘要'] }
+const reviewConfig = { ...taskConfig, pulls: ['仓库', 'PR 地址'] }
+const taskNames = read('./task.mjs').replaceAll(/^export /gm, '') + '\n'
+const projectLib = read('./macros/project-lib.js') + '\n'
+const tasks = projectLib + taskNames + read('./macros/worktree.js') + '\n'
 const logs = ['运行', '操作', '对象', '结果', '报告', '设备', '执行器', '提示词', '提示词版本', '宏版本', '关联', '时间']
 const candidate = ['标识', '标题', '类型', '来源', '正文', '验收条件', '待决问题', '差异', '需求', '原文摘要', '运行', '时间']
 const pullItem = ['标识', '编号', '标题', '类型', '阶段', '仓库', '仓库 ID', '分支', '目标分支', '提交', '检查', '作者', '来源', 'PR 号', '关闭', '更新时间']
@@ -37,11 +43,34 @@ const tool = { type: 'enum', editable: true, title: '执行器', values: ['codex
 const prompt = (title = '提示词') => ({ type: 'text', title, editable: true, max: 60000 })
 const need = { type: 'record', input: 'items', title: '需求', show: ['编号', '标题', '阶段'] }
 
+const project = { type: 'record', input: 'policy', title: '版本目录', optional: true, show: ['产品主仓', '版本ID', '目录摘要'] }
+const todo = { type: 'record', input: 'plan', title: 'TODO', show: ['任务', '任务英文名', '仓库', '分支', '开发环境', '基线', '提交', '执行状态', '任务目录'] }
 export const macros = {
+  project: {
+    title: '准备项目版本',
+    about: '从主仓入口分支取得确定提交，核对来源和授权后准备只读目录。同步成功后才替换上一组基线。',
+    params: { mode: { type: 'enum', title: '操作', values: ['preview', 'approve', 'sync'] }, entry: { type: 'text', title: '核准的产品主仓提交', optional: true, max: 64 } },
+    confirm: true,
+    commands: commands.project,
+    inputs: taskConfig,
+    results: { policy: ['项目预览', '版本目录', '目录摘要', '版本记录'] },
+    before: projectLib,
+  },
+  lifecycle: {
+    title: '管理任务目录',
+    about: '在原设备检查目录、交接干净工作树或注销已完成的工作树。保留共用对象库。',
+    params: { todo, mode: { type: 'enum', title: '操作', values: ['inspect', 'handoff', 'reclaim'] } },
+    confirm: true,
+    exclusive: 'todo',
+    commands: commands.lifecycle,
+    inputs: { ...taskConfig, plan: taskFields },
+    results: { plan: ['项目基线', '任务目录'] },
+    before: projectLib,
+  },
   config: {
     title: '检查配置',
     about: '检查仓库地址、目标分支和主 Issue 仓库的填写，不访问网络。',
-    inputs: { ...config },
+    inputs: taskConfig,
   },
   'gh-status': {
     title: '检查 OOD1 GitHub CLI',
@@ -52,17 +81,17 @@ export const macros = {
   },
   sync: {
     title: '同步 Issue',
-    about: '增量读取获准仓库的 Issue，写进留存表。可以定时运行。',
+    about: '首次按页读取获准仓库中未关闭的 Issue，之后增量同步状态。可以定时运行。',
     commands: commands.sync,
-    inputs: { ...config, sync: ['仓库 ID', '仓库', '已同步到', '问题'], inbox: ['仓库 ID', '编号', '标题', 'Issue 地址', '仓库', '正文', 'GitHub 状态'] },
-    results: { inbox: ['仓库 ID', '编号', '标题', 'Issue 地址', '仓库', '正文', 'GitHub 状态', '作者', '更新时间'], sync: ['仓库 ID', '仓库', '已同步到', '上次结果', '问题', '时间'] },
+    inputs: { ...config, sync: ['仓库 ID', '仓库', '已同步到', '续读位置', '问题', '时间'], inbox: ['仓库 ID', '编号', '标题', 'Issue 地址', '仓库', '正文', 'GitHub 状态', '作者'] },
+    results: { inbox: ['仓库 ID', '编号', '标题', 'Issue 地址', '仓库', '正文', 'GitHub 状态', '作者', '更新时间'], sync: ['仓库 ID', '仓库', '已同步到', '续读位置', '上次结果', '问题', '时间'] },
     log: false,
   },
   'scan-pr': {
     title: '扫描 PR',
     about: '读取获准仓库中打开的 PR，更新待 Review 的卡片。可以定时运行。',
     commands: commands.scan,
-    inputs: { ...config, items: [...item, '分支', '目标分支', '提交', '检查', '作者', '已审提交'] },
+    inputs: { ...reviewConfig, items: [...item, '分支', '目标分支', '提交', '检查', '作者', '已审提交'] },
     results: { items: pullItem },
     log: false,
   },
@@ -70,48 +99,51 @@ export const macros = {
     title: '整理意图',
     about: '把未跟踪的便签和 Issue 整理成候选需求，由人决定接受、合并或退回。',
     commands: commands.read,
-    params: { tool, prompt: prompt(), picked: { type: 'text', title: '只整理这些来源', optional: true, editable: true, max: 8000 } },
+    before: projectLib,
+    params: { project, tool, prompt: prompt(), picked: { type: 'text', title: '只整理这些来源', optional: true, editable: true, max: 8000 } },
     confirm: true,
-    inputs: { ideas: 'main-content', items: item, inbox: ['标题', '正文', '仓库', '编号', '处理', '人工补充', 'GitHub 状态', '样例'], candidates: ['来源', '决定', '标识'] },
+    inputs: { ...taskConfig, ideas: 'main-content', items: item, inbox: ['标题', '正文', '仓库', '编号', '处理', '人工补充', 'GitHub 状态', '样例'], candidates: ['来源', '决定', '标识'] },
     results: { candidates: candidate },
   },
   plan: {
     title: '更新需求',
     about: '按补充意图修订需求文档，修订稿由人确认后才合入。',
     commands: commands.read,
-    params: { need, tool, hint: { type: 'text', title: '补充意图', optional: true, editable: true, max: 12000 }, prompt: prompt() },
+    before: projectLib,
+    params: { project, need, tool, hint: { type: 'text', title: '补充意图', optional: true, editable: true, max: 12000 }, prompt: prompt() },
     confirm: true,
     exclusive: 'need',
-    inputs: { items: item, docs: 'req-docs', candidates: ['标识'] },
+    inputs: { ...taskConfig, items: item, docs: 'req-docs', candidates: ['标识'] },
     results: { candidates: candidate },
   },
   develop: {
     title: '拆分开发计划',
-    about: '按需求文档和各仓库的现状拆出计划，每项只改一个仓库、用一个分支。',
+    about: '在主仓库的只读工作树里分析需求和同级仓库。每个任务使用独立的英文名和分支。',
     commands: commands.split,
-    params: { need, tool, prompt: prompt() },
+    params: { project, need, tool, prompt: prompt() },
     confirm: true,
     exclusive: 'need',
-    inputs: { ...config, items: item, docs: 'req-docs', plan, templates: ['操作', '提示词'] },
-    results: { plan: ['需求', '任务', '仓库', '分支', '开发环境', '验证方法', '命令提示词', '顺序', '状态', '执行状态'] },
-    before: 'const STEP = ' + JSON.stringify(stepTemplate) + '\n',
+    inputs: { ...taskConfig, items: item, docs: 'req-docs', plan: taskFields, templates: ['操作', '提示词'] },
+    results: { plan: ['需求', '任务', '任务英文名', '仓库', '分支', '开发环境', '验证方法', '命令提示词', '顺序', '状态', '执行状态', '仓库清单', '项目基线', '任务目录'] },
+    before: tasks + 'const STEP = ' + JSON.stringify(stepTemplate) + '\n',
   },
   start: {
     title: '批准开发计划',
-    about: '批准计划，在 OOD1 的受管仓库为每项建立开发分支并记下基线。不写 GitHub。',
+    about: '核对主仓入口和每个任务的仓库范围，冻结基线、启动目录和开发分支。不推送到 GitHub。',
     commands: commands.start,
-    params: { need },
+    params: { project, need, keep: { type: 'enum', title: '沿用分析时的原基线', optional: true, values: ['original'] } },
     confirm: true,
     exclusive: 'need',
-    inputs: { ...config, items: item, plan },
-    results: { plan: ['基线', '提交', '执行状态'], items: ['阶段'] },
+    inputs: { ...taskConfig, items: item, plan: taskFields },
+    before: tasks,
+    results: { plan: ['基线', '提交', '执行状态', '任务英文名', '仓库清单', '项目基线', '任务目录'], items: ['阶段'] },
   },
   step: {
     title: '执行下一项',
     about: '在选定的开发机上执行一条 TODO，收回提交并核对。完成后由人确认。',
     commands: commands.step,
     params: {
-      todo: { type: 'record', input: 'plan', title: 'TODO', show: ['任务', '仓库', '分支', '开发环境', '基线', '提交', '执行状态'] },
+      todo,
       os: { type: 'enum', values: ['linux', 'macos', 'windows'], title: '开发环境', default: 'linux' },
       tool,
       prompt: { ...prompt('命令提示词，仅本次生效'), from: 'todo.命令提示词' },
@@ -119,8 +151,9 @@ export const macros = {
     },
     confirm: true,
     exclusive: 'todo',
-    inputs: { ...config, items: item, plan },
-    results: { plan: ['状态', '设备', '执行器', '运行', '摘要', '待决问题', '未提交', '执行状态', '验证', '提交'] },
+    inputs: { ...taskConfig, items: item, plan: taskFields },
+    before: tasks,
+    results: { plan: ['状态', '设备', '执行器', '运行', '摘要', '待决问题', '未提交', '执行状态', '验证', '提交', '仓库清单', '项目基线', '任务目录'] },
   },
   verify: {
     title: '运行 DV',
@@ -129,7 +162,7 @@ export const macros = {
     params: { need },
     confirm: true,
     exclusive: 'need',
-    inputs: { ...config, items: item, docs: 'req-docs', plan, verify: ['运行'] },
+    inputs: { ...config, items: item, docs: 'req-docs', plan: taskFields, verify: ['运行'] },
     results: { verify: tables.verify.fields.map((f) => f.name), items: ['阶段'] },
   },
   pr: {
@@ -139,7 +172,7 @@ export const macros = {
     params: { delivery: { type: 'record', input: 'deliveries', title: '验收记录', show: ['需求标题', '主仓库', '草稿 PR', '交付清单', '验证记录', '正文'] } },
     confirm: true,
     exclusive: 'delivery',
-    inputs: { ...config, items: item, docs: 'req-docs', plan, verify: ['需求', '结论', '最终组合', '版本', '版本摘要', '运行', '时间', '环境'], deliveries: delivery, pulls: ['交付标识', '仓库', '分支', 'PR 地址', '编号'] },
+    inputs: { ...config, items: item, docs: 'req-docs', plan: taskFields, verify: ['需求', '结论', '最终组合', '版本', '版本摘要', '运行', '时间', '环境'], deliveries: delivery, pulls: ['交付标识', '仓库', '分支', 'PR 地址', '编号'] },
     results: { deliveries: ['交付状态', '主 Issue', '问题'], pulls: tables.pulls.fields.map((f) => f.name), items: ['阶段'] },
   },
   audit: {
@@ -149,7 +182,7 @@ export const macros = {
     params: { pull: { type: 'record', input: 'items', title: 'PR', show: ['编号', '标题', '提交', '检查'] }, tool, prompt: prompt() },
     confirm: true,
     exclusive: 'pull',
-    inputs: { ...config, items: [...item, '提交', '检查'], reviews: ['PR', '轮次'] },
+    inputs: { ...reviewConfig, items: [...item, '提交', '检查'], reviews: ['PR', '轮次'] },
     results: { reviews: tables.reviews.fields.map((f) => f.name).filter((name) => name !== '已发送'), items: ['阶段', '提交', '已审提交', '检查'] },
   },
   return: {
@@ -163,7 +196,7 @@ export const macros = {
     },
     confirm: true,
     exclusive: 'review',
-    inputs: { ...config, items: item, reviews: ['编号', '轮次', '结论', '提交', '报告', 'PR'] },
+    inputs: { ...reviewConfig, items: item, reviews: ['编号', '轮次', '结论', '提交', '报告', 'PR'] },
     results: { reviews: ['已发送'] },
   },
   test: {

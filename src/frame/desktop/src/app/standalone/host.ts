@@ -1,7 +1,7 @@
 /* ── Where a page that shows one app alone sends what the desktop's windows do ── */
 
 import { buckyos } from 'buckyos'
-import { appWindowId, readAppOpenRequest, systemOpenAppUrl } from 'buckyos/open-app'
+import { appWindowId, isAppPath, readAppOpenRequest, systemOpenAppUrl } from 'buckyos/open-app'
 import { fetchAppList } from '../../api/app_mgr'
 import { loadDesktopMock } from '../../desktopMock'
 import { desktopUIStore, type OpenWindowRequest } from '../../models/DesktopUIDataModel'
@@ -45,19 +45,42 @@ async function installedApp(appId: string): Promise<DesktopAppItem | undefined> 
   return (await installedApps()).find((app) => app.id === appId || app.logicalAppId === appId || app.appInstanceId === appId)
 }
 
-/** The installed App whose own site `origin` is. */
-export async function installedAppAt(origin: string): Promise<DesktopAppItem | undefined> {
-  return (await installedApps()).find((app) => app.webHosts?.some((host) => {
+const siteAppAt = <T extends Pick<DesktopAppItem, 'webHosts'>>(apps: readonly T[], origin: string) =>
+  apps.find((app) => app.webHosts?.some((host) => {
     const address = webAppAddress(host)
     return address !== null && new URL(address).origin === origin
   }))
+
+/** The installed App whose own site `origin` is. */
+export async function installedAppAt(origin: string): Promise<DesktopAppItem | undefined> {
+  return siteAppAt(await installedApps(), origin)
 }
 
-/** Where the address of an app without a page of its own goes: an installed App's own site, else the desktop, which
- * opens the app in a window. */
+/** The App and the page of an address on an installed App's own site (`https://<host>.<zone>/…`), as an
+ * `OpenAppRequest`: opening it that way signs the user in there first. Null for any other address. */
+export function siteAppOfAddress(apps: readonly DesktopAppItem[], address: string): { app: string; path: string } | null {
+  if (!URL.canParse(address)) return null
+  const url = new URL(address)
+  const path = `${url.pathname}${url.search}${url.hash}`
+  if (url.username || url.password || !isAppPath(path)) return null
+  const app = siteAppAt(apps, url.origin)
+  return app ? { app: app.id, path } : null
+}
+
+export const SITE_LAUNCH_PATH = '/app-launch'
+
+/** The desktop's page that signs the user in to an installed App's own site and goes on to `path` there. A page that
+ * goes to the site itself would arrive without the App's session and be asked to sign in again. */
+function siteLaunchAddress(app: DesktopAppItem, path = '/'): string | null {
+  const host = app.webHosts?.[0]
+  return host ? SITE_LAUNCH_PATH + '?' + new URLSearchParams({ app: app.appInstanceId ?? app.id, host, path }) : null
+}
+
+/** Where the address of an app without a page of its own goes: an installed App's own site, signed in, else the
+ * desktop, which opens the app in a window. */
 export async function forwardedAppAddress(appId: string, path: string): Promise<string> {
   const app = await installedApp(appId).catch(() => undefined)
-  return webAppAddress(app?.webHosts?.[0], path) ?? systemOpenAppUrl(window.location.origin, path === '/' ? { app: appId } : { app: appId, path })
+  return (app && siteLaunchAddress(app, path)) ?? systemOpenAppUrl(window.location.origin, path === '/' ? { app: appId } : { app: appId, path })
 }
 
 /**
@@ -100,7 +123,7 @@ export function openStandaloneWindow(app: DesktopAppItem, request: OpenWindowReq
   const path = request.path ?? pathOfLaunch(app, request.launch)
   const catalogId = desktopCatalogIdForLogicalApp(app.logicalAppId ?? app.id)
   if (hasOwnSite(app)) {
-    const address = webAppAddress(app.webHosts?.[0], path)
+    const address = siteLaunchAddress(app, path)
     if (address) window.open(address, '_blank', 'noopener')
     return app.id
   }
@@ -110,8 +133,6 @@ export function openStandaloneWindow(app: DesktopAppItem, request: OpenWindowReq
   else openTab(address, name, path !== undefined)
   return app.id
 }
-
-export const SITE_LAUNCH_PATH = '/app-launch'
 
 export function siteLaunchTarget(params: URLSearchParams) {
   const request = readAppOpenRequest({ app: params.get('app'), path: params.get('path') ?? '/' })
@@ -125,13 +146,8 @@ export function siteLaunchTarget(params: URLSearchParams) {
  * one, as a browser opens no tab a page asks for by itself. This one goes once the desktop has settled its own address
  * (`/?open-app=` drops the request), which would otherwise cancel the navigation. */
 export function openSiteTab(app: DesktopAppItem, request: OpenWindowRequest): string | null {
-  const host = app.webHosts?.[0]
-  if (!host) return null
-  const address = SITE_LAUNCH_PATH + '?' + new URLSearchParams({
-    app: app.appInstanceId ?? app.id,
-    host,
-    path: request.path ?? pathOfLaunch(app, request.launch) ?? '/',
-  })
+  const address = siteLaunchAddress(app, request.path ?? pathOfLaunch(app, request.launch))
+  if (!address) return null
   if (navigator.userActivation?.isActive === false) window.setTimeout(() => window.location.assign(address))
   else window.open(address, '_blank', 'noopener')
   return app.id

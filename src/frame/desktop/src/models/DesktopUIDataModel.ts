@@ -935,6 +935,14 @@ export class DesktopUIStore {
         this.agentGuideAllowed = account.agentGuideAllowed
         return this.refreshApps()
       }).catch((error: unknown) => console.warn('standalone: installed apps are unavailable', error))
+    } else {
+      // The mock's installed Apps (`?contentApps=`) are no part of the catalog: listed as the desktop lists them.
+      const seq = this.initSeq
+      void loadDesktopMock().then(async ({ contentFixtureEnabled, fetchDesktopPayload }) => {
+        if (!contentFixtureEnabled()) return
+        const { apps } = await fetchDesktopPayload({ formFactor, scenario: 'normal' })
+        if (!this.isStaleInit(seq)) this.publishApps(apps)
+      })
     }
     return id
   }

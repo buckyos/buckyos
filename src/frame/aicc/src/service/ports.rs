@@ -237,6 +237,10 @@ impl ServiceRuntime for RuntimeServiceAdapter {
         Ok(self.snapshot().await)
     }
 
+    async fn settings_revision(&self) -> Result<u64, RPCErrors> {
+        Ok(self.runtime.capture().await.settings_revision)
+    }
+
     async fn preview_provider_rules(&self, request: ProviderRulesPreviewRequest) -> Result<ProviderRulesPreviewResponse, RPCErrors> {
         let snapshot = self.runtime.capture().await;
         let settings = snapshot.settings.providers.iter()

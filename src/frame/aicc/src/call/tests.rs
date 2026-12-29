@@ -365,6 +365,7 @@ fn target(secret: &str) -> ProviderCallTarget {
         state_namespace: None,
         use_server_defaults: false,
         base_url: "https://api.openai.test/v1".into(),
+        cost_base_url: None,
         client_base_urls: BTreeMap::new(),
         operation_base_urls: BTreeMap::new(),
         credential: ResolvedCredential::bearer("secret://openai/main", secret).unwrap(),

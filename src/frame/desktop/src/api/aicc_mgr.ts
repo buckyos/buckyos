@@ -52,6 +52,7 @@ import type {
   ProviderSetupGroup,
   ProviderStatus,
   ProviderType,
+  ProviderUpstream,
   ProviderView,
   RouteFallback,
   RouteTrace,
@@ -84,6 +85,7 @@ export type {
   ProviderProtocolAdapter,
   ProviderSetupCatalog,
   ProviderType,
+  ProviderUpstream,
   RoutePolicy,
   SelectableInventoryModel,
   RouteTrace,
@@ -412,6 +414,7 @@ interface RawProviderInstanceView {
   inventory?: unknown
   health?: unknown
   marked_faulty?: unknown
+  upstream?: unknown
 }
 
 interface RawProviderListResponse {
@@ -1592,7 +1595,6 @@ function delay(ms: number): Promise<void> {
 
 function defaultProviderInstanceName(providerType: ProviderType, name: string): string {
   switch (providerType) {
-    case 'sn': return 'sn-ai-provider-main'
     case 'openai': return 'openai-main'
     case 'claude': return 'claude-main'
     case 'gemini': return 'google-gemini-main'
@@ -2549,7 +2551,27 @@ function toProviderView(raw: RawProviderInstanceView, allModels: RawModelMetadat
       balance_supported: false,
       pricing_mode: inferPricingMode(models),
     },
+    upstream: toProviderUpstream(raw.upstream),
   }
+}
+
+function toProviderUpstream(raw: unknown): ProviderUpstream | undefined {
+  const upstream = asRecord(raw)
+  const state = asOptionalString(upstream.state)
+  if (!state) return undefined
+  return {
+    state,
+    base_url: asOptionalString(upstream.base_url),
+    recharge_url: httpsUrl(upstream.recharge_url),
+    manage_url: httpsUrl(upstream.manage_url),
+    message: asOptionalString(upstream.message),
+  }
+}
+
+/** A page the SN names is opened as a link: anything but https is dropped. */
+function httpsUrl(value: unknown): string | undefined {
+  const url = asOptionalString(value)
+  return url && /^https:\/\//i.test(url) ? url : undefined
 }
 
 function toModelMetadata(
@@ -2987,14 +3009,27 @@ function requiredFeatures(raw: RawRecord): string[] {
   return features
 }
 
+/** The Provider the scheduler writes for a Zone with an SN account: a `zone-aicc` instance whose address is the SN. */
+export const MANAGED_SN_PROVIDER = 'sn-aicc-provider'
+export const MANAGED_SN_PROVIDER_NAME = 'SN Router'
+
+/** The SN's own protocol: the managed instance of a Zone activated before `sn-aicc-provider`; no longer added. */
+export const LEGACY_SN_PROVIDER_PROFILE = 'sn'
+
 function providerDisplayName(providerType: ProviderType, instanceName: string): string {
+  if (instanceName === MANAGED_SN_PROVIDER) return MANAGED_SN_PROVIDER_NAME
   return BUILTIN_PROVIDER_NAMES.find(([profile]) => profile === providerType)?.[1]
     ?? labelFromPath(instanceName)
 }
 
-export function isManagedSnProvider(provider: ProviderView): boolean {
-  return provider.config.provider_profile_id === 'sn'
+/** The legacy managed instance. Unlike `sn-aicc-provider` it cannot be added back, so it is not offered for deletion. */
+export function isLegacySnProvider(provider: ProviderView): boolean {
+  return provider.config.provider_profile_id === LEGACY_SN_PROVIDER_PROFILE
     && provider.config.auth_mode === 'dynamic_login'
+}
+
+export function isManagedSnProvider(provider: ProviderView): boolean {
+  return provider.config.provider_instance_name === MANAGED_SN_PROVIDER || isLegacySnProvider(provider)
 }
 
 /** The Known Provider of the Zone's own model Apps: its one instance (`local`) is registered by `local-models`. */

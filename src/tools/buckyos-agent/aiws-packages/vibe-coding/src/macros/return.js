@@ -4,7 +4,7 @@ async function run(aiws) {
   const review = aiws.input('reviews').rows().find((row) => row._id === id)
   if (!review) throw Error('找不到这份审查记录，请刷新后重试。')
   const item = aiws.input('items').rows().find((row) => row.标识 === review.PR)
-  const repo = item && config.byName.get(String(item.仓库).toLowerCase())
+  const repo = item && reviewRepository(aiws, config, item)
   if (!repo) throw Error('这个 PR 的仓库不在配置里。')
   if (!body.trim()) throw Error('请填写要发送的意见。')
   const at = { resource: 'github', repo: repo.path, number: item['PR 号'] }

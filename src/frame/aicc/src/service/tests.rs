@@ -507,6 +507,7 @@ fn provider_public_view(provider: &ProviderSettings) -> ProviderInstanceView {
         operation_base_urls: provider.operation_base_urls.clone(),
         enabled: provider.enabled,
         marked_faulty: provider.marked_faulty,
+        upstream: None,
         auth: ProviderInstanceAuthView {
             mode: Some(ProviderInstanceAuthMode::ApiKey),
             credential_kind: Some("bearer".to_string()),
@@ -2733,6 +2734,37 @@ async fn reload_publishes_current_settings_without_persisting() {
         fixture.settings.tokens.lock().await.as_slice(),
         ["caller-token"]
     );
+}
+
+/// The scheduler writes the settings too (it keeps the managed SN Provider
+/// current): the service finds that by asking, and loads them without a
+/// restart.
+#[tokio::test]
+async fn settings_another_writer_changed_are_loaded_on_the_next_look() {
+    let fixture = fixture(false);
+    let look = || fixture.service.load_stored_settings("service-token", true);
+
+    // Nothing changed: nothing is loaded.
+    assert_eq!(look().await.unwrap(), None);
+    assert_eq!(fixture.runtime.publishes.load(Ordering::SeqCst), 0);
+
+    *fixture.settings.value.lock().await =
+        SettingsDocument::new(9, AiccSettings::default()).unwrap();
+    assert_eq!(look().await.unwrap(), Some(9));
+    assert_eq!(fixture.runtime.snapshot.lock().await.settings_revision, 9);
+    assert_eq!(fixture.runtime.publishes.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.settings.writes.load(Ordering::SeqCst), 0);
+
+    // Loaded once.
+    assert_eq!(look().await.unwrap(), None);
+    assert_eq!(fixture.runtime.publishes.load(Ordering::SeqCst), 1);
+    assert!(fixture
+        .settings
+        .tokens
+        .lock()
+        .await
+        .iter()
+        .all(|token| token == "service-token"));
 }
 
 #[test]

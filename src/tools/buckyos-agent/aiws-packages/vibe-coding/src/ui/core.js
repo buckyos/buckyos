@@ -8,13 +8,14 @@ const PATHS = {
   scan: 'M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6m-5 5a8 8 0 0 0 14 4l3-3m0 6v-6h-6',
 }
 const rows = (name) => aiws.input(name).rows()
+const hasTextField = async (table, name) => (await aiws.input(table).fields()).some((f) => f.id === FIELDS[table][name].id && f.name === name && f.type === 'text')
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => 'abcdefghijkmnpqrstuvwxyz23456789'[n % 32]).join('')
 const when = (value) => (value ? new Date(value).toLocaleString(aiws.locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '')
 let noticeTimer
 
 function notice(text, error = false) {
   clearTimeout(noticeTimer)
-  const box = el('notice')
+  const box = el('dialog').open ? el('dialog').querySelector('[role="status"]') : el('notice')
   box.hidden = false
   box.className = error ? 'error' : ''
   box.textContent = text
@@ -112,15 +113,27 @@ async function launch(key, params = {}, vars = {}, template = key) {
     if (params[name] && (await rows(table)).find((row) => row._id === params[name])?.样例) throw Error('这是样例，不会在设备上执行。添加自己的仓库和需求后再运行。')
   const setting = (await rows('templates')).find((row) => row._id === template)
   const event = { ...params }
+  if (['draft', 'plan', 'develop', 'start'].includes(key)) {
+    const { policy, config, problem } = await settings()
+    if (!config) throw Error(problem)
+    if (config.product && !config.project) {
+      openDialog('请先准备版本目录', [h('p', {}, '核对产品主仓 ' + config.product.path + ' 的入口和授权范围，再同步版本 ' + config.versionId + '。')], (close) => act('工作区配置', () => { close(); return go('settings') }, true))
+      return
+    }
+    event.project = policy[0]._id
+  }
   if (ASKS.includes(key) && event.prompt === undefined) {
     if (!setting?.提示词?.trim()) throw Error('请先在「工作区配置」填写「' + (setting?.操作 ?? template) + '」的提示词。')
     event.prompt = expand(setting.提示词, vars)
   }
-  const result = await aiws.emit('run_' + key.replaceAll('-', '_'), event)
+  const action = DIRECTORY_EVENTS[key]
+  if (action && (await own()).on?.[action]?.wish_id !== 'macro-' + key) throw Error('工作区尚未绑定目录操作。请由主人升级工作区并核对授权。')
+  const result = await aiws.emit(action || 'run_' + key.replaceAll('-', '_'), event)
   if (!result?.handled) throw Error('现在是编辑模式。切换到使用模式后再运行。')
 }
 
 const own = async () => (await aiws.read(aiws.context.cell_id)).content.payload
+const splitPlan = (item) => launch('develop', { need: item._id }, { 需求: item.标题 })
 
 async function settings() {
   const [repos, policy] = await Promise.all([rows('repos'), rows('policy')])
@@ -179,14 +192,14 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') el('ownerMenu').hidden = true
 })
 
-function openDialog(title, content, buttons) {
+function openDialog(title, content, buttons, cancel = '取消') {
   const dialog = el('dialog')
   const close = () => {
     dialog.close()
     fit()
   }
   dialog.replaceChildren(
-    h('form', { onsubmit: () => {} }, h('h2', {}, title), content, h('div', { class: 'actions' }, buttons(close), act('取消', close))),
+    h('form', { onsubmit: () => {} }, h('h2', {}, title), content, h('div', { class: 'actions' }, buttons(close), act(cancel, close)), h('p', { role: 'status', hidden: true })),
   )
   if (!dialog.open) dialog.showModal()
   if (PAGE !== 'main') aiws.expand(Math.max(420, dialog.firstElementChild.offsetHeight + 40))

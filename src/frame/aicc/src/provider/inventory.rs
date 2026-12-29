@@ -329,6 +329,17 @@ pub(crate) trait CredentialResolver: Send + Sync {
     async fn invalidate(&self, _reference: &CredentialReference) -> bool {
         false
     }
+
+    /// `resolve` for a call to `base_url` instead of the configured address:
+    /// a dynamic login signs in there.
+    async fn resolve_at(
+        &self,
+        descriptor: &CredentialDescriptor,
+        reference: &CredentialReference,
+        _base_url: &str,
+    ) -> ProviderResult<ResolvedCredential> {
+        self.resolve(descriptor, reference).await
+    }
 }
 
 #[derive(Clone)]
@@ -376,6 +387,64 @@ impl CredentialResolver for StaticCredentialResolver {
             ),
         };
         result.map_err(|error| ProviderError::Credential(error.to_string()))
+    }
+}
+
+/// The AICC that serves a `zone-aicc` instance whose configured address (an
+/// SN) only says where it is. Committed and stored with the model list.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpstreamBinding {
+    /// The configured base URL that gave this answer.
+    pub asked: String,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recharge_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage_url: Option<String>,
+}
+
+/// What an instance's configured address answered `provider.profile`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum UpstreamProfile {
+    /// An ordinary AICC: it serves at the configured address.
+    Direct,
+    /// `ready`, with the https `base_url` that serves this Zone.
+    Ready(SnProviderProfileResp),
+    /// `pending`, `switching`, `blocked` or `ineligible`.
+    NotReady(SnProviderProfileResp),
+    /// The Zone's own SN does not know the method; it is never signed in to
+    /// as an AICC.
+    SnTooOld,
+    /// No usable answer (unreachable, the SN cannot read the assignment now,
+    /// any other error).
+    Unavailable(String),
+}
+
+impl UpstreamProfile {
+    /// The `ready` answer to use, `None` for the configured address, or why
+    /// there is no address to use.
+    pub(crate) fn ready(self) -> ProviderResult<Option<SnProviderProfileResp>> {
+        match self {
+            Self::Direct => Ok(None),
+            Self::Ready(answer) => Ok(Some(answer)),
+            Self::NotReady(answer) => Err(ProviderError::Discovery(format!(
+                "the SN has no AICC ready for this Zone ({}){}",
+                serde_json::to_value(answer.state)
+                    .ok()
+                    .and_then(|state| state.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                answer
+                    .message
+                    .map(|message| format!(": {message}"))
+                    .unwrap_or_default()
+            ))),
+            Self::SnTooOld => Err(ProviderError::Discovery(
+                "the SN of this Zone is too old to say which AICC serves it (no provider.profile)"
+                    .into(),
+            )),
+            Self::Unavailable(detail) => Err(ProviderError::Discovery(detail)),
+        }
     }
 }
 
@@ -508,6 +577,22 @@ pub(crate) trait ProviderDiscovery: Send + Sync {
         &self,
         context: &DiscoveryContext<'_>,
     ) -> ProviderResult<ProviderDiscoverySnapshot>;
+
+    /// Asks the configured address `base_url` which AICC serves this Zone.
+    /// Only `zone-aicc` has an address that may answer.
+    async fn upstream_profile(&self, _base_url: &str) -> UpstreamProfile {
+        UpstreamProfile::Direct
+    }
+
+    /// `discover` at the address `upstream_profile` gave instead of the
+    /// configured one.
+    async fn discover_at(
+        &self,
+        context: &DiscoveryContext<'_>,
+        _base_url: &str,
+    ) -> ProviderResult<ProviderDiscoverySnapshot> {
+        self.discover(context).await
+    }
 }
 
 pub(crate) struct CatalogOnlyDiscovery {
@@ -553,6 +638,26 @@ impl ProviderDiscovery for FallbackDiscovery {
         context: &DiscoveryContext<'_>,
     ) -> ProviderResult<ProviderDiscoverySnapshot> {
         match self.primary.discover(context).await {
+            Ok(snapshot) => Ok(snapshot),
+            Err(ProviderError::Discovery(_)) => {
+                let mut snapshot = self.fallback.discover(context).await?;
+                snapshot.health = ProviderHealthState::Degraded;
+                Ok(snapshot)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn upstream_profile(&self, base_url: &str) -> UpstreamProfile {
+        self.primary.upstream_profile(base_url).await
+    }
+
+    async fn discover_at(
+        &self,
+        context: &DiscoveryContext<'_>,
+        base_url: &str,
+    ) -> ProviderResult<ProviderDiscoverySnapshot> {
+        match self.primary.discover_at(context, base_url).await {
             Ok(snapshot) => Ok(snapshot),
             Err(ProviderError::Discovery(_)) => {
                 let mut snapshot = self.fallback.discover(context).await?;
@@ -761,9 +866,21 @@ pub(crate) struct ProviderInventorySnapshot {
     pub filtered_capabilities: Vec<buckyos_api::FilteredProviderCapability>,
     pub unmatched_models: Vec<UnmatchedInventoryModel>,
     pub unavailable_presets: Vec<UnavailablePreset>,
+    /// The address the models are called at, when it is not the configured
+    /// one; it takes effect and is stored together with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<UpstreamBinding>,
 }
 
 impl ProviderInventorySnapshot {
+    /// The base URL this inventory's models are called at.
+    pub(crate) fn base_url<'a>(&'a self, instance: &'a ProviderInstanceConfig) -> &'a str {
+        match &self.upstream {
+            Some(upstream) if upstream.asked == instance.base_url => &upstream.base_url,
+            _ => &instance.base_url,
+        }
+    }
+
     pub(crate) fn as_model_inventory(&self) -> ModelProviderInventory {
         ModelProviderInventory {
             provider_instance_name: self.provider_instance_name.clone(),
@@ -1533,6 +1650,7 @@ impl InventoryBuilder {
             filtered_capabilities,
             unmatched_models,
             unavailable_presets,
+            upstream: None,
         })
     }
 }

@@ -19,11 +19,11 @@ async function run(aiws) {
   if (!key) throw Error('缺少交付标识。')
   const selected = new Set([config.primary.path, ...work.map((entry) => entry.repo)])
   for (const repo of selected) {
-    const { base } = config.byPath.get(repo.toLowerCase())
+    const base = work.find((entry) => entry.repo === repo)?.base ?? config.primary.base
     const seen = await aiws.buckyos.command('github.status', { resource: 'github', repo, base })
     if (!seen.info || seen.info.nameWithOwner.toLowerCase() !== repo.toLowerCase() || seen.info.isArchived) throw Error(repo + ' 不可写。')
     if (repo === config.primary.path && !seen.info.hasIssuesEnabled) throw Error(repo + ' 关闭了 Issues。')
-    if (final.bases.has(repo) && seen.base_sha !== final.bases.get(repo)) throw Error(repo + ' 的目标分支已变化，请重新运行 DV 并验收。')
+    if (work.some((entry) => entry.repo === repo && entry.base_sha !== seen.base_sha)) throw Error(repo + ' 的目标分支已变化，请重新运行 DV 并验收。')
   }
   const pulls = new Map(aiws.input('pulls').rows().filter((r) => r.交付标识 === key).map((r) => [r.仓库 + ' ' + r.分支, r]))
   const lines = []

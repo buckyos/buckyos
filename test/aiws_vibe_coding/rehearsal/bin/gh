@@ -23,6 +23,12 @@ def listed(rows):
     return [row for row in rows if row.get("listed", 0) <= time.time()]
 
 
+def page(rows, params):
+    size = int(params.get("per_page", 100))
+    first = (int(params.get("page", 1)) - 1) * size
+    return rows[first:] if "--paginate" in args else rows[first:first + size]
+
+
 def fail(text, code=1):
     print(text, file=sys.stderr)
     sys.exit(code)
@@ -163,8 +169,7 @@ if args[0] == "api":
         out([{"ref": ref} for ref in found])
     elif "--jq" not in args and rest in (["issues"], ["pulls"]):
         rows = [rest_issue(repo, i) for i in listed(r["issues"])] if rest == ["issues"] else [rest_pull(repo, p) for p in listed(r["pulls"])]
-        first = (int(params.get("page", 1)) - 1) * 100
-        out(rows[first:first + 100])
+        out(page(rows, params))
     elif rest[:3] == ["git", "ref", "heads"]:
         sha = git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + "/".join(rest[3:]))
         if not sha:
@@ -177,15 +182,20 @@ if args[0] == "api":
         if "since" in params:
             rows = [i for i in rows if i["updated"] >= params["since"]]
         rows.sort(key=lambda i: i["updated"])
-        marked = "aiws:delivery" in (option("--jq") or "")
-        for i in rows:
+        jq = option("--jq") or ""
+        marked = "aiws:delivery" in jq
+        for i in page(rows, params):
             if marked and (i.get("pull") or "aiws:delivery" not in i["body"]):
                 continue
-            if "@tsv" in (option("--jq") or ""):
+            if "@tsv" in jq:
                 if not i.get("pull"):
                     out("%d\t%s" % (i["number"], i["title"]))
             elif "--silent" not in args:
-                out(issue_json(repo, i))
+                item = issue_json(repo, i)
+                if "[0:6000]" in jq:
+                    item["body"] = "" if item["pull"] else (item["body"] or "")[:6000]
+                    item["author"] = item["author"] or ""
+                out(item)
     elif rest[0] == "issues":
         found = next((i for i in r["issues"] if i["number"] == int(rest[1])), None)
         out(issue_json(repo, found)) if found else fail("gh: Not Found (HTTP 404)")

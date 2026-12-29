@@ -6,7 +6,8 @@ import { useI18n } from '../../../../../i18n/provider'
 import { useFormFactor } from '../../../../../models/DesktopUIDataModel'
 import { useMobileBackHandler, useMobileHeader } from '../../../../../desktop/windows/MobileNavContext'
 import { useAICCStore, useProviders } from '../../../hooks/use-aicc-store'
-import { type ProviderSetupCatalog, type ProviderType, type ValidationResult, type WizardDraft } from '../../../../../api/aicc_mgr'
+import { MANAGED_SN_PROVIDER, MANAGED_SN_PROVIDER_NAME, type ProviderSetupCatalog, type ProviderType, type ValidationResult, type WizardDraft } from '../../../../../api/aicc_mgr'
+import { fetchZoneDevices } from '../../../../../api/settings'
 import { Stepper } from '../../shared/Stepper'
 import { StepChooseType } from './StepChooseType'
 import { StepConnection } from './StepConnection'
@@ -22,7 +23,7 @@ import { useViewerIsAdmin } from '../../../../settings/hooks/use-viewer-is-admin
 import { applyProviderAccess, type ProviderAccess } from './providerAccess'
 import { ProviderCreatedPanel } from './ProviderCreatedPanel'
 import { isConnectionValid, wizardDraftSchema } from './connectionValidation'
-import { ZONE_AICC_PROFILE } from './zoneAicc'
+import { ZONE_AICC_PROFILE, zoneAiccBaseUrl, zoneAiccHost } from './zoneAicc'
 
 const INITIAL_DRAFT: WizardDraft = {
   provider_profile_id: null,
@@ -70,6 +71,8 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
   const [validation, setValidation] = useState<ValidationResult | null>(null)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const [snHost, setSnHost] = useState<string | null>(null)
+  const [snError, setSnError] = useState<string | null>(null)
   const [keyboardInset, setKeyboardInset] = useState(0)
   // null until the administrator changes it: the defaults, worked out when the Provider is created.
   const [access, setAccess] = useState<ProviderAccess | null>(null)
@@ -79,6 +82,10 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
   const routingApi = useRoutingApi()
   const isAdmin = useViewerIsAdmin() === true
   const selectedProfile = catalog?.providers.find((item) => item.provider_profile_id === draft.provider_profile_id)
+  // The managed SN Provider is offered while the Zone has an SN and no instance of that name (it was deleted).
+  const snBaseUrl = snHost && !providers.some((provider) => provider.config.provider_instance_name === MANAGED_SN_PROVIDER)
+    ? zoneAiccBaseUrl(snHost)
+    : null
 
   const selectsInventoryModels = (selectedProfile?.selectable_inventory_models?.length ?? 0) > 0
   const stepKeys = (selectsInventoryModels
@@ -108,40 +115,70 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
     }
   }
 
+  const addProvider = async (target: WizardDraft) => {
+    const provider = await store.addProvider(target)
+    const name = provider.config.provider_instance_name
+    let free = false
+    let kept = 0
+    let keepError: string | undefined
+    if (isAdmin) {
+      free = await applyProviderAccess(policyApi, name, access).then((applied) => applied.free, (error: unknown) => {
+        console.error('aicc.policy.provider_access failed', error)
+        return false
+      })
+      // Usecases unchecked on the coverage step keep their old model in the Zone default.
+      const keep = Object.entries(keepOld)
+      if (keep.length > 0) {
+        try {
+          let { revision } = await routingApi.usecases({ view: 'zone' })
+          for (const [usecase, model] of keep) {
+            revision = (await routingApi.setUsecase({ target: 'zone', usecase, model, revision })).revision
+            kept += 1
+          }
+        } catch (error) {
+          console.error('aicc.routing.keep_old_model failed', error)
+          keepError = errorText(error)
+        }
+      }
+    }
+    // Administrators see how much of the new Provider is priced before leaving.
+    if (isAdmin) setCreated({ provider: name, models: provider.inventory.models.map((model) => model.exact_model), free, kept, keepError })
+    else onCreated()
+  }
+
+  /** `sn-aicc-provider` as the scheduler writes it, with nothing to fill in; validated here since no step does it. */
+  const addSnRouter = async () => {
+    if (!snBaseUrl) return
+    const target: WizardDraft = {
+      ...INITIAL_DRAFT,
+      provider_profile_id: ZONE_AICC_PROFILE,
+      provider_instance_name: MANAGED_SN_PROVIDER,
+      display_name: MANAGED_SN_PROVIDER_NAME,
+      base_url: snBaseUrl,
+      auth_mode: 'dynamic_login',
+    }
+    setCreating(true)
+    setSnError(null)
+    try {
+      const checked = await store.validateConnection(target)
+      if (!validationCanProceed(checked)) throw new Error(checked.error_details?.find((detail) => detail.kind !== 'balance')?.message ?? checked.errors[0])
+      await addProvider(target)
+    } catch (error) {
+      console.error('aicc.add_sn_router failed', error)
+      const reason = errorText(error)
+      setSnError(reason ? t('aiCenter.wizard.snRouterAddFailed', 'SN Router could not be added: {{reason}}', { reason }) : t('aiCenter.wizard.createFailed', 'Could not create provider.'))
+    } finally {
+      setCreating(false)
+    }
+  }
+
   const handleNext = async () => {
     if (currentStep === 'review') {
       setCreating(true)
       setCreateError(null)
       try {
         await new Promise((r) => setTimeout(r, 300))
-        const provider = await store.addProvider(draft)
-        const name = provider.config.provider_instance_name
-        let free = false
-        let kept = 0
-        let keepError: string | undefined
-        if (isAdmin) {
-          free = await applyProviderAccess(policyApi, name, access).then((applied) => applied.free, (error: unknown) => {
-            console.error('aicc.policy.provider_access failed', error)
-            return false
-          })
-          // Usecases unchecked on the coverage step keep their old model in the Zone default.
-          const keep = Object.entries(keepOld)
-          if (keep.length > 0) {
-            try {
-              let { revision } = await routingApi.usecases({ view: 'zone' })
-              for (const [usecase, model] of keep) {
-                revision = (await routingApi.setUsecase({ target: 'zone', usecase, model, revision })).revision
-                kept += 1
-              }
-            } catch (error) {
-              console.error('aicc.routing.keep_old_model failed', error)
-              keepError = errorText(error)
-            }
-          }
-        }
-        // Administrators see how much of the new Provider is priced before leaving.
-        if (isAdmin) setCreated({ provider: name, models: provider.inventory.models.map((model) => model.exact_model), free, kept, keepError })
-        else onCreated()
+        await addProvider(draft)
       } catch (error) {
         const message = error instanceof Error ? error.message : ''
         if (message.includes('provider_validation_required') || message.includes('provider_validation_mismatch')) {
@@ -188,7 +225,7 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
 
   const handleTypeSelect = (type: ProviderType) => {
     const profile = catalog?.providers.find((item) => item.provider_profile_id === type)
-    const displayName = type === 'sn' ? t('aiCenter.wizard.snRouter', 'SN Router') : profile?.display_name ?? ''
+    const displayName = profile?.display_name ?? ''
     const regionField = profile?.connection_fields.region
     const defaultRegion = regionField?.default_value
     const requiresExplicitRegion = regionField?.mode === 'required' && !defaultRegion
@@ -275,6 +312,12 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
   }, [store])
 
   useEffect(() => {
+    let live = true
+    void fetchZoneDevices().then(({ data }) => { if (live) setSnHost(zoneAiccHost(data?.sn ?? '')) }).catch(() => undefined)
+    return () => { live = false }
+  }, [])
+
+  useEffect(() => {
     const viewport = window.visualViewport
     if (!viewport) return
     const updateKeyboardInset = () => {
@@ -312,10 +355,10 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
         </div>
       )}
 
-      {/* Stepper */}
-      <div className="px-4 md:px-6 py-3 shrink-0" style={{ borderBottom: '1px solid var(--aic-line)' }}>
+      {/* Stepper: SN Router is added from the first step, which leaves no steps to show */}
+      {!(created && currentStep === 'chooseType') && <div className="px-4 md:px-6 py-3 shrink-0" style={{ borderBottom: '1px solid var(--aic-line)' }}>
         <Stepper steps={steps} current={step} />
-      </div>
+      </div>}
 
       {/* Content */}
       <div
@@ -338,6 +381,10 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
             loading={catalogLoading}
             error={catalogError}
             onRetry={() => void loadCatalog()}
+            snBaseUrl={snBaseUrl}
+            addingSn={creating}
+            snError={snError}
+            onAddSn={() => void addSnRouter()}
           />
         )}
         {!created && currentStep === 'connection' && (
@@ -467,7 +514,6 @@ function nextProviderInstanceName(providerType: ProviderType, name: string, exis
 
 function defaultProviderInstanceName(providerType: ProviderType, name: string): string {
   switch (providerType) {
-    case 'sn': return 'sn-ai-provider-main'
     case 'openai': return 'openai-main'
     case 'claude': return 'claude-main'
     case 'gemini': return 'google-gemini-main'

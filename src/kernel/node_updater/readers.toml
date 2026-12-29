@@ -5,9 +5,9 @@ changed = 2026-12-28
 conclusion = """
 0.7.1（beta2.2-ver1）发布前复核，对照 ver0（tag beta2.2-ver0）上的本文件。ver0 之前的构建写下的数据仍一律返回 unsupported_schema。
 
-ver0 → 0.7.1 变了的格式，覆盖安装由 reader 转换，恢复 ver0 的备份也走同样的转换（ver0 的清单见 tests/released/ver0-schemas.json，inspect 的 modules() 对其中七项返回 convert）：
+ver0 → 0.7.1 变了的格式，覆盖安装由 reader 转换，恢复 ver0 的备份也走同样的转换（ver0 的清单见 tests/released/ver0-schemas.json，inspect 的 modules() 对其中八项返回 convert）：
 - service-settings：buckyos.aiworkspace.settings v1 → v2（ae5bd036c），旧的 32 MiB 默认上传上限改成新的默认值。smb-service 从未运行过，已删除，它的三个键不再登记，也不校验；inspect 认得 ver0 清单里的这两项。
-- application-config：system/install_settings 里内置 PIKG 的路径去掉版本号（d458f6894）。格式没变，schema 串不变。
+- application-config：system/install_settings 里内置 PIKG 的路径去掉版本号（d458f6894）。nodes/*/settings.executor.aiws_dirs 新增 aiws.directory/1 设备目录登记。ver0 没有登记项，保留原配置。已有工作区授权在管理员预览并确认变更时登记原根。
 - msg-center：13 → 14（ad7ddba9b），表结构相同，只改版本号。
 - aicc：11 → 12（f27657590），执行记录的 binding 补上 origin_model。
 - aiworkspace：工作区文档 1.0 → 1.4（684a3be0d、b3ec84923、99b28f1b0、ca94673fb），公式单元格变空。这是 1.4 的设计，用户看得见，发布说明要写。文档库 doc 7 → 8（47353b326），只改版本号，旧的 commit_deltas 照样读。回收站里的工作区同样处理。
@@ -39,7 +39,7 @@ ver0 的数据在 0.7.1 上读得出的变化，不用转换：
 - nfs 的 shares 表出现 source_path 为 repo:* 的货架链接，评分写进 meta_records，DDL 不变。
 - worklog 的 Outcome 加了可选的 call_id，新增 kind process_ended。
 - #828 之前留下的悬空子调用帧，由服务打开会话时自己收掉（lib_opendan/src/runner/reconcile.rs），是修中断留下的运行状态，不是格式转换。
-- 加了可选字段，缺省等于 ver0 的行为：AICC 执行记录的 omit_task_input（f2b2f2043）；Goal State 的 usage.early_tokens、OpenActivation 的 early（acca8fc2f）；邀请记录的 link_secret_digest（68d219043）；应用 spec 的 rdb_upgrade（d6fcc5e5e）。
+- 加了可选字段，缺省等于 ver0 的行为：AICC 执行记录的 omit_task_input（f2b2f2043）；Goal State 的 usage.early_tokens、OpenActivation 的 early（acca8fc2f）；邀请记录的 link_secret_digest（68d219043）；应用 spec 的 rdb_upgrade（d6fcc5e5e）；AICC 库存快照（aicc_provider_inventory_lkgs 行）的 upstream（#920，没有它的旧行按配置的地址调用）。
 - msg-center 每次打开时把晚于到达时间的 sort_key 改回到达时间（1e636054e）。改的是值，表结构和版本不变，重复执行没有变化。
 - aiworkspace 每小时清掉超过保留期的 commit_ops、commit_deltas，抬高 base_seq（ae56b71ae）。这是保留策略，格式不变。
 - nfs 的文件版本改用完整的文件时间（bcf7bdaaf）：preview_inputs 原来存的就是纳秒；解压缓存的键变了，旧的缓存作废重建。
@@ -102,8 +102,8 @@ library = "buckyos-api"
 rust = "config::applications"
 owner = "scheduler"
 areas = ["kv/system/app_registry", "kv/users/*/apps/*/install_record", "kv/users/*/agents/*/spec", "kv/users/*/agents/*/install_record", "kv/system/scheduler/install_plan_executions", "kv/system/scheduler/shortcut_mutations", "kv/system/install_settings", "kv/services/control_panel/app_availability", "kv/users/*/apps/*/removal", "kv/services/*/removal", "kv/services/gateway/settings", "kv/system/ext_tools/desired", "kv/nodes/*/config", "kv/nodes/*/settings", "kv/nodes/*/model_runtime/settings"]
-schema = "registry 1, app 4, agent 1, install plan execution 1, shortcut mutation 1, install settings (agent template 1), availability 1, buckyos.gateway.settings.v1, buckyos.ext_tools.desired/1, buckyos.model_runtime.settings/1; removal request/report, NodeConfig, NodeSettings without marker"
-audit = ["kernel/buckyos-api/src/app_schema.rs", "kernel/scheduler/src/install_plan_executor.rs", "kernel/buckyos-api/src/pikg_trust.rs", "frame/control_panel/src/agent_signing.rs", "kernel/buckyos-api/src/scheduler_client.rs", "kernel/buckyos-api/src/app_install.rs", "kernel/scheduler/src/system_config_builder.rs", "rootfs/etc/scheduler/boot.template.toml", "kernel/buckyos-api/src/app_availability.rs", "frame/control_panel/src/app_servcie_mgr.rs", "frame/control_panel/src/app_installer.rs", "kernel/buckyos-api/src/app_lifecycle.rs", "kernel/scheduler/src/app.rs", "kernel/node_daemon/src/app_mgr.rs", "kernel/buckyos-api/src/gateway_control.rs", "kernel/buckyos-api/src/ext_tools.rs", "frame/control_panel/src/ext_tools_feed.rs", "frame/control_panel/src/ext_tools_mgr.rs", "kernel/buckyos-api/src/control_panel.rs", "kernel/buckyos-api/src/node_executor.rs", "kernel/node_daemon/src/node_executor_host.rs", "frame/control_panel/src/agent_runtimes.rs", "kernel/buckyos-api/src/local_models.rs", "kernel/node_daemon/src/model_runtime/mod.rs", "kernel/buckyos-api/src/app_doc.rs", "kernel/buckyos-api/src/content_handler.rs"]
+schema = "registry 1, app 4, agent 1, install plan execution 1, shortcut mutation 1, install settings (agent template 1), availability 1, buckyos.gateway.settings.v1, buckyos.ext_tools.desired/1, buckyos.model_runtime.settings/1; removal request/report, NodeConfig, NodeSettings without marker, aiws.directory/1"
+audit = ["kernel/buckyos-api/src/app_schema.rs", "kernel/scheduler/src/install_plan_executor.rs", "kernel/buckyos-api/src/pikg_trust.rs", "frame/control_panel/src/agent_signing.rs", "kernel/buckyos-api/src/scheduler_client.rs", "kernel/buckyos-api/src/app_install.rs", "kernel/scheduler/src/system_config_builder.rs", "rootfs/etc/scheduler/boot.template.toml", "kernel/buckyos-api/src/app_availability.rs", "frame/control_panel/src/app_servcie_mgr.rs", "frame/control_panel/src/app_installer.rs", "kernel/buckyos-api/src/app_lifecycle.rs", "kernel/scheduler/src/app.rs", "kernel/node_daemon/src/app_mgr.rs", "kernel/buckyos-api/src/gateway_control.rs", "kernel/buckyos-api/src/ext_tools.rs", "frame/control_panel/src/ext_tools_feed.rs", "frame/control_panel/src/ext_tools_mgr.rs", "kernel/buckyos-api/src/control_panel.rs", "kernel/buckyos-api/src/node_executor.rs", "kernel/node_daemon/src/node_executor_host.rs", "frame/control_panel/src/agent_runtimes.rs", "frame/control_panel/src/aiws_node.rs", "kernel/buckyos-api/src/local_models.rs", "kernel/node_daemon/src/model_runtime/mod.rs", "kernel/buckyos-api/src/app_doc.rs", "kernel/buckyos-api/src/content_handler.rs"]
 depends = ["system-config"]
 
 [[reader]]

@@ -184,7 +184,7 @@ New 状态的节点改为 Prepare，Removing 的改为 Deleted。节点数不超
 - 内容处理器登记 `system/content_registry`：根据已启用应用声明的内容处理器重新生成。
 - 节点执行器的授权：根据 `nodes/<node>/settings` 和 Agent 规格，生成写进节点配置的授权快照。
 - 扩展工具：把 `system/ext_tools/desired/<id>` 按各节点的平台展开，写进节点配置的 `ext_tools`。
-- AICC（Zone 统一的 AI 调用入口）的托管 Provider：Zone 使用 SN 时，保持 `services/aicc/settings` 里由 SN 提供的 AI Provider 与 Zone 配置一致。
+- AICC（Zone 统一的 AI 调用入口）的托管 Provider：Zone 使用 SN 时，保持 `services/aicc/settings` 里由 SN 提供的 AI Provider（实例 `sn-aicc-provider`，地址和登录地址取自 Zone 文档的 `sn`）与 Zone 配置一致。用户删掉的不重建，用户停用的、改成别的协议或登录方式的不动，没有 SN 的 Zone 不变。在这之前激活的 Zone 里的旧实例 `sn-ai-provider-default` 也不动。AICC 在 30 秒内发现配置变了并重新加载。
 
 引导模式（`--boot`）下不生成内容登记、执行器授权和扩展工具，也不检查域名托管配置是否过期；权限策略则总是生成。
 

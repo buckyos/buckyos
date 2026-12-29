@@ -814,6 +814,7 @@ impl ProfileRun<'_> {
                 .is_ok_and(|model| model.variant().is_none())
                 && inventory_model.is_some_and(|model| !model.server_default_routes.is_empty()),
             base_url: self.instance.base_url.clone(),
+            cost_base_url: None,
             client_base_urls: self
                 .profile
                 .client_base_urls(&self.instance.base_url)

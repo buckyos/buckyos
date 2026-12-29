@@ -10,14 +10,16 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 | `src/blocks.mjs`、`src/edges.mjs`、`src/app.mjs` | 画布块、连线、HTML 控件及按钮到宏的绑定 |
 | `src/actions.mjs` | 每个宏声明的 WebSDK 命令 ID、版本、资源和调用次数上限 |
 | `src/macros.mjs`、`src/macros/*.js` | 每个宏的声明和正文，`lib.js` 是共用函数 |
-| `src/workflow.mjs`、`src/need.mjs` | 需求、计划、验证和交付的共用规则，界面与宏都用 |
+| `src/workflow.mjs`、`src/need.mjs`、`src/task.mjs` | 需求、任务命名、计划、验证和交付的共用规则，界面与宏都用 |
 | `src/ui/` | 初始化向导、主画布、意图、需求、Review、发布与设置 |
 
 | 宏 | 逻辑资源 | 作用 |
 | --- | --- | --- |
 | `gh-status`、`sync`、`scan-pr` | `github` | 只读检查、收录 Issue、扫描 PR |
+| `project` | `github`、`dev` | 预览主仓说明和项目布局，按入口提交同步版本 |
+| `lifecycle` | `github`、`dev` | 检查任务目录，核实交接，归档回收 |
 | `draft`、`plan`、`develop` | `dev`，`develop` 另用 `github` | 整理意图、更新需求、拆分计划。执行器只读 |
-| `start` | `github` | 核对仓库和基线，批准计划，不建远程分支 |
+| `start` | `github`、`dev` | 核对仓库和基线，批准计划，不建远程分支 |
 | `step` | `github`、`dev` | 开发一条 TODO，提交以 bundle 交给 OOD |
 | `verify` | `github`、`dv` | 合到目标分支最新位置后联合验证 |
 | `pr` | `github` | 推送分支，建主 Issue 和 PR，先查后建 |
@@ -25,29 +27,33 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 | `test` | `github`、`box` | 下载候选构建、核对散列和来源，在对应平台上跑发布测试 |
 | `config`、`pack` | 不用设备 | 检查配置、生成交付清单 |
 
-`github` 绑定到已登录 `gh` 的执行账号。只有该账号能访问 GitHub，代码以 bundle 在执行环境之间传递，开发作业、验证作业和工作区都拿不到令牌。`github` 从不检出或执行候选代码。
+`github` 绑定到已登录 `gh` 的执行身份。代码以 bundle 在执行环境之间传递，`github` 作业不检出或执行候选代码。开发作业可以使用同一个身份。此时仓库代码也可能访问本机文件和凭据，请只运行可信代码。
 
-15 个宏使用 v4 声明。主人点「设置自动化」，选择需要的功能、执行 Agent 和设备。每个资源别名只填一次，仓库清单由控件预填，已有绑定沿用原范围。核对后点「授权并发布」，只发布所选的未发布宏，保留原有授权。配置检查、交付清单的命令清单为空，只需选 Agent。要调整范围、撤权或允许定时运行，打开「系统命令与资源」里的「逐条管理命令」。到「宏与授权」重新发布受影响的宏、设置运行成员和定时周期。模板不能选择设备路径、注入环境变量或指定运行脚本。
+17 个宏使用 v4 声明。主人点「设置自动化」，选择需要的功能、执行 Agent 和设备。每个资源别名只填一次，仓库清单由控件预填，已有绑定沿用原范围。核对后点「授权并发布」，只发布所选的未发布宏，保留原有授权。配置检查、交付清单的命令清单为空，只需选 Agent。要调整范围、撤权或允许定时运行，打开「系统命令与资源」里的「逐条管理命令」。到「宏与授权」重新发布受影响的宏、设置运行成员和定时周期。模板不能指定设备路径、注入环境变量或上传可执行脚本。
 
 ## 节点上的设备作业
 
 本机 OOD 和其他 Zone 节点通过内置 Node Executor 执行作业，使用 `node_did`。独立 Agent daemon 使用 `executor_id`。两者都需要已安装的 BuckyOS Tool、可读写的执行 Agent 和管理员显式授予的作业权限。分配节点、开通节点作业、授权并发布工作区宏是三个独立的操作。
 
-### 在本机 Linux OOD 上开通
+### 在本机 OOD 上开通
 
-1. 在“设置 → Agent 运行环境”中开放节点并分配给 Agent。若已显示“已启用”，直接回到工作台。先用节点上实际执行 GitHub 操作的非特权账号登录 `gh`。
-2. Zone 所有者在桌面中打开该工作区和“设置自动化”。如果使用工作区独立页面，请先通过授权提示中的链接在桌面中打开工作区。选“读取 GitHub”，在“配置资源”中选择该 Agent 和 OOD。确认系统账号、工作区和允许访问的仓库，再点“确认开通节点作业”。无需再用 `xagent runtime register` 登记运行环境。
-3. 核对工作区命令和限额，点“授权并发布”。在“工作区配置”里运行“检查 OOD1 GitHub CLI”，确认登录身份和仓库可见性。需要开发、验证或发布测试时，先按下文准备隔离账号，再回向导开通隔离作业。
+1. 在“设置 → Agent 运行环境”中开放节点并分配给 Agent。若已显示“已启用”，直接回到工作台。使用 GitHub 作业时，请先确认节点上的 `gh` 已登录。
+2. Zone 所有者在桌面中打开该工作区和“设置自动化”。如果使用工作区独立页面，请先通过授权提示中的链接在桌面中打开工作区。按需选择 GitHub、开发或验证功能，在“配置资源”中选择该 Agent 和 OOD。分别核对工作区、作业类型和仓库范围，再点“确认开通节点作业”。无需另建系统账号或登记运行环境。
+3. 核对工作区命令和限额，点“授权并发布”。在“工作区配置”里运行“检查 OOD1 GitHub CLI”，确认登录身份和仓库可见性。开发、验证和发布测试只能手动触发。
 
-向导通过控制面板的 `node.aiws_job_set` 开通或撤销单项权限。系统按节点 DID、Agent DID、工作区 ID 和角色（GitHub 或隔离编码）生成一个 `aiws-ws-…` 配置 ID。原有 `host` 配置保留，运行宏时才按绑定选用专属配置。
+向导通过控制面板的 `node.aiws_job_set` 开通或撤销单项权限。`aiws_setup` 和开通请求用 `kind` 区分 `github` 和 `coding`，`isolated` 记录节点声明的隔离状态。节点 DID、Agent DID、工作区 ID 和作业类型共同决定 `aiws-ws-…` 授权配置 ID。节点单独登记持久工作目录。换 Agent 时重新授权，原目录保持不变。原有 `host` 权限不变。
 
-每项节点权限限定 1 至 50 个 `owner/repo`。同一节点、Agent 和工作区内的多个隔离资源（如 `dev` 和 `dv`）共用这项权限。取消向导会保留已开通的节点权限。变更节点的仓库范围时，先核对受影响的资源，展开“核对节点授权”，点“撤销节点作业权限”，再按新清单开通。仅想撤销一条宏命令时，在工作区使用“逐条管理命令”。
+每项节点权限限定 1 至 50 个 `owner/repo`。同一节点、Agent 和工作区内的多个开发资源（如 `dev` 和 `dv`）共用开发权限。取消向导会保留已开通的节点权限。追加仓库时，先在“逐条管理命令”核对受影响的资源和节点授权，确认增加节点权限，再更新工作区绑定并重新发布受影响的宏。收窄范围时可撤销节点作业权限后重新开通。仅想撤销一条宏命令时，在工作区使用“逐条管理命令”。
 
-若没有开通选项，请确认当前控制面板运行在目标 Linux OOD 上，所选 Agent 可读写且已启用节点，`executor.owner_agents` 允许执行命令（`exec`），并且没有同名的手工配置覆盖该 Agent 的默认配置。系统按 `run_as` 查询本机账号，UID 和主组 GID 必须匹配，允许的目录必须覆盖该账号主目录下的 `.buckyos-aiws/<配置 ID>`。
+若没有开通选项，请确认控制面板运行在目标 OOD 上，所选 Agent 可读写且已启用节点，`executor.owner_agents` 允许执行命令（`exec`），并且没有同名的手工配置覆盖该 Agent 的默认配置。允许的目录必须覆盖节点给该工作区登记的持久根。
 
-### 同一台 OOD 上的隔离编码账号
+### 节点如何选择执行身份
 
-普通节点使用 `executor.owner_agents.run_as` 指定的账号执行 GitHub 作业。若这台节点还要运行候选代码，管理员先创建另一个非特权系统账号，准备独立、可写的工作目录并验证隔离。确保该账号无法读取 GitHub 或 BuckyOS 凭据、daemon 接入 URL 和个人文件，也无法通过共享目录或提权权限取得这些内容。勾选确认和设置 `AIWS_ISOLATED=1` 都不会创建沙箱。
+Desktop Lite 在 Windows 和 macOS 上使用当前桌面用户。Linux 节点使用 `executor.owner_agents.run_as` 指定的非特权身份，系统核对 UID 和主组 GID。未开放宿主执行的节点不会自动开放，也不会退回 root。
+
+默认情况下，GitHub 和开发配置都使用 `AIWS_ISOLATED=0`。只有托管的开发配置额外设置 `AIWS_JOB_KIND=coding`，不能执行 GitHub 作业。两类作业使用不同的配置和工作目录，共用身份时没有系统级隔离。
+
+需要隔离不可信代码时，可使用已隔离的设备。Linux 节点也支持管理员预先指定独立的开发身份。请先确保它无法读取 GitHub 或 BuckyOS 凭据、daemon 接入 URL 和个人文件。设置 `AIWS_ISOLATED=1` 只声明已完成隔离，不会创建沙箱。
 
 在 `nodes/<node>/settings` 的 `executor.profiles["aiws-coding"]` 中加入下列示例配置。保留其他配置，将 UID、主组 GID、主目录和 Agent DID 换成本机真实值。UID 必须与 GitHub 账号不同，UID 和 GID 都不能为 0。
 
@@ -61,7 +67,7 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 }
 ```
 
-`aiws-coding` 只声明可选的隔离账号和目录，`ops` 必须只有 `open_stream`。向导为获准的工作区单独生成带 `aiws_job` 的配置。若节点的 `owner_agents` 本身已隔离且标记为 `AIWS_ISOLATED=1`，向导可以用该账号执行隔离作业，GitHub 作业应选择其他设备。账号选择规则见 `src/kernel/buckyos-api/src/node_executor.rs` 的 `aiws_node_account_and_roots`。
+`aiws-coding` 只声明可选的隔离账号和目录，`ops` 必须只有 `open_stream`。配置存在时，向导遵循该配置的 Agent 清单和账号约束，校验失败不会自动改用共用身份。若 `owner_agents` 本身已隔离且标记为 `AIWS_ISOLATED=1`，向导只提供开发作业。账号选择规则见 `src/kernel/buckyos-api/src/node_executor.rs` 的 `aiws_node_account_and_roots`。
 
 ### 管理员手动配置其他节点或自定义运行环境
 
@@ -78,9 +84,11 @@ xagent runtime register ood_dev --connector node_executor --node-did "$NODE_DID"
 xagent runtime check ood_dev
 ```
 
-只能按当前用户执行的机器无法在同一个宿主账号下隔离 GitHub 凭据，请使用另一受隔离的执行环境。
+在本机 OOD 上使用共用身份时，请直接使用向导生成的权限，手动配置不接受 `AIWS_JOB_KIND`。
 
 ### 开发与验证环境
+
+请在运行窗口核对执行器。设备按本次确认的选择启动 `codex` 或 `claude`。Linux 和 macOS 上通过向导开通的共用账号开发作业会在节点的 `PATH` 末尾追加执行账号的 `~/.local/bin`，仅用于启动这两个工具。执行器不加载交互式 Shell 的配置。隔离账号和手动配置的设备需要确保工具在作业的 `PATH` 中。
 
 开发机要先配置执行器的沙箱。
 
@@ -95,9 +103,65 @@ xagent runtime check ood_dev
 
 验证机可在 `.buckyos-aiws/` 下放 `hooks/claim.sh`、`hooks/release.sh` 占用和归还环境。样例仓库、测试环境和真机验收见 [test/aiws_vibe_coding](../../../../../test/aiws_vibe_coding/README.md)。
 
+### 同步 Issue
+
+首次“同步 Issue”读取每个仓库未关闭的 Issue，后续读取更新，包括关闭和重开。跳过 PR 和含 `aiws:delivery` 的交付 Issue。每条正文最多保留 6,000 字符。手动和定时同步共用进度，按仓库 ID 和编号更新，保留人工补充和处理状态。
+
+`github.issues@1` 每次取一页，按 UTF-8 回执大小分批。单轮最多调用 100 次，新增与更新合计达到 2,000 行或约 4 MiB 时暂停。当前批次的变更和续读位置同时写回。完成前保持同一个查询起点，完成后才推进“已同步到”。主画布提示“尚未读完”时点“继续同步”。若 GitHub 上的记录在翻页时变动，排序也可能变化。需要重新核对全部未关闭的 Issue 时，在“同步进度”清空该仓的“已同步到”和“续读位置”再同步，已有便签继续沿用。
+
+### 产品主仓和版本目录
+
+从 0.1.23 起，新工作区先点“工作区配置 → 项目与版本目录”。产品主仓使用该仓库的目标分支作为入口。主 Issue 可以放在另一仓。版本 ID 和任务英文名均用小写英文字母开头，只用小写字母、数字和中划线，最多 48 字符，避开末尾中划线和系统保留名。发布版本号、任务标题可另行修改。
+
+1. 用 `github.bundle` 在 GitHub 设备读取入口分支并保留对应提交。开发设备读该提交的 `AGENTS.md` 和 `.aiws/prepare`，核验文件类型和可执行位。没有入口时走内置单仓流程。存在脚本时，主人先核对提交、说明和脚本，再信任这个提交并预览布局。禁止使用任务分支或 PR 中的脚本。
+2. 查阅布局，核对 GitHub、开发和验证设备的仓库权限。可从“核对设备与授权”补齐授权，无需把发现的依赖再填回仓库表。点“同步当前版本”获取全部参与仓的提交包。开发设备先在临时目录检出并检查整组工作树，再切换 `versions/<版本 ID>/base/`。整理、写需求和拆计划只读使用最近同步成功的一组提交。
+3. 批准时核对逐仓角色、分支和提交。若版本前进，重新分析或确认沿用原基线。运行时使用同一任务 ID 对应的 `versions/<版本 ID>/tasks/<英文名>/`。运行器先准备所有修改仓的分支，逐仓挂出工作树并核验后才启动执行器。中途失败请在原设备重试。收回部分提交后重试只补未收回的提交。联合验证合入有改动的分支并固定只读依赖。验收后为实际改动的分支开 PR。
+4. 重新授权或重启后核对执行账号、持久根和工作区标记。开发设备在 `$HOME/.buckyos-aiws-storage` 登记存储身份，受管节点还登记根目录。遇到存储标记不符时先恢复原挂载。换机前处理未提交和被忽略的文件，收回提交。原设备核实并冻结目录后，在新设备授权并继续同一任务。原机离线时不能假定已交接。完成任务后先检查目录和占用，再确认归档并回收。逐仓注销工作树，共用的 Git 对象库保留。
+
+项目模式使用非 root Linux 执行账号，需要 Git、支持用户、挂载、进程及网络命名空间的系统，以及 `unshare`、`mount`、`setpriv` 和 `chroot`。BuckyOS 示例入口使用 Python 3。写入边界无法落实时作业停止。GitHub 凭据只在 GitHub 端配置。共用宿主身份时仍需信任编码工具和测试代码。
+
+### 编写准备入口
+
+参考 [BuckyOS 入口](../../../../../.aiws/prepare) 和 [AGENTS.md](../../../../../AGENTS.md)。在产品主仓提交可执行文件 `.aiws/prepare`。无位置参数准备版本，传唯一英文名准备任务。入口在固定提交的只读主仓副本中启动，系统工具可用，网络关闭。不能自行拉取、推送或修改 Git 引用。
+
+- 标准输入为一个 JSON 对象，包含 `phase`、`version`、`versionRoot`、`root`、`primary` 和 `repos`。任务另带 `task`、`worktree` 和冻结的 `description`。根据实际任务内容和批准范围计算布局。
+- `phase=plan` 时向标准输出写一个 JSON 对象。下例是双仓任务。短名决定同级目录，`cwd` 只能为 `.` 或参与仓短名。版本计划不填开发分支。任务计划中每个 `write` 仓指定分支，`read` 仓只读检出批准的提交，`skip` 不建工作树。壳仓可省略自身。一个版本最多 40 个仓，一次批准最多 40 个开发分支。
+- `phase=apply` 时运行器已经挂好工作树，脚本按本次输入的 `root` 检查文件和完成准备。只有任务的修改仓可写。退出码非零即中止。重试应能复用上次已完成的步骤。
+
+```json
+{"cwd":".","repos":[{"name":"app","repo":"example/app","base":"main","role":"write","branch":"feature/v1/export"},{"name":"sdk","repo":"example/sdk","base":"develop","role":"read"}]}
+```
+
+### 工作树脚本
+
+未选择产品主仓的旧工作区保留 0.1.22 流程。拆分计划和执行 TODO 共用 `coding.worktree`。每次运行先用 `github.bundle` 取到工作区配置且已授权的各仓库提交包，最多 40 个仓库。开发设备在本工作区的 Git 缓存上创建工作树。规划时执行器从主仓库只读查看源码，开发时进入当前 TODO 的仓库和分支。其余仓库按短名并排检出目标分支的提交，供执行器参考。
+
+「工作区配置 → 工作树脚本」留空时使用内置 `git worktree`。项目需要定制时，由开发设备的执行账号先审阅并安装[示例脚本](../../../../../test/aiws_vibe_coding/hooks/worktrees/buckyos.sh)。以下命令从 BuckyOS 仓库根目录执行，已有同名文件时请先核对内容。
+
+```sh
+hooks="$HOME/.buckyos-aiws/hooks/worktrees"
+install -d -m 700 "$hooks"
+test -e "$hooks/buckyos.sh" || install -m 700 test/aiws_vibe_coding/hooks/worktrees/buckyos.sh "$hooks/buckyos.sh"
+```
+
+在工作区填 `buckyos` 并保存。脚本与主目录下各级脚本目录必须由执行账号或 root 持有，不能是符号链接，也不能允许同组或其他用户写入。脚本在设备上以执行账号运行，需能找到 `sh` 和 `git`。只安装受信任的脚本。
+
+- 脚本短名和任务英文名都以小写英文字母开头，只用小写字母、数字和中划线，最长 48 个字符，避开系统保留名和末尾的中划线。规划名默认由需求编号生成，如 `plan-req-1`。TODO 名在批准前可编辑，留空时按仓库短名和分支生成。
+- 运行器在 `<开发作业根>/.buckyos-aiws/workspaces/<工作区 ID 的 SHA-256>/tasks` 下创建任务目录，首次准备时从这里调用 `sh "$HOME/.buckyos-aiws/hooks/worktrees/buckyos.sh" fix-wslc-timeout`。脚本只接收任务英文名这一个参数。
+- 标准输入每行一个仓库，依次为仓库短名、裸仓库缓存绝对路径、目标提交 SHA、分支名，字段以制表符分隔。分支名为 `-` 时使用 detached HEAD。脚本读完清单，并在 `$PWD/$1/<仓库短名>` 创建对应的 Git 工作树。
+- 运行器校验工作树、分支和提交。准备成功后复用目录，运行报告记录实际路径。准备失败可重试，脚本应保留已创建的工作树。任务用途、脚本、仓库或分支发生冲突时会停止。有未提交的改动时，在原设备继续同一条 TODO。
+
 ## 升级已有的工作区
 
-新模板不会改动已有画布或记录。0.1.17 工作区可在库中更新工作台控件，已有样例需由本人在「工作区配置」核对后点「清除样例」。以下脚本用于 0.1.16 的宏迁移。
+从 0.1.23 升级到 0.1.24，先更新 Zone、负责执行的 Agent 和 GitHub 设备使用的 BuckyOS Tool，确认 `github.issues@1` 允许 `offset`。在库里安装新版包后执行下方升级预览。标准工作区应只新增 `sync-data.resume`（续读位置）、更新 `macro-sync` 和工作台控件。已有 Issue、人工补充、处理状态和已准备的项目目录都会保留。升级后由主人核对 GitHub 授权并重新发布“同步 Issue”。旧版提示“这次没有读完，下次从断点继续。”的仓库会重新扫描未关闭的 Issue。无需新建工作区。
+
+从 0.1.22 升级到 0.1.23 时，先更新桌面、节点执行器、BuckyOS Tool、Agent daemon 和 OpenDAN，确认命令目录支持 `coding.project`。主人在“逐条管理命令 → 核对节点授权”核对并登记旧根。下面的升级预览列出旧任务的仓库、原分支、提交、设备和 `tasks/<任务>/<仓库>`。核对后再应用，保留原授权，已有任务继续用原工作树、脚本和目标分支。脚本新增项目与任务字段、“准备项目版本”和“管理任务目录”宏并更新相关画布。重新核对命令限额与仓库范围，重新发布更新过的草稿。新任务在配置产品主仓并同步后启用版本目录。
+
+升级到 0.1.22 前，先更新节点执行器、BuckyOS Tool 和负责运行宏的 OpenDAN，确认命令目录已有 `coding.worktree`。从 0.1.21 升级时，以下脚本新增两个可空字段 `policy-data.worktree_hook` 和 `plan-data.task_name`，更新工作台控件和「拆分开发计划」「批准开发计划」「执行下一项」三个宏草稿。检查 `github.bundle` 的调用额度（每仓一次，上限 40），按原有开发设备和仓库范围授权 `coding.worktree`（仅手动，每次运行一次），再重新发布这三个宏。
+
+新模板不会改动已有画布或记录。从 0.1.19 或 0.1.20 升到 0.1.21，只需在库中更新「开发工作台」控件。主画布的「原始意图」和「候选需求」直接显示已有的 `inbox` 和 `candidates` 记录，无需重新同步、整理或授权。Issue 便签只读，候选便签可点开审阅。接受候选后，工作台用来源 ID 连到对应的需求文档。手写便签仍可在自由画布上移动和回复。
+
+0.1.17 工作区可在库中更新工作台控件，已有样例需由本人在「工作区配置」核对后点「清除样例」。以下脚本也支持 0.1.16 的宏迁移。
 
 完成 BuckyOS 升级并在主人的工作区库中安装本目录 `app.json` 对应版本后，在可信开发机上进入此源码目录。通过环境变量 `AIWS_TOKEN` 提供工作区主人的短期会话，只向自己的 HTTPS Zone 发起请求。先预览并核对目标、控件和宏清单，再传回该次预览的摘要。
 
@@ -107,7 +171,7 @@ node upgrade.mjs --zone https://your.zone --workspace ws_example --apply "$DIGES
 unset AIWS_TOKEN
 ```
 
-脚本使用现有的对象导入和文档提交接口，一次替换未改动的 0.1.16 宏，再用 `ext.upgrade` 更新控件。保留原始业务表、个人设置和历史记录。宏源码或关键属性有改动时会在 `skipped` 列出，请手工核对后迁移。缺少预期对象或控件版本不匹配时停止。宏和控件是两个提交，中途停止可以重新预览后继续。旧的默认设备、账号和署名列不再决定执行权限。
+脚本使用现有的对象导入和文档提交接口，一次提交缺少的字段和未定制的宏，再用 `ext.upgrade` 更新控件。保留原始业务记录、个人设置和历史记录。宏源码或关键属性有改动时会在 `skipped` 列出，请手工核对后迁移。缺少预期对象或控件版本不匹配时停止。宏和控件是两个提交，中途停止可以重新预览后继续。旧的默认设备、账号和署名列不再决定执行权限。
 
 升级后没有自动授权或发布。在「系统命令与资源」里确认权限、设备、仓库和限额，再发布各宏，需要时重新启用只读采集计划。旧的联合验证和验收记录仅供追溯，请重新验证后再交付。
 
@@ -117,12 +181,14 @@ unset AIWS_TOKEN
 
 ```sh
 P=tools/buckyos-agent/aiws-packages/vibe-coding
-deno test -A "$P/macros_test.ts"
+deno test -A "$P/macros_test.ts" "$P/project_test.ts" ../test/aiws_vibe_coding/{prepare_test,project_fixture_test}.ts
 deno run -A "$P/make.ts"
 uv run python -m unittest discover -s tools/tests -p 'test_finish_agent_tools_copy.py'
 ```
 
 `make.ts` 复用 Desktop 独立测试服务，临时启动本机 AIWS 和 NFS。它在隔离工作区构建定义、写入默认配置并保留空需求文档目录，再导出 `controls/`、`templates/` 和 `aiws-manifest.json`。清单发生变化时自动递增 `app.json` 的补丁版本。将源码、版本、清单与导出文件一起提交。正常产品构建直接打包已导出的内容。
+
+打包后执行 `node "$P/verify-upgrade.mjs" /path/to/vibe-coding-0.1.23.pikg /path/to/vibe-coding-0.1.24.pikg`。也可用 0.1.22 作为源版本。脚本通过 Python 3 读取包版本，在临时 AIWS 和 NFS 服务中用旧模板创建工作区，检查预览、升级和重复执行。0.1.23 用例还会核对原有 47 条 Issue、人工补充和旧同步断点。
 
 ## 独立验证预装路径
 

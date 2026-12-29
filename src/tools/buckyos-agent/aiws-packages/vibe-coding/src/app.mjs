@@ -5,15 +5,25 @@ import { needDoc, needPage, PLAN_COLUMNS } from './need.mjs'
 import { sourceId, tables } from './schema.mjs'
 
 const PLACEHOLDER = '__app_control__'
-const PARAMS = ['need', 'todo', 'pull', 'delivery', 'review', 'release', 'os', 'prompt', 'hint', 'body', 'picked']
-const eventOf = (key) => 'run_' + key.replaceAll('-', '_')
+const PARAMS = ['need', 'todo', 'pull', 'delivery', 'review', 'release', 'os', 'prompt', 'hint', 'body', 'picked', 'project', 'entry', 'mode', 'keep']
+const directoryEvents = { project: 'run_pack', lifecycle: 'run_config' }
+const eventOf = (key) => directoryEvents[key] || 'run_' + key.replaceAll('-', '_')
 const lines = (key) => PARAMS.filter((name) => macros[key].params?.[name])
 
 const events = {
   go: { title: '打开画布', params: { page: { type: 'string', required: true } } },
-  ...Object.fromEntries(
-    Object.entries(macros).map(([key, { title }]) => [eventOf(key), { title, params: Object.fromEntries(lines(key).map((name) => [name, { type: 'string' }])) }]),
-  ),
+}
+for (const [key, { title }] of Object.entries(macros)) {
+  const event = events[eventOf(key)] ??= { title: '', params: {} }
+  event.title = [event.title, title].filter(Boolean).join(' / ')
+  for (const name of lines(key)) event.params[name] = { type: 'string' }
+}
+events.run_develop.params.task = { type: 'string' }
+
+export function directoryHandlers(on, page) {
+  if (page === 'settings') return { ...on, run_pack: { kind: 'wish', wish_id: 'macro-project' } }
+  if (page === 'branch' || page.startsWith('req-')) return { ...on, run_config: { kind: 'wish', wish_id: 'macro-lifecycle' } }
+  return on
 }
 
 export const panel = {
@@ -22,7 +32,7 @@ export const panel = {
   bindings: Object.fromEntries(Object.keys(tables).map((name) => [name, { entity_id: sourceId(name) }])),
   on: {
     go: { kind: 'open', target: '{{event.page}}' },
-    ...Object.fromEntries(Object.keys(macros).map((key) => [eventOf(key), { kind: 'wish', wish_id: 'macro-' + key }])),
+    ...Object.fromEntries(Object.keys(macros).filter((key) => !directoryEvents[key]).map((key) => [eventOf(key), { kind: 'wish', wish_id: 'macro-' + key }])),
   },
 }
 
@@ -39,13 +49,14 @@ const fields = Object.fromEntries(
 )
 
 export function control() {
-  const data = { FIELDS: fields, ASKS: Object.keys(macros).filter((key) => macros[key].params?.prompt), PLAN_COLUMNS }
+  const data = { DIRECTORY_EVENTS: directoryEvents, FIELDS: fields, ASKS: Object.keys(macros).filter((key) => macros[key].params?.prompt), PLAN_COLUMNS }
   const js = [
     Object.entries(data).map(([name, value]) => 'const ' + name + ' = ' + JSON.stringify(value)).join('\n'),
     shared,
+    read('./task.mjs').replaceAll(/^export /gm, ''),
     read('./edges.mjs').replaceAll(/^export /gm, ''),
-    [reference, inline, richtext, needPage, needDoc].map((fn) => fn.toString()).join('\n'),
-    ...['core', 'setup', 'board', 'review', 'need', 'desk', 'main'].map((name) => read('./ui/' + name + '.js')),
+    [reference, inline, richtext, needPage, needDoc, directoryHandlers].map((fn) => fn.toString()).join('\n'),
+    ...['core', 'setup', 'project', 'board', 'review', 'need', 'desk', 'main'].map((name) => read('./ui/' + name + '.js')),
   ].join('\n')
   return {
     placeholder: PLACEHOLDER,

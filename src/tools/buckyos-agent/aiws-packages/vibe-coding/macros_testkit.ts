@@ -72,6 +72,7 @@ export class Bench {
     for (const [name, text] of Object.entries(files)) {
       await Deno.mkdir((work + "/" + name).replace(/\/[^/]*$/, ""), { recursive: true });
       await Deno.writeTextFile(work + "/" + name, text);
+      if (name === ".aiws/prepare") await Deno.chmod(work + "/" + name, 0o755);
     }
     const git = (...argv: string[]) => sh(work, "git", "-c", "user.name=Seed", "-c", "user.email=seed@example.com", ...argv);
     await git("init", "--quiet", "--initial-branch", base);
@@ -117,11 +118,12 @@ export class Bench {
     if (request.args.os && request.args.os !== device.os) throw Error("unsupported platform in fixture");
     const cwd = this.root(alias);
     await Deno.mkdir(cwd, { recursive: true });
-    const isolated = alias !== "github";
+    const sharedCoding = device.node && alias !== "github";
+    const isolated = !device.node && alias !== "github";
     const binding = {
-      runtime_id: "rt_" + alias,
-      executor_id: "exec-" + alias,
-      profile_id: "vibe-" + alias,
+      ...(device.node
+        ? { runtime_id: "host", node_did: device.node, profile_id: "aiws-ws-" + (sharedCoding ? "1" : "0").repeat(32) }
+        : { runtime_id: "rt_" + alias, executor_id: "exec-" + alias, profile_id: "vibe-" + alias }),
       name: device.name,
       os: platform,
       account: userInfo().username,
@@ -138,7 +140,7 @@ export class Bench {
     const child = new Deno.Command(Deno.execPath(), {
       args: ["run", "--allow-read", "--allow-write", "--allow-env", "--allow-run", "--allow-sys", jobFile],
       cwd,
-      env: { ...this.env, AIWS_ISOLATED: isolated ? "1" : "0" },
+      env: { ...this.env, AIWS_ISOLATED: isolated ? "1" : "0", ...(sharedCoding ? { AIWS_JOB_KIND: "coding" } : {}) },
       clearEnv: true,
       stdin: "piped",
       stdout: "piped",
@@ -243,8 +245,9 @@ export class Bench {
       });
       this.calls.push({ alias, action: id.split(".")[1], params: args, exit: reply.ok ? 0 : 1 });
       if (!reply.ok) return { error: reply.error.message, code: reply.error.code };
-      const ref = reply.result.artifact;
-      if (ref) artifacts.set(ref.id, this.root(alias) + "/artifacts/" + ref.id);
+      for (const { artifact: ref } of [reply.result, ...reply.result.repos ?? []]) {
+        if (ref) artifacts.set(ref.id, this.root(alias) + "/artifacts/" + ref.id);
+      }
       return { result: reply.result };
     };
     const source = assets.find((a) => a.placeholder === payload.program.source)!;

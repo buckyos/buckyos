@@ -3,8 +3,8 @@ import { describeError } from '../../api/session'
 import type { CommandGrant, Json, ResourceSchema, WorkspaceCommands } from '../../api/types'
 import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { callsRequested, commandKey, conflictingNodeGrants, deviceKind, deviceOptions, grantRows, newGrant, setupGroups } from './commandGrants'
-import { AdvancedDeviceBinding, DeviceBinding, DeviceScope } from './DeviceBinding'
+import { callsRequested, commandKey, conflictingNodeGrants, deviceKind, deviceOptions, grantRows, isManagedNodeBinding, missingRepositories, newGrant, selectedDevice, setupGroups } from './commandGrants'
+import { AdvancedDeviceBinding, DeviceBinding, DeviceRoot, DeviceScope } from './DeviceBinding'
 import { useDeviceDirectory } from './deviceDirectory'
 import { WishDialog } from './confirm'
 import { commandDialogsOf, effectText, macroChanged, openGrants, valueText } from './commandRuns'
@@ -120,6 +120,8 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
             select(key, grant)
           }
           const limits = definition && t('aiworkspace.devicerun.commandLimits', { calls: definition.max_calls, seconds: definition.timeout_ms / 1000 })
+          const current = Array.isArray(grant?.binding.repos) ? grant.binding.repos.map(String) : []
+          const additions = missingRepositories(repos, current)
           const update = (patch: Partial<CommandGrant>) => { if (grant) select(key, { ...grant, ...patch }) }
           return (
             <fieldset key={key} disabled={busy} className="aiws-wd-section" data-testid="aiws-grant" data-command={request.id} data-resource={request.resource}>
@@ -154,6 +156,12 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
                       }} />
                     ))}
                   </div>
+                  {first && kind && !!additions.length && <div>
+                    <button type="button" className="aiws-link" data-testid="aiws-add-repositories" disabled={current.length + additions.length > 50}
+                      onClick={() => update({ binding: { ...grant.binding, repos: [...current, ...additions] } })}>
+                      {t('aiworkspace.devicerun.binding.addRepos', { repos: additions.join(', ') })}
+                    </button>
+                  </div>}
                   {first && kind && <AdvancedDeviceBinding kind={kind} agent={grant.agent} did={data.agents.find((a) => a.agent_id === grant.agent)?.did ?? ''} binding={grant.binding} change={(binding) => update({ binding })} />}
                   {definition.effect === 'read' && definition.triggers.includes('schedule') && (
                     <label className="aiws-dr-check">
@@ -220,23 +228,29 @@ function DeviceSetup({ data, groups, repos, advanced }: {
   const bound = new Map(current.map((g) => [g.resource, g.binding]))
   const fresh = [...resources.keys()].filter((id) => !bound.has(id))
   const did = data.agents.find((a) => a.agent_id === agent)?.did ?? ''
-  const directory = useDeviceDirectory(step === 1 && fresh.length ? agent : '', did)
-  const known = data.grants.filter((g) => g.agent === agent && g.binding.runtime_id && typeof g.binding.account === 'string')
+  const directory = useDeviceDirectory(step > 0 && resources.size ? agent : '', did)
+  const known = data.grants.filter((g) => g.agent === agent && g.binding.runtime_id && !isManagedNodeBinding(g.binding) && typeof g.binding.account === 'string')
   const accounts = new Set(known.map((g) => String(g.binding.account)))
   const sharedRepos = Array.isArray(defaults.repos) ? defaults.repos.map(String) : repos
-  const suggestions = fresh.map((id) => deviceOptions(directory.data?.choices ?? [], resources.get(id) === 'coding', sharedRepos).recommended)
-  const account = suggestions.find((d, i) => d?.account && resources.get(fresh[i]) === 'github')?.account ??
-    suggestions.find((d) => d?.account)?.account ?? (accounts.size === 1 ? [...accounts][0] : '')
+  const selectedDevices = fresh.map((id) => {
+    const { options, recommended } = deviceOptions(directory.data?.choices ?? [], resources.get(id) === 'coding', sharedRepos)
+    const draft = bindings.get(id)
+    return draft?.runtime_id === undefined ? recommended : selectedDevice(options, draft)
+  })
+  const account = selectedDevices.find((d, i) => !d?.setup && d?.account && resources.get(fresh[i]) === 'github')?.account ??
+    selectedDevices.find((d) => !d?.setup && d?.account)?.account ?? (accounts.size === 1 ? [...accounts][0] : '')
   const scope = { account: defaults.account ?? account, repos: sharedRepos }
   const shared = fresh.length > 1
   const overrides = new Set<string>()
   for (const [index, id] of fresh.entries()) {
     const draft = bindings.get(id)
-    const choice = suggestions[index]
-    if (shared && (overrideChoices.get(id) ?? (choice?.account && choice.account !== account))) overrides.add(id)
+    const choice = selectedDevices[index]
+    if (shared && (overrideChoices.get(id) ?? (!choice?.setup && choice?.account && choice.account !== account))) overrides.add(id)
     const suggested = draft?.runtime_id === undefined ? choice?.fields : undefined
     const values = { ...scope, account: (overrides.has(id) && choice?.account) || scope.account, isolated: false, ...suggested, ...draft }
-    bound.set(id, shared && !overrides.has(id) && step === 1 ? { ...values, ...scope } : values)
+    if (shared && !overrides.has(id) && step === 1) Object.assign(values, scope)
+    if (choice?.setup) Object.assign(values, { account: choice.account, isolated: choice.isolated })
+    bound.set(id, values)
   }
   const bindingOf = (resource: string) => bound.get(resource)!
   const resetAgent = (id: string) => {
@@ -308,19 +322,19 @@ function DeviceSetup({ data, groups, repos, advanced }: {
     : t('aiworkspace.devicerun.setup.coding', { resource: key.slice(7) })
   const summary = (resource: string) => {
     const binding: Record<string, Json> = bindingOf(resource)
+    const missing = missingRepositories(repos, Array.isArray(binding.repos) ? binding.repos.map(String) : [])
     return <div className="aiws-dr-value">
-      <strong>{valueText(binding.account)} @ {valueText(binding.name || binding.runtime_id)}</strong>
+      <strong>{valueText(binding.name || binding.runtime_id)}</strong>
+      {resources.get(resource) === 'coding' && binding.isolated === false && <span className="aiws-warning">{t('aiworkspace.devicerun.binding.nodeShared')}</span>}
+      <DeviceRoot device={selectedDevice(directory.data?.choices ?? [], binding)} />
       <div>{valueText(binding.repos)}</div>
-      <div className="aiws-muted">{[binding.runtime_id, binding.executor_id || binding.node_did, binding.profile_id, binding.os].filter(Boolean).join(' · ')}</div>
+      {!!missing.length && !fresh.includes(resource) && <span className="aiws-warning">
+        {t('aiworkspace.devicerun.binding.outside')} {missing.join(', ')}{' '}
+        <button type="button" className="aiws-link" onClick={advanced}>{t('aiworkspace.devicerun.setup.advanced')}</button>
+      </span>}
+      <div className="aiws-muted">{[binding.runtime_id, binding.executor_id || binding.node_did, binding.profile_id, binding.os, !isManagedNodeBinding(binding) && binding.account].filter(Boolean).join(' · ')}</div>
     </div>
   }
-  const selectedDevices = fresh.map((id) => {
-    const binding = bindingOf(id)
-    return directory.data?.choices.find((d) => d.fields.runtime_id === binding.runtime_id && d.fields.profile_id === binding.profile_id &&
-      (d.isolated === undefined || d.isolated === (resources.get(id) === 'coding')))
-  })
-  const needsIsolation = step === 1 && selectedDevices.some((d) => d?.needsIsolation)
-  const readFirst = needsIsolation ? groups.get('read')?.filter((m) => !m.release && !m.runners?.length) : undefined
   const missingGrant = step === 1 && selectedDevices.some((d) => d?.missingGrant)
   const nodeConflict = step > 0 && !missingGrant && conflictingNodeGrants([...grants.values()], data.catalog)
   const disabled = busy || partial || missingGrant || !macros.length || conflict || nodeConflict || !data.agents.length || (step === 1 && directory.isLoading) || (step > 0 && !data.agents.some((a) => a.agent_id === agent))
@@ -329,11 +343,6 @@ function DeviceSetup({ data, groups, repos, advanced }: {
       {step === 0 && <button type="button" onClick={advanced} data-testid="aiws-setup-advanced">{t('aiworkspace.devicerun.setup.advanced')}</button>}
       {step > 0 && !partial && <button type="button" disabled={busy} onClick={() => { setError(''); setStep(step - 1) }}>{t('aiworkspace.devicerun.setup.back')}</button>}
       <button type="button" disabled={busy} onClick={close}>{t(partial ? 'aiworkspace.common.close' : 'aiworkspace.common.cancel')}</button>
-      {!!readFirst?.length && <button type="button" className="is-primary" onClick={() => {
-        setChosen(new Set(readFirst.map((m) => m.wish_id)))
-        setBindings(new Map([...bindings].filter(([id]) => resources.get(id) === 'github')))
-        setOverrideChoices(new Map())
-      }}>{t('aiworkspace.devicerun.binding.nodeReadFirst')}</button>}
       {!partial && <button type="submit" form={form} disabled={disabled} className="is-primary" data-testid="aiws-setup-next">
         {busy ? t('aiworkspace.devicerun.publishing') : step === 2 ? t('aiworkspace.devicerun.setup.submit', { n: macros.length }) : headings[step + 1]}
       </button>}
@@ -383,7 +392,7 @@ function DeviceSetup({ data, groups, repos, advanced }: {
           {current.length ? <b>{t('aiworkspace.devicerun.byAgent', { agent })}</b> : <AgentSelect agents={data.agents} value={agent} change={resetAgent} />}
           {agent && shared && <fieldset className="aiws-wd-section">
             <b>{t('aiworkspace.devicerun.binding.defaults')}</b>
-            <DeviceScope binding={scope} change={editDefaults} />
+            <DeviceScope managed={selectedDevices.every((device) => device?.setup)} binding={scope} change={editDefaults} />
           </fieldset>}
           {agent && [...resources].map(([resource, kind]) => (
             <fieldset key={resource} className="aiws-wd-section" data-testid="aiws-setup-resource" data-resource={resource}>

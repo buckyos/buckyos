@@ -1868,9 +1868,19 @@ function handle(state: MockState, method: string, params: Record<string, unknown
     case 'node.aiws_job_set': {
       requireAdmin(state)
       const node = state.runtime_offers.find((r) => r.node_id === params.node_id && r.node_did === params.node_did)
-      const setup = node?.aiws_setup?.find((s) => s.profile_id === params.profile_id && s.isolated === params.isolated && s.account === params.account)
+      const setup = node?.aiws_setup?.find((s) => s.profile_id === params.profile_id && s.isolated === params.isolated && s.account === params.account &&
+        (s.kind ?? (s.isolated ? 'coding' : 'github')) === params.kind)
       if (state.account.user_id !== state.zone_owner || !setup?.manage || !Array.isArray(params.repos) || !params.repos.length) throw new MockRpcError('aiws_node_changed')
-      setup.repos = params.enabled ? params.repos.map((r) => String(r).toLowerCase()) : []
+      if (params.expected_root !== undefined && params.expected_root !== setup.workdir_root) throw new MockRpcError('aiws_node_changed')
+      const sorted = (values: unknown[]) => [...new Set(values.map((r) => String(r).toLowerCase()))].sort()
+      const next = sorted(params.repos)
+      const before = sorted(setup.repos)
+      if (params.previous_repos !== undefined) {
+        if (!params.enabled || !before.length || !Array.isArray(params.previous_repos) || sorted(params.previous_repos).join(',') !== before.join(',') ||
+          before.some((r) => !next.includes(r))) throw new MockRpcError('aiws_node_changed')
+      } else if (before.length && next.join(',') !== before.join(',')) throw new MockRpcError('aiws_node_changed')
+      setup.repos = params.enabled ? next : []
+      delete setup.needs_registration
       return { enabled: params.enabled }
     }
     case 'node.owner_agents_set': {

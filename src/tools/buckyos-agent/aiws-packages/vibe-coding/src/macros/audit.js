@@ -9,7 +9,7 @@ async function run(aiws) {
   const { pull: id, tool, prompt } = aiws.request.params
   const config = configuration(aiws.input('repos').rows(), aiws.input('policy').rows(), true)
   const item = theItem(aiws, id, 'PR')
-  const repo = config.byName.get(String(item.仓库).toLowerCase())
+  const repo = reviewRepository(aiws, config, item)
   if (!repo) throw Error('请先在工作区配置仓库 ' + item.仓库 + '。')
   const { pull, diff, artifact } = await aiws.buckyos.command('github.pull', { resource: 'github', repo: repo.path, number: item['PR 号'], detail: true })
   if (pull.state !== 'OPEN') throw Error(item.编号 + ' 已经' + (pull.state === 'MERGED' ? '合并' : '关闭') + '，请重新扫描 PR。')

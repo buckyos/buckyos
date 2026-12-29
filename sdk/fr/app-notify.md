@@ -27,7 +27,7 @@ Les notifications conviennent donc aux « choses que l’utilisateur doit savoi
 
 ## Où l’utilisateur les voit
 
-- « Notifications système » dans MessageHub. Elles sont réparties en trois sessions selon leur source : « Tâches » (`todo`, ce que les services système confient à l’utilisateur), « Agent » (`agent`, envoyées par des Agents) et « Notifications d’application » (`app`). Toutes les notifications envoyées par des applications tierces sont dans « Notifications d’application ». Chaque notification est une carte qui affiche l’AppId de l’application, `source.operation`, le titre et le corps ; `source.link` s’affiche comme un lien « Ouvrir la page associée ». Une carte `notice` peut être ignorée ; sur une carte `input`, l’utilisateur peut choisir ou saisir directement une réponse.
+- « Notifications système » dans MessageHub. Elles sont réparties en trois sessions selon leur source : « Tâches » (`todo`, ce que les services système confient à l’utilisateur), « Agent » (`agent`, envoyées par des Agents) et « Notifications d’application » (`app`). Toutes les notifications envoyées par des applications tierces sont dans « Notifications d’application ». Chaque notification est une carte qui affiche l’AppId de l’application, `source.operation`, le titre et le corps ; `source.link` s’affiche comme un lien « Ouvrir la page associée » ; voir [Comment écrire `source.link`](#comment-écrire-sourcelink) ci-dessous. Une carte `notice` peut être ignorée ; sur une carte `input`, l’utilisateur peut choisir ou saisir directement une réponse.
 - Chaque notification a un lien `https://<domaine de la Zone>/messagehub?notify=<ID de la notification>`, qui est l’`url` du résultat renvoyé ; l’ouvrir mène à cette carte. L’application peut le placer dans ses propres pages.
 - Dans la disposition pour téléphone, une cloche se trouve en haut de l’écran d’accueil. Son compteur inclut les notifications pas encore traitées (`open`), et un appui affiche la liste.
 - « Paramètres → Notifications » liste les applications qui ont déclaré envoyer des notifications, et l’utilisateur peut les désactiver une par une.
@@ -44,7 +44,7 @@ msg-center est un service kRPC monté sur `/kapi/msg-center`. Le SDK l’encapsu
   "kind": "input",
   "level": "normal",
   "prompt": { "title": "Remplacer l’ancienne version ?", "message": "Un fichier du même nom existe déjà dans le dossier cible.", "controls": [] },
-  "source": { "operation": "Synchroniser le dossier Photos", "link": "https://sync.test.buckyos.io/conflicts/42" },
+  "source": { "operation": "Synchroniser le dossier Photos", "link": "/app/sync.example.bns.did/conflicts/42" },
   "expires_at_ms": 1796383000000,
   "idempotency_key": "sync:conflict:42"
 }
@@ -56,7 +56,7 @@ msg-center est un service kRPC monté sur `/kapi/msg-center`. Le SDK l’encapsu
 | `kind` | Oui | `notice` ou `input` |
 | `level` | Non | `quiet`, `normal`, `timely`, `urgent` ; `normal` par défaut. Indique avec quelle insistance vous souhaitez atteindre l’utilisateur ; la manière de le faire revient au système |
 | `prompt` | Oui | Titre, corps et contrôles ; voir ci-dessous. Un titre est obligatoire ; sans `title`, `message` sert de titre, et ce qui dépasse 200 caractères est coupé |
-| `source` | Non | D’où vient cette notification. Les applications utilisent en général `operation` (une phrase qui dit à quoi elle sert) et `link` (la page de l’application liée à cette affaire). `source.app_id` est rempli par msg-center d’après l’identité de l’appelant ; toute valeur fournie par l’application est remplacée |
+| `source` | Non | D’où vient cette notification. Les applications utilisent en général `operation` (une phrase qui dit à quoi elle sert) et `link` (la page de l’application liée à cette affaire ; voir [Comment écrire `source.link`](#comment-écrire-sourcelink) ci-dessous). `source.app_id` est rempli par msg-center d’après l’identité de l’appelant ; toute valeur fournie par l’application est remplacée |
 | `category` | Non | À ne pas remplir. msg-center la déduit de l’appelant ; les notifications d’une application sont toujours `app`, et toute autre valeur est refusée |
 | `expires_at_ms` | Non | Échéance (millisecondes Unix). Une fois passée, une `notice` est archivée, la tâche d’un `input` est annulée, et l’état devient `expired`. msg-center vérifie toutes les 30 secondes. Sans échéance, la notification n’expire jamais |
 | `idempotency_key` | Oui | Clé d’idempotence. Quand le même appelant envoie de nouveau avec la même clé, il récupère la notification créée la première fois, même si le contenu diffère, et rien n’est remis deux fois. Si l’envoi échoue en cours de route, renvoyer avec la même clé reprend là où il s’était arrêté |
@@ -93,6 +93,24 @@ La valeur renvoyée est la vue de la notification, `NotifyView`. Ses champs les 
 | `canceled` | Annulée par l’expéditeur | La tâche a été annulée pour une autre raison, indiquée dans `closed_reason` |
 
 `open` et `read` signifient que la notification n’est pas terminée ; les quatre autres sont des états finaux.
+
+### Comment écrire `source.link`
+
+`source.link` est la page où va l’utilisateur avec « Ouvrir la page associée ». Il y a deux façons de l’écrire :
+
+| Page | Comment l’écrire | Exemple |
+| --- | --- | --- |
+| Une page de cette application que l’utilisateur doit voir sous sa propre identité | L’adresse de l’application dans le Desktop : `/app/<AppId>`, suivie du chemin, des paramètres de requête et du fragment `#` sur le site de l’application | `/app/sync.example.bns.did/conflicts/42` ; la page d’accueil du site avec des paramètres, `/?daily=42`, s’écrit `/app/sync.example.bns.did?daily=42` |
+| Une page publique, ou un autre site web | Une adresse complète en `http://` ou `https://` | `https://example.com/help` |
+
+Quand l’utilisateur ouvre un lien du premier type, le système le traite comme le bureau ouvre une application : il utilise d’abord la session du bureau pour établir une session pour l’application, puis va à cette page, en gardant tels quels le chemin, les paramètres de requête et le fragment. Sur un ordinateur, l’application s’ouvre dans une fenêtre du bureau ; dans un navigateur de téléphone, elle s’ouvre dans un nouvel onglet ou dans le bureau, selon ce que l’application déclare. Quand l’utilisateur n’a pas accès ou que l’application ne tourne pas, l’utilisateur voit l’explication du système, pas la page de connexion de l’application. Cette forme ne contient pas le domaine de la Zone : un service d’application peut donc aussi l’utiliser quand il envoie des notifications en arrière-plan.
+
+L’adresse complète du site de l’application (`https://<nom d’hôte de l’application>.<domaine de la Zone>/…`, soit `${location.origin}/…` dans la page web de l’application) peut aussi être utilisée : MessageHub reconnaît les sites des applications installées et établit aussi la session d’abord. La différence se voit hors de MessageHub : quand cette adresse est copiée ailleurs et ouverte directement, l’application demande à l’utilisateur de se reconnecter si le navigateur n’a pas de session pour l’application ; `/app/<AppId>…` établit la session d’abord, où qu’elle soit ouverte. BuckyOS 0.7.1 et les versions antérieures ouvrent l’adresse complète du site d’une application comme un lien ordinaire, sans établir de session.
+
+En outre :
+
+- Ne mettez pas de session, de jeton ni de code d’autorisation dans le lien. Le système établit la session à l’ouverture de la page ; les autres applications du même utilisateur peuvent aussi lire la notification.
+- Le lien ne doit contenir ni barre oblique inverse ni caractère de contrôle, et ne doit pas commencer par `//` ; la partie qui suit `/app/<AppId>` fait au plus 4096 caractères. Les protocoles autres que `http` et `https` ne sont pas affichés comme un lien.
 
 ## Lire, attendre et annuler
 
@@ -169,7 +187,7 @@ try {
     to_user: account.user_id,
     kind: 'notice',
     prompt: { title: 'Synchronisation terminée', message: 'Le dossier Photos est synchronisé.' },
-    source: { operation: 'Synchroniser le dossier Photos', link: `${location.origin}/history` },
+    source: { operation: 'Synchroniser le dossier Photos', link: '/app/sync.example.bns.did/history' },
     idempotency_key: 'sync:done:2026-12-04',
   })
 } catch (error) {

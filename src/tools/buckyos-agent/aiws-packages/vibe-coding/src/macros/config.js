@@ -7,6 +7,8 @@ async function run(aiws) {
     const config = configuration(repos, policy)
     report = bullets([
       ...config.repos.map((r) => r.alias + '　' + r.url + ' → ' + r.base + (r === config.primary ? '　主 Issue' : '') + (r.sample ? '　样例，不会访问' : '')),
+      ...(config.product ? ['产品主仓　' + config.product.path + ' → ' + config.product.base, '版本 ID　' + config.versionId,
+        config.project ? projectSummary(config.project) : '请预览主仓入口并同步版本。'] : []),
       '自动同步 Issue　' + (config.auto ? '开启' : '关闭'),
       '交付　' + (config.draft ? '草稿 PR' : '普通 PR'),
     ])

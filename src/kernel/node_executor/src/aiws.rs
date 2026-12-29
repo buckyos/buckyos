@@ -69,6 +69,8 @@ impl InstalledProvider {
             "cli/deno.json",
             "cli/runtime/aiws_job.ts",
             "cli/runtime/aiws_device.ts",
+            "cli/runtime/aiws_project.ts",
+            "cli/runtime/aiws_sandbox.ts",
         ];
         let deno = crate::spawn::aiws_runtime(&root);
         if release.schema_version != 1
@@ -200,7 +202,7 @@ pub(crate) fn authorize(
 ) -> Result<(), ExecutorError> {
     let job = Job::deserialize(value)
         .map_err(|_| ExecutorError::new(ExecutorErrorCode::InvalidArgument, "invalid AIWS job"))?;
-    let b = job.binding;
+    let b = &job.binding;
     if job.version != 1 || !job.args.is_object() || forbidden_arg(&job.args, &b.repos) {
         return Err(denied("unsupported AIWS job contract"));
     }
@@ -216,7 +218,6 @@ pub(crate) fn authorize(
         ));
     }
     let standalone = inner.admission == ExecutorAdmission::Wss && inner.buckyos_root.is_none();
-    let coding_host = inner.admission == ExecutorAdmission::Node || standalone;
     let (node, executor) = match inner.admission {
         ExecutorAdmission::Node => (Some(inner.node_did.as_str()), None),
         ExecutorAdmission::Wss => (None, Some(inner.node_id.as_str())),
@@ -235,47 +236,154 @@ pub(crate) fn authorize(
     {
         return Err(denied("repository is outside the device grant"));
     }
-    let isolated = profile.env.get("AIWS_ISOLATED").is_some_and(|v| v == "1");
-    if !matches!(job.trigger, "manual" | "schedule") || b.isolated != isolated {
-        return Err(denied("AIWS device policy mismatch"));
-    }
-    match job.id {
-        "github.status" | "github.issues" | "github.pulls" if !isolated => {}
-        "github.pull" if !isolated && job.args["detail"] != true => {}
-        "github.pull" | "github.snapshot" | "github.prepare" | "github.bundle"
-        | "github.accept" | "github.push" | "github.issue" | "github.propose" | "github.review"
-        | "github.candidate"
-            if !isolated && job.trigger == "manual" => {}
-        "coding.analyze" | "coding.develop" | "coding.verify" | "coding.test"
-            if coding_host && isolated && job.trigger == "manual" => {}
-        _ => return Err(denied("AIWS operation is not allowed on this device")),
-    }
+    authorize_operation(profile, &job, node, standalone)?;
     #[cfg(unix)]
     {
-        let uid = profile
+        let (uid, gid) = profile
             .run_as
             .as_ref()
-            .map(|r| r.uid)
-            .unwrap_or(inner.identity.uid);
-        if uid == 0 || !crate::ops::passwd_entry(uid).is_some_and(|(_, name)| name == b.account) {
+            .map(|r| (r.uid, r.gid))
+            .unwrap_or((inner.identity.uid, inner.identity.gid));
+        if uid == 0
+            || gid == 0
+            || !crate::ops::passwd_entry(uid).is_some_and(|(_, name)| name == b.account)
+        {
             return Err(denied("AIWS jobs require the bound non-root account"));
         }
     }
     #[cfg(windows)]
-    if b.account.is_empty() || !std::env::var("USERNAME").is_ok_and(|name| name == b.account) {
-        return Err(denied("AIWS job account changed"));
+    {
+        let account = if buckyos_api::is_aiws_node_profile_id(b.profile_id) {
+            buckyos_api::node_control::aiws_windows_user().map(|(name, _)| name)
+        } else {
+            std::env::var("USERNAME").ok()
+        };
+        if b.account.is_empty() || account.as_deref() != Some(b.account) {
+            return Err(denied("AIWS job account changed"));
+        }
     }
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+fn authorize_operation(
+    profile: &ExecutorProfile,
+    job: &Job<'_>,
+    node: Option<&str>,
+    standalone: bool,
+) -> Result<(), ExecutorError> {
+    let b = &job.binding;
+    let isolated = profile.env.get("AIWS_ISOLATED").is_some_and(|v| v == "1");
+    if !matches!(job.trigger, "manual" | "schedule") || b.isolated != isolated {
+        return Err(denied("AIWS device policy mismatch"));
+    }
+    let coding = match node {
+        Some(did) if buckyos_api::is_aiws_node_profile_id(b.profile_id) => {
+            buckyos_api::aiws_node_profile_is_coding(did, b.profile_id, profile)
+                .ok_or_else(|| denied("invalid managed AIWS profile"))?
+        }
+        _ if profile.env.contains_key("AIWS_JOB_KIND") => {
+            return Err(denied("AIWS job kind requires a managed node profile"));
+        }
+        _ => isolated,
+    };
+    match job.id {
+        "github.status" | "github.issues" | "github.pulls" if !coding => {}
+        "github.pull" if !coding && job.args["detail"] != true => {}
+        "github.pull" | "github.snapshot" | "github.prepare" | "github.bundle"
+        | "github.accept" | "github.push" | "github.issue" | "github.propose" | "github.review"
+        | "github.candidate"
+            if !coding && job.trigger == "manual" => {}
+        "coding.analyze" | "coding.worktree" | "coding.project" | "coding.develop"
+        | "coding.verify" | "coding.test"
+            if (node.is_some() || standalone) && coding && job.trigger == "manual" => {}
+        _ => return Err(denied("AIWS operation is not allowed on this device")),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use buckyos_api::{aiws_node_profile_id, AIWS_NODE_PROFILE_OPS};
     use serde_json::json;
-    use std::os::unix::fs::{symlink, PermissionsExt};
 
     #[test]
+    fn shared_coding_only_allows_manual_jobs_on_the_exact_managed_profile() {
+        let node = "did:web:ood.example";
+        let agent = "did:web:agent.example";
+        let profile_id = aiws_node_profile_id(node, agent, "ws_1", true);
+        let mut profile = ExecutorProfile {
+            run_as: None,
+            principals: vec![agent.into()],
+            ops: AIWS_NODE_PROFILE_OPS.to_vec(),
+            workdir_roots: vec![format!("/home/dev/.buckyos-aiws/{profile_id}")],
+            env: [
+                ("AIWS_ISOLATED".into(), "0".into()),
+                ("AIWS_JOB_KIND".into(), "coding".into()),
+                ("AIWS_WORKSPACES".into(), "ws_1".into()),
+                ("AIWS_REPOS".into(), "acme/app".into()),
+            ]
+            .into(),
+        };
+        let request = json!({
+            "id":"coding.develop", "version":1, "args":{}, "identity":agent,
+            "workspace_id":"ws_1", "operation_id":"op", "run_id":"run", "trigger":"manual",
+            "binding":{"runtime_id":"host", "node_did":node, "profile_id":profile_id,
+                "account":"dev", "repos":["acme/app"], "isolated":false}
+        });
+        let mut job = Job::deserialize(&request).unwrap();
+        let allowed =
+            |p: &ExecutorProfile, j: &Job<'_>| authorize_operation(p, j, Some(node), false).is_ok();
+        for id in [
+            "coding.analyze",
+            "coding.worktree",
+            "coding.project",
+            "coding.develop",
+            "coding.verify",
+            "coding.test",
+        ] {
+            job.id = id;
+            assert!(allowed(&profile, &job));
+            job.trigger = "schedule";
+            assert!(!allowed(&profile, &job));
+            job.trigger = "manual";
+        }
+        for id in [
+            "github.status",
+            "github.pull",
+            "github.push",
+            "coding.shell",
+        ] {
+            job.id = id;
+            assert!(!allowed(&profile, &job));
+        }
+        job.id = "coding.worktree";
+        assert!(authorize_operation(&profile, &job, None, true).is_err());
+        assert!(authorize_operation(&profile, &job, Some("did:web:other"), false).is_err());
+        job.binding.profile_id = "custom";
+        assert!(!allowed(&profile, &job));
+        job.binding.profile_id = &profile_id;
+        job.binding.isolated = true;
+        assert!(!allowed(&profile, &job));
+        profile.env.insert("AIWS_ISOLATED".into(), "1".into());
+        assert!(!allowed(&profile, &job));
+        profile.env.remove("AIWS_JOB_KIND");
+        assert!(allowed(&profile, &job));
+        job.trigger = "schedule";
+        assert!(!allowed(&profile, &job));
+        job.trigger = "manual";
+        job.binding.isolated = false;
+        profile.env.insert("AIWS_ISOLATED".into(), "0".into());
+        assert!(!allowed(&profile, &job));
+        job.id = "github.status";
+        assert!(!allowed(&profile, &job));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn installation_requires_a_matching_runtime_and_provider_in_the_trusted_directory() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
         let root = tempfile::tempdir().unwrap();
         let tool = root.path().join("libexec/buckyos-tool");
         let deno = crate::spawn::aiws_runtime(&tool);
@@ -287,6 +395,8 @@ mod tests {
             "cli/deno.json",
             "cli/runtime/aiws_job.ts",
             "cli/runtime/aiws_device.ts",
+            "cli/runtime/aiws_project.ts",
+            "cli/runtime/aiws_sandbox.ts",
         ]
         .map(|file| {
             std::fs::write(tool.join(file), "{}").unwrap();
@@ -295,6 +405,10 @@ mod tests {
         let load = || InstalledProvider::load(root.path());
         assert!(load().is_none());
         let release = json!({"schema_version":1,"npm_files":files,"deno_sha256":format!("{:x}", Sha256::digest(b"runtime"))});
+        let mut incomplete = release.clone();
+        incomplete["npm_files"].as_array_mut().unwrap().pop();
+        std::fs::write(tool.join("distribution.json"), incomplete.to_string()).unwrap();
+        assert!(load().is_none());
         std::fs::write(tool.join("distribution.json"), release.to_string()).unwrap();
         let installed = load().unwrap();
         assert!(installed.unchanged());

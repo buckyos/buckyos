@@ -116,7 +116,7 @@
 
 本轮不改 `providers/sn.provider.json`、旧 SN 发现器、LiteLLM 配置和 Region 清单，不在旧 SN 上新增 1214 或撤下 1017。新接入的鉴权、部署、用户切换和旧服务退役另行安排。
 
-当前仓库提供了 [`zone-aicc` 参考实现](frozen_provider_implementation.md)，还没有独立的 `sn-aicc-provider` 配置。若复用现有协议，下一阶段按以下边界验收。
+当前仓库提供了 [`zone-aicc` 参考实现](frozen_provider_implementation.md)；`sn-aicc-provider` 就是一个地址指向 SN 的 `zone-aicc` 实例（同一文档 “SN 指派的 AICC”），复用现有协议。下一阶段按以下边界验收。
 
 1. **发现和授权。** 上游通过 [`models.list` 的 Provider 视图](../../src/frame/aicc/src/provider/builtin/zone_aicc.rs)导出对当前身份可见且可计费或免费的模型。保留上游的 `model_driver_id`、`origin_model_id` 和开放档位。下游先更新到能识别 1214 的订阅，未知身份报未匹配，不按名称猜测或从旧 SN 清单补齐。
 2. **选型和调用。** 下游使用上游实例名和实际调用名构造候选，能力取上游、协议与本地 Driver 的交集。测试精确模型、用户权限、未获授权的直接调用、上游费用与错误透传。沿用外部请求禁止再次转发的保护，避免串接多个上游。计价按上游 Credit 合同核对。

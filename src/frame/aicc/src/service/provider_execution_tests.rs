@@ -205,6 +205,57 @@ fn only_an_unbilled_credential_refusal_signs_in_again() {
 }
 
 #[test]
+fn only_credit_and_session_refusals_of_another_aicc_ask_the_sn_again() {
+    let credit = ProtocolError::new(
+        ProtocolErrorKind::ProviderRejected,
+        "upstream AICC: insufficient Credit",
+    )
+    .with_provider_code(Some("upstream_credit_insufficient".into()));
+    let session = ProtocolError::new(ProtocolErrorKind::Authentication, "Invalid token")
+        .with_provider_code(Some("upstream_token_refused".into()));
+    let zone_aicc = crate::provider::ZONE_AICC_PROVIDER_PROFILE_ID;
+    for error in [&credit, &session] {
+        assert!(RuntimeProviderExecutionPort::may_have_moved(zone_aicc, error));
+        assert!(!RuntimeProviderExecutionPort::may_have_moved("openai", error));
+        assert!(!RuntimeProviderExecutionPort::may_have_moved("sn", error));
+    }
+    for error in [
+        ProtocolError::new(ProtocolErrorKind::Timeout, "timed out"),
+        ProtocolError::new(ProtocolErrorKind::ProviderRejected, "model not permitted"),
+        ProtocolError::invalid_request("bad input"),
+    ] {
+        assert!(!RuntimeProviderExecutionPort::may_have_moved(zone_aicc, &error));
+    }
+}
+
+#[test]
+fn a_call_to_an_aicc_the_zone_left_fails_as_one_to_retry_not_as_no_credit() {
+    use crate::provider::UpstreamRecheck;
+    use buckyos_api::SnProviderState;
+
+    assert!(RuntimeProviderExecutionPort::moved_failure(UpstreamRecheck::Unchanged, true).is_none());
+    for (recheck, code) in [
+        (UpstreamRecheck::Moved, "upstream_moved"),
+        (UpstreamRecheck::NotReady(SnProviderState::Switching), "upstream_not_ready"),
+        (UpstreamRecheck::NotReady(SnProviderState::Pending), "upstream_not_ready"),
+    ] {
+        for accepted in [false, true] {
+            let failure = RuntimeProviderExecutionPort::moved_failure(recheck, accepted).unwrap();
+            assert_eq!(failure.error.provider_code.as_deref(), Some(code));
+            assert_eq!(failure.provider_accepted, accepted);
+            // Another model may take the request, but it is not sent again
+            // to this one: that would repeat it at the new address.
+            assert!(failure.retryable && !failure.retry_same_model);
+            // Nobody is told to top up, and the caller may send it again.
+            assert!(!failure.error.is_balance_exhausted());
+            assert!(!failure.error.is_account_exhausted());
+            assert_eq!(health_failure_kind(&failure.error), HealthFailureKind::Transient);
+            assert!(AiccError::from(failure.error).retriable);
+        }
+    }
+}
+
+#[test]
 fn url_fallback_requires_an_explicit_resource_rejection() {
     for error in [
         ProtocolError::invalid_request("input image URL is inaccessible"),

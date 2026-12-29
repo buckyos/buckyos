@@ -45,7 +45,7 @@ export class Lab {
     const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Seed', '-c', 'user.email=seed@example.com', ...args], { cwd, stdio: 'pipe' })
     for (const [name, text] of Object.entries(files)) {
       mkdirSync(dirname(join(work, name)), { recursive: true })
-      writeFileSync(join(work, name), text)
+      writeFileSync(join(work, name), text, name === '.aiws/prepare' ? { mode: 0o755 } : undefined)
     }
     git(work, 'init', '--quiet', '--initial-branch', base)
     git(work, 'add', '--all')
@@ -190,8 +190,10 @@ export class Lab {
     for await (const chunk of child.stdout) chunks.push(chunk)
     if (await status !== 0) throw Error('device job stopped')
     const reply = JSON.parse(Buffer.concat(chunks).toString())
-    const ref = reply.result?.artifact
-    if (ref) artifacts.set(ref.id, join(dst, ref.id))
+    for (const ref of [reply.result?.artifact, ...(reply.result?.repos ?? []).map((one) => one.artifact)].filter(Boolean)) {
+      if (!/^[a-f0-9]{64}$/.test(ref.id) || ref.id !== ref.sha256) throw Error('invalid artifact')
+      artifacts.set(ref.id, join(dst, ref.id))
+    }
     return reply
   }
 

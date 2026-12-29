@@ -87,8 +87,9 @@ export interface DeviceChoice {
   fields: { runtime_id: string; name: string; profile_id: string; node_did?: string; executor_id?: string; os?: string }
   isolated?: boolean
   missingGrant?: boolean
-  needsIsolation?: boolean
-  setup?: { agent_id: string; node_id: string; manage: boolean }
+  workdir_root?: string
+  legacy?: boolean
+  setup?: { agent_id: string; node_id: string; kind: 'github' | 'coding'; manage: boolean; needs_registration?: boolean }
   default: boolean
   repos?: string[]
   account?: string
@@ -106,12 +107,22 @@ export function accountHint(roots?: string[]) {
   if (name && !/^(root|administrator|system|public|shared|default|guest)$/i.test(name)) return name
 }
 
+export function missingRepositories(requested: string[], allowed: string[]) {
+  const seen = new Set(allowed.map((s) => s.toLowerCase()))
+  return requested.filter((repo) => {
+    const key = repo.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 export function deviceKey(d: DeviceChoice) {
   return 'id:' + d.fields.runtime_id + (d.setup ? ':' + d.fields.profile_id : '')
 }
 
 export function deviceOptions(choices: DeviceChoice[], coding: boolean, repos: string[]) {
-  const options = choices.filter((d) => d.isolated === undefined || d.isolated === coding)
+  const options = choices.filter((d) => d.setup ? d.setup.kind === (coding ? 'coding' : 'github') : d.isolated === undefined || d.isolated === coding)
   const matching = options.filter(({ repos: allowed }) => !allowed || repos.every((repo) => allowed.includes(repo.toLowerCase())))
   const available = matching.filter((d) => !d.missingGrant)
   const known = available.filter((d) => d.isolated !== undefined)
@@ -121,9 +132,20 @@ export function deviceOptions(choices: DeviceChoice[], coding: boolean, repos: s
   return { options, recommended, matching }
 }
 
+export function selectedDevice(options: DeviceChoice[], binding: CommandGrant['binding']) {
+  const target = 'node_did' in binding ? 'node_did' : 'executor_id'
+  return options.find(({ fields }) => fields.runtime_id === binding.runtime_id && !!fields[target] && fields[target] === binding[target] &&
+    (!fields.profile_id || fields.profile_id === binding.profile_id))
+}
+
+export function isManagedNodeBinding(binding: CommandGrant['binding']) {
+  return !!binding.node_did && typeof binding.profile_id === 'string' && /^aiws-ws-[0-9a-f]{32}$/.test(binding.profile_id)
+}
+
 export function conflictingNodeGrants(grants: CommandGrant[], catalog: CommandDefinition[]) {
   const github = grants.filter((g) => g.binding.node_did && deviceKind(definitionOf(catalog, g)) === 'github')
   return grants.some((g) => g.binding.node_did && deviceKind(definitionOf(catalog, g)) === 'coding' &&
     github.some(({ binding }) => binding.node_did === g.binding.node_did &&
-      ((binding.profile_id && binding.profile_id === g.binding.profile_id) || (binding.account && binding.account === g.binding.account))))
+      ((binding.profile_id && binding.profile_id === g.binding.profile_id) ||
+        (binding.account && binding.account === g.binding.account && (g.binding.isolated !== false || !isManagedNodeBinding(g.binding))))))
 }

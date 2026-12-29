@@ -1,4 +1,5 @@
-const FIELDS = {"repos":{"仓库":{"id":"alias"},"GitHub URL":{"id":"url"},"目标分支":{"id":"base"},"主 Issue":{"id":"primary"},"样例":{"id":"sample"}},"policy":{"工作区":{"id":"title"},"自动同步 Issue":{"id":"auto"},"草稿 PR":{"id":"draft"},"版本":{"id":"version"}},"templates":{"操作":{"id":"title"},"提示词":{"id":"prompt"}},"checks":{"仓库":{"id":"repo"},"状态":{"id":"state"},"问题":{"id":"problem"},"地址":{"id":"path"},"仓库 ID":{"id":"repo_id"},"目标分支":{"id":"base"},"目标分支提交":{"id":"sha"},"仓库权限":{"id":"permission"},"写权限":{"id":"write"},"账号":{"id":"account"},"设备":{"id":"device"},"gh 版本":{"id":"version"},"发布版本":{"id":"release"},"检查时间":{"id":"at"}},"sync":{"仓库 ID":{"id":"repo_id"},"仓库":{"id":"repo"},"已同步到":{"id":"since"},"上次结果":{"id":"result"},"问题":{"id":"problem"},"时间":{"id":"at"}},"inbox":{"标题":{"id":"title"},"Issue 地址":{"id":"url"},"仓库":{"id":"repo"},"编号":{"id":"number"},"GitHub 状态":{"id":"state"},"正文":{"id":"body"},"人工补充":{"id":"note"},"处理":{"id":"handled","options":{"待整理":"o1","o1":"o1","已规划":"o2","o2":"o2","不处理":"o3","o3":"o3"}},"作者":{"id":"author"},"更新时间":{"id":"updated"},"仓库 ID":{"id":"repo_id"},"样例":{"id":"sample"}},"candidates":{"标题":{"id":"title"},"决定":{"id":"decision","options":{"待决定":"o1","o1":"o1","已接受":"o2","o2":"o2","已退回":"o3","o3":"o3","已合并":"o4","o4":"o4"}},"类型":{"id":"kind"},"来源":{"id":"sources"},"正文":{"id":"body"},"验收条件":{"id":"accept"},"待决问题":{"id":"questions"},"差异":{"id":"diff"},"需求":{"id":"need"},"原文摘要":{"id":"base"},"运行":{"id":"run"},"标识":{"id":"key"},"时间":{"id":"at"},"样例":{"id":"sample"}},"items":{"标题":{"id":"title"},"编号":{"id":"code"},"类型":{"id":"kind"},"阶段":{"id":"stage"},"负责人":{"id":"owner"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"目标分支":{"id":"base"},"提交":{"id":"head"},"检查":{"id":"checks"},"已审提交":{"id":"reviewed"},"作者":{"id":"author"},"来源":{"id":"source"},"文档":{"id":"doc"},"画布":{"id":"canvas"},"PR 号":{"id":"number"},"仓库 ID":{"id":"repo_id"},"标识":{"id":"key"},"关闭":{"id":"closed"},"更新时间":{"id":"at"},"样例":{"id":"sample"}},"plan":{"任务":{"id":"title"},"状态":{"id":"status","options":{"待办":"todo","todo":"todo","进行中":"doing","doing":"doing","已完成":"done","done":"done"}},"截止日期":{"id":"due"},"顺序":{"id":"order"},"完成时间":{"id":"done_at"},"扩展":{"id":"ext"},"需求":{"id":"need"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"开发环境":{"id":"environment"},"命令提示词":{"id":"prompt"},"验证方法":{"id":"checks"},"基线":{"id":"base"},"提交":{"id":"head"},"执行状态":{"id":"run_state"},"设备":{"id":"device"},"执行器":{"id":"executor"},"摘要":{"id":"report"},"验证":{"id":"verified"},"待决问题":{"id":"questions"},"未提交":{"id":"dirty"},"运行":{"id":"run"},"样例":{"id":"sample"}},"verify":{"运行":{"id":"run"},"需求":{"id":"need"},"结论":{"id":"result"},"最终组合":{"id":"final"},"版本":{"id":"versions"},"版本摘要":{"id":"digest"},"环境":{"id":"device"},"报告":{"id":"report"},"时间":{"id":"at"}},"deliveries":{"需求标题":{"id":"title"},"验收":{"id":"decision"},"交付状态":{"id":"state"},"验收人":{"id":"by"},"验收时间":{"id":"at"},"说明":{"id":"reason"},"主仓库":{"id":"repo"},"草稿 PR":{"id":"draft"},"交付清单":{"id":"manifest"},"正文":{"id":"body"},"验证记录":{"id":"verify"},"版本摘要":{"id":"digest"},"主 Issue":{"id":"issue"},"问题":{"id":"problem"},"需求":{"id":"need"},"交付标识":{"id":"key"}},"pulls":{"仓库":{"id":"repo"},"分支":{"id":"branch"},"状态":{"id":"state"},"PR 地址":{"id":"url"},"编号":{"id":"number"},"目标分支":{"id":"base"},"提交":{"id":"head"},"问题":{"id":"problem"},"交付标识":{"id":"key"}},"reviews":{"编号":{"id":"code"},"轮次":{"id":"round"},"结论":{"id":"result"},"提交":{"id":"head"},"检查":{"id":"checks"},"报告":{"id":"report"},"已发送":{"id":"sent"},"PR":{"id":"pull"},"运行":{"id":"run"},"时间":{"id":"at"}},"releases":{"版本":{"id":"version"},"平台":{"id":"platform"},"仓库":{"id":"repo"},"Actions 运行":{"id":"build"},"产物":{"id":"artifact"},"结论":{"id":"result"},"提交":{"id":"sha"},"校验":{"id":"digest"},"CI":{"id":"ci"},"签名":{"id":"signature"},"依赖":{"id":"depends"},"安装":{"id":"install"},"升级":{"id":"upgrade"},"回归":{"id":"regress"},"问题":{"id":"notes"},"环境":{"id":"device"},"时间":{"id":"at"},"样例":{"id":"sample"}},"log":{"操作":{"id":"title"},"对象":{"id":"subject"},"结果":{"id":"result"},"报告":{"id":"report"},"设备":{"id":"device"},"执行器":{"id":"executor"},"提示词":{"id":"prompt"},"提示词版本":{"id":"prompt_id"},"宏版本":{"id":"release"},"关联":{"id":"need"},"运行":{"id":"run"},"时间":{"id":"at"}}}
+const DIRECTORY_EVENTS = {"project":"run_pack","lifecycle":"run_config"}
+const FIELDS = {"repos":{"仓库":{"id":"alias"},"GitHub URL":{"id":"url"},"目标分支":{"id":"base"},"主 Issue":{"id":"primary"},"样例":{"id":"sample"}},"policy":{"工作区":{"id":"title"},"自动同步 Issue":{"id":"auto"},"草稿 PR":{"id":"draft"},"版本":{"id":"version"},"工作树脚本":{"id":"worktree_hook"},"产品主仓":{"id":"product"},"版本ID":{"id":"version_id"},"项目预览":{"id":"preview"},"版本目录":{"id":"project"},"版本记录":{"id":"history"},"目录摘要":{"id":"location"}},"templates":{"操作":{"id":"title"},"提示词":{"id":"prompt"}},"checks":{"仓库":{"id":"repo"},"状态":{"id":"state"},"问题":{"id":"problem"},"地址":{"id":"path"},"仓库 ID":{"id":"repo_id"},"目标分支":{"id":"base"},"目标分支提交":{"id":"sha"},"仓库权限":{"id":"permission"},"写权限":{"id":"write"},"账号":{"id":"account"},"设备":{"id":"device"},"gh 版本":{"id":"version"},"发布版本":{"id":"release"},"检查时间":{"id":"at"}},"sync":{"仓库 ID":{"id":"repo_id"},"仓库":{"id":"repo"},"已同步到":{"id":"since"},"续读位置":{"id":"resume"},"上次结果":{"id":"result"},"问题":{"id":"problem"},"时间":{"id":"at"}},"inbox":{"标题":{"id":"title"},"Issue 地址":{"id":"url"},"仓库":{"id":"repo"},"编号":{"id":"number"},"GitHub 状态":{"id":"state"},"正文":{"id":"body"},"人工补充":{"id":"note"},"处理":{"id":"handled","options":{"待整理":"o1","o1":"o1","已规划":"o2","o2":"o2","不处理":"o3","o3":"o3"}},"作者":{"id":"author"},"更新时间":{"id":"updated"},"仓库 ID":{"id":"repo_id"},"样例":{"id":"sample"}},"candidates":{"标题":{"id":"title"},"决定":{"id":"decision","options":{"待决定":"o1","o1":"o1","已接受":"o2","o2":"o2","已退回":"o3","o3":"o3","已合并":"o4","o4":"o4"}},"类型":{"id":"kind"},"来源":{"id":"sources"},"正文":{"id":"body"},"验收条件":{"id":"accept"},"待决问题":{"id":"questions"},"差异":{"id":"diff"},"需求":{"id":"need"},"原文摘要":{"id":"base"},"运行":{"id":"run"},"标识":{"id":"key"},"时间":{"id":"at"},"样例":{"id":"sample"}},"items":{"标题":{"id":"title"},"编号":{"id":"code"},"类型":{"id":"kind"},"阶段":{"id":"stage"},"负责人":{"id":"owner"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"目标分支":{"id":"base"},"提交":{"id":"head"},"检查":{"id":"checks"},"已审提交":{"id":"reviewed"},"作者":{"id":"author"},"来源":{"id":"source"},"文档":{"id":"doc"},"画布":{"id":"canvas"},"PR 号":{"id":"number"},"仓库 ID":{"id":"repo_id"},"标识":{"id":"key"},"关闭":{"id":"closed"},"更新时间":{"id":"at"},"样例":{"id":"sample"}},"plan":{"任务":{"id":"title"},"状态":{"id":"status","options":{"待办":"todo","todo":"todo","进行中":"doing","doing":"doing","已完成":"done","done":"done"}},"截止日期":{"id":"due"},"顺序":{"id":"order"},"完成时间":{"id":"done_at"},"扩展":{"id":"ext"},"需求":{"id":"need"},"任务英文名":{"id":"task_name"},"仓库清单":{"id":"repositories"},"项目基线":{"id":"project"},"任务目录":{"id":"location"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"开发环境":{"id":"environment"},"命令提示词":{"id":"prompt"},"验证方法":{"id":"checks"},"基线":{"id":"base"},"提交":{"id":"head"},"执行状态":{"id":"run_state"},"设备":{"id":"device"},"执行器":{"id":"executor"},"摘要":{"id":"report"},"验证":{"id":"verified"},"待决问题":{"id":"questions"},"未提交":{"id":"dirty"},"运行":{"id":"run"},"样例":{"id":"sample"}},"verify":{"运行":{"id":"run"},"需求":{"id":"need"},"结论":{"id":"result"},"最终组合":{"id":"final"},"版本":{"id":"versions"},"版本摘要":{"id":"digest"},"环境":{"id":"device"},"报告":{"id":"report"},"时间":{"id":"at"}},"deliveries":{"需求标题":{"id":"title"},"验收":{"id":"decision"},"交付状态":{"id":"state"},"验收人":{"id":"by"},"验收时间":{"id":"at"},"说明":{"id":"reason"},"主仓库":{"id":"repo"},"草稿 PR":{"id":"draft"},"交付清单":{"id":"manifest"},"正文":{"id":"body"},"验证记录":{"id":"verify"},"版本摘要":{"id":"digest"},"主 Issue":{"id":"issue"},"问题":{"id":"problem"},"需求":{"id":"need"},"交付标识":{"id":"key"}},"pulls":{"仓库":{"id":"repo"},"分支":{"id":"branch"},"状态":{"id":"state"},"PR 地址":{"id":"url"},"编号":{"id":"number"},"目标分支":{"id":"base"},"提交":{"id":"head"},"问题":{"id":"problem"},"交付标识":{"id":"key"}},"reviews":{"编号":{"id":"code"},"轮次":{"id":"round"},"结论":{"id":"result"},"提交":{"id":"head"},"检查":{"id":"checks"},"报告":{"id":"report"},"已发送":{"id":"sent"},"PR":{"id":"pull"},"运行":{"id":"run"},"时间":{"id":"at"}},"releases":{"版本":{"id":"version"},"平台":{"id":"platform"},"仓库":{"id":"repo"},"Actions 运行":{"id":"build"},"产物":{"id":"artifact"},"结论":{"id":"result"},"提交":{"id":"sha"},"校验":{"id":"digest"},"CI":{"id":"ci"},"签名":{"id":"signature"},"依赖":{"id":"depends"},"安装":{"id":"install"},"升级":{"id":"upgrade"},"回归":{"id":"regress"},"问题":{"id":"notes"},"环境":{"id":"device"},"时间":{"id":"at"},"样例":{"id":"sample"}},"log":{"操作":{"id":"title"},"对象":{"id":"subject"},"结果":{"id":"result"},"报告":{"id":"report"},"设备":{"id":"device"},"执行器":{"id":"executor"},"提示词":{"id":"prompt"},"提示词版本":{"id":"prompt_id"},"宏版本":{"id":"release"},"关联":{"id":"need"},"运行":{"id":"run"},"时间":{"id":"at"}}}
 const ASKS = ["draft","plan","develop","step","audit"]
 const PLAN_COLUMNS = [["title",200],["repo",76],["branch",160],["status",84],["environment",96],["run_state",100],["checks",170],["prompt",170]]
 const SYSTEMS = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
@@ -81,7 +82,17 @@ function configuration(repos, policy, own = false) {
   }
   if (!primary) throw Error('请在仓库列表勾选一个主 Issue 仓库。')
   const [row] = policy
+  const product = byName.get(String(row.产品主仓 ?? '').trim().toLowerCase())
+  if (row.产品主仓 && !product) throw Error('产品主仓不在仓库列表中，请重新选择。')
+  const versionId = String(row.版本ID || 'main').trim()
+  if (!/^[a-z][a-z0-9-]{0,47}$/.test(versionId) || versionId.endsWith('-') || /^(con|prn|aux|nul|com\d|lpt\d)$/.test(versionId))
+    throw Error('版本ID 应使用小写字母开头的英文短名，只用小写字母、数字和中划线。')
+  const history = row.版本记录 ? JSON.parse(row.版本记录) : []
+  const current = row.版本目录 ? JSON.parse(row.版本目录) : null
+  const project = product && [current, ...history].find((p) => p?.version === versionId && p.primary === product.alias &&
+    p.repos.some((r) => r.name === p.primary && r.repo === product.path && r.base === product.base && r.sha === p.entry))
   return {
+    product, versionId, history, project: project || null,
     byName,
     byPath,
     primary,
@@ -103,40 +114,106 @@ const planOf = (rows, need) => planOrder(rows.filter((row) => row.需求 === nee
 const orderKeys = (last, count) =>
   Array.from({ length: count }, (_, i) => (last ? last + 'n' : 'a') + String(i + 1).padStart(4, '0') + 'a')
 
+function projectSummary(project) {
+  if (!project) return ''
+  return [
+    [project.device, project.version, project.primary, project.entry].filter(Boolean).join('　'),
+    project.directory,
+    ...project.repos.map((r) => [r.name, r.repo, r.base, r.sha, { write: '修改', read: '只读', skip: '不参与' }[r.role], r.branch, r.head].filter(Boolean).join('　')),
+  ].filter(Boolean).join('\n')
+}
+
+function projectFrom(row) {
+  const project = row.项目基线 ? JSON.parse(row.项目基线) : null
+  if (project && (!project.version || !validSha(project.entry) || !Array.isArray(project.repos) || !project.repos.length))
+    throw Error('项目基线不完整，请核对计划和同步记录。')
+  return project
+}
+
+function workRepos(row, config) {
+  const p = projectFrom(row)
+  const repos = row.仓库清单 ? JSON.parse(row.仓库清单) : null
+  if (!repos) {
+    if (p?.task || p?.legacy) throw Error('已批准的任务缺少逐仓清单。')
+    return []
+  }
+  const layout = p ?? (!row.基线 && config.project)
+  if (!Array.isArray(repos) || !repos.length || repos.length > 40 ||
+      new Set(repos.map((r) => r.name)).size !== repos.length ||
+      new Set(repos.map((r) => String(r.repo).toLowerCase())).size !== repos.length ||
+      !repos.some((r) => r.role === 'write') || (layout && repos.length !== layout.repos.length)) throw Error('仓库清单不完整或重复，请至少选择一个修改仓。')
+  for (const r of repos) {
+    const matched = layout?.repos.find((one) => one.name === r.name)
+    if (!['write', 'read', 'skip'].includes(r.role) || !validRef(r.base) ||
+        repoPath('https://github.com/' + r.repo) !== r.repo || !validSha(r.sha) ||
+        (layout && (!matched || matched.repo !== r.repo || matched.base !== r.base || matched.sha !== r.sha)) ||
+        ((p?.task || p?.legacy) && (matched.role !== r.role || (matched.branch || '') !== (r.branch || ''))) ||
+        (r.head && !validSha(r.head)) ||
+        (r.role !== 'write' && (r.branch || r.head))) throw Error(r.name + ' 的仓库、角色或基线与计划不符。')
+  }
+  if ((p?.task || p?.legacy) && ((p.task || p.originalTask) !== row.任务英文名 || p.worktree !== row._id)) throw Error('任务身份与批准记录不符。')
+  return repos
+}
+
 function readPlan(config, rows, all = rows) {
   if (!rows.length) throw Error('计划为空，请先添加任务。')
   const used = new Map()
+  const branchKey = (repo, branch) => repo.toLowerCase() + ' ' + branch
   for (const row of all) {
-    const key = String(row.仓库 ?? '').trim().toLowerCase() + ' ' + String(row.分支 ?? '').trim()
-    used.set(key, (used.get(key) ?? 0) + 1)
+    if (row.样例 && !rows.includes(row)) continue
+    const records = row.仓库清单 ? JSON.parse(row.仓库清单).filter((r) => r.role === 'write') :
+      [{ repo: config.byName.get(String(row.仓库 ?? '').trim().toLowerCase())?.path || '', branch: String(row.分支 ?? '').trim() }]
+    for (const { repo, branch } of records) {
+      const key = branchKey(repo, branch)
+      used.set(key, (used.get(key) ?? 0) + 1)
+    }
   }
   return planOrder(rows).map((row, index) => {
     const title = line(row.任务)
     if (!title) throw Error('第 ' + (index + 1) + ' 项缺少任务名称。')
-    const repo = config.byName.get(String(row.仓库 ?? '').trim().toLowerCase())
-    if (!repo) throw Error('「' + title + '」要填写一个已配置的仓库短名称。跨仓任务请拆成多行。')
-    const branch = String(row.分支 ?? '').trim()
-    if (!validRef(branch) || branch === repo.base)
-      throw Error('请为「' + title + '」填写独立开发分支，只用字母、数字、/ . _ -，不能使用目标分支。')
-    if (used.get(repo.alias.toLowerCase() + ' ' + branch) > 1)
-      throw Error(repo.alias + ' 的 ' + branch + ' 已被占用。每项工作使用一个独立分支。')
+    const project = projectFrom(row)
+    const repos = workRepos(row, config)
+    const writes = repos.filter((r) => r.role === 'write')
+    const repo = writes.length ? projectRepository(writes[0]) : config.byName.get(String(row.仓库 ?? '').trim().toLowerCase())
+    if (!repo) throw Error('「' + title + '」要填写一个已配置的仓库短名称或项目清单。')
+    const branch = writes[0]?.branch || String(row.分支 ?? '').trim()
+    if (writes.length && (row.仓库 !== repo.alias || row.分支 !== branch)) throw Error('任务的首个修改仓或分支与逐仓记录不符。')
+    for (const target of writes.length ? writes : [{ repo: repo.path, base: repo.base, branch }]) {
+      if (!validRef(target.branch) || target.branch === target.base)
+        throw Error('请为「' + title + '」填写独立开发分支，只用字母、数字、/ . _ -，不能使用目标分支。')
+      if (used.get(branchKey(target.repo, target.branch)) > 1)
+        throw Error(target.repo + ' 的 ' + target.branch + ' 已被占用。每项工作使用一个独立分支。')
+    }
     const system = platform(row.开发环境)
     if (!system) throw Error('「' + title + '」的开发环境「' + line(row.开发环境, 40) + '」无法识别。请填写 Linux、Windows 或 macOS。')
+    const head = writes.length ? writes.find((r) => r.head && r.head !== r.sha)?.head : row.提交
+    if ((project?.task || project?.legacy) && (writes[0].sha !== row.基线 || (head || '') !== (row.提交 || ''))) throw Error('单项摘要与各仓批准或收回的提交不一致。')
     return {
       id: row._id,
       need: row.需求,
-      repo,
+      repo, repos, project, writes,
       title,
       branch,
       system,
       prompt: String(row.命令提示词 ?? ''),
       checks: line(row.验证方法, 400),
       base: validSha(row.基线) ? row.基线 : '',
-      head: validSha(row.提交) ? row.提交 : '',
+      head: validSha(head) ? head : '',
       state: String(row.执行状态 ?? ''),
       done: isDone(row),
       row,
     }
+  })
+}
+
+const projectRepository = (r) => ({ alias: r.name, path: r.repo, base: r.base })
+
+function planTargets(items, changed = false) {
+  return items.flatMap((item) => {
+    if (!item.repos?.length || item.project?.legacy) return [item]
+    return item.repos.filter((r) => r.role !== 'skip' && (!changed || (r.head && r.head !== r.sha))).map((r) => ({
+      title: item.title, repo: projectRepository(r), base: r.sha, branch: r.branch || '', head: r.head || r.sha, role: r.role,
+    }))
   })
 }
 
@@ -152,9 +229,9 @@ const expand = (template, vars) =>
 const todoVars = (need, item) => ({
   需求: need,
   任务: item.title,
-  仓库: item.repo.path,
-  分支: item.branch,
-  目标分支: item.repo.base,
+  仓库: item.writes?.length ? item.writes.map((r) => r.repo).join('、') : item.repo.path,
+  分支: item.writes?.length ? item.writes.map((r) => r.branch).join('、') : item.branch,
+  目标分支: item.writes?.length ? item.writes.map((r) => r.base).join('、') : item.repo.base,
   开发环境: SYSTEMS[item.system],
   验证方法: item.checks || '仓库自带的测试',
 })
@@ -163,13 +240,14 @@ const planLines = (items) =>
   items.map((item) => item.title + '　' + item.repo.path + ' · ' + item.branch + ' → ' + item.repo.base).join('\n')
 
 const versions = (items, bases) =>
-  items.map(({ repo, branch, head }) => [repo.alias, repo.path, repo.base, bases.get(repo.path), branch, head].join(' ')).sort().join('\n')
+  planTargets(items).map(({ repo, branch, head, role, base }) => [repo.alias, repo.path, repo.base, bases.get(repo.path), branch || '-', head, ...(role ? [role, base] : [])].join(' ')).sort().join('\n')
 
 const accepted = (items, doc, bases) => stamp(versions(items, bases) + '\n' + stamp(doc), true)
 
 function finalCheck(items, checks, doc) {
   if (items.some((item) => !item.done)) return { ok: false, why: '还有 ' + items.filter((item) => !item.done).length + ' 项任务没有完成。' }
   if (items.some((item) => !item.head)) return { ok: false, why: '「' + items.find((item) => !item.head).title + '」还没有收回的提交。' }
+  if (items.some((item) => item.row?.未提交 || item.repos?.some((r) => r.dirty || r.pending))) return { ok: false, why: '仍有未提交或未收回的改动。' }
   const finals = checks.filter((row) => row.最终组合 === true)
   if (finals.some((row) => !Number.isFinite(Date.parse(row.时间)))) return { ok: false, why: '联合验证记录缺少时间，请核对记录。' }
   const check = finals.sort((a, b) => Date.parse(a.时间) - Date.parse(b.时间) || Number(b.结论 === '通过') - Number(a.结论 === '通过')).at(-1)
@@ -179,14 +257,14 @@ function finalCheck(items, checks, doc) {
     return [path, sha]
   }))
   const digest = accepted(items, doc, bases)
-  if (!check.运行 || items.some(({ repo }) => !validSha(bases.get(repo.path))) || check.版本 !== versions(items, bases) || check.版本摘要 !== digest)
+  if (!check.运行 || planTargets(items).some(({ repo }) => !validSha(bases.get(repo.path))) || check.版本 !== versions(items, bases) || check.版本摘要 !== digest)
     return { ok: false, why: '仓库、分支、提交或需求文档在上次联合验证之后改过，请重新运行 DV。' }
   if (check.结论 !== '通过') return { ok: false, digest, why: '最新一次最终组合验证没有通过，请重新运行 DV。' }
   return { ok: true, digest, check, bases }
 }
 
 function deliveryList(items, bases) {
-  return items.map(({ repo, branch, head, title }) => ({ repo: repo.path, alias: repo.alias, branch, base: repo.base, base_sha: bases.get(repo.path), head, title }))
+  return planTargets(items, true).map(({ repo, branch, head, title }) => ({ repo: repo.path, alias: repo.alias, branch, base: repo.base, base_sha: bases.get(repo.path), head, title }))
 }
 
 function pullChecks(rollup) {
@@ -213,7 +291,7 @@ function issueText({ item, doc, sources, check, todos }) {
     '## 需求\n\n' + item.编号 + '　' + item.标题 + '\n\n' + clip(text, 12000),
     ...(from.length ? ['## 来源\n\n' + from.map((one) => '- ' + one).join('\n')] : []),
     '## 联合验证\n\n通过，环境 ' + check.环境 + '，记录 ' + check.运行,
-    '## 提交\n\n' + todos.map((todo) => '- ' + todo.repo.path + ' `' + todo.branch + '` ' + todo.head).join('\n'),
+    '## 提交\n\n' + planTargets(todos, true).map((todo) => '- ' + todo.repo.path + ' `' + todo.branch + '` ' + todo.head).join('\n'),
   ].join('\n\n')
 }
 
@@ -248,6 +326,52 @@ const texts = (value, max = 20, size = 600) =>
     .slice(0, max)
     .map((item) => clip(typeof item === 'string' ? item : JSON.stringify(item), size))
     .filter(Boolean)
+
+function validTaskPart(value) {
+  return /^[a-z][a-z0-9-]{0,47}$/.test(value) && !value.endsWith('-') && !/^(con|prn|aux|nul|com\d|lpt\d)$/.test(value)
+}
+
+function validateTaskName(value) {
+  const name = String(value ?? '').trim()
+  if (!validTaskPart(name)) throw Error('任务英文名请用小写字母开头，最多 48 个字符，只用小写字母、数字和中划线，末尾不能是中划线，不能用系统保留名。')
+  return name
+}
+
+function validateHook(value) {
+  const name = String(value ?? '').trim()
+  if (name && !validTaskPart(name)) throw Error('请填写开发设备上已安装的工作树脚本短名，例如 buckyos。不要填路径、后缀或命令。')
+  return name
+}
+
+function taskSlug(value) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+}
+
+function taskName(row) {
+  if (row.任务英文名?.trim()) return validateTaskName(row.任务英文名)
+  if (!row.分支?.trim()) return ''
+  let name = taskSlug((row.仓库 ?? '') + '-' + row.分支)
+  if (!/^[a-z]/.test(name)) name = 'task-' + name
+  if (name.length > 48) name = name.slice(0, 48).replace(/-+$/, '')
+  return validateTaskName(name)
+}
+
+function planName(item) {
+  return validateTaskName(('plan-' + (taskSlug(String(item.编号 ?? '')) || taskSlug(item._id))).slice(0, 48).replace(/-+$/, ''))
+}
+
+function existingTaskName(row) {
+  return row.任务英文名?.trim() || taskName(row)
+}
+
+function checkTaskNames(rows, all) {
+  for (const row of rows) {
+    const name = validateTaskName(taskName(row))
+    if (all.some((other) => other !== row && !other.样例 && existingTaskName(other) === name)) {
+      throw Error('任务英文名 ' + name + ' 已被使用。请为每项任务设置独立的英文名。')
+    }
+  }
+}
 
 const spots = {
   n: [0.5, 0],
@@ -384,6 +508,11 @@ function needDoc({ need, title, body, sources = [], order }) {
   }
   return { op: 'entity.create', entity_id: 'doc-' + need, type_id: 'buckyos.richtext', parent_id: 'req-docs', order_key: order, name: title, payload: { content: doc } }
 }
+function directoryHandlers(on, page) {
+  if (page === 'settings') return { ...on, run_pack: { kind: 'wish', wish_id: 'macro-project' } }
+  if (page === 'branch' || page.startsWith('req-')) return { ...on, run_config: { kind: 'wish', wish_id: 'macro-lifecycle' } }
+  return on
+}
 const el = (id) => document.getElementById(id)
 const PAGE = aiws.context.surface_id
 const SVG = 'http://www.w3.org/2000/svg'
@@ -394,13 +523,14 @@ const PATHS = {
   scan: 'M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6m-5 5a8 8 0 0 0 14 4l3-3m0 6v-6h-6',
 }
 const rows = (name) => aiws.input(name).rows()
+const hasTextField = async (table, name) => (await aiws.input(table).fields()).some((f) => f.id === FIELDS[table][name].id && f.name === name && f.type === 'text')
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => 'abcdefghijkmnpqrstuvwxyz23456789'[n % 32]).join('')
 const when = (value) => (value ? new Date(value).toLocaleString(aiws.locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '')
 let noticeTimer
 
 function notice(text, error = false) {
   clearTimeout(noticeTimer)
-  const box = el('notice')
+  const box = el('dialog').open ? el('dialog').querySelector('[role="status"]') : el('notice')
   box.hidden = false
   box.className = error ? 'error' : ''
   box.textContent = text
@@ -498,15 +628,27 @@ async function launch(key, params = {}, vars = {}, template = key) {
     if (params[name] && (await rows(table)).find((row) => row._id === params[name])?.样例) throw Error('这是样例，不会在设备上执行。添加自己的仓库和需求后再运行。')
   const setting = (await rows('templates')).find((row) => row._id === template)
   const event = { ...params }
+  if (['draft', 'plan', 'develop', 'start'].includes(key)) {
+    const { policy, config, problem } = await settings()
+    if (!config) throw Error(problem)
+    if (config.product && !config.project) {
+      openDialog('请先准备版本目录', [h('p', {}, '核对产品主仓 ' + config.product.path + ' 的入口和授权范围，再同步版本 ' + config.versionId + '。')], (close) => act('工作区配置', () => { close(); return go('settings') }, true))
+      return
+    }
+    event.project = policy[0]._id
+  }
   if (ASKS.includes(key) && event.prompt === undefined) {
     if (!setting?.提示词?.trim()) throw Error('请先在「工作区配置」填写「' + (setting?.操作 ?? template) + '」的提示词。')
     event.prompt = expand(setting.提示词, vars)
   }
-  const result = await aiws.emit('run_' + key.replaceAll('-', '_'), event)
+  const action = DIRECTORY_EVENTS[key]
+  if (action && (await own()).on?.[action]?.wish_id !== 'macro-' + key) throw Error('工作区尚未绑定目录操作。请由主人升级工作区并核对授权。')
+  const result = await aiws.emit(action || 'run_' + key.replaceAll('-', '_'), event)
   if (!result?.handled) throw Error('现在是编辑模式。切换到使用模式后再运行。')
 }
 
 const own = async () => (await aiws.read(aiws.context.cell_id)).content.payload
+const splitPlan = (item) => launch('develop', { need: item._id }, { 需求: item.标题 })
 
 async function settings() {
   const [repos, policy] = await Promise.all([rows('repos'), rows('policy')])
@@ -565,14 +707,14 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') el('ownerMenu').hidden = true
 })
 
-function openDialog(title, content, buttons) {
+function openDialog(title, content, buttons, cancel = '取消') {
   const dialog = el('dialog')
   const close = () => {
     dialog.close()
     fit()
   }
   dialog.replaceChildren(
-    h('form', { onsubmit: () => {} }, h('h2', {}, title), content, h('div', { class: 'actions' }, buttons(close), act('取消', close))),
+    h('form', { onsubmit: () => {} }, h('h2', {}, title), content, h('div', { class: 'actions' }, buttons(close), act(cancel, close)), h('p', { role: 'status', hidden: true })),
   )
   if (!dialog.open) dialog.showModal()
   if (PAGE !== 'main') aiws.expand(Math.max(420, dialog.firstElementChild.offsetHeight + 40))
@@ -626,10 +768,11 @@ const canConfigure = aiws.context.owner ?? aiws.context.manage
 let manual = false
 let saving = false
 
-function automation(config) {
+function automation(config, layout) {
   if (!aiws.openCommandGrants) throw Error('请在新版桌面打开「系统命令与资源」，由工作区主人授权并发布宏。')
-  if (config.repos.length > 50) throw Error('每个设备最多授权 50 个仓库。请先在「工作区配置」核对仓库清单。')
-  return aiws.openCommandGrants(config.repos.map((repo) => repo.path))
+  const paths = [...new Set([...config.repos.map((repo) => repo.path), ...(layout?.repos ?? []).filter((repo) => repo.role !== 'skip').map((repo) => repo.repo)])]
+  if (paths.length > 50) throw Error('每个设备最多授权 50 个仓库。请先在「工作区配置」核对仓库清单。')
+  return aiws.openCommandGrants(paths)
 }
 
 async function enterBoard() {
@@ -654,19 +797,20 @@ function showSetup({ config, repos, policy, problem }) {
   const step = second ? 'automation' : 'repo'
   if (step === 'repo' && setup.firstChild && (saving || setup.dataset.step === step)) return true
   setup.dataset.step = step
-  const steps = h('div', { class: 'progress' }, h('span', { class: second ? '' : 'here' }, '1　主仓库'), h('span', { class: second ? 'here' : '' }, '2　自动化（可选）'))
+  const steps = h('div', { class: 'progress' }, h('span', { class: second ? '' : 'here' }, '1　产品主仓'), h('span', { class: second ? 'here' : '' }, '2　自动化（可选）'))
   const title = h('h2', {}, '初始化工作台')
   if (second) {
-    const { path, base } = config.primary
+    const { path, base } = config.product || config.primary
     setup.replaceChildren(h('div', { class: 'setup-body' }, steps, title, h('h3', {}, path + '　·　' + base),
-      h('p', {}, '仓库已保存。你可以先手动写需求和计划，也可以选择要启用的自动化功能。'),
-      h('p', { class: 'quiet' }, '建议从只读检查和同步开始。工作区主人确认权限后才会发布，开发、推送和测试可稍后单独开启。'),
-      h('div', { class: 'actions' }, act('设置自动化', () => automation(config), true), act('进入工作台', enterBoard), act('管理仓库', () => go('settings')))))
+      h('p', {}, '仓库已保存。可以先手动写需求和计划，或选择 GitHub 账号和开发设备。'),
+      h('p', { class: 'quiet' }, '设置自动化后，前往「工作区配置 → 项目与版本目录」准备开发目录。先预览主仓入口，核对仓库和授权，再同步当前版本。'),
+      h('div', { class: 'actions' }, act('设置自动化', () => automation(config), true), act('进入工作台', enterBoard), act('工作区配置', () => go('settings')))))
     return true
   }
   const url = h('input', { placeholder: '组织/仓库 或 https://github.com/组织/仓库', required: true, maxLength: 200, autocomplete: 'off' })
   const alias = h('input', { placeholder: '默认使用仓库名', maxLength: 40 })
   const base = h('input', { value: 'main', required: true, maxLength: 200 })
+  const versionId = h('input', { value: policy[0]?.版本ID || 'main', required: true, maxLength: 48 })
   const error = h('p', { role: 'alert', class: 'setup-error' })
   const submit = act('保存并继续', () => saveRepo(), true)
   const skip = act('先手动使用', enterBoard)
@@ -679,10 +823,16 @@ function showSetup({ config, repos, policy, problem }) {
       const path = repoPath(raw.includes('://') ? raw : 'https://github.com/' + raw)
       if (path.endsWith('.')) throw Error('仓库名不能以点结尾。')
       const values = { 仓库: alias.value.trim() || path.split('/')[1].replace(/^[^a-z0-9]/i, 'r-').replace(/[^a-z0-9_-]/gi, '-').slice(0, 40), 'GitHub URL': 'https://github.com/' + path, 目标分支: base.value.trim(), '主 Issue': true }
-      configuration([values], policy, true)
+      const project = await hasTextField('policy', '产品主仓')
+      const update = project ? { 产品主仓: values.仓库, 版本ID: versionId.value.trim() } : {}
+      if (project && !update.版本ID) throw Error('请填写版本 ID。')
+      configuration([values], policy.map((one) => ({ ...one, ...update })), true)
+      if (project) await seen('policy', policy, ['产品主仓', '版本ID'])
       if ((await rows('repos')).some((row) => !row.样例)) throw Error('仓库列表已更新，请在「工作区配置」核对。')
       setup.dataset.step = 'automation'
-      await commit([insert('repos', 'r' + uid(), values)], '设置主仓库')
+      const ops = [insert('repos', 'r' + uid(), values)]
+      if (project) ops.push(...await revise('policy', { [policy[0]._id]: update }))
+      await commit(ops, '设置产品主仓')
       await refresh()
     } catch (e) {
       setup.dataset.step = 'repo'
@@ -691,14 +841,14 @@ function showSetup({ config, repos, policy, problem }) {
       saving = submit.disabled = skip.disabled = false
     }
   }
-  for (const input of [url, alias, base]) input.addEventListener('keydown', (event) => {
+  for (const input of [url, alias, base, versionId]) input.addEventListener('keydown', (event) => {
     if (!event.isComposing && event.key === 'Enter') submit.click()
   })
   setup.replaceChildren(h('div', { class: 'setup-body' }, steps, title,
-    h('p', { class: 'quiet' }, '主仓库用于接收需求的主 Issue。保存只会更新工作区，不会访问 GitHub。'),
-    field('GitHub 仓库', url), h('div', { class: 'pair' }, field('仓库简称', alias), field('目标分支', base)),
+    h('p', { class: 'quiet' }, '产品主仓提供项目准备方式，默认也接收主 Issue。保存只会更新工作区，不会访问 GitHub。'),
+    field('GitHub 仓库', url), h('div', { class: 'pair' }, field('仓库简称', alias), field('入口分支', base), field('版本 ID', versionId)),
     error, h('div', { class: 'actions' }, submit, skip),
-    h('p', { class: 'quiet' }, '无需设备即可手动记录需求。更多仓库可在「工作区配置」中添加。')))
+    h('p', { class: 'quiet' }, '版本 ID 决定工作目录，修改发布版本号不影响它。可在「工作区配置」另选主 Issue 仓库。')))
   if (policy.length !== 1) error.textContent = problem
   return true
 }
@@ -717,6 +867,203 @@ function newRequirement() {
         error.textContent = e.message
       }
     }, true))
+}
+
+const roleLabels = { write: '修改', read: '只读依赖', skip: '不参与' }
+const shortSha = (sha) => validSha(sha) ? h('code', { title: sha }, sha.slice(0, 12)) : null
+const directoryOf = (project) => project.directory || ['versions', project.version, project.task ? 'tasks/' + project.task : 'base', project.cwd === '.' ? '' : project.cwd].filter(Boolean).join('/')
+
+function repositoryList(repos) {
+  return h('ul', { class: 'list project-repos' }, repos.map((repo) => {
+    const at = repo.directory || repo.path || repo.name
+    const check = repo.verified === true ? '验证通过' : repo.verified === false ? '验证失败' : ''
+    return h('li', {},
+      h('div', { class: 'row wrap' },
+        h('strong', { class: 'text grow' }, repo.repo),
+        repo.role && roleLabels[repo.role] ? h('span', { class: 'badge role-' + repo.role }, roleLabels[repo.role]) : null,
+        repo.dirty ? badge('未提交 ' + repo.dirty) : null,
+        repo.pending ? badge('待收回') : null,
+        check ? badge(check) : null,
+      ),
+      h('div', { class: 'row wrap quiet' },
+        h('code', { class: 'text' }, repo.base), shortSha(repo.sha),
+        repo.branch ? [' → ', h('code', { class: 'text' }, repo.branch), shortSha(repo.head)] : null,
+      ),
+      repo.role !== 'skip' ? h('div', { class: 'mono text' }, at) : null,
+      repo.cache ? h('div', { class: 'mono quiet text' }, '对象库　' + repo.cache) : null,
+    )
+  }))
+}
+
+function layoutDetails(project, title, open = false) {
+  return h('details', { class: 'project-details', open, ontoggle: fit },
+    h('summary', {}, title + '　·　' + project.version + '　·　' + project.repos.length + ' 仓'),
+    h('p', { class: 'text quiet' }, [project.device, project.runtime, project.at && '上次同步 ' + when(project.at)].filter(Boolean).join(' · ')),
+    h('p', { class: 'text' }, '启动目录　', h('code', {}, directoryOf(project))),
+    h('p', { class: 'text quiet' }, '主仓入口　', h('code', {}, project.entry)),
+    repositoryList(project.repos),
+  )
+}
+
+function matchingPreview(config, policy) {
+  if (!config?.product || !policy?.项目预览) return null
+  try {
+    const preview = JSON.parse(policy.项目预览)
+    if (preview.version === config.versionId && preview.primary === config.product.alias && preview.source === config.product.path &&
+        preview.base === config.product.base && Array.isArray(preview.repos) && validSha(preview.entry)) return preview
+  } catch {}
+  return null
+}
+
+function projectSettings(repos, policy, config) {
+  const own = repos.filter((row) => !row.样例)
+  if (!own.length) return null
+  const editable = canConfigure && aiws.bindings.policy?.capabilities?.includes('update')
+  const history = config?.history ?? []
+  const product = h('select', { disabled: !editable }, own.map((row) => h('option', { value: row._id }, row.仓库)))
+  const current = own.find((row) => row.仓库 === policy.产品主仓) ?? own.find((row) => row['主 Issue']) ?? own[0]
+  product.value = current._id
+  const entry = h('input', { maxLength: 200, value: current.目标分支 ?? '', disabled: !editable, spellcheck: false })
+  const id = h('input', { maxLength: 48, value: policy.版本ID || 'main', disabled: !editable, spellcheck: false })
+  product.onchange = () => { entry.value = own.find((row) => row._id === product.value)?.目标分支 ?? '' }
+  const saveSettings = async () => {
+    const row = own.find((r) => r._id === product.value)
+    const base = entry.value.trim()
+    const patch = { 产品主仓: row.仓库, 版本ID: id.value.trim() }
+    if (!patch.版本ID) throw Error('请填写版本 ID。')
+    if (!validRef(base)) throw Error('请填写有效的入口分支。')
+    const newConfig = configuration(own.map((r) => r === row ? { ...r, 目标分支: base } : r), [{ ...policy, ...patch }], true)
+    if (policy.产品主仓 !== patch.产品主仓 || policy.版本ID !== patch.版本ID || base !== row.目标分支) {
+      patch.项目预览 = ''
+      patch.版本目录 = newConfig.project ? JSON.stringify(newConfig.project) : ''
+      patch.目录摘要 = newConfig.project ? projectSummary(newConfig.project) : ''
+    }
+    await seen('policy', [policy])
+    await seen('repos', own)
+    const ops = await revise('policy', { [policy._id]: patch })
+    if (base !== row.目标分支) ops.push(...await revise('repos', { [row._id]: { 目标分支: base } }))
+    await commit(ops, '设置版本入口')
+    await refresh()
+    notice('已保存版本入口。')
+  }
+  const prepared = config?.project
+  const preview = matchingPreview(config, policy)
+  const missing = preview?.missing ?? []
+  const trust = preview?.entry && !preview.repos.length
+  const run = async (mode) => {
+    if (current._id !== product.value || id.value.trim() !== config.versionId || entry.value.trim() !== config.product.base) throw Error('请先保存版本入口。')
+    await seen('policy', [policy])
+    await seen('repos', own)
+    await launch('project', { mode, ...(mode === 'preview' ? {} : { entry: preview.entry }) })
+  }
+  const chooseVersion = (record) => {
+    const source = record.repos.find((r) => r.name === record.primary)
+    const match = own.find((r) => r.仓库 === record.primary)
+    if (!match || !source || repoPath(match['GitHub URL']) !== source.repo) throw Error('产品主仓已改变，请核对原仓库配置。')
+    id.value = record.version
+    product.value = match._id
+    entry.value = source.base
+    return saveSettings()
+  }
+  return h('section', { class: 'box', id: 'project' },
+    h('div', { class: 'row wrap' }, h('h3', { class: 'grow' }, '项目与版本目录'), prepared ? badge('已同步') : badge('待准备')),
+    !prepared && !preview ? h('p', { class: 'quiet text' }, '在这里准备开发目录。开发设备由「设置自动化」指定，运行器按主仓的 ', h('code', {}, '.aiws/prepare'), ' 布置仓库。单仓项目可使用内置 Git 流程。') : null,
+    h('div', { class: 'pair' }, field('产品主仓', product), field('入口分支', entry), field('版本 ID', id)),
+    h('p', { class: 'quiet text' }, '入口分支与产品主仓的目标分支一致。版本 ID 决定目录，发布版本号可单独修改。', config?.primary ? '主 Issue 仓库为 ' + config.primary.path + '。' : ''),
+    h('div', { class: 'actions' },
+      editable ? act('保存版本入口', saveSettings, !config?.product) : null,
+      config?.product ? act('预览主仓入口', () => run('preview'), !preview) : null,
+      editable ? history.filter((record) => record.version !== config?.versionId).map((record) => act('切换到 ' + record.version, () => chooseVersion(record))) : null,
+    ),
+    preview ? h('div', { class: 'box next' },
+      h('h3', { class: 'text' }, config.product.path + ' · ' + config.product.base),
+      trust ? h('p', { class: 'text' }, [preview.device, preview.runtime].filter(Boolean).join(' · '), '\n入口提交　', h('code', {}, preview.entry)) : layoutDetails(preview, '待同步布局', true),
+      preview.report ? report('主仓说明和准备入口', preview.report, Boolean(trust)) : null,
+      trust ? h('p', { class: 'text' }, '核对该提交的 .aiws/prepare 和项目说明。只允许信任的代码在开发设备上运行。', copyLink(config.product.url + '/blob/' + preview.entry + '/.aiws/prepare', '复制入口链接')) : null,
+      missing.length ? h('p', { class: 'text setup-error' }, '开发设备尚缺授权　' + missing.join('、') + '。补齐后请重新预览。')
+        : !trust ? h('p', { class: 'text quiet' }, '同步前请核对 GitHub 和开发设备是否都已授权访问参与的仓库。') : null,
+      h('div', { class: 'actions' },
+        !trust && canConfigure ? act('核对设备与授权', () => automation(config, preview), missing.length > 0) : null,
+        missing.length ? null : trust ? act('信任此提交并预览布局', () => run('approve'), true)
+          : act('同步当前版本', () => run('sync'), true),
+      ),
+    ) : null,
+    prepared ? layoutDetails(prepared, '已同步的只读版本', !preview) : null,
+  )
+}
+
+function baselineChanges(plan, current) {
+  const changes = new Set()
+  for (const row of plan) {
+    if (row.基线 || !row.项目基线) continue
+    const original = projectFrom(row)
+    if (!original || projectSummary(original) === projectSummary(current)) continue
+    if (original.directory !== current?.directory || original.device !== current?.device)
+      changes.add([original.device, original.directory].join(' · ') + ' → ' + (current ? [current.device, current.directory].join(' · ') : '未同步'))
+    if (original.version !== current?.version) changes.add('版本　' + original.version + ' → ' + (current?.version || '未同步'))
+    if (original.entry !== current?.entry) changes.add('主仓入口　' + original.entry.slice(0, 12) + ' → ' + (current?.entry.slice(0, 12) || '未同步'))
+    const byRepo = new Map((current?.repos ?? []).map((repo) => [repo.repo, repo]))
+    for (const repo of original.repos) {
+      const other = byRepo.get(repo.repo)
+      if (repo.role !== other?.role || repo.name !== other?.name) changes.add(repo.repo + '　' + repo.name + ' ' + roleLabels[repo.role] + ' → ' + (other ? other.name + ' ' + roleLabels[other.role] : '未参与'))
+      if (repo.sha !== other?.sha || repo.base !== other?.base) changes.add(repo.repo + '　' + repo.base + ' ' + repo.sha.slice(0, 12) + ' → ' + (other ? other.base + ' ' + other.sha.slice(0, 12) : '未参与'))
+      byRepo.delete(repo.repo)
+    }
+    for (const repo of byRepo.values()) changes.add(repo.repo + '　新增 ' + repo.base + ' ' + repo.sha.slice(0, 12))
+    if (!changes.size) changes.add('仓库顺序或启动配置已变化，请核对原计划。')
+  }
+  return [...changes]
+}
+
+function repositoryEditor(project, row, fixed) {
+  const selected = JSON.parse(row?.仓库清单 || '[]')
+  const choices = project.repos.map((repo) => {
+    const prior = selected.find((one) => one.repo === repo.repo)
+    const old = !prior && row?.仓库 === repo.name
+    const role = h('select', { 'aria-label': repo.name + ' 角色', disabled: fixed || repo.role === 'skip' },
+      Object.entries(roleLabels).map(([value, label]) => h('option', { value }, label)))
+    role.value = prior?.role || (old ? 'write' : row?.仓库 ? 'skip' : repo.role || 'read')
+    const branch = h('input', { 'aria-label': repo.name + ' 开发分支', placeholder: '开发分支，如 feat/…', maxLength: 200, disabled: fixed, value: prior?.branch || (old ? row.分支 : '') })
+    const label = h('div', {}, h('strong', { class: 'text' }, repo.repo), h('p', { class: 'quiet text' }, repo.name + ' · ' + repo.base + ' ', shortSha(repo.sha)))
+    const toggle = () => { branch.hidden = role.value !== 'write' }
+    toggle()
+    role.addEventListener('change', toggle)
+    return { repo, role, branch, node: h('li', { class: 'repo-choice' }, label, role, branch) }
+  })
+  const values = (name) => {
+    const fallback = name ? 'feature/' + project.version + '/' + name : ''
+    for (const choice of choices) choice.branch.placeholder = fallback || '开发分支，如 feat/…'
+    const list = choices.map(({ repo, role, branch }) => ({
+      name: repo.name, repo: repo.repo, base: repo.base, sha: repo.sha, role: role.value,
+      ...(role.value === 'write' ? { branch: branch.value.trim() || fallback } : {}),
+    }))
+    const first = list.find((one) => one.role === 'write')
+    return { 仓库: first?.name, 分支: first?.branch, 仓库清单: JSON.stringify(list), 项目基线: JSON.stringify(project), 任务目录: projectSummary({ ...project, repos: list }) }
+  }
+  const node = h('section', { class: 'box' },
+    h('h3', {}, '任务仓库　·　版本 ' + project.version),
+    h('ul', { class: 'list' }, choices.map((choice) => choice.node)),
+    h('p', { class: 'quiet' }, '每个修改仓使用独立开发分支。只读依赖固定到此版本提交，不参与的仓库不会检出。'),
+  )
+  return { node, values }
+}
+
+function lifecycleActions(row) {
+  if (!row.基线 || !row.项目基线 || row.样例) return null
+  const project = projectFrom(row)
+  if (project?.legacy) return h('p', { class: 'quiet text' }, '沿用原设备的任务目录' + (project.hook ? '和工作树脚本 ' + project.hook : '') + '。')
+  if (!project?.task) return null
+  if (project.reclaimed) return badge('已回收')
+  const run = async (mode) => {
+    if (mode === 'reclaim' && !await aiws.confirm('确认归档「' + row.任务 + '」并注销工作树？运行中、有本地独有改动或提交时将停止。')) return
+    await seen('plan', [row])
+    await launch('lifecycle', { todo: row._id, mode })
+  }
+  return h('div', { class: 'actions' },
+    act('检查任务目录', () => run('inspect')),
+    project.handoff ? badge('已交接') : act('准备换机', () => run('handoff')),
+    isDone(row) ? project.inspected ? act('归档并回收', () => run('reclaim')) : h('span', { class: 'quiet' }, '检查后可以归档并回收。') : null,
+  )
 }
 
 const stageOf = (item) => item.阶段 || (item.类型 === 'PR' ? '待 Review' : '需求文档')
@@ -754,7 +1101,7 @@ function ticket(item, lane, plan) {
     foot = h('div', { class: 'row' }, act(mine.length ? '查看计划' : '自己写计划', () => openItem(item)))
   } else if (lane === 'draft') {
     const split = mine.length
-    foot = h('div', { class: 'row wrap' }, act('更新需求', () => launch('plan', { need: item._id }, { 需求: item.标题 })), split ? act('批准计划', () => openItem(item), true) : act('开始开发', () => launch('develop', { need: item._id }, { 需求: item.标题 }), true))
+    foot = h('div', { class: 'row wrap' }, act('更新需求', () => launch('plan', { need: item._id }, { 需求: item.标题 })), split ? act('批准计划', () => openItem(item), true) : act('开始开发', () => splitPlan(item), true))
   } else if (item.类型 === 'PR') {
     foot = h('div', { class: 'row' }, h('span', { class: 'mono cut grow quiet', title: item.来源 }, item.分支), lane === 'review' ? act('开始 Review', () => audit(item), true) : badge('检查' + (item.检查 || '未知')))
   } else {
@@ -783,11 +1130,11 @@ function ticket(item, lane, plan) {
   )
 }
 
-function lane(id, items, name, plan, empty) {
+function lane(id, cards, empty) {
   const box = el(id)
-  box.parentElement.querySelector('b').textContent = items.length
+  box.parentElement.querySelector('b').textContent = cards.length
   const top = box.scrollTop
-  box.replaceChildren(...(items.length ? items.map((item) => ticket(item, name, plan)) : [h('div', { class: 'blank' }, empty)]))
+  box.replaceChildren(...(cards.length ? cards : [h('div', { class: 'blank' }, empty)]))
   box.scrollTop = top
 }
 
@@ -796,33 +1143,152 @@ async function audit(item) {
   await openItem(item)
 }
 
+const issueRef = (issue) => issue.仓库 + '#' + issue.编号
+const inactive = (issue) => issue['GitHub 状态'] === 'closed' || issue.处理 === '不处理'
+
+async function issueSyncByRepo() {
+  const latest = new Map()
+  if (!aiws.bindings.sync?.capabilities?.includes('read')) return latest
+  const progress = await aiws.input('sync').rows({ fields: ['仓库', '上次结果', '问题', '时间'] })
+  for (const row of progress) {
+    const old = latest.get(row.仓库)
+    if (old && Date.parse(old.时间) > Date.parse(row.时间)) continue
+    latest.set(row.仓库, row)
+  }
+  return latest
+}
+
+function showIssueSync(config, progress, issues) {
+  const box = el('sync-status')
+  const warnings = (config?.repos ?? []).map((repo) => progress.get(repo.alias)).filter((row) => row?.问题)
+  box.hidden = !warnings.length
+  if (!warnings.length) return box.replaceChildren()
+  const counts = new Map()
+  for (const issue of issues) counts.set(issue.仓库, (counts.get(issue.仓库) || 0) + 1)
+  box.replaceChildren(
+    h('ul', { class: 'grow' }, warnings.map((row) => h('li', { class: 'text', 'data-repo': row.仓库 },
+      h('strong', {}, row.仓库), '　已收录 ' + (counts.get(row.仓库) || 0) + ' 条 Issue　', row.上次结果, '　', row.问题,
+    ))),
+    warnings.some((row) => row.上次结果?.startsWith('失败'))
+      ? act('核对同步设置', () => go('settings'))
+      : act('继续同步', () => el('sync').click()),
+  )
+}
+
+function sticky(props, heading, status, title, body) {
+  return h('button', { type: 'button', class: 'sticky', ...props },
+    h('span', { class: 'row' }, h('span', { class: 'grow cut', title: heading }, heading), h('span', { class: 'state' }, status)),
+    h('strong', { title }, title),
+    h('span', { class: 'excerpt' }, String(body ?? '').replace(/\s+/g, ' ').trim()),
+  )
+}
+
+function issueNote(issue, linked) {
+  const state = issue['GitHub 状态'] === 'closed' ? '已关闭' : issue.处理 === '待整理' && linked ? '已整理' : issue.处理
+  const open = () => openDialog(
+    issueRef(issue) + ' · 只读',
+    [
+      h('h3', {}, issue.标题),
+      h('p', { class: 'quiet' }, [state, issue.作者, when(issue.更新时间)].filter(Boolean).join(' · ')),
+      h('div', { class: 'text' }, issue.正文 || '暂无正文'),
+      issue.人工补充 ? h('div', { class: 'text' }, h('h3', {}, '人工补充'), issue.人工补充) : null,
+    ],
+    () => issue['Issue 地址'] ? [copyLink(issue['Issue 地址'], '复制 Issue 链接')] : [],
+    '关闭',
+  )
+  return sticky({ 'data-issue': issue._id, 'data-inactive': inactive(issue) || null, onclick: open }, issueRef(issue), state, issue.标题, issue.正文)
+}
+
+function candidateNote(row, names, doc) {
+  const sources = refs(row.来源)
+  const labels = sources.map((id) => {
+    const entry = names.get(id)
+    return entry?.issue ? issueRef(entry.issue) : entry?.note ? '手写便签' : '来源已删除'
+  })
+  const open = () => {
+    if (doc) return openItem(doc)
+    openDialog('确认候选需求', candidateBox(row, names, () => el('dialog').close()), () => [
+      act('查看全部候选', () => go('intents')),
+    ])
+  }
+  return sticky({
+    'data-candidate': doc ? null : row._id,
+    'data-accepted': doc?._id,
+    'data-sources': sources.join(','),
+    onclick: open,
+  }, labels.join('、') || '候选需求', doc ? '已接受 · ' + doc.编号 : '待确认', row.标题, row.正文)
+}
+
 function wires() {
   const svg = el('wires')
   svg.replaceChildren()
-  const from = innerHeight / 2
-  for (const card of [...document.querySelectorAll('#drafts .ticket[data-note], #active .ticket[data-note]')].slice(0, 8)) {
-    const b = card.getBoundingClientRect()
-    const box = card.parentElement.getBoundingClientRect()
-    if (b.bottom <= box.top || b.top >= box.bottom) continue
-    const to = Math.max(box.top + 6, Math.min(box.bottom - 6, b.top + b.height / 2))
+  const origin = svg.getBoundingClientRect()
+  const visible = (id, key) => {
+    const stack = el(id)
+    const box = stack.getBoundingClientRect()
+    const cards = new Map()
+    for (const node of stack.children) {
+      const id = node.dataset[key] ?? node.dataset.accepted
+      if (!id) continue
+      const r = node.getBoundingClientRect()
+      if (r.top >= box.bottom) break
+      if (r.bottom <= box.top) continue
+      const y = (Math.max(r.top, box.top) + Math.min(r.bottom, box.bottom)) / 2
+      cards.set(id, { node, left: r.left - origin.left, right: r.right - origin.left, y: y - origin.top })
+    }
+    return cards
+  }
+  const connect = (a, b) => {
+    const mid = (a.right + b.left) / 2
     const path = document.createElementNS(SVG, 'path')
-    path.setAttribute('d', 'M0 ' + from + ' C10 ' + from + ' 6 ' + to + ' ' + b.left + ' ' + to)
+    path.setAttribute('d', 'M' + a.right + ' ' + a.y + ' C' + mid + ' ' + a.y + ' ' + mid + ' ' + b.y + ' ' + b.left + ' ' + b.y)
     svg.append(path)
+  }
+  const issues = visible('issues', 'issue')
+  const drafts = visible('drafts', 'key')
+  const handwritten = { right: 0, y: innerHeight / 2 }
+  const linked = new Set()
+  for (const card of visible('candidates', 'candidate').values()) {
+    for (const id of refs(card.node.dataset.sources)) {
+      if (issues.has(id)) connect(issues.get(id), card)
+      else if (noted.has(id)) connect(handwritten, card)
+    }
+    const need = card.node.dataset.accepted
+    if (drafts.has(need)) {
+      connect(card, drafts.get(need))
+      linked.add(need)
+    }
+  }
+  for (const [id, card] of [...drafts, ...visible('active', 'key')]) {
+    if (card.node.dataset.note && !linked.has(id)) connect(handwritten, card)
   }
 }
 
-async function paintBoard(config) {
+async function paintBoard(config, mine) {
+  const [items, plan, inbox, candidates, progress] = await Promise.all([rows('items'), rows('plan'), rows('inbox'), rows('candidates'), issueSyncByRepo()])
+  const names = await sourcesOf(inbox)
+  if (mine !== version) return
   hasRepositories = Boolean(config)
   el('sync').hidden = el('scan').hidden = el('organize').hidden = !hasRepositories
-  const [items, plan, notes] = await Promise.all([rows('items'), rows('plan'), aiws.outline('main-content', 1)])
-  noted = new Set(notes.filter((entry) => entry.type_id === 'buckyos.annotation').map((entry) => entry.entity_id))
+  el('prepare-project').hidden = !canConfigure || !config || Boolean(config.project)
+  noted = new Set([...names].filter(([, entry]) => entry.note).map(([id]) => id))
   const live = items.filter((item) => item.关闭 !== true)
   const needs = live.filter((item) => item.类型 !== 'PR')
   const pulls = live.filter((item) => item.类型 === 'PR')
   const reviewing = pulls.filter((item) => stageOf(item) === 'Review 中' && item.提交 === item.已审提交)
-  lane('drafts', needs.filter((item) => stageOf(item) === '需求文档'), 'draft', plan, hasRepositories ? '可直接新建需求，也可以用「整理意图」汇总便签和 Issue' : '点「新建需求」记录第一条需求')
-  lane('active', [...needs.filter((item) => stageOf(item) !== '需求文档'), ...reviewing], 'active', plan, '批准开发计划后会出现在这里')
-  lane('reviews', pulls.filter((item) => !reviewing.includes(item)), 'review', plan, hasRepositories ? '扫描 PR，查看待审查的改动' : '连接 GitHub 后可以扫描 PR')
+  const docs = new Map(needs.filter((item) => stageOf(item) === '需求文档').map((item) => [item._id, item]))
+  const pending = pendingRequirements(candidates)
+  const linked = new Set(pending.flatMap((row) => refs(row.来源)))
+  const accepted = candidates.filter((row) => row.类型 !== '修订' && row.决定 === '已接受' && docs.has(row.需求))
+  const proposals = [...accepted, ...pending]
+  const order = new Map([...new Set(proposals.flatMap((row) => refs(row.来源)))].map((id, i) => [id, i]))
+  const issues = inbox.filter((issue) => !issue.样例).sort((a, b) => Number(inactive(a)) - Number(inactive(b)) || (order.get(a._id) ?? -1) - (order.get(b._id) ?? -1))
+  showIssueSync(config, progress, issues)
+  lane('issues', issues.map((issue) => issueNote(issue, linked.has(issue._id))), hasRepositories ? '点「同步 Issue」收集仓库里的原始意图' : '连接 GitHub 后在这里查看 Issue')
+  lane('candidates', proposals.map((row) => candidateNote(row, names, docs.get(row.需求))), '整理意图后，在这里审阅候选需求')
+  lane('drafts', [...docs.values()].map((item) => ticket(item, 'draft', plan)), '接受候选需求，或直接新建需求')
+  lane('active', [...needs.filter((item) => stageOf(item) !== '需求文档'), ...reviewing].map((item) => ticket(item, 'active', plan)), '批准开发计划后会出现在这里')
+  lane('reviews', pulls.filter((item) => !reviewing.includes(item)).map((item) => ticket(item, 'review', plan)), hasRepositories ? '扫描 PR，查看待审查的改动' : '连接 GitHub 后可以扫描 PR')
   requestAnimationFrame(wires)
 }
 
@@ -888,12 +1354,13 @@ async function toIntent(title, text, origin, need = '') {
 }
 
 const NEED = PAGE?.startsWith('req-') ? PAGE.slice(4) : ''
+const taskPath = (name, repo) => 'tasks/' + name + '/' + repo
 
 async function paintNeed() {
   const [items, all, checks, deliveries, pulls, candidates] = await Promise.all([rows('items'), rows('plan'), rows('verify'), rows('deliveries'), rows('pulls'), rows('candidates')])
   const item = items.find((row) => row._id === NEED)
   if (!item) return [h('div', { class: 'blank' }, '这条需求已移除。'), act('版本主画布', () => go('main'))]
-  const { config, problem, repos } = await settings()
+  const [{ config, problem, repos }, hasName] = await Promise.all([settings(), hasTextField('plan', '任务英文名')])
   const noRepository = !repos.some((row) => !row.样例)
   const plan = planOf(all, NEED)
   const doc = aiws.bindings.doc ? await aiws.input('doc').markdown() : ''
@@ -901,6 +1368,7 @@ async function paintNeed() {
   let wrong = problem
   if (config && plan.length) {
     try {
+      if (hasName) checkTaskNames(plan.filter((row) => row.分支 || row.任务英文名), all)
       todos = readPlan(config, plan, all)
     } catch (error) {
       wrong = error.message
@@ -915,8 +1383,8 @@ async function paintNeed() {
     item.样例 ? h('div', { class: 'box alert' }, '这是样例，用来了解流程，不会在设备上执行。添加自己的仓库和需求后再运行。') : null,
     drafts.map((row) => revision(row, doc)),
     wrong && !item.样例 ? h('div', { class: noRepository ? 'box' : 'box bad' }, h('p', {}, wrong), h('div', { class: 'actions' }, act('工作区配置', () => go('settings')))) : null,
-    nextMove({ item, plan, todos, config, doc, history, delivery, revise }),
-    plan.length ? h('div', { class: 'box' }, h('div', { class: 'row' }, h('h3', { class: 'grow' }, '开发计划　' + plan.filter(isDone).length + ' / ' + plan.length), act('添加 TODO', () => editTodo(item, null, plan))), h('ul', { class: 'list' }, plan.map((row) => h('li', {}, todoRow(row, item, plan))))) : null,
+    nextMove({ item, plan, todos, config, doc, history, delivery, revise, hasName }),
+    plan.length ? h('div', { class: 'box' }, h('div', { class: 'row' }, h('h3', { class: 'grow' }, '开发计划　' + plan.filter(isDone).length + ' / ' + plan.length), act('添加 TODO', () => editTodo(item, null))), h('ul', { class: 'list' }, plan.map((row) => h('li', {}, todoRow(row, item, hasName))))) : null,
     history.length ? verified(history, todos, doc, item) : null,
     delivery ? delivered(delivery, pulls, item) : null,
   ]
@@ -946,22 +1414,31 @@ function revision(row, doc) {
   )
 }
 
-function nextMove({ item, plan, todos, config, doc, history, delivery, revise }) {
+function nextMove({ item, plan, todos, config, doc, history, delivery, revise, hasName }) {
   const box = (text, ...buttons) => h('div', { class: 'box next' }, h('p', {}, text), h('div', { class: 'actions' }, buttons))
-  const split = () => launch('develop', { need: NEED }, { 需求: item.标题 })
-  if (!config && !item.样例) return plan.length ? null : box('可以先写计划，准备自动开发时再配置仓库和设备。', act('自己写计划', () => editTodo(item, null, plan), true))
-  if (!plan.length)
-    return box('确认需求后开始开发，会按各仓库的现状拆出计划，由你批准。', act('开始开发', split, true), act('更新需求', revise), act('自己写计划', () => editTodo(item, null, plan)))
+  const split = () => splitPlan(item)
+  if (!config && !item.样例) return plan.length ? null : box('可以先写计划，准备自动开发时再配置仓库和设备。', act('自己写计划', () => editTodo(item, null), true))
+  if (!plan.length) {
+    const preview = config?.project
+      ? ['只读分析　', config.project.device, ' · ', h('code', { class: 'text' }, directoryOf(config.project))]
+      : config?.product ? '请先在工作区配置中准备当前版本，拆分计划时只读查看源码。' : '确认需求后拆分开发计划。'
+    return box(preview, act('开始开发', split, true), act('更新需求', revise), act('自己写计划', () => editTodo(item, null)))
+  }
   if (!todos.length) return null
-  if (todos.some((todo) => !todo.base))
+  if (todos.some((todo) => !todo.base)) {
+    const changes = baselineChanges(plan, config?.project)
     return box(
-      '检查每一项的仓库、分支、系统和验证方法。批准后在 OOD1 的受管仓库建立分支并固定基线。',
-      act('批准开发计划', () => launch('start', { need: NEED }), true),
-      todos.every((todo) => !todo.base) ? act('重新拆分', split) : null,
+      changes.length ? [h('strong', {}, '计划基线与当前版本不同'), h('span', { class: 'text' }, '\n' + changes.join('\n'))]
+        : '请核对任务英文名、仓库角色、分支与验证方法。批准后固定基线，首次执行才在开发设备上创建工作树。',
+      changes.length
+        ? act('沿用原基线并批准', () => launch('start', { need: NEED, keep: 'original' }))
+        : act('批准开发计划', () => launch('start', { need: NEED }), true),
+      todos.every((todo) => !todo.base) ? act('重新拆分', split, changes.length > 0) : null,
       act('更新需求', revise),
     )
+  }
   const next = todos.find((todo) => !todo.done)
-  if (next) return upNext(next, item, plan)
+  if (next) return upNext(next, item, hasName)
   const final = finalCheck(todos, history, doc)
   if (!final.ok) return box('全部任务已确认。' + final.why, act('运行 DV', () => launch('verify', { need: NEED }), true))
   if (!delivery || delivery.版本摘要 !== final.digest || delivery.验证记录 !== final.check.运行 || delivery.验收 !== '通过')
@@ -969,8 +1446,9 @@ function nextMove({ item, plan, todos, config, doc, history, delivery, revise })
   return null
 }
 
-function upNext(todo, item, plan) {
+function upNext(todo, item, hasName) {
   const { row } = todo
+  const project = todo.project
   const state = todo.state || '已准备'
   const again = state !== '已准备'
   const run = () => launch('step', { todo: todo.id, os: todo.system, prompt: expand(todo.prompt, todoVars(item.标题, todo)) })
@@ -978,7 +1456,8 @@ function upNext(todo, item, plan) {
     'div',
     { class: 'box next' },
     h('div', { class: 'row wrap' }, h('span', { class: 'quiet' }, '下一项'), h('h3', { class: 'grow' }, todo.title), badge(state)),
-    h('p', { class: 'mono text' }, todo.repo.path + '　' + todo.branch + ' → ' + todo.repo.base),
+    project ? h('p', { class: 'mono text' }, row.任务目录 || directoryOf(project)) : h('p', { class: 'mono text' }, todo.repo.path + '　' + todo.branch + ' → ' + todo.repo.base),
+    !project && hasName ? h('p', { class: 'quiet text' }, '开发目录　', h('code', {}, taskPath(taskName(row), todo.repo.alias))) : null,
     h('p', { class: 'quiet' }, '开发环境　' + SYSTEMS[todo.system] + (row.开发环境?.trim() ? '' : '（默认）') + (row.设备 ? '　上次在 ' + row.设备 + ' · ' + row.执行器 : '')),
     row.待决问题 ? h('div', {}, h('h3', {}, '等你回答'), h('div', { class: 'text' }, row.待决问题)) : null,
     row.摘要 ? h('div', { class: 'report text' }, row.摘要) : null,
@@ -989,33 +1468,54 @@ function upNext(todo, item, plan) {
       { class: 'actions' },
       state === '待确认' ? act('确认完成', () => finish(todo), true) : null,
       act(again ? '继续执行' : '执行下一项', run, state !== '待确认'),
-      act('TODO 设置', () => editTodo(item, row, plan)),
+      act('TODO 设置', () => editTodo(item, row)),
       todo.head ? act('试跑 DV', () => launch('verify', { need: NEED })) : null,
     ),
   )
 }
 
 async function finish(todo) {
-  await seen('plan', [todo.row], ['执行状态', '提交'])
+  await seen('plan', [todo.row], ['执行状态', '提交', '仓库清单', '项目基线', '未提交'])
   await save('plan', todo.id, { 状态: 'done', 执行状态: '已确认' }, '确认 TODO 完成')
 }
 
-function todoRow(row, item, plan) {
-  return h(
-    'div',
-    { class: 'row' },
-    h('span', { class: 'tick' + (isDone(row) ? ' on' : ''), 'aria-label': isDone(row) ? '已完成' : '未完成' }),
-    h('div', { class: 'grow' }, h('div', { class: 'cut' }, row.任务), h('div', { class: 'cut quiet mono' }, [row.仓库, row.分支, SYSTEMS[platform(row.开发环境)] ?? row.开发环境].filter(Boolean).join(' · '))),
-    row.执行状态 ? badge(isDone(row) ? '已完成' : row.执行状态) : null,
-    act('设置', () => editTodo(item, row, plan)),
-  )
+function todoRow(row, item, hasName) {
+  const detailsId = 'project-' + row._id + (row.基线 ? '-approved' : '')
+  let name
+  try { if (hasName) name = taskName(row) } catch { name = '请检查任务英文名' }
+  let repos
+  try {
+    if (row.仓库清单) {
+      repos = JSON.parse(row.仓库清单)
+      if (!Array.isArray(repos)) repos = null
+      projectFrom(row)
+    }
+  } catch { repos = null }
+  return [
+    h('div', { class: 'row' },
+      h('span', { class: 'tick' + (isDone(row) ? ' on' : ''), 'aria-label': isDone(row) ? '已完成' : '未完成' }),
+      h('div', { class: 'grow' }, h('div', { class: 'cut' }, row.任务), h('div', { class: 'cut quiet mono' }, [name, repos ? repos.filter((r) => r.role === 'write').map((r) => r.name).join(' + ') : row.仓库, !repos && row.分支, SYSTEMS[platform(row.开发环境)] ?? row.开发环境].filter(Boolean).join(' · '))),
+      row.执行状态 ? badge(isDone(row) ? '已完成' : row.执行状态) : null,
+      act('设置', () => editTodo(item, row)),
+    ),
+    repos ? h('details', { id: detailsId, class: 'project-details', open: el(detailsId)?.open ?? !row.基线, ontoggle: fit },
+      h('summary', {}, '仓库与工作目录'),
+      row.任务目录 ? h('p', { class: 'mono text' }, row.任务目录) : null,
+      repositoryList(repos),
+      lifecycleActions(row),
+    ) : null,
+  ]
 }
 
-async function editTodo(item, row, plan) {
-  const { repos } = await settings()
-  const template = (await rows('templates')).find((one) => one._id === 'step')?.提示词 ?? ''
+async function editTodo(item, row) {
+  const [{ repos, config }, templates, hasName] = await Promise.all([settings(), rows('templates'), hasTextField('plan', '任务英文名')])
+  const template = templates.find((one) => one._id === 'step')?.提示词 ?? ''
+  const fixed = Boolean(row?.基线)
+  const project = row?.项目基线 ? projectFrom(row) : !fixed && config?.project
+  const editor = project && !item.样例 ? repositoryEditor(project, row, fixed) : null
   const inputs = {
     任务: h('input', { value: row?.任务 ?? '', maxLength: 160 }),
+    ...(hasName ? { 任务英文名: h('input', { value: row?.任务英文名 ?? '', disabled: fixed, placeholder: '留空按仓库和分支生成' }) } : {}),
     仓库: h('select', {}, repos.filter((r) => Boolean(r.样例) === Boolean(item.样例) || r.仓库 === row?.仓库).map((r) => h('option', { value: r.仓库 }, r.仓库))),
     分支: h('input', { value: row?.分支 ?? '', placeholder: 'feat/…', maxLength: 200 }),
     开发环境: h('select', {}, h('option', { value: '' }, '未指定（用 Linux）'), Object.values(SYSTEMS).map((name) => h('option', { value: name }, name))),
@@ -1026,17 +1526,34 @@ async function editTodo(item, row, plan) {
     inputs.仓库.value = row.仓库
     inputs.开发环境.value = row.开发环境?.trim() ? (SYSTEMS[platform(row.开发环境)] ?? '') : ''
   }
-  const fixed = Boolean(row?.基线)
-  const unbound = !fixed && !inputs.仓库.options.length
+  const unbound = !fixed && !editor && !inputs.仓库.options.length
   if (unbound) inputs.仓库.append(h('option', { value: '' }, '稍后配置'))
   inputs.仓库.disabled = fixed || unbound
   inputs.分支.disabled = fixed
+  const preview = h('p', { class: 'quiet text', 'aria-live': 'polite' })
+  const valuesOf = () => ({ ...Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.value.trim()])), ...editor?.values(inputs.任务英文名?.value.trim()) })
+  const updatePreview = () => {
+    const values = valuesOf()
+    try {
+      const name = taskName(values)
+      if (fixed && hasName) inputs.任务英文名.value = name
+      preview.textContent = fixed && row.任务目录 ? row.任务目录 : name && values.仓库
+        ? '任务目录　' + (editor ? 'versions/' + project.version + '/tasks/' + name : taskPath(name, values.仓库))
+        : '任务英文名在工作区内唯一，留空按仓库简称和开发分支生成。'
+    } catch (error) {
+      preview.textContent = error.message
+    }
+  }
+  for (const input of [inputs.仓库, inputs.分支, inputs.任务英文名, editor?.node]) input?.addEventListener('input', updatePreview)
+  updatePreview()
   openDialog(
     row ? 'TODO 设置' : '添加 TODO',
     [
-      field('任务', inputs.任务),
-      h('div', { class: 'pair' }, field('仓库', inputs.仓库), field('开发分支', inputs.分支), field('开发环境', inputs.开发环境)),
-      fixed ? h('p', { class: 'quiet' }, '计划批准后仓库和分支不能改。需要换的话，请另加一条 TODO。') : null,
+      h('div', { class: 'pair' }, field('任务', inputs.任务), hasName ? field('任务英文名', inputs.任务英文名) : null),
+      editor?.node,
+      h('div', { class: 'pair' }, editor ? null : [field('仓库', inputs.仓库), field('开发分支', inputs.分支)], field('开发环境', inputs.开发环境)),
+      hasName ? preview : h('p', { class: 'quiet' }, '升级工作区的表和宏后，可自定义任务英文名。'),
+      fixed ? h('p', { class: 'quiet' }, '计划批准后任务英文名、仓库和分支不能改。需要换的话，请另加一条 TODO。') : null,
       field('验证方法', inputs.验证方法),
       field('命令提示词', inputs.命令提示词),
       h('p', { class: 'quiet' }, '只保存到这条 TODO。执行时会填入 {{任务}}、{{仓库}}、{{分支}}、{{开发环境}} 等变量。'),
@@ -1044,14 +1561,30 @@ async function editTodo(item, row, plan) {
     ],
     (close) =>
       act('保存', async () => {
-        const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.value.trim()]))
+        const values = valuesOf()
         if (!values.任务) throw Error('请填写任务。')
+        if (editor && !values.仓库) throw Error('请至少选择一个修改仓。')
         if ((!unbound || values.分支) && !validRef(values.分支)) throw Error('请填写开发分支，只用字母、数字、/ . _ -。')
         if (!values.命令提示词) throw Error('请填写命令提示词。')
         const all = await rows('plan')
         const others = all.filter((one) => one._id !== row?._id)
         if (values.仓库 && others.some((one) => one.仓库 === values.仓库 && one.分支 === values.分支)) throw Error(values.仓库 + ' 的 ' + values.分支 + ' 已被占用。')
-        if (row) await seen('plan', [row], Object.keys(values))
+        if (fixed) {
+          delete values.仓库
+          delete values.分支
+          delete values.任务英文名
+          delete values.仓库清单
+          delete values.项目基线
+          delete values.任务目录
+        } else if (hasName && (values.任务英文名 || values.分支)) {
+          values.任务英文名 = taskName(values)
+          checkTaskNames([values], [...others, values])
+        }
+        if (editor && !fixed) {
+          const proposed = { ...row, ...values, _id: row?._id || 'new' }
+          readPlan(config, [proposed], [...others, proposed])
+        }
+        if (row) await seen('plan', [row], [...Object.keys(values), '基线'])
         if (row) await save('plan', row._id, values, '修改 TODO')
         else await commit([insert('plan', 't' + uid(), { ...values, 需求: item._id, 状态: 'todo', 顺序: orderKeys(planOrder(all).at(-1)?.顺序, 1)[0], 执行状态: '待批准', ...(item.样例 ? { 样例: true } : {}) })], '添加 TODO')
         close()
@@ -1093,6 +1626,7 @@ async function accept(item, todos, config, final) {
   if (item.样例) throw Error('这是样例，不能交付。')
   const names = await sourcesOf()
   const sources = refs(item.来源).map((id) => names.get(id)).filter(Boolean)
+  const branches = deliveryList(todos, final.bases)
   const text = issueText({ item, doc: await aiws.input('doc').markdown(), sources, check: final.check, todos })
   const body = h('textarea', { rows: 14, maxLength: 40000, value: text })
   const reason = h('textarea', { rows: 3, maxLength: 2000, placeholder: '退回时写明原因' })
@@ -1117,7 +1651,7 @@ async function accept(item, todos, config, final) {
           说明: reason.value.trim(),
           主仓库: config.primary.path,
           '草稿 PR': config.draft,
-          交付清单: JSON.stringify(deliveryList(todos, final.bases)),
+          交付清单: JSON.stringify(branches),
           正文: body.value,
           验证记录: final.check.运行,
           版本摘要: final.digest,
@@ -1132,8 +1666,8 @@ async function accept(item, todos, config, final) {
   openDialog(
     '人工验收',
     [
-      h('ul', { class: 'list' }, todos.map((todo) => h('li', {}, h('div', {}, todo.title), h('div', { class: 'mono text quiet' }, todo.repo.path + '　' + todo.branch + ' → ' + todo.repo.base + '　' + final.bases.get(todo.repo.path) + '\n' + todo.head)))),
-      h('p', {}, '主 Issue 建在 ' + config.primary.path + '，另有 ' + todos.length + ' 个' + (config.draft ? '草稿 PR' : 'PR') + '。验收后还会再确认一次才写 GitHub。'),
+      h('ul', { class: 'list' }, branches.map((branch) => h('li', {}, h('div', {}, branch.title), h('div', { class: 'mono text quiet' }, branch.repo + '　' + branch.branch + ' → ' + branch.base + '　' + branch.base_sha + '\n' + branch.head)))),
+      h('p', {}, '主 Issue 建在 ' + config.primary.path + '，另有 ' + branches.length + ' 个' + (config.draft ? '草稿 PR' : 'PR') + '。验收后还会再确认一次才写 GitHub。'),
       report('联合验证记录', final.check.报告),
       field('主 Issue 正文', body),
       field('验收说明', reason),
@@ -1142,10 +1676,29 @@ async function accept(item, todos, config, final) {
   )
 }
 
+function worktreeSettings(policy, available) {
+  if (!available) return h('p', { class: 'quiet' }, '升级工作区的表和宏后，可在这里配置工作树脚本。')
+  const editable = aiws.bindings.policy?.capabilities?.includes('update')
+  const input = h('input', { id: 'worktree-hook', value: policy.工作树脚本 ?? '', placeholder: '留空使用内置 git worktree', readOnly: !editable, autoComplete: 'off', spellcheck: false })
+  const apply = async () => {
+    const hook = validateHook(input.value.trim())
+    await seen('policy', [policy], ['工作树脚本'])
+    await save('policy', policy._id, { 工作树脚本: hook }, '设置工作树脚本')
+    notice(hook ? '已保存工作树脚本。' : '已切换到内置 git worktree。')
+  }
+  return h(
+    'section',
+    { class: 'box' },
+    h('h3', {}, h('label', { htmlFor: input.id }, '工作树脚本')),
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, input), editable ? act('保存脚本', apply) : null),
+    h('p', { class: 'quiet text' }, '留空使用内置 git worktree。自定义时只填短名，如 buckyos，对应开发设备上预装的 ', h('code', {}, '~/.buckyos-aiws/hooks/worktrees/buckyos.sh'), '。'),
+    h('p', { class: 'quiet' }, '脚本接收一个英文任务名，按仓库清单创建同级工作树。拆分计划时只读源码，开发时只改当前 TODO 的仓库。'),
+  )
+}
+
 async function paintSettings() {
   const { repos, policy, config, problem } = await settings()
-  const checks = await rows('checks')
-  const progress = await rows('sync')
+  const [checks, progress, hasHook, hasProject] = await Promise.all([rows('checks'), issueSyncByRepo(), hasTextField('policy', '工作树脚本'), hasTextField('policy', '产品主仓')])
   const samples = repos.some((row) => row.样例 === true)
   const real = config?.repos.filter((repo) => !repo.sample) ?? []
   const state = (repo) => {
@@ -1159,6 +1712,7 @@ async function paintSettings() {
     !repos.some((row) => !row.样例)
       ? h('div', { class: 'box next' }, h('h3', {}, '还没有自己的仓库'), h('p', {}, '在下表填写 GitHub 地址和目标分支，勾选一个主 Issue 仓库。也可以在主画布点「设置自动化」，按向导设置。'), act('返回主画布', () => go('main')))
       : problem ? h('div', { class: 'box bad' }, problem) : null,
+    hasProject && policy.length === 1 ? projectSettings(repos, policy[0], config) : null,
     real.length
       ? h(
           'div',
@@ -1169,12 +1723,14 @@ async function paintSettings() {
             { class: 'list' },
             real.map((repo) => {
               const { text, name, row } = state(repo)
-              const cursor = progress.find((one) => one.仓库 === repo.alias)
+              const cursor = progress.get(repo.alias)
               return h(
                 'li',
                 {},
-                h('div', { class: 'row wrap' }, h('strong', {}, repo.alias), h('span', { class: 'mono cut quiet' }, repo.path), h('span', { class: 'grow' }), repo === config.primary ? badge('主 Issue') : null, badge(name)),
-                h('p', { class: 'quiet text' }, text + (row ? '\n' + row.设备 + '　' + (row.账号 || '未知账号') + '　权限 ' + (row.仓库权限 || '未知') + '　写入' + (row.写权限 || '未知') + '　' + when(row.检查时间) : '') + (cursor ? '\nIssue 同步　' + (cursor.问题 || cursor.上次结果) + '　' + when(cursor.时间) : '')),
+                h('div', { class: 'row wrap' }, h('strong', {}, repo.alias), h('span', { class: 'mono cut quiet' }, repo.path), h('span', { class: 'grow' }), repo === config.product ? badge('产品主仓') : null, repo === config.primary ? badge('主 Issue') : null, badge(name)),
+                h('p', { class: 'quiet text' }, text + (row ? '\n' + row.设备 + '　' + (row.账号 || '未知账号') + '　权限 ' + (row.仓库权限 || '未知') + '　写入' + (row.写权限 || '未知') + '　' + when(row.检查时间) : '')),
+                cursor ? h('p', { class: 'quiet text' }, 'Issue 同步　', cursor.上次结果, '　', when(cursor.时间)) : null,
+                cursor?.问题 ? h('p', { class: 'setup-error text' }, cursor.问题) : null,
               )
             }),
           ),
@@ -1183,7 +1739,7 @@ async function paintSettings() {
     h(
       'div',
       { class: 'actions' },
-      real.length && canConfigure ? act('设置自动化', () => automation(config), true) : null,
+      real.length && canConfigure ? act('设置自动化', () => automation(config, matchingPreview(config, policy[0]) || config.project), true) : null,
       real.length ? act('检查配置', () => launch('config')) : null,
       real.length ? act('检查 OOD1 GitHub CLI', () => launch('gh-status')) : null,
       real.length ? act('同步 Issue', () => launch('sync')) : null,
@@ -1192,6 +1748,7 @@ async function paintSettings() {
       samples ? act('清除样例', clearSamples) : null,
     ),
     policy.length === 1 && policy[0]['自动同步 Issue'] === true ? h('p', { class: 'quiet' }, '自动同步已打开。还需要工作区所有者在「宏与授权」里为「同步 Issue」设定周期，关掉画布后才会继续运行。') : null,
+    policy.length === 1 && !policy[0].产品主仓 ? worktreeSettings(policy[0], hasHook) : null,
   ]
 }
 
@@ -1213,9 +1770,9 @@ async function clearSamples() {
   notice('样例已清除。')
 }
 
-async function sourcesOf() {
+async function sourcesOf(inbox) {
   const notes = await aiws.outline('main-content', 1)
-  const inbox = await rows('inbox')
+  inbox ??= await rows('inbox')
   const names = new Map(inbox.map((row) => [row._id, { label: row.仓库 + '#' + row.编号 + '　' + row.标题, issue: row }]))
   for (const entry of notes) if (entry.type_id === 'buckyos.annotation') names.set(entry.entity_id, { label: line(entry.title || entry.name || '便签', 40), note: true })
   return names
@@ -1223,13 +1780,15 @@ async function sourcesOf() {
 
 const refs = (text) => String(text ?? '').split(/[\s,]+/).filter(Boolean)
 const picked = new Set()
+const pendingRequirements = (candidates) => candidates.filter((row) => row.类型 !== '修订' && row.决定 === '待决定')
 
 async function paintIntents() {
   const [candidates, inbox] = await Promise.all([rows('candidates'), rows('inbox')])
-  const names = await sourcesOf()
-  const open = candidates.filter((row) => row.类型 !== '修订' && row.决定 === '待决定')
+  const names = await sourcesOf(inbox)
+  const open = pendingRequirements(candidates)
   for (const id of picked) if (!open.some((row) => row._id === id)) picked.delete(id)
-  const waiting = inbox.filter((row) => row.处理 === '待整理' && row['GitHub 状态'] !== 'closed').length
+  const linked = new Set(open.flatMap((row) => refs(row.来源)))
+  const waiting = inbox.filter((row) => row.处理 === '待整理' && !row.样例 && row['GitHub 状态'] !== 'closed' && !linked.has(row._id)).length
   return [
     h('div', { class: 'row wrap' }, h('span', { class: 'grow' }, open.length ? open.length + ' 条候选需求等你决定' : '没有等待决定的候选需求'), h('span', { class: 'quiet' }, waiting + ' 条 Issue 待整理')),
     h(
@@ -1243,7 +1802,7 @@ async function paintIntents() {
   ]
 }
 
-function candidateBox(row, names) {
+function candidateBox(row, names, done) {
   const title = h('input', { value: row.标题, maxLength: 120, 'aria-label': '标题' })
   const body = h('textarea', { rows: 6, maxLength: 12000, value: row.正文 ?? '', 'aria-label': '正文' })
   const checks = h('textarea', { rows: 3, maxLength: 6000, value: row.验收条件 ?? '', 'aria-label': '验收条件' })
@@ -1252,11 +1811,12 @@ function candidateBox(row, names) {
   const keep = async () => {
     await seen('candidates', [row])
     await save('candidates', row._id, edited(), '修改候选需求')
+    done?.()
   }
   return h(
     'div',
     { class: 'box', 'data-candidate': row._id },
-    h('label', { class: 'pick' }, box, '选中后可以合并', row.样例 ? badge('样例') : null),
+    done ? null : h('label', { class: 'pick' }, box, '选中后可以合并', row.样例 ? badge('样例') : null),
     field('标题', title),
     field('做什么', body),
     field('验收条件，每行一条', checks),
@@ -1270,8 +1830,13 @@ function candidateBox(row, names) {
       act('拆成两条', async () => {
         await seen('candidates', [row])
         await commit([...(await revise('candidates', { [row._id]: edited() })), insert('candidates', 'c' + uid(), { ...edited(), 标题: edited().标题 + '（2）', 标识: uid(), 类型: row.类型, 来源: row.来源, 决定: '待决定', 待决问题: row.待决问题, 运行: row.运行, 时间: new Date(aiws.serverNow()).toISOString(), 样例: row.样例 })], '拆分候选需求')
+        done?.()
       }),
-      act('退回', () => save('candidates', row._id, { 决定: '已退回' }, '退回候选需求')),
+      act('退回', async () => {
+        await seen('candidates', [row])
+        await save('candidates', row._id, { 决定: '已退回' }, '退回候选需求')
+        done?.()
+      }),
     ),
   )
 }
@@ -1303,7 +1868,7 @@ async function adopt(row, edited, names) {
   const order = 'm' + Date.now().toString(36) + 'a'
   const body = '# ' + edited.标题 + '\n' + edited.正文 + (edited.验收条件 ? '\n### 验收条件\n' + edited.验收条件.split('\n').filter((one) => one.trim()).map((one) => '- ' + one.replace(/^[-*]\s*/, '')).join('\n') : '') + (row.待决问题 ? '\n### 待决问题\n' + row.待决问题 : '')
   const doc = needDoc({ need, title: edited.标题, body, order, sources: ids.map((id) => [names.get(id).note ? id : 'inbox-data', names.get(id).label]) })
-  const page = needPage({ need, title: edited.标题, order, panel: { def_ref, bindings: { ...bindings, doc: { entity_id: 'doc-' + need } }, on } })
+  const page = needPage({ need, title: edited.标题, order, panel: { def_ref, bindings: { ...bindings, doc: { entity_id: 'doc-' + need } }, on: directoryHandlers(on, 'req-' + need) } })
   const issues = ids.filter((id) => names.get(id).issue)
   await commit(
     [
@@ -1338,9 +1903,25 @@ async function threads(need, notes) {
 async function paintPlan() {
   const [plan, items] = await Promise.all([rows('plan'), rows('items')])
   const needs = items.filter((item) => item.类型 === '需求' && item.关闭 !== true)
+  const ready = plan.filter((row) => {
+    if (!isDone(row) || !row.基线 || !row.项目基线) return false
+    try {
+      const project = projectFrom(row)
+      return project?.task && !project.reclaimed
+    } catch { return false }
+  })
   const loose = plan.filter((row) => !row.需求 || !items.some((item) => item._id === row.需求))
   return [
     h('p', { class: 'quiet' }, '所有需求的 TODO 都在这里。执行从各自的需求画布开始。'),
+    ready.length ? h('section', { class: 'box' },
+      h('h3', {}, '待回收目录'),
+      h('ul', { class: 'list' }, ready.map((row) => h('li', {},
+        h('strong', { class: 'text' }, row.任务),
+        h('p', { class: 'quiet text mono' }, row.任务目录),
+        row.未提交 ? badge('未提交 ' + row.未提交) : null,
+        lifecycleActions(row),
+      ))),
+    ) : null,
     loose.length
       ? h(
           'div',
@@ -1400,7 +1981,7 @@ async function refresh() {
     const state = await settings()
     if (mine !== version) return
     if (showSetup(state)) return
-    return paintBoard(state.config)
+    return paintBoard(state.config, mine)
   }
   const content = await paint()
   if (mine !== version || el('panel').contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return
@@ -1416,20 +1997,23 @@ el('bar').append(
   h('button', { id: 'sync', type: 'button', onclick: () => launch('sync') }, '同步 Issue'),
   canConfigure ? act('设置自动化', async () => {
     const state = await settings()
-    if (state.config) return automation(state.config)
+    if (state.config) return automation(state.config, matchingPreview(state.config, state.policy[0]) || state.config.project)
     if (state.repos.some((row) => !row.样例)) return go('settings')
     await aiws.userState.set('manual', false)
     manual = false
     await refresh()
   }) : '',
+  h('button', { id: 'prepare-project', type: 'button', hidden: true, title: '工作区配置 → 项目与版本目录', onclick: () => go('settings') }, '准备开发目录'),
   h('span', { class: 'grow' }),
   ...[['intents', '候选需求'], ['branch', '开发计划'], ['release', '发布准备'], ['records', '交付记录'], ['backlog', '未规划'], ['settings', '工作区配置']].map(([page, label]) => h('button', { type: 'button', class: 'link', onclick: () => go(page) }, label)),
+  h('div', { id: 'sync-status', class: 'row', role: 'status', 'aria-label': 'Issue 同步进度', hidden: true }),
 )
 el('scan').append(icon('scan'), '扫描 PR')
 el('scan').onclick = guard(() => launch('scan-pr'))
 for (const box of document.querySelectorAll('.stack')) box.addEventListener('scroll', wires)
 addEventListener('resize', () => (paint ? fit() : wires()))
 for (const name of aiws.inputs()) aiws.watch(name, again)
+if (PAGE === 'main') aiws.watch('$notes', again)
 aiws.watch('templates', () => keepPrompts().catch(() => {}))
 keepPrompts().catch(() => {})
 async function startWorkbench() {

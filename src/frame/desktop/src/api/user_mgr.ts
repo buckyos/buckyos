@@ -310,7 +310,10 @@ export interface AgentRuntimeInfo {
 
 /** One runtime of the owner's directory as one Agent sees it (`agent.runtime_directory`). */
 export interface AgentRuntimeOffer extends AgentRuntimeInfo {
-  aiws_setup?: { profile_id: string; account: string; isolated: boolean; repos: string[]; manage: boolean }[]
+  aiws_setup?: {
+    profile_id: string; kind?: 'github' | 'coding'; account: string; isolated: boolean; repos: string[]; manage: boolean
+    workdir_root?: string; legacy?: boolean; needs_registration?: boolean
+  }[]
   aiws_profiles?: { profile_id: string; isolated: boolean; repos: string[]; workdir_roots: string[] }[]
   assigned: boolean
   enabled: boolean
@@ -1089,7 +1092,8 @@ export const setNodeOwnerAgents = async (input: {
 
 export const setNodeAiwsJob = (input: {
   agent_id: string; node_id: string; node_did: string; runtime_id: string; workspace_id: string
-  profile_id: string; account: string; repos: string[]; isolated: boolean; enabled: boolean
+  profile_id: string; kind: 'github' | 'coding'; account: string; repos: string[]; isolated: boolean; enabled: boolean
+  previous_repos?: string[]; expected_root?: string
 }) => callControlPanel<{ enabled: boolean }>('node.aiws_job_set', input)
 
 export interface ExecutorDevice {
@@ -1097,7 +1101,7 @@ export interface ExecutorDevice {
   name: string
   enabled: boolean
   expires_at_ms: number | null
-  profiles?: Record<string, { ops?: string[]; env?: Record<string, string> }>
+  profiles?: Record<string, { ops?: string[]; env?: Record<string, string>; workdir_roots?: string[] }>
 }
 
 export interface ExecutorDeviceRow {
