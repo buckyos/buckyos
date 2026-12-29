@@ -19,7 +19,7 @@ async function refresh() {
     const state = await settings()
     if (mine !== version) return
     if (showSetup(state)) return
-    return paintBoard(state.config)
+    return paintBoard(state.config, mine)
   }
   const content = await paint()
   if (mine !== version || el('panel').contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return
@@ -35,7 +35,7 @@ el('bar').append(
   h('button', { id: 'sync', type: 'button', onclick: () => launch('sync') }, '同步 Issue'),
   canConfigure ? act('设置自动化', async () => {
     const state = await settings()
-    if (state.config) return automation(state.config)
+    if (state.config) return automation(state.config, matchingPreview(state.config, state.policy[0]) || state.config.project)
     if (state.repos.some((row) => !row.样例)) return go('settings')
     await aiws.userState.set('manual', false)
     manual = false
@@ -49,6 +49,7 @@ el('scan').onclick = guard(() => launch('scan-pr'))
 for (const box of document.querySelectorAll('.stack')) box.addEventListener('scroll', wires)
 addEventListener('resize', () => (paint ? fit() : wires()))
 for (const name of aiws.inputs()) aiws.watch(name, again)
+if (PAGE === 'main') aiws.watch('$notes', again)
 aiws.watch('templates', () => keepPrompts().catch(() => {}))
 keepPrompts().catch(() => {})
 async function startWorkbench() {

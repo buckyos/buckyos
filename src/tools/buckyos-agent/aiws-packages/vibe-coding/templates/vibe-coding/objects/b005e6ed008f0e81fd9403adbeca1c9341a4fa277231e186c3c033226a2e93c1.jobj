@@ -1,0 +1,1 @@
+{"content":{"doc":{"content":[{"attrs":{"block_id":"p1","level":2},"content":[{"text":"开发机上的 Agent","type":"text"}],"type":"heading"},{"attrs":{"block_id":"p2"},"content":[{"text":"先核对产品主仓的准备入口，再同步版本。只读分析和开发分别授权。","type":"text"}],"type":"paragraph"}],"type":"doc"},"editor_schema":"buckyos.richtext.basic.v1"},"schema_version":1,"ws_type":"buckyos.richtext"}

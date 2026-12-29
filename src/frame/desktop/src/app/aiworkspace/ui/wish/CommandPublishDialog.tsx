@@ -53,7 +53,7 @@ function PublishForm({ wishId, macro, data }: { wishId: string; macro: Delegated
         <div className="aiws-wd-section">
           {agents.length > 0 && <span>{t('aiworkspace.devicerun.byAgent', { agent: agents.join(', ') })}</span>}
           {agents.length > 1 && <span className="aiws-warning">{t('aiworkspace.devicerun.sameAgent')}</span>}
-          <Commands commands={commands} missing={missing} />
+          <Commands commands={commands} missing={missing} agent={agents.length === 1 ? agent : undefined} />
           <div><button type="button" data-testid="aiws-open-grants" onClick={() => openGrants(store, true)}>{t('aiworkspace.devicerun.settings')}</button></div>
         </div>
       ) : <AgentSelect agents={data.agents} value={choice} change={setChoice} />}

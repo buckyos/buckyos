@@ -875,7 +875,7 @@ impl OpsManager {
                     return Self::failed(err(ExecutorErrorCode::Capability, "installed AIWS provider changed"), ExecutorOpState::Failed);
                 }
                 let mut profile = op.profile.clone();
-                profile.env.retain(|k, _| matches!(k.as_str(), "PATH" | "AIWS_ISOLATED" | "AIWS_REPOS" | "AIWS_WORKSPACES"));
+                profile.env.retain(|k, _| matches!(k.as_str(), "PATH" | "AIWS_ISOLATED" | "AIWS_JOB_KIND" | "AIWS_REPOS" | "AIWS_WORKSPACES"));
                 let mut env = self.base_env(&profile, &BTreeMap::new());
                 env.insert("DENO_NO_UPDATE_CHECK".into(), "1".into());
                 (
@@ -1083,7 +1083,7 @@ impl OpsManager {
         let managed = managed_aiws_profile(&op.identity.profile_id, &op.profile).is_some();
         let aiws_artifacts = match (&record.spec, roots.first()) {
             (ExecutorOpSpec::Mkdir { path }, Some(root)) if op.profile.ops.contains(&buckyos_api::ExecutorOp::AiwsJob) => {
-                let artifacts = Path::new(root).join(".buckyos-aiws/artifacts");
+                let artifacts = Path::new(root).join(".buckyos-aiws").join("artifacts");
                 if managed { artifacts.as_os_str() == std::ffi::OsStr::new(path) } else { artifacts == Path::new(path) }
             }
             _ => false,

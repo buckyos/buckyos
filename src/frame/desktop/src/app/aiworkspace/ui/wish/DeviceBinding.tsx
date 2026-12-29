@@ -9,7 +9,7 @@ import type { Json } from '../../api/types'
 import { onWorkspaceHost, zoneOrigin } from '../../links'
 import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { type DeviceChoice, deviceKey, deviceOptions } from './commandGrants'
+import { type DeviceChoice, deviceKey, deviceOptions, missingRepositories, selectedDevice } from './commandGrants'
 import { useDeviceDirectory } from './deviceDirectory'
 
 type Binding = Record<string, Json>
@@ -18,7 +18,7 @@ const entries = (text: string) => text.split('\n').map((s) => s.trim()).filter(B
 const platforms: Record<string, string> = { linux: 'Linux', macos: 'macOS', windows: 'Windows' }
 const validRepo = (repo: string) => /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_][a-z0-9._-]{0,99}$/i.test(repo) && !repo.includes('..') && !repo.endsWith('.')
 
-export function DeviceScope({ binding, change, fixed }: Pick<Props, 'binding' | 'change'> & { fixed?: string }) {
+export function DeviceScope({ binding, change, managed }: Pick<Props, 'binding' | 'change'> & { managed?: boolean }) {
   const { t } = useAiwsText()
   const [draft, setDraft] = useState('')
   const repos = Array.isArray(binding.repos) ? binding.repos.map(String) : []
@@ -26,12 +26,12 @@ export function DeviceScope({ binding, change, fixed }: Pick<Props, 'binding' | 
   const invalid = /^(root|administrator|system)$/i.test(account.trim())
   return (
     <div className="aiws-dr-fields">
-      <label className="aiws-dr-param">
+      {!managed && <label className="aiws-dr-param">
         <span>{t('aiworkspace.devicerun.binding.account')} *</span>
-        <input required data-field="account" readOnly={!!fixed && account === fixed} maxLength={256} pattern="\S(.*\S)?" value={account}
+        <input required data-field="account" maxLength={256} pattern="\S(.*\S)?" value={account}
           ref={(el) => { el?.setCustomValidity(invalid ? t('aiworkspace.devicerun.binding.privileged') : '') }}
           onChange={(e) => change({ ...binding, account: e.target.value })} />
-      </label>
+      </label>}
       <label className="aiws-dr-param">
         <span>{t('aiworkspace.devicerun.binding.repos')} *</span>
         <textarea required data-field="repos" rows={Math.min(3, Math.max(1, repos.length))}
@@ -43,6 +43,15 @@ export function DeviceScope({ binding, change, fixed }: Pick<Props, 'binding' | 
   )
 }
 
+export function DeviceRoot({ device }: { device?: Pick<DeviceChoice, 'workdir_root' | 'legacy'> }) {
+  const { t } = useAiwsText()
+  if (!device?.workdir_root) return null
+  return <div className="aiws-dr-value" data-testid="aiws-device-root">
+    {t(device.legacy ? 'aiworkspace.devicerun.binding.legacyRoot' : 'aiworkspace.devicerun.binding.workdirRoot')}{' '}
+    <code>{device.workdir_root}</code>
+  </div>
+}
+
 function NodeAccess({ device, binding, refresh }: {
   device: DeviceChoice; binding: Binding; refresh: () => Promise<unknown>
 }) {
@@ -52,20 +61,27 @@ function NodeAccess({ device, binding, refresh }: {
   const [failed, setFailed] = useState(false)
   const { setup, account, isolated, fields, missingGrant } = device
   if (!setup || !account || !fields.node_did) return null
-  const repos = device.repos ?? (Array.isArray(binding.repos) ? binding.repos.map(String) : [])
-  const valid = repos.length > 0 && repos.length <= 50 && repos.every(validRepo)
-  const mismatch = binding.account !== account
-  const update = async () => {
+  const requested = Array.isArray(binding.repos) ? binding.repos.map(String) : []
+  const repos = device.repos ?? requested
+  const additions = missingRepositories(requested, repos)
+  const proposed = [...repos, ...additions]
+  const valid = proposed.length > 0 && proposed.length <= 50 && proposed.every(validRepo)
+  const mismatch = binding.account !== account || binding.isolated !== isolated
+  const review = !!(missingGrant || additions.length || setup.needs_registration)
+  const update = async (action: 'grant' | 'extend' | 'register' | 'revoke') => {
     if (!fields.node_did || busy) return
+    const enabled = action !== 'revoke'
     setBusy(true)
     setFailed(false)
     try {
       const { data, error } = await setNodeAiwsJob({
         agent_id: setup.agent_id, node_id: setup.node_id, node_did: fields.node_did,
         runtime_id: fields.runtime_id, profile_id: fields.profile_id, workspace_id: workspaceId,
-        account, repos, isolated: !!isolated, enabled: !!missingGrant,
+        kind: setup.kind, account, repos: action === 'extend' ? proposed : repos, isolated: !!isolated, enabled,
+        ...(device.workdir_root && { expected_root: device.workdir_root }),
+        ...((action === 'extend' || action === 'register') && { previous_repos: repos }),
       })
-      if (error || data?.enabled !== !!missingGrant) throw new Error()
+      if (error || data?.enabled !== enabled) throw new Error()
       await refresh()
     } catch {
       setFailed(true)
@@ -74,16 +90,24 @@ function NodeAccess({ device, binding, refresh }: {
     }
   }
   return <>
-    {mismatch && <span className="aiws-warning">{t('aiworkspace.devicerun.binding.nodeAccount', { account })}</span>}
+    {mismatch && <span className="aiws-warning">{t('aiworkspace.devicerun.binding.nodeChanged')}</span>}
     {!missingGrant && <div className="aiws-muted">{t('aiworkspace.devicerun.binding.nodeSaved')}</div>}
-    {setup.manage && <details open={missingGrant} key={String(missingGrant)} className={missingGrant ? 'aiws-warning' : ''} data-testid="aiws-node-access">
+    {setup.manage && <details open={review} key={String(review)} className={review ? 'aiws-warning' : ''} data-testid="aiws-node-access">
       <summary>{t('aiworkspace.devicerun.binding.nodeReview')}</summary>
       <div>{t('aiworkspace.devicerun.binding.nodeScope', {
-        agent: setup.agent_id, node: setup.node_id, account, workspace: workspaceId, repos: repos.join(', '),
+        agent: setup.agent_id, node: setup.node_id, workspace: workspaceId, repos: repos.join(', '),
       })}</div>
-      {missingGrant && <div>{t('aiworkspace.devicerun.binding.nodeHintGrant')}</div>}
-      <button type="button" className={missingGrant ? 'is-primary' : ''} disabled={busy || (missingGrant && (!valid || mismatch || (isolated && binding.isolated !== true)))}
-        onClick={() => void update()}>{t(missingGrant ? 'aiworkspace.devicerun.binding.nodeAllow' : 'aiworkspace.devicerun.binding.nodeRevoke')}</button>
+      {(missingGrant || !!additions.length) && <div>{t('aiworkspace.devicerun.binding.nodeHintGrant')}</div>}
+      {setup.needs_registration && <div>
+        <button type="button" disabled={busy || mismatch} data-testid="aiws-node-register"
+          onClick={() => void update('register')}>{t('aiworkspace.devicerun.binding.registerRoot')}</button>
+      </div>}
+      {additions.length > 0 && <div>
+        <button type="button" className="is-primary" disabled={busy || !valid || mismatch} data-testid="aiws-node-extend"
+          onClick={() => void update('extend')}>{t('aiworkspace.devicerun.binding.extendNode', { repos: additions.join(', ') })}</button>
+      </div>}
+      <button type="button" className={missingGrant ? 'is-primary' : ''} disabled={busy || (missingGrant && (!valid || mismatch))}
+        onClick={() => void update(missingGrant ? 'grant' : 'revoke')}>{t(missingGrant ? 'aiworkspace.devicerun.binding.nodeAllow' : 'aiworkspace.devicerun.binding.nodeRevoke')}</button>
       {failed && <span role="alert">{t('aiworkspace.devicerun.binding.nodeFailure')}</span>}
       {failed && <button type="button" className="aiws-link" disabled={busy} onClick={() => void refresh()}>{t('aiworkspace.common.refresh')}</button>}
     </details>}
@@ -111,14 +135,12 @@ export function DeviceBinding({ kind, binding, change, directory, shared }: Prop
   const target = 'node_did' in binding ? 'node_did' : 'executor_id'
   const repos = Array.isArray(binding.repos) ? binding.repos.map(String) : []
   const { options, matching } = deviceOptions(directory.data?.choices ?? [], coding, repos)
-  const current = options.find(({ fields }) => fields.runtime_id === binding.runtime_id && !!fields[target] && fields[target] === binding[target] &&
-    (!fields.profile_id || fields.profile_id === binding.profile_id))
+  const current = selectedDevice(options, binding)
   const allowed = current?.repos
   const outside = allowed && repos.some((repo) => !allowed.includes(repo.toLowerCase()))
-  const missing = current?.needsIsolation ? t('aiworkspace.devicerun.binding.nodeIsolation', { node: current.fields.name })
-    : current?.setup && current.missingGrant ? t('aiworkspace.devicerun.binding.nodeReview')
+  const missing = current?.setup && current.missingGrant ? t('aiworkspace.devicerun.binding.nodeReview')
     : current?.missingGrant ? t('aiworkspace.devicerun.binding.nodeMissing', { workspace: workspaceId }) : ''
-  const mismatch = current?.setup && current.account !== binding.account ? t('aiworkspace.devicerun.binding.nodeAccount', { account: current.account ?? '' }) : ''
+  const mismatch = current?.setup && (current.account !== binding.account || current.isolated !== binding.isolated) ? t('aiworkspace.devicerun.binding.nodeChanged') : ''
   const desktop = onWorkspaceHost() && current?.fields.node_did && missing && workspaceAppId(workspaceId)
   const manual = !current && binding.runtime_id !== undefined
   const scope = { account: binding.account ?? '', repos }
@@ -152,14 +174,14 @@ export function DeviceBinding({ kind, binding, change, directory, shared }: Prop
               const selected = options.find((d) => deviceKey(d) === e.target.value)
               if (!selected) return reset(manualFields(!coding || !!current?.fields.node_did))
               const useHint = selected.setup || (!shared || shared.override) && (!scope.account || scope.account === current?.account)
-              reset({ ...selected.fields, account: (useHint && selected.account) || scope.account })
+              reset({ ...selected.fields, account: (useHint && selected.account) || scope.account, isolated: !!selected.setup && !!selected.isolated })
             }}>
             <option disabled value="">{t(directory.isLoading ? 'aiworkspace.devicerun.preparing' : 'aiworkspace.devicerun.choose')}</option>
             {options.map((device) => {
               const { fields } = device
               const { runtime_id, name, os } = fields
               const duplicate = options.some((other) => other.fields !== fields && other.fields.name === name)
-              const label = [name, os && name.toLowerCase() !== os && platforms[os], duplicate && (device.setup ? device.account : runtime_id)].filter(Boolean).join(' · ')
+              const label = [name, os && name.toLowerCase() !== os && platforms[os], duplicate && (device.setup ? fields.profile_id : runtime_id)].filter(Boolean).join(' · ')
               return <option key={deviceKey(device)} value={deviceKey(device)}>{label}</option>
             })}
             <option value="manual">{t('aiworkspace.devicerun.binding.manual')}</option>
@@ -170,21 +192,22 @@ export function DeviceBinding({ kind, binding, change, directory, shared }: Prop
           <div className="aiws-dr-value">{[binding.runtime_id, binding[target], binding.profile_id].filter(Boolean).join(' · ')}</div>
         </details>}
       </div>
+      <DeviceRoot device={current} />
       {!manual && !current?.setup && !directory.isLoading && (!options.length || missing) && <div className={missing ? 'aiws-warning' : 'aiws-muted'}>
         {missing || t('aiworkspace.devicerun.binding.noDevice', { workspace: workspaceId })}{' '}
-        {desktop && !current?.needsIsolation && <a href={systemOpenAppUrl(zoneOrigin(), { app: desktop })} target="_blank" rel="noopener">
+        {desktop && <a href={systemOpenAppUrl(zoneOrigin(), { app: desktop })} target="_blank" rel="noopener">
           {t('aiworkspace.devicerun.binding.nodeDesktop')}
         </a>}{' '}
         {!missing && <button type="button" className="aiws-link" onClick={openRuntimes}>{desktopText('settings.nav.agentRuntimes')}</button>}{' '}
         <button type="button" className="aiws-link" disabled={directory.isValidating} onClick={() => void directory.mutate()}>{t('aiworkspace.common.refresh')}</button>
       </div>}
-      {(outside || (!manual && options.length > 0 && !matching.length)) && <span className="aiws-warning">{t('aiworkspace.devicerun.binding.outside')}</span>}
+      {(outside || (!manual && options.length > 0 && !matching.length)) && <span className="aiws-warning">{t('aiworkspace.devicerun.binding.outside')} {allowed && missingRepositories(repos, allowed).join(', ')}</span>}
       {!manual && !current && matching.length > 1 && <div className="aiws-muted">{t('aiworkspace.devicerun.binding.conflict')}</div>}
-      {shared && !current?.needsIsolation && <label className="aiws-dr-check">
+      {shared && <label className="aiws-dr-check">
         <input type="checkbox" data-field="override" checked={shared.override} onChange={(e) => shared.toggle(e.target.checked)} />
         {t('aiworkspace.devicerun.binding.override')}
       </label>}
-      {(!shared || shared.override) && !current?.needsIsolation && <DeviceScope fixed={current?.setup ? current.account : undefined} binding={binding} change={(value) => change({ ...value, isolated: false })} />}
+      {(!shared || shared.override) && <DeviceScope managed={!!current?.setup} binding={binding} change={(value) => change({ ...value, isolated: !!current?.setup && !!current.isolated })} />}
       {manual && <>
         <div className="aiws-muted">{t('aiworkspace.devicerun.binding.manualHint', { workspace: workspaceId })}</div>
         <div className="aiws-dr-fields">
@@ -220,12 +243,15 @@ export function DeviceBinding({ kind, binding, change, directory, shared }: Prop
       </>}
       {current && !current.fields.profile_id && field('profile_id', t('aiworkspace.devicerun.binding.profile_id'))}
       {current?.fields.node_did && !missing && current.isolated === undefined && <div className="aiws-muted">{t('aiworkspace.devicerun.binding.nodeHint', { workspace: workspaceId })}</div>}
-      {(!missing || current?.setup) && (coding ? (
+      {current?.setup ? (
+        coding ? !current.isolated && <span className="aiws-warning">{t('aiworkspace.devicerun.binding.nodeShared')}</span>
+          : <div className="aiws-muted">{t('aiworkspace.devicerun.binding.nodeGithub')}</div>
+      ) : !missing && (coding ? (
         <label className="aiws-dr-check">
           <input type="checkbox" required data-field="isolated" checked={binding.isolated === true} onChange={(e) => change({ ...binding, isolated: e.target.checked })} />
-          {current?.setup ? t('aiworkspace.devicerun.binding.nodeIsolated', { account: current.account! }) : t('aiworkspace.devicerun.binding.isolated')}
+          {t('aiworkspace.devicerun.binding.isolated')}
         </label>
-      ) : <div className="aiws-muted">{current?.setup ? t('aiworkspace.devicerun.binding.nodeGithub', { account: current.account! }) : t('aiworkspace.devicerun.binding.github')}</div>)}
+      ) : <div className="aiws-muted">{t('aiworkspace.devicerun.binding.github')}</div>)}
       {current?.setup && <NodeAccess key={deviceKey(current)} device={current} binding={binding} refresh={() => directory.mutate()} />}
     </>
   )

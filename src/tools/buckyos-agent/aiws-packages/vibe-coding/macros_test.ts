@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { Bench, type Row } from "./macros_testkit.ts";
+import { Bench, type Row, sh } from "./macros_testkit.ts";
 import { assets, macroOps, macros } from "./src/macros.mjs";
+import { legacyTask } from "./src/legacy.mjs";
 import { workspace } from "./src/seed.mjs";
 import {
   answerOf,
@@ -306,8 +307,9 @@ Deno.test("A revision and a plan wait for a person and leave the branches alone"
   }
 });
 
-Deno.test("One requirement goes through two repositories to one Issue and two pull requests, once", async () => {
+Deno.test("GitHub and development on one node take a requirement through two repositories to one Issue and two pull requests, once", async () => {
   const b = await bench();
+  b.devices.github.node = b.devices.dev.node = "did:web:ood1.example";
   try {
     const item = requirement(b);
     b.tables.plan = [todo("t1", "a", "app", "feat/log"), todo("t2", "b", "sdk", "feat/log", { 开发环境: "Windows" })];
@@ -414,7 +416,10 @@ Deno.test("Two branches of one repository conflict in the lab, or become two dra
     assert.match(b.tables.verify[0].报告, /app\.txt/);
     assert.equal(item.阶段, "开发中");
     b.tables.plan[1].状态 = "进行中";
+    await assert.rejects(step(b, "t2", {}), /任务目录已被占用/);
+    b.tables.repos[1].样例 = false;
     const undo = await step(b, "t2", { "app.txt": "ok\n", "b.txt": "b\n" });
+    b.tables.repos[1].样例 = true;
     undo.状态 = "已完成";
     await b.run("verify", { need: "need1" });
     assert.deepEqual([b.tables.verify[1].结论, b.tables.verify[1].最终组合], ["失败", true]);
@@ -496,7 +501,6 @@ Deno.test("Pull requests from GitHub get one card each and a new round per commi
   try {
     const seed = b.dir + "/seed/" + SDK;
     await b.repo("acme/other", "main", { "a.txt": "a" });
-    const { sh } = await import("./macros_testkit.ts");
     const push = async (text: string) => {
       await Deno.writeTextFile(seed + "/app.txt", text);
       await sh(seed, "git", "-c", "user.name=S", "-c", "user.email=s@x", "commit", "--quiet", "-am", "change");
@@ -563,7 +567,6 @@ Deno.test("A release is blocked until every platform has a verified candidate", 
       await Deno.writeTextFile(dir + "/app.bin", "bin");
       await Deno.writeTextFile(dir + "/VERSION", "1.0.0\n");
       await Deno.writeTextFile(dir + "/release-test.sh", test);
-      const { sh } = await import("./macros_testkit.ts");
       await Deno.writeTextFile(dir + "/SHA256SUMS", await sh(dir, "sha256sum", "app.bin", "VERSION", "release-test.sh") + "\n");
       await b.github((s: Row) =>
         s.repos[APP].runs[build] = {
@@ -611,9 +614,9 @@ function acceptance(b: Bench) {
   return deliveryList(plan, result.bases);
 }
 
-Deno.test("All fifteen macros ask only for controlled operations and separate external writes", () => {
+Deno.test("All workbench macros ask only for controlled operations and separate external writes", () => {
   const keys = Object.keys(macros) as (keyof typeof macros)[];
-  assert.equal(keys.length, 15);
+  assert.equal(keys.length, 17);
   for (const key of keys) {
     const { program } = macroOps(key, "macros-content", "a").payload;
     const source = atob(assets.find((a) => a.placeholder === program.source)!.base64);
@@ -669,7 +672,6 @@ Deno.test("A moved target, a later failure or a stale verification run blocks ev
     b.tables.repos[1]["GitHub URL"] = "https://github.com/acme/workbenchsdk";
     await assert.rejects(run(), /重新运行 DV/);
     b.tables.repos[1]["GitHub URL"] = "https://github.com/" + SDK;
-    const { sh } = await import("./macros_testkit.ts");
     const seed = b.dir + "/seed/" + SDK;
     await sh(seed, "git", "-c", "user.name=S", "-c", "user.email=s@x", "commit", "--allow-empty", "-m", "base advanced");
     await sh(seed, "git", "push", b.dir + "/github/origin/" + SDK + ".git", "HEAD:refs/heads/dev");
@@ -707,6 +709,9 @@ Deno.test("Device rejection launches no tools and replay returns the first recei
       assert.ok(!response.ok);
       assert.match(response.error.message, /授权|无效|拒绝/);
     }
+    b.devices.dev.node = "did:web:ood1.example";
+    const wrongRole = await b.job("dev", job);
+    assert.equal(wrongRole.ok, false);
     const ghLog = b.dir + "/github/gh.log";
     await assert.rejects(Deno.stat(ghLog), Deno.errors.NotFound);
     const reply = await b.job("github", job);
@@ -812,4 +817,64 @@ Deno.test({
       await b.close();
     }
   },
+});
+
+Deno.test("A named task uses one trusted script, real sibling Git worktrees and the approved branch", async () => {
+  const b = await bench();
+  try {
+    requirement(b);
+    const hooks = b.dir + "/.buckyos-aiws/hooks/worktrees";
+    await Deno.mkdir(hooks, { recursive: true, mode: 0o700 });
+    const hook = hooks + "/buckyos.sh";
+    const script = await Deno.readTextFile(new URL("../../../../../test/aiws_vibe_coding/hooks/worktrees/buckyos.sh", import.meta.url));
+    b.tables.policy[0].工作树脚本 = "buckyos";
+    const plan = { need: "need1", task: "plan-wslc", prompt: "拆分" };
+    await assert.rejects(b.run("develop", { ...plan, task: "../bad" }), /任务英文名/);
+    await assert.rejects(b.run("develop", plan), /没有安装工作树脚本/);
+    await Deno.writeTextFile(hook, "exit 2\n", { mode: 0o600 });
+    await assert.rejects(b.run("develop", plan), /工作树脚本执行失败/);
+    assert.equal((await b.prompts()).length, 0);
+    await Deno.writeTextFile(hook, 'printf "%s %s\\n" "$#" "$1" >> "$HOME/tasks"\n' + script);
+    const answer = { plan: [{ title: "导出日志", task: "fix-wslc", repo: "app", branch: "fix/wslc", os: "linux" }] };
+    await b.agent({ answer });
+    await b.run("develop", plan);
+    const first = (await b.prompts())[0];
+    assert.ok(first.cwd.endsWith("/tasks/plan-wslc/app"));
+    assert.ok(first.args.includes("read-only"));
+    assert.ok((await Deno.stat(first.cwd + "/.git")).isFile);
+    assert.equal(await Deno.readTextFile(first.cwd + "/../sdk/version.txt"), "1\n");
+    assert.equal(await sh(first.cwd, "git", "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
+    const [row] = b.tables.plan;
+    assert.equal(row.任务英文名, "fix-wslc");
+    await b.run("start", { need: "need1" });
+    await step(b, row._id, { "pending.txt": "local" }, { status: "needs_input" });
+    const edit = (await b.prompts())[1];
+    assert.ok(edit.cwd.endsWith("/tasks/fix-wslc/app"));
+    assert.ok(edit.args.includes("workspace-write"));
+    assert.equal(await sh(edit.cwd, "git", "branch", "--show-current"), "fix/wslc");
+    assert.equal(await sh(edit.cwd, "git", "rev-parse", "HEAD"), row.基线);
+    const prev = configuration(b.tables.repos, b.tables.policy, true);
+    const legacy = legacyTask(row._id, {
+      repo: row.仓库, branch: row.分支, task_name: row.任务英文名, device: row.设备, base: row.基线,
+    }, prev.repos.map(({ alias, path, base }: Row) => ({ alias, path, base })), "buckyos");
+    row.项目基线 = JSON.stringify(legacy);
+    row.仓库清单 = JSON.stringify(legacy.repos);
+    b.tables.policy[0].工作树脚本 = "new-script";
+    b.tables.policy[0].产品主仓 = "sdk";
+    b.tables.repos[0].目标分支 = "new-base";
+    const changed = configuration(b.tables.repos, b.tables.policy, true);
+    assert.throws(() => readPlan(changed, [{ ...row, 仓库清单: "" }]), /缺少逐仓/);
+    assert.throws(() => readPlan(changed, [{ ...row, 分支: "other" }]), /不符/);
+    assert.equal(readPlan(changed, [row])[0].repo.base, "main");
+    await step(b, row._id, { "app.txt": "ok next\n" });
+    assert.equal(JSON.parse(row.仓库清单)[0].head, row.提交);
+    assert.equal(row.任务目录, edit.cwd);
+    assert.equal(await Deno.readTextFile(edit.cwd + "/pending.txt"), "local");
+    assert.equal(await Deno.readTextFile(b.dir + "/tasks"), "1 plan-wslc\n1 fix-wslc\n");
+    assert.equal(await Deno.readTextFile(first.cwd + "/app.txt"), "ok\n");
+    assert.equal((await b.prompts())[2].cwd, edit.cwd);
+    assert.equal(row.执行状态, "待确认");
+  } finally {
+    await b.close();
+  }
 });

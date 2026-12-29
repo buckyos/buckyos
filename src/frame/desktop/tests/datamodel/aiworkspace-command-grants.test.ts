@@ -1,6 +1,6 @@
 import { deepEqual, equal } from 'node:assert/strict'
 import type { CommandDefinition, CommandGrant, DelegatedMacro, MacroCommand, WorkspaceCommands } from '../../src/app/aiworkspace/api/types.ts'
-import { accountHint, commandKey, conflictingNodeGrants, deviceKey, deviceOptions, grantRows, newGrant, nodeProfileId, publication, type DeviceChoice } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
+import { accountHint, commandKey, conflictingNodeGrants, deviceKey, deviceOptions, grantRows, missingRepositories, newGrant, nodeProfileId, publication, type DeviceChoice } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
 
 const read = { id: 'bucket.ls', version: 1, resource: 'project', max_calls: 2 }
 const task = { id: 'task.get', version: 1, resource: 'project', max_calls: 1 }
@@ -88,23 +88,40 @@ Deno.test('device defaults respect isolation and repository scope, and leave amb
   const missing = { ...host, missingGrant: true }
   equal(deviceOptions([missing], true, ['org/a']).recommended, missing)
   equal(deviceOptions([missing, dev], true, ['org/a']).recommended, dev)
-  const pending = { ...isolated, missingGrant: true, setup: { agent_id: 'worker', node_id: 'ood', manage: true } }
+  const pending: DeviceChoice = { ...isolated, missingGrant: true, setup: { agent_id: 'worker', node_id: 'ood', kind: 'coding', manage: true } }
+  const shared = { ...pending, isolated: false, missingGrant: false }
+  equal(deviceOptions([node, shared], true, ['org/a']).recommended, shared)
+  deepEqual(deviceOptions([node, shared], false, ['org/a']).options, [node])
+  equal(deviceOptions([shared], true, ['org/b']).recommended, undefined)
   equal(deviceOptions([pending, dev], true, ['org/a']).recommended, dev)
   equal(deviceOptions([pending], true, ['org/a']).recommended, pending)
   equal(deviceKey(pending), 'id:host:agent-123')
   equal(deviceKey(host), 'id:host')
 })
 
-Deno.test('GitHub and coding on the same node must use separate accounts and profiles', () => {
+Deno.test('GitHub and coding can share an account on distinct profiles without claiming isolation', () => {
   const catalog = ['coding', 'github'].map((kind) => ({
     ...definition(kind, kind), resource_schema: { type: 'object', properties: { runtime_id: { type: 'string' } } },
   }))
-  const node = { node_did: 'did:dev:ood', account: 'alice', profile_id: 'gh' }
+  const node = { node_did: 'did:dev:ood', account: 'alice', profile_id: 'gh', isolated: false }
   const github = { ...grant, id: 'github', binding: node }
   const conflict = (patch: Partial<typeof node>) =>
     conflictingNodeGrants([github, { ...grant, id: 'coding', binding: { ...node, ...patch } }], catalog)
   equal(conflict({ account: 'builder' }), true)
+  const managed = 'aiws-ws-' + 'a'.repeat(32)
+  equal(conflict({ profile_id: managed }), false)
+  equal(conflict({ profile_id: managed, isolated: true }), true)
   equal(conflict({ profile_id: 'build' }), true)
+  equal(conflict({ profile_id: 'build', isolated: true }), true)
+  equal(conflict({ profile_id: 'build', isolated: true, account: 'builder' }), false)
   equal(conflict({ profile_id: 'build', account: 'builder' }), false)
   equal(conflict({ node_did: 'did:dev:other' }), false)
+})
+
+Deno.test('repository suggestions only add missing dependencies to the explicit scope', () => {
+  const granted = ['team/app', 'team/tools']
+  const asked = ['Team/App', 'Team/SDK', 'team/sdk']
+  deepEqual(missingRepositories(asked, granted), ['Team/SDK'])
+  deepEqual(missingRepositories([], granted), [])
+  deepEqual(granted, ['team/app', 'team/tools'])
 })

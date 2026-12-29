@@ -6,6 +6,19 @@
 
 脚本默认只读，加 `--write` 才会修改测试环境。运行记录和报告保存在本机归档目录。只会写配置里列出的两个测试仓库，遇到 `buckyos`、`buckyos-enterprise`、`fogworks`、`xunleiopen` 直接拒绝。
 
+## 第 7 节的产品目录和多仓验收
+
+0.1.23 另见 [双仓项目测试入口](project-fixture.md)。用新版 WebSDK、桌面、Agent 和 Linux 设备测试同一个 TODO 涉及两个仓库。原来的 K01–K04 和 V01–V09 记录仍按当时的版本解释。
+
+在 BuckyOS 仓库根目录可以运行以下本地回归。工作台测试用真实 Git、测试替身和隔离目录。升级用例要先准备两个版本的 PIKG，启动本机 AIWS 和 NFS。需要保留真机的运行记录、实际提交和 GitHub 链接，才能勾选第 7 节验收。
+
+```sh
+P=src/tools/buckyos-agent/aiws-packages/vibe-coding
+deno test -A "$P/macros_test.ts" "$P/project_test.ts" test/aiws_vibe_coding/{prepare_test,project_fixture_test}.ts
+node "$P/verify-upgrade.mjs" /path/to/vibe-coding-0.1.22.pikg /path/to/vibe-coding-0.1.23.pikg
+(cd ../buckyos-websdk/cli && deno test -A tests/aiws*_test.ts)
+```
+
 ## 要准备什么
 
 | 项目 | 要求 |

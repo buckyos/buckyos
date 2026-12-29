@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agent_tool::runtime::files::{RuntimeFiles, WholeWriteMode, WriteChunk};
+use agent_tool::runtime::files::{FileStat, PathType, RuntimeFiles, WholeWriteMode, WriteChunk};
 use agent_tool::runtime::node::RemoteNodeTarget;
 use agent_tool::runtime::RuntimeConfig;
 use async_trait::async_trait;
@@ -29,6 +29,7 @@ const POLL: Duration = Duration::from_secs(5);
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
 const LOG_MAX: usize = 64 * 1024;
 const COPY_MAX: u64 = 256 * 1024 * 1024;
+const GIT_BUNDLE_MAX: u64 = 1024 * 1024 * 1024;
 const CALL_MAX: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,13 +255,14 @@ fn bound_device_config(
         return Err(denied());
     }
     let command = grant["id"].as_str().and_then(|id| id.split_once('.')).map(|(kind, _)| kind);
-    let isolated = match (grant["contract"]["resource_kind"].as_str(), command) {
+    let coding = match (grant["contract"]["resource_kind"].as_str(), command) {
         (Some("coding"), Some("coding")) => true,
         (Some("github"), Some("github")) => false,
         _ => return Err(denied()),
     };
-    let profile = buckyos_api::aiws_node_profile_id(did, agent_did, ws, isolated);
-    if binding["isolated"] != isolated || binding["profile_id"] != profile {
+    let profile = buckyos_api::aiws_node_profile_id(did, agent_did, ws, coding);
+    let isolated = binding["isolated"].as_bool().ok_or_else(denied)?;
+    if (isolated && !coding) || binding["profile_id"] != profile {
         return Err(denied());
     }
     node.profile_id = Some(profile);
@@ -645,8 +647,9 @@ impl MacroRun {
         if let Some(e) = result["error"].as_object() {
             return Ok(json!({ "error": e.get("detail"), "code": e.get("code") }));
         }
-        if let Some(hash) = result["result"]["artifact"]["sha256"].as_str() {
-            self.artifacts.lock().unwrap().insert((g["id"].as_str().unwrap_or("").into(), hash.into()), alias.into());
+        let producer = g["id"].as_str().unwrap_or("");
+        for hash in produced_artifacts(producer, &result["result"]) {
+            self.artifacts.lock().unwrap().insert((producer.into(), hash.into()), alias.into());
         }
         Ok(result)
     }
@@ -793,7 +796,7 @@ impl MacroRun {
                 Err(e) => return Ended::Done(provider_failure(&e)),
             };
             for file in plan["imports"].as_array().into_iter().flatten() {
-                if let Err(e) = self.transfer(alias, file, op_id).await {
+                if let Err(e) = self.transfer(&step["grant"], file, op_id).await {
                     // An interrupted import cannot have dispatched this new job.
                     return if matches!(e, Ended::Stopped) { self.unsent() } else { e };
                 }
@@ -1041,14 +1044,16 @@ impl MacroRun {
         }
     }
 
-    async fn transfer(&self, alias: &str, file: &Value, op_id: &str) -> std::result::Result<(), Ended> {
+    async fn transfer(&self, grant: &Value, file: &Value, op_id: &str) -> std::result::Result<(), Ended> {
         let refused = || Ended::Done(thrown("ARTIFACT_DENIED", "a verified artifact of this run is required"));
+        let alias = grant["resource"].as_str().ok_or_else(refused)?;
         let hash = file["sha256"]
             .as_str()
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) && file["id"] == *s)
             .ok_or_else(refused)?;
         let key = (file["producer"].as_str().unwrap_or("").to_string(), hash.to_string());
         let origin = self.artifacts.lock().unwrap().get(&key).cloned().ok_or_else(refused)?;
+        let bundle = is_github_bundle_import(grant, &key.0);
         let source = origin.as_str();
         let src = self.device(source).await.map_err(|_| refused())?;
         let dst = self.device(alias).await.map_err(|_| refused())?;
@@ -1067,8 +1072,15 @@ impl MacroRun {
         let part = format!("{to}.part-{op_id}");
         let (to, from, part) = (to.as_str(), from.as_str(), part.as_str());
         let begin = self.file(source, |d| async move { d.node.stat(from, true).await }).await?;
-        if begin.size > COPY_MAX || begin.hash != Some(format!("sha256:{hash}")) {
+        if !valid_artifact_source(&begin, hash, bundle) {
             return Err(refused());
+        }
+        if bundle {
+            // Only reuse a local copy after verifying the producer and source in this run.
+            let cached = self.file(alias, |d| async move { d.node.stat(to, true).await }).await?;
+            if cached.path == to && cached.path_type == PathType::File && same_artifact(&begin, &cached) {
+                return Ok(());
+            }
         }
         let max = src.node.limits().max_chunk_bytes.min(dst.node.limits().max_chunk_bytes);
         if max == 0 {
@@ -1128,13 +1140,42 @@ impl MacroRun {
             Ok(s) => s,
             Err(e) => return Err(e),
         };
-        if landed.size != begin.size || begin.hash.is_none() || landed.hash != begin.hash {
+        if !same_artifact(&begin, &landed) {
             let _ = self.file(alias, |d| async move { d.node.remove(part).await }).await;
             return Err(refused());
         }
         self.file(alias, |d| async move { d.node.rename(part, to, true).await }).await?;
         Ok(())
     }
+}
+
+fn produced_artifacts<'a>(producer: &str, result: &'a Value) -> impl Iterator<Item = &'a str> {
+    let outputs = match producer {
+        "coding.project" => result["repos"].as_array().map(Vec::as_slice).unwrap_or_default(),
+        _ => std::slice::from_ref(result),
+    };
+    outputs.iter().filter_map(|item| {
+        let artifact = &item["artifact"];
+        let hash = artifact["sha256"].as_str()?;
+        (artifact["id"] == hash && hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit())).then_some(hash)
+    })
+}
+
+fn is_github_bundle_import(grant: &Value, producer: &str) -> bool {
+    producer == "github.bundle"
+        && grant["version"] == 1
+        && grant["contract"]["device"] == true
+        && grant["contract"]["resource_kind"] == "coding"
+        && matches!(grant["id"].as_str(), Some("coding.worktree" | "coding.project" | "coding.develop" | "coding.verify"))
+}
+
+fn valid_artifact_source(source: &FileStat, hash: &str, bundle: bool) -> bool {
+    let limit = if bundle { GIT_BUNDLE_MAX } else { COPY_MAX };
+    source.size <= limit && source.hash == Some(format!("sha256:{hash}"))
+}
+
+fn same_artifact(source: &FileStat, copy: &FileStat) -> bool {
+    copy.size == source.size && source.hash.is_some() && copy.hash == source.hash
 }
 
 enum Reached {
@@ -1205,6 +1246,75 @@ mod tests {
     use super::*;
     use crate::protocol::{builtin_runtimes, PrivateRuntimeInfo};
 
+    #[test]
+    fn collect_project_bundles_by_repository_without_trusting_unrelated_output() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let result = json!({
+            "repos": [
+                {"artifact":{"id": a, "sha256": a}},
+                {"artifact":{"id": b, "sha256": a}},
+                {"dirty": 2},
+                {"artifact":{"id": b, "sha256": b}},
+            ]
+        });
+        assert_eq!(produced_artifacts("coding.project", &result).collect::<Vec<_>>(), [a.as_str(), b.as_str()]);
+        assert!(produced_artifacts("coding.develop", &result).next().is_none());
+        assert_eq!(produced_artifacts("github.bundle", &result["repos"][0]).next(), Some(a.as_str()));
+    }
+
+    #[test]
+    fn only_github_bundles_imported_by_authorized_coding_commands_get_the_larger_limit() {
+        let mut grant = json!({
+            "id":"coding.worktree", "version":1, "resource":"dev",
+            "contract":{"device":true, "resource_kind":"coding"}
+        });
+        for id in ["coding.worktree", "coding.project", "coding.develop", "coding.verify"] {
+            grant["id"] = json!(id);
+            assert!(is_github_bundle_import(&grant, "github.bundle"));
+            assert!(!is_github_bundle_import(&grant, "github.pull"));
+            assert!(!is_github_bundle_import(&grant, "github.candidate"));
+        }
+        for (path, value) in [
+            ("/id", json!("coding.analyze")),
+            ("/id", json!("coding.test")),
+            ("/id", json!("github.accept")),
+            ("/version", json!(2)),
+            ("/contract/resource_kind", json!("github")),
+            ("/contract/device", json!(false)),
+        ] {
+            let mut other = grant.clone();
+            *other.pointer_mut(path).unwrap() = value;
+            assert!(!is_github_bundle_import(&other, "github.bundle"), "{path}");
+        }
+    }
+
+    #[test]
+    fn artifact_limits_and_cached_content_are_checked_before_reuse() {
+        let hash = "a".repeat(64);
+        let mut source = FileStat {
+            path: "/source".into(), path_type: PathType::File,
+            size: 256 * 1024 * 1024, hash: Some(format!("sha256:{hash}")),
+        };
+        assert!(valid_artifact_source(&source, &hash, false));
+        source.size += 1;
+        assert!(!valid_artifact_source(&source, &hash, false));
+        assert!(valid_artifact_source(&source, &hash, true));
+        source.size = 1 << 30;
+        assert!(valid_artifact_source(&source, &hash, true));
+        assert!(!valid_artifact_source(&source, &"b".repeat(64), true));
+        let mut cached = FileStat { path: "/dest".into(), ..source.clone() };
+        assert!(same_artifact(&source, &cached));
+        cached.size -= 1;
+        assert!(!same_artifact(&source, &cached));
+        cached.size = source.size;
+        cached.hash = None;
+        assert!(!same_artifact(&source, &cached));
+        cached.hash = Some(format!("sha256:{}", "b".repeat(64)));
+        assert!(!same_artifact(&source, &cached));
+        source.size += 1;
+        assert!(!valid_artifact_source(&source, &hash, true));
+    }
+
     fn node_grant(id: &str, did: &str, node: &str, isolated: bool) -> Value {
         json!({
             "id": if isolated { "coding.analyze" } else { "github.status" },
@@ -1261,8 +1371,9 @@ mod tests {
         state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
         let record = state.runtimes().lookup("ood").await.unwrap().unwrap();
         let resolve = |r: &RuntimeRecord, grant: &Value| bound_device_config(r, "ood", did, "ws_a", grant);
-        for isolated in [false, true] {
-            let grant = node_grant("ood", did, node, isolated);
+        for (coding, isolated) in [(false, false), (true, true), (true, false)] {
+            let mut grant = node_grant("ood", did, node, coding);
+            grant["binding"]["isolated"] = json!(isolated);
             let selected = resolve(&record, &grant).unwrap().remote_node.unwrap();
             assert_eq!(selected.node_did.as_deref(), Some(node));
             assert_eq!(selected.profile_id.as_deref(), grant["binding"]["profile_id"].as_str());
@@ -1272,10 +1383,10 @@ mod tests {
                 ("/did", json!(other)),
                 ("/id", json!("other.status")),
                 ("/contract/resource_kind", json!("other")),
-                ("/binding/isolated", json!(!isolated)),
+                ("/binding/isolated", if coding { Value::Null } else { json!(true) }),
                 ("/binding/node_did", json!(other)),
                 ("/binding/profile_id", json!("arbitrary")),
-                ("/binding/profile_id", json!(buckyos_api::aiws_node_profile_id(node, did, "ws_a", !isolated))),
+                ("/binding/profile_id", json!(buckyos_api::aiws_node_profile_id(node, did, "ws_a", !coding))),
             ] {
                 let mut invalid = grant.clone();
                 *invalid.pointer_mut(path).unwrap() = value;

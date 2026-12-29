@@ -423,6 +423,12 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 
 工作台控件通过 `aiws.openCommandGrants(repos)` 提供仓库名。Desktop 根据 Agent 的运行环境预选设备、填入可用的设备标识和配置 ID，并让主人核对系统账号和仓库范围。多个新资源可以共用账号和仓库，也可以单独修改。模板中不要写入作者的设备标识、配置 ID 或系统账号。
 
+0.1.23 把产品主仓与主 Issue 仓库分开。工作台只保存产品入口、用户选择和实际回执。主仓的 `.aiws/prepare` 根据版本和任务返回仓库与目录布局，入口约定见 `src/tools/buckyos-agent/aiws-packages/vibe-coding/README.md`。简单单仓项目可省略脚本。
+
+- `macro-project` 先用 `github.bundle` 解析主仓提交，再把当前运行中的产物引用交给 `coding.project`。显式核准脚本后才能预览依赖。缺少授权时将仓库名交给宿主供主人核对。整组同步成功才写入版本记录。
+- 三个分析宏共用版本目录，只读运行。批准时冻结任务 ID、英文名、脚本提交、启动位置和逐仓角色。沿用旧基线需明确确认。`macro-step` 只传结构化清单，逐仓把同一运行的产物交给 `github.accept`。只读依赖按批准提交参加验证，交付只取实际改动的分支。
+- `macro-lifecycle` 负责原设备检查、交接和回收。设备在执行时重新校验授权和目录归属。控件不能指定绝对路径、传递凭据或上传脚本。升级旧工作区还需迁移表字段、已有任务和宏草稿，主人复核授权后重新发布。
+
 ### 给后台宏申请系统命令
 
 后台宏的 v4 声明用 `commands` 列出精确的操作、契约版本、资源别名和每次运行的调用上限。模板只带申请，服务端保存主人的授权和实际绑定。只有工作区数据处理的后台宏可声明 `commands: []`。普通个人宏继续使用 v3。
@@ -499,7 +505,7 @@ pnpm exec playwright test --config=playwright.aiworkspace.config.ts activity-tem
 - `src/frame/aiworkspace/server/tests/ext.rs`：`template_rich_texts_are_filled_and_template_controls_upgrade` 覆盖占位符替换和模板控件升级
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/SaveTemplateDialog.tsx`：“保存为模板”对话框；同目录的 `outdated.ts` 找出可以升级的控件
 - `src/tools/buckyos-agent/aiws-packages/team-trip/`：团队旅行模板的生成脚本、升级脚本和测试
-- `src/tools/buckyos-agent/aiws-packages/vibe-coding/` 下的 `make.ts`、`src/macros.mjs` 和 `src/ui/need.js` 演示预装模板生成、宏绑定与执行前确认
+- `src/tools/buckyos-agent/aiws-packages/vibe-coding/` 下的 `make.ts`、`src/macros.mjs`、`src/ui/project.js` 和 `src/ui/need.js` 演示预装模板生成、项目布局、宏绑定与执行前确认
 - `src/tools/finish_agent_tools_copy.py`：构建系统时把 `aiws-packages/` 下的模板打成预装包
 - buckyos-websdk `src/aiws_write.ts`：`canvasCreate`、`fieldAdd`、`markdownToBlocks`、`commitOps`
 - `src/frame/aiworkspace/aiws/aiws.js` 和 buckyos-websdk `cli/modules/task.ts` 提供后台宏接口及转码进度示例使用的命令

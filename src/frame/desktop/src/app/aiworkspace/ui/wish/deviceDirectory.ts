@@ -1,5 +1,5 @@
 import useSWR from 'swr'
-import { type AgentRuntimeOffer, fetchAgentDetail, fetchAgentRuntimeDirectory, fetchExecutorDevices } from '../../../../api/user_mgr'
+import { type AgentRuntimeOffer, type ExecutorDevice, fetchAgentDetail, fetchAgentRuntimeDirectory, fetchExecutorDevices } from '../../../../api/user_mgr'
 import { agentCall } from '../../api/transport'
 import { useStore } from '../../state/hooks'
 import { accountHint, type DeviceChoice, nodeProfileId } from './commandGrants'
@@ -30,6 +30,14 @@ function active(r: AgentRuntime) {
     (!r.grant?.expires_at_ms || r.grant.expires_at_ms > Date.now())
 }
 
+function assigned(r: AgentRuntimeOffer) {
+  return r.assigned && r.enabled && !r.closed && !r.withdrawn && !r.in_use_by
+}
+
+function permitsWorkspace(p: NonNullable<ExecutorDevice['profiles']>[string], workspace: string) {
+  return p.ops?.includes('aiws_job') && p.env?.AIWS_WORKSPACES?.split(',').some((s) => s.trim() === workspace)
+}
+
 function nodeAlias(r: AgentRuntime, ownerProfile: string) {
   const { aliases, computer } = r.connector
   if (r.runtime_id !== 'private' || !r.builtin || !active(r) || r.availability !== 'available' ||
@@ -43,7 +51,7 @@ function nodeChoice(fields: DeviceChoice['fields'], isDefault: boolean, offer?: 
   const missingGrant = offer?.aiws_profiles !== undefined ? !profile :
     !!record?.grant?.ops?.length && !record.grant.ops.includes('aiws_job')
   return {
-    fields, default: isDefault, missingGrant,
+    fields, default: isDefault, missingGrant, workdir_root: profile?.workdir_roots[0],
     account: accountHint(profile?.workdir_roots ?? record?.grant?.roots ?? offer?.workdir_roots),
     isolated: profile?.isolated, repos: profile?.repos.map((s) => s.toLowerCase()),
   }
@@ -58,7 +66,7 @@ async function discover(agent: string, did: string, workspace: string) {
   const native = runtimes.find((r) => r.connector?.type === 'native' && r.runtime_id === 'private')
   const alias = native && nodeAlias(native, nodeProfile)
   const choices: DeviceChoice[] = []
-  const offers = directory?.runtimes.filter((r) => r.assigned && r.enabled && !r.closed && !r.withdrawn && !r.in_use_by) ?? []
+  const offers = directory?.runtimes.filter(assigned) ?? []
   const devices = offers.some((r) => r.executor_id) ? (await fetchExecutorDevices()).data?.devices : []
   const settings = devices?.some(({ device }) => Object.keys(device.profiles ?? {}).length > 1)
     ? (await fetchAgentDetail(agent)).data?.settings.runtimes : undefined
@@ -75,16 +83,15 @@ async function discover(agent: string, did: string, workspace: string) {
       const setup = r.node_id && (!record || (record.builtin && fields.profile_id === nodeProfile)) ? r.aiws_setup : undefined
       if (!setup?.length || !baseChoice.missingGrant) choices.push(baseChoice)
       for (const entry of setup ?? []) {
-        if (baseChoice.isolated === entry.isolated && !baseChoice.missingGrant && !entry.repos.length) continue
+        const kind = entry.kind ?? (entry.isolated ? 'coding' : 'github')
+        if (baseChoice.isolated === (kind === 'coding') && !baseChoice.missingGrant && !entry.repos.length) continue
         choices.push({
           fields: { ...fields, profile_id: entry.profile_id }, default: common.default,
           isolated: entry.isolated, account: entry.account, missingGrant: !entry.repos.length,
+          workdir_root: entry.workdir_root, legacy: entry.legacy,
           repos: entry.repos.length ? entry.repos.map((s) => s.toLowerCase()) : undefined,
-          setup: { node_id: r.node_id!, agent_id: agent, manage: entry.manage },
+          setup: { node_id: r.node_id!, agent_id: agent, kind, manage: entry.manage, needs_registration: entry.needs_registration },
         })
-      }
-      if (setup?.length && !setup.some((s) => s.isolated) && baseChoice.isolated !== true) {
-        choices.push({ fields, default: common.default, isolated: true, missingGrant: true, needsIsolation: true })
       }
     } else if (r.executor_id) {
       const row = devices?.find(({ device }) => device.executor_id === r.executor_id)
@@ -100,9 +107,12 @@ async function discover(agent: string, did: string, workspace: string) {
       }
       const profile = id ? profiles[id] : undefined
       const env = profile?.env
-      if (!id || !profile?.ops?.includes('aiws_job') || !env?.AIWS_WORKSPACES?.split(',').some((v) => v.trim() === workspace)) continue
+      if (!id || !profile || !env || !permitsWorkspace(profile, workspace)) continue
       const repos = env.AIWS_REPOS?.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
-      if (repos?.length) choices.push({ ...common, fields: { ...fields, profile_id: id }, isolated: env.AIWS_ISOLATED === '1', repos })
+      if (repos?.length) choices.push({
+        ...common, fields: { ...fields, profile_id: id }, isolated: env.AIWS_ISOLATED === '1', repos,
+        workdir_root: profile.workdir_roots?.[0],
+      })
     }
   }
   if (native && alias && !directory?.runtimes.some((r) => r.runtime_id === alias.runtime_id || r.node_did === alias.node_did)) {
@@ -136,4 +146,35 @@ export function useDeviceDirectory(agent: string, did: string) {
   return useSWR(agent ? ['aiws-devices', principal, workspaceId, agent, did] : null, () => discover(agent, did, workspaceId), {
     shouldRetryOnError: false, revalidateOnFocus: false, revalidateOnReconnect: false, dedupingInterval: 0,
   })
+}
+
+export function useDeviceRoots(agent: string | undefined, includeExecutors: boolean) {
+  const { workspaceId, principal } = useStore().session
+  return useSWR(agent ? ['aiws-device-roots', principal, workspaceId, agent, includeExecutors] : null, async () => {
+    const [{ data }, devices] = await Promise.all([
+      fetchAgentRuntimeDirectory(agent, workspaceId),
+      includeExecutors ? fetchExecutorDevices() : undefined,
+    ])
+    const roots: (Pick<DeviceChoice, 'workdir_root' | 'legacy'> & Omit<DeviceChoice['fields'], 'name'>)[] = []
+    for (const r of data?.runtimes ?? []) {
+      if (!assigned(r)) continue
+      const { runtime_id, node_did, executor_id } = r
+      if (node_did) {
+        for (const s of r.aiws_setup ?? []) {
+          if (s.repos.length && s.workdir_root) roots.push({ ...s, node_did, runtime_id })
+        }
+        for (const p of r.aiws_profiles ?? []) {
+          roots.push({ runtime_id, node_did, profile_id: p.profile_id, workdir_root: p.workdir_roots[0] })
+        }
+      } else if (executor_id) {
+        const device = devices?.data?.devices.find((row) => row.device.executor_id === executor_id)?.device
+        for (const [profile_id, p] of Object.entries(device?.profiles ?? {})) {
+          if (permitsWorkspace(p, workspaceId)) {
+            roots.push({ runtime_id, executor_id, profile_id, workdir_root: p.workdir_roots?.[0] })
+          }
+        }
+      }
+    }
+    return roots
+  }, { shouldRetryOnError: false, revalidateOnFocus: false, dedupingInterval: 0 })
 }

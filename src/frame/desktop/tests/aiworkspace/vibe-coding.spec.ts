@@ -63,6 +63,10 @@ test('a clean workspace can be used manually without grants or an Agent', async 
   await need.getByLabel('任务', { exact: true }).fill('确认验收条件')
   await need.getByRole('button', { name: '保存', exact: true }).click()
   await expect.poll(async () => (await api.table(ALICE, ws.workspace_id, { source_id: 'plan-data', limit: 5 })).rows.length).toBe(1)
+  await need.getByRole('button', { name: '设置', exact: true }).click()
+  await need.getByLabel('任务英文名').fill('check-acceptance')
+  await need.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(need.locator('li').filter({ hasText: '确认验收条件' })).toContainText('check-acceptance')
   const commands = await api.rpc(ALICE, 'macro.commands', { workspace_id: ws.workspace_id })
   expect(commands.grants).toEqual([])
   expect(commands.macros.some((m: Json) => m.release)).toBe(false)
@@ -72,7 +76,9 @@ test('a clean workspace can be used manually without grants or an Agent', async 
   await board.getByRole('button', { name: '设置自动化' }).click()
   await expect(board.getByRole('heading', { name: '初始化工作台' })).toBeVisible()
   for (const id of ['settings', 'intents', 'branch', 'release', 'macros', 'records', 'history']) {
-    await openWorkspacePage(page, ALICE, ws.workspace_id, id)
+    await page.getByTestId('aiws-surface-switch').click()
+    await page.getByTestId('aiws-surface-item-' + id).getByRole('menuitem').click()
+    await expect(page.getByTestId(id === 'macros' ? 'aiws-canvas' : 'aiws-flow')).toHaveAttribute('data-surface-id', id)
     if (id === 'macros') {
       await expect(page.getByTestId('aiws-device-macro').first()).toBeVisible()
       await expect(page.getByTestId('aiws-missing-commands')).toHaveCount(0)
@@ -84,15 +90,136 @@ test('a clean workspace can be used manually without grants or an Agent', async 
       await expect(setup.locator('input:checked')).toHaveCount(0)
       await setup.getByRole('button', { name: '取消' }).click()
     }
-    await page.waitForTimeout(2500)
     await shot(page, id)
   }
+})
+
+test('the board shows read-only Issue notes, candidate notes and their requirement documents', async ({ page, api }) => {
+  const title = `vibe candidates ${Date.now()}`
+  await create(page, title)
+  const ws = await workspaceOf(api, title)
+  const board = control(page, 'task-card')
+  await board.getByRole('button', { name: '先手动使用' }).click()
+  const issues = board.locator('#issues [data-issue]')
+  const pending = board.locator('#candidates [data-candidate]')
+  const dialog = board.locator('#dialog')
+  await expect(board.locator('#board')).toBeVisible()
+  await expect(issues).toHaveCount(0)
+  await expect(pending).toHaveCount(0)
+  const inbox = [
+    { record_id: 'app-7', values: { repo: 'app', number: 7, title: '导出日志', body: '支持下载 CSV 文件。', state: 'open' } },
+    { record_id: 'sdk-7', values: { repo: 'sdk', number: 7, title: '接口带版本号', state: 'open' } },
+    { record_id: 'app-8', values: { repo: 'app', number: 8, title: '更换旧图标', state: 'closed' } },
+    { record_id: 'sdk-9', values: { repo: 'sdk', number: 9, title: '兼容旧接口', state: 'open', handled: 'o3' } },
+  ]
+  const examples = [
+    ['导出带版本号的日志', '在 CSV 首行写明接口版本。'],
+    ['版本变更提醒', '接口版本变化时提示调用方检查兼容性。'],
+    ['展示当前版本', '在接口文档顶部显示版本号。'],
+    ['保留历史版本', '按版本查询最近的变更记录。'],
+  ]
+  const records = Array.from({ length: 39 }, (_, i) => ({
+    record_id: 'candidate-' + i,
+    values: {
+      title: examples[i]?.[0] ?? '需求 ' + i, body: examples[i]?.[1] ?? '验证接口版本 ' + i,
+      sources: i ? 'sdk-7' : 'app-7,sdk-7', kind: i === 37 ? '修订' : '新需求', decision: i === 38 ? 'o3' : 'o1',
+    },
+  }))
+  const result = await api.commit(ALICE, ws, [
+    { op: 'table.insert_records', source_id: 'inbox-data', records: inbox },
+    { op: 'table.insert_records', source_id: 'candidates-data', records },
+  ])
+  expect(result.status).toBe('accepted')
+  await expect(issues).toHaveCount(4)
+  await expect(issues.filter({ hasText: 'app#8' })).toContainText('已关闭')
+  await expect(issues.filter({ hasText: 'sdk#9' })).toContainText('不处理')
+  await expect(pending).toHaveCount(37)
+  await expect(board.locator('#drafts .ticket')).toHaveCount(0)
+  await shot(page, 'pending')
+  await board.locator('#issues [data-issue="app-7"]').click()
+  await expect(dialog).toContainText('支持下载 CSV 文件。')
+  await expect(dialog.locator('input, textarea, [contenteditable="true"]')).toHaveCount(0)
+  await dialog.getByRole('button', { name: '关闭' }).click()
+  const updated = await api.commit(ALICE, ws, [{
+    op: 'table.set_values', source_id: 'inbox-data',
+    values: [{ record_id: 'app-7', field_id: 'title', value: '导出 CSV 日志', expect: { rev: (await api.cell(ALICE, ws.workspace_id, 'inbox-data', 'app-7', 'title')).rev } }],
+  }])
+  expect(updated.status).toBe('accepted')
+  await expect(board.locator('#issues [data-issue="app-7"]')).toContainText('导出 CSV 日志')
+  await expect(issues).toHaveCount(4)
+  expect((await api.outline(ALICE, ws.workspace_id)).filter((e) => e.type_id === 'buckyos.annotation')).toEqual([])
+  const candidate = board.locator('#candidates [data-candidate="candidate-0"]')
+  await expect(candidate).toContainText('导出带版本号的日志')
+  await expect(candidate).toContainText('app#7')
+  await candidate.click()
+  await expect(dialog).toContainText('sdk#7')
+  await expect(dialog.getByRole('textbox', { name: '正文' })).toHaveValue('在 CSV 首行写明接口版本。')
+  await dialog.getByRole('button', { name: '接受' }).click()
+  const items = async () => (await api.table(ALICE, ws.workspace_id, { source_id: 'items-data', limit: 5 })).rows
+  await expect.poll(items).toMatchObject([{ values: { source: 'app-7,sdk-7' } }])
+  const need = control(page, 'req-' + (await items())[0].record_id + '-work')
+  await need.getByRole('button', { name: '← 版本主画布' }).click()
+  await expect(candidate).toHaveCount(0)
+  await expect(pending).toHaveCount(36)
+  await expect(issues.filter({ hasText: '已规划' })).toHaveCount(2)
+  await expect(board.locator('#drafts .ticket')).toContainText('导出带版本号的日志')
+  const accepted = board.locator('#candidates [data-accepted]')
+  await expect(accepted).toContainText('导出带版本号的日志')
+  await expect(board.locator('#wires path')).not.toHaveCount(0)
+  await shot(page, 'sticky-accepted')
+  await accepted.click()
+  await expect(need.getByRole('button', { name: '← 版本主画布' })).toBeVisible()
 })
 
 const APP = 'acme/workbench-app'
 const SDK = 'acme/workbench-sdk'
 const MACHINES = [{ runtime_id: 'rt_ood', name: 'OOD1' }, { runtime_id: 'rt_linux', name: '工作机' }, { runtime_id: 'rt_dv', name: 'DV' }]
 const ON: Record<string, string> = { github: 'rt_ood', dev: 'rt_linux', dv: 'rt_dv', box: 'rt_dv' }
+
+test('opting into a project retains the legacy hook and suggests only participating repositories', async ({ page, api }) => {
+  const title = `vibe layout ${Date.now()}`
+  await create(page, title)
+  const ws = await workspaceOf(api, title)
+  const id = ws.workspace_id
+  const added = await api.commit(ALICE, ws, [{
+    op: 'table.insert_records', source_id: 'repos-data',
+    records: [{ record_id: 'app', values: { alias: 'app', url: 'https://github.com/' + APP, base: 'main', primary: true } }],
+  }])
+  expect(added.status).toBe('accepted')
+  await openWorkspacePage(page, ALICE, id, 'settings')
+  const settings = control(page, 'settings-work')
+  const hook = settings.getByLabel('工作树脚本')
+  const save = settings.getByRole('button', { name: '保存脚本' })
+  await hook.fill('../buckyos.sh')
+  await save.click()
+  await expect(settings.getByText(/不要填路径/)).toBeVisible()
+  await hook.fill('buckyos')
+  await save.click()
+  await expect(settings.getByText('已保存工作树脚本。')).toBeVisible()
+  await expect(settings.getByRole('button', { name: '预览主仓入口' })).toHaveCount(0)
+  await settings.getByRole('button', { name: '保存版本入口' }).click()
+  await expect(hook).toHaveCount(0)
+  expect((await api.cell(ALICE, id, 'policy-data', 'policy', 'worktree_hook')).value).toBe('buckyos')
+  const preview = {
+    version: 'main', primary: 'app', source: APP, base: 'main', entry: 'a'.repeat(40), missing: [SDK],
+    repos: [{ name: 'app', repo: APP, base: 'main', role: 'write' }, { name: 'sdk', repo: SDK, base: 'dev', role: 'read' }, { name: 'extra', repo: 'acme/extra', base: 'main', role: 'skip' }],
+  }
+  const { rev } = await api.cell(ALICE, id, 'policy-data', 'policy', 'preview')
+  const updated = await api.commit(ALICE, ws, [{
+    op: 'table.set_values', source_id: 'policy-data', values: [{ record_id: 'policy', field_id: 'preview', value: JSON.stringify(preview), expect: { rev } }],
+  }])
+  expect(updated.status).toBe('accepted')
+  await expect(settings.locator('#project')).toContainText('尚缺授权　' + SDK)
+  await expect(settings.getByRole('button', { name: '同步当前版本' })).toHaveCount(0)
+  await settings.getByRole('button', { name: '核对设备与授权' }).click()
+  const setup = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-setup"]')
+  await setup.locator('[data-wish-id="macro-project"]').check()
+  await setup.getByTestId('aiws-setup-next').click()
+  await expect(setup.locator('[data-field="repos"]:visible')).toHaveValue([APP, SDK].join('\n'))
+  await setup.getByRole('button', { name: '取消' }).click()
+  expect((await api.rpc(ALICE, 'macro.commands', { workspace_id: id })).grants).toEqual([])
+  expect((await api.table(ALICE, id, { source_id: 'repos-data', limit: 5 })).rows).toHaveLength(1)
+})
 
 async function directory(page: Page, api: Api, workspace: string, lab?: Lab) {
   const { agents: [agent] } = await api.rpc(ALICE, 'macro.commands', { workspace_id: workspace })
@@ -150,7 +277,7 @@ test('an assigned OOD supplies its runtime, node DID and Agent profile before re
 })
 
 for (const isolated of [false, true]) {
-  test(`a newly assigned local OOD can open workspace jobs with ${isolated ? 'two accounts' : 'GitHub only'}`, async ({ page, api }) => {
+  test(`a newly assigned local OOD can open workspace jobs with ${isolated ? 'two accounts' : 'one account'}`, async ({ page, api }) => {
     const title = `vibe OOD permissions ${Date.now()}`
     await create(page, title)
     const { workspace_id } = await workspaceOf(api, title)
@@ -176,8 +303,11 @@ for (const isolated of [false, true]) {
       const state = JSON.parse(localStorage.getItem(key)!)
       Object.assign(state.runtime_offers[0], { workdir_roots: ['/'], aiws_profiles: [], aiws_setup: setup })
       localStorage.setItem(key, JSON.stringify(state))
-    }, (isolated ? [false, true] : [false]).map((coding) => ({
-      profile_id: profile(coding), account: coding ? 'builder' : 'lzc', isolated: coding, repos: [], manage: true,
+    }, [false, true].map((coding) => ({
+      profile_id: profile(coding), account: coding && isolated ? 'builder' : 'lzc', isolated: coding && isolated, manage: true,
+      repos: coding && !isolated ? [APP] : [], needs_registration: coding && !isolated,
+      workdir_root: coding ? '/home/test/.buckyos-aiws/' + profile(true) : '/home/test/.buckyos-aiws/aiws-dir-' + 'f'.repeat(32), legacy: coding,
+      ...(!isolated && { kind: coding ? 'coding' : 'github' }),
     })))
     const board = control(page, 'task-card')
     await board.getByLabel('GitHub 仓库').fill(APP)
@@ -185,56 +315,91 @@ for (const isolated of [false, true]) {
     await board.getByRole('button', { name: '设置自动化' }).click()
     const setup = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-setup"]')
     const next = setup.getByTestId('aiws-setup-next')
+    if (!isolated) {
+      await setup.getByTestId('aiws-setup-advanced').click()
+      const command = page.locator('[data-testid="aiws-grant"][data-command="coding.develop"][data-resource="dev"]')
+      await command.getByRole('checkbox').first().check()
+      await command.locator('[data-field="device"]').selectOption('id:project_host:' + profile(true))
+      await expect(command.locator('[data-field="account"], [data-field="isolated"]')).toHaveCount(0)
+      await expect(command).toContainText('请仅运行可信代码')
+      await expect(command.getByTestId('aiws-device-root')).toContainText('沿用旧根目录')
+      await expect(command.getByTestId('aiws-device-root')).toContainText('/home/test/.buckyos-aiws/' + profile(true))
+      const allow = command.getByRole('button', { name: '确认开通节点作业' })
+      const register = command.getByTestId('aiws-node-register')
+      await expect(register).toBeEnabled()
+      await shot(page, 'ood-advanced')
+      await register.click()
+      await expect(register).toHaveCount(0)
+      await expect(command).toContainText('已开通节点作业')
+      await command.locator('[data-field="repos"]').fill([APP, SDK].join('\n'))
+      const extend = command.getByTestId('aiws-node-extend')
+      await expect(extend).toContainText(SDK)
+      await extend.click()
+      await expect(extend).toHaveCount(0)
+      await expect(command.getByTestId('aiws-node-access')).toContainText(SDK)
+      await command.getByTestId('aiws-node-access').locator('summary').click()
+      await command.getByRole('button', { name: '撤销节点作业权限' }).click()
+      await expect(allow).toBeEnabled()
+      await page.getByTestId('aiws-wish-dialog-close').click()
+      await board.getByRole('button', { name: '设置自动化' }).click()
+    }
     await setup.locator('[data-group="coding:dev"]').check()
     await next.click()
     const github = setup.locator('[data-resource="github"]')
     const dev = setup.locator('[data-resource="dev"]')
     await expect(github.locator('[data-field="device"] option:checked')).toContainText('OOD1')
     await expect(next).toBeDisabled()
-    await expect(setup.locator('[data-field="account"]').first()).toHaveValue('lzc')
+    await expect(dev.locator('[data-field="device"] option:checked')).toContainText('OOD1')
+    await expect(setup.locator('[data-field="account"], [data-field="isolated"]')).toHaveCount(0)
+    await expect(dev.getByText(/请仅运行可信代码/)).toHaveCount(isolated ? 0 : 1)
     const allow = async (resource: typeof github, revoke = false) => {
       const access = resource.getByTestId('aiws-node-access')
       if (revoke) await access.locator('summary').click()
       await expect(access).toContainText(workspace_id)
       await expect(access).toContainText(APP)
       const button = access.getByRole('button', { name: revoke ? '撤销节点作业权限' : '确认开通节点作业' })
-      if (resource === dev) {
-        await expect(button).toBeDisabled()
-        await dev.locator('[data-field="isolated"]').check()
-      }
+      await expect(button).toBeEnabled()
       await button.click()
       await expect(resource.getByText(/已开通节点作业/)).toHaveCount(revoke ? 0 : 1)
     }
-    if (!isolated) {
-      await expect(github.getByRole('button', { name: '确认开通节点作业' })).toBeVisible()
-      await expect(dev.locator('[data-field="isolated"]')).toHaveCount(0)
-      await shot(page, 'ood-grant-start')
-      await setup.getByRole('button', { name: '先配置 GitHub 读取' }).click()
-      await expect(dev).toHaveCount(0)
-      await expect(github.locator('[data-field="account"]')).toHaveValue('lzc')
-      await shot(page, 'ood-grant-review')
-      await allow(github)
-      await allow(github, true)
-      await expect(next).toBeDisabled()
-    } else {
-      await expect(dev.locator('[data-field="account"]')).toHaveValue('builder')
-      await allow(dev)
-    }
+    if (!isolated) await shot(page, 'ood-grant-start')
+    await allow(dev)
+    await expect(next).toBeDisabled()
     await allow(github)
-    await shot(page, isolated ? 'ood-grant-two' : 'ood-grant-read')
+    await expect(next).toBeEnabled()
+    await allow(github, true)
+    await expect(next).toBeDisabled()
+    await allow(github)
+    await shot(page, isolated ? 'ood-grant-two' : 'ood-grant-one')
     expect((await api.rpc(ALICE, 'macro.commands', { workspace_id })).grants).toEqual([])
     await next.click()
     await expect(setup).toContainText(profile(false))
+    await expect(setup).toContainText(profile(true))
+    await expect(setup.getByTestId('aiws-device-root')).toHaveCount(2)
+    await expect(setup).toContainText('沿用旧根目录')
+    await expect(setup).toContainText('受管根目录')
+    await expect(setup).not.toContainText(/\b(lzc|builder)\b/)
+    await expect(setup.getByText(/请仅运行可信代码/)).toHaveCount(isolated ? 0 : 1)
     await next.click()
     await expect(setup).toHaveCount(0, { timeout: 60_000 })
     const saved = await api.rpc(ALICE, 'macro.commands', { workspace_id })
-    expect(saved.grants.length).toBeGreaterThan(0)
+    expect(new Set(saved.grants.map((g: Json) => g.resource))).toEqual(new Set(['github', 'dev']))
     for (const grant of saved.grants) {
       const coding = grant.resource === 'dev'
-      if (!isolated) expect(grant.resource).toBe('github')
       expect(grant.binding).toMatchObject({
-        runtime_id: 'project_host', profile_id: profile(coding), node_did, account: coding ? 'builder' : 'lzc', isolated: coding,
+        runtime_id: 'project_host', profile_id: profile(coding), node_did, account: coding && isolated ? 'builder' : 'lzc', isolated: coding && isolated,
       })
+    }
+    if (saved.grants.some((grant: Json) => grant.id === 'coding.project')) {
+      await openWorkspacePage(page, ALICE, workspace_id, 'settings')
+      const settings = control(page, 'settings-work')
+      await settings.getByRole('button', { name: '保存版本入口' }).click()
+      await settings.getByRole('button', { name: '预览主仓入口' }).click()
+      const confirm = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-run"]')
+      await expect(confirm.getByTestId('aiws-device-root')).toHaveCount(2)
+      await expect(confirm).toContainText('/home/test/.buckyos-aiws/' + profile(true))
+      await expect(confirm).toContainText('沿用旧根目录')
+      await confirm.getByTestId('aiws-device-cancel').click()
     }
   })
 }
@@ -371,7 +536,17 @@ test.describe('with devices', () => {
   test.beforeEach(async ({ api }) => {
     lab = new Lab()
     const files = { 'app.txt': 'ok\n', 'version.txt': '1\n', '.aiws/verify.sh': '#!/bin/sh\nset -e\ngrep -q ok app.txt\n' }
-    lab.repo(APP, 'main', { ...files, '.aiws/integration.sh': '#!/bin/sh\nset -e\n[ "$(cat version.txt)" = "$(cat ../sdk/version.txt)" ]\n' })
+    const prepare = `#!/usr/bin/python3
+import json, sys
+request = json.load(sys.stdin)
+if request['phase'] == 'plan':
+    repos = request['repos'] if request.get('task') else [
+        dict(name='app', repo='${APP}', base='main', role='write'),
+        dict(name='sdk', repo='${SDK}', base='dev', role='read'),
+    ]
+    print(json.dumps(dict(cwd='.', repos=repos)))
+`
+    lab.repo(APP, 'main', { ...files, 'AGENTS.md': '跨仓联调时核对两个版本号。', '.aiws/prepare': prepare, '.aiws/integration.sh': '#!/bin/sh\nset -e\n[ "$(cat version.txt)" = "$(cat ../sdk/version.txt)" ]\n' })
     lab.repo(SDK, 'dev', files)
     await lab.start({ port: process.env.AIWS_E2E_AGENT_PORT, service: api.base, token: 'tok-coder', machines: MACHINES })
   })
@@ -427,6 +602,14 @@ test.describe('with devices', () => {
     expect(await rows(api, id, 'repos')).toMatchObject([{ 仓库: 'app', 目标分支: 'main', '主 Issue': true }])
     await openWorkspacePage(page, ALICE, id, 'settings')
     const settings = control(page, 'settings-work')
+    await expect(settings.getByLabel('产品主仓')).toHaveValue((await rows(api, id, 'repos'))[0]._id)
+    await expect(settings.getByLabel('入口分支')).toHaveValue('main')
+    await expect(settings.getByLabel('版本 ID')).toHaveValue('main')
+    await settings.getByLabel('版本 ID').fill('v071')
+    await settings.getByRole('button', { name: '保存版本入口' }).click()
+    await expect.poll(async () => (await rows(api, id, 'policy'))[0].版本ID).toBe('v071')
+    const hook = settings.getByLabel('工作树脚本')
+    await expect(hook).toHaveCount(0)
     await settings.getByRole('button', { name: '检查 OOD1 GitHub CLI' }).click()
     await expect(dialog(page).getByTestId('aiws-device-to-publish')).toBeVisible()
     await dialog(page).getByTestId('aiws-device-cancel').click()
@@ -501,24 +684,68 @@ test.describe('with devices', () => {
     await shot(page, 'devices')
     await next.click()
     await expect(setup(page).locator('[data-command="coding.develop"]')).toBeVisible()
+    await expect(setup(page).locator('[data-command="coding.worktree"]')).toBeVisible()
     await next.click()
     await expect(setup(page)).toHaveCount(0, { timeout: 90_000 })
     const complete = await api.rpc(ALICE, 'macro.commands', { workspace_id: id })
-    expect(complete.grants).toHaveLength(17)
+    expect(complete.grants).toHaveLength(18)
     expect(complete.grants).toEqual(expect.arrayContaining(initial.grants))
     for (const grant of complete.grants) {
       const { runtime_id, executor_id, profile_id, repos, isolated } = lab.binding(ON[grant.resource], [APP, SDK])
       expect(grant.binding).toMatchObject({ runtime_id, executor_id, profile_id, repos, isolated, account: username })
     }
     expect(complete.grants.some((g: Json) => g.schedule)).toBe(false)
-    expect(complete.macros.filter((m: Json) => m.release && !m.runners.length)).toHaveLength(15)
+    expect(complete.macros.filter((m: Json) => m.release && !m.runners.length)).toHaveLength(17)
     for (const m of initial.macros.filter((m: Json) => m.release)) expect(complete.macros.find((v: Json) => v.wish_id === m.wish_id).release.release_id).toBe(m.release.release_id)
 
-    await openWorkspacePage(page, ALICE, id, 'main')
-    lab.agent({ answer: { requirements: [{ title: '日志带版本号', sources: ['mynote-data', ...inbox.map((row) => row._id)], body: '导出的日志写明版本号。', acceptance: ['两个仓库的版本号一致'], questions: [] }] } })
-    await control(page, 'task-card').getByRole('button', { name: '整理意图' }).click()
+    await settings.getByRole('button', { name: '预览主仓入口' }).click()
+    const projectCommand = dialog(page).locator('[data-command="coding.project"][data-resource="dev"]')
+    await expect(projectCommand).toContainText('工作机')
     await confirm(page)
-    await control(page, 'task-card').getByRole('button', { name: '候选需求' }).click()
+    const preview = async () => JSON.parse((await rows(api, id, 'policy'))[0].项目预览)
+    await expect(settings.locator('#project')).toContainText('核对两个版本号')
+    const entry = (await preview()).entry
+    expect(entry).toMatch(/^[0-9a-f]{40}$/)
+    expect((await preview()).repos).toEqual([])
+    await settings.getByRole('button', { name: '信任此提交并预览布局' }).click()
+    await expect(dialog(page).locator('[data-param="entry"]')).toContainText(entry)
+    await confirm(page)
+    await expect(settings.locator('#project')).toContainText('只读依赖')
+    await expect(settings.locator('#project')).toContainText(SDK)
+    await expect(settings.locator('#project').getByRole('button', { name: '核对设备与授权' })).toBeVisible()
+    await settings.getByRole('button', { name: '同步当前版本' }).click()
+    await confirm(page)
+    await expect(settings.locator('#project')).toContainText('已同步的只读版本')
+    const project = JSON.parse((await rows(api, id, 'policy'))[0].版本目录)
+    expect(project.entry).toBe(entry)
+    expect(project.directory).toMatch(/versions\/v071\/base$/)
+    await shot(page, 'flow-project')
+    await settings.getByLabel('版本 ID').fill('v072')
+    await settings.getByLabel('入口分支').fill('release')
+    await settings.getByRole('button', { name: '保存版本入口' }).click()
+    await expect(settings.getByRole('button', { name: '切换到 v071' })).toBeVisible()
+    await expect(settings.locator('#project')).not.toContainText(project.directory)
+    await settings.getByRole('button', { name: '切换到 v071' }).click()
+    await expect(settings.locator('#project')).toContainText(project.directory)
+    await expect(settings.getByLabel('入口分支')).toHaveValue('main')
+
+    await openWorkspacePage(page, ALICE, id, 'main')
+    const board = control(page, 'task-card')
+    const issues = board.locator('#issues [data-issue]')
+    await expect(issues).toHaveCount(2)
+    await expect(issues.filter({ hasText: 'app#7' })).toContainText('导出日志')
+    await expect(issues.filter({ hasText: 'sdk#7' })).toContainText('接口带版本号')
+    lab.agent({ answer: { requirements: [{ title: '日志带版本号', sources: ['mynote-data', ...inbox.map((row) => row._id)], body: '导出的日志写明版本号。', acceptance: ['两个仓库的版本号一致'], questions: [] }] } })
+    await board.getByRole('button', { name: '整理意图' }).click()
+    await expect(dialog(page).locator('[data-param="project"]')).toContainText(project.directory)
+    await confirm(page)
+    const pending = board.locator('#candidates [data-candidate]')
+    await expect(pending).toContainText('日志带版本号')
+    await expect(pending).toContainText('手写便签')
+    await expect(issues.filter({ hasText: '已整理' })).toHaveCount(2)
+    await expect(board.locator('#drafts .ticket')).toHaveCount(0)
+    await shot(page, 'flow-pending')
+    await board.getByRole('button', { name: '候选需求', exact: true }).click()
     const intents = control(page, 'intents-work')
     await expect(intents.locator('[data-candidate]')).toHaveCount(1)
     await shot(page, 'flow-intents')
@@ -539,30 +766,64 @@ test.describe('with devices', () => {
       return rows(api, id, 'items')
     })()
     const need = control(page, `req-${item._id}-work`)
-    lab.agent({ answer: { plan: [{ title: '导出时写版本号', repo: 'app', branch: 'feat/version', os: 'linux' }, { title: '接口返回版本号', repo: 'sdk', branch: 'feat/version', os: 'linux' }] } })
-    await need.getByRole('button', { name: '开始开发' }).click()
+    expect(item.来源.split(',').sort()).toEqual(['mynote-data', ...inbox.map((row) => row._id)].sort())
+    await expect(need.locator('.box.next')).toContainText(project.directory)
+    lab.agent({ answer: { document: '导出组件版本及时间。', changes: ['明确版本信息'] } })
+    await need.getByRole('button', { name: '更新需求' }).click()
+    await expect(dialog(page).locator('[data-param="project"]')).toContainText(project.directory)
     await confirm(page)
+    await need.getByRole('button', { name: '退回', exact: true }).click()
+    lab.agent({ answer: { plan: [{ title: '导出时写版本号', task: 'export-version', repos: [{ name: 'app', role: 'write', branch: 'feat/version' }, { name: 'sdk', role: 'read' }], os: 'linux' }] } })
+    await need.getByRole('button', { name: '开始开发' }).click()
+    await expect(dialog(page).locator('[data-param="project"]')).toContainText(project.directory)
+    await expect(projectCommand).toContainText('工作机')
+    await confirm(page)
+    expect(lab.calls('agent').map((call) => call.cwd)).toEqual(Array(3).fill(project.directory))
+    await need.getByRole('button', { name: '设置', exact: true }).click()
+    await expect(need.getByLabel('sdk 角色')).toHaveValue('read')
+    await need.getByLabel('sdk 角色').selectOption('write')
+    await need.getByLabel('sdk 开发分支').fill('feat/version')
+    await need.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(need.locator('.role-write')).toHaveCount(2)
     await shot(page, 'flow-plan')
     await need.getByRole('button', { name: '批准开发计划' }).click()
     await confirm(page)
+    await expect(need.locator('.box.next')).toContainText('versions/v071/tasks/export-version')
+    await need.getByRole('button', { name: 'TODO 设置' }).click()
+    await expect(need.getByLabel('任务英文名')).toHaveValue('export-version')
+    await expect(need.getByLabel('任务英文名')).toBeDisabled()
+    await expect(need.getByLabel('sdk 角色')).toBeDisabled()
+    await expect(need.getByLabel('app 开发分支')).toBeDisabled()
+    await need.getByRole('button', { name: '取消' }).click()
     lab.agent({ run: 'sleep 60', answer: { status: 'done' } })
     await need.getByRole('button', { name: '执行下一项' }).click()
     await dialog(page).getByTestId('aiws-device-confirm').click()
-    await expect(dialog(page).locator('[data-action="coding.develop"]')).toBeVisible({ timeout: 60_000 })
+    await expect(dialog(page).locator('[data-action="coding.project"]')).toBeVisible({ timeout: 60_000 })
     await shot(page, 'flow-running')
     await dialog(page).getByTestId('aiws-device-run-cancel').click()
     await expect(dialog(page).getByTestId('aiws-device-run')).toHaveAttribute('data-state', 'cancelled', { timeout: 60_000 })
     await shot(page, 'flow-cancelled')
     await dialog(page).getByTestId('aiws-device-run-done').click()
-    for (const name of ['导出时写版本号', '接口返回版本号']) {
-      await expect(need.locator('.box.next h3')).toHaveText(name)
-      lab.agent({ files: { 'version.txt': '2\n' }, answer: { status: 'done', summary: '改好了' } })
-      await need.getByRole('button', { name: '执行下一项' }).click()
-      await expect(dialog(page).locator('[data-command="coding.develop"][data-resource="dev"]')).toContainText('工作机')
-      await shot(page, 'flow-step')
-      await confirm(page)
-      await need.getByRole('button', { name: '确认完成' }).click()
-    }
+    await expect(need.locator('.box.next h3')).toHaveText('导出时写版本号')
+    lab.agent({ files: { 'app/version.txt': '2\n', 'sdk/version.txt': '2\n' }, answer: { status: 'done', summary: '改好了' } })
+    await need.getByRole('button', { name: '执行下一项' }).click()
+    await expect(projectCommand).toContainText('工作机')
+    await expect(dialog(page).locator('[data-param="todo"]')).toContainText('versions/v071/tasks/export-version')
+    await shot(page, 'flow-step')
+    await confirm(page)
+    await need.getByRole('button', { name: '确认完成' }).click()
+    await expect(need.getByRole('button', { name: '运行 DV' })).toBeVisible()
+    const plan = await rows(api, id, 'plan')
+    expect(plan).toHaveLength(1)
+    const saved = JSON.parse(plan[0].仓库清单)
+    expect(saved).toHaveLength(2)
+    expect(saved.every((repo: Json) => repo.head && repo.head !== repo.sha && repo.verified)).toBe(true)
+    await need.getByText('仓库与工作目录', { exact: true }).click()
+    await expect(need.getByRole('button', { name: '归档并回收' })).toHaveCount(0)
+    await need.getByRole('button', { name: '检查任务目录' }).click()
+    await confirm(page)
+    await expect(need.locator('.project-details')).toContainText('已检查')
+    await expect(need.getByRole('button', { name: '归档并回收' })).toBeVisible()
     await need.getByRole('button', { name: '运行 DV' }).click()
     await confirm(page)
     await need.getByRole('button', { name: '验收', exact: true }).click()
@@ -582,8 +843,8 @@ test.describe('with devices', () => {
     expect([repos[APP].issues.filter((one: Json) => !one.pull).length, repos[APP].pulls.length, repos[SDK].pulls.length]).toEqual([2, 1, 1])
 
     await need.getByRole('button', { name: '← 版本主画布' }).click()
-    const board = control(page, 'task-card')
     await expect(board.locator('#active .ticket')).toHaveCount(1)
+    await expect(pending).toHaveCount(0)
     lab.github((state: Json) => { for (const path of [APP, SDK]) state.repos[path].pulls[0].draft = false })
     await board.getByRole('button', { name: '扫描 PR' }).click()
     await expect(board.locator('#reviews .ticket')).toHaveCount(2, { timeout: 60_000 })
@@ -618,5 +879,16 @@ test.describe('with devices', () => {
     await shot(page, 'phone-need')
     await need.getByRole('button', { name: '添加 TODO' }).click()
     await shot(page, 'phone-todo')
+    await need.getByRole('button', { name: '取消' }).click()
+    await page.setViewportSize({ width: 1600, height: 1000 })
+    await openWorkspacePage(page, ALICE, id, 'branch')
+    const branch = control(page, 'branch-work')
+    await expect(branch.getByRole('heading', { name: '待回收目录' })).toBeVisible()
+    page.once('dialog', (question) => question.accept())
+    await branch.getByRole('button', { name: '归档并回收' }).click()
+    await expect(dialog(page).locator('[data-param="mode"]')).toContainText('reclaim')
+    await confirm(page)
+    await expect(branch.getByRole('heading', { name: '待回收目录' })).toHaveCount(0)
+    expect(JSON.parse((await rows(api, id, 'plan'))[0].项目基线).reclaimed).toBe(true)
   })
 })

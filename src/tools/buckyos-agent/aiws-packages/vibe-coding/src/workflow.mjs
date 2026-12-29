@@ -78,7 +78,17 @@ export function configuration(repos, policy, own = false) {
   }
   if (!primary) throw Error('请在仓库列表勾选一个主 Issue 仓库。')
   const [row] = policy
+  const product = byName.get(String(row.产品主仓 ?? '').trim().toLowerCase())
+  if (row.产品主仓 && !product) throw Error('产品主仓不在仓库列表中，请重新选择。')
+  const versionId = String(row.版本ID || 'main').trim()
+  if (!/^[a-z][a-z0-9-]{0,47}$/.test(versionId) || versionId.endsWith('-') || /^(con|prn|aux|nul|com\d|lpt\d)$/.test(versionId))
+    throw Error('版本ID 应使用小写字母开头的英文短名，只用小写字母、数字和中划线。')
+  const history = row.版本记录 ? JSON.parse(row.版本记录) : []
+  const current = row.版本目录 ? JSON.parse(row.版本目录) : null
+  const project = product && [current, ...history].find((p) => p?.version === versionId && p.primary === product.alias &&
+    p.repos.some((r) => r.name === p.primary && r.repo === product.path && r.base === product.base && r.sha === p.entry))
   return {
+    product, versionId, history, project: project || null,
     byName,
     byPath,
     primary,
@@ -100,40 +110,106 @@ export const planOf = (rows, need) => planOrder(rows.filter((row) => row.需求 
 export const orderKeys = (last, count) =>
   Array.from({ length: count }, (_, i) => (last ? last + 'n' : 'a') + String(i + 1).padStart(4, '0') + 'a')
 
+export function projectSummary(project) {
+  if (!project) return ''
+  return [
+    [project.device, project.version, project.primary, project.entry].filter(Boolean).join('　'),
+    project.directory,
+    ...project.repos.map((r) => [r.name, r.repo, r.base, r.sha, { write: '修改', read: '只读', skip: '不参与' }[r.role], r.branch, r.head].filter(Boolean).join('　')),
+  ].filter(Boolean).join('\n')
+}
+
+export function projectFrom(row) {
+  const project = row.项目基线 ? JSON.parse(row.项目基线) : null
+  if (project && (!project.version || !validSha(project.entry) || !Array.isArray(project.repos) || !project.repos.length))
+    throw Error('项目基线不完整，请核对计划和同步记录。')
+  return project
+}
+
+function workRepos(row, config) {
+  const p = projectFrom(row)
+  const repos = row.仓库清单 ? JSON.parse(row.仓库清单) : null
+  if (!repos) {
+    if (p?.task || p?.legacy) throw Error('已批准的任务缺少逐仓清单。')
+    return []
+  }
+  const layout = p ?? (!row.基线 && config.project)
+  if (!Array.isArray(repos) || !repos.length || repos.length > 40 ||
+      new Set(repos.map((r) => r.name)).size !== repos.length ||
+      new Set(repos.map((r) => String(r.repo).toLowerCase())).size !== repos.length ||
+      !repos.some((r) => r.role === 'write') || (layout && repos.length !== layout.repos.length)) throw Error('仓库清单不完整或重复，请至少选择一个修改仓。')
+  for (const r of repos) {
+    const matched = layout?.repos.find((one) => one.name === r.name)
+    if (!['write', 'read', 'skip'].includes(r.role) || !validRef(r.base) ||
+        repoPath('https://github.com/' + r.repo) !== r.repo || !validSha(r.sha) ||
+        (layout && (!matched || matched.repo !== r.repo || matched.base !== r.base || matched.sha !== r.sha)) ||
+        ((p?.task || p?.legacy) && (matched.role !== r.role || (matched.branch || '') !== (r.branch || ''))) ||
+        (r.head && !validSha(r.head)) ||
+        (r.role !== 'write' && (r.branch || r.head))) throw Error(r.name + ' 的仓库、角色或基线与计划不符。')
+  }
+  if ((p?.task || p?.legacy) && ((p.task || p.originalTask) !== row.任务英文名 || p.worktree !== row._id)) throw Error('任务身份与批准记录不符。')
+  return repos
+}
+
 export function readPlan(config, rows, all = rows) {
   if (!rows.length) throw Error('计划为空，请先添加任务。')
   const used = new Map()
+  const branchKey = (repo, branch) => repo.toLowerCase() + ' ' + branch
   for (const row of all) {
-    const key = String(row.仓库 ?? '').trim().toLowerCase() + ' ' + String(row.分支 ?? '').trim()
-    used.set(key, (used.get(key) ?? 0) + 1)
+    if (row.样例 && !rows.includes(row)) continue
+    const records = row.仓库清单 ? JSON.parse(row.仓库清单).filter((r) => r.role === 'write') :
+      [{ repo: config.byName.get(String(row.仓库 ?? '').trim().toLowerCase())?.path || '', branch: String(row.分支 ?? '').trim() }]
+    for (const { repo, branch } of records) {
+      const key = branchKey(repo, branch)
+      used.set(key, (used.get(key) ?? 0) + 1)
+    }
   }
   return planOrder(rows).map((row, index) => {
     const title = line(row.任务)
     if (!title) throw Error('第 ' + (index + 1) + ' 项缺少任务名称。')
-    const repo = config.byName.get(String(row.仓库 ?? '').trim().toLowerCase())
-    if (!repo) throw Error('「' + title + '」要填写一个已配置的仓库短名称。跨仓任务请拆成多行。')
-    const branch = String(row.分支 ?? '').trim()
-    if (!validRef(branch) || branch === repo.base)
-      throw Error('请为「' + title + '」填写独立开发分支，只用字母、数字、/ . _ -，不能使用目标分支。')
-    if (used.get(repo.alias.toLowerCase() + ' ' + branch) > 1)
-      throw Error(repo.alias + ' 的 ' + branch + ' 已被占用。每项工作使用一个独立分支。')
+    const project = projectFrom(row)
+    const repos = workRepos(row, config)
+    const writes = repos.filter((r) => r.role === 'write')
+    const repo = writes.length ? projectRepository(writes[0]) : config.byName.get(String(row.仓库 ?? '').trim().toLowerCase())
+    if (!repo) throw Error('「' + title + '」要填写一个已配置的仓库短名称或项目清单。')
+    const branch = writes[0]?.branch || String(row.分支 ?? '').trim()
+    if (writes.length && (row.仓库 !== repo.alias || row.分支 !== branch)) throw Error('任务的首个修改仓或分支与逐仓记录不符。')
+    for (const target of writes.length ? writes : [{ repo: repo.path, base: repo.base, branch }]) {
+      if (!validRef(target.branch) || target.branch === target.base)
+        throw Error('请为「' + title + '」填写独立开发分支，只用字母、数字、/ . _ -，不能使用目标分支。')
+      if (used.get(branchKey(target.repo, target.branch)) > 1)
+        throw Error(target.repo + ' 的 ' + target.branch + ' 已被占用。每项工作使用一个独立分支。')
+    }
     const system = platform(row.开发环境)
     if (!system) throw Error('「' + title + '」的开发环境「' + line(row.开发环境, 40) + '」无法识别。请填写 Linux、Windows 或 macOS。')
+    const head = writes.length ? writes.find((r) => r.head && r.head !== r.sha)?.head : row.提交
+    if ((project?.task || project?.legacy) && (writes[0].sha !== row.基线 || (head || '') !== (row.提交 || ''))) throw Error('单项摘要与各仓批准或收回的提交不一致。')
     return {
       id: row._id,
       need: row.需求,
-      repo,
+      repo, repos, project, writes,
       title,
       branch,
       system,
       prompt: String(row.命令提示词 ?? ''),
       checks: line(row.验证方法, 400),
       base: validSha(row.基线) ? row.基线 : '',
-      head: validSha(row.提交) ? row.提交 : '',
+      head: validSha(head) ? head : '',
       state: String(row.执行状态 ?? ''),
       done: isDone(row),
       row,
     }
+  })
+}
+
+export const projectRepository = (r) => ({ alias: r.name, path: r.repo, base: r.base })
+
+export function planTargets(items, changed = false) {
+  return items.flatMap((item) => {
+    if (!item.repos?.length || item.project?.legacy) return [item]
+    return item.repos.filter((r) => r.role !== 'skip' && (!changed || (r.head && r.head !== r.sha))).map((r) => ({
+      title: item.title, repo: projectRepository(r), base: r.sha, branch: r.branch || '', head: r.head || r.sha, role: r.role,
+    }))
   })
 }
 
@@ -149,9 +225,9 @@ export const expand = (template, vars) =>
 export const todoVars = (need, item) => ({
   需求: need,
   任务: item.title,
-  仓库: item.repo.path,
-  分支: item.branch,
-  目标分支: item.repo.base,
+  仓库: item.writes?.length ? item.writes.map((r) => r.repo).join('、') : item.repo.path,
+  分支: item.writes?.length ? item.writes.map((r) => r.branch).join('、') : item.branch,
+  目标分支: item.writes?.length ? item.writes.map((r) => r.base).join('、') : item.repo.base,
   开发环境: SYSTEMS[item.system],
   验证方法: item.checks || '仓库自带的测试',
 })
@@ -160,13 +236,14 @@ export const planLines = (items) =>
   items.map((item) => item.title + '　' + item.repo.path + ' · ' + item.branch + ' → ' + item.repo.base).join('\n')
 
 export const versions = (items, bases) =>
-  items.map(({ repo, branch, head }) => [repo.alias, repo.path, repo.base, bases.get(repo.path), branch, head].join(' ')).sort().join('\n')
+  planTargets(items).map(({ repo, branch, head, role, base }) => [repo.alias, repo.path, repo.base, bases.get(repo.path), branch || '-', head, ...(role ? [role, base] : [])].join(' ')).sort().join('\n')
 
 export const accepted = (items, doc, bases) => stamp(versions(items, bases) + '\n' + stamp(doc), true)
 
 export function finalCheck(items, checks, doc) {
   if (items.some((item) => !item.done)) return { ok: false, why: '还有 ' + items.filter((item) => !item.done).length + ' 项任务没有完成。' }
   if (items.some((item) => !item.head)) return { ok: false, why: '「' + items.find((item) => !item.head).title + '」还没有收回的提交。' }
+  if (items.some((item) => item.row?.未提交 || item.repos?.some((r) => r.dirty || r.pending))) return { ok: false, why: '仍有未提交或未收回的改动。' }
   const finals = checks.filter((row) => row.最终组合 === true)
   if (finals.some((row) => !Number.isFinite(Date.parse(row.时间)))) return { ok: false, why: '联合验证记录缺少时间，请核对记录。' }
   const check = finals.sort((a, b) => Date.parse(a.时间) - Date.parse(b.时间) || Number(b.结论 === '通过') - Number(a.结论 === '通过')).at(-1)
@@ -176,14 +253,14 @@ export function finalCheck(items, checks, doc) {
     return [path, sha]
   }))
   const digest = accepted(items, doc, bases)
-  if (!check.运行 || items.some(({ repo }) => !validSha(bases.get(repo.path))) || check.版本 !== versions(items, bases) || check.版本摘要 !== digest)
+  if (!check.运行 || planTargets(items).some(({ repo }) => !validSha(bases.get(repo.path))) || check.版本 !== versions(items, bases) || check.版本摘要 !== digest)
     return { ok: false, why: '仓库、分支、提交或需求文档在上次联合验证之后改过，请重新运行 DV。' }
   if (check.结论 !== '通过') return { ok: false, digest, why: '最新一次最终组合验证没有通过，请重新运行 DV。' }
   return { ok: true, digest, check, bases }
 }
 
 export function deliveryList(items, bases) {
-  return items.map(({ repo, branch, head, title }) => ({ repo: repo.path, alias: repo.alias, branch, base: repo.base, base_sha: bases.get(repo.path), head, title }))
+  return planTargets(items, true).map(({ repo, branch, head, title }) => ({ repo: repo.path, alias: repo.alias, branch, base: repo.base, base_sha: bases.get(repo.path), head, title }))
 }
 
 export function pullChecks(rollup) {
@@ -210,7 +287,7 @@ export function issueText({ item, doc, sources, check, todos }) {
     '## 需求\n\n' + item.编号 + '　' + item.标题 + '\n\n' + clip(text, 12000),
     ...(from.length ? ['## 来源\n\n' + from.map((one) => '- ' + one).join('\n')] : []),
     '## 联合验证\n\n通过，环境 ' + check.环境 + '，记录 ' + check.运行,
-    '## 提交\n\n' + todos.map((todo) => '- ' + todo.repo.path + ' `' + todo.branch + '` ' + todo.head).join('\n'),
+    '## 提交\n\n' + planTargets(todos, true).map((todo) => '- ' + todo.repo.path + ' `' + todo.branch + '` ' + todo.head).join('\n'),
   ].join('\n\n')
 }
 

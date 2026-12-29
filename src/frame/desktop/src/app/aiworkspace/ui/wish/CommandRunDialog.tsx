@@ -7,13 +7,17 @@ import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useWorkspaceCaps } from '../permissions/aclData'
 import { commandKey } from './commandGrants'
+import { DeviceRoot } from './DeviceBinding'
+import { useDeviceRoots } from './deviceDirectory'
 import { WishDialog } from './confirm'
 import { CommandRunProgress } from './CommandRunProgress'
 import { closeRun, effectText, macroChanged, openPublish, paramLabel, prepareRun, problemText, valueText, type CommandRunRequest } from './commandRuns'
 import './commandRuns.css'
 
-export function Commands({ commands, missing }: { commands: MacroCommand[]; missing?: Set<string> }) {
+export function Commands({ commands, missing, agent }: { commands: MacroCommand[]; missing?: Set<string>; agent?: string }) {
   const { t } = useAiwsText()
+  const executors = commands.some((c) => c.binding?.executor_id)
+  const roots = useDeviceRoots(executors || commands.some((c) => c.binding?.node_did) ? agent : undefined, executors)
   if (!commands.length) return null
   return (
     <ul className="aiws-dr-commands" data-testid="aiws-device-commands">
@@ -22,6 +26,9 @@ export function Commands({ commands, missing }: { commands: MacroCommand[]; miss
           <b>{command.id} v{command.version} · {command.resource}</b>
           <span className="aiws-muted">{[effectText(command.effect), command.timeout_ms ? t('aiworkspace.devicerun.commandLimits', { calls: command.max_calls, seconds: command.timeout_ms / 1000 }) : '× ' + command.max_calls].filter(Boolean).join(' · ')}</span>
           {command.binding && Object.keys(command.binding).length > 0 && <code>{valueText(command.binding)}</code>}
+          {command.binding && commands.find((c) => c.resource === command.resource) === command && <DeviceRoot device={roots.data?.find((r) =>
+            r.runtime_id === command.binding?.runtime_id && r.node_did === command.binding?.node_did &&
+            r.executor_id === command.binding?.executor_id && r.profile_id === command.binding?.profile_id)} />}
           {missing?.has(commandKey(command)) && <span className="aiws-warning">{t('aiworkspace.devicerun.missing')}</span>}
         </li>
       ))}
@@ -194,7 +201,7 @@ export function CommandRunDialog({ request }: { request: CommandRunRequest }) {
         <b>{t('aiworkspace.devicerun.commands', { n: release?.commands.length ?? 0 })}</b>
         <button type="button" className="aiws-link" data-testid="aiws-device-refresh" disabled={busy !== null} onClick={() => { void prepare(params) }}><RefreshCw size={14} aria-hidden="true" /> {t('aiworkspace.devicerun.refresh')}</button>
       </div>
-      <Commands commands={release?.commands ?? []} />
+      <Commands commands={release?.commands ?? []} agent={release?.agent_id} />
       {problems.length > 0 && <ul className="aiws-wd-list aiws-error" data-testid="aiws-device-problems">{problems.map((problem, i) => <li key={i} data-code={problem.code}>{problemText(problem)}</li>)}</ul>}
       {open && <div className="aiws-warning" data-testid="aiws-device-already">{t(open.state === 'interrupted' ? 'aiworkspace.devicerun.alreadyInterrupted' : 'aiworkspace.devicerun.alreadyRunning')} <button type="button" className="aiws-link" onClick={() => { void store.wish.follow(open.run_id, wishId).catch((e: unknown) => setError(describeError(e))); setRunId(open.run_id) }}>{t('aiworkspace.devicerun.viewRun')}</button></div>}
       {error && <div className="aiws-error" role="alert" data-testid="aiws-device-error">{error}</div>}

@@ -2,10 +2,11 @@ const canConfigure = aiws.context.owner ?? aiws.context.manage
 let manual = false
 let saving = false
 
-function automation(config) {
+function automation(config, layout) {
   if (!aiws.openCommandGrants) throw Error('请在新版桌面打开「系统命令与资源」，由工作区主人授权并发布宏。')
-  if (config.repos.length > 50) throw Error('每个设备最多授权 50 个仓库。请先在「工作区配置」核对仓库清单。')
-  return aiws.openCommandGrants(config.repos.map((repo) => repo.path))
+  const paths = [...new Set([...config.repos.map((repo) => repo.path), ...(layout?.repos ?? []).filter((repo) => repo.role !== 'skip').map((repo) => repo.repo)])]
+  if (paths.length > 50) throw Error('每个设备最多授权 50 个仓库。请先在「工作区配置」核对仓库清单。')
+  return aiws.openCommandGrants(paths)
 }
 
 async function enterBoard() {
@@ -30,19 +31,20 @@ function showSetup({ config, repos, policy, problem }) {
   const step = second ? 'automation' : 'repo'
   if (step === 'repo' && setup.firstChild && (saving || setup.dataset.step === step)) return true
   setup.dataset.step = step
-  const steps = h('div', { class: 'progress' }, h('span', { class: second ? '' : 'here' }, '1　主仓库'), h('span', { class: second ? 'here' : '' }, '2　自动化（可选）'))
+  const steps = h('div', { class: 'progress' }, h('span', { class: second ? '' : 'here' }, '1　产品主仓'), h('span', { class: second ? 'here' : '' }, '2　自动化（可选）'))
   const title = h('h2', {}, '初始化工作台')
   if (second) {
-    const { path, base } = config.primary
+    const { path, base } = config.product || config.primary
     setup.replaceChildren(h('div', { class: 'setup-body' }, steps, title, h('h3', {}, path + '　·　' + base),
-      h('p', {}, '仓库已保存。你可以先手动写需求和计划，也可以选择要启用的自动化功能。'),
-      h('p', { class: 'quiet' }, '建议从只读检查和同步开始。工作区主人确认权限后才会发布，开发、推送和测试可稍后单独开启。'),
-      h('div', { class: 'actions' }, act('设置自动化', () => automation(config), true), act('进入工作台', enterBoard), act('管理仓库', () => go('settings')))))
+      h('p', {}, '仓库已保存。可以先手动写需求和计划，或选择 GitHub 账号和开发设备。'),
+      h('p', { class: 'quiet' }, '设置自动化后，前往「工作区配置」核对主仓入口和仓库范围，准备只读版本目录。开发、推送和测试可稍后单独开启。'),
+      h('div', { class: 'actions' }, act('设置自动化', () => automation(config), true), act('进入工作台', enterBoard), act('工作区配置', () => go('settings')))))
     return true
   }
   const url = h('input', { placeholder: '组织/仓库 或 https://github.com/组织/仓库', required: true, maxLength: 200, autocomplete: 'off' })
   const alias = h('input', { placeholder: '默认使用仓库名', maxLength: 40 })
   const base = h('input', { value: 'main', required: true, maxLength: 200 })
+  const versionId = h('input', { value: policy[0]?.版本ID || 'main', required: true, maxLength: 48 })
   const error = h('p', { role: 'alert', class: 'setup-error' })
   const submit = act('保存并继续', () => saveRepo(), true)
   const skip = act('先手动使用', enterBoard)
@@ -55,10 +57,16 @@ function showSetup({ config, repos, policy, problem }) {
       const path = repoPath(raw.includes('://') ? raw : 'https://github.com/' + raw)
       if (path.endsWith('.')) throw Error('仓库名不能以点结尾。')
       const values = { 仓库: alias.value.trim() || path.split('/')[1].replace(/^[^a-z0-9]/i, 'r-').replace(/[^a-z0-9_-]/gi, '-').slice(0, 40), 'GitHub URL': 'https://github.com/' + path, 目标分支: base.value.trim(), '主 Issue': true }
-      configuration([values], policy, true)
+      const project = await hasTextField('policy', '产品主仓')
+      const update = project ? { 产品主仓: values.仓库, 版本ID: versionId.value.trim() } : {}
+      if (project && !update.版本ID) throw Error('请填写版本 ID。')
+      configuration([values], policy.map((one) => ({ ...one, ...update })), true)
+      if (project) await seen('policy', policy, ['产品主仓', '版本ID'])
       if ((await rows('repos')).some((row) => !row.样例)) throw Error('仓库列表已更新，请在「工作区配置」核对。')
       setup.dataset.step = 'automation'
-      await commit([insert('repos', 'r' + uid(), values)], '设置主仓库')
+      const ops = [insert('repos', 'r' + uid(), values)]
+      if (project) ops.push(...await revise('policy', { [policy[0]._id]: update }))
+      await commit(ops, '设置产品主仓')
       await refresh()
     } catch (e) {
       setup.dataset.step = 'repo'
@@ -67,14 +75,14 @@ function showSetup({ config, repos, policy, problem }) {
       saving = submit.disabled = skip.disabled = false
     }
   }
-  for (const input of [url, alias, base]) input.addEventListener('keydown', (event) => {
+  for (const input of [url, alias, base, versionId]) input.addEventListener('keydown', (event) => {
     if (!event.isComposing && event.key === 'Enter') submit.click()
   })
   setup.replaceChildren(h('div', { class: 'setup-body' }, steps, title,
-    h('p', { class: 'quiet' }, '主仓库用于接收需求的主 Issue。保存只会更新工作区，不会访问 GitHub。'),
-    field('GitHub 仓库', url), h('div', { class: 'pair' }, field('仓库简称', alias), field('目标分支', base)),
+    h('p', { class: 'quiet' }, '产品主仓提供项目准备方式，默认也接收主 Issue。保存只会更新工作区，不会访问 GitHub。'),
+    field('GitHub 仓库', url), h('div', { class: 'pair' }, field('仓库简称', alias), field('入口分支', base), field('版本 ID', versionId)),
     error, h('div', { class: 'actions' }, submit, skip),
-    h('p', { class: 'quiet' }, '无需设备即可手动记录需求。更多仓库可在「工作区配置」中添加。')))
+    h('p', { class: 'quiet' }, '版本 ID 决定工作目录，修改发布版本号不影响它。可在「工作区配置」另选主 Issue 仓库。')))
   if (policy.length !== 1) error.textContent = problem
   return true
 }

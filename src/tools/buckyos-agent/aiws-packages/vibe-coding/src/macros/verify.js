@@ -5,6 +5,7 @@ async function run(aiws) {
   const items = readPlan(config, planOf(all, item._id), all)
   const ready = items.filter((todo) => todo.head)
   if (!ready.length) throw Error('还没有收回的提交，先执行至少一项 TODO。')
+  if (items.some((todo) => todo.row.未提交 || todo.repos.some((r) => r.pending))) throw Error('请先在原设备收回所有提交。')
   const doc = docOf(aiws, item)
   const complete = ready.length === items.length && items.every((todo) => todo.done)
   const repos = []
@@ -13,15 +14,21 @@ async function run(aiws) {
   let report
   let device = ''
   try {
-    for (const todos of Map.groupBy(ready, (todo) => todo.repo.alias).values()) {
+    for (const todos of Map.groupBy(planTargets(ready), (todo) => todo.repo.path.toLowerCase()).values()) {
       const { alias: name, path: repo, base } = todos[0].repo
-      const branches = todos.map(({ branch, head }) => ({ branch, head }))
-      const { sha, artifact } = await aiws.buckyos.command('github.bundle', { resource: 'github', repo, base, branches })
+      const branches = todos.filter((r) => !r.role || (r.role === 'write' && r.head !== r.base)).map(({ branch, head }) => ({ branch, head }))
+      const pinned = todos.find((r) => r.role)?.base
+      if (todos.some((r) => r.repo.base !== base || r.repo.alias !== name || (pinned && r.base !== pinned))) throw Error(repo + ' 的任务基线不同，请统一版本后再验证。')
+      const { sha, artifact } = await aiws.buckyos.command('github.bundle', {
+        resource: 'github', repo, base, branches, ...(!branches.length && pinned ? { sha: pinned } : {}),
+      })
+      if (!branches.length && sha !== pinned) throw Error(repo + ' 的依赖版本不符。')
       if (!validSha(sha)) throw Error(repo + ' 缺少最新的目标分支提交。')
       bases.set(repo, sha)
       repos.push({ name, repo, base, sha, branches, artifact })
     }
-    const primary = repos.find((repo) => repo.name === config.primary.alias)?.name ?? repos[0].name
+    const product = ready.find((r) => r.project?.primary)?.project.primary
+    const primary = repos.find((repo) => repo.name === (product || config.primary.alias))?.name ?? repos[0].name
     const job = await aiws.buckyos.command('coding.verify', { resource: 'dv', repos, primary })
     device = job.device
     result = job.status === 'passed' ? '通过' : job.status === 'conflict' ? '冲突' : '失败'

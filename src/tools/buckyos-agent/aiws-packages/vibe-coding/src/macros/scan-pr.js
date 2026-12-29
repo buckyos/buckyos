@@ -7,7 +7,7 @@ async function run(aiws) {
   const out = []
   if (!(scheduled && !config.auto)) {
     const problems = []
-    for (const repo of config.repos) {
+    for (const repo of reviewRepositories(aiws, config).values()) {
       let got
       try {
         got = await aiws.buckyos.command('github.pulls', { resource: 'github', repo: repo.path })

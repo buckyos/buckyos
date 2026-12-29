@@ -1089,6 +1089,8 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
     std::fs::create_dir_all(tool.join("cli/runtime")).unwrap();
     std::fs::copy(deno, tool.join("runtime/deno")).unwrap();
     std::fs::write(tool.join("cli/runtime/aiws_device.ts"), "").unwrap();
+    std::fs::write(tool.join("cli/runtime/aiws_project.ts"), "").unwrap();
+    std::fs::write(tool.join("cli/runtime/aiws_sandbox.ts"), "").unwrap();
     std::fs::write(tool.join("cli/deno.json"), "{}").unwrap();
     std::fs::write(
         tool.join("cli/runtime/aiws_job.ts"),
@@ -1103,8 +1105,14 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
     )
     .unwrap();
     let digest = |file: &str| executor_content_hash(&std::fs::read(tool.join(file)).unwrap())[7..].to_owned();
-    let files = ["cli/deno.json", "cli/runtime/aiws_job.ts", "cli/runtime/aiws_device.ts"]
-        .map(|file| json!({"path":file, "size":tool.join(file).metadata().unwrap().len(), "sha256":digest(file)}));
+    let files = [
+        "cli/deno.json",
+        "cli/runtime/aiws_job.ts",
+        "cli/runtime/aiws_device.ts",
+        "cli/runtime/aiws_project.ts",
+        "cli/runtime/aiws_sandbox.ts",
+    ]
+    .map(|file| json!({"path":file, "size":tool.join(file).metadata().unwrap().len(), "sha256":digest(file)}));
     let release = json!({"schema_version":1,"npm_files":files,"deno_sha256":digest("runtime/deno")});
     std::fs::write(tool.join("distribution.json"), release.to_string()).unwrap();
     let open = || {
@@ -1171,6 +1179,8 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
         ("/binding/node_did", json!("did:web:other")),
         ("/binding/repos", json!(["acme/other"])),
         ("/id", json!("coding.test")),
+        ("/id", json!("coding.worktree")),
+        ("/id", json!("coding.project")),
         ("/args", json!({"argv":["untrusted"]})),
         ("/args/repo", json!("acme/other")),
         ("/args", json!({"repos":[{"repo":"acme/other"}]})),
@@ -1339,7 +1349,37 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
         status = target.operation("op-test", wait).await.unwrap();
     }
     assert_eq!(status.state, ExecutorOpState::Succeeded, "{status:?}");
-    std::fs::write(tool.join("cli/runtime/aiws_device.ts"), "changed").unwrap();
+    let mut worktree = coding.clone();
+    worktree["id"] = json!("coding.worktree");
+    worktree["operation_id"] = json!("op-worktree");
+    worktree["args"] = json!({
+        "mode":"plan","task":"export-logs","tool":"codex","prompt":"Plan export","primary":"app",
+        "repos":[{"name":"app","repo":"acme/app","base":"main","sha":"a".repeat(40),
+            "artifact":{"id":"b".repeat(64),"sha256":"b".repeat(64)}}]
+    });
+    let mut project = worktree.clone();
+    project["id"] = json!("coding.project");
+    project["operation_id"] = json!("op-project");
+    project["args"] = json!({"mode":"preview", "version":"v1", "primary":"app", "repos":worktree["args"]["repos"]});
+    for request in [worktree, project] {
+        let id = request["operation_id"].as_str().unwrap();
+        for (path, value) in [
+            ("/trigger", json!("schedule")),
+            ("/args/repos/0/repo", json!("acme/other")),
+            ("/args/repos/0", json!({"repo":"acme/app","script":"untrusted"})),
+        ] {
+            let mut forged = request.clone();
+            *forged.pointer_mut(path).unwrap() = value;
+            let denied = target.submit_aiws_job(id, &forged, 10_000, wait).await.unwrap_err();
+            assert_eq!(denied.code, ExecutorErrorCode::Forbidden, "{id} {path}: {denied:?}");
+        }
+        let mut status = target.submit_aiws_job(id, &request, 10_000, wait).await.unwrap();
+        while !status.state.is_terminal() {
+            status = target.operation(id, wait).await.unwrap();
+        }
+        assert_eq!(status.state, ExecutorOpState::Succeeded, "{status:?}");
+    }
+    std::fs::write(tool.join("cli/runtime/aiws_project.ts"), "changed").unwrap();
     let mut altered = coding.clone();
     altered["operation_id"] = json!("op-changed");
     let mut status = target
@@ -1373,5 +1413,5 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
             .code,
         ExecutorErrorCode::Forbidden
     );
-    assert_eq!(std::fs::read_to_string(&operations).unwrap(), "op-1\nop-cancel\nop-test\n");
+    assert_eq!(std::fs::read_to_string(&operations).unwrap(), "op-1\nop-cancel\nop-test\nop-worktree\nop-project\n");
 }

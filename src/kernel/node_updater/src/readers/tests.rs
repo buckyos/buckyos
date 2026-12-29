@@ -2433,9 +2433,15 @@ fn installation_and_node_records_are_read_as_their_writers_store_them() {
         "frame_services": {}, "state": "running",
     })
     .to_string();
-    let node_settings =
-        json!({"executor": {"owner_agents": {"enabled": true, "workdir_roots": ["/home/alice"]}}})
-            .to_string();
+    let directory = aiws_node_directory_id("did:web:ood1.zone.example.org", "ws_demo", true);
+    let node_settings = json!({"executor": {
+        "owner_agents": {"enabled": true, "workdir_roots": ["/home/alice"]},
+        "aiws_dirs": {&directory: {
+            "schema":"aiws.directory/1",
+            "root":format!("/home/alice/.buckyos-aiws/{directory}"),
+            "run_as":{"uid":1001,"gid":1001}
+        }}
+    }}).to_string();
     let runtime = serde_json::to_string(&ModelRuntimeSettings::default()).unwrap();
     let cases: Vec<(String, String, Vec<String>)> = vec![
         (
@@ -2513,6 +2519,8 @@ fn installation_and_node_records_are_read_as_their_writers_store_them() {
             vec![
                 edited(&node_settings, "/executor/owner_agents/enabled", None),
                 edited(&node_settings, "/executor/legacy", Some(json!(true))),
+                edited(&node_settings, &format!("/executor/aiws_dirs/{directory}/schema"), Some(json!("aiws.directory/2"))),
+                edited(&node_settings, &format!("/executor/aiws_dirs/{directory}/root"), None),
             ],
         ),
         (

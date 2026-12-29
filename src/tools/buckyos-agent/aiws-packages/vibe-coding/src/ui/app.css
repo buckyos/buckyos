@@ -125,10 +125,11 @@ svg.icon {
 }
 #board {
   position: relative;
+  isolation: isolate;
   height: 100%;
   display: grid;
-  grid-template: auto minmax(0, 1fr) / repeat(3, minmax(0, 1fr));
-  column-gap: 12px;
+  grid-template: auto minmax(0, 1fr) auto / repeat(3, minmax(0, 1fr));
+  column-gap: 24px;
   padding: 2px 2px 0 16px;
 }
 #bar {
@@ -207,6 +208,118 @@ svg.icon {
   gap: 6px;
   padding: 4px 9px;
   font-size: 12px;
+}
+.origins {
+  --ink: #80520b;
+  --paper: #fff2b5;
+  --fold: #f3d875;
+}
+.lane.proposals {
+  --ink: #13634e;
+  --paper: #d1f4e3;
+  --fold: #94d9be;
+  --accent: #35a883;
+  --pale: #d9f5eb;
+}
+.lane.draft {
+  --ink: #2754a1;
+  --pale: #dfecff;
+  --accent: #5585da;
+}
+.origins header span {
+  font-size: 12px;
+  font-weight: 500;
+  margin-left: auto;
+  color: #626f81;
+}
+.origins header,
+.proposals header {
+  position: relative;
+}
+.origins header::after,
+.proposals header::after {
+  position: absolute;
+  right: -20px;
+  content: '→';
+  font-size: 20px;
+  color: #788baa;
+}
+.delivery {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  min-height: 0;
+  border-top: 1px solid #d9dfe7;
+  margin-top: 10px;
+}
+#board:has(.delivery .ticket) {
+  grid-template-rows: auto minmax(0, 1fr) min(34%, 204px);
+}
+.delivery .stack {
+  flex-basis: auto;
+}
+.delivery .blank {
+  border: none;
+  padding: 6px;
+  background: transparent;
+}
+button.sticky {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  white-space: normal;
+  height: 136px;
+  padding: 12px 14px 17px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: #1d302f;
+  background: linear-gradient(135deg, var(--fold) 50%, transparent 50%) bottom right / 16px 16px no-repeat,
+    linear-gradient(-45deg, transparent 11px, var(--paper) 11px);
+  filter: drop-shadow(0 2px 2px #1f35451c);
+}
+button.sticky:hover,
+button.sticky:focus-visible {
+  border-color: var(--accent);
+  filter: drop-shadow(0 3px 4px #1f35452b);
+}
+.sticky .row {
+  width: 100%;
+  font-size: 12px;
+  color: var(--ink);
+}
+.sticky .state {
+  white-space: nowrap;
+  font-weight: 600;
+}
+.sticky strong,
+.sticky .excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.sticky strong {
+  font-size: 15px;
+  line-height: 1.4;
+}
+.sticky .excerpt {
+  color: #344442;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sticky[data-inactive] {
+  --paper: #ebeef2;
+  --fold: #cfd6dc;
+  --ink: #506075;
+}
+.sticky[data-accepted] {
+  --paper: #e1eeff;
+  --fold: #adcbf2;
+  --ink: #2754a1;
 }
 .stack {
   flex: 1;
@@ -307,6 +420,7 @@ svg.icon {
 }
 #wires {
   position: absolute;
+  z-index: -1;
   inset: 0;
   width: 100%;
   height: 100%;
@@ -454,7 +568,8 @@ details > summary {
   padding-top: 8px;
   border-top: 1px solid #e3e8f2;
 }
-#notice {
+#notice,
+dialog [role="status"] {
   position: absolute;
   z-index: 11;
   left: 50%;
@@ -468,7 +583,13 @@ details > summary {
   font-size: 13px;
   white-space: pre-wrap;
 }
-#notice.error {
+dialog [role="status"] {
+  position: sticky;
+  left: 0;
+  transform: none;
+}
+#notice.error,
+dialog [role="status"].error {
   background: #8f3527;
 }
 dialog {
@@ -525,7 +646,6 @@ label.pick input {
   #board {
     overflow-x: auto;
     grid-template-columns: repeat(3, 264px);
-    grid-template-rows: auto minmax(0, 1fr);
     scroll-snap-type: x proximity;
   }
   .lane {
@@ -584,4 +704,34 @@ label.pick input {
 }
 .setup-error:empty {
   display: none;
+}
+.project-details > * + * {
+  margin-top: 6px;
+}
+.project-repos {
+  max-height: 310px;
+  overflow: auto;
+  padding-right: 4px;
+}
+.role-write {
+  color: #315fbd;
+  background: #e6efff;
+}
+.role-read {
+  color: #08704f;
+  background: #dcf6ea;
+}
+.repo-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 124px minmax(160px, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+@media (max-width: 550px) {
+  .repo-choice {
+    grid-template-columns: minmax(0, 1fr) 124px;
+  }
+  .repo-choice input {
+    grid-column: 1 / -1;
+  }
 }

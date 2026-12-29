@@ -1,17 +1,16 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use buckyos_api::{
-    aiws_node_account_and_roots, aiws_node_profile_active, aiws_node_profile_id,
-    get_buckyos_api_runtime,
-    node_control::{lookup_os_user_by_uid, OsUser},
-    node_settings_key, AgentId, AgentRuntimeTarget, ExecutorProfile, ExecutorSettings,
-    NodeSettings, AIWS_NODE_PROFILE_OPS,
+    aiws_node_account_and_roots, aiws_node_directory_id, aiws_node_profile_active,
+    aiws_node_profile_id, aiws_node_profile_is_coding, get_buckyos_api_runtime, node_settings_key,
+    AgentId, AgentRuntimeTarget, AiwsNodeDirectory, ExecutorProfile, ExecutorRunAs,
+    ExecutorSettings, NodeSettings, AIWS_NODE_PROFILE_OPS,
 };
 use buckyos_kit::KVAction;
 use kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use name_lib::DeviceInfo;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::agent_mgr::{get_value, load_agent_settings, reason, AgentKv, ZoneKv};
@@ -23,8 +22,13 @@ pub(crate) fn may_manage(p: &RpcAuthPrincipal) -> bool {
 }
 
 pub(crate) fn local_ood(node: &str, did: &str, info: &DeviceInfo) -> bool {
-    cfg!(target_os = "linux")
-        && info.os == "linux"
+    let os = match std::env::consts::OS {
+        "macos" => "apple",
+        "linux" => "linux",
+        "windows" => "windows",
+        _ => return false,
+    };
+    info.os == os
         && info.device_doc.device_type == "ood"
         && info.device_doc.id.to_string() == did
         && get_buckyos_api_runtime().ok().is_some_and(|api| {
@@ -32,6 +36,13 @@ pub(crate) fn local_ood(node: &str, did: &str, info: &DeviceInfo) -> bool {
                 .as_ref()
                 .is_some_and(|local| local.name == node && local.id == info.device_doc.id)
         })
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum JobKind {
+    Github,
+    Coding,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +55,9 @@ struct Change {
     profile_id: String,
     account: String,
     repos: Vec<String>,
+    previous_repos: Option<Vec<String>>,
+    expected_root: Option<String>,
+    kind: Option<JobKind>,
     isolated: bool,
     enabled: bool,
 }
@@ -86,10 +100,34 @@ fn repositories(repos: &[String]) -> Option<String> {
     Some(normalized.join(","))
 }
 
+type AccountLookup = fn(Option<&ExecutorRunAs>) -> Option<(String, PathBuf)>;
+
+fn local_account(run_as: Option<&ExecutorRunAs>) -> Option<(String, PathBuf)> {
+    let user = match run_as {
+        Some(id) => {
+            let user = buckyos_api::node_control::lookup_os_user_by_uid(id.uid)?;
+            if user.uid != id.uid || user.gid != id.gid {
+                return None;
+            }
+            user
+        }
+        #[cfg(target_os = "macos")]
+        None => buckyos_api::node_control::current_os_user()?,
+        #[cfg(windows)]
+        None => return buckyos_api::node_control::aiws_windows_user(),
+        #[cfg(not(any(target_os = "macos", windows)))]
+        None => return None,
+    };
+    (user.uid != 0 && user.gid != 0).then_some((user.name, user.home))
+}
+
 struct Target {
     id: String,
     account: String,
+    isolated: bool,
     profile: ExecutorProfile,
+    directory_id: String,
+    directory: AiwsNodeDirectory,
 }
 
 fn target(
@@ -97,50 +135,94 @@ fn target(
     node: &str,
     agent: &str,
     workspace: &str,
-    isolated: bool,
-    lookup: fn(u32) -> Option<OsUser>,
+    kind: JobKind,
+    lookup: AccountLookup,
 ) -> Option<Target> {
     if !valid_workspace(workspace) {
         return None;
     }
-    let (run_as, roots) = aiws_node_account_and_roots(executor, agent, isolated)?;
-    let user = lookup(run_as.uid)?;
-    if user.uid != run_as.uid
-        || user.gid != run_as.gid
-        || user.uid == 0
-        || user.gid == 0
-        || user.name.is_empty()
-        || !user.home.is_absolute()
-        || user.home.parent().is_none()
-        || user.home.components().any(|c| c == Component::ParentDir)
+    let coding = kind == JobKind::Coding;
+    let policy = aiws_node_account_and_roots(executor, agent, coding)?;
+    let (account, home) = lookup(policy.run_as)?;
+    if account.is_empty()
+        || !home.is_absolute()
+        || home.parent().is_none()
+        || home.components().any(|c| c == Component::ParentDir)
     {
         return None;
     }
-    let id = aiws_node_profile_id(node, agent, workspace, isolated);
-    let root = user.home.join(".buckyos-aiws").join(&id);
-    if !roots
-        .iter()
-        .any(|dir| Path::new(dir).is_absolute() && root.starts_with(dir))
+    let id = aiws_node_profile_id(node, agent, workspace, coding);
+    let directory_id = aiws_node_directory_id(node, workspace, coding);
+    let parent = home.join(".buckyos-aiws");
+    let directory = match executor.aiws_dirs.get(&directory_id) {
+        Some(registered) => registered.clone(),
+        None => {
+            let mut legacy = executor.profiles.iter().filter(|(key, previous)| {
+                previous
+                    .env
+                    .get("AIWS_WORKSPACES")
+                    .is_some_and(|s| s == workspace)
+                    && aiws_node_profile_is_coding(node, key, previous) == Some(coding)
+            });
+            match legacy.next() {
+                Some((key, previous)) => {
+                    if legacy.next().is_some()
+                        || previous.workdir_roots[0] != parent.join(key).to_str()?
+                    {
+                        return None;
+                    }
+                    AiwsNodeDirectory::V1 {
+                        root: previous.workdir_roots[0].clone(),
+                        run_as: previous.run_as.clone(),
+                        legacy_agent: Some(previous.principals[0].clone()),
+                    }
+                }
+                None => AiwsNodeDirectory::V1 {
+                    root: parent.join(&directory_id).to_str()?.into(),
+                    run_as: policy.run_as.cloned(),
+                    legacy_agent: None,
+                },
+            }
+        }
+    };
+    let name = directory.name(node, workspace, coding);
+    let AiwsNodeDirectory::V1 { root, run_as, .. } = &directory;
+    if run_as.as_ref() != policy.run_as
+        || root != parent.join(&name).to_str()?
+        || !policy
+            .roots
+            .iter()
+            .any(|dir| Path::new(dir).is_absolute() && Path::new(root).starts_with(dir))
     {
         return None;
+    }
+    let mut env = BTreeMap::from([
+        ("AIWS_WORKSPACES".into(), workspace.into()),
+        (
+            "AIWS_ISOLATED".into(),
+            u8::from(policy.isolated).to_string(),
+        ),
+    ]);
+    if coding && !policy.isolated {
+        env.insert("AIWS_JOB_KIND".into(), "coding".into());
+    }
+    if name != id {
+        env.insert("AIWS_DIRECTORY".into(), name);
     }
     let profile = ExecutorProfile {
-        run_as: Some(run_as),
-        workdir_roots: vec![root.to_str()?.into()],
+        run_as: policy.run_as.cloned(),
+        workdir_roots: vec![root.clone()],
         principals: vec![agent.into()],
         ops: AIWS_NODE_PROFILE_OPS.to_vec(),
-        env: BTreeMap::from([
-            ("AIWS_WORKSPACES".into(), workspace.into()),
-            (
-                "AIWS_ISOLATED".into(),
-                if isolated { "1" } else { "0" }.into(),
-            ),
-        ]),
+        env,
     };
     Some(Target {
         id,
-        account: user.name,
+        account,
+        isolated: policy.isolated,
         profile,
+        directory_id,
+        directory,
     })
 }
 
@@ -151,14 +233,7 @@ pub(crate) fn options(
     workspace: &str,
     manage: bool,
 ) -> Option<Vec<Value>> {
-    setup_options(
-        executor,
-        node,
-        agent,
-        workspace,
-        manage,
-        lookup_os_user_by_uid,
-    )
+    setup_options(executor, node, agent, workspace, manage, local_account)
 }
 
 fn setup_options(
@@ -167,25 +242,43 @@ fn setup_options(
     agent: &str,
     workspace: &str,
     manage: bool,
-    lookup: fn(u32) -> Option<OsUser>,
+    lookup: AccountLookup,
 ) -> Option<Vec<Value>> {
     executor.validate().ok()?;
-    let choices: Vec<_> = [false, true].into_iter().filter_map(|isolated| {
-        let mut t = target(executor, node, agent, workspace, isolated, lookup)?;
-        let repos: Vec<_> = match executor.profiles.get(&t.id) {
-            Some(existing) => {
-                let csv = existing.env.get("AIWS_REPOS")?;
-                t.profile.env.insert("AIWS_REPOS".into(), csv.clone());
-                if existing != &t.profile || !aiws_node_profile_active(executor, node, &t.id, existing) {
-                    return None;
+    let choices: Vec<_> = [JobKind::Github, JobKind::Coding]
+        .into_iter()
+        .filter_map(|kind| {
+            let mut t = target(executor, node, agent, workspace, kind, lookup)?;
+            let repos: Vec<_> = match executor.profiles.get(&t.id) {
+                Some(existing) => {
+                    let csv = existing.env.get("AIWS_REPOS")?;
+                    t.profile.env.insert("AIWS_REPOS".into(), csv.clone());
+                    if existing != &t.profile
+                        || !aiws_node_profile_active(executor, node, &t.id, existing)
+                    {
+                        return None;
+                    }
+                    csv.split(',').collect()
                 }
-                csv.split(',').collect()
+                None if manage => vec![],
+                None => return None,
+            };
+            let mut option = json!({
+                "profile_id": t.id,
+                "workdir_root": t.profile.workdir_roots[0],
+                "legacy": matches!(t.directory, AiwsNodeDirectory::V1 { legacy_agent: Some(_), .. }),
+                "account": t.account,
+                "kind": kind,
+                "isolated": t.isolated,
+                "repos": repos,
+                "manage": manage,
+            });
+            if manage && !repos.is_empty() && !executor.aiws_dirs.contains_key(&t.directory_id) {
+                option["needs_registration"] = json!(true);
             }
-            None if manage => vec![],
-            None => return None,
-        };
-        Some(json!({"profile_id": t.id, "account": t.account, "isolated": isolated, "repos": repos, "manage": manage}))
-    }).collect();
+            Some(option)
+        })
+        .collect();
     (!choices.is_empty()).then_some(choices)
 }
 
@@ -200,40 +293,74 @@ fn patch(
     raw: &str,
     agent: &str,
     change: &Change,
-    lookup: fn(u32) -> Option<OsUser>,
+    lookup: AccountLookup,
 ) -> Result<Option<String>, RPCErrors> {
     let mut value: Value = serde_json::from_str(raw).map_err(|_| stale())?;
     let settings: NodeSettings = serde_json::from_value(value.clone()).map_err(|_| stale())?;
-    let executor = settings.executor.ok_or_else(stale)?;
+    let mut executor = settings.executor.ok_or_else(stale)?;
     executor.validate().map_err(|_| stale())?;
     let mut t = target(
         &executor,
         &change.node_did,
         agent,
         &change.workspace_id,
-        change.isolated,
+        change.kind.unwrap_or(if change.isolated {
+            JobKind::Coding
+        } else {
+            JobKind::Github
+        }),
         lookup,
     )
     .ok_or_else(stale)?;
-    if t.id != change.profile_id || t.account != change.account {
+    if t.id != change.profile_id
+        || t.account != change.account
+        || t.isolated != change.isolated
+        || change
+            .expected_root
+            .as_ref()
+            .is_some_and(|root| root != &t.profile.workdir_roots[0])
+    {
         return Err(stale());
     }
     let repos = repositories(&change.repos)
         .ok_or_else(|| reason("invalid_repos", "expected 1-50 owner/repo names"))?;
     t.profile.env.insert("AIWS_REPOS".into(), repos);
+    let registering = executor
+        .aiws_dirs
+        .insert(t.directory_id.clone(), t.directory.clone())
+        .is_none();
     if !aiws_node_profile_active(&executor, &change.node_did, &t.id, &t.profile) {
         return Err(stale());
     }
-    match executor.profiles.get(&t.id) {
-        Some(existing) if existing != &t.profile => return Err(stale()),
-        Some(_) if !change.enabled => {
+    match (executor.profiles.get(&t.id), &change.previous_repos) {
+        (Some(existing), Some(reviewed)) if change.enabled => {
+            let previous = repositories(reviewed).ok_or_else(stale)?;
+            let mut before = t.profile.clone();
+            before.env.insert("AIWS_REPOS".into(), previous.clone());
+            let next = &t.profile.env["AIWS_REPOS"];
+            if existing != &before
+                || previous
+                    .split(',')
+                    .any(|repo| !next.split(',').any(|r| repo == r))
+            {
+                return Err(stale());
+            }
+            value["executor"]["profiles"][&t.id] = json!(t.profile);
+        }
+        (_, Some(_)) => return Err(stale()),
+        (Some(existing), _) if existing != &t.profile => return Err(stale()),
+        (Some(_), _) if !change.enabled => {
             value["executor"]["profiles"]
                 .as_object_mut()
                 .ok_or_else(stale)?
                 .remove(&t.id);
         }
-        None if change.enabled => value["executor"]["profiles"][&t.id] = json!(t.profile),
+        (None, _) if change.enabled => value["executor"]["profiles"][&t.id] = json!(t.profile),
+        (Some(_), _) if registering => (),
         _ => return Ok(None),
+    }
+    if registering {
+        value["executor"]["aiws_dirs"][&t.directory_id] = json!(t.directory);
     }
     Ok(Some(value.to_string()))
 }
@@ -278,12 +405,7 @@ impl ControlPanelServer {
         }
         let key = node_settings_key(&change.node_id);
         let (raw, version) = kv.get(&key).await?.ok_or_else(stale)?;
-        if let Some(next) = patch(
-            &raw,
-            &agent.agent_did().to_string(),
-            &change,
-            lookup_os_user_by_uid,
-        )? {
+        if let Some(next) = patch(&raw, &agent.agent_did().to_string(), &change, local_account)? {
             kv.exec_tx(
                 HashMap::from([(key.clone(), KVAction::Update(next))]),
                 Some((key, version)),
@@ -310,18 +432,28 @@ mod tests {
     const DID: &str = "did:web:jarvis.test.example";
     const NODE: &str = "did:web:ood1.test.example";
 
-    fn user(uid: u32) -> Option<OsUser> {
-        let name = match uid {
-            1000 => "developer",
-            1001 => "builder",
+    fn homes() -> PathBuf {
+        if cfg!(windows) {
+            r"C:\Users".into()
+        } else {
+            "/home".into()
+        }
+    }
+
+    fn user(run_as: Option<&ExecutorRunAs>) -> Option<(String, PathBuf)> {
+        let name = match run_as {
+            Some(ExecutorRunAs {
+                uid: 1000,
+                gid: 1000,
+            }) => "developer",
+            Some(ExecutorRunAs {
+                uid: 1001,
+                gid: 1001,
+            }) => "builder",
+            None => "desktop",
             _ => return None,
         };
-        Some(OsUser {
-            name: name.into(),
-            uid,
-            gid: uid,
-            home: format!("/home/{name}").into(),
-        })
+        Some((name.into(), homes().join(name)))
     }
 
     fn node() -> Value {
@@ -330,7 +462,7 @@ mod tests {
             "executor": {
                 "enabled": true,
                 "owner_agents": {
-                    "enabled": true, "workdir_roots": ["/"], "ops": [],
+                    "enabled": true, "workdir_roots": [homes()], "ops": [],
                     "run_as": {"uid": 1000, "gid": 1000}
                 }
             }
@@ -347,6 +479,9 @@ mod tests {
             profile_id: aiws_node_profile_id(NODE, DID, "ws_test", isolated),
             account: if isolated { "builder" } else { "developer" }.into(),
             repos: vec!["Acme/One".into(), "acme/one".into(), "a/two".into()],
+            kind: None,
+            previous_repos: None,
+            expected_root: None,
             isolated,
             enabled: true,
         }
@@ -377,6 +512,13 @@ mod tests {
         assert!(!may_manage(&p));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn aiws_node_never_uses_the_daemon_or_root_on_a_linux_ood() {
+        assert!(local_account(None).is_none());
+        assert!(local_account(Some(&ExecutorRunAs { uid: 0, gid: 0 })).is_none());
+    }
+
     #[test]
     fn aiws_node_create_revoke_scopes_and_preserves_policy() {
         let original = node();
@@ -400,10 +542,12 @@ mod tests {
         assert_eq!(profile.env["AIWS_ISOLATED"], "0");
         assert_eq!(
             profile.workdir_roots,
-            [format!(
-                "/home/developer/.buckyos-aiws/{}",
-                change.profile_id
-            )]
+            [homes()
+                .join("developer")
+                .join(".buckyos-aiws")
+                .join(aiws_node_directory_id(NODE, "ws_test", false))
+                .to_str()
+                .unwrap()]
         );
         assert!(!profile.ops.contains(&ExecutorOp::Exec));
         assert!(patch(&raw, DID, &change, user).unwrap().is_none());
@@ -418,18 +562,189 @@ mod tests {
     }
 
     #[test]
-    fn aiws_node_separate_account_required_for_coding() {
+    fn aiws_node_can_share_an_identity_without_sharing_grants_or_claiming_isolation() {
+        for desktop in [false, true] {
+            let mut data = node();
+            let mut github = request(false);
+            if desktop {
+                data["executor"]["owner_agents"]["run_as"] = Value::Null;
+                github.account = "desktop".into();
+            }
+            let first = patch(&data.to_string(), DID, &github, user)
+                .unwrap()
+                .unwrap();
+            let mut dev = request(true);
+            dev.account.clone_from(&github.account);
+            dev.kind = Some(JobKind::Coding);
+            assert!(patch(&first, DID, &dev, user).is_err());
+            dev.isolated = false;
+            let second = patch(&first, DID, &dev, user).unwrap().unwrap();
+            let executor = serde_json::from_str::<NodeSettings>(&second)
+                .unwrap()
+                .executor
+                .unwrap();
+            let gh = &executor.profiles[&github.profile_id];
+            let coding = &executor.profiles[&dev.profile_id];
+            assert_eq!(gh.run_as, coding.run_as);
+            assert_eq!(coding.run_as.is_none(), desktop);
+            assert_ne!(gh.workdir_roots, coding.workdir_roots);
+            assert_eq!(coding.env["AIWS_ISOLATED"], "0");
+            assert_eq!(coding.env["AIWS_JOB_KIND"], "coding");
+            assert!(!gh.env.contains_key("AIWS_JOB_KIND"));
+            let choices = setup_options(&executor, NODE, DID, "ws_test", false, user).unwrap();
+            assert_eq!(choices.len(), 2);
+            assert_eq!(choices[1]["kind"], "coding");
+            assert_eq!(choices[1]["isolated"], false);
+            dev.kind = Some(JobKind::Github);
+            assert!(patch(&second, DID, &dev, user).is_err());
+            dev.kind = Some(JobKind::Coding);
+            dev.enabled = false;
+            let remaining = patch(&second, DID, &dev, user).unwrap().unwrap();
+            let remaining: Value = serde_json::from_str(&remaining).unwrap();
+            let first: Value = serde_json::from_str(&first).unwrap();
+            assert_eq!(
+                remaining["executor"]["profiles"],
+                first["executor"]["profiles"]
+            );
+            assert_eq!(
+                remaining["executor"]["aiws_dirs"]
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn aiws_expanding_scope_requires_reviewing_the_exact_live_profile_and_directory() {
+        let mut change = request(false);
+        let raw = patch(&node().to_string(), DID, &change, user)
+            .unwrap()
+            .unwrap();
+        change.previous_repos = Some(change.repos.clone());
+        change.repos.push("acme/new".into());
+        change.expected_root = Some("wrong".into());
+        assert!(patch(&raw, DID, &change, user).is_err());
+        change.expected_root = None;
+        let updated = patch(&raw, DID, &change, user).unwrap().unwrap();
+        let saved: Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(
+            saved["executor"]["profiles"][&change.profile_id]["env"]["AIWS_REPOS"],
+            "a/two,acme/new,acme/one"
+        );
+        assert!(patch(&updated, DID, &change, user).is_err());
+        change.repos = vec!["acme/new".into()];
+        assert!(patch(&raw, DID, &change, user).is_err());
+        assert!(patch(&node().to_string(), DID, &change, user).is_err());
+    }
+
+    #[test]
+    fn aiws_directory_persists_on_revoke_and_rebind_including_legacy_worktrees() {
+        let other = "did:web:other.test.example";
+        for legacy in [false, true] {
+            let mut change = request(true);
+            change.account = "developer".into();
+            change.isolated = false;
+            change.kind = Some(JobKind::Coding);
+            let initial = patch(&node().to_string(), DID, &change, user)
+                .unwrap()
+                .unwrap();
+            let mut data: Value = serde_json::from_str(&initial).unwrap();
+            let old = change.profile_id.clone();
+            if legacy {
+                data["executor"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("aiws_dirs");
+                let profile = &mut data["executor"]["profiles"][&old];
+                profile["env"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("AIWS_DIRECTORY");
+                profile["workdir_roots"][0] =
+                    json!(homes().join("developer").join(".buckyos-aiws").join(&old));
+            }
+            let root = data["executor"]["profiles"][&old]["workdir_roots"][0].clone();
+            let executor = serde_json::from_value::<NodeSettings>(data.clone())
+                .unwrap()
+                .executor
+                .unwrap();
+            if legacy {
+                let own = setup_options(&executor, NODE, DID, "ws_test", true, user).unwrap();
+                assert_eq!(own[1]["needs_registration"], true);
+                change.expected_root = root.as_str().map(String::from);
+                change.previous_repos = Some(change.repos.clone());
+                let saved = patch(&data.to_string(), DID, &change, user)
+                    .unwrap()
+                    .unwrap();
+                let registered = serde_json::from_str::<NodeSettings>(&saved)
+                    .unwrap()
+                    .executor
+                    .unwrap();
+                assert_eq!(registered.profiles, executor.profiles);
+                assert_eq!(registered.aiws_dirs.len(), 1);
+                let own = setup_options(&registered, NODE, DID, "ws_test", true, user).unwrap();
+                assert!(own[1].get("needs_registration").is_none());
+                change.previous_repos = None;
+            }
+            let preview = setup_options(&executor, NODE, other, "ws_test", true, user).unwrap();
+            assert_eq!(preview[1]["legacy"], legacy);
+            assert_eq!(preview[1]["workdir_root"], root);
+            assert_eq!(preview[1]["repos"], json!([]));
+            assert!(setup_options(&executor, NODE, other, "ws_test", false, user).is_none());
+            change.enabled = false;
+            let removed = patch(&data.to_string(), DID, &change, user)
+                .unwrap()
+                .unwrap();
+            change.enabled = true;
+            assert!(patch(&removed, other, &change, user).is_err());
+            change.profile_id = aiws_node_profile_id(NODE, other, "ws_test", true);
+            change.repos = vec!["acme/one".into()];
+            let restored = patch(&removed, other, &change, user).unwrap().unwrap();
+            let mut executor = serde_json::from_str::<NodeSettings>(&restored)
+                .unwrap()
+                .executor
+                .unwrap();
+            assert!(!executor.profiles.contains_key(&old));
+            let grant = executor.profiles[&change.profile_id].clone();
+            assert_eq!(grant.workdir_roots[0], root);
+            assert_eq!(grant.principals, [other]);
+            assert_eq!(grant.env["AIWS_REPOS"], "acme/one");
+            assert!(aiws_node_profile_active(
+                &executor,
+                NODE,
+                &change.profile_id,
+                &grant
+            ));
+            executor.aiws_dirs.clear();
+            assert!(!aiws_node_profile_active(
+                &executor,
+                NODE,
+                &change.profile_id,
+                &grant
+            ));
+        }
+    }
+
+    #[test]
+    fn aiws_node_honors_a_dedicated_coding_account() {
         let mut data = node();
         let change = request(true);
         assert!(patch(&data.to_string(), DID, &change, user).is_err());
         data["executor"]["profiles"]["aiws-coding"] = json!({
-            "run_as": {"uid":1001,"gid":1001}, "workdir_roots": ["/home/builder"],
+            "run_as": {"uid":1001,"gid":1001}, "workdir_roots": [homes().join("builder")],
             "principals": [DID], "ops": ["open_stream"], "env":{"AIWS_ISOLATED":"1"}
         });
         let github = request(false);
         let first = patch(&data.to_string(), DID, &github, user)
             .unwrap()
             .unwrap();
+        let mut shared = request(true);
+        shared.kind = Some(JobKind::Coding);
+        shared.account = github.account.clone();
+        shared.isolated = false;
+        assert!(patch(&first, DID, &shared, user).is_err());
         let second = patch(&first, DID, &change, user).unwrap().unwrap();
         let value: Value = serde_json::from_str(&second).unwrap();
         let profiles = &value["executor"]["profiles"];
@@ -453,24 +768,39 @@ mod tests {
                 .unwrap();
             setup_options(&executor, NODE, DID, workspace, manage, user)
         };
+        let path = |coding| {
+            homes()
+                .join("developer")
+                .join(".buckyos-aiws")
+                .join(aiws_node_directory_id(NODE, "ws_test", coding))
+        };
         assert!(list(&raw, &change.workspace_id, false).is_none());
         assert_eq!(
             list(&raw, &change.workspace_id, true).unwrap(),
-            vec![json!({
-                "account":"developer", "isolated":false, "manage":true, "profile_id":change.profile_id, "repos":[]
-            })]
+            vec![
+                json!({
+                    "account":"developer", "kind":"github", "workdir_root":path(false), "legacy":false, "isolated":false, "manage":true, "profile_id":change.profile_id, "repos":[]
+                }),
+                json!({
+                    "account":"developer", "kind":"coding", "workdir_root":path(true), "legacy":false, "isolated":false, "manage":true, "profile_id":request(true).profile_id, "repos":[]
+                })
+            ]
         );
         let saved = patch(&raw, DID, &change, user).unwrap().unwrap();
         assert_eq!(
             list(&saved, &change.workspace_id, false).unwrap(),
             vec![json!({
-                "account":"developer", "isolated":false, "manage":false, "profile_id":change.profile_id, "repos":["a/two","acme/one"]
+                "account":"developer", "kind":"github", "workdir_root":path(false), "legacy":false, "isolated":false, "manage":false, "profile_id":change.profile_id, "repos":["a/two","acme/one"]
             })]
         );
         assert!(list(&saved, "ws_other", false).is_none());
         let mut changed: Value = serde_json::from_str(&saved).unwrap();
         changed["executor"]["owner_agents"]["run_as"] = json!({"uid":1001,"gid":1001});
-        assert!(list(&changed.to_string(), &change.workspace_id, true).is_none());
+        assert!(list(&changed.to_string(), &change.workspace_id, false).is_none());
+        let choices = list(&changed.to_string(), &change.workspace_id, true).unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["kind"], "coding");
+        assert_eq!(choices[0]["account"], "builder");
     }
 
     #[test]

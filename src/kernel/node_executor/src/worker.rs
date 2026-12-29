@@ -29,11 +29,10 @@ pub(crate) struct WorkerRequest<T> {
 }
 
 pub(crate) fn managed_aiws_profile(id: &str, profile: &buckyos_api::ExecutorProfile) -> Option<String> {
-    (profile.run_as.is_some()
-        && profile.workdir_roots.len() == 1
+    (profile.workdir_roots.len() == 1
         && profile.ops.contains(&buckyos_api::ExecutorOp::AiwsJob)
         && buckyos_api::is_aiws_node_profile_id(id))
-        .then(|| id.to_string())
+        .then(|| profile.env.get("AIWS_DIRECTORY").cloned().unwrap_or_else(|| id.to_string()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,7 +177,7 @@ fn run_worker() -> io::Result<()> {
     out.flush()
 }
 
-fn private_aiws_dir(dir: &Path, root: &str) -> Result<(), ExecutorError> {
+fn private_aiws_dir(dir: &Path, root: &str) -> Result<PathBuf, ExecutorError> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -190,7 +189,7 @@ fn private_aiws_dir(dir: &Path, root: &str) -> Result<(), ExecutorError> {
     check_aiws_dir(dir, root)
 }
 
-fn check_aiws_dir(dir: &Path, root: &str) -> Result<(), ExecutorError> {
+fn check_aiws_dir(dir: &Path, root: &str) -> Result<PathBuf, ExecutorError> {
     let meta = std::fs::symlink_metadata(dir).map_err(|e| io_err(root, e))?;
     #[cfg(unix)]
     {
@@ -199,39 +198,129 @@ fn check_aiws_dir(dir: &Path, root: &str) -> Result<(), ExecutorError> {
             return Err(err(ExecutorErrorCode::Forbidden, "unsafe AIWS directory ownership or permissions"));
         }
     }
-    if !meta.is_dir() || std::fs::canonicalize(dir).map_err(|e| io_err(root, e))? != dir {
+    let canonical = std::fs::canonicalize(dir).map_err(|e| io_err(root, e))?;
+    #[cfg(windows)]
+    let matches = sys::display(&canonical) == sys::display(dir);
+    #[cfg(unix)]
+    let matches = canonical == dir;
+    if !meta.is_dir() || !matches {
         return Err(err(ExecutorErrorCode::Forbidden, "AIWS directory must be a real directory"));
     }
-    Ok(())
+    Ok(canonical)
 }
 
 fn managed_aiws_root(root: &str, id: &str, home: &Path, create: bool) -> Result<PathBuf, ExecutorError> {
     let parent = home.join(".buckyos-aiws");
     let expected = parent.join(id);
+    let legacy = buckyos_api::is_aiws_node_profile_id(id);
     if !home.is_absolute()
-        || !buckyos_api::is_aiws_node_profile_id(id)
+        || !(legacy || buckyos_api::is_aiws_node_directory_id(id))
         || expected.as_os_str() != std::ffi::OsStr::new(root)
     {
         return Err(err(ExecutorErrorCode::Forbidden, "invalid managed AIWS directory"));
     }
     check_aiws_dir(home, root)?;
+    for dir in [&parent, &expected] {
+        match check_aiws_dir(dir, root) {
+            Ok(_) => (),
+            Err(e) if e.code == ExecutorErrorCode::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    let registry = home.join(".buckyos-aiws-roots-v1");
     let prepare = if create { private_aiws_dir } else { check_aiws_dir };
-    prepare(&parent, root)?;
-    prepare(&expected, root)?;
-    Ok(expected)
+    prepare(&registry, root)?;
+    let unavailable = || err(ExecutorErrorCode::Conflict, "AIWS storage or directory marker changed; check the original mount");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+    let verify = |file: &std::fs::File, size: u64| {
+        let meta = file.metadata().map_err(|e| io_err(root, e))?;
+        if !meta.is_file() || meta.len() != size {
+            return Err(unavailable());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+                return Err(unavailable());
+            }
+        }
+        Ok(())
+    };
+    let guard = options.create(create).open(registry.join(".lock")).map_err(|e| io_err(root, e))?;
+    verify(&guard, 0)?;
+    fs2::FileExt::lock_exclusive(&guard).map_err(|e| io_err(root, e))?;
+    let record = registry.join(id);
+    let storage = expected.join(".buckyos-aiws");
+    match options.create(false).open(&record) {
+        Ok(mut registration) => {
+            verify(&registration, 32)?;
+            let mut bytes = [0; 32];
+            registration.read_exact(&mut bytes).map_err(|_| unavailable())?;
+            let marker = std::str::from_utf8(&bytes).map_err(|_| unavailable())?;
+            if !marker.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err(unavailable());
+            }
+            for dir in [&parent, &expected, &storage, &storage.join(format!(".mount-{marker}"))] {
+                check_aiws_dir(dir, root).map_err(|_| unavailable())?;
+            }
+        }
+        Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+            if legacy {
+                for dir in [&parent, &expected, &storage] {
+                    check_aiws_dir(dir, root).map_err(|_| unavailable())?;
+                }
+                for item in std::fs::read_dir(&storage).map_err(|e| io_err(root, e))? {
+                    if item.map_err(|e| io_err(root, e))?.file_name().to_string_lossy().starts_with(".mount-") {
+                        return Err(unavailable());
+                    }
+                }
+            } else {
+                private_aiws_dir(&parent, root)?;
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+                builder.create(&expected).map_err(|e| {
+                    if e.kind() == io::ErrorKind::AlreadyExists { unavailable() } else { io_err(root, e) }
+                })?;
+                check_aiws_dir(&expected, root)?;
+                private_aiws_dir(&storage, root)?;
+            }
+            let marker = uuid::Uuid::new_v4().simple().to_string();
+            private_aiws_dir(&storage.join(format!(".mount-{marker}")), root)?;
+            crate::fsutil::fsync_dir(&storage).map_err(|e| io_err(root, e))?;
+            let mut registration = options.create_new(true).open(record).map_err(|e| io_err(root, e))?;
+            registration.write_all(marker.as_bytes()).map_err(|e| io_err(root, e))?;
+            registration.sync_all().map_err(|e| io_err(root, e))?;
+            crate::fsutil::fsync_dir(&registry).map_err(|e| io_err(root, e))?;
+        }
+        Err(e) => return Err(io_err(root, e)),
+    }
+    check_aiws_dir(&expected, root)
 }
 
 fn aiws_run_as_home() -> Result<PathBuf, ExecutorError> {
     #[cfg(unix)]
     {
         let uid = unsafe { libc::geteuid() };
-        if uid != 0 && uid == unsafe { libc::getuid() } {
+        if uid != 0 && uid == unsafe { libc::getuid() } && unsafe { libc::getegid() } != 0 {
             if let Some((home, _)) = crate::ops::passwd_entry(uid) {
                 return Ok(PathBuf::from(home));
             }
         }
     }
-    Err(err(ExecutorErrorCode::Forbidden, "managed AIWS directory requires a non-root Unix account"))
+    #[cfg(windows)]
+    if let Some((_, home)) = buckyos_api::node_control::aiws_windows_user() {
+        return Ok(home);
+    }
+    Err(err(ExecutorErrorCode::Forbidden, "managed AIWS directory requires a non-privileged account"))
 }
 
 fn aiws_root(root: &str, managed_profile: Option<&str>, create: bool) -> Result<PathBuf, ExecutorError> {
@@ -246,7 +335,11 @@ fn execute(request: WorkerRequest<WorkerJob>, input: &mut impl Read) -> Result<(
     match request.job {
         WorkerJob::AiwsDir { root, artifacts } => {
             let dir = aiws_root(&root, profile, true)?.join(".buckyos-aiws");
-            private_aiws_dir(&dir, &root)?;
+            if profile.is_some() {
+                check_aiws_dir(&dir, &root)?;
+            } else {
+                private_aiws_dir(&dir, &root)?;
+            }
             let files = dir.join("artifacts");
             private_aiws_dir(&files, &root)?;
             let path = sys::display(if artifacts { &files } else { &dir });
@@ -842,7 +935,8 @@ fn canonical_roots(roots: &[String], profile: Option<&str>) -> Result<Vec<PathBu
         let [root] = roots else {
             return Err(err(ExecutorErrorCode::Forbidden, "managed AIWS profile requires one root"));
         };
-        return Ok(vec![aiws_root(root, profile, false)?]);
+        let artifacts = aiws_root(root, profile, false)?.join(".buckyos-aiws").join("artifacts");
+        return Ok(vec![check_aiws_dir(&artifacts, root)?]);
     }
     Ok(roots
         .iter()
@@ -887,17 +981,31 @@ mod tests {
         assert!(managed_aiws_profile(&id, &profile).is_none());
         profile.workdir_roots.pop();
         profile.run_as = None;
-        assert!(managed_aiws_profile(&id, &profile).is_none());
+        assert_eq!(managed_aiws_profile(&id, &profile).as_deref(), Some(id.as_str()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn managed_aiws_accepts_desktop_paths_and_returns_canonical_windows_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = PathBuf::from(sys::display(&tmp.path().canonicalize().unwrap()));
+        let id = buckyos_api::aiws_node_directory_id("node", "ws_123", true);
+        let root = home.join(".buckyos-aiws").join(&id);
+        let path = root.to_str().unwrap();
+        let canonical = managed_aiws_root(path, &id, &home, true).unwrap();
+        assert_eq!(canonical, root.canonicalize().unwrap());
+        assert_eq!(managed_aiws_root(path, &id, &home, false).unwrap(), canonical);
+        assert!(managed_aiws_root(path, &id, &home.join("other"), true).is_err());
     }
 
     #[cfg(unix)]
     #[test]
-    fn managed_aiws_creates_only_the_profile_root_and_preserves_legacy_bootstrap() {
+    fn managed_aiws_creates_only_the_registered_workspace_root() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let id = buckyos_api::aiws_node_profile_id("node", "agent", "ws_123", false);
+        let id = buckyos_api::aiws_node_directory_id("node", "ws_123", false);
         let parent = home.join(".buckyos-aiws");
         let root = parent.join(&id);
         let path = root.to_str().unwrap();
@@ -926,6 +1034,64 @@ mod tests {
             for dir in [&parent, &root, &cwd, &files] {
                 assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_aiws_reopens_the_same_storage_and_never_recreates_a_missing_mount() {
+        use std::os::unix::fs::PermissionsExt;
+        for legacy in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path().canonicalize().unwrap();
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let id = if legacy {
+                buckyos_api::aiws_node_profile_id("node", "agent", "ws_test", true)
+            } else {
+                buckyos_api::aiws_node_directory_id("node", "ws_test", true)
+            };
+            let parent = home.join(".buckyos-aiws");
+            let root = parent.join(&id);
+            let path = root.to_str().unwrap();
+            let storage = root.join(".buckyos-aiws");
+            let task = storage.join("workspaces/abc/tasks/issue-1");
+            use std::os::unix::fs::DirBuilderExt;
+            if legacy {
+                assert_eq!(managed_aiws_root(path, &id, &home, true).unwrap_err().code, ExecutorErrorCode::Conflict);
+                assert!(!parent.exists());
+                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&task).unwrap();
+                std::fs::write(task.join("dirty"), "kept").unwrap();
+            } else {
+                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&root).unwrap();
+                assert_eq!(managed_aiws_root(path, &id, &home, true).unwrap_err().code, ExecutorErrorCode::Conflict);
+                assert!(!storage.exists());
+                std::fs::remove_dir(&root).unwrap();
+            }
+            assert_eq!(managed_aiws_root(path, &id, &home, true).unwrap(), root);
+            assert_eq!(managed_aiws_root(path, &id, &home, false).unwrap(), root);
+            if legacy {
+                assert_eq!(std::fs::read_to_string(task.join("dirty")).unwrap(), "kept");
+            }
+            let original = home.join("unmounted");
+            for dir in [&parent, &root, &storage] {
+                std::fs::rename(dir, &original).unwrap();
+                assert_eq!(managed_aiws_root(path, &id, &home, true).unwrap_err().code, ExecutorErrorCode::Conflict);
+                assert!(!dir.exists());
+                std::fs::create_dir(dir).unwrap();
+                assert!(managed_aiws_root(path, &id, &home, true).is_err());
+                assert!(std::fs::read_dir(dir).unwrap().next().is_none());
+                std::fs::remove_dir(dir).unwrap();
+                std::fs::rename(&original, dir).unwrap();
+                assert_eq!(managed_aiws_root(path, &id, &home, true).unwrap(), root);
+            }
+            let record = home.join(".buckyos-aiws-roots-v1").join(&id);
+            std::fs::rename(&record, &original).unwrap();
+            assert_eq!(managed_aiws_root(path, &id, &home, true).unwrap_err().code, ExecutorErrorCode::Conflict);
+            assert!(!record.exists());
+            std::fs::rename(&original, &record).unwrap();
+            let marker = std::fs::read_to_string(&record).unwrap();
+            std::fs::remove_dir(storage.join(format!(".mount-{marker}"))).unwrap();
+            assert_eq!(managed_aiws_root(path, &id, &home, true).unwrap_err().code, ExecutorErrorCode::Conflict);
         }
     }
 

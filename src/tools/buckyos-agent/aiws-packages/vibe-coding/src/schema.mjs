@@ -9,7 +9,7 @@ const choice = (field_id, name, labels, fallback) => {
 const sample = field('sample', '样例', 'boolean')
 
 export const stepTemplate =
-  '实现《{{需求}}》中的「{{任务}}」。\n仅修改 {{仓库}}，在分支 {{分支}} 上工作，目标分支是 {{目标分支}}。\n在 {{开发环境}} 上检查现有实现，补齐回归测试。验证方法：{{验证方法}}。\n完成后汇报变更与验证结果。'
+  '实现《{{需求}}》中的「{{任务}}」。\n按批准的仓库清单工作。修改仓库 {{仓库}}，开发分支 {{分支}}，目标分支 {{目标分支}}。只读依赖仅供参考。\n在 {{开发环境}} 上检查现有实现，补齐回归测试。验证方法：{{验证方法}}。\n完成后汇报变更与验证结果。'
 
 const todoFields = [
   { field_id: 'title', name: '任务', type: 'text', required: true },
@@ -49,6 +49,13 @@ export const tables = {
       field('auto', '自动同步 Issue', 'boolean'),
       field('draft', '草稿 PR', 'boolean'),
       field('version', '版本'),
+      field('worktree_hook', '工作树脚本'),
+      field('product', '产品主仓'),
+      field('version_id', '版本ID'),
+      field('preview', '项目预览'),
+      field('project', '版本目录'),
+      field('history', '版本记录'),
+      field('location', '目录摘要'),
     ],
   },
   templates: {
@@ -153,6 +160,10 @@ export const tables = {
     fields: [
       ...todoFields,
       field('need', '需求'),
+      field('task_name', '任务英文名'),
+      field('repositories', '仓库清单'),
+      field('project', '项目基线'),
+      field('location', '任务目录'),
       field('repo', '仓库'),
       field('branch', '分支'),
       field('environment', '开发环境'),
