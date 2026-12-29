@@ -518,8 +518,18 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       if (!action && name === 'commandGrants') {
         if (!store.session.info().owner) throw new Error(aiwsT('aiworkspace.devicerun.error.ownerOnly'))
         if (store.session.status().kind !== 'live') throw new Error(aiwsT('aiworkspace.shell.needsOnline'))
-        if (!Array.isArray(value) || value.length > 50 || !value.every((r) => typeof r === 'string' && /^[a-z0-9-]{1,39}\/[a-z0-9_.-]{1,100}$/i.test(r))) return limit()
-        openGrants(store, true, value as string[])
+        const request = value && typeof value === 'object' && !Array.isArray(value) ? value : null
+        const repos = request ? request.repos : value
+        if (!Array.isArray(repos) || repos.length > 50 || !repos.every((r) => typeof r === 'string' && /^[a-z0-9-]{1,39}\/[a-z0-9_.-]{1,100}$/i.test(r))) return limit()
+        let wishId: string | undefined
+        if (request) {
+          const on = target.payload.on
+          if (!on || typeof request.event !== 'string' || !Object.hasOwn(on, request.event)) return limit()
+          const handler = on[request.event]
+          if (Array.isArray(handler) || handler.kind !== 'wish' || !available(handler.wish_id)) return limit()
+          wishId = handler.wish_id
+        }
+        openGrants(store, true, repos as string[], wishId)
         return null
       }
       if (!action && name === 'permissions') {

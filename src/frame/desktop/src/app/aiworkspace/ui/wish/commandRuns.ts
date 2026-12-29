@@ -18,7 +18,7 @@ export interface CommandRunRequest {
   closed: () => void
 }
 
-interface CommandDialogs { run: CommandRunRequest | null; publish: string | null; grants: string[] | null; changes: number; emitter: Emitter }
+interface CommandDialogs { run: CommandRunRequest | null; publish: string | null; grants: { repos: string[]; wishId?: string } | null; changes: number; emitter: Emitter }
 export const commandDialogsOf = perWorkspace((): CommandDialogs => ({ run: null, publish: null, grants: null, changes: 0, emitter: new Emitter() }))
 
 let requests = 0
@@ -33,9 +33,9 @@ export function openPublish(store: WorkspaceStore, wishId: string | null) {
   dialogs.emitter.emit()
 }
 
-export function openGrants(store: WorkspaceStore, open: boolean, repos: string[] = []) {
+export function openGrants(store: WorkspaceStore, open: boolean, repos: string[] = [], wishId?: string) {
   const dialogs = commandDialogsOf(store)
-  dialogs.grants = open ? repos : null
+  dialogs.grants = open ? { repos, wishId } : null
   dialogs.emitter.emit()
 }
 

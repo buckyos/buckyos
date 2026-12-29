@@ -6,7 +6,7 @@
   },
   "controls": [
     {
-      "digest": "sha256:18922347e1c7315abc98d796ebef6bb3f370fc846c30d986ccccb82535d9bbd6",
+      "digest": "sha256:9b9a6e5e79b069613850dcca563e482bb0742b334f4786647ea4e5dd05144b35",
       "dir": "controls/vibe-workbench/",
       "ident": "did:bns:buckyos#vibe-workbench",
       "kind": "html",
@@ -19,7 +19,7 @@
     {
       "category": "workspace",
       "description": "从空白看板开始。可手动记录需求和计划，也可通过向导连接 GitHub，按需启用开发、验证和交付。",
-      "digest": "sha256:405baccb8c39dd1170557647107092b04b65d450c2e4c99a18291c3a2699f37b",
+      "digest": "sha256:4c6c753a10ba6319123b6866e9b99cd369a9e5e08f0879724fd97880ab6315cf",
       "id": "vibe-coding",
       "meta": {
         "topic": "development"

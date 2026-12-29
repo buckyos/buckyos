@@ -141,11 +141,13 @@ async function run(aiws) {
     status = '版本已同步'
   } else {
     const approved = mode === 'approve'
-    if (approved && prior.repos.length) throw Error('已核对准备入口，请直接同步版本。')
+    if (approved && !prior.runtime) throw Error('请重新预览主仓入口并核对开发设备。')
+    if (approved && prior.repos.length && !prior.missing?.length) throw Error('已核对准备入口，请直接同步版本。')
     const source = await getBundle(aiws, { name: primary, repo, base, ...(approved ? { sha: entry } : {}) })
     const job = await aiws.buckyos.command('coding.project', {
       resource: 'dev', mode: 'preview', primary, version, repos: [source], ...(approved ? { entry, resume: prior.runtime } : {}),
     })
+    if (approved && job.runtime !== prior.runtime) throw Error('开发设备已更换，请重新预览主仓入口。')
     if (job.approval && job.approval !== source.sha) throw Error('请重新核对入口来源。')
     project = {
       version, primary, source: repo, base, entry: source.sha, device: job.device, runtime: job.runtime,

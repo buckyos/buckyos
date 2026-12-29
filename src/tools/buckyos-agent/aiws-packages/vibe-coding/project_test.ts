@@ -48,6 +48,48 @@ async function sync(b: Bench) {
 }
 
 const params = { project: "policy", need: "n", prompt: "查看源码" };
+
+Deno.test("Project · retry a missing repository grant on the trusted commit and original development device", async () => {
+  const b = await fixture();
+  try {
+    const scope = { ...b.env, AIWS_REPOS: app };
+    Object.defineProperty(b, "env", { value: scope });
+    const row = b.tables.policy[0];
+    await b.run("project", { mode: "preview" });
+    const { entry, runtime, repos } = parse(row.项目预览);
+    assert.deepEqual(repos, []);
+    await b.run("project", { mode: "approve", entry });
+    assert.deepEqual(parse(row.项目预览).missing, [sdk]);
+    await assert.rejects(b.run("project", { mode: "sync", entry }), /仓库授权/);
+    const seed = b.dir + "/seed/" + app;
+    await sh(seed, "git", "-c", "user.name=Seed", "-c", "user.email=seed@example.com", "commit", "--allow-empty", "-m", "later");
+    await sh(seed, "git", "push", b.dir + "/github/origin/" + app + ".git", "main");
+    const later = await sh(seed, "git", "rev-parse", "HEAD");
+    assert.notEqual(later, entry);
+    await assert.rejects(b.run("project", { mode: "approve", entry: later }), /重新预览/);
+    scope.AIWS_REPOS = app + "," + sdk;
+    b.devices.dev.node = "did:dev:other";
+    await assert.rejects(b.run("project", { mode: "approve", entry }), /设备/);
+    delete b.devices.dev.node;
+    assert.deepEqual(parse(row.项目预览).missing, [sdk]);
+    await b.run("project", { mode: "approve", entry });
+    assert.equal(b.calls.at(-2)?.params.sha, entry);
+    assert.equal(b.calls.at(-1)?.params.resume, runtime);
+    const preview = parse(row.项目预览);
+    assert.equal(preview.entry, entry);
+    assert.deepEqual(preview.missing, []);
+    assert.equal(Boolean(row.版本目录), false);
+    await assert.rejects(b.run("project", { mode: "approve", entry }), /直接同步/);
+    await b.run("project", { mode: "sync", entry });
+    assert.equal(parse(row.版本目录).entry, entry);
+    await b.run("project", { mode: "preview" });
+    assert.equal(parse(row.项目预览).entry, later);
+    assert.deepEqual(parse(row.项目预览).repos, []);
+  } finally {
+    await b.close();
+  }
+});
+
 async function split(b: Bench, role = "write") {
   await b.agent({
     answer: { plan: [{

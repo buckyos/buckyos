@@ -7,12 +7,13 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 
 const [previous, next] = process.argv.slice(2)
-assert(previous && next, 'node verify-upgrade.mjs <0.1.22.pikg | 0.1.23.pikg> <new.pikg>')
+assert(previous && next, 'node verify-upgrade.mjs <0.1.22.pikg | 0.1.23.pikg | 0.1.24.pikg> <new.pikg>')
 const sourceVersion = execFileSync('python3', ['-c',
   'import json, sys, zipfile; print(json.loads(zipfile.ZipFile(sys.argv[1]).read("APPDOC.json"))["version"])', previous,
 ], { encoding: 'utf8' }).trim()
-assert(['0.1.22', '0.1.23'].includes(sourceVersion), 'Unsupported source version ' + sourceVersion)
-const from23 = sourceVersion === '0.1.23'
+assert(['0.1.22', '0.1.23', '0.1.24'].includes(sourceVersion), 'Unsupported source version ' + sourceVersion)
+const hasProject = sourceVersion !== '0.1.22'
+const hasResume = sourceVersion === '0.1.24'
 const at = (path) => fileURLToPath(new URL(path, import.meta.url))
 const address = async () => {
   const server = createServer().listen(0, '127.0.0.1')
@@ -65,15 +66,26 @@ try {
     status: 'doing', dirty: '1 个文件', device: '工作机', prompt: '保留自定义提示词',
   }
   const imported = []
-  if (from23) {
+  if (hasProject) {
     const repos = [{ name: 'app', repo: 'acme/app', base: 'main', sha: task.base, role: 'write', branch: task.branch, head: task.head }]
     task.location = 'versions/v071/tasks/existing/app'
     task.repositories = JSON.stringify(repos)
     task.project = JSON.stringify({ version: 'v071', primary: 'app', entry: task.base, task: task.task_name, worktree: 't1', device: task.device, directory: task.location, cwd: 'app', repos })
     const since = '2026-06-01T01:02:03Z'
+    const layout = {
+      primary: 'app', source: 'acme/app', base: 'main', version: 'main', entry: task.base, runtime: 'rt_dev',
+      repos: [repos[0], { name: 'sdk', repo: 'acme/sdk', base: 'main', role: 'read' }], missing: ['acme/sdk'],
+    }
+    const [policy] = await rows('policy-data')
     imported.push(
+      { op: 'table.set_values', source_id: 'policy-data', values: Object.entries({ product: 'app', preview: JSON.stringify(layout) }).map(([field_id, value]) => ({
+        record_id: policy.record_id, field_id, value, expect: { rev: policy.revs[field_id] ?? 0 },
+      })) },
       { op: 'table.insert_records', source_id: 'sync-data', records: [{ record_id: 'app-sync', values: {
-        repo_id: 'repo-1', repo: 'app', since, result: '新增 47 · 更新 0', problem: '这次没有读完，下次从断点继续。', at: since,
+        repo_id: 'repo-1', repo: 'app', result: '新增 47 · 更新 0', at: since,
+        ...(hasResume
+          ? { resume: JSON.stringify({ path: 'acme/app', offset: 47, latest: since }), problem: '尚未读完，请再次同步 Issue 继续。' }
+          : { since, problem: '这次没有读完，下次从断点继续。' }),
       } }] },
       { op: 'table.insert_records', source_id: 'inbox-data', records: Array.from({ length: 47 }, (_, i) => ({
         record_id: 'issue-' + (i + 1), values: {
@@ -102,21 +114,24 @@ try {
   const before = (await rows('plan-data'))[0].values
   const retained = async () => ({
     audit: (await read('macro-audit')).payload,
+    preview: (await rows('policy-data'))[0].values.preview,
     sync: (await rows('sync-data')).map(({ record_id, values }) => ({ record_id, values })),
     inbox: (await rows('inbox-data')).map(({ record_id, values }) => ({ record_id, values })),
   })
   const saved = await retained()
+  const projectDigest = hasProject ? (await read('macro-project')).payload.program.digest : null
   const syncDigest = (await read('macro-sync')).payload.program.digest
   const originalHead = await head()
   const preview = JSON.parse(upgrade())
   assert.equal(await head(), originalHead)
   assert.deepEqual((await rows('plan-data'))[0].values, before)
   assert.equal(preview.control, true)
-  if (from23) {
-    assert.equal(preview.version, '0.1.24')
-    assert.deepEqual(preview.fields, ['sync-data.resume'])
-    assert.deepEqual(preview.macros, ['macro-sync'])
+  assert.equal(preview.version, '0.1.25')
+  if (hasProject) {
+    assert.deepEqual(preview.fields, hasResume ? [] : ['sync-data.resume'])
+    assert.deepEqual(preview.macros, hasResume ? ['macro-project'] : ['macro-project', 'macro-sync'])
     assert.deepEqual([preview.controls, preview.tasks, preview.skipped], [[], [], []])
+    assert.deepEqual(JSON.parse(saved.preview).missing, ['acme/sdk'])
     assert.equal(saved.inbox.length, 47)
     assert.equal(saved.inbox.find((row) => row.record_id === 'issue-1').values.note, '保留人工补充')
   } else {
@@ -125,7 +140,7 @@ try {
   }
   upgrade('--apply', preview.digest)
   const migrated = (await rows('plan-data'))[0].values
-  if (from23) {
+  if (hasProject) {
     assert.deepEqual(migrated, before)
   } else {
     for (const [name, value] of Object.entries(before)) assert.deepEqual(migrated[name], value, name)
@@ -134,7 +149,8 @@ try {
   }
   assert.equal(saved.audit.prompt, '定制审查')
   assert.deepEqual(await retained(), saved)
-  assert.notEqual((await read('macro-sync')).payload.program.digest, syncDigest)
+  assert.notEqual((await read('macro-project')).payload.program.digest, projectDigest)
+  assert.equal((await read('macro-sync')).payload.program.digest === syncDigest, hasResume)
   const resume = (await read('sync-data')).fields.find((f) => f.field_id === 'resume')
   assert.deepEqual([resume.name, resume.type, resume.nullable], ['续读位置', 'text', true])
   assert.equal((await read('settings-work')).payload.on.run_pack.wish_id, 'macro-project')

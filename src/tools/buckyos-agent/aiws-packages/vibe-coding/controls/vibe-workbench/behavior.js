@@ -768,11 +768,12 @@ const canConfigure = aiws.context.owner ?? aiws.context.manage
 let manual = false
 let saving = false
 
-function automation(config, layout) {
+function automation(config, layout, event) {
   if (!aiws.openCommandGrants) throw Error('请在新版桌面打开「系统命令与资源」，由工作区主人授权并发布宏。')
-  const paths = [...new Set([...config.repos.map((repo) => repo.path), ...(layout?.repos ?? []).filter((repo) => repo.role !== 'skip').map((repo) => repo.repo)])]
+  const configured = event ? [] : config.repos.map((repo) => repo.path)
+  const paths = [...new Set([...configured, ...(layout?.repos ?? []).filter((repo) => repo.role !== 'skip').map((repo) => repo.repo)])]
   if (paths.length > 50) throw Error('每个设备最多授权 50 个仓库。请先在「工作区配置」核对仓库清单。')
-  return aiws.openCommandGrants(paths)
+  return aiws.openCommandGrants(paths, event)
 }
 
 async function enterBoard() {
@@ -980,11 +981,12 @@ function projectSettings(repos, policy, config) {
       trust ? h('p', { class: 'text' }, [preview.device, preview.runtime].filter(Boolean).join(' · '), '\n入口提交　', h('code', {}, preview.entry)) : layoutDetails(preview, '待同步布局', true),
       preview.report ? report('主仓说明和准备入口', preview.report, Boolean(trust)) : null,
       trust ? h('p', { class: 'text' }, '核对该提交的 .aiws/prepare 和项目说明。只允许信任的代码在开发设备上运行。', copyLink(config.product.url + '/blob/' + preview.entry + '/.aiws/prepare', '复制入口链接')) : null,
-      missing.length ? h('p', { class: 'text setup-error' }, '开发设备尚缺授权　' + missing.join('、') + '。补齐后请重新预览。')
+      missing.length ? h('p', { class: 'text setup-error' }, '上次预览时，开发设备缺少以下仓库的授权　' + missing.join('、') + '。保存授权后重新发布「准备项目版本」，再点「重新预览布局」。')
         : !trust ? h('p', { class: 'text quiet' }, '同步前请核对 GitHub 和开发设备是否都已授权访问参与的仓库。') : null,
       h('div', { class: 'actions' },
-        !trust && canConfigure ? act('核对设备与授权', () => automation(config, preview), missing.length > 0) : null,
-        missing.length ? null : trust ? act('信任此提交并预览布局', () => run('approve'), true)
+        !trust && canConfigure ? act('核对设备与授权', () => automation(config, preview, DIRECTORY_EVENTS.project), missing.length > 0) : null,
+        trust ? act('信任此提交并预览布局', () => run('approve'), true)
+          : missing.length ? act('重新预览布局', () => run('approve'))
           : act('同步当前版本', () => run('sync'), true),
       ),
     ) : null,

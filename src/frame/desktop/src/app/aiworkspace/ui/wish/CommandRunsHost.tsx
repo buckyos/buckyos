@@ -14,7 +14,7 @@ export function CommandRunsHost() {
   return (
     <>
       {publish && <CommandPublishDialog key={publish} wishId={publish} />}
-      {grants && <CommandGrantsDialog repos={grants} />}
+      {grants && <CommandGrantsDialog {...grants} />}
       {run && <CommandRunDialog key={run.id} request={run} />}
     </>
   )

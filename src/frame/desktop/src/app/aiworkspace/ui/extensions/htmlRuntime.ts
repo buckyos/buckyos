@@ -153,7 +153,7 @@ function bootstrap(nonce: string, locale: string, version: number, canPresent: b
   var context = ${JSON.stringify('__CONTEXT__')};
   window.aiws = {
     ${version >= 8 ? `groups: function(){ return call('input', { name: '', what: 'groups' }); },
-    openCommandGrants: function(repos){ return call('command', { name: 'commandGrants', value: repos || [] }); },
+    openCommandGrants: function(repos, event){ return call('command', { name: 'commandGrants', value: event === undefined ? repos || [] : { repos: repos || [], event: event } }); },
     openPermissions: function(){ return call('command', { name: 'permissions' }); },
     openNote: function(id){ return call('command', { name: 'note', value: id }); },
     addComment: function(binding, record){ return call('command', { name: 'comment', value: { binding, record } }); },

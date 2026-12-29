@@ -398,7 +398,9 @@ async function openSession(number) {
 
 `aiws.context.principal` 是登录主体，`aiws.context.did` 可能为空。`await aiws.groups()` 返回当前调用者可见的组和 `complete`。每组带 `group_id`、`title`、本人是否属于该组的 `member` 和可读的 `members`。名单为 `null` 时保留未知状态。通过 `aiws.openPermissions()` 打开设置。
 
-新版 Desktop 在 `aiws.context.owner` 标明当前用户是否为工作区主人。检测到 `aiws.openCommandGrants` 后，在线的主人可在交互式控件的点击事件中调用 `await aiws.openCommandGrants(repos)` 打开宿主的“系统命令与资源”。可选的 `repos` 是最多 50 个 `owner/repo` 字符串，仅用于预填新绑定的仓库范围。控件无法指定执行身份、勾选权限或读取设备绑定。调用返回只表示已打开窗口，授权和发布均由主人在宿主里确认。
+新版 Desktop 在 `aiws.context.owner` 标明当前用户是否为工作区主人。检测到 `aiws.openCommandGrants` 后，在线的主人可在交互式控件的点击事件中调用 `await aiws.openCommandGrants(repos)` 打开宿主的“系统命令与资源”。可选的 `repos` 是最多 50 个 `owner/repo` 字符串，用于建议仓库范围。控件无法指定执行身份、勾选权限或读取设备绑定。调用返回只表示已打开窗口，授权和发布均由主人在宿主里确认。
+
+控件也可调用 `await aiws.openCommandGrants(repos, event)`。第二个参数为当前控件在 `on` 中直接绑定到单个 `kind: "wish"` 动作的事件名。对于已发布、由主人运行且草稿命令均已绑定 GitHub 或开发设备的宏，Desktop 会列出各资源缺少的仓库及共用这些资源的宏。主人保存后进入该宏的发布确认页。其他宏须逐个核对并发布。尚未发布时仍走常规设置流程。旧版 Desktop 会忽略第二个参数。
 
 使用 `aiws.watch("$notes", refresh)` 监听便签变化，重新检查读权限后再显示摘要。点开原讨论用 `aiws.openNote(entityId)`。
 

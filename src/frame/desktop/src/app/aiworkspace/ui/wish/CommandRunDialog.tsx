@@ -103,7 +103,7 @@ export function CommandRunDialog({ request }: { request: CommandRunRequest }) {
   const [params, setParams] = useState<Record<string, Json>>(request.params)
   const [busy, setBusy] = useState<'preparing' | 'starting' | null>(request.prepared ? null : 'preparing')
   const [error, setError] = useState<string | null>(null)
-  const [unpublished, setUnpublished] = useState(false)
+  const [publishAction, setPublishAction] = useState<'NOT_PUBLISHED' | 'GRANT_REVOKED' | null>(null)
   const { owner } = useWorkspaceCaps()
   const [runId, setRunId] = useState<string | null>(null)
   const asked = useRef(0)
@@ -115,9 +115,17 @@ export function CommandRunDialog({ request }: { request: CommandRunRequest }) {
     const turn = ++asked.current
     try {
       const next = await prepareRun(store, request, nextParams)
-      if (asked.current === turn) setPrepared(next)
+      if (asked.current === turn) {
+        setPublishAction(null)
+        setPrepared(next)
+      }
     } catch (e) {
-      if (asked.current === turn) { setError(describeError(e)); setUnpublished(e instanceof ServiceFailure && e.subCode === 'NOT_PUBLISHED'); setPrepared((old) => (old ? { ...old, confirm_token: undefined } : old)) }
+      if (asked.current === turn) {
+        const code = e instanceof ServiceFailure ? e.subCode : undefined
+        setError(describeError(e))
+        setPublishAction(code === 'NOT_PUBLISHED' || code === 'GRANT_REVOKED' ? code : null)
+        setPrepared((old) => (old && code !== 'GRANT_REVOKED' ? { ...old, confirm_token: undefined } : null))
+      }
     } finally {
       if (asked.current === turn) setBusy(null)
     }
@@ -198,14 +206,14 @@ export function CommandRunDialog({ request }: { request: CommandRunRequest }) {
         <ParamRow key={param.name} param={param} given={Object.hasOwn(request.params, param.name) || (param.from !== undefined && param.value !== undefined)} disabled={busy === 'starting'} onChange={(value) => changeParam(param.name, value)} />
       ))}
       <div className="aiws-dr-target-head">
-        <b>{t('aiworkspace.devicerun.commands', { n: release?.commands.length ?? 0 })}</b>
+        <b>{release && t('aiworkspace.devicerun.commands', { n: release.commands.length })}</b>
         <button type="button" className="aiws-link" data-testid="aiws-device-refresh" disabled={busy !== null} onClick={() => { void prepare(params) }}><RefreshCw size={14} aria-hidden="true" /> {t('aiworkspace.devicerun.refresh')}</button>
       </div>
       <Commands commands={release?.commands ?? []} agent={release?.agent_id} />
       {problems.length > 0 && <ul className="aiws-wd-list aiws-error" data-testid="aiws-device-problems">{problems.map((problem, i) => <li key={i} data-code={problem.code}>{problemText(problem)}</li>)}</ul>}
       {open && <div className="aiws-warning" data-testid="aiws-device-already">{t(open.state === 'interrupted' ? 'aiworkspace.devicerun.alreadyInterrupted' : 'aiworkspace.devicerun.alreadyRunning')} <button type="button" className="aiws-link" onClick={() => { void store.wish.follow(open.run_id, wishId).catch((e: unknown) => setError(describeError(e))); setRunId(open.run_id) }}>{t('aiworkspace.devicerun.viewRun')}</button></div>}
-      {error && <div className="aiws-error" role="alert" data-testid="aiws-device-error">{error}</div>}
-      {unpublished && owner && <div className="aiws-inline-form"><button type="button" data-testid="aiws-device-to-publish" onClick={() => { closeRun(store); openPublish(store, wishId) }}>{t('aiworkspace.devicerun.publishOpen')}</button></div>}
+      {error && <div className="aiws-error" role="alert" data-testid="aiws-device-error">{owner && publishAction === 'GRANT_REVOKED' ? t('aiworkspace.devicerun.error.republishOwner') : error}</div>}
+      {publishAction && owner && !trial && <div className="aiws-inline-form"><button type="button" disabled={busy !== null} data-testid="aiws-device-to-publish" onClick={() => { closeRun(store); openPublish(store, wishId) }}>{t(publishAction === 'GRANT_REVOKED' ? 'aiworkspace.devicerun.publishAgain' : 'aiworkspace.devicerun.publishOpen')}</button></div>}
     </WishDialog>
   )
 }

@@ -1,13 +1,13 @@
 import { useCallback, useId, useState } from 'react'
 import { describeError } from '../../api/session'
-import type { CommandGrant, Json, ResourceSchema, WorkspaceCommands } from '../../api/types'
+import type { CommandGrant, DelegatedMacro, Json, ResourceSchema, WorkspaceCommands } from '../../api/types'
 import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { callsRequested, commandKey, conflictingNodeGrants, deviceKind, deviceOptions, grantRows, isManagedNodeBinding, missingRepositories, newGrant, selectedDevice, setupGroups } from './commandGrants'
+import { callsRequested, commandKey, conflictingNodeGrants, definitionOf, deviceKind, deviceOptions, grantRows, isManagedNodeBinding, missingRepositories, newGrant, selectedDevice, setupGroups } from './commandGrants'
 import { AdvancedDeviceBinding, DeviceBinding, DeviceRoot, DeviceScope } from './DeviceBinding'
 import { useDeviceDirectory } from './deviceDirectory'
 import { WishDialog } from './confirm'
-import { commandDialogsOf, effectText, macroChanged, openGrants, valueText } from './commandRuns'
+import { commandDialogsOf, effectText, macroChanged, openGrants, openPublish, valueText } from './commandRuns'
 import './commandRuns.css'
 
 function BindingField({ name, schema, required, value, change }: {
@@ -64,7 +64,7 @@ export function AgentSelect({ agents, value, change }: { agents: WorkspaceComman
   )
 }
 
-function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] }) {
+function GrantsForm({ data, repos, focus }: { data: WorkspaceCommands; repos: string[]; focus?: DelegatedMacro }) {
   const store = useStore()
   const { t } = useAiwsText()
   const formId = useId()
@@ -73,16 +73,25 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
   const [selected, setSelected] = useState(() => new Map(data.grants.map((g) => [commandKey(g), g])))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const rows = grantRows(data)
+  const requested = new Set(focus?.draft?.commands.map(commandKey))
+  const rows = grantRows(data).filter(({ key }) => !focus || requested.has(key))
+  const needsRepos = focus && rows.some(({ key, definition }) => {
+    const allowed = selected.get(key)?.binding.repos
+    return deviceKind(definition) && missingRepositories(repos, Array.isArray(allowed) ? allowed.map(String) : []).length > 0
+  })
   const nodeConflict = conflictingNodeGrants([...selected.values()], data.catalog)
+  const disabled = busy || !rows.length || nodeConflict || !!needsRepos
   const close = () => { if (!busy) openGrants(store, false) }
   const save = async () => {
     setError(null)
     setBusy(true)
     try {
-      await store.session.delegatedMacro('macro.grant', { revision: data.revision, grants: [...selected.values()] as unknown as Json })
-      macroChanged(store)
+      if (!focus || data.grants.some((grant) => selected.get(commandKey(grant)) !== grant)) {
+        await store.session.delegatedMacro('macro.grant', { revision: data.revision, grants: [...selected.values()] as unknown as Json })
+        macroChanged(store)
+      }
       openGrants(store, false)
+      if (focus) openPublish(store, focus.wish_id)
     } catch (e) {
       setError(describeError(e))
       setBusy(false)
@@ -99,15 +108,15 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
     setSelected(next)
   }
   return (
-    <WishDialog title={t('aiworkspace.devicerun.settings')} kind="command-grants" onClose={close} wide actions={<>
+    <WishDialog title={focus ? t('aiworkspace.devicerun.binding.reviewRepos', { name: focus.title || focus.wish_id }) : t('aiworkspace.devicerun.settings')} kind="command-grants" onClose={close} wide actions={<>
       <button type="button" disabled={busy} onClick={close}>{t('aiworkspace.common.cancel')}</button>
-      <button type="submit" form={formId} className="is-primary" disabled={busy || !rows.length || nodeConflict} data-testid="aiws-grants-save">{t('aiworkspace.devicerun.apply')}</button>
+      <button type="submit" form={formId} className="is-primary" disabled={disabled} data-testid="aiws-grants-save">{t(focus ? 'aiworkspace.devicerun.binding.saveReview' : 'aiworkspace.devicerun.apply')}</button>
     </>}>
       <b>{template ? template.pkg_id + '#' + template.template_id + ' · ' + template.version : workspace.title}</b>
-      <span className="aiws-muted">{t('aiworkspace.devicerun.grantHint')}</span>
+      <span className="aiws-muted">{t(focus ? 'aiworkspace.devicerun.binding.sharedRepos' : 'aiworkspace.devicerun.grantHint')}</span>
       {!rows.length && <span>{t('aiworkspace.devicerun.noRequests')}</span>}
       {nodeConflict && <span className="aiws-warning">{t('aiworkspace.devicerun.binding.nodeConflict')}</span>}
-      <form id={formId} className="aiws-dr-grants" onSubmit={(e) => { e.preventDefault(); if (!busy && !nodeConflict) void save() }}>
+      <form id={formId} className="aiws-dr-grants" onSubmit={(e) => { e.preventDefault(); if (!disabled) void save() }}>
         {rows.map(({ request, definition, key, macros }) => {
           const grant = selected.get(key)
           const schema = definition?.resource_schema
@@ -126,13 +135,17 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
           return (
             <fieldset key={key} disabled={busy} className="aiws-wd-section" data-testid="aiws-grant" data-command={request.id} data-resource={request.resource}>
               <label className="aiws-dr-check">
-                <input type="checkbox" checked={!!grant} disabled={!grant && (!definition || !macros.length)} onChange={(e) => toggle(e.target.checked)} />
+                {!focus && <input type="checkbox" checked={!!grant} disabled={!grant && (!definition || !macros.length)} onChange={(e) => toggle(e.target.checked)} />}
                 <b>{request.id} v{request.version} · {request.resource}</b>
               </label>
               {definition ? (
                 <div className="aiws-muted">{effectText(definition.effect)} · {definition.resource_kind} · {limits} · {definition.max_result_bytes} B</div>
               ) : <div className="aiws-warning">{t('aiworkspace.devicerun.unavailable')}</div>}
-              {macros.map((macro) => (
+              {focus && first && <div className="aiws-dr-value">
+                <div>{data.grants.filter((g) => g.resource === request.resource && !requested.has(commandKey(g))).map((g) => g.id).join(', ')}</div>
+                <div>{data.macros.filter((m) => m.release?.commands.some((c) => c.resource === request.resource)).map((m) => m.title || m.wish_id).join(', ')}</div>
+              </div>}
+              {!focus && macros.map((macro) => (
                 <span key={macro.wish_id} data-wish-id={macro.wish_id}>
                   {macro.title || macro.wish_id} × {callsRequested(macro, key)}
                   {macro.schedule?.state === 'on' && ' · ' + t('aiworkspace.devicerun.every.minutes', { minutes: Math.round(macro.schedule.every_secs / 60) })}
@@ -141,7 +154,7 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
               ))}
               {grant && definition && (
                 <>
-                  <div className="aiws-dr-fields">
+                  {!focus && <div className="aiws-dr-fields">
                     {first && <AgentSelect agents={data.agents} value={grant.agent} change={(agent) => update({ agent, ...(kind ? { binding: { repos: grant.binding.repos ?? repos, isolated: false } } : {}) })} />}
                     <label className="aiws-dr-param">
                       <span>{t('aiworkspace.devicerun.maxCalls', { calls: request.max_calls })}</span>
@@ -155,7 +168,7 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
                         update({ binding })
                       }} />
                     ))}
-                  </div>
+                  </div>}
                   {first && kind && !!additions.length && <div>
                     <button type="button" className="aiws-link" data-testid="aiws-add-repositories" disabled={current.length + additions.length > 50}
                       onClick={() => update({ binding: { ...grant.binding, repos: [...current, ...additions] } })}>
@@ -163,7 +176,7 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
                     </button>
                   </div>}
                   {first && kind && <AdvancedDeviceBinding kind={kind} agent={grant.agent} did={data.agents.find((a) => a.agent_id === grant.agent)?.did ?? ''} binding={grant.binding} change={(binding) => update({ binding })} />}
-                  {definition.effect === 'read' && definition.triggers.includes('schedule') && (
+                  {!focus && definition.effect === 'read' && definition.triggers.includes('schedule') && (
                     <label className="aiws-dr-check">
                       <input type="checkbox" data-testid="aiws-grant-schedule" checked={grant.schedule} onChange={(e) => update({ schedule: e.target.checked })} />
                       {t('aiworkspace.devicerun.allowSchedule')}
@@ -180,12 +193,18 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
   )
 }
 
-export function CommandGrantsDialog({ repos }: { repos: string[] }) {
+export function CommandGrantsDialog({ repos, wishId }: { repos: string[]; wishId?: string }) {
   const store = useStore()
   const { t } = useAiwsText()
   const read = useLoad(useCallback(() => store.session.delegatedMacro('macro.commands', {}), [store]))
   const [advanced, setAdvanced] = useState(!!commandDialogsOf(store).publish)
   if (read.data) {
+    const { catalog, grants, macros } = read.data
+    const focus = wishId && macros.find((m) => m.wish_id === wishId && m.runner === 'owner' && m.release)
+    if (focus && focus.draft?.commands.length && focus.draft.commands.every((cmd) =>
+      deviceKind(definitionOf(catalog, cmd)) && grants.some((g) => commandKey(g) === commandKey(cmd)))) {
+      return <GrantsForm data={read.data} repos={repos} focus={focus} />
+    }
     const groups = setupGroups(read.data)
     if (!advanced && [...groups.keys()].some((key) => key !== 'workspace')) {
       return <DeviceSetup data={read.data} groups={groups} repos={repos} advanced={() => setAdvanced(true)} />

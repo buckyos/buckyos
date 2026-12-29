@@ -2,11 +2,12 @@ const canConfigure = aiws.context.owner ?? aiws.context.manage
 let manual = false
 let saving = false
 
-function automation(config, layout) {
+function automation(config, layout, event) {
   if (!aiws.openCommandGrants) throw Error('请在新版桌面打开「系统命令与资源」，由工作区主人授权并发布宏。')
-  const paths = [...new Set([...config.repos.map((repo) => repo.path), ...(layout?.repos ?? []).filter((repo) => repo.role !== 'skip').map((repo) => repo.repo)])]
+  const configured = event ? [] : config.repos.map((repo) => repo.path)
+  const paths = [...new Set([...configured, ...(layout?.repos ?? []).filter((repo) => repo.role !== 'skip').map((repo) => repo.repo)])]
   if (paths.length > 50) throw Error('每个设备最多授权 50 个仓库。请先在「工作区配置」核对仓库清单。')
-  return aiws.openCommandGrants(paths)
+  return aiws.openCommandGrants(paths, event)
 }
 
 async function enterBoard() {

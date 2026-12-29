@@ -72,7 +72,10 @@ const beforeWorktrees = {
     values: 'eadca047f7117ba2ecf5ffc8f92e7efc939734f536a7681bb94e4a3d397f7b04',
   },
 }
-const from23 = { sync: '5405f3afb3cfa070df9666f127af47899ef905b36c03f8b4aa958fe05c720345' }
+const from23 = {
+  project: '5fda92f23885f4546ed8b73d4199af73a35e025d4eee2ac17e0ccb56269671f4',
+  sync: '5405f3afb3cfa070df9666f127af47899ef905b36c03f8b4aa958fe05c720345',
+}
 const from22 = {
   "config": "86364e9763b4d532556513929e9dbcb7718924e060deb347d414039666f21477",
   "gh-status": "1e21b206d573b75de65ccd83b411e709eeadaece13adb57c137d57122774c3ad",
@@ -93,6 +96,7 @@ const from22 = {
 const version = json('app.json').version
 const digest = json('aiws-manifest.json').controls[0].digest
 const from = [
+  'sha256:18922347e1c7315abc98d796ebef6bb3f370fc846c30d986ccccb82535d9bbd6',
   'sha256:84add872944513b76edd5764e1ea0ec9ec15db5f95e61bc895ed209f60f2bb1a',
   'sha256:5fde048b14b24fdd62fcccda7fd33b770ad0b682006d3640c8ae84a1b9c94cbe',
   'sha256:ba6375f7961c2a4191185ae3265b6e3daf0e6d46f79af2eb197a1d1b122985b7',

@@ -258,7 +258,8 @@ test('opting into a project retains the legacy hook and suggests only participat
     op: 'table.set_values', source_id: 'policy-data', values: [{ record_id: 'policy', field_id: 'preview', value: JSON.stringify(preview), expect: { rev } }],
   }])
   expect(updated.status).toBe('accepted')
-  await expect(settings.locator('#project')).toContainText('尚缺授权　' + SDK)
+  await expect(settings.locator('#project')).toContainText('上次预览')
+  await expect(settings.locator('#project')).toContainText('授权　' + SDK)
   await expect(settings.getByRole('button', { name: '同步当前版本' })).toHaveCount(0)
   await settings.getByRole('button', { name: '核对设备与授权' }).click()
   const setup = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-setup"]')
@@ -329,7 +330,8 @@ for (const isolated of [false, true]) {
   test(`a newly assigned local OOD can open workspace jobs with ${isolated ? 'two accounts' : 'one account'}`, async ({ page, api }) => {
     const title = `vibe OOD permissions ${Date.now()}`
     await create(page, title)
-    const { workspace_id } = await workspaceOf(api, title)
+    const ws = await workspaceOf(api, title)
+    const { workspace_id } = ws
     const did = await directory(page, api, workspace_id)
     const node_did = 'did:dev:ood1'
     if (!isolated) {
@@ -448,6 +450,41 @@ for (const isolated of [false, true]) {
       await expect(confirm.getByTestId('aiws-device-root')).toHaveCount(2)
       await expect(confirm).toContainText('/home/test/.buckyos-aiws/' + profile(true))
       await expect(confirm).toContainText('沿用旧根目录')
+      await confirm.getByTestId('aiws-device-cancel').click()
+
+      const paths = [APP, SDK, 'acme/gateway']
+      const preview = {
+        version: 'main', primary: 'workbench-app', source: APP, base: 'main', entry: 'a'.repeat(40), runtime: 'project_host', missing: paths.slice(1),
+        repos: paths.map((repo, index) => ({ name: repo.split('/')[1], repo, base: 'main', role: index ? 'read' : 'write' })),
+      }
+      const { rev } = await api.cell(ALICE, workspace_id, 'policy-data', 'policy', 'preview')
+      const updated = await api.commit(ALICE, ws, [{
+        op: 'table.set_values', source_id: 'policy-data', values: [{ record_id: 'policy', field_id: 'preview', value: JSON.stringify(preview), expect: { rev } }],
+      }])
+      expect(updated.status).toBe('accepted')
+      await settings.getByRole('button', { name: '核对设备与授权' }).click()
+      const grants = page.locator('[data-kind="command-grants"]')
+      for (const resource of ['dev', 'github']) {
+        const row = grants.locator(`[data-resource="${resource}"]`)
+        await row.getByTestId('aiws-add-repositories').click()
+        const extend = row.getByTestId('aiws-node-extend')
+        await expect(extend).toContainText(SDK)
+        await expect(extend).toContainText('acme/gateway')
+        await extend.click()
+        await expect(extend).toHaveCount(0)
+        await expect(row.getByTestId('aiws-node-access')).toContainText('acme/gateway')
+      }
+      await grants.getByTestId('aiws-grants-save').click()
+      const publish = page.locator('[data-kind="device-publish"]')
+      await expect(publish).toContainText('准备项目版本')
+      await publish.getByTestId('aiws-device-publish').click()
+      await expect(publish).toHaveCount(0, { timeout: 60_000 })
+      await settings.getByRole('button', { name: '重新预览布局' }).click()
+      await expect(confirm.getByTestId('aiws-device-confirm')).toBeEnabled()
+      for (const resource of ['dev', 'github']) {
+        const command = confirm.locator(`[data-resource="${resource}"]`)
+        for (const repo of paths) await expect(command).toContainText(repo)
+      }
       await confirm.getByTestId('aiws-device-cancel').click()
     }
   })
@@ -615,6 +652,100 @@ if request['phase'] == 'plan':
     await expect(dialog(page)).toHaveCount(0)
   }
   const setup = (page: Page) => page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-setup"]')
+
+  test('project preview discovers dependencies and updates both device permissions before sync', async ({ page, api }) => {
+    test.setTimeout(240_000)
+    const title = `vibe project grants ${Date.now()}`
+    await create(page, title)
+    const { workspace_id } = await workspaceOf(api, title)
+    await directory(page, api, workspace_id, lab)
+    const board = control(page, 'task-card')
+    await board.getByLabel('GitHub 仓库').fill(APP)
+    await board.getByLabel('仓库简称').fill('app')
+    await board.getByRole('button', { name: '保存并继续' }).click()
+    await board.getByRole('button', { name: '工作区配置' }).click()
+    const settings = control(page, 'settings-work')
+    const project = settings.locator('#project')
+    const policy = async () => (await rows(api, workspace_id, 'policy'))[0]
+    const preview = async () => JSON.parse((await policy()).项目预览)
+    await settings.getByRole('button', { name: '设置自动化' }).click()
+    await setup(page).locator('[data-wish-id="macro-project"]').check()
+    await setup(page).locator('[data-wish-id="macro-sync"]').check()
+    const next = setup(page).getByTestId('aiws-setup-next')
+    await next.click()
+    await expect(setup(page).locator('[data-field="repos"]:visible')).toHaveValue(APP)
+    await setup(page).locator('[data-field="account"]:visible').fill(lab.binding(ON.github, [APP]).account)
+    const dev = setup(page).locator('[data-resource="dev"]')
+    await expect(dev.locator('[data-field="device"] option:checked')).toContainText('工作机')
+    await dev.locator('[data-field="isolated"]').check()
+    await next.click()
+    await expect(setup(page).locator('[data-command="coding.project"]')).toBeVisible()
+    await next.click()
+    await expect(setup(page)).toHaveCount(0, { timeout: 60_000 })
+    const scopes = async () => {
+      const { grants } = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+      return Object.fromEntries(grants.map((g: Json) => [g.resource, g.binding.repos]))
+    }
+    expect(await scopes()).toEqual({ github: [APP], dev: [APP] })
+
+    await project.getByRole('button', { name: '预览主仓入口' }).click()
+    await confirm(page)
+    const entry = (await preview()).entry
+    await project.getByRole('button', { name: '信任此提交并预览布局' }).click()
+    await confirm(page)
+    await expect(project).toContainText(SDK)
+    expect((await preview()).missing).toEqual([SDK])
+    await shot(page, 'project-missing')
+    await project.getByRole('button', { name: '核对设备与授权' }).click()
+    const grants = page.locator('[data-kind="command-grants"]')
+    await expect(grants.getByTestId('aiws-grants-save')).toBeDisabled()
+    await expect(grants.locator('[data-resource="github"]')).toContainText('github.issues')
+    await expect(grants.locator('[data-resource="github"]')).toContainText('同步 Issue')
+    await shot(page, 'project-extend')
+    for (const resource of ['github', 'dev']) {
+      const add = grants.locator(`[data-resource="${resource}"]`).getByTestId('aiws-add-repositories')
+      await expect(add).toContainText(SDK)
+      await add.click()
+    }
+    await grants.getByTestId('aiws-grants-save').click()
+    const publish = page.locator('[data-kind="device-publish"]')
+    await expect(publish).toContainText('准备项目版本')
+    expect(await scopes()).toEqual({ github: [APP, SDK], dev: [APP, SDK] })
+    await publish.getByRole('button', { name: '取消' }).click()
+    await project.getByRole('button', { name: '重新预览布局' }).click()
+    await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeDisabled()
+    await expect(dialog(page).getByTestId('aiws-device-error')).toContainText('重新发布此宏')
+    await shot(page, 'project-revoked')
+    await dialog(page).getByTestId('aiws-device-to-publish').click()
+    await expect(publish).toContainText('准备项目版本')
+    for (const resource of ['github', 'dev']) {
+      await expect(publish.locator(`[data-resource="${resource}"]`)).toContainText(SDK)
+    }
+    await publish.getByTestId('aiws-device-publish').click()
+    await expect(publish).toHaveCount(0, { timeout: 60_000 })
+
+    await expect(project).toContainText('上次预览')
+    await project.getByRole('button', { name: '重新预览布局' }).click()
+    await expect(dialog(page).locator('[data-param="entry"]')).toContainText(entry)
+    await confirm(page)
+    expect(await preview()).toMatchObject({ entry, missing: [] })
+    await project.getByRole('button', { name: '同步当前版本' }).click()
+    await confirm(page)
+    await expect(project).toContainText('已同步的只读版本')
+    const synced = JSON.parse((await policy()).版本目录)
+    expect(synced.entry).toBe(entry)
+    expect(synced.repos.map((r: Json) => r.repo)).toEqual([APP, SDK])
+    expect(await rows(api, workspace_id, 'repos')).toHaveLength(1)
+
+    await settings.getByRole('button', { name: '同步 Issue' }).click()
+    await expect(dialog(page).getByTestId('aiws-device-error')).toContainText('重新发布此宏')
+    await dialog(page).getByTestId('aiws-device-to-publish').click()
+    await expect(publish).toContainText('同步 Issue')
+    await publish.getByTestId('aiws-device-publish').click()
+    await expect(publish).toHaveCount(0, { timeout: 60_000 })
+    await settings.getByRole('button', { name: '同步 Issue' }).click()
+    await expect.poll(async () => (await rows(api, workspace_id, 'sync')).length, { timeout: 60_000 }).toBe(1)
+  })
 
   test('one requirement goes from a note to one Issue and two pull requests', async ({ page, api }) => {
     test.setTimeout(480_000)
