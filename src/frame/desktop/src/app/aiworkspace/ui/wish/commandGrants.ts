@@ -82,3 +82,32 @@ export function setupGroups(data: WorkspaceCommands) {
   const order = (key: string) => key === 'read' ? 0 : key === 'workspace' ? 1 : key === 'write' ? 3 : 2
   return new Map([...groups].sort(([a], [b]) => order(a) - order(b)))
 }
+
+export interface DeviceChoice {
+  fields: { runtime_id: string; name: string; profile_id: string; node_did?: string; executor_id?: string; os?: string }
+  isolated?: boolean
+  default: boolean
+  repos?: string[]
+  account?: string
+}
+
+export async function nodeProfileId(did: string) {
+  if (!did || !globalThis.crypto?.subtle) return ''
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(did)))
+  return 'agent-' + Array.from(digest.subarray(0, 6), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export function accountHint(roots?: string[]) {
+  if (roots?.length !== 1) return
+  const name = roots[0].replaceAll('\\', '/').match(/^(?:\/home|\/Users|[a-z]:\/Users)\/([a-z0-9_][a-z0-9_.-]*)\/?$/i)?.[1]
+  if (name && !/^(root|administrator|system|public|shared|default|guest)$/i.test(name)) return name
+}
+
+export function deviceOptions(choices: DeviceChoice[], coding: boolean, repos: string[]) {
+  const options = choices.filter((d) => (!coding || d.fields.executor_id) && (d.isolated === undefined || d.isolated === coding))
+  const matching = options.filter(({ repos: allowed }) => !allowed || repos.every((repo) => allowed.includes(repo.toLowerCase())))
+  const known = matching.filter((d) => d.isolated !== undefined)
+  const candidates = known.length ? known : matching
+  const recommended = candidates.length === 1 ? candidates[0] : candidates.find((d) => d.default)
+  return { options, recommended, matching }
+}

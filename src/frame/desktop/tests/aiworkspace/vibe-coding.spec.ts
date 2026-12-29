@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { FrameLocator, Page } from '@playwright/test'
 import { Lab } from '../../../../../test/aiws_vibe_coding/rehearsal/lab.mjs'
 import { asUser, expect, openWorkspacePage, test, type Api } from './fixtures'
@@ -93,6 +94,107 @@ const SDK = 'acme/workbench-sdk'
 const MACHINES = [{ runtime_id: 'rt_ood', name: 'OOD1' }, { runtime_id: 'rt_linux', name: '工作机' }, { runtime_id: 'rt_dv', name: 'DV' }]
 const ON: Record<string, string> = { github: 'rt_ood', dev: 'rt_linux', dv: 'rt_dv', box: 'rt_dv' }
 
+async function directory(page: Page, api: Api, workspace: string, lab?: Lab) {
+  const { agents: [agent] } = await api.rpc(ALICE, 'macro.commands', { workspace_id: workspace })
+  const node = { kind: 'node', node_id: 'ood1', node_did: 'did:dev:ood1' }
+  const bindings = lab ? MACHINES.map((m) => lab.binding(m.runtime_id, [APP, SDK])) : []
+  if (lab) bindings.unshift({ ...bindings[0], runtime_id: 'rt_other', executor_id: 'exec-other', name: 'Other workspace' })
+  const runtimes = lab
+    ? Object.fromEntries(bindings.map((b) => [b.runtime_id, { enabled: true, target: { kind: 'executor', executor_id: b.executor_id } }]))
+    : { project_host: { enabled: true, target: node } }
+  const settings = { msg_tunnels: [], runtimes, configured_default_runtime_id: lab ? 'rt_linux' : null }
+  const executor_devices = bindings.map((b) => ({
+    executor_id: b.executor_id, name: b.name, owner_user_id: 'alice', enabled: true, expires_at_ms: null,
+    profiles: { [b.profile_id]: {
+      ops: ['aiws_job'], workdir_roots: ['/work'],
+      env: { AIWS_WORKSPACES: b.runtime_id === 'rt_other' ? 'ws_other' : workspace, AIWS_REPOS: b.repos.join(','), AIWS_ISOLATED: b.isolated ? '1' : '0' },
+    } },
+  }))
+  await page.evaluate((state) => {
+    const key = 'buckyos.mock.control-panel.v1'
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) ?? '{}'), ...state }))
+  }, {
+    agents: [{ agent_id: agent.agent_id, agent_did: agent.did, owner_user_id: 'alice', install: { state: 'ready' }, settings, profile: {}, template: {} }],
+    runtime_offers: [{ ...node, runtime_id: 'host', device_type: 'ood', name: 'OOD1', os: 'linux', closed: false, run_as: true, workdir_roots: ['/home/developer'] }],
+    executor_devices,
+  })
+  return agent.did as string
+}
+
+test('an assigned OOD supplies its runtime, node DID and Agent profile before review', async ({ page, api }) => {
+  const title = `vibe OOD ${Date.now()}`
+  await create(page, title)
+  const { workspace_id } = await workspaceOf(api, title)
+  const did = await directory(page, api, workspace_id)
+  const board = control(page, 'task-card')
+  await board.getByLabel('GitHub 仓库').fill(APP)
+  await board.getByRole('button', { name: '保存并继续' }).click()
+  await board.getByRole('button', { name: '设置自动化' }).click()
+  const setup = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-setup"]')
+  const next = setup.getByTestId('aiws-setup-next')
+  await setup.locator('[data-group="read"]').check()
+  await next.click()
+  await expect(setup.locator('[data-field="device"] option:checked')).toContainText('OOD1')
+  await expect(setup.locator('[data-field="runtime_id"]:visible, [data-field="node_did"]:visible, [data-field="profile_id"]:visible')).toHaveCount(0)
+  const account = setup.locator('[data-field="account"]:visible')
+  await expect(account).toHaveValue('developer')
+  await shot(page, 'ood')
+  await account.fill('project-owner')
+  await next.click()
+  await expect(setup.locator('[data-command]')).toHaveCount(4)
+  for (const text of ['project-owner', 'project_host', 'did:dev:ood1', 'agent-' + createHash('sha256').update(did).digest('hex').slice(0, 12)]) {
+    await expect(setup).toContainText(text)
+  }
+  await setup.getByRole('button', { name: '取消' }).click()
+  expect((await api.rpc(ALICE, 'macro.commands', { workspace_id })).grants).toEqual([])
+})
+
+test('an Agent can supply device defaults when the workspace cannot read the control panel', async ({ page, api }) => {
+  const title = `vibe runtimes ${Date.now()}`
+  await create(page, title)
+  const { workspace_id } = await workspaceOf(api, title)
+  const { agents: [agent] } = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+  const runtime = {
+    runtime_id: 'remote', name: 'OOD1', enabled: true, lifecycle: 'active', caps: { os: 'linux' },
+    connector: { type: 'node_executor', node_did: 'did:dev:remote', profile_id: 'project-github' },
+    grant: { ops: ['aiws_job'], roots: ['/home/developer'] },
+  }
+  await page.route(`**/kapi/${agent.agent_id}`, async (route) => {
+    const request = route.request().postDataJSON()
+    if (request.method !== 'runtimes.list') return route.fallback()
+    const result = [
+      runtime,
+      { ...runtime, runtime_id: 'blocked', name: 'Blocked', grant: { ops: ['describe'] } },
+      { ...runtime, runtime_id: 'private', name: 'Private', connector: { type: 'native' } },
+      { ...runtime, runtime_id: 'dev', name: 'Linux', connector: { type: 'node_executor', executor_id: 'device-1', profile_id: 'project-dev' } },
+    ]
+    await route.fulfill({ json: { result, sys: [request.sys[0]] } })
+  })
+  const board = control(page, 'task-card')
+  await board.getByLabel('GitHub 仓库').fill(APP)
+  await board.getByRole('button', { name: '保存并继续' }).click()
+  await board.getByRole('button', { name: '设置自动化' }).click()
+  const setup = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-setup"]')
+  await setup.locator('[data-group="read"]').check()
+  await setup.locator('[data-group="coding:dev"]').check()
+  const next = setup.getByTestId('aiws-setup-next')
+  await next.click()
+  await expect(setup.locator('[data-resource="github"] [data-field="device"] option:checked')).toContainText('OOD1')
+  await expect(setup.locator('[data-resource="dev"] [data-field="device"] option:checked')).toContainText('Linux')
+  await expect(setup.locator('[data-field="account"]')).toHaveValue('developer')
+  await expect(setup.locator('[data-field="repos"]')).toHaveValue(APP)
+  await expect(setup).not.toContainText(/Blocked|Private/)
+  await shot(page, 'combined')
+  await setup.locator('[data-field="isolated"]').check()
+  await next.click()
+  await expect(setup).toContainText('project-github')
+  await expect(setup).toContainText('project-dev')
+  await setup.getByRole('button', { name: '上一步' }).click()
+  await expect(setup.locator('[data-field="account"]')).toHaveValue('developer')
+  await setup.getByRole('button', { name: '取消' }).click()
+  expect((await api.rpc(ALICE, 'macro.commands', { workspace_id })).grants).toEqual([])
+})
+
 test.describe('with devices', () => {
   let lab: Lab
 
@@ -119,16 +221,6 @@ test.describe('with devices', () => {
     await expect(dialog(page)).toHaveCount(0)
   }
   const setup = (page: Page) => page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-setup"]')
-  const bind = async (page: Page, resource: string, repos: string[]) => {
-    const form = setup(page).locator('[data-testid="aiws-setup-resource"][data-resource="' + resource + '"]')
-    const binding = lab.binding(ON[resource], repos)
-    await expect(form.locator('[data-field="repos"]')).toHaveValue(repos.join('\n'))
-    for (const key of ['account', 'runtime_id', 'profile_id', 'executor_id']) await form.locator('[data-field="' + key + '"]').fill(binding[key])
-    await form.locator('summary').click()
-    await form.locator('[data-field="name"]').fill(binding.name)
-    await form.locator('[data-field="os"]').selectOption(binding.os)
-    if (binding.isolated) await form.locator('[data-field="isolated"]').check()
-  }
 
   test('one requirement goes from a note to one Issue and two pull requests', async ({ page, api }) => {
     test.setTimeout(480_000)
@@ -150,7 +242,14 @@ test.describe('with devices', () => {
     await start.getByRole('button', { name: '设置自动化' }).click()
     await setup(page).locator('[data-wish-id="macro-sync"]').check()
     await setup(page).getByTestId('aiws-setup-next').click()
-    await expect(setup(page).locator('[data-field="repos"]')).toHaveValue(APP)
+    await expect(setup(page).locator('[data-field="repos"]:visible')).toHaveValue(APP)
+    await setup(page).locator('[data-field="device"]').selectOption('manual')
+    await setup(page).locator('[data-field="account"]:visible').fill('developer')
+    await setup(page).locator('[data-field="runtime_id"]').fill('my_ood')
+    await setup(page).locator('[data-field="node_did"]').fill('did:dev:manual')
+    await setup(page).getByTestId('aiws-setup-next').click()
+    await expect(setup(page).locator('[data-command="github.issues"]')).toBeVisible()
+    await expect(setup(page)).toContainText('did:dev:manual')
     await setup(page).getByTestId('aiws-wish-dialog-close').click()
     expect((await api.rpc(ALICE, 'macro.commands', { workspace_id: id })).grants).toEqual([])
     await start.getByRole('button', { name: '进入工作台' }).click()
@@ -174,6 +273,7 @@ test.describe('with devices', () => {
     ])
     expect(added.status, JSON.stringify(added)).toBe('accepted')
     await expect(settings.getByText(SDK, { exact: true })).toBeVisible()
+    await directory(page, api, id, lab)
     const next = setup(page).getByTestId('aiws-setup-next')
     await settings.getByRole('button', { name: '设置自动化' }).click()
     await expect(next).toBeDisabled()
@@ -181,9 +281,12 @@ test.describe('with devices', () => {
     await shot(page, 'features')
     await next.click()
     await expect(setup(page).getByTestId('aiws-setup-resource')).toHaveCount(1)
-    await bind(page, 'github', [APP, SDK])
-    const account = setup(page).locator('[data-field="account"]')
-    const username = await account.inputValue()
+    await expect(setup(page).locator('[data-field="device"] option:checked')).toContainText('OOD1')
+    await expect(setup(page).locator('[data-field="device"]')).not.toContainText('Other workspace')
+    const reposInput = setup(page).locator('[data-field="repos"]:visible')
+    await expect(reposInput).toHaveValue([APP, SDK].join('\n'))
+    const account = setup(page).locator('[data-field="account"]:visible')
+    const username = lab.binding(ON.github, [APP, SDK]).account
     await account.fill('root')
     await next.click()
     await expect(account).toBeVisible()
@@ -208,8 +311,24 @@ test.describe('with devices', () => {
     await settings.getByRole('button', { name: '设置自动化' }).click()
     for (const key of ['workspace', 'coding:dev', 'coding:dv', 'coding:box', 'write']) await setup(page).locator('[data-group="' + key + '"]').check()
     await next.click()
-    await expect(setup(page).locator('[data-field="runtime_id"]')).toHaveCount(3)
-    for (const name of ['dev', 'dv', 'box']) await bind(page, name, [APP, SDK])
+    await expect(account).toHaveValue(username)
+    await expect(reposInput).toHaveValue([APP, SDK].join('\n'))
+    const dev = setup(page).locator('[data-testid="aiws-setup-resource"][data-resource="dev"]')
+    await dev.locator('[data-field="override"]').check()
+    await dev.locator('[data-field="account"]').fill('other-developer')
+    await expect(account).toHaveCount(2)
+    await dev.locator('[data-field="override"]').uncheck()
+    await expect(account).toHaveValue(username)
+    for (const name of ['dev', 'dv', 'box']) {
+      const resource = setup(page).locator('[data-testid="aiws-setup-resource"][data-resource="' + name + '"]')
+      const device = resource.locator('[data-field="device"]')
+      await expect(device.locator('option:checked')).toContainText('工作机')
+      if (name !== 'dev') await device.selectOption({ label: await device.locator('option').filter({ hasText: 'DV' }).innerText() })
+      const isolated = resource.locator('[data-field="isolated"]')
+      await expect(isolated).not.toBeChecked()
+      await isolated.check()
+    }
+    await shot(page, 'devices')
     await next.click()
     await expect(setup(page).locator('[data-command="coding.develop"]')).toBeVisible()
     await next.click()
@@ -217,6 +336,10 @@ test.describe('with devices', () => {
     const complete = await api.rpc(ALICE, 'macro.commands', { workspace_id: id })
     expect(complete.grants).toHaveLength(17)
     expect(complete.grants).toEqual(expect.arrayContaining(initial.grants))
+    for (const grant of complete.grants) {
+      const { runtime_id, executor_id, profile_id, repos, isolated } = lab.binding(ON[grant.resource], [APP, SDK])
+      expect(grant.binding).toMatchObject({ runtime_id, executor_id, profile_id, repos, isolated, account: username })
+    }
     expect(complete.grants.some((g: Json) => g.schedule)).toBe(false)
     expect(complete.macros.filter((m: Json) => m.release && !m.runners.length)).toHaveLength(15)
     for (const m of initial.macros.filter((m: Json) => m.release)) expect(complete.macros.find((v: Json) => v.wish_id === m.wish_id).release.release_id).toBe(m.release.release_id)

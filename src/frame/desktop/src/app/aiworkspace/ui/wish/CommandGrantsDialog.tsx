@@ -3,8 +3,9 @@ import { describeError } from '../../api/session'
 import type { CommandGrant, Json, ResourceSchema, WorkspaceCommands } from '../../api/types'
 import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { callsRequested, commandKey, deviceKind, grantRows, newGrant, setupGroups } from './commandGrants'
-import { DeviceBinding } from './DeviceBinding'
+import { callsRequested, commandKey, deviceKind, deviceOptions, grantRows, newGrant, setupGroups } from './commandGrants'
+import { AdvancedDeviceBinding, DeviceBinding, DeviceScope } from './DeviceBinding'
+import { useDeviceDirectory } from './deviceDirectory'
 import { WishDialog } from './confirm'
 import { commandDialogsOf, effectText, macroChanged, openGrants, valueText } from './commandRuns'
 import './commandRuns.css'
@@ -151,7 +152,7 @@ function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] 
                       }} />
                     ))}
                   </div>
-                  {first && kind && <DeviceBinding kind={kind} agent={grant.agent} binding={grant.binding} change={(binding) => update({ binding })} />}
+                  {first && kind && <AdvancedDeviceBinding kind={kind} agent={grant.agent} did={data.agents.find((a) => a.agent_id === grant.agent)?.did ?? ''} binding={grant.binding} change={(binding) => update({ binding })} />}
                   {definition.effect === 'read' && definition.triggers.includes('schedule') && (
                     <label className="aiws-dr-check">
                       <input type="checkbox" data-testid="aiws-grant-schedule" checked={grant.schedule} onChange={(e) => update({ schedule: e.target.checked })} />
@@ -196,8 +197,14 @@ function DeviceSetup({ data, groups, repos, advanced }: {
   const form = useId()
   const [step, setStep] = useState(0)
   const [chosen, setChosen] = useState(new Set<string>())
-  const [choice, setChoice] = useState(data.agents.length === 1 ? data.agents[0].agent_id : '')
+  const [choice, setChoice] = useState(() => {
+    if (data.agents.length === 1) return data.agents[0].agent_id
+    const previous = data.agents.filter((a) => data.grants.some((g) => g.agent === a.agent_id && g.binding.runtime_id))
+    return previous.length === 1 ? previous[0].agent_id : ''
+  })
   const [bindings, setBindings] = useState(new Map<string, Record<string, Json>>())
+  const [defaults, setDefaults] = useState<Record<string, Json>>({})
+  const [overrides, setOverrides] = useState(new Set<string>())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [partial, setPartial] = useState(false)
@@ -208,7 +215,49 @@ function DeviceSetup({ data, groups, repos, advanced }: {
   const current = data.grants.filter((g) => resources.has(g.resource))
   const agent = current[0]?.agent ?? choice
   const conflict = current.some((g) => g.agent !== agent)
-  const bindingOf = (resource: string) => current.find((g) => g.resource === resource)?.binding ?? bindings.get(resource) ?? { repos, isolated: false }
+  const bound = new Map(current.map((g) => [g.resource, g.binding]))
+  const fresh = [...resources.keys()].filter((id) => !bound.has(id))
+  const did = data.agents.find((a) => a.agent_id === agent)?.did ?? ''
+  const directory = useDeviceDirectory(step === 1 && fresh.length ? agent : '', did)
+  const known = data.grants.filter((g) => g.agent === agent && g.binding.runtime_id && typeof g.binding.account === 'string')
+  const accounts = new Set(known.map((g) => String(g.binding.account)))
+  const sharedRepos = Array.isArray(defaults.repos) ? defaults.repos.map(String) : repos
+  const suggestions = fresh.map((id) => deviceOptions(directory.data?.choices ?? [], resources.get(id) === 'coding', sharedRepos).recommended)
+  const hints = new Set(suggestions.flatMap((d) => d?.account ? [d.account] : []))
+  const account = hints.size === 1 ? [...hints][0] : !hints.size && accounts.size === 1 ? [...accounts][0] : ''
+  const scope = { account: defaults.account ?? account ?? '', repos: sharedRepos }
+  const shared = fresh.length > 1
+  for (const [index, id] of fresh.entries()) {
+    const draft = bindings.get(id)
+    const suggested = draft?.runtime_id === undefined ? suggestions[index]?.fields : undefined
+    const values = { ...scope, isolated: false, ...suggested, ...draft }
+    bound.set(id, shared && !overrides.has(id) && step === 1 ? { ...values, ...scope } : values)
+  }
+  const bindingOf = (resource: string) => bound.get(resource)!
+  const resetAgent = (id: string) => {
+    setChoice(id)
+    setDefaults({})
+    setBindings(new Map())
+    setOverrides(new Set())
+  }
+  const editDefaults = (value: Record<string, Json>) => {
+    setDefaults(value)
+    const next = new Map(bindings)
+    for (const [id, binding] of next) {
+      if (!overrides.has(id)) next.set(id, { ...binding, ...value, isolated: false })
+    }
+    setBindings(next)
+  }
+  const toggleOverride = (resource: string, on: boolean) => {
+    const next = new Set(overrides)
+    if (on) next.add(resource)
+    else next.delete(resource)
+    setOverrides(next)
+    const binding = bindingOf(resource)
+    const device = directory.data?.choices.find((d) => d.fields.runtime_id === binding.runtime_id)
+    const account = on && device?.account ? device.account : scope.account
+    setBindings(new Map(bindings).set(resource, { ...binding, ...scope, account, isolated: false }))
+  }
   const grants = new Map(data.grants.map((g) => [commandKey(g), g]))
   let changed = false
   for (const { request, key } of rows) {
@@ -263,7 +312,7 @@ function DeviceSetup({ data, groups, repos, advanced }: {
       <div className="aiws-muted">{[binding.runtime_id, binding.executor_id || binding.node_did, binding.profile_id, binding.os].filter(Boolean).join(' · ')}</div>
     </div>
   }
-  const disabled = busy || partial || !macros.length || conflict || !data.agents.length || (step > 0 && !data.agents.some((a) => a.agent_id === agent))
+  const disabled = busy || partial || !macros.length || conflict || !data.agents.length || (step === 1 && directory.isLoading) || (step > 0 && !data.agents.some((a) => a.agent_id === agent))
   return (
     <WishDialog title={t('aiworkspace.devicerun.setup.start')} kind="device-setup" wide onClose={close} actions={<>
       {step === 0 && <button type="button" onClick={advanced} data-testid="aiws-setup-advanced">{t('aiworkspace.devicerun.setup.advanced')}</button>}
@@ -277,7 +326,14 @@ function DeviceSetup({ data, groups, repos, advanced }: {
         event.preventDefault()
         if (!disabled) {
           if (step === 2) void save()
-          else setStep(step + 1)
+          else {
+            if (step === 0 && agent !== choice) resetAgent(agent)
+            if (step === 1) {
+              setBindings(new Map(fresh.map((id) => [id, bindingOf(id)])))
+              setDefaults(scope)
+            }
+            setStep(step + 1)
+          }
         }
       }}>
         <b>{step + 1} / 3 · {headings[step]} · {store.session.info().title}</b>
@@ -308,12 +364,19 @@ function DeviceSetup({ data, groups, repos, advanced }: {
           })}
         </>}
         {step === 1 && <>
-          {current.length ? <b>{t('aiworkspace.devicerun.byAgent', { agent })}</b> : <AgentSelect agents={data.agents} value={agent} change={(id) => { setChoice(id); setBindings(new Map()) }} />}
-          {[...resources].map(([resource, kind]) => (
+          {current.length ? <b>{t('aiworkspace.devicerun.byAgent', { agent })}</b> : <AgentSelect agents={data.agents} value={agent} change={resetAgent} />}
+          {agent && shared && <fieldset className="aiws-wd-section">
+            <b>{t('aiworkspace.devicerun.binding.defaults')}</b>
+            <DeviceScope binding={scope} change={editDefaults} />
+          </fieldset>}
+          {agent && [...resources].map(([resource, kind]) => (
             <fieldset key={resource} className="aiws-wd-section" data-testid="aiws-setup-resource" data-resource={resource}>
               <b>{kind === 'github' ? (resource === 'github' ? 'GitHub' : 'GitHub · ' + resource) : t('aiworkspace.devicerun.setup.coding', { resource })}</b>
-              {current.some((g) => g.resource === resource) ? <>{summary(resource)}<span className="aiws-muted">{t('aiworkspace.devicerun.setup.useExisting')}</span></>
-                : <DeviceBinding agent={agent} kind={kind} binding={bindingOf(resource)} change={(v) => setBindings(new Map(bindings).set(resource, v))} />}
+              {!fresh.includes(resource)
+                ? <>{summary(resource)}<span className="aiws-muted">{t('aiworkspace.devicerun.setup.useExisting')}</span></>
+                : <DeviceBinding directory={directory} kind={kind} binding={bindingOf(resource)}
+                    change={(v) => setBindings(new Map(bindings).set(resource, v))}
+                    shared={shared ? { override: overrides.has(resource), toggle: (on) => toggleOverride(resource, on) } : undefined} />}
             </fieldset>
           ))}
         </>}

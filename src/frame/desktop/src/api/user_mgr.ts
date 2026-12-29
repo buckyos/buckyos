@@ -284,7 +284,7 @@ export type ComputerAccess = 'none' | 'observe' | 'control'
 /** Which Agent uses a runtime; what the runtime allows is the runtime's own configuration. */
 export interface AgentRuntimeSetting {
   enabled: boolean
-  target: { kind: 'node'; node_id: string; node_did: string } | { kind: 'executor'; executor_id: string }
+  target: { kind: 'node'; node_id: string; node_did: string } | { kind: 'executor'; executor_id: string; profile_id?: string | null }
 }
 
 /** A runtime as it declares itself: a node, or a device joined by daemon URL (`exec-<executor_id>`). */
@@ -1087,6 +1087,7 @@ export interface ExecutorDevice {
   name: string
   enabled: boolean
   expires_at_ms: number | null
+  profiles?: Record<string, { ops?: string[]; env?: Record<string, string> }>
 }
 
 export interface ExecutorDeviceRow {
