@@ -83,20 +83,42 @@ async fn with_ws<T: Send + 'static>(state: &Arc<AppState>, ws_id: &str, f: impl 
     blocking(move || st.with_ws(&id, f)).await
 }
 
-async fn agent_call(state: &Arc<AppState>, agent_id: &str, method: &str, params: Value, timeout_secs: u64) -> WsResult<Value> {
+fn dispatch_error(error: kRPC::RPCErrors) -> WsError {
+    use kRPC::RPCErrors;
+    let unsupported = || unavailable("AGENT_MACRO_UNSUPPORTED", "the Agent does not support macro.start. Update its runtime and try again");
+    let message = match &error {
+        RPCErrors::UnknownMethod(method) if method == "macro.start" => return unsupported(),
+        RPCErrors::Detailed(detail) if matches!(detail.code.as_str(), "unknown_method" | "method_not_found") => return unsupported(),
+        RPCErrors::ReasonError(text) if text.starts_with("rpc call error: ") => text.as_str(),
+        RPCErrors::Detailed(detail) if detail.code != "http_error" => detail.message.as_str(),
+        RPCErrors::NoPermission(text) => text.as_str(),
+        _ => return unavailable("NOT_DISPATCHED", "the Agent did not accept the run before dispatch ended"),
+    };
+    let lower = message.trim_end().to_ascii_lowercase();
+    if lower.ends_with("the ai workspace service calls sync.run and sync.get of an agent, not macro.start")
+        || lower.ends_with("unknown method: macro.start")
+        || lower.ends_with("unknown method `macro.start`")
+    {
+        unsupported()
+    } else {
+        unavailable("AGENT_DISPATCH_REFUSED", "the Agent refused macro.start. No commands were started")
+    }
+}
+
+async fn start_on_agent(state: &Arc<AppState>, agent_id: &str, params: Value) -> WsResult<Value> {
     let base = state
         .limits
         .agent_gateway
         .clone()
-        .ok_or_else(|| unavailable("AGENT_UNAVAILABLE", "no Agent is reachable from this deployment"))?;
+        .ok_or_else(|| unavailable("NOT_DISPATCHED", "no Agent is reachable from this deployment"))?;
     let token = match buckyos_api::get_buckyos_api_runtime() {
         Ok(runtime) => Some(runtime.get_session_token().await),
         Err(_) => None,
     };
-    kRPC::kRPC::new_with_timeout_secs(&format!("{base}/{agent_id}"), token, timeout_secs)
-        .call(method, params)
+    kRPC::kRPC::new_with_timeout_secs(&format!("{base}/{agent_id}"), token, START_TIMEOUT_SECS)
+        .call("macro.start", params)
         .await
-        .map_err(|e| unavailable("AGENT_UNAVAILABLE", format!("{agent_id} did not answer {method}: {e}")))
+        .map_err(dispatch_error)
 }
 
 async fn owners_agents(state: &Arc<AppState>, owner: &str) -> WsResult<Vec<(String, String)>> {
@@ -988,12 +1010,10 @@ fn armed(ws: &mut Workspace, run: &Value, release: &Value) -> WsResult<Dispatch>
 fn send(state: &Arc<AppState>, ws_id: &str, wish_id: &str, d: Dispatch) {
     let (st, ws_id, wish_id) = (state.clone(), ws_id.to_string(), wish_id.to_string());
     tokio::spawn(async move {
-        let sent = agent_call(
+        let sent = start_on_agent(
             &st,
             &d.agent_id,
-            "macro.start",
             json!({ "workspace_id": ws_id, "run_id": d.run_id, "claim_token": d.token }),
-            START_TIMEOUT_SECS,
         )
         .await;
         let failed = sent.is_err();
@@ -1015,8 +1035,7 @@ fn send(state: &Arc<AppState>, ws_id: &str, wish_id: &str, d: Dispatch) {
                     )
                 }
                 Err(e) if run["state"] == json!("queued") => {
-                    let error = unavailable("NOT_DISPATCHED", format!("the run was not handed to the Agent, nothing was started: {}", e.detail)).to_json();
-                    ws.wish_run_fail(&run_id, &error, Some(&json!({ "dispatch": { "status": "failed", "at": at, "detail": e.detail } })))
+                    ws.wish_run_fail(&run_id, &e.to_json(), Some(&json!({ "dispatch": { "status": "failed", "at": at, "detail": e.detail } })))
                 }
                 Err(e) => ws.wish_run_set(
                     &run_id,

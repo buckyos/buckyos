@@ -55,7 +55,7 @@ function StepRow({ step, ended, last }: { step: CommandRunStep; ended: boolean; 
   )
 }
 
-export function CommandRunProgress({ run }: { run: WishRunView }) {
+export function CommandRunProgress({ run, recordedFailure = false }: { run: WishRunView; recordedFailure?: boolean }) {
   const store = useStore()
   const { t } = useAiwsText()
   const [busy, setBusy] = useState(false)
@@ -72,10 +72,10 @@ export function CommandRunProgress({ run }: { run: WishRunView }) {
   const said = run.state === 'failed' || run.state === 'interrupted' || run.state === 'cancelled' ? runErrorText(run.error) : undefined
   return (
     <div className="aiws-dr-progress" data-testid="aiws-device-run" data-run-id={run.run_id} data-state={run.state}>
-      <div className={`aiws-dr-state is-${run.state}`} role="status" data-testid="aiws-device-run-state">
+      {!(recordedFailure && run.state === 'failed') && <div className={`aiws-dr-state is-${run.state}`} role="status" data-testid="aiws-device-run-state">
         <b>{t(cancelling ? 'aiworkspace.devicerun.state.cancelling' : STATE_TEXT[run.state])}</b>
         {said && <span>{said}</span>}
-      </div>
+      </div>}
       {active && <div className="aiws-muted">{t('aiworkspace.devicerun.keepsRunning')}</div>}
       {run.delegation && <div className="aiws-muted">{[t('aiworkspace.devicerun.version', { version: run.delegation.version }), run.delegation.agent_id, run.run_id].filter(Boolean).join(' · ')}</div>}
       {steps.length > 0 && <ol className="aiws-dr-steps">{steps.map((step, i) => <StepRow key={step.seq} step={step} ended={!active} last={i === steps.length - 1} />)}</ol>}

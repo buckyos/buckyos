@@ -88,7 +88,7 @@
 ### 第二步：接上其他入口
 
 - [ ] E1 SN Provider 的余额通知改为打开这个 App，[notifies.ts](../src/frame/desktop/src/shared/activity/notifies.ts) 加对应的跳转规则。
-- [ ] E2 AI Center 的 SN Provider 加“充值”和“管理”，调用 `sn.account.open`。和 #920 商量由谁来加，只做一次。
+- [ ] E2 AI Center 的“充值”和“管理”由 [sn-aicc-provider TODO](sn-aicc-provider-todo.md) 的 D3 添加，先直接打开地址。这里只把打开方式改为 `sn.account.open`。
 
 ### 第三步：#920 完成后
 

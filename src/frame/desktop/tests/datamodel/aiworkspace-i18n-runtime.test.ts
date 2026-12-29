@@ -4,10 +4,31 @@
  *   deno test --no-check --allow-read --allow-env --unstable-sloppy-imports tests/datamodel/aiworkspace-i18n-runtime.test.ts */
 
 import { aiwsLocaleReady, aiwsText, aiwsTextVersion, loadAiwsLocale, sdkLocale, setAiwsLocale, subscribeAiwsText } from '../../src/app/aiworkspace/i18n.ts'
+import { commandCodeText } from '../../src/app/aiworkspace/api/commandText.ts'
 
 function equal(a: unknown, b: unknown, what = '') { if (a !== b) throw new Error(`${what}${JSON.stringify(a)} !== ${JSON.stringify(b)}`) }
 
 const PAGES = 'aiworkspace.blocks.media.pages'
+
+Deno.test('macro dispatch failures identify unsupported Agents without showing RPC details', () => {
+  setAiwsLocale('zh-CN')
+  try {
+    const unsupported = '当前 Agent 版本不支持宏。请更新 Agent 运行环境后重试。'
+    const missing = '任务未交给 Agent，尚未执行。'
+    const detail = 'kRPC: Unknown method: macro.start'
+    equal(commandCodeText('AGENT_MACRO_UNSUPPORTED', { detail }), unsupported)
+    equal(commandCodeText('AGENT_DISPATCH_REFUSED', { detail }), 'Agent 拒绝了这次宏运行，任务未启动。')
+    equal(commandCodeText('AGENT_UNAVAILABLE', { detail }), 'Agent 暂时无法执行此宏。')
+    equal(commandCodeText('NOT_DISPATCHED', { detail }), unsupported)
+    equal(commandCodeText('NOT_DISPATCHED', { detail: 'kRPC: the AI Workspace service calls sync.run and sync.get of an Agent, not macro.start' }), unsupported)
+    equal(commandCodeText('NOT_DISPATCHED', { detail: 'Unknown method: macro.startup' }), missing)
+    equal(commandCodeText('NOT_DISPATCHED', { detail: 'did not answer macro.start: Unknown method: other' }), missing)
+    equal(commandCodeText('NOT_DISPATCHED', { detail: 'macro.start timed out' }), missing)
+    equal(commandCodeText('NOT_DISPATCHED'), missing)
+  } finally {
+    setAiwsLocale(null)
+  }
+})
 
 Deno.test('English and Simplified Chinese are there from the start, with their plural rules', () => {
   setAiwsLocale('en')

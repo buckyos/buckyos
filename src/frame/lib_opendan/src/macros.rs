@@ -609,8 +609,8 @@ impl MacroRun {
             return Ok(json!({"error":"command call limit reached","code":"COMMAND_CALLS_EXCEEDED"}));
         }
         let check = json!({"op":"validate","id":g["id"],"version":g["version"],"args":req["args"],"binding":g["binding"],"trigger":"manual"});
-        if !buckyos_api::aiws_command::invoke(check).await.is_ok_and(|c| c["contract"] == g["contract"]) {
-            return Ok(json!({"error":"local command contract or arguments differ from the approval","code":"COMMAND_DENIED"}));
+        if let Some(error) = command_validation_error(buckyos_api::aiws_command::invoke(check).await, &g["contract"]) {
+            return Ok(error);
         }
         let alias = req["resource"].as_str().unwrap_or("");
         let mut p = json!({"phase":"begin","kind":"command","id":g["id"],"version":g["version"],"resource":alias,"args":req["args"],"nth":nth});
@@ -1187,6 +1187,16 @@ fn unknown(detail: impl Into<String>) -> Value {
     failure("OUTCOME_UNKNOWN", detail)
 }
 
+fn command_validation_error(result: std::result::Result<Value, Value>, approved: &Value) -> Option<Value> {
+    match result {
+        Ok(v) if approved.is_object() && &v["contract"] == approved => None,
+        Err(e) if e["code"] == "COMMAND_UNAVAILABLE" => {
+            Some(json!({"error":"the installed BuckyOS command provider did not answer","code":"COMMAND_UNAVAILABLE"}))
+        }
+        _ => Some(json!({"error":"local command contract or arguments differ from the approval","code":"COMMAND_DENIED"})),
+    }
+}
+
 fn provider_failure(e: &Value) -> Value {
     thrown(e["code"].as_str().unwrap_or("COMMAND_FAILED"), e["message"].as_str().unwrap_or("command failed"))
 }
@@ -1313,6 +1323,21 @@ mod tests {
         assert!(!same_artifact(&source, &cached));
         source.size += 1;
         assert!(!valid_artifact_source(&source, &hash, true));
+    }
+
+    #[test]
+    fn command_validation_distinguishes_an_unavailable_provider_from_denied_commands() {
+        let contract = json!({"device":true,"resource_kind":"github"});
+        assert!(command_validation_error(Ok(json!({"contract":contract})), &contract).is_none());
+        let unavailable = Err(json!({"code":"COMMAND_UNAVAILABLE","message":"private details"}));
+        assert_eq!(
+            command_validation_error(unavailable, &contract).unwrap(),
+            json!({"error":"the installed BuckyOS command provider did not answer","code":"COMMAND_UNAVAILABLE"})
+        );
+        for invalid in [Err(json!({"code":"COMMAND_DENIED"})), Err(json!({})), Ok(json!({"contract":{"device":false}}))] {
+            assert_eq!(command_validation_error(invalid, &contract).unwrap()["code"], "COMMAND_DENIED");
+        }
+        assert_eq!(command_validation_error(Ok(json!({})), &Value::Null).unwrap()["code"], "COMMAND_DENIED");
     }
 
     fn node_grant(id: &str, did: &str, node: &str, isolated: bool) -> Value {

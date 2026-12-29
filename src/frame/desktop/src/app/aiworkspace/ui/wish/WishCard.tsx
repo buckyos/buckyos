@@ -84,7 +84,7 @@ function reasonText(reason: Json, store: WorkspaceStore, text: AiwsText): string
 
 /** The card's line of state (§3.1): the run under way and what it does; else the newest record when it failed; else the
  * main state and its first reason. */
-function statusLine(w: WishState, store: WorkspaceStore, text: AiwsText): { kind: 'running' | 'failed' | 'warn' | 'ok'; text: string } {
+function statusLine(w: WishState, store: WorkspaceStore, text: AiwsText, showingRun: boolean): { kind: 'running' | 'failed' | 'warn' | 'ok'; text: string } {
   const { t } = text
   if (w.flowError) return { kind: 'failed', text: t('aiworkspace.wishcard.status.notStarted', { error: w.flowError }) }
   if (w.runningStage) {
@@ -94,11 +94,15 @@ function statusLine(w: WishState, store: WorkspaceStore, text: AiwsText): { kind
   if (w.payload && w.payload.executor !== 'xllm') return { kind: 'failed', text: t('aiworkspace.wishcard.status.noExecutor') }
   const latest = latestRecord(w.payload?.history)
   if (isDelegated(w.payload?.program) && w.run?.state === 'interrupted') return { kind: 'warn', text: t('aiworkspace.devicerun.state.interrupted') }
+  const failed = (stage: WishStage, reason: string) => ({
+    kind: 'failed' as const,
+    text: showingRun && stage === 'run' ? t('aiworkspace.devicerun.lastFailed') : t(STAGE_FAILED[stage], { reason }),
+  })
   // a run this window followed fails before its record arrives
   if (w.run?.state === 'failed' && (!latest || latest.at < w.run.created_at)) {
-    return { kind: 'failed', text: t(STAGE_FAILED[w.run.stage], { reason: runErrorText(w.run.error) ?? t('aiworkspace.wishcard.record.failedUnknown') }) }
+    return failed(w.run.stage, runErrorText(w.run.error) ?? t('aiworkspace.wishcard.record.failedUnknown'))
   }
-  if (latest && !latest.ok && latest.action !== 'rollback') return { kind: 'failed', text: t(STAGE_FAILED[latest.stage], { reason: failureText(latest, text) }) }
+  if (latest && !latest.ok && latest.action !== 'rollback') return failed(latest.stage, failureText(latest, text))
   const main = w.main
   if (!main) return { kind: 'ok', text: '' }
   const first = main.reasons.map((r) => reasonText(r, store, text)).find((r): r is string => Boolean(r))
@@ -393,7 +397,7 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
   }
   const tab = chosen && enabled[chosen] ? chosen : defaultTab(w, f, enabled)
   const title = cell?.title ?? w.entity?.title ?? w.payload?.title ?? w.entity?.name ?? t('aiworkspace.wish.blockTitle')
-  const status = w.readError ? { kind: 'failed' as const, text: t('aiworkspace.wish.readFailed', { error: w.readError }) } : statusLine(w, store, text)
+  const status = w.readError ? { kind: 'failed' as const, text: t('aiworkspace.wish.readFailed', { error: w.readError }) } : statusLine(w, store, text, !compact && tab === 'results' && f.delegated)
   const program = w.payload?.program
   const publish = f.delegated && macro.data?.runner === 'owner' && !macro.data.release ? (needsDeviceSetup(macro.data) ? 'setup' : 'publish') : null
   const showRun = publish !== 'setup' && Boolean(program) && (!w.freshness || holdsMacro(w.entity, w.freshness))
@@ -450,13 +454,18 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
   if (tab === 'prompt') body = <PromptTab wishId={wishId} w={w} canEdit={canEdit} cellId={cellId} />
   else {
     const stage = TAB_STAGE[tab]
+    const run = tab === 'results' && ranDelegated(w) ? w.run : null
+    const recordedFailure = run?.state === 'failed' && stageRecords(w.payload?.history, 'run')[0]?.id === run.run_id
+    const progress = run && <CommandRunProgress run={run} recordedFailure={recordedFailure} />
+    const recordsFirst = recordedFailure && !run.steps?.length && !run.retry_write
     body = (
       <>
         {w.runningStage === stage && <div className="aiws-wc-working" data-testid="aiws-wish-working">{t(STAGE_RUNNING[stage])}{runDoing(w.active, text) ? ` · ${runDoing(w.active, text)}` : ''}</div>}
         {tab === 'results' && stale.results && <div className="aiws-warning aiws-wc-stale" data-testid="aiws-wish-results-stale">{t('aiworkspace.wishcard.status.withReason', { state: t('aiworkspace.wish.main.stale'), reason: staleReason(w.freshness, text) ?? t('aiworkspace.wish.status.stale') })}</div>}
         {f.delegated && tab === 'macro' && <DelegatedMacroSection wishId={wishId} macro={macro.data} error={macro.error} readOnly={mode !== 'edit' || readOnly || windowReason !== null} />}
-        {tab === 'results' && w.run && ranDelegated(w) && <CommandRunProgress run={w.run} />}
+        {!recordsFirst && progress}
         <WishRecords wishId={wishId} stage={stage} readOnly={mode !== 'edit' || readOnly} />
+        {recordsFirst && progress}
       </>
     )
   }

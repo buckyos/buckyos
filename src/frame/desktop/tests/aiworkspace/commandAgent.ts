@@ -16,6 +16,7 @@ export class CommandAgent {
   readonly commands: string[] = []
   readonly starts: string[] = []
   readonly denials: string[] = []
+  startError?: string
   fixture?: { id: string; args: Json; result: Json; denied?: { id: string; args: Json } }
   hold = false
   private held: (() => void)[] = []
@@ -53,6 +54,7 @@ export class CommandAgent {
   private answer(method: string, params: Json): Json {
     if (method === 'macro.start') {
       this.starts.push(params.run_id)
+      if (this.startError) return { error: this.startError }
       void this.carry(params.workspace_id, params.run_id, params.claim_token)
       return { result: { accepted: true, run_id: params.run_id } }
     }

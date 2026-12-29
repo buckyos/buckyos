@@ -153,6 +153,8 @@ docker run --rm local/exttool-test:latest-amd64 sh -ec \
 
 本地 ExtTool 构建在无法取得工具包时可能只带缓存，最后一条命令检查镜像里的实际内容。要生成 ARM64 镜像，把两处 `--arch amd64` 换成 `--arch aarch64`，镜像标签后缀也改为 `aarch64`。先确认 Buildx 支持 `linux/arm64`，并准备 ARM64 musl 工具链。日常调试用的 `./build_aios --local-test` 会改写已安装节点的 `etc/devenv.json`，只在要切换运行镜像时使用。
 
+如果本机已使用同一个镜像标签，重新构建该标签会让节点自动重建使用它的容器。要先独立验证，可给 `--image` 传一个未使用的本地名称。AI Workspace 报 `AGENT_MACRO_UNSUPPORTED` 时，用 `docker inspect --format '{{.Image}}' <容器名>` 对比运行中的镜像 ID。只更新宿主机的 OpenDAN 不会更新容器内的程序。节点以只读方式挂载 Tool 脚本和 SDK，镜像内的 `/opt/buckyos/libexec/buckyos-tool/runtime/deno` 指向镜像自带的 `/opt/buckyos/bin/opendan/deno`，用于校验宏命令。
+
 ## 4. 制作 Linux 安装包和组件归档
 
 ### DEB 和 RPM

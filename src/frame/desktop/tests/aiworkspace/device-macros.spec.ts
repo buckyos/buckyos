@@ -277,6 +277,29 @@ test('a member who may only read and run sees only the granted operation, confir
   await shot(page, 'result')
 })
 
+test('an older Agent rejecting macro.start shows one upgrade hint on the results card', async ({ page, api }) => {
+  const ws = await workspace(api, `older agent ${Date.now()}`)
+  await publish(api, ws)
+  agent.startError = 'the AI Workspace service calls sync.run and sync.get of an Agent, not macro.start'
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await card(page).getByTestId('aiws-wish-run').click()
+  await dialog(page).getByTestId('aiws-device-param').getByRole('combobox').selectOption('t1')
+  await dialog(page).getByTestId('aiws-device-confirm').click()
+  const hint = '当前 Agent 版本不支持宏。请更新 Agent 运行环境后重试。'
+  await expect(dialog(page).getByTestId('aiws-device-run-state')).toContainText(hint)
+  await expect(dialog(page)).not.toContainText('macro.start')
+  await dialog(page).getByTestId('aiws-device-run-done').click()
+  await card(page).getByTestId('aiws-wish-tab-results').click()
+  await expect(card(page).getByTestId('aiws-wish-record')).toContainText(hint)
+  await expect(card(page).getByTestId('aiws-wish-status')).toHaveText('上次运行失败')
+  await expect(card(page).getByText(hint, { exact: false })).toHaveCount(1)
+  await expect(card(page)).not.toContainText('macro.start')
+  await shot(page, 'older-agent')
+  await card(page).getByTestId('aiws-wish-tab-macro').click()
+  await expect(card(page).getByTestId('aiws-wish-status')).toContainText(hint)
+  expect(agent.commands).toHaveLength(0)
+})
+
 test('unknown operations and stale grant edits never start the Agent', async ({ api }) => {
   const ws = await workspace(api, `denied grants ${Date.now()}`)
   const { workspace_id } = ws

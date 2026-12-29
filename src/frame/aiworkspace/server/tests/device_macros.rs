@@ -41,7 +41,7 @@ struct Bot {
     srv: OnceLock<Srv>,
     devices: Mutex<Devices>,
     started: Mutex<Vec<String>>,
-    refuse_start: AtomicBool,
+    refuse_start: Mutex<Option<&'static str>>,
     hold: AtomicBool,
     held: Mutex<Vec<(String, String)>>,
     effects: AtomicUsize,
@@ -59,11 +59,16 @@ impl Bot {
     }
 }
 
-async fn krpc(State(bot): State<Arc<Bot>>, Path(_agent): Path<String>, axum::Json(req): axum::Json<Value>) -> axum::Json<Value> {
+async fn krpc(State(bot): State<Arc<Bot>>, Path(_agent): Path<String>, axum::Json(req): axum::Json<Value>) -> Result<axum::Json<Value>, axum::http::StatusCode> {
     let (seq, p) = (req["sys"][0].clone(), req["params"].clone());
     let answer = match req["method"].as_str().unwrap_or("") {
-        "macro.start" if bot.refuse_start.load(Ordering::SeqCst) => Err("the Agent is shutting down"),
         "macro.start" => {
+            if let Some(message) = *bot.refuse_start.lock().unwrap() {
+                if message.is_empty() {
+                    return Err(axum::http::StatusCode::BAD_GATEWAY);
+                }
+                return Ok(axum::Json(json!({ "error": message, "sys": [seq] })));
+            }
             let (run, claim) = (p["run_id"].as_str().unwrap().to_string(), p["claim_token"].as_str().unwrap().to_string());
             if bot.hold.load(Ordering::SeqCst) {
                 bot.held.lock().unwrap().push((run, claim));
@@ -75,10 +80,10 @@ async fn krpc(State(bot): State<Arc<Bot>>, Path(_agent): Path<String>, axum::Jso
         }
         _ => Err("unknown method"),
     };
-    axum::Json(match answer {
+    Ok(axum::Json(match answer {
         Ok(v) => json!({ "result": v, "sys": [seq] }),
         Err(e) => json!({ "error": e, "sys": [seq] }),
-    })
+    }))
 }
 
 async fn execute(bot: &Arc<Bot>, run: &str, claim: &str) {
@@ -109,7 +114,7 @@ async fn start() -> (Arc<Bot>, Arc<aiworkspace_server::AppState>) {
         srv: OnceLock::new(),
         devices: Mutex::new(Arc::new(healthy)),
         started: Mutex::default(),
-        refuse_start: AtomicBool::new(false),
+        refuse_start: Mutex::default(),
         hold: AtomicBool::new(false),
         held: Mutex::default(),
         effects: AtomicUsize::new(0),
@@ -244,6 +249,36 @@ async fn runs(srv: &Srv) -> usize {
         .as_array()
         .map(Vec::len)
         .unwrap_or(0)
+}
+
+#[test]
+fn dispatch_distinguishes_old_agents_from_refusals_and_transport_failures() {
+    run_test(|| async {
+        let (bot, _) = start().await;
+        let srv = bot.srv();
+        publish(srv, &["bob"]).await;
+        for (message, expected) in [
+            ("No permission:the AI Workspace service calls sync.run and sync.get of an Agent, not macro.start", "AGENT_MACRO_UNSUPPORTED"),
+            ("Unknown method: macro.start", "AGENT_MACRO_UNSUPPORTED"),
+            ("Unknown method: macro.startup", "AGENT_DISPATCH_REFUSED"),
+            ("No permission:macro.start refused for private-principal", "AGENT_DISPATCH_REFUSED"),
+            ("Unknown method: private-principal", "AGENT_DISPATCH_REFUSED"),
+            ("", "NOT_DISPATCHED"),
+        ] {
+            *bot.refuse_start.lock().unwrap() = Some(message);
+            let failed = run(srv, "tok-bob", "t1").await;
+            assert_eq!(failed["state"], "failed");
+            assert_eq!(failed["error"]["sub_code"], expected, "{failed}");
+            assert_eq!(failed["dispatch"]["status"], "failed");
+            assert_eq!(failed["steps"], json!([]));
+            assert!(!failed.to_string().contains("private-principal"));
+        }
+        assert_eq!(bot.effects(), 0);
+        assert!(bot.started.lock().unwrap().is_empty());
+        *bot.refuse_start.lock().unwrap() = None;
+        srv.done(&run(srv, "tok-bob", "t1").await);
+        assert_eq!(bot.effects(), 2);
+    });
 }
 
 #[test]

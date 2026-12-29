@@ -13,7 +13,9 @@ const TEXT: Record<string, string> = {
   DELEGATION_REQUIRED: 'aiworkspace.devicerun.error.delegationRequired',
   NEEDS_PERSON: 'aiworkspace.devicerun.error.needsPerson',
   AGENT_UNAVAILABLE: 'aiworkspace.devicerun.error.agentUnavailable',
-  NOT_DISPATCHED: 'aiworkspace.devicerun.error.agentUnavailable',
+  AGENT_MACRO_UNSUPPORTED: 'aiworkspace.devicerun.error.agentMacroUnsupported',
+  AGENT_DISPATCH_REFUSED: 'aiworkspace.devicerun.error.agentDispatchRefused',
+  NOT_DISPATCHED: 'aiworkspace.devicerun.error.notDispatched',
   CONFIRMATION_STALE: 'aiworkspace.devicerun.error.confirmationStale',
   RELEASE_REVOKED: 'aiworkspace.devicerun.error.releaseRevoked',
   REPUBLISHED: 'aiworkspace.devicerun.error.republished',
@@ -41,5 +43,10 @@ const TEXT: Record<string, string> = {
 
 export function commandCodeText(code: string | undefined, data?: Record<string, unknown> | null): string | undefined {
   if (!code || !Object.hasOwn(TEXT, code)) return undefined
-  return aiwsT(TEXT[code], { param: String(data?.param ?? ''), detail: String(data?.detail ?? '') }).trim()
+  const detail = String(data?.detail ?? '')
+  if (code === 'NOT_DISPATCHED' && (detail.trimEnd().endsWith('the AI Workspace service calls sync.run and sync.get of an Agent, not macro.start') ||
+    /\bunknown method:?\s+`?macro\.start`?\s*$/i.test(detail))) {
+    return aiwsT(TEXT.AGENT_MACRO_UNSUPPORTED)
+  }
+  return aiwsT(TEXT[code], { param: String(data?.param ?? ''), detail }).trim()
 }

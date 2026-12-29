@@ -670,12 +670,15 @@ RUN --mount=type=bind,source=buckyos-tool-check-dist,target=/opt/buckyos/libexec
 # caches of the paios/exttool seed image.
 RUN mkdir -p \
     /opt/buckyos/bin/opendan \
+    /opt/buckyos/libexec/buckyos-tool/runtime \
     /opt/buckyos/data \
     /opt/buckyos/logs \
     /opt/buckyos/storage \
     /opt/buckyos/tools/store \
     /opt/buckyos/tools/bin \
-    /mnt/buckyos/pkg
+    /mnt/buckyos/pkg && \
+    ln -s /opt/buckyos/bin/opendan/deno /opt/buckyos/libexec/buckyos-tool/runtime/deno && \
+    /opt/buckyos/libexec/buckyos-tool/runtime/deno --version
 
 COPY --chmod=755 opendan /opt/buckyos/bin/opendan/
 COPY web /opt/buckyos/bin/opendan/web
