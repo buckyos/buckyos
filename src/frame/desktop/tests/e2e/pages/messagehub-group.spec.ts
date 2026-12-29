@@ -112,6 +112,51 @@ test('the group header opens the member picker next to search and sends invitati
   await expect(page.getByTestId('action-message').last()).toHaveText('You invited Dave Li')
 })
 
+test('a remote admin can invite directly without seeing local-only group actions', async ({ page }) => {
+  await openHub(page, TEAM)
+  await page.evaluate(async ({ context, group, did }) => {
+    const store = window.__messageHubMock
+    const original = store.group.bind(store)
+    store.group = (...args) => {
+      const info = original(...args)
+      return info?.did === group ? { ...info, hosted: false, sessions: [] } : info
+    }
+    await store.removeGroupMember(context, group, did)
+  }, { context: OWN, group: TEAM, did: DAVE })
+  await page.getByRole('button', { name: 'Entity details: Product Team' }).last().click()
+  const panel = page.getByTestId('group-panel')
+  await expect(panel.locator('li', { hasText: 'You' })).toContainText('Admin')
+  await expect(panel.getByRole('button', { name: 'Create invite link' })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Leave group' })).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Invite', exact: true }).click()
+  const picker = page.getByRole('dialog', { name: 'Invite to Product Team' })
+  await picker.getByRole('button', { name: 'Dave Li', exact: true }).click()
+  await picker.getByRole('button', { name: 'Invite', exact: true }).click()
+  await expect(panel.locator('li', { hasText: 'Dave Li' })).toContainText('Invited')
+  await expect(panel.getByRole('button', { name: 'Cancel invitation: Dave Li' })).toHaveCount(0)
+})
+
+test('a group that denies its admin invitation access explains the missing permission', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
+  await openHub(page, TEAM)
+  await page.evaluate(() => {
+    window.__messageHubMock.groupForInvite = async () => { throw Error('capability-denied') }
+  })
+  await page.getByRole('button', { name: '邀请群成员' }).click()
+  await expect(page.getByRole('dialog', { name: '邀请群成员' }).getByRole('alert')).toHaveText('你在本群没有执行此操作的权限。')
+  await expect(page.getByTestId('people-picker')).toHaveCount(0)
+})
+
+test('an unreachable group host does not report a missing admin role', async ({ page }) => {
+  await openHub(page, TEAM)
+  await page.evaluate(() => {
+    window.__messageHubMock.groupForInvite = async () => { throw Error('remote-group-unavailable') }
+  })
+  await page.getByRole('button', { name: 'Invite group members' }).click()
+  await expect(page.getByRole('dialog', { name: 'Invite group members' }).getByRole('alert')).toContainText('cannot be reached')
+  await expect(page.getByTestId('people-picker')).toHaveCount(0)
+})
+
 test('the invite shortcut is absent in direct chats and explains missing permissions in a group', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
   await openHub(page, BOB)

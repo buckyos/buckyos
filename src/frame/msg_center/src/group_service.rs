@@ -46,6 +46,9 @@ fn without_passphrase(p: &Value) -> Value {
 fn encoded<T: serde::Serialize>(v: T) -> Result<Value> {
     serde_json::to_value(v).map_err(db_error)
 }
+pub(crate) fn group_access_result(result: Result<()>) -> Value {
+    json!({"allowed":result.is_ok(),"reason":result.err().map(|e|e.to_string())})
+}
 fn expected(v: &Value, current: &str) -> Result<()> {
     if field::<String>(v, "expected_revision")? != current {
         return Err(kRPC::RPCErrors::ReasonError(format!(
@@ -509,6 +512,7 @@ impl MessageCenter {
                 method,
                 "group.accept_invitation"
                     | "group.request_join"
+                    | "group.invite_member"
                     | "group.get_doc"
                     | "group.list_members"
                     | "group.list_session_members"
@@ -522,6 +526,10 @@ impl MessageCenter {
                 }
                 "group.request_join" => {
                     self.request_remote_group_join(&group, &actor, &p, &ctx)
+                        .await
+                }
+                "group.invite_member" => {
+                    self.invite_remote_group_member(&group, &actor, &p, &ctx)
                         .await
                 }
                 "group.get_doc" => self.remote_group_doc(&actor.did, &group).await,
@@ -608,9 +616,16 @@ impl MessageCenter {
                     .await
             }
             "group.check_access" => {
-                let g = self.groups.load(&group).await?.ok_or_else(missing)?;
                 let s: Option<String> = optional(&p, "session_id")?;
                 let action: String = field(&p, "action")?;
+                let Some(g) = self.groups.load(&group).await? else {
+                    if !actor.remote && s.is_none() && action == "group.invite_member" {
+                        let route = self.remote_invite_route(&group, &actor, &p, &ctx).await?;
+                        let path = format!("{}/invitations/access", route.base_path());
+                        return route.fetch(self, &path, &[]).await;
+                    }
+                    return Err(missing());
+                };
                 let result = if matches!(action.as_str(), "session.read" | "session.post") {
                     match g.require_session(&actor, s.as_deref(), action == "session.read") {
                         Err(e) => Err(e),
@@ -650,9 +665,7 @@ impl MessageCenter {
                 } else {
                     g.require_cap(&actor, &action, s.as_deref())
                 };
-                return Ok(
-                    json!({"allowed":result.is_ok(),"reason":result.err().map(|e|e.to_string())}),
-                );
+                return Ok(group_access_result(result));
             }
             "group.list_members" => return self.group_members(&actor, &group).await,
             "group.list_events" => {
@@ -1645,7 +1658,14 @@ impl MessageCenter {
         data: Value,
     ) -> Result<()> {
         let group = tx.state.group_did.clone();
-        let mut msg = Self::group_notice(tx, &group, d, action, json!({"by":a.did,"data":data}))?;
+        let mut msg = Self::group_notice(
+            &group,
+            Some(tx.state.group_seq),
+            &group,
+            d,
+            action,
+            json!({"by":a.did,"data":data}),
+        )?;
         msg.to_session = Some(session_key(&group, None)?);
         self.deliver_group_notice(tx, &msg, d).await
     }
@@ -1659,24 +1679,32 @@ impl MessageCenter {
         action: &str,
         data: Value,
     ) -> Result<()> {
-        let msg = Self::group_notice(tx, &a.did, d, action, json!({"data":data}))?;
+        let msg = Self::group_notice(
+            &tx.state.group_did,
+            Some(tx.state.group_seq),
+            &a.did,
+            d,
+            action,
+            json!({"data":data}),
+        )?;
         self.deliver_group_notice(tx, &msg, d).await
     }
-    fn group_notice(
-        tx: &GroupTransaction<'_>,
+    pub(crate) fn group_notice(
+        group: &DID,
+        nonce: Option<u64>,
         from: &DID,
         d: &DID,
         action: &str,
         mut data: Value,
     ) -> Result<MsgObject> {
-        data["group_did"] = json!(tx.state.group_did);
+        data["group_did"] = json!(group);
         data["action"] = json!(action);
         Ok(MsgObject {
             from: from.clone(),
             to: vec![d.clone()],
             kind: MsgObjKind::Operation,
             created_at_ms: Self::now_ms(),
-            nonce: Some(tx.state.group_seq),
+            nonce,
             content: MsgContent {
                 format: Some(MsgContentFormat::TextPlain),
                 content: action.into(),
@@ -1823,6 +1851,12 @@ impl MessageCenter {
                 .await?;
         }
         let state = tx.state.members[&d.to_string()].state;
+        let mut result =
+            json!({"invite_id":id,"member_did":d,"expires_at_ms":expires,"state":state});
+        if a.remote && !self.is_hosted_identity(&a.did) && !self.is_hosted_identity(&d) {
+            result["relay_profile"] = tx.state.config()?.profile;
+            return Ok(result);
+        }
         if consent != MemberConsent::Drop {
             let mut data = json!({
                 "invite_id":id,"role":role,"expires_at_ms":expires,"state":state,
@@ -1834,7 +1868,7 @@ impl MessageCenter {
             self.notify_invitee(tx, a, &recipient, "invite", data)
                 .await?;
         }
-        Ok(json!({"invite_id":id,"member_did":d,"expires_at_ms":expires,"state":state}))
+        Ok(result)
     }
     /// Accept the member's pending invitation. The group side has already
     /// agreed when the inviter can approve members; otherwise the acceptance

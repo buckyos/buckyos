@@ -579,6 +579,36 @@ async fn a_remote_member_first_syncs_the_configured_earlier_messages() {
     assert!(!seen.contains(&older));
 }
 
+async fn assert_invitation_notice(
+    center: &MessageCenter,
+    recipient: &DID,
+    inviter: &DID,
+    invitation: &Value,
+) {
+    let notice_mailbox = MailboxAddress::new(
+        recipient.clone(),
+        Some(format!("dm:{}", inviter.to_string())),
+    )
+    .unwrap();
+    let mut notices = vec![];
+    for kind in [MailboxKind::Inbox, MailboxKind::RequestBox] {
+        notices.extend(
+            center
+                .msg_box_db
+                .list_records(&notice_mailbox, &kind, None, false)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(notices.len(), 1);
+    let notice = center.load_message(&notices[0].msg_id).await.unwrap();
+    assert_eq!(&notice.from, inviter);
+    let notice = serde_json::to_value(notice.content.machine.unwrap().data).unwrap();
+    assert_eq!(notice["action"], "invite");
+    assert_eq!(notice["group_did"], json!(group()));
+    assert_eq!(notice["data"]["invite_id"], invitation["invite_id"]);
+}
+
 #[tokio::test]
 async fn cross_zone_invitation_delivers_joins_syncs_sends_and_survives_restart() {
     let mut zones = two_zones().await;
@@ -586,23 +616,7 @@ async fn cross_zone_invitation_delivers_joins_syncs_sends_and_survives_restart()
     let history = host_message(&zones.host, "before invitation", 1).await;
     let invitation = invite(&zones, &alice(), &bob()).await;
     pump_one(&zones.host).await;
-    let notice_mailbox =
-        MailboxAddress::new(bob(), Some(format!("dm:{}", alice().to_string()))).unwrap();
-    let mut notices = vec![];
-    for kind in [MailboxKind::Inbox, MailboxKind::RequestBox] {
-        notices.extend(
-            zones
-                .local
-                .msg_box_db
-                .list_records(&notice_mailbox, &kind, None, false)
-                .await
-                .unwrap(),
-        );
-    }
-    assert!(!notices.is_empty());
-    let notice = zones.local.load_message(&notices[0].msg_id).await.unwrap();
-    let notice = serde_json::to_value(notice.content.machine.unwrap().data).unwrap();
-    assert_eq!(notice["data"]["invite_id"], invitation["invite_id"]);
+    assert_invitation_notice(&zones.local, &bob(), &alice(), &invitation).await;
     let prior_seq = zones
         .host
         .groups
@@ -864,6 +878,138 @@ async fn cross_zone_invites_enforce_identity_lifetime_and_admin_approval() {
     assert_eq!(
         accept(&zones.local, &bob(), &pending).await.unwrap()["state"],
         "active"
+    );
+}
+
+#[tokio::test]
+async fn cross_zone_admin_invites_members_in_either_zone_until_demoted() {
+    let zones = two_zones().await;
+    create(&zones).await;
+    join_for_push(&zones, &bob()).await;
+    let can_invite = || async {
+        let access = rpc(
+            &zones.local,
+            &bob(),
+            "group.check_access",
+            json!({"action":"group.invite_member"}),
+        )
+        .await
+        .unwrap();
+        access["allowed"].as_bool().unwrap()
+    };
+    assert!(!can_invite().await);
+    rpc(
+        &zones.host,
+        &alice(),
+        "group.update_member_role",
+        json!({"member_did":bob(),"role":"admin"}),
+    )
+    .await
+    .unwrap();
+    assert!(can_invite().await);
+    assert!(matches!(
+        rpc(&zones.local, &bob(), "group.invite_member", json!({"member_did":carol(),"role":"admin"})).await,
+        Err(RPCErrors::NoPermission(reason)) if reason == "role-not-allowed"
+    ));
+
+    for (recipient, center) in [(helper(), &zones.host), (carol(), &zones.local)] {
+        let params = json!({"member_did":recipient,"idempotency_key":recipient.to_string()});
+        let invitation = rpc(&zones.local, &bob(), "group.invite_member", params.clone())
+            .await
+            .unwrap();
+        assert_eq!(invitation["state"], "invited");
+        assert!(invitation.get("relay_profile").is_none());
+        let seq = host_seq(&zones).await;
+        assert_eq!(
+            rpc(&zones.local, &bob(), "group.invite_member", params)
+                .await
+                .unwrap(),
+            invitation
+        );
+        assert_eq!(host_seq(&zones).await, seq);
+        if recipient == carol() {
+            pump_one(&zones.local).await;
+            let dm =
+                MailboxAddress::new(bob(), Some(format!("dm:{}", carol().to_string()))).unwrap();
+            assert!(zones
+                .local
+                .msg_box_db
+                .list_records(&dm, &MailboxKind::Sent, None, false)
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(zones
+                .local
+                .msg_box_db
+                .take_next_delivery(&hub(), u64::MAX / 2, false)
+                .await
+                .unwrap()
+                .is_none());
+        }
+        assert_invitation_notice(center, &recipient, &bob(), &invitation).await;
+        let listed = list(center, &recipient).await;
+        let member = &listed["invitations"][0]["member"];
+        assert_eq!(member["invited_by"], json!(bob()));
+        assert_eq!(member["invitation_id"], invitation["invite_id"]);
+        let accepted = accept(center, &recipient, &invitation).await.unwrap();
+        assert_eq!(accepted["state"], "active");
+    }
+
+    rpc(
+        &zones.host,
+        &alice(),
+        "group.update_member_role",
+        json!({"member_did":bob(),"role":"member"}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        rpc(&zones.local, &bob(), "group.invite_member", json!({"member_did":dora()})).await,
+        Err(RPCErrors::NoPermission(reason)) if reason == "capability-denied"
+    ));
+    assert!(!can_invite().await);
+    assert_eq!(host_member_state(&zones, &dora()).await, None);
+}
+
+#[tokio::test]
+async fn a_custom_invite_grant_reaches_a_third_zone_as_the_inviter() {
+    let mut zones = two_zones().await;
+    let (third, _) = add_third_zone(&mut zones).await;
+    let created = create(&zones).await;
+    join_for_push(&zones, &bob()).await;
+    rpc(
+        &zones.host,
+        &alice(),
+        "group.apply_config",
+        json!({
+            "expected_revision":created["revision"],"idempotency_key":"member-invites",
+            "patch":{"roles":{"member":["session.post","session.read","group.invite_member"]}}
+        }),
+    )
+    .await
+    .unwrap();
+    let access = rpc(
+        &zones.local,
+        &bob(),
+        "group.check_access",
+        json!({"action":"group.invite_member"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(access["allowed"], true);
+    let invite = rpc(
+        &zones.local,
+        &bob(),
+        "group.invite_member",
+        json!({"member_did":dora()}),
+    )
+    .await
+    .unwrap();
+    pump_one(&zones.local).await;
+    assert_invitation_notice(&third, &dora(), &bob(), &invite).await;
+    assert_eq!(
+        accept(&third, &dora(), &invite).await.unwrap()["state"],
+        "pending_admin_approval"
     );
 }
 
@@ -1564,38 +1710,51 @@ async fn invalid_push_entries_leave_the_cursor_untouched_and_old_epoch_replays_a
     assert_no_pull(&zones.faults);
 }
 
-#[tokio::test]
-async fn a_slow_target_does_not_hold_acceptance_another_groups_push_or_read_progress() {
-    let mut zones = two_zones().await;
-    let dir = tempdir().unwrap();
+async fn add_third_zone(zones: &mut TwoZones) -> (MessageCenter, Arc<Faults>) {
     let path = format!(
         "sqlite://{}?mode=rwc",
-        dir.path().join("zone-c.db").display()
+        zones._dirs.0.path().join("zone-c.db").display()
     );
     let db = MsgBoxDbMgr::open_default_sqlite(&path).await.unwrap();
-    let slow = MessageCenter::open_with_db(db).await.unwrap();
-    slow.cyfs_dispatch.write().unwrap().target_zone = Some(ZONE_C.host.into());
-    slow.register_local_recipients(vec![dora()]);
-    slow.directory.set(zones.directory.clone());
-    sign_as(&slow, &ZONE_C, zone_documents());
-    let slow_faults = Arc::new(Faults::default());
-    let (slow_url, server) = serve_zone(slow.clone(), &ZONE_C, slow_faults.clone()).await;
+    let third = MessageCenter::open_with_db(db).await.unwrap();
+    third.cyfs_dispatch.write().unwrap().target_zone = Some(ZONE_C.host.into());
+    third.register_local_recipients(vec![dora()]);
+    third.directory.set(zones.directory.clone());
+    sign_as(&third, &ZONE_C, zone_documents());
+    let third_faults = Arc::new(Faults::default());
+    let (third_url, server) = serve_zone(third.clone(), &ZONE_C, third_faults.clone()).await;
     zones.servers.push(server);
+    connect(
+        &zones.local,
+        &ZONE_B,
+        &zone_documents(),
+        HashMap::from([
+            (ZONE_A.host.into(), zones.host_url.clone()),
+            (ZONE_C.host.into(), third_url.clone()),
+        ]),
+    );
     connect(
         &zones.host,
         &ZONE_A,
         &zone_documents(),
         HashMap::from([
             (ZONE_B.host.into(), zones.local_url.clone()),
-            (ZONE_C.host.into(), slow_url),
+            (ZONE_C.host.into(), third_url),
         ]),
     );
     connect(
-        &slow,
+        &third,
         &ZONE_C,
         &zone_documents(),
         HashMap::from([(ZONE_A.host.into(), zones.host_url.clone())]),
     );
+    (third, third_faults)
+}
+
+#[tokio::test]
+async fn a_slow_target_does_not_hold_acceptance_another_groups_push_or_read_progress() {
+    let mut zones = two_zones().await;
+    let (slow, slow_faults) = add_third_zone(&mut zones).await;
     create(&zones).await;
     let invitation = invite(&zones, &alice(), &dora()).await;
     assert_eq!(

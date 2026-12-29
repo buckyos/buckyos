@@ -469,16 +469,14 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
   const openGroupInvite = async () => {
     if (!selectedGroupId || !selectedEntity || invitingGroup === selectedGroupId) return
     const title = t('messagehub.group.inviteMembers')
-    const denied = t('messagehub.group.inviteDenied')
-    if (!canManage) return reportFailure(title, denied)
+    const denied = () => reportFailure(title, t(store.group(context, selectedGroupId)?.myRole === 'member'
+      ? 'messagehub.group.inviteDenied' : 'messagehub.groupError.capability-denied'))
+    if (!canManage) return denied()
     const epoch = contextEpoch.current, trigger = document.activeElement
     setInvitingGroup(selectedGroupId)
     try {
-      await store.ensureGroup(context, selectedGroupId)
+      const group = await store.groupForInvite(context, selectedGroupId)
       if (epoch !== contextEpoch.current) return
-      const group = store.group(context, selectedGroupId)
-      if (!group) return reportFailure(title, t('messagehub.sessionMenu.failed'))
-      if (!group.can.invite) return reportFailure(title, denied)
       const exclude = (group.members ?? []).filter(inviteBlocked).map(member => ({ did: member.did, reason: t(`messagehub.group.state.${member.state}`) }))
       const result = await dialogs.pickPeople({
         title: t('messagehub.group.inviteTitle', undefined, { name: group.name || selectedEntity.name }),
@@ -490,14 +488,16 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
       if (result.action === 'selected') {
         const failures = await store.inviteGroupMembers(context, group.did, result.people.map(person => person.did))
         if (epoch !== contextEpoch.current) return
-        if (failures.length === result.people.length && failures.every(item => groupErrorCode(item.reason) === 'capability-denied')) return reportFailure(title, denied)
+        if (failures.length === result.people.length && failures.every(item => groupErrorCode(item.reason) === 'capability-denied')) return denied()
         if (failures.length) await dialog.open({ title: t('messagehub.group.inviteFailed'), size: 'sm', dismissible: false, renderBody: controls => <InviteFailures failures={failures} nameOf={nameOf} onClose={() => controls.close()} /> })
       }
       requestAnimationFrame(() => {
         if (trigger instanceof HTMLElement && trigger.isConnected && document.activeElement === document.body) trigger.focus()
       })
     } catch (error) {
-      if (epoch === contextEpoch.current) reportFailure(title, groupErrorCode(error) === 'capability-denied' ? denied : groupFailureText(t, error))
+      if (epoch !== contextEpoch.current) return
+      if (groupErrorCode(error) === 'capability-denied') return denied()
+      reportFailure(title, groupFailureText(t, error))
     } finally {
       setInvitingGroup(current => current === selectedGroupId ? null : current)
     }

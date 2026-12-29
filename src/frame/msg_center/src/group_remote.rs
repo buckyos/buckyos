@@ -59,6 +59,23 @@ struct ReceivedInvitation {
 const MAX_RECEIVED_INVITATIONS: usize = 256;
 const MAX_INVITATION_PROFILE_BYTES: usize = 16 * 1024;
 
+#[derive(Deserialize, Serialize)]
+pub(crate) struct RemoteInvite {
+    member_did: DID,
+    role: Option<GroupRole>,
+    expires_at_ms: Option<u64>,
+    idempotency_key: Option<String>,
+}
+
+impl RemoteInvite {
+    pub(crate) fn params(&self) -> Result<Value> {
+        if self.member_did.method == "msgtunnel" {
+            return Err(denied("shadow-endpoint-local-only"));
+        }
+        serde_json::to_value(self).map_err(invalid)
+    }
+}
+
 /// Host answers that end an accept or a request for good: the binding forgets it.
 fn is_final_join_answer(error: &kRPC::RPCErrors) -> bool {
     matches!(error, kRPC::RPCErrors::NoPermission(reason) if matches!(reason.as_str(),
@@ -364,7 +381,7 @@ impl MessageCenter {
 
     /// Joining a group hosted elsewhere is for this Zone's own signed-in people (and their
     /// Agents): no External or restricted session, no remote caller, no tunnel attestation.
-    async fn check_remote_join_caller(
+    async fn check_remote_group_caller(
         &self,
         actor: &GroupActor,
         p: &Value,
@@ -385,6 +402,90 @@ impl MessageCenter {
         Ok(())
     }
 
+    pub(crate) async fn remote_invite_route(
+        &self,
+        group: &DID,
+        actor: &GroupActor,
+        p: &Value,
+        ctx: &RPCContext,
+    ) -> Result<JoinedGroupRoute> {
+        self.check_remote_group_caller(actor, p, ctx).await?;
+        self.joined_group_route(&actor.did, group)
+            .await?
+            .ok_or_else(missing)
+    }
+
+    pub(crate) async fn invite_remote_group_member(
+        &self,
+        group: &DID,
+        actor: &GroupActor,
+        p: &Value,
+        ctx: &RPCContext,
+    ) -> Result<Value> {
+        let route = self.remote_invite_route(group, actor, p, ctx).await?;
+        let mut request: RemoteInvite = serde_json::from_value(p.clone()).map_err(invalid)?;
+        request.idempotency_key.get_or_insert_with(revision);
+        let params = request.params()?;
+        let member = &request.member_did;
+        let owner = self.require_agent_owner_member(member, group, None).await?;
+        let mut result = route
+            .put(self, &format!("{}/invitations", route.base_path()), &params)
+            .await?;
+        let relay_profile = result
+            .as_object_mut()
+            .ok_or_else(|| invalid("invalid-group-response"))?
+            .remove("relay_profile");
+        let invite_id = result["invite_id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .ok_or_else(|| invalid("invalid-group-response"))?;
+        if result["member_did"] != json!(member)
+            || !result["expires_at_ms"].is_u64()
+            || !matches!(
+                result["state"].as_str(),
+                Some("invited" | "active" | "pending_admin_approval")
+            )
+        {
+            return Err(invalid("invalid-group-response"));
+        }
+        if let Some(profile) = relay_profile {
+            if result["state"] != "invited" {
+                return Err(invalid("invalid-group-response"));
+            }
+            let recipient = owner
+                .as_ref()
+                .filter(|did| **did != actor.did)
+                .unwrap_or(member);
+            let mut data = json!({
+                "invite_id":invite_id,"role":request.role.unwrap_or(GroupRole::Member),
+                "expires_at_ms":result["expires_at_ms"],"state":"invited",
+            });
+            if profile.is_object() && profile.to_string().len() <= MAX_INVITATION_PROFILE_BYTES {
+                data["profile"] = profile;
+            }
+            if recipient != member {
+                data["member_did"] = json!(member);
+            }
+            let msg = Self::group_notice(
+                group,
+                None,
+                &actor.did,
+                recipient,
+                "invite",
+                json!({"data":data}),
+            )?;
+            let key = format!("group-invite:{}:{invite_id}", group.to_string());
+            let sent = self.post_send_inner(msg, Some(key), None, false).await?;
+            if !sent.ok {
+                return Err(denied(
+                    sent.reason
+                        .unwrap_or_else(|| "invite-delivery-failed".into()),
+                ));
+            }
+        }
+        Ok(result)
+    }
+
     pub(crate) async fn accept_remote_group_invitation(
         &self,
         group: &DID,
@@ -392,7 +493,7 @@ impl MessageCenter {
         p: &Value,
         ctx: &RPCContext,
     ) -> Result<Value> {
-        self.check_remote_join_caller(actor, p, ctx).await?;
+        self.check_remote_group_caller(actor, p, ctx).await?;
         let invitation = p["invitation_id"]
             .as_str()
             .filter(|id| !id.trim().is_empty())
@@ -467,7 +568,7 @@ impl MessageCenter {
         p: &Value,
         ctx: &RPCContext,
     ) -> Result<Value> {
-        self.check_remote_join_caller(actor, p, ctx).await?;
+        self.check_remote_group_caller(actor, p, ctx).await?;
         let invite = match p.get("invite").filter(|v| !v.is_null()) {
             Some(value) => Some(
                 value

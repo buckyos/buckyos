@@ -1652,15 +1652,19 @@ export class MessageHubApiStore implements MessageHubStore {
       return
     }
     this.invalidatePostAccess(data, groupDid)
+    const allowed = (action: string) => checkGroupAccess(groupDid, action).then(result => result.allowed === true, () => false)
     if (summary && !summary.hosted) {
-      // The host answers through this Zone's joined binding; management stays on the host.
-      const membership = await listGroupMembers(groupDid).catch(() => null)
-      data.groupInfo.set(groupDid, { status: 'ready', value: { did: groupDid, name: summary.name, description: summary.description, ownerDid: summary.ownerDid, hostDid: summary.hostDid, hosted: false, lifecycle: summary.lifecycle, revision: '', members: membership ? membership.items.map(groupMemberInfo) : null, sessions: [], can: noGroupCapabilities, messageRules: {}, unverifiedMessages: summary.unverified ?? [] } })
+      const [membership, invite] = await Promise.all([
+        listGroupMembers(groupDid).catch(() => null),
+        allowed('group.invite_member'),
+      ])
+      const members = membership?.items.map(groupMemberInfo) ?? null
+      const myRole = members?.find(member => member.did === this.selfDid && member.state === 'active')?.role
+      data.groupInfo.set(groupDid, { status: 'ready', value: { did: groupDid, name: summary.name, description: summary.description, ownerDid: summary.ownerDid, hostDid: summary.hostDid, hosted: false, lifecycle: summary.lifecycle, revision: '', myRole, members, sessions: [], can: { ...noGroupCapabilities, invite }, messageRules: {}, unverifiedMessages: summary.unverified ?? [] } })
       this.refreshLoadedSessionMembers(context, groupDid)
       this.bump(data)
       return
     }
-    const allowed = (action: string) => checkGroupAccess(groupDid, action).then(result => result.allowed === true, () => false)
     const capabilityActions: Array<[keyof GroupCapabilities, string]> = [['invite', 'group.invite_member'], ['remove', 'group.remove_member'], ['createSession', 'session.create'], ['approve', 'group.approve_member'], ['updateRole', 'group.update_role'], ['moderate', 'group.moderate'], ['updateConfig', 'group.update_config'], ['manageSession', 'session.manage'], ['inviteGuest', 'session.invite_guest'], ['updateSharedState', 'session.update_shared_state'], ['redactAny', 'message.redact_any'], ['mentionAll', 'session.mention_all']]
     try {
       const [envelope, config, membership, sessions, ...granted] = await Promise.all([
@@ -1777,6 +1781,24 @@ export class MessageHubApiStore implements MessageHubStore {
     if (data.groups[groupDid]) data.groups[groupDid] = { ...data.groups[groupDid], name, description }
     this.bump(data)
     await this.reloadGroups(context).catch(() => undefined)
+  }
+
+  async groupForInvite(context: MessageHubContext, groupDid: string) {
+    this.requireOwn(context)
+    await this.ensureGroup(context, groupDid)
+    const data = this.owner(context.ownerDid)
+    const entry = data.groupInfo.get(groupDid)
+    if (!entry?.value) throw new Error('unavailable')
+    if (entry.value.lifecycle === 'deleted') throw new Error('not-found')
+    let result
+    try { result = await checkGroupAccess(groupDid, 'group.invite_member') } catch (error) { throw groupFailure(error) }
+    if (typeof result?.allowed !== 'boolean') throw new Error('unavailable')
+    if (data.groupInfo.get(groupDid) === entry && entry.value.can.invite !== result.allowed) {
+      entry.value = { ...entry.value, can: { ...entry.value.can, invite: result.allowed } }
+      this.bump(data)
+    }
+    if (!result.allowed) throw groupFailure(result.reason || 'capability-denied')
+    return this.groupInfoOf(context, groupDid)
   }
 
   async inviteGroupMembers(context: MessageHubContext, groupDid: string, memberDids: string[]) {

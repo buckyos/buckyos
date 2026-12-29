@@ -1127,7 +1127,7 @@ Reader 的三种实现：
 
 依据 `design/message_hub/Self-Host-Groupv2.md`、`src/frame/msg_center/doc/group-v2-backend.md` 与 2026-10-01 的「取消成员 proof」契约（`notepads/done/messagehub-group-v2-todo.md` §2.2）。
 纯规则在 `groupModel.ts`（邀请链接、成员排序）、`components/conversation/model/groupNotice.ts`（通知解析、错误码、编辑窗口）和 `components/conversation/history/relations.ts`（消息关系折叠）；
-store 接口为 `group / groupStatus / ensureGroup / groupSession / createGroup / updateGroupProfile / inviteGroupMembers / removeGroupMember / approveGroupMember / rejectGroupMember / updateGroupMemberRole / moderateGroupMember / transferGroupOwner / cancelGroupOwnerTransfer / acceptGroupOwnerTransfer / createGroupInviteLink / revokeGroupInviteLink / requestGroupJoin / leaveGroup / deleteGroup / groupInvitation / acceptGroupInvitation / manageGroupSession / groupSessionMembers / ensureGroupSessionMembers / addGroupSessionMembers / removeGroupSessionMember / leaveGroupSession / inviteGroupSessionGuest / acceptGroupSessionInvitation / readReceipt`。
+store 接口为 `group / groupStatus / ensureGroup / groupSession / createGroup / updateGroupProfile / groupForInvite / inviteGroupMembers / removeGroupMember / approveGroupMember / rejectGroupMember / updateGroupMemberRole / moderateGroupMember / transferGroupOwner / cancelGroupOwnerTransfer / acceptGroupOwnerTransfer / createGroupInviteLink / revokeGroupInviteLink / requestGroupJoin / leaveGroup / deleteGroup / groupInvitation / acceptGroupInvitation / manageGroupSession / groupSessionMembers / ensureGroupSessionMembers / addGroupSessionMembers / removeGroupSessionMember / leaveGroupSession / inviteGroupSessionGuest / acceptGroupSessionInvitation / readReceipt`。
 
 **信任与同意**：入群不需要成员签名的 proof，只看群一方（Owner / Admin 的邀请、邀请链接、`join_policy`）和成员一方（本人在卡片上接受；好友邀请由 msg-center 自动接受；Agent 只自动接受其 owner 的邀请，其他人的邀请由 owner 代为接受）是否同意。Agent 只能加入 owner 也在的群：host 以 `agent_owner_not_member` 拒绝时，建群、邀请失败列表、邀请卡片和群面板都显示 `messagehub.groupError.agent-owner-not-member`（`groupFailureText`）；选人器的候选不带 Agent 的 owner，不预先置灰。owner 退群或被移除时其 Agent 一起离开，时间线显示 `entity.member_left_with_owner`。请求认证只用登录 token。
 
@@ -1137,7 +1137,7 @@ store 接口为 `group / groupStatus / ensureGroup / groupSession / createGroup 
 - **默认会话**：群实体固定选择 id 为群 DID 的会话，缺失时不自动创建；在群实体上「新建会话」调用 `group.create_session`（具名 Group Session，成员默认继承）。
 - **发言能力**：托管群按会话调用 `group.check_access(session.post)` 并缓存，从未得到结果时只读（`permission_pending`）；远端托管群由 host 在提交时判定；不在群目录或已解散为 `group_not_member`，已归档为 `group_archived`，规则不允许为 `group_post_denied`。打开群面板、群操作后，以及摘要刷新发现该群会话有新投影（host 对群投影发常规 `box_changed`，含移出成员时投影给本人的事件）时失效重查；重查期间沿用上次结果，输入框不切换成只读，重查遇到网络错误也保留上次结果。
 - **本人消息**：host 不再把本人的群消息投影到本人 INBOX（只有 SENT 记录），时间线直接显示 `msg.list_session` 的结果，没有去重兜底。
-- **群资料 `GroupInfo`**：`group.get_doc` + `group.get_config`（`revision`、`profile`、默认 Session 规则：`receipts`、编辑 / 撤回窗口）+ `group.list_members`（不可见时 `members = null`；含 `invited_by`，结果另带 `pending_owner_transfer`，仅成员可见）+ `group.list_sessions`（`GroupSessionInfo`：共享标题 / 说明 / 公告及其 revision、`lifecycle`、记录 `revision`、`has_guests`、`receipts`）+ `group.check_access`（`GroupCapabilities`：`group.invite_member` / `group.remove_member` / `group.approve_member` / `group.update_role` / `group.moderate` / `group.update_config` / `session.create` / `session.manage` / `session.invite_guest` / `session.update_shared_state` / `message.redact_any` / `session.mention_all`；`transferOwner` 为 `doc.controller === 本人`）。远端托管群经本 Zone 的 joined 绑定读取 host 的成员列表（`group.list_members` 由成员 Zone 转发到 host 的 `GET <group_did>/members`），群面板只读列出成员并提示「由托管方管理」，不取能力、不显示管理操作；列表不可见或取不到时只显示提示。群的 Action Log 事件（`buckyos.action_log`：成员加入 / 退出 / 移出、角色、规则、Session 变化）出现在摘要的最新记录或当前会话新读到的尾部时，已加载的群资料重新加载（同一群合并为一次，加载中再来的请求在其后补一次），Session 参与者随之刷新，@ 候选因此跟上新成员。
+- **群资料 `GroupInfo`**：`group.get_doc` + `group.get_config`（`revision`、`profile`、默认 Session 规则：`receipts`、编辑 / 撤回窗口）+ `group.list_members`（不可见时 `members = null`；含 `invited_by`，结果另带 `pending_owner_transfer`，仅成员可见）+ `group.list_sessions`（`GroupSessionInfo`：共享标题 / 说明 / 公告及其 revision、`lifecycle`、记录 `revision`、`has_guests`、`receipts`）+ `group.check_access`（`GroupCapabilities`：`group.invite_member` / `group.remove_member` / `group.approve_member` / `group.update_role` / `group.moderate` / `group.update_config` / `session.create` / `session.manage` / `session.invite_guest` / `session.update_shared_state` / `message.redact_any` / `session.mention_all`；`transferOwner` 为 `doc.controller === 本人`）。远端托管群经本 Zone 的 joined 绑定，并行读取 host 的成员列表（`group.list_members`）和邀请权限（`group.check_access` 的 `action` 为 `group.invite_member`）。`myRole` 来自本人处于 `active` 的成员记录，`can.invite` 只取宿主返回的 `allowed === true`。成员列表不可见时仍按宿主授权决定能否发起邀请。远端群面板只开放直接邀请，创建邀请链接、撤销邀请、退出群等操作仍限本地托管群。群的 Action Log 事件（`buckyos.action_log`：成员加入 / 退出 / 移出、角色、规则、Session 变化）出现在摘要的最新记录或当前会话新读到的尾部时，已加载的群资料重新加载（同一群合并为一次，加载中再来的请求在其后补一次），Session 参与者随之刷新，@ 候选因此跟上新成员。
 - **群资料编辑**：Owner / Admin 在群面板修改群名与简介：`group.apply_config { expected_revision, idempotency_key, patch: { profile: { name, description } } }`，`expected_revision` 取 `GroupInfo.revision`。
 - **成员管理**（群面板成员行菜单）：批准 / 拒绝（`group.approve_member` / `group.reject_member`）、设为 / 取消管理员（`group.update_member_role`，不需要本人同意）、转让群主（`group.transfer_owner` 发起，目标成员在 `owner_transfer` 卡片上 `group.accept_owner_transfer`；群主可 `group.cancel_owner_transfer`）、禁言 1 小时 / 解除 / 封禁（`group.moderate { muted_until_ms | blocked }`）。
 - **邀请链接**：`group.create_invite_link` 返回 token（store `createGroupInviteLink` 直接返回 token），UI 展示为 `<group_did>?invite=<token>`（`formatInviteLink`），撤销用同一 token 调 `group.revoke_invite_link`。
@@ -1167,7 +1167,7 @@ store 接口为 `group / groupStatus / ensureGroup / groupSession / createGroup 
 
 已知缺口：
 
-1. 远端托管群只能读成员列表与 Session 参与者；管理 RPC 与 `group.check_access` 只在 host 上可用，远端管理员因此没有 `@all`。
+1. 远端托管群目前只查询直接邀请权限。其他群管理能力及 `@all` 仍限本地托管群。
 2. 真实后端的已读回执只覆盖本人最新一条消息；`group.list_messages` 最多向前翻 8 页（2048 条）找序号。
 
 ---
@@ -1670,7 +1670,7 @@ pointerdown 已 preventDefault，不抢焦点），支持 ←/→ 键盘调整�
 
 桌面端原生群聊的会话头从左到右依次显示 Session 列表、实体与会话标题、搜索、邀请群成员（`+`）和 `⋮`。新建会话的按钮在 Session 侧栏（§4.1.2）。
 
-- **邀请群成员**在手机端位于「更多」菜单。点击后按 `group.can.invite` 判断权限。有权限时直接打开与群资料页共用的选人器（§3.7），无权限时提示「只有管理员能邀请群成员」。
+- **邀请群成员**在手机端位于「更多」菜单。会话标题栏、手机菜单和群资料页共用 `groupForInvite`。打开选人器前，已加载的群只补查一次 `group.check_access(group.invite_member)` 并更新 `group.can.invite`，避免错过角色变更后沿用旧权限，无需重读整份群资料。宿主允许时打开选人器（§3.7），提交时由宿主再校验 `group.invite_member`。普通成员缺少邀请权限时提示「只有管理员能邀请群成员」。管理员被群规则拒绝时提示没有操作权限，连接中断等错误单独显示。
 - **`⋮` 菜单**（复用 `EntityListHeader.tsx` 的 `HeaderMenu`）：编辑信息（打开会话详情）、静音 / 取消静音（写当前会话的 `ui.muted`，
   静音时标题旁显示静音图标）、清空聊天记录（危险色，确认后执行，见 §4.5；会话没有消息时禁用）。观察模式只有「编辑信息」；
   通知会话没有「清空聊天记录」。没有当前会话时不显示菜单。
@@ -1943,7 +1943,7 @@ UI 通过有权限的 owner/session 事件投影或受控轮询触发 Session AP
 | `AccountBinding.endpointDid` | `Contact.bindings[].endpoint_did` | 直接 |
 | `EntityDetail.accessLevel` | `Contact.access_level` | `SCREAMING`→`snake` 已由 serde 处理 |
 | 请求记录及准入提示 | `msg.list_session` 的 box_kind / `msg.list_box_by_time` 的 REQUEST_BOX + `contact.get_contact` | 保留记录来源；当前已为 Friend 时不显示会话顶部待接收 / 拉黑提示，历史请求计数仍可在详情查看；请求处理状态与跨页计数待补齐 |
-| 群操作能力 | `group.check_access` | 按 actor 和 action（`session.post` 带 session_id）查询，不由 native / 本地托管推断 |
+| 群操作能力 | `group.check_access` | 按 actor 和 action（`session.post` 带 session_id）查询，远端托管群只查询 `group.invite_member`，不带 session_id |
 | 回执详情 | `msg.list_read_receipts` | 独立于 mailbox 与 delivery；当前持久性限制见 6.5 |
 | 通知卡片状态 / `?notify=` 深链 | `notify.get { notify_id }` | `NotifyView`，见 3.5.6；`notify.list` 已封装（`datamodel/sessionApi.ts`），卡片未用 |
 | `input` 通知的任务快照 | TaskMgr `get_task`（登录用户自己的权限）+ kevent `/obj/taskmgr/<task_id>/changed` | 只取 `revision / phase / result`，用于提交前的 CAS |

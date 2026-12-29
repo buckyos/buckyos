@@ -76,7 +76,7 @@ RPC 使用现有 kRPC 请求封装和 token。所有方法的参数是对象；�
 
 ## CYFS HTTP
 
-提供设计文档 §11.1 的 inbox、sessions、join、guest_requests、read_markers、changes 和 objects 路径。Session ID 按 MailboxAddress 规则编码为单个段，允许编码后的中文、空格和斜杠。没有 `/@/` 形式的 inner path。
+提供设计文档 §11.1 的 inbox、sessions、join、guest_requests、read_markers、changes 和 objects 路径，以及直接邀请成员用的 invitations 路径。Session ID 按 MailboxAddress 规则编码为单个段，允许编码后的中文、空格和斜杠。没有 `/@/` 形式的 inner path。
 
 群路径支持 `/<group_did>/...` 和 `/kapi/msg-center/groups/<group_did>/...`；自动跨 Zone 请求使用后者，经过现有 Gateway 的 service 转发，不要求另外配置根路径路由。前缀内合法群 DID 不存在时返回 404 / remote-group-not-found。
 
@@ -98,7 +98,11 @@ read_markers 的标准 body 为 `{ "session": "群的规范 MailboxAddress", "la
 
 主动申请（`group.request_join`，可带邀请链接 token）的来源要求相同。请求发出前在绑定里持久化 `pending_request { idempotency_key, invite? }`，再 `PUT join[?invite=] {idempotency_key}`。宿主的答复（接受、拒绝、需要邀请、已在群中、响应格式错误）都会清掉这次申请，没有成员记录时删除绑定；宿主不可达时保留，恢复循环用同一个 key 重发，宿主返回保存的结果，邀请链接不会多用一次。之后按申请 id 跟进，与接受邀请相同。上一次接受或申请还没得到答复时，先完成它。
 
-他 Zone 群的定向邀请只以邀请人发来的 `buckyos.group_invitation` / `invite` 通知到达。另一个 Zone 发来、已投进本地收件人信箱的这类通知，若群不在本 Zone 托管，记入 `group_received_invitations`（owner + group 一条，后到的覆盖，每个 owner 最多 256 条），保存 invitation_id、邀请人、role、过期时间和通知里的群 profile。`group.list_by_member` 把其中未过期、尚未加入或申请的条目并进 `invitations`：`member.state = invited`、`doc = null`，带 `group_did` 和 `profile`。接受或申请成功、宿主答复邀请不匹配 / 过期 / 已撤销时删除；过期条目在列出时清理。这些字段是邀请人的声明，宿主在接受时校验；宿主撤销邀请不通知受邀人。`contact.lookup` 对他 Zone 的群按这里的登记给出 `group_state`（active / pending_admin_approval / invited）。
+成员直接邀请他人时，成员 Zone 通过已加入群的路由，把不带 Session 的 `group.check_access`（`action = group.invite_member`）转发到 `GET invitations/access`，把 `group.invite_member` 转发到 `PUT invitations`。请求体只带 `member_did`、可选的 `role`、`expires_at_ms` 和 `idempotency_key`。群 DID 取自路径，邀请人取自经过验证的会话。宿主在写入时重新校验当前成员资格、客户端限制、邀请权限和可授予的角色。
+
+宿主直接通知本 Zone 的受邀人。若邀请人和受邀人都在宿主之外，宿主在答复里附上 `relay_profile`。邀请人 Zone 核对答复后，用本次请求的邀请人和受邀人构造邀请通知，沿用本地消息投递队列，以群 DID 和邀请 ID 去重。这样第三个 Zone 也能验证邀请人的身份。客户端仍收到与本地邀请相同的四个字段。
+
+他 Zone 群的定向邀请以邀请人发来的 `buckyos.group_invitation` / `invite` 通知到达。已投进本地收件人信箱的这类通知，若群不在本 Zone 托管，记入 `group_received_invitations`（owner + group 一条，后到的覆盖，每个 owner 最多 256 条），保存 invitation_id、邀请人、role、过期时间和通知里的群 profile。`group.list_by_member` 把其中未过期、尚未加入或申请的条目并进 `invitations`：`member.state = invited`、`doc = null`，带 `group_did` 和 `profile`。接受或申请成功、宿主答复邀请不匹配 / 过期 / 已撤销时删除；过期条目在列出时清理。这些字段是邀请人的声明，宿主在接受时校验；宿主撤销邀请不通知受邀人。`contact.lookup` 对他 Zone 的群按这里的登记给出 `group_state`（active / pending_admin_approval / invited）。
 
 自动登记保存在 `group_joined_bindings`，不存用户 token 或 OOD 私钥；跨 Zone 客户端使用当前 Zone signer 登录并复用有时限的目标会话。`upstream` 来自现有 Zone origin 解析，默认 HTTPS；测试或专用网络可用服务 Settings 的 zone_origins 映射。已有部署也可以显式配置 Joined Group：
 
@@ -166,7 +170,7 @@ Hook 使用 JSON HTTP POST，body 仅有 operation、actor、group_did、group_h
 
 ## 部署边界与验证
 
-本实现通过 Zone resolver 控制面 cache 的 did.json 槽位发布 group 文档；查找方对 Zone 子名字先读 did.json，通常一次查询即得到群文档。自动群请求经现有 Gateway 的 `/kapi/msg-center/*` 路由；根路径仍用于显式配置或自定义路由。msg-center 需要既有 kernel 服务身份的 resolver/cache 写权限；自备一级 DID 必须已经发布授权本 host 的文档。自动跨 Zone 接受与同步需要本 Zone OOD signer 以及可解析的群、成员和签名设备 DID 文档，沿用原生消息的 Zone custody 信任模型；无需新增登录委托权限或持久用户凭据。远端主动申请加入、邀请链接和其它群管理操作的自动路由不在本次范围内。
+本实现通过 Zone resolver 控制面 cache 的 did.json 槽位发布 group 文档；查找方对 Zone 子名字先读 did.json，通常一次查询即得到群文档。自动群请求经现有 Gateway 的 `/kapi/msg-center/*` 路由；根路径仍用于显式配置或自定义路由。msg-center 需要既有 kernel 服务身份的 resolver/cache 写权限；自备一级 DID 必须已经发布授权本 host 的文档。自动跨 Zone 邀请、接受与同步需要本 Zone OOD signer 以及可解析的群、成员和签名设备 DID 文档，沿用原生消息的 Zone custody 信任模型；无需新增登录委托权限或持久用户凭据。创建邀请链接、撤销邀请和其他群管理操作仍须在宿主执行。
 
 RBAC 默认策略已把 `obj://msg-center/group` 的 `create` 授予 `users` 和 `admin`，并把 `users` / `admin` 对 `obj://msg-center/group_inbox/*` 收窄为只读。默认策略编译进各服务（system-config 的 `system/rbac/policy` 只保存尾部追加规则），因此 msg-center 和 sys_config_service 必须重新构建并重新部署才能生效。
 
