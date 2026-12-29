@@ -99,6 +99,6 @@ Raft 快照服务于同一集群的副本追赶，不是完整灾备包。快照
 - 三 voter 集群中替换损坏的离线 voter，保持三 voter 目标和 quorum=2，数据及去重结果保留，删除旧 learner 后旧进程重启不自动重新加入。
 - 成员操作已提交但响应丢失，只发送一次写请求并回读结果；低磁盘诊断区分写入背压与 quorum。
 
-既有测试继续覆盖 Fatal、普通全体重启、切主、存储错误、快照取消/发布失败、清理与 purge 后真实快照追赶。此次 TCP 故障测试不是内核级丢包模型；跨机器不对称分区、抖动/延迟、真实 ENOSPC、凭据轮换、灾备导入和长跑仍需专项验收。没有部署或修改实际 BuckyOS 节点。
+既有测试继续覆盖 Fatal、普通全体重启、切主、存储错误、快照取消/发布失败、清理与 purge 后真实快照追赶。此次 TCP 故障测试不是内核级丢包模型；跨机器不对称分区、抖动/延迟、Leader/状态库/快照 ENOSPC、只读/EIO、凭据轮换、灾备导入和长跑仍需专项验收。真实 Follower ENOSPC 已由有界独立 ext4 场景验证，包含多数派继续写和修复后原身份恢复，见 [故障演练](fault-drills.md)。没有部署或修改实际 BuckyOS 节点。
 
 对应实现：`src/kernel/klog/src/recovery.rs`、`src/kernel/klog/src/network/server.rs`、`src/kernel/klog/src/auth.rs`、`src/kernel/klog_daemon/src/admin.rs`、`src/kernel/klog_daemon/tests/recovery.rs`。

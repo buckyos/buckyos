@@ -4,6 +4,8 @@
 
 身份目录和配置要求见 [控制面设计](../../../design/klog/control-plane.md)。peer 客户端当前使用 HTTP，跨机器需安全隧道或本地代理保护整个链路；仅把远端 gateway 配成 HTTPS 并不能保护当前 peer 请求。
 
+隔离磁盘故障入口、清理与结果判定、跨 VM / 物理机验收边界见 [故障演练](../../../design/klog/fault-drills.md)。
+
 本文说明在 BuckyOS 场景下，通过 gateway 转发访问 `klog_daemon` 时，监听地址与端口应如何规划。
 
 ## 1. 核心结论

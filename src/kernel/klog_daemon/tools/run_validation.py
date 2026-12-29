@@ -352,6 +352,8 @@ def run(args):
                         case_env["KLOG_DAEMON_BIN"] = bins["klog_daemon"]
                     if kind == "rust":
                         command = [tests[scenario["target"]], name, "--exact", "--nocapture", "--test-threads=1"]
+                        if scenario.get("run_ignored", False):
+                            command.append("--include-ignored")
                     elif kind == "python":
                         command = [sys.executable, "-m", "unittest", "discover", "-s", str(MODULE / "tools/tests"), "-p", "test_*.py"]
                     elif kind == "resource":
@@ -412,7 +414,7 @@ def finish(report, path):
 def main():
     parser = argparse.ArgumentParser(description="Run catalogued klog validation with strict execution accounting and failure artifacts")
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--suite", choices=["all", "unit", "cluster", "bench", "resource"], default="all")
+    parser.add_argument("--suite", choices=["all", "unit", "cluster", "bench", "resource", "storage"], default="all")
     parser.add_argument("--scenario", action="append")
     parser.add_argument("--case", help="case name glob; zero matches is not_run")
     parser.add_argument("--output", type=Path, help="new artifact directory; existing paths are refused")

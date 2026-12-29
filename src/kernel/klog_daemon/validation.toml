@@ -200,10 +200,13 @@ allowed_errors = ["NotLeader", "LeaderUnavailable", "Timeout", "Unavailable", "O
 
 [[scenario]]
 id = "storage-enospc"
-suite = "planned"
-kind = "planned"
-assertions = "尚未提供隔离磁盘故障注入与清理流程"
-reason = "尚未提供隔离磁盘故障注入与清理流程"
+suite = "storage"
+kind = "rust"
+target = "storage_faults"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "独立 ext4 盘真实 ENOSPC、Follower Fatal、健康多数派继续写、原身份重启与全部已确认内容校验；须由隔离入口提供挂载证明"
 
 [[scenario]]
 id = "multi-ood"
