@@ -6,7 +6,7 @@ conclusion = """
 0.7.1（beta2.2-ver1）发布前复核，对照 ver0（tag beta2.2-ver0）上的本文件。ver0 之前的构建写下的数据仍一律返回 unsupported_schema。
 
 ver0 → 0.7.1 变了的格式，覆盖安装由 reader 转换，恢复 ver0 的备份也走同样的转换（ver0 的清单见 tests/released/ver0-schemas.json，inspect 的 modules() 对其中七项返回 convert）：
-- service-settings：buckyos.aiworkspace.settings v1 → v2（ae5bd036c），旧的 32 MiB 默认上传上限改成新的默认值。
+- service-settings：buckyos.aiworkspace.settings v1 → v2（ae5bd036c），旧的 32 MiB 默认上传上限改成新的默认值。smb-service 从未运行过，已删除，它的三个键不再登记，也不校验；inspect 认得 ver0 清单里的这两项。
 - application-config：system/install_settings 里内置 PIKG 的路径去掉版本号（d458f6894）。格式没变，schema 串不变。
 - msg-center：13 → 14（ad7ddba9b），表结构相同，只改版本号。
 - aicc：11 → 12（f27657590），执行记录的 binding 补上 origin_model。
@@ -142,10 +142,10 @@ depends = ["system-config"]
 id = "service-settings"
 library = "aicc"
 rust = "config::settings"
-owner = "aicc, smb-service, text-editor, aiworkspace, nfs-server, homestation, msg-center, local-models, control-panel"
-areas = ["kv/services/aicc/driver_metadata", "kv/services/aicc/settings", "kv/services/smb-service/latest_smb_items", "kv/services/smb-service/latest_users", "kv/users/*/samba/settings", "kv/users/*/apps/text-editor.buckyos.bns.did/settings", "kv/services/aiworkspace/settings", "kv/services/nfs-server/settings", "kv/services/homestation/settings", "kv/services/msg-center/settings", "kv/services/local-models/settings", "kv/services/control_panel/settings/pikg_staging", "file/etc/aicc/driver_metadata/local"]
-schema = "buckyos.aicc.settings.v1, driver metadata 1, buckyos.samba.settings.v1, SMB sync arrays, text-editor 1, buckyos.aiworkspace.settings.v2, buckyos.nfs_server.settings.v1, buckyos.homestation.settings.v1, buckyos.msg_center.settings.v1, buckyos.local_models.settings.v1, pikg staging quota (no marker), local driver metadata (catalog schema_version per kind)"
-audit = ["frame/aicc/src/settings/mod.rs", "frame/aicc/src/service/ports.rs", "kernel/buckyos-api/src/aicc_client.rs", "kernel/scheduler/src/system_config_builder.rs", "kernel/scheduler/src/system_config_agent.rs", "dev_configs/aicc.json", "rootfs/etc/scheduler/buckyos_boot.toml.sample", "frame/smb_service/src/samba.rs", "frame/smb_service/src/main.rs", "apps/text_editor/src/platform/settings.ts", "kernel/buckyos-api/src/aiworkspace_client.rs", "kernel/buckyos-api/src/nfs_server_client.rs", "kernel/buckyos-api/src/homestation_client.rs", "kernel/buckyos-api/src/msg_center_client.rs", "kernel/buckyos-api/src/local_models.rs", "kernel/buckyos-api/src/completed_install.rs", "frame/local_models/src/service.rs", "frame/msg_center/src/main.rs", "dev_configs/msg_center.json", "kernel/buckyos-api/src/app_install.rs", "frame/control_panel/src/app_staging.rs", "frame/aicc/src/lib.rs", "frame/aicc/src/settings/metadata_feed.rs", "frame/aicc/src/catalog/mod.rs"]
+owner = "aicc, text-editor, aiworkspace, nfs-server, homestation, msg-center, local-models, control-panel"
+areas = ["kv/services/aicc/driver_metadata", "kv/services/aicc/settings", "kv/users/*/apps/text-editor.buckyos.bns.did/settings", "kv/services/aiworkspace/settings", "kv/services/nfs-server/settings", "kv/services/homestation/settings", "kv/services/msg-center/settings", "kv/services/local-models/settings", "kv/services/control_panel/settings/pikg_staging", "file/etc/aicc/driver_metadata/local"]
+schema = "buckyos.aicc.settings.v1, driver metadata 1, text-editor 1, buckyos.aiworkspace.settings.v2, buckyos.nfs_server.settings.v1, buckyos.homestation.settings.v1, buckyos.msg_center.settings.v1, buckyos.local_models.settings.v1, pikg staging quota (no marker), local driver metadata (catalog schema_version per kind)"
+audit = ["frame/aicc/src/settings/mod.rs", "frame/aicc/src/service/ports.rs", "kernel/buckyos-api/src/aicc_client.rs", "kernel/scheduler/src/system_config_builder.rs", "kernel/scheduler/src/system_config_agent.rs", "dev_configs/aicc.json", "rootfs/etc/scheduler/buckyos_boot.toml.sample", "apps/text_editor/src/platform/settings.ts", "kernel/buckyos-api/src/aiworkspace_client.rs", "kernel/buckyos-api/src/nfs_server_client.rs", "kernel/buckyos-api/src/homestation_client.rs", "kernel/buckyos-api/src/msg_center_client.rs", "kernel/buckyos-api/src/local_models.rs", "kernel/buckyos-api/src/completed_install.rs", "frame/local_models/src/service.rs", "frame/msg_center/src/main.rs", "dev_configs/msg_center.json", "kernel/buckyos-api/src/app_install.rs", "frame/control_panel/src/app_staging.rs", "frame/aicc/src/lib.rs", "frame/aicc/src/settings/metadata_feed.rs", "frame/aicc/src/catalog/mod.rs"]
 depends = ["system-config"]
 
 [[reader]]

@@ -306,7 +306,7 @@ impl AppState {
     }
 
     /// Accounts get no home directory when they are created; a signed-in user's
-    /// `home/<user_id>` is created on first use (as smb_service does), so
+    /// `home/<user_id>` is created on first use, so
     /// the home they fully control is always there to see.
     pub fn ensure_home(&self, actor: &Actor) -> NfsResult<()> {
         let (Some(user), Some(home)) = (actor.user_id(), self.config.root(HOME_ROOT)) else {

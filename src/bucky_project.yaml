@@ -30,9 +30,6 @@ modules:
   kmsg:
     type: rust
     name: kmsg
-  smb_service:
-    type: rust
-    name: smb_service
   nfs_server:
     type: rust
     name: nfs_server
@@ -119,7 +116,6 @@ apps:
       workflow: bin/workflow/
       control_panel: bin/control-panel/
       #control_panel_web: bin/control-panel/web/
-      smb_service: bin/smb-service/
       nfs_server: bin/nfs-server/
       aiworkspace: bin/aiworkspace/
       homestation: bin/homestation/

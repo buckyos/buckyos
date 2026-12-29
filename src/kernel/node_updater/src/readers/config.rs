@@ -5,9 +5,6 @@ use serde_json::Value;
 use system_config::kv_provider::KVStoreProvider;
 use system_config::sled_provider::SledStore;
 
-#[path = "../../../../frame/smb_service/src/samba.rs"]
-mod samba;
-
 const STAGED: &str = "system-config";
 
 pub(super) fn open(ctx: &mut Context) -> Result<(), Failure> {
@@ -341,15 +338,6 @@ pub(super) fn settings(ctx: &mut Context) -> Result<(), Failure> {
             ["services", "aicc", "driver_metadata" | "settings"] => {
                 let raw = std::str::from_utf8(v).map_err(|e| ctx.unsupported(key, e))?;
                 aicc::validate_persisted_settings(key, raw).map_err(|e| ctx.unsupported(key, e))?;
-            }
-            ["services", "smb-service", "latest_users"] => {
-                let _: Vec<samba::SmbUserItem> = decode(ctx, key, v)?;
-            }
-            ["services", "smb-service", "latest_smb_items"] => {
-                let _: Vec<samba::SmbItem> = decode(ctx, key, v)?;
-            }
-            ["users", _, "samba", "settings"] => {
-                let _: samba::UserSambaInfo = decode(ctx, key, v)?;
             }
             ["users", _, "apps", "text-editor.buckyos.bns.did", "settings"] => {
                 let d: Value = decode(ctx, key, v)?;

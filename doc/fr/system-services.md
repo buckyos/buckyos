@@ -315,7 +315,6 @@ Tant qu’un nœud n’est pas activé (lié pour la première fois à un propri
 
 Quelques autres programmes sous `$BUCKYOS_ROOT/bin/` sont installés avec le système, mais ne font pas partie des services par défaut de l’ordonnanceur :
 
-- `smb-service` : partage les fichiers de la Zone en SMB. Le programme est installé, mais l’ordonnanceur ne génère pas de spec de service pour lui, il ne tourne donc pas par défaut.
 - `node-updater` : vérifie, migre, sauvegarde et restaure les données BuckyOS de la machine locale ; il est appelé lors de l’installation et de la mise à niveau. Pour son utilisation, voir [Données essentielles, sauvegarde et restauration](../../sdk/fr/enterprise/backup-and-key-data.md).
 - `buckyos-agent-daemon` : un exécutant qui tourne sur des ordinateurs Linux, macOS ou Windows qui ne sont pas des nœuds de la Zone, et permet aux Agents d’exécuter des commandes et de manipuler des fichiers sur cet ordinateur ; son adresse de connexion est émise par la Zone (Paramètres du bureau, ou `buckyos executor`).
 - `buckyos` : l’outil en ligne de commande ; toutes les commandes `buckyos <module>` citées dans cet article sont cet outil.
@@ -380,7 +379,6 @@ Dans l’environnement de développement, `uv run src/check.py` à la racine du 
 - `src/frame/local_models/` : local-models
 - `src/frame/aiworkspace/` : aiworkspace
 - `src/frame/opendan/` : OpenDAN (Agent Loader) ; `src/frame/lib_opendan/` : la bibliothèque du noyau de l’Agent
-- `src/frame/smb_service/` : smb-service
 - `src/kernel/node_updater/` : node-updater
 - `src/kernel/buckyos_agent_daemon/` : buckyos-agent-daemon
 - `src/frame/desktop/` : le bureau (interface web) ; `src/app/registry.tsx` contient les interfaces intégrées, `src/models/desktopFolder.ts` le bureau par défaut, `src/app/standalone/address.ts` les adresses des pages autonomes

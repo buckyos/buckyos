@@ -332,8 +332,6 @@ def kill_all():
     kill_process("cyfs-gateway")
     kill_process("cyfs_gateway")
     kill_process("filebrowser")
-    kill_process("smb-service")
-    kill_process("smb_service")
     kill_process("nfs-server")
     kill_process("nfs_server")
     kill_process("aiworkspace")

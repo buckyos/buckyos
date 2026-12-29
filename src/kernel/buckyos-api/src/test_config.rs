@@ -27,8 +27,8 @@ use crate::{
     build_device_did, device_identity_paths_for_roots, new_device_config_by_jwk_with_did,
     save_local_device_identity_for_roots, AppDoc, LocalAppInstanceConfig, LocalNodeIdentityConfig,
     ServiceInstanceState, ServiceSpecConfig, APP_DOC_SCHEMA_VERSION, MSG_CENTER_SERVICE_UNIQUE_ID,
-    OPENDAN_SERVICE_UNIQUE_ID, SCHEDULER_SERVICE_UNIQUE_ID, SMB_SERVICE_UNIQUE_ID,
-    VERIFY_HUB_UNIQUE_ID, WORKFLOW_SERVICE_UNIQUE_ID,
+    OPENDAN_SERVICE_UNIQUE_ID, SCHEDULER_SERVICE_UNIQUE_ID, VERIFY_HUB_UNIQUE_ID,
+    WORKFLOW_SERVICE_UNIQUE_ID,
 };
 
 // ============================================================================
@@ -441,10 +441,6 @@ pub fn gen_kernel_service_docs() -> HashMap<DID, EncodedDocument> {
     // let repo_did = PackageId::unique_name_to_did(REPO_SERVICE_UNIQUE_ID);
     // let repo_json = serde_json::to_string(&repo_doc).unwrap();
 
-    let smb_doc = crate::generate_smb_service_doc();
-    let smb_json = serde_json::to_string(&smb_doc).unwrap();
-    let smb_did = PackageId::unique_name_to_did(SMB_SERVICE_UNIQUE_ID).unwrap();
-
     let msg_center_doc = crate::generate_msg_center_service_doc();
     let msg_center_json = serde_json::to_string(&msg_center_doc).unwrap();
     let msg_center_did = PackageId::unique_name_to_did(MSG_CENTER_SERVICE_UNIQUE_ID).unwrap();
@@ -465,7 +461,6 @@ pub fn gen_kernel_service_docs() -> HashMap<DID, EncodedDocument> {
         EncodedDocument::from_str(scheduler_json).unwrap(),
     );
     //docs.insert(repo_did, EncodedDocument::from_str(repo_json).unwrap());
-    docs.insert(smb_did, EncodedDocument::from_str(smb_json).unwrap());
     docs.insert(
         msg_center_did,
         EncodedDocument::from_str(msg_center_json).unwrap(),

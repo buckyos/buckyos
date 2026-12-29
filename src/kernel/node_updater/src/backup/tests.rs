@@ -471,7 +471,8 @@ fn aiworkspace_v1_backup_is_migrated_on_restore() {
         m["source"]["build"] = "0+build261207".into();
         let schema = &mut m["source"]["schemas"]["service-settings"];
         *schema = schema.as_str().unwrap()
-            .replace("buckyos.aiworkspace.settings.v2", "buckyos.aiworkspace.settings.v1").into();
+            .replace("buckyos.aiworkspace.settings.v2", "buckyos.aiworkspace.settings.v1")
+            .replace("text-editor 1", "buckyos.samba.settings.v1, SMB sync arrays, text-editor 1").into();
     });
     let (status, r) = inspect(&backup, None);
     assert_eq!(status, "success", "{}", r.reason);

@@ -24,7 +24,6 @@ members = [
 
     "./frame/slog_server",
     "./frame/repo_service",
-    "./frame/smb_service",
     "./frame/nfs_server",
     "./frame/aicc",
     "./frame/msg_center",

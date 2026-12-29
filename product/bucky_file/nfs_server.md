@@ -2,7 +2,7 @@
 
 > 文档状态:Draft
 > 日期:2026-09-01，2026-12-25 补充 Watch 的后端边界（§6）
-> 代码位置:`buckyos/src/frame/nfs_server`(frame 服务,形态对齐 `smb_service`)
+> 代码位置:`buckyos/src/frame/nfs_server`(frame 服务)
 > 上游协议:[NFSP v0](../../../cyfs-ndn/doc/NamedFileSystem_Protocol_v0.md)
 > 产品需求:[filebrowser_PRD.md](./filebrowser_PRD.md)
 > 记法:**【待决策】** = 需要 owner 拍板;**【上游】** = 需要 cyfs-ndn 侧配合修改。
@@ -95,7 +95,7 @@ VirtualPlane 只在 NamespacePlane 内部按 Node kind 路由,WebUI 不得感知
 
 ### 2.2 部署形态
 
-- frame 服务,依赖 `buckyos-kit` / `buckyos-api`,由 node_daemon 拉起,对齐 `smb_service`。
+- frame 服务,依赖 `buckyos-kit` / `buckyos-api`,由 node_daemon 拉起。
 - 导出根目录(export roots)由服务配置声明:哪些本地目录以哪个逻辑路径暴露。
   v1 至少支持多个 root 映射到当前 Zone 的 `cyfs:///` 命名空间一级子目录。
 - 鉴权:每个请求带 Verify Hub session token(NFSP §7.1 第一行),无凭证即匿名;授权按路径 ACL,
@@ -539,7 +539,7 @@ UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝
 
 - 内置规则（不可被记录覆盖）：Zone owner 对一切 `manage`；用户对 `home/<user_id>/**` `manage`。
   建账号时没有任何服务创建个人目录，nfs-server 在该用户 hello 时按需创建 `home/<user_id>`
-  （与 smb_service 一致；以 `.` 开头或含非法字符的 id 不创建）。
+  （以 `.` 开头或含非法字符的 id 不创建）。
 - ACL 记录挂在路径上：`{inherit, entries[{principal, level}]}`，principal 为 `user:<id>`、
   `zone_users`（任何已登录用户）或 `public`（任何人，只能 `read`）。授权沿目录向下继承，
   多条取最高；`inherit=false` 的记录不再收集上级授权（内置规则仍生效），用于在共享目录中

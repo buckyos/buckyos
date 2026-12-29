@@ -321,7 +321,6 @@ OpenDAN 是 Agent 的运行时，不是一个全局服务。每个 Agent 都是�
 
 `$BUCKYOS_ROOT/bin/` 下还有几个程序随系统安装，但不在调度器的默认服务里：
 
-- `smb-service`：把 Zone 的文件以 SMB 共享出去。程序已安装，但调度器不为它生成服务规格，所以默认不运行。
 - `node-updater`：检查、迁移、备份和恢复本机的 BuckyOS 数据，安装和升级时调用，用法见[关键数据与备份恢复](../../sdk/zh_CN/enterprise/backup-and-key-data.md)。
 - `buckyos-agent-daemon`：在不属于 Zone 节点的 Linux、macOS、Windows 电脑上运行的执行端，让 Agent 能在这台电脑上执行命令和操作文件，接入地址由 Zone 签发（桌面“设置”，或 `buckyos executor`）。
 - `buckyos`：命令行工具，本文提到的各种 `buckyos <模块>` 命令都是它。
@@ -386,7 +385,6 @@ buckyos --yes log tail --service aicc
 - `src/frame/local_models/`：local-models
 - `src/frame/aiworkspace/`：aiworkspace
 - `src/frame/opendan/`：OpenDAN（Agent Loader）；`src/frame/lib_opendan/`：Agent 内核库
-- `src/frame/smb_service/`：smb-service
 - `src/kernel/node_updater/`：node-updater
 - `src/kernel/buckyos_agent_daemon/`：buckyos-agent-daemon
 - `src/frame/desktop/`：桌面（WebUI）；`src/app/registry.tsx` 是内置界面，`src/models/desktopFolder.ts` 是默认桌面，`src/app/standalone/address.ts` 是独立页面地址
