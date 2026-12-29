@@ -1,5 +1,5 @@
 const DIRECTORY_EVENTS = {"project":"run_pack","lifecycle":"run_config"}
-const FIELDS = {"repos":{"仓库":{"id":"alias"},"GitHub URL":{"id":"url"},"目标分支":{"id":"base"},"主 Issue":{"id":"primary"},"样例":{"id":"sample"}},"policy":{"工作区":{"id":"title"},"自动同步 Issue":{"id":"auto"},"草稿 PR":{"id":"draft"},"版本":{"id":"version"},"工作树脚本":{"id":"worktree_hook"},"产品主仓":{"id":"product"},"版本ID":{"id":"version_id"},"项目预览":{"id":"preview"},"版本目录":{"id":"project"},"版本记录":{"id":"history"},"目录摘要":{"id":"location"}},"templates":{"操作":{"id":"title"},"提示词":{"id":"prompt"}},"checks":{"仓库":{"id":"repo"},"状态":{"id":"state"},"问题":{"id":"problem"},"地址":{"id":"path"},"仓库 ID":{"id":"repo_id"},"目标分支":{"id":"base"},"目标分支提交":{"id":"sha"},"仓库权限":{"id":"permission"},"写权限":{"id":"write"},"账号":{"id":"account"},"设备":{"id":"device"},"gh 版本":{"id":"version"},"发布版本":{"id":"release"},"检查时间":{"id":"at"}},"sync":{"仓库 ID":{"id":"repo_id"},"仓库":{"id":"repo"},"已同步到":{"id":"since"},"上次结果":{"id":"result"},"问题":{"id":"problem"},"时间":{"id":"at"}},"inbox":{"标题":{"id":"title"},"Issue 地址":{"id":"url"},"仓库":{"id":"repo"},"编号":{"id":"number"},"GitHub 状态":{"id":"state"},"正文":{"id":"body"},"人工补充":{"id":"note"},"处理":{"id":"handled","options":{"待整理":"o1","o1":"o1","已规划":"o2","o2":"o2","不处理":"o3","o3":"o3"}},"作者":{"id":"author"},"更新时间":{"id":"updated"},"仓库 ID":{"id":"repo_id"},"样例":{"id":"sample"}},"candidates":{"标题":{"id":"title"},"决定":{"id":"decision","options":{"待决定":"o1","o1":"o1","已接受":"o2","o2":"o2","已退回":"o3","o3":"o3","已合并":"o4","o4":"o4"}},"类型":{"id":"kind"},"来源":{"id":"sources"},"正文":{"id":"body"},"验收条件":{"id":"accept"},"待决问题":{"id":"questions"},"差异":{"id":"diff"},"需求":{"id":"need"},"原文摘要":{"id":"base"},"运行":{"id":"run"},"标识":{"id":"key"},"时间":{"id":"at"},"样例":{"id":"sample"}},"items":{"标题":{"id":"title"},"编号":{"id":"code"},"类型":{"id":"kind"},"阶段":{"id":"stage"},"负责人":{"id":"owner"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"目标分支":{"id":"base"},"提交":{"id":"head"},"检查":{"id":"checks"},"已审提交":{"id":"reviewed"},"作者":{"id":"author"},"来源":{"id":"source"},"文档":{"id":"doc"},"画布":{"id":"canvas"},"PR 号":{"id":"number"},"仓库 ID":{"id":"repo_id"},"标识":{"id":"key"},"关闭":{"id":"closed"},"更新时间":{"id":"at"},"样例":{"id":"sample"}},"plan":{"任务":{"id":"title"},"状态":{"id":"status","options":{"待办":"todo","todo":"todo","进行中":"doing","doing":"doing","已完成":"done","done":"done"}},"截止日期":{"id":"due"},"顺序":{"id":"order"},"完成时间":{"id":"done_at"},"扩展":{"id":"ext"},"需求":{"id":"need"},"任务英文名":{"id":"task_name"},"仓库清单":{"id":"repositories"},"项目基线":{"id":"project"},"任务目录":{"id":"location"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"开发环境":{"id":"environment"},"命令提示词":{"id":"prompt"},"验证方法":{"id":"checks"},"基线":{"id":"base"},"提交":{"id":"head"},"执行状态":{"id":"run_state"},"设备":{"id":"device"},"执行器":{"id":"executor"},"摘要":{"id":"report"},"验证":{"id":"verified"},"待决问题":{"id":"questions"},"未提交":{"id":"dirty"},"运行":{"id":"run"},"样例":{"id":"sample"}},"verify":{"运行":{"id":"run"},"需求":{"id":"need"},"结论":{"id":"result"},"最终组合":{"id":"final"},"版本":{"id":"versions"},"版本摘要":{"id":"digest"},"环境":{"id":"device"},"报告":{"id":"report"},"时间":{"id":"at"}},"deliveries":{"需求标题":{"id":"title"},"验收":{"id":"decision"},"交付状态":{"id":"state"},"验收人":{"id":"by"},"验收时间":{"id":"at"},"说明":{"id":"reason"},"主仓库":{"id":"repo"},"草稿 PR":{"id":"draft"},"交付清单":{"id":"manifest"},"正文":{"id":"body"},"验证记录":{"id":"verify"},"版本摘要":{"id":"digest"},"主 Issue":{"id":"issue"},"问题":{"id":"problem"},"需求":{"id":"need"},"交付标识":{"id":"key"}},"pulls":{"仓库":{"id":"repo"},"分支":{"id":"branch"},"状态":{"id":"state"},"PR 地址":{"id":"url"},"编号":{"id":"number"},"目标分支":{"id":"base"},"提交":{"id":"head"},"问题":{"id":"problem"},"交付标识":{"id":"key"}},"reviews":{"编号":{"id":"code"},"轮次":{"id":"round"},"结论":{"id":"result"},"提交":{"id":"head"},"检查":{"id":"checks"},"报告":{"id":"report"},"已发送":{"id":"sent"},"PR":{"id":"pull"},"运行":{"id":"run"},"时间":{"id":"at"}},"releases":{"版本":{"id":"version"},"平台":{"id":"platform"},"仓库":{"id":"repo"},"Actions 运行":{"id":"build"},"产物":{"id":"artifact"},"结论":{"id":"result"},"提交":{"id":"sha"},"校验":{"id":"digest"},"CI":{"id":"ci"},"签名":{"id":"signature"},"依赖":{"id":"depends"},"安装":{"id":"install"},"升级":{"id":"upgrade"},"回归":{"id":"regress"},"问题":{"id":"notes"},"环境":{"id":"device"},"时间":{"id":"at"},"样例":{"id":"sample"}},"log":{"操作":{"id":"title"},"对象":{"id":"subject"},"结果":{"id":"result"},"报告":{"id":"report"},"设备":{"id":"device"},"执行器":{"id":"executor"},"提示词":{"id":"prompt"},"提示词版本":{"id":"prompt_id"},"宏版本":{"id":"release"},"关联":{"id":"need"},"运行":{"id":"run"},"时间":{"id":"at"}}}
+const FIELDS = {"repos":{"仓库":{"id":"alias"},"GitHub URL":{"id":"url"},"目标分支":{"id":"base"},"主 Issue":{"id":"primary"},"样例":{"id":"sample"}},"policy":{"工作区":{"id":"title"},"自动同步 Issue":{"id":"auto"},"草稿 PR":{"id":"draft"},"版本":{"id":"version"},"工作树脚本":{"id":"worktree_hook"},"产品主仓":{"id":"product"},"版本ID":{"id":"version_id"},"项目预览":{"id":"preview"},"版本目录":{"id":"project"},"版本记录":{"id":"history"},"目录摘要":{"id":"location"}},"templates":{"操作":{"id":"title"},"提示词":{"id":"prompt"}},"checks":{"仓库":{"id":"repo"},"状态":{"id":"state"},"问题":{"id":"problem"},"地址":{"id":"path"},"仓库 ID":{"id":"repo_id"},"目标分支":{"id":"base"},"目标分支提交":{"id":"sha"},"仓库权限":{"id":"permission"},"写权限":{"id":"write"},"账号":{"id":"account"},"设备":{"id":"device"},"gh 版本":{"id":"version"},"发布版本":{"id":"release"},"检查时间":{"id":"at"}},"sync":{"仓库 ID":{"id":"repo_id"},"仓库":{"id":"repo"},"已同步到":{"id":"since"},"续读位置":{"id":"resume"},"上次结果":{"id":"result"},"问题":{"id":"problem"},"时间":{"id":"at"}},"inbox":{"标题":{"id":"title"},"Issue 地址":{"id":"url"},"仓库":{"id":"repo"},"编号":{"id":"number"},"GitHub 状态":{"id":"state"},"正文":{"id":"body"},"人工补充":{"id":"note"},"处理":{"id":"handled","options":{"待整理":"o1","o1":"o1","已规划":"o2","o2":"o2","不处理":"o3","o3":"o3"}},"作者":{"id":"author"},"更新时间":{"id":"updated"},"仓库 ID":{"id":"repo_id"},"样例":{"id":"sample"}},"candidates":{"标题":{"id":"title"},"决定":{"id":"decision","options":{"待决定":"o1","o1":"o1","已接受":"o2","o2":"o2","已退回":"o3","o3":"o3","已合并":"o4","o4":"o4"}},"类型":{"id":"kind"},"来源":{"id":"sources"},"正文":{"id":"body"},"验收条件":{"id":"accept"},"待决问题":{"id":"questions"},"差异":{"id":"diff"},"需求":{"id":"need"},"原文摘要":{"id":"base"},"运行":{"id":"run"},"标识":{"id":"key"},"时间":{"id":"at"},"样例":{"id":"sample"}},"items":{"标题":{"id":"title"},"编号":{"id":"code"},"类型":{"id":"kind"},"阶段":{"id":"stage"},"负责人":{"id":"owner"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"目标分支":{"id":"base"},"提交":{"id":"head"},"检查":{"id":"checks"},"已审提交":{"id":"reviewed"},"作者":{"id":"author"},"来源":{"id":"source"},"文档":{"id":"doc"},"画布":{"id":"canvas"},"PR 号":{"id":"number"},"仓库 ID":{"id":"repo_id"},"标识":{"id":"key"},"关闭":{"id":"closed"},"更新时间":{"id":"at"},"样例":{"id":"sample"}},"plan":{"任务":{"id":"title"},"状态":{"id":"status","options":{"待办":"todo","todo":"todo","进行中":"doing","doing":"doing","已完成":"done","done":"done"}},"截止日期":{"id":"due"},"顺序":{"id":"order"},"完成时间":{"id":"done_at"},"扩展":{"id":"ext"},"需求":{"id":"need"},"任务英文名":{"id":"task_name"},"仓库清单":{"id":"repositories"},"项目基线":{"id":"project"},"任务目录":{"id":"location"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"开发环境":{"id":"environment"},"命令提示词":{"id":"prompt"},"验证方法":{"id":"checks"},"基线":{"id":"base"},"提交":{"id":"head"},"执行状态":{"id":"run_state"},"设备":{"id":"device"},"执行器":{"id":"executor"},"摘要":{"id":"report"},"验证":{"id":"verified"},"待决问题":{"id":"questions"},"未提交":{"id":"dirty"},"运行":{"id":"run"},"样例":{"id":"sample"}},"verify":{"运行":{"id":"run"},"需求":{"id":"need"},"结论":{"id":"result"},"最终组合":{"id":"final"},"版本":{"id":"versions"},"版本摘要":{"id":"digest"},"环境":{"id":"device"},"报告":{"id":"report"},"时间":{"id":"at"}},"deliveries":{"需求标题":{"id":"title"},"验收":{"id":"decision"},"交付状态":{"id":"state"},"验收人":{"id":"by"},"验收时间":{"id":"at"},"说明":{"id":"reason"},"主仓库":{"id":"repo"},"草稿 PR":{"id":"draft"},"交付清单":{"id":"manifest"},"正文":{"id":"body"},"验证记录":{"id":"verify"},"版本摘要":{"id":"digest"},"主 Issue":{"id":"issue"},"问题":{"id":"problem"},"需求":{"id":"need"},"交付标识":{"id":"key"}},"pulls":{"仓库":{"id":"repo"},"分支":{"id":"branch"},"状态":{"id":"state"},"PR 地址":{"id":"url"},"编号":{"id":"number"},"目标分支":{"id":"base"},"提交":{"id":"head"},"问题":{"id":"problem"},"交付标识":{"id":"key"}},"reviews":{"编号":{"id":"code"},"轮次":{"id":"round"},"结论":{"id":"result"},"提交":{"id":"head"},"检查":{"id":"checks"},"报告":{"id":"report"},"已发送":{"id":"sent"},"PR":{"id":"pull"},"运行":{"id":"run"},"时间":{"id":"at"}},"releases":{"版本":{"id":"version"},"平台":{"id":"platform"},"仓库":{"id":"repo"},"Actions 运行":{"id":"build"},"产物":{"id":"artifact"},"结论":{"id":"result"},"提交":{"id":"sha"},"校验":{"id":"digest"},"CI":{"id":"ci"},"签名":{"id":"signature"},"依赖":{"id":"depends"},"安装":{"id":"install"},"升级":{"id":"upgrade"},"回归":{"id":"regress"},"问题":{"id":"notes"},"环境":{"id":"device"},"时间":{"id":"at"},"样例":{"id":"sample"}},"log":{"操作":{"id":"title"},"对象":{"id":"subject"},"结果":{"id":"result"},"报告":{"id":"report"},"设备":{"id":"device"},"执行器":{"id":"executor"},"提示词":{"id":"prompt"},"提示词版本":{"id":"prompt_id"},"宏版本":{"id":"release"},"关联":{"id":"need"},"运行":{"id":"run"},"时间":{"id":"at"}}}
 const ASKS = ["draft","plan","develop","step","audit"]
 const PLAN_COLUMNS = [["title",200],["repo",76],["branch",160],["status",84],["environment",96],["run_state",100],["checks",170],["prompt",170]]
 const SYSTEMS = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
@@ -803,7 +803,7 @@ function showSetup({ config, repos, policy, problem }) {
     const { path, base } = config.product || config.primary
     setup.replaceChildren(h('div', { class: 'setup-body' }, steps, title, h('h3', {}, path + '　·　' + base),
       h('p', {}, '仓库已保存。可以先手动写需求和计划，或选择 GitHub 账号和开发设备。'),
-      h('p', { class: 'quiet' }, '设置自动化后，前往「工作区配置」核对主仓入口和仓库范围，准备只读版本目录。开发、推送和测试可稍后单独开启。'),
+      h('p', { class: 'quiet' }, '设置自动化后，前往「工作区配置 → 项目与版本目录」准备开发目录。先预览主仓入口，核对仓库和授权，再同步当前版本。'),
       h('div', { class: 'actions' }, act('设置自动化', () => automation(config), true), act('进入工作台', enterBoard), act('工作区配置', () => go('settings')))))
     return true
   }
@@ -967,6 +967,7 @@ function projectSettings(repos, policy, config) {
   }
   return h('section', { class: 'box', id: 'project' },
     h('div', { class: 'row wrap' }, h('h3', { class: 'grow' }, '项目与版本目录'), prepared ? badge('已同步') : badge('待准备')),
+    !prepared && !preview ? h('p', { class: 'quiet text' }, '在这里准备开发目录。开发设备由「设置自动化」指定，运行器按主仓的 ', h('code', {}, '.aiws/prepare'), ' 布置仓库。单仓项目可使用内置 Git 流程。') : null,
     h('div', { class: 'pair' }, field('产品主仓', product), field('入口分支', entry), field('版本 ID', id)),
     h('p', { class: 'quiet text' }, '入口分支与产品主仓的目标分支一致。版本 ID 决定目录，发布版本号可单独修改。', config?.primary ? '主 Issue 仓库为 ' + config.primary.path + '。' : ''),
     h('div', { class: 'actions' },
@@ -1145,6 +1146,35 @@ async function audit(item) {
 const issueRef = (issue) => issue.仓库 + '#' + issue.编号
 const inactive = (issue) => issue['GitHub 状态'] === 'closed' || issue.处理 === '不处理'
 
+async function issueSyncByRepo() {
+  const latest = new Map()
+  if (!aiws.bindings.sync?.capabilities?.includes('read')) return latest
+  const progress = await aiws.input('sync').rows({ fields: ['仓库', '上次结果', '问题', '时间'] })
+  for (const row of progress) {
+    const old = latest.get(row.仓库)
+    if (old && Date.parse(old.时间) > Date.parse(row.时间)) continue
+    latest.set(row.仓库, row)
+  }
+  return latest
+}
+
+function showIssueSync(config, progress, issues) {
+  const box = el('sync-status')
+  const warnings = (config?.repos ?? []).map((repo) => progress.get(repo.alias)).filter((row) => row?.问题)
+  box.hidden = !warnings.length
+  if (!warnings.length) return box.replaceChildren()
+  const counts = new Map()
+  for (const issue of issues) counts.set(issue.仓库, (counts.get(issue.仓库) || 0) + 1)
+  box.replaceChildren(
+    h('ul', { class: 'grow' }, warnings.map((row) => h('li', { class: 'text', 'data-repo': row.仓库 },
+      h('strong', {}, row.仓库), '　已收录 ' + (counts.get(row.仓库) || 0) + ' 条 Issue　', row.上次结果, '　', row.问题,
+    ))),
+    warnings.some((row) => row.上次结果?.startsWith('失败'))
+      ? act('核对同步设置', () => go('settings'))
+      : act('继续同步', () => el('sync').click()),
+  )
+}
+
 function sticky(props, heading, status, title, body) {
   return h('button', { type: 'button', class: 'sticky', ...props },
     h('span', { class: 'row' }, h('span', { class: 'grow cut', title: heading }, heading), h('span', { class: 'state' }, status)),
@@ -1235,11 +1265,12 @@ function wires() {
 }
 
 async function paintBoard(config, mine) {
-  const [items, plan, inbox, candidates] = await Promise.all([rows('items'), rows('plan'), rows('inbox'), rows('candidates')])
+  const [items, plan, inbox, candidates, progress] = await Promise.all([rows('items'), rows('plan'), rows('inbox'), rows('candidates'), issueSyncByRepo()])
   const names = await sourcesOf(inbox)
   if (mine !== version) return
   hasRepositories = Boolean(config)
   el('sync').hidden = el('scan').hidden = el('organize').hidden = !hasRepositories
+  el('prepare-project').hidden = !canConfigure || !config || Boolean(config.project)
   noted = new Set([...names].filter(([, entry]) => entry.note).map(([id]) => id))
   const live = items.filter((item) => item.关闭 !== true)
   const needs = live.filter((item) => item.类型 !== 'PR')
@@ -1252,6 +1283,7 @@ async function paintBoard(config, mine) {
   const proposals = [...accepted, ...pending]
   const order = new Map([...new Set(proposals.flatMap((row) => refs(row.来源)))].map((id, i) => [id, i]))
   const issues = inbox.filter((issue) => !issue.样例).sort((a, b) => Number(inactive(a)) - Number(inactive(b)) || (order.get(a._id) ?? -1) - (order.get(b._id) ?? -1))
+  showIssueSync(config, progress, issues)
   lane('issues', issues.map((issue) => issueNote(issue, linked.has(issue._id))), hasRepositories ? '点「同步 Issue」收集仓库里的原始意图' : '连接 GitHub 后在这里查看 Issue')
   lane('candidates', proposals.map((row) => candidateNote(row, names, docs.get(row.需求))), '整理意图后，在这里审阅候选需求')
   lane('drafts', [...docs.values()].map((item) => ticket(item, 'draft', plan)), '接受候选需求，或直接新建需求')
@@ -1666,7 +1698,7 @@ function worktreeSettings(policy, available) {
 
 async function paintSettings() {
   const { repos, policy, config, problem } = await settings()
-  const [checks, progress, hasHook, hasProject] = await Promise.all([rows('checks'), rows('sync'), hasTextField('policy', '工作树脚本'), hasTextField('policy', '产品主仓')])
+  const [checks, progress, hasHook, hasProject] = await Promise.all([rows('checks'), issueSyncByRepo(), hasTextField('policy', '工作树脚本'), hasTextField('policy', '产品主仓')])
   const samples = repos.some((row) => row.样例 === true)
   const real = config?.repos.filter((repo) => !repo.sample) ?? []
   const state = (repo) => {
@@ -1691,12 +1723,14 @@ async function paintSettings() {
             { class: 'list' },
             real.map((repo) => {
               const { text, name, row } = state(repo)
-              const cursor = progress.find((one) => one.仓库 === repo.alias)
+              const cursor = progress.get(repo.alias)
               return h(
                 'li',
                 {},
                 h('div', { class: 'row wrap' }, h('strong', {}, repo.alias), h('span', { class: 'mono cut quiet' }, repo.path), h('span', { class: 'grow' }), repo === config.product ? badge('产品主仓') : null, repo === config.primary ? badge('主 Issue') : null, badge(name)),
-                h('p', { class: 'quiet text' }, text + (row ? '\n' + row.设备 + '　' + (row.账号 || '未知账号') + '　权限 ' + (row.仓库权限 || '未知') + '　写入' + (row.写权限 || '未知') + '　' + when(row.检查时间) : '') + (cursor ? '\nIssue 同步　' + (cursor.问题 || cursor.上次结果) + '　' + when(cursor.时间) : '')),
+                h('p', { class: 'quiet text' }, text + (row ? '\n' + row.设备 + '　' + (row.账号 || '未知账号') + '　权限 ' + (row.仓库权限 || '未知') + '　写入' + (row.写权限 || '未知') + '　' + when(row.检查时间) : '')),
+                cursor ? h('p', { class: 'quiet text' }, 'Issue 同步　', cursor.上次结果, '　', when(cursor.时间)) : null,
+                cursor?.问题 ? h('p', { class: 'setup-error text' }, cursor.问题) : null,
               )
             }),
           ),
@@ -1969,8 +2003,10 @@ el('bar').append(
     manual = false
     await refresh()
   }) : '',
+  h('button', { id: 'prepare-project', type: 'button', hidden: true, title: '工作区配置 → 项目与版本目录', onclick: () => go('settings') }, '准备开发目录'),
   h('span', { class: 'grow' }),
   ...[['intents', '候选需求'], ['branch', '开发计划'], ['release', '发布准备'], ['records', '交付记录'], ['backlog', '未规划'], ['settings', '工作区配置']].map(([page, label]) => h('button', { type: 'button', class: 'link', onclick: () => go(page) }, label)),
+  h('div', { id: 'sync-status', class: 'row', role: 'status', 'aria-label': 'Issue 同步进度', hidden: true }),
 )
 el('scan').append(icon('scan'), '扫描 PR')
 el('scan').onclick = guard(() => launch('scan-pr'))

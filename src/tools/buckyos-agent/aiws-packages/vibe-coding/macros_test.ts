@@ -232,6 +232,106 @@ Deno.test("Issues arrive once per repository and number, and keep what people wr
   }
 });
 
+Deno.test("Issue sync backfills a truncated 0.1.23 import and pages through tied timestamps", async () => {
+  const b = await bench();
+  const updated = "2026-03-01T00:00:00Z";
+  const issues = Array.from({ length: 212 }, (_, i) => ({
+    number: i + 1,
+    title: "标题 " + i,
+    updated,
+    body: i === 100 ? "<!-- aiws:delivery abc -->" : "文".repeat(1200),
+    pull: i === 99,
+    author: "dev",
+    state: i === 1 ? "closed" : "open",
+  }));
+  try {
+    await b.github((s: Row) => s.repos[APP].issues = issues);
+    const id = (await b.github()).repos[APP].id;
+    b.tables.sync.push({ _id: "s", 仓库: "app", "仓库 ID": id, 已同步到: updated, 问题: "这次没有读完，下次从断点继续。" });
+    b.tables.inbox.push({ _id: "i", 仓库: "app", "仓库 ID": id, 编号: 1, 标题: "旧", 人工补充: "保留", 处理: "已规划" });
+    await b.run("sync");
+    const calls = b.calls.filter((one) => one.params.repo === APP);
+    assert.ok(calls.every((one) => !one.params.since));
+    assert.ok(calls.length > 3 && calls.some((one) => one.params.offset === 100) && calls.some((one) => one.params.offset === 200));
+    assert.deepEqual(b.tables.inbox.map((r) => r.编号), issues.filter((i) => ![2, 100, 101].includes(i.number)).map((i) => i.number));
+    const note = b.tables.inbox[0];
+    assert.deepEqual([note.标题, note.人工补充, note.处理], ["标题 0", "保留", "已规划"]);
+    const row = b.find("sync", { 仓库: "app" });
+    assert.deepEqual([row.上次结果, row.问题, row.续读位置, row.已同步到], ["新增 208 · 更新 1", "", "", updated]);
+    await b.github((s: Row) => s.repos[APP].issues[0].state = "closed");
+    await b.run("sync");
+    assert.equal(note["GitHub 状态"], "closed");
+    assert.equal(row.问题, "");
+    assert.equal(row.上次结果, "新增 1 · 更新 1");
+    await b.run("sync");
+    assert.equal(row.上次结果, "新增 0 · 更新 0");
+    assert.equal(b.tables.inbox.length, 210);
+  } finally {
+    await b.close();
+  }
+});
+
+Deno.test("Issue sync keeps a fixed query across failure and resumes after filtered rows", async () => {
+  const b = await bench();
+  const updated = "2026-03-02T00:00:00Z";
+  const old = "2026-03-01T00:00:00Z";
+  try {
+    const id = (await b.github()).repos[APP].id;
+    b.tables.sync.push({ _id: "s", 仓库: "app", "仓库 ID": id, 已同步到: old });
+    await b.github((s: Row) => {
+      s.repos[APP].issues = Array.from({ length: 200 }, (_, i) => ({
+        number: i + 1, title: "标题", updated, author: "dev", body: "正文", state: "open", pull: i % 2 === 0,
+      }));
+    });
+    const job = b.job.bind(b);
+    b.job = (alias, request, started) => {
+      if (request.args.repo === APP && request.args.offset === 100) {
+        return Promise.resolve({ ok: false, error: { code: "JOB_FAILED", message: "连接中断" } });
+      }
+      return job(alias, request, started);
+    };
+    await b.run("sync");
+    const row = b.find("sync", { 仓库: "app" });
+    assert.match(row.问题, /连接中断/);
+    assert.deepEqual([row.已同步到, JSON.parse(row.续读位置).offset, b.tables.inbox.length], [old, 100, 50]);
+    assert.equal(b.find("sync", { 仓库: "sdk" }).问题, "");
+    b.job = job;
+    await b.run("sync", {}, { schedule: true });
+    const queries = b.calls.filter((c) => c.params.repo === APP).map((c) => c.params);
+    assert.ok(queries.every((q) => q.since === "2026-02-28T23:59:00Z"));
+    assert.deepEqual(queries.map((q) => q.offset), [0, 100, 100, 200]);
+    assert.deepEqual([row.问题, row.续读位置, row.已同步到, b.tables.inbox.length], ["", "", updated, 100]);
+  } finally {
+    await b.close();
+  }
+});
+
+Deno.test("Issue sync continues a large open-only import at the byte limit, even inside a page", async () => {
+  const b = await bench();
+  const updated = "2026-03-03T00:00:00Z";
+  try {
+    b.tables.repos = b.tables.repos.slice(0, 1);
+    const entries = Array.from({ length: 251 }, (_, i) => ({
+      number: i + 1, title: "大条目", body: "文".repeat(6000), author: "dev", updated, state: "open",
+    }));
+    await b.github((s: Row) => s.repos[APP].issues = entries);
+    await b.run("sync");
+    const row = b.find("sync", { 仓库: "app" });
+    const count = b.tables.inbox.length;
+    assert.ok(count > 200 && count < entries.length);
+    assert.match(row.问题, /尚未读完/);
+    assert.deepEqual([row.已同步到, JSON.parse(row.续读位置).offset], ["", count]);
+    const next = b.calls.length;
+    await b.run("sync");
+    assert.equal(b.calls[next].params.offset, count);
+    assert.ok(b.calls.every((one) => !one.params.since));
+    assert.deepEqual(b.tables.inbox.map((r) => r.编号), entries.map((i) => i.number));
+    assert.deepEqual([row.问题, row.续读位置, row.已同步到], ["", "", updated]);
+  } finally {
+    await b.close();
+  }
+});
+
 Deno.test("Scattered intents become candidates that only name their own sources", async () => {
   const b = await bench();
   try {

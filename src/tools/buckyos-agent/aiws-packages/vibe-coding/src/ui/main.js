@@ -41,8 +41,10 @@ el('bar').append(
     manual = false
     await refresh()
   }) : '',
+  h('button', { id: 'prepare-project', type: 'button', hidden: true, title: '工作区配置 → 项目与版本目录', onclick: () => go('settings') }, '准备开发目录'),
   h('span', { class: 'grow' }),
   ...[['intents', '候选需求'], ['branch', '开发计划'], ['release', '发布准备'], ['records', '交付记录'], ['backlog', '未规划'], ['settings', '工作区配置']].map(([page, label]) => h('button', { type: 'button', class: 'link', onclick: () => go(page) }, label)),
+  h('div', { id: 'sync-status', class: 'row', role: 'status', 'aria-label': 'Issue 同步进度', hidden: true }),
 )
 el('scan').append(icon('scan'), '扫描 PR')
 el('scan').onclick = guard(() => launch('scan-pr'))

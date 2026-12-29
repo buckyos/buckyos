@@ -78,6 +78,35 @@ async function audit(item) {
 const issueRef = (issue) => issue.仓库 + '#' + issue.编号
 const inactive = (issue) => issue['GitHub 状态'] === 'closed' || issue.处理 === '不处理'
 
+async function issueSyncByRepo() {
+  const latest = new Map()
+  if (!aiws.bindings.sync?.capabilities?.includes('read')) return latest
+  const progress = await aiws.input('sync').rows({ fields: ['仓库', '上次结果', '问题', '时间'] })
+  for (const row of progress) {
+    const old = latest.get(row.仓库)
+    if (old && Date.parse(old.时间) > Date.parse(row.时间)) continue
+    latest.set(row.仓库, row)
+  }
+  return latest
+}
+
+function showIssueSync(config, progress, issues) {
+  const box = el('sync-status')
+  const warnings = (config?.repos ?? []).map((repo) => progress.get(repo.alias)).filter((row) => row?.问题)
+  box.hidden = !warnings.length
+  if (!warnings.length) return box.replaceChildren()
+  const counts = new Map()
+  for (const issue of issues) counts.set(issue.仓库, (counts.get(issue.仓库) || 0) + 1)
+  box.replaceChildren(
+    h('ul', { class: 'grow' }, warnings.map((row) => h('li', { class: 'text', 'data-repo': row.仓库 },
+      h('strong', {}, row.仓库), '　已收录 ' + (counts.get(row.仓库) || 0) + ' 条 Issue　', row.上次结果, '　', row.问题,
+    ))),
+    warnings.some((row) => row.上次结果?.startsWith('失败'))
+      ? act('核对同步设置', () => go('settings'))
+      : act('继续同步', () => el('sync').click()),
+  )
+}
+
 function sticky(props, heading, status, title, body) {
   return h('button', { type: 'button', class: 'sticky', ...props },
     h('span', { class: 'row' }, h('span', { class: 'grow cut', title: heading }, heading), h('span', { class: 'state' }, status)),
@@ -168,11 +197,12 @@ function wires() {
 }
 
 async function paintBoard(config, mine) {
-  const [items, plan, inbox, candidates] = await Promise.all([rows('items'), rows('plan'), rows('inbox'), rows('candidates')])
+  const [items, plan, inbox, candidates, progress] = await Promise.all([rows('items'), rows('plan'), rows('inbox'), rows('candidates'), issueSyncByRepo()])
   const names = await sourcesOf(inbox)
   if (mine !== version) return
   hasRepositories = Boolean(config)
   el('sync').hidden = el('scan').hidden = el('organize').hidden = !hasRepositories
+  el('prepare-project').hidden = !canConfigure || !config || Boolean(config.project)
   noted = new Set([...names].filter(([, entry]) => entry.note).map(([id]) => id))
   const live = items.filter((item) => item.关闭 !== true)
   const needs = live.filter((item) => item.类型 !== 'PR')
@@ -185,6 +215,7 @@ async function paintBoard(config, mine) {
   const proposals = [...accepted, ...pending]
   const order = new Map([...new Set(proposals.flatMap((row) => refs(row.来源)))].map((id, i) => [id, i]))
   const issues = inbox.filter((issue) => !issue.样例).sort((a, b) => Number(inactive(a)) - Number(inactive(b)) || (order.get(a._id) ?? -1) - (order.get(b._id) ?? -1))
+  showIssueSync(config, progress, issues)
   lane('issues', issues.map((issue) => issueNote(issue, linked.has(issue._id))), hasRepositories ? '点「同步 Issue」收集仓库里的原始意图' : '连接 GitHub 后在这里查看 Issue')
   lane('candidates', proposals.map((row) => candidateNote(row, names, docs.get(row.需求))), '整理意图后，在这里审阅候选需求')
   lane('drafts', [...docs.values()].map((item) => ticket(item, 'draft', plan)), '接受候选需求，或直接新建需求')

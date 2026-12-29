@@ -176,6 +176,55 @@ const SDK = 'acme/workbench-sdk'
 const MACHINES = [{ runtime_id: 'rt_ood', name: 'OOD1' }, { runtime_id: 'rt_linux', name: '工作机' }, { runtime_id: 'rt_dv', name: 'DV' }]
 const ON: Record<string, string> = { github: 'rt_ood', dev: 'rt_linux', dv: 'rt_dv', box: 'rt_dv' }
 
+test('the board reports incomplete Issue sync per repository and clears the warning after recovery', async ({ page, api }) => {
+  const title = `vibe sync ${Date.now()}`
+  await create(page, title)
+  const ws = await workspaceOf(api, title)
+  const board = control(page, 'task-card')
+  await board.getByLabel('GitHub 仓库').fill(APP)
+  await board.getByLabel('仓库简称').fill('app')
+  await board.getByRole('button', { name: '保存并继续' }).click()
+  await expect(board.getByText(/工作区配置 → 项目与版本目录/)).toBeVisible()
+  await board.getByRole('button', { name: '进入工作台' }).click()
+  await expect(board.getByRole('button', { name: '准备开发目录' })).toBeVisible()
+  const warning = board.getByRole('status', { name: 'Issue 同步进度' })
+  const incomplete = '尚未读完，请再次同步 Issue 继续。'
+  const failed = '失败，已保留上次内容'
+  const issues = Array.from({ length: 47 }, (_, i) => ({ record_id: 'app-' + i, values: { repo: 'app', number: i + 1, title: '问题 ' + (i + 1), state: 'open' } }))
+  const added = await api.commit(ALICE, ws, [
+    { op: 'table.insert_records', source_id: 'repos-data', records: [{ record_id: 'sdk', values: { alias: 'sdk', url: 'https://github.com/' + SDK, base: 'dev' } }] },
+    { op: 'table.insert_records', source_id: 'inbox-data', records: [...issues, { record_id: 'demo', values: { repo: 'app', number: 99, title: '样例', sample: true } }] },
+    { op: 'table.insert_records', source_id: 'sync-data', records: [
+      { record_id: 'partial', values: { repo: 'app', result: '新增 47 · 更新 0', problem: incomplete } },
+      { record_id: 'error', values: { repo: 'sdk', result: failed, problem: '缺少访问权限' } },
+    ] },
+  ])
+  expect(added.status).toBe('accepted')
+  await expect(board.locator('#issues [data-issue]')).toHaveCount(47)
+  await expect(warning.locator('[data-repo="app"]')).toContainText('已收录 47 条 Issue')
+  await expect(warning.locator('[data-repo="app"]')).toContainText(incomplete)
+  await expect(warning.locator('[data-repo="sdk"]')).toContainText('缺少访问权限')
+  await shot(page, 'sync-incomplete')
+  await warning.getByRole('button', { name: '核对同步设置' }).click()
+  const settings = control(page, 'settings-work')
+  await expect(settings.locator('#project')).toContainText('.aiws/prepare')
+  await expect(settings.locator('li').filter({ hasText: incomplete })).toContainText('新增 47 · 更新 0')
+  await expect(settings.locator('li').filter({ hasText: '缺少访问权限' })).toContainText(failed)
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'main')
+  const recover = async (record_id: string) => {
+    const values = await Promise.all(['problem', 'result'].map(async (field_id) => ({
+      record_id, field_id, value: field_id === 'problem' ? '' : '新增 0 · 更新 0',
+      expect: { rev: (await api.cell(ALICE, ws.workspace_id, 'sync-data', record_id, field_id)).rev },
+    })))
+    expect((await api.commit(ALICE, ws, [{ op: 'table.set_values', source_id: 'sync-data', values }])).status).toBe('accepted')
+  }
+  await recover('error')
+  await expect(warning.getByRole('button', { name: '继续同步' })).toBeVisible()
+  await recover('partial')
+  await expect(warning).toBeHidden()
+  await expect(board.locator('#issues [data-issue]')).toHaveCount(47)
+})
+
 test('opting into a project retains the legacy hook and suggests only participating repositories', async ({ page, api }) => {
   const title = `vibe layout ${Date.now()}`
   await create(page, title)
@@ -890,5 +939,42 @@ if request['phase'] == 'plan':
     await confirm(page)
     await expect(branch.getByRole('heading', { name: '待回收目录' })).toHaveCount(0)
     expect(JSON.parse((await rows(api, id, 'plan'))[0].项目基线).reclaimed).toBe(true)
+  })
+
+  test('one sync shows all 179 open Issues across large GitHub pages', async ({ page, api }) => {
+    test.setTimeout(150_000)
+    const title = `vibe pagination ${Date.now()}`
+    await create(page, title)
+    const { workspace_id } = await workspaceOf(api, title)
+    await directory(page, api, workspace_id, lab)
+    const issues = Array.from({ length: 182 }, (_, index) => ({
+      number: index + 1, title: '需求 ' + (index + 1), body: '详细说明'.repeat(285), author: 'dev',
+      state: 'open', updated: '2026-03-01T12:00:00Z', pull: [0, 99, 100].includes(index),
+    }))
+    lab.github((state: Json) => { state.repos[APP].issues = issues })
+    const board = control(page, 'task-card')
+    await board.getByLabel('GitHub 仓库').fill(APP)
+    await board.getByRole('button', { name: '保存并继续' }).click()
+    await board.getByRole('button', { name: '进入工作台' }).click()
+    await board.getByRole('button', { name: '设置自动化' }).click()
+    await setup(page).locator('[data-wish-id="macro-sync"]').check()
+    const next = setup(page).getByTestId('aiws-setup-next')
+    await next.click()
+    await expect(setup(page).locator('[data-field="device"] option:checked')).toContainText('OOD1')
+    await setup(page).locator('[data-field="account"]:visible').fill(lab.binding(ON.github, [APP]).account)
+    await next.click()
+    await expect(setup(page).locator('[data-command="github.issues"]')).toBeVisible()
+    await next.click()
+    await expect(setup(page)).toHaveCount(0, { timeout: 60_000 })
+    await board.getByRole('button', { name: '同步 Issue' }).click()
+    await expect(board.locator('#issues [data-issue]')).toHaveCount(179, { timeout: 60_000 })
+    await expect(board.getByRole('status', { name: 'Issue 同步进度' })).toBeHidden()
+    const numbers = (await rows(api, workspace_id, 'inbox')).map((row) => row.编号)
+    expect(numbers.sort((a, b) => a - b)).toEqual(issues.filter((i) => !i.pull).map((i) => i.number))
+    await shot(page, 'sync-complete')
+    await board.getByRole('button', { name: '准备开发目录' }).click()
+    const settings = control(page, 'settings-work')
+    await expect(settings.getByRole('heading', { name: '项目与版本目录' })).toBeVisible()
+    await expect(settings.getByText(/新增 179 · 更新 0/)).toBeVisible()
   })
 })

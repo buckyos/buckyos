@@ -81,10 +81,10 @@ export const macros = {
   },
   sync: {
     title: '同步 Issue',
-    about: '增量读取获准仓库的 Issue，写进留存表。可以定时运行。',
+    about: '首次按页读取获准仓库中未关闭的 Issue，之后增量同步状态。可以定时运行。',
     commands: commands.sync,
-    inputs: { ...config, sync: ['仓库 ID', '仓库', '已同步到', '问题'], inbox: ['仓库 ID', '编号', '标题', 'Issue 地址', '仓库', '正文', 'GitHub 状态'] },
-    results: { inbox: ['仓库 ID', '编号', '标题', 'Issue 地址', '仓库', '正文', 'GitHub 状态', '作者', '更新时间'], sync: ['仓库 ID', '仓库', '已同步到', '上次结果', '问题', '时间'] },
+    inputs: { ...config, sync: ['仓库 ID', '仓库', '已同步到', '续读位置', '问题', '时间'], inbox: ['仓库 ID', '编号', '标题', 'Issue 地址', '仓库', '正文', 'GitHub 状态', '作者'] },
+    results: { inbox: ['仓库 ID', '编号', '标题', 'Issue 地址', '仓库', '正文', 'GitHub 状态', '作者', '更新时间'], sync: ['仓库 ID', '仓库', '已同步到', '续读位置', '上次结果', '问题', '时间'] },
     log: false,
   },
   'scan-pr': {

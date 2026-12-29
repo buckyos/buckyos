@@ -20,7 +20,7 @@ function worktreeSettings(policy, available) {
 
 async function paintSettings() {
   const { repos, policy, config, problem } = await settings()
-  const [checks, progress, hasHook, hasProject] = await Promise.all([rows('checks'), rows('sync'), hasTextField('policy', '工作树脚本'), hasTextField('policy', '产品主仓')])
+  const [checks, progress, hasHook, hasProject] = await Promise.all([rows('checks'), issueSyncByRepo(), hasTextField('policy', '工作树脚本'), hasTextField('policy', '产品主仓')])
   const samples = repos.some((row) => row.样例 === true)
   const real = config?.repos.filter((repo) => !repo.sample) ?? []
   const state = (repo) => {
@@ -45,12 +45,14 @@ async function paintSettings() {
             { class: 'list' },
             real.map((repo) => {
               const { text, name, row } = state(repo)
-              const cursor = progress.find((one) => one.仓库 === repo.alias)
+              const cursor = progress.get(repo.alias)
               return h(
                 'li',
                 {},
                 h('div', { class: 'row wrap' }, h('strong', {}, repo.alias), h('span', { class: 'mono cut quiet' }, repo.path), h('span', { class: 'grow' }), repo === config.product ? badge('产品主仓') : null, repo === config.primary ? badge('主 Issue') : null, badge(name)),
-                h('p', { class: 'quiet text' }, text + (row ? '\n' + row.设备 + '　' + (row.账号 || '未知账号') + '　权限 ' + (row.仓库权限 || '未知') + '　写入' + (row.写权限 || '未知') + '　' + when(row.检查时间) : '') + (cursor ? '\nIssue 同步　' + (cursor.问题 || cursor.上次结果) + '　' + when(cursor.时间) : '')),
+                h('p', { class: 'quiet text' }, text + (row ? '\n' + row.设备 + '　' + (row.账号 || '未知账号') + '　权限 ' + (row.仓库权限 || '未知') + '　写入' + (row.写权限 || '未知') + '　' + when(row.检查时间) : '')),
+                cursor ? h('p', { class: 'quiet text' }, 'Issue 同步　', cursor.上次结果, '　', when(cursor.时间)) : null,
+                cursor?.问题 ? h('p', { class: 'setup-error text' }, cursor.问题) : null,
               )
             }),
           ),

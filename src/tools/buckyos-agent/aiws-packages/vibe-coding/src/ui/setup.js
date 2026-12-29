@@ -37,7 +37,7 @@ function showSetup({ config, repos, policy, problem }) {
     const { path, base } = config.product || config.primary
     setup.replaceChildren(h('div', { class: 'setup-body' }, steps, title, h('h3', {}, path + '　·　' + base),
       h('p', {}, '仓库已保存。可以先手动写需求和计划，或选择 GitHub 账号和开发设备。'),
-      h('p', { class: 'quiet' }, '设置自动化后，前往「工作区配置」核对主仓入口和仓库范围，准备只读版本目录。开发、推送和测试可稍后单独开启。'),
+      h('p', { class: 'quiet' }, '设置自动化后，前往「工作区配置 → 项目与版本目录」准备开发目录。先预览主仓入口，核对仓库和授权，再同步当前版本。'),
       h('div', { class: 'actions' }, act('设置自动化', () => automation(config), true), act('进入工作台', enterBoard), act('工作区配置', () => go('settings')))))
     return true
   }

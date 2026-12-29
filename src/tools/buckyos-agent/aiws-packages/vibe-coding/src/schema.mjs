@@ -87,6 +87,7 @@ export const tables = {
       field('repo_id', '仓库 ID'),
       field('repo', '仓库'),
       field('since', '已同步到'),
+      field('resume', '续读位置'),
       field('result', '上次结果'),
       field('problem', '问题'),
       field('at', '时间', 'datetime'),

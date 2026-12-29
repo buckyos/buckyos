@@ -143,6 +143,22 @@ svg.icon {
 #bar .grow {
   flex: 1;
 }
+#sync-status {
+  flex-basis: 100%;
+  max-width: calc(100vw - 32px);
+  border: 1px solid #f0d9a4;
+  border-radius: 8px;
+  background: #fff8e9;
+  color: #80520b;
+  font-size: 13px;
+  padding: 6px 10px;
+}
+#sync-status ul {
+  list-style: none;
+  max-height: 84px;
+  overflow: auto;
+  padding: 0;
+}
 .lane {
   --ink: #8a570a;
   --pale: #fff3d9;

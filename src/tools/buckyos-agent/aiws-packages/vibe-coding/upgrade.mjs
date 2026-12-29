@@ -72,6 +72,7 @@ const beforeWorktrees = {
     values: 'eadca047f7117ba2ecf5ffc8f92e7efc939734f536a7681bb94e4a3d397f7b04',
   },
 }
+const from23 = { sync: '5405f3afb3cfa070df9666f127af47899ef905b36c03f8b4aa958fe05c720345' }
 const from22 = {
   "config": "86364e9763b4d532556513929e9dbcb7718924e060deb347d414039666f21477",
   "gh-status": "1e21b206d573b75de65ccd83b411e709eeadaece13adb57c137d57122774c3ad",
@@ -92,6 +93,7 @@ const from22 = {
 const version = json('app.json').version
 const digest = json('aiws-manifest.json').controls[0].digest
 const from = [
+  'sha256:84add872944513b76edd5764e1ea0ec9ec15db5f95e61bc895ed209f60f2bb1a',
   'sha256:5fde048b14b24fdd62fcccda7fd33b770ad0b682006d3640c8ae84a1b9c94cbe',
   'sha256:ba6375f7961c2a4191185ae3265b6e3daf0e6d46f79af2eb197a1d1b122985b7',
   'sha256:e8c4bb4d9b0647ad8154f86b383f26fbb5b5f4b89f6c2877b2e153f29c630c39',
@@ -115,6 +117,7 @@ if (control) {
 const fields = []
 const preconditions = []
 const additions = {
+  sync: ['resume'],
   policy: ['worktree_hook', 'product', 'version_id', 'preview', 'project', 'history', 'location'],
   plan: ['task_name', 'repositories', 'project', 'location'],
 }
@@ -205,7 +208,7 @@ for (const [i, name] of Object.keys(macros).entries()) {
   const prior = beforeWorktrees[name]
   const original = old.program?.digest === previous[name] && keys.every((key) => key_revs[key] === 1)
   const values = hash(keys.map((key) => old[key]))
-  const released = values === from22[name] || (prior && old.program?.digest === prior.digest && values === prior.values)
+  const released = values === from23[name] || values === from22[name] || (prior && old.program?.digest === prior.digest && values === prior.values)
   if ((!original && !released) || old.title !== payload.title) {
     skipped.push(entity_id)
     continue

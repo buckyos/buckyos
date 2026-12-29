@@ -96,6 +96,7 @@ function projectSettings(repos, policy, config) {
   }
   return h('section', { class: 'box', id: 'project' },
     h('div', { class: 'row wrap' }, h('h3', { class: 'grow' }, '项目与版本目录'), prepared ? badge('已同步') : badge('待准备')),
+    !prepared && !preview ? h('p', { class: 'quiet text' }, '在这里准备开发目录。开发设备由「设置自动化」指定，运行器按主仓的 ', h('code', {}, '.aiws/prepare'), ' 布置仓库。单仓项目可使用内置 Git 流程。') : null,
     h('div', { class: 'pair' }, field('产品主仓', product), field('入口分支', entry), field('版本 ID', id)),
     h('p', { class: 'quiet text' }, '入口分支与产品主仓的目标分支一致。版本 ID 决定目录，发布版本号可单独修改。', config?.primary ? '主 Issue 仓库为 ' + config.primary.path + '。' : ''),
     h('div', { class: 'actions' },

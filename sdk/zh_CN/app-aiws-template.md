@@ -423,6 +423,8 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 
 工作台控件通过 `aiws.openCommandGrants(repos)` 提供仓库名。Desktop 根据 Agent 的运行环境预选设备、填入可用的设备标识和配置 ID，并让主人核对系统账号和仓库范围。多个新资源可以共用账号和仓库，也可以单独修改。模板中不要写入作者的设备标识、配置 ID 或系统账号。
 
+0.1.24 的 `macro-sync` 通过 `github.issues@1` 逐批读取 GitHub。首次省略 `since`，之后以最近一次完整同步的时间回退 60 秒查询变更。整轮保持查询条件不变。收到 `truncated: true` 时，将原始 `items.length` 加到 `offset`，再请求下一批。跳过的 PR 和交付 Issue 也占位置。未完成时将续读位置和本次已读条目一起写回，读完后才推进时间。旧工作区需更新命令契约并重新发布“同步 Issue”。
+
 0.1.23 把产品主仓与主 Issue 仓库分开。工作台只保存产品入口、用户选择和实际回执。主仓的 `.aiws/prepare` 根据版本和任务返回仓库与目录布局，入口约定见 `src/tools/buckyos-agent/aiws-packages/vibe-coding/README.md`。简单单仓项目可省略脚本。
 
 - `macro-project` 先用 `github.bundle` 解析主仓提交，再把当前运行中的产物引用交给 `coding.project`。显式核准脚本后才能预览依赖。缺少授权时将仓库名交给宿主供主人核对。整组同步成功才写入版本记录。
