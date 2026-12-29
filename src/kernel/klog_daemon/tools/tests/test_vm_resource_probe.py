@@ -38,7 +38,15 @@ class ResourceProbeTests(unittest.TestCase):
                 self.assertEqual(report['snapshot_temporary_budget_bytes'], 1024 * probe.MIB)
                 self.assertEqual(sum(report[k] for k in ['live_and_wal_allowance_bytes', 'snapshot_temporary_budget_bytes', 'artifacts_allowance_bytes', 'safety_margin_bytes']), report['minimum_disk_bytes'])
             with self.assertRaisesRegex(ValueError, 'unsupported'):
-                probe.admission(root, 500000)
+                probe.admission(root, 500001)
+
+    def test_500k_admission_separates_memory_and_complete_space_budget(self):
+        for memory, free in [(1279*probe.MIB, 16*1024*probe.MIB), (1280*probe.MIB, 16383*probe.MIB)]:
+            with self.assertRaisesRegex(ValueError, '500k baseline'):
+                probe.admission_values({'MemAvailable': memory}, free, 500000)
+        result = probe.admission_values({'MemAvailable': 1280*probe.MIB}, 16384*probe.MIB, 500000)
+        self.assertEqual(result['snapshot_temporary_budget_bytes'], 8*1024*probe.MIB)
+        self.assertEqual(sum(result[k] for k in ['snapshot_temporary_budget_bytes','live_and_wal_allowance_bytes','artifacts_allowance_bytes','safety_margin_bytes']), result['minimum_disk_bytes'])
 
     def test_directory_accounting_distinguishes_generations_scratch_and_hardlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -83,6 +91,26 @@ class ResourceProbeTests(unittest.TestCase):
             self.assertEqual(result['status'],'failed')
             self.assertEqual(result['samples'],0)
             self.assertIn('missing RSS',json.loads((root/'resources.json').read_text())['error'])
+
+    def test_returning_to_verification_does_not_count_soak_time_as_sampling_gap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = SimpleNamespace(run=root, node=1)
+            phases = iter(['verification', 'soak', 'soak', 'verification', 'stop'])
+            clock = [0.0]
+            real_read = Path.read_text
+            def read(path, *args, **kwargs):
+                if str(path) == '/var/lib/klog-lab/active-run/owner': return str(root)
+                if path == root / 'resource-phase': return next(phases)
+                return real_read(path, *args, **kwargs)
+            def advance(_seconds): clock[0] += 0.1
+            with patch.object(Path, 'read_text', read), patch.object(probe.subprocess, 'check_output', return_value=str(os.getpid())), patch.object(probe, 'sample', return_value={'VmRSS': 1}), patch.object(probe.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(probe.time, 'sleep', side_effect=advance):
+                result = probe.monitor(args)
+            self.assertEqual(result['status'], 'complete')
+            self.assertEqual(result['samples'], 4)
+            self.assertEqual(result['phases']['verification']['samples'], 2)
+            self.assertAlmostEqual(result['phases']['verification']['max_gap_ms'], 100)
+            self.assertAlmostEqual(result['phases']['soak']['max_gap_ms'], 100)
 
     def test_sample_cap_and_stop_have_distinct_results(self):
         for phase,limit,status in [('stop',1,'complete'),('baseline',0,'failed')]:

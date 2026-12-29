@@ -17,28 +17,36 @@ use stats::LatencyHistogram;
 
 const META_KEYS: u64 = 1_000;
 const SNAPSHOT_INTERVAL: u64 = 5_000;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scale {
     TwentyK,
     HundredK,
+    FiveHundredK,
+    Soak,
 }
 impl Scale {
+    fn catchup_seconds(self) -> u64 {
+        if self.entries() == 500_000 { 600 } else { 120 }
+    }
     fn entries(self) -> u64 {
         match self {
             Self::TwentyK => 20_000,
             Self::HundredK => 100_000,
+            Self::FiveHundredK | Self::Soak => 500_000,
         }
     }
     fn concurrent_entries(self) -> u64 {
         match self {
             Self::TwentyK => 3_968,
             Self::HundredK => 32_768,
+            Self::FiveHundredK | Self::Soak => 131_072,
         }
     }
     fn snapshot_bytes(self) -> u64 {
         (match self {
             Self::TwentyK => 128,
             Self::HundredK => 256,
+            Self::FiveHundredK | Self::Soak => 2048,
         }) * 1024
             * 1024
     }
@@ -46,12 +54,15 @@ impl Scale {
         (match self {
             Self::TwentyK => 512,
             Self::HundredK => 1024,
+            Self::FiveHundredK | Self::Soak => 8192,
         }) * 1024
             * 1024
     }
 }
 #[path = "snapshot_cycles.rs"]
 mod cycles;
+#[path = "soak.rs"]
+pub(super) mod soak;
 
 type Journal = Arc<Mutex<fs::File>>;
 
@@ -83,7 +94,14 @@ pub(super) fn configure(config: &mut toml::Value, scale: Scale) {
         ),
         ("max_in_snapshot_log_to_keep", 1.into()),
         ("purge_batch_size", 1.into()),
-        ("install_snapshot_timeout_ms", 30000.into()),
+        (
+            "install_snapshot_timeout_ms",
+            if scale.entries() == 500_000 {
+                300000.into()
+            } else {
+                30000.into()
+            },
+        ),
         ("election_timeout_min_ms", 1000.into()),
         ("election_timeout_max_ms", 2000.into()),
         ("heartbeat_interval_ms", 250.into()),
@@ -643,12 +661,25 @@ async fn meta_history(
     )
 }
 
+fn anchor_age_us(started: Option<u64>, now: u64) -> Result<u64, String> {
+    let age = now
+        .checked_sub(started.ok_or("dedup anchor time missing")?)
+        .ok_or("dedup anchor clock went backwards")?;
+    if age >= 270_000_000 {
+        return Err(format!(
+            "dedup verification prerequisite expired: anchor age {age}us leaves insufficient margin within the 5-minute TTL; recovery dedup was not verified"
+        ));
+    }
+    Ok(age)
+}
+
 struct Load {
     acknowledged: Vec<(u64, u64)>,
     latency: LatencyHistogram,
     failures: LatencyHistogram,
     attempts: Vec<(u64, u64, bool)>,
     errors: BTreeMap<String, u64>,
+    anchor_started_us: Option<u64>,
 }
 
 async fn workload(
@@ -667,13 +698,16 @@ async fn workload(
         let (run, next, done, file) = (run.clone(), next.clone(), done.clone(), file.clone());
         workers.spawn(async move {
             let began = Instant::now();
-            let mut load = Load {acknowledged:Vec::new(),latency:Default::default(),failures:Default::default(),attempts:Vec::new(),errors:Default::default()};
+            let mut load = Load {acknowledged:Vec::new(),latency:Default::default(),failures:Default::default(),attempts:Vec::new(),errors:Default::default(),anchor_started_us:None};
             loop {
                 if done.as_ref().is_some_and(|d| d.load(Ordering::Acquire)) && began.elapsed() >= Duration::from_secs(3) { break; }
                 let seq = next.fetch_add(1,Ordering::Relaxed);
                 if seq > last {
                     if done.as_ref().is_some_and(|d| !d.load(Ordering::Acquire)) { return Err("concurrent write budget exhausted before catch-up".into()); }
                     break;
+                }
+                if (phase == "baseline" && seq == 1) || (phase == "offline_write" && seq == last.saturating_sub(2 * SNAPSHOT_INTERVAL)) {
+                    load.anchor_started_us = Some(origin.elapsed().as_micros() as u64);
                 }
                 let req = request(&run,seq);
                 journal(&file,json!({"event":"intent","phase":phase,"sequence":seq,"request":req}))?;
@@ -702,7 +736,7 @@ async fn workload(
                 }
                 load.acknowledged.push((accepted.ok_or("append retry budget exhausted")?,seq));
                 if seq % 2000 == 0 { println!("VM large workload: {phase}, sequence={seq}"); }
-                if began.elapsed() > Duration::from_secs(if phase == "offline_write" && last > 20_000 {700} else {240}) { return Err("workload time budget exhausted".into()); }
+                if began.elapsed() > Duration::from_secs(if phase == "offline_write" && last > 100_000 {7200} else if phase == "offline_write" && last > 20_000 {700} else if phase == "catchup" && last > 200_000 {900} else {240}) { return Err("workload time budget exhausted".into()); }
                 sleep(Duration::from_millis(if phase == "catchup" || phase == "pre_catchup" {20} else {10})).await;
             }
             Ok::<_,String>(load)
@@ -714,9 +748,13 @@ async fn workload(
         failures: Default::default(),
         attempts: Vec::new(),
         errors: Default::default(),
+        anchor_started_us: None,
     };
     while let Some(result) = workers.join_next().await {
         let load = result.map_err(error)??;
+        if load.anchor_started_us.is_some() {
+            merged.anchor_started_us = load.anchor_started_us;
+        }
         merged.acknowledged.extend(load.acknowledged);
         merged.latency.merge(&load.latency);
         merged.failures.merge(&load.failures);
@@ -729,14 +767,24 @@ async fn workload(
 }
 
 impl Lab {
+    fn observation_seconds(&self) -> u64 {
+        if let Some(config) = &self.soak {
+            9000 + config.seconds
+        } else if self.large_state.is_some_and(|s| s.entries() == 500_000) {
+            9000
+        } else {
+            900
+        }
+    }
     fn resource_script(&self, node: u16, action: &str) -> String {
         let guest = &self.inventory.nodes[(node - 1) as usize];
         format!(
-            "python3 {0}/vm_resource_probe.py {action} --run {0} --node {node} --vmid {1} --data-uuid {2} --entries {3}",
+            "python3 {0}/vm_resource_probe.py {action} --run {0} --node {node} --vmid {1} --data-uuid {2} --entries {3} --max-seconds {4}",
             self.remote,
             guest.vmid,
             guest.data_uuid,
-            self.large_state.unwrap().entries()
+            self.large_state.unwrap().entries(),
+            self.observation_seconds()
         )
     }
 
@@ -944,7 +992,8 @@ impl Lab {
         let start = origin.elapsed().as_micros() as u64;
         self.storage_partition(victim, false).await?;
         let links_restored = origin.elapsed().as_micros() as u64;
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline =
+            Instant::now() + Duration::from_secs(self.large_state.unwrap().catchup_seconds());
         let mut samples = 0;
         let mut budget_peaks = BTreeMap::<u16, u64>::new();
         let mut capacity_status = BTreeMap::<u16, BTreeMap<String, u64>>::new();
@@ -1100,29 +1149,39 @@ impl Lab {
     }
 
     async fn wait_applied(&self, goal: u64) -> Result<(), String> {
-        timeout(Duration::from_secs(60), async {
-            loop {
-                self.check_monitors().await?;
-                let mut all = true;
-                for node in 1..=3 {
-                    all &= self
-                        .health_report(node)
-                        .await?
-                        .last_applied
-                        .is_some_and(|id| id.index >= goal);
+        timeout(
+            Duration::from_secs(if self.large_state.unwrap().entries() == 500_000 {
+                600
+            } else {
+                60
+            }),
+            async {
+                loop {
+                    self.check_monitors().await?;
+                    let mut all = true;
+                    for node in 1..=3 {
+                        all &= self
+                            .health_report(node)
+                            .await?
+                            .last_applied
+                            .is_some_and(|id| id.index >= goal);
+                    }
+                    if all {
+                        return Ok::<(), String>(());
+                    }
+                    sleep(Duration::from_millis(100)).await;
                 }
-                if all {
-                    return Ok::<(), String>(());
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
-        })
+            },
+        )
         .await
         .map_err(error)?
     }
 
     pub(super) async fn run_large_state(&mut self) -> Result<(), String> {
-        let entries = self.large_state.unwrap().entries();
+        let entries = self
+            .soak
+            .as_ref()
+            .map_or(self.large_state.unwrap().entries(), |c| c.seed_entries);
         self.prepare().await?;
         self.start_resource_monitors().await?;
         let origin = Instant::now();
@@ -1217,26 +1276,33 @@ impl Lab {
         let snapshot_wait = Arc::new(Mutex::new(
             fs::File::create(self.local.join("snapshot-wait.daemon.log")).map_err(error)?,
         ));
-        let leader_before = timeout(Duration::from_secs(60), async {
-            loop {
-                self.check_monitors().await?;
-                let state = self.health_report(leader).await?;
-                journal(
-                    &snapshot_wait,
-                    json!({"minimum_snapshot":minimum_snapshot,"observed":state}),
-                )?;
-                if state
-                    .purged
-                    .is_some_and(|id| id.index > before.last_applied.unwrap().index)
-                    && state
-                        .snapshot
-                        .is_some_and(|id| id.index >= minimum_snapshot)
-                {
-                    return Ok::<_, String>(state);
+        let leader_before = timeout(
+            Duration::from_secs(if self.large_state.unwrap().entries() == 500_000 {
+                600
+            } else {
+                60
+            }),
+            async {
+                loop {
+                    self.check_monitors().await?;
+                    let state = self.health_report(leader).await?;
+                    journal(
+                        &snapshot_wait,
+                        json!({"minimum_snapshot":minimum_snapshot,"observed":state}),
+                    )?;
+                    if state
+                        .purged
+                        .is_some_and(|id| id.index > before.last_applied.unwrap().index)
+                        && state
+                            .snapshot
+                            .is_some_and(|id| id.index >= minimum_snapshot)
+                    {
+                        return Ok::<_, String>(state);
+                    }
+                    sleep(Duration::from_millis(100)).await;
                 }
-                sleep(Duration::from_millis(100)).await;
-            }
-        })
+            },
+        )
         .await
         .map_err(error)??;
         if self.health_report(victim).await?.last_applied != before.last_applied {
@@ -1366,12 +1432,23 @@ impl Lab {
         self.wait_applied(last_goal).await?;
         let drained_at = origin.elapsed().as_micros() as u64;
         self.resource_phase("verification").await?;
-        self.verify_large(&ledger).await?;
         let dedup_sequence = if entries == 20_000 {
             1
         } else {
             entries - 2 * SNAPSHOT_INTERVAL
         };
+        let dedup_age_us = anchor_age_us(
+            if entries == 20_000 {
+                baseline.anchor_started_us
+            } else {
+                seed.anchor_started_us
+            },
+            origin.elapsed().as_micros() as u64,
+        )?;
+        journal(
+            &file,
+            json!({"event":"snapshot-dedup-check","sequence":dedup_sequence,"age_us":dedup_age_us}),
+        )?;
         let first = *ledger
             .logs
             .iter()
@@ -1395,6 +1472,12 @@ impl Lab {
         {
             return Err("large snapshot recovery changed identity".into());
         }
+        self.guarded(self.verify_large(&ledger)).await?;
+        let soak_report = if let Some(config) = self.soak.clone() {
+            Some(self.run_soak(config, &mut ledger, &file).await?)
+        } else {
+            None
+        };
         let mut budgets = Vec::new();
         for node in 1..=3 {
             let budget = self
@@ -1422,32 +1505,37 @@ impl Lab {
             }
             budgets.push(json!({"node":node,"snapshot_budget":budget}));
         }
-        timeout(Duration::from_secs(30), async {
-            loop {
-                self.check_monitors().await?;
-                let mut clean = true;
-                for node in 1..=3 {
-                    let sample = self.resource_report(node).await?;
-                    for field in [
-                        "snapshot_work_bytes",
-                        "snapshot_staging_bytes",
-                        "inactive_generation_bytes",
-                    ] {
-                        clean &= sample["last"][field].as_u64() == Some(0);
+        timeout(
+            Duration::from_secs(if self.large_state.unwrap().entries() == 500_000 {
+                600
+            } else {
+                30
+            }),
+            async {
+                loop {
+                    self.check_monitors().await?;
+                    let mut clean = true;
+                    for node in 1..=3 {
+                        let sample = self.resource_report(node).await?;
+                        for field in [
+                            "snapshot_work_bytes",
+                            "snapshot_staging_bytes",
+                            "inactive_generation_bytes",
+                        ] {
+                            clean &= sample["last"][field].as_u64() == Some(0);
+                        }
                     }
+                    if clean {
+                        return Ok::<(), String>(());
+                    }
+                    sleep(Duration::from_millis(100)).await;
                 }
-                if clean {
-                    return Ok::<(), String>(());
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
-        })
+            },
+        )
         .await
         .map_err(|_| "snapshot scratch or inactive generation did not drain".to_string())??;
         self.finish_resource_monitors().await?;
-        for (&id, &seq) in &ledger.logs {
-            self.history.insert(id, payload(seq));
-        }
+        self.verified_entries = Some(ledger.logs.len());
         let mut snapshot_activity = Vec::new();
         for node in 1..=3 {
             let log = self
@@ -1466,7 +1554,7 @@ impl Lab {
             }
             snapshot_activity.push(json!({"node":node,"rebuilt_on_demand":rebuilt,"reused":reused,"built_total":built,"installed_total":installed}));
         }
-        let report = json!({"schema_version":1,"status":"passed","base_entries":entries,"concurrent_entry_budget":self.large_state.unwrap().concurrent_entries(),"dedup_sequence":dedup_sequence,"snapshot_activity":snapshot_activity,"payload_bytes":1024,"meta_seed_keys":META_KEYS,"verified_logs":ledger.logs.len(),"verified_meta_keys":ledger.meta.len(),"meta_revision":ledger.revision,"expected_cas_conflicts":ledger.conflicts,"victim":victim,"minimum_snapshot_index":minimum_snapshot,"snapshot_interval":SNAPSHOT_INTERVAL,"generation_before":generation_before,"generation_after":generation_after,"before":before,"leader_before":leader_before,"catchup":catchup,"drained_at_us":drained_at,"parallel_write_attempts_overlapping_recovery":overlap,"parallel_cas_races_overlapping_recovery":meta_overlap,"seed_latency":seed.latency.summary(),"pre_catchup_latency":comparison.latency.summary(),"concurrent_latency":concurrent.latency.summary(),"recovery_overlap_latency":recovery_latency.summary(),"recovery_overlap_failure_latency":recovery_failures.summary(),"concurrent_failure_latency":concurrent.failures.summary(),"concurrent_errors":concurrent.errors,"seed_errors":seed.errors,"meta_history":[offline_meta,concurrent_meta,recovered_meta],"snapshot_budgets":budgets,"sampling":"guest 100ms filesystem/RSS samples are lower bounds; VmHWM and reservation peaks are process lifetime values; recovery latency includes tunnel restore and polling; no production SLO"});
+        let report = json!({"schema_version":1,"status":"passed","soak":soak_report,"base_entries":entries,"concurrent_entry_budget":self.large_state.unwrap().concurrent_entries(),"dedup_sequence":dedup_sequence,"dedup_age_us":dedup_age_us,"snapshot_activity":snapshot_activity,"payload_bytes":1024,"meta_seed_keys":META_KEYS,"verified_logs":ledger.logs.len(),"verified_meta_keys":ledger.meta.len(),"meta_revision":ledger.revision,"expected_cas_conflicts":ledger.conflicts,"victim":victim,"minimum_snapshot_index":minimum_snapshot,"snapshot_interval":SNAPSHOT_INTERVAL,"generation_before":generation_before,"generation_after":generation_after,"before":before,"leader_before":leader_before,"catchup":catchup,"drained_at_us":drained_at,"parallel_write_attempts_overlapping_recovery":overlap,"parallel_cas_races_overlapping_recovery":meta_overlap,"seed_latency":seed.latency.summary(),"pre_catchup_latency":comparison.latency.summary(),"concurrent_latency":concurrent.latency.summary(),"recovery_overlap_latency":recovery_latency.summary(),"recovery_overlap_failure_latency":recovery_failures.summary(),"concurrent_failure_latency":concurrent.failures.summary(),"concurrent_errors":concurrent.errors,"seed_errors":seed.errors,"meta_history":[offline_meta,concurrent_meta,recovered_meta],"snapshot_budgets":budgets,"sampling":"guest 100ms filesystem/RSS samples are lower bounds; VmHWM and reservation peaks are process lifetime values; recovery latency includes tunnel restore and polling; no production SLO"});
         fs::write(
             self.local.join("large-state.json"),
             serde_json::to_vec_pretty(&report).map_err(error)?,
@@ -1494,6 +1582,18 @@ async fn snapshot_catchup_20k_and_meta_history() -> Result<(), String> {
 #[ignore = "requires three dedicated VMs with 100k resource admission"]
 async fn snapshot_catchup_100k_and_meta_history() -> Result<(), String> {
     run_case(false, None, Some(Scale::HundredK), None).await
+}
+
+#[tokio::test]
+#[ignore = "requires three dedicated VMs with 500k resource admission"]
+async fn snapshot_catchup_500k_and_meta_history() -> Result<(), String> {
+    run_case(false, None, Some(Scale::FiveHundredK), None).await
+}
+
+#[tokio::test]
+#[ignore = "requires three dedicated VMs and explicit bounded soak parameters"]
+async fn sustained_load_and_full_history() -> Result<(), String> {
+    run_case(false, None, Some(Scale::Soak), None).await
 }
 
 #[cfg(test)]
@@ -1603,6 +1703,14 @@ mod tests {
             );
             fs::remove_file(path).unwrap();
         }
+    }
+
+    #[test]
+    fn expired_or_missing_anchor_cannot_be_reported_as_dedup_recovery() {
+        assert_eq!(anchor_age_us(Some(10), 269_000_010).unwrap(), 269_000_000);
+        assert!(anchor_age_us(Some(10), 270_000_010).is_err());
+        assert!(anchor_age_us(None, 10).is_err());
+        assert!(anchor_age_us(Some(11), 10).is_err());
     }
 
     #[test]

@@ -21,8 +21,10 @@ def inspect(config, node):
     script = '''import json,subprocess,os,socket,time
 from pathlib import Path
 marker=json.loads(Path("/etc/klog-lab.json").read_text())
+memory={line.split(':')[0]:int(line.split()[1])*1024 for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith(('MemTotal:','MemAvailable:'))}
+disk=os.statvfs('/var/lib/klog-lab')
 volume=json.loads(subprocess.check_output(["findmnt","-J","-T","/var/lib/klog-lab","-o","TARGET,UUID,FSTYPE"],text=True))["filesystems"][0]
-print(json.dumps({"marker":marker,"volume":volume,"hostname":socket.gethostname(),"uid":os.geteuid(),"time":time.time(),"boot_id":Path("/proc/sys/kernel/random/boot_id").read_text().strip(),"active_run":Path("/var/lib/klog-lab/active-run").exists(),"package_updates":[subprocess.check_output(["systemctl","show",unit,"-p","ActiveState","--value"],text=True).strip() for unit in ["apt-daily.service","apt-daily-upgrade.service"]],"ntp":subprocess.check_output(["timedatectl","show","-p","NTPSynchronized","--value"],text=True).strip()}))
+print(json.dumps({"marker":marker,"memory":memory,"disk_free_bytes":disk.f_bavail*disk.f_frsize,"volume":volume,"hostname":socket.gethostname(),"uid":os.geteuid(),"time":time.time(),"boot_id":Path("/proc/sys/kernel/random/boot_id").read_text().strip(),"active_run":Path("/var/lib/klog-lab/active-run").exists(),"package_updates":[subprocess.check_output(["systemctl","show",unit,"-p","ActiveState","--value"],text=True).strip() for unit in ["apt-daily.service","apt-daily-upgrade.service"]],"ntp":subprocess.check_output(["timedatectl","show","-p","NTPSynchronized","--value"],text=True).strip()}))
 '''
     before = time.time()
     evidence = json.loads(execute(["ssh", "-F", str(config), f"klog-vm-{node['node_id']}", "python3 -c " + shlex.quote(script)]))

@@ -47,6 +47,8 @@ struct Lab {
     snapshot_cycles: Option<bool>,
     resource_segment: u32,
     samplers: BTreeMap<u16, tokio::sync::Mutex<Child>>,
+    soak: Option<large_state::soak::Config>,
+    verified_entries: Option<usize>,
     history: BTreeMap<u64, String>,
     sequence: u64,
     events: Vec<Value>,
@@ -838,6 +840,12 @@ async fn run_case(
         snapshot_cycles,
         resource_segment: 0,
         samplers: BTreeMap::new(),
+        soak: if large_state == Some(large_state::Scale::Soak) {
+            Some(large_state::soak::Config::from_env()?)
+        } else {
+            None
+        },
+        verified_entries: None,
         history: BTreeMap::new(),
         sequence: 0,
         events: Vec::new(),
@@ -856,7 +864,7 @@ async fn run_case(
     let cleanup = lab.cleanup().await;
     println!(
         "KLOG_VM_RESULT: {}",
-        json!({"status":if result.is_ok() && cleanup.is_ok(){"passed"}else{"failed"},"remote_run":lab.remote,"acknowledged_entries_verified":lab.history.len(),"events":lab.events,"error":result.as_ref().err(),"cleanup_error":cleanup.as_ref().err(),"fault_scope":if storage_case.is_some() {"owned ext4 image and device-mapper in private guest mount namespace"} else if network_faults {"kernel netem on loopback Raft TCP forwarding segments"} else {"guest processes, guest reboot and authenticated TCP tunnels"}})
+        json!({"status":if result.is_ok() && cleanup.is_ok(){"passed"}else{"failed"},"remote_run":lab.remote,"acknowledged_entries_verified":lab.verified_entries.unwrap_or(lab.history.len()),"events":lab.events,"error":result.as_ref().err(),"cleanup_error":cleanup.as_ref().err(),"fault_scope":if storage_case.is_some() {"owned ext4 image and device-mapper in private guest mount namespace"} else if network_faults {"kernel netem on loopback Raft TCP forwarding segments"} else {"guest processes, guest reboot and authenticated TCP tunnels"}})
     );
     result?;
     cleanup

@@ -26,19 +26,20 @@ def validate(args):
         raise ValueError('resource run moved outside the dedicated data volume')
 
 
-def admission(run, entries=20000):
-    if entries not in [20000, 100000]:
+def admission_values(mem, available, entries=20000):
+    budgets = {20000: (1024, 512, 512, 512, 1536), 100000: (1024, 1024, 1024, 512, 1536), 500000: (1280, 8192, 4096, 2048, 2048)}
+    if entries not in budgets:
         raise ValueError("unsupported large-state scale")
-    large = entries == 100000
-    disk_required = (4096 if large else 3072) * MIB
-    temporary = (1024 if large else 512) * MIB
-    live = (1024 if large else 512) * MIB
-    mem = memory()
+    memory_required, temporary, live, artifacts, margin = [v * MIB for v in budgets[entries]]
+    disk_required = temporary + live + artifacts + margin
+    if mem['MemAvailable'] < memory_required or available < disk_required:
+        raise ValueError(f'{entries//1000}k baseline requires {memory_required//MIB} MiB available memory and {disk_required//(1024*MIB)} GiB free data space')
+    return {'memory': mem, 'disk_free_bytes': available, 'minimum_memory_bytes': memory_required, 'entries': entries, 'minimum_disk_bytes': disk_required, 'snapshot_temporary_budget_bytes': temporary, 'live_and_wal_allowance_bytes': live, 'artifacts_allowance_bytes': artifacts, 'safety_margin_bytes': margin}
+
+
+def admission(run, entries=20000):
     disk = os.statvfs(run)
-    available = disk.f_bavail * disk.f_frsize
-    if mem['MemAvailable'] < 1024 * MIB or available < disk_required:
-        raise ValueError(f'{entries//1000}k baseline requires 1 GiB available memory and {disk_required//(1024*MIB)} GiB free data space')
-    return {'memory': mem, 'disk_free_bytes': available, 'minimum_memory_bytes': 1024 * MIB, 'entries': entries, 'minimum_disk_bytes': disk_required, 'snapshot_temporary_budget_bytes': temporary, 'live_and_wal_allowance_bytes': live, 'artifacts_allowance_bytes': 512 * MIB, 'safety_margin_bytes': 1536 * MIB}
+    return admission_values(memory(), disk.f_bavail * disk.f_frsize, entries)
 
 
 def directory_bytes(root):
@@ -106,7 +107,10 @@ def sample(run, pid, ticks):
 
 
 def monitor(args):
-    report = {'schema_version': 1, 'status': 'running', 'node': args.node, 'interval_seconds': INTERVAL, 'max_seconds': MAX_SECONDS, 'phases': {}, 'samples': 0}
+    max_seconds = getattr(args, 'max_seconds', MAX_SECONDS)
+    if not 0 <= max_seconds <= 95400:
+        raise ValueError('resource observation window exceeds 26.5 hours')
+    report = {'schema_version': 1, 'status': 'running', 'node': args.node, 'interval_seconds': INTERVAL, 'max_seconds': max_seconds, 'phases': {}, 'samples': 0}
     destination = args.run / 'resources.json'
     if destination.exists():
         raise ValueError('resource monitor output already exists')
@@ -116,14 +120,15 @@ def monitor(args):
         pid = int(subprocess.check_output(['systemctl', 'show', 'klog-lab.service', '-p', 'MainPID', '--value'], text=True, timeout=5))
         ticks = (Path('/proc') / str(pid) / 'stat').read_text().split()[21]
         report.update(pid=pid, start_ticks=ticks, boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+        previous_iteration = None
         with (args.run / 'resource-samples.jsonl').open('x') as output:
-            while time.monotonic() - started < MAX_SECONDS:
+            while time.monotonic() - started < max_seconds:
                 iteration = time.monotonic()
                 owner = Path('/var/lib/klog-lab/active-run/owner').read_text().strip()
                 if owner != str(args.run):
                     raise ValueError('resource monitor owner changed')
                 phase = (args.run / 'resource-phase').read_text().strip()
-                if phase not in ['baseline', 'offline_write', 'pre_catchup', 'catchup', 'verification', 'stop']:
+                if phase not in ['baseline', 'offline_write', 'pre_catchup', 'catchup', 'verification', 'soak', 'stop']:
                     raise ValueError('unknown resource phase')
                 if phase == 'stop':
                     report['status'] = 'complete'
@@ -136,8 +141,8 @@ def monitor(args):
                 peaks = report['phases'].setdefault(phase, {'samples': 0, 'max_gap_ms': 0, 'first_elapsed_seconds': iteration - started})
                 peaks['samples'] += 1
                 peaks['last_elapsed_seconds'] = iteration - started
-                peaks['max_gap_ms'] = max(peaks['max_gap_ms'], (iteration - peaks.get('_last_tick', iteration)) * 1000)
-                peaks['_last_tick'] = iteration
+                peaks['max_gap_ms'] = max(peaks['max_gap_ms'], 0 if previous_iteration is None else (iteration - previous_iteration) * 1000)
+                previous_iteration = iteration
                 for key, value in values.items():
                     if key in ['MemAvailable', 'disk_free_bytes', 'SwapFree']:
                         peaks[key + '_min'] = min(peaks.get(key + '_min', value), value)
@@ -151,8 +156,6 @@ def monitor(args):
         report.update(status='failed', error=str(error))
     finally:
         report['elapsed_seconds'] = time.monotonic() - started
-        for phase in report['phases'].values():
-            phase.pop('_last_tick', None)
         save(destination, report)
     return report
 
@@ -164,8 +167,11 @@ def main():
     parser.add_argument('--node', type=int, required=True)
     parser.add_argument('--vmid', type=int, required=True)
     parser.add_argument('--data-uuid', required=True)
-    parser.add_argument('--entries', type=int, choices=[20000, 100000], default=20000)
+    parser.add_argument('--entries', type=int, choices=[20000, 100000, 500000], default=20000)
+    parser.add_argument('--max-seconds', type=int, default=MAX_SECONDS)
     args = parser.parse_args()
+    if not 1 <= args.max_seconds <= 95400:
+        parser.error('max-seconds must be in 1..95400')
     os.umask(0o077)
     validate(args)
     if args.action == 'preflight':

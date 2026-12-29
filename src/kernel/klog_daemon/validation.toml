@@ -452,3 +452,34 @@ manual = true
 run_ignored = true
 loopback = true
 assertions = "同一集群三轮捕获候选代且旧指针未发布，SIGKILL 后旧状态全量校验，再追平并校验历史/meta/CAS/资源与清理"
+
+[[scenario]]
+id = "vm-large-state-500k"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+case = "large_state::snapshot_catchup_500k_and_meta_history"
+manual = true
+run_ignored = true
+loopback = true
+assertions = "50 万条 1 KiB 跨 VM 快照追赶、全历史/meta/CAS、2 GiB 单份及 8 GiB 临时预算、资源停止条件"
+
+[[scenario]]
+id = "vm-soak"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+case = "large_state::sustained_load_and_full_history"
+manual = true
+run_ignored = true
+loopback = true
+assertions = "显式时长/速率/初始规模，持续日志与分窗 CAS/去重/资源检查，结束全历史核对，未完成时长不得通过"
+
+[[scenario]]
+id = "unit-vm-soak"
+suite = "unit"
+kind = "rust"
+target = "cross_vm"
+case = "large_state::soak::tests::*"
+loopback = false
+assertions = "长跑参数上限、时长未达标及零写入不得报告通过"

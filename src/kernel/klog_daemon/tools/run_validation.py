@@ -50,7 +50,7 @@ def kill_group(process):
         pass
 
 
-def execute(command, cwd, env, output, timeout, stderr=None, limit=MAX_LOG_BYTES):
+def execute(command, cwd, env, output, timeout, stderr=None, limit=MAX_LOG_BYTES, graceful=False):
     started = time.monotonic()
     result = {"command": [str(v) for v in command], "exit_code": None, "termination": None}
     with output.open("wb") as log:
@@ -75,6 +75,12 @@ def execute(command, cwd, env, output, timeout, stderr=None, limit=MAX_LOG_BYTES
                 except subprocess.TimeoutExpired:
                     pass
         finally:
+            if graceful and process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGINT)
+                    process.wait(timeout=10)
+                except (ProcessLookupError, subprocess.TimeoutExpired):
+                    pass
             kill_group(process)
             process.wait()
             if errors:

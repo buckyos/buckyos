@@ -69,6 +69,57 @@ class VmDrillTests(unittest.TestCase):
             self.assertEqual(len(report["cleanup"]), 3)
             self.assertIn("offline", report["cleanup"][0]["error"])
 
+    def test_long_task_bounds_reject_overflow_and_wrong_scenario_options(self):
+        plan=runner.execution_plan('vm-soak',86400,4,500000)
+        self.assertEqual(plan['case_timeout_seconds'],95400)
+        self.assertGreater(plan['outer_timeout_seconds'],plan['case_timeout_seconds'])
+        self.assertEqual(runner.execution_plan('vm-large-state-500k')['resource_entries'],500000)
+        for args in [('vm-soak',59,1,20000),('vm-soak',86401,1,20000),('vm-soak',3600,51,20000),('vm-soak',86400,10,500000),('vm-soak',3600,1,0),('cross-vm-recovery',3600,None,None)]:
+            with self.subTest(args=args),self.assertRaises(ValueError):runner.execution_plan(*args)
+
+    def test_resource_preflight_only_cannot_run_cleanup_or_pause_timers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);inventory=self.inventory();path=root/'inventory.json';path.write_text(json.dumps(inventory))
+            def evidence(_,node):return dict(self.evidence(node),memory={'MemAvailable':2*1024**3},disk_free_bytes=20*1024**3)
+            with patch.object(runner,'inspect',side_effect=evidence),patch.object(runner,'tracked_execute') as execution,patch.object(runner,'execute') as remote,patch.object(runner,'timer_command') as timers:
+                self.assertEqual(runner.run(path,root/'out','vm-soak',duration_seconds=60,rate_per_second=1,seed_entries=20000,preflight_only=True,pause_updates=True),0)
+                execution.assert_not_called();remote.assert_not_called();timers.assert_not_called()
+            result=json.loads((root/'out/result.json').read_text())
+            self.assertEqual(result['status'],'preflight_passed');self.assertFalse(result['validation_executed'])
+
+    def test_failed_long_task_restores_original_timer_states(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);path=root/'inventory.json';path.write_text(json.dumps(self.inventory()))
+            active={'apt-daily.timer':'active','apt-daily-upgrade.timer':'inactive'}
+            def timer(_config,_node,action,states=None):
+                return dict(active) if action in ['inspect','restore'] else {k:'inactive' for k in active}
+            def evidence(_,node):return dict(self.evidence(node),memory={'MemAvailable':2*1024**3},disk_free_bytes=20*1024**3)
+            with patch.object(runner,'inspect',side_effect=evidence),patch.object(runner,'tracked_execute',side_effect=KeyboardInterrupt()),patch.object(runner,'execute',return_value='{"status":"released"}'),patch.object(runner,'timer_command',side_effect=timer) as timers:
+                self.assertEqual(runner.run(path,root/'out','vm-large-state-500k',pause_updates=True),1)
+                self.assertEqual([c.args[2] for c in timers.call_args_list].count('restore'),3)
+                self.assertTrue(all(c.args[3]==active for c in timers.call_args_list if c.args[2]=='restore'))
+            result=json.loads((root/'out/result.json').read_text());self.assertTrue(all(e['restored']==active for e in result['update_timers']))
+
+    def test_handoff_collects_resource_summaries_without_private_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / 'validation/cases/soak/case/state/run'
+            state.mkdir(parents=True)
+            for name in ['soak.json', 'node-1-resources.json', 'node-2-resources.json', 'node-3-resources.json']:
+                (state / name).write_text('{"status":"complete"}')
+            (state / 'node-1.toml').write_text('private fixture configuration')
+            (state / 'key.pem').write_text('private fixture key')
+            collected = runner.collect_measurements(root)
+            self.assertEqual(len(collected), 4)
+            report = (root / 'measurements.json').read_text()
+            self.assertNotIn('private', report)
+            self.assertIn('node-3-resources.json', json.loads(report))
+            other = state.with_name('other')
+            other.mkdir()
+            (other / 'soak.json').write_text('{}')
+            with self.assertRaises(ValueError):
+                runner.collect_measurements(root)
+
     def assert_cleanup_failure_preserves_owner(self, worker, state_file, action):
         node = self.inventory()["nodes"][0]
         remote = "/var/lib/klog-lab/runs/run-" + "a" * 32

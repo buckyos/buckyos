@@ -417,9 +417,7 @@ impl Lab {
             );
         }
         self.finish_resource_monitors().await?;
-        for (&id, &seq) in &ledger.logs {
-            self.history.insert(id, payload(seq));
-        }
+        self.verified_entries = Some(ledger.logs.len());
         fs::write(self.local.join("snapshot-cycles.json"), serde_json::to_vec_pretty(&json!({"schema_version":1,"status":"passed","interrupt":interrupt,"cycles":reports,"sampling":"100ms live-process segments; intentional stop/restart gaps retained in events; frozen candidate includes RSS and filesystem proof; no power-loss claim"})).map_err(error)?).map_err(error)?;
         Ok(())
     }

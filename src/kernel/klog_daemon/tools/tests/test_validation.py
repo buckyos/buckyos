@@ -79,6 +79,33 @@ class ValidationTests(unittest.TestCase):
             self.assertLess(execution["elapsed_seconds"], 5)
             self.assertIn("fault injected", (root / "command.log").read_text())
 
+    def test_graceful_outer_timeout_allows_nested_runner_to_reap_its_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            code = """import os,signal,subprocess,sys,time
+from pathlib import Path
+child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'],start_new_session=True)
+Path('child.pid').write_text(str(child.pid))
+try:
+ time.sleep(60)
+finally:
+ os.killpg(child.pid,signal.SIGKILL)
+ child.wait()
+ Path('reaped').write_text('yes')
+"""
+            try:
+                result = validation.execute([sys.executable, "-c", code], root, os.environ.copy(), root / "command.log", 0.5, graceful=True)
+                self.assertEqual(result["termination"], "timeout")
+                self.assertEqual((root / "reaped").read_text(), "yes")
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int((root / "child.pid").read_text()), 0)
+            finally:
+                if (root / "child.pid").exists():
+                    try:
+                        os.kill(int((root / "child.pid").read_text()), validation.signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
     def test_log_budget_cannot_pass_even_after_exit_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
