@@ -27,7 +27,7 @@ So notifications suit "things the user needs to know or decide": a backup has fi
 
 ## Where the user sees them
 
-- "System notifications" in MessageHub. It is split into three sessions by source: "To-do" (`todo`, things that system services assign to the user), "Agent" (`agent`, sent by Agents) and "App notifications" (`app`). All notifications sent by third-party apps are in "App notifications". Each notification is a card showing the app's AppId, `source.operation`, the title and the body; `source.link` is shown as an "Open the related page" link. A `notice` card can be dismissed; on an `input` card, the user can choose or type an answer directly.
+- "System notifications" in MessageHub. It is split into three sessions by source: "To-do" (`todo`, things that system services assign to the user), "Agent" (`agent`, sent by Agents) and "App notifications" (`app`). All notifications sent by third-party apps are in "App notifications". Each notification is a card showing the app's AppId, `source.operation`, the title and the body; `source.link` is shown as an "Open the related page" link; see [How to write `source.link`](#how-to-write-sourcelink) below. A `notice` card can be dismissed; on an `input` card, the user can choose or type an answer directly.
 - Each notification has a link `https://<Zone domain>/messagehub?notify=<notification ID>`, which is the `url` in the returned result; opening it goes to that card. The app can put it in its own pages.
 - In the phone layout, there is a bell at the top of the home screen. Its count includes notifications not yet handled (`open`), and tapping it shows the list.
 - "Settings → Notifications" lists the apps that have declared that they send notifications, and the user can turn them off one by one.
@@ -44,7 +44,7 @@ msg-center is a kRPC service mounted at `/kapi/msg-center`. The SDK wraps it alr
   "kind": "input",
   "level": "normal",
   "prompt": { "title": "Overwrite the old version?", "message": "A file with the same name already exists in the target folder.", "controls": [] },
-  "source": { "operation": "Sync the Photos folder", "link": "https://sync.test.buckyos.io/conflicts/42" },
+  "source": { "operation": "Sync the Photos folder", "link": "/app/sync.example.bns.did/conflicts/42" },
   "expires_at_ms": 1796383000000,
   "idempotency_key": "sync:conflict:42"
 }
@@ -56,7 +56,7 @@ msg-center is a kRPC service mounted at `/kapi/msg-center`. The SDK wraps it alr
 | `kind` | Yes | `notice` or `input` |
 | `level` | No | `quiet`, `normal`, `timely`, `urgent`; default `normal`. Says how strongly you would like to reach the user; how this is done is up to the system |
 | `prompt` | Yes | Title, body and controls; see below. A title is required; without `title`, `message` is used as the title, and anything beyond 200 characters is cut off |
-| `source` | No | Where this notification comes from. Apps usually use `operation` (one sentence saying what it is for) and `link` (the page in the app related to this matter). `source.app_id` is filled in by msg-center from the caller's identity; any value the app sets is overwritten |
+| `source` | No | Where this notification comes from. Apps usually use `operation` (one sentence saying what it is for) and `link` (the page in the app related to this matter; see [How to write `source.link`](#how-to-write-sourcelink) below). `source.app_id` is filled in by msg-center from the caller's identity; any value the app sets is overwritten |
 | `category` | No | Leave it out. msg-center derives it from the caller; an app's notifications are always `app`, and any other value is rejected |
 | `expires_at_ms` | No | Deadline (Unix milliseconds). After it passes, a `notice` is archived, an `input`'s task is canceled, and the status becomes `expired`. msg-center checks every 30 seconds. Without it, the notification never expires |
 | `idempotency_key` | Yes | Idempotency key. When the same caller sends again with the same key, it gets back the notification created the first time, even if the content differs, and nothing is delivered twice. If sending fails midway, resending with the same key continues from where it stopped |
@@ -93,6 +93,24 @@ Statuses:
 | `canceled` | Canceled by the sender | The task was canceled for another reason, given in `closed_reason` |
 
 `open` and `read` mean the notification is not finished; the other four are final statuses.
+
+### How to write `source.link`
+
+`source.link` is the page the user goes to with "Open the related page". There are two ways to write it:
+
+| Page | How to write it | Example |
+| --- | --- | --- |
+| A page of this app that the user should see as themselves | The app's address in the Desktop: `/app/<AppId>`, followed by the path, query parameters and `#` fragment on the app's site | `/app/sync.example.bns.did/conflicts/42`; the site's home page with parameters, `/?daily=42`, is written `/app/sync.example.bns.did?daily=42` |
+| A public page, or another website | A full `http://` or `https://` address | `https://example.com/help` |
+
+When the user opens a link of the first kind, the system handles it the way the desktop opens an app: it first uses the desktop session to set up a session for the app, then goes to that page, keeping the path, query parameters and fragment as they are. On a computer the app opens in a window of the desktop; in a phone browser it opens in a new tab or inside the desktop, as the app declares. When the user has no access or the app is not running, the user sees the system's explanation, not the app's sign-in page. This form contains no Zone domain, so an app service can also use it when it sends notifications in the background.
+
+The full address of the app's site (`https://<app host name>.<Zone domain>/…`, which in the app's web page is `${location.origin}/…`) can be used too: MessageHub recognizes the sites of installed apps and also sets up the session first. The difference is outside MessageHub: when this address is copied elsewhere and opened directly, the app asks the user to sign in again if the browser has no session for the app; `/app/<AppId>…` sets up the session first wherever it is opened. BuckyOS 0.7.1 and earlier open the full address of an app's site as an ordinary link, without setting up a session.
+
+Also:
+
+- Do not put a session, token or authorization code in the link. The system sets up the session when the page is opened; the same user's other apps can read the notification too.
+- The link must not contain backslashes or control characters and must not start with `//`; the part after `/app/<AppId>` can be at most 4096 characters long. Protocols other than `http` and `https` are not shown as a link.
 
 ## Reading, waiting and canceling
 
@@ -169,7 +187,7 @@ try {
     to_user: account.user_id,
     kind: 'notice',
     prompt: { title: 'Sync complete', message: 'The Photos folder has been synced.' },
-    source: { operation: 'Sync the Photos folder', link: `${location.origin}/history` },
+    source: { operation: 'Sync the Photos folder', link: '/app/sync.example.bns.did/history' },
     idempotency_key: 'sync:done:2026-12-04',
   })
 } catch (error) {

@@ -25,11 +25,15 @@ async function activeSession(page: Page) {
   return page.locator('[data-testid="session-row"]:has(button[aria-current="true"])')
 }
 
-test('the address of an installed App without a page of its own goes to its own site', async ({ page }) => {
+test('the address of an installed App without a page of its own goes to its own site, signed in', async ({ page }) => {
   await routeSite(page)
+  const documents: string[] = []
+  page.on('request', (request) => { if (request.isNavigationRequest()) documents.push(new URL(request.url()).pathname) })
   await page.goto('/app/notes-fixture/notes/1?view=all&contentApps=1#top')
   await expect(page).toHaveURL('http://notes-fixture.localhost:4173/notes/1?view=all&contentApps=1#top')
   await expect(page.locator('#href')).toHaveText('/notes/1?view=all&contentApps=1#top')
+  // Through the desktop's launch page and the App's callback: the site itself would ask the user to sign in again.
+  expect(documents).toEqual(['/app/notes-fixture/notes/1', '/app-launch', '/sso_callback', '/notes/1'])
 })
 
 test('the address of any other app without a page of its own opens it on the desktop', async ({ page }) => {

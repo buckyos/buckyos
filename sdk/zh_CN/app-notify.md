@@ -26,7 +26,7 @@ MessageHub（消息中心的界面）里的普通消息是人、Agent、群之�
 
 ## 用户在哪里看到
 
-- MessageHub 的“系统通知”。它按来源分成三个会话：“待办”（`todo`，系统服务派给用户的事）、“智能体”（`agent`，Agent 发的）和“应用通知”（`app`）。第三方应用发的通知都在“应用通知”里。每条通知是一张卡片，显示应用的 AppId、`source.operation`、标题和正文，`source.link` 显示成“打开相关页面”的链接。`notice` 的卡片可以忽略，`input` 的卡片上可以直接选择或填写回答。
+- MessageHub 的“系统通知”。它按来源分成三个会话：“待办”（`todo`，系统服务派给用户的事）、“智能体”（`agent`，Agent 发的）和“应用通知”（`app`）。第三方应用发的通知都在“应用通知”里。每条通知是一张卡片，显示应用的 AppId、`source.operation`、标题和正文，`source.link` 显示成“打开相关页面”的链接，写法见下文“[`source.link` 怎么写](#sourcelink-怎么写)”。`notice` 的卡片可以忽略，`input` 的卡片上可以直接选择或填写回答。
 - 每条通知有一个链接 `https://<Zone 域名>/messagehub?notify=<通知 ID>`，就是返回结果里的 `url`，打开后定位到这张卡片。应用可以把它放在自己的页面里。
 - 手机布局的主屏顶部有一个铃铛，它的数字包括还没处理（`open`）的通知，点开可以看到列表。
 - “设置 → 通知”里列出声明了要发通知的应用，用户可以逐个关掉。
@@ -53,7 +53,7 @@ msg-center 是 kRPC 服务，挂在 `/kapi/msg-center`。SDK 已经封装好了�
   "kind": "input",
   "level": "normal",
   "prompt": { "title": "是否覆盖旧版本？", "message": "目标目录里已有同名文件。", "controls": [] },
-  "source": { "operation": "同步文件夹 Photos", "link": "https://sync.test.buckyos.io/conflicts/42" },
+  "source": { "operation": "同步文件夹 Photos", "link": "/app/sync.example.bns.did/conflicts/42" },
   "expires_at_ms": 1796383000000,
   "idempotency_key": "sync:conflict:42"
 }
@@ -65,7 +65,7 @@ msg-center 是 kRPC 服务，挂在 `/kapi/msg-center`。SDK 已经封装好了�
 | `kind` | 是 | `notice` 或 `input` |
 | `level` | 否 | `quiet`、`normal`、`timely`、`urgent`，缺省 `normal`。表示希望多强地触达用户，具体怎么做由系统决定 |
 | `prompt` | 是 | 标题、正文和控件，见下文。必须有标题；没有 `title` 时用 `message` 当标题，超过 200 个字符的部分截掉 |
-| `source` | 否 | 这条通知从哪里来。应用常用的是 `operation`（一句话说明这是为了什么）和 `link`（应用里和这件事有关的页面）。`source.app_id` 由 msg-center 按调用方的身份填写，应用填的值会被覆盖 |
+| `source` | 否 | 这条通知从哪里来。应用常用的是 `operation`（一句话说明这是为了什么）和 `link`（应用里和这件事有关的页面，见下文“[`source.link` 怎么写](#sourcelink-怎么写)”）。`source.app_id` 由 msg-center 按调用方的身份填写，应用填的值会被覆盖 |
 | `category` | 否 | 不用填。msg-center 按调用方推导，应用的通知总是 `app`；填了别的值会被拒绝 |
 | `expires_at_ms` | 否 | 截止时间（Unix 毫秒）。到期后 `notice` 被归档，`input` 的任务被撤销，状态变成 `expired`。msg-center 每 30 秒检查一次。不填就不过期 |
 | `idempotency_key` | 是 | 幂等键。同一个调用方用同一个键再发，返回的是第一次创建的那条通知，内容不同也一样，不会重复投递。发送中途失败时，用同一个键重发就能从断点继续 |
@@ -102,6 +102,24 @@ msg-center 是 kRPC 服务，挂在 `/kapi/msg-center`。SDK 已经封装好了�
 | `canceled` | 被发送方撤销 | 任务因为其他原因被撤销，原因在 `closed_reason` |
 
 `open` 和 `read` 表示还没结束，其余四个是最终状态。
+
+### `source.link` 怎么写
+
+`source.link` 是用户点“打开相关页面”后去的页面。有两种写法：
+
+| 页面 | 写法 | 例子 |
+| --- | --- | --- |
+| 本应用里要以用户本人身份看的页面 | 应用在 Desktop 里的地址：`/app/<AppId>`，后面接应用站点上的路径、查询参数和 `#` 片段 | `/app/sync.example.bns.did/conflicts/42`；站点首页带参数的 `/?daily=42` 写成 `/app/sync.example.bns.did?daily=42` |
+| 公开页面，或者别的网站 | 完整的 `http://` 或 `https://` 地址 | `https://example.com/help` |
+
+用户点开第一种链接时，系统按从桌面打开应用的方式处理：先用桌面会话给应用建立会话，再进入这一页，路径、查询参数和片段原样保留。电脑上应用开在桌面的窗口里；手机浏览器里按应用声明的方式，开在新标签页或桌面内（见[在手机浏览器中打开 Web 应用](app-types.md#在手机浏览器中打开-web-应用)）。用户无权访问、应用没有运行时，用户看到的是系统的说明，不是应用的登录页。这种写法不含 Zone 域名，应用服务在后台发通知时也能用。
+
+应用站点的完整地址（`https://<应用主机名>.<Zone 域名>/…`，在应用的网页里就是 `${location.origin}/…`）也可以用：MessageHub 认得已安装应用的站点，同样先建立会话再进入。区别在 MessageHub 之外：这个地址被复制到别处直接打开时，浏览器里如果没有应用的会话，应用会要用户再登录一次；`/app/<AppId>…` 在哪里打开都先建立会话。BuckyOS 0.7.1 及更早的版本把应用站点的完整地址当普通链接打开，不建立会话。
+
+另外：
+
+- 不要在链接里放会话、令牌或授权码。会话由系统在打开时建立；同一用户的其他应用也能读到通知。
+- 链接里不能有反斜杠和控制字符，不能以 `//` 开头；`/app/<AppId>` 后面的部分最长 4096 个字符。`http`、`https` 以外的协议不会显示成链接。
 
 ## 读取、等待和撤销
 
@@ -180,7 +198,7 @@ try {
     to_user: account.user_id,
     kind: 'notice',
     prompt: { title: '同步完成', message: 'Photos 文件夹已同步。' },
-    source: { operation: '同步文件夹 Photos', link: `${location.origin}/history` },
+    source: { operation: '同步文件夹 Photos', link: '/app/sync.example.bns.did/history' },
     idempotency_key: 'sync:done:2026-12-04',
   })
 } catch (error) {
