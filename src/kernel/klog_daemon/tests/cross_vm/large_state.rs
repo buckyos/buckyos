@@ -50,6 +50,9 @@ impl Scale {
             * 1024
     }
 }
+#[path = "snapshot_cycles.rs"]
+mod cycles;
+
 type Journal = Arc<Mutex<fs::File>>;
 
 pub(super) fn configure(config: &mut toml::Value, scale: Scale) {
@@ -117,7 +120,7 @@ fn journal(file: &Journal, value: Value) -> Result<(), String> {
     file.sync_data().map_err(error)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Ledger {
     logs: BTreeMap<u64, u64>,
     sequences: BTreeMap<u64, u64>,
@@ -764,7 +767,7 @@ impl Lab {
                 loop {
                     self.check_monitors().await?;
                     let mut ready = true;
-                    for node in 1..=3 {
+                    for &node in self.samplers.keys() {
                         ready &= self
                             .resource_report(node)
                             .await
@@ -783,14 +786,30 @@ impl Lab {
     }
 
     async fn start_resource_monitors(&mut self) -> Result<(), String> {
-        for node in 1..=3 {
+        self.start_resource_monitors_on(&[1, 2, 3]).await
+    }
+
+    async fn start_resource_monitors_on(&mut self, nodes: &[u16]) -> Result<(), String> {
+        if !self.samplers.is_empty() {
+            return Err("resource monitors must finish before a new segment".into());
+        }
+        if self.snapshot_cycles.is_some() {
+            self.resource_segment += 1;
+        }
+        for &node in nodes {
+            if self.snapshot_cycles.is_some() {
+                self.ssh(node, &format!("for name in resources.json resource-samples.jsonl; do if test -f {0}/$name; then test ! -e {0}/segment-{1}-$name && mv {0}/$name {0}/segment-{1}-$name || exit 1; fi; done", self.remote, self.resource_segment)).await?;
+            }
             self.ssh(
                 node,
                 &format!("printf '%s' baseline > {}/resource-phase", self.remote),
             )
             .await?;
-            let log = fs::File::create(self.local.join(format!("resource-{node}.daemon.log")))
-                .map_err(error)?;
+            let log = fs::File::create(self.local.join(format!(
+                "resource-{}-{node}.daemon.log",
+                self.resource_segment
+            )))
+            .map_err(error)?;
             let child = Command::new("ssh")
                 .arg("-F")
                 .arg(&self.inventory.ssh_config)
@@ -860,13 +879,17 @@ impl Lab {
                         errors.push(format!("incomplete resource evidence on VM {node}"));
                     }
                     self.events.push(
-                        json!({"phase":"resource-monitor-complete","node":node,"report":report}),
+                        json!({"phase":"resource-monitor-complete","node":node,"segment":self.resource_segment,"report":report}),
                     );
                 }
                 Err(e) => errors.push(e),
             }
             for name in ["resources.json", "resource-samples.jsonl"] {
-                let destination = self.local.join(format!("node-{node}-{name}"));
+                let destination = self.local.join(if self.snapshot_cycles.is_some() {
+                    format!("segment-{}-node-{node}-{name}", self.resource_segment)
+                } else {
+                    format!("node-{node}-{name}")
+                });
                 if let Err(e) = command(
                     "scp",
                     &[
@@ -927,7 +950,11 @@ impl Lab {
         let mut capacity_status = BTreeMap::<u16, BTreeMap<String, u64>>::new();
         let mut capacity_latency = BTreeMap::<u16, LatencyHistogram>::new();
         let file = Arc::new(Mutex::new(
-            fs::File::create(self.local.join("capacity-history.daemon.log")).map_err(error)?,
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.local.join("capacity-history.daemon.log"))
+                .map_err(error)?,
         ));
         loop {
             self.check_monitors().await?;
@@ -987,8 +1014,17 @@ impl Lab {
     }
 
     async fn verify_large(&self, ledger: &Ledger) -> Result<(), String> {
+        self.verify_large_nodes(ledger, &[1, 2, 3], true).await
+    }
+
+    async fn verify_large_nodes(
+        &self,
+        ledger: &Ledger,
+        nodes: &[u16],
+        require_ready: bool,
+    ) -> Result<(), String> {
         let mut reference = None;
-        for node in 1..=3 {
+        for &node in nodes {
             let client = self.client(node).with_timeout(Duration::from_secs(10));
             let mut seen = std::collections::BTreeSet::new();
             let mut start = 0;
@@ -1056,7 +1092,7 @@ impl Lab {
                 return Err("replicas differ in complete meta fields".into());
             }
             reference = Some(actual);
-            if !self.ready(node).await? {
+            if require_ready && !self.ready(node).await? {
                 return Err(format!("VM {node} not ready after verification"));
             }
         }
@@ -1451,17 +1487,37 @@ impl Lab {
 #[tokio::test]
 #[ignore = "requires three dedicated VMs with 20k resource admission"]
 async fn snapshot_catchup_20k_and_meta_history() -> Result<(), String> {
-    run_case(false, None, Some(Scale::TwentyK)).await
+    run_case(false, None, Some(Scale::TwentyK), None).await
 }
 
 #[tokio::test]
 #[ignore = "requires three dedicated VMs with 100k resource admission"]
 async fn snapshot_catchup_100k_and_meta_history() -> Result<(), String> {
-    run_case(false, None, Some(Scale::HundredK)).await
+    run_case(false, None, Some(Scale::HundredK), None).await
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recovery_identity_allows_only_initialization_to_become_durable() {
+        let before = serde_json::json!({"initialized":false,"node_id":2,"cluster_id":"zone","device_did":"did:dev:test","stores_ready":true});
+        let mut after = before.clone();
+        after["initialized"] = true.into();
+        assert!(super::verify_identity(&before.to_string(), &after.to_string()).is_ok());
+        assert!(super::verify_identity(&after.to_string(), &after.to_string()).is_ok());
+        assert!(super::verify_identity(&after.to_string(), &before.to_string()).is_err());
+        for (field, value) in [
+            ("node_id", serde_json::json!(3)),
+            ("cluster_id", serde_json::json!("other")),
+            ("device_did", serde_json::json!("did:dev:other")),
+            ("stores_ready", serde_json::json!(false)),
+        ] {
+            let mut changed = after.clone();
+            changed[field] = value;
+            assert!(super::verify_identity(&before.to_string(), &changed.to_string()).is_err());
+        }
+    }
+
     use super::*;
 
     #[tokio::test]

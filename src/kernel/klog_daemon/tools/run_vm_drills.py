@@ -21,6 +21,9 @@ if not owner.exists():
  print(json.dumps({"vmid":node["vmid"],"status":"already_released"}))
  raise SystemExit(0)
 assert owner.read_text().strip()==remote, "refusing to clean another run"
+interrupt=Path(remote)/"vm_snapshot_interrupt.py"
+if interrupt.is_file():
+ subprocess.run(["python3",str(interrupt),"cleanup","--run",remote,"--node",str(node["node_id"]),"--vmid",str(node["vmid"]),"--data-uuid",node["data_uuid"]],check=True,stdout=subprocess.PIPE)
 resources=Path(remote)/"resources.json"
 if resources.exists():
  phase=Path(remote)/"resource-phase.next"
@@ -74,7 +77,7 @@ def run(inventory_path, output, scenario="cross-vm-recovery"):
         return 2
     env = dict(os.environ, KLOG_VM_INVENTORY=str(inventory_path.resolve()), KLOG_VM_RUN_ID=run_id)
     command = [sys.executable, str(MODULE / "tools/run_validation.py"), "--scenario", scenario, "--timeout", "900", "--build-timeout", "120", "--output", str(output / "validation")]
-    if scenario in ["vm-large-state-20k", "vm-large-state-100k"]:
+    if scenario in ["vm-large-state-20k", "vm-large-state-100k", "vm-offline-cycles", "vm-install-interrupt-cycles"]:
         command.append("--keep-passed")
     try:
         executed = tracked_execute(command, REPO, env, output / "runner.log", 1050)

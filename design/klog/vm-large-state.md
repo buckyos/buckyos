@@ -54,7 +54,21 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 
 正常和失败收尾都先要求采样器停止，再停止 daemon/peer 服务，释放 run owner。采样器无法确认停止时保留 owner，外层 finally 再尝试；历史数据与日志保留。资源监控使用本轮目录，不接管其他进程或旧 run。
 
-2 万与 10 万档需分别记录重复轮次，失败轮次不能从结果中删除。50 万、meta 的任意并发历史、快照安装中断、长跑和独立物理故障域仍需另行准入与验证；本场景不自动晋级，不据少量 P99 或采样峰值制定生产 SLO。
+2 万与 10 万档需分别记录重复轮次，失败轮次不能从结果中删除。50 万、meta 的任意并发历史、主机断电、长跑和独立物理故障域仍需另行准入与验证；本场景不自动晋级，不据少量 P99 或采样峰值制定生产 SLO。
+
+## 连续离线与安装中断
+
+`vm-offline-cycles` 和 `vm-install-interrupt-cycles` 是两个独立的 manual/ignored 场景，调用同一个 `run_vm_drills.py` 入口。它们使用 10 万档的资源准入和快照预算；每次场景只 bootstrap 一次，同一个 Follower 连续恢复三次，身份、业务历史和数据目录沿用。每轮实际停止 Follower 进程并隔离 peer 通路，健康多数派新增 20000 条日志、128 条对照日志和最多 12000 条恢复并发日志；三轮总数上限 96512，不等于三次独立 10 万验收。当前实验数据盘已在线从 8 GiB 扩到 32 GiB，历史文件摘要与 UUID 保持不变；测试入口不会自动扩容或清理旧 run。
+
+每轮都要求 Leader purge 越过离线 Follower 的实际 applied，强制通过快照恢复。Follower 启动后先保持隔离，读取全部旧日志和 meta，核对字段、全局 revision、每键 revision；随后恢复通路，持续并行业务写入与 CAS。每轮分别验证全副本完整历史、readiness、持久身份、request ID 去重、generation 更新及 scratch/staging/非活动代归零。meta 键范围每轮不同，共 288 组竞争、864 个明确冲突；正确完成时全局 revision 为 1936，保留 928 个 meta 键。结果按轮落盘，后一轮失败不抹掉前一轮证据，也不能把部分完成报告为整个场景通过。
+
+安装中断场景在恢复通路前启动 `vm_snapshot_interrupt.py`。观察器只接管当前 run 的普通用户 daemon，核对 VM 标记、挂载 UUID、run owner、实际可执行文件、进程环境和 PID start ticks。看到新的非空候选 generation 后发送 SIGSTOP，等待进程停止，再确认 CURRENT_STATE 仍指向旧代并记录候选目录、RSS 和临时空间。没有捕获到窗口、指针已切换、PID 或归属变化均失败；不靠固定等待时间假定安装正在进行。
+
+控制端确认现场后先结束本段资源采样、重新隔离 Follower，再让观察器发送 SIGKILL，核对 systemd 的退出信号为 9。以原身份启动后，在网络仍隔离时逐项验证完整旧状态；通过后才接回多数派，完成新一轮快照追平与完整历史验证。三轮均要求真实捕获和终止。这里只覆盖候选代出现到指针发布前的进程终止；指针发布前后精确边界由本地子进程原子性回归覆盖，不据此声称验证了 VM 断电或存储断电。
+
+每次有意停止或重启前结束对应采样段，完成报告和带 unix_seconds 的原始样本按 segment 保留，再绑定新 PID 开始下一段；仍拒绝未计划的采样器退出、PID 重用和缺失数据，不把重启期间伪装成连续 RSS 采样。两台健康节点在离线写入阶段持续采样；安装暂停现场另有资源记录。进程停止、重启与切换采样段期间有明确观测空隙，100 ms 采样峰值仍为下界。SIGSTOP 期间 HTTP 不能响应，不发送 capacity 探测；中断前的目录峰值由采样和冻结现场记录，capacity 预算与延迟统计覆盖重启后的追赶窗口，不能代表被终止进程未观测到的预留峰值。观察器最多等待候选 120 秒、等待控制端 kill 指令 90 秒；异常、取消和捕获超时自动恢复已暂停进程，正常清理及外层 finally 会再撤销所属 run 的暂停。无法确认观察器退出时保留 owner，场景失败。
+
+每轮报告包含造数、对照和恢复并发延迟、追平时间、含中断/旧状态核对的整体恢复时间、业务重叠证明、capacity 状态与延迟、空间预算以及分段资源信息。完整本地 state 和远端 run 均保留；其中有临时认证材料，只将脱敏基线纳入仓库。
 
 ## 对应实现
 
@@ -64,3 +78,6 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 - `src/kernel/klog_daemon/tools/tests/test_vm_resource_probe.py`
 - `src/kernel/klog_daemon/tools/run_vm_drills.py`
 - `src/kernel/klog_daemon/validation.toml`
+- `src/kernel/klog_daemon/tests/cross_vm/snapshot_cycles.rs`
+- `src/kernel/klog_daemon/tools/vm_snapshot_interrupt.py`
+- `src/kernel/klog_daemon/tools/tests/test_vm_snapshot_interrupt.py`

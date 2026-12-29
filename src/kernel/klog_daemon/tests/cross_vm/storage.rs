@@ -330,6 +330,7 @@ macro_rules! storage_test {
                     leader: $leader,
                 }),
                 None,
+                None,
             )
             .await
         }

@@ -44,6 +44,8 @@ struct Lab {
     network_faults: bool,
     storage_case: Option<storage::Case>,
     large_state: Option<large_state::Scale>,
+    snapshot_cycles: Option<bool>,
+    resource_segment: u32,
     samplers: BTreeMap<u16, tokio::sync::Mutex<Child>>,
     history: BTreeMap<u64, String>,
     sequence: u64,
@@ -461,7 +463,11 @@ impl Lab {
                     .push(json!({"phase":"storage-preflight","node":n,"proof":proof}));
             }
             if self.large_state.is_some() {
-                for name in ["vm_network_fault.py", "vm_resource_probe.py"] {
+                for name in [
+                    "vm_network_fault.py",
+                    "vm_resource_probe.py",
+                    "vm_snapshot_interrupt.py",
+                ] {
                     let worker = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .join("tools")
                         .join(name);
@@ -691,6 +697,17 @@ impl Lab {
             errors.push(error);
         }
         for node in self.owned.clone() {
+            if self.snapshot_cycles == Some(true) {
+                match self.interrupt_command(node, "cleanup", 0).await {
+                    Ok(proof) => self
+                        .events
+                        .push(json!({"phase":"interruption-cleanup","node":node,"proof":proof})),
+                    Err(e) => {
+                        errors.push(e);
+                        continue;
+                    }
+                }
+            }
             if self.large_state.is_some() {
                 let script = format!(
                     "if test -f {0}/resources.json; then python3 -c 'import json; assert json.load(open(\"{0}/resources.json\"))[\"status\"] in [\"complete\",\"failed\"], \"resource monitor still running; retain owner\"'; fi",
@@ -767,6 +784,7 @@ async fn run_case(
     network_faults: bool,
     storage_case: Option<storage::Case>,
     large_state: Option<large_state::Scale>,
+    snapshot_cycles: Option<bool>,
 ) -> Result<(), String> {
     let path = std::env::var_os("KLOG_VM_INVENTORY")
         .ok_or("KLOG_TEST_NOT_RUN: set KLOG_VM_INVENTORY to three prepared dedicated guests")?;
@@ -817,12 +835,16 @@ async fn run_case(
         network_faults,
         storage_case,
         large_state,
+        snapshot_cycles,
+        resource_segment: 0,
         samplers: BTreeMap::new(),
         history: BTreeMap::new(),
         sequence: 0,
         events: Vec::new(),
     };
-    let result = if large_state.is_some() {
+    let result = if let Some(interrupt) = snapshot_cycles {
+        lab.run_snapshot_cycles(interrupt).await
+    } else if large_state.is_some() {
         lab.run_large_state().await
     } else if let Some(case) = storage_case {
         lab.run_storage(case).await
@@ -843,11 +865,11 @@ async fn run_case(
 #[tokio::test]
 #[ignore = "requires three dedicated prepared VMs and KLOG_VM_INVENTORY"]
 async fn cross_vm_bootstrap_crash_reboot_partition_and_full_history() -> Result<(), String> {
-    run_case(false, None, None).await
+    run_case(false, None, None, None).await
 }
 
 #[tokio::test]
 #[ignore = "requires three dedicated prepared VMs and KLOG_VM_INVENTORY"]
 async fn cross_vm_asymmetric_netem_and_full_history() -> Result<(), String> {
-    run_case(true, None, None).await
+    run_case(true, None, None, None).await
 }

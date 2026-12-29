@@ -430,3 +430,25 @@ manual = true
 run_ignored = true
 loopback = true
 assertions = "10 万条全日志/meta/CAS 历史、purge 后真实快照追赶与复用计数、内存/临时预算及完整清理"
+
+[[scenario]]
+id = "vm-offline-cycles"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+case = "large_state::cycles::offline_recovery_three_cycles"
+manual = true
+run_ignored = true
+loopback = true
+assertions = "同一集群三次停止 Follower，每次新增 2 万日志，purge 后强制快照追赶，逐轮全历史/meta/CAS/身份/去重/空间清理"
+
+[[scenario]]
+id = "vm-install-interrupt-cycles"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+case = "large_state::cycles::install_interruption_three_cycles"
+manual = true
+run_ignored = true
+loopback = true
+assertions = "同一集群三轮捕获候选代且旧指针未发布，SIGKILL 后旧状态全量校验，再追平并校验历史/meta/CAS/资源与清理"
