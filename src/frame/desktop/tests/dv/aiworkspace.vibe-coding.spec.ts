@@ -36,7 +36,13 @@ test('V01 a new workspace says what OOD1 is missing and writes nothing to GitHub
   expect(info.from_template?.pkg_id).toBe(PACKAGE)
   keep({ workspace_id, epoch: info.epoch, title: info.title, package: PACKAGE, rehearsal: config.rehearsal?.note ?? null, started_by: owner.userId, before })
   await open(owner, 'main')
-  await expect(control(page, 'task-card').locator('[data-code="DEV-072"]')).toBeVisible({ timeout: 30_000 })
+  await expect(control(page, 'task-card').getByRole('heading', { name: '初始化工作台' })).toBeVisible({ timeout: 30_000 })
+  for (const table of ['repos', 'inbox', 'candidates', 'items', 'plan']) expect(await rows(owner, table), table).toEqual([])
+  const { entities } = await owner.client.ok<{ entities: Json[] }>('doc.outline', { workspace_id })
+  expect(entities.filter((one) => one.type_id === 'buckyos.annotation' || one.parent_id === 'req-docs' || (one.kind === 'surface' && one.entity_id.startsWith('req-')))).toEqual([])
+  const commands = await owner.client.ok<Json>('macro.commands', { workspace_id })
+  expect(commands.grants).toEqual([])
+  expect(commands.macros.some((macro: Json) => macro.release)).toBe(false)
   await owner.client.ok('acl.set', { workspace_id, changes: [
     { subject: config.zone.developer.user, resource: '/', allow: EDITOR },
     { subject: config.zone.observer.user, resource: '/', allow: ['read'] },
@@ -44,7 +50,6 @@ test('V01 a new workspace says what OOD1 is missing and writes nothing to GitHub
 
   await open(owner, 'settings')
   const settings = control(page, 'settings-work')
-  await settings.getByRole('button', { name: '清除样例' }).click()
   await expect(settings.getByText('还没有自己的仓库', { exact: false })).toBeVisible()
   for (const [alias, primary] of [['app', true], ['sdk', false]] as [Alias, boolean][])
     await insert(owner, 'repos', 'repo-' + alias, { 仓库: alias, 'GitHub URL': 'https://github.com/' + repoPath(config, alias), 目标分支: config.github.repos[alias].base, '主 Issue': primary })

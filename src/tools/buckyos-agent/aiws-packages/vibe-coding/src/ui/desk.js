@@ -3,7 +3,6 @@ async function paintSettings() {
   const checks = await rows('checks')
   const progress = await rows('sync')
   const samples = repos.some((row) => row.样例 === true)
-  const onlySamples = repos.every((row) => row.样例 === true)
   const real = config?.repos.filter((repo) => !repo.sample) ?? []
   const state = (repo) => {
     const row = checks.find((one) => one.仓库 === repo.alias)
@@ -13,10 +12,9 @@ async function paintSettings() {
     return { text: row.问题 || row.目标分支 + '　' + String(row.目标分支提交).slice(0, 12), name: row.状态, row }
   }
   return [
-    onlySamples
-      ? h('div', { class: 'box next' }, h('ol', { class: 'list steps' }, ['在下面的「GitHub 仓库」添加自己的仓库，勾选一个收主 Issue。', '主人在设置的「系统命令与资源」里授权，再打开「宏与授权」发布。', '回来检查 OOD1，再同步 Issue。'].map((text) => h('li', {}, text))), h('div', { class: 'actions' }, act('宏与授权', () => go('macros'), true)))
-      : null,
-    problem ? h('div', { class: 'box bad' }, problem) : null,
+    !repos.some((row) => !row.样例)
+      ? h('div', { class: 'box next' }, h('h3', {}, '还没有自己的仓库'), h('p', {}, '在下表填写 GitHub 地址和目标分支，勾选一个主 Issue 仓库。也可以在主画布点「设置自动化」，按向导设置。'), act('返回主画布', () => go('main')))
+      : problem ? h('div', { class: 'box bad' }, problem) : null,
     real.length
       ? h(
           'div',
@@ -41,13 +39,10 @@ async function paintSettings() {
     h(
       'div',
       { class: 'actions' },
-      act('检查配置', async () => {
-        await aiws.emit('run_config', {})
-        const now = await settings()
-        notice(now.problem || '仓库和策略填写有效。', Boolean(now.problem))
-      }),
-      act('检查 OOD1 GitHub CLI', () => launch('gh-status'), real.length > 0),
-      act('同步 Issue', () => launch('sync')),
+      real.length && canConfigure ? act('设置自动化', () => automation(config), true) : null,
+      real.length ? act('检查配置', () => launch('config')) : null,
+      real.length ? act('检查 OOD1 GitHub CLI', () => launch('gh-status')) : null,
+      real.length ? act('同步 Issue', () => launch('sync')) : null,
       act('宏与授权', () => go('macros')),
       act('查看原始意图', () => go('intents')),
       samples ? act('清除样例', clearSamples) : null,
@@ -59,7 +54,7 @@ async function paintSettings() {
 async function clearSamples() {
   if (!(await aiws.confirm('删除所有样例仓库、便签、需求和计划？自己添加的内容会保留。'))) return
   const operations = []
-  const gone = [...SAMPLES]
+  const gone = ['wire-disconnect', 'wire-recover', 'wire-permission', ...['disconnect', 'recover', 'permission', 'more'].flatMap((id) => [id, id + '-data'])]
   for (const table of ['repos', 'inbox', 'candidates', 'items', 'plan', 'releases']) {
     const { id } = FIELDS[table].样例
     const records = (await aiws.input(table).records()).filter((row) => row.values[id] === true)
@@ -86,7 +81,7 @@ const refs = (text) => String(text ?? '').split(/[\s,]+/).filter(Boolean)
 const picked = new Set()
 
 async function paintIntents() {
-  const [candidates, inbox, { repos }] = await Promise.all([rows('candidates'), rows('inbox'), settings()])
+  const [candidates, inbox] = await Promise.all([rows('candidates'), rows('inbox')])
   const names = await sourcesOf()
   const open = candidates.filter((row) => row.类型 !== '修订' && row.决定 === '待决定')
   for (const id of picked) if (!open.some((row) => row._id === id)) picked.delete(id)
@@ -99,7 +94,6 @@ async function paintIntents() {
       act('整理意图', () => launch('draft'), !open.length),
       act('同步 Issue', () => launch('sync')),
       open.length > 1 ? act('合并所选', () => merge(open.filter((row) => picked.has(row._id)))) : null,
-      repos.some((row) => row.样例 === true) ? act('投递一条样例 Issue', sampleIssue) : null,
     ),
     open.map((row) => candidateBox(row, names)),
   ]
@@ -156,7 +150,7 @@ async function merge(list) {
 async function adopt(row, edited, names) {
   if (!edited.标题 || !edited.正文) throw Error('请填写标题和要做的事。')
   if (!aiws.context.create) throw Error('你没有新建画布的权限，请工作区管理者来接受。')
-  await seen('candidates', [row])
+  if (row._id) await seen('candidates', [row])
   const items = await rows('items')
   const need = 'n' + uid()
   const ids = refs(row.来源).filter((id) => names.has(id))
@@ -172,11 +166,11 @@ async function adopt(row, edited, names) {
       doc,
       ...page,
       insert('items', need, { 标识: need, 编号: 'REQ-' + number, 标题: edited.标题, 类型: '需求', 阶段: '需求文档', 文档: 'doc-' + need, 画布: 'req-' + need, 来源: ids.join(','), 更新时间: new Date(aiws.serverNow()).toISOString(), 样例: row.样例 }),
-      ...(await revise('candidates', { [row._id]: { ...edited, 决定: '已接受', 需求: need } })),
+      ...(row._id ? await revise('candidates', { [row._id]: { ...edited, 决定: '已接受', 需求: need } }) : []),
       ...(issues.length ? await revise('inbox', Object.fromEntries(issues.map((id) => [id, { 处理: '已规划' }]))) : []),
       ...(await threads(need, ids.filter((id) => names.get(id).note))),
     ],
-    '接受需求「' + edited.标题 + '」',
+    (row._id ? '接受需求「' : '新建需求「') + edited.标题 + '」',
   )
   await go('req-' + need)
 }
@@ -195,12 +189,6 @@ async function threads(need, notes) {
     out.push({ op: 'entity.set_keys', entity_id: id, keys: [{ key: 'style', value: { ...payload.style, look: 'magnet', color: '#cceee5' }, expect: { rev: key_revs.style ?? 0 } }] })
   }
   return out
-}
-
-async function sampleIssue() {
-  const repo = (await rows('repos')).find((row) => row.样例 === true)
-  const number = 100 + Math.floor(Math.random() * 800)
-  await commit([insert('inbox', 'i' + uid(), { 标题: '重连后找回原任务的输出与退出码', 'Issue 地址': repo['GitHub URL'] + '/issues/' + number, 仓库: repo.仓库, 编号: number, 正文: '断开后重新连接，希望直接看到上次任务的输出。', 'GitHub 状态': 'open', '仓库 ID': 'sample', 处理: '待整理', 更新时间: new Date(aiws.serverNow()).toISOString(), 样例: true })], '投递样例 Issue')
 }
 
 async function paintPlan() {

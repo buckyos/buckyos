@@ -24,7 +24,7 @@
 1. 在网页上建测试组织，GitHub 没有给个人账号建组织的接口。再建两个空的公开仓库。OOD1 用一个单独的 GitHub 账号，只邀请它为这两个仓库的协作者（写权限）。写测试数据可以用组织所有者的细粒度令牌，资源所有者选测试组织，只选这两个仓库，给 Contents、Issues、Pull requests、Actions 写权限。两边必须是不同账号，GitHub 不允许要求修改自己的 PR。
 2. 在 OOD1 上以运行命令的账号（绑定中指定的专用系统账号）登录：`gh auth login --hostname github.com`。浏览器里要用这个单独的账号授权，用无痕窗口免得误用自己的账号。预检会核对：这个账号能写测试仓库以外的仓库，或与审查账号相同，都不能开跑。要演练故障时，把 `faults/gh` 和 `faults/fault` 装到 `/usr/local/bin`，它包在真正的 `gh` 外面，平时原样转交。
 3. 复制 `config.example.json` 到仓库外，填 Zone、账号的密码文件、组织和归档目录。主人有多个 Agent 时，`zone.agent` 填 `macro.commands` 列出的完整 `agent_id`，所选 Agent 需要启用并有读写权限。`reviewer_config_dir` 用 `GH_CONFIG_DIR=<目录> gh auth login` 单独登录，不使用你自己的 `gh`。
-4. 创建两份专用工作区。脚本会检查预装包版本和工作台的命令声明。把输出中的 `workspaces` 对象写回配置，并在后续步骤沿用同一运行编号。下一轮换新工作区时需要重新登记授权。
+4. 创建两份专用工作区。脚本会检查预装包版本和工作台的命令声明。把输出中的 `workspaces` 对象写回配置，并在后续步骤沿用同一运行编号。保留新建工作台的初始状态，V01 会先检查初始化向导、空业务表和未授权状态，再按配置写入两个测试仓库，授权并发布宏。下一轮换新工作区时需要重新登记授权。
 
    ```sh
    cd test/aiws_vibe_coding

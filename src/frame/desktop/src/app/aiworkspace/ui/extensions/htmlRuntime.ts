@@ -153,6 +153,7 @@ function bootstrap(nonce: string, locale: string, version: number, canPresent: b
   var context = ${JSON.stringify('__CONTEXT__')};
   window.aiws = {
     ${version >= 8 ? `groups: function(){ return call('input', { name: '', what: 'groups' }); },
+    openCommandGrants: function(repos){ return call('command', { name: 'commandGrants', value: repos || [] }); },
     openPermissions: function(){ return call('command', { name: 'permissions' }); },
     openNote: function(id){ return call('command', { name: 'note', value: id }); },
     addComment: function(binding, record){ return call('command', { name: 'comment', value: { binding, record } }); },
@@ -562,7 +563,7 @@ export class HtmlRuntime {
           }
           this.agentGesture = false
         }
-        if (['visit', 'photos', 'preview', 'comment'].includes(p.name) && !navigator.userActivation?.isActive) {
+        if (['visit', 'photos', 'preview', 'comment', 'commandGrants'].includes(p.name) && !navigator.userActivation?.isActive) {
           throw new Error(aiwsT('aiworkspace.extension.emitBeforeGesture', { name: p.name }))
         }
         return need(this.bridge.command)(p.name, p.value ?? null)

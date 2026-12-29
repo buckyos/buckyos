@@ -33,3 +33,5 @@
   .aiws-dr-check { min-height: 44px; }
   .aiws-dr-step summary, .aiws-wd-section summary { padding: 8px 0; }
 }
+.aiws-dr-options { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 4px 0 0 22px; }
+.aiws-dr-grants .aiws-dr-value { display: block; font-size: 12px; }

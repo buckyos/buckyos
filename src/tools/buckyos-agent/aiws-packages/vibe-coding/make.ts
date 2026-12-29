@@ -7,7 +7,7 @@ const template = {
   id: app.name,
   title: app.show_name,
   description:
-    "把便签和 GitHub Issue 整理成需求，拆给多个仓库的开发机执行，联合验证后由人验收，再创建主 Issue 和 PR。需要工作区主人先授权命令和资源。",
+    "从空白看板开始。可手动记录需求和计划，也可通过向导连接 GitHub，按需启用开发、验证和交付。",
   category: "workspace",
   meta: { topic: "development" },
 };
@@ -67,7 +67,7 @@ async function create() {
       operations,
     });
   }
-  const result = await rpc("ext.export_template", { workspace_id, surfaces, template });
+  const result = await rpc("ext.export_template", { workspace_id, surfaces, data: ["req-docs"], template });
   const bundle = await rpc("ext.export", { workspace_id, entity_ids: result.controls, purpose: "package" });
   const { host_api, controls } = bundle.manifest;
   if (host_api.html !== 8 || controls.length !== workspace.controls.length) {

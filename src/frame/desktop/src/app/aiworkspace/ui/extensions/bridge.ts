@@ -14,6 +14,7 @@ import type { PreviewFile } from '../directory/parts'
 import { uploadQueue } from '../directory/uploads'
 import type { DirectoryContent, PhotoRef } from '../directory/model'
 import { visibleGroups } from '../controls/schedule/presets'
+import { openGrants } from '../wish/commandRuns'
 import { openPermissions } from '../permissions/requests'
 import { ALL_AUTO } from '@controls/placement'
 import { requestCoverDialog } from '../cover/cover'
@@ -514,6 +515,13 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
         requestCoverDialog(store)
         return null
       }
+      if (!action && name === 'commandGrants') {
+        if (!store.session.info().owner) throw new Error(aiwsT('aiworkspace.devicerun.error.ownerOnly'))
+        if (store.session.status().kind !== 'live') throw new Error(aiwsT('aiworkspace.shell.needsOnline'))
+        if (!Array.isArray(value) || value.length > 50 || !value.every((r) => typeof r === 'string' && /^[a-z0-9-]{1,39}\/[a-z0-9_.-]{1,100}$/i.test(r))) return limit()
+        openGrants(store, true, value as string[])
+        return null
+      }
       if (!action && name === 'permissions') {
         openPermissions(store, { kind: 'workspace' })
         return null
@@ -610,6 +618,7 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
     context: () => ({
       surface_id: surfaceOf(store, target.cell.entity_id) ?? null,
       canComment: !!commentParent(),
+      owner: !!store.session.info().owner,
       manage: !!store.outline.get('root')?.capabilities.includes('manage'),
       create: !!store.outline.get('surfaces')?.capabilities.includes('structure'),
       cell_id: target.cell.entity_id,

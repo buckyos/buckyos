@@ -546,3 +546,42 @@ label.pick input {
     padding: 12px 13px;
   }
 }
+#setup {
+  height: 100%;
+  overflow: auto;
+  padding: clamp(12px, 5vw, 48px);
+  background: #fff;
+  border: 1px solid #dbe3ef;
+  border-radius: 14px;
+}
+.setup-body {
+  max-width: 550px;
+  margin: 0 auto;
+  display: grid;
+  gap: 18px;
+}
+.setup-body h2 {
+  font-size: 23px;
+}
+.setup-body .progress {
+  display: flex;
+  gap: 12px;
+  color: #64758c;
+  font-size: 13px;
+}
+.progress span {
+  flex: 1;
+  padding-bottom: 8px;
+  border-bottom: 3px solid #e4ebf5;
+}
+.progress .here {
+  border-color: #3365cd;
+  color: #2853b1;
+  font-weight: 600;
+}
+.setup-error {
+  color: #a23a24;
+}
+.setup-error:empty {
+  display: none;
+}

@@ -3,9 +3,10 @@ import { describeError } from '../../api/session'
 import type { CommandGrant, Json, ResourceSchema, WorkspaceCommands } from '../../api/types'
 import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { callsRequested, commandKey, grantRows, newGrant } from './commandGrants'
+import { callsRequested, commandKey, deviceKind, grantRows, newGrant, setupGroups } from './commandGrants'
+import { DeviceBinding } from './DeviceBinding'
 import { WishDialog } from './confirm'
-import { effectText, macroChanged, openGrants, valueText } from './commandRuns'
+import { commandDialogsOf, effectText, macroChanged, openGrants, valueText } from './commandRuns'
 import './commandRuns.css'
 
 function BindingField({ name, schema, required, value, change }: {
@@ -62,7 +63,7 @@ export function AgentSelect({ agents, value, change }: { agents: WorkspaceComman
   )
 }
 
-function GrantsForm({ data }: { data: WorkspaceCommands }) {
+function GrantsForm({ data, repos }: { data: WorkspaceCommands; repos: string[] }) {
   const store = useStore()
   const { t } = useAiwsText()
   const formId = useId()
@@ -87,8 +88,12 @@ function GrantsForm({ data }: { data: WorkspaceCommands }) {
   }
   const select = (key: string, grant?: CommandGrant) => {
     const next = new Map(selected)
-    if (grant) next.set(key, grant)
-    else next.delete(key)
+    if (grant) {
+      for (const [id, other] of next) {
+        if (other.resource === grant.resource) next.set(id, { ...other, binding: grant.binding, agent: grant.agent })
+      }
+      next.set(key, grant)
+    } else next.delete(key)
     setSelected(next)
   }
   return (
@@ -103,12 +108,20 @@ function GrantsForm({ data }: { data: WorkspaceCommands }) {
         {rows.map(({ request, definition, key, macros }) => {
           const grant = selected.get(key)
           const schema = definition?.resource_schema
+          const kind = deviceKind(definition)
+          const first = rows.find((r) => r.definition && r.request.resource === request.resource && selected.has(r.key))?.key === key
+          const toggle = (checked: boolean) => {
+            if (!checked) return select(key)
+            const grant = newGrant(data, request, [...selected.values()])
+            if (kind) grant.binding = { repos, isolated: false, ...grant.binding }
+            select(key, grant)
+          }
           const limits = definition && t('aiworkspace.devicerun.commandLimits', { calls: definition.max_calls, seconds: definition.timeout_ms / 1000 })
           const update = (patch: Partial<CommandGrant>) => { if (grant) select(key, { ...grant, ...patch }) }
           return (
             <fieldset key={key} disabled={busy} className="aiws-wd-section" data-testid="aiws-grant" data-command={request.id} data-resource={request.resource}>
               <label className="aiws-dr-check">
-                <input type="checkbox" checked={!!grant} disabled={!grant && (!definition || !macros.length)} onChange={(e) => select(key, e.target.checked ? newGrant(data, request, [...selected.values()]) : undefined)} />
+                <input type="checkbox" checked={!!grant} disabled={!grant && (!definition || !macros.length)} onChange={(e) => toggle(e.target.checked)} />
                 <b>{request.id} v{request.version} · {request.resource}</b>
               </label>
               {definition ? (
@@ -124,12 +137,12 @@ function GrantsForm({ data }: { data: WorkspaceCommands }) {
               {grant && definition && (
                 <>
                   <div className="aiws-dr-fields">
-                    <AgentSelect agents={data.agents} value={grant.agent} change={(agent) => update({ agent })} />
+                    {first && <AgentSelect agents={data.agents} value={grant.agent} change={(agent) => update({ agent, ...(kind ? { binding: { repos: grant.binding.repos ?? repos, isolated: false } } : {}) })} />}
                     <label className="aiws-dr-param">
                       <span>{t('aiworkspace.devicerun.maxCalls', { calls: request.max_calls })}</span>
                       <input type="number" data-testid="aiws-grant-calls" required min={1} max={definition.max_calls} value={grant.max_calls || ''} onChange={(e) => update({ max_calls: Number(e.target.value) })} />
                     </label>
-                    {Object.entries(schema?.properties ?? {}).map(([name, field]) => (
+                    {first && !kind && Object.entries(schema?.properties ?? {}).map(([name, field]) => (
                       <BindingField key={name} name={name} schema={field} required={!!schema?.required?.includes(name)} value={grant.binding[name]} change={(value) => {
                         const binding = { ...grant.binding }
                         if (value === undefined) delete binding[name]
@@ -138,6 +151,7 @@ function GrantsForm({ data }: { data: WorkspaceCommands }) {
                       }} />
                     ))}
                   </div>
+                  {first && kind && <DeviceBinding kind={kind} agent={grant.agent} binding={grant.binding} change={(binding) => update({ binding })} />}
                   {definition.effect === 'read' && definition.triggers.includes('schedule') && (
                     <label className="aiws-dr-check">
                       <input type="checkbox" data-testid="aiws-grant-schedule" checked={grant.schedule} onChange={(e) => update({ schedule: e.target.checked })} />
@@ -155,14 +169,172 @@ function GrantsForm({ data }: { data: WorkspaceCommands }) {
   )
 }
 
-export function CommandGrantsDialog() {
+export function CommandGrantsDialog({ repos }: { repos: string[] }) {
   const store = useStore()
   const { t } = useAiwsText()
   const read = useLoad(useCallback(() => store.session.delegatedMacro('macro.commands', {}), [store]))
-  if (read.data) return <GrantsForm data={read.data} />
+  const [advanced, setAdvanced] = useState(!!commandDialogsOf(store).publish)
+  if (read.data) {
+    const groups = setupGroups(read.data)
+    if (!advanced && [...groups.keys()].some((key) => key !== 'workspace')) {
+      return <DeviceSetup data={read.data} groups={groups} repos={repos} advanced={() => setAdvanced(true)} />
+    }
+    return <GrantsForm data={read.data} repos={repos} />
+  }
   return (
     <WishDialog title={t('aiworkspace.devicerun.settings')} kind="command-grants" onClose={() => openGrants(store, false)}>
       {read.error ? <div className="aiws-error" role="alert">{read.error}</div> : t('aiworkspace.devicerun.preparing')}
+    </WishDialog>
+  )
+}
+
+function DeviceSetup({ data, groups, repos, advanced }: {
+  data: WorkspaceCommands; groups: ReturnType<typeof setupGroups>; repos: string[]; advanced: () => void
+}) {
+  const store = useStore()
+  const { t, list } = useAiwsText()
+  const form = useId()
+  const [step, setStep] = useState(0)
+  const [chosen, setChosen] = useState(new Set<string>())
+  const [choice, setChoice] = useState(data.agents.length === 1 ? data.agents[0].agent_id : '')
+  const [bindings, setBindings] = useState(new Map<string, Record<string, Json>>())
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [partial, setPartial] = useState(false)
+  const close = () => { if (!busy) openGrants(store, false) }
+  const macros = data.macros.filter((m) => chosen.has(m.wish_id))
+  const rows = grantRows({ ...data, grants: [], macros })
+  const resources = new Map(rows.map(({ request, definition }) => [request.resource, deviceKind(definition)!]))
+  const current = data.grants.filter((g) => resources.has(g.resource))
+  const agent = current[0]?.agent ?? choice
+  const conflict = current.some((g) => g.agent !== agent)
+  const bindingOf = (resource: string) => current.find((g) => g.resource === resource)?.binding ?? bindings.get(resource) ?? { repos, isolated: false }
+  const grants = new Map(data.grants.map((g) => [commandKey(g), g]))
+  let changed = false
+  for (const { request, key } of rows) {
+    const prev = grants.get(key)
+    if (prev && prev.max_calls >= request.max_calls) continue
+    changed = true
+    grants.set(key, { ...request, binding: bindingOf(request.resource), agent, schedule: prev?.schedule ?? false })
+  }
+  const select = (ids: string[], enabled: boolean) => {
+    const next = new Set(chosen)
+    for (const id of ids) {
+      if (enabled) next.add(id)
+      else next.delete(id)
+    }
+    setChosen(next)
+  }
+  const save = async () => {
+    setBusy(true)
+    setError('')
+    let done = 0
+    let approved = false
+    try {
+      const saved = changed ? await store.session.delegatedMacro('macro.grant', { revision: data.revision, grants: [...grants.values()] as unknown as Json }) : data
+      approved = true
+      for (const { wish_id, draft_digest } of macros) {
+        const macro = saved.macros.find((m) => m.wish_id === wish_id)
+        if (!draft_digest || macro?.draft_digest !== draft_digest || macro.release || macro.runners?.length) throw new Error(t('aiworkspace.devicerun.error.confirmationStale'))
+        await store.session.delegatedMacro('macro.publish', { wish_id, draft_digest, revision: saved.revision, agent, open: true })
+        done++
+      }
+      store.notify('info', t('aiworkspace.devicerun.setup.done', { n: done }))
+      openGrants(store, false)
+    } catch (e) {
+      const failed = macros[done]
+      setPartial(approved)
+      setError((approved ? t('aiworkspace.devicerun.setup.partial', { done, total: macros.length, name: failed.title || failed.wish_id }) + ' ' : '') + describeError(e))
+      setBusy(false)
+    } finally {
+      if (approved) macroChanged(store)
+    }
+  }
+  const headings = [t('aiworkspace.devicerun.setup.choose'), t('aiworkspace.devicerun.setup.bind'), t('aiworkspace.devicerun.setup.review')]
+  const title = (key: string) => key === 'workspace' ? t('aiworkspace.devicerun.setup.workspace')
+    : key === 'read' ? t('aiworkspace.devicerun.setup.githubRead')
+    : key === 'write' ? t('aiworkspace.devicerun.setup.githubWrite')
+    : t('aiworkspace.devicerun.setup.coding', { resource: key.slice(7) })
+  const summary = (resource: string) => {
+    const binding: Record<string, Json> = bindingOf(resource)
+    return <div className="aiws-dr-value">
+      <strong>{valueText(binding.account)} @ {valueText(binding.name || binding.runtime_id)}</strong>
+      <div>{valueText(binding.repos)}</div>
+      <div className="aiws-muted">{[binding.runtime_id, binding.executor_id || binding.node_did, binding.profile_id, binding.os].filter(Boolean).join(' · ')}</div>
+    </div>
+  }
+  const disabled = busy || partial || !macros.length || conflict || !data.agents.length || (step > 0 && !data.agents.some((a) => a.agent_id === agent))
+  return (
+    <WishDialog title={t('aiworkspace.devicerun.setup.start')} kind="device-setup" wide onClose={close} actions={<>
+      {step === 0 && <button type="button" onClick={advanced} data-testid="aiws-setup-advanced">{t('aiworkspace.devicerun.setup.advanced')}</button>}
+      {step > 0 && !partial && <button type="button" disabled={busy} onClick={() => { setError(''); setStep(step - 1) }}>{t('aiworkspace.devicerun.setup.back')}</button>}
+      <button type="button" disabled={busy} onClick={close}>{t(partial ? 'aiworkspace.common.close' : 'aiworkspace.common.cancel')}</button>
+      {!partial && <button type="submit" form={form} disabled={disabled} className="is-primary" data-testid="aiws-setup-next">
+        {busy ? t('aiworkspace.devicerun.publishing') : step === 2 ? t('aiworkspace.devicerun.setup.submit', { n: macros.length }) : headings[step + 1]}
+      </button>}
+    </>}>
+      <form key={step} id={form} className="aiws-dr-grants" onSubmit={(event) => {
+        event.preventDefault()
+        if (!disabled) {
+          if (step === 2) void save()
+          else setStep(step + 1)
+        }
+      }}>
+        <b>{step + 1} / 3 · {headings[step]} · {store.session.info().title}</b>
+        {!data.agents.length && <span className="aiws-warning">{t('aiworkspace.devicerun.setup.noAgent')}</span>}
+        {conflict && <span className="aiws-warning">{t('aiworkspace.devicerun.sameAgent')}</span>}
+        {step === 0 && <>
+          <span className="aiws-muted">{t('aiworkspace.devicerun.setup.hint')}</span>
+          {[...groups].map(([key, group]) => {
+            const available = group.filter((m) => !m.release && !m.runners?.length)
+            const ids = available.map((m) => m.wish_id)
+            return (
+              <fieldset key={key} className="aiws-wd-section">
+                <label className="aiws-dr-check">
+                  <input type="checkbox" data-group={key} ref={(node) => { if (node) node.indeterminate = ids.some((id) => chosen.has(id)) && !ids.every((id) => chosen.has(id)) }} checked={!!ids.length && ids.every((id) => chosen.has(id))} disabled={!ids.length} onChange={(e) => select(ids, e.target.checked)} />
+                  <b>{title(key)}</b>
+                </label>
+                <div className="aiws-dr-options">
+                  {group.map((m) => (
+                    <label key={m.wish_id} className="aiws-dr-check">
+                      <input type="checkbox" data-wish-id={m.wish_id} checked={chosen.has(m.wish_id)} disabled={!available.includes(m)} onChange={(e) => select([m.wish_id], e.target.checked)} />
+                      {m.title || m.wish_id}
+                      {m.release ? <span className="aiws-muted">{t('aiworkspace.devicerun.setup.configured')}</span> : m.runners?.length ? t('aiworkspace.devicerun.setup.manage') : null}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )
+          })}
+        </>}
+        {step === 1 && <>
+          {current.length ? <b>{t('aiworkspace.devicerun.byAgent', { agent })}</b> : <AgentSelect agents={data.agents} value={agent} change={(id) => { setChoice(id); setBindings(new Map()) }} />}
+          {[...resources].map(([resource, kind]) => (
+            <fieldset key={resource} className="aiws-wd-section" data-testid="aiws-setup-resource" data-resource={resource}>
+              <b>{kind === 'github' ? (resource === 'github' ? 'GitHub' : 'GitHub · ' + resource) : t('aiworkspace.devicerun.setup.coding', { resource })}</b>
+              {current.some((g) => g.resource === resource) ? <>{summary(resource)}<span className="aiws-muted">{t('aiworkspace.devicerun.setup.useExisting')}</span></>
+                : <DeviceBinding agent={agent} kind={kind} binding={bindingOf(resource)} change={(v) => setBindings(new Map(bindings).set(resource, v))} />}
+            </fieldset>
+          ))}
+        </>}
+        {step === 2 && <>
+          <span>{t('aiworkspace.devicerun.setup.reviewHint')}</span>
+          <b>{t('aiworkspace.devicerun.byAgent', { agent })} · {t('aiworkspace.devicerun.openToNobody')}</b>
+          <span>{list(macros.map((m) => m.title || m.wish_id))}</span>
+          {[...resources.keys()].map((resource) => (
+            <fieldset className="aiws-wd-section" key={resource}>
+              <b>{resources.get(resource) === 'coding' ? t('aiworkspace.devicerun.setup.coding', { resource }) : resource}</b>
+              {summary(resource)}
+              {rows.filter((row) => row.request.resource === resource).map(({ key, request, definition }) => (
+                <div key={key} data-command={request.id}>
+                  {request.id} v{request.version} · {effectText(definition?.effect)} · {t('aiworkspace.devicerun.commandLimits', { calls: grants.get(key)!.max_calls, seconds: definition!.timeout_ms / 1000 })}
+                </div>
+              ))}
+            </fieldset>
+          ))}
+        </>}
+        {error && <div role="alert" className="aiws-error">{error}</div>}
+      </form>
     </WishDialog>
   )
 }

@@ -4,7 +4,8 @@ async function paintNeed() {
   const [items, all, checks, deliveries, pulls, candidates] = await Promise.all([rows('items'), rows('plan'), rows('verify'), rows('deliveries'), rows('pulls'), rows('candidates')])
   const item = items.find((row) => row._id === NEED)
   if (!item) return [h('div', { class: 'blank' }, '这条需求已移除。'), act('版本主画布', () => go('main'))]
-  const { config, problem } = await settings()
+  const { config, problem, repos } = await settings()
+  const noRepository = !repos.some((row) => !row.样例)
   const plan = planOf(all, NEED)
   const doc = aiws.bindings.doc ? await aiws.input('doc').markdown() : ''
   let todos = []
@@ -24,7 +25,7 @@ async function paintNeed() {
     h('div', { class: 'row wrap' }, h('button', { type: 'button', class: 'link', onclick: () => go('main') }, '← 版本主画布'), h('span', { class: 'code quiet' }, item.编号), h('span', { class: 'grow' }), badge(stageOf(item)), owner(item)),
     item.样例 ? h('div', { class: 'box alert' }, '这是样例，用来了解流程，不会在设备上执行。添加自己的仓库和需求后再运行。') : null,
     drafts.map((row) => revision(row, doc)),
-    wrong && !item.样例 ? h('div', { class: 'box bad' }, h('p', {}, wrong), h('div', { class: 'actions' }, act('工作区配置', () => go('settings')))) : null,
+    wrong && !item.样例 ? h('div', { class: noRepository ? 'box' : 'box bad' }, h('p', {}, wrong), h('div', { class: 'actions' }, act('工作区配置', () => go('settings')))) : null,
     nextMove({ item, plan, todos, config, doc, history, delivery, revise }),
     plan.length ? h('div', { class: 'box' }, h('div', { class: 'row' }, h('h3', { class: 'grow' }, '开发计划　' + plan.filter(isDone).length + ' / ' + plan.length), act('添加 TODO', () => editTodo(item, null, plan))), h('ul', { class: 'list' }, plan.map((row) => h('li', {}, todoRow(row, item, plan))))) : null,
     history.length ? verified(history, todos, doc, item) : null,
@@ -59,6 +60,7 @@ function revision(row, doc) {
 function nextMove({ item, plan, todos, config, doc, history, delivery, revise }) {
   const box = (text, ...buttons) => h('div', { class: 'box next' }, h('p', {}, text), h('div', { class: 'actions' }, buttons))
   const split = () => launch('develop', { need: NEED }, { 需求: item.标题 })
+  if (!config && !item.样例) return plan.length ? null : box('可以先写计划，准备自动开发时再配置仓库和设备。', act('自己写计划', () => editTodo(item, null, plan), true))
   if (!plan.length)
     return box('确认需求后开始开发，会按各仓库的现状拆出计划，由你批准。', act('开始开发', split, true), act('更新需求', revise), act('自己写计划', () => editTodo(item, null, plan)))
   if (!todos.length) return null
@@ -114,7 +116,7 @@ function todoRow(row, item, plan) {
     'div',
     { class: 'row' },
     h('span', { class: 'tick' + (isDone(row) ? ' on' : ''), 'aria-label': isDone(row) ? '已完成' : '未完成' }),
-    h('div', { class: 'grow' }, h('div', { class: 'cut' }, row.任务), h('div', { class: 'cut quiet mono' }, row.仓库 + ' · ' + row.分支 + ' · ' + (SYSTEMS[platform(row.开发环境)] ?? row.开发环境))),
+    h('div', { class: 'grow' }, h('div', { class: 'cut' }, row.任务), h('div', { class: 'cut quiet mono' }, [row.仓库, row.分支, SYSTEMS[platform(row.开发环境)] ?? row.开发环境].filter(Boolean).join(' · '))),
     row.执行状态 ? badge(isDone(row) ? '已完成' : row.执行状态) : null,
     act('设置', () => editTodo(item, row, plan)),
   )
@@ -136,7 +138,10 @@ async function editTodo(item, row, plan) {
     inputs.开发环境.value = row.开发环境?.trim() ? (SYSTEMS[platform(row.开发环境)] ?? '') : ''
   }
   const fixed = Boolean(row?.基线)
-  inputs.仓库.disabled = inputs.分支.disabled = fixed
+  const unbound = !fixed && !inputs.仓库.options.length
+  if (unbound) inputs.仓库.append(h('option', { value: '' }, '稍后配置'))
+  inputs.仓库.disabled = fixed || unbound
+  inputs.分支.disabled = fixed
   openDialog(
     row ? 'TODO 设置' : '添加 TODO',
     [
@@ -152,11 +157,11 @@ async function editTodo(item, row, plan) {
       act('保存', async () => {
         const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.value.trim()]))
         if (!values.任务) throw Error('请填写任务。')
-        if (!validRef(values.分支)) throw Error('请填写开发分支，只用字母、数字、/ . _ -。')
+        if ((!unbound || values.分支) && !validRef(values.分支)) throw Error('请填写开发分支，只用字母、数字、/ . _ -。')
         if (!values.命令提示词) throw Error('请填写命令提示词。')
         const all = await rows('plan')
         const others = all.filter((one) => one._id !== row?._id)
-        if (others.some((one) => one.仓库 === values.仓库 && one.分支 === values.分支)) throw Error(values.仓库 + ' 的 ' + values.分支 + ' 已被占用。')
+        if (values.仓库 && others.some((one) => one.仓库 === values.仓库 && one.分支 === values.分支)) throw Error(values.仓库 + ' 的 ' + values.分支 + ' 已被占用。')
         if (row) await seen('plan', [row], Object.keys(values))
         if (row) await save('plan', row._id, values, '修改 TODO')
         else await commit([insert('plan', 't' + uid(), { ...values, 需求: item._id, 状态: 'todo', 顺序: orderKeys(planOrder(all).at(-1)?.顺序, 1)[0], 执行状态: '待批准', ...(item.样例 ? { 样例: true } : {}) })], '添加 TODO')

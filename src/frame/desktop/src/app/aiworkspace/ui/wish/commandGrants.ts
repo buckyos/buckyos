@@ -55,3 +55,30 @@ export function newGrant(data: WorkspaceCommands, request: MacroCommand, selecte
     agent: same?.agent ?? (data.agents.length === 1 ? data.agents[0].agent_id : ''), schedule: false,
   }
 }
+
+export function deviceKind(def?: CommandDefinition): 'github' | 'coding' | null {
+  const kind = def?.resource_kind
+  return def?.version === 1 && (kind === 'github' || kind === 'coding') && def.resource_schema?.properties?.runtime_id ? kind : null
+}
+
+export function needsDeviceSetup(macro: DelegatedMacro | null | undefined) {
+  const missing = macro?.draft?.missing ?? []
+  return macro?.runner === 'owner' && !macro.release && !macro.versions?.length && !macro.runners?.length &&
+    missing.length > 0 && missing.every((cmd) => cmd.version === 1 && /^(github|coding)\./.test(cmd.id))
+}
+
+export function setupGroups(data: WorkspaceCommands) {
+  const groups = new Map<string, DelegatedMacro[]>()
+  for (const macro of data.macros) {
+    if (!macro.draft || !macro.draft_digest) continue
+    const commands = macro.draft.commands
+    const contracts = commands.map((command) => definitionOf(data.catalog, command))
+    if (contracts.some((def, i) => !deviceKind(def) || !def || def.max_calls < commands[i].max_calls)) continue
+    const coding = commands.find((_, i) => deviceKind(contracts[i]) === 'coding')
+    const group = coding ? 'coding:' + coding.resource : !commands.length ? 'workspace' : contracts.every((def) => def?.effect === 'read') ? 'read' : 'write'
+    if (!groups.has(group)) groups.set(group, [])
+    groups.get(group)!.push(macro)
+  }
+  const order = (key: string) => key === 'read' ? 0 : key === 'workspace' ? 1 : key === 'write' ? 3 : 2
+  return new Map([...groups].sort(([a], [b]) => order(a) - order(b)))
+}

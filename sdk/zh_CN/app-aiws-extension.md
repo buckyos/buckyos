@@ -151,7 +151,7 @@ aiws.ready()                                                       // 告诉宿�
 | 5 | `aiws.on('bind')`、`aiws.on('init_control')`：放置控件时由脚本决定绑定 |
 | 6 | `aiws.query(sql, params)`：对工作区的表做一次 SQL 查询 |
 | 7 | `aiws.mediaUrl` 和 `input(name).bytes` 可以要缩略图或内嵌用的派生版本，而不是原始文件 |
-| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling` / `thumbnail`、`groups`、`openPermissions`、`openNote`、`on("record")`、`openVisit`、`addPhotos`、`addComment`、`previewFiles`、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover`，手机可选的 `outline.set` / `outline.clear` 和 `mapPresentation`，手机与桌面可选的 `placeDetail` |
+| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling` / `thumbnail`、`groups`、`openPermissions`、`openCommandGrants`、`openNote`、`on("record")`、`openVisit`、`addPhotos`、`addComment`、`previewFiles`、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover`，手机可选的 `outline.set` / `outline.clear` 和 `mapPresentation`，手机与桌面可选的 `placeDetail` |
 
 宿主比定义旧时（定义的 `host_api` 高于宿主支持的版本），控件显示为静态快照并提示“需要宿主 API n”，不会报错。使用可选成员时先判断它是否存在，例如 `typeof aiws.asset === 'function'`。
 
@@ -396,7 +396,11 @@ async function openSession(number) {
 
 对声明了树的表，`aiws.input(name).records({dateField:"day"})` 按日期和树序读取完整记录。用 `await aiws.input(name).sibling(recordId,"before","day")` 取得同级插入值，复核相邻行后再用 `aiws.submit(operations,label,preconditions)` 提交。上下文动作只允许对绑定的表做受限操作，不能追加前置条件。
 
-`aiws.context.principal` 是登录主体，`aiws.context.did` 可能为空。`await aiws.groups()` 返回当前调用者可见的组和 `complete`。每组带 `group_id`、`title`、本人是否属于该组的 `member` 和可读的 `members`。名单为 `null` 时保留未知状态。通过 `aiws.openPermissions()` 打开设置。使用 `aiws.watch("$notes", refresh)` 监听便签变化，重新检查读权限后再显示摘要。点开原讨论用 `aiws.openNote(entityId)`。
+`aiws.context.principal` 是登录主体，`aiws.context.did` 可能为空。`await aiws.groups()` 返回当前调用者可见的组和 `complete`。每组带 `group_id`、`title`、本人是否属于该组的 `member` 和可读的 `members`。名单为 `null` 时保留未知状态。通过 `aiws.openPermissions()` 打开设置。
+
+新版 Desktop 在 `aiws.context.owner` 标明当前用户是否为工作区主人。检测到 `aiws.openCommandGrants` 后，在线的主人可在交互式控件的点击事件中调用 `await aiws.openCommandGrants(repos)` 打开宿主的“系统命令与资源”。可选的 `repos` 是最多 50 个 `owner/repo` 字符串，仅用于预填新绑定的仓库范围。控件无法指定执行身份、勾选权限或读取设备绑定。调用返回只表示已打开窗口，授权和发布均由主人在宿主里确认。
+
+使用 `aiws.watch("$notes", refresh)` 监听便签变化，重新检查读权限后再显示摘要。点开原讨论用 `aiws.openNote(entityId)`。
 
 普通控件可用 `aiws.expand(height, width?)` 临时展开。悬浮工具栏的可选宽度以锚点所在侧为准，受安全区限制。传入高度 0 即恢复原尺寸。`aiws.copy(text, true)` 把内容复制到剪贴板并在可用时打开 Agent 面板，用户核对后再发送。`aiws.context.manage` 为真时可用 `aiws.chooseCover()` 打开封面选择框。`aiws.bindings[name].capabilities` 可用来决定显示哪些按钮，最终权限以执行时服务端检查为准。
 

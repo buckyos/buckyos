@@ -1,9 +1,7 @@
 import { control, panel } from './app.mjs'
-import { note, surface, text } from './blocks.mjs'
-import { edge } from './edges.mjs'
+import { surface, text } from './blocks.mjs'
 import { assets, macroOps, macros } from './macros.mjs'
-import { needDoc, needPage, PLAN_COLUMNS } from './need.mjs'
-import * as samples from './samples.mjs'
+import { PLAN_COLUMNS } from './need.mjs'
 import { sourceId, stepTemplate, tables } from './schema.mjs'
 
 const commits = []
@@ -21,8 +19,7 @@ const stored = (table, values) =>
         return [field.field_id, field.options?.find((option) => option.label === value)?.option_id ?? value]
       }),
   )
-const records = (table, rows) => (rows.length ? [{ op: 'table.insert_records', source_id: sourceId(table), records: rows.map(([record_id, values]) => ({ record_id, values: stored(table, values) })) }] : [])
-const sampled = (rows) => rows.map(([id, values]) => [id, { ...values, 样例: true }])
+const records = (table, rows) => ({ op: 'table.insert_records', source_id: sourceId(table), records: rows.map(([record_id, values]) => ({ record_id, values: stored(table, values) })) })
 
 const source = (name, folder, order) => ({
   op: 'entity.create',
@@ -101,39 +98,17 @@ const prompts = [
   ['scan-pr', '扫描 PR'],
 ].map(([id, 操作, 提示词]) => [id, { 操作, 提示词 }])
 add(
-  '填入配置和样例',
-  records('repos', sampled(samples.repos)),
+  '填入默认策略和提示词',
   records('policy', [['policy', { 工作区: '我的项目', '自动同步 Issue': false, '草稿 PR': true }]]),
   records('templates', prompts),
-  records('inbox', sampled(samples.inbox)),
-  records('items', sampled([
-    ...samples.needs.map(({ id, code, title, owner, stage, sources = [] }) => [id, { 编号: code, 标题: title, 负责人: owner, 类型: '需求', 阶段: stage, 标识: id, 文档: 'doc-' + id, 画布: 'req-' + id, 来源: sources.map(([ref]) => ref).join(',') }]),
-    ...samples.pulls,
-  ])),
-  records('plan', sampled(samples.planRows)),
 )
 
-const spots = [rect(14, 122, 201, 139), rect(14, 268, 201, 139), rect(14, 414, 201, 139), rect(14, 560, 201, 139)]
-const card = rect(259, 8, 900, 690)
 add(
   '布置版本主画布',
   text('product', 'main', 'a', rect(6, 0, 420, 62), '# 我的项目'),
   text('ideas', 'main', 'b', rect(6, 65, 218, 49), '## 原始意图'),
-  ...samples.notes.map(([id, body, look, color], i) => note(id, 'main', 'c' + String.fromCharCode(97 + i), spots[i], body, look, color)),
-  work('task-card', 'main', 'g', '开发任务', card),
+  work('task-card', 'main', 'g', '开发任务', rect(259, 8, 900, 690)),
 )
-add(
-  '写入样例需求',
-  ...samples.needs.flatMap(({ id, title, body, sources = [] }, i) => {
-    const order = 'd' + String.fromCharCode(97 + i)
-    return [
-      needDoc({ need: id, title, body: '# ' + title + '\n' + body, sources, order }),
-      ...needPage({ need: id, title, order, panel: { ...panel, bindings: { ...panel.bindings, doc: { entity_id: 'doc-' + id } } } }),
-    ]
-  }),
-)
-const wires = samples.notes.map(([id, , , , need], i) => need && ['wire-' + id, i, id]).filter(Boolean)
-add('关联便签和需求', ...wires.map(([wire, i, id]) => edge(wire, 'main', 'x' + String.fromCharCode(97 + i), { id, ...spots[i] }, { id: 'task-card', ...card }, 'w')))
 
 add(
   '布置计划、配置和记录',
@@ -142,7 +117,7 @@ add(
   grid('plan-grid', 'branch', 'c', 'plan', PLAN_COLUMNS),
   text('settings-nav', 'settings', 'a', null, '[版本主画布](#main)　[原始意图](#intents)　[操作记录](#history)'),
   work('settings-work', 'settings', 'b', '配置检查'),
-  grid('repos-grid', 'settings', 'c', 'repos', [['alias', 95], ['url', 340], ['base', 118], ['primary', 90], ['sample', 70]]),
+  grid('repos-grid', 'settings', 'c', 'repos', [['alias', 95], ['url', 340], ['base', 118], ['primary', 90]]),
   grid('policy-grid', 'settings', 'd', 'policy', [['title', 130], ['version', 90], ['auto', 120], ['draft', 84]]),
   text('settings-tip', 'settings', 'e', null, '工作区主人在设置的「系统命令与资源」里绑定仓库、设备和执行身份。此处填写的地址不会授予访问权限。\n### 提示词\n修改「执行下一项」的提示词只影响之后新建的 TODO。可用 {{需求}}、{{任务}}、{{仓库}}、{{分支}}、{{目标分支}}、{{开发环境}} 和 {{验证方法}}。'),
   grid('templates-grid', 'settings', 'f', 'templates', [['title', 150], ['prompt', 430]]),
@@ -170,7 +145,7 @@ const groups = [
   ['local', '## 不需要设备\n这两项只读取工作区里的内容。', ['config', 'pack']],
 ]
 add('放置业务宏', ...Object.keys(macros).map((key, i) => macroOps(key, 'macros-content', 'm' + String.fromCharCode(97 + i))))
-let y = 110
+let y = 86
 const shelves = groups.flatMap(([id, title, keys], g) => {
   const order = String.fromCharCode(98 + g)
   const top = y + 84
@@ -182,10 +157,9 @@ const shelves = groups.flatMap(([id, title, keys], g) => {
 })
 add(
   '布置宏与授权',
-  text('macros-nav', 'macros', 'a', rect(0, 0, 1260, 84), '[版本主画布](#main)　[工作区配置](#settings)\n主人先在工作区设置的「系统命令与资源」中批准命令和资源，再发布宏并开放给成员。更换绑定后需重新发布。'),
+  text('macros-nav', 'macros', 'a', rect(0, 0, 1260, 80), '工作区主人先在[版本主画布](#main)或[工作区配置](#settings)点击「设置自动化」，按需授权并发布宏。\n在这里可以单独管理每个宏的成员权限、定时运行和重新发布。'),
   shelves,
 )
 if (groups.flatMap(([, , keys]) => keys).sort().join() !== Object.keys(macros).sort().join()) throw Error('Every macro needs a place on the devices page')
 
-const gone = [...wires.map(([wire]) => wire), ...samples.notes.flatMap(([id]) => [id, id + '-data'])]
-export const workspace = { assets, controls: [control(gone)], commits }
+export const workspace = { assets, controls: [control()], commits }

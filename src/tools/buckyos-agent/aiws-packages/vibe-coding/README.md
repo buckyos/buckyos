@@ -1,17 +1,17 @@
 # vibe coding工作台
 
-AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从「新建工作区 → 开发」创建独立工作区，使用方法见[官方说明](../../../../../doc/zh_CN/aiworkspace.md#vibe-coding工作台)。初始内容是带“样例”标记的示例行，不会执行，清除后填自己的仓库。
+AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从「新建工作区 → 开发」创建独立工作区，使用方法见[官方说明](../../../../../doc/zh_CN/aiworkspace.md#vibe-coding工作台)。主画布首次打开时显示初始化向导。可以填写主仓库，也可以先手动记录需求。两种方式都不会授权或运行宏。
 
 ## 从哪里改
 
 | 文件 | 用途 |
 | --- | --- |
-| `src/schema.mjs`、`src/samples.mjs`、`src/seed.mjs` | 表、字段和选项，样例行，画布与种子数据 |
+| `src/schema.mjs`、`src/seed.mjs` | 表、字段和选项，画布、默认策略和提示词 |
 | `src/blocks.mjs`、`src/edges.mjs`、`src/app.mjs` | 画布块、连线、HTML 控件及按钮到宏的绑定 |
 | `src/actions.mjs` | 每个宏声明的 WebSDK 命令 ID、版本、资源和调用次数上限 |
 | `src/macros.mjs`、`src/macros/*.js` | 每个宏的声明和正文，`lib.js` 是共用函数 |
 | `src/workflow.mjs`、`src/need.mjs` | 需求、计划、验证和交付的共用规则，界面与宏都用 |
-| `src/ui/` | 五种页面：主画布、意图、需求、Review、发布与设置 |
+| `src/ui/` | 初始化向导、主画布、意图、需求、Review、发布与设置 |
 
 | 宏 | 逻辑资源 | 作用 |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 
 `github` 绑到有 `gh` 登录的 OOD。只有它能访问 GitHub，代码以 bundle 在设备之间传递，开发机、验证机和工作区都拿不到令牌。`github` 从不检出或执行候选代码。
 
-15 个宏使用 v4 声明。主人先在工作区设置的「系统命令与资源」中为每个命令选择 Agent 和绑定，再到「宏与授权」发布版本。配置检查、交付清单也需发布，命令清单为空。重新授权后要重新发布受影响的宏。模板不能选择设备路径、注入环境变量或指定运行脚本。
+15 个宏使用 v4 声明。主人点「设置自动化」，选择需要的功能、执行 Agent 和设备。每个资源别名只填一次，仓库清单由控件预填，已有绑定沿用原范围。核对后点「授权并发布」，只发布所选的未发布宏，保留原有授权。配置检查、交付清单的命令清单为空，只需选 Agent。要调整范围、撤权或允许定时运行，打开「系统命令与资源」里的「逐条管理命令」。到「宏与授权」重新发布受影响的宏、设置运行成员和定时周期。模板不能选择设备路径、注入环境变量或指定运行脚本。
 
 设备账号必须与绑定一致。给专用 profile 授权 `aiws_job` 操作，以 `AIWS_WORKSPACES` 和 `AIWS_REPOS` 限定工作区 ID 和允许访问的 owner/repo 清单。开发、验证和发布测试必须用独立的 Agent daemon、非特权账号和真实隔离环境，设置 `AIWS_ISOLATED=1`，绑定 `isolated=true`。这些标记只表示管理员确认已隔离。禁止将 GitHub 或 BuckyOS 凭据、daemon 接入 URL、个人文件暴露给这些作业。受管作业在 profile 首个工作目录的 `.buckyos-aiws/` 下运行。
 
@@ -44,9 +44,11 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 
 验证机可在 `.buckyos-aiws/` 下放 `hooks/claim.sh`、`hooks/release.sh` 占用和归还环境。样例仓库、测试环境和真机验收见 [test/aiws_vibe_coding](../../../../../test/aiws_vibe_coding/README.md)。
 
-## 升级已有的 0.1.16 工作区
+## 升级已有的工作区
 
-完成 BuckyOS 升级并在主人的工作区库中安装 0.1.17 后，在可信开发机上进入此源码目录。通过环境变量 `AIWS_TOKEN` 提供工作区主人的短期会话，只向自己的 HTTPS Zone 发起请求。先预览并核对目标、控件和宏清单，再传回该次预览的摘要。
+新模板不会改动已有画布或记录。0.1.17 工作区可在库中更新工作台控件，已有样例需由本人在「工作区配置」核对后点「清除样例」。以下脚本用于 0.1.16 的宏迁移。
+
+完成 BuckyOS 升级并在主人的工作区库中安装本目录 `app.json` 对应版本后，在可信开发机上进入此源码目录。通过环境变量 `AIWS_TOKEN` 提供工作区主人的短期会话，只向自己的 HTTPS Zone 发起请求。先预览并核对目标、控件和宏清单，再传回该次预览的摘要。
 
 ```sh
 node upgrade.mjs --zone https://your.zone --workspace ws_example
@@ -69,7 +71,7 @@ deno run -A "$P/make.ts"
 uv run python -m unittest discover -s tools/tests -p 'test_finish_agent_tools_copy.py'
 ```
 
-`make.ts` 复用 Desktop 独立测试服务，临时启动本机 AIWS 和 NFS。它在隔离工作区构建定义、提交示例内容，再导出 `controls/`、`templates/` 和 `aiws-manifest.json`。清单发生变化时自动递增 `app.json` 的补丁版本。将源码、版本、清单与导出文件一起提交。正常产品构建直接打包已导出的内容。
+`make.ts` 复用 Desktop 独立测试服务，临时启动本机 AIWS 和 NFS。它在隔离工作区构建定义、写入默认配置并保留空需求文档目录，再导出 `controls/`、`templates/` 和 `aiws-manifest.json`。清单发生变化时自动递增 `app.json` 的补丁版本。将源码、版本、清单与导出文件一起提交。正常产品构建直接打包已导出的内容。
 
 ## 独立验证预装路径
 
