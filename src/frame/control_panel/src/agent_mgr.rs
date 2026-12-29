@@ -4045,7 +4045,9 @@ impl ControlPanelServer {
             (Some(agent), Some(settings), Some(workspace)) => Some((agent, settings, workspace)),
             _ => None,
         };
-        let offers = crate::agent_runtimes::runtime_directory_with_aiws(&kv, &owner, aiws).await?;
+        let offers = crate::agent_runtimes::runtime_directory_with_aiws(
+            &kv, &owner, aiws, crate::aiws_node::may_manage(principal) && principal.username == owner,
+        ).await?;
         let container_available = crate::agent_runtimes::container_available(&kv).await;
         let others: Vec<_> = crate::agent_runtimes::assignments(&kv, &owner)
             .await?
@@ -4991,7 +4993,7 @@ pub(crate) mod tests {
             target: AgentRuntimeTarget::Node { node_id: "ood1".into(), node_did: device.device_doc.id.to_string() },
         });
         async fn runtime(kv: &MemoryKv, agent: &AgentId, settings: &AgentSettings, ws: Option<&str>) -> Value {
-            let offers = runtime_directory_with_aiws(kv, OWNER, ws.map(|ws| (agent, settings, ws))).await.unwrap();
+            let offers = runtime_directory_with_aiws(kv, OWNER, ws.map(|ws| (agent, settings, ws)), false).await.unwrap();
             directory_view(&offers, Some(settings), true, &[])["runtimes"][0].clone()
         }
         let old = runtime(&kv, &agent, &settings, None).await;

@@ -11,7 +11,7 @@ use buckyos_api::{ExecutorError, ExecutorErrorCode, ExecutorRunAs};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
-use crate::worker::{WorkerJob, WorkerReply};
+use crate::worker::{WorkerJob, WorkerReply, WorkerRequest};
 
 /// Reads the script from stdin, then runs it with stdin on /dev/null, so the
 /// command text never appears in argv.
@@ -431,7 +431,7 @@ pub async fn run_file_job(
     launcher: &WorkerLauncher,
     identity: &HostIdentity,
     run_as: Option<&ExecutorRunAs>,
-    job: &WorkerJob,
+    request: WorkerRequest<&WorkerJob>,
     payload: &[u8],
     max_reply_payload: u64,
     mut cancel: Option<tokio::sync::watch::Receiver<Option<crate::ops::CancelReason>>>,
@@ -448,7 +448,7 @@ pub async fn run_file_job(
         Ok(c) => c,
         Err(e) => return FileJobOutcome::SpawnFailed(internal(format!("cannot start executor worker: {e}"))),
     };
-    let mut line = match serde_json::to_vec(job) {
+    let mut line = match serde_json::to_vec(&request) {
         Ok(v) => v,
         Err(e) => return FileJobOutcome::SpawnFailed(internal(e.to_string())),
     };

@@ -71,7 +71,21 @@ async function discover(agent: string, did: string, workspace: string) {
       if (record && (!active(record) || record.connector?.type !== 'node_executor' ||
         record.connector.node_did !== r.node_did || record.connector.executor_id)) continue
       const fields = { ...base, ...platform(r.os), node_did: r.node_did, profile_id: record?.connector.profile_id || nodeProfile }
-      choices.push(nodeChoice(fields, common.default, r, record))
+      const baseChoice = nodeChoice(fields, common.default, r, record)
+      const setup = r.node_id && (!record || (record.builtin && fields.profile_id === nodeProfile)) ? r.aiws_setup : undefined
+      if (!setup?.length || !baseChoice.missingGrant) choices.push(baseChoice)
+      for (const entry of setup ?? []) {
+        if (baseChoice.isolated === entry.isolated && !baseChoice.missingGrant && !entry.repos.length) continue
+        choices.push({
+          fields: { ...fields, profile_id: entry.profile_id }, default: common.default,
+          isolated: entry.isolated, account: entry.account, missingGrant: !entry.repos.length,
+          repos: entry.repos.length ? entry.repos.map((s) => s.toLowerCase()) : undefined,
+          setup: { node_id: r.node_id!, agent_id: agent, manage: entry.manage },
+        })
+      }
+      if (setup?.length && !setup.some((s) => s.isolated) && baseChoice.isolated !== true) {
+        choices.push({ fields, default: common.default, isolated: true, missingGrant: true, needsIsolation: true })
+      }
     } else if (r.executor_id) {
       const row = devices?.find(({ device }) => device.executor_id === r.executor_id)
       const profiles = row?.device.profiles

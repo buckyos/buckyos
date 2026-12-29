@@ -87,6 +87,8 @@ export interface DeviceChoice {
   fields: { runtime_id: string; name: string; profile_id: string; node_did?: string; executor_id?: string; os?: string }
   isolated?: boolean
   missingGrant?: boolean
+  needsIsolation?: boolean
+  setup?: { agent_id: string; node_id: string; manage: boolean }
   default: boolean
   repos?: string[]
   account?: string
@@ -104,11 +106,15 @@ export function accountHint(roots?: string[]) {
   if (name && !/^(root|administrator|system|public|shared|default|guest)$/i.test(name)) return name
 }
 
+export function deviceKey(d: DeviceChoice) {
+  return 'id:' + d.fields.runtime_id + (d.setup ? ':' + d.fields.profile_id : '')
+}
+
 export function deviceOptions(choices: DeviceChoice[], coding: boolean, repos: string[]) {
   const options = choices.filter((d) => d.isolated === undefined || d.isolated === coding)
   const matching = options.filter(({ repos: allowed }) => !allowed || repos.every((repo) => allowed.includes(repo.toLowerCase())))
-  const known = matching.filter((d) => d.isolated !== undefined)
   const available = matching.filter((d) => !d.missingGrant)
+  const known = available.filter((d) => d.isolated !== undefined)
   const preferred = available.filter((d) => coding ? d.fields.executor_id : d.fields.node_did)
   const candidates = known.length ? known : preferred.length ? preferred : available.length ? available : matching
   const recommended = candidates.length === 1 ? candidates[0] : candidates.find((d) => d.default)

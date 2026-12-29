@@ -68,6 +68,8 @@ pub(crate) struct NodeRuntimeOffer {
     pub closed: bool,
     #[serde(skip)]
     aiws_profiles: Option<Vec<Value>>,
+    #[serde(skip)]
+    aiws_setup: Option<Vec<Value>>,
     /// `linux | windows | apple` as the device reports it (unknown for a
     /// device joined by URL).
     pub os: String,
@@ -94,7 +96,7 @@ impl NodeRuntimeOffer {
     }
 }
 
-async fn zone_owner(kv: &dyn AgentKv) -> Option<String> {
+pub(crate) async fn zone_owner(kv: &dyn AgentKv) -> Option<String> {
     get_value::<String>(kv, ZONE_OWNER_USER_ID_KEY).await
 }
 
@@ -116,10 +118,10 @@ fn node_runtime_id(index: usize, node_id: &str) -> String {
 /// owner's desktop is `host`; other users have no node runtimes), then the
 /// devices the owner issued a daemon URL for.
 pub(crate) async fn runtime_directory(kv: &dyn AgentKv, owner: &str) -> Result<Vec<NodeRuntimeOffer>, RPCErrors> {
-    runtime_directory_with_aiws(kv, owner, None).await
+    runtime_directory_with_aiws(kv, owner, None, false).await
 }
 
-async fn can_run_aiws(kv: &dyn AgentKv, owner: &str, agent: &AgentId) -> bool {
+pub(crate) async fn can_run_aiws(kv: &dyn AgentKv, owner: &str, agent: &AgentId) -> bool {
     let Some(spec) = get_value::<AgentSpec>(kv, &agent_spec_key(owner, agent)).await else {
         return false;
     };
@@ -167,7 +169,9 @@ fn aiws_profiles(executor: &ExecutorSettings, agent_did: &str, workspace: &str) 
         }
     };
     for (id, profile) in &executor.profiles {
-        add(id, profile);
+        if !buckyos_api::is_aiws_node_profile_id(id) {
+            add(id, profile);
+        }
     }
     let derived_id = owner_agent_profile_id(agent_did);
     if !executor.profiles.contains_key(&derived_id) {
@@ -180,6 +184,7 @@ pub(crate) async fn runtime_directory_with_aiws(
     kv: &dyn AgentKv,
     owner: &str,
     aiws: Option<(&AgentId, &AgentSettings, &str)>,
+    manage: bool,
 ) -> Result<Vec<NodeRuntimeOffer>, RPCErrors> {
     let mut offers = Vec::new();
     if zone_owner(kv).await.as_deref() == Some(owner) {
@@ -206,6 +211,7 @@ pub(crate) async fn runtime_directory_with_aiws(
             };
             let node_did = info.device_doc.id.to_string();
             let closed = !executor.enabled || !policy.enabled;
+            let mut aiws_setup = None;
             let aiws_profiles = aiws.and_then(|(agent, settings, workspace)| {
                 let (_, runtime) = settings.node_runtime(&node_id)?;
                 let AgentRuntimeTarget::Node { node_did: target, .. } = &runtime.target else {
@@ -215,7 +221,11 @@ pub(crate) async fn runtime_directory_with_aiws(
                     return None;
                 }
                 Some(if allowed {
-                    aiws_profiles(executor, &agent.agent_did().to_string(), workspace)
+                    let did = agent.agent_did().to_string();
+                    if crate::aiws_node::local_ood(&node_id, &node_did, &info) {
+                        aiws_setup = crate::aiws_node::options(executor, &node_did, &did, workspace, manage);
+                    }
+                    aiws_profiles(executor, &did, workspace)
                 } else {
                     Vec::new()
                 })
@@ -234,6 +244,7 @@ pub(crate) async fn runtime_directory_with_aiws(
                 run_as: policy.run_as.is_some(),
                 closed,
                 aiws_profiles,
+                aiws_setup,
                 os: info.os.clone(),
             });
         }
@@ -264,6 +275,7 @@ pub(crate) async fn runtime_directory_with_aiws(
             run_as: false,
             closed: !active,
             aiws_profiles: None,
+            aiws_setup: None,
             os: String::new(),
         });
     }
@@ -542,6 +554,9 @@ pub(crate) fn directory_view(
             if let Some(profiles) = &o.aiws_profiles {
                 view["aiws_profiles"] = json!(profiles);
             }
+            if let Some(setup) = &o.aiws_setup {
+                view["aiws_setup"] = json!(setup);
+            }
             view["assigned"] = json!(chosen.is_some());
             view["enabled"] = json!(chosen.is_some_and(|(_, c)| c.enabled));
             view["in_use_by"] = json!(o.executor_id.as_deref().and_then(|id| device_user(others, id)).map(ToString::to_string));
@@ -763,13 +778,13 @@ impl ControlPanelServer {
         }
         let node_id = Self::require_param_str(&req, "node_id")?;
         let key = node_settings_key(&node_id);
-        let (raw, _) = kv
+        let (raw, version) = kv
             .get(&key)
             .await?
             .ok_or_else(|| reason("no_policy", format!("node `{node_id}` has no settings")))?;
         let next = patch_owner_agents(&raw, &req.params)?;
         if next != raw {
-            kv.exec_tx(HashMap::from([(key, KVAction::Update(next))]), None).await?;
+            kv.exec_tx(HashMap::from([(key.clone(), KVAction::Update(next))]), Some((key, version))).await?;
             if let Err(error) = crate::user_mgr::refresh_rbac_by_scheduler("node owner_agents policy changed").await {
                 log::warn!("scheduler refresh after the owner_agents change of {node_id} failed: {error}");
             }
@@ -847,6 +862,7 @@ mod tests {
             run_as: false,
             closed: false,
             aiws_profiles: None,
+            aiws_setup: None,
             os: String::new(),
         }
     }

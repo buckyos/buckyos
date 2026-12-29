@@ -56,6 +56,7 @@ import type {
   AgentProfile,
   AgentRuntimeChanges,
   AgentRuntimeInfo,
+  AgentRuntimeOffer,
   ExecutorDevice,
   AgentSettings,
   AgentStatus,
@@ -82,7 +83,9 @@ interface MockAccount {
 /** A password invitation keeps its link secret here; the real server keeps only its digest. */
 type MockUserInvite = UserInviteRecord & { link_secret?: string }
 
-function publicUserInvite({ link_secret: _secret, ...invite }: MockUserInvite): UserInviteRecord {
+function publicUserInvite(record: MockUserInvite): UserInviteRecord {
+  const invite = { ...record }
+  delete invite.link_secret
   return invite
 }
 
@@ -140,7 +143,7 @@ interface MockState {
   host_names: string[]
   templates: AgentTemplate[]
   /** The nodes open to the zone owner's Agents (`host` first). */
-  runtime_offers: AgentRuntimeInfo[]
+  runtime_offers: (AgentRuntimeInfo & Pick<AgentRuntimeOffer, 'aiws_setup'>)[]
   executor_devices?: MockExecutorDevice[]
   /** A node of the zone runs Agent containers (default true). */
   container_available?: boolean
@@ -1861,6 +1864,14 @@ function handle(state: MockState, method: string, params: Record<string, unknown
         container_available: containerAvailable,
         host_by_default: Boolean(host && !host.closed && (host.os !== 'linux' || !containerAvailable)),
       }
+    }
+    case 'node.aiws_job_set': {
+      requireAdmin(state)
+      const node = state.runtime_offers.find((r) => r.node_id === params.node_id && r.node_did === params.node_did)
+      const setup = node?.aiws_setup?.find((s) => s.profile_id === params.profile_id && s.isolated === params.isolated && s.account === params.account)
+      if (state.account.user_id !== state.zone_owner || !setup?.manage || !Array.isArray(params.repos) || !params.repos.length) throw new MockRpcError('aiws_node_changed')
+      setup.repos = params.enabled ? params.repos.map((r) => String(r).toLowerCase()) : []
+      return { enabled: params.enabled }
     }
     case 'node.owner_agents_set': {
       requireAdmin(state)

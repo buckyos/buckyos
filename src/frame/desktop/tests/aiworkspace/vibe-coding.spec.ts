@@ -149,6 +149,96 @@ test('an assigned OOD supplies its runtime, node DID and Agent profile before re
   expect((await api.rpc(ALICE, 'macro.commands', { workspace_id })).grants).toEqual([])
 })
 
+for (const isolated of [false, true]) {
+  test(`a newly assigned local OOD can open workspace jobs with ${isolated ? 'two accounts' : 'GitHub only'}`, async ({ page, api }) => {
+    const title = `vibe OOD permissions ${Date.now()}`
+    await create(page, title)
+    const { workspace_id } = await workspaceOf(api, title)
+    const did = await directory(page, api, workspace_id)
+    const node_did = 'did:dev:ood1'
+    if (!isolated) {
+      const { agents: [agent] } = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+      const ownerProfile = 'agent-' + createHash('sha256').update(did).digest('hex').slice(0, 12)
+      await page.route(`**/kapi/${agent.agent_id}`, async (route) => {
+        const request = route.request().postDataJSON()
+        if (request.method !== 'runtimes.list') return route.fallback()
+        const result = [{
+          runtime_id: 'project_host', name: 'OOD1', enabled: true, lifecycle: 'active', builtin: true,
+          availability: 'available', connector: { type: 'node_executor', node_did, profile_id: ownerProfile },
+          grant: { ops: ['exec', 'read', 'write'], roots: ['/home/lzc'] },
+        }]
+        await route.fulfill({ json: { result, sys: [request.sys[0]] } })
+      })
+    }
+    const profile = (coding: boolean) => 'aiws-ws-' + createHash('sha256').update(JSON.stringify([node_did, did, workspace_id, coding])).digest('hex').slice(0, 32)
+    await page.evaluate((setup) => {
+      const key = 'buckyos.mock.control-panel.v1'
+      const state = JSON.parse(localStorage.getItem(key)!)
+      Object.assign(state.runtime_offers[0], { workdir_roots: ['/'], aiws_profiles: [], aiws_setup: setup })
+      localStorage.setItem(key, JSON.stringify(state))
+    }, (isolated ? [false, true] : [false]).map((coding) => ({
+      profile_id: profile(coding), account: coding ? 'builder' : 'lzc', isolated: coding, repos: [], manage: true,
+    })))
+    const board = control(page, 'task-card')
+    await board.getByLabel('GitHub 仓库').fill(APP)
+    await board.getByRole('button', { name: '保存并继续' }).click()
+    await board.getByRole('button', { name: '设置自动化' }).click()
+    const setup = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-setup"]')
+    const next = setup.getByTestId('aiws-setup-next')
+    await setup.locator('[data-group="coding:dev"]').check()
+    await next.click()
+    const github = setup.locator('[data-resource="github"]')
+    const dev = setup.locator('[data-resource="dev"]')
+    await expect(github.locator('[data-field="device"] option:checked')).toContainText('OOD1')
+    await expect(next).toBeDisabled()
+    await expect(setup.locator('[data-field="account"]').first()).toHaveValue('lzc')
+    const allow = async (resource: typeof github, revoke = false) => {
+      const access = resource.getByTestId('aiws-node-access')
+      if (revoke) await access.locator('summary').click()
+      await expect(access).toContainText(workspace_id)
+      await expect(access).toContainText(APP)
+      const button = access.getByRole('button', { name: revoke ? '撤销节点作业权限' : '确认开通节点作业' })
+      if (resource === dev) {
+        await expect(button).toBeDisabled()
+        await dev.locator('[data-field="isolated"]').check()
+      }
+      await button.click()
+      await expect(resource.getByText(/已开通节点作业/)).toHaveCount(revoke ? 0 : 1)
+    }
+    if (!isolated) {
+      await expect(github.getByRole('button', { name: '确认开通节点作业' })).toBeVisible()
+      await expect(dev.locator('[data-field="isolated"]')).toHaveCount(0)
+      await shot(page, 'ood-grant-start')
+      await setup.getByRole('button', { name: '先配置 GitHub 读取' }).click()
+      await expect(dev).toHaveCount(0)
+      await expect(github.locator('[data-field="account"]')).toHaveValue('lzc')
+      await shot(page, 'ood-grant-review')
+      await allow(github)
+      await allow(github, true)
+      await expect(next).toBeDisabled()
+    } else {
+      await expect(dev.locator('[data-field="account"]')).toHaveValue('builder')
+      await allow(dev)
+    }
+    await allow(github)
+    await shot(page, isolated ? 'ood-grant-two' : 'ood-grant-read')
+    expect((await api.rpc(ALICE, 'macro.commands', { workspace_id })).grants).toEqual([])
+    await next.click()
+    await expect(setup).toContainText(profile(false))
+    await next.click()
+    await expect(setup).toHaveCount(0, { timeout: 60_000 })
+    const saved = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+    expect(saved.grants.length).toBeGreaterThan(0)
+    for (const grant of saved.grants) {
+      const coding = grant.resource === 'dev'
+      if (!isolated) expect(grant.resource).toBe('github')
+      expect(grant.binding).toMatchObject({
+        runtime_id: 'project_host', profile_id: profile(coding), node_did, account: coding ? 'builder' : 'lzc', isolated: coding,
+      })
+    }
+  })
+}
+
 test('one OOD can host GitHub and isolated development on separate profiles', async ({ page, api }) => {
   const title = `vibe local OOD ${Date.now()}`
   await create(page, title)
@@ -193,6 +283,7 @@ test('one OOD can host GitHub and isolated development on separate profiles', as
   await expect(dev.locator('[data-field="device"] option:checked')).toContainText('OOD1')
   await expect(dev).toContainText('aiws_job')
   await expect(dev).toContainText(workspace_id)
+  await expect(dev.getByRole('link', { name: /Zone 桌面/ })).toHaveAttribute('href', new RegExp('\\?open-app=aiws-' + workspace_id.slice(3) + '$'))
   await expect(dev.locator('[data-field="executor_id"], [data-field="profile_id"]')).toHaveCount(0)
   await expect(next).toBeDisabled()
   await shot(page, 'ood-needs-grant')

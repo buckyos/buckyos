@@ -310,6 +310,7 @@ export interface AgentRuntimeInfo {
 
 /** One runtime of the owner's directory as one Agent sees it (`agent.runtime_directory`). */
 export interface AgentRuntimeOffer extends AgentRuntimeInfo {
+  aiws_setup?: { profile_id: string; account: string; isolated: boolean; repos: string[]; manage: boolean }[]
   aiws_profiles?: { profile_id: string; isolated: boolean; repos: string[]; workdir_roots: string[] }[]
   assigned: boolean
   enabled: boolean
@@ -1085,6 +1086,11 @@ export const setNodeOwnerAgents = async (input: {
   if (input.computer !== undefined) params.computer = input.computer
   return callControlPanel<{ runtime: AgentRuntimeInfo | null }>('node.owner_agents_set', params)
 }
+
+export const setNodeAiwsJob = (input: {
+  agent_id: string; node_id: string; node_did: string; runtime_id: string; workspace_id: string
+  profile_id: string; account: string; repos: string[]; isolated: boolean; enabled: boolean
+}) => callControlPanel<{ enabled: boolean }>('node.aiws_job_set', input)
 
 export interface ExecutorDevice {
   executor_id: string

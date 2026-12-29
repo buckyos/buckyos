@@ -293,8 +293,10 @@ Block 负责一个节点的表现；控件（Block-control）负责一组 Block 
 2. 想使用自动化时，在向导、主画布或“工作区配置”中点“设置自动化”。可以先勾选“读取 GitHub”，也可以单选“同步 Issue”。选定执行 Agent 后，每个资源只绑定一次。确认仓库范围和命令限额，再点“授权并发布”。向导只发布选中的未发布宏，默认仅主人可用。它不会运行宏或启用定时任务。
    - “配置资源”可以选择本机 OOD、其他节点或独立 Agent daemon。向导优先匹配已授权的工作区、仓库和隔离配置，有多个匹配项时优先选 Agent 的默认运行环境。点“查看设备标识”可核对运行环境、节点 DID 或执行器 ID、配置 ID。也可以选择“手动填写设备信息”。
    - 请核对设备上的系统账号。向导会根据用户主目录或已有绑定建议账号。新设备默认共用账号和仓库清单，识别出不同账号时会自动勾选“单独设置此设备的账号和仓库”。
-   - GitHub 操作使用已登录 `gh` 的账号。开发、验证和发布测试需要无法读取凭据的隔离环境。两类作业可以使用同一台 OOD，需分别配置执行账号和配置 ID。确认隔离后才能继续。
-   - 未找到设备时，在“Agent 运行环境”中为所选 Agent 启用设备。已识别节点却提示缺少 `aiws_job` 时，请节点管理员[为此工作区和仓库配置作业权限](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/README.md#节点上的设备作业)，再返回向导刷新。仅启用运行环境不会授予作业权限。
+   - 如果没有列出目标节点，先在“设置 → Agent 运行环境”中开放节点并分配给所选 Agent。已分配的节点仍需为当前工作区开通作业权限（`aiws_job`）。这项权限决定节点允许谁在哪些仓库上执行哪类作业。
+   - 本机 Linux OOD 可直接沿用已分配的运行环境。Zone 所有者在桌面中打开该工作区。若正在使用工作区独立页面，可点授权提示中的链接，在桌面中打开同一工作区。进入“设置自动化 → 配置资源”，核对节点、账号、Agent、工作区、仓库清单和作业类型，点“确认开通节点作业”。即使取消向导，已开通的节点权限仍会保留。需要收回时，展开“核对节点授权”，点“撤销节点作业权限”。
+   - 建议先开通 GitHub，使用在该节点上已登录 `gh` 的账号。开发、验证和发布测试会执行仓库里的代码。若要共用这台 OOD，请管理员先准备另一个无法读取凭据的隔离账号和独立目录，再开通隔离作业。还没有隔离环境时，可点“先配置 GitHub 读取”，稍后再添加开发功能。
+   - 其他节点、独立 Agent daemon 或未提供开通选项的设备，可由管理员预先配置作业权限，再回向导刷新。参见[账号隔离示例和手动配置流程](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/README.md#节点上的设备作业)。
    - 追加功能时沿用原有绑定。修改设备、仓库范围、定时授权或撤权，进入“系统命令与资源”中的“逐条管理命令”。需要重新发布、指定成员或设置周期时，打开“宏与授权”中的相应宏。
 3. 启用只读检查后，在“工作区配置”点“检查 OOD1 GitHub CLI”。它在 OOD 上只读检查 `gh`、登录账号和每个仓库，逐项给出“未登录”“仓库不可见”“只读”等结果。你自己电脑上的 `gh` 不参与。
 
@@ -559,6 +561,7 @@ Desktop 的 AiWorkspace 应用通过 WebSDK 调用服务，在浏览器里维护
 - `src/frame/aiworkspace/video-edit/`、`src/frame/desktop/src/app/aiworkspace/ui/video/`、`src/tools/buckyos-agent/commands/video_edit.ts`：智能视频剪辑的数据模型、界面和 Agent 命令
 - `src/frame/aiworkspace/server/src/wish/macros.rs`、`src/frame/aiworkspace/store/src/wish/releases.rs` 和 `src/frame/desktop/src/app/aiworkspace/ui/wish/CommandGrantsDialog.tsx` 管理后台宏的授权、发布和步骤
 - `src/frame/control_panel/src/agent_runtimes.rs` 和 `src/frame/desktop/src/app/aiworkspace/ui/wish/deviceDirectory.ts` 查询 Agent 可用的节点和设备配置
+- `src/frame/control_panel/src/aiws_node.rs` 和 `src/kernel/buckyos-api/src/node_executor.rs` 管理本机 OOD 上按工作区和作业类型授权的配置
 - `src/frame/lib_opendan/src/macros.rs`、`src/kernel/node_executor/src/aiws.rs` 和 `../buckyos-websdk/cli/runtime/aiws_device.ts` 核验目标并执行设备作业
 - `../buckyos-websdk/cli/core/aiws_policy.ts` 定义后台宏命令的准入策略
 - `../buckyos-websdk/cli/modules/aiws.ts`、`aiws_place.ts`：`buckyos aiws` 命令与放置流程

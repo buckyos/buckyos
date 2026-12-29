@@ -256,7 +256,7 @@ function DeviceSetup({ data, groups, repos, advanced }: {
   const toggleOverride = (resource: string, on: boolean) => {
     setOverrideChoices(new Map(overrideChoices).set(resource, on))
     const binding = bindingOf(resource)
-    const device = directory.data?.choices.find((d) => d.fields.runtime_id === binding.runtime_id)
+    const device = directory.data?.choices.find((d) => d.fields.runtime_id === binding.runtime_id && d.fields.profile_id === binding.profile_id)
     const account = on && device?.account ? device.account : scope.account
     setBindings(new Map(bindings).set(resource, { ...binding, ...scope, account, isolated: false }))
   }
@@ -314,13 +314,26 @@ function DeviceSetup({ data, groups, repos, advanced }: {
       <div className="aiws-muted">{[binding.runtime_id, binding.executor_id || binding.node_did, binding.profile_id, binding.os].filter(Boolean).join(' · ')}</div>
     </div>
   }
-  const nodeConflict = step > 0 && conflictingNodeGrants([...grants.values()], data.catalog)
-  const disabled = busy || partial || !macros.length || conflict || nodeConflict || !data.agents.length || (step === 1 && directory.isLoading) || (step > 0 && !data.agents.some((a) => a.agent_id === agent))
+  const selectedDevices = fresh.map((id) => {
+    const binding = bindingOf(id)
+    return directory.data?.choices.find((d) => d.fields.runtime_id === binding.runtime_id && d.fields.profile_id === binding.profile_id &&
+      (d.isolated === undefined || d.isolated === (resources.get(id) === 'coding')))
+  })
+  const needsIsolation = step === 1 && selectedDevices.some((d) => d?.needsIsolation)
+  const readFirst = needsIsolation ? groups.get('read')?.filter((m) => !m.release && !m.runners?.length) : undefined
+  const missingGrant = step === 1 && selectedDevices.some((d) => d?.missingGrant)
+  const nodeConflict = step > 0 && !missingGrant && conflictingNodeGrants([...grants.values()], data.catalog)
+  const disabled = busy || partial || missingGrant || !macros.length || conflict || nodeConflict || !data.agents.length || (step === 1 && directory.isLoading) || (step > 0 && !data.agents.some((a) => a.agent_id === agent))
   return (
     <WishDialog title={t('aiworkspace.devicerun.setup.start')} kind="device-setup" wide onClose={close} actions={<>
       {step === 0 && <button type="button" onClick={advanced} data-testid="aiws-setup-advanced">{t('aiworkspace.devicerun.setup.advanced')}</button>}
       {step > 0 && !partial && <button type="button" disabled={busy} onClick={() => { setError(''); setStep(step - 1) }}>{t('aiworkspace.devicerun.setup.back')}</button>}
       <button type="button" disabled={busy} onClick={close}>{t(partial ? 'aiworkspace.common.close' : 'aiworkspace.common.cancel')}</button>
+      {!!readFirst?.length && <button type="button" className="is-primary" onClick={() => {
+        setChosen(new Set(readFirst.map((m) => m.wish_id)))
+        setBindings(new Map([...bindings].filter(([id]) => resources.get(id) === 'github')))
+        setOverrideChoices(new Map())
+      }}>{t('aiworkspace.devicerun.binding.nodeReadFirst')}</button>}
       {!partial && <button type="submit" form={form} disabled={disabled} className="is-primary" data-testid="aiws-setup-next">
         {busy ? t('aiworkspace.devicerun.publishing') : step === 2 ? t('aiworkspace.devicerun.setup.submit', { n: macros.length }) : headings[step + 1]}
       </button>}

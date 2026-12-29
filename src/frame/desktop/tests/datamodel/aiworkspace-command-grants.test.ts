@@ -1,6 +1,6 @@
 import { deepEqual, equal } from 'node:assert/strict'
 import type { CommandDefinition, CommandGrant, DelegatedMacro, MacroCommand, WorkspaceCommands } from '../../src/app/aiworkspace/api/types.ts'
-import { accountHint, commandKey, conflictingNodeGrants, deviceOptions, grantRows, newGrant, nodeProfileId, publication, type DeviceChoice } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
+import { accountHint, commandKey, conflictingNodeGrants, deviceKey, deviceOptions, grantRows, newGrant, nodeProfileId, publication, type DeviceChoice } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
 
 const read = { id: 'bucket.ls', version: 1, resource: 'project', max_calls: 2 }
 const task = { id: 'task.get', version: 1, resource: 'project', max_calls: 1 }
@@ -88,6 +88,11 @@ Deno.test('device defaults respect isolation and repository scope, and leave amb
   const missing = { ...host, missingGrant: true }
   equal(deviceOptions([missing], true, ['org/a']).recommended, missing)
   equal(deviceOptions([missing, dev], true, ['org/a']).recommended, dev)
+  const pending = { ...isolated, missingGrant: true, setup: { agent_id: 'worker', node_id: 'ood', manage: true } }
+  equal(deviceOptions([pending, dev], true, ['org/a']).recommended, dev)
+  equal(deviceOptions([pending], true, ['org/a']).recommended, pending)
+  equal(deviceKey(pending), 'id:host:agent-123')
+  equal(deviceKey(host), 'id:host')
 })
 
 Deno.test('GitHub and coding on the same node must use separate accounts and profiles', () => {
