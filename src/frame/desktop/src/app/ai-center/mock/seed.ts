@@ -4,12 +4,35 @@ import type {
   LogicalNode,
   ModelMetadata,
   ProviderType,
+  ProviderUpstream,
   ProviderView,
   RouteTrace,
   SchedulerProfile,
   GlobalRoutingView,
   UsageEvent,
 } from './types'
+
+/** The mock Zone's SN (`zone.devices.list` of the mock control panel names the same host). */
+export const MOCK_SN_HOST = 'sn.buckyos.ai'
+
+const SN_MESSAGES: Record<string, string> = {
+  pending: 'AI service is being set up for your SN account. It will be ready shortly.',
+  switching: 'Your SN account is moving to another AI server. Service resumes automatically when it is done.',
+  blocked: 'AI service for your SN account is on hold. Check your account on the SN website.',
+  ineligible: 'This SN does not provide AI service for your account.',
+}
+
+/** What the mock SN says about this Zone's AI access: `ready`, or the state named by `?aiccSnState=`. An SN that
+ * does not provide AI names no pages. */
+export function mockSnUpstream(): ProviderUpstream {
+  const state = new URLSearchParams(globalThis.location?.search ?? '').get('aiccSnState') ?? 'ready'
+  return {
+    state,
+    ...(state === 'ready' ? { base_url: 'https://aicc-1.buckyos.ai/kapi/aicc' } : {}),
+    ...(state === 'ineligible' ? {} : { recharge_url: `https://${MOCK_SN_HOST}/account/recharge`, manage_url: `https://${MOCK_SN_HOST}/account` }),
+    ...(state === 'ready' ? {} : { message: SN_MESSAGES[state] ?? 'AI service for your SN account is not available right now.' }),
+  }
+}
 
 function model(
   providerModelId: string,
@@ -279,8 +302,12 @@ function provider(
     pricingMode?: 'per_token' | 'subscription' | 'free_quota' | 'unknown'
     baseUrl?: string
     syncStatus?: 'ok' | 'syncing' | 'failed'
+    upstream?: ProviderUpstream
   } = {},
 ): ProviderView {
+  // The managed SN Provider (a BuckyOS AICC at the SN, or the legacy `sn` protocol): written by the system, no key.
+  const managedSn = providerType === 'zone-aicc' || providerType === 'sn'
+  const adapter = providerType === 'claude' ? 'claude-messages' : providerType === 'zone-aicc' ? 'aicc-krpc' : 'openai-responses'
   return {
     config: {
       id,
@@ -290,9 +317,9 @@ function provider(
       provider_instance_name: instanceName,
       provider_runtime_type: 'cloud_api',
       provider_profile_id: driver,
-      protocol_adapter_id: providerType === 'claude' ? 'claude-messages' : 'openai-responses',
-      provider_origin: providerType === 'sn' ? 'system_config' : 'user_config',
-      auth_mode: providerType === 'sn' ? 'dynamic_login' : 'api_key',
+      protocol_adapter_id: adapter,
+      provider_origin: managedSn ? 'system_config' : 'user_config',
+      auth_mode: managedSn ? 'dynamic_login' : 'api_key',
       credential_configured: true,
       base_url: options.baseUrl ?? '',
       auto_sync_models: true,
@@ -302,8 +329,8 @@ function provider(
       provider_instance_name: instanceName,
       provider_type: 'cloud_api',
       provider_profile_id: driver,
-      protocol_adapter_id: providerType === 'claude' ? 'claude-messages' : 'openai-responses',
-      provider_origin: providerType === 'sn' ? 'system_config' : 'user_config',
+      protocol_adapter_id: adapter,
+      provider_origin: managedSn ? 'system_config' : 'user_config',
       inventory_revision: `${instanceName}-rev-20260529`,
       version: '2026.05',
       models,
@@ -330,11 +357,18 @@ function provider(
       estimated_cost: options.estimatedCost,
       usage_value: 448920,
     },
+    ...(options.upstream ? { upstream: options.upstream } : {}),
   }
 }
 
+const snUpstream = mockSnUpstream()
+
 const providers = [
-  provider('sn-router-1', 'SN Router', 'sn', 'sn-ai-provider-default', 'sn', snModels),
+  // The SN lists models only once this Zone is served (and keeps them while it moves the account).
+  provider('sn-router-1', 'SN Router', 'zone-aicc', 'sn-aicc-provider', 'zone-aicc', ['ready', 'switching'].includes(snUpstream.state) ? snModels : [], {
+    baseUrl: `https://${MOCK_SN_HOST}/kapi/aicc`,
+    upstream: snUpstream,
+  }),
   provider('openai-1', 'OpenAI Main Key', 'openai', 'openai-main', 'openai', openaiModels, {
     balanceUnit: 'usd',
     balanceValue: 38.25,

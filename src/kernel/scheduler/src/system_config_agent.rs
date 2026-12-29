@@ -2796,14 +2796,7 @@ fn update_managed_sn_ai_provider(
         let zone_document = zone_config
             .zone_document()
             .map_err(|err| anyhow::anyhow!("decode ZoneDocument from boot/config failed: {err}"))?;
-        let user_name = zone_document.owner.id.trim();
-        if user_name.is_empty() {
-            return Err(anyhow::anyhow!("ZoneDocument owner has no SN user name"));
-        }
-        Ok((
-            derive_sn_ai_provider_endpoints(zone_document.sn.as_deref())?,
-            user_name.to_string(),
-        ))
+        derive_sn_ai_provider_endpoints(zone_document.sn.as_deref())
     })();
 
     // Runs every round (5 s), and a Zone without an SN fails the same way each time:
@@ -2813,13 +2806,9 @@ fn update_managed_sn_ai_provider(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let reconciled = match &endpoints {
-        Ok((endpoints, user_name)) => {
+        Ok(endpoints) => {
             *last_sn_endpoint_error = None;
-            reconcile_managed_sn_ai_provider(
-                &current_settings,
-                Ok(endpoints),
-                Some(user_name.as_str()),
-            )?
+            reconcile_managed_sn_ai_provider(&current_settings, Ok(endpoints))?
         }
         Err(err) => {
             let reason = err.to_string();
@@ -2832,7 +2821,7 @@ fn update_managed_sn_ai_provider(
                 );
                 *last_sn_endpoint_error = Some(reason);
             }
-            reconcile_managed_sn_ai_provider(&current_settings, Err(err), None)?
+            reconcile_managed_sn_ai_provider(&current_settings, Err(err))?
         }
     };
     drop(last_sn_endpoint_error);

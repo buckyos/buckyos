@@ -6,9 +6,9 @@ mod runtime;
 pub(crate) use builtin::AiccModelsDiscovery;
 pub(crate) use builtin::{
     builtin_provider_codecs, builtin_provider_registry, install_cross_zone_login,
-    resolve_sn_provider_instance_with_config, BuiltinProviderRequest, ProbeLimits,
-    SnCredentialBroker, SnProviderInstanceInput, CUSTOM_PROVIDER_PROFILE_ID,
-    ZONE_AICC_PROVIDER_PROFILE_ID,
+    install_zone_upstream_identity, resolve_sn_provider_instance_with_config,
+    BuiltinProviderRequest, ProbeLimits, SnCredentialBroker, SnProviderInstanceInput,
+    ZoneUpstreamIdentity, CUSTOM_PROVIDER_PROFILE_ID, ZONE_AICC_PROVIDER_PROFILE_ID,
 };
 pub(crate) use inventory::{
     catalog_only_inventory, CatalogOnlyDiscovery, CredentialResolver, DiscoveredModel,
@@ -16,12 +16,12 @@ pub(crate) use inventory::{
     ProviderConnectionContract, ProviderConnectionInput, ProviderDiscovery,
     ProviderDiscoverySnapshot, ProviderFieldMode, ProviderFieldSchema, ProviderHealthState,
     ProviderInstanceConfig, ProviderInventorySnapshot, ProviderQuotaObservation,
-    ProviderQuotaObservationState, StaticCredentialResolver,
+    ProviderQuotaObservationState, StaticCredentialResolver, UpstreamBinding, UpstreamProfile,
 };
 #[cfg(test)]
 pub(crate) use inventory::ResolvedProviderConnection;
 use runtime::ProviderRuntime;
-pub(crate) use runtime::ProviderRuntimeManager;
+pub(crate) use runtime::{ProviderRuntimeManager, UpstreamRecheck};
 
 use crate::catalog::{CatalogSnapshot, Pricing};
 use crate::error::{ProviderDraftValidationError, ProviderError, ProviderResult};
@@ -35,7 +35,9 @@ use crate::protocol::{
 };
 use crate::storage::{AiccStorage, InventoryLkgsRecord};
 use async_trait::async_trait;
-use buckyos_api::{AiCost, ApiType, ProviderStateCoordinate};
+use buckyos_api::{
+    AiCost, ApiType, ProviderStateCoordinate, SnProviderProfileResp, SnProviderState,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -654,7 +656,7 @@ impl fmt::Debug for ExecutableProviderInstance {
 
 impl ExecutableProviderInstance {
     pub(crate) async fn resolve_credential(&self) -> ProviderResult<ResolvedCredential> {
-        self.runtime.resolve_credential().await
+        self.runtime.resolve_credential(self.upstream_base_url()).await
     }
 
     /// The instance credential as the given client of this instance presents it.
@@ -663,8 +665,32 @@ impl ExecutableProviderInstance {
         protocol_adapter_id: &str,
     ) -> ProviderResult<ResolvedCredential> {
         self.runtime
-            .resolve_client_credential(protocol_adapter_id)
+            .resolve_client_credential(protocol_adapter_id, self.upstream_base_url())
             .await
+    }
+
+    /// The address this instance's inventory is called at, when it is not
+    /// the configured one.
+    fn upstream_base_url(&self) -> Option<&str> {
+        let base_url = self.inventory.base_url(&self.config);
+        (base_url != self.config.base_url).then_some(base_url)
+    }
+
+    /// What the configured address last answered `provider.profile`.
+    pub(crate) fn upstream_status(&self) -> Option<SnProviderProfileResp> {
+        self.runtime.upstream_status.read().ok()?.clone()
+    }
+
+    /// A call to `used_base_url` was refused for Credit or its session:
+    /// asks the configured address again where this Zone is served.
+    pub(crate) async fn recheck_upstream(&self, used_base_url: &str) -> UpstreamRecheck {
+        self.runtime.recheck_upstream(used_base_url).await
+    }
+
+    /// Lets the next refused call ask the configured address again.
+    #[cfg(test)]
+    pub(crate) async fn age_upstream_recheck(&self, by: Duration) {
+        self.runtime.age_upstream_recheck(by).await
     }
 
     /// The Provider refused the credential (HTTP 401, kRPC InvalidToken): a
@@ -710,7 +736,7 @@ impl ExecutableProviderInstance {
         };
         let context = CodecContext {
             state_namespace: None,
-            base_url: self.config.base_url.clone(),
+            base_url: self.inventory.base_url(&self.config).to_owned(),
             state_coordinate: ProviderStateCoordinate {
                 provider_profile_id: self.profile.provider_profile_id.clone(),
                 adapter_type: protocol_adapter_id.to_owned(),

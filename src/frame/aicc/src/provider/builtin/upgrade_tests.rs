@@ -910,6 +910,7 @@ async fn builtin_presets_share_inventory_registry_and_wire_contracts() {
                 state_namespace: profile.state_namespace.clone(),
                 use_server_defaults: false,
                 base_url: config.base_url.clone(),
+                cost_base_url: None,
                 client_base_urls: profile.client_base_urls(&config.base_url).unwrap(),
                 operation_base_urls: BTreeMap::new(),
                 credential,

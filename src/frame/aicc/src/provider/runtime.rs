@@ -1,5 +1,21 @@
 use super::*;
 
+/// A refused call asks the configured address again at most this often;
+/// calls in between share the answer.
+const UPSTREAM_RECHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+/// What a call refused for Credit or its session learns from asking the
+/// configured address again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UpstreamRecheck {
+    /// Another AICC serves this Zone now; the instance was refreshed.
+    Moved,
+    /// The SN is opening or moving this Zone's AICC access.
+    NotReady(SnProviderState),
+    /// The address the call used still serves, or the SN did not say.
+    Unchanged,
+}
+
 pub(super) struct ProviderRuntime {
     config: Arc<ProviderInstanceConfig>,
     profile: Arc<ProviderProfile>,
@@ -17,6 +33,8 @@ pub(super) struct ProviderRuntime {
     refresh_lock: Mutex<()>,
     inventory: RwLock<Arc<ProviderInventorySnapshot>>,
     last_discovery: RwLock<Option<ProviderDiscoverySnapshot>>,
+    pub(super) upstream_status: std::sync::RwLock<Option<SnProviderProfileResp>>,
+    upstream_recheck: Mutex<Option<(tokio::time::Instant, UpstreamProfile)>>,
     pub(super) health: RwLock<ProviderHealth>,
     stopped: AtomicBool,
     stop_tx: watch::Sender<bool>,
@@ -25,11 +43,33 @@ pub(super) struct ProviderRuntime {
 }
 
 impl ProviderRuntime {
-    pub(super) async fn resolve_credential(&self) -> ProviderResult<ResolvedCredential> {
+    /// The instance credential, for calls to `upstream` when the instance is
+    /// served at another address than the configured one.
+    pub(super) async fn resolve_credential(
+        &self,
+        upstream: Option<&str>,
+    ) -> ProviderResult<ResolvedCredential> {
         let descriptor = self.profile.credential_for(self.config.credential_kind)?;
-        self.credential_resolver
-            .resolve(descriptor, &self.config.credential)
-            .await
+        self.resolve_descriptor(descriptor, upstream).await
+    }
+
+    async fn resolve_descriptor(
+        &self,
+        descriptor: &CredentialDescriptor,
+        upstream: Option<&str>,
+    ) -> ProviderResult<ResolvedCredential> {
+        match upstream {
+            Some(base_url) => {
+                self.credential_resolver
+                    .resolve_at(descriptor, &self.config.credential, base_url)
+                    .await
+            }
+            None => {
+                self.credential_resolver
+                    .resolve(descriptor, &self.config.credential)
+                    .await
+            }
+        }
     }
 
     pub(super) async fn credential_rejected(&self) -> bool {
@@ -41,15 +81,128 @@ impl ProviderRuntime {
     pub(super) async fn resolve_client_credential(
         &self,
         protocol_adapter_id: &str,
+        upstream: Option<&str>,
     ) -> ProviderResult<ResolvedCredential> {
         let descriptor = self.profile.credential_for_client(
             protocol_adapter_id,
             self.config.credential_kind,
             &self.codecs,
         )?;
-        self.credential_resolver
-            .resolve(&descriptor, &self.config.credential)
-            .await
+        self.resolve_descriptor(&descriptor, upstream).await
+    }
+
+    /// Asks the configured address and keeps what it said about this Zone.
+    async fn ask_upstream(&self) -> UpstreamProfile {
+        let profile = self.discovery.upstream_profile(&self.config.base_url).await;
+        let status = match &profile {
+            UpstreamProfile::Ready(answer) | UpstreamProfile::NotReady(answer) => {
+                Some(answer.clone())
+            }
+            UpstreamProfile::Direct => None,
+            UpstreamProfile::SnTooOld | UpstreamProfile::Unavailable(_) => return profile,
+        };
+        if let Ok(mut current) = self.upstream_status.write() {
+            *current = status;
+        }
+        profile
+    }
+
+    /// The address that serves this instance now, `None` for the configured
+    /// one. An address that is not ready fails the refresh and leaves the
+    /// current inventory and address as they are; one that does not answer
+    /// goes on with the last address it gave.
+    async fn resolve_upstream(&self) -> ProviderResult<Option<UpstreamBinding>> {
+        let profile = self.ask_upstream().await;
+        if let UpstreamProfile::Unavailable(detail) = &profile {
+            let last = match self.inventory.read().await.upstream.clone() {
+                Some(last) => Some(last),
+                None => load_lkgs(self)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|stored| stored.upstream.clone()),
+            };
+            if let Some(last) = last.filter(|last| last.asked == self.config.base_url) {
+                log::warn!(
+                    "provider {}: {detail}; going on with the last address {}",
+                    self.config.provider_instance_name,
+                    last.base_url
+                );
+                if let Ok(mut current) = self.upstream_status.write() {
+                    current.get_or_insert_with(|| SnProviderProfileResp {
+                        state: SnProviderState::Ready,
+                        base_url: Some(last.base_url.clone()),
+                        recharge_url: last.recharge_url.clone(),
+                        manage_url: last.manage_url.clone(),
+                        message: None,
+                    });
+                }
+                return Ok(Some(last));
+            }
+        }
+        Ok(profile.ready()?.map(|answer| UpstreamBinding {
+            asked: self.config.base_url.clone(),
+            base_url: answer.base_url.unwrap_or_default(),
+            recharge_url: answer.recharge_url,
+            manage_url: answer.manage_url,
+        }))
+    }
+
+    /// A call to `used_base_url` was refused for Credit or its session.
+    /// The configured address is asked again, at most once per
+    /// `UPSTREAM_RECHECK_INTERVAL`; concurrent calls wait for the one answer.
+    pub(super) async fn recheck_upstream(self: &Arc<Self>, used_base_url: &str) -> UpstreamRecheck {
+        let mut last = self.upstream_recheck.lock().await;
+        let recent = last
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < UPSTREAM_RECHECK_INTERVAL)
+            .map(|(_, profile)| profile.clone());
+        let profile = match recent {
+            Some(profile) => profile,
+            None => {
+                let profile = self.ask_upstream().await;
+                if let UpstreamProfile::Ready(answer) = &profile {
+                    let committed = self.inventory.read().await.upstream.clone();
+                    if committed.map(|upstream| upstream.base_url) != answer.base_url {
+                        if let Err(error) = self
+                            .refresh_once(true, ProviderRefreshTrigger::Manual, true)
+                            .await
+                        {
+                            log::warn!(
+                                "provider {}: refresh after its address changed failed: {error}",
+                                self.config.provider_instance_name
+                            );
+                        }
+                    }
+                }
+                *last = Some((tokio::time::Instant::now(), profile.clone()));
+                profile
+            }
+        };
+        match profile {
+            UpstreamProfile::Ready(answer)
+                if answer.base_url.as_deref().map(|url| url.trim_end_matches('/'))
+                    != Some(used_base_url.trim_end_matches('/')) =>
+            {
+                UpstreamRecheck::Moved
+            }
+            UpstreamProfile::NotReady(answer)
+                if matches!(
+                    answer.state,
+                    SnProviderState::Pending | SnProviderState::Switching
+                ) =>
+            {
+                UpstreamRecheck::NotReady(answer.state)
+            }
+            _ => UpstreamRecheck::Unchanged,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn age_upstream_recheck(&self, by: Duration) {
+        if let Some((at, _)) = self.upstream_recheck.lock().await.as_mut() {
+            *at = at.checked_sub(by).expect("the clock is older than the interval");
+        }
     }
 
     pub(super) async fn quota_observation(&self) -> ProviderQuotaObservation {
@@ -77,23 +230,26 @@ impl ProviderRuntime {
         } else {
             None
         };
-        let snapshot = match reused {
-            Some(snapshot) => snapshot,
+        let (snapshot, upstream) = match reused {
+            Some(snapshot) => (snapshot, self.inventory.read().await.upstream.clone()),
             None => {
-                let credential = self.resolve_credential().await?;
-                let snapshot = self
-                    .discovery
-                    .discover(&DiscoveryContext {
-                        profile: &self.profile,
-                        instance: &self.config,
-                        credential: &credential,
-                    })
-                    .await?;
+                let upstream = self.resolve_upstream().await?;
+                let base_url = upstream.as_ref().map(|upstream| upstream.base_url.as_str());
+                let credential = self.resolve_credential(base_url).await?;
+                let context = DiscoveryContext {
+                    profile: &self.profile,
+                    instance: &self.config,
+                    credential: &credential,
+                };
+                let snapshot = match base_url {
+                    Some(base_url) => self.discovery.discover_at(&context, base_url).await?,
+                    None => self.discovery.discover(&context).await?,
+                };
                 *self.last_discovery.write().await = Some(snapshot.clone());
-                snapshot
+                (snapshot, upstream)
             }
         };
-        let inventory = InventoryBuilder::build_with_matcher(
+        let mut inventory = InventoryBuilder::build_with_matcher(
             &self.profile,
             &self.config,
             snapshot,
@@ -101,6 +257,7 @@ impl ProviderRuntime {
             &self.codecs,
             Some(self.discovery.as_ref()),
         )?;
+        inventory.upstream = upstream;
         Ok(ProviderInventoryCandidate {
             provider_instance_name: self.config.provider_instance_name.clone(),
             generation: self.generation,
@@ -159,7 +316,8 @@ impl ProviderRuntime {
                 != candidate.inventory.provider_model_list_fingerprint
             || current.metadata_applied_seq != candidate.inventory.metadata_applied_seq
             || current.instance_rules_fingerprint != candidate.inventory.instance_rules_fingerprint
-            || current.discovered_model_ids != candidate.inventory.discovered_model_ids;
+            || current.discovered_model_ids != candidate.inventory.discovered_model_ids
+            || current.upstream != candidate.inventory.upstream;
         if changed {
             if let Err(error) = self.commit_candidate(&candidate, publish).await {
                 if !reuse_discovery && !matches!(error, ProviderError::StaleCandidate) {
@@ -487,6 +645,17 @@ impl ProviderRuntimeManager {
                 ProviderDraftValidationError::from_provider_error(stage, &error)
             })?,
         );
+        let upstream = discovery
+            .upstream_profile(&connection.base_url)
+            .await
+            .ready()
+            .map_err(|error| {
+                ProviderDraftValidationError::from_provider_error(
+                    ProviderDraftValidationStage::Discovery,
+                    &error,
+                )
+            })?
+            .and_then(|answer| answer.base_url);
         let (credential_reference, credential) = match &draft.auth {
             ProviderAuthConfig::ApiKey {
                 credential_ref,
@@ -521,7 +690,7 @@ impl ProviderRuntimeManager {
             }
             ProviderAuthConfig::DynamicLogin { .. } => {
                 let user_name = draft.dynamic_login_user_name.as_deref().unwrap_or_default();
-                let context = draft
+                let mut context = draft
                     .auth
                     .dynamic_login_context(&draft.provider_instance_name, user_name)
                     .map_err(|error| {
@@ -530,6 +699,9 @@ impl ProviderRuntimeManager {
                             &error,
                         )
                     })?;
+                if let Some(upstream) = &upstream {
+                    context.login_endpoint = upstream.clone();
+                }
                 let resolver = dynamic_login_resolver.ok_or(ProviderDraftValidationError {
                     stage: ProviderDraftValidationStage::Authentication,
                     kind: ProviderRefreshFailure::UnknownDependency,
@@ -576,13 +748,16 @@ impl ProviderRuntimeManager {
                 &error,
             )
         })?;
-        let discovered = discovery
-            .discover(&DiscoveryContext {
-                profile: &profile,
-                instance: &instance,
-                credential: &credential,
-            })
-            .await
+        let context = DiscoveryContext {
+            profile: &profile,
+            instance: &instance,
+            credential: &credential,
+        };
+        let discovered = match &upstream {
+            Some(upstream) => discovery.discover_at(&context, upstream).await,
+            None => discovery.discover(&context).await,
+        };
+        let discovered = discovered
             .map_err(|error| {
                 let stage = match error {
                     ProviderError::Credential(_) => ProviderDraftValidationStage::Authentication,
@@ -600,6 +775,15 @@ impl ProviderRuntimeManager {
             &self.codecs,
             Some(discovery),
         )
+        .map(|mut inventory| {
+            inventory.upstream = upstream.map(|base_url| UpstreamBinding {
+                asked: instance.base_url.clone(),
+                base_url,
+                recharge_url: None,
+                manage_url: None,
+            });
+            inventory
+        })
         .map_err(|error| {
             let stage = if matches!(
                 error,
@@ -684,6 +868,8 @@ impl ProviderRuntimeManager {
             refresh_lock: Mutex::new(()),
             inventory: RwLock::new(Arc::new(placeholder)),
             last_discovery: RwLock::new(None),
+            upstream_status: std::sync::RwLock::new(None),
+            upstream_recheck: Mutex::new(None),
             health: RwLock::new(ProviderHealth::default()),
             stopped: AtomicBool::new(false),
             stop_tx,
@@ -1012,6 +1198,7 @@ fn empty_inventory(
         filtered_capabilities: Vec::new(),
         unmatched_models: Vec::new(),
         unavailable_presets: Vec::new(),
+        upstream: None,
     }
 }
 

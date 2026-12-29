@@ -108,6 +108,8 @@ After `install` and `start` of the group:
 
 `node test/aicc_test/sn_aicc_env.mjs verify` checks the SN's side with the real device keys of alice and bob; the head of the script says how to provide them.
 
+`node test/aicc_test/sn_aicc_provider_dv.mjs zero | switch | states | offline | exhausted | direct` checks alice's side: a conversation without any AI configuration, following the SN to the other server, the states the SN can report, working while the SN is down, the single top-up notice, and her server added once more as an ordinary AICC. The head of the script says what each one needs. `node test/aicc_test/sn_aicc_provider_ui_dv.mjs` checks the same Provider in alice's AI Center.
+
 Keep in mind:
 
 - The Provider has the same name on both servers because it is part of the model names alice sees. Different names would break her exact model names at a switch.

@@ -296,3 +296,56 @@ Deno.test('AICC errors are read by their wire code and data, never by parsing th
   assert(parseSettingsConflict(text) === null, 'the text is not parsed')
   assert(toPolicyApiError(text).code === undefined, 'no code without a detailed error')
 })
+
+Deno.test('the managed SN Provider is SN Router by instance name, keeps what the SN said, and is added back as a zone-aicc login', async () => {
+  const { createAICCMgr, isLegacySnProvider, isManagedSnProvider } = await import('../../src/api/aicc_mgr.ts')
+  const sdk = buckyos as unknown as {
+    getAccountInfo: () => Promise<unknown>
+    getServiceRpcClient: (service: string) => unknown
+  }
+  const originalAccountInfo = sdk.getAccountInfo
+  const originalClient = sdk.getServiceRpcClient
+  const instance = (name: string, profile: string, extra: Record<string, unknown> = {}) => ({
+    provider_instance_name: name, provider_profile_id: profile, protocol_adapter_id: 'aicc-krpc', enabled: true,
+    inventory: { state: 'loaded' }, health: { state: 'healthy' }, auth: { mode: 'dynamic_login', configured: true }, ...extra,
+  })
+  let added: Record<string, unknown> | undefined
+  sdk.getAccountInfo = async () => ({ session_token: 'test-session' })
+  sdk.getServiceRpcClient = () => ({
+    call: async (method: string, params: Record<string, unknown>) => {
+      if (method === 'provider.list') return {
+        settings_revision: 1,
+        providers: [
+          instance('sn-ai-provider-default', 'sn'),
+          instance('zone-b-main', 'zone-aicc'),
+          // A page that is not https is not a link.
+          ...(added ? [instance('sn-aicc-provider', 'zone-aicc', { upstream: { state: 'pending', recharge_url: 'https://sn.example/recharge', manage_url: 'http://sn.example/account', message: 'Being set up.' } })] : []),
+        ],
+      }
+      if (method === 'provider.add') {
+        added = params
+        return { ok: true }
+      }
+      return {}
+    },
+  })
+  try {
+    const manager = createAICCMgr({ useMock: false })
+    await manager.refresh()
+    const [legacy, other] = manager.getSnapshot().providers
+    assert(legacy.config.name === 'SN Router' && isManagedSnProvider(legacy) && isLegacySnProvider(legacy), 'the SN’s own protocol stays the managed SN Router')
+    assert(!isManagedSnProvider(other) && other.upstream === undefined, 'another BuckyOS AICC is an ordinary Provider')
+
+    const sn = await manager.addProvider({
+      provider_profile_id: 'zone-aicc', provider_instance_name: 'sn-aicc-provider', display_name: 'SN Router',
+      base_url: 'https://sn.example/kapi/aicc', operation_base_urls: {}, protocol_adapters: [], auth_mode: 'dynamic_login', api_key: '', auto_sync_models: true,
+    })
+    assert(added?.provider_instance_name === 'sn-aicc-provider' && added.provider_profile_id === 'zone-aicc' && added.base_url === 'https://sn.example/kapi/aicc', 'the instance the scheduler writes')
+    assert(JSON.stringify(added.auth) === JSON.stringify({ mode: 'dynamic_login', login_profile: 'zone-aicc', login_endpoint: 'https://sn.example' }), 'this Zone signs in at the SN')
+    assert(sn.config.name === 'SN Router' && isManagedSnProvider(sn) && !isLegacySnProvider(sn), 'recognised by its instance name')
+    assert(JSON.stringify(sn.upstream) === JSON.stringify({ state: 'pending', recharge_url: 'https://sn.example/recharge', message: 'Being set up.' }), 'what the SN said, with https pages only')
+  } finally {
+    sdk.getAccountInfo = originalAccountInfo
+    sdk.getServiceRpcClient = originalClient
+  }
+})

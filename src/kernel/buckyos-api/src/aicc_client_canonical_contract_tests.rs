@@ -872,6 +872,7 @@ fn provider_instance_view(enabled: bool) -> ProviderInstanceView {
         operation_base_urls: BTreeMap::new(),
         enabled,
         marked_faulty: false,
+        upstream: None,
         auth: ProviderInstanceAuthView {
             mode: Some(ProviderInstanceAuthMode::ApiKey),
             credential_kind: Some("bearer".to_string()),
@@ -925,6 +926,48 @@ fn provider_list_view_is_typed_revisioned_and_secret_free() {
         "inventory_revision": "inventory-1"
     }))
     .is_err());
+}
+
+#[test]
+fn provider_list_view_carries_what_the_sn_answered() {
+    let plain = serde_json::to_value(provider_instance_view(true)).unwrap();
+    assert!(plain.get("upstream").is_none());
+    assert_eq!(
+        serde_json::from_value::<ProviderInstanceView>(plain)
+            .unwrap()
+            .upstream,
+        None
+    );
+
+    let mut assigned = provider_instance_view(true);
+    assigned.upstream = Some(crate::SnProviderProfileResp {
+        state: crate::SnProviderState::Ready,
+        base_url: Some("https://aicc-2.example.com/kapi/aicc".to_string()),
+        recharge_url: Some("https://sn.example.com/recharge".to_string()),
+        manage_url: None,
+        message: None,
+    });
+    let value = serde_json::to_value(&assigned).unwrap();
+    assert_eq!(
+        value["upstream"],
+        json!({
+            "state": "ready",
+            "base_url": "https://aicc-2.example.com/kapi/aicc",
+            "recharge_url": "https://sn.example.com/recharge"
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<ProviderInstanceView>(value).unwrap(),
+        assigned
+    );
+
+    let mut waiting = serde_json::to_value(provider_instance_view(true)).unwrap();
+    waiting["upstream"] = json!({ "state": "pending", "message": "Opening AI access" });
+    let waiting = serde_json::from_value::<ProviderInstanceView>(waiting).unwrap();
+    let upstream = waiting.upstream.unwrap();
+    assert_eq!(upstream.state, crate::SnProviderState::Pending);
+    assert_eq!(upstream.base_url, None);
+    assert_eq!(upstream.message.as_deref(), Some("Opening AI access"));
 }
 
 #[test]

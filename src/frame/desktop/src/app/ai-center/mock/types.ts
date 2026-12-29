@@ -141,11 +141,25 @@ export interface ProviderAccountStatus {
   topup_url?: string
 }
 
+/** What the SN at a `zone-aicc` instance's configured address last said about this Zone's AI access. */
+export interface ProviderUpstream {
+  /** `ready`, `pending`, `switching`, `blocked` or `ineligible`; a newer SN may send another. */
+  state: string
+  /** The AICC that really serves this Zone; only with `ready`. */
+  base_url?: string
+  recharge_url?: string
+  manage_url?: string
+  /** The SN's own text for a state that is not ready. */
+  message?: string
+}
+
 export interface ProviderView {
   config: ProviderConfig
   inventory: ProviderInventory
   status: ProviderStatus
   account: ProviderAccountStatus
+  /** Absent unless the instance's configured address is an SN that answered. */
+  upstream?: ProviderUpstream
 }
 
 // ========== Usage ==========

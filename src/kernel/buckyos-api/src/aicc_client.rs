@@ -4515,6 +4515,12 @@ pub struct ProviderInstanceView {
     pub auth: ProviderInstanceAuthView,
     pub inventory: ProviderInstanceInventoryView,
     pub health: ProviderInstanceHealthView,
+    /// What the configured address of a `zone-aicc` instance last answered
+    /// `provider.profile`: the state of this Zone's AICC access there, the
+    /// address that serves it and its top-up and account pages. Absent when
+    /// the address is an ordinary AICC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<crate::SnProviderProfileResp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

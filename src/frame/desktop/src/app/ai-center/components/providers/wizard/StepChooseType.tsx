@@ -1,7 +1,7 @@
-import { CheckCircle2, CircleAlert, CircleDashed, Cloud, HardDrive, RefreshCw, Server } from 'lucide-react'
+import { CheckCircle2, CircleAlert, CircleDashed, Cloud, HardDrive, Network, RefreshCw, Server } from 'lucide-react'
 import { LoadingOrb } from '../../../../../components/LoadingOrb'
 import { useI18n } from '../../../../../i18n/provider'
-import { LOCAL_MODELS_PROVIDER_PROFILE, type KnownProviderProfile, type ProviderSetupCatalog, type ProviderType, type ProviderView } from '../../../../../api/aicc_mgr'
+import { LEGACY_SN_PROVIDER_PROFILE, LOCAL_MODELS_PROVIDER_PROFILE, MANAGED_SN_PROVIDER_NAME, type KnownProviderProfile, type ProviderSetupCatalog, type ProviderType, type ProviderView } from '../../../../../api/aicc_mgr'
 
 interface StepChooseTypeProps {
   selected: ProviderType | null
@@ -11,6 +11,11 @@ interface StepChooseTypeProps {
   loading: boolean
   error: string | null
   onRetry: () => void
+  /** `https://<sn>/kapi/aicc` while the Zone has an SN and no `sn-aicc-provider`: it is added in one step. */
+  snBaseUrl: string | null
+  addingSn: boolean
+  snError: string | null
+  onAddSn: () => void
 }
 
 type ProviderCardState = 'pending_add' | 'pending_enable' | 'working'
@@ -58,12 +63,12 @@ function providerCardState(counts: ProviderProfileCounts): ProviderCardState {
   return 'working'
 }
 
-export function StepChooseType({ selected, onSelect, providers, catalog, loading, error, onRetry }: StepChooseTypeProps) {
+export function StepChooseType({ selected, onSelect, providers, catalog, loading, error, onRetry, snBaseUrl, addingSn, snError, onAddSn }: StepChooseTypeProps) {
   const { t } = useI18n()
   if (loading) return <div className="flex min-h-48 items-center justify-center gap-2 text-sm" style={{ color: 'var(--cp-muted)' }}><LoadingOrb size={18} decorative />{t('aiCenter.wizard.loadingCatalog', 'Loading provider catalog...')}</div>
   if (error) return <div className="flex min-h-48 flex-col items-center justify-center gap-3 text-sm" style={{ color: 'var(--aic-ink-error)' }}><span>{t('aiCenter.wizard.catalogFailed', 'Could not load provider catalog.')}</span><button type="button" onClick={onRetry} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-4" style={{ border: '1px solid var(--aic-line)', color: 'var(--cp-text)' }}><RefreshCw size={16} />{t('common.retry', 'Retry')}</button></div>
-  // `local-models` registers the Zone's local Provider itself: it is not one to add.
-  const profiles = (catalog?.providers ?? []).filter((profile) => profile.provider_profile_id !== LOCAL_MODELS_PROVIDER_PROFILE)
+  // `local-models` registers the Zone's local Provider itself, and the SN's own protocol is no longer added.
+  const profiles = (catalog?.providers ?? []).filter((profile) => profile.provider_profile_id !== LOCAL_MODELS_PROVIDER_PROFILE && profile.provider_profile_id !== LEGACY_SN_PROVIDER_PROFILE)
   if (profiles.length === 0) return <div className="flex min-h-48 items-center justify-center text-sm" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.wizard.emptyCatalog', 'No provider profiles are available.')}</div>
   const choices = groupedChoices(profiles)
   const gateway = (choice: ProviderChoice) => defaultProfile(choice).category === 'gateway'
@@ -74,6 +79,18 @@ export function StepChooseType({ selected, onSelect, providers, catalog, loading
   const customActive = selected === 'custom'
   const customCounts = providerCounts(providers, ['custom'])
   return <div className="flex flex-col gap-6">
+    {snBaseUrl && <section className="flex flex-col gap-3" data-testid="provider-group-sn">
+      <h3 className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.wizard.groupSn', 'From your SN account')}</h3>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+        <div className="flex min-h-32 flex-col gap-3 rounded-xl p-4" style={{ background: 'var(--cp-surface)', border: '1px solid var(--aic-line)' }}>
+          <span className="flex min-w-0 items-center gap-2"><Network size={16} strokeWidth={1.5} className="shrink-0" style={{ color: 'var(--cp-muted)' }} /><span className="min-w-0 truncate text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{MANAGED_SN_PROVIDER_NAME}</span><span className="aic-tag shrink-0">{t('aiCenter.wizard.noKey', 'No key')}</span></span>
+          <span className="aic-id text-xs" style={{ color: 'var(--cp-muted)' }}>{snBaseUrl}</span>
+          <span className="text-xs leading-5" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.wizard.snRouterDesc', 'The AI that comes with your SN account. There is nothing to fill in: this Zone signs in as itself.')}</span>
+          {snError && <span className="text-xs leading-5" data-testid="provider-add-sn-error" style={{ color: 'var(--aic-ink-error)' }}>{snError}</span>}
+          <button type="button" data-testid="provider-add-sn" disabled={addingSn} onClick={onAddSn} className="aic-btn aic-btn-primary mt-auto self-start" data-size="sm">{addingSn && <LoadingOrb size={14} decorative />}{t('aiCenter.wizard.snRouterAdd', 'Add SN Router')}</button>
+        </div>
+      </div>
+    </section>}
     {sections.filter(([, , items]) => items.length > 0).map(([id, title, items]) => <section key={id} className="flex flex-col gap-3" data-testid={`provider-group-${id}`}>
       <h3 className="text-xs font-medium uppercase tracking-wide" style={{ color: 'var(--cp-muted)' }}>{title}</h3>
       <ProviderChoiceGrid choices={items} selected={selected} onSelect={onSelect} providers={providers} />
@@ -110,7 +127,7 @@ function ProviderChoiceGrid({ choices, selected, onSelect, providers }: Pick<Ste
         <button type="button" onClick={() => { void onSelect(selectedProfile.provider_profile_id) }} className="flex items-start justify-between gap-3 text-left">
           <div className="flex min-w-0 items-center gap-2">{selectedProfile.category === 'gateway'
             ? <HardDrive size={16} strokeWidth={1.5} className="shrink-0" style={{ color: active ? 'var(--cp-text)' : 'var(--cp-muted)' }} />
-            : <Cloud size={16} strokeWidth={1.5} className="shrink-0" style={{ color: active ? 'var(--cp-text)' : 'var(--cp-muted)' }} />}<span className="min-w-0 truncate text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{choice.name}</span>{selectedProfile.provider_profile_id === 'sn' && <span className="aic-tag shrink-0">{t('aiCenter.wizard.apiKey', 'API Key')}</span>}</div>
+            : <Cloud size={16} strokeWidth={1.5} className="shrink-0" style={{ color: active ? 'var(--cp-text)' : 'var(--cp-muted)' }} />}<span className="min-w-0 truncate text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{choice.name}</span></div>
           <StateIcon size={16} strokeWidth={1.5} className="shrink-0" aria-label={stateLabel} style={{ color: stateColor }} />
         </button>
         {choice.profiles.length > 1 && <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--cp-muted)' }}>

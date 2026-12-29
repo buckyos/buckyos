@@ -46,9 +46,37 @@ Profiles may declare `ui_hints.selectable_inventory_models` — an ordered `[{ i
 
 Catalog loading has distinct loading, error/retry, empty, and success states. One Wizard open issues one catalog request and one adapter-registry request; it does not perform per-profile reads.
 
+The first Wizard step offers **SN Router** as a one-click entry, above the catalog groups, when the Zone has an SN (`zone.devices.list` → `sn`, the same read the BuckyOS AICC connection step uses for the owner DID) and `provider.list` has no instance named `sn-aicc-provider`. There is nothing to fill in. The UI builds the draft itself — `provider_profile_id: 'zone-aicc'`, `provider_instance_name: 'sn-aicc-provider'`, `auth_mode: 'dynamic_login'`, `base_url: https://<sn>/kapi/aicc`; the write payload derives the login endpoint `https://<sn>` from the base URL as for any `zone-aicc` dynamic login — runs `provider.validate` so a refusal carries the SN's own reason, and then follows the review step's path: `provider.add`, default access, and the created panel. A failure is shown inside the entry. The `sn` profile (the SN's own protocol) is not offered in the Wizard; instances of it are still listed.
+
 ## Provider instances and conflicts
 
 `provider.list` supplies every enabled and disabled instance plus `settings_revision`. Provider updates and routing updates use this revision for CAS. `settings_revision_conflict` causes the store to reload the latest snapshot before the UI asks the user to retry. Credentials are write-only and represented in the UI only by `credential_configured` and `auth_mode`.
+
+```ts
+interface ProviderView {
+  config: ProviderConfig
+  inventory: ProviderInventory
+  status: ProviderStatus
+  account: ProviderAccountStatus
+  upstream?: ProviderUpstream
+}
+
+interface ProviderUpstream {
+  state: string // 'ready' | 'pending' | 'switching' | 'blocked' | 'ineligible'; a newer SN may send another
+  base_url?: string // the AICC that really serves this Zone; only with 'ready'
+  recharge_url?: string
+  manage_url?: string
+  message?: string // the SN's own text for a state that is not ready
+}
+```
+
+`upstream` is what the SN last said about this Zone's AI access. `provider.list` sets it only on a `zone-aicc` instance whose configured address is an SN that answered, also while that instance has no model. The UI keeps `recharge_url` and `manage_url` only when they are `https://`.
+
+The managed SN Provider is recognised by its instance name `sn-aicc-provider` (`isManagedSnProvider`); the instance of a Zone activated before it — `provider_profile_id: 'sn'` with `auth_mode: 'dynamic_login'` (`isLegacySnProvider`) — counts as well. Both are named **SN Router** and marked system managed: there is no key to update. `sn-aicc-provider` can be disabled and deleted like any Provider, since Add Provider offers it again; the legacy instance and `local` have no Delete.
+
+The detail page reads everything about the SN from `upstream`, on whichever instance carries it. The Overview notice explains `state` in the owner's terms (`pending` and `switching` need no action, `blocked` points to the SN account, `ineligible` to adding another Provider); a state this build does not know is named as such. `message`, when present, follows as the SN's own words. **Top up** and **Manage** appear only with `recharge_url` / `manage_url` and open them as external links (`openInAppShell`). With `ready`, an **AI server** row shows the host of `upstream.base_url`.
+
+Mock: the populated scenario seeds `sn-aicc-provider` at `sn.buckyos.ai`, the SN the mock control panel reports. `?aiccSnState=<state>` makes the mock SN answer that state (default `ready`); `provider.validate` of that address then fails with the SN's reason unless the state is `ready`.
 
 ## Routing management and assignments
 
@@ -98,6 +126,8 @@ Home and Usage expose an explicit usage scope. Administrators default to the ent
 
 The Home overview, breakdowns, and user table cover the last 30 local calendar days; today and current-month counters use their respective local boundaries. Recent events and Usage details retain their own time filter. The user table groups by `user_id` and shows requests, tokens, separate currency totals, and incomplete-finance status. Agent usage belongs to its owner; autonomous system calls belong to the system account. Usage events retain both `user_id` and `tenant_id`. Scope switches discard the previous detail cursor and records; a failed part shows an error with retry in its own card rather than zero totals.
 
+The Home **SN Credit** card carries no balance: AI Center does not read one from the SN. It is a link to the managed SN Provider's `upstream.recharge_url` and is absent when there is none (no managed SN Provider, or the SN names no top-up page).
+
 AI Credit (the Zone's unit for AI use, `policy.*` / `price.*` / `credit.*`) is shown apart from Provider account balances and SN Credit: summaries, user rows and events carry `credit_total` / `credit` with `credit_complete` / `credit_status`, and the system scope adds a table grouped by `user_group` (`type:*` / `group:*` at the time of each call; administrators only). Route trace queries remain restricted to the current user's tenant, so cross-user usage rows show task identifiers without trace links. User-table rows only select the usage scope. Breakdown shortcuts open the quota assignment for the selected user or their App. An ordinary user can select one of their own Apps.
 
 ## Quota policies and API Tokens
@@ -117,6 +147,8 @@ API Token creation sends the selected `policy_id` and billing `kind` to `api_tok
 | Custom endpoint probe | `provider.probe` | `base_url`, `credentials` → `recognized`, `families`, `clients`, `protocol_adapters`, `needs_confirmation`; nothing is stored |
 | Provider protocol clients | `provider.list` + `provider.catalog` / `protocol_adapter.list` | instance `protocol_adapter_id` (effective default) followed by the Known Provider's `extra_protocol_adapters`, or a custom instance's `protocol_adapters` in order |
 | Provider instances | `provider.list` | `providers[]` |
+| SN state, Top up, Manage, Home SN Credit card | `provider.list` | `providers[].upstream` (`state`, `base_url`, `recharge_url`, `manage_url`, `message`) |
+| One-click SN Router | control-panel `zone.devices.list`, then `provider.validate` / `provider.add` | `sn` → `base_url`, with `provider_instance_name: sn-aicc-provider`, `provider_profile_id: zone-aicc`, `auth.mode: dynamic_login` |
 | Provider revision | `provider.list` | `settings_revision` |
 | Provider credential/status update | `provider.update` | typed update request |
 | Routing weights | `routing.get` / `routing.update` | `provider_weights` |

@@ -68,6 +68,9 @@ pub(crate) struct ProviderCallTarget {
     pub state_namespace: Option<String>,
     pub use_server_defaults: bool,
     pub base_url: String,
+    /// The configured address, when the call goes to another one it named:
+    /// the reported cost currency stays the configured address's.
+    pub cost_base_url: Option<String>,
     /// Each protocol client's base URL, rendered from its template.
     pub client_base_urls: BTreeMap<String, String>,
     pub operation_base_urls: BTreeMap<String, String>,
@@ -697,7 +700,9 @@ impl<'a> CallResolver<'a> {
             .as_deref()
             .and_then(|id| self.catalog.provider_rules(id))
             .and_then(|rules| rules.reported_cost.as_ref())
-            .and_then(|policy| policy.currency_for(&context.base_url));
+            .and_then(|policy| {
+                policy.currency_for(target.cost_base_url.as_deref().unwrap_or(&context.base_url))
+            });
         let mut input = input;
         if decision.selected.protocol_adapter_id == crate::protocol::AICC_KRPC_ADAPTER_ID {
             input.resolved_parameters.insert(

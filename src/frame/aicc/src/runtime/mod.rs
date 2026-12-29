@@ -7,7 +7,7 @@ use crate::protocol::ResolvedCredential;
 use crate::provider::{
     ExecutableProviderInstance, ProviderInstanceConfig, ProviderInventorySnapshot, ProviderProfile,
     ProviderQuotaObservation, ProviderRefreshEvent, ProviderRefreshOutcome, ProviderRefreshTrigger,
-    ProviderRegistry, ProviderRuntimeManager,
+    ProviderRegistry, ProviderRuntimeManager, UpstreamRecheck,
 };
 use crate::settings::{AiccSettings, RuntimeInputs, SettingsDocument};
 use async_trait::async_trait;
@@ -56,6 +56,21 @@ pub(crate) struct RuntimeProvider {
 impl RuntimeProvider {
     pub(crate) async fn resolve_credential(&self) -> ProviderResult<ResolvedCredential> {
         self.executable.resolve_credential().await
+    }
+
+    /// The address this instance is called at: the one its configured
+    /// address (an SN) gave with the inventory, else the configured one.
+    pub(crate) fn base_url(&self) -> &str {
+        self.inventory.base_url(&self.config)
+    }
+
+    /// What the configured address last said about this Zone's AICC access.
+    pub(crate) fn upstream_status(&self) -> Option<buckyos_api::SnProviderProfileResp> {
+        self.executable.upstream_status()
+    }
+
+    pub(crate) async fn recheck_upstream(&self, used_base_url: &str) -> UpstreamRecheck {
+        self.executable.recheck_upstream(used_base_url).await
     }
 
     /// The Provider refused the credential: a dynamic login signs in again
@@ -238,6 +253,7 @@ fn provider_inventory_changed(
         || before.inventory_revision != refreshed.inventory_revision
         || before.health != refreshed.health
         || before.models != refreshed.models
+        || before.upstream != refreshed.upstream
 }
 
 #[async_trait]
@@ -872,6 +888,7 @@ mod tests {
             filtered_capabilities: Vec::new(),
             unmatched_models: Vec::new(),
             unavailable_presets: Vec::new(),
+            upstream: None,
         };
         let healthy = inventory(ProviderHealthState::Healthy);
         let degraded = inventory(ProviderHealthState::Degraded);
