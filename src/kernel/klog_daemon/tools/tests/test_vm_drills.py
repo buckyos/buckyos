@@ -20,13 +20,13 @@ class VmDrillTests(unittest.TestCase):
         return {"ssh_config": "/unused/config", "nodes": [{"node_id": n, "vmid": 103+n, "host": f"192.0.2.{n}", "data_uuid": f"00000000-0000-0000-0000-{n:012d}"} for n in [1, 2, 3]]}
 
     def evidence(self, node):
-        return {"marker": {"vmid": node["vmid"], "data_uuid": node["data_uuid"]}, "volume": {"target": "/var/lib/klog-lab", "uuid": node["data_uuid"], "fstype": "ext4"}, "hostname": f"klog-lab-{node['node_id']}", "uid": 1000, "ntp": "yes", "active_run": False, "clock_offset_seconds": 0.1, "clock_uncertainty_seconds": 0.05}
+        return {"marker": {"vmid": node["vmid"], "data_uuid": node["data_uuid"]}, "volume": {"target": "/var/lib/klog-lab", "uuid": node["data_uuid"], "fstype": "ext4"}, "hostname": f"klog-lab-{node['node_id']}", "uid": 1000, "ntp": "yes", "active_run": False, "package_updates": ["inactive", "inactive"], "clock_offset_seconds": 0.1, "clock_uncertainty_seconds": 0.05}
 
     def test_wrong_guest_volume_privilege_clock_or_owner_cannot_pass_preflight(self):
         node = self.inventory()["nodes"][0]
         healthy = self.evidence(node)
         prepare.validate_guest(node, healthy)
-        cases = [("hostname", "production"), ("uid", 0), ("ntp", "no"), ("active_run", True), ("clock_offset_seconds", 6), ("clock_uncertainty_seconds", 5), ("volume", {"target": "/", "uuid": node["data_uuid"], "fstype": "ext4"}), ("marker", {"vmid": 100, "data_uuid": node["data_uuid"]})]
+        cases = [("hostname", "production"), ("uid", 0), ("ntp", "no"), ("active_run", True), ("package_updates", ["inactive", "activating"]), ("package_updates", ["active", "inactive"]), ("package_updates", ["inactive", "failed"]), ("clock_offset_seconds", 6), ("clock_uncertainty_seconds", 5), ("volume", {"target": "/", "uuid": node["data_uuid"], "fstype": "ext4"}), ("marker", {"vmid": 100, "data_uuid": node["data_uuid"]})]
         for field, value in cases:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 prepare.validate_guest(node, dict(healthy, **{field: value}))
@@ -69,7 +69,7 @@ class VmDrillTests(unittest.TestCase):
             self.assertEqual(len(report["cleanup"]), 3)
             self.assertIn("offline", report["cleanup"][0]["error"])
 
-    def test_network_cleanup_failure_preserves_run_ownership(self):
+    def assert_cleanup_failure_preserves_owner(self, worker, state_file, action):
         node = self.inventory()["nodes"][0]
         remote = "/var/lib/klog-lab/runs/run-" + "a" * 32
         with tempfile.TemporaryDirectory() as tmp:
@@ -81,16 +81,22 @@ class VmDrillTests(unittest.TestCase):
             owner.write_text(remote)
             run = root / "run"
             run.mkdir()
-            (run / "vm_network_fault.py").write_text("")
-            (run / "netem-state.json").write_text("{}")
+            (run / worker).write_text("")
+            (run / state_file).write_text("{}")
             paths = {"/etc/klog-lab.json": marker, "/var/lib/klog-lab/active-run/owner": owner, remote: run}
-            with patch("pathlib.Path", side_effect=lambda value: paths[value]), patch.object(sys, "argv", ["cleanup", json.dumps(node), remote]), patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "network cleanup")) as execute:
+            with patch("pathlib.Path", side_effect=lambda value: paths[value]), patch.object(sys, "argv", ["cleanup", json.dumps(node), remote]), patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "fault cleanup")) as execute:
                 with self.assertRaises(subprocess.CalledProcessError):
                     exec(runner.CLEANUP, {})
                 self.assertEqual(execute.call_count, 1)
-                self.assertIn("clear", execute.call_args.args[0])
+                self.assertIn(action, execute.call_args.args[0])
             self.assertTrue(owner.exists())
-            self.assertTrue((run / "netem-state.json").exists())
+            self.assertTrue((run / state_file).exists())
+
+    def test_network_cleanup_failure_preserves_run_ownership(self):
+        self.assert_cleanup_failure_preserves_owner("vm_network_fault.py", "netem-state.json", "clear")
+
+    def test_storage_cleanup_failure_preserves_run_ownership(self):
+        self.assert_cleanup_failure_preserves_owner("vm_storage_fault.py", "storage-state.json", "cleanup")
 
 
 if __name__ == "__main__":

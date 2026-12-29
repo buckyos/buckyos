@@ -41,7 +41,7 @@ worker 有 360 秒总上限，超限再等 10 秒终止；每个 Rust 用例 180
 
 同一 PVE 宿主上的 VM 只有独立 OS/进程/虚拟磁盘，底层物理机与存储仍共享。可验证跨 VM 链路和 VM 重启，不能声称通过了物理宿主掉电、独立存储介质或机房故障验收。后一层需要三个独立物理故障域，并重跑相同场景。
 
-当前 peer 使用 HTTP，请求签名不认证响应。实验使用双向认证的 SSH 隧道保护整个 TCP 链路，保留 daemon 四类监听和 admin 的 loopback 限制。每个节点分配全局唯一的 Raft/inter-node/admin/rpc 端口；本机监听自己的端口，通过指向其余节点的本地转发提供其他节点的端口，所有节点看到一致的 loopback 端点映射。节点间每个方向独立建立隧道，严格验证主机密钥，使用专用实验凭据和转发白名单，不转发 SSH agent。管理器另建 admin/rpc 隧道采集结果。实验 sshd 使用客体端口 2222、专用 klog-peer 账号和限定到本机 Raft/inter/admin 的 permitopen；管理 SSH 使用端口 22。入口先将当前 Cargo 构建产物 strip 后的 SHA-256 与三个已部署二进制比对，不一致返回未执行、要求重新准备，再检查客体标记、数据盘 UUID、普通用户、NTP、时钟偏差上界不超过 2 秒及归属锁，再启动集群。Raft 启动、成员形成、readiness、三节点写入转发及后续恢复共同验证链路；不把端口监听或进程启动成功当作集群可用。
+当前 peer 使用 HTTP，请求签名不认证响应。实验使用双向认证的 SSH 隧道保护整个 TCP 链路，保留 daemon 四类监听和 admin 的 loopback 限制。每个节点分配全局唯一的 Raft/inter-node/admin/rpc 端口；本机监听自己的端口，通过指向其余节点的本地转发提供其他节点的端口，所有节点看到一致的 loopback 端点映射。节点间每个方向独立建立隧道，严格验证主机密钥，使用专用实验凭据和转发白名单，不转发 SSH agent。管理器另建 admin/rpc 隧道采集结果，本地端口复用夹具的空闲端口分配，转发到客体固定端口并关联正确的签名接收者；必须观察 SSH 子进程存活及两个监听已就绪，失败时有界重试。重启 VM 后重新分配控制端口。实验 sshd 使用客体端口 2222、专用 klog-peer 账号和限定到本机 Raft/inter/admin 的 permitopen；管理 SSH 使用端口 22。入口先将当前 Cargo 构建产物 strip 后的 SHA-256 与三个已部署二进制比对，不一致返回未执行、要求重新准备，再检查客体标记、数据盘 UUID、普通用户、NTP、时钟偏差上界不超过 2 秒及归属锁，并检查 apt 更新服务均已退出，再启动集群。Raft 启动、成员形成、readiness、三节点写入转发及后续恢复共同验证链路；不把端口监听或进程启动成功当作集群可用。
 
 网络故障仅针对实验隧道的专用端口/地址或客体内专用网络，管理 SSH 保持独立可达。不得在 PVE 的 vmbr0 或现有 VM 的共享网卡直接施加全局丢包、停网或填盘。SSH 的重连、keepalive 和 TCP 队头阻塞影响恢复时间，必须记录；这套结果也不代表未来原生安全传输的性能。
 
@@ -73,7 +73,7 @@ worker 有 360 秒总上限，超限再等 10 秒终止；每个 Rust 用例 180
 
 worker 先校验专用客体身份、run 归属和唯一默认 noqueue，再在临时 network namespace 试建规则；发现已有 qdisc 或故障状态直接拒绝接管。写入归属状态并先挂 systemd 定时器，再装规则；120 秒触发撤销，timer AccuracySec=1s，实际执行仍受客体调度影响，不是硬实时保证。正常清理、Rust 错误收尾和外层 finally 都优先撤销本轮规则，再停止服务、释放 owner；未知 qdisc、网络撤销失败不能释放归属或报告通过。硬杀控制端后，客体定时器可独立撤销规则；这不保证同时关闭远端服务。客体整体挂起、systemd 失效等仍需人工处理。
 
-当前对称分区通过停用四条有向隧道实现。新增 netem 结果补充了内核 TCP 故障，但不代表物理 NIC、WAN 或未来原生安全传输的性能。跨 VM ENOSPC/只读/EIO、大状态快照压力与物理宿主断电仍待补齐。
+当前对称分区通过停用四条有向隧道实现。新增 netem 结果补充了内核 TCP 故障，但不代表物理 NIC、WAN 或未来原生安全传输的性能。跨 VM ENOSPC/只读/EIO 的已实现范围见下节；大状态快照压力与物理宿主断电仍待补齐。
 
 ### 使用与结果
 
@@ -93,14 +93,46 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 
 完整 BuckyOS 多 OOD 仍需系统身份/配置供应、托管和消费者接入，`multi-ood` 在统一清单中保持 planned/not_run；独立 daemon 的跨 VM 成功不能代替系统或物理故障域验收。
 
+## 跨 VM：只读、EIO 与扩展 ENOSPC
+
+新增场景仍通过 `tools/run_vm_drills.py --inventory ... --scenario <id>` 执行，全部 manual/ignored。每例使用新的三 voter 集群、临时身份与归属锁，不与网络演练并行。运行前安排维护窗口，记录并临时暂停专用客体的 `apt-daily.timer` / `apt-daily-upgrade.timer`；等待已经运行的升级正常结束，不强杀 apt/dpkg。入口检查两个更新 service 都为 inactive，否则返回未执行；运行结束按原状态恢复 timer。前置只读检查本身不能阻止检查之后新触发的更新，因此需维护窗口配合。场景矩阵：
+
+| 场景 ID | 位置 / 时机 | 必须证明的行为 |
+| --- | --- | --- |
+| `vm-readonly-raft-follower`、`vm-readonly-raft-leader` | 停止原 Follower/Leader 后把 WAL 镜像 remount 为只读，再启动 | 实际 EROFS，启动非零退出、没有 readiness；原多数派继续写；改回 rw 后原身份恢复 |
+| `vm-eio-raft-follower`、`vm-eio-raft-leader` | 正在运行的 Follower/Leader 的 WAL 底层映射切为 dm-error | O_DIRECT 探针取得实际 EIO，daemon 存储错误、Raft Fatal 与非零退出；多数派继续写；修复后完整历史与幂等一致 |
+| `vm-enospc-raft-follower`、`vm-enospc-raft-leader` | 仅 WAL 目录所在镜像写满 | 有界 filler 取得 ENOSPC；WAL 错误传播到 Fatal；原数据恢复 |
+| `vm-enospc-state-follower`、`vm-enospc-state-leader` | 仅状态库根目录所在镜像写满 | 状态应用的真实存储错误、Fatal、多数派与原身份恢复 |
+| `vm-enospc-snapshot-build` | Leader 已发布归档所在目录写满后触发新的快照 | 明确空间错误、原归档内容摘要和 CURRENT_STATE 不变，修复后完整数据可用 |
+| `vm-enospc-snapshot-receive` | Follower 落后到日志已被 purge，快照接收目录写满 | 实际 install-snapshot 路径、空间错误，旧归档/generation 不变，修复后安装更新快照并追平 |
+| `vm-enospc-snapshot-install` | 同上，但写满状态库/generation 目标卷，归档接收卷保持正常 | 安装路径的空间检查拒绝、旧 generation 不切换且 purge 不越过持久状态，修复后真正安装更新快照 |
+
+只读测试刻意在停止 daemon 后 remount。实测 Linux 对仍持有写句柄的 ext4 直接 remount-ro 返回 EBUSY，所以不将这两个场景描述为运行中自发切只读；运行时写失败由独立 EIO 场景覆盖。快照场景的 filler 必须观察到 ENOSPC，服务本身可以在空间预检时报告 `Insufficient snapshot space`，不要求绕过保护再制造写坏。预留成功后被其他进程再次占满的竞争窗口不在这组矩阵中。
+
+`vm_storage_fault.py` 只在本轮目录里创建固定 128 MiB 普通镜像，每个客体一个，使用专属 loop 和带 run/node UUID 的 device-mapper linear 映射。在私有 mount namespace 中格式化新镜像、复制已停止目标目录、同步文件系统并 bind 到原路径；其他目录仍在健康的数据卷。准备三个客体后再选择当前 Leader/Follower，避免为了布置磁盘而把原 Leader 换成 Follower。只有 namespace/设备准备使用 root；daemon 经 nsenter/setpriv 后 UID 必须非零，并与 holder 的 namespace 相同。
+
+镜像挂载与数据目录设备号、ext4、卷 UUID、loop backing file、dm UUID/table、holder PID 启动时钟及 namespace 都参与校验。拒绝已有状态、符号链接/非规范路径、非固定镜像大小和未知映射；内部 holder 不允许重新格式化历史镜像。工具必须预先存在，至少留有 512 MiB 数据卷空间；前置检查在启动集群/注入前执行，缺少条件返回未执行。
+
+每例先在所有节点写入并核对 24 条基线日志。故障后多数派至少再确认 8 条，结果未知的请求用原 request ID/内容重试。最终分页逐项比较所有副本的全部确认 ID/内容、原身份和第一条请求的去重结果。快照安装场景额外停用待测 Follower 的 peer 隧道、写 64 条，并以真实 purge 位置证明必须走快照；恢复后必须观察到新的 snapshot 位置。
+
+EIO 使用 `suspend --noflush --nolockfs` / reload error / resume，仅针对本轮映射；实际 direct-write 探针不写任意裸设备。修复先停 daemon，再切回 linear、卸载、对该映射运行 `e2fsck -p`，只接受退出 0/1，重挂后重新启动原目录。需要进一步人工修复时失败保留现场，不自动更换身份或 bootstrap。只读改回 rw、ENOSPC 删除本轮 filler 后同步，也由夹具显式重启。
+
+holder 由独立 systemd unit 托管，600 秒到期停止本轮 daemon 并尝试卸载和释放映射；这是实验清理上限，不是生产自愈机制。正常结束、失败和外层 finally 都先按归属清理存储，再停止 peer 服务、释放 owner。dm remove/umount/loop detach 失败、holder 归属变化或无法证明清理完成均不能通过；不使用 lazy/force 卸载掩盖占用。进程中途退出但 loop/dm 已建立的情况，通过镜像 backing file 与 dm UUID 重新确认后清理。
+
+成功与失败均保留镜像，原 `data/` 下被覆盖的目录是复制前基线，运行后对应目标数据在 `storage/volume.img` 内；不能把卸载后的基线目录当成已追平副本重新启动。现场包含 `storage-state.json` 的挂载/注入/修复/清理证明、内核日志、daemon 日志和客户端完整历史。需要检查镜像时先确认无 loop/dm/存活 holder；入口不会自动接管旧 run 或重格式化旧镜像。
+
+generation 安装 ENOSPC 演练暴露并回归了安装与日志 purge 的并发顺序缺陷。持久化屏障保证安装失败后仍可从旧状态启动；本地回归同时覆盖等待安装、失败保留日志、重启加载、取消等待方和状态已提交但尚未 purge 的窗口，见 [流式快照与恢复](snapshot-streaming.md)。
+
+这些场景验证独立 daemon，不表示系统 supervisor 已接入。网络故障后的 Raft 收敛可自动发生；释放空间、修复 EIO/只读卷以及必要的重启仍是明确的外部运维动作。
+
 ## 后续阶段与晋级条件（规划）
 
-以下是下一轮工作，不属于当前通过范围。三台 VM 共享底层 PVE/存储，先在现有资源内建立可复跑的功能证据，再扩大状态和故障域。
+以下为后续扩展目标；当前已覆盖的存储位置以以上矩阵为准。三台 VM 共享底层 PVE/存储，先在现有资源内建立可复跑的功能证据，再扩大状态和故障域。
 
 | 顺序 | 配置与资源边界 | 验收与晋级条件 |
 | --- | --- | --- |
-| 1：跨 VM 磁盘错误 | 先 Follower，再 Leader；在数据卷内新建固定大小普通镜像，私有 mount namespace 挂载；128 MiB 起步的 ENOSPC，独立镜像只读 remount，独占 loop 上通过具名 dm-error 注入 EIO。不得改系统盘、整块数据盘或其他 run 的映射 | 实际 errno/内核日志、错误传播、readiness/Fatal、故障多数派行为、已确认数据/幂等保持；先修复介质，再由夹具显式重启；无法可靠复原时保留现场，不自动 bootstrap |
-| 2：更多存储位置 | 按 Raft WAL、状态库、snapshot build/install 分开注入；先单节点单位置，再增加场景，镜像、loop、dm 和命名空间都有归属、容量与超时约束 | 旧 generation/快照仍可读、候选状态不半提交、空间预留释放、进程退出/只读拒绝行为与设计一致；每例通过才进入下一位置 |
+| 1：继续扩展磁盘错误 | 先 Follower，再 Leader；在数据卷内新建固定大小普通镜像，私有 mount namespace 挂载；128 MiB 起步的 ENOSPC，独立镜像只读 remount，独占 loop 上通过具名 dm-error 注入 EIO；现已完成 WAL 只读启动拒绝、运行时 EIO 与矩阵中的 ENOSPC。不得改系统盘、整块数据盘或其他 run 的映射 | 实际 errno/内核日志、错误传播、readiness/Fatal、故障多数派行为、已确认数据/幂等保持；先修复介质，再由夹具显式重启；无法可靠复原时保留现场，不自动 bootstrap |
+| 2：更多存储时机 | WAL、状态库、快照空间检查已有独立场景；继续覆盖预留成功后实际归档写入/解包中途的空间竞争与多位置故障，镜像、loop、dm 和命名空间都有归属、容量与超时约束 | 旧 generation/快照仍可读、候选状态不半提交、空间预留释放、进程退出/只读拒绝行为与设计一致；每例通过才进入下一位置 |
 | 3：跨 VM 大状态 | 2 万→10 万→50 万条，每条 1 KiB，另加 meta/CAS/幂等历史；暂停 Follower，持续写至确实 purge 后再恢复，必要时中断 install。每档先计算 live DB、候选 generation、收发归档、WAL、保留现场和安全余量 | 必须有实际快照 install/purge 证据；分页/分批全内容核对；采集各 VM RSS、磁盘峰值、共享临时预算、积压/追平时间和并行业务成功/失败延迟。预算或内存余量不足就停在当前档，不自动扩盘或以 OOM 作为基线 |
 | 4：稳定性与独立故障域 | 固定种子/配置多轮复跑后再安排数小时长跑；增加独立物理主机、存储或网络故障域后重跑 | 先建立分布，再定吞吐/P99/恢复 SLO；长期无增长泄漏、无确认数据丢失；同 PVE 的三个 VM 不能给这一层盖章 |
 
@@ -122,3 +154,7 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 - `src/kernel/klog_daemon/tools/vm_network_fault.py`
 - `src/kernel/klog_daemon/tools/tests/test_vm_network_fault.py`
 - `src/kernel/klog_daemon/tests/cross_vm/network.rs`
+
+- `src/kernel/klog_daemon/tools/vm_storage_fault.py`
+- `src/kernel/klog_daemon/tools/tests/test_vm_storage_fault.py`
+- `src/kernel/klog_daemon/tests/cross_vm/storage.rs`

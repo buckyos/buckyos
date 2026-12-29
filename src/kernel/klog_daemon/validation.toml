@@ -278,3 +278,124 @@ run_ignored = true
 manual = true
 loopback = true
 assertions = "Raft TCP 转发段单向黑洞、内核延迟/随机丢包、真实计数与反向链路证明、管理通路保留、完整确认日志恢复与 qdisc 清理、独立 watchdog 自动撤销"
+
+[[scenario]]
+id = "vm-readonly-raft-follower"
+case = "storage::readonly_raft_follower"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 readonly_raft_follower、只读启动拒绝/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-readonly-raft-leader"
+case = "storage::readonly_raft_leader"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 readonly_raft_leader、只读启动拒绝/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-eio-raft-follower"
+case = "storage::eio_raft_follower"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 eio_raft_follower、Fatal/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-eio-raft-leader"
+case = "storage::eio_raft_leader"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 eio_raft_leader、Fatal/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-enospc-raft-follower"
+case = "storage::enospc_raft_follower"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 enospc_raft_follower、Fatal/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-enospc-raft-leader"
+case = "storage::enospc_raft_leader"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 enospc_raft_leader、Fatal/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-enospc-state-follower"
+case = "storage::enospc_state_follower"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 enospc_state_follower、Fatal/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-enospc-state-leader"
+case = "storage::enospc_state_leader"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 enospc_state_leader、Fatal/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-enospc-snapshot-build"
+case = "storage::enospc_snapshot_build"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 enospc_snapshot_build、Fatal/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-enospc-snapshot-receive"
+case = "storage::enospc_snapshot_receive"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 enospc_snapshot_receive、Fatal/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-enospc-snapshot-install"
+case = "storage::enospc_snapshot_install"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "专用客体私有挂载与有界镜像、真实 enospc_snapshot_install、Fatal/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"

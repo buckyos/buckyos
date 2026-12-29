@@ -1,6 +1,8 @@
 mod common;
 #[path = "cross_vm/network.rs"]
 mod network;
+#[path = "cross_vm/storage.rs"]
+mod storage;
 
 use common::security::{self, SignedTestRequest};
 use klog::health::{KLogHealthReport, READY_PATH};
@@ -35,8 +37,10 @@ struct Lab {
     local: PathBuf,
     remote: String,
     tunnels: BTreeMap<u16, Child>,
+    controller_ports: BTreeMap<u16, (u16, u16)>,
     owned: Vec<u16>,
     network_faults: bool,
+    storage_case: Option<storage::Case>,
     history: BTreeMap<u64, String>,
     sequence: u64,
     events: Vec<Value>,
@@ -115,38 +119,69 @@ impl Lab {
             .append(true)
             .open(self.local.join(format!("controller-{node}.daemon.log")))
             .map_err(error)?;
-        let child = Command::new("ssh")
-            .arg("-F")
-            .arg(&self.inventory.ssh_config)
-            .args(["-N", "-T", "-o", "ExitOnForwardFailure=yes"])
-            .args([
-                "-L",
-                &format!("127.0.0.1:{}:127.0.0.1:{}", 43000 + node, 43000 + node),
-            ])
-            .args([
-                "-L",
-                &format!("127.0.0.1:{}:127.0.0.1:{}", 44000 + node, 44000 + node),
-            ])
-            .arg(format!("klog-vm-{node}"))
-            .stdout(Stdio::from(log.try_clone().map_err(error)?))
-            .stderr(Stdio::from(log))
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(error)?;
-        self.tunnels.insert(node, child);
-        Ok(())
+        for _ in 0..10 {
+            let ports = common::choose_unique_ports(2)?;
+            if ports.iter().any(|port| (41001..=44003).contains(port)) {
+                continue;
+            }
+            let (admin, rpc) = (ports[0], ports[1]);
+            let mut child = Command::new("ssh")
+                .arg("-F")
+                .arg(&self.inventory.ssh_config)
+                .args(["-N", "-T", "-o", "ExitOnForwardFailure=yes"])
+                .args([
+                    "-L",
+                    &format!("127.0.0.1:{admin}:127.0.0.1:{}", 43000 + node),
+                ])
+                .args(["-L", &format!("127.0.0.1:{rpc}:127.0.0.1:{}", 44000 + node)])
+                .arg(format!("klog-vm-{node}"))
+                .stdout(Stdio::from(log.try_clone().map_err(error)?))
+                .stderr(Stdio::from(log.try_clone().map_err(error)?))
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(error)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if child.try_wait().map_err(error)?.is_some() {
+                    break;
+                }
+                if tokio::net::TcpStream::connect(("127.0.0.1", admin))
+                    .await
+                    .is_ok()
+                    && tokio::net::TcpStream::connect(("127.0.0.1", rpc))
+                        .await
+                        .is_ok()
+                {
+                    security::register_forwarded_port(admin, 43000 + node);
+                    security::register_forwarded_port(rpc, 44000 + node);
+                    self.controller_ports.insert(node, (admin, rpc));
+                    self.tunnels.insert(node, child);
+                    self.events.push(json!({"phase":"controller-tunnel","node":node,"admin_port":admin,"rpc_port":rpc}));
+                    return Ok(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        Err(format!(
+            "controller tunnel for VM {node} failed to listen; see controller log"
+        ))
     }
 
     fn client(&self, node: u16) -> klog::rpc::KLogClient {
-        security::rpc_client(&format!("127.0.0.1:{}", 44000 + node), 9001)
-            .with_timeout(Duration::from_secs(4))
+        security::rpc_client(
+            &format!("127.0.0.1:{}", self.controller_ports[&node].1),
+            9001,
+        )
+        .with_timeout(Duration::from_secs(4))
     }
 
     async fn state(&self, node: u16) -> Result<KLogClusterStateResponse, String> {
         reqwest::Client::new()
             .get(format!(
                 "http://127.0.0.1:{}/klog/admin/cluster-state",
-                43000 + node
+                self.controller_ports[&node].0
             ))
             .timeout(Duration::from_secs(2))
             .send_signed()
@@ -161,7 +196,10 @@ impl Lab {
 
     async fn ready(&self, node: u16) -> Result<bool, String> {
         let health: KLogHealthReport = reqwest::Client::new()
-            .get(format!("http://127.0.0.1:{}{READY_PATH}", 43000 + node))
+            .get(format!(
+                "http://127.0.0.1:{}{READY_PATH}",
+                self.controller_ports[&node].0
+            ))
             .timeout(Duration::from_secs(3))
             .send_signed()
             .await
@@ -201,7 +239,15 @@ impl Lab {
 
     fn request(&self, seq: u64) -> KLogAppendRequest {
         KLogAppendRequest {
-            message: format!("{}:{seq}:{}", self.remote, "v".repeat(128)),
+            message: format!(
+                "{}:{seq}:{}",
+                self.remote,
+                "v".repeat(if self.storage_case.is_some() {
+                    8192
+                } else {
+                    128
+                })
+            ),
             request_id: Some(format!("{}-{seq}", self.remote)),
             timestamp: None,
             node_id: None,
@@ -371,6 +417,9 @@ impl Lab {
             )?;
             let mut parsed: toml::Value =
                 toml::from_str(&fs::read_to_string(&config).map_err(error)?).map_err(error)?;
+            if let Some(case) = self.storage_case {
+                case.configure(&mut parsed);
+            }
             parsed["security"]["private_key_file"] = format!("{}/node.pem", self.remote).into();
             fs::write(&config, toml::to_string(&parsed).map_err(error)?).map_err(error)?;
             self.ssh(
@@ -389,6 +438,20 @@ impl Lab {
                 let evidence = self.netem(n, "preflight", "").await?;
                 self.events
                     .push(json!({"phase":"netem-preflight","node":n,"evidence":evidence}));
+            }
+            if self.storage_case.is_some() {
+                for name in ["vm_network_fault.py", "vm_storage_fault.py"] {
+                    let worker = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("tools")
+                        .join(name);
+                    self.copy(n, &worker, &format!("{}/{name}", self.remote))
+                        .await?;
+                }
+                let proof = self.storage(n, "preflight", "").await.map_err(|e| {
+                    format!("KLOG_TEST_NOT_RUN: isolated storage prerequisites: {e}")
+                })?;
+                self.events
+                    .push(json!({"phase":"storage-preflight","node":n,"proof":proof}));
             }
             self.copy(n, &config, &format!("{}/node.toml", self.remote))
                 .await?;
@@ -582,7 +645,16 @@ impl Lab {
         let first = self
             .history
             .iter()
-            .find(|(_, v)| v.ends_with(&format!(":1:{}", "v".repeat(128))))
+            .find(|(_, v)| {
+                v.ends_with(&format!(
+                    ":1:{}",
+                    "v".repeat(if self.storage_case.is_some() {
+                        8192
+                    } else {
+                        128
+                    })
+                ))
+            })
             .map(|(&id, _)| id)
             .ok_or("first acknowledged request missing")?;
         if self.append(leader, 1).await? != first {
@@ -600,6 +672,23 @@ impl Lab {
                 .map(|n| format!("klog-lab-peer-{n}.service"))
                 .collect::<Vec<_>>()
                 .join(" ");
+            if self.storage_case.is_some() {
+                let script = format!(
+                    "if test -f {0}/vm_storage_fault.py; then sudo -n python3 {0}/vm_storage_fault.py cleanup --run {0} --node {node} --vmid {1} --data-uuid {2}; fi",
+                    self.remote,
+                    self.inventory.nodes[(node - 1) as usize].vmid,
+                    self.inventory.nodes[(node - 1) as usize].data_uuid
+                );
+                match self.ssh(node, &script).await {
+                    Ok(result) => self
+                        .events
+                        .push(json!({"phase":"storage-cleanup","node":node,"result":result})),
+                    Err(e) => {
+                        errors.push(e);
+                        continue;
+                    }
+                }
+            }
             if self.network_faults {
                 let script = format!(
                     "if test -f {0}/vm_network_fault.py; then sudo -n python3 {0}/vm_network_fault.py clear --run {0} --node {node} --vmid {1} --data-uuid {2}; fi",
@@ -640,7 +729,7 @@ impl Lab {
     }
 }
 
-async fn run_case(network_faults: bool) -> Result<(), String> {
+async fn run_case(network_faults: bool, storage_case: Option<storage::Case>) -> Result<(), String> {
     let path = std::env::var_os("KLOG_VM_INVENTORY")
         .ok_or("KLOG_TEST_NOT_RUN: set KLOG_VM_INVENTORY to three prepared dedicated guests")?;
     let inventory: Inventory =
@@ -685,13 +774,17 @@ async fn run_case(network_faults: bool) -> Result<(), String> {
         local,
         remote,
         tunnels: BTreeMap::new(),
+        controller_ports: BTreeMap::new(),
         owned: Vec::new(),
         network_faults,
+        storage_case,
         history: BTreeMap::new(),
         sequence: 0,
         events: Vec::new(),
     };
-    let result = if network_faults {
+    let result = if let Some(case) = storage_case {
+        lab.run_storage(case).await
+    } else if network_faults {
         lab.run_network().await
     } else {
         lab.run().await
@@ -699,7 +792,7 @@ async fn run_case(network_faults: bool) -> Result<(), String> {
     let cleanup = lab.cleanup().await;
     println!(
         "KLOG_VM_RESULT: {}",
-        json!({"status":if result.is_ok() && cleanup.is_ok(){"passed"}else{"failed"},"remote_run":lab.remote,"acknowledged_entries_verified":lab.history.len(),"events":lab.events,"error":result.as_ref().err(),"cleanup_error":cleanup.as_ref().err(),"fault_scope":if network_faults {"kernel netem on loopback Raft TCP forwarding segments"} else {"guest processes, guest reboot and authenticated TCP tunnels"}})
+        json!({"status":if result.is_ok() && cleanup.is_ok(){"passed"}else{"failed"},"remote_run":lab.remote,"acknowledged_entries_verified":lab.history.len(),"events":lab.events,"error":result.as_ref().err(),"cleanup_error":cleanup.as_ref().err(),"fault_scope":if storage_case.is_some() {"owned ext4 image and device-mapper in private guest mount namespace"} else if network_faults {"kernel netem on loopback Raft TCP forwarding segments"} else {"guest processes, guest reboot and authenticated TCP tunnels"}})
     );
     result?;
     cleanup
@@ -708,11 +801,11 @@ async fn run_case(network_faults: bool) -> Result<(), String> {
 #[tokio::test]
 #[ignore = "requires three dedicated prepared VMs and KLOG_VM_INVENTORY"]
 async fn cross_vm_bootstrap_crash_reboot_partition_and_full_history() -> Result<(), String> {
-    run_case(false).await
+    run_case(false, None).await
 }
 
 #[tokio::test]
 #[ignore = "requires three dedicated prepared VMs and KLOG_VM_INVENTORY"]
 async fn cross_vm_asymmetric_netem_and_full_history() -> Result<(), String> {
-    run_case(true).await
+    run_case(true, None).await
 }

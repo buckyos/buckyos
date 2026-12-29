@@ -110,6 +110,17 @@ pub fn credentials(port: u16) -> (KLogSigner, u64) {
         .clone()
 }
 
+#[allow(dead_code)]
+pub fn register_forwarded_port(local: u16, remote: u16) {
+    let credential = credentials(remote);
+    PORTS
+        .get()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .insert(local, credential);
+}
+
 pub fn rpc_client(endpoint: &str, request_node_id: u64) -> klog::rpc::KLogClient {
     let port = reqwest::Url::parse(&format!("http://{endpoint}"))
         .unwrap()

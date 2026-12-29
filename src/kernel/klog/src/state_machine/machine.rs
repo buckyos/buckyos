@@ -14,6 +14,7 @@ pub struct KLogStateMachine {
     snapshot_manager: SnapshotManagerRef,
     snapshot_operation: std::sync::Arc<tokio::sync::Mutex<()>>,
     installation: std::sync::Arc<tokio::sync::RwLock<()>>,
+    durable_state: tokio::sync::watch::Sender<Result<Option<KLogId>, String>>,
 }
 
 fn storage_error(context: &str, error: impl std::fmt::Display) -> StorageError<KNodeId> {
@@ -29,17 +30,48 @@ impl KLogStateMachine {
         state_store: KLogStateStoreManagerRef,
         snapshot_manager: SnapshotManagerRef,
     ) -> StorageResult<Self> {
-        state_store
+        let applied = state_store
             .load_state_machine_meta()
             .await
-            .map_err(|e| storage_error("Load state metadata", e))?;
+            .map_err(|e| storage_error("Load state metadata", e))?
+            .unwrap_or_default()
+            .last_applied_log_id;
         Ok(Self {
             state_store,
             snapshot_manager,
             snapshot_operation: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             installation: std::sync::Arc::new(tokio::sync::RwLock::new(())),
+            durable_state: tokio::sync::watch::channel(Ok(applied)).0,
         })
     }
+    fn record_durable_state(&self, result: Result<Option<KLogId>, String>) {
+        self.durable_state.send_if_modified(|current| {
+            if current.is_err() || (result.is_ok() && result <= *current) {
+                return false;
+            }
+            *current = result;
+            true
+        });
+    }
+
+    pub(crate) async fn wait_durable_state(&self, log_id: KLogId) -> StorageResult<()> {
+        let mut progress = self.durable_state.subscribe();
+        loop {
+            let current = progress.borrow_and_update().clone();
+            match current {
+                Ok(applied) if applied >= Some(log_id) => return Ok(()),
+                Err(error) => {
+                    return Err(storage_error("Refuse log purge after state failure", error));
+                }
+                _ => {}
+            }
+            progress
+                .changed()
+                .await
+                .map_err(|e| storage_error("Wait for durable state", e))?;
+        }
+    }
+
     pub async fn wait_snapshot_idle(&self) {
         let _installation = self.installation.write().await;
         let _operation = self.snapshot_operation.lock().await;
@@ -55,10 +87,17 @@ impl KLogStateMachine {
         let this = self.clone();
         tokio::spawn(async move {
             let _guard = guard;
-            operation(this).await
+            let result = operation(this.clone()).await;
+            if let Err(error) = &result {
+                this.record_durable_state(Err(error.to_string()));
+            }
+            result
         })
         .await
-        .map_err(|e| storage_error("Snapshot task failed", e))?
+        .map_err(|e| {
+            self.record_durable_state(Err(e.to_string()));
+            storage_error("Snapshot task failed", e)
+        })?
     }
 
     async fn build_consistent_snapshot(&self) -> StorageResult<Snapshot<KTypeConfig>> {
@@ -89,6 +128,7 @@ impl KLogStateMachine {
             "Built consistent state snapshot: id={}, last_log_id={:?}",
             meta.snapshot_id, meta.last_log_id
         );
+        self.record_durable_state(Ok(meta.last_log_id));
         Ok(Snapshot {
             meta,
             snapshot: Box::new(file),
@@ -118,11 +158,11 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
         let mut replies = Vec::new();
         for entry in entries {
             let log_id = entry.log_id;
-            let response = self
-                .state_store
-                .apply_entry(entry)
-                .await
-                .map_err(|e| storage_error(&format!("Apply log {log_id}"), e))?;
+            let response = self.state_store.apply_entry(entry).await.map_err(|e| {
+                self.record_durable_state(Err(e.to_string()));
+                storage_error(&format!("Apply log {log_id}"), e)
+            })?;
+            self.record_durable_state(Ok(Some(log_id)));
             replies.push(response);
         }
         Ok(replies)
@@ -178,6 +218,7 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
             this.snapshot_manager
                 .clean_old_snapshots(&meta.snapshot_id)
                 .await?;
+            this.record_durable_state(Ok(meta.last_log_id));
             info!("Installed state snapshot: id={}", meta.snapshot_id);
             Ok(())
         })

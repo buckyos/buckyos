@@ -1,8 +1,10 @@
 use super::common::{sample_membership, unique_test_path};
+use crate::logs::RocksDbLogStorage;
 use crate::state_machine::{KLogStateMachine, SnapshotManager};
 use crate::state_store::*;
 use crate::{KLogEntry, KLogMetaEntry, KLogRequest, KLogResponse, KResult, KTypeConfig};
-use openraft::storage::RaftStateMachine;
+use openraft::RaftLogReader;
+use openraft::storage::{RaftLogStorage, RaftStateMachine};
 use openraft::{CommittedLeaderId, Entry, EntryPayload, LogId, RaftSnapshotBuilder};
 use std::path::Path;
 use std::sync::Arc;
@@ -478,6 +480,20 @@ async fn failed_snapshot_install_keeps_old_data_and_current_snapshot() -> anyhow
         let (mut target, manager) = machine(Box::new(store.clone()), &root.join("target")).await?;
         target.apply([put(1, "target", None)]).await?;
         target.build_snapshot().await?;
+        let mut logs = RocksDbLogStorage::open(root.join("raft"))
+            .map_err(anyhow::Error::msg)?
+            .with_state_machine(target.clone());
+        logs.append_entries_for_test([put(1, "target", None), put(2, "pending", Some(1))])
+            .await?;
+        logs.purge(entry(1, EntryPayload::Blank).log_id).await?;
+        let mut purger = logs.clone();
+        let mut pending =
+            tokio::spawn(async move { purger.purge(entry(2, EntryPayload::Blank).log_id).await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), &mut pending)
+                .await
+                .is_err()
+        );
         store.fail_next_state_write();
         assert!(
             target
@@ -488,6 +504,20 @@ async fn failed_snapshot_install_keeps_old_data_and_current_snapshot() -> anyhow
                 .await
                 .is_err()
         );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), pending)
+                .await??
+                .is_err()
+        );
+        assert_eq!(
+            logs.get_log_state()
+                .await?
+                .last_purged_log_id
+                .unwrap()
+                .index,
+            1
+        );
+        assert_eq!(logs.try_get_log_entries(2..3).await?.len(), 1);
         assert_eq!(target.applied_state().await?.0.unwrap().index, 1);
         assert_eq!(
             manager.get_meta_entry("key").await?.unwrap().value,
@@ -526,9 +556,42 @@ async fn failed_snapshot_install_keeps_old_data_and_current_snapshot() -> anyhow
             manager.get_meta_entry("key").await?.unwrap().value,
             "target"
         );
+        let mut logs = RocksDbLogStorage::open(root.join("raft"))
+            .map_err(anyhow::Error::msg)?
+            .with_state_machine(target.clone());
+        let initial = openraft::storage::StorageHelper::new(&mut logs, &mut target)
+            .get_initial_state()
+            .await?;
+        assert_eq!(initial.snapshot_meta.last_log_id.unwrap().index, 1);
+        assert_eq!(
+            logs.get_log_state()
+                .await?
+                .last_purged_log_id
+                .unwrap()
+                .index,
+            1
+        );
+        let mut purger = logs.clone();
+        let mut pending =
+            tokio::spawn(async move { purger.purge(entry(2, EntryPayload::Blank).log_id).await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), &mut pending)
+                .await
+                .is_err()
+        );
         target
             .install_snapshot(&snapshot.meta, snapshot.snapshot)
             .await?;
+        tokio::time::timeout(Duration::from_secs(2), pending).await???;
+        assert_eq!(
+            logs.get_log_state()
+                .await?
+                .last_purged_log_id
+                .unwrap()
+                .index,
+            2
+        );
+        assert!(logs.try_get_log_entries(0..10).await?.is_empty());
         assert_eq!(target.applied_state().await?.0.unwrap().index, 2);
         assert_eq!(manager.get_meta_entry("key").await?.unwrap().revision, 2);
     }
@@ -870,6 +933,12 @@ async fn blocking_io_cancelled_install_cannot_overwrite_a_later_apply() -> anyho
         &root.join("target"),
     )
     .await?;
+    let mut logs = RocksDbLogStorage::open(root.join("raft"))
+        .map_err(anyhow::Error::msg)?
+        .with_state_machine(target.clone());
+    let mut purger = logs.clone();
+    let mut purge =
+        tokio::spawn(async move { purger.purge(entry(1, EntryPayload::Blank).log_id).await });
     let mut installer = target.clone();
     let install = tokio::spawn(async move {
         installer
@@ -883,7 +952,21 @@ async fn blocking_io_cancelled_install_cannot_overwrite_a_later_apply() -> anyho
     let premature = tokio::time::timeout(Duration::from_millis(30), &mut apply)
         .await
         .is_ok();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), &mut purge)
+            .await
+            .is_err()
+    );
     resume.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), purge).await???;
+    assert_eq!(
+        logs.get_log_state()
+            .await?
+            .last_purged_log_id
+            .unwrap()
+            .index,
+        1
+    );
     if !premature {
         let response = tokio::time::timeout(Duration::from_secs(2), apply).await???;
         assert!(matches!(
@@ -903,6 +986,46 @@ async fn blocking_io_cancelled_install_cannot_overwrite_a_later_apply() -> anyho
             .index,
         2
     );
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_purges_only_after_loading_durable_installed_state() -> anyhow::Result<()> {
+    let root = unique_test_path("restart_installed_purge");
+    let path = root.join("db");
+    {
+        let (mut target, _) = machine(
+            Box::new(rocks(&path, RocksDbSnapshotMode::Enumerate)?),
+            &root,
+        )
+        .await?;
+        target.apply([put(1, "installed", None)]).await?;
+    }
+    {
+        let (mut target, _) = machine(
+            Box::new(rocks(&path, RocksDbSnapshotMode::Enumerate)?),
+            &root,
+        )
+        .await?;
+        let mut logs = RocksDbLogStorage::open(root.join("raft"))
+            .map_err(anyhow::Error::msg)?
+            .with_state_machine(target.clone());
+        let initial = tokio::time::timeout(
+            Duration::from_secs(5),
+            openraft::storage::StorageHelper::new(&mut logs, &mut target).get_initial_state(),
+        )
+        .await??;
+        assert_eq!(initial.snapshot_meta.last_log_id.unwrap().index, 1);
+        assert_eq!(
+            logs.get_log_state()
+                .await?
+                .last_purged_log_id
+                .unwrap()
+                .index,
+            1
+        );
+    }
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

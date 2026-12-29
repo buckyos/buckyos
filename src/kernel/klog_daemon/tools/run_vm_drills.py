@@ -7,7 +7,7 @@ import sys
 import uuid
 
 from prepare_vm_drills import execute, inspect, validate_guest, validate_inventory
-from run_validation import REPO, MODULE, execute as tracked_execute, write_json
+from run_validation import REPO, MODULE, execute as tracked_execute, write_json, load_catalog
 
 
 CLEANUP = '''import json,subprocess,sys
@@ -21,6 +21,11 @@ if not owner.exists():
  print(json.dumps({"vmid":node["vmid"],"status":"already_released"}))
  raise SystemExit(0)
 assert owner.read_text().strip()==remote, "refusing to clean another run"
+storage=Path(remote)/"vm_storage_fault.py"
+if (Path(remote)/"storage-state.json").exists() and not storage.is_file():
+ raise RuntimeError("storage state exists without its cleanup worker")
+if storage.is_file():
+ subprocess.run(["sudo","-n","python3",str(storage),"cleanup","--run",remote,"--node",str(node["node_id"]),"--vmid",str(node["vmid"]),"--data-uuid",node["data_uuid"]],check=True,stdout=subprocess.PIPE)
 network=Path(remote)/"vm_network_fault.py"
 if (Path(remote)/"netem-state.json").exists() and not network.is_file():
  raise RuntimeError("fault state exists without its cleanup worker")
@@ -88,7 +93,7 @@ def run(inventory_path, output, scenario="cross-vm-recovery"):
 def main():
     parser = argparse.ArgumentParser(description="Run bounded cross-VM klog faults with owned guest cleanup and retained evidence")
     parser.add_argument("--inventory", type=Path, required=True)
-    parser.add_argument("--scenario", choices=["cross-vm-recovery", "cross-vm-network"], default="cross-vm-recovery")
+    parser.add_argument("--scenario", choices=[s["id"] for s in load_catalog(MODULE / "validation.toml") if s["suite"] == "vm"], default="cross-vm-recovery")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     os.umask(0o077)

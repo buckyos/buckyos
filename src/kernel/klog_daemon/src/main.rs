@@ -198,6 +198,8 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         .await
         .map_err(|e| format!("Failed to initialize state machine: {}", e))?;
 
+    let log_storage = log_storage.with_state_machine(state_machine.clone());
+
     let raft_config = cfg
         .raft
         .to_openraft_config(cfg.cluster_name.clone())

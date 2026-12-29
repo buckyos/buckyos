@@ -22,7 +22,7 @@ def inspect(config, node):
 from pathlib import Path
 marker=json.loads(Path("/etc/klog-lab.json").read_text())
 volume=json.loads(subprocess.check_output(["findmnt","-J","-T","/var/lib/klog-lab","-o","TARGET,UUID,FSTYPE"],text=True))["filesystems"][0]
-print(json.dumps({"marker":marker,"volume":volume,"hostname":socket.gethostname(),"uid":os.geteuid(),"time":time.time(),"boot_id":Path("/proc/sys/kernel/random/boot_id").read_text().strip(),"active_run":Path("/var/lib/klog-lab/active-run").exists(),"ntp":subprocess.check_output(["timedatectl","show","-p","NTPSynchronized","--value"],text=True).strip()}))
+print(json.dumps({"marker":marker,"volume":volume,"hostname":socket.gethostname(),"uid":os.geteuid(),"time":time.time(),"boot_id":Path("/proc/sys/kernel/random/boot_id").read_text().strip(),"active_run":Path("/var/lib/klog-lab/active-run").exists(),"package_updates":[subprocess.check_output(["systemctl","show",unit,"-p","ActiveState","--value"],text=True).strip() for unit in ["apt-daily.service","apt-daily-upgrade.service"]],"ntp":subprocess.check_output(["timedatectl","show","-p","NTPSynchronized","--value"],text=True).strip()}))
 '''
     before = time.time()
     evidence = json.loads(execute(["ssh", "-F", str(config), f"klog-vm-{node['node_id']}", "python3 -c " + shlex.quote(script)]))
@@ -39,6 +39,8 @@ def validate_guest(node, evidence):
         raise ValueError("lab data volume is missing or differs from the allocated disk")
     if evidence["marker"]["data_uuid"] != node["data_uuid"] or evidence["uid"] == 0:
         raise ValueError("unexpected guest data identity or privileged test user")
+    if evidence["package_updates"] != ["inactive", "inactive"]:
+        raise ValueError("guest package update is active or failed; wait for a clean maintenance window")
     if evidence["active_run"]:
         raise ValueError("another lab run still owns this guest")
     if abs(evidence["clock_offset_seconds"]) + evidence["clock_uncertainty_seconds"] > 2:

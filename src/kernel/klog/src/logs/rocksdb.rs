@@ -26,6 +26,7 @@ pub struct RocksDbLogStorage {
     sync_write: bool,
     writes: Arc<tokio::sync::Semaphore>,
     reads: Arc<tokio::sync::Semaphore>,
+    state_machine: Option<crate::state_machine::KLogStateMachine>,
 }
 
 impl RocksDbLogStorage {
@@ -72,7 +73,16 @@ impl RocksDbLogStorage {
             sync_write,
             writes: Arc::new(tokio::sync::Semaphore::new(1)),
             reads: Arc::new(tokio::sync::Semaphore::new(4)),
+            state_machine: None,
         })
+    }
+
+    pub fn with_state_machine(
+        mut self,
+        state_machine: crate::state_machine::KLogStateMachine,
+    ) -> Self {
+        self.state_machine = Some(state_machine);
+        self
     }
 
     pub async fn wait_io_idle(&self) -> StorageResult<()> {
@@ -507,6 +517,9 @@ impl RaftLogStorage<KTypeConfig> for RocksDbLogStorage {
     }
 
     async fn purge(&mut self, log_id: LogId<KNodeId>) -> StorageResult<()> {
+        if let Some(state_machine) = &self.state_machine {
+            state_machine.wait_durable_state(log_id).await?;
+        }
         self.run_io(false, move |this| {
             info!("rocksdb::purge raft logs up to index {}", log_id.index);
             let logs_cf = this
