@@ -96,7 +96,15 @@ def rust_verdict(result, text):
     if result["termination"]:
         return "failed", result["termination"]
     if NOT_RUN in text:
-        return "not_run", next(line for line in text.splitlines() if NOT_RUN in line)[:1000]
+        reason = next(line for line in text.splitlines() if NOT_RUN in line)
+        if "KLOG_VM_RESULT:" in reason:
+            try:
+                detail = json.loads(reason.split("KLOG_VM_RESULT:", 1)[1])
+                if isinstance(detail.get("error"), str) and NOT_RUN in detail["error"]:
+                    reason = detail["error"]
+            except (ValueError, AttributeError):
+                pass
+        return "not_run", reason[:1000]
     summaries = re.findall(r"test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored;", text)
     if not summaries:
         return "failed", "test harness result missing"

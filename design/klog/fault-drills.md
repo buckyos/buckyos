@@ -80,10 +80,13 @@ worker 先校验专用客体身份、run 归属和唯一默认 noqueue，再在�
 已有三个专用客体和经可信 PVE 通道核对的 SSH 主机密钥后，准备私有 inventory：`ssh_config` 指向管理 SSH 配置；`nodes` 按 node_id 1/2/3 排序，每项包含 vmid、host（IP）和 data_uuid。inventory 同目录还需有经可信通道核对的 `known_hosts`，同时覆盖管理端口 22 和实验端口 2222。每个客体需有匹配的 `/etc/klog-lab.json` 和挂载到 `/var/lib/klog-lab` 的独立 ext4 卷。入口不创建 VM、不格式化磁盘，也不自动接受未知 SSH 主机密钥。
 
 ```bash
+CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 cargo test --offline --manifest-path src/Cargo.toml -p klog -p klog_daemon --no-run
 uv run --no-project --offline python src/kernel/klog_daemon/tools/prepare_vm_drills.py --inventory src/target/klog-lab/lab-104-106/inventory.json --daemon-bin src/target/debug/klog_daemon
 CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.py --inventory src/target/klog-lab/lab-104-106/inventory.json
 CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.py --inventory src/target/klog-lab/lab-104-106/inventory.json --scenario cross-vm-network
 ```
+
+服务或构建环境变化后，先以与验证入口相同的 package 选择构建，再重新 prepare；本机编译不会自动部署到 VM。测试会记录每个已检查节点的本机/部署 SHA-256 并拒绝不一致的构建，外层 `validation_issues` 和终端显示具体原因。`--preflight-only` 只检查客体及资源前提，不包含二进制版本校验。
 
 准备入口为专用客体配置有限转发的 sshd、每个方向独立的 SSH service 及二进制，安装步骤通过客体 sudo；daemon、隧道客户端与负载以普通用户运行，专用 sshd 由系统托管。运行入口复用 `run_validation.py` 的构建/发现/结果判定，单例最多 900 秒、构建 120 秒、外层总上限 1050 秒。`cross-vm-recovery` 与 `cross-vm-network` 标记 manual/ignored，常规 `all` 不运行；没有 `KLOG_VM_INVENTORY` 时显式选择会返回 not_run。正式留证使用外层入口，以获得远端清理兜底。
 

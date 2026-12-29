@@ -385,9 +385,14 @@ impl Lab {
             let deployed = self
                 .ssh(n, "sha256sum /home/bucky/klog-lab/klog_daemon")
                 .await?;
-            if deployed.split_whitespace().next() != Some(digest.as_str()) {
+            let actual = deployed.split_whitespace().next().unwrap_or("<missing>");
+            self.events.push(json!({
+                "phase":"binary-verification-node", "node":n,
+                "expected_sha256":digest, "actual_sha256":actual
+            }));
+            if actual != digest {
                 return Err(format!(
-                    "KLOG_TEST_NOT_RUN: VM {n} binary differs from the current build; rerun prepare_vm_drills.py"
+                    "KLOG_TEST_NOT_RUN: VM {n} binary differs from the current build (expected {digest}, actual {actual}); rebuild and rerun prepare_vm_drills.py before the workload"
                 ));
             }
             let marker: Value = serde_json::from_str(&self.ssh(n, "cat /etc/klog-lab.json").await?)

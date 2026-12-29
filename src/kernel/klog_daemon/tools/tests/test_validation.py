@@ -30,6 +30,16 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(validation.rust_verdict(self.result(-9, "timeout"), "")[0], "failed")
         self.assertEqual(validation.rust_verdict(self.result(101), "test result: FAILED. 0 passed; 1 failed; 0 ignored;")[0], "failed")
 
+    def test_vm_not_run_preserves_actionable_error_before_truncating_events(self):
+        reason = "KLOG_TEST_NOT_RUN: VM 1 binary differs (expected new, actual old); rerun prepare_vm_drills.py"
+        text = "test soak ... KLOG_VM_RESULT: " + json.dumps({"events":["x"*4000],"error":reason})
+        self.assertEqual(validation.rust_verdict(self.result(101), text), ("not_run", reason))
+        malformed = "KLOG_VM_RESULT: " + reason + "x"*4000
+        status, detail = validation.rust_verdict(self.result(101), malformed)
+        self.assertEqual(status, "not_run")
+        self.assertIn("binary differs", detail)
+        self.assertLessEqual(len(detail), 1000)
+
     def test_python_empty_or_skipped_suite_is_not_success(self):
         self.assertEqual(validation.python_verdict(self.result(), "Ran 0 tests in 0.0s\nOK\n")[0], "not_run")
         self.assertEqual(validation.python_verdict(self.result(), "Ran 2 tests in 0.0s\nOK (skipped=1)\n")[0], "not_run")

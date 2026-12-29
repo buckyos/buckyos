@@ -140,9 +140,10 @@ def run(inventory_path, output, scenario="cross-vm-recovery", *, duration_second
         write_json(output / "result.json", result)
         return 2
     if preflight_only:
-        result.update(status="preflight_passed", environment="environment.json")
+        result.update(status="preflight_passed", environment="environment.json",
+                      binary_verification="not_checked; checked against the current build at test startup")
         write_json(output / "result.json", result)
-        print(f"Preflight only: passed; validation not executed; {output / 'result.json'}", flush=True)
+        print(f"Preflight only: passed; binary consistency not checked; validation not executed; {output / 'result.json'}", flush=True)
         return 0
     inherited = {k:v for k,v in os.environ.items() if not k.startswith('KLOG_VM_SOAK_')}
     env = dict(inherited, **plan['environment'], KLOG_VM_INVENTORY=str(inventory_path.resolve()), KLOG_VM_RUN_ID=run_id)
@@ -164,6 +165,13 @@ def run(inventory_path, output, scenario="cross-vm-recovery", *, duration_second
         executed = tracked_execute(command, REPO, env, output / "runner.log", plan["outer_timeout_seconds"], graceful=True)
         result["execution"] = executed
         report = json.loads((output / "validation/result.json").read_text())
+        result["validation_issues"] = [
+            {"name": item.get("name", item.get("scenario", "validation")),
+             "status": item["status"],
+             "reason": str(item.get("reason") or item.get("termination") or "inspect validation/build.log")[:1000]}
+            for item in [*report.get("phases", []), *report.get("cases", [])]
+            if item.get("status") in {"failed", "not_run"}
+        ]
         if executed["exit_code"] == 0 and not executed["termination"] and report["counts"] == {"passed": 1, "failed": 0, "not_run": 0} and report["status"] == "passed":
             result["status"] = "passed"
         elif executed["exit_code"] == 2 and report["status"] == "not_run":
@@ -192,6 +200,8 @@ def run(inventory_path, output, scenario="cross-vm-recovery", *, duration_second
         except Exception as error:
             result.update(status="failed", measurement_error=str(error))
         write_json(output / "result.json", result)
+    for issue in result.get("validation_issues", []):
+        print(f"{issue['status']}: {issue['name']}: {issue['reason']}", flush=True)
     print(f"Result: {result['status']}; {output / 'result.json'}", flush=True)
     return {"passed": 0, "failed": 1, "not_run": 2}[result["status"]]
 

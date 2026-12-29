@@ -1,4 +1,6 @@
 import copy
+import contextlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -69,6 +71,27 @@ class VmDrillTests(unittest.TestCase):
             self.assertEqual(len(report["cleanup"]), 3)
             self.assertIn("offline", report["cleanup"][0]["error"])
 
+    def test_nested_not_run_reason_reaches_outer_report_and_console(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "inventory.json"
+            path.write_text(json.dumps(self.inventory()))
+            output = root / "output"
+            reason = "KLOG_TEST_NOT_RUN: VM 1 binary differs; rerun prepare_vm_drills.py"
+            def execute(*args, **kwargs):
+                nested = output / "validation"
+                nested.mkdir()
+                (nested / "result.json").write_text(json.dumps({"status":"not_run", "counts":{"passed":0,"failed":0,"not_run":1},
+                    "phases":[{"name":"build","status":"passed"}],"cases":[{"name":"soak","status":"not_run","reason":reason}]}))
+                return {"exit_code":2,"termination":None}
+            console = io.StringIO()
+            with patch.object(runner, "inspect", side_effect=lambda _, n: self.evidence(n)), patch.object(runner, "tracked_execute", side_effect=execute), patch.object(runner, "execute", return_value='{"status":"already_released"}'), contextlib.redirect_stdout(console):
+                self.assertEqual(runner.run(path, output), 2)
+            report = json.loads((output / "result.json").read_text())
+            self.assertEqual(report["validation_issues"], [{"name":"soak","status":"not_run","reason":reason}])
+            self.assertEqual(report["status"], "not_run")
+            self.assertIn(reason, console.getvalue())
+
     def test_long_task_bounds_reject_overflow_and_wrong_scenario_options(self):
         plan=runner.execution_plan('vm-soak',86400,4,500000)
         self.assertEqual(plan['case_timeout_seconds'],95400)
@@ -86,6 +109,7 @@ class VmDrillTests(unittest.TestCase):
                 execution.assert_not_called();remote.assert_not_called();timers.assert_not_called()
             result=json.loads((root/'out/result.json').read_text())
             self.assertEqual(result['status'],'preflight_passed');self.assertFalse(result['validation_executed'])
+            self.assertIn('not_checked', result['binary_verification'])
 
     def test_failed_long_task_restores_original_timer_states(self):
         with tempfile.TemporaryDirectory() as tmp:

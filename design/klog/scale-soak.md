@@ -23,7 +23,7 @@
 
 单份 2 GiB 和临时 8 GiB 复用产品已有默认限额，只写入测试配置，不修改生产默认值。16 GiB 准入为四项磁盘余量之和；不是预分配，也不是操作系统磁盘配额。既有本地 50 万条流式状态库测量的 VmHWM 约 118 MiB，不能直接当作真实 daemon 的内存需求，因为后者还有 Raft、HTTP、去重及多个 RocksDB 生命周期。现有 VM 可以进入带停止条件的首次受控试跑；若实测触发内存阈值，应保留现场，按证据将专用 VM 调到 4 GiB 后另起一轮，不通过降低阈值继续运行。
 
-测试开始前还验证客体身份、独立卷 UUID、时钟、普通用户、没有其他 run owner 和没有进行中的包更新。`--preflight-only` 只读检查，结果为 `preflight_passed`、`validation_executed=false`，不会启停 daemon、暂停 APT 或清理任何 run；它不代表负载测试通过。
+测试开始前还验证客体身份、独立卷 UUID、时钟、普通用户、没有其他 run owner 和没有进行中的包更新。`--preflight-only` 只读检查，结果为 `preflight_passed`、`validation_executed=false`，不会启停 daemon、暂停 APT 或清理任何 run；它不代表负载测试通过，也不检查部署二进制是否与当前源码构建一致；该检查在实际测试启动时执行，预检报告会标记 `binary_verification=not_checked`。
 
 快照策略仍每 5000 条触发、保留 1 条日志。50 万档/长跑的安装 RPC 超时为 300 秒，追赶观察最多 600 秒，最终应用排空最多 600 秒；业务请求仍使用原有 30 秒结果确认上限，不因长跑放宽单请求语义。造数上限 7200 秒，恢复并发日志最多 131072 条；单场景总上限 9000 秒，长跑场景另加指定持续时长。采样器使用相同上限，最外层 runner 再留 150 秒收尾。
 
@@ -34,6 +34,13 @@
 ```bash
 export CXXFLAGS='-include cstdint'
 export CARGO_BUILD_JOBS=6
+
+cargo test --offline --manifest-path src/Cargo.toml \
+  -p klog -p klog_daemon --no-run
+
+uv run --no-project --offline python src/kernel/klog_daemon/tools/prepare_vm_drills.py \
+  --inventory src/target/klog-lab/lab-104-106/inventory.json \
+  --daemon-bin src/target/debug/klog_daemon
 
 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.py \
   --inventory src/target/klog-lab/lab-104-106/inventory.json \
@@ -48,6 +55,10 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.
   --scenario vm-soak --seed-entries 500000 \
   --duration-seconds 3600 --rate-per-second 10 --pause-updates
 ```
+
+修改服务代码或改变构建环境后，先执行上面的同范围构建与 prepare，再开始负载；`cargo test --no-run` 只构建，不运行测试。prepare 会同步去除调试符号后的二进制、回读校验三个 VM 的摘要，要求实验环境无人占用，不删除历史 run 数据。`run_vm_drills.py` 会重新构建并要求本机与 VM 二进制完全一致，不能只重新运行长跑来替代同步。若两步之间又有服务代码或依赖/构建参数变更，需要重新 prepare。
+
+出现 `not_run` 时先看外层 `result.json` 的 `validation_issues`（旧报告看 `validation/result.json` 的 `cases[].reason`）和终端具体原因。`VM N binary differs from the current build` 表示还未开始负载；错误会记录 expected/actual 摘要，应重新构建并 prepare，不绕过版本检查。`validation_executed=true` 仅表示调用了子验证入口，不表示造数或长跑已经开始。
 
 可在本机已有的 tmux 会话中执行。每次只运行一个占用这三台 VM 的场景；不要与已有网络/磁盘故障脚本并发。Ctrl-C 或向 runner PID 发送 SIGTERM 会停止子进程并执行归属清理、恢复 APT 定时器；SIGKILL、控制机掉电或失联无法保证 finally 完成，此时保留现场和 owner，先诊断再恢复，不手工删除 owner 强行开始下一轮。
 
