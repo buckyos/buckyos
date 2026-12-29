@@ -83,8 +83,14 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--platform", required=True)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--vc-redist-min-version", help="File version of the MSVC redistributable for the Windows target")
     args = parser.parse_args()
     descriptor = create(yaml.safe_load(args.project.read_text()), args.component, args.version, args.platform, args.root)
+    if args.platform.endswith("-windows"):
+        if (not re.fullmatch(r"14(?:\.[0-9]{1,5}){3}", args.vc_redist_min_version or "")
+                or max(map(int, args.vc_redist_min_version.split("."))) > 65535):
+            parser.error("Windows builds require --vc-redist-min-version in the form 14.x.x.x")
+        descriptor["vc_redist_min_version"] = args.vc_redist_min_version
     if args.component == "buckyos":
         record_updater_release(args.root, args.version, args.platform)
     destination = args.root / (".install-" + args.component + ".json")

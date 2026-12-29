@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec=importlib.util.spec_from_file_location('descriptor',Path(__file__).with_name('write-install-descriptor.py'))
 module=importlib.util.module_from_spec(spec)
@@ -12,6 +13,26 @@ spec.loader.exec_module(module)
 
 
 class DescriptorTests(unittest.TestCase):
+    def test_windows_requires_toolset_redistributable_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / 'project.yaml'
+            project.write_text('apps: {buckyos: {modules: {}}}')
+            command = [sys.executable, str(Path(__file__).with_name('write-install-descriptor.py')),
+                       '--root', tmp, '--project', str(project), '--component', 'buckyos',
+                       '--version', '0.7.1+build261229']
+            for args in ([], ['--vc-redist-min-version', '14.52'],
+                         ['--vc-redist-min-version', '14.52.65536.0'], ['--vc-redist-min-version', 'v14.52.37025.0']):
+                result = subprocess.run(command + ['--platform', 'amd64-windows'] + args, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('--vc-redist-min-version', result.stderr)
+            for platform in ('amd64-windows', 'arm64-windows'):
+                argv = command[1:] + ['--platform', platform, '--vc-redist-min-version', '14.52.37025.0']
+                with patch.object(sys, 'argv', argv), patch.object(module, 'record_updater_release'):
+                    module.main()
+                descriptor = json.loads((root / '.install-buckyos.json').read_text())
+                self.assertEqual(descriptor['vc_redist_min_version'], '14.52.37025.0')
+
     def test_records_release_identity_without_moving_existing_payload(self):
         for component in ('buckyos','cyfs-gateway'):
             with self.subTest(component=component),tempfile.TemporaryDirectory() as tmp:
@@ -40,6 +61,7 @@ class DescriptorTests(unittest.TestCase):
                 self.assertEqual(descriptor['component'],component)
                 self.assertEqual(descriptor['modules'],{'service':'bin/service/'})
                 self.assertEqual(descriptor['platform'],'arm64-linux')
+                self.assertNotIn('vc_redist_min_version', descriptor)
                 generated = {'.install-'+component+'.json'}
                 if component == 'buckyos':
                     generated.add('bin/node-updater/release.json')

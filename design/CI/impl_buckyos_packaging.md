@@ -549,7 +549,7 @@ docker ps -aq --filter "label=buckyos.app_instance_id"
 
 ### 9.1 Windows
 
-Windows 依赖检测固定在 NSIS 脚本中。
+在线 PowerShell 安装器与离线 NSIS 安装器共用 VC++ 运行库检查逻辑。
 
 Docker CLI 检测：
 
@@ -567,18 +567,21 @@ docker version
 
 Docker CLI 存在但该命令返回非 0，表示 Docker Engine 未启动或当前用户无法访问。
 
-VC++ runtime 检测：
+Windows CI 在每个组件的 `.install-*.json` 中记录 `vc_redist_min_version`，取自构建工具配套的目标架构 VC++ v14 可再发行程序包的四段文件版本。如果工具集只提供 DLL，读取其目标架构下的 `vcruntime140.dll` 文件版本。安装器对所选组件按数字取最大值。对没有这个字段的历史构建，BuckyOS 使用 `14.52.37025.0` 作为兼容基线。
+
+以 x64 为例，检查以下注册表项，优先查询 64 位视图，必要时再查 32 位视图。ARM64 组件使用对应的 `arm64` 项。
 
 ```text
-HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64\Installed
-HKLM\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\x64\Installed
+HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64
 ```
 
-值为 `1` 表示已安装 Visual C++ 2015-2022 x64 runtime。若未安装且 `src/publish/win_pkg/vcredist_x64.exe` 存在，安装器 MUST 离线执行：
+`Installed` 为 1 时，读取 `Version` 或 `Major`、`Minor`、`Bld`、`Rbld` 并按四段数字与最低要求比较。检查系统目录中的 `vcruntime140.dll`、`vcruntime140_1.dll` 和 `msvcp140.dll`。缺失或过旧时，在线安装器下载并验证微软签名，离线 x64 安装器使用随包提供的 `src/publish/win_pkg/vcredist_x64.exe`。
 
 ```cmd
-vcredist_x64.exe /quiet /norestart
+vcredist_x64.exe /install /quiet /norestart
 ```
+
+同版本缺 DLL 时执行 `/repair`，禁止降级已安装的新版运行库。安装或修复后重新检查版本和 DLL，即使收到重启返回码也须复检。仍未就绪时停止安装并提示下一步。在线安装服务前还会运行新包的 `node_daemon.exe --version` 验证可启动性。
 
 必须检查的端口：
 
@@ -595,8 +598,8 @@ vcredist_x64.exe /quiet /norestart
 - Docker 缺失：提示用户缺少 Docker Desktop，提供 Open、Retry、Cancel。
 - Open 打开 `https://docs.docker.com/desktop/setup/install/windows-install/`。
 - Docker Engine 未启动：提示用户 Docker Desktop 未启动或 Docker Engine 不可用，提供 Retry、Cancel。
-- VC++ runtime 缺失且不能离线安装：提示用户缺少 Visual C++ 2015-2022 x64 runtime，提供 Open、Retry、Cancel。
-- Open 打开 `https://aka.ms/vs/17/release/vc_redist.x64.exe`。
+- 未附带运行库时提示用户安装或修复 Microsoft Visual C++ v14 x64，提供 Open、Retry、Cancel。
+- Open 打开 `https://aka.ms/vc14/vc_redist.x64.exe`。
 - 端口占用：提示端口号，提供 Retry、Cancel。
 
 静默安装：
