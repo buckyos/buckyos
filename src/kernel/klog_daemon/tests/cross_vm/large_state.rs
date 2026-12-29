@@ -187,29 +187,52 @@ fn retry_meta_error(error: &KLogClientError) -> bool {
         )
 }
 
-async fn retry_meta<
+async fn retry_meta_conflict<
     T: std::fmt::Debug,
     F: std::future::Future<Output = Result<T, KLogClientError>>,
+    R: std::future::Future<Output = Result<KLogMetaQueryResponse, KLogClientError>>,
 >(
     file: &Journal,
     phase: &str,
+    expected: MetaTransition<'_>,
+    retried: &AtomicU64,
     mut call: impl FnMut() -> F,
-) -> Result<Result<T, KLogClientError>, String> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    for attempt in 0..128 {
-        let response = timeout(deadline.saturating_duration_since(Instant::now()), call())
-            .await
-            .map_err(|_| "meta retry deadline expired with an unconfirmed outcome".to_string())?;
-        journal(
-            file,
-            json!({"event":"meta-attempt","phase":phase,"attempt":attempt,"response":format!("{response:?}")}),
-        )?;
-        if attempt == 127 || !response.as_ref().is_err_and(retry_meta_error) {
-            return Ok(response);
+    mut read: impl FnMut() -> R,
+) -> Result<(), String> {
+    timeout(Duration::from_secs(30), async {
+        let mut uncertain = false;
+        for attempt in 0..128 {
+            let response = call().await;
+            journal(file, json!({"event":"meta-conflict-attempt","phase":phase,"key":expected.key,"attempt":attempt,"response":format!("{response:?}")}))?;
+            let failure = response.err().ok_or("stale CAS unexpectedly succeeded")?;
+            let rejected = failure.error_code == KLogErrorCode::VersionConflict && !failure.retryable;
+            if !rejected && !retry_meta_error(&failure) && !uncertain_meta(&failure) {
+                return Err(format!("unexpected CAS rejection outcome: {failure}"));
+            }
+            uncertain |= uncertain_meta(&failure);
+            if uncertain {
+                let observed = loop {
+                    let response = read().await;
+                    journal(file, json!({"event":"meta-conflict-read","phase":phase,"key":expected.key,"response":format!("{response:?}")}))?;
+                    match response {
+                        Ok(observed) => break observed,
+                        Err(e) if retry_meta_error(&e) || uncertain_meta(&e) => sleep(Duration::from_millis(250)).await,
+                        Err(e) => return Err(error(e)),
+                    }
+                };
+                if expected.confirm(&observed)? != Confirmation::Unchanged {
+                    return Err("rejected CAS changed the value or global revision".into());
+                }
+            }
+            if rejected {
+                if uncertain { retried.fetch_add(1, Ordering::Relaxed); }
+                journal(file, json!({"event":"meta-conflict","phase":phase,"key":expected.key,"after_unknown":uncertain,"error":failure.to_string()}))?;
+                return Ok(());
+            }
+            sleep(Duration::from_millis(250)).await;
         }
-        sleep(Duration::from_millis(250)).await;
-    }
-    unreachable!()
+        Err("CAS rejection retry budget exhausted".into())
+    }).await.map_err(|_| "CAS rejection deadline expired without explicit conflict".to_string())?
 }
 
 fn uncertain_meta(error: &KLogClientError) -> bool {
@@ -358,6 +381,7 @@ async fn meta_history(
     let mut latencies = LatencyHistogram::default();
     let mut intervals = Vec::new();
     let resolved = AtomicU64::new(0);
+    let rejected_after_unknown = AtomicU64::new(0);
     for index in range {
         let key = format!("vm-meta/{index:05}");
         let old = ledger.meta.get(&key).ok_or("CAS key missing")?.clone();
@@ -442,15 +466,26 @@ async fn meta_history(
             file,
             json!({"event":"meta-intent","phase":phase,"operation":"stale-delete","request":stale_delete}),
         )?;
-        let rejected = retry_meta(file, phase, || clients[0].delete_meta(stale_delete.clone()))
-            .await?
-            .err()
-            .ok_or("stale delete must fail")?;
-        journal(
+        retry_meta_conflict(
             file,
-            json!({"event":"meta-conflict","phase":phase,"error":rejected.to_string()}),
-        )?;
-        conflict(rejected)?;
+            phase,
+            MetaTransition {
+                key: &key,
+                before: Some((&winner, ledger.revision)),
+                after: Some((&winner, ledger.revision)),
+                revision: ledger.revision,
+            },
+            &rejected_after_unknown,
+            || clients[0].delete_meta(stale_delete.clone()),
+            || {
+                clients[0].query_meta(KLogMetaQueryRequest {
+                    key: Some(key.clone()),
+                    strong_read: Some(true),
+                    ..Default::default()
+                })
+            },
+        )
+        .await?;
         ledger.conflicts += 1;
         let deletion = KLogMetaDeleteRequest {
             key: key.clone(),
@@ -536,15 +571,26 @@ async fn meta_history(
             file,
             json!({"event":"meta-intent","phase":phase,"operation":"aba","request":stale}),
         )?;
-        let rejected = retry_meta(file, phase, || clients[0].put_meta(stale.clone()))
-            .await?
-            .err()
-            .ok_or("ABA CAS must fail")?;
-        journal(
+        retry_meta_conflict(
             file,
-            json!({"event":"meta-conflict","phase":phase,"error":rejected.to_string()}),
-        )?;
-        conflict(rejected)?;
+            phase,
+            MetaTransition {
+                key: &key,
+                before: Some((&recreated.value, ledger.revision)),
+                after: Some((&recreated.value, ledger.revision)),
+                revision: ledger.revision,
+            },
+            &rejected_after_unknown,
+            || clients[0].put_meta(stale.clone()),
+            || {
+                clients[0].query_meta(KLogMetaQueryRequest {
+                    key: Some(key.clone()),
+                    strong_read: Some(true),
+                    ..Default::default()
+                })
+            },
+        )
+        .await?;
         ledger.conflicts += 1;
         if index % 4 == 0 {
             let deletion = KLogMetaDeleteRequest {
@@ -590,7 +636,7 @@ async fn meta_history(
         sleep(Duration::from_millis(10)).await;
     }
     Ok(
-        json!({"race_latency":latencies.summary(),"intervals_us":intervals,"confirmed_after_unknown":resolved.load(Ordering::Relaxed),"revision":ledger.revision,"conflicts":ledger.conflicts}),
+        json!({"race_latency":latencies.summary(),"intervals_us":intervals,"confirmed_after_unknown":resolved.load(Ordering::Relaxed),"conflicts_retried_after_unknown":rejected_after_unknown.load(Ordering::Relaxed),"revision":ledger.revision,"conflicts":ledger.conflicts}),
     )
 }
 
@@ -856,12 +902,12 @@ impl Lab {
             .timeout(Duration::from_secs(5))
             .send_signed()
             .await
-            .map_err(error)?
+            .map_err(|e| format!("capacity node {node}: timeout={}, {e:?}", e.is_timeout()))?
             .error_for_status()
-            .map_err(error)?
+            .map_err(|e| format!("capacity node {node}: timeout={}, {e:?}", e.is_timeout()))?
             .json()
             .await
-            .map_err(error)
+            .map_err(|e| format!("capacity node {node} JSON: {e:?}"))
     }
 
     async fn observe_catchup(
@@ -878,13 +924,29 @@ impl Lab {
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut samples = 0;
         let mut budget_peaks = BTreeMap::<u16, u64>::new();
+        let mut capacity_status = BTreeMap::<u16, BTreeMap<String, u64>>::new();
+        let mut capacity_latency = BTreeMap::<u16, LatencyHistogram>::new();
         let file = Arc::new(Mutex::new(
             fs::File::create(self.local.join("capacity-history.daemon.log")).map_err(error)?,
         ));
         loop {
             self.check_monitors().await?;
             for node in 1..=3 {
+                let started = Instant::now();
                 let capacity = self.capacity_report(node).await?;
+                let elapsed = started.elapsed();
+                capacity_latency
+                    .entry(node)
+                    .or_default()
+                    .record(elapsed.as_micros() as u64);
+                *capacity_status
+                    .entry(node)
+                    .or_default()
+                    .entry(capacity.state.status().into())
+                    .or_default() += 1;
+                if let klog::capacity::KLogCapacitySample::Error { message } = &capacity.state {
+                    return Err(format!("capacity node {node} state read failed: {message}"));
+                }
                 let budget = capacity.snapshots.ok_or("missing temporary space budget")?;
                 if budget.limits.max_temporary_bytes != self.large_state.unwrap().temporary_bytes()
                     || budget.reserved_bytes > self.large_state.unwrap().temporary_bytes()
@@ -898,7 +960,7 @@ impl Lab {
                     .or_insert(budget.reserved_bytes);
                 journal(
                     &file,
-                    json!({"node":node,"elapsed_us":origin.elapsed().as_micros(),"budget":budget}),
+                    json!({"node":node,"elapsed_us":origin.elapsed().as_micros(),"request_us":elapsed.as_micros(),"state_status":capacity.state.status(),"budget":budget}),
                 )?;
             }
             samples += 1;
@@ -912,7 +974,7 @@ impl Lab {
                 let end = origin.elapsed().as_micros() as u64;
                 done.store(true, Ordering::Release);
                 return Ok(
-                    json!({"start_us":start,"links_restored_us":links_restored,"end_us":end,"elapsed_ms":(end-start) as f64/1000.0,"after_links_ms":end.saturating_sub(links_restored) as f64/1000.0,"fixed_applied_goal":goal,"observed":state,"budget_samples":samples,"sampled_reserved_peak_bytes":budget_peaks}),
+                    json!({"start_us":start,"links_restored_us":links_restored,"end_us":end,"elapsed_ms":(end-start) as f64/1000.0,"after_links_ms":end.saturating_sub(links_restored) as f64/1000.0,"fixed_applied_goal":goal,"observed":state,"budget_samples":samples,"sampled_reserved_peak_bytes":budget_peaks,"capacity_status_counts":capacity_status,"capacity_latency":capacity_latency.iter().map(|(node, histogram)| (*node, histogram.summary())).collect::<BTreeMap<_, _>>()}),
                 );
             }
             if Instant::now() > deadline {
@@ -1401,6 +1463,91 @@ async fn snapshot_catchup_100k_and_meta_history() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rejected_cas_retries_require_explicit_conflict_and_unchanged_state() {
+        let failure = |code, retryable| KLogClientError {
+            endpoint: "test".into(),
+            method: "put".into(),
+            http_status: Some(200),
+            error_code: code,
+            message: "injected".into(),
+            retryable,
+            leader_hint: None,
+            trace_id: "test".into(),
+        };
+        let observed = |value: &str, revision| KLogMetaQueryResponse {
+            next_cursor: None,
+            revision,
+            items: vec![KLogMetaEntry {
+                key: "key".into(),
+                value: value.into(),
+                revision,
+                updated_at: 1,
+                updated_by: 1,
+            }],
+        };
+        for scenario in [
+            "conflict",
+            "changed-before",
+            "changed-after",
+            "success",
+            "fatal-read",
+            "fatal-write",
+            "unknown-only",
+        ] {
+            let path = common::unique_tmp_path("rejected-cas-journal");
+            let file = Arc::new(Mutex::new(fs::File::create(&path).unwrap()));
+            let mut responses = std::collections::VecDeque::from([
+                Err(failure(KLogErrorCode::Timeout, true)),
+                Err(failure(KLogErrorCode::VersionConflict, false)),
+            ]);
+            let mut reads = std::collections::VecDeque::from([
+                Ok(observed("new", 1124)),
+                Ok(observed("new", 1124)),
+            ]);
+            match scenario {
+                "changed-before" => reads[0] = Ok(observed("corrupt", 1125)),
+                "changed-after" => reads[1] = Ok(observed("new", 1125)),
+                "success" => responses[0] = Ok(()),
+                "fatal-read" => reads[0] = Err(failure(KLogErrorCode::Internal, false)),
+                "fatal-write" => responses[0] = Err(failure(KLogErrorCode::Internal, false)),
+                "unknown-only" => responses[1] = Err(failure(KLogErrorCode::Internal, false)),
+                _ => {}
+            }
+            let retried = AtomicU64::new(0);
+            let result = retry_meta_conflict(
+                &file,
+                scenario,
+                MetaTransition {
+                    key: "key",
+                    before: Some(("new", 1124)),
+                    after: Some(("new", 1124)),
+                    revision: 1124,
+                },
+                &retried,
+                || std::future::ready(responses.pop_front().expect("unexpected write retry")),
+                || std::future::ready(reads.pop_front().expect("unexpected confirmation read")),
+            )
+            .await;
+            assert_eq!(
+                result.is_ok(),
+                scenario == "conflict",
+                "{scenario}: {result:?}"
+            );
+            assert_eq!(
+                retried.load(Ordering::Relaxed),
+                u64::from(scenario == "conflict")
+            );
+            drop(file);
+            let journal = fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                journal.contains("\"event\":\"meta-conflict\""),
+                scenario == "conflict"
+            );
+            fs::remove_file(path).unwrap();
+        }
+    }
 
     #[test]
     fn cas_confirmation_requires_exact_value_and_single_global_revision_change() {

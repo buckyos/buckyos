@@ -44,7 +44,7 @@ Rust 客户端提供 `prepare_append`：在第一次发送前生成并保留 req
 
 ## 容量诊断
 
-admin 签名的 GET /klog/admin/capacity 返回本节点已应用的水位、累计删除计数和有界过期采样，以及本地磁盘、维护任务和 snapshots 空间预留统计。沿用 admin 的 loopback 限制，不经过 Leader 屏障，不转发；不是集群一致性或读取就绪证明。过期采样最多 128 项，has_more 指示是否截断，不能解释为全量条数。字段与统计生命周期见 [容量治理](capacity.md)。此接口与新增 health 运行字段不改变格式 4 的持久结构或 Raft 命令。
+admin 签名的 GET /klog/admin/capacity 返回本节点已应用的水位、累计删除计数和有界过期采样，以及本地磁盘、维护任务和 snapshots 空间预留统计。沿用 admin 的 loopback 限制，不经过 Leader 屏障，不转发；不是集群一致性或读取就绪证明。过期采样最多 128 项，has_more 指示是否截断，不能解释为全量条数。字段与统计生命周期见 [容量治理](capacity.md)。state.status 为 ready 时才有水位与过期采样字段；锁被占用返回 busy，采样等待超过 250 ms 返回 timed_out，读取失败返回 error/message。这些诊断均返回 HTTP 200，snapshots/disk/maintenance 仍可读取，不以零值或缓存代替不可用状态。调用方必须先检查 status。此未发布管理接口的调整不改变格式 4 的持久结构或 Raft 命令。
 
 ## 日志保留范围
 

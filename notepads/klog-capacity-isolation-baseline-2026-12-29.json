@@ -1,0 +1,947 @@
+{
+  "schema_version": 1,
+  "kind": "klog_capacity_isolation_validation",
+  "date": "2026-12-29",
+  "status": "two_passed_with_preserved_failed_attempt",
+  "source": {
+    "commit": "838bafd9aa711b0d17205441db88af6730a90707",
+    "branch": "feature/klog",
+    "dirty_paths": "M design/klog/api-contracts.md\n M design/klog/capacity.md\n M design/klog/snapshot-streaming.md\n M design/klog/validation.md\n M design/klog/vm-large-state.md\n M src/kernel/klog/readme.md\n M src/kernel/klog/src/capacity.rs\n M src/kernel/klog/src/network/server.rs\n M src/kernel/klog/src/state_store/store.rs\n M src/kernel/klog/src/test/state_machine_safety.rs\n M src/kernel/klog_daemon/readme.md\n M src/kernel/klog_daemon/tests/capacity.rs\n M src/kernel/klog_daemon/tests/cross_vm/large_state.rs\n M src/kernel/klog_daemon/validation.toml",
+    "source_sha256": {
+      "src/kernel/klog_daemon/Cargo.toml": "237bdecbf4a64c50237c918d3e6fdf2b77bfb7733874b5c8c410179f71ed7233",
+      "src/kernel/klog_daemon/bench.example.toml": "8b54ebd54c56605878d5119693a9bfb50943a05772dc5ca16a79bca293fd15b5",
+      "src/kernel/klog_daemon/src/admin.rs": "ef1ab4929bb14ecee9349465f58ac6c1069a4617d305ce81fb75470b420c39cb",
+      "src/kernel/klog_daemon/src/bin/klog_bench/resource.rs": "b300970d20d1401532ca0758fb922f603e1b0e477c1458eaf6f9214f698ec1c9",
+      "src/kernel/klog_daemon/src/bin/klog_bench/stats.rs": "7f3dc2d242975a062552e09a821c5ef9cb87ea0886eb6e6ac28890dca1667172",
+      "src/kernel/klog_daemon/src/bin/klog_bench.rs": "e17029992760073d0fa52c2e09cf7bbd2bee46104d79103dab3e341b20ac854f",
+      "src/kernel/klog_daemon/src/cluster.rs": "4d555bd2fc96b07a58904ddd66f43fbc3699319730351729edd190dc2b036c9e",
+      "src/kernel/klog_daemon/src/config.rs": "316c438101dcf0b5ece4f3c182fe933533f9aef0dd134bdc91e6e19c9f179d6e",
+      "src/kernel/klog_daemon/src/constants.rs": "fe8fc29a0b39644d2bc1e345b941277885355341bfc2fa6129e680df68b84152",
+      "src/kernel/klog_daemon/src/identity.rs": "b5ccf0db0b1f261551b44dbfd15c031663f17d5b55349622b13aba2b0867dd3c",
+      "src/kernel/klog_daemon/src/lifecycle.rs": "79912f0972385995fe4a447fe029d4a7edc0e57d9c553e6a89b6828347eb61a3",
+      "src/kernel/klog_daemon/src/lifecycle_tests.rs": "f0fb285afadb4d7b62af1e4eb307869e80b12c7b805daa8578535836e3d7000d",
+      "src/kernel/klog_daemon/src/logging.rs": "09cd484eb553e500c57dd10b5131d0a06a3079e20c7b012c64378c21add81d70",
+      "src/kernel/klog_daemon/src/main.rs": "aa7376b641c5de9e25a6de20f8a360896168704119df3ed1d2426079f2683730",
+      "src/kernel/klog_daemon/src/maintenance.rs": "9c815ca709fa31dbbe934fd9d7c0ea12d0bbfdbc645547f12e359d96087761af",
+      "src/kernel/klog_daemon/test_support/security.rs": "455656c4bffe6da1a1764501712e4077940390dc5efccee3fd90748164276931",
+      "src/kernel/klog_daemon/tests/admin_semantics.rs": "73d21190f49863190f66642c9b84321f46b78126f0387ec920195684c5d0ce69",
+      "src/kernel/klog_daemon/tests/api_contracts.rs": "3732e29037cffa00b69a12099ae51b6982e4b0d0e7c6ea1177a9a2780529b907",
+      "src/kernel/klog_daemon/tests/bootstrap_conflict.rs": "4c9820502840ee079980285ede8bc72517faf5e6a79e3da73e4a6a9b85906d76",
+      "src/kernel/klog_daemon/tests/capacity.rs": "fc8e784c17195aaeccd702665291582f05e67fe214a91ef82cdec515c8f9da8b",
+      "src/kernel/klog_daemon/tests/cluster_identity.rs": "0fb948bb48d7f74b11d0e2a42cf707269d418d684c585edb572ea4bcf0cec623",
+      "src/kernel/klog_daemon/tests/common/fault_proxy.rs": "181a7c32c35ba4024b24f5437a5d76aeceb49ced5e7aa67e36a822382b34b256",
+      "src/kernel/klog_daemon/tests/common/mod.rs": "26e8e510f227a8502da7eb81ce4d75f4b91ce8a41387e2e245e48bc0cc0a901e",
+      "src/kernel/klog_daemon/tests/control_plane.rs": "ec6af0feaaa3272e2861586e48cd1a566b98da8930a292cee6785aef14b2f8b2",
+      "src/kernel/klog_daemon/tests/cross_vm/large_state.rs": "f17699b762ae1d9ed6c7de92ed1ac48b067943f464509c38610cbbed7c95add5",
+      "src/kernel/klog_daemon/tests/cross_vm/network.rs": "661721bbed3c42ec7bb86d7d6c19d0440f043d56e261ccf9b6fc176bc5667bc5",
+      "src/kernel/klog_daemon/tests/cross_vm/storage.rs": "46c80e6bb661dc475431298a0cfcb04fe0333d129ced80865e60f127235a1e0d",
+      "src/kernel/klog_daemon/tests/cross_vm.rs": "37689dd53a3abd9e74fbee10723627f5686604655103974232f4b78bef4e0e75",
+      "src/kernel/klog_daemon/tests/failover.rs": "f331b0c61dd2bde9734a7a708e8a50eb37f5be004d96cbe3e347c28e874c3736",
+      "src/kernel/klog_daemon/tests/forwarding.rs": "887acfd97959abb63df8b741f91e41e839f46fc97ac57ffc8bf8dbc3abbe1521",
+      "src/kernel/klog_daemon/tests/lifecycle.rs": "5f359cf1d9cc6def87531a06087b41a5e27e82f975b964db5c8fb84d29dc12ae",
+      "src/kernel/klog_daemon/tests/membership.rs": "8ba9418c15fbbc94136aa1ac0531ad8916ba2597e300d42b5e1edbfb128cbff1",
+      "src/kernel/klog_daemon/tests/meta_revision.rs": "5b33307337c8cded4e2de4e20ae7452b5b5f5e42c3d16b3f45c59405e64c3bce",
+      "src/kernel/klog_daemon/tests/multi_node_rw.rs": "871186edef8bc2b6591f619f5abf0aca95ae0f33214b785efe8a5e1eea6c2b63",
+      "src/kernel/klog_daemon/tests/query_budget.rs": "c361d1a02a0f225a39c3ca47290da7d61fdd17f8082a8c7830e76fe0aced0fde",
+      "src/kernel/klog_daemon/tests/recovery.rs": "e26c12df0235bb0eec29a8d7e9a7f290674f04797403da8dd38b8d55e5553d2b",
+      "src/kernel/klog_daemon/tests/restart_recovery.rs": "b4819639effb9c725036123321ea7699e0597a6554ea1db0fd2383fad4b15a75",
+      "src/kernel/klog_daemon/tests/runtime_health.rs": "9421a827b26147df7754e77649e23775b3ec50ae9f2c9bb993b13c7ae4c4502b",
+      "src/kernel/klog_daemon/tests/single_node.rs": "ed5a934247fd090e57c1615d6f7818d4f5712560cce7f9fb3e2057b90b0778cf",
+      "src/kernel/klog_daemon/tests/snapshot_io.rs": "3977220db2ec280b6baa638984df58644846ae68f8851c17570be2c8d7a407d2",
+      "src/kernel/klog_daemon/tests/startup.rs": "5e164c91502f857c8b273cbcf332db9f9e1ee68909eafbd3988b4d4474adcf7b",
+      "src/kernel/klog_daemon/tests/storage_faults.rs": "f496654fe92751278a0c1456068510fa6965152beef3733361d2b68374cb9526",
+      "src/kernel/klog_daemon/tools/prepare_vm_drills.py": "e562f6db747a324c3a3a552ef6780133dab0726fcda17d93ec59c5cc8935cadf",
+      "src/kernel/klog_daemon/tools/run_storage_faults.py": "aa74eff9b0874d5500c1dec7f9349443782f2160c177be9e38d547e713d79933",
+      "src/kernel/klog_daemon/tools/run_validation.py": "98c04d0c5dae5f2808d8d04e8ce42dcf93e8b029a0016174cffccfaa65b245d6",
+      "src/kernel/klog_daemon/tools/run_vm_drills.py": "314e9043509f4de7ceb4ca2a035e0478d7465fdb7d7a699c25f72d64d50f4be6",
+      "src/kernel/klog_daemon/tools/tests/test_storage_faults.py": "30d9f759e85ef07d6cee4088f04fd61fcce753cb5404b6b92cceb23053601019",
+      "src/kernel/klog_daemon/tools/tests/test_validation.py": "f9ce66509dff46cb4b03fe298a3952845e35a55d437eb77042e31635173b72b2",
+      "src/kernel/klog_daemon/tools/tests/test_vm_drills.py": "e992d8c3bf25e9f6f6fa5627047c2997b8cb3c5f9679606d02b361a5b9e063f7",
+      "src/kernel/klog_daemon/tools/tests/test_vm_network_fault.py": "9712e975831e515e42d785e556f2206c5c1198a71b2818ab696255dd026a3d7e",
+      "src/kernel/klog_daemon/tools/tests/test_vm_resource_probe.py": "a30751fc08a3ba763017135867239f4ce70de1c2f2d7c027489cab50cdcc0bee",
+      "src/kernel/klog_daemon/tools/tests/test_vm_storage_fault.py": "a6797b90377bf22142c420b49b2dfabbcc9b77f1e2204733f60b5e58b536255d",
+      "src/kernel/klog_daemon/tools/vm_network_fault.py": "a11c868d54823572b70a0d216298e0b7d2fb0ddf9e3df26f697baf3cb22aff53",
+      "src/kernel/klog_daemon/tools/vm_resource_probe.py": "8daefc9ec4650e7fa98e4e423da68b229d4d7468ba3332ae3d6cf1a00e424b3a",
+      "src/kernel/klog_daemon/tools/vm_storage_fault.py": "dbbda1d4ac912cb9e83195652b007db84bbeed366bf309987191330942fa73b8",
+      "src/kernel/klog_daemon/validation.toml": "25b01122ecc2f32d53372636d5bfb16f236262e98f28a06bc833b6f7e1c4213f",
+      "src/kernel/klog/Cargo.toml": "9c377848bde94a043dc0458777474cfb1eb414e9cdd7f498a9cb7020d32942e2",
+      "src/kernel/klog/src/auth.rs": "85abd052621540db510ea200edb6be430baf84a81f6adb2d1e0601c7824cb1dc",
+      "src/kernel/klog/src/capacity.rs": "d995165dc75e8e4a743437b4847188425f0a1af82375a8447e573de90af5fdb0",
+      "src/kernel/klog/src/error.rs": "20e2c2ff6ae58bc3bc8dfc2f7334f5e6a867bc156a6b723fdaf03a84c54563e8",
+      "src/kernel/klog/src/health.rs": "37442fe1c7b49c2b09b47e0cd760d200bd4189bc4e8ac462279d7f2b88a9441f",
+      "src/kernel/klog/src/lib.rs": "873f359ff2828cdb21a8cc8c16abb665254aa8d885184cadd74107371bdfb046",
+      "src/kernel/klog/src/logs/memory.rs": "58af1ca67cf0eef2088f087992f722bfa2d1bde167e20afc1887a4b52b60ab7d",
+      "src/kernel/klog/src/logs/mod.rs": "b26691758e5e34d6bf68e2c4d0ab1ae6c1097b37a2fe888b303b6998adbcf9fd",
+      "src/kernel/klog/src/logs/rocksdb.rs": "da2935404aa42dd3908a85778e3cdc201e0d7c2d5c40fff1d06225998db3be2d",
+      "src/kernel/klog/src/logs/sqlite.rs": "c0c6eafe12b27232af1212e20ba83ec3f8d7aa8fe74b2e385652b4fed48a99af",
+      "src/kernel/klog/src/network/client.rs": "9122ca3d49323aebb78b719a8a792cae7c6bd1a940ab0113cc40badff86769ae",
+      "src/kernel/klog/src/network/mod.rs": "3954049cf6e19f29c9c5fea22eb998388be46eef0af9296701ca10c63d15223d",
+      "src/kernel/klog/src/network/request.rs": "d7573ad739dd5396601e7a59f73ea9c310ebfa6228eb02c64b2dc71ca173286b",
+      "src/kernel/klog/src/network/server.rs": "b924b225dcd193509493950078ced1ab490e901c622dfa6ad72050da50cf4c02",
+      "src/kernel/klog/src/recovery.rs": "bcc5d4951539c1507c36bd5d8c2f8d58bfb8d2168213d4579568e10001715f57",
+      "src/kernel/klog/src/rpc/client.rs": "0b82cdcb9773a84b46678bc1a69d1d0743b4b037277474364bb5f73fcee0cb6f",
+      "src/kernel/klog/src/rpc/mod.rs": "51197caaa27c4eebbb46f2e4ac862be810f92270462bef3765ba7a43414be735",
+      "src/kernel/klog/src/rpc/server.rs": "c4a1d7cae5bedc3c7a66ef4b5d984b12c12385a3ca33f246951c776e535a642b",
+      "src/kernel/klog/src/service/cursor.rs": "750d355f6242c48fba05092055c3a178afa030b8f6709fcca6c66da42b76175f",
+      "src/kernel/klog/src/service/mod.rs": "d7f8ef3c8b1990879ccb75381e6098eb066e470c1762c2284adf5a6c473543ad",
+      "src/kernel/klog/src/snapshot_io.rs": "8c30701a196fa80906c826d2b8e52d367591cafaaead97a6e9de53489f203e08",
+      "src/kernel/klog/src/state_machine/machine.rs": "154c24b8017da54dae3ec74f9effe176345b7677bdc96684599c27f480652e2d",
+      "src/kernel/klog/src/state_machine/mod.rs": "8bebf9c50387058eae30304392aa9e4953e14a707070803fe5a710d22ffb9eda",
+      "src/kernel/klog/src/state_machine/snapshot.rs": "ca745431b7c6b9fda1c89ff3e87c7324e371cde8897e24b4b6890e61e58076a0",
+      "src/kernel/klog/src/state_store/memory.rs": "35eb918cc4c6ae50c831de6881d670063f7b1fdf22238666ec91cf54710e5e9d",
+      "src/kernel/klog/src/state_store/mod.rs": "b06364241eb2d59610901f851df57ceaa5202454e7ee89bbe43831a9145f97f1",
+      "src/kernel/klog/src/state_store/query_budget.rs": "5a1b5f4bd508ab4686ee76a7b59d5be05dc3441cb72d777e5eeabff101b9005b",
+      "src/kernel/klog/src/state_store/rocksdb/generation.rs": "83594611def43ba4a59ef2442e83c897d9c10d8a54fda2a582ef3ea9df7e6973",
+      "src/kernel/klog/src/state_store/rocksdb.rs": "56a3c9e660b09f012ba3121281fbcc9f0247219118e8a117da44c29986ee214e",
+      "src/kernel/klog/src/state_store/store.rs": "fb619c46b04bd05551c08d20bad9c39b42508e0df88b3e8525cadb5be9575b32",
+      "src/kernel/klog/src/test/api_contracts.rs": "1607484b59d452970aeccb39a20ce3fc8122b605ad93825c8cce660fee074fec",
+      "src/kernel/klog/src/test/capacity.rs": "5e35c115c2bd4aa31c0ff30574dea4a39cc2a3ea788d0c48dbfc75d981fffe69",
+      "src/kernel/klog/src/test/common.rs": "dfb1d32723cb23da2a1e535c534cb60a4bf46f8c1b1f14f63d119367688c3e38",
+      "src/kernel/klog/src/test/log_storage.rs": "741ceeef43ca0959ab62d068e3e67f71bea9347dca546143bc8e638c0de465a6",
+      "src/kernel/klog/src/test/mod.rs": "d6840b14ada7a3773fa04207c8996bc053550534f190ef9a87801d1a466c5846",
+      "src/kernel/klog/src/test/network.rs": "d0d49ccbe9c7f0a029483496eae141e72ae2b54f5421f36586a4fbd7da6a1703",
+      "src/kernel/klog/src/test/openraft_suite.rs": "1e09c9dde5a3f4f2b3e337ee3b054906952e3e1cbd8d39fc3f891d55c33bfb6e",
+      "src/kernel/klog/src/test/query_budget.rs": "c71c5d959564da66c5ba433df29991e4a3f037fd7a041e4347c9450cbee80ab4",
+      "src/kernel/klog/src/test/state_machine.rs": "bfd6236e0c34b6976913e4d47eac85976c818216e0a2e53a01313ff932e82085",
+      "src/kernel/klog/src/test/state_machine_safety.rs": "f85a4f7672b811382dce2c9118128b010031b2b451f2267278629c37e0e55b5e",
+      "src/kernel/klog/src/test/state_store_rocksdb.rs": "f3fa443d6d0eb66472ed6569bc638f0e50fc174c46354b9cf0d02d5dd77eec7d",
+      "src/kernel/klog/src/util/mod.rs": "4a9778be3e387eaec16d4c616d51f5ad68873a80b36439ad5814247a53d61a68",
+      "src/kernel/klog/src/util/persist_format.rs": "803cf9dd64eb15ea3413dd54b604169be18bd53a5b4fdd250cc8427636d7a244"
+    }
+  },
+  "daemon_sha256": "5852fddf3af011c5eba894b9e5814040181be135073899bf6c973ab9a5377901",
+  "source_evidence": [
+    {
+      "artifact": "capacity-local",
+      "matching_current_files": 97,
+      "saved_source_variants": {
+        "src/kernel/klog_daemon/tests/cross_vm/large_state.rs": "src/target/klog-validation/capacity-vm-100k/large_state.rs",
+        "src/kernel/klog/src/test/state_machine_safety.rs": "src/target/klog-validation/capacity-local/state_machine_safety.rs"
+      }
+    },
+    {
+      "artifact": "capacity-final-safety",
+      "matching_current_files": 98,
+      "saved_source_variants": {
+        "src/kernel/klog_daemon/tests/cross_vm/large_state.rs": "src/target/klog-validation/capacity-vm-100k/large_state.rs"
+      }
+    },
+    {
+      "artifact": "capacity-conflict-local",
+      "matching_current_files": 99,
+      "saved_source_variants": {}
+    },
+    {
+      "artifact": "src/target/klog-validation/capacity-vm-100k/100k-1",
+      "matching_current_files": 97,
+      "saved_source_variants": {
+        "src/kernel/klog_daemon/tests/cross_vm/large_state.rs": "src/target/klog-validation/capacity-vm-100k/large_state.rs",
+        "src/kernel/klog/src/test/state_machine_safety.rs": "src/target/klog-validation/capacity-local/state_machine_safety.rs"
+      }
+    },
+    {
+      "artifact": "src/target/klog-validation/capacity-vm-confirmed/100k-3",
+      "matching_current_files": 99,
+      "saved_source_variants": {}
+    },
+    {
+      "artifact": "capacity-vm-100k/100k-2/validation",
+      "matching_current_files": 98,
+      "saved_source_variants": {
+        "src/kernel/klog_daemon/tests/cross_vm/large_state.rs": "src/target/klog-validation/capacity-vm-100k/large_state.rs"
+      }
+    },
+    {
+      "artifact": "capacity-post-regressions/recovery/validation",
+      "matching_current_files": 98,
+      "saved_source_variants": {
+        "src/kernel/klog_daemon/tests/cross_vm/large_state.rs": "src/target/klog-validation/capacity-vm-100k/large_state.rs"
+      }
+    },
+    {
+      "artifact": "capacity-post-regressions/install-enospc/validation",
+      "matching_current_files": 98,
+      "saved_source_variants": {
+        "src/kernel/klog_daemon/tests/cross_vm/large_state.rs": "src/target/klog-validation/capacity-vm-100k/large_state.rs"
+      }
+    }
+  ],
+  "environment": {
+    "vm_count": 3,
+    "vcpus_per_vm": 2,
+    "ram_gib_per_vm": 2,
+    "data_gib_per_vm": 8,
+    "shared_pve_and_storage": true,
+    "build": "dev stripped",
+    "transport": "authenticated SSH tunnels"
+  },
+  "limits": {
+    "base_entries": 100000,
+    "payload_bytes": 1024,
+    "concurrent_entry_budget": 32768,
+    "seed_seconds": 700,
+    "catchup_seconds": 120,
+    "capacity_http_seconds": 5,
+    "capacity_sample_ms": 250,
+    "snapshot_bytes": 268435456,
+    "temporary_bytes": 1073741824,
+    "guest_sample_ms": 100
+  },
+  "local_counts": {
+    "passed": 213
+  },
+  "python_tests": 53,
+  "final_safety_counts": {
+    "passed": 21
+  },
+  "final_fixture_counts": {
+    "passed": 5
+  },
+  "runs": [
+    {
+      "status": "passed",
+      "base_entries": 100000,
+      "concurrent_entry_budget": 32768,
+      "verified_logs": 104387,
+      "verified_meta_keys": 976,
+      "meta_revision": 1312,
+      "expected_cas_conflicts": 288,
+      "victim": 2,
+      "dedup_sequence": 90000,
+      "minimum_snapshot_index": 97918,
+      "snapshot_interval": 5000,
+      "snapshot_activity": [
+        {
+          "built_total": 21,
+          "installed_total": 0,
+          "node": 1,
+          "rebuilt_on_demand": 0,
+          "reused": 165
+        },
+        {
+          "built_total": 0,
+          "installed_total": 2,
+          "node": 2,
+          "rebuilt_on_demand": 0,
+          "reused": 0
+        },
+        {
+          "built_total": 21,
+          "installed_total": 0,
+          "node": 3,
+          "rebuilt_on_demand": 0,
+          "reused": 0
+        }
+      ],
+      "generation_before": "KLOG_STATE_LAYOUT_1\ngen-01a2c1fe-d3dc-7673-b570-af4c54977995",
+      "generation_after": "KLOG_STATE_LAYOUT_1\ngen-01a2c208-c9fd-7491-86c1-f2188d7f3708",
+      "parallel_write_attempts_overlapping_recovery": 4303,
+      "parallel_cas_races_overlapping_recovery": 32,
+      "seed_latency": {
+        "avg_ms": 10.809188040692087,
+        "count": 99872,
+        "max_ms": 2290.588,
+        "p50_ms": 9.215,
+        "p95_ms": 14.847,
+        "p99_ms": 24.575
+      },
+      "pre_catchup_latency": {
+        "avg_ms": 10.7104296875,
+        "count": 128,
+        "max_ms": 24.277,
+        "p50_ms": 9.727,
+        "p95_ms": 20.479,
+        "p99_ms": 23.551
+      },
+      "concurrent_latency": {
+        "avg_ms": 18.395277295139707,
+        "count": 4259,
+        "max_ms": 2344.012,
+        "p50_ms": 13.311,
+        "p95_ms": 34.815,
+        "p99_ms": 47.103
+      },
+      "recovery_overlap_latency": {
+        "avg_ms": 18.395277295139707,
+        "count": 4259,
+        "max_ms": 2344.012,
+        "p50_ms": 13.311,
+        "p95_ms": 34.815,
+        "p99_ms": 47.103
+      },
+      "recovery_overlap_failure_latency": {
+        "avg_ms": 139.19647727272726,
+        "count": 44,
+        "max_ms": 3008.977,
+        "p50_ms": 2.175,
+        "p95_ms": 26.623,
+        "p99_ms": 3008.977
+      },
+      "concurrent_failure_latency": {
+        "avg_ms": 139.19647727272726,
+        "count": 44,
+        "max_ms": 3008.977,
+        "p50_ms": 2.175,
+        "p95_ms": 26.623,
+        "p99_ms": 3008.977
+      },
+      "concurrent_errors": {
+        "LeaderUnavailable": 42,
+        "Timeout": 2
+      },
+      "seed_errors": {},
+      "snapshot_budgets": [
+        {
+          "node": 1,
+          "snapshot_budget": {
+            "limits": {
+              "max_snapshot_bytes": 268435456,
+              "max_temporary_bytes": 1073741824
+            },
+            "peak_reserved_bytes": 449857949,
+            "reserved_bytes": 140892803
+          }
+        },
+        {
+          "node": 2,
+          "snapshot_budget": {
+            "limits": {
+              "max_snapshot_bytes": 268435456,
+              "max_temporary_bytes": 1073741824
+            },
+            "peak_reserved_bytes": 687564597,
+            "reserved_bytes": 140892803
+          }
+        },
+        {
+          "node": 3,
+          "snapshot_budget": {
+            "limits": {
+              "max_snapshot_bytes": 268435456,
+              "max_temporary_bytes": 1073741824
+            },
+            "peak_reserved_bytes": 449854624,
+            "reserved_bytes": 140892657
+          }
+        }
+      ],
+      "initial_leader": 1,
+      "artifact": "src/target/klog-validation/capacity-vm-100k/100k-1",
+      "report_sha256": "4a9c2943d810a93ca6cbcf04653d834e8f65abbea7883c0f0bc5aa6c09e2e9c8",
+      "catchup": {
+        "after_links_ms": 48715.86,
+        "budget_samples": 159,
+        "capacity_latency": {
+          "1": {
+            "avg_ms": 26.673955974842766,
+            "count": 159,
+            "max_ms": 70.508,
+            "p50_ms": 27.647,
+            "p95_ms": 36.863,
+            "p99_ms": 43.007
+          },
+          "2": {
+            "avg_ms": 29.95450943396226,
+            "count": 159,
+            "max_ms": 161.679,
+            "p50_ms": 18.431,
+            "p95_ms": 122.879,
+            "p99_ms": 161.679
+          },
+          "3": {
+            "avg_ms": 25.348188679245283,
+            "count": 159,
+            "max_ms": 66.248,
+            "p50_ms": 25.599,
+            "p95_ms": 36.863,
+            "p99_ms": 40.959
+          }
+        },
+        "capacity_status_counts": {
+          "1": {
+            "busy": 30,
+            "ready": 129
+          },
+          "2": {
+            "busy": 46,
+            "ready": 113
+          },
+          "3": {
+            "busy": 29,
+            "ready": 130
+          }
+        },
+        "elapsed_ms": 49546.8,
+        "end_us": 657523248,
+        "fixed_applied_goal": 103062,
+        "links_restored_us": 608807388,
+        "sampled_reserved_peak_bytes": {
+          "1": 449857949,
+          "2": 687564597,
+          "3": 449854624
+        },
+        "start_us": 607976448,
+        "all_nodes_drained_ms": 54428.078
+      },
+      "meta_history": [
+        {
+          "confirmed_after_unknown": 0,
+          "conflicts": 96,
+          "race_latency": {
+            "avg_ms": 12.44459375,
+            "count": 32,
+            "max_ms": 18.341,
+            "p50_ms": 12.287,
+            "p95_ms": 15.871,
+            "p99_ms": 18.341
+          },
+          "revision": 1104
+        },
+        {
+          "confirmed_after_unknown": 0,
+          "conflicts": 192,
+          "race_latency": {
+            "avg_ms": 25.04784375,
+            "count": 32,
+            "max_ms": 55.059,
+            "p50_ms": 22.527,
+            "p95_ms": 49.151,
+            "p99_ms": 55.059
+          },
+          "revision": 1208
+        },
+        {
+          "confirmed_after_unknown": 0,
+          "conflicts": 288,
+          "race_latency": {
+            "avg_ms": 17.23275,
+            "count": 32,
+            "max_ms": 47.482,
+            "p50_ms": 14.335,
+            "p95_ms": 47.103,
+            "p99_ms": 47.482
+          },
+          "revision": 1312
+        }
+      ],
+      "resources": [
+        {
+          "node": 1,
+          "status": "complete",
+          "samples": 7291,
+          "interval_seconds": 0.1,
+          "phases": {
+            "baseline": 133,
+            "offline_write": 5918,
+            "pre_catchup": 25,
+            "catchup": 556,
+            "verification": 659
+          },
+          "rss_peak_by_phase": {
+            "baseline": 49086464,
+            "offline_write": 291475456,
+            "pre_catchup": 291475456,
+            "catchup": 292134912,
+            "verification": 292220928
+          },
+          "hwm_bytes": 292220928,
+          "hwm_peak_bytes": 292220928,
+          "minimum_available_bytes": 1240805376,
+          "minimum_disk_bytes": 4425609216,
+          "temporary_logical_peak_bytes": 281785035,
+          "allocated_peak_bytes": 586407936,
+          "scratch_final_sample_bytes": {
+            "snapshot_work_bytes": 0,
+            "snapshot_staging_bytes": 0,
+            "inactive_generation_bytes": 0
+          },
+          "max_sample_gap_ms": 101.81700699831708
+        },
+        {
+          "node": 2,
+          "status": "complete",
+          "samples": 7296,
+          "interval_seconds": 0.1,
+          "phases": {
+            "baseline": 133,
+            "offline_write": 5919,
+            "pre_catchup": 24,
+            "catchup": 555,
+            "verification": 665
+          },
+          "rss_peak_by_phase": {
+            "baseline": 47767552,
+            "offline_write": 48246784,
+            "pre_catchup": 48246784,
+            "catchup": 176566272,
+            "verification": 205107200
+          },
+          "hwm_bytes": 205107200,
+          "hwm_peak_bytes": 205107200,
+          "minimum_available_bytes": 1448497152,
+          "minimum_disk_bytes": 5140414464,
+          "temporary_logical_peak_bytes": 422695266,
+          "allocated_peak_bytes": 695701504,
+          "scratch_final_sample_bytes": {
+            "snapshot_work_bytes": 0,
+            "snapshot_staging_bytes": 0,
+            "inactive_generation_bytes": 0
+          },
+          "max_sample_gap_ms": 101.44641099986984
+        },
+        {
+          "node": 3,
+          "status": "complete",
+          "samples": 7302,
+          "interval_seconds": 0.1,
+          "phases": {
+            "baseline": 132,
+            "offline_write": 5924,
+            "pre_catchup": 21,
+            "catchup": 556,
+            "verification": 669
+          },
+          "rss_peak_by_phase": {
+            "baseline": 47706112,
+            "offline_write": 236015616,
+            "pre_catchup": 236015616,
+            "catchup": 237260800,
+            "verification": 237473792
+          },
+          "hwm_bytes": 237473792,
+          "hwm_peak_bytes": 237473792,
+          "minimum_available_bytes": 1389817856,
+          "minimum_disk_bytes": 5312446464,
+          "temporary_logical_peak_bytes": 281784744,
+          "allocated_peak_bytes": 586563584,
+          "scratch_final_sample_bytes": {
+            "snapshot_work_bytes": 0,
+            "snapshot_staging_bytes": 0,
+            "inactive_generation_bytes": 0
+          },
+          "max_sample_gap_ms": 101.3435369986837
+        }
+      ],
+      "max_vm_hwm_bytes": 292220928,
+      "max_temporary_logical_bytes": 422695266,
+      "max_reserved_bytes": 687564597,
+      "max_capacity_request_ms": 161.679
+    },
+    {
+      "status": "passed",
+      "base_entries": 100000,
+      "concurrent_entry_budget": 32768,
+      "verified_logs": 101707,
+      "verified_meta_keys": 976,
+      "meta_revision": 1312,
+      "expected_cas_conflicts": 288,
+      "victim": 2,
+      "dedup_sequence": 90000,
+      "minimum_snapshot_index": 97969,
+      "snapshot_interval": 5000,
+      "snapshot_activity": [
+        {
+          "built_total": 21,
+          "installed_total": 0,
+          "node": 1,
+          "rebuilt_on_demand": 0,
+          "reused": 166
+        },
+        {
+          "built_total": 1,
+          "installed_total": 1,
+          "node": 2,
+          "rebuilt_on_demand": 0,
+          "reused": 0
+        },
+        {
+          "built_total": 21,
+          "installed_total": 0,
+          "node": 3,
+          "rebuilt_on_demand": 0,
+          "reused": 0
+        }
+      ],
+      "generation_before": "KLOG_STATE_LAYOUT_1\ngen-01a2c218-deea-75e1-986a-782a71be7925",
+      "generation_after": "KLOG_STATE_LAYOUT_1\ngen-01a2c222-94ff-7320-8b45-ed4cd2710489",
+      "parallel_write_attempts_overlapping_recovery": 1605,
+      "parallel_cas_races_overlapping_recovery": 32,
+      "seed_latency": {
+        "avg_ms": 10.920840886334508,
+        "count": 99872,
+        "max_ms": 2343.885,
+        "p50_ms": 9.215,
+        "p95_ms": 15.871,
+        "p99_ms": 27.647
+      },
+      "pre_catchup_latency": {
+        "avg_ms": 21.169828125,
+        "count": 128,
+        "max_ms": 61.338,
+        "p50_ms": 19.455,
+        "p95_ms": 40.959,
+        "p99_ms": 61.338
+      },
+      "concurrent_latency": {
+        "avg_ms": 75.63570487650411,
+        "count": 1579,
+        "max_ms": 2665.512,
+        "p50_ms": 65.535,
+        "p95_ms": 114.687,
+        "p99_ms": 163.839
+      },
+      "recovery_overlap_latency": {
+        "avg_ms": 75.63570487650411,
+        "count": 1579,
+        "max_ms": 2665.512,
+        "p50_ms": 65.535,
+        "p95_ms": 114.687,
+        "p99_ms": 163.839
+      },
+      "recovery_overlap_failure_latency": {
+        "avg_ms": 234.19315384615385,
+        "count": 26,
+        "max_ms": 3016.807,
+        "p50_ms": 2.175,
+        "p95_ms": 3014.655,
+        "p99_ms": 3016.807
+      },
+      "concurrent_failure_latency": {
+        "avg_ms": 234.19315384615385,
+        "count": 26,
+        "max_ms": 3016.807,
+        "p50_ms": 2.175,
+        "p95_ms": 3014.655,
+        "p99_ms": 3016.807
+      },
+      "concurrent_errors": {
+        "LeaderUnavailable": 24,
+        "Timeout": 2
+      },
+      "seed_errors": {},
+      "snapshot_budgets": [
+        {
+          "node": 1,
+          "snapshot_budget": {
+            "limits": {
+              "max_snapshot_bytes": 268435456,
+              "max_temporary_bytes": 1073741824
+            },
+            "peak_reserved_bytes": 447153694,
+            "reserved_bytes": 141713541
+          }
+        },
+        {
+          "node": 2,
+          "snapshot_budget": {
+            "limits": {
+              "max_snapshot_bytes": 268435456,
+              "max_temporary_bytes": 1073741824
+            },
+            "peak_reserved_bytes": 543063971,
+            "reserved_bytes": 141687861
+          }
+        },
+        {
+          "node": 3,
+          "snapshot_budget": {
+            "limits": {
+              "max_snapshot_bytes": 268435456,
+              "max_temporary_bytes": 1073741824
+            },
+            "peak_reserved_bytes": 447147197,
+            "reserved_bytes": 141713408
+          }
+        }
+      ],
+      "initial_leader": 1,
+      "artifact": "src/target/klog-validation/capacity-vm-confirmed/100k-3",
+      "report_sha256": "eada7ef4b49d09f91a67e961d9575bbe91f7a3c0a6e7fcdea0496e1e1f0971a3",
+      "catchup": {
+        "after_links_ms": 48998.758,
+        "budget_samples": 129,
+        "capacity_latency": {
+          "1": {
+            "avg_ms": 34.055922480620154,
+            "count": 129,
+            "max_ms": 87.22,
+            "p50_ms": 31.743,
+            "p95_ms": 69.631,
+            "p99_ms": 77.823
+          },
+          "2": {
+            "avg_ms": 34.609015503875966,
+            "count": 129,
+            "max_ms": 162.325,
+            "p50_ms": 31.743,
+            "p95_ms": 69.631,
+            "p99_ms": 162.325
+          },
+          "3": {
+            "avg_ms": 37.34073643410853,
+            "count": 129,
+            "max_ms": 76.177,
+            "p50_ms": 38.911,
+            "p95_ms": 59.391,
+            "p99_ms": 73.727
+          }
+        },
+        "capacity_status_counts": {
+          "1": {
+            "busy": 53,
+            "ready": 76
+          },
+          "2": {
+            "busy": 80,
+            "ready": 49
+          },
+          "3": {
+            "busy": 46,
+            "ready": 83
+          }
+        },
+        "elapsed_ms": 49745.043,
+        "end_us": 664734104,
+        "fixed_applied_goal": 103119,
+        "links_restored_us": 615735346,
+        "sampled_reserved_peak_bytes": {
+          "1": 447153694,
+          "2": 543063971,
+          "3": 447147197
+        },
+        "start_us": 614989061,
+        "all_nodes_drained_ms": 54506.569
+      },
+      "meta_history": [
+        {
+          "confirmed_after_unknown": 0,
+          "conflicts": 96,
+          "conflicts_retried_after_unknown": 0,
+          "race_latency": {
+            "avg_ms": 31.10309375,
+            "count": 32,
+            "max_ms": 63.0,
+            "p50_ms": 30.719,
+            "p95_ms": 51.199,
+            "p99_ms": 63.0
+          },
+          "revision": 1104
+        },
+        {
+          "confirmed_after_unknown": 1,
+          "conflicts": 192,
+          "conflicts_retried_after_unknown": 0,
+          "race_latency": {
+            "avg_ms": 103.49196875,
+            "count": 32,
+            "max_ms": 199.871,
+            "p50_ms": 98.303,
+            "p95_ms": 172.031,
+            "p99_ms": 199.871
+          },
+          "revision": 1208
+        },
+        {
+          "confirmed_after_unknown": 0,
+          "conflicts": 288,
+          "conflicts_retried_after_unknown": 0,
+          "race_latency": {
+            "avg_ms": 16.89990625,
+            "count": 32,
+            "max_ms": 47.871,
+            "p50_ms": 14.335,
+            "p95_ms": 38.911,
+            "p99_ms": 47.871
+          },
+          "revision": 1312
+        }
+      ],
+      "resources": [
+        {
+          "node": 1,
+          "status": "complete",
+          "samples": 7342,
+          "interval_seconds": 0.1,
+          "phases": {
+            "baseline": 136,
+            "offline_write": 5981,
+            "pre_catchup": 29,
+            "catchup": 551,
+            "verification": 645
+          },
+          "rss_peak_by_phase": {
+            "baseline": 49029120,
+            "offline_write": 309694464,
+            "pre_catchup": 294912000,
+            "catchup": 294936576,
+            "verification": 295292928
+          },
+          "hwm_bytes": 309669888,
+          "hwm_peak_bytes": 309694464,
+          "minimum_available_bytes": 1274191872,
+          "minimum_disk_bytes": 3709796352,
+          "temporary_logical_peak_bytes": 283426511,
+          "allocated_peak_bytes": 586416128,
+          "scratch_final_sample_bytes": {
+            "snapshot_work_bytes": 0,
+            "snapshot_staging_bytes": 0,
+            "inactive_generation_bytes": 0
+          },
+          "max_sample_gap_ms": 295.61108100097044
+        },
+        {
+          "node": 2,
+          "status": "complete",
+          "samples": 7348,
+          "interval_seconds": 0.1,
+          "phases": {
+            "baseline": 136,
+            "offline_write": 5983,
+            "pre_catchup": 26,
+            "catchup": 553,
+            "verification": 650
+          },
+          "rss_peak_by_phase": {
+            "baseline": 47620096,
+            "offline_write": 48119808,
+            "pre_catchup": 48119808,
+            "catchup": 145182720,
+            "verification": 174215168
+          },
+          "hwm_bytes": 174215168,
+          "hwm_peak_bytes": 174215168,
+          "minimum_available_bytes": 1483079680,
+          "minimum_disk_bytes": 4840038400,
+          "temporary_logical_peak_bytes": 422428110,
+          "allocated_peak_bytes": 570732544,
+          "scratch_final_sample_bytes": {
+            "snapshot_work_bytes": 0,
+            "snapshot_staging_bytes": 0,
+            "inactive_generation_bytes": 0
+          },
+          "max_sample_gap_ms": 284.90627500013943
+        },
+        {
+          "node": 3,
+          "status": "complete",
+          "samples": 7355,
+          "interval_seconds": 0.1,
+          "phases": {
+            "baseline": 136,
+            "offline_write": 5986,
+            "pre_catchup": 25,
+            "catchup": 553,
+            "verification": 655
+          },
+          "rss_peak_by_phase": {
+            "baseline": 46866432,
+            "offline_write": 238923776,
+            "pre_catchup": 238923776,
+            "catchup": 240033792,
+            "verification": 240422912
+          },
+          "hwm_bytes": 240422912,
+          "hwm_peak_bytes": 240422912,
+          "minimum_available_bytes": 1338957824,
+          "minimum_disk_bytes": 4618403840,
+          "temporary_logical_peak_bytes": 283426247,
+          "allocated_peak_bytes": 585633792,
+          "scratch_final_sample_bytes": {
+            "snapshot_work_bytes": 0,
+            "snapshot_staging_bytes": 0,
+            "inactive_generation_bytes": 0
+          },
+          "max_sample_gap_ms": 295.08100099997137
+        }
+      ],
+      "max_vm_hwm_bytes": 309694464,
+      "max_temporary_logical_bytes": 422428110,
+      "max_reserved_bytes": 543063971,
+      "max_capacity_request_ms": 162.325
+    }
+  ],
+  "failed_attempt": {
+    "name": "100k-2",
+    "status": "failed",
+    "base_entries": 100000,
+    "seed_completed": true,
+    "full_history_verified": false,
+    "reason": "ABA expected-conflict request received retryable Timeout during recovery and reelection; the old fixture terminated without confirmation or retry",
+    "preserved_artifact": "src/target/klog-validation/capacity-vm-100k/100k-2",
+    "capacity_status_counts": {
+      "1": {
+        "ready": 11
+      },
+      "2": {
+        "ready": 11
+      },
+      "3": {
+        "ready": 11
+      }
+    },
+    "max_capacity_request_ms": 23.033,
+    "cleanup_error": null,
+    "snapshot_installs": [
+      {
+        "node": 1,
+        "built_total": 20,
+        "rebuilt_on_demand": 0,
+        "reused": 178,
+        "installed_total": 0
+      },
+      {
+        "node": 2,
+        "built_total": 0,
+        "rebuilt_on_demand": 0,
+        "reused": 0,
+        "installed_total": 0
+      },
+      {
+        "node": 3,
+        "built_total": 20,
+        "rebuilt_on_demand": 0,
+        "reused": 0,
+        "installed_total": 0
+      }
+    ]
+  },
+  "post_regressions": [
+    {
+      "name": "recovery",
+      "scenario": "cross-vm-recovery",
+      "status": "passed",
+      "elapsed_seconds": 42.006,
+      "exit_code": 0
+    },
+    {
+      "name": "install-enospc",
+      "scenario": "vm-enospc-snapshot-install",
+      "status": "passed",
+      "elapsed_seconds": 34.583,
+      "exit_code": 0
+    }
+  ],
+  "cleanup": {
+    "guests_verified": 3,
+    "timers_restored": true,
+    "active_runs": false,
+    "owned_loops_dm_or_fault_units": false,
+    "daemon_and_peer_services_disabled": true,
+    "data_preserved": true,
+    "artifacts": [
+      "src/target/klog-lab/lab-104-106/capacity-final-guests.json",
+      "src/target/klog-lab/lab-104-106/capacity-confirmed-final-guests.json"
+    ]
+  },
+  "previous_failure": {
+    "artifact": "src/target/klog-validation/reuse-vm-100k/100k-1",
+    "cause": "capacity waited on snapshot installation mutation lock, exceeding the unchanged 5 second HTTP timeout",
+    "full_history_verified": false
+  },
+  "limits_of_evidence": [
+    "Two successful 100k rounds on the same physical host are not independent failure domains or production SLO evidence",
+    "The second attempt failed; the third adds strictly checked retries for stale CAS transport failures, without changing daemon behavior or resource bounds",
+    "100 ms sampling may miss transient peaks; process HWM, reservations and logical disk bytes are distinct",
+    "No full BuckyOS build or Zone DV, 500k cross-VM, long-running workload or cross-VM interrupted-install exercise in this change"
+  ]
+}

@@ -86,3 +86,7 @@ loopback 不可用时使用 `KLOG_TEST_NOT_RUN:` 标记；原来静默返回成�
 - `src/kernel/klog/src/test/network.rs`
 
 流式快照回归纳入 unit-library 和 cluster-snapshot-io：运行中复用/尾部回放、重启恢复下界补齐、真实 HTTP 大分块/8 MiB body 边界、安装失败并发 purge、取消安装和重启补 purge 的持久化屏障、归档边界、共享预算、取消 IO、发送句柄、同 ID 重试、完整 generation 原子发布及三个真实子进程中断边界；三节点用小预算验证 purge 后快照追赶和容量计量。resource 报告除原有恢复比对和资源样本外，必须具备 source/target 峰值预留、不超过配置上限且完成后释放为零；缺失或泄漏均失败。候选 generation 的采样独立于 `.snapshot-work`，二者不能混用比较。
+
+unit-library 还覆盖 capacity 在安装锁被占用时的真实签名 HTTP 响应、安装取消后原子边界、慢采样超时/取消后不叠加后台任务与显式读取失败。HTTP 用例标记 loopback 前置条件；受限环境无法监听必须计为未执行。跨 VM 大状态报告分别记录容量状态不可用与传输失败，不通过延长 capacity HTTP 超时掩盖安装阻塞。
+
+大状态夹具的 stale/ABA 预期拒绝操作支持瞬态未知结果后的有界重试，但必须强一致确认值及全局 revision 不变，并最终收到明确的 VersionConflict。unit-vm-large-state 覆盖重试前后状态变化、意外成功、读写错误以及仅有未变读结果却没有冲突响应的拒绝判定。

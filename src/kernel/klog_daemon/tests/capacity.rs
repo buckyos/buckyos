@@ -348,20 +348,33 @@ async fn low_disk_blocks_growth_but_keeps_replication_reads_and_retention() -> R
 }
 
 async fn capacity(node: &TestNode) -> Result<klog::capacity::KLogCapacityReport, String> {
-    reqwest::Client::new()
-        .get(format!(
-            "http://127.0.0.1:{}{}",
-            node.admin_port,
-            klog::capacity::CAPACITY_PATH
-        ))
-        .send_signed()
-        .await
-        .map_err(string)?
-        .error_for_status()
-        .map_err(string)?
-        .json()
-        .await
-        .map_err(string)
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let report = reqwest::Client::new()
+            .get(format!(
+                "http://127.0.0.1:{}{}",
+                node.admin_port,
+                klog::capacity::CAPACITY_PATH
+            ))
+            .send_signed()
+            .await
+            .map_err(string)?
+            .error_for_status()
+            .map_err(string)?
+            .json::<klog::capacity::KLogCapacityReport>()
+            .await
+            .map_err(string)?;
+        match &report.state {
+            klog::capacity::KLogCapacitySample::Ready { .. } => return Ok(report),
+            klog::capacity::KLogCapacitySample::Busy
+            | klog::capacity::KLogCapacitySample::TimedOut
+                if Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await
+            }
+            _ => return Err(format!("Capacity state unavailable: {:?}", report.state)),
+        }
+    }
 }
 
 #[tokio::test]
@@ -408,19 +421,31 @@ async fn capacity_catches_up_multiple_batches_and_obeys_round_pause() -> Result<
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
-    assert_eq!(limited.state.retention.logs_removed, 1024);
-    assert!(limited.state.retention_pending);
+    assert_eq!(
+        limited.state.as_ready().unwrap().retention.logs_removed,
+        1024
+    );
+    assert!(limited.state.as_ready().unwrap().retention_pending);
     assert_eq!(limited.maintenance.max_batches, 8);
     assert_eq!(limited.maintenance.interval_ms, 2000);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(capacity(&node).await?.state.retention.logs_removed, 1024);
+    assert_eq!(
+        capacity(&node)
+            .await?
+            .state
+            .as_ready()
+            .unwrap()
+            .retention
+            .logs_removed,
+        1024
+    );
     let completed = wait_retained(&node, last).await?;
     assert_eq!(completed.logs_removed, 1537);
     let report = capacity(&node).await?;
-    assert!(!report.state.retention_pending);
+    assert!(!report.state.as_ready().unwrap().retention_pending);
     assert_eq!(report.maintenance.batches_committed, 13);
     assert_eq!(report.maintenance.write_failures, 0);
-    assert_eq!(report.state.expired_requests_sampled, 0);
+    assert_eq!(report.state.as_ready().unwrap().expired_requests_sampled, 0);
     eprintln!(
         "capacity_smoke: logs=1537 write_ms={} retention_ms={} batches={}",
         write_elapsed.as_millis(),
@@ -457,7 +482,10 @@ async fn capacity_catches_up_multiple_batches_and_obeys_round_pause() -> Result<
     wait_single_node_leader(port, 1, Duration::from_secs(20)).await?;
     let report = capacity(&node).await?;
     assert_eq!(report.maintenance.batches_committed, 0);
-    assert_eq!(report.state.retention.logs_removed, 1537);
+    assert_eq!(
+        report.state.as_ready().unwrap().retention.logs_removed,
+        1537
+    );
     node.stop().await;
     Ok(())
 }

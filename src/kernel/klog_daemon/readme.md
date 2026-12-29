@@ -279,3 +279,5 @@ checkpoint/backup 的构建和恢复工作区使用 `data_dir/state_store.rocks/
 `[storage.snapshots]` 的 `max_snapshot_bytes` 默认 2 GiB，`max_temporary_bytes` 默认 8 GiB；环境入口为 `KLOG_SNAPSHOT_MAX_BYTES`、`KLOG_SNAPSHOT_TEMPORARY_BYTES`。接收、归档、恢复候选库、退役旧库和已发布快照共享额度，文件仍有发送句柄时保留额度。`/klog/admin/capacity` 的 `snapshots` 提供当前/峰值预留。超限返回存储错误，可能触发 Raft Fatal；不自动增配或清数据。配置需重启，旧实验目录不迁移。
 
 恢复先校验完整候选库，再原子切换 CURRENT_STATE；普通用户无需参与正常追赶和中断清理。原生引擎临时文件并非硬配额，Windows、硬断电和真实 ENOSPC 尚未实测。格式、回归与同配置资源对比见 [流式快照设计](../../../design/klog/snapshot-streaming.md)。
+
+容量诊断的 `state.status` 为 `ready` 时才带一致的状态库采样；`busy` / `timed_out` / `error` 分别表示锁被占用、250 ms 采样等待超时及读取失败，均不伪造空状态。`snapshots`、`disk` 和 `maintenance` 独立返回，快照安装期间仍可观察空间预算。HTTP 200 表示诊断响应成功，不保证状态库采样可用。

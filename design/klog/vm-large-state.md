@@ -33,14 +33,14 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 
 采样分别记录目录逻辑字节、按 inode 去重的实际分配块、Raft 日志库（含 WAL）、活动 generation、非活动 generation、`.snapshot-work`、快照目录和接收/发布暂存文件，并记录同一采样时刻非活动 generation、work、staging 的逻辑字节合计。非活动 generation 可能是候选或待删旧库，不能单凭这个分类声称全部都是候选。并发 rename/删除和短于采样周期的瞬时峰值可能被遗漏，采样峰值是下界；VmHWM 是进程生命周期峰值，不是某 phase 的独立峰值。
 
-另通过认证 capacity 入口记录当前预留及进程最高预留。预留峰值必须大于零且不超过配置；已发布快照仍计费，所以结束时不要求总预留为零。恢复后要求暂存项及非活动 generation 的实际逻辑字节收敛为零。物理目录计量与预留额度分别报告，不能互相代替。
+另通过认证 capacity 入口记录当前预留及进程最高预留，同时记录 state.status 和请求延迟。busy/timed_out 表示状态库采样暂不可用，仍校验返回的独立空间预算；error 或 HTTP 失败直接使测试失败。客户端五秒超时保持不变。预留峰值必须大于零且不超过配置；已发布快照仍计费，所以结束时不要求总预留为零。恢复后要求暂存项及非活动 generation 的实际逻辑字节收敛为零。物理目录计量与预留额度分别报告，不能互相代替。
 
 ## 工作负载和判定
 
 1. 初始写 128 条日志、1000 个 meta 键，在所有副本完成逐页核对。日志消息恰为 1024 字节，由固定种子生成非重复可打印内容；JSON 传输和字段开销不包含在 1 KiB 内。meta 初始值也是 1 KiB。
 2. 切断选定 Follower 的四条入向/出向 peer 隧道，保留管理通路和进程。健康多数派继续写满所选的 20000 或 100000 条日志，并执行第一组 32 个键的 CAS 历史。必须看到 Leader 的 snapshot index 不落后造数完成后的实际 Raft applied 超过一个 5000 条间隔、purge 已超过 Follower 原 applied，且 Follower applied 未移动。
 3. 写 128 条恢复前对照日志；与恢复并发阶段均为 4 个客户端，每次调用结束后等待 20 ms。批量造数每次等待 10 ms；发送率受 RPC 时长影响，不是固定吞吐。使用现有固定桶延迟直方图，统计成功和失败；原始请求/结果另外落盘，规模及重试次数有上限。
-4. 恢复隧道，同时持续业务日志写入与第二组 32 个键的 CAS 竞争。日志至少持续 3 秒且覆盖追赶观察窗口；追加上限分别为 3968 / 32768 条、追赶最多 120 秒、单请求最多 128 次且总重试窗口 30 秒。可重试错误只放行 Timeout/Unavailable/NotLeader/LeaderUnavailable/Overloaded，用原 request ID/内容重试；其他错误或预算耗尽直接失败。meta 保留原 expected_revision/内容，可重试的 LeaderUnavailable/NotLeader/Overloaded 有界重试。可能提交的 put/delete 遇到 Timeout/Unavailable 时，先以 strong_read 查询该键及全局 revision：只有完整前态且全局版本未变才重试；精确后态且版本仅前进一次才确认提交；并发竞争中读到另一候选值时确认落败。重试后的 VersionConflict 只有此前存在未知结果才进入读回确认，不直接合成为成功。读回发现额外变更、错误键/版本或不完整页面立即失败；最多 128 次、间隔 250 ms，含读回的整体窗口 30 秒。原始超时、读回内容和确认方式分别留证，报告单列读回确认次数；应当被拒绝的 stale/ABA 操作仍要求收到明确 VersionConflict。
+4. 恢复隧道，同时持续业务日志写入与第二组 32 个键的 CAS 竞争。日志至少持续 3 秒且覆盖追赶观察窗口；追加上限分别为 3968 / 32768 条、追赶最多 120 秒、单请求最多 128 次且总重试窗口 30 秒。可重试错误只放行 Timeout/Unavailable/NotLeader/LeaderUnavailable/Overloaded，用原 request ID/内容重试；其他错误或预算耗尽直接失败。meta 保留原 expected_revision/内容，可重试的 LeaderUnavailable/NotLeader/Overloaded 有界重试。可能提交的 put/delete 遇到 Timeout/Unavailable 时，先以 strong_read 查询该键及全局 revision：只有完整前态且全局版本未变才重试；精确后态且版本仅前进一次才确认提交；并发竞争中读到另一候选值时确认落败。重试后的 VersionConflict 只有此前存在未知结果才进入读回确认，不直接合成为成功。读回发现额外变更、错误键/版本或不完整页面立即失败；最多 128 次、间隔 250 ms，含读回的整体窗口 30 秒。原始超时、读回内容和确认方式分别留证，报告单列读回确认次数；应当被拒绝的 stale/ABA 操作仍要求收到明确且不可重试的 VersionConflict。它们遇到 Timeout/Unavailable 后，先强一致回读确认原值与全局 revision 未变，再使用相同旧 expected_revision 有界重试；收到明确冲突后再次回读验证不变。任意意外成功、值/版本变化或不可重试错误均失败，不把“未变”的读结果直接当成冲突。整个流程最多 30 秒、128 次写请求，报告单列 conflicts_retried_after_unknown。
 5. Follower 必须安装新的大快照（snapshot index 满足同一实际水位下界，并验证 CURRENT_STATE generation 切换），并达到恢复前固定 applied 水位且 ready。恢复时间从开始恢复隧道计量，另记录全部隧道命令返回到观察到追平的时间；包含控制命令/轮询成本，不是内部 install 的纯 CPU/IO 时长。必须有业务写入和 CAS 请求的调用区间与该窗口相交。报告恢复前、整个并发阶段及与追赶窗口重叠部分的延迟，成功/失败分开。
 6. 通过恢复后的节点执行第三组 CAS 历史，等待全部副本到达最终固定水位。逐页核对每一条已确认日志的 ID、消息、时间戳、node_id、request_id、level、source 和 attrs；拒绝缺失、额外、重复或倒序项。meta 使用稳定 revision 游标分页，逐 key/value/revision 对照历史模型，并在副本间比较全部字段。旧游标必须返回 CursorStale；幂等重试必须返回原 ID；身份文件保持不变。2 万档重试首条，10 万档重试第 90000 条，使验证锚点仍位于产品默认 5 分钟去重窗口内；不扩大 TTL，也不声称窗口外永久去重。
 
@@ -48,7 +48,7 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 
 ## 结果与清理
 
-`large-history.daemon.log` 保存调用意图及结果，包含原 payload 和区间；`capacity-history.daemon.log` 保存预算采样；每个节点保存 `resources.json`、`resource-samples.jsonl`；`large-state.json` 汇总固定水位、追赶时间、延迟、历史计数和预算。统一入口记录源代码/二进制摘要和执行判定。采样失败或缺少任一 phase 的数据不能通过。
+`large-history.daemon.log` 保存调用意图及结果，包含原 payload 和区间；`capacity-history.daemon.log` 保存预算、状态可用性及请求耗时；每个节点保存 `resources.json`、`resource-samples.jsonl`；`large-state.json` 汇总固定水位、追赶时间、延迟、历史计数和预算，catchup 中还包含每节点 capacity_status_counts 与有界直方图 capacity_latency。统一入口记录源代码/二进制摘要和执行判定。采样失败或缺少任一 phase 的数据不能通过。
 
 每轮检查三个节点的快照日志：按需重建至多一次，原 Leader 的复用次数必须大于零；正常 snapshot policy 构建另列 `built_total`，实际安装完成另列 `installed_total`。10 万档中，若首份快照传输/安装期间新策略快照推进 purge，Follower 可能需要再次安装；不能把重复安装与获取时按需重建混为同一计数。报告缺少复用、反复按需重建、无追赶重叠业务或历史不一致均失败。
 

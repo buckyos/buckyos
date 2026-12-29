@@ -340,10 +340,15 @@ async fn every_snapshot_strategy_preserves_meta_clock_and_dedup() -> anyhow::Res
     Ok(())
 }
 
+#[derive(Default)]
 struct GatedStore {
     inner: MemoryStateStore,
     commit_gate: Option<(Arc<Notify>, Arc<Notify>)>,
     install_gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    capacity_gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    capacity_calls: Arc<std::sync::atomic::AtomicUsize>,
+    fail_capacity: bool,
+    resources: Option<Arc<crate::snapshot_io::SnapshotResources>>,
     snapshot_delay: Duration,
     entered: Arc<Notify>,
     resume: Arc<Notify>,
@@ -351,7 +356,24 @@ struct GatedStore {
 
 #[async_trait::async_trait]
 impl KLogStateStore for GatedStore {
+    fn snapshot_resources(&self) -> Option<Arc<crate::snapshot_io::SnapshotResources>> {
+        self.resources.clone()
+    }
     async fn expired_requests(&self, clock_ms: u64, limit: usize) -> KResult<Vec<String>> {
+        let call = self
+            .capacity_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if call == 0
+            && let Some((entered, resume)) = &self.capacity_gate
+        {
+            entered.notify_one();
+            resume.notified().await;
+        }
+        if self.fail_capacity {
+            return Err(crate::KLogError::InvalidFormat(
+                "injected capacity read failure".into(),
+            ));
+        }
         self.inner.expired_requests(clock_ms, limit).await
     }
     async fn commit_apply(&self, u: KLogStateUpdate) -> KResult<()> {
@@ -430,6 +452,7 @@ async fn snapshot_and_concurrent_apply_share_one_state_boundary() -> anyhow::Res
             snapshot_delay: Duration::ZERO,
             entered: entered.clone(),
             resume: resume.clone(),
+            ..Default::default()
         }),
         &root,
     )
@@ -806,6 +829,7 @@ async fn blocking_io_cancelled_apply_keeps_transaction_lock_until_commit() -> an
             snapshot_delay: Duration::ZERO,
             entered: Arc::new(Notify::new()),
             resume: Arc::new(Notify::new()),
+            ..Default::default()
         })))
         .await?,
     );
@@ -863,6 +887,7 @@ async fn blocking_io_cancelled_snapshot_keeps_publication_serial_and_runtime_res
             snapshot_delay: Duration::from_millis(250),
             entered: entered.clone(),
             resume: resume.clone(),
+            ..Default::default()
         }),
         &root,
     )
@@ -929,6 +954,7 @@ async fn blocking_io_cancelled_install_cannot_overwrite_a_later_apply() -> anyho
             snapshot_delay: Duration::ZERO,
             entered: Arc::new(Notify::new()),
             resume: Arc::new(Notify::new()),
+            ..Default::default()
         }),
         &root.join("target"),
     )
@@ -1125,6 +1151,262 @@ async fn snapshot_reuse_rebuilds_to_restart_watermark_once_then_reuses() -> anyh
             assert_eq!(source.get_current_snapshot().await?.unwrap().meta, expected);
         }
     }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+struct ResumeOnDrop(Arc<Notify>);
+
+impl Drop for ResumeOnDrop {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
+#[tokio::test]
+async fn capacity_timeout_and_cancellation_keep_io_serial_and_bounded() -> anyhow::Result<()> {
+    use crate::capacity::KLogCapacitySample;
+    for cancel in [false, true] {
+        let entered = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let _release = ResumeOnDrop(resume.clone());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let manager = Arc::new(
+            KLogStateStoreManager::new(Arc::new(Box::new(GatedStore {
+                capacity_gate: Some((entered.clone(), resume.clone())),
+                capacity_calls: calls.clone(),
+                ..Default::default()
+            })))
+            .await?,
+        );
+        manager.apply_entry(put(1, "old", None)).await?;
+        let request = tokio::spawn({
+            let manager = manager.clone();
+            async move { manager.capacity_sample(100).await }
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered.notified()).await?;
+        if cancel {
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+        } else {
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(2), request).await??,
+                KLogCapacitySample::TimedOut
+            ));
+        }
+        for _ in 0..8 {
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_millis(100), manager.capacity_sample(100))
+                    .await?,
+                KLogCapacitySample::Busy
+            ));
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let mut write = tokio::spawn({
+            let manager = manager.clone();
+            async move { manager.apply_entry(put(2, "new", Some(1))).await }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), &mut write)
+                .await
+                .is_err()
+        );
+        assert_eq!(manager.get_meta_entry("key").await?.unwrap().revision, 1);
+        resume.notify_one();
+        let result = tokio::time::timeout(Duration::from_secs(2), write).await???;
+        assert!(matches!(
+            result,
+            KLogResponse::MetaPutOk { revision: 2, .. }
+        ));
+        manager.wait_io_idle().await?;
+        let sample = manager.capacity_sample(100).await;
+        assert_eq!(sample.as_ready().unwrap().last_applied.unwrap().index, 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn capacity_read_failure_is_explicit_and_releases_mutation_lock() -> anyhow::Result<()> {
+    let manager = KLogStateStoreManager::new(Arc::new(Box::new(GatedStore {
+        fail_capacity: true,
+        ..Default::default()
+    })))
+    .await?;
+    let sample = manager.capacity_sample(100).await;
+    let json = serde_json::to_value(&sample)?;
+    assert_eq!(json["status"], "error");
+    assert!(
+        json["message"]
+            .as_str()
+            .unwrap()
+            .contains("injected capacity read failure")
+    );
+    assert!(json.get("last_applied").is_none());
+    let decoded: crate::capacity::KLogCapacitySample = serde_json::from_value(json)?;
+    assert!(decoded.as_ready().is_none());
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        manager.apply_entry(put(1, "after error", None)),
+    )
+    .await??;
+    assert_eq!(manager.get_meta_entry("key").await?.unwrap().revision, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn capacity_http_remains_observable_during_cancelled_atomic_install() -> anyhow::Result<()> {
+    use crate::auth::{KLogAuth, KLogPrincipal, KLogRole, KLogSecurityConfig, send_request};
+    use crate::capacity::{CAPACITY_PATH, KLogCapacityReport, KLogCapacitySample};
+    use crate::network::{KNetworkFactory, KNetworkServer};
+    use crate::snapshot_io::SnapshotResources;
+    let root = unique_test_path("capacity_install");
+    let (mut source, _) = machine(Box::new(MemoryStateStore::new()), &root.join("source")).await?;
+    source
+        .apply([put(1, "source", None), put(2, "snapshot", Some(1))])
+        .await?;
+    let snapshot = source.build_snapshot().await?;
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let _release = ResumeOnDrop(resume.clone());
+    let resources = SnapshotResources::new(Default::default()).map_err(anyhow::Error::msg)?;
+    let reservation = resources.reserve_existing(4096)?;
+    let (mut target, manager) = machine(
+        Box::new(GatedStore {
+            install_gate: Some((entered.clone(), resume.clone())),
+            resources: Some(resources),
+            ..Default::default()
+        }),
+        &root.join("target"),
+    )
+    .await?;
+    target.apply([put(1, "old", None)]).await?;
+    let (raft_machine, _) = machine(Box::new(MemoryStateStore::new()), &root.join("http")).await?;
+    let raft = Arc::new(
+        openraft::Raft::new(
+            1,
+            Arc::new(openraft::Config::default().validate()?),
+            KNetworkFactory::new(1),
+            crate::logs::MemoryLogStorage::new(),
+            raft_machine,
+        )
+        .await?,
+    );
+    let (pem, jwk) = name_lib::generate_ed25519_key_pair();
+    let did = name_lib::get_device_did_from_ed25519_jwk(&jwk).unwrap();
+    let key_file = root.join("key.pem");
+    std::fs::write(&key_file, pem)?;
+    let auth = KLogAuth::from_config(
+        &KLogSecurityConfig {
+            local_did: did.clone(),
+            private_key_file: key_file,
+            principals: vec![KLogPrincipal {
+                did,
+                node_id: Some(1),
+                roles: std::collections::BTreeSet::from([KLogRole::Node, KLogRole::Admin]),
+            }],
+            replay: Default::default(),
+        },
+        "klog",
+        1,
+        1,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let listeners = (0..2)
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0"))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                anyhow::anyhow!("KLOG_TEST_NOT_RUN: loopback bind unavailable: {error}")
+            } else {
+                error.into()
+            }
+        })?;
+    let raft_addr = listeners[0].local_addr()?.to_string();
+    let admin_addr = listeners[1].local_addr()?.to_string();
+    drop(listeners);
+    let server = KNetworkServer::new(raft_addr, raft.clone())
+        .with_admin_addr(admin_addr.clone())
+        .with_auth(auth.clone())
+        .with_state_store_manager(manager.clone());
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        server
+            .run_with_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(1))
+        .build()?;
+    let url = format!("http://{admin_addr}{CAPACITY_PATH}");
+    let signer = auth.signer();
+    let request = || send_request(client.get(&url), Some(&signer), Some(1));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(response) = request().await {
+                let report = response
+                    .error_for_status()?
+                    .json::<KLogCapacityReport>()
+                    .await?;
+                assert_eq!(
+                    report.state.as_ready().unwrap().last_applied.unwrap().index,
+                    1
+                );
+                break Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    let install = tokio::spawn(async move {
+        target
+            .install_snapshot(&snapshot.meta, snapshot.snapshot)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified()).await?;
+    install.abort();
+    assert!(install.await.unwrap_err().is_cancelled());
+    let mut apply = tokio::spawn({
+        let manager = manager.clone();
+        async move { manager.apply_entry(put(3, "later", Some(2))).await }
+    });
+    for _ in 0..3 {
+        let report = tokio::time::timeout(Duration::from_millis(500), request())
+            .await??
+            .error_for_status()?
+            .json::<KLogCapacityReport>()
+            .await?;
+        assert!(matches!(report.state, KLogCapacitySample::Busy));
+        assert_eq!(report.snapshots.unwrap().reserved_bytes, 4096);
+        assert_eq!(report.node_id, 1);
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), &mut apply)
+            .await
+            .is_err()
+    );
+    let old = manager.get_meta_entry("key").await?.unwrap();
+    assert_eq!((old.value.as_str(), old.revision), ("old", 1));
+    resume.notify_one();
+    let reply = tokio::time::timeout(Duration::from_secs(3), apply).await???;
+    assert!(matches!(reply, KLogResponse::MetaPutOk { revision: 3, .. }));
+    manager.wait_io_idle().await?;
+    drop(reservation);
+    let report = request()
+        .await?
+        .error_for_status()?
+        .json::<KLogCapacityReport>()
+        .await?;
+    assert_eq!(
+        report.state.as_ready().unwrap().last_applied.unwrap().index,
+        3
+    );
+    assert_eq!(report.snapshots.unwrap().reserved_bytes, 0);
+    assert_eq!(manager.get_meta_entry("key").await?.unwrap().value, "later");
+    let _ = stop.send(());
+    server.await?.map_err(anyhow::Error::msg)?;
+    raft.shutdown().await?;
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

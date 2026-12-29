@@ -52,11 +52,13 @@ append/meta put 在公共接口和内部转发入口均检查，返回 507 INSUF
 
 GC 使用过期时间索引，按批量上限读取，不扫描全部去重键；retention 从日志主键最小值顺序读取有界批次，删除时同步维护二级索引。查询现存日志使用原有主键/level/source 索引。维护状态与 disk 诊断可分别从 admin retention 和 health/ready 查询。
 
-GET /klog/admin/capacity 需 admin 签名并遵循 loopback 限制，返回本节点已应用状态，不做多数派屏障或转发，Follower、Learner 或失去多数派时仍可诊断。state 内的 last_applied、dedup_clock_ms、retention 和过期采样在同一 mutation 锁下读取；node_id/current_leader 是本地 Raft 观察。响应不是集群一致性快照，也不是 readiness 结论。
+GET /klog/admin/capacity 需 admin 签名并遵循 loopback 限制，返回本节点已应用状态，不做多数派屏障或转发，Follower、Learner 或失去多数派时仍可诊断。state.status=ready 时，last_applied、dedup_clock_ms、retention 和过期采样在同一 mutation 锁下读取；node_id/current_leader 是本地 Raft 观察。响应不是集群一致性快照，也不是 readiness 结论。
 
 过期采样只从索引读取最多 129 项，expired_requests_sampled 最多为 128；expired_requests_has_more=true 表示至少还有一项，不是全量计数。sample_limit 明示此上限。evaluated_at_ms 使用 max(本机现在, 已复制逻辑时钟)，仅用于诊断，不推进逻辑时钟或删除记录。retention_pending 直接比较安全目标与已清理水位，不把日志 ID 差值当成条目数量。累计 dedup_removed/logs_removed 属于复制状态；逻辑删除量不能当作已释放物理字节数。
 
-health/ready 与 capacity 的 maintenance 字段报告本进程策略、轮数、已确认批数、失败/慢请求次数、上一轮批数/耗时/停止原因、当前请求等待时间、最近成功距今时间及最近写入错误。last_round_stop 为 idle、batch_limit、time_budget、leader_changed 或 write_error；batch_limit/time_budget 表示预算停止，本身不证明仍有积压，应结合 state 判断。进行中的轮次由 in_flight_ms 观察，last_round_* 仍代表上一轮。计数在进程重启后归零，不等同于持久化的删除计数；副本只应用 Leader 提案，本地 batches_committed 可为 0。容量接口失败返回现有错误信封，不伪造空状态。
+health/ready 与 capacity 的 maintenance 字段报告本进程策略、轮数、已确认批数、失败/慢请求次数、上一轮批数/耗时/停止原因、当前请求等待时间、最近成功距今时间及最近写入错误。last_round_stop 为 idle、batch_limit、time_budget、leader_changed 或 write_error；batch_limit/time_budget 表示预算停止，本身不证明仍有积压，应结合 state 判断。进行中的轮次由 in_flight_ms 观察，last_round_* 仍代表上一轮。计数在进程重启后归零，不等同于持久化的删除计数；副本只应用 Leader 提案，本地 batches_committed 可为 0。容量接口先尝试取得 mutation 锁；被 apply、快照构建或安装占用时立即返回 state.status=busy。取得锁后在 blocking 任务内采样，最多等待 250 ms，超时返回 timed_out，读取或任务失败返回 error 和 message。只有 ready 带状态字段，其余状态不返回空值、零计数或旧缓存。四种采样状态均以 HTTP 200 返回诊断，调用方必须检查 state.status；鉴权、配置等入口失败仍使用错误信封。
+
+无论状态库采样是否可用，capacity 都继续返回 snapshots、disk、maintenance 和本地 Raft 观察，因此安装期间仍可查询预留预算。它们各自保留原有新鲜度和生命周期，不与 state 构成同一时刻的原子快照。超时或 HTTP 请求取消不会撤销已经开始的底层 IO：后台采样持锁直至完成，随后请求返回 busy，不排队叠加采样任务。快照安装仍持有完整 mutation 锁及原有发布/持久化屏障；容量查询不提前释放安装锁，也不改变业务查询与写入的一致性。250 ms 是状态采样等待上限，不是整个 HTTP 请求或磁盘 IO 的硬实时保证。
 
 验证覆盖窗口端点、替换记录、时钟回拨、批次大小、低磁盘状态与恢复、采样错误/过期、索引清理、全部日志清除后 ID 单调、原子写失败、快照/重启和切主恢复、角色限制、REST/JSON-RPC/转发错误语义。所有破坏性测试使用临时目录，不填满真实文件系统。
 
@@ -67,3 +69,5 @@ health/ready 与 capacity 的 maintenance 字段报告本进程策略、轮数�
 后续已将生产存储 IO 移入有界 blocking 任务，并把快照暂存区迁入状态库所在文件系统，补齐取消与重启清理；见 [快照与 IO 设计](snapshot-io.md)。这不改变上述磁盘准入、GC 和 retention 契约。
 
 快照空间现使用节点共享预算；capacity 的 snapshots 字段返回 limits、reserved_bytes 和 peak_reserved_bytes，详见 [流式快照设计](snapshot-streaming.md)。它不改变业务磁盘背压和复制 GC 规则，预留峰值不等于实际磁盘占用峰值。
+
+容量隔离回归覆盖真实签名 HTTP 在受控安装/取消期间返回 busy 与当前预留、旧状态可见及后续 CAS 顺序，慢采样超时/取消后的锁归属与有界任务数、显式读取错误及完成后 ready 恢复。跨 VM 大状态入口额外记录各节点 ready/busy/timed_out/error 次数与容量请求延迟。

@@ -89,3 +89,5 @@ admin 的 `GET /klog/admin/capacity` 返回本节点清理进度、有界过期�
 `klog_bench resource` 可生成固定种子的大状态数据，记录查询、BackupEngine 快照/恢复的耗时及 RSS/目录空间；统一入口 `--suite resource --timeout 600` 显式运行 2 万/10 万/50 万条基线，常规 `--suite all` 不运行这组。结果是本机状态库测量，不是集群性能承诺。配置、错误契约和测量边界见 [查询资源设计](../../../design/klog/query-resources.md)。
 
 生产快照已改为逐文件流式归档，安装在独立 generation 完成校验后原子切换，移除全量 payload 和整库恢复 WriteBatch。共享快照空间预算、目录布局、格式与验证边界见 [流式快照设计](../../../design/klog/snapshot-streaming.md)。
+
+容量诊断的 `state.status` 为 `ready` 时才带一致的状态库采样；`busy` / `timed_out` / `error` 分别表示锁被占用、250 ms 采样等待超时及读取失败，均不伪造空状态。`snapshots`、`disk` 和 `maintenance` 独立返回，快照安装期间仍可观察空间预算。HTTP 200 表示诊断响应成功，不保证状态库采样可用。

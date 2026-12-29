@@ -816,26 +816,20 @@ impl KNetworkServer {
                 return Self::error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
             }
         };
-        match manager.capacity_state(now).await {
-            Ok(capacity) => {
-                let metrics = state.raft.metrics().borrow().clone();
-                (
-                    StatusCode::OK,
-                    Json(crate::capacity::KLogCapacityReport {
-                        snapshots: manager.snapshot_resource_report(),
-                        node_id: metrics.id,
-                        current_leader: metrics.current_leader,
-                        state: capacity,
-                        disk: health.disk().report(),
-                        maintenance: health.maintenance().report(),
-                    }),
-                )
-                    .into_response()
-            }
-            Err(error) => {
-                Self::error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-            }
-        }
+        let capacity = manager.capacity_sample(now).await;
+        let metrics = state.raft.metrics().borrow().clone();
+        (
+            StatusCode::OK,
+            Json(crate::capacity::KLogCapacityReport {
+                snapshots: manager.snapshot_resource_report(),
+                node_id: metrics.id,
+                current_leader: metrics.current_leader,
+                state: capacity,
+                disk: health.disk().report(),
+                maintenance: health.maintenance().report(),
+            }),
+        )
+            .into_response()
     }
 
     async fn handle_retention_status(

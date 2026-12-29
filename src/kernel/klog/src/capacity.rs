@@ -154,9 +154,42 @@ pub struct KLogCapacityReport {
     pub snapshots: Option<crate::snapshot_io::SnapshotResourceReport>,
     pub node_id: crate::KNodeId,
     pub current_leader: Option<crate::KNodeId>,
-    pub state: KLogCapacityState,
+    pub state: KLogCapacitySample,
     pub disk: KLogDiskReport,
     pub maintenance: KLogMaintenanceReport,
+}
+
+pub const CAPACITY_SAMPLE_TIMEOUT_MS: u64 = 250;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum KLogCapacitySample {
+    Ready {
+        #[serde(flatten)]
+        state: KLogCapacityState,
+    },
+    Busy,
+    TimedOut,
+    Error {
+        message: String,
+    },
+}
+
+impl KLogCapacitySample {
+    pub fn as_ready(&self) -> Option<&KLogCapacityState> {
+        match self {
+            Self::Ready { state } => Some(state),
+            _ => None,
+        }
+    }
+    pub fn status(&self) -> &'static str {
+        match self {
+            Self::Ready { .. } => "ready",
+            Self::Busy => "busy",
+            Self::TimedOut => "timed_out",
+            Self::Error { .. } => "error",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

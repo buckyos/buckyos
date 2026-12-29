@@ -7,7 +7,7 @@ kind = "rust"
 target = "klog"
 assertions = "存储原子性、流式快照、共享空间预算、发布进程中断恢复、GC、业务契约和网络错误传播"
 loopback = false
-loopback_prefixes = ["test::network::", "rpc::client::tests::test_json_rpc_"]
+loopback_prefixes = ["test::network::", "rpc::client::tests::test_json_rpc_", "test::state_machine_safety::capacity_http_"]
 
 [[scenario]]
 id = "unit-daemon"

@@ -513,31 +513,72 @@ impl KLogStateStoreManager {
         .await
     }
 
-    pub async fn capacity_state(&self, now_ms: u64) -> KResult<crate::capacity::KLogCapacityState> {
-        self.run_locked(move |this| async move {
-            let meta = this
-                .state_store
-                .load_state_machine_meta()
-                .await?
-                .unwrap_or_default();
-            let evaluated_at_ms = now_ms.max(meta.dedup_clock_ms);
-            let expired = this
-                .state_store
-                .expired_requests(evaluated_at_ms, MAINTENANCE_BATCH_SIZE + 1)
-                .await?;
-            Ok(crate::capacity::KLogCapacityState {
-                last_applied: meta.last_applied_log_id,
-                evaluated_at_ms,
-                dedup_clock_ms: meta.dedup_clock_ms,
-                retention_pending: meta.maintenance.retained_through
-                    < meta.maintenance.retention_target,
-                retention: meta.maintenance,
-                expired_requests_sampled: expired.len().min(MAINTENANCE_BATCH_SIZE),
-                expired_requests_has_more: expired.len() > MAINTENANCE_BATCH_SIZE,
-                sample_limit: MAINTENANCE_BATCH_SIZE,
-            })
-        })
+    pub async fn capacity_sample(&self, now_ms: u64) -> crate::capacity::KLogCapacitySample {
+        use crate::capacity::{CAPACITY_SAMPLE_TIMEOUT_MS, KLogCapacitySample};
+        let Ok(guard) = self.mutation.clone().try_lock_owned() else {
+            return KLogCapacitySample::Busy;
+        };
+        let runtime = tokio::runtime::Handle::current();
+        let this = self.clone();
+        let mut task = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let result = runtime.block_on(this.read_capacity_state(now_ms));
+            if let Err(error) = &result {
+                warn!("Capacity state sampling failed: {error}");
+            }
+            result
+        });
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(CAPACITY_SAMPLE_TIMEOUT_MS),
+            &mut task,
+        )
         .await
+        {
+            Ok(Ok(Ok(state))) => KLogCapacitySample::Ready { state },
+            Ok(Ok(Err(error))) => KLogCapacitySample::Error {
+                message: error.to_string(),
+            },
+            Ok(Err(error)) => KLogCapacitySample::Error {
+                message: Self::task_error(error).to_string(),
+            },
+            Err(_) => {
+                task.abort();
+                warn!("Capacity state sampling exceeded {CAPACITY_SAMPLE_TIMEOUT_MS}ms");
+                KLogCapacitySample::TimedOut
+            }
+        }
+    }
+
+    pub async fn capacity_state(&self, now_ms: u64) -> KResult<crate::capacity::KLogCapacityState> {
+        self.run_locked(move |this| async move { this.read_capacity_state(now_ms).await })
+            .await
+    }
+
+    async fn read_capacity_state(
+        &self,
+        now_ms: u64,
+    ) -> KResult<crate::capacity::KLogCapacityState> {
+        let meta = self
+            .state_store
+            .load_state_machine_meta()
+            .await?
+            .unwrap_or_default();
+        let evaluated_at_ms = now_ms.max(meta.dedup_clock_ms);
+        let expired = self
+            .state_store
+            .expired_requests(evaluated_at_ms, MAINTENANCE_BATCH_SIZE + 1)
+            .await?;
+        Ok(crate::capacity::KLogCapacityState {
+            last_applied: meta.last_applied_log_id,
+            evaluated_at_ms,
+            dedup_clock_ms: meta.dedup_clock_ms,
+            retention_pending: meta.maintenance.retained_through
+                < meta.maintenance.retention_target,
+            retention: meta.maintenance,
+            expired_requests_sampled: expired.len().min(MAINTENANCE_BATCH_SIZE),
+            expired_requests_has_more: expired.len() > MAINTENANCE_BATCH_SIZE,
+            sample_limit: MAINTENANCE_BATCH_SIZE,
+        })
     }
 
     pub async fn maintenance_needed(&self, now_ms: u64) -> KResult<bool> {
