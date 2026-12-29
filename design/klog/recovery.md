@@ -99,6 +99,6 @@ Raft 快照服务于同一集群的副本追赶，不是完整灾备包。快照
 - 三 voter 集群中替换损坏的离线 voter，保持三 voter 目标和 quorum=2，数据及去重结果保留，删除旧 learner 后旧进程重启不自动重新加入。
 - 成员操作已提交但响应丢失，只发送一次写请求并回读结果；低磁盘诊断区分写入背压与 quorum。
 
-既有测试继续覆盖 Fatal、普通全体重启、切主、存储错误、快照取消/发布失败、清理与 purge 后真实快照追赶。此次 TCP 故障测试不是内核级丢包模型；跨机器不对称分区、抖动/延迟、Leader/状态库/快照 ENOSPC、只读/EIO、凭据轮换、灾备导入和长跑仍需专项验收。真实 Follower ENOSPC 已由有界独立 ext4 场景验证，包含多数派继续写和修复后原身份恢复，见 [故障演练](fault-drills.md)。另有三台专用 VM 的进程崩溃、Leader VM 重启和对称认证隧道分区，逐项核对全部确认日志与幂等结果，见 [故障演练](fault-drills.md)。这些 VM 运行独立 daemon，不是已集成的 BuckyOS 多 OOD；未修改原有 BuckyOS 节点。
+既有测试继续覆盖 Fatal、普通全体重启、切主、存储错误、快照取消/发布失败、清理与 purge 后真实快照追赶。此文件的本机 TCP 代理测试覆盖连接开关；内核 netem、跨 VM 非对称分区、WAL EIO/只读启动拒绝和多位置 ENOSPC 已另有隔离场景，范围以 [故障演练](fault-drills.md) 的矩阵为准。凭据轮换、灾备导入和完整长跑仍待专项交付或执行，后续测试顺序见 [覆盖审查](test-coverage.md)。真实 Follower ENOSPC 已由有界独立 ext4 场景验证，包含多数派继续写和修复后原身份恢复，见 [故障演练](fault-drills.md)。另有三台专用 VM 的进程崩溃、Leader VM 重启和对称认证隧道分区，逐项核对全部确认日志与幂等结果，见 [故障演练](fault-drills.md)。这些 VM 运行独立 daemon，不是已集成的 BuckyOS 多 OOD；未修改原有 BuckyOS 节点。
 
 对应实现：`src/kernel/klog/src/recovery.rs`、`src/kernel/klog/src/network/server.rs`、`src/kernel/klog/src/auth.rs`、`src/kernel/klog_daemon/src/admin.rs`、`src/kernel/klog_daemon/tests/recovery.rs`。
