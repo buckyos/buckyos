@@ -530,6 +530,23 @@ fn refused_cross_zone_logins_are_classified() {
     assert!(login_host("did:web:zone.example").is_err());
 }
 
+#[tokio::test]
+async fn an_address_on_the_desktop_entry_of_a_zone_signs_in_to_that_zone() {
+    assert_eq!(login_host("https://sys.buckyos.ai/kapi/aicc").unwrap(), "buckyos.ai");
+    assert_eq!(login_host("https://SYS.Zone.Example:8443").unwrap(), "zone.example:8443");
+    assert_eq!(login_host("https://system.example").unwrap(), "system.example");
+    assert_eq!(login_host("https://aicc.sys.example").unwrap(), "aicc.sys.example");
+
+    let source = sessions(Ok("session-token".into()));
+    let resolver = ZoneAiccLoginResolver::with_source(source.clone());
+    let mut context = login_context();
+    context.login_endpoint = "https://sys.upstream.example/kapi/aicc".into();
+    resolver.resolve_dynamic(&context).await.unwrap();
+    assert_eq!(source.hosts.lock().unwrap().as_slice(), ["upstream.example"]);
+    resolver.invalidate("zone-b").await;
+    assert_eq!(source.forgotten.load(Ordering::SeqCst), 1);
+}
+
 #[derive(Default)]
 struct NoStore;
 

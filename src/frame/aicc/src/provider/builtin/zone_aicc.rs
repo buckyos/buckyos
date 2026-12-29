@@ -203,7 +203,9 @@ fn installed_session_source() -> Option<Arc<dyn ZoneSessionSource>> {
 }
 
 /// `https://<host>` (or `did:web:<host>` turned into it by the caller) to
-/// the host the cross-Zone login addresses.
+/// the Zone host the cross-Zone login addresses. `sys.<zone>`, a Zone's
+/// desktop entry, names that Zone: its verify-hub accepts a login addressed
+/// to the Zone's own hostname only.
 pub(crate) fn login_host(login_endpoint: &str) -> ProviderResult<String> {
     let url = Url::parse(login_endpoint).map_err(|_| {
         ProviderError::InvalidConfiguration("login_endpoint must be https://<zone host>".into())
@@ -216,9 +218,10 @@ pub(crate) fn login_host(login_endpoint: &str) -> ProviderResult<String> {
         })?
         .trim_end_matches('.')
         .to_ascii_lowercase();
+    let host = host.strip_prefix("sys.").unwrap_or(&host);
     Ok(match url.port() {
         Some(port) => format!("{host}:{port}"),
-        None => host,
+        None => host.to_owned(),
     })
 }
 

@@ -232,6 +232,8 @@ Model Driver 只注册 `jev-1.13.0`；`typesafe.provider.json` 的 `model_driver
 | `pending`、`switching`、`blocked`、`ineligible` | 记下状态，本次刷新失败，按原有退避重试；已有的模型清单和地址保留 |
 | 连不上、`[SN:1033:…]`、其他错误、读不懂 | 用上次的实际地址（内存里的，重启后取存盘的）继续刷新；从没有过就失败。重启后 `upstream` 显示存盘的那次回答（`ready` 和三个地址），界面上的充值和管理入口还在 |
 
+登录发给地址所在的 Zone：地址的主机是 `sys.<Zone 主机名>`（Zone 的桌面入口）时，跨 Zone 登录发给 `<Zone 主机名>`，断言的 `aud` 也是它；verify-hub 只接受指向 Zone 自己主机名的断言（对 `sys.` 主机的回 `assertion is for another Zone`）。取模型和调用仍然用给出的地址。用户自己填的 `zone-aicc` 地址同样处理。线上 SN 给的就是 `https://sys.buckyos.ai/kapi/aicc`（Zone `did:web:buckyos.ai`）。
+
 只解析一层：SN 给的地址不再被询问。`base_url`、`recharge_url`、`manage_url` 不是 https 的丢弃。`provider.validate`（`validate_draft`）走同样的查询。
 
 **设备 token 只发给自己的 SN。** 询问带 `params.did = ZoneDocument.owner`。只有配置地址是 https 且域名和端口与 `ZoneDocument.sn` 一致时，才在 `sys[1]` 带设备 token（`buckyos_api::generate_sn_device_credentials`，`aud = sn-device`，和 node_daemon 向 SN 上报用的是同一个函数）；其他地址只带 DID。身份在启动时装入（`install_zone_upstream_identity`），没有装入时不询问。
