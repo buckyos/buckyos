@@ -2,7 +2,8 @@
 //! (`HealthTransition::BalanceExhausted`): the Zone owner is told once per
 //! period, until a call of that Provider succeeds again, with the Provider's
 //! balance page (`ui_hints.balance_url` of its Known Provider) as the link.
-//! The page usually also has the top-up entry.
+//! The page usually also has the top-up entry. An AICC the Zone's SN assigned
+//! is named as the SN, and the link is the top-up page the SN gave.
 
 use crate::health::HealthTransition;
 use crate::runtime::RuntimeState;
@@ -18,6 +19,8 @@ use std::time::Duration;
 pub(crate) const BALANCE_URL_HINT: &str = "balance_url";
 /// Region key of a `balance_url` object for every other region.
 const DEFAULT_REGION: &str = "default";
+/// How an AICC assigned by the SN is named to the owner.
+const SN_DISPLAY_NAME: &str = "BuckyOS SN";
 /// Waits before the later attempts to send a notice.
 const SEND_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
 
@@ -60,11 +63,33 @@ pub(crate) struct ExhaustedProvider {
 }
 
 impl ExhaustedProvider {
+    /// An AICC the Zone's SN assigned: named as the SN, with the top-up page
+    /// the SN gave, if it gave one.
+    fn assigned_by_sn(provider_instance_name: &str, recharge_url: Option<String>) -> Self {
+        Self {
+            provider_instance_name: provider_instance_name.to_owned(),
+            display_name: SN_DISPLAY_NAME.to_owned(),
+            balance_url: recharge_url,
+        }
+    }
+
     fn from_snapshot(
         snapshot: &crate::runtime::RuntimeSnapshot,
         provider_instance_name: &str,
     ) -> Self {
         let provider = snapshot.providers.get(provider_instance_name);
+        let assigned = provider.and_then(|provider| {
+            provider
+                .upstream_status()
+                .map(|status| status.recharge_url)
+                .or_else(|| {
+                    let upstream = provider.inventory.upstream.as_ref()?;
+                    Some(upstream.recharge_url.clone())
+                })
+        });
+        if let Some(recharge_url) = assigned {
+            return Self::assigned_by_sn(provider_instance_name, recharge_url);
+        }
         let display_name = provider
             .map(|provider| provider.profile.display_name.clone())
             .filter(|name| !name.trim().is_empty())
@@ -304,6 +329,29 @@ mod tests {
             Some("https://sn.buckyos.ai/billing/ai-token")
         );
         assert!(source.app_id.is_none() && source.agent_did.is_none());
+
+        // An AICC the SN assigned is named as the SN and links to the top-up
+        // page the SN gave; without one there is no link.
+        let assigned = ExhaustedProvider::assigned_by_sn(
+            "sn-aicc-provider",
+            Some("https://sn.buckyos.ai/recharge?u=alice".into()),
+        );
+        let req = balance_notice("alice", &assigned, 9);
+        assert_eq!(
+            req.prompt.title.as_deref(),
+            Some("AI Token balance used up: BuckyOS SN")
+        );
+        assert_eq!(
+            req.source.unwrap().link.as_deref(),
+            Some("https://sn.buckyos.ai/recharge?u=alice")
+        );
+        let req = balance_notice(
+            "alice",
+            &ExhaustedProvider::assigned_by_sn("sn-aicc-provider", None),
+            9,
+        );
+        assert_eq!(req.source.unwrap().link, None);
+        assert!(req.prompt.message.unwrap().contains("provider's website"));
 
         let bare = ExhaustedProvider {
             provider_instance_name: "my-proxy".into(),

@@ -18,12 +18,17 @@ import type {
   ValidationResult,
   WizardDraft,
 } from './types'
-import { getEmptySeed, getPopulatedSeed, model } from './seed'
+import { MOCK_SN_HOST, getEmptySeed, getPopulatedSeed, mockSnUpstream, model } from './seed'
 import { MOCK_USECASE_REQUIREMENTS } from './usecases'
 
-function isManagedSnProvider(provider: ProviderView): boolean {
+/** The managed instance of a Zone activated before `sn-aicc-provider`: AICC does not delete it. */
+function isLegacySnProvider(provider: ProviderView): boolean {
   return provider.config.provider_profile_id === 'sn'
     && provider.config.auth_mode === 'dynamic_login'
+}
+
+function urlHost(url: string): string {
+  try { return new URL(url).host } catch { return '' }
 }
 
 export function getScenarioFromURL(): 'empty' | 'populated' {
@@ -72,10 +77,9 @@ const discoveredModelsByType: Record<string, string[]> = {
 }
 
 /** `provider.validate` of a BuckyOS AICC: hosts starting `old.` have no Provider view, `closed.` open nothing to us;
- * a token must have the `bkai_` form. */
+ * a token must have the `bkai_` form; the SN serves this Zone only when it says `ready`. */
 function zoneAiccValidation(draft: WizardDraft): ValidationResult {
-  let host = ''
-  try { host = new URL(draft.base_url).host } catch { host = '' }
+  const host = urlHost(draft.base_url)
   const fail = (kind: NonNullable<ValidationResult['error_details']>[number]['kind'], message: string, authValid = true): ValidationResult => ({
     base_url_reachable: kind !== 'base_url', auth_valid: authValid, models_discovered: [], balance_available: false, errors: [message], error_details: [{ kind, message }],
   })
@@ -83,6 +87,8 @@ function zoneAiccValidation(draft: WizardDraft): ValidationResult {
   if (draft.auth_mode === 'api_key' && !/^bkai_[0-9a-f]{16}_[0-9a-f]{64}$/.test(draft.api_key.trim())) return fail('authentication', 'the upstream AICC refused the API Token', false)
   if (host.startsWith('old.')) return fail('protocol', 'the upstream AICC has no Provider view (models.list view=provider)')
   if (host.startsWith('closed.')) return fail('models', 'the upstream AICC lists no model for this caller')
+  const sn = host === MOCK_SN_HOST ? mockSnUpstream() : undefined
+  if (sn && sn.state !== 'ready') return fail('models', `the SN has no AICC ready for this Zone (${sn.state})${sn.message ? `: ${sn.message}` : ''}`)
   return { base_url_reachable: true, auth_valid: true, models_discovered: discoveredModelsByType['zone-aicc'], balance_available: false, resolved_protocol_adapter_id: 'aicc-krpc', errors: [], error_details: [] }
 }
 
@@ -383,13 +389,14 @@ export class MockDataStore {
         pricing_mode: 'per_token',
         balance_unit: 'usd',
       },
+      ...(providerType === 'zone-aicc' && urlHost(draft.base_url) === MOCK_SN_HOST ? { upstream: mockSnUpstream() } : {}),
     }
     return view
   }
 
   deleteProvider(id: string): void {
     const provider = this.providers.get(id)
-    if (provider && isManagedSnProvider(provider)) {
+    if (provider && isLegacySnProvider(provider)) {
       throw new Error('sn_provider_is_system_managed')
     }
     this.providers.delete(id)
@@ -490,7 +497,7 @@ export class MockDataStore {
       errorDetails.push({ kind: 'base_url', message })
     }
 
-    if (draft.provider_profile_id !== 'sn' && !draft.credential_optional && !draft.api_key) {
+    if (!draft.credential_optional && !draft.api_key) {
       authValid = false
       const message = 'API Key is required'
       errors.push(message)

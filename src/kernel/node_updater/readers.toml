@@ -39,7 +39,7 @@ ver0 的数据在 0.7.1 上读得出的变化，不用转换：
 - nfs 的 shares 表出现 source_path 为 repo:* 的货架链接，评分写进 meta_records，DDL 不变。
 - worklog 的 Outcome 加了可选的 call_id，新增 kind process_ended。
 - #828 之前留下的悬空子调用帧，由服务打开会话时自己收掉（lib_opendan/src/runner/reconcile.rs），是修中断留下的运行状态，不是格式转换。
-- 加了可选字段，缺省等于 ver0 的行为：AICC 执行记录的 omit_task_input（f2b2f2043）；Goal State 的 usage.early_tokens、OpenActivation 的 early（acca8fc2f）；邀请记录的 link_secret_digest（68d219043）；应用 spec 的 rdb_upgrade（d6fcc5e5e）。
+- 加了可选字段，缺省等于 ver0 的行为：AICC 执行记录的 omit_task_input（f2b2f2043）；Goal State 的 usage.early_tokens、OpenActivation 的 early（acca8fc2f）；邀请记录的 link_secret_digest（68d219043）；应用 spec 的 rdb_upgrade（d6fcc5e5e）；AICC 库存快照（aicc_provider_inventory_lkgs 行）的 upstream（#920，没有它的旧行按配置的地址调用）。
 - msg-center 每次打开时把晚于到达时间的 sort_key 改回到达时间（1e636054e）。改的是值，表结构和版本不变，重复执行没有变化。
 - aiworkspace 每小时清掉超过保留期的 commit_ops、commit_deltas，抬高 base_seq（ae56b71ae）。这是保留策略，格式不变。
 - nfs 的文件版本改用完整的文件时间（bcf7bdaaf）：preview_inputs 原来存的就是纳秒；解压缓存的键变了，旧的缓存作废重建。

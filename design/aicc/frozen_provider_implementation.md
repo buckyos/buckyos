@@ -215,3 +215,35 @@ Model Driver 只注册 `jev-1.13.0`；`typesafe.provider.json` 的 `model_driver
 ## BuckyOS AICC（`zone-aicc`，2026-11-27）
 
 另一个 BuckyOS AICC 作为 Provider（[TODO](../../notepads/aicc-zone-aicc-provider-todo.md) §4.6）。`aicc-krpc` 每个 operation 就是上游的一个 typed 推理方法（`video.*` 留第二期），只有 Immediate，不声明流式：请求是规范请求本身，`exact_model` 还原成上游的精确模型，token 在 kRPC `sys[1]`，保留参数 `aicc_contract_version` 带下游的合同版本，`idempotency_key` 只用执行层给的 `<task_id>:<路由位置>`（调用方自己的 key 不上送）。父任务 `task_options.parent_id` 不上送。显式的 `task_options.omit_input: true` 必须转发，上游合同版本低于 3 或未知时在本地拒绝该请求。所有资源输入先物化再内联成 base64，超过上游 32 MiB 请求体在本地失败。版本表（`CONTRACT_ADDITIONS`）记录版本 1 之后才有的字段与枚举值，上游版本表达不了的请求在本地以 `unsupported_operation` 失败。`aicc-models` 读上游的 `models.list {view: "provider"}`：下游 `provider_model_id` 是 `<上游实例>/<上游 provider_model_id>`，原厂身份取上游给的 `model_driver_id`/`origin_model_id`（`DiscoveredModel.identity`，按目录核验、不按名字猜，目录里没有的只进 `unmatched_models`），variant 只取上游列出的（Provider Rules `discovered_variants: true`），API 类型只保留执行模式含 `immediate` 的；调用者的 Credit 价按两个系数换成每 token 费率，币种 `credit:<上游主机>`，`reported_cost` 用 `credit:{host}` 按实例的 base URL 得出。上游的 provider_state / thinking 包在下游块的 `aicc_upstream` 里，回放给同一客户端时还原；上游产物（Named Object 或上游登记的 URL）变成上游 `artifact/open?obj_id=…|url=…` 的 URL artifact，读取时由该客户端的 `ArtifactDownloadProtocol` POST JSON 并带 Bearer。错误按 TODO §4.14 归一：上游的额度、余额、授权拒绝都是这个 Provider 的 `provider_error`（`provider_code` 为 `upstream_*`，上游 details 在 `details.upstream`），`invalid_request` 一类记为 `upstream_contract_mismatch` 并带两边版本。合同样例在 `src/frame/aicc/src/protocol/testdata/aicc_contract/v1/`。
+
+## SN 指派的 AICC（`sn-aicc-provider`，2026-12-28）
+
+有 SN 账号的 Zone 不做配置就能用 AI（[TODO](../../notepads/sn-aicc-provider-todo.md)，#920）。`sn-aicc-provider` 是一个普通的 `zone-aicc` 实例，只是配置的地址是 SN：`base_url = https://<sn>/kapi/aicc`，`auth = {mode: dynamic_login, login_profile: zone-aicc, login_endpoint: https://<sn>}`，不带 `account`。SN 不提供模型，只回答哪台 AICC 为这个 Zone 服务。没有新的 Profile、协议客户端和登录方式。
+
+**一个地址，两种用途。** 配置的 `base_url` 永远是 SN 的地址，用来算成本币种 `credit:<sn 域名>`、取价格系数、判断对方是不是本 Zone 的 SN；所以换服务器前后币种和用户设的汇率不变。实际地址来自 SN 的回答，用来登录、拉模型、推理、下载产物、记上游合同版本。实际地址存在库存快照的 `upstream`（`UpstreamBinding {asked, base_url, recharge_url, manage_url}`）里，和模型清单一起提交、一起存盘（LKGS），所以地址和模型同时生效；`asked` 是当时询问的配置地址，配置地址改了以后存盘的实际地址作废。`ProviderInventorySnapshot::base_url(instance)` 给出调用地址，`service/inference.rs` 用它装配调用，凭据解析（`CredentialResolver::resolve_at`）在同一个地址登录，`ZoneAiccLoginResolver` 在实例换了域名时忘掉旧域名的会话。
+
+**每次刷新先查 `provider.profile`**（`AiccModelsDiscovery::upstream_profile`，`provider/builtin/zone_aicc.rs`；SN 一侧见 cyfs-gateway `doc/SN/SN-API.md` §11）：
+
+| 配置地址的回答 | 处理 |
+| --- | --- |
+| `state: ready` 和 https 的 `base_url` | 在这个地址登录、拉模型 |
+| `Unknown method`，对方不是本 Zone 的 SN | 普通 AICC：按配置地址调用，和以前一样 |
+| `Unknown method`，对方是本 Zone 的 SN | SN 太旧：本次刷新失败，不把 SN 当 AICC 登录 |
+| `pending`、`switching`、`blocked`、`ineligible` | 记下状态，本次刷新失败，按原有退避重试；已有的模型清单和地址保留 |
+| 连不上、`[SN:1033:…]`、其他错误、读不懂 | 用上次的实际地址（内存里的，重启后取存盘的）继续刷新；从没有过就失败。重启后 `upstream` 显示存盘的那次回答（`ready` 和三个地址），界面上的充值和管理入口还在 |
+
+只解析一层：SN 给的地址不再被询问。`base_url`、`recharge_url`、`manage_url` 不是 https 的丢弃。`provider.validate`（`validate_draft`）走同样的查询。
+
+**设备 token 只发给自己的 SN。** 询问带 `params.did = ZoneDocument.owner`。只有配置地址是 https 且域名和端口与 `ZoneDocument.sn` 一致时，才在 `sys[1]` 带设备 token（`buckyos_api::generate_sn_device_credentials`，`aud = sn-device`，和 node_daemon 向 SN 上报用的是同一个函数）；其他地址只带 DID。身份在启动时装入（`install_zone_upstream_identity`），没有装入时不询问。
+
+**余额不足先重查。** `zone-aicc` 实例的调用得到上游的 `upstream_credit_insufficient`，或重新登录一次后仍被拒绝时，执行层在记失败之前先问一次 SN（`RuntimeProviderExecutionPort::upstream_moved` → `ProviderRuntime::recheck_upstream`）。同一个实例 60 秒最多问一次，并发的调用等同一个回答。
+
+- 地址变了：刷新实例（新地址和它的模型一起生效），清掉这个 Provider 的余额不足状态，本次调用以可重试的 `provider_error`（`provider_code: upstream_moved`）失败，不向新地址重放，不发充值通知。
+- `switching`、`pending`：以可重试的 `upstream_not_ready` 失败，不发通知。
+- 地址没变、`blocked`、`ineligible`、SN 没回答：按原来的欠费流程走。通知里 Provider 写 “BuckyOS SN”，链接是 SN 给的 `recharge_url`，没有就不带链接（`service/balance_notice.rs`）。
+
+SN 连不上时，已经登录的实例照常调用。重启 AICC 要在实际地址重新登录，对方要解析本 Zone 的 DID：SN 和 DID 解析一起停的环境里（`ssotest` 的 SN、DNS、BNS 是同一个进程）这一步会失败，对方报 `zone_unavailable`，本机的调用报 `no_candidate_model`，解析恢复后下一次刷新自己恢复。
+
+`provider.list` 的每个实例多一个可选字段 `upstream`（SN 最近一次的回答：`state`、`base_url`、`recharge_url`、`manage_url`、`message`），实例没有模型时也返回；普通 AICC 没有这个字段。AICC 不查询、不显示上游余额。
+
+旧的 `sn` Profile（SN 自己的 OpenAI 族协议加设备 token 登录，`provider/builtin/sn.rs`）保留，调度器不再写入。

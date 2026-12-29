@@ -610,7 +610,7 @@ test('AI-05.1 把一个用途改成指定的模型', async ({ rt }) => {
   await input().fill('')
   const values = await page.locator('[role="option"][data-testid="usecase-model-option"]').evaluateAll(elements => elements.map(element => element.getAttribute('data-value') ?? ''))
   const wanted = typeof runEnv.extra?.aiRouteModel === 'string' ? (runEnv.extra.aiRouteModel as string) : undefined
-  const candidates = values.filter(value => value && value !== 'follow' && !value.endsWith('@sn-ai-provider-default'))
+  const candidates = values.filter(value => value && value !== 'follow' && !/@sn-(aicc-provider|ai-provider-default)$/.test(value))
   const target = wanted ?? candidates.find(value => /mini|flash|haiku|lite|small/i.test(value)) ?? candidates[0]
   if (!target) {
     await page.keyboard.press('Escape')

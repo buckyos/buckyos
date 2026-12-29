@@ -194,7 +194,8 @@ pub(crate) use sn::{
 #[cfg(test)]
 pub(crate) use sn::SN_PROVIDER_PROFILE_ID;
 pub(crate) use zone_aicc::{
-    install_cross_zone_login, AiccModelsDiscovery, ZoneAiccLoginResolver, ZONE_AICC_LOGIN_PROFILE,
+    install_cross_zone_login, install_zone_upstream_identity, AiccModelsDiscovery,
+    ZoneAiccLoginResolver, ZoneUpstreamIdentity, ZONE_AICC_LOGIN_PROFILE,
     ZONE_AICC_PROVIDER_PROFILE_ID,
 };
 

@@ -1,7 +1,7 @@
 import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { ProviderRulesPanel } from './ProviderRulesPanel'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Filter, MoreHorizontal, Power, RefreshCw, Save, Search, ShieldCheck, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, ExternalLink, Filter, MoreHorizontal, Power, RefreshCw, Save, Search, ShieldCheck, Trash2 } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
 import { useFormFactor } from '../../../../models/DesktopUIDataModel'
 import { useMobileBackHandler, useMobileHeader, useWindowMenu } from '../../../../desktop/windows/MobileNavContext'
@@ -12,8 +12,10 @@ import { ConfirmDialog } from '../shared/ConfirmDialog'
 import { Switch } from '../shared/Switch'
 import { ProviderImpactList } from './ProviderImpactList'
 import { LongField } from '../shared/LongField'
-import { isLocalModelsProvider, isManagedSnProvider, isSettingsRevisionConflict, type AuthStatus, type ModelMetadata, type ProviderSetupCatalog, type ProviderView } from '../../../../api/aicc_mgr'
+import { isLegacySnProvider, isLocalModelsProvider, isManagedSnProvider, isSettingsRevisionConflict, type AuthStatus, type ModelMetadata, type ProviderSetupCatalog, type ProviderView } from '../../../../api/aicc_mgr'
 import { providerProtocolClients } from '../../../../api/custom_provider_rules'
+import { openInAppShell } from '../../../../components/conversation/history/messageLinks'
+import { baseUrlHost } from './wizard/zoneAicc'
 
 type TFn = (key: string, fallback?: string, variables?: Record<string, string | number>) => string
 type FilterKey = 'apiType' | 'logicalMount' | 'health' | 'costClass' | 'latencyClass' | 'tier'
@@ -127,11 +129,15 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
   const [setupCatalog, setSetupCatalog] = useState<ProviderSetupCatalog | null>(null)
   const actionsRef = useRef<HTMLDivElement | null>(null)
 
-  const { config, status, account, inventory } = provider
+  const { config, status, account, inventory, upstream } = provider
   const managedSn = isManagedSnProvider(provider)
+  const legacySn = isLegacySnProvider(provider)
   const localModels = isLocalModelsProvider(provider)
-  // Registered by the system (SN activation, `local-models`): no key to change, nothing to delete.
+  // Registered by the system (SN activation, `local-models`): no key to change.
   const managed = managedSn || localModels
+  // `sn-aicc-provider` can be deleted: Add Provider offers it again.
+  const deletable = !legacySn && !localModels
+  const upstreamNotice = upstream && upstreamStateNotice(upstream.state, t)
   const models = status.discovered_models
   const degradedCount = models.filter((m) => m.health.status === 'degraded').length
   const quotaWarningCount = models.filter((m) => m.health.quota_state === 'near_limit' || m.health.quota_state === 'exhausted').length
@@ -332,10 +338,8 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
   useWindowMenu(isMobile ? [
     ...(config.enabled ? [{ id: 'refresh', icon: 'refresh', label: refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing Models') : t('aiCenter.providers.refreshModels', 'Refresh Models') }] : []),
     { id: 'toggle', label: config.enabled ? t('aiCenter.providers.disable', 'Disable Provider') : t('aiCenter.providers.enable', 'Enable Provider') },
-    ...(managed ? [] : [
-      { id: 'key', icon: 'edit', label: t('aiCenter.providers.updateKey', 'Update Key') },
-      { id: 'delete', icon: 'delete', label: t('aiCenter.providers.delete', 'Delete'), danger: true },
-    ]),
+    ...(managed ? [] : [{ id: 'key', icon: 'edit', label: t('aiCenter.providers.updateKey', 'Update Key') }]),
+    ...(deletable ? [{ id: 'delete', icon: 'delete', label: t('aiCenter.providers.delete', 'Delete'), danger: true }] : []),
   ] : [], (id) => runAction(id as ProviderAction))
 
   const desktopMetrics = [
@@ -387,7 +391,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
                   label={t('aiCenter.providers.updateKey', 'Update Key')}
                   onClick={() => runAction('key')}
                 />}
-                {!managed && <MenuAction
+                {deletable && <MenuAction
                   icon={<Trash2 size={14} />}
                   label={t('aiCenter.providers.delete', 'Delete')}
                   onClick={() => runAction('delete')}
@@ -434,16 +438,29 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
 
       {visibleSection === 'overview' && (
       <>
-      <InlineNotice tone={config.enabled ? 'info' : 'warning'}>
-        <span>
+      <InlineNotice tone={config.enabled ? upstreamNotice?.tone ?? 'info' : 'warning'}>
+        <span className={upstream ? 'basis-full' : undefined} data-testid="provider-notice" data-upstream-state={upstream?.state}>
           {config.enabled
-            ? managedSn
+            ? upstreamNotice
+              ? upstreamNotice.text
+              : managedSn
               ? t('aiCenter.providers.snManaged', 'SN Router is managed automatically from this Zone SN activation and configuration.')
               : localModels
               ? t('aiCenter.providers.localManaged')
               : t('aiCenter.providers.enabledNotice', 'This Provider participates in model routing.')
             : t('aiCenter.providers.disabledNotice', 'This Provider is disabled and does not participate in model routing.')}
         </span>
+        {upstream?.message && <span className="basis-full" data-testid="provider-upstream-message" style={{ color: 'var(--cp-muted)' }}>
+          {t('aiCenter.providers.upstream.message', 'Message from the SN: {{message}}', { message: upstream.message })}
+        </span>}
+        {upstream?.recharge_url && <a className="aic-btn" data-size="sm" data-testid="provider-top-up" href={upstream.recharge_url} target="_blank" rel="noopener noreferrer" onClick={openInAppShell}>
+          <ExternalLink size={14} strokeWidth={1.5} />
+          {t('aiCenter.sn.topUp', 'Top up')}
+        </a>}
+        {upstream?.manage_url && <a className="aic-btn" data-size="sm" data-testid="provider-manage" href={upstream.manage_url} target="_blank" rel="noopener noreferrer" onClick={openInAppShell}>
+          <ExternalLink size={14} strokeWidth={1.5} />
+          {t('aiCenter.sn.manage', 'Manage')}
+        </a>}
         {localModels && onOpenLocalModels && <button type="button" className="aic-link" onClick={onOpenLocalModels} data-testid="provider-open-local-models">
           {t('aiCenter.providers.openLocalModels')}
         </button>}
@@ -489,12 +506,13 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
         <Row label={t('aiCenter.providers.enabled', 'Enabled')} value={config.enabled ? t('common.on', 'On') : t('common.off', 'Off')} />
         <Row label={t('aiCenter.providers.routingWeight', 'Routing weight')} value={`${formatWeight(routingWeight)} / ${routingWeightLabel}`} />
         <Row label={t('aiCenter.providers.runtimeType', 'Runtime type')} value={config.provider_runtime_type} copyValue={config.provider_runtime_type} />
-        {!managedSn && <Row label={t('aiCenter.providers.baseUrl', 'Base URL')} value={config.base_url || t('aiCenter.providers.default', 'Default')} copyValue={config.base_url} expandable />}
+        {!legacySn && <Row label={t('aiCenter.providers.baseUrl', 'Base URL')} value={config.base_url || t('aiCenter.providers.default', 'Default')} copyValue={config.base_url} expandable />}
+        {upstream?.base_url && <Row label={t('aiCenter.providers.upstream.server', 'AI server')} value={baseUrlHost(upstream.base_url) || upstream.base_url} />}
         <Row
           label={t('aiCenter.providers.auth', 'Authentication')}
           value={
             <span className="inline-flex items-center gap-2">
-              {managedSn
+              {legacySn
                 ? t('aiCenter.providers.snDeviceSessionAuth', 'SN SSO via device login')
                 : config.auth_mode ?? '-'}
               <StatusBadge status={authStatusVariant(status.auth_status)} label={authStatusLabel(status.auth_status, t)} />
@@ -675,10 +693,12 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
         }}
       />}
 
-      {!managed && <ConfirmDialog
+      {deletable && <ConfirmDialog
         open={confirmDelete}
         title={t('aiCenter.providers.deleteTitle', 'Delete Provider')}
-        message={t('aiCenter.providers.deleteConfirm', 'Are you sure you want to delete this provider? This action cannot be undone.')}
+        message={managedSn
+          ? t('aiCenter.providers.deleteSnConfirm', 'This Zone stops using the AI of your SN account. You can add SN Router again from Add Provider.')
+          : t('aiCenter.providers.deleteConfirm', 'Are you sure you want to delete this provider? This action cannot be undone.')}
         confirmLabel={t('aiCenter.providers.delete', 'Delete')}
         confirming={deleting}
         error={deleteError}
@@ -706,6 +726,18 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
       </ConfirmDialog>
     </div>
   )
+}
+
+/** What a state of the SN's AI access means for the owner, and whether there is anything to do. */
+function upstreamStateNotice(state: string, t: TFn): { tone: 'info' | 'warning' | 'error'; text: string } {
+  switch (state) {
+    case 'ready': return { tone: 'info', text: t('aiCenter.providers.upstream.ready', 'Your SN account provides AI for this Zone. Nothing needs to be set up.') }
+    case 'pending': return { tone: 'info', text: t('aiCenter.providers.upstream.pending', 'The SN is still setting up AI for your account. You don’t need to do anything: it starts working on its own once that is done.') }
+    case 'switching': return { tone: 'warning', text: t('aiCenter.providers.upstream.switching', 'The SN is moving your account to another AI server. Requests may fail for a short while and then recover on their own; you don’t need to do anything.') }
+    case 'blocked': return { tone: 'error', text: t('aiCenter.providers.upstream.blocked', 'AI for your SN account is on hold and has to be sorted out by the SN operator. Check your SN account page or contact SN support.') }
+    case 'ineligible': return { tone: 'warning', text: t('aiCenter.providers.upstream.ineligible', 'This SN does not provide AI for your account. To use AI in this Zone, add another Provider.') }
+    default: return { tone: 'warning', text: t('aiCenter.providers.upstream.unknown', 'The SN reported a status this version of BuckyOS does not know: {{state}}.', { state }) }
+  }
 }
 
 function Metric({ label, value, detail, tone = 'default' }: { label: string; value: string; detail?: string; tone?: ProviderMetric['tone'] }) {

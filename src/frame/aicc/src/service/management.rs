@@ -292,22 +292,13 @@ impl AiccHandler for AiccService {
         ctx: RPCContext,
     ) -> Result<ServiceReloadSettingsResponse, RPCErrors> {
         let caller = self.authorize(&ctx, "write", RESOURCE_SETTINGS).await?;
-        let _guard = self.settings_mutation.lock().await;
-        let current = self.settings.load(&caller.token).await?;
-        let prepared = self
-            .runtime
-            .prepare_settings(current.document.clone())
-            .await?;
-        if prepared.settings_revision() != current.document.revision {
-            prepared.discard().await;
-            return Err(RPCErrors::ReasonError(
-                "runtime prepared a different settings revision".to_string(),
-            ));
-        }
-        let snapshot = prepared.publish().await?;
+        let settings_revision = self
+            .load_stored_settings(&caller.token, false)
+            .await?
+            .expect("a reload loads whatever is stored");
         Ok(ServiceReloadSettingsResponse {
             ok: true,
-            settings_revision: snapshot.settings_revision,
+            settings_revision,
         })
     }
 

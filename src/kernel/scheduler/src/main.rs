@@ -633,7 +633,14 @@ mod test {
         );
         let aicc_settings: serde_json::Value =
             serde_json::from_str(&hosted_init_map["services/aicc/settings"]).unwrap();
-        assert_eq!(aicc_settings["providers"][0]["provider_profile_id"], "sn");
+        assert_eq!(
+            aicc_settings["providers"][0]["provider_instance_name"],
+            "sn-aicc-provider"
+        );
+        assert_eq!(
+            aicc_settings["providers"][0]["base_url"],
+            "https://sn.devtests.org/kapi/aicc"
+        );
         assert_eq!(aicc_settings["providers"].as_array().unwrap().len(), 1);
         ensure_device_info_entry(
             &mut hosted_init_map,

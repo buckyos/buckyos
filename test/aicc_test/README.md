@@ -89,7 +89,7 @@ pnpm run test:issue24-sso
 
 该入口严格使用标准 AppClient 和 Gateway，依次验证 SN Provider inventory、
 `provider.refresh_models`、两次连续 `llm.chat` 以及不存在 Provider 的错误路径。
-默认实例名为 `sn-ai-provider-default`，可用 `ISSUE24_PROVIDER_NAME` 和
+默认实例名为 `sn-aicc-provider`（0.7.1 及以前激活、还没被调度器换过来的 Zone 是 `sn-ai-provider-default`），可用 `ISSUE24_PROVIDER_NAME` 和
 `ISSUE24_MODEL_ALIAS` 覆盖。报告写入 `reports/issue24-sn-sso-*.json`。
 
 连续推理通过只能证明同一会话窗口内链路可用，不能单独证明 Token 缓存命中。如果新

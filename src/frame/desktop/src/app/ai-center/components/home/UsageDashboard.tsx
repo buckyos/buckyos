@@ -13,7 +13,7 @@ import { UsageTrendChart } from './UsageTrendChart'
 import { PagedListFooter } from '../shared/paged-list'
 import { LongField } from '../shared/LongField'
 import { RouteTraceAuditPanel } from '../usage/RouteTraceAuditPanel'
-import type { RouteTrace, UsageAmount, UsageEvent, UsageEventsPage, UsageScope, UsageSummary, UsageTimeRange } from '../../../../api/aicc_mgr'
+import { isManagedSnProvider, type RouteTrace, type UsageAmount, type UsageEvent, type UsageEventsPage, type UsageScope, type UsageSummary, type UsageTimeRange } from '../../../../api/aicc_mgr'
 import { useUsageBreakdown, useUsageSection, type UsageBreakdownSection } from './usage-sections'
 import { exactCredit, formatCredit, formatTokens as formatQuotaTokens, splitExactModel } from '../../datamodel/policy'
 import { useSubjectLabel } from '../policy/policy-labels'
@@ -228,6 +228,7 @@ type KpiCard = {
   value: string
   subtitle?: string
   onClick?: () => void
+  href?: string
   tone?: 'default' | 'ok' | 'warning'
 }
 const PAGE_SIZE = 10
@@ -409,8 +410,8 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
       ? currencyInteraction
       : `${currencyInteraction} · ${t('aiCenter.home.partialFinance', 'Partial financial total')}`
 
-  const snProvider = providers.find((p) => p.config.provider_profile_id === 'sn')
-  const snCredit = snProvider?.account.balance_value
+  // AI Center does not read the SN balance: the card only leads to the SN's top-up page.
+  const snTopUpUrl = providers.find(isManagedSnProvider)?.upstream?.recharge_url
   const balanceProviders = providers.filter((p) => p.account.balance_supported && p.account.balance_value != null)
   const usageOnlyProviders = providers.filter((p) => p.account.usage_supported && !p.account.balance_supported)
   const trend = totals?.trend ?? []
@@ -679,13 +680,12 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
               subtitle: t('aiCenter.home.statusSummary', '{{providers}} Provider instances · {{models}} models · {{degraded}} degraded', { providers: status.provider_count, models: status.model_count, degraded: status.health_counts.degraded }),
               tone: status.health_counts.degraded > 0 || status.health_counts.unavailable > 0 || status.quota_warnings > 0 ? 'warning' : 'ok',
             },
-            {
+            ...(snTopUpUrl ? [{
               title: t('aiCenter.home.credit', 'SN Credit'),
-              value: snCredit != null ? t('aiCenter.home.creditAmount', '{{amount}} Credit', { amount: snCredit }) : t('aiCenter.home.unavailable', 'Not available'),
-              subtitle: snProvider
-                ? t('aiCenter.home.snBalanceUnavailable', 'SN Router does not expose a balance query.')
-                : undefined,
-            },
+              value: t('aiCenter.sn.topUp', 'Top up'),
+              subtitle: t('aiCenter.home.snTopUpHint', 'Opens the top-up page of your SN account.'),
+              href: snTopUpUrl,
+            }] : []),
             {
               title: t('aiCenter.home.periodCost', 'Est. cost · 30 days'),
               value: costValue,
@@ -1213,7 +1213,7 @@ function StatusAndKpiHeader({
   cards: KpiCard[]
 }) {
   return (
-    <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
+    <div className={`grid grid-cols-2 gap-3 md:gap-4 ${cards.length === 3 ? 'xl:grid-cols-3' : 'xl:grid-cols-4'}`}>
       {cards.map((kpi) => (
         <SummaryCard
           key={kpi.title}
@@ -1221,6 +1221,7 @@ function StatusAndKpiHeader({
           value={kpi.value}
           subtitle={kpi.subtitle}
           onClick={kpi.onClick}
+          href={kpi.href}
           tone={kpi.tone}
         />
       ))}

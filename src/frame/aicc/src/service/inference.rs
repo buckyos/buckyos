@@ -466,10 +466,12 @@ impl RuntimeInferencePort {
                         && inventory_model.is_some_and(|model| {
                             model.server_default_auto || !model.server_default_routes.is_empty()
                         }),
-                    base_url: provider.config.base_url.clone(),
+                    base_url: provider.base_url().to_owned(),
+                    cost_base_url: (provider.base_url() != provider.config.base_url)
+                        .then(|| provider.config.base_url.clone()),
                     client_base_urls: provider
                         .profile
-                        .client_base_urls(&provider.config.base_url)
+                        .client_base_urls(provider.base_url())
                         .map_err(|error| {
                             inference_error(AiccErrorCode::ProviderError, error.to_string())
                         })?,
@@ -641,7 +643,7 @@ impl RuntimeInferencePort {
                             runtime
                                 .providers
                                 .get(&source.provider_instance_name)
-                                .map(|provider| provider.config.base_url.as_str()),
+                                .map(|provider| provider.base_url()),
                         )
                     } else {
                         false
@@ -2689,7 +2691,7 @@ fn route_response(
             .providers
             .get(&selected.provider_instance_name)
             .is_some_and(|provider| {
-                upstream_contract_version(&provider.config.base_url) >= TASK_INPUT_OMISSION_SINCE
+                upstream_contract_version(provider.base_url()) >= TASK_INPUT_OMISSION_SINCE
             });
     RouteResolveResponse {
         selected_exact_model: selected.exact_model.clone(),
