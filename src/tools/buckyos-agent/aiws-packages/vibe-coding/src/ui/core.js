@@ -125,7 +125,8 @@ const own = async () => (await aiws.read(aiws.context.cell_id)).content.payload
 async function settings() {
   const [repos, policy] = await Promise.all([rows('repos'), rows('policy')])
   try {
-    return { repos, policy, config: configuration(repos, policy, !repos.every((row) => row.样例 === true)), problem: '' }
+    if (!repos.some((row) => !row.样例)) return { repos, policy, config: null, problem: '还没有自己的仓库。可以先记录需求，自动开发前请在「工作区配置」添加仓库。' }
+    return { repos, policy, config: configuration(repos, policy, true), problem: '' }
   } catch (error) {
     return { repos, policy, config: null, problem: error.message }
   }

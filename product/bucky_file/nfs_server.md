@@ -2,7 +2,7 @@
 
 > 文档状态:Draft
 > 日期:2026-09-01，2026-12-25 补充 Watch 的后端边界（§6）
-> 代码位置:`buckyos/src/frame/nfs_server`(frame 服务,形态对齐 `smb_service`)
+> 代码位置:`buckyos/src/frame/nfs_server`(frame 服务)
 > 上游协议:[NFSP v0](../../../cyfs-ndn/doc/NamedFileSystem_Protocol_v0.md)
 > 产品需求:[filebrowser_PRD.md](./filebrowser_PRD.md)
 > 记法:**【待决策】** = 需要 owner 拍板;**【上游】** = 需要 cyfs-ndn 侧配合修改。
@@ -95,7 +95,7 @@ VirtualPlane 只在 NamespacePlane 内部按 Node kind 路由,WebUI 不得感知
 
 ### 2.2 部署形态
 
-- frame 服务,依赖 `buckyos-kit` / `buckyos-api`,由 node_daemon 拉起,对齐 `smb_service`。
+- frame 服务,依赖 `buckyos-kit` / `buckyos-api`,由 node_daemon 拉起。
 - 导出根目录(export roots)由服务配置声明:哪些本地目录以哪个逻辑路径暴露。
   v1 至少支持多个 root 映射到当前 Zone 的 `cyfs:///` 命名空间一级子目录。
 - 鉴权:每个请求带 Verify Hub session token(NFSP §7.1 第一行),无凭证即匿名;授权按路径 ACL,
@@ -539,7 +539,7 @@ UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝
 
 - 内置规则（不可被记录覆盖）：Zone owner 对一切 `manage`；用户对 `home/<user_id>/**` `manage`。
   建账号时没有任何服务创建个人目录，nfs-server 在该用户 hello 时按需创建 `home/<user_id>`
-  （与 smb_service 一致；以 `.` 开头或含非法字符的 id 不创建）。
+  （以 `.` 开头或含非法字符的 id 不创建）。
 - ACL 记录挂在路径上：`{inherit, entries[{principal, level}]}`，principal 为 `user:<id>`、
   `zone_users`（任何已登录用户）或 `public`（任何人，只能 `read`）。授权沿目录向下继承，
   多条取最高；`inherit=false` 的记录不再收集上级授权（内置规则仍生效），用于在共享目录中
@@ -831,3 +831,57 @@ Zone owner 用 BuckyOS sudo 解锁后可以浏览、读写运行该节点的这�
 - 复制任务进出挂载用真实的复制执行器跑过（`tests/e2e/pages/filebrowser.mounts.nfsp.spec.ts`，`file://` 挂载）；
   `smb://` 挂载上的复制没有单独跑。
 - 挂载表登记的是路径：旁路把链接改名后，旧记录在下一轮维护时被清掉，新名字下只是一个普通符号链接。
+
+## 16. ZIP 批量下载（zip，实现扩展）
+
+2026-12-28 实现（issue #824）。浏览器不能把文件夹写到用户的设备上，所以在 Files 里下载文件夹或多项时，由
+nfs-server 先打成一个临时 ZIP，再让浏览器下载。BuckyOS App 自己写目录，不走这里（BuckyOSApp `doc/BuckyApi.md` 的
+`files.download`）。代码在 `src/frame/nfs_server/src/zip_download.rs`，回归见 `tests/zip_download.rs`；客户端是
+Desktop Files 的“下载到本设备”。
+
+### 16.1 接口
+
+`hello` 返回 `zip: {max_bytes, max_items}`，没有这个字段就是不支持。只有 owner 和登录用户能用；应用凭目录授权、
+委托凭证和匿名访问得到 `PERMISSION_DENIED`。
+
+| 方法 | 参数 | 结果 |
+|---|---|---|
+| `zip_start` | `items: [{at: Locator, name?}]`、`name`（不带 `.zip`）、`utc_offset_minutes?` | 任务状态 |
+| `zip_status` | `id` | 任务状态 |
+| `zip_cancel` | `id` | 停止任务并删除临时文件；已经打好的也删 |
+| `GET /nfs/v1/zip/{id}/{name}` | — | ZIP 内容，地址用状态里的 `url`；支持 `Range`，强 ETag，总是 `Content-Disposition: attachment`。`name` 只给从地址取文件名的客户端用（Android 的 WebView），服务端不看 |
+
+任务状态是 `{id, state, name, items, bytes, packed_items, packed_bytes, omitted_count}`，`state` 依次为
+`queued`、`counting`、`packing`，最后是 `ready` 或 `failed`。结束后另带 `omitted: [{path, reason}]`；`ready` 带
+`size`、`expires_at`（Unix 秒）、`url`；`failed` 带 `error`。任务只属于发起的用户，别人查询、取消、下载都得到
+`NOT_FOUND`。
+
+### 16.2 包里有什么
+
+- 范围是这个用户在 Files 里看得到、读得到的内容：逐层用列目录的同一套命名空间和权限，不直接扫磁盘。保留目录层级、
+  名称、空目录和修改时间。
+- 指向文件的符号链接存成目标的内容，检查和下载单个文件相同。没有进包的内容逐项列在 `omitted`，`path` 是包内路径，
+  `reason` 是：`directory_link`（链到目录，不跟随）、`broken_link`（断开或成环）、`denied`、`special`
+  （设备文件、FIFO 等）、`offline`（没连上的挂载）、`name`（名称不是合法的 UTF-8 或含非法字符）、`unreadable`、
+  `gone`、`unsupported`。用户添加的挂载是普通目录。
+- 选中的项目重名时，后面的改成 `名称 (2)`；只差大小写也算重名。
+- 每个文件在读之前和读完之后比较版本（和列目录的 `rev` 相同的依据），变了就截掉重读，最多读 4 次；还在变就整个任务失败
+  （`reason: "source_changing"`，带 `path`），包里不会出现混了两个版本的文件。
+- 名称按 UTF-8 写入。已经压缩过的格式只存储，其余用 Deflate。修改时间写两份：按 `utc_offset_minutes` 换算的本地时间
+  （ZIP 自带字段，精度 2 秒）和 UTC 的扩展时间戳（0x5455）。
+
+暂不支持压缩包里的内容（`UNSUPPORTED`，`reason: "archive"`）和本机目录（§14）。
+
+### 16.3 限制与清理
+
+`ServerConfig.zip` 的初始值：原始大小 2 GiB、10,000 项、所有临时包合计 8 GiB、保留 1 小时、同时打 2 个。
+
+| `error.reason` | 含义 |
+|---|---|
+| `zip_too_large` | 超过一个包的上限，不打包；带 `items`、`bytes`、`max_items`、`max_bytes`。超限后最多再统计 10 秒，没数完时 `partial: true`，数字是下限 |
+| `zip_busy` | 别的临时包占满了总额度 |
+| `zip_disk_full` | 磁盘剩余空间不够（另留 512 MiB） |
+| `zip_empty` | 没有可以下载的内容 |
+
+打包时继续检查上限和空间。临时包在 `<data_dir>/zip_downloads`，取消或失败立即删除，打好后保留 1 小时，服务启动时
+清空；任务只在内存里，不跨重启恢复。

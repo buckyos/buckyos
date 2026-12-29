@@ -11,9 +11,16 @@ const PREFIX = /^aiws-[0-9]{8}-[0-9a-f]{6}$/
 export function options(argv = process.argv.slice(2)) {
   const out = { write: false, rest: [] }
   for (let i = 0; i < argv.length; i++) {
-    const [name, value] = argv[i].split('=')
-    if (name === '--write') out.write = true
-    else if (name === '--config' || name === '--run') out[name.slice(2)] = value ?? argv[++i]
+    const [name, ...parts] = argv[i].split('=')
+    if (name === '--write') {
+      if (parts.length || out.write) throw Error('Use --write once, without a value')
+      out.write = true
+    }
+    else if (name === '--config' || name === '--run') {
+      const value = parts.length ? parts.join('=') : argv[++i]
+      if (!value || value.startsWith('--') || name.slice(2) in out) throw Error(name + ' needs one value')
+      out[name.slice(2)] = value
+    }
     else out.rest.push(argv[i])
   }
   return out
@@ -29,7 +36,7 @@ export function load(path = process.env.AIWS_VIBE_CONFIG) {
   if (REFUSED.includes(github.org.toLowerCase())) throw Error(github.org + ' is not a test organization: nothing here may write to it')
   if (JSON.stringify([...mine].sort()) !== JSON.stringify([...github.allow].sort())) throw Error('github.allow must name exactly the two test repositories: ' + mine.join(', '))
   for (const device of Object.values(config.devices)) {
-    if (device.runtime?.startsWith('exec-') && device.binding) device.binding.executor_id = device.runtime.slice(5)
+    if (device.runtime?.startsWith('exec-') && device.binding) device.binding.executor_id ??= device.runtime.slice(5)
   }
   config.path = resolve(path)
   return config
@@ -99,15 +106,6 @@ export class GitHub {
     return r.out.trim()
   }
 
-  refused(repo) {
-    if (!this.config.github.allow.includes(repo)) throw Error(repo + ' is not in github.allow')
-    const invalid = { issues: {}, pulls: {}, 'git/refs': { ref: 'refs/heads/none', sha: '0'.repeat(40) }, 'actions/workflows/none.yml/dispatches': {} }
-    return Object.entries(invalid).filter(([path, body]) => {
-      const r = this.run(['api', '--method', 'POST', 'repos/' + repo + '/' + path, '--input', '-'], { input: JSON.stringify(body) })
-      return !/HTTP (422|404)/.test(r.err)
-    }).map(([path]) => path)
-  }
-
   git(cwd, args) {
     const r = command(['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', ...args], { cwd, env: this.env, timeout: 600_000 })
     if (!r.ok) throw Error('git ' + args[0] + ': ' + r.err.trim())
@@ -173,7 +171,8 @@ export class Zone {
     const { status, text } = await this.post('/kapi/' + service, { method, params, sys: token ? [++this.seq, token] : [++this.seq] })
     if (status !== 200) throw Error(service + '.' + method + ': HTTP ' + status)
     const body = JSON.parse(text)
-    if (body.error) throw Error(service + '.' + method + ': ' + redact(typeof body.error === 'string' ? body.error : JSON.stringify(body.error)))
+    const error = body.error ?? (body.result?.ok === false && (body.result.error ?? 'request refused'))
+    if (error) throw Error(service + '.' + method + ': ' + redact(typeof error === 'string' ? error : JSON.stringify(error)))
     return body.result
   }
 

@@ -34,7 +34,7 @@ system-config 是 Zone 内的 KV 真相源。value 在存储层是字符串，�
 | Key | 内容 | 主要写入方 | 主要读取方/意义 |
 | --- | --- | --- | --- |
 | `users/root/settings` | root 用户 `UserSettings`。 | scheduler 初始化 | system-config 权限加载、Control Panel 用户视图。 |
-| `users/<user_id>/settings` | `UserSettings`，包含用户类型、状态、资源池、密码哈希、`is_local`、是否允许改密码等账号主数据，不包含显示名或联系方式。 | scheduler 初始化管理员；control-panel 创建/更新用户和邀请接受流程 | scheduler 用它识别用户及角色；system-config 用于特权用户文档加载；smb-service 读取用户列表。 |
+| `users/<user_id>/settings` | `UserSettings`，包含用户类型、状态、资源池、密码哈希、`is_local`、是否允许改密码等账号主数据，不包含显示名或联系方式。 | scheduler 初始化管理员；control-panel 创建/更新用户和邀请接受流程 | scheduler 用它识别用户及角色；system-config 用于特权用户文档加载。 |
 | `users/<user_id>/profile` | `UserPrivateProfile`，用户私有 Profile，包含显示名以及系统 contact 私有扩展。 | scheduler 初始化管理员；control-panel 创建/接受用户及 profile 更新流程 | Control Panel 用户资料视图；普通用户可自行读写。 |
 | `users/<user_id>/doc` | 用户 DID Document / Owner Document。 | scheduler 初始化管理员；control-panel 创建/接受用户 | system-config DID resolver、登录和权限流程。 |
 | `users/<user_id>/key` | 用户私钥材料。 | control-panel 创建用户 | 用户身份管理。敏感数据。 |
@@ -46,7 +46,6 @@ system-config 是 Zone 内的 KV 真相源。value 在存储层是字符串，�
 | `users/<user_id>/agents/<agent_id>/settings` | Agent app 自有 settings JSON。schema 由 Agent app 约定。 | Agent runtime 或管理流程 | Agent runtime 读取自己的配置。 |
 | `users/<user_id>/apps/<app_id>/info` | app 自有 info 路径，RBAC 中允许 app 写。当前未发现系统组件固定 schema。 | app 自己 | app 自有运行信息。 |
 | `users/<user_id>/agents/<agent_id>/info` | Agent app 自有 info 路径，RBAC 中允许 Agent 写。当前未发现系统组件固定 schema。 | Agent app 自己 | Agent 自有运行信息。 |
-| `users/<user_id>/samba/settings` | `UserSambaInfo`，包含 `schema="buckyos.samba.settings.v1"`、`is_enable` 和 SMB 密码。 | SMB/用户设置流程 | smb-service 读取后生成本机 SMB 用户配置。 |
 | `users/<user_id>/desktop/<session_id>/_meta` | 桌面 UI session 元数据，包含名称和创建/更新时间。 | control-panel UI session manager | 桌面状态同步与管理。 |
 | `users/<user_id>/desktop/<session_id>/<state_key>` | 桌面 UI session 的单项状态 JSON。`default` 存账号通用的 `appearance`、`client_home`；`phone`、`pad`、`pc` 按设备类型存 `layout`、`taskbar`、`appearance`，格式版本在 `v` 字段（桌面上有哪些项目不在这里，而是用户 home 下的 `Desktop` 文件夹）。 | control-panel UI session manager | 桌面状态恢复。 |
 
@@ -84,7 +83,6 @@ scheduler 初始化当前会创建这些系统服务 spec：
 - `services/msg-center/spec`
 - `services/workflow/spec`
 - `services/repo-service/spec`
-- `services/smb-service/spec`
 
 其中 `task-manager`、`repo-service`、`msg-center`、`aicc` 的 `spec.spec_config.rdb_instances` 带有默认 RDB instance 配置。
 
@@ -127,15 +125,6 @@ verify-hub 没有 `services/verify-hub/settings`：信任 key 从 `boot/config` 
 | `services/control_panel/ai_models/provider_secrets` | provider secret 辅助配置。 | control-panel AI settings | Control Panel AI 模型管理。敏感数据。 |
 
 AI provider 的运行时主配置仍是 `services/aicc/settings`；`services/control_panel/ai_models/*` 是 Control Panel 侧的辅助文档。
-
-### smb-service
-
-| Key | 内容 | 主要写入方 | 主要读取方/意义 |
-| --- | --- | --- | --- |
-| `services/smb-service/latest_users` | `Vec<SmbUserItem>`，当前已应用到本机 SMB 的用户快照。 | smb-service | smb-service 下次同步时比较差异。 |
-| `services/smb-service/latest_smb_items` | `Vec<SmbItem>`，当前已应用到本机 SMB 的共享项快照。 | smb-service | smb-service 下次同步时比较差异。 |
-
-这两个 key 是 smb-service 的 applied-state 快照，不是用户期望配置。用户期望配置来自用户设置和 SMB 业务配置。
 
 ## nodes/
 

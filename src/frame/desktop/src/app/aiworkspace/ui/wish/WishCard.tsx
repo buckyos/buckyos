@@ -24,7 +24,8 @@ import { holdsMacro, macroUsesAi } from './macro'
 import { DelegatedMacroSection } from './DelegatedMacroSection'
 import { useDelegatedMacro } from './useDelegatedMacro'
 import { CommandRunProgress } from './CommandRunProgress'
-import { isDelegated, openPublish } from './commandRuns'
+import { needsDeviceSetup } from './commandGrants'
+import { isDelegated, openGrants, openPublish } from './commandRuns'
 import { failureText, latestRecord, stageRecords } from './records'
 import { WishRecords } from './WishRecords'
 import { EXECUTION_LABEL, isCodingFailure } from './WishService'
@@ -237,12 +238,12 @@ function ExecutorPick({ store, primary }: { store: WorkspaceStore; primary: bool
   )
 }
 
-interface NextStep { kind: 'analyze' | 'code' | 'repair' | 'run' | 'publish' | 'cancel' | 'resume'; label: string; primary: boolean; reason: string | null; go: () => void }
+interface NextStep { kind: 'analyze' | 'code' | 'repair' | 'run' | 'publish' | 'setup' | 'cancel' | 'resume'; label: string; primary: boolean; reason: string | null; go: () => void }
 
 /** The bottom-right button of a tab (§3.2): the stage that tab leads to, its name as things stand, primary only when it is
  * the kernel's next step, greyed with the reason when it cannot run; "取消" while a stage runs, "继续" for an interrupted
  * run this browser can resume. */
-function nextStep(tab: WishTab, w: WishState, f: Facts, store: WorkspaceStore, wishId: string, cellId: string | undefined, text: AiwsText, publish: boolean): NextStep {
+function nextStep(tab: WishTab, w: WishState, f: Facts, store: WorkspaceStore, wishId: string, cellId: string | undefined, text: AiwsText, publish: 'setup' | 'publish' | null): NextStep {
   const { t } = text
   const run = w.run
   const blocked = f.writeReason ?? (!f.executorOk ? t('aiworkspace.wishcard.status.noExecutor') : null)
@@ -268,6 +269,7 @@ function nextStep(tab: WishTab, w: WishState, f: Facts, store: WorkspaceStore, w
     return { kind: repair ? 'repair' : 'code', label: t(label), primary: next === 'code', reason,
       go: () => { void store.wish.code(wishId, { cellId, parentRunId: repair ?? undefined }).catch(() => undefined) } }
   }
+  if (publish === 'setup') return { kind: 'setup', label: t('aiworkspace.devicerun.setup.start'), primary: true, reason: f.writeReason, go: () => openGrants(store, true) }
   if (publish) return { kind: 'publish', label: t('aiworkspace.devicerun.publishOpen'), primary: next === 'run', reason: blocked, go: () => openPublish(store, wishId) }
   const reason = blocked ?? (f.delegated ? f.canRun ? null : t('aiworkspace.blocks.noPermission') : f.needsAnalysis ? t('aiworkspace.wishcard.reason.analysisStale')
     : !f.hasMacro ? t('aiworkspace.wishcard.reason.codeFirst')
@@ -393,7 +395,8 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
   const title = cell?.title ?? w.entity?.title ?? w.payload?.title ?? w.entity?.name ?? t('aiworkspace.wish.blockTitle')
   const status = w.readError ? { kind: 'failed' as const, text: t('aiworkspace.wish.readFailed', { error: w.readError }) } : statusLine(w, store, text)
   const program = w.payload?.program
-  const showRun = Boolean(program) && (!w.freshness || holdsMacro(w.entity, w.freshness))
+  const publish = f.delegated && macro.data?.runner === 'owner' && !macro.data.release ? (needsDeviceSetup(macro.data) ? 'setup' : 'publish') : null
+  const showRun = publish !== 'setup' && Boolean(program) && (!w.freshness || holdsMacro(w.entity, w.freshness))
   const ai = macroUsesAi(program)
   const runningRun = w.runningStage === 'run'
   const blockedRun = runButtonReason(w, f, store, readOnly, windowReason, text)
@@ -434,7 +437,7 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
   }
   if (compact) return <div {...common}>{head}{state}</div>
   const canEdit = mode === 'edit' && f.writeReason === null && f.executorOk
-  const next = mode === 'edit' && f.canUpdate ? nextStep(tab, w, f, store, wishId, cellId, text, f.delegated && macro.data?.runner === 'owner' && !macro.data.release) : null
+  const next = mode === 'edit' && f.canUpdate ? nextStep(tab, w, f, store, wishId, cellId, text, publish) : null
   const stale: Record<WishTab, boolean> = {
     prompt: false,
     analysis: f.hasAnalysis && f.needsAnalysis,
@@ -442,7 +445,7 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
     results: f.results > 0 && Boolean(w.main?.stale),
   }
   const steps = stepStates(w, f, stale)
-  const pickExecutor = next !== null && next.kind !== 'cancel' && next.kind !== 'resume' && next.kind !== 'publish' && !(f.delegated && next.kind === 'run') && store.wish.executionModes().length > 1
+  const pickExecutor = next !== null && !['cancel', 'resume', 'publish', 'setup'].includes(next.kind) && !(f.delegated && next.kind === 'run') && store.wish.executionModes().length > 1
   let body: ReactNode
   if (tab === 'prompt') body = <PromptTab wishId={wishId} w={w} canEdit={canEdit} cellId={cellId} />
   else {

@@ -85,13 +85,14 @@ cargo test -p nfs_server        # 单元与集成测试，不需要外部服务
 | 派生 | `repr` / `get_repr`(实现扩展) | ✅ Preview Pipeline:ffmpeg/ffprobe(媒体)、LibreOffice `soffice`(文档→PDF、旧表格→xlsx)、ImageMagick(RAW 等图片)、poppler(PDF 缩略图)、pandoc(EPUB / ipynb / Markdown→HTML)五组,每组有则用、没有就 `unsupported`;产物进 zone 桶 `zone/nfs-server/_/preview-cache`;见下文「预览管线」 |
 | 通知 | `GET /nfs/v1/watch` | 不提供。`hello` 不声明 `watch.sse`，`list` 不返回 `watch_token`，直接请求得到 `UNSUPPORTED`，见下文 |
 | 数据面 | `GET /nfs/v1/read/{node_id}` | ✅ Range/ETag(弱)/If-None-Match/Content-Disposition;**不发 immutable**(link 语义,§4.2) |
+| 批量下载 | `zip_start` / `zip_status` / `zip_cancel` + `GET /nfs/v1/zip/{id}/{name}`(实现扩展) | ✅ 文件夹或多项先打成一个临时 ZIP 再下载;上限 2 GiB、10,000 项(`hello.zip`),只有发起的用户能取;临时包在 `<data_dir>/zip_downloads`,保留 1 小时,启动时清空;详见产品文档 §16 |
 | 压缩包 | `resolve`/`stat`/`list`/`read`/`repr`/`copy_submit` 进入 ZIP / 7z / tar(含 .tar.gz 等)/ 单个压缩文件 + `archive.unlock` / `archive.forget`(实现扩展) | ✅ 只读;见下文「压缩包浏览」 |
 
 | 挂载 | `mount.list` / `mount.add` / `mount.remove` / `mount.reconnect` / `mount.discover` / `mount.browse`(实现扩展) | ✅ Zone 里的文件夹链接到 `smb://` 共享或本设备的 `file://` 目录:系统符号链接 + 系统 SMB 客户端(Linux 内核 CIFS 已在真机验证;macOS、Windows 未验证);局域网扫描、列共享;见 `product/bucky_file/nfs_server.md` §15 |
 
 当前代码在 `hello` 中声明的能力包括 `view` `collection` `reference-binding` `search.name` `acl` `grant.app` `share` `mount` `rating`,
-找到任一组转换器时再加 `repr`;并返回 `identity {user_id, role}`、`repr`(转换器能力,见「预览管线」)与
-`archive`(能打开的压缩包格式,见「压缩包浏览」)。
+找到任一组转换器时再加 `repr`;并返回 `identity {user_id, role}`、`repr`(转换器能力,见「预览管线」)、
+`archive`(能打开的压缩包格式,见「压缩包浏览」)与 `zip`(批量下载的上限)。
 不广告(未实现):`frozen-subtree` `search.semantic` `get_tree` `publish_dir`。
 
 **Watch。** 它是 NFSP 的可选能力，OS FS 后端不提供（[契约](../../../product/bucky_file/nfs_server.md#6-watch-通知面)）。客户端靠重新列目录发现变化。Reconciler 照常维护锚点，并给内容变过的目录换新的 `revision`。完整 CYFS 后端以已发布的目录树快照支持[内容库快速建立与同步](../../../design/nfs_server/nfs-bucket-design.md#83-luz-相册怎样快速建库和同步)。
@@ -275,7 +276,7 @@ manifest 可带 `auto_bind: { bucket_id, key, content_type?, metadata?, tags?, e
 - 数据面：`GET | HEAD | PUT | DELETE /bucket/v1/<scope>/<appid>/<owner>/<name>/<key>`（网关 `/bucket/*` 转发到本服务），会话来自 Bearer 或 SSO cookie，能力令牌来自 `?token=` 或 `Bearer bkt_…`；PUT 单请求上限 32 MiB。匿名且无令牌的请求不读配置也不建桶，直接拒绝；带令牌时会话校验失败按匿名继续。这个路由和 Desktop 同源，文件字节按 D24 处理：只有图片、音视频、PDF、纯文本内联，其余 `application/octet-stream` 加下载，都带 `nosniff`、CSP、`no-referrer`（`/nfs/v1/read` 同样）。
 - `/ndn/<obj_id>[/@/<inner>][?hint=<hint>]`（`src/ndn/`，设计 §4.6.5）：跨 Zone 按 ObjId 只读，标准 HTTP + Range。授权根在 `zone/nfs-server/_/public-objects` 或 `public-cache` 里就放行（`public, immutable`，受 `ndn_anonymous_bytes_per_sec` 限速），否则看 `hint.token`（只认单 key、只读、未绑定主体的 `bkt_`，当前绑定必须等于授权根，响应 `private`）；不读 cookie 和 Bearer，拒绝一律 404。写入进公开桶走 `bucket.provide_public` / `withdraw_public` / `list_public`（`obj://ndm/public`，`requested_by` 本人要持有整棵对象树）和 `bucket.cache_public`（`obj://ndm/public_cache`，真实匿名下载并校验后才绑定，单 App 上限 `public_cache_app_mib`）。`ambient` 绑定的内容不在本地时，读返回 `202 + Retry-After` 并按 `origin` 经 `/ndn/` 拉取，拉不到 `404 origin_unavailable`；`bucket.prefetch` 主动触发。
 - 授权：第一层 RBAC `obj://bucket/<bucket_id>/<key>`（默认策略在 `buckyos-api` `rbac_config.rs`）；Agent（DID 会话）只在 owner 的 user 桶上 list/read，读写模式再加 create/write；服务会话对自己 appid 的桶全权；之后由 lib 判 grant、令牌与档位规则。
-- 后台：本服务是 Zone named store 的 GC 宿主，每 30 分钟投递级联边、刷 LRU、过期 pin；并驱逐无 pin、无入边的 class 0 对象和 24 小时未访问的无主 chunk（`services/nfs-server/settings.named_store_gc_evict`，默认开；每个写入方都把要留的内容绑进桶或持有 Lease，关掉只用于排查）。每轮每个 store 最多驱逐 100 个对象和 100 个 chunk；管理员可用 kRPC `bucket.collect_garbage` 立即连续执行到没有可驱逐内容为止（单次最多 30 秒，返回 `freed_bytes / evicted_objects / evicted_chunks / pins_expired / rounds / complete`，`complete: false` 表示还没收完；不看 `named_store_gc_evict`，保护规则与后台相同），入口在设置的 Storage 页。`bucket.gc_status`（管理员）返回 `evict_enabled`、后台上次运行时间 `last_round_at`、轮数 `rounds`、`last_error` 和最近 3 条记录 `recent`（后台轮只在驱逐了内容或过期了 pin 时记一条，手工每次都记）；记录只在内存里，服务重启后清空。桶 reconcile 每 10 分钟（启动一次、每日深度对账与用量重算），生命周期每小时。对象事件发 kevent `/bucket/<bucket_id>`。
+- 后台：本服务是 Zone named store 的 GC 宿主，每 30 分钟投递级联边、刷 LRU、过期 pin；并驱逐无 pin、无入边、24 小时未访问的 class 0 对象和 chunk；还有新增引用没投递到时这一轮不驱逐（`services/nfs-server/settings.named_store_gc_evict`，默认开；每个写入方都把要留的内容绑进桶或持有 Lease，关掉只用于排查）。每轮每个 store 最多驱逐 100 个对象和 100 个 chunk；管理员可用 kRPC `bucket.collect_garbage` 立即连续执行到没有可驱逐内容为止（单次最多 30 秒，返回 `freed_bytes / evicted_objects / evicted_chunks / pins_expired / rounds / complete`，`complete: false` 表示还没收完或被推迟；不看 `named_store_gc_evict`，保护规则与后台相同），入口在设置的 Storage 页。`bucket.gc_status`（管理员）返回 `evict_enabled`、后台上次运行时间 `last_round_at`、轮数 `rounds`、`last_error` 和最近 3 条记录 `recent`（后台轮只在驱逐了内容或过期了 pin 时记一条，手工每次都记）；记录只在内存里，服务重启后清空。桶 reconcile 每 10 分钟（启动一次、每日深度对账与用量重算），生命周期每小时。对象事件发 kevent `/bucket/<bucket_id>`。
 
 - S3 兼容面：`/s3/*`（网关 `/s3/*` 转发）与 `s3.<zone>` 的所有路径（scheduler 的 APP_INFO `s3` 项），路径风格、region `us-east-1`；协议在 cyfs-ndn `s3_gateway`，本服务只回答密钥对应的 (user, app) 与它的 RBAC（`runtime.enforce_principal`，无会话 token）。密钥用 kRPC `bucket.create_s3_key {appid, scope?, expires_at?}` / `bucket.list_s3_keys` / `bucket.revoke_s3_key` 管理，只接受用户本人从系统 UI 来的会话；桶名是 `<appid>-<name>`。
 

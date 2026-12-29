@@ -62,6 +62,66 @@ deno test -A tools/buckyos-agent/aiws-packages/vibe-coding/macros_test.ts
 
 运行候选代码需专用隔离的开发或验证环境和非特权账号。`AIWS_ISOLATED=1` 标识管理员已配置的环境，设置这个值不会创建虚拟机或容器。含 GitHub 凭据的 OOD 仅承担 Git 数据、GitHub 请求及产物核验。
 
-## 未实测范围
+## 真机验收记录
 
-[真机脚本](../test/aiws_vibe_coding/README.md)的 K01–K04、V01–V09 和第二轮计数共 14 项已通过发现与类型检查。本机未配置专用 Zone、GitHub 测试组织和多平台测试设备，未执行整轮真机验收。没有真实 GitHub 写入、远端提交或对应的重复写入计数。正式 Zone 上同身份 CLI 的版本对照、真实 Windows 和 macOS 设备、root 降权及多机断网恢复仍需在该环境验证。
+**本轮未达到正式通过条件。** 分段结果为 13 项通过，1 项失败。K03 首次在取消检查失败，修复后的取消、写回冲突和撤权均已独立复测。没有从新工作区重新连续跑完 14 项。
+
+2026-12-28，使用[专用测试环境](aiws-vibe-coding-test-env.md)和[验收脚本](../test/aiws_vibe_coding/README.md)启动 `aiws-20261228-8ada3b`。服务构建自 BuckyOS `164431bb3`，工具包来自 WebSDK `2f1adcc`，模板为 `0.1.17`。本轮使用工作树中的验收脚本。启动时的版本和修改文件清单在私有归档的 `launch.json`，预检结果在 `preflight.json`。浏览器 trace 含会话信息，应留在受限目录内。
+
+| 检查 | 结果 |
+| --- | --- |
+| 升级 | 测试 Zone 停服后，在原数据副本上用 `node_updater migrate` 迁移。含回收站的 44 份工作区本地库均从版本 2 升到 3，SQLite 快速检查全部通过。原有 235 条处于试用、就绪或开放状态的宏发布记录全部停用。迁移前没有启用中的定时任务。 |
+| 部署 | Jarvis 容器与宿主的 OpenDAN 和 SDK 分发清单摘要相同。Jarvis 与四台 Linux 设备均能读取 20 项命令的目录。测试 Zone 使用未优化的 Linux 构建，Control Panel 在默认栈下退出。临时将 Rust 线程栈调到 16 MiB、进程栈上限调到 32 MiB 后恢复。 |
+| 跨平台 | 三套发行工具包各校验 489 个文件和 Deno 2.9.2。Windows 使用临时副本适配 MinGW 的原生桥，在交互会话的受限令牌下启动。Mac 在 Intel 测试机独立目录离线编译，并在沙箱里用本地夹具验证 `coding.verify`。 |
+| 预检 | 19 项均通过。含三个账号、NFS、模板、两个新工作区、六台设备、两种 GitHub 身份和两个测试仓库。另用 Chromium 验证三个角色登录，主人分别打开两个工作区，按在线成员面板核对身份与实时连接。 |
+| 测试仓库 | 为 `workbench-app` 的候选构建增加 `VERSION` 与 `release-test.sh` 的证明，基线提交 `23dacac`。SDK 测试仓库的 `develop` 为 `d4cb74a`。 |
+
+整轮结果以同一次启动的 `report.json` 为准。只有 K01–K04、V01–V09 和第二轮写入检查全部通过，且具备完整、不重复的操作记录，才记为验收通过。
+
+### 首轮与独立复测
+
+首轮归档保存在本轮私有目录的 `first-attempt/`，`counts_as_acceptance=false`。K01、K02 通过。K03 在权限、重复确认、关窗、断网恢复和一小时超时之后，因取消状态错误中止。K04、V 组和第二轮写入检查未在该次启动中执行。共记录 8 次运行、21 次命令，操作 ID 均唯一。
+
+| 场景 | 运行 ID | 结果 |
+| --- | --- | --- |
+| 一小时超时 | `run_gmrsp27vzxj2bftvphn6nuzwiq` | `COMMAND_TIMED_OUT`，没有调用后续的 `github.status` |
+| 首轮取消 | `run_zd4l43r4blzvvmn3t26zmfx37z` | 最后一次派发前心跳已读到取消，步骤报告 `RUN_CANCELLED`，整个宏却以 `PROGRAM_FAILED` 失败 |
+| 部署修复后首次重试 | `run_nayj7gb5pf6cv4wxnvtcldlrcl` | Chromium 报 `ERR_NETWORK_CHANGED`，服务端已执行成功，未触发取消 |
+| 换用未运行的任务复测 | `run_gahrrpbn5mirlrushet2xitxik` | 运行状态 `cancelled`，命令与运行均报告 `RUN_CANCELLED` |
+| 改动已确认的输入 | `run_gir6vivrswnehdx6x6ahob75bx` | 按设计返回 `RUN_REVOKED / RECORD_CHANGED`。此操作不能用来模拟单纯的输出写回冲突 |
+| 另行编辑写回目标 | `run_fp53s526ezjzoqcj6uqtv46bgx` | 保留并发编辑，确认覆盖后写回成功。仍为同一次运行，仅有一次 `coding.verify`，操作 ID 尾段为 `3.1c87d783a9b2b654` |
+| 运行中撤销授权 | `run_xsvbozilbcy45pfqhtokjexwlf` | `cancelled`，原因为 `GRANT_REVOKED`，后续准备被拒绝 |
+
+修复使 OpenDAN 在派发前收到取消时通知整条运行并保留步骤回执。AIWS 在处理迟到的完成或失败报告时复核取消状态，有未决步骤时保留 `OUTCOME_UNKNOWN`。新增的服务端用例先复现了错误，再通过回归。修复后 `device_macros` 16 项、`device_real` 和 `libopendan` 两项派发前心跳测试通过。Desktop 三份相关测试文件的类型检查、ESLint 与 14 项用例发现通过。
+
+### 续跑记录
+
+同一编号下继续使用原来的两个工作区。每次续跑前单独保存上次启动的报告与浏览器证据。各次结果不合并为单次验收。
+
+| 用例 | 实测结果 |
+| --- | --- |
+| K04 | 通过。关窗后连续三个定时周期各执行一次 `github.issues`，停用后未再运行。 |
+| V01 | 通过。检查首次进入、缺少授权、GitHub 未登录、单仓无权限及恢复正常，全程 GitHub 对象数量不变。 |
+| V02 | 通过。验证定时同步开关、手工同步去重、两个仓库的 Issue 和需求生成。测试数据为 app 的 [Issue 45](https://github.com/aiws-workbench-test/workbench-app/issues/45)、[PR 46](https://github.com/aiws-workbench-test/workbench-app/pull/46) 和 sdk 的 [Issue 24](https://github.com/aiws-workbench-test/workbench-sdk/issues/24)、[PR 25](https://github.com/aiws-workbench-test/workbench-sdk/pull/25)。 |
+| V03 | 通过。开发计划分为两项，Linux 与 Windows 各运行一次 `coding.develop` 和一次 `github.accept`。初次收回的 app 提交为 `4eee9585d9db`，sdk 提交为 `8cbe6ae17e64`。 |
+| V04 首次 | 设备更换、确认过期、撤回发布和观察者越权均被拦截。Mac 的 `run_crf3ux46wxeqoxks3i4vh7wdp4` 返回开发失败，没有新提交。Claude 默认临时目录不可写，指定隔离路径后又遇到登录过期。用测试机官方客户端刷新登录，并在专用目录为 Claude 配置临时目录和证书。未放宽沙箱写入权限。 |
+| V04 复测 | 通过。保留同一任务，重新验证全部拒绝场景，使用不同标题使旧确认失效。`run_nd6cehjxbobbkfxesw33yggaaq` 在 Mac 开发成功，产生新提交，回收一次，进入待确认并人工完成。 |
+| V05 | 通过。首次联合验证出现预期的 `interface mismatch`。Windows 修复 SDK 并收回 `760fc24673cb`，app 提交不变。第二次验证通过，人工退回未新增 GitHub 对象。 |
+| V06 | 通过。创建主 Issue 后断网，恢复后 [Issue 47](https://github.com/aiws-workbench-test/workbench-app/issues/47) 对应 app #48 和 sdk #26。第二次交付模拟 SDK PR 创建被拒、重试时丢失响应，[Issue 49](https://github.com/aiws-workbench-test/workbench-app/issues/49) 对应 app #50、#51 和 sdk #27 三个草稿 PR。两次均核对了数量、分支和双向引用。 |
+| V07 | 通过。[PR 46](https://github.com/aiws-workbench-test/workbench-app/pull/46) 的两份审查记录分别关联 `43c255d40712` 和 `97263283e0ff`。旧结论保留，关闭、重开后仍为同一张卡和同一个画布。 |
+| V08 | 通过。关窗、断网各产生一个开发回执。备用机有未提交文件时拒绝换机，原机完成后主机可继续。重启时设备明确取消原命令，AIWS 记为 `COMMAND_INTERRUPTED`，随后由浏览器显式重做。另测写回冲突、取消和撤权。 |
+| V09 | 通过。合入 [app #48](https://github.com/aiws-workbench-test/workbench-app/pull/48) 和 [sdk #26](https://github.com/aiws-workbench-test/workbench-sdk/pull/26)。[第一次构建](https://github.com/aiws-workbench-test/workbench-app/actions/runs/52401471196) 缺少 macOS 包，清单阻断。[第二次构建](https://github.com/aiws-workbench-test/workbench-app/actions/runs/52401607469) 对应 `bc5ffaa7d0f1204a0995f5c0c815459f0ff6e131`。Linux、Windows、macOS 分别核验来源并在对应设备测试通过，版本 `1.0.0` 的清单齐备。未部署到生产。 |
+| 第二轮首次 | 失败。脚本点击同步后立即跳转，没有等到新运行。扫描 PR 与交付相隔 90 毫秒，交付 `run_hhrwhpa4ypd7fbtygorirhj4se` 的 `github.status` 报设备忙，未调用写命令。 |
+| 第二轮复测 | 通过。等待同步和扫描分别出现新运行、成功读取两个仓库后再继续。合入后两份旧清单均因目标分支变化被拦截，符合 C07。每份重复请求仅创建一次运行，各调用一次 `github.status`，未派发任何写入命令。 |
+
+V08 在 391 和 392 的设备账本与服务端按操作编号交叉核对，脱敏记录在 `v08-ledger.json`。12 个开发步骤中，取消和撤权各有一个在派发前终止，另 10 个各只有一条设备记录。写回冲突运行 `run_unelr2zslz2mdebuyd3iygyftt` 保留并发修改，确认覆盖后没有再次运行开发命令。重启中断的是 `run_y2gv5ysoxqenwfiybdfhhxnra2`，人工重做为 `run_iu3ykhndvqwmudovgfbv35fhl3`。
+
+第二轮检查保留相同幂等键返回相同运行、零写入、总数不变三项断言。旧脚本要求合入后再次交付成功，与 C07 的目标提交检查冲突。复测以 V09 已生成的候选提交和原清单中的目标 SHA 不同为前提，只接受仓库状态查询成功后明确要求重新 DV 的错误。两次运行分别为 `run_dwhiqtleljury522j2r54iqip4` 和 `run_sgre4nghnts725osxx36jedamb`。前后 app 为 28 个 Issue、23 个 PR，sdk 为 9 个 Issue、18 个 PR。收件箱 5 条、卡片 6 张、分析与开发命令共 24 次，数量均不变。
+
+私有归档位于 `~/aiws-vibe-test/commands-v4/archive/aiws-20261228-8ada3b/`。设备工作区为 `ws_26121le2`，工作台为 `ws_261279kh`，三个需求为 `nebjz2ajpb583`、`nnc5gqiq95kx4`、`nhbexzw2wxusb`。最终报告覆盖 75 次运行、189 个操作，操作编号完整且无重复。`first-attempt/`、`attempt-2/`、`attempt-3/` 分别记录前三次中止的原因。原报告保留 `K03 = ran and failed`、`in_one_go = false`、`counts_as_acceptance = false`。
+
+### 回收和剩余工作
+
+按[回收脚本](../test/aiws_vibe_coding/README.md#回收)预览并核对清单后，关闭本轮尚未关闭的 5 个 Issue、5 个 PR，删除 9 条远端分支、22 条 OOD 受管分支和 11 份开发工作树，393 已还原到本轮专用快照。回收后再次预览，未列出待清理的分支、工作树或 GitHub 对象。两个工作区、六台设备的登记和两个已合并的测试提交保留。19 项只读预检再次通过，两个目标分支分别为 app `bc5ffaa7d0f1` 和 sdk `cf1e11d1270e`。链接和回收记录见 `reclaimed.json`。
+
+若要验证所有修复能在一次启动中通过，需要另用新编号和两个全新的工作区，重新限定设备授权并为 393 准备匹配新身份的快照。原轮已回收，不宜在原工作区重跑 K01 或复用旧快照中的身份。

@@ -188,8 +188,6 @@ use buckyos_kit::*;
 use name_lib::DID;
 use once_cell::sync::OnceCell;
 
-pub const SMB_SERVICE_UNIQUE_ID: &str = "smb-service";
-pub const SMB_SERVICE_SERVICE_NAME: &str = "smb-service";
 pub const OPENDAN_SERVICE_UNIQUE_ID: &str = "opendan";
 pub const OPENDAN_SERVICE_NAME: &str = "opendan";
 pub const OPENDAN_SERVICE_PORT: u16 = 4060;
@@ -608,22 +606,6 @@ mod tests {
         assert!(runtime.user_private_key.is_none());
         assert_eq!(runtime.session_token.read().await.as_str(), session_token);
     }
-}
-
-pub fn generate_smb_service_doc() -> AppDoc {
-    const VERSION: &str = env!("CARGO_PKG_VERSION");
-    let owner_did = DID::from_str("did:bns:buckyos").unwrap();
-    AppDoc::builder(
-        AppType::Service,
-        SMB_SERVICE_UNIQUE_ID,
-        VERSION,
-        "did:bns:buckyos",
-        &owner_did,
-    )
-    .show_name("Samba Service")
-    .selector_type(SelectorType::Random)
-    .build()
-    .unwrap()
 }
 
 pub fn generate_nfs_server_doc() -> AppDoc {

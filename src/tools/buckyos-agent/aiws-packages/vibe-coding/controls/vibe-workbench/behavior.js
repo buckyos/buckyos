@@ -1,6 +1,5 @@
 const FIELDS = {"repos":{"仓库":{"id":"alias"},"GitHub URL":{"id":"url"},"目标分支":{"id":"base"},"主 Issue":{"id":"primary"},"样例":{"id":"sample"}},"policy":{"工作区":{"id":"title"},"自动同步 Issue":{"id":"auto"},"草稿 PR":{"id":"draft"},"版本":{"id":"version"}},"templates":{"操作":{"id":"title"},"提示词":{"id":"prompt"}},"checks":{"仓库":{"id":"repo"},"状态":{"id":"state"},"问题":{"id":"problem"},"地址":{"id":"path"},"仓库 ID":{"id":"repo_id"},"目标分支":{"id":"base"},"目标分支提交":{"id":"sha"},"仓库权限":{"id":"permission"},"写权限":{"id":"write"},"账号":{"id":"account"},"设备":{"id":"device"},"gh 版本":{"id":"version"},"发布版本":{"id":"release"},"检查时间":{"id":"at"}},"sync":{"仓库 ID":{"id":"repo_id"},"仓库":{"id":"repo"},"已同步到":{"id":"since"},"上次结果":{"id":"result"},"问题":{"id":"problem"},"时间":{"id":"at"}},"inbox":{"标题":{"id":"title"},"Issue 地址":{"id":"url"},"仓库":{"id":"repo"},"编号":{"id":"number"},"GitHub 状态":{"id":"state"},"正文":{"id":"body"},"人工补充":{"id":"note"},"处理":{"id":"handled","options":{"待整理":"o1","o1":"o1","已规划":"o2","o2":"o2","不处理":"o3","o3":"o3"}},"作者":{"id":"author"},"更新时间":{"id":"updated"},"仓库 ID":{"id":"repo_id"},"样例":{"id":"sample"}},"candidates":{"标题":{"id":"title"},"决定":{"id":"decision","options":{"待决定":"o1","o1":"o1","已接受":"o2","o2":"o2","已退回":"o3","o3":"o3","已合并":"o4","o4":"o4"}},"类型":{"id":"kind"},"来源":{"id":"sources"},"正文":{"id":"body"},"验收条件":{"id":"accept"},"待决问题":{"id":"questions"},"差异":{"id":"diff"},"需求":{"id":"need"},"原文摘要":{"id":"base"},"运行":{"id":"run"},"标识":{"id":"key"},"时间":{"id":"at"},"样例":{"id":"sample"}},"items":{"标题":{"id":"title"},"编号":{"id":"code"},"类型":{"id":"kind"},"阶段":{"id":"stage"},"负责人":{"id":"owner"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"目标分支":{"id":"base"},"提交":{"id":"head"},"检查":{"id":"checks"},"已审提交":{"id":"reviewed"},"作者":{"id":"author"},"来源":{"id":"source"},"文档":{"id":"doc"},"画布":{"id":"canvas"},"PR 号":{"id":"number"},"仓库 ID":{"id":"repo_id"},"标识":{"id":"key"},"关闭":{"id":"closed"},"更新时间":{"id":"at"},"样例":{"id":"sample"}},"plan":{"任务":{"id":"title"},"状态":{"id":"status","options":{"待办":"todo","todo":"todo","进行中":"doing","doing":"doing","已完成":"done","done":"done"}},"截止日期":{"id":"due"},"顺序":{"id":"order"},"完成时间":{"id":"done_at"},"扩展":{"id":"ext"},"需求":{"id":"need"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"开发环境":{"id":"environment"},"命令提示词":{"id":"prompt"},"验证方法":{"id":"checks"},"基线":{"id":"base"},"提交":{"id":"head"},"执行状态":{"id":"run_state"},"设备":{"id":"device"},"执行器":{"id":"executor"},"摘要":{"id":"report"},"验证":{"id":"verified"},"待决问题":{"id":"questions"},"未提交":{"id":"dirty"},"运行":{"id":"run"},"样例":{"id":"sample"}},"verify":{"运行":{"id":"run"},"需求":{"id":"need"},"结论":{"id":"result"},"最终组合":{"id":"final"},"版本":{"id":"versions"},"版本摘要":{"id":"digest"},"环境":{"id":"device"},"报告":{"id":"report"},"时间":{"id":"at"}},"deliveries":{"需求标题":{"id":"title"},"验收":{"id":"decision"},"交付状态":{"id":"state"},"验收人":{"id":"by"},"验收时间":{"id":"at"},"说明":{"id":"reason"},"主仓库":{"id":"repo"},"草稿 PR":{"id":"draft"},"交付清单":{"id":"manifest"},"正文":{"id":"body"},"验证记录":{"id":"verify"},"版本摘要":{"id":"digest"},"主 Issue":{"id":"issue"},"问题":{"id":"problem"},"需求":{"id":"need"},"交付标识":{"id":"key"}},"pulls":{"仓库":{"id":"repo"},"分支":{"id":"branch"},"状态":{"id":"state"},"PR 地址":{"id":"url"},"编号":{"id":"number"},"目标分支":{"id":"base"},"提交":{"id":"head"},"问题":{"id":"problem"},"交付标识":{"id":"key"}},"reviews":{"编号":{"id":"code"},"轮次":{"id":"round"},"结论":{"id":"result"},"提交":{"id":"head"},"检查":{"id":"checks"},"报告":{"id":"report"},"已发送":{"id":"sent"},"PR":{"id":"pull"},"运行":{"id":"run"},"时间":{"id":"at"}},"releases":{"版本":{"id":"version"},"平台":{"id":"platform"},"仓库":{"id":"repo"},"Actions 运行":{"id":"build"},"产物":{"id":"artifact"},"结论":{"id":"result"},"提交":{"id":"sha"},"校验":{"id":"digest"},"CI":{"id":"ci"},"签名":{"id":"signature"},"依赖":{"id":"depends"},"安装":{"id":"install"},"升级":{"id":"upgrade"},"回归":{"id":"regress"},"问题":{"id":"notes"},"环境":{"id":"device"},"时间":{"id":"at"},"样例":{"id":"sample"}},"log":{"操作":{"id":"title"},"对象":{"id":"subject"},"结果":{"id":"result"},"报告":{"id":"report"},"设备":{"id":"device"},"执行器":{"id":"executor"},"提示词":{"id":"prompt"},"提示词版本":{"id":"prompt_id"},"宏版本":{"id":"release"},"关联":{"id":"need"},"运行":{"id":"run"},"时间":{"id":"at"}}}
 const ASKS = ["draft","plan","develop","step","audit"]
-const SAMPLES = ["wire-disconnect","wire-recover","wire-permission","disconnect","disconnect-data","recover","recover-data","permission","permission-data","more","more-data"]
 const PLAN_COLUMNS = [["title",200],["repo",76],["branch",160],["status",84],["environment",96],["run_state",100],["checks",170],["prompt",170]]
 const SYSTEMS = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
 const MARK = 'aiws:delivery'
@@ -512,7 +511,8 @@ const own = async () => (await aiws.read(aiws.context.cell_id)).content.payload
 async function settings() {
   const [repos, policy] = await Promise.all([rows('repos'), rows('policy')])
   try {
-    return { repos, policy, config: configuration(repos, policy, !repos.every((row) => row.样例 === true)), problem: '' }
+    if (!repos.some((row) => !row.样例)) return { repos, policy, config: null, problem: '还没有自己的仓库。可以先记录需求，自动开发前请在「工作区配置」添加仓库。' }
+    return { repos, policy, config: configuration(repos, policy, true), problem: '' }
   } catch (error) {
     return { repos, policy, config: null, problem: error.message }
   }
@@ -622,10 +622,108 @@ function reading(text) {
 const report = (title, text, open = false) => (text ? h('details', { open, ontoggle: fit }, h('summary', {}, title), reading(text)) : null)
 const copyLink = (url, label) => h('button', { type: 'button', class: 'link', title: url, onclick: async () => { await aiws.copy(url); notice('链接已复制，在浏览器里打开。') } }, label)
 
+const canConfigure = aiws.context.owner ?? aiws.context.manage
+let manual = false
+let saving = false
+
+function automation(config) {
+  if (!aiws.openCommandGrants) throw Error('请在新版桌面打开「系统命令与资源」，由工作区主人授权并发布宏。')
+  if (config.repos.length > 50) throw Error('每个设备最多授权 50 个仓库。请先在「工作区配置」核对仓库清单。')
+  return aiws.openCommandGrants(config.repos.map((repo) => repo.path))
+}
+
+async function enterBoard() {
+  await aiws.userState.set('manual', true)
+  manual = true
+  await refresh()
+}
+
+function showSetup({ config, repos, policy, problem }) {
+  const setup = el('setup')
+  const board = el('board')
+  const ownRepos = repos.filter((row) => !row.样例)
+  const first = canConfigure && !manual && !ownRepos.length
+  const second = canConfigure && !manual && config && setup.dataset.step === 'automation'
+  setup.hidden = !(first || second)
+  board.hidden = !setup.hidden
+  if (setup.hidden) {
+    setup.replaceChildren()
+    delete setup.dataset.step
+    return false
+  }
+  const step = second ? 'automation' : 'repo'
+  if (step === 'repo' && setup.firstChild && (saving || setup.dataset.step === step)) return true
+  setup.dataset.step = step
+  const steps = h('div', { class: 'progress' }, h('span', { class: second ? '' : 'here' }, '1　主仓库'), h('span', { class: second ? 'here' : '' }, '2　自动化（可选）'))
+  const title = h('h2', {}, '初始化工作台')
+  if (second) {
+    const { path, base } = config.primary
+    setup.replaceChildren(h('div', { class: 'setup-body' }, steps, title, h('h3', {}, path + '　·　' + base),
+      h('p', {}, '仓库已保存。你可以先手动写需求和计划，也可以选择要启用的自动化功能。'),
+      h('p', { class: 'quiet' }, '建议从只读检查和同步开始。工作区主人确认权限后才会发布，开发、推送和测试可稍后单独开启。'),
+      h('div', { class: 'actions' }, act('设置自动化', () => automation(config), true), act('进入工作台', enterBoard), act('管理仓库', () => go('settings')))))
+    return true
+  }
+  const url = h('input', { placeholder: '组织/仓库 或 https://github.com/组织/仓库', required: true, maxLength: 200, autocomplete: 'off' })
+  const alias = h('input', { placeholder: '默认使用仓库名', maxLength: 40 })
+  const base = h('input', { value: 'main', required: true, maxLength: 200 })
+  const error = h('p', { role: 'alert', class: 'setup-error' })
+  const submit = act('保存并继续', () => saveRepo(), true)
+  const skip = act('先手动使用', enterBoard)
+  const saveRepo = async () => {
+    if (saving) return
+    saving = submit.disabled = skip.disabled = true
+    try {
+      const raw = url.value.trim()
+      if (!raw) throw Error('请先填写 GitHub 仓库。')
+      const path = repoPath(raw.includes('://') ? raw : 'https://github.com/' + raw)
+      if (path.endsWith('.')) throw Error('仓库名不能以点结尾。')
+      const values = { 仓库: alias.value.trim() || path.split('/')[1].replace(/^[^a-z0-9]/i, 'r-').replace(/[^a-z0-9_-]/gi, '-').slice(0, 40), 'GitHub URL': 'https://github.com/' + path, 目标分支: base.value.trim(), '主 Issue': true }
+      configuration([values], policy, true)
+      if ((await rows('repos')).some((row) => !row.样例)) throw Error('仓库列表已更新，请在「工作区配置」核对。')
+      setup.dataset.step = 'automation'
+      await commit([insert('repos', 'r' + uid(), values)], '设置主仓库')
+      await refresh()
+    } catch (e) {
+      setup.dataset.step = 'repo'
+      error.textContent = e.message
+    } finally {
+      saving = submit.disabled = skip.disabled = false
+    }
+  }
+  for (const input of [url, alias, base]) input.addEventListener('keydown', (event) => {
+    if (!event.isComposing && event.key === 'Enter') submit.click()
+  })
+  setup.replaceChildren(h('div', { class: 'setup-body' }, steps, title,
+    h('p', { class: 'quiet' }, '主仓库用于接收需求的主 Issue。保存只会更新工作区，不会访问 GitHub。'),
+    field('GitHub 仓库', url), h('div', { class: 'pair' }, field('仓库简称', alias), field('目标分支', base)),
+    error, h('div', { class: 'actions' }, submit, skip),
+    h('p', { class: 'quiet' }, '无需设备即可手动记录需求。更多仓库可在「工作区配置」中添加。')))
+  if (policy.length !== 1) error.textContent = problem
+  return true
+}
+
+function newRequirement() {
+  const title = h('input', { maxLength: 120 })
+  const body = h('textarea', { rows: 5, maxLength: 12000 })
+  const checks = h('textarea', { rows: 3, maxLength: 6000 })
+  const error = h('p', { role: 'alert', class: 'setup-error' })
+  openDialog('新建需求', [field('标题', title), field('做什么', body), field('验收条件，每行一条', checks), error], (close) =>
+    act('创建需求', async () => {
+      try {
+        await adopt({}, { 标题: line(title.value, 120), 正文: body.value.trim(), 验收条件: checks.value.trim() }, new Map())
+        close()
+      } catch (e) {
+        error.textContent = e.message
+      }
+    }, true))
+}
+
 const stageOf = (item) => item.阶段 || (item.类型 === 'PR' ? '待 Review' : '需求文档')
 const pageOf = (item) => (item.类型 === 'PR' ? item.画布 || 'pull-' + stamp(item.标识) : 'req-' + item._id)
 
 let noted = new Set()
+let hasRepositories = false
 
 async function openItem(item) {
   if (item.类型 !== 'PR') return go(pageOf(item))
@@ -652,7 +750,9 @@ function ticket(item, lane, plan) {
   const mine = plan.filter((row) => row.需求 === item._id)
   const code = h('div', { class: 'row' }, icon(lane === 'review' || item.类型 === 'PR' ? 'review' : lane), h('span', { class: 'code' }, item.编号 || '需求'), item.样例 ? h('span', { class: 'badge' }, '样例') : null, lane === 'active' ? badge(stageOf(item)) : null, owner(item))
   let foot
-  if (lane === 'draft') {
+  if (lane === 'draft' && !hasRepositories) {
+    foot = h('div', { class: 'row' }, act(mine.length ? '查看计划' : '自己写计划', () => openItem(item)))
+  } else if (lane === 'draft') {
     const split = mine.length
     foot = h('div', { class: 'row wrap' }, act('更新需求', () => launch('plan', { need: item._id }, { 需求: item.标题 })), split ? act('批准计划', () => openItem(item), true) : act('开始开发', () => launch('develop', { need: item._id }, { 需求: item.标题 }), true))
   } else if (item.类型 === 'PR') {
@@ -711,16 +811,18 @@ function wires() {
   }
 }
 
-async function paintBoard() {
+async function paintBoard(config) {
+  hasRepositories = Boolean(config)
+  el('sync').hidden = el('scan').hidden = el('organize').hidden = !hasRepositories
   const [items, plan, notes] = await Promise.all([rows('items'), rows('plan'), aiws.outline('main-content', 1)])
   noted = new Set(notes.filter((entry) => entry.type_id === 'buckyos.annotation').map((entry) => entry.entity_id))
   const live = items.filter((item) => item.关闭 !== true)
   const needs = live.filter((item) => item.类型 !== 'PR')
   const pulls = live.filter((item) => item.类型 === 'PR')
   const reviewing = pulls.filter((item) => stageOf(item) === 'Review 中' && item.提交 === item.已审提交)
-  lane('drafts', needs.filter((item) => stageOf(item) === '需求文档'), 'draft', plan, '贴便签或同步 Issue，再点「整理意图」')
+  lane('drafts', needs.filter((item) => stageOf(item) === '需求文档'), 'draft', plan, hasRepositories ? '可直接新建需求，也可以用「整理意图」汇总便签和 Issue' : '点「新建需求」记录第一条需求')
   lane('active', [...needs.filter((item) => stageOf(item) !== '需求文档'), ...reviewing], 'active', plan, '批准开发计划后会出现在这里')
-  lane('reviews', pulls.filter((item) => !reviewing.includes(item)), 'review', plan, '扫描 PR，查看待审查的改动')
+  lane('reviews', pulls.filter((item) => !reviewing.includes(item)), 'review', plan, hasRepositories ? '扫描 PR，查看待审查的改动' : '连接 GitHub 后可以扫描 PR')
   requestAnimationFrame(wires)
 }
 
@@ -791,7 +893,8 @@ async function paintNeed() {
   const [items, all, checks, deliveries, pulls, candidates] = await Promise.all([rows('items'), rows('plan'), rows('verify'), rows('deliveries'), rows('pulls'), rows('candidates')])
   const item = items.find((row) => row._id === NEED)
   if (!item) return [h('div', { class: 'blank' }, '这条需求已移除。'), act('版本主画布', () => go('main'))]
-  const { config, problem } = await settings()
+  const { config, problem, repos } = await settings()
+  const noRepository = !repos.some((row) => !row.样例)
   const plan = planOf(all, NEED)
   const doc = aiws.bindings.doc ? await aiws.input('doc').markdown() : ''
   let todos = []
@@ -811,7 +914,7 @@ async function paintNeed() {
     h('div', { class: 'row wrap' }, h('button', { type: 'button', class: 'link', onclick: () => go('main') }, '← 版本主画布'), h('span', { class: 'code quiet' }, item.编号), h('span', { class: 'grow' }), badge(stageOf(item)), owner(item)),
     item.样例 ? h('div', { class: 'box alert' }, '这是样例，用来了解流程，不会在设备上执行。添加自己的仓库和需求后再运行。') : null,
     drafts.map((row) => revision(row, doc)),
-    wrong && !item.样例 ? h('div', { class: 'box bad' }, h('p', {}, wrong), h('div', { class: 'actions' }, act('工作区配置', () => go('settings')))) : null,
+    wrong && !item.样例 ? h('div', { class: noRepository ? 'box' : 'box bad' }, h('p', {}, wrong), h('div', { class: 'actions' }, act('工作区配置', () => go('settings')))) : null,
     nextMove({ item, plan, todos, config, doc, history, delivery, revise }),
     plan.length ? h('div', { class: 'box' }, h('div', { class: 'row' }, h('h3', { class: 'grow' }, '开发计划　' + plan.filter(isDone).length + ' / ' + plan.length), act('添加 TODO', () => editTodo(item, null, plan))), h('ul', { class: 'list' }, plan.map((row) => h('li', {}, todoRow(row, item, plan))))) : null,
     history.length ? verified(history, todos, doc, item) : null,
@@ -846,6 +949,7 @@ function revision(row, doc) {
 function nextMove({ item, plan, todos, config, doc, history, delivery, revise }) {
   const box = (text, ...buttons) => h('div', { class: 'box next' }, h('p', {}, text), h('div', { class: 'actions' }, buttons))
   const split = () => launch('develop', { need: NEED }, { 需求: item.标题 })
+  if (!config && !item.样例) return plan.length ? null : box('可以先写计划，准备自动开发时再配置仓库和设备。', act('自己写计划', () => editTodo(item, null, plan), true))
   if (!plan.length)
     return box('确认需求后开始开发，会按各仓库的现状拆出计划，由你批准。', act('开始开发', split, true), act('更新需求', revise), act('自己写计划', () => editTodo(item, null, plan)))
   if (!todos.length) return null
@@ -901,7 +1005,7 @@ function todoRow(row, item, plan) {
     'div',
     { class: 'row' },
     h('span', { class: 'tick' + (isDone(row) ? ' on' : ''), 'aria-label': isDone(row) ? '已完成' : '未完成' }),
-    h('div', { class: 'grow' }, h('div', { class: 'cut' }, row.任务), h('div', { class: 'cut quiet mono' }, row.仓库 + ' · ' + row.分支 + ' · ' + (SYSTEMS[platform(row.开发环境)] ?? row.开发环境))),
+    h('div', { class: 'grow' }, h('div', { class: 'cut' }, row.任务), h('div', { class: 'cut quiet mono' }, [row.仓库, row.分支, SYSTEMS[platform(row.开发环境)] ?? row.开发环境].filter(Boolean).join(' · '))),
     row.执行状态 ? badge(isDone(row) ? '已完成' : row.执行状态) : null,
     act('设置', () => editTodo(item, row, plan)),
   )
@@ -923,7 +1027,10 @@ async function editTodo(item, row, plan) {
     inputs.开发环境.value = row.开发环境?.trim() ? (SYSTEMS[platform(row.开发环境)] ?? '') : ''
   }
   const fixed = Boolean(row?.基线)
-  inputs.仓库.disabled = inputs.分支.disabled = fixed
+  const unbound = !fixed && !inputs.仓库.options.length
+  if (unbound) inputs.仓库.append(h('option', { value: '' }, '稍后配置'))
+  inputs.仓库.disabled = fixed || unbound
+  inputs.分支.disabled = fixed
   openDialog(
     row ? 'TODO 设置' : '添加 TODO',
     [
@@ -939,11 +1046,11 @@ async function editTodo(item, row, plan) {
       act('保存', async () => {
         const values = Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.value.trim()]))
         if (!values.任务) throw Error('请填写任务。')
-        if (!validRef(values.分支)) throw Error('请填写开发分支，只用字母、数字、/ . _ -。')
+        if ((!unbound || values.分支) && !validRef(values.分支)) throw Error('请填写开发分支，只用字母、数字、/ . _ -。')
         if (!values.命令提示词) throw Error('请填写命令提示词。')
         const all = await rows('plan')
         const others = all.filter((one) => one._id !== row?._id)
-        if (others.some((one) => one.仓库 === values.仓库 && one.分支 === values.分支)) throw Error(values.仓库 + ' 的 ' + values.分支 + ' 已被占用。')
+        if (values.仓库 && others.some((one) => one.仓库 === values.仓库 && one.分支 === values.分支)) throw Error(values.仓库 + ' 的 ' + values.分支 + ' 已被占用。')
         if (row) await seen('plan', [row], Object.keys(values))
         if (row) await save('plan', row._id, values, '修改 TODO')
         else await commit([insert('plan', 't' + uid(), { ...values, 需求: item._id, 状态: 'todo', 顺序: orderKeys(planOrder(all).at(-1)?.顺序, 1)[0], 执行状态: '待批准', ...(item.样例 ? { 样例: true } : {}) })], '添加 TODO')
@@ -1040,7 +1147,6 @@ async function paintSettings() {
   const checks = await rows('checks')
   const progress = await rows('sync')
   const samples = repos.some((row) => row.样例 === true)
-  const onlySamples = repos.every((row) => row.样例 === true)
   const real = config?.repos.filter((repo) => !repo.sample) ?? []
   const state = (repo) => {
     const row = checks.find((one) => one.仓库 === repo.alias)
@@ -1050,10 +1156,9 @@ async function paintSettings() {
     return { text: row.问题 || row.目标分支 + '　' + String(row.目标分支提交).slice(0, 12), name: row.状态, row }
   }
   return [
-    onlySamples
-      ? h('div', { class: 'box next' }, h('ol', { class: 'list steps' }, ['在下面的「GitHub 仓库」添加自己的仓库，勾选一个收主 Issue。', '主人在设置的「系统命令与资源」里授权，再打开「宏与授权」发布。', '回来检查 OOD1，再同步 Issue。'].map((text) => h('li', {}, text))), h('div', { class: 'actions' }, act('宏与授权', () => go('macros'), true)))
-      : null,
-    problem ? h('div', { class: 'box bad' }, problem) : null,
+    !repos.some((row) => !row.样例)
+      ? h('div', { class: 'box next' }, h('h3', {}, '还没有自己的仓库'), h('p', {}, '在下表填写 GitHub 地址和目标分支，勾选一个主 Issue 仓库。也可以在主画布点「设置自动化」，按向导设置。'), act('返回主画布', () => go('main')))
+      : problem ? h('div', { class: 'box bad' }, problem) : null,
     real.length
       ? h(
           'div',
@@ -1078,13 +1183,10 @@ async function paintSettings() {
     h(
       'div',
       { class: 'actions' },
-      act('检查配置', async () => {
-        await aiws.emit('run_config', {})
-        const now = await settings()
-        notice(now.problem || '仓库和策略填写有效。', Boolean(now.problem))
-      }),
-      act('检查 OOD1 GitHub CLI', () => launch('gh-status'), real.length > 0),
-      act('同步 Issue', () => launch('sync')),
+      real.length && canConfigure ? act('设置自动化', () => automation(config), true) : null,
+      real.length ? act('检查配置', () => launch('config')) : null,
+      real.length ? act('检查 OOD1 GitHub CLI', () => launch('gh-status')) : null,
+      real.length ? act('同步 Issue', () => launch('sync')) : null,
       act('宏与授权', () => go('macros')),
       act('查看原始意图', () => go('intents')),
       samples ? act('清除样例', clearSamples) : null,
@@ -1096,7 +1198,7 @@ async function paintSettings() {
 async function clearSamples() {
   if (!(await aiws.confirm('删除所有样例仓库、便签、需求和计划？自己添加的内容会保留。'))) return
   const operations = []
-  const gone = [...SAMPLES]
+  const gone = ['wire-disconnect', 'wire-recover', 'wire-permission', ...['disconnect', 'recover', 'permission', 'more'].flatMap((id) => [id, id + '-data'])]
   for (const table of ['repos', 'inbox', 'candidates', 'items', 'plan', 'releases']) {
     const { id } = FIELDS[table].样例
     const records = (await aiws.input(table).records()).filter((row) => row.values[id] === true)
@@ -1123,7 +1225,7 @@ const refs = (text) => String(text ?? '').split(/[\s,]+/).filter(Boolean)
 const picked = new Set()
 
 async function paintIntents() {
-  const [candidates, inbox, { repos }] = await Promise.all([rows('candidates'), rows('inbox'), settings()])
+  const [candidates, inbox] = await Promise.all([rows('candidates'), rows('inbox')])
   const names = await sourcesOf()
   const open = candidates.filter((row) => row.类型 !== '修订' && row.决定 === '待决定')
   for (const id of picked) if (!open.some((row) => row._id === id)) picked.delete(id)
@@ -1136,7 +1238,6 @@ async function paintIntents() {
       act('整理意图', () => launch('draft'), !open.length),
       act('同步 Issue', () => launch('sync')),
       open.length > 1 ? act('合并所选', () => merge(open.filter((row) => picked.has(row._id)))) : null,
-      repos.some((row) => row.样例 === true) ? act('投递一条样例 Issue', sampleIssue) : null,
     ),
     open.map((row) => candidateBox(row, names)),
   ]
@@ -1193,7 +1294,7 @@ async function merge(list) {
 async function adopt(row, edited, names) {
   if (!edited.标题 || !edited.正文) throw Error('请填写标题和要做的事。')
   if (!aiws.context.create) throw Error('你没有新建画布的权限，请工作区管理者来接受。')
-  await seen('candidates', [row])
+  if (row._id) await seen('candidates', [row])
   const items = await rows('items')
   const need = 'n' + uid()
   const ids = refs(row.来源).filter((id) => names.has(id))
@@ -1209,11 +1310,11 @@ async function adopt(row, edited, names) {
       doc,
       ...page,
       insert('items', need, { 标识: need, 编号: 'REQ-' + number, 标题: edited.标题, 类型: '需求', 阶段: '需求文档', 文档: 'doc-' + need, 画布: 'req-' + need, 来源: ids.join(','), 更新时间: new Date(aiws.serverNow()).toISOString(), 样例: row.样例 }),
-      ...(await revise('candidates', { [row._id]: { ...edited, 决定: '已接受', 需求: need } })),
+      ...(row._id ? await revise('candidates', { [row._id]: { ...edited, 决定: '已接受', 需求: need } }) : []),
       ...(issues.length ? await revise('inbox', Object.fromEntries(issues.map((id) => [id, { 处理: '已规划' }]))) : []),
       ...(await threads(need, ids.filter((id) => names.get(id).note))),
     ],
-    '接受需求「' + edited.标题 + '」',
+    (row._id ? '接受需求「' : '新建需求「') + edited.标题 + '」',
   )
   await go('req-' + need)
 }
@@ -1232,12 +1333,6 @@ async function threads(need, notes) {
     out.push({ op: 'entity.set_keys', entity_id: id, keys: [{ key: 'style', value: { ...payload.style, look: 'magnet', color: '#cceee5' }, expect: { rev: key_revs.style ?? 0 } }] })
   }
   return out
-}
-
-async function sampleIssue() {
-  const repo = (await rows('repos')).find((row) => row.样例 === true)
-  const number = 100 + Math.floor(Math.random() * 800)
-  await commit([insert('inbox', 'i' + uid(), { 标题: '重连后找回原任务的输出与退出码', 'Issue 地址': repo['GitHub URL'] + '/issues/' + number, 仓库: repo.仓库, 编号: number, 正文: '断开后重新连接，希望直接看到上次任务的输出。', 'GitHub 状态': 'open', '仓库 ID': 'sample', 处理: '待整理', 更新时间: new Date(aiws.serverNow()).toISOString(), 样例: true })], '投递样例 Issue')
 }
 
 async function paintPlan() {
@@ -1301,7 +1396,12 @@ let version = 0
 
 async function refresh() {
   const mine = ++version
-  if (!paint) return paintBoard()
+  if (!paint) {
+    const state = await settings()
+    if (mine !== version) return
+    if (showSetup(state)) return
+    return paintBoard(state.config)
+  }
   const content = await paint()
   if (mine !== version || el('panel').contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return
   el('panel').replaceChildren(...content.flat(9).filter(Boolean))
@@ -1309,11 +1409,19 @@ async function refresh() {
 }
 
 const again = guard(refresh)
-el('board').hidden = Boolean(paint)
 el('panel').hidden = !paint
 el('bar').append(
-  act('整理意图', () => launch('draft'), true),
-  act('同步 Issue', () => launch('sync')),
+  aiws.context.create ? act('新建需求', newRequirement, true) : '',
+  h('button', { id: 'organize', type: 'button', onclick: () => launch('draft') }, '整理意图'),
+  h('button', { id: 'sync', type: 'button', onclick: () => launch('sync') }, '同步 Issue'),
+  canConfigure ? act('设置自动化', async () => {
+    const state = await settings()
+    if (state.config) return automation(state.config)
+    if (state.repos.some((row) => !row.样例)) return go('settings')
+    await aiws.userState.set('manual', false)
+    manual = false
+    await refresh()
+  }) : '',
   h('span', { class: 'grow' }),
   ...[['intents', '候选需求'], ['branch', '开发计划'], ['release', '发布准备'], ['records', '交付记录'], ['backlog', '未规划'], ['settings', '工作区配置']].map(([page, label]) => h('button', { type: 'button', class: 'link', onclick: () => go(page) }, label)),
 )
@@ -1324,4 +1432,9 @@ addEventListener('resize', () => (paint ? fit() : wires()))
 for (const name of aiws.inputs()) aiws.watch(name, again)
 aiws.watch('templates', () => keepPrompts().catch(() => {}))
 keepPrompts().catch(() => {})
-again().then(() => aiws.ready())
+async function startWorkbench() {
+  if (!paint && canConfigure) manual = await aiws.userState.get('manual') === true
+  await again()
+  aiws.ready()
+}
+startWorkbench()

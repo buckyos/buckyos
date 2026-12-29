@@ -516,6 +516,48 @@ fn a_run_whose_service_restarted_goes_on_with_a_new_attempt() {
 }
 
 #[test]
+fn cancellation_wins_over_a_late_program_report_without_hiding_an_unsettled_command() {
+    run_test(|| async {
+        let (bot, _state) = start().await;
+        let srv = bot.srv();
+        publish(srv, &["bob"]).await;
+        for (task, settled, finished) in [("t1", true, false), ("t1", true, true), ("t2", false, false)] {
+            let (id, rt, attempt, stage) = claimed_run(&bot, task).await;
+            let begun = begin(srv, &rt, &id, &attempt, &stage).await["result"].clone();
+            assert_eq!(begun["state"], "new", "{begun}");
+            let cancel = srv.call_as("tok-bob", "proc.cancel", json!({ "run_id": id })).await;
+            assert_eq!(cancel["result"]["cancelling"], true, "{cancel}");
+            let beat = srv.call_as(&rt, "proc.heartbeat", json!({ "run_id": id, "attempt": attempt })).await;
+            assert_eq!(beat["result"]["cancel"], true, "{beat}");
+            if settled {
+                let ended = srv.call_as(&rt, "proc.step", json!({
+                    "run_id": id, "attempt": attempt, "phase": "end", "key": begun["key"], "state": "done",
+                    "result": { "error": { "code": "RUN_CANCELLED", "detail": "cancelled before dispatch" } }
+                })).await;
+                assert_eq!(ended["result"]["state"], "done", "{ended}");
+            }
+            let mut report = json!({ "run_id": id, "attempt": attempt });
+            if finished {
+                report["finished"] = json!(true);
+            } else {
+                report["error"] = json!({ "code": "INVALID_OPERATION", "sub_code": "PROGRAM_FAILED" });
+            }
+            let reply = srv.call_as(&rt, "proc.report", report).await;
+            assert_eq!(reply["result"]["ok"], true, "{reply}");
+            let run = srv.rpc("proc.get", json!({ "run_id": id })).await;
+            if settled {
+                assert_eq!(run["state"], "cancelled", "{run}");
+                assert_eq!(run["error"]["code"], "RUN_CANCELLED");
+            } else {
+                assert_eq!(run["state"], "interrupted", "{run}");
+                assert_eq!(run["error"]["sub_code"], "OUTCOME_UNKNOWN");
+            }
+            assert_eq!(bot.effects(), 0);
+        }
+    });
+}
+
+#[test]
 fn cancelling_a_run_nobody_works_on_still_stops_its_command() {
     run_test(|| async {
         let (bot, state) = start().await;

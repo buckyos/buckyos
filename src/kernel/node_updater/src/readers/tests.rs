@@ -593,36 +593,25 @@ fn configuration_is_not_applied_if_later_storage_fails() {
 
 #[test]
 fn service_settings_require_the_owners_schema() {
+    const KEY: &str = "services/aicc/settings";
+    const SCHEMA: &str = "buckyos.aicc.settings.v1";
     let root = tempdir().unwrap();
     let path = root.path().join("local/system_config");
-    for (key, schema, fields) in [
-        (
-            "services/aicc/settings",
-            "buckyos.aicc.settings.v1",
-            serde_json::json!({"providers": []}),
-        ),
-        (
-            "users/alice/samba/settings",
-            "buckyos.samba.settings.v1",
-            serde_json::json!({"password": "test", "is_enable": true}),
-        ),
-    ] {
-        let mut document = fields;
-        for version in [None, Some("unrecognized"), Some(schema)] {
-            if let Some(version) = version {
-                document["schema"] = serde_json::Value::from(version);
-            }
-            let db = current_system_config(&path);
-            db.insert(key, document.to_string().as_bytes()).unwrap();
-            db.flush().unwrap();
-            drop(db);
-            let result = run(root.path(), tempdir().unwrap().path());
-            if version == Some(schema) {
-                assert!(result.unwrap().is_empty());
-            } else {
-                let error = result.unwrap_err();
-                assert!(error.unsupported && error.area == key);
-            }
+    let mut document = serde_json::json!({"providers": []});
+    for version in [None, Some("unrecognized"), Some(SCHEMA)] {
+        if let Some(version) = version {
+            document["schema"] = serde_json::Value::from(version);
+        }
+        let db = current_system_config(&path);
+        db.insert(KEY, document.to_string().as_bytes()).unwrap();
+        db.flush().unwrap();
+        drop(db);
+        let result = run(root.path(), tempdir().unwrap().path());
+        if version == Some(SCHEMA) {
+            assert!(result.unwrap().is_empty());
+        } else {
+            let error = result.unwrap_err();
+            assert!(error.unsupported && error.area == KEY);
         }
     }
 }

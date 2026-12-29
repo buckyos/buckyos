@@ -38,14 +38,14 @@ const fields = Object.fromEntries(
   ]),
 )
 
-export function control(samples) {
-  const data = { FIELDS: fields, ASKS: Object.keys(macros).filter((key) => macros[key].params?.prompt), SAMPLES: samples, PLAN_COLUMNS }
+export function control() {
+  const data = { FIELDS: fields, ASKS: Object.keys(macros).filter((key) => macros[key].params?.prompt), PLAN_COLUMNS }
   const js = [
     Object.entries(data).map(([name, value]) => 'const ' + name + ' = ' + JSON.stringify(value)).join('\n'),
     shared,
     read('./edges.mjs').replaceAll(/^export /gm, ''),
     [reference, inline, richtext, needPage, needDoc].map((fn) => fn.toString()).join('\n'),
-    ...['core', 'board', 'review', 'need', 'desk', 'main'].map((name) => read('./ui/' + name + '.js')),
+    ...['core', 'setup', 'board', 'review', 'need', 'desk', 'main'].map((name) => read('./ui/' + name + '.js')),
   ].join('\n')
   return {
     placeholder: PLACEHOLDER,

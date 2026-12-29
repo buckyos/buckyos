@@ -216,6 +216,7 @@ pub(crate) fn authorize(
         ));
     }
     let standalone = inner.admission == ExecutorAdmission::Wss && inner.buckyos_root.is_none();
+    let coding_host = inner.admission == ExecutorAdmission::Node || standalone;
     let (node, executor) = match inner.admission {
         ExecutorAdmission::Node => (Some(inner.node_did.as_str()), None),
         ExecutorAdmission::Wss => (None, Some(inner.node_id.as_str())),
@@ -246,7 +247,7 @@ pub(crate) fn authorize(
         | "github.candidate"
             if !isolated && job.trigger == "manual" => {}
         "coding.analyze" | "coding.develop" | "coding.verify" | "coding.test"
-            if standalone && isolated && job.trigger == "manual" => {}
+            if coding_host && isolated && job.trigger == "manual" => {}
         _ => return Err(denied("AIWS operation is not allowed on this device")),
     }
     #[cfg(unix)]

@@ -1167,6 +1167,12 @@ export class MessageHubMockStore implements MessageHubStore {
       this.groupLog(next, group, 'entity.config_changed', context.ownerDid)
     })
   }
+  async groupForInvite(context: MessageHubContext, groupDid: string) {
+    await this.ensureGroup()
+    const group = this.requireGroup(this.snapshot, context, groupDid)
+    this.requireCapability(group, context.ownerDid, 'invite')
+    return this.groupInfo(group, context.ownerDid)
+  }
   inviteGroupMembers(context: MessageHubContext, groupDid: string, memberDids: string[]) {
     return this.mutate(next => {
       const group = this.requireGroup(next, context, groupDid)

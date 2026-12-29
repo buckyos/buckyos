@@ -17,6 +17,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const AIWORKSPACE_SETTINGS_V1: &str = "buckyos.aiworkspace.settings.v1";
+/// What ver0 also listed under service-settings, for an smb-service that never ran and is gone.
+pub(crate) const SMB_SETTINGS_VER0: &str = "buckyos.samba.settings.v1, SMB sync arrays, ";
 pub(crate) const AICC_STORAGE_V11: i64 = 11;
 pub(crate) const MSG_CENTER_STORAGE_V13: i64 = 13;
 /// The `nfs-server` schema ver0 wrote into its backup manifests, compared as is.

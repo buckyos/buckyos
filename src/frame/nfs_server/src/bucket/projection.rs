@@ -10,7 +10,7 @@
 use crate::acl::{Actor, Level, HOME_ROOT};
 use crate::error::*;
 use crate::fsutil::validate_name;
-use crate::namespace::{EntryRow, Node};
+use crate::namespace::{EntryRow, Node, Omitted, Rows};
 use crate::state::AppState;
 use crate::types::WantMask;
 use bucket_store::{Binding, BucketInfo, BucketKind, BucketResult, BucketScope, BucketStore, Caller, DataPolicy, ListRequest};
@@ -260,8 +260,9 @@ impl AppState {
         Section::ALL.into_iter().filter(|s| !self.projection_folders(user, *s).is_empty()).collect()
     }
 
-    pub fn projection_entries(&self, actor: &Actor, node: &Projection, want: &WantMask) -> NfsResult<Vec<EntryRow>> {
+    pub(crate) fn projection_entries(&self, actor: &Actor, node: &Projection, want: &WantMask) -> NfsResult<Rows> {
         let mut children = Vec::new();
+        let mut omitted = Vec::new();
         match &node.at {
             ProjAt::Section(section) => {
                 for f in self.projection_folders(&node.user, *section) {
@@ -288,6 +289,8 @@ impl AppState {
                             rel: node.child_rel(d),
                             at: ProjAt::Dir { bucket: bucket.clone(), prefix: format!("{prefix}{d}/") },
                         });
+                    } else {
+                        omitted.push(Omitted { name: d.clone(), reason: "name" });
                     }
                 }
                 for b in listing.files {
@@ -295,12 +298,15 @@ impl AppState {
                     let name = if dirs.contains(base.as_str()) { format!("{base}{FILE_SUFFIX}") } else { base };
                     if validate_name(&name).is_ok() {
                         children.push(Projection { user: node.user.clone(), rel: node.child_rel(&name), at: ProjAt::File { bucket: bucket.clone(), binding: b } });
+                    } else {
+                        omitted.push(Omitted { name, reason: "name" });
                     }
                 }
             }
             ProjAt::File { .. } => return Err(NfsError::new(ErrorCode::NotAContainer, "a projected file is not a container")),
         }
-        Ok(children.into_iter().map(|c| self.projection_row(actor, c, want)).collect())
+        let rows = children.into_iter().map(|c| self.projection_row(actor, c, want)).collect();
+        Ok(Rows { rows, conflicts: Vec::new(), omitted })
     }
 
     pub(crate) fn projection_row(&self, actor: &Actor, p: Projection, want: &WantMask) -> EntryRow {

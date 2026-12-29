@@ -1287,7 +1287,7 @@ pub fn cancelled(state: &Arc<AppState>, ws_id: &str, run: &Value) -> WsResult<()
     state.with_ws(ws_id, |ws| end_cancelled(ws, run))
 }
 
-fn end_cancelled(ws: &mut Workspace, run: &Value) -> WsResult<()> {
+pub(super) fn end_cancelled(ws: &mut Workspace, run: &Value) -> WsResult<()> {
     let run_id = run["run_id"].as_str().unwrap_or("");
     let open = ws.run_steps(run_id)?.iter().filter(|x| x["kind"] == "command" && x["state"] != json!("done")).count();
     if open > 0 {

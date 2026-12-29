@@ -23,7 +23,7 @@ use crate::auth::{self, Grant};
 use crate::ops::{CancelReason, OpContext, OpEvent};
 use crate::spawn::{run_file_job, FileJobOutcome};
 use crate::store::{op_key_hash, OpIdentity};
-use crate::worker::WorkerJob;
+use crate::worker::{managed_aiws_profile, WorkerJob, WorkerRequest};
 use crate::{now_ms, ExecutorInner, StreamEntry};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -768,9 +768,12 @@ async fn describe(
                 &inner.launcher,
                 &inner.identity,
                 grant.profile.run_as.as_ref(),
-                &WorkerJob::ResolveDir {
-                    path,
-                    roots: grant.profile.workdir_roots.clone(),
+                WorkerRequest {
+                    managed_profile: managed_aiws_profile(&grant.profile_id, &grant.profile),
+                    job: &WorkerJob::ResolveDir {
+                        path,
+                        roots: grant.profile.workdir_roots.clone(),
+                    },
                 },
                 &[],
                 0,

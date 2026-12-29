@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Bench, type Row } from "./macros_testkit.ts";
 import { assets, macroOps, macros } from "./src/macros.mjs";
+import { workspace } from "./src/seed.mjs";
 import {
   answerOf,
   configuration,
@@ -64,6 +65,16 @@ async function step(b: Bench, id: string, files: Row, answer: Row = { status: "d
   await b.run("step", { todo: id, ...params });
   return b.find("plan", { _id: id });
 }
+
+Deno.test("New workspaces start with defaults and empty task, intent and repository data", () => {
+  const ops: Row[] = workspace.commits.flatMap(({ operations }) => operations);
+  const inserts = ops.filter((op) => op.op === "table.insert_records");
+  assert.deepEqual(inserts.map((op) => op.source_id).sort(), ["policy-data", "templates-data"]);
+  assert.ok(ops.some((op) => op.entity_id === "task-card"));
+  assert.ok(ops.some((op) => op.entity_id === "req-docs"));
+  assert.equal(ops.some((op) => op.parent_id === "req-docs" || op.payload?.config?.instance), false);
+  assert.equal(ops.some((op) => op.type_id === "buckyos.annotation" || op.payload?.view?.type === "connector"), false);
+});
 
 Deno.test("Repository settings refuse what is not a plain GitHub repository or a safe branch", () => {
   const row = { 仓库: "os", "GitHub URL": "https://github.com/acme/os.git/", 目标分支: "main", "主 Issue": true };

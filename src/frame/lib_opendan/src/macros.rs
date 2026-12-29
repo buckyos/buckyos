@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use agent_tool::runtime::files::{RuntimeFiles, WholeWriteMode, WriteChunk};
 use agent_tool::runtime::node::RemoteNodeTarget;
+use agent_tool::runtime::RuntimeConfig;
 use async_trait::async_trait;
 use base64::Engine;
 use buckyos_api::{ExecutorChannel, ExecutorError, ExecutorErrorCode, ExecutorOp, ExecutorOpState, ExecutorOpStatus, AIWORKSPACE_SERVICE_NAME};
@@ -13,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 
 use crate::error::{OpenDanError, Result};
-use crate::protocol::RuntimeLifecycle;
+use crate::protocol::{is_private_runtime, RuntimeConnector, RuntimeLifecycle, RuntimeRecord, PRIVATE_RUNTIME};
 use crate::state::AgentStateClient;
 
 pub const MACRO_RUNS_DIR: &str = "macro_runs";
@@ -21,6 +22,7 @@ const BRIDGE: &str = "\u{1e}aiws ";
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const CALL_RETRY: Duration = Duration::from_secs(5 * 60);
 const REACH_NEW: Duration = Duration::from_secs(60);
+const PROFILE_SYNC: Duration = Duration::from_secs(12);
 const REACH_STARTED: Duration = Duration::from_secs(10 * 60);
 const BUSY_WAIT: Duration = Duration::from_secs(30 * 60);
 const POLL: Duration = Duration::from_secs(5);
@@ -152,6 +154,7 @@ impl MacroHost {
             run_id: run_id.into(),
             attempt,
             grants: claimed["stage"]["grants"].as_array().cloned().unwrap_or_default(),
+            profile_sync_until: tokio::time::Instant::now() + PROFILE_SYNC,
             artifacts: Default::default(),
             devices: Default::default(),
             asked: Default::default(),
@@ -202,11 +205,107 @@ fn identity(node: &RemoteNodeTarget) -> (Option<String>, Option<String>) {
     }
 }
 
+fn device_config(record: &RuntimeRecord, id: &str, agent_did: &str) -> std::result::Result<RuntimeConfig, String> {
+    let denied = || format!("the Agent may no longer use {}", record.name);
+    if record.lifecycle != RuntimeLifecycle::Active || !record.enabled || is_private_runtime(id) {
+        return Err(denied());
+    }
+    let exec = match &record.connector {
+        RuntimeConnector::NodeExecutor { .. } if record.runtime_id == id => record.connector.exec(),
+        RuntimeConnector::Native { aliases, computer: Some(computer) }
+            if record.builtin
+                && record.runtime_id == PRIVATE_RUNTIME
+                && record.runtime_host == crate::runtime::native_host_id()
+                && matches!(aliases.as_slice(), [alias] if alias == id)
+                && !computer.endpoint.trim().is_empty()
+                && name_lib::DID::from_str(&computer.node_did).is_ok()
+                && computer.profile_id == buckyos_api::owner_agent_profile_id(agent_did) =>
+        {
+            RuntimeConnector::node(&computer.node_did, agent_did).exec()
+        }
+        _ => return Err(denied()),
+    };
+    crate::runtime::node_config_of(id, &exec).map_err(|e| e.to_string())
+}
+
+fn bound_device_config(
+    record: &RuntimeRecord,
+    id: &str,
+    agent_did: &str,
+    ws: &str,
+    grant: &Value,
+) -> std::result::Result<RuntimeConfig, String> {
+    let mut config = device_config(record, id, agent_did)?;
+    let denied = || "the bound device or its permission changed".to_string();
+    let node = config.remote_node.as_mut().ok_or_else(denied)?;
+    let binding = &grant["binding"];
+    if node.executor_id.is_some() || node.profile_id.as_deref() == binding["profile_id"].as_str() {
+        return Ok(config);
+    }
+    let did = node.node_did.as_deref().filter(|d| !d.is_empty()).ok_or_else(denied)?;
+    if !record.builtin
+        || node.profile_id.as_deref() != Some(buckyos_api::owner_agent_profile_id(agent_did).as_str())
+        || binding["node_did"] != did
+        || !binding["executor_id"].is_null()
+        || grant["did"] != agent_did
+        || grant["contract"]["device"] != true
+        || ws.is_empty()
+    {
+        return Err(denied());
+    }
+    let command = grant["id"].as_str().and_then(|id| id.split_once('.')).map(|(kind, _)| kind);
+    let isolated = match (grant["contract"]["resource_kind"].as_str(), command) {
+        (Some("coding"), Some("coding")) => true,
+        (Some("github"), Some("github")) => false,
+        _ => return Err(denied()),
+    };
+    let profile = buckyos_api::aiws_node_profile_id(did, agent_did, ws, isolated);
+    if binding["isolated"] != isolated || binding["profile_id"] != profile {
+        return Err(denied());
+    }
+    node.profile_id = Some(profile);
+    Ok(config)
+}
+
+async fn open_syncing_profile<T, F>(
+    id: &str,
+    until: tokio::time::Instant,
+    mut open: impl FnMut() -> F,
+) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    let mut result = open().await;
+    let unknown = agent_tool::AgentToolError::InvalidArgs("unknown executor profile".into());
+    let missing = format!("runtime `{id}`: {unknown}");
+    while matches!(&result, Err(OpenDanError::Bind(reason)) if reason == &missing) {
+        if tokio::time::Instant::now() + Duration::from_secs(1) >= until {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        match tokio::time::timeout_at(until, open()).await {
+            Ok(next) => result = next,
+            Err(_) => break,
+        }
+    }
+    result
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
     No,
     Cancelled,
     Gone,
+}
+
+impl Stop {
+    fn cancel(&mut self) -> bool {
+        if *self != Self::No {
+            return false;
+        }
+        *self = Self::Cancelled;
+        true
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -237,6 +336,7 @@ struct MacroRun {
     run_id: String,
     attempt: u64,
     grants: Vec<Value>,
+    profile_sync_until: tokio::time::Instant,
     artifacts: Mutex<HashMap<(String, String), String>>,
     devices: tokio::sync::Mutex<HashMap<String, Arc<Device>>>,
     asked: Mutex<HashMap<String, u64>>,
@@ -251,6 +351,20 @@ fn failure(code: &str, detail: impl Into<String>) -> Value {
 
 fn thrown(code: &str, detail: impl Into<String>) -> Value {
     json!({ "error": { "code": code, "detail": detail.into() } })
+}
+
+// The final heartbeat may see cancellation before the periodic one. Notify the
+// entire run and still settle the already recorded step before reporting.
+fn before_dispatch(stop: &watch::Sender<Stop>, heartbeat: std::result::Result<Value, ServiceError>) -> Option<Ended> {
+    if matches!(&heartbeat, Ok(v) if v["cancel"] == true) {
+        stop.send_if_modified(Stop::cancel);
+    }
+    match *stop.borrow() {
+        Stop::Gone => Some(Ended::Stopped),
+        Stop::Cancelled => Some(Ended::Done(thrown("RUN_CANCELLED", "the job was cancelled before dispatch"))),
+        Stop::No if heartbeat.is_err() => Some(Ended::Done(thrown("COMMAND_DENIED", "the workspace could not confirm this job"))),
+        Stop::No => None,
+    }
 }
 
 impl MacroRun {
@@ -283,13 +397,7 @@ impl MacroRun {
             let p = json!({ "workspace_id": self.ws, "run_id": self.run_id, "attempt": self.attempt });
             match self.service.call("proc.heartbeat", p).await {
                 Ok(v) if v["cancel"] == json!(true) => {
-                    self.stop.send_if_modified(|s| {
-                        let first = *s == Stop::No;
-                        if first {
-                            *s = Stop::Cancelled;
-                        }
-                        first
-                    });
+                    self.stop.send_if_modified(Stop::cancel);
                 }
                 Err(e) if e.answered && e.code == "RUN_REVOKED" => {
                     let _ = self.stop.send(Stop::Gone);
@@ -505,8 +613,12 @@ impl MacroRun {
         let alias = req["resource"].as_str().unwrap_or("");
         let mut p = json!({"phase":"begin","kind":"command","id":g["id"],"version":g["version"],"resource":alias,"args":req["args"],"nth":nth});
         if g["contract"]["device"] == true {
-            self.forget(alias).await;
-            let device = match self.device(alias).await {
+            let opened = tokio::select! {
+                biased;
+                _ = self.halted() => return Err(self.stop_outcome()),
+                result = self.open_device(alias, true) => result,
+            };
+            let device = match opened {
                 Ok(d) => d,
                 Err(e) => return Ok(json!({"error":e,"code":"TARGET_UNAVAILABLE"})),
             };
@@ -515,10 +627,7 @@ impl MacroRun {
         let begun = match self.call("proc.step", p).await {
             Ok(v) => v,
             Err(e) if e.code == "RUN_CANCELLED" => {
-                self.stop.send_if_modified(|s| {
-                    *s = if *s == Stop::No { Stop::Cancelled } else { *s };
-                    true
-                });
+                self.stop.send_if_modified(Stop::cancel);
                 return Err(Outcome::Cancelled);
             }
             Err(e) if e.answered => return Ok(json!({ "error": e.detail, "code": e.code })),
@@ -600,7 +709,12 @@ impl MacroRun {
     }
 
     async fn device(&self, alias: &str) -> std::result::Result<Arc<Device>, String> {
+        self.open_device(alias, false).await
+    }
+
+    async fn open_device(&self, alias: &str, preflight: bool) -> std::result::Result<Arc<Device>, String> {
         let mut devices = self.devices.lock().await;
+        let first = preflight && devices.remove(alias).is_none();
         if let Some(d) = devices.get(alias).filter(|d| d.expires_at_ms.is_none_or(|t| t > crate::now_ms() + 30_000)) {
             return Ok(d.clone());
         }
@@ -618,10 +732,17 @@ impl MacroRun {
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("the Agent has no device {id}"))?;
-        if record.lifecycle != RuntimeLifecycle::Active || !record.enabled || record.is_private() || !record.connector.is_node() {
-            return Err(format!("the Agent may no longer use {}", record.name));
-        }
-        let target = crate::runtime::open_node_target(&record, &self.dir.join("ops")).await.map_err(|e| e.to_string())?;
+        let config = bound_device_config(&record, id, self.agent.agent_did(), &self.ws, grant)?;
+        let ops = self.dir.join("ops");
+        let open = || crate::runtime::open_node_target_of(id, &config, &ops);
+        let managed = record.builtin && config.remote_node.as_ref().is_some_and(|node| {
+            node.executor_id.is_none() && node.profile_id.as_deref().is_some_and(buckyos_api::is_aiws_node_profile_id)
+        });
+        let target = if first && managed {
+            open_syncing_profile(id, self.profile_sync_until, open).await
+        } else {
+            open().await
+        }.map_err(|e| e.to_string())?;
         let expires_at_ms = target.expires_at_ms();
         let d = Arc::new(Device {
             node: target.into_inner().in_run(&self.run_id),
@@ -673,7 +794,8 @@ impl MacroRun {
             };
             for file in plan["imports"].as_array().into_iter().flatten() {
                 if let Err(e) = self.transfer(alias, file, op_id).await {
-                    return e;
+                    // An interrupted import cannot have dispatched this new job.
+                    return if matches!(e, Ended::Stopped) { self.unsent() } else { e };
                 }
             }
         }
@@ -698,10 +820,8 @@ impl MacroRun {
                 continue;
             }
             if !sent {
-                match self.call("proc.heartbeat", json!({})).await {
-                    Ok(v) if v["cancel"] == true => return Ended::Done(thrown("RUN_CANCELLED", "the job was cancelled before dispatch")),
-                    Ok(_) => {}
-                    Err(_) => return Ended::Done(thrown("COMMAND_DENIED", "the workspace could not confirm this job")),
+                if let Some(ended) = before_dispatch(&self.stop, self.call("proc.heartbeat", json!({})).await) {
+                    return ended;
                 }
             }
             let submitted = if sent {
@@ -1077,5 +1197,187 @@ fn collect(base: &Path, dir: &Path, out: &mut Map<String, Value>) {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{builtin_runtimes, PrivateRuntimeInfo};
+
+    fn node_grant(id: &str, did: &str, node: &str, isolated: bool) -> Value {
+        json!({
+            "id": if isolated { "coding.analyze" } else { "github.status" },
+            "did": did,
+            "contract": { "device": true, "resource_kind": if isolated { "coding" } else { "github" } },
+            "binding": {
+                "runtime_id": id, "node_did": node, "isolated": isolated,
+                "profile_id": buckyos_api::aiws_node_profile_id(node, did, "ws_a", isolated),
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn profile_sync_retries_only_an_unknown_profile_and_preserves_other_failures() {
+        let missing = "runtime `host`: invalid args: unknown executor profile";
+        let until = tokio::time::Instant::now() + PROFILE_SYNC;
+        let mut attempts = 0;
+        let login = open_syncing_profile("host", until, || {
+            attempts += 1;
+            std::future::ready(if attempts == 1 { Err(OpenDanError::Bind(missing.into())) } else { Ok(()) })
+        }).await;
+        assert!(login.is_ok());
+        assert_eq!(attempts, 2);
+        for (reason, deadline) in [
+            (missing, tokio::time::Instant::now()),
+            ("runtime `other`: invalid args: unknown executor profile", until),
+            ("runtime `host`: invalid args: RBAC denies executor.open_stream", until),
+            ("runtime `host`: invalid args: the Agent is not a principal of this profile", until),
+            ("runtime `host`: execution failed: remote_node Unauthenticated: invalid session token", until),
+        ] {
+            let mut attempts = 0;
+            let result = open_syncing_profile("host", deadline, || {
+                attempts += 1;
+                std::future::ready(Err::<(), _>(OpenDanError::Bind(reason.into())))
+            }).await;
+            assert!(matches!(result, Err(OpenDanError::Bind(message)) if message == reason));
+            assert_eq!(attempts, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_assigned_node_can_select_the_workspace_and_role_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let did = "did:web:agent.example.com";
+        let other = "did:web:other.example.com";
+        let node = "did:web:ood.example.com";
+        let state = crate::FsAgentStateClient::open(temp.path(), did, None, None).unwrap();
+        let mut settings = buckyos_api::AgentSettings::default();
+        settings.runtimes.insert("ood".into(), buckyos_api::AgentRuntimeSettings {
+            enabled: true,
+            target: buckyos_api::AgentRuntimeTarget::Node { node_id: "ood".into(), node_did: node.into() },
+        });
+        let builtins = builtin_runtimes(&settings, did, &PrivateRuntimeInfo::default());
+        state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
+        let record = state.runtimes().lookup("ood").await.unwrap().unwrap();
+        let resolve = |r: &RuntimeRecord, grant: &Value| bound_device_config(r, "ood", did, "ws_a", grant);
+        for isolated in [false, true] {
+            let grant = node_grant("ood", did, node, isolated);
+            let selected = resolve(&record, &grant).unwrap().remote_node.unwrap();
+            assert_eq!(selected.node_did.as_deref(), Some(node));
+            assert_eq!(selected.profile_id.as_deref(), grant["binding"]["profile_id"].as_str());
+            assert!(selected.executor_id.is_none());
+            assert!(bound_device_config(&record, "ood", did, "ws_b", &grant).is_err());
+            for (path, value) in [
+                ("/did", json!(other)),
+                ("/id", json!("other.status")),
+                ("/contract/resource_kind", json!("other")),
+                ("/binding/isolated", json!(!isolated)),
+                ("/binding/node_did", json!(other)),
+                ("/binding/profile_id", json!("arbitrary")),
+                ("/binding/profile_id", json!(buckyos_api::aiws_node_profile_id(node, did, "ws_a", !isolated))),
+            ] {
+                let mut invalid = grant.clone();
+                *invalid.pointer_mut(path).unwrap() = value;
+                assert!(resolve(&record, &invalid).is_err(), "{path}");
+            }
+            let mut mixed = grant.clone();
+            mixed["binding"]["executor_id"] = json!("standalone");
+            assert!(resolve(&record, &mixed).is_err());
+        }
+        let grant = node_grant("ood", did, node, true);
+        assert!(bound_device_config(&record, "ood", other, "ws_a", &node_grant("ood", other, node, true)).is_err());
+        let custom = RuntimeRecord { builtin: false, ..record.clone() };
+        assert!(resolve(&custom, &grant).is_err());
+        let mut exact = grant.clone();
+        exact["binding"]["profile_id"] = json!(buckyos_api::owner_agent_profile_id(did));
+        assert_eq!(resolve(&custom, &exact).unwrap().remote_node, device_config(&custom, "ood", did).unwrap().remote_node);
+        let daemon = RuntimeRecord { connector: RuntimeConnector::executor("standalone", None), ..record };
+        let mut standalone = grant;
+        standalone["binding"] = json!({"runtime_id": "ood", "executor_id": "standalone", "profile_id": "issued", "isolated": true});
+        assert_eq!(resolve(&daemon, &standalone).unwrap().remote_node, device_config(&daemon, "ood", did).unwrap().remote_node);
+    }
+
+    #[tokio::test]
+    async fn a_native_owner_alias_uses_the_node_executor_and_only_the_agents_own_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let did = "did:web:agent.example.com";
+        let node = "did:web:ood.example.com";
+        let state = crate::FsAgentStateClient::open(temp.path(), did, None, None).unwrap();
+        let mut settings = buckyos_api::AgentSettings::default();
+        settings.runtimes.insert("host".into(), buckyos_api::AgentRuntimeSettings {
+            enabled: true,
+            target: buckyos_api::AgentRuntimeTarget::Node { node_id: "ood".into(), node_did: node.into() },
+        });
+        let mut private = PrivateRuntimeInfo {
+            native_service: true,
+            native_node_did: Some(node.into()),
+            computer_endpoint: Some("local.sock".into()),
+            ..Default::default()
+        };
+        let builtins = builtin_runtimes(&settings, did, &private);
+        state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
+        let host = state.runtimes().lookup("host").await.unwrap().unwrap();
+        assert!(host.is_private());
+        let config = device_config(&host, "host", did).unwrap();
+        assert_eq!(config.kind(), "remote_node");
+        let target = config.remote_node.unwrap();
+        assert_eq!(target.node_did.as_deref(), Some(node));
+        assert_eq!(target.profile_id, Some(buckyos_api::owner_agent_profile_id(did)));
+        assert!(target.executor_id.is_none());
+        let grant = node_grant("host", did, node, true);
+        let selected = bound_device_config(&host, "host", did, "ws_a", &grant).unwrap().remote_node.unwrap();
+        assert_eq!(selected.profile_id.as_deref(), grant["binding"]["profile_id"].as_str());
+        for id in ["private", "container", "elsewhere"] {
+            assert!(device_config(&host, id, did).is_err());
+        }
+        assert!(device_config(&host, "host", "did:web:other.example.com").is_err());
+        let mut ambiguous = host.clone();
+        if let RuntimeConnector::Native { aliases, .. } = &mut ambiguous.connector {
+            aliases.push("other".into());
+        }
+        for invalid in [
+            ambiguous,
+            RuntimeRecord { builtin: false, ..host.clone() },
+            RuntimeRecord { enabled: false, ..host.clone() },
+            RuntimeRecord { runtime_host: "another".into(), ..host.clone() },
+            RuntimeRecord { lifecycle: RuntimeLifecycle::Retired, ..host },
+        ] {
+            assert!(device_config(&invalid, "host", did).is_err());
+        }
+        for (enabled, endpoint) in [(false, Some("local.sock")), (true, None)] {
+            settings.runtimes.get_mut("host").unwrap().enabled = enabled;
+            private.computer_endpoint = endpoint.map(str::to_owned);
+            let builtins = builtin_runtimes(&settings, did, &private);
+            state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
+            let host = state.runtimes().lookup("host").await.unwrap().unwrap();
+            assert!(device_config(&host, "host", did).is_err());
+        }
+        settings.runtimes.get_mut("host").unwrap().enabled = true;
+        private.native_node_did = None;
+        let builtins = builtin_runtimes(&settings, did, &private);
+        state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
+        let separate = state.runtimes().lookup("host").await.unwrap().unwrap();
+        assert_eq!(device_config(&separate, "host", did).unwrap().remote_node, Some(target));
+    }
+
+    #[test]
+    fn cancellation_on_the_first_dispatch_heartbeat_stops_the_run_and_settles_the_step() {
+        let (stop, stopped) = watch::channel(Stop::No);
+        let Some(Ended::Done(result)) = before_dispatch(&stop, Ok(json!({ "cancel": true }))) else {
+            panic!("an unsent step must have a known outcome");
+        };
+        assert_eq!(result["error"]["code"], "RUN_CANCELLED");
+        assert_eq!(*stopped.borrow(), Stop::Cancelled);
+        assert!(matches!(before_dispatch(&stop, Ok(json!({}))), Some(Ended::Done(_))));
+    }
+
+    #[test]
+    fn dispatch_heartbeat_cannot_revive_a_replaced_attempt() {
+        let (stop, stopped) = watch::channel(Stop::No);
+        assert!(before_dispatch(&stop, Ok(json!({}))).is_none());
+        stop.send(Stop::Gone).unwrap();
+        assert!(matches!(before_dispatch(&stop, Ok(json!({ "cancel": true }))), Some(Ended::Stopped)));
+        assert_eq!(*stopped.borrow(), Stop::Gone);
     }
 }

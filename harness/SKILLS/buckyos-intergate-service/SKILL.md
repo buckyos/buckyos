@@ -51,7 +51,6 @@ Do NOT use this skill for:
 | 4040 | aicc | `aicc_client.rs:13` |
 | 4050 | msg-center | `msg_center_client.rs:14` |
 | 4060 | opendan | `lib.rs:58` |
-| 4100 | smb-service | `system_config_builder.rs:417` |
 
 所有端口常量定义在 `src/kernel/buckyos-api/src/` 下对应的 `*_client.rs` 文件中。
 

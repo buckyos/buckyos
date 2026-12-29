@@ -33,3 +33,10 @@
   .aiws-dr-check { min-height: 44px; }
   .aiws-dr-step summary, .aiws-wd-section summary { padding: 8px 0; }
 }
+.aiws-dr-options { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 4px 0 0 22px; }
+.aiws-dr-grants .aiws-dr-value { display: block; font-size: 12px; }
+.aiws-dr-picker { display: flex; align-items: end; gap: 6px 16px; flex-wrap: wrap; margin: 6px 0; }
+.aiws-dr-picker > label { min-width: 0; flex: 1 1 280px; }
+.aiws-dr-picker > details { max-width: 100%; padding-bottom: 4px; }
+.aiws-dr-picker > details[open] { flex-basis: 100%; }
+.aiws-dr-picker + .aiws-dr-check { color: var(--cp-muted); margin: 6px 0; }

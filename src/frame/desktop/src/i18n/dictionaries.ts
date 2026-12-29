@@ -33,6 +33,7 @@ import { transferEn, transferZh } from './transfer'
 import { deliveryEn, deliveryZh } from './delivery'
 import { fileBrowserFilesEn, fileBrowserFilesZh } from './filebrowser-files'
 import { fileBrowserMountsEn, fileBrowserMountsZh } from './filebrowser-mounts'
+import { fileBrowserDownloadsEn, fileBrowserDownloadsZh } from './filebrowser-downloads'
 import { appLaunchEn, appLaunchZh } from './app-launch'
 import { archiveEn, archiveZh } from './archive'
 import { ssoEn, ssoZh } from './sso'
@@ -1660,8 +1661,8 @@ const zhCN: Dictionary = {
 }
 
 export const dictionaries: Record<SupportedLocale, Dictionary> = {
-  en: { ...en, ...workflowEn, ...appUiEn, ...appServiceEn, ...appInstallerEn, ...appServiceManageEn, ...fileBrowserReviewEn, ...agentSetupEn, ...agentTemplatesEn, ...usersAgentsEn, ...presentationEn, ...settingsEn, ...zoneDomainEn, ...trayEn, ...taskCenterEn, ...filePermissionsEn, ...networkEn, ...myNetworkEn, ...sharesEn, ...sysdlgSelectEn, ...transferEn, ...deliveryEn, ...fileBrowserFilesEn, ...fileBrowserMountsEn, ...appLaunchEn, ...ssoEn, ...agentBrowserEn, ...agentBrowserConversationEn, ...agentBrowserSiteEn, ...agentBrowserHomeEn, ...extToolsInstallEn, ...archiveEn, ...desktopEditEn, ...pikgPublishersEn, ...localModelsEn, ...myVoiceEn },
-  'zh-CN': { ...zhCN, ...workflowZh, ...appUiZh, ...appServiceZh, ...appInstallerZh, ...appServiceManageZh, ...fileBrowserReviewZh, ...agentSetupZh, ...agentTemplatesZh, ...usersAgentsZh, ...presentationZh, ...settingsZh, ...zoneDomainZh, ...trayZh, ...taskCenterZh, ...filePermissionsZh, ...networkZh, ...myNetworkZh, ...sharesZh, ...sysdlgSelectZh, ...transferZh, ...deliveryZh, ...fileBrowserFilesZh, ...fileBrowserMountsZh, ...appLaunchZh, ...ssoZh, ...agentBrowserZh, ...agentBrowserConversationZh, ...agentBrowserSiteZh, ...agentBrowserHomeZh, ...extToolsInstallZh, ...archiveZh, ...desktopEditZh, ...pikgPublishersZh, ...localModelsZh, ...myVoiceZh },
+  en: { ...en, ...workflowEn, ...appUiEn, ...appServiceEn, ...appInstallerEn, ...appServiceManageEn, ...fileBrowserReviewEn, ...agentSetupEn, ...agentTemplatesEn, ...usersAgentsEn, ...presentationEn, ...settingsEn, ...zoneDomainEn, ...trayEn, ...taskCenterEn, ...filePermissionsEn, ...networkEn, ...myNetworkEn, ...sharesEn, ...sysdlgSelectEn, ...transferEn, ...deliveryEn, ...fileBrowserFilesEn, ...fileBrowserMountsEn, ...fileBrowserDownloadsEn, ...appLaunchEn, ...ssoEn, ...agentBrowserEn, ...agentBrowserConversationEn, ...agentBrowserSiteEn, ...agentBrowserHomeEn, ...extToolsInstallEn, ...archiveEn, ...desktopEditEn, ...pikgPublishersEn, ...localModelsEn, ...myVoiceEn },
+  'zh-CN': { ...zhCN, ...workflowZh, ...appUiZh, ...appServiceZh, ...appInstallerZh, ...appServiceManageZh, ...fileBrowserReviewZh, ...agentSetupZh, ...agentTemplatesZh, ...usersAgentsZh, ...presentationZh, ...settingsZh, ...zoneDomainZh, ...trayZh, ...taskCenterZh, ...filePermissionsZh, ...networkZh, ...myNetworkZh, ...sharesZh, ...sysdlgSelectZh, ...transferZh, ...deliveryZh, ...fileBrowserFilesZh, ...fileBrowserMountsZh, ...fileBrowserDownloadsZh, ...appLaunchZh, ...ssoZh, ...agentBrowserZh, ...agentBrowserConversationZh, ...agentBrowserSiteZh, ...agentBrowserHomeZh, ...extToolsInstallZh, ...archiveZh, ...desktopEditZh, ...pikgPublishersZh, ...localModelsZh, ...myVoiceZh },
   'zh-TW': {},
   ja: {},
   ko: {},

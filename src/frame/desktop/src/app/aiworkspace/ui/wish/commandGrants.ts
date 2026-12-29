@@ -55,3 +55,75 @@ export function newGrant(data: WorkspaceCommands, request: MacroCommand, selecte
     agent: same?.agent ?? (data.agents.length === 1 ? data.agents[0].agent_id : ''), schedule: false,
   }
 }
+
+export function deviceKind(def?: CommandDefinition): 'github' | 'coding' | null {
+  const kind = def?.resource_kind
+  return def?.version === 1 && (kind === 'github' || kind === 'coding') && def.resource_schema?.properties?.runtime_id ? kind : null
+}
+
+export function needsDeviceSetup(macro: DelegatedMacro | null | undefined) {
+  const missing = macro?.draft?.missing ?? []
+  return macro?.runner === 'owner' && !macro.release && !macro.versions?.length && !macro.runners?.length &&
+    missing.length > 0 && missing.every((cmd) => cmd.version === 1 && /^(github|coding)\./.test(cmd.id))
+}
+
+export function setupGroups(data: WorkspaceCommands) {
+  const groups = new Map<string, DelegatedMacro[]>()
+  for (const macro of data.macros) {
+    if (!macro.draft || !macro.draft_digest) continue
+    const commands = macro.draft.commands
+    const contracts = commands.map((command) => definitionOf(data.catalog, command))
+    if (contracts.some((def, i) => !deviceKind(def) || !def || def.max_calls < commands[i].max_calls)) continue
+    const coding = commands.find((_, i) => deviceKind(contracts[i]) === 'coding')
+    const group = coding ? 'coding:' + coding.resource : !commands.length ? 'workspace' : contracts.every((def) => def?.effect === 'read') ? 'read' : 'write'
+    if (!groups.has(group)) groups.set(group, [])
+    groups.get(group)!.push(macro)
+  }
+  const order = (key: string) => key === 'read' ? 0 : key === 'workspace' ? 1 : key === 'write' ? 3 : 2
+  return new Map([...groups].sort(([a], [b]) => order(a) - order(b)))
+}
+
+export interface DeviceChoice {
+  fields: { runtime_id: string; name: string; profile_id: string; node_did?: string; executor_id?: string; os?: string }
+  isolated?: boolean
+  missingGrant?: boolean
+  needsIsolation?: boolean
+  setup?: { agent_id: string; node_id: string; manage: boolean }
+  default: boolean
+  repos?: string[]
+  account?: string
+}
+
+export async function nodeProfileId(did: string) {
+  if (!did || !globalThis.crypto?.subtle) return ''
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(did)))
+  return 'agent-' + Array.from(digest.subarray(0, 6), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export function accountHint(roots?: string[]) {
+  if (roots?.length !== 1) return
+  const name = roots[0].replaceAll('\\', '/').match(/^(?:\/home|\/Users|[a-z]:\/Users)\/([a-z0-9_][a-z0-9_.-]*)\/?$/i)?.[1]
+  if (name && !/^(root|administrator|system|public|shared|default|guest)$/i.test(name)) return name
+}
+
+export function deviceKey(d: DeviceChoice) {
+  return 'id:' + d.fields.runtime_id + (d.setup ? ':' + d.fields.profile_id : '')
+}
+
+export function deviceOptions(choices: DeviceChoice[], coding: boolean, repos: string[]) {
+  const options = choices.filter((d) => d.isolated === undefined || d.isolated === coding)
+  const matching = options.filter(({ repos: allowed }) => !allowed || repos.every((repo) => allowed.includes(repo.toLowerCase())))
+  const available = matching.filter((d) => !d.missingGrant)
+  const known = available.filter((d) => d.isolated !== undefined)
+  const preferred = available.filter((d) => coding ? d.fields.executor_id : d.fields.node_did)
+  const candidates = known.length ? known : preferred.length ? preferred : available.length ? available : matching
+  const recommended = candidates.length === 1 ? candidates[0] : candidates.find((d) => d.default)
+  return { options, recommended, matching }
+}
+
+export function conflictingNodeGrants(grants: CommandGrant[], catalog: CommandDefinition[]) {
+  const github = grants.filter((g) => g.binding.node_did && deviceKind(definitionOf(catalog, g)) === 'github')
+  return grants.some((g) => g.binding.node_did && deviceKind(definitionOf(catalog, g)) === 'coding' &&
+    github.some(({ binding }) => binding.node_did === g.binding.node_did &&
+      ((binding.profile_id && binding.profile_id === g.binding.profile_id) || (binding.account && binding.account === g.binding.account))))
+}

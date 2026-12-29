@@ -1,6 +1,6 @@
 import { deepEqual, equal } from 'node:assert/strict'
 import type { CommandDefinition, CommandGrant, DelegatedMacro, MacroCommand, WorkspaceCommands } from '../../src/app/aiworkspace/api/types.ts'
-import { commandKey, grantRows, newGrant, publication } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
+import { accountHint, commandKey, conflictingNodeGrants, deviceKey, deviceOptions, grantRows, newGrant, nodeProfileId, publication, type DeviceChoice } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
 
 const read = { id: 'bucket.ls', version: 1, resource: 'project', max_calls: 2 }
 const task = { id: 'task.get', version: 1, resource: 'project', max_calls: 1 }
@@ -53,4 +53,58 @@ Deno.test('publication uses each macro’s own cap and requires one Agent and a 
   equal(preview.missing.size, 0)
   data.catalog.pop()
   deepEqual([...publication(data, wish).missing], [commandKey(task)])
+})
+
+Deno.test('node profiles use the full Agent DID and account hints require a single personal home', async () => {
+  equal(await nodeProfileId('did:web:jarvis.test.buckyos.io'), 'agent-a9e3ceae1cd7')
+  equal(await nodeProfileId(''), '')
+  equal(accountHint(['/home/dev/']), 'dev')
+  equal(accountHint(['/Users/tester']), 'tester')
+  equal(accountHint(['C:\\Users\\Bob']), 'Bob')
+  for (const roots of [['/home/dev/build'], ['/home/dev', '/home/other'], ['/Users/Shared'], ['/home/root'], ['C:/Users/Administrator'], ['/srv/apps']]) {
+    equal(accountHint(roots), undefined)
+  }
+})
+
+Deno.test('device defaults respect isolation and repository scope, and leave ambiguous choices open', () => {
+  const node: DeviceChoice = { default: true, fields: { runtime_id: 'host', node_did: 'did:dev:ood', profile_id: 'agent-123', name: 'OOD' }, isolated: false }
+  const dev: DeviceChoice = { default: false, fields: { runtime_id: 'one', executor_id: '1', profile_id: 'dev', name: 'One' }, isolated: true, repos: ['org/a'] }
+  const dv: DeviceChoice = { ...dev, fields: { ...dev.fields, runtime_id: 'two', executor_id: '2' }, repos: ['org/a', 'org/b'] }
+  const all = [node, dev, dv]
+  deepEqual(deviceOptions(all, false, ['org/a']).options, [node])
+  equal(deviceOptions(all, true, ['org/a']).recommended, undefined)
+  equal(deviceOptions(all, true, ['Org/B']).recommended, dv)
+  equal(deviceOptions(all, true, ['org/c']).recommended, undefined)
+  dev.default = true
+  equal(deviceOptions(all, true, ['org/a']).recommended, dev)
+  equal(deviceOptions(all, true, ['org/b']).recommended, dv)
+  const host = { ...node, isolated: undefined }
+  equal(deviceOptions([host], true, ['org/a']).recommended, host)
+  equal(deviceOptions([host, dev], true, ['org/a']).recommended, dev)
+  const isolated = { ...node, isolated: true, repos: ['org/a'] }
+  equal(deviceOptions([isolated], false, ['org/a']).recommended, undefined)
+  equal(deviceOptions([isolated], true, ['org/a']).recommended, isolated)
+  equal(deviceOptions([isolated], true, ['org/b']).recommended, undefined)
+  const missing = { ...host, missingGrant: true }
+  equal(deviceOptions([missing], true, ['org/a']).recommended, missing)
+  equal(deviceOptions([missing, dev], true, ['org/a']).recommended, dev)
+  const pending = { ...isolated, missingGrant: true, setup: { agent_id: 'worker', node_id: 'ood', manage: true } }
+  equal(deviceOptions([pending, dev], true, ['org/a']).recommended, dev)
+  equal(deviceOptions([pending], true, ['org/a']).recommended, pending)
+  equal(deviceKey(pending), 'id:host:agent-123')
+  equal(deviceKey(host), 'id:host')
+})
+
+Deno.test('GitHub and coding on the same node must use separate accounts and profiles', () => {
+  const catalog = ['coding', 'github'].map((kind) => ({
+    ...definition(kind, kind), resource_schema: { type: 'object', properties: { runtime_id: { type: 'string' } } },
+  }))
+  const node = { node_did: 'did:dev:ood', account: 'alice', profile_id: 'gh' }
+  const github = { ...grant, id: 'github', binding: node }
+  const conflict = (patch: Partial<typeof node>) =>
+    conflictingNodeGrants([github, { ...grant, id: 'coding', binding: { ...node, ...patch } }], catalog)
+  equal(conflict({ account: 'builder' }), true)
+  equal(conflict({ profile_id: 'build' }), true)
+  equal(conflict({ profile_id: 'build', account: 'builder' }), false)
+  equal(conflict({ node_did: 'did:dev:other' }), false)
 })

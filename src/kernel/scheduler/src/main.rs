@@ -483,7 +483,6 @@ mod test {
         buckyos_api::HomeStationSettings::parse(&init_map["services/homestation/settings"]).unwrap();
         buckyos_api::MsgCenterSettings::parse(&init_map[buckyos_api::MSG_CENTER_SETTINGS_KEY]).unwrap();
         buckyos_api::ZoneGatewaySettings::parse(&init_map[buckyos_api::ZONE_GATEWAY_SETTINGS_KEY]).unwrap();
-        //assert!(init_map.contains_key("services/smb-service/spec"));
         assert!(init_map.contains_key(&format!("users/{}/profile", TEST_USERNAME)));
         let install_settings: buckyos_api::SystemInstallSettings = serde_json::from_str(
             init_map

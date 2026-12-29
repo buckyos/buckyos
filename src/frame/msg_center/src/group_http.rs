@@ -264,6 +264,8 @@ async fn serve_group(center: &MessageCenter, req: &mut Request<Body>) -> Option<
                 | "objects"
                 | "read_markers"
                 | "members"
+                | "invitations/access"
+                | "invitations"
                 | "participants"
         ) || operation.starts_with("objects/")
         {
@@ -289,6 +291,25 @@ async fn serve_group(center: &MessageCenter, req: &mut Request<Body>) -> Option<
                 StatusCode::OK,
                 center.group_members(&actor, &group).await?,
             )),
+            (&Method::GET, "invitations/access") if sid.is_none() => {
+                let result = state.require_cap(&actor, "group.invite_member", None);
+                Ok(reply(
+                    StatusCode::OK,
+                    crate::group_service::group_access_result(result),
+                ))
+            }
+            (&Method::PUT, "invitations") if sid.is_none() => {
+                state.require_cap(&actor, "group.invite_member", None)?;
+                let invite: crate::group_remote::RemoteInvite =
+                    serde_json::from_slice(&body(req, config.max_object_bytes).await?)
+                        .map_err(invalid)?;
+                let mut p = invite.params()?;
+                p["group_did"] = json!(group);
+                let result = center
+                    .group_rpc_authenticated("group.invite_member", p, ctx, actor.clone())
+                    .await?;
+                Ok(reply(StatusCode::OK, result))
+            }
             (&Method::GET, "participants") => Ok(reply(
                 StatusCode::OK,
                 center

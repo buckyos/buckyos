@@ -147,8 +147,10 @@ pub fn modules(manifest: &Manifest) -> Vec<Value> {
                 "unsupported",
                 "the data is newer than this BuckyOS; upgrade this node first".to_string(),
             ),
-            Some(h) if id == "service-settings" && h.as_str().is_some_and(|current| {
-                *schema == current.replace(buckyos_api::AIWORKSPACE_SETTINGS_SCHEMA, crate::readers::AIWORKSPACE_SETTINGS_V1)
+            Some(h) if id == "service-settings" && schema.as_str().is_some_and(|source| {
+                *h == source
+                    .replace(crate::readers::SMB_SETTINGS_VER0, "")
+                    .replace(crate::readers::AIWORKSPACE_SETTINGS_V1, buckyos_api::AIWORKSPACE_SETTINGS_SCHEMA)
             }) => ("convert", String::new()),
             Some(_) if id == "aicc" && *schema == crate::readers::AICC_STORAGE_V11.to_string() => {
                 ("convert", String::new())

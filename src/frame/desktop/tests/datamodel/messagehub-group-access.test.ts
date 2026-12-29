@@ -2,6 +2,7 @@
 import { buckyos } from 'buckyos'
 import { MessageHubApiStore } from '../../src/app/messagehub/api/store.ts'
 import type { GroupMemberRecord, SessionSummary } from '../../src/app/messagehub/datamodel/sessionApi.ts'
+import { noGroupCapabilities } from '../../src/app/messagehub/types.ts'
 
 const me = 'did:bns:me'
 const alice = 'did:bns:alice'
@@ -14,6 +15,9 @@ function equal(actual: unknown, expected: unknown) {
 
 interface Backend {
   members: GroupMemberRecord[]
+  inviteAccess: boolean | Error
+  checks: Record<string, unknown>[]
+  invitations: Record<string, unknown>[]
   summary: SessionSummary
   calls: Record<string, number>
   /** Holds `group.check_access` answers until released. */
@@ -38,6 +42,9 @@ async function fixture(hosted: boolean, run: (store: MessageHubApiStore, backend
   let subscribed = false
   const backend: Backend = {
     members: [member(owner, 'owner'), member(hosted ? alice : me, 'member')],
+    inviteAccess: hosted,
+    checks: [],
+    invitations: [],
     summary: summaryAt(10, chat),
     calls: {},
     hold: false,
@@ -64,9 +71,19 @@ async function fixture(hosted: boolean, run: (store: MessageHubApiStore, backend
       if (method === 'msg.list_sessions') return { items: [backend.summary] }
       if (method === 'msg.list_session') return { items: [] }
       if (method === 'group.check_access') {
+        backend.checks.push(input)
+        if (input.action === 'group.invite_member') {
+          if (backend.inviteAccess instanceof Error) throw backend.inviteAccess
+          return { allowed: backend.inviteAccess, reason: backend.inviteAccess ? null : 'capability-denied' }
+        }
         if (!hosted) throw Error('a joined group is checked by its host on submit')
         if (backend.hold && input.action === 'session.post') await new Promise<void>(resolve => waiting.push(resolve))
         return { allowed: true, reason: null }
+      }
+      if (method === 'group.invite_member') {
+        backend.invitations.push(input)
+        if (backend.inviteAccess !== true) throw Error('capability-denied')
+        return { state: 'invited', member_did: input.member_did }
       }
       if (method === 'group.get_doc') return { doc }
       if (method === 'group.get_config') return { revision: '1', default_session: {} }
@@ -159,6 +176,63 @@ Deno.test('a group hosted on another zone lists its members and participants thr
     backend.summary = summaryAt(30, joined)
     backend.notify()
     await settle(() => participants(store).includes(bob))
-    equal(backend.calls['group.check_access'], undefined)
+    equal(backend.checks, Array(2).fill({ group_did: group, action: 'group.invite_member' }))
+    equal(store.group(context, group)?.can, noGroupCapabilities)
+  })
+})
+
+Deno.test('a remote admin can invite through the host and has no unrelated management actions', async () => {
+  await fixture(false, async (store, backend) => {
+    const context = store.defaultContext()
+    await store.ensureGroup(context, group)
+    equal(store.group(context, group)?.can.invite, false)
+    backend.members = [member(alice, 'owner'), member(me, 'admin')]
+    backend.inviteAccess = true
+    const action = 'entity.member_role_changed'
+    backend.summary = summaryAt(20, { kind: 'event', content: { content: action, machine: { intent: 'buckyos.action_log', data: { action, subject_did: me } } } })
+    backend.notify()
+    await settle(() => store.group(context, group)?.myRole === 'admin')
+    equal(store.group(context, group)?.can, { ...noGroupCapabilities, invite: true })
+    const info = await store.groupForInvite(context, group)
+    equal(await store.inviteGroupMembers(context, info.did, [bob]), [])
+    equal(backend.invitations.length, 1)
+    equal(backend.invitations[0].group_did, group)
+    equal(backend.invitations[0].member_did, bob)
+    equal(typeof backend.invitations[0].idempotency_key, 'string')
+    backend.inviteAccess = false
+    equal(await store.inviteGroupMembers(context, group, [bob]), [{ did: bob, reason: 'capability-denied' }])
+    equal(store.group(context, group)?.can.invite, false)
+    equal(store.group(context, group)?.myRole, 'admin')
+  })
+})
+
+Deno.test('opening the picker rechecks only invitation access after missed promotions or revocations', async () => {
+  for (const hosted of [false, true]) await fixture(hosted, async (store, backend) => {
+    const context = store.defaultContext()
+    backend.inviteAccess = false
+    await store.ensureGroup(context, group)
+    equal(store.group(context, group)?.can.invite, false)
+    backend.checks.length = 0
+    backend.inviteAccess = true
+    equal((await store.groupForInvite(context, group)).can.invite, true)
+    equal(store.group(context, group)?.can.invite, true)
+    backend.inviteAccess = false
+    equal(await store.groupForInvite(context, group).catch(error => error.message), 'capability-denied')
+    equal(store.group(context, group)?.can.invite, false)
+    equal(backend.checks, Array(2).fill({ group_did: group, action: 'group.invite_member' }))
+    equal(backend.calls['group.list_members'], 1)
+  })
+})
+
+Deno.test('a failed host check keeps the member list and reports a connection error on invite', async () => {
+  await fixture(false, async (store, backend) => {
+    const context = store.defaultContext()
+    backend.inviteAccess = Error('remote-group-unavailable')
+    await store.ensureGroup(context, group)
+    equal(store.group(context, group)?.members?.length, 2)
+    equal(await store.groupForInvite(context, group).catch(error => error.message), 'remote-group-unavailable')
+    backend.inviteAccess = Error('failed to fetch')
+    equal(await store.groupForInvite(context, group).catch(error => error.message), 'unavailable')
+    equal(backend.invitations, [])
   })
 })

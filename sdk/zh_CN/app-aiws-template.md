@@ -417,9 +417,11 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 
 ### 开发模板示例
 
-预装包 `vibe-coding.buckyos.bns.did#vibe-coding` 在 `category` 中声明 `workspace`，用 `meta.topic` 的 `development` 进入“开发”分类。可在 AIWS 里新建“vibe coding工作台”查看一份完整的多仓开发示例。
+预装包 `vibe-coding.buckyos.bns.did#vibe-coding` 在 `category` 中声明 `workspace`，用 `meta.topic` 的 `development` 进入“开发”分类。新建的“vibe coding工作台”从空表开始。初始化向导在主画布中运行，保存主仓库和手动创建需求都无需后台宏。导出时用 `data: ["req-docs"]` 带上尚未被需求画布引用的空文档目录。
 
-生成器用 `ext.build` 构建按钮和 HTML 控件，分别用 `ext.export_template`、`ext.export` 导出工作区快照和控件源码。按钮发事件，由绑定的宏按主人批准的版本调用命令。Desktop 负责确认、进度、取消和写回冲突。
+生成器用 `ext.build` 构建按钮和 HTML 控件，分别用 `ext.export_template`、`ext.export` 导出工作区快照和控件源码。按钮发事件，由绑定的宏按主人批准的版本调用命令。Desktop 负责确认、进度、取消和写回冲突。主人可通过“设置自动化”按功能选择未发布的宏，同一资源只绑定一次。确认后先保存授权，再逐个发布，已经发布的版本和成员设置保持原样。
+
+工作台控件通过 `aiws.openCommandGrants(repos)` 提供仓库名。Desktop 根据 Agent 的运行环境预选设备、填入可用的设备标识和配置 ID，并让主人核对系统账号和仓库范围。多个新资源可以共用账号和仓库，也可以单独修改。模板中不要写入作者的设备标识、配置 ID 或系统账号。
 
 ### 给后台宏申请系统命令
 

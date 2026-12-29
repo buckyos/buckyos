@@ -1,1 +1,0 @@
-{"record_id":"issue112","values":{"body":"断网几十秒后，正在跑的远程编译就没了。希望任务在设备上继续跑完。","handled":"o1","number":112,"repo":"os","repo_id":"sample","sample":true,"state":"open","title":"断网后保留远程编译任务","url":"https://github.com/buckyos/buckyos/issues/112"}}

@@ -2,6 +2,7 @@ mod agent_daemon;
 mod agent_mgr;
 mod agent_signing;
 mod agent_runtimes;
+mod aiws_node;
 mod aiws_pkg;
 mod app_install_deployer;
 mod app_login;
@@ -1434,6 +1435,7 @@ impl ControlPanelServer {
             "agent.runtime_directory" => Box::pin(self.handle_agent_runtime_directory(req, principal)),
             "agent.runtime_catalog" => Box::pin(self.handle_agent_runtime_catalog(req, principal)),
             "agent.runtime_enable" => Box::pin(self.handle_agent_runtime_enable(req, principal)),
+            "node.aiws_job_set" => Box::pin(self.handle_node_aiws_job_set(req, principal)),
             "node.owner_agents_set" => Box::pin(self.handle_node_owner_agents_set(req, principal)),
             "agent.profile.set" => Box::pin(self.handle_agent_profile_set(req, principal)),
             "agent.set_msg_tunnel" => Box::pin(self.handle_agent_set_msg_tunnel(req, principal)),

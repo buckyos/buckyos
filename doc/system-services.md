@@ -315,7 +315,6 @@ When a node is not yet activated (bound for the first time to an owner, an ident
 
 A few more programs under `$BUCKYOS_ROOT/bin/` are installed with the system but are not among the scheduler's default services:
 
-- `smb-service`: shares the Zone's files over SMB. The program is installed, but the scheduler does not generate a service spec for it, so it does not run by default.
 - `node-updater`: checks, migrates, backs up and restores this machine's BuckyOS data; called during installation and upgrade. For usage, see [Key data, backup and restore](../sdk/enterprise/backup-and-key-data.md).
 - `buckyos-agent-daemon`: an executor that runs on Linux, macOS or Windows computers that are not Zone nodes, letting Agents run commands and work with files on that computer. Its connection address is issued by the Zone (Settings in the desktop, or `buckyos executor`).
 - `buckyos`: the command-line tool; all the `buckyos <module>` commands mentioned in this article are this tool.
@@ -380,7 +379,6 @@ In the development environment, `uv run src/check.py` in the repository root che
 - `src/frame/local_models/`: local-models
 - `src/frame/aiworkspace/`: aiworkspace
 - `src/frame/opendan/`: OpenDAN (Agent Loader); `src/frame/lib_opendan/`: the Agent kernel library
-- `src/frame/smb_service/`: smb-service
 - `src/kernel/node_updater/`: node-updater
 - `src/kernel/buckyos_agent_daemon/`: buckyos-agent-daemon
 - `src/frame/desktop/`: the desktop (web UI); `src/app/registry.tsx` is the built-in interfaces, `src/models/desktopFolder.ts` the default desktop, `src/app/standalone/address.ts` the standalone page addresses

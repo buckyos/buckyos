@@ -5,6 +5,7 @@ import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useLabels } from '../permissions/labels'
 import { useConfirm } from './confirm'
+import { needsDeviceSetup } from './commandGrants'
 import { macroChanged, openGrants, openPublish, problemText } from './commandRuns'
 import './commandRuns.css'
 
@@ -61,6 +62,15 @@ export function DelegatedMacroSection({ wishId, macro, error, readOnly }: { wish
     store.session.delegatedMacro('macro.stop', { wish_id: wishId }).then(() => macroChanged(store)).catch((e: unknown) => setFailed(describeError(e)))
   }
   const missing = macro.draft?.missing ?? []
+  const commands = macro.draft?.commands ?? []
+  if (needsDeviceSetup(macro)) return (
+    <div className="aiws-dr-section" data-testid="aiws-device-macro" data-version="" data-runner="owner">
+      <details className="aiws-muted">
+        <summary>{t('aiworkspace.devicerun.commands', { n: commands.length })}</summary>
+        {commands.map((cmd) => cmd.id + ' v' + cmd.version + ' (' + cmd.resource + ')').join(', ')}
+      </details>
+    </div>
+  )
   return (
     <div className="aiws-dr-section" data-testid="aiws-device-macro" data-version={release?.version ?? ''} data-runner={macro.runner ?? ''} data-outdated={macro.outdated ? 'true' : 'false'}>
       {release ? (

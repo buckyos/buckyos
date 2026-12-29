@@ -357,7 +357,10 @@ impl MessageCenter {
         self.authorize_mailbox(ctx, &mailbox, MailboxKind::Sent, "write")
             .await?;
         self.authorize_outgoing_attachments(ctx, &msg).await?;
-        let result = match self.post_send_inner(msg, None, Some(&submission)).await {
+        let result = match self
+            .post_send_inner(msg, None, Some(&submission), true)
+            .await
+        {
             Ok(post) => post,
             Err(error) => match load().await? {
                 Some(row) => row.result.replay(Some(&submission))?,

@@ -277,8 +277,6 @@ function Stop-LegacyBuckyProcesses {
       "cyfs-gateway",
       "cyfs_gateway",
       "filebrowser",
-      "smb-service",
-      "smb_service",
       "nfs-server",
       "nfs_server",
       "aiworkspace",

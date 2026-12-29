@@ -1,17 +1,17 @@
 # vibe coding工作台
 
-AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从「新建工作区 → 开发」创建独立工作区，使用方法见[官方说明](../../../../../doc/zh_CN/aiworkspace.md#vibe-coding工作台)。初始内容是带“样例”标记的示例行，不会执行，清除后填自己的仓库。
+AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从「新建工作区 → 开发」创建独立工作区，使用方法见[官方说明](../../../../../doc/zh_CN/aiworkspace.md#vibe-coding工作台)。主画布首次打开时显示初始化向导。可以填写主仓库，也可以先手动记录需求。两种方式都不会授权或运行宏。
 
 ## 从哪里改
 
 | 文件 | 用途 |
 | --- | --- |
-| `src/schema.mjs`、`src/samples.mjs`、`src/seed.mjs` | 表、字段和选项，样例行，画布与种子数据 |
+| `src/schema.mjs`、`src/seed.mjs` | 表、字段和选项，画布、默认策略和提示词 |
 | `src/blocks.mjs`、`src/edges.mjs`、`src/app.mjs` | 画布块、连线、HTML 控件及按钮到宏的绑定 |
 | `src/actions.mjs` | 每个宏声明的 WebSDK 命令 ID、版本、资源和调用次数上限 |
 | `src/macros.mjs`、`src/macros/*.js` | 每个宏的声明和正文，`lib.js` 是共用函数 |
 | `src/workflow.mjs`、`src/need.mjs` | 需求、计划、验证和交付的共用规则，界面与宏都用 |
-| `src/ui/` | 五种页面：主画布、意图、需求、Review、发布与设置 |
+| `src/ui/` | 初始化向导、主画布、意图、需求、Review、发布与设置 |
 
 | 宏 | 逻辑资源 | 作用 |
 | --- | --- | --- |
@@ -25,11 +25,62 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 | `test` | `github`、`box` | 下载候选构建、核对散列和来源，在对应平台上跑发布测试 |
 | `config`、`pack` | 不用设备 | 检查配置、生成交付清单 |
 
-`github` 绑到有 `gh` 登录的 OOD。只有它能访问 GitHub，代码以 bundle 在设备之间传递，开发机、验证机和工作区都拿不到令牌。`github` 从不检出或执行候选代码。
+`github` 绑定到已登录 `gh` 的执行账号。只有该账号能访问 GitHub，代码以 bundle 在执行环境之间传递，开发作业、验证作业和工作区都拿不到令牌。`github` 从不检出或执行候选代码。
 
-15 个宏使用 v4 声明。主人先在工作区设置的「系统命令与资源」中为每个命令选择 Agent 和绑定，再到「宏与授权」发布版本。配置检查、交付清单也需发布，命令清单为空。重新授权后要重新发布受影响的宏。模板不能选择设备路径、注入环境变量或指定运行脚本。
+15 个宏使用 v4 声明。主人点「设置自动化」，选择需要的功能、执行 Agent 和设备。每个资源别名只填一次，仓库清单由控件预填，已有绑定沿用原范围。核对后点「授权并发布」，只发布所选的未发布宏，保留原有授权。配置检查、交付清单的命令清单为空，只需选 Agent。要调整范围、撤权或允许定时运行，打开「系统命令与资源」里的「逐条管理命令」。到「宏与授权」重新发布受影响的宏、设置运行成员和定时周期。模板不能选择设备路径、注入环境变量或指定运行脚本。
 
-设备账号必须与绑定一致。给专用 profile 授权 `aiws_job` 操作，以 `AIWS_WORKSPACES` 和 `AIWS_REPOS` 限定工作区 ID 和允许访问的 owner/repo 清单。开发、验证和发布测试必须用独立的 Agent daemon、非特权账号和真实隔离环境，设置 `AIWS_ISOLATED=1`，绑定 `isolated=true`。这些标记只表示管理员确认已隔离。禁止将 GitHub 或 BuckyOS 凭据、daemon 接入 URL、个人文件暴露给这些作业。受管作业在 profile 首个工作目录的 `.buckyos-aiws/` 下运行。
+## 节点上的设备作业
+
+本机 OOD 和其他 Zone 节点通过内置 Node Executor 执行作业，使用 `node_did`。独立 Agent daemon 使用 `executor_id`。两者都需要已安装的 BuckyOS Tool、可读写的执行 Agent 和管理员显式授予的作业权限。分配节点、开通节点作业、授权并发布工作区宏是三个独立的操作。
+
+### 在本机 Linux OOD 上开通
+
+1. 在“设置 → Agent 运行环境”中开放节点并分配给 Agent。若已显示“已启用”，直接回到工作台。先用节点上实际执行 GitHub 操作的非特权账号登录 `gh`。
+2. Zone 所有者在桌面中打开该工作区和“设置自动化”。如果使用工作区独立页面，请先通过授权提示中的链接在桌面中打开工作区。选“读取 GitHub”，在“配置资源”中选择该 Agent 和 OOD。确认系统账号、工作区和允许访问的仓库，再点“确认开通节点作业”。无需再用 `xagent runtime register` 登记运行环境。
+3. 核对工作区命令和限额，点“授权并发布”。在“工作区配置”里运行“检查 OOD1 GitHub CLI”，确认登录身份和仓库可见性。需要开发、验证或发布测试时，先按下文准备隔离账号，再回向导开通隔离作业。
+
+向导通过控制面板的 `node.aiws_job_set` 开通或撤销单项权限。系统按节点 DID、Agent DID、工作区 ID 和角色（GitHub 或隔离编码）生成一个 `aiws-ws-…` 配置 ID。原有 `host` 配置保留，运行宏时才按绑定选用专属配置。
+
+每项节点权限限定 1 至 50 个 `owner/repo`。同一节点、Agent 和工作区内的多个隔离资源（如 `dev` 和 `dv`）共用这项权限。取消向导会保留已开通的节点权限。变更节点的仓库范围时，先核对受影响的资源，展开“核对节点授权”，点“撤销节点作业权限”，再按新清单开通。仅想撤销一条宏命令时，在工作区使用“逐条管理命令”。
+
+若没有开通选项，请确认当前控制面板运行在目标 Linux OOD 上，所选 Agent 可读写且已启用节点，`executor.owner_agents` 允许执行命令（`exec`），并且没有同名的手工配置覆盖该 Agent 的默认配置。系统按 `run_as` 查询本机账号，UID 和主组 GID 必须匹配，允许的目录必须覆盖该账号主目录下的 `.buckyos-aiws/<配置 ID>`。
+
+### 同一台 OOD 上的隔离编码账号
+
+普通节点使用 `executor.owner_agents.run_as` 指定的账号执行 GitHub 作业。若这台节点还要运行候选代码，管理员先创建另一个非特权系统账号，准备独立、可写的工作目录并验证隔离。确保该账号无法读取 GitHub 或 BuckyOS 凭据、daemon 接入 URL 和个人文件，也无法通过共享目录或提权权限取得这些内容。勾选确认和设置 `AIWS_ISOLATED=1` 都不会创建沙箱。
+
+在 `nodes/<node>/settings` 的 `executor.profiles["aiws-coding"]` 中加入下列示例配置。保留其他配置，将 UID、主组 GID、主目录和 Agent DID 换成本机真实值。UID 必须与 GitHub 账号不同，UID 和 GID 都不能为 0。
+
+```json
+{
+  "run_as": { "uid": 2001, "gid": 2001 },
+  "workdir_roots": ["/home/aiws-coding"],
+  "principals": ["did:web:jarvis.example.com"],
+  "env": { "AIWS_ISOLATED": "1" },
+  "ops": ["open_stream"]
+}
+```
+
+`aiws-coding` 只声明可选的隔离账号和目录，`ops` 必须只有 `open_stream`。向导为获准的工作区单独生成带 `aiws_job` 的配置。若节点的 `owner_agents` 本身已隔离且标记为 `AIWS_ISOLATED=1`，向导可以用该账号执行隔离作业，GitHub 作业应选择其他设备。账号选择规则见 `src/kernel/buckyos-api/src/node_executor.rs` 的 `aiws_node_account_and_roots`。
+
+### 管理员手动配置其他节点或自定义运行环境
+
+对于远程节点、已有专用配置或不支持向导开通的节点，仍可按以下步骤登记。独立 Agent daemon 沿用签发设备时的账号、权限和配置，按 `executor_id` 选择。
+
+1. 在“Agent 运行环境”中启用目标节点。用 `xagent runtime list --json` 核对所选 Agent 的运行环境 ID、连接器和配置 ID。节点通常使用 `host`，以实际登记值为准。原生 Agent 的本机别名仍通过节点执行器处理作业，不能绑定 `private`。
+2. 节点管理员在 `nodes/<node>/settings` 的 `executor.profiles` 中给作业配置指定 Agent DID（`principals`）、非特权账号和专用 `workdir_roots`。Linux 的切换用户模式用 `run_as.uid` 和 `run_as.gid`。实际账号必须和绑定一致。显式配置与自动派生的配置同名时会覆盖它，建议为作业单设配置，保留原有 `host` 权限。
+3. `ops` 包含 `open_stream`、`describe`、`query`、`cancel` 和 `aiws_job`。传送产物还需要源端的 `stat`、`read` 和接收端的 `mkdir`、`write`、`stat`、`rename`、`remove`。作业在首个工作目录的 `.buckyos-aiws/` 下运行。配置的 `env` 用 `AIWS_WORKSPACES` 和 `AIWS_REPOS` 指定工作区 ID 和 `owner/repo` 清单，均用逗号分隔。
+4. `github` 使用 `AIWS_ISOLATED=0`。开发、验证和发布测试使用 `AIWS_ISOLATED=1`，绑定 `isolated=true`，只允许手动触发。管理员应先隔离作业，确保其无法读取 GitHub 或 BuckyOS 凭据、daemon 接入 URL 和个人文件。勾选确认和设置环境变量都不会创建沙箱。
+5. 手动配置的两类作业需要不同账号、工作目录和配置 ID。自定义配置 ID 必须与登记的运行环境一致。在目标 Agent 的开发环境中，确认 `OPENDAN_AGENT_DID` 和 `OPENDAN_AGENT_ROOT` 指向该 Agent，按实际设置提供节点 DID、配置 ID 和绝对路径，再登记额外的运行环境。确认 `check` 结果包含 `aiws_job`，再回向导刷新。
+
+```sh
+xagent runtime register ood_dev --connector node_executor --node-did "$NODE_DID" --profile "$DEV_PROFILE" --root "$DEV_ROOT" --name "OOD · dev"
+xagent runtime check ood_dev
+```
+
+只能按当前用户执行的机器无法在同一个宿主账号下隔离 GitHub 凭据，请使用另一受隔离的执行环境。
+
+### 开发与验证环境
 
 开发机要先配置执行器的沙箱。
 
@@ -44,9 +95,11 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 
 验证机可在 `.buckyos-aiws/` 下放 `hooks/claim.sh`、`hooks/release.sh` 占用和归还环境。样例仓库、测试环境和真机验收见 [test/aiws_vibe_coding](../../../../../test/aiws_vibe_coding/README.md)。
 
-## 升级已有的 0.1.16 工作区
+## 升级已有的工作区
 
-完成 BuckyOS 升级并在主人的工作区库中安装 0.1.17 后，在可信开发机上进入此源码目录。通过环境变量 `AIWS_TOKEN` 提供工作区主人的短期会话，只向自己的 HTTPS Zone 发起请求。先预览并核对目标、控件和宏清单，再传回该次预览的摘要。
+新模板不会改动已有画布或记录。0.1.17 工作区可在库中更新工作台控件，已有样例需由本人在「工作区配置」核对后点「清除样例」。以下脚本用于 0.1.16 的宏迁移。
+
+完成 BuckyOS 升级并在主人的工作区库中安装本目录 `app.json` 对应版本后，在可信开发机上进入此源码目录。通过环境变量 `AIWS_TOKEN` 提供工作区主人的短期会话，只向自己的 HTTPS Zone 发起请求。先预览并核对目标、控件和宏清单，再传回该次预览的摘要。
 
 ```sh
 node upgrade.mjs --zone https://your.zone --workspace ws_example
@@ -69,7 +122,7 @@ deno run -A "$P/make.ts"
 uv run python -m unittest discover -s tools/tests -p 'test_finish_agent_tools_copy.py'
 ```
 
-`make.ts` 复用 Desktop 独立测试服务，临时启动本机 AIWS 和 NFS。它在隔离工作区构建定义、提交示例内容，再导出 `controls/`、`templates/` 和 `aiws-manifest.json`。清单发生变化时自动递增 `app.json` 的补丁版本。将源码、版本、清单与导出文件一起提交。正常产品构建直接打包已导出的内容。
+`make.ts` 复用 Desktop 独立测试服务，临时启动本机 AIWS 和 NFS。它在隔离工作区构建定义、写入默认配置并保留空需求文档目录，再导出 `controls/`、`templates/` 和 `aiws-manifest.json`。清单发生变化时自动递增 `app.json` 的补丁版本。将源码、版本、清单与导出文件一起提交。正常产品构建直接打包已导出的内容。
 
 ## 独立验证预装路径
 

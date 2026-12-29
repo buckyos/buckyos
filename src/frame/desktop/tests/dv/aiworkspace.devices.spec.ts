@@ -79,8 +79,18 @@ function delayVerification(kind: 'long' | 'slow', seconds: number) {
   const dir = mkdtempSync(join(tmpdir(), 'aiws-k03-'))
   try {
     gh.clone(repo, dir)
-    gh.git(dir, ['checkout', '--quiet', '-b', branch, 'origin/' + config.github.repos.sdk.base])
-    const path = join(dir, '.aiws/verify.sh')
+    const base = 'origin/' + config.github.repos.sdk.base
+    const existing = gh.git(dir, ['for-each-ref', '--format=%(objectname)', 'refs/remotes/origin/' + branch])
+    const script = '.aiws/verify.sh'
+    if (existing) {
+      expect(gh.git(dir, ['rev-parse', existing + '^'])).toBe(gh.git(dir, ['rev-parse', base]))
+      expect(gh.git(dir, ['diff', '--name-only', base, existing])).toBe(script)
+      expect(gh.git(dir, ['show', existing + ':' + script])).toBe('sleep ' + seconds + '\n' + gh.git(dir, ['show', base + ':' + script]))
+      keep({ [kind + '_sha']: existing })
+      return
+    }
+    gh.git(dir, ['checkout', '--quiet', '-b', branch, base])
+    const path = join(dir, script)
     writeFileSync(path, 'sleep ' + seconds + '\n' + readFileSync(path, 'utf8'))
     gh.git(dir, ['add', '.aiws/verify.sh'])
     gh.git(dir, ['-c', 'user.name=K03', '-c', 'user.email=k03@example.invalid', 'commit', '-m', 'Delay verification for ' + run])
@@ -131,6 +141,10 @@ async function build(owner: Actor) {
     )
   }
   const tasks = ['查看状态', '长任务', '断网', '超时', '取消', '撤权', '写回冲突', '观察者'].map((title, i) => ({ record_id: 't' + (i + 1), values: { no: 't' + (i + 1), title, state: '待执行' } }))
+  // Results are keyed by 编号 = the selected record ID. Editing the selected row
+  // itself would revoke the confirmation before the command finishes.
+  tasks.find((row) => row.record_id === 't7')!.values.no = 't7-input'
+  tasks.push({ record_id: 't7-out', values: { no: 't7', title: '写回冲突结果', state: '待执行' } })
   const done = await owner.client.commit(at(), [
     { op: 'entity.create', entity_id: 'sf-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 's', payload: { kind: 'folder', system: 'surface_content', surface_id: 'sf', title: '设备宏' } },
     { op: 'entity.create', entity_id: 'sf', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 's', name: '设备宏', payload: { kind: 'surface', layout: { mode: 'free' }, title: '设备宏', content_folder_id: 'sf-content' } },
@@ -163,11 +177,14 @@ test('K01 a member verifies the repository baseline on the approved Linux machin
   await build(owner)
   await grant(owner)
   await open(owner, 'sf')
+  await card(owner.page, 'status').getByTestId('aiws-wish-tab-macro').click()
   await card(owner.page, 'status').getByTestId('aiws-device-open-publish').first().click()
   await expect(owner.page.locator('[data-kind="device-publish"] [data-command="coding.verify"]')).toContainText(config.devices.linux.runtime)
   await owner.page.getByTestId('aiws-device-add-runner').selectOption(config.zone.developer.user)
   await owner.page.getByTestId('aiws-device-add-runner-ok').click()
   await owner.page.getByTestId('aiws-device-publish').click()
+  await expect(owner.page.locator('[data-kind="device-publish"]')).toHaveCount(0)
+  await card(owner.page, 'status').getByTestId('aiws-wish-tab-macro').click()
   await expect(card(owner.page, 'status').getByTestId('aiws-device-macro').first()).toHaveAttribute('data-version', '1', { timeout: 60_000 })
 
   const developer = await as('developer')
@@ -297,14 +314,18 @@ test('K03 who may not run, runs nothing; what runs, runs once', async ({ as }) =
   await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled({ timeout: 60_000 })
   await dialog(page).getByTestId('aiws-device-confirm').click()
   await expect(progress(page).locator('[data-action="coding.verify"]')).toHaveAttribute('data-state', 'running', { timeout: 60_000 })
-  await write(owner, 'tasks', 't7', { 状态: '别人写的' })
+  await write(owner, 'tasks', 't7-out', { 状态: '别人写的' })
   await expect(dialog(page).getByTestId('aiws-device-run-rewrite')).toBeVisible({ timeout: 180_000 })
-  expect((await task(owner, 't7')).状态).toBe('别人写的')
+  expect((await task(owner, 't7-out')).状态).toBe('别人写的')
+  const beforeRetry = await lastOf(owner, 'long')
+  expect(beforeRetry.retry_write).toBe(true)
   await dialog(page).getByTestId('aiws-device-run-overwrite').click()
   await settled(page)
-  expect((await task(owner, 't7')).状态).toBe('完成')
+  expect((await task(owner, 't7-out')).状态).toBe('完成')
   const conflicted = await lastOf(owner, 'long')
+  expect(conflicted.run_id).toBe(beforeRetry.run_id)
   expect(started(conflicted, 'coding.verify')).toHaveLength(1)
+  expect(started(conflicted, 'coding.verify')[0].op_id).toBe(started(beforeRetry, 'coding.verify')[0].op_id)
 
   await ask(page, 'long', 't6')
   await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled({ timeout: 60_000 })
@@ -330,14 +351,20 @@ test('K04 a scheduled collection goes on with the window closed, one run for eac
   const round = every_secs * 1000 + 60_000
   await publish(owner, 'collect', [])
   await owner.client.ok('macro.schedule', { workspace_id, wish_id: 'macro-collect', every_secs })
-  await owner.page.goto('https://' + config.zone.host + '/')
-  const url = gh.write(repoPath(config, 'app'), ['issue', 'create', '--title', `[${run}] 关窗后新增`], 'K04\n')
-  const key = repoPath(config, 'app') + '#' + url.split('/').at(-1)
+  let key = ''
   const collected = async () => (await rows(owner, 'issues')).filter((row) => row.来源 === key).length
-  await expect.poll(collected, { timeout: round, intervals: [10_000] }).toBe(1)
-  await owner.client.ok('macro.schedule', { workspace_id, wish_id: 'macro-collect', every_secs })
-  await expect.poll(async () => (await runsOf(owner, 'collect')).length, { timeout: 2 * round, intervals: [10_000] }).toBeGreaterThan(2)
-  await owner.client.ok('macro.schedule', { workspace_id, wish_id: 'macro-collect', every_secs: null })
+  try {
+    await owner.page.goto('https://' + config.zone.host + '/')
+    const repo = repoPath(config, 'app')
+    const title = `[${run}] 关窗后新增`
+    const url = gh.issues(repo).find((one) => one.title === title)?.url ?? gh.write(repo, ['issue', 'create', '--title', title], 'K04\n')
+    key = repo + '#' + url.split('/').at(-1)
+    await expect.poll(collected, { timeout: round, intervals: [10_000] }).toBe(1)
+    await owner.client.ok('macro.schedule', { workspace_id, wish_id: 'macro-collect', every_secs })
+    await expect.poll(async () => (await runsOf(owner, 'collect')).length, { timeout: 2 * round, intervals: [10_000] }).toBeGreaterThan(2)
+  } finally {
+    await owner.client.ok('macro.schedule', { workspace_id, wish_id: 'macro-collect', every_secs: null })
+  }
   await ended(owner, 'collect', (await runsOf(owner, 'collect')).length)
   const seen = await Promise.all((await runsOf(owner, 'collect')).map((one) => read(owner, one.run_id)))
   expect(seen.every((one) => one.state === 'succeeded' && onSchedule(one) && devicesOf(one).github.runtime_id === config.devices.ood1.runtime)).toBe(true)

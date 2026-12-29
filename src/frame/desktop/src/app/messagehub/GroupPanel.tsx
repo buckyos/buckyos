@@ -208,7 +208,7 @@ export function GroupPanel({ entity, context, groupInvite }: { entity: Entity; c
     <div className="flex items-center justify-between gap-2">
       <h4 className="text-[13px] font-medium text-[color:var(--cp-muted)]">{t('messagehub.group.membersTitle')}{group.members ? ` · ${activeCount}` : ''}{group.members && waitingCount > 0 ? <span className="font-normal"> · {t('messagehub.group.waitingCount', undefined, { count: waitingCount })}</span> : null}</h4>
       {group.can.invite && <div className="flex items-center gap-1">
-        <button type="button" className="flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-[color:var(--cp-accent)] disabled:opacity-40 md:min-h-9" disabled={pending} onClick={() => void createLink()} title={t('messagehub.group.createInviteLink')} aria-label={t('messagehub.group.createInviteLink')}><Link2 size={15} aria-hidden /></button>
+        {group.hosted && <button type="button" className="flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-[color:var(--cp-accent)] disabled:opacity-40 md:min-h-9" disabled={pending} onClick={() => void createLink()} title={t('messagehub.group.createInviteLink')} aria-label={t('messagehub.group.createInviteLink')}><Link2 size={15} aria-hidden /></button>}
         {groupInvite && <button type="button" className="flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-[color:var(--cp-accent)] disabled:opacity-40 md:min-h-9" disabled={pending} onClick={groupInvite.open}><UserPlus size={15} aria-hidden />{t('messagehub.group.invite')}</button>}
       </div>}
     </div>
@@ -225,7 +225,7 @@ export function GroupPanel({ entity, context, groupInvite }: { entity: Entity; c
       : !group.members ? <p className="mt-2 text-[13px] text-[color:var(--cp-muted)]">{t(group.hosted ? 'messagehub.group.membersHidden' : 'messagehub.group.remoteHost')}</p>
       : <>{!group.hosted && <p className="mt-2 text-[13px] text-[color:var(--cp-muted)]">{t('messagehub.group.remoteHost')}</p>}<ul className="mt-1 divide-y divide-[color:color-mix(in_srgb,var(--cp-border)_70%,transparent)]" data-testid="group-members">
         {members.map(member => {
-          const removable = member.did !== context.ownerDid && member.role !== 'owner' && (member.state === 'active' ? group.can.remove : member.state === 'invited' && group.can.invite)
+          const removable = group.hosted && member.did !== context.ownerDid && member.role !== 'owner' && (member.state === 'active' ? group.can.remove : member.state === 'invited' && group.can.invite)
           return <li key={member.did} className="flex min-h-11 items-center gap-2.5 py-1" data-member-did={member.did} data-role={member.role} title={member.did}>
             <MemberAvatar store={store} context={context} did={member.did} name={nameOf(member.did)} />
             <span className="min-w-0 flex-1">
@@ -239,7 +239,7 @@ export function GroupPanel({ entity, context, groupInvite }: { entity: Entity; c
         })}
       </ul></>}
     {group.unverifiedMessages?.length ? <UnverifiedMessages messages={group.unverifiedMessages} nameOf={nameOf} /> : null}
-    {group.myRole && group.lifecycle !== 'deleted' && <div className="mt-3 flex flex-wrap gap-2">
+    {manageable && <div className="mt-3 flex flex-wrap gap-2">
       {group.myRole === 'owner'
         ? <button type="button" disabled={pending} className={`${hubButtonClass} flex items-center gap-1.5 text-[color:var(--cp-danger)]`} onClick={() => void disband()}><Trash2 size={15} aria-hidden />{t('messagehub.group.delete')}</button>
         : <button type="button" disabled={pending} className={`${hubButtonClass} flex items-center gap-1.5 text-[color:var(--cp-danger)]`} onClick={() => void leave()}><LogOut size={15} aria-hidden />{t('messagehub.group.leave')}</button>}

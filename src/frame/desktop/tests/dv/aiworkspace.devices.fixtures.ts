@@ -138,7 +138,7 @@ export async function grant(owner: Actor, overrides: Record<string, Role> = {}) 
   const roles = { ...state.roles, ...overrides }
   const grants = grantRows(data).filter(({ request }) => request.max_calls > 0).map(({ request, definition }) => {
     const { id, version, resource, max_calls } = request
-    const role: Role = roles[id] ?? HOSTS[resource]
+    const role: Role = roles[resource] ?? HOSTS[resource]
     const device = config.devices[role]
     expect(device?.runtime, 'Configure devices.' + role + ' for ' + id).toBeTruthy()
     const binding = { runtime_id: device.runtime, ...device.binding, name: device.binding.name ?? device.runtime, repos }

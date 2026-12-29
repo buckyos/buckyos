@@ -118,20 +118,13 @@ impl Server {
     async fn collect(&self, holder: &str) {
         let mgr = self.state.share.store(&self.state.config).await.unwrap();
         mgr.unpin_owner(&format!("ndm-hold:{holder}")).await.unwrap();
-        for id in mgr.get_store_ids().await {
-            let store = mgr.get_store(&id).await.unwrap();
-            let store = store.lock().await;
-            loop {
-                let batch = store.fetch_outbox_ready(100).await.unwrap();
-                if batch.is_empty() {
-                    break;
-                }
-                for entry in batch {
-                    store.apply_edge(entry.msg.clone()).await.unwrap();
-                    store.complete_outbox_entry(entry.seq).await.unwrap();
-                }
+        loop {
+            mgr.maintenance_round(false).await.unwrap();
+            let gc = mgr.evict_unprotected(std::time::Duration::ZERO, 0).await.unwrap();
+            assert!(!gc.deferred);
+            if gc.evicted_objects + gc.evicted_chunks == 0 {
+                return;
             }
-            store.gc_round(0).await.unwrap();
         }
     }
 
@@ -645,6 +638,19 @@ async fn an_admin_collects_named_store_garbage_by_hand() {
     let (kept, kept_text) = file_of("kept.txt", b"kept");
     store.put_object(&kept, &kept_text).await.unwrap();
     store.pin(&kept, "test", named_store::PinScope::Skeleton, None).await.unwrap();
+
+    // What was written within the last day may still be about to get its first holder.
+    let report = srv.call(&ui("owner"), "bucket.collect_garbage", json!({})).await.unwrap();
+    assert_eq!((report["complete"].as_bool(), report["evicted_objects"].as_u64()), (Some(true), Some(0)), "{report}");
+    let db = rusqlite::Connection::open(srv._tmp.path().join("store/named_store.db")).unwrap();
+    db.execute_batch("UPDATE objects SET create_time = create_time - 90000, last_access_time = last_access_time - 90000").unwrap();
+
+    // While the store cannot tell what is garbage, the collection is not complete.
+    store.pause_eviction("test");
+    let put_off = nfs_server::bucket::tasks::collect_garbage(store, std::time::Duration::from_millis(1500)).await.unwrap();
+    assert_eq!((put_off.complete, put_off.evicted_objects), (false, 0), "{put_off:?}");
+    assert!(put_off.rounds >= 2, "{put_off:?}");
+    store.resume_eviction("test");
 
     let report = srv.call(&ui("owner"), "bucket.collect_garbage", json!({})).await.unwrap();
     assert_eq!(report["complete"], true, "{report}");

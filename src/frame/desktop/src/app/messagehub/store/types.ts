@@ -150,6 +150,7 @@ export interface MessageHubStore {
   checkGroupId(context: MessageHubContext, groupId: string): Promise<{ did: string; available: boolean }>
   /** `group.apply_config` on `profile` (and `default_session.history_before_join` when given) with the group's current revision. */
   updateGroupProfile(context: MessageHubContext, groupDid: string, profile: GroupProfileInput): Promise<void>
+  groupForInvite(context: MessageHubContext, groupDid: string): Promise<GroupInfo>
   /** Invites each DID; resolves to the DIDs whose invitation failed, with the reason. */
   inviteGroupMembers(context: MessageHubContext, groupDid: string, memberDids: string[]): Promise<Array<{ did: string; reason: string }>>
   removeGroupMember(context: MessageHubContext, groupDid: string, memberDid: string): Promise<void>

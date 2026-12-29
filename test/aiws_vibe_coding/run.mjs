@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { checkArchive, selectCases, validatePlan } from './plan.mjs'
 import { archive, command, load, newRun, options, runId } from './env.mjs'
 
 const CASES = {
@@ -13,33 +14,47 @@ const run = given ? runId(given) : newRun()
 const here = (name) => fileURLToPath(new URL(name, import.meta.url))
 const node = (script, ...more) => spawnSync(process.execPath, [here(script), '--config', config.path, '--run', run, ...more], { stdio: 'inherit' }).status === 0
 const desktop = here('../../src/frame/desktop/')
-const only = rest.find((one) => one.startsWith('--cases'))?.split('=')[1]?.split(',')
-const wanted = Object.keys(CASES).filter((one) => !only || only.includes(one))
+const wanted = selectCases(Object.keys(CASES), rest)
+validatePlan(config, wanted)
+const reset = config.dv_reset?.length && wanted.some((one) => ['V05', 'V06', 'V09'].includes(one))
+const seed = wanted.some((one) => one === 'V02' || one === 'V07')
 
 console.log('Run ' + run + (config.rehearsal ? '  REHEARSAL: ' + config.rehearsal.note : ''))
 if (!write) {
   const ready = node('./preflight.mjs')
-  console.log('\n· would return the DV machine to its snapshot' + (config.dv_reset?.length ? '' : ' (dv_reset is not set: skipped)'))
-  node('./seed.mjs')
+  if (reset) console.log('· would return the DV machine to its snapshot')
+  if (seed) node('./seed.mjs')
   console.log('· would run ' + wanted.join(', ') + ' in a browser against ' + config.zone.host)
-  console.log('· would write to ' + config.github.allow.join(' and ') + ' and to nothing else on GitHub')
+  console.log('· GitHub writes are restricted to ' + config.github.allow.join(' and '))
   console.log('Run again with --run ' + run + ' --write to do this.')
   process.exit(ready ? 0 : 1)
 }
 
 const box = archive(config, run)
-const launch = { at: new Date().toISOString(), source: command(['git', 'rev-parse', 'HEAD']).out.trim(), changed: command(['git', 'status', '--porcelain', '--untracked-files=no']).out.trim().split('\n').filter(Boolean) }
+checkArchive(config, box, wanted)
+const launch = { wanted, at: new Date().toISOString(), source: command(['git', 'rev-parse', 'HEAD']).out.trim(), changed: command(['git', 'status', '--porcelain', '--untracked-files=no']).out.trim().split('\n').filter(Boolean) }
 box.write('launch.json', launch)
-let stop = ''
-if (config.dv_reset?.length) {
+function preflight() {
+  if (node('./preflight.mjs')) return []
+  const results = box.has('preflight.json') ? box.read('preflight.json') : null
+  const failed = results?.at >= launch.at && results.results.filter((one) => !one.ok)
+  return failed?.length ? failed : [{ name: 'preflight', detail: 'could not finish the checks' }]
+}
+
+const reason = (issues) => issues.map((one) => one.name + ' · ' + one.detail).join('; ')
+let stop = reason(preflight())
+if (!stop && reset) {
   const done = command(config.dv_reset, { timeout: 600_000 })
   if (!done.ok) stop = 'the DV machine did not return to its snapshot: ' + done.err.trim()
+  else {
+    for (let i = 0; ; i++) {
+      const failed = preflight()
+      stop = reason(failed)
+      if (!stop || i === 5 || failed.some((one) => one.name !== 'device dv' || !/offline|connection (?:refused|closed|reset|timed out)|no route to host/i.test(one.detail))) break
+      await new Promise((done) => setTimeout(done, 20_000))
+    }
+  }
 }
-for (let i = 0; !stop && !node('./preflight.mjs'); i++) {
-  if (i === 5 || !config.dv_reset?.length) stop = 'preflight: ' + box.read('preflight.json').results.filter((one) => !one.ok).map((one) => one.name + ' · ' + one.detail).join('; ')
-  else await new Promise((done) => setTimeout(done, 20_000))
-}
-if (!stop && !node('./seed.mjs', '--write')) stop = 'the Issues and pull requests of this run could not be created'
 if (!stop) {
   const env = {
     ...process.env, AIWS_VIBE_CONFIG: config.path, AIWS_VIBE_RUN: run, AIWS_VIBE_LAUNCH: launch.at, BUCKYOS_TEST_ZONE_HOST: config.zone.host, BUCKYOS_TEST_ZONE_ADDRESS: config.zone.address ?? '',
@@ -47,11 +62,22 @@ if (!stop) {
   }
   for (const spec of ['devices', 'vibe-coding']) {
     const mine = wanted.filter((one) => (spec === 'devices') === one.startsWith('K'))
-    if (mine.length) spawnSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '-c', 'playwright.dv.config.ts', 'tests/dv/aiworkspace.' + spec + '.spec.ts', '--grep', '^.*\\b(' + mine.join('|') + ') ', '--reporter=line', '--output', box.dir + '/playwright-' + spec], { cwd: desktop, env, stdio: 'inherit' })
+    if (!mine.length) continue
+    if (spec === 'vibe-coding' && seed && !node('./seed.mjs', '--write')) {
+      stop = 'the Issues and pull requests of this run could not be created'
+      break
+    }
+    const status = spawnSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '-c', 'playwright.dv.config.ts', 'tests/dv/aiworkspace.' + spec + '.spec.ts', '--grep', '^.*\\b(' + mine.join('|') + ') ', '--reporter=line', '--output', box.dir + '/playwright-' + spec], { cwd: desktop, env, stdio: 'inherit' }).status
+    if (status !== 0) {
+      stop = 'Playwright failed for ' + spec
+      break
+    }
   }
 }
 if (stop) console.log('Blocked: ' + stop)
 box.write('stopped.json', { at: new Date().toISOString(), reason: stop || null })
-node('./report.mjs')
-const cases = JSON.parse(JSON.stringify(box.read('report.json'))).cases
-process.exitCode = wanted.every((one) => cases[one].state === 'ran and passed') ? 0 : 1
+if (!node('./report.mjs')) process.exit(1)
+const report = box.read('report.json')
+const passed = wanted.every((one) => report.cases[one].state === 'ran and passed')
+const full = wanted.length === Object.keys(CASES).length && !config.rehearsal
+process.exitCode = !stop && passed && (!full || report.counts_as_acceptance) ? 0 : 1

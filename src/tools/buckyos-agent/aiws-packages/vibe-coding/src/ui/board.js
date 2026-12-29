@@ -2,6 +2,7 @@ const stageOf = (item) => item.阶段 || (item.类型 === 'PR' ? '待 Review' : 
 const pageOf = (item) => (item.类型 === 'PR' ? item.画布 || 'pull-' + stamp(item.标识) : 'req-' + item._id)
 
 let noted = new Set()
+let hasRepositories = false
 
 async function openItem(item) {
   if (item.类型 !== 'PR') return go(pageOf(item))
@@ -28,7 +29,9 @@ function ticket(item, lane, plan) {
   const mine = plan.filter((row) => row.需求 === item._id)
   const code = h('div', { class: 'row' }, icon(lane === 'review' || item.类型 === 'PR' ? 'review' : lane), h('span', { class: 'code' }, item.编号 || '需求'), item.样例 ? h('span', { class: 'badge' }, '样例') : null, lane === 'active' ? badge(stageOf(item)) : null, owner(item))
   let foot
-  if (lane === 'draft') {
+  if (lane === 'draft' && !hasRepositories) {
+    foot = h('div', { class: 'row' }, act(mine.length ? '查看计划' : '自己写计划', () => openItem(item)))
+  } else if (lane === 'draft') {
     const split = mine.length
     foot = h('div', { class: 'row wrap' }, act('更新需求', () => launch('plan', { need: item._id }, { 需求: item.标题 })), split ? act('批准计划', () => openItem(item), true) : act('开始开发', () => launch('develop', { need: item._id }, { 需求: item.标题 }), true))
   } else if (item.类型 === 'PR') {
@@ -87,15 +90,17 @@ function wires() {
   }
 }
 
-async function paintBoard() {
+async function paintBoard(config) {
+  hasRepositories = Boolean(config)
+  el('sync').hidden = el('scan').hidden = el('organize').hidden = !hasRepositories
   const [items, plan, notes] = await Promise.all([rows('items'), rows('plan'), aiws.outline('main-content', 1)])
   noted = new Set(notes.filter((entry) => entry.type_id === 'buckyos.annotation').map((entry) => entry.entity_id))
   const live = items.filter((item) => item.关闭 !== true)
   const needs = live.filter((item) => item.类型 !== 'PR')
   const pulls = live.filter((item) => item.类型 === 'PR')
   const reviewing = pulls.filter((item) => stageOf(item) === 'Review 中' && item.提交 === item.已审提交)
-  lane('drafts', needs.filter((item) => stageOf(item) === '需求文档'), 'draft', plan, '贴便签或同步 Issue，再点「整理意图」')
+  lane('drafts', needs.filter((item) => stageOf(item) === '需求文档'), 'draft', plan, hasRepositories ? '可直接新建需求，也可以用「整理意图」汇总便签和 Issue' : '点「新建需求」记录第一条需求')
   lane('active', [...needs.filter((item) => stageOf(item) !== '需求文档'), ...reviewing], 'active', plan, '批准开发计划后会出现在这里')
-  lane('reviews', pulls.filter((item) => !reviewing.includes(item)), 'review', plan, '扫描 PR，查看待审查的改动')
+  lane('reviews', pulls.filter((item) => !reviewing.includes(item)), 'review', plan, hasRepositories ? '扫描 PR，查看待审查的改动' : '连接 GitHub 后可以扫描 PR')
   requestAnimationFrame(wires)
 }

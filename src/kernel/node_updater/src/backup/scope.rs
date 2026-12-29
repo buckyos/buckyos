@@ -49,6 +49,7 @@ const SKIPPED: &[&str] = &[
     "local/node_daemon/finder_cache.json",
     "data/cache",
     "data/.fsdb/archive",
+    "data/.fsdb/zip_downloads",
     "data/var/control-panel/oauth.sqlite",
     "data/var/cyfs_gateway/config_cache",
     "data/var/cyfs_gateway/*_saved.json",

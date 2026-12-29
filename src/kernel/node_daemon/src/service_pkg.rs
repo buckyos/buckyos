@@ -50,7 +50,6 @@ struct NativeServiceSpec {
     executable: PathBuf,
     process_names: Vec<String>,
     status_port: Option<u16>,
-    use_op_subcommand: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -305,8 +304,8 @@ impl ServicePkg {
 
         match op_name {
             "start" => self.native_start(&spec, media_root, params, env_vars).await,
-            "stop" => self.native_stop(&spec, media_root, params, env_vars).await,
-            "status" => self.native_status(&spec, media_root, params, env_vars).await,
+            "stop" => self.native_stop(&spec).await,
+            "status" => self.native_status(&spec).await,
             _ => Err(ServiceControlError::ReasonError(format!(
                 "script {} not found for pkg {} and native fallback only supports start/stop/status",
                 op_name, self.pkg_id
@@ -334,7 +333,6 @@ impl ServicePkg {
                 let process_names = name_aliases(candidate.as_str());
                 return Ok(NativeServiceSpec {
                     status_port: status_port_for_service(candidate.as_str()),
-                    use_op_subcommand: uses_operation_subcommand(candidate.as_str()),
                     executable,
                     process_names,
                 });
@@ -366,7 +364,6 @@ impl ServicePkg {
             let process_names = name_aliases(stem);
             return Ok(NativeServiceSpec {
                 status_port: status_port_for_service(stem),
-                use_op_subcommand: uses_operation_subcommand(stem),
                 executable,
                 process_names,
             });
@@ -386,14 +383,8 @@ impl ServicePkg {
         params: Option<&Vec<String>>,
         env_vars: Option<&HashMap<String, String>>,
     ) -> Result<i32> {
-        let args = native_args(spec, "start", params);
+        let args = params.cloned().unwrap_or_default();
         let cwd = self.current_dir.as_deref().or(Some(media_root));
-
-        if spec.use_op_subcommand {
-            let output = run_command(spec.executable.as_path(), &args, env_vars, cwd).await?;
-            log_command_output(spec.executable.as_path(), &args, &output);
-            return Ok(exit_code(&output.status));
-        }
 
         if should_run_start_in_foreground(&args) {
             let output = run_command(spec.executable.as_path(), &args, env_vars, cwd).await?;
@@ -405,7 +396,7 @@ impl ServicePkg {
             if spec.status_port.map(check_local_port).unwrap_or(true) {
                 return Ok(0);
             }
-            self.native_stop(spec, media_root, None, env_vars).await?;
+            self.native_stop(spec).await?;
             if !self.service_processes(spec, true).await?.is_empty() {
                 return Ok(1);
             }
@@ -435,21 +426,7 @@ impl ServicePkg {
         Ok(0)
     }
 
-    async fn native_stop(
-        &self,
-        spec: &NativeServiceSpec,
-        media_root: &Path,
-        params: Option<&Vec<String>>,
-        env_vars: Option<&HashMap<String, String>>,
-    ) -> Result<i32> {
-        if spec.use_op_subcommand {
-            let args = native_args(spec, "stop", params);
-            let cwd = self.current_dir.as_deref().or(Some(media_root));
-            let output = run_command(spec.executable.as_path(), &args, env_vars, cwd).await?;
-            log_command_output(spec.executable.as_path(), &args, &output);
-            return Ok(exit_code(&output.status));
-        }
-
+    async fn native_stop(&self, spec: &NativeServiceSpec) -> Result<i32> {
         let processes = self.service_processes(spec, true).await?;
         if processes.is_empty() {
             info!("service {} is not running", spec.executable.display());
@@ -466,21 +443,7 @@ impl ServicePkg {
         Ok(0)
     }
 
-    async fn native_status(
-        &self,
-        spec: &NativeServiceSpec,
-        media_root: &Path,
-        params: Option<&Vec<String>>,
-        env_vars: Option<&HashMap<String, String>>,
-    ) -> Result<i32> {
-        if spec.use_op_subcommand {
-            let args = native_args(spec, "status", params);
-            let cwd = self.current_dir.as_deref().or(Some(media_root));
-            let output = run_command(spec.executable.as_path(), &args, env_vars, cwd).await?;
-            log_command_output(spec.executable.as_path(), &args, &output);
-            return Ok(exit_code(&output.status));
-        }
-
+    async fn native_status(&self, spec: &NativeServiceSpec) -> Result<i32> {
         if self.service_processes(spec, false).await?.is_empty() {
             return Ok(1);
         }
@@ -660,10 +623,6 @@ fn read_kernel_pkg_service_name(media_root: &Path) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn uses_operation_subcommand(service_name: &str) -> bool {
-    matches!(service_name, "smb-service" | "smb_service")
-}
-
 fn status_port_for_service(service_name: &str) -> Option<u16> {
     match service_name {
         "repo-service" | "repo_service" => Some(4000),
@@ -692,21 +651,6 @@ fn looks_like_service_executable(path: &Path) -> bool {
         && !lowercase.ends_with(".txt")
         && !lowercase.ends_with(".html")
         && !lowercase.ends_with(".d.ts")
-}
-
-fn native_args(
-    spec: &NativeServiceSpec,
-    op_name: &str,
-    params: Option<&Vec<String>>,
-) -> Vec<String> {
-    let mut args = Vec::new();
-    if spec.use_op_subcommand {
-        args.push(op_name.to_string());
-    }
-    if let Some(params) = params {
-        args.extend(params.iter().cloned());
-    }
-    args
 }
 
 fn should_run_start_in_foreground(args: &[String]) -> bool {
@@ -1201,28 +1145,6 @@ mod tests {
 
         assert_eq!(spec.executable, dir.join("system_config"));
         assert_eq!(spec.status_port, Some(3200));
-        assert!(!spec.use_op_subcommand);
-    }
-
-    #[test]
-    fn resolves_smb_service_as_subcommand_mode() {
-        let dir = temp_dir("smb-service");
-        fs::write(
-            dir.join("kernel_pkg.toml"),
-            "service_name = \"smb_service\"\n",
-        )
-        .unwrap();
-        fs::write(dir.join("smb_service"), "").unwrap();
-
-        let pkg = ServicePkg::new("smb-service".to_string(), PathBuf::new());
-        let spec = pkg.resolve_native_service_spec(dir.as_path()).unwrap();
-
-        assert_eq!(spec.executable, dir.join("smb_service"));
-        assert!(spec.use_op_subcommand);
-        assert_eq!(
-            native_args(&spec, "status", None),
-            vec!["status".to_string()]
-        );
     }
 
     #[test]
@@ -1275,7 +1197,6 @@ mod tests {
                 executable,
                 process_names: name_aliases(&executable_name),
                 status_port: None,
-                use_op_subcommand: false,
             };
             Self {
                 directory,
@@ -1585,22 +1506,8 @@ mod tests {
         let mut service = TestService::new("stop");
         let pid = service.spawn();
         begin_service_process_round(&HashSet::new()).await;
-        assert_eq!(
-            service
-                .pkg
-                .native_status(&service.spec, &service.directory, None, None)
-                .await
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            service
-                .pkg
-                .native_stop(&service.spec, &service.directory, None, None)
-                .await
-                .unwrap(),
-            0
-        );
+        assert_eq!(service.pkg.native_status(&service.spec).await.unwrap(), 0);
+        assert_eq!(service.pkg.native_stop(&service.spec).await.unwrap(), 0);
         for _ in 0..100 {
             if !is_pid_running(pid) {
                 break;
@@ -1608,14 +1515,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(!is_pid_running(pid));
-        assert_eq!(
-            service
-                .pkg
-                .native_status(&service.spec, &service.directory, None, None)
-                .await
-                .unwrap(),
-            1
-        );
+        assert_eq!(service.pkg.native_status(&service.spec).await.unwrap(), 1);
         assert!(!managed_processes()
             .lock()
             .await
@@ -1651,14 +1551,7 @@ mod tests {
         drop(port_reservation);
         let old_pid = service.spawn();
         begin_service_process_round(&HashSet::new()).await;
-        assert_eq!(
-            service
-                .pkg
-                .native_status(&service.spec, &service.directory, None, None)
-                .await
-                .unwrap(),
-            1
-        );
+        assert_eq!(service.pkg.native_status(&service.spec).await.unwrap(), 1);
         for _ in 0..100 {
             if service
                 .pkg
@@ -1842,14 +1735,7 @@ mod tests {
         assert_ne!(libc::WEXITSTATUS(status), 0);
         assert!(is_pid_running(external_pid));
         assert!(!is_pid_running(duplicate_pid));
-        assert_eq!(
-            service
-                .pkg
-                .native_status(&service.spec, &service.directory, None, None)
-                .await
-                .unwrap(),
-            0
-        );
+        assert_eq!(service.pkg.native_status(&service.spec).await.unwrap(), 0);
         let processes = service
             .pkg
             .service_processes(&service.spec, false)
@@ -1868,14 +1754,7 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(
-            service
-                .pkg
-                .native_status(&service.spec, &service.directory, None, None)
-                .await
-                .unwrap(),
-            0
-        );
+        assert_eq!(service.pkg.native_status(&service.spec).await.unwrap(), 0);
         assert_eq!(service_process_check_counts().0, scans);
         assert_eq!(
             service

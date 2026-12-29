@@ -28,7 +28,6 @@ src/rootfs/bin/node-daemon/BuckyOS Runtime.app/
 src/rootfs/bin/node-daemon/.runtime-bundle-staging/
 src/rootfs/bin/buckyos-agent-daemon/buckyos_agent_daemon
 src/rootfs/bin/repo-service/repo_service
-src/rootfs/bin/smb-service/smb_service
 src/rootfs/bin/nfs-server/nfs_server
 src/rootfs/bin/aiworkspace/aiworkspace
 src/rootfs/bin/homestation/homestation

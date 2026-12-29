@@ -251,6 +251,8 @@ Hook 让应用参与权限判断：在某个时机，群主 Zone 把请求签名
 | 接口 | 用途 |
 | --- | --- |
 | `group.list_by_member` | 当前用户所在的群、收到的群邀请和群会话邀请 |
+| `group.check_access { group_did, action: "group.invite_member" }` | 查询当前用户在群里能否直接邀请成员 |
+| `group.invite_member { group_did, member_did, idempotency_key }` | 邀请指定成员，返回邀请 ID、成员 DID、过期时间和成员状态 |
 | `group.list_sessions` | 群里的群会话和各自生效的面板、展示信息、规则 |
 | `group.list_messages { group_did, session_id, after_seq, limit }` | 按序号分页列出消息（序号和对象 id）；加 `with_object: true` 时一并返回消息对象 |
 | `group.changes` | 增量变化 |
@@ -258,6 +260,8 @@ Hook 让应用参与权限判断：在某个时机，群主 Zone 把请求签名
 | `msg.post_send` | 发消息：消息对象的 `kind` 为 `group_msg`，`to` 列表里是群 DID，`to_session` 是群会话 id |
 
 MessageHub 的访客页面就是用这些接口写的，代码在 `src/frame/desktop/src/app/messagehub/guest/` 和 `src/frame/desktop/src/app/messagehub/datamodel/sessionApi.ts`，可以参照。
+
+直接邀请成员时，先查 `group.check_access`，仅在 `allowed` 为 `true` 时打开选人器。默认群主和管理员有邀请权限，群配置可以调整角色的权限。已加入其他 Zone 托管的群时，成员在自己的 Zone 调用这两个接口即可。群主 Zone 在提交邀请时会再次核对权限。网络错误时可以用同一个 `idempotency_key` 重试同一次邀请。
 
 如果希望这个群只能通过你的应用访问，设置 `access`：
 

@@ -1,12 +1,16 @@
+import { checkArchive, validatePlan } from './plan.mjs'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { archive, command, GitHub, load, options, repoPath, runId } from './env.mjs'
 
-const { config: path, run: given, write } = options()
+const { config: path, run: given, write, rest } = options()
+if (rest.length) throw Error('reclaim.mjs --config FILE --run RUN [--write]')
 const config = load(path)
 const run = runId(given)
+validatePlan(config)
 const gh = new GitHub(config)
 const box = archive(config, run)
+checkArchive(config, box)
 const links = []
 const plan = []
 

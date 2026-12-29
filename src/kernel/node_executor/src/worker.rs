@@ -20,6 +20,22 @@ use sha2::{Digest, Sha256};
 
 pub const WORKER_ARG: &str = "--executor-worker";
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct WorkerRequest<T> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_profile: Option<String>,
+    #[serde(flatten)]
+    pub job: T,
+}
+
+pub(crate) fn managed_aiws_profile(id: &str, profile: &buckyos_api::ExecutorProfile) -> Option<String> {
+    (profile.run_as.is_some()
+        && profile.workdir_roots.len() == 1
+        && profile.ops.contains(&buckyos_api::ExecutorOp::AiwsJob)
+        && buckyos_api::is_aiws_node_profile_id(id))
+        .then(|| id.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum WorkerJob {
@@ -141,9 +157,9 @@ fn run_worker() -> io::Result<()> {
     (&mut input)
         .take(MAX_JOB_LINE as u64)
         .read_until(b'\n', &mut line)?;
-    let job: WorkerJob = serde_json::from_slice(&line)
+    let request: WorkerRequest<WorkerJob> = serde_json::from_slice(&line)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let (reply, payload) = match execute(job, &mut input) {
+    let (reply, payload) = match execute(request, &mut input) {
         Ok(v) => v,
         Err(e) => (
             WorkerReply {
@@ -171,6 +187,10 @@ fn private_aiws_dir(dir: &Path, root: &str) -> Result<(), ExecutorError> {
             return Err(io_err(root, e));
         }
     }
+    check_aiws_dir(dir, root)
+}
+
+fn check_aiws_dir(dir: &Path, root: &str) -> Result<(), ExecutorError> {
     let meta = std::fs::symlink_metadata(dir).map_err(|e| io_err(root, e))?;
     #[cfg(unix)]
     {
@@ -185,10 +205,47 @@ fn private_aiws_dir(dir: &Path, root: &str) -> Result<(), ExecutorError> {
     Ok(())
 }
 
-fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8>), ExecutorError> {
-    match job {
+fn managed_aiws_root(root: &str, id: &str, home: &Path, create: bool) -> Result<PathBuf, ExecutorError> {
+    let parent = home.join(".buckyos-aiws");
+    let expected = parent.join(id);
+    if !home.is_absolute()
+        || !buckyos_api::is_aiws_node_profile_id(id)
+        || expected.as_os_str() != std::ffi::OsStr::new(root)
+    {
+        return Err(err(ExecutorErrorCode::Forbidden, "invalid managed AIWS directory"));
+    }
+    check_aiws_dir(home, root)?;
+    let prepare = if create { private_aiws_dir } else { check_aiws_dir };
+    prepare(&parent, root)?;
+    prepare(&expected, root)?;
+    Ok(expected)
+}
+
+fn aiws_run_as_home() -> Result<PathBuf, ExecutorError> {
+    #[cfg(unix)]
+    {
+        let uid = unsafe { libc::geteuid() };
+        if uid != 0 && uid == unsafe { libc::getuid() } {
+            if let Some((home, _)) = crate::ops::passwd_entry(uid) {
+                return Ok(PathBuf::from(home));
+            }
+        }
+    }
+    Err(err(ExecutorErrorCode::Forbidden, "managed AIWS directory requires a non-root Unix account"))
+}
+
+fn aiws_root(root: &str, managed_profile: Option<&str>, create: bool) -> Result<PathBuf, ExecutorError> {
+    match managed_profile {
+        Some(id) => managed_aiws_root(root, id, &aiws_run_as_home()?, create),
+        None => std::fs::canonicalize(root).map_err(|e| io_err(root, e)),
+    }
+}
+
+fn execute(request: WorkerRequest<WorkerJob>, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8>), ExecutorError> {
+    let profile = request.managed_profile.as_deref();
+    match request.job {
         WorkerJob::AiwsDir { root, artifacts } => {
-            let dir = std::fs::canonicalize(&root).map_err(|e| io_err(&root, e))?.join(".buckyos-aiws");
+            let dir = aiws_root(&root, profile, true)?.join(".buckyos-aiws");
             private_aiws_dir(&dir, &root)?;
             let files = dir.join("artifacts");
             private_aiws_dir(&files, &root)?;
@@ -205,7 +262,7 @@ fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8
             }, Vec::new()))
         }
         WorkerJob::ResolveDir { path, roots } => {
-            let roots = canonical_roots(&roots);
+            let roots = canonical_roots(&roots, profile)?;
             let real = std::fs::canonicalize(&path).map_err(|e| io_err(&path, e))?;
             if !real.is_dir() {
                 return Err(err(ExecutorErrorCode::InvalidArgument, format!("{path} is not a directory")));
@@ -220,7 +277,7 @@ fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8
             ))
         }
         WorkerJob::ResolveTarget { path, roots } => {
-            let roots = canonical_roots(&roots);
+            let roots = canonical_roots(&roots, profile)?;
             let real = if Path::new(&path).parent().is_some_and(|p| p.exists()) {
                 Target::open(&path, &roots)?.real_path()
             } else {
@@ -244,7 +301,7 @@ fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8
             if !crate::is_host_absolute(&path) {
                 return Err(err(ExecutorErrorCode::InvalidArgument, format!("{path} is not absolute")));
             }
-            let roots = canonical_roots(&roots);
+            let roots = canonical_roots(&roots, profile)?;
             let file = std::fs::File::open(&path).map_err(|e| io_err(&path, e))?;
             let real = sys::opened_path(&file).map_err(|e| io_err(&path, e))?;
             ensure_under(&real, &roots, &path)?;
@@ -290,7 +347,7 @@ fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8
             content_length,
             max_bytes,
         } => {
-            let roots = canonical_roots(&roots);
+            let roots = canonical_roots(&roots, profile)?;
             let mut upload = Vec::with_capacity(content_length.min(max_bytes) as usize);
             input
                 .take(content_length)
@@ -367,7 +424,7 @@ fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8
             expected_hash,
             max_bytes,
         } => {
-            let roots = canonical_roots(&roots);
+            let roots = canonical_roots(&roots, profile)?;
             if edits.is_empty() {
                 return Err(err(ExecutorErrorCode::InvalidArgument, "edits is empty"));
             }
@@ -417,7 +474,7 @@ fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8
             if !crate::is_host_absolute(&path) {
                 return Err(err(ExecutorErrorCode::InvalidArgument, format!("{path} is not absolute")));
             }
-            let roots = canonical_roots(&roots);
+            let roots = canonical_roots(&roots, profile)?;
             let (real, path_type, size) = match std::fs::metadata(&path) {
                 Ok(meta) => {
                     let real = std::fs::canonicalize(&path).map_err(|e| io_err(&path, e))?;
@@ -464,7 +521,7 @@ fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8
             ))
         }
         WorkerJob::Rename { from, to, replace, roots } => {
-            let roots = canonical_roots(&roots);
+            let roots = canonical_roots(&roots, profile)?;
             let source = Target::entry(&from, &roots)?;
             let size = match source.kind()? {
                 (ExecutorPathType::File, size) => size,
@@ -503,7 +560,7 @@ fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8
             ))
         }
         WorkerJob::Remove { path, roots } => {
-            let roots = canonical_roots(&roots);
+            let roots = canonical_roots(&roots, profile)?;
             let parent_exists = Path::new(&path).parent().is_some_and(|p| p.exists());
             let (real, changed) = if !parent_exists {
                 (missing_parent_target(&path, &roots)?, false)
@@ -533,7 +590,7 @@ fn execute(job: WorkerJob, input: &mut impl Read) -> Result<(WorkerReply, Vec<u8
             ))
         }
         WorkerJob::Mkdir { path, roots } => {
-            let roots = canonical_roots(&roots);
+            let roots = canonical_roots(&roots, profile)?;
             let real = match std::fs::metadata(&path) {
                 Ok(meta) => {
                     let real = std::fs::canonicalize(&path).map_err(|e| io_err(&path, e))?;
@@ -780,11 +837,17 @@ fn missing_parent_target(path: &str, roots: &[PathBuf]) -> Result<PathBuf, Execu
     Ok(real)
 }
 
-fn canonical_roots(roots: &[String]) -> Vec<PathBuf> {
-    roots
+fn canonical_roots(roots: &[String], profile: Option<&str>) -> Result<Vec<PathBuf>, ExecutorError> {
+    if profile.is_some() {
+        let [root] = roots else {
+            return Err(err(ExecutorErrorCode::Forbidden, "managed AIWS profile requires one root"));
+        };
+        return Ok(vec![aiws_root(root, profile, false)?]);
+    }
+    Ok(roots
         .iter()
         .filter_map(|r| std::fs::canonicalize(r).ok())
-        .collect()
+        .collect())
 }
 
 fn ensure_under(real: &Path, roots: &[PathBuf], shown: &str) -> Result<(), ExecutorError> {
@@ -801,6 +864,105 @@ fn ensure_under(real: &Path, roots: &[PathBuf], shown: &str) -> Result<(), Execu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_single_root_node_aiws_profiles_request_managed_worker_paths() {
+        let id = buckyos_api::aiws_node_profile_id("node", "agent", "ws_123", false);
+        let mut profile = buckyos_api::ExecutorProfile {
+            run_as: Some(buckyos_api::ExecutorRunAs { uid: 1000, gid: 1000 }),
+            workdir_roots: vec!["/work".into()],
+            ops: vec![buckyos_api::ExecutorOp::AiwsJob],
+            principals: vec!["did:example:agent".into()],
+            env: Default::default(),
+        };
+        let job = WorkerJob::AiwsDir { root: "/work".into(), artifacts: true };
+        let mut request = WorkerRequest { job: &job, managed_profile: managed_aiws_profile("legacy", &profile) };
+        assert_eq!(serde_json::to_vec(&request).unwrap(), serde_json::to_vec(&job).unwrap());
+        request.managed_profile = managed_aiws_profile(&id, &profile);
+        let wire = serde_json::to_vec(&request).unwrap();
+        let parsed: WorkerRequest<WorkerJob> = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(parsed.managed_profile.as_deref(), Some(id.as_str()));
+        assert_eq!(execute(parsed, &mut io::empty()).unwrap_err().code, ExecutorErrorCode::Forbidden);
+        profile.workdir_roots.push("/other".into());
+        assert!(managed_aiws_profile(&id, &profile).is_none());
+        profile.workdir_roots.pop();
+        profile.run_as = None;
+        assert!(managed_aiws_profile(&id, &profile).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_aiws_creates_only_the_profile_root_and_preserves_legacy_bootstrap() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let id = buckyos_api::aiws_node_profile_id("node", "agent", "ws_123", false);
+        let parent = home.join(".buckyos-aiws");
+        let root = parent.join(&id);
+        let path = root.to_str().unwrap();
+        assert_eq!(aiws_root(path, None, true).unwrap_err().code, ExecutorErrorCode::NotFound);
+        assert_eq!(aiws_root(path, Some(&id), true).unwrap_err().code, ExecutorErrorCode::Forbidden);
+        assert_eq!(managed_aiws_root(path, &id, &home, false).unwrap_err().code, ExecutorErrorCode::NotFound);
+        for (bad_path, bad_id) in [
+            (parent.join("legacy"), "legacy"),
+            (parent.join("../escape"), "../escape"),
+            (home.join(&id), id.as_str()),
+            (parent.join(".").join(&id), id.as_str()),
+        ] {
+            let error = managed_aiws_root(bad_path.to_str().unwrap(), bad_id, &home, true).unwrap_err();
+            assert_eq!(error.code, ExecutorErrorCode::Forbidden);
+        }
+        assert!(!parent.exists());
+        for artifacts in [true, false] {
+            assert_eq!(managed_aiws_root(path, &id, &home, true).unwrap(), root);
+            assert_eq!(managed_aiws_root(path, &id, &home, false).unwrap(), root);
+            let job = WorkerJob::AiwsDir { root: path.into(), artifacts };
+            let request = WorkerRequest { job, managed_profile: None };
+            let (reply, _) = execute(request, &mut io::empty()).unwrap();
+            let cwd = root.join(".buckyos-aiws");
+            let files = cwd.join("artifacts");
+            assert_eq!(reply.path.as_deref(), if artifacts { files.to_str() } else { cwd.to_str() });
+            for dir in [&parent, &root, &cwd, &files] {
+                assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_aiws_rejects_symlinks_and_writable_directories_at_every_level() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let id = buckyos_api::aiws_node_profile_id("node", "agent", "ws_123", true);
+        for level in 0..3 {
+            for link in [true, false] {
+                let tmp = tempfile::tempdir().unwrap();
+                let base = tmp.path().canonicalize().unwrap();
+                let home = base.join("home");
+                let parent = home.join(".buckyos-aiws");
+                let root = parent.join(&id);
+                let dirs = [&home, &parent, &root];
+                let unsafe_dir = dirs[level];
+                for dir in &dirs[..level] {
+                    std::fs::create_dir(dir).unwrap();
+                    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+                }
+                if link {
+                    symlink(&base, unsafe_dir).unwrap();
+                } else {
+                    std::fs::create_dir(unsafe_dir).unwrap();
+                    std::fs::set_permissions(unsafe_dir, std::fs::Permissions::from_mode(0o770)).unwrap();
+                }
+                for create in [false, true] {
+                    let error = managed_aiws_root(root.to_str().unwrap(), &id, &home, create).unwrap_err();
+                    assert_eq!(error.code, ExecutorErrorCode::Forbidden);
+                }
+                assert!(!base.join(".buckyos-aiws").exists());
+                assert!(!base.join(&id).exists());
+                assert!(!root.join(".buckyos-aiws").exists());
+            }
+        }
+    }
 
     fn edit(old: &str, new: &str) -> ExecutorEdit {
         ExecutorEdit {

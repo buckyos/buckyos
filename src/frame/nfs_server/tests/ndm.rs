@@ -239,8 +239,7 @@ async fn uploads_belong_to_their_session_and_resume() {
 
     // A finished upload holds its chunk, the registration its object, through a GC.
     let store = srv.state.share.store(&srv.state.config).await.unwrap();
-    let id = store.get_store_ids().await.pop().unwrap();
-    let report = store.get_store(&id).await.unwrap().lock().await.gc_round(0).await.unwrap();
+    let report = store.evict_unprotected(std::time::Duration::ZERO, 0).await.unwrap();
     assert_eq!(report.evicted_objects, 0, "{report:?}");
     assert!(store.is_object_exist(&file_id).await.unwrap());
 }

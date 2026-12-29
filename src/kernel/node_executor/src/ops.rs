@@ -21,7 +21,7 @@ use tokio::sync::{broadcast, watch};
 use crate::now_ms;
 use crate::spawn::{aiws_command, run_file_job, shell_command, spawn_process, FileJobOutcome, WorkerLauncher};
 use crate::store::{Dedupe, OpBudget, OpIdentity, OpRequestRecord, Store, STORE_SCHEMA_VERSION};
-use crate::worker::WorkerJob;
+use crate::worker::{managed_aiws_profile, WorkerJob, WorkerRequest};
 
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 const PUSH_CHUNK: usize = 16 * 1024;
@@ -1057,7 +1057,11 @@ impl OpsManager {
     }
 
     async fn worker_job(&self, op: &ActiveOp, run_as: Option<&ExecutorRunAs>, job: &WorkerJob, payload: &[u8], max_reply: u64) -> FileJobOutcome {
-        run_file_job(&self.launcher, &self.identity, run_as, job, payload, max_reply, Some(op.cancel.subscribe())).await
+        let request = WorkerRequest {
+            managed_profile: managed_aiws_profile(&op.identity.profile_id, &op.profile),
+            job,
+        };
+        run_file_job(&self.launcher, &self.identity, run_as, request, payload, max_reply, Some(op.cancel.subscribe())).await
     }
 
     fn path_lock(&self, path: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -1076,6 +1080,14 @@ impl OpsManager {
         let dir = self.store.op_dir(&op.key);
         let mutating = !matches!(record.spec, ExecutorOpSpec::Read { .. } | ExecutorOpSpec::Stat { .. });
         let has_content = matches!(record.spec, ExecutorOpSpec::Read { .. } | ExecutorOpSpec::Edit { .. });
+        let managed = managed_aiws_profile(&op.identity.profile_id, &op.profile).is_some();
+        let aiws_artifacts = match (&record.spec, roots.first()) {
+            (ExecutorOpSpec::Mkdir { path }, Some(root)) if op.profile.ops.contains(&buckyos_api::ExecutorOp::AiwsJob) => {
+                let artifacts = Path::new(root).join(".buckyos-aiws/artifacts");
+                if managed { artifacts.as_os_str() == std::ffi::OsStr::new(path) } else { artifacts == Path::new(path) }
+            }
+            _ => false,
+        };
 
         let locked: Vec<&String> = match &record.spec {
             ExecutorOpSpec::Write { path, .. }
@@ -1087,6 +1099,10 @@ impl OpsManager {
         };
         let mut targets = Vec::new();
         for path in locked {
+            if aiws_artifacts && managed {
+                targets.push(path.clone());
+                continue;
+            }
             let target = match self
                 .worker_job(
                     op,
@@ -1176,9 +1192,7 @@ impl OpsManager {
                 },
                 Vec::new(),
             ),
-            ExecutorOpSpec::Mkdir { path }
-                if op.profile.ops.contains(&buckyos_api::ExecutorOp::AiwsJob)
-                    && roots.first().is_some_and(|r| Path::new(r).join(".buckyos-aiws/artifacts") == Path::new(path)) => (
+            ExecutorOpSpec::Mkdir { .. } if aiws_artifacts => (
                 WorkerJob::AiwsDir { root: roots[0].clone(), artifacts: true },
                 Vec::new(),
             ),

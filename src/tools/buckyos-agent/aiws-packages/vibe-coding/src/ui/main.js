@@ -15,7 +15,12 @@ let version = 0
 
 async function refresh() {
   const mine = ++version
-  if (!paint) return paintBoard()
+  if (!paint) {
+    const state = await settings()
+    if (mine !== version) return
+    if (showSetup(state)) return
+    return paintBoard(state.config)
+  }
   const content = await paint()
   if (mine !== version || el('panel').contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return
   el('panel').replaceChildren(...content.flat(9).filter(Boolean))
@@ -23,11 +28,19 @@ async function refresh() {
 }
 
 const again = guard(refresh)
-el('board').hidden = Boolean(paint)
 el('panel').hidden = !paint
 el('bar').append(
-  act('整理意图', () => launch('draft'), true),
-  act('同步 Issue', () => launch('sync')),
+  aiws.context.create ? act('新建需求', newRequirement, true) : '',
+  h('button', { id: 'organize', type: 'button', onclick: () => launch('draft') }, '整理意图'),
+  h('button', { id: 'sync', type: 'button', onclick: () => launch('sync') }, '同步 Issue'),
+  canConfigure ? act('设置自动化', async () => {
+    const state = await settings()
+    if (state.config) return automation(state.config)
+    if (state.repos.some((row) => !row.样例)) return go('settings')
+    await aiws.userState.set('manual', false)
+    manual = false
+    await refresh()
+  }) : '',
   h('span', { class: 'grow' }),
   ...[['intents', '候选需求'], ['branch', '开发计划'], ['release', '发布准备'], ['records', '交付记录'], ['backlog', '未规划'], ['settings', '工作区配置']].map(([page, label]) => h('button', { type: 'button', class: 'link', onclick: () => go(page) }, label)),
 )
@@ -38,4 +51,9 @@ addEventListener('resize', () => (paint ? fit() : wires()))
 for (const name of aiws.inputs()) aiws.watch(name, again)
 aiws.watch('templates', () => keepPrompts().catch(() => {}))
 keepPrompts().catch(() => {})
-again().then(() => aiws.ready())
+async function startWorkbench() {
+  if (!paint && canConfigure) manual = await aiws.userState.get('manual') === true
+  await again()
+  aiws.ready()
+}
+startWorkbench()

@@ -1906,7 +1906,7 @@ impl MessageCenter {
         msg: MsgObject,
         idempotency_key: Option<String>,
     ) -> std::result::Result<PostSendResult, RPCErrors> {
-        self.post_send_inner(msg, idempotency_key, None).await
+        self.post_send_inner(msg, idempotency_key, None, true).await
     }
 
     pub(crate) async fn post_send_inner(
@@ -1914,6 +1914,7 @@ impl MessageCenter {
         msg: MsgObject,
         idempotency_key: Option<String>,
         app: Option<&AppSubmission>,
+        keep_sent: bool,
     ) -> std::result::Result<PostSendResult, RPCErrors> {
         if msg.to.is_empty() {
             return Err(RPCErrors::ParseRequestError(
@@ -2145,7 +2146,7 @@ impl MessageCenter {
                 Some(retention_key.as_str()),
                 &stored_msg_id,
                 &stored_msg,
-                Some(&sent_record),
+                keep_sent.then_some(&sent_record),
                 &delivery_records,
                 &stored,
                 now_ms,
@@ -2163,9 +2164,11 @@ impl MessageCenter {
                 return Ok(accepted);
             }
             IdempotencyCommitOutcome::Committed => {
-                self.note_records_committed(std::slice::from_ref(&sent_record))
-                    .await;
-                Self::publish_box_changed_event(&sent_record, "upsert");
+                if keep_sent {
+                    self.note_records_committed(std::slice::from_ref(&sent_record))
+                        .await;
+                    Self::publish_box_changed_event(&sent_record, "upsert");
+                }
                 for record in delivery_records.iter() {
                     Self::publish_delivery_changed_event(record, "enqueue");
                 }
