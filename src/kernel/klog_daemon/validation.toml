@@ -483,3 +483,27 @@ target = "cross_vm"
 case = "large_state::soak::tests::*"
 loopback = false
 assertions = "长跑参数上限、时长未达标及零写入不得报告通过"
+
+[[scenario]]
+id = "unit-state-model"
+suite = "unit"
+kind = "rust"
+target = "state_model"
+assertions = "独立参考模型与内存/RocksDB 三种快照模式、重开、TTL/GC/retention/CAS/分页交叉验证"
+loopback = false
+
+[[scenario]]
+id = "unit-history-checker"
+suite = "unit"
+kind = "rust"
+target = "history_checker"
+assertions = "有界历史搜索、未知结果、实时顺序、全局 revision、反例与回放；预算耗尽不可判为成功"
+loopback = false
+
+[[scenario]]
+id = "cluster-business-history"
+suite = "cluster"
+kind = "rust"
+target = "business_history"
+assertions = "业务提交后丢响应、Follower 转发、切主重试、并发 CAS/ABA 与强读、无 quorum 强读拒绝"
+loopback = true

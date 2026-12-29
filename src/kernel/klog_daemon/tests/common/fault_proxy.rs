@@ -48,9 +48,12 @@ impl Drop for RaftProxy {
     }
 }
 
+type UpstreamReplies = std::sync::Arc<std::sync::Mutex<Vec<(u16, Vec<u8>)>>>;
+
 pub struct LostResponseProxy {
     pub port: u16,
     pub posts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub replies: UpstreamReplies,
     task: JoinHandle<()>,
 }
 
@@ -63,6 +66,8 @@ impl LostResponseProxy {
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = posts.clone();
+        let replies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = replies.clone();
         let task = tokio::spawn(async move {
             let mut connections = JoinSet::new();
             loop {
@@ -70,6 +75,7 @@ impl LostResponseProxy {
                     incoming = listener.accept() => {
                         let Ok((mut source, _)) = incoming else { break; };
                         let counter = counter.clone();
+                        let observed = observed.clone();
                         connections.spawn(async move {
                             let transfer = async {
                                 let mut request = Vec::new();
@@ -79,15 +85,47 @@ impl LostResponseProxy {
                                     request.push(byte);
                                     if request.ends_with(b"\r\n\r\n") { break; }
                                 }
-                                let drop_reply = request.starts_with(b"POST ");
+                                let Ok(headers) = std::str::from_utf8(&request) else { return; };
+                                let mut lines = headers.split("\r\n");
+                                let mut first = lines.next().unwrap_or_default().split_whitespace();
+                                let (Some(method), Some(path)) = (first.next(), first.next()) else { return; };
+                                let Ok(method) = reqwest::Method::from_bytes(method.as_bytes()) else { return; };
+                                let drop_reply = method == reqwest::Method::POST;
+                                let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+                                let mut upstream = client.request(method, format!("http://127.0.0.1:{target}{path}"));
+                                let mut length = 0;
+                                for line in lines.filter(|line| !line.is_empty()) {
+                                    let Some((name, value)) = line.split_once(':') else { return; };
+                                    let value = value.trim();
+                                    if name.eq_ignore_ascii_case("transfer-encoding") { return; }
+                                    if name.eq_ignore_ascii_case("content-length") {
+                                        let Ok(size) = value.parse::<usize>() else { return; };
+                                        length = size;
+                                    } else if !name.eq_ignore_ascii_case("connection") && !name.eq_ignore_ascii_case("host") {
+                                        upstream = upstream.header(name, value);
+                                    }
+                                }
+                                if length > 1024 * 1024 { return; }
+                                let mut body = vec![0; length];
+                                if source.read_exact(&mut body).await.is_err() { return; }
                                 if drop_reply { counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
-                                request.truncate(request.len() - 2);
-                                request.extend_from_slice(b"Connection: close\r\n\r\n");
-                                let Ok(mut destination) = TcpStream::connect(("127.0.0.1", target)).await else { return; };
-                                if destination.write_all(&request).await.is_err() { return; }
+                                let Ok(mut response) = upstream.body(body).send().await else { return; };
+                                let status = response.status().as_u16();
                                 let mut reply = Vec::new();
-                                if destination.take(1024 * 1024).read_to_end(&mut reply).await.is_err() { return; }
-                                if !drop_reply { let _ = source.write_all(&reply).await; }
+                                loop {
+                                    match response.chunk().await {
+                                        Ok(Some(chunk)) if reply.len() + chunk.len() <= 1024 * 1024 => reply.extend_from_slice(&chunk),
+                                        Ok(None) => break,
+                                        _ => return,
+                                    }
+                                }
+                                if drop_reply {
+                                    observed.lock().unwrap().push((status, reply));
+                                } else {
+                                    let header = format!("HTTP/1.1 {status} Response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
+                                    let _ = source.write_all(header.as_bytes()).await;
+                                    let _ = source.write_all(&reply).await;
+                                }
                             };
                             let _ = tokio::time::timeout(std::time::Duration::from_secs(6), transfer).await;
                         });
@@ -96,7 +134,12 @@ impl LostResponseProxy {
                 }
             }
         });
-        Ok(Self { port, posts, task })
+        Ok(Self {
+            port,
+            posts,
+            replies,
+            task,
+        })
     }
 }
 

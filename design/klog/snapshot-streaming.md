@@ -20,7 +20,7 @@ Raft InstallSnapshot 仍使用 envelope 4 的 bincode 二进制编码，默认�
 
 活动数据库位于 `state_store.rocks/generations/gen-<UUID>/`。`STATE_LOCK` 对整个根目录加排他锁；每个归档文件/reader 也保持该锁，避免源 store 释放后重新打开清掉仍被使用的归档。初次建库先同步新库与 generations 目录再发布指针。缺失指针但存在 generation、缺失活动库、未知布局或旧的根目录 RocksDB 均拒绝打开，不猜测最新目录、不重新建空库。
 
-安装先流式解包到 `.snapshot-work/stage-<UUID>`。Checkpoint 解包目录在尚未打开时移动到候选 generation；BackupEngine 恢复到独立 generation。校验完整候选库，刷新 WAL/各列族并同步文件和父目录；此时失败只删除候选，活动库不变。
+安装先流式解包到 `.snapshot-work/stage-<UUID>`。Checkpoint 解包目录在尚未打开时移动到候选 generation；BackupEngine 恢复到独立 generation。校验完整候选库，刷新 WAL/各列族后关闭候选句柄，等待 RocksDB 后台任务结束；再计量并同步稳定的文件和父目录，避免 compaction 删除正在 fsync 的 SST。重开候选库成功后才进入指针发布；此前失败只删除候选，活动库不变。
 
 发布时取得 generation 写锁，等待现有读者离开；同步临时指针文件后原子替换 `CURRENT_STATE`，切换内存 DB 句柄，再同步根目录。原生 DB 打开后不改名，后台 compaction 的路径保持稳定。旧库在指针目录同步成功且句柄关闭后删除。若 rename 已成功但目录同步失败，当前进程使用完整新库，并保留旧库及其预算到重启，返回存储错误；不能将这类错误解释为旧状态未提交。
 
@@ -30,7 +30,7 @@ Raft InstallSnapshot 仍使用 envelope 4 的 bincode 二进制编码，默认�
 
 屏障仅在内存协调，不新增落盘字段或改变网络格式。重启以已验证状态库的 applied 位置初始化，允许 OpenRaft 修复“状态已提交而日志尚未 purge”的中断窗口，再按需重建外层快照。相反，旧实验数据若已经出现 purge 超过可恢复状态的情况，不降低水位、不默认清空或重新 bootstrap；保留现场并按恢复计划处理。低层单独构造的 `RocksDbLogStorage` 用于日志引擎测试；接入 Raft 时必须像 daemon 一样通过 `with_state_machine` 绑定屏障。
 
-启动时持有根锁并成功打开/验证活动库后，删除合法 UUID 的非活动 generation 和识别到的快照暂存项；未知文件保留，链接不递归跟随。进程中断回归覆盖候选已同步、指针已 rename、根目录已同步三个边界。它验证真实子进程退出后的文件状态，不等价于硬件断电、损坏文件系统或控制器写缓存演练。
+启动时持有根锁并成功打开/验证活动库后，删除合法 UUID 的非活动 generation 和识别到的快照暂存项；未知文件保留，链接不递归跟随。进程中断回归覆盖候选已关闭、候选已同步并重开、指针已 rename、根目录已同步四个边界。它验证真实子进程退出后的文件状态，不等价于硬件断电、损坏文件系统或控制器写缓存演练。
 
 ## 已发布快照复用与重启恢复
 

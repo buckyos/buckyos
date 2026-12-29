@@ -2,7 +2,7 @@ use crate::logs::{MemoryLogStorage, RocksDbLogStorage, SqliteLogStorage};
 use crate::state_machine::{KLogStateMachine, SnapshotManager};
 use crate::state_store::{
     KLogStateSnapshot, KLogStateSnapshotData, KLogStateStore, KLogStateStoreManager,
-    MemoryStateStore,
+    MemoryStateStore, RocksDbStateStore,
 };
 use crate::{KLogEntry, KNode, KNodeId, KTypeConfig, StorageResult};
 use openraft::entry::EntryPayload;
@@ -169,6 +169,25 @@ impl StoreBuilder<KTypeConfig, RocksDbLogStorage, KLogStateMachine, ()>
     async fn build(&self) -> StorageResult<((), RocksDbLogStorage, KLogStateMachine)> {
         let context = TestRocksDbContext::new().await?;
         Ok(((), context.log_storage, context.state_machine))
+    }
+}
+
+pub(crate) struct TestPersistentStoreBuilder;
+
+impl StoreBuilder<KTypeConfig, RocksDbLogStorage, KLogStateMachine, ()>
+    for TestPersistentStoreBuilder
+{
+    async fn build(&self) -> StorageResult<((), RocksDbLogStorage, KLogStateMachine)> {
+        let root = unique_test_path("rocksdb_pair");
+        let logs = RocksDbLogStorage::open(root.join("raft")).map_err(to_storage_error)?;
+        let state = RocksDbStateStore::open(root.join("state")).map_err(to_storage_error)?;
+        let manager = KLogStateStoreManager::new(Arc::new(Box::new(state)))
+            .await
+            .map_err(to_storage_error)?;
+        let snapshots = Arc::new(SnapshotManager::new(root.join("snapshots")));
+        snapshots.clean_all_snapshots().await?;
+        let machine = KLogStateMachine::new(Arc::new(manager), snapshots).await?;
+        Ok(((), logs, machine))
     }
 }
 

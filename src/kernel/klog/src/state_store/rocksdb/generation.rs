@@ -27,7 +27,12 @@ fn sync_tree(path: &Path) -> KResult<()> {
         } else {
             fs::File::open(entry.path())
                 .and_then(|f| f.sync_all())
-                .map_err(klog_err_io)?;
+                .map_err(|e| {
+                    klog_err_with_context(
+                        format!("Sync generation file {}", entry.path().display()),
+                        e,
+                    )
+                })?;
         }
     }
     sync_directory(path)
@@ -330,7 +335,7 @@ impl RocksDbStateStore {
         };
         let next = Self::generation(
             db,
-            workspace,
+            workspace.clone(),
             self.mode,
             self.sync,
             self.resources.clone(),
@@ -353,16 +358,32 @@ impl RocksDbStateStore {
                 .flush_cf(&next.db.cf_handle(cf).unwrap())
                 .map_err(klog_err_io)?;
         }
-        let bytes = directory_bytes(&path).map_err(klog_err_io)?;
+        drop(next);
+        #[cfg(test)]
+        crash_at(&self.root, "quiesced");
+        let bytes = directory_bytes(&path)
+            .map_err(|e| klog_err_with_context("Measure candidate generation", e))?;
         candidate.shrink(bytes).map_err(klog_err_io)?;
         sync_tree(&path)?;
         sync_directory(path.parent().unwrap())?;
+        let next = Self::generation(
+            open_rocksdb_with_cfs(&path, false).map_err(klog_err)?,
+            workspace,
+            self.mode,
+            self.sync,
+            self.resources.clone(),
+            candidate.clone(),
+            self._lock.clone(),
+        );
         drop(stage);
         let mut current = self.current.write().await;
         let old = current.lifetime.as_ref().unwrap().clone();
         let retired = self
             .resources
-            .reserve_existing(directory_bytes(&old.path()).map_err(klog_err_io)?)
+            .reserve_existing(
+                directory_bytes(&old.path())
+                    .map_err(|e| klog_err_with_context("Measure retiring generation", e))?,
+            )
             .map_err(klog_err_io)?;
         #[cfg(test)]
         let next = {
@@ -648,7 +669,7 @@ mod tests {
             target.install_snapshot(snapshot, None).await?;
             panic!("crash point was not reached");
         }
-        for phase in ["prepared", "published", "synced"] {
+        for phase in ["quiesced", "prepared", "published", "synced"] {
             let root = unique_test_path("generation_crash");
             let target = RocksDbStateStore::open(&root).map_err(anyhow::Error::msg)?;
             seed(&target, 1).await?;
@@ -659,7 +680,15 @@ mod tests {
                 .env("KLOG_CRASH_ROOT", &root).env("KLOG_CRASH_PHASE", phase).status()?;
             assert_eq!(status.code(), Some(73));
             let target = RocksDbStateStore::open(&root).map_err(anyhow::Error::msg)?;
-            assert_count(&target, if phase == "prepared" { 1 } else { 2 }).await?;
+            assert_count(
+                &target,
+                if ["quiesced", "prepared"].contains(&phase) {
+                    1
+                } else {
+                    2
+                },
+            )
+            .await?;
             assert_eq!(fs::read_dir(root.join("generations"))?.count(), 1);
             assert_eq!(fs::read_dir(root.join(".snapshot-work"))?.count(), 0);
             drop(target);

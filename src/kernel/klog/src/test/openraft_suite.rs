@@ -22,3 +22,8 @@ pub fn test_rocksdb_store() -> anyhow::Result<()> {
     openraft::testing::Suite::test_all(TestRocksDbStoreBuilder::new()).unwrap();
     Ok(())
 }
+
+#[test]
+pub fn test_persistent_rocksdb_pair() {
+    openraft::testing::Suite::test_all(super::common::TestPersistentStoreBuilder).unwrap();
+}
