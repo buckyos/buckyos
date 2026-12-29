@@ -1,10 +1,10 @@
 # klog 分层验证入口与结果契约
 
-当前入口覆盖本机隔离测试，不依赖已激活的 Zone，也不操作 `/opt/buckyos`。klog 尚未接入安装清单和 node-daemon/scheduler；本机多进程结果不能当作多 OOD 验收。
+当前入口覆盖本机隔离测试和显式选择的专用跨 VM 演练，不依赖已激活的 Zone，也不操作 `/opt/buckyos`。klog 尚未接入安装清单和 node-daemon/scheduler；本机多进程结果不能当作多 OOD 验收。
 
 ## 场景清单与分层
 
-可执行清单是 `src/kernel/klog_daemon/validation.toml`，`--list` 显示场景 ID、层级和断言。统一入口从 Cargo 的 JSON 产物发现测试程序，再从 libtest 枚举实际用例；新增测试 target 而未登记清单会失败。新增到已登记 target 的用例自动纳入，详细用例名写入结果。
+可执行清单是 `src/kernel/klog_daemon/validation.toml`，`--list` 显示场景 ID、层级和断言。统一入口从 Cargo 的 JSON 产物发现测试程序，再从 libtest 枚举实际用例；新增测试 target 而未登记清单会失败。新增到已登记 target 的用例默认自动纳入，详细用例名写入结果；带 `case` 的场景先按清单的 glob 限定用例，再与用户 `--case` 求交，空结果仍是未执行。跨 VM 的恢复与网络场景共享 target，但各自只运行明确指定的一例。
 
 | 层级 | 当前范围 | 结果能说明什么 |
 | --- | --- | --- |
@@ -13,6 +13,7 @@
 | `bench` | 三节点短跑、一次 kill-Leader 后继续写 | 流量确实执行、错误分类、存活副本局部观察和切主后新写恢复；不是性能基线或全历史正确性证明 |
 | `resource` | 显式选择的 2 万/10 万/50 万条状态库查询、快照与恢复基线 | Linux RSS/目录空间采样及逐项恢复比对；不包含 Raft/网络成本，见 [查询资源设计](query-resources.md) |
 | `storage` | 显式运行的 128 MiB ext4 写满与原身份恢复 | 真实 Follower ENOSPC、Fatal、多数派继续写及全部已确认内容恢复；见 [故障演练](fault-drills.md) |
+| `vm` | 三台专用 VM 的认证隧道、崩溃、重启、对称分区及 Raft 转发段 netem | 全部确认日志恢复与原身份/幂等校验；不代表物理宿主或系统多 OOD 验收 |
 | `planned` | 多 OOD、灾备导入 | 尚无完整可执行场景；显式选择时返回 `not_run`，不会通过 |
 
 下一阶段先建立可重放的历史校验与独立故障域演练，再设置容量长跑的吞吐、P99、积压和恢复时间门槛。真实 Follower 磁盘满已有专用隔离入口；其他磁盘故障仍须在隔离磁盘/配额环境补齐；灾备验收需等一致备份校验与导入工具完成。当前清单不伪造这些能力。
@@ -29,7 +30,7 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation
 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --scenario unit-library --case '*request_id*'
 ```
 
-`--scenario` 可以重复，显式场景选择优先于 `--suite`。`--case` 是区分大小写的 glob；每个选中场景匹配到零条用例时，该场景计为未执行。`all` 包含常规已实现层级，不包含 `planned` 或标记 `manual=true` 的资源基线、磁盘故障场景；`--suite resource` 显式执行资源基线。磁盘故障通过 `tools/run_storage_faults.py --run` 执行，直接选择 `storage-enospc` 而未提供隔离挂载证明返回未执行。报告同时列出未选择的场景。筛选后的通过只针对选择范围。
+`--scenario` 可以重复，显式场景选择优先于 `--suite`。`--case` 是区分大小写的 glob；每个选中场景匹配到零条用例时，该场景计为未执行。`all` 包含常规已实现层级，不包含 `planned` 或标记 `manual=true` 的资源基线、磁盘故障、跨 VM 场景；`--suite resource` 显式执行资源基线。磁盘故障通过 `tools/run_storage_faults.py --run` 执行，直接选择 `storage-enospc` 而未提供隔离挂载证明返回未执行。跨 VM 使用 `tools/run_vm_drills.py --inventory ...`；默认恢复场景，增加 `--scenario cross-vm-network` 选择非对称/延迟/丢包与 watchdog 自动撤销场景，准备条件、权限及远端清理见 [故障演练](fault-drills.md)。报告同时列出未选择的场景。筛选后的通过只针对选择范围。
 
 本机 GCC 15 编译 RocksDB 8.10 需要在命令前设置 `CXXFLAGS='-include cstdint'`，可配合 `CARGO_BUILD_JOBS=6`。这是现有编译环境约束，不改变依赖。
 
@@ -49,7 +50,7 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation
 
 汇总优先级为失败、未执行、通过。构建失败时阶段是失败，依赖它的用例是未执行。Rust 每次精确执行一例，必须看到 `1 passed`；进程退出 0 或 Cargo `--no-run` 成功都不能替代执行证据。Python 必须实际运行非空用例集合且没有 skipped。
 
-loopback 不可用时使用 `KLOG_TEST_NOT_RUN:` 标记；原来静默返回成功的网络/RPC/daemon 测试已改为显式错误。直接 Cargo 因而失败，统一入口将这个已知前提问题识别为未执行。其他异常仍按失败处理。手工磁盘场景另标记为 ignored，普通 Cargo 不执行；显式场景清单的 `run_ignored=true` 使统一入口运行它，缺少隔离证明仍判为未执行。
+loopback 不可用时使用 `KLOG_TEST_NOT_RUN:` 标记；原来静默返回成功的网络/RPC/daemon 测试已改为显式错误。直接 Cargo 因而失败，统一入口将这个已知前提问题识别为未执行。其他异常仍按失败处理。手工磁盘和跨 VM 场景另标记为 ignored，普通 Cargo 不执行；显式场景清单的 `run_ignored=true` 使统一入口运行它，缺少隔离证明仍判为未执行。
 
 报告预先登记所有所选场景；发现用例后登记尚未开始的每例。中断中的用例转为失败，后续项保留未执行。硬杀入口或主机掉电可能只留下 `status=running` 的中间报告，该报告没有完成结论，也不能当作通过；这种情况下不能保证子进程已清理。
 

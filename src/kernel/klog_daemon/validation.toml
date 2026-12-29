@@ -256,3 +256,25 @@ manual = true
 entries = 500000
 assertions = "大状态查询预算、BackupEngine 快照/恢复、全量日志及 meta 校验、RSS 与目录空间采样；仅本机状态库基线"
 args = ["--entries", "500000", "--meta-entries", "1000", "--payload-bytes", "1024", "--iterations", "5", "--seed", "1"]
+
+[[scenario]]
+id = "cross-vm-recovery"
+case = "cross_vm_bootstrap_crash_reboot_partition_and_full_history"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "三台专用 VM、认证隧道、唯一 bootstrap、进程崩溃、VM 重启、对称隧道分区和全部确认内容恢复；不是物理机或完整多 OOD 验收"
+
+[[scenario]]
+id = "cross-vm-network"
+case = "cross_vm_asymmetric_netem_and_full_history"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+run_ignored = true
+manual = true
+loopback = true
+assertions = "Raft TCP 转发段单向黑洞、内核延迟/随机丢包、真实计数与反向链路证明、管理通路保留、完整确认日志恢复与 qdisc 清理、独立 watchdog 自动撤销"

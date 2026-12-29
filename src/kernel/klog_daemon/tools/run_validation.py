@@ -273,7 +273,7 @@ def run(args):
               "selected_scenarios": [s["id"] for s in selected], "phases": [],
               "cases": [{"scenario": s["id"], "status": "not_run", "reason": "scenario not started"} for s in selected],
               "unselected_scenarios": [s["id"] for s in scenarios if s not in selected],
-              "scope": "local validation only; no multi-OOD, disk-full or disaster-recovery certification"}
+              "scope": "selected scenarios only; no system multi-OOD, physical-failure-domain or disaster-recovery certification"}
     print(f"Artifacts: {output}", flush=True)
     report_path = output / "result.json"
     write_json(report_path, report)
@@ -323,6 +323,12 @@ def run(args):
                 names = re.findall(r"^(.+): test$", text, re.MULTILINE)
                 if listing["exit_code"] or listing["termination"] or not names:
                     pending["reason"] = "test discovery failed or returned zero tests"
+                    write_json(report_path, report)
+                    continue
+            if scenario.get("case"):
+                names = [name for name in names if fnmatch.fnmatchcase(name, scenario["case"])]
+                if not names:
+                    pending["reason"] = "catalog case selector matched zero tests"
                     write_json(report_path, report)
                     continue
             if args.case:
@@ -414,7 +420,7 @@ def finish(report, path):
 def main():
     parser = argparse.ArgumentParser(description="Run catalogued klog validation with strict execution accounting and failure artifacts")
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--suite", choices=["all", "unit", "cluster", "bench", "resource", "storage"], default="all")
+    parser.add_argument("--suite", choices=["all", "unit", "cluster", "bench", "resource", "storage", "vm"], default="all")
     parser.add_argument("--scenario", action="append")
     parser.add_argument("--case", help="case name glob; zero matches is not_run")
     parser.add_argument("--output", type=Path, help="new artifact directory; existing paths are refused")

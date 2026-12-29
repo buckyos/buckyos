@@ -1,0 +1,97 @@
+import copy
+import json
+from pathlib import Path
+import sys
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    import prepare_vm_drills as prepare
+    import run_vm_drills as runner
+finally:
+    sys.path.pop(0)
+
+
+class VmDrillTests(unittest.TestCase):
+    def inventory(self):
+        return {"ssh_config": "/unused/config", "nodes": [{"node_id": n, "vmid": 103+n, "host": f"192.0.2.{n}", "data_uuid": f"00000000-0000-0000-0000-{n:012d}"} for n in [1, 2, 3]]}
+
+    def evidence(self, node):
+        return {"marker": {"vmid": node["vmid"], "data_uuid": node["data_uuid"]}, "volume": {"target": "/var/lib/klog-lab", "uuid": node["data_uuid"], "fstype": "ext4"}, "hostname": f"klog-lab-{node['node_id']}", "uid": 1000, "ntp": "yes", "active_run": False, "clock_offset_seconds": 0.1, "clock_uncertainty_seconds": 0.05}
+
+    def test_wrong_guest_volume_privilege_clock_or_owner_cannot_pass_preflight(self):
+        node = self.inventory()["nodes"][0]
+        healthy = self.evidence(node)
+        prepare.validate_guest(node, healthy)
+        cases = [("hostname", "production"), ("uid", 0), ("ntp", "no"), ("active_run", True), ("clock_offset_seconds", 6), ("clock_uncertainty_seconds", 5), ("volume", {"target": "/", "uuid": node["data_uuid"], "fstype": "ext4"}), ("marker", {"vmid": 100, "data_uuid": node["data_uuid"]})]
+        for field, value in cases:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                prepare.validate_guest(node, dict(healthy, **{field: value}))
+
+    def test_inventory_refuses_duplicate_guests_and_unsafe_addresses(self):
+        healthy = self.inventory()
+        prepare.validate_inventory(healthy)
+        for field in ["node_id", "vmid", "host"]:
+            broken = copy.deepcopy(healthy)
+            broken["nodes"][1][field] = broken["nodes"][0][field]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                prepare.validate_inventory(broken)
+        for field, value in [("host", "example; reboot"), ("data_uuid", "bad'uuid")]:
+            broken = copy.deepcopy(healthy)
+            broken["nodes"][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                prepare.validate_inventory(broken)
+
+    def test_preflight_failure_does_not_start_or_clean_any_remote_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "inventory.json"
+            path.write_text(json.dumps(self.inventory()))
+            with patch.object(runner, "inspect", side_effect=RuntimeError("wrong guest")), patch.object(runner, "tracked_execute") as execution, patch.object(runner, "execute") as remote:
+                self.assertEqual(runner.run(path, root / "output"), 2)
+                execution.assert_not_called()
+                remote.assert_not_called()
+            self.assertEqual(json.loads((root / "output/result.json").read_text())["status"], "not_run")
+
+    def test_interruption_attempts_owned_cleanup_on_every_guest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "inventory.json"
+            path.write_text(json.dumps(self.inventory()))
+            with patch.object(runner, "inspect", side_effect=lambda _, n: self.evidence(n)), patch.object(runner, "tracked_execute", side_effect=KeyboardInterrupt()), patch.object(runner, "execute", side_effect=[RuntimeError("first guest offline"), '{"status":"released"}', '{"status":"released"}']) as remote:
+                self.assertEqual(runner.run(path, root / "output"), 1)
+                self.assertEqual(remote.call_count, 3)
+            report = json.loads((root / "output/result.json").read_text())
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(len(report["cleanup"]), 3)
+            self.assertIn("offline", report["cleanup"][0]["error"])
+
+    def test_network_cleanup_failure_preserves_run_ownership(self):
+        node = self.inventory()["nodes"][0]
+        remote = "/var/lib/klog-lab/runs/run-" + "a" * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / "marker.json"
+            marker.write_text(json.dumps({"vmid": node["vmid"], "data_uuid": node["data_uuid"]}))
+            owner = root / "active-run/owner"
+            owner.parent.mkdir()
+            owner.write_text(remote)
+            run = root / "run"
+            run.mkdir()
+            (run / "vm_network_fault.py").write_text("")
+            (run / "netem-state.json").write_text("{}")
+            paths = {"/etc/klog-lab.json": marker, "/var/lib/klog-lab/active-run/owner": owner, remote: run}
+            with patch("pathlib.Path", side_effect=lambda value: paths[value]), patch.object(sys, "argv", ["cleanup", json.dumps(node), remote]), patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "network cleanup")) as execute:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    exec(runner.CLEANUP, {})
+                self.assertEqual(execute.call_count, 1)
+                self.assertIn("clear", execute.call_args.args[0])
+            self.assertTrue(owner.exists())
+            self.assertTrue((run / "netem-state.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

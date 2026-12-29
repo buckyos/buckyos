@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -94,6 +95,41 @@ class ValidationTests(unittest.TestCase):
             path.write_text('schema_version=1\n'+entry+entry)
             with self.assertRaises(ValueError):
                 validation.load_catalog(path)
+
+    def test_catalog_case_isolation_and_empty_intersections(self):
+        catalog = [{"id": "vm-a", "kind": "rust", "suite": "vm", "target": "cross_vm", "case": "case_a", "run_ignored": True, "assertions": "fixture"},
+                   {"id": "vm-b", "kind": "rust", "suite": "vm", "target": "cross_vm", "case": "case_b", "run_ignored": True, "assertions": "fixture"}]
+        for scenario, pattern, listing, expected in [
+                ("vm-a", None, "case_a: test\ncase_b: test\n", "case_a"),
+                ("vm-b", None, "case_a: test\ncase_b: test\n", "case_b"),
+                ("vm-a", "case_b", "case_a: test\ncase_b: test\n", None),
+                ("vm-b", None, "case_a: test\n", None)]:
+            with self.subTest(scenario=scenario, pattern=pattern, listing=listing), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                args = SimpleNamespace(list=False, scenario=[scenario], suite="all", output=root / "result", online=False,
+                                       build_timeout=10, timeout=10, case=pattern, keep_passed=False)
+                commands = []
+                def execute(command, cwd, env, output, *extra):
+                    if "--list" in command:
+                        output.write_text(listing)
+                    elif command[0] == "/fixture/tests":
+                        commands.append(command)
+                        output.write_text("test result: ok. 1 passed; 0 failed; 0 ignored;\n")
+                    return self.result()
+                with patch.object(validation, "load_catalog", return_value=catalog), patch.object(validation, "source_identity", return_value={}), patch.object(validation, "loopback_error", return_value=None), patch.object(validation, "execute", side_effect=execute), patch.object(validation, "artifacts_from_build", return_value=({"cross_vm": "/fixture/tests"}, {"klog_daemon": "/fixture/daemon", "klog_bench": "/fixture/bench"})):
+                    code = validation.run(args)
+                report = json.loads((args.output / "result.json").read_text())
+                if expected:
+                    self.assertEqual(code, 0)
+                    self.assertEqual(len(commands), 1)
+                    self.assertIn(expected, commands[0])
+                    self.assertIn("--exact", commands[0])
+                    self.assertIn("--include-ignored", commands[0])
+                    self.assertEqual(report["counts"], {"passed": 1, "failed": 0, "not_run": 0})
+                else:
+                    self.assertEqual(code, 2)
+                    self.assertEqual(commands, [])
+                    self.assertEqual(report["counts"], {"passed": 0, "failed": 0, "not_run": 1})
 
     def benchmark_report(self):
         return {"schema_version":1, "total_requests":10,"success_requests":10,"failed_requests":0,
