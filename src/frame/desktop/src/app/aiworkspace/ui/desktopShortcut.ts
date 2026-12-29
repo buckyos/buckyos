@@ -2,7 +2,7 @@ import { listDesktopFolder, writeDesktopItem } from '../../../api/desktop_items'
 import { translateNow } from '../../../i18n/translate'
 import { desktopUIStore } from '../../../models/DesktopUIDataModel'
 import { desktopSeed, fileNameStem, parseDesktopEntry, resolveShortcutApp, SHORTCUT_EXTENSION, shortcutText, uniqueFileName } from '../../../models/desktopFolder'
-import { workspaceAppId } from '../../../shared/workspaceApps'
+import { workspaceAppId } from '@buckyos/desktop-shared/workspaceApps'
 import type { Transport } from '../api/transport'
 import { onWorkspaceHost, WORKSPACE_ROUTE } from '../links'
 

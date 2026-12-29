@@ -7,7 +7,7 @@ import { useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { ObjectAvatar } from '../../../presentation/ObjectIcon'
 import { useZonePresentation } from '../../../presentation/zone'
-import { accentPresets, accentText, normalizeAccent } from '../../../shared/appearance/accent.ts'
+import { accentPresets, accentText, normalizeAccent } from '@buckyos/desktop-shared/appearance/accent'
 import { useSettingsSnapshot, useSettingsStore } from '../hooks/use-settings-store'
 import { Section } from './shared/Section'
 

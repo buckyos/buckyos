@@ -1,12 +1,12 @@
 /**
- * The music player widget's playlist (`shared/music/playlist.ts`), and where this device stopped. The folder and the
+ * The music player widget's playlist (`@buckyos/desktop-shared/music/playlist`), and where this device stopped. The folder and the
  * order are the widget's settings (its `.widget` file, the same on every device); the track and position are this
  * device's, saved as it plays, so closing the page leaves it paused there.
  */
 
-import { parseSavedPlayback, type SavedPlayback } from '../../../shared/music/playlist.ts'
+import { parseSavedPlayback, type SavedPlayback } from '@buckyos/desktop-shared/music/playlist'
 
-export * from '../../../shared/music/playlist.ts'
+export * from '@buckyos/desktop-shared/music/playlist'
 
 const storageKey = (itemId: string) => `buckyos.desktop.music-player.v1:${itemId}`
 

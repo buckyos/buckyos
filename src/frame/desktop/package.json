@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "pnpm update --no-save buckyos && node --max-old-space-size=4096 node_modules/typescript/bin/tsc -b && vite build",
+    "build": "pnpm update --no-save buckyos @buckyos/desktop-shared && node --max-old-space-size=4096 node_modules/typescript/bin/tsc -b && vite build",
     "licenses:generate": "uv run python ../../tools/generate_open_source.py",
     "check": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc -b",
     "lint": "eslint .",
@@ -15,6 +15,7 @@
     "test:pdf": "node tests/aiworkspace/run-pdf-fidelity.mjs"
   },
   "dependencies": {
+    "@buckyos/desktop-shared": "^0.1.0",
     "@dagrejs/dagre": "^3.0.0",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",

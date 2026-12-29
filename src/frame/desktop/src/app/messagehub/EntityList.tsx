@@ -21,7 +21,7 @@ import type {
 } from './types'
 import { HubAvatar, ProfileAvatarButton } from './HubAvatar'
 import { HubProfileContext } from './hubProfile'
-import { UNASSIGNED_ENTITY_ID } from '../../shared/messagehub/projection.ts'
+import { UNASSIGNED_ENTITY_ID } from '@buckyos/desktop-shared/messagehub/projection'
 import { EntityListHeader, type HeaderMenuItem, type HubIdentity } from './EntityListHeader'
 import { hubButtonClass } from '../../components/conversation/DialogFocus'
 import { INSET_TOP, useHubWindowMenu, useInsetBottom } from './phoneChrome'

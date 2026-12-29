@@ -1,7 +1,7 @@
-<!-- source: doc/zh_CN/licensing.md blob: 30c02adbf992c4471afacf84bd1a05d65e148abd -->
+<!-- source: doc/zh_CN/licensing.md blob: d75d26ef8b6d62cb98a683fbfee614b26f2df4c4 -->
 # Licenses and distribution materials
 
-The first-party code in this repository is licensed under `AGPL-3.0-only`; the full standard text is in `LICENSE` in the root directory. The first-party code of the public repositories related to BuckyOS (`buckyos-base`, `cyfs-gateway`, `cyfs-ndn`, `buckyos-websdk`, `buckyos-devkit`) is licensed under `Apache-2.0`; private repositories are not covered by this open-source statement. `NOTICE` in the root directory lists the third-party source exceptions. Dependencies, copied third-party source code, fonts and standalone tools keep their original licenses; their licenses and copyright notices must not be rewritten in bulk.
+The first-party code in this repository is licensed under `AGPL-3.0-only`; the full standard text is in `LICENSE` in the root directory. The first-party code of the public repositories related to BuckyOS (`buckyos-base`, `cyfs-gateway`, `cyfs-ndn`, `buckyos-websdk`, `buckyos-client-libs`, `buckyos-devkit`) is licensed under `Apache-2.0`; private repositories are not covered by this open-source statement. `NOTICE` in the root directory lists the third-party source exceptions. Dependencies, copied third-party source code, fonts and standalone tools keep their original licenses; their licenses and copyright notices must not be rewritten in bulk.
 
 ## BuckyOS release packages
 
@@ -10,6 +10,12 @@ The build entry point `src/buckyos-build.py` (through `src/tools/prepare_license
 The source version record states the Git commit of the packaging working tree and whether it has modifications. It does not automatically prove that prebuilt binaries passed in match that working tree (`scope: packaging_checkout`, `binary_source_verified: false`). The source link of a clean commit serves to locate that working tree. A build with uncommitted modifications must additionally provide the actual modified source; a commit link must not be passed off as the corresponding source. Binary publishers must also verify the build provenance, keep the Cargo/npm/Python lock results of that build, the actual commits of Git dependencies, the patches and the build scripts, and provide the complete corresponding source as the applicable licenses require. The source archive that GitHub generates automatically for a single repository does not include all Git dependencies and submodules.
 
 When a modified version is offered to others as a network service, a way to obtain the corresponding source of the running version must be provided at a place visible to users, to satisfy section 13 of AGPLv3. The link must cover the actual modifications and must not merely point to the moving `main`. The installer agreement does not restrict the rights to copy, modify, distribute and so on that each open-source license grants.
+
+## BuckyOS App
+
+The first-party code of [BuckyOS App](https://github.com/buckyos/BuckyOSApp) is licensed under `Apache-2.0`, which applies to versions released after 0.7.1+build261219; that version and earlier releases stay under the license supplied with them. The app and the BuckyOS runtime are separate programs under separate licenses, and shipping them in one installer changes neither. The code they share comes from `buckyos-client-libs` (`Apache-2.0`).
+
+Every build of the app generates a third-party list for its target platform, with the Rust, npm and native libraries it uses and their license texts. On every platform it can be read in the app under "Settings > About > Open source licenses". The macOS and mobile packages carry `LICENSE` and `NOTICE` in `licenses/`; on Windows, `licenses/buckyosapp/` in the app directory also carries the list as a file. The MPL-2.0 components are used unmodified, and the list begins with the addresses of their source code.
 
 ## Extension tool release packages
 

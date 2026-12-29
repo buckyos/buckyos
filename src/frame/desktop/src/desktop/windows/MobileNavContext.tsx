@@ -9,8 +9,8 @@
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import type { FrameInsets, HeaderEvent, HeaderMenuItem, HeaderState } from 'buckyos/app-frame'
-import { mergeHeader } from '../../shared/appframe/header'
-import { nextScrollHide, scrollHideStart, type ScrollHideState, type ScrollSample } from '../../shared/appframe/scrollHide'
+import { mergeHeader } from '@buckyos/desktop-shared/appframe/header'
+import { nextScrollHide, scrollHideStart, type ScrollHideState, type ScrollSample } from '@buckyos/desktop-shared/appframe/scrollHide'
 
 type HeaderEventHandler = (event: HeaderEvent) => void
 

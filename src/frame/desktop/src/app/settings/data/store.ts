@@ -15,8 +15,8 @@ import {
   type ZoneOverviewResponse,
 } from '../../../api/settings'
 import type { GridDensity } from '../../../models/layout'
-import { normalizeAccent, type AccentColor } from '../../../shared/appearance/accent.ts'
-import { DEFAULT_MOBILE_FEED, mobileFeeds, type MobileFeed } from '../../../shared/appearance/model.ts'
+import { normalizeAccent, type AccentColor } from '@buckyos/desktop-shared/appearance/accent'
+import { DEFAULT_MOBILE_FEED, mobileFeeds, type MobileFeed } from '@buckyos/desktop-shared/appearance/model'
 import { loadPrivacyOverview, type PrivacyOverview } from './privacy'
 
 export interface Resource<T> {
@@ -43,7 +43,7 @@ export type SettingsSnapshot = { [K in ResourceKey]: Resource<ResourceData[K]> }
   desktopIconSize: GridDensity
   /** Whether the status-bar message tray shows message text (this device only). */
   messagePreview: boolean
-  /** The Zone's colour (`shared/appearance/accent.ts`); null is the default. */
+  /** The Zone's colour (`@buckyos/desktop-shared/appearance/accent`); null is the default. */
   accent: AccentColor | null
   /** What the mobile client's feed tab opens on. */
   mobileFeed: MobileFeed

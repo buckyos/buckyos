@@ -8,7 +8,7 @@ import { agentGuide } from './agent-setup/guide'
 import { AGENT_GUIDE_APP_ID } from './agent-setup/model'
 import { launchOfPath } from './launchPath'
 import { isZoneWorkspaceUrl, workspaceIdOfHost } from './aiworkspace/links'
-import { isWorkspaceAppId, isWorkspacePage } from '../shared/workspaceApps'
+import { isWorkspaceAppId, isWorkspacePage } from '@buckyos/desktop-shared/workspaceApps'
 import { systemAppOfAddress } from './standalone/address'
 import { siteAppOfAddress } from './standalone/host'
 

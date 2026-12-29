@@ -7,8 +7,8 @@ import { buckyos, getActiveSessionToken } from 'buckyos'
 import { toAiccRpcCallOptions } from '../../../api/aicc_rpc_options'
 import { isMockRuntime } from '../../../runtime'
 import type { NotifyView } from 'buckyos'
-import { notifyItem } from '../../../shared/activity/notifies.ts'
-import type { ActivityNotifyItem } from '../../../shared/activity/model.ts'
+import { notifyItem } from '@buckyos/desktop-shared/activity/notifies'
+import type { ActivityNotifyItem } from '@buckyos/desktop-shared/activity/model'
 import { getNotifyWatch } from '../../messagehub/notify'
 
 /** How a notification of the Agent browser is told from the others: its link opens the App (K5). */

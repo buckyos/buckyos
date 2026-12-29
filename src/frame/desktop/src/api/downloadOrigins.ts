@@ -1,5 +1,5 @@
 import { getBootIdentity } from '../sso/identity.ts'
-import { TRAY_TASK_WINDOW } from '../shared/activity/tasks.ts'
+import { TRAY_TASK_WINDOW } from '@buckyos/desktop-shared/activity/tasks'
 
 type DownloadOrigin = { taskId: string; startedAt: number; filename?: string }
 

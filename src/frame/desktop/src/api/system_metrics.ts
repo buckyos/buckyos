@@ -1,5 +1,5 @@
 import { isMockRuntime } from '../runtime.ts'
-import { readSystemMetrics, type SystemMetrics } from '../shared/controlPanel/systemMetrics.ts'
+import { readSystemMetrics, type SystemMetrics } from '@buckyos/desktop-shared/controlPanel/systemMetrics'
 import { shellChannel } from './channel.ts'
 import { settle } from './rpc.ts'
 

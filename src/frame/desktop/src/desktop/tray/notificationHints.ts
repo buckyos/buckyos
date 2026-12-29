@@ -1,4 +1,4 @@
-import type { ActivityNotifyItem } from '../../shared/activity/model.ts'
+import type { ActivityNotifyItem } from '@buckyos/desktop-shared/activity/model'
 
 export interface HintBaseline {
   at: number

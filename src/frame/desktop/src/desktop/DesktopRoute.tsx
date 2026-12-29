@@ -85,7 +85,7 @@ import {
   mobilePagerRowHeight,
   type ConnectionState,
 } from './shell'
-import { headerMetrics } from '../shared/appframe/metrics'
+import { headerMetrics } from '@buckyos/desktop-shared/appframe/metrics'
 import { useSafeAreaInsets } from './safeArea'
 import { useTray } from './tray/trayModel'
 import { NotificationHint } from './tray/TrayButtons'
@@ -111,7 +111,7 @@ import type {
   SystemPreferencesInput,
   WindowRecord,
 } from '../models/ui'
-import { isWorkspaceAppId } from '../shared/workspaceApps'
+import { isWorkspaceAppId } from '@buckyos/desktop-shared/workspaceApps'
 import { matchesWorkspaceShortcut, resolveShortcutApp } from '../models/desktopFolder'
 import { isLauncherApp, supportsFormFactor } from '../models/ui'
 import { signOutToLogin } from '../auth/signOut'

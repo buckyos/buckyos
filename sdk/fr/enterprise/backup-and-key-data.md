@@ -162,7 +162,7 @@ Après la réinitialisation, restaurez avec l’`import` ci-dessus. `reset` est 
 - `src/kernel/node_updater/src/backup/verify.rs` : la vérification de réception des adresses après une restauration
 - `src/kernel/node_updater/src/backup/live.rs` : déterminer si le service tourne, l’arrêter et le démarrer
 - `src/kernel/node_updater/src/backup/device_doc.rs` : le document d’appareil re-signé quand le type d’édition change
-- `src/kernel/buckyos-api/src/node_control.rs` : arrêt et démarrage de `buckyos.service` via systemd sous Linux
+- `buckyos-node-control` (`crates/node-control` dans [buckyos-client-libs](https://github.com/buckyos/buckyos-client-libs)) : arrêt et démarrage de `buckyos.service` via systemd sous Linux
 - `src/kernel/buckyos-api/src/backup_checklist.rs` : les types partagés de la liste de réception ; la liste de chaque service se trouve dans `src/frame/nfs_server/src/backup_checklist.rs`, `src/frame/homestation/src/backup_checklist.rs` et `src/frame/aiworkspace/store/src/backup_checklist.rs`
 - `src/kernel/buckyos-api/src/portable_name.rs` : les règles de noms de fichiers entre systèmes hôtes
 

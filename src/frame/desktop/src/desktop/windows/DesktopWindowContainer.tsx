@@ -19,9 +19,9 @@ import {
   resolveWindowDialogPermissions,
 } from './dialogs'
 import type { DesktopWindowDataModel, ResizeDirection } from './types'
-import { hasSecondRow } from '../../shared/appframe/header'
-import { headerHeight, headerInsetTop } from '../../shared/appframe/metrics'
-import { watchScroll, watchScrollWithin } from '../../shared/appframe/scrollHide'
+import { hasSecondRow } from '@buckyos/desktop-shared/appframe/header'
+import { headerHeight, headerInsetTop } from '@buckyos/desktop-shared/appframe/metrics'
+import { watchScroll, watchScrollWithin } from '@buckyos/desktop-shared/appframe/scrollHide'
 import { mobileHeaderKind } from '../shell'
 import { useBottomGround } from './bottomGround'
 import { useWindowChrome, useWindowChromeStore } from './MobileNavContext'

@@ -1,6 +1,6 @@
 # 许可证与发行材料
 
-本仓库自有代码采用 `AGPL-3.0-only`；标准全文在根目录 `LICENSE`。BuckyOS 的公开关联仓库（`buckyos-base`、`cyfs-gateway`、`cyfs-ndn`、`buckyos-websdk`、`buckyos-devkit`）自有代码采用 `Apache-2.0`；私有仓库不纳入此开源声明。根目录 `NOTICE` 列出第三方源码例外；依赖、复制的第三方源码、字体和独立工具保留原许可证，不能批量改写其许可证或版权声明。
+本仓库自有代码采用 `AGPL-3.0-only`；标准全文在根目录 `LICENSE`。BuckyOS 的公开关联仓库（`buckyos-base`、`cyfs-gateway`、`cyfs-ndn`、`buckyos-websdk`、`buckyos-client-libs`、`buckyos-devkit`）自有代码采用 `Apache-2.0`；私有仓库不纳入此开源声明。根目录 `NOTICE` 列出第三方源码例外；依赖、复制的第三方源码、字体和独立工具保留原许可证，不能批量改写其许可证或版权声明。
 
 ## BuckyOS 发行包
 
@@ -9,6 +9,12 @@
 源码版本记录标明打包工作区的 Git 提交及是否有修改，不自动证明传入的现成二进制与该工作区匹配（`scope: packaging_checkout`、`binary_source_verified: false`）。干净提交的源码链接用于定位该工作区；有未提交修改的构建必须另外提供实际修改后的源码，不能用提交链接冒充对应源码。二进制发布者还需核对构建来源，保存当次 Cargo/npm/Python 锁定结果、Git 依赖实际提交、补丁和构建脚本，并按适用许可证提供完整对应源码。GitHub 的单仓库自动源码压缩包不包含所有 Git 依赖和子模块。
 
 对外提供修改后的网络服务时，应在用户可见位置提供该运行版本的对应源码获取入口，满足 AGPLv3 第 13 条；链接必须覆盖实际修改，不能只指向滚动的 `main`。安装器协议不限制各开源许可证授予的复制、修改、分发等权利。
+
+## BuckyOS App
+
+[BuckyOS App](https://github.com/buckyos/BuckyOSApp) 自有代码采用 `Apache-2.0`，适用于 0.7.1+build261219 之后发布的版本；该版本及更早的发行版沿用当时随包提供的许可证。App 与 BuckyOS 运行时是分别授权的独立程序，装在同一个安装包里也互不改变许可证。两边共用的代码来自 `buckyos-client-libs`（`Apache-2.0`）。
+
+App 每次构建都按目标平台生成第三方清单，列出实际使用的 Rust、npm 和原生库及其许可证文本。各平台都能在应用内“设置 > 关于 > 开源许可”查看；macOS 和移动端的包内 `licenses/` 带有 `LICENSE`、`NOTICE`，Windows 的 App 目录里 `licenses/buckyosapp/` 还带有清单文件。其中的 MPL-2.0 组件未经修改，清单开头列出其源码地址。
 
 ## 扩展工具发行包
 

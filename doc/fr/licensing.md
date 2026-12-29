@@ -1,7 +1,7 @@
-<!-- source: doc/zh_CN/licensing.md blob: 30c02adbf992c4471afacf84bd1a05d65e148abd -->
+<!-- source: doc/zh_CN/licensing.md blob: d75d26ef8b6d62cb98a683fbfee614b26f2df4c4 -->
 # Licences et éléments de distribution
 
-Le code propre à ce dépôt est sous licence `AGPL-3.0-only` ; le texte intégral standard se trouve dans `LICENSE`, à la racine. Le code propre aux dépôts publics associés à BuckyOS (`buckyos-base`, `cyfs-gateway`, `cyfs-ndn`, `buckyos-websdk`, `buckyos-devkit`) est sous licence `Apache-2.0` ; les dépôts privés ne relèvent pas de cette déclaration open source. `NOTICE`, à la racine, liste les exceptions de code source tiers. Les dépendances, le code source tiers copié, les polices et les outils autonomes conservent leur licence d’origine ; leurs licences et mentions de droit d’auteur ne doivent pas être réécrites en masse.
+Le code propre à ce dépôt est sous licence `AGPL-3.0-only` ; le texte intégral standard se trouve dans `LICENSE`, à la racine. Le code propre aux dépôts publics associés à BuckyOS (`buckyos-base`, `cyfs-gateway`, `cyfs-ndn`, `buckyos-websdk`, `buckyos-client-libs`, `buckyos-devkit`) est sous licence `Apache-2.0` ; les dépôts privés ne relèvent pas de cette déclaration open source. `NOTICE`, à la racine, liste les exceptions de code source tiers. Les dépendances, le code source tiers copié, les polices et les outils autonomes conservent leur licence d’origine ; leurs licences et mentions de droit d’auteur ne doivent pas être réécrites en masse.
 
 ## Paquets de distribution de BuckyOS
 
@@ -10,6 +10,12 @@ Le point d’entrée de construction `src/buckyos-build.py` (via `src/tools/prep
 L’enregistrement de version des sources indique le commit Git de l’arbre de travail ayant servi à l’empaquetage et s’il comporte des modifications ; il ne prouve pas automatiquement que les binaires précompilés fournis correspondent à cet arbre de travail (`scope: packaging_checkout`, `binary_source_verified: false`). Le lien vers les sources d’un commit propre sert à localiser cet arbre de travail ; une construction comportant des modifications non commitées doit fournir en plus les sources réellement modifiées, et un lien de commit ne peut pas tenir lieu de sources correspondantes. Les éditeurs de binaires doivent aussi vérifier la provenance de la construction, conserver les résultats de verrouillage Cargo/npm/Python de cette construction, les commits effectifs des dépendances Git, les correctifs et les scripts de construction, et fournir les sources correspondantes complètes conformément aux licences applicables. L’archive de sources que GitHub génère automatiquement pour un seul dépôt n’inclut pas toutes les dépendances Git ni les sous-modules.
 
 Lorsqu’un service réseau modifié est proposé à des tiers, un moyen d’obtenir les sources correspondantes de la version en cours d’exécution doit être fourni à un endroit visible par les utilisateurs, conformément à l’article 13 de l’AGPLv3 ; le lien doit couvrir les modifications réelles et ne peut pas se contenter de pointer vers la branche mouvante `main`. Le contrat de l’installateur ne restreint pas les droits de copie, de modification, de distribution, etc., que chaque licence open source accorde.
+
+## BuckyOS App
+
+Le code propre à [BuckyOS App](https://github.com/buckyos/BuckyOSApp) est sous licence `Apache-2.0`, qui s’applique aux versions publiées après la 0.7.1+build261219 ; cette version et les précédentes restent sous la licence fournie avec elles. L’application et l’environnement d’exécution BuckyOS sont des programmes distincts, sous des licences distinctes ; les distribuer dans un même installateur ne modifie ni l’une ni l’autre. Le code qu’ils partagent provient de `buckyos-client-libs` (`Apache-2.0`).
+
+Chaque construction de l’application génère, pour sa plateforme cible, une liste des composants tiers : les bibliothèques Rust, npm et natives utilisées, avec le texte de leurs licences. Elle est consultable dans l’application sur toutes les plateformes, sous « Réglages > À propos > Licences open source ». Les paquets macOS et mobiles contiennent `LICENSE` et `NOTICE` dans `licenses/` ; sous Windows, `licenses/buckyosapp/`, dans le répertoire de l’application, contient aussi cette liste sous forme de fichier. Les composants MPL-2.0 sont utilisés sans modification, et la liste commence par les adresses de leur code source.
 
 ## Paquets de distribution des outils d’extension
 

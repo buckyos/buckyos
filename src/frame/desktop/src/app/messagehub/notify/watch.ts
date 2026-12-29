@@ -1,4 +1,4 @@
-import { newerStatus } from '../../../shared/activity/model.ts'
+import { newerStatus } from '@buckyos/desktop-shared/activity/model'
 import { isNotifyClosed, NOTIFY_ACTION_ANSWER, NOTIFY_ACTION_DISMISS, notifyTaskResult, resultOption, resultText, TASK_ERR_ALREADY_COMPLETED, TASK_ERR_REVISION_CONFLICT, validateNotifyAnswer, type NotifyAnswer, type NotifyResult, type NotifyView } from './model'
 
 /** What answering needs of a notification's TaskMgr task. */

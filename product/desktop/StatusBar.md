@@ -15,7 +15,7 @@ BuckyOS Logo(单Icon，类似苹果的标志) + 链接状态灯（绿色，黄�
 
 ## 移动逻辑
 
-手机上一屏只有一条标题行，由宿主画：浏览器里是 Desktop 的移动壳，BuckyOS 客户端里是移动容器。App 不在自己的页面里再画标题条，而是把标题、搜索、菜单、第二行交给宿主。规格与决定见 [移动版 App Frame TODO](../../proposals/mobile-app-frame/TODO.md) §2、§3；尺寸在 `src/frame/desktop/src/shared/appframe/metrics.ts`。
+手机上一屏只有一条标题行，由宿主画：浏览器里是 Desktop 的移动壳，BuckyOS 客户端里是移动容器。App 不在自己的页面里再画标题条，而是把标题、搜索、菜单、第二行交给宿主。规格与决定见 [移动版 App Frame TODO](../../proposals/mobile-app-frame/TODO.md) §2、§3；尺寸在 `@buckyos/desktop-shared/appframe/metrics`（buckyos-client-libs）。
 
 ### 首页
 

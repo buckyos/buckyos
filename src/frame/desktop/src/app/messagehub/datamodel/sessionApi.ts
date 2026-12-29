@@ -6,7 +6,7 @@ import type { NotifyView } from '../notify/model'
 import { groupErrorCode } from '../../../components/conversation/model/groupNotice'
 import { isSignInLapse } from '../../../components/network/relation'
 import { AGENT_OWNER_NOT_MEMBER, isAgentOwnerNotMember } from '../groupModel'
-import { accountDidOf } from '../../../shared/controlPanel/account.ts'
+import { accountDidOf } from '@buckyos/desktop-shared/controlPanel/account'
 import type {
   Contact,
   DefaultSession,
@@ -26,13 +26,13 @@ import type {
   SessionMessagePage,
   SessionSummaryPage,
   UiSessionStateEntry,
-} from '../../../shared/messagehub/wire.ts'
+} from '@buckyos/desktop-shared/messagehub/wire'
 
-export type * from '../../../shared/messagehub/wire.ts'
+export type * from '@buckyos/desktop-shared/messagehub/wire'
 
 /**
  * Thin client for the msg-center RPC surface used by MessageHub. The wire
- * shapes MessageHub shares with Activity are in shared/messagehub/wire.ts;
+ * shapes MessageHub shares with Activity are in @buckyos/desktop-shared/messagehub/wire;
  * the others mirror the same Rust structs and msg_notify.rs (`notify.*`).
  */
 

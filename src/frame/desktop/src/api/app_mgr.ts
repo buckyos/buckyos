@@ -6,7 +6,7 @@ import {
   type AppsListResponse,
   type AppSummary,
   type AvailabilityMatch,
-} from '../shared/controlPanel/apps.ts'
+} from '@buckyos/desktop-shared/controlPanel/apps'
 import { shellChannel } from './channel.ts'
 import { callRpc, settle } from './rpc.ts'
 import { callControlPanel } from './user_mgr.ts'
@@ -21,7 +21,7 @@ export type {
   AppSummary,
   AvailabilityMatch,
   AvailabilityMatchType,
-} from '../shared/controlPanel/apps.ts'
+} from '@buckyos/desktop-shared/controlPanel/apps'
 
 export interface AppDetailsResponse {
   app_id: AppId

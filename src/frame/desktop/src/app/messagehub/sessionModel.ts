@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { notifyCategoryFromSessionId } from 'buckyos'
 import { NOTIFY_CATEGORIES } from '../../components/conversation/model/msgobj'
-import { defaultSessionPrefs, sessionTitle } from '../../shared/messagehub/session.ts'
+import { defaultSessionPrefs, sessionTitle } from '@buckyos/desktop-shared/messagehub/session'
 import type { ConversationMemoryMode } from '../../components/conversation/backendTypes'
 import type { Entity, MessageHubContext, Session, SessionAccess, SessionBinding, SessionPreferences } from './types'
 

@@ -12,7 +12,7 @@
  * workspace's own origin — through the Control Panel's launch when the Desktop user is signed in (launch.ts), so
  * the new origin gets its own session (hybrid SSO: the host-only cookies `/sso_callback` sets there). */
 
-import { normalizeZoneHost, workspaceAppId, workspaceIdFromAppId } from '../../shared/workspaceApps'
+import { normalizeZoneHost, workspaceAppId, workspaceIdFromAppId } from '@buckyos/desktop-shared/workspaceApps'
 import { objectUrl } from 'buckyos'
 import type { LaunchTarget } from './ui/shell/WorkspaceShell'
 

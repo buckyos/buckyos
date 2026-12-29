@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { systemOpenAppUrl } from 'buckyos/open-app'
 import { setNodeAiwsJob } from '../../../../api/user_mgr'
-import { workspaceAppId } from '../../../../shared/workspaceApps'
+import { workspaceAppId } from '@buckyos/desktop-shared/workspaceApps'
 import { useI18n } from '../../../../i18n/provider'
 import { openSettings } from '../../../settings/launch'
 import { AGENT_RUNTIMES_SETTINGS_PAGE } from '../../../settings/components/layout/navigation'

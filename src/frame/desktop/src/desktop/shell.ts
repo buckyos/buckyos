@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useI18n } from '../i18n/provider'
 import type { AppDefinition } from '../models/ui'
-import { headerKind, type HeaderKind } from '../shared/appframe/header'
+import { headerKind, type HeaderKind } from '@buckyos/desktop-shared/appframe/header'
 import { desktopWindowTitleBarHeight } from './windows/geometry'
 
 // Desktop has no status bar: a floating avatar in the top-left corner opens

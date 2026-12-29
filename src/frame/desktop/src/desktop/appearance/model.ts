@@ -1,7 +1,7 @@
-/* The account's appearance (`shared/appearance/model.ts`) with the languages of this UI. */
+/* The account's appearance (`@buckyos/desktop-shared/appearance/model`) with the languages of this UI. */
 
 import { supportedLocales, type SupportedLocale } from '../../models/ui'
-import { readAppearance as readAccountAppearance, type AccountAppearance as SharedAppearance } from '../../shared/appearance/model.ts'
+import { readAppearance as readAccountAppearance, type AccountAppearance as SharedAppearance } from '@buckyos/desktop-shared/appearance/model'
 
 export {
   APPEARANCE_STATE_KEY,
@@ -9,7 +9,7 @@ export {
   planSync,
   sameValue,
   type AppearanceField,
-} from '../../shared/appearance/model.ts'
+} from '@buckyos/desktop-shared/appearance/model'
 
 export type AccountAppearance = SharedAppearance<SupportedLocale>
 

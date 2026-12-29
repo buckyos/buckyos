@@ -24,7 +24,7 @@ import {
   type ActivityNotifyItem,
   type ActivityTaskItem,
   type DismissedTasks,
-} from '../../shared/activity/model.ts'
+} from '@buckyos/desktop-shared/activity/model'
 
 export type TrayLoadStatus = 'idle' | 'loading' | 'ready' | 'error'
 

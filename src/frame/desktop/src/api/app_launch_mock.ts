@@ -1,5 +1,5 @@
 import type { AppLaunchResult } from './app_launch.ts'
-import type { AppNotRunningState } from '../shared/controlPanel/appLaunch.ts'
+import type { AppNotRunningState } from '@buckyos/desktop-shared/controlPanel/appLaunch'
 
 /**
  * Scenario of the mocked `auth.prepare_app_launch`, read from localStorage:

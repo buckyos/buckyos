@@ -1,8 +1,8 @@
 import type { GroupDisplayInfo, GroupHookInfo, GroupPanelRef } from './extensions/model'
 import type { GroupInvitation, GroupInvitationView, GroupRole, PinnedMessage, ReadReceipt, RuntimeState, SessionAccess, SessionPanelInfo } from '../../components/conversation/model/types'
 
-import type { Session as SharedSession } from '../../shared/messagehub/types.ts'
-import type { UnverifiedGroupMessage } from '../../shared/messagehub/wire.ts'
+import type { Session as SharedSession } from '@buckyos/desktop-shared/messagehub/types'
+import type { UnverifiedGroupMessage } from '@buckyos/desktop-shared/messagehub/wire'
 
 export type { GroupInvitation, GroupInvitationView, GroupRole, PinnedMessage, ReadReceipt, RuntimeState, SessionAccess, SessionPanelInfo }
 export type {
@@ -15,7 +15,7 @@ export type {
   MessagePreview,
   SessionBinding,
   SessionType,
-} from '../../shared/messagehub/types.ts'
+} from '@buckyos/desktop-shared/messagehub/types'
 
 export interface Session extends SharedSession {
   /** Custom content of the floating session panel (`UI_DATAMODEL.md` §3.3.6); wins over a pinned message. */

@@ -29,7 +29,7 @@ import type {
 import { DetailPage } from '../app/app-service/pages/DetailPage'
 import { RuntimeSummary } from '../app/app-service/components/RuntimeSummary'
 import { isMockRuntime } from '../runtime'
-import { NOTIFY_PERMISSION } from '../shared/permissions.ts'
+import { NOTIFY_PERMISSION } from '@buckyos/desktop-shared/permissions'
 import { useWindowDialog } from '../desktop/windows/dialogs'
 import { readZoneFiles } from './select/zoneFiles'
 import { RealInstaller } from './app_installer/RealInstaller'

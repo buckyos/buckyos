@@ -9,7 +9,7 @@ import type { HeaderEvent, HeaderState } from 'buckyos/app-frame'
 import { MobileAppHeader } from '../../../src/desktop/MobileAppHeader'
 import { MobileNavProvider, MobileWindowScope, useMobileHeader, useWindowChrome, useWindowChromeStore } from '../../../src/desktop/windows/MobileNavContext'
 import { I18nProvider } from '../../../src/i18n/provider'
-import { headerModel } from '../../../src/shared/appframe/header'
+import { headerModel } from '@buckyos/desktop-shared/appframe/header'
 
 const WINDOW = 'harness'
 

@@ -3,7 +3,7 @@ import {
   Archive, Check, Copy, Download, Edit3, ExternalLink, FilePlus, Filter, FolderPlus, Info, Link, ListChecks, LogOut,
   Pin, Plus, RefreshCw, Search, Send, Settings, Share2, Star, Trash2, Upload, X, type LucideIcon,
 } from 'lucide-react'
-import { menuImage } from '../shared/appframe/header'
+import { menuImage } from '@buckyos/desktop-shared/appframe/header'
 
 /** Icon names an App may give a menu item (`HeaderMenuItem.icon`); another name shows no icon. */
 const icons: Record<string, LucideIcon> = {

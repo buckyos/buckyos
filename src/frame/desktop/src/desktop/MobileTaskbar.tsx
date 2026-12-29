@@ -27,7 +27,7 @@ import { useHoverCard, useLongPress, useSystemStatus, type CurrentUser } from '.
 import type { ConnectionState } from './shell'
 import { useAppText } from '../presentation/appText'
 import { openUsersAgents } from '../app/users-agents/launch'
-import { taskbarBottom, taskbarMetrics, taskbarTop } from '../shared/appframe/metrics'
+import { taskbarBottom, taskbarMetrics, taskbarTop } from '@buckyos/desktop-shared/appframe/metrics'
 
 type SafeArea = { top: number; bottom: number; left: number; right: number }
 

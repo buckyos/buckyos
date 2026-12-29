@@ -162,7 +162,7 @@ After the reset, restore with the `import` above. `reset` is also the way to act
 - `src/kernel/node_updater/src/backup/verify.rs`: acceptance checks of addresses after a restore
 - `src/kernel/node_updater/src/backup/live.rs`: deciding whether the service is running, stopping and starting it
 - `src/kernel/node_updater/src/backup/device_doc.rs`: the device document re-signed when the edition type changes
-- `src/kernel/buckyos-api/src/node_control.rs`: stopping and starting `buckyos.service` through systemd on Linux
+- `buckyos-node-control` (`crates/node-control` in [buckyos-client-libs](https://github.com/buckyos/buckyos-client-libs)): stopping and starting `buckyos.service` through systemd on Linux
 - `src/kernel/buckyos-api/src/backup_checklist.rs`: shared types of the acceptance checklist; each service's checklist is in `src/frame/nfs_server/src/backup_checklist.rs`, `src/frame/homestation/src/backup_checklist.rs` and `src/frame/aiworkspace/store/src/backup_checklist.rs`
 - `src/kernel/buckyos-api/src/portable_name.rs`: the file name rules across host systems
 

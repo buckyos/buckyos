@@ -1,4 +1,4 @@
-import type { WorkspaceTarget } from '../shared/workspaceApps'
+import type { WorkspaceTarget } from '@buckyos/desktop-shared/workspaceApps'
 import { z } from 'zod'
 import type { AppWindowDeclaration } from 'buckyos/open-app'
 import { supportedLocales } from '../../../../apps/shared/locale'

@@ -1,6 +1,6 @@
 import type { DeadZone, DesktopItemType, DesktopPageState, FormFactor, LayoutItem, LayoutState } from '../../models/ui'
-import { iconSizes, sameValue, type IconSize } from '../../shared/appearance/model.ts'
-import { normalizeAccountWallpaper, type AccountWallpaper } from '../../shared/appearance/wallpaper.ts'
+import { iconSizes, sameValue, type IconSize } from '@buckyos/desktop-shared/appearance/model'
+import { normalizeAccountWallpaper, type AccountWallpaper } from '@buckyos/desktop-shared/appearance/wallpaper'
 
 export const SESSION_FORMAT = 1
 export const SESSION_VALUE_LIMIT = 256 * 1024

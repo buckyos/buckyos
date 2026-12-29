@@ -12,7 +12,7 @@ import { fetchAppAvailability, fetchAppList, type AppSummary } from '../../../ap
 import { desktopUIStore } from '../../../models/DesktopUIDataModel'
 import { currentZoneHost } from '../../../presentation/zone'
 import { isMockRuntime } from '../../../runtime'
-import { pickLocalized, type LocalizedText } from '../../../shared/presentation/model'
+import { pickLocalized, type LocalizedText } from '@buckyos/desktop-shared/presentation/model'
 import { backendAppText } from '../../backend-apps'
 import { homeStationTransport } from '../../homestation/api/transport'
 import { openHomeStationNewThread, openHomeStationSource } from '../../homestation/launch'

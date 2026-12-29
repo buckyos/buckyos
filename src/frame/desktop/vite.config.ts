@@ -55,7 +55,7 @@ function systemApps(): Plugin {
       resolve(import.meta.dirname, 'src/app/standalone/manifest.ts'),
       { configFile: false, root: import.meta.dirname, logLevel: 'warn' },
     )
-    const tokens = Object.fromEntries([...read('src/shared/tokens.css').matchAll(/(--cp-app-[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2]]))
+    const tokens = Object.fromEntries([...read('node_modules/@buckyos/desktop-shared/dist/tokens.css').matchAll(/(--cp-app-[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2]]))
     const locales = resolve(import.meta.dirname, 'src/i18n/locales')
     const languagePacks = Object.fromEntries(readdirSync(locales).filter((name) => name.endsWith('.json')).map((name) => [name.slice(0, -5), JSON.parse(readFileSync(join(locales, name), 'utf8'))]))
     return module.systemAppsFiles({ tokens, languagePacks, images: { aiworkspace: read('public/aiworkspace/icon.svg') } })
@@ -341,6 +341,8 @@ export default defineConfig(() => {
       // The draw.io importer and the canvas geometry it shares live outside the app (they also run in Deno):
       // src/frame/aiworkspace/import-drawio (draw.io 导入 TODO §3).
       alias: ALIASES,
+      // @buckyos/desktop-shared takes the WebSDK as a peer: one instance, whatever node_modules is linked from.
+      dedupe: ['buckyos'],
     },
     server: {
       fs: { allow: [searchForWorkspaceRoot(process.cwd()), resolve(import.meta.dirname, '../jump'), resolve(import.meta.dirname, '../../apps/shared'), resolve(import.meta.dirname, '../../tools/buckyos-agent/site-sources'), DRAWIO_DIR, PDF_DIR, TABLE_DIR, OFFICE_DIR, CONTROLS_DIR, PRINT_DIR, VIDEO_DIR] },

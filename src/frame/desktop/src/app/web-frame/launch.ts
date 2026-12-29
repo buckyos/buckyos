@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { buckyos, getActiveSessionToken } from 'buckyos'
 import { mockRefreshDesktopSession, requestAppLaunch } from '../../api/app_launch'
-import type { AppNotRunningState } from '../../shared/controlPanel/appLaunch'
+import type { AppNotRunningState } from '@buckyos/desktop-shared/controlPanel/appLaunch'
 import { redirectToDesktopLogin } from '../../auth/loginRedirect'
 import { isMockRuntime } from '../../runtime'
 

@@ -1,1 +1,1 @@
-export * from '../../../shared/messagehub/msgobj.ts'
+export * from '@buckyos/desktop-shared/messagehub/msgobj'
