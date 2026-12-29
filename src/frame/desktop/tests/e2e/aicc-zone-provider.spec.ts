@@ -331,9 +331,9 @@ test('SN Router: system managed, deletable, with Top up and Manage from the SN a
   await page.context().route('https://sn.buckyos.ai/**', (route) => route.fulfill({ contentType: 'text/html', body: '<title>SN account</title>' }))
   await openAiCenter(page)
 
-  const credit = page.getByRole('link', { name: /SN Credit/ })
+  const credit = page.getByRole('button', { name: /SN Credit/ })
   await expect(credit).toContainText('Top up')
-  await expect(credit).toHaveAttribute('href', 'https://sn.buckyos.ai/account/recharge')
+  await expect(credit).not.toHaveAttribute('href')
   await expect(page.getByText('SN Router does not expose a balance query.')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('sn-home-card.png') })
   const [topUpPage] = await Promise.all([page.waitForEvent('popup'), credit.click()])
@@ -351,7 +351,7 @@ test('SN Router: system managed, deletable, with Top up and Manage from the SN a
   await expect(page.getByTestId('provider-upstream-message')).toHaveCount(0)
   await expect(page.getByText('aicc-1.buckyos.ai', { exact: true })).toBeVisible()
   await expect(page.getByTestId('provider-top-up')).toHaveText('Top up')
-  await expect(page.getByTestId('provider-top-up')).toHaveAttribute('href', 'https://sn.buckyos.ai/account/recharge')
+  await expect(page.getByTestId('provider-top-up')).not.toHaveAttribute('href')
   await expect(page.getByTestId('provider-manage')).toHaveText('Manage')
   await page.screenshot({ path: testInfo.outputPath('sn-provider-ready.png') })
   const [managePage] = await Promise.all([page.waitForEvent('popup'), page.getByTestId('provider-manage').click()])
@@ -377,7 +377,7 @@ for (const [state, explained, snMessage, pages] of SN_STATES) {
   test(`SN Router while the SN says ${state}: the state is explained, with the SN's own message`, async ({ page }, testInfo) => {
     const errors = trackErrors(page)
     await openAiCenter(page, { snState: state })
-    await expect(page.getByRole('link', { name: /SN Credit/ })).toHaveCount(pages ? 1 : 0)
+    await expect(page.getByRole('button', { name: /SN Credit/ })).toHaveCount(pages ? 1 : 0)
     await openPage(page, 'Providers')
     await snRouterCard(page).click()
     const notice = page.getByTestId('provider-notice')
@@ -391,9 +391,20 @@ for (const [state, explained, snMessage, pages] of SN_STATES) {
   })
 }
 
+test('SN Router hides the owner’s account actions from other users', async ({ page }) => {
+  await openAiCenter(page, { user: 'bob' })
+  await expect(page.getByTestId('usage-scope-content')).toBeVisible()
+  await expect(page.getByRole('button', { name: /SN Credit/ })).toHaveCount(0)
+  await openPage(page, 'Providers')
+  await snRouterCard(page).click()
+  await expect(page.getByTestId('provider-notice')).toHaveAttribute('data-upstream-state', 'ready')
+  await expect(page.getByTestId('provider-top-up')).toHaveCount(0)
+  await expect(page.getByTestId('provider-manage')).toHaveCount(0)
+})
+
 test('SN Router in Chinese: 充值 and 管理', async ({ page }) => {
   await openAiCenter(page, { chinese: true, snState: 'blocked' })
-  await expect(page.getByRole('link', { name: /SN 积分/ })).toContainText('充值')
+  await expect(page.getByRole('button', { name: /SN 积分/ })).toContainText('充值')
   await openPage(page, '提供商')
   await snRouterCard(page).click()
   await expect(page.getByTestId('provider-notice')).toContainText('你的 SN 账号的 AI 已暂停')
@@ -414,7 +425,7 @@ test('Add Provider: a deleted SN Router is added back in one click, and offered 
   await deleteSnRouter(page)
   await openPage(page, 'Home')
   await expect(page.getByTestId('usage-scope-content')).toBeVisible()
-  await expect(page.getByRole('link', { name: /SN Credit/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /SN Credit/ })).toHaveCount(0)
 
   await openPage(page, 'Providers')
   await page.getByRole('button', { name: 'Add Provider' }).click()
@@ -460,7 +471,7 @@ test('the SN Provider of a Zone activated earlier (the SN’s own protocol) stay
   })
   await openAiCenter(page)
   // The Home card comes from the instance the SN answered for, wherever it is listed.
-  await expect(page.getByRole('link', { name: /SN Credit/ })).toHaveAttribute('href', 'https://sn.buckyos.ai/account/recharge')
+  await expect(page.getByRole('button', { name: /SN Credit/ })).toBeVisible()
   await openPage(page, 'Providers')
   const card = page.getByRole('button').filter({ hasText: 'sn-ai-provider-default/sn' })
   await expect(card).toContainText('SN Router')

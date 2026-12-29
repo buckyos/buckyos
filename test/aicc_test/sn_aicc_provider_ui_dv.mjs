@@ -85,13 +85,13 @@ if (upstream.message) {
 }
 for (const [id, url] of [['provider-top-up', upstream.recharge_url], ['provider-manage', upstream.manage_url]]) {
   const link = page.getByTestId(id);
-  if (url) check(await link.getAttribute('href') === url, `${id} opens ${url}`, await link.getAttribute('href').catch(() => null));
+  if (url) check(await link.isVisible() && await link.getAttribute('href') === null, `${id} offers the action without a pre-generated login link`);
   else check(await link.count() === 0, `${id} is not offered without an address`);
 }
 if (upstream.base_url) check(await page.getByText(new URL(upstream.base_url).host).first().isVisible(), 'and names the AI server that serves the Zone');
 
 await nav('Home');
-const topUp = page.locator(`a[href="${upstream.recharge_url}"]`).first();
+const topUp = page.getByRole('button', { name: /SN Credit/ }).first();
 if (upstream.recharge_url) {
   await topUp.waitFor({ timeout: 60_000 });
   check((await topUp.innerText()).includes('Top up'), 'Home has a card that opens the top-up page', await topUp.innerText());

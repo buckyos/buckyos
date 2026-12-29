@@ -12,6 +12,7 @@ import {
   uniqueFileName,
   type DesktopEntry,
 } from '../../src/models/desktopFolder.ts'
+import { withAccountBuiltins } from '../../src/app/backend-apps.ts'
 import { invalidatePositions, resolveLayout, rowsForHeight } from '../../src/models/layout.ts'
 import type { AppDefinition, LayoutState } from '../../src/models/ui.ts'
 
@@ -41,7 +42,7 @@ function app(id: string, extra: Partial<AppDefinition> = {}): AppDefinition {
 }
 
 const builtins = ['agent-guide', 'messagehub', 'my-network', 'aiworkspace', 'ai-center', 'homestation', 'files', 'app-service',
-  'settings', 'users-agents', 'task-center', 'preview', 'workflow', 'agent-browser'].map((id) => app(id))
+  'settings', 'users-agents', 'my-sn-account', 'task-center', 'preview', 'workflow', 'agent-browser'].map((id) => app(id))
 // An installed App; Control Panel adds its shortcut when the install settings declare one.
 const editor = app('editor.example.did@alice', { logicalAppId: 'editor.example.did' })
 const editorShortcut = parseDesktopEntry({ name: 'Editor.lnk', kind: 'file', size: 1, mtime: 0, text: '{"app":"editor.example.did"}' })
@@ -80,14 +81,14 @@ Deno.test('shortcuts open a built-in id, an AppId or an instance id', () => {
 
 Deno.test('the seed: the clock, the getting-started note and the default shortcuts, one file each', () => {
   const seed = desktopSeed((key, fallback) => (key === 'desktop.guide.text' ? 'GUIDE' : fallback ?? key))
-  assertEquals(seed.length, 13, 'item count')
+  assertEquals(seed.length, 14, 'item count')
   assertEquals(seed[0], { name: 'Clock.widget', text: '{\n  "widget": "clock"\n}\n' }, 'clock')
   assertEquals(JSON.parse(seed[1].text), { widget: 'notepad', text: 'GUIDE' }, 'note text')
   assertEquals(new Set(seed.map((item) => item.name.toLowerCase())).size, seed.length, 'names are unique')
   assertEquals(seed.slice(2).map((item) => JSON.parse(item.text).app), [
     'agent-guide', 'messagehub', 'homestation', 'agent-browser',
     'files', 'aiworkspace', 'ai-center', 'my-network',
-    'settings', 'app-service', 'users-agents',
+    'settings', 'app-service', 'users-agents', 'my-sn-account',
   ], 'shortcut order')
   // Localized labels with separators stay one file name.
   assertEquals(fileNameStem('Users / Agents', 'x'), 'Users Agents', 'separator')
@@ -108,12 +109,28 @@ Deno.test('a device without saved positions shows the default arrangement', () =
     [[0, 2, 1, 1, 1], [0, 3, 1, 1, 1], [0, 4, 1, 1, 1], [0, 5, 1, 1, 1]], 'row 2')
   assertEquals([at['Settings.lnk'], at['App Service.lnk'], at['Users & Agents.lnk']],
     [[0, 2, 2, 1, 1], [0, 3, 2, 1, 1], [0, 4, 2, 1, 1]], 'row 3')
+  assertEquals(at['My SN Account.lnk'], [0, 5, 2, 1, 1], 'last slot in row 3')
   assertEquals(at['Editor.lnk'], [0, 2, 3, 1, 1], 'additional shortcuts below the defaults')
   assertEquals(layout.pages.length, 1, 'one screen')
   // Default items carry their slot (column-major on the desktop grid) and order.
   const messageHub = layout.pages[0].items.find((item) => item.id === 'MessageHub.lnk')
   assertEquals([messageHub?.slotIndex, messageHub?.preferredPage, messageHub?.placementType, typeof messageHub?.seq],
     [3 * grid.rows, 0, 'auto', 'number'], 'slot fields')
+})
+
+Deno.test('only an owner with an SN has My SN Account, and existing desktops gain no shortcut', () => {
+  const seed = seedEntries()
+  const old = seed.filter(entry => desktopEntryTarget(entry) !== 'app:my-sn-account')
+  for (const zoneOwner of [false, true]) for (const hasSn of [undefined, false, true]) {
+    const apps = withAccountBuiltins(builtins, { zoneOwner, hasSn, agentGuide: true })
+    const shown = zoneOwner && hasSn === true
+    assertEquals(apps.some(a => a.id === 'my-sn-account'), shown, 'catalog visibility')
+    const desktop = (entries: DesktopEntry[]) => positionsOf(buildDesktopLayout({
+      entries, apps, folderPath: '/d', formFactor: 'desktop', deadZone, positions: null, ...grid,
+    }))
+    assertEquals('My SN Account.lnk' in desktop(seed), shown, 'shortcut visibility')
+    assertEquals('My SN Account.lnk' in desktop(old), false, 'preserve old desktop')
+  }
 })
 
 Deno.test('missing apps leave no gap; shortcuts to them stay hidden', () => {
@@ -149,7 +166,8 @@ Deno.test('saved positions win; new items are appended; documents point into the
 Deno.test('a phone places the same shortcut rows below the side-by-side note and clock', () => {
   const entries = seedEntries()
   const slots = defaultSlots('mobile', [...entries, editorShortcut].map(desktopEntryTarget))
-  const shortcuts = entries.filter((entry) => entry.kind === 'app')
+  assertEquals(slots.get('app:my-sn-account'), { target: 'app:my-sn-account', page: 0, x: 2, y: 1 }, 'under the clock')
+  const shortcuts = entries.filter((entry) => entry.kind === 'app' && entry.app !== 'my-sn-account')
   shortcuts.forEach((entry, index) => {
     const target = desktopEntryTarget(entry)
     assertEquals(slots.get(target), { target, page: 0, x: index % 4, y: 2 + Math.floor(index / 4) }, target)

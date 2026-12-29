@@ -79,17 +79,17 @@ git diff -- public/open-source/
 
 ## 默认桌面
 
-新账号的 Desktop 文件夹（`/home/<user_id>/Desktop/`）默认包含时钟、入门便笺和 11 个内置应用快捷方式。电脑和手机上的快捷方式都按以下顺序排列。
+新账号的 Desktop 文件夹（`/home/<user_id>/Desktop/`）默认包含时钟、入门便笺和 12 个内置应用快捷方式。桌面只显示当前账号能打开的应用。电脑上的快捷方式按以下顺序排列。
 
 | 第一列 | 第二列 | 第三列 | 第四列 |
 | --- | --- | --- | --- |
 | My Agent | MessageHub | HomeStation | Agent Browser |
 | Files | AI Workspace | AI Center | My Network |
-| Settings | App Service | Users & Agents | |
+| Settings | App Service | Users & Agents | My SN Account |
 
 创建主 Agent 后，My Agent 显示其名称（如 Jarvis）。电脑上时钟和便笺在快捷方式左侧，额外快捷方式从第四行第三列开始排列。
 
-手机上便笺和时钟在顶部并排，左侧便笺占两列两行，右侧时钟占两列一行。长按便笺可调整宽度。快捷方式从便笺下方开始，按表中顺序排成三行。额外快捷方式（如 Text Editor）排在最后。小屏会尽量在首屏放下五行，放不下的图标按原顺序排到下一页。默认内容和位置由 [desktopFolder.ts](src/models/desktopFolder.ts) 定义，已保存的位置优先。
+手机上便笺和时钟在顶部并排，左侧便笺占两列两行，右侧时钟占两列一行。长按便笺可调整宽度。“我的 SN 账号”在时钟下方。其余快捷方式从便笺下方开始，按表中顺序排成三行。额外快捷方式（如 Text Editor）排在最后。小屏会尽量在首屏放下五行，放不下的图标按原顺序排到下一页。默认内容和位置由 [desktopFolder.ts](src/models/desktopFolder.ts) 定义，已保存的位置优先。
 
 AI Workspace 仍是列表入口。桌面另外从 `ws.list` 和已加入的外区目录异步加载工作区，使用`@buckyos/desktop-shared/workspaceApps` 里的启动标识。例如本区 `ws_2612a0b3` 的快捷方式内容为 `{"app":"aiws-2612a0b3"}`，同号外区工作区使用 `{"app":"aiws-2612a0b3.other.example"}`。工作区只进入[运行时应用目录](src/models/workspaceDirectory.ts)，不写入默认桌面、AppService 或 `system-apps.json`。工作区条目沿用 AI Workspace 面板，每个本区工作区独占一个可复用的窗口。
 
@@ -140,6 +140,14 @@ AI Workspace 仍是列表入口。桌面另外从 `ws.list` 和已加入的外�
 添加操作通过现有 Desktop 文件接口保存 `{ "widget": "system-info" }` 描述文件到当前用户的 `/home/<user_id>/Desktop/`，位置和其它项目一样按设备类型保存。描述文件不保存用户或 Zone 身份。Desktop 文件夹的写入（添加、移除、便笺保存等）按发起顺序逐个执行，所以移除尚在保存时点“添加系统信息到桌面”，会等删除完成后再创建；任一写入失败时，等全部写入结束后再重新读取文件夹。实现入口为 [SystemInfoWidget.tsx](src/desktop/widgets/SystemInfoWidget.tsx)。这是 Desktop 内置小组件，需要更新 Desktop Web 产物，不是独立 App 安装包。
 
 浏览器回归用例位于 [system-info-widget.spec.ts](tests/e2e/pages/system-info-widget.spec.ts)，覆盖添加、重载、移除、移除尚在保存时恢复、跨页移动、同名文件、写入失败、多用户、部分服务失败、复制字段、详情选字与右键操作、标题拖动、中英文及窄屏/深色布局。它使用 Mock 数据；真实 Zone 试用时仍需核对管理员和普通用户的读取权限、版本与 Settings → General 一致、刷新后描述文件保留及另一台 Zone 显示自身信息。
+
+## 我的 SN 账号
+
+有 SN 的 Zone 只向主人显示“我的 SN 账号”。桌面和独立页面根据 `apps.list` 的 `is_zone_owner` 和 `has_sn` 判断。原有桌面升级后不自动添加快捷方式，主人可从“所有应用”打开，或在设置中补回默认桌面项目。客户端读取 `system-apps.json` 时按 `audience: "sn_owner"` 和同一组账号条件显示入口，旧客户端默认隐藏。
+
+[账号页面](src/app/my-sn-account/MySnAccountAppPanel.tsx) 通过 Control Panel 的 `sn.account.status` 显示账号、AI 余额、中继服务器和本机 AICC 已知的服务状态。返回页面时自动刷新。没有余额和充值服务的 SN 可以只显示账号和服务器信息。
+
+点击“充值”或“管理账号”时，[打开页面](src/app/my-sn-account/account.ts) 调用 `sn.account.open`。浏览器先打开空白标签页，BuckyOS 客户端通过 `buckyos.openExternalUrl` 打开。AI Center 托管 SN Provider 的操作共用这个入口。余额通知只链接到 `/app/my-sn-account`。免登录链接只在点击时获取，不进入页面内容、通知或本地存储。
 
 ## 终端
 

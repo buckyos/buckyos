@@ -9128,5 +9128,22 @@
   "aiCenter.wizard.groupSn": "來自你的 SN 帳號",
   "aiCenter.wizard.snRouterDesc": "隨 SN 帳號提供的 AI。不需要填寫任何內容：本 Zone 以自己的身分登入。",
   "aiCenter.wizard.snRouterAdd": "新增 SN Router",
-  "aiCenter.wizard.snRouterAddFailed": "無法新增 SN Router：{{reason}}"
+  "aiCenter.wizard.snRouterAddFailed": "無法新增 SN Router：{{reason}}",
+  "apps.mySnAccount": "我的 SN 帳號",
+  "appSummary.mySnAccount": "查看 AI 餘額、儲值及管理 SN 帳號。",
+  "snAccount.balance": "AI 餘額",
+  "snAccount.manage": "管理帳號",
+  "snAccount.status": "AI 服務",
+  "snAccount.relay": "中繼伺服器",
+  "snAccount.refresh": "重新整理帳號資訊",
+  "snAccount.state.ready": "正常",
+  "snAccount.state.pending": "正在開通",
+  "snAccount.state.switching": "正在切換伺服器",
+  "snAccount.state.blocked": "已暫停",
+  "snAccount.state.ineligible": "此帳號無法使用 AI",
+  "snAccount.notReady": "AI 服務開通後即可查看餘額。",
+  "snAccount.noBalance": "暫時無法從 SN 取得餘額，請稍後再試。",
+  "snAccount.loadFailed": "無法取得 SN 帳號資訊，請檢查 Zone 連線後再試。",
+  "snAccount.popupBlocked": "請允許此 Zone 開啟彈出式視窗後再試。",
+  "snAccount.openFailed": "無法開啟 SN 網站，請再試一次。"
 }

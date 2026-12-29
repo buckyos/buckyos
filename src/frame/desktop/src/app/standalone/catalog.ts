@@ -9,7 +9,7 @@ import { DESKTOP_BUILTIN_APP_IDS } from '../backend-apps'
 const DESKTOP_ONLY = new Set(['diagnostics', 'terminal'])
 
 /** Who the desktop offers the app to: Agents are created by some kinds of users only. */
-export type SystemAppAudience = 'all' | 'agent_user'
+export type SystemAppAudience = 'all' | 'agent_user' | 'sn_owner'
 const AGENT_USER_APPS = new Set([AGENT_GUIDE_APP_ID, AGENT_SETUP_APP_ID])
 
 export function hasStandalonePage(appId: string): boolean {
@@ -22,5 +22,6 @@ export function systemApps(): AppDefinition[] {
 }
 
 export function systemAppAudience(appId: string): SystemAppAudience {
+  if (appId === 'my-sn-account') return 'sn_owner'
   return AGENT_USER_APPS.has(appId) ? 'agent_user' : 'all'
 }

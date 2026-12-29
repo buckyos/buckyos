@@ -9127,5 +9127,22 @@
   "aiCenter.wizard.groupSn": "Из вашего аккаунта SN",
   "aiCenter.wizard.snRouterDesc": "ИИ, который входит в ваш аккаунт SN. Заполнять ничего не нужно: эта Zone входит от своего имени.",
   "aiCenter.wizard.snRouterAdd": "Добавить SN Router",
-  "aiCenter.wizard.snRouterAddFailed": "Не удалось добавить SN Router: {{reason}}"
+  "aiCenter.wizard.snRouterAddFailed": "Не удалось добавить SN Router: {{reason}}",
+  "apps.mySnAccount": "Мой аккаунт SN",
+  "appSummary.mySnAccount": "Проверяйте и пополняйте баланс ИИ, управляйте аккаунтом SN.",
+  "snAccount.balance": "Баланс ИИ",
+  "snAccount.manage": "Управление аккаунтом",
+  "snAccount.status": "Сервис ИИ",
+  "snAccount.relay": "Ретранслятор",
+  "snAccount.refresh": "Обновить данные аккаунта",
+  "snAccount.state.ready": "Доступен",
+  "snAccount.state.pending": "Настраивается",
+  "snAccount.state.switching": "Смена сервера",
+  "snAccount.state.blocked": "Приостановлен",
+  "snAccount.state.ineligible": "ИИ недоступен для этого аккаунта",
+  "snAccount.notReady": "Баланс появится после настройки сервиса ИИ.",
+  "snAccount.noBalance": "Не удалось получить баланс от SN. Повторите попытку позже.",
+  "snAccount.loadFailed": "Не удалось загрузить аккаунт SN. Проверьте подключение к Zone и повторите попытку.",
+  "snAccount.popupBlocked": "Разрешите всплывающие окна для этой Zone и повторите попытку.",
+  "snAccount.openFailed": "Не удалось открыть сайт SN. Повторите попытку."
 }

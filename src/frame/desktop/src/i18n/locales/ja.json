@@ -9128,5 +9128,22 @@
   "aiCenter.wizard.groupSn": "SN アカウントから",
   "aiCenter.wizard.snRouterDesc": "SN アカウントに付属する AI です。入力するものはありません。この Zone 自身としてサインインします。",
   "aiCenter.wizard.snRouterAdd": "SN Router を追加",
-  "aiCenter.wizard.snRouterAddFailed": "SN Router を追加できませんでした: {{reason}}"
+  "aiCenter.wizard.snRouterAddFailed": "SN Router を追加できませんでした: {{reason}}",
+  "apps.mySnAccount": "マイ SN アカウント",
+  "appSummary.mySnAccount": "AI 残高の確認、チャージ、SN アカウントの管理ができます。",
+  "snAccount.balance": "AI 残高",
+  "snAccount.manage": "アカウントを管理",
+  "snAccount.status": "AI サービス",
+  "snAccount.relay": "リレーサーバー",
+  "snAccount.refresh": "アカウント情報を更新",
+  "snAccount.state.ready": "利用可能",
+  "snAccount.state.pending": "利用準備中",
+  "snAccount.state.switching": "サーバーを切り替え中",
+  "snAccount.state.blocked": "一時停止中",
+  "snAccount.state.ineligible": "このアカウントでは AI を利用できません",
+  "snAccount.notReady": "AI サービスの準備が完了すると残高が表示されます。",
+  "snAccount.noBalance": "SN から残高を取得できません。しばらくしてから再試行してください。",
+  "snAccount.loadFailed": "SN アカウントを読み込めません。Zone の接続を確認して再試行してください。",
+  "snAccount.popupBlocked": "この Zone のポップアップを許可して再試行してください。",
+  "snAccount.openFailed": "SN サイトを開けません。もう一度お試しください。"
 }

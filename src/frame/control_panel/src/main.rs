@@ -43,6 +43,7 @@ use buckyos_api::pikg;
 mod pre_install_reconciler;
 mod product;
 mod redaction;
+mod sn_account;
 mod sso_entry;
 mod resource_share;
 mod sso_identity;
@@ -1200,6 +1201,7 @@ impl ControlPanelServer {
         let req_trace_id = rpc_request.trace_id.clone();
         let terminal_call = rpc_request.method.starts_with("terminal.");
         let carries_credentials = rpc_request.method.starts_with("auth.")
+            || rpc_request.method.starts_with("sn.account.")
             || terminal_call
             || rpc_request.method == "executor.diagnostic.claim";
         let (response, detail) = match self.handle_rpc_call(rpc_request, client_ip).await {
@@ -1488,6 +1490,7 @@ impl ControlPanelServer {
             "ext_tools.import" => Box::pin(self.handle_ext_tools_import(req, principal)),
             "ext_tools.skills" => Box::pin(self.handle_ext_tools_skills(req, principal)),
             "apps.list" => Box::pin(self.handle_apps_list(req, principal)),
+            "sn.account.status" | "sn.account.open" => Box::pin(self.handle_sn_account(req, principal)),
             "apps.details" => Box::pin(self.handle_app_detials(req, principal)),
             "apps.status" => Box::pin(self.handle_apps_status(req, principal)),
             "apps.availability.get" => Box::pin(self.handle_app_availability_get(req, principal)),

@@ -242,7 +242,7 @@ Model Driver 只注册 `jev-1.13.0`；`typesafe.provider.json` 的 `model_driver
 
 - 地址变了：刷新实例（新地址和它的模型一起生效），清掉这个 Provider 的余额不足状态，本次调用以可重试的 `provider_error`（`provider_code: upstream_moved`）失败，不向新地址重放，不发充值通知。
 - `switching`、`pending`：以可重试的 `upstream_not_ready` 失败，不发通知。
-- 地址没变、`blocked`、`ineligible`、SN 没回答：按原来的欠费流程走。通知里 Provider 写 “BuckyOS SN”，链接是 SN 给的 `recharge_url`，没有就不带链接（`service/balance_notice.rs`）。
+- 地址没变、`blocked`、`ineligible`、SN 没回答：按原来的欠费流程走。通知里 Provider 写 “BuckyOS SN”，本 Zone 的 SN 链接到 `/app/my-sn-account`，由主人点击按钮后取得网页登录链接。其他 SN 仍使用它提供的 `recharge_url`（`service/balance_notice.rs`）。
 
 SN 连不上时，已经登录的实例照常调用。重启 AICC 要在实际地址重新登录，对方要解析本 Zone 的 DID：SN 和 DID 解析一起停的环境里（`ssotest` 的 SN、DNS、BNS 是同一个进程）这一步会失败，对方报 `zone_unavailable`，本机的调用报 `no_candidate_model`，解析恢复后下一次刷新自己恢复。
 

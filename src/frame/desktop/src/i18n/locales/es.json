@@ -9127,5 +9127,22 @@
   "aiCenter.wizard.groupSn": "De su cuenta SN",
   "aiCenter.wizard.snRouterDesc": "La IA incluida con su cuenta SN. No hay nada que rellenar: esta Zone inicia sesión como ella misma.",
   "aiCenter.wizard.snRouterAdd": "Añadir SN Router",
-  "aiCenter.wizard.snRouterAddFailed": "No se pudo añadir SN Router: {{reason}}"
+  "aiCenter.wizard.snRouterAddFailed": "No se pudo añadir SN Router: {{reason}}",
+  "apps.mySnAccount": "Mi cuenta SN",
+  "appSummary.mySnAccount": "Consulta y recarga tu saldo de IA y gestiona tu cuenta SN.",
+  "snAccount.balance": "Saldo de IA",
+  "snAccount.manage": "Gestionar cuenta",
+  "snAccount.status": "Servicio de IA",
+  "snAccount.relay": "Servidor de retransmisión",
+  "snAccount.refresh": "Actualizar cuenta",
+  "snAccount.state.ready": "Disponible",
+  "snAccount.state.pending": "En configuración",
+  "snAccount.state.switching": "Cambiando de servidor",
+  "snAccount.state.blocked": "En pausa",
+  "snAccount.state.ineligible": "La IA no está disponible para esta cuenta",
+  "snAccount.notReady": "El saldo aparecerá cuando el servicio de IA esté listo.",
+  "snAccount.noBalance": "No se pudo obtener el saldo del SN. Vuelve a intentarlo más tarde.",
+  "snAccount.loadFailed": "No se pudo cargar tu cuenta SN. Comprueba tu conexión a la Zone e inténtalo de nuevo.",
+  "snAccount.popupBlocked": "Permite las ventanas emergentes de esta Zone e inténtalo de nuevo.",
+  "snAccount.openFailed": "No se pudo abrir el sitio del SN. Vuelve a intentarlo."
 }

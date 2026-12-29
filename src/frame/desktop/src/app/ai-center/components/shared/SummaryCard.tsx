@@ -1,5 +1,3 @@
-import { openInAppShell } from '../../../../components/conversation/history/messageLinks'
-
 interface SummaryCardProps {
   title: string
   value: string | number
@@ -7,13 +5,11 @@ interface SummaryCardProps {
   /** A state worth a dot next to the label; the figure itself stays in the text colour. */
   tone?: 'default' | 'ok' | 'warning' | 'error'
   onClick?: () => void
-  /** A web page the card opens, in place of `onClick`. */
-  href?: string
 }
 
 /** One figure: a label, the figure and a line of context. */
-export function SummaryCard({ title, value, subtitle, tone = 'default', onClick, href }: SummaryCardProps) {
-  const className = `aic-card flex flex-col p-4 text-left transition-colors md:p-5 ${onClick || href ? 'cursor-pointer hover:bg-[color:var(--cp-surface-2)]' : ''}`
+export function SummaryCard({ title, value, subtitle, tone = 'default', onClick }: SummaryCardProps) {
+  const className = `aic-card flex flex-col p-4 text-left transition-colors md:p-5 ${onClick ? 'cursor-pointer hover:bg-[color:var(--cp-surface-2)]' : ''}`
   const content = (
     <>
       <div className="aic-label flex items-center gap-2">
@@ -30,7 +26,6 @@ export function SummaryCard({ title, value, subtitle, tone = 'default', onClick,
       )}
     </>
   )
-  if (href) return <a href={href} target="_blank" rel="noopener noreferrer" onClick={openInAppShell} className={className}>{content}</a>
   return (
     <div
       role={onClick ? 'button' : undefined}

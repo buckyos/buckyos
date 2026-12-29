@@ -137,6 +137,7 @@ const SEED_SHORTCUTS: readonly SeedShortcut[] = [
   { app: 'settings', labelKey: 'apps.settings', fallback: 'Settings' },
   { app: 'app-service', labelKey: 'apps.appService', fallback: 'App Service' },
   { app: 'users-agents', labelKey: 'apps.usersAgents', fallback: 'Users & Agents' },
+  { app: 'my-sn-account', labelKey: 'apps.mySnAccount', fallback: 'My SN Account' },
 ]
 
 /** A display name as one file name: no separators or control characters. */
@@ -213,7 +214,7 @@ function shortcutRows(formFactor: FormFactor): DefaultRow[] {
   const mobile = formFactor === 'mobile'
   const x = mobile ? 0 : 2
   const y = mobile ? 2 : 0
-  const ids = SEED_SHORTCUTS.map(({ app }) => app)
+  const ids = SEED_SHORTCUTS.map(({ app }) => app).filter(id => !mobile || id !== 'my-sn-account')
   if (mobile) ids.push(OTHER_APPS)
   const rows = [
     { page: 0, x, y, apps: ids.slice(0, 4) },
@@ -237,7 +238,7 @@ const MOBILE_ARRANGEMENT: Arrangement = {
     { target: 'widget:notepad', page: 0, x: 0, y: 0, w: 2, h: 2 },
     { target: 'widget:clock', page: 0, x: 2, y: 0, w: 2, h: 1 },
   ],
-  rows: shortcutRows('mobile'),
+  rows: [{ page: 0, x: 2, y: 1, apps: ['my-sn-account'] }, ...shortcutRows('mobile')],
 }
 
 /** Where the default items sit, given the targets the desktop shows in order (see `desktopEntryTarget`). */

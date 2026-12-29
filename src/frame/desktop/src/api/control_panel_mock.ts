@@ -137,6 +137,7 @@ interface MockState {
   intentHandlers?: Record<string, { app: string, path: string }>
   zone: string
   zone_owner: string
+  has_sn: boolean
   account: MockAccount
   user_bindings: UserTunnelBinding[]
   user_names: string[]
@@ -245,6 +246,7 @@ function defaultState(): MockState {
   return {
     zone: 'alice',
     zone_owner: 'alice',
+    has_sn: true,
     account: { user_id: 'alice', user_name: 'Alice', user_type: 'admin', did: 'did:bns:alice' },
     user_bindings: [
       { platform: 'email', account_id: 'alice@example.com', display_id: 'alice@example.com', status: 'active' },
@@ -2156,6 +2158,11 @@ export function mockCurrentAccount() {
   if (sessionOf(state).kind !== 'account') return null
   const { account } = state
   return { user_id: account.user_id, user_name: account.user_name, user_type: account.user_type }
+}
+
+export function mockAppAccess() {
+  const state = loadState()
+  return { is_zone_owner: sessionOf(state).kind === 'account' && state.account.user_id === state.zone_owner, has_sn: state.has_sn }
 }
 
 export function mockZoneOwner(): string {

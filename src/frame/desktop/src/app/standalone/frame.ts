@@ -39,6 +39,7 @@ function initialPresentation(): StandalonePageValue['presentation'] {
 class StandaloneFrame {
   private page: StandalonePageValue = { container: getRuntimeEnvironment().container, presentation: initialPresentation() }
   private client: AppFrameClient | null = null
+  private closePending = false
   private handlers: FrameHandlers | null = null
   private listeners = new Set<() => void>()
   private focusListeners = new Set<() => void>()
@@ -97,6 +98,11 @@ class StandaloneFrame {
   /** Connects to the client (once) and takes over its requests; returns the function that gives them up. */
   connect(handlers: FrameHandlers): () => void {
     this.handlers = handlers
+    this.ensureClient()
+    return () => { if (this.handlers === handlers) this.handlers = null }
+  }
+
+  private ensureClient() {
     if (this.inClient && !this.client) {
       this.client = new AppFrameClient({
         shellOrigin: window.location.origin,
@@ -117,7 +123,6 @@ class StandaloneFrame {
       })
       if (this.scroller) this.stopScroll = this.client.observeScroll(this.scroller.element)
     }
-    return () => { if (this.handlers === handlers) this.handlers = null }
   }
 
   private reported = ''
@@ -175,6 +180,10 @@ class StandaloneFrame {
   }
 
   private initialized(init: FrameInit) {
+    if (this.closePending) {
+      this.closePending = false
+      this.client?.requestClose()
+    }
     const presentation = init.presentation === 'tab' ? 'tab' : 'window'
     const container = init.container ?? this.page.container
     if (presentation !== this.page.presentation || container !== this.page.container) {
@@ -204,7 +213,9 @@ class StandaloneFrame {
   }
 
   requestClose() {
-    this.client?.requestClose()
+    this.ensureClient()
+    if (this.client?.init) this.client.requestClose()
+    else this.closePending = this.inClient
   }
 
   openApp(request: AppOpenRequest): Promise<AppOpenReply> {

@@ -289,12 +289,19 @@ OpenDAN 是 Agent 的运行时，不是一个全局服务。每个 Agent 都是�
 | MessageHub、我的网络 | msg-center |
 | AI 工作区 | aiworkspace |
 | AI 中心 | aicc、local-models |
+| 我的 SN 账号 | control-panel、aicc、SN |
 | HomeStation | homestation |
 | 文件、预览、我的内容 | nfs-server |
 | 应用服务 | control-panel、repo-service |
 | 设置、用户与 Agent、诊断 | control-panel（设置也写各服务的设置） |
 | 任务中心 | task-manager |
 | 工作流 | workflow |
+
+“我的 SN 账号”只对 Zone 文档中指定了 SN 的主人开放。用激活码、钱包激活或助记词恢复的 Zone 都适用。新桌面和恢复默认布局后的桌面会显示快捷方式。升级保留原布局，主人可以在“全部应用”里打开它。
+
+账号页显示 SN 账号、AI 余额、AICC 服务器和中继服务器。中继信息来自节点缓存，AI 服务状态来自本机 AICC。SN 暂时不可用时，仍可查看已知信息。自搭 SN 没有提供的余额和管理功能会隐藏。
+
+点击“充值”或“管理账号”会打开 SN 网站。AI 中心里 SN Router 的相应按钮使用同一个入口。同源页面通过设备登录获取一次性链接，不需要输入 SN 密码。目标站点不同或获取链接失败时，浏览器直接打开目标页面，可能需要手动登录。返回账号页后会刷新余额。
 
 每个内置界面也可以作为独立页面打开：`/messagehub`、`/homestation`、`/workspace`、`/taskcenter` 有专门的地址，其他是 `/app/<界面 ID>`（如 `/app/settings`）。桌面还提供登录页 `/login`，以及供其他应用调用的系统对话框 `/sysdlg/*`（选择文件、安装应用、分享、添加好友等）。
 
@@ -376,7 +383,7 @@ buckyos --yes log tail --service aicc
 - `src/kernel/kevent/`：kevent
 - `src/kernel/task_manager/`：task-manager 与任务分发中心
 - `src/kernel/workflow/`：workflow；`src/kernel/workflow/src/system_defs.rs` 是内置的 `media.*` 定义，`state.rs` 是定义与 Run 的进程内状态，`persistence.rs` 是 `workflow.db`，`scheduled_task_manager.rs` 是计划任务
-- `src/frame/control_panel/`：control-panel；`pre_install_reconciler.rs` 安装预装应用，`agent_mgr.rs` 创建 Agent，`app_shelf.rs` 是货架，`ext_tools_mgr.rs` 是扩展工具，`desktop_folder.rs` 是桌面文件夹，`dashboard.rs` 是 `system.status`
+- `src/frame/control_panel/`：control-panel；`pre_install_reconciler.rs` 安装预装应用，`agent_mgr.rs` 创建 Agent，`app_shelf.rs` 是货架，`ext_tools_mgr.rs` 是扩展工具，`desktop_folder.rs` 是桌面文件夹，`sn_account.rs` 提供 SN 账号状态和网页入口，`dashboard.rs` 是 `system.status`
 - `src/frame/repo_service/`：repo-service
 - `src/frame/nfs_server/`：nfs-server
 - `src/frame/msg_center/`：msg-center

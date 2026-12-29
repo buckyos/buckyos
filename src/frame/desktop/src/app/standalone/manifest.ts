@@ -87,7 +87,7 @@ export function systemAppsFiles(input: SystemAppsInput): Record<string, string> 
       names: Object.fromEntries(supportedLocales.map((locale) => [locale, (input.languagePacks[locale] ?? dictionaries[locale])[app.labelKey] ?? dictionaries.en[app.labelKey]])),
       icon: `${ICON_DIR}${app.id}.svg`,
       path: systemAppAddress(app.id),
-      show_in_launcher: isLauncherApp(app),
+      show_in_launcher: isLauncherApp(app) && systemAppAudience(app.id) !== 'sn_owner',
       audience: systemAppAudience(app.id),
       form_factors: (['desktop', 'mobile'] as const).filter((formFactor) => supportsFormFactor(app, formFactor)),
       window: windowDeclarationOf(app.manifest),

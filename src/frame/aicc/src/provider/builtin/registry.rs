@@ -189,7 +189,14 @@ impl BuiltinProviderRegistry {
                 (
                     "sn".to_owned(),
                     Arc::new(SnDynamicLoginResolver::new(
-                        reqwest::Client::new(),
+                        reqwest::Client::builder()
+                            .redirect(reqwest::redirect::Policy::none())
+                            .build()
+                            .map_err(|_| {
+                                ProviderError::InvalidConfiguration(
+                                    "failed to construct SN login client".into(),
+                                )
+                            })?,
                         SN_DYNAMIC_LOGIN_PROFILE_ID.to_owned(),
                     )) as Arc<dyn DynamicLoginCredentialResolver>,
                 ),

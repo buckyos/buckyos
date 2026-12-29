@@ -197,7 +197,7 @@ Control Panel 在校验 App session token 后读取绑定 Agent 的权限模式�
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
-| `apps.list` | `{user_id, total, apps[]}` | 当前用户的有效 App；每项包含 `app_id/app_did/app_instance_id/runtime_type/owner_user_id/availability_match/web_hosts`，以及展示字段 `name`（AppDoc 包名）、`show_name`、`presentation`（`title/summary/description` 的语言→文本映射，无则 null）、`app_icon_url`（`presentation.links.app_icon_url`；`presentation.icons` 的 ObjId 尚无浏览器可加载路由，不返回） |
+| `apps.list` | `{user_id, is_zone_owner, has_sn, total, apps[]}` | 当前用户的有效 App；每项包含 `app_id/app_did/app_instance_id/runtime_type/owner_user_id/availability_match/web_hosts`，以及展示字段 `name`（AppDoc 包名）、`show_name`、`presentation`（`title/summary/description` 的语言→文本映射，无则 null）、`app_icon_url`（`presentation.links.app_icon_url`；`presentation.icons` 的 ObjId 尚无浏览器可加载路由，不返回） |
 | `apps.details` / `app.details` | typed details | 接受统一 selector（`selector/app_instance_id/app_did/identifier`），按可见 Owner 范围唯一选择；0 个返回 NotFound，多个返回 `AMBIGUOUS_APP_TARGET` 与脱敏候选 |
 | `apps.status` / `app.status` | `AppInstallationStatusSnapshot` | 聚合 install record、desired spec、active task、scheduled/runtime instance、目标/上次成功/回滚 deployment、typed deployment error 与 Static Web gateway generation evidence |
 | `apps.availability.get/set/check` | policy / decision | 个人 App 的用户类型组（`admins`/`users`/`limited`）、系统用户组（`group:<id>`，必须已定义）、精确用户与匿名（`guest` 伪组）规则；`set` 仅允许 App Owner 的 Control Panel 用户 session，并以 revision/CAS 原子更新策略与审计；scheduler 单独把 policy 投影为 Gateway access mode，不回写 AppSpec |
@@ -302,6 +302,13 @@ Desktop 只将登记的业务参数附到该 App 页面。配置的处理页同�
 本机指 Zone 文档中的首个 OOD。仅当当前服务所在设备与之匹配时才能创建本地进程。Windows 桌面使用当前登录会话的 ConPTY，依次查找 pwsh.exe 和系统 PowerShell。macOS 使用当前普通账号，Linux 要求激活时授权的宿主账号，Unix PTY 使用账号的默认 Shell。服务不自动提权或切换到其他设备。每个 Owner 最多 32 个标签、8 个运行中的本机进程。每个进程保留近期 5000 行或 2 MiB 输出和恢复画面所需的屏幕状态。进程与屏幕随 Control Panel 进程存活，浏览器关闭不触发清理。
 
 ---
+
+### 4.10 我的 SN 账号
+
+`apps.list` 的 `has_sn` 表示 `ZoneDocument.sn` 非空。`is_zone_owner` 和 `has_sn` 都为真时，桌面才提供 `my-sn-account`。两个方法均重新核对 Control Panel 用户会话和当前 Zone 主人，不接受受限会话或其他应用的会话，无需 sudo。没有 SN 时拒绝调用。响应带 `Cache-Control: no-store`。
+
+- `sn.account.status {}` 返回 `account_name`、`sn`、`relay`、`upstream`、`balance`、`balance_error`、`can_recharge`、`can_manage`。中继来自 `etc/sn_zone_info.json`。从本机 `provider.list` 中选取配置地址与 SN 同源的 `zone-aicc`，优先 `sn-aicc-provider`，沿用其 `upstream` 中的 `state`、`base_url` 和 `message`。不触发 `provider.profile` 查询。设备登录后读取 `/api/v1/credit/ai-token/summary`，金额保留十进制字符串，`unit` 是 `cent` 或 `credit`。各项独立失败时对应值为 null。余额错误分为 `not_ready`、`unavailable` 和 `unsupported`，不支持账号接口时只显示 SN 明确给出的页面入口。
+- `sn.account.open {target}` 只接受 `recharge` 或 `manage`，返回 `{url}`。页面地址取同一份本机状态里的 `recharge_url` 或 `manage_url`，缺失时分别使用 SN 的 `/billing/ai-token` 和 `/userinfo`。只允许 HTTPS。目标和 SN 同源时才用设备 token 换取一次性 nonce，生成 `/api/user/sso_callback` 地址。不同源或登录失败则返回原页面地址。浏览器在用户点击时创建窗口，随后请求地址，原生客户端使用 `buckyos.openExternalUrl`。会话只在本次请求中使用，登录链接不得预取、记录或放进通知。
 
 ## 5. App 安装协议 (App Installer Protocol)
 

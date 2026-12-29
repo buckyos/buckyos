@@ -14,6 +14,7 @@ import { ProviderImpactList } from './ProviderImpactList'
 import { LongField } from '../shared/LongField'
 import { isLegacySnProvider, isLocalModelsProvider, isManagedSnProvider, isSettingsRevisionConflict, type AuthStatus, type ModelMetadata, type ProviderSetupCatalog, type ProviderView } from '../../../../api/aicc_mgr'
 import { providerProtocolClients } from '../../../../api/custom_provider_rules'
+import { openSnAccount, useHasSnAccount } from '../../../my-sn-account/account'
 import { openInAppShell } from '../../../../components/conversation/history/messageLinks'
 import { baseUrlHost } from './wizard/zoneAicc'
 
@@ -131,6 +132,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
 
   const { config, status, account, inventory, upstream } = provider
   const managedSn = isManagedSnProvider(provider)
+  const hasSnAccount = useHasSnAccount()
   const legacySn = isLegacySnProvider(provider)
   const localModels = isLocalModelsProvider(provider)
   // Registered by the system (SN activation, `local-models`): no key to change.
@@ -453,14 +455,16 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
         {upstream?.message && <span className="basis-full" data-testid="provider-upstream-message" style={{ color: 'var(--cp-muted)' }}>
           {t('aiCenter.providers.upstream.message', 'Message from the SN: {{message}}', { message: upstream.message })}
         </span>}
-        {upstream?.recharge_url && <a className="aic-btn" data-size="sm" data-testid="provider-top-up" href={upstream.recharge_url} target="_blank" rel="noopener noreferrer" onClick={openInAppShell}>
-          <ExternalLink size={14} strokeWidth={1.5} />
-          {t('aiCenter.sn.topUp', 'Top up')}
-        </a>}
-        {upstream?.manage_url && <a className="aic-btn" data-size="sm" data-testid="provider-manage" href={upstream.manage_url} target="_blank" rel="noopener noreferrer" onClick={openInAppShell}>
-          <ExternalLink size={14} strokeWidth={1.5} />
-          {t('aiCenter.sn.manage', 'Manage')}
-        </a>}
+        {upstream && (!managedSn || hasSnAccount) && (['recharge', 'manage'] as const).map(target => {
+          const href = upstream[`${target}_url`]
+          if (!href) return null
+          const label = target === 'recharge' ? t('aiCenter.sn.topUp') : t('aiCenter.sn.manage')
+          const content = <><ExternalLink size={14} strokeWidth={1.5} />{label}</>
+          const props = { className: 'aic-btn', 'data-size': 'sm', 'data-testid': target === 'recharge' ? 'provider-top-up' : 'provider-manage' }
+          return managedSn
+            ? <button key={target} type="button" {...props} onClick={() => void openSnAccount(target)}>{content}</button>
+            : <a key={target} {...props} href={href} target="_blank" rel="noopener noreferrer" onClick={openInAppShell}>{content}</a>
+        })}
         {localModels && onOpenLocalModels && <button type="button" className="aic-link" onClick={onOpenLocalModels} data-testid="provider-open-local-models">
           {t('aiCenter.providers.openLocalModels')}
         </button>}

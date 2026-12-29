@@ -9127,5 +9127,22 @@
   "aiCenter.wizard.groupSn": "Aus Ihrem SN-Konto",
   "aiCenter.wizard.snRouterDesc": "Die KI, die zu Ihrem SN-Konto gehört. Es ist nichts auszufüllen: Diese Zone meldet sich als sie selbst an.",
   "aiCenter.wizard.snRouterAdd": "SN Router hinzufügen",
-  "aiCenter.wizard.snRouterAddFailed": "SN Router konnte nicht hinzugefügt werden: {{reason}}"
+  "aiCenter.wizard.snRouterAddFailed": "SN Router konnte nicht hinzugefügt werden: {{reason}}",
+  "apps.mySnAccount": "Mein SN-Konto",
+  "appSummary.mySnAccount": "KI-Guthaben prüfen, aufladen und das SN-Konto verwalten.",
+  "snAccount.balance": "KI-Guthaben",
+  "snAccount.manage": "Konto verwalten",
+  "snAccount.status": "KI-Dienst",
+  "snAccount.relay": "Relay-Server",
+  "snAccount.refresh": "Kontodaten aktualisieren",
+  "snAccount.state.ready": "Bereit",
+  "snAccount.state.pending": "Wird eingerichtet",
+  "snAccount.state.switching": "Serverwechsel läuft",
+  "snAccount.state.blocked": "Pausiert",
+  "snAccount.state.ineligible": "KI ist für dieses Konto nicht verfügbar",
+  "snAccount.notReady": "Das Guthaben erscheint, sobald der KI-Dienst bereit ist.",
+  "snAccount.noBalance": "Das Guthaben konnte nicht vom SN abgerufen werden. Versuche es später erneut.",
+  "snAccount.loadFailed": "Das SN-Konto konnte nicht geladen werden. Prüfe die Verbindung zur Zone und versuche es erneut.",
+  "snAccount.popupBlocked": "Erlaube Pop-ups für diese Zone und versuche es erneut.",
+  "snAccount.openFailed": "Die SN-Website konnte nicht geöffnet werden. Versuche es erneut."
 }

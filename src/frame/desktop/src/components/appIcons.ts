@@ -25,6 +25,7 @@ import {
   Store,
   Terminal,
   Users,
+  Wallet,
   Workflow as WorkflowIcon,
   Wrench,
 } from 'lucide-react'
@@ -52,6 +53,7 @@ export const appIcons = {
   'agent-setup': UserRoundPlus,
   'agent-guide': Sparkles,
   'my-network': Network,
+  'my-sn-account': Wallet,
   'my-content': Share2,
   'agent-browser': Globe,
   clock: Clock3,

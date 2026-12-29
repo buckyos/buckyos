@@ -443,7 +443,7 @@ async function routeRealDesktop(page: Page) {
     body: 'export const DESKTOP_USE_MOCK = false; export const isMockRuntime = () => false; export const waitForMockLatency = async () => {};',
   }))
 
-  const rpc = { available: true, calls: 0, apps: ['reader', 'editor'], pending: undefined as Promise<void> | undefined }
+  const rpc = { available: true, calls: 0, access: {} as { is_zone_owner?: boolean; has_sn?: boolean }, apps: ['reader', 'editor'], pending: undefined as Promise<void> | undefined }
   await page.exposeFunction('listDesktopApps', async (user: string) => {
     rpc.calls++
     await rpc.pending
@@ -451,7 +451,7 @@ async function routeRealDesktop(page: Page) {
     const apps = rpc.apps.map(name => ({
       name, app_id: name, app_instance_id: name + '@alice', owner_user_id: 'alice', web_hosts: [name], runtime_type: 'service',
     }))
-    return { user_id: user, total: apps.length, apps }
+    return { user_id: user, total: apps.length, apps, ...rpc.access }
   })
   await page.route('**/src/main.tsx*', async route => {
     const response = await route.fetch()
@@ -460,6 +460,7 @@ async function routeRealDesktop(page: Page) {
       Object.assign(buckyos, {
         initBuckyOS: async () => {},
         getZoneHostName: () => window.fixtureZone ?? 'localhost',
+        getZoneServiceURL: () => '/kapi/control-panel',
         getAppId: () => 'control-panel',
         getTaskManagerClient: () => ({ listTaskSchemas: async () => [] }),
         getCurrentIdentity: async () => {
@@ -472,6 +473,8 @@ async function routeRealDesktop(page: Page) {
         getAccountInfo: async () => account,
         getServiceRpcClient: () => ({ getSessionToken: () => account.session_token, call: async (method, params) => {
           if (method === 'apps.list') return window.listDesktopApps(account.user_id)
+          if (method.startsWith('sn.account.')) return window.snAccountCall(method, params)
+          if (method === 'system.metrics') return {cpu: {usagePercent: 1}, memory: {usagePercent: 1}, disk: {usagePercent: 1}, network: {}}
           if (method === 'auth.prepare_app_launch') {
             const callback = new URL('/sso_callback', params.redirect_url)
             callback.searchParams.set('redirect_url', params.redirect_url)
@@ -526,6 +529,133 @@ test('real desktop ignores mock scenarios and retries a failed app list', async 
   }
   expect(mockRequests).toEqual([])
 })
+
+test('real desktop opens My SN Account on demand, refreshes on return and hides it on access loss', async ({ page, context }, testInfo) => {
+  const { rpc } = await routeRealDesktop(page)
+  rpc.access = { is_zone_owner: true, has_sn: true }
+  const account = {
+    account_name: 'alice', sn: 'sn.example', relay: 'relay.example',
+    balance: { unit: 'cent', balance: '-9007199254740993' },
+    upstream: { state: 'switching', base_url: 'https://ai.example/kapi/aicc' },
+    can_recharge: true, can_manage: true,
+  }
+  const calls: string[] = []
+  const logs: string[] = []
+  page.on('console', message => logs.push(message.text()))
+  const url = 'https://sn.example/api/user/sso_callback?nonce=12943701'
+  let allowNavigation!: () => void
+  const ready = new Promise<void>(resolve => { allowNavigation = resolve })
+  await page.exposeFunction('snAccountCall', async (method: string, params: { target: string }) => {
+    if (method === 'sn.account.status') return account
+    calls.push(params.target)
+    await ready
+    return { url }
+  })
+  await context.route('https://sn.example/**', route => route.fulfill({ contentType: 'text/html', body: '<title>SN</title>' }))
+  await page.goto('/')
+  await openFromAllApps(page, 'my-sn-account')
+  const panel = page.getByTestId('my-sn-account')
+  await expect(panel).toContainText('alice')
+  for (const text of ['sn.example', 'relay.example', 'ai.example', '正在切换服务器']) await expect(panel).toContainText(text)
+  await expect(panel.getByTestId('sn-account-balance')).toHaveText('-US$90,071,992,547,409.93')
+  expect(calls).toEqual([])
+  await panel.screenshot({ path: testInfo.outputPath('desktop.png') })
+  const [tab] = await Promise.all([page.waitForEvent('popup'), panel.getByRole('button', { name: '充值' }).click()])
+  await expect(tab).toHaveURL('about:blank')
+  expect(await tab.evaluate(() => window.opener)).toBeNull()
+  allowNavigation()
+  await expect(tab).toHaveURL(url)
+  expect(calls).toEqual(['recharge'])
+  account.balance = { unit: 'credit', balance: '12.123456' }
+  await tab.close()
+  await page.bringToFront()
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(panel.getByTestId('sn-account-balance')).toHaveText('12.123456 积分')
+  const opened: string[] = []
+  await page.exposeFunction('openExternally', (value: string) => { opened.push(value) })
+  await page.evaluate(() => { Object.assign(window, { BuckyApi: { openExternalUrl: Reflect.get(window, 'openExternally') } }) })
+  await panel.getByRole('button', { name: '管理账号' }).click()
+  await expect.poll(() => opened).toEqual([url])
+  expect(context.pages()).toHaveLength(1)
+  expect(calls).toEqual(['recharge', 'manage'])
+  await page.evaluate(() => {
+    Reflect.deleteProperty(window, 'BuckyApi')
+    window.open = () => null
+  })
+  await panel.getByRole('button', { name: '充值' }).click()
+  await expect(page.getByTestId('shell-failure-dialog')).toContainText('允许此 Zone 打开弹窗')
+  await page.getByTestId('shell-failure-dialog').getByRole('button').click()
+  expect(calls).toEqual(['recharge', 'manage'])
+  expect(logs.join('')).not.toContain('12943701')
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.body.innerHTML]))).not.toContain('12943701')
+  rpc.access.has_sn = false
+  const before = rpc.calls
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(() => rpc.calls).toBeGreaterThan(before)
+  await expect(panel).toHaveCount(0)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(page.getByTestId('desktop-taskbar')).toBeAttached()
+  await expect(panel).toHaveCount(0)
+})
+
+test('real desktop on a phone keeps the account and relay when the SN is down and hides unsupported billing', async ({ page }, testInfo) => {
+  const { rpc } = await routeRealDesktop(page)
+  rpc.access = { is_zone_owner: true, has_sn: true }
+  await page.setViewportSize({ width: 320, height: 568 })
+  let unsupported = false
+  await page.exposeFunction('snAccountCall', () => ({
+    account_name: 'alice', sn: 'sn.example', relay: 'relay.example',
+    balance: null, balance_error: unsupported ? 'unsupported' : 'unavailable',
+    upstream: null, can_recharge: !unsupported, can_manage: !unsupported,
+  }))
+  await page.goto('/app/my-sn-account')
+  const panel = page.getByTestId('my-sn-account')
+  await expect(panel).toContainText('暂时无法从 SN 获取余额')
+  await expect(panel).toContainText('relay.example')
+  await expect(panel.getByRole('button', { name: '管理账号' })).toBeInViewport()
+  expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+  await panel.screenshot({ path: testInfo.outputPath('phone.png') })
+  unsupported = true
+  await panel.getByRole('button', { name: '刷新账号信息' }).click()
+  await expect(panel.getByRole('button', { name: '充值' })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: '管理账号' })).toHaveCount(0)
+  await expect(panel).not.toContainText('AI 余额')
+  await expect(panel).toContainText('relay.example')
+})
+
+test('real desktop denies the standalone SN page to a non-owner even when the Zone has an SN', async ({ page }) => {
+  const { rpc } = await routeRealDesktop(page)
+  rpc.access = { is_zone_owner: false, has_sn: true }
+  const calls: string[] = []
+  await page.exposeFunction('snAccountCall', (method: string) => { calls.push(method) })
+  await page.goto('/app/my-sn-account')
+  await expect(page.getByTestId('desktop-taskbar')).toBeAttached()
+  await page.getByTestId('desktop-taskbar-avatar').click()
+  await page.getByTestId('taskbar-all-apps').click()
+  await expect(page.getByTestId('all-apps-item-settings')).toBeVisible()
+  await expect(page.getByTestId('all-apps-item-my-sn-account')).toHaveCount(0)
+  await expect(page.getByTestId('all-apps-item-terminal')).toHaveCount(0)
+  expect(calls).toEqual([])
+})
+
+for (const reason of ['denied', 'offline']) {
+  test(`native SN Account requests close after the handshake when apps.list is ${reason}`, async ({ page }) => {
+    const { rpc } = await routeRealDesktop(page)
+    rpc.access = { is_zone_owner: false, has_sn: true }
+    rpc.available = reason !== 'offline'
+    const calls: string[] = []
+    await page.exposeFunction('snAccountCall', (method: string) => { calls.push(method) })
+    await asClientTab(page)
+    await page.goto('/app/my-sn-account')
+    const messages = () => page.evaluate(() => Reflect.get(window, '__posted').map((message: { type: string }) => message.type))
+    await expect.poll(messages).toContain('window.requestClose')
+    const types = await messages()
+    expect(types.filter((type: string) => type === 'window.requestClose')).toHaveLength(1)
+    expect(types.indexOf('frame.hello')).toBeLessThan(types.indexOf('window.requestClose'))
+    await expect(page.getByTestId('my-sn-account')).toHaveCount(0)
+    expect(calls).toEqual([])
+  })
+}
 
 async function realDesktopWithWindows(page: Page) {
   const { rpc, launches } = await routeRealDesktop(page)
@@ -1625,6 +1755,8 @@ test('phone client Home tab: the client draws the row, the page pads for its bar
   await page.getByTestId('desktop-app-agent-guide').click()
   await expect.poll(async () => (await posted()).filter((m) => m.type === 'app.open').map((m) => m.payload.app)).toEqual(['files', 'agent-setup'])
   await expect(page.getByTestId('agent-setup')).toHaveCount(0)
+  await page.getByTestId('desktop-app-my-sn-account').click()
+  await expect.poll(async () => (await posted()).filter((m) => m.type === 'app.open').map((m) => m.payload.app)).toEqual(['files', 'agent-setup', 'my-sn-account'])
 
   // The client's search filters the apps.
   await page.evaluate(() => (window as unknown as { __send: (type: string, payload: unknown) => void }).__send('header.event', { kind: 'search', value: 'sett' }))

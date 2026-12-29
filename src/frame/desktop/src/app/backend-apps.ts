@@ -16,6 +16,7 @@ export const DESKTOP_BUILTIN_APP_IDS = new Set([
   'terminal',
   'users-agents',
   'my-network',
+  'my-sn-account',
   'my-content',
   'agent-browser',
   'app-service',
@@ -133,9 +134,13 @@ export function createBackendAppDefinitionMapper(catalog: AppDefinition[], optio
   }
 }
 
-/** Built-in desktop items that depend on the account: the Jarvis guide is only for users who can create Agents. */
-export function withAccountBuiltins(apps: AppDefinition[], options: { agentGuide: boolean; zoneOwner?: boolean }): AppDefinition[] {
-  return apps.filter((app) => (app.id !== 'agent-guide' || options.agentGuide) && (app.id !== 'terminal' || options.zoneOwner))
+export function withAccountBuiltins(apps: AppDefinition[], options: { agentGuide: boolean; zoneOwner?: boolean; hasSn?: boolean }): AppDefinition[] {
+  return apps.filter((app) => {
+    if (app.id === 'agent-guide') return options.agentGuide
+    if (app.id === 'terminal') return options.zoneOwner
+    if (app.id === 'my-sn-account') return options.zoneOwner && options.hasSn
+    return true
+  })
 }
 
 export function buildAuthorizedAppDefinitions(

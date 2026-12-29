@@ -9127,5 +9127,22 @@
   "aiCenter.wizard.groupSn": "من حسابك في SN",
   "aiCenter.wizard.snRouterDesc": "الذكاء الاصطناعي المرفق بحسابك في SN. لا يوجد ما تملؤه: تسجّل هذه الـ Zone الدخول بهويتها.",
   "aiCenter.wizard.snRouterAdd": "إضافة SN Router",
-  "aiCenter.wizard.snRouterAddFailed": "تعذّرت إضافة SN Router: {{reason}}"
+  "aiCenter.wizard.snRouterAddFailed": "تعذّرت إضافة SN Router: {{reason}}",
+  "apps.mySnAccount": "حسابي في SN",
+  "appSummary.mySnAccount": "تحقق من رصيد الذكاء الاصطناعي واشحنه وأدر حسابك في SN.",
+  "snAccount.balance": "رصيد الذكاء الاصطناعي",
+  "snAccount.manage": "إدارة الحساب",
+  "snAccount.status": "خدمة الذكاء الاصطناعي",
+  "snAccount.relay": "خادم الترحيل",
+  "snAccount.refresh": "تحديث بيانات الحساب",
+  "snAccount.state.ready": "جاهزة",
+  "snAccount.state.pending": "جارٍ الإعداد",
+  "snAccount.state.switching": "جارٍ تبديل الخادم",
+  "snAccount.state.blocked": "معلّقة",
+  "snAccount.state.ineligible": "الذكاء الاصطناعي غير متاح لهذا الحساب",
+  "snAccount.notReady": "سيظهر رصيدك عندما تصبح خدمة الذكاء الاصطناعي جاهزة.",
+  "snAccount.noBalance": "تعذر جلب الرصيد من SN. حاول مرة أخرى لاحقًا.",
+  "snAccount.loadFailed": "تعذر تحميل حساب SN. تحقق من الاتصال بـ Zone وحاول مرة أخرى.",
+  "snAccount.popupBlocked": "اسمح بالنوافذ المنبثقة لهذه الـ Zone وحاول مرة أخرى.",
+  "snAccount.openFailed": "تعذر فتح موقع SN. حاول مرة أخرى."
 }

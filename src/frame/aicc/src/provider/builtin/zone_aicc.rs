@@ -82,6 +82,10 @@ impl ZoneUpstreamIdentity {
         }
     }
 
+    pub(crate) fn is_zone_sn(base_url: &str) -> bool {
+        installed_upstream_identity().is_some_and(|identity| identity.is_own_sn(base_url))
+    }
+
     fn is_own_sn(&self, base_url: &str) -> bool {
         self.sn.is_some() && https_authority(base_url) == self.sn
     }

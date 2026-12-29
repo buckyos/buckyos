@@ -8,6 +8,7 @@ import { openAppRequest } from '../../../openApp'
 import { appPath, systemAppAddress } from '../../../standalone/address'
 import { fetchUserList } from '../../../../api/user_mgr'
 import { useDebouncedEffect } from '../../hooks/use-debounced-value'
+import { openSnAccount, useHasSnAccount } from '../../../my-sn-account/account'
 import { SummaryCard } from '../shared/SummaryCard'
 import { UsageTrendChart } from './UsageTrendChart'
 import { PagedListFooter } from '../shared/paged-list'
@@ -228,7 +229,6 @@ type KpiCard = {
   value: string
   subtitle?: string
   onClick?: () => void
-  href?: string
   tone?: 'default' | 'ok' | 'warning'
 }
 const PAGE_SIZE = 10
@@ -411,7 +411,7 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
       : `${currencyInteraction} · ${t('aiCenter.home.partialFinance', 'Partial financial total')}`
 
   // AI Center does not read the SN balance: the card only leads to the SN's top-up page.
-  const snTopUpUrl = providers.filter(isManagedSnProvider).map((provider) => provider.upstream?.recharge_url).find(Boolean)
+  const canTopUp = useHasSnAccount() && providers.some(provider => isManagedSnProvider(provider) && provider.upstream?.recharge_url)
   const balanceProviders = providers.filter((p) => p.account.balance_supported && p.account.balance_value != null)
   const usageOnlyProviders = providers.filter((p) => p.account.usage_supported && !p.account.balance_supported)
   const trend = totals?.trend ?? []
@@ -680,11 +680,11 @@ function ScopedUsageDashboard({ mode = 'home', onSetPolicy, policyUser, scope, o
               subtitle: t('aiCenter.home.statusSummary', '{{providers}} Provider instances · {{models}} models · {{degraded}} degraded', { providers: status.provider_count, models: status.model_count, degraded: status.health_counts.degraded }),
               tone: status.health_counts.degraded > 0 || status.health_counts.unavailable > 0 || status.quota_warnings > 0 ? 'warning' : 'ok',
             },
-            ...(snTopUpUrl ? [{
+            ...(canTopUp ? [{
               title: t('aiCenter.home.credit', 'SN Credit'),
               value: t('aiCenter.sn.topUp', 'Top up'),
               subtitle: t('aiCenter.home.snTopUpHint', 'Opens the top-up page of your SN account.'),
-              href: snTopUpUrl,
+              onClick: () => void openSnAccount('recharge'),
             }] : []),
             {
               title: t('aiCenter.home.periodCost', 'Est. cost · 30 days'),
@@ -1221,7 +1221,6 @@ function StatusAndKpiHeader({
           value={kpi.value}
           subtitle={kpi.subtitle}
           onClick={kpi.onClick}
-          href={kpi.href}
           tone={kpi.tone}
         />
       ))}

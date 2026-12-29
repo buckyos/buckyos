@@ -9127,5 +9127,22 @@
   "aiCenter.wizard.groupSn": "Depuis votre compte SN",
   "aiCenter.wizard.snRouterDesc": "L’IA fournie avec votre compte SN. Il n’y a rien à remplir : cette Zone se connecte en son propre nom.",
   "aiCenter.wizard.snRouterAdd": "Ajouter SN Router",
-  "aiCenter.wizard.snRouterAddFailed": "Impossible d’ajouter SN Router : {{reason}}"
+  "aiCenter.wizard.snRouterAddFailed": "Impossible d’ajouter SN Router : {{reason}}",
+  "apps.mySnAccount": "Mon compte SN",
+  "appSummary.mySnAccount": "Consultez votre solde IA, rechargez-le et gérez votre compte SN.",
+  "snAccount.balance": "Solde IA",
+  "snAccount.manage": "Gérer le compte",
+  "snAccount.status": "Service IA",
+  "snAccount.relay": "Serveur relais",
+  "snAccount.refresh": "Actualiser le compte",
+  "snAccount.state.ready": "Disponible",
+  "snAccount.state.pending": "Activation en cours",
+  "snAccount.state.switching": "Changement de serveur en cours",
+  "snAccount.state.blocked": "Suspendu",
+  "snAccount.state.ineligible": "IA indisponible pour ce compte",
+  "snAccount.notReady": "Le solde apparaîtra dès que le service IA sera prêt.",
+  "snAccount.noBalance": "Impossible de récupérer le solde auprès du SN. Réessayez plus tard.",
+  "snAccount.loadFailed": "Impossible de charger votre compte SN. Vérifiez la connexion à votre Zone et réessayez.",
+  "snAccount.popupBlocked": "Autorisez les fenêtres contextuelles pour cette Zone et réessayez.",
+  "snAccount.openFailed": "Impossible d’ouvrir le site du SN. Réessayez."
 }

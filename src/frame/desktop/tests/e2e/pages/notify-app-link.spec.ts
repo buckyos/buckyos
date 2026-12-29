@@ -33,10 +33,14 @@ async function seedLink(page: Page, link: string) {
   await page.goto(HUB_PAGE)
   await expect(anchor(page)).toBeVisible()
   await page.evaluate((given) => {
-    type Notify = { view: { source: { link?: string } } }
+    type Notify = { view: { source: { link?: string; app_id?: string; event_type?: string } } }
     const backend = (window as unknown as { __messageHubMockNotify: { record(id: string): [Record<string, Notify>, Notify]; save(state: Record<string, Notify>, id: string): void } }).__messageHubMockNotify
     const [state, notify] = backend.record('nt-app-backup')
     notify.view.source.link = given
+    if (given === '/app/my-sn-account') {
+      notify.view.source.app_id = 'system:aicc'
+      notify.view.source.event_type = 'ai.provider_balance'
+    }
     backend.save(state, 'nt-app-backup')
   }, link)
 }
@@ -99,6 +103,25 @@ for (const [name, link] of LINKS) {
     expect(new URL(page.url()).pathname).toBe('/messagehub')
   })
 }
+
+test('the SN balance notification opens My SN Account in the desktop', async ({ page, context }) => {
+  await seedLink(page, '/app/my-sn-account')
+  await page.goto(DESKTOP)
+  await expect(anchor(page)).toHaveAttribute('href', '/app/my-sn-account')
+  await anchor(page).click()
+  await expect(page.getByTestId('my-sn-account')).toBeVisible()
+  expect(context.pages()).toHaveLength(1)
+})
+
+test('the SN balance notice in the phone tray opens My SN Account directly', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await seedLink(page, '/app/my-sn-account')
+  await page.goto('/?scenario=normal')
+  await page.getByTestId('status-tray-notifications-button').click()
+  await page.locator('[data-testid="tray-notify-row"][data-notify-id="nt-app-backup"]').click()
+  await expect(page.getByTestId('my-sn-account')).toBeVisible()
+  await expect(page.locator('[data-window-id*="|messagehub|"]')).toHaveCount(0)
+})
 
 test('only an address on an installed App’s own origin is taken for a page of that App', async ({ page }) => {
   await page.goto(`/?scenario=normal&${FIXTURE}`)

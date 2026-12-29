@@ -168,9 +168,12 @@ test.describe('Desktop folder', () => {
     const entries = await folderEntries(page)
     expect(Object.keys(entries).sort()).toEqual([
       'AI Center.lnk', 'AI Workspace.lnk', 'Agent Browser.lnk', 'App Service.lnk', 'Clock.widget', 'Files.lnk',
-      'Getting Started.widget', 'HomeStation.lnk', 'MessageHub.lnk', 'My Agent.lnk', 'My Network.lnk', 'Settings.lnk', 'Users & Agents.lnk',
+      'Getting Started.widget', 'HomeStation.lnk', 'MessageHub.lnk', 'My Agent.lnk', 'My Network.lnk', 'My SN Account.lnk', 'Settings.lnk', 'Users & Agents.lnk',
     ])
     expect(JSON.parse(entries['MessageHub.lnk'].text!)).toEqual({ app: 'messagehub' })
+    const sn = await center(page, 'desktop-app-my-sn-account')
+    expect(sn.x).toBeCloseTo((await center(page, 'desktop-app-my-network')).x, 0)
+    expect(sn.y).toBeCloseTo((await center(page, 'desktop-app-users-agents')).y, 0)
 
     // The taskbar pins MessageHub, AI Workspace, HomeStation and AI Center.
     await page.getByTestId('desktop-taskbar-avatar').click()
@@ -193,7 +196,7 @@ test.describe('Desktop folder', () => {
     const names = Object.keys(await folderEntries(page))
     expect(names).toEqual(expect.arrayContaining([
       '时钟.widget', '使用说明.widget', '文件.lnk', 'MessageHub.lnk', 'Agent 浏览器.lnk', 'HomeStation.lnk',
-      'AI 中心.lnk', '我的网络.lnk', '设置.lnk', '应用服务.lnk', '用户与 Agent.lnk',
+      'AI 中心.lnk', '我的网络.lnk', '设置.lnk', '应用服务.lnk', '用户与 Agent.lnk', '我的 SN 账号.lnk',
     ]))
   })
 
@@ -301,6 +304,10 @@ test.describe('Desktop folder', () => {
     await expect(page.locator('.swiper-slide')).toHaveCount(1)
     await expectDefaultShortcuts(page, 'mobile')
     await expect(page.getByTestId('desktop-app-users-agents')).toBeInViewport({ ratio: 1 })
+    await expect(page.getByTestId('desktop-app-my-sn-account')).toBeInViewport({ ratio: 1 })
+    const sn = await center(page, 'desktop-app-my-sn-account')
+    expect(sn.y).toBeGreaterThan((await center(page, 'desktop-item-Clock.widget')).y)
+    expect(sn.y).toBeLessThan((await center(page, 'desktop-app-homestation')).y)
     await expect(page.getByTestId('desktop-item-Clock.widget')).toBeInViewport()
     await expect(page.getByTestId('desktop-item-Getting Started.widget')).toBeInViewport()
     const text = page.locator('.cp-notepad span, .desktop-icon-label')
@@ -430,7 +437,7 @@ test.describe('Desktop folder', () => {
     await expect(page.getByTestId('desktop-app-homestation')).toBeInViewport()
     await expect(() => expectDefaultShortcuts(page, 'mobile')).toPass({ timeout: 5000 })
     const entries = Object.keys(await folderEntries(page))
-    expect(entries).toHaveLength(13)
+    expect(entries).toHaveLength(14)
     expect(entries).toEqual(expect.arrayContaining(['Clock.widget', 'Browser.lnk', 'Preferences.lnk']))
     await page.reload()
     await expectDefaultShortcuts(page, 'mobile')

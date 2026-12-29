@@ -1924,6 +1924,29 @@ async fn agent_question_is_one_answerable_chat_outside_the_center() {
 }
 
 #[tokio::test]
+async fn sn_account_notice_accepts_only_the_fixed_local_path_from_aicc() {
+    let env = env().await;
+    let ctx = || token("ood1", TokenPrincipalKind::System, AuthTarget::system(SystemServiceId::parse("aicc").unwrap()));
+    let mut req = NotifySendReq::notice("alice", "AI Token balance used up", "BuckyOS SN", "sn-balance");
+    req.category = Some(NotifyCategory::Todo);
+    req.level = Some(NotifyLevel::Timely);
+    req.source = Some(NotifySource {
+        event_type: Some("ai.provider_balance".into()),
+        link: Some(SN_ACCOUNT_APP_PATH.into()),
+        ..Default::default()
+    });
+    assert!(send(&env.center, req.clone(), system_ctx()).await.is_err());
+    for link in ["/app/settings", "/app/my-sn-account?nonce=123"] {
+        let mut invalid = req.clone();
+        invalid.source.as_mut().unwrap().link = Some(link.into());
+        assert!(send(&env.center, invalid, ctx()).await.is_err());
+    }
+    let sent = send(&env.center, req, ctx()).await.unwrap();
+    assert_eq!(sent.source.app_id.as_deref(), Some("system:aicc"));
+    assert_eq!(sent.source.link.as_deref(), Some("/app/my-sn-account"));
+}
+
+#[tokio::test]
 async fn failed_download_requires_the_terminal_task_and_replays_without_im() {
     let env = env().await;
     let c = &env.center;

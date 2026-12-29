@@ -866,6 +866,7 @@ impl ControlPanelServer {
                 "is_zone_owner": crate::terminal::owner_session(principal)
                     && principal.username == user_id
                     && client.get_zone_owner_user_id().await.ok().as_deref() == Some(user_id.as_str()),
+                "has_sn": crate::sn_account::zone_sn().is_some(),
                 "total": apps.len(),
                 "apps": apps,
             })),

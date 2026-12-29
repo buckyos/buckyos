@@ -24,6 +24,7 @@ use std::future::Future;
 use std::time::Duration;
 
 pub const NOTIFY_INTENT: &str = "buckyos.notify";
+pub const SN_ACCOUNT_APP_PATH: &str = "/app/my-sn-account";
 /// Written into an Agent's own INBOX when a notification of that Agent was
 /// also delivered into one of its conversations.
 pub const NOTIFY_DELIVERED_INTENT: &str = "buckyos.notify.delivered";

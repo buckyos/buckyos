@@ -708,7 +708,7 @@ impl MessageCenter {
             (Some("system:msg-center"), "friend.request", NotifyLevel::Timely) =>
                 notify_route(link, "/messagehub", &["entityId", "sessionId", "messageId"]),
             (Some("system:aicc"), "ai.provider_balance", NotifyLevel::Timely) =>
-                link.is_empty() || link.starts_with("https://") || link.starts_with("http://"),
+                link == SN_ACCOUNT_APP_PATH || link.is_empty() || link.starts_with("https://") || link.starts_with("http://"),
             _ => false,
         };
         if !valid { return Err(denied("unsupported event, sender, target or level")); }

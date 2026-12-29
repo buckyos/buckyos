@@ -224,6 +224,10 @@ function minimizedWindow(w: WindowRecord, minimizedOrder: number | null): Window
   }
 }
 
+function accountBuiltins(agentGuide: boolean, access: { is_zone_owner?: boolean; has_sn?: boolean } = {}) {
+  return { agentGuide, zoneOwner: access.is_zone_owner === true, hasSn: access.has_sn === true }
+}
+
 async function desktopAccount() {
   const account = await fetchCurrentAccount().catch(() => null)
   return {
@@ -420,8 +424,7 @@ export class DesktopUIStore {
   })
   private defaultPayload: DesktopPayload | null = null
   private layoutUserId?: string
-  private agentGuideAllowed = false
-  private zoneOwner = false
+  private builtins = accountBuiltins(false)
   private agentGuidePresentation: AgentGuidePresentation = {}
 
   /** The Desktop folder's entries (models/desktopFolder.ts); the layout shows the ones this account can open. */
@@ -750,7 +753,7 @@ export class DesktopUIStore {
         const { fetchDesktopPayload } = await loadDesktopMock()
         const payload = await fetchDesktopPayload({ formFactor, scenario })
         if (this.isStaleInit(seq)) return
-        const catalog = withAccountBuiltins(payload.apps, { agentGuide: this.agentGuideAllowed, zoneOwner: this.zoneOwner })
+        const catalog = withAccountBuiltins(payload.apps, this.builtins)
         this.defaultPayload = { ...payload, apps: catalog }
         this.publishApps(catalog)
       } else {
@@ -778,7 +781,7 @@ export class DesktopUIStore {
 
     try {
       const { fetchDesktopPayload } = await loadDesktopMock()
-      const [rawPayload, account, folder, { mockZoneOwner }] = await Promise.all([
+      const [rawPayload, account, folder, { mockAppAccess }] = await Promise.all([
         fetchDesktopPayload({ formFactor, scenario }),
         desktopAccount(),
         scenario === 'normal' ? this.listFolder() : Promise.resolve(null),
@@ -786,11 +789,10 @@ export class DesktopUIStore {
       ])
       if (this.isStaleInit(seq)) return
       this.layoutUserId = account.userId
-      this.zoneOwner = account.userId === mockZoneOwner()
-      this.agentGuideAllowed = account.agentGuideAllowed
+      this.builtins = accountBuiltins(account.agentGuideAllowed, mockAppAccess())
       await this.openSession(true)
       if (this.isStaleInit(seq)) return
-      const payload = { ...rawPayload, apps: withAccountBuiltins(rawPayload.apps, { agentGuide: this.agentGuideAllowed, zoneOwner: this.zoneOwner }) }
+      const payload = { ...rawPayload, apps: withAccountBuiltins(rawPayload.apps, this.builtins) }
       this.defaultPayload = payload
       const apps = this.resolveApps(payload.apps, formFactor)
       this.acceptFolder(this.keptFolderFor(folder))
@@ -859,14 +861,13 @@ export class DesktopUIStore {
       }
 
       this.layoutUserId = identity.user_id
-      this.zoneOwner = appsResult.data.is_zone_owner === true
-      this.agentGuideAllowed = userTypeCanCreateAgents(identity.user_type)
+      this.builtins = accountBuiltins(userTypeCanCreateAgents(identity.user_type), appsResult.data)
       await this.openSession(true)
       if (this.isStaleInit(seq)) return
       stage = 'desktop.init'
       const authorizedDefinitions = withAccountBuiltins(
         buildAuthorizedAppDefinitions(payload.apps, appsResult.data.apps, this.backendAppMapperOptions()),
-        { agentGuide: this.agentGuideAllowed, zoneOwner: this.zoneOwner },
+        this.builtins,
       )
       this.defaultPayload = payload
       const apps = this.resolveApps(authorizedDefinitions, formFactor)
@@ -904,10 +905,12 @@ export class DesktopUIStore {
     this.initSeq += 1
     const id = appWindowId(currentZoneHost(), page.appId)
     const payload = buildDesktopPayload(formFactor)
-    const definitions = isMockRuntime() ? payload.apps : buildAuthorizedAppDefinitions(payload.apps, [])
+    this.builtins = accountBuiltins(true)
+    const catalog = isMockRuntime() ? payload.apps : buildAuthorizedAppDefinitions(payload.apps, [])
+    const definitions = withAccountBuiltins(catalog, this.builtins)
     this.defaultPayload = payload
     const apps = this.resolveApps(definitions, formFactor)
-    const app = findDesktopAppById(apps, page.appId)
+    const app = catalog.find(item => item.id === page.appId)
     const identity = getBootIdentity()
     this.layoutUserId = identity.kind === 'account' ? identity.user_id : undefined
     this.accountZone = currentZoneHost()
@@ -930,20 +933,23 @@ export class DesktopUIStore {
         windows: app ? [{ ...createWindowRecord(app, { id, windowPath: '' }, 0), lastActive: nextWindowActivity(), launch: page.launch }] : [],
       },
     })
-    if (!isMockRuntime()) {
-      void desktopAccount().then((account) => {
-        this.agentGuideAllowed = account.agentGuideAllowed
+    const seq = this.initSeq
+    void desktopAccount().then(async (account) => {
+      if (this.isStaleInit(seq)) return
+      if (!isMockRuntime()) {
+        this.builtins.agentGuide = account.agentGuideAllowed
         return this.refreshApps()
-      }).catch((error: unknown) => console.warn('standalone: installed apps are unavailable', error))
-    } else {
-      // The mock's installed Apps (`?contentApps=`) are no part of the catalog: listed as the desktop lists them.
-      const seq = this.initSeq
-      void loadDesktopMock().then(async ({ contentFixtureEnabled, fetchDesktopPayload }) => {
-        if (!contentFixtureEnabled()) return
-        const { apps } = await fetchDesktopPayload({ formFactor, scenario: 'normal' })
-        if (!this.isStaleInit(seq)) this.publishApps(apps)
-      })
-    }
+      }
+      const [{ contentFixtureEnabled, fetchDesktopPayload }, { mockAppAccess }] = await Promise.all([
+        loadDesktopMock(), import('../api/control_panel_mock'),
+      ])
+      const { apps } = contentFixtureEnabled() ? await fetchDesktopPayload({ formFactor, scenario: 'normal' }) : payload
+      if (this.isStaleInit(seq)) return
+      this.builtins = accountBuiltins(account.agentGuideAllowed, mockAppAccess())
+      this.publishApps(withAccountBuiltins(apps, this.builtins))
+    }).catch(() => console.warn('standalone: installed apps are unavailable')).finally(() => {
+      if (!this.isStaleInit(seq) && page.appId === 'my-sn-account' && !findDesktopAppById(this.snapshot.apps, page.appId)) page.close()
+    })
     return id
   }
 
@@ -1564,10 +1570,10 @@ export class DesktopUIStore {
     }
     try {
       if (!result.data?.user_id || !Array.isArray(result.data.apps)) throw result.error ?? new Error('apps.list unavailable')
-      if (active) this.zoneOwner = result.data.is_zone_owner === true
+      this.builtins = accountBuiltins(this.builtins.agentGuide, result.data)
       const definitions = withAccountBuiltins(
         buildAuthorizedAppDefinitions(this.defaultPayload?.apps ?? [], result.data.apps, this.backendAppMapperOptions()),
-        { agentGuide: this.agentGuideAllowed, zoneOwner: this.zoneOwner },
+        this.builtins,
       )
       this.publishApps(definitions, active)
     } catch (cause) {

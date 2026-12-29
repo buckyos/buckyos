@@ -676,11 +676,11 @@ struct SystemSnLoginClient {
 impl SnLoginClient for SystemSnLoginClient {
     async fn login(&self, context: &DynamicLoginContext) -> Result<SnLoginSession, SnLoginError> {
         let device_token =
-            generate_sn_user_device_token(&context.user_name).map_err(|error| SnLoginError {
+            generate_sn_user_device_token(&context.user_name, "aicc").map_err(|error| SnLoginError {
                 retryable: error.is_retryable(),
             })?;
         let session =
-            login_sn_user_by_device_token(&self.client, &context.login_endpoint, &device_token)
+            login_sn_user_by_device_token(&self.client, &context.login_endpoint, &device_token, None)
                 .await
                 .map_err(|error| SnLoginError {
                     retryable: error.is_retryable(),
