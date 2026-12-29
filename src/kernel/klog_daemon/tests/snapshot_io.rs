@@ -170,3 +170,70 @@ async fn snapshot_io_reclaims_restart_scratch_and_catches_up_a_purged_follower()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn snapshot_http_extractor_accepts_large_chunks_and_preserves_body_limit()
+-> Result<(), String> {
+    require_localhost()?;
+    let port = choose_unique_ports(1)?[0];
+    let cluster = format!("snapshot_http_{port}");
+    let mut node = spawn_node(1, port, &cluster, true, &[], "voter").await?;
+    wait_consistent_leader_on_ports(&[port], Duration::from_secs(20)).await?;
+    let signer = security::signer(&cluster, 1, 1002);
+    let url = format!("http://127.0.0.1:{port}/klog/install-snapshot");
+    let http = reqwest::Client::new();
+    let request = |size| {
+        klog::network::RaftRequest::InstallSnapshot(openraft::raft::InstallSnapshotRequest {
+            vote: openraft::Vote::new(0, 2),
+            meta: openraft::SnapshotMeta {
+                last_log_id: None,
+                last_membership: Default::default(),
+                snapshot_id: "body-limit-regression".into(),
+            },
+            offset: 0,
+            data: vec![255; size],
+            done: false,
+        })
+    };
+    let overhead = request(0).serialize().map_err(string)?.len();
+    let limit = 8 * 1024 * 1024;
+    for body_size in [3 * 1024 * 1024 + overhead, limit] {
+        let body = request(body_size - overhead).serialize().map_err(string)?;
+        assert_eq!(body.len(), body_size);
+        let response = klog::auth::send_request(
+            http.post(&url)
+                .header("Content-Type", "application/octet-stream")
+                .body(body),
+            Some(&signer),
+            Some(1),
+        )
+        .await
+        .map_err(|e| format!("body_size={body_size}: {e:?}"))?;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let decoded =
+            klog::network::RaftResponse::deserialize(&response.bytes().await.map_err(string)?)
+                .map_err(string)?;
+        let klog::network::RaftResponse::InstallSnapshot(reply) = decoded else {
+            return Err("large snapshot chunk did not reach Raft".into());
+        };
+        assert!(reply.vote > openraft::Vote::new(0, 2));
+    }
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .map_err(string)?;
+    stream.write_all(format!("POST /klog/install-snapshot HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", limit + 1).as_bytes()).await.map_err(string)?;
+    let mut response = [0_u8; 256];
+    let size = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut response))
+        .await
+        .map_err(string)?
+        .map_err(string)?;
+    assert!(
+        std::str::from_utf8(&response[..size])
+            .map_err(string)?
+            .starts_with("HTTP/1.1 413")
+    );
+    assert!(health(&node).await?.snapshot.is_none());
+    node.stop().await;
+    Ok(())
+}

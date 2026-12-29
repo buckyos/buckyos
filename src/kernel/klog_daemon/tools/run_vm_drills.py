@@ -10,7 +10,7 @@ from prepare_vm_drills import execute, inspect, validate_guest, validate_invento
 from run_validation import REPO, MODULE, execute as tracked_execute, write_json, load_catalog
 
 
-CLEANUP = '''import json,subprocess,sys
+CLEANUP = '''import json,subprocess,sys,time
 from pathlib import Path
 node=json.loads(sys.argv[1])
 remote=sys.argv[2]
@@ -21,6 +21,16 @@ if not owner.exists():
  print(json.dumps({"vmid":node["vmid"],"status":"already_released"}))
  raise SystemExit(0)
 assert owner.read_text().strip()==remote, "refusing to clean another run"
+resources=Path(remote)/"resources.json"
+if resources.exists():
+ phase=Path(remote)/"resource-phase.next"
+ phase.write_text("stop")
+ phase.replace(Path(remote)/"resource-phase")
+ deadline=time.monotonic()+5
+ while json.loads(resources.read_text())["status"]=="running" and time.monotonic()<deadline:
+  time.sleep(0.1)
+ if json.loads(resources.read_text())["status"]=="running":
+  raise RuntimeError("resource monitor did not stop; retain owner")
 storage=Path(remote)/"vm_storage_fault.py"
 if (Path(remote)/"storage-state.json").exists() and not storage.is_file():
  raise RuntimeError("storage state exists without its cleanup worker")
@@ -64,6 +74,8 @@ def run(inventory_path, output, scenario="cross-vm-recovery"):
         return 2
     env = dict(os.environ, KLOG_VM_INVENTORY=str(inventory_path.resolve()), KLOG_VM_RUN_ID=run_id)
     command = [sys.executable, str(MODULE / "tools/run_validation.py"), "--scenario", scenario, "--timeout", "900", "--build-timeout", "120", "--output", str(output / "validation")]
+    if scenario == "vm-large-state-20k":
+        command.append("--keep-passed")
     try:
         executed = tracked_execute(command, REPO, env, output / "runner.log", 1050)
         result["execution"] = executed

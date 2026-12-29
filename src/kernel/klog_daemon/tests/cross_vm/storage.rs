@@ -50,7 +50,7 @@ impl Lab {
         serde_json::from_str(&result).map_err(error)
     }
 
-    async fn health_report(&self, node: u16) -> Result<KLogHealthReport, String> {
+    pub(super) async fn health_report(&self, node: u16) -> Result<KLogHealthReport, String> {
         reqwest::Client::new()
             .get(format!(
                 "http://127.0.0.1:{}{HEALTH_PATH}",
@@ -87,7 +87,7 @@ impl Lab {
         Ok(())
     }
 
-    async fn storage_partition(&self, victim: u16, stop: bool) -> Result<(), String> {
+    pub(super) async fn storage_partition(&self, victim: u16, stop: bool) -> Result<(), String> {
         for node in 1..=3 {
             for peer in 1..=3 {
                 if node != peer && (node == victim || peer == victim) {
@@ -329,6 +329,7 @@ macro_rules! storage_test {
                     area: $area,
                     leader: $leader,
                 }),
+                false,
             )
             .await
         }

@@ -1,0 +1,51 @@
+# 跨 VM 大状态快照追赶
+
+## 当前范围
+
+`vm-large-state-20k` 是显式选择的 manual/ignored 场景，复用三个专用 VM 的身份、认证隧道、归属锁、失败留证与清理入口。只验证独立 klog daemon，不涉及完整 BuckyOS/多 OOD 接入。现有 VM 共用 PVE/底层存储，不能代表独立物理故障域。
+
+```bash
+CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.py --inventory src/target/klog-lab/lab-104-106/inventory.json --scenario vm-large-state-20k
+```
+
+先准备与当前构建摘要一致的 daemon，并按[故障演练](fault-drills.md)安排专用客体更新维护窗口。调用方以普通用户运行；peer service 的启停通过既有 sudo，采样器与 daemon 使用普通用户。不安装依赖、不扩大 VM 配置、不清理历史现场。入口为这一场景保留成功的完整本地 state 目录，包含临时凭据，不能公开上传。
+
+## 资源准入与边界
+
+每台开始前要求至少 1 GiB MemAvailable、3 GiB 数据卷可用空间。准入记录拆分为 512 MiB live DB/WAL、512 MiB 快照临时预算、512 MiB 现场文件余量与 1.5 GiB 安全余量；它是当前 2 万档的保守实验准入，不是存储增长预测。
+
+快照配置为单份 128 MiB、共享临时额度 512 MiB，网络使用产品默认 3 MiB 原始分块（二进制帧受 8 MiB body 限制）。Raft 每 5000 条已应用日志触发快照、保留 1 条已在快照内的日志、purge batch 1；心跳 250 ms、选主 1000–2000 ms、安装超时 30 秒。它们是本场景固定配置，不代表产品默认配置。业务请求/查询预算和默认认证容量保持不变。
+
+`vm_resource_probe.py` 在 guest 上每 100 ms 读取实际 daemon PID 的 VmRSS/VmHWM、系统 MemAvailable、整个数据卷余量和本轮数据目录。记录 PID start ticks/boot ID，PID 重用、缺失采样字段、未知 phase 或读取错误均失败。RSS 超过 1.5 GiB、MemAvailable 低于 256 MiB、卷余量低于 1 GiB 时失败；控制端检查采样进程是否提前退出，停止负载并进入清理。采样器最多运行 900 秒，归属变化时退出；这是实验停止条件，非内核内存/磁盘硬配额。
+
+采样分别记录目录逻辑字节、按 inode 去重的实际分配块、Raft 日志库（含 WAL）、活动 generation、非活动 generation、`.snapshot-work`、快照目录和接收/发布暂存文件，并记录同一采样时刻非活动 generation、work、staging 的逻辑字节合计。非活动 generation 可能是候选或待删旧库，不能单凭这个分类声称全部都是候选。并发 rename/删除和短于采样周期的瞬时峰值可能被遗漏，采样峰值是下界；VmHWM 是进程生命周期峰值，不是某 phase 的独立峰值。
+
+另通过认证 capacity 入口记录当前预留及进程最高预留。预留峰值必须大于零且不超过配置；已发布快照仍计费，所以结束时不要求总预留为零。恢复后要求暂存项及非活动 generation 的实际逻辑字节收敛为零。物理目录计量与预留额度分别报告，不能互相代替。
+
+## 工作负载和判定
+
+1. 初始写 128 条日志、1000 个 meta 键，在所有副本完成逐页核对。日志消息恰为 1024 字节，由固定种子生成非重复可打印内容；JSON 传输和字段开销不包含在 1 KiB 内。meta 初始值也是 1 KiB。
+2. 切断选定 Follower 的四条入向/出向 peer 隧道，保留管理通路和进程。健康多数派继续写满 20000 条日志，并执行第一组 32 个键的 CAS 历史。必须看到 Leader 的 snapshot index 不落后造数完成后的实际 Raft applied 超过一个 5000 条间隔、purge 已超过 Follower 原 applied，且 Follower applied 未移动。
+3. 写 128 条恢复前对照日志；与恢复并发阶段均为 4 个客户端，每次调用结束后等待 20 ms。批量造数每次等待 10 ms；发送率受 RPC 时长影响，不是固定吞吐。使用现有固定桶延迟直方图，统计成功和失败；原始请求/结果另外落盘，规模及重试次数有上限。
+4. 恢复隧道，同时持续业务日志写入与第二组 32 个键的 CAS 竞争。日志至少持续 3 秒且覆盖追赶观察窗口；追加最多 3968 条、追赶最多 120 秒、单请求最多 128 次且总重试窗口 30 秒。可重试错误只放行 Timeout/Unavailable/NotLeader/LeaderUnavailable/Overloaded，用原 request ID/内容重试；其他错误或预算耗尽直接失败。meta 只对可重试的 LeaderUnavailable/NotLeader/Overloaded 保持原 expected_revision/内容重试，最多 128 次、间隔 250 ms、总重试窗口 30 秒；逐次结果保留。Timeout/Unavailable 等结果不明直接失败；不把重试后的 VersionConflict 合成为成功，丢失确认时保守留证失败。
+5. Follower 必须安装新的大快照（snapshot index 满足同一实际水位下界，并验证 CURRENT_STATE generation 切换），并达到恢复前固定 applied 水位且 ready。恢复时间从开始恢复隧道计量，另记录全部隧道命令返回到观察到追平的时间；包含控制命令/轮询成本，不是内部 install 的纯 CPU/IO 时长。必须有业务写入和 CAS 请求的调用区间与该窗口相交。报告恢复前、整个并发阶段及与追赶窗口重叠部分的延迟，成功/失败分开。
+6. 通过恢复后的节点执行第三组 CAS 历史，等待全部副本到达最终固定水位。逐页核对每一条已确认日志的 ID、消息、时间戳、node_id、request_id、level、source 和 attrs；拒绝缺失、额外、重复或倒序项。meta 使用稳定 revision 游标分页，逐 key/value/revision 对照历史模型，并在副本间比较全部字段。旧游标必须返回 CursorStale；重试原首条日志必须返回原 ID；身份文件保持不变。
+
+每组 CAS 历史对 32 个独立键执行同 revision 的两个并发 put，必须恰有一个成功、一个不可重试的 VersionConflict；旧版本 delete 被拒绝，正确版本 delete 返回原值，按 expected=0 重建后拒绝旧版本 ABA 更新，每四个键最终保留一次删除。全局 revision 必须按成功变更逐次递增，失败不得消费版本。三组共 96 次竞争、288 次预期冲突，最终 976 个键、revision 1312；实际报告为准，任一不符合即失败。这是有明确期望的有限历史，不是通用线性一致性检查器。
+
+## 结果与清理
+
+`large-history.daemon.log` 保存调用意图及结果，包含原 payload 和区间；`capacity-history.daemon.log` 保存预算采样；每个节点保存 `resources.json`、`resource-samples.jsonl`；`large-state.json` 汇总固定水位、追赶时间、延迟、历史计数和预算。统一入口记录源代码/二进制摘要和执行判定。采样失败或缺少任一 phase 的数据不能通过。
+
+正常和失败收尾都先要求采样器停止，再停止 daemon/peer 服务，释放 run owner。采样器无法确认停止时保留 owner，外层 finally 再尝试；历史数据与日志保留。资源监控使用本轮目录，不接管其他进程或旧 run。
+
+2 万条只是第一档实测。10 万/50 万、更多独立重复轮次、meta 的任意并发历史、快照安装中断、长跑和独立物理故障域仍需另行准入与验证；本场景不自动晋级，不据一次 P99 或采样峰值制定生产 SLO。
+
+## 对应实现
+
+- `src/kernel/klog_daemon/tests/cross_vm.rs`
+- `src/kernel/klog_daemon/tests/cross_vm/large_state.rs`
+- `src/kernel/klog_daemon/tools/vm_resource_probe.py`
+- `src/kernel/klog_daemon/tools/tests/test_vm_resource_probe.py`
+- `src/kernel/klog_daemon/tools/run_vm_drills.py`
+- `src/kernel/klog_daemon/validation.toml`

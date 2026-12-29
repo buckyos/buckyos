@@ -4,7 +4,7 @@
 
 ## 场景清单与分层
 
-可执行清单是 `src/kernel/klog_daemon/validation.toml`，`--list` 显示场景 ID、层级和断言。统一入口从 Cargo 的 JSON 产物发现测试程序，再从 libtest 枚举实际用例；新增测试 target 而未登记清单会失败。新增到已登记 target 的用例默认自动纳入，详细用例名写入结果；带 `case` 的场景先按清单的 glob 限定用例，再与用户 `--case` 求交，空结果仍是未执行。跨 VM 的恢复与网络场景共享 target，但各自只运行明确指定的一例。
+可执行清单是 `src/kernel/klog_daemon/validation.toml`，`--list` 显示场景 ID、层级和断言。统一入口从 Cargo 的 JSON 产物发现测试程序，再从 libtest 枚举实际用例；新增测试 target 而未登记清单会失败。新增到已登记 target 的用例默认自动纳入，详细用例名写入结果；带 `case` 的场景先按清单的 glob 限定用例，再与用户 `--case` 求交，空结果仍是未执行。跨 VM 的恢复、网络、存储与大状态场景共享 target，各自只运行明确指定的一例；不依赖 VM 的历史判定回归单独归入 unit。
 
 | 层级 | 当前范围 | 结果能说明什么 |
 | --- | --- | --- |
@@ -13,10 +13,10 @@
 | `bench` | 三节点短跑、一次 kill-Leader 后继续写 | 流量确实执行、错误分类、存活副本局部观察和切主后新写恢复；不是性能基线或全历史正确性证明 |
 | `resource` | 显式选择的 2 万/10 万/50 万条状态库查询、快照与恢复基线 | Linux RSS/目录空间采样及逐项恢复比对；不包含 Raft/网络成本，见 [查询资源设计](query-resources.md) |
 | `storage` | 显式运行的 128 MiB ext4 写满与原身份恢复 | 真实 Follower ENOSPC、Fatal、多数派继续写及全部已确认内容恢复；见 [故障演练](fault-drills.md) |
-| `vm` | 三台专用 VM 的认证隧道、崩溃、重启、对称分区及 Raft 转发段 netem、隔离卷只读/EIO/多位置 ENOSPC | 全部确认日志恢复与原身份/幂等校验；不代表物理宿主或系统多 OOD 验收 |
+| `vm` | 三台专用 VM 的认证隧道、崩溃、重启、对称分区及 Raft 转发段 netem、隔离卷只读/EIO/多位置 ENOSPC、2 万条快照追赶 | 全部确认日志与 meta/CAS 历史恢复、原身份/幂等校验和资源/延迟实测；不代表物理宿主或系统多 OOD 验收 |
 | `planned` | 多 OOD、灾备导入 | 尚无完整可执行场景；显式选择时返回 `not_run`，不会通过 |
 
-下一阶段先建立可重放的历史校验与独立故障域演练，再设置容量长跑的吞吐、P99、积压和恢复时间门槛。真实 Follower 磁盘满已有专用隔离入口；跨 VM 已覆盖 WAL 只读启动拒绝、EIO 和多位置 ENOSPC，具体范围见故障演练；灾备验收需等一致备份校验与导入工具完成。当前清单不伪造这些能力。
+下一阶段先建立可重放的历史校验与独立故障域演练，再设置容量长跑的吞吐、P99、积压和恢复时间门槛。2 万条跨 VM 入口已建立有限的全内容与 CAS 历史判定，不能代替任意并发历史验证，见 [大状态基线](vm-large-state.md)。真实 Follower 磁盘满已有专用隔离入口；跨 VM 已覆盖 WAL 只读启动拒绝、EIO 和多位置 ENOSPC，具体范围见故障演练；灾备验收需等一致备份校验与导入工具完成。当前清单不伪造这些能力。
 
 ## 入口
 
@@ -30,7 +30,7 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation
 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --scenario unit-library --case '*request_id*'
 ```
 
-`--scenario` 可以重复，显式场景选择优先于 `--suite`。`--case` 是区分大小写的 glob；每个选中场景匹配到零条用例时，该场景计为未执行。`all` 包含常规已实现层级，不包含 `planned` 或标记 `manual=true` 的资源基线、磁盘故障、跨 VM 场景；`--suite resource` 显式执行资源基线。磁盘故障通过 `tools/run_storage_faults.py --run` 执行，直接选择 `storage-enospc` 而未提供隔离挂载证明返回未执行。跨 VM 使用 `tools/run_vm_drills.py --inventory ...`；默认恢复场景，增加 `--scenario cross-vm-network` 选择非对称/延迟/丢包与 watchdog 自动撤销场景，`vm-readonly-*`、`vm-eio-*`、`vm-enospc-*` 选择隔离存储矩阵，准备条件、权限及远端清理见 [故障演练](fault-drills.md)。报告同时列出未选择的场景。筛选后的通过只针对选择范围。
+`--scenario` 可以重复，显式场景选择优先于 `--suite`。`--case` 是区分大小写的 glob；每个选中场景匹配到零条用例时，该场景计为未执行。`all` 包含常规已实现层级，不包含 `planned` 或标记 `manual=true` 的资源基线、磁盘故障、跨 VM 场景；`--suite resource` 显式执行资源基线。磁盘故障通过 `tools/run_storage_faults.py --run` 执行，直接选择 `storage-enospc` 而未提供隔离挂载证明返回未执行。跨 VM 使用 `tools/run_vm_drills.py --inventory ...`；默认恢复场景，增加 `--scenario cross-vm-network` 选择非对称/延迟/丢包与 watchdog 自动撤销场景，`vm-readonly-*`、`vm-eio-*`、`vm-enospc-*` 选择隔离存储矩阵，`vm-large-state-20k` 选择大状态追赶，准备条件、权限及远端清理见 [故障演练](fault-drills.md)。报告同时列出未选择的场景。筛选后的通过只针对选择范围。
 
 本机 GCC 15 编译 RocksDB 8.10 需要在命令前设置 `CXXFLAGS='-include cstdint'`，可配合 `CARGO_BUILD_JOBS=6`。这是现有编译环境约束，不改变依赖。
 
@@ -70,7 +70,7 @@ loopback 不可用时使用 `KLOG_TEST_NOT_RUN:` 标记；原来静默返回成�
 
 默认产物写入 `src/target/klog-validation/<时间>-<随机值>/`；`--output` 可指定一个尚不存在的目录，不覆盖旧现场。入口设置目录私有权限，记录 commit、分支、脏文件列表和 klog 源文件摘要，不采集完整进程环境。
 
-每例包含命令、退出码/耗时、判定原因、stdout/stderr 和可用的 daemon 日志、配置、进程启动记录。通过时留下诊断副本并清理临时数据库与测试私钥；失败、未执行或 `--keep-passed` 时保留 `state/`。测试凭据仅用于临时集群，仍不可把失败目录不加处理地公开上传。
+每例包含命令、退出码/耗时、判定原因、stdout/stderr 和可用的 daemon 日志、配置、进程启动记录。通过时留下诊断副本并清理临时数据库与测试私钥；失败、未执行或 `--keep-passed` 时保留 `state/`。跨 VM 大状态外层入口自动设置 `--keep-passed`，保存完整资源与历史证据。测试凭据仅用于临时集群，仍不可把失败目录不加处理地公开上传。
 
 `KLOG_TEST_KEEP_DATA=1` 是夹具保留开关，统一入口自动设置；判定完成后由入口决定清理。直接 Cargo 调用也可设置该变量，但需自行指定/记录 `TMPDIR` 和清理现场。原始失败目录不会因后续重跑成功而删除。
 
@@ -85,4 +85,4 @@ loopback 不可用时使用 `KLOG_TEST_NOT_RUN:` 标记；原来静默返回成�
 - `src/kernel/klog/src/rpc/client.rs`
 - `src/kernel/klog/src/test/network.rs`
 
-流式快照回归纳入 unit-library 和 cluster-snapshot-io：安装失败并发 purge、取消安装和重启补 purge 的持久化屏障、归档边界、共享预算、取消 IO、发送句柄、同 ID 重试、完整 generation 原子发布及三个真实子进程中断边界；三节点用小预算验证 purge 后快照追赶和容量计量。resource 报告除原有恢复比对和资源样本外，必须具备 source/target 峰值预留、不超过配置上限且完成后释放为零；缺失或泄漏均失败。候选 generation 的采样独立于 `.snapshot-work`，二者不能混用比较。
+流式快照回归纳入 unit-library 和 cluster-snapshot-io：真实 HTTP 大分块/8 MiB body 边界、安装失败并发 purge、取消安装和重启补 purge 的持久化屏障、归档边界、共享预算、取消 IO、发送句柄、同 ID 重试、完整 generation 原子发布及三个真实子进程中断边界；三节点用小预算验证 purge 后快照追赶和容量计量。resource 报告除原有恢复比对和资源样本外，必须具备 source/target 峰值预留、不超过配置上限且完成后释放为零；缺失或泄漏均失败。候选 generation 的采样独立于 `.snapshot-work`，二者不能混用比较。

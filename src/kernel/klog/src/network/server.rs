@@ -12,7 +12,7 @@ use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::error_handling::HandleErrorLayer;
-use axum::extract::{ConnectInfo, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -342,7 +342,8 @@ impl KNetworkServer {
                 post(Self::handle_install_snapshot_request),
             )
             .route_layer(auth_layer(KLogAccess::Raft, SNAPSHOT_RPC_BODY_LIMIT_BYTES))
-            .route_layer(snapshot_rpc_middleware);
+            .route_layer(snapshot_rpc_middleware)
+            .layer(DefaultBodyLimit::max(SNAPSHOT_RPC_BODY_LIMIT_BYTES));
         let raft_app = Router::new()
             .merge(raft_control_routes)
             .merge(snapshot_routes)

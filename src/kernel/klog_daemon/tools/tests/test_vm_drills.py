@@ -92,6 +92,27 @@ class VmDrillTests(unittest.TestCase):
             self.assertTrue(owner.exists())
             self.assertTrue((run / state_file).exists())
 
+    def test_stalled_resource_monitor_prevents_owner_release(self):
+        node = self.inventory()["nodes"][0]
+        remote = "/var/lib/klog-lab/runs/run-" + "a" * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / "marker.json"
+            marker.write_text(json.dumps({"vmid": node["vmid"], "data_uuid": node["data_uuid"]}))
+            owner = root / "active-run/owner"
+            owner.parent.mkdir()
+            owner.write_text(remote)
+            run = root / "run"
+            run.mkdir()
+            (run / "resources.json").write_text(json.dumps({"status": "running"}))
+            paths = {"/etc/klog-lab.json": marker, "/var/lib/klog-lab/active-run/owner": owner, remote: run}
+            with patch("pathlib.Path", side_effect=lambda value: paths[value]), patch.object(sys, "argv", ["cleanup", json.dumps(node), remote]), patch("time.monotonic", side_effect=[0, 6]), patch.object(subprocess, "run") as execute:
+                with self.assertRaisesRegex(RuntimeError, "resource monitor did not stop"):
+                    exec(runner.CLEANUP, {})
+                execute.assert_not_called()
+            self.assertTrue(owner.exists())
+            self.assertEqual((run / "resource-phase").read_text(), "stop")
+
     def test_network_cleanup_failure_preserves_run_ownership(self):
         self.assert_cleanup_failure_preserves_owner("vm_network_fault.py", "netem-state.json", "clear")
 

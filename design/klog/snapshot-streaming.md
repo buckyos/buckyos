@@ -10,6 +10,12 @@ klog 尚未随正式系统分发。本次保留 Raft 网络/日志 envelope 4、
 
 Memory/Enumerate 是小状态测试后端；枚举先扫描原始大小，超过 16 MiB 拒绝，安装解码也有 16 MiB 限额。生产 daemon 继续使用 BackupEngine。原生恢复逐条校验日志/索引、meta 键、去重/过期索引、next_log_id 和内部 Raft 元数据，不再把整个状态放进一个 WriteBatch。单条恢复记录最多 16 MiB；底层 RocksDB 缓存、memtable 和原生恢复内存仍由引擎管理，不能将流缓冲大小解释为进程 RSS 上限。
 
+## 网络分块边界
+
+Raft InstallSnapshot 仍使用 envelope 4 的 bincode 二进制编码，默认原始分块保持 3 MiB。路由的 RequestBodyLimit、认证缓冲上限和 Axum Bytes 提取器显式使用同一 8 MiB HTTP body 限制。总快照由多个分块传输，与单份快照/共享临时预算分别约束。
+
+此前路由只配置了前两层，Bytes 提取器仍使用隐含的 2 MiB 默认值，导致真实大快照在 3 MiB 分块处返回 HTTP 413。修复只统一提取上限，不改变协议、默认分块或持久格式，也不放宽既有 8 MiB 接收预算。真实 daemon HTTP 回归覆盖 3 MiB 分块、恰好 8 MiB 编码后的 body 进入 Raft，以及声明 Content-Length 为 8 MiB + 1 字节时在读取 body 前拒绝；使用旧 vote 验证传输层而不安装伪造状态。
+
 ## 原子发布
 
 活动数据库位于 `state_store.rocks/generations/gen-<UUID>/`。`STATE_LOCK` 对整个根目录加排他锁；每个归档文件/reader 也保持该锁，避免源 store 释放后重新打开清掉仍被使用的归档。初次建库先同步新库与 generations 目录再发布指针。缺失指针但存在 generation、缺失活动库、未知布局或旧的根目录 RocksDB 均拒绝打开，不猜测最新目录、不重新建空库。

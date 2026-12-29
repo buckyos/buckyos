@@ -399,3 +399,23 @@ run_ignored = true
 manual = true
 loopback = true
 assertions = "专用客体私有挂载与有界镜像、真实 enospc_snapshot_install、Fatal/多数派行为、完整确认数据与原身份恢复、按归属卸载和释放 loop/dm"
+
+[[scenario]]
+id = "vm-large-state-20k"
+suite = "vm"
+kind = "rust"
+target = "cross_vm"
+case = "large_state::snapshot_catchup_20k_and_meta_history"
+manual = true
+run_ignored = true
+loopback = true
+assertions = "2 万条 1 KiB 日志、1000 meta、purge 后跨 VM 快照追赶、并行写延迟、完整历史/CAS、内存与临时空间预算及清理"
+
+[[scenario]]
+id = "unit-vm-large-state"
+suite = "unit"
+kind = "rust"
+target = "cross_vm"
+case = "large_state::tests::*"
+assertions = "大状态日志全字段与 meta/CAS 历史拒绝遗漏、重复、错误版本；选主重试不掩盖不确定结果"
+loopback = false
