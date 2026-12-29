@@ -88,6 +88,7 @@ impl Drop for TestNode {
         }
         let _ = std::fs::remove_file(&self.config_path);
         let _ = std::fs::remove_file(self.config_path.with_extension("pem"));
+        let _ = std::fs::remove_file(self.config_path.with_extension("daemon.log"));
         let _ = std::fs::remove_dir_all(&self.data_dir);
     }
 }
@@ -628,8 +629,12 @@ async fn spawn_node_with_optional_raft_timing(
 }
 
 pub async fn restart_node(node: &mut TestNode) -> Result<(), String> {
+    restart_node_with_log_level(node, "warn").await
+}
+
+pub async fn restart_node_with_log_level(node: &mut TestNode, level: &str) -> Result<(), String> {
     node.stop().await;
-    let mut child = spawn_daemon_child(&node.config_path).await?;
+    let mut child = spawn_daemon_child_with_log_level(&node.config_path, level).await?;
     register_admin_port(node.port, node.admin_port);
     if let Err(e) = wait_node_listeners_after_spawn(
         &mut child,
@@ -650,12 +655,19 @@ pub async fn restart_node(node: &mut TestNode) -> Result<(), String> {
 }
 
 async fn spawn_daemon_child(config_path: &PathBuf) -> Result<Child, String> {
+    spawn_daemon_child_with_log_level(config_path, "warn").await
+}
+
+async fn spawn_daemon_child_with_log_level(
+    config_path: &PathBuf,
+    level: &str,
+) -> Result<Child, String> {
     let (daemon_bin, candidates) = resolve_daemon_bin()?;
     let mut cmd = Command::new(&daemon_bin);
     cmd.kill_on_drop(true);
     cmd.env("KLOG_CONFIG_FILE", config_path)
-        .env("RUST_LOG", "warn");
-    if keep_test_data() {
+        .env("RUST_LOG", level);
+    if keep_test_data() || level != "warn" {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

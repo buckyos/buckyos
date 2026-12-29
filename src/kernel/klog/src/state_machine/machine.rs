@@ -114,11 +114,17 @@ impl KLogStateMachine {
             snapshot_id: SnapshotManager::generate_snapshot_id(state.last_applied_log_id.as_ref()),
         };
         let snapshot = KSnapshotData::new(meta.clone(), contents.data);
-        let path = self
-            .snapshot_manager
-            .save_snapshot_to_file(snapshot)
-            .await?;
+        let started = std::time::Instant::now();
+        let result = self.snapshot_manager.save_snapshot_to_file(snapshot).await;
+        info!(
+            "Snapshot build publish: id={}, elapsed_ms={}, success={}",
+            meta.snapshot_id,
+            started.elapsed().as_millis(),
+            result.is_ok()
+        );
+        let path = result?;
         let file = self.snapshot_manager.open_snapshot(&path).await?;
+        let started = std::time::Instant::now();
         if let Err(error) = self
             .snapshot_manager
             .clean_old_snapshots(&meta.snapshot_id)
@@ -126,6 +132,11 @@ impl KLogStateMachine {
         {
             error!("Snapshot cleanup failed: {error}");
         }
+        info!(
+            "Snapshot build cleanup: id={}, elapsed_ms={}",
+            meta.snapshot_id,
+            started.elapsed().as_millis()
+        );
         info!(
             "Built consistent state snapshot: id={}, last_log_id={:?}",
             meta.snapshot_id, meta.last_log_id

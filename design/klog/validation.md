@@ -90,3 +90,6 @@ loopback 不可用时使用 `KLOG_TEST_NOT_RUN:` 标记；原来静默返回成�
 unit-library 还覆盖 capacity 在安装锁被占用时的真实签名 HTTP 响应、安装取消后原子边界、慢采样超时/取消后不叠加后台任务与显式读取失败。HTTP 用例标记 loopback 前置条件；受限环境无法监听必须计为未执行。跨 VM 大状态报告分别记录容量状态不可用与传输失败，不通过延长 capacity HTTP 超时掩盖安装阻塞。
 
 大状态夹具的 stale/ABA 预期拒绝操作支持瞬态未知结果后的有界重试，但必须强一致确认值及全局 revision 不变，并最终收到明确的 VersionConflict。unit-vm-large-state 覆盖重试前后状态变化、意外成功、读写错误以及仅有未变读结果却没有冲突响应的拒绝判定。
+
+
+快照构建隔离回归纳入 unit-library：`prepared_snapshot_*` 用确定性暂停验证写入/维护继续推进、捕获边界恢复、取消后的额度与排空、安装串行、预算失败和 generation/根锁引用。cluster-snapshot-io 在真实本机三进程快照追赶中检查 checkpoint/capture/backup/archive/sync/materialize/publish/cleanup 计时日志。完整 50 万追赶与小时长跑仍需操作者执行；本机用例通过不替代跨 VM 验收。

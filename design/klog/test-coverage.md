@@ -12,6 +12,8 @@
 
 第一批的实际 RocksDB 存储组合、独立状态参考模型、业务响应丢失、CAS/强读小历史及手写 wire 交叉验证已补充，见 [实现范围与重放入口](model-history.md)。模型同时暴露并推动修复了候选 generation 的 compaction/fsync 竞态。下面盘点表保留原审查基线；初始数量不是本轮新增后的数量。并发 retention/分页、保留多数派的旧 Leader 定向隔离及 CI 门禁接入仍待后续完成。
 
+本轮追加真实 RocksDB 准备态快照与并发 append/CAS/GC/retention/membership 的组合、取消与安装串行、空间预算失败及 generation 引用生命周期，见 [构建边界与计时](snapshot-streaming.md)。这补充状态机级交叉证明；表中 retention＋Follower 网络追赶/重启及其他故障组合仍需单独验收。
+
 ## 已有覆盖及其边界
 
 | 能力 | 当前证据入口 | 尚需补充的交叉证明 |

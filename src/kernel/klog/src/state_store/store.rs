@@ -14,6 +14,11 @@ pub const KLOG_STATE_SCHEMA_VERSION: u64 = 4;
 pub const MAINTENANCE_BATCH_SIZE: usize = 128;
 pub(crate) const REQUEST_DEDUP_WINDOW_MS: u64 = 5 * 60 * 1000;
 
+#[cfg(test)]
+type SnapshotBuildGate = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+pub type KLogSnapshotBuild = Box<dyn FnOnce() -> KResult<KLogStateSnapshot> + Send>;
+
 pub struct KLogStateSnapshot {
     pub data: crate::snapshot_io::SnapshotPayload,
 }
@@ -124,6 +129,10 @@ pub trait KLogStateStore: Send + Sync {
         budget: &mut KLogQueryBudget,
     ) -> KResult<Vec<KLogMetaEntry>>;
     async fn build_snapshot(&self) -> KResult<KLogStateSnapshot>;
+    async fn prepare_snapshot(&self) -> KResult<KLogSnapshotBuild> {
+        let snapshot = self.build_snapshot().await?;
+        Ok(Box::new(move || Ok(snapshot)))
+    }
     async fn install_snapshot(
         &self,
         snapshot: KLogStateSnapshot,
@@ -148,6 +157,9 @@ pub struct KLogStateStoreManager {
     query_limits: KLogQueryLimits,
     next_log_id: Arc<AtomicU64>,
     mutation: Arc<Mutex<()>>,
+    snapshot_build: Arc<Mutex<()>>,
+    #[cfg(test)]
+    snapshot_build_gate: Arc<std::sync::Mutex<Option<SnapshotBuildGate>>>,
     readers: Arc<tokio::sync::Semaphore>,
 }
 
@@ -176,6 +188,9 @@ impl KLogStateStoreManager {
             query_limits: KLogQueryLimits::default(),
             next_log_id: Arc::new(AtomicU64::new(next)),
             mutation: Arc::new(Mutex::new(())),
+            snapshot_build: Arc::new(Mutex::new(())),
+            #[cfg(test)]
+            snapshot_build_gate: Default::default(),
             readers: Arc::new(tokio::sync::Semaphore::new(4)),
         })
     }
@@ -214,6 +229,7 @@ impl KLogStateStoreManager {
     }
 
     pub async fn wait_io_idle(&self) -> KResult<()> {
+        let _snapshot = self.snapshot_build.lock().await;
         let _mutation = self.mutation.lock().await;
         let _reads = self
             .readers
@@ -496,21 +512,58 @@ impl KLogStateStoreManager {
     }
 
     pub async fn build_snapshot(&self) -> KResult<KLogStateSnapshot> {
-        self.run_locked(move |this| async move { this.state_store.build_snapshot().await })
+        self.build_state_snapshot()
             .await
+            .map(|(_, snapshot)| snapshot)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_next_snapshot_build(
+        &self,
+        entered: Arc<tokio::sync::Notify>,
+        resume: Arc<tokio::sync::Notify>,
+    ) {
+        *self.snapshot_build_gate.lock().unwrap() = Some((entered, resume));
     }
 
     pub async fn build_state_snapshot(&self) -> KResult<(KLogStateMachineMeta, KLogStateSnapshot)> {
-        self.run_locked(move |this| async move {
-            let meta = this
-                .state_store
-                .load_state_machine_meta()
-                .await?
-                .unwrap_or_default();
-            let snapshot = this.state_store.build_snapshot().await?;
-            Ok((meta, snapshot))
+        let started = std::time::Instant::now();
+        let slot = self.snapshot_build.clone().lock_owned().await;
+        let slot_wait = started.elapsed();
+        let waiting = std::time::Instant::now();
+        let guard = self.mutation.clone().lock_owned().await;
+        let mutation_wait = waiting.elapsed();
+        let locked = std::time::Instant::now();
+        let runtime = tokio::runtime::Handle::current();
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            let dispatched = locked.elapsed();
+            let capture = runtime.block_on(async {
+                let meta = this.state_store.load_state_machine_meta().await?.unwrap_or_default();
+                let build = this.state_store.prepare_snapshot().await?;
+                Ok::<_, KLogError>((meta, build))
+            });
+            let mutation_hold = locked.elapsed();
+            drop(guard);
+            info!("Snapshot build capture: slot_wait_ms={}, mutation_wait_ms={}, dispatch_ms={}, mutation_hold_ms={}, success={}", slot_wait.as_millis(), mutation_wait.as_millis(), dispatched.as_millis(), mutation_hold.as_millis(), capture.is_ok());
+            let (meta, build) = capture?;
+            #[cfg(test)]
+            {
+                let gate = this.snapshot_build_gate.lock().unwrap().take();
+                if let Some((entered, resume)) = gate {
+                    entered.notify_one();
+                    runtime.block_on(tokio::time::timeout(std::time::Duration::from_secs(30), resume.notified()))
+                        .map_err(|e| KLogError::InvalidFormat(format!("Snapshot test gate timed out: {e}")))?;
+                }
+            }
+            let materialize = std::time::Instant::now();
+            let result = build();
+            info!("Snapshot build materialize: last_log_id={:?}, elapsed_ms={}, total_ms={}, success={}", meta.last_applied_log_id, materialize.elapsed().as_millis(), started.elapsed().as_millis(), result.is_ok());
+            Ok((meta, result?))
         })
         .await
+        .map_err(Self::task_error)?
     }
 
     pub async fn capacity_sample(&self, now_ms: u64) -> crate::capacity::KLogCapacitySample {

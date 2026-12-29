@@ -575,7 +575,17 @@ impl KLogStateStore for RocksDbStateStore {
             .await
     }
     async fn build_snapshot(&self) -> KResult<KLogStateSnapshot> {
-        self.current.read().await.build_snapshot().await
+        self.prepare_snapshot().await?()
+    }
+    async fn prepare_snapshot(&self) -> KResult<KLogSnapshotBuild> {
+        let current = self.current.read().await;
+        match self.mode {
+            RocksDbSnapshotMode::Enumerate => {
+                let snapshot = current.build_snapshot().await?;
+                Ok(Box::new(move || Ok(snapshot)))
+            }
+            mode => current.prepare_file_archive(mode == RocksDbSnapshotMode::BackupEngine),
+        }
     }
     async fn install_snapshot(
         &self,
@@ -856,6 +866,56 @@ mod tests {
         assert_eq!(resources.used(), 0);
         drop(RocksDbStateStore::open(&root).map_err(anyhow::Error::msg)?);
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prepared_snapshot_pins_retired_generation_and_root_until_consumed_or_dropped()
+    -> anyhow::Result<()> {
+        for mode in [
+            RocksDbSnapshotMode::Checkpoint,
+            RocksDbSnapshotMode::BackupEngine,
+        ] {
+            for consume in [false, true] {
+                let root = unique_test_path("prepared_snapshot_lifetime");
+                let store = RocksDbStateStore::open_with_mode(root.join("db"), mode)
+                    .map_err(anyhow::Error::msg)?;
+                seed(&store, 2).await?;
+                let resources = store.snapshot_resources();
+                let old_path = store.current.read().await.lifetime.as_ref().unwrap().path();
+                let prepared = store.prepare_snapshot().await?;
+                let replacement = RocksDbStateStore::open(root.join("replacement"))
+                    .map_err(anyhow::Error::msg)?;
+                seed(&replacement, 1).await?;
+                store
+                    .install_snapshot(replacement.build_snapshot().await?, None)
+                    .await?;
+                assert_count(&store, 1).await?;
+                assert!(old_path.exists());
+                assert!(resources.used() > 0);
+                drop(store);
+                assert!(RocksDbStateStore::open(root.join("db")).is_err());
+                if consume {
+                    let snapshot = prepared()?;
+                    assert!(!old_path.exists());
+                    assert!(RocksDbStateStore::open(root.join("db")).is_err());
+                    let replica = RocksDbStateStore::open(root.join("replica"))
+                        .map_err(anyhow::Error::msg)?;
+                    replica.install_snapshot(snapshot, None).await?;
+                    assert_count(&replica, 2).await?;
+                } else {
+                    drop(prepared);
+                    assert!(!old_path.exists());
+                }
+                assert_eq!(resources.used(), 0);
+                assert_eq!(fs::read_dir(root.join("db/.snapshot-work"))?.count(), 0);
+                let reopened =
+                    RocksDbStateStore::open(root.join("db")).map_err(anyhow::Error::msg)?;
+                assert_count(&reopened, 1).await?;
+                drop((reopened, replacement));
+                fs::remove_dir_all(root)?;
+            }
+        }
         Ok(())
     }
 

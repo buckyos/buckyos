@@ -16,6 +16,35 @@ Raft InstallSnapshot 仍使用 envelope 4 的 bincode 二进制编码，默认�
 
 此前路由只配置了前两层，Bytes 提取器仍使用隐含的 2 MiB 默认值，导致真实大快照在 3 MiB 分块处返回 HTTP 413。修复只统一提取上限，不改变协议、默认分块或持久格式，也不放宽既有 8 MiB 接收预算。真实 daemon HTTP 回归覆盖 3 MiB 分块、恰好 8 MiB 编码后的 body 进入 Raft，以及声明 Content-Length 为 8 MiB + 1 字节时在读取 body 前拒绝；使用旧 vote 验证传输层而不安装伪造状态。
 
+## 构建的一致性边界与写入隔离
+
+生产 Checkpoint/BackupEngine 采用两阶段构建。manager 先取得单个构建额度，再取得 mutation 锁；在同一 blocking 任务内读取 Raft 元数据，并通过 RocksDB checkpoint 固定所有列族的状态。checkpoint 在状态库同一文件系统创建，SST 使用原生硬链接，刷盘和控制文件捕获仍在锁内。捕获成功后立即释放 mutation，后续原生备份、归档复制/SHA-256、归档 fsync 和外层发布不再占用业务写锁。
+
+BackupEngine 从已固定的 checkpoint 以只读 DB 打开后构建备份，不重新读取活动库；Checkpoint 模式直接归档固定目录。外层 last_log_id 和 membership 使用捕获时的元数据，归档同时包含该时刻的 meta revision、去重/过期索引、retention 目标与进度、next_log_id。捕获后的 apply、CAS、GC、retention 或 membership 变更只进入活动库和 Raft 尾部，不混入旧快照。
+
+backend 的 `prepare_snapshot` 返回拥有独立资源的单次物化操作：返回之后不得读取会被后续 mutation 改变的业务状态。Memory/Enumerate 继续在锁内生成受 16 MiB 上限约束的小状态 payload，再返回已完成内容；它们不是大状态非阻塞构建后端。底层直接调用仍由调用者保证捕获期间没有并发业务修改；daemon 使用 manager。
+
+构建额度一直覆盖捕获和物化，等待额度或 mutation 时取消不会派发任务。已派发后取消只结束等待，后台任务继续持有额度、checkpoint、源 generation 引用及 STATE_LOCK；下一次构建和关机 IO 排空必须等待它结束，业务 apply 可以继续。失败或丢弃准备态时清理工作区并释放预留，清理失败仍按现有规则保守保留额度。generation 切换后被构建引用的旧代继续计入退役预算，最后引用离开后才删除。
+
+状态机的 snapshot_operation 生命周期锁仍覆盖构建到发布/清理，并与安装串行。installation 锁、候选库关闭后 fsync、CURRENT_STATE 原子切换及安装/purge 持久化屏障不变；取消构建等待方不能让旧构建在新安装之后覆盖其归档。
+
+这缩短了锁的范围，不提供持锁时间的硬上限。原生 checkpoint 的 memtable flush、控制文件复制和文件系统操作仍可能受慢盘影响；后台备份/归档仍与业务共享 CPU 和磁盘，后续规模验证需要区分锁阻塞与资源竞争。
+
+### 构建分阶段日志
+
+现有日志增加以下事件，不新增 RPC/持久字段或依赖：
+
+| 事件 | 测量范围 |
+| --- | --- |
+| `Snapshot build checkpoint` | 预检/预留与原生 checkpoint 创建，包含 mode、临时路径、elapsed_ms 和 success |
+| `Snapshot build capture` | slot_wait_ms、mutation_wait_ms、dispatch_ms、mutation_hold_ms；持锁时间包含 blocking 池派发等待和捕获，success=false 表示未得到完整准备态 |
+| `Snapshot build backup` | 只读 checkpoint 打开及 BackupEngine 备份，包含 elapsed_ms 和 success；Checkpoint/Enumerate 模式没有这一步 |
+| `Snapshot build archive` / `sync` | 内层归档复制/摘要、文件同步的独立耗时；sync 另记 bytes |
+| `Snapshot build materialize` | 锁外物化总耗时及 manager 调用 total_ms，附 captured last_log_id 和 success |
+| `Snapshot build publish` / `cleanup` | 外层保存/发布与旧归档清理分别计时；publish 记录 success，清理错误仍另记错误日志 |
+
+`total_ms` 截止 manager 生成内层 payload，不包含外层 publish/cleanup；不能将它或完整构建时间当作 mutation 持锁时间。早期失败可能没有后续阶段事件；应结合 capture/materialize/publish 的 success、错误日志和测试退出码判定。
+
 ## 原子发布
 
 活动数据库位于 `state_store.rocks/generations/gen-<UUID>/`。`STATE_LOCK` 对整个根目录加排他锁；每个归档文件/reader 也保持该锁，避免源 store 释放后重新打开清掉仍被使用的归档。初次建库先同步新库与 generations 目录再发布指针。缺失指针但存在 generation、缺失活动库、未知布局或旧的根目录 RocksDB 均拒绝打开，不猜测最新目录、不重新建空库。
@@ -53,7 +82,7 @@ max_temporary_bytes = 8589934592
 同一 daemon 的状态库与 SnapshotManager 共享一个额度池，统计以下内容：
 
 - 接收中的文件：开始接收前预留单份上限，每次写入按当前位置检查边界；seek 后也不能绕过上限。
-- 构建工作区、流式归档、安装暂存文件和候选库。构建原生阶段按当前文件/memtable 估算加 16 MiB 预留，归档按文件总长度加最大路径/摘要开销预留，均受单份上限约束；恢复候选预留 `min(2 × payload 字节 + 64 MiB, 单份上限)`，解包另计一份 payload。
+- 构建工作区、流式归档、安装暂存文件和候选库。捕获 checkpoint 按当前文件/memtable 估算加 16 MiB 预留，捕获后缩减至实际逻辑字节。BackupEngine 另按固定 checkpoint 字节加 16 MiB 预留备份目录，两者短暂并存且分别计入；备份完成后释放 checkpoint，再预留归档。归档按文件总长度加最大路径/摘要开销预留，均受单份上限约束；恢复候选预留 `min(2 × payload 字节 + 64 MiB, 单份上限)`，解包另计一份 payload。
 - 已发布快照文件也计入，启动时重新统计；清理旧文件时，发送句柄仍在使用的文件保持路径和额度，最后一个句柄关闭后删除。
 - 切换后暂未删除的旧 generation：使用现有目录字节数预留，删除完成才释放。活动状态库本身、Raft 日志、普通 WAL/compaction 不属于此快照临时预算。
 
@@ -65,7 +94,9 @@ max_temporary_bytes = 8589934592
 
 ## 验证与资源比较
 
-统一验证入口见 [验证目录](validation.md)。本批覆盖归档损坏和超长声明、旧格式、共享额度耗尽、接收边界、取消后的阻塞写、发送句柄、重复发布、缺失指针/活动库、索引/元数据错误、根目录锁生命周期及进程中断。真实三节点回归在 16 MiB 单份/64 MiB 总预算下，让停机 Follower 越过 Leader purge 后经快照追赶，同时检查未发布 generation 清理、幂等结果和容量报告。
+统一验证入口见 [验证目录](validation.md)。本机回归还覆盖暂停锁外物化期间 append/CAS/GC/retention/membership 持续推进、快照旧边界恢复与尾部重放、取消后构建额度和关机排空、安装发布串行、物化预算失败不损坏已发布归档，以及准备态 pin 住退役 generation/根锁直到执行或丢弃。三进程追赶回归检查分阶段日志实际产生。
+
+本批覆盖归档损坏和超长声明、旧格式、共享额度耗尽、接收边界、取消后的阻塞写、发送句柄、重复发布、缺失指针/活动库、索引/元数据错误、根目录锁生命周期及进程中断。真实三节点回归在 16 MiB 单份/64 MiB 总预算下，让停机 Follower 越过 Leader purge 后经快照追赶，同时检查未发布 generation 清理、幂等结果和容量报告。
 
 大状态沿用前一轮的 2 万/10 万/50 万条、1 KiB 内容、1000 meta、seed=1、debug、同步写和 BackupEngine。报告增加 source/target 峰值预留及完成后的剩余额度，剩余非零不能通过；同时采样未发布 generation 的逻辑字节。原有 `.snapshot-work` 字段含义不变，新字段另计候选库，避免把目录位置变化误当成空间改善。结果与比较记录见 notepads/klog-snapshot-resource-comparison-2026-12-28.md。
 

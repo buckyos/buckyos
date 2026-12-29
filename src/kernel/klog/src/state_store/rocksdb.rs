@@ -1,8 +1,8 @@
 use super::KLogQueryBudget;
 use super::store::{
-    KLOG_STATE_SCHEMA_VERSION, KLogQuery, KLogQueryOrder, KLogRequestDedup, KLogStateMachineMeta,
-    KLogStateSnapshot, KLogStateSnapshotData, KLogStateStore, KLogStateUpdate,
-    REQUEST_DEDUP_WINDOW_MS, validate_snapshot_meta,
+    KLOG_STATE_SCHEMA_VERSION, KLogQuery, KLogQueryOrder, KLogRequestDedup, KLogSnapshotBuild,
+    KLogStateMachineMeta, KLogStateSnapshot, KLogStateSnapshotData, KLogStateStore,
+    KLogStateUpdate, REQUEST_DEDUP_WINDOW_MS, validate_snapshot_meta,
 };
 use crate::snapshot_io::{
     Reservation, SnapshotLimits, SnapshotPath, SnapshotPayload, SnapshotResources, directory_bytes,
@@ -229,6 +229,7 @@ fn decode_meta_entry(raw: &[u8]) -> KResult<KLogMetaEntry> {
 struct SnapshotScratch {
     root: PathBuf,
     reservation: Option<Reservation>,
+    _root_lock: Option<Arc<fs::File>>,
 }
 
 impl SnapshotScratch {
@@ -1072,34 +1073,91 @@ impl RocksDbGeneration {
         Ok(())
     }
 
-    fn build_file_archive(&self, backup: bool) -> KResult<KLogStateSnapshot> {
+    fn prepare_file_archive(&self, backup: bool) -> KResult<KLogSnapshotBuild> {
+        let started = std::time::Instant::now();
         self.resolve_next_log_id()?;
         let limit = self.resources.limits.max_snapshot_bytes;
-        if self.estimate_snapshot_bytes()? > limit {
+        let estimate = self.estimate_snapshot_bytes()?;
+        if estimate > limit {
             return Err(klog_err("Snapshot source exceeds byte limit"));
         }
-        let native_budget = self
-            .estimate_snapshot_bytes()?
-            .saturating_add(16 * 1024 * 1024)
-            .min(limit);
-        let scratch = self.snapshot_scratch(native_budget)?;
-        let source = scratch.payload();
-        if backup {
+        let native_budget = estimate.saturating_add(16 * 1024 * 1024).min(limit);
+        let mut frozen = self.snapshot_scratch(native_budget)?;
+        let result =
+            Checkpoint::new(&self.db).and_then(|cp| cp.create_checkpoint(frozen.payload()));
+        info!(
+            "Snapshot build checkpoint: path={}, mode={:?}, elapsed_ms={}, success={}",
+            frozen.root.display(),
+            self.snapshot_mode,
+            started.elapsed().as_millis(),
+            result.is_ok()
+        );
+        result.map_err(klog_err_io)?;
+        let bytes = directory_bytes(&frozen.payload()).map_err(klog_err_io)?;
+        frozen
+            .reservation
+            .as_mut()
+            .unwrap()
+            .shrink(bytes)
+            .map_err(klog_err_io)?;
+        let store = self.clone();
+        Ok(Box::new(move || {
+            store.build_prepared_archive(frozen, backup)
+        }))
+    }
+
+    fn build_file_archive(&self, backup: bool) -> KResult<KLogStateSnapshot> {
+        self.prepare_file_archive(backup)?()
+    }
+
+    fn build_prepared_archive(
+        &self,
+        frozen: SnapshotScratch,
+        backup: bool,
+    ) -> KResult<KLogStateSnapshot> {
+        let limit = self.resources.limits.max_snapshot_bytes;
+        let scratch = if backup {
+            let started = std::time::Instant::now();
+            let native_budget = directory_bytes(&frozen.payload())
+                .map_err(klog_err_io)?
+                .saturating_add(16 * 1024 * 1024)
+                .min(limit);
+            let mut scratch = self.snapshot_scratch(native_budget)?;
+            let source = scratch.payload();
             fs::create_dir(&source).map_err(klog_err_io)?;
+            let db = DB::open_cf_for_read_only(
+                &Options::default(),
+                frozen.payload(),
+                [CF_LOGS, CF_META, CF_INDEX_LEVEL, CF_INDEX_SOURCE],
+                false,
+            )
+            .map_err(klog_err_io)?;
             let env = Env::new().map_err(klog_err_io)?;
             let opts = BackupEngineOptions::new(&source).map_err(klog_err_io)?;
             let mut engine = BackupEngine::open(&opts, &env).map_err(klog_err_io)?;
-            engine
-                .create_new_backup_flush(&self.db, true)
+            let result = engine.create_new_backup_flush(&db, false);
+            info!(
+                "Snapshot build backup: path={}, elapsed_ms={}, success={}",
+                frozen.root.display(),
+                started.elapsed().as_millis(),
+                result.is_ok()
+            );
+            result.map_err(klog_err_io)?;
+            drop(engine);
+            drop(db);
+            let bytes = directory_bytes(&source).map_err(klog_err_io)?;
+            scratch
+                .reservation
+                .as_mut()
+                .unwrap()
+                .shrink(bytes)
                 .map_err(klog_err_io)?;
+            drop(frozen);
+            scratch
         } else {
-            Checkpoint::new(&self.db)
-                .and_then(|cp| cp.create_checkpoint(&source))
-                .map_err(klog_err_io)?;
-        }
-        if directory_bytes(&source).map_err(klog_err_io)? > native_budget {
-            return Err(klog_err("Snapshot native stage exceeds byte limit"));
-        }
+            frozen
+        };
+        let source = scratch.payload();
         let archive_budget = directory_bytes(&source)
             .map_err(klog_err_io)?
             .saturating_add(4096 * 1068 + 64)
@@ -1120,8 +1178,25 @@ impl RocksDbGeneration {
             .write(true)
             .open(&path)
             .map_err(klog_err_io)?;
-        let length = write_file_archive(&source, &mut output, backup, limit)?;
-        output.sync_all().map_err(klog_err_io)?;
+        let started = std::time::Instant::now();
+        let result = write_file_archive(&source, &mut output, backup, limit);
+        info!(
+            "Snapshot build archive: path={}, elapsed_ms={}, success={}",
+            path.display(),
+            started.elapsed().as_millis(),
+            result.is_ok()
+        );
+        let length = result?;
+        let started = std::time::Instant::now();
+        let result = output.sync_all();
+        info!(
+            "Snapshot build sync: path={}, bytes={}, elapsed_ms={}, success={}",
+            path.display(),
+            length,
+            started.elapsed().as_millis(),
+            result.is_ok()
+        );
+        result.map_err(klog_err_io)?;
         guard.shrink(length).map_err(klog_err_io)?;
         Ok(KLogStateSnapshot {
             data: SnapshotPayload::File {
@@ -1184,6 +1259,7 @@ impl RocksDbGeneration {
         Ok(SnapshotScratch {
             root,
             reservation: Some(reservation),
+            _root_lock: self.root_lock.clone(),
         })
     }
 }

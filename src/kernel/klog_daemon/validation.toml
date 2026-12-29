@@ -5,7 +5,7 @@ id = "unit-library"
 suite = "unit"
 kind = "rust"
 target = "klog"
-assertions = "存储原子性、流式快照、共享空间预算、发布进程中断恢复、GC、业务契约和网络错误传播"
+assertions = "存储原子性、快照捕获/物化隔离、取消与安装串行、共享空间预算、发布进程中断恢复、GC、业务契约和网络错误传播"
 loopback = false
 loopback_prefixes = ["test::network::", "rpc::client::tests::test_json_rpc_", "test::state_machine_safety::capacity_http_"]
 
@@ -159,7 +159,7 @@ id = "cluster-snapshot-io"
 suite = "cluster"
 kind = "rust"
 target = "snapshot_io"
-assertions = "日志 purge 后真实快照追赶和暂存清理"
+assertions = "构建分阶段计时、日志 purge 后真实快照追赶和暂存清理"
 loopback = true
 
 [[scenario]]

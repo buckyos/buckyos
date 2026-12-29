@@ -67,7 +67,7 @@ async fn snapshot_io_reclaims_restart_scratch_and_catches_up_a_purged_follower()
     let mut nodes = spawn_three_voter_cluster(&cluster, ports[0], ports[1], ports[2]).await?;
     for node in &mut nodes {
         configure(node)?;
-        restart_node(node).await?;
+        restart_node_with_log_level(node, "info").await?;
     }
     let leader = wait_consistent_leader_on_ports(&ports, Duration::from_secs(30)).await?;
     let leader_index = nodes.iter().position(|n| n.node_id == leader).unwrap();
@@ -167,6 +167,33 @@ async fn snapshot_io_reclaims_restart_scratch_and_catches_up_a_purged_follower()
     );
     for node in &mut nodes {
         node.stop().await;
+    }
+    let log = std::fs::read_to_string(nodes[leader_index].config_path.with_extension("daemon.log"))
+        .map_err(string)?;
+    for stage in [
+        "checkpoint",
+        "capture",
+        "backup",
+        "archive",
+        "sync",
+        "materialize",
+        "publish",
+        "cleanup",
+    ] {
+        assert!(
+            log.contains(&format!("Snapshot build {stage}:")),
+            "missing {stage} timing"
+        );
+    }
+    for field in [
+        "slot_wait_ms=",
+        "mutation_wait_ms=",
+        "dispatch_ms=",
+        "mutation_hold_ms=",
+        "elapsed_ms=",
+        "total_ms=",
+    ] {
+        assert!(log.contains(field), "missing {field}");
     }
     Ok(())
 }

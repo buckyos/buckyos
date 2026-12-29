@@ -900,7 +900,7 @@ async fn blocking_io_cancelled_snapshot_keeps_publication_serial_and_runtime_res
     tokio::time::sleep(Duration::from_millis(10)).await;
     let timer_delay = started.elapsed();
     build.abort();
-    assert!(build.await.unwrap_err().is_cancelled());
+    assert!(matches!(build.await, Err(error) if error.is_cancelled()));
     let mut current = tokio::spawn(async move { sm.get_current_snapshot().await });
     let prematurely_done = tokio::time::timeout(Duration::from_millis(30), &mut current)
         .await
@@ -1407,6 +1407,331 @@ async fn capacity_http_remains_observable_during_cancelled_atomic_install() -> a
     let _ = stop.send(());
     server.await?.map_err(anyhow::Error::msg)?;
     raft.shutdown().await?;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn prepared_snapshot_allows_apply_gc_and_retention_without_changing_its_boundary()
+-> anyhow::Result<()> {
+    for mode in [
+        RocksDbSnapshotMode::Checkpoint,
+        RocksDbSnapshotMode::BackupEngine,
+    ] {
+        let root = unique_test_path("prepared_snapshot_boundary");
+        let store = RocksDbStateStore::open_with_mode_and_sync(root.join("source"), mode, false)
+            .map_err(anyhow::Error::msg)?;
+        let resources = store.snapshot_resources();
+        let (mut sm, manager) = machine(Box::new(store.clone()), &root.join("snapshots")).await?;
+        sm.apply([entry(1, EntryPayload::Membership(sample_membership(1)))])
+            .await?;
+        let count = MAINTENANCE_BATCH_SIZE as u64 + 3;
+        for id in 1..=count {
+            sm.apply([append(id + 1, id, &format!("request-{id}"), 100)])
+                .await?;
+        }
+        sm.apply([
+            put(count + 2, "captured", None),
+            entry(
+                count + 3,
+                EntryPayload::Normal(KLogRequest::AdvanceRetention {
+                    through: count,
+                    expected_target: 0,
+                }),
+            ),
+            entry(
+                count + 4,
+                EntryPayload::Normal(KLogRequest::Maintain {
+                    accepted_at_ms: 100,
+                }),
+            ),
+        ])
+        .await?;
+        let captured = manager.load_state_machine_meta().await?.unwrap();
+        let rows = manager.query_entries(KLogQuery::default()).await?;
+        assert_eq!(
+            rows.iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![count - 2, count - 1, count]
+        );
+        assert_eq!(captured.maintenance.retained_through, count - 3);
+        let entered = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        manager.pause_next_snapshot_build(entered.clone(), resume.clone());
+        let mut builder = sm.clone();
+        let build = tokio::spawn(async move { builder.build_snapshot().await });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified()).await?;
+        let clock = 101 + REQUEST_DEDUP_WINDOW_MS;
+        let tail = vec![
+            entry(
+                count + 5,
+                EntryPayload::Normal(KLogRequest::Maintain {
+                    accepted_at_ms: clock,
+                }),
+            ),
+            entry(
+                count + 6,
+                EntryPayload::Normal(KLogRequest::Maintain {
+                    accepted_at_ms: clock,
+                }),
+            ),
+            put(count + 7, "after capture", Some(1)),
+            append(count + 8, count + 1, "later", clock),
+            entry(count + 9, EntryPayload::Membership(sample_membership(2))),
+        ];
+        let applied = tokio::time::timeout(Duration::from_secs(2), sm.apply(tail.clone())).await;
+        let ready =
+            tokio::time::timeout(Duration::from_secs(2), manager.capacity_sample(clock)).await;
+        let reserved = resources.used();
+        resume.notify_one();
+        applied??;
+        assert!(matches!(
+            ready?,
+            crate::capacity::KLogCapacitySample::Ready { .. }
+        ));
+        assert!(reserved > 0);
+        let snapshot = tokio::time::timeout(Duration::from_secs(5), build).await???;
+        assert_eq!(snapshot.meta.last_log_id, captured.last_applied_log_id);
+        assert_eq!(snapshot.meta.last_membership, captured.last_membership);
+        let target_store = rocks(&root.join("target"), mode)?;
+        let (mut target, restored) = machine(
+            Box::new(target_store.clone()),
+            &root.join("target_snapshots"),
+        )
+        .await?;
+        target
+            .install_snapshot(&snapshot.meta, snapshot.snapshot)
+            .await?;
+        assert_eq!(restored.load_state_machine_meta().await?, Some(captured));
+        assert_eq!(restored.query_entries(KLogQuery::default()).await?, rows);
+        assert_eq!(restored.peek_next_log_id(), count + 1);
+        assert_eq!(
+            restored.get_meta_entry("key").await?.unwrap().value,
+            "captured"
+        );
+        assert_eq!(target_store.test_index_counts()?, (3, 0, count as usize));
+        let request = serde_json::to_string(&("test-origin", "request-1"))?;
+        assert_eq!(
+            target_store
+                .lookup_recent_request_id(&request, 100)
+                .await?
+                .unwrap()
+                .log_id,
+            1
+        );
+        assert!(
+            store
+                .lookup_recent_request_id(&request, clock)
+                .await?
+                .is_none()
+        );
+        target.apply(tail).await?;
+        assert_eq!(
+            restored.load_state_machine_meta().await?,
+            manager.load_state_machine_meta().await?
+        );
+        assert_eq!(
+            restored.query_entries(KLogQuery::default()).await?,
+            manager.query_entries(KLogQuery::default()).await?
+        );
+        assert_eq!(
+            restored.get_meta_entry("key").await?,
+            manager.get_meta_entry("key").await?
+        );
+        assert_eq!(target_store.test_index_counts()?, (1, 0, 1));
+        assert_eq!(resources.used(), 0);
+        drop((target, restored, target_store, sm, manager, store));
+        std::fs::remove_dir_all(root)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn prepared_snapshot_cancel_keeps_build_bounded_and_shutdown_waiting() -> anyhow::Result<()> {
+    let root = unique_test_path("prepared_snapshot_cancel");
+    let store = rocks(&root.join("source"), RocksDbSnapshotMode::BackupEngine)?;
+    let resources = store.snapshot_resources();
+    let (mut sm, manager) = machine(Box::new(store.clone()), &root.join("snapshots")).await?;
+    sm.apply([put(1, "before", None)]).await?;
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    manager.pause_next_snapshot_build(entered.clone(), resume.clone());
+    let build = tokio::spawn({
+        let manager = manager.clone();
+        async move { manager.build_state_snapshot().await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified()).await?;
+    build.abort();
+    assert!(matches!(build.await, Err(error) if error.is_cancelled()));
+    let mut next = tokio::spawn({
+        let manager = manager.clone();
+        async move { manager.build_state_snapshot().await }
+    });
+    let mut idle = tokio::spawn({
+        let manager = manager.clone();
+        async move { manager.wait_io_idle().await }
+    });
+    let next_blocked = tokio::time::timeout(Duration::from_millis(40), &mut next)
+        .await
+        .is_err();
+    let idle_blocked = tokio::time::timeout(Duration::from_millis(40), &mut idle)
+        .await
+        .is_err();
+    let applied =
+        tokio::time::timeout(Duration::from_secs(2), sm.apply([put(2, "after", Some(1))])).await;
+    let held = resources.used();
+    resume.notify_one();
+    applied??;
+    assert!(next_blocked && idle_blocked && held > 0);
+    let (meta, snapshot) = tokio::time::timeout(Duration::from_secs(5), next).await???;
+    assert_eq!(meta.last_applied_log_id.unwrap().index, 2);
+    tokio::time::timeout(Duration::from_secs(5), idle).await???;
+    assert!(resources.used() > 0);
+    drop(snapshot);
+    assert_eq!(resources.used(), 0);
+    assert_eq!(
+        std::fs::read_dir(root.join("source/.snapshot-work"))?.count(),
+        0
+    );
+    drop((sm, manager, store));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn prepared_snapshot_budget_failure_preserves_state_and_published_snapshot()
+-> anyhow::Result<()> {
+    for mode in [
+        RocksDbSnapshotMode::Checkpoint,
+        RocksDbSnapshotMode::BackupEngine,
+    ] {
+        let root = unique_test_path("prepared_snapshot_failure");
+        let store = rocks(&root.join("source"), mode)?;
+        let resources = store.snapshot_resources();
+        let (mut sm, manager) = machine(Box::new(store.clone()), &root.join("snapshots")).await?;
+        sm.apply([put(1, "published", None)]).await?;
+        let published = sm.build_snapshot().await?;
+        let entered = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        manager.pause_next_snapshot_build(entered.clone(), resume.clone());
+        let mut builder = sm.clone();
+        let build = tokio::spawn(async move { builder.build_snapshot().await });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified()).await?;
+        let held = resources.used();
+        assert!(held > 0);
+        let exhaust = resources.reserve_existing(resources.limits.max_temporary_bytes - held)?;
+        let applied =
+            tokio::time::timeout(Duration::from_secs(2), sm.apply([put(2, "live", Some(1))])).await;
+        resume.notify_one();
+        applied??;
+        let error = tokio::time::timeout(Duration::from_secs(5), build)
+            .await??
+            .expect_err("budget must fail");
+        assert!(error.to_string().contains("budget exceeded"), "{error}");
+        assert_eq!(
+            resources.used(),
+            resources.limits.max_temporary_bytes - held
+        );
+        drop(exhaust);
+        assert_eq!(resources.used(), 0);
+        assert_eq!(
+            std::fs::read_dir(root.join("source/.snapshot-work"))?.count(),
+            0
+        );
+        assert_eq!(manager.get_meta_entry("key").await?.unwrap().value, "live");
+        assert_eq!(sm.applied_state().await?.0.unwrap().index, 2);
+        assert_eq!(
+            sm.get_current_snapshot().await?.unwrap().meta,
+            published.meta
+        );
+        let (mut replica, restored) = machine(
+            Box::new(rocks(&root.join("target"), mode)?),
+            &root.join("target_snapshots"),
+        )
+        .await?;
+        replica
+            .install_snapshot(&published.meta, published.snapshot)
+            .await?;
+        assert_eq!(
+            restored.get_meta_entry("key").await?.unwrap().value,
+            "published"
+        );
+        drop((replica, restored, sm, manager, store));
+        std::fs::remove_dir_all(root)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn prepared_snapshot_cancelled_builder_keeps_install_publication_atomic() -> anyhow::Result<()>
+{
+    let root = unique_test_path("prepared_snapshot_install");
+    let (mut source, _) = machine(
+        Box::new(rocks(
+            &root.join("source"),
+            RocksDbSnapshotMode::BackupEngine,
+        )?),
+        &root.join("source_snapshots"),
+    )
+    .await?;
+    source
+        .apply([put(1, "old", None), put(2, "incoming", Some(1))])
+        .await?;
+    let incoming = source.build_snapshot().await?;
+    let (mut target, manager) = machine(
+        Box::new(rocks(
+            &root.join("target"),
+            RocksDbSnapshotMode::BackupEngine,
+        )?),
+        &root.join("target_snapshots"),
+    )
+    .await?;
+    target.apply([put(1, "old", None)]).await?;
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    manager.pause_next_snapshot_build(entered.clone(), resume.clone());
+    let mut builder = target.clone();
+    let build = tokio::spawn(async move { builder.build_snapshot().await });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified()).await?;
+    build.abort();
+    assert!(matches!(build.await, Err(error) if error.is_cancelled()));
+    let mut installer = target.clone();
+    let mut install = tokio::spawn(async move {
+        installer
+            .install_snapshot(&incoming.meta, incoming.snapshot)
+            .await
+    });
+    let blocked = tokio::time::timeout(Duration::from_millis(50), &mut install)
+        .await
+        .is_err();
+    let old = manager.get_meta_entry("key").await?;
+    resume.notify_one();
+    assert!(blocked);
+    assert_eq!(old.unwrap().value, "old");
+    tokio::time::timeout(Duration::from_secs(5), install).await???;
+    target.wait_snapshot_idle().await;
+    manager.wait_io_idle().await?;
+    let final_snapshot = target.get_current_snapshot().await?.unwrap();
+    assert_eq!(final_snapshot.meta.last_log_id.unwrap().index, 2);
+    assert_eq!(
+        manager.get_meta_entry("key").await?.unwrap().value,
+        "incoming"
+    );
+    let (mut replica, restored) = machine(
+        Box::new(rocks(
+            &root.join("replica"),
+            RocksDbSnapshotMode::Checkpoint,
+        )?),
+        &root.join("replica_snapshots"),
+    )
+    .await?;
+    replica
+        .install_snapshot(&final_snapshot.meta, final_snapshot.snapshot)
+        .await?;
+    assert_eq!(
+        restored.get_meta_entry("key").await?.unwrap().value,
+        "incoming"
+    );
+    drop((replica, restored, target, manager, source));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
