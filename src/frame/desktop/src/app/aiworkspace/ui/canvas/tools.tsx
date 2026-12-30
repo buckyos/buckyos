@@ -316,6 +316,7 @@ export function ContextMenu({ at, items, onClose, label, testId = 'aiws-context-
   const { t } = useAiwsText()
   const ref = useRef<HTMLDivElement>(null)
   const [spot, setSpot] = useState(at)
+  const [drillDown, setDrillDown] = useState(false)
   // a touch that opened the menu (a tap's pointerup, a long press) is followed by its click: on a phone the sheet may lie
   // under the finger. A click is a choice only when it was pressed on the menu
   const pressed = useRef(false)
@@ -325,8 +326,18 @@ export function ContextMenu({ at, items, onClose, label, testId = 'aiws-context-
     const menu = el?.firstElementChild
     const area = el?.offsetParent
     if (!el || sheet || !(menu instanceof HTMLElement) || !(area instanceof HTMLElement)) return
-    setSpot({ x: Math.max(8, Math.min(at.x, area.clientWidth - menu.offsetWidth - 8)), y: Math.max(8, Math.min(at.y, area.clientHeight - menu.offsetHeight - 8)) })
-  }, [at.x, at.y, items.length, sheet])
+    const place = () => {
+      const width = area.clientWidth, height = area.clientHeight
+      if (menu.classList.contains('has-submenu') && (width < menu.offsetWidth + 200 + 16 || height < menu.offsetHeight + 16)) setDrillDown(true)
+      el.style.setProperty('--aiws-menu-room', `${height - 16}px`)
+      setSpot({ x: Math.max(8, Math.min(at.x, width - menu.offsetWidth - 8)), y: Math.max(8, Math.min(at.y, height - menu.offsetHeight - 8)) })
+    }
+    place()
+    const observer = new ResizeObserver(place)
+    observer.observe(area)
+    observer.observe(menu)
+    return () => observer.disconnect()
+  }, [at.x, at.y, items.length, sheet, drillDown])
   const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
     const onDown = (event: PointerEvent) => { if (ownsEvent(event) && !ref.current?.contains(event.target as Node)) onClose() }
@@ -339,7 +350,7 @@ export function ContextMenu({ at, items, onClose, label, testId = 'aiws-context-
     <div ref={ref} className={`aiws-context-menu${sheet ? ' is-sheet' : ''}`} data-testid={testId} style={sheet ? undefined : { left: spot.x, top: spot.y }}
       onPointerDown={(event) => { pressed.current = true; event.stopPropagation() }}
       onClickCapture={(event) => { if (!pressed.current && event.detail > 0) { event.preventDefault(); event.stopPropagation() } }}>
-      <MenuList items={items} label={label ?? t('aiworkspace.blockui.menu')} className="aiws-context-menu-list" onDone={onClose} />
+      <MenuList items={items} label={label ?? t('aiworkspace.blockui.menu')} className="aiws-context-menu-list" onDone={onClose} drillDown={drillDown} />
     </div>
   )
 }

@@ -41,8 +41,13 @@
 .aiws-props-panel.is-sheet.is-full { top: var(--aiws-inset-top); max-height: none; }
 
 /* ---- context menu */
-.aiws-context-menu { position: absolute; z-index: 45; }
+.aiws-context-menu { position: absolute; z-index: 55; }
+.aiws-context-menu:not(.is-sheet) { width: max-content; max-width: calc(100% - 16px); }
 .aiws-context-menu > .aiws-context-menu-list { position: static; }
+.aiws-context-menu > .aiws-menu-compact { width: 200px; min-width: 0; max-width: 100%; max-height: var(--aiws-menu-room); overscroll-behavior: contain; }
+.aiws-context-menu .aiws-menu-compact > .aiws-sheet-head { margin: 0 0 4px; min-height: 34px; padding: 0 4px 0 8px; }
+.aiws-root .aiws-menu-compact .aiws-menu-entry > button { white-space: normal; overflow-wrap: anywhere; }
+.aiws-context-menu .aiws-menu-entry > button:focus-visible { box-shadow: inset 0 0 0 2px var(--cp-focus-ring); }
 .aiws-context-menu.is-sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 70; }
 .aiws-context-menu.is-sheet > .aiws-context-menu-list {
   max-height: 60vh; overflow: auto; border-radius: 14px 14px 0 0; padding-bottom: calc(6px + env(safe-area-inset-bottom));

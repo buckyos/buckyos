@@ -22,7 +22,7 @@ import { looksLikeDrawio } from '@drawio/file'
 import { svgShapeFromDocument } from '@drawio/svg'
 import { isControlKind, isDataControl } from '@controls/contract'
 import { ALL_AUTO, fixed, viewportAllowed, floatingOn } from '@controls/placement'
-import { Expand, Group, Link2, Lock, LockOpen, MessageSquarePlus, Plus, Shield, SlidersHorizontal, Sparkles, Square, Ungroup } from 'lucide-react'
+import { ClipboardPaste, Database, Expand, Grid2X2, Group, Layers, LayoutDashboard, Link2, Lock, LockOpen, MessageSquarePlus, Plus, Shield, SlidersHorizontal, Sparkles, Square, StickyNote, Ungroup } from 'lucide-react'
 import type { ZoneContent } from 'buckyos/content'
 import { CONTENT_REFS_FORMAT, mayCarryContentRefs, TRANSFER_HANDLE_FORMAT, transferTypes, type TransferReader, type TransferRepresentations } from 'buckyos/transfer'
 import { afterShortcut, copyWithCommand, desktopTransfers, isEditableTarget, offerWindowSelection, readClipboardCommand, readTransferEvent, registerWindowTransferTarget, sameClipboard, withTransferHandle, writeTransferEvent, type TransferDelivery, type TransferDeliveryResult, type TransferOffer, type TransferOfferItem, type TransferPoint, type TransferProbe, type TransferProbeAnswer, type ShortcutTurn } from '../../../../transfer'
@@ -2012,21 +2012,43 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const moreItems = menuItemsOf(entries, 'near', !phone)
 
   // ---- context menu items: a Block's whole menu, or the blank spot's (quick inserts, paste, fit, page settings)
-  const quickEntries = registryEntries().filter((entry) => entry.catalog.standard && entry.catalog.needs === 'none')
-  const menuItems: MenuItem[] = menu ? (menu.blockId ? menuItemsOf(entries, 'menu', !phone) : [
-    ...(insertReason === null ? quickEntries.map((entry) => ({ id: `insert-${entryId(entry)}`, label: t('aiworkspace.canvas.insertNamed', { name: entry.title }), run: () => { if (entry.definition.type === 'note') addNote(menu.world, menu.parentId); else void insert({ entry }, menu.world, menu.parentId) } })) : []),
-    ...(noteReason === null ? [{ id: 'existing-note', label: t('aiworkspace.blocks.note.existing'), run: () => pickExisting(menu.parentId ?? surfaceId, undefined, menu.world) }] : []),
-    ...(insertReason !== null && noteReason === null ? [{ id: 'insert-note', label: t(policy.insert ? 'aiworkspace.canvas.menu.insertNote' : 'aiworkspace.canvas.menu.addNote'), run: () => addNote(menu.world, menu.parentId) }] : []),
-    ...(insertReason === null && !isFree ? [{ id: 'insert-group', label: t('aiworkspace.canvas.insertGroup'), run: () => insertGroup(menu.parentId ?? surfaceId) }] : []),
-    ...(insertReason === null ? [
-      { id: 'catalog', label: t('aiworkspace.canvas.menu.insertObject'), run: () => openCatalog('all', undefined, menu.world, menu.parentId) },
-      { id: 'add-data', label: t('aiworkspace.canvas.menu.addExisting'), run: () => openCatalog('existing', undefined, menu.world, menu.parentId) },
-    ] : []),
-    ...(paste.reason === null ? [{ id: 'paste', label: t('aiworkspace.canvas.clipboard.paste'), run: () => pasteCommand(menu.world) }] : []),
-    { id: 'sep', separator: true },
-    ...(isFree ? [{ id: 'fit', label: t('aiworkspace.canvas.menu.fitAll'), run: fitAll }] : []),
-    { id: 'page-settings', label: t('aiworkspace.blockui.pageSettings'), run: () => openProperties(null) },
-  ].filter((item, i) => !(i === 0 && 'separator' in item))) : []
+  const blankMenuItems = ({ world, parentId }: MenuState): MenuItem[] => {
+    const items: MenuItem[] = []
+    const existingNote = { id: 'existing-note', label: t('aiworkspace.blocks.note.existing'), icon: isFree ? StickyNote : undefined, run: () => pickExisting(parentId ?? surfaceId, undefined, world) }
+    if (insertReason === null) {
+      const layout: MenuItem[] = []
+      const data: MenuItem[] = []
+      for (const entry of registryEntries()) {
+        if (!entry.catalog.standard || entry.catalog.needs !== 'none') continue
+        const id = entryId(entry)
+        const group = !isFree || entry.group === 'text' || id === 'shape' ? items : entry.group === 'layout' ? layout : data
+        group.push({
+          id: `insert-${id}`, label: isFree ? entry.title : t('aiworkspace.canvas.insertNamed', { name: entry.title }),
+          icon: isFree ? ENTRY_ICONS[id] ?? controlRegistry.get(entry.definition.type)?.icon : undefined,
+          run: () => { if (entry.definition.type === 'note') addNote(world, parentId); else void insert({ entry }, world, parentId) },
+        })
+      }
+      const catalog = { id: 'catalog', label: t('aiworkspace.canvas.menu.insertObject'), icon: isFree ? Grid2X2 : undefined, run: () => openCatalog('all', undefined, world, parentId) }
+      const addData = { id: 'add-data', label: t('aiworkspace.canvas.menu.addExisting'), icon: isFree ? Database : undefined, run: () => openCatalog('existing', undefined, world, parentId) }
+      if (isFree) {
+        if (layout.length) items.push({ id: 'insert-layout', label: t('aiworkspace.canvas.menu.drawingLayout'), icon: LayoutDashboard, items: layout })
+        if (data.length) items.push({ id: 'insert-data', label: t('aiworkspace.canvas.menu.dataAi'), icon: Database, items: data })
+        items.push(catalog, { id: 'sep-existing', separator: true })
+        items.push(noteReason === null ? { id: 'reuse', label: t('aiworkspace.canvas.menu.reuse'), icon: Layers, items: [existingNote, addData] } : addData)
+      } else {
+        if (noteReason === null) items.push(existingNote)
+        items.push({ id: 'insert-group', label: t('aiworkspace.canvas.insertGroup'), run: () => insertGroup(parentId ?? surfaceId) }, catalog, addData)
+      }
+    } else if (noteReason === null) {
+      items.push(existingNote, { id: 'insert-note', label: t(policy.insert ? 'aiworkspace.canvas.menu.insertNote' : 'aiworkspace.canvas.menu.addNote'), icon: isFree ? Plus : undefined, run: () => addNote(world, parentId) })
+    }
+    if (paste.reason === null) items.push({ id: 'paste', label: t('aiworkspace.canvas.clipboard.paste'), icon: isFree ? ClipboardPaste : undefined, run: () => pasteCommand(world) })
+    if (items.length) items.push({ id: 'sep', separator: true })
+    if (isFree) items.push({ id: 'fit', label: t('aiworkspace.canvas.menu.fitAll'), icon: Expand, run: fitAll })
+    items.push({ id: 'page-settings', label: t('aiworkspace.blockui.pageSettings'), icon: isFree ? SlidersHorizontal : undefined, run: () => openProperties(null) })
+    return items
+  }
+  const menuItems = !menu ? [] : menu.blockId ? menuItemsOf(entries, 'menu', !phone) : blankMenuItems(menu)
 
   // several selected: the first one stands for the layout (the panel shows only the lock of them all)
   const panelSubject = subject ?? selectedEntities[0]

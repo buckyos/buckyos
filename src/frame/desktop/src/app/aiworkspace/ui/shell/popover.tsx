@@ -10,7 +10,7 @@
 import { useWorkspaceEvent } from '../window'
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, X, type LucideIcon } from 'lucide-react'
 import { Emitter } from '../../state/emitter'
 import { useAiwsText } from '../../useAiwsText'
 import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
@@ -117,6 +117,7 @@ function AnchoredPanel({ children, align = 'start', label, testId, className = '
 export interface MenuItem {
   id: string
   label?: string
+  icon?: LucideIcon
   separator?: boolean
   /** Keyboard hint shown on the right. */
   hint?: string
@@ -139,15 +140,28 @@ export interface MenuListProps {
   autoFocus?: boolean
   className?: string
   testId?: string
+  drillDown?: boolean
   /** A phone: the menu is a sheet of its own (by default, a pop-over menu is; one drawn inside a sheet already is not). */
   sheet?: boolean
 }
 
 export function MenuList(props: MenuListProps) {
   const phone = usePhoneSheets()
-  if (!phone) return <AnchoredMenuList {...props} />
+  if (!phone && !props.drillDown) return <AnchoredMenuList {...props} />
   const className = props.className ?? ''
   return <SheetMenuList {...props} sheet={props.sheet ?? (/\baiws-popover\b/.test(className) && !/\bis-floating\b/.test(className))} />
+}
+
+const menuButtons = (el: HTMLElement | null) => [...(el?.querySelectorAll<HTMLButtonElement>(':scope > .aiws-menu-entry > button[role="menuitem"]:not(:disabled)') ?? [])]
+
+function moveMenuFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
+  const list = menuButtons(event.currentTarget)
+  const index = list.indexOf(document.activeElement as HTMLButtonElement)
+  const move = (to: number) => { event.preventDefault(); list[(to + list.length) % list.length]?.focus() }
+  if (event.key === 'ArrowDown') move(index + 1)
+  else if (event.key === 'ArrowUp') move(index - 1)
+  else if (event.key === 'Home') move(0)
+  else if (event.key === 'End') move(list.length - 1)
 }
 
 function AnchoredMenuList({ items, onDone, onBack, label, autoFocus = true, className = '', testId }: MenuListProps) {
@@ -160,8 +174,8 @@ function AnchoredMenuList({ items, onDone, onBack, label, autoFocus = true, clas
   // goes under its anchor, or above it when there is no room below
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el) return
-    const bounds = (el.closest('.aiws-root') ?? document.documentElement).getBoundingClientRect()
+    if (!el || className.includes('aiws-context-menu-list')) return
+    const bounds = (el.closest<HTMLElement>('.aiws-context-menu')?.offsetParent ?? el.closest('.aiws-root') ?? document.documentElement).getBoundingClientRect()
     const rect = el.getBoundingClientRect()
     if (className.includes('is-floating') && el.parentElement) {
       const at = el.parentElement.getBoundingClientRect()
@@ -180,22 +194,15 @@ function AnchoredMenuList({ items, onDone, onBack, label, autoFocus = true, clas
     if (past <= rect.width / 2) { setPlacement({ shift: Math.max(0, past), lift, flip: true }); return }
     setPlacement({ shift: Math.max(bounds.left + 8 - rect.left, bounds.right - 8 - rect.right), lift, flip: false })
   }, [className])
-  const enabled = () => [...(ref.current?.querySelectorAll<HTMLButtonElement>(':scope > .aiws-menu-entry > button[role="menuitem"]:not(:disabled)') ?? [])]
-  useEffect(() => { if (autoFocus) enabled()[0]?.focus() }, [autoFocus])
+  useEffect(() => { if (autoFocus) menuButtons(ref.current)[0]?.focus() }, [autoFocus])
   const onKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.target instanceof HTMLElement && event.target.closest('[role="menu"]') !== ref.current) return
-    const list = enabled()
-    const index = list.indexOf(document.activeElement as HTMLButtonElement)
-    const move = (to: number) => { event.preventDefault(); list[(to + list.length) % list.length]?.focus() }
-    if (event.key === 'ArrowDown') move(index + 1)
-    else if (event.key === 'ArrowUp') move(index - 1)
-    else if (event.key === 'Home') move(0)
-    else if (event.key === 'End') move(list.length - 1)
-    else if (event.key === 'ArrowRight') {
+    if (event.key === 'ArrowRight') {
       const id = (document.activeElement as HTMLElement | null)?.dataset.menuId
       const item = items.find((entry) => entry.id === id)
       if (item?.items && !item.disabled) { event.preventDefault(); setSubByKey(true); setOpenSub(item.id) }
     } else if (event.key === 'ArrowLeft' && onBack) { event.preventDefault(); onBack() }
+    else moveMenuFocus(event)
   }
   return (
     <div ref={ref} className={`aiws-menu ${className}${placement.flip ? ' is-flipped' : ''}${items.some((item) => item.items) ? ' has-submenu' : ''}`} role="menu" aria-label={label} data-testid={testId} onKeyDown={onKey}
@@ -206,11 +213,11 @@ function AnchoredMenuList({ items, onDone, onBack, label, autoFocus = true, clas
             aria-haspopup={item.items ? 'menu' : undefined} aria-expanded={item.items ? openSub === item.id : undefined} aria-checked={item.checked}
             className={item.danger ? 'is-danger' : undefined} title={item.disabled && item.reason ? item.reason : undefined}
             onClick={() => {
-              if (item.items) { setSubByKey(true); setOpenSub(openSub === item.id ? null : item.id); return }
+              if (item.items) { setSubByKey(true); setOpenSub(subByKey && openSub === item.id ? null : item.id); return }
               onDone()
               item.run?.()
             }}>
-            <span className="aiws-menu-check" aria-hidden="true">{item.checked ? <Check size={14} /> : null}</span>
+            <span className="aiws-menu-check" aria-hidden="true">{item.checked ? <Check size={14} /> : item.icon && <item.icon size={15} />}</span>
             <span className="aiws-menu-label">{item.label}{item.disabled && item.reason && item.explain && <small className="aiws-menu-reason">{item.reason}</small>}</span>
             {item.hint && <span className="aiws-menu-hint">{item.hint}</span>}
             {item.items && <ChevronRight size={14} aria-hidden="true" />}
@@ -325,27 +332,41 @@ const KEY_HINT = /\b(Ctrl|Shift|Alt|Delete|Enter|Esc|F\d{1,2})\b|⌘/
 
 /** A menu on a phone: one level at a time, an entry with a submenu goes into it, "back" comes out; a disabled entry prints
  * why. As a sheet of its own, or drawn where it is (inside a sheet already: the context menu's). */
-function SheetMenuList({ items, onDone, label, autoFocus = true, className = '', testId, sheet }: MenuListProps) {
+function SheetMenuList({ items, onDone, label, autoFocus = true, className = '', testId, sheet, drillDown }: MenuListProps) {
   const { t } = useAiwsText()
   const ref = useRef<HTMLDivElement>(null)
   const [path, setPath] = useState<MenuItem[]>([])
+  const returnTo = useRef<string | undefined>(undefined)
   const level = path.at(-1)
   const shown = level?.items ?? items
+  const back = () => {
+    returnTo.current = level?.id
+    setPath(path.slice(0, -1))
+  }
   useEffect(() => {
     if (!autoFocus) return
-    ref.current?.querySelector<HTMLButtonElement>(':scope > .aiws-menu-entry > button[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
+    const buttons = menuButtons(ref.current)
+    const trigger = buttons.find(button => button.dataset.menuId === returnTo.current)
+    returnTo.current = undefined
+    if (ref.current) ref.current.scrollTop = 0
+    if (trigger) trigger.focus()
+    else buttons[0]?.focus({ preventScroll: true })
   }, [autoFocus, path.length])
   const head = (sheet || level) && (
     <div className="aiws-sheet-head aiws-menu-phone-head">
-      {level && <button type="button" className="aiws-tool" aria-label={t('aiworkspace.phone.back')} title={t('aiworkspace.phone.back')} data-testid="aiws-menu-back" onClick={() => setPath(path.slice(0, -1))}><ChevronLeft size={20} /></button>}
+      {level && <button type="button" className="aiws-tool" aria-label={t('aiworkspace.phone.back')} title={t('aiworkspace.phone.back')} data-testid="aiws-menu-back" onClick={back}><ChevronLeft size={20} /></button>}
       <b>{level?.label ?? label}</b>
       <span className="aiws-grow" />
       {sheet && <button type="button" className="aiws-tool" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-menu-close" onClick={onDone}><X size={20} /></button>}
     </div>
   )
   const list = (
-    <div ref={ref} className={`aiws-menu aiws-menu-phone${sheet ? '' : ` ${className}`}`} role="menu" aria-label={level?.label ?? label} data-testid={sheet ? undefined : testId} data-level={path.length}
-      onKeyDown={(event) => { if (event.key === 'Escape' && level) { event.preventDefault(); event.stopPropagation(); setPath(path.slice(0, -1)) } }}>
+    <div ref={ref} className={`aiws-menu ${drillDown ? 'aiws-menu-compact' : 'aiws-menu-phone'}${sheet ? '' : ` ${className}`}`} role="menu" aria-label={level?.label ?? label} data-testid={sheet ? undefined : testId} data-level={path.length}
+      onKeyDown={(event) => {
+        if (level && (event.key === 'Escape' || event.key === 'ArrowLeft')) { event.preventDefault(); event.stopPropagation(); back() }
+        else if (event.key === 'ArrowRight' && event.target instanceof HTMLButtonElement && event.target.getAttribute('aria-haspopup') === 'menu') { event.preventDefault(); event.target.click() }
+        else moveMenuFocus(event)
+      }}>
       {!sheet && head}
       {shown.map((item) => item.separator ? <hr key={item.id} /> : (
         <div key={item.id} className="aiws-menu-entry" role="none">
@@ -356,7 +377,7 @@ function SheetMenuList({ items, onDone, label, autoFocus = true, className = '',
               onDone()
               item.run?.()
             }}>
-            <span className="aiws-menu-check" aria-hidden="true">{item.checked ? <Check size={16} /> : null}</span>
+            <span className="aiws-menu-check" aria-hidden="true">{item.checked ? <Check size={16} /> : item.icon && <item.icon size={18} />}</span>
             <span className="aiws-menu-label">{item.label}{item.disabled && item.reason && <small className="aiws-menu-reason">{item.reason}</small>}</span>
             {item.hint && !KEY_HINT.test(item.hint) && <span className="aiws-menu-hint">{item.hint}</span>}
             {item.items && <ChevronRight size={18} aria-hidden="true" />}
