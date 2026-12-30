@@ -8902,7 +8902,7 @@
   "aiCenter.local.engine.variants": "Quantifications que {{engine}} peut faire tourner.",
   "aiCenter.local.deploy.engineDownload": "La première utilisation télécharge aussi le moteur (environ {{size}}).",
   "aiCenter.local.deploy.prepareFailed": "Impossible de préparer le déploiement : {{reason}}",
-  "aiCenter.local.fit.unified": "Tourne sur le GPU de la puce Apple (mémoire partagée)",
+  "aiCenter.local.fit.unified": "Tourne sur le GPU (mémoire partagée)",
   "aiCenter.local.list.tts": "Synthèse vocale · pour les voix personnelles",
   "aiCenter.local.hw.macos": "macOS {{version}}",
   "aiCenter.local.hw.needsOs": "Demande macOS {{min}} ou ultérieur ; ce Mac a {{version}}.",

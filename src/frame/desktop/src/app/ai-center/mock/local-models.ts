@@ -2,6 +2,7 @@
 //   gpu (default)  one node with an RTX 3060 (12 GB) and 32 GB of memory: a model in use, one waiting for it with an
 //                  ETA, one kept loaded, one failed with a reason; the 27B fits partly on the GPU, its Q8 nowhere.
 //   cpu            one node without a GPU (32 GB): nothing installed yet; CUDA and Vulkan unusable with reasons.
+//   igpu           a Windows PC with a Radeon 890M that shares its 32 GB: a model runs on it with Vulkan.
 //   mac            a Mac with an M4 Pro (48 GB unified memory) on macOS 26.3: MLX is recommended (faster here) and its
 //                  engine is not downloaded yet; llama.cpp runs on Metal.
 //   mac-old        the same Mac on macOS 15.6: MLX needs 26.2, so only llama.cpp can be used.
@@ -37,15 +38,16 @@ import type {
   LocalInstallTask,
   LocalTaskResult,
   ModelMode,
+  ModelDevice,
   ModelPool,
   ModelRuntimeStatus,
   PoolKind,
   PoolReservation,
 } from '../datamodel/local-models'
-import { contextMemoryMb, osVersionAtLeast, POOL_MEM } from '../datamodel/local-models'
+import { contextMemoryMb, osVersionAtLeast, POOL_MEM, unifiedGpu } from '../datamodel/local-models'
 
-export type LocalModelsScenario = 'gpu' | 'cpu' | 'mac' | 'mac-old' | 'deploy' | 'unavailable'
-const SCENARIOS: readonly LocalModelsScenario[] = ['gpu', 'cpu', 'mac', 'mac-old', 'deploy', 'unavailable']
+export type LocalModelsScenario = 'gpu' | 'cpu' | 'igpu' | 'mac' | 'mac-old' | 'deploy' | 'unavailable'
+const SCENARIOS: readonly LocalModelsScenario[] = ['gpu', 'cpu', 'igpu', 'mac', 'mac-old', 'deploy', 'unavailable']
 
 export class MockLocalModelsError extends Error {
   readonly code: string
@@ -74,6 +76,13 @@ function fitOn(pools: ModelPool[], need: number): FitClass {
   if (largest && largest.capacity_mb > 0 && mem && need <= largest.capacity_mb + mem.capacity_mb) return 'partial'
   if (mem && need <= mem.capacity_mb) return 'cpu'
   return 'no_fit'
+}
+
+function nodeFit(status: Pick<ModelRuntimeStatus, 'pools' | 'devices'>, need: number, backend: string | undefined): FitClass {
+  const fit = fitOn(status.pools, need)
+  const gpu = unifiedGpu(status.devices)
+  if (fit !== 'cpu' || !gpu || !backend || backend === 'cpu') return fit
+  return gpu.usable_mb === undefined || need <= gpu.usable_mb ? 'unified' : 'partial'
 }
 
 function place(pools: ModelPool[], need: number): PoolReservation[] {
@@ -189,7 +198,7 @@ const ENGINE_TABLE: MockEngine[] = [
   { view: MLX, modes: ['chat'], platforms: ['darwin-arm64'], minOs: MLX_MIN_OS, preferredOn: ['darwin-arm64'], downloadBytes: MLX_DOWNLOAD },
   { view: TEST_ENGINE, modes: ['chat'], platforms: ['*'], preferredOn: [], downloadBytes: 0 },
 ]
-const FIT_ORDER: Record<FitClass, number> = { gpu: 0, partial: 1, cpu: 2, no_fit: 3 }
+const FIT_ORDER: Record<FitClass, number> = { gpu: 0, unified: 1, partial: 2, cpu: 3, no_fit: 4 }
 const DOWNLOAD_MS = 4000
 const UNINSTALL_MS = 800
 
@@ -223,6 +232,10 @@ export class MockLocalModelsWorld {
       ]
       return
     }
+    if (scenario === 'igpu') {
+      this.installed = [{ variant: find('qwen3.5-4b', 'q4_k_m'), state: 'ready', engine: 'llama.cpp', backend: 'vulkan', idle: 300, policy: 'on_demand', lastUsed: now - 60, inFlight: 0 }]
+      return
+    }
     if (scenario !== 'gpu') return
     this.installed = [
       { variant: find('qwen2.5-coder-32b', 'q4_k_m'), state: 'busy', engine: 'llama.cpp', backend: 'cuda', idle: 300, policy: 'on_demand', lastUsed: now - 120, inFlight: 1 },
@@ -234,7 +247,7 @@ export class MockLocalModelsWorld {
   }
 
   private get mac() { return this.scenario === 'mac' || this.scenario === 'mac-old' || this.scenario === 'deploy' }
-  private get platform() { return this.mac ? 'darwin-arm64' : 'linux-x86_64' }
+  private get platform() { return this.mac ? 'darwin-arm64' : this.scenario === 'igpu' ? 'windows-x86_64' : 'linux-x86_64' }
   private get osVersion() { return this.scenario === 'mac' || this.scenario === 'deploy' ? '26.3' : this.scenario === 'mac-old' ? '15.6' : undefined }
   /** The test engine is reported on the gpu and deploy Zones. */
   private get testEngine() { return this.scenario === 'gpu' || this.scenario === 'deploy' }
@@ -245,6 +258,12 @@ export class MockLocalModelsWorld {
 
   private check() {
     if (this.scenario === 'unavailable') throw new MockLocalModelsError('transport', 'RPC call failed: Failed to fetch')
+  }
+
+  private devices(): ModelDevice[] {
+    if (this.scenario === 'gpu') return [{ id: 'gpu0', vendor: 'nvidia', name: 'NVIDIA GeForce RTX 3060', vram_mb: 12288, unified: false, driver_version: '580.95' }]
+    if (this.scenario === 'igpu') return [{ id: 'gpu0', vendor: 'amd', name: 'AMD Radeon(TM) 890M Graphics', unified: true, usable_mb: 16700 }]
+    return this.mac ? [{ id: 'gpu0', vendor: 'apple', name: 'Apple M4 Pro', unified: true }] : []
   }
 
   private pools(): ModelPool[] {
@@ -280,6 +299,13 @@ export class MockLocalModelsWorld {
       return { requested, selected: 'metal', backends: [backend('metal', downloading ? 'downloading' : 'ready', downloading ? 'candidate' : 'usable', undefined, undefined, ENGINE_BUILD, ENGINE_BUILD_SIZE)] }
     }
     if (this.mac) return { requested, selected: 'metal', backends: [backend('metal', 'ready', 'usable', undefined, ['MTL0'], 'darwin-arm64-metal')] }
+    if (this.scenario === 'igpu') {
+      const backends = [
+        backend('vulkan', 'ready', 'usable', undefined, ['Vulkan0'], 'windows-x86_64-vulkan'),
+        backend('cpu', 'not_downloaded', 'candidate', undefined, undefined, 'windows-x86_64-cpu', 25_288_075),
+      ]
+      return { requested, selected: requested === 'auto' ? 'vulkan' : requested, backends }
+    }
     const vulkanReady = this.vulkanDownloadedAt !== null && Date.now() - this.vulkanDownloadedAt > 1200
     const backends = this.scenario === 'gpu'
       ? [
@@ -301,7 +327,7 @@ export class MockLocalModelsWorld {
 
   private fits(v: Variant) {
     if (!this.enabled) return []
-    return [{ node_id: NODE, fit: fitOn(this.pools(), v.need), need_mb: v.need }]
+    return [{ node_id: NODE, fit: nodeFit({ pools: this.pools(), devices: this.devices() }, v.need, this.engineStatus(v.format === 'mlx' ? MLX.id : LLAMA.id).selected), need_mb: v.need }]
   }
 
   private entryOf(item: Installed, nowMs = Date.now()): LmModelEntry {
@@ -311,7 +337,7 @@ export class MockLocalModelsWorld {
     let state = item.state
     if (state === 'starting' && item.startedAt && nowMs - item.startedAt > 1500) {
       item.state = state = 'ready'
-      item.backend = this.scenario === 'gpu' ? 'cuda' : 'cpu'
+      item.backend = this.engineStatus(item.engine).selected ?? 'cpu'
     }
     const loaded = state === 'starting' || state === 'ready' || state === 'busy'
     const pools = this.pools()
@@ -369,9 +395,7 @@ export class MockLocalModelsWorld {
         schema: 'buckyos.model_runtime.status/1',
         platform: this.platform,
         ...(this.osVersion ? { os_version: this.osVersion } : {}),
-        devices: this.scenario === 'gpu'
-          ? [{ id: 'gpu0', vendor: 'nvidia', name: 'NVIDIA GeForce RTX 3060', vram_mb: 12288, unified: false, driver_version: '580.95' }]
-          : this.mac ? [{ id: 'gpu0', vendor: 'apple', name: 'Apple M4 Pro', unified: true }] : [],
+        devices: this.devices(),
         pools: this.pools(),
         engines: Object.fromEntries(this.nodeEngines().map((engine) => [engine.view.id, this.engineStatus(engine.view.id)])),
         detect_seq: this.detectSeq,
@@ -491,7 +515,7 @@ export class MockLocalModelsWorld {
       for (const engine of ENGINE_TABLE.filter((item) => serves(item, v) && (item.view.id !== TEST_ENGINE.id || this.testEngine))) {
         const option: LmDeployOption = {
           engine: engine.view.id, engine_name: engine.view.display_name, app_did: appDid(v), app_id: appId(v), variant: v.variant, format: v.format ?? 'gguf',
-          node_id: NODE, fit: fitOn(status.pools, v.need), need_mb: v.need, size_bytes: v.size, engine_download_bytes: 0, unsupported_features: ['web_search'],
+          node_id: NODE, fit: nodeFit(status, v.need, status.engines[engine.view.id]?.selected), need_mb: v.need, size_bytes: v.size, engine_download_bytes: 0, unsupported_features: ['web_search'],
           available: false, recommended: false,
         }
         const engineStatus = status.engines[engine.view.id]

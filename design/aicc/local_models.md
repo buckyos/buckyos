@@ -89,7 +89,7 @@ AppDoc 和 PackageMeta 不可变；可变的运行设置写在 spec（`users/<�
 | `nodes/<节点>/model_runtime/models/<AppId>` | node_daemon | `ModelNodeReport`：部署/启动状态、原因、后端、实测内存、时间、失败次数 |
 | `nodes/<节点>/ext_tools_online/<在线项>` | node_daemon | 请求下载 `ext-model-loader` 的某个在线项 |
 
-内存池留给系统的默认余量：系统内存取 max(2 GiB, 25 %)，独立显卡 512 MiB（`default_pool_reserve_mb`）。Apple Silicon 和核显用系统内存，没有自己的池，只记系统内存池。
+内存池留给系统的默认余量：系统内存取 max(2 GiB, 25 %)，独立显卡 512 MiB（`default_pool_reserve_mb`）。Apple Silicon 和核显用系统内存，没有自己的池，只记系统内存池；划分给核显的显存（carve-out）能放下的模型比系统内存更大时例外，这块显存是它自己的池。核显旁边有独立显卡时，记在系统内存池的模型在 CPU 上跑，不用核显。
 
 ## 4. 持久数据与目录
 
@@ -137,7 +137,7 @@ Control Panel 每次订阅更新后（启动时一次，扩展工具页的“立
 模型页的“部署”打开系统的安装对话框 `/sysdlg/app_installer?identifier=<App DID>`，和装别的 App 一样走 `apps.inspect` / `apps.submit`：
 
 - Control Panel 订阅 `local-models` 命名空间，把验过签的 AppDoc 登记给自己的解析器，所以按标识解析得到“可信签名”，确认页写明是哪个发布者。
-- `apps.inspect` 对 `model` 类型多给 `status.model`（`ModelInspectInfo`）：总字节数、还要下载的字节数（`download_bytes`，已在本 Zone 的块不算）、cache 分区的剩余空间（按要下载的量判断，不够是阻塞原因 `disk_full`）、估算内存、每个节点的适配判断（`fit_class`：完全放进 GPU / 部分在 CPU / 纯 CPU / 放不下；放不下只提示、再确认，不拦）、许可，以及装好后用的引擎（`engine`：模型页选过的，或推荐的）。另有三个阻塞原因：Control Panel 和 `local-models` 不在同一个节点（`local_models_on_another_node`：权重下载到 Control Panel 所在节点的 named store，节点只从自己的 named store 部署，模型又只放在 `local-models` 所在的节点；多节点 Zone 里这两个服务分在两个节点时先不支持本地模型，0.8.0 再做，安装前就拒绝，不先下载；`local-models` 还没放置时不拦）；报过硬件的节点上没有一个引擎能跑这个变体（`no_engine`，列出每个“引擎 × 节点”的原因，如 `platform darwin-arm64`、`engine_outdated 1.2.0`、`not_in_package`；还没有节点报过、或者只是 `not_detected`、`node_disabled` 时不拦）；Zone 里已经装了同一目录模型的另一个变体（`model_variant_installed`）：AICC 按服务名认本地模型，只有先装的那个变体用目录 id，所以一个 Zone 一个模型只装一个变体，同一个 App 的升级不受影响。
+- `apps.inspect` 对 `model` 类型多给 `status.model`（`ModelInspectInfo`）：总字节数、还要下载的字节数（`download_bytes`，已在本 Zone 的块不算）、cache 分区的剩余空间（按要下载的量判断，不够是阻塞原因 `disk_full`）、估算内存、每个节点的适配判断（`node_fit`：完全放进 GPU / 在共享内存的 GPU 上 / 部分在 CPU / 纯 CPU / 放不下；放不下只提示、再确认，不拦）、许可，以及装好后用的引擎（`engine`：模型页选过的，或推荐的）。另有三个阻塞原因：Control Panel 和 `local-models` 不在同一个节点（`local_models_on_another_node`：权重下载到 Control Panel 所在节点的 named store，节点只从自己的 named store 部署，模型又只放在 `local-models` 所在的节点；多节点 Zone 里这两个服务分在两个节点时先不支持本地模型，0.8.0 再做，安装前就拒绝，不先下载；`local-models` 还没放置时不拦）；报过硬件的节点上没有一个引擎能跑这个变体（`no_engine`，列出每个“引擎 × 节点”的原因，如 `platform darwin-arm64`、`engine_outdated 1.2.0`、`not_in_package`；还没有节点报过、或者只是 `not_detected`、`node_disabled` 时不拦）；Zone 里已经装了同一目录模型的另一个变体（`model_variant_installed`）：AICC 按服务名认本地模型，只有先装的那个变体用目录 id，所以一个 Zone 一个模型只装一个变体，同一个 App 的升级不受影响。
 - 模型页的部署先调 `deploy.prepare {app_did, engine}`（§9）记下选的引擎，再打开安装对话框；从应用管理、命令行装的取推荐的引擎。
 - 取内容：PackageMeta，再用 `CyfsNdnClient::pull_dir_resumable` 取 `cydir` 的闭包到权重目录，按 chunk 校验、可续传、按字节报进度、可以取消；Control Panel 重启后接着下，已完成的块不重取。
 - 取消安装会删掉已经下载的权重（文件、Local Link、pin），别的已装模型 App 或正在进行的下载用着同一份时不删。失败的安装留着权重，重试时已完成的文件不重取；不想重试时 `apps.install.abandon {task_id}` 删掉它们，并给任务记一条 `model_install_abandoned`。`apps.install.model_failures` 列出每个模型 App 最近一次失败、没放弃、也没装上的安装（含原因和已下载的字节数），供 Desktop 显示“重试 / 放弃”。
@@ -186,7 +186,7 @@ node_daemon 的运行时 `Model`：
 - 引擎进程以 node_daemon 的身份运行（Linux 上是 root），日志按模型分文件、限大小，默认级别下没有请求正文。
 - 引擎的去留跟着 node_daemon：Linux 上用 `PR_SET_PDEATHSIG`、Windows 上用作业对象，node_daemon 退出引擎就退出。macOS 上没有对应机制，引擎会比 node_daemon 活得久，由下一个 node_daemon 按记录停掉；`stop.py` 也按 `local/model_runtime/engines/*.engine.json` 的记录停引擎。
 
-**硬件探测**只在 `model_runtime/settings` 存在时做（`local-models` 只给自己所在的节点建这个键，§3），分两级：不靠引擎的（OS、架构、系统内存、Linux 的 `/sys/class/drm`、`nvidia-smi`）定候选后端和池的初值，不下载任何东西；候选构建下载以后（第一次部署，或管理员点“检测”），执行 `llama-server --list-devices` 验证。管理员在一个引擎上点“检测”时（`detect_engine` 是这个引擎），只为这个引擎下载构建，别的引擎只用本机已有的构建再验一次。后端是 `auto` 时按 `auto_backend_order`（Apple Silicon → `metal`；NVIDIA → `cuda`；AMD / Intel / NVIDIA → `vulkan`；最后 `cpu`）逐个退，每一步的原因记进 `status`；管理员指定了后端时不退，直接报错。`status` 的 `selected` 是本机已部署的模型实际用的后端（有几个时取链里最靠后的），没有部署时是第一个没被排除的构建。
+**硬件探测**只在 `model_runtime/settings` 存在时做（`local-models` 只给自己所在的节点建这个键，§3），分两级：不靠引擎的（OS、架构、系统内存、Linux 的 `/sys/class/drm`、`nvidia-smi`、Windows 注册表里的显示适配器和 DXCore）定候选后端和池的初值，不下载任何东西；候选构建下载以后（第一次部署，或管理员点“检测”），执行 `llama-server --list-devices` 验证。管理员在一个引擎上点“检测”时（`detect_engine` 是这个引擎），只为这个引擎下载构建，别的引擎只用本机已有的构建再验一次。后端是 `auto` 时按 `auto_backend_order`（Apple Silicon → `metal`；NVIDIA → `cuda`；AMD / Intel / NVIDIA → `vulkan`；最后 `cpu`）逐个退，每一步的原因记进 `status`；管理员指定了后端时不退，直接报错。`status` 的 `selected` 是本机已部署的模型实际用的后端（有几个时取链里最靠后的），没有部署时是第一个没被排除的构建。核显不看显存大小：Windows 上由 DXCore 的 `IsIntegrated` 认（没有 DXCore 时 Intel 的都算），Linux 上由 amdgpu 只给 APU 的 `vddnb` 电压认。它用系统内存（`unified`），`usable_mb` 是它最多能用的内存（共享部分加划分的显存），超过时算“部分在 CPU”。启动时不给引擎指定设备，由它选核显；后端是 `cpu` 或设备设为 `mem` 时才是纯 CPU。
 
 ## 8. 入口
 

@@ -4,7 +4,7 @@ use crate::control::SpecView;
 use crate::feed::ModelAppEntry;
 use crate::service::{derive_state, served_name_of, LmError, LocalModels, Snapshot};
 use buckyos_api::{
-    deploy_options, engine_desc, engines_for, estimate_need_mb, fit_class, model_unsupported_features, AppId, Availability,
+    deploy_options, engine_desc, engines_for, estimate_need_mb, model_unsupported_features, node_fit, AppId, Availability,
     DeployVariant, LmCatalogEntry, LmCatalogResult, LmDeployOption, LmDeployOptionsRequest, LmDeployOptionsResult,
     LmDeployPrepareRequest, LmDeployPrepareResult, LmDeviceSetRequest, LmEngineListResult, LmEngineProtocolView, LmEngineSelectRequest,
     LmDeployState, LmDeployView, LmEngineView, LmHardwareResult, LmModelEntry, LmModelListResult, LmModelRef,
@@ -234,7 +234,7 @@ impl LocalModels {
                 .filter(|(node, _)| snap.usable.contains(*node))
                 .map(|(node, status)| LmNodeFit {
                     node_id: node.clone(),
-                    fit: fit_class(&buckyos_api::pool_caps(status), need_mb, DEVICE_AUTO),
+                    fit: node_fit(status, None, need_mb),
                     need_mb,
                 })
                 .collect();

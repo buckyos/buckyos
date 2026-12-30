@@ -114,7 +114,7 @@ export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
           </span>
         </Row> : null}
         {model ? <Row label={t('appInstaller.model.memory')}>{formatBytes(model.need_mb * 1024 * 1024, locale)}</Row> : null}
-        <Row label={t('appInstaller.model.fit')} testId="app-installer-model-fit"><FitLines fits={model?.fits ?? []} backend={engine?.backend} /></Row>
+        <Row label={t('appInstaller.model.fit')} testId="app-installer-model-fit"><FitLines fits={model?.fits ?? []} /></Row>
         {model ? <Row label={t('appInstaller.model.license')} testId="app-installer-model-license">
           {model.license.url
             ? <a className="inline-flex items-center gap-1 underline" href={model.license.url} target="_blank" rel="noopener noreferrer"
