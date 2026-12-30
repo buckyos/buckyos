@@ -19,12 +19,19 @@ fn sync_directory(path: &Path) -> KResult<()> {
         .map_err(klog_err_io)
 }
 
-fn sync_tree(path: &Path) -> KResult<()> {
+fn sync_tree(path: &Path, _resources: &SnapshotResources) -> KResult<()> {
     for entry in fs::read_dir(path).map_err(klog_err_io)? {
         let entry = entry.map_err(klog_err_io)?;
         if entry.file_type().map_err(klog_err_io)?.is_dir() {
-            sync_tree(&entry.path())?;
+            sync_tree(&entry.path(), _resources)?;
         } else {
+            #[cfg(test)]
+            _resources
+                .sync_io(
+                    "generation-sync",
+                    entry.metadata().map_err(klog_err_io)?.len(),
+                )
+                .map_err(klog_err_io)?;
             fs::File::open(entry.path())
                 .and_then(|f| f.sync_all())
                 .map_err(|e| {
@@ -181,9 +188,9 @@ impl RocksDbStateStore {
             }
         }
         if !existing {
-            sync_tree(&path)?;
+            sync_tree(&path, &resources)?;
             sync_directory(&generations)?;
-            Self::publish_pointer(root, &name)?;
+            Self::publish_pointer(root, &name, &resources)?;
             sync_directory(root)?;
         }
         let lifetime = SnapshotPath::new(
@@ -236,7 +243,7 @@ impl RocksDbStateStore {
             fail_after_state_write: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
-    fn publish_pointer(root: &Path, name: &str) -> KResult<()> {
+    fn publish_pointer(root: &Path, name: &str, _resources: &SnapshotResources) -> KResult<()> {
         let temp = root.join(format!(".CURRENT_STATE-{}", uuid::Uuid::now_v7()));
         let result = (|| {
             let mut file = fs::OpenOptions::new()
@@ -245,6 +252,10 @@ impl RocksDbStateStore {
                 .open(&temp)
                 .map_err(klog_err_io)?;
             file.write_all(format!("{LAYOUT_HEADER}{name}").as_bytes())
+                .map_err(klog_err_io)?;
+            #[cfg(test)]
+            _resources
+                .sync_io("pointer-sync", file.metadata().map_err(klog_err_io)?.len())
                 .map_err(klog_err_io)?;
             file.sync_all().map_err(klog_err_io)?;
             drop(file);
@@ -314,7 +325,7 @@ impl RocksDbStateStore {
             true,
         );
         fs::create_dir(&stage_path).map_err(klog_err_io)?;
-        let kind = read_file_archive(&snapshot.data, &stage_path, limit)?;
+        let kind = read_file_archive(&snapshot.data, &stage_path, limit, &self.resources)?;
         let db = match kind {
             Some(true) => {
                 let env = Env::new().map_err(klog_err_io)?;
@@ -364,7 +375,7 @@ impl RocksDbStateStore {
         let bytes = directory_bytes(&path)
             .map_err(|e| klog_err_with_context("Measure candidate generation", e))?;
         candidate.shrink(bytes).map_err(klog_err_io)?;
-        sync_tree(&path)?;
+        sync_tree(&path, &self.resources)?;
         sync_directory(path.parent().unwrap())?;
         let next = Self::generation(
             open_rocksdb_with_cfs(&path, false).map_err(klog_err)?,
@@ -400,12 +411,19 @@ impl RocksDbStateStore {
         };
         #[cfg(test)]
         crash_at(&self.root, "prepared");
-        Self::publish_pointer(&self.root, &name)?;
+        Self::publish_pointer(&self.root, &name, &self.resources)?;
         #[cfg(test)]
         crash_at(&self.root, "published");
         candidate.keep();
         old.replace_reservation(retired);
         *current = Arc::new(next);
+        #[cfg(test)]
+        let result = self
+            .resources
+            .sync_io("pointer-dir-sync", bytes)
+            .map_err(klog_err_io)
+            .and_then(|()| sync_directory(&self.root));
+        #[cfg(not(test))]
         let result = sync_directory(&self.root);
         candidate.shrink(0).map_err(klog_err_io)?;
         if result.is_ok() {

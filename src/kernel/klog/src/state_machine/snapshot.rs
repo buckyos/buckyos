@@ -324,16 +324,24 @@ impl SnapshotManager {
                 Ok((guard, tokio::fs::File::from_std(file)))
             })
             .await?;
-        let copied = tokio::io::copy(
-            &mut tokio::io::AsyncReadExt::take(&mut snapshot, length + 1),
-            &mut file,
-        )
-        .await
-        .map_err(Self::file_error)?;
+        let copied = {
+            #[cfg(test)]
+            let mut file = self.resources.fault_writer(&mut file, "stage-write");
+            tokio::io::copy(
+                &mut tokio::io::AsyncReadExt::take(&mut snapshot, length + 1),
+                &mut file,
+            )
+            .await
+            .map_err(Self::file_error)?
+        };
         if copied != length {
             return Err(Self::file_error("Snapshot stream length changed"));
         }
         file.flush().await.map_err(Self::file_error)?;
+        #[cfg(test)]
+        self.resources
+            .sync_io("stage-sync", copied)
+            .map_err(Self::file_error)?;
         file.sync_all().await.map_err(Self::file_error)?;
         drop(file);
         drop(snapshot);
@@ -373,7 +381,14 @@ impl SnapshotManager {
             std::fs::rename(guard.path(), &target).map_err(Self::file_error)?;
             guard.set_path(target.clone());
             guard.keep();
-            files.lock().unwrap().insert(target, guard);
+            files.lock().unwrap().insert(target.clone(), guard);
+            #[cfg(test)]
+            resources
+                .sync_io(
+                    "publish-dir-sync",
+                    std::fs::metadata(&target).map_err(Self::file_error)?.len(),
+                )
+                .map_err(Self::file_error)?;
             std::fs::File::open(directory)
                 .and_then(|f| f.sync_all())
                 .map_err(Self::file_error)?;
@@ -462,24 +477,36 @@ impl SnapshotManager {
                 .write(true)
                 .open(&tmp)
                 .map_err(Self::file_error)?;
-            file.write_all(SNAPSHOT_MAGIC).map_err(Self::file_error)?;
-            file.write_all(&(meta.len() as u32).to_be_bytes())
+            {
+                #[cfg(test)]
+                let mut file = resources.fault_writer(&mut file, "publish-write");
+                file.write_all(SNAPSHOT_MAGIC).map_err(Self::file_error)?;
+                file.write_all(&(meta.len() as u32).to_be_bytes())
+                    .map_err(Self::file_error)?;
+                file.write_all(&meta).map_err(Self::file_error)?;
+                file.write_all(&snapshot.klog_data.len().to_be_bytes())
+                    .map_err(Self::file_error)?;
+                copy_exact(
+                    &mut snapshot.klog_data.reader().map_err(Self::file_error)?,
+                    &mut file,
+                    snapshot.klog_data.len(),
+                )
                 .map_err(Self::file_error)?;
-            file.write_all(&meta).map_err(Self::file_error)?;
-            file.write_all(&snapshot.klog_data.len().to_be_bytes())
+            }
+            #[cfg(test)]
+            resources
+                .sync_io("publish-sync", length)
                 .map_err(Self::file_error)?;
-            copy_exact(
-                &mut snapshot.klog_data.reader().map_err(Self::file_error)?,
-                &mut file,
-                snapshot.klog_data.len(),
-            )
-            .map_err(Self::file_error)?;
             file.sync_all().map_err(Self::file_error)?;
             drop(file);
             std::fs::rename(&tmp, &path).map_err(Self::file_error)?;
             guard.set_path(path.clone());
             guard.keep();
             files.lock().unwrap().insert(path.clone(), guard);
+            #[cfg(test)]
+            resources
+                .sync_io("publish-dir-sync", length)
+                .map_err(Self::file_error)?;
             std::fs::File::open(directory)
                 .and_then(|f| f.sync_all())
                 .map_err(Self::file_error)?;

@@ -4,7 +4,7 @@
 
 ## 场景清单与分层
 
-可执行清单是 `src/kernel/klog_daemon/validation.toml`，`--list` 显示场景 ID、层级和断言。统一入口从 Cargo 的 JSON 产物发现测试程序，再从 libtest 枚举实际用例；新增测试 target 而未登记清单会失败。新增到已登记 target 的用例默认自动纳入，详细用例名写入结果；带 `case` 的场景先按清单的 glob 限定用例，再与用户 `--case` 求交，空结果仍是未执行。跨 VM 的恢复、网络、存储与大状态场景共享 target，各自只运行明确指定的一例；不依赖 VM 的历史判定回归单独归入 unit。
+可执行清单是 `src/kernel/klog_daemon/validation.toml`，`--list` 显示场景 ID、层级和断言。统一入口从 Cargo 的 JSON 产物发现测试程序，再从 libtest 枚举实际用例；新增测试 target 而未登记清单会失败。新增到已登记 target 的用例默认自动纳入，详细用例名写入结果；带 `case` 的场景先按清单的 glob 限定用例，应用可选 `exclude_cases` 后再与用户 `--case` 求交，空结果仍是未执行。库默认层明确排除需要特权镜像的 `storage_device`，由独立手动场景负责，不静默算作通过。跨 VM 的恢复、网络、存储与大状态场景共享 target，各自只运行明确指定的一例；不依赖 VM 的历史判定回归单独归入 unit。
 
 | 层级 | 当前范围 | 结果能说明什么 |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | `cluster` | 独立 daemon 进程、临时凭据和数据目录 | 本机 bootstrap、成员变更、认证、切主、重启、快照、容量、恢复流程；具体断言见清单与测试源码 |
 | `bench` | 三节点短跑、一次 kill-Leader 后继续写 | 流量确实执行、错误分类、存活副本局部观察和切主后新写恢复；不是性能基线或全历史正确性证明 |
 | `resource` | 显式选择的 2 万/10 万/50 万条状态库查询、快照与恢复基线 | Linux RSS/目录空间采样及逐项恢复比对；不包含 Raft/网络成本，见 [查询资源设计](query-resources.md) |
-| `storage` | 显式运行的 128 MiB ext4 写满与原身份恢复 | 真实 Follower ENOSPC、Fatal、多数派继续写及全部已确认内容恢复；见 [故障演练](fault-drills.md) |
+| `storage` | 预留后中途错误矩阵、128 MiB ext4 写满、独立状态 SST EIO | 确定性阶段错误与真实设备错误分别计证；原 ENOSPC 覆盖多数派，状态 EIO 覆盖存储层恢复与 purge 屏障；见 [故障演练](fault-drills.md) |
 | `vm` | 三台专用 VM 的认证隧道、崩溃、重启、对称分区及 Raft 转发段 netem、隔离卷只读/EIO/多位置 ENOSPC、2 万/10 万/50 万档、连续离线/安装中断及参数化长跑入口 | 全部确认日志与 meta/CAS 历史恢复、原身份/幂等校验和资源/延迟实测；不代表物理宿主或系统多 OOD 验收 |
 | `planned` | 多 OOD、灾备导入 | 尚无完整可执行场景；显式选择时返回 `not_run`，不会通过 |
 
@@ -30,11 +30,11 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation
 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --scenario unit-library --case '*request_id*'
 ```
 
-`--scenario` 可以重复，显式场景选择优先于 `--suite`。`--case` 是区分大小写的 glob；每个选中场景匹配到零条用例时，该场景计为未执行。`all` 包含常规已实现层级，不包含 `planned` 或标记 `manual=true` 的资源基线、磁盘故障、跨 VM 场景；`--suite resource` 显式执行资源基线。磁盘故障通过 `tools/run_storage_faults.py --run` 执行，直接选择 `storage-enospc` 而未提供隔离挂载证明返回未执行。跨 VM 使用 `tools/run_vm_drills.py --inventory ...`；默认恢复场景，增加 `--scenario cross-vm-network` 选择非对称/延迟/丢包与 watchdog 自动撤销场景，`vm-readonly-*`、`vm-eio-*`、`vm-enospc-*` 选择隔离存储矩阵，`vm-large-state-20k` / `vm-large-state-100k` / `vm-large-state-500k` 选择大状态追赶与重复重建判定，`vm-offline-cycles` / `vm-install-interrupt-cycles` 选择三轮恢复，`vm-soak` 选择参数化持续负载，准备条件、权限及远端清理见 [故障演练](fault-drills.md)。报告同时列出未选择的场景。筛选后的通过只针对选择范围。
+`--scenario` 可以重复，显式场景选择优先于 `--suite`。`--case` 是区分大小写的 glob；每个选中场景匹配到零条用例时，该场景计为未执行。`all` 包含常规已实现层级，不包含 `planned` 或标记 `manual=true` 的资源基线、磁盘故障、跨 VM 场景；`--suite resource` 显式执行资源基线。确定性矩阵可单独选择 `storage-midflight`，默认库测试也执行它；手动别名避免默认重复。真实磁盘故障通过 `tools/run_storage_faults.py --run`（ENOSPC）或 `--fault eio --run`（状态 SST EIO）执行，直接选择 `storage-enospc` / `storage-eio-state` 而未提供隔离挂载证明返回未执行。跨 VM 使用 `tools/run_vm_drills.py --inventory ...`；默认恢复场景，增加 `--scenario cross-vm-network` 选择非对称/延迟/丢包与 watchdog 自动撤销场景，`vm-readonly-*`、`vm-eio-*`、`vm-enospc-*` 选择隔离存储矩阵，`vm-large-state-20k` / `vm-large-state-100k` / `vm-large-state-500k` 选择大状态追赶与重复重建判定，`vm-offline-cycles` / `vm-install-interrupt-cycles` 选择三轮恢复，`vm-soak` 选择参数化持续负载，准备条件、权限及远端清理见 [故障演练](fault-drills.md)。报告同时列出未选择的场景。筛选后的通过只针对选择范围。
 
 本机 GCC 15 编译 RocksDB 8.10 需要在命令前设置 `CXXFLAGS='-include cstdint'`，可配合 `CARGO_BUILD_JOBS=6`。这是现有编译环境约束，不改变依赖。
 
-默认每例 180 秒、构建 1800 秒，可用 `--timeout` / `--build-timeout` 调整。构建和每例主命令的日志分别设 64 MiB 检查阈值，超限失败；这不是 daemon 日志和数据库的总磁盘配额。入口逐例运行，每个用例有独立进程组；正常结束、失败、超时或 Ctrl-C 后清理其子进程。
+默认每例 180 秒、构建 1800 秒，可用 `--timeout` / `--build-timeout` 调整。构建和每例主命令的日志分别设 64 MiB 检查阈值，超限失败；这不是 daemon 日志和数据库的总磁盘配额。入口逐例运行，每个用例有独立进程组；正常结束、失败、超时、Ctrl-C 或 SIGTERM 后清理自己创建的子进程组。
 
 日常开发仍可在 `src/` 使用 `cargo test -p klog -p klog_daemon -- --test-threads=1`。正式留证使用统一入口，直接 Cargo 不提供下面的汇总、每例目录及清理契约。已有 CI 的 workspace Cargo 入口不因本次变更而自动包含 Python 判定回归或压测。
 

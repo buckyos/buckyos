@@ -1179,7 +1179,11 @@ impl RocksDbGeneration {
             .open(&path)
             .map_err(klog_err_io)?;
         let started = std::time::Instant::now();
-        let result = write_file_archive(&source, &mut output, backup, limit);
+        let result = {
+            #[cfg(test)]
+            let mut output = self.resources.fault_writer(&mut output, "archive-write");
+            write_file_archive(&source, &mut output, backup, limit)
+        };
         info!(
             "Snapshot build archive: path={}, elapsed_ms={}, success={}",
             path.display(),
@@ -1188,6 +1192,10 @@ impl RocksDbGeneration {
         );
         let length = result?;
         let started = std::time::Instant::now();
+        #[cfg(test)]
+        self.resources
+            .sync_io("archive-sync", length)
+            .map_err(klog_err_io)?;
         let result = output.sync_all();
         info!(
             "Snapshot build sync: path={}, bytes={}, elapsed_ms={}, success={}",
@@ -1326,7 +1334,7 @@ fn copy_digest(reader: &mut dyn Read, writer: &mut dyn Write, length: u64) -> KR
 
 fn write_file_archive(
     root: &Path,
-    output: &mut fs::File,
+    output: &mut dyn Write,
     backup: bool,
     limit: u64,
 ) -> KResult<u64> {
@@ -1374,6 +1382,7 @@ fn read_file_archive(
     snapshot: &SnapshotPayload,
     directory: &Path,
     limit: u64,
+    _resources: &SnapshotResources,
 ) -> KResult<Option<bool>> {
     if snapshot.len() > limit {
         return Err(klog_err("Snapshot archive exceeds byte limit"));
@@ -1425,12 +1434,20 @@ fn read_file_archive(
             .write(true)
             .open(path)
             .map_err(klog_err_io)?;
-        let actual = copy_digest(&mut reader, &mut file, length)?;
+        let actual = {
+            #[cfg(test)]
+            let mut file = _resources.fault_writer(&mut file, "extract-write");
+            copy_digest(&mut reader, &mut file, length)?
+        };
         let mut expected = [0; 32];
         reader.read_exact(&mut expected).map_err(klog_err_io)?;
         if actual != expected {
             return Err(klog_err("Snapshot file checksum mismatch"));
         }
+        #[cfg(test)]
+        _resources
+            .sync_io("extract-sync", length)
+            .map_err(klog_err_io)?;
         file.sync_all().map_err(klog_err_io)?;
     }
     if remaining != 0 || reader.read(&mut [0]).map_err(klog_err_io)? != 0 {

@@ -1,3 +1,7 @@
+#[cfg(target_os = "linux")]
+mod storage_device;
+mod storage_midflight;
+
 use super::common::{sample_membership, unique_test_path};
 use crate::logs::RocksDbLogStorage;
 use crate::state_machine::{KLogStateMachine, SnapshotManager};

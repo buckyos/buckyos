@@ -145,8 +145,50 @@ generation 安装 ENOSPC 演练暴露并回归了安装与日志 purge 的并发
 
 每轮固定记录二进制/源码摘要、节点与磁盘身份、注入位置、实际故障证据、完整客户端历史、恢复方式和清理结果。网络暂时异常可由 Raft 自动收敛；存储空间、只读和 EIO 的修复通常需要外部运维动作，测试脚本自动执行这些动作不等于生产系统已支持无人值守恢复。
 
+## 本机：预留成功后的中途错误与状态 SST EIO
+
+`storage-midflight` 是确定性状态机回归，普通 `unit-library` 已覆盖；显式场景用于单独留证，不在 `--suite all` 重复执行。全部故障开关仅在 Rust `cfg(test)` 构建中存在，按每个 `SnapshotResources` 隔离，不提供生产配置或环境变量注入接口。
+
+```bash
+CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=2 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --scenario storage-midflight
+CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=2 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_storage_faults.py --fault eio
+CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=2 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_storage_faults.py --fault eio --run
+```
+
+前两类证据分别计数，不能把模拟 EIO 记成真实介质 EIO：
+
+| 路径 | 已执行组合 | 判定 |
+| --- | --- | --- |
+| 归档及外层快照发布 | Checkpoint/BackupEngine × archive-write/archive-sync/publish-write/publish-sync × ENOSPC/EIO，共 16 组 | 已预留空间且实际写入至少 64 字节后失败，或写入后同步失败；上一份快照内容不变、最新业务状态保留、临时预算归还 |
+| 接收 | receive-write/receive-sync × ENOSPC/EIO，共 4 组 | 部分接收错误释放预算，旧状态不变，可重新接收并安装 |
+| 暂存、解包、候选代同步及指针同步 | 两种模式 × stage-write/stage-sync/extract-write/extract-sync/generation-sync/pointer-sync × ENOSPC/EIO，共 24 组 | CURRENT_STATE 和旧快照不变，applied/membership/日志/meta revision 保持一致；错误唤醒并拒绝等待中的 purge，未删除待应用日志；重开后重试、幂等及旧 CAS 拒绝正确 |
+| 指针或快照已发布后的目录同步 | Checkpoint × pointer-dir-sync/publish-dir-sync × ENOSPC/EIO，共 4 组 | 返回错误且拒绝 purge；保留候选发布结果和恢复所需 generation。子进程退出后重开得到完整新状态，旧日志仍在，恢复后才允许 purge |
+
+`MIDFLIGHT` 输出记录阶段、errno、失败前完成字节和命中时预留字节；未命中阶段直接失败。写入错误从成功的部分写入继续触发，同步错误发生在目标文件已写入后。接收错误发生在调用 install 之前，不声称这一步已改变 Raft Fatal；安装/构建错误验证的是状态机错误与 purge 屏障。目录同步错误的子进程退出不等于存储断电，也不证明设备缓存已经丢失。
+
+`--fault eio --run` 复用隔离入口，普通用户创建新的 128 MiB 普通镜像；特权 worker 必须进入私有 mount/PID/network namespace，仅为该镜像建立带随机 UUID 的 loop/dm linear 映射。状态库在镜像盘，Raft 日志和外层快照在健康盘。控制器先打开状态库 SST 的 O_DIRECT 读句柄，切到 error target 后要求实际 errno=5；测试随后构建快照，要求存储错误、purge 不越过原持久位置、健康盘上的待应用日志仍在。此次本机实测错误落在 checkpoint 临时 MANIFEST 的 fdatasync，补上 Raft WAL 以外的真实错误证据。
+
+测试关闭数据库句柄后由控制器恢复 linear、正常卸载、对本轮映射运行 `e2fsck -p`（仅接受 0/1）并重挂。重新打开原状态后核对所有已确认日志、meta revision、applied，再重放保留日志并检查重复 request ID 和陈旧 CAS；最后再次重开核验。这里是存储层验证，不包含三节点 quorum、daemon readiness/Fatal 或自动 supervisor 恢复。
+
+每步检查 backing file、dm UUID 和完整映射表，只接受严格递增的 inject/repair 控制请求，不允许请求指定设备或命令。SIGTERM 由 runner 回收自己创建的进程组并记录中断，worker 再清理本轮设备；不按 UID 扫描或终止进程。正常卸载、dm remove、loop detach 任一步失败都不能通过，失败镜像保留；SIGKILL/宿主崩溃仍可能留下设备，须根据 `device.json` 和实际 backing file/UUID 人工核对后清理，不用 force/lazy 掩盖占用。
+
+真实归档、receive、generation 位置的独立设备 EIO、间歇 EIO，以及外部写者在预留后耗尽空间的实际竞争仍待补；本次确定性矩阵不代替这些设备层场景。完整记录见 [本机存储验收](../../notepads/klog-storage-midflight-2026-12-30.md)。
+
+## VM 硬停与物理故障域：后续执行准入
+
+本轮没有连接、prepare、重启或硬停三台 VM。等待当前长跑结束并独占实验室后，按以下顺序执行；未建立执行器和实际证据前保持 planned/not_run：
+
+1. **专用 Follower 硬停**：核对 VMID/name、run owner、节点 DID、磁盘 UUID、二进制摘要和原 boot ID，排空旧演练映射。由故障域外控制端保存客户端 intent/ACK/unknown，再停止客体进程；多数派持续写。启动同一 VM、同一磁盘，记录新 boot ID、原身份、实际 snapshot/purge 追赶和全部已确认历史。
+2. **专用 Leader 硬停**：复用上述准入，必须先观察当前 Leader，再注入并记录新 Leader。保存所有在途未知结果，以相同幂等键查询/重试，不能把超时算作未提交；核对全日志和 meta/CAS 历史后才开始下一例。
+3. **两台专用 VM 不可用**：单独独占运行，验证剩余单节点不能成功确认缺少 quorum 的新写入；恢复原节点后核对全部 ACK 与未知结果，禁止自动重新 bootstrap 或创建替代身份。记录恢复时间、内存/临时空间峰值及清理结果。
+4. **三个物理宿主**：先完成宿主、存储、电源、交换机和控制端的故障域清单，一台 voter 对应一个独立宿主及本地盘。授权针对专用宿主/供电控制逐例安排；同一 PVE 的三个客体、同宿主嵌套 VM、两个宿主的 2+1 分布都不能证明任意单物理宿主失效仍有多数派。
+
+VM 硬停需要针对专用 VM 的 PVE 读状态/停止/启动权限；不需要借此扩大为宿主重启、共享桥或共享存储修改。恢复通路、外部超时 watchdog 和历史落盘应先完成，再接入硬停动作。客体硬停仅证明该虚拟故障边界，不能记为控制器缓存丢失、真实硬盘断电或独立物理域通过。
+
 ## 对应实现
 
+- `src/kernel/klog/src/snapshot_io/faults.rs`
+- `src/kernel/klog/src/test/state_machine_safety/{storage_midflight,storage_device}.rs`
 - `src/kernel/klog_daemon/tools/run_storage_faults.py`
 - `src/kernel/klog_daemon/tools/tests/test_storage_faults.py`
 - `src/kernel/klog_daemon/tests/storage_faults.rs`

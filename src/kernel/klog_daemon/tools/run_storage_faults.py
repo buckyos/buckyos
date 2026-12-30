@@ -1,12 +1,16 @@
 import argparse
+import errno
 import json
+import mmap
 import os
 from pathlib import Path
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import time
+import uuid
 
 from run_validation import write_json
 
@@ -20,13 +24,14 @@ def namespaces():
     return {name: os.readlink(f"/proc/self/ns/{name}") for name in ["mnt", "net", "pid"]}
 
 
-def preflight():
+def preflight(fault="enospc"):
     blockers = []
     if platform.system() != "Linux":
         blockers.append("Linux mount/PID/network namespaces are required")
     if getattr(os, "geteuid", lambda: None)() == 0:
         blockers.append("Run the entrypoint as an ordinary user; only the isolated worker uses sudo")
-    missing = [name for name in TOOLS if shutil.which(name) is None]
+    required = TOOLS + (["dmsetup", "e2fsck"] if fault == "eio" else [])
+    missing = [name for name in required if shutil.which(name) is None]
     if missing:
         blockers.append(f"Missing tools: {', '.join(missing)}")
     artifact_root = REPO / "src/target"
@@ -44,7 +49,14 @@ def preflight():
                 blockers.append(f"Namespace/sudo preflight failed: {probe.stderr.strip()}")
         except (OSError, subprocess.SubprocessError) as error:
             blockers.append(f"Namespace/sudo preflight unavailable: {error}")
-    return {"schema_version": 1, "hostname": platform.node(), "platform": platform.system(), "uid": getattr(os, "geteuid", lambda: None)(), "image_bytes": IMAGE_BYTES, "artifact_free_bytes": available, "namespace_probe_exit": namespace_check, "status": "ready" if not blockers else "not_run", "blockers": blockers}
+    if not blockers and fault == "eio":
+        try:
+            targets = subprocess.run(["sudo", "-n", "dmsetup", "targets"], capture_output=True, text=True, timeout=10, check=True).stdout
+            if not {"linear", "error"}.issubset({line.split()[0] for line in targets.splitlines() if line.split()}):
+                blockers.append("device-mapper linear/error targets are required")
+        except (OSError, subprocess.SubprocessError) as error:
+            blockers.append(f"device-mapper preflight unavailable: {error}")
+    return {"schema_version": 1, "fault": fault, "hostname": platform.node(), "platform": platform.system(), "uid": getattr(os, "geteuid", lambda: None)(), "image_bytes": IMAGE_BYTES, "artifact_free_bytes": available, "namespace_probe_exit": namespace_check, "status": "ready" if not blockers else "not_run", "blockers": blockers}
 
 
 def check_worker_isolation(manifest, current):
@@ -54,11 +66,157 @@ def check_worker_isolation(manifest, current):
         raise ValueError("Invalid worker owner or bounded image size")
 
 
+def command(args, accepted=(0,)):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=30)
+    if result.returncode not in accepted:
+        raise RuntimeError(f"{args[0]} exited {result.returncode}: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def validate_control(request, expected):
+    action = "inject" if expected % 2 else "repair"
+    if request != {"sequence": expected, "action": action}:
+        raise ValueError(f"Expected control sequence {expected}/{action}")
+    return action
+
+
+class EioVolume:
+    def __init__(self, output):
+        self.output = output
+        self.image = output / "volume.img"
+        self.volume = output / "volume"
+        self.identity = "KLOG-LOCAL-" + uuid.uuid4().hex
+        self.name = self.identity.lower()
+        self.loop = None
+        self.mapped = False
+        self.mounted = False
+        self.events = []
+
+    @property
+    def device(self):
+        return "/dev/mapper/" + self.name
+
+    def table(self, failed=False):
+        return f"0 {IMAGE_BYTES // 512} error" if failed else f"0 {IMAGE_BYTES // 512} linear {self.loop} 0"
+
+    def verify(self):
+        if self.image.is_symlink() or self.image.stat().st_size != IMAGE_BYTES:
+            raise ValueError("Bounded EIO image changed")
+        backing = command(["losetup", "--noheadings", "--output", "BACK-FILE", self.loop])
+        if Path(backing).resolve() != self.image.resolve():
+            raise ValueError("Loop device no longer belongs to this run")
+        if self.mapped:
+            identity = command(["dmsetup", "info", "--noheadings", "--columns", "--options", "uuid", self.name])
+            if identity != self.identity:
+                raise ValueError("Device-mapper identity does not belong to this run")
+            table = command(["dmsetup", "table", self.name]).split()
+            stat = os.stat(self.loop)
+            valid = [["0", str(IMAGE_BYTES // 512), "error"], ["0", str(IMAGE_BYTES // 512), "linear", f"{os.major(stat.st_rdev)}:{os.minor(stat.st_rdev)}", "0"]]
+            if table not in valid:
+                raise ValueError("Unexpected device-mapper table")
+
+    def create(self):
+        self.loop = command(["losetup", "--find", "--show", "--nooverlap", str(self.image)])
+        self.verify()
+        write_json(self.output / "device.json", {"loop": self.loop, "dm": self.name, "uuid": self.identity, "image": str(self.image)})
+        command(["dmsetup", "create", self.name, "--uuid", self.identity, "--table", self.table()])
+        self.mapped = True
+        self.verify()
+        return self.device
+
+    def switch(self, failed):
+        self.verify()
+        command(["dmsetup", "suspend", "--noflush", "--nolockfs", self.name])
+        try:
+            command(["dmsetup", "reload", self.name, "--table", self.table(failed)])
+        finally:
+            command(["dmsetup", "resume", self.name])
+
+    def inject(self):
+        files = sorted((self.volume / "db/generations").glob("*/*.sst"), key=lambda path: path.stat().st_size, reverse=True)
+        if not files or any(path.is_symlink() or not path.resolve().is_relative_to(self.volume.resolve()) for path in files):
+            raise ValueError("Expected owned state SST files before injection")
+        fd = os.open(files[0], os.O_RDONLY | os.O_DIRECT)
+        observed = None
+        try:
+            self.switch(True)
+            with mmap.mmap(-1, 4096) as block:
+                try:
+                    os.preadv(fd, [block], 0)
+                except OSError as error:
+                    observed = error.errno
+        finally:
+            os.close(fd)
+        if observed != errno.EIO:
+            raise RuntimeError(f"Direct SST read did not observe EIO: {observed}")
+        return {"errno": observed, "probe_file": str(files[0].relative_to(self.volume)), "probe": "O_DIRECT SST read", "dm_table": command(["dmsetup", "table", self.name])}
+
+    def repair(self):
+        self.switch(False)
+        command(["umount", str(self.volume)])
+        self.mounted = False
+        checked = command(["e2fsck", "-p", self.device], accepted=(0, 1))
+        command(["mount", "-o", "nodev,nosuid,noexec", self.device, str(self.volume)])
+        self.mounted = True
+        return {"fsck": checked, "dm_table": command(["dmsetup", "table", self.name])}
+
+    def run(self, args):
+        process = subprocess.Popen(args, cwd=REPO, start_new_session=True)
+        deadline = time.monotonic() + 300
+        expected = 1
+        try:
+            while process.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(args, 300)
+                path = self.output / "control-request.json"
+                if path.exists():
+                    request = json.loads(path.read_text())
+                    if request.get("sequence") != expected - 1:
+                        action = validate_control(request, expected)
+                        evidence = self.inject() if action == "inject" else self.repair()
+                        reply = {**request, "status": "passed", **evidence}
+                        self.events.append(reply)
+                        write_json(self.output / "control-response.json", reply)
+                        os.chown(self.output / "control-response.json", self.image.stat().st_uid, self.image.stat().st_gid)
+                        expected += 1
+                time.sleep(0.05)
+            if process.returncode == 0 and expected != 3:
+                raise ValueError("EIO test did not execute exactly one injection and repair")
+            return process.returncode
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=5)
+
+    def close(self):
+        if self.mapped:
+            self.switch(False)
+            if self.mounted:
+                command(["umount", str(self.volume)])
+                self.mounted = False
+            self.verify()
+            command(["dmsetup", "remove", self.name])
+            self.mapped = False
+        if self.loop:
+            self.verify()
+            command(["losetup", "--detach", self.loop])
+            self.loop = None
+
+
+def interrupt_worker(signum, frame):
+    raise TimeoutError(f"Isolated worker interrupted by signal {signum}")
+
+
 def worker(output):
     import pwd
 
     manifest = json.loads((output / "manifest.json").read_text())
     check_worker_isolation(manifest, namespaces())
+    signal.signal(signal.SIGTERM, interrupt_worker)
     image = output / "volume.img"
     volume = output / "volume"
     owner = pwd.getpwuid(manifest["uid"])
@@ -66,12 +224,16 @@ def worker(output):
         raise ValueError("Refusing to format anything other than this run's bounded image")
     result = {"schema_version": 1, "status": "failed", "mounted": False, "unmounted": False, "namespaces": namespaces()}
     mounted = False
+    eio = EioVolume(output) if manifest.get("fault") == "eio" else None
     code = 1
     try:
+        device = eio.create() if eio else str(image)
         with (output / "mkfs.log").open("w") as log:
-            subprocess.run(["mkfs.ext4", "-q", "-F", "-m", "0", "-E", "lazy_itable_init=0,lazy_journal_init=0", str(image)], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=30)
-        subprocess.run(["mount", "-o", "loop,nodev,nosuid,noexec", str(image), str(volume)], check=True, timeout=30)
+            subprocess.run(["mkfs.ext4", "-q", "-F", "-m", "0", "-E", "lazy_itable_init=0,lazy_journal_init=0", device], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=30)
+        subprocess.run(["mount", "-o", "nodev,nosuid,noexec" if eio else "loop,nodev,nosuid,noexec", device, str(volume)], check=True, timeout=30)
         mounted = True
+        if eio:
+            eio.mounted = True
         result["mounted"] = True
         subprocess.run(["ip", "link", "set", "lo", "up"], check=True, timeout=10)
         os.chown(volume, owner.pw_uid, owner.pw_gid)
@@ -81,23 +243,35 @@ def worker(output):
             raise ValueError("Isolated ext4 volume verification failed")
         result["filesystem"] = {**mount, "total_bytes": stat.f_blocks * stat.f_frsize, "device_id": os.stat(volume).st_dev}
         proof = {"schema_version": 1, "volume": str(volume), "image_bytes": IMAGE_BYTES, "device_id": os.stat(volume).st_dev, "namespaces": namespaces()}
+        if eio:
+            proof.update(fault="eio", control=str(output))
         write_json(output / "volume-proof.json", proof)
         os.chown(output / "volume-proof.json", owner.pw_uid, owner.pw_gid)
         env_args = [f"PATH={owner.pw_dir}/.cargo/bin:/usr/local/bin:/usr/bin:/bin", f"KLOG_FAULT_PROOF={output / 'volume-proof.json'}", f"CXXFLAGS={manifest['cxxflags']}", f"CARGO_BUILD_JOBS={manifest['build_jobs']}"]
-        command = ["sudo", "-n", "-u", owner.pw_name, "-H", "env", *env_args, sys.executable, str(MODULE / "tools/run_validation.py"), "--scenario", "storage-enospc", "--output", str(output / "validation"), "--timeout", "180", "--build-timeout", "120"]
-        completed = subprocess.run(command, cwd=REPO, timeout=320)
-        result["validation_exit_code"] = completed.returncode
+        command = ["sudo", "-n", "-u", owner.pw_name, "-H", "env", *env_args, sys.executable, str(MODULE / "tools/run_validation.py"), "--scenario", "storage-eio-state" if eio else "storage-enospc", "--output", str(output / "validation"), "--timeout", "180", "--build-timeout", "120"]
+        exit_code = eio.run(command) if eio else subprocess.run(command, cwd=REPO, timeout=320).returncode
+        result["validation_exit_code"] = exit_code
         validation = json.loads((output / "validation/result.json").read_text())
-        if completed.returncode == 0 and validation["status"] == "passed" and validation["counts"] == {"passed": 1, "failed": 0, "not_run": 0}:
+        if exit_code == 0 and validation["status"] == "passed" and validation["counts"] == {"passed": 1, "failed": 0, "not_run": 0}:
             result["status"] = "passed"
             code = 0
         elif validation["status"] == "not_run":
             result["status"] = "not_run"
             code = 2
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
     finally:
-        if mounted:
+        if eio:
+            result["eio_events"] = eio.events
+            result["dm_removed"] = False
+            try:
+                eio.close()
+                result["unmounted"] = mounted
+                result["dm_removed"] = True
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                result.update(status="failed", cleanup_error=str(error))
+                code = 1
+        elif mounted:
             try:
                 subprocess.run(["umount", str(volume)], check=True, timeout=20)
                 result["unmounted"] = True
@@ -106,7 +280,7 @@ def worker(output):
                 result["cleanup_error"] = str(error)
                 code = 1
         write_json(output / "worker-result.json", result)
-        for name in ["mkfs.log", "worker-result.json", "volume-proof.json"]:
+        for name in ["mkfs.log", "worker-result.json", "volume-proof.json", "device.json"]:
             path = output / name
             if path.exists():
                 os.chown(path, owner.pw_uid, owner.pw_gid, follow_symlinks=False)
@@ -127,7 +301,7 @@ def finish(output, exit_code):
         result["loop_detached"] = attached.returncode == 0 and not attached.stdout.strip()
     except (OSError, subprocess.SubprocessError) as error:
         result["cleanup_error"] = str(error)
-    complete = result.get("mounted") and result.get("unmounted") and result["loop_detached"]
+    complete = result.get("mounted") and result.get("unmounted") and result["loop_detached"] and result.get("dm_removed", True)
     passed = exit_code == 0 and result.get("status") == "passed" and complete
     not_run = exit_code == 2 and result.get("status") == "not_run" and complete
     result["status"] = "passed" if passed else "not_run" if not_run else "failed"
@@ -143,7 +317,8 @@ def finish(output, exit_code):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check or run a bounded ext4 ENOSPC drill in private mount/PID/network namespaces")
+    parser = argparse.ArgumentParser(description="Check or run a bounded ext4 ENOSPC/EIO drill in private mount/PID/network namespaces")
+    parser.add_argument("--fault", choices=["enospc", "eio"], default="enospc")
     parser.add_argument("--run", action="store_true", help="run the isolated daemon drill; otherwise only inspect prerequisites")
     parser.add_argument("--output", type=Path, help="new directory below src/target/klog-validation")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
@@ -153,7 +328,7 @@ def main():
             parser.error("isolated worker requires sudo")
         return worker(args.worker.resolve())
     os.umask(0o077)
-    readiness = preflight()
+    readiness = preflight(args.fault)
     print(json.dumps(readiness, ensure_ascii=False, indent=2), flush=True)
     if not args.run or readiness["status"] != "ready":
         return 0 if readiness["status"] == "ready" else 2
@@ -164,7 +339,7 @@ def main():
     output.mkdir(parents=True, mode=0o700)
     (output / "volume").mkdir()
     write_json(output / "environment.json", readiness)
-    write_json(output / "manifest.json", {"uid": os.geteuid(), "image_bytes": IMAGE_BYTES, "namespaces": namespaces(), "cxxflags": os.environ.get("CXXFLAGS", "-include cstdint"), "build_jobs": os.environ.get("CARGO_BUILD_JOBS", "4")})
+    write_json(output / "manifest.json", {"uid": os.geteuid(), "fault": args.fault, "image_bytes": IMAGE_BYTES, "namespaces": namespaces(), "cxxflags": os.environ.get("CXXFLAGS", "-include cstdint"), "build_jobs": os.environ.get("CARGO_BUILD_JOBS", "4")})
     with (output / "volume.img").open("xb") as image:
         os.posix_fallocate(image.fileno(), 0, IMAGE_BYTES)
     command = ["sudo", "-n", "unshare", "--mount", "--net", "--pid", "--fork", "--kill-child", "--mount-proc", "--propagation", "private", "timeout", "--signal=TERM", "--kill-after=10", "360", sys.executable, str(Path(__file__).resolve()), "--worker", str(output)]

@@ -452,6 +452,12 @@ def run(args):
                     pending["reason"] = "catalog case selector matched zero tests"
                     write_json(report_path, report)
                     continue
+            if scenario.get("exclude_cases"):
+                names = [name for name in names if not any(fnmatch.fnmatchcase(name, pattern) for pattern in scenario["exclude_cases"])]
+                if not names:
+                    pending["reason"] = "catalog exclusion left zero tests"
+                    write_json(report_path, report)
+                    continue
             if args.case:
                 names = [name for name in names if fnmatch.fnmatchcase(name, args.case)]
                 if not names:
@@ -542,6 +548,10 @@ def finish(report, path):
     return {"passed": 0, "failed": 1, "not_run": 2}[report["status"]]
 
 
+def interrupt_runner(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run catalogued klog validation with strict execution accounting and failure artifacts")
     parser.add_argument("--list", action="store_true")
@@ -556,6 +566,7 @@ def main():
     args = parser.parse_args()
     if args.timeout <= 0 or args.build_timeout <= 0:
         parser.error("timeouts must be positive")
+    signal.signal(signal.SIGTERM, interrupt_runner)
     os.umask(0o077)
     try:
         return run(args)

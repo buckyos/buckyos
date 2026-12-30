@@ -2,6 +2,7 @@ schema_version = 1
 
 [[scenario]]
 id = "unit-library"
+exclude_cases = ["test::state_machine_safety::storage_device::*"]
 suite = "unit"
 kind = "rust"
 target = "klog"
@@ -589,3 +590,24 @@ loopback = true
 membership_report = true
 manual = true
 run_ignored = true
+
+[[scenario]]
+id = "storage-midflight"
+manual = true
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_midflight::*"
+loopback = false
+assertions = "预留成功后的归档/接收/暂存/解包/同步错误矩阵、旧状态完整性、发布后重启、purge 屏障及预算释放；确定性模拟不等同于真实设备故障"
+
+[[scenario]]
+id = "storage-eio-state"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_state_sst_eio_and_recovery"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立 ext4 状态盘 SST 直接读取真实 EIO、快照错误和 purge 屏障、健康 Raft 日志保留、文件系统修复后完整恢复；须由隔离入口提供挂载证明"

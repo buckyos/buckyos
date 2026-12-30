@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
+mod faults;
+
 pub const COPY_BUFFER_BYTES: usize = 64 * 1024;
 pub const MAX_INLINE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_META_BYTES: u64 = 1024 * 1024;
@@ -48,6 +51,8 @@ pub struct SnapshotResources {
     pub limits: SnapshotLimits,
     used: AtomicU64,
     peak: AtomicU64,
+    #[cfg(test)]
+    fault: Mutex<Option<faults::IoFault>>,
 }
 
 impl SnapshotResources {
@@ -57,6 +62,8 @@ impl SnapshotResources {
             limits,
             used: AtomicU64::new(0),
             peak: AtomicU64::new(0),
+            #[cfg(test)]
+            fault: Mutex::new(None),
         }))
     }
 
@@ -328,6 +335,12 @@ impl SnapshotFile {
         })
     }
     pub async fn sync_all(&self) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(guard) = &self.guard {
+            guard
+                .test_resources()
+                .sync_io("receive-sync", self.metadata().await?.len())?;
+        }
         self.file.as_ref().unwrap().sync_all().await
     }
     pub async fn metadata(&self) -> io::Result<std::fs::Metadata> {
@@ -364,9 +377,20 @@ impl tokio::io::AsyncWrite for SnapshotFile {
                 "Snapshot receive byte limit exceeded",
             )));
         }
+        #[cfg(test)]
+        let resources = self.guard.as_ref().map(|g| g.test_resources());
+        #[cfg(test)]
+        let buf = match &resources {
+            Some(resources) => &buf[..resources.permit_io("receive-write", buf.len())?],
+            None => buf,
+        };
         let result = std::pin::Pin::new(self.file.as_mut().unwrap()).poll_write(cx, buf);
         if let std::task::Poll::Ready(Ok(count)) = &result {
             self.position += *count as u64;
+            #[cfg(test)]
+            if let Some(resources) = &resources {
+                resources.completed_io("receive-write", *count);
+            }
         }
         result
     }

@@ -35,6 +35,41 @@ class StorageFaultTests(unittest.TestCase):
                 self.assertTrue(result["blockers"])
                 self.assertEqual(calls, 0)
 
+    def test_eio_requires_linear_and_error_targets(self):
+        for targets, ready in [("linear v1\nerror v1\n", True), ("linear v1\n", False)]:
+            with self.subTest(targets=targets), patch.object(faults.platform, "system", return_value="Linux"), patch.object(faults.os, "geteuid", return_value=1000), patch.object(faults.shutil, "which", return_value="/bin/tool"), patch.object(faults.shutil, "disk_usage", return_value=SimpleNamespace(free=4 * 1024**3)), patch.object(faults.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=targets)):
+                self.assertEqual(faults.preflight("eio")["status"], "ready" if ready else "not_run")
+
+    def test_controller_rejects_skipped_repeated_or_injected_actions(self):
+        self.assertEqual(faults.validate_control({"sequence": 1, "action": "inject"}, 1), "inject")
+        self.assertEqual(faults.validate_control({"sequence": 2, "action": "repair"}, 2), "repair")
+        for request in [{"sequence": 2, "action": "inject"}, {"sequence": 1, "action": "repair"}, {"sequence": 1, "action": "inject", "device": "/dev/sda"}, {}]:
+            with self.subTest(request=request), self.assertRaises(ValueError):
+                faults.validate_control(request, 1)
+
+    def test_eio_refuses_devices_outside_owned_image_or_uuid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (root / "volume.img").open("wb") as image:
+                image.truncate(faults.IMAGE_BYTES)
+            disk = faults.EioVolume(root)
+            disk.loop = "/dev/loop-test"
+            disk.mapped = True
+            for answers in [["/unrelated/image"], [str(disk.image), "foreign-uuid"]]:
+                with self.subTest(answers=answers), patch.object(faults, "command", side_effect=answers) as run, self.assertRaises(ValueError):
+                    disk.switch(True)
+                self.assertFalse(any(call.args[0][1] in {"suspend", "reload", "resume"} for call in run.call_args_list))
+
+    def test_eio_cleanup_failure_cannot_delete_image_or_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "volume.img").write_bytes(b"evidence")
+            (root / "worker-result.json").write_text(json.dumps({"status": "passed", "mounted": True, "unmounted": True, "dm_removed": False}))
+            with patch.object(faults.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="")):
+                result = faults.finish(root, 0)
+            self.assertEqual(result["status"], "failed")
+            self.assertTrue((root / "volume.img").exists())
+
     def test_namespace_timeout_is_not_run(self):
         result, calls = self.preflight(error=subprocess.TimeoutExpired("unshare", 15))
         self.assertEqual(result["status"], "not_run")

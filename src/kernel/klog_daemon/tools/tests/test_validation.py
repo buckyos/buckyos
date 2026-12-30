@@ -1,6 +1,9 @@
 import importlib.util
 import json
 import os
+import signal
+import subprocess
+import time
 from pathlib import Path
 import sys
 import tempfile
@@ -111,6 +114,15 @@ class ValidationTests(unittest.TestCase):
                     (root / "cleanup-report.json").write_text(json.dumps({**report,key:value}))
                     self.assertEqual(validation.cleanup_verdict(root, True)[0], "failed")
 
+    def test_privileged_storage_is_explicit_and_matrix_is_not_duplicated_by_default(self):
+        scenarios = {item["id"]: item for item in validation.load_catalog(validation.MODULE / "validation.toml")}
+        case = scenarios["storage-eio-state"]["case"]
+        self.assertTrue(scenarios["storage-eio-state"]["manual"])
+        self.assertTrue(scenarios["storage-eio-state"]["run_ignored"])
+        self.assertTrue(any(validation.fnmatch.fnmatchcase(case, pattern) for pattern in scenarios["unit-library"]["exclude_cases"]))
+        self.assertTrue(scenarios["storage-midflight"]["manual"])
+        self.assertEqual(scenarios["storage-midflight"]["target"], "klog")
+
     def test_cleanup_soak_is_manual_and_outside_default_cluster_suite(self):
         catalog = validation.load_catalog(validation.MODULE / "validation.toml")
         scenario = next(s for s in catalog if s["id"] == "local-cleanup-soak")
@@ -173,6 +185,30 @@ finally:
             result = validation.execute([sys.executable, "-c", "print('x' * 10000)"], root, os.environ.copy(), root / "command.log", 5, limit=100)
             self.assertEqual(result["termination"], "log_limit")
 
+    def test_sigterm_reaps_only_the_runner_owned_process_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            child = root / "child.pid"
+            code = f"import os,time; from pathlib import Path; Path({str(child)!r}).write_text(str(os.getpid())); time.sleep(30)"
+            script = f"import sys,signal; from pathlib import Path; sys.path.insert(0, {str(Path(validation.__file__).parent)!r}); import run_validation as v; signal.signal(signal.SIGTERM, v.interrupt_runner); v.execute([sys.executable, '-c', {code!r}], Path({tmp!r}), dict(v.os.environ), Path({str(root / 'command.log')!r}), 30)"
+            runner = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            try:
+                deadline = time.monotonic() + 5
+                while not child.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(child.exists())
+                pid = int(child.read_text())
+                runner.send_signal(signal.SIGTERM)
+                _, stderr = runner.communicate(timeout=5)
+                self.assertNotEqual(runner.returncode, 0)
+                self.assertIn(b"KeyboardInterrupt", stderr)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+            finally:
+                if runner.poll() is None:
+                    runner.send_signal(signal.SIGTERM)
+                    runner.communicate(timeout=5)
+
     def test_catalog_rejects_duplicate_and_unknown_versions(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "catalog.toml"
@@ -186,7 +222,7 @@ finally:
 
     def test_catalog_case_isolation_and_empty_intersections(self):
         catalog = [{"id": "vm-a", "kind": "rust", "suite": "vm", "target": "cross_vm", "case": "case_a", "run_ignored": True, "assertions": "fixture"},
-                   {"id": "vm-b", "kind": "rust", "suite": "vm", "target": "cross_vm", "case": "case_b", "run_ignored": True, "assertions": "fixture"}]
+                   {"id": "vm-b", "kind": "rust", "suite": "vm", "target": "cross_vm", "case": "case_*", "exclude_cases": ["case_a"], "run_ignored": True, "assertions": "fixture"}]
         for scenario, pattern, listing, expected in [
                 ("vm-a", None, "case_a: test\ncase_b: test\n", "case_a"),
                 ("vm-b", None, "case_a: test\ncase_b: test\n", "case_b"),
