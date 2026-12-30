@@ -440,6 +440,12 @@ async fn a_rewrite_of_the_same_length_within_a_second_is_a_new_version() {
     let first = get(None).await;
     let tag = first.headers()["etag"].to_str().unwrap().to_string();
     assert_eq!(first.bytes().await.unwrap().to_vec(), a);
+    // A client compares what it reads with what stat and list said (Text Editor refuses a mismatch).
+    let version = before["etag"].as_str().unwrap();
+    assert_eq!(tag, format!("W/\"{version}\""));
+    let listed = s.ok("list", json!({"at": {"realm": "dfs", "path": "/home"}, "want": ["ident"]})).await;
+    let entry = listed["entries"].as_array().unwrap().iter().find(|e| e["name"] == "doc.txt").unwrap();
+    assert_eq!(entry["target"]["attrs"]["etag"], version);
     assert_eq!(get(Some(tag.clone())).await.status().as_u16(), 304);
     let probe = json!({"args": {"digests": [{"hash": hash, "size": a.len()}]}});
     assert_eq!(s.ok("probe", probe.clone()).await["missing"], json!([]));

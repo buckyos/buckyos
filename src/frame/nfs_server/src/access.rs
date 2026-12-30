@@ -8,7 +8,7 @@
 use crate::acl::*;
 use crate::error::*;
 use crate::filedb::CollectionRow;
-use crate::fsutil::{join_root, lstat, native_meta_of, node_meta, normalize_rel, unix_now, NodeMeta};
+use crate::fsutil::{join_root, lstat, node_meta, normalize_rel, unix_now, NodeMeta};
 use crate::namespace::{canonical_path, current_zone_cyfs_path, Node};
 use crate::state::AppState;
 use crate::types::{Locator, WireRef};
@@ -192,7 +192,8 @@ impl AppState {
     }
 
     /// Opens a file the way the data plane reads it. Length and version come from the opened
-    /// file, so they belong to the bytes read even when the path is replaced meanwhile.
+    /// file, so they belong to the bytes read even when the path is replaced meanwhile. The version
+    /// is the one `stat` and `list` answer: like theirs, it has no file id on Windows.
     pub fn open_file(&self, actor: &Actor, root: &str, rel: &str, meta: &NodeMeta) -> NfsResult<(std::fs::File, NodeMeta)> {
         readable_kind(meta)?;
         let cfg = self.config.root(root).ok_or_else(|| stale("root gone"))?;
@@ -201,7 +202,7 @@ impl AppState {
             self.follow_symlink(actor, &full)?;
         }
         let file = std::fs::File::open(&full)?;
-        let meta = native_meta_of(&file)?;
+        let meta = node_meta(&file.metadata()?);
         Ok((file, meta))
     }
 

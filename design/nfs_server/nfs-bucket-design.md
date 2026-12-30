@@ -287,7 +287,7 @@ data/documents  versions/B  → cydir B ─┬─ page       → jobj B
 
 **单文件版本。** [#915 的修复](https://github.com/buckyos/buckyos/commit/bcf7bdaaf0aa9053f9297642e4419e79a1061943)统一了版本判断和哈希缓存。目录树同步另见 §8.2、§8.3。
 
-1. **一种版本。** 由 [fsutil.rs](../../src/frame/nfs_server/src/fsutil.rs) 提供版本函数，内容是大小、纳秒修改时间、inode 和 ctime，对外不透明。ETag、提交冲突和目录指纹都用它，这些值只在内存和响应里，不涉及落盘。Windows 用 `native_stat` 取文件 ID，没有 ctime 时比较其余三项。
+1. **一种版本。** 由 [fsutil.rs](../../src/frame/nfs_server/src/fsutil.rs) 提供版本函数，内容是大小、纳秒修改时间、inode 和 ctime，对外不透明。ETag、提交冲突和目录指纹都用它，这些值只在内存和响应里，不涉及落盘。Windows 没有 ctime；文件 ID 要用 `native_stat` 打开文件才能取到，只有提交用它，`stat`、`list` 和 `GET` 的 ETag 都不含文件 ID，三者必须相等。
 2. **先打开，再取版本。** 读取时从已经打开的文件上取版本，正文和 ETag 才一定来自同一份文件。
 3. **一份哈希缓存。** 预览管线的 `native_obj_id` 已经按路径、大小和纳秒时间缓存哈希（`preview_inputs` 表），不匹配就重算。秒传和 `probe` 改为从 `content_index` 找到路径，再用它核对内容。提交时服务端已经算出哈希，顺手写入这份缓存。移动文件时，缓存和 `content_index` 一起改路径。`content_index` 只负责从哈希找路径，锚点里的 `full_hash` 不再当作内容证据。表结构不变。
 4. **列表只返回核对过的对象 ID。** 列目录和“最近使用”只查缓存，版本不匹配就不返回 `obj_id`，不在列表里重算。

@@ -411,15 +411,10 @@ impl NodeMeta {
     }
 }
 
-/// lstat with the real file id on Windows too, for a version that has to tell a replaced file.
+/// lstat with the real file id on Windows too, for a commit that has to tell a replaced file.
+/// On Windows its version is not the etag, which comes from `node_meta` everywhere.
 pub fn native_meta(path: &Path) -> std::io::Result<NodeMeta> {
     let (meta, id) = native_stat(path, false)?;
-    Ok(NodeMeta { id, ..node_meta(&meta) })
-}
-
-/// `native_meta` of a file that is open.
-pub fn native_meta_of(file: &std::fs::File) -> std::io::Result<NodeMeta> {
-    let (meta, id) = native_stat_of(file)?;
     Ok(NodeMeta { id, ..node_meta(&meta) })
 }
 

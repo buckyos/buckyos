@@ -9,7 +9,7 @@ use crate::archive::cache::create_private_sync;
 use crate::bucket::projection::ProjAt;
 use crate::config::ZipConfig;
 use crate::error::*;
-use crate::fsutil::{disk_free, native_meta_of, rel_split, unix_now, NodeMeta};
+use crate::fsutil::{disk_free, node_meta, rel_split, unix_now, NodeMeta};
 use crate::namespace::{Node, Rows};
 use crate::state::SharedState;
 use crate::types::{Locator, WantMask, WireRef};
@@ -704,7 +704,7 @@ struct Content {
 impl Content {
     fn unchanged(&self) -> NfsResult<bool> {
         match (&self.reader, &self.version) {
-            (Reader::File(file), Some(version)) => Ok(native_meta_of(file)?.version() == *version),
+            (Reader::File(file), Some(version)) => Ok(node_meta(&file.metadata()?).version() == *version),
             _ => Ok(true),
         }
     }

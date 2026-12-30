@@ -252,7 +252,7 @@ Node/Entry/list 报文也不得退回 Folder-only 形态。
 | revision CAS(协议客户端之间) | 忠实 | Container 写入全部串行经过 nfs_server |
 | 租约 I4(协议客户端之间) | 忠实 | 多标签页/多设备单写保护是真的 |
 | 租约(对服务器本机进程) | **劝告性** | 旁路编辑在 `commit_file` 时显式冲突(比较下面的文件版本),不静默覆盖 |
-| 文件内容版本(`etag`、HTTP `ETag`、提交冲突、目录指纹) | 忠实,有两处边界 | 同一种不透明版本:大小、纳秒修改时间、inode、ctime(Windows 是文件 ID,没有 ctime)。数据面先打开文件再取版本,正文和 `ETag` 来自同一份文件。边界见下 |
+| 文件内容版本(`etag`、HTTP `ETag`、提交冲突、目录指纹) | 忠实,有两处边界 | 同一种不透明版本:大小、纳秒修改时间、inode、ctime(Windows 没有 ctime;文件 ID 只用于提交冲突,`stat`、`list` 和 `GET` 的 `etag` 都不含它,三者始终相等)。数据面先打开文件再取版本,正文和 `ETag` 来自同一份文件。边界见下 |
 | `obj_id` / `probe` / 按 hash `commit_file` | 忠实 | 只认这个版本的内容哈希(`preview_inputs`,按路径、大小、纳秒修改时间缓存;提交时写入,移动时跟随)。列目录、`stat` 和“最近使用”只查缓存,对不上就不返回 `obj_id`;`probe` 和秒传对不上就重算,仍不一致按缺失处理。挂载里的文件不返回 `obj_id`,参与秒传时每次重算 |
 | Dir revision 跨重启单调(I3) | **降级** | 只做相等比较，重启后重新列举。View/Collection generation 持久化 |
 | `NEED_PULL`(I6) | 服务端不产生 | v1 全部内容在本地;客户端仍须实现三态处理 |
