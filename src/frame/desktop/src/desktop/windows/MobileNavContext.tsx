@@ -41,10 +41,12 @@ export interface WindowChromeSnapshot {
   scroll: ScrollHideState
   /** How much of the window's content the host's title row and bars cover (an iframe App is told with `frame.insets`). */
   insets: FrameInsets
+  /** The host draws the title row for this window, its "more" menu included (not every phone-sized window has one). */
+  titleRow: boolean
 }
 
 const noInsets: FrameInsets = { top: 0, bottom: 0 }
-const emptySnapshot: WindowChromeSnapshot = { canGoBack: false, header: {}, menu: [], scroller: null, scroll: scrollHideStart(), insets: noInsets }
+const emptySnapshot: WindowChromeSnapshot = { canGoBack: false, header: {}, menu: [], scroller: null, scroll: scrollHideStart(), insets: noInsets, titleRow: false }
 /** Registrations outside any window. */
 const GLOBAL = ''
 
@@ -64,6 +66,7 @@ export class WindowChromeStore {
   private snapshots = new Map<string, WindowChromeSnapshot>()
   private scrolls = new Map<string, ScrollHideState>()
   private insets = new Map<string, FrameInsets>()
+  private titleRows = new Set<string>()
   private listeners = new Set<() => void>()
   private seq = 0
 
@@ -143,10 +146,18 @@ export class WindowChromeStore {
     this.changed(windowId)
   }
 
+  setTitleRow(windowId: string, shown: boolean) {
+    if (this.titleRows.has(windowId) === shown) return
+    if (shown) this.titleRows.add(windowId)
+    else this.titleRows.delete(windowId)
+    this.changed(windowId)
+  }
+
   forget(windowId: string) {
     this.windows.delete(windowId)
     this.scrolls.delete(windowId)
     this.insets.delete(windowId)
+    this.titleRows.delete(windowId)
     this.changed(windowId)
   }
 
@@ -155,7 +166,7 @@ export class WindowChromeStore {
     if (cached) return cached
     const own = this.windows.get(windowId)
     const global = windowId === GLOBAL ? undefined : this.windows.get(GLOBAL)
-    if (!own && !global && !this.scrolls.has(windowId) && !this.insets.has(windowId)) return emptySnapshot
+    if (!own && !global && !this.scrolls.has(windowId) && !this.insets.has(windowId) && !this.titleRows.has(windowId)) return emptySnapshot
     const back = [...(own?.back ?? []), ...(global?.back ?? [])]
     const from = this.coverSeq(windowId)
     const headers = own?.header ?? []
@@ -173,6 +184,7 @@ export class WindowChromeStore {
       scroller: own?.scroller ?? null,
       scroll: this.scrolls.get(windowId) ?? scrollHideStart(),
       insets: this.insets.get(windowId) ?? noInsets,
+      titleRow: this.titleRows.has(windowId),
     }
     this.snapshots.set(windowId, snapshot)
     return snapshot
@@ -239,6 +251,12 @@ export function useWindowChrome(windowId: string | undefined): WindowChromeSnaps
   const store = useContext(ChromeStoreContext)
   const id = windowId ?? GLOBAL
   return useSyncExternalStore(store?.subscribe ?? noopSubscribe, () => store?.getSnapshot(id) ?? emptySnapshot)
+}
+
+/** Whether the host draws a title row, with its "more" menu, for the window this component is in: a page then puts its
+ * actions there (`useWindowMenu`) instead of a bar of its own. */
+export function useWindowTitleRow(): boolean {
+  return useWindowChrome(useWindowScope()).titleRow
 }
 
 /** The scroll-hide state of the window this component is in (the footer tabs follow it). */

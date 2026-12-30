@@ -8904,7 +8904,7 @@
   "aiCenter.local.engine.variants": "{{engine}} 能執行的量化檔。",
   "aiCenter.local.deploy.engineDownload": "第一次使用時還要下載引擎（約 {{size}}）。",
   "aiCenter.local.deploy.prepareFailed": "沒能準備部署：{{reason}}",
-  "aiCenter.local.fit.unified": "在 Apple 晶片的 GPU 上執行（共享記憶體）",
+  "aiCenter.local.fit.unified": "在 GPU 上執行（共享記憶體）",
   "aiCenter.local.list.tts": "語音合成 · 用於個人音色",
   "aiCenter.local.hw.macos": "macOS {{version}}",
   "aiCenter.local.hw.needsOs": "需要 macOS {{min}} 或更新版本，這台 Mac 是 {{version}}。",

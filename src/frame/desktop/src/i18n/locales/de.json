@@ -8903,7 +8903,7 @@
   "aiCenter.local.engine.variants": "Quantisierungen, die {{engine}} ausführen kann.",
   "aiCenter.local.deploy.engineDownload": "Beim ersten Einsatz wird auch die Engine heruntergeladen (etwa {{size}}).",
   "aiCenter.local.deploy.prepareFailed": "Die Bereitstellung konnte nicht vorbereitet werden: {{reason}}",
-  "aiCenter.local.fit.unified": "Läuft auf der GPU des Apple-Chips (gemeinsamer Speicher)",
+  "aiCenter.local.fit.unified": "Läuft auf der GPU (gemeinsamer Speicher)",
   "aiCenter.local.list.tts": "Sprachausgabe · für persönliche Stimmen",
   "aiCenter.local.hw.macos": "macOS {{version}}",
   "aiCenter.local.hw.needsOs": "Braucht macOS {{min}} oder neuer; auf diesem Mac läuft {{version}}.",

@@ -16,7 +16,7 @@ use tempfile::TempDir;
 // ---------------------------------------------------------------------------
 
 fn nvidia(index: u32, name: &str, vram_mb: u64, driver: &str) -> ModelDevice {
-    ModelDevice { id: format!("gpu{index}"), vendor: GpuVendor::Nvidia, name: name.to_string(), vram_mb: Some(vram_mb), unified: false, driver_version: Some(driver.to_string()) }
+    ModelDevice { id: format!("gpu{index}"), vendor: GpuVendor::Nvidia, name: name.to_string(), vram_mb: Some(vram_mb), unified: false, usable_mb: None, driver_version: Some(driver.to_string()) }
 }
 
 fn host(platform: &str, devices: Vec<ModelDevice>) -> Hardware {
@@ -29,7 +29,7 @@ fn nvidia_smi_lines_become_gpus() {
     let gpus = parse_nvidia_smi(out);
     assert_eq!(gpus.len(), 2);
     assert_eq!(gpus[0], NvidiaGpu { index: 0, name: "NVIDIA GeForce RTX 3060".into(), vram_mb: 12288, driver: "580.95.05".into(), bus: "00000000:01:00.0".into() });
-    let devices = merge_devices("linux-x86_64", &gpus, &[], &[]);
+    let devices = merge_devices("linux-x86_64", 65536, &gpus, &[], &[]);
     assert_eq!(devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["gpu0", "gpu1"]);
     assert_eq!(devices[1].vram_mb, Some(16376));
 }
@@ -53,7 +53,7 @@ fn drm_cards_give_the_vendor_and_dedicated_memory() {
     assert_eq!((cards[0].vendor, cards[0].vram_mb), (GpuVendor::Amd, Some(16368)));
     assert_eq!((cards[1].vendor, cards[1].vram_mb), (GpuVendor::Intel, None));
 
-    let devices = merge_devices("linux-x86_64", &[], &cards, &[]);
+    let devices = merge_devices("linux-x86_64", 32768, &[], &cards, &[]);
     assert_eq!(devices[0].id, "gpu0");
     assert!(!devices[0].unified && devices[0].vram_mb == Some(16368));
     assert!(devices[1].unified && devices[1].vram_mb.is_none(), "an integrated GPU shares system memory");
@@ -68,10 +68,10 @@ fn drm_cards_give_the_vendor_and_dedicated_memory() {
 fn an_nvidia_card_is_counted_once_and_an_igpu_has_no_pool() {
     let gpus = parse_nvidia_smi("0, NVIDIA GeForce RTX 3060, 12288, 570.86.10, 00000000:01:00.0");
     let drm = vec![
-        DrmCard { vendor: GpuVendor::Nvidia, device_id: "0x2504".into(), vram_mb: None, bus: Some("0000:01:00.0".into()) },
-        DrmCard { vendor: GpuVendor::Intel, device_id: "0x4680".into(), vram_mb: None, bus: Some("0000:00:02.0".into()) },
+        DrmCard { vendor: GpuVendor::Nvidia, device_id: "0x2504".into(), vram_mb: None, bus: Some("0000:01:00.0".into()), integrated: false, shared_mb: None },
+        DrmCard { vendor: GpuVendor::Intel, device_id: "0x4680".into(), vram_mb: None, bus: Some("0000:00:02.0".into()), integrated: false, shared_mb: None },
     ];
-    let devices = merge_devices("linux-x86_64", &gpus, &drm, &[]);
+    let devices = merge_devices("linux-x86_64", 65536, &gpus, &drm, &[]);
     assert_eq!(devices.len(), 2);
     assert_eq!((devices[0].vendor, devices[0].driver_version.as_deref()), (GpuVendor::Nvidia, Some("570.86.10")));
     assert!(devices[1].unified);
@@ -83,10 +83,110 @@ fn an_nvidia_card_is_counted_once_and_an_igpu_has_no_pool() {
 fn windows_adapters_come_from_the_registry_lines() {
     let out = "PCI\\VEN_1002&DEV_73BF&SUBSYS_0E3A1002|AMD Radeon RX 6800|17163091968\nPCI\\VEN_8086&DEV_46A6|Intel(R) Iris(R) Xe Graphics|134217728\nROOT\\BasicDisplay|Microsoft Basic Display Adapter|\n";
     let adapters = parse_windows_adapters(out);
-    assert_eq!(adapters, vec![(GpuVendor::Amd, "AMD Radeon RX 6800".to_string(), Some(16368)), (GpuVendor::Intel, "Intel(R) Iris(R) Xe Graphics".to_string(), Some(128))]);
-    let devices = merge_devices("windows-x86_64", &[], &[], &adapters);
+    assert_eq!(
+        adapters,
+        vec![
+            WindowsAdapter { pci_id: Some((0x1002, 0x73bf)), ..adapter(GpuVendor::Amd, "AMD Radeon RX 6800", 16368) },
+            WindowsAdapter { pci_id: Some((0x8086, 0x46a6)), ..adapter(GpuVendor::Intel, "Intel(R) Iris(R) Xe Graphics", 128) },
+        ]
+    );
+    let devices = merge_devices("windows-x86_64", 32768, &[], &[], &adapters);
     assert!(!devices[0].unified && devices[0].vram_mb == Some(16368));
-    assert!(devices[1].unified, "Intel on Windows counts as unified");
+    assert!(devices[1].unified, "without DXCore an Intel GPU counts as integrated");
+}
+
+fn adapter(vendor: GpuVendor, name: &str, vram_mb: u64) -> WindowsAdapter {
+    WindowsAdapter { vendor, name: name.into(), vram_mb: Some(vram_mb), pci_id: None, integrated: None, shared_mb: None }
+}
+
+fn windows_devices(mem_mb: u64, adapters: &[WindowsAdapter]) -> (Vec<ModelDevice>, Vec<String>) {
+    let devices = merge_devices("windows-x86_64", mem_mb, &[], &[], adapters);
+    let pools = pools_for(mem_mb, &devices, &BTreeMap::new()).into_iter().map(|p| p.name).collect();
+    (devices, pools)
+}
+
+#[test]
+fn an_integrated_gpu_is_unified_whatever_its_small_carve_out() {
+    for vram_mb in [512, 1024, 8192] {
+        let radeon = WindowsAdapter { integrated: Some(true), shared_mb: Some(15676), ..adapter(GpuVendor::Amd, "AMD Radeon(TM) 890M Graphics", vram_mb) };
+        let (devices, pools) = windows_devices(31352, &[radeon]);
+        assert!(devices[0].unified && devices[0].vram_mb.is_none(), "{vram_mb}");
+        assert_eq!(devices[0].usable_mb, Some(15676 + vram_mb));
+        assert_eq!(pools, ["mem"]);
+        assert!(unified_gpu(&devices).is_some());
+    }
+}
+
+#[test]
+fn a_carve_out_larger_than_system_memory_stays_a_pool() {
+    let halo = WindowsAdapter { integrated: Some(true), shared_mb: Some(16000), ..adapter(GpuVendor::Amd, "AMD Radeon(TM) 8060S Graphics", 98304) };
+    let (devices, pools) = windows_devices(32000, &[halo]);
+    assert_eq!((devices[0].unified, devices[0].vram_mb, devices[0].usable_mb), (false, Some(98304), None));
+    assert_eq!(pools, ["mem", "gpu0"]);
+}
+
+#[test]
+fn a_discrete_intel_card_has_a_pool_and_an_igpu_beside_a_card_runs_nothing() {
+    let arc = WindowsAdapter { integrated: Some(false), shared_mb: Some(16000), ..adapter(GpuVendor::Intel, "Intel(R) Arc(TM) B580 Graphics", 12288) };
+    let igpu = WindowsAdapter { integrated: Some(true), shared_mb: Some(16000), ..adapter(GpuVendor::Amd, "AMD Radeon(TM) Graphics", 512) };
+    let (devices, pools) = windows_devices(32000, &[arc, igpu]);
+    assert_eq!((devices[0].unified, devices[0].vram_mb), (false, Some(12288)));
+    assert!(devices[1].unified);
+    assert_eq!(pools, ["mem", "gpu0"]);
+    assert_eq!(unified_gpu(&devices), None);
+}
+
+#[test]
+fn an_apu_is_told_by_its_vddnb_voltage() {
+    let sys = tempfile::tempdir().unwrap();
+    let card = |name: &str, vram: u64, label: &str| {
+        let device = sys.path().join("class/drm").join(name).join("device");
+        fs::create_dir_all(device.join("hwmon/hwmon3")).unwrap();
+        fs::write(device.join("vendor"), "0x1002\n").unwrap();
+        fs::write(device.join("mem_info_vram_total"), (vram << 20).to_string()).unwrap();
+        fs::write(device.join("mem_info_gtt_total"), (15676u64 << 20).to_string()).unwrap();
+        fs::write(device.join("hwmon/hwmon3/in0_label"), "vddgfx\n").unwrap();
+        if !label.is_empty() {
+            fs::write(device.join("hwmon/hwmon3/in1_label"), label).unwrap();
+        }
+    };
+    card("card0", 512, "vddnb\n");
+    card("card1", 512, "");
+    let cards = read_drm(sys.path());
+    let devices = merge_devices("linux-x86_64", 31352, &[], &cards, &[]);
+    assert_eq!((devices[0].unified, devices[0].vram_mb, devices[0].usable_mb), (true, None, Some(16188)));
+    assert_eq!((devices[1].unified, devices[1].vram_mb, devices[1].usable_mb), (false, Some(512), None));
+}
+
+#[cfg(windows)]
+#[test]
+fn dxcore_answers() {
+    for adapter in super::dxcore::adapters() {
+        assert_ne!((adapter.vendor_id, adapter.device_id), (0, 0));
+    }
+}
+
+#[tokio::test]
+async fn a_model_booked_in_system_memory_runs_on_a_unified_gpu() {
+    let radeon = WindowsAdapter { integrated: Some(true), shared_mb: Some(15676), ..adapter(GpuVendor::Amd, "AMD Radeon(TM) 890M Graphics", 1024) };
+    let arc = WindowsAdapter { integrated: Some(false), ..adapter(GpuVendor::Intel, "Intel(R) Arc(TM) B580 Graphics", 12288) };
+    let alone = host("windows-x86_64", windows_devices(31352, &[radeon.clone()]).0);
+    let beside = host("windows-x86_64", windows_devices(31352, &[arc, radeon]).0);
+    let none = host("windows-x86_64", Vec::new());
+    let deployed: Deployed = serde_json::from_value(serde_json::json!({
+        "key": "k", "requested": "auto", "detect_seq": 0, "build": "windows-x86_64-vulkan", "backend": "vulkan",
+        "binary": "llama-server", "model": "m.gguf", "devices": {"gpu0": "Vulkan0"}, "unified_gpu": false
+    }))
+    .unwrap();
+    let f = fixture().await;
+    let mut config = model_config("m", "cydir:00", 1, ServiceInstanceState::Started);
+    let arg = |config: &AppServiceInstanceConfig, deployed: &Deployed, hardware: &Hardware| ModelInstance::new(&f.env, config).device_arg(deployed, hardware);
+    assert_eq!(arg(&config, &deployed, &alone), EngineDeviceArg::EngineDefault, "whatever an older node_daemon wrote down");
+    assert_eq!(arg(&config, &deployed, &beside), EngineDeviceArg::None);
+    assert_eq!(arg(&config, &deployed, &none), EngineDeviceArg::None);
+    assert_eq!(arg(&config, &Deployed { backend: BACKEND_CPU.into(), ..deployed.clone() }, &alone), EngineDeviceArg::None);
+    config.model.as_mut().unwrap().device = POOL_MEM.to_string();
+    assert_eq!(arg(&config, &deployed, &alone), EngineDeviceArg::None);
 }
 
 #[test]
@@ -202,7 +302,7 @@ fn builds_follow_the_hardware_and_the_driver() {
     assert_eq!(ids(&rtx, BACKEND_ROCM).unwrap(), vec![("linux-x86_64-rocm", false)]);
     assert!(ids(&rtx, BACKEND_METAL).unwrap_err().contains("no metal build for linux-x86_64"));
     assert_eq!(ids(&host("linux-x86_64", vec![]), DEVICE_AUTO).unwrap(), vec![("linux-x86_64-cpu", false)]);
-    let mac = host("darwin-arm64", vec![ModelDevice { id: "gpu0".into(), vendor: GpuVendor::Apple, name: "Apple".into(), vram_mb: None, unified: true, driver_version: None }]);
+    let mac = host("darwin-arm64", vec![ModelDevice { id: "gpu0".into(), vendor: GpuVendor::Apple, name: "Apple".into(), vram_mb: None, unified: true, usable_mb: None, driver_version: None }]);
     assert_eq!(ids(&mac, DEVICE_AUTO).unwrap(), vec![("darwin-arm64-metal", false)]);
     assert!(pools_for(mac.mem_mb, &mac.devices, &BTreeMap::new()).len() == 1, "unified memory: one pool");
 
@@ -222,7 +322,7 @@ fn builds_follow_the_hardware_and_the_driver() {
 fn pools_map_to_engine_devices_by_name() {
     let devices = vec![
         nvidia(0, "NVIDIA GeForce RTX 3060", 12288, "580.95.05"),
-        ModelDevice { id: "gpu1".into(), vendor: GpuVendor::Intel, name: "Intel GPU (0x4680)".into(), vram_mb: None, unified: true, driver_version: None },
+        ModelDevice { id: "gpu1".into(), vendor: GpuVendor::Intel, name: "Intel GPU (0x4680)".into(), vram_mb: None, unified: true, usable_mb: None, driver_version: None },
     ];
     let engine = vec![
         EngineDevice { name: "Vulkan0".into(), desc: "Intel(R) UHD Graphics 770 (ADL-S GT1)".into(), total_mb: Some(16000) },
@@ -1742,7 +1842,7 @@ mod builds {
     /// is checked again only with the builds already on the node (U6).
     #[tokio::test]
     async fn a_check_downloads_builds_only_for_the_engine_it_is_for() {
-        let apple = ModelDevice { id: "gpu0".into(), vendor: GpuVendor::Apple, name: "Apple Silicon GPU".into(), vram_mb: None, unified: true, driver_version: None };
+        let apple = ModelDevice { id: "gpu0".into(), vendor: GpuVendor::Apple, name: "Apple Silicon GPU".into(), vram_mb: None, unified: true, usable_mb: None, driver_version: None };
         let mac = Hardware { platform: "darwin-arm64".into(), os_version: Some("26.2".into()), mem_mb: 32768, devices: vec![apple] };
         let f = fixture_on(mac.clone()).await;
         install_package(&f.env.tools_root(), EXT_MODEL_LOADER_PACKAGE_ID, "1.0.0", "darwin-arm64", &[("llama-metal", "b1"), ("mlx-serve", "v1")]);

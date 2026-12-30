@@ -15,7 +15,8 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
   )
 }
 
-export function MediaSettingsDialog({ canUseWindow, onClose }: { canUseWindow: boolean; onClose: () => void }) {
+/** `choosesTarget`: where attachments open is a choice (a phone always opens Preview). */
+export function MediaSettingsDialog({ choosesTarget, canUseWindow, onClose }: { choosesTarget: boolean; canUseWindow: boolean; onClose: () => void }) {
   const { t } = useI18n()
   const settings = useMediaSettings()
   return (
@@ -36,12 +37,12 @@ export function MediaSettingsDialog({ canUseWindow, onClose }: { canUseWindow: b
             </button>
           </div>
           <div className="px-4 py-2">
-            <Row label={t('messagehub.media.openTarget', 'Open attachments in')} hint={canUseWindow ? undefined : t('messagehub.media.windowUnavailable', 'The Preview window is only available on the desktop.')}>
+            {choosesTarget ? <Row label={t('messagehub.media.openTarget', 'Open attachments in')} hint={canUseWindow ? undefined : t('messagehub.media.windowUnavailable', 'The Preview window is only available on the desktop.')}>
               <RadioGroup value={settings.previewTarget} onChange={(_, value) => mediaSettingsStore.update({ previewTarget: value as MediaPreviewTarget })}>
                 <FormControlLabel value="overlay" control={<Radio size="small" />} label={t('messagehub.media.targetOverlay', 'Pop-up in this window')} />
                 <FormControlLabel value="window" disabled={!canUseWindow} control={<Radio size="small" />} label={t('messagehub.media.targetWindow', 'Preview window')} />
               </RadioGroup>
-            </Row>
+            </Row> : null}
             <Row label={t('messagehub.media.autoplayGif', 'Autoplay GIFs')} hint={t('messagehub.media.autoplayGifHint', 'When off, GIFs show their first frame until opened.')}>
               <Switch
                 checked={settings.autoplayGif}

@@ -8903,7 +8903,7 @@
   "aiCenter.local.engine.variants": "{{engine}}(으)로 실행할 수 있는 양자화입니다.",
   "aiCenter.local.deploy.engineDownload": "처음 사용할 때 엔진도 다운로드합니다(약 {{size}}).",
   "aiCenter.local.deploy.prepareFailed": "배포를 준비하지 못했습니다: {{reason}}",
-  "aiCenter.local.fit.unified": "Apple 실리콘 GPU에서 실행됩니다(공유 메모리)",
+  "aiCenter.local.fit.unified": "GPU에서 실행됩니다(공유 메모리)",
   "aiCenter.local.list.tts": "음성 합성 · 개인 음성에 사용",
   "aiCenter.local.hw.macos": "macOS {{version}}",
   "aiCenter.local.hw.needsOs": "macOS {{min}} 이상이 필요합니다. 이 Mac은 {{version}}입니다.",

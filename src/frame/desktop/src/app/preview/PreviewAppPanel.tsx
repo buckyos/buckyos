@@ -1,4 +1,3 @@
-import { useMobileBackHandler, useMobileHeader } from '../../desktop/windows/MobileNavContext'
 /**
  * Preview App — the system's standalone content viewer (PRD §13).
  *
@@ -11,7 +10,10 @@ import { useMobileBackHandler, useMobileHeader } from '../../desktop/windows/Mob
  * On a phone the host's title row names the item (and its place in the session) and floats over the App: everything
  * starts below `--buckyos-inset-top`, the auto-hiding toolbar included. What is under the row (and, in a browser, the
  * strip it paints under the status bar from the window) has the window's colour, so the screen reads as one ground
- * from its top edge down instead of a band of the viewer's darker one above the content.
+ * from its top edge down instead of a band of the viewer's darker one above the content. The row's "more" menu has the
+ * viewer's actions, and the viewer draws no toolbar. Opened from another App's window, Back returns to that window; a
+ * page that shows one App alone lays Preview over itself (`onClose`) for content only that page can read, and there it
+ * covers the page's row the same way.
  */
 
 import { AppWindow, Columns2, PackagePlus, Settings2 } from 'lucide-react'
@@ -20,10 +22,13 @@ import {
   ContentPreview,
   type ContentPreviewHandle,
   type PreviewHostAction,
+  type PreviewItemInfo,
   type PreviewOpenWithRequest,
 } from '../../components/ContentPreview'
-import { refIdentity } from '../../components/preview/session'
+import { PhonePreviewTitle } from '../../components/PhonePreview'
+import { refDisplayName, refIdentity } from '../../components/preview/session'
 import { isCyfsPathRef, isObjectIdRef, type ContentRef, type PreviewShareRequest } from '../../components/preview/types'
+import { useWindowTitleRow } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
 import { desktopUIStore, useFormFactor } from '../../models/DesktopUIDataModel'
 import { SHARE_DIALOG_PATH, useSystemDialog } from '../../sysdlg'
@@ -49,6 +54,7 @@ function nextLocalRequestId() {
 export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderProps) {
   const { t } = useI18n()
   const isMobile = useFormFactor() === 'mobile'
+  const titleRow = useWindowTitleRow() && isMobile
   const settings = usePreviewSettings()
   const launchPayload = launch && isPreviewLaunchPayload(launch.payload) ? launch.payload : null
   const launchId = launch?.requestId ?? null
@@ -80,8 +86,6 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
     autoInstalled.current = payload.requestId
     void openPikgInstaller(installLaunch).catch((error) => desktopUIStore.setFailure(String(error)))
   }, [installLaunch, openPikgInstaller, payload])
-  // In a page's own preview (onClose) the page keeps its title row and the toolbar names the item.
-  useMobileHeader(isMobile && !onClose && shown ? { title: shown.title, subtitle: shown.subtitle || null } : null)
 
   useEffect(() => {
     if (windowId && payload) previewWindowManager.register(windowId, payload)
@@ -112,7 +116,7 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
     }
     else setOverride({ base: launchId, payload: null })
   }, [launchId, windowId, isMobile, payload, onClose])
-  useMobileBackHandler(onClose || (isMobile && payload?.origin?.app === 'files') ? exit : null)
+  const returns = !!onClose || (isMobile && (payload?.origin?.app === 'files' || !!payload?.origin?.windowId))
 
   const togglePin = useCallback(() => {
     setPinned((prev) => {
@@ -147,12 +151,13 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
             onInvoke: () => { void openPikgInstaller(installLaunch).catch((error) => desktopUIStore.setFailure(String(error))) },
           }]
         : []),
-      {
+      // Over another App's page (`onClose`) there is no window to keep, and no other one could read the content.
+      ...(onClose ? [] : [{
         id: 'open-new-window',
         label: t('previewApp.action.newWindow', 'Open in new window'),
         icon: <AppWindow size={16} />,
-        placement: 'toolbar',
-        onInvoke: ({ item }) => {
+        placement: 'toolbar' as const,
+        onInvoke: ({ item }: { item: PreviewItemInfo }) => {
           openPreviewInNewWindow({
             source: item.source,
             session: payload?.session,
@@ -166,18 +171,19 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
         id: 'pin',
         label: pinned ? t('previewApp.action.unpin', 'Stop keeping this window') : t('previewApp.action.pin', 'Keep this window (for comparison)'),
         icon: <Columns2 size={16} />,
-        placement: 'overflow',
+        placement: 'overflow' as const,
         onInvoke: () => togglePin(),
-      },
+      }]),
       {
         id: 'settings',
         label: t('previewApp.action.settings', 'Preview settings…'),
         icon: <Settings2 size={16} />,
+        headerIcon: 'settings',
         placement: 'overflow',
         onInvoke: () => setSettingsOpen(true),
       },
     ],
-    [installLaunch, openPikgInstaller, payload?.fitMode, payload?.session, payload?.uiMode, pinned, t, togglePin],
+    [installLaunch, onClose, openPikgInstaller, payload?.fitMode, payload?.session, payload?.uiMode, pinned, t, togglePin],
   )
 
   if (!payload) {
@@ -202,6 +208,12 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
         if (windowId) previewWindowManager.touch(windowId)
       }}
     >
+      <PhonePreviewTitle
+        title={!isMobile ? undefined : shown?.title ?? (onClose ? refDisplayName(payload.source) : undefined)}
+        subtitle={shown?.subtitle || null}
+        onBack={returns ? exit : null}
+        cover={isMobile && !!onClose}
+      />
       <ContentPreview
         key={payload.requestId}
         ref={previewRef}
@@ -212,7 +224,8 @@ export function PreviewAppPanel({ windowId, launch, onClose }: AppContentLoaderP
         hostActions={hostActions}
         prefetchAdjacent={settings.prefetchAdjacent}
         autoFocus
-        titleInHost={!onClose}
+        titleInHost={!onClose || titleRow}
+        actionsInTitleRow={titleRow}
         style={ground}
         onUiModeChange={(mode) => previewSettingsStore.update({ defaultUiMode: mode })}
         onRequestExit={exit}

@@ -64,25 +64,23 @@ test.describe('on a phone', () => {
 
   test('Preview: Send a copy… replaces Download to this device and hands over the file', async ({ page }) => {
     await stubShareSheet(page)
-    const preview = await openKyotoPicture(page, true)
-    await preview.tap()
-    await page.getByTestId('content-preview-more').click()
-    const send = page.getByTestId('content-preview-menu-send-copy')
-    await expect(send).toHaveAttribute('data-state', 'ready')
+    await openKyotoPicture(page, true)
+    // The actions are in the phone's title row; the copy was read when the picture was shown.
+    await page.getByTestId('mobile-header-more').click()
+    const send = page.locator('[data-menu-id="send-copy"]')
     await expect(send).toHaveText('Send a copy…')
-    await expect(page.getByTestId('content-preview-menu-download')).toHaveCount(0)
-    await expect(page.getByTestId('content-preview-menu-copy-image')).toBeVisible()
+    await expect(page.locator('[data-menu-id="download"]')).toHaveCount(0)
+    await expect(page.locator('[data-menu-id="copy-image"]')).toBeVisible()
     await send.click()
     await expect.poll(() => sharedFiles(page)).toEqual([expect.objectContaining({ name: 'kyoto-temple-0412.jpg' })])
     expect((await sharedFiles(page))[0].size).toBeGreaterThan(0)
   })
 
   test('Preview without file sharing keeps Download to this device', async ({ page }) => {
-    const preview = await openKyotoPicture(page, true)
-    await preview.tap()
-    await page.getByTestId('content-preview-more').click()
-    await expect(page.getByTestId('content-preview-menu-download')).toHaveText(/Download to this device/)
-    await expect(page.getByTestId('content-preview-menu-send-copy')).toHaveCount(0)
+    await openKyotoPicture(page, true)
+    await page.getByTestId('mobile-header-more').click()
+    await expect(page.locator('[data-menu-id="download"]')).toHaveText(/Download to this device/)
+    await expect(page.locator('[data-menu-id="send-copy"]')).toHaveCount(0)
   })
 
   test('Files: one selected file sends a copy instead of downloading', async ({ page }) => {

@@ -261,6 +261,24 @@ test('no GPU: CPU tier, unusable backends say why and what to do; nothing instal
   await expect(page.locator('[data-testid="local-variant"][data-variant="q4_k_m"]')).toContainText('Runs on the CPU, slower')
 })
 
+test('an integrated GPU: models that share its memory run on the GPU, larger ones slower, a CPU backend on the CPU', async ({ page }) => {
+  await openModels(page, 'igpu')
+  await expect(row(page, KEPT)).toContainText('AMD Radeon(TM) 890M Graphics on ood1')
+  await expect(row(page, KEPT)).not.toContainText('CPU')
+  const fitOf = async (model: string, variant: string) => {
+    await page.locator(`[data-model="${model}"]`).click()
+    return page.locator(`[data-testid="local-variant"][data-variant="${variant}"]`)
+  }
+  await expect(await fitOf('qwen3-tts-12hz-1.7b-base', 'bf16')).toContainText('Runs on the GPU (shared memory)')
+  await page.keyboard.press('Escape')
+  await expect(await fitOf('qwen3.5-27b', 'q4_k_m')).toContainText('Runs, but slower')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Hardware & engines' }).click()
+  const panel = page.getByRole('dialog', { name: 'Hardware & engines' })
+  await expect(panel.getByTestId('local-hardware-device')).toContainText('Uses system memory')
+  await expect(panel.getByTestId('local-hardware-pool')).toHaveCount(1)
+})
+
 test('local-models unavailable: the reason is shown and Deploy stays disabled', async ({ page }) => {
   await openModels(page, 'unavailable')
   await expect(page.getByTestId('local-models-unavailable')).toContainText('not answering')
@@ -314,7 +332,7 @@ test('a Mac: MLX recommended because it is faster here, its engine download, swi
   const variants = page.getByTestId('local-variant')
   expect(await variants.evaluateAll((items) => items.map((item) => item.getAttribute('data-variant')))).toEqual(['mlx-4bit'])
   await expect(variants.first().getByTestId('local-variant-engine-download')).toHaveText('First use also downloads the engine (about 93.8 MB).')
-  await expect(variants.first()).toContainText('Runs on the Apple silicon GPU (shared memory)')
+  await expect(variants.first()).toContainText('Runs on the GPU (shared memory)')
   await page.getByTestId('local-deployment').screenshot({ path: testInfo.outputPath('local-engines-mac-desktop.png') })
 
   await llama.getByRole('radio', { name: 'llama.cpp' }).check()

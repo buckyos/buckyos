@@ -100,6 +100,7 @@ import {
 import { PdfJsRenderer } from './preview/PdfJsRenderer'
 import type { ZoomHandle } from './preview/pinchZoom'
 import { ensurePreviewProvider } from './preview/provider'
+import { useWindowMenu } from '../desktop/windows/MobileNavContext'
 import { previewSaveSourceOf, previewSourceResolverFor } from './preview/hostSources'
 import { archiveTargetOf, type ArchiveTarget } from './preview/archive'
 import { ArchivePreview } from './preview/ArchiveBrowser'
@@ -173,6 +174,9 @@ export interface ContentPreviewProps {
   onUiModeChange?: (mode: 'auto' | 'visible') => void
   /** The host already names the item and has its own close (a window title bar): the toolbar shows neither. */
   titleInHost?: boolean
+  /** The host's title row also takes the actions (a phone, `useWindowTitleRow`): they go into its "more" menu and the
+   * viewer draws no toolbar at all. Implies `titleInHost`. */
+  actionsInTitleRow?: boolean
   fitMode?: PreviewFitMode
   hostActions?: PreviewHostAction[]
   /** Passed through to the Source Resolver; never widens permissions (§16). */
@@ -211,6 +215,23 @@ export interface ContentPreviewProps {
   onError?: (error: PreviewErrorState, item: PreviewItemInfo | null) => void
 }
 
+/** An entry of More: the toolbar's menu and a phone's title row show the same ones. */
+interface MoreAction {
+  id: string
+  label: string
+  icon?: ReactNode
+  /** The icon's name in the title row's menu. */
+  headerIcon?: string
+  shortcut?: string
+  disabled?: boolean
+  /** At work: the label says so, and choosing it does nothing. */
+  busy?: boolean
+  /** The toolbar's menu stays open (the action closes it, or needs a second click). */
+  staysOpen?: boolean
+  data?: Record<`data-${string}`, string>
+  run: () => void
+}
+
 export interface ContentPreviewHandle {
   next(): boolean
   previous(): boolean
@@ -246,6 +267,8 @@ const PROBE_BYTES = 512
 const ZOOM_STEP = 1.25
 /** "Send a copy…" reads a file up to this size as soon as the menu opens; a larger one once it is chosen. */
 const AUTO_PREPARE_COPY_BYTES = 50 * 1024 * 1024
+/** In a title row nobody tells the viewer that the menu opens: a file up to this size is read once it is shown. */
+const AUTO_PREPARE_SHOWN_BYTES = 8 * 1024 * 1024
 const MIN_SCALE = 0.05
 const MAX_SCALE = 32
 /** A touch moves this far before it is a pan or a swipe (the mouse: 3 px). */
@@ -561,6 +584,7 @@ function ContentViewer(props: ContentPreviewProps) {
     onRequestShare,
     onRequestSave,
     titleInHost = false,
+    actionsInTitleRow = false,
     allowFullscreen = true,
     allowExport = true,
     prefetchAdjacent = true,
@@ -572,6 +596,7 @@ function ContentViewer(props: ContentPreviewProps) {
     ref,
   } = props
   const inline = variant === 'inline'
+  const inTitleRow = actionsInTitleRow && !inline
   const { t } = useI18n()
   const reducedMotion = useReducedMotion()
   // Latest props for async work and event emitters (never read during render).
@@ -1161,6 +1186,11 @@ function ContentViewer(props: ContentPreviewProps) {
     if (!canSend || !sendKey || !originalReadRef) return
     void prepareSendCopy(sendKey, { name: displayName, mime: mediaType }, () => readAll(originalReadRef, sendCopyMaxBytes()))
   }, [canSend, displayName, mediaType, originalReadRef, sendKey])
+  // In a title row the menu opens without the viewer: what is shown is read ahead, unless that costs a real download.
+  const preparesShown = inTitleRow && status === 'ready' && sendSize !== undefined && sendSize <= AUTO_PREPARE_SHOWN_BYTES
+  useEffect(() => {
+    if (preparesShown) prepareSend()
+  }, [prepareSend, preparesShown])
   const sendCurrent = useCallback(() => {
     if (!sendKey) return
     invokeAction('send-copy')
@@ -1295,7 +1325,7 @@ function ContentViewer(props: ContentPreviewProps) {
     }
     if (inField || target.closest('video, audio')) return
     showUi()
-    if (event.key === 'Tab' && !event.shiftKey && target === rootRef.current && !uiVisible && effectiveUiMode === 'auto') {
+    if (event.key === 'Tab' && !event.shiftKey && target === rootRef.current && !uiVisible && effectiveUiMode === 'auto' && !inTitleRow) {
       // A hidden toolbar is inert: the first Tab shows it and moves into it.
       event.preventDefault()
       window.requestAnimationFrame(() => toolbarRef.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus())
@@ -1409,6 +1439,87 @@ function ContentViewer(props: ContentPreviewProps) {
   }
   const zoomPercent = rendererType === 'text' ? Math.round(fontScale * 100) : imageView ? Math.round(imageView.scale * 100) : null
 
+  const hostMoreAction = (action: PreviewHostAction): MoreAction => ({
+    id: action.id, label: action.label, icon: action.icon, headerIcon: action.headerIcon, disabled: action.disabled, run: () => runHostAction(action),
+  })
+  // What the toolbar has no room for (a narrow one), or everything it would show (none at all, in a title row).
+  const folded = inTitleRow || toolbarLayout !== 'full'
+  const moreActions: MoreAction[] = [
+    ...(inTitleRow && capabilities.share ? [{ id: 'share', label: t('preview.action.share', 'Share'), headerIcon: 'share', run: requestShare }] : []),
+    ...(folded ? [
+      ...(capabilities.zoom && (inTitleRow || toolbarLayout === 'tiny') ? [{ id: 'fit', label: t('preview.action.fit', 'Fit to view'), icon: <Minimize2 size={16} />, headerIcon: 'fit', run: fitToView }] : []),
+      ...(capabilities.rotate ? [{ id: 'rotate', label: t('preview.action.rotate', 'Rotate'), icon: <RotateCw size={16} />, headerIcon: 'rotate', run: rotate }] : []),
+      ...(capabilities.search ? [{ id: 'find', label: t('preview.action.find', 'Find'), icon: <Search size={16} />, headerIcon: 'search', run: () => setFindOpen(true) }] : []),
+      { id: 'info', label: t('preview.action.info', 'Info'), icon: <Info size={16} />, headerIcon: 'info', run: () => setInfoOpen((v) => !v) },
+      ...(capabilities.openWith ? [{ id: 'open-with', label: t('preview.action.openWith', 'Open with…'), icon: <ExternalLink size={16} />, headerIcon: 'open', run: requestOpenWith }] : []),
+      ...toolbarHostActions.map(hostMoreAction),
+    ] : []),
+    ...(folded && !inTitleRow ? [{
+      id: 'pin-toolbar',
+      label: toolbarPinned ? t('preview.action.unpinToolbar', 'Hide the toolbar when idle') : t('preview.action.pinToolbar', 'Keep the toolbar shown'),
+      icon: toolbarPinned ? <PinOff size={16} /> : <Pin size={16} />,
+      run: toggleToolbarPin,
+    }] : []),
+    // Save → copy → send (TODO #798 §3): where the content goes and what the receiver gets.
+    ...(canSave ? [{
+      id: 'save',
+      label: save?.phase === 'saving' ? t('delivery.saving', 'Saving to My Files…')
+        : save?.phase === 'saved' ? t('delivery.saved', 'Saved to {{path}}', { path: save.path })
+          : t('delivery.saveToMyFiles', 'Save to My Files…'),
+      icon: save?.phase === 'saved' ? <FolderCheck size={16} /> : <FolderDown size={16} />,
+      headerIcon: save?.phase === 'saved' ? 'check' : 'save',
+      busy: save?.phase === 'saving',
+      data: { 'data-state': save?.phase ?? 'idle' },
+      run: saveCurrent,
+    }] : []),
+    ...(importItem ? [{ id: 'import-aiws', label: t('delivery.importAiws', 'Import to AI Workspace…'), icon: <Import size={16} />, headerIcon: 'import', run: importCurrent }] : []),
+    ...(offersDownloadHere ? [{ id: 'download', label: t('delivery.download', 'Download to this device'), icon: <Download size={16} />, headerIcon: 'download', run: downloadCurrent }] : []),
+    // Open until the picture is on the clipboard: a large one takes a moment to encode.
+    ...(canCopyPicture ? [{
+      id: 'copy-image',
+      label: copyingPicture ? t('delivery.copyingImage', 'Copying image…') : t('delivery.copyImage', 'Copy image'),
+      icon: <ImageIcon size={16} />,
+      headerIcon: 'image',
+      shortcut: `${MOD_KEY}+C`,
+      busy: copyingPicture,
+      staysOpen: true,
+      run: () => copyPicture(() => setMenuAnchor(null)),
+    }] : []),
+    ...(address ? [{
+      id: 'copy-source',
+      label: copyAddressLabel(address.kind, t),
+      icon: address.kind === 'link' ? <Link size={16} /> : <Copy size={16} />,
+      headerIcon: address.kind === 'link' ? 'link' : 'copy',
+      data: { 'data-kind': address.kind },
+      run: copySource,
+    }] : []),
+    ...(sendOffered ? [{
+      id: 'send-copy',
+      label: sendState === 'preparing' ? t('delivery.preparingCopy', 'Preparing a copy…') : t('delivery.sendCopy', 'Send a copy…'),
+      icon: <Send size={16} />,
+      headerIcon: 'send',
+      busy: sendState === 'preparing',
+      staysOpen: sendState !== 'ready',
+      data: { 'data-state': sendState },
+      run: sendState === 'ready' ? sendCurrent : prepareSend,
+    }] : []),
+    ...(capabilities.fullscreen ? [{
+      id: 'fullscreen',
+      label: isFullscreen ? t('preview.action.exitFullscreen', 'Exit fullscreen') : t('preview.action.fullscreen', 'Fullscreen'),
+      icon: <Fullscreen size={16} />,
+      headerIcon: 'fullscreen',
+      shortcut: 'F',
+      run: toggleFullscreen,
+    }] : []),
+    ...overflowHostActions.map(hostMoreAction),
+  ]
+  // The title row shows no disabled entry: one at work keeps its place and says so, one that cannot run is left out.
+  const titleRowActions = inTitleRow && effectiveUiMode !== 'silent' ? moreActions.filter((action) => !action.disabled) : []
+  useWindowMenu(titleRowActions.map(({ id, label, headerIcon }) => ({ id, label, ...(headerIcon ? { icon: headerIcon } : {}) })), (id) => {
+    const action = titleRowActions.find((entry) => entry.id === id)
+    if (action && !action.busy) action.run()
+  })
+
   return (
     <div
       ref={rootRef}
@@ -1451,6 +1562,7 @@ function ContentViewer(props: ContentPreviewProps) {
               fitMode={fitMode}
               uiMode={effectiveUiMode}
               compact={inline}
+              toolbar={!inTitleRow}
               autoPlay={autoPlay}
               reducedMotion={reducedMotion}
               fontScale={fontScale}
@@ -1497,8 +1609,9 @@ function ContentViewer(props: ContentPreviewProps) {
           </>
         ) : null}
 
-        {/* Toolbar (§10.8): a compact bar centred at the top, over the content; the host's title bar keeps the name */}
-        {effectiveUiMode !== 'silent' && !inline ? (
+        {/* Toolbar (§10.8): a compact bar centred at the top, over the content; the host's title bar keeps the name, and a
+            phone's title row the actions too */}
+        {effectiveUiMode !== 'silent' && !inline && !inTitleRow ? (
           <div
             ref={toolbarRef}
             data-testid="content-preview-toolbar"
@@ -1637,99 +1750,18 @@ function ContentViewer(props: ContentPreviewProps) {
               <MoreHorizontal size={16} />
             </ToolButton>
             <Menu anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={() => setMenuAnchor(null)}>
-              {toolbarLayout !== 'full'
-                ? [
-                    capabilities.zoom && toolbarLayout === 'tiny' ? (
-                      <MenuItem key="fit" onClick={() => closeMenuThen(fitToView)} data-testid="content-preview-menu-fit">
-                        <Minimize2 size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('preview.action.fit', 'Fit to view')}
-                      </MenuItem>
-                    ) : null,
-                    capabilities.rotate ? (
-                      <MenuItem key="rotate" onClick={() => closeMenuThen(rotate)} data-testid="content-preview-menu-rotate">
-                        <RotateCw size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('preview.action.rotate', 'Rotate')}
-                      </MenuItem>
-                    ) : null,
-                    capabilities.search ? (
-                      <MenuItem key="find" onClick={() => closeMenuThen(() => setFindOpen(true))} data-testid="content-preview-menu-find">
-                        <Search size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('preview.action.find', 'Find')}
-                      </MenuItem>
-                    ) : null,
-                    <MenuItem key="info" onClick={() => closeMenuThen(() => setInfoOpen((v) => !v))} data-testid="content-preview-menu-info">
-                      <Info size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('preview.action.info', 'Info')}
-                    </MenuItem>,
-                    capabilities.openWith ? (
-                      <MenuItem key="open-with" onClick={() => closeMenuThen(requestOpenWith)} data-testid="content-preview-menu-open-with">
-                        <ExternalLink size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('preview.action.openWith', 'Open with…')}
-                      </MenuItem>
-                    ) : null,
-                    ...toolbarHostActions.map((action) => (
-                      <MenuItem key={action.id} disabled={action.disabled} onClick={() => closeMenuThen(() => runHostAction(action))} data-testid={`content-preview-menu-${action.id}`}>
-                        {action.icon ? <span className="mr-3 inline-flex text-[color:var(--cp-muted)]">{action.icon}</span> : null}
-                        {action.label}
-                      </MenuItem>
-                    )),
-                    <MenuItem key="pin-toolbar" onClick={() => closeMenuThen(toggleToolbarPin)} data-testid="content-preview-menu-pin-toolbar">
-                      {toolbarPinned ? <PinOff size={16} className="mr-3 text-[color:var(--cp-muted)]" /> : <Pin size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
-                      {toolbarPinned ? t('preview.action.unpinToolbar', 'Hide the toolbar when idle') : t('preview.action.pinToolbar', 'Keep the toolbar shown')}
-                    </MenuItem>,
-                  ]
-                : null}
-              {/* Save → copy → send (TODO #798 §3): where the content goes and what the receiver gets. */}
-              {canSave ? (
-                <MenuItem disabled={save?.phase === 'saving'} onClick={() => closeMenuThen(saveCurrent)} data-testid="content-preview-menu-save" data-state={save?.phase ?? 'idle'}>
-                  {save?.phase === 'saving' ? <LoadingOrb size={16} decorative className="mr-3" />
-                    : save?.phase === 'saved' ? <FolderCheck size={16} className="mr-3 text-[color:var(--cp-muted)]" />
-                      : <FolderDown size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
-                  {save?.phase === 'saving' ? t('delivery.saving', 'Saving to My Files…')
-                    : save?.phase === 'saved' ? t('delivery.saved', 'Saved to {{path}}', { path: save.path })
-                      : t('delivery.saveToMyFiles', 'Save to My Files…')}
-                </MenuItem>
-              ) : null}
-              {importItem ? (
-                <MenuItem onClick={() => closeMenuThen(importCurrent)} data-testid="content-preview-menu-import-aiws">
-                  <Import size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('delivery.importAiws', 'Import to AI Workspace…')}
-                </MenuItem>
-              ) : null}
-              {offersDownloadHere ? (
-                <MenuItem onClick={() => closeMenuThen(downloadCurrent)} data-testid="content-preview-menu-download">
-                  <Download size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {t('delivery.download', 'Download to this device')}
-                </MenuItem>
-              ) : null}
-              {canCopyPicture ? (
-                // Open until the picture is on the clipboard: a large one takes a moment to encode.
-                <MenuItem disabled={copyingPicture} onClick={() => copyPicture(() => setMenuAnchor(null))} data-testid="content-preview-menu-copy-image">
-                  {copyingPicture ? <LoadingOrb size={16} decorative className="mr-3" /> : <ImageIcon size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
-                  {copyingPicture ? t('delivery.copyingImage', 'Copying image…') : t('delivery.copyImage', 'Copy image')}
-                  <kbd className="ml-auto min-w-5 rounded-[4px] border border-[color:var(--cp-border)] px-1 pl-1 text-center font-sans text-[11px] leading-4 text-[color:var(--cp-muted)]">{MOD_KEY}+C</kbd>
-                </MenuItem>
-              ) : null}
-              {address ? (
-                <MenuItem onClick={() => closeMenuThen(copySource)} data-testid="content-preview-menu-copy-source" data-kind={address.kind}>
-                  {address.kind === 'link' ? <Link size={16} className="mr-3 text-[color:var(--cp-muted)]" /> : <Copy size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
-                  {copyAddressLabel(address.kind, t)}
-                </MenuItem>
-              ) : null}
-              {sendOffered ? (
+              {moreActions.map((action) => (
                 <MenuItem
-                  disabled={sendState === 'preparing'}
-                  onClick={() => (sendState === 'ready' ? closeMenuThen(sendCurrent) : prepareSend())}
-                  data-testid="content-preview-menu-send-copy"
-                  data-state={sendState}
+                  key={action.id}
+                  disabled={action.disabled || action.busy}
+                  onClick={() => (action.staysOpen ? action.run() : closeMenuThen(action.run))}
+                  data-testid={`content-preview-menu-${action.id}`}
+                  {...action.data}
                 >
-                  {sendState === 'preparing' ? <LoadingOrb size={16} decorative className="mr-3" /> : <Send size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
-                  {sendState === 'preparing' ? t('delivery.preparingCopy', 'Preparing a copy…') : t('delivery.sendCopy', 'Send a copy…')}
-                </MenuItem>
-              ) : null}
-              {capabilities.fullscreen ? (
-                <MenuItem onClick={() => closeMenuThen(toggleFullscreen)}>
-                  <Fullscreen size={16} className="mr-3 text-[color:var(--cp-muted)]" /> {isFullscreen ? t('preview.action.exitFullscreen', 'Exit fullscreen') : t('preview.action.fullscreen', 'Fullscreen')}
-                  <kbd className="ml-auto min-w-5 rounded-[4px] border border-[color:var(--cp-border)] px-1 pl-1 text-center font-sans text-[11px] leading-4 text-[color:var(--cp-muted)]">F</kbd>
-                </MenuItem>
-              ) : null}
-              {overflowHostActions.map((action) => (
-                <MenuItem key={action.id} disabled={action.disabled} onClick={() => closeMenuThen(() => runHostAction(action))} data-testid={`content-preview-menu-${action.id}`}>
-                  {action.icon ? <span className="mr-3 inline-flex text-[color:var(--cp-muted)]">{action.icon}</span> : null}
+                  {action.busy ? <LoadingOrb size={16} decorative className="mr-3" />
+                    : action.icon ? <span className="mr-3 inline-flex text-[color:var(--cp-muted)]">{action.icon}</span> : null}
                   {action.label}
+                  {action.shortcut ? <kbd className="ml-auto min-w-5 rounded-[4px] border border-[color:var(--cp-border)] px-1 pl-1 text-center font-sans text-[11px] leading-4 text-[color:var(--cp-muted)]">{action.shortcut}</kbd> : null}
                 </MenuItem>
               ))}
             </Menu>
@@ -1739,6 +1771,7 @@ function ContentViewer(props: ContentPreviewProps) {
         {/* Find bar (text renderer) */}
         {findOpen && capabilities.search ? (
           <FindBar
+            underToolbar={!inTitleRow}
             query={findQuery}
             count={findCount}
             active={findActive}
@@ -1755,7 +1788,7 @@ function ContentViewer(props: ContentPreviewProps) {
         {/* Fidelity note (Pipeline results, §6.4) */}
         {status === 'ready' && current?.result?.fidelityNote && showToolbar ? (
           <div
-            className="pointer-events-none absolute left-1/2 top-[56px] z-10 max-w-[80%] -translate-x-1/2 rounded-[8px] border border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] px-3 py-1 text-[12px] text-[color:var(--cp-muted)]"
+            className={clsx('pointer-events-none absolute left-1/2 z-10 max-w-[80%] -translate-x-1/2 rounded-[8px] border border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] px-3 py-1 text-[12px] text-[color:var(--cp-muted)]', inTitleRow ? 'top-2' : 'top-[56px]')}
             style={{ transition }}
             data-testid="content-preview-fidelity"
           >
@@ -1891,6 +1924,7 @@ function EdgeNav({
 }
 
 function FindBar({
+  underToolbar,
   query,
   count,
   active,
@@ -1899,6 +1933,7 @@ function FindBar({
   onClose,
   t,
 }: {
+  underToolbar: boolean
   query: string
   count: number
   active: number
@@ -1914,7 +1949,7 @@ function FindBar({
   }, [])
   return (
     <div
-      className="absolute right-3 top-14 z-30 flex items-center gap-1 rounded-[10px] border border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] py-1 pl-3 pr-1 shadow-[var(--files-float-shadow)]"
+      className={clsx(underToolbar ? 'top-14' : 'top-2', 'absolute right-3 z-30 flex items-center gap-1 rounded-[10px] border border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] py-1 pl-3 pr-1 shadow-[var(--files-float-shadow)]')}
       data-testid="content-preview-findbar"
       onPointerDown={(event) => event.stopPropagation()}
     >
@@ -2197,6 +2232,7 @@ function RendererSwitch({
   fitMode,
   uiMode,
   compact,
+  toolbar,
   autoPlay,
   reducedMotion,
   fontScale,
@@ -2219,6 +2255,8 @@ function RendererSwitch({
   fitMode: PreviewFitMode
   uiMode: PreviewUIMode
   compact: boolean
+  /** The viewer's own toolbar lies over the top of the content. */
+  toolbar: boolean
   autoPlay: boolean
   reducedMotion: boolean
   fontScale: number
@@ -2276,7 +2314,7 @@ function RendererSwitch({
         />
       )
     case 'pdf':
-      return <PdfRenderer ref={zoomRef} readRef={result.readRef} title={displayName} topInset={uiMode !== 'silent' && !compact ? TOOLBAR_BAND_PX : 0} onViewChange={onViewChange} onRendered={onRendered} onFailure={onFailure} onDownload={onDownload} onOpenWith={onOpenWith} t={t} />
+      return <PdfRenderer ref={zoomRef} readRef={result.readRef} title={displayName} topInset={uiMode !== 'silent' && !compact && toolbar ? TOOLBAR_BAND_PX : 0} onViewChange={onViewChange} onRendered={onRendered} onFailure={onFailure} onDownload={onDownload} onOpenWith={onOpenWith} t={t} />
     case 'diagram':
       return (
         <DiagramRenderer

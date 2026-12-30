@@ -274,7 +274,7 @@ test.describe('Preview App', () => {
     await expect(previewWindow.getByTestId('content-preview-info-panel')).toContainText('ledger.xls')
   })
 
-  test('on a phone the shell\'s one title row names the item; the content and the toolbar start below it', async ({ browser }) => {
+  test('on a phone the shell\'s one title row names the item and has the actions; the content starts below it', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true })
     const page = await context.newPage()
     await page.goto('/?scenario=normal')
@@ -291,16 +291,21 @@ test.describe('Preview App', () => {
     await expect(page.getByTestId('mobile-header-title')).toHaveText('Kyoto Trip Plan.md')
     await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('3 of 4')
     await expect(app.getByRole('banner')).toHaveCount(0)
-    // The row floats over Preview: its root runs to the top edge, the item and the toolbar start below the row.
+    // The row floats over Preview: its root runs to the top edge, the item starts below the row, and there is no toolbar.
     expect((await app.boundingBox())!.y).toBe(0)
     const inset = await app.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue('--buckyos-inset-top')))
     const row = (await header.boundingBox())!
     expect(inset).toBeGreaterThanOrEqual(row.height)
     expect((await preview.boundingBox())!.y).toBeGreaterThanOrEqual(inset)
     await preview.tap()
-    const toolbar = app.getByTestId('content-preview-toolbar')
-    await expect(toolbar).toHaveAttribute('aria-hidden', 'false')
-    expect((await toolbar.boundingBox())!.y).toBeGreaterThanOrEqual(inset)
+    await expect(preview).toHaveAttribute('data-ui-visible', 'true')
+    await expect(app.getByTestId('content-preview-toolbar')).toHaveCount(0)
+    await page.getByTestId('mobile-header-more').click()
+    const menu = page.getByRole('menu', { name: 'App menu' })
+    for (const id of ['share', 'info', 'open-with', 'settings']) await expect(menu.locator(`[data-menu-id="${id}"]`)).toBeVisible()
+    await menu.locator('[data-menu-id="find"]').click()
+    await expect(app.getByTestId('content-preview-findbar')).toBeVisible()
+    await page.keyboard.press('Escape')
 
     // The next item retitles the row; Back goes back to Files.
     await preview.focus()

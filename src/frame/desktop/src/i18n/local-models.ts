@@ -180,7 +180,7 @@ const messages: Record<string, [string, string]> = {
   'aiCenter.local.engine.variants': ['Quantizations {{engine}} can run.', '{{engine}} 能运行的量化档。'],
   'aiCenter.local.deploy.engineDownload': ['First use also downloads the engine (about {{size}}).', '第一次使用时还要下载引擎（约 {{size}}）。'],
   'aiCenter.local.deploy.prepareFailed': ['Could not get the deployment ready: {{reason}}', '没能准备部署：{{reason}}'],
-  'aiCenter.local.fit.unified': ['Runs on the Apple silicon GPU (shared memory)', '在 Apple 芯片的 GPU 上运行（共享内存）'],
+  'aiCenter.local.fit.unified': ['Runs on the GPU (shared memory)', '在 GPU 上运行（共享内存）'],
   'aiCenter.local.list.tts': ['Speech · used for personal voices', '语音合成 · 用于个人音色'],
   'aiCenter.local.hw.macos': ['macOS {{version}}', 'macOS {{version}}'],
   'aiCenter.local.hw.needsOs': ['Needs macOS {{min}} or later; this Mac has {{version}}.', '需要 macOS {{min}} 或更高版本，这台 Mac 是 {{version}}。'],

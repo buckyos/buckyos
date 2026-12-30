@@ -428,6 +428,8 @@ export interface PreviewHostAction {
   id: string
   label: string
   icon?: ReactNode
+  /** The icon's name in the "more" menu of a phone's title row (`HeaderMenuItem.icon`). */
+  headerIcon?: string
   /** `toolbar` shows inline (controlled slot), `overflow` goes to the ⋯ menu. */
   placement?: 'toolbar' | 'overflow'
   disabled?: boolean

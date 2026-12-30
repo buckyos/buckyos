@@ -180,7 +180,7 @@ function LocalModelRow({ entry, card, lm, hardware, onUseModel }: {
   }
 
   const device = entry.reservations.length
-    ? devicesText(entry.reservations, hardware, entry.node_id, t)
+    ? devicesText(entry, hardware, t)
     : entry.settings.device === 'auto' ? t('aiCenter.local.device.auto') : entry.settings.device
   const meta = [
     [t('aiCenter.local.meta.engine'), [ENGINE_NAMES[entry.settings.engine] ?? entry.settings.engine, entry.backend ? BACKEND_LABELS[entry.backend] ?? entry.backend : null].filter(Boolean).join(' · ')],

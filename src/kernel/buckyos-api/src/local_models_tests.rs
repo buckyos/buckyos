@@ -84,6 +84,41 @@ fn unified_memory_nodes_only_book_system_memory() {
 }
 
 #[test]
+fn a_unified_gpu_runs_what_is_booked_in_system_memory() {
+    let gpu = |vendor, vram_mb: Option<u64>, usable_mb: Option<u64>| ModelDevice {
+        id: "gpu0".into(),
+        vendor,
+        name: "gpu".into(),
+        vram_mb,
+        unified: vram_mb.is_none(),
+        usable_mb,
+        driver_version: None,
+    };
+    let status = |devices: Vec<ModelDevice>, backends: &[&str]| {
+        let mut status = node_status(
+            "windows-x86_64",
+            None,
+            vec![make_pool(POOL_MEM, PoolKind::Mem, 31352, None, None)],
+            &[(ENGINE_LLAMA_CPP, backends.iter().map(|b| backend(b, true, 0)).collect())],
+        );
+        status.devices = devices;
+        status
+    };
+    let radeon = gpu(GpuVendor::Amd, None, Some(16700));
+    let vulkan = status(vec![radeon.clone()], &[BACKEND_VULKAN, BACKEND_CPU]);
+    assert_eq!(node_fit(&vulkan, Some(ENGINE_LLAMA_CPP), 7101), FitClass::Unified);
+    assert_eq!(node_fit(&vulkan, None, 7101), FitClass::Unified);
+    assert_eq!(node_fit(&vulkan, Some(ENGINE_MLX), 7101), FitClass::Cpu);
+    assert_eq!(node_fit(&vulkan, None, 20_000), FitClass::Partial, "more than the GPU may use");
+    assert_eq!(node_fit(&vulkan, None, 30_000), FitClass::NoFit);
+    assert_eq!(node_fit(&status(vec![radeon.clone()], &[BACKEND_CPU]), None, 7101), FitClass::Cpu);
+    assert_eq!(node_fit(&status(Vec::new(), &[BACKEND_CPU]), None, 7101), FitClass::Cpu);
+    let beside_a_card = status(vec![radeon, gpu(GpuVendor::Amd, Some(512), None)], &[BACKEND_VULKAN, BACKEND_CPU]);
+    assert_eq!(node_fit(&beside_a_card, None, 7101), FitClass::Cpu);
+    assert_eq!(node_fit(&status(vec![gpu(GpuVendor::Apple, None, None)], &[BACKEND_METAL]), None, 20_000), FitClass::Unified);
+}
+
+#[test]
 fn an_allocation_is_redone_when_need_or_capacity_changes() {
     let p = pools(&[("gpu0", 10_000)], 20_000);
     let placed = place_on_node(&p, 9_000, 0, DEVICE_AUTO).unwrap();
@@ -289,7 +324,8 @@ fn mac(os: &str, mlx_ready: bool) -> (String, Option<ModelRuntimeStatus>) {
         vec![make_pool(POOL_MEM, PoolKind::Mem, 16384, None, None)],
         &[(ENGINE_LLAMA_CPP, vec![backend(BACKEND_METAL, true, 0)]), (ENGINE_MLX, vec![backend(BACKEND_METAL, mlx_ready, 98_362_127)])],
     );
-    ("mac".to_string(), Some(status))
+    let gpu = ModelDevice { id: "gpu0".into(), vendor: GpuVendor::Apple, name: "Apple Silicon GPU".into(), vram_mb: None, unified: true, usable_mb: None, driver_version: None };
+    ("mac".to_string(), Some(ModelRuntimeStatus { devices: vec![gpu], ..status }))
 }
 
 fn recommended(options: &[LmDeployOption]) -> &LmDeployOption {
@@ -303,7 +339,7 @@ fn on_apple_silicon_mlx_is_recommended_for_being_faster() {
     let variants = [variant("q4", "gguf", ModelMode::Chat, 3, 4500), variant("mlx4", "mlx", ModelMode::Chat, 3, 4800)];
     let options = deploy_options(&variants, &[mac("27.2.1", false)], false);
     assert_eq!(options.len(), 2);
-    assert!(options.iter().all(|o| o.available && o.fit == FitClass::Cpu));
+    assert!(options.iter().all(|o| o.available && o.fit == FitClass::Unified));
     let best = recommended(&options);
     assert_eq!((best.engine.as_str(), best.reason), (ENGINE_MLX, Some(LmRecommendReason::FasterHere)));
     assert_eq!(best.engine_download_bytes, 98_362_127, "mlx-serve is not downloaded yet");

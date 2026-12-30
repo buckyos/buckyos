@@ -135,9 +135,9 @@ test('mixed media keeps successes, locates an undated file outside the active fi
   await expect(player).toBeVisible()
   await player.evaluate((el: HTMLVideoElement) => el.play())
   await expect.poll(() => player.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeGreaterThan(0)
-  await page.getByTestId('content-preview-more').tap()
-  await expect(page.getByTestId('content-preview-menu-info')).toBeVisible()
-  for (const name of ['save', 'download', 'send-copy', 'import-aiws']) await expect(page.getByTestId('content-preview-menu-' + name)).toHaveCount(0)
+  await page.getByTestId('mobile-header-more').tap()
+  await expect(page.locator('[data-menu-id="info"]')).toBeVisible()
+  for (const name of ['save', 'download', 'send-copy', 'import-aiws']) await expect(page.locator(`[data-menu-id="${name}"]`)).toHaveCount(0)
 })
 
 test('the phone can cancel a transfer and retry a disconnected upload after reconnecting', async ({ page, context, api }) => {
