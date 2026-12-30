@@ -20,15 +20,27 @@ export function objectTitle(store: WorkspaceStore, id: string): string {
   return (title ? plainInline(title) : '') || source?.name || entity.name || (entity.view_type ? blockRegistry.get(entity.view_type)?.title : '') || ''
 }
 
-/** Can this workspace show what `ref` names (an embed takes only Blocks)? */
-function readable(store: WorkspaceStore, ref: Partial<Reference> | null | undefined, embed: boolean): boolean {
+/** The objects a node of the text can show; a link goes to any. */
+const SHOWS: Record<string, string | undefined> = { object_embed: 'buckyos.cell', image: 'buckyos.asset-ref' }
+
+/** Can this workspace show what `ref` names in a node of this type? `known`: pictures of this page the workspace does not have yet. */
+function readable(store: WorkspaceStore, ref: Partial<Reference> | null | undefined, type: string, known?: (id: string) => boolean): boolean {
   if (!ref?.entity_id) return false
-  if (ref.workspace_id && ref.workspace_id !== store.session.workspaceId) return true
+  if (ref.workspace_id && ref.workspace_id !== store.session.workspaceId) return type !== 'image'
   const entity = store.outline.get(ref.entity_id)
-  return !!entity && !entity.deleted && (!embed || entity.type_id === 'buckyos.cell')
+  if (!entity) return type === 'image' && (known?.(ref.entity_id) ?? false)
+  return !entity.deleted && (!SHOWS[type] || entity.type_id === SHOWS[type])
 }
 
-const isEmbed = (node: AstNode) => node.type === 'object_embed'
+const ADDRESS_NODE: Record<string, string> = { entity: 'object_link', embed: 'object_embed', image: 'image' }
+
+/** Can the text show what an address of its Markdown source names (`image:<id>`)? What it refers to already stays, whatever became of it. */
+export function knownAddress(store: WorkspaceStore, address: string, doc: () => AstNode, known?: (id: string) => boolean): boolean {
+  const [kind, id] = address.split(':')
+  return readable(store, { entity_id: id }, ADDRESS_NODE[kind], known) || JSON.stringify(doc()).includes(`"entity_id":"${id}"`)
+}
+
+const isEmbed = (node: AstNode) => SHOWS[node.type] !== undefined
 const isReference = (node: AstNode) => isEmbed(node) || node.type === 'object_link'
 
 /** `nodes` with every reference given by `place`: where it points to now, or the words that stand for it. */
@@ -42,36 +54,48 @@ export function placeReferences(nodes: AstNode[], place: (ref: Reference, node: 
   })
 }
 
-/** The label a link shows (an id is no label). */
+/** The assets the pictures of a document refer to. */
+export function pictureIds(node: AstNode): string[] {
+  if (node.type === 'image') return [String((node.attrs?.ref as { entity_id?: string } | undefined)?.entity_id ?? '')]
+  return (node.content ?? []).flatMap(pictureIds)
+}
+
+/** The label a link shows (an id is no label); what a picture is described with. */
 export const linkLabel = (node: AstNode): string => {
+  if (node.type === 'image') return String(node.attrs?.caption || node.attrs?.alt || '')
   const label = String(node.attrs?.label ?? '')
   return label === (node.attrs?.ref as { entity_id?: string } | undefined)?.entity_id ? '' : label
 }
 
+/** `nodes` without the references this workspace cannot read: the words that stand for them. */
+export const localize = (store: WorkspaceStore, nodes: AstNode[], known?: (id: string) => boolean): AstNode[] =>
+  placeReferences(nodes, (ref, node) => (readable(store, ref, node.type, known) ? ref : linkLabel(node)))
+
 /** A pasted slice without the references this workspace cannot read (those that came as Markdown text; HTML was
  * handled with the titles it carries, `localizeHtml`). */
-export function localizeSlice(store: WorkspaceStore, slice: Slice): Slice {
+export function localizeSlice(store: WorkspaceStore, slice: Slice, known?: (id: string) => boolean): Slice {
   let foreign = false
-  slice.content.descendants((node) => { if (node.type.name === 'object_embed' || node.type.name === 'object_link') foreign ||= !readable(store, node.attrs.ref as Reference, node.type.name === 'object_embed') })
+  slice.content.descendants((node) => { if ('ref' in node.attrs) foreign ||= !readable(store, node.attrs.ref as Reference, node.type.name, known) })
   if (!foreign) return slice
   const json = slice.toJSON() as { content: AstNode[] }
-  return Slice.fromJSON(store.pmSchema, { ...json, content: placeReferences(json.content, (ref, node) => (readable(store, ref, isEmbed(node)) ? ref : linkLabel(node))) })
+  return Slice.fromJSON(store.pmSchema, { ...json, content: localize(store, json.content, known) })
 }
 
 /** Pasted HTML whose references this workspace cannot read are the words they were shown with. */
-export function localizeHtml(store: WorkspaceStore, html: string): string {
+export function localizeHtml(store: WorkspaceStore, html: string, known?: (id: string) => boolean): string {
   if (!html.includes('data-ref')) return html
   const doc = new DOMParser().parseFromString(html, 'text/html')
-  localizeDom(store, doc)
+  localizeDom(store, doc, known)
   return doc.body.innerHTML
 }
 
-function localizeDom(store: WorkspaceStore, doc: Document) {
+function localizeDom(store: WorkspaceStore, doc: Document, known?: (id: string) => boolean) {
   for (const el of doc.querySelectorAll('[data-ref]')) {
     let ref: Partial<Reference> | null = null
     try { ref = JSON.parse(el.getAttribute('data-ref') ?? '') as Partial<Reference> } catch { /* damaged: its words */ }
-    const embed = el.classList.contains('aiws-embed')
-    if (readable(store, ref, embed)) continue
+    const type = el.classList.contains('aiws-embed') ? 'object_embed' : el.classList.contains('aiws-picture') ? 'image' : 'object_link'
+    const embed = type !== 'object_link'
+    if (readable(store, ref, type, known)) continue
     const words = (el.textContent ?? '').trim()
     const plain = doc.createElement(embed ? 'p' : 'span')
     plain.textContent = words && words !== ref?.entity_id ? words : aiwsT('aiworkspace.richtext.unavailableObject')
@@ -85,9 +109,11 @@ function localizeDom(store: WorkspaceStore, doc: Document) {
 /** The editor's clipboard HTML: an embedded Block with its title, a link with its label, so both can be read elsewhere. */
 export function richTextSerializer(store: WorkspaceStore): DOMSerializer {
   const reference = (node: PMNode) => ({ 'data-ref': JSON.stringify(node.attrs.ref) })
+  const nodes = DOMSerializer.nodesFromSchema(store.pmSchema)
   const title = (node: PMNode) => objectTitle(store, String((node.attrs.ref as Reference | null)?.entity_id ?? ''))
   return new DOMSerializer({
-    ...DOMSerializer.nodesFromSchema(store.pmSchema),
+    ...nodes,
+    image: (node) => [...(nodes.image(node) as [string, Record<string, string>]), linkLabel(node.toJSON() as AstNode)],
     object_embed: (node) => ['div', { class: 'aiws-embed', ...reference(node) }, title(node)],
     object_link: (node) => {
       const label = String(node.attrs.label ?? '')
@@ -111,6 +137,7 @@ export function richTextWords(store: WorkspaceStore, content: AstNode): string {
   const walk = (node: AstNode): string => {
     if (typeof node.text === 'string') return node.text
     if (node.type === 'hard_break') return '\n'
+    if (node.type === 'image') return linkLabel(node) ? `${linkLabel(node)}\n` : ''
     if (isReference(node)) {
       const words = linkLabel(node) || objectTitle(store, String((node.attrs?.ref as { entity_id?: string } | undefined)?.entity_id ?? ''))
       return isEmbed(node) ? `${words}\n` : words

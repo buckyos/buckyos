@@ -48,7 +48,7 @@ const blockAttrs = (node: PMNode): Record<string, string> => (node.attrs.block_i
 const blockIdFromDom = (dom: HTMLElement) => dom.getAttribute('data-block-id')
 
 /** Presentation only, keyed by node name. A node of the JSON without an entry here is rendered generically. */
-const nodeDom: Record<string, Pick<NodeSpec, 'toDOM' | 'parseDOM' | 'selectable' | 'draggable' | 'defining' | 'isolating' | 'code' | 'marks'>> = {
+const nodeDom: Record<string, Pick<NodeSpec, 'toDOM' | 'parseDOM' | 'selectable' | 'draggable' | 'defining' | 'isolating' | 'code' | 'marks' | 'linebreakReplacement' | 'leafText'>> = {
   paragraph: {
     toDOM: (node): DOMOutputSpec => ['p', blockAttrs(node), 0],
     parseDOM: [{ tag: 'p', getAttrs: (dom) => ({ block_id: blockIdFromDom(dom) }) }],
@@ -115,8 +115,29 @@ const nodeDom: Record<string, Pick<NodeSpec, 'toDOM' | 'parseDOM' | 'selectable'
       },
     }],
   },
+  image: {
+    selectable: true,
+    draggable: true,
+    isolating: true,
+    leafText: (node) => String(node.attrs.caption || node.attrs.alt || ''),
+    toDOM: (node): DOMOutputSpec => ['figure', {
+      ...blockAttrs(node), class: 'aiws-picture', 'data-ref': JSON.stringify(node.attrs.ref), 'data-alt': String(node.attrs.alt), 'data-caption': String(node.attrs.caption),
+      ...(node.attrs.width === null ? {} : { 'data-width': String(node.attrs.width) }),
+    }],
+    parseDOM: [{
+      tag: 'figure.aiws-picture[data-ref]',
+      getAttrs: (dom) => {
+        const width = Number(dom.getAttribute('data-width'))
+        try {
+          return { ref: JSON.parse(dom.getAttribute('data-ref') ?? ''), block_id: blockIdFromDom(dom), alt: dom.getAttribute('data-alt') ?? '', caption: dom.getAttribute('data-caption') ?? '', width: Number.isInteger(width) && width >= 5 && width <= 100 ? width : null }
+        } catch { return false }
+      },
+    }],
+  },
   hard_break: {
     selectable: false,
+    // a code block turned into text keeps its lines, and the other way round
+    linebreakReplacement: true,
     toDOM: (): DOMOutputSpec => ['br'],
     parseDOM: [{ tag: 'br' }],
   },

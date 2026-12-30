@@ -165,7 +165,7 @@ function RichTextEditorView(context: RenderContext) {
   return (
     <div className="aiws-block-static" data-text-size={size} style={style}>
       {textNotice(context)}
-      <RichTextCell key={context.source.entity_id} entity={context.source} entityId={context.source.entity_id} renderEmbed={renderEmbed} intentKey={context.cell.entity_id}
+      <RichTextCell key={context.source.entity_id} entity={context.source} entityId={context.source.entity_id} renderEmbed={renderEmbed} intentKey={context.cell.entity_id} onExit={context.deactivateEditor}
         placeholder={typeof context.payload.config?.placeholder === 'string' ? context.payload.config.placeholder : undefined} />
     </div>
   )

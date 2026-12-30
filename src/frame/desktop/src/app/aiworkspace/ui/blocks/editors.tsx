@@ -65,7 +65,9 @@ export function LockScope({ entity, onAcquired, intentKey, children }: { entity:
   const intent = useIntent(intentKey ?? '')
   const attempted = useRef(0)
   useEffect(() => {
-    if (!intent || (!intent.table && intent.value !== 'add') || !required || held || !canWrite || attempted.current === intent.seq) return
+    // a rich text is opened by typing, a double click or Enter: each means to write
+    const writes = intent && (intent.table || intent.value === 'add' || entity?.type_id === 'buckyos.richtext')
+    if (!intent || !writes || !required || held || !canWrite || attempted.current === intent.seq) return
     attempted.current = intent.seq
     void acquire()
   })
@@ -133,14 +135,14 @@ export function LockScope({ entity, onAcquired, intentKey, children }: { entity:
 
 // ---- rich text
 
-export function RichTextCell({ entity, entityId, renderEmbed, intentKey, placeholder }: { entity: EntityEnvelope | undefined; entityId: string; renderEmbed: (reference: Reference) => ReactNode; intentKey?: string; placeholder?: string }) {
+export function RichTextCell({ entity, entityId, renderEmbed, intentKey, placeholder, onExit }: { entity: EntityEnvelope | undefined; entityId: string; renderEmbed: (reference: Reference) => ReactNode; intentKey?: string; placeholder?: string; onExit?: () => void }) {
   const ui = useWorkspaceUi()
   const access = useWriteAccess(entity)
   const collabRef = useRef<RichTextCollab | null>(null)
   const onCollab = useCallback((collab: RichTextCollab | null) => { collabRef.current = collab }, [])
   const marks = useMemo(() => ui.annotations.filter((mark) => mark.payload.target?.entity_id === entityId), [ui.annotations, entityId])
   return (
-    <LockScope entity={entity} onAcquired={() => collabRef.current?.resume()}>
+    <LockScope entity={entity} intentKey={intentKey} onAcquired={() => collabRef.current?.resume()}>
       <RichTextEditor
         entityId={entityId}
         editable={access.editable}
@@ -154,6 +156,7 @@ export function RichTextCell({ entity, entityId, renderEmbed, intentKey, placeho
         onCollab={onCollab}
         intentKey={intentKey}
         placeholder={placeholder}
+        onExit={onExit}
       />
     </LockScope>
   )

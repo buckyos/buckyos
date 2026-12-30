@@ -66,6 +66,7 @@ import { useStore } from '../../../state/hooks'
 import { Attached } from '../../notes/Targets'
 import { BlockHost, type Lod } from '../../blocks/BlockHost'
 import { BudgetContext } from '../../blocks/budget'
+import { TypeCatcher } from './TypeCatcher'
 import { BlockMetaContext, BlockMetaSink, requestIntent, type BlockMeta, type CanvasCaret } from '../../blocks/editorToolbar'
 import { blockRegistry, modePolicy, type CanvasMode, type HoverAffordance } from '../../blocks/registry'
 import { usePointerType } from '../../blocks/useBlockContext'
@@ -140,6 +141,9 @@ export interface RenderHostProps {
   onSelectionChange: (next: Set<string>) => void
   editing: string | null
   onEditingChange: (id: string | null, caretAt?: CanvasCaret) => void
+  /** The Block typed text goes to although it is not open, and what takes that text. */
+  typeInto?: string | null
+  onTyped?: (id: string, text: string) => void
   /** Can this user move, resize and rotate the Block (the canvas's editors: all; a commenter: its own notes)? */
   canLayout: (id: string) => boolean
   canMoveNote?: (id: string) => boolean
@@ -1655,6 +1659,7 @@ export function RenderHost(props: RenderHostProps) {
             onSelect={l.entity.view_type === 'table' ? selectTable : undefined}
             onActivate={handlersFor(id).onActivate} onDeactivate={handlersFor(id).onDeactivate} size={sizeFor(id, l.rect.w, l.rect.h)} zoom={zoom} lod={lod} />
         )}
+        {props.typeInto === id && pointer !== 'touch' && <TypeCatcher label={t('aiworkspace.canvas.typeInto')} idle={editing === null} onText={(text) => props.onTyped?.(id, text)} />}
         {/* a free topic (placed by hand) is marked in its corner, over the node */}
         {mode !== 'print' && lod !== 'placeholder' && <Attached block={l.entity} />}
         {l.node?.pinned && <span className="aiws-pin-mark" title={t('aiworkspace.mindmap.pinned')} data-testid={`aiws-pin-${id}`} />}

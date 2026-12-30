@@ -12,7 +12,7 @@
 import { recordIds, recordOperations, uniqueName, type NewRecord } from '@table/operations'
 import { randomId } from '../../api/ids'
 import type { AstNode, BaseDateDecl, FieldDef, Json, Operation, QueryRow, Reference } from '../../api/types'
-import { linkLabel, placeReferences } from '../../richtext/html'
+import { linkLabel, pictureIds, placeReferences } from '../../richtext/html'
 import { guestAuthorName } from '../../state/guest'
 import type { WorkspaceStore } from '../../state/store'
 import type { DirectoryMember, PhotoLink } from '../directory/model'
@@ -121,6 +121,7 @@ export async function placeClip(store: WorkspaceStore, clip: Clip, folderId: str
   // ---- what stays out
   const files = (id: string): string[] => {
     const datum = data.get(id)
+    if (datum?.type === 'richtext') return pictureIds(datum.content).flatMap(files)
     if (datum?.type === 'asset') return [datum.payload.object_id, ...(datum.payload.poster ? [datum.payload.poster] : [])]
     return datum?.type === 'dir' ? Object.values(datum.payload.members ?? {}).flatMap((m) => (m.kind === 'file' ? [m.object_id] : m.kind === 'dir' ? files(m.entity_id) : [])) : []
   }
@@ -134,7 +135,8 @@ export async function placeClip(store: WorkspaceStore, clip: Clip, folderId: str
     if (datum.fixed) return 'kind'
     if (!foreign) return null
     if ((datum.type === 'asset' || datum.type === 'dir') && !datum.exportable) return 'export'
-    return files(id).every((file) => here.has(file)) ? null : 'unread'
+    // a text goes without the pictures that cannot come along
+    return datum.type === 'richtext' || files(id).every((file) => here.has(file)) ? null : 'unread'
   }
   const copied = new Set(flat(clip.items).map((item) => item.id))
   const reasonOf = (item: ClipItem): LeftReason | null => {
@@ -219,6 +221,7 @@ export async function placeClip(store: WorkspaceStore, clip: Clip, folderId: str
 
   /** A document with its references as they stand here; the words that stood for the others. */
   const words = (datum: { content: AstNode; titles: Record<string, string> }): AstNode => placeReferences([datum.content], (ref, node) => {
+    if (node.type === 'image') used.add(ref.entity_id)
     ensure(ref.entity_id)
     const next = wired(ref as unknown as Json)
     return next === undefined ? linkLabel(node) || datum.titles[ref.entity_id] || '' : next as unknown as Reference

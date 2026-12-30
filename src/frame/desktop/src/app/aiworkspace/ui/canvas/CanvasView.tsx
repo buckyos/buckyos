@@ -10,6 +10,7 @@
  * handwriting comes from the menu; a flow page it edits, with undo / redo in the title zone and the text format bar
  * over the keyboard. */
 
+import { TYPE_CATCHER } from './render/TypeCatcher'
 import { inFront, useWorkspaceWindow, windowBackground } from '../window'
 import { createPortal } from 'react-dom'
 import { FloatingBlocks, ViewportFields } from './FloatingBlocks'
@@ -45,7 +46,7 @@ import { useReadOnlyReason, useStore, useUserState, useWorkspaceUi } from '../..
 import { RunModeContext, useRunMode } from '../../state/runMode'
 import { useBlockContext } from '../blocks/useBlockContext'
 import { BudgetContext, createBudget } from '../blocks/budget'
-import { EditorToolbarContext, getIntent, requestIntent, ToolbarSink, type CanvasCaret } from '../blocks/editorToolbar'
+import { dropTyped, EditorToolbarContext, getIntent, requestIntent, ToolbarSink, typedFor, type CanvasCaret } from '../blocks/editorToolbar'
 import { blockRegistry, modePolicy, type CanvasMode, type ToolbarItem } from '../blocks/registry'
 import { RelationsPanel } from '../sources/RelationsPanel'
 import { AnnotationsPanel } from '../shell/AnnotationsPanel'
@@ -240,7 +241,6 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const [selection, setSelectionState] = useState<Set<string>>(new Set())
   const [editing, setEditingState] = useState<string | null>(null)
   /** What was typed to open an editor, while it mounts. */
-  const [typeAhead] = useState(() => new Map<'typed', { id: string; text: string }>())
   const [menu, setMenu] = useState<MenuState | null>(null)
   useLayoutEffect(() => {
     const trigger = menu?.trigger
@@ -394,7 +394,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const setSelection = (next: Set<string>) => { const whole = wholeStrokes(next); setSelectionState(whole); pickForAnnotation(whole) }
   const { setSide } = shell
   const setEditing = useCallback((id: string | null, caretAt?: CanvasCaret) => {
-    typeAhead.delete('typed')
+    if (editing && editing !== id) dropTyped(store, editing)
     // a flow page has no editing state (流式页交互改进 §2.1): every editor is live, the caret goes where an intent puts it,
     // and the Block being typed in is not shown as selected
     if (!isFree) { setEditingState(null); if (id) setSelectionState(new Set()); return }
@@ -416,7 +416,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     // a group's backing (a swimlane's frame) is edited with its group selected
     const owner = l?.backing ? l.parentId : id
     if (id && owner) setSelectionState((current) => (current.size === 1 && (current.has(id) || current.has(owner)) ? current : new Set([owner])))
-  }, [laid, camera, isFree, store, typeAhead])
+  }, [laid, camera, isFree, store, editing])
   const policyKey = `${policy.select}:${policy.editContent}:${policy.insert}`
   const [policySeen, setPolicySeen] = useState(policyKey)
   if (policySeen !== policyKey) {
@@ -881,6 +881,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const subject = (backingId ? store.outline.get(backingId) : undefined) ?? single
   /** The selected Blocks this user may move and remove (all of them with `structure` on the canvas). */
   const layoutable = topLevel(laid, selection).filter(canLayoutBlock)
+  /** The types that take typing say so themselves (`traits.typeToEdit`, UI 框架 PRD §10.1). */
+  const typable = subject && !editing && policy.editContent && blockRegistry.get(subject.view_type ?? '')?.traits?.typeToEdit && !laid.get(subject.entity_id)?.locked ? subject.entity_id : null
+  const typeInto = (id: string, text: string) => {
+    requestIntent(store, id, `type:${typedFor(store, id) ?? ''}${text}`)
+    if (editing !== id) setEditing(id)
+  }
   const selectedBlock = useBlockContext({
     cellId: subject?.type_id === 'buckyos.cell' ? subject.entity_id : single?.entity_id ?? null, mode, view: 'canvas', selected: true,
     editorActive: Boolean(subject && editing === subject.entity_id), zoom: isFloating(subject) ? 1 : camera.zoom,
@@ -1805,21 +1811,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       }
       if (placing && event.key === 'Enter') { event.preventDefault(); void insert(placing, null); setPlacing(null); return }
       // a selected text or note takes typing at once (§4.4): the key starts the editor (single-letter shortcuts yield)
-      // the types that take typing say so themselves (`traits.typeToEdit`, UI 框架 PRD §10.1)
-      const typable = subject && !editing && policy.editContent && Boolean(blockRegistry.get(subject.view_type ?? '')?.traits?.typeToEdit) && !laid.get(subject.entity_id)?.locked
-      // keys typed before the editor that typing opened has mounted (its Block still loading) are passed on to it
-      const typed = typeAhead.get('typed')
-      if (editing && typed?.id === editing && !mod && !event.altKey && event.key.length === 1) {
+      // keys typed while the editor that typing opened is on its way (its text loads, the right to write is being asked for)
+      // are passed on to it
+      const typing = editing ? (typedFor(store, editing) !== null ? editing : null) : typable
+      if (typing && !mod && !event.altKey && event.key.length === 1 && (event.key !== ' ' || editing)) {
         event.preventDefault()
-        typeAhead.set('typed', { id: editing, text: typed.text + event.key })
-        requestIntent(store, editing, `type:${typed.text}${event.key}`)
-        return
-      }
-      if (typable && !mod && !event.altKey && event.key.length === 1 && event.key !== ' ') {
-        event.preventDefault()
-        requestIntent(store, subject.entity_id, `type:${event.key}`)
-        setEditing(subject.entity_id)
-        typeAhead.set('typed', { id: subject.entity_id, text: event.key })
+        typeInto(typing, event.key)
         return
       }
       if (!mod && !event.altKey && isFree && (event.key === 'v' || event.key === 'V')) { setTool('select'); setPlacing(null); return }
@@ -1881,7 +1878,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     // an editor, a field, a dialog or a panel keeps the platform's own clipboard (剪贴板规范 §3.3)
     const outside = (target: EventTarget | null) => {
       const el = target instanceof Element ? target : null
-      if (reading || isEditableTarget(el) || el?.closest('.aiws-floating-content, .aiws-panel, .aiws-popover, .aiws-dialog, .aiws-menu, .aiws-side, .aiws-near')) return true
+      if (reading || (isEditableTarget(el) && !el?.closest(TYPE_CATCHER)) || el?.closest('.aiws-floating-content, .aiws-panel, .aiws-popover, .aiws-dialog, .aiws-menu, .aiws-side, .aiws-near')) return true
       return !hostRef.current?.contains(el) && !windowBackground(windowId, el)
     }
     /** Whether this clipboard event is the canvas's: its shortcut was pressed here, or (a browser menu) it targets the canvas. */
@@ -2306,7 +2303,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
             }}>
             {reading ? <ReadingSurface style={themeStyle} surface={surface} layout={layout} target={body} mode={mode} positions={positions}/> : isFree ? (
               <EditorToolbarContext.Provider value={toolbarSink}>
-              <RenderHost surfaceId={surfaceId} mode={mode} camera={camera} laid={laid} index={index} selection={selection} onSelectionChange={setSelection} editing={editing} onEditingChange={setEditing}
+              <RenderHost surfaceId={surfaceId} mode={mode} camera={camera} laid={laid} index={index} selection={selection} onSelectionChange={setSelection} editing={editing} onEditingChange={setEditing} typeInto={editing ?? typable} onTyped={typeInto}
                 canLayout={canLayoutBlock} canMoveNote={canMoveNote} onCommitLayout={commitLayout} onMoveNodes={moveNodes} onOpenEntity={ui.openEntity} gesturesPaused={Boolean(menu || picker || catalog || overlayOpen)} hidden={timedHidden.size ? timedHidden : undefined}
                 tool={tool} placing={placing ? { ...entrySize(placing.entry), label: placingTitle } : null}
                 ink={inkTool ? { style: inkStyleOf(inkPrefs), touchLock: inkPrefs.touchLock, control: inkControl, fingers: phone && !penSeen } : null}

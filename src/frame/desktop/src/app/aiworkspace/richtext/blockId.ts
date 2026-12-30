@@ -10,9 +10,9 @@
 
 import { Fragment, Slice, type Node as PMNode } from 'prosemirror-model'
 import { Plugin, PluginKey, type Transaction } from 'prosemirror-state'
-import { loroSyncPluginKey } from 'loro-prosemirror'
 import { randomId } from '../api/ids'
 import { BLOCK_ID_PATTERN } from './schema'
+import { isSynced } from './sync'
 
 export const blockIdPluginKey = new PluginKey('aiws-block-id')
 
@@ -38,7 +38,7 @@ export function blockIdPlugin(): Plugin {
     appendTransaction(transactions, _oldState, newState) {
       const changed = transactions.filter((tr) => tr.docChanged)
       if (changed.length === 0) return null
-      if (changed.every((tr) => tr.getMeta(loroSyncPluginKey) !== undefined)) return null
+      if (changed.every(isSynced)) return null
       const seen = new Set<string>()
       let fix: Transaction | null = null
       newState.doc.descendants((node, pos) => {

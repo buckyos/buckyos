@@ -1,42 +1,50 @@
 /* ProseMirror editor bound to the working Loro document of a RichTextCollab. */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Bold, Code, CodeXml, FileCode, Heading, Heading1, Heading2, Heading3, Image as ImageIcon, Italic, Link2, List, ListOrdered, ListTree, MessageSquarePlus, Minus, Pilcrow, Sparkles, Strikethrough, Table, TextQuote, Type } from 'lucide-react'
-import { UndoManager } from 'loro-crdt'
-import { createNodeFromLoroObj, LoroSyncPlugin, loroSyncPluginKey, loroUndoPluginKey, type LoroDocType, type LoroNodeMapping } from 'loro-prosemirror'
-import { baseKeymap, chainCommands, exitCode, toggleMark, wrapIn } from 'prosemirror-commands'
+import { ArrowDown, ArrowUp, BetweenHorizontalEnd, BetweenHorizontalStart, Bold, Captions, Code, CodeXml, FileCode, Heading, Heading1, Heading2, Heading3, Image as ImageIcon, ImagePlus, Italic, Link2, List, ListOrdered, ListTree, Maximize2, MessageSquarePlus, Minus, Pilcrow, Replace, Scaling, Sparkles, Strikethrough, Table, TextQuote, Trash2, Type } from 'lucide-react'
+import type { LoroNodeMapping } from 'loro-prosemirror'
+import { baseKeymap, chainCommands, deleteSelection, exitCode, toggleMark } from 'prosemirror-commands'
 import { keymap } from 'prosemirror-keymap'
-import { DOMSerializer, Fragment, Node as PMNode, Slice, type MarkType, type NodeType, type Schema } from 'prosemirror-model'
-import { liftListItem, sinkListItem, splitListItem, wrapInList } from 'prosemirror-schema-list'
-import { EditorState, Plugin, Selection, TextSelection, type Command } from 'prosemirror-state'
+import { DOMSerializer, Fragment, Node as PMNode, Slice, type MarkType } from 'prosemirror-model'
+import { liftListItem, sinkListItem, splitListItem } from 'prosemirror-schema-list'
+import { EditorState, NodeSelection, Plugin, Selection, TextSelection, type Command } from 'prosemirror-state'
 import { EditorView } from 'prosemirror-view'
 import { describeError } from '../api/session'
 import { testHooks } from '../api/testHooks'
 import type { AstNode, EntityEnvelope, Reference, RichTextContent } from '../api/types'
-import { useLoad, useStore, useVersion, type AnnotationMark } from '../state/hooks'
+import { printPackage } from '../print/renderer/assets'
+import { useLoad, useStore, useVersion, useWorkspaceUi, type AnnotationMark } from '../state/hooks'
 import { Emitter } from '../state/emitter'
 import type { WorkspaceStore } from '../state/store'
 import { aiwsT } from '../i18n'
 import type { CapturedAnchor } from '../anchors/registry'
-import { annotationsPlugin, captureAnchor, makeHost, richTextAnchors, selectionOf, setAnnotations, type Placement } from '../anchors/richtext'
+import { annotationsPlugin, captureAnchor, domSelection, makeHost, richTextAnchors, selectionOf, setAnnotations, type Placement } from '../anchors/richtext'
 import { AnnotationGutter } from '../ui/annotations'
 import { openLink } from '../ui/blocks/affordances'
-import { consumeIntent, useEditorToolbar, useIntent, type Intent } from '../ui/blocks/editorToolbar'
+import { consumeIntent, requestIntent, useEditorToolbar, useIntent, type Intent } from '../ui/blocks/editorToolbar'
 import { useFlowBlock } from '../ui/blocks/flowContext'
 import type { ToolbarItem } from '../ui/blocks/registry'
 import { registryEntries } from '../ui/canvas/catalog'
+import { useFilePicker } from '../ui/shell/filePicker'
 import { textDocument } from '../ui/canvas/transfer'
 import { useAiwsText } from '../useAiwsText'
-import { blockIdAt, blockIdPlugin } from './blockId'
+import { blockIdPlugin } from './blockId'
 import { RichTextCollab } from './collab'
-import { astPlainText, deleteDraft, listDrafts, type RichTextDraft } from './drafts'
+import { arrowBeside, asStep, blockKind, fromSlash, insertDivider, insertEmbed, insertLink, limitsPlugin, linkAt, listKind, moveSelected, setAttrs, setBlock, setLink, stayInList, toggleList, toQuote, webAddress, writeBeside, type LimitName } from './commands'
+import { DraftsBar } from './DraftsBar'
 import { FormatBubble, MarkdownSourceEditor, SlashMenu, type SlashItem } from './EditorMenus'
-import { localizeHtml, localizeSlice, richTextSerializer } from './html'
+import { knownAddress, localizeHtml, localizeSlice, objectTitle, richTextSerializer } from './html'
+import { addPictures, dragsPicture, dropPictures, gapAt, isWaiting, markPictures, pastePictures, placeAssets } from './incoming'
 import { codeFenceOnEnter, inputRulesPlugin, plainOnBackspace, undoInputRule, webAddresses } from './inputRules'
 import { markdownCodec, type MdCodec } from './markdownSource'
+import { PicturePicker, PictureWords } from './PicturePicker'
+import { Picture, PictureWaiting, type PictureAttrs } from './PictureView'
+import { dropWaiting, newPictureReason, pictureKey, pictureTypes, picturesPlugin } from './pictures'
 import { placeholderPlugin } from './placeholder'
+import { heldSelectionPlugin, holdSelection } from './selection'
 import { closeSlash, slashKey, slashPlugin, type SlashKey, type SlashState } from './slash'
+import { docOf, syncPlugin } from './sync'
 
 export interface RichTextEditorProps {
   entityId: string
@@ -56,6 +64,8 @@ export interface RichTextEditorProps {
   /** A canvas Block's id: where the canvas sends "type this" / "put the caret here" when it opens the editor. */
   placeholder?: string
   intentKey?: string
+  /** Esc in the text: back to the object it is the text of. */
+  onExit?: () => void
 }
 
 export function RichTextEditor(props: RichTextEditorProps) {
@@ -66,9 +76,9 @@ export function RichTextEditor(props: RichTextEditorProps) {
   useEffect(() => {
     let live = true
     let mine: RichTextCollab | null = null
-    RichTextCollab.open(store, entityId).then(
+    RichTextCollab.acquire(store, entityId).then(
       (collab) => {
-        if (!live) { void collab.close(); return }
+        if (!live) { collab.release(); return }
         mine = collab
         setOpened({ collab, error: null })
         onCollab?.(collab)
@@ -78,16 +88,25 @@ export function RichTextEditor(props: RichTextEditorProps) {
     return () => {
       live = false
       onCollab?.(null)
-      if (mine) void mine.close()
+      mine?.release()
     }
   }, [store, entityId, onCollab])
   if (opened.error) return <div className="aiws-error" role="alert">{t('aiworkspace.richtext.openFailed', { detail: opened.error })}</div>
   // the text is shown as it is while the collaborative document opens: no flash of a loading line
-  if (!opened.collab) return <div className="aiws-richtext-loading" data-testid="aiws-richtext-loading"><StaticRichText entityId={entityId} renderEmbed={props.renderEmbed} /></div>
+  if (!opened.collab) {
+    // pressed before its editor is there: the caret goes there once it is
+    const press = (event: ReactPointerEvent<HTMLElement>) => {
+      const body = event.currentTarget.closest('.aiws-block-body')
+      if (event.button === 0 && props.intentKey) requestIntent(store, props.intentKey, { left: event.clientX, top: event.clientY, scrollLeft: body?.scrollLeft ?? 0, scrollTop: body?.scrollTop ?? 0 })
+    }
+    return <div className="aiws-richtext-loading" data-testid="aiws-richtext-loading" onPointerUp={press}><StaticRichText entityId={entityId} renderEmbed={props.renderEmbed} /></div>
+  }
   return <CollabSurface {...props} collab={opened.collab} />
 }
 
-function CollabSurface(props: RichTextEditorProps & { collab: RichTextCollab }) {
+type SurfaceProps = RichTextEditorProps & { collab: RichTextCollab }
+
+function CollabSurface(props: SurfaceProps) {
   const { collab } = props
   useSyncExternalStore(collab.subscribe, collab.snapshot)
   // A refused update replaces the working doc: the view is rebuilt on the new one.
@@ -95,35 +114,8 @@ function CollabSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
 }
 
 type Embeds = ReadonlyMap<HTMLElement, Reference>
-
-function setBlock(type: NodeType, attrs: Record<string, unknown>): Command {
-  return (state, dispatch) => {
-    const { from, to } = state.selection
-    const tr = state.tr
-    let applicable = false
-    state.doc.nodesBetween(from, to, (node, pos) => {
-      if (!node.isTextblock) return true
-      if (node.type !== type || Object.entries(attrs).some(([key, value]) => node.attrs[key] !== value)) {
-        applicable = true
-        // keep the block_id: changing a paragraph into a heading is the same block
-        tr.setNodeMarkup(pos, type, { ...attrs, block_id: node.attrs.block_id })
-      }
-      return false
-    })
-    if (!applicable) return false
-    if (dispatch) dispatch(tr.scrollIntoView())
-    return true
-  }
-}
-
-function insertEmbed(schema: Schema, entityId: string): Command {
-  return (state, dispatch) => {
-    const { $from } = state.selection
-    const pos = $from.depth >= 1 ? $from.after(1) : state.doc.content.size
-    if (dispatch) dispatch(state.tr.insert(pos, schema.nodes.object_embed.create({ ref: { entity_id: entityId } })).scrollIntoView())
-    return true
-  }
-}
+/** The pictures of an editor, by the element each one is drawn in. */
+type Pictures = ReadonlyMap<HTMLElement, { attrs: PictureAttrs; selected: boolean; setWidth: (width: number) => void }>
 
 function markActive(state: EditorState, type: MarkType): boolean {
   const { from, to, empty, $from } = state.selection
@@ -131,30 +123,7 @@ function markActive(state: EditorState, type: MarkType): boolean {
   return state.doc.rangeHasMark(from, to, type)
 }
 
-/** The text block kind at the caret: `p`, `h1`–`h3`. */
-function blockKind(state: EditorState): string {
-  const parent = state.selection.$from.parent
-  return parent.type.name === 'heading' ? `h${String(parent.attrs.level)}` : 'p'
-}
-
-/** The innermost list around the caret: `bullet`, `ordered` or ''. */
-function listKind(state: EditorState): string {
-  const $from = state.selection.$from
-  for (let depth = $from.depth; depth > 0; depth--) {
-    const name = $from.node(depth).type.name
-    if (name === 'bullet_list') return 'bullet'
-    if (name === 'ordered_list') return 'ordered'
-  }
-  return ''
-}
-
-function insertLink(schema: Schema, entityId: string, label: string): Command {
-  return (state, dispatch) => {
-    if (!state.selection.$from.parent.isTextblock) return false
-    if (dispatch) dispatch(state.tr.replaceSelectionWith(schema.nodes.object_link.create({ ref: { entity_id: entityId }, label })).scrollIntoView())
-    return true
-  }
-}
+const pictureSelected = (state: EditorState): PMNode | null => (state.selection instanceof NodeSelection && state.selection.node.type.name === 'image' ? state.selection.node : null)
 
 /** Text pasted without HTML that reads as Markdown (headings, lists, quotes, fences, tables, emphasis, links). */
 function looksLikeMarkdown(text: string): boolean {
@@ -170,48 +139,41 @@ interface ViewExtras {
   onFocusChange: () => void
   /** Esc in the text: true when the page took it (it selects the Block). */
   onEscape: () => boolean
+  /** Ctrl+K: the panel for a link. */
+  onLink: () => boolean
   /** Ctrl+Alt+M: annotate the selection, or the block around the caret. */
   onAnnotate: () => boolean
+  /** The element a picture being uploaded is shown in. */
+  holder: (uploadId: string) => HTMLElement
+  /** A change was not made because the document would pass one of its limits. */
+  onRefused: (limit: LimitName) => void
   placeholder?: string
   page: boolean
 }
 
+/** Take the browser's selection over now: it tells of a click or a moved caret by an event that comes after the next key
+ * when keys follow quickly, and a command would act on the place the caret left. */
+function takeSelection(view: EditorView) {
+  const { doc, selection, tr } = view.state
+  const at = view.editable && !view.composing && !(selection instanceof NodeSelection) ? domSelection(view) : null
+  if (!at || (at.anchor === selection.anchor && at.head === selection.head)) return
+  // everything selected spans the same text as a range over it does: only a caret says that it was left
+  if (!(selection instanceof TextSelection) && at.anchor !== at.head) return
+  const [$anchor, $head] = [doc.resolve(at.anchor), doc.resolve(at.head)]
+  if ($anchor.parent.isTextblock && $head.parent.isTextblock) view.dispatch(tr.setSelection(TextSelection.between($anchor, $head)))
+}
+
 function buildView(
   host: HTMLElement, store: WorkspaceStore, collab: RichTextCollab, isEditable: () => boolean,
-  setEmbeds: (update: (previous: Embeds) => Embeds) => void, onOpenEntity: (entityId: string) => void,
+  setEmbeds: (update: (previous: Embeds) => Embeds) => void, setPictures: (update: (previous: Pictures) => Pictures) => void, onOpenEntity: (entityId: string) => void,
   annotations: { onPlaced: (placements: Placement[]) => void; onClick: (annotationId: string) => void },
-  onUpdate: (view: EditorView, previous: EditorState) => void, extras: ViewExtras,
+  onUpdate: (view: EditorView) => void, extras: ViewExtras,
 ): { view: EditorView; dispose: () => void } {
   const schema = store.pmSchema
   const working = collab.working
   const opensLink = (view: EditorView, event: MouseEvent) => !view.editable || event.ctrlKey || event.metaKey || (extras.page && !event.shiftKey && !event.altKey)
   const mapping: LoroNodeMapping = new Map()
-  const doc = createNodeFromLoroObj(schema, (working as LoroDocType).getMap('doc'), mapping)
-
-  // Local undo: Loro UndoManager on the working doc; remote imports are never part of a step.
-  // Its steps are announced to the UndoCoordinator, which alone decides when one is undone.
-  // No merging inside Loro: every local commit is one step and the coordinator groups them into entries,
-  // so the single undo stack and the editor's history can never disagree about what "one step" is.
-  const undoManager = new UndoManager(working, { mergeInterval: 0, maxUndoSteps: 5000, excludeOriginPrefixes: ['sys:'] })
-  const isUndoing = { current: false }
-  undoManager.setOnPush((isUndo) => {
-    if (isUndo) store.undo.pushEditorStep(collab.entityId, collab.editorId)
-    return { value: null, cursors: [] }
-  })
-  const replay = (run: () => boolean) => {
-    isUndoing.current = true
-    window.setTimeout(() => { isUndoing.current = false }, 0)
-    return run()
-  }
-  const unregister = store.undo.registerEditor(collab.editorId, {
-    undo: () => replay(() => undoManager.undo()),
-    redo: () => replay(() => undoManager.redo()),
-  })
-  // Same key and state shape as loro-prosemirror's undo plugin: its sync plugin reads `isUndoing` from it.
-  const undoState = new Plugin({
-    key: loroUndoPluginKey,
-    state: { init: () => ({ undoManager, canUndo: false, canRedo: false, isUndoing }), apply: (_tr, value) => value },
-  })
+  const doc = docOf(schema, working, mapping)
 
   const coordinatorUndo: Command = () => { void store.undo.undo(); return true }
   const coordinatorRedo: Command = () => { void store.undo.redo(); return true }
@@ -221,46 +183,55 @@ function buildView(
     return true
   })
   const toggleSource: Command = () => { extras.toggleSource(); return true }
+  const toggle = (name: string) => asStep(toggleMark(schema.marks[name]))
+  const here = (id: string) => isWaiting(id) || collab.pictures.local(id) !== undefined
+  const dropAt = (view: EditorView, drop: number | null) => { if (pictureKey.getState(view.state)?.drop !== drop) view.dispatch(view.state.tr.setMeta(pictureKey, { drop })) }
+  const toHeading = (level: number) => asStep(setBlock(schema.nodes.heading, { level }))
 
   const view = new EditorView(host, {
     state: EditorState.create({
       schema,
       doc,
       plugins: [
-        LoroSyncPlugin({ doc: working as LoroDocType, mapping }),
-        undoState,
+        syncPlugin(collab, mapping),
+        limitsPlugin(store.schemaDef.limits, extras.onRefused),
         blockIdPlugin(),
+        picturesPlugin(collab.pictures, extras.holder),
+        heldSelectionPlugin(),
         slashPlugin((key) => extras.slashKeys(key)),
         inputRulesPlugin(schema),
         placeholderPlugin(extras.placeholder),
         annotationsPlugin({ entityId: collab.entityId, loro: () => working, ...annotations }),
         // the format tools show what applies at the caret: they follow every state change
-        new Plugin({ view: () => ({ update: onUpdate }) }),
+        new Plugin({ view: () => ({ update: (now) => onUpdate(now) }) }),
         keymap({
           // The editor has no undo history of its own: these keys go to the UndoCoordinator (design §2.7).
           'Mod-z': coordinatorUndo,
           'Shift-Mod-z': coordinatorRedo,
           'Mod-y': coordinatorRedo,
-          'Mod-b': toggleMark(schema.marks.strong),
-          'Mod-i': toggleMark(schema.marks.em),
-          'Mod-`': toggleMark(schema.marks.code),
-          'Mod-e': toggleMark(schema.marks.code),
-          'Mod-Shift-s': toggleMark(schema.marks.strike),
-          'Mod-Shift-x': toggleMark(schema.marks.strike),
-          'Mod-Alt-0': setBlock(schema.nodes.paragraph, {}),
-          'Mod-Alt-1': setBlock(schema.nodes.heading, { level: 1 }),
-          'Mod-Alt-2': setBlock(schema.nodes.heading, { level: 2 }),
-          'Mod-Alt-3': setBlock(schema.nodes.heading, { level: 3 }),
-          'Mod-Shift-7': wrapInList(schema.nodes.ordered_list),
-          'Mod-Shift-8': wrapInList(schema.nodes.bullet_list),
+          'Mod-b': toggle('strong'),
+          'Mod-i': toggle('em'),
+          'Mod-`': toggle('code'),
+          'Mod-e': toggle('code'),
+          'Mod-Shift-s': toggle('strike'),
+          'Mod-Shift-x': toggle('strike'),
+          'Mod-k': () => extras.onLink(),
+          'Mod-Alt-0': asStep(setBlock(schema.nodes.paragraph)),
+          'Mod-Alt-1': toHeading(1),
+          'Mod-Alt-2': toHeading(2),
+          'Mod-Alt-3': toHeading(3),
+          'Mod-Shift-7': asStep(toggleList(schema.nodes.ordered_list)),
+          'Mod-Shift-8': asStep(toggleList(schema.nodes.bullet_list)),
           'Mod-/': toggleSource,
           Escape: () => extras.onEscape(),
           'Mod-Alt-m': () => extras.onAnnotate(),
           'Shift-Enter': hardBreakCommand,
-          Enter: chainCommands(codeFenceOnEnter(schema), splitListItem(listItem)),
-          Backspace: chainCommands(undoInputRule, plainOnBackspace(schema, liftListItem(listItem))),
-          Tab: sinkListItem(listItem),
-          'Shift-Tab': liftListItem(listItem),
+          Enter: chainCommands(writeBeside(1), codeFenceOnEnter(schema), splitListItem(listItem)),
+          ArrowUp: arrowBeside(-1), ArrowLeft: arrowBeside(-1), ArrowDown: arrowBeside(1), ArrowRight: arrowBeside(1),
+          'Alt-ArrowUp': asStep(moveSelected(-1)), 'Alt-ArrowDown': asStep(moveSelected(1)),
+          Backspace: chainCommands(undoInputRule, dropWaiting(collab.pictures), plainOnBackspace(schema, liftListItem(listItem))),
+          Tab: chainCommands(asStep(sinkListItem(listItem)), stayInList),
+          'Shift-Tab': chainCommands(asStep(liftListItem(listItem)), stayInList),
         }),
         // Esc leaves the text (the page selects the Block, Notion's way) instead of selecting the parent node
         keymap(Object.fromEntries(Object.entries(baseKeymap).filter(([key]) => key !== 'Escape'))),
@@ -291,6 +262,33 @@ function buildView(
           ignoreMutation: () => true,
         }
       },
+      image: (node, view, getPos) => {
+        const dom = document.createElement('figure')
+        dom.className = 'aiws-picture'
+        let selected = false
+        const setWidth = (width: number) => { const pos = getPos(); if (pos !== undefined) asStep(setAttrs({ width }, pos))(view.state, view.dispatch) }
+        const show = (next: PMNode) => {
+          if (next.attrs.block_id) dom.setAttribute('data-block-id', String(next.attrs.block_id))
+          setPictures((previous) => new Map(previous).set(dom, { attrs: next.attrs as unknown as PictureAttrs, selected, setWidth }))
+        }
+        let shown = node
+        const select = (on: boolean) => { selected = on; dom.classList.toggle('ProseMirror-selectednode', on); show(shown) }
+        show(node)
+        return {
+          dom,
+          update: (next) => {
+            if (next.type !== node.type) return false
+            shown = next
+            show(next)
+            return true
+          },
+          selectNode: () => select(true),
+          deselectNode: () => select(false),
+          destroy: () => setPictures((previous) => { const next = new Map(previous); next.delete(dom); return next }),
+          stopEvent: (event) => event.target instanceof Element && event.target.closest('button, .aiws-picture-handle') !== null,
+          ignoreMutation: () => true,
+        }
+      },
     },
     handleClickOn: (view, _pos, node, _nodePos, event) => {
       // editing on a canvas, a plain click places the caret and Ctrl/Cmd+click opens a link; on a page (always editing) and read-only, a plain click opens it
@@ -305,8 +303,12 @@ function buildView(
       return true
     },
     clipboardSerializer: richTextSerializer(store),
-    transformPastedHTML: (html) => localizeHtml(store, html),
-    transformPasted: (slice) => localizeSlice(store, slice),
+    transformPastedHTML: (html) => localizeHtml(store, markPictures(html), here),
+    transformPasted: (slice) => localizeSlice(store, slice, here),
+    handlePaste: (view, event, slice) => pastePictures(view, collab, event, slice),
+    handleDrop: (view, event, slice) => { dropAt(view, null); return dropPictures(view, collab, event, slice) },
+    // typing with a picture or another object selected goes below it instead of in its place
+    handleTextInput: (view, _from, _to, text) => writeBeside(1, text)(view.state, view.dispatch),
     // Markdown pasted as plain text becomes formatted text, web addresses links (Shift+paste keeps it as typed)
     clipboardTextParser: (text, $context, plain) => {
       const markdown = looksLikeMarkdown(text)
@@ -320,7 +322,16 @@ function buildView(
         return undefined as unknown as Slice
       }
     },
+    // before the key's own commands, after changes the browser made itself were read
+    handleKeyDown: (view, event) => {
+      takeSelection(view)
+      if (event.keyCode === 229) writeBeside(1)(view.state, view.dispatch)
+      return false
+    },
     handleDOMEvents: {
+      dragover: (view, event) => { if (view.editable) dropAt(view, dragsPicture(view, event.dataTransfer) ? gapAt(view, event) : null); return false },
+      dragleave: (view, event) => { if (!(event.relatedTarget instanceof Node) || !view.dom.contains(event.relatedTarget)) dropAt(view, null); return false },
+      dragend: (view) => { dropAt(view, null); return false },
       compositionstart: () => { collab.setComposing(true); return false },
       compositionend: () => { window.setTimeout(() => collab.setComposing(false), 0); return false },
       focus: () => { extras.onFocusChange(); return false },
@@ -333,59 +344,36 @@ function buildView(
       },
     },
   })
-  collab.editorJson = () => view.state.doc.toJSON()
   const hooks = testHooks()
+  const shown = () => view.state.doc.toJSON() as unknown
   if (hooks) {
-    hooks.editors[collab.entityId] = () => view.state.doc.toJSON()
+    hooks.editors[collab.entityId] = shown
     hooks.canonicalize = (ast) => JSON.parse(store.core.richtext_canonicalize(JSON.stringify(ast))) as unknown
     hooks.richTextAnchors = richTextAnchors
   }
   return {
     view,
     dispose: () => {
-      undoManager.setOnPush(undefined)
-      unregister()
-      if (hooks && hooks.editors[collab.entityId]) delete hooks.editors[collab.entityId]
-      collab.editorJson = null
+      if (hooks && hooks.editors[collab.entityId] === shown) delete hooks.editors[collab.entityId]
       view.destroy()
-      undoManager.free()
     },
   }
 }
 
 const NO_ANNOTATIONS: AnnotationMark[] = []
 
-// ---- Markdown source mode, remembered per rich text on this device (流式页交互改进 §4.3)
+// ---- Markdown source mode, remembered per Block and rich text on this device (流式页交互改进 §4.3)
 
 const SOURCE_KEY = 'aiworkspace.md-source'
 
-function readSourcePref(entityId: string): boolean {
-  try { return (JSON.parse(window.localStorage.getItem(SOURCE_KEY) ?? '[]') as string[]).includes(entityId) } catch { return false }
+function sourcePrefs(): string[] {
+  try { return JSON.parse(window.localStorage.getItem(SOURCE_KEY) ?? '[]') as string[] } catch { return [] }
 }
 
-function writeSourcePref(entityId: string, on: boolean) {
-  try {
-    const list = (JSON.parse(window.localStorage.getItem(SOURCE_KEY) ?? '[]') as string[]).filter((id) => id !== entityId)
-    if (on) list.push(entityId)
-    window.localStorage.setItem(SOURCE_KEY, JSON.stringify(list.slice(-200)))
-  } catch { /* a preference only */ }
-}
-
-/** Insert a divider after the caret's top-level block (or in place of an empty paragraph) and continue below it. */
-function insertDivider(schema: Schema): Command {
-  return (state, dispatch) => {
-    const { $from } = state.selection
-    if ($from.depth < 1) return false
-    const top = $from.node(1)
-    const empty = top.type === schema.nodes.paragraph && top.content.size === 0
-    const from = empty ? $from.before(1) : $from.after(1)
-    const to = empty ? $from.after(1) : from
-    if (dispatch) {
-      const tr = state.tr.replaceWith(from, to, [schema.nodes.horizontal_rule.create(), schema.nodes.paragraph.create()])
-      dispatch(tr.setSelection(TextSelection.create(tr.doc, from + 2)).scrollIntoView())
-    }
-    return true
-  }
+function writeSourcePref(key: string, on: boolean) {
+  const list = sourcePrefs().filter((entry) => entry !== key)
+  if (on) list.push(key)
+  try { window.localStorage.setItem(SOURCE_KEY, JSON.stringify(list.slice(-200))) } catch { /* a preference only */ }
 }
 
 /** Block types offered in a flow page's `/` menu besides text (data, media, AI); a canvas-only type says so itself
@@ -393,7 +381,17 @@ function insertDivider(schema: Schema): Command {
 const slashOffers = (definition: { type: string; traits?: { flowInsertable?: false } }) => definition.type !== 'richtext' && definition.traits?.flowInsertable !== false
 const SLASH_ICONS: Record<string, typeof Table> = { table: Table, asset: ImageIcon, record: ListTree, wish: Sparkles }
 
-function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) {
+/** `/text` in a paragraph has nothing to change: the typed command still goes. */
+const orAlready = (command: Command, already: boolean): Command => (already ? () => true : command)
+
+const REFUSED: Record<LimitName, string> = {
+  blocks: 'aiworkspace.richtext.limit.blocks',
+  text: 'aiworkspace.richtext.limit.text',
+  depth: 'aiworkspace.richtext.limit.depth',
+  update: 'aiworkspace.richtext.limit.update',
+}
+
+function EditorSurface(props: SurfaceProps) {
   const { collab, editable, entities, renderEmbed, onOpenEntity, onAnnotate, intentKey } = props
   const annotations = props.annotations ?? NO_ANNOTATIONS
   const activeAnnotation = props.activeAnnotation ?? null
@@ -408,22 +406,33 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
   const openEntityRef = useRef(onOpenEntity)
   const activateRef = useRef(props.onActivateAnnotation)
   const [embeds, setEmbeds] = useState<Embeds>(new Map())
-  const [showDrafts, setShowDrafts] = useState(false)
+  const [pictures, setPictures] = useState<Pictures>(new Map())
+  const [holders] = useState(() => new Map<string, HTMLElement>())
+  const uploads = useSyncExternalStore(collab.pictures.subscribe, collab.pictures.snapshot)
+  /** The picture whose large view is open. */
+  const [large, setLarge] = useState<string | null>(null)
   const [built, setBuilt] = useState<{ view: EditorView; host: HTMLElement } | null>(null)
   const [placements, setPlacements] = useState<Placement[]>([])
   /** What applies at the caret, for the format tools (recomputed on every editor state change). */
-  const [at, setAt] = useState({ strong: false, em: false, strike: false, code: false, block: 'p', list: '' })
+  const [at, setAt] = useState({ strong: false, em: false, strike: false, code: false, block: 'p', list: '', link: '', picture: '' })
   /** Selection, focus and the `/` command: what the floating parts follow. */
   const [float, setFloat] = useState<{ focused: boolean; from: number; to: number; slash: SlashState | null }>({ focused: false, from: 0, to: 0, slash: null })
-  const [source, setSource] = useState<{ on: boolean; blockId: string | null }>(() => ({ on: readSourcePref(collab.entityId), blockId: null }))
-  const [linkAt, setLinkAt] = useState(false)
+  const sourceKey = `${store.session.workspaceId}/${collab.entityId}/${intentKey ?? ''}`
+  /** Markdown source: `selection` is the editor's when the user switched, null when it is only how this Block was left. */
+  const [source, setSource] = useState<{ on: boolean; selection: Selection | null }>(() => ({ on: editable && sourcePrefs().includes(sourceKey), selection: null }))
+  const [refused, setRefused] = useState<LimitName | null>(null)
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [pictureOpen, setPictureOpen] = useState(false)
   // stable holders read by the editor plugins (created once per view)
   const [slashKeys] = useState(() => new Map<'h', (key: SlashKey) => boolean>())
   const [docEvents] = useState(() => new Emitter())
-  const [escapeHolder] = useState(() => new Map<'f' | 'a', () => boolean>())
+  const [escapeHolder] = useState(() => new Map<'f' | 'a' | 'l', () => boolean>())
+  const bubbleRef = useRef<HTMLDivElement>(null)
+  const followRef = useRef<() => void>(() => undefined)
   const nameOfId = (id: string) => { const entity = entities.find((e) => e.entity_id === id); return entity?.title ?? entity?.name ?? id }
   const [names] = useState(() => new Map<'f', (id: string) => string>())
-  const codec = useMemo(() => markdownCodec(store.core, (id) => names.get('f')?.(id) ?? id), [store, names])
+  const codec = useMemo(() => markdownCodec(store.core, (id) => names.get('f')?.(id) ?? id,
+    (address) => knownAddress(store, address, () => collab.json() as unknown as AstNode, (id) => collab.pictures.local(id) !== undefined)), [store, names, collab])
   const toggleSourceRef = useRef<() => void>(() => undefined)
   const requestSourceExit = useRef<(() => void) | null>(null)
 
@@ -431,22 +440,27 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
     openEntityRef.current = onOpenEntity
     activateRef.current = props.onActivateAnnotation
     names.set('f', nameOfId)
-    // on a page, Esc leaves the text and selects its Block
+    // Esc leaves the text for its Block, selected
     escapeHolder.set('f', () => {
-      if (!flow) return false
+      const leave = flow ? flow.select : props.onExit
+      if (!leave) return false
       viewRef.current?.dom.blur()
-      flow.select()
+      leave()
       return true
     })
   })
   useEffect(() => {
+    const view = viewRef.current
+    // a view that may not be edited does not follow the browser's selection: a caret put into the text a moment before the
+    // right to write arrived is where the user is
+    const at = editable && !editableRef.current && view ? domSelection(view) : null
     editableRef.current = editable
-    viewRef.current?.setProps({ editable: () => editable })
+    view?.setProps({ editable: () => editable })
+    if (at && view) view.dispatch(view.state.tr.setSelection(TextSelection.between(view.state.doc.resolve(at.anchor), view.state.doc.resolve(at.head))))
   }, [editable])
 
   // the canvas opened this editor by typing or by double-clicking a spot: the text goes in, the caret goes there
   const applyIntent = (view: EditorView, { value, caretAt }: Intent) => {
-    if (!editableRef.current) return
     if (value.startsWith('type:')) {
       const end = Selection.atEnd(view.state.doc)
       view.dispatch(view.state.tr.setSelection(end).insertText(value.slice(5)))
@@ -471,25 +485,33 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
+    let live = true
     const follow = () => {
       const view = viewRef.current
-      if (!view) return
+      if (!view || view.isDestroyed) return
       const state = view.state
+      // a menu or a field of the bubble is part of working on the selection
+      const bubble = bubbleRef.current
+      const held = !view.hasFocus() && bubble !== null && (bubble.contains(document.activeElement) || bubble.querySelector('[aria-expanded="true"]') !== null)
       setFloat((previous) => {
-        const next = { focused: view.hasFocus(), from: state.selection.from, to: state.selection.to, slash: slashKey.getState(state) ?? null }
+        const next = { focused: view.hasFocus() || held, from: state.selection.from, to: state.selection.to, slash: slashKey.getState(state) ?? null }
         return previous.focused === next.focused && previous.from === next.from && previous.to === next.to && previous.slash === next.slash ? previous : next
       })
+      holdSelection(view, held)
     }
-    const result = buildView(host, store, collab, () => editableRef.current, setEmbeds, (id) => openEntityRef.current(id), {
+    const later = () => { window.setTimeout(() => { if (live) follow() }, 0) }
+    followRef.current = later
+    const result = buildView(host, store, collab, () => editableRef.current, setEmbeds, setPictures, (id) => openEntityRef.current(id), {
       onPlaced: setPlacements,
       onClick: (id) => activateRef.current?.(id),
-    }, (view, previous) => {
+    }, (view) => {
       const state = view.state
-      if (loroSyncPluginKey.getState(state)?.docSubscription && !loroSyncPluginKey.getState(previous)?.docSubscription) {
-        setBuilt({ view, host })
-      }
       const marks = store.pmSchema.marks
-      const next = { strong: markActive(state, marks.strong), em: markActive(state, marks.em), strike: markActive(state, marks.strike), code: markActive(state, marks.code), block: blockKind(state), list: listKind(state) }
+      const next = {
+        strong: markActive(state, marks.strong), em: markActive(state, marks.em), strike: markActive(state, marks.strike), code: markActive(state, marks.code),
+        block: blockKind(state), list: listKind(state), link: linkAt(state)?.href ?? '',
+        picture: pictureSelected(state) ? JSON.stringify(pictureSelected(state)?.attrs) : '',
+      }
       setAt((previous) => (Object.entries(next).every(([key, value]) => previous[key as keyof typeof previous] === value) ? previous : next))
       follow()
       docEvents.emit()
@@ -498,21 +520,42 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
       slashKeys: (key) => slashKeys.get('h')?.(key) ?? false,
       toggleSource: () => toggleSourceRef.current(),
       codec: () => codec,
-      onFocusChange: () => window.setTimeout(follow, 0),
+      onFocusChange: later,
       onEscape: () => escapeHolder.get('f')?.() ?? false,
+      onLink: () => escapeHolder.get('l')?.() ?? false,
       onAnnotate: () => escapeHolder.get('a')?.() ?? false,
+      holder: (id) => {
+        const holder = holders.get(id) ?? document.createElement('span')
+        holder.className = 'aiws-picture'
+        holders.set(id, holder)
+        return holder
+      },
+      onRefused: setRefused,
       page,
     })
     viewRef.current = result.view
+    queueMicrotask(() => { if (live) setBuilt({ view: result.view, host }) })
     return () => {
+      live = false
       viewRef.current = null
       setBuilt(null)
       result.dispose()
     }
-  }, [store, collab, slashKeys, docEvents, codec, escapeHolder, page, props.placeholder])
+  }, [store, collab, slashKeys, docEvents, codec, escapeHolder, holders, page, props.placeholder])
+
+  // the reason a change was refused goes with the next thing the user does
+  useEffect(() => {
+    if (!refused || !built) return
+    const clear = () => setRefused(null)
+    const doc = built.view.state.doc
+    const off = docEvents.subscribe(() => { if (built.view.state.doc !== doc) clear() })
+    const timer = window.setTimeout(clear, 12_000)
+    return () => { off(); window.clearTimeout(timer) }
+  }, [refused, built, docEvents])
 
   useEffect(() => {
-    if (!built || built.view.isDestroyed || !intent || !intentKey) return
+    // what was typed or pressed waits for the right to write
+    if (!built || built.view.isDestroyed || !intent || !intentKey || !editable) return
     consumeIntent(store, intentKey, intent)
     if (source.on) {
       // the text area takes the caret at its end (typed characters go after it)
@@ -520,11 +563,11 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
       if (!area) return
       area.focus()
       area.setSelectionRange(area.value.length, area.value.length)
-      if (intent.value.startsWith('type:') && editableRef.current) document.execCommand('insertText', false, intent.value.slice(5))
+      if (intent.value.startsWith('type:')) document.execCommand('insertText', false, intent.value.slice(5))
       return
     }
     applyIntent(built.view, intent)
-  }, [store, built, intent, intentKey, source.on, root])
+  }, [store, built, intent, intentKey, source.on, root, editable])
 
   useEffect(() => {
     if (built && !built.view.isDestroyed) setAnnotations(built.view, annotations, activeAnnotation)
@@ -535,28 +578,23 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
     if (!view || view.isDestroyed) return
     if (source.on) {
       requestSourceExit.current?.()
-    } else {
-      setSource({ on: true, blockId: blockIdAt(view.state.doc, view.state.selection.head) })
-      writeSourcePref(collab.entityId, true)
+    } else if (editable) {
+      setSource({ on: true, selection: view.state.selection })
+      writeSourcePref(sourceKey, true)
     }
   }
   useEffect(() => { toggleSourceRef.current = toggleSource })
-  /** Back from source mode: the caret goes to the end of the block that held the text caret. */
-  const leaveSource = (blockId: string | null) => {
-    setSource({ on: false, blockId: null })
-    writeSourcePref(collab.entityId, false)
+  /** Back from source mode: what was selected in the text is selected in the editor. */
+  const leaveSource = (selection: Selection) => {
+    setSource({ on: false, selection: null })
+    writeSourcePref(sourceKey, false)
     const view = built?.view
     if (!view || view.isDestroyed) return
+    view.dispatch(view.state.tr.setSelection(selection))
     window.setTimeout(() => {
       if (view.isDestroyed) return
-      let target: Selection = Selection.atEnd(view.state.doc)
-      if (blockId) {
-        view.state.doc.forEach((node, pos) => {
-          if (node.attrs.block_id === blockId) target = Selection.near(view.state.doc.resolve(pos + node.nodeSize), -1)
-        })
-      }
-      view.dispatch(view.state.tr.setSelection(target))
       view.focus()
+      view.dispatch(view.state.tr.scrollIntoView())
     }, 0)
   }
 
@@ -573,36 +611,94 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
   const run = (command: Command) => {
     const view = built?.view
     if (!view || view.isDestroyed) return
-    command(view.state, view.dispatch, view)
+    asStep(command)(view.state, view.dispatch, view)
     view.focus()
   }
+  /** A panel may outlast the selection it was opened for: the picture is found by its id. */
+  const changePicture = (blockId: string, attrs: Record<string, unknown>) => {
+    const view = built?.view
+    if (!view || view.isDestroyed) return
+    view.state.doc.forEach((node, pos) => { if (node.attrs.block_id === blockId) asStep(setAttrs(attrs, pos))(view.state, view.dispatch) })
+  }
+  /** Does this apply where the caret is? One answer for the toolbar, the `/` menu and the keys: the command's own. */
+  const can = (command: Command) => Boolean(built && !built.view.isDestroyed && command(built.view.state))
+  const notHere = (command: Command) => !can(command) && t('aiworkspace.richtext.format.notHere')
   const schema = store.pmSchema
   const cells = entities.filter((entity) => entity.type_id === 'buckyos.cell' && !entity.deleted)
   const linkable = entities.filter((entity) => entity.type_id !== 'buckyos.container' && !entity.deleted)
   const nameOf = (entity: EntityEnvelope) => entity.name ?? entity.title ?? entity.entity_id
-  const pickLink = (kind: 'link' | 'embed', target: EntityEnvelope) => run(kind === 'embed' ? insertEmbed(schema, target.entity_id) : insertLink(schema, target.entity_id, nameOf(target)))
+  const linkPicker = (close: () => void) => (
+    <LinkPicker objects={linkable} cells={cells} nameOf={nameOf} href={at.link} schemes={store.schemaDef.marks.link.attrs?.href?.schemes ?? []}
+      onPick={(kind, target) => { close(); run(kind === 'embed' ? insertEmbed(schema, target.entity_id) : insertLink(schema, target.entity_id, nameOf(target))) }}
+      onAddress={(href) => { close(); run(setLink(href)) }} />
+  )
+  // pictures: a new file, or one the workspace has
+  const pickFile = useFilePicker((message) => store.notify('error', message))
+  const newPicture = editable ? newPictureReason(store, collab.entityId) : null
+  const picked = at.picture ? JSON.parse(at.picture) as PictureAttrs & { block_id: string } : null
+  const picturePicker = (close: () => void) => {
+    const replaces = picked?.block_id
+    return <PicturePicker reason={newPicture}
+      onFile={() => {
+        close()
+        void pickFile.files({ accept: pictureTypes, multiple: !replaces }).then((files) => {
+          const view = built?.view
+          if (files?.length && view && !view.isDestroyed) { addPictures(view, collab, files, { replaces }); view.focus() }
+        })
+      }}
+      onPick={(id) => {
+        close()
+        const view = built?.view
+        if (!view || view.isDestroyed) return
+        if (replaces) run(setAttrs({ ref: { entity_id: id } }))
+        else { placeAssets(view, [id]); view.focus() }
+      }} />
+  }
+  const toBlock = (value: string) => (value === 'p' ? setBlock(schema.nodes.paragraph) : value === 'code' ? setBlock(schema.nodes.code_block, { language: '' }) : setBlock(schema.nodes.heading, { level: Number(value.slice(1)) }))
   const blockItems = [
     { value: 'p', label: t('aiworkspace.richtext.block.text') }, { value: 'h1', label: t('aiworkspace.richtext.block.heading', { level: 1 }) },
     { value: 'h2', label: t('aiworkspace.richtext.block.heading', { level: 2 }) }, { value: 'h3', label: t('aiworkspace.richtext.block.heading', { level: 3 }) },
-  ]
-  const toBlock = (value: string) => run(value === 'p' ? setBlock(schema.nodes.paragraph, {}) : setBlock(schema.nodes.heading, { level: Number(value.slice(1)) }))
+    { value: 'code', label: t('aiworkspace.richtext.block.code') },
+  ].map((item) => ({ ...item, disabled: item.value !== at.block && notHere(toBlock(item.value)) }))
+  const lists = { bullet: toggleList(schema.nodes.bullet_list), ordered: toggleList(schema.nodes.ordered_list) }
 
   // the format tools (标准对象的交互改进 §5.2): in the near toolbar on a canvas; elsewhere a bubble over a text selection
   const tools: ToolbarItem[] = []
-  if (editable) {
+  if (editable && picked) {
+    const beside = built && !built.view.isDestroyed ? built.view.state.selection : null
+    const [above, below] = beside ? [beside.$from.nodeBefore, beside.$to.nodeAfter] : [null, null]
     tools.push(
-      { kind: 'menu', id: 'block-type', icon: at.block === 'p' ? Pilcrow : Heading, label: t('aiworkspace.richtext.format.blockType'), value: at.block, items: blockItems, onPick: toBlock },
+      { kind: 'menu', id: 'picture-width', icon: Scaling, label: t('aiworkspace.richtext.picture.width'), value: picked.width === null ? 'own' : String(picked.width),
+        items: [{ value: 'own', label: t('aiworkspace.richtext.picture.ownWidth') }, ...['25', '50', '75', '100'].map((value) => ({ value, label: `${value}%` }))],
+        onPick: (value) => run(setAttrs({ width: value === 'own' ? null : Number(value) })) },
+      { kind: 'panel', id: 'picture-words', icon: Captions, label: t('aiworkspace.richtext.picture.words'), active: Boolean(picked.caption || picked.alt),
+        render: (close) => <PictureWords key={picked.block_id} caption={picked.caption} alt={picked.alt} onDone={close} onChange={(words) => changePicture(picked.block_id, words)} /> },
+      { kind: 'panel', id: 'picture-replace', icon: Replace, label: t('aiworkspace.richtext.picture.replace'), render: picturePicker },
+      { kind: 'button', id: 'picture-open', icon: Maximize2, label: t('aiworkspace.richtext.picture.open'), run: () => setLarge(picked.block_id) },
+      { kind: 'separator', id: 'sep-picture' },
+      { kind: 'button', id: 'picture-up', icon: ArrowUp, label: t('aiworkspace.richtext.picture.up'), key: 'Alt+↑', disabled: notHere(moveSelected(-1)), run: () => run(moveSelected(-1)) },
+      { kind: 'button', id: 'picture-down', icon: ArrowDown, label: t('aiworkspace.richtext.picture.down'), key: 'Alt+↓', disabled: notHere(moveSelected(1)), run: () => run(moveSelected(1)) },
+      ...(above?.isTextblock ? [] : [{ kind: 'button' as const, id: 'picture-above', icon: BetweenHorizontalStart, label: t('aiworkspace.richtext.picture.writeAbove'), run: () => run(writeBeside(-1)) }]),
+      ...(below?.isTextblock ? [] : [{ kind: 'button' as const, id: 'picture-below', icon: BetweenHorizontalEnd, label: t('aiworkspace.richtext.picture.writeBelow'), run: () => run(writeBeside(1)) }]),
+      { kind: 'button', id: 'picture-delete', icon: Trash2, label: t('aiworkspace.richtext.picture.delete'), run: () => run(deleteSelection) },
+    )
+  } else if (editable) {
+    tools.push(
+      { kind: 'menu', id: 'block-type', icon: at.block === 'p' ? Pilcrow : Heading, label: t('aiworkspace.richtext.format.blockType'), value: at.block, items: blockItems, onPick: (value) => run(toBlock(value)) },
       { kind: 'separator', id: 'sep-type' },
       { kind: 'button', id: 'bold', icon: Bold, label: t('aiworkspace.richtext.format.bold'), key: 'Ctrl+B', active: at.strong, run: () => run(toggleMark(schema.marks.strong)) },
       { kind: 'button', id: 'italic', icon: Italic, label: t('aiworkspace.richtext.format.italic'), key: 'Ctrl+I', active: at.em, run: () => run(toggleMark(schema.marks.em)) },
       { kind: 'button', id: 'strike', icon: Strikethrough, label: t('aiworkspace.richtext.format.strike'), key: 'Ctrl+Shift+S', active: at.strike, run: () => run(toggleMark(schema.marks.strike)) },
       { kind: 'button', id: 'code', icon: Code, label: t('aiworkspace.richtext.format.code'), key: 'Ctrl+E', active: at.code, run: () => run(toggleMark(schema.marks.code)) },
       { kind: 'menu', id: 'list', icon: at.list === 'ordered' ? ListOrdered : List, label: t('aiworkspace.richtext.block.list'), value: at.list,
-        items: [{ value: 'bullet', label: t('aiworkspace.richtext.block.bullet'), icon: List }, { value: 'ordered', label: t('aiworkspace.richtext.block.ordered'), icon: ListOrdered }, { value: 'lift', label: t('aiworkspace.richtext.format.liftList') }],
-        onPick: (value) => run(value === 'lift' ? liftListItem(schema.nodes.list_item) : wrapInList(value === 'ordered' ? schema.nodes.ordered_list : schema.nodes.bullet_list)) },
-      { kind: 'panel', id: 'link', icon: Link2, label: t('aiworkspace.richtext.format.link'), render: (close) => (
-        <LinkPicker objects={linkable} cells={cells} nameOf={nameOf} onPick={(kind, target) => { close(); pickLink(kind, target) }} />
-      ) },
+        items: [
+          { value: 'bullet', label: t('aiworkspace.richtext.block.bullet'), icon: List, disabled: notHere(lists.bullet) },
+          { value: 'ordered', label: t('aiworkspace.richtext.block.ordered'), icon: ListOrdered, disabled: notHere(lists.ordered) },
+          { value: 'lift', label: t('aiworkspace.richtext.format.liftList'), disabled: at.list === '' && t('aiworkspace.richtext.format.notHere') },
+        ],
+        onPick: (value) => run(value === 'lift' ? liftListItem(schema.nodes.list_item) : value === 'ordered' ? lists.ordered : lists.bullet) },
+      { kind: 'panel', id: 'link', icon: Link2, label: t('aiworkspace.richtext.format.link'), active: at.link !== '', render: linkPicker },
+      { kind: 'panel', id: 'picture', icon: ImagePlus, label: t('aiworkspace.richtext.picture.insert'), render: picturePicker },
     )
   }
   if (onAnnotate) tools.push(...(tools.length ? [{ kind: 'separator' as const, id: 'sep-annotate' }] : []), { kind: 'button', id: 'annotate-text', icon: MessageSquarePlus, label: t('aiworkspace.richtext.format.annotate'), key: 'Ctrl+Alt+M', run: annotate })
@@ -614,34 +710,44 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
   const slashRun = (command: Command | null, then?: () => void) => {
     const view = built?.view
     if (!view || view.isDestroyed) return
-    const state = slashKey.getState(view.state)
-    if (state) view.dispatch(view.state.tr.delete(state.from, view.state.selection.head).setMeta(slashKey, { close: true }))
-    else view.dispatch(closeSlash(view.state))
-    if (command) command(view.state, view.dispatch, view)
+    const tr = fromSlash(view.state, command)
+    if (!tr) return
+    view.dispatch(tr)
+    // refused by a limit: the typed text stays, the menu goes
+    if (slashKey.getState(view.state)) view.dispatch(closeSlash(view.state))
     view.focus()
     then?.()
   }
   const basic = t('aiworkspace.richtext.slash.groupBasic')
   const inputMode = t('aiworkspace.richtext.slash.groupInput')
-  const slashItems: SlashItem[] = editable ? [
-    { id: 'text', label: t('aiworkspace.richtext.block.text'), icon: Type, keywords: 'text paragraph zw zhengwen p', group: basic, run: () => slashRun(setBlock(schema.nodes.paragraph, {})) },
-    { id: 'h1', label: t('aiworkspace.richtext.block.heading', { level: 1 }), icon: Heading1, keywords: 'h1 heading bt biaoti #', hint: '#', group: basic, run: () => slashRun(setBlock(schema.nodes.heading, { level: 1 })) },
-    { id: 'h2', label: t('aiworkspace.richtext.block.heading', { level: 2 }), icon: Heading2, keywords: 'h2 heading bt biaoti ##', hint: '##', group: basic, run: () => slashRun(setBlock(schema.nodes.heading, { level: 2 })) },
-    { id: 'h3', label: t('aiworkspace.richtext.block.heading', { level: 3 }), icon: Heading3, keywords: 'h3 heading bt biaoti ###', hint: '###', group: basic, run: () => slashRun(setBlock(schema.nodes.heading, { level: 3 })) },
-    { id: 'bullet', label: t('aiworkspace.richtext.block.bullet'), icon: List, keywords: 'bullet list ul lb liebiao -', hint: '-', group: basic, run: () => slashRun(wrapInList(schema.nodes.bullet_list)) },
-    { id: 'ordered', label: t('aiworkspace.richtext.block.ordered'), icon: ListOrdered, keywords: 'ordered number list ol bh bianhao 1.', hint: '1.', group: basic, run: () => slashRun(wrapInList(schema.nodes.ordered_list)) },
-    { id: 'quote', label: t('aiworkspace.richtext.block.quote'), icon: TextQuote, keywords: 'quote blockquote yy yinyong >', hint: '>', group: basic, run: () => slashRun(wrapIn(schema.nodes.blockquote)) },
-    { id: 'code', label: t('aiworkspace.richtext.block.code'), icon: CodeXml, keywords: 'code pre dm daima ```', hint: '```', group: basic, run: () => slashRun(setBlock(schema.nodes.code_block, { language: '' })) },
-    { id: 'divider', label: t('aiworkspace.richtext.block.divider'), icon: Minus, keywords: 'divider hr line fgx fengexian ---', hint: '---', group: basic, run: () => slashRun(insertDivider(schema)) },
-    { id: 'link', label: t('aiworkspace.richtext.slash.link'), icon: Link2, keywords: 'link embed object lj lianjie qr qianru', group: basic, run: () => slashRun(null, () => setLinkAt(true)) },
+  const slashBlock = (item: Omit<SlashItem, 'run' | 'group'>, command: Command): SlashItem => ({
+    ...item, group: basic, run: () => slashRun(command),
+    disabled: Boolean(float.slash && built && !built.view.isDestroyed && !fromSlash(built.view.state, command)),
+  })
+  const slashItems: SlashItem[] = editable && float.slash ? [
+    slashBlock({ id: 'text', label: t('aiworkspace.richtext.block.text'), icon: Type, keywords: 'text paragraph zw zhengwen p' }, orAlready(setBlock(schema.nodes.paragraph), at.block === 'p')),
+    slashBlock({ id: 'h1', label: t('aiworkspace.richtext.block.heading', { level: 1 }), icon: Heading1, keywords: 'h1 heading bt biaoti #', hint: '#' }, orAlready(toBlock('h1'), at.block === 'h1')),
+    slashBlock({ id: 'h2', label: t('aiworkspace.richtext.block.heading', { level: 2 }), icon: Heading2, keywords: 'h2 heading bt biaoti ##', hint: '##' }, orAlready(toBlock('h2'), at.block === 'h2')),
+    slashBlock({ id: 'h3', label: t('aiworkspace.richtext.block.heading', { level: 3 }), icon: Heading3, keywords: 'h3 heading bt biaoti ###', hint: '###' }, orAlready(toBlock('h3'), at.block === 'h3')),
+    slashBlock({ id: 'bullet', label: t('aiworkspace.richtext.block.bullet'), icon: List, keywords: 'bullet list ul lb liebiao -', hint: '-' }, lists.bullet),
+    slashBlock({ id: 'ordered', label: t('aiworkspace.richtext.block.ordered'), icon: ListOrdered, keywords: 'ordered number list ol bh bianhao 1.', hint: '1.' }, lists.ordered),
+    slashBlock({ id: 'quote', label: t('aiworkspace.richtext.block.quote'), icon: TextQuote, keywords: 'quote blockquote yy yinyong >', hint: '>' }, toQuote(schema)),
+    slashBlock({ id: 'code', label: t('aiworkspace.richtext.block.code'), icon: CodeXml, keywords: 'code pre dm daima ```', hint: '```' }, toBlock('code')),
+    slashBlock({ id: 'divider', label: t('aiworkspace.richtext.block.divider'), icon: Minus, keywords: 'divider hr line fgx fengexian ---', hint: '---' }, insertDivider(schema)),
+    { id: 'link', label: t('aiworkspace.richtext.slash.link'), icon: Link2, keywords: 'link web url embed object lj lianjie wz wangzhi qr qianru', hint: 'Ctrl+K', group: basic, run: () => slashRun(null, () => setLinkOpen(true)) },
+    { id: 'picture', label: t('aiworkspace.richtext.slash.picture'), icon: ImageIcon, keywords: 'image picture photo tp tupian ct chatu zp zhaopian', group: basic, run: () => slashRun(null, () => setPictureOpen(true)) },
     ...(flow ? registryEntries().filter((entry) => entry.catalog.standard && slashOffers(entry.definition)).map((entry): SlashItem => ({
-      id: `block-${entry.definition.type}`, label: entry.title, icon: SLASH_ICONS[entry.definition.type] ?? Table,
+      id: `block-${entry.definition.type}`, label: entry.definition.type === 'asset' ? t('aiworkspace.richtext.slash.fileBelow') : entry.title, icon: SLASH_ICONS[entry.definition.type] ?? Table,
       keywords: `${entry.definition.type} block ${entry.definition.type === 'table' ? 'bg biaoge database' : entry.definition.type === 'asset' ? 'tp tupian image picture file' : entry.definition.type === 'wish' ? 'xyg xuyuan ai wish' : ''}`,
       group: t('aiworkspace.richtext.slash.groupInsertBelow'), run: () => slashRun(null, () => flow.insertAfter(entry)),
     })) : []),
     { id: 'markdown', label: t('aiworkspace.richtext.source.mode'), icon: FileCode, keywords: 'markdown md source ym yuanma xl xinliu notepad', hint: 'Ctrl+/', group: inputMode, run: () => slashRun(null, toggleSource) },
     ...(onAnnotate ? [{ id: 'annotate', label: t('aiworkspace.richtext.slash.annotate'), icon: MessageSquarePlus, keywords: 'comment annotate pz pizhu', hint: 'Ctrl+Alt+M', group: inputMode, run: () => slashRun(null, annotate) }] : []),
   ] : []
+  useEffect(() => { escapeHolder.set('l', () => { if (!editable) return false; setLinkOpen(true); return true }) })
+  const closeLink = () => { setLinkOpen(false); built?.view.focus() }
+  const closePicture = () => { setPictureOpen(false); built?.view.focus() }
+  useEffect(() => { for (const id of holders.keys()) if (!collab.pictures.get(id)) holders.delete(id) }, [holders, collab, uploads])
 
   const showBubble = !inNearToolbar && !source.on && built !== null && float.focused && float.from !== float.to && tools.length > 0
   const overlay = root?.closest<HTMLElement>('.aiws-root') ?? null
@@ -656,7 +762,7 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
       <div className="aiws-richtext-body">
         <div ref={hostRef} className="aiws-prose-host" hidden={source.on} />
         {source.on && built && (
-          <MarkdownSourceEditor key={collab.generation} view={built.view} codec={codec} editable={editable} startBlockId={source.blockId} onExit={leaveSource}
+          <MarkdownSourceEditor key={collab.generation} view={built.view} codec={codec} editable={editable} selection={source.selection} onExit={leaveSource} onEscape={() => escapeHolder.get('f')?.() ?? false}
             requestExit={requestSourceExit} subscribeDoc={docEvents.subscribe} collab={collab} />
         )}
         {!source.on && placements.length > 0 && (
@@ -664,107 +770,139 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
             onActivate={(id) => props.onActivateAnnotation?.(id)} />
         )}
       </div>
-      {showBubble && overlay && createPortal(<FormatBubble view={built.view} items={tools} container={overlay} version={`${float.from}:${float.to}`} />, overlay)}
+      {showBubble && overlay && createPortal(<FormatBubble ref={bubbleRef} view={built.view} items={tools} container={overlay} version={`${float.from}:${float.to}`} onFocusMoved={() => followRef.current()} />, overlay)}
       {!source.on && built && overlay && float.slash && editable && createPortal(
         <SlashMenu view={built.view} state={float.slash} items={slashItems} container={overlay} bindKeys={(handler) => { if (handler) slashKeys.set('h', handler); else slashKeys.delete('h') }} />,
         overlay,
       )}
-      {linkAt && editable && (
-        <div className="aiws-link-float" onPointerDown={(event) => event.stopPropagation()}>
-          <LinkPicker objects={linkable} cells={cells} nameOf={nameOf} onPick={(kind, target) => { setLinkAt(false); pickLink(kind, target) }} />
-          <button type="button" className="aiws-link" onClick={() => { setLinkAt(false); built?.view.focus() }}>{t('aiworkspace.common.cancel')}</button>
+      {linkOpen && editable && (
+        <div className="aiws-link-float" onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); closeLink() } }}>
+          {linkPicker(() => setLinkOpen(false))}
+          <button type="button" className="aiws-link" onClick={closeLink}>{t('aiworkspace.common.cancel')}</button>
+        </div>
+      )}
+      {pictureOpen && editable && (
+        <div className="aiws-link-float" onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); closePicture() } }}>
+          {picturePicker(closePicture)}
+          <button type="button" className="aiws-link" onClick={closePicture}>{t('aiworkspace.common.cancel')}</button>
         </div>
       )}
       {[...embeds].map(([dom, reference]) => createPortal(renderEmbed(reference), dom))}
-      <DraftsBar entityId={collab.entityId} open={showDrafts} onToggle={() => setShowDrafts((value) => !value)} generation={collab.generation} sourceMode={source.on} />
+      {[...pictures].map(([dom, { attrs, selected, setWidth }]) => createPortal(
+        <Picture picture={attrs} local={collab.pictures.local(attrs.ref.entity_id)} onWidth={selected && editable ? setWidth : undefined} pressOpens={!editable}
+          open={large !== null && large === dom.getAttribute('data-block-id')} onOpen={(open) => setLarge(open ? dom.getAttribute('data-block-id') : null)} />, dom))}
+      {uploads.map((upload) => { const holder = holders.get(upload.id); return holder && createPortal(<PictureWaiting upload={upload} onRetry={() => collab.pictures.retry(upload.id)} onRemove={() => collab.pictures.remove(upload.id)} />, holder, upload.id) })}
+      {refused && <div className="aiws-warning" role="status" data-testid="aiws-richtext-refused">{t(REFUSED[refused], { max: store.schemaDef.limits[refused === 'text' ? 'max_text_utf16' : refused === 'blocks' ? 'max_blocks' : 'max_depth'] })}</div>}
+      <DraftsBar collab={collab} view={built?.view ?? null} codec={codec} editable={editable} />
     </div>
   )
 }
 
-/** "Link an object" / "embed a Block": a searchable list instead of a native select (§4.4). */
-function LinkPicker({ objects, cells, nameOf, onPick }: { objects: EntityEnvelope[]; cells: EntityEnvelope[]; nameOf: (entity: EntityEnvelope) => string; onPick: (kind: 'link' | 'embed', target: EntityEnvelope) => void }) {
+/** Where a link goes: a web address (the one at the caret can be changed or taken off), an object of this workspace, or a
+ * Block shown in the text. A searchable list instead of a native select (§4.4). */
+function LinkPicker({ objects, cells, nameOf, href, schemes, onPick, onAddress }: {
+  objects: EntityEnvelope[]
+  cells: EntityEnvelope[]
+  nameOf: (entity: EntityEnvelope) => string
+  /** The web link at the caret or in the selection. */
+  href: string
+  schemes: string[]
+  onPick: (kind: 'link' | 'embed', target: EntityEnvelope) => void
+  onAddress: (href: string | null) => void
+}) {
   const { t } = useAiwsText()
-  const [kind, setKind] = useState<'link' | 'embed'>('link')
+  const [kind, setKind] = useState<'web' | 'link' | 'embed'>('web')
   const [query, setQuery] = useState('')
+  const [address, setAddress] = useState(href)
+  const target = webAddress(address, schemes)
   const list = (kind === 'embed' ? cells : objects).filter((entity) => !query || `${nameOf(entity)} ${entity.entity_id}`.toLowerCase().includes(query.toLowerCase())).slice(0, 80)
   return (
     <div className="aiws-near-panel" data-testid="aiws-link-picker">
       <div className="aiws-tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={kind === 'web'} data-testid="aiws-link-kind-web" onClick={() => setKind('web')}>{t('aiworkspace.richtext.link.web')}</button>
         <button type="button" role="tab" aria-selected={kind === 'link'} data-testid="aiws-link-kind-link" onClick={() => setKind('link')}>{t('aiworkspace.richtext.link.object')}</button>
         <button type="button" role="tab" aria-selected={kind === 'embed'} data-testid="aiws-link-kind-embed" onClick={() => setKind('embed')}>{t('aiworkspace.richtext.link.embed')}</button>
       </div>
-      <input type="search" aria-label={t('aiworkspace.richtext.link.search')} placeholder={t('aiworkspace.richtext.link.searchPlaceholder')} autoFocus value={query} data-testid="aiws-link-search" onChange={(event) => setQuery(event.target.value)} />
-      <div className="aiws-near-panel-list">
-        {list.map((entity) => (
-          <button key={entity.entity_id} type="button" className="aiws-popover-item" data-testid={`aiws-link-pick-${entity.entity_id}`} onClick={() => onPick(kind, entity)}>
-            {nameOf(entity)} <span className="aiws-muted">{entity.type_id === 'buckyos.cell' ? entity.view_type : entity.type_id.replace('buckyos.', '')}</span>
-          </button>
-        ))}
-        {list.length === 0 && <div className="aiws-muted">{t('aiworkspace.richtext.link.empty')}</div>}
-      </div>
-    </div>
-  )
-}
-
-function DraftsBar({ entityId, open, onToggle, generation, sourceMode }: { entityId: string; open: boolean; onToggle: () => void; generation: number; sourceMode: boolean }) {
-  const store = useStore()
-  const { t, dateTime } = useAiwsText()
-  const [tick, setTick] = useState(0)
-  const [drafts, setDrafts] = useState<RichTextDraft[]>([])
-  useEffect(() => {
-    const id = window.setTimeout(() => setDrafts(listDrafts(store.session.workspaceId, entityId)), 0)
-    return () => window.clearTimeout(id)
-  }, [store, entityId, tick, generation, sourceMode])
-  if (drafts.length === 0) return null
-  return (
-    <div className="aiws-drafts" data-testid="aiws-drafts">
-      <button type="button" onClick={onToggle}>{t('aiworkspace.richtext.drafts.toggle', { count: drafts.length })}{open ? ' ▾' : ' ▸'}</button>
-      {open && drafts.map((draft) => (
-        <div key={draft.draft_id} className="aiws-draft">
-          <div className="aiws-muted">{dateTime(draft.saved_at)} · {draft.reason}</div>
-          {typeof draft.markdown === 'string' && <textarea readOnly rows={6} aria-label={t('aiworkspace.richtext.source.label')} value={draft.markdown} />}
-          {draft.ast !== undefined && <>
-            <pre>{astPlainText(draft.ast) || JSON.stringify(draft.ast)}</pre>
-            <details><summary>{t('aiworkspace.richtext.drafts.exportJson')}</summary><textarea readOnly rows={6} value={JSON.stringify(draft.ast, null, 2)} /></details>
-          </>}
-          <button type="button" onClick={() => { deleteDraft(draft.draft_id); setTick((value) => value + 1) }}>{t('aiworkspace.richtext.drafts.delete')}</button>
+      {kind === 'web' ? (
+        <form className="aiws-link-web" onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); if (target) onAddress(target) }}>
+          <input type="text" inputMode="url" autoComplete="off" autoFocus aria-label={t('aiworkspace.richtext.link.address')} placeholder={t('aiworkspace.richtext.link.addressPlaceholder')} value={address}
+            aria-invalid={address.trim() !== '' && !target} data-testid="aiws-link-address" onChange={(event) => setAddress(event.target.value)} />
+          {address.trim() !== '' && !target && <div className="aiws-muted" role="status">{t('aiworkspace.richtext.link.badAddress')}</div>}
+          <div className="aiws-link-web-actions">
+            <button type="submit" className="aiws-primary" disabled={!target || target === href} data-testid="aiws-link-apply">{t(href ? 'aiworkspace.richtext.link.change' : 'aiworkspace.richtext.link.add')}</button>
+            {href && <button type="button" data-testid="aiws-link-remove" onClick={() => onAddress(null)}>{t('aiworkspace.richtext.link.remove')}</button>}
+          </div>
+        </form>
+      ) : <>
+        <input type="search" aria-label={t('aiworkspace.richtext.link.search')} placeholder={t('aiworkspace.richtext.link.searchPlaceholder')} autoFocus value={query} data-testid="aiws-link-search" onChange={(event) => setQuery(event.target.value)} />
+        <div className="aiws-near-panel-list">
+          {list.map((entity) => (
+            <button key={entity.entity_id} type="button" className="aiws-popover-item" data-testid={`aiws-link-pick-${entity.entity_id}`} onClick={() => onPick(kind, entity)}>
+              {nameOf(entity)} <span className="aiws-muted">{entity.type_id === 'buckyos.cell' ? entity.view_type : entity.type_id.replace('buckyos.', '')}</span>
+            </button>
+          ))}
+          {list.length === 0 && <div className="aiws-muted">{t('aiworkspace.richtext.link.empty')}</div>}
         </div>
-      ))}
+      </>}
     </div>
   )
 }
 
-/** Read-only rendering from the backend's AST projection (used for embedded rich text cells). */
+/** Read-only rendering from the backend's AST projection (used for embedded rich text cells). Object links are links here:
+ * they are pressed, or reached with Tab and opened with Enter, like the web links beside them. */
 export function StaticRichText({ entityId, renderEmbed }: { entityId: string; renderEmbed: (reference: Reference) => ReactNode }) {
   const store = useStore()
+  const { openEntity } = useWorkspaceUi()
   const version = useVersion(`e:${entityId}`)
   const hostRef = useRef<HTMLDivElement>(null)
-  const [embeds, setEmbeds] = useState<Embeds>(new Map())
+  const [shown, setShown] = useState<{ embeds: Embeds; pictures: ReadonlyMap<HTMLElement, PictureAttrs> }>({ embeds: new Map(), pictures: new Map() })
+  const [large, setLarge] = useState<HTMLElement | null>(null)
   const load = useCallback(() => store.session.read<RichTextContent>(entityId), [store, entityId])
   const { data, error } = useLoad(load, version)
   const ast: AstNode | undefined = data?.content.content
   useEffect(() => {
     const host = hostRef.current
     if (!host || !ast) return
-    let found = new Map<HTMLElement, Reference>()
+    let embeds = new Map<HTMLElement, Reference>()
+    let pictures = new Map<HTMLElement, PictureAttrs>()
+    const frame = (tag: string, name: string, node: PMNode) => {
+      const dom = document.createElement(tag)
+      dom.className = name
+      if (node.attrs.block_id) dom.setAttribute('data-block-id', String(node.attrs.block_id))
+      return dom
+    }
     try {
-      const node = PMNode.fromJSON(store.pmSchema, ast)
-      host.replaceChildren(DOMSerializer.fromSchema(store.pmSchema).serializeFragment(node.content))
-      host.querySelectorAll<HTMLElement>('.aiws-embed[data-ref]').forEach((element) => {
-        try { found.set(element, JSON.parse(element.getAttribute('data-ref') ?? '') as Reference) } catch { /* shown as an empty box */ }
-      })
+      const serializer = new DOMSerializer({
+        ...DOMSerializer.nodesFromSchema(store.pmSchema),
+        object_embed: (node) => { const dom = frame('div', 'aiws-embed', node); embeds.set(dom, node.attrs.ref as Reference); return dom },
+        image: (node) => { const dom = frame('figure', 'aiws-picture', node); pictures.set(dom, node.attrs as unknown as PictureAttrs); return dom },
+        object_link: (node) => {
+          const id = String((node.attrs.ref as Reference | null)?.entity_id ?? '')
+          return [printPackage() ? 'span' : 'a', { class: 'aiws-object-link', ...(printPackage() ? {} : { href: `#${id}` }) }, String(node.attrs.label || objectTitle(store, id) || id)]
+        },
+      }, DOMSerializer.marksFromSchema(store.pmSchema))
+      host.replaceChildren(serializer.serializeFragment(PMNode.fromJSON(store.pmSchema, ast).content))
     } catch (failure) {
       host.textContent = aiwsT('aiworkspace.richtext.renderFailed', { detail: describeError(failure) })
-      found = new Map()
+      embeds = new Map()
+      pictures = new Map()
     }
-    const id = window.setTimeout(() => setEmbeds(found), 0)
+    const id = window.setTimeout(() => setShown({ embeds, pictures }), 0)
     return () => window.clearTimeout(id)
   }, [ast, store])
   if (error) return <div className="aiws-error">{error}</div>
+  const follow = (event: ReactMouseEvent<HTMLElement>) => {
+    const link = event.target instanceof Element ? event.target.closest('a.aiws-object-link') : null
+    if (!link) return
+    event.preventDefault()
+    event.stopPropagation()
+    openEntity((link.getAttribute('href') ?? '').slice(1))
+  }
   return (
-    <div className="aiws-richtext" data-editable="false">
+    <div className="aiws-richtext" data-editable="false" onClick={follow}>
       <div ref={hostRef} className="aiws-prose aiws-prose-static" />
-      {[...embeds].map(([dom, reference]) => createPortal(renderEmbed(reference), dom))}
+      {[...shown.embeds].map(([dom, reference]) => createPortal(renderEmbed(reference), dom))}
+      {[...shown.pictures].map(([dom, attrs]) => createPortal(<Picture picture={attrs} pressOpens open={large === dom} onOpen={(open) => setLarge(open ? dom : null)} />, dom))}
     </div>
   )
 }

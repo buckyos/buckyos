@@ -93,6 +93,17 @@ export function consumeIntent(store: WorkspaceStore, key: string, intent: Intent
   if (intents.get(key) === intent) intents.delete(key)
 }
 
+/** Text typed for `key` that no Editor has taken yet (null: none). */
+export function typedFor(store: WorkspaceStore, key: string): string | null {
+  const value = getIntent(store, key)?.value
+  return value?.startsWith('type:') ? value.slice(5) : null
+}
+
+/** Its Editor was closed before it could take the text: a later one must not find it. */
+export function dropTyped(store: WorkspaceStore, key: string) {
+  if (typedFor(store, key) !== null) intentState(store).intents.delete(key)
+}
+
 // ---- what a hovered or selected Block tells the canvas overlay (§4.2): its outline, resize rule and affordances
 
 export interface BlockMeta { shape: Shape; aspect: 'free' | 'locked'; affordances: HoverAffordance[]; context: RenderContext }

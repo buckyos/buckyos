@@ -41,13 +41,26 @@ export type RichTextHit =
 
 export const richTextAnchors = new AnchorRegistry<RichTextAnchorHost, RichTextHit>()
 
+/** What looking anchors up needs of one version of a document: built once, for all of its annotations. */
+interface Index { blocks: Map<string, { pos: number; node: PMNode }>; flat?: Flat }
+const indexes = new WeakMap<PMNode, Index>()
+
+function indexOf(doc: PMNode): Index {
+  let index = indexes.get(doc)
+  if (!index) {
+    const blocks: Index['blocks'] = new Map()
+    doc.descendants((node, pos) => {
+      if (typeof node.attrs.block_id === 'string') blocks.set(node.attrs.block_id, { pos, node })
+      return !node.isTextblock
+    })
+    index = { blocks }
+    indexes.set(doc, index)
+  }
+  return index
+}
+
 export function makeHost(entityId: string, doc: PMNode, loro: LoroDoc, selection: { from: number; to: number }): RichTextAnchorHost {
-  const blocks = new Map<string, { pos: number; node: PMNode }>()
-  doc.descendants((node, pos) => {
-    if (typeof node.attrs.block_id === 'string') blocks.set(node.attrs.block_id, { pos, node })
-    return !node.isTextblock
-  })
-  return { entityId, doc, loro, selection, blocks }
+  return { entityId, doc, loro, selection, blocks: indexOf(doc).blocks }
 }
 
 /** Anchor text of a textblock: text as is, every inline atom one U+FFFC. */
@@ -126,20 +139,29 @@ function cursorPos(host: RichTextAnchorHost, encoded: Json | undefined): { pos: 
 // ---- searching anchor text
 
 interface Segment { flat: number; pos: number; length: number }
+interface Flat { text: string; segments: Segment[] }
 
-/** Anchor text of the textblocks from `fromBlock` to `toBlock` (whole document without them), with their positions. */
-function flatText(doc: PMNode, fromPos = 0, toPos = doc.content.size): { text: string; segments: Segment[] } {
-  let text = ''
+/** Anchor text of the textblocks from `fromPos` to `toPos` (whole document without them), with their positions. */
+function flatText(doc: PMNode, fromPos?: number, toPos?: number): Flat {
+  if (fromPos !== undefined && toPos !== undefined) return flatRange(doc, fromPos, toPos)
+  const index = indexOf(doc)
+  return index.flat ??= flatRange(doc, 0, doc.content.size)
+}
+
+function flatRange(doc: PMNode, fromPos: number, toPos: number): Flat {
+  const parts: string[] = []
   const segments: Segment[] = []
+  let length = 0
   doc.nodesBetween(fromPos, toPos, (node, pos) => {
     if (!node.isTextblock) return true
-    if (segments.length > 0) text += BLOCK_SEPARATOR
+    if (segments.length > 0) length += BLOCK_SEPARATOR.length
     const t = blockText(node)
-    segments.push({ flat: text.length, pos: pos + 1, length: t.length })
-    text += t
+    segments.push({ flat: length, pos: pos + 1, length: t.length })
+    parts.push(t)
+    length += t.length
     return false
   })
-  return { text, segments }
+  return { text: parts.join(BLOCK_SEPARATOR), segments }
 }
 
 function toPos(segments: Segment[], offset: number): number {
@@ -225,20 +247,21 @@ export function captureAnchor(host: RichTextAnchorHost): CapturedAnchor | null {
   }
 }
 
+/** The browser's selection inside the editor, as document positions; null when it is elsewhere. */
+export function domSelection(view: EditorView): { anchor: number; head: number } | null {
+  const dom = window.getSelection()
+  if (!dom || dom.rangeCount === 0 || !dom.anchorNode || !dom.focusNode || !view.dom.contains(dom.anchorNode) || !view.dom.contains(dom.focusNode)) return null
+  try { return { anchor: view.posAtDOM(dom.anchorNode, dom.anchorOffset, 1), head: view.posAtDOM(dom.focusNode, dom.focusOffset, 1) } } catch { return null }
+}
+
 /** The selection, read from the DOM when it is there (a read-only view does not track it). */
 export function selectionOf(view: EditorView): { from: number; to: number } {
+  const { selection } = view.state
   // a selected atom (an object link or embed clicked in the editor) is not a text selection: annotate the block around it
-  if (view.state.selection instanceof NodeSelection) return { from: view.state.selection.from, to: view.state.selection.from }
+  if (selection instanceof NodeSelection) return { from: selection.from, to: selection.from }
   // the DOM selection is read first, also a bare caret: the editor's own selection lags a click by a moment
-  const dom = window.getSelection()
-  if (dom && dom.rangeCount > 0 && dom.anchorNode && dom.focusNode && view.dom.contains(dom.anchorNode) && view.dom.contains(dom.focusNode)) {
-    try {
-      const a = view.posAtDOM(dom.anchorNode, dom.anchorOffset)
-      const b = view.posAtDOM(dom.focusNode, dom.focusOffset)
-      return { from: Math.min(a, b), to: Math.max(a, b) }
-    } catch { /* fall back to the editor selection */ }
-  }
-  return { from: view.state.selection.from, to: view.state.selection.to }
+  const dom = domSelection(view)
+  return dom ? { from: Math.min(dom.anchor, dom.head), to: Math.max(dom.anchor, dom.head) } : { from: selection.from, to: selection.to }
 }
 
 // ---- showing annotations
@@ -276,6 +299,7 @@ function locateMark(host: RichTextAnchorHost, mark: AnnotationMark): { hit: Rich
 }
 
 function decorate(host: RichTextAnchorHost, marks: AnnotationMark[], active: string | null): { decorations: DecorationSet; placements: Placement[] } {
+  if (marks.length === 0) return { decorations: DecorationSet.empty, placements: [] }
   const placements: Placement[] = []
   const inline: Decoration[] = []
   const nodes = new Map<number, { ids: string[]; details: { id: string; detail?: Json }[] }>()

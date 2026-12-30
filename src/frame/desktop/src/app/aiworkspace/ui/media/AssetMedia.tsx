@@ -217,7 +217,7 @@ function PlainAssetMedia({ asset, cellId, fit, activated = false, onActivate, on
 
 /** The preview over the workspace (not the canvas world, which is transformed): previous / next go through the media
  * of the same Surface. On a phone it is a page of the window that takes the title row over (`PhonePreview`). */
-function MediaPreviewDialog({ store, cellId, source, name, onClose }: { store: WorkspaceStore; cellId: string | null; source: ContentRef; name: string; onClose: () => void }) {
+export function MediaPreviewDialog({ store, cellId, source, name, onClose }: { store: WorkspaceStore; cellId: string | null; source: ContentRef; name: string; onClose: () => void }) {
   const { t } = useAiwsText()
   const [host, setHost] = useState<HTMLElement | null>(null)
   const [session] = useState(() => (cellId ? surfaceMediaSession(store, cellId, source) : undefined))
