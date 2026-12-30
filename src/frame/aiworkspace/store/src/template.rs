@@ -1155,7 +1155,7 @@ pub(crate) fn can_export_art(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) 
     if e.type_id != TYPE_ASSET || access.can(ctx, &e.entity_id, Cap::Export)? {
         return Ok(true);
     }
-    Ok(!ctx.refs_to(&e.entity_id)?.iter().any(|r| matches!(r.src_selector.as_str(), theme::SELECTOR | CHECKIN_IMAGE | "image_ref")))
+    Ok(!ctx.refs_to(&e.entity_id)?.iter().any(|r| r.kind == "embed" || matches!(r.src_selector.as_str(), theme::SELECTOR | CHECKIN_IMAGE | "image_ref")))
 }
 
 /// The definitions drawing the cards of a table or of a Block showing one (`config.card.renderer`, no reference edge).

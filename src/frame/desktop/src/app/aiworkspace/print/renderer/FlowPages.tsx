@@ -105,14 +105,14 @@ function lineBottoms(el: Element, top: number, out: number[]) {
 }
 
 /** Breaks inside a rich text: after each block (never after a heading), inside a block between its lines, between the
- * rows of a table; an embedded Block is not broken. */
+ * rows of a table; an embedded Block, and a picture with its caption, are not broken. */
 function textBreaks(container: Element, top: number, out: number[]) {
   for (const child of container.children) {
     if (HEADING.test(child.tagName)) continue
     const bottom = child.getBoundingClientRect().bottom - top
     if (child.tagName === 'TABLE') {
       for (const row of child.querySelectorAll('tr')) out.push(row.getBoundingClientRect().bottom - top)
-    } else if (!child.classList.contains('aiws-embed')) {
+    } else if (!child.matches('.aiws-embed, .aiws-picture')) {
       if ([...child.children].some((c) => BLOCK_DISPLAY.has(getComputedStyle(c).display))) textBreaks(child, top, out)
       else lineBottoms(child, top, out)
     }

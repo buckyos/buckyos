@@ -592,6 +592,38 @@ test('RT15 a text that needs the write lock takes it when typing opens it, and w
   await expectAllCommitted(page)
 })
 
+test('RT15 cut and pasted back, or dragged, a paragraph keeps its id and what was said about it; a copy is new (D4)', async ({ api, user }) => {
+  const ws = await api.sample(ALICE, `rt15 ${Date.now()}`)
+  const read = async () => ((await api.ast(ALICE, ws.workspace_id, 'notes')).content as Json[]).map((node) => [node.attrs.block_id as string, text(node)])
+  const before = await read()
+  const page = await user(ALICE, ws.workspace_id)
+  const whole = async (id: string) => {
+    await block(page, id).click()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Shift+End')
+  }
+  const intro = before.find(([id]) => id === 'n-intro')
+  const end = before.find(([id]) => id === 'n-end')
+  if (!intro || !end) throw new Error('the sample changed')
+  await whole('n-intro')
+  await page.keyboard.press('ControlOrMeta+x')
+  await expect.poll(() => inEditor(page, 'n-intro')).toBe('')
+  await block(page, 'n-end').click()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('ControlOrMeta+v')
+  await expect.poll(async () => (await read()).at(-1)).toEqual(intro)
+  expect((await read()).filter(([id]) => id === 'n-intro')).toHaveLength(1)
+  // pasted once more it is a copy
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('ControlOrMeta+v')
+  await expect.poll(async () => (await read()).filter(([, words]) => words === intro[1]).length).toBe(2)
+  const after = await read()
+  expect(after.at(-1)?.[0]).not.toBe('n-intro')
+  expect(new Set(after.map(([id]) => id)).size).toBe(after.length)
+  await expectAllCommitted(page)
+})
+
 test('RT14 text sizes S to XL differ in text, headings and code; opening the editor moves no line; long content stays in the card (R10)', async ({ api, user }) => {
   const ws = await api.freeCanvas(ALICE, `rt14 ${Date.now()}`)
   const t = (value: string, marks?: unknown[]) => ({ type: 'text', text: value, ...(marks ? { marks } : {}) })
