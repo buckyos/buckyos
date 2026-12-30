@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -538,8 +538,10 @@ impl HttpTransport {
             }
         };
 
+        let started = Instant::now();
         let response = builder.send().await.map_err(|error| {
-            request_failure(&error, timeout).with_request_id(Some(request_id.clone()))
+            request_failure(&error, started.elapsed(), timeout)
+                .with_request_id(Some(request_id.clone()))
         })?;
         let status = response.status();
         let headers = response.headers().clone();
@@ -594,7 +596,9 @@ impl HttpTransport {
                             }
                         } else {
                             *ended = true;
-                            let error = chunk.err().map(|error| response_failure(&error));
+                            let error = chunk
+                                .err()
+                                .map(|error| response_failure(&error, started.elapsed(), timeout));
                             Some(Err(error
                                 .unwrap_or_else(|| {
                                     ProtocolError::new(
@@ -620,12 +624,18 @@ impl HttpTransport {
 
 /// A request that got no response, with its root cause (refused, reset,
 /// name resolution, TLS) but never the URL, whose query may hold a secret.
-fn request_failure(error: &reqwest::Error, timeout: Duration) -> ProtocolError {
+///
+/// reqwest also reports a timeout when the operating system gives up on a peer
+/// that stopped answering (`ETIMEDOUT`, about 30 s after the link is cut). Only
+/// a request that ran for the whole `timeout` reached the configured limit.
+fn request_failure(error: &reqwest::Error, elapsed: Duration, timeout: Duration) -> ProtocolError {
     if error.is_timeout() {
         let message = if error.is_connect() {
             "HTTP connect timed out".to_owned()
-        } else {
+        } else if elapsed >= timeout {
             format!("HTTP request timed out after {timeout:?}")
+        } else {
+            with_root_cause(&format!("HTTP connection lost after {elapsed:.1?}"), error)
         };
         return ProtocolError::new(ProtocolErrorKind::Timeout, message);
     }
@@ -637,9 +647,19 @@ fn request_failure(error: &reqwest::Error, timeout: Duration) -> ProtocolError {
     ProtocolError::new(ProtocolErrorKind::Transport, with_root_cause(stage, error))
 }
 
-fn response_failure(error: &reqwest::Error) -> ProtocolError {
+/// A response whose body broke off. `elapsed` and `timeout` count from the
+/// start of the request, see [`request_failure`].
+fn response_failure(error: &reqwest::Error, elapsed: Duration, timeout: Duration) -> ProtocolError {
     if error.is_timeout() {
-        return ProtocolError::new(ProtocolErrorKind::Timeout, "HTTP response timed out");
+        let message = if elapsed >= timeout {
+            format!("HTTP response timed out after {timeout:?}")
+        } else {
+            with_root_cause(
+                &format!("HTTP connection lost after {elapsed:.1?} while reading the response"),
+                error,
+            )
+        };
+        return ProtocolError::new(ProtocolErrorKind::Timeout, message);
     }
     ProtocolError::new(
         ProtocolErrorKind::Transport,
@@ -1105,6 +1125,73 @@ mod tests {
         assert_eq!(error.message, "HTTP request timed out after 10ms");
         assert!(!format!("{error:?}").contains("query-secret"));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_response_that_stalls_until_the_limit_names_the_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\npartial")
+                .await
+                .unwrap();
+            // Held open until the client gives up.
+            let _ = stream.read(&mut request).await;
+        });
+        let transport = HttpTransport::new(HttpTransportConfig::default()).unwrap();
+        let mut request = HttpRequest::new(Method::GET, format!("http://{address}/"));
+        request.timeout = Some(Duration::from_millis(500));
+        let error = transport.send(request).await.unwrap_err();
+        assert_eq!(error.kind, ProtocolErrorKind::Timeout);
+        assert_eq!(error.message, "HTTP response timed out after 500ms");
+        server.await.unwrap();
+    }
+
+    /// The error reqwest returns when the operating system reports `ETIMEDOUT`
+    /// on a connection in use, here raised through the request body.
+    async fn connection_lost_error() -> reqwest::Error {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let body = reqwest::Body::wrap_stream(stream::once(async {
+            Err::<Bytes, _>(std::io::Error::from(std::io::ErrorKind::TimedOut))
+        }));
+        reqwest::Client::new()
+            .post(format!("http://{address}/?secret=query-secret"))
+            .body(body)
+            .send()
+            .await
+            .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn a_connection_lost_before_the_limit_does_not_name_the_limit() {
+        let error = connection_lost_error().await;
+        assert!(error.is_timeout() && !error.is_connect(), "{error:?}");
+        let limit = Duration::from_secs(600);
+        let elapsed = Duration::from_millis(30_716);
+
+        for (failure, expected) in [
+            (
+                request_failure(&error, elapsed, limit),
+                "HTTP connection lost after 30.7s: ",
+            ),
+            (
+                response_failure(&error, elapsed, limit),
+                "HTTP connection lost after 30.7s while reading the response: ",
+            ),
+        ] {
+            // Still a timeout to its callers: same error code, retry and fallback.
+            assert_eq!(failure.kind, ProtocolErrorKind::Timeout);
+            assert!(failure.retry_same_model());
+            assert!(failure.message.starts_with(expected), "{}", failure.message);
+            assert!(failure.message.len() > expected.len());
+            assert!(!failure.message.contains("600"), "{}", failure.message);
+            assert!(!format!("{failure:?}").contains("query-secret"));
+        }
     }
 
     #[tokio::test]

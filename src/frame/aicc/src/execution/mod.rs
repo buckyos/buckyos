@@ -21,7 +21,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_IDEMPOTENCY_WINDOW_MS: u64 = 24 * 60 * 60 * 1_000;
 const MAX_SAME_MODEL_ATTEMPTS: usize = 2;
@@ -1044,6 +1044,32 @@ fn llm_log_metadata(record: &ExecutionRecord) -> Value {
     })
 }
 
+/// The task keeps only the last attempt's error, so this is the only trace of
+/// the one a same-model retry replaces. Logged at WARN in production: without
+/// the error's message, which may echo user content.
+fn log_same_model_retry(
+    record: &ExecutionRecord,
+    call: &ResolvedProviderCall,
+    attempt_id: &str,
+    error: &ProtocolError,
+    elapsed: Duration,
+) {
+    log::warn!(
+        "aicc.attempt.retry {}",
+        serde_json::json!({
+            "task_id": record.task_id,
+            "trace_id": record.trace_id,
+            "attempt_id": attempt_id,
+            "provider_instance_name": call.provider_instance_name,
+            "exact_model": call.exact_model,
+            "error_kind": format!("{:?}", error.kind),
+            "http_status": error.http_status,
+            "request_id": error.request_id,
+            "elapsed_ms": elapsed.as_millis() as u64,
+        })
+    );
+}
+
 fn log_llm_input(record: &ExecutionRecord, call: &ResolvedProviderCall) {
     if call.api_type != ApiType::Llm || !log::log_enabled!(log::Level::Info) {
         return;
@@ -1983,11 +2009,13 @@ impl ExecutionEngine {
                 } else {
                     call
                 };
+                let attempt_started = Instant::now();
                 let started = self
                     .providers
                     .start(request.runtime_generation, attempt_call, cancellation.clone())
                     .await
                     .map_err(|failure| failure.for_api(call.api_type));
+                let attempt_elapsed = attempt_started.elapsed();
                 if let Err(failure) = &started {
                     // A failed attempt that reported usage already consumed
                     // tokens, seconds, or money, so it is settled against what
@@ -2023,6 +2051,13 @@ impl ExecutionEngine {
                         if failure.retry_same_model
                             && same_model_attempt < MAX_SAME_MODEL_ATTEMPTS =>
                     {
+                        log_same_model_retry(
+                            &record,
+                            call,
+                            &attempt_id,
+                            &failure.error,
+                            attempt_elapsed,
+                        );
                         self.tasks
                             .report_state(
                                 &record.task_id,
@@ -3264,7 +3299,7 @@ pub(crate) mod tests {
             let Some((kind, body)) = message.split_once(' ') else {
                 return;
             };
-            if !kind.starts_with("aicc.llm.") {
+            if !kind.starts_with("aicc.") {
                 return;
             }
             let Ok(event) = serde_json::from_str::<Value>(body) else {
@@ -3288,15 +3323,19 @@ pub(crate) mod tests {
         });
     }
 
-    fn llm_log_events(trace_id: &str) -> Vec<(String, Value)> {
+    fn log_events(prefix: &str, trace_id: &str) -> Vec<(String, Value)> {
         LLM_TEST_LOGGER
             .0
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, event)| event["trace_id"] == trace_id)
+            .filter(|(kind, event)| kind.starts_with(prefix) && event["trace_id"] == trace_id)
             .cloned()
             .collect()
+    }
+
+    fn llm_log_events(trace_id: &str) -> Vec<(String, Value)> {
+        log_events("aicc.llm.", trace_id)
     }
 
     #[derive(Default)]
@@ -5699,7 +5738,8 @@ pub(crate) mod tests {
         let providers = Arc::new(FakeProviders::default());
         providers.plans.lock().unwrap().extend([
             StartPlan::Failure(ProviderStartFailure::before_accept(
-                ProtocolError::new(ProtocolErrorKind::Transport, "unavailable"),
+                ProtocolError::new(ProtocolErrorKind::Timeout, "echoed user content")
+                    .with_request_id(Some("request-first".to_owned())),
                 true,
             )),
             StartPlan::Failure(ProviderStartFailure::before_accept(
@@ -5724,6 +5764,17 @@ pub(crate) mod tests {
         assert_eq!(events[0].1["provider_instance_name"], "primary");
         assert_eq!(events[1].0, "aicc.llm.output");
         assert_eq!(events[1].1["provider_instance_name"], "backup");
+        // The first failure, which the retry replaces, is named once.
+        let retries = log_events("aicc.attempt.retry", "llm-log-test-failover");
+        assert_eq!(retries.len(), 1);
+        let retry = &retries[0].1;
+        assert_eq!(retry["task_id"], receipt.task_id);
+        assert_eq!(retry["attempt_id"], format!("{}:0:1", receipt.task_id));
+        assert_eq!(retry["provider_instance_name"], "primary");
+        assert_eq!(retry["error_kind"], "Timeout");
+        assert_eq!(retry["request_id"], "request-first");
+        assert!(retry["elapsed_ms"].is_u64());
+        assert!(!retry.to_string().contains("echoed user content"));
 
         let providers = Arc::new(FakeProviders::default());
         providers.plans.lock().unwrap().extend([
