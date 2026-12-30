@@ -944,6 +944,7 @@ export function DesktopRoute() {
                         : undefined}
                       onOpenSidebar={toggleSidebar}
                       safeTop={mobileSafeTop}
+                      taskbarOpen={isSystemSidebarOpen}
                       user={currentUser}
                       windowId={topMobileWindow.id}
                     />
@@ -953,6 +954,7 @@ export function DesktopRoute() {
                       onNavigate={openAddress}
                       onOpenSidebar={toggleSidebar}
                       safeTop={mobileSafeTop}
+                      taskbarOpen={isSystemSidebarOpen}
                       tray={tray}
                       user={currentUser}
                     />

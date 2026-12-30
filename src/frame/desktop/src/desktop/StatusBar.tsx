@@ -20,6 +20,7 @@ export function MobileHomeHeader({
   onNavigate,
   onOpenSidebar,
   safeTop,
+  taskbarOpen,
   tray,
   user,
 }: {
@@ -27,6 +28,7 @@ export function MobileHomeHeader({
   onNavigate: (path: string) => void
   onOpenSidebar: () => void
   safeTop: number
+  taskbarOpen: boolean
   tray: TraySnapshot
   user: CurrentUser | null
 }) {
@@ -40,7 +42,7 @@ export function MobileHomeHeader({
       style={{ paddingTop: safeTop }}
     >
       <div className="relative flex items-center gap-2" style={{ height: headerMetrics.controlRow, paddingInline: headerMetrics.sidePadding }}>
-        <HeaderAvatar kind="immersive" user={user} connectionState={connectionState} onClick={onOpenSidebar} showConnection />
+        <HeaderAvatar kind="immersive" user={user} connectionState={connectionState} onClick={onOpenSidebar} taskbarOpen={taskbarOpen} showConnection />
         <HeaderCapsule kind="immersive" testId="mobile-home-trays" className="ml-auto">
           <div className="flex items-center gap-1.5 px-2 text-xs text-[color:var(--cp-muted)]">
             <MessageTray onNavigate={onNavigate} snapshot={tray.messages} />
@@ -61,6 +63,7 @@ export function MobileWindowHeader({
   onOpenTab,
   onOpenSidebar,
   safeTop,
+  taskbarOpen,
   user,
   windowId,
 }: {
@@ -72,6 +75,7 @@ export function MobileWindowHeader({
   onOpenTab?: () => void
   onOpenSidebar: () => void
   safeTop: number
+  taskbarOpen: boolean
   user: CurrentUser | null
   windowId: string
 }) {
@@ -109,6 +113,7 @@ export function MobileWindowHeader({
       scrolled={chrome.scroll.top > 0}
       secondRowHidden={chrome.scroll.hidden}
       systemItems={systemItems}
+      taskbarOpen={taskbarOpen}
       user={user}
     />
   )

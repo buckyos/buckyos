@@ -107,6 +107,7 @@ test.describe('object presentation', () => {
 
     await page.getByRole('button', { name: 'BuckyOS', exact: true }).hover()
     await page.getByTestId('taskbar-profile-card').getByRole('button', { name: 'Manage account' }).click()
+    await expect(header).toBeVisible()
     await win.getByRole('button', { name: 'Avatar' }).click()
     await dialog.getByRole('button', { name: 'Remove' }).click()
     await dialog.getByTestId('self-avatar-save').click()

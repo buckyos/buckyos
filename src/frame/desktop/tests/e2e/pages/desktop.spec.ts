@@ -878,8 +878,10 @@ test('desktop taskbar slides out from the avatar, pins, and leaves windows the f
   await page.goto('/?scenario=normal')
 
   const avatar = page.getByRole('button', { name: 'BuckyOS', exact: true })
+  const menuIcon = avatar.locator('svg')
   const taskbar = page.getByTestId('desktop-taskbar')
-  await expect(avatar).toBeVisible()
+  await expect(avatar).toHaveAccessibleDescription('Taskbar')
+  await expect(menuIcon).toBeVisible()
   await expect(taskbar).toHaveAttribute('aria-hidden', 'true')
   // The desktop has no status bar: no tray, no connection label.
   await expect(page.getByTestId('status-tray-notifications-button')).toHaveCount(0)
@@ -908,8 +910,9 @@ test('desktop taskbar slides out from the avatar, pins, and leaves windows the f
 
   // The taskbar floats over the window without a backdrop and hides on the
   // next outside click.
-  await avatar.click()
+  await menuIcon.click()
   await expect(taskbar).toHaveAttribute('aria-hidden', 'false')
+  await expect(menuIcon).toBeHidden()
   await expect.poll(async () => (await taskbar.boundingBox())?.x).toBe(0)
   expect((await taskbar.boundingBox())?.width).toBe(60)
   // The avatar lands centred in the taskbar's top slot.
@@ -917,6 +920,7 @@ test('desktop taskbar slides out from the avatar, pins, and leaves windows the f
   expect((avatarBox?.x ?? 0) + (avatarBox?.width ?? 0) / 2).toBeCloseTo(30, 0)
   await page.mouse.click(900, 400)
   await expect(taskbar).toHaveAttribute('aria-hidden', 'true')
+  await expect(menuIcon).toBeVisible()
 
   // Launching from the taskbar also hides it.
   await avatar.click()
@@ -936,6 +940,7 @@ test('desktop taskbar slides out from the avatar, pins, and leaves windows the f
   await expect(taskbar).toHaveAttribute('data-pinned', 'true')
   await page.mouse.click(900, 400)
   // A pinned taskbar's avatar holds the profile card instead of hiding it.
+  await expect(avatar).toHaveAccessibleDescription('Account')
   await avatar.click()
   await expect(page.getByTestId('taskbar-profile-card')).toBeVisible()
   await expect(taskbar).toHaveAttribute('aria-hidden', 'false')
@@ -1168,9 +1173,18 @@ test('mobile taskbar mirrors the desktop one: profile card, pinning, status and 
   await pinTaskbarApps(page, systemPins)
   await page.goto('/?scenario=normal')
 
-  await page.getByRole('button', { name: 'BuckyOS', exact: true }).first().click()
+  const trigger = page.getByTestId('mobile-header-avatar')
+  const menuIcon = trigger.locator('svg')
+  await expect(trigger).toHaveAccessibleDescription('Taskbar')
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await expect(menuIcon).toBeVisible()
+  const dot = await rect(trigger.getByTestId('status-connection-dot'))
+  expect(dot.right).toBeLessThanOrEqual((await rect(menuIcon)).left)
+  await menuIcon.click()
   const rail = page.getByTestId('mobile-taskbar')
   await expect(rail).toHaveAttribute('data-open', 'true')
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await expect(menuIcon).toBeHidden()
   // A floating panel clear of the screen's top and bottom (level with the footer tabs' bottom).
   await expect.poll(async () => (await rail.boundingBox())?.x).toBe(taskbarMetrics.side)
   const railBox = (await rail.boundingBox())!
@@ -1181,6 +1195,7 @@ test('mobile taskbar mirrors the desktop one: profile card, pinning, status and 
   await rail.getByTestId('taskbar-app-settings').click()
   await expect(rail).toHaveAttribute('data-open', 'false')
   await expect(page.getByTestId('mobile-app-header').getByTestId('mobile-header-title')).toHaveText('Settings')
+  await expect(menuIcon).toBeVisible()
   await page.getByRole('button', { name: 'BuckyOS', exact: true }).first().click()
 
   // The rail's avatar sits on its top edge, half out of it, right over the title row's, and holds the profile card.

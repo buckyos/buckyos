@@ -1,6 +1,6 @@
 import { ListItemIcon, MenuItem, Tooltip } from '@mui/material'
 import clsx from 'clsx'
-import { Check, Grip } from 'lucide-react'
+import { Check, Grip, Menu } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -435,7 +435,7 @@ export function DesktopTaskbar({
           }}
           onOpenAccount={hasAccountApp ? () => { closeLayers(); void openUsersAgents({ view: 'self' }) } : undefined}
           runtimeContainer={runtimeContainer}
-          style={{ left: popupLeft, top: safeArea.top + desktopAvatarOffset.top }}
+          style={{ left: visible ? popupLeft : popupLeft + popupGap, top: safeArea.top + desktopAvatarOffset.top }}
           user={user}
         />
       ) : null}
@@ -444,8 +444,9 @@ export function DesktopTaskbar({
         ref={avatarRef}
         type="button"
         aria-label="BuckyOS"
-        aria-controls="desktop-taskbar"
-        aria-expanded={visible}
+        aria-description={pinned ? t('shell.profile', 'Account') : t('shell.taskbar', 'Taskbar')}
+        aria-controls={pinned ? undefined : 'desktop-taskbar'}
+        aria-expanded={pinned ? profileCard.open : visible}
         data-testid="desktop-taskbar-avatar"
         {...profileCard.hoverProps}
         // A click on an auto-hiding taskbar's avatar is for the taskbar, not
@@ -459,15 +460,17 @@ export function DesktopTaskbar({
                 onToggleOpen()
               }
         }
-        className="absolute z-[56] inline-flex items-center justify-center overflow-hidden rounded-full border border-[color:var(--cp-border)] bg-[color:var(--cp-surface-opaque)] text-[color:var(--cp-text)] shadow-[0_1px_2px_color-mix(in_srgb,var(--cp-shadow)_10%,transparent)] transition-transform duration-150 ease-[var(--cp-ease-smooth)] active:scale-[0.96]"
+        className="absolute z-[56] inline-flex cursor-pointer items-center rounded-full border border-[color:var(--cp-border)] bg-[color:var(--cp-surface-2-opaque)] text-[color:var(--cp-text)] shadow-[0_1px_2px_color-mix(in_srgb,var(--cp-shadow)_10%,transparent)] hover:border-[color:var(--cp-muted)] focus-visible:border-[color:var(--cp-accent)] active:scale-[0.96]"
         style={{
           left: safeArea.left + desktopAvatarOffset.left,
           top: safeArea.top + desktopAvatarOffset.top,
-          width: desktopAvatarSize,
           height: desktopAvatarSize,
         }}
       >
-        <UserAvatar size={desktopAvatarSize} user={user} />
+        <span className="flex aspect-square h-full shrink-0 items-center justify-center rounded-full bg-[color:var(--cp-surface-opaque)]">
+          <UserAvatar size={desktopAvatarSize} user={user} />
+        </span>
+        {!visible && <Menu aria-hidden className="ml-0.5 mr-1.5 size-4" strokeWidth={2.25} />}
       </button>
 
       <TaskbarMenu

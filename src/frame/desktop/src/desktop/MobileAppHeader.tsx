@@ -11,7 +11,7 @@
 
 import { Divider, Menu, MenuItem } from '@mui/material'
 import clsx from 'clsx'
-import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleMinus, Ellipsis, Globe, Lock, PanelLeft, Search, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleMinus, Ellipsis, Globe, Lock, Menu as MenuIcon, PanelLeft, Search, X } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { HeaderAction, HeaderEvent, HeaderSecondRow } from 'buckyos/app-frame'
 import { useI18n } from '../i18n/provider'
@@ -25,54 +25,42 @@ import { useMobileBackHandler } from './windows/MobileNavContext'
 
 const surface = (kind: HeaderKind) => (kind === 'immersive' ? 'mobile-glass' : 'mobile-solid')
 
-function RoundButton({ kind, label, onClick, children, pressed, testId }: {
-  kind: HeaderKind
-  label: string
-  onClick: () => void
-  children: ReactNode
-  pressed?: boolean
-  testId?: string
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      aria-pressed={pressed}
-      data-testid={testId}
-      onClick={onClick}
-      className={clsx(
-        surface(kind),
-        'pointer-events-auto inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full text-[color:var(--cp-text)] transition-transform duration-150 ease-[var(--cp-ease-smooth)] active:scale-[0.96]',
-        pressed ? 'text-[color:var(--cp-accent)]' : null,
-      )}
-      style={{ width: headerMetrics.button, height: headerMetrics.button }}
-    >
-      {children}
-    </button>
-  )
-}
-
-export function HeaderAvatar({ kind, user, connectionState, onClick, showConnection = false }: {
+export function HeaderAvatar({ kind, user, connectionState, onClick, taskbarOpen, showConnection = false }: {
   kind: HeaderKind
   user: CurrentUser | null
   connectionState: ConnectionState
   onClick: () => void
+  taskbarOpen: boolean
   showConnection?: boolean
 }) {
+  const { t } = useI18n()
   return (
-    <span className="relative inline-flex shrink-0">
-      <RoundButton kind={kind} label="BuckyOS" onClick={onClick} testId="mobile-header-avatar">
+    <button
+      type="button"
+      aria-label="BuckyOS"
+      aria-description={t('shell.taskbar', 'Taskbar')}
+      aria-expanded={taskbarOpen}
+      data-testid="mobile-header-avatar"
+      onClick={onClick}
+      className={clsx(
+        surface(kind),
+        'pointer-events-auto relative inline-flex shrink-0 items-center rounded-full text-[color:var(--cp-text)] transition-transform duration-150 ease-[var(--cp-ease-smooth)] before:absolute before:inset-x-0 before:-inset-y-[3px] aria-expanded:mr-[30px] active:scale-[0.96]',
+      )}
+      style={{ height: headerMetrics.button }}
+    >
+      <span className="relative flex aspect-square h-full shrink-0 items-center justify-center rounded-full">
         <UserAvatar size={headerMetrics.button} user={user} />
-      </RoundButton>
-      {showConnection ? (
-        <span
-          aria-hidden="true"
-          data-testid="status-connection-dot"
-          className="pointer-events-none absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border-2 border-[color:var(--cp-bg)]"
-          style={{ background: connectionTone(connectionState) }}
-        />
-      ) : null}
-    </span>
+        {showConnection ? (
+          <span
+            aria-hidden="true"
+            data-testid="status-connection-dot"
+            className="pointer-events-none absolute -bottom-[3px] -right-[3px] size-2.5 rounded-full border-2 border-[color:var(--cp-bg)]"
+            style={{ background: connectionTone(connectionState) }}
+          />
+        ) : null}
+      </span>
+      {!taskbarOpen && <MenuIcon size={18} strokeWidth={2.25} aria-hidden className="ml-[3px] mr-[9px]" />}
+    </button>
   )
 }
 
@@ -355,6 +343,7 @@ export function MobileAppHeader({
   scrolled,
   secondRowHidden,
   systemItems,
+  taskbarOpen = false,
   user,
 }: {
   connectionState: ConnectionState
@@ -373,6 +362,7 @@ export function MobileAppHeader({
   secondRowHidden: boolean
   /** The host's items of the "more" menu, by the ids in `model.menu`. */
   systemItems: HeaderSystemItem[]
+  taskbarOpen?: boolean
   user: CurrentUser | null
 }) {
   const { t } = useI18n()
@@ -449,7 +439,7 @@ export function MobileAppHeader({
           <>
             <div className={side} style={{ minWidth: 'max-content' }}>
               {model.lead === 'avatar' && leadCount === 1 ? (
-                <HeaderAvatar kind={kind} user={user} connectionState={connectionState} onClick={onAvatar} />
+                <HeaderAvatar kind={kind} user={user} connectionState={connectionState} onClick={onAvatar} taskbarOpen={taskbarOpen} />
               ) : (
                 <HeaderCapsule kind={kind} count={leadCount} testId="mobile-header-lead">
                   {model.lead === 'avatar' ? (

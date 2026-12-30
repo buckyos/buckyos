@@ -159,6 +159,7 @@ function PageTitleBar({ app, appTitle, safeArea, windowId }: { app: DesktopAppIt
         scrolled={chrome.scroll.top > 0}
         secondRowHidden={chrome.scroll.hidden}
         systemItems={[]}
+        taskbarOpen={taskbarOpen}
         user={user}
       />
     </>
