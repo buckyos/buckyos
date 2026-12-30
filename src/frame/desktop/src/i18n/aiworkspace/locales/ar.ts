@@ -960,6 +960,7 @@ const text: Record<string, string> = {
   "aiworkspace.canvas.clipboard.cutAction": "قص",
   "aiworkspace.canvas.clipboard.paste": "لصق",
   "aiworkspace.canvas.clipboard.writeRefused": "لم يسمح المتصفح لهذه الصفحة بالكتابة في الحافظة",
+  "aiworkspace.canvas.clipboard.tableLocalOnly": "لا يمكن لصق هذا الجدول إلا في مساحة العمل نفسها ضمن النافذة الحالية.",
   "aiworkspace.canvas.clipboard.textOnly": "وصل النص فقط إلى الحافظة: هذا المتصفح لا يحتفظ بالكائنات. اضغط Ctrl+C (⌘C) لنسخ الكائنات.",
   "aiworkspace.canvas.clipboard.cutSpent": "تم نقل هذه الكائنات المقصوصة بالفعل، أو تم إلغاء القص.",
   "aiworkspace.canvas.clipboard.cutMoving": "يجري نقل هذه الكائنات المقصوصة بواسطة عملية لصق أخرى.",

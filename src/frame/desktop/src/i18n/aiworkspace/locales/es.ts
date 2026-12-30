@@ -1061,6 +1061,7 @@ const text: Record<string, string> = {
   'aiworkspace.canvas.clipboard.cutAction': 'Cortar',
   'aiworkspace.canvas.clipboard.paste': 'Pegar',
   'aiworkspace.canvas.clipboard.writeRefused': 'el navegador no permitió que esta página escribiera en el portapapeles',
+  'aiworkspace.canvas.clipboard.tableLocalOnly': 'Esta tabla solo se puede pegar en el mismo espacio de trabajo de la ventana actual.',
   'aiworkspace.canvas.clipboard.textOnly': 'Solo el texto llegó al portapapeles: este navegador no conserva los objetos. Pulsa Ctrl+C (⌘C) para copiar los objetos.',
   'aiworkspace.canvas.clipboard.cutSpent': 'Estos objetos cortados ya se movieron, o se canceló el corte.',
   'aiworkspace.canvas.clipboard.cutMoving': 'Otro pegado está moviendo estos objetos cortados.',

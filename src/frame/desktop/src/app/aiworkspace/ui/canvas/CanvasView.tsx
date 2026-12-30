@@ -24,7 +24,7 @@ import { isControlKind, isDataControl } from '@controls/contract'
 import { ALL_AUTO, fixed, viewportAllowed, floatingOn } from '@controls/placement'
 import { ClipboardPaste, Database, Expand, Grid2X2, Group, Layers, LayoutDashboard, Link2, Lock, LockOpen, MessageSquarePlus, Plus, Shield, SlidersHorizontal, Sparkles, Square, StickyNote, Ungroup } from 'lucide-react'
 import type { ZoneContent } from 'buckyos/content'
-import { CONTENT_REFS_FORMAT, mayCarryContentRefs, TRANSFER_HANDLE_FORMAT, transferTypes, type TransferReader, type TransferRepresentations } from 'buckyos/transfer'
+import { CONTENT_REFS_FORMAT, mayCarryContentRefs, TRANSFER_HANDLE_FORMAT, transferTypes, type TransferReader } from 'buckyos/transfer'
 import { afterShortcut, copyWithCommand, desktopTransfers, isEditableTarget, offerWindowSelection, readClipboardCommand, readTransferEvent, registerWindowTransferTarget, sameClipboard, withTransferHandle, writeTransferEvent, type TransferDelivery, type TransferDeliveryResult, type TransferOffer, type TransferOfferItem, type TransferPoint, type TransferProbe, type TransferProbeAnswer, type ShortcutTurn } from '../../../../transfer'
 import { describeError } from '../../api/session'
 import { STICKY_NOTE_WALL, WALL_SIZE } from '@controls/stickyNoteWall'
@@ -72,7 +72,7 @@ import { describeMediaFile } from '../media/poster'
 import { mediaBlockSize, stageMediaFile } from '../media/stage'
 import { placePhoto, type PhotoClip } from '../directory/transfer'
 import { makeClip, pasteOperations, type Clip } from './clipboard'
-import { AIWS_APP, assetRef, CLIP_FORMAT, isSpentCut, selectionItems, selectionRepresentations, spendCut, textDocument } from './transfer'
+import { AIWS_APP, assetRef, cancelDeferredCopy, CLIP_FORMAT, copyDeferredWithCommand, isSpentCut, selectionItems, selectionRepresentations, spendCut, textDocument } from './transfer'
 import { controlCommandsOf, type ControlCommand } from '../controls/commands'
 import { addNode } from '../controls/mindmap/definition'
 import { importOutline, outlineFileKind, richtextToMindmap } from '../controls/mindmap/convert'
@@ -102,6 +102,7 @@ import { officeImportsOf, type OfficeImportRequest } from '../import/officeImpor
 import { OFFICE_ACCEPT, officeKind } from '@office/package'
 import { TABULAR_ACCEPT, tabularKind } from '@table/files'
 import { clipboardTable } from '../import/clipboardTable'
+import { tableCopiesOf, tableCopyNotice, type TableCopy } from '../import/copyTable'
 import { tableImportsOf, type TableImportRequest, type TableImportSource } from '../import/tableImportRequest'
 import { DRAWIO_ACCEPT, externalImports, PDF_ACCEPT } from '../import/externalImport'
 import { HandoverWork } from '../import/handoverWork'
@@ -1413,46 +1414,57 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const file = async () => assetRef((await store.session.read<AssetContent>(sourceId)).content.payload, store.outline.get(sourceId)?.name ?? undefined)
     return { kind: 'zone-file', formats: { [CONTENT_REFS_FORMAT]: file, 'text/plain': text } }
   })
-  /** The selection as one transfer: the clip in a record of this window (a cut takes the Blocks it may move), the
-   * readable representations and the record's handle; null when there is nothing to take. */
-  const transferOfSelection = (kind: 'copy' | 'cut'): { offer: TransferOffer; representations: TransferRepresentations; clip: Promise<Clip | null> } | null => {
+  const copyCommand = async (kind: 'copy' | 'cut', turn?: ShortcutTurn, event?: ClipboardEvent) => {
+    if (turn?.superseded) return
     const ids = topLevel(laid, selection).filter((id) => kind === 'copy' || !(laid.get(id)?.locked ?? store.outline.get(id)?.locked))
-    if (ids.length === 0) return null
+    if (ids.length === 0) return
+    cancelDeferredCopy()
+    const isTable = kind === 'copy' && ids.length === 1 && store.outline.get(ids[0])?.view_type === 'table'
+    const readTable = isTable ? tableCopiesOf(store).get(ids[0]) : undefined
     const clip = makeClip(store, surfaceId, laid, selection, kind)
     // a copy is also the desktop object other Apps can paste ("Paste desktop object…"); a cut moves Blocks only here
     const offer = desktopTransfers.offer({ purpose: kind, source: { app: AIWS_APP, windowId }, scope: { workspaceId: store.session.workspaceId }, itemKeys: ids, formats: { [CLIP_FORMAT]: clip }, operations: kind === 'cut' ? ['move'] : ['copy'], ...(kind === 'copy' ? { items: shellItems(ids) } : {}) })
-    const items = selectionItems(store, ids, document, knownAssets())
-    // a cut moves Blocks inside the Workspace: it offers no files to others
-    return { offer, clip, representations: withTransferHandle(selectionRepresentations(kind === 'cut' ? items.map((item) => ({ text: item.text })) : items), offer.offerId, { cut: kind === 'cut' }) }
-  }
-  const announce = (kind: 'copy' | 'cut', made: { offer: TransferOffer; clip: Promise<Clip | null> }) => made.clip.then((clip) => {
-    if (!clip) { desktopTransfers.withdraw(made.offer.offerId); return }
-    store.notify('info', t(kind === 'copy' ? 'aiworkspace.canvas.clipboard.copied' : 'aiworkspace.canvas.clipboard.cut', { count: clip.items.length }))
-  }, (error: unknown) => {
-    desktopTransfers.withdraw(made.offer.offerId)
-    store.notify('error', t('aiworkspace.canvas.clipboard.copyFailed', { reason: describeError(error) }))
-  })
-  /** Copy or cut from a menu or a button, or a shortcut the browser fired no clipboard event for (`turn`): the same
-   * representations through the async clipboard. */
-  const copyCommand = (kind: 'copy' | 'cut', turn?: ShortcutTurn) => {
-    if (turn?.superseded) return
-    const made = transferOfSelection(kind)
-    if (!made) return
-    turn?.claim((event) => { if (writeTransferEvent(event.clipboardData, made.representations)) event.preventDefault(); return true })
-    void copyWithCommand(made.representations).then((result) => {
-      if (!result.ok) {
-        desktopTransfers.withdraw(made.offer.offerId)
-        store.notify('error', t('aiworkspace.canvas.clipboard.copyFailed', { reason: t('aiworkspace.canvas.clipboard.writeRefused') }))
-        return
+    let wroteHandle = false
+    try {
+      const items = selectionItems(store, ids, document, knownAssets())
+      const readable = kind === 'cut' ? items.map((item) => ({ text: item.text })) : items
+      const representations = (table?: TableCopy) => withTransferHandle(selectionRepresentations(readable, table), offer.offerId, { cut: kind === 'cut' })
+      const table = readTable?.()
+      let immediate = table instanceof Promise || (isTable && !table) ? withTransferHandle({ 'text/html': '' }, offer.offerId) : representations(table)
+      const writeEvent = (e: ClipboardEvent) => {
+        if (writeTransferEvent(e.clipboardData, immediate)) {
+          wroteHandle = true
+          e.preventDefault()
+        }
+        return true
       }
-      // neither the HTML nor the handle's own format arrived: only the text was copied, the objects cannot come back
-      if (!result.formats.includes('text/html') && !result.formats.includes(TRANSFER_HANDLE_FORMAT)) {
-        desktopTransfers.withdraw(made.offer.offerId)
+      turn?.claim(writeEvent)
+      if (event) writeEvent(event)
+      const canDefer = !event || (typeof navigator.clipboard?.write === 'function' && typeof ClipboardItem !== 'undefined')
+      const written = table instanceof Promise && canDefer
+        ? copyDeferredWithCommand(['text/plain', 'text/html', TRANSFER_HANDLE_FORMAT], table.then((data) => {
+          immediate = representations(data)
+          return immediate
+        }))
+        : event ? null : copyWithCommand(immediate)
+      const [copied, result, data] = await Promise.all([clip, written, table])
+      if (!copied || (result && 'cancelled' in result && result.cancelled)) { desktopTransfers.withdraw(offer.offerId); return }
+      if (result && !result.ok) throw new Error(t('aiworkspace.canvas.clipboard.writeRefused'))
+      if (result && !result.formats.includes('text/html') && !result.formats.includes(TRANSFER_HANDLE_FORMAT)) {
+        desktopTransfers.withdraw(offer.offerId)
         store.notify('info', t('aiworkspace.canvas.clipboard.textOnly'))
         return
       }
-      void announce(kind, made)
-    })
+      if (isTable && (!data || (table instanceof Promise && !canDefer))) store.notify('info', t('aiworkspace.canvas.clipboard.tableLocalOnly'))
+      else store.notify('info', data ? tableCopyNotice(data) : t(kind === 'copy' ? 'aiworkspace.canvas.clipboard.copied' : 'aiworkspace.canvas.clipboard.cut', { count: copied.items.length }))
+    } catch (error) {
+      if (isTable && wroteHandle && await clip.catch(() => null)) {
+        store.notify('info', t('aiworkspace.canvas.clipboard.tableLocalOnly'))
+        return
+      }
+      desktopTransfers.withdraw(offer.offerId)
+      store.notify('error', t('aiworkspace.canvas.clipboard.copyFailed', { reason: describeError(error) }))
+    }
   }
   const copy: Command = {
     reason: !policy.select ? t('aiworkspace.canvas.reason.cannotSelect') : selection.size === 0 ? t('aiworkspace.canvas.reason.noSelection') : null,
@@ -1802,11 +1814,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const onCopy = (event: ClipboardEvent) => {
       const kind = event.type === 'cut' ? 'cut' : 'copy'
       if (!ours(event) || !event.clipboardData || (kind === 'cut' ? cut : copy).reason !== null) return
-      const made = transferOfSelection(kind)
-      if (!made) return
-      writeTransferEvent(event.clipboardData, made.representations)
-      event.preventDefault()
-      void announce(kind, made)
+      void copyCommand(kind, undefined, event)
     }
     // a middle click pans the canvas: the selection paste Linux makes of it is not a paste here
     const onMouseUp = (event: MouseEvent) => { if (event.button === 1 && inFront(windowId)) middleUp.current = performance.now() }

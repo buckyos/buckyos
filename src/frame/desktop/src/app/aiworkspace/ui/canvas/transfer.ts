@@ -14,6 +14,7 @@ import type { ZoneContent } from 'buckyos/content'
 import { buckyosAddressUri, CONTENT_REFS_FORMAT, contentRefsHtml, contentRefsValue, type TransferRepresentations } from 'buckyos/transfer'
 import type { AssetPayload } from '../../api/types'
 import type { WorkspaceStore } from '../../state/store'
+import type { TableCopy } from '../import/copyTable'
 import { blockRegistry } from '../blocks/registry'
 import { controlRegistry } from '../controls/registry'
 import { randomId } from '../../api/ids'
@@ -78,7 +79,11 @@ export function selectionItems(store: WorkspaceStore, ids: string[], root: Paren
 
 /** Everything one write of the selection puts down besides the private clip: the text, the HTML (files as marked
  * links), and the reference list of its files (`text/uri-list` too when every item is a file). */
-export function selectionRepresentations(items: SelectionItem[]): TransferRepresentations {
+export function selectionRepresentations(items: SelectionItem[], table?: TableCopy): TransferRepresentations {
+  if (table) return {
+    'text/plain': table.text,
+    'text/html': table.html.replace('<table ', () => `<table title="${escapeHtml(items[0].text)}" `),
+  }
   const words = items.filter((item) => item.text)
   const refs = items.flatMap((item) => (item.ref ? [item.ref] : []))
   const html = items.map((item) => (item.ref ? `<p>${contentRefsHtml([item.ref]).replace(/^<meta charset="utf-8">/, '')}</p>` : item.text ? `<p>${escapeHtml(item.text).replace(/\n/g, '<br>')}</p>` : '')).join('')
@@ -112,16 +117,40 @@ export function textDocument(text: string): Record<string, unknown> | null {
   return { type: 'doc', content: lines.map((line) => ({ type: 'paragraph', attrs: { block_id: randomId('b') }, content: inline(line) })) }
 }
 
+let pendingCopy: AbortController | undefined
+export function cancelDeferredCopy() { pendingCopy?.abort() }
+
 /**
  * A toolbar or menu copy whose representations are still being made (a table's rows being fetched): the clipboard
  * item is written at once, inside the user's click (Safari asks for that), with the data to follow. The Web standard
  * formats always; the others where the browser writes Web custom formats.
  */
-export async function copyDeferredWithCommand(formats: string[], representations: Promise<TransferRepresentations>): Promise<{ ok: boolean }> {
+export async function copyDeferredWithCommand(formats: string[], representations: Promise<TransferRepresentations>): Promise<{ ok: boolean; formats: string[]; cancelled?: boolean }> {
+  cancelDeferredCopy()
+  const controller = new AbortController()
+  pendingCopy = controller
+  const { signal } = controller
+  document.addEventListener('copy', cancelDeferredCopy, { signal, capture: true })
+  document.addEventListener('cut', cancelDeferredCopy, { signal, capture: true })
+  try {
+    const written = await writeDeferred(formats, representations.then((data) => { signal.throwIfAborted(); return data }), signal)
+    return { ok: written.length > 0, formats: written, cancelled: signal.aborted }
+  } finally {
+    controller.abort()
+    if (pendingCopy === controller) pendingCopy = undefined
+  }
+}
+
+async function writeDeferred(formats: string[], representations: Promise<TransferRepresentations>, signal: AbortSignal): Promise<string[]> {
   const clipboard = globalThis.navigator?.clipboard
   const Item = (globalThis as { ClipboardItem?: (new (items: Record<string, Promise<Blob>>) => ClipboardItem) & { supports?: (type: string) => boolean } }).ClipboardItem
   if (!clipboard?.write || !Item) {
-    try { await clipboard?.writeText((await representations)['text/plain'] ?? ''); return { ok: Boolean(clipboard) } } catch { return { ok: false } }
+    try {
+      const data = await representations
+      if (!clipboard?.writeText) return []
+      await clipboard.writeText(data['text/plain'] ?? '')
+      return ['text/plain']
+    } catch { return [] }
   }
   const supports = (type: string) => { try { return Item.supports?.(type) ?? false } catch { return false } }
   const blob = (format: string) => representations.then((r) => new Blob([r[format] ?? ''], { type: format }))
@@ -130,9 +159,9 @@ export async function copyDeferredWithCommand(formats: string[], representations
   const item = (withCustom: boolean) => new Item(Object.fromEntries([...standard.map((f) => [f, blob(f)]), ...(withCustom ? custom.map((f) => [`web ${f}`, blob(f)]) : [])]))
   try {
     await clipboard.write([item(custom.length > 0)])
-    return { ok: true }
+    return [...standard, ...custom]
   } catch {
-    if (!custom.length) return { ok: false }
-    try { await clipboard.write([item(false)]); return { ok: true } } catch { return { ok: false } }
+    if (!custom.length || signal.aborted) return []
+    try { await clipboard.write([item(false)]); return standard } catch { return [] }
   }
 }

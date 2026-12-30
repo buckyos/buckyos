@@ -1062,6 +1062,7 @@ const text: Record<string, string> = {
   'aiworkspace.canvas.clipboard.cutAction': 'Couper',
   'aiworkspace.canvas.clipboard.paste': 'Coller',
   'aiworkspace.canvas.clipboard.writeRefused': 'le navigateur n’a pas autorisé cette page à écrire dans le presse-papiers',
+  'aiworkspace.canvas.clipboard.tableLocalOnly': 'Ce tableau peut uniquement être collé dans le même espace de travail de la fenêtre actuelle.',
   'aiworkspace.canvas.clipboard.textOnly': 'Seul le texte est arrivé dans le presse-papiers : ce navigateur ne conserve pas les objets. Appuyez sur Ctrl+C (⌘C) pour copier les objets.',
   'aiworkspace.canvas.clipboard.cutSpent': 'Ces objets coupés ont déjà été déplacés, ou la coupe a été annulée.',
   'aiworkspace.canvas.clipboard.cutMoving': 'Ces objets coupés sont en cours de déplacement par un autre collage.',

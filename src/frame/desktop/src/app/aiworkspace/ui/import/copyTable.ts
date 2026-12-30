@@ -10,10 +10,19 @@
 import { isRelative, toConcrete } from 'buckyos'
 import { typedTableRepresentations, type TableFieldType, type TypedTableCell, type TypedTableField } from 'buckyos/transfer'
 import type { FieldDef, Json, QueryRow } from '../../api/types'
+import { perWorkspace } from '../../state/emitter'
+import { aiwsT } from '../../i18n'
 import type { RelBase } from '../reldates'
 import { formatValue, moneyParts } from '../values'
 
 export const COPY_LIMIT = 20_000
+
+export interface TableCopy { text: string; html: string; count: number; total: number }
+export const tableCopiesOf = perWorkspace(() => new Map<string, () => TableCopy | Promise<TableCopy>>())
+
+export function tableCopyNotice({ count, total }: TableCopy) {
+  return count < total ? aiwsT('aiworkspace.data.table.copiedPart', { count, total }) : aiwsT('aiworkspace.data.table.copied', { count })
+}
 
 function typedField(field: FieldDef): TypedTableField {
   const type: TableFieldType = field.type === 'object_ref' || field.type === 'person' ? 'text' : field.type

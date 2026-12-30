@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Page } from '@playwright/test'
-import { expect, openCanvas, test, type Api } from './fixtures'
+import { expect, openCanvas, openWorkspacePage, test, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const SHOTS = 'test-results/aiworkspace-clipboard'
@@ -253,4 +253,99 @@ test('CB-07 a paste shortcut pastes once, whether its event comes at once, late 
   await expect.poll(async () => (await texts()).length).toBe(5)
   const all = await texts()
   expect([count(all, 'delta'), count(all, 'epsilon')]).toEqual([1, 1])
+})
+
+async function largeTable(page: Page, api: Api) {
+  const ws = await api.freeCanvas(ALICE, `cb-08 source ${Date.now()}`)
+  const records = Array.from({ length: 1001 }, (_, i) => ({ record_id: `r${String(i).padStart(4, '0')}`, values: { model: `模型 ${i}`, code: String(i).padStart(6, '0') } }))
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'models', type_id: 'buckyos.table-source', parent_id: 'free-content', order_key: 'a', name: '必备模型',
+      payload: { fields: [{ field_id: 'model', name: '模型', type: 'text' }, { field_id: 'code', name: '编号', type: 'text' }] } },
+    { op: 'table.insert_records', source_id: 'models', records },
+    { op: 'entity.create', entity_id: 'grid', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement: { x: 120, y: 120, w: 800, h: 340 },
+      payload: { view: { type: 'table' }, title: '必备模型', source_ref: { entity_id: 'models' } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'free')
+  await expect(page.getByTestId('aiws-cell-r0000-model')).toContainText('模型 0')
+  await page.getByTestId('aiws-canvas-block-grid').click({ position: { x: 20, y: 12 } })
+  return { ws, records }
+}
+
+test('CB-08 a whole table Block duplicates locally and pastes with all its rows in another workspace', async ({ page, context, api }) => {
+  const target = await api.freeCanvas(ALICE, `cb-08 target ${Date.now()}`)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const { ws, records } = await largeTable(page, api)
+  await page.keyboard.press('Control+c')
+  await expect(page.getByTestId('aiws-notice').filter({ hasText: '已复制 1001 行为表格' })).toBeVisible()
+  await page.keyboard.press('Control+v')
+  await expect.poll(async () => (await cellsOf(api, ws.workspace_id)).map((cell) => cell.view_type)).toEqual(['table', 'table'])
+  const duplicate = (await cellsOf(api, ws.workspace_id)).find((cell) => cell.entity_id !== 'grid')!
+  expect(duplicate.source_id).not.toBe('models')
+  expect((await api.table(ALICE, ws.workspace_id, { source_id: duplicate.source_id, limit: 1 })).total).toBe(records.length)
+
+  await openWorkspacePage(page, ALICE, target.workspace_id, 'free')
+  await page.getByTestId('aiws-canvas').click({ position: { x: 500, y: 300 } })
+  await page.keyboard.press('Control+v')
+  const dialog = page.getByTestId('aiws-table-dialog')
+  await expect(dialog.getByTestId('aiws-table-title')).toHaveValue('必备模型')
+  await expect(dialog.getByTestId('aiws-table-name-1')).toHaveValue('编号')
+  await expect(dialog.getByTestId('aiws-table-type-1')).toHaveValue('text')
+  await dialog.getByTestId('aiws-table-start').click()
+  await expect.poll(async () => (await cellsOf(api, target.workspace_id)).map((cell) => cell.view_type)).toEqual(['table'])
+  const [copy] = await cellsOf(api, target.workspace_id)
+  const first = await api.table(ALICE, target.workspace_id, { source_id: copy.source_id, limit: 1000 })
+  expect(first.total).toBe(records.length)
+  const last = await api.table(ALICE, target.workspace_id, { source_id: copy.source_id, cursor: first.next_cursor! })
+  expect([...first.rows, ...last.rows].map((row) => row.values)).toEqual(records.map(({ values }) => ({ c1: values.model, c2: values.code })))
+})
+
+test('CB-09 a table Block offers the filtered view in column order through both the shortcut and the menu', async ({ page, context, api }) => {
+  const ws = await api.freeCanvas(ALICE, `cb-09 ${Date.now()}`)
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'models', type_id: 'buckyos.table-source', parent_id: 'free-content', order_key: 'a', name: 'Models',
+      payload: { fields: [{ field_id: 'name', name: '名称', type: 'text' }, { field_id: 'cost', name: '费用', type: 'number' }, { field_id: 'team', name: '部门', type: 'text' }] } },
+    { op: 'table.insert_records', source_id: 'models', records: [
+      { record_id: 'r1', values: { name: 'Alpha', cost: 12, team: 'A' } },
+      { record_id: 'r2', values: { name: 'Beta', cost: 34, team: 'B' } },
+    ] },
+    { op: 'entity.create', entity_id: 'grid', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement: { x: 120, y: 120, w: 800, h: 340 },
+      payload: { view: { type: 'table' }, title: '模型 & "预算"', source_ref: { entity_id: 'models' },
+        fields: [{ field_id: 'cost' }, { field_id: 'name' }], filter: { op: 'cmp', field_id: 'team', operator: 'eq', value: 'A' } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'free')
+  await expect(page.getByTestId('aiws-cell-r1-name')).toContainText('Alpha')
+  const block = page.getByTestId('aiws-canvas-block-grid')
+  await block.click({ position: { x: 20, y: 12 } })
+  for (const via of ['shortcut', 'menu']) {
+    await page.evaluate(() => navigator.clipboard.writeText(''))
+    if (via === 'shortcut') await page.keyboard.press('Control+c')
+    else {
+      await block.click({ position: { x: 20, y: 12 }, button: 'right' })
+      await page.getByTestId('aiws-context-menu').getByTestId('aiws-menu-copy').click()
+    }
+    await expect.poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n'))).toBe('费用\t名称\n12\tAlpha\n')
+    const html = await page.evaluate(async () => (await (await navigator.clipboard.read())[0].getType('text/html')).text())
+    expect(html).toContain('data-buckyos-transfer')
+    expect(html).toContain('data-buckyos-table')
+    expect(html).not.toMatch(/部门|Beta/)
+    await paste(page, { 'text/html': html.replace('data-buckyos-transfer', 'data-removed') })
+    const dialog = page.getByTestId('aiws-table-dialog')
+    await expect(dialog.getByTestId('aiws-table-title')).toHaveValue('模型 & "预算"')
+    await expect(dialog.getByTestId('aiws-table-type-0')).toHaveValue('number')
+    await dialog.press('Escape')
+  }
+})
+
+test('CB-10 a large table still pastes locally when only the native copy event is available', async ({ page, api }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
+  const { ws, records } = await largeTable(page, api)
+  await page.keyboard.press('Control+c')
+  await expect(page.getByTestId('aiws-notice').filter({ hasText: '这张表只能粘贴到当前窗口的同一工作区' })).toBeVisible()
+  await page.keyboard.press('Control+v')
+  await expect.poll(async () => (await cellsOf(api, ws.workspace_id)).map((cell) => cell.view_type)).toEqual(['table', 'table'])
+  const duplicate = (await cellsOf(api, ws.workspace_id)).find((cell) => cell.entity_id !== 'grid')!
+  expect((await api.table(ALICE, ws.workspace_id, { source_id: duplicate.source_id, limit: 1 })).total).toBe(records.length)
 })

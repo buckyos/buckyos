@@ -1062,6 +1062,7 @@ const text: Record<string, string> = {
   'aiworkspace.canvas.clipboard.cutAction': 'Ausschneiden',
   'aiworkspace.canvas.clipboard.paste': 'Einfügen',
   'aiworkspace.canvas.clipboard.writeRefused': 'der Browser hat dieser Seite das Schreiben in die Zwischenablage nicht erlaubt',
+  'aiworkspace.canvas.clipboard.tableLocalOnly': 'Diese Tabelle kann nur im selben Arbeitsbereich im aktuellen Fenster eingefügt werden.',
   'aiworkspace.canvas.clipboard.textOnly': 'Nur der Text ist in der Zwischenablage angekommen: Dieser Browser behält die Objekte nicht. Drücken Sie Strg+C (⌘C), um die Objekte zu kopieren.',
   'aiworkspace.canvas.clipboard.cutSpent': 'Diese ausgeschnittenen Objekte wurden bereits verschoben, oder das Ausschneiden wurde abgebrochen.',
   'aiworkspace.canvas.clipboard.cutMoving': 'Diese ausgeschnittenen Objekte werden gerade von einem anderen Einfügen verschoben.',

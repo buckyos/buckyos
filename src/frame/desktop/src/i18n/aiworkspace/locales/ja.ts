@@ -1037,6 +1037,7 @@ const text: Record<string, string> = {
   'aiworkspace.canvas.clipboard.cutAction': '切り取り',
   'aiworkspace.canvas.clipboard.paste': '貼り付け',
   'aiworkspace.canvas.clipboard.writeRefused': 'ブラウザーがこのページによるクリップボードへの書き込みを許可しませんでした',
+  'aiworkspace.canvas.clipboard.tableLocalOnly': 'この表は現在のウィンドウの同じワークスペースにのみ貼り付けられます。',
   'aiworkspace.canvas.clipboard.textOnly': 'クリップボードに入ったのはテキストだけです。このブラウザーはオブジェクトを保持しません。オブジェクトをコピーするには Ctrl+C（⌘C）を押してください。',
   'aiworkspace.canvas.clipboard.cutSpent': 'これらの切り取ったオブジェクトはすでに移動されたか、切り取りが取り消されました。',
   'aiworkspace.canvas.clipboard.cutMoving': 'これらの切り取ったオブジェクトは別の貼り付けで移動中です。',

@@ -1067,6 +1067,7 @@ const text: Record<string, string> = {
   'aiworkspace.canvas.clipboard.cutAction': 'Вырезать',
   'aiworkspace.canvas.clipboard.paste': 'Вставить',
   'aiworkspace.canvas.clipboard.writeRefused': 'браузер не разрешил этой странице записать в буфер обмена',
+  'aiworkspace.canvas.clipboard.tableLocalOnly': 'Эту таблицу можно вставить только в ту же рабочую область в текущем окне.',
   'aiworkspace.canvas.clipboard.textOnly': 'В буфер обмена попал только текст: этот браузер не сохраняет объекты. Нажмите Ctrl+C (⌘C), чтобы скопировать объекты.',
   'aiworkspace.canvas.clipboard.cutSpent': 'Эти вырезанные объекты уже перемещены, или вырезание отменено.',
   'aiworkspace.canvas.clipboard.cutMoving': 'Эти вырезанные объекты сейчас перемещает другая вставка.',

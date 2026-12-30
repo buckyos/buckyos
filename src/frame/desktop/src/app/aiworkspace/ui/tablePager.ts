@@ -212,7 +212,7 @@ export class TablePager {
       while (!this.disposed && generation === this.generation) {
         if (this.query.compare && (!this.done || this.stale)) {
           this.stale = false
-          const result = await this.fetchAll(20_000)
+          const result = await this.fetchAll(20_000, generation)
           if (generation !== this.generation) return
           if (result.total !== result.rows.length) throw new Error(aiwsT('aiworkspace.map.incomplete'))
           this.rows = result.rows
@@ -283,16 +283,15 @@ export class TablePager {
   }
 
   /** Every row of the query in its order, up to `limit` (a fresh pass, apart from what is shown): "copy as table". */
-  async fetchAll(limit: number): Promise<{ rows: QueryRow[]; total: number }> {
+  async fetchAll(limit: number, generation?: number): Promise<{ rows: QueryRow[]; total: number }> {
     if (this.query.paused) return { rows: [], total: 0 }
-    const generation = this.generation
     const rows: QueryRow[] = []
     let cursor: string | null = null
     let total = 0
     const target = this.query.compare ? 20_000 : limit
     for (;;) {
       const page = await this.page(Math.min(MAX_PAGE, target - rows.length), cursor)
-      if (generation !== this.generation) return { rows: [], total: 0 }
+      if (generation !== undefined && generation !== this.generation) return { rows: [], total: 0 }
       rows.push(...page.rows)
       total = page.total
       cursor = page.next_cursor ?? null

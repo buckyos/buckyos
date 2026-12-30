@@ -52,7 +52,7 @@ import { useTableBase } from '../baseDate'
 import { FieldManager, FloatingFields } from '../FieldManager'
 import { quickColumnOps, insertColumnId } from '../fieldOps'
 import { copyDeferredWithCommand } from '../canvas/transfer'
-import { COPY_LIMIT, tableClipboard } from '../import/copyTable'
+import { COPY_LIMIT, tableClipboard, tableCopiesOf, tableCopyNotice, type TableCopy } from '../import/copyTable'
 import { usePhone } from '../shell/shellContext'
 import { useAclRev } from '../permissions/aclData'
 import { TablePager, isFolded, type Folding, type PagerQuery } from '../tablePager'
@@ -303,7 +303,7 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
     query, setQuery, topCount: parentId && !rootCount.error ? rootCount.data : undefined,
     tableBase, parameterValues: bound.values, stopFields: mapped.view_order ? mapped : undefined,
     schedule, fixedDay, fixed, isFixed, cellId, payload, sourceId, source, prefKey, pref, writePref, sessionView, setSessionView, sessionKey,
-    rowOrder, pager, viewportRef, rows, rowLimit, limited, shown, decl, flat, asTree, folding, setFolded,
+    rowOrder, pager, paused, viewportRef, rows, rowLimit, limited, shown, decl, flat, asTree, folding, setFolded,
   }
 }
 
@@ -458,23 +458,38 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
 
   /** "Copy as table" (表格数据导入 TODO §4.1): the shown columns (or the given ones), every row of the view's filter and
    * order (≤ 20 000), or the selected rows. The clipboard item is written at once (the click's user activation) with its data still being read. */
-  const copyRows = (only: ReadonlySet<string> | null, fieldIds?: readonly string[]) => {
-    const shown = columns.map((column) => column.field).filter((field) => !fieldIds || fieldIds.includes(field.field_id))
+  const readCopy = ({ only, fieldIds, wholeBlock }: { only?: ReadonlySet<string> | null; fieldIds?: readonly string[]; wholeBlock?: boolean }): TableCopy | Promise<TableCopy> => {
+    const shown = fieldIds ? shownFields.filter((field) => fieldIds.includes(field.field_id)) : shownFields
     // whole rows of a tree view: the text is the indented list of their titles (树形表格 TODO H5); the typed table stays
-    const copied = (picked: QueryRow[]) => {
+    const copied = (picked: QueryRow[], total = picked.length) => {
       const typed = tableClipboard(shown, picked, base)
-      return asTree && !fieldIds && titleField ? { ...typed, text: rowsOutline(picked, (row) => recordTitle(titleField, row, '')) } : typed
+      const text = !wholeBlock && asTree && !fieldIds && titleField ? rowsOutline(picked, (row) => recordTitle(titleField, row, '')) : typed.text
+      return { html: typed.html, text, count: picked.length, total }
     }
-    const data = only
-      ? Promise.resolve(rows.rows.filter((row) => row && only.has(row.record_id))).then((picked) => ({ ...copied(picked), count: picked.length, total: picked.length }))
-      // the path to a match is not what was asked for
-      : pager.fetchAll(COPY_LIMIT).then(({ rows: all, total }) => { const picked = all.filter((row) => !row.tree?.context); return { ...copied(picked), count: picked.length, total } })
+    if (only) return copied(rows.rows.filter((row) => row && only.has(row.record_id)))
+    const view = (all: readonly QueryRow[], total: number) => copied(all.filter((row) => !row.tree?.context), total)
+    const current = pager.snapshot()
+    if (wholeBlock && current.done && !current.loading && !current.error && !(current.tree && rowLimit !== null)) {
+      return view(pager.loaded().slice(0, COPY_LIMIT), current.matched)
+    }
+    return pager.fetchAll(COPY_LIMIT).then(({ rows, total }) => view(rows, total))
+  }
+  useLayoutEffect(() => {
+    if (!block || block.depth !== 0 || data.paused || !shownFields.length || source.error) return
+    const copies = tableCopiesOf(store)
+    const read = () => readCopy({ wholeBlock: true })
+    copies.set(cellId, read)
+    return () => { if (copies.get(cellId) === read) copies.delete(cellId) }
+  })
+  const copyRows = (only: ReadonlySet<string> | null, fieldIds?: readonly string[]) => {
+    const data = Promise.resolve().then(() => readCopy({ only, fieldIds }))
     // the BuckyOS typed table (HTML) and its TSV, one clipboard item (剪贴板规范 §2.2, §3.1)
-    void copyDeferredWithCommand(['text/plain', 'text/html'], data.then((d) => ({ 'text/plain': d.text, 'text/html': d.html })))
-      .then((written) => (written.ok ? data : Promise.reject(new Error(t('aiworkspace.data.table.clipboardRefused')))))
-      .then(
-        (d) => store.notify('info', d.total > d.count ? t('aiworkspace.data.table.copiedPart', { count: d.count, total: d.total }) : t('aiworkspace.data.table.copied', { count: d.count })),
-        (error: unknown) => store.notify('error', t('aiworkspace.data.table.copyFailed', { reason: error instanceof Error ? error.message : String(error) })))
+    const written = copyDeferredWithCommand(['text/plain', 'text/html'], data.then((d) => ({ 'text/plain': d.text, 'text/html': d.html })))
+    void Promise.all([written, data]).then(([result, copied]) => {
+      if (result.cancelled) return
+      if (!result.ok) throw new Error(t('aiworkspace.data.table.clipboardRefused'))
+      store.notify('info', tableCopyNotice(copied))
+    }).catch((error: unknown) => store.notify('error', t('aiworkspace.data.table.copyFailed', { reason: describeError(error) })))
   }
   // the Block toolbar's "copy as table" reaches the editor as an intent (once per request: effects run twice on a development mount)
   const copyRef = useRef(copyRows)

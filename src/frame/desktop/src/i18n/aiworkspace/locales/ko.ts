@@ -1037,6 +1037,7 @@ const text: Record<string, string> = {
   'aiworkspace.canvas.clipboard.cutAction': '잘라내기',
   'aiworkspace.canvas.clipboard.paste': '붙여넣기',
   'aiworkspace.canvas.clipboard.writeRefused': '브라우저가 이 페이지의 클립보드 쓰기를 허용하지 않았습니다',
+  'aiworkspace.canvas.clipboard.tableLocalOnly': '이 표는 현재 창의 같은 작업 공간에만 붙여넣을 수 있습니다.',
   'aiworkspace.canvas.clipboard.textOnly': '클립보드에는 텍스트만 들어갔습니다. 이 브라우저는 개체를 함께 보관하지 않습니다. 개체를 복사하려면 Ctrl+C(⌘C)를 누르세요.',
   'aiworkspace.canvas.clipboard.cutSpent': '이 잘라낸 개체는 이미 이동되었거나 잘라내기가 취소되었습니다.',
   'aiworkspace.canvas.clipboard.cutMoving': '이 잘라낸 개체는 다른 붙여넣기로 이동하는 중입니다.',

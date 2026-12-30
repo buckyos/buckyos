@@ -1037,6 +1037,7 @@ const text: Record<string, string> = {
   'aiworkspace.canvas.clipboard.cutAction': '剪下',
   'aiworkspace.canvas.clipboard.paste': '貼上',
   'aiworkspace.canvas.clipboard.writeRefused': '瀏覽器不允許此頁面寫入剪貼簿',
+  'aiworkspace.canvas.clipboard.tableLocalOnly': '這張表格只能貼到目前視窗的同一個工作區。',
   'aiworkspace.canvas.clipboard.textOnly': '只有文字進入了剪貼簿：這個瀏覽器不會隨文字保留物件。請按 Ctrl+C（⌘C）複製物件。',
   'aiworkspace.canvas.clipboard.cutSpent': '這些剪下的物件已經移動過，或剪下已取消。',
   'aiworkspace.canvas.clipboard.cutMoving': '這些剪下的物件正由另一次貼上移動中。',
