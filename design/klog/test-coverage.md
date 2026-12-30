@@ -123,6 +123,10 @@
 
 本机真实 EIO 不计为跨 VM quorum、daemon Fatal 或设备掉电验证。归档/receive/generation 的逐位置真实 EIO、间歇错误、实际外部写者争抢预留空间、专用 VM 硬停及三个物理宿主仍待后续安排。三台 VM 继续留给操作者长跑，不能从本机进程中断推导跨物理域结论。
 
+## 大状态准入补充：文件描述符
+
+50 万档报告 `vm-324d8f13f6ec` 在造数阶段暴露 FD 资源盲区：BackupEngine 再打开 checkpoint 时，两台健康节点均因 `Too many open files` Fatal 退出。已有内存/磁盘准入不能证明 FD 足够。现以 800 SST、1024 FD 限制做本机确定性复现，限制 Raft/状态/只读库的 SST 文件缓存，验证两种策略各三轮恢复和全部句柄释放，并补采样和根因摘要。完整 VM 追赶/小时长跑仍待新版二进制和探针部署后执行；见 [诊断记录](../../notepads/klog-vm-fd-exhaustion-2026-12-30.md)。
+
 ## 对应实现
 
 - `src/kernel/klog_daemon/validation.toml`、`tools/run_validation.py`、`tools/run_vm_drills.py`

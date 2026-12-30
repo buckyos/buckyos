@@ -10,6 +10,8 @@ klog 尚未随正式系统分发。本次保留 Raft 网络/日志 envelope 4、
 
 Memory/Enumerate 是小状态测试后端；枚举先扫描原始大小，超过 16 MiB 拒绝，安装解码也有 16 MiB 限额。生产 daemon 继续使用 BackupEngine。原生恢复逐条校验日志/索引、meta 键、去重/过期索引、next_log_id 和内部 Raft 元数据，不再把整个状态放进一个 WriteBatch。单条恢复记录最多 16 MiB；底层 RocksDB 缓存、memtable 和原生恢复内存仍由引擎管理，不能将流缓冲大小解释为进程 RSS 上限。
 
+Raft 日志库、状态 generation（含候选恢复库）及 BackupEngine 的 checkpoint 只读库统一设置 `max_open_files=128`，使 SST 文件缓存不再随 SST 总数无限保留打开句柄。该选项不是整个进程的 FD 硬配额：WAL、MANIFEST、网络连接及被迭代器固定的文件另占句柄；并存数据库和查询仍需观察进程 `RLIMIT_NOFILE` 与实际 FD 数。减少常驻文件可能增加重开文件的 IO，完整大状态性能需在 VM 重跑。本机回归在 1024 个描述符上限下保留 800 个 SST，覆盖两种策略各三轮构建/安装、完整记录重开及句柄释放，不放宽快照一致性或安装原子性。
+
 ## 网络分块边界
 
 Raft InstallSnapshot 仍使用 envelope 4 的 bincode 二进制编码，默认原始分块保持 3 MiB。路由的 RequestBodyLimit、认证缓冲上限和 Axum Bytes 提取器显式使用同一 8 MiB HTTP body 限制。总快照由多个分块传输，与单份快照/共享临时预算分别约束。

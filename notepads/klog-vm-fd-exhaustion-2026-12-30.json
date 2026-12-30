@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "prior_batch_commit": "2979ed40a",
+  "source_report": "src/target/klog-validation/vm-324d8f13f6ec/result.json",
+  "old_report": "src/target/klog-validation/vm-3ae5d57256fd/result.json",
+  "diagnosis": "RocksDB unlimited SST file handles overlap during BackupEngine checkpoint open; EMFILE causes Raft Fatal, followed by resource monitor PID disappearance",
+  "node_evidence": [
+    {
+      "node": 1,
+      "first_emfile": "04:01:16 [ERROR] Build consistent state snapshot: Invalid format: IO error: While open a file for random read: /var/lib/klog-lab/runs/run-c8075a8806f8444db27bd5d823450b81/data/state_store.rocks/.snapshot-work/stage-01a2c51b-ffa7-743e-9bfe-c3262cff3cad/payload/000329.sst: Too many open files",
+      "final_daemon_failure": "04:01:16 [ERROR] klog daemon failed: Raft Fatal: when Write StateMachine: core::io::error::Error: Build consistent state snapshot: Invalid format: IO error: While open a file for random read: /var/lib/klog-lab/runs/run-c8075a8806f8444db27bd5d823450b81/data/state_store.rocks/.snapshot-work/stage-01a2c51b-ffa7-743e-9bfe-c3262cff3cad/payload/000329.sst: Too many open files; Raft stopped: when Write StateMachine: core::io::error::Error: Build consistent state snapshot: Invalid format: IO error: While open a file for random read: /var/lib/klog-lab/runs/run-c8075a8806f8444db27bd5d823450b81/data/state_store.rocks/.snapshot-work/stage-01a2c51b-ffa7-743e-9bfe-c3262cff3cad/payload/000329.sst: Too many open files",
+      "resource_status": "failed",
+      "phases": [
+        "baseline",
+        "offline_write"
+      ],
+      "rss_peak_bytes": 432234496,
+      "mem_available_min_bytes": 1205944320,
+      "disk_free_min_bytes": 22847774720
+    },
+    {
+      "node": 2,
+      "first_emfile": null,
+      "final_daemon_failure": null,
+      "resource_status": "complete",
+      "phases": [
+        "baseline",
+        "offline_write"
+      ],
+      "rss_peak_bytes": 48525312,
+      "mem_available_min_bytes": 1640656896,
+      "disk_free_min_bytes": 28754497536
+    },
+    {
+      "node": 3,
+      "first_emfile": "04:01:16 [ERROR] Build consistent state snapshot: Invalid format: IO error: While open a file for random read: /var/lib/klog-lab/runs/run-c8075a8806f8444db27bd5d823450b81/data/state_store.rocks/.snapshot-work/stage-01a2c51b-fed9-7735-8097-d42e9d1daabb/payload/000625.sst: Too many open files",
+      "final_daemon_failure": "04:01:16 [ERROR] klog daemon failed: Raft Fatal: when Write StateMachine: core::io::error::Error: Build consistent state snapshot: Invalid format: IO error: While open a file for random read: /var/lib/klog-lab/runs/run-c8075a8806f8444db27bd5d823450b81/data/state_store.rocks/.snapshot-work/stage-01a2c51b-fed9-7735-8097-d42e9d1daabb/payload/000625.sst: Too many open files; Raft stopped: when Write StateMachine: core::io::error::Error: Build consistent state snapshot: Invalid format: IO error: While open a file for random read: /var/lib/klog-lab/runs/run-c8075a8806f8444db27bd5d823450b81/data/state_store.rocks/.snapshot-work/stage-01a2c51b-fed9-7735-8097-d42e9d1daabb/payload/000625.sst: Too many open files",
+      "resource_status": "failed",
+      "phases": [
+        "baseline",
+        "offline_write"
+      ],
+      "rss_peak_bytes": 396808192,
+      "mem_available_min_bytes": 1210810368,
+      "disk_free_min_bytes": 23913623552
+    }
+  ],
+  "history": {
+    "events": {
+      "intent": 391383,
+      "acknowledged": 391379,
+      "meta-intent": 1000,
+      "meta-ack": 1000,
+      "unconfirmed": 11
+    },
+    "max_acknowledged_sequence": 391379,
+    "final_history_verified": false,
+    "soak_started": false
+  },
+  "source_versions": {
+    "vm-3ae5d57256fd": {
+      "commit": "753024a7af68bcb1fa131c72114c7cd83f8c6c9e",
+      "result_mtime_utc": "2026-12-29T19:50:14.417599+00:00"
+    },
+    "vm-324d8f13f6ec": {
+      "commit": "7782084310559faa14a549a4c17b68546e7049f6",
+      "result_mtime_utc": "2026-12-30T04:01:25.775871+00:00"
+    }
+  },
+  "vm3_read_only_observations": {
+    "service_result": "exit-code",
+    "exec_main_status": 1,
+    "exec_main_exit_utc": "2026-12-30 04:01:16",
+    "nofile_soft": 1024,
+    "nofile_hard": 524288,
+    "kernel_oom_entries_in_test_window": 0,
+    "active_generation_sst_files_after_failure": 493,
+    "persisted_max_open_files": -1,
+    "historical_fd_peak": "not sampled by previous probe"
+  },
+  "local_reproduction": {
+    "soft_nofile": 1024,
+    "hard_nofile": 1024,
+    "sst_files": 800,
+    "before_fix_seeded_fds": 829,
+    "before_fix": "EMFILE in checkpoint read-only open",
+    "after_fix_seeded_fds": 157,
+    "after_fix_completed_round_fds": [
+      292,
+      292,
+      292
+    ],
+    "after_all_stores_closed_fds": 10,
+    "strategies": [
+      "BackupEngine",
+      "Checkpoint"
+    ],
+    "rounds_per_strategy": 3,
+    "logs": [
+      "src/target/klog-fd-before.log",
+      "src/target/klog-fd-after.log"
+    ]
+  },
+  "validation_report": "src/target/klog-validation/fd-bounded-regression/result.json",
+  "scope": {
+    "vm_actions": "read-only diagnosis on VM 106; no deployment/restart/prepare/load",
+    "full_500k_and_hour_soak": "not rerun",
+    "new_fix_committed": false
+  },
+  "validation": {
+    "status": "passed",
+    "counts": {
+      "passed": 183,
+      "failed": 0,
+      "not_run": 0
+    },
+    "scenarios": {
+      "unit-library": 141,
+      "unit-daemon": 31,
+      "cluster-restart-recovery": 1,
+      "cluster-snapshot-io": 2,
+      "unit-vm-large-state": 8
+    },
+    "python_tests_passed": 86,
+    "fmt": "passed",
+    "clippy": "passed with existing warnings",
+    "source_hashes_match": true
+  }
+}

@@ -35,6 +35,10 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 
 另通过认证 capacity 入口记录当前预留及进程最高预留，同时记录 state.status 和请求延迟。busy/timed_out 表示状态库采样暂不可用，仍校验返回的独立空间预算；error 或 HTTP 失败直接使测试失败。客户端五秒超时保持不变。预留峰值必须大于零且不超过配置；已发布快照仍计费，所以结束时不要求总预留为零。恢复后要求暂存项及非活动 generation 的实际逻辑字节收敛为零。物理目录计量与预留额度分别报告，不能互相代替。
 
+资源采样还记录目标 daemon 的 `open_fds`、`nofile_soft` 和 `nofile_hard`（`-1` 表示 unlimited），并纳入阶段峰值。读取前后都核对 PID start ticks，拒绝 PID 重用。FD 数是采样观测，不是连续峰值保证；不通过提高服务限制来隐藏增长。
+
+采样异常保留原始错误，同时读取本轮 daemon 日志末尾至多 64 KiB，保存至多六条各 2000 字符的错误，以及 systemd 退出状态和有效 NOFILE 限制。报告摘要优先显示 daemon Fatal 原因；只有 `/proc/<pid>/stat` 消失只能证明进程消失，不能直接推断 OOM。诊断读取失败另记，不覆盖原始错误，也不使失败转为成功。
+
 ## 工作负载和判定
 
 1. 初始写 128 条日志、1000 个 meta 键，在所有副本完成逐页核对。日志消息恰为 1024 字节，由固定种子生成非重复可打印内容；JSON 传输和字段开销不包含在 1 KiB 内。meta 初始值也是 1 KiB。

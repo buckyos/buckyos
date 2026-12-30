@@ -49,6 +49,7 @@ impl RocksDbLogStorage {
         opts.create_if_missing(true);
         opts.create_missing_column_families(true);
         opts.set_atomic_flush(true);
+        opts.set_max_open_files(crate::util::ROCKSDB_MAX_OPEN_FILES);
 
         let mut logs_cf_opts = Options::default();
         logs_cf_opts.set_write_buffer_size(64 * 1024 * 1024);

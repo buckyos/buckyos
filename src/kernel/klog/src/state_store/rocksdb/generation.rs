@@ -1,6 +1,9 @@
 use super::*;
 use tokio::sync::RwLock;
 
+#[cfg(all(test, target_os = "linux"))]
+mod fd_limits;
+
 const LAYOUT_HEADER: &str = "KLOG_STATE_LAYOUT_1\n";
 
 #[derive(Debug, Clone)]

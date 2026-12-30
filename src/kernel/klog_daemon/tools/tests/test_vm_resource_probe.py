@@ -1,5 +1,6 @@
 import json
 import os
+import resource
 from pathlib import Path
 import sys
 import tempfile
@@ -74,6 +75,38 @@ class ResourceProbeTests(unittest.TestCase):
             (root/'link').symlink_to(active)
             with self.assertRaisesRegex(ValueError,'symlinks'):probe.directory_bytes(root)
 
+    def test_process_records_descriptor_count_and_effective_limits(self):
+        ticks = (Path('/proc') / str(os.getpid()) / 'stat').read_text().split()[21]
+        report = probe.process(os.getpid(), ticks)
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.assertGreaterEqual(report['open_fds'], 3)
+        self.assertEqual(report['nofile_soft'], soft)
+        self.assertEqual(report['nofile_hard'], hard)
+
+    def test_failure_context_preserves_fatal_and_bounds_log_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fatal = '04:01:16 [ERROR] klog daemon failed: Raft Fatal: SST: Too many open files'
+            (root / 'daemon.log').write_text('unrelated' * 100000 + '\n' + fatal + '\n')
+            with patch.object(probe.subprocess, 'check_output', return_value='Result=exit-code\nExecMainStatus=1\nLimitNOFILESoft=1024\nUnrequested=value\n'):
+                detail = probe.failure_context(root)
+            self.assertEqual(detail['daemon_failure'], fatal)
+            self.assertEqual(detail['daemon_errors'], [fatal])
+            self.assertEqual(detail['service']['LimitNOFILESoft'], '1024')
+            self.assertNotIn('Unrequested', detail['service'])
+            self.assertLess(len(json.dumps(detail)), 4096)
+
+    def test_diagnostic_failure_cannot_hide_original_probe_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(probe.subprocess, 'check_output', side_effect=OSError('service unavailable')):
+                report = probe.monitor(SimpleNamespace(run=root, node=3))
+            self.assertEqual(report['status'], 'failed')
+            self.assertEqual(report['error'], 'service unavailable')
+            self.assertIn('daemon_log_error', report)
+            self.assertIn('service_query_error', report)
+            self.assertEqual(json.loads((root / 'resources.json').read_text()), report)
+
     def test_pid_reuse_is_rejected(self):
         with self.assertRaisesRegex(ValueError,'reused'):
             probe.process(os.getpid(),'not-this-process')
@@ -104,10 +137,11 @@ class ResourceProbeTests(unittest.TestCase):
                 if path == root / 'resource-phase': return next(phases)
                 return real_read(path, *args, **kwargs)
             def advance(_seconds): clock[0] += 0.1
-            with patch.object(Path, 'read_text', read), patch.object(probe.subprocess, 'check_output', return_value=str(os.getpid())), patch.object(probe, 'sample', return_value={'VmRSS': 1}), patch.object(probe.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(probe.time, 'sleep', side_effect=advance):
+            with patch.object(Path, 'read_text', read), patch.object(probe.subprocess, 'check_output', return_value=str(os.getpid())), patch.object(probe, 'sample', return_value={'VmRSS': 1, 'nofile_soft': -1}), patch.object(probe.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(probe.time, 'sleep', side_effect=advance):
                 result = probe.monitor(args)
             self.assertEqual(result['status'], 'complete')
             self.assertEqual(result['samples'], 4)
+            self.assertEqual(result['phases']['verification']['nofile_soft_peak'], -1)
             self.assertEqual(result['phases']['verification']['samples'], 2)
             self.assertAlmostEqual(result['phases']['verification']['max_gap_ms'], 100)
             self.assertAlmostEqual(result['phases']['soak']['max_gap_ms'], 100)

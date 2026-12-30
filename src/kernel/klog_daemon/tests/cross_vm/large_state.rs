@@ -887,7 +887,7 @@ impl Lab {
             if let Some(exit) = child.lock().await.try_wait().map_err(error)? {
                 return Err(format!(
                     "resource monitor {node} exited before test completion: {exit}; {}",
-                    self.resource_report(node).await?
+                    resource_failure_summary(&self.resource_report(node).await?)
                 ));
             }
         }
@@ -1605,8 +1605,33 @@ async fn sustained_load_and_full_history() -> Result<(), String> {
     run_case(false, None, Some(Scale::Soak), None).await
 }
 
+fn resource_failure_summary(report: &Value) -> String {
+    let error = report["error"]
+        .as_str()
+        .unwrap_or("incomplete resource evidence");
+    match report["daemon_failure"].as_str() {
+        Some(failure) => format!("{error}; daemon: {failure}"),
+        None => format!(
+            "{error}; service: {}",
+            report.get("service").unwrap_or(&Value::Null)
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resource_failure_reports_daemon_cause_before_large_measurements() {
+        let report = serde_json::json!({"error":"missing /proc/123/stat", "daemon_failure":"Raft Fatal: Too many open files", "phases":{"offline_write":"x".repeat(5000)}});
+        let summary = super::resource_failure_summary(&report);
+        assert!(summary.contains("missing /proc/123/stat"));
+        assert!(summary.contains("Too many open files"));
+        assert!(summary.len() < 200);
+        let fallback = serde_json::json!({"error":"PID reused", "service":{"Result":"oom-kill"}});
+        assert!(super::resource_failure_summary(&fallback).contains("oom-kill"));
+        assert!(super::resource_failure_summary(&serde_json::json!({})).contains("incomplete"));
+    }
+
     #[test]
     fn recovery_identity_allows_only_initialization_to_become_durable() {
         let before = serde_json::json!({"initialized":false,"node_id":2,"cluster_id":"zone","device_did":"did:dev:test","stores_ready":true});

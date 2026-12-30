@@ -311,6 +311,7 @@ fn open_rocksdb_with_cfs(path: &Path, create_if_missing: bool) -> Result<DB, Str
     opts.create_if_missing(create_if_missing);
     opts.create_missing_column_families(create_if_missing);
     opts.set_atomic_flush(true);
+    opts.set_max_open_files(crate::util::ROCKSDB_MAX_OPEN_FILES);
 
     let mut logs_cf_opts = Options::default();
     logs_cf_opts.set_write_buffer_size(64 * 1024 * 1024);
@@ -1125,8 +1126,10 @@ impl RocksDbGeneration {
             let mut scratch = self.snapshot_scratch(native_budget)?;
             let source = scratch.payload();
             fs::create_dir(&source).map_err(klog_err_io)?;
+            let mut opts = Options::default();
+            opts.set_max_open_files(crate::util::ROCKSDB_MAX_OPEN_FILES);
             let db = DB::open_cf_for_read_only(
-                &Options::default(),
+                &opts,
                 frozen.payload(),
                 [CF_LOGS, CF_META, CF_INDEX_LEVEL, CF_INDEX_SOURCE],
                 false,

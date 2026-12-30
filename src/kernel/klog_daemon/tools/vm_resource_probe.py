@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -90,6 +91,12 @@ def process(pid, start_ticks):
     fields = {line.split(':')[0]: int(line.split()[1]) * 1024 for line in (root / 'status').read_text().splitlines() if line.startswith(('VmRSS:', 'VmHWM:'))}
     if set(fields) != {'VmRSS', 'VmHWM'}:
         raise ValueError('daemon memory sample missing')
+    limits = next(line.split()[3:5] for line in (root / 'limits').read_text().splitlines() if line.startswith('Max open files'))
+    fields.update(open_fds=sum(1 for _ in (root / 'fd').iterdir()),
+                  nofile_soft=-1 if limits[0] == 'unlimited' else int(limits[0]),
+                  nofile_hard=-1 if limits[1] == 'unlimited' else int(limits[1]))
+    if (root / 'stat').read_text().split()[21] != start_ticks:
+        raise ValueError('daemon PID was reused during sampling')
     return fields
 
 
@@ -104,6 +111,32 @@ def sample(run, pid, ticks):
     values['temporary_logical_bytes'] = sum(values[key] for key in ['inactive_generation_bytes', 'snapshot_work_bytes', 'snapshot_staging_bytes'])
     check_limits(values)
     return values
+
+
+def failure_context(run):
+    context = {}
+    try:
+        with (run / 'daemon.log').open('rb') as log:
+            log.seek(0, os.SEEK_END)
+            log.seek(max(0, log.tell() - 65536))
+            lines = re.sub(r'\x1b\[[0-9;]*m', '', log.read(65536).decode(errors='replace')).splitlines()
+        errors = [line for line in lines if '[ERROR]' in line or 'ERROR' in line]
+        context['daemon_errors'] = [line[:2000] for line in errors[-6:]]
+        failures = [line for line in errors if 'klog daemon failed:' in line or 'Stopping klog:' in line]
+        if failures:
+            context['daemon_failure'] = failures[-1][:2000]
+    except OSError as error:
+        context['daemon_log_error'] = str(error)
+    try:
+        fields = ['ActiveState', 'Result', 'MainPID', 'ExecMainPID', 'ExecMainCode', 'ExecMainStatus', 'ExecMainExitTimestamp', 'LimitNOFILE', 'LimitNOFILESoft']
+        args = ['systemctl', 'show', 'klog-lab.service']
+        for field in fields:
+            args.extend(['-p', field])
+        output = subprocess.check_output(args, text=True, timeout=5)
+        context['service'] = dict(line.split('=', 1) for line in output.splitlines() if '=' in line and line.split('=', 1)[0] in fields)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        context['service_query_error'] = str(error)
+    return context
 
 
 def monitor(args):
@@ -147,13 +180,13 @@ def monitor(args):
                     if key in ['MemAvailable', 'disk_free_bytes', 'SwapFree']:
                         peaks[key + '_min'] = min(peaks.get(key + '_min', value), value)
                     else:
-                        peaks[key + '_peak'] = max(peaks.get(key + '_peak', 0), value)
+                        peaks[key + '_peak'] = max(peaks.get(key + '_peak', value), value)
                 save(destination, report)
                 time.sleep(max(0, INTERVAL - (time.monotonic() - iteration)))
             else:
                 raise TimeoutError('resource monitor exceeded its bounded window')
     except Exception as error:
-        report.update(status='failed', error=str(error))
+        report.update(status='failed', error=str(error), **failure_context(args.run))
     finally:
         report['elapsed_seconds'] = time.monotonic() - started
         save(destination, report)
