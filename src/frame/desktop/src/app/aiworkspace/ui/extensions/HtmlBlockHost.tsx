@@ -20,6 +20,7 @@ import { useBlockContext } from '../blocks/useBlockContext'
 import { useParamConfig } from '../controls/schedule/params'
 import { blockRegistry, type BlockDefinition, type RenderContext } from '../blocks/registry'
 import { cellOp } from '../blocks/ops'
+import { publishOutputs } from '../uimacro/instances'
 import { makeBridge, type HtmlPanel } from './bridge'
 import { PreviewPane } from '../directory/parts'
 import { sessionAssetReader } from '../media/previewGrant'
@@ -174,6 +175,9 @@ function HtmlView(context: RenderContext) {
 }
 
 /** Mounted after activation (or by itself in view mode, `live`: nothing to stop or go back to): the real runtime. */
+/** How long a running control has to say what a button's macro reads from it. */
+const OUTPUT_TIMEOUT_MS = 5000
+
 function HtmlActive(context: RenderContext & { live?: boolean; action?: Json; detailFor?: string }) {
   const { phone, identity } = useShell()
   const root = useWorkspaceRoot()
@@ -246,16 +250,20 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json; de
     // declared actions forwarded to the running HTML (H2): the request `action:<id>`
     let offForward: () => void = () => undefined
     let offRecord: () => void = () => undefined
+    let offOutputs: () => void = () => undefined
     runtime.mount(host, insets, phone).then(() => {
       if (cancelled) return
       runtime.pushClock(clock.now() - Date.now())
       if (context.detailFor) return
+      if (interactive && !context.action && source?.outputs) {
+        offOutputs = publishOutputs(store, cellId, (name) => runtime.request('output', { name }, OUTPUT_TIMEOUT_MS, AbortSignal.timeout(OUTPUT_TIMEOUT_MS + 1000)))
+      }
       if (isolated && !context.action && context.source?.type_id === 'buckyos.table-source') {
         offRecord = onRecordFocus(store, cellId, focus => { void runtime.request('record', { ...focus }).catch(() => undefined) })
       }
       offForward = onForwardedAction(cellId, (id) => { void runtime.request(`action:${id}`, null).catch((error: unknown) => store.notify('error', error instanceof Error ? error.message : String(error))) })
     }).catch((error: unknown) => { if (!cancelled && runtime.alive) setFailure(error instanceof Error ? error.message : String(error)) })
-    return () => { cancelled = true; offClock(); offForward(); offRecord(); runtime.dispose(); showPanel(undefined); if (runtimeRef.current === runtime) runtimeRef.current = null }
+    return () => { cancelled = true; offClock(); offForward(); offRecord(); offOutputs(); runtime.dispose(); showPanel(undefined); if (runtimeRef.current === runtime) runtimeRef.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store, htmlKey, cellId, mode, interactive, attempt, phone, reading, bindingKey, fullscreen, canvas, context.detailFor, agentTasks])
   useEffect(() => { runtimeRef.current?.pushInsets(insets) }, [insets])

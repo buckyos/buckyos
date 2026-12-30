@@ -1,0 +1,6 @@
+body { margin: 0; padding: 12px; font: 14px/1.6 system-ui, sans-serif; }
+p { margin: 0 0 12px; }
+#errors:empty { display: none; }
+#errors { color: #b42318; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
+button { min-height: 44px; padding: 0 16px; font: inherit; }

@@ -222,6 +222,9 @@ pub fn check_on_shape(v: &Value) -> WsResult<()> {
             if !h.get("kind").and_then(Value::as_str).is_some_and(|k| HANDLER_KINDS.contains(&k)) || !h.is_object() {
                 return Err(bad(format!("on.{name}: a handler is an object whose kind is {}", HANDLER_KINDS.join(", "))));
             }
+            if let Some(ui) = h.get("ui").filter(|_| h["kind"] == "wish") {
+                crate::uimacro::check_ui_binding(ui)?;
+            }
         }
     }
     Ok(())
@@ -348,13 +351,19 @@ fn normalize_bindings(p: &Planner, payload: &mut JsonMap, check: bool, at: &str)
     Ok(())
 }
 
+/// Whose data a Block shows, for a copy of its canvas (`tree.clone`): `own` is copied, `fresh` is copied without its
+/// content, `shared` stays the same data. Without it, data in the canvas's content folder is its own.
+fn check_data_ownership(payload: &JsonMap) -> WsResult<()> {
+    match payload.get("data_ownership") {
+        None => Ok(()),
+        Some(d) if matches!(d.as_str(), Some("own" | "shared" | "fresh")) => Ok(()),
+        Some(_) => Err(bad("data_ownership must be own, shared or fresh")),
+    }
+}
+
 /// Validator class: schema (view configuration); reference for `source_ref` / `bindings` / `def_ref`; primitive for `config.snapshot` (an AssetRef).
 fn validate_cell(p: &mut Planner, e: &mut EntityRow, changed: Option<&[String]>) -> WsResult<()> {
-    if let Some(d) = e.payload.get("data_ownership") {
-        if !matches!(d.as_str(), Some("own" | "shared")) {
-            return Err(bad("cell.data_ownership must be own or shared"));
-        }
-    }
+    check_data_ownership(&e.payload)?;
     check_keys(&e.payload, CELL_KEYS, "cell")?;
     // a package may legitimately carry dangling view configuration; it is preserved, not re-judged
     let importing = p.env.import;
@@ -951,7 +960,7 @@ fn validate_connector(p: &Planner, e: &EntityRow, changed: Option<&[String]>) ->
 
 // ---- Container ----
 
-const CONTAINER_KEYS: &[&str] = &["kind", "layout", "title", "content_folder_id", "system", "surface_id", "icon", "locked", "config", "def_ref", "bindings", "slot", "on"];
+const CONTAINER_KEYS: &[&str] = &["kind", "layout", "title", "content_folder_id", "system", "surface_id", "icon", "locked", "config", "def_ref", "bindings", "slot", "on", "data_ownership"];
 
 /// Validator class: primitive (tree node kinds, layout, system nodes); reference for `content_folder_id`, and for a
 /// composite's `def_ref` / `bindings` and a slotted container's `slot`.
@@ -1068,6 +1077,10 @@ fn container_primitive(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow
     } else if let Some(k) = ["def_ref", "bindings", "on"].into_iter().find(|k| e.payload.contains_key(*k)) {
         return Err(bad(format!("{k} is only valid on a composite or a data control")));
     }
+    if e.payload.contains_key("data_ownership") && !e.payload.contains_key("bindings") {
+        return Err(bad("data_ownership is only valid on a Block that shows data"));
+    }
+    check_data_ownership(&e.payload)?;
     let block = kind == "group" || control;
     if e.payload.contains_key("slot") && !block {
         return Err(bad("slot is only valid on a Block, a group or a control"));
@@ -2348,8 +2361,8 @@ fn validate_wish(p: &mut Planner, e: &mut EntityRow, changed: Option<&[String]>)
         crate::wish::check_refinements(r)?;
     }
     if let Some(prog) = e.payload.get("program").cloned() {
-        let source = crate::wish::check_program(&prog)?.to_string();
-        if is_changed("program") || importing {
+        let source = crate::wish::check_program(&prog)?.map(str::to_string);
+        if let Some(source) = source.filter(|_| is_changed("program") || importing) {
             match p.ov.asset(&source)? {
                 Some(info) => {
                     p.ov.assets.insert(source, info);
@@ -2634,7 +2647,7 @@ fn is_sha256_digest(s: &str) -> bool {
 pub const BLOCK_DEF_KEYS: &[&str] = &[
     "def_id", "version", "kind", "title", "accepts", "allow_no_source", "default_size", "declarative", "html", "config_schema", "actions", "inspector", "description",
     "ident", "manifest_version", "source_dir", "bindings", "catalog", "agent", "provenance", "deps", "composition", "events",
-    "on_bind", "on_init_control", "trusted",
+    "on_bind", "on_init_control", "trusted", "outputs",
 ];
 
 /// A slot name of a composite (`composition.slots`): `[a-z][a-z0-9_]{0,31}`.
@@ -2720,6 +2733,9 @@ fn block_def_primitive(p: &Planner, e: &mut EntityRow, changed: Option<&[String]
             return Err(WsError::invalid_op("events are written by ext.build (component.json / composition.json events)"));
         }
         check_events_shape(ev)?;
+    }
+    if let Some(outputs) = e.payload.get("outputs") {
+        crate::uimacro::check_outputs(outputs)?;
     }
     let Some(deps) = e.payload.get("deps") else { return Ok(()) };
     if is_changed("deps") && !(p.env.origin == "build" || p.env.import || p.env.internal || p.env.replay) {

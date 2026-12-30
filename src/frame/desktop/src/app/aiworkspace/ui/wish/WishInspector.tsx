@@ -10,6 +10,7 @@ import { useOutlineVersion, useReadOnlyReason, useStore, useWorkspaceUi } from '
 import type { WorkspaceStore } from '../../state/store'
 import { useAiwsText } from '../../useAiwsText'
 import type { RenderContext } from '../blocks/registry'
+import { AgentOnlySettings } from './AgentOnly'
 import { useInvalidation } from './confirm'
 import { setWishKey, useWish } from './useWish'
 import { EXECUTION_LABEL } from './WishService'
@@ -110,6 +111,7 @@ function WishSettings({ wishId, mode }: { wishId: string; mode: RenderContext['m
           </select>
         )}
       </div>
+      <AgentOnlySettings wishId={wishId} w={w} canEdit={canEdit} />
       <div className="aiws-wp-group">
         <div className="aiws-props-label">{t('aiworkspace.wishcard.props.refinements')}</div>
         {refinements.map((r, index) => (

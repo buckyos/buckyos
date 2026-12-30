@@ -20,7 +20,7 @@ import { consumeIntent, useIntent } from '../blocks/editorToolbar'
 import { openDataSourceRequest } from '../sources/sourceRequest'
 import { runMacro } from '../framework/macros'
 import { useInvalidation } from './confirm'
-import { holdsMacro, macroUsesAi } from './macro'
+import { agentOnly, holdsMacro, macroUsesAi } from './macro'
 import { DelegatedMacroSection } from './DelegatedMacroSection'
 import { useDelegatedMacro } from './useDelegatedMacro'
 import { CommandRunProgress } from './CommandRunProgress'
@@ -34,6 +34,8 @@ import './wish.css'
 
 export type WishTab = 'prompt' | 'analysis' | 'macro' | 'results'
 const TABS: readonly WishTab[] = ['prompt', 'analysis', 'macro', 'results']
+/** Without a macro there is the request and what came of it. */
+const AGENT_TABS: readonly WishTab[] = ['prompt', 'results']
 const TAB_STAGE: Record<Exclude<WishTab, 'prompt'>, WishStage> = { analysis: 'analyze', macro: 'code', results: 'run' }
 const STAGE_TAB: Record<WishStage, WishTab> = { analyze: 'analysis', code: 'macro', run: 'results' }
 const TAB_LABEL: Record<WishTab, string> = {
@@ -124,6 +126,7 @@ function staleReason(freshness: FreshnessInfo | undefined, text: AiwsText): stri
 }
 
 interface Facts {
+  agentOnly: boolean
   canUpdate: boolean
   canRun: boolean
   delegated: boolean
@@ -143,7 +146,7 @@ function factsOf(w: WishState, mode: 'edit' | 'view', readOnly: boolean, windowR
   const writeReason = windowReason ?? (readOnly || mode !== 'edit' ? text.t('aiworkspace.wishcard.reason.readOnly') : !canUpdate ? text.t('aiworkspace.blocks.noPermission') : null)
   const payload = w.payload
   return {
-    canUpdate, delegated, canRun: delegated ? Boolean(w.entity?.capabilities.includes('run') && w.entity.capabilities.includes('read')) : canUpdate, writeReason,
+    canUpdate, delegated, agentOnly: agentOnly(payload?.program), canRun: delegated ? Boolean(w.entity?.capabilities.includes('run') && w.entity.capabilities.includes('read')) : canUpdate, writeReason,
     results: payload?.history?.results_count ?? 0,
     hasAnalysis: Boolean(payload?.analysis),
     hasMacro: Boolean(payload?.program),
@@ -160,8 +163,8 @@ function enabledTabs(w: WishState, f: Facts): Record<WishTab, boolean> {
   const history = w.payload?.history
   return {
     prompt: true,
-    analysis: f.hasAnalysis || stageRecords(history, 'analyze').length > 0 || w.runningStage === 'analyze',
-    macro: f.hasMacro || stageRecords(history, 'code').length > 0 || w.runningStage === 'code',
+    analysis: !f.agentOnly && (f.hasAnalysis || stageRecords(history, 'analyze').length > 0 || w.runningStage === 'analyze'),
+    macro: !f.agentOnly && (f.hasMacro || stageRecords(history, 'code').length > 0 || w.runningStage === 'code'),
     results: f.results > 0 || stageRecords(history, 'run').length > 0 || w.runningStage === 'run' || ranDelegated(w),
   }
 }
@@ -189,7 +192,7 @@ function stepStates(w: WishState, f: Facts, stale: Record<WishTab, boolean>): Re
   const current: Record<WishStage, boolean> = { analyze: f.hasAnalysis && !f.needsAnalysis, code: f.hasMacro && !stale.macro, run: f.results > 0 && !stale.results }
   const out = {} as Record<WishStage, StepState>
   let reached = false
-  for (const tab of TABS.slice(1)) {
+  for (const tab of (f.agentOnly ? AGENT_TABS : TABS).slice(1)) {
     const stage = TAB_STAGE[tab as Exclude<WishTab, 'prompt'>]
     if (!reached && current[stage] && w.runningStage !== stage) out[stage] = 'done'
     else { out[stage] = reached ? 'later' : 'next'; reached = true }
@@ -260,7 +263,7 @@ function nextStep(tab: WishTab, w: WishState, f: Facts, store: WorkspaceStore, w
     return { kind: 'resume', label: t('aiworkspace.wishcard.next.resume'), primary: true, reason: blocked ?? (run.stage !== 'run' || macroUsesAi(w.payload?.program) ? noModel : null), go: () => { void store.wish.resume(run).catch(() => undefined) } }
   }
   const next = w.main?.next_action
-  if (tab === 'prompt') {
+  if (tab === 'prompt' && !f.agentOnly) {
     const again = f.hasAnalysis && !f.needsAnalysis
     return { kind: 'analyze', label: t(again ? 'aiworkspace.wishcard.next.reanalyze' : 'aiworkspace.wishcard.next.analyze'), primary: next === 'analyze', reason: blocked ?? noModel,
       go: () => { void store.wish.analyze(wishId, cellId).catch(() => undefined) } }
@@ -275,9 +278,9 @@ function nextStep(tab: WishTab, w: WishState, f: Facts, store: WorkspaceStore, w
   }
   if (publish === 'setup') return { kind: 'setup', label: t('aiworkspace.devicerun.setup.start'), primary: true, reason: f.writeReason, go: () => openGrants(store, true) }
   if (publish) return { kind: 'publish', label: t('aiworkspace.devicerun.publishOpen'), primary: next === 'run', reason: blocked, go: () => openPublish(store, wishId) }
-  const reason = blocked ?? (f.delegated ? f.canRun ? null : t('aiworkspace.blocks.noPermission') : f.needsAnalysis ? t('aiworkspace.wishcard.reason.analysisStale')
+  const reason = blocked ?? (w.freshness?.interactive ? t('aiworkspace.uimacro.fromButton') : f.delegated ? f.canRun ? null : t('aiworkspace.blocks.noPermission') : f.needsAnalysis ? t('aiworkspace.wishcard.reason.analysisStale')
     : !f.hasMacro ? t('aiworkspace.wishcard.reason.codeFirst')
-      : f.needsCoding ? t('aiworkspace.wishcard.reason.recodeFirst', { reason: needsCodingReasonText(f.needsCoding[0]) })
+      : f.needsCoding ? t(f.agentOnly ? 'aiworkspace.wish.agentOnly.recheck' : 'aiworkspace.wishcard.reason.recodeFirst', { reason: needsCodingReasonText(f.needsCoding[0]) })
         : macroUsesAi(w.payload?.program) ? noModel : null)
   return { kind: 'run', label: t('aiworkspace.wishcard.next.run'), primary: next === 'run', reason, go: () => { void store.wish.runMacro(wishId, { cellId }).catch(() => undefined) } }
 }
@@ -287,12 +290,13 @@ function runReason(w: WishState, f: Facts, readOnly: boolean, windowReason: stri
   const { t } = text
   if (windowReason) return windowReason
   if (readOnly) return t('aiworkspace.wishcard.reason.readOnly')
+  if (w.freshness?.interactive) return t('aiworkspace.uimacro.fromButton')
   if (!f.canRun) return t(w.entity?.capabilities.includes('run') ? 'aiworkspace.wish.runOnlyUnavailable' : 'aiworkspace.blocks.noPermission')
   if (!f.executorOk) return t('aiworkspace.wishcard.status.noExecutor')
   if (w.runningStage && w.runningStage !== 'run') return t('aiworkspace.wishcard.reason.busy')
   if (f.delegated) return null
   if (f.needsAnalysis) return t('aiworkspace.wishcard.reason.analysisStale')
-  if (f.needsCoding) return t('aiworkspace.wishcard.reason.recodeFirst', { reason: needsCodingReasonText(f.needsCoding[0]) })
+  if (f.needsCoding) return t(f.agentOnly ? 'aiworkspace.wish.agentOnly.recheck' : 'aiworkspace.wishcard.reason.recodeFirst', { reason: needsCodingReasonText(f.needsCoding[0]) })
   return null
 }
 
@@ -476,7 +480,7 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
       <div className="aiws-wc-body" data-testid="aiws-wish-body" role="tabpanel" aria-label={t(TAB_LABEL[tab])}>{body}</div>
       <div className="aiws-wc-foot">
         <div className="aiws-wc-tabs" role="tablist" aria-label={t('aiworkspace.wishcard.tabs')}>
-          {TABS.map((item) => {
+          {(f.agentOnly ? AGENT_TABS : TABS).map((item) => {
             const stage = item === 'prompt' ? null : TAB_STAGE[item]
             return (
               <Fragment key={item}>

@@ -41,6 +41,8 @@ pub enum StageKind {
     Code,
     /// Running the stored macro: no model, only what its manifest declares.
     Run,
+    /// Running a wish without a macro: the model reads the bound inputs, and nothing else, and hands in the rows.
+    Agent,
 }
 
 impl StageKind {
@@ -48,7 +50,7 @@ impl StageKind {
         match self {
             StageKind::Analyze => "analyze",
             StageKind::Code => "code",
-            StageKind::Run => "run",
+            StageKind::Run | StageKind::Agent => "run",
         }
     }
 }
@@ -1388,6 +1390,17 @@ impl Stage {
         }
         if self.inputs.iter().any(|i| i.entity_id == e.entity_id) {
             return Ok(None);
+        }
+        if self.kind == StageKind::Agent {
+            let ctx = self.ctx();
+            let mut at = ctx.edge(&e.entity_id)?;
+            while let Some(edge) = at {
+                if self.inputs.iter().any(|i| i.entity_id == edge.parent_id) {
+                    return Ok(None);
+                }
+                at = ctx.edge(&edge.parent_id)?;
+            }
+            return Err(WsError::invalid_op(format!("{} \"{}\" is not an input of this wish: work from the inputs it names, and say in the summary what is missing", self.handle_of(&e.entity_id), title_of(e))));
         }
         let name = self.append_input(&e.entity_id, None)?;
         Ok(Some(format!("({} is not among the declared inputs: it was recorded in the read set as the input `{name}` appended during execution; use aiws.input('{name}') in the program)\n", self.handle_of(&e.entity_id))))

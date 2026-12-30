@@ -135,4 +135,8 @@
 .aiws-wp-inputs li::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--aiws-in); }
 .aiws-wp-row { display: flex; align-items: center; gap: 4px; }
 .aiws-wp-row > input { flex: 1 1 auto; min-width: 0; }
+.aiws-wp-check { display: flex; align-items: center; gap: 6px; }
+.aiws-wp-agent-table { border: 0; margin: 4px 0 0; padding: 0 0 0 22px; display: flex; flex-direction: column; gap: 6px; }
+.aiws-wp-agent-fields { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.aiws-wp-agent-fields > .aiws-muted { flex: 1 0 100%; }
 .aiws-wp textarea { width: 100%; box-sizing: border-box; }

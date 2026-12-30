@@ -1,4 +1,4 @@
-use super::{invalid, merge_theme, remap, remap_note_art, root_theme, theme_assets, TemplateFiles};
+use super::{invalid, merge_theme, remap_note_art, root_theme, theme_assets, TemplateFiles};
 use crate::workspace::{random_id, Caller, CommitOpts, Workspace};
 use aiworkspace_core::access::Cap;
 use aiworkspace_core::canonical::{chunk_id, obj_id_to_filename, verify_named_object};
@@ -6,7 +6,7 @@ use aiworkspace_core::materialize::{load_ops, ObjectSource};
 use aiworkspace_core::model::{ReadCtx, DATA_ID, PROTOCOL_VERSION, ROOT_ID, SCOPE_SHARED, TYPE_ASSET, TYPE_CONTAINER};
 use aiworkspace_core::naming::{self, Base};
 use aiworkspace_core::order_key::order_key_between;
-use aiworkspace_core::plan::clone_id;
+use aiworkspace_core::plan::{clone_id, remap_ids};
 use aiworkspace_core::{Code, WsError, WsResult};
 use base64::Engine;
 use serde_json::{json, Map, Value};
@@ -127,7 +127,7 @@ impl Workspace {
             ids.insert(old.clone(), id);
         }
         remap_note_art(&mut theme, &ids);
-        remap(&mut theme, &ids);
+        remap_ids(&mut theme, &ids);
         merge_theme(theme.as_object_mut().unwrap(), local);
         if let Some(variant) = variant {
             if variant != "plain" && theme["art"].get(variant).is_none() && theme["palettes"].get(variant).is_none() {

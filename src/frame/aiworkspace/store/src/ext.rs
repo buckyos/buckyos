@@ -186,7 +186,7 @@ pub fn content_digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) 
 
 const COMPONENT_KEYS: &[&str] = &[
     "manifest_version", "ident", "kind", "title", "description", "host_api", "accepts", "allow_no_source", "default_size", "config_schema", "bindings", "entry", "assets",
-    "catalog", "agent", "deps", "events", "actions", "on_bind", "on_init_control",
+    "catalog", "agent", "deps", "events", "actions", "on_bind", "on_init_control", "outputs",
 ];
 const ACTION_HANDLER_KINDS: &[&str] = &["write", "wish", "open", "notify", "config", "forward"];
 
@@ -1041,6 +1041,17 @@ pub fn compose(files: &[SourceFile]) -> Result<Composed, Vec<Value>> {
     };
     if !events.is_empty() {
         payload.insert("events".into(), Value::Object(events.clone()));
+    }
+    match c.get("outputs") {
+        None => {}
+        Some(_) if kind != "html" => d.error(f, "outputs: an HTML control answers them (aiws.on('output'))"),
+        Some(_) if manifest_version < 5 => d.error(f, format!("outputs {V5_HINT}")),
+        Some(v) => match aiworkspace_core::uimacro::check_outputs(v) {
+            Err(e) => d.error(f, e.detail),
+            Ok(()) => {
+                payload.insert("outputs".into(), v.clone());
+            }
+        },
     }
     match c.get("actions") {
         None => {}

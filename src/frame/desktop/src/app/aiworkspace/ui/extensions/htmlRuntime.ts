@@ -417,7 +417,7 @@ export class HtmlRuntime {
     if (this.version >= 4) this.post('clock', null, { offset: offsetMs })
   }
 
-  /** Ask the extension to handle `name` (e.g. `analyze`, `execute`, `render`). */
+  /** Ask the extension to handle `name` (e.g. `analyze`, `execute`, `render`); `timeoutMs` `Infinity`: a person answers. */
   request(name: string, payload: Json, timeoutMs = CALL_TIMEOUT_MS, signal?: AbortSignal): Promise<Json> {
     if (this.disposed) return Promise.reject(new Error(aiwsT('aiworkspace.extension.unloaded')))
     return this.readyPromise.then(() => new Promise<Json>((resolve, reject) => {
@@ -429,7 +429,7 @@ export class HtmlRuntime {
         window.clearTimeout(timer)
         reject(signal?.reason)
       }
-      const timer = window.setTimeout(() => {
+      const timer = !Number.isFinite(timeoutMs) ? 0 : window.setTimeout(() => {
         const error = new Error(aiwsT('aiworkspace.extension.requestTimeout', { name, seconds: Math.round(timeoutMs / 1000) }))
         if (!signal) return this.failAll(error)
         this.pending.get(id)?.reject(error)

@@ -37,6 +37,7 @@ import { isConnector } from './connectors/layout'
 import { readClipData, type ClipData, type ShownReader } from './clipData'
 import type { PlacedClip } from './clipPlace'
 import type { Point } from './geometry'
+import { followCopies } from '../uimacro/contract'
 import { isComposite, slotForDrop } from '../controls/composite/model'
 import { controlRegistry, isBoxControl, isCanvasContainer } from '../controls/registry'
 import { boundsOf, topLevel, type Laid } from './layout'
@@ -156,6 +157,9 @@ export interface PasteTarget {
   /** Inside a control (脑图方案 §7.2): the node (or control) the clip hangs under, after its child `after` (end when absent). */
   into?: { parentId: string; after?: string | null }
 }
+
+/** What `tree.clone` with this seed makes of an item and its Blocks: original → copy. */
+const clonedIds = (store: WorkspaceStore, seed: string, item: ClipItem): [string, string][] => [[item.id, store.core.clone_id(seed, item.id)], ...item.children.flatMap((child) => clonedIds(store, seed, child))]
 
 /** The operations of one paste (one commit); `newIds` are the top-level identities to select afterwards;
  * `refused` says why nothing is pasted. `placed`: the clip's data as it is here (./clipPlace.ts); a copy made on this
@@ -326,7 +330,9 @@ export function pasteOperations(store: WorkspaceStore, clip: Clip, target: Paste
   // lines after every object they may be bound to (§7: a binding needs its target to exist)
   operations.push(...lines)
   const copies = new Set(fresh.values())
+  const ids = new Map([...fresh, ...cloned, ...clip.items.flatMap((item, i): [string, string][] => (fresh.get(item.id) === newIds[i] ? [] : clonedIds(store, seed, item)))])
   for (const op of operations) {
+    if (op.op === 'entity.create' && op.payload) op.payload = followCopies(op.payload as Record<string, Json>, ids)
     const payload = op.payload as { view?: {type:string}; config?: {source?:{cell_id:string}}; bindings?: {directory?:{entity_id:string}} } | undefined
     if (payload?.view?.type !== 'photo_wall') continue
     const source = payload.config?.source?.cell_id

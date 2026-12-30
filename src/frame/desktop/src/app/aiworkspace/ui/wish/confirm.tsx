@@ -4,12 +4,13 @@
  * makes later stages out of date (§3.5), before a rollback that loses later changes. */
 
 import { useWorkspaceRoot } from '../window'
-import { useCallback, useState, type ReactNode, type SyntheticEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import type { FreshnessInfo, WishPayload } from '../../api/types'
 import type { AiwsText } from '../../i18n'
 import { useAiwsText } from '../../useAiwsText'
+import { agentOnly } from './macro'
 import { useOverlayMounted } from '../shell/popover'
 import { usePhone } from '../shell/shellContext'
 
@@ -21,12 +22,15 @@ export function WishDialog({ title, kind, onClose, children, actions, wide = fal
   const phone = usePhone()
   useOverlayMounted(true)
   const host = useWorkspaceRoot()
+  const box = useRef<HTMLDivElement>(null)
+  // what had the focus may be gone (its window, a step before): Esc and Tab start from this one
+  useEffect(() => { if (document.activeElement === document.body) box.current?.focus({ preventScroll: true }) })
   return createPortal(
     <div className={`aiws-modal-backdrop aiws-wd-backdrop${phone ? ' is-phone' : ''}`}
       onPointerDown={(event) => { event.stopPropagation(); if (event.target === event.currentTarget) onClose() }}
       onPointerUp={stop} onPointerMove={stop} onClick={stop} onDoubleClick={stop} onContextMenu={stop}
       onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') onClose() }}>
-      <div className={`aiws-dialog aiws-wd${wide ? ' is-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} data-testid="aiws-wish-dialog" data-kind={kind}>
+      <div ref={box} tabIndex={-1} className={`aiws-dialog aiws-wd${wide ? ' is-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} data-testid="aiws-wish-dialog" data-kind={kind}>
         <div className="aiws-dialog-head">
           <b className="aiws-wd-title">{title}</b>
           <span className="aiws-grow" />
@@ -68,7 +72,7 @@ export type InvalidationKind = 'request' | 'macro'
 /** What changing the request side (the request, knowledge, refinements, inputs) or the macro by hand makes out of date,
  * as the question says it; null when nothing after it would be (no current requirements; no results). */
 export function invalidationText(kind: InvalidationKind, payload: WishPayload | undefined, freshness: FreshnessInfo | undefined, text: AiwsText): string | null {
-  if (!payload) return null
+  if (!payload || agentOnly(payload.program)) return null
   const results = (payload.history?.results_count ?? 0) > 0 || Boolean(payload.last_run)
   if (kind === 'macro') return results ? text.t('aiworkspace.wishcard.invalidate.results') : null
   const current = Boolean(payload.analysis) && !freshness?.needs_analysis

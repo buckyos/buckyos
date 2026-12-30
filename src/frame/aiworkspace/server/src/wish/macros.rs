@@ -2,7 +2,7 @@ use super::exec::{self, Mode};
 use super::{macro_can_write, s, WishRuntime, PROGRAM_XLLM};
 use crate::{blocking, prepare_caller, AppState};
 use aiworkspace_core::access::Cap;
-use aiworkspace_core::commands::{check_command, check_param, has_commands, redact, step_digest, type_of};
+use aiworkspace_core::commands::{check_command, check_param, chosen_resource, has_commands, redact, step_digest, type_of};
 use aiworkspace_core::freshness::pending_inputs;
 use aiworkspace_core::model::JsonMap;
 use aiworkspace_core::value::format_utc_ms;
@@ -339,13 +339,52 @@ fn contract(manifest: &Value) -> Value {
     json!({ "params": params, "commands": manifest["commands"], "confirm": manifest["confirm"] == true, "exclusive": manifest["exclusive"] })
 }
 
+fn listed(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+/// The commands a release still needs an approval for. Of the devices a `resource` parameter chooses among, one approved
+/// is enough: the others are not offered, and a call on them is refused.
+fn unapproved<'a>(manifest: &'a Value, grants: &[Value]) -> Vec<&'a Value> {
+    let chosen = |cmd: &Value| {
+        let mut by = manifest["params"].as_object().into_iter().flatten().filter(|(_, s)| type_of(s) == "resource" && s["command"] == cmd["id"]).peekable();
+        by.peek().is_some() && by.all(|(_, spec)| !choices(manifest, grants, spec).is_empty())
+    };
+    listed(&manifest["commands"]).iter().filter(|cmd| matching(grants, cmd).is_none() && !chosen(cmd)).collect()
+}
+
+/// The approved resources a `resource` parameter offers: the aliases the macro declares for its command, each with the
+/// device it is bound to in this release.
+fn choices(manifest: &Value, grants: &[Value], spec: &Value) -> Vec<Value> {
+    let of = |cmd: &Value| {
+        let b = &matching(grants, cmd)?["binding"];
+        (spec["os"].is_null() || spec["os"] == b["os"]).then(|| json!({ "value": cmd["resource"], "name": if b["name"].is_null() { &b["runtime_id"] } else { &b["name"] }, "os": b["os"] }))
+    };
+    manifest["commands"].as_array().into_iter().flatten().filter(|c| c["id"] == spec["command"]).filter_map(of).collect()
+}
+
+/// The command a receipt is of, as it was started: the approved program with the arguments of this call filled in.
+fn command_line(request: &Value) -> Option<String> {
+    let (binding, args) = (&request["binding"], &request["args"]);
+    let word = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+    let mut line = vec![word(binding.get("program")?)];
+    line.extend(binding["argv"].as_array()?.iter().map(|a| a["param"].as_str().map(|p| word(&args[p])).unwrap_or_else(|| word(a))));
+    let quoted: Vec<String> = line.iter().map(|w| if w.is_empty() || w.contains(|c: char| c.is_whitespace() || c == '"') { json!(w).to_string() } else { w.clone() }).collect();
+    let text = redact(&quoted.join(" "));
+    Some(if text.chars().count() > 4000 { text.chars().take(4000).chain(['…']).collect() } else { text })
+}
+
 fn manifest_of(payload: &JsonMap) -> &Value {
     payload.get("program").map(|p| &p["manifest"]).unwrap_or(&Value::Null)
 }
 
 fn release_view(release: &Value, owner: bool) -> Value {
     let body = &release["body"];
-    let mut contract = contract(&body["payload"]["program"]["manifest"]);
+    let manifest = &body["payload"]["program"]["manifest"];
+    let mut contract = contract(manifest);
+    for p in contract["params"].as_array_mut().into_iter().flatten().filter(|p| p["type"] == "resource") {
+        p["choices"] = json!(choices(manifest, listed(&body["grants"]), p));
+    }
     contract["can_schedule"] = body["can_schedule"].clone();
     for cmd in contract["commands"].as_array_mut().into_iter().flatten() {
         if let Some(g) = matching(body["grants"].as_array().map(Vec::as_slice).unwrap_or_default(), cmd) {
@@ -390,12 +429,7 @@ fn macro_view(ws: &Workspace, caller: &Caller, wish_id: &str) -> WsResult<Value>
         v["draft"] = if has_commands(manifest) { contract(manifest) } else { Value::Null };
         if has_commands(manifest) {
             let (_, grants) = ws.command_grants()?;
-            v["draft"]["missing"] = json!(manifest["commands"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|cmd| matching(&grants, cmd).is_none())
-                .collect::<Vec<_>>());
+            v["draft"]["missing"] = json!(unapproved(manifest, &grants));
         }
         v["draft_digest"] = payload.get("program").map(|p| p["digest"].clone()).unwrap_or(Value::Null);
         v["schedule"] = ws.schedule(wish_id)?.unwrap_or(Value::Null);
@@ -505,8 +539,11 @@ async fn release_body(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Val
     let mut grants = Vec::new();
     let mut asked = p.get("agent").and_then(Value::as_str);
     let mut schedule = manifest["confirm"] != true;
-    for cmd in manifest["commands"].as_array().into_iter().flatten() {
-        let g = matching(&current, cmd).ok_or_else(|| denied(cmd))?;
+    if let Some(cmd) = unapproved(manifest, &current).first() {
+        return Err(denied(cmd));
+    }
+    for cmd in listed(&manifest["commands"]) {
+        let Some(g) = matching(&current, cmd) else { continue };
         if asked.is_some_and(|a| g["agent"] != a) {
             return Err(denied(cmd));
         }
@@ -670,7 +707,7 @@ async fn resolve(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, c
             frozen["payload"].as_object().unwrap_or(&JsonMap::new()),
         );
         ws.read_ctx(|ctx| released_ready(ctx, &current))?;
-        Ok((ws.command_grants()?.0, parameters(ws, &c, &manifest, &given)?))
+        Ok((ws.command_grants()?.0, parameters(ws, &c, &manifest, &frozen["grants"], &given)?))
     })
     .await?;
     Ok(Resolved {
@@ -710,7 +747,7 @@ fn refuse_unfit(reasons: Vec<Value>) -> WsResult<()> {
 
 type Parameters = (Map<String, Value>, Vec<Value>, Vec<(String, String, String)>, Vec<Value>);
 
-fn parameters(ws: &Workspace, caller: &Caller, manifest: &Value, given: &Map<String, Value>) -> WsResult<Parameters> {
+fn parameters(ws: &Workspace, caller: &Caller, manifest: &Value, grants: &Value, given: &Map<String, Value>) -> WsResult<Parameters> {
     let specs = manifest["params"].as_object().cloned().unwrap_or_default();
     if let Some(k) = given.keys().find(|k| !specs.contains_key(*k)) {
         return Err(WsError::sub(Code::InvalidOperation, "PARAM_REFUSED", format!("this macro takes no parameter {k}")).with_data(json!({ "param": k })));
@@ -734,6 +771,13 @@ fn parameters(ws: &Workspace, caller: &Caller, manifest: &Value, given: &Map<Str
             item.insert("input_id".into(), input["entity_id"].clone());
             item.insert("field_ids".into(), Value::Object(fields));
         }
+        let offered = (type_of(spec) == "resource").then(|| choices(manifest, listed(grants), spec));
+        if let Some(list) = &offered {
+            item.insert("choices".into(), json!(list));
+            if list.len() == 1 && value.is_none() {
+                value = Some(list[0]["value"].clone());
+            }
+        }
         if value.is_none() {
             let from = spec["from"]
                 .as_str()
@@ -746,6 +790,9 @@ fn parameters(ws: &Workspace, caller: &Caller, manifest: &Value, given: &Map<Str
         match value {
             None if spec["optional"] == json!(true) => {}
             None => problems.push(json!({ "param": name, "code": "PARAM_MISSING", "detail": format!("parameter {name} is missing") })),
+            Some(v) if offered.as_ref().is_some_and(|l| !l.iter().any(|c| c["value"] == v)) => {
+                problems.push(json!({ "param": name, "code": "RESOURCE_UNAVAILABLE", "detail": format!("parameter {name}: {v} is not an approved device for this macro") }));
+            }
             Some(v) => match check_param(name, spec, &v) {
                 Ok(v) => {
                     if type_of(spec) == "record" {
@@ -883,6 +930,10 @@ fn create_run(ws: &mut Workspace, caller: &Caller, run: &Value, key: &str) -> Ws
     ws.wish_run_create_with(caller, PROGRAM_XLLM, run, key, &Value::Null, &detail)
 }
 
+pub fn confirm_key(token: &str) -> String {
+    format!("confirm/{token}")
+}
+
 pub async fn start(state: &Arc<AppState>, caller: &Caller, ws_id: &str, params: &Value) -> WsResult<Value> {
     if params["stage"] != STAGE_RUN
         || params["execution"]
@@ -895,7 +946,7 @@ pub async fn start(state: &Arc<AppState>, caller: &Caller, ws_id: &str, params: 
         .as_str()
         .ok_or_else(|| stale("confirm this run first (macro.prepare)"))?
         .to_string();
-    let key = format!("confirm/{token}");
+    let key = confirm_key(&token);
     let (c, k) = (caller.clone(), key.clone());
     if let Some(run_id) = with_ws(state, ws_id, move |ws| ws.wish_run_by_key(&c.principal, &k)).await? {
         return view(state, caller, ws_id, &run_id).await;
@@ -1000,6 +1051,7 @@ pub fn decorate(ws: &Workspace, caller: &Caller, run: &Value, v: &mut Value, ful
                 }
             }
             if manage {
+                o["command"] = json!(command_line(&x["request"]));
                 o["stdout"] = process["stdout"].clone();
                 o["stderr"] = process["stderr"].clone();
             }
@@ -1364,6 +1416,7 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
         .into_iter()
         .flatten()
         .find(|g| g["id"] == id && g["version"] == p["version"] && g["resource"] == resource)
+        .filter(|_| chosen_resource(&body["payload"]["program"]["manifest"], &run["params"]["params"], id, resource))
         .ok_or_else(|| denied(p))?;
     let device = g["contract"]["device"] == true;
     let transfer = execution(&g["contract"])? == "transfer";

@@ -5,6 +5,7 @@
 //! so it can correct itself.
 
 use super::StageState;
+use aiworkspace_store::wish::context::StageKind;
 use aiworkspace_store::wish::results::program_output;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -21,6 +22,7 @@ pub enum Kind {
     RunProgram,
     CheckResults,
     Finish,
+    SubmitResults,
 }
 
 impl Kind {
@@ -36,6 +38,7 @@ impl Kind {
             Kind::RunProgram => "run_program",
             Kind::CheckResults => "check_results",
             Kind::Finish => "finish",
+            Kind::SubmitResults => "submit_results",
         }
     }
 
@@ -93,6 +96,16 @@ impl Kind {
                     "review_notes": { "type": "array", "items": { "type": "object" } },
                     "refinements": { "type": "array", "items": { "type": "string" } } }, "required": ["summary"] }),
             ),
+            Kind::SubmitResults => (
+                "Hand in the rows of a wish without a macro. The host checks them against the tables the wish may update (columns, types, keys) and returns what is wrong; submit everything again after a correction, the last accepted submission is what is written. Pass an empty rows list when a table needs no change.",
+                json!({ "type": "object", "properties": {
+                    "results": { "type": "array", "items": { "type": "object", "properties": {
+                        "name": { "type": "string", "description": "The table to update, as the task names it" },
+                        "rows": { "type": "array", "items": { "type": "object" }, "description": "{ column name: value }, with `_id` for a row that is there or its key columns; columns left out keep their values, null clears one" } },
+                        "required": ["name", "rows"] } },
+                    "summary": { "type": "string", "description": "What was added, changed and left alone, for the user" },
+                    "warnings": { "type": "array", "items": { "type": "string" } } }, "required": ["results", "summary"] }),
+            ),
         }
     }
 }
@@ -110,7 +123,7 @@ fn fail(text: String) -> ToolAnswer {
 
 /// `Kind` by tool name (an executor outside the service names them over `proc.tool`).
 pub fn kind_of(name: &str) -> Option<Kind> {
-    [Kind::Outline, Kind::Find, Kind::Profile, Kind::Neighbors, Kind::Read, Kind::Query, Kind::SubmitAnalysis, Kind::RunProgram, Kind::CheckResults, Kind::Finish].into_iter().find(|k| k.name() == name)
+    [Kind::Outline, Kind::Find, Kind::Profile, Kind::Neighbors, Kind::Read, Kind::Query, Kind::SubmitAnalysis, Kind::RunProgram, Kind::CheckResults, Kind::Finish, Kind::SubmitResults].into_iter().find(|k| k.name() == name)
 }
 
 fn pretty(v: &Value) -> String {
@@ -146,6 +159,12 @@ pub fn blocking_call(state: &Arc<StageState>, kind: Kind, args: &Value) -> ToolA
         Kind::Finish => {
             drop(stage);
             return finish(state, args);
+        }
+        Kind::SubmitResults => {
+            let manifest = stage.wish.payload.get("program").map(|p| p["manifest"].clone()).unwrap_or_default();
+            let agent = stage.kind == StageKind::Agent;
+            drop(stage);
+            return if agent { submit_results(state, &manifest, args) } else { fail("submit_results belongs to a wish without a macro".into()) };
         }
         Kind::RunProgram => return fail("run the macro on the executor and hand it in with proc.program".into()),
     };
@@ -211,6 +230,46 @@ fn finish(state: &Arc<StageState>, args: &Value) -> ToolAnswer {
         msg.push_str(" (Note: some numbers cannot be traced to the facts; the record asks the user to verify them.)");
     }
     ok(msg)
+}
+
+/// The rows an Agent hands in, judged like a macro's `aiws.result.rows` against the tables the wish may update.
+fn submit_results(state: &Arc<StageState>, manifest: &Value, args: &Value) -> ToolAnswer {
+    let declared = manifest["results"].as_object().cloned().unwrap_or_default();
+    let mut results = Vec::new();
+    let mut errs = Vec::new();
+    for r in args["results"].as_array().into_iter().flatten() {
+        let name = r["name"].as_str().unwrap_or("");
+        let Some(spec) = declared.get(name) else {
+            errs.push(format!("This wish does not update \"{name}\" (it updates: {})", declared.keys().cloned().collect::<Vec<_>>().join(", ")));
+            continue;
+        };
+        let fields: Vec<&Value> = spec["fields"].as_array().into_iter().flatten().map(|f| &f["name"]).collect();
+        if let Some(unknown) = r["rows"].as_array().into_iter().flatten().filter_map(Value::as_object).flat_map(|o| o.keys()).find(|k| *k != "_id" && !fields.iter().any(|f| f.as_str() == Some(k.as_str()))) {
+            errs.push(format!("\"{name}\" has no column \"{unknown}\" this wish may write (columns: {})", fields.iter().filter_map(|f| f.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        results.push(json!({ "name": name, "type": "rows", "input": spec["input"], "rows": r["rows"], "fields": fields, "key": spec["key"] }));
+    }
+    if args["summary"].as_str().is_none_or(|s| s.trim().is_empty()) {
+        errs.push("summary: say what was added, changed and left alone".into());
+    }
+    let mut c = state.collector.lock().unwrap();
+    let untouched: Vec<&String> = declared.keys().filter(|n| !results.iter().any(|r| r["name"] == json!(n))).collect();
+    for name in untouched {
+        let spec = &declared[name];
+        results.push(json!({ "name": name, "type": "rows", "input": spec["input"], "rows": [], "fields": spec["fields"].as_array().into_iter().flatten().map(|f| &f["name"]).collect::<Vec<_>>(), "key": spec["key"] }));
+    }
+    let run = match program_output(&c, &json!({ "results": results }), "", "") {
+        Ok(run) if errs.is_empty() => run,
+        Ok(_) => return fail(format!("Not accepted; correct this and submit everything again:\n- {}", errs.join("\n- "))),
+        Err(more) => {
+            errs.extend(more);
+            return fail(format!("Not accepted; correct this and submit everything again:\n- {}", errs.join("\n- ")));
+        }
+    };
+    let counts: Vec<String> = run.results.iter().map(|r| format!("{}: {}", r["name"].as_str().unwrap_or(""), aiworkspace_store::wish::profile::count(r["rows"]["rows"].as_array().map_or(0, Vec::len) as u64, "row", "rows"))).collect();
+    c.program = Some(run);
+    c.finished = Some(json!({ "summary": args["summary"], "warnings": args.get("warnings").cloned().unwrap_or(json!([])) }));
+    ok(format!("Accepted ({}). It is written when you finish: end with one sentence, or submit everything again to replace it.", counts.join(", ")))
 }
 
 /// What a trial run of the macro produced (`proc.program` while coding), judged against the contract.

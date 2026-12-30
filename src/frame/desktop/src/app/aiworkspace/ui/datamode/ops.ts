@@ -5,7 +5,7 @@
 
 import { randomId } from '../../api/ids'
 import { describeError, type ImportedAsset } from '../../api/session'
-import { DATA_ID, type CommitOutcome, type EntityEnvelope, type Json, type Operation, type WishPayload } from '../../api/types'
+import { DATA_ID, type CommitOutcome, type EntityEnvelope, type Json, type Operation, type WishPayload, type WishPayloadRead } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import type { WorkspaceStore } from '../../state/store'
 import { defaultRendererFor } from '../blocks/ops'
@@ -82,6 +82,26 @@ export async function createMacro(store: WorkspaceStore, place: Place, title: st
   const outcome = await store.submit({
     editId: `new-data:${id}`, label: aiwsT('aiworkspace.datamode.newMacro'),
     operations: [{ op: 'entity.create', entity_id: id, type_id: 'buckyos.wish', parent_id: place.parentId, order_key: keysAt(store, place, 1)[0], name: title, payload }],
+  })
+  return accepted(outcome) ? id : null
+}
+
+/** The macro `wishId` with this source, beside it: buttons that use the original keep it. */
+export async function copyMacro(store: WorkspaceStore, wishId: string, source: string): Promise<string | null> {
+  const wish = store.outline.get(wishId)
+  if (!wish?.parent_id) return null
+  const { payload } = (await store.session.read<WishPayloadRead>(wishId)).content
+  const program = await store.wish.uploadProgram(source, payload.program)
+  const taken = new Set(store.outline.childrenOf(wish.parent_id).map((e) => e.name))
+  const base = aiwsT('aiworkspace.uimacro.callers.copyName', { name: wish.title ?? wish.name ?? wishId })
+  let title = base
+  for (let n = 2; taken.has(title); n++) title = `${base} ${n}`
+  const { prompt, knowledge, refinements, inputs, analysis, executor, executor_config, output, output_mode } = payload
+  const copy = Object.fromEntries(Object.entries({ title, prompt, knowledge, refinements, inputs, analysis, executor, executor_config, output, output_mode, program }).filter(([, v]) => v !== undefined && v !== null))
+  const id = randomId('w')
+  const outcome = await store.submit({
+    editId: `new-data:${id}`, label: aiwsT('aiworkspace.datamode.newMacro'),
+    operations: [{ op: 'entity.create', entity_id: id, type_id: 'buckyos.wish', parent_id: wish.parent_id, order_key: keysAt(store, { parentId: wish.parent_id, afterId: wishId }, 1)[0], name: title, payload: copy as unknown as Json }],
   })
   return accepted(outcome) ? id : null
 }

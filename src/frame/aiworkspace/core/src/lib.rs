@@ -37,6 +37,7 @@ pub mod testkit;
 pub mod theme;
 pub mod tree;
 pub mod types;
+pub mod uimacro;
 pub mod value;
 pub mod wish;
 

@@ -19,7 +19,7 @@ Preserve manual edits. Check stored results before retrying, confirm writes and 
 #### Package controls
 Use HTML host API 8 for exposed Surface parameters, record navigation, context actions and on-demand pages. See `references/controls.md` for declarations and `references/content.md` for a page example. Put business rules and schema documents in the package. A workspace retains the definitions it uses when someone removes a library copy.
 
-For background macros, declare only approved system commands and logical resource names. Keep grants and credentials out of template data. Read [Background macros](references/controls.md#background-macros) for the owner’s setup and the sandbox boundary.
+For background macros, declare only approved system commands and logical resource names. Keep grants and credentials out of template data. Read [Background macros](references/controls.md#background-macros) for the owner’s setup and the sandbox boundary. For a button that reads the selected record or asks first, see [Front-end macros](references/controls.md#front-end-macros).
 
 #### Reading layouts and themes
 Use existing Cell and data-control IDs for reading regions. Source headings from readable fields and counts. Installations, definition upgrades, theme imports and legacy conversions are separate actions. Review conversion warnings with the owner before confirming a versioned preview. Keep personal page filters out of shared commits. Check the real table fields and the caller’s capabilities before applying a shared change. Follow the reading and theme instructions in `references/sharing.md` for old workspaces, artwork, fonts and export.

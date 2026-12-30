@@ -2,15 +2,18 @@ import { useState, useSyncExternalStore } from 'react'
 import { MousePointerClick, Play, Plus } from 'lucide-react'
 import { ID_PATTERN, randomId } from '../../api/ids'
 import { describeError, needsCodingReasonText } from '../../api/session'
-import { DATA_ID, type CellPayload, type EntityEnvelope } from '../../api/types'
+import { DATA_ID, type CellPayload, type EntityEnvelope, type EventHandler } from '../../api/types'
 import { useEntity, useFreshness, useReadOnlyReason, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { readable } from '../canvas/reading'
 import { listMacros, macroBusy, runMacro, useMacros, useNewMacroReason } from '../framework/macros'
 import { NewMacroDialog } from '../wish/NewMacroDialog'
 import { macroRunnable } from '../wish/macro'
+import { uiBindingOf } from '../uimacro/contract'
+import { UiBindingEditor } from '../uimacro/UiBindingEditor'
+import { UiButton } from '../uimacro/UiButton'
 import { useFlowBlock } from './flowContext'
-import { submitProps } from './ops'
+import { changeHandler } from './ops'
 import type { RenderContext } from './registry'
 
 function clickHandler(payload: CellPayload) {
@@ -50,22 +53,23 @@ export function ButtonMacroPicker({ value, disabled, onChange, onDialogChange }:
     {!value && !macros.length && <div className="aiws-muted">{t('aiworkspace.datamode.noMacros')}</div>}
     {!disabled && <button type="button" className="aiws-link" data-testid="aiws-button-new-macro" disabled={!!reason} title={reason ?? undefined}
       onClick={() => toggleDialog(true)}><Plus size={14} aria-hidden="true" />{t('aiworkspace.datamode.newMacro')}</button>}
-    {creating && <NewMacroDialog place={{ parentId: DATA_ID, afterId: null }} onCreated={onChange} onClose={() => toggleDialog(false)} />}
+    {creating && <NewMacroDialog button place={{ parentId: DATA_ID, afterId: null }} onCreated={onChange} onClose={() => toggleDialog(false)} />}
   </>
 }
 
-export function ButtonInspector({ cell, payload, mode, keyRevs, readOnlyReason }: RenderContext) {
+export function ButtonInspector({ cell, payload, mode, readOnlyReason }: RenderContext) {
   const store = useStore()
   const { t } = useAiwsText()
   const canBind = cell.capabilities.includes('structure')
-  const save = (id: string) => {
-    void submitProps(store, {
-      entityId: cell.entity_id, key: 'on', keyRevs, label: t('aiworkspace.blocks.button.onClick'),
-      props: { click: id ? { kind: 'wish', wish_id: id } : null },
-    }).catch((error: unknown) => store.notify('error', describeError(error)))
+  const handler = clickHandler(payload)
+  const disabled = mode !== 'edit' || !!readOnlyReason || !canBind
+  const change = (next: (now: EventHandler | null) => EventHandler | null) => {
+    void changeHandler(store, cell.entity_id, 'click', next, t('aiworkspace.blocks.button.onClick')).catch((error: unknown) => store.notify('error', describeError(error)))
   }
   return <>
-    <ButtonMacroPicker value={clickHandler(payload)?.wish_id ?? ''} disabled={mode !== 'edit' || !!readOnlyReason || !canBind} onChange={save} />
+    <ButtonMacroPicker value={handler?.wish_id ?? ''} disabled={disabled} onChange={(id) => change(() => id ? { kind: 'wish', wish_id: id } : null)} />
+    {handler && <UiBindingEditor key={handler.wish_id} wishId={handler.wish_id} cellId={cell.entity_id} value={uiBindingOf(handler)} disabled={disabled} 
+      onChange={(update) => change((now) => now?.kind === 'wish' && now.wish_id === handler.wish_id ? { ...now, ui: update(now.ui ?? {}) } : now)} />}
     {!canBind && !readOnlyReason && <div className="aiws-muted">{t('aiworkspace.blocks.frame.noStructure')}</div>}
   </>
 }
@@ -90,6 +94,7 @@ export function ButtonBlock({ cell, payload, interactive, openEntity }: RenderCo
     return <span className="aiws-macro-button" data-testid="aiws-macro-button" role="button" aria-disabled="true"
       title={t(id ? 'aiworkspace.ext.event.designHint' : 'aiworkspace.blocks.button.hint')} onClick={() => flow?.select()}>{content}</span>
   }
+  if (handler && wish && fresh?.interactive) return <UiButton cellId={cell.entity_id} wishId={id} binding={uiBindingOf(handler) ?? {}} label={label} title={t('aiworkspace.framework.macro.one', { name })} />
   const disabledReason = () => {
     if (!id) return t('aiworkspace.blocks.button.hint')
     if (readOnly) return readOnly

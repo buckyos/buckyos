@@ -4,6 +4,7 @@ import { CommandGrantsDialog } from './CommandGrantsDialog'
 import { CommandPublishDialog } from './CommandPublishDialog'
 import { CommandRunDialog } from './CommandRunDialog'
 import { commandDialogsOf } from './commandRuns'
+import { UiMacroHost } from '../uimacro/UiMacroHost'
 
 export function CommandRunsHost() {
   const store = useStore()
@@ -16,6 +17,7 @@ export function CommandRunsHost() {
       {publish && <CommandPublishDialog key={publish} wishId={publish} />}
       {grants && <CommandGrantsDialog {...grants} />}
       {run && <CommandRunDialog key={run.id} request={run} />}
+      <UiMacroHost />
     </>
   )
 }

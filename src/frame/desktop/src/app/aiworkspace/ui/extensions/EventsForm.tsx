@@ -7,6 +7,7 @@ import { useState } from 'react'
 import type { BlockDefPayload, EntityEnvelope, EventBindings, EventHandler, Json } from '../../api/types'
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
+import { UiBindingEditor } from '../uimacro/UiBindingEditor'
 import { handlersOf, MAX_HANDLERS } from './events'
 
 type Kind = EventHandler['kind']
@@ -47,7 +48,7 @@ export function EventsForm({ def, instance, on, bindings, hasSource, readOnly, o
     <div className="aiws-events-form" data-testid="aiws-events-form" data-instance={instance.entity_id}>
       {declared.length === 0 && <div className="aiws-muted">{t('aiworkspace.ext.events.none')}</div>}
       {declared.map(([name, event]) => (
-        <EventRow key={`${name}:${JSON.stringify(on[name] ?? null)}`} name={name} title={event.title ?? name} description={event.description}
+        <EventRow key={`${name}:${JSON.stringify(on[name] ?? null)}`} instanceId={instance.entity_id} name={name} title={event.title ?? name} description={event.description}
           params={Object.keys(event.params ?? {})} handlers={handlersOf(on[name])} targets={targets} readOnly={readOnly} onSave={(handlers) => save(name, handlers)} />
       ))}
       {stale.map((name) => (
@@ -60,7 +61,8 @@ export function EventsForm({ def, instance, on, bindings, hasSource, readOnly, o
   )
 }
 
-function EventRow({ name, title, description, params, handlers: initial, targets, readOnly, onSave }: {
+function EventRow({ instanceId, name, title, description, params, handlers: initial, targets, readOnly, onSave }: {
+  instanceId: string
   name: string
   title: string
   description?: string
@@ -112,12 +114,13 @@ function EventRow({ name, title, description, params, handlers: initial, targets
             </select>
             <textarea aria-label={t('aiworkspace.ext.events.args')} rows={2} className="aiws-events-args" data-testid={`aiws-events-args-${name}-${i}`} value={texts[i] ?? JSON.stringify(h.args ?? {})} onChange={(e) => setTexts((prev) => ({ ...prev, [i]: e.target.value }))} />
           </>}
-          {h.kind === 'wish' && (
-            <select aria-label={t('aiworkspace.ext.events.wish')} value={h.wish_id} data-testid={`aiws-events-wish-${name}-${i}`} onChange={(e) => set(i, { ...h, wish_id: e.target.value })}>
+          {h.kind === 'wish' && <>
+            <select aria-label={t('aiworkspace.ext.events.wish')} value={h.wish_id} data-testid={`aiws-events-wish-${name}-${i}`} onChange={(e) => set(i, { kind: 'wish', wish_id: e.target.value })}>
               <option value="">{t('aiworkspace.ext.events.chooseWish')}</option>
               {wishes.map((w) => <option key={w.entity_id} value={w.entity_id}>{w.title ?? w.name ?? w.entity_id}</option>)}
             </select>
-          )}
+            {h.wish_id && <UiBindingEditor key={h.wish_id} wishId={h.wish_id} cellId={instanceId} value={h.ui ?? null} onChange={(update) => set(i, { ...h, ui: update(h.ui ?? {}) })} />}
+          </>}
           {h.kind === 'open' && (
             <select aria-label={t('aiworkspace.ext.events.target')} value={h.target ?? ''} data-testid={`aiws-events-target-${name}-${i}`} onChange={(e) => set(i, e.target.value ? { ...h, target: e.target.value } : { kind: 'open' })}>
               <option value="">{t('aiworkspace.ext.events.openSource')}</option>

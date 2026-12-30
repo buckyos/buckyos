@@ -267,6 +267,13 @@ pub fn wish_main_status(freshness_json: &str, runs_json: &str) -> Result<String,
     Ok(aiworkspace_core::freshness::main_status(&f, &r).to_string())
 }
 
+/// Throws what is wrong with the `ui` contract of a front-end macro (`export const contract` of its source).
+#[wasm_bindgen]
+pub fn check_ui_contract(contract_json: &str) -> Result<(), JsError> {
+    let v: serde_json::Value = serde_json::from_str(contract_json).map_err(|e| JsError::new(&e.to_string()))?;
+    aiworkspace_core::uimacro::check_ui(&v).map_err(|e| JsError::new(&e.detail))
+}
+
 /// The reader's zones: a time without a zone of its own is the wall clock of the zone the query names, the browser's
 /// own without one.
 struct ViewerZones(Option<String>);

@@ -53,6 +53,7 @@ import { UnboundSource } from '../data/BindDialogs'
 import { registerControlKeys } from '../data/keys'
 import { annotatedRecords, copyRecordLink, openControlPage, recordAnchor, requestRecordFocus, useRecordFocus } from '../data/focus'
 import { controlInputProps, type ControlBodyProps } from '../registry'
+import { pickOf, publishPick } from '../../uimacro/instances'
 import { StatusSettings } from './StatusSettings'
 import { TodoDetail } from './TodoDetail'
 import {
@@ -151,7 +152,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
   const sections = useMemo(() => sectionsOf(shown), [shown])
   const closedIds = useMemo(() => new Set(sections.closed.map((n) => n.row.record_id)), [sections])
   const folded = useMemo(() => new Set(view.folded), [view.folded])
-  const [rawSelection, setSelection] = useState<string[]>([])
+  const [rawSelection, setSelection] = useState<string[]>(() => { const pick = pickOf(store, containerId); return pick && pick.sourceId === sourceId ? [...pick.ids] : [] })
   const [anchorSel, setAnchorSel] = useState<string | null>(null)
   const [drag, setDrag] = useState<Drag | null>(null)
   // the drop reads the drag as it was last drawn (the write happens outside any state update)
@@ -604,6 +605,12 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
 
   // ---- selection and keys
   const visibleOrder = () => (view.mode === 'list' ? list.keys : board.columns.flatMap((c) => c.keys.filter((k) => !k.startsWith('__'))))
+  // what a button on the page reads as picked: only what is seen as picked here
+  const seen = visibleOrder()
+  const pickedKey = selection.filter((id) => seen.includes(id)).join('\n')
+  useEffect(() => {
+    if (sourceId && !snapshot.loading && !snapshot.error && !drag) publishPick(store, containerId, sourceId, pickedKey ? pickedKey.split('\n') : [])
+  }, [store, containerId, sourceId, snapshot.loading, snapshot.error, drag, pickedKey])
 
   const select = (id: string, event?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }) => {
     const order = visibleOrder()

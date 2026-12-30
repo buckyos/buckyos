@@ -264,6 +264,7 @@ export class AiwsClient {
   wishStart(ws: Ws, program: string, params: Record<string, Json>, idempotency_key: string) {
     return this.call<Result<WishRunView>>('proc.start', { ...ws, program, params, idempotency_key })
   }
+  wishConfirmed(ws: Ws, confirm_token: string) { return this.call<Result<WishRunView>>('proc.get', { ...ws, confirm_token }) }
   wishGet(ws: Ws, run_id: string) { return this.call<Result<WishRunView>>('proc.get', { ...ws, run_id }) }
   wishList(ws: Ws, wish_id: string, limit: number) { return this.call<Result<{ runs: WishRunView[] }>>('proc.list', { ...ws, wish_id, limit }) }
   delegatedMacro<M extends DelegatedMacroMethod>(ws: Ws, method: M, params: Record<string, Json>) { return this.call<Result<DelegatedMacroCalls[M]>>(method, { ...ws, ...params }) }

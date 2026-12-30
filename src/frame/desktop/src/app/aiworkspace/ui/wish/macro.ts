@@ -14,16 +14,23 @@ export function holdsMacro(wish: EntityEnvelope | undefined, fresh: FreshnessInf
 }
 
 /** The macro can run now: the analysis is done and current, the macro fits its inputs (no coding needed), and the user
- * may run it — a run writes its results as whoever starts it, so it takes `update` on the wish (权限需求 Q31). */
+ * may run it — a run writes its results as whoever starts it, so it takes `update` on the wish (权限需求 Q31). A front-end
+ * macro runs only from the button that binds what it reads and calls. */
 export function macroRunnable(wish: EntityEnvelope | undefined, fresh: FreshnessInfo | undefined): boolean {
-  if (!wish || !fresh || !holdsMacro(wish, fresh)) return false
+  if (!wish || !fresh || !holdsMacro(wish, fresh) || fresh.interactive) return false
   if (fresh.delegated) return wish.capabilities.includes('read') && wish.capabilities.includes('run')
   return wish.capabilities.includes('update') && !fresh.needs_analysis && fresh.analysis_status === 'ready' && !fresh.needs_coding
+}
+
+/** A wish the Agent carries out from its request, without a macro. */
+export function agentOnly(program: WishProgram | null | undefined): boolean {
+  return program?.language === 'agent'
 }
 
 /** The macro calls AI: its manifest declares `ai` (a call it does not declare is refused by the host, `check_manifest`).
  * A hand-edited macro keeps the manifest of its last coding until the next trial run (许愿格交互升级 §3.6). */
 export function macroUsesAi(program: WishProgram | undefined): boolean {
+  if (agentOnly(program)) return true
   const ai = (program?.manifest as { ai?: unknown } | null | undefined)?.ai
   if (!ai) return false
   return typeof ai !== 'object' || Array.isArray(ai) ? Boolean(ai) : Object.keys(ai).length > 0

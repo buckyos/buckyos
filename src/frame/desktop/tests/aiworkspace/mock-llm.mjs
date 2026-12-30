@@ -15,6 +15,8 @@
 //   #checkerror  the same check at error level
 //   #ai          the macro writes its commentary with `aiws.ai.complete`
 //   #codefail    the coding never finishes (the model gives up)
+//   #rows=[…]    a wish without a macro: the rows this request leads to (JSON, up to the end of the line); `#rows=none` ends
+//                without handing anything in
 // A coding round on a stored macro (the coding message says one exists) or with a "降序" refinement sorts the summary
 // by its total, high to low: a second version of the macro, different code. A Chinese request gets Chinese names and
 // text, any other English (the English UI spec). Every answer reports its usage and names the model `<asked>@mock-llm`.
@@ -214,6 +216,17 @@ function coding(msgs, user, tools) {
   return say(w.done)
 }
 
+/** A wish without a macro: reads its first input, hands in the rows its request names, says what it did. */
+function byHand(user, tools) {
+  const request = sectionOf(user, 'Request')
+  const rows = /#rows=(.+)/.exec(request)?.[1] ?? '[]'
+  if (rows.startsWith('none')) return say('没有可以整理的内容。')
+  const table = /^### (.+?) \(the input/m.exec(user)?.[1]
+  if (tools.length === 0) return toolCall('ws_read', { target: tableOf(user, { need: request }) })
+  if (tools.length === 1) return toolCall('submit_results', { results: [{ name: table, rows: JSON.parse(rows) }], summary: `读了输入，交了 ${JSON.parse(rows).length} 行。` })
+  return say('完成')
+}
+
 function mapJudge(user) {
   const items = JSON.parse((/Input items \(a JSON array of \d+ items\):\n([\s\S]*?)\n\n/.exec(user) ?? [])[1] ?? '[]')
   return say(JSON.stringify(items.map((i) => (String(i).includes('好') ? '正面' : '负面'))))
@@ -242,7 +255,7 @@ export function startMockLlm(port) {
         else if (system.includes('解读撰写人') || system.includes('commentary writer')) message = say(`（模型写的解读）${user}`)
         else {
           wait = marks(user).slow
-          message = system.includes('the **analysis stage**') ? analysis(msgs, user, tools) : coding(msgs, user, tools)
+          message = user.includes('done by you, without a macro') ? byHand(user, tools) : system.includes('the **analysis stage**') ? analysis(msgs, user, tools) : coding(msgs, user, tools)
         }
       } catch (error) {
         res.writeHead(500, { 'content-type': 'application/json' })

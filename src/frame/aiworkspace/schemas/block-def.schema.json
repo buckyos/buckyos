@@ -460,6 +460,44 @@
      }
     }
    ]
+  },
+  "outputs": {
+   "description": "(manifest 5) An HTML control: the values a front-end macro may read from this instance by name (a block of kind \"output\"). The running control answers aiws.on('output', { name }); one that is not running is read from `from` (config.<key>).",
+   "type": "object",
+   "maxProperties": 16,
+   "propertyNames": {
+    "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+   },
+   "additionalProperties": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "type"
+    ],
+    "properties": {
+     "type": {
+      "enum": [
+       "text",
+       "number",
+       "boolean",
+       "record",
+       "json"
+      ]
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 128
+     },
+     "description": {
+      "type": "string",
+      "maxLength": 1000
+     },
+     "from": {
+      "type": "string",
+      "pattern": "^config\\..{1,128}$"
+     }
+    }
+   }
   }
  },
  "$defs": {

@@ -1,0 +1,26 @@
+.aiws-ui-form { display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.aiws-ui-form textarea.aiws-field-input { width: 100%; resize: vertical; }
+.aiws-ui-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.aiws-ui-record { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-height: 260px; overflow: auto; }
+.aiws-ui-block { position: relative; max-height: 65vh; }
+.aiws-ui-block > iframe { width: 100%; height: 100%; border: 0; }
+
+.aiws-ui-button { position: relative; display: flex; width: 100%; height: 100%; }
+.aiws-ui-button > .aiws-macro-button { flex: 1; min-width: 0; }
+.aiws-root button.aiws-ui-run { flex: none; align-self: center; width: 28px; height: 28px; margin-inline-start: 4px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.aiws-ui-run[data-state='succeeded'] { color: var(--cp-success); }
+.aiws-ui-run:is([data-state='failed'], [data-state='interrupted'], [data-state='unknown']) { color: var(--cp-danger); }
+.aiws-ui-note { display: flex; flex-direction: column; gap: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.aiws-ui-binding { display: flex; flex-direction: column; gap: 10px; }
+.aiws-ui-binding-group { display: flex; flex-direction: column; gap: 6px; }
+.aiws-ui-binding-group > b { font-size: 12px; color: var(--cp-muted); font-weight: 600; }
+.aiws-ui-binding-row { display: grid; grid-template-columns: 1fr auto; gap: 4px; align-items: end; }
+.aiws-ui-binding-row > .aiws-warning { grid-column: 1 / -1; font-size: 12px; }
+.aiws-root.is-picking-block, .aiws-root.is-picking-block * { cursor: crosshair !important; }
+.aiws-ui-picking { position: fixed; inset-block-start: 12px; inset-inline: 0; margin-inline: auto; width: max-content; max-width: 90vw; z-index: 60; display: flex; align-items: center; gap: 12px; padding: 8px 14px; border: 1px solid var(--cp-border); border-radius: 8px; background: var(--cp-surface); }
+.aiws-ui-unbound { display: block; font-size: 11px; font-weight: 400; opacity: 0.85; }
+.aiws-ui-binding-note { grid-column: 1 / -1; font-size: 12px; overflow-wrap: anywhere; }
+.aiws-ui-callers { padding: 8px 0; }
+.aiws-ui-callers ul { margin: 6px 0; padding-inline-start: 18px; }
+.aiws-root.is-picking-block .aiws-near-host { visibility: hidden; }

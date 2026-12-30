@@ -16,9 +16,11 @@ async function bodyOf(request: IncomingMessage): Promise<Json> {
 export class CommandAgent {
   readonly commands: string[] = []
   readonly starts: string[] = []
+  /** What each run was given. */
+  readonly params: Json[] = []
   readonly denials: string[] = []
   startError?: string
-  fixture?: { id: string; args: Json; result: Json; denied?: { id: string; args: Json } }
+  fixture?: { id: string; resource?: string; args: Json; result: Json; denied?: { id: string; resource?: string; args: Json } }
   hold = false
   private held: (() => void)[] = []
   private readonly server: Server
@@ -69,8 +71,9 @@ export class CommandAgent {
     try {
       const { files } = await call('proc.files', {})
       const params = JSON.parse(files['request.json'].text).params ?? {}
+      this.params.push(params)
       const fixture = this.fixture
-      const step = { phase: 'begin', kind: 'command', version: 1, nth: 0, resource: fixture ? 'project' : 'zone', store_id: fixture ? 'test-store' : undefined }
+      const step = { phase: 'begin', kind: 'command', version: 1, nth: 0, resource: fixture ? fixture.resource ?? 'project' : 'zone', store_id: fixture ? 'test-store' : undefined }
       if (fixture?.denied) {
         const attempted = await call('proc.step', { ...step, ...fixture.denied })
         if (attempted.ok) throw new Error('The read-only job was allowed to write')

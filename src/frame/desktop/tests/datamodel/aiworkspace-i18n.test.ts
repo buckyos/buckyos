@@ -74,6 +74,7 @@ import * as documents from '../../src/i18n/aiworkspace/documents.ts'
 import * as people from '../../src/i18n/aiworkspace/people.ts'
 import * as receive from '../../src/i18n/aiworkspace/receive.ts'
 import * as reldate from '../../src/i18n/aiworkspace/reldate.ts'
+import * as uimacro from '../../src/i18n/aiworkspace/uimacro.ts'
 import * as video from '../../src/i18n/aiworkspace/video.ts'
 
 type Table = Record<string, string>
@@ -87,6 +88,7 @@ const PARTS: Part[] = [
   { name: 'blocks', prefixes: ['blocks', 'connector'], ...blocks },
   { name: 'blockui', prefixes: ['blockui', 'float'], ...blockui },
   { name: 'blockprops', prefixes: ['blockprops'], ...blockprops },
+  { name: 'uimacro', prefixes: ['uimacro'], ...uimacro },
   { name: 'wish', prefixes: ['wish', 'extension'], ...wish },
   { name: 'data', prefixes: ['data'], ...data },
   { name: 'directory', prefixes: ['directory'], ...directory },

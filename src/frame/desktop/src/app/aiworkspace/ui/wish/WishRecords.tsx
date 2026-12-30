@@ -13,6 +13,7 @@ import { useAiwsText } from '../../useAiwsText'
 import { useConfirm } from './confirm'
 import { AnalysisDialog, ProgramDialog, TextDialog, VersionDialog, versionOf } from './dialogs'
 import { allRecords, currentRecord, describeRecord, findRecord, shortDigest, STAGES, stageRecords, whenText, actionText } from './records'
+import { agentOnly } from './macro'
 import { useWish, type WishState } from './useWish'
 import './wish.css'
 
@@ -78,6 +79,7 @@ function RecordItem({ record, w, newest, current, open, onToggle, canChange, onD
       const analysis = findRecord(history, record.basis.analysis)?.objects.analysis
       return <RecordLink kind="analysis" label={t('aiworkspace.wishcard.record.basisAnalysis')} onOpen={analysis ? () => onDialog({ kind: 'analysis', objectId: analysis }) : undefined} />
     }
+    if (agentOnly(w.payload?.program)) return <RecordLink kind="prompt" label={t('aiworkspace.wishcard.record.basisPrompt')} onOpen={record.objects.prompt ? () => onDialog({ kind: 'prompt', objectId: record.objects.prompt! }) : undefined} />
     const source = findRecord(history, record.basis.program_record)?.objects.source
     const isCurrent = Boolean(record.basis.program) && w.payload?.program?.digest === record.basis.program
     return <RecordLink kind="program" label={t('aiworkspace.wishcard.record.macro', { digest: shortDigest(record.basis.program) })}

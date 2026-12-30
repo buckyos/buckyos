@@ -1,4 +1,5 @@
-use super::{remap, TemplateFiles};
+use super::TemplateFiles;
+use aiworkspace_core::plan::remap_ids;
 use crate::ext::{BuildInput, BuildOpts};
 use crate::workspace::{Caller, Workspace};
 use aiworkspace_core::access::Cap;
@@ -237,7 +238,7 @@ impl Workspace {
                     return Err(WsError::invalid_op("conflicting definition; use ext.upgrade first"));
                 }
                 instances.insert(row.entity_id.clone(), new.to_string());
-                remap(&mut payload, &ids);
+                remap_ids(&mut payload, &ids);
                 plan.instance(&row, &payload);
             }
         } else {
@@ -281,7 +282,7 @@ impl Workspace {
                     plan.warnings.push(format!("{id}: custom placement retained"));
                 }
                 let mut payload = prototype["payload"].clone();
-                remap(&mut payload, &ids);
+                remap_ids(&mut payload, &ids);
                 let surface = rules.surfaces.contains(id) && payload["kind"] == "surface";
                 for (key, value) in payload["config"].as_object().into_iter().flatten() {
                     if let Some((_, spec)) = child {

@@ -1361,6 +1361,12 @@ fn dir_replace(p: &mut Planner, op: &Value) -> OpResult {
 /// children are not copied; generation records are not carried over.
 fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
     only_keys(op, &["entity_id", "new_entity_id", "parent_id", "order_key", "name", "placement"])?;
+    clone_data(p, op, &BTreeMap::new(), false)
+}
+
+/// `ids`: what was copied before it, which its references follow. `fresh`: a table keeps its fields without the records,
+/// a rich text starts empty.
+fn clone_data(p: &mut Planner, op: &Value, ids: &BTreeMap<String, String>, fresh: bool) -> OpResult {
     let id = get_str(op, "entity_id")?;
     let new_id = get_str(op, "new_entity_id")?;
     let src = p.entity_alive(id)?;
@@ -1378,7 +1384,7 @@ fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
         TYPE_RECORD => crate::types::record_nested(&payload),
         TYPE_RICHTEXT => {
             let rt = p.ov.richtext(id)?.ok_or_else(|| WsError::invalid_op("rich text state missing"))?;
-            json!({ "content": rt.meta.ast })
+            if fresh { json!({}) } else { json!({ "content": rt.meta.ast }) }
         }
         TYPE_TABLE => {
             payload.remove("source_ref");
@@ -1392,6 +1398,8 @@ fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
                 v["order_key"] = json!(f.order_key);
                 if f.def.ref_table.as_deref() == Some(id) {
                     v["ref_table"] = json!(new_id);
+                } else {
+                    remap_ids(&mut v, ids);
                 }
                 v
             }).collect();
@@ -1399,10 +1407,19 @@ fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
             Value::Object(payload)
         }
         TYPE_WISH => {
-            for k in ["last_run", "analysis", "program", "history"] {
+            for k in ["last_run", "analysis", "history"] {
                 payload.remove(k);
             }
-            Value::Object(payload)
+            // a macro is made for its wish; what an Agent may update goes with the request
+            let program = payload.remove("program").filter(|p| p["language"] == crate::wish::LANGUAGE_AGENT);
+            let mut payload = Value::Object(payload);
+            remap_ids(&mut payload, ids);
+            if let Some(mut program) = program {
+                remap_ids(&mut program["manifest"], ids);
+                program["digest"] = json!(crate::wish::macro_digest("", &program["manifest"]));
+                payload["program"] = program;
+            }
+            payload
         }
         TYPE_ANNOTATION => {
             payload.remove("author");
@@ -1424,12 +1441,13 @@ fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
         }
     }
     let (_, inverse) = entity_create(p, &create)?;
-    if src.type_id == TYPE_TABLE {
+    if src.type_id == TYPE_TABLE && !fresh {
         let own: Vec<String> = p.ov.fields(id)?.into_iter().filter(|f| f.alive() && f.def.ref_table.as_deref() == Some(id)).map(|f| f.field_id).collect();
         let mut records = Vec::new();
         p.ov.scan_records(id, &mut |r| {
             if r.alive() {
                 let mut values = r.values.clone();
+                values.values_mut().for_each(|v| remap_ids(v, ids));
                 for f in &own {
                     if let Some(v) = values.get_mut(f).filter(|v| v["entity_id"] == json!(id)) {
                         v["entity_id"] = json!(new_id);
@@ -1457,19 +1475,54 @@ pub fn clone_id(seed: &str, old: &str) -> String {
     format!("c{}", &sha256_hex(format!("{seed}\n{old}").as_bytes())[..26])
 }
 
-/// `tree.clone { source_id, parent_id, order_key?, placement?, slot?, content?: "private", id_seed? }` (扩展控件 P1,
-/// Q17): a deep copy of a Block subtree — a Cell, a group or a control with everything under it — under `parent_id`,
-/// in one operation the service, the WASM replica and an offline client plan alike. Every copy gets the id
-/// `clone_id(id_seed, old id)` (`id_seed` defaults to `<seq>.<op index>`; a client passes its own to know the ids
-/// beforehand); parents, order and placements carry over, `slot`s too, and the root takes `order_key` (default: last),
-/// `placement` and `slot` (`null` drops it) when given. `def_ref` is kept: instances share their definition. Data a
-/// copied Block owns (`owns`, `content: "private"`) is cloned with `entity.clone` into the target Surface's content
-/// folder and the copy's `source_ref` / `bindings` follow it (the copy owns the clone); data bound from elsewhere stays
-/// shared. A connector inside the subtree is copied when each bound end is in the subtree (rebound to the copies) and
-/// left out when one crosses its border. Rights: `structure` on the target, `read` on the source. The normalized
-/// operation records `id_seed` and `new_ids { <old>: <new> }` (data clones included); the Commit result lists them.
+/// Where a definition names another entity: references and bindings (a Block's `source_ref`, connector ends, note anchors,
+/// record bodies and values — a record reference names its table, the parent of a tree table's record that table itself —,
+/// a table's `base_date.ref`, rich text links, dependencies), a Surface's content folder and its way back, a wish's output,
+/// a selector's Cell, what a button gives a front-end macro, a result's wish, the table a record reference field points
+/// into (`ref_table`).
+const ID_KEYS: &[&str] = &["entity_id", "content_folder_id", "surface_id", "container_id", "cell_id", "wish_id", "ref_table", "default_surface"];
+
+/// Every entity id `v` names, as `ids` maps it; another Workspace's references (`workspace_id`) are left as they are.
+pub fn remap_ids(v: &mut Value, ids: &BTreeMap<String, String>) {
+    match v {
+        Value::Object(o) if !o.contains_key("workspace_id") => {
+            for (k, x) in o.iter_mut() {
+                match x {
+                    Value::String(id) if ID_KEYS.contains(&k.as_str()) => {
+                        if let Some(n) = ids.get(id.as_str()) {
+                            *id = n.clone();
+                        }
+                    }
+                    _ => remap_ids(x, ids),
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| remap_ids(x, ids)),
+        _ => {}
+    }
+}
+
+/// `tree.clone { source_id, parent_id, order_key?, placement?, slot?, content?: "private", id_seed?, title?, params? }`
+/// (扩展控件 P1, Q17): a deep copy of a Block subtree — a Cell, a group or a control with everything under it — or of a
+/// canvas, or a canvas folder with its canvases, under `parent_id`, in one operation the service, the WASM replica and an
+/// offline client plan alike. Every copy gets the id `clone_id(id_seed, old id)` (`id_seed` defaults to
+/// `<seq>.<op index>`; a client passes its own to know the ids beforehand); parents, order and placements carry over,
+/// `slot`s too, and the root takes `order_key` (default: last), `placement` and `slot` (`null` drops it) when given.
+/// `def_ref` is kept: instances share their definition, and macros are shared as well. Data a copied Block owns (`owns`,
+/// `content: "private"`) is cloned with `entity.clone` into the target Surface's content folder and the copy's
+/// `source_ref` / `bindings` follow it (the copy owns the clone); data bound from elsewhere stays shared. A connector
+/// inside the subtree is copied when each bound end is in the subtree (rebound to the copies) and left out when one
+/// crosses its border.
+///
+/// A canvas gets a content folder of its own; what its Blocks show from the original's is cloned into it, unless the Block
+/// says `data_ownership: "shared"`, and starts empty where it says `"fresh"`. Macros stay shared; a wish the Agent carries
+/// out without one is copied, reading and updating the copied tables. References between copied canvases follow the
+/// copies. `title` names the root, `params` sets the defaults of the page parameters the copied canvases declare.
+///
+/// Rights: `structure` on the target, `read` on the source. The normalized operation records `id_seed` and
+/// `new_ids { <old>: <new> }` (data clones included); the Commit result lists them.
 fn tree_clone(p: &mut Planner, op: &Value) -> OpResult {
-    only_keys(op, &["source_id", "parent_id", "order_key", "placement", "slot", "content", "id_seed", "new_ids"])?;
+    only_keys(op, &["source_id", "parent_id", "order_key", "placement", "slot", "content", "id_seed", "new_ids", "title", "params"])?;
     let source_id = get_str(op, "source_id")?;
     let parent_id = get_str(op, "parent_id")?;
     if op.get("content").is_some_and(|c| c != "private") {
@@ -1484,13 +1537,24 @@ fn tree_clone(p: &mut Planner, op: &Value) -> OpResult {
     if !p.access.can_read(&p.ov, &src)? {
         return Err(WsError::not_found(format!("entity {source_id} not found")));
     }
-    if is_system_id(source_id) || !(src.type_id == TYPE_CELL || crate::types::is_block_container(&src)) {
-        return Err(WsError::invalid_op("tree.clone copies a Block, a group or a control with its subtree"));
+    let canvas = src.type_id == TYPE_CONTAINER && (container_kind(&src) == "surface" || is_canvas_folder(&p.ov, &src)?);
+    if is_system_id(source_id) || !(canvas || src.type_id == TYPE_CELL || crate::types::is_block_container(&src)) {
+        return Err(WsError::invalid_op("tree.clone copies a Block, a group, a control, a canvas or a canvas folder with its subtree"));
+    }
+    if !canvas && (op.get("title").is_some() || op.get("params").is_some()) {
+        return Err(WsError::invalid_op("title and params belong to a copied canvas"));
     }
     // the subtree, parents first; another person's personal entities are not the caller's to copy
     let mut rows = vec![src.clone()];
     alive_descendants(p, source_id, &mut rows)?;
     rows.retain(|r| p.access.sees_scope(r));
+    if canvas {
+        for r in &rows {
+            if !p.access.can_read(&p.ov, r)? {
+                return Err(WsError::denied("a canvas in this folder is not yours to read"));
+            }
+        }
+    }
     let inside: BTreeSet<String> = rows.iter().map(|r| r.entity_id.clone()).collect();
     let crosses = |r: &EntityRow| {
         crate::types::is_connector(&r.type_id, &r.payload)
@@ -1498,132 +1562,201 @@ fn tree_clone(p: &mut Planner, op: &Value) -> OpResult {
     };
     rows.retain(|r| !crosses(r));
     let mut ids: BTreeMap<String, String> = rows.iter().map(|r| (r.entity_id.clone(), clone_id(&seed, &r.entity_id))).collect();
+    let mut inverse = Vec::new();
+    let (tree, blocks): (Vec<EntityRow>, Vec<EntityRow>) = rows.into_iter().partition(|r| r.type_id == TYPE_CONTAINER && matches!(container_kind(r), "surface" | "folder"));
+    // the canvases with their content folders
+    let mut folders: BTreeMap<String, String> = BTreeMap::new();
+    for r in &tree {
+        let Some(folder) = r.payload.get("content_folder_id").and_then(Value::as_str) else { continue };
+        let new_id = clone_id(&seed, folder);
+        let title = op.get("title").filter(|_| r.entity_id == source_id).or(r.payload.get("title")).cloned();
+        let last = p.ov.children(CANVAS_CONTENT_ID)?.last().map(|e| e.order_key.clone());
+        let mut payload = json!({ "kind": "folder", "system": "surface_content", "surface_id": ids[&r.entity_id] });
+        if let Some(t) = title {
+            payload["title"] = t;
+        }
+        let (_, inv) = entity_create(p, &json!({ "op": "entity.create", "entity_id": new_id, "type_id": TYPE_CONTAINER, "parent_id": CANVAS_CONTENT_ID,
+            "order_key": crate::order_key::order_key_between(last.as_deref(), None)?, "payload": payload }))?;
+        inverse.push(inv.unwrap_or_default());
+        folders.insert(folder.to_string(), new_id.clone());
+        ids.insert(folder.to_string(), new_id);
+    }
+    let mut unset: BTreeSet<&str> = op.get("params").and_then(Value::as_object).into_iter().flat_map(|o| o.keys()).map(String::as_str).collect();
+    if op.get("params").is_some_and(|v| !v.is_object()) {
+        return Err(WsError::invalid_schema("params must be an object").at("/params"));
+    }
+    for r in &tree {
+        let mut payload = r.payload.clone();
+        if let Some(title) = op.get("title").filter(|_| r.entity_id == source_id) {
+            payload.insert("title".into(), title.clone());
+        }
+        if let Some(params) = payload.get_mut("config").and_then(|c| c.get_mut("params")) {
+            let declared: BTreeSet<String> = params["definitions"].as_array().into_iter().flatten().filter_map(|d| d["id"].as_str()).map(str::to_string).collect();
+            for (id, value) in op.get("params").and_then(Value::as_object).into_iter().flatten().filter(|(id, _)| declared.contains(*id)) {
+                params["defaults"][id] = value.clone();
+                unset.remove(id.as_str());
+            }
+        }
+        inverse.push(copy_row(p, op, r, payload, &ids)?);
+    }
+    if let Some(id) = unset.first() {
+        return Err(WsError::invalid_op(format!("no copied canvas declares the parameter {id}")));
+    }
     // own data of the copied Blocks: cloned next to the target Surface's other own data
     let mut owned: Vec<String> = Vec::new();
-    for r in &rows {
+    let mut fresh: BTreeSet<String> = BTreeSet::new();
+    for r in &blocks {
+        let ownership = r.payload.get("data_ownership").and_then(Value::as_str);
         for e in p.ov.refs_from(&r.entity_id)? {
-            if e.kind == "owns" && e.dst_workspace_id.is_empty() && !owned.contains(&e.dst_entity_id) && p.ov.entity(&e.dst_entity_id)?.is_some_and(|d| d.alive()) {
-                owned.push(e.dst_entity_id.clone());
+            if !e.dst_workspace_id.is_empty() || !(e.kind == "owns" || canvas && e.kind == "bind" && ownership != Some("shared")) {
+                continue;
+            }
+            let Some(d) = p.ov.entity(&e.dst_entity_id)?.filter(|d| d.alive()) else { continue };
+            if canvas && (!is_canvas_data(&d) || home_folder(p, &d.entity_id)?.is_none_or(|f| !folders.contains_key(&f))) {
+                continue;
+            }
+            if ownership == Some("fresh") {
+                fresh.insert(d.entity_id.clone());
+            }
+            if !owned.contains(&d.entity_id) {
+                owned.push(d.entity_id);
             }
         }
     }
     let mut inverse_data = Vec::new();
     if !owned.is_empty() {
-        let folder = match surface_of(&p.ov, parent_id)?.and_then(|s| s.payload.get("content_folder_id").and_then(Value::as_str).map(str::to_string)) {
-            Some(f) => f,
-            None => p.ov.edge(&owned[0])?.map(|e| e.parent_id).ok_or_else(|| WsError::invalid_op("owned data has no folder"))?,
+        let shared_folder = match (canvas, surface_of(&p.ov, parent_id)?.and_then(|s| s.payload.get("content_folder_id").and_then(Value::as_str).map(str::to_string))) {
+            (true, _) => None,
+            (_, Some(f)) => Some(f),
+            _ => Some(p.ov.edge(&owned[0])?.map(|e| e.parent_id).ok_or_else(|| WsError::invalid_op("owned data has no folder"))?),
         };
-        let mut last = p.ov.children(&folder)?.last().map(|e| e.order_key.clone());
-        for data_id in &owned {
-            let new_id = clone_id(&seed, data_id);
-            let key = crate::order_key::order_key_between(last.as_deref(), None)?;
-            last = Some(key.clone());
-            let (_, inv) = entity_clone(p, &json!({ "op": "entity.clone", "entity_id": data_id, "new_entity_id": new_id, "parent_id": folder, "order_key": key }))?;
+        // a table after the tables its records refer to, a wish after what it reads
+        while !owned.is_empty() {
+            let mut next = 0;
+            for (i, id) in owned.iter().enumerate() {
+                let reads = p.ov.entity(id)?.filter(|e| e.type_id == TYPE_WISH).and_then(|e| e.payload.get("inputs").cloned());
+                let waits = p.ov.fields(id)?.into_iter().any(|f| f.alive() && f.def.ref_table.as_ref().is_some_and(|t| t != id && owned.contains(t)))
+                    || reads.iter().flat_map(|i| i.as_array()).flatten().any(|i| i["entity_id"].as_str().is_some_and(|t| owned.iter().any(|o| o == t)));
+                if !waits {
+                    next = i;
+                    break;
+                }
+            }
+            let data_id = owned.remove(next);
+            let folder = match &shared_folder {
+                Some(f) => f.clone(),
+                None => home_folder(p, &data_id)?.and_then(|f| folders.get(&f).cloned()).ok_or_else(|| WsError::invalid_op("owned data has no folder"))?,
+            };
+            let last = p.ov.children(&folder)?.last().map(|e| e.order_key.clone());
+            let new_id = clone_id(&seed, &data_id);
+            let mut clone = json!({ "op": "entity.clone", "entity_id": data_id, "new_entity_id": new_id, "parent_id": folder,
+                "order_key": crate::order_key::order_key_between(last.as_deref(), None)? });
+            if canvas {
+                if let Some(row) = p.ov.entity(&data_id)? {
+                    if let Some(n) = row.name.as_deref().filter(|n| !crate::naming::entity_follows(&row) && !n.is_empty()) {
+                        if !p.name_taken(&folder, n, "", SCOPE_SHARED)? {
+                            clone["name"] = json!(n);
+                        }
+                    }
+                }
+            }
+            let (_, inv) = clone_data(p, &clone, &ids, fresh.contains(&data_id))?;
             inverse_data.extend(inv.unwrap_or_default());
-            ids.insert(data_id.clone(), new_id);
+            ids.insert(data_id, new_id);
         }
     }
-    let remap = |v: &mut Value, ids: &BTreeMap<String, String>| {
-        if let Some(n) = v.get("entity_id").and_then(Value::as_str).and_then(|id| ids.get(id)) {
-            v["entity_id"] = json!(n);
-        }
-    };
     let mut inverse_blocks = Vec::new();
-    for (i, r) in rows.iter().enumerate() {
-        let edge = p.ov.edge(&r.entity_id)?.ok_or_else(|| WsError::invalid_op("entity has no tree edge"))?;
-        let mut payload = r.payload.clone();
-        for key in ["source_ref", "start", "end"] {
-            if let Some(v) = payload.get_mut(key).filter(|v| v.is_object()) {
-                remap(v, &ids);
-            }
-        }
-        if let Some(b) = payload.get_mut("bindings").and_then(Value::as_object_mut) {
-            for v in b.values_mut() {
-                match v {
-                    Value::Array(list) => list.iter_mut().for_each(|item| remap(item, &ids)),
-                    _ => remap(v, &ids),
-                }
-            }
-        }
-        if payload.get("view").is_some_and(|v| v["type"] == "photo_wall") {
-            if let Some(id) = payload.get("config").and_then(|c| c["source"]["cell_id"].as_str()).and_then(|id| ids.get(id)) {
-                payload["config"]["source"]["cell_id"] = json!(id);
-            }
-        }
-        if payload.get("view").is_some_and(|v| v["type"] == "directory") {
-            if let Some(base) = payload.get_mut("config").and_then(|c| c.get_mut("base_date")) {
-                remap(base, &ids);
-            }
-        }
-        if payload.get("kind").and_then(Value::as_str) == Some("map") {
-            if let Some(routes) = payload.get_mut("config").and_then(|c| c.get_mut("routes")).and_then(Value::as_array_mut) {
-                for route in routes {
-                    for key in ["from", "to"] {
-                        if let Some(place) = route.get_mut(key) {
-                            remap(place, &ids);
-                        }
-                    }
-                    if let Some(parts) = route.get_mut("segments").and_then(Value::as_array_mut) {
-                        for stop in parts.iter_mut().filter_map(|part| part.get_mut("to")) {
-                            remap(stop, &ids);
-                        }
-                    }
-                }
-            }
-        }
-        let mut create = json!({ "op": "entity.create", "entity_id": ids[&r.entity_id], "type_id": r.type_id, "schema_version": r.schema_version });
-        if i == 0 {
-            create["parent_id"] = json!(parent_id);
-            create["order_key"] = match op.get("order_key").filter(|v| !v.is_null()) {
-                Some(k) => k.clone(),
-                None => json!(crate::order_key::order_key_between(p.ov.children(parent_id)?.last().map(|e| e.order_key.as_str()), None)?),
-            };
-            if let Some(pl) = op.get("placement").filter(|v| !v.is_null()).cloned().or(edge.placement.clone()) {
-                let mut pl = pl;
-                if pl.get("viewport").is_some() && parent_id == edge.parent_id && op.get("placement").is_none_or(Value::is_null) {
-                    for k in ["dx", "dy"] {
-                        pl["viewport"][k] = json!(pl["viewport"][k].as_f64().unwrap_or(0.0) + 16.0);
-                    }
-                }
-                create["placement"] = pl;
-            }
-            match op.get("slot") {
-                Some(Value::Null) => {
-                    payload.remove("slot");
-                }
-                Some(s) => {
-                    payload.insert("slot".into(), s.clone());
-                }
-                None => {}
-            }
-            if let Some(n) = r.name.as_deref() {
-                if !p.name_taken(parent_id, n, "", &r.scope)? && !crate::naming::entity_follows(r) {
-                    create["name"] = json!(n);
-                }
-            }
-        } else {
-            create["parent_id"] = json!(ids.get(&edge.parent_id).ok_or_else(|| WsError::invalid_op("subtree parent missing"))?);
-            create["order_key"] = json!(edge.order_key);
-            if let Some(pl) = &edge.placement {
-                create["placement"] = pl.clone();
-            }
-            if let Some(n) = &r.name {
-                create["name"] = json!(n);
-            }
-        }
-        if let Some(sid) = &r.schema_id {
-            create["schema_id"] = json!(sid);
-        }
-        create["payload"] = Value::Object(payload);
-        let (_, inv) = entity_create(p, &create)?;
-        inverse_blocks.extend(inv.unwrap_or_default());
+    for r in &blocks {
+        inverse_blocks.extend(copy_row(p, op, r, r.payload.clone(), &ids)?);
     }
     inverse_blocks.reverse();
     inverse_blocks.extend(inverse_data);
+    inverse_blocks.extend(inverse.into_iter().rev().flatten());
     let mut norm = op.clone();
     norm["id_seed"] = json!(seed);
     norm["new_ids"] = json!(ids);
     Ok((norm, Some(inverse_blocks)))
+}
+
+/// What a canvas shows and a copy of it may get a copy of: not its macros or definitions, which are shared.
+fn is_canvas_data(e: &EntityRow) -> bool {
+    matches!(e.type_id.as_str(), TYPE_TABLE | TYPE_RICHTEXT | TYPE_RECORD | TYPE_ASSET | TYPE_ANNOTATION) || e.type_id == TYPE_WISH && crate::wish::is_agent_only(&e.payload)
+}
+
+/// The canvas content folder `id` lies in.
+fn home_folder(p: &Planner, id: &str) -> WsResult<Option<String>> {
+    let mut at = id.to_string();
+    for step in ancestors(&p.ov, id) {
+        let step = step?;
+        if step == CANVAS_CONTENT_ID {
+            return Ok(Some(at));
+        }
+        at = step;
+    }
+    Ok(None)
+}
+
+/// Create the copy of one entity of a `tree.clone`: the root goes where the operation says, the rest under its parent's
+/// copy.
+fn copy_row(p: &mut Planner, op: &Value, r: &EntityRow, payload: JsonMap, ids: &BTreeMap<String, String>) -> WsResult<Vec<Value>> {
+    let root = r.entity_id == get_str(op, "source_id")?;
+    let edge = p.ov.edge(&r.entity_id)?.ok_or_else(|| WsError::invalid_op("entity has no tree edge"))?;
+    let mut payload = Value::Object(payload);
+    let kept = (payload["data_ownership"] == "shared").then(|| (payload["source_ref"].clone(), payload["bindings"].clone()));
+    remap_ids(&mut payload, ids);
+    if let Some((source, bindings)) = kept {
+        for (key, value) in [("source_ref", source), ("bindings", bindings)] {
+            if !value.is_null() {
+                payload[key] = value;
+            }
+        }
+    }
+    let mut create = json!({ "op": "entity.create", "entity_id": ids[&r.entity_id], "type_id": r.type_id, "schema_version": r.schema_version });
+    if root {
+        let parent_id = get_str(op, "parent_id")?;
+        create["parent_id"] = json!(parent_id);
+        create["order_key"] = match op.get("order_key").filter(|v| !v.is_null()) {
+            Some(k) => k.clone(),
+            None => json!(crate::order_key::order_key_between(p.ov.children(parent_id)?.last().map(|e| e.order_key.as_str()), None)?),
+        };
+        if let Some(pl) = op.get("placement").filter(|v| !v.is_null()).cloned().or(edge.placement.clone()) {
+            let mut pl = pl;
+            if pl.get("viewport").is_some() && parent_id == edge.parent_id && op.get("placement").is_none_or(Value::is_null) {
+                for k in ["dx", "dy"] {
+                    pl["viewport"][k] = json!(pl["viewport"][k].as_f64().unwrap_or(0.0) + 16.0);
+                }
+            }
+            create["placement"] = pl;
+        }
+        match (op.get("slot"), payload.as_object_mut()) {
+            (Some(Value::Null), Some(o)) => {
+                o.remove("slot");
+            }
+            (Some(s), Some(o)) => {
+                o.insert("slot".into(), s.clone());
+            }
+            _ => {}
+        }
+        if let Some(n) = r.name.as_deref().filter(|_| op.get("title").is_none()) {
+            if !p.name_taken(parent_id, n, "", &r.scope)? && !crate::naming::entity_follows(r) {
+                create["name"] = json!(n);
+            }
+        }
+    } else {
+        create["parent_id"] = json!(ids.get(&edge.parent_id).ok_or_else(|| WsError::invalid_op("subtree parent missing"))?);
+        create["order_key"] = json!(edge.order_key);
+        if let Some(pl) = &edge.placement {
+            create["placement"] = pl.clone();
+        }
+        if let Some(n) = &r.name {
+            create["name"] = json!(n);
+        }
+    }
+    if let Some(sid) = &r.schema_id {
+        create["schema_id"] = json!(sid);
+    }
+    create["payload"] = payload;
+    Ok(entity_create(p, &create)?.1.unwrap_or_default())
 }
 
 /// Plan a whole Commit. On success the returned overlay is the candidate state.

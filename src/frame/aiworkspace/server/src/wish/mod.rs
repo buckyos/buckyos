@@ -34,6 +34,7 @@ pub const RENDERERS: &str = include_str!("../../../aiws/renderers.json");
 pub const CONTROLS: &str = include_str!("../../../aiws/controls.json");
 pub const ANALYZE_SYSTEM: &str = include_str!("../../../aiws/prompts/analyze.md");
 pub const CODE_SYSTEM: &str = include_str!("../../../aiws/prompts/code.md");
+pub const AGENT_SYSTEM: &str = include_str!("../../../aiws/prompts/agent.md");
 
 /// Deployment configuration of wish runs: the models and limits every stage hands its executor (`budget`).
 #[derive(Clone)]
@@ -269,16 +270,20 @@ impl StageState {
 /// The readiness of a stage (第一期 §2.1): coding needs a current analysis; running needs that and a stored macro that
 /// still fits its inputs (`NEEDS_CODING` with the reasons otherwise).
 pub fn ready(ctx: &dyn ReadCtx, payload: &aiworkspace_core::model::JsonMap, stage: &str) -> WsResult<()> {
+    let agent_only = aiworkspace_core::wish::is_agent_only(payload);
+    if agent_only && stage != STAGE_RUN {
+        return Err(WsError::invalid_op("This wish has no macro: its Agent does what the request says each time it runs. Turn that off in its properties to have a macro made"));
+    }
     if stage == STAGE_ANALYZE {
         return Ok(());
     }
-    if payload.get("analysis").is_none() {
+    if payload.get("analysis").is_none() && !agent_only {
         return Err(WsError::sub(Code::InvalidOperation, "NEEDS_ANALYSIS", "This wish has not been analyzed yet: analyze it first"));
     }
     if aiworkspace_core::wish::needs_analysis(payload) {
         return Err(WsError::sub(Code::InvalidOperation, "NEEDS_ANALYSIS", "The request, knowledge, refinements, inputs or execution configuration changed after the analysis: analyze again first"));
     }
-    if !aiworkspace_core::freshness::analysis_sources_changed(ctx, payload)?.is_empty() {
+    if !agent_only && !aiworkspace_core::freshness::analysis_sources_changed(ctx, payload)?.is_empty() {
         return Err(WsError::sub(Code::InvalidOperation, "NEEDS_ANALYSIS", "Documents the task description relies on (definitions, rules) changed after the analysis: analyze again first"));
     }
     if stage == STAGE_RUN {
@@ -480,6 +485,9 @@ pub fn start(state: &Arc<AppState>, caller: &Caller, ws_id: &str, program: &str,
             }
         }
         let payload = read["content"]["payload"].as_object().cloned().unwrap_or_default();
+        if payload.get("program").is_some_and(|p| aiworkspace_core::uimacro::is_ui_macro(&p["manifest"])) {
+            return Err(WsError::sub(Code::InvalidOperation, "NEEDS_INTERACTION", "this macro asks the person who starts it: use the button it is bound to, in an open workspace"));
+        }
         ws.read_ctx(|ctx| ready(ctx, &payload, &stage))?;
         if stage == STAGE_RUN && payload.get("program").is_some_and(|p| aiworkspace_core::commands::has_commands(&p["manifest"]) || p["manifest"].get("targets").is_some()) {
             return Err(WsError::sub(Code::InvalidOperation, "DELEGATION_REQUIRED", "this is a background macro: it runs through the owner's Agent, after it was published (macro.prepare)"));
@@ -549,6 +557,13 @@ pub fn get(state: &Arc<AppState>, caller: &Caller, ws_id: &str, run_id: &str) ->
         let run = settle_lapsed(ws, &rt, caller, run)?;
         view_for(ws, caller, &rt, &run, true)
     })
+}
+
+/// `proc.get { confirm_token }`: the run this confirmation started, for a caller whose `proc.start` answer was lost. It
+/// starts nothing.
+pub fn get_confirmed(state: &Arc<AppState>, caller: &Caller, ws_id: &str, token: &str) -> WsResult<Value> {
+    let run_id = state.with_ws(ws_id, |ws| ws.wish_run_by_key(&caller.principal, &macros::confirm_key(token)))?.ok_or_else(|| WsError::not_found("this confirmation started no run"))?;
+    get(state, caller, ws_id, &run_id)
 }
 
 fn settle_lapsed(ws: &mut aiworkspace_store::workspace::Workspace, rt: &WishRuntime, caller: &Caller, mut run: Value) -> WsResult<Value> {

@@ -25,6 +25,7 @@ import { CalendarClock, ClipboardCopy, Columns3, IndentDecrease, IndentIncrease,
 import { LockScope } from '../blocks/editors'
 import { BlockTitle } from '../blocks/BlockTitle'
 import { useFlowBlock } from '../blocks/flowContext'
+import { publishPick, usePick } from '../uimacro/instances'
 import { TableBlockContext } from './TableBlockContext'
 import { useRecordAction } from '../extensions/useContextAction'
 import { FootprintFilters } from './FootprintFilters'
@@ -45,7 +46,7 @@ import { consumeIntent, requestIntent, useEditorToolbar, useIntent, type TableIn
 import type { ToolbarItem } from '../blocks/registry'
 import { annotatedRecords, requestRecordFocus, useRecordFocus } from '../controls/data/focus'
 import { hasParameters, intersectFilters } from '../../api/tableQuery'
-import { paramExpression, useViewParams } from '../controls/schedule/params'
+import { paramExpression, resolveConfig, useViewParams } from '../controls/schedule/params'
 import { useLinkedRecord, chronological } from '../controls/schedule/state'
 import { viewKey } from '../controls/data/viewState'
 import { useTableBase } from '../baseDate'
@@ -566,7 +567,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       [{ op: 'entity.set_keys', entity_id: cellId, keys: [{ key: 'config', value: { ...own, display: id }, expect: { rev: cell.content.key_revs.config ?? 0 } }] }])
   }
   // what a record added here starts with: the display's declared values, never read back out of the filter
-  const starts = useMemo(() => (fields && !sourceMode ? createValues(fields, payload.config, {}, (field) => computed.has(field.field_id) && field.field_id !== partition?.field_id) as Record<string, Json> : {}), [fields, sourceMode, payload.config, computed, partition])
+  const starts = useMemo(() => (fields && !sourceMode ? createValues(fields, resolveConfig(payload.config, data.parameterValues) as Record<string, Json>, {}, (field) => computed.has(field.field_id) && field.field_id !== partition?.field_id) as Record<string, Json> : {}), [fields, sourceMode, payload.config, data.parameterValues, computed, partition])
 
   type Side = 'before' | 'after'
   const sorted = Boolean((sessionView.sorts?.length ?? 0) || payload.sorts?.length || payload.config?.stop_order)
@@ -929,6 +930,18 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const editBarRow = editBar ? rows.rows.find((row) => row?.record_id === editBar.recordId) : undefined
   const editBarField = editBar ? fields?.find((field) => field.field_id === editBar.fieldId) : undefined
 
+  // ---- what this view has picked, for the buttons that read it: the ticked rows, else the one last clicked or opened
+  const picks = Boolean(block) && !sourceMode
+  const ticking = selection !== null
+  const pick = usePick(picks ? cellId : '')
+  const picked = !ticking && pick?.sourceId === sourceId ? pick.ids[0] : undefined
+  const pickRow = (id: string | undefined) => { if (picks && !ticking) publishPick(store, cellId, sourceId, id ? [id] : []) }
+  useEffect(() => { if (picks && selection) publishPick(store, cellId, sourceId, [...selection]) }, [picks, selection, store, cellId, sourceId])
+  useEffect(() => (picks && ticking ? () => publishPick(store, cellId, sourceId, []) : undefined), [picks, ticking, store, cellId, sourceId])
+  useEffect(() => { if (picks && !ticking && openRecord) publishPick(store, cellId, sourceId, [openRecord]) }, [picks, ticking, openRecord, store, cellId, sourceId])
+  const pickedAway = picked !== undefined && shown.done && !shown.loading && !shown.error && !shown.rows.some((row) => row.record_id === picked)
+  useEffect(() => { if (pickedAway) publishPick(store, cellId, sourceId, []) }, [pickedAway, store, cellId, sourceId])
+
   const publishes = size === 'tab' && !compact
   useEffect(() => {
     if (!publishes) return
@@ -1128,9 +1141,11 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         window.clearTimeout(titleRelease.current)
         e.currentTarget.dataset.pointer = e.pointerType
       }}
-      onClickCapture={interactiveStatic || awaitingLock || schedule.enabled || focusTarget ? (e) => {
+      onClickCapture={picks || interactiveStatic || awaitingLock || schedule.enabled || focusTarget ? (e) => {
         const target = e.target as HTMLElement
         const record = target.closest<HTMLElement>('.aiws-tr[data-record-id],.aiws-table-card[data-record-id]')?.dataset.recordId
+        const at = record ?? target.closest<HTMLElement>('.aiws-board-card[data-record-id]')?.dataset.recordId
+        if (at || target.matches('.aiws-table-scroll, .aiws-grid-rows')) pickRow(at)
         if (record && isFootprint && target.closest('.aiws-foot-cell')) return
         if (record && focusTarget) {
           const dest = store.outline.get(focusTarget)
@@ -1150,7 +1165,12 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       } : undefined} className="aiws-table" data-testid={`aiws-table-${tableId}`} data-total={rows.total} data-loaded={rows.rows.length} data-compact={compact ? 'true' : 'false'}
       data-tree={asTree ? 'true' : decl ? 'flat' : undefined} data-matched={rows.matched} onPaste={compact ? undefined : tree.onPaste}
       data-layout={layout} data-interactive-cards={layout === 'cards' && block?.depth === 0 && (interactiveStatic || block.mode === 'view') ? '' : undefined} data-size={canvasGrid ? 'canvas' : size} data-phone={phone ? 'true' : undefined} data-selecting={selection ? 'true' : undefined}
-      onFocusCapture={publishes ? (event) => { const id = (event.target as HTMLElement).closest<HTMLElement>('.aiws-tr[data-record-id]')?.dataset.recordId; if (id) setFocusedRecord(id) } : undefined}>
+      onFocusCapture={publishes || picks ? (event) => {
+        const id = (event.target as HTMLElement).closest<HTMLElement>('.aiws-tr[data-record-id]')?.dataset.recordId
+        if (!id) return
+        if (publishes) setFocusedRecord(id)
+        pickRow(id)
+      } : undefined}>
       {flow ? flow.tableHeading && createPortal(heading, flow.tableHeading) : heading}
       {isFootprint && styles.length > 0 && <FootprintFilters source={sourceId} view={sourceMode ? undefined : cellId}
         roster={payload.bindings?.roster?.entity_id} filter={sessionView.filter} set={filter => setSessionView({ ...sessionView, filter })} />}
@@ -1222,7 +1242,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         </div>
       ) : layout === 'board' && boardBy ? (
         <TableBoard tableId={tableId} by={boardBy} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} card={card} rows={shown} pager={pager}
-          scrollRef={scrollRef} maxHeight={maxHeight} highlight={highlight} base={base}
+          scrollRef={scrollRef} maxHeight={maxHeight} highlight={highlight} picked={picked} base={base}
           onOpen={(id) => { if (interactiveStatic && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} />
       ) : layout === 'cards' ? (
         <TableCards computed={computed} flow={Boolean(flow && size === 'embedded')} onField={canUpdate && !isFootprint ? (row, field, at) => {
@@ -1238,11 +1258,11 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
             if (searching) setSearchGroups({ key: sessionKey, folded: [...next] })
             else writePref({ foldedGroups: next.size ? [...next] : undefined })
           }}
-          highlight={highlight} revealKey={reveal?.nonce} key={itemStyle?.id} itemStyle={itemStyle} sourceId={sourceId} tableId={tableId} fields={fields} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
+          highlight={highlight} picked={picked} revealKey={reveal?.nonce} key={itemStyle?.id} itemStyle={itemStyle} sourceId={sourceId} tableId={tableId} fields={fields} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
           selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (interactiveStatic && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
           phone={phone} base={base} tree={tree.grid} onMenu={compact ? undefined : tree.openMenu} />
       ) : (
-        <TableGrid footprint={isFootprint} rowActions={rowActions} highlight={highlight} tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
+        <TableGrid footprint={isFootprint} rowActions={rowActions} highlight={highlight} picked={picked} tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
           editable={isFootprint ? canAppend : canUpdate} allowCell={allowCell} resultTable={Boolean(source.data.derived)} titleField={titleField} annotations={annotations} onAnnotate={onAnnotate} onActivateAnnotation={onActivateAnnotation}
           viewportRef={canvasGrid ? viewportRef : undefined} showHandles={showHandles} selection={selection} onToggle={toggle} onToggleAll={toggleAll}
           onOpen={(id) => { if (interactiveStatic) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }}

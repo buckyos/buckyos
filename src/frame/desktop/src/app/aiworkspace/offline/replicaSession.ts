@@ -848,6 +848,10 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     if (this.offline.pending().some((row) => row.state === 'queued' || row.state === 'sending' || row.state === 'unknown')) throw new ServiceFailure({ code: 'PENDING_LOCAL_EDITS', retryable: true, detail: aiwsT('aiworkspace.core.replica.pendingLocalEdits') })
     return this.direct.wishStart(program, params, idempotencyKey)
   }
+  async wishConfirmed(confirmToken: string) {
+    if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.core.replica.offline.readRun'))
+    return this.direct.wishConfirmed(confirmToken)
+  }
   async wishGet(runId: string) {
     if (!this.isLive()) throw this.offlineFailure(aiwsT('aiworkspace.core.replica.offline.readRun'))
     return this.direct.wishGet(runId)

@@ -11,10 +11,13 @@ import { extensionParams, surfaceOf } from '../controls/schedule/params'
 import { locatePresentedPlace, locateRecord } from '../controls/schedule/state'
 import { requestRecordFocus } from '../controls/data/focus'
 import { randomId } from '../../api/ids'
-import type { BlockDefPayload, EntityEnvelope, EventBindings, EventHandler, Json, KeyedContent, Operation } from '../../api/types'
+import type { BlockDefPayload, EntityEnvelope, EventBindings, EventHandler, Json, KeyedContent, Operation, WishPayloadRead } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import type { WorkspaceStore } from '../../state/store'
 import type { CanvasMode } from '../blocks/registry'
+import { startUiMacro } from '../uimacro/calls'
+import { uiBindingOf, uiOf } from '../uimacro/contract'
+import { snapshotOf } from '../uimacro/useUiMacro'
 import { bindingsOf, typedWriter, writeAllowed, type Binding } from './bridge'
 
 export const MAX_HANDLERS = 4
@@ -133,6 +136,20 @@ export async function raiseEvent(args: RaiseArgs): Promise<{ handled: boolean; e
   return { handled, event_id: eventId }
 }
 
+/** Run the macro of an event. A front-end macro opens dialogs: only what a person just did starts it, never a control that
+ * raises events by itself. */
+async function runWish(args: RaiseArgs, entityId: string, handler: Extract<EventHandler, { kind: 'wish' }>, event: string, params: Record<string, Json>, idempotencyKey: string) {
+  const { store } = args
+  const pressed = navigator.userActivation?.isActive
+  const contract = uiOf((await store.session.read<WishPayloadRead>(handler.wish_id)).content.payload.program)
+  if (!contract) {
+    await store.wish.next(handler.wish_id, { event: { name: event, instance_id: entityId, params, inputs: handler.inputs ?? null }, idempotencyKey })
+  } else if (pressed) {
+    const binding = uiBindingOf(handler) ?? {}
+    await startUiMacro(store, { cellId: entityId, wishId: handler.wish_id, binding, snapshot: snapshotOf(store, contract, binding), event: { name: event, params }, open: args.openEntity })
+  }
+}
+
 async function runHandlers(args: RaiseArgs, entityId: string, payload: InstancePayload, def: BlockDefPayload | undefined, event: string, params: Record<string, Json>, eventId: string): Promise<boolean> {
   const { store } = args
   // the instance's own handlers, else the definition's default (a composite's `events.<e>.on`, manifest 4)
@@ -172,7 +189,7 @@ async function runHandlers(args: RaiseArgs, entityId: string, payload: InstanceP
         break
       }
       case 'wish':
-        void store.wish.next(h.wish_id, { event: { name: event, instance_id: entityId, params, inputs: h.inputs ?? null }, idempotencyKey: key })
+        void runWish(args, entityId, h, event, params, key)
           .catch((error: unknown) => store.notify('error', aiwsT('aiworkspace.ext.event.failed', { label, error: error instanceof Error ? error.message : String(error) })))
         break
       case 'open': {

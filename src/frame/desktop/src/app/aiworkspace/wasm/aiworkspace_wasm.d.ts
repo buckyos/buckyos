@@ -126,6 +126,11 @@ export class SqlSession {
  */
 export function canonical_json(json_text: string): string;
 
+/**
+ * Throws what is wrong with the `ui` contract of a front-end macro (`export const contract` of its source).
+ */
+export function check_ui_contract(contract_json: string): void;
+
 export function chunk_id(data: Uint8Array | number[]): string;
 
 /**
@@ -242,6 +247,7 @@ export interface InitOutput {
     readonly __wbg_replica_free: (a: number, b: number) => void;
     readonly __wbg_sqlsession_free: (a: number, b: number) => void;
     readonly canonical_json: (a: number, b: number, c: number) => void;
+    readonly check_ui_contract: (a: number, b: number, c: number) => void;
     readonly chunk_id: (a: number, b: number, c: number) => void;
     readonly clone_id: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly file_object_id: (a: number, b: number, c: number) => void;

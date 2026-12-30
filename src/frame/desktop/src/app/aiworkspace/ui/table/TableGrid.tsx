@@ -97,6 +97,8 @@ function positionRowMenu(button: HTMLButtonElement | null) {
 export interface TableGridProps {
   footprint?: boolean
   highlight?: string
+  /** The row a button on the page would act on. */
+  picked?: string
   tableId: string
   sourceId: string
   fields: FieldDef[]
@@ -756,8 +758,8 @@ export function TableGrid(props: TableGridProps) {
             const focus = active && track?.id === id
             const title = row && props.titleField ? formatValue(props.titleField, row.values[props.titleField.field_id]) || id : id
             return (
-              <div key={item.key} className={`aiws-tr${checked || active || id === props.highlight ? ' is-selected' : ''}${tree && row?.tree?.context ? ' is-context' : ''}`} role="row" aria-rowindex={item.index + (props.showHeader === false ? 1 : 2)}
-                data-current-stop={id === props.highlight || undefined} data-row-index={item.index} data-last-row={item.index === rows.total - 1 || undefined} data-stripe={item.index % 2} data-drop={drop?.axis === 'row' && drop.id === id ? drop.side : undefined}
+              <div key={item.key} className={`aiws-tr${checked || active || (id && (id === props.highlight || id === props.picked)) ? ' is-selected' : ''}${tree && row?.tree?.context ? ' is-context' : ''}`} role="row" aria-rowindex={item.index + (props.showHeader === false ? 1 : 2)}
+                data-current-stop={id === props.highlight || undefined} data-picked={(id && id === props.picked) || undefined} data-row-index={item.index} data-last-row={item.index === rows.total - 1 || undefined} data-stripe={item.index % 2} data-drop={drop?.axis === 'row' && drop.id === id ? drop.side : undefined}
                 data-testid="aiws-row" data-record-id={id || undefined} data-row-selected={active || undefined} aria-selected={selection ? checked : showHandles ? active : undefined}
                 data-tree-depth={tree && row?.tree ? row.tree.depth : undefined} aria-level={tree && row?.tree ? row.tree.depth + 1 : undefined} data-context={tree && row?.tree?.context ? 'true' : undefined}
                 // a tap on a row whose start is moved out brings the tree back for it first

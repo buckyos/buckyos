@@ -524,7 +524,9 @@ export interface WishAnalysis {
   summary?: string
 }
 export interface WishRefinement { text: string; at?: string; run_id?: string }
-export interface WishProgram { language: 'js'; api_version: number; source: string; digest: string; manifest?: Json; produces: string[]; run_id?: string; edited_by?: string }
+/** `agent`: no macro — a run is done by an Agent (or the model in this browser) from the request; `manifest.results` names
+ * the rows it may write. */
+export interface WishProgram { language: 'js' | 'agent'; api_version: number; source?: string; digest: string; manifest?: Json; produces: string[]; run_id?: string; edited_by?: string }
 export interface WishResultBinding { type: WishResultType; entity_id: string; approach?: 'program' | 'direct'; title?: string; cells?: string[]; key?: string[]; fields?: Record<string, string>; def_id?: string; target?: string }
 export interface WishCheckSummary { passed: number; failed: number; not_run: number; review: number; items: { id: string; kind: string; status: string; text: string }[] }
 export interface WishLastRun {
@@ -714,6 +716,8 @@ export interface DelegatedMacroParam {
   title?: string
   description?: string
   values?: Json[]
+  min?: number
+  max?: number
   value?: Json
   default?: Json
   optional?: boolean
@@ -723,6 +727,9 @@ export interface DelegatedMacroParam {
   field_ids?: Record<string, string>
   input?: string
   from?: string
+  /** `resource`: the approved devices (or services) this version may use for `command`. */
+  command?: string
+  choices?: { value: string; name?: string | null; os?: string | null }[]
 }
 export interface MacroCommand {
   execution?: 'krpc' | 'external' | 'transfer' | 'job'
@@ -915,6 +922,7 @@ export interface BlockDefPayload {
    * behavior.js handles `aiws.on('bind')` / `aiws.on('init_control')` (§2.9, host API 5). */
   on_bind?: OnBindStep[] | 'script'
   on_init_control?: OnInitStep[] | 'script'
+  outputs?: Record<string, ControlOutput>
 }
 
 /** An event a control declares (`component.json` `events`, a composite's `composition.json` `events`). */
@@ -930,9 +938,37 @@ export interface ControlEvent {
 /** One handler of an instance's `on` (Q26). Strings may hold `{{event.<param>}}` / `{{config.<key>}}`. */
 export type EventHandler =
   | { kind: 'write'; target: string; what: 'recordSet' | 'upsert' | 'setMarkdown'; args?: Record<string, Json> }
-  | { kind: 'wish'; wish_id: string; inputs?: Json }
+  | { kind: 'wish'; wish_id: string; inputs?: Json; ui?: UiBinding }
   | { kind: 'open'; target?: string; destination?: { entity_id: string }; surface?: { entity_id: string }; binding?: string; record?: string; reveal?: boolean; params?: Record<string, Json> }
   | { kind: 'notify'; text: string }
+/** What a button gives the names of a front-end macro's contract (`aiworkspace_core::uimacro::check_ui_binding`). */
+export interface UiBinding {
+  blocks?: Record<string, { cell_id: string }>
+  /** A Block that takes the values of this dialog; without one, the standard form. */
+  dialogs?: Record<string, { cell_id: string }>
+  backends?: Record<string, { wish_id: string }>
+  samples?: Record<string, { entity_id: string }>
+  tables?: Record<string, { entity_id: string }>
+  config?: Record<string, string | number | boolean>
+}
+export type UiBlockKind = 'text' | 'record' | 'records' | 'form' | 'output'
+export type UiFieldType = 'text' | 'line' | 'enum' | 'integer' | 'boolean' | 'time' | 'record'
+export interface UiFieldSpec { type: UiFieldType; title?: string; description?: string; placeholder?: string; optional?: boolean; readonly?: boolean; values?: string[]; min?: number; max?: number; default?: string | number | boolean }
+export type UiField = UiFieldSpec & { name: string }
+export interface UiDialogSpec { title?: string; description?: string; submit?: string; fields: UiField[] }
+/** What a front-end macro may use (`program.manifest.ui`, its source's `export const contract`). */
+export interface UiContract {
+  blocks?: Record<string, { kind: UiBlockKind; output?: string; title?: string; description?: string; optional?: boolean; shown?: boolean }>
+  dialogs?: Record<string, UiDialogSpec>
+  backends?: Record<string, { title?: string; description?: string; params?: string[] }>
+  /** Canvases, or canvas folders, `ui.createPage` copies. */
+  samples?: Record<string, { title?: string; description?: string; optional?: boolean }>
+  /** Tables `ui.save` and `ui.createPage` write to. */
+  tables?: Record<string, { title?: string; description?: string; optional?: boolean }>
+  config?: Record<string, UiFieldSpec>
+}
+/** An output an HTML control declares (`component.json` `outputs`), read by front-end macros. */
+export interface ControlOutput { type: 'text' | 'number' | 'boolean' | 'record' | 'json'; title?: string; description?: string; from?: string }
 export type EventBindings = Record<string, EventHandler | EventHandler[]>
 
 /** A named data input a control declares (its instances bind it in the Cell's `bindings`). */
@@ -1077,6 +1113,10 @@ export interface FreshnessInfo {
   model_judgment?: boolean
   /** Wishes only. */
   wish?: boolean
+  /** A front-end macro: it runs from a button, never by itself. */
+  interactive?: boolean
+  /** The Agent carries it out without a macro: nothing to analyse or code. */
+  agent_only?: boolean
   delegated?: boolean
   needs_analysis?: boolean
   analysis_status?: 'ready' | null

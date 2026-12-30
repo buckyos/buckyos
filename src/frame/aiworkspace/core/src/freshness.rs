@@ -267,9 +267,10 @@ pub fn pending_inputs(ctx: &dyn ReadCtx, payload: &JsonMap) -> WsResult<Vec<Valu
 }
 
 fn wish_freshness(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) -> WsResult<Value> {
-    let sources_changed = analysis_sources_changed(ctx, &e.payload)?;
+    let agent_only = crate::wish::is_agent_only(&e.payload);
+    let sources_changed = if agent_only { Vec::new() } else { analysis_sources_changed(ctx, &e.payload)? };
     let needs_analysis = crate::wish::needs_analysis(&e.payload) || !sources_changed.is_empty();
-    let analysis_status = e.payload.get("analysis").and_then(|a| a.get("status")).cloned().unwrap_or(Value::Null);
+    let analysis_status = if agent_only { json!("ready") } else { e.payload.get("analysis").and_then(|a| a.get("status")).cloned().unwrap_or(Value::Null) };
     let declared: Vec<Value> = e.payload.get("inputs").and_then(Value::as_array).cloned().unwrap_or_default();
     // declared inputs: are they all still there and readable?
     let mut input_problems = Vec::new();
@@ -399,6 +400,8 @@ fn wish_freshness(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) -> WsResult
         "produced": produced,
         "wish": true,
         "delegated": e.payload.get("program").is_some_and(|p| crate::commands::has_commands(&p["manifest"])),
+        "interactive": e.payload.get("program").is_some_and(|p| crate::uimacro::is_ui_macro(&p["manifest"])),
+        "agent_only": agent_only,
     }))
 }
 
