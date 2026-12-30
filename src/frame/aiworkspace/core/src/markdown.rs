@@ -6,6 +6,10 @@
 //! (or any `scheme:target` the caller resolves) and become `object_link` nodes; unresolved
 //! links and disallowed URL schemes keep their text only; bare `http(s)://` addresses become
 //! links. Block ids are `<prefix>-<n>`.
+//!
+//! A picture of the Workspace is `![alt](image:<asset id> "caption"){width=60%}` (the caption and the width, a share of
+//! the text column, are optional), an embedded Block `![name](embed:<cell id>)`; both come back as the blocks they were.
+//! Where a block cannot stand (a list, a quote, a table cell) they become an `object_link`.
 
 use crate::error::{WsError, WsResult};
 use crate::richtext;
@@ -37,6 +41,8 @@ impl Mark {
 enum Link {
     Href(String),
     Object(Value),
+    /// `image` or `object_embed`, with the caption
+    Block(&'static str, Value, String),
     Plain,
 }
 
@@ -57,6 +63,8 @@ struct Builder<'a> {
     object_label: Option<String>,
     resolve: LinkResolver<'a>,
     in_table_head: bool,
+    /// The `{width=…%}` right after a picture is still its own.
+    after_image: bool,
 }
 
 fn allowed_href(h: &str) -> bool {
@@ -124,6 +132,11 @@ impl<'a> Builder<'a> {
             label.push_str(t);
             return;
         }
+        // what follows a picture in the same Markdown paragraph starts a paragraph of its own
+        let t = if self.stack.len() == 1 { t.trim_start() } else { t };
+        if t.is_empty() {
+            return;
+        }
         self.ensure_inline_container();
         let in_code_block = self.top().ty == "code_block";
         let mut node = json!({ "type": "text", "text": t });
@@ -154,6 +167,56 @@ impl<'a> Builder<'a> {
         self.ensure_inline_container();
         self.top().content.push(node);
     }
+
+    /// A picture or an embedded Block: a block of its own between the text before and after it.
+    fn block(&mut self, ty: &'static str, reference: Value, alt: String, caption: String) {
+        let at_top = self.stack.len() == 1 || (self.stack.len() == 2 && self.top().ty == "paragraph");
+        if !at_top {
+            self.atom(json!({ "type": "object_link", "attrs": { "ref": reference, "label": alt } }));
+            return;
+        }
+        let split = self.stack.len() == 2;
+        let mut id = Value::Null;
+        if split {
+            while self.top().content.last().is_some_and(|n| n["type"] == json!("hard_break") || n["text"].as_str().is_some_and(|t| t.trim().is_empty())) {
+                self.top().content.pop();
+            }
+            if self.top().content.is_empty() {
+                id = self.stack.pop().and_then(|f| f.attrs.get("block_id").cloned()).unwrap_or(Value::Null);
+            } else {
+                self.close();
+            }
+        }
+        if id.is_null() {
+            id = json!(self.id());
+        }
+        let mut attrs = json!({ "ref": reference, "block_id": id });
+        if ty == "image" {
+            attrs["alt"] = json!(alt);
+            attrs["caption"] = json!(caption);
+            self.after_image = true;
+        }
+        self.top().content.push(json!({ "type": ty, "attrs": attrs }));
+    }
+
+    fn last_image(&mut self) -> Option<&mut Value> {
+        self.stack.first_mut()?.content.last_mut().filter(|n| n["type"] == json!("image"))
+    }
+}
+
+/// `image:<id>` and `embed:<id>`: the node they stand for and what the resolver is asked.
+fn block_scheme(url: &str) -> Option<(&'static str, &str)> {
+    match url.split_once(':')? {
+        ("image", id) if !id.is_empty() => Some(("image", url)),
+        ("embed", id) if !id.is_empty() => Some(("object_embed", url)),
+        _ => None,
+    }
+}
+
+/// `{width=60%}…` → the width and what follows it.
+fn width_of(text: &str) -> Option<(u64, &str)> {
+    let (n, rest) = text.strip_prefix("{width=")?.split_once("%}")?;
+    n.parse().ok().filter(|n| (5..=100).contains(n)).map(|n| (n, rest))
 }
 
 /// A list item holds one paragraph, then paragraphs and lists only.
@@ -197,8 +260,10 @@ pub fn to_richtext(markdown: &str, prefix: &str, resolve: LinkResolver) -> WsRes
         object_label: None,
         resolve,
         in_table_head: false,
+        after_image: false,
     };
     for event in Parser::new_ext(markdown, opts) {
+        let after_image = std::mem::take(&mut b.after_image);
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => {
@@ -268,6 +333,17 @@ pub fn to_richtext(markdown: &str, prefix: &str, resolve: LinkResolver) -> WsRes
                 Tag::Emphasis => b.marks.push(Mark::Em),
                 Tag::Strong => b.marks.push(Mark::Strong),
                 Tag::Strikethrough => b.marks.push(Mark::Strike),
+                Tag::Image { ref dest_url, ref title, .. } if block_scheme(dest_url).is_some() => {
+                    let (node, target) = block_scheme(dest_url).expect("checked");
+                    let link = match (b.resolve)(target) {
+                        Some(r) => Link::Block(node, r, title.to_string()),
+                        None => Link::Plain,
+                    };
+                    if matches!(link, Link::Block(..)) {
+                        b.object_label = Some(String::new());
+                    }
+                    b.links.push(link);
+                }
                 Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
                     let url = dest_url.to_string();
                     let link = match url.split_once(':') {
@@ -306,15 +382,29 @@ pub fn to_richtext(markdown: &str, prefix: &str, resolve: LinkResolver) -> WsRes
                 TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
                     b.marks.pop();
                 }
-                TagEnd::Link | TagEnd::Image => {
-                    if let Some(Link::Object(r)) = b.links.pop() {
+                TagEnd::Link | TagEnd::Image => match b.links.pop() {
+                    Some(Link::Object(r)) => {
                         let label = b.object_label.take().unwrap_or_default();
                         b.atom(json!({ "type": "object_link", "attrs": { "ref": r, "label": label } }));
                     }
-                }
+                    Some(Link::Block(ty, r, caption)) => {
+                        let label = b.object_label.take().unwrap_or_default();
+                        b.block(ty, r, label, caption);
+                    }
+                    _ => {}
+                },
                 _ => {}
             },
             Event::Text(t) => {
+                let t = match after_image.then(|| width_of(&t)).flatten() {
+                    Some((width, rest)) => {
+                        if let Some(n) = b.last_image() {
+                            n["attrs"]["width"] = json!(width);
+                        }
+                        rest.trim_start().to_string().into()
+                    }
+                    None => t,
+                };
                 if b.top().ty == "code_block" {
                     let t = t.strip_suffix('\n').map(str::to_string).unwrap_or_else(|| t.to_string());
                     // a code block keeps its lines as one text run
@@ -343,7 +433,7 @@ pub fn to_richtext(markdown: &str, prefix: &str, resolve: LinkResolver) -> WsRes
             }
             Event::SoftBreak => b.text(" "),
             Event::HardBreak => {
-                if b.object_label.is_none() {
+                if b.object_label.is_none() && b.stack.len() > 1 {
                     b.atom(json!({ "type": "hard_break" }));
                 }
             }
@@ -536,7 +626,23 @@ fn blocks(nodes: &[Value], indent: &str, out: &mut String) {
                 }
                 out.push('\n');
             }
-            "object_embed" => out.push_str(&format!("{indent}[embedded block {}]\n\n", n["attrs"]["ref"]["entity_id"].as_str().unwrap_or(""))),
+            "object_embed" => out.push_str(&format!("{indent}![](embed:{})\n\n", n["attrs"]["ref"]["entity_id"].as_str().unwrap_or(""))),
+            "image" => {
+                let a = &n["attrs"];
+                let words = |k: &str, special: &[char]| {
+                    a[k].as_str().unwrap_or("").chars().fold(String::new(), |mut s, c| {
+                        if c == '\\' || special.contains(&c) {
+                            s.push('\\');
+                        }
+                        s.push(if c.is_control() { ' ' } else { c });
+                        s
+                    })
+                };
+                let (alt, caption) = (words("alt", &['[', ']', '*', '_', '`', '~', '<', '&']), words("caption", &['"', '&']));
+                let caption = if caption.is_empty() { String::new() } else { format!(" \"{caption}\"") };
+                let width = a["width"].as_u64().map(|w| format!("{{width={w}%}}")).unwrap_or_default();
+                out.push_str(&format!("{indent}![{alt}](image:{}{caption}){width}\n\n", a["ref"]["entity_id"].as_str().unwrap_or("")));
+            }
             _ => {}
         }
     }
@@ -576,6 +682,35 @@ mod tests {
         let back = from_richtext(&ast);
         // i18n-exempt: see above
         assert!(back.contains("# 季度解读") && back.contains("| 月份 | 销售额 |") && back.contains("> 注意") && back.contains("```js"));
+    }
+
+    #[test]
+    fn pictures_and_embedded_blocks_come_back() {
+        let ast = json!({ "type": "doc", "content": [
+            { "type": "paragraph", "attrs": { "block_id": "p1" }, "content": [{ "type": "text", "text": "before" }] },
+            { "type": "image", "attrs": { "block_id": "i1", "ref": { "entity_id": "pic-1" }, "width": 60, "alt": "a [b] *c* \\ & ~d~", "caption": "say \"hi\" & go" } },
+            { "type": "image", "attrs": { "block_id": "i2", "ref": { "entity_id": "pic-2" } } },
+            { "type": "object_embed", "attrs": { "block_id": "e1", "ref": { "entity_id": "cell-1" } } },
+            { "type": "paragraph", "attrs": { "block_id": "p2" }, "content": [{ "type": "text", "text": "after" }] }
+        ] });
+        let resolve = |s: &str| s.split_once(':').filter(|(_, id)| *id != "gone").map(|(_, id)| json!({ "entity_id": id }));
+        let md = from_richtext(&ast);
+        assert!(md.contains("(image:pic-1 ") && md.contains("{width=60%}") && md.contains("![](embed:cell-1)"), "{md}");
+        let back = to_richtext(&md, "x", &resolve).unwrap();
+        let bare = |v: &Value| -> Vec<Value> {
+            v["content"].as_array().unwrap().iter().map(|n| { let mut n = n.clone(); n["attrs"]["block_id"] = json!("-"); n }).collect()
+        };
+        assert_eq!(bare(&back), bare(&richtext::canonicalize(&ast).unwrap()));
+
+        // inside a line, in a list and with a target that is not there
+        let types = |md: &str| -> Vec<Value> {
+            to_richtext(md, "x", &resolve).unwrap()["content"].as_array().unwrap().iter().map(|n| json!([n["type"], n["content"][0]["text"]])).collect()
+        };
+        assert_eq!(types("one ![](image:pic) two"), [json!(["paragraph", "one "]), json!(["image", null]), json!(["paragraph", "two"])]);
+        assert_eq!(types("one\n![](image:pic){width=40%}\n![](image:pic)\ntwo"), [json!(["paragraph", "one"]), json!(["image", null]), json!(["image", null]), json!(["paragraph", "two"])]);
+        assert_eq!(types("![words](image:gone)"), [json!(["paragraph", "words"])]);
+        let list = to_richtext("- ![words](image:pic)", "x", &resolve).unwrap();
+        assert_eq!(list["content"][0]["content"][0]["content"][0]["content"][0]["type"], json!("object_link"));
     }
 
     #[test]

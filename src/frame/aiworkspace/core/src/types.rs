@@ -1599,6 +1599,9 @@ const POSTER_MEDIA_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "
 pub(crate) fn is_note_image(asset: &EntityRow) -> bool {
     asset.payload.get("media_type").and_then(Value::as_str).is_some_and(|s| POSTER_MEDIA_TYPES.contains(&s))
 }
+pub fn is_image(asset: &EntityRow) -> bool {
+    asset.type_id == TYPE_ASSET && asset.payload.get("media_type").and_then(Value::as_str).is_some_and(|s| s.starts_with("image/"))
+}
 /// Keys describing the content of `object_id`: they go when the content is replaced without new ones.
 pub const ASSET_CONTENT_KEYS: &[&str] = &["image", "poster", "duration_ms", "page_count"];
 
@@ -4042,7 +4045,7 @@ pub fn body_ref_edge(source_id: &str, record_id: &str, body_entity_id: &str) -> 
     RefEdge::local(source_id, &s, "body", body_entity_id)
 }
 
-/// `kind` is the rich text's own word: `embed` (object_embed, strong) or `link` (object_link, weak).
+/// `kind` is the rich text's own word: `embed` (object_embed, strong), `image` (image, strong) or `link` (object_link, weak).
 pub fn richtext_ref_edge(entity_id: &str, block_id: &str, kind: &str, reference: &Value) -> RefEdge {
     let s = selector_string(&json!({ "kind": "richtext_block", "block_id": block_id }));
     ref_edge(entity_id, &s, if kind == "link" { "object_link" } else { "embed" }, reference)

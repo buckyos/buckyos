@@ -6,7 +6,7 @@ import { CALENDAR_SCHEMA_ID, TODO_SCHEMA_ID } from 'buckyos'
 import { PLACE_SCHEMA_ID } from '@controls/map'
 import type { ReadOk } from '../../api/session'
 import type { AnnotationContent, AssetContent, AssetPayload, AstNode, FieldDef, Json, KeyedContent, QueryRow, RecordContent, RichTextContent, TableSourceContent } from '../../api/types'
-import { objectTitle } from '../../richtext/html'
+import { objectTitle, pictureIds } from '../../richtext/html'
 import { perWorkspace } from '../../state/emitter'
 import type { WorkspaceStore } from '../../state/store'
 import type { DirectoryPayload } from '../directory/model'
@@ -43,7 +43,7 @@ export interface ClipData { data: Map<string, ClipDatum>; shown: Map<string, Sho
 export type ShownReader = (cellId: string) => ShownTable | Promise<ShownTable> | undefined
 
 const references = (nodes: readonly AstNode[]): string[] => nodes.flatMap((node) => [
-  ...(node.type === 'object_embed' || node.type === 'object_link' ? [(node.attrs?.ref as { entity_id?: string } | undefined)?.entity_id ?? ''] : []),
+  ...(node.type === 'object_embed' || node.type === 'object_link' || node.type === 'image' ? [(node.attrs?.ref as { entity_id?: string } | undefined)?.entity_id ?? ''] : []),
   ...references(node.content ?? [])]).filter(Boolean)
 
 /** The data ids a Block's or a control's settings name. */
@@ -151,9 +151,9 @@ export async function readClipData(store: WorkspaceStore, blocks: readonly { id:
     const datum = await readDatum(store, id)
     if (!datum) return
     data.set(id, datum)
-    // a directory's linked directories, a record's own text
+    // a directory's linked directories, a record's own text, a text's pictures
     const inner = datum.type === 'dir' ? Object.values(datum.payload.members ?? {}).flatMap((m) => (m.kind === 'dir' ? [m.entity_id] : []))
-      : datum.type === 'table' ? datum.rows.flatMap((row) => row.body_ref?.entity_id ?? []) : []
+      : datum.type === 'table' ? datum.rows.flatMap((row) => row.body_ref?.entity_id ?? []) : datum.type === 'richtext' ? pictureIds(datum.content) : []
     await Promise.all(inner.map(load))
   }
   const onScreen = blocks.map((block) => [block.id, shownBy(block.id)] as const)

@@ -77,7 +77,7 @@ export interface RenderContext {
  * `panel` opens a popover with its own content (link search, lock state). */
 export type ToolbarItem =
   | { kind: 'button'; id: string; /** Without an icon the label is shown (an extension's actions until it declares tools). */ icon?: LucideIcon; label: string; key?: string; active?: boolean; disabled?: string | false; ai?: boolean; run: () => void }
-  | { kind: 'menu'; id: string; icon?: LucideIcon; label: string; value?: string; items: { value: string; label: string; icon?: LucideIcon }[]; onPick: (value: string) => void; disabled?: string | false }
+  | { kind: 'menu'; id: string; icon?: LucideIcon; label: string; value?: string; items: { value: string; label: string; icon?: LucideIcon; disabled?: string | false }[]; onPick: (value: string) => void; disabled?: string | false }
   /** `extras`: special values offered before the palette, e.g. `none` (no fill) or `auto` (the theme's colour). */
   | { kind: 'color'; id: string; label: string; value: string | undefined; palette?: 'fill' | 'ink'; extras?: { value: string; label: string }[]; onPick: (hex: string) => void; disabled?: string | false }
   | { kind: 'panel'; id: string; icon: LucideIcon; label: string; active?: boolean; disabled?: string | false; render: (close: () => void) => ReactNode }
@@ -160,6 +160,8 @@ export const CATALOG_GROUP_LABEL = localizedLabels<CatalogGroup>({
 export interface CatalogInfo {
   group: CatalogGroup
   description: string
+  /** Other words the insert catalog finds it by. */
+  keywords?: string
   /** What insertion needs first: nothing (the definition creates its own data, or is pure UI), existing data of
    * an accepted type, a file, or a workspace Block definition (`buckyos.block-def`). */
   needs: 'none' | 'data' | 'file' | 'definition'

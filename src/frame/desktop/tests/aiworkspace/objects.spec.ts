@@ -388,6 +388,7 @@ test('OX10 rich text: double-click, Enter or typing opens it in place; the forma
   await expect(prose.locator('h2')).toHaveCount(1)
   await page.keyboard.press('End')
   await page.getByTestId('aiws-near-link').click()
+  await page.getByTestId('aiws-link-kind-link').click()
   await page.getByTestId('aiws-link-search').fill('原始销售')
   await page.getByTestId('aiws-link-pick-sales').click()
   await expect(prose.locator('.aiws-object-link')).toContainText('原始销售数据')

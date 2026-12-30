@@ -70,6 +70,7 @@ import * as settings from '../../src/i18n/aiworkspace/settings.ts'
 import * as surfaces from '../../src/i18n/aiworkspace/surfaces.ts'
 import * as tablecurrent from '../../src/i18n/aiworkspace/tablecurrent.ts'
 import * as worklog from '../../src/i18n/aiworkspace/worklog.ts'
+import * as documents from '../../src/i18n/aiworkspace/documents.ts'
 import * as people from '../../src/i18n/aiworkspace/people.ts'
 import * as receive from '../../src/i18n/aiworkspace/receive.ts'
 import * as reldate from '../../src/i18n/aiworkspace/reldate.ts'
@@ -132,6 +133,7 @@ const PARTS: Part[] = [
   { name: 'tablecurrent', prefixes: ['tablecurrent'], ...tablecurrent },
   { name: 'worklog', prefixes: ['worklog'], ...worklog },
   { name: 'people', prefixes: ['people'], ...people },
+  { name: 'documents', prefixes: ['documents'], ...documents },
   { name: 'reldate', prefixes: ['reldate'], ...reldate },
   { name: 'receive', prefixes: ['receive'], ...receive },
   { name: 'video', prefixes: ['video'], ...video },

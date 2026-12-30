@@ -23,7 +23,7 @@ const PROJECTED = new Set(['title', 'source', 'view', 'source_ref', 'def_ref', '
   'config_schema', 'on', 'events', 'bindings', 'actions'])
 
 /** What the core projects from a payload (`outline_extras`): it names only what the payload has, the rest is cleared. */
-const CLEARED = Object.fromEntries((['title', 'source', 'on_events', 'kind', 'layout', 'system', 'surface_id', 'content_folder_id', 'icon', 'locked', 'config', 'def_id', 'bindings', 'binding_selectors', 'slot',
+const CLEARED = Object.fromEntries((['title', 'source', 'on_events', 'kind', 'layout', 'system', 'surface_id', 'content_folder_id', 'icon', 'unlisted', 'locked', 'config', 'def_id', 'bindings', 'binding_selectors', 'slot',
   'view_type', 'view_version', 'source_id', 'side', 'branch_color', 'live', 'connector', 'ink_stroke', 'executor', 'output_mode', 'def_kind', 'ident', 'manifest_version', 'def_version', 'provenance_pkg',
   'source_dir_id', 'def_events', 'deps', 'composition', 'config_defaults', 'def_actions', 'target_id', 'annotation_kind', 'media_type', 'viewport', 'show_path'] satisfies (keyof EntityEnvelope)[]).map((key) => [key, undefined]))
 
@@ -40,7 +40,7 @@ function knownPayload(e: EntityEnvelope): Record<string, unknown> {
     source_ref: ref(e.source_id), def_ref: ref(e.def_id), def_id: e.def_id, target: ref(e.target_id), source_dir: ref(e.source_dir_id),
     executor: e.executor, output_mode: e.output_mode, media_type: e.media_type,
     ...e.connector,
-    config: e.type_id === 'buckyos.container' ? e.config ?? undefined
+    config: e.kind === 'surface' ? (e.unlisted ? { unlisted: true } : undefined) : e.type_id === 'buckyos.container' ? e.config ?? undefined
       : { ...e.config, stroke: e.ink_stroke ?? undefined, side: e.side ?? undefined, branch_color: e.branch_color ?? undefined },
     bindings: e.bindings ? Object.fromEntries(Object.entries(e.bindings).map(([name, id]) => [name, Array.isArray(id) ? id.map(bound) : bound(id)])) : undefined,
     presentation: e.live ? { live: true } : undefined,

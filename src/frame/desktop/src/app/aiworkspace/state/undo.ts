@@ -21,6 +21,8 @@ import { Emitter } from './emitter'
 export type UndoEntry =
   /** `steps`: how many UndoManager steps this entry groups (typing within a short pause is one entry). */
   | { kind: 'editor'; entity_id: string; editor_id: string; steps: number; last_at: number }
+  /** Pictures put into a text and not part of it yet (richtext/pictures.ts): gone once they are. */
+  | { kind: 'upload'; editor_id: string; group: string }
   | { kind: 'commit'; commit_id: string; label: string }
   | { kind: 'pending'; key: string; label: string }
   | { kind: 'resubmit'; operations: Operation[]; preconditions?: unknown[]; label: string }
@@ -28,6 +30,8 @@ export type UndoEntry =
 export interface EditorUndoHandle {
   undo(): boolean
   redo(): boolean
+  /** Take uploads that are under way back, or start them again. */
+  upload(direction: 'undo' | 'redo', group: string): boolean
 }
 
 /** Editor changes closer together than this are one undo entry. */
@@ -109,11 +113,40 @@ export class UndoCoordinator {
     this.editors.set(editorId, handle)
     return () => {
       this.editors.delete(editorId)
-      // Steps of a closed editor cannot be executed any more.
-      this.undoStack = this.undoStack.filter((entry) => entry.kind !== 'editor' || entry.editor_id !== editorId)
-      this.redoStack = this.redoStack.filter((entry) => entry.kind !== 'editor' || entry.editor_id !== editorId)
-      this.publish()
+      // Steps of a closed document cannot be executed any more.
+      this.keepOnly((entry) => entry.kind !== 'upload' || entry.editor_id !== editorId)
+      this.forgetEditorSteps(editorId)
     }
+  }
+
+  private keepOnly(wanted: (entry: UndoEntry) => boolean) {
+    this.undoStack = this.undoStack.filter(wanted)
+    this.redoStack = this.redoStack.filter(wanted)
+    this.publish()
+  }
+
+  forgetEditorSteps(editorId: string) {
+    this.keepOnly((entry) => entry.kind !== 'editor' || entry.editor_id !== editorId)
+  }
+
+  pushUpload(editorId: string, group: string) {
+    this.undoStack.push({ kind: 'upload', editor_id: editorId, group })
+    this.redoStack = []
+    this.publish()
+  }
+
+  forgetUpload(group: string) {
+    this.keepOnly((entry) => entry.kind !== 'upload' || entry.group !== group)
+  }
+
+  hasEditorSteps(editorId: string): boolean {
+    return [...this.undoStack, ...this.redoStack].some((entry) => entry.kind === 'editor' && entry.editor_id === editorId)
+  }
+
+  /** What follows is an entry of its own, however soon it comes. */
+  seal(editorId: string) {
+    const top = this.undoStack.at(-1)
+    if (top?.kind === 'editor' && top.editor_id === editorId) top.last_at = 0
   }
 
   /** Called by an editor for every step its UndoManager records (not while this coordinator replays one). */
@@ -198,6 +231,12 @@ export class UndoCoordinator {
       } finally { this.replaying = false }
       // never extend a replayed entry with later typing
       if (done) to.push({ ...entry, last_at: 0 })
+      else this.problem = aiwsT(text.noEditorStep)
+      this.publish()
+      return
+    }
+    if (entry.kind === 'upload') {
+      if (this.editors.get(entry.editor_id)?.upload(direction, entry.group)) to.push(entry)
       else this.problem = aiwsT(text.noEditorStep)
       this.publish()
       return

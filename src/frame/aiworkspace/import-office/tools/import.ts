@@ -13,7 +13,7 @@ import { keyBetween, keysAfter, randomId } from '../../import-drawio/keys.ts'
 import { allocateKeys, buildOperations, type ImportOp, type UploadedAsset } from '../../import-drawio/operations.ts'
 import { gridOrigins, stageOf } from '../../import-pdf/layout.ts'
 import { uniqueName } from '../../import-table/operations.ts'
-import { buildDocOperations } from '../operations.ts'
+import { buildDocOperations, buildDocumentOperations, documentExcess } from '../operations.ts'
 import { officeKind, OfficeError, openPackage } from '../package.ts'
 import type { DocPlan, OfficePagePlan } from '../plan.ts'
 import { convertDocx } from '../docx.ts'
@@ -83,7 +83,7 @@ const ASSET_LIMIT = 32 * 1024 * 1024
 
 /** Commit a plan as a new page (docx: a flow page; pptx: a free canvas with a presentation path), the original file
  * kept unless `keepOriginal` is false. Stops at the first refused commit. */
-export async function commitOffice(client: OfficeClient, workspaceId: string, plan: OfficeFilePlan, options: { keepOriginal?: boolean; createPath?: boolean } = {}, progress?: (text: string) => void): Promise<{ committed: OfficeCommitted | null; error?: { code: string; detail: string; step: string } }> {
+export async function commitOffice(client: OfficeClient, workspaceId: string, plan: OfficeFilePlan, options: { keepOriginal?: boolean; createPath?: boolean; asDocument?: boolean } = {}, progress?: (text: string) => void): Promise<{ committed: OfficeCommitted | null; error?: { code: string; detail: string; step: string } }> {
   const info = await client.call('ws.get_info', { workspace_id: workspaceId })
   const epoch = String(info.epoch)
   const outline = (await client.call('doc.outline', { workspace_id: workspaceId })).entities as { entity_id: string; parent_id?: string; order_key?: string; name?: string; deleted?: boolean }[]
@@ -128,7 +128,10 @@ export async function commitOffice(client: OfficeClient, workspaceId: string, pl
     return { code: String(result.code ?? error?.code ?? result.status), detail: String(result.detail ?? error?.detail ?? JSON.stringify(result).slice(0, 400)), step: 'commit' }
   }
   if (flow) {
-    const built = buildDocOperations(plan.doc, { surfaceId, contentFolderId: folderId, afterKey: null, contentAfterKey: null, assets, original })
+    const target = { surfaceId, contentFolderId: folderId, contentAfterKey: null, assets, original }
+    const excess = options.asDocument ? documentExcess(plan.doc) : null
+    if (excess) return { committed: null, error: { code: 'LIMIT_EXCEEDED', detail: `too long for one document: ${excess.blocks} blocks, ${excess.text} characters; import it as separate Blocks`, step: 'plan' } }
+    const built = options.asDocument ? buildDocumentOperations(plan.doc, { ...target, orderKey: keyBetween(null, null), name: plan.title }) : buildDocOperations(plan.doc, { ...target, afterKey: null })
     const error = await submit([...surfaceOps, ...built.ops])
     if (error) return { committed: null, error }
     return { committed: { surface_id: surfaceId, content_folder_id: folderId, path_id: null, blocks: built.blocks, images: [...assets.values()].filter(Boolean).length, missing_images: built.missing } }
@@ -168,7 +171,7 @@ export async function commitOffice(client: OfficeClient, workspaceId: string, pl
 export function parseOfficeArgs(argv: string[]): { file: string | null; flags: Map<string, string | true> } {
   const flags = new Map<string, string | true>()
   let file: string | null = null
-  const booleans = new Set(['include-hidden', 'keep-deleted', 'no-original', 'no-path', 'dry-run'])
+  const booleans = new Set(['include-hidden', 'keep-deleted', 'no-original', 'no-path', 'document', 'dry-run'])
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (!a.startsWith('--')) { file ??= a; continue }

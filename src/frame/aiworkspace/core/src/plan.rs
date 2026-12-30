@@ -248,6 +248,7 @@ pub struct CommitPlan<'a> {
 
 pub struct Planner<'a> {
     viewport_protocol: bool,
+    pub(crate) image_protocol: bool,
     comment_images: BTreeSet<String>,
     pub ov: Overlay<'a>,
     pub env: &'a PlanEnv,
@@ -314,6 +315,7 @@ impl<'a> Planner<'a> {
     pub fn new(base: &'a dyn ReadCtx, env: &'a PlanEnv, access: &'a Access) -> Self {
         Planner {
             viewport_protocol: false,
+            image_protocol: false,
             comment_images: BTreeSet::new(),
             ov: Overlay::new(base),
             env,
@@ -1010,6 +1012,15 @@ fn add_owns_edges(p: &mut Planner) -> WsResult<()> {
             p.ov.add_ref(RefEdge::local(&block.entity_id, "", "owns", &target));
         }
     }
+    // a picture put into a text in the same Commit is that text's own
+    let texts: Vec<String> = p.ov.richtexts.keys().cloned().collect();
+    for text in texts {
+        for r in p.ov.refs_from(&text)?.into_iter().filter(|r| r.kind == "embed" && r.dst_workspace_id.is_empty()) {
+            if p.ov.entity(&r.dst_entity_id)?.is_some_and(|d| d.type_id == TYPE_ASSET && d.alive() && d.created_seq == seq) {
+                p.ov.add_ref(RefEdge::local(&text, "", "owns", &r.dst_entity_id));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1019,13 +1030,14 @@ fn under_canvas_content(ctx: &dyn ReadCtx, id: &str) -> WsResult<bool> {
 
 /// Own data nobody shows any more goes with the last Block that showed it (D05): the data the
 /// `doomed` entities bind that was ever owned (an `owns` edge from any Block, deleted ones included —
-/// the index keeps them) and keeps no `bind` from an alive entity outside `doomed`.
+/// the index keeps them) and keeps no `bind` from an alive entity outside `doomed`. A rich text shows the pictures in
+/// it (`embed`) the same way.
 fn orphaned_own_data(p: &Planner, doomed: &BTreeSet<String>) -> WsResult<Vec<String>> {
     let mut out = Vec::new();
     let mut judged = BTreeSet::new();
     for src in doomed {
         for r in p.ov.refs_from(src)? {
-            if !matches!(r.kind.as_str(), "bind" | "owns") || !r.dst_workspace_id.is_empty() || r.dst_entity_id.is_empty() || doomed.contains(&r.dst_entity_id)
+            if !matches!(r.kind.as_str(), "bind" | "owns" | "embed") || !r.dst_workspace_id.is_empty() || r.dst_entity_id.is_empty() || doomed.contains(&r.dst_entity_id)
                 || !judged.insert(r.dst_entity_id.clone()) {
                 continue;
             }
@@ -1037,7 +1049,7 @@ fn orphaned_own_data(p: &Planner, doomed: &BTreeSet<String>) -> WsResult<Vec<Str
             for b in p.ov.refs_to(&r.dst_entity_id)? {
                 if b.kind == "owns" {
                     owned = true;
-                } else if b.kind == "bind" && !doomed.contains(&b.src_entity_id) && p.ov.entity(&b.src_entity_id)?.is_some_and(|s| s.alive()) {
+                } else if matches!(b.kind.as_str(), "bind" | "embed") && !doomed.contains(&b.src_entity_id) && p.ov.entity(&b.src_entity_id)?.is_some_and(|s| s.alive()) {
                     shown = true;
                     break;
                 }
@@ -1630,6 +1642,7 @@ pub fn plan_commit<'a>(
     }
     let mut p = Planner::new(base, env, access);
     p.viewport_protocol = !matches!(req.protocol_version.as_str(), "1.0" | "1.1" | "1.2");
+    p.image_protocol = p.viewport_protocol && !matches!(req.protocol_version.as_str(), "1.3" | "1.4");
     check_preconditions(&mut p, &req.preconditions).map_err(|e| reject(e, None))?;
     let mut ops = Vec::with_capacity(req.operations.len());
     for (i, op) in req.operations.iter().enumerate() {

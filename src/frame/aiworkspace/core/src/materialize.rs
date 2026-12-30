@@ -191,13 +191,7 @@ fn entity_content_for(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSin
         }
         TYPE_RICHTEXT => {
             let rt = ctx.richtext(&e.entity_id)?.ok_or_else(|| WsError::io("rich text state missing"))?;
-            let text = canonical_json(&rt.meta.ast)?;
-            let doc = if text.len() > INLINE_AST_LIMIT {
-                json!({ "encoding": "json+jcs", "file": sink.put_file(text.as_bytes())? })
-            } else {
-                rt.meta.ast.clone()
-            };
-            json!({ "editor_schema": richtext::EDITOR_SCHEMA, "doc": doc })
+            richtext_content(&rt.meta.ast, sink)?
         }
         TYPE_DIR => dir_content(ctx, e, sink)?,
         TYPE_BLOCK_DEF => {
@@ -248,6 +242,16 @@ fn content_for(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSink, temp
         obj["schema_id"] = json!(s);
     }
     put_json(sink, &obj)
+}
+
+fn richtext_content(ast: &Value, sink: &mut dyn ObjectSink) -> WsResult<Value> {
+    let text = canonical_json(ast)?;
+    let doc = if text.len() > INLINE_AST_LIMIT {
+        json!({ "encoding": "json+jcs", "file": sink.put_file(text.as_bytes())? })
+    } else {
+        ast.clone()
+    };
+    Ok(json!({ "editor_schema": richtext::EDITOR_SCHEMA, "doc": doc }))
 }
 
 #[derive(Debug, Clone)]
@@ -402,6 +406,7 @@ fn materialize_stripped(
     let mut newest = false;
     let mut parameters = false;
     let mut views = false;
+    let mut pictures = false;
     let entities = shared_entities(ctx)?;
     let mut walls = BTreeSet::new();
     for (e, edge) in &entities {
@@ -453,7 +458,25 @@ fn materialize_stripped(
             && !crate::anchor::target_visible(ctx, e.payload.get("target"), visible)? {
             stripped.get_or_insert_with(|| e.clone()).payload.remove("context");
         }
-        let object_id = if template && matches!(e.schema_id.as_deref(), Some(crate::standard::FOOTPRINT_SCHEMA | crate::standard::ORDER_SCHEMA)) {
+        let mut left_out = false;
+        if e.type_id == TYPE_RICHTEXT {
+            for r in ctx.refs_from(&e.entity_id)?.iter().filter(|r| r.kind == "embed" && r.dst_workspace_id.is_empty()) {
+                if !included.contains(&r.dst_entity_id) {
+                    left_out |= redact_context;
+                } else if ctx.entity(&r.dst_entity_id)?.is_some_and(|t| t.type_id == TYPE_ASSET) {
+                    pictures = true;
+                }
+            }
+        }
+        let object_id = if left_out {
+            let rt = ctx.richtext(&e.entity_id)?.ok_or_else(|| WsError::io("rich text state missing"))?;
+            let content = richtext_content(&richtext::detached(&rt.meta.ast, &|id| included.contains(id)), sink)?;
+            let mut obj = json!({ "ws_type": e.type_id, "schema_version": e.schema_version, "content": content });
+            if let Some(s) = &e.schema_id {
+                obj["schema_id"] = json!(s);
+            }
+            put_json(sink, &obj)?
+        } else if template && matches!(e.schema_id.as_deref(), Some(crate::standard::FOOTPRINT_SCHEMA | crate::standard::ORDER_SCHEMA)) {
             content_for(ctx, &e, sink, true)?
         } else if let Some(stripped) = stripped {
             content_object(ctx, &stripped, sink)?
@@ -505,8 +528,10 @@ fn materialize_stripped(
     unresolved.sort_by_key(|v| v.to_string());
     unresolved.dedup();
     // the lowest format that reads this content: what it uses decides, not the release that wrote it
-    let format_version = if views {
+    let format_version = if pictures {
         FORMAT_VERSION
+    } else if views {
+        FORMAT_VIEWS
     } else if parameters {
         FORMAT_PARAMS
     } else if newest {
@@ -753,7 +778,7 @@ pub fn rebuild_refs(ctx: &dyn ReadCtx, entity_ids: &[String]) -> WsResult<BTreeS
     for id in entity_ids {
         let Some(e) = ctx.entity(id)? else { continue };
         out.extend(types::entity_refs(&e)?);
-        if matches!(e.type_id.as_str(), TYPE_CELL | TYPE_CONTAINER) {
+        if matches!(e.type_id.as_str(), TYPE_CELL | TYPE_CONTAINER | TYPE_RICHTEXT) {
             for edge in ctx.refs_from(id)?.into_iter().filter(|r| r.kind == "owns") {
                 if ctx.entity(&edge.dst_entity_id)?.is_some() {
                     out.insert(RefEdge::local(id, "", "owns", &edge.dst_entity_id));

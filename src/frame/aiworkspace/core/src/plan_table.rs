@@ -142,7 +142,7 @@ pub(crate) fn check_field_reference(p: &Planner, def: &FieldDef, value: &Value) 
         return Err(WsError::invalid_schema("reference target unavailable"));
     };
     let valid = target.type_id == purpose.target_type() && match purpose {
-        crate::value::ReferencePurpose::Image => target.payload.get("media_type").and_then(Value::as_str).is_some_and(|mime| mime.starts_with("image/")),
+        crate::value::ReferencePurpose::Image => crate::types::is_image(&target),
         crate::value::ReferencePurpose::Canvas => target.payload.get("kind").and_then(Value::as_str) == Some("surface"),
         crate::value::ReferencePurpose::Record => true,
     };

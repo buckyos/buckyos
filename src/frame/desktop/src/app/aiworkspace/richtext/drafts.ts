@@ -1,9 +1,16 @@
-/* Recoverable drafts of rich text edits the backend refused (design §3.3.7): kept in this browser,
- * viewable and exportable, never uploaded. */
+/* Recoverable drafts of rich text edits the backend refused or never got (design §3.3.7): kept in this browser,
+ * viewable and exportable, never uploaded. One with an `update` is what a closed page left unsent: the document takes it
+ * up by itself when it is opened again by the same person on the same history. */
+
+import { Emitter } from '../state/emitter'
 
 export interface RichTextDraft {
   draft_id: string
+  /** Absent in drafts of versions before 0.7.2: shown, never taken up. */
+  principal?: string
   workspace_id: string
+  epoch?: string
+  lineage_id?: string
   entity_id: string
   saved_at: string
   reason: string
@@ -11,35 +18,45 @@ export interface RichTextDraft {
   ast?: unknown
   /** Verbatim textarea input that had not reached durable storage. */
   markdown?: string
+  /** What the backend did not have (a CRDT update, base64). */
+  update?: string
 }
+
+export interface DraftScope { principal: string; workspace_id: string; entity_id?: string }
 
 const KEY = 'aiworkspace.richtext-drafts'
-const MAX_DRAFTS = 50
+const MAX_DRAFTS = 200
+const emitter = new Emitter()
+let version = 0
 
-export function listDrafts(workspaceId?: string, entityId?: string): RichTextDraft[] {
-  try {
-    const all = JSON.parse(window.localStorage.getItem(KEY) ?? '[]') as RichTextDraft[]
-    return all.filter((draft) => (!workspaceId || draft.workspace_id === workspaceId) && (!entityId || draft.entity_id === entityId))
-  } catch {
-    return []
-  }
+export const subscribeDrafts = emitter.subscribe
+export const draftsVersion = (): number => version
+
+function all(): RichTextDraft[] {
+  try { return JSON.parse(window.localStorage.getItem(KEY) ?? '[]') as RichTextDraft[] } catch { return [] }
 }
 
-/** Returns false when the browser refused to store it (the caller must then say so). */
+function write(drafts: RichTextDraft[]): boolean {
+  try { window.localStorage.setItem(KEY, JSON.stringify(drafts)) } catch { return false }
+  version += 1
+  emitter.emit()
+  return true
+}
+
+export function listDrafts({ principal, workspace_id, entity_id }: DraftScope): RichTextDraft[] {
+  return all().filter((draft) => (draft.principal === undefined || draft.principal === principal) && draft.workspace_id === workspace_id && (!entity_id || draft.entity_id === entity_id))
+}
+
+/** A draft with the same id is replaced. Returns false when the browser refused to store it, or when there is no room
+ * left but in place of somebody's other draft (the caller must then say so). */
 export function saveDraft(draft: RichTextDraft): boolean {
-  try {
-    const all = [draft, ...listDrafts()].slice(0, MAX_DRAFTS)
-    window.localStorage.setItem(KEY, JSON.stringify(all))
-    return true
-  } catch {
-    return false
-  }
+  const others = all().filter((item) => item.draft_id !== draft.draft_id)
+  if (others.length >= MAX_DRAFTS) return false
+  return write([draft, ...others])
 }
 
 export function deleteDraft(draftId: string) {
-  try {
-    window.localStorage.setItem(KEY, JSON.stringify(listDrafts().filter((draft) => draft.draft_id !== draftId)))
-  } catch { /* nothing to delete from */ }
+  write(all().filter((draft) => draft.draft_id !== draftId))
 }
 
 export function astPlainText(node: unknown): string {

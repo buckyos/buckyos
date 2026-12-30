@@ -174,3 +174,165 @@ fn an_edit_of_a_long_text_leaves_a_short_delta() {
     let rows = w.commit(vec![json!({ "op": "richtext.move_block", "entity_id": "doc", "block_id": "p400", "expect": { "struct_rev": struct_rev }, "position": { "start": true } })]).unwrap();
     assert!(rows.to_string().len() < 3000, "{} bytes", rows.to_string().len());
 }
+
+/// An editor that opened the text before somebody else's operation: what it types reaches the backend late.
+struct Late {
+    editor: LoroDoc,
+    sent: loro::VersionVector,
+}
+
+impl Late {
+    fn open(w: &World, peer: u64) -> Late {
+        let editor = richtext::fork(&w.server.richtexts["doc"].doc);
+        editor.set_peer_id(peer).unwrap();
+        let sent = editor.oplog_vv();
+        Late { editor, sent }
+    }
+    fn type_at_end(&self, block_id: &str, text: &str) {
+        fn find(list: &loro::LoroList, id: &str) -> Option<loro::LoroText> {
+            for i in 0..list.len() {
+                let Some(map) = list.get(i).and_then(|v| v.into_container().ok()).and_then(|c| c.into_map().ok()) else { continue };
+                let children = map.get("children").and_then(|v| v.into_container().ok()).and_then(|c| c.into_list().ok());
+                let mine = map.get("attributes").and_then(|v| v.into_container().ok()).and_then(|c| c.into_map().ok()).and_then(|a| a.get("block_id")).and_then(|v| v.into_value().ok()).and_then(|v| v.into_string().ok());
+                if mine.is_some_and(|m| m.as_str() == id) {
+                    return children.and_then(|l| l.get(0)).and_then(|v| v.into_container().ok()).and_then(|c| c.into_text().ok());
+                }
+                if let Some(found) = children.and_then(|l| find(&l, id)) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        let list = self.editor.get_map("doc").get("children").unwrap().into_container().unwrap().into_list().unwrap();
+        let run = find(&list, block_id).expect("the block's text");
+        run.insert(run.len_unicode(), text).unwrap();
+        self.editor.commit();
+    }
+    fn update(&self) -> Vec<u8> {
+        richtext::export_updates(&self.editor, &self.sent).unwrap()
+    }
+    fn catch_up(&self, w: &World) {
+        let news = richtext::export_updates(&w.server.richtexts["doc"].doc, &self.editor.oplog_vv()).unwrap();
+        assert!(richtext::import_update(&self.editor, &news).unwrap());
+    }
+    fn op(&self, w: &World, update: &[u8], seen: bool) -> Value {
+        let mut op = json!({ "op": "richtext.apply_update", "entity_id": "doc", "lineage_id": w.server.richtexts["doc"].meta.lineage_id, "update": B64.encode(update) });
+        if seen {
+            op["seen"] = json!(B64.encode(self.editor.oplog_vv().encode()));
+        }
+        op
+    }
+}
+
+fn two_paragraphs() -> World {
+    let mut w = World { server: MemStore::with_root(), replica: MemStore::with_root(), seq: 0, next_id: 0 };
+    w.commit(vec![json!({ "op": "entity.create", "entity_id": "doc", "type_id": TYPE_RICHTEXT, "parent_id": DATA_ID, "order_key": "c", "name": "doc",
+        "payload": { "content": { "type": "doc", "content": [para("a", "甲"), para("b", "乙")] } } })]).unwrap();
+    w
+}
+
+fn plan(w: &World, op: Value) -> Result<(), Value> {
+    let seq = w.seq + 1;
+    let req = CommitRequest::parse(&json!({ "protocol_version": PROTOCOL_VERSION, "workspace_id": "ws", "epoch": "ep", "idempotency_key": format!("k{seq}"), "operations": [op] })).unwrap();
+    plan_commit(&w.server, &req, &env(seq), &Access::full("alice")).map(|_| ()).map_err(|f| f.to_json())
+}
+
+fn text_of(w: &World, block_id: &str) -> Option<String> {
+    let blocks = richtext::index_blocks(&w.server.richtexts["doc"].meta.ast);
+    Some(blocks.get(block_id)?.node["content"].as_array().into_iter().flatten().filter_map(|n| n["text"].as_str()).collect())
+}
+
+fn order_of(w: &World) -> Vec<String> {
+    w.server.richtexts["doc"].meta.ast["content"].as_array().unwrap().iter().map(|n| n["attrs"]["block_id"].as_str().unwrap().to_string()).collect()
+}
+
+fn replace(w: &World, id: &str, text: &str) -> Value {
+    json!({ "op": "richtext.replace_block", "entity_id": "doc", "block_id": id, "expect": { "hash": w.server.richtexts["doc"].meta.block_index[id].hash }, "node": para(id, text) })
+}
+
+fn move_after(w: &World, id: &str, after: &str) -> Value {
+    json!({ "op": "richtext.move_block", "entity_id": "doc", "block_id": id, "expect": { "struct_rev": w.server.richtexts["doc"].meta.block_index[id].struct_rev }, "position": { "after": after } })
+}
+
+#[test]
+fn a_late_edit_is_kept_or_reported_never_dropped() {
+    for seen in [false, true] {
+        // nothing in between, or another block replaced: the edit is in the text
+        for other in [false, true] {
+            let mut w = two_paragraphs();
+            let late = Late::open(&w, 41);
+            late.type_at_end("a", "，半句话");
+            if other {
+                let op = replace(&w, "b", "丙");
+                w.commit(vec![op]).unwrap();
+            }
+            let op = late.op(&w, &late.update(), seen);
+            w.commit(vec![op]).unwrap();
+            assert_eq!(text_of(&w, "a").as_deref(), Some("甲，半句话"));
+        }
+        // its block was moved, replaced or deleted: refused by name of the block, nothing changed
+        let cases: [(&str, fn(&World) -> Value, &str); 3] = [
+            ("moved", |w| move_after(w, "a", "b"), "REVISION_CONFLICT"),
+            ("replaced", |w| replace(w, "a", "丁"), "REVISION_CONFLICT"),
+            ("deleted", |w| {
+                let info = &w.server.richtexts["doc"].meta.block_index["a"];
+                json!({ "op": "richtext.delete_blocks", "entity_id": "doc", "blocks": [{ "block_id": "a", "expect": { "hash": info.hash, "struct_rev": info.struct_rev } }] })
+            }, "TARGET_DELETED"),
+        ];
+        for (name, other, code) in cases {
+            let mut w = two_paragraphs();
+            let late = Late::open(&w, 42);
+            late.type_at_end("a", "，半句话");
+            let op = other(&w);
+            w.commit(vec![op]).unwrap();
+            let before = w.server.richtexts["doc"].meta.ast.clone();
+            let refused = plan(&w, late.op(&w, &late.update(), seen)).unwrap_err();
+            assert_eq!(refused["status"], "conflict", "{name}: {refused}");
+            assert_eq!(refused["conflicts"][0]["code"], code, "{name}");
+            assert_eq!(refused["conflicts"][0]["selector"]["block_id"], "a", "{name}");
+            assert_eq!(w.server.richtexts["doc"].meta.ast, before, "{name}");
+        }
+    }
+}
+
+#[test]
+fn an_editor_that_caught_up_sends_its_edit_onto_the_moved_block() {
+    let mut w = two_paragraphs();
+    let late = Late::open(&w, 43);
+    late.type_at_end("a", "，半句话");
+    let op = move_after(&w, "a", "b");
+    w.commit(vec![op]).unwrap();
+    late.catch_up(&w);
+    // the text it had typed is gone from its own copy as well: it types it again where the block is now
+    late.type_at_end("a", "，半句话");
+    let op = late.op(&w, &late.update(), true);
+    w.commit(vec![op.clone()]).unwrap();
+    assert_eq!(order_of(&w), ["b", "a"]);
+    assert_eq!(text_of(&w, "a").as_deref(), Some("甲，半句话"));
+    // the same update again changes nothing and is no conflict
+    w.commit(vec![op]).unwrap();
+    assert_eq!(text_of(&w, "a").as_deref(), Some("甲，半句话"));
+    // an edit that was taken back before the move reached the editor lost nothing
+    let late = Late::open(&w, 44);
+    late.type_at_end("b", "多");
+    richtext::apply_block_ops(&late.editor, &[BlockOp::Insert { position: Position::End, blocks: vec![para("n", "新段")] }]).unwrap();
+    let op = move_after(&w, "b", "a");
+    w.commit(vec![op]).unwrap();
+    assert!(plan(&w, late.op(&w, &late.update(), true)).is_err());
+}
+
+#[test]
+fn an_edit_accepted_before_the_move_travels_with_the_block() {
+    let mut w = two_paragraphs();
+    let late = Late::open(&w, 45);
+    late.type_at_end("a", "，半句话");
+    let update = late.update();
+    let op = late.op(&w, &update, true);
+    w.commit(vec![op.clone()]).unwrap();
+    let mv = move_after(&w, "a", "b");
+    w.commit(vec![mv]).unwrap();
+    assert_eq!((order_of(&w), text_of(&w, "a").as_deref()), (vec!["b".to_string(), "a".to_string()], Some("甲，半句话")));
+    // delivered a second time after the move
+    w.commit(vec![op]).unwrap();
+    assert_eq!(text_of(&w, "a").as_deref(), Some("甲，半句话"));
+}

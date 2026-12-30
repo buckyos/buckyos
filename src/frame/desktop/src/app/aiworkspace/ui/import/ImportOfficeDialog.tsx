@@ -7,11 +7,13 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { EDITABLE_KINDS, isDocumentKind } from '@office/package'
+import { LIMITS } from '@office/richtext'
 import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useOverlayMounted } from '../shell/popover'
+import { reportNoteText } from '../canvas/drawioText'
 import { pdfImportsOf } from '../canvas/pdfImportRequest'
-import { defaultChoices, faithfulPdf, importOffice, libreOfficeAvailable, OfficeReader, readError, type OfficeImportChoices, type OfficeImportProgress, type OfficeInspection } from './officeImport'
+import { defaultChoices, faithfulPdf, importOffice, libreOfficeAvailable, OfficeReader, previewDocument, readError, type DocumentPreviewFacts, type OfficeImportChoices, type OfficeImportProgress, type OfficeInspection } from './officeImport'
 import { officeImportsOf, type OfficeImportRequest } from './officeImportRequest'
 
 export function OfficeImportHost() {
@@ -41,6 +43,7 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
   const [choices, setChoices] = useState<OfficeImportChoices>(() => ({ ...defaultChoices(null), mode: editable ? 'editable' : 'faithful' }))
   const [progress, setProgress] = useState<OfficeImportProgress | null>(null)
   const abort = useRef<AbortController | null>(null)
+  const [preview, setPreview] = useState<{ keepDeleted: boolean; facts: DocumentPreviewFacts } | null>(null)
 
   useEffect(() => () => reader.close(), [reader])
   useEffect(() => {
@@ -59,7 +62,18 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
     return () => { live = false }
   }, [step, inspection, editable, reader, source])
 
+  const asDocument = choices.mode === 'document'
+  useEffect(() => {
+    if (!inspection || !asDocument || libreOffice === null) return
+    let live = true
+    previewDocument(reader, source, choices.keepDeleted, libreOffice).then((facts) => { if (live) setPreview({ keepDeleted: choices.keepDeleted, facts }) }, (e: unknown) => { if (live) setError(readError(e)) })
+    return () => { live = false }
+  }, [inspection, asDocument, libreOffice, choices.keepDeleted, reader, source])
+  const facts = asDocument && preview?.keepDeleted === choices.keepDeleted ? preview.facts : null
+
   const running = progress !== null
+  const takesApart = choices.mode !== 'faithful'
+  const place = isDoc ? officeImportsOf(store).destination?.(request.at ?? null) ?? t('aiworkspace.office.noCanvas') : null
   const set = (patch: Partial<OfficeImportChoices>) => setChoices((c) => ({ ...c, ...patch }))
   const finish = request.finish ?? officeImportsOf(store).finisher
   const start = async (mode: OfficeImportChoices['mode']) => {
@@ -79,7 +93,7 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
       return
     }
     if (!inspection) return
-    const outcome = await importOffice(store, reader, source, inspection, choices, libreOffice === true, setProgress, control.signal)
+    const outcome = await importOffice(store, reader, source, inspection, choices, typeof place === 'object' ? place : null, libreOffice === true, setProgress, control.signal)
     abort.current = null
     onClose()
     finish?.(outcome)
@@ -129,12 +143,18 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
                 <input type="radio" name="office-mode" checked={choices.mode === 'editable'} disabled={!editable} data-testid="aiws-office-mode-editable" onChange={() => set({ mode: 'editable' })} />
                 {t(isDoc ? 'aiworkspace.office.modeEditableDoc' : 'aiworkspace.office.modeEditableSlides')}
               </label>
+              {isDoc && (
+                <label className="aiws-inline-form" title={!editable ? t('aiworkspace.office.editableUnavailable') : typeof place === 'string' ? place : undefined}>
+                  <input type="radio" name="office-mode" checked={asDocument} disabled={!editable || typeof place === 'string'} data-testid="aiws-office-mode-document" onChange={() => set({ mode: 'document' })} />
+                  {t('aiworkspace.office.modeDocument')}
+                </label>
+              )}
               <label className="aiws-inline-form" title={libreOffice === false ? t('aiworkspace.office.noLibreOffice') : undefined}>
                 <input type="radio" name="office-mode" checked={choices.mode === 'faithful'} disabled={libreOffice !== true} data-testid="aiws-office-mode-faithful" onChange={() => set({ mode: 'faithful' })} />
                 {t('aiworkspace.office.modeFaithful')}
                 {libreOffice === false && <span className="aiws-muted"> {t('aiworkspace.office.noLibreOfficeShort')}</span>}
               </label>
-              {choices.mode === 'editable' && (
+              {takesApart && (
                 <div className="aiws-muted" data-testid="aiws-office-objects-note">{t(libreOffice ? 'aiworkspace.office.objectsAsPictures' : 'aiworkspace.office.objectsAsBoxes')}</div>
               )}
               {choices.mode === 'editable' && inspection?.kind === 'pptx' && (
@@ -146,15 +166,30 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
                   </label>
                 </>
               )}
-              {choices.mode === 'editable' && inspection?.kind === 'docx' && (
+              {takesApart && inspection?.kind === 'docx' && (
                 <label className="aiws-inline-form"><input type="checkbox" checked={choices.keepDeleted} data-testid="aiws-office-deleted" onChange={(e) => set({ keepDeleted: e.target.checked })} />{t('aiworkspace.office.keepDeleted')}</label>
               )}
-              {choices.mode === 'editable' && (
+              {takesApart && (
                 <label className="aiws-inline-form">
                   <input type="checkbox" checked={choices.keepOriginal} data-testid="aiws-office-keep" onChange={(e) => set({ keepOriginal: e.target.checked })} />{t('aiworkspace.office.keepOriginal')}
                 </label>
               )}
             </fieldset>
+            {asDocument && !running && (!facts ? <div className="aiws-muted">{t('aiworkspace.office.reading')}</div> : (
+              <div data-testid="aiws-office-preview">
+                {facts.excess
+                  ? <div className="aiws-error" role="alert" data-testid="aiws-office-too-long">{t('aiworkspace.office.tooLong', { blocks: facts.excess.blocks, maxBlocks: LIMITS.max_blocks, characters: facts.excess.text, maxCharacters: LIMITS.max_text_utf16 })}</div>
+                  : <div>{t('aiworkspace.office.previewHolds', { paragraphs: facts.counts.paragraphs, images: facts.counts.images, tables: facts.counts.tables })}</div>}
+                {facts.notes.length > 0 ? (
+                  <>
+                    <div>{t('aiworkspace.office.previewNotKept')}</div>
+                    <ul className="aiws-import-notes" data-testid="aiws-office-preview-notes">
+                      {facts.notes.map((note) => <li key={note.kind} data-kind={note.kind}>{reportNoteText(note, t)}<span className="aiws-muted"> × {note.count}</span></li>)}
+                    </ul>
+                  </>
+                ) : <div className="aiws-muted">{t('aiworkspace.office.previewAllKept')}</div>}
+              </div>
+            ))}
             {running && progress && (
               <div className="aiws-pdf-progress" data-testid="aiws-office-progress">
                 <progress max={Math.max(1, progress.total)} value={progress.done} />
@@ -166,7 +201,7 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
                 <button type="button" data-testid="aiws-office-cancel" disabled={progress?.stage === 'commit' || progress?.stage === 'write'} onClick={() => abort.current?.abort()}>{t('aiworkspace.common.cancel')}</button>
               ) : (
                 <>
-                  <button type="button" className="is-primary" autoFocus data-testid="aiws-office-start" disabled={choices.mode === 'faithful' ? libreOffice !== true : !inspection} onClick={() => { void start(choices.mode) }}>{t('aiworkspace.office.start')}</button>
+                  <button type="button" className="is-primary" autoFocus data-testid="aiws-office-start" disabled={!takesApart ? libreOffice !== true : asDocument ? !facts || facts.excess !== null : !inspection} onClick={() => { void start(choices.mode) }}>{t('aiworkspace.office.start')}</button>
                   <button type="button" onClick={onClose}>{t('aiworkspace.common.cancel')}</button>
                 </>
               )}

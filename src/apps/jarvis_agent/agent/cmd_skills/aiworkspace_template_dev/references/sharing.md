@@ -70,7 +70,7 @@ buckyos aiws add trip-day-1 --text "[Open map](entity:places-map)" --id trip-day
 buckyos aiws read trip-day-1-map-link --workspace "$WS"
 ```
 
-An `entity:` Markdown link becomes an `object_link`. It navigates to the original object with the reader's rights. Use `object_embed` only for an authorized Cell that must appear inline. It creates a strong reference. Map containers take links. For a discussion place another note Cell on the same annotation. For photos bind the existing directory and filter its view. If access disappears or the target is deleted, show that it is unavailable and omit cached content.
+An `entity:` Markdown link becomes an `object_link`. It navigates to the original object with the reader's rights. Use `object_embed` only for an authorized Cell that must appear inline. It creates a strong reference, as a picture in the text (`image`, an asset-ref) does: neither can be deleted while a text shows it. A reader without access to the asset sees that there is a picture they may not read, and a package or a template made without it keeps the caption only. Map containers take links. For a discussion place another note Cell on the same annotation. For photos bind the existing directory and filter its view. If access disappears or the target is deleted, show that it is unavailable and omit cached content.
 
 Keep Overview as the shared start page during the trip. The final to-do opens or creates the memories canvas. Only after approval should a manager select a shareable cover and make it the home page. Verify `ws.get_info.settings`, the selected cover and the to-do state after publication.
 

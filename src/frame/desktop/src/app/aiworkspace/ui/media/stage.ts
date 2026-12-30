@@ -1,6 +1,7 @@
 /* A file becoming an asset (多媒体对象 §3): its facts, the file and its poster uploaded side by side, and the size its
  * Block takes — a picture's or poster's own proportions, like an inserted image; a card for the rest. */
 
+import type { UploadControl } from '../../api/session'
 import type { AssetPayload } from '../../api/types'
 import type { WorkspaceStore } from '../../state/store'
 import { describeMediaFile, type MediaFacts } from './poster'
@@ -11,11 +12,11 @@ export type StagedPayload = Omit<AssetPayload, 'media_type' | 'size'> & { file_n
 /** At most this wide or high when inserted (UI improvement §7.2). */
 const INSERT_EDGE = 480
 
-export async function stageMediaFile(store: WorkspaceStore, file: File, known?: MediaFacts): Promise<{ facts: MediaFacts; payload: StagedPayload }> {
+export async function stageMediaFile(store: WorkspaceStore, file: File, known?: MediaFacts, control?: UploadControl): Promise<{ facts: MediaFacts; payload: StagedPayload }> {
   const facts = known ?? await describeMediaFile(file)
   const posterName = `${file.name.replace(/\.[^.]*$/, '')}.poster.jpg`
   const [uploaded, poster] = await Promise.all([
-    store.session.uploadAsset(file, file.name),
+    store.session.uploadAsset(file, file.name, control),
     // a poster that cannot be stored leaves the icon: never a reason to fail the file
     facts.poster ? store.session.uploadAsset(facts.poster, posterName).catch(() => null) : Promise.resolve(null),
   ])

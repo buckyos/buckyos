@@ -42,8 +42,20 @@ fn check_new_refs(p: &Planner, old: &Validated, new: &Validated) -> WsResult<()>
         if old.refs.contains(r) {
             continue;
         }
-        let types: Option<&[&str]> = if r.kind == "embed" { Some(&[TYPE_CELL]) } else { None };
-        p.check_ref_target(&r.reference, types)?;
+        match r.kind {
+            "embed" => p.check_ref_target(&r.reference, Some(&[TYPE_CELL]))?,
+            "image" => {
+                if !crate::value::reference_is_local(&r.reference) || r.reference["version"]["mode"] != json!("live_head") {
+                    return Err(WsError::invalid_schema("image.ref must be a local { entity_id }"));
+                }
+                let asset = p.check_ref_target(&r.reference, Some(&[TYPE_ASSET]))?;
+                if asset.as_ref().is_some_and(|a| !crate::types::is_image(a)) {
+                    return Err(WsError::invalid_schema("image.ref must point to a picture"));
+                }
+                asset
+            }
+            _ => p.check_ref_target(&r.reference, None)?,
+        };
     }
     Ok(())
 }
@@ -166,7 +178,7 @@ fn stage(p: &mut Planner, mut e: EntityRow, old: RichTextState, cand: LoroDoc, u
 }
 
 fn apply_update(p: &mut Planner, op: &Value) -> OpResult {
-    only_keys(op, &["entity_id", "lineage_id", "update"])?;
+    only_keys(op, &["entity_id", "lineage_id", "update", "seen"])?;
     let id = get_str(op, "entity_id")?;
     let (e, st) = state(p, id, Cap::Update)?;
     if get_str(op, "lineage_id")? != st.meta.lineage_id {
@@ -176,13 +188,40 @@ fn apply_update(p: &mut Planner, op: &Value) -> OpResult {
     if bytes.len() > p.env.limits.richtext.max_update_bytes {
         return Err(WsError::limit("rich text update exceeds the size limit"));
     }
+    let seen = match op.get("seen") {
+        None => None,
+        Some(v) => Some(
+            v.as_str().and_then(|s| B64.decode(s).ok()).and_then(|b| loro::VersionVector::decode(&b).ok()).ok_or_else(|| WsError::invalid_op("seen must be an encoded version"))?,
+        ),
+    };
     let cand = candidate(p, id, &st);
+    let before = cand.oplog_vv();
     if !richtext::import_update(&cand, &bytes)? {
         return Err(WsError::new(Code::BaseUnknown, "update depends on operations the backend does not have; catch up and resend"));
     }
+    // an editor that does not know `image` blocks leaves them out of the document it writes back
+    if !p.env.replay && !p.image_protocol && (richtext::has_images(&st.meta.ast) || richtext::has_images(&richtext::decode_ast(&cand)?)) {
+        return Err(WsError::new(Code::UnsupportedVersion, "a rich text with pictures is edited with protocol_version 1.5"));
+    }
+    if !p.env.replay {
+        let lost = richtext::lost_edits(&cand, &before, seen.as_ref())?;
+        if !lost.is_empty() {
+            let now = richtext::index_blocks(&st.meta.ast);
+            for block_id in lost {
+                let current = now.get(&block_id).map(|l| json!({ "node": l.node, "position": richtext::position_of(l).to_json() }));
+                let code = if current.is_some() { Code::RevisionConflict } else { Code::TargetDeleted };
+                p.conflict(code, None, id, sel(block_sel(&block_id)), Value::Null, Value::Null, current);
+            }
+            return Ok((op.clone(), None));
+        }
+    }
     stage(p, e, st, cand, bytes, None)?;
+    let mut norm = op.clone();
+    if let Some(o) = norm.as_object_mut() {
+        o.remove("seen");
+    }
     // SessionLocal: only the originating editor session can undo it
-    Ok((op.clone(), None))
+    Ok((norm, None))
 }
 
 fn hash_of(st: &RichTextState, block_id: &str) -> Option<String> {

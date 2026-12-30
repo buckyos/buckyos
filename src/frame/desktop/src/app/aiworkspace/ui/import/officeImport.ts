@@ -4,17 +4,19 @@
  * transient upload, comes back as a PDF and is drawn with pdf.js), cropped pictures (canvas) — uploads pictures
  * (each content once, BMP as PNG), checks rich text through the WASM core and commits:
  *
- *   docx      a new flow page: rich text and picture Blocks in document order, the original file last (§3.2)
+ *   docx      a new flow page: rich text and picture Blocks in document order, the original file last (§3.2); or one
+ *             document on the canvas being shown, its pictures between the paragraphs, the original in the data beside it
  *   pptx      a new free canvas: one page group per slide in a grid, a presentation path (§4.1), the original in the
  *             page's content folder (like a PDF import)
  *   faithful  the original uploaded, LibreOffice makes a PDF of it, the PDF importer takes over with the original as
  *             its file (§5.2, Q12)
  * Every import is one Commit: cancelling or a refused Commit leaves the workspace untouched, undo takes it back whole. */
 
-import { allocateKeys, buildOperations, ImportReport, type ImportOp, type UploadedAsset } from '@drawio/mod'
+import { allocateKeys, buildOperations, ImportReport, type ImportOp, type ReportNote, type UploadedAsset } from '@drawio/mod'
 import { keysAfter } from '@drawio/keys'
-import { buildDocOperations, fileBaseOf, type CropRequest, type DocPlan, type EncodedImage, type OfficePagePlan, type RasterRequest } from '@office/mod'
+import { buildDocOperations, buildDocumentOperations, documentExcess, fileBaseOf, type CropRequest, type DocPlan, type EncodedImage, type OfficePagePlan, type RasterRequest } from '@office/mod'
 import { gridOrigins, stageOf } from '@pdf/layout'
+import { uniqueName } from '@table/mod'
 import { NfspClient } from 'buckyos/nfsp'
 import { randomId } from '../../api/ids'
 import type { Operation, ShowStep } from '../../api/types'
@@ -25,8 +27,11 @@ import { openPdfDocument, renderPage } from '../media/pdfDoc'
 import type { ImportOutcome } from '../canvas/drawioImport'
 import { Uploader } from '../canvas/pdfImport'
 import { createSurfaceOps } from '../canvas/surfaceOps'
+import { CARD } from '../documents/fromNote'
+import { siblingKey } from '../notes/placement'
 import type { OfficeImportSource } from './officeImportRequest'
 import { submitImport, type ImportCommitProgress } from './submitImport'
+import type { CanvasDestination } from './tableImportRequest'
 import type { DocxJob, OfficeReaderRequest, OfficeReaderResponse, ReportData, SlideJob } from './officeReader.worker'
 
 const RASTER_EDGE = 2560
@@ -42,7 +47,8 @@ export interface OfficeInspection {
 }
 
 export interface OfficeImportChoices {
-  mode: 'editable' | 'faithful'
+  /** `document` (docx): the text and its pictures as one document; `editable`: the parts as Blocks of a new page. */
+  mode: 'document' | 'editable' | 'faithful'
   includeHidden: boolean
   /** Q4's option: deleted revisions kept struck through. */
   keepDeleted: boolean
@@ -293,9 +299,32 @@ async function uploadImages(images: { key: string; name: string; mediaType: stri
   }))
 }
 
-// ---- docx → flow page
+// ---- docx → flow page, or one document
 
-async function importDocx(store: WorkspaceStore, reader: OfficeReader, source: OfficeImportSource, choices: OfficeImportChoices, raster: boolean, progress: (p: OfficeImportProgress) => void, signal: AbortSignal): Promise<ImportOutcome> {
+const LIBREOFFICE_WOULD_DRAW = new Set(['docx_chart', 'docx_smartart', 'docx_unsupported_image', 'docx_formula', 'pptx_chart', 'pptx_smartart', 'pptx_unsupported_image', 'pptx_ole_missing'])
+
+export interface DocumentPreviewFacts {
+  counts: DocPlan['counts']
+  /** What it holds against one document's limits when it is over them. */
+  excess: { blocks: number; text: number } | null
+  notes: ReportNote[]
+}
+
+/** What one document would hold of a docx and what becomes of the rest; nothing is stored or written. */
+export async function previewDocument(reader: OfficeReader, source: OfficeImportSource, keepDeleted: boolean, libreOffice: boolean): Promise<DocumentPreviewFacts> {
+  const { plan, report } = await reader.docx({ fileName: source.name, idPrefix: 'preview_', keepDeleted, formulaText: aiwsT('aiworkspace.office.formula'), raster: false, preview: true })
+  const notes: ReportNote[] = []
+  let drawn = 0
+  for (const note of report.notes) {
+    if (note.kind === 'docx_split') continue
+    if (libreOffice && LIBREOFFICE_WOULD_DRAW.has(note.kind)) drawn += note.count
+    else notes.push(note)
+  }
+  if (drawn) notes.unshift({ kind: 'docx_rasterized', message: '', count: drawn, samples: [] })
+  return { counts: plan.counts, excess: documentExcess(plan), notes }
+}
+
+async function importDocx(store: WorkspaceStore, reader: OfficeReader, source: OfficeImportSource, choices: OfficeImportChoices, destination: CanvasDestination | null, raster: boolean, progress: (p: OfficeImportProgress) => void, signal: AbortSignal): Promise<ImportOutcome> {
   const report = new ImportReport()
   const name = source.name.replace(/\.[^.]+$/, '') || 'Document'
   const outcome: ImportOutcome = { name, report, surfaceId: null, created: [], bounds: null, kind: 'office' }
@@ -325,8 +354,29 @@ async function importDocx(store: WorkspaceStore, reader: OfficeReader, source: O
   const original = choices.keepOriginal ? await originalAsset(store, source, report) : null
   const title = plan.title.slice(0, 120) || name
   outcome.name = title
-  const { ops: surfaceOps, surfaceId } = createSurfaceOps(store, title, 'flow')
   const label = aiwsT('aiworkspace.office.importLabel', { name: title })
+  const count = {
+    images: (missing: number) => aiwsT('aiworkspace.drawio.count.images', { count: plan.counts.images - missing }),
+    tables: aiwsT('aiworkspace.office.count.tables', { count: plan.counts.tables }),
+  }
+  if (destination) {
+    const siblings = store.outline.childrenOf(destination.contentFolderId)
+    const spot = destination.at ?? { x: destination.center.x - CARD.w / 2, y: destination.center.y - CARD.h / 2 }
+    const bounds = { x: Math.round(spot.x), y: Math.round(spot.y), ...CARD }
+    const built = buildDocumentOperations(plan, {
+      surfaceId: destination.surfaceId, contentFolderId: destination.contentFolderId, orderKey: siblingKey(store, destination.surfaceId, destination.afterId ?? undefined), contentAfterKey: siblings.at(-1)?.order_key ?? null,
+      assets, original, name: uniqueName(title, new Set(siblings.flatMap((s) => s.name ?? []))), ...(destination.isFree ? { placement: bounds, config: { display: 'card' } } : {}),
+    })
+    const failed = await submitImport(store, { editId: `import:office:${built.document}`, label, operations: built.ops as unknown as Operation[] }, 'files', progress)
+    if (failed) return { ...outcome, error: aiwsT('aiworkspace.office.error.failed', { reason: failed }) }
+    outcome.surfaceId = destination.surfaceId
+    outcome.created = built.blocks
+    outcome.bounds = destination.isFree ? bounds : null
+    report.objects = built.blocks.length
+    outcome.summary = aiwsT('aiworkspace.office.summaryDocument', { images: count.images(built.missing), tables: count.tables })
+    return outcome
+  }
+  const { ops: surfaceOps, surfaceId } = createSurfaceOps(store, title, 'flow')
   const built = buildDocOperations(plan, { surfaceId, contentFolderId: `${surfaceId}-content`, afterKey: null, contentAfterKey: null, assets, original })
   const failed = await submitImport(store, { editId: `import:office:${surfaceId}`, label, operations: [...surfaceOps, ...(built.ops as unknown as Operation[])] }, 'files', progress)
   if (failed) return { ...outcome, error: aiwsT('aiworkspace.office.error.failed', { reason: failed }) }
@@ -335,8 +385,7 @@ async function importDocx(store: WorkspaceStore, reader: OfficeReader, source: O
   report.objects = built.blocks.length
   const texts = plan.segments.filter((s) => s.kind === 'richtext').length
   outcome.summary = aiwsT('aiworkspace.office.summaryDoc', {
-    blocks: aiwsT('aiworkspace.office.count.textBlocks', { count: texts }), images: aiwsT('aiworkspace.drawio.count.images', { count: plan.counts.images - built.missing }),
-    tables: aiwsT('aiworkspace.office.count.tables', { count: plan.counts.tables }),
+    blocks: aiwsT('aiworkspace.office.count.textBlocks', { count: texts }), images: count.images(built.missing), tables: count.tables,
   })
   return outcome
 }
@@ -422,14 +471,12 @@ async function importPptx(store: WorkspaceStore, reader: OfficeReader, source: O
   return outcome
 }
 
-const LIBREOFFICE_WOULD_DRAW = new Set(['docx_chart', 'docx_smartart', 'docx_unsupported_image', 'docx_formula', 'pptx_chart', 'pptx_smartart', 'pptx_unsupported_image', 'pptx_ole_missing'])
-
-/** Import an Office document with the editable path (docx → flow page, pptx → canvas pages). */
-export async function importOffice(store: WorkspaceStore, reader: OfficeReader, source: OfficeImportSource, inspection: OfficeInspection, choices: OfficeImportChoices, libreOffice: boolean, progress: (p: OfficeImportProgress) => void, signal: AbortSignal): Promise<ImportOutcome> {
+/** Import an Office document taken apart (docx → one document at `destination` or a flow page, pptx → canvas pages). */
+export async function importOffice(store: WorkspaceStore, reader: OfficeReader, source: OfficeImportSource, inspection: OfficeInspection, choices: OfficeImportChoices, destination: CanvasDestination | null, libreOffice: boolean, progress: (p: OfficeImportProgress) => void, signal: AbortSignal): Promise<ImportOutcome> {
   try {
     const outcome = inspection.kind === 'pptx'
       ? await importPptx(store, reader, source, inspection, choices, libreOffice, progress, signal)
-      : await importDocx(store, reader, source, choices, libreOffice, progress, signal)
+      : await importDocx(store, reader, source, choices, choices.mode === 'document' ? destination : null, libreOffice, progress, signal)
     // what LibreOffice would have turned into pictures
     if (!libreOffice && [...outcome.report.notes.keys()].some((k) => LIBREOFFICE_WOULD_DRAW.has(k))) outcome.hint = aiwsT('aiworkspace.office.report.hintLibreOffice')
     return outcome

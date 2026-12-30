@@ -663,6 +663,7 @@ test('record properties, asset upload, object embed and object link', async ({ p
   // one searchable picker for both (标准对象的交互改进 §4.4), reached from the `/` menu on a page (流式页交互改进 §3.3)
   await page.keyboard.type('/')
   await page.getByTestId('aiws-slash-link').click()
+  await page.getByTestId('aiws-link-kind-link').click()
   await page.getByTestId('aiws-link-pick-project-info').click()
   await page.keyboard.type('/')
   await page.getByTestId('aiws-slash-link').click()
@@ -682,7 +683,9 @@ test('record properties, asset upload, object embed and object link', async ({ p
   await expect(page.getByTestId('aiws-embed-cell-info')).toContainText('赵')
   // while editing, an object link opens with Ctrl+click (a plain click only places the caret)
   await page.getByTestId('aiws-richtext-notes').locator('.aiws-object-link', { hasText: '任务 42 详情' }).click({ modifiers: ['Control'] })
-  await expect(page.locator('[data-testid="aiws-tree-item"][data-entity-id="task-42-details"]')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('aiws-doc-view')).toHaveAttribute('data-source-id', 'task-42-details')
+  await page.getByTestId('aiws-doc-back').click()
+  await expect(page.getByTestId('aiws-richtext-notes')).toBeVisible()
 })
 
 test('an unreachable backend is shown as such, edits stay unsaved, and work resumes when it is back', async ({ page, api }) => {

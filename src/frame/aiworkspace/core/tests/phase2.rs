@@ -522,6 +522,19 @@ fn surface_icon_is_a_shared_preset_id() {
     assert!(ws.store.entities["s1"].payload.get("icon").is_none());
 }
 
+/// A canvas taken out of the navigation says so in the outline; it is there, read and opened as before.
+#[test]
+fn an_unlisted_surface_stays_in_the_outline() {
+    let mut ws = MemWorkspace::new();
+    ws.ok(json!(surface("s1", "flow")));
+    let unlisted = |ws: &MemWorkspace| aiworkspace_core::read::outline(&ws.store, &Access::full("alice")).unwrap().iter().find(|e| e["entity_id"] == "s1").unwrap().get("unlisted").cloned();
+    assert_eq!(unlisted(&ws), None);
+    ws.ok(json!([{ "op": "entity.set_props", "entity_id": "s1", "key": "config", "props": { "unlisted": true, "background": "#fffbe6" } }]));
+    assert_eq!(unlisted(&ws), Some(json!(true)));
+    ws.ok(json!([{ "op": "entity.set_props", "entity_id": "s1", "key": "config", "props": { "unlisted": null } }]));
+    assert_eq!(unlisted(&ws), None);
+}
+
 /// draw.io 导入 TODO §2.5: a Surface's page settings live in `config` (an object the client checks, ≤ 64 KiB),
 /// on Surfaces only.
 #[test]

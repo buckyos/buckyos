@@ -36,6 +36,8 @@ export interface DocPlan {
   title: string
   segments: DocSegment[]
   images: PlanImage[]
+  /** The width of the page's text in points (its last section): a picture's share of the column. */
+  textWidth: number
   counts: { paragraphs: number; headings: number; lists: number; tables: number; images: number; rasterized: number }
 }
 

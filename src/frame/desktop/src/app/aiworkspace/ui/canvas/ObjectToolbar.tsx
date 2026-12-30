@@ -89,7 +89,7 @@ function ColumnItem({ icon: Icon, label, title, hint, pressed, testId, ai, onCli
 }
 
 /** Undo / redo of this window's edits (rich text included); also in the phone's one toolbar on a flow page (§16.5). */
-export function HistoryButtons({ size = 20 }: { size?: number }) {
+export function HistoryButtons({ size = 20, testId = 'aiws' }: { size?: number; testId?: string }) {
   const store = useStore()
   const { t } = useAiwsText()
   const undo = useSyncExternalStore(store.undo.subscribe, store.undo.snapshot)
@@ -99,10 +99,10 @@ export function HistoryButtons({ size = 20 }: { size?: number }) {
     : t(top.kind === 'pending' ? 'aiworkspace.canvas.tool.undoPendingTip' : 'aiworkspace.canvas.tool.undoTip', { label: undoLabel })
   return (
     <>
-      <button type="button" className="aiws-tool" data-testid="aiws-undo" data-count={undo.undo.length} aria-label={t('aiworkspace.canvas.tool.undo')} title={undoTitle} disabled={undo.undo.length === 0 || undo.busy} onClick={() => { void store.undo.undo() }}>
+      <button type="button" className="aiws-tool" data-testid={`${testId}-undo`} data-count={undo.undo.length} aria-label={t('aiworkspace.canvas.tool.undo')} title={undoTitle} disabled={undo.undo.length === 0 || undo.busy} onClick={() => { void store.undo.undo() }}>
         <Undo2 size={size} /><span className="aiws-sr-only">{t('aiworkspace.canvas.tool.undoCount', { count: undo.undo.length })}</span>
       </button>
-      <button type="button" className="aiws-tool" data-testid="aiws-redo" data-count={undo.redo.length} aria-label={t('aiworkspace.canvas.tool.redo')} title={t('aiworkspace.canvas.tool.redoTip')} disabled={undo.redo.length === 0 || undo.busy} onClick={() => { void store.undo.redo() }}>
+      <button type="button" className="aiws-tool" data-testid={`${testId}-redo`} data-count={undo.redo.length} aria-label={t('aiworkspace.canvas.tool.redo')} title={t('aiworkspace.canvas.tool.redoTip')} disabled={undo.redo.length === 0 || undo.busy} onClick={() => { void store.undo.redo() }}>
         <Redo2 size={size} /><span className="aiws-sr-only">{t('aiworkspace.canvas.tool.redoCount', { count: undo.redo.length })}</span>
       </button>
     </>

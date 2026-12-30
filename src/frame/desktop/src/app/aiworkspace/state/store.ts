@@ -258,7 +258,8 @@ export class WorkspaceStore {
   private showPending(key: string, state: PendingRow['state'], result: Json | null, meta: PendingMeta | null, onlyIfOwned: boolean) {
     if (!meta?.editId) return
     const current = this.edits.get(meta.editId)
-    if (onlyIfOwned && current && current.pendingKey !== undefined && current.pendingKey !== key && current.state !== 'committed') return
+    // newer input that is not saved anywhere yet: an older submission does not speak for it
+    if (onlyIfOwned && current && current.pendingKey !== key && (current.pendingKey !== undefined ? current.state !== 'committed' : current.state === 'unsaved')) return
     const base = { id: meta.editId, label: meta.label ?? meta.editId, mine: meta.mine, hasMine: meta.hasMine, pendingKey: key }
     if (state === 'conflict' || state === 'rejected') {
       const refusal = this.refusalDetail(result)
@@ -269,6 +270,13 @@ export class WorkspaceStore {
         detail: aiwsT(state === 'unknown' ? 'aiworkspace.core.store.pendingUnknown' : state === 'blocked_asset' ? 'aiworkspace.core.store.pendingBlockedAsset' : 'aiworkspace.core.store.pendingQueued'),
       })
     }
+  }
+
+  /** An edit has nothing left in this window's memory: shown as the last submission of it stands. */
+  showSaved(editId: string, label: string) {
+    const row = this.session.offline?.pending().filter((item) => item.meta?.editId === editId).at(-1)
+    if (row) this.showPending(row.idempotency_key, row.state, row.result, row.meta, false)
+    else this.edits.set({ id: editId, label, state: 'committed' })
   }
 
   private onSubmission(event: SubmissionEvent) {
@@ -496,11 +504,19 @@ export class WorkspaceStore {
     this.disposeTimer = window.setTimeout(() => { void this.dispose() }, 200)
   }
 
+  private readonly closing = new Set<() => void>()
+  /** Called while the session is still there when the workspace is closed. */
+  beforeClose(listener: () => void): () => void {
+    this.closing.add(listener)
+    return () => { this.closing.delete(listener) }
+  }
+
   /** Resolves when the session let go of everything another session of this window would need (the replica). */
   dispose(): Promise<void> {
     if (this.disposed) return this.session.whenClosed()
     this.disposed = true
     this.retain()
+    for (const listener of [...this.closing]) listener()
     this.unsubscribe()
     this.offSubmissions?.()
     this.offStatus()

@@ -732,7 +732,7 @@ fn prerender(v: &Value) -> String {
             h.push_str("</tbody></table>");
             h
         }
-        "buckyos.richtext" => from_richtext(&v["content"]["doc"]).split("\n\n").filter(|p| !p.trim().is_empty()).map(|p| format!("<p>{}</p>", html_escape(p))).collect::<Vec<_>>().join("\n"),
+        "buckyos.richtext" => from_richtext(&aiworkspace_core::richtext::detached(&v["content"]["doc"], &|_| false)).split("\n\n").filter(|p| !p.trim().is_empty()).map(|p| format!("<p>{}</p>", html_escape(p))).collect::<Vec<_>>().join("\n"),
         _ => format!("<pre>{}</pre>", html_escape(&serde_json::to_string_pretty(&v["content"]).unwrap_or_default())),
     };
     format!("<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title><meta name=\"description\" content=\"{title}\"><meta name=\"robots\" content=\"index,follow\"></head><body><article><h1>{title}</h1>\n{body}\n</article></body></html>")

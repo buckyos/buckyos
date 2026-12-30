@@ -7,7 +7,7 @@ import { isDataControl } from '@controls/contract'
 import type { EntityEnvelope } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import { targetQuery, workspacePageUrl } from '../../links'
-import { useStore } from '../../state/hooks'
+import { useStore, type WorkspaceUi } from '../../state/hooks'
 import { Emitter, perWorkspace } from '../../state/emitter'
 import type { WorkspaceStore } from '../../state/store'
 import { requestIntent } from '../blocks/editorToolbar'
@@ -33,11 +33,12 @@ export function copyBlockLink(store: WorkspaceStore, surface: EntityEnvelope, bl
 }
 
 /** "Expand" (§6.4, §10.5): a data control opens as its own page, an asset its full preview, a Block with data that data in
- * the data view (the same editor as its tab there); pure UI objects have none. On a phone the full-screen editor of the
+ * the data view (the same editor as its tab there), a document over the canvas; pure UI objects have none. On a phone the full-screen editor of the
  * data comes later (the phone package); here it is the data view. */
-export function expandOf(store: WorkspaceStore, entity: EntityEnvelope, source: EntityEnvelope | undefined, openEntity: (id: string) => void): (() => void) | null {
+export function expandOf(store: WorkspaceStore, entity: EntityEnvelope, source: EntityEnvelope | undefined, openEntity: (id: string) => void, openDocument: WorkspaceUi['openDocument']): (() => void) | null {
   if (entity.type_id === 'buckyos.container') return isDataControl(entity.kind) ? () => openControlPage(store, entity.entity_id) : null
   if (entity.view_type === 'asset' && source) return () => requestIntent(store, entity.entity_id, 'preview')
+  if (source?.type_id === 'buckyos.richtext' && !source.deleted && openDocument) return () => openDocument(source.entity_id, { cellId: entity.entity_id })
   if (source && !source.deleted) return () => openEntity(source.entity_id)
   return null
 }

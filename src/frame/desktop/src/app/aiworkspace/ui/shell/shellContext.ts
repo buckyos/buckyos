@@ -38,6 +38,8 @@ export type DialogRequest =
   /** Export → Save as template… (扩展控件 P3, Q32). */
   | { kind: 'save-template' }
   | { kind: 'delete-surface'; surface: EntityEnvelope }
+  /** A flow page as one document (ui/documents/PageDocument.tsx). */
+  | { kind: 'page-document'; page: EntityEnvelope }
 
 /** Personal layout preferences; "restore default layout" clears them. The tool zones' switches (and whether the status
  * bar is expanded) are the person's across Workspaces (UI 框架 PRD §4.6, §12; ui/framework/personal.ts); the grid, the

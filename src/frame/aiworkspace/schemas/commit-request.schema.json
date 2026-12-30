@@ -18,9 +18,10 @@
     "1.1",
     "1.2",
     "1.3",
-    "1.4"
+    "1.4",
+    "1.5"
    ],
-   "description": "1.1 added Block-controls (\"auto\" placement, Cells holding Cells in a control, slot); 1.2 is the finding / reading / querying API (no change to Commit requests); 1.0 and 1.1 requests are still accepted; 1.3 adds placement.viewport; 1.4 changes doc.get_changes only (no change to Commit requests)"
+   "description": "1.1 added Block-controls (\"auto\" placement, Cells holding Cells in a control, slot); 1.2 is the finding / reading / querying API (no change to Commit requests); 1.0 and 1.1 requests are still accepted; 1.3 adds placement.viewport; 1.4 changes doc.get_changes only (no change to Commit requests); 1.5 adds image blocks to a rich text, whose richtext.apply_update is refused below 1.5"
   },
   "workspace_id": {
    "type": "string",

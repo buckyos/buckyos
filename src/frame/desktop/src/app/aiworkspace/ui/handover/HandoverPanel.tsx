@@ -310,7 +310,7 @@ function CanvasStep({ client, workspace, phone, busy, onBack, onCancel, onChoose
         ? { type: 'folder', entity: hit.entity, depth: 0, collapsed: false, trail: hit.trail || null }
         : { type: 'surface', entity: hit.entity, depth: 0, trail: hit.trail || null }))
     }
-    return treeRows(tree, collapsed, false).map((r) => (r.kind === 'folder'
+    return treeRows(tree, collapsed, false, true).map((r) => (r.kind === 'folder'
       ? { type: 'folder', entity: r.entity, depth: r.depth, collapsed: r.collapsed, trail: null }
       : { type: 'surface', entity: r.entity, depth: r.depth, trail: null }))
   }, [tree, collapsed, query])

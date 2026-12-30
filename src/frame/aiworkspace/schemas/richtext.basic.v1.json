@@ -44,6 +44,15 @@
       "group": "block", "block_id": true, "atom": true,
       "attrs": { "ref": { "type": "reference", "required": true, "target_types": ["buckyos.cell"] } }
     },
+    "image": {
+      "group": "block", "block_id": true, "atom": true,
+      "attrs": {
+        "ref": { "type": "reference", "required": true, "target_types": ["buckyos.asset-ref"] },
+        "width": { "type": "integer", "min": 5, "max": 100 },
+        "alt": { "type": "string", "default": "" },
+        "caption": { "type": "string", "default": "" }
+      }
+    },
     "text": { "group": "inline", "text": true },
     "hard_break": { "group": "inline", "atom": true },
     "object_link": {

@@ -28,7 +28,7 @@ import { controlBlockDefinition, controlRegistry } from '../controls/registry'
 import { MetadataForm } from '../canvas/MetadataForm'
 import type { Laid } from '../canvas/layout'
 import type { Rect } from '../canvas/render/camera'
-import { renameBase, renameSurface, setSurfaceBackground, surfaceWriteReason, useSurfaceConfig } from '../canvas/surfaceManage'
+import { renameBase, renameSurface, setSurfaceBackground, setSurfaceListed, surfaceWriteReason, useSurfaceConfig } from '../canvas/surfaceManage'
 import { PaletteGrid } from '../canvas/tools'
 import { batchable, changeLabel, FieldControl, fieldsOf, PropertyControl, readOnlyOf, valueOf, writeFieldAll } from './properties'
 import { besideRect } from './besideRect'
@@ -421,10 +421,17 @@ function PageSections({ surface, mode, collapsed, toggle }: { surface: EntityEnv
     void renameBase(store, surface).then((base) => renameSurface(store, surface, value, base)).catch((error: unknown) => store.notify('error', describeError(error)))
   }, [store, surface, title, reason])
   const setBackground = (value: string | null) => { if (!reason) void setSurfaceBackground(store, surface, value).catch((error: unknown) => store.notify('error', describeError(error))) }
+  const setListed = (listed: boolean) => { void setSurfaceListed(store, surface, listed).catch((error: unknown) => store.notify('error', describeError(error))) }
   const section = (id: string, label: string, body: ReactNode) => <Section key={id} id={id} title={label} collapsed={collapsed(id)} onToggle={() => toggle(id)}>{body}</Section>
   return (
     <>
-      {section('common', t('aiworkspace.blockui.section.common'), <Field label={t('aiworkspace.blockui.pageName')} value={title} disabled={reason !== null} testId="aiws-props-page-title" onCommit={rename} />)}
+      {section('common', t('aiworkspace.blockui.section.common'), <>
+        <Field label={t('aiworkspace.blockui.pageName')} value={title} disabled={reason !== null} testId="aiws-props-page-title" onCommit={rename} />
+        <label className="aiws-props-field is-boolean" title={reason ?? t('aiworkspace.surfaces.listedHint')}>
+          <span className="aiws-props-label">{t('aiworkspace.surfaces.listed')}</span>
+          <input type="checkbox" data-testid="aiws-props-page-listed" checked={!surface.unlisted} disabled={reason !== null} onChange={(event) => setListed(event.target.checked)} />
+        </label>
+      </>)}
       {section('look', t('aiworkspace.blockui.section.look'), (
         <div className="aiws-props-field is-color">
           <span className="aiws-props-label">{t('aiworkspace.blockui.background')}</span>

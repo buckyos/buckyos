@@ -9,6 +9,7 @@ import { useAiwsText } from '../../useAiwsText'
 import { annotationOp } from '../creators'
 import { commentsIn } from '../annotationInfo'
 import { ShellContext } from '../shell/shellContext'
+import { NoteDocumentAction } from '../documents/NoteDocument'
 import { Modal } from '../shell/dialogs'
 import { Checklist, Like, NotePhoto, Participants, Result, Signature } from './Card'
 import { LookPicker, PaperColors } from './Looks'
@@ -205,6 +206,7 @@ function Thread({ note, replies, place, actions }: { note: AnnotationMark; repli
           </>}
           {place && !onPage && (author || surface?.capabilities.includes('structure')) && <button type="button" onClick={() => void place(note)}><Pin size={15}/>{t('aiworkspace.blocks.note.place')}</button>}
           {place && attached && author && <button type="button" onClick={() => void place(note, true)}><PinOff size={15}/>{t('aiworkspace.blocks.note.detach')}</button>}
+          <NoteDocumentAction note={note} replies={replies} />
         </div>
         {tool === 'winner' && leaders.map((o) => <button key={o.id} type="button" onClick={() => resolve(o)}>{o.text}</button>)}
         {tool === 'poll' && update && !poll?.closed && <div className="aiws-note-fields">

@@ -59,7 +59,7 @@ function NearMenu({ item }: { item: Extract<ToolbarItem, { kind: 'menu' }> }) {
         <ChevronDown size={12} aria-hidden="true" />
       </button>
       {open && <MenuList label={item.label} className="aiws-popover aiws-popover-start" onDone={close}
-        items={item.items.map((option) => ({ id: option.value, testId: `aiws-near-${item.id}-${option.value}`, label: option.label, checked: option.value === item.value, run: () => item.onPick(option.value) }))} />}
+        items={item.items.map((option) => ({ id: option.value, testId: `aiws-near-${item.id}-${option.value}`, label: option.label, checked: option.value === item.value, disabled: Boolean(option.disabled), reason: option.disabled || null, run: () => item.onPick(option.value) }))} />}
     </span>
   )
 }
@@ -138,7 +138,7 @@ function asMenuItem(item: ToolbarItem, t: Translate, openPanel: (item: Extract<T
   switch (item.kind) {
     case 'separator': return null
     case 'button': return { id: item.id, testId: `aiws-near-${item.id}`, label: item.label, hint: item.key, disabled: Boolean(item.disabled), reason: item.disabled || null, checked: item.active, run: item.run }
-    case 'menu': return { id: item.id, testId: `aiws-near-${item.id}`, label: item.label, disabled: Boolean(item.disabled), reason: item.disabled || null, items: item.items.map((o) => ({ id: o.value, testId: `aiws-near-${item.id}-${o.value}`, label: o.label, checked: o.value === item.value, run: () => item.onPick(o.value) })) }
+    case 'menu': return { id: item.id, testId: `aiws-near-${item.id}`, label: item.label, disabled: Boolean(item.disabled), reason: item.disabled || null, items: item.items.map((o) => ({ id: o.value, testId: `aiws-near-${item.id}-${o.value}`, label: o.label, checked: o.value === item.value, disabled: Boolean(o.disabled), reason: o.disabled || null, run: () => item.onPick(o.value) })) }
     case 'color': return { id: item.id, testId: `aiws-near-${item.id}`, label: item.label, disabled: Boolean(item.disabled), reason: item.disabled || null, items: paletteOf(item, t).map((c) => ({ id: c.value || 'default', label: c.label, checked: (item.value ?? '') === c.value, run: () => item.onPick(c.value) })) }
     case 'panel': return { id: item.id, testId: `aiws-near-${item.id}`, label: item.label, disabled: Boolean(item.disabled), reason: item.disabled || null, checked: item.active, run: () => openPanel(item) }
   }
