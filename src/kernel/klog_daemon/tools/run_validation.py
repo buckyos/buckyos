@@ -455,7 +455,7 @@ def retain_or_clean(state, case_dir, status, keep_passed=False):
     for path in state.rglob("*"):
         if path.is_symlink() or not path.is_file():
             continue
-        if path.name.endswith((".daemon.log", ".processes.jsonl", ".toml")) or path.name in {"cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl"}:
+        if path.name.endswith((".daemon.log", ".processes.jsonl", ".toml")) or path.name.startswith("model-trace-") or path.name in {"seed-receipt.json", "history.json", "events.jsonl", "cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl"}:
             target = evidence / path.relative_to(state)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
@@ -497,7 +497,7 @@ def source_identity():
         for path in sorted(folder.rglob("*")):
             if path.is_file() and not path.is_symlink() and path.suffix in {".rs", ".py", ".toml"}:
                 hashes[str(path.relative_to(REPO))] = hashlib.sha256(path.read_bytes()).hexdigest()
-    for name in ["src/Cargo.toml", "src/Cargo.lock", ".github/workflows/dev-tests.yml"]:
+    for name in ["src/Cargo.toml", "src/Cargo.lock", ".github/workflows/dev-tests.yml", ".github/workflows/klog-regression.yml"]:
         path = REPO / name
         if path.is_file():
             hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()

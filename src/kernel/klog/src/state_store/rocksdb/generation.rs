@@ -249,6 +249,13 @@ impl RocksDbStateStore {
     fn publish_pointer(root: &Path, name: &str, _resources: &SnapshotResources) -> KResult<()> {
         let temp = root.join(format!(".CURRENT_STATE-{}", uuid::Uuid::now_v7()));
         let result = (|| {
+            #[cfg(test)]
+            _resources
+                .sync_io(
+                    "pointer-create",
+                    directory_bytes(&root.join("generations").join(name)).map_err(klog_err_io)?,
+                )
+                .map_err(klog_err_io)?;
             let mut file = fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)

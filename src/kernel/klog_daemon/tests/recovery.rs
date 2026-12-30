@@ -114,6 +114,10 @@ async fn interrupted_learner_recovery_requires_authorized_current_plan() -> Resu
     )
     .await?;
     wait_recovery(&first, |r| r.learners.contains(&2) && r.membership_stable).await?;
+    wait_recovery(&second, |r| {
+        r.learners.contains(&2) && r.membership_stable && r.health.local_ready
+    })
+    .await?;
     let config = std::fs::read_to_string(&second.config_path).map_err(string)?;
     std::fs::write(
         &second.config_path,

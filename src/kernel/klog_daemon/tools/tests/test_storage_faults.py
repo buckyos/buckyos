@@ -70,6 +70,27 @@ class StorageFaultTests(unittest.TestCase):
             self.assertEqual(result["status"], "failed")
             self.assertTrue((root / "volume.img").exists())
 
+    def test_device_gate_rejects_early_wrong_phase_and_synthetic_errors(self):
+        gate = {"stage": "archive-write", "hit": True, "errno": 0, "reserved": 65536, "completed": 64, "pid": faults.os.getpid()+1}
+        faults.validate_gate(gate, "archive", "enospc-race")
+        for changed in [{"stage": "receive-write"}, {"hit": False}, {"errno": 28}, {"reserved": 0}, {"completed": 0}, {"pid": faults.os.getpid()}, {"pid": None}]:
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                faults.validate_gate({**gate, **changed}, "archive", "enospc-race")
+
+    def test_race_limits_allocation_to_owned_image_and_requires_real_enospc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "volume").mkdir()
+            (root / "io-gate.json").write_text(json.dumps({"stage": "archive-write", "hit": True, "errno": 0, "reserved": 65536, "completed": 64, "pid": faults.os.getpid()+1}))
+            volume = faults.EioVolume(root, "archive", "enospc-race")
+            import errno
+            with patch.object(faults.os, "posix_fallocate", side_effect=[None, OSError(errno.ENOSPC, "full"), OSError(errno.ENOSPC, "full")]), patch.object(faults.shutil, "disk_usage", side_effect=[SimpleNamespace(free=1024**2), SimpleNamespace(free=0)]):
+                result = volume.inject()
+            self.assertEqual(result["errno"], errno.ENOSPC)
+            self.assertEqual(result["allocated_bytes"], 1024**2)
+            self.assertEqual(result["gate"]["reserved"], 65536)
+            self.assertTrue((root / "volume/competitor.bin").exists())
+
     def test_namespace_timeout_is_not_run(self):
         result, calls = self.preflight(error=subprocess.TimeoutExpired("unshare", 15))
         self.assertEqual(result["status"], "not_run")

@@ -1,0 +1,50 @@
+name: Klog Scheduled Regression
+
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: klog-regression-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  local-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable on 2026-12-04
+        with:
+          toolchain: stable
+      - name: Check Python verdict regressions
+        run: python3 src/kernel/klog_daemon/tools/run_validation.py --scenario unit-runner --output src/target/klog-validation/scheduled-python
+      - name: Run local multi-seed and cross regression
+        run: python3 src/kernel/klog_daemon/tools/run_seed_regression.py --base-seed "$(date -u +%Y%m%d)" --seed-count 4 --online --output src/target/klog-validation/scheduled
+      - name: Publish summary
+        if: ${{ always() }}
+        run: |
+          if [ -f src/target/klog-validation/scheduled/ci/summary.md ]; then
+            cat src/target/klog-validation/scheduled/ci/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Klog scheduled regression did not complete.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Upload reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: klog-seeds-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            src/target/klog-validation/scheduled/ci/
+            src/target/klog-validation/scheduled-python/ci/
+          if-no-files-found: error
+          retention-days: 14

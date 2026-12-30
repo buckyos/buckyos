@@ -1559,3 +1559,14 @@ pub async fn wait_consistent_leader_on_ports(
         sleep(Duration::from_millis(250)).await;
     }
 }
+
+pub fn regression_seed() -> Result<Option<u64>, String> {
+    match std::env::var("KLOG_TEST_SEED") {
+        Ok(value) => value
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|e| format!("Invalid KLOG_TEST_SEED: {e}")),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}

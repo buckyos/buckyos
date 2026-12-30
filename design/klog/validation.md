@@ -120,3 +120,5 @@ unit-library 还覆盖 capacity 在安装锁被占用时的真实签名 HTTP 响
 跨 VM 外层报告通过 `validation_issues` 透出子报告未执行/失败原因，终端同步显示。二进制不匹配的错误和阶段事件包含 expected/actual SHA-256；`not_run` 保持未执行，不改成通过。`--preflight-only` 明确报告二进制一致性尚未检查，构建、部署、预检与运行的顺序见 [长跑手册](scale-soak.md)。
 
 成员变化新增 `unit-membership-pressure` 与 `cluster-membership-pressure`，使用五个本机 daemon 和有界查询负载，不连接 VM。成功后仍保留 `membership-events.jsonl`、`membership-report.json`，详见 [成员交叉验证](membership-pressure.md)。
+
+多 seed 定时入口使用相同的执行与结果契约，见 [多 seed 回归](seed-regression.md)。`storage-eio-{archive,publish,receive,stage,extract,generation}` 与对应 `storage-enospc-race-*` 为显式手动场景，正常 CI 仅枚举；由隔离控制器在真实 IO 后注入设备 EIO 或外部填盘竞争，见 [存储演练](fault-drills.md)。

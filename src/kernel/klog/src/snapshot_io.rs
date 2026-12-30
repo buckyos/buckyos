@@ -53,6 +53,8 @@ pub struct SnapshotResources {
     peak: AtomicU64,
     #[cfg(test)]
     fault: Mutex<Option<faults::IoFault>>,
+    #[cfg(test)]
+    gate: Mutex<Option<faults::IoGate>>,
 }
 
 impl SnapshotResources {
@@ -64,6 +66,8 @@ impl SnapshotResources {
             peak: AtomicU64::new(0),
             #[cfg(test)]
             fault: Mutex::new(None),
+            #[cfg(test)]
+            gate: Mutex::new(None),
         }))
     }
 

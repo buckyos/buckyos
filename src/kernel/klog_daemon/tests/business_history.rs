@@ -8,6 +8,7 @@ use history::{Observation, Operation, Recorder};
 use klog::error::KLogErrorCode;
 use klog::network::*;
 use klog::rpc::{KLogClient, KLogClientError};
+use rand::{RngCore, SeedableRng, seq::SliceRandom};
 use reference::{Action, Log, Meta, Reply};
 use std::{sync::Arc, time::Duration};
 
@@ -347,21 +348,28 @@ async fn concurrent_cas_delete_aba_and_strong_reads_have_a_global_history() -> R
         );
         let barrier = Arc::new(tokio::sync::Barrier::new(5));
         let mut tasks = tokio::task::JoinSet::new();
-        for (i, operation) in [
+        let seed = regression_seed()?.unwrap_or(42);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+        let mut operations = vec![
             put("a", "left", Some(1)),
             put("a", "right", Some(1)),
             put("b", "cross-key", Some(0)),
             Operation::ReadMeta,
             Operation::ReadLogs,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let client = client(&cluster, &nodes[i % 3], nodes[i % 3].rpc_port, 0);
+        ];
+        operations.shuffle(&mut rng);
+        let mut schedule = Vec::new();
+        for operation in operations {
+            let node = rng.next_u64() as usize % 3;
+            let delay_ms = rng.next_u64() % 8;
+            schedule
+                .push(serde_json::json!({"node":node+1,"delay_ms":delay_ms,"operation":operation}));
+            let client = client(&cluster, &nodes[node], nodes[node].rpc_port, 0);
             let barrier = barrier.clone();
             let recorder = recorder.clone();
             tasks.spawn(async move {
                 barrier.wait().await;
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 execute(&client, &recorder, operation).await
             });
         }
@@ -407,6 +415,14 @@ async fn concurrent_cas_delete_aba_and_strong_reads_have_a_global_history() -> R
             ));
         }
         recorder.verify(&root.join("history.json"));
+        std::fs::write(
+            root.join("seed-receipt.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "kind":"history", "seed":seed, "schedule":schedule, "status":"passed"
+            }))
+            .unwrap(),
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
     .await;
@@ -414,6 +430,46 @@ async fn concurrent_cas_delete_aba_and_strong_reads_have_a_global_history() -> R
         node.stop().await;
     }
     result
+}
+
+async fn wait_partition_ready(nodes: &[TestNode]) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let http = reqwest::Client::new();
+    for node in nodes {
+        loop {
+            let response = tokio::time::timeout_at(
+                deadline,
+                http.get(format!(
+                    "http://127.0.0.1:{}{}",
+                    node.admin_port,
+                    klog::health::READY_PATH
+                ))
+                .send_signed(),
+            )
+            .await
+            .map_err(|_| "partition fixture readiness deadline exceeded")?
+            .map_err(|e| e.to_string())?;
+            let status = response.status();
+            let report: klog::health::KLogHealthReport =
+                tokio::time::timeout_at(deadline, response.json())
+                    .await
+                    .map_err(|_| "partition fixture readiness body deadline exceeded")?
+                    .map_err(|e| e.to_string())?;
+            if status.is_success() && report.ready == Some(true) && report.write_ready {
+                break;
+            }
+            if status != reqwest::StatusCode::SERVICE_UNAVAILABLE
+                || !report.live
+                || tokio::time::Instant::now() >= deadline
+            {
+                return Err(format!(
+                    "partition fixture unavailable: {status} {report:?}"
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -446,6 +502,7 @@ async fn isolated_leader_refuses_strong_reads_and_recovers_without_restart() -> 
     let result = async {
         wait_cluster_voters(&ports[..3], &[1, 2, 3], Duration::from_secs(30)).await?;
         let leader = wait_consistent_leader_on_ports(&ports[..3], Duration::from_secs(30)).await?;
+        wait_partition_ready(&nodes).await?;
         let node = nodes.iter().find(|n| n.node_id == leader).unwrap();
         let rpc = client(&cluster, node, node.rpc_port, 0);
         assert!(matches!(
@@ -472,6 +529,7 @@ async fn isolated_leader_refuses_strong_reads_and_recovers_without_restart() -> 
             proxy.set_enabled(true);
         }
         wait_consistent_leader_on_ports(&ports[..3], Duration::from_secs(30)).await?;
+        wait_partition_ready(&nodes).await?;
         for node in &nodes {
             let rpc = client(&cluster, node, node.rpc_port, 0);
             assert!(matches!(

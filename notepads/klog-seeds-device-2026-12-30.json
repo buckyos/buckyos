@@ -1,0 +1,333 @@
+{
+  "schema_version": 1,
+  "baseline_commit": "09968aea6",
+  "scope": "local tests only; no VM or physical fault domain acceptance",
+  "seeds": [
+    {
+      "id": "seed-7",
+      "status": "passed",
+      "counts": {
+        "passed": 14,
+        "failed": 0,
+        "not_run": 0
+      },
+      "report": "src/target/klog-validation/seeds-local-20261230/seed-7/result.json",
+      "seed": 7,
+      "model_trace_sha256": "554ff991f4ed0818650fe0a34b4938620e00fb155c82e6a30b77bd621533bd13",
+      "history_schedule_sha256": "24ba7200060c031461b7bb5d926a7528a7d82b838a4cbf9fd8b738ab3e738473"
+    },
+    {
+      "id": "seed-42",
+      "status": "passed",
+      "counts": {
+        "passed": 14,
+        "failed": 0,
+        "not_run": 0
+      },
+      "report": "src/target/klog-validation/seeds-local-20261230/seed-42/result.json",
+      "seed": 42,
+      "model_trace_sha256": "fea3ea99b67d59d05cdfa6412e3bb252b7355f52ba62704794eb11c831129987",
+      "history_schedule_sha256": "b4b859f38131ed32a34b970f5bf2e4da83bd3ea47e681a8dc30967882b5b7413"
+    },
+    {
+      "id": "seed-24301",
+      "status": "passed",
+      "counts": {
+        "passed": 14,
+        "failed": 0,
+        "not_run": 0
+      },
+      "report": "src/target/klog-validation/seeds-local-20261230/seed-24301/result.json",
+      "seed": 24301,
+      "model_trace_sha256": "53a766246d8d004dd3d30e3e7cbe588e1f2c043a3fc1b7cb14d2c5728e728188",
+      "history_schedule_sha256": "277646d8be6f82c5a46855d69054e76af84d37d1d5652114520496450a7cfe98"
+    },
+    {
+      "id": "cross",
+      "status": "passed",
+      "counts": {
+        "passed": 3,
+        "failed": 0,
+        "not_run": 0
+      },
+      "report": "src/target/klog-validation/seeds-local-20261230/cross/result.json"
+    }
+  ],
+  "device_cases": [
+    {
+      "fault": "eio",
+      "location": "archive",
+      "report": "src/target/klog-validation/device-eio-archive-20261230/result.json",
+      "sha256": "1be1c2c34ccb6e34f76d45b4c3aa521883a05aa09378d9cc10f6664cb3bfcae0",
+      "status": "passed",
+      "errno": 5,
+      "gate": "archive-sync",
+      "reserved_bytes": 4472241,
+      "completed_bytes": 34161,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "eio",
+      "location": "publish",
+      "report": "src/target/klog-validation/device-eio-publish-final-20261230/result.json",
+      "sha256": "187a1afb6e0f8e121dfeeea615f98b659631438b3648631d8bbfc478b05c8cf8",
+      "status": "passed",
+      "errno": 5,
+      "gate": "publish-sync",
+      "reserved_bytes": 99010,
+      "completed_bytes": 34506,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "eio",
+      "location": "receive",
+      "report": "src/target/klog-validation/device-eio-receive-20261230/result.json",
+      "sha256": "9ea2b90de847f1ed32363a0d11bff8fc282c741858b1223cdafcd20eaadff26f",
+      "status": "passed",
+      "errno": 5,
+      "gate": "receive-sync",
+      "reserved_bytes": 16807559,
+      "completed_bytes": 30541,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "eio",
+      "location": "stage",
+      "report": "src/target/klog-validation/device-eio-stage-final-20261230/result.json",
+      "sha256": "77c53b94dea3835f2053896bb3177aa50bc8690b7fcb3c86e718d0941c9ba24c",
+      "status": "passed",
+      "errno": 5,
+      "gate": "stage-sync",
+      "reserved_bytes": 16838100,
+      "completed_bytes": 30541,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "eio",
+      "location": "extract",
+      "report": "src/target/klog-validation/device-eio-extract-20261230/result.json",
+      "sha256": "0168467e2e66dab88f97d58ad436317116459986924bc19eba1ebe5c7d2c4f7d",
+      "status": "passed",
+      "errno": 5,
+      "gate": "extract-sync",
+      "reserved_bytes": 16868296,
+      "completed_bytes": 1610,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "eio",
+      "location": "generation",
+      "report": "src/target/klog-validation/device-eio-generation-20261230/result.json",
+      "sha256": "307d66e37549230419d24215cfdb3cb1cdac44e4a338eb9abb95127cf98b970c",
+      "status": "passed",
+      "errno": 5,
+      "gate": "generation-sync",
+      "reserved_bytes": 204841,
+      "completed_bytes": 1610,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "enospc-race",
+      "location": "archive",
+      "report": "src/target/klog-validation/device-enospc-race-archive-20261230/result.json",
+      "sha256": "63a41a4e46a6f3962b4a22b164d3993ca90b390b01de71757efc9849b0e5c222",
+      "status": "passed",
+      "errno": 28,
+      "gate": "archive-write",
+      "reserved_bytes": 4472241,
+      "completed_bytes": 64,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "enospc-race",
+      "location": "publish",
+      "report": "src/target/klog-validation/device-enospc-race-publish-final-20261230/result.json",
+      "sha256": "31deaecbb3e5f328e87d9c9f32db59bfcba4ac81f2c49b13164d88f43d07bf31",
+      "status": "passed",
+      "errno": 28,
+      "gate": "publish-write",
+      "reserved_bytes": 99010,
+      "completed_bytes": 64,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "enospc-race",
+      "location": "receive",
+      "report": "src/target/klog-validation/device-enospc-race-receive-20261230/result.json",
+      "sha256": "52246ebdf53b5143830c618233fbebadd7cb26af691b10c080e7924b6d0857d0",
+      "status": "passed",
+      "errno": 28,
+      "gate": "receive-write",
+      "reserved_bytes": 16807559,
+      "completed_bytes": 64,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "enospc-race",
+      "location": "stage",
+      "report": "src/target/klog-validation/device-enospc-race-stage-final-20261230/result.json",
+      "sha256": "31e6dac637383632883df87bdd59ae0ac3bb4dcb8f743264a5aa60787ef1c2c0",
+      "status": "passed",
+      "errno": 28,
+      "gate": "stage-write",
+      "reserved_bytes": 16838100,
+      "completed_bytes": 64,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "enospc-race",
+      "location": "extract",
+      "report": "src/target/klog-validation/device-enospc-race-extract-20261230/result.json",
+      "sha256": "9eb364d04c70a6e41ec4c03ef53899b406357d47a3c33b28da5f75c54365ccdc",
+      "status": "passed",
+      "errno": 28,
+      "gate": "extract-write",
+      "reserved_bytes": 16868296,
+      "completed_bytes": 64,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    },
+    {
+      "fault": "enospc-race",
+      "location": "generation",
+      "report": "src/target/klog-validation/device-enospc-race-generation-final-20261230/result.json",
+      "sha256": "998f31cb80a837c87caf646d3f4df0c36702d03b0a9311d4f36f536a27519c66",
+      "status": "passed",
+      "errno": 28,
+      "gate": "pointer-create",
+      "reserved_bytes": 274757,
+      "completed_bytes": 172255,
+      "unmounted": true,
+      "dm_removed": true,
+      "loop_detached": true,
+      "image_retained": false
+    }
+  ],
+  "known_failed_evidence": [
+    "src/target/klog-validation/device-enospc-race-generation-20261230/result.json",
+    "src/target/klog-validation/seed-device-ci-final-20261230/result.json",
+    "src/target/klog-validation/seed-device-ci-verified-20261230/result.json",
+    "src/target/klog-validation/seed-device-ci-complete-20261230/result.json",
+    "src/target/klog-validation/seed-device-ci-accepted-20261230/result.json"
+  ],
+  "focused_cleanup_report": "src/target/klog-validation/cleanup-query-budget-20261230/result.json",
+  "python_report": "src/target/klog-validation/seed-device-parser-final-20261230/result.json",
+  "final_ci_report": "src/target/klog-validation/seed-device-ci-local-20261230/result.json",
+  "final_ci_status": "passed",
+  "source_note": "Seed batch and early device rounds preceded later reporting hardening and cleanup fixture retry. Final CI independently verifies the finished local default suite; no past report was overwritten.",
+  "history_readiness_report": "src/target/klog-validation/history-readiness-20261230/result.json",
+  "membership_budget_report": "src/target/klog-validation/membership-election-budget-20261230/result.json",
+  "learner_ready_report": "src/target/klog-validation/recovery-learner-ready-20261230/result.json",
+  "final_ci_counts": {
+    "passed": 256,
+    "failed": 0,
+    "not_run": 0
+  },
+  "final_ci_sha256": "2b9d19f74a30f44bc2cbd59a18aa80dab0a137b1780bd36be4211bbcdb04b4e5",
+  "final_source_hashes_match": true,
+  "source_files_verified": 125,
+  "python_tests": 111,
+  "inventory": {
+    "targets": 29,
+    "tests": 292,
+    "mapped": 290,
+    "excluded": 2
+  },
+  "focused_regressions": {
+    "cleanup-query-budget-20261230": {
+      "status": "passed",
+      "counts": {
+        "passed": 6,
+        "failed": 0,
+        "not_run": 0
+      },
+      "sha256": "e0003467d9dcaab3013de5ee52e7a00f25c9b7fa76ecb942addd987fbc4ba6ce"
+    },
+    "history-readiness-20261230": {
+      "status": "passed",
+      "counts": {
+        "passed": 6,
+        "failed": 0,
+        "not_run": 0
+      },
+      "sha256": "898f81ba76749476f359a880edbb80b779a51ea0b083bd96a67e69ac6701e4bc"
+    },
+    "membership-election-budget-20261230": {
+      "status": "passed",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "not_run": 0
+      },
+      "sha256": "f44391e28afe941e57e9af576df94f987780bd1f27fd3d919af0931ca581e60d"
+    },
+    "recovery-learner-ready-20261230": {
+      "status": "passed",
+      "counts": {
+        "passed": 4,
+        "failed": 0,
+        "not_run": 0
+      },
+      "sha256": "6ef5d89ce282e319dcfc595502fa6f8cfb77fe1ee86332cfcef8e525eab7108a"
+    }
+  },
+  "failed_reports_preserved": [
+    {
+      "report": "src/target/klog-validation/device-enospc-race-generation-20261230/result.json",
+      "status": "failed",
+      "sha256": "99116933ba5490d9d893af25d4156eeff30bc067a3ee65fb96f074690a1e3210"
+    },
+    {
+      "report": "src/target/klog-validation/seed-device-ci-final-20261230/result.json",
+      "status": "failed",
+      "sha256": "b15338396ee053e8bb1389d3fbb2b3528006822ee80d4231dba649bdaeda9313"
+    },
+    {
+      "report": "src/target/klog-validation/seed-device-ci-verified-20261230/result.json",
+      "status": "failed",
+      "sha256": "88b89ff5c77ecefd6115e36c94a098cbe6cf9dac8003965f163a5ee08f04763d"
+    },
+    {
+      "report": "src/target/klog-validation/seed-device-ci-complete-20261230/result.json",
+      "status": "failed",
+      "sha256": "2ed4797a1490914f5ab4722e1c03a49ef171eefcc3d1a597dae754069abf57b2"
+    },
+    {
+      "report": "src/target/klog-validation/seed-device-ci-accepted-20261230/result.json",
+      "status": "failed",
+      "sha256": "0ff87a0f5071c74f4e4fcf716ab8085d02dbed01f8f76e27d302b2f1061be157"
+    }
+  ]
+}

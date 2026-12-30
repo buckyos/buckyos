@@ -354,10 +354,16 @@ async fn independent_model_matches_memory_and_all_rocksdb_snapshot_modes() {
     let root = common::unique_tmp_path("reference_model");
     std::fs::create_dir_all(&root).unwrap();
     eprintln!("reference replay artifacts: {}", root.display());
+    let selected_seed = common::regression_seed().unwrap();
+    let seeds = selected_seed.map_or_else(|| vec![1, 42, 0x5eed], |seed| vec![seed]);
     let traces: Vec<Vec<Action>> = if let Ok(path) = std::env::var("KLOG_MODEL_REPLAY") {
+        assert!(
+            selected_seed.is_none(),
+            "seed and replay cannot be combined"
+        );
         vec![serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()]
     } else {
-        [1, 42, 0x5eed].into_iter().map(trace).collect()
+        seeds.iter().copied().map(trace).collect()
     };
     for (seed, actions) in traces.iter().enumerate() {
         assert!(
@@ -365,7 +371,7 @@ async fn independent_model_matches_memory_and_all_rocksdb_snapshot_modes() {
             "replay requires 1..=4096 actions"
         );
         std::fs::write(
-            root.join(format!("trace-{seed}.json")),
+            root.join(format!("model-trace-{seed}.json")),
             serde_json::to_vec_pretty(actions).unwrap(),
         )
         .unwrap();
@@ -423,6 +429,9 @@ async fn independent_model_matches_memory_and_all_rocksdb_snapshot_modes() {
             }
         }
     }
+    std::fs::write(root.join("seed-receipt.json"), serde_json::to_vec(&serde_json::json!({
+        "kind":"model", "seeds":seeds, "backends":4, "actions":traces.iter().map(Vec::len).collect::<Vec<_>>(), "status":"passed"
+    })).unwrap()).unwrap();
 }
 
 async fn cleanup_step(

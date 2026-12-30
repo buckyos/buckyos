@@ -139,7 +139,7 @@ generation 安装 ENOSPC 演练暴露并回归了安装与日志 purge 的并发
 | 顺序 | 配置与资源边界 | 验收与晋级条件 |
 | --- | --- | --- |
 | 1：继续扩展磁盘错误 | 先 Follower，再 Leader；在数据卷内新建固定大小普通镜像，私有 mount namespace 挂载；128 MiB 起步的 ENOSPC，独立镜像只读 remount，独占 loop 上通过具名 dm-error 注入 EIO；现已完成 WAL 只读启动拒绝、运行时 EIO 与矩阵中的 ENOSPC。不得改系统盘、整块数据盘或其他 run 的映射 | 实际 errno/内核日志、错误传播、readiness/Fatal、故障多数派行为、已确认数据/幂等保持；先修复介质，再由夹具显式重启；无法可靠复原时保留现场，不自动 bootstrap |
-| 2：更多存储时机 | WAL、状态库、快照空间检查已有独立场景；继续覆盖预留成功后实际归档写入/解包中途的空间竞争与多位置故障，镜像、loop、dm 和命名空间都有归属、容量与超时约束 | 旧 generation/快照仍可读、候选状态不半提交、空间预留释放、进程退出/只读拒绝行为与设计一致；每例通过才进入下一位置 |
+| 2：更多存储时机 | WAL、状态库、快照空间检查已有独立场景；本机已补下文六处真实 EIO/预留后空间竞争，继续补 BackupEngine 原生恢复写入、发布后同步和间歇故障；镜像、loop、dm 和命名空间都有归属、容量与超时约束 | 旧 generation/快照仍可读、候选状态不半提交、空间预留释放、进程退出/只读拒绝行为与设计一致；每例通过才进入下一位置 |
 | 3：跨 VM 大状态 | 2 万、10 万及连续恢复已有多轮记录，50 万入口已实现待完整运行，每条 1 KiB，另加 meta/CAS/幂等历史；隔离 Follower，持续写至确实 purge 后再恢复，必要时中断 install。每档先计算 live DB、候选 generation、收发归档、WAL、保留现场和安全余量 | 必须有实际快照 install/purge 证据；分页/分批全内容核对；采集各 VM RSS、磁盘峰值、共享临时预算、积压/追平时间和并行业务成功/失败延迟。预算或内存余量不足就停在当前档，不自动扩盘或以 OOM 作为基线 |
 | 4：稳定性与独立故障域 | 固定种子/配置多轮复跑后再安排数小时长跑；增加独立物理主机、存储或网络故障域后重跑 | 先建立分布，再定吞吐/P99/恢复 SLO；长期无增长泄漏、无确认数据丢失；同 PVE 的三个 VM 不能给这一层盖章 |
 
@@ -172,7 +172,7 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=2 uv run --no-project --offline pyt
 
 每步检查 backing file、dm UUID 和完整映射表，只接受严格递增的 inject/repair 控制请求，不允许请求指定设备或命令。SIGTERM 由 runner 回收自己创建的进程组并记录中断，worker 再清理本轮设备；不按 UID 扫描或终止进程。正常卸载、dm remove、loop detach 任一步失败都不能通过，失败镜像保留；SIGKILL/宿主崩溃仍可能留下设备，须根据 `device.json` 和实际 backing file/UUID 人工核对后清理，不用 force/lazy 掩盖占用。
 
-真实归档、receive、generation 位置的独立设备 EIO、间歇 EIO，以及外部写者在预留后耗尽空间的实际竞争仍待补；本次确定性矩阵不代替这些设备层场景。完整记录见 [本机存储验收](../../notepads/klog-storage-midflight-2026-12-30.md)。
+后续已补下节六个位置的真实 EIO 和空间竞争入口；间歇 EIO、发布后目录同步及 BackupEngine 特有恢复路径的逐位置真实故障仍需独立扩展，原确定性矩阵不能代替这些设备层场景。原始记录见 [本机存储验收](../../notepads/klog-storage-midflight-2026-12-30.md)。
 
 ## VM 硬停与物理故障域：后续执行准入
 
@@ -184,6 +184,33 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=2 uv run --no-project --offline pyt
 4. **三个物理宿主**：先完成宿主、存储、电源、交换机和控制端的故障域清单，一台 voter 对应一个独立宿主及本地盘。授权针对专用宿主/供电控制逐例安排；同一 PVE 的三个客体、同宿主嵌套 VM、两个宿主的 2+1 分布都不能证明任意单物理宿主失效仍有多数派。
 
 VM 硬停需要针对专用 VM 的 PVE 读状态/停止/启动权限；不需要借此扩大为宿主重启、共享桥或共享存储修改。恢复通路、外部超时 watchdog 和历史落盘应先完成，再接入硬停动作。客体硬停仅证明该虚拟故障边界，不能记为控制器缓存丢失、真实硬盘断电或独立物理域通过。
+
+## 本机：六个位置的真实 EIO 与空间竞争
+
+```bash
+CARGO_INCREMENTAL=0 CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 cargo test --offline --manifest-path src/Cargo.toml -p klog -p klog_daemon --no-run
+uv run --no-project --offline python src/kernel/klog_daemon/tools/run_storage_faults.py --fault eio --location archive --run
+uv run --no-project --offline python src/kernel/klog_daemon/tools/run_storage_faults.py --fault enospc-race --location generation --run
+```
+
+`--location` 可选 archive、publish、receive、stage、extract、generation；原 `--fault eio --location state` 保留状态 SST 场景，普通 `--fault enospc` 保留多数派写满场景。每次创建独立 128 MiB 镜像，复用 namespace、镜像路径、dm UUID、映射表、控制序号与清理检查。先构建再进入隔离 net namespace；worker 使用 `CARGO_INCREMENTAL=0`，避免依赖宿主增量缓存状态。
+
+| 位置 | EIO 注入时机 | 外部空间竞争时机 |
+| --- | --- | --- |
+| archive | Checkpoint 归档写完、归档 fsync 前 | 至少写入 64 字节后 |
+| publish | 外层快照文件写完、fsync 前 | 外层文件至少写入 64 字节后 |
+| receive | 实际接收完成、接收文件 fsync 前 | 接收至少 64 字节后 |
+| stage | 安装暂存文件复制完成、fsync 前 | 暂存复制至少 64 字节后 |
+| extract | 原生快照文件解包完成、文件 fsync 前 | 解包至少写入 64 字节后 |
+| generation | 候选代校验与关闭完成、整代同步前 | 候选代完整同步、即将新建 CURRENT_STATE 临时指针前 |
+
+测试实例使用 `cfg(test)` 的阶段暂停回调，记录已完成字节及非零预留；回调不返回伪造的 errno。控制器核对阶段及执行 PID，再切到 dm-error，要求镜像内 O_DIRECT 探针返回 errno 5；klog 实际操作也必须返回 EIO。空间竞争由另一个进程对镜像内普通文件分块 posix_fallocate，直到真实 ENOSPC 且可用空间不超过一块，保存竞争前后余量、分配字节和 PID；klog 自身也必须遇到 ENOSPC，仅竞争进程报错不算命中。
+
+generation 竞争专门放在新建指针前：指针写完以后再填满剩余空间，已有文件分配仍可能让同步成功，这种轮次不能作为 ENOSPC 命中。新位置的完成字节来自已落盘候选代，预留仍有效；故障发生在正式指针发布之前。
+
+每例检查失败未越过 purge 水位、健康盘待应用日志保留；关闭库后由控制器恢复映射/删除竞争文件、卸载、fsck、重新挂载，再打开旧指针并核对 applied/membership、全部日志字段与 meta revision。随后重试安装、检查幂等原 ID 和陈旧 CAS 拒绝、验证 purge 可继续以及无多余 generation/临时工作目录。介质失败时删除也可能失败，保留的预留按现有重开清理语义处理，不把故障中的无法清理误判为已释放。
+
+当前实际数据路径使用 Checkpoint。共享文件路径的真实错误、模拟矩阵中的 BackupEngine 与生产断电是不同证据；后续仍需 BackupEngine restore 原生写入、指针/快照已发布后的目录同步、间歇故障及跨 VM 故障交叉。测试脚本的 fsck/重新挂载和重开是显式运维动作，不表示生产自动介质修复。
 
 ## 对应实现
 

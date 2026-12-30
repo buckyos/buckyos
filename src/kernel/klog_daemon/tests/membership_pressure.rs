@@ -249,7 +249,11 @@ async fn joint_membership_resumes_after_restart_and_leader_loss_under_pressure()
     let active = [ports[survivor], ports[offline], ports[3]];
     let deadline = Instant::now() + Duration::from_secs(20);
     let next = loop {
-        let elected = wait_consistent_leader_on_ports(&active, Duration::from_secs(5)).await?;
+        let elected = wait_consistent_leader_on_ports(
+            &active,
+            deadline.saturating_duration_since(Instant::now()),
+        )
+        .await?;
         if elected != id {
             let index = nodes.iter().position(|n| n.node_id == elected).unwrap();
             let h = health(&nodes[index]).await?;

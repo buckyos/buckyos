@@ -16,6 +16,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/dev-tests.yml"
+      - ".github/workflows/klog-regression.yml"
       - ".github/scripts/audit-node-readers.py"
       - ".github/scripts/check-aiws-layering.py"
       - ".github/scripts/test_workflows.py"

@@ -33,6 +33,8 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 
 扩容场景保留接收临时文件与压力计数同步推进的判定；下述缩容/替换场景另外覆盖角色变化与旧 Leader 的快照恢复。重叠管理员请求排队/取消仍需扩展。进程故障不代表真实磁盘掉电或独立物理故障域；小时级资源结论必须来自对应长跑结果。
 
+换主阶段的 20 秒等待预算覆盖一致 Leader 探测，不因内部 5 秒子等待提前结束；未在预算内选出并确认双侧 quorum 仍失败。
+
 ## 对应实现
 
 - `src/kernel/klog_daemon/tests/membership_pressure.rs`

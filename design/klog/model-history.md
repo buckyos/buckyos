@@ -17,7 +17,7 @@
 
 模型的 append 内容字段固定 timestamp/node/level/source/attrs，消息变化决定测试指纹。它直接构造状态机请求，不验证 HTTP 的摘要算法；真实请求摘要与编码由业务历史、手写 wire fixture 和既有 api_contracts 测试覆盖。它也不是随机成员变化或物理掉电模型。
 
-执行前保存实际 `trace-*.json`。指定 `KLOG_MODEL_REPLAY` 可在新目录重放一个序列；接受 1～4096 个操作，空序列拒绝。固定种子重放操作，不保证重现 OS 调度。
+执行前保存实际 `model-trace-*.json`。指定 `KLOG_MODEL_REPLAY` 可在新目录重放一个序列；接受 1～4096 个操作，空序列拒绝。固定种子重放操作，不保证重现 OS 调度。
 
 ## 业务历史与判定
 
@@ -50,7 +50,7 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation
 `--keep-passed` 保留成功序列和历史；失败现场默认保留。输出目录包含统一 `result.json`、逐例命令日志及 `state/`，从日志找到具体 trace/history 路径。重放时把下面变量替换为实际文件的绝对路径：
 
 ```bash
-KLOG_MODEL_REPLAY=/absolute/path/trace-0.json \
+KLOG_MODEL_REPLAY=/absolute/path/model-trace-0.json \
 CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=2 \
 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py \
   --scenario unit-state-model --keep-passed --timeout 240
@@ -62,6 +62,8 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation
 ```
 
 历史重放只重做判定，不重新制造网络故障或真实调度。没有指定历史文件时，该测试会验证内置历史的 JSON 往返，不能把它当成外部历史已经重放。
+
+本机代理隔离场景在初始成员收敛和解除隔离后，另要求三节点 readiness/write_ready 在 30 秒总预算内满足，再执行历史操作；成员列表可见不等于已应用。故障窗口内的强读拒绝仍直接判定，不由 readiness 等待或业务重试跳过。
 
 ## 模型暴露的恢复竞态
 
@@ -78,3 +80,5 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation
 - `src/kernel/klog_daemon/tests/{state_model,history_checker,business_history}.rs`
 - `src/kernel/klog_daemon/tests/common/{reference,history,fault_proxy}.rs`
 - `src/kernel/klog_daemon/validation.toml`
+
+多 seed 的实际输入、回执、批次预算及定时工作流见 [多 seed 回归](seed-regression.md)。

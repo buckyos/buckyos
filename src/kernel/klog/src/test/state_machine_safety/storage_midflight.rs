@@ -26,7 +26,7 @@ async fn open(
     Ok((sm, manager))
 }
 
-async fn seed(sm: &mut KLogStateMachine, newer: bool) -> anyhow::Result<()> {
+pub(super) async fn seed(sm: &mut KLogStateMachine, newer: bool) -> anyhow::Result<()> {
     sm.apply([
         entry(1, EntryPayload::Membership(sample_membership(1))),
         append(2, 1, "first", 100),
@@ -40,7 +40,7 @@ async fn seed(sm: &mut KLogStateMachine, newer: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn verify(
+pub(super) async fn verify(
     sm: &mut KLogStateMachine,
     manager: &KLogStateStoreManager,
     newer: bool,

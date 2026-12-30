@@ -516,7 +516,7 @@ suite = "unit"
 kind = "rust"
 target = "retention_recovery"
 case = "cleanup*"
-assertions = "retention 已消费前缀、ID 空洞、误删/复活/内容损坏负例与长跑参数上限"
+assertions = "retention 已消费前缀、ID 空洞、误删/复活/内容损坏负例、清理强读有限重试与长跑参数上限"
 loopback = false
 
 [[scenario]]
@@ -623,3 +623,135 @@ target = "cross_vm"
 name = "large_state::stats::tests::histogram_merge_preserves_counts_and_quantile_bounds"
 reason = "cross_vm 通过 path 重用同一 stats.rs；由 unit-benchmark 执行原始用例，避免重复计算覆盖。"
 covered_by = { target = "klog_bench", name = "stats::tests::histogram_merge_preserves_counts_and_quantile_bounds" }
+
+[[scenario]]
+id = "storage-eio-archive"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_archive_eio"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立 ext4/dm 镜像，archive 成功预留且实际 IO 后的 eio，真实错误传播、旧 generation 与 purge 屏障、修复重开完整历史/CAS/去重和临时目录清理"
+
+[[scenario]]
+id = "storage-eio-receive"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_receive_eio"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立 ext4/dm 镜像，receive 成功预留且实际 IO 后的 eio，真实错误传播、旧 generation 与 purge 屏障、修复重开完整历史/CAS/去重和临时目录清理"
+
+[[scenario]]
+id = "storage-eio-extract"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_extract_eio"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立 ext4/dm 镜像，extract 成功预留且实际 IO 后的 eio，真实错误传播、旧 generation 与 purge 屏障、修复重开完整历史/CAS/去重和临时目录清理"
+
+[[scenario]]
+id = "storage-eio-generation"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_generation_eio"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立 ext4/dm 镜像，generation 成功预留且实际 IO 后的 eio，真实错误传播、旧 generation 与 purge 屏障、修复重开完整历史/CAS/去重和临时目录清理"
+
+[[scenario]]
+id = "storage-enospc-race-archive"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_archive_enospc_race"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立 ext4/dm 镜像，archive 成功预留且实际 IO 后的 enospc-race，真实错误传播、旧 generation 与 purge 屏障、修复重开完整历史/CAS/去重和临时目录清理"
+
+[[scenario]]
+id = "storage-enospc-race-receive"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_receive_enospc_race"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立 ext4/dm 镜像，receive 成功预留且实际 IO 后的 enospc-race，真实错误传播、旧 generation 与 purge 屏障、修复重开完整历史/CAS/去重和临时目录清理"
+
+[[scenario]]
+id = "storage-enospc-race-extract"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_extract_enospc_race"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立 ext4/dm 镜像，extract 成功预留且实际 IO 后的 enospc-race，真实错误传播、旧 generation 与 purge 屏障、修复重开完整历史/CAS/去重和临时目录清理"
+
+[[scenario]]
+id = "storage-enospc-race-generation"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_generation_enospc_race"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立 ext4/dm 镜像，generation 成功预留且实际 IO 后的 enospc-race，真实错误传播、旧 generation 与 purge 屏障、修复重开完整历史/CAS/去重和临时目录清理"
+
+[[scenario]]
+id = "storage-eio-publish"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_publish_eio"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立有界镜像中 publish 成功预留和 IO 后的 eio，真实错误、旧状态/purge 屏障、修复重试、完整历史及临时目录清理"
+
+[[scenario]]
+id = "storage-eio-stage"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_stage_eio"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立有界镜像中 stage 成功预留和 IO 后的 eio，真实错误、旧状态/purge 屏障、修复重试、完整历史及临时目录清理"
+
+[[scenario]]
+id = "storage-enospc-race-publish"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_publish_enospc_race"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立有界镜像中 publish 成功预留和 IO 后的 enospc-race，真实错误、旧状态/purge 屏障、修复重试、完整历史及临时目录清理"
+
+[[scenario]]
+id = "storage-enospc-race-stage"
+suite = "storage"
+kind = "rust"
+target = "klog"
+case = "test::state_machine_safety::storage_device::isolated_stage_enospc_race"
+run_ignored = true
+manual = true
+loopback = false
+assertions = "独立有界镜像中 stage 成功预留和 IO 后的 enospc-race，真实错误、旧状态/purge 屏障、修复重试、完整历史及临时目录清理"

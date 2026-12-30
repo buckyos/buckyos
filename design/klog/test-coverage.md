@@ -93,7 +93,7 @@
 | 频率 | 选择范围 | 结果要求 |
 | --- | --- | --- |
 | 每次相关 PR | 既有 Cargo 门禁＋klog Python 回归＋清单核对＋小规模模型/历史反例 | 零失败；要求执行的项不得 ignored/not_run；记录源码、工具链/锁文件及关键配置 |
-| 定时回归（待接入） | 多 seed 的有界历史、成员切换与上述交叉场景；视预算安排 2 万或 10 万 | 每轮独立结果，所有失败和重跑保留；不能用重跑成功覆盖原失败 |
+| 定时回归（本机入口及工作流已实现，云端待验证） | 多 seed 模型/有界历史，每批一次清理与成员交叉；2 万/10 万仍单独安排 | 每轮独立结果，所有失败和重跑保留；不能用重跑成功覆盖原失败 |
 | 人工晋级（独立执行） | 50 万、小时/天级、真实磁盘与 VM 故障 | 资源准入、独占 lab、注入命中证明、恢复全历史和退出清理 |
 | 系统启用前（规划） | 安全传输/身份供应/撤销、supervisor、消费者、灾备、物理域 | 对应功能实现后再验收；planned 不转成 mock 通过 |
 
@@ -121,7 +121,7 @@
 
 新增 48 组预留成功后的确定性 ENOSPC/EIO：归档写入和同步、接收、暂存、解包、候选 generation 文件同步、CURRENT_STATE 指针同步及发布后的目录同步。Checkpoint/BackupEngine 的发布前失败保留旧状态与快照；发布后同步失败返回错误并阻止 purge，子进程退出后重开得到完整状态。另在私有 128 MiB ext4/dm 镜像中，对状态库 SST 直接读取观察到真实 EIO，快照构建实际在 checkpoint MANIFEST fdatasync 失败，健康 Raft 日志保留并完成修复重开、幂等/CAS 验证。入口与边界见 [存储演练](fault-drills.md)。
 
-本机真实 EIO 不计为跨 VM quorum、daemon Fatal 或设备掉电验证。归档/receive/generation 的逐位置真实 EIO、间歇错误、实际外部写者争抢预留空间、专用 VM 硬停及三个物理宿主仍待后续安排。三台 VM 继续留给操作者长跑，不能从本机进程中断推导跨物理域结论。
+本机真实 EIO 不计为跨 VM quorum、daemon Fatal 或设备掉电验证。后续已补 archive、publish、receive、stage、extract、generation 六个位置各一组真实 EIO 与外部进程争抢预留空间，12 组均在隔离 128 MiB 镜像通过。当前实际路径为 Checkpoint；BackupEngine 原生恢复写入、发布后目录同步、间歇错误、专用 VM 硬停及三个物理宿主仍待安排。见 [多 seed 与设备位置验收](../../notepads/klog-seeds-device-2026-12-30.md)。三台 VM 继续留给操作者长跑，不能从本机进程中断推导跨物理域结论。
 
 ## 大状态准入补充：文件描述符
 
@@ -135,3 +135,7 @@
 - `src/kernel/klog_daemon/tests/{api_contracts,control_plane,recovery,runtime_health,capacity,query_budget}.rs`
 - `src/kernel/klog_daemon/tests/cross_vm/{large_state,snapshot_cycles,soak,storage,network}.rs`
 - `.github/workflows/dev-tests.yml`
+
+## 多 seed 与真实设备位置补充
+
+新增本机批量 seed 入口与定时工作流，要求模型和并发历史回执证明实际使用 seed，固定交叉场景每批运行一次；见 [多 seed 回归](seed-regression.md)。扩展真实设备 EIO 与预留后空间竞争到 archive、publish、receive、stage、extract、generation 六个位置，要求观察真实错误并核对修复后历史，见 [存储演练](fault-drills.md)。这些设备场景只在私有有界镜像上手动执行；不能从清单映射推导已完成物理域或跨 VM 验收。

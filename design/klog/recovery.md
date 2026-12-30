@@ -118,4 +118,6 @@ Raft 快照服务于同一集群的副本追赶，不是完整灾备包。快照
 
 既有测试继续覆盖 Fatal、普通全体重启、切主、存储错误、快照取消/发布失败、清理与 purge 后真实快照追赶。此文件的本机 TCP 代理测试覆盖连接开关；内核 netem、跨 VM 非对称分区、WAL EIO/只读启动拒绝和多位置 ENOSPC 已另有隔离场景，范围以 [故障演练](fault-drills.md) 的矩阵为准。凭据轮换、灾备导入和完整长跑仍待专项交付或执行，后续测试顺序见 [覆盖审查](test-coverage.md)。真实 Follower ENOSPC 已由有界独立 ext4 场景验证，包含多数派继续写和修复后原身份恢复，见 [故障演练](fault-drills.md)。另有三台专用 VM 的进程崩溃、Leader VM 重启和对称认证隧道分区，逐项核对全部确认日志与幂等结果，见 [故障演练](fault-drills.md)。这些 VM 运行独立 daemon，不是已集成的 BuckyOS 多 OOD；未修改原有 BuckyOS 节点。
 
+恢复回归在验证已加入 learner 重启不自行晋升前，必须先观察该节点本地成员配置已应用且 `local_ready`；只看到 Leader 的成员列表不足以证明本地身份已建立。
+
 对应实现：`src/kernel/klog/src/recovery.rs`、`src/kernel/klog/src/network/server.rs`、`src/kernel/klog/src/auth.rs`、`src/kernel/klog_daemon/src/admin.rs`、`src/kernel/klog_daemon/tests/recovery.rs`。

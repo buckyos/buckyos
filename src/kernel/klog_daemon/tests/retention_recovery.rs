@@ -175,30 +175,84 @@ async fn write_one(port: u16, sequence: u64, journal: &Journal) -> Result<Record
     }
 }
 
+async fn cleanup_page<F, Fut>(
+    request: &KLogQueryRequest,
+    journal: &Journal,
+    budget: Duration,
+    mut query: F,
+) -> Result<KLogQueryResponse, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<KLogQueryResponse, klog::rpc::KLogClientError>>,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let result = tokio::time::timeout_at(deadline, query())
+            .await
+            .map_err(|_| format!("cleanup query deadline exceeded after {attempts} attempts"))?;
+        match result {
+            Ok(page) => {
+                if attempts > 1 {
+                    journal.write(json!({"event":"query_recovered","request":request,"attempts":attempts,"at_ms":now_ms()}))?;
+                }
+                return Ok(page);
+            }
+            Err(e)
+                if request.strong_read == Some(true)
+                    && e.retryable
+                    && matches!(
+                        e.error_code,
+                        KLogErrorCode::Unavailable
+                            | KLogErrorCode::Timeout
+                            | KLogErrorCode::LeaderUnavailable
+                    ) =>
+            {
+                journal.write(json!({"event":"query_retry","request":request,"attempt":attempts,"error":e.to_string(),"at_ms":now_ms()}))?;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(format!("cleanup query deadline exceeded: {e}"));
+                }
+                tokio::time::sleep_until(
+                    (tokio::time::Instant::now() + Duration::from_millis(30)).min(deadline),
+                )
+                .await;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(format!("cleanup query deadline exceeded: {e}"));
+                }
+            }
+            Err(e) => return Err(error(e)),
+        }
+    }
+}
+
 async fn verify_records(
     port: u16,
     records: &[Record],
     retained: u64,
     strong: bool,
     indexed: bool,
+    journal: &Journal,
 ) -> Result<(), String> {
     let Some(last) = records.last() else {
         return Ok(());
     };
     let mut start = None;
     for batch in records.chunks(64) {
-        let page = client(port)
-            .query_log(KLogQueryRequest {
-                start_id: start,
-                end_id: Some(last.id),
-                limit: Some(batch.len()),
-                strong_read: Some(strong),
-                source: indexed.then(|| "cleanup".into()),
-                level: indexed.then_some(klog::KLogLevel::Warn),
-                ..Default::default()
-            })
-            .await
-            .map_err(error)?;
+        let request = KLogQueryRequest {
+            start_id: start,
+            end_id: Some(last.id),
+            limit: Some(batch.len()),
+            strong_read: Some(strong),
+            source: indexed.then(|| "cleanup".into()),
+            level: indexed.then_some(klog::KLogLevel::Warn),
+            ..Default::default()
+        };
+        let rpc = client(port);
+        let page = cleanup_page(&request, journal, Duration::from_secs(20), || {
+            rpc.query_log(request.clone())
+        })
+        .await?;
         check_page(batch, &page.items, retained, page.retained_through)?;
         start = Some(batch.last().unwrap().id + 1);
     }
@@ -219,7 +273,7 @@ async fn clean_once(
     if prefix.is_empty() {
         return Ok(false);
     }
-    verify_records(port, &prefix, retained, true, false).await?;
+    verify_records(port, &prefix, retained, true, false, journal).await?;
     let target = prefix.last().unwrap().id;
     journal.write(json!({"event":"consumed","ids":prefix.iter().map(|r|r.id).collect::<Vec<_>>(),"previous":retained,"target":target}))?;
     let request = KLogRetentionRequest {
@@ -423,8 +477,8 @@ async fn verify_nodes(
     let mut samples = Vec::new();
     for node in nodes {
         wait_position(node, goal, None).await?;
-        verify_records(node.rpc_port, &rows, retained, false, false).await?;
-        verify_records(node.rpc_port, &rows, retained, false, true).await?;
+        verify_records(node.rpc_port, &rows, retained, false, false, journal).await?;
+        verify_records(node.rpc_port, &rows, retained, false, true, journal).await?;
         if retained > 0 {
             let e = client(node.rpc_port)
                 .query_log(KLogQueryRequest {
@@ -845,4 +899,94 @@ fn cleanup_soak_config_rejects_short_or_unbounded_runs() {
     assert!(c.validate().is_ok());
     c.keep = 4096;
     assert!(c.validate().is_err());
+}
+
+#[tokio::test]
+async fn cleanup_query_retries_only_transient_errors_within_budget() -> Result<(), String> {
+    let root = unique_tmp_path("cleanup_query_retry");
+    std::fs::create_dir_all(&root).map_err(error)?;
+    let journal = Journal(std::sync::Mutex::new(
+        std::fs::File::create(root.join("cleanup-history.jsonl")).map_err(error)?,
+    ));
+    let request = KLogQueryRequest {
+        strong_read: Some(true),
+        ..Default::default()
+    };
+    let failure = |code, retryable| klog::rpc::KLogClientError {
+        endpoint: "fixture".into(),
+        method: "klog.log.query".into(),
+        http_status: Some(200),
+        error_code: code,
+        message: "fixture error".into(),
+        retryable,
+        leader_hint: None,
+        trace_id: "fixture".into(),
+    };
+    let page: KLogQueryResponse =
+        serde_json::from_value(json!({"items":[],"next_id":null,"retained_through":0}))
+            .map_err(error)?;
+    let mut responses = std::collections::VecDeque::from([
+        Err(failure(KLogErrorCode::Unavailable, true)),
+        Ok(page),
+    ]);
+    let result = cleanup_page(&request, &journal, Duration::from_secs(1), || {
+        std::future::ready(responses.pop_front().expect("unexpected retry"))
+    })
+    .await?;
+    assert!(result.items.is_empty());
+    assert!(responses.is_empty());
+    for (code, retryable, strong) in [
+        (KLogErrorCode::LogTrimmed, true, true),
+        (KLogErrorCode::Unavailable, false, true),
+        (KLogErrorCode::Unavailable, true, false),
+    ] {
+        let mut calls = 0;
+        let request = KLogQueryRequest {
+            strong_read: Some(strong),
+            ..Default::default()
+        };
+        assert!(
+            cleanup_page(&request, &journal, Duration::from_secs(1), || {
+                calls += 1;
+                std::future::ready(Err(failure(code, retryable)))
+            })
+            .await
+            .is_err()
+        );
+        assert_eq!(calls, 1);
+    }
+    let exhausted = cleanup_page(&request, &journal, Duration::from_millis(10), || {
+        std::future::ready(Err(failure(KLogErrorCode::Unavailable, true)))
+    })
+    .await
+    .unwrap_err();
+    assert!(exhausted.contains("deadline exceeded"));
+    let hanging = cleanup_page(&request, &journal, Duration::from_millis(10), || {
+        std::future::pending()
+    })
+    .await
+    .unwrap_err();
+    assert!(hanging.contains("deadline exceeded"));
+    let events: Vec<Value> = std::fs::read_to_string(root.join("cleanup-history.jsonl"))
+        .map_err(error)?
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|r| r["event"] == "query_retry")
+            .count(),
+        2
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|r| r["event"] == "query_recovered")
+            .count(),
+        1
+    );
+    drop(journal);
+    std::fs::remove_dir_all(root).map_err(error)?;
+    Ok(())
 }

@@ -30,6 +30,7 @@ impl SnapshotResources {
         self.fault.lock().unwrap().clone().expect("missing fault")
     }
     pub(super) fn permit_io(&self, stage: &str, requested: usize) -> io::Result<usize> {
+        let requested = self.gate_io(stage, requested)?;
         let mut fault = self.fault.lock().unwrap();
         let Some(f) = fault.as_mut().filter(|f| f.stage == stage && !f.hit) else {
             return Ok(requested);
@@ -46,6 +47,15 @@ impl SnapshotResources {
         Ok(requested.min((f.after - f.completed) as usize))
     }
     pub(super) fn completed_io(&self, stage: &str, amount: usize) {
+        if let Some(gate) = self
+            .gate
+            .lock()
+            .unwrap()
+            .as_mut()
+            .filter(|g| g.state.stage == stage && !g.state.hit)
+        {
+            gate.state.completed += amount as u64;
+        }
         if let Some(f) = self
             .fault
             .lock()
@@ -119,5 +129,69 @@ impl SnapshotPath {
             .unwrap()
             .resources
             .clone()
+    }
+}
+
+pub(crate) struct IoGate {
+    state: IoFault,
+    action: Option<Box<dyn FnOnce(IoFault) -> io::Result<()> + Send>>,
+}
+impl std::fmt::Debug for IoGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.state.fmt(f)
+    }
+}
+impl SnapshotResources {
+    pub(crate) fn gate_after_io(
+        &self,
+        stage: &str,
+        after: u64,
+        action: impl FnOnce(IoFault) -> io::Result<()> + Send + 'static,
+    ) {
+        let mut gate = self.gate.lock().unwrap();
+        assert!(gate.as_ref().is_none_or(|g| g.state.hit));
+        *gate = Some(IoGate {
+            state: IoFault {
+                stage: stage.into(),
+                after,
+                errno: 0,
+                completed: 0,
+                hit: false,
+                reserved: 0,
+            },
+            action: Some(Box::new(action)),
+        });
+    }
+    pub(crate) fn io_gate(&self) -> IoFault {
+        self.gate
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("missing IO gate")
+            .state
+            .clone()
+    }
+    fn gate_io(&self, stage: &str, requested: usize) -> io::Result<usize> {
+        let mut guard = self.gate.lock().unwrap();
+        let Some(gate) = guard
+            .as_mut()
+            .filter(|g| g.state.stage == stage && !g.state.hit)
+        else {
+            return Ok(requested);
+        };
+        if gate.state.completed < gate.state.after {
+            return Ok(requested.min((gate.state.after - gate.state.completed) as usize));
+        }
+        gate.state.hit = true;
+        gate.state.reserved = self.used();
+        assert!(
+            gate.state.reserved > 0,
+            "device gate must follow reservation"
+        );
+        let state = gate.state.clone();
+        let action = gate.action.take().unwrap();
+        drop(guard);
+        action(state)?;
+        Ok(requested)
     }
 }
