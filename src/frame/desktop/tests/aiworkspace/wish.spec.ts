@@ -512,8 +512,8 @@ test('§5 16: lines on a free canvas — the input Block to the wish, a ghost fo
   await expect(ghost).toHaveAttribute('data-state', 'ok')
   // the ghost opens its input
   await ghost.click()
-  await expect(page.getByTestId('aiws-detail-memo')).toBeVisible()
-  await page.getByTestId('aiws-top-canvas').click()
+  await expect(page.getByTestId('aiws-doc-view')).toHaveAttribute('data-source-id', 'memo')
+  await page.getByTestId('aiws-doc-back').click()
   await expect(page.getByTestId('aiws-canvas-view')).toBeVisible()
   // three steps (the analysis binds the inputs it uses: the table only, its ghost goes): a line from the wish to each
   // result Block
