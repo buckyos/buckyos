@@ -175,6 +175,8 @@ class DocxReader {
   private noteParts: Record<'footnote' | 'endnote', Map<string, XmlElement>> = { footnote: new Map(), endnote: new Map() }
   private imageCount = 0
   private rasterCount = 0
+  /** Points between the margins; Word's own page (Letter, 1.25″ margins) until a section says otherwise. */
+  textWidth = 432
 
   constructor(pkg: OfficePackage, report: ImportReport, options: DocxOptions) {
     this.pkg = pkg
@@ -196,6 +198,10 @@ class DocxReader {
       const notes = await part(`${kind}s`)
       for (const n of notes ? kids(notes, kind) : []) if (!attr(n, 'type') || attr(n, 'type') === 'normal') this.noteParts[kind].set(attr(n, 'id') ?? '', n)
     }
+    const section = kid(body, 'sectPr')
+    const [paper, margin] = [kid(section, 'pgSz'), kid(section, 'pgMar')]
+    const between = (int(attr(paper, 'w'), 0) - int(attr(margin, 'left'), 0) - int(attr(margin, 'right'), 0)) / 20
+    if (between >= 72) this.textWidth = between
     await this.blocks(body)
     await this.endNotes()
     this.closeAll()
@@ -310,9 +316,9 @@ class DocxReader {
           await this.inline(child, base, href ?? link, out, after, floating, deleted)
           break
         }
-        case 'ins': case 'moveTo': this.report.add('docx_revisions', 'Tracked changes accepted (insertions kept, deletions dropped)'); await this.inline(child, base, link, out, after, floating, deleted); break
+        case 'ins': case 'moveTo': this.revision(); await this.inline(child, base, link, out, after, floating, deleted); break
         case 'del': case 'moveFrom':
-          this.report.add('docx_revisions', 'Tracked changes accepted (insertions kept, deletions dropped)')
+          this.revision()
           if (this.options.keepDeleted) await this.inline(child, { ...base, strike: true }, link, out, after, floating, true)
           break
         case 'fldSimple': {
@@ -435,6 +441,11 @@ class DocxReader {
     this.images.push(image)
     this.report.add('docx_rasterized', 'Charts, diagrams, formulas and pictures in other formats imported as pictures (LibreOffice)', name)
     return image
+  }
+
+  private revision() {
+    if (this.options.keepDeleted) this.report.add('docx_revisions_kept', 'Tracked changes: inserted text as ordinary text, deleted text struck through')
+    else this.report.add('docx_revisions', 'Tracked changes accepted (insertions kept, deletions dropped)')
   }
 
   private pictureItem(image: PlanImage, size: { w: number; h: number } | null, title: string | undefined): Item {
@@ -750,5 +761,5 @@ export async function convertDocx(pkg: OfficePackage, report: ImportReport, opti
   }
   flush()
   const title = (await coreTitle(pkg)) || options.fileName.replace(/\.[^.]+$/, '')
-  return { title: title.slice(0, 120), segments, images: reader.images, counts: reader.counts }
+  return { title: title.slice(0, 120), segments, images: reader.images, textWidth: reader.textWidth, counts: reader.counts }
 }

@@ -33,6 +33,8 @@ Options:
   --workspace <ws_…>        the workspace (required unless --dry-run)
   --title <text>            the new page's title (default: the document's title, else the file name)
   --include-hidden          pptx: hidden slides too
+  --document                docx: one document with its pictures between the paragraphs, shown by one Block of the
+                            new page (default: a Block per piece of text and per picture)
   --keep-deleted            docx: keep deleted text of tracked changes, struck through (default: changes accepted)
   --no-original             do not keep the original file
   --no-path                 pptx: no presentation path
@@ -60,7 +62,7 @@ export async function run(argv: string[]): Promise<never> {
     emitAndExit(errorResult(TOOL, `${TOOL} => unreadable`, msg, { error: msg, file: args.file }), EXIT_IO_FAILED);
   }
   const described = describeOffice(plan) as unknown as JsonValue;
-  const size = plan.kind === "docx" ? `${plan.doc.segments.length} Blocks` : `${plan.pages.length} pages`;
+  const size = plan.kind === "docx" ? flag("document") ? "one document" : `${plan.doc.segments.length} Blocks` : `${plan.pages.length} pages`;
 
   // 3) the plan only
   if (dryRun) {
@@ -92,7 +94,7 @@ export async function run(argv: string[]): Promise<never> {
           return { object_id: staged.object_id };
         }
       },
-    }, workspace!, plan, { keepOriginal: !flag("no-original"), createPath: !flag("no-path") }, (text) => console.error(text));
+    }, workspace!, plan, { keepOriginal: !flag("no-original"), createPath: !flag("no-path"), asDocument: flag("document") }, (text) => console.error(text));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     emitAndExit(errorResult(TOOL, `${TOOL} => failed`, msg, { error: msg }), EXIT_IO_FAILED);

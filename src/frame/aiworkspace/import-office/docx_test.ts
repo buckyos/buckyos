@@ -3,7 +3,8 @@
  * schema; then the rules one by one, the operations, and the sub-documents of §5.3. Run: `deno test -A`. */
 
 import { ImportReport } from '../import-drawio/convert.ts'
-import { buildDocOperations, convertDocx, openPackage, splitDoc, validateDoc, type AstNode, type DocPlan, type DocxOptions, type RasterRequest } from './mod.ts'
+import { buildDocOperations, buildDocumentOperations, convertDocx, documentExcess, documentOf, LIMITS, openPackage, splitDoc, validateDoc, type AstNode, type DocPlan, type DocxOptions, type RasterRequest } from './mod.ts'
+import { commitOffice, planOfficeFile, type OfficeClient } from './tools/import.ts'
 import { assert, counter, equal, fixture, golden, soffice, toPdf } from './test_util.ts'
 
 async function convert(path: string, options: Partial<DocxOptions> = {}): Promise<{ plan: DocPlan; report: ImportReport }> {
@@ -74,6 +75,7 @@ Deno.test('features: revisions, comments, notes, fields, content controls, text 
   equal(plain(notes[1]), 'The footnote text.|The endnote text.')
   for (const kind of ['docx_revisions', 'docx_comments', 'docx_floating_text', 'docx_formula', 'docx_nested_table']) assert(report.notes.has(kind), kind)
   const kept = await convert('docx/features.docx', { keepDeleted: true })
+  equal(['docx_revisions', 'docx_revisions_kept'].map((kind) => kept.report.notes.has(kind)), [false, true])
   const line = nodes(kept.plan).find((n) => plain(n).startsWith('Kept'))!
   equal(line.content!.find((t) => t.text === 'deleted ')?.marks, [{ type: 'strike' }], 'Q4 option: deletions struck through')
 })
@@ -133,4 +135,52 @@ Deno.test('operations: data in the content folder, Cells on the page in order, t
   equal(built.blocks.length, 4)
   const missing = buildDocOperations(plan, { surfaceId: 'sf', contentFolderId: 'c', afterKey: null, contentAfterKey: null, assets: new Map(), newId: counter() })
   equal(missing.missing, 1)
+})
+
+Deno.test('one document: the pictures stand between the same paragraphs, as wide as on the page; one Cell, the original in the folder', async () => {
+  const { plan } = await convert('docx/basic.docx')
+  const count = counter()
+  const newId = (prefix: string) => count(`n-${prefix}`)
+  equal(documentExcess(plan), null)
+  const picture = plan.segments[1] as Extract<DocPlan['segments'][number], { kind: 'image' }>
+  const assets = new Map(plan.images.map((i) => [i.key, { object_id: `obj-${i.key}`, file_name: i.name }]))
+  const target = { surfaceId: 'sf', contentFolderId: 'sf-content', orderKey: 'i', contentAfterKey: null, name: 'Report', original: { object_id: 'orig', file_name: 'basic.docx' } }
+  const built = buildDocumentOperations(plan, { ...target, assets, placement: { x: 1, y: 2, w: 340, h: 260 }, config: { display: 'card' }, newId })
+  equal(built.ops.map((o) => o.type_id), ['buckyos.asset-ref', 'buckyos.asset-ref', 'buckyos.richtext', 'buckyos.cell'])
+  equal(built.blocks, [built.ops[3].entity_id])
+  equal((built.ops[3].payload as { source_ref: { entity_id: string } }).source_ref.entity_id, built.document)
+  const doc = built.ops[2].payload.content as unknown as AstNode
+  equal(validateDoc(doc), [])
+  const [before, after] = [plan.segments[0], plan.segments[2]].map((s) => (s.kind === 'richtext' ? s.content.content! : []))
+  equal(doc.content!.length, before.length + 1 + after.length)
+  equal(doc.content![before.length].attrs?.ref, { entity_id: built.ops[0].entity_id })
+  equal(doc.content![before.length].attrs?.width, Math.round((picture.size!.w / plan.textWidth) * 100))
+  equal(plain(doc.content![before.length - 1]), plain(before.at(-1)!))
+  equal(plain(doc.content![before.length + 1]), plain(after[0]))
+  // a picture that could not be stored is left out, the text is whole
+  const without = buildDocumentOperations(plan, { ...target, assets: new Map(), newId })
+  equal([without.missing, (without.ops.find((o) => o.type_id === 'buckyos.richtext')!.payload.content as unknown as AstNode).content!.length], [1, before.length + after.length])
+})
+
+Deno.test('one document: what does not fit into one is said, not cut', () => {
+  const p = (i: number): AstNode => ({ type: 'paragraph', attrs: { block_id: `p${i}` }, content: [{ type: 'text', text: 'x' }] })
+  const plan = (n: number): DocPlan => ({ title: 't', segments: splitDoc(Array.from({ length: n }, (_, i) => p(i))).map((content) => ({ kind: 'richtext', content: { type: 'doc', content } })), images: [], textWidth: 432, counts: { paragraphs: n, headings: 0, lists: 0, tables: 0, images: 0, rasterized: 0 } })
+  equal(documentExcess(plan(LIMITS.max_blocks)), null)
+  equal(documentExcess(plan(LIMITS.max_blocks + 1))?.blocks, LIMITS.max_blocks + 1)
+  equal(documentOf(plan(0), new Map(), counter()).content!.length, 1)
+})
+
+Deno.test('the Agent command: a new page showing one document, or a Block for each part', async () => {
+  const commits: Record<string, unknown>[] = []
+  const client: OfficeClient = {
+    call: (method) => Promise.resolve(method === 'doc.outline' ? { entities: [] } : { epoch: 'e' }),
+    commit: (_, request) => { commits.push(request); return Promise.resolve({ status: 'accepted' }) },
+    upload: (_, name) => Promise.resolve({ object_id: `obj-${name}` }),
+  }
+  const plan = await planOfficeFile(new URL('../fixtures/office/docx/basic.docx', import.meta.url).pathname)
+  const one = await commitOffice(client, 'ws', plan, { asDocument: true })
+  const parts = await commitOffice(client, 'ws', plan)
+  equal([one.committed?.blocks?.length, one.committed?.missing_images, parts.committed?.blocks?.length], [1, 0, 4])
+  const created = (commits[0].operations as { type_id?: string; parent_id?: string; name?: string }[]).map((o) => o.type_id)
+  equal(created, ['buckyos.container', 'buckyos.container', 'buckyos.asset-ref', 'buckyos.asset-ref', 'buckyos.richtext', 'buckyos.cell'])
 })

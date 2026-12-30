@@ -5,6 +5,7 @@
 import type { OfficeKind } from '@office/package'
 import { Emitter, perWorkspace } from '../../state/emitter'
 import type { ImportOutcome } from '../canvas/drawioImport'
+import type { CanvasDestination } from './tableImportRequest'
 
 export interface OfficeImportSource {
   name: string
@@ -19,6 +20,8 @@ export interface OfficeImportRequest {
   /** `ask`: a dropped or pasted file (insert as a file, or import). */
   step: 'ask' | 'options'
   insertAsFile?: () => void
+  /** Where on the canvas it was dropped or pasted. */
+  at?: { x: number; y: number } | null
   /** Called with the result once the import has run; the shown canvas's `finisher` when absent. */
   finish?: (outcome: ImportOutcome) => void
 }
@@ -29,6 +32,8 @@ class RequestSink {
   readonly subscribe = this.emitter.subscribe
   /** How the canvas being shown ends an import (set while it is mounted). */
   finisher: ((outcome: ImportOutcome) => void) | null = null
+  /** Where a document goes on the canvas being shown (set while it is mounted), or why it takes none. */
+  destination: ((at: { x: number; y: number } | null) => CanvasDestination | string) | null = null
   snapshot = () => this.request
   open(request: OfficeImportRequest | null) { this.request = request; this.emitter.emit() }
   get busy() { return this.request !== null }

@@ -108,7 +108,7 @@ import { OFFICE_ACCEPT, officeKind } from '@office/package'
 import { TABULAR_ACCEPT, tabularKind } from '@table/files'
 import { clipboardTable } from '../import/clipboardTable'
 import { tableClipboard, tableCopiesOf, tableCopyNotice, type ShownTable, type TableCopy } from '../import/copyTable'
-import { tableImportsOf, type TableImportRequest, type TableImportSource } from '../import/tableImportRequest'
+import { tableImportsOf, type CanvasDestination, type TableImportRequest, type TableImportSource } from '../import/tableImportRequest'
 import { DRAWIO_ACCEPT, externalImports, PDF_ACCEPT } from '../import/externalImport'
 import { HandoverWork } from '../import/handoverWork'
 import { filesOf, zoneItemsOf } from '../handover/windowTarget'
@@ -1221,7 +1221,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const importPdfCommand: Command = { reason: pdfReason, run: () => void pickFile.file(PDF_ACCEPT).then((file) => { if (file) void openPdfImport(file, null, false, null) }) }
   // ---- Office documents (Office 导入 TODO §6): a docx as a new flow page, a pptx as pages on a new canvas
   const finishOfficeImport = (outcome: ImportOutcome) => {
-    if (outcome.surfaceId) {
+    if (outcome.surfaceId === surfaceId) {
+      // one document, on this canvas
+      setSelectionState(new Set(outcome.created))
+      if (!isFree) requestAnimationFrame(() => document.querySelector(`[data-flow-item][data-cell-id="${outcome.created[0]}"]`)?.scrollIntoView({ block: 'nearest' }))
+    } else if (outcome.surfaceId) {
       if (outcome.bounds) { const v = camera.fitted(outcome.bounds, 60); store.userState.set(`viewport:${outcome.surfaceId}`, { x: Math.round(v.x), y: Math.round(v.y), zoom: Number(v.zoom.toFixed(3)) }) }
       shell.selectSurface(outcome.surfaceId)
     }
@@ -1235,17 +1239,26 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const data = bytes ?? new Uint8Array(await file.arrayBuffer())
     const kind = officeKind(file.name, data)
     if (!kind) { void placeFile(file, at, work, after); return }
-    const request: OfficeImportRequest = thenAfter({ source: { name: file.name, bytes: data, kind }, step: ask ? 'ask' : 'options', insertAsFile: () => { void placeFile(file, at, work, after) }, finish: finishOfficeImport }, after)
+    const request: OfficeImportRequest = thenAfter({ source: { name: file.name, bytes: data, kind }, step: ask ? 'ask' : 'options', at, insertAsFile: () => { void placeFile(file, at, work, after) }, finish: finishOfficeImport }, after)
     if (work) work.ask(officeImportsOf(store), request, pdfImportsOf(store))
     else officeImportsOf(store).open(request)
   }
   const importOfficeCommand: Command = { reason: pdfReason, run: () => void pickFile.file(OFFICE_ACCEPT).then((file) => { if (file) void openOfficeImport(file, null, false, null) }) }
-  const finishOfficeRef = useRef(finishOfficeImport)
-  useEffect(() => { finishOfficeRef.current = finishOfficeImport })
+  /** Where imported data goes on this canvas: `at`, else the middle of the view; on a flow page after the selected Block (when it sits on the page itself). */
+  const importDestination = (at: { x: number; y: number } | null): CanvasDestination => {
+    const c = camera.center
+    const afterId = !isFree && single && store.outline.get(single.entity_id)?.parent_id === surfaceId ? single.entity_id : null
+    return { surfaceId, isFree, contentFolderId: surface.content_folder_id ?? '', at: isFree ? at : null, center: camera.toWorld(c.x, c.y), afterId }
+  }
+  const officeDestination = (at: { x: number; y: number } | null) => insertReason ?? importDestination(at)
+  const finishOfficeRef = useRef({ finish: finishOfficeImport, destination: officeDestination })
+  useEffect(() => { finishOfficeRef.current = { finish: finishOfficeImport, destination: officeDestination } })
   useEffect(() => {
-    const finisher = (outcome: ImportOutcome) => finishOfficeRef.current(outcome)
-    officeImportsOf(store).finisher = finisher
-    return () => { if (officeImportsOf(store).finisher === finisher) officeImportsOf(store).finisher = null }
+    const imports = officeImportsOf(store)
+    const finisher = (outcome: ImportOutcome) => finishOfficeRef.current.finish(outcome)
+    imports.finisher = finisher
+    imports.destination = (at) => finishOfficeRef.current.destination(at)
+    return () => { if (imports.finisher === finisher) { imports.finisher = null; imports.destination = null } }
   }, [store])
   // an import started elsewhere (a PDF file Block's "expand into pages") ends on this canvas's terms
   const finishRef = useRef(finishPdfImport)
@@ -1268,12 +1281,9 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const openTableImport = (source: TableImportSource, ask: boolean, at: { x: number; y: number } | null, file?: File, work?: HandoverWork, after?: AfterFiles) => {
     if (tableReason) { store.notify('info', tableReason); return }
     if (tableImportsOf(store).busy) { store.notify('info', t('aiworkspace.import.busy')); return }
-    const c = camera.center
-    // a flow page: after the selected Block (when it sits on the page itself)
-    const afterId = !isFree && single && store.outline.get(single.entity_id)?.parent_id === surfaceId ? single.entity_id : null
     const request: TableImportRequest = thenAfter({
       source, step: ask && !tableToData ? 'ask' : 'wizard', finish: finishTableImport, insertAsFile: file && !tableToData ? () => { void placeFile(file, at, work, after) } : undefined,
-      destination: tableToData ? { folderId: 'data' } : { canvas: { surfaceId, isFree, contentFolderId: surface.content_folder_id ?? '', at: isFree ? at : null, center: camera.toWorld(c.x, c.y), afterId } },
+      destination: tableToData ? { folderId: 'data' } : { canvas: importDestination(at) },
     }, after)
     if (work) work.ask(tableImportsOf(store), request)
     else tableImportsOf(store).open(request)

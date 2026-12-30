@@ -8,7 +8,11 @@ import { convertDocx, convertSlide, OfficeError, openPackage, readDeck, type Cro
 
 export interface ReportData { notes: ReturnType<ImportReport['list']>; pages: number; objects: number; images: number }
 
-export interface DocxJob { fileName: string; idPrefix: string; keepDeleted: boolean; formulaText: string; raster: boolean }
+export interface DocxJob {
+  fileName: string; idPrefix: string; keepDeleted: boolean; formulaText: string; raster: boolean
+  /** Only what the import would hold: the pictures' bytes stay here. */
+  preview?: boolean
+}
 export interface SlideJob { fileName: string; idPrefix: string; pageTitle: string; placeholders: Record<string, string>; raster: boolean; crop: boolean }
 
 export type OfficeReaderRequest =
@@ -58,6 +62,7 @@ async function handle(request: Exclude<OfficeReaderRequest, { reply: number }>):
         fileName: job.fileName, idPrefix: job.idPrefix, keepDeleted: job.keepDeleted, formulaText: () => job.formulaText,
         ...(job.raster ? { rasterize: (r: RasterRequest) => ask({ name: 'rasterize', request: r }) } : {}),
       })
+      if (job.preview) for (const image of plan.images) delete image.bytes
       return { id: request.id, ok: true, plan, report: reportData(report) }
     }
     case 'slide': {

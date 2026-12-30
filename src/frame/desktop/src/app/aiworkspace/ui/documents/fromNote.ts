@@ -15,7 +15,8 @@ import { readableSource, titleIn } from './preview'
 
 export interface NoteDraft { title: string; conclusions: string[] }
 
-const CARD = { w: 340, h: 260 }
+/** The size a document's card is placed at. */
+export const CARD = { w: 340, h: 260 }
 const GAP = 40
 
 const paragraph = (content: AstNode[]): AstNode => ({ type: 'paragraph', attrs: { block_id: randomId('b') }, ...(content.length ? { content } : {}) })

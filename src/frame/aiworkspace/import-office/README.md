@@ -22,7 +22,8 @@ pptx.ts        PresentationML → page plans (§4): masters, layouts, placeholde
                charts / SmartArt / OLE, backgrounds
 subdoc.ts      one-object docx / pptx (§5.3) for LibreOffice to draw; a stored-zip writer
 plan.ts        the plans, the raster request, picture names
-operations.ts  a docx plan → commit operations (flow page Blocks); one Commit per import
+operations.ts  a docx plan → commit operations: flow page Blocks, or one document with its pictures between the
+               paragraphs; one Commit per import
 mod.ts         the public entry
 tools/presets.ts   rebuilds presets.ts
 tools/import.ts    the Deno host of the Agent command: a file → plans → one Commit through an AiWorkspace client

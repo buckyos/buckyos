@@ -68,7 +68,7 @@ const REPORT: Record<string, string> = {
 const OFFICE_REPORT: Record<string, string> = {
   docx_alt_chunk: 'aiworkspace.office.report.docx_alt_chunk',
   docx_heading_level: 'aiworkspace.office.report.docx_heading_level',
-  docx_revisions: 'aiworkspace.office.report.docx_revisions',
+  docx_revisions: 'aiworkspace.office.report.docx_revisions', docx_revisions_kept: 'aiworkspace.office.report.docx_revisions_kept',
   docx_comments: 'aiworkspace.office.report.docx_comments',
   docx_floating_text: 'aiworkspace.office.report.docx_floating_text',
   docx_rasterized: 'aiworkspace.office.report.docx_rasterized',
