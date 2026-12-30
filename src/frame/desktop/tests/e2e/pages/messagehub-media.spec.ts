@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 /**
  * MessageHub × Preview integration (PRD §11.5, §14.2) on the mock runtime.
@@ -311,42 +311,81 @@ test('desktop: the Preview window preference hands attachments to the Preview Ap
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
-  test('the in-window viewer takes the title row over: its item, Back closes it, the toolbar below the row', async ({ page }) => {
+  async function openHarbor(page: Page, address: string) {
     await page.route('https://upload.wikimedia.org/**', route => route.fulfill({
       contentType: 'image/svg+xml',
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="lightblue"/></svg>',
     }))
-    await page.goto(`/?open-app=messagehub&path=${encodeURIComponent(`/?entityId=${encodeURIComponent(ALICE)}`)}`)
-    const sheet = page.locator('[data-window-id*="|messagehub|"]')
-    const harbor = sheet.getByTestId('attachment-image').filter({ has: page.getByRole('img', { name: 'harbor-sunset.png' }) })
+    await page.goto(address)
+    const harbor = page.getByTestId('attachment-image').filter({ has: page.getByRole('img', { name: 'harbor-sunset.png' }) })
     await expect(harbor).toBeVisible({ timeout: 15_000 })
     const header = page.getByTestId('mobile-app-header')
     await expect(header.getByTestId('mobile-header-title')).toHaveText('Alice Chen')
     await expect(header.getByTestId('mobile-header-search-button')).toBeVisible()
-
     await harbor.click()
-    const viewer = page.getByTestId('messagehub-media-viewer')
-    const preview = viewer.getByTestId('messagehub-media-preview')
+    return header
+  }
+
+  /** One title and one "more": the row names the item and where it is, its menu has the viewer's actions, and the viewer
+   * draws no bar of its own. */
+  async function expectOneTitleRow(page: Page, app: Locator, header: Locator) {
+    const preview = app.getByTestId('content-preview')
     await expect(preview).toHaveAttribute('data-status', 'ready', { timeout: 15_000 })
-    // The row names the item and where it is in the conversation's media; the conversation's own parts are gone.
+    await expect(page.getByTestId('messagehub-media-viewer')).toHaveCount(0)
     await expect(header.getByTestId('mobile-header-title')).toHaveText('harbor-sunset.png')
     await expect(header.getByTestId('mobile-header-subtitle')).toHaveText('3 of 5')
     await expect(header.getByTestId('mobile-header-list')).toHaveCount(0)
     await expect(header.getByTestId('mobile-header-search-button')).toHaveCount(0)
-    await expect(header.getByTestId('mobile-header-more')).toHaveCount(0)
-    // The toolbar starts below the row and leaves the name and the exit to it.
-    const toolbar = preview.getByTestId('content-preview-toolbar')
-    const rowBottom = (await header.getByTestId('mobile-header-title-block').boundingBox())!
-    expect((await toolbar.boundingBox())!.y).toBeGreaterThanOrEqual(rowBottom.y + rowBottom.height)
-    await expect(preview.getByTestId('content-preview-exit')).toHaveCount(0)
-    // The window's colour behind the row, not a band of the viewer's darker one.
+    await preview.tap()
+    await expect(preview).toHaveAttribute('data-ui-visible', 'true')
+    await expect(app.getByTestId('content-preview-toolbar')).toHaveCount(0)
+    await expect(app.getByTestId('content-preview-counter')).toHaveCount(0)
+    // The content starts below the row, on the window's own colour.
+    const row = (await header.getByTestId('mobile-header-title-block').boundingBox())!
+    expect((await preview.boundingBox())!.y).toBeGreaterThanOrEqual(row.y + row.height)
     const windowColour = await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
-    await expect(viewer).toHaveCSS('background-color', windowColour)
     await expect(preview).toHaveCSS('background-color', windowColour)
 
+    await header.getByTestId('mobile-header-more').click()
+    const menu = page.getByRole('menu', { name: 'App menu' })
+    for (const id of ['fit', 'rotate', 'info', 'open-with', 'copy-image']) await expect(menu.locator(`[data-menu-id="${id}"]`)).toBeVisible()
+    await expect(menu.locator('[data-menu-id="pin-toolbar"]')).toHaveCount(0)
+    await menu.locator('[data-menu-id="info"]').click()
+    await expect(app.getByTestId('content-preview-info-panel')).toBeVisible()
+  }
+
+  test('an attachment opens in a Preview window of its own with one title row; Back returns to the conversation', async ({ page }) => {
+    const header = await openHarbor(page, `/?open-app=messagehub&path=${encodeURIComponent(`/?entityId=${encodeURIComponent(ALICE)}`)}`)
+    const app = page.locator('[data-window-id*="|preview|"]').getByTestId('preview-app')
+    await expectOneTitleRow(page, app, header)
+
     await header.getByTestId('mobile-header-back').click()
-    await expect(viewer).toHaveCount(0)
+    await expect(app).toHaveCount(0)
     await expect(header.getByTestId('mobile-header-title')).toHaveText('Alice Chen')
     await expect(header.getByTestId('mobile-header-search-button')).toBeVisible()
+  })
+
+  test('MessageHub on a page of its own (as in the client) shows Preview over it the same way', async ({ page }) => {
+    const header = await openHarbor(page, `/messagehub?entityId=${encodeURIComponent(ALICE)}`)
+    const app = page.getByTestId('standalone-in-page-preview').getByTestId('preview-app')
+    await expectOneTitleRow(page, app, header)
+    // No other window could read this content, and there is none to keep.
+    await header.getByTestId('mobile-header-more').click()
+    for (const id of ['open-new-window', 'pin']) await expect(page.locator(`[data-menu-id="${id}"]`)).toHaveCount(0)
+    await page.keyboard.press('Escape')
+
+    await header.getByTestId('mobile-header-back').click()
+    await expect(app).toHaveCount(0)
+    await expect(header.getByTestId('mobile-header-title')).toHaveText('Alice Chen')
+  })
+
+  test('media settings offer no place to open attachments in', async ({ page }) => {
+    await page.goto(`/messagehub?entityId=${encodeURIComponent(ALICE)}`)
+    await page.getByTestId('mobile-header-back').click()
+    await page.getByTestId('mobile-header-more').click()
+    await page.getByRole('menuitem', { name: 'Media settings', exact: true }).click()
+    const dialog = page.getByTestId('messagehub-media-settings')
+    await expect(dialog.getByText('Autoplay GIFs', { exact: true })).toBeVisible()
+    await expect(dialog.getByRole('radio')).toHaveCount(0)
   })
 })

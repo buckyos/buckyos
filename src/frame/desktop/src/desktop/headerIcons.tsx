@@ -1,7 +1,8 @@
 /* eslint-disable react-refresh/only-export-components */
 import {
-  Archive, Check, Copy, Download, Edit3, ExternalLink, FilePlus, Filter, FolderPlus, Info, Link, ListChecks, LogOut,
-  Pin, Plus, RefreshCw, Search, Send, Settings, Share2, Star, Trash2, Upload, X, type LucideIcon,
+  Archive, Check, Copy, Download, Edit3, ExternalLink, FilePlus, Filter, FolderDown, FolderPlus, Fullscreen, Image, Import,
+  Info, Link, ListChecks, LogOut, Minimize2, Pin, Plus, RefreshCw, RotateCw, Search, Send, Settings, Share2, Star, Trash2,
+  Upload, X, type LucideIcon,
 } from 'lucide-react'
 import { menuImage } from '@buckyos/desktop-shared/appframe/header'
 
@@ -11,6 +12,7 @@ const icons: Record<string, LucideIcon> = {
   edit: Edit3, delete: Trash2, trash: Trash2, copy: Copy, share: Share2, send: Send, link: Link, download: Download,
   upload: Upload, open: ExternalLink, 'external-link': ExternalLink, settings: Settings, info: Info, search: Search,
   filter: Filter, select: ListChecks, star: Star, pin: Pin, archive: Archive, check: Check, close: X, logout: LogOut,
+  save: FolderDown, import: Import, image: Image, rotate: RotateCw, fit: Minimize2, fullscreen: Fullscreen,
 }
 
 /** Whether `HeaderMenuIcon` draws something for this icon. */

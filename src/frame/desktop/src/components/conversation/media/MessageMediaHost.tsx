@@ -22,7 +22,15 @@ interface ViewerState {
 
 let viewerCounter = 0
 
-export function MessageMediaHost({ windowId, children }: { windowId?: string; children: ReactNode }) {
+/**
+ * Where a conversation's attachments open. On a phone always in the Preview App, a window (or, on a page that shows one
+ * App alone, a page) of its own; elsewhere in a pop-up over the conversation or in a Preview window, as the user chose.
+ * The pop-up also stands in where there is no window to open one from (a guest's page) or no Preview App.
+ */
+export function MessageMediaHost({ windowId: hostWindowId, children }: { windowId?: string; children: ReactNode }) {
+  const phone = useFormFactor() === 'mobile'
+  const scope = useWindowScope()
+  const windowId = hostWindowId ?? (phone && scope ? scope : undefined)
   const [viewer, setViewer] = useState<ViewerState | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const returnFocus = useRef<HTMLElement | null>(null)
@@ -36,7 +44,7 @@ export function MessageMediaHost({ windowId, children }: { windowId?: string; ch
   const value = useMemo<MessageMediaHostValue>(() => ({
     open({ attachment, kind, reader, session: requestedSession, hostContext }: MediaOpenRequest) {
       const session = requestedSession ?? (reader && (kind === 'image' || kind === 'video') ? conversationMediaSession(reader, attachment) : undefined)
-      if (mediaSettingsStore.getSnapshot().previewTarget === 'window' && openInWindow(attachment.source, session, hostContext)) return
+      if ((phone || mediaSettingsStore.getSnapshot().previewTarget === 'window') && openInWindow(attachment.source, session, hostContext)) return
       returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
       viewerCounter += 1
       setViewer({ key: viewerCounter, source: attachment.source, session, title: attachment.label, hostContext })
@@ -44,7 +52,7 @@ export function MessageMediaHost({ windowId, children }: { windowId?: string; ch
     openSettings() {
       setSettingsOpen(true)
     },
-  }), [openInWindow])
+  }), [openInWindow, phone])
 
   const close = useCallback(() => setViewer(null), [])
 
@@ -67,7 +75,7 @@ export function MessageMediaHost({ windowId, children }: { windowId?: string; ch
           } : undefined}
         />
       ) : null}
-      {settingsOpen ? <MediaSettingsDialog canUseWindow={!!windowId} onClose={() => setSettingsOpen(false)} /> : null}
+      {settingsOpen ? <MediaSettingsDialog choosesTarget={!phone} canUseWindow={!!windowId} onClose={() => setSettingsOpen(false)} /> : null}
     </MessageMediaHostContext.Provider>
   )
 }

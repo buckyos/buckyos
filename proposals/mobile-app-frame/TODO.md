@@ -649,3 +649,21 @@ HomeStation Feed 下面的灰条（同日追加）：底栏收起时 Feed 下面
 - 同样只让出安全区、自己的顶栏会落在标题行下面的几个全屏页改为从 `--aiws-inset-top` 开始：地点相册、选点器、表格的记录面板、权限抽屉；权限的底部面板最高到标题行下沿。它们仍有自己的顶栏，没有并入标题行。
 
 验证：`tsc -p tsconfig.app.json` 无错误；改动文件 `eslint` 无新问题（`parts.tsx` 的 `preserve-manual-memoization` 是原有的）。真实后端的手机用例：`media.spec.ts` 新增 MD-04（画布素材），`directory-editor`、`directory-photos`、`trip-bar`、`team-trip` 改为用标题行的返回关闭查看器；其余手机用例里 PH16、PH18、PH20、MP02、EP-03 失败，在改动前的代码上同样失败。模拟的客户端（`mobile-app` 容器、`header.v2`、顶部留白 112）里从地图地点打开照片：发给客户端的标题行是文件名和“第 1 / 2 项”、没有列表和菜单，工具栏在 120，`frame.back` 关闭查看器、标题行恢复。未在真实的 iOS / Android 客户端里验证。
+
+## 18. 2026-12-29 修订：手机上的 Preview 只有标题行一条栏；MessageHub 的附件用 Preview App 打开
+
+反馈（口述，iOS 客户端截图）：MessageHub 里点开图片有两个标题（标题行下面又浮着一条“8 of 8 | ⋯”），三个点应该用系统标题行的；手机上的详情都应该是独立窗口。
+
+原因：§12、§14 的 `PhonePreview` 接管了标题行的标题和返回，但 `ContentPreview` 自己的浮动工具条还在：计数与副标题重复，“更多”没有交给标题行。Preview App 自己的手机窗口同样如此。
+
+实施（Desktop WebUI）：
+
+- `ContentPreview` 新增 `actionsInTitleRow`：不画工具条，全部操作经 `useWindowMenu` 进标题行的“更多”（与工具条的“更多”是同一份列表，另加原来单独放着的“分享”）；两侧箭头照旧自动显隐。标题行的菜单打开时查看器不知道，所以“发送副本…”的文件在条目显示后就读好（8 MiB 以内；更大的第一次点时读，再点一次发送）。
+- 是否有标题行由宿主登记（`WindowChromeStore.setTitleRow`，读取用 `useWindowTitleRow()`）：手机外壳、手机大小的独立页、支持 `header.v2` 的客户端。只画标题的旧客户端没有“更多”，仍保留工具条。
+- `PhonePreview`（HomeStation、AI Workspace）和 Preview App 都用它。
+- MessageHub 在手机上总是用 Preview App 打开附件，媒体设置里不再有“打开方式”。手机浏览器的桌面外壳里是一个独立窗口，返回关闭它并回到会话。单独的 `/messagehub` 页（客户端里就是这样打开的）中，Preview App 盖在本页上并接管标题行，外观相同；没有另开客户端窗口，因为聊天附件要经所在消息授权读取，左右翻看的列表也由会话页提供，两者都写不进地址。
+- 标题行图标名新增 `save`、`import`、`image`、`rotate`、`fit`、`fullscreen`（Desktop `headerIcons.tsx`，客户端 `features/container/headerIcons.tsx`）；没更新的客户端里这几项只是没有图标。
+
+HomeStation 和 AI Workspace 的手机查看器仍是本窗口的一页（`PhonePreview`），没有改成 Preview App。
+
+验证：`tsc` 无错误，改动文件 `eslint` 无新问题；e2e 新增 / 更新：`messagehub-media`（手机外壳、独立页、媒体设置）、`standalone-apps`（模拟客户端：发给客户端的标题行与菜单、菜单事件、`frame.back`；不支持 `header.v2` 的客户端保留工具条）、`preview`、`delivery-send-copy`、`homestation`。`tests/aiworkspace` 的三处断言已改，未运行（需要真实后端）。未在真实的 iOS / Android 客户端里验证。

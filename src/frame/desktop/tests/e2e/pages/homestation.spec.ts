@@ -505,9 +505,15 @@ test.describe('HomeStation on a phone', () => {
     await expect(preview).toHaveAttribute('data-status', 'ready')
     await expect(page.getByTestId('mobile-header-title')).toHaveText('Feed card design v2')
     await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('2 of 3')
-    // The feed's search, menu and tab bar are not the viewer's; no dialog card or close button of its own.
+    // The feed's search, menu and tab bar are not the viewer's; no dialog card, close button or toolbar of its own: its
+    // actions are the row's "more".
     await expect(page.getByTestId('mobile-header-search-button')).toHaveCount(0)
-    await expect(page.getByTestId('mobile-header-more')).toHaveCount(0)
+    await expect(preview.getByTestId('content-preview-toolbar')).toHaveCount(0)
+    await page.getByTestId('mobile-header-more').tap()
+    await expect(page.locator('[data-menu-id="info"]')).toBeVisible()
+    await expect(page.locator('[data-menu-id="publish"]')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menu')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Close dialog' })).toHaveCount(0)
 
     // From the top edge, under the title row, on one ground; the picture starts below the row.
@@ -517,6 +523,7 @@ test.describe('HomeStation on a phone', () => {
     const ground = await viewer.evaluate(element => getComputedStyle(element).backgroundColor)
     await expect(preview).toHaveCSS('background-color', ground)
 
+    await preview.focus()
     await page.keyboard.press('ArrowRight')
     await expect(page.getByTestId('mobile-header-subtitle')).toHaveText('3 of 3')
     await page.getByTestId('mobile-header-back').tap()

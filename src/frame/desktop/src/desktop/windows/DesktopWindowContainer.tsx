@@ -217,6 +217,7 @@ export function DesktopWindowContainer({
     if (!isMobile && !toldInsets.current) return
     toldInsets.current = isMobile
     chromeStore?.setInsets(windowId, { top: insetTop, bottom: 0 })
+    chromeStore?.setTitleRow(windowId, isMobile)
   }, [isMobile, insetTop, chromeStore, windowId])
 
   const titleBarOpacity = clampOpacityPercent(windowAppearance.titleBarOpacity)

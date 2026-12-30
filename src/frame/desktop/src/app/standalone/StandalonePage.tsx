@@ -322,6 +322,8 @@ function StandaloneBody({ app, appId, appTitle, children, closeInPage, editsAppe
   useThemeColor(page.container === 'browser' && narrow ? (showBar && kind === 'standard' ? '--cp-surface-2-opaque' : '--cp-bg') : null)
   const store = useWindowChromeStore()
   const clientInsets = useSyncExternalStore(standaloneFrame.subscribe, standaloneFrame.getInsets)
+  const clientDrawsHeader = useSyncExternalStore(standaloneFrame.subscribe, standaloneFrame.getDrawsHeader)
+  const titleRow = showBar || (page.container === 'mobile-app' && clientDrawsHeader)
   const insetTop = showBar ? headerInsetTop(kind, second, safeArea.top) : 0
   useLayoutEffect(() => {
     if (!narrow) return
@@ -331,6 +333,7 @@ function StandaloneBody({ app, appId, appTitle, children, closeInPage, editsAppe
   useLayoutEffect(() => {
     store?.setInsets(windowId, page.container === 'mobile-app' ? clientInsets : { top: insetTop, bottom: 0 })
   }, [clientInsets, insetTop, page.container, store, windowId])
+  useLayoutEffect(() => { store?.setTitleRow(windowId, titleRow) }, [store, titleRow, windowId])
   // In the client the insets are the client's, on the document (`AppFrameClient`).
   const insets = page.container === 'mobile-app'
     ? undefined

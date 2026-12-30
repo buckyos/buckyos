@@ -373,6 +373,44 @@ test('Settings keeps the account’s appearance in the client and closing asks t
   await expect.poll(() => sent(page, 'window.requestClose')).toHaveLength(1)
 })
 
+test('in the client a chat picture opens in Preview: the client’s one title row names it, its more menu acts on it, Back returns', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await inClient(page, { env: { presentation: 'tab' }, init: { presentation: 'tab', shellCapabilities: HEADER_V2, insets: { top: 100, bottom: 34 } } })
+  await page.goto('/messagehub?entityId=did%3Abuckyos%3Aperson%3Aalice')
+  await page.getByTestId('attachment-image').filter({ has: page.getByRole('img', { name: 'harbor-sunset.png' }) }).click()
+  const preview = page.getByTestId('preview-app').getByTestId('content-preview')
+  await expect(preview).toHaveAttribute('data-status', 'ready', { timeout: 15_000 })
+  const lastHeader = async () => (await sent(page, 'header.set')).at(-1)
+  await expect.poll(lastHeader).toMatchObject({
+    title: 'harbor-sunset.png', subtitle: '3 of 5', back: true, list: null, search: null,
+    menu: expect.arrayContaining([expect.objectContaining({ id: 'info', icon: 'info' }), expect.objectContaining({ id: 'copy-image' })]),
+  })
+  // The viewer repeats neither the place in the list nor the menu, and starts below the client's row.
+  await preview.hover()
+  await expect(preview).toHaveAttribute('data-ui-visible', 'true')
+  await expect(page.getByTestId('content-preview-toolbar')).toHaveCount(0)
+  expect((await preview.boundingBox())!.y).toBeGreaterThanOrEqual(100)
+  await tell(page, 'header.event', { kind: 'menu', id: 'info' })
+  await expect(page.getByTestId('content-preview-info-panel')).toBeVisible()
+  // It is this page's own Preview: the client is asked for no other window.
+  expect(await sent(page, 'app.open')).toEqual([])
+  expect(await ask(page, 'frame.back', {})).toEqual({ handled: true })
+  await expect(page.getByTestId('preview-app')).toHaveCount(0)
+  await expect.poll(lastHeader).toMatchObject({ title: 'Alice Chen' })
+})
+
+test('a client that draws only a title keeps the viewer’s own toolbar', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await inClient(page)
+  await page.goto('/messagehub?entityId=did%3Abuckyos%3Aperson%3Aalice')
+  await page.getByTestId('attachment-image').filter({ has: page.getByRole('img', { name: 'harbor-sunset.png' }) }).click()
+  const preview = page.getByTestId('preview-app').getByTestId('content-preview')
+  await expect(preview).toHaveAttribute('data-status', 'ready', { timeout: 15_000 })
+  await preview.hover()
+  await page.getByTestId('content-preview-more').click()
+  await expect(page.getByTestId('content-preview-menu-info')).toBeVisible()
+})
+
 test('in a tab of the client MessageHub and HomeStation leave out their own navigation and hand the client their header', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await inClient(page, { env: { presentation: 'tab' }, init: { presentation: 'tab', shellCapabilities: HEADER_V2 } })

@@ -268,14 +268,15 @@ test('DIR-20 (§15 #20, directory) a phone adds from the Zone, renames, moves an
   await expect(preview).toBeVisible()
   const shown = (await preview.boundingBox())!
   expect(shown.width).toBeGreaterThanOrEqual(viewport.width - 1)
-  // it takes the title row over: the file's name, nothing of the page's, its tools below the row, and Back closes it
+  // it takes the title row over: the file's name, nothing of the page's, the preview's own actions in "more" and no toolbar, and Back closes it
   const header = phoneRow(page)
   await expect(header.getByTestId('mobile-header-title')).toHaveText('发票.png')
-  await expect(header.getByTestId('mobile-header-more')).toHaveCount(0)
   await expect(header.getByTestId('mobile-header-list')).toHaveCount(0)
-  await expect(preview.getByTestId('content-preview-exit')).toHaveCount(0)
-  const lead = (await header.getByTestId('mobile-header-lead').boundingBox())!
-  expect((await preview.getByTestId('content-preview-toolbar').boundingBox())!.y).toBeGreaterThanOrEqual(lead.y + lead.height)
+  await expect(preview.getByTestId('content-preview-toolbar')).toHaveCount(0)
+  await header.getByTestId('mobile-header-more').tap()
+  await expect(page.locator('[data-menu-id="info"]')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
   await header.getByTestId('mobile-header-back').tap()
   await expect(preview).toHaveCount(0)
   await editor.getByTestId('aiws-directory-up').tap()
