@@ -14,6 +14,14 @@ File/folder import is available in the data tree and canvas insert catalog. `Onl
 
 `tests/aiworkspace/features.spec.ts` exercises a real browser, isolated NDM and AIWorkspace processes: nested Chinese/space paths, equal-content files in different folders, zero-byte assets, byte readback, ID deduplication and refresh. The existing image replacement/embed/link regression runs against the same fixture.
 
+## Macro buttons
+
+Choose **Insert… → AI → Button** on a free canvas or flow page. Select a macro there or in **Properties** (F2).
+The title defaults to the macro name. Design mode allows selection and placement. In run mode, the button calls
+the same macro runner as the toolbar, with the click event and the original wish's output location. It never
+requests analysis or coding. Rebinding or clearing the single `on.click` handler needs update and structure rights
+on the Cell. The renderer lives in `ui/blocks/buttonBlock.tsx`.
+
 ## Sticky notes and discussions
 
 A `note` Block (version 2, reads version 1) shows an annotation on a free canvas or a flow page.

@@ -12,6 +12,7 @@ import { useLoad, useOutlineVersion, useStore, useUserState } from '../../state/
 import { useAiwsText } from '../../useAiwsText'
 import { blockRegistry, CATALOG_GROUP_LABEL, type CatalogGroup } from '../blocks/registry'
 import { defaultRendererFor } from '../blocks/ops'
+import { ButtonMacroPicker } from '../blocks/buttonBlock'
 import { useOverlayMounted } from '../shell/popover'
 import { ShapePicker } from '../blocks/shapeBlock'
 import { svgShapeFromDocument } from '@drawio/svg'
@@ -207,6 +208,7 @@ function EntryDetail({ entry, canPlace, onInsert, onImportTable, whilePicking }:
         {entry.catalog.needs === 'none' && !entry.defEntity && (
           <label className="aiws-field">{t('aiworkspace.canvas.catalog.titleOptional')}<input aria-label={t('aiworkspace.canvas.catalog.objectTitle')} value={title} data-testid="aiws-catalog-title" onChange={(event) => setTitle(event.target.value)} /></label>
         )}
+        {entryId(entry) === 'button' && <ButtonMacroPicker value={sourceId} onChange={setSourceId} />}
         {(needsData || optionalData) && (
           <label className="aiws-field">{t(needsData ? 'aiworkspace.canvas.catalog.dataToShow' : 'aiworkspace.canvas.catalog.bindData')}
             <select aria-label={t('aiworkspace.canvas.catalog.data')} data-testid="aiws-catalog-data" value={sourceId} onChange={(event) => setSourceId(event.target.value)}>

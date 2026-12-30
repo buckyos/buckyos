@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Page } from '@playwright/test'
-import { core, expect, mainMenu, openCanvas, openStatus, test, wishStep, workspaceWindow, zoomIn, type Api } from './fixtures'
+import { core, expect, mainMenu, openCanvas, openProperties, openStatus, setCanvasMode, test, wishStep, workspaceWindow, zoomIn, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -233,6 +233,22 @@ test('播放 on a flow page is shown disabled: a click says to switch to a free 
   await expect(page.getByTestId('aiws-presentation-placeholder')).toHaveCount(0)
 })
 
+async function addSecondMacro(api: Api, ws: { workspace_id: string; epoch: string }) {
+  // a second wish holding the same macro (its task contract and program), on the same canvas
+  const coded = (await api.read(ALICE, ws.workspace_id, 'wish-analysis')).content.payload
+  expect(coded.program.api_version).toBe(3)
+  const now = await api.outline(ALICE, ws.workspace_id) as { entity_id: string; parent_id?: string; order_key?: string }[]
+  const lastNow = (parent: string) => now.filter((e) => e.parent_id === parent).map((e) => e.order_key ?? '').sort().at(-1)
+  const second = await api.commit(ALICE, { workspace_id: ws.workspace_id, epoch: ws.epoch }, [
+    { op: 'entity.create', entity_id: 'wish-second', type_id: 'buckyos.wish', parent_id: 'sf-analysis-content', order_key: core().order_key_between(lastNow('sf-analysis-content'), undefined), name: '第二个宏',
+      payload: { title: '第二个宏', prompt: coded.prompt, executor: 'xllm', output_mode: 'overwrite', inputs: coded.inputs, analysis: coded.analysis, program: coded.program,
+        output: { container_id: 'sf-analysis-content', surface_id: 'sf-analysis', name: '第二个宏的结果' } } },
+    { op: 'entity.create', entity_id: 'blk-wish-second', type_id: 'buckyos.cell', parent_id: 'sf-analysis', order_key: core().order_key_between(lastNow('sf-analysis'), undefined),
+      placement: { x: 1460, y: 560, w: 420, h: 300 }, payload: { view: { type: 'wish' }, source_ref: { entity_id: 'wish-second' } } },
+  ])
+  expect(second.status, JSON.stringify(second)).toBe('accepted')
+}
+
 test('§15-6 宏: two macros on the canvas drop down — wishes holding a program, never one without; running one is the card\'s run, its start and end are in the work log, and it comes first next time', async ({ page, api }) => {
   test.slow()
   // the scripted model (mock-llm.mjs) analyses and codes the wish in this browser
@@ -260,19 +276,7 @@ test('§15-6 宏: two macros on the canvas drop down — wishes holding a progra
   // coded: written as the stage ends — now it holds a macro
   await wishStep(page, api, ALICE, ws.workspace_id, 'wish-analysis', 'code')
   await expect(macro).toBeVisible()
-  // a second wish holding the same macro (its task contract and program), on the same canvas
-  const coded = (await api.read(ALICE, ws.workspace_id, 'wish-analysis')).content.payload
-  expect(coded.program.api_version).toBe(3)
-  const now = await api.outline(ALICE, ws.workspace_id) as { entity_id: string; parent_id?: string; order_key?: string }[]
-  const lastNow = (parent: string) => now.filter((e) => e.parent_id === parent).map((e) => e.order_key ?? '').sort().at(-1)
-  const second = await api.commit(ALICE, { workspace_id: ws.workspace_id, epoch: ws.epoch }, [
-    { op: 'entity.create', entity_id: 'wish-second', type_id: 'buckyos.wish', parent_id: 'sf-analysis-content', order_key: core().order_key_between(lastNow('sf-analysis-content'), undefined), name: '第二个宏',
-      payload: { title: '第二个宏', prompt: coded.prompt, executor: 'xllm', output_mode: 'overwrite', inputs: coded.inputs, analysis: coded.analysis, program: coded.program,
-        output: { container_id: 'sf-analysis-content', surface_id: 'sf-analysis', name: '第二个宏的结果' } } },
-    { op: 'entity.create', entity_id: 'blk-wish-second', type_id: 'buckyos.cell', parent_id: 'sf-analysis', order_key: core().order_key_between(lastNow('sf-analysis'), undefined),
-      placement: { x: 1460, y: 560, w: 420, h: 300 }, payload: { view: { type: 'wish' }, source_ref: { entity_id: 'wish-second' } } },
-  ])
-  expect(second.status, JSON.stringify(second)).toBe('accepted')
+  await addSecondMacro(api, ws)
   // two macros: a drop-down of the two, without the wish that has none
   await expect(macro).toHaveAttribute('aria-haspopup', 'menu', { timeout: 15_000 })
   await macro.click()
@@ -302,6 +306,59 @@ test('§15-6 宏: two macros on the canvas drop down — wishes holding a progra
   await expect(page.getByTestId('aiws-macro-wish-second')).toBeVisible()
   await expect(page.getByTestId('aiws-macro-wish-plain')).toHaveCount(0)
   await page.keyboard.press('Escape')
+})
+
+test('a canvas button saves the selected macro, runs only that macro in view mode and can be unbound', async ({ page, api }) => {
+  test.slow()
+  const ws = await api.demo(ALICE, 'quarterly', `macro-button ${Date.now()}`)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await wishStep(page, api, ALICE, ws.workspace_id, 'wish-analysis', 'analyze')
+  await wishStep(page, api, ALICE, ws.workspace_id, 'wish-analysis', 'code')
+  await addSecondMacro(api, ws)
+
+  await page.getByTestId('aiws-tool-catalog').click()
+  await page.getByTestId('aiws-catalog-entry-block-button').click()
+  await page.getByTestId('aiws-catalog-title').fill('更新销售汇总')
+  const picker = page.getByTestId('aiws-button-macro')
+  await expect(picker).toHaveValue('')
+  await picker.selectOption('wish-analysis')
+  await page.getByTestId('aiws-catalog-insert').click()
+  const frame = page.locator('[data-block-id][data-view="button"]')
+  const button = frame.getByTestId('aiws-macro-button')
+  await expect(button).toContainText('更新销售汇总')
+  const cellId = (await frame.getAttribute('data-block-id'))!
+  const handler = async () => (await api.read(ALICE, ws.workspace_id, cellId)).content.payload.on?.click
+  expect(await handler()).toEqual({ kind: 'wish', wish_id: 'wish-analysis' })
+  await openProperties(page)
+  await expect(picker).toHaveValue('wish-analysis')
+  await picker.selectOption('wish-second')
+  await expect.poll(handler).toEqual({ kind: 'wish', wish_id: 'wish-second' })
+  await page.getByTestId('aiws-props-close').click()
+
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await expect(page.getByTestId('aiws-run-toggle')).toHaveAttribute('data-interactive', 'false')
+  await frame.click()
+  await expect(frame).toHaveClass(/is-selected/)
+  await openProperties(page)
+  await expect(picker).toHaveValue('wish-second')
+  await page.getByTestId('aiws-props-close').click()
+  expect(await api.runs(ALICE, ws.workspace_id, 'wish-second')).toHaveLength(0)
+
+  await setCanvasMode(page, 'view')
+  await expect(button).toBeEnabled()
+  await button.click()
+  await expect.poll(async () => (await api.history(ALICE, ws.workspace_id, 'wish-second')).results_count, { timeout: 30_000 }).toBe(1)
+  expect((await api.runs(ALICE, ws.workspace_id, 'wish-second')).map(run => run.stage)).toEqual(['run'])
+  expect((await api.history(ALICE, ws.workspace_id, 'wish-analysis')).run).toHaveLength(0)
+
+  await setCanvasMode(page, 'edit')
+  await frame.click()
+  await openProperties(page)
+  await picker.selectOption('')
+  await expect.poll(handler).toBeUndefined()
+  await page.getByTestId('aiws-props-close').click()
+  await setCanvasMode(page, 'view')
+  await expect(button).toBeDisabled()
 })
 
 test('the status dot tracks pending preferences while the connection stays live', async ({ page, api }) => {

@@ -7,7 +7,7 @@
  * extension would be. */
 
 import { useCallback, useContext, type CSSProperties, type ReactNode } from 'react'
-import { ALargeSmall, ClipboardCopy, Columns3, Eye, File as FileIcon, FileText, Film, Image as ImageIcon, LayoutGrid, LetterText, ListFilter, ListTree, Music, Play, Plus, Replace, Reply, Scan, StickyNote, Table } from 'lucide-react'
+import { ALargeSmall, ClipboardCopy, Columns3, Eye, File as FileIcon, FileText, Film, Image as ImageIcon, LayoutGrid, LetterText, ListFilter, ListTree, MousePointerClick, Music, Play, Plus, Replace, Reply, Scan, StickyNote, Table } from 'lucide-react'
 import { ordinaryTableOps } from '../fieldOps'
 import { randomId } from '../../api/ids'
 import type { ReadOk } from '../../api/session'
@@ -37,6 +37,7 @@ import { freeTableName, standardTableOf } from '../controls/data/source'
 import { blockRegistry, type BlockDefinition, type CreateArgs, type RenderContext } from './registry'
 import { PrintFragmentContext } from '../../print/renderer/context'
 import { PrintTable } from '../../print/renderer/PrintTable'
+import { ButtonBlock, ButtonInspector } from './buttonBlock'
 import { frameDefinition } from './frameBlock'
 import { shapeDefinition } from './shapeBlock'
 
@@ -469,7 +470,15 @@ const note: BlockDefinition = {
   ]),
 }
 
-export const BUILTIN_BLOCKS: BlockDefinition[] = [table, richtext, record, asset, note, frameDefinition, shapeDefinition]
+const button: BlockDefinition = {
+  type: 'button', version: 1, get title() { return aiwsT('aiworkspace.blocks.button.title') }, accepts: [], allowNoSource: true, pureUi: true,
+  defaultSize: { w: 160, h: 44 }, cost: { editor: false, html: false }, icon: MousePointerClick,
+  Static: ButtonBlock, Inspector: ButtonInspector, traits: { flowUntitled: true },
+  catalog: { group: 'ai', get description() { return aiwsT('aiworkspace.blocks.button.description') }, needs: 'none', standard: true },
+  create: (args) => [cellOp(args, 'button', undefined, args.existingSourceId ? { on: { click: { kind: 'wish', wish_id: args.existingSourceId } } } : {})],
+}
+
+export const BUILTIN_BLOCKS: BlockDefinition[] = [table, richtext, record, asset, note, frameDefinition, shapeDefinition, button]
 
 let registered = false
 /** Register the built-ins once (idempotent). Extensions register themselves the same way. */

@@ -19,8 +19,7 @@ import { actionRegistry, type ZoneId } from '../framework/actions'
 import { builtinToolbar, CUSTOMIZABLE_ZONES, INSERT_ACTION, parseToolbarConfig, type ConfigLayer } from '../framework/config'
 import { useActionContext } from '../framework/hooks'
 import { ACTION_ICONS, iconOf } from '../framework/icons'
-import { useMacroWatch } from '../framework/macros'
-import { holdsMacro } from '../wish/macro'
+import { useMacros } from '../framework/macros'
 import { Modal } from '../shell/dialogs'
 import { useShell } from '../shell/shellContext'
 import { appModeDraft, defaultDraft, draftOf, isAppModeDraft, layerOf, moveItem, placeBefore, type Draft, type DraftItem, type DraftZone } from './model'
@@ -229,8 +228,7 @@ function AddAction({ value, onChange }: { value: DraftZone; onChange: (next: Dra
   const [chosen, setChosen] = useState('')
   const [title, setTitle] = useState('')
   const [icon, setIcon] = useState('')
-  useMacroWatch()
-  const wishes = store.outline.all().filter((e) => holdsMacro(e, store.freshness.get(e.entity_id)))
+  const wishes = useMacros()
   const actions = actionRegistry.list().filter((def) => (def.run || def.candidates) && !def.zone?.control && def.id !== 'collab.macro')
   const label = (id: string) => { try { return actionRegistry.get(id)?.label(ctx) ?? id } catch { return id } }
   const add = () => {

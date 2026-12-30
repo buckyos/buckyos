@@ -349,6 +349,36 @@ test('a member who may only read and run sees only the granted operation, confir
   await shot(page, 'result')
 })
 
+test('a flow page button respects run permissions and waits for confirmation of a background macro', async ({ page, api }) => {
+  const ws = await workspace(api, `button permissions ${Date.now()}`)
+  const placed = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'flow-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 't', payload: { kind: 'folder', system: 'surface_content', surface_id: 'flow', title: '操作' } },
+    { op: 'entity.create', entity_id: 'flow', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 't', name: '操作', payload: { kind: 'surface', layout: { mode: 'flow' }, title: '操作', content_folder_id: 'flow-content' } },
+    { op: 'entity.create', entity_id: 'run-w', type_id: 'buckyos.cell', parent_id: 'flow', order_key: 'a', payload: { view: { type: 'button' }, on: { click: { kind: 'wish', wish_id: 'w' } } } },
+  ])
+  expect(placed.status, JSON.stringify(placed)).toBe('accepted')
+  await openWorkspacePage(page, BOB, ws.workspace_id, 'flow')
+  const runMode = page.getByTestId('aiws-run-toggle')
+  await runMode.click()
+  await expect(runMode).toHaveAttribute('data-interactive', 'true')
+  const button = page.getByTestId('aiws-macro-button')
+  await expect(button).toHaveText('查看状态')
+  await expect(button).toHaveAttribute('title', /没有运行这个宏的权限/)
+  await expect(button).toBeDisabled()
+  await publish(api, ws)
+  await page.reload()
+  await runMode.click()
+  await expect(button).toBeEnabled()
+  await button.press('Enter')
+  await expect(dialog(page)).toBeVisible()
+  await dialog(page).getByTestId('aiws-device-param').getByRole('combobox').selectOption('t1')
+  expect(await runs(api, ws)).toBe(0)
+  await dialog(page).getByTestId('aiws-device-confirm').click()
+  await expect(dialog(page).getByTestId('aiws-device-run')).toHaveAttribute('data-state', 'succeeded', { timeout: 30_000 })
+  expect(await runs(api, ws)).toBe(1)
+  expect(agent.commands).toHaveLength(1)
+})
+
 test('an older Agent rejecting macro.start shows one upgrade hint on the results card', async ({ page, api }) => {
   const ws = await workspace(api, `older agent ${Date.now()}`)
   await publish(api, ws)

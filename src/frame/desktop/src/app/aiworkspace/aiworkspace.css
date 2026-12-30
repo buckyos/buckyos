@@ -686,6 +686,14 @@
   background: var(--cp-surface); color: var(--cp-muted); border: 1px dashed var(--cp-border); pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .aiws-decl-button { display: inline-flex; align-self: flex-start; align-items: center; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--cp-border); font-size: 13px; }
 .aiws-decl-button.is-design { color: var(--cp-muted); border-style: dashed; cursor: default; }
+.aiws-root .aiws-macro-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box;
+  max-width: 100%; min-height: 40px; padding: 6px 16px; border: 1px solid var(--aiws-primary-bg); border-radius: 8px;
+  background: var(--aiws-primary-bg); color: var(--aiws-on-primary); font-size: 14px; font-weight: 600; user-select: none;
+}
+.aiws-root .aiws-frame-block .aiws-macro-button { flex: 1; min-height: 0; padding-block: 0; overflow: hidden; }
+.aiws-macro-button > svg { flex: none; }
+.aiws-macro-button > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .aiws-events-form { display: flex; flex-direction: column; gap: 8px; }
 .aiws-events-row { border: 1px solid var(--cp-border); border-radius: 6px; padding: 6px 8px; min-width: 0; }
 .aiws-events-handler { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 4px 0; }

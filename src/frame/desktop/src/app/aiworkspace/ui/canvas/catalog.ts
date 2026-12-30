@@ -3,7 +3,7 @@
  * workspace's readable `buckyos.block-def` entities. The menus, the object toolbar, the context menu and the
  * catalog dialog all read this one list. */
 
-import { CalendarDays, CalendarRange, Frame, Image, LetterText, ListChecks, ListTodo, Map as MapIcon, Network, PanelTopBottomDashed, Shapes, Sparkles, Spline, StickyNote, Table, Type, type LucideIcon } from 'lucide-react'
+import { CalendarDays, CalendarRange, Frame, Image, LetterText, ListChecks, ListTodo, Map as MapIcon, MousePointerClick, Network, PanelTopBottomDashed, Shapes, Sparkles, Spline, StickyNote, Table, Type, type LucideIcon } from 'lucide-react'
 import type { EntityEnvelope, Json } from '../../api/types'
 import { aiwsText } from '../../i18n'
 import type { WorkspaceStore } from '../../state/store'
@@ -27,7 +27,7 @@ export interface CatalogEntry {
   defEntity?: EntityEnvelope
 }
 
-export const STANDARD_ORDER = ['richtext', 'shape:text', 'note', 'sticky-note-wall', 'shape', 'connector', 'frame', 'mindmap', 'todo', 'calendar', 'map', 'table', 'asset', 'wish', 'label', 'pdf-frame']
+export const STANDARD_ORDER = ['richtext', 'shape:text', 'note', 'sticky-note-wall', 'shape', 'connector', 'frame', 'mindmap', 'todo', 'calendar', 'map', 'table', 'asset', 'wish', 'button', 'label', 'pdf-frame']
 
 /** A control as an insertable entry: its definition creates the container and the first Block (selected and edited). */
 const controlEntries = new Map<string, BlockDefinition>()
@@ -60,7 +60,7 @@ export const entryId = (entry: CatalogEntry) => (entry.variant ? `${entry.defini
 
 /** The icons of the standard entries (object toolbar, insert catalog), by `entryId`. */
 export const ENTRY_ICONS: Record<string, LucideIcon> = {
-  richtext: LetterText, 'shape-text': Type, note: StickyNote, shape: Shapes, connector: Spline, frame: Frame, mindmap: Network, table: Table, asset: Image, wish: Sparkles,
+  richtext: LetterText, 'shape-text': Type, note: StickyNote, shape: Shapes, connector: Spline, frame: Frame, mindmap: Network, table: Table, asset: Image, wish: Sparkles, button: MousePointerClick,
   todo: ListTodo, calendar: CalendarDays, map: MapIcon, 'table-todo': ListChecks, 'table-calendar': CalendarRange, 'pdf-frame': PanelTopBottomDashed,
 }
 /** The size an insertion of the entry takes. */

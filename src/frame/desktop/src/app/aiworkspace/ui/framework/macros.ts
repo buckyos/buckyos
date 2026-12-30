@@ -10,11 +10,11 @@
 
 import { useEffect, useSyncExternalStore } from 'react'
 import { describeError } from '../../api/session'
-import type { EntityEnvelope } from '../../api/types'
+import type { EntityEnvelope, Json } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
-import { macroRunnable } from '../wish/macro'
+import { holdsMacro, macroRunnable } from '../wish/macro'
 import { isActive } from '../wish/WishService'
 
 export const RECENT_MACRO_KEY = 'ui:recent-macro'
@@ -39,6 +39,10 @@ function writable(store: WorkspaceStore): boolean {
   return !(store.session.showLock() && mode.kind === 'direct')
 }
 
+export function macroBusy(store: WorkspaceStore, wishId: string): boolean {
+  return isActive(store.wish.run(wishId)) || store.wish.busy.has(wishId)
+}
+
 /** The runnable macros, in menu order. Reads the freshness the toolbars keep watched (`useMacroWatch`). */
 export function listMacros(store: WorkspaceStore, surfaceId: string | null): Macro[] {
   if (!writable(store)) return []
@@ -51,7 +55,7 @@ export function listMacros(store: WorkspaceStore, surfaceId: string | null): Mac
     const here = surfaceId ? views.find((cell) => store.outline.ancestors(cell.entity_id).includes(surfaceId)) : undefined
     out.push({
       wishId: wish.entity_id, title: wish.title ?? wish.name ?? wish.entity_id, cellId: (here ?? views[0])?.entity_id ?? null, onSurface: Boolean(here),
-      busy: isActive(store.wish.run(wish.entity_id)) || store.wish.busy.has(wish.entity_id),
+      busy: macroBusy(store, wish.entity_id),
     })
   }
   const rank = (m: Macro) => (m.wishId === recent ? 0 : m.onSurface ? 1 : 2)
@@ -71,12 +75,18 @@ export function useMacroWatch() {
   }, [store, outlineVersion])
 }
 
+export function useMacros(): EntityEnvelope[] {
+  const store = useStore()
+  useMacroWatch()
+  return store.outline.all().filter((e) => holdsMacro(e, store.freshness.get(e.entity_id)))
+}
+
 /** Run a macro as the wish card's run button does; remember it as the last one used. What becomes of it is in the work log
  * and the wish's records. */
-export function runMacro(store: WorkspaceStore, macro: Macro, openEntity: (id: string) => void) {
+export function runMacro(store: WorkspaceStore, macro: Macro, openEntity: (id: string) => void, raised?: { event: Json; idempotencyKey: string }) {
   store.userState.set(RECENT_MACRO_KEY, macro.wishId)
   const name = macro.title
-  store.wish.runMacro(macro.wishId, macro.cellId ? { cellId: macro.cellId } : {}).then(
+  return store.wish.runMacro(macro.wishId, { cellId: macro.cellId ?? undefined, ...raised }).then(
     () => undefined,
     (error: unknown) => {
       const show = macro.cellId ? { label: aiwsT('aiworkspace.framework.macro.open'), run: () => openEntity(macro.cellId ?? macro.wishId) } : undefined

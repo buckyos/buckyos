@@ -30,8 +30,7 @@ import { useLoad, useOutlineVersion, useStore, useUserState, useVersion } from '
 import type { WorkspaceStore } from '../../state/store'
 import { useAiwsText } from '../../useAiwsText'
 import { useActionContext } from '../framework/hooks'
-import { useMacroWatch } from '../framework/macros'
-import { holdsMacro } from '../wish/macro'
+import { useMacros } from '../framework/macros'
 import { FreshnessBadge } from '../sources/FreshnessBadge'
 import { dataMenu, type DataHost } from './actions'
 import { FloatingMenu, SheetMenu, useLongPress, type MenuAt } from './menus'
@@ -296,14 +295,6 @@ export function ObjectTree({ activeId, host, phone, coarse, lead, tail }: {
         : <FloatingMenu at={menu.at} items={menuItems} label={t('aiworkspace.datamode.menu')} testId="aiws-dm-menu" onClose={closeMenu} />)}
     </div>
   )
-}
-
-/** The wishes holding a macro, the "宏" folder (§5.2, Q27): what `holdsMacro` says from their freshness (kept fetched
- * by `useMacroWatch`) — the collaboration zone's "宏" asks the same, and also whether it can run now. */
-function useMacros(): EntityEnvelope[] {
-  const store = useStore()
-  useMacroWatch()
-  return store.outline.all().filter((e) => holdsMacro(e, store.freshness.get(e.entity_id)))
 }
 
 function Marks({ entity, published }: { entity: EntityEnvelope; published: boolean }) {

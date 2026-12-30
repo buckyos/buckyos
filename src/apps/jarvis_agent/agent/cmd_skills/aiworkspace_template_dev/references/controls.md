@@ -28,6 +28,10 @@ buckyos aiws template create "$TEMPLATE_PKG_ID#team-board" --title "Red team" --
 buckyos aiws template create "$TEMPLATE_PKG_ID#team-board" --workspace "$WS" --parent /surfaces --seed red-2611 --title "Red team" --param team_name=Red
 ```
 
+#### Run a macro from a canvas button
+
+Create a `buckyos.cell` with payload `{"view":{"type":"button"},"title":"Refresh totals","on":{"click":{"kind":"wish","wish_id":"totals"}}}`. Replace `totals` with the ID of a wish that holds a macro. Omit the title to use the macro name. Use numeric dimensions on a free canvas (for example 160 × 44). Include the wish in the template export, using `--data` if needed. The button takes one click handler and runs only the saved macro in run mode. Existing execution permissions and confirmation steps apply. To clear the binding, use `entity.set_props` with `key:"on"`, `props:{"click":null}` and the current per-property revision.
+
 #### Place a sticky note wall
 
 On a regular canvas, create a blank sticky note and its `note` Cell together so the user can type after
