@@ -43,6 +43,118 @@ def load_catalog(path):
     return scenarios
 
 
+def load_exclusions(path):
+    return tomllib.loads(path.read_text()).get("excluded_test", [])
+
+
+def scenario_names(scenario, names):
+    return [name for name in names if fnmatch.fnmatchcase(name, scenario.get("case", "*"))
+            and not any(fnmatch.fnmatchcase(name, pattern) for pattern in scenario.get("exclude_cases", []))]
+
+
+def select_scenarios(scenarios, suite, requested):
+    return [s for s in scenarios if
+            (requested and s["id"] in requested) or
+            (not requested and s["kind"] != "planned" and
+             ((suite == "all" and not s.get("manual", False)) or
+              (suite == "ci" and s["suite"] in {"unit", "cluster"} and not s.get("manual", False)) or
+              s["suite"] == suite))]
+
+
+def audit_inventory(scenarios, exclusions, discovered):
+    errors, cases = [], []
+    rust = [s for s in scenarios if s["kind"] == "rust"]
+    targets = {s["target"] for s in rust}
+    if set(discovered) != targets:
+        errors.append(f"target mismatch: unlisted={sorted(set(discovered)-targets)}, missing={sorted(targets-set(discovered))}")
+    excluded = {}
+    for item in exclusions:
+        key = (item.get("target"), item.get("name"))
+        if key in excluded or not isinstance(item.get("reason"), str) or not item["reason"].strip():
+            errors.append(f"duplicate exclusion or missing reason: {key}")
+        excluded[key] = item
+        if key[0] not in discovered or key[1] not in discovered.get(key[0], {}).get("names", []):
+            errors.append(f"stale exclusion: {key}")
+    mapped = {}
+    for scenario in rust:
+        listing = discovered.get(scenario["target"], {"names": [], "ignored": []})
+        names = scenario_names(scenario, listing["names"])
+        if not names:
+            errors.append(f"empty scenario selector: {scenario['id']}")
+        for pattern in scenario.get("exclude_cases", []):
+            if not any(fnmatch.fnmatchcase(n, scenario.get("case", "*")) and fnmatch.fnmatchcase(n, pattern) for n in listing["names"]):
+                errors.append(f"stale scenario exclusion: {scenario['id']}: {pattern}")
+        for name in names:
+            key = (scenario["target"], name)
+            mapped.setdefault(key, []).append(scenario["id"])
+            if name in listing["ignored"] and not scenario.get("run_ignored", False):
+                errors.append(f"ignored test has no execution opt-in: {scenario['id']}: {name}")
+    for target, listing in sorted(discovered.items()):
+        if len(set(listing["names"])) != len(listing["names"]) or not set(listing["ignored"]).issubset(listing["names"]):
+            errors.append(f"invalid test listing: {target}")
+        for name in sorted(listing["names"]):
+            key = (target, name)
+            owners, exclusion = mapped.get(key, []), excluded.get(key)
+            if not owners and exclusion is None:
+                errors.append(f"unmapped test: {target}::{name}")
+            if owners and exclusion is not None:
+                errors.append(f"mapped test also excluded: {target}::{name}")
+            case = {"target": target, "name": name, "ignored": name in listing["ignored"], "scenarios": owners}
+            if exclusion is not None:
+                case["exclusion"] = exclusion
+                alias = exclusion.get("covered_by")
+                if alias is not None and (not isinstance(alias, dict) or not mapped.get((alias.get("target"), alias.get("name")))):
+                    errors.append(f"exclusion alias has no mapped test: {target}::{name}")
+            cases.append(case)
+    return {"schema_version": 1, "status": "failed" if errors else "passed", "errors": errors,
+            "counts": {"targets": len(discovered), "tests": len(cases),
+                       "mapped": sum(bool(c["scenarios"]) for c in cases),
+                       "excluded": sum("exclusion" in c for c in cases)}, "cases": cases}
+
+
+def discover_python(env, output):
+    script = """import json, sys, unittest
+loader = unittest.TestLoader()
+suite = loader.discover(sys.argv[1], pattern='test_*.py')
+def names(node):
+    if isinstance(node, unittest.TestSuite):
+        return [name for child in node for name in names(child)]
+    return [node.id()]
+if loader.errors:
+    raise RuntimeError('Python discovery failed')
+print(json.dumps(names(suite)))
+"""
+    path = output / "list-python.json"
+    execution = execute([sys.executable, "-c", script, str(MODULE / "tools/tests")], REPO / "src", env, path, 30)
+    try:
+        names = json.loads(path.read_text())
+        if execution["exit_code"] or execution["termination"] or not isinstance(names, list) or not names or any(not isinstance(n, str) for n in names) or len(names) != len(set(names)):
+            raise ValueError("invalid or empty Python discovery")
+        return {"status": "passed", "count": len(names), "names": names}
+    except (OSError, ValueError, TypeError):
+        return {"status": "failed", "count": 0, "names": []}
+
+
+def discover_inventory(tests, scenarios, exclusions, env, output):
+    discovered, failures = {}, []
+    for target, binary in sorted(tests.items()):
+        listing = {}
+        for kind, flags in [("names", []), ("ignored", ["--ignored"])]:
+            path = output / f"list-{target}-{kind}.log"
+            execution = execute([binary, "--list", "--format", "terse", *flags], REPO / "src", env, path, 20)
+            names = re.findall(r"^(.+): test$", path.read_text(errors="replace"), re.MULTILINE)
+            if execution["exit_code"] or execution["termination"] or (kind == "names" and not names):
+                failures.append(f"discovery failed: {target}/{kind}")
+            listing[kind] = names
+        discovered[target] = listing
+    inventory = audit_inventory(scenarios, exclusions, discovered)
+    inventory["errors"].extend(failures)
+    if failures:
+        inventory["status"] = "failed"
+    write_json(output / "inventory.json", inventory)
+    return discovered, inventory
+
+
 def kill_group(process):
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -127,15 +239,26 @@ def rust_verdict(result, text):
     return "passed", "one selected test executed successfully"
 
 
-def python_verdict(result, text):
+def python_verdict(result, text, expected_count=None):
     if result["termination"] or result["exit_code"] != 0:
         return "failed", result["termination"] or "Python tests failed"
     counts = re.findall(r"Ran (\d+) tests?", text)
     if not counts or int(counts[-1]) == 0 or re.search(r"skipped=\d+", text):
         return "not_run", "Python suite did not execute all tests"
+    if expected_count is not None and int(counts[-1]) != expected_count:
+        return "failed", "Python execution count differs from discovered inventory"
     if not re.search(r"^OK$", text, re.MULTILINE):
         return "failed", "Python test result missing"
     return "passed", f"{counts[-1]} Python tests executed successfully"
+
+
+def doctest_verdict(result, text):
+    summaries = re.findall(r"test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored;", text)
+    if result["exit_code"] != 0 or result["termination"] or not summaries:
+        return "failed"
+    if any(state != "ok" or int(failed) or int(ignored) for state, _, failed, ignored in summaries):
+        return "failed"
+    return "passed"
 
 
 def bench_verdict(report, scenario):
@@ -374,8 +497,51 @@ def source_identity():
         for path in sorted(folder.rglob("*")):
             if path.is_file() and not path.is_symlink() and path.suffix in {".rs", ".py", ".toml"}:
                 hashes[str(path.relative_to(REPO))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for name in ["src/Cargo.toml", "src/Cargo.lock", ".github/workflows/dev-tests.yml"]:
+        path = REPO / name
+        if path.is_file():
+            hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     return {"commit": git("rev-parse", "HEAD"), "branch": git("branch", "--show-current"),
             "dirty_paths": git("status", "--porcelain=v1"), "source_sha256": hashes}
+
+
+def execution_identity(args):
+    versions = {"python": sys.version.split()[0]}
+    for tool in ["rustc", "cargo"]:
+        try:
+            value = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=10)
+            versions[tool] = value.stdout.strip() if value.returncode == 0 else "unavailable"
+        except (OSError, subprocess.SubprocessError):
+            versions[tool] = "unavailable"
+    return {"toolchain": versions, "platform": sys.platform,
+            "selection": {"suite": args.suite, "scenarios": args.scenario, "case": args.case},
+            "timeout_seconds": args.timeout, "build_timeout_seconds": args.build_timeout,
+            "cargo_online": args.online}
+
+
+def write_ci_report(report, output):
+    destination = output / "ci"
+    destination.mkdir(exist_ok=True)
+    public = {key: report[key] for key in ["schema_version", "status", "counts", "selected_scenarios", "unselected_scenarios", "scope"] if key in report}
+    source = report.get("source", {})
+    public["source"] = {key: source[key] for key in ["commit", "branch", "source_sha256"] if key in source}
+    public["source"]["dirty"] = bool(source.get("dirty_paths"))
+    public["execution"] = report.get("execution", {})
+    public["python_inventory"] = report.get("python_inventory", {})
+    public["phases"] = [{key: p[key] for key in ["name", "status", "exit_code", "elapsed_seconds"] if key in p} for p in report["phases"]]
+    public["cases"] = [{key: c[key] for key in ["scenario", "name", "status", "elapsed_seconds", "exit_code"] if key in c} for c in report["cases"]]
+    write_json(destination / "result.json", public)
+    inventory = output / "inventory.json"
+    if inventory.is_file():
+        shutil.copyfile(inventory, destination / "inventory.json")
+    lines = [f"Klog validation: {report['status']}", "", f"Counts: {report.get('counts', {})}", "",
+             "| Phase | Status |", "| --- | --- |"]
+    lines.extend(f"| {p['name']} | {p['status']} |" for p in public["phases"])
+    lines.extend(["", "| Scenario | Case | Status |", "| --- | --- | --- |"])
+    lines.extend(f"| {c.get('scenario', 'unknown')} | {c.get('name', 'not started')} | {c['status']} |" for c in public["cases"] if c["status"] != "passed")
+    lines.extend(["", "Results apply only to selected scenarios. Inventory mappings and exclusions do not prove execution.",
+                  "Raw logs, state, configuration, commands and failure text are not included in this CI artifact."])
+    (destination / "summary.md").write_text("\n".join(lines) + "\n")
 
 
 def run(args):
@@ -384,13 +550,11 @@ def run(args):
         for item in scenarios:
             print(f"{item['id']:30} {item['suite']:8} {item['kind']:8} {item['assertions']}")
         return 0
-    selected = [s for s in scenarios if
-                (args.scenario and s["id"] in args.scenario) or
-                (not args.scenario and s["kind"] != "planned" and ((args.suite == "all" and not s.get("manual", False)) or s["suite"] == args.suite))]
+    selected = select_scenarios(scenarios, args.suite, args.scenario)
     output = args.output or REPO / "src/target/klog-validation" / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
     output = output.absolute()
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
-    report = {"schema_version": 1, "status": "running", "source": source_identity(),
+    report = {"schema_version": 1, "status": "running", "source": source_identity(), "execution": execution_identity(args),
               "selected_scenarios": [s["id"] for s in selected], "phases": [],
               "cases": [{"scenario": s["id"], "status": "not_run", "reason": "scenario not started"} for s in selected],
               "unselected_scenarios": [s["id"] for s in scenarios if s not in selected],
@@ -401,7 +565,7 @@ def run(args):
     env = dict(os.environ, NO_COLOR="1", RUST_BACKTRACE="1")
     for key in ["KLOG_DAEMON_BIN", "KLOG_CONFIG_FILE", "KLOG_SECURITY_FILE", "KLOG_TEST_KEEP_DATA"]:
         env.pop(key, None)
-    tests, bins = {}, {}
+    tests, bins, discovered = {}, {}, {}
     unavailable = loopback_error()
     build_error = None
     try:
@@ -412,6 +576,10 @@ def run(args):
             for item in report["cases"]:
                 item["reason"] = "isolated process-group runner currently requires POSIX"
             return finish(report, report_path)
+        if any(s["kind"] == "python" for s in selected):
+            report["python_inventory"] = discover_python(env, output)
+            report["phases"].append({"name": "python-discovery", "status": report["python_inventory"]["status"]})
+            write_json(report_path, report)
         if any(s["kind"] in {"rust", "bench", "resource"} for s in selected):
             command = ["cargo", "test", "-p", "klog", "-p", "klog_daemon", "--no-run", "--message-format=json"]
             if not args.online:
@@ -421,12 +589,25 @@ def run(args):
             report["phases"].append({"name": "build", **build})
             if build["status"] == "passed":
                 tests, bins = artifacts_from_build(output / "build.jsonl")
-                catalog_targets = {s["target"] for s in scenarios if s["kind"] == "rust"}
-                if set(tests) != catalog_targets or not {"klog_daemon", "klog_bench"}.issubset(bins):
-                    build_error = f"artifact/catalog mismatch: unlisted={sorted(set(tests)-catalog_targets)}, missing={sorted(catalog_targets-set(tests))}"
-                    report["phases"].append({"name": "inventory", "status": "failed", "reason": build_error})
+                discovered, inventory = discover_inventory(tests, scenarios, load_exclusions(MODULE / "validation.toml"), env, output)
+                if not {"klog_daemon", "klog_bench"}.issubset(bins):
+                    inventory["errors"].append("required daemon or benchmark binary missing")
+                    inventory["status"] = "failed"
+                    write_json(output / "inventory.json", inventory)
+                report["phases"].append({"name": "inventory", "status": inventory["status"], "reason": "; ".join(inventory["errors"])})
+                if inventory["status"] == "failed":
+                    build_error = "test inventory invalid; inspect inventory.json"
             else:
                 build_error = "Cargo build failed; inspect build.log and build.jsonl"
+        if args.suite == "ci" and not args.scenario and not build_error:
+            command = ["cargo", "test", "-p", "klog", "-p", "klog_daemon", "--doc"]
+            if not args.online:
+                command.append("--offline")
+            command.extend(["--", "--test-threads=1"])
+            docs = execute(command, REPO / "src", env, output / "doctests.log", args.build_timeout)
+            report["phases"].append({"name": "doctests", **docs,
+                                     "status": doctest_verdict(docs, (output / "doctests.log").read_text(errors="replace"))})
+            write_json(report_path, report)
         for scenario in selected:
             pending = next(item for item in report["cases"] if item["scenario"] == scenario["id"])
             kind = scenario["kind"]
@@ -438,26 +619,7 @@ def run(args):
                 continue
             names = [scenario["id"]]
             if kind == "rust":
-                listing = execute([tests[scenario["target"]], "--list", "--format", "terse"], REPO / "src", env,
-                                  output / f"list-{scenario['id']}.log", 20)
-                text = (output / f"list-{scenario['id']}.log").read_text(errors="replace")
-                names = re.findall(r"^(.+): test$", text, re.MULTILINE)
-                if listing["exit_code"] or listing["termination"] or not names:
-                    pending["reason"] = "test discovery failed or returned zero tests"
-                    write_json(report_path, report)
-                    continue
-            if scenario.get("case"):
-                names = [name for name in names if fnmatch.fnmatchcase(name, scenario["case"])]
-                if not names:
-                    pending["reason"] = "catalog case selector matched zero tests"
-                    write_json(report_path, report)
-                    continue
-            if scenario.get("exclude_cases"):
-                names = [name for name in names if not any(fnmatch.fnmatchcase(name, pattern) for pattern in scenario["exclude_cases"])]
-                if not names:
-                    pending["reason"] = "catalog exclusion left zero tests"
-                    write_json(report_path, report)
-                    continue
+                names = scenario_names(scenario, discovered[scenario["target"]]["names"])
             if args.case:
                 names = [name for name in names if fnmatch.fnmatchcase(name, args.case)]
                 if not names:
@@ -506,7 +668,7 @@ def run(args):
                         if status == "passed" and scenario.get("membership_report"):
                             status, reason = membership_verdict(state, scenario.get("manual", False))
                     elif kind == "python":
-                        status, reason = python_verdict(execution, text)
+                        status, reason = python_verdict(execution, text, report["python_inventory"]["count"])
                     elif kind == "resource" and NOT_RUN in text:
                         status, reason = "not_run", "resource sampling platform unavailable"
                     elif execution["exit_code"] != 0 or execution["termination"]:
@@ -544,6 +706,7 @@ def finish(report, path):
         report["status"] = "passed"
     report["counts"] = counts
     write_json(path, report)
+    write_ci_report(report, path.parent)
     print(f"Result: {report['status']} {counts}; {path}", flush=True)
     return {"passed": 0, "failed": 1, "not_run": 2}[report["status"]]
 
@@ -555,7 +718,7 @@ def interrupt_runner(signum, frame):
 def main():
     parser = argparse.ArgumentParser(description="Run catalogued klog validation with strict execution accounting and failure artifacts")
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--suite", choices=["all", "unit", "cluster", "bench", "resource", "storage", "vm", "soak"], default="all")
+    parser.add_argument("--suite", choices=["all", "ci", "unit", "cluster", "bench", "resource", "storage", "vm", "soak"], default="all")
     parser.add_argument("--scenario", action="append")
     parser.add_argument("--case", help="case name glob; zero matches is not_run")
     parser.add_argument("--output", type=Path, help="new artifact directory; existing paths are refused")

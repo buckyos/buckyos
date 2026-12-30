@@ -4,7 +4,7 @@
 
 ## 场景清单与分层
 
-可执行清单是 `src/kernel/klog_daemon/validation.toml`，`--list` 显示场景 ID、层级和断言。统一入口从 Cargo 的 JSON 产物发现测试程序，再从 libtest 枚举实际用例；新增测试 target 而未登记清单会失败。新增到已登记 target 的用例默认自动纳入，详细用例名写入结果；带 `case` 的场景先按清单的 glob 限定用例，应用可选 `exclude_cases` 后再与用户 `--case` 求交，空结果仍是未执行。库默认层明确排除需要特权镜像的 `storage_device`，由独立手动场景负责，不静默算作通过。跨 VM 的恢复、网络、存储与大状态场景共享 target，各自只运行明确指定的一例；不依赖 VM 的历史判定回归单独归入 unit。
+可执行清单是 `src/kernel/klog_daemon/validation.toml`，`--list` 显示场景 ID、层级和断言。统一入口从 Cargo 的 JSON 产物发现测试程序，再从 libtest 枚举实际用例；构建后枚举全部 target 的实际用例及 ignored 集合，检查每例都有场景映射或 `[[excluded_test]]` 的精确用例名及非空排除理由。未登记 target、无映射用例、失效 glob/排除项、重复排除、排除与映射冲突、失效 `covered_by` 引用均失败；映射到 ignored 用例的场景必须显式 `run_ignored=true`。新增到不带筛选的 target 的用例默认自动纳入，带 glob 的 target 不允许静默遗漏新例。详细清单写入 `inventory.json`；带 `case` 的场景先按清单的 glob 限定用例，应用可选 `exclude_cases` 后再与用户 `--case` 求交，空结果仍是未执行。库默认层明确排除需要特权镜像的 `storage_device`，由独立手动场景负责，不静默算作通过。跨 VM 的恢复、网络、存储与大状态场景共享 target，各自只运行明确指定的一例；不依赖 VM 的历史判定回归单独归入 unit。
 
 | 层级 | 当前范围 | 结果能说明什么 |
 | --- | --- | --- |
@@ -36,7 +36,25 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation
 
 默认每例 180 秒、构建 1800 秒，可用 `--timeout` / `--build-timeout` 调整。构建和每例主命令的日志分别设 64 MiB 检查阈值，超限失败；这不是 daemon 日志和数据库的总磁盘配额。入口逐例运行，每个用例有独立进程组；正常结束、失败、超时、Ctrl-C 或 SIGTERM 后清理自己创建的子进程组。
 
-日常开发仍可在 `src/` 使用 `cargo test -p klog -p klog_daemon -- --test-threads=1`。正式留证使用统一入口，直接 Cargo 不提供下面的汇总、每例目录及清理契约。已有 CI 的 workspace Cargo 入口不因本次变更而自动包含 Python 判定回归或压测。
+日常开发仍可在 `src/` 使用 `cargo test -p klog -p klog_daemon -- --test-threads=1`。正式留证使用统一入口，直接 Cargo 不提供下面的汇总、每例目录及清理契约。CI 的 klog 范围使用下面的统一入口；日常 Cargo 命令本身仍不执行 Python 判定回归或生成统一报告。
+
+## 持续验证门禁
+
+`.github/workflows/dev-tests.yml` 的 `quick-unit-tests` 在相关 PR 上运行 `--suite ci --online --timeout 360`，选择所有非手动的 unit/cluster 场景，包含独立参考模型、业务历史检查、清理恢复与成员交叉短测。workspace Cargo 命令排除 `klog` / `klog_daemon` 两个 package，由统一入口逐例执行；入口另运行这两个包的 doctest，避免迁移门禁时遗漏文档示例。当前没有 doctest 示例时只记录阶段成功，不增加通过用例数。CI 显式使用 360 秒单例上限，与既有缩容/替换四组合手册一致；其他入口仍默认 180 秒。`workflow_dispatch` 的既有 `run_unit_tests=false` 仍可显式跳过整个 quick job。
+
+本机可复现同一选择范围，默认离线：
+
+```bash
+CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --suite ci --timeout 360
+```
+
+清单审核检查全部 Rust 用例，包含手动 VM、真实磁盘故障与长跑，但只枚举、不启动这些场景。它们有映射不代表已执行。两个 `cross_vm` 直方图副本通过精确排除理由与 `covered_by` 关联到 `unit-benchmark` 原始用例；引用对象必须存在且有可执行映射。`exclude_cases` 排除的用例也必须在别处映射或有全局排除理由。
+
+Python 回归先以 unittest 发现全部 `tools/tests/test_*.py`，记录完整用例名；随后执行数必须等于发现数，空集合、导入失败、skipped、expected-failure 或失败都不能通过。构建失败后仍执行 Python 回归，整体结果保持失败。
+
+CI 无论测试成功或失败都发布 `ci/summary.md` 并归档 `ci/` 白名单目录，归档名含 run ID 与 attempt，报告缺失直接失败。该目录只包含裁剪后的 `result.json`、可用的 `inventory.json` 和摘要；不复制原始错误文本、命令、stdout/stderr、配置、私钥或数据库。完整本机现场仍按原规则保留，CI 私有现场只存在该 runner 内，不自动上传。取消或机器丢失无法保证生成最终报告，不能计为通过。
+
+报告补充 Rust/Cargo/Python 版本、平台、选择范围与超时/在线构建配置；源身份覆盖 klog 源码、场景清单、workspace Cargo.toml/Cargo.lock 及 CI 工作流摘要。该门禁不运行 bench、资源规模基线、VM 或长跑；定时多 seed 和人工晋级仍是独立工作，不因本机门禁通过而自动完成。
 
 ## 结果判定
 
@@ -80,7 +98,8 @@ loopback 不可用时使用 `KLOG_TEST_NOT_RUN:` 标记；原来静默返回成�
 
 - `src/kernel/klog_daemon/validation.toml`
 - `src/kernel/klog_daemon/tools/run_validation.py`
-- `src/kernel/klog_daemon/tools/tests/test_validation.py`
+- `src/kernel/klog_daemon/tools/tests/test_validation.py`、`test_validation_gate.py`
+- `.github/workflows/dev-tests.yml`
 - `src/kernel/klog_daemon/src/bin/klog_bench.rs`
 - `src/kernel/klog_daemon/src/bin/klog_bench/stats.rs`
 - `src/kernel/klog_daemon/tests/common/mod.rs`

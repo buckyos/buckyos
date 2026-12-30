@@ -235,12 +235,12 @@ finally:
                 commands = []
                 def execute(command, cwd, env, output, *extra):
                     if "--list" in command:
-                        output.write_text(listing)
+                        output.write_text(listing if "--ignored" not in command else "")
                     elif command[0] == "/fixture/tests":
                         commands.append(command)
                         output.write_text("test result: ok. 1 passed; 0 failed; 0 ignored;\n")
                     return self.result()
-                with patch.object(validation, "load_catalog", return_value=catalog), patch.object(validation, "source_identity", return_value={}), patch.object(validation, "loopback_error", return_value=None), patch.object(validation, "execute", side_effect=execute), patch.object(validation, "artifacts_from_build", return_value=({"cross_vm": "/fixture/tests"}, {"klog_daemon": "/fixture/daemon", "klog_bench": "/fixture/bench"})):
+                with patch.object(validation, "load_catalog", return_value=catalog), patch.object(validation, "source_identity", return_value={}), patch.object(validation, "load_exclusions", return_value=[]), patch.object(validation, "execution_identity", return_value={}), patch.object(validation, "loopback_error", return_value=None), patch.object(validation, "execute", side_effect=execute), patch.object(validation, "artifacts_from_build", return_value=({"cross_vm": "/fixture/tests"}, {"klog_daemon": "/fixture/daemon", "klog_bench": "/fixture/bench"})):
                     code = validation.run(args)
                 report = json.loads((args.output / "result.json").read_text())
                 if expected:
@@ -251,7 +251,7 @@ finally:
                     self.assertIn("--include-ignored", commands[0])
                     self.assertEqual(report["counts"], {"passed": 1, "failed": 0, "not_run": 0})
                 else:
-                    self.assertEqual(code, 2)
+                    self.assertEqual(code, 1 if listing == "case_a: test\n" else 2)
                     self.assertEqual(commands, [])
                     self.assertEqual(report["counts"], {"passed": 0, "failed": 0, "not_run": 1})
 

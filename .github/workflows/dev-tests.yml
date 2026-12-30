@@ -22,6 +22,7 @@ on:
       - "make_local_pkg.py"
       - "notepads/GitActionv2.md"
       - "src/**"
+      - "design/klog/**"
       - "test/aicc_test/**"
 
 permissions:
@@ -85,7 +86,32 @@ jobs:
         working-directory: ./src
         env:
           CARGO_PROFILE_TEST_DEBUG: '0'
-        run: cargo test --no-fail-fast -- --test-threads=1
+        run: cargo test --workspace --exclude klog --exclude klog_daemon --no-fail-fast -- --test-threads=1
+
+      - name: Klog local validation gate
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: python3 src/kernel/klog_daemon/tools/run_validation.py --suite ci --online --timeout 360 --output src/target/klog-validation/ci
+
+      - name: Publish klog validation summary
+        if: ${{ always() }}
+        run: |
+          if [ -f src/target/klog-validation/ci/ci/summary.md ]; then
+            cat src/target/klog-validation/ci/ci/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Klog validation report missing; validation did not complete." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Upload klog validation report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: klog-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: src/target/klog-validation/ci/ci/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Check the generated AI Workspace package
         working-directory: ./src

@@ -611,3 +611,15 @@ run_ignored = true
 manual = true
 loopback = false
 assertions = "独立 ext4 状态盘 SST 直接读取真实 EIO、快照错误和 purge 屏障、健康 Raft 日志保留、文件系统修复后完整恢复；须由隔离入口提供挂载证明"
+
+[[excluded_test]]
+target = "cross_vm"
+name = "large_state::stats::tests::histogram_covers_zero_maximum_and_stays_fixed_size"
+reason = "cross_vm 通过 path 重用同一 stats.rs；由 unit-benchmark 执行原始用例，避免重复计算覆盖。"
+covered_by = { target = "klog_bench", name = "stats::tests::histogram_covers_zero_maximum_and_stays_fixed_size" }
+
+[[excluded_test]]
+target = "cross_vm"
+name = "large_state::stats::tests::histogram_merge_preserves_counts_and_quantile_bounds"
+reason = "cross_vm 通过 path 重用同一 stats.rs；由 unit-benchmark 执行原始用例，避免重复计算覆盖。"
+covered_by = { target = "klog_bench", name = "stats::tests::histogram_merge_preserves_counts_and_quantile_bounds" }
