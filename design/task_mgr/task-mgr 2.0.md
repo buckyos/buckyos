@@ -644,8 +644,8 @@ TaskMgr 运行。
 | Assignees | ReadMeta、ReadInput、Commit、Reassign | SelfOnly | Full |
 | Creator / Runner / Assignees | ReadMeta | WholeTree | MetaOnly |
 
-默认 preset 会把最后一行展开成三组 relation grant。它允许参与者看到整棵树的名称、结构、
-状态和进度，但只读取自己 Task 的 Input/Result。RootCreator 也不能仅凭创建者身份 Commit
+默认 preset 会把最后一行展开成三组 relation grant。它允许参与者看到权限边界内的任务名称、结构、
+状态和消息。`MetaOnly` 隐藏当前进度和事件中的结构化计数。RootCreator 也不能仅凭创建者身份 Commit
 子 Task 的 Result；只有当前 Runner 或 Assignee 拥有 Commit。需要兄弟间共享完整 payload 的
 简单业务可以选择更开放的 policy preset；复杂 Workflow 应显式生成 grant。
 
@@ -1197,6 +1197,7 @@ Task ID。
 | `list_tasks` | creator/idempotency_key/schema/phase/root/executor/storage_domain/time/newest_first/cursor | TaskSummary[] | 默认按创建时间升序，`newest_first: true` 按创建时间倒序，同一毫秒按 task_id 同向排序。后续页沿用相同参数。ACL 过滤后可能得到带游标的空页。creator + idempotency_key 可直接查询幂等任务。 |
 | `get_task_tree` | root_id、depth、cursor | TaskSummary[] | 查询树结构和状态摘要 |
 | `get_subtasks` | task_id、cursor | TaskSummary[] | 查询直接子任务 |
+| `list_task_events` | task_id 或 root_id、after_event_id、limit | events、next_cursor | 按 event_id 升序读取持久历史，见 §14.2 |
 | `archive_task` | task_id、expected_revision | Task | 从默认列表隐藏，不物理删除 |
 
 `dispatch_task` 属于 `/kapi/task-dispatcher`，但返回同一个标准 Task。
@@ -1351,6 +1352,20 @@ TaskCanceled
 TaskArchived
 PayloadRedacted
 ```
+
+每次 `report_progress` 只在本次上报包含有效计数时，向 `ProgressReported` 的
+`payload` 加入 `progress`。例如修订 3 的 `payload` 为
+`{"message":"已核验","progress":{"completed":1,"total":2}}`，对应的修订号由
+`task_revision` 给出。只提取顶层的两个整数字段，要求
+`0 <= completed <= total <= 9007199254740991` 且 `total > 0`。计数对象按紧凑 JSON
+编码最多 55 字节，其他应用字段不会进入事件。旧事件、仅上报消息、缺项、越界或类型不符时
+没有 `payload.progress`。这些规则不改变任务当前进度的更新语义。计数随事件保留，
+归档后仍可回看，不单设过期时间，也不随 KEvent 广播。
+
+`list_task_events` 要求调用者对查询入口有 `ReadMeta`，并按每条事件所属任务的当前权限
+过滤。不可见子任务的事件整条跳过，`MetaOnly` 可读消息，只有 `Payload` 或 `Full` 能读计数。
+每页按过滤前最后一条记录返回 `next_cursor`。即使可见事件为空，只要有游标就可用它作为
+`after_event_id` 继续读取。旧服务未按任务裁剪事件，已有快照的库回滚时须保留读取端的权限检查。
 
 ### 14.3 UI 要求
 

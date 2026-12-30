@@ -7,7 +7,7 @@
 //! post-commit KEvent fan-out.
 
 use crate::acl::{
-    compute_permission, summarize_task, trim_task, Principal, TaskPermission,
+    compute_permission, summarize_task, trim_event, trim_task, Principal, TaskPermission,
     SYSTEM_ROLE_ZONE_TRUSTED,
 };
 use buckyos_api::validate_json_schema;
@@ -24,11 +24,21 @@ use http::{Method, Version};
 use http_body_util::combinators::BoxBody;
 use log::*;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Recursive control requests refuse to walk unbounded trees (doc §15.8).
 const MAX_RECURSIVE_CONTROL_NODES: usize = 512;
+
+fn progress_event_counts(progress: &Value) -> Option<TaskDataCounter> {
+    const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+    let completed = progress.get("completed")?.as_u64()?;
+    let total = progress.get("total")?.as_u64()?;
+    if total == 0 || completed > total || total > MAX_SAFE_INTEGER {
+        return None;
+    }
+    Some(TaskDataCounter::new(completed, Some(total)))
+}
 
 // The built-in schema ids (`RAW_TASK_SCHEMA_ID`, `HUMAN_APPROVAL_SCHEMA_ID`,
 // ...) and their definitions live in buckyos-api next to the `TaskDataType`
@@ -251,12 +261,11 @@ impl TaskManagerService {
     /// `task_not_found` so callers cannot enumerate invisible tasks.
     async fn load_visible(
         &self,
-        request_ctx: &RequestContext,
+        principal: &Principal,
         task_id: &str,
     ) -> Result<(Task, TaskPermission)> {
         let task = self.load_task(task_id).await?;
-        let principal = request_ctx.principal();
-        let permission = compute_permission(&self.store, &principal, &task).await?;
+        let permission = compute_permission(&self.store, principal, &task).await?;
         if !permission.visible() {
             return Err(task_mgr_error(TASK_ERR_NOT_FOUND, task_id));
         }
@@ -269,7 +278,7 @@ impl TaskManagerService {
         task_id: &str,
         action: TaskAction,
     ) -> Result<(Task, TaskPermission)> {
-        let (task, permission) = self.load_visible(request_ctx, task_id).await?;
+        let (task, permission) = self.load_visible(&request_ctx.principal(), task_id).await?;
         if !permission.allows(action) {
             return Err(task_mgr_error(
                 TASK_ERR_PERMISSION_DENIED,
@@ -1067,7 +1076,9 @@ impl TaskManagerHandler for TaskManagerService {
             .await?;
 
         if let Some(parent_id) = req.parent_id.as_deref() {
-            let (_parent, permission) = self.load_visible(&request_ctx, parent_id).await?;
+            let (_parent, permission) = self
+                .load_visible(&request_ctx.principal(), parent_id)
+                .await?;
             if !permission.allows(TaskAction::CreateChild) {
                 return Err(task_mgr_error(
                     TASK_ERR_PERMISSION_DENIED,
@@ -1217,7 +1228,9 @@ impl TaskManagerHandler for TaskManagerService {
                 }
             }
         }
-        let (task, permission) = self.load_visible(&request_ctx, &req.task_id).await?;
+        let (task, permission) = self
+            .load_visible(&request_ctx.principal(), &req.task_id)
+            .await?;
         Ok(trim_task(task, &permission))
     }
 
@@ -1283,7 +1296,7 @@ impl TaskManagerHandler for TaskManagerService {
         let request_ctx = self.authenticate(&ctx).await?;
         let principal = request_ctx.principal();
         // The parent must at least be visible.
-        self.load_visible(&request_ctx, &req.task_id).await?;
+        self.load_visible(&principal, &req.task_id).await?;
         let limit = req.limit.unwrap_or(100).clamp(1, 500);
         let (tasks, next_cursor) = self
             .store
@@ -1583,16 +1596,19 @@ impl TaskManagerHandler for TaskManagerService {
         let task = self.load_task(&req.envelope.task_id).await?;
         Self::verify_app_runner_write(&request_ctx, &task, &req.envelope)?;
         let actor = request_ctx.actor_ref();
-        let progress = req.progress.clone();
-        let message = req.message.clone();
-        let message_for_event = message.clone();
+        let progress = req.progress;
+        let message = req.message;
+        let mut payload = json!({"message": message});
+        if let Some(counts) = progress.as_ref().and_then(progress_event_counts) {
+            payload["progress"] = json!(counts);
+        }
         let outcome = self
             .store
             .mutate_task(
                 &req.envelope.task_id,
                 Some(&actor),
                 TaskEventType::ProgressReported,
-                json!({"message": message_for_event}),
+                payload,
                 Some(req.envelope.expected_revision),
                 move |current| {
                     if let Some(progress) = progress {
@@ -2065,8 +2081,9 @@ impl TaskManagerHandler for TaskManagerService {
             .as_deref()
             .or(req.root_id.as_deref())
             .ok_or_else(|| RPCErrors::ParseRequestError("task_id or root_id is required".into()))?;
-        self.load_visible(&request_ctx, anchor).await?;
-        let events = self
+        let principal = request_ctx.principal();
+        let (_, permission) = self.load_visible(&principal, anchor).await?;
+        let page = self
             .store
             .list_events(
                 req.task_id.as_deref(),
@@ -2075,7 +2092,22 @@ impl TaskManagerHandler for TaskManagerService {
                 req.limit.unwrap_or(100),
             )
             .await?;
-        let next_cursor = events.last().map(|e| e.event_id.clone());
+        let next_cursor = page.last().map(|e| e.event_id.clone());
+        let mut permissions = HashMap::from([(anchor.to_owned(), permission)]);
+        let mut events = Vec::with_capacity(page.len());
+        for event in page {
+            let permission = match permissions.get(&event.task_id) {
+                Some(permission) => permission,
+                None => {
+                    let task = self.load_task(&event.task_id).await?;
+                    let permission = compute_permission(&self.store, &principal, &task).await?;
+                    permissions.entry(task.task_id).or_insert(permission)
+                }
+            };
+            if let Some(event) = trim_event(event, permission) {
+                events.push(event);
+            }
+        }
         Ok(ListTaskEventsResult {
             events,
             next_cursor,
@@ -2090,7 +2122,8 @@ impl TaskManagerHandler for TaskManagerService {
                 "note content is required".into(),
             ));
         }
-        self.load_visible(&request_ctx, &req.task_id).await?;
+        self.load_visible(&request_ctx.principal(), &req.task_id)
+            .await?;
         let now = now_ms();
         let note = TaskNote {
             id: 0,
@@ -2118,7 +2151,8 @@ impl TaskManagerHandler for TaskManagerService {
         ctx: RPCContext,
     ) -> Result<Vec<TaskNote>> {
         let request_ctx = self.authenticate(&ctx).await?;
-        self.load_visible(&request_ctx, &req.task_id).await?;
+        self.load_visible(&request_ctx.principal(), &req.task_id)
+            .await?;
         self.store.list_task_notes(&req.task_id).await
     }
 }
@@ -2266,7 +2300,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::task_store::TaskStore;
     use jsonwebtoken::{DecodingKey, EncodingKey};
-    use std::collections::HashMap;
     use tempfile::tempdir;
 
     // Fixed ed25519 test keypair (same material as the node_daemon tests).
@@ -2452,6 +2485,35 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
             app_instance_id: None,
             runner_epoch: task.runner_epoch,
             expected_revision: task.revision,
+        }
+    }
+
+    async fn report_progress(
+        service: &TaskManagerService,
+        task: &Task,
+        ctx: &RPCContext,
+        progress: Option<Value>,
+        message: Option<&str>,
+    ) -> Task {
+        service
+            .handle_report_progress(
+                ReportProgressReq {
+                    envelope: envelope(task),
+                    progress,
+                    message: message.map(str::to_owned),
+                },
+                ctx.clone(),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn task_events(task: &Task) -> ListTaskEventsReq {
+        ListTaskEventsReq {
+            task_id: Some(task.task_id.clone()),
+            root_id: None,
+            after_event_id: None,
+            limit: None,
         }
     }
 
@@ -2753,18 +2815,11 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
             .unwrap();
         assert_eq!(task.phase, TaskPhase::Running);
 
-        let task = service
-            .handle_report_progress(
-                ReportProgressReq {
-                    envelope: envelope(&task),
-                    progress: Some(json!({"percent": 50})),
-                    message: Some("halfway".into()),
-                },
-                ctx.clone(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(task.progress, Some(json!({"percent": 50})));
+        let first = json!({"completed": 1, "total": 2, "private": "x".repeat(8192)});
+        let task = report_progress(&service, &task, &ctx, Some(first.clone()), Some("ok")).await;
+        assert_eq!(task.progress, Some(first));
+        let final_counts = json!({"completed": 2, "total": 2});
+        let task = report_progress(&service, &task, &ctx, Some(final_counts.clone()), None).await;
 
         let task = service
             .handle_commit_result(
@@ -2782,6 +2837,7 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
         assert_eq!(task.phase, TaskPhase::Terminal);
         assert_eq!(task.outcome, Some(TaskOutcome::Succeeded));
         assert_eq!(task.result, Some(json!({"ok": true})));
+        assert_eq!(task.progress.as_ref(), Some(&final_counts));
         assert_eq!(task.completed_by.as_ref().unwrap().user_id, "alice");
 
         // Result is one-shot; terminal is absorbing.
@@ -2802,24 +2858,66 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
 
         // Events were journaled, one per revision.
         let events = service
-            .handle_list_task_events(
-                ListTaskEventsReq {
-                    task_id: Some(task.task_id.clone()),
-                    root_id: None,
-                    after_event_id: None,
-                    limit: None,
-                },
-                ctx,
-            )
+            .handle_list_task_events(task_events(&task), ctx)
             .await
             .unwrap()
             .events;
-        assert_eq!(events.len(), 4); // created, started, progress, committed
+        assert_eq!(events.len(), 5);
         assert_eq!(events[0].event_type, TaskEventType::TaskCreated);
+        assert_eq!(events[2].event_type, TaskEventType::ProgressReported);
+        assert_eq!(events[2].task_revision, 3);
+        assert_eq!(
+            events[2].payload,
+            json!({"message": "ok", "progress": {"completed": 1, "total": 2}})
+        );
+        assert_eq!(events[3].event_type, TaskEventType::ProgressReported);
+        assert_eq!(events[3].task_revision, 4);
+        assert_eq!(
+            events[3].payload,
+            json!({"message": null, "progress": final_counts})
+        );
         assert_eq!(
             events.last().unwrap().event_type,
             TaskEventType::ResultCommitted
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn progress_events_only_snapshot_valid_counts_from_this_report() {
+        let (service, _tmp) = setup_service().await;
+        let ctx = user_ctx("alice", "app-a");
+        let task = service
+            .handle_create_task(raw_create_req("counts", "counts"), ctx.clone())
+            .await
+            .unwrap();
+        let max = json!({"completed": 0, "total": 9_007_199_254_740_991_u64});
+        let task = report_progress(&service, &task, &ctx, Some(max.clone()), None).await;
+        let mut task = report_progress(&service, &task, &ctx, None, Some("1/2")).await;
+        assert_eq!(task.progress.as_ref(), Some(&max));
+        for progress in [
+            json!({"percent": 50}),
+            json!({"completed": 1}),
+            json!({"completed": "1", "total": 2}),
+            json!({"completed": -1, "total": 2}),
+            json!({"completed": 0.5, "total": 2}),
+            json!({"completed": 0, "total": 0}),
+            json!({"completed": 3, "total": 2}),
+            json!({"completed": 1, "total": 9_007_199_254_740_992_u64}),
+        ] {
+            task =
+                report_progress(&service, &task, &ctx, Some(progress.clone()), Some("1/2")).await;
+            assert_eq!(task.progress, Some(progress));
+        }
+        let events = service
+            .handle_list_task_events(task_events(&task), ctx)
+            .await
+            .unwrap()
+            .events;
+        assert_eq!(events.len() as u64, task.revision);
+        assert_eq!(events[1].payload["progress"], max);
+        for event in &events[2..] {
+            assert_eq!(event.payload, json!({"message": "1/2"}));
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -3217,6 +3315,9 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
             .handle_create_task(raw_create_req("private", "kacl"), alice.clone())
             .await
             .unwrap();
+        let counts = json!({"completed": 1, "total": 2});
+        let task = report_progress(&service, &task, &alice, Some(counts.clone()), None).await;
+        let history = task_events(&task);
 
         // A stranger sees task_not_found (not permission_denied).
         let err = service
@@ -3263,6 +3364,11 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
         // Payload scope hides the audit envelope; no ReadResult grant.
         assert_eq!(seen.idempotency_key, "");
         assert_eq!(seen.data_scope, Some(TaskDataScope::Payload));
+        let page = service
+            .handle_list_task_events(history.clone(), user_ctx("bob", "app-b"))
+            .await
+            .unwrap();
+        assert_eq!(page.events[1].payload["progress"], counts);
 
         // Revoke closes the door again.
         let grants = service
@@ -3287,6 +3393,11 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
             .await
             .unwrap();
         let err = service
+            .handle_list_task_events(history, user_ctx("bob", "app-b"))
+            .await
+            .unwrap_err();
+        assert_eq!(task_mgr_error_code(&err), Some(TASK_ERR_NOT_FOUND));
+        let err = service
             .handle_get_task(
                 GetTaskReq {
                     task_id: task.task_id,
@@ -3309,7 +3420,7 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
 
         // Bob is granted CreateChild on the root subtree so he can attach a
         // boundary-protected child.
-        let _ = service
+        let root = service
             .handle_grant_task_access(
                 GrantTaskAccessReq {
                     task_id: root.task_id.clone(),
@@ -3328,33 +3439,81 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
             .await
             .unwrap();
 
+        let bob = user_ctx("bob", "app-b");
+        let counts = json!({"completed": 1, "total": 2});
+        let root = report_progress(&service, &root, &alice, Some(counts.clone()), Some("ok")).await;
+        let root_events = service
+            .handle_list_task_events(task_events(&root), bob.clone())
+            .await
+            .unwrap();
+        let last_root = root_events.events.last().unwrap();
+        assert_eq!(last_root.payload, json!({"message": "ok"}));
+
         let mut sealed = raw_create_req("sealed", "kb-child");
         sealed.parent_id = Some(root.task_id.clone());
         sealed.permission_boundary = true;
         let sealed = service
-            .handle_create_task(sealed, user_ctx("bob", "app-b"))
+            .handle_create_task(sealed, bob.clone())
             .await
             .unwrap();
+        let sealed = report_progress(&service, &sealed, &bob, Some(counts.clone()), None).await;
+        let tree = ListTaskEventsReq {
+            root_id: Some(root.task_id.clone()),
+            task_id: None,
+            after_event_id: None,
+            limit: None,
+        };
+        let page = service
+            .handle_list_task_events(tree.clone(), bob)
+            .await
+            .unwrap();
+        let progress: Vec<_> = page
+            .events
+            .iter()
+            .filter(|e| e.event_type == TaskEventType::ProgressReported)
+            .collect();
+        assert_eq!(progress.len(), 2);
+        assert_eq!(progress[0].payload, json!({"message": "ok"}));
+        assert_eq!(progress[1].payload["progress"], counts);
 
-        // Root creator alice can still see tree metadata as a participant,
-        // but the boundary cuts her preset control/read-payload inheritance.
-        let seen = service
+        let _ = report_progress(&service, &root, &alice, Some(counts.clone()), None).await;
+        let hidden = service
+            .handle_list_task_events(
+                ListTaskEventsReq {
+                    after_event_id: Some(last_root.event_id.clone()),
+                    limit: Some(2),
+                    ..tree.clone()
+                },
+                alice.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(hidden.events.is_empty());
+        assert!(hidden.next_cursor.is_some());
+        let next = service
+            .handle_list_task_events(
+                ListTaskEventsReq {
+                    after_event_id: hidden.next_cursor,
+                    ..tree
+                },
+                alice.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.events.len(), 1);
+        assert_eq!(next.events[0].task_id, root.task_id);
+        assert_eq!(next.events[0].payload["progress"], counts);
+
+        let err = service
             .handle_get_task(
                 GetTaskReq {
                     task_id: sealed.task_id.clone(),
                 },
                 alice.clone(),
             )
-            .await;
-        match seen {
-            Ok(task) => {
-                assert_eq!(task.data_scope, Some(TaskDataScope::MetaOnly));
-                assert_eq!(task.input, Value::Null);
-            }
-            Err(err) => {
-                assert_eq!(task_mgr_error_code(&err), Some(TASK_ERR_NOT_FOUND));
-            }
-        }
+            .await
+            .unwrap_err();
+        assert_eq!(task_mgr_error_code(&err), Some(TASK_ERR_NOT_FOUND));
         // And she cannot control it.
         let err = service
             .handle_request_control(
@@ -3708,9 +3867,11 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
 
         let agent = user_ctx("devtest", "buckyos-jarvis");
         let task = service
-            .handle_create_task(raw_create_req("aicc:job-1", "k-aicc-1"), agent)
+            .handle_create_task(raw_create_req("aicc:job-1", "k-aicc-1"), agent.clone())
             .await
             .unwrap();
+        let counts = json!({"completed": 1, "total": 2});
+        let task = report_progress(&service, &task, &agent, Some(counts.clone()), None).await;
 
         // The owner, through the control surface.
         let page = service
@@ -3738,6 +3899,11 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
             .unwrap();
         assert_eq!(detail.data_scope, Some(TaskDataScope::Full));
         assert_eq!(detail.input, json!({"payload": "aicc:job-1"}));
+        let history = service
+            .handle_list_task_events(task_events(&task), user_ctx("devtest", "control-panel"))
+            .await
+            .unwrap();
+        assert_eq!(history.events[1].payload["progress"], counts);
 
         // Another user gets nothing, from the same control surface.
         let page = service

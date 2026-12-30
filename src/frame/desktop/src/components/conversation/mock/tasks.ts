@@ -1,4 +1,5 @@
 import type { TaskWatchDetail, TaskWatchEvent, TaskWatchNode, TaskWatchSource } from '../../../api/task_mgr'
+import { progressEventCounts } from '../../../api/task_progress'
 import { MOCK_AGENT_TASKS as MOCK_TASKS, MOCK_SELF_DID } from './ids'
 import { MOCK_WORK_UI_SESSION } from './worksessions'
 
@@ -10,7 +11,7 @@ interface MockTask extends TaskWatchDetail {
 type TaskSeed = Partial<MockTask> & Pick<MockTask, 'taskId' | 'name' | 'phase'>
 
 function seedTasks(now: number): MockTask[] {
-  const task = (seed: TaskSeed, ageMs: number): MockTask => ({ rootId: seed.parentId ? '' : seed.taskId, revision: 1, createdAt: now - ageMs, updatedAt: now - ageMs, schemaId: 'opendan.agent_turn/v1', input: { agent_did: 'did:buckyos:agent:codeassistant', session_id: seed.parentId ? 'work-tests' : 'ui-session-1', turn: seed.taskId === MOCK_TASKS.running ? 16 : seed.taskId === MOCK_TASKS.done ? 12 : 1 }, grantedTo: [MOCK_SELF_DID], ...seed })
+  const task = (seed: TaskSeed, ageMs: number): MockTask => ({ rootId: seed.parentId ? '' : seed.taskId, revision: seed.phase === 'Terminal' ? 2 : 1, createdAt: now - ageMs, updatedAt: now - ageMs, schemaId: 'opendan.agent_turn/v1', input: { agent_did: 'did:buckyos:agent:codeassistant', session_id: seed.parentId ? 'work-tests' : 'ui-session-1', turn: seed.taskId === MOCK_TASKS.running ? 16 : seed.taskId === MOCK_TASKS.done ? 12 : 1 }, grantedTo: [MOCK_SELF_DID], ...seed })
   const minutes = (value: number) => value * 60_000
   const workInput = (sessionId: string, turn: number) => ({ agent_did: 'did:buckyos:agent:codeassistant', session_id: sessionId, session_kind: sessionId === MOCK_WORK_UI_SESSION ? 'ui' : 'work', turn, inputs: [] })
   /** A finished UI Turn and, under it, one Turn task per work session it created (`[session, title, finished]`). */
@@ -100,7 +101,10 @@ export class MockTaskSource implements TaskWatchSource {
   async listEvents(rootId: string, limit: number): Promise<TaskWatchEvent[]> {
     this.reads.listEvents++
     this.readable(rootId)
-    return this.events.filter(event => this.tasks.get(event.taskId)?.rootId === rootId).sort((a, b) => a.at - b.at).slice(-limit)
+    return this.events.filter(event => {
+      const task = this.tasks.get(event.taskId)
+      return task?.rootId === rootId && task.grantedTo.includes(this.viewerDid)
+    }).sort((a, b) => a.at - b.at).slice(-limit)
   }
 
   subscribe(scope: 'task' | 'tree', id: string, onHint: () => void) {
@@ -130,7 +134,9 @@ export class MockTaskSource implements TaskWatchSource {
     const now = Date.now()
     Object.assign(task, patch, { revision: task.revision + 1, updatedAt: now })
     if (task.phase === 'Terminal') task.completedAt ??= now
-    this.events.push({ eventId: `${taskId}:${task.revision}`, taskId, type: task.phase === 'Terminal' ? (task.outcome === 'Failed' ? 'TaskFailed' : task.outcome === 'Canceled' ? 'TaskCanceled' : 'ResultCommitted') : patch.pendingControl ? 'ControlRequested' : patch.phase ? 'PhaseChanged' : 'ProgressReported', revision: task.revision, at: now })
+    const type = task.phase === 'Terminal' ? (task.outcome === 'Failed' ? 'TaskFailed' : task.outcome === 'Canceled' ? 'TaskCanceled' : 'ResultCommitted') : patch.pendingControl ? 'ControlRequested' : patch.phase ? 'PhaseChanged' : 'ProgressReported'
+    const progress = type === 'ProgressReported' ? progressEventCounts(patch.progress) : undefined
+    this.events.push({ eventId: `${taskId}:${task.revision}`, taskId, type, revision: task.revision, at: now, progress })
     if (!silent) this.emit(task)
   }
 

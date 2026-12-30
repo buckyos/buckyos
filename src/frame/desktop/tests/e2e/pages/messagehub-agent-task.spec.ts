@@ -156,6 +156,31 @@ test('expanding a bubble shows the Turn task tree level by level and releases it
   expect(await page.evaluate(() => window.__messageHubMockTasks.subscriptions())).toEqual([`task:${RUNNING}`, `tree:${RUNNING}`])
 })
 
+test('finished task details show only the counts reported at each progress revision', async ({ page }) => {
+  await openTaskSession(page)
+  await page.evaluate(async () => {
+    const { toWatchEvent } = await import('/src/api/task_mgr.ts')
+    window.__messageHubMockTasks.listEvents = async rootId => [
+      { message: 'old 8/9' },
+      { progress: { completed: 1, total: 2, extra: 'private' } },
+      { progress: { completed: 2, total: 2 } },
+      { progress: { completed: 3, total: 2 } },
+      { progress: { completed: 1, total: Number.MAX_SAFE_INTEGER + 1 } },
+      { progress: { completed: 1, total: 2 } },
+    ].map((payload, index) => toWatchEvent({
+      event_id: String(index), task_id: rootId, root_id: rootId, task_revision: index + 2, created_at: Date.now(),
+      event_type: (index === 5 ? 'ResultCommitted' : 'ProgressReported') as import('buckyos').TaskEventType, payload,
+    }))
+  })
+  const report = bubble(page, 'msg-ct-2')
+  await report.hover()
+  await report.getByTestId('message-details').click()
+  await page.getByTestId('detail-tab-message').click()
+  await expect(page.getByTestId('detail-task-events').locator('li span')).toHaveText([
+    'ProgressReported', 'ProgressReported · 1/2', 'ProgressReported · 2/2', 'ProgressReported', 'ProgressReported', 'ResultCommitted',
+  ])
+})
+
 test('click and keyboard reveal the toolbar, whose Details action opens the live task', async ({ page }) => {
   await openTaskSession(page)
   const details = page.getByTestId('message-details-pane')

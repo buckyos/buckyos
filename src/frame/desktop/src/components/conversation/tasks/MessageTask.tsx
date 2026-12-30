@@ -214,7 +214,14 @@ function TaskEventList({ rootId }: { rootId: string }) {
       <h4 className={`${sectionTitleClass} mb-1.5`}>{t('messagehub.task.events')}</h4>
       {events.status === 'error' ? <p className="text-[13px] text-[color:var(--cp-muted)]" role="note">{t('messagehub.task.eventsUnavailable')}</p>
         : events.items.length === 0 ? <p className="text-[13px] text-[color:var(--cp-muted)]">{t('messagehub.task.noEvents')}</p>
-        : <ol className="space-y-1 text-xs">{events.items.map(event => <li key={event.eventId} className="flex gap-2"><time className="shrink-0 tabular-nums text-[color:var(--cp-muted)]">{new Date(event.at).toLocaleTimeString()}</time><span className="min-w-0 break-words">{event.type}{event.taskId !== rootId ? ` · ${event.taskId}` : ''}</span></li>)}</ol>}
+        : <ol className="space-y-1 text-xs">{events.items.map(event => (
+          <li key={event.eventId} className="flex gap-2">
+            <time className="shrink-0 tabular-nums text-[color:var(--cp-muted)]">{new Date(event.at).toLocaleTimeString()}</time>
+            <span className="min-w-0 break-words">
+              {event.type}{event.progress ? ` · ${event.progress.completed}/${event.progress.total}` : ''}{event.taskId !== rootId ? ` · ${event.taskId}` : ''}
+            </span>
+          </li>
+        ))}</ol>}
     </div>
   )
 }

@@ -18,6 +18,7 @@ import {
 import type {
   Task as TaskMgrTask,
   TaskControlAction,
+  TaskEvent,
   TaskManagerClient,
   TaskSummary,
   TaskWaitReason,
@@ -30,7 +31,7 @@ import type { InstallTask } from '../app/app-service/types'
 import { mockAiccTask, TaskCenterMockStore } from './task_mgr_mock.ts'
 import { subscribeZoneEvents } from './zone_link.ts'
 import { createDownloadTask, type CreateDownloadInput } from './downloads.ts'
-import { toProgressPercent } from './task_progress.ts'
+import { progressEventCounts, toProgressPercent } from './task_progress.ts'
 import {
   cancelMockDownload,
   listMockDownloads,
@@ -1392,6 +1393,7 @@ export interface TaskWatchEvent {
   type: string
   revision: number
   at: number
+  progress?: { completed: number; total: number }
 }
 
 export type TaskReadFailure = 'denied' | 'missing' | 'error'
@@ -1429,6 +1431,17 @@ function toWatchNode(task: TaskSummary | TaskMgrTask): TaskWatchNode {
   }
 }
 
+export function toWatchEvent(event: TaskEvent): TaskWatchEvent {
+  return {
+    eventId: event.event_id,
+    taskId: event.task_id,
+    type: event.event_type,
+    revision: event.task_revision,
+    at: toMillis(event.created_at),
+    progress: event.event_type === 'ProgressReported' ? progressEventCounts(asRecord(event.payload).progress) : undefined,
+  }
+}
+
 export function createTaskWatchSource(): TaskWatchSource {
   let client: TaskManagerClient | null = null
   const getClient = () => client ??= buckyos.getTaskManagerClient()
@@ -1461,7 +1474,7 @@ export function createTaskWatchSource(): TaskWatchSource {
     },
     async listEvents(rootId, limit) {
       const result = await getClient().listTaskEvents({ root_id: rootId, limit })
-      return (result.events ?? []).map(event => ({ eventId: event.event_id, taskId: event.task_id, type: event.event_type, revision: event.task_revision, at: toMillis(event.created_at) }))
+      return (result.events ?? []).map(toWatchEvent)
     },
     subscribe(scope, id, onHint) {
       const path = scope === 'tree' ? taskMgrTreeEventPath(id) : taskMgrTaskEventPath(id)

@@ -225,9 +225,25 @@ async fn start() -> Result<(), RPCErrors> {
 
 Rust 还有 `get_control_panel_client()`、`get_scheduler_client()`、`get_msg_queue_client()`、`get_opendan_client()`、`get_named_store()` 等，以及给系统服务做权限判断的 `enforce()`。`get_zone_service_krpc_client()` 返回的客户端带着当时的会话令牌快照，令牌会过期，每次调用前重新获取，不要长期保存。
 
+### 回看任务进度
+
+任务执行方调用 `report_progress` 时，可在 `progress` 顶层传入 `{"completed":1,"total":2}`。
+两个值均须为非负安全整数，`total` 大于零且 `completed` 不超过 `total`。
+满足条件时，TaskManager 只把这两个计数写入 `ProgressReported` 的 `payload.progress`，
+随事件保留。其他格式或超出范围的进度仍可更新任务详情，但事件里没有这份计数。
+
+客户端可调用 `getTaskManagerClient().listTaskEvents({ task_id })`，按 `task_revision`
+回看各次上报。WebSDK 的 `taskEventProgressCounts(event)` 读取该事件的计数。
+旧记录、只上报消息或只有元数据权限时返回 `null`。可以展示事件消息，不能用
+`getTask()` 的最新值代替旧修订的进度。
+
+按 `root_id` 查询整棵任务树时，每条事件按所属任务的当前权限返回。不可见任务的事件
+会被跳过，因此空页也可能有 `next_cursor`。将它作为下一页的 `after_event_id`，直到不再返回游标。
+
 ## 对应实现
 
 - `src/kernel/buckyos-api/src/runtime.rs`：Rust `BuckyOSRuntime`，运行形态、登录、续期、调用路径、设置
+- `src/kernel/task_manager/src/server.rs`、`src/kernel/task_manager/src/acl.rs`、`../buckyos-websdk/src/task_mgr_client.ts`：任务进度事件、权限裁剪与查询
 - `src/kernel/buckyos-api/src/lib.rs`：`init_buckyos_api_runtime`、`set_buckyos_api_runtime`、`get_buckyos_api_runtime`、服务令牌变量名
 - `src/kernel/buckyos-api/src/app_schema.rs`：AppId、AppInstanceId
 - `src/kernel/node_daemon/src/app_loader.rs`：给应用注入的环境变量和登录断言

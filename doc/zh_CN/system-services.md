@@ -140,6 +140,8 @@ repo-service 是 Zone 在 Content Network（内容的发布、收录与传播网
 - 界面：桌面的“任务中心”（`/taskcenter`）。
 - 命令行：`buckyos task list`、`task get`、`task wait`、`task cancel`、`task retry`。
 
+`get_task` 读取最新进度。短任务已结束或客户端断线重连后，用 `list_task_events` 回看每次上报。可以查看进度的调用者能在 `ProgressReported` 事件的 `payload.progress` 中读到该次上报的有效计数，以 `task_revision` 区分各次修订。旧记录或没有有效计数的事件不补填最新值。详见[回看任务进度](../../sdk/zh_CN/runtime.md#回看任务进度)。
+
 ### workflow：工作流编排
 
 workflow 是编排器：给它一个工作流定义（DSL 写成的模板）和输入，它创建一次 Run，按依赖逐步推进。具体能力通过适配器调用其他服务（如 `service::aicc.*`）；每个 Run 和它的步骤同步成 task-manager 里的一棵任务树，状态和错误以任务为准。

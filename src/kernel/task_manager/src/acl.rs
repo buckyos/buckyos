@@ -103,6 +103,13 @@ impl TaskPermission {
         self.allows(TaskAction::ReadMeta)
     }
 
+    fn can_read_progress(&self) -> bool {
+        matches!(
+            self.data_scope,
+            Some(TaskDataScope::Payload | TaskDataScope::Full)
+        )
+    }
+
     fn add(&mut self, actions: &[TaskAction], scope: TaskDataScope) {
         for action in actions {
             self.actions.insert(*action);
@@ -332,11 +339,23 @@ pub fn trim_task(mut task: Task, permission: &TaskPermission) -> Task {
         task.idempotency_key = String::new();
         task.origin_ref = None;
     }
-    if scope == TaskDataScope::MetaOnly {
+    if !permission.can_read_progress() {
         task.progress = None;
     }
     task.data_scope = Some(scope);
     task
+}
+
+pub fn trim_event(mut event: TaskEvent, permission: &TaskPermission) -> Option<TaskEvent> {
+    if !permission.visible() {
+        return None;
+    }
+    if event.event_type == TaskEventType::ProgressReported && !permission.can_read_progress() {
+        if let Some(payload) = event.payload.as_object_mut() {
+            payload.remove("progress");
+        }
+    }
+    Some(event)
 }
 
 /// Metadata projection used by list/tree endpoints.
