@@ -60,6 +60,8 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.
 
 出现 `not_run` 时先看外层 `result.json` 的 `validation_issues`（旧报告看 `validation/result.json` 的 `cases[].reason`）和终端具体原因。`VM N binary differs from the current build` 表示还未开始负载；错误会记录 expected/actual 摘要，应重新构建并 prepare，不绕过版本检查。`validation_executed=true` 仅表示调用了子验证入口，不表示造数或长跑已经开始。
 
+出现 `failed` 时同时检查实际阶段。`vm-soak` 先完成造数、Follower 追赶和全量校验，再进入持续时长计时；运行约一小时不代表已跑完一小时负载。append 的 30 秒确认预算到期会保留 `deadline_expired` 事件，包含 phase、sequence、attempt、最近错误及 `outcome=unconfirmed`，摘要同步到结果；未知结果不能算未提交或成功。诊断快照期间的超时，分别比较 capture 持锁、materialize、publish 和 `Reusing current snapshot` 的等待时间；仅看 mutation 计时不足以排除 Raft worker 的间接阻塞。
+
 可在本机已有的 tmux 会话中执行。每次只运行一个占用这三台 VM 的场景；不要与已有网络/磁盘故障脚本并发。Ctrl-C 或向 runner PID 发送 SIGTERM 会停止子进程并执行归属清理、恢复 APT 定时器；SIGKILL、控制机掉电或失联无法保证 finally 完成，此时保留现场和 owner，先诊断再恢复，不手工删除 owner 强行开始下一轮。
 
 `--pause-updates` 只暂时停止两项 APT timer，先保存原状态，最后按原状态恢复。发现包更新服务已经运行就拒绝启动，不强停包更新。未带此参数时不会改 timer；长时间运行可能受正常系统更新影响。只读准入即使同时传此参数，也不会暂停 timer。

@@ -1,0 +1,461 @@
+{
+  "source_result": "src/target/klog-validation/vm-3ae5d57256fd/result.json",
+  "source_commit": "753024a7af68bcb1fa131c72114c7cd83f8c6c9e",
+  "case_elapsed_seconds": 3197.879,
+  "run_plan": {
+    "case_timeout_seconds": 12600,
+    "outer_timeout_seconds": 12750,
+    "resource_entries": 500000,
+    "environment": {
+      "KLOG_VM_SOAK_SECONDS": "3600",
+      "KLOG_VM_SOAK_RATE": "10",
+      "KLOG_VM_SOAK_SEED": "500000"
+    }
+  },
+  "original_status": "failed",
+  "specific_error": "append retry deadline expired with an unconfirmed outcome",
+  "updated_runner_verdict": {
+    "status": "failed",
+    "reason": "append retry deadline expired with an unconfirmed outcome"
+  },
+  "binary_verification": [
+    {
+      "actual_sha256": "2bf4f58dc2cb97fded637b24390affee8fe6ddddc58eb1d98c9c087e8fac3d3b",
+      "expected_sha256": "2bf4f58dc2cb97fded637b24390affee8fe6ddddc58eb1d98c9c087e8fac3d3b",
+      "node": 1,
+      "phase": "binary-verification-node"
+    },
+    {
+      "actual_sha256": "2bf4f58dc2cb97fded637b24390affee8fe6ddddc58eb1d98c9c087e8fac3d3b",
+      "expected_sha256": "2bf4f58dc2cb97fded637b24390affee8fe6ddddc58eb1d98c9c087e8fac3d3b",
+      "node": 2,
+      "phase": "binary-verification-node"
+    },
+    {
+      "actual_sha256": "2bf4f58dc2cb97fded637b24390affee8fe6ddddc58eb1d98c9c087e8fac3d3b",
+      "expected_sha256": "2bf4f58dc2cb97fded637b24390affee8fe6ddddc58eb1d98c9c087e8fac3d3b",
+      "node": 3,
+      "phase": "binary-verification-node"
+    }
+  ],
+  "history_counts": [
+    {
+      "event": "acknowledged",
+      "phase": "baseline",
+      "count": 128
+    },
+    {
+      "event": "acknowledged",
+      "phase": "offline_write",
+      "count": 352502
+    },
+    {
+      "event": "intent",
+      "phase": "baseline",
+      "count": 128
+    },
+    {
+      "event": "intent",
+      "phase": "offline_write",
+      "count": 352506
+    },
+    {
+      "event": "meta-ack",
+      "phase": "baseline",
+      "count": 1000
+    },
+    {
+      "event": "meta-intent",
+      "phase": "baseline",
+      "count": 1000
+    },
+    {
+      "event": "unconfirmed",
+      "phase": "offline_write",
+      "count": 200
+    }
+  ],
+  "acknowledged_sequence_max": 352630,
+  "acknowledged_count": 352630,
+  "unconfirmed_sequences": [
+    352631,
+    352632,
+    352633,
+    352634
+  ],
+  "final_history_verified": false,
+  "soak_started": false,
+  "last_acknowledgements": [
+    {
+      "attempt": 0,
+      "end_us": 3137982917,
+      "event": "acknowledged",
+      "id": 353292,
+      "phase": "offline_write",
+      "sequence": 352623,
+      "start_us": 3137901242
+    },
+    {
+      "attempt": 0,
+      "end_us": 3137984487,
+      "event": "acknowledged",
+      "id": 353294,
+      "phase": "offline_write",
+      "sequence": 352625,
+      "start_us": 3137955974
+    },
+    {
+      "attempt": 0,
+      "end_us": 3137991483,
+      "event": "acknowledged",
+      "id": 353293,
+      "phase": "offline_write",
+      "sequence": 352624,
+      "start_us": 3137923323
+    },
+    {
+      "attempt": 0,
+      "end_us": 3138004370,
+      "event": "acknowledged",
+      "id": 353295,
+      "phase": "offline_write",
+      "sequence": 352626,
+      "start_us": 3137973636
+    },
+    {
+      "attempt": 0,
+      "end_us": 3140540244,
+      "event": "acknowledged",
+      "id": 353297,
+      "phase": "offline_write",
+      "sequence": 352628,
+      "start_us": 3138003910
+    },
+    {
+      "attempt": 0,
+      "end_us": 3140544930,
+      "event": "acknowledged",
+      "id": 353296,
+      "phase": "offline_write",
+      "sequence": 352627,
+      "start_us": 3138001975
+    },
+    {
+      "attempt": 0,
+      "end_us": 3140546421,
+      "event": "acknowledged",
+      "id": 353298,
+      "phase": "offline_write",
+      "sequence": 352629,
+      "start_us": 3138013430
+    },
+    {
+      "attempt": 0,
+      "end_us": 3140547606,
+      "event": "acknowledged",
+      "id": 353299,
+      "phase": "offline_write",
+      "sequence": 352630,
+      "start_us": 3138021375
+    }
+  ],
+  "last_unconfirmed_attempts": [
+    {
+      "attempt": 3,
+      "end_us": 3153353839,
+      "error": "klog rpc error: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, status=Some(408), code=Timeout, retryable=true, leader_hint=None, trace_id=01a2c359-f26a-75b3-8eef-52d720ca6889, message=KRpcServer middleware rejected request: request timed out",
+      "event": "unconfirmed",
+      "phase": "offline_write",
+      "sequence": 352631,
+      "start_us": 3150349957
+    },
+    {
+      "attempt": 3,
+      "end_us": 3165690492,
+      "error": "klog rpc error: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, status=None, code=Timeout, retryable=true, leader_hint=None, trace_id=01a2c359-e702-729c-ae59-847aa93a7aa7, message=Failed to send json-rpc request: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, id=88427, err=error sending request for url (http://127.0.0.1:37593/klog/rpc)",
+      "event": "unconfirmed",
+      "phase": "offline_write",
+      "sequence": 352634,
+      "start_us": 3150433080
+    },
+    {
+      "attempt": 3,
+      "end_us": 3165732952,
+      "error": "klog rpc error: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, status=None, code=Timeout, retryable=true, leader_hint=None, trace_id=01a2c359-e715-732c-880f-90f27d0bf91b, message=Failed to send json-rpc request: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, id=88018, err=error sending request for url (http://127.0.0.1:37593/klog/rpc)",
+      "event": "unconfirmed",
+      "phase": "offline_write",
+      "sequence": 352633,
+      "start_us": 3150451989
+    },
+    {
+      "attempt": 3,
+      "end_us": 3165749826,
+      "error": "klog rpc error: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, status=None, code=Timeout, retryable=true, leader_hint=None, trace_id=01a2c359-e71c-72ac-b44c-aa0c1a2b6436, message=Failed to send json-rpc request: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, id=87438, err=error sending request for url (http://127.0.0.1:37593/klog/rpc)",
+      "event": "unconfirmed",
+      "phase": "offline_write",
+      "sequence": 352632,
+      "start_us": 3150458816
+    },
+    {
+      "attempt": 4,
+      "end_us": 3168923919,
+      "error": "klog rpc error: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, status=Some(408), code=Timeout, retryable=true, leader_hint=None, trace_id=01a2c35a-2f3c-756f-b4b3-ac4358cff7e0, message=KRpcServer middleware rejected request: request timed out",
+      "event": "unconfirmed",
+      "phase": "offline_write",
+      "sequence": 352631,
+      "start_us": 3165920923
+    },
+    {
+      "attempt": 4,
+      "end_us": 3170108858,
+      "error": "klog rpc error: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, status=Some(408), code=Timeout, retryable=true, leader_hint=None, trace_id=01a2c35a-2f7c-7525-93dc-77ceb1caa765, message=KRpcServer middleware rejected request: request timed out",
+      "event": "unconfirmed",
+      "phase": "offline_write",
+      "sequence": 352634,
+      "start_us": 3165983911
+    },
+    {
+      "attempt": 4,
+      "end_us": 3170132801,
+      "error": "klog rpc error: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, status=Some(408), code=Timeout, retryable=true, leader_hint=None, trace_id=01a2c35a-2f8b-7655-bc3d-eab7c63bea20, message=KRpcServer middleware rejected request: request timed out",
+      "event": "unconfirmed",
+      "phase": "offline_write",
+      "sequence": 352633,
+      "start_us": 3166000698
+    },
+    {
+      "attempt": 4,
+      "end_us": 3170139268,
+      "error": "klog rpc error: endpoint=http://127.0.0.1:37593/klog/rpc, method=klog.log.append, status=Some(408), code=Timeout, retryable=true, leader_hint=None, trace_id=01a2c35a-2fb0-7508-95f7-c033304a8298, message=KRpcServer middleware rejected request: request timed out",
+      "event": "unconfirmed",
+      "phase": "offline_write",
+      "sequence": 352632,
+      "start_us": 3166037310
+    }
+  ],
+  "resources": [
+    {
+      "node": 1,
+      "phases": {
+        "baseline": {
+          "samples": 171,
+          "max_gap_ms": 100.75932600011583,
+          "first_elapsed_seconds": 0.008364747001905926,
+          "last_elapsed_seconds": 17.02775331000157,
+          "VmHWM_peak": 48513024,
+          "VmRSS_peak": 48513024,
+          "MemTotal_peak": 2057760768,
+          "MemAvailable_min": 1592274944,
+          "SwapTotal_peak": 0,
+          "SwapFree_min": 0,
+          "logical_bytes_peak": 3281002,
+          "allocated_bytes_peak": 3330048,
+          "raft_bytes_peak": 1499761,
+          "active_generation_bytes_peak": 1780917,
+          "inactive_generation_bytes_peak": 0,
+          "snapshot_work_bytes_peak": 0,
+          "snapshot_files_bytes_peak": 0,
+          "snapshot_staging_bytes_peak": 0,
+          "disk_free_bytes_min": 26152361984,
+          "temporary_logical_bytes_peak": 0
+        },
+        "offline_write": {
+          "samples": 31308,
+          "max_gap_ms": 14108.580717002042,
+          "first_elapsed_seconds": 17.12784079899575,
+          "last_elapsed_seconds": 3173.7611282069993,
+          "VmHWM_peak": 409366528,
+          "VmRSS_peak": 409366528,
+          "MemTotal_peak": 2057760768,
+          "MemAvailable_min": 1173921792,
+          "SwapTotal_peak": 0,
+          "SwapFree_min": 0,
+          "logical_bytes_peak": 1839474485,
+          "allocated_bytes_peak": 1808285696,
+          "raft_bytes_peak": 79082541,
+          "active_generation_bytes_peak": 457642374,
+          "inactive_generation_bytes_peak": 0,
+          "snapshot_work_bytes_peak": 899016824,
+          "snapshot_files_bytes_peak": 860427282,
+          "snapshot_staging_bytes_peak": 427164215,
+          "disk_free_bytes_min": 24178778112,
+          "temporary_logical_bytes_peak": 899016824
+        }
+      }
+    },
+    {
+      "node": 2,
+      "phases": {
+        "baseline": {
+          "samples": 171,
+          "max_gap_ms": 100.69451200251933,
+          "first_elapsed_seconds": 0.009231156000168994,
+          "last_elapsed_seconds": 17.027433029998065,
+          "VmHWM_peak": 47202304,
+          "VmRSS_peak": 47202304,
+          "MemTotal_peak": 2057719808,
+          "MemAvailable_min": 1658331136,
+          "SwapTotal_peak": 0,
+          "SwapFree_min": 0,
+          "logical_bytes_peak": 3279744,
+          "allocated_bytes_peak": 3330048,
+          "raft_bytes_peak": 1499109,
+          "active_generation_bytes_peak": 1780310,
+          "inactive_generation_bytes_peak": 0,
+          "snapshot_work_bytes_peak": 0,
+          "snapshot_files_bytes_peak": 0,
+          "snapshot_staging_bytes_peak": 0,
+          "disk_free_bytes_min": 28795731968,
+          "temporary_logical_bytes_peak": 0
+        },
+        "offline_write": {
+          "samples": 31327,
+          "max_gap_ms": 7442.476153002644,
+          "first_elapsed_seconds": 17.12751459300125,
+          "last_elapsed_seconds": 3177.1647508899987,
+          "VmHWM_peak": 47980544,
+          "VmRSS_peak": 47980544,
+          "MemTotal_peak": 2057719808,
+          "MemAvailable_min": 1634762752,
+          "SwapTotal_peak": 0,
+          "SwapFree_min": 0,
+          "logical_bytes_peak": 3507456,
+          "allocated_bytes_peak": 3555328,
+          "raft_bytes_peak": 1698795,
+          "active_generation_bytes_peak": 1808336,
+          "inactive_generation_bytes_peak": 0,
+          "snapshot_work_bytes_peak": 0,
+          "snapshot_files_bytes_peak": 0,
+          "snapshot_staging_bytes_peak": 0,
+          "disk_free_bytes_min": 28776194048,
+          "temporary_logical_bytes_peak": 0
+        }
+      }
+    },
+    {
+      "node": 3,
+      "phases": {
+        "baseline": {
+          "samples": 171,
+          "max_gap_ms": 101.03769700072007,
+          "first_elapsed_seconds": 0.00896624700180837,
+          "last_elapsed_seconds": 17.028254857999855,
+          "VmHWM_peak": 47255552,
+          "VmRSS_peak": 47255552,
+          "MemTotal_peak": 2057719808,
+          "MemAvailable_min": 1647251456,
+          "SwapTotal_peak": 0,
+          "SwapFree_min": 0,
+          "logical_bytes_peak": 3279527,
+          "allocated_bytes_peak": 3330048,
+          "raft_bytes_peak": 1498877,
+          "active_generation_bytes_peak": 1780325,
+          "inactive_generation_bytes_peak": 0,
+          "snapshot_work_bytes_peak": 0,
+          "snapshot_files_bytes_peak": 0,
+          "snapshot_staging_bytes_peak": 0,
+          "disk_free_bytes_min": 27131027456,
+          "temporary_logical_bytes_peak": 0
+        },
+        "offline_write": {
+          "samples": 31344,
+          "max_gap_ms": 14058.438534000743,
+          "first_elapsed_seconds": 17.12835861900021,
+          "last_elapsed_seconds": 3179.0401307680004,
+          "VmHWM_peak": 352636928,
+          "VmRSS_peak": 352636928,
+          "MemTotal_peak": 2057719808,
+          "MemAvailable_min": 1231159296,
+          "SwapTotal_peak": 0,
+          "SwapFree_min": 0,
+          "logical_bytes_peak": 1839787950,
+          "allocated_bytes_peak": 1841598464,
+          "raft_bytes_peak": 79050234,
+          "active_generation_bytes_peak": 458286633,
+          "inactive_generation_bytes_peak": 0,
+          "snapshot_work_bytes_peak": 899288277,
+          "snapshot_files_bytes_peak": 891619606,
+          "snapshot_staging_bytes_peak": 449666778,
+          "disk_free_bytes_min": 25162866688,
+          "temporary_logical_bytes_peak": 899332990
+        }
+      }
+    }
+  ],
+  "final_snapshot_events": {
+    "1": [
+      "19:49:17 [INFO] Reusing current snapshot: id=1798573710885583724_T1-N1_189696_71_360008, last_log_id=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 360008 }), applied=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 364311 }), recovery_floor=None",
+      "19:49:20 [INFO] Reusing current snapshot: id=1798573710885583724_T1-N1_189696_71_360008, last_log_id=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 360008 }), applied=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 364596 }), recovery_floor=None",
+      "19:49:24 [INFO] Reusing current snapshot: id=1798573710885583724_T1-N1_189696_71_360008, last_log_id=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 360008 }), applied=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 364859 }), recovery_floor=None",
+      "19:49:28 [INFO] Snapshot build checkpoint: path=/var/lib/klog-lab/runs/run-205dc325553440408b50e74f53455aec/data/state_store.rocks/.snapshot-work/stage-01a2c359-bfaf-766d-b024-7cd96660c649, mode=BackupEngine, elapsed_ms=2450, success=true",
+      "19:49:28 [INFO] Snapshot build capture: slot_wait_ms=0, mutation_wait_ms=0, dispatch_ms=0, mutation_hold_ms=2452, success=true",
+      "19:49:33 [INFO] Snapshot build backup: path=/var/lib/klog-lab/runs/run-205dc325553440408b50e74f53455aec/data/state_store.rocks/.snapshot-work/stage-01a2c359-bfaf-766d-b024-7cd96660c649, elapsed_ms=4529, success=true",
+      "19:50:07 [INFO] Snapshot build archive: path=/var/lib/klog-lab/runs/run-205dc325553440408b50e74f53455aec/data/state_store.rocks/.snapshot-work/stage-01a2c359-d1d9-736f-b45d-1aa776a182e7, elapsed_ms=34245, success=true",
+      "19:50:08 [INFO] Snapshot build sync: path=/var/lib/klog-lab/runs/run-205dc325553440408b50e74f53455aec/data/state_store.rocks/.snapshot-work/stage-01a2c359-d1d9-736f-b45d-1aa776a182e7, bytes=449677042, elapsed_ms=570, success=true",
+      "19:50:08 [INFO] Snapshot build materialize: last_log_id=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 365008 }), elapsed_ms=39374, total_ms=41827, success=true",
+      "19:50:08 [INFO] Snapshot build publish: id=1798573808107472838_T1-N1_189696_72_365008, elapsed_ms=700, success=true",
+      "19:50:08 [INFO] Snapshot build cleanup: id=1798573808107472838_T1-N1_189696_72_365008, elapsed_ms=4",
+      "19:50:08 [INFO] Built consistent state snapshot: id=1798573808107472838_T1-N1_189696_72_365008, last_log_id=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 365008 })",
+      "19:50:08 [INFO] Reusing current snapshot: id=1798573808107472838_T1-N1_189696_72_365008, last_log_id=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 365008 }), applied=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 365012 }), recovery_floor=None"
+    ],
+    "2": [],
+    "3": [
+      "19:48:30 [INFO] Snapshot build materialize: last_log_id=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 360002 }), elapsed_ms=6515, total_ms=7882, success=true",
+      "19:48:30 [INFO] Snapshot build publish: id=1798573710076710047_T1-N1_43942_71_360002, elapsed_ms=259, success=true",
+      "19:48:30 [INFO] Snapshot build cleanup: id=1798573710076710047_T1-N1_43942_71_360002, elapsed_ms=4",
+      "19:48:30 [INFO] Built consistent state snapshot: id=1798573710076710047_T1-N1_43942_71_360002, last_log_id=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 360002 })",
+      "19:49:27 [INFO] Snapshot build checkpoint: path=/var/lib/klog-lab/runs/run-205dc325553440408b50e74f53455aec/data/state_store.rocks/.snapshot-work/stage-01a2c359-bc83-76ff-bb5c-f518b70ae811, mode=BackupEngine, elapsed_ms=1684, success=true",
+      "19:49:27 [INFO] Snapshot build capture: slot_wait_ms=0, mutation_wait_ms=0, dispatch_ms=0, mutation_hold_ms=1685, success=true",
+      "19:49:31 [INFO] Snapshot build backup: path=/var/lib/klog-lab/runs/run-205dc325553440408b50e74f53455aec/data/state_store.rocks/.snapshot-work/stage-01a2c359-bc83-76ff-bb5c-f518b70ae811, elapsed_ms=3493, success=true",
+      "19:49:38 [INFO] Snapshot build archive: path=/var/lib/klog-lab/runs/run-205dc325553440408b50e74f53455aec/data/state_store.rocks/.snapshot-work/stage-01a2c359-ca90-7368-bbed-032fbeed8c02, elapsed_ms=7482, success=true",
+      "19:49:39 [INFO] Snapshot build sync: path=/var/lib/klog-lab/runs/run-205dc325553440408b50e74f53455aec/data/state_store.rocks/.snapshot-work/stage-01a2c359-ca90-7368-bbed-032fbeed8c02, bytes=449666212, elapsed_ms=331, success=true",
+      "19:49:39 [INFO] Snapshot build materialize: last_log_id=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 365002 }), elapsed_ms=11330, total_ms=13016, success=true",
+      "19:49:54 [INFO] Snapshot build publish: id=1798573779235189861_T1-N1_43942_72_365002, elapsed_ms=14798, success=true",
+      "19:49:54 [INFO] Snapshot build cleanup: id=1798573779235189861_T1-N1_43942_72_365002, elapsed_ms=5",
+      "19:49:54 [INFO] Built consistent state snapshot: id=1798573779235189861_T1-N1_43942_72_365002, last_log_id=Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 365002 })"
+    ]
+  },
+  "cleanup": [
+    {
+      "vmid": 104,
+      "status": "already_released"
+    },
+    {
+      "vmid": 105,
+      "status": "already_released"
+    },
+    {
+      "vmid": 106,
+      "status": "already_released"
+    }
+  ],
+  "update_timers_restored": [
+    {
+      "node": 1,
+      "restored": {
+        "apt-daily.timer": "active",
+        "apt-daily-upgrade.timer": "active"
+      }
+    },
+    {
+      "node": 2,
+      "restored": {
+        "apt-daily.timer": "active",
+        "apt-daily-upgrade.timer": "active"
+      }
+    },
+    {
+      "node": 3,
+      "restored": {
+        "apt-daily.timer": "active",
+        "apt-daily-upgrade.timer": "active"
+      }
+    }
+  ],
+  "limits": [
+    "No live VM or PVE inspection performed",
+    "Resource maxima are sampled, not instantaneous guarantees",
+    "Final history and full 500000 entries and timed soak not completed",
+    "Slow backing IO cause not established"
+  ]
+}

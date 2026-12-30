@@ -40,6 +40,21 @@ class ValidationTests(unittest.TestCase):
         self.assertIn("binary differs", detail)
         self.assertLessEqual(len(detail), 1000)
 
+    def test_vm_failure_exposes_error_without_trusting_embedded_status(self):
+        summary = "\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;"
+        reason = "append retry deadline expired: phase=offline_write, sequence=352631; outcome=unconfirmed"
+        report = {"events": ["x" * 4000], "status": "passed", "error": reason}
+        text = "test soak ... KLOG_VM_RESULT: " + json.dumps(report) + summary
+        self.assertEqual(validation.rust_verdict(self.result(101), text), ("failed", reason))
+        for report in [{"status": "passed"}, {"error": None}, {"error": {"wrong": "type"}}, []]:
+            text = "KLOG_VM_RESULT: " + json.dumps(report) + summary
+            self.assertEqual(validation.rust_verdict(self.result(101), text),
+                             ("failed", "test assertion or process failure"))
+        text = "KLOG_VM_RESULT: malformed" + summary
+        self.assertEqual(validation.rust_verdict(self.result(101), text)[0], "failed")
+        text = "KLOG_VM_RESULT: " + json.dumps({"error": reason * 100}) + summary
+        self.assertEqual(len(validation.rust_verdict(self.result(101), text)[1]), 1000)
+
     def test_python_empty_or_skipped_suite_is_not_success(self):
         self.assertEqual(validation.python_verdict(self.result(), "Ran 0 tests in 0.0s\nOK\n")[0], "not_run")
         self.assertEqual(validation.python_verdict(self.result(), "Ran 2 tests in 0.0s\nOK (skipped=1)\n")[0], "not_run")

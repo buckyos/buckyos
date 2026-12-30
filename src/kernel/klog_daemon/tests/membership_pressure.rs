@@ -155,21 +155,20 @@ async fn joint_membership_resumes_after_restart_and_leader_loss_under_pressure()
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let h = health(&nodes[leader]).await?;
-        if [4, 5].iter().all(|n| {
+        if nodes.iter().filter(|n| n.node_id != id).all(|n| {
             h.replication
                 .as_ref()
-                .and_then(|r| r.get(n))
+                .and_then(|r| r.get(&n.node_id))
                 .and_then(|n| *n)
                 >= h.last_applied.map(|id| id.index)
         }) {
             break;
         }
         if Instant::now() > deadline {
-            return Err("learners did not catch up".into());
+            return Err("replicas did not catch up before membership fault injection".into());
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
-    let old_five = health(&nodes[4]).await?.last_applied.unwrap().index;
     let pressure = support::Pressure::start(&nodes[survivor], &cluster);
     pressure.saturated().await?;
     support::probe(&nodes[survivor], &evidence, "pressure-before-joint").await?;
@@ -198,6 +197,11 @@ async fn joint_membership_resumes_after_restart_and_leader_loss_under_pressure()
             .await
     });
     let joint = wait_joint(&nodes[leader], false).await?;
+    let offline_log_upper_bound = joint
+        .membership_version
+        .unwrap()
+        .checked_sub(1)
+        .ok_or("joint membership has no preceding log position")?;
     evidence.write(
         "joint-old-majority-only",
         serde_json::to_value(&joint).map_err(error)?,
@@ -207,11 +211,16 @@ async fn joint_membership_resumes_after_restart_and_leader_loss_under_pressure()
         &joint.voter_groups,
         &[nodes[leader].node_id, nodes[survivor].node_id].into()
     ));
+    let replicated = wait_joint(&nodes[survivor], false).await?;
+    assert_eq!(replicated.membership_version, joint.membership_version);
+    evidence.write(
+        "joint-before-follower-restart",
+        serde_json::to_value(&replicated).map_err(error)?,
+    )?;
     support::probe(&nodes[survivor], &evidence, "old-majority-control").await?;
     let unavailable: KLogHealthReport = report(&nodes[leader], READY_PATH).await?;
     assert_eq!(unavailable.ready, Some(false));
     support::strong_read_refused(&nodes[leader]).await?;
-    wait_joint(&nodes[survivor], false).await?;
     restart_node(&mut nodes[survivor]).await?;
     let restored = wait_joint(&nodes[survivor], false).await?;
     assert_eq!(restored.membership_version, joint.membership_version);
@@ -266,7 +275,9 @@ async fn joint_membership_resumes_after_restart_and_leader_loss_under_pressure()
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let h = health(&nodes[next]).await?;
-        if h.purged.is_some_and(|id| id.index > old_five) {
+        if h.purged
+            .is_some_and(|id| id.index > offline_log_upper_bound)
+        {
             break;
         }
         if Instant::now() > deadline {
@@ -287,7 +298,8 @@ async fn joint_membership_resumes_after_restart_and_leader_loss_under_pressure()
         let files = support::snapshot_files(&nodes[4])?;
         if files.receiving
             && used > files.published_bytes
-            && h.snapshot.is_none_or(|id| id.index <= old_five)
+            && h.snapshot
+                .is_none_or(|id| id.index <= offline_log_upper_bound)
         {
             if let Some(before) = overlap {
                 overlap_verified |= stats[0].cache_rejected > before.0
@@ -302,7 +314,10 @@ async fn joint_membership_resumes_after_restart_and_leader_loss_under_pressure()
             }
             support::probe(&nodes[next], &evidence, "joint-snapshot-pressure").await?;
         }
-        if throttled && h.snapshot.is_some_and(|id| id.index > old_five) {
+        if throttled
+            && h.snapshot
+                .is_some_and(|id| id.index > offline_log_upper_bound)
+        {
             proxy.set_delay(Duration::ZERO);
             throttled = false;
             evidence.write(
@@ -310,10 +325,11 @@ async fn joint_membership_resumes_after_restart_and_leader_loss_under_pressure()
                 serde_json::to_value(&h).map_err(error)?,
             )?;
         }
-        if h.snapshot.is_some_and(|id| id.index > old_five)
+        if h.snapshot
+            .is_some_and(|id| id.index > offline_log_upper_bound)
             && h.last_applied >= health(&nodes[next]).await?.last_applied
         {
-            evidence.write("joint-snapshot-installed",json!({"offline_applied":old_five,"health":h,"capacity":c,"overlap_verified":overlap_verified,"load":stats}))?;
+            evidence.write("joint-snapshot-installed",json!({"offline_log_upper_bound":offline_log_upper_bound,"health":h,"capacity":c,"overlap_verified":overlap_verified,"load":stats}))?;
             break;
         }
         if Instant::now() > deadline {

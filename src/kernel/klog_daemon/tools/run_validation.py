@@ -112,6 +112,15 @@ def rust_verdict(result, text):
     if int(ignored) or (int(passed) == 0 and int(failed) == 0):
         return "not_run", "selected case was ignored or executed zero tests"
     if result["exit_code"] != 0 or state != "ok" or int(failed):
+        for line in reversed(text.splitlines()):
+            if "KLOG_VM_RESULT:" not in line:
+                continue
+            try:
+                detail = json.loads(line.split("KLOG_VM_RESULT:", 1)[1])
+                if isinstance(detail.get("error"), str) and detail["error"]:
+                    return "failed", detail["error"][:1000]
+            except (ValueError, AttributeError):
+                pass
         return "failed", "test assertion or process failure"
     if int(passed) != 1:
         return "failed", "expected exactly one selected Rust test"

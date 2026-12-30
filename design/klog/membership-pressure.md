@@ -41,3 +41,9 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 - `src/kernel/klog/src/network/server.rs`、`src/kernel/klog/src/recovery.rs`
 - `src/kernel/klog_daemon/src/admin.rs`
 - `src/kernel/klog_daemon/validation.toml`、`src/kernel/klog_daemon/tools/run_validation.py`
+
+## 本机故障时序
+
+压力夹具使用 1–2 秒选举区间、100 ms 心跳，生产默认配置不变。故障注入前等待所有副本复制到基线；观察到 Leader 的 joint 后，先要求存活 Follower 也持有相同的未提交 membership 版本，再做拒绝探测和重启。原先沿用 150–300 ms 的短选举区间，曾在 joint 尚未复制到存活 Follower 时提前切主，使指定中断点无法到达；这种执行仍判失败，不能当作恢复验证通过。当前仍实际验证仅旧侧多数不可提交、恢复新旧 quorum 后可提交及后续显式切主，不延长业务写入确认预算。
+
+快照追赶的观察门槛是停机后才提交到 Leader 的 joint 日志位置；离线节点不可能在停机前拥有该条目。必须观察到携带该 joint 的接收/安装，才解除代理限速并认定追赶完成。不得使用停机前较早的一次 applied 采样：该节点随后可能继续应用旧日志，重启时按恢复下界本地重建的快照会高于早期采样，却不代表已经接收到新 Leader 的快照。

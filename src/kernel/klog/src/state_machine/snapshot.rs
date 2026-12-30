@@ -33,6 +33,23 @@ impl KSnapshotData {
         }
     }
 
+    pub(crate) async fn open_snapshot(&self) -> StorageResult<SnapshotFile> {
+        let SnapshotPayload::File { file, .. } = &self.klog_data else {
+            return Err(SnapshotManager::file_error(
+                "Published snapshot has no file",
+            ));
+        };
+        let file = file.clone();
+        tokio::task::spawn_blocking(move || {
+            let input = std::fs::File::open(file.path()).map_err(SnapshotManager::file_error)?;
+            Ok(SnapshotFile::new(tokio::fs::File::from_std(input), file, 0))
+        })
+        .await
+        .map_err(|error| {
+            SnapshotManager::file_error(format!("Open published snapshot task failed: {error}"))
+        })?
+    }
+
     fn read(file: Arc<SnapshotPath>, limit: u64) -> std::io::Result<Self> {
         let mut input = std::fs::File::open(file.path())?;
         let length = input.metadata()?.len();
@@ -387,6 +404,15 @@ impl SnapshotManager {
         .await
     }
 
+    pub(crate) async fn load_published_snapshot(
+        &self,
+        meta: &KSnapshotMeta,
+    ) -> StorageResult<KSnapshotData> {
+        Self::validate_id(&meta.snapshot_id)?;
+        let path = self.data_dir.join(format!("snapshot_{}", meta.snapshot_id));
+        self.load_snapshot_from_file(Some(meta), &path).await
+    }
+
     pub async fn open_snapshot(&self, path: &Path) -> StorageResult<SnapshotFile> {
         let path = path.to_owned();
         let resources = self.resources.clone();
@@ -676,7 +702,12 @@ mod streaming_tests {
                 vec![1; 1024],
             ))
             .await?;
-        let mut send = manager.open_snapshot(&old).await?;
+        let pinned = manager.load_snapshot_from_file(None, &old).await?;
+        let file_io = manager.file_io.acquire().await?;
+        let mut send =
+            tokio::time::timeout(std::time::Duration::from_secs(1), pinned.open_snapshot())
+                .await??;
+        drop(file_io);
         let old_size = std::fs::metadata(&old)?.len();
         let new = manager
             .save_snapshot_to_file(KSnapshotData::new(
@@ -696,6 +727,9 @@ mod streaming_tests {
         assert_eq!(bytes.len() as u64, old_size);
         assert!(old.exists());
         drop(send);
+        assert!(old.exists());
+        assert_eq!(resources.used(), old_size + new_size);
+        drop(pinned);
         assert!(!old.exists());
         assert_eq!(resources.used(), new_size);
         drop(manager);

@@ -48,6 +48,8 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation
 | `failed` | 断言失败、异常退出、超时、日志超限、构建失败、缺失/不合法报告，或运行被中断 | 1 |
 | `not_run` | 空筛选、ignored、已知环境前提不满足、未实现场景或尚未开始 | 2 |
 
+跨 VM 用例失败时，从 `KLOG_VM_RESULT.error` 提取有界错误摘要到 `cases[].reason`，外层 `validation_issues` 同步显示；不因嵌入报告写了 `passed` 而覆盖 Rust harness 的失败。报告缺失、损坏或错误字段类型不对时保留通用失败原因，完整日志留在原现场。
+
 汇总优先级为失败、未执行、通过。构建失败时阶段是失败，依赖它的用例是未执行。Rust 每次精确执行一例，必须看到 `1 passed`；进程退出 0 或 Cargo `--no-run` 成功都不能替代执行证据。Python 必须实际运行非空用例集合且没有 skipped。
 
 loopback 不可用时使用 `KLOG_TEST_NOT_RUN:` 标记；原来静默返回成功的网络/RPC/daemon 测试已改为显式错误。直接 Cargo 因而失败，统一入口将这个已知前提问题识别为未执行。其他异常仍按失败处理。手工磁盘和跨 VM 场景另标记为 ignored，普通 Cargo 不执行；显式场景清单的 `run_ignored=true` 使统一入口运行它，缺少隔离证明仍判为未执行。

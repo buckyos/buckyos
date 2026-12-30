@@ -713,9 +713,17 @@ async fn workload(
                 journal(&file,json!({"event":"intent","phase":phase,"sequence":seq,"request":req}))?;
                 let mut accepted = None;
                 let request_deadline = Instant::now() + Duration::from_secs(30);
+                let mut last_error = None;
                 for attempt in 0..128 {
                     let start = origin.elapsed().as_micros() as u64;
-                    let response = timeout(request_deadline.saturating_duration_since(Instant::now()), client.append_log(req.clone())).await.map_err(|_| "append retry deadline expired with an unconfirmed outcome".to_string())?;
+                    let response = match timeout(request_deadline.saturating_duration_since(Instant::now()), client.append_log(req.clone())).await {
+                        Ok(response) => response,
+                        Err(_) => {
+                            let detail = format!("append retry deadline expired with an unconfirmed outcome: phase={phase}, sequence={seq}, attempt={attempt}, budget_seconds=30, last_error={last_error:?}");
+                            journal(&file,json!({"event":"deadline_expired","phase":phase,"sequence":seq,"attempt":attempt,"error":detail,"outcome":"unconfirmed","start_us":start,"end_us":origin.elapsed().as_micros() as u64}))?;
+                            return Err(detail);
+                        }
+                    };
                     let end = origin.elapsed().as_micros() as u64;
                     load.attempts.push((start,end,response.is_ok()));
                     match response {
@@ -728,13 +736,14 @@ async fn workload(
                         Err(e) => {
                             journal(&file,json!({"event":"unconfirmed","phase":phase,"sequence":seq,"attempt":attempt,"error":e.to_string(),"start_us":start,"end_us":end}))?;
                             load.failures.record(end-start);
+                            last_error = Some(e.to_string());
                             *load.errors.entry(format!("{:?}",e.error_code)).or_default() += 1;
                             if !matches!(e.error_code,KLogErrorCode::Timeout|KLogErrorCode::Unavailable|KLogErrorCode::NotLeader|KLogErrorCode::LeaderUnavailable|KLogErrorCode::Overloaded) { return Err(e.to_string()); }
                             sleep(Duration::from_millis(250)).await;
                         }
                     }
                 }
-                load.acknowledged.push((accepted.ok_or("append retry budget exhausted")?,seq));
+                load.acknowledged.push((accepted.ok_or_else(|| format!("append retry budget exhausted with an unconfirmed outcome: phase={phase}, sequence={seq}, last_error={last_error:?}"))?,seq));
                 if seq % 2000 == 0 { println!("VM large workload: {phase}, sequence={seq}"); }
                 if began.elapsed() > Duration::from_secs(if phase == "offline_write" && last > 100_000 {7200} else if phase == "offline_write" && last > 20_000 {700} else if phase == "catchup" && last > 200_000 {900} else {240}) { return Err("workload time budget exhausted".into()); }
                 sleep(Duration::from_millis(if phase == "catchup" || phase == "pre_catchup" {20} else {10})).await;

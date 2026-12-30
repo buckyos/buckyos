@@ -1735,3 +1735,183 @@ async fn prepared_snapshot_cancelled_builder_keeps_install_publication_atomic() 
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn published_snapshot_reads_do_not_block_raft_apply_during_materialization()
+-> anyhow::Result<()> {
+    let root = unique_test_path("published_snapshot_worker");
+    let store = rocks(&root.join("state"), RocksDbSnapshotMode::BackupEngine)?;
+    let (sm, manager) = machine(Box::new(store.clone()), &root).await?;
+    let raft = openraft::Raft::new(
+        1,
+        Arc::new(
+            openraft::Config {
+                snapshot_policy: openraft::SnapshotPolicy::Never,
+                ..Default::default()
+            }
+            .validate()?,
+        ),
+        crate::network::KNetworkFactory::new(1),
+        RocksDbLogStorage::open(root.join("raft"))
+            .map_err(anyhow::Error::msg)?
+            .with_state_machine(sm.clone()),
+        sm,
+    )
+    .await?;
+    raft.initialize(
+        sample_membership(1)
+            .nodes()
+            .map(|(id, node)| (*id, node.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+    )
+    .await?;
+    raft.wait(Some(Duration::from_secs(5)))
+        .current_leader(1, "single leader")
+        .await?;
+    let request = |value: &str, revision| match put(0, value, revision).payload {
+        EntryPayload::Normal(request) => request,
+        _ => unreachable!(),
+    };
+    let first = raft.client_write(request("published", None)).await?;
+    raft.trigger().snapshot().await?;
+    raft.wait(Some(Duration::from_secs(5)))
+        .snapshot(first.log_id, "first snapshot")
+        .await?;
+    let old = raft.get_snapshot().await?.unwrap();
+    let captured = raft.client_write(request("captured", Some(1))).await?;
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let _release = ResumeOnDrop(resume.clone());
+    manager.pause_next_snapshot_build(entered.clone(), resume.clone());
+    raft.trigger().snapshot().await?;
+    tokio::time::timeout(Duration::from_secs(5), entered.notified()).await?;
+    let progress = tokio::time::timeout(Duration::from_secs(1), async {
+        let snapshot = raft.get_snapshot().await?.unwrap();
+        let applied = raft.client_write(request("during build", Some(2))).await?;
+        Ok::<_, anyhow::Error>((snapshot, applied))
+    })
+    .await;
+    resume.notify_one();
+    raft.wait(Some(Duration::from_secs(5)))
+        .snapshot(captured.log_id, "new snapshot")
+        .await?;
+    let current = raft.get_snapshot().await?.unwrap();
+    raft.shutdown().await?;
+    assert!(
+        progress.is_ok(),
+        "get_current_snapshot blocked the serialized Raft worker behind snapshot materialization"
+    );
+    let (mut pinned, applied) = progress??;
+    assert_eq!(pinned.meta, old.meta);
+    assert!(matches!(applied.data,KLogResponse::MetaPutOk { ref key,revision:3 } if key == "key"));
+    assert_eq!(
+        manager.get_meta_entry("key").await?.unwrap().value,
+        "during build"
+    );
+    assert_eq!(current.meta.last_log_id, Some(captured.log_id));
+    let mut old = old;
+    let mut a = [0_u8; 8];
+    let mut b = [0_u8; 8];
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    old.snapshot.read_exact(&mut a).await?;
+    pinned.snapshot.read_exact(&mut b).await?;
+    assert_eq!(a, *b"KLOGSNP5");
+    assert_eq!(a, b);
+    pinned.snapshot.seek(std::io::SeekFrom::Start(0)).await?;
+    let (mut replica, restored) = machine(
+        Box::new(rocks(
+            &root.join("replica_state"),
+            RocksDbSnapshotMode::Checkpoint,
+        )?),
+        &root.join("replica"),
+    )
+    .await?;
+    replica
+        .install_snapshot(&pinned.meta, pinned.snapshot)
+        .await?;
+    assert_eq!(
+        restored.get_meta_entry("key").await?.unwrap().value,
+        "published"
+    );
+    replica
+        .install_snapshot(&current.meta, current.snapshot)
+        .await?;
+    assert_eq!(
+        restored.get_meta_entry("key").await?.unwrap().value,
+        "captured"
+    );
+    let old_path = root
+        .join("snapshots")
+        .join(format!("snapshot_{}", old.meta.snapshot_id));
+    assert!(old_path.exists());
+    drop(old);
+    assert!(!old_path.exists());
+    drop((replica, restored, raft, manager, store));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn published_snapshot_read_waits_for_cancelled_install_publication() -> anyhow::Result<()> {
+    let root = unique_test_path("published_snapshot_install");
+    let (mut source, _) = machine(Box::new(MemoryStateStore::new()), &root.join("source")).await?;
+    source
+        .apply([put(1, "old", None), put(2, "incoming", Some(1))])
+        .await?;
+    let incoming = source.build_snapshot().await?;
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let _release = ResumeOnDrop(resume.clone());
+    let build_resume = Arc::new(Notify::new());
+    build_resume.notify_one();
+    let (mut target, manager) = machine(
+        Box::new(GatedStore {
+            install_gate: Some((entered.clone(), resume.clone())),
+            resume: build_resume,
+            ..Default::default()
+        }),
+        &root.join("target"),
+    )
+    .await?;
+    target.apply([put(1, "old", None)]).await?;
+    let old = target.build_snapshot().await?;
+    let mut installer = target.clone();
+    let install = tokio::spawn(async move {
+        installer
+            .install_snapshot(&incoming.meta, incoming.snapshot)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified()).await?;
+    install.abort();
+    assert!(install.await.unwrap_err().is_cancelled());
+    let mut reader = target.clone();
+    let mut read = tokio::spawn(async move { reader.get_current_snapshot().await });
+    let blocked = tokio::time::timeout(Duration::from_millis(50), &mut read)
+        .await
+        .is_err();
+    resume.notify_one();
+    assert!(
+        blocked,
+        "snapshot read exposed the old publication during installation"
+    );
+    let current = tokio::time::timeout(Duration::from_secs(2), read)
+        .await???
+        .unwrap();
+    assert_eq!(current.meta.last_log_id.unwrap().index, 2);
+    assert_eq!(
+        manager.get_meta_entry("key").await?.unwrap().value,
+        "incoming"
+    );
+    let (mut replica, restored) =
+        machine(Box::new(MemoryStateStore::new()), &root.join("replica")).await?;
+    replica
+        .install_snapshot(&current.meta, current.snapshot)
+        .await?;
+    assert_eq!(
+        restored.get_meta_entry("key").await?.unwrap().value,
+        "incoming"
+    );
+    drop((old, replica, restored, target, manager, source));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

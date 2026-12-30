@@ -34,6 +34,9 @@ pub fn configure(node: &TestNode) -> Result<(), String> {
     cfg.as_table_mut().unwrap().insert(
         "raft".into(),
         toml::Value::Table(toml::map::Map::from_iter([
+            ("election_timeout_min_ms".into(), 1000.into()),
+            ("election_timeout_max_ms".into(), 2000.into()),
+            ("heartbeat_interval_ms".into(), 100.into()),
             ("snapshot_policy".into(), "since_last:32".into()),
             ("max_in_snapshot_log_to_keep".into(), 1.into()),
             ("purge_batch_size".into(), 1.into()),

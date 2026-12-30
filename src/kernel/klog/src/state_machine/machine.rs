@@ -16,6 +16,7 @@ pub struct KLogStateMachine {
     installation: std::sync::Arc<tokio::sync::RwLock<()>>,
     durable_state: tokio::sync::watch::Sender<Result<Option<KLogId>, String>>,
     snapshot_recovery_floor: Option<KLogId>,
+    published_snapshot: std::sync::Arc<std::sync::Mutex<Option<KSnapshotData>>>,
 }
 
 fn storage_error(context: &str, error: impl std::fmt::Display) -> StorageError<KNodeId> {
@@ -37,6 +38,10 @@ impl KLogStateMachine {
             .map_err(|e| storage_error("Load state metadata", e))?
             .unwrap_or_default()
             .last_applied_log_id;
+        let published_snapshot = snapshot_manager
+            .load_snapshot_at_or_before(applied)
+            .await?
+            .map(|(_, snapshot)| snapshot);
         Ok(Self {
             state_store,
             snapshot_manager,
@@ -44,6 +49,7 @@ impl KLogStateMachine {
             installation: std::sync::Arc::new(tokio::sync::RwLock::new(())),
             durable_state: tokio::sync::watch::channel(Ok(applied)).0,
             snapshot_recovery_floor: applied,
+            published_snapshot: std::sync::Arc::new(std::sync::Mutex::new(published_snapshot)),
         })
     }
     fn record_durable_state(&self, result: Result<Option<KLogId>, String>) {
@@ -122,8 +128,10 @@ impl KLogStateMachine {
             started.elapsed().as_millis(),
             result.is_ok()
         );
-        let path = result?;
-        let file = self.snapshot_manager.open_snapshot(&path).await?;
+        result?;
+        let published = self.snapshot_manager.load_published_snapshot(&meta).await?;
+        let file = published.open_snapshot().await?;
+        *self.published_snapshot.lock().unwrap() = Some(published);
         let started = std::time::Instant::now();
         if let Err(error) = self
             .snapshot_manager
@@ -228,6 +236,8 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
             this.snapshot_manager
                 .publish_staged_snapshot(meta, &staged)
                 .await?;
+            let published = this.snapshot_manager.load_published_snapshot(meta).await?;
+            *this.published_snapshot.lock().unwrap() = Some(published);
             this.snapshot_manager
                 .clean_old_snapshots(&meta.snapshot_id)
                 .await?;
@@ -239,15 +249,45 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
     }
 
     async fn get_current_snapshot(&mut self) -> StorageResult<Option<Snapshot<KTypeConfig>>> {
+        let started = std::time::Instant::now();
+        let _installation = self.installation.clone().read_owned().await;
+        let applied = self
+            .applied_state()
+            .await
+            .inspect_err(|error| {
+                self.record_durable_state(Err(error.to_string()));
+            })?
+            .0;
+        let published = self.published_snapshot.lock().unwrap().clone();
+        if let Some(snapshot) = published
+            && snapshot.meta.last_log_id <= applied
+            && snapshot.meta.last_log_id >= self.snapshot_recovery_floor
+        {
+            let file = snapshot.open_snapshot().await.inspect_err(|error| {
+                self.record_durable_state(Err(error.to_string()));
+            })?;
+            info!(
+                "Reusing current snapshot: id={}, last_log_id={:?}, applied={:?}, source=published, elapsed_ms={}",
+                snapshot.meta.snapshot_id,
+                snapshot.meta.last_log_id,
+                applied,
+                started.elapsed().as_millis()
+            );
+            return Ok(Some(Snapshot {
+                meta: snapshot.meta,
+                snapshot: Box::new(file),
+            }));
+        }
         self.run_snapshot(move |mut this| async move {
             let applied = this.applied_state().await?.0;
-            if let Some((path, snapshot)) = this
+            if let Some((_, snapshot)) = this
                 .snapshot_manager
                 .load_snapshot_at_or_before(applied)
                 .await?
                 && snapshot.meta.last_log_id >= this.snapshot_recovery_floor
             {
-                let file = this.snapshot_manager.open_snapshot(&path).await?;
+                let file = snapshot.open_snapshot().await?;
+                *this.published_snapshot.lock().unwrap() = Some(snapshot.clone());
                 info!("Reusing current snapshot: id={}, last_log_id={:?}, applied={:?}, recovery_floor={:?}", snapshot.meta.snapshot_id, snapshot.meta.last_log_id, applied, this.snapshot_recovery_floor);
                 return Ok(Some(Snapshot {
                     meta: snapshot.meta,

@@ -16,6 +16,8 @@
 
 本轮补充 [retention/GC 与快照恢复](retention-recovery.md)：三轮 TTL 独立模型、真实本机三进程持续写/消费/清理与 Follower 快照追赶/重启、原始 RocksDB 重开核验、资源保护线和手动清理型 soak。短测不计为真实 TTL 长跑；跨 VM 清理、长时间资源趋势与真实消费者水位仍待执行。
 
+失败现场 `vm-3ae5d57256fd` 暴露了直接调用状态机 apply 测试的盲区：OpenRaft 的 GetSnapshot/Apply 串行队列仍可能被构建生命周期锁堵住。本轮补实际 Raft worker 的可控暂停回归、缓存读取与取消安装交叉、独立读位置及文件 IO 额度隔离。故障发生在造数阶段，未完成 50 万/小时级验收；详见 `notepads/klog-vm-soak-stall-2026-12-30.md`。
+
 ## 已有覆盖及其边界
 
 | 能力 | 当前证据入口 | 尚需补充的交叉证明 |
