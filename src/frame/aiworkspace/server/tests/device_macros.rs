@@ -602,6 +602,56 @@ fn a_run_whose_service_restarted_goes_on_with_a_new_attempt() {
 }
 
 #[test]
+fn a_finished_step_is_read_back_after_an_upgrade_changed_its_command() {
+    run_test(|| async {
+        let (bot, state) = start().await;
+        let srv = bot.srv();
+        let mut m = manifest();
+        m["commands"] = json!([{"id":"external.run","resource":"dev","version":1,"max_calls":2}]);
+        let code = source(&m);
+        let put = srv.nfs.put("alice", "assets", "device.js", code.as_bytes().to_vec()).await;
+        let asset = srv.rpc("asset.import_object", json!({"bucket_id":put["bucket_id"],"key":put["key"],"media_type":"text/javascript"})).await;
+        let program = json!({"language":"js","api_version":4,"source":asset["object_id"],"digest":aiworkspace_core::wish::macro_digest(&code,&m),"manifest":m,"produces":["tasks","report"],"size":code.len()});
+        let rev = srv.rpc("doc.read", json!({"entity_id":"w"})).await["content"]["key_revs"]["program"].clone();
+        srv.commit(json!([{"op":"entity.set_keys","entity_id":"w","keys":[{"key":"program","value":program,"expect":{"rev":rev}}]}])).await;
+        let binding = json!({"runtime_id":"rt_dev","executor_id":"dev","profile_id":"dev","account":"dev","root":"/work","cwd":".","program":"/bin/true","argv":[],"env":{},"timeout_ms":60000,"max_output_bytes":1024});
+        grant(srv, json!([{"agent":"bot.example","id":"external.run","resource":"dev","version":1,"max_calls":2,"binding":binding}])).await;
+        srv.rpc("macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]})).await;
+        let (id, rt, attempt, _) = claimed_run(&bot, "t1").await;
+        let step = |phase: &str, nth: u32| json!({"run_id":id,"phase":phase,"kind":"command","id":"external.run","version":1,"resource":"dev","args":{},"nth":nth});
+        let begin = |attempt: &Value, nth: u32| {
+            let mut p = step("begin", nth);
+            p["attempt"] = attempt.clone();
+            p["store_id"] = json!("st");
+            p
+        };
+        let begun = srv.call_as(&rt, "proc.step", begin(&attempt, 0)).await["result"].clone();
+        assert_eq!(begun["state"], "new", "{begun}");
+        let receipt = json!({"state":"exited","exit_code":0,"signal":null,"stdout":"paid for","stderr":"","stdout_truncated":false,"stderr_truncated":false,"truncated":false,"duration_ms":1,"store_id":"st","op_id":begun["op_id"]});
+        let ended = srv.call_as(&rt, "proc.step", json!({"run_id":id,"attempt":attempt,"phase":"end","key":begun["key"],"state":"done","result":{"result":receipt,"duration_ms":1}})).await;
+        assert_eq!(ended["result"]["state"], "done", "{ended}");
+
+        let db = srv._dir.path().join("data/workspaces").join(&srv.ws).join("local.sqlite");
+        let changed = std::process::Command::new(std::path::Path::new(&std::env::var("BUCKYOS_ROOT").unwrap()).join("libexec/buckyos-tool/runtime/deno"))
+            .args(["eval", "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(Deno.args[0]); if (db.prepare(`UPDATE macro_releases SET body_json = json_set(body_json, '$.grants[0].contract.max_calls', 1)`).run().changes !== 1) throw Error('no release')"])
+            .arg(&db)
+            .output()
+            .unwrap();
+        assert!(changed.status.success(), "{}", String::from_utf8_lossy(&changed.stderr));
+        state.wish.drop_hosted(&id);
+        assert_eq!(sub(&srv.call_as(&rt, "proc.heartbeat", json!({"run_id":id,"attempt":attempt})).await), "RUN_REVOKED");
+        aiworkspace_server::wish::macros::tick(&state).await;
+        let (rt, next, _) = taken(&bot, &id).await;
+        let mut again = step("replay", 0);
+        again["attempt"] = next.clone();
+        let read = srv.call_as(&rt, "proc.step", again).await["result"].clone();
+        assert_eq!((read["state"].clone(), read["result"]["result"]["stdout"].clone()), (json!("done"), json!("paid for")), "{read}");
+        assert_eq!(sub(&srv.call_as(&rt, "proc.step", begin(&next, 1)).await), "COMMAND_DENIED");
+        assert_eq!(srv.rpc("proc.get", json!({"run_id":id})).await["steps"].as_array().map(Vec::len), Some(1));
+    });
+}
+
+#[test]
 fn cancellation_wins_over_a_late_program_report_without_hiding_an_unsettled_command() {
     run_test(|| async {
         let (bot, _state) = start().await;

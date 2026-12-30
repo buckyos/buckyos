@@ -1437,7 +1437,7 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
         return Err(WsError::invalid_op("command args must be an object up to 1 MiB"));
     }
     let request = json!({"id":id,"version":g["version"],"binding":g["binding"],"args":p["args"],"trigger":trigger,"identity":g["did"],"workspace_id":ws_id,"run_id":run_id});
-    if validate(&request, None)?["contract"] != g["contract"] {
+    if !replay && validate(&request, None)?["contract"] != g["contract"] {
         return Err(denied(p));
     }
     let (agent, did) = tokio::runtime::Handle::current().block_on(owners_agent(state, release["created_by"].as_str().unwrap_or(""), g["agent"].as_str()))?;

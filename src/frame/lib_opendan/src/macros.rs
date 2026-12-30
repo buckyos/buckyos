@@ -617,19 +617,19 @@ impl MacroRun {
         if nth >= g["max_calls"].as_u64().unwrap_or(0) {
             return Ok(json!({"error":"command call limit reached","code":"COMMAND_CALLS_EXCEEDED"}));
         }
-        let check = json!({"op":"validate","id":g["id"],"version":g["version"],"args":req["args"],"binding":g["binding"],"trigger":"manual"});
-        if let Some(error) = command_validation_error(buckyos_api::aiws_command::invoke(check).await, &g["contract"]) {
-            return Ok(error);
-        }
         let alias = req["resource"].as_str().unwrap_or("");
         let mut p = json!({"phase":"begin","kind":"command","id":g["id"],"version":g["version"],"resource":alias,"args":req["args"],"nth":nth});
         let mut unavailable = None;
         let mut replay = self.attempt > 1 && g["contract"]["device"] == true;
         let begun = loop {
-            if replay {
-                p["phase"] = json!("replay");
-            } else if g["contract"]["device"] == true {
-                p["phase"] = json!("begin");
+            p["phase"] = json!(if replay { "replay" } else { "begin" });
+            if !replay {
+                let check = json!({"op":"validate","id":g["id"],"version":g["version"],"args":req["args"],"binding":g["binding"],"trigger":"manual"});
+                if let Some(error) = command_validation_error(buckyos_api::aiws_command::invoke(check).await, &g["contract"]) {
+                    return Ok(error);
+                }
+            }
+            if !replay && g["contract"]["device"] == true {
                 let mut endpoints = vec![("store_id", alias.to_string())];
                 if g["id"] == "file.copy" {
                     endpoints.push(("source_store_id", format!("{alias}:source")));
