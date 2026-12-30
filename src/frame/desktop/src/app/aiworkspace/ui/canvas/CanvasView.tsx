@@ -25,8 +25,9 @@ import { ALL_AUTO, fixed, viewportAllowed, floatingOn } from '@controls/placemen
 import { ClipboardPaste, Database, Expand, Grid2X2, Group, Layers, LayoutDashboard, Link2, Lock, LockOpen, MessageSquarePlus, Plus, Shield, SlidersHorizontal, Sparkles, Square, StickyNote, Ungroup } from 'lucide-react'
 import type { ZoneContent } from 'buckyos/content'
 import { CONTENT_REFS_FORMAT, mayCarryContentRefs, TRANSFER_HANDLE_FORMAT, transferTypes, type TransferReader } from 'buckyos/transfer'
-import { afterShortcut, copyWithCommand, desktopTransfers, isEditableTarget, offerWindowSelection, readClipboardCommand, readTransferEvent, registerWindowTransferTarget, sameClipboard, withTransferHandle, writeTransferEvent, type TransferDelivery, type TransferDeliveryResult, type TransferOffer, type TransferOfferItem, type TransferPoint, type TransferProbe, type TransferProbeAnswer, type ShortcutTurn } from '../../../../transfer'
-import { describeError } from '../../api/session'
+import { afterShortcut, copyWithCommand, desktopTransfers, isEditableTarget, offerWindowSelection, picturesTable, readClipboardCommand, readTransferEvent, registerWindowTransferTarget, sameClipboard, withTransferHandle, writeTransferEvent, type TransferDelivery, type TransferDeliveryResult, type TransferOffer, type TransferOfferItem, type TransferPoint, type TransferProbe, type TransferProbeAnswer, type ShortcutTurn } from '../../../../transfer'
+import { commitOverLimit } from 'buckyos'
+import { describeError, errorCodeText } from '../../api/session'
 import { STICKY_NOTE_WALL, WALL_SIZE } from '@controls/stickyNoteWall'
 import { WallContext } from '../controls/stickyNoteWall/context'
 import { WallActions } from '../controls/stickyNoteWall/Actions'
@@ -37,7 +38,7 @@ import { useWorkspaceSettings } from '../../state/settings'
 import { atTarget, getNotes, moveNote, type NotePost } from '../notes/model'
 import { Discussion, type PlaceNote } from '../notes/Discussion'
 import { randomId } from '../../api/ids'
-import type { AssetContent, AssetPayload, CellPayload, EntityEnvelope, Json, KeyedContent, Operation, Placement } from '../../api/types'
+import type { AssetContent, CellPayload, EntityEnvelope, Json, KeyedContent, Operation, Placement } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import { useAiwsText } from '../../useAiwsText'
 import { useReadOnlyReason, useStore, useUserState, useWorkspaceUi } from '../../state/hooks'
@@ -70,9 +71,12 @@ import { FormatBar } from '../phone/FormatBar'
 import { usePenSeen } from '../../ink/device'
 import { describeMediaFile } from '../media/poster'
 import { mediaBlockSize, stageMediaFile } from '../media/stage'
-import { placePhoto, type PhotoClip } from '../directory/transfer'
-import { makeClip, pasteOperations, type Clip } from './clipboard'
-import { AIWS_APP, assetRef, cancelDeferredCopy, CLIP_FORMAT, copyDeferredWithCommand, isSpentCut, selectionItems, selectionRepresentations, spendCut, textDocument } from './transfer'
+import { insertPhotos, type PhotoClip } from '../directory/transfer'
+import { copySettled, holdForCopy, makeClip, pasteOperations, type Clip } from './clipboard'
+import { knownDatum, readAhead, readDatum } from './clipData'
+import { placeClip, type LeftOut } from './clipPlace'
+import { htmlDocument, objectTitle } from '../../richtext/html'
+import { AIWS_APP, assetRef, cancelDeferredCopy, CLIP_FORMAT, copyDeferredWithCommand, isSpentCut, onlyFiles, selectionItems, selectionRepresentations, spendCut, textDocument, type SelectionFacts } from './transfer'
 import { controlCommandsOf, type ControlCommand } from '../controls/commands'
 import { addNode } from '../controls/mindmap/definition'
 import { importOutline, outlineFileKind, richtextToMindmap } from '../controls/mindmap/convert'
@@ -102,7 +106,7 @@ import { officeImportsOf, type OfficeImportRequest } from '../import/officeImpor
 import { OFFICE_ACCEPT, officeKind } from '@office/package'
 import { TABULAR_ACCEPT, tabularKind } from '@table/files'
 import { clipboardTable } from '../import/clipboardTable'
-import { tableCopiesOf, tableCopyNotice, type TableCopy } from '../import/copyTable'
+import { tableClipboard, tableCopiesOf, tableCopyNotice, type ShownTable, type TableCopy } from '../import/copyTable'
 import { tableImportsOf, type TableImportRequest, type TableImportSource } from '../import/tableImportRequest'
 import { DRAWIO_ACCEPT, externalImports, PDF_ACCEPT } from '../import/externalImport'
 import { HandoverWork } from '../import/handoverWork'
@@ -212,6 +216,9 @@ class OneAtATime {
   release() { this.busy = false }
 }
 /** A choice a paste asks for: the first is the default; cancelling (Esc, outside) is always there. */
+/** What goes in once pasted files did: `files` inserted here one after the other (0: none, their import went on a canvas
+ * of its own), or the bounds of what an import put here. */
+type AfterFiles = (files: number | Rect) => void
 interface PasteQuestion { title: string; note?: string; choices: { id: string; label: string; testId: string }[]; resolve: (choice: string | null) => void }
 
 function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: CanvasMode; focus: CanvasFocus | null }) {
@@ -944,6 +951,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     return kept
   }
   const deleteSelection = async () => {
+    await copySettled(store)
     const ops: Operation[] = []
     const doomed = new Set<string>()
     const targets = unlocked(topLevel(laid, selection).filter(canLayoutBlock), 'delete')
@@ -1188,9 +1196,9 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (!outcome.error) store.notify('info', t('aiworkspace.pdf.done', { name: outcome.name, summary: outcome.summary ?? '' }), pathId ? { label: t('aiworkspace.pdf.startShow'), run: () => shell.startShow({ pathId }) } : undefined)
   }
   /** Open the PDF import for a file: `ask` first when it was dropped or pasted (insert as a file, or as pages). */
-  const openPdfImport = async (file: File, bytes: Uint8Array | null, ask: boolean, at: { x: number; y: number } | null, work?: HandoverWork) => {
+  const openPdfImport = async (file: File, bytes: Uint8Array | null, ask: boolean, at: { x: number; y: number } | null, work?: HandoverWork, after?: AfterFiles) => {
     if (pdfImportsOf(store).busy) { store.notify('info', t('aiworkspace.canvas.import.busy')); return }
-    const request: PdfImportRequest = { source: { name: file.name, bytes: bytes ?? new Uint8Array(await file.arrayBuffer()) }, step: ask ? 'ask' : 'options', insertAsFile: () => { void insertFile(file, at, work) }, finish: finishPdfImport }
+    const request: PdfImportRequest = thenAfter({ source: { name: file.name, bytes: bytes ?? new Uint8Array(await file.arrayBuffer()) }, step: ask ? 'ask' : 'options', insertAsFile: () => { void placeFile(file, at, work, after) }, finish: finishPdfImport }, after)
     if (work) work.ask(pdfImportsOf(store), request)
     else pdfImportsOf(store).open(request)
   }
@@ -1206,12 +1214,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (!outcome.error) store.notify('info', t('aiworkspace.office.done', { name: outcome.name, summary: outcome.summary ?? '' }), pathId ? { label: t('aiworkspace.pdf.startShow'), run: () => shell.startShow({ pathId }) } : undefined)
   }
   /** Open the Office import for a file: `ask` first when it was dropped or pasted (insert as a file, or import). */
-  const openOfficeImport = async (file: File, bytes: Uint8Array | null, ask: boolean, at: { x: number; y: number } | null, work?: HandoverWork) => {
+  const openOfficeImport = async (file: File, bytes: Uint8Array | null, ask: boolean, at: { x: number; y: number } | null, work?: HandoverWork, after?: AfterFiles) => {
     if (officeImportsOf(store).busy || pdfImportsOf(store).busy) { store.notify('info', t('aiworkspace.canvas.import.busy')); return }
     const data = bytes ?? new Uint8Array(await file.arrayBuffer())
     const kind = officeKind(file.name, data)
-    if (!kind) { void insertFile(file, at, work); return }
-    const request: OfficeImportRequest = { source: { name: file.name, bytes: data, kind }, step: ask ? 'ask' : 'options', insertAsFile: () => { void insertFile(file, at, work) }, finish: finishOfficeImport }
+    if (!kind) { void placeFile(file, at, work, after); return }
+    const request: OfficeImportRequest = thenAfter({ source: { name: file.name, bytes: data, kind }, step: ask ? 'ask' : 'options', insertAsFile: () => { void placeFile(file, at, work, after) }, finish: finishOfficeImport }, after)
     if (work) work.ask(officeImportsOf(store), request, pdfImportsOf(store))
     else officeImportsOf(store).open(request)
   }
@@ -1241,16 +1249,16 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (outcome.bounds) camera.fit(outcome.bounds, 60)
   }
   /** Open the table import: `ask` first for a dropped or pasted file (a table, or a file). */
-  const openTableImport = (source: TableImportSource, ask: boolean, at: { x: number; y: number } | null, file?: File, work?: HandoverWork) => {
+  const openTableImport = (source: TableImportSource, ask: boolean, at: { x: number; y: number } | null, file?: File, work?: HandoverWork, after?: AfterFiles) => {
     if (tableReason) { store.notify('info', tableReason); return }
     if (tableImportsOf(store).busy) { store.notify('info', t('aiworkspace.import.busy')); return }
     const c = camera.center
     // a flow page: after the selected Block (when it sits on the page itself)
     const afterId = !isFree && single && store.outline.get(single.entity_id)?.parent_id === surfaceId ? single.entity_id : null
-    const request: TableImportRequest = {
-      source, step: ask && !tableToData ? 'ask' : 'wizard', finish: finishTableImport, insertAsFile: file && !tableToData ? () => { void insertFile(file, at, work) } : undefined,
+    const request: TableImportRequest = thenAfter({
+      source, step: ask && !tableToData ? 'ask' : 'wizard', finish: finishTableImport, insertAsFile: file && !tableToData ? () => { void placeFile(file, at, work, after) } : undefined,
       destination: tableToData ? { folderId: 'data' } : { canvas: { surfaceId, isFree, contentFolderId: surface.content_folder_id ?? '', at: isFree ? at : null, center: camera.toWorld(c.x, c.y), afterId } },
-    }
+    }, after)
     if (work) work.ask(tableImportsOf(store), request)
     else tableImportsOf(store).open(request)
   }
@@ -1272,13 +1280,25 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   }
   /** A file as an asset Block — a picture, a video, a sound, a PDF or any other file — at its own proportions
    * (at most 480 wide or high), centred on `at` or the view (多媒体对象 §3). */
-  const insertFile = async (file: File, at: { x: number; y: number } | null, work?: HandoverWork) => {
+  const insertFile = async (file: File, at: { x: number; y: number } | null, work?: HandoverWork): Promise<{ placed?: Promise<unknown> }> => {
     const entry = registryEntries().find((e) => e.definition.type === 'asset' && !e.variant)
-    if (!entry) return
+    if (!entry) return {}
     const end = work?.begin()
     const facts = await describeMediaFile(file).catch((error: unknown) => { end?.(false); throw error })
     const size = mediaBlockSize(facts)
-    void insert({ entry: { ...entry, size }, file, facts, handover: !!work }, at ? { x: Math.round(at.x - size.w / 2), y: Math.round(at.y - size.h / 2) } : null).then((placed) => end?.(placed), () => end?.(false))
+    return { placed: insert({ entry: { ...entry, size }, file, facts, handover: !!work }, at ? { x: Math.round(at.x - size.w / 2), y: Math.round(at.y - size.h / 2) } : null).then((placed) => end?.(placed), () => end?.(false)) }
+  }
+  /** A file inserted as it is after a question about it, then what follows it. */
+  const placeFile = async (file: File, at: { x: number; y: number } | null, work?: HandoverWork, after?: AfterFiles) => {
+    await (await insertFile(file, at, work)).placed
+    after?.(1)
+  }
+  /** An import's question with what follows the file: an import that ran (pages go on a canvas of their own, a table
+   * here), never a question turned down. */
+  const thenAfter = <T extends { finish?: (outcome: ImportOutcome) => void }>(request: T, after?: AfterFiles): T => {
+    if (!after) return request
+    const { finish } = request
+    return { ...request, finish: (outcome: ImportOutcome) => { finish?.(outcome); if (!outcome.error) after(outcome.surfaceId === surfaceId ? outcome.bounds ?? 1 : 0) } }
   }
   /** An SVG document as a recolourable SVG shape (§2.4); too large for a Block's configuration, it stays a picture. */
   const insertSvg = (text: string, at: { x: number; y: number } | null, file?: File, work?: HandoverWork) => {
@@ -1295,9 +1315,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     void insert({ entry: { ...entry, size, config }, handover: !!work }, at ? { x: Math.round(at.x - size.w / 2), y: Math.round(at.y - size.h / 2) } : null).then((placed) => end?.(placed), () => end?.(false))
   }
   /** Files dropped, pasted or handed over (`work`: "Import to AI Workspace…" — they land in the middle of the view,
-   * one after the other, and a phone takes them by its right to add, TODO aiws-import-quick-entry §3.1). */
-  const handleFiles = async (files: File[], at: { x: number; y: number } | null, work?: HandoverWork) => {
+   * one after the other, and a phone takes them by its right to add, TODO aiws-import-quick-entry §3.1). `after`: what
+   * goes in once the files did. */
+  const handleFiles = async (files: File[], at: { x: number; y: number } | null, work?: HandoverWork, after?: AfterFiles) => {
     const blockReason = work && phone ? phoneInkReason : insertReason
+    const placing: (Promise<unknown> | undefined)[] = []
+    let asked = false
     let spot = at
     for (const file of files) {
       const { kind, bytes, text } = await classifyFile(file)
@@ -1308,11 +1331,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         end?.(await runImport({ name: file.name, bytes }, spot))
       }
       // a single table file asks: a table, or a file (表格数据导入 TODO §5.1); several are inserted as files
-      else if (kind === 'tabular' && files.length === 1 && !blockReason) openTableImport({ kind: 'file', name: file.name, bytes }, true, spot, file, work)
+      else if (kind === 'tabular' && files.length === 1 && !blockReason) { asked = true; openTableImport({ kind: 'file', name: file.name, bytes }, true, spot, file, work, after) }
       // a single PDF asks: a file, or editable pages (Q7); several are inserted as files
-      else if (kind === 'pdf' && files.length === 1 && pdfReason === null && !blockReason) await openPdfImport(file, bytes, true, spot, work)
+      else if (kind === 'pdf' && files.length === 1 && pdfReason === null && !blockReason) { asked = true; await openPdfImport(file, bytes, true, spot, work, after) }
       // a single Office document asks the same: a file, or a document / editable pages (Office 导入 TODO §6)
-      else if (kind === 'office' && files.length === 1 && pdfReason === null && !blockReason) await openOfficeImport(file, bytes, true, spot, work)
+      else if (kind === 'office' && files.length === 1 && pdfReason === null && !blockReason) { asked = true; await openOfficeImport(file, bytes, true, spot, work, after) }
       else if (blockReason) { store.notify('info', blockReason); return }
       else if (kind === 'svg' && text) insertSvg(text, spot, file, work)
       else {
@@ -1326,20 +1349,23 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
           const id = await importOutline(store, { name: file.name, text: decoded }, outline, surfaceId, at ? { x: Math.round(at.x), y: Math.round(at.y) } : null)
           end?.(!!id)
           if (id && isFree) setSelectionState(new Set([id]))
-        } else await insertFile(file, spot, work)
+        } else placing.push((await insertFile(file, spot, work)).placed)
       }
       spot = spot ? { x: spot.x + 24, y: spot.y + 24 } : null
     }
+    if (!after || asked) return
+    await Promise.all(placing)
+    after(files.length)
   }
   /** Zone files (a paste or drop of references, the Shell's delivery, "Import to AI Workspace"; 剪贴板规范 §7 cases 1–2):
    * read with this user's own session, then the way of a file dropped here — the same asks (a PDF: as a file, or its
    * pages). False when they could not be read: the caller goes on with the next representation. */
-  const importZone = async (items: ZoneContent[], at: { x: number; y: number } | null, work?: HandoverWork): Promise<boolean> => {
+  const importZone = async (items: ZoneContent[], at: { x: number; y: number } | null, work?: HandoverWork, after?: AfterFiles): Promise<boolean> => {
     const blockReason = work && phone ? phoneInkReason : insertReason
     if (blockReason && importReason) { store.notify('info', blockReason); return true }
     const files = items.filter((item) => item.kind === 'file')
     if (files.length < items.length) store.notify('info', t('aiworkspace.canvas.transfer.foldersSkipped', { count: items.length - files.length }))
-    if (files.length === 0) return true
+    if (files.length === 0) { after?.(0); return true }
     const reading = store.notify('info', t('aiworkspace.canvas.transfer.reading', { name: list(files.map(zoneItemName)) }))
     let read: File[]
     try {
@@ -1350,7 +1376,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     } finally {
       store.dismissNotice(reading)
     }
-    await handleFiles(read, at, work)
+    await handleFiles(read, at, work, after)
     return true
   }
   // files handed over from elsewhere ("Import to AI Workspace…") for this canvas go in as if they were dropped here
@@ -1391,26 +1417,19 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   // ---- clipboard (UI improvement §6.4; 剪贴板规范 §2.3, §3): a copy or a cut keeps the clip in a desktop transfer record
   // and writes its handle with the selection's readable text; a paste reads what it carries, layer by layer, and never
   // falls back to an earlier copy
-  /** Resource Blocks' files, read once they are selected: a copy event writes during its dispatch and cannot wait. */
-  const [assetFacts] = useState(() => new Map<string, { rev: number; payload: AssetPayload }>())
+  /** What the selection's Blocks show, read once they are selected: a copy event writes during its dispatch. */
   const selectionKey = [...selection].sort().join(',')
-  useEffect(() => {
-    for (const id of selectionKey ? selectionKey.split(',') : []) {
-      const entity = store.outline.get(id)
-      const sourceId = entity?.view_type === 'asset' ? entity.source_id : null
-      const rev = sourceId ? store.outline.get(sourceId)?.content_rev : undefined
-      if (!sourceId || rev === undefined || assetFacts.get(sourceId)?.rev === rev) continue
-      void store.session.read<AssetContent>(sourceId).then((read) => { if (read.content.payload?.object_id) assetFacts.set(sourceId, { rev, payload: read.content.payload }) }, () => undefined)
-    }
-  }, [selectionKey, store, assetFacts])
-  const knownAssets = () => new Map([...assetFacts].flatMap(([id, facts]) => (store.outline.get(id)?.content_rev === facts.rev ? [[id, facts.payload] as const] : [])))
+  useEffect(() => { if (selectionKey) readAhead(store, selectionKey.split(',')) }, [selectionKey, store])
   /** The Blocks as the Shell hands them to other Apps (剪贴板规范 §5): each as its text, a resource Block also as its
    * file — read only once the user chose where they go. */
   const shellItems = (ids: string[]): TransferOfferItem[] => ids.map((id) => {
-    const text = () => selectionItems(store, [id], document, knownAssets())[0]?.text ?? ''
-    const entity = store.outline.get(id)
-    const sourceId = entity?.view_type === 'asset' ? entity.source_id : null
-    if (!sourceId) return { kind: 'text', formats: { 'text/plain': text } }
+    const facts: SelectionFacts = { datum: (dataId) => knownDatum(store, dataId) }
+    const text = async () => {
+      await Promise.all(selectionItems(store, [id], facts).missing.map((data) => readDatum(store, data.id)))
+      return selectionItems(store, [id], facts).items[0]?.text ?? ''
+    }
+    const sourceId = store.outline.get(id)?.source_id
+    if (!sourceId || !onlyFiles(store, [id])) return { kind: 'text', formats: { 'text/plain': text } }
     const file = async () => assetRef((await store.session.read<AssetContent>(sourceId)).content.payload, store.outline.get(sourceId)?.name ?? undefined)
     return { kind: 'zone-file', formats: { [CONTENT_REFS_FORMAT]: file, 'text/plain': text } }
   })
@@ -1419,18 +1438,31 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const ids = topLevel(laid, selection).filter((id) => kind === 'copy' || !(laid.get(id)?.locked ?? store.outline.get(id)?.locked))
     if (ids.length === 0) return
     cancelDeferredCopy()
-    const isTable = kind === 'copy' && ids.length === 1 && store.outline.get(ids[0])?.view_type === 'table'
-    const readTable = isTable ? tableCopiesOf(store).get(ids[0]) : undefined
-    const clip = makeClip(store, surfaceId, laid, selection, kind)
+    // the table Blocks on screen have their rows and this moment's filter: read once, for the clip and for the text
+    const tables = new Map<string, TableCopy | Promise<TableCopy>>()
+    if (kind === 'copy') for (const id of ids.flatMap((id) => [id, ...store.outline.descendants(id).map((e) => e.entity_id)])) {
+      const table = tableCopiesOf(store).get(id)?.()
+      if (!table) continue
+      if (table instanceof Promise) table.catch(() => undefined)
+      tables.set(id, table)
+    }
+    const clip = makeClip(store, surfaceId, laid, selection, kind, kind === 'copy' ? (id) => tables.get(id) : undefined)
+    holdForCopy(store, clip)
     // a copy is also the desktop object other Apps can paste ("Paste desktop object…"); a cut moves Blocks only here
     const offer = desktopTransfers.offer({ purpose: kind, source: { app: AIWS_APP, windowId }, scope: { workspaceId: store.session.workspaceId }, itemKeys: ids, formats: { [CLIP_FORMAT]: clip }, operations: kind === 'cut' ? ['move'] : ['copy'], ...(kind === 'copy' ? { items: shellItems(ids) } : {}) })
+    const alone = kind === 'copy' && ids.length === 1 && store.outline.get(ids[0])?.view_type === 'table' ? ids[0] : null
+    const represent = (facts: SelectionFacts) => {
+      const table: ShownTable | TableCopy | undefined = alone ? facts.table?.(alone) : undefined
+      const { items, missing } = table ? { items: [], missing: [] } : selectionItems(store, ids, facts)
+      const copy = table && ('html' in table ? table as TableCopy : { ...table, ...tableClipboard(table.fields, table.rows, table.base) })
+      return { missing, data: withTransferHandle(selectionRepresentations(items, copy && alone ? { copy, title: objectTitle(store, alone) } : undefined), offer.offerId, { cut: kind === 'cut' }) }
+    }
+    const known: SelectionFacts = { datum: (id) => knownDatum(store, id), ...(kind === 'copy' ? { table: (id) => { const table = tables.get(id); return table instanceof Promise ? undefined : table } } : {}) }
+    const now = represent(known)
+    const hereOnly = () => store.notify('info', t('aiworkspace.canvas.clipboard.hereOnly', { names: list([...new Set(now.missing.map((data) => data.label))]) }))
     let wroteHandle = false
     try {
-      const items = selectionItems(store, ids, document, knownAssets())
-      const readable = kind === 'cut' ? items.map((item) => ({ text: item.text })) : items
-      const representations = (table?: TableCopy) => withTransferHandle(selectionRepresentations(readable, table), offer.offerId, { cut: kind === 'cut' })
-      const table = readTable?.()
-      let immediate = table instanceof Promise || (isTable && !table) ? withTransferHandle({ 'text/html': '' }, offer.offerId) : representations(table)
+      let immediate = now.data
       const writeEvent = (e: ClipboardEvent) => {
         if (writeTransferEvent(e.clipboardData, immediate)) {
           wroteHandle = true
@@ -1440,14 +1472,18 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       }
       turn?.claim(writeEvent)
       if (event) writeEvent(event)
+      // what is not known yet follows, where the browser takes a clipboard item with its data to come
       const canDefer = !event || (typeof navigator.clipboard?.write === 'function' && typeof ClipboardItem !== 'undefined')
-      const written = table instanceof Promise && canDefer
-        ? copyDeferredWithCommand(['text/plain', 'text/html', TRANSFER_HANDLE_FORMAT], table.then((data) => {
-          immediate = representations(data)
-          return immediate
-        }))
+      const complete = async () => {
+        const read = await clip
+        if (read && kind === 'copy') return represent({ datum: (id) => read.data.get(id), table: (id) => read.shown.get(id) }).data
+        await Promise.all(now.missing.map((data) => readDatum(store, data.id)))
+        return represent(known).data
+      }
+      const written = now.missing.length && canDefer
+        ? copyDeferredWithCommand(['text/plain', 'text/html', TRANSFER_HANDLE_FORMAT, ...(kind === 'copy' && onlyFiles(store, ids) ? [CONTENT_REFS_FORMAT] : [])], complete().then((data) => { immediate = data; return data }))
         : event ? null : copyWithCommand(immediate)
-      const [copied, result, data] = await Promise.all([clip, written, table])
+      const [copied, result] = await Promise.all([clip, written])
       if (!copied || (result && 'cancelled' in result && result.cancelled)) { desktopTransfers.withdraw(offer.offerId); return }
       if (result && !result.ok) throw new Error(t('aiworkspace.canvas.clipboard.writeRefused'))
       if (result && !result.formats.includes('text/html') && !result.formats.includes(TRANSFER_HANDLE_FORMAT)) {
@@ -1455,13 +1491,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         store.notify('info', t('aiworkspace.canvas.clipboard.textOnly'))
         return
       }
-      if (isTable && (!data || (table instanceof Promise && !canDefer))) store.notify('info', t('aiworkspace.canvas.clipboard.tableLocalOnly'))
-      else store.notify('info', data ? tableCopyNotice(data) : t(kind === 'copy' ? 'aiworkspace.canvas.clipboard.copied' : 'aiworkspace.canvas.clipboard.cut', { count: copied.items.length }))
+      if (now.missing.length && !canDefer) { hereOnly(); return }
+      const table = alone ? copied.shown.get(alone) : undefined
+      if (table) { store.notify('info', tableCopyNotice(table)); return }
+      const part = [...copied.shown.values(), ...[...copied.data.values()].flatMap((datum) => (datum.type === 'table' ? [datum] : []))].find((read) => read.rows.length < read.total)
+      store.notify('info', [t(kind === 'copy' ? 'aiworkspace.canvas.clipboard.copied' : 'aiworkspace.canvas.clipboard.cut', { count: copied.items.length }), ...(part ? [tableCopyNotice(part)] : [])].join(' '))
     } catch (error) {
-      if (isTable && wroteHandle && await clip.catch(() => null)) {
-        store.notify('info', t('aiworkspace.canvas.clipboard.tableLocalOnly'))
-        return
-      }
+      if (now.missing.length && wroteHandle && await clip.catch(() => null)) { hereOnly(); return }
       desktopTransfers.withdraw(offer.offerId)
       store.notify('error', t('aiworkspace.canvas.clipboard.copyFailed', { reason: describeError(error) }))
     }
@@ -1474,10 +1510,28 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     reason: !canLayout ? t(policy.layout ? 'aiworkspace.canvas.reason.noLayoutPermission' : 'aiworkspace.canvas.reason.cannotMove') : selection.size === 0 ? t('aiworkspace.canvas.reason.noSelection') : null,
     run: () => copyCommand('cut'),
   }
-  /** A clip of this Workspace: a copy makes new objects, a step further each time; a cut moves its objects once, held
-   * while the commit runs (a paste in another window is told they are moving) and released when it fails. */
-  const pasteClip = (clip: Clip, record: TransferOffer, at: { x: number; y: number } | null) => {
+  /** What a paste left out, by name and with the reason. */
+  const tellLeft = (left: LeftOut[]) => {
+    for (const [reason, key] of [['kind', 'aiworkspace.canvas.clipboard.leftKind'], ['export', 'aiworkspace.canvas.clipboard.leftExport'], ['unread', 'aiworkspace.canvas.clipboard.leftUnread']] as const) {
+      const names = left.filter((one) => one.reason === reason).map((one) => one.label)
+      if (names.length) store.notify('info', t(key, { names: list([...new Set(names)]) }))
+    }
+  }
+  /** Why a paste did not go through, in a sentence. */
+  const pasteReason = (outcome: { code: string; errors?: { data?: unknown }[] }, cutting: boolean) => {
+    if (outcome.code === 'PERMISSION_DENIED') return t('aiworkspace.canvas.clipboard.reasonDenied')
+    if (outcome.code === 'REFERENCE_BROKEN' && !cutting) return t('aiworkspace.canvas.clipboard.reasonGone')
+    if (['REVISION_CONFLICT', 'TARGET_DELETED', 'NOT_FOUND', 'REFERENCE_BROKEN'].includes(outcome.code)) return t('aiworkspace.canvas.clipboard.reasonChanged')
+    return errorCodeText(outcome.code, outcome.errors?.[0]?.data as Record<string, unknown> | undefined) ?? t('aiworkspace.canvas.clipboard.reasonOther')
+  }
+  /** A clip: a copy makes new objects, a step further each time, with their data made anew where the original is not at
+   * hand (./clipPlace.ts); a cut moves its objects once, held while the commit runs (a paste in another window is told
+   * they are moving) and released when it fails. */
+  const pasteClip = async (clip: Clip, record: TransferOffer, at: { x: number; y: number } | null) => {
     if (!canLayout) { store.notify('info', insertReason ?? t(policy.layout ? 'aiworkspace.canvas.reason.noLayoutPermission' : 'aiworkspace.canvas.reason.cannotMove')); return }
+    const placed = clip.kind === 'copy' ? await placeClip(store, clip, surface.content_folder_id ?? 'data') : undefined
+    if (placed?.operations.length && insertReason) { store.notify('info', insertReason); return }
+    if (placed && !placed.items.length) { tellLeft(placed.left); return }
     const c = camera.center
     // with a node (or a control) selected the clip hangs under it (脑图方案 §7.2); in a composite it goes beside the
     // selected Block, into a slot, and a selected composite itself is pasted beside on the canvas (扩展控件 P1)
@@ -1485,8 +1539,9 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const into = !selectionControl || at ? undefined
       : composite ? (selectionControl.nodeId ? { parentId: selectionControl.containerId, after: selectionControl.nodeId } : undefined)
         : { parentId: selectionControl.nodeId ?? selectionControl.containerId }
-    const { operations, newIds, label, refused } = pasteOperations(store, clip, { surfaceId, isFree, at, center: camera.toWorld(c.x, c.y), into })
+    const { operations, newIds, label, refused } = pasteOperations(store, placed ? { ...clip, items: placed.items } : clip, { surfaceId, isFree, at, center: camera.toWorld(c.x, c.y), into }, placed)
     if (refused) { store.notify('info', refused); return }
+    if (commitOverLimit(operations)) { store.notify('error', t('aiworkspace.canvas.clipboard.tooLarge')); return }
     const cutting = clip.kind === 'cut'
     if (operations.length === 0) {
       store.notify('info', t('aiworkspace.canvas.clipboard.cutGone'))
@@ -1498,16 +1553,17 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       const held = desktopTransfers.reserve(record.offerId, clip.ids, operationId)
       if (!held.ok) { store.notify('info', t(held.reason === 'busy' ? 'aiworkspace.canvas.clipboard.cutMoving' : 'aiworkspace.canvas.clipboard.cutSpent')); return }
     }
-    void store.submit({ editId: operationId, label, operations }).then((outcome) => {
+    await store.submit({ editId: operationId, label, operations }).then((outcome) => {
       if (outcome.status === 'accepted' || outcome.status === 'saved_locally') {
         setSelectionState(new Set(newIds))
+        if (placed) tellLeft(placed.left)
         if (cutting) { desktopTransfers.consume(record.offerId, clip.ids, operationId); spendCut(record.offerId) } else clip.pastes += 1
         return
       }
       // an unknown outcome keeps the cut held: the commit may still have happened
       if (cutting && outcome.status !== 'unknown') desktopTransfers.release(record.offerId, clip.ids, operationId)
       if (outcome.status === 'rejected' || outcome.status === 'conflict') {
-        store.notify('error', t(cutting ? 'aiworkspace.canvas.clipboard.pasteFailedCut' : 'aiworkspace.canvas.clipboard.pasteFailed', { code: outcome.code }))
+        store.notify('error', t(cutting ? 'aiworkspace.canvas.clipboard.pasteFailedCut' : 'aiworkspace.canvas.clipboard.pasteFailed', { reason: pasteReason(outcome, cutting) }))
       }
     }, () => { if (cutting) desktopTransfers.release(record.offerId, clip.ids, operationId) })
   }
@@ -1515,19 +1571,36 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const [asking, setAsking] = useState<PasteQuestion | null>(null)
   const ask = (question: Omit<PasteQuestion, 'resolve'>) => new Promise<string | null>((resolve) => setAsking({ ...question, resolve }))
   const answer = (choice: string | null) => { asking?.resolve(choice); setAsking(null) }
+  const textEntry = () => registryEntries().find((e) => e.definition.type === 'richtext' && !e.variant)
   /** Text as a text Block (web addresses as links) where text can be inserted; otherwise what this canvas takes. */
-  const insertText = (text: string, at: { x: number; y: number } | null) => {
-    const entry = registryEntries().find((e) => e.definition.type === 'richtext' && !e.variant)
+  const insertText = (text: string, at: { x: number; y: number } | null, doc = textDocument(text)) => {
+    const entry = textEntry()
     if (!entry || insertReason) { store.notify('info', insertReason ?? t('aiworkspace.canvas.transfer.notAccepted')); return }
-    const doc = textDocument(text)
     if (!doc) { store.notify('info', t('aiworkspace.canvas.transfer.textTooLong')); return }
     const size = entrySize(entry)
     void insert({ entry, config: { doc: doc as Json } }, at ? { x: Math.round(at.x - size.w / 2), y: Math.round(at.y - size.h / 2) } : null)
   }
+  /** What a paste holds as a document of its own: its HTML when that says more than the text does. */
+  const richDocument = (reader: TransferReader) => {
+    const rich = reader.html ? htmlDocument(store, reader.html) : null
+    return rich && (rich.formatted || !reader.text?.trim()) ? rich.doc as unknown as Record<string, unknown> : undefined
+  }
+  /** The words copied together with files go in below them (a flow page: after them). */
+  const wordsBelow = (reader: TransferReader, words: string, at: { x: number; y: number } | null): AfterFiles => {
+    const c = camera.center
+    const base = at ?? camera.toWorld(c.x, c.y)
+    return (files) => {
+      const entry = textEntry()
+      if (!isFree || !entry) { insertText(words, null, richDocument(reader)); return }
+      // a file is centred on its point and at most 480 high, each next one a step further
+      const above = typeof files === 'object' ? files : files ? { x: base.x, y: base.y - 240, w: 0, h: 480 + 24 * (files - 1) } : null
+      insertText(words, above ? { x: above.x + above.w / 2, y: above.y + above.h + 24 + entrySize(entry).h / 2 } : base, richDocument(reader))
+    }
+  }
   /**
-   * A paste or a drop (`at`: the drop point on a free canvas), in the registered order (剪贴板规范 §2.3): this
-   * Workspace's objects behind the handle it carries → Zone references → a typed table → files (but not the picture a
-   * spreadsheet puts beside its table) → an HTML table → text (BuckyOS addresses, TSV, draw.io, SVG, plain text). A layer that does not fit or fails (another Workspace, an
+   * A paste or a drop (`at`: the drop point on a free canvas), in the registered order (剪贴板规范 §2.3): the canvas
+   * objects behind the handle it carries → Zone references → a typed table → files (but not the picture a
+   * spreadsheet puts beside its table) → an HTML table → text (BuckyOS addresses, TSV, draw.io, SVG, plain text). A layer that does not fit or fails (an
    * unreadable file) hands over to the next one; one representation makes one result.
    */
   const pasteFrom = async (reader: TransferReader, at: { x: number; y: number } | null): Promise<void> => {
@@ -1535,17 +1608,22 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const record = handle ? desktopTransfers.get(handle.offerId) : undefined
     if (handle && !record && isSpentCut(handle.offerId)) { store.notify('info', t('aiworkspace.canvas.clipboard.cutSpent')); return }
     if (record && record.source.app === AIWS_APP && CLIP_FORMAT in record.formats) {
-      if (record.scope?.workspaceId === store.session.workspaceId) {
+      const own = record.scope?.workspaceId === store.session.workspaceId
+      if (own || record.purpose !== 'cut') {
         const clip = await desktopTransfers.read(record.offerId, CLIP_FORMAT).catch(() => null) as Clip | PhotoClip | null | undefined
-        if (clip?.kind === 'directory-photo') {
+        // a directory's photos go to another Workspace as the files they are
+        if (clip?.kind === 'directory-photo' && own) {
           if (insertReason) { store.notify('info',insertReason); return }
           const c = camera.center
           const center = camera.toWorld(c.x,c.y)
-          await placePhoto(store,surfaceId,clip.file,at ?? {x:Math.round(center.x-160),y:Math.round(center.y-120)}).catch((err) => store.notify('error',describeError(err)))
+          await insertPhotos(store,surfaceId,clip.files,at ?? {x:Math.round(center.x-160),y:Math.round(center.y-120)}).catch((err) => store.notify('error',describeError(err)))
           return
         }
-        if (clip) { pasteClip(clip, record, at); return }
-      } else if (record.purpose === 'cut') { store.notify('info', t('aiworkspace.canvas.clipboard.cutOtherWorkspace')); return }
+        if (clip && clip.kind !== 'directory-photo') {
+          await pasteClip(clip, record, at).catch((error) => store.notify('error', t('aiworkspace.canvas.clipboard.pasteFailed', { reason: describeError(error) })))
+          return
+        }
+      } else { store.notify('info', t('aiworkspace.canvas.clipboard.cutOtherWorkspace')); return }
     }
     if (insertReason && importReason) { store.notify('info', insertReason); return }
     const refs = reader.contentRefs()
@@ -1554,14 +1632,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       // the originals stay (剪贴板规范 §6) — asked, not assumed
       const cutElsewhere = (record?.purpose === 'cut' && !(CLIP_FORMAT in record.formats)) || (handle?.cut === true && !record)
       if (cutElsewhere && await ask({ title: t('aiworkspace.canvas.transfer.copyNotMove'), choices: [{ id: 'copy', label: t('aiworkspace.canvas.transfer.copyIn'), testId: 'aiws-paste-ask-copy' }] }) === null) return
-      if (await importZone(refs.items, at)) return
+      if (await importZone(refs.items, at, undefined, refs.text ? wordsBelow(reader, refs.text, at) : undefined)) return
     }
     if (reader.typedTable() && reader.html) { openTableImport({ kind: 'clipboard', html: reader.html, text: reader.text ?? null }, false, at); return }
-    // a spreadsheet (Excel, LibreOffice, Numbers) puts a picture of the copied cells beside them: images that come
-    // with a table are that picture, and the table is what was copied
-    const table = clipboardTable(reader)
-    const tablePicture = table !== null && reader.files.every((file) => file.type.startsWith('image/'))
-    if (reader.files.length > 0 && !tablePicture) { await handleFiles(reader.files, at); return }
+    // a BuckyOS copy that is no typed table is text even when it holds one (a rich text with a table in it)
+    const table = handle ? null : clipboardTable(reader)
+    if (reader.files.length > 0 && !picturesTable(reader)) { await handleFiles(reader.files, at); return }
     if (table) { openTableImport(table, false, at); return }
     const text = reader.text ?? ''
     const addresses = reader.addresses()
@@ -1577,7 +1653,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     }
     if (looksLikeDrawio(text)) { void runImport({ name: t('aiworkspace.canvas.import.pastedName'), text }, at); return }
     if (/^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) { if (insertReason) store.notify('info', insertReason); else insertSvg(text, at); return }
-    if (text.trim()) { insertText(text, at); return }
+    const rich = richDocument(reader)
+    if (rich || text.trim()) { insertText(text, at, rich); return }
     store.notify('info', t('aiworkspace.canvas.transfer.notAccepted'))
   }
   /** The menu's Paste, or a shortcut the browser fired no paste event for (`turn`): the system clipboard, read on request. */

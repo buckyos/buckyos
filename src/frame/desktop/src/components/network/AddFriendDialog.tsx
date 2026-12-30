@@ -6,6 +6,7 @@ import { ArrowLeft, Check, Copy, UserPlus } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { useI18n } from '../../i18n/provider'
+import { useCopyText } from '../useCopyText'
 import { ObjectTitle } from '../../presentation/ObjectTitle'
 import { networkActions, networkCache } from './cache'
 import { FindPeople } from './FindPeople'
@@ -29,18 +30,18 @@ function outcomeOf(result: FriendRequestResult): AddFriendOutcome {
 
 function ShareLinkButton() {
   const { t } = useI18n()
-  const [copied, setCopied] = useState(false)
-  const copy = async () => {
+  const { state, copy } = useCopyText()
+  const copyLink = async () => {
     const text = await networkCache.shareText().catch(() => '')
-    if (!text) return
-    await navigator.clipboard?.writeText(text).catch(() => undefined)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1600)
+    if (text) await copy(text)
   }
   return (
-    <Button size="small" variant="outlined" startIcon={copied ? <Check size={13} /> : <Copy size={13} />} onClick={() => void copy()} data-testid="copy-share-link">
-      {t(copied ? 'network.addFriend.shareCopied' : 'network.addFriend.copyShareLink')}
-    </Button>
+    <span className="inline-flex flex-col items-start gap-1">
+      <Button size="small" variant="outlined" startIcon={state === 'copied' ? <Check size={13} /> : <Copy size={13} />} onClick={() => void copyLink()} data-testid="copy-share-link">
+        {t(state === 'copied' ? 'network.addFriend.shareCopied' : 'network.addFriend.copyShareLink')}
+      </Button>
+      {state === 'failed' ? <span role="alert" className="text-xs text-[color:var(--cp-danger)]" data-testid="copy-share-link-failed">{t('delivery.failure.copyText')}</span> : null}
+    </span>
   )
 }
 

@@ -2844,6 +2844,7 @@
   "filebrowser.status.selectedOf": "已選擇 {{count}} 項，共 {{total}} 項",
   "filebrowser.toast.addedToCollection": "已向 {{title}} 新增 {{count}} 個引用",
   "filebrowser.toast.copyItems": "已複製 {{count}} 項",
+  "filebrowser.toast.copyItemsNames": "已複製 {{count}} 項；其他應用程式只能貼上名稱",
   "filebrowser.toast.cut": "已剪下 {{count}} 項",
   "filebrowser.toast.delete": "已刪除 {{count}} 項（mock）",
   "filebrowser.toast.download": "正在下載 {{count}} 項（mock）",

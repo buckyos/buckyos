@@ -4,7 +4,7 @@
  * another client (an Agent) seen at once, read-only members, and the kernel's standard-table rules. */
 
 import type { Page } from '@playwright/test'
-import { asUser, expectAllCommitted, fitAll, hooks, openCanvas, test, expect, workspacePage, type Api } from './fixtures'
+import { asUser, expectAllCommitted, fitAll, hooks, inFront, openBeside, openCanvas, test, expect, workspacePage, workspaceWindow, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -432,4 +432,33 @@ test('TD11 copied and cut onto another canvas, the control keeps its own numeric
   expect((await todos('second')).find((e) => e.entity_id === 'tl')!.placement).toMatchObject({ w: 460, h: 480 })
   await expect(page.locator('[data-proj="tl~title~a"]')).toContainText('Write the report')
   await expect(page.getByTestId('aiws-notice').filter({ hasText: 'INVALID_SCHEMA' })).toHaveCount(0)
+})
+
+test('TD11 copied and its original deleted, then pasted here and into another workspace: a control of its own with the same items', async ({ page, api, context }) => {
+  const ws = await todoWorkspace(api, `todo-clip-gone ${Date.now()}`)
+  const other = await api.freeCanvas(ALICE, `todo-clip-other ${Date.now()}`)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await openBeside(page, other.workspace_id)
+  await inFront(page, ws.workspace_id)
+  const todos = async (id: string) => (await api.outline(ALICE, id) as Json[]).filter((e) => !e.deleted && e.kind === 'todo') as { entity_id: string; placement: Json; bindings: { items: string } }[]
+  const pasted = async (id: string) => {
+    const win = workspaceWindow(page, id)
+    await win.getByTestId('aiws-canvas').click({ position: { x: 1300, y: 850 } })
+    await page.keyboard.press('Control+v')
+    await expect.poll(async () => (await todos(id)).length).toBe(1)
+    const [copy] = await todos(id)
+    expect(copy.entity_id).not.toBe('tl')
+    expect(copy.placement).toMatchObject({ w: 460, h: 480 })
+    const rows = (await api.table(ALICE, id, { source_id: copy.bindings.items, limit: 10 })).rows.map((row: { values: Json }) => [row.values.title, row.values.status, row.values.due])
+    expect(rows).toEqual([['Write the report', 'todo', undefined], ['Call the bank', 'todo', '2026-01-02'], ['Plan the trip', 'doing', undefined], ['Pay rent', 'done', undefined]])
+    await expect(win.locator(`[data-proj^="${copy.entity_id}~title~"]`, { hasText: 'Write the report' })).toBeVisible()
+  }
+  await activate(page)
+  await page.keyboard.press('Control+c')
+  await page.keyboard.press('Delete')
+  await expect.poll(async () => (await todos(ws.workspace_id)).length).toBe(0)
+  await pasted(ws.workspace_id)
+  await inFront(page, other.workspace_id)
+  await pasted(other.workspace_id)
 })

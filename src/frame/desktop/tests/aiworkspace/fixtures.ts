@@ -461,6 +461,19 @@ export function workspaceWindow(page: Page, workspaceId: string) {
   return page.getByTestId('window-aiws-' + workspaceId.slice(3))
 }
 
+/** Another workspace opened beside the ones already on this desktop: nothing is reloaded. */
+export async function openBeside(page: Page, workspaceId: string) {
+  await toFront(page, 'aiworkspace')
+  await page.locator(`[data-testid="aiws-workspace-card"][data-workspace-id="${workspaceId}"]`).getByTestId('aiws-open').click()
+  const win = workspaceWindow(page, workspaceId)
+  await expect(win.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live', { timeout: 30_000 })
+  await win.getByRole('button', { name: desktopLabel('common.maximize') }).click()
+  await expect(win.getByTestId('aiws-canvas-view')).toBeVisible()
+}
+/** Brings a window to the front through the taskbar, which slides away under a maximized one. */
+export const toFront = (page: Page, app: string) => page.getByTestId(`taskbar-app-running-${app}`).dispatchEvent('click')
+export const inFront = (page: Page, workspaceId: string) => toFront(page, `aiws-${workspaceId.slice(3)}`)
+
 export async function openWorkspace(page: Page, token: string, workspaceId: string) {
   await openApp(page, token)
   await page.locator(`[data-testid="aiws-workspace-card"][data-workspace-id="${workspaceId}"]`).getByTestId('aiws-open').click()

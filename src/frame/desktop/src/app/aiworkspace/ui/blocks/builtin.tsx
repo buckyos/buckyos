@@ -13,14 +13,13 @@ import { randomId } from '../../api/ids'
 import type { ReadOk } from '../../api/session'
 import type { AnnotationContent, Json, KeyedContent, Operation, Reference, RichTextContent } from '../../api/types'
 import { StaticRichText } from '../../richtext/RichTextEditor'
-import { isGuestPrincipal } from '../../api/transport'
 import { standardTableOp } from 'buckyos'
 import { aiwsT, sdkLocale } from '../../i18n'
 import { useAiwsText } from '../../useAiwsText'
 import { NoteCard } from '../notes/Card'
 import { NoteLookInspector } from '../notes/Looks'
 import { markOf } from '../notes/model'
-import { readGuestName } from '../../state/guest'
+import { guestAuthorName } from '../../state/guest'
 import { useEdit, useLoad, useStore, useVersion, useWorkspaceUi } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
 import { pdfImportsOf } from '../canvas/pdfImportRequest'
@@ -423,12 +422,6 @@ function NoteEditorView(context: RenderContext) {
   return <NoteEditor entityId={context.source.entity_id} entity={context.source} readOnly={context.readOnlyReason !== null} startEditing={onCanvas || context.mode === 'show'} free={onCanvas} rotated={!!context.cell.placement?.rotation} intentKey={context.view === 'canvas' ? context.cell.entity_id : undefined} />
 }
 
-/** A guest signs its notes with the name it chose, as its annotations (the principal stays `author`). */
-function guestAuthorName(store: WorkspaceStore): { author_name?: string } {
-  const name = isGuestPrincipal(store.session.principal ?? '') ? readGuestName() : ''
-  return name ? { author_name: name } : {}
-}
-
 /** The note's style with `patch` (its data, not the Block's configuration). */
 async function noteStyleOps(store: WorkspaceStore, context: RenderContext, patch: Record<string, Json>): Promise<Operation[]> {
   const noteId = context.source?.entity_id
@@ -471,7 +464,7 @@ const note: BlockDefinition = {
   ],
   create: (args) => (args.existingSourceId ? [cellOp(args, 'note', args.existingSourceId)] : [
     // a title given at insertion is the note's text (a note written first, then placed): the Block itself has none
-    createOp(args.dataId, 'buckyos.annotation', args.contentFolderId, args.dataOrderKey, { kind: 'note', body: args.title ?? '', style: { look: args.store.userState.get<string>('ui:note-look') ?? (args.store.session.info().settings?.theme as { note_look?: string })?.note_look ?? 'sticky' }, ...guestAuthorName(args.store) }),
+    createOp(args.dataId, 'buckyos.annotation', args.contentFolderId, args.dataOrderKey, { kind: 'note', body: args.title ?? '', style: { look: args.store.userState.get<string>('ui:note-look') ?? (args.store.session.info().settings?.theme as { note_look?: string })?.note_look ?? 'sticky' }, ...guestAuthorName(args.store.session.principal) }),
     cellOp({ ...args, title: undefined }, 'note', args.dataId),
   ]),
 }

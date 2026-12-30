@@ -32,6 +32,7 @@ import { blockIdAt, blockIdPlugin } from './blockId'
 import { RichTextCollab } from './collab'
 import { astPlainText, deleteDraft, listDrafts, type RichTextDraft } from './drafts'
 import { FormatBubble, MarkdownSourceEditor, SlashMenu, type SlashItem } from './EditorMenus'
+import { localizeHtml, localizeSlice, richTextSerializer } from './html'
 import { codeFenceOnEnter, inputRulesPlugin, plainOnBackspace, undoInputRule, webAddresses } from './inputRules'
 import { markdownCodec, type MdCodec } from './markdownSource'
 import { placeholderPlugin } from './placeholder'
@@ -303,6 +304,9 @@ function buildView(
       openLink({ openEntity: onOpenEntity }, link.getAttribute('href') ?? '')
       return true
     },
+    clipboardSerializer: richTextSerializer(store),
+    transformPastedHTML: (html) => localizeHtml(store, html),
+    transformPasted: (slice) => localizeSlice(store, slice),
     // Markdown pasted as plain text becomes formatted text, web addresses links (Shift+paste keeps it as typed)
     clipboardTextParser: (text, $context, plain) => {
       const markdown = looksLikeMarkdown(text)

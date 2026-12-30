@@ -25,6 +25,12 @@ export function guestLabel(principal: string): string {
   return aiwsT('aiworkspace.core.guest.label', { id: principal.slice(GUEST_PREFIX.length, GUEST_PREFIX.length + 6) })
 }
 
+/** A guest signs its notes with the name it chose (the principal stays `author`). */
+export function guestAuthorName(principal: string | null): { author_name?: string } {
+  const name = isGuestPrincipal(principal ?? '') ? readGuestName() : ''
+  return name ? { author_name: name } : {}
+}
+
 /** The author line of an annotation: the chosen name of a guest, else its short label, else the principal. */
 export function authorLabel(payload: Pick<AnnotationPayload, 'author' | 'author_name'>): string | null {
   const { author, author_name } = payload

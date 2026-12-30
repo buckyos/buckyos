@@ -51,8 +51,9 @@ import { viewKey } from '../controls/data/viewState'
 import { useTableBase } from '../baseDate'
 import { FieldManager, FloatingFields } from '../FieldManager'
 import { quickColumnOps, insertColumnId } from '../fieldOps'
-import { copyDeferredWithCommand } from '../canvas/transfer'
-import { COPY_LIMIT, tableClipboard, tableCopiesOf, tableCopyNotice, type TableCopy } from '../import/copyTable'
+import { copyText } from '../../../../components/delivery'
+import { cancelDeferredCopy, copyDeferredWithCommand } from '../canvas/transfer'
+import { cellText, COPY_LIMIT, tableClipboard, tableCopiesOf, tableCopyNotice, type TableCopy } from '../import/copyTable'
 import { usePhone } from '../shell/shellContext'
 import { useAclRev } from '../permissions/aclData'
 import { TablePager, isFolded, type Folding, type PagerQuery } from '../tablePager'
@@ -464,7 +465,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     const copied = (picked: QueryRow[], total = picked.length) => {
       const typed = tableClipboard(shown, picked, base)
       const text = !wholeBlock && asTree && !fieldIds && titleField ? rowsOutline(picked, (row) => recordTitle(titleField, row, '')) : typed.text
-      return { html: typed.html, text, count: picked.length, total }
+      return { html: typed.html, text, fields: shown, rows: picked, total, base: base ?? null }
     }
     if (only) return copied(rows.rows.filter((row) => row && only.has(row.record_id)))
     const view = (all: readonly QueryRow[], total: number) => copied(all.filter((row) => !row.tree?.context), total)
@@ -490,6 +491,15 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       if (!result.ok) throw new Error(t('aiworkspace.data.table.clipboardRefused'))
       store.notify('info', tableCopyNotice(copied))
     }).catch((error: unknown) => store.notify('error', t('aiworkspace.data.table.copyFailed', { reason: describeError(error) })))
+  }
+  const copyCell = (recordId: string, fieldId: string) => {
+    const row = rows.rows.find((r) => r?.record_id === recordId)
+    const field = fields?.find((f) => f.field_id === fieldId)
+    if (!row || !field) return
+    // a large table still being copied must not land on top of this
+    cancelDeferredCopy()
+    copyText(cellText(field, row.values[fieldId], base)).then(() => store.notify('info', t('aiworkspace.data.table.copiedCell')),
+      (error: unknown) => store.notify('error', t('aiworkspace.data.table.copyFailed', { reason: describeError(error) })))
   }
   // the Block toolbar's "copy as table" reaches the editor as an intent (once per request: effects run twice on a development mount)
   const copyRef = useRef(copyRows)
@@ -1258,7 +1268,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           onDeleteRows={canDelete || (staticWrite && caps.includes('delete')) ? deleteRecords : undefined} onDeleteColumns={canChangeFields ? deleteFields : undefined}
           onHideColumns={showHandles && columnsReason === null ? (ids) => saveColumns(entries.map((entry) => (ids.includes(entry.field.field_id) ? { ...entry, shown: false } : entry))) : undefined}
           onSortColumn={compact ? undefined : (fieldId, direction) => setSessionView({ filter: sessionView.filter, sorts: [{ field_id: fieldId, direction }] })}
-          onCopy={canCopy ? (recordIds, fieldIds) => copyRows(recordIds ? new Set(recordIds) : null, fieldIds) : undefined}
+          onCopy={canCopy ? (recordIds, fieldIds) => copyRows(recordIds ? new Set(recordIds) : null, fieldIds) : undefined} onCopyCell={canCopy ? copyCell : undefined}
           base={base} tree={tree.grid} onAskDeleteRows={!interactiveStatic && tree.askDelete ? tree.askDelete : undefined} />
       )}
       {(!compact || reading || activeSearch || typeof payload.config?.empty_text === 'string') && !rows.error && !pending && rows.done && rows.total === 0 &&

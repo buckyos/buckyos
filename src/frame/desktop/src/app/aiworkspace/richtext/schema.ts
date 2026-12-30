@@ -56,7 +56,8 @@ const nodeDom: Record<string, Pick<NodeSpec, 'toDOM' | 'parseDOM' | 'selectable'
   heading: {
     defining: true,
     toDOM: (node): DOMOutputSpec => [`h${node.attrs.level}`, blockAttrs(node), 0],
-    parseDOM: [1, 2, 3].map((level): TagParseRule => ({ tag: `h${level}`, getAttrs: (dom) => ({ level, block_id: blockIdFromDom(dom) }) })),
+    // the schema has three levels: a deeper heading of another page is the third
+    parseDOM: [1, 2, 3, 4, 5, 6].map((level): TagParseRule => ({ tag: `h${level}`, getAttrs: (dom) => ({ level: Math.min(level, 3), block_id: blockIdFromDom(dom) }) })),
   },
   bullet_list: {
     toDOM: (node): DOMOutputSpec => ['ul', blockAttrs(node), 0],
@@ -137,8 +138,13 @@ function allowedHref(href: string, schemes: string[]): boolean {
 
 function markDom(name: string, def: MarkDef): Pick<MarkSpec, 'toDOM' | 'parseDOM'> {
   switch (name) {
-    case 'strong': return { toDOM: () => ['strong', 0], parseDOM: [{ tag: 'strong' }, { tag: 'b' }, { style: 'font-weight=bold' }] }
-    case 'em': return { toDOM: () => ['em', 0], parseDOM: [{ tag: 'em' }, { tag: 'i' }] }
+    case 'strong': return { toDOM: () => ['strong', 0], parseDOM: [
+      { tag: 'strong' },
+      // Google Docs wraps its whole copy in a `<b>` that is not bold
+      { tag: 'b', getAttrs: (dom) => (/^(normal|[1-4]00)$/.test(dom.style.fontWeight) ? false : null) },
+      { style: 'font-weight', getAttrs: (value) => (/^(bold(er)?|[5-9]\d{2})$/.test(value) ? null : false) },
+    ] }
+    case 'em': return { toDOM: () => ['em', 0], parseDOM: [{ tag: 'em' }, { tag: 'i' }, { style: 'font-style=italic' }] }
     case 'strike': return { toDOM: () => ['s', 0], parseDOM: [{ tag: 's' }, { tag: 'del' }, { tag: 'strike' }] }
     case 'code': return { toDOM: () => ['code', 0], parseDOM: [{ tag: 'code' }] }
     case 'link': {

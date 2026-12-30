@@ -1,24 +1,30 @@
 /* The canvas selection as a transfer (剪贴板规范 §2, §2.3, §3.4): what a copy, a cut or the Shell's delivery puts down
  * and what a paste looks for.
  *
- *   private     the objects themselves (`application/vnd.buckyos-aiws.clip+json`) stay in a desktop transfer record,
- *               scoped to the source Workspace; the system clipboard carries only its handle
- *   standard    a Zone reference list for the resource Blocks (their FileObject), so Files and chat take the files
- *   for people  `text/plain`: the selected Blocks' text or titles; `text/html` the same with the files as links (it
- *               also carries the handle where custom formats do not travel)
+ *   private     the objects themselves with the data they show (`application/vnd.buckyos-aiws.clip+json`) stay in a
+ *               desktop transfer record; the system clipboard carries only its handle
+ *   standard    a selection of files: their Zone reference list, so Files and chat take the files; files among other
+ *               things are links in the HTML
+ *   for people  `text/plain`: the selected Blocks' text or titles; `text/html` the same with their format and the files
+ *               as links (it also carries the handle where custom formats do not travel)
  *
  * Nothing internal (ids, JSON, markers) goes into `text/plain`. */
 
+import { isDataControl } from '@controls/contract'
 import { plainText as plainInline } from '@controls/inline'
 import type { ZoneContent } from 'buckyos/content'
 import { buckyosAddressUri, CONTENT_REFS_FORMAT, contentRefsHtml, contentRefsValue, type TransferRepresentations } from 'buckyos/transfer'
 import type { AssetPayload } from '../../api/types'
 import type { WorkspaceStore } from '../../state/store'
-import type { TableCopy } from '../import/copyTable'
+import { plainTable, type ShownTable, type TableCopy } from '../import/copyTable'
 import { blockRegistry } from '../blocks/registry'
 import { controlRegistry } from '../controls/registry'
+import { recordTitle, titleFieldOf } from '../table/model'
+import { formatValue, type ValueDef } from '../values'
 import { randomId } from '../../api/ids'
+import { objectTitle, richTextHtml, richTextWords } from '../../richtext/html'
 import { webAddresses } from '../../richtext/inputRules'
+import type { ClipDatum } from './clipData'
 
 /** The AI Workspace's object clip (registered in 剪贴板规范 §2.1). */
 export const CLIP_FORMAT = 'application/vnd.buckyos-aiws.clip+json'
@@ -33,8 +39,11 @@ export const isSpentCut = (offerId: string) => spent.has(offerId)
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
-/** One selected Block as people read it, and its file when it is a resource Block. */
-export interface SelectionItem { text: string; ref?: ZoneContent }
+/** One selected Block as people read it (`html`: with its format), and its file when it is a resource Block. */
+export interface SelectionItem { text: string; html: string; ref?: ZoneContent }
+
+/** What is known of the selected Blocks when they are written down: their data, and the rows a table Block shows. */
+export interface SelectionFacts { datum: (id: string) => ClipDatum | undefined; table?: (cellId: string) => ShownTable | undefined }
 
 /** A resource Block's FileObject as a Zone reference (its name, type and size as hints). */
 export function assetRef(asset: AssetPayload, name?: string): ZoneContent {
@@ -45,52 +54,96 @@ export function assetRef(asset: AssetPayload, name?: string): ZoneContent {
   }
 }
 
+/** A file as one item: its name, linked where HTML is read. */
+export function fileItem(asset: AssetPayload, name?: string): SelectionItem {
+  const ref = assetRef(asset, name)
+  return { text: asset.file_name ?? name ?? '', html: `<p>${contentRefsHtml([ref]).replace(/^<meta charset="utf-8">/, '')}</p>`, ref }
+}
+
+const paragraph = (text: string) => (text ? `<p>${escapeHtml(text).replace(/\n/g, '<br>')}</p>` : '')
+const lines = (...texts: (string | undefined)[]) => texts.filter(Boolean).join('\n')
+
 /**
- * The selected Blocks (top level, in order) as people read them, from what is known now — a copy event writes in its
- * dispatch: a text or note Block's words as the canvas shows them, a shape's or node's label, a resource Block's file
- * name (with its reference when its data was read, `assets`), a group's or control's title and contents, else the
- * Block's title or its type.
+ * The selected Blocks (top level, in order) as people read them, from their data: a rich text with its format, a note's
+ * words, a shape's or node's label, a file by its name (with its reference, where it may leave the workspace), a table
+ * by its title and the rows it shows, a record's and a directory's contents, a to-do list, calendar or map by what is on
+ * it, a group with everything inside; else the Block's title or its type. Never from the page: what is off the screen or
+ * drawn too small to read has no words there. `missing`: what is not known yet, by the data it waits for and by name.
+ * Without `facts.table` (a cut, the text alone) tables and what is on a control are their titles, files their names.
  */
-export function selectionItems(store: WorkspaceStore, ids: string[], root: ParentNode, assets: ReadonlyMap<string, AssetPayload>): SelectionItem[] {
-  const shown = (id: string) => (root.querySelector<HTMLElement>(`.aiws-frame-block[data-block-id="${CSS.escape(id)}"], [data-flow-item][data-cell-id="${CSS.escape(id)}"]`)?.innerText ?? '').replace(/\n{3,}/g, '\n\n').trim()
-  const textOf = (id: string, depth: number): string => {
+export function selectionItems(store: WorkspaceStore, ids: string[], facts: SelectionFacts): { items: SelectionItem[]; missing: { id: string; label: string }[] } {
+  const missing: { id: string; label: string }[] = []
+  const describe = (id: string, depth: number): SelectionItem => {
     const entity = store.outline.get(id)
-    if (!entity) return ''
+    if (!entity) return { text: '', html: '' }
     const title = entity.title ? plainInline(entity.title) : ''
+    const plain = (text: string): SelectionItem => ({ text, html: paragraph(text) })
+    const waits = (dataId: string) => { if (store.outline.get(dataId)) missing.push({ id: dataId, label: title || objectTitle(store, dataId) }) }
     if (entity.type_id === 'buckyos.container') {
-      const inner = depth < 8 ? store.outline.childrenOf(id).map((child) => textOf(child.entity_id, depth + 1)).filter(Boolean) : []
-      return [title, ...inner].filter(Boolean).join('\n') || controlRegistry.get(entity.kind)?.title || ''
+      const name = title || controlRegistry.get(entity.kind)?.title || ''
+      if (isDataControl(entity.kind)) {
+        const tables = facts.table ? Object.values(entity.bindings ?? {}).flat().filter((source) => store.outline.get(source)?.type_id === 'buckyos.table-source') : []
+        return plain(lines(name, ...tables.flatMap((source) => {
+          const datum = facts.datum(source)
+          if (datum?.type !== 'table') { waits(source); return [] }
+          const field = titleFieldOf(datum.fields, datum.payload.title_field_id)
+          return datum.rows.map((row) => recordTitle(field, row, ''))
+        })))
+      }
+      const inner = depth < 8 ? store.outline.childrenOf(id).map((child) => describe(child.entity_id, depth + 1)).filter((item) => item.text) : []
+      return inner.length ? { text: lines(title, ...inner.map((item) => item.text)), html: paragraph(title) + inner.map((item) => item.html).join('') } : plain(name)
     }
     const source = entity.source_id ? store.outline.get(entity.source_id) : undefined
     const view = entity.view_type ?? ''
-    if (view === 'richtext' || view === 'note') return shown(id) || title || source?.title || ''
-    if (view === 'asset') return assets.get(entity.source_id ?? '')?.file_name ?? source?.name ?? title
-    return title || source?.title || source?.name || (view === 'connector' ? '' : blockRegistry.get(view)?.title ?? '')
+    const name = title || (source?.title ? plainInline(source.title) : '') || source?.name || (view === 'connector' ? '' : blockRegistry.get(view)?.title ?? '')
+    if (view === 'table') {
+      const table = facts.table?.(id)
+      if (!table) { if (facts.table && source) waits(source.entity_id); return plain(name) }
+      const { text, html } = plainTable(table)
+      return { text: lines(name, text.replace(/\n$/, '')), html: paragraph(name) + html }
+    }
+    if (!source || !['richtext', 'note', 'asset', 'record', 'directory'].includes(view)) return plain(name)
+    const datum = facts.datum(source.entity_id)
+    if (!datum) { waits(source.entity_id); return plain(name) }
+    switch (datum.type) {
+      case 'richtext': {
+        const words = richTextWords(store, datum.content)
+        return words ? { text: words, html: richTextHtml(store, datum.content) } : plain(title)
+      }
+      case 'note': return plain(lines(String(datum.payload.body ?? ''), ...((datum.payload.checklist ?? []) as { text: string }[]).map((item) => item.text)) || title)
+      case 'asset': {
+        const file = fileItem(datum.payload, source.name ?? title)
+        return datum.exportable && facts.table ? file : plain(file.text)
+      }
+      case 'record': return plain(lines(title, ...datum.schema.properties.map((def) => { const value = formatValue(def as ValueDef, datum.props[def.key]); return value && datum.props[def.key] !== null ? `${def.name}: ${value}` : '' })) || name)
+      case 'dir': return plain(lines(name, ...Object.keys(datum.payload.members ?? {})))
+      default: return plain(name)
+    }
   }
-  const items = ids.map((id) => {
-    const entity = store.outline.get(id)
-    const asset = entity?.view_type === 'asset' ? assets.get(entity.source_id ?? '') : undefined
-    return { text: textOf(id, 0), ...(asset ? { ref: assetRef(asset, store.outline.get(entity?.source_id ?? '')?.name ?? undefined) } : {}) }
-  })
+  const items = ids.map((id) => describe(id, 0))
   // nothing to read (lines without labels): their types, so the clipboard still holds something for people
-  if (items.every((item) => !item.text)) for (const [i, item] of items.entries()) item.text = blockRegistry.get(store.outline.get(ids[i])?.view_type ?? '')?.title ?? ''
-  return items
+  if (items.every((item) => !item.text)) for (const [i, item] of items.entries()) { item.text = blockRegistry.get(store.outline.get(ids[i])?.view_type ?? '')?.title ?? ''; item.html = paragraph(item.text) }
+  return { items, missing }
+}
+
+/** Are these Blocks files and nothing else? Only then does a copy write the reference list (剪贴板规范 §2.2). */
+export function onlyFiles(store: WorkspaceStore, ids: string[]): boolean {
+  return ids.every((id) => { const entity = store.outline.get(id); return entity?.view_type === 'asset' && !!store.outline.get(entity.source_id ?? '')?.capabilities.includes('export') })
 }
 
 /** Everything one write of the selection puts down besides the private clip: the text, the HTML (files as marked
- * links), and the reference list of its files (`text/uri-list` too when every item is a file). */
-export function selectionRepresentations(items: SelectionItem[], table?: TableCopy): TransferRepresentations {
+ * links), and, when every item is a file, their reference list and addresses. `table`: the selection is this table
+ * alone, called `title`. */
+export function selectionRepresentations(items: SelectionItem[], table?: { copy: TableCopy; title: string }): TransferRepresentations {
   if (table) return {
-    'text/plain': table.text,
-    'text/html': table.html.replace('<table ', () => `<table title="${escapeHtml(items[0].text)}" `),
+    'text/plain': table.copy.text,
+    'text/html': table.copy.html.replace('<table ', () => `<table title="${escapeHtml(table.title)}" `),
   }
-  const words = items.filter((item) => item.text)
   const refs = items.flatMap((item) => (item.ref ? [item.ref] : []))
-  const html = items.map((item) => (item.ref ? `<p>${contentRefsHtml([item.ref]).replace(/^<meta charset="utf-8">/, '')}</p>` : item.text ? `<p>${escapeHtml(item.text).replace(/\n/g, '<br>')}</p>` : '')).join('')
-  const out: TransferRepresentations = { 'text/plain': words.map((item) => item.text).join('\n\n'), 'text/html': `<meta charset="utf-8">${html}` }
-  if (refs.length) {
+  const out: TransferRepresentations = { 'text/plain': items.map((item) => item.text).filter(Boolean).join('\n\n'), 'text/html': `<meta charset="utf-8">${items.map((item) => item.html).join('')}` }
+  if (refs.length && refs.length === items.length) {
     out[CONTENT_REFS_FORMAT] = contentRefsValue(refs)
-    if (refs.length === items.length) out['text/uri-list'] = refs.map((ref) => buckyosAddressUri(ref.source)).join('\r\n')
+    out['text/uri-list'] = refs.map((ref) => buckyosAddressUri(ref.source)).join('\r\n')
   }
   return out
 }

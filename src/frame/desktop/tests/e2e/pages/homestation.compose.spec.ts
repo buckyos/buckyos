@@ -1,3 +1,5 @@
+import { contentRefsRepresentations } from 'buckyos/transfer'
+import type { ZoneContent } from 'buckyos/content'
 import { expect, test, type Page } from '@playwright/test'
 
 /* HomeStation composer: editing a post, long reads, drafts and schedules, paste and drop, @-mentions, place and the
@@ -308,6 +310,85 @@ test.describe('HomeStation composer on a desktop', () => {
     await expect(rows.filter({ hasText: 'zone-photo.jpg' })).toHaveAttribute('data-status', 'uploaded')
     await expect(rows.filter({ hasText: 'trip.jpg' })).toHaveCount(0)
     expect(errors).toEqual([])
+  })
+
+  test('HS-01 a picture copied together with words: one attachment, the words at the caret, no file name', async ({ page }) => {
+    const errors = trackErrors(page)
+    await openHomeStation(page)
+    await page.getByTestId('hs-publish-open').click()
+    const photo: ZoneContent = { origin: 'zone', kind: 'file', source: { kind: 'object-id', objectId: 'cyfile:mock-zone-photo' }, objId: 'cyfile:mock-zone-photo', hints: { name: 'zone-photo.jpg', mime: 'image/jpeg' } }
+    const html = `${contentRefsRepresentations([photo])['text/html']}<p>from the balcony</p>`
+    const paste = (element: HTMLElement, html: string) => {
+      const data = new DataTransfer()
+      data.setData('text/html', html)
+      data.setData('text/plain', 'zone-photo.jpg\nfrom the balcony')
+      element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    }
+    const text = page.getByTestId('hs-publish-text')
+    await text.fill('A view , at last')
+    await text.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(7, 7) })
+    await text.evaluate(paste, html)
+    await expect(page.getByTestId('hs-publish-attachment')).toHaveCount(1)
+    await expect(page.getByTestId('hs-publish-attachment')).toHaveAttribute('data-name', 'zone-photo.jpg')
+    await expect(text).toHaveValue('A view from the balcony, at last')
+
+    // dropped, the words go to the text as well
+    await text.fill('')
+    await text.evaluate((element, html) => {
+      const data = new DataTransfer()
+      data.setData('text/html', html)
+      data.setData('text/plain', 'zone-photo.jpg\nfrom the balcony')
+      element.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }))
+    }, html)
+    await expect(page.getByTestId('hs-publish-attachment')).toHaveCount(2)
+    await expect(text).toHaveValue('from the balcony')
+    expect(errors).toEqual([])
+  })
+
+  test('HS-01 a long read takes the picture and the words once, pasted or dropped', async ({ page }) => {
+    await openHomeStation(page)
+    await page.getByTestId('hs-publish-open').click()
+    await page.getByTestId('hs-publish-mode-article').click()
+    const editor = page.getByTestId('hs-article-editor')
+    await editor.click()
+    const photo: ZoneContent = { origin: 'zone', kind: 'file', source: { kind: 'object-id', objectId: 'cyfile:mock-zone-photo' }, hints: { name: 'zone-photo.jpg' } }
+    const html = `${contentRefsRepresentations([photo])['text/html']}<p>from the balcony</p>`
+    for (const kind of ['paste', 'drop'] as const) {
+      await editor.evaluate((element, { html, kind }) => {
+        const data = new DataTransfer()
+        data.setData('text/html', html)
+        data.setData('text/plain', 'zone-photo.jpg\nfrom the balcony')
+        const box = element.getBoundingClientRect()
+        element.dispatchEvent(kind === 'paste' ? new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+          : new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true, clientX: box.x + 20, clientY: box.bottom - 4 }))
+      }, { html, kind })
+      await expect(editor.getByTestId('hs-article-image'), kind).toHaveCount(kind === 'paste' ? 1 : 2)
+      await expect(editor.getByText('from the balcony'), kind).toHaveCount(kind === 'paste' ? 1 : 2)
+      await expect(editor.getByText('zone-photo.jpg'), kind).toHaveCount(0)
+    }
+  })
+
+  test('HS-02 cells copied in Excel are text only; a screenshot on its own is an attachment', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await openHomeStation(page)
+    await page.getByTestId('hs-publish-open').click()
+    const text = page.getByTestId('hs-publish-text')
+    const write = (cells: boolean) => page.evaluate(async ({ cells, base64 }) => {
+      const png = await (await fetch(`data:image/png;base64,${base64}`)).blob()
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png, ...(cells ? {
+        'text/plain': new Blob(['Item\tPrice\nApple\t12\n'], { type: 'text/plain' }),
+        'text/html': new Blob(['<table><tr><td>Item</td><td>Price</td></tr><tr><td>Apple</td><td>12</td></tr></table>'], { type: 'text/html' }),
+      } : {}) })])
+    }, { cells, base64: PNG.toString('base64') })
+    await write(true)
+    await text.focus()
+    await page.keyboard.press('ControlOrMeta+V')
+    await expect(text).toHaveValue(/^Item\tPrice\nApple\t12\n?$/)
+    await expect(page.getByTestId('hs-publish-attachment')).toHaveCount(0)
+    await write(false)
+    await text.focus()
+    await page.keyboard.press('ControlOrMeta+V')
+    await expect(page.getByTestId('hs-publish-attachment')).toHaveCount(1)
   })
 
   test('P10 @ in a comment picks a person; someone who can’t see the post is pointed out first', async ({ page }) => {

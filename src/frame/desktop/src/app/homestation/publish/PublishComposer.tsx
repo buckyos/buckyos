@@ -437,22 +437,20 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
     void readShareFiles(received).then(takeFiles, (failure: unknown) => notice(shareErrorText(t, failure) ?? String(failure)))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const insertWords = (field: HTMLTextAreaElement, words: string) => {
+    field.setRangeText(words, field.selectionStart, field.selectionEnd, 'end')
+    void textField.onChange({ type: 'change', target: field })
+  }
+
   const onPaste = (event: ClipboardEvent<HTMLFormElement>) => {
     const target = event.target as HTMLElement
     if (target.closest('.hs-article-input')) return
     const transfer = readComposerTransfer(event.clipboardData)
-    if (transfer.zone.length) {
+    if (transfer.zone.length || transfer.files.length) {
       event.preventDefault()
-      attachZone(transfer.zone)
-      return
-    }
-    if (transfer.files.length) {
-      event.preventDefault()
-      takeFiles(transfer.files)
-      if (transfer.text && target instanceof HTMLTextAreaElement && target.name === 'text') {
-        target.setRangeText(transfer.text, target.selectionStart, target.selectionEnd, 'end')
-        void textField.onChange({ type: 'change', target })
-      }
+      if (transfer.zone.length) attachZone(transfer.zone)
+      else takeFiles(transfer.files)
+      if (transfer.text && target instanceof HTMLTextAreaElement && target.name === 'text') insertWords(target, transfer.text)
       return
     }
     if (transfer.url && mode === 'post' && !form.getValues('link') && target instanceof HTMLTextAreaElement) setUrlOffer(transfer.url)
@@ -479,8 +477,13 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
     if (!acceptsDrag(event.dataTransfer)) return
     event.preventDefault()
     const transfer = readComposerTransfer(event.dataTransfer)
-    if (transfer.zone.length) attachZone(transfer.zone)
-    else if (transfer.files.length) takeFiles(transfer.files)
+    if (transfer.zone.length) {
+      attachZone(transfer.zone)
+      // the words copied with the files
+      const field = event.currentTarget.elements.namedItem('text')
+      if (transfer.text && mode === 'article') editorApi.current?.insertText(transfer.text)
+      else if (transfer.text && field instanceof HTMLTextAreaElement) insertWords(field, transfer.text)
+    } else if (transfer.files.length) takeFiles(transfer.files)
   }
 
   const switchMode = (next: DraftMode) => {

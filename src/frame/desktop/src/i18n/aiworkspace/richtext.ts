@@ -4,6 +4,7 @@ export const en: Record<string, string> = {
   // the editor
   'aiworkspace.richtext.openFailed': 'Couldn’t open the rich text: {{detail}}',
   'aiworkspace.richtext.renderFailed': 'Couldn’t render: {{detail}}',
+  'aiworkspace.richtext.unavailableObject': 'Unavailable object',
   'aiworkspace.richtext.annotate.nothingSelected': 'Select the text to comment on first, or put the caret in the block to comment on.',
   'aiworkspace.richtext.block.text': 'Text',
   'aiworkspace.richtext.block.heading': 'Heading {{level}}',
@@ -76,6 +77,7 @@ export const en: Record<string, string> = {
 export const zh: Record<string, string> = {
   'aiworkspace.richtext.openFailed': '无法打开富文本：{{detail}}',
   'aiworkspace.richtext.renderFailed': '无法渲染：{{detail}}',
+  'aiworkspace.richtext.unavailableObject': '无法访问的对象',
   'aiworkspace.richtext.annotate.nothingSelected': '请先选中要评论的文字，或把光标放在要评论的块里。',
   'aiworkspace.richtext.block.text': '正文',
   'aiworkspace.richtext.block.heading': '标题 {{level}}',

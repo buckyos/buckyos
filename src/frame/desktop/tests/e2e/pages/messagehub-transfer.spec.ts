@@ -98,6 +98,61 @@ test('Zone files pasted into the input become attachments, their names are not t
   await expect(page.getByTestId('conversation-history')).toHaveAttribute('data-raw-count', '0')
 })
 
+/** What a mixed copy leaves on the clipboard: the file's marked link and the words, without a reference list. */
+const mixed = (path: string, words: string) => {
+  const name = path.split('/').pop()!
+  return { 'text/plain': `${name}\n${words}`, 'text/html': `${contentRefsRepresentations([zoneFile(path)])['text/html']}<p>${words}</p>` }
+}
+
+test('MH-01 a picture copied together with words: one attachment, the words at the caret, no file name', async ({ page }) => {
+  await openSession(page, 'Paste a picture and words')
+  const textarea = page.locator('textarea')
+  await textarea.fill('See , thanks')
+  await textarea.evaluate((element: HTMLTextAreaElement, data) => {
+    element.focus()
+    element.setSelectionRange(4, 4)
+    const transfer = new DataTransfer()
+    for (const [type, value] of Object.entries(data)) transfer.setData(type, value)
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }))
+  }, mixed('/home/Pictures/sketches/design-sketch.png', 'the second sketch'))
+  const composer = page.getByTestId('message-composer')
+  await expect(composer.getByRole('button', { name: /^Remove / })).toHaveCount(1)
+  await expect(composer.getByRole('button', { name: 'Remove design-sketch.png', exact: true })).toBeVisible()
+  await expect(textarea).toHaveValue('See the second sketch, thanks')
+
+  // the same dropped on the history
+  await textarea.fill('')
+  await dropData(page, '[data-testid="conversation-history"]', mixed('/home/Documents/Kyoto Trip Plan.md', 'day two is new'))
+  await expect(composer.getByRole('button', { name: 'Remove Kyoto Trip Plan.md', exact: true })).toBeVisible()
+  await expect(textarea).toHaveValue('day two is new')
+})
+
+test('MH-02 cells copied in Excel are text only; a screenshot on its own is an attachment', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await openSession(page, 'Paste from Excel')
+  const textarea = page.locator('textarea')
+  const composer = page.getByTestId('message-composer')
+  const write = (cells: boolean) => page.evaluate(async (cells) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 8
+    canvas.getContext('2d')!.fillRect(0, 0, 8, 8)
+    const png = await new Promise<Blob>((done) => canvas.toBlob((blob) => done(blob!), 'image/png'))
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png, ...(cells ? {
+      'text/plain': new Blob(['Item\tPrice\nApple\t12\n'], { type: 'text/plain' }),
+      'text/html': new Blob(['<table><tr><td>Item</td><td>Price</td></tr><tr><td>Apple</td><td>12</td></tr></table>'], { type: 'text/html' }),
+    } : {}) })])
+  }, cells)
+  await write(true)
+  await textarea.focus()
+  await page.keyboard.press('ControlOrMeta+V')
+  await expect(textarea).toHaveValue(/^Item\tPrice\nApple\t12\n?$/)
+  await expect(composer.getByRole('button', { name: /^Remove / })).toHaveCount(0)
+  await write(false)
+  await textarea.focus()
+  await page.keyboard.press('ControlOrMeta+V')
+  await expect(composer.getByRole('button', { name: /^Remove / })).toHaveCount(1)
+})
+
 test('through the system clipboard: a copied Zone file arrives by its HTML links, a cyfs:// address stays text', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await openSession(page, 'System clipboard')

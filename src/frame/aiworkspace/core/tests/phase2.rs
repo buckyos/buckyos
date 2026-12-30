@@ -144,6 +144,29 @@ fn own_data_follows_its_block_and_shared_data_never_does() {
 }
 
 #[test]
+fn a_commit_making_a_table_its_records_and_its_block_is_undone_and_redone_whole() {
+    let mut ws = MemWorkspace::new();
+    ws.ok(json!(surface("s1", "free")));
+    // the Block comes last, as a paste makes it: undoing deletes it first, and its own table with it
+    let made = ws.ok(json!([
+        table("own", "s1-content"),
+        { "op": "entity.create", "entity_id": "body", "type_id": TYPE_RICHTEXT, "parent_id": "own", "order_key": "a",
+          "payload": { "content": { "type": "doc", "content": [{ "type": "paragraph", "attrs": { "block_id": "p" }, "content": [{ "type": "text", "text": "正文" }] }] } } },
+        { "op": "table.insert_records", "source_id": "own", "records": [
+            { "record_id": "r1", "values": { "title": "一", "n": 1 }, "body_ref": { "entity_id": "body" } }, { "record_id": "r2", "values": { "title": "二" } }] },
+        cell("b-own", "s1", Some("own"), "table", json!({ "x": 0, "y": 0, "w": 10, "h": 10 })),
+    ]));
+    let alive = |ws: &MemWorkspace| ["own", "body", "b-own"].map(|id| ws.store.entities[id].alive());
+    let undone = ws.undo(made).map_err(|f| f.to_json()).unwrap();
+    assert_eq!(alive(&ws), [false; 3]);
+    ws.undo(undone).map_err(|f| f.to_json()).unwrap();
+    assert_eq!(alive(&ws), [true; 3]);
+    let live: Vec<_> = ws.store.records.values().filter(|r| r.source_id == "own" && r.alive()).map(|r| (r.record_id.clone(), r.body_entity_id.clone())).collect();
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(live.contains(&("r1".to_string(), Some("body".to_string()))));
+}
+
+#[test]
 fn entity_clone_copies_data_and_a_same_canvas_copy_owns_its_clone() {
     use aiworkspace_core::plan::resolve_cell;
     let mut ws = MemWorkspace::new();

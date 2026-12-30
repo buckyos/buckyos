@@ -428,3 +428,23 @@ test('an uploader has separate wall, link, comment and export rights across two 
     await expect(page.getByTestId('aiws-directory-remove')).toHaveCount(0)
   } finally { await owner.close() }
 })
+
+test('whoever may export copies a photo of the album and pastes it on the canvas as a picture', async ({ api, browser }) => {
+  const ws = await album(api)
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] })
+  const page = await context.newPage()
+  try {
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'free')
+    await page.getByTestId('aiws-canvas-block-album').click({ position: { x: 20, y: 20 } })
+    await page.keyboard.press('Enter')
+    await page.getByRole('button', { name: '全部照片', exact: true }).click()
+    await tile(page, 'first.png').click({ button: 'right' })
+    await page.getByTestId('aiws-directory-photo-copy').click()
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('first.png')
+    await page.getByTestId('aiws-canvas').click({ position: { x: 1200, y: 780 } })
+    await page.keyboard.press('Control+v')
+    const pictures = async () => (await api.outline(ALICE, ws.workspace_id)).filter((e: { view_type?: string; deleted?: boolean }) => e.view_type === 'asset' && !e.deleted) as { source_id: string }[]
+    await expect.poll(async () => (await pictures()).length).toBe(1)
+    expect((await api.read(ALICE, ws.workspace_id, (await pictures())[0].source_id)).content.payload.object_id).toBe((await ws.members())['first.png'].object_id)
+  } finally { await context.close() }
+})

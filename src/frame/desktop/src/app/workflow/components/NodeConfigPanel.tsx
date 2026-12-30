@@ -1,7 +1,8 @@
 /* ── Workflow node config panel (read-only) ── */
 
 import { useI18n } from '../../../i18n/provider'
-import { Copy, X } from 'lucide-react'
+import { useCopyText } from '../../../components/useCopyText'
+import { Check, Copy, X } from 'lucide-react'
 import type {
   AnalysisIssue,
   WorkflowGraphNode,
@@ -64,16 +65,21 @@ function Code({ value }: { value: string }) {
 
 function CopyButton({ text }: { text: string }) {
   const { t } = useI18n()
+  const { state, copy } = useCopyText()
   return (
-    <button
-      type="button"
-      onClick={() => navigator.clipboard.writeText(text).catch(() => {})}
-      className="ml-1 inline-flex h-5 w-5 items-center justify-center rounded"
-      style={{ color: 'var(--cp-muted)' }}
-      title={t('common.copy')}
-    >
-      <Copy size={11} />
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={() => void copy(text)}
+        className="ml-1 inline-flex h-5 w-5 items-center justify-center rounded"
+        style={{ color: 'var(--cp-muted)' }}
+        title={t('common.copy')}
+        data-testid="workflow-copy-id"
+      >
+        {state === 'copied' ? <Check size={11} /> : <Copy size={11} />}
+      </button>
+      {state === 'failed' && <div role="alert" className="mt-1" style={{ color: 'var(--cp-danger)' }}>{t('delivery.failure.copyText')}</div>}
+    </>
   )
 }
 

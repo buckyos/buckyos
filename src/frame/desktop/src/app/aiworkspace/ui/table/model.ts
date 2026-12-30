@@ -31,6 +31,9 @@ export function isTableLayout(value: unknown): value is TableLayout {
 export function layoutsFor(fields: readonly FieldDef[], tree: boolean): TableLayout[] {
   return TABLE_LAYOUTS.filter((mode) => !('needs' in mode) || (!tree && fields.some((field) => field.type === mode.needs))).map((mode) => mode.id)
 }
+/** Ctrl/⌘C. */
+export const isCopyKey = (event: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): boolean =>
+  (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c'
 /** Where the editor sits (§7.1): a Block's box, a data-mode tab, a phone's whole screen. */
 export type TableEditorSize = 'embedded' | 'tab' | 'fullscreen'
 

@@ -47,6 +47,24 @@ export function recordIds(count: number, newId: (prefix: string) => string = ran
   return Array.from({ length: count }, (_, i) => prefix + i.toString(36).padStart(width, '0'))
 }
 
+export interface NewRecord { record_id: string; values: Record<string, Json>; body_ref?: { entity_id: string } }
+
+/** The `table.insert_records` that put `records` into a table, each within what one operation holds. */
+export function recordOperations(sourceId: string, records: NewRecord[], perOp = RECORDS_PER_OP, budget = OP_BYTES): TableOp[] {
+  const operations: TableOp[] = []
+  let bytes = 0
+  let batch: NewRecord[] = []
+  const flush = () => { if (batch.length) { operations.push({ op: 'table.insert_records', source_id: sourceId, records: batch as unknown as Json }); batch = []; bytes = 0 } }
+  for (const record of records) {
+    const size = utf8Length(JSON.stringify(record)) + 1
+    if (batch.length >= perOp || (batch.length > 0 && bytes + size > budget)) flush()
+    batch.push(record)
+    bytes += size
+  }
+  flush()
+  return operations
+}
+
 export function tableOperations(plan: TablePlan, target: TableTarget): TableOps {
   const newId = target.newId ?? randomId
   const sourceId = newId('s')
@@ -66,19 +84,7 @@ export function tableOperations(plan: TablePlan, target: TableTarget): TableOps 
     })
   }
   const ids = recordIds(plan.records.length, newId)
-  const budget = target.opBytes ?? OP_BYTES
-  const operations: TableOp[] = [...head]
-  let bytes = 0
-  let batch: { record_id: string; values: Record<string, Json> }[] = []
-  const flushOp = () => { if (batch.length) { operations.push({ op: 'table.insert_records', source_id: sourceId, records: batch as unknown as Json }); batch = []; bytes = 0 } }
-  for (let i = 0; i < plan.records.length; i++) {
-    const record = { record_id: ids[i], values: plan.records[i] }
-    const size = utf8Length(JSON.stringify(record)) + 1
-    if (batch.length >= perOp || (batch.length > 0 && bytes + size > budget)) flushOp()
-    batch.push(record)
-    bytes += size
-  }
-  flushOp()
+  const operations = [...head, ...recordOperations(sourceId, plan.records.map((values, i) => ({ record_id: ids[i], values })), perOp, target.opBytes)]
   return { sourceId, cellId, operations }
 }
 

@@ -5,6 +5,7 @@
  * Block toolbar); its actions turn it into an outline beside it, copy it or save it as Markdown / OPML. */
 
 import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, ClipboardCopy, FileDown, ListTree, Network, Spline } from 'lucide-react'
+import { copyText } from '../../../../../components/delivery'
 import { MINDMAP } from '@controls/mindmap'
 import { ALL_AUTO } from '@controls/placement'
 import { solveControl } from '@controls/solve'
@@ -70,7 +71,8 @@ const actions: BlockAction[] = [
   { id: 'mindmap-outline', icon: ListTree, primary: true, get label() { return aiwsT('aiworkspace.mindmap.toOutline') }, modes: ['edit'], needs: ['update'],
     run: (context, store) => controlCommandsOf(store).send({ kind: 'run', containerId: context.cell.entity_id, run: toRichtext }) },
   { id: 'mindmap-copy-markdown', icon: ClipboardCopy, get label() { return aiwsT('aiworkspace.mindmap.copyMarkdown') }, modes: ['edit', 'view'],
-    run: (context, store) => { void navigator.clipboard?.writeText(mindmapMarkdown(store, context.cell.entity_id)).then(() => store.notify('info', aiwsT('aiworkspace.mindmap.copied'))) } },
+    run: (context, store) => copyText(mindmapMarkdown(store, context.cell.entity_id)).then(() => { store.notify('info', aiwsT('aiworkspace.mindmap.copied')) },
+      () => { store.notify('error', aiwsT('aiworkspace.canvas.clipboard.copyFailed', { reason: aiwsT('aiworkspace.canvas.clipboard.writeRefused') })) }) },
   { id: 'mindmap-export-markdown', icon: FileDown, get label() { return aiwsT('aiworkspace.mindmap.exportMarkdown') }, modes: ['edit', 'view'],
     run: (context, store) => saveTextFile(`${fileName(store, context.cell.entity_id)}.md`, mindmapMarkdown(store, context.cell.entity_id), 'text/markdown') },
   { id: 'mindmap-export-opml', icon: FileDown, get label() { return aiwsT('aiworkspace.mindmap.exportOpml') }, modes: ['edit', 'view'],

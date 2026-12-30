@@ -2869,6 +2869,7 @@
   "filebrowser.status.selectedOf": "sélectionné {{count}} de {{total}}",
   "filebrowser.toast.addedToCollection": "Ajouté {{count}} référence(s) à {{title}}",
   "filebrowser.toast.copyItems": "Éléments copiés : {{count}}",
+  "filebrowser.toast.copyItemsNames": "Éléments copiés : {{count}}. Les autres applications ne peuvent coller que leurs noms.",
   "filebrowser.toast.cut": "Couper {{count}} article(s)",
   "filebrowser.toast.delete": "Supprimé {{count}} article(s) (factice)",
   "filebrowser.toast.download": "Téléchargement de {{count}} article(s) (faux)",

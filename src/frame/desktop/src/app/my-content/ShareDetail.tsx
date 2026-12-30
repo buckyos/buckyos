@@ -6,6 +6,7 @@
 import { Check, Copy, ExternalLink, X } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useI18n } from '../../i18n/provider'
+import { useCopyText } from '../../components/useCopyText'
 import { toShareError, type ShareDetail as Detail, type ShareError, type ShareService, type ShareStatsResult } from '../../api/shares'
 import { desktopUIStore, useFormFactor } from '../../models/DesktopUIDataModel'
 import { useMobileHeader } from '../../desktop/windows/MobileNavContext'
@@ -49,8 +50,6 @@ function SmallBtn({ children, onClick, testId, danger, disabled, primary }: { ch
   )
 }
 
-const copy = (text: string) => navigator.clipboard?.writeText(text).catch(() => {})
-
 export function ShareDetail({
   service,
   shareId,
@@ -74,7 +73,8 @@ export function ShareDetail({
   const [expiry, setExpiry] = useState<ExpiryChoice>('7d')
   const [customDate, setCustomDate] = useState(() => localDateInput(7))
   const [password, setPassword] = useState('')
-  const [copied, setCopied] = useState(false)
+  const linkCopy = useCopyText()
+  const idCopy = useCopyText()
   // A phone: the share's name and kind are the title row's, and its Back closes the panel.
   const phone = useFormFactor() === 'mobile'
   const kindLabel = detail ? (detail.kind === 'link' ? t('myContent.kind.link') : t('myContent.kind.app_delivery', '', { app: appName(detail.target_app) })) : null
@@ -161,9 +161,10 @@ export function ShareDetail({
       {isLink && detail.url && active && (
         <div className="mt-3 flex items-center gap-2">
           <input readOnly value={detail.url} aria-label={t('myContent.detail.link')} data-testid="mc-detail-url" className="min-w-0 flex-1 rounded-lg border border-[var(--cp-border)] bg-[var(--cp-surface-2)] px-2 py-1.5 font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
-          <SmallBtn primary testId="mc-detail-copy" onClick={() => { void copy(detail.url!); setCopied(true) }}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? t('share.dialog.copied') : t('share.dialog.copy')}</SmallBtn>
+          <SmallBtn primary testId="mc-detail-copy" onClick={() => void linkCopy.copy(detail.url!)}>{linkCopy.state === 'copied' ? <Check size={14} /> : <Copy size={14} />}{linkCopy.state === 'copied' ? t('share.dialog.copied') : t('share.dialog.copy')}</SmallBtn>
         </div>
       )}
+      {linkCopy.state === 'failed' && <p role="alert" className="mt-1 text-xs text-[var(--cp-danger)]" data-testid="mc-detail-copy-failed">{t('delivery.failure.copyText')}</p>}
 
       <dl className="mt-3">
         {isLink && (
@@ -229,7 +230,8 @@ export function ShareDetail({
           <details>
             <summary className="cursor-pointer font-mono text-xs">{detail.obj_id.slice(0, 18)}…</summary>
             <p className="mt-1 break-all font-mono text-xs" data-testid="mc-detail-objid">{detail.obj_id}</p>
-            <button type="button" className="text-xs text-[var(--cp-accent)]" onClick={() => void copy(detail.obj_id)}>{t('myContent.detail.copyId')}</button>
+            <button type="button" className="text-xs text-[var(--cp-accent)]" onClick={() => void idCopy.copy(detail.obj_id)}>{t('myContent.detail.copyId')}</button>
+            {idCopy.state === 'failed' && <p role="alert" className="text-xs text-[var(--cp-danger)]" data-testid="mc-detail-copy-id-failed">{t('delivery.failure.copyText')}</p>}
           </details>
         </Row>
         <Row label={t('myContent.detail.retention')}>

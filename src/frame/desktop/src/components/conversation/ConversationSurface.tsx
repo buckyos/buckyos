@@ -265,6 +265,7 @@ export function ConversationSurface({
     if (refs) {
       event.preventDefault()
       event.stopPropagation()
+      composerRef.current?.insertText(refs.text)
       void composerRef.current?.addZoneContent(refs.items)
     } else if (isTransferWithFiles(event.dataTransfer)) {
       event.preventDefault()
