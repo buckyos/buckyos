@@ -30,7 +30,7 @@ import { useLoad, useOutlineVersion, useStore, useUserState, useVersion } from '
 import type { WorkspaceStore } from '../../state/store'
 import { useAiwsText } from '../../useAiwsText'
 import { useActionContext } from '../framework/hooks'
-import { useMacros } from '../framework/macros'
+import { useMacros, useNewMacroReason } from '../framework/macros'
 import { FreshnessBadge } from '../sources/FreshnessBadge'
 import { dataMenu, type DataHost } from './actions'
 import { FloatingMenu, SheetMenu, useLongPress, type MenuAt } from './menus'
@@ -90,6 +90,7 @@ export function ObjectTree({ activeId, host, phone, coarse, lead, tail }: {
   const loadPublished = useCallback(async () => new Set((await store.session.listPublications().catch(() => [] as Publication[])).filter((p) => p.current !== false).map((p) => p.entity_id)), [store])
   const published = useLoad(loadPublished, any).data ?? new Set<string>()
   const macros = useMacros()
+  const newMacroReason = useNewMacroReason(DATA_ID)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [drop, setDrop] = useState<DropAt | null>(null)
   const sheet = phone
@@ -219,6 +220,9 @@ export function ObjectTree({ activeId, host, phone, coarse, lead, tail }: {
     ...dataRows,
     macrosShown && (
       <NodeRow key={MACROS_NODE} id={MACROS_NODE} testId="aiws-dm-macros" labelTestId="aiws-dm-macros-label" count={listed.length} active={false} tabStop={tabStop === MACROS_NODE} coarse={coarse}
+        action={<button type="button" tabIndex={-1} className="aiws-dm-row-more is-shown" data-testid="aiws-dm-macros-add" aria-label={t('aiworkspace.datamode.newMacro')}
+          title={newMacroReason ?? t('aiworkspace.datamode.newMacro')} disabled={!!newMacroReason}
+          onClick={() => host.dialog({ kind: 'macro', place: { parentId: DATA_ID, afterId: null } })}><Plus size={16} /></button>}
         hint={macros.length === 0 ? t('aiworkspace.datamode.noMacros') : undefined} open={macrosOpen} onToggle={toggleMacros}>
         {macrosOpen && listed.map((m) => (
           <TreeRow key={macroKey(m.entity_id)} rowKey={macroKey(m.entity_id)} macro entity={m} depth={1} activeId={activeId} open={false} hit={view.searching} coarse={coarse} tabStop={tabStop === macroKey(m.entity_id)}
@@ -395,9 +399,9 @@ function TreeRow({ rowKey, macro = false, entity, depth, activeId, open, hit, co
 
 /** A top-level row that is no entity: "宏" (a folder that only folds, no menu) or "工作区权限" (opens the permission
  * editor, the menu "打开 / 在新标签页打开"). Looks and walks like any other row. */
-function NodeRow({ id, testId, labelTestId, count, hint, active, tabStop, coarse, open = false, onToggle, onOpen, onMenu, children }: {
+function NodeRow({ id, testId, labelTestId, count, hint, active, tabStop, coarse, open = false, onToggle, onOpen, onMenu, action, children }: {
   id: string; testId: string; labelTestId: string; count?: number; hint?: string; active: boolean; tabStop: boolean; coarse: boolean
-  open?: boolean; onToggle?: () => void; onOpen?: (preview: boolean) => void; onMenu?: (at: MenuAt) => void; children?: ReactNode
+  open?: boolean; onToggle?: () => void; onOpen?: (preview: boolean) => void; onMenu?: (at: MenuAt) => void; action?: ReactNode; children?: ReactNode
 }) {
   const { t } = useAiwsText()
   const store = useStore()
@@ -422,6 +426,7 @@ function NodeRow({ id, testId, labelTestId, count, hint, active, tabStop, coarse
           <span className="aiws-dm-type">{createElement(iconOf(undefined, id), { size: 16, 'aria-hidden': true })}</span>
           <span className="aiws-outline-name">{name}</span>
         </button>
+        {action}
         {onMenu && (
           <button type="button" className={`aiws-dm-row-more${coarse ? ' is-shown' : ''}`} tabIndex={-1} aria-label={t('aiworkspace.datamode.more', { name })} title={t('aiworkspace.datamode.moreTitle')} data-testid={`${labelTestId}-more`}
             onClick={(event) => { const r = event.currentTarget.getBoundingClientRect(); onMenu({ x: r.left, y: r.bottom + 2 }) }}><Ellipsis size={16} aria-hidden="true" /></button>

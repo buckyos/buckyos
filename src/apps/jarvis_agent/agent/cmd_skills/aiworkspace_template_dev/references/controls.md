@@ -30,6 +30,8 @@ buckyos aiws template create "$TEMPLATE_PKG_ID#team-board" --workspace "$WS" --p
 
 #### Run a macro from a canvas button
 
+To author a simple macro in Desktop, use **+** beside **Macros** in data mode or **New macro** in the button picker. Enter a name and a JavaScript module with `export default async function main(aiws)`. The saved wish has a dynamic output contract, empty inputs and no AI, Zone or command grants. Saving does not execute the module. Editing the code alone preserves the existing manifest.
+
 Create a `buckyos.cell` with payload `{"view":{"type":"button"},"title":"Refresh totals","on":{"click":{"kind":"wish","wish_id":"totals"}}}`. Replace `totals` with the ID of a wish that holds a macro. Omit the title to use the macro name. Use numeric dimensions on a free canvas (for example 160 × 44). Include the wish in the template export, using `--data` if needed. The button takes one click handler and runs only the saved macro in run mode. Existing execution permissions and confirmation steps apply. To clear the binding, use `entity.set_props` with `key:"on"`, `props:{"click":null}` and the current per-property revision.
 
 #### Place a sticky note wall

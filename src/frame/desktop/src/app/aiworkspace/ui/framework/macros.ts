@@ -12,7 +12,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { describeError } from '../../api/session'
 import type { EntityEnvelope, Json } from '../../api/types'
 import { aiwsT } from '../../i18n'
-import { useOutlineVersion, useStore } from '../../state/hooks'
+import { useEntity, useOutlineVersion, useReadOnlyReason, useSessionStatus, useStore } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
 import { holdsMacro, macroRunnable } from '../wish/macro'
 import { isActive } from '../wish/WishService'
@@ -73,6 +73,15 @@ export function useMacroWatch() {
     const offs = ids.map((id) => store.freshness.watch(id, () => undefined))
     return () => { for (const off of offs) off() }
   }, [store, outlineVersion])
+}
+
+export function useNewMacroReason(parentId: string): string | null {
+  const folder = useEntity(parentId)
+  const readOnly = useReadOnlyReason()
+  const status = useSessionStatus()
+  if (readOnly) return readOnly
+  if (!folder?.capabilities.includes('structure')) return aiwsT('aiworkspace.datamode.noStructure')
+  return status.kind === 'live' ? null : aiwsT('aiworkspace.core.replica.offline.upload')
 }
 
 export function useMacros(): EntityEnvelope[] {

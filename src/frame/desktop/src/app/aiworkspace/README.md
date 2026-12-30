@@ -14,7 +14,15 @@ File/folder import is available in the data tree and canvas insert catalog. `Onl
 
 `tests/aiworkspace/features.spec.ts` exercises a real browser, isolated NDM and AIWorkspace processes: nested Chinese/space paths, equal-content files in different folders, zero-byte assets, byte readback, ID deduplication and refresh. The existing image replacement/embed/link regression runs against the same fixture.
 
-## Macro buttons
+## Handwritten macros and buttons
+
+In data mode, choose **+** beside **Macros** or **New → New macro** in a folder. The new macro dialog
+accepts a name and a JavaScript module. It saves a wish with a ready task contract and dynamic result names,
+then opens its Code page. Saving runs neither the program nor a model. The new personal macro starts with
+empty inputs and no AI, Zone or command grants. Editing the source preserves the stored manifest.
+
+**New macro** in the button picker saves the macro in the data root and selects it automatically. Its
+creation is independent of inserting or rebinding the button. Results go into the macro's data folder.
 
 Choose **Insert… → AI → Button** on a free canvas or flow page. Select a macro there or in **Properties** (F2).
 The title defaults to the macro name. Design mode allows selection and placement. In run mode, the button calls

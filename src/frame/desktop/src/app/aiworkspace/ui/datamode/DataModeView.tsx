@@ -160,7 +160,7 @@ function useDataController(): DataController {
         const place = localPlace.current
         if (place && files.length) void takeFiles(files, place, false)
       }} />
-      {dialog && <DataDialogs request={dialog} onClose={() => setDialog(null)} onCreated={(id) => tabs.open(id)} />}
+      {dialog && <DataDialogs request={dialog} onClose={() => setDialog(null)} onCreated={(id) => tabs.open(id, dialog.kind === 'macro' ? { page: 'code' } : {})} />}
     </>
   )
   return { state, activeEntity, host, sideTab, setSideTab, focus, sideAsked, dialogs }

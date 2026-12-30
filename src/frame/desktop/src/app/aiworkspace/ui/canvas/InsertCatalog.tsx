@@ -65,6 +65,7 @@ export function InsertCatalog({ initialTab = 'all', initialKey, canPlace, onClos
   // the system file picker is drawn outside this dialog (over the window, or framed over the page): the focus trap
   // lets it have the focus while it is open
   const [picking, setPicking] = useState(0)
+  const [creatingMacro, setCreatingMacro] = useState(false)
   const whilePicking = useCallback(<T,>(pending: Promise<T>): Promise<T> => { setPicking((n) => n + 1); return pending.finally(() => setPicking((n) => n - 1)) }, [])
   const importController = useRef<AbortController | null>(null)
   const [importing, setImporting] = useState(false)
@@ -79,7 +80,7 @@ export function InsertCatalog({ initialTab = 'all', initialKey, canPlace, onClos
   }
   return (
     <div className="aiws-modal-backdrop aiws-catalog-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <FocusTrap open disableEnforceFocus={picking > 0}>
+      <FocusTrap open disableEnforceFocus={picking > 0 || creatingMacro}>
         <div ref={dialogRef} tabIndex={-1} className="aiws-dialog aiws-catalog" role="dialog" aria-modal="true" aria-label={t('aiworkspace.canvas.catalog.title')} data-testid="aiws-catalog"
           onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
           <div className="aiws-catalog-head">
@@ -132,7 +133,7 @@ export function InsertCatalog({ initialTab = 'all', initialKey, canPlace, onClos
                     ))}
                   </ul>
                 </div>
-                {chosen ? <EntryDetail key={chosen.key} entry={chosen} canPlace={canPlace} onInsert={onInsert} onImportTable={onImportTable} whilePicking={whilePicking} /> : <div className="aiws-catalog-detail aiws-catalog-empty"><MousePointer2 size={28} aria-hidden="true" /><span>{t('aiworkspace.canvas.catalog.chooseEntry')}</span></div>}
+                {chosen ? <EntryDetail key={chosen.key} entry={chosen} canPlace={canPlace} onInsert={onInsert} onImportTable={onImportTable} whilePicking={whilePicking} onMacroDialog={setCreatingMacro} /> : <div className="aiws-catalog-detail aiws-catalog-empty"><MousePointer2 size={28} aria-hidden="true" /><span>{t('aiworkspace.canvas.catalog.chooseEntry')}</span></div>}
               </>
             )}
           </div>
@@ -143,7 +144,7 @@ export function InsertCatalog({ initialTab = 'all', initialKey, canPlace, onClos
   )
 }
 
-function EntryDetail({ entry, canPlace, onInsert, onImportTable, whilePicking }: { entry: CatalogEntry; canPlace: boolean; onInsert: (request: InsertRequest, how: 'center' | 'place') => void; onImportTable?: () => void; whilePicking: <T>(pending: Promise<T>) => Promise<T> }) {
+function EntryDetail({ entry, canPlace, onInsert, onImportTable, whilePicking, onMacroDialog }: { entry: CatalogEntry; canPlace: boolean; onInsert: (request: InsertRequest, how: 'center' | 'place') => void; onImportTable?: () => void; whilePicking: <T>(pending: Promise<T>) => Promise<T>; onMacroDialog: (open: boolean) => void }) {
   const store = useStore()
   const { t, list } = useAiwsText()
   const [title, setTitle] = useState('')
@@ -208,7 +209,7 @@ function EntryDetail({ entry, canPlace, onInsert, onImportTable, whilePicking }:
         {entry.catalog.needs === 'none' && !entry.defEntity && (
           <label className="aiws-field">{t('aiworkspace.canvas.catalog.titleOptional')}<input aria-label={t('aiworkspace.canvas.catalog.objectTitle')} value={title} data-testid="aiws-catalog-title" onChange={(event) => setTitle(event.target.value)} /></label>
         )}
-        {entryId(entry) === 'button' && <ButtonMacroPicker value={sourceId} onChange={setSourceId} />}
+        {entryId(entry) === 'button' && <ButtonMacroPicker value={sourceId} onChange={setSourceId} onDialogChange={onMacroDialog} />}
         {(needsData || optionalData) && (
           <label className="aiws-field">{t(needsData ? 'aiworkspace.canvas.catalog.dataToShow' : 'aiworkspace.canvas.catalog.bindData')}
             <select aria-label={t('aiworkspace.canvas.catalog.data')} data-testid="aiws-catalog-data" value={sourceId} onChange={(event) => setSourceId(event.target.value)}>

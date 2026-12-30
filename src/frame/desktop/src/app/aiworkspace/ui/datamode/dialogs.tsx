@@ -17,6 +17,7 @@ import { useOverlayMounted } from '../shell/popover'
 import { usePhone, useShell } from '../shell/shellContext'
 import { bindContacts, CONTACT_MODE_LABEL, watchSourceRun, type ContactSyncMode } from '../sources/contacts'
 import { entityLabel, type NewDataKind } from '../sources/dataOps'
+import { NewMacroDialog } from '../wish/NewMacroDialog'
 import type { DataDialog } from './actions'
 import { FILTER_KEY, iconOf, nameOf, parseFilter, pathText, treeView, typeName } from './model'
 import { accepted, createData, createLinked, deleteData, keysAt, moveTargets, moveToPlace, placeAmong, placeOnCanvas, rename, type MovePlace, type Place } from './ops'
@@ -57,6 +58,7 @@ const KIND_LABEL: Record<NewDataKind, string> = {
 
 export function DataDialogs({ request, onClose, onCreated }: { request: DataDialog; onClose: () => void; onCreated: (id: string) => void }) {
   switch (request.kind) {
+    case 'macro': return <NewMacroDialog place={request.place} onClose={onClose} onCreated={onCreated} />
     case 'contacts': return <ContactsDialog place={request.place} onClose={onClose} onCreated={onCreated} />
     case 'new': return <NewData request={request} onClose={onClose} onCreated={onCreated} />
     case 'rename': return <Rename entityId={request.entityId} onClose={onClose} />

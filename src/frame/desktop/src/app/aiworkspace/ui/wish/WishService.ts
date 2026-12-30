@@ -8,7 +8,7 @@
 
 import { describeError } from '../../api/session'
 import { devModelEndpoint, isGuestPrincipal, TransportError } from '../../api/transport'
-import type { FreshnessInfo, Json, WishExecutionMode, WishMainStatus, WishPayloadRead, WishRecord, WishRollbackResult, WishRunView, WishStage } from '../../api/types'
+import type { FreshnessInfo, Json, WishExecutionMode, WishMainStatus, WishPayloadRead, WishProgram, WishRecord, WishRollbackResult, WishRunView, WishStage } from '../../api/types'
 import { loadCore } from '../../api/wasm'
 import { createInfer } from '../../executor/infer'
 import { claims, LocalExecutor } from '../../executor/localExecutor'
@@ -19,6 +19,12 @@ import { isDelegated, runDelegated } from './commandRuns'
 import { latestRecord } from './records'
 
 const ACTIVE = new Set(['queued', 'snapshotting', 'running', 'validating', 'applying'])
+
+async function sha256(bytes: Uint8Array<ArrayBuffer>) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 /** The execution mode this browser prefers (内核架构改进 D14); a per-viewer convenience. */
 const EXECUTION_KEY = 'aiworkspace.execution'
 export const EXECUTION_LABEL: Record<WishExecutionMode, string> = { local: 'aiworkspace.wish.execution.local', hosted: 'aiworkspace.wish.execution.hosted' }
@@ -378,15 +384,21 @@ export class WishService {
     return (await this.store.session.fetchAsset(source)).text()
   }
 
+  async uploadProgram(source: string, previous?: WishProgram): Promise<WishProgram> {
+    const encoder = new TextEncoder()
+    const bytes = encoder.encode(source)
+    const manifest = previous?.manifest ?? { inputs: {}, results: {} }
+    const canonical = this.store.core.canonical_json(JSON.stringify({ source: await sha256(bytes), manifest }))
+    const digest = await sha256(encoder.encode(canonical))
+    const uploaded = await this.store.session.uploadAsset(new Blob([bytes], { type: 'text/plain' }), 'main.js')
+    return { language: 'js', api_version: previous?.api_version ?? 3, source: uploaded.object_id, digest, manifest, produces: previous?.produces ?? [], edited_by: this.store.session.principal ?? 'user' }
+  }
+
   /** Save a hand-edited macro: a new source asset with the manifest it had (a trial run in coding resolves a new one);
    * results then show as generated under another configuration. */
   async saveProgram(wishId: string, source: string): Promise<void> {
     const read = await this.payload(wishId)
-    const bytes = new TextEncoder().encode(source)
-    const manifest = read.payload.program?.manifest ?? { inputs: {}, results: {} }
-    const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source + '\n' + JSON.stringify(manifest))))).map((b) => b.toString(16).padStart(2, '0')).join('')
-    const uploaded = await this.store.session.uploadAsset(new Blob([bytes], { type: 'text/plain' }), 'main.js')
-    const program = { language: 'js', api_version: read.payload.program?.api_version ?? 3, source: uploaded.object_id, digest, manifest, produces: read.payload.program?.produces ?? [], edited_by: this.store.session.principal ?? 'user' }
+    const program = await this.uploadProgram(source, read.payload.program)
     const outcome = await this.store.submit({
       editId: `wish:${wishId}:program`, label: aiwsT('aiworkspace.wish.edit.program'),
       operations: [{ op: 'entity.set_keys', entity_id: wishId, keys: [{ key: 'program', value: program as unknown as Json, expect: { rev: read.key_revs.program ?? 0 } }] }],

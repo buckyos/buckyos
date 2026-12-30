@@ -506,10 +506,10 @@ export interface WishContractResult { name: string; type: WishResultType; title?
  * is written in front of the run's record; a review check may go without one. */
 export interface WishCheckDef { id: string; kind: 'program' | 'review'; level?: 'error' | 'warning'; text: string }
 export interface WishBlocker { code: string; message: string; input_label?: string; candidates?: string[] }
-/** `wish.analysis.v2` as persisted (handles already bound to ids; `basis.digest` computed by the core); only a ready
+/** `wish.analysis.v3` as persisted (handles already bound to ids; `basis.digest` computed by the core); only a ready
  * analysis is written (an analysis that misses inputs fails, 许愿格交互升级 §3.3). */
 export interface WishAnalysis {
-  schema_version: 'wish.analysis.v2'
+  schema_version: 'wish.analysis.v3'
   status: 'ready'
   prompt: string
   context_prompt: string

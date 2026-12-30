@@ -8,7 +8,7 @@
 
 import { createHash } from 'node:crypto'
 import { devices, type Page } from '@playwright/test'
-import { expect, openPhoneMenu, openWorkspace, openWorkspacePage, phoneMoreEntries, phoneMoreEntry, phoneRow, test, type Api } from './fixtures'
+import { core, expect, openPhoneMenu, openWorkspace, openWorkspacePage, phoneMoreEntries, phoneMoreEntry, phoneRow, setCanvasMode, test, treeMenu, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 // The backend's JSON results are inspected ad hoc.
@@ -303,6 +303,62 @@ test('§15-14 a macro in the “宏” folder opens on its code; “工作区权
   await expect(tab(page, '@permissions')).toHaveAttribute('aria-selected', 'true')
 })
 
+test('a manual macro created in the data tree opens on its code and runs the edited script from a canvas button', async ({ page, api }) => {
+  const { workspace_id } = await api.freeCanvas(ALICE, `manual macro ${Date.now()}`)
+  await openWorkspace(page, ALICE, workspace_id)
+  await dataMode(page)
+  await treeMenu(page, null, 'aiws-dm-menu-new', 'aiws-dm-new-macro')
+  const dialog = page.getByTestId('aiws-new-macro-dialog')
+  const code = dialog.getByTestId('aiws-new-macro-code')
+  const save = dialog.getByTestId('aiws-new-macro-save')
+  await expect(code).toHaveValue(/aiws\.result\.text/)
+  await expect(save).toBeDisabled()
+  await dialog.getByTestId('aiws-new-macro-title').fill('临时/宏')
+  await expect(save).toBeDisabled()
+  await dialog.getByTestId('aiws-new-macro-title').fill('临时宏')
+  await code.fill('')
+  await expect(save).toBeDisabled()
+  await dialog.getByTestId('aiws-new-macro-cancel').click()
+  await expect(dialog).toHaveCount(0)
+  expect((await api.outline(ALICE, workspace_id)).filter(e => e.type_id === 'buckyos.wish')).toHaveLength(0)
+
+  await page.getByTestId('aiws-dm-macros-add').click()
+  await dialog.getByTestId('aiws-new-macro-title').fill('生成日报')
+  const starter = await code.inputValue()
+  await save.click()
+  await expect(dialog).toHaveCount(0)
+  const row = page.getByTestId('aiws-dm-macro')
+  await expect(row).toContainText('生成日报')
+  const wishId = (await row.getAttribute('data-entity-id'))!
+  const sha = (value: string) => createHash('sha256').update(value).digest('hex')
+  const program = (await api.read(ALICE, workspace_id, wishId)).content.payload.program
+  expect(program.digest).toBe(sha(core().canonical_json(JSON.stringify({ manifest: program.manifest, source: sha(starter) }))))
+  const editor = page.getByTestId(`aiws-dm-macro-editor-${wishId}`)
+  await expect(editor).toHaveAttribute('data-page', 'code')
+  await editor.getByTestId('aiws-wish-program-start-edit').click()
+  await editor.getByTestId('aiws-wish-program-edit').fill(`export default async function main(aiws) {
+  aiws.declare({ inputs: {} })
+  aiws.result.text('report', '手写宏生成的日报')
+}`)
+  await editor.getByTestId('aiws-wish-program-save').click()
+  await expect(editor.getByTestId('aiws-wish-code')).toContainText('手写宏生成的日报')
+  expect(await api.runs(ALICE, workspace_id, wishId)).toHaveLength(0)
+
+  await page.getByTestId('aiws-top-canvas').click()
+  await page.getByTestId('aiws-tool-catalog').click()
+  await page.getByTestId('aiws-catalog-entry-block-button').click()
+  await page.getByTestId('aiws-button-macro').selectOption(wishId)
+  await page.getByTestId('aiws-catalog-insert').click()
+  const button = page.getByTestId('aiws-macro-button')
+  await expect(button).toContainText('生成日报')
+  await setCanvasMode(page, 'view')
+  await button.click()
+  await expect.poll(async () => (await api.history(ALICE, workspace_id, wishId)).results_count, { timeout: 30_000 }).toBe(1)
+  expect((await api.runs(ALICE, workspace_id, wishId)).map(run => run.stage)).toEqual(['run'])
+  const report = (await api.read(ALICE, workspace_id, wishId)).content.payload.last_run.result_bindings.results.report
+  expect(JSON.stringify(await api.ast(ALICE, workspace_id, report.entity_id))).toContain('手写宏生成的日报')
+})
+
 test('§15-15 the sidebar’s three tabs follow the current tab; a version restored from the history can be undone', async ({ page, api }) => {
   const ws = await workspaceWithExtras(api)
   const made = await api.commit(ALICE, ws, [{ op: 'entity.create', entity_id: 'rec-x', type_id: 'buckyos.record', parent_id: 'data', order_key: 'zw', name: '客户', payload: { schema: { properties: [{ key: 'name', name: '名称', type: 'text' }] }, props: { name: '旧名称' } } }])
@@ -528,6 +584,7 @@ test('§5.2 §15-24 Q5 a grant on /data/销售 only: the object tree has the fol
   await openWorkspacePage(page, BOB, ws.workspace_id)
   await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
   await dataMode(page)
+  await expect(page.getByTestId('aiws-dm-macros-add')).toBeDisabled()
   const item = (id: string) => page.locator(`[data-testid="aiws-tree-item"][data-entity-id="${id}"]`)
   for (const id of ['f-sales', 't-orders', 'f-east', 't-east']) await expect(item(id)).toBeVisible()
   for (const id of ['f-hr', 't-pay', 'canvas-content', 'free-content']) await expect(item(id)).toHaveCount(0)

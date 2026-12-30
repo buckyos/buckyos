@@ -123,6 +123,8 @@
 .aiws-wish-code-line { display: block; white-space: pre; padding-right: 12px; }
 .aiws-wish-code-no { display: inline-block; width: 3.5em; padding-right: 8px; margin-right: 12px; text-align: right; color: var(--cp-muted); border-right: 1px solid var(--cp-border); user-select: none; }
 .aiws-root textarea.aiws-wish-code-edit { font: 12px/1.6 var(--aiws-mono); tab-size: 2; width: 100%; box-sizing: border-box; }
+.aiws-new-macro { display: flex; flex-direction: column; gap: 12px; }
+.aiws-root .aiws-new-macro textarea.aiws-wish-code-edit { padding: 12px; resize: vertical; }
 .aiws-wish-program-reason { padding: 4px 8px; border-left: 3px solid var(--cp-border); }
 
 /* settings in the properties panel (§3.7) */

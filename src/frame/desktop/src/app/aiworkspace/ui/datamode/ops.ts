@@ -5,7 +5,7 @@
 
 import { randomId } from '../../api/ids'
 import { describeError, type ImportedAsset } from '../../api/session'
-import { DATA_ID, type CommitOutcome, type EntityEnvelope, type Json, type Operation } from '../../api/types'
+import { DATA_ID, type CommitOutcome, type EntityEnvelope, type Json, type Operation, type WishPayload } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import type { WorkspaceStore } from '../../state/store'
 import { defaultRendererFor } from '../blocks/ops'
@@ -65,6 +65,25 @@ export async function createData(store: WorkspaceStore, place: Place, kind: Excl
   const outcome = await store.submit({ editId: `new-data:${randomId().slice(0, 6)}`, label: aiwsT(CREATE_LABEL[kind]), operations: ops })
   if (!accepted(outcome)) return null
   return (ops.filter((op) => op.op === 'entity.create').at(-1)?.entity_id as string | undefined) ?? null
+}
+
+export async function createMacro(store: WorkspaceStore, place: Place, title: string, source: string): Promise<string | null> {
+  const program = await store.wish.uploadProgram(source)
+  const id = randomId('w')
+  const payload: WishPayload = {
+    title, prompt: title, executor: 'xllm', output_mode: 'overwrite',
+    output: { container_id: place.parentId, name: aiwsT('aiworkspace.data.default.wishResult', { name: title }) },
+    analysis: {
+      schema_version: 'wish.analysis.v3', status: 'ready', prompt: title, context_prompt: title,
+      output_contract: { results: [], dynamic: true }, checks: [], blockers: [], warnings: [],
+    },
+    program,
+  }
+  const outcome = await store.submit({
+    editId: `new-data:${id}`, label: aiwsT('aiworkspace.datamode.newMacro'),
+    operations: [{ op: 'entity.create', entity_id: id, type_id: 'buckyos.wish', parent_id: place.parentId, order_key: keysAt(store, place, 1)[0], name: title, payload }],
+  })
+  return accepted(outcome) ? id : null
 }
 
 /** A link as data (a publication of another Workspace, or a CSV / JSON / Markdown URL): created and refreshed at once. */

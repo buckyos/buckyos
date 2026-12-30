@@ -1,12 +1,13 @@
 import { useState, useSyncExternalStore } from 'react'
-import { MousePointerClick, Play } from 'lucide-react'
+import { MousePointerClick, Play, Plus } from 'lucide-react'
 import { ID_PATTERN, randomId } from '../../api/ids'
 import { describeError, needsCodingReasonText } from '../../api/session'
-import type { CellPayload, EntityEnvelope } from '../../api/types'
+import { DATA_ID, type CellPayload, type EntityEnvelope } from '../../api/types'
 import { useEntity, useFreshness, useReadOnlyReason, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { readable } from '../canvas/reading'
-import { listMacros, macroBusy, runMacro, useMacros } from '../framework/macros'
+import { listMacros, macroBusy, runMacro, useMacros, useNewMacroReason } from '../framework/macros'
+import { NewMacroDialog } from '../wish/NewMacroDialog'
 import { macroRunnable } from '../wish/macro'
 import { useFlowBlock } from './flowContext'
 import { submitProps } from './ops'
@@ -21,8 +22,11 @@ function clickHandler(payload: CellPayload) {
 
 const macroName = (wish: EntityEnvelope) => wish.title || wish.name || wish.entity_id
 
-export function ButtonMacroPicker({ value, disabled, onChange }: { value: string; disabled?: boolean; onChange: (id: string) => void }) {
+export function ButtonMacroPicker({ value, disabled, onChange, onDialogChange }: { value: string; disabled?: boolean; onChange: (id: string) => void; onDialogChange?: (open: boolean) => void }) {
   const { t } = useAiwsText()
+  const [creating, setCreating] = useState(false)
+  const toggleDialog = (open: boolean) => { setCreating(open); onDialogChange?.(open) }
+  const reason = useNewMacroReason(DATA_ID)
   const macros = useMacros().filter(readable)
   const names = new Set<string>()
   const duplicates = new Set<string>()
@@ -44,6 +48,9 @@ export function ButtonMacroPicker({ value, disabled, onChange }: { value: string
       </select>
     </label>
     {!value && !macros.length && <div className="aiws-muted">{t('aiworkspace.datamode.noMacros')}</div>}
+    {!disabled && <button type="button" className="aiws-link" data-testid="aiws-button-new-macro" disabled={!!reason} title={reason ?? undefined}
+      onClick={() => toggleDialog(true)}><Plus size={14} aria-hidden="true" />{t('aiworkspace.datamode.newMacro')}</button>}
+    {creating && <NewMacroDialog place={{ parentId: DATA_ID, afterId: null }} onCreated={onChange} onClose={() => toggleDialog(false)} />}
   </>
 }
 

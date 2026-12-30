@@ -20,6 +20,7 @@ export type PropSection = 'basic' | 'source' | 'publish' | 'derived' | 'relation
 
 export type DataDialog =
   | { kind: 'contacts'; place: Place }
+  | { kind: 'macro'; place: Place }
   | { kind: 'new'; type: NewDataKind; place: Place }
   | { kind: 'rename'; entityId: string }
   | { kind: 'move'; entityId: string }
@@ -103,6 +104,7 @@ export const DATA_ACTIONS: ActionDef[] = [
       const contactsReason = !ctx.store.session.info().owner ? aiwsT('aiworkspace.datasource.ownerOnly') : ctx.store.session.status().kind !== 'live' ? aiwsT('aiworkspace.datasource.contacts.online') : null
       return [
         ...NEW_KINDS.map(({ kind, label }) => ({ id: `new-${kind}`, testId: `aiws-dm-new-${kind}`, label: `${aiwsT(label)}…`, run: () => data(ctx).host.dialog({ kind: 'new', type: kind, place }) })),
+        { id: 'new-macro', testId: 'aiws-dm-new-macro', label: `${aiwsT('aiworkspace.datamode.newMacro')}…`, run: () => data(ctx).host.dialog({ kind: 'macro', place }) },
         { id: 'zone-sources', testId: 'aiws-dm-zone-sources', label: aiwsT('aiworkspace.datasource.contacts.catalog'), items: [
           { id: 'new-contacts', testId: 'aiws-dm-new-contacts', label: aiwsT('aiworkspace.datasource.contacts.title'), reason: contactsReason, run: () => data(ctx).host.dialog({ kind: 'contacts', place }) },
         ] },
