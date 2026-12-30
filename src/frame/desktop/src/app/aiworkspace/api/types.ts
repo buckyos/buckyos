@@ -254,6 +254,8 @@ export interface EntityEnvelope {
   content_folder_id?: string | null
   /** A Surface's preset icon id (UI improvement §5.1); absent means the default of its layout. */
   icon?: string | null
+  /** A canvas its members took out of the canvas navigation (`config.unlisted`): links, search and "show all" open it. */
+  unlisted?: boolean | null
   /** A Block or group the user locked (标准对象的交互改进 §7.2): the client does not move, resize or delete it. */
   locked?: boolean | null
   /** A connector's geometry keys as the outline projects them (连接线实现方案 §9.2; `config` is not projected). */

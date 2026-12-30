@@ -2,7 +2,8 @@
  * canvas and the workspace, and whose Back goes home): the workspace and “back to home”; a search that always shows, over the
  * whole tree (canvas and folder names, no case), flat with each hit's folders, Enter opens the first; the recent
  * canvases (more than 20 canvases: the last 5 this person opened); the folder tree, collapsible, the current canvas
- * marked; at the foot “new canvas” and “new folder” (`structure`). Every row has the same menu on ⋯, a right click
+ * marked — without the canvases taken out of the navigation, which the search finds and “show all” lists; at the foot
+ * “new canvas” and “new folder” (`structure`). Every row has the same menu on ⋯, a right click
  * or a long press: rename, copy, move to…, permissions…, delete, copy path; a folder also “new canvas here”. On a
  * computer rows drag to reorder or into a folder; touch moves with “move to…”. Folders are the shared tree (ordinary
  * undoable Commits); what is collapsed, the order by name and the recent list are this person's work state. The list
@@ -10,21 +11,21 @@
  * (the outline's path node), is a row that only folds: no name, no menu, no dragging. */
 
 import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { ArrowDownAZ, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Folder, FolderLock, FolderOpen, FolderPlus, House, Plus, Search } from 'lucide-react'
+import { ArrowDownAZ, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Eye, EyeOff, Folder, FolderLock, FolderOpen, FolderPlus, House, Plus, Search } from 'lucide-react'
 import { describeError } from '../../api/session'
 import type { EntityEnvelope } from '../../api/types'
 import { useOutlineVersion, useReadOnlyReason, useStore, useUserState } from '../../state/hooks'
 import { useWorkspaceSettings } from '../../state/settings'
 import { useAiwsText } from '../../useAiwsText'
 import { SurfaceIcon } from '../canvas/icons'
-import { accepted, deleteSurfaceFolder, renameBase, renameSurface, type RenameBase } from '../canvas/surfaceManage'
+import { accepted, deleteSurfaceFolder, renameBase, renameSurface, setSurfaceListed, type RenameBase } from '../canvas/surfaceManage'
 import { duplicateSurfaceOps } from '../canvas/surfaceOps'
 import { MenuButton, PopoverPanel, usePopover, type MenuItem } from '../shell/popover'
 import { openPermissions } from '../blockui/bus'
 import { useShell } from '../shell/shellContext'
 import { usePickerList } from './usePickerList'
 import {
-  allFolders, canMoveInto, COLLAPSED_KEY, createFolderOps, entityPath, entriesOf, entryLabel, folderTrail, isPathFolder, moveEntryOps, RECENT_KEY,
+  allFolders, canMoveInto, COLLAPSED_KEY, createFolderOps, entityPath, entriesOf, entryLabel, folderTrail, isListed, isPathFolder, moveEntryOps, RECENT_KEY,
   searchEntries, SORT_KEY, SURFACES_ROOT, treeRows, type SortMode,
 } from './tree'
 import './surfaces.css'
@@ -46,10 +47,12 @@ function coarsePointer(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 }
 
-/** The canvases this person opened, newest first (user work state; the list shows the first few that still exist). */
+/** The canvases this person opened, newest first (user work state; the list shows the first few that still exist). One
+ * out of the navigation does not come into it by being opened. */
 function useRecentSurfaces() {
   const store = useStore()
-  const activeId = useShell().activeSurface?.entity_id ?? null
+  const active = useShell().activeSurface
+  const activeId = active && isListed(active) ? active.entity_id : null
   useEffect(() => {
     if (!activeId) return
     let live = true
@@ -106,7 +109,9 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
   const coarse = useMemo(() => coarsePointer(), [])
   const rowHeight = phone || coarse ? 48 : 34
   const activeId = shell.activeSurface?.entity_id ?? null
-  const count = shell.surfaces.length
+  const count = shell.surfaces.filter(isListed).length
+  const unlisted = shell.surfaces.length - count
+  const [showAll, setShowAll] = useState(false)
   const root = store.outline.get(SURFACES_ROOT)
   const canStructure = (e: EntityEnvelope | undefined) => Boolean(e?.capabilities.includes('structure'))
   const rootReason = readOnly ?? (canStructure(root) ? null : t('aiworkspace.surfaces.noStructureHere'))
@@ -126,18 +131,18 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
     }
     const out: Row[] = []
     if (count > RECENT_FROM) {
-      const recent = (recentIds ?? []).map((id) => store.outline.get(id)).filter((e): e is EntityEnvelope => Boolean(e && !e.deleted && e.kind === 'surface')).slice(0, RECENT_SHOWN)
+      const recent = (recentIds ?? []).map((id) => store.outline.get(id)).filter((e): e is EntityEnvelope => Boolean(e && !e.deleted && e.kind === 'surface' && isListed(e))).slice(0, RECENT_SHOWN)
       if (recent.length > 0) {
         out.push({ type: 'heading', key: 'h-recent', label: t('aiworkspace.surfaces.recent') })
         for (const e of recent) out.push(entryRow(e, 0, false, 0, trailOf(e.entity_id) || null, `aiws-surface-recent-${e.entity_id}`))
         out.push({ type: 'heading', key: 'h-all', label: t('aiworkspace.surfaces.all') })
       }
     }
-    const tree = treeRows(store, collapsed, byName)
-    if (tree.length === 0) out.push({ type: 'empty', key: 'empty', label: t('aiworkspace.surfaces.empty') })
+    const tree = treeRows(store, collapsed, byName, showAll)
+    if (tree.length === 0) out.push({ type: 'empty', key: 'empty', label: t(unlisted > 0 ? 'aiworkspace.surfaces.noneListed' : 'aiworkspace.surfaces.empty') })
     for (const r of tree) out.push(entryRow(r.entity, r.depth, r.collapsed, r.childCount, null, idOf(r.entity)))
     return out
-  }, [store, version, query, sort, collapsed, recentIds, count, t])
+  }, [store, version, query, sort, collapsed, recentIds, count, unlisted, showAll, t])
 
   const { listRef, virtualizer } = usePickerList(rows.length, (i) => (rows[i]?.type === 'heading' ? 26 : rowHeight))
   // the current canvas in view when the picker opens; a folder found by the search, once revealed
@@ -243,6 +248,8 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
       const label = t(clear ? 'aiworkspace.surfaces.clearDefault' : 'aiworkspace.surfaces.setDefault')
       items.push({ id: 'default', testId: `aiws-surface-default-${id}`, label, disabled: settings.loading || !!settings.writeReason, reason: settings.writeReason,
         run: () => { void settings.update({ default_surface: clear ? null : id }, label).then(fail) } })
+      items.push({ id: 'listed', testId: `aiws-surface-listed-${id}`, label: t('aiworkspace.surfaces.listed'), checked: isListed(e), disabled: own !== null, reason: own,
+        run: () => { setSurfaceListed(store, e, !isListed(e)).then(fail, (error: unknown) => store.notify('error', describeError(error))) } })
     }
     items.push({ id: 'permissions', testId: `aiws-surface-permissions-${id}`, label: t('aiworkspace.surfaces.permissions'), run: () => permissions(e) })
     items.push({ id: 'copy-path', testId: `aiws-surface-copy-path-${id}`, label: t('aiworkspace.surfaces.copyPath'), run: () => { void copyPath(e) } })
@@ -386,6 +393,7 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
                       <span className="aiws-sp-name">{entryLabel(e)}</span>
                       {row.trail && <small className="aiws-sp-trail aiws-muted" data-testid="aiws-surface-trail">{row.trail}</small>}
                     </span>
+                    {!folder && !isListed(e) && <span className="aiws-chip" data-testid="aiws-surface-unlisted">{t('aiworkspace.surfaces.unlisted')}</span>}
                     {!folder && e.entity_id === defaultId && <span className="aiws-chip aiws-chip-derived" data-testid="aiws-surface-default-badge">{t('aiworkspace.surfaces.default')}</span>}
                     {folder
                       ? row.childCount === 0 && !results && <span className="aiws-chip">{t('aiworkspace.surfaces.emptyFolder')}</span>
@@ -401,6 +409,11 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
         </div>
       </div>
       <div className="aiws-sp-foot">
+        {unlisted > 0 && !results && (
+          <button type="button" className="aiws-popover-item" aria-pressed={showAll} data-testid="aiws-surface-show-all" onClick={() => setShowAll(!showAll)}>
+            {showAll ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />} {t(showAll ? 'aiworkspace.surfaces.hideUnlisted' : 'aiworkspace.surfaces.showUnlisted', { count: unlisted })}
+          </button>
+        )}
         {newFolder ? (
           <form className="aiws-sp-folder-form" onSubmit={(event) => { event.preventDefault(); void createFolder() }}>
             <span className="aiws-muted">{newFolder.parentId === SURFACES_ROOT ? t('aiworkspace.surfaces.newFolder') : t('aiworkspace.surfaces.folderIn', { name: entryLabel(store.outline.get(newFolder.parentId) ?? { entity_id: newFolder.parentId } as EntityEnvelope) })}</span>

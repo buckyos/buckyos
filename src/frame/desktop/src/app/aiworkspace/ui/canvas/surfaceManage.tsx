@@ -12,6 +12,8 @@ import { SYSTEM_IDS, type CommitOutcome, type EntityEnvelope, type Json, type Op
 import { useOverlayMounted } from '../shell/popover'
 import type { WorkspaceStore } from '../../state/store'
 import { useLoad, useStore, useVersion } from '../../state/hooks'
+import { setConfigOp } from '../../state/settings'
+import { isListed } from '../surfaces/tree'
 import { surfacesOf } from './surfaceOps'
 
 export interface RenameBase { titleRev: number; metaRev: number }
@@ -75,6 +77,13 @@ export async function setSurfaceBackground(store: WorkspaceStore, surface: Entit
   return store.submit({ editId: `surface:${surface.entity_id}:background`, label: aiwsT(background ? 'aiworkspace.canvas.surface.backgroundLabel' : 'aiworkspace.canvas.surface.backgroundResetLabel'), operations: [op] })
 }
 
+/** Put the canvas into the canvas navigation or leave it out of it, for everyone (`config.unlisted`). */
+export async function setSurfaceListed(store: WorkspaceStore, surface: EntityEnvelope, listed: boolean): Promise<CommitOutcome> {
+  const read = await store.session.read<{ key_revs: Record<string, number> }>(surface.entity_id)
+  return store.submit({ editId: `surface:${surface.entity_id}:listed`, label: aiwsT(listed ? 'aiworkspace.surfaces.listLabel' : 'aiworkspace.surfaces.unlistLabel', { name: surface.title ?? surface.name ?? surface.entity_id }),
+    operations: [setConfigOp(surface.entity_id, { unlisted: listed ? null : true }, read.content.key_revs)] })
+}
+
 export function accepted(outcome: CommitOutcome): boolean {
   return outcome.status === 'accepted' || outcome.status === 'saved_locally'
 }
@@ -131,7 +140,8 @@ export function SurfaceDeleteDialog({ surface, onClose, onDeleted }: { surface: 
     }
     const outcome = await store.submit({ editId: `surface:${surface.entity_id}:delete`, label: aiwsT('aiworkspace.canvas.surface.deleteLabel', { name: surface.title ?? surface.name ?? '' }), operations: ops })
     onClose()
-    if (accepted(outcome)) onDeleted(surfacesOf(store).find((s) => s.entity_id !== surface.entity_id)?.entity_id ?? null)
+    const left = surfacesOf(store).filter((s) => s.entity_id !== surface.entity_id)
+    if (accepted(outcome)) onDeleted((left.find(isListed) ?? left[0])?.entity_id ?? null)
   }
   const blocked = state.referrers !== null && (state.referrers.length > 0 || state.hidden)
   return (
