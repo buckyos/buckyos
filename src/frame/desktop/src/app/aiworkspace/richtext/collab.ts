@@ -119,6 +119,8 @@ export class RichTextCollab implements SyncHost {
   private markdown: { text: string; unapplied: boolean } | null = null
   /** Refusals in a row, without an accepted update in between. */
   private refusals = 0
+  /** The document after each edit that may not be sent yet. */
+  private steps: OpId[][] = []
   /** Submissions of the replica that were refused and are replaced by the next one. */
   private readonly replaced = new Set<string>()
   /** The draft that holds what is unsent here, while there is one. */
@@ -307,6 +309,7 @@ export class RichTextCollab implements SyncHost {
     this.undoManager?.setOnPush(undefined)
     this.undoManager?.free()
     const doc = this.workingDoc
+    this.steps = []
     this.watching.push(
       doc.subscribe((batch) => {
         for (const event of batch.events) {
@@ -314,7 +317,7 @@ export class RichTextCollab implements SyncHost {
           if (event.diff.type === 'list' && event.diff.diff.some((part) => part.delete !== undefined)) this.relisted = true
         }
       }),
-      doc.subscribeLocalUpdates(() => { if (doc === this.workingDoc) this.markDirty() }),
+      doc.subscribeLocalUpdates(() => { if (doc === this.workingDoc) { this.steps.push(doc.frontiers()); this.markDirty() } }),
     )
     // Local undo: Loro UndoManager on the working doc; remote imports are never part of a step.
     // Its steps are announced to the UndoCoordinator, which alone decides when one is undone.
@@ -447,6 +450,7 @@ export class RichTextCollab implements SyncHost {
   private settled() {
     if (this.keptDraft && !this.markdown?.unapplied) { deleteDraft(this.keptDraft); this.keptDraft = null }
     this.refusals = 0
+    this.steps = []
     this.blockedReason = null
     this.store.noteUnsaved(this.editId, null)
     const shown = this.store.edits.get(this.editId)
@@ -590,10 +594,9 @@ export class RichTextCollab implements SyncHost {
     }
     this.sending = true
     this.setPhase('sending')
-    const doc = this.workingDoc
     const base = this.baseDoc
+    const { doc, update } = this.nextUpdate()
     const sent = doc.frontiers()
-    const update = doc.export({ mode: 'update', from: base.oplogVersion() })
     // the assets of new pictures are created in the same Commit as the references to them
     const pictures = this.pictures.creations(this.json() as unknown as AstNode)
     const operation: Operation = { op: 'richtext.apply_update', entity_id: this.entityId, lineage_id: this.lineageId, update: bytesToBase64(update), seen: bytesToBase64(doc.oplogVersion().encode()) }
@@ -673,6 +676,23 @@ export class RichTextCollab implements SyncHost {
       return
     }
     this.reject(code, detail, sent)
+  }
+
+  /** What goes out next: everything, or as many whole steps as one update may hold (much was written while nothing could
+   * be sent; each step alone fits, see `limitPassed`). */
+  private nextUpdate(): { doc: LoroDoc; update: Uint8Array } {
+    const from = this.baseDoc.oplogVersion()
+    const all = { doc: this.workingDoc, update: this.workingDoc.export({ mode: 'update', from }) }
+    const limit = this.store.schemaDef.limits.max_update_bytes
+    if (all.update.length <= limit) return all
+    let part: typeof all | null = null
+    for (let low = 0, high = this.steps.length - 1; low <= high;) {
+      const middle = (low + high) >> 1
+      const doc = this.workingDoc.forkAt(this.steps[middle])
+      const update = doc.export({ mode: 'update', from })
+      if (update.length <= limit) { part = { doc, update }; low = middle + 1 } else high = middle - 1
+    }
+    return part && ahead(part.doc, this.baseDoc) ? part : all
   }
 
   /** The lock was (re)acquired: pending edits may go out again. */

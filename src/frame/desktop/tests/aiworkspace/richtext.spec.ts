@@ -64,10 +64,14 @@ const selection = (page: Page, id: string) => page.evaluate((blockId) => {
 }, id)
 
 async function selectChars(page: Page, id: string, from: number, count: number, back = false) {
-  await block(page, id).click()
-  await page.keyboard.press('Home')
-  for (let i = 0; i < from + (back ? count : 0); i++) await page.keyboard.press('ArrowRight')
-  for (let i = 0; i < count; i++) await page.keyboard.press(back ? 'Shift+ArrowLeft' : 'Shift+ArrowRight')
+  await expect(page.getByTestId('aiws-richtext-notes')).toHaveAttribute('contenteditable', 'true')
+  await expect(async () => {
+    await block(page, id).click()
+    await page.keyboard.press('Home')
+    for (let i = 0; i < from + (back ? count : 0); i++) await page.keyboard.press('ArrowRight')
+    for (let i = 0; i < count; i++) await page.keyboard.press(back ? 'Shift+ArrowLeft' : 'Shift+ArrowRight')
+    expect(await selection(page, id)).toMatchObject(back ? { anchor: from + count, head: from } : { anchor: from, head: from + count })
+  }).toPass()
 }
 
 // ---------------------------------------------------------------- two people, one paragraph
@@ -669,4 +673,82 @@ test('RT14 text sizes S to XL differ in text, headings and code; opening the edi
     expect((await measure(size))?.lines).toEqual(stat[i]?.lines)
     await page.keyboard.press('Escape')
   }
+})
+
+test('RT16 far more written than one update may hold while nothing could be sent: it goes in parts, whole and in order', async ({ api, user }) => {
+  const ws = await api.sample(ALICE, `rt16 ${Date.now()}`)
+  const page = await user(ALICE, ws.workspace_id)
+  let cut = true
+  const sizes: number[] = []
+  await page.route('**/kapi/aiworkspace', async (route) => {
+    const { method, params } = route.request().postDataJSON() as { method: string; params: Json }
+    if (cut && (method === 'doc.commit' || method === 'doc.get_submission')) { await route.abort('connectionreset'); return }
+    if (method === 'doc.commit' && params.operations?.[0]?.op === 'richtext.apply_update') sizes.push(params.operations[0].update.length * 3 / 4)
+    await route.continue()
+  })
+  await block(page, 'n-end').click()
+  await page.keyboard.press('End')
+  const paste = (value: string) => page.evaluate((data) => {
+    const transfer = new DataTransfer()
+    transfer.setData('text/plain', data)
+    document.querySelector('[data-testid="aiws-richtext-notes"]')?.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
+  }, value)
+  for (const word of ['甲', '乙', '丙', '丁']) await paste(word.repeat(110_000))
+  await page.keyboard.type('写完了')
+  await expect(page.getByTestId('aiws-save-summary')).toHaveAttribute('data-unsaved', '1')
+  cut = false
+  await expect.poll(async () => (await inBackend(api, ws.workspace_id, 'n-end')).length, { timeout: 60_000 }).toBeGreaterThan(440_000)
+  await expectAllCommitted(page)
+  const saved = await inBackend(api, ws.workspace_id, 'n-end')
+  expect(saved.replace(/(.)\1+/g, '$1')).toMatch(/甲乙丙丁写完了$/)
+  expect(saved).toBe(await inEditor(page, 'n-end'))
+  expect(sizes.length).toBeGreaterThan(1)
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(1024 * 1024 + 4)
+  await expect(drafts(page)).toHaveCount(0)
+})
+
+test('RT17 two Blocks of one text in a window: an answer to the first words does not say the later ones are saved (R5); an answer that got lost is settled by the change stream', async ({ api, user }) => {
+  const ws = await twoCards(api, 'rt17')
+  const page = await user(ALICE, ws.workspace_id, openCanvas)
+  const waiting: (() => void)[] = []
+  let hold = true
+  await page.route('**/kapi/aiworkspace', async (route) => {
+    const { method, params } = route.request().postDataJSON() as { method: string; params: Json }
+    if (method !== 'doc.commit' || params.operations?.[0]?.op !== 'richtext.apply_update') { await route.continue(); return }
+    if (hold) await new Promise<void>((resolve) => waiting.push(resolve))
+    await route.continue()
+  })
+  const summary = page.getByTestId('aiws-save-summary')
+  await page.getByTestId('aiws-canvas-block-one').locator('[data-block-id="g-1"]').dblclick()
+  await page.keyboard.press('End')
+  await page.keyboard.type('甲写的')
+  await expect.poll(() => waiting.length).toBe(1)
+  await page.keyboard.press('Escape')
+  await page.getByTestId('aiws-canvas-block-two').locator('[data-block-id="g-1"]').dblclick()
+  await expect(page.getByTestId('aiws-canvas-block-two').getByTestId('aiws-richtext-guide')).toBeFocused()
+  await page.keyboard.press('End')
+  await page.keyboard.type('乙写的')
+  waiting.splice(0).forEach((go) => go())
+  await expect.poll(() => inBackend(api, ws.workspace_id, 'g-1', 'guide')).toBe('从东口出站甲写的')
+  await expect.poll(() => waiting.length).toBe(1)
+  await expect(summary).toHaveAttribute('data-unsaved', '1')
+  hold = false
+  waiting.splice(0).forEach((go) => go())
+  await expect.poll(() => inBackend(api, ws.workspace_id, 'g-1', 'guide')).toBe('从东口出站甲写的乙写的')
+  await expectAllCommitted(page)
+
+  // accepted, but the answer never came: what the change stream brings settles it
+  let lose = true
+  await page.route('**/kapi/aiworkspace', async (route) => {
+    const { method, params } = route.request().postDataJSON() as { method: string; params: Json }
+    if (lose && method === 'doc.get_submission') { await route.abort('connectionreset'); return }
+    if (!lose || method !== 'doc.commit' || params.operations?.[0]?.op !== 'richtext.apply_update') { await route.fallback(); return }
+    await route.fetch()
+    await route.abort('connectionreset')
+  })
+  await page.keyboard.type('，走路五分钟')
+  await expect.poll(() => inBackend(api, ws.workspace_id, 'g-1', 'guide')).toBe('从东口出站甲写的乙写的，走路五分钟')
+  await expectAllCommitted(page)
+  lose = false
+  expect(await inEditor(page, 'g-1', 'guide')).toBe('从东口出站甲写的乙写的，走路五分钟')
 })
