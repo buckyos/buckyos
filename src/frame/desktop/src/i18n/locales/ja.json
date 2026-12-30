@@ -8903,7 +8903,7 @@
   "aiCenter.local.engine.variants": "{{engine}} で動かせる量子化です。",
   "aiCenter.local.deploy.engineDownload": "初回の利用時にエンジンもダウンロードします（約 {{size}}）。",
   "aiCenter.local.deploy.prepareFailed": "展開の準備ができませんでした: {{reason}}",
-  "aiCenter.local.fit.unified": "Apple シリコンの GPU で動作します（共有メモリ）",
+  "aiCenter.local.fit.unified": "GPU で動作します（共有メモリ）",
   "aiCenter.local.list.tts": "音声合成 · 個人の声に使います",
   "aiCenter.local.hw.macos": "macOS {{version}}",
   "aiCenter.local.hw.needsOs": "macOS {{min}} 以降が必要です。この Mac は {{version}} です。",

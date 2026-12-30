@@ -1,8 +1,10 @@
 //! Hardware detection and engine builds (§4.5), only on a node whose `model_runtime/settings` exists.
 //!
 //! Level 1 needs no engine: OS, arch and memory; on Linux the GPUs of `/sys/class/drm` and `nvidia-smi`; Apple Silicon
-//! has a unified GPU; on Windows `nvidia-smi` and the display adapters of the registry (an Intel GPU there counts as
-//! unified, and nothing of it is tested on real hardware yet). It gives the pools and the auto order of backends.
+//! has a unified GPU; on Windows `nvidia-smi`, the display adapters of the registry, and DXCore for which of them are
+//! integrated (without DXCore an Intel GPU counts as such). An integrated GPU is unified, unless its carve-out holds
+//! larger models than system memory does: then the carve-out is its pool. It gives the pools and the auto order of
+//! backends.
 //!
 //! Level 2 runs the engine's `--list-devices` once a build is on the node: when a model is first deployed with it, or
 //! when the administrator bumps `detect_seq` (which may download the selected build of the engine `detect_engine`
@@ -41,9 +43,6 @@ pub(crate) struct Hardware {
 }
 
 impl Hardware {
-    pub(crate) fn has_unified_gpu(&self) -> bool {
-        self.devices.iter().any(|d| d.unified)
-    }
     fn nvidia_driver(&self) -> Option<&str> {
         self.devices.iter().filter(|d| d.vendor == GpuVendor::Nvidia).find_map(|d| d.driver_version.as_deref())
     }
@@ -83,6 +82,18 @@ pub(crate) struct DrmCard {
     pub device_id: String,
     pub vram_mb: Option<u64>,
     pub bus: Option<String>,
+    pub integrated: bool,
+    pub shared_mb: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WindowsAdapter {
+    pub vendor: GpuVendor,
+    pub name: String,
+    pub vram_mb: Option<u64>,
+    pub pci_id: Option<(u32, u32)>,
+    pub integrated: Option<bool>,
+    pub shared_mb: Option<u64>,
 }
 
 fn vendor_of_pci(id: &str) -> GpuVendor {
@@ -111,25 +122,44 @@ pub(crate) fn read_drm(sys: &Path) -> Vec<DrmCard> {
         let Some(vendor) = read("vendor") else {
             continue;
         };
-        let vram_mb = read("mem_info_vram_total").and_then(|v| v.parse::<u64>().ok()).filter(|b| *b > 0).map(|b| b >> 20);
+        let memory_mb = |file: &str| read(file).and_then(|v| v.parse::<u64>().ok()).filter(|b| *b > 0).map(|b| b >> 20);
         let bus = std::fs::canonicalize(&device).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
-        cards.push((index, DrmCard { vendor: vendor_of_pci(&vendor), device_id: read("device").unwrap_or_default(), vram_mb, bus }));
+        cards.push((
+            index,
+            DrmCard {
+                vendor: vendor_of_pci(&vendor),
+                device_id: read("device").unwrap_or_default(),
+                vram_mb: memory_mb("mem_info_vram_total"),
+                bus,
+                integrated: is_amd_apu(&device),
+                shared_mb: memory_mb("mem_info_gtt_total"),
+            },
+        ));
     }
     cards.sort_by_key(|(index, _)| *index);
     cards.into_iter().map(|(_, card)| card).collect()
 }
 
+/// amdgpu shows the `vddnb` voltage on APUs only.
+fn is_amd_apu(device: &Path) -> bool {
+    std::fs::read_dir(device.join("hwmon")).is_ok_and(|entries| {
+        entries.flatten().any(|e| std::fs::read_to_string(e.path().join("in1_label")).is_ok_and(|label| label.trim() == "vddnb"))
+    })
+}
+
 /// `MatchingDeviceId|DriverDesc|HardwareInformation.qwMemorySize` lines of the display adapter class in the registry.
-pub(crate) fn parse_windows_adapters(output: &str) -> Vec<(GpuVendor, String, Option<u64>)> {
+pub(crate) fn parse_windows_adapters(output: &str) -> Vec<WindowsAdapter> {
     output
         .lines()
         .filter_map(|line| {
             let mut fields = line.trim().splitn(3, '|');
             let id = fields.next()?.to_ascii_lowercase();
             let name = fields.next()?.trim().to_string();
-            let vendor = id.split("ven_").nth(1).map(|v| vendor_of_pci(&v[..v.len().min(4)]))?;
-            let vram = fields.next().and_then(|v| v.trim().parse::<u64>().ok()).filter(|b| *b > 0).map(|b| b >> 20);
-            Some((vendor, name, vram))
+            let hex = |key: &str| id.split(key).nth(1).and_then(|v| v.get(..4));
+            let vendor_id = hex("ven_")?;
+            let pci_id = u32::from_str_radix(vendor_id, 16).ok().zip(hex("dev_").and_then(|d| u32::from_str_radix(d, 16).ok()));
+            let vram_mb = fields.next().and_then(|v| v.trim().parse::<u64>().ok()).filter(|b| *b > 0).map(|b| b >> 20);
+            Some(WindowsAdapter { vendor: vendor_of_pci(vendor_id), name, vram_mb, pci_id, integrated: None, shared_mb: None })
         })
         .collect()
 }
@@ -143,17 +173,29 @@ fn same_bus(a: &str, b: &str) -> bool {
 }
 
 /// One list of GPUs (`gpu0`, `gpu1`, … NVIDIA first, in nvidia-smi's order), out of what each source saw.
-pub(crate) fn merge_devices(platform: &str, nvidia: &[NvidiaGpu], drm: &[DrmCard], windows: &[(GpuVendor, String, Option<u64>)]) -> Vec<ModelDevice> {
+pub(crate) fn merge_devices(platform: &str, mem_mb: u64, nvidia: &[NvidiaGpu], drm: &[DrmCard], windows: &[WindowsAdapter]) -> Vec<ModelDevice> {
     let mut devices = Vec::new();
-    let mut push = |vendor, name: String, vram_mb: Option<u64>, unified: bool, driver: Option<String>| {
+    let mut push = |vendor, name: String, vram_mb: Option<u64>, unified: bool, shared_mb: Option<u64>, driver: Option<String>| {
         let id = format!("gpu{}", devices.len());
-        devices.push(ModelDevice { id, vendor, name, vram_mb: if unified { None } else { vram_mb }, unified, driver_version: driver });
+        devices.push(ModelDevice {
+            id,
+            vendor,
+            name,
+            vram_mb: if unified { None } else { vram_mb },
+            unified,
+            usable_mb: if unified { shared_mb.map(|shared| shared + vram_mb.unwrap_or(0)) } else { None },
+            driver_version: driver,
+        });
+    };
+    let small_carve_out = |vram_mb: u64| {
+        let capacity = |kind, total| total - default_pool_reserve_mb(kind, total);
+        capacity(PoolKind::Gpu, vram_mb) <= capacity(PoolKind::Mem, mem_mb)
     };
     for gpu in nvidia {
-        push(GpuVendor::Nvidia, gpu.name.clone(), Some(gpu.vram_mb), false, Some(gpu.driver.clone()));
+        push(GpuVendor::Nvidia, gpu.name.clone(), Some(gpu.vram_mb), false, None, Some(gpu.driver.clone()));
     }
     if platform == "darwin-arm64" {
-        push(GpuVendor::Apple, "Apple Silicon GPU".to_string(), None, true, None);
+        push(GpuVendor::Apple, "Apple Silicon GPU".to_string(), None, true, None, None);
     }
     for card in drm {
         if card.vendor == GpuVendor::Nvidia && (card.bus.as_deref().is_some_and(|b| nvidia.iter().any(|g| same_bus(&g.bus, b))) || !nvidia.is_empty()) {
@@ -168,15 +210,16 @@ pub(crate) fn merge_devices(platform: &str, nvidia: &[NvidiaGpu], drm: &[DrmCard
         };
         let name = if card.device_id.is_empty() { label.to_string() } else { format!("{label} ({})", card.device_id) };
         // An Intel GPU without memory of its own, or any GPU whose memory the driver does not tell, shares system memory.
-        let unified = card.vram_mb.is_none() && card.vendor != GpuVendor::Nvidia;
-        push(card.vendor, name, card.vram_mb, unified, None);
+        let unified = card.vendor != GpuVendor::Nvidia && card.vram_mb.is_none_or(|vram| card.integrated && small_carve_out(vram));
+        push(card.vendor, name, card.vram_mb, unified, card.shared_mb, None);
     }
-    for (vendor, name, vram) in windows {
-        if *vendor == GpuVendor::Nvidia && !nvidia.is_empty() || *vendor == GpuVendor::Other {
+    for adapter in windows {
+        if adapter.vendor == GpuVendor::Nvidia && !nvidia.is_empty() || adapter.vendor == GpuVendor::Other {
             continue;
         }
-        let unified = *vendor == GpuVendor::Intel || vram.is_none();
-        push(*vendor, name.clone(), *vram, unified, None);
+        let integrated = adapter.integrated.unwrap_or(adapter.vendor == GpuVendor::Intel);
+        let unified = adapter.vram_mb.is_none_or(|vram| integrated && small_carve_out(vram));
+        push(adapter.vendor, adapter.name.clone(), adapter.vram_mb, unified, adapter.shared_mb, None);
     }
     devices
 }
@@ -209,18 +252,29 @@ pub(crate) async fn detect_hardware() -> Hardware {
     };
     let nvidia = run_text("nvidia-smi", NVIDIA_SMI_QUERY).await.map(|out| parse_nvidia_smi(&out)).unwrap_or_default();
     let drm = if cfg!(target_os = "linux") { read_drm(Path::new("/sys")) } else { Vec::new() };
-    let windows = if cfg!(windows) {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut windows = if cfg!(windows) {
         let script = r"Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -ErrorAction SilentlyContinue | ForEach-Object { '{0}|{1}|{2}' -f $_.MatchingDeviceId, $_.DriverDesc, $_.'HardwareInformation.qwMemorySize' }";
         run_text("powershell", &["-NoProfile", "-NonInteractive", "-Command", script]).await.map(|out| parse_windows_adapters(&out)).unwrap_or_default()
     } else {
         Vec::new()
     };
+    #[cfg(windows)]
+    {
+        let dx = tokio::task::spawn_blocking(super::dxcore::adapters).await.unwrap_or_default();
+        for adapter in &mut windows {
+            if let Some(known) = dx.iter().find(|d| adapter.pci_id == Some((d.vendor_id, d.device_id))) {
+                adapter.integrated = Some(known.integrated);
+                adapter.shared_mb = known.shared_mb;
+            }
+        }
+    }
     let os_version = if cfg!(target_os = "macos") {
         run_text("sw_vers", &["-productVersion"]).await.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
     } else {
         sysinfo::System::os_version()
     };
-    Hardware { devices: merge_devices(&platform, &nvidia, &drm, &windows), platform, os_version, mem_mb }
+    Hardware { devices: merge_devices(&platform, mem_mb, &nvidia, &drm, &windows), platform, os_version, mem_mb }
 }
 
 /// One reading of an engine process (MiB).

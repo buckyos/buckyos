@@ -8902,7 +8902,7 @@
   "aiCenter.local.engine.variants": "Квантизации, которые может запустить {{engine}}.",
   "aiCenter.local.deploy.engineDownload": "При первом запуске также скачивается движок (около {{size}}).",
   "aiCenter.local.deploy.prepareFailed": "Не удалось подготовить развертывание: {{reason}}",
-  "aiCenter.local.fit.unified": "Работает на GPU чипа Apple (общая память)",
+  "aiCenter.local.fit.unified": "Работает на GPU (общая память)",
   "aiCenter.local.list.tts": "Синтез речи · для личных голосов",
   "aiCenter.local.hw.macos": "macOS {{version}}",
   "aiCenter.local.hw.needsOs": "Нужна macOS {{min}} или новее; на этом Mac {{version}}.",

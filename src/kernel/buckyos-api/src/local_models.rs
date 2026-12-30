@@ -457,8 +457,19 @@ pub struct ModelDevice {
     /// Uses system memory (Apple Silicon, integrated GPUs): no pool of its own.
     #[serde(default)]
     pub unified: bool,
+    /// The most memory a unified GPU can use, its carve-out included; None where the platform does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usable_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver_version: Option<String>,
+}
+
+/// The GPU that runs models booked in system memory: a unified one, on a node without a GPU that has a pool.
+pub fn unified_gpu(devices: &[ModelDevice]) -> Option<&ModelDevice> {
+    if devices.iter().any(|d| !d.unified && d.vram_mb.is_some()) {
+        return None;
+    }
+    devices.iter().find(|d| d.unified)
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1142,9 +1153,11 @@ pub fn earliest_available(pools: &[PoolCap], wanted: &[PoolReservation], occupan
 pub enum FitClass {
     /// Fits entirely in one GPU pool.
     Gpu,
+    /// Runs entirely on a GPU that shares system memory (Apple Silicon, integrated GPUs).
+    Unified,
     /// Runs, partly on the CPU (slower).
     Partial,
-    /// Runs on the CPU (node has no dedicated GPU pool that helps).
+    /// Runs on the CPU (no GPU here, or the engine has no GPU backend for it).
     Cpu,
     /// Not enough memory even with both pools.
     NoFit,
@@ -1159,6 +1172,29 @@ pub fn fit_class(pools: &[PoolCap], need_mb: u64, device: &str) -> FitClass {
             PlacementTier::Cpu => FitClass::Cpu,
         },
         None => FitClass::NoFit,
+    }
+}
+
+/// The fit on a node with `engine`, or with any engine there when None.
+pub fn node_fit(status: &ModelRuntimeStatus, engine: Option<&str>, need_mb: u64) -> FitClass {
+    let fit = fit_class(&pool_caps(status), need_mb, DEVICE_AUTO);
+    let on_gpu = || {
+        status
+            .engines
+            .iter()
+            .filter(|(id, _)| engine.is_none_or(|e| e == id.as_str()))
+            .filter_map(|(_, s)| engine_backend(s))
+            .any(|b| b.backend != BACKEND_CPU)
+    };
+    match unified_gpu(&status.devices) {
+        Some(gpu) if fit == FitClass::Cpu && on_gpu() => {
+            if gpu.usable_mb.is_none_or(|usable| need_mb <= usable) {
+                FitClass::Unified
+            } else {
+                FitClass::Partial
+            }
+        }
+        _ => fit,
     }
 }
 
@@ -1703,9 +1739,10 @@ pub struct LmDeployPrepareResult {
 fn fit_rank(fit: FitClass) -> u8 {
     match fit {
         FitClass::Gpu => 0,
-        FitClass::Partial => 1,
-        FitClass::Cpu => 2,
-        FitClass::NoFit => 3,
+        FitClass::Unified => 1,
+        FitClass::Partial => 2,
+        FitClass::Cpu => 3,
+        FitClass::NoFit => 4,
     }
 }
 
@@ -1749,7 +1786,7 @@ pub fn deploy_options(variants: &[DeployVariant], nodes: &[(String, Option<Model
                     options.push(option);
                     continue;
                 };
-                option.fit = fit_class(&pool_caps(status), variant.need_mb, DEVICE_AUTO);
+                option.fit = node_fit(status, Some(engine.id), variant.need_mb);
                 let builds: Vec<&EngineBuild> = engine.builds_for(&status.platform).collect();
                 if builds.is_empty() {
                     let mut platforms: Vec<&str> = engine.builds.iter().map(|b| b.platform).collect();

@@ -16,6 +16,8 @@
 //! State lives under `local/model_runtime/`, apart from `local/app_native/`, so the native orphan sweep never sees it.
 
 mod detect;
+#[cfg(windows)]
+mod dxcore;
 mod engine;
 mod llama;
 mod mlx;
@@ -257,8 +259,6 @@ pub(crate) struct Deployed {
     /// Pool → engine device (`gpu0` → `CUDA0`).
     #[serde(default)]
     pub devices: BTreeMap<String, String>,
-    #[serde(default)]
-    pub unified_gpu: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -616,7 +616,6 @@ impl<'a> ModelInstance<'a> {
         let build = detect::ensure_engine_build(self.env, &self.config.node_id, engine.id, true, Some(&progress)).await?;
         let store = self.env.zone.named_store().await?;
         let files = weights::locate(&store, spec).await?;
-        let hardware = self.env.hardware(build.detect_seq).await;
         Ok(Deployed {
             key: want,
             engine: engine.id.to_string(),
@@ -630,12 +629,11 @@ impl<'a> ModelInstance<'a> {
             model: files.model,
             mmproj: files.mmproj,
             devices: build.devices,
-            unified_gpu: hardware.has_unified_gpu(),
         })
     }
 
     /// The device of the scheduler's placement, as the engine names it.
-    fn device_arg(&self, deployed: &Deployed) -> EngineDeviceArg {
+    fn device_arg(&self, deployed: &Deployed, hardware: &detect::Hardware) -> EngineDeviceArg {
         let alloc = self.config.model.as_ref();
         if let Some(pool) = alloc.filter(|a| a.tier != PlacementTier::Cpu).and_then(|a| a.gpu_pool()) {
             if let Some(device) = deployed.devices.get(pool) {
@@ -644,7 +642,8 @@ impl<'a> ModelInstance<'a> {
             warn!("model runtime {}: no engine device for pool {pool}; the engine picks", self.app_id);
             return EngineDeviceArg::EngineDefault;
         }
-        if deployed.unified_gpu && deployed.backend != BACKEND_CPU {
+        let cpu_only = deployed.backend == BACKEND_CPU || alloc.is_some_and(|a| a.device == POOL_MEM || a.device == BACKEND_CPU);
+        if !cpu_only && unified_gpu(&hardware.devices).is_some() {
             EngineDeviceArg::EngineDefault
         } else {
             EngineDeviceArg::None
@@ -741,6 +740,8 @@ impl<'a> ModelInstance<'a> {
         if let Err(e) = fs::create_dir_all(&home) {
             return Err(self.fail_start(ERR_START, format!("create {}: {e}", home.display())).await);
         }
+        let detect_seq = self.env.settings(&self.config.node_id).await.map(|s| s.detect_seq).unwrap_or(deployed.detect_seq);
+        let hardware = self.env.hardware(detect_seq).await;
         let command = launcher.command(&LaunchSpec {
             binary: &deployed.binary,
             lib_dirs: &deployed.lib_dirs,
@@ -753,7 +754,7 @@ impl<'a> ModelInstance<'a> {
             alias: &spec.served_name,
             ctx_size: spec.ctx_size,
             parallel: spec.parallel,
-            device: self.device_arg(&deployed),
+            device: self.device_arg(&deployed, &hardware),
             mode: spec.mode,
             root: &self.env.root,
         });

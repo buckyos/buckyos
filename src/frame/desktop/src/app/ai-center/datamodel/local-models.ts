@@ -3,7 +3,7 @@
 // pure helpers the Models page, the installed list, the hardware panel and the installer dialog share.
 
 export type ModelMode = 'chat' | 'embedding' | 'rerank' | 'tts'
-export type FitClass = 'gpu' | 'partial' | 'cpu' | 'no_fit'
+export type FitClass = 'gpu' | 'unified' | 'partial' | 'cpu' | 'no_fit'
 export type LoadPolicy = 'on_demand' | 'keep_loaded'
 export type GpuVendor = 'nvidia' | 'amd' | 'intel' | 'apple' | 'other'
 export type PoolKind = 'mem' | 'gpu'
@@ -46,6 +46,7 @@ export interface ModelDevice {
   name: string
   vram_mb?: number
   unified: boolean
+  usable_mb?: number
   driver_version?: string
 }
 
@@ -340,7 +341,12 @@ export interface LocalTaskResult {
 
 export const catalogKey = (ref: ModelCatalogRef) => `${ref.driver}/${ref.id}`
 
-const FIT_RANK: Record<FitClass, number> = { gpu: 0, partial: 1, cpu: 2, no_fit: 3 }
+const FIT_RANK: Record<FitClass, number> = { gpu: 0, unified: 1, partial: 2, cpu: 3, no_fit: 4 }
+
+/** The GPU that runs models booked in system memory: a unified one, on a node without a GPU that has a pool. */
+export function unifiedGpu(devices: readonly ModelDevice[]): ModelDevice | undefined {
+  return devices.some((device) => !device.unified && device.vram_mb !== undefined) ? undefined : devices.find((device) => device.unified)
+}
 
 /** The best fit over the nodes; null when no node has reported its hardware yet. */
 export function bestFit(fits: readonly LmNodeFit[]): FitClass | null {

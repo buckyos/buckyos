@@ -100,7 +100,7 @@ export function LocalDeployment({ card, lm, onDeploy, onViewTask }: {
                 <span className="text-xs" style={muted}>{entry.format} · {t('aiCenter.local.deploy.size')} {formatBytes(entry.size_bytes, locale)}</span>
               </p>
               {(!model || model.mode !== 'chat' || model.settings.ctx_size === entry.defaults?.ctx_size) &&
-                <div className="mt-1.5"><FitLines fits={entry.fits} backend={option?.backend} /></div>}
+                <div className="mt-1.5"><FitLines fits={entry.fits} /></div>}
               <LocalContext card={card} model={model} variant={entry} option={option} />
               {option && option.available && option.engine_download_bytes > 0 && <p className="mt-1.5 text-xs" style={muted} data-testid="local-variant-engine-download">
                 {t('aiCenter.local.deploy.engineDownload', undefined, { size: formatBytes(option.engine_download_bytes, locale) })}

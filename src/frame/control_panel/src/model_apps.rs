@@ -8,13 +8,13 @@
 use crate::app_install_engine::{InstallTaskStatus, InstallTaskStore, InstallTaskView, TaskMgrInstallStore};
 use buckyos_api::pikg_trust::{PikgTrustBasis, PikgTrustedBy};
 use buckyos_api::{
-    default_engine_for, deploy_options, engine_desc, estimate_need_mb, fit_class, get_buckyos_api_runtime,
-    model_runtime_status_key, model_unsupported_features, pool_caps, weights_dir_name, ActorRef, AppId, AppInstallTaskData, DeployVariant, ListTasksReq,
+    default_engine_for, deploy_options, engine_desc, estimate_need_mb, get_buckyos_api_runtime,
+    model_runtime_status_key, model_unsupported_features, node_fit, weights_dir_name, ActorRef, AppId, AppInstallTaskData, DeployVariant, ListTasksReq,
     LmDeployOption, LmEngineChoice, LmInstalledVariant, LmUnavailable, APP_INSTALL_TASK_SCHEMA_ID, APP_UPDATE_TASK_SCHEMA_ID,
     LocalModelsSettings, LOCAL_MODELS_SETTINGS_KEY, AppDoc, AppServiceSpec, AppType, CreateDelegatedTaskReq, DownloadTaskData, DownloadTaskRequest,
     DownloadTaskResult, InstallError, InstallErrorCode, InstallInspection, InstallPlan, InstallPlanStatus,
     InstallReadiness, InstallRecord, InstallStage, LmNodeFit, ModelInspectInfo, ModelMode, ModelPackageInfo,
-    ModelRuntimeStatus, ReadinessState, StorageDomain, TaskDataProgress, CONTROL_PANEL_SERVICE_NAME, DEVICE_AUTO,
+    ModelRuntimeStatus, ReadinessState, StorageDomain, TaskDataProgress, CONTROL_PANEL_SERVICE_NAME,
     DOWNLOAD_TASK_SCHEMA_ID, DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION, MODEL_APP_FEED_KIND, MODEL_SUB_PKG_KEY, MODEL_WEIGHTS_CACHE_DIR,
     OBJ_TYPE_APP_DOC,
 };
@@ -322,7 +322,7 @@ pub(crate) fn inspect_info(
             .filter(|(_, status)| status.enabled)
             .map(|(node_id, status)| LmNodeFit {
                 node_id: node_id.clone(),
-                fit: fit_class(&pool_caps(status), need_mb, DEVICE_AUTO),
+                fit: node_fit(status, None, need_mb),
                 need_mb,
             })
             .collect(),

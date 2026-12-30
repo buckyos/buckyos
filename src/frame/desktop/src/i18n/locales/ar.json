@@ -8902,7 +8902,7 @@
   "aiCenter.local.engine.variants": "التكميمات التي يستطيع {{engine}} تشغيلها.",
   "aiCenter.local.deploy.engineDownload": "عند أول استخدام يُنزَّل المحرك أيضًا (نحو {{size}}).",
   "aiCenter.local.deploy.prepareFailed": "تعذّر تجهيز النشر: {{reason}}",
-  "aiCenter.local.fit.unified": "يعمل على GPU شريحة Apple (ذاكرة مشتركة)",
+  "aiCenter.local.fit.unified": "يعمل على GPU (ذاكرة مشتركة)",
   "aiCenter.local.list.tts": "تحويل النص إلى كلام · للأصوات الشخصية",
   "aiCenter.local.hw.macos": "macOS {{version}}",
   "aiCenter.local.hw.needsOs": "يحتاج إلى macOS {{min}} أو أحدث، وهذا الـ Mac عليه {{version}}.",
