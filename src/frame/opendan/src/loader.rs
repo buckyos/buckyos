@@ -804,7 +804,7 @@ async fn tell_interrupted(
     let interrupted: Vec<libopendan::protocol::RegistryEntry> = match agent.sessions().query(&query).await {
         Ok(entries) => entries
             .into_iter()
-            .filter(|e| e.status.paused == Some(libopendan::protocol::PauseSource::Interrupted))
+            .filter(|e| crate::overview::is_interrupted(&e.status))
             .collect(),
         Err(e) => {
             log::warn!("loader: interrupted sessions not listed: {e}");

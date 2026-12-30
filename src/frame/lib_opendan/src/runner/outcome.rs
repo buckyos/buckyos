@@ -1635,6 +1635,8 @@ async fn commit_run_end(
     if next.finished {
         s.state.run_state = RunState::Finished;
         s.state.finished_at_ms = Some(crate::now_ms());
+        // Nothing is left to resume.
+        s.state.paused = None;
         s.state.process_stack.clear();
         s.state.outcome = next.outcome;
         s.state.stop_requested = false;

@@ -35,8 +35,11 @@ export const pauseLabel: Record<PauseSource, TextKey> = {
   budget: 'pausedByBudget',
 }
 
+/** Cut short by the host's restart and still resumable: a session that finished while interrupted may keep the mark. */
+export const isInterrupted = (e: RegistryEntry) => e.status.run_state !== 'finished' && e.status.paused === 'interrupted'
+
 /** The interrupted sessions whose parent is not interrupted: resuming them resumes the rest. */
 export const topInterrupted = (entries: RegistryEntry[]): RegistryEntry[] => {
-  const interrupted = new Set(entries.filter((e) => e.status.paused === 'interrupted').map((e) => e.session_id))
+  const interrupted = new Set(entries.filter(isInterrupted).map((e) => e.session_id))
   return entries.filter((e) => interrupted.has(e.session_id) && !(e.origin?.parent_session && interrupted.has(e.origin.parent_session)))
 }

@@ -319,6 +319,7 @@ async fn fail_workspace(sh: &Shared, session: &mut Session, error: &OpenDanError
         session.write_report(lease, &failure_report)?;
         session.state.run_state = RunState::Finished;
         session.state.finished_at_ms = Some(crate::now_ms());
+        session.state.paused = None;
         session.state.outcome = Some(Outcome::Failed);
         session.state.last_error = Some(detail.clone());
         session.state.retry = None;
@@ -1001,6 +1002,7 @@ async fn end_open_work(
             let mut s = sh.session.lock().await;
             s.state.run_state = RunState::Finished;
             s.state.finished_at_ms = Some(crate::now_ms());
+            s.state.paused = None;
             s.state.outcome = next.outcome.or(Some(Outcome::Stopped));
             s.state.stop_requested = false;
             s.state.turn_stop_requested = false;

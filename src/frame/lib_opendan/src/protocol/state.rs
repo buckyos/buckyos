@@ -764,7 +764,8 @@ pub struct SessionState {
     pub todo_view_rev: u64,
     /// `control(pause)`: the session infers no more — no Turn opens, a run
     /// in progress stops at its next inference boundary (its checkpoint)
-    /// — until `control(resume)`. Tasks it follows run on.
+    /// — until `control(resume)`. Tasks it follows run on. Cleared when the
+    /// session finishes (older finished sessions may still carry it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<Paused>,
     /// A run a pause stopped inside its Turn goes on from its checkpoint

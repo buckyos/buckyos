@@ -72,6 +72,8 @@ test('sessions a restart interrupted are shown on the home page and resumed by h
   // Only the topmost interrupted sessions are listed: resuming one resumes those interrupted below it.
   await expect(banner.locator('li')).toHaveCount(4)
   await expect(banner.getByTestId('interrupted-work-todo-a1')).toHaveCount(0)
+  // One that ended while interrupted has nothing left to resume.
+  await expect(banner.getByTestId('interrupted-goal-ended-interrupted')).toHaveCount(0)
   // A paused session is not at work.
   await expect(page.getByTestId('stat-working')).toContainText('0')
   const list = page.getByTestId('session-list')
@@ -101,6 +103,12 @@ test('sessions a restart interrupted are shown on the home page and resumed by h
   await expect(list.getByTestId('home-session-work-user-paused')).toContainText('Paused')
   await expect(list.getByTestId('home-session-work-goal-child')).toContainText('Paused with its goal')
   expect(errors).toEqual([])
+})
+
+test('a session that ended while interrupted is not shown as paused', async ({ page }) => {
+  await open(page, '#/session/goal-ended-interrupted', '&scene=restart')
+  await expect(page.getByTestId('operations')).toBeVisible()
+  await expect(page.getByTestId('session-paused')).toHaveCount(0)
 })
 
 test('a paused session says what paused it and offers what fits', async ({ page }) => {

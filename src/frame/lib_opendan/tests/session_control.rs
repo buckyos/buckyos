@@ -541,7 +541,10 @@ async fn a_restart_interrupts_what_was_working_until_resumed() {
     drive(&a, &env.deps(llm.clone()), StopWhen::Finished).await;
     assert!(a.state().unwrap().is_finished(), "the resume reached the sub session interrupted with it");
     drive(&b, &env.deps(llm.clone()), StopWhen::Idle).await;
-    assert_eq!(b.state().unwrap().paused.unwrap().source, PauseSource::User);
+    // The one its user paused was never resumed: it ended with its parent.
+    let st = b.state().unwrap();
+    assert!(applied(&b, "resume").is_empty() && st.turn_seq == 0, "{st:?}");
+    assert_eq!((st.run_state, st.outcome, st.paused), (RunState::Finished, Some(Outcome::Stopped), None));
 }
 
 /// SC11: stopping the message a restart interrupted ends the interruption
@@ -581,6 +584,42 @@ async fn stopping_an_interrupted_message_frees_the_conversation() {
     let st = sd.state().unwrap();
     assert!(st.paused.is_none() && st.open_turn.is_none(), "{st:?}");
     assert_eq!(llm.count(), 1, "the waiting message was answered");
+}
+
+/// SC11: an interrupted session that is stopped instead of resumed ends
+/// without the interruption: nothing offers to resume it any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_session_is_no_longer_interrupted() {
+    let env = Env::new();
+    let agent = env.agent();
+    // One in the middle of a run, one that never got to it.
+    let running = env.create_work(work("in a run", "go")).await;
+    let dying = ScriptedLlm::fallible(|_, n| match n {
+        0 => Ok(tool_call("c1", "shell", json!({ "command": "echo step" }))),
+        _ => Err(llm_context::error::LLMComputeError::Provider {
+            failure: llm_context::error::ProviderFailure::Transient,
+            message: "the host is going away".into(),
+        }),
+    });
+    drive(&running, &env.deps(dying), StopWhen::Idle).await;
+    assert!(running.state().unwrap().live_run.is_some());
+    let fresh = env.create_work(work("not started", "go")).await;
+
+    let llm = ScriptedLlm::new(|_, _| end());
+    for sd in [&running, &fresh] {
+        drive(sd, &recovering(&env, llm.clone()), StopWhen::Idle).await;
+        assert_eq!(sd.state().unwrap().paused.unwrap().source, PauseSource::Interrupted, "{}", sd.sid());
+        agent
+            .sessions()
+            .post_input(sd.sid(), &control("stop-1", ControlCommand::Stop { reason: None, scope: StopScope::Session }))
+            .await
+            .unwrap();
+        drive(sd, &env.deps(llm.clone()), StopWhen::Finished).await;
+        let st = sd.state().unwrap();
+        assert!(st.is_finished() && st.paused.is_none(), "{st:?}");
+        assert_eq!(agent.sessions().lookup(sd.sid()).await.unwrap().unwrap().status.paused, None);
+    }
+    assert_eq!(llm.count(), 0, "nothing was inferred");
 }
 
 /// SC8: a finished work session is deleted with everything below it; one

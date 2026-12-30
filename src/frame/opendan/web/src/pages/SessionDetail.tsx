@@ -155,7 +155,7 @@ function Operations({ detail, onDone }: { detail: SessionDetail; onDone: () => v
   const [done, setDone] = useState('')
   const finished = entry.status.run_state === 'finished'
   const decidable = finished && entry.status.acceptance === 'pending'
-  const paused = entry.status.paused
+  const paused = finished ? undefined : entry.status.paused
   // A finished work is deleted with its descendants once they are all finished.
   const sessions = useQuery(finished && entry.kind === 'work' ? ['sessions.query'] : null, () => dataModel.sessions())
   const descendants = (parent: string): RegistryEntry[] =>

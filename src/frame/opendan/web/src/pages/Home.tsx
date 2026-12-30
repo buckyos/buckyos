@@ -29,7 +29,7 @@ import {
   type UiBinding,
 } from '../model'
 import { pickFile } from '../pickFile'
-import { pauseLabel, topInterrupted } from '../runtimes'
+import { isInterrupted, pauseLabel, topInterrupted } from '../runtimes'
 import { Dialog } from '../shell'
 import { ErrorBox } from '../ui'
 import { GoalList } from './Goals'
@@ -517,7 +517,7 @@ function Interrupted({ entries, bindings, refresh }: { entries: RegistryEntry[];
   const [error, setError] = useState<unknown>()
   const [stopping, setStopping] = useState<RegistryEntry | null>(null)
   const top = topInterrupted(entries)
-  const count = entries.filter((e) => e.status.paused === 'interrupted').length
+  const count = entries.filter(isInterrupted).length
   if (!count) return null
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true)

@@ -779,6 +779,8 @@ export const createMockDataModel = (params = new URLSearchParams()): OpenDanData
         { origin: { goal: { goal_id: GOAL_TIDY } }, ...queue('work-goal-child') }),
       entry('ui-interrupted', 'ui', 'ui.direct', 'Talk with alice', { run_state: 'running', turn_open: true, paused: 'interrupted', updated_at_ms: ago(250) },
         { route_key: `${AGENT}/dm:did:bns:alice.buckyos`, ...queue('ui-interrupted') }),
+      // Ended while interrupted, as older hosts recorded it: nothing to resume.
+      entry('goal-ended-interrupted', 'goal', 'goal', 'Pursue a goal that was restarted', { run_state: 'finished', outcome: 'stopped', paused: 'interrupted', updated_at_ms: ago(260) }),
     )
   }
   const goals = buildGoalFixtures()
