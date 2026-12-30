@@ -44,6 +44,7 @@
 | 目录 | 内容 |
 | --- | --- |
 | [`arch/`](arch/) | 系统架构：启动与激活、system-config、调度器、网络与网关、身份与权限、API Runtime 等 |
+| [`klog/`](klog/README.md) | Raft 日志组件、系统接入契约、生命周期和故障验证 |
 | [`sdk/`](sdk/) | SDK、runtime、App 开发与打包的说明 |
 | [`pikg/`](pikg/) | PIKG 包格式与类型 |
 | [`aicc/`](aicc/) | AICC：协议客户端、Provider、路由、计费 |

@@ -1,5 +1,7 @@
 # klog 身份、初始化、成员与认证
 
+本文描述当前独立 daemon 的行为。系统身份/安全传输的 provider 设计见 [接口契约](integration-contracts.md)，部署、成员编排及 Node Updater 设计见 [系统生命周期](system-lifecycle.md)；这些接入能力尚未实现，不改变本文的静态配置和显式管理方式。
+
 ## 持久边界
 
 在既有 RocksDB 和快照之前取得数据目录的进程锁，并读取 `identity.json`。这是复制基础设施的本地元数据，沿用持久状态设计中的直接文件存储例外，不依赖 system-config、RDB 或 NamedStore。
