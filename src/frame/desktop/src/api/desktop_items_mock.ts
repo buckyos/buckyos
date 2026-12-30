@@ -44,11 +44,12 @@ export function mockDesktopFolderEntries(): DesktopFolderEntry[] | null {
   return folder ? Object.entries(folder.entries).map(([name, entry]) => ({ ...entry, name })) : null
 }
 
-export function listMockDesktopFolder(seed: DesktopSeedItem[]): DesktopFolderListing {
+export function listMockDesktopFolder(seed?: DesktopSeedItem[]): DesktopFolderListing {
   let folder = readFolder()
+  if (!folder && !seed) return { path: MOCK_DESKTOP_PATH, created: false, missing: true, items: [] }
   const created = folder === null
   if (!folder) {
-    folder = { entries: Object.fromEntries(seed.filter((item) => isObjectName(item.name)).map((item) => [item.name, fileEntry(item.text)])) }
+    folder = { entries: Object.fromEntries((seed ?? []).filter((item) => isObjectName(item.name)).map((item) => [item.name, fileEntry(item.text)])) }
     writeFolder(folder)
   }
   const items = Object.entries(folder.entries)

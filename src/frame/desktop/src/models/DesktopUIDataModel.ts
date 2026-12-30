@@ -26,7 +26,7 @@ import { appWindowId, resolveOpenApp } from 'buckyos/open-app'
 import { fetchCurrentAccount } from '../api/account'
 import { userTypeCanCreateAgents } from '../api/user_type'
 import { fetchAppList } from '../api/app_mgr'
-import { deleteDesktopItem, listDesktopFolder, writeDesktopItem, type DesktopFolderListing, type DesktopSeedItem } from '../api/desktop_items'
+import { deleteDesktopItem, writeDesktopItem, type DesktopFolderListing, type DesktopSeedItem } from '../api/desktop_items'
 import { translateNow } from '../i18n/translate'
 import { currentZoneHost } from '../presentation/zone'
 import { AGENT_GUIDE_APP_ID } from '../app/agent-setup/model'
@@ -68,6 +68,7 @@ import {
   widgetText,
   type DesktopEntry,
 } from './desktopFolder'
+import { openDesktopFolder } from './openDesktopFolder'
 import { clampWidgetSize, defaultWidgetSize, widgetDefinition } from '../desktop/widgets/catalog'
 import { isMockRuntime } from '../runtime'
 import { loadDesktopMock } from '../desktopMock'
@@ -1042,16 +1043,15 @@ export class DesktopUIStore {
    * — an older control panel, a network error — the default items are shown without being saved.
    */
   private async listFolder(): Promise<FolderListing> {
-    const seed = desktopSeed(translateNow)
     try {
-      return await listDesktopFolder(seed)
+      return await openDesktopFolder()
     } catch (error) {
       console.warn('desktop: the Desktop folder is unavailable, showing the default items', error)
       return {
         path: '',
         created: false,
         unavailable: true,
-        items: seed.map((item) => ({ name: item.name, kind: 'file' as const, size: item.text.length, mtime: 0, text: item.text })),
+        items: desktopSeed(translateNow).map((item) => ({ name: item.name, kind: 'file' as const, size: item.text.length, mtime: 0, text: item.text })),
       }
     }
   }

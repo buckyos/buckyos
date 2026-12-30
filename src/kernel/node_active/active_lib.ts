@@ -687,10 +687,12 @@ async function walletActivationAccessToken(
  * Signs and commits. `memo` keeps the signed documents across a failed commit, so a retry with
  * unchanged settings sends the same bytes and does not ask the wallet again; a wallet retry
  * refreshes the SN session its sign-in opened, and signs again only when that is gone.
+ * `locale`: the owner's first language.
  */
 export async function activateNode(
   data: ActiveWizzardData,
   memo: { current: SignedActivation | null },
+  locale: string,
 ): Promise<{ accessHostname: string; zoneDid: string; relayRegion: RelayRegionOutcome | null }> {
   if (!data.owner_document) throw new Error("OwnerDocument is missing");
   if (data.use_self_domain && !customDomainReady(data)) {
@@ -737,6 +739,7 @@ export async function activateNode(
       friend_passcode: data.friend_passcode,
       enabled_features: resolveEnabledFeatures(data.sn_active_code, data.enabled_features),
       host_account: data.host_account,
+      locale,
     },
     sn: {
       sn_url: SN_API_URL,

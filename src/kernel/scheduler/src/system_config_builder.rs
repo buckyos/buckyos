@@ -12,7 +12,7 @@ use buckyos_api::{
     ServiceSpecConfig, ServiceState, SubPkgDesc, UserPrivateProfile, UserProfile, UserSettings,
     TelegramGatewayMode, TelegramGatewaySettings, TelegramTunnelSettings, UserState, UserType,
     ZoneConfig, ZoneGatewaySettings, APP_REGISTRY_KEY, BUCKYOS_DEV_CONFIG_KEY, BUCKYOS_INFO_KEY,
-    DOMAIN_HOSTING_KEY, SCHEDULER_SERVICE_UNIQUE_ID, START_CONFIG_DOMAIN_HOSTING,
+    DOMAIN_HOSTING_KEY, SCHEDULER_SERVICE_UNIQUE_ID, START_CONFIG_DOMAIN_HOSTING, START_CONFIG_LOCALE,
     VERIFY_HUB_UNIQUE_ID, ZONE_OWNER_USER_ID_KEY,
 };
 use buckyos_api::{
@@ -189,6 +189,8 @@ pub struct StartConfigSummary {
     pub enabled_features: EnabledFeaturesSummary,
     #[serde(default)]
     pub domain_hosting: Option<DomainHosting>,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 pub struct SystemConfigBuilder {
@@ -229,6 +231,12 @@ impl SystemConfigBuilder {
             password_state: buckyos_api::PasswordState::Set,
         };
         self.insert_json(&admin_key, &admin_settings)?;
+        if let Some(locale) = &config.locale {
+            self.insert_json_if_absent(
+                &format!("users/{}/desktop/default/appearance", config.user_name),
+                &json!({ "locale": locale }),
+            )?;
+        }
         self.insert_json_if_absent(ZONE_OWNER_USER_ID_KEY, &config.user_name)?;
         self.append_policy(&format!("g, {}, admin", config.user_name))?;
         Ok(self)
@@ -874,6 +882,10 @@ impl TryFrom<&Value> for StartConfigSummary {
                 .to_string(),
             enabled_features,
             domain_hosting: parse_domain_hosting(value)?,
+            locale: value
+                .get(START_CONFIG_LOCALE)
+                .and_then(Value::as_str)
+                .and_then(trim_to_option),
         })
     }
 }
@@ -1002,6 +1014,27 @@ mod beta22_tests {
 
     fn start_config() -> StartConfigSummary {
         StartConfigSummary::from_value(&start_config_value()).unwrap()
+    }
+
+    #[test]
+    fn the_owner_starts_in_the_language_of_the_activation() {
+        let key = "users/alice/desktop/default/appearance";
+        let mut value = start_config_value();
+        let mut builder = SystemConfigBuilder::new(HashMap::new());
+        builder
+            .add_default_accounts(&StartConfigSummary::from_value(&value).unwrap())
+            .unwrap();
+        assert!(!builder.entries.contains_key(key));
+
+        value[START_CONFIG_LOCALE] = json!("zh-CN");
+        let mut builder = SystemConfigBuilder::new(HashMap::new());
+        builder
+            .add_default_accounts(&StartConfigSummary::from_value(&value).unwrap())
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&builder.entries[key]).unwrap(),
+            json!({ "locale": "zh-CN" })
+        );
     }
 
     #[tokio::test]

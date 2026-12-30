@@ -464,11 +464,24 @@ impl ControlPanelServer {
         let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let result = match action {
             "items.list" => {
-                let mut seed = match desktop_folder::parse_seed(body.get("seed")) {
+                let seed = match desktop_folder::parse_seed(body.get("seed")) {
                     Ok(seed) => seed,
                     Err(error) => return bad_request(error),
                 };
-                if !desktop_folder::folder_exists(&dir).await {
+                let exists = desktop_folder::folder_exists(&dir).await;
+                if seed.is_none() && !exists {
+                    return self.desktop_json_response(
+                        StatusCode::OK,
+                        json!({"ok": true, "data": {
+                            "path": desktop_folder::desktop_dfs_path(userid),
+                            "created": false,
+                            "missing": true,
+                            "items": [],
+                        }}),
+                    );
+                }
+                let mut seed = seed.unwrap_or_default();
+                if !exists {
                     let declared = self.declared_desktop_shortcuts(&seed).await;
                     seed.extend(declared);
                 }

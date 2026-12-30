@@ -17,6 +17,7 @@ import { CALENDAR_KIND, EVENTS_BINDING } from './model'
 
 export const calendarControl: ContainerDefinition = {
   kind: CALENDAR_KIND, version: 4, get title() { return aiwsT('aiworkspace.calendar.title') }, icon: CalendarDays,
+  get description() { return aiwsT('aiworkspace.calendar.description') },
   configSchema: {
     type: 'object',
     properties: {

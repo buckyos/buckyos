@@ -10,9 +10,9 @@
  *   text — comments are fine; a literal that must stay (data, a CJK regex) carries `i18n-exempt: <reason>` on
  *   its line or the line above;
  * - every `aiworkspace.<area>.…` literal in the source is a key, and every key is written out as a literal
- *   somewhere (keys are never assembled from pieces, so this check can see them);
+ *   somewhere; a literal that ends with a dot (`aiworkspace.perm.cap.${cap}`) stands for the keys that start with it;
  * - the backend speaks English: no Chinese in the string literals of src/frame/aiworkspace/{core,store,server}/src
- *   (comments are fine; a literal that recognises Chinese input carries `i18n-exempt: <reason>`), nor in the
+ *   (comments and `#[cfg(test)]` modules are fine; a literal that recognises Chinese input carries `i18n-exempt: <reason>`), nor in the
  *   program-host assets the server compiles in (aiws/prompts, aiws/README.md, renderers.json, aiws.js, run.js).
  *
  * Path prefixes (relative to src/frame/desktop) limit the source checks to those files and skip the unused-key
@@ -273,6 +273,7 @@ const all = files.map((file) => ({ file, found: literals(file) }))
 const scanned = all.filter(({ file }) => !filters.length || filters.some((f) => file.startsWith(f)))
 const en: Table = Object.assign({}, ...PARTS.map((p) => p.en))
 const keyPrefixes = PARTS.flatMap((p) => p.prefixes.map((s) => `aiworkspace.${s}.`))
+const isKey = (text: string) => text.endsWith('.') ? Object.keys(en).some((key) => key.startsWith(text)) : text in en
 const isKeyLiteral = (text: string) => keyPrefixes.some((p) => text.startsWith(p)) && /^[\w.-]+$/.test(text)
 
 Deno.test('aiworkspace i18n: no hard-coded Chinese in the source', () => {
@@ -281,7 +282,7 @@ Deno.test('aiworkspace i18n: no hard-coded Chinese in the source', () => {
 })
 
 Deno.test('aiworkspace i18n: every key the source names exists', () => {
-  const problems = scanned.flatMap(({ found }) => found.filter((l) => isKeyLiteral(l.text) && !(l.text in en)).map((l) => `${l.file}:${l.line}: ${l.text}`))
+  const problems = scanned.flatMap(({ found }) => found.filter((l) => isKeyLiteral(l.text) && !isKey(l.text)).map((l) => `${l.file}:${l.line}: ${l.text}`))
   fail(problems, 'unknown keys')
 })
 
@@ -290,14 +291,15 @@ Deno.test({
   ignore: filters.length > 0,
   fn: () => {
     const used = new Set(all.flatMap(({ found }) => found.filter((l) => isKeyLiteral(l.text)).map((l) => l.text)))
-    const problems = Object.keys(en).filter((key) => !key.endsWith('_one') && !used.has(key))
+    const prefixes = [...used].filter((text) => text.endsWith('.'))
+    const problems = Object.keys(en).filter((key) => !key.endsWith('_one') && !used.has(key) && !prefixes.some((p) => key.startsWith(p)))
     fail(problems, 'keys no source names as a literal (unused, or assembled from pieces)')
   },
 })
 
 /** String and char literals of a Rust file (comments skipped), with their line numbers. */
 function rustLiterals(file: string): Literal[] {
-  const text = Deno.readTextFileSync(ROOT + file)
+  const text = Deno.readTextFileSync(ROOT + file).split(/^#\[cfg\(test\)\]\nmod \w+ \{/m)[0]
   const lines = text.split('\n')
   const out: Literal[] = []
   const lineAt = (i: number) => text.slice(0, i).split('\n').length

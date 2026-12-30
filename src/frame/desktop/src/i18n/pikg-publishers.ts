@@ -5,7 +5,7 @@ const messages: Record<string, [string, string]> = {
   'settings.configFeed.knownDomains': ['Known domains', '已知领域'],
   'settings.configFeed.knownDomain.any': ['every domain without its own value', '没有单独设置的所有领域'],
   'settings.configFeed.knownDomain.aicc': ['AI Center model and provider configuration', 'AI 中心的模型与 Provider 配置'],
-  'settings.configFeed.knownDomain.pikg': ['package signatures: above 0 (for pikg, or for * when pikg is not listed) makes packages signed with these keys “Trusted” in the installer; below 0 means never', '软件包签名：信用大于 0（看 pikg，没有单独设置 pikg 时看 *）时，用这里的公钥签名的软件包在安装时是“可信签名”；小于 0 表示从不信任'],
+  'settings.configFeed.knownDomain.pikg': ['package signatures: above 0 (for pikg, or for * when pikg is not listed) makes packages signed with these keys “Trusted signature” in the installer; below 0 means never', '软件包签名：信用大于 0（看 pikg，没有单独设置 pikg 时看 *）时，用这里的公钥签名的软件包在安装时是“可信签名”；小于 0 表示从不信任'],
   'settings.configFeed.addKnownDomain': ['Add {{domain}}', '添加 {{domain}}'],
   'settings.configFeed.packagesTrusted': ['Trusted package signer', '可信的软件包签名人'],
   'settings.configFeed.packagesHint': ['The same table decides whose package signatures are trusted: the domain pikg.', '同一张表也决定信任谁签名的软件包：领域 pikg。'],

@@ -366,6 +366,7 @@ impl Account {
                 friend_passcode: String::new(),
                 enabled_features: json!({}),
                 host_account: String::new(),
+                locale: None,
             },
             sn: SnCommitConfig {
                 sn_url: "https://sn.buckyos.ai/kapi/sn".to_string(),

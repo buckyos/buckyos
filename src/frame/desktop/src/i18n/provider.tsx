@@ -49,7 +49,7 @@ function interpolate(
 
 /** `locale` fixes the language for an embedded page (the embedding App decides it); it is not stored. */
 export function I18nProvider({ children, locale: fixed, initialLocale }: PropsWithChildren<{ locale?: SupportedLocale; initialLocale?: SupportedLocale }>) {
-  const [preference, setPreference] = useState<SupportedLocale>(() => initialLocale ?? savedLocale() ?? 'en')
+  const [preference, setPreference] = useState<SupportedLocale>(() => initialLocale ?? savedLocale() ?? browserLocale())
   const preferredLocale = fixed ?? preference
   const [shown, setShown] = useState<SupportedLocale | null>(null)
   const lastShown = useRef<SupportedLocale | null>(null)

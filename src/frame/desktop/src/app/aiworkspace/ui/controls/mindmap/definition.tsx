@@ -110,6 +110,7 @@ function keys(ctx: ControlCommandContext, event: KeyboardEvent): boolean {
 
 export const mindmapControl: ContainerDefinition = {
   kind: 'mindmap', version: 1, get title() { return aiwsT('aiworkspace.mindmap.title') }, icon: Network,
+  get description() { return aiwsT('aiworkspace.mindmap.description') },
   configSchema: {
     type: 'object', additionalProperties: false,
     properties: {

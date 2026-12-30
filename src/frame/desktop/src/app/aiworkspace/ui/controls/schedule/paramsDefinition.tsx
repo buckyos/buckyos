@@ -8,6 +8,7 @@ import { ParamBody } from './SurfaceParams'
 
 export const paramsControl: ContainerDefinition = {
   kind: 'params', version: 1, get title() { return aiwsT('aiworkspace.ext.template.params') }, icon: ListFilter,
+  get description() { return aiwsT('aiworkspace.ext.params.description') },
   configSchema: { type: 'object' }, children: { accepts: [], containers: false }, sizing: 'box', defaultSize: { w: 560, h: 60 },
   layout: { direction: 'bottom_up', algorithm: 'fixed', solve: solveBox },
   Body: ParamBody,

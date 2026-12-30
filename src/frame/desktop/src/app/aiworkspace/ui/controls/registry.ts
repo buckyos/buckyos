@@ -64,6 +64,8 @@ export interface ContainerDefinition {
   kind: string
   version: number
   readonly title: string
+  /** What the insert catalog says about it, in the user's language; `agent.summary` is for Agents. */
+  readonly description: string
   icon: LucideIcon
   /** `attr_def`: the container's `config` (checked by the core as well). */
   configSchema: Json

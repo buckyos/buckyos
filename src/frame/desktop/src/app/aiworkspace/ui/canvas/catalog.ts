@@ -38,7 +38,7 @@ function controlEntry(def: ContainerDefinition): BlockDefinition {
       type: def.kind, version: def.version, get title() { return def.title }, accepts: [], allowNoSource: true, pureUi: true,
       defaultSize: def.defaultSize ?? { w: 120, h: 44 }, cost: { editor: false, html: false }, Static: () => null, create: def.create,
       // a data control (to-do, calendar, map) is selected after insertion, not edited: it is used right away
-      catalog: { group: def.catalogGroup ?? (def.sizing === 'box' ? 'data' : 'layout'), get description() { return def.agent.summary }, needs: 'none', editAfterInsert: def.sizing !== 'box', standard: true },
+      catalog: { group: def.catalogGroup ?? (def.sizing === 'box' ? 'data' : 'layout'), get description() { return def.description }, needs: 'none', editAfterInsert: def.sizing !== 'box', standard: true },
     }
     controlEntries.set(def.kind, entry)
   }
@@ -51,7 +51,7 @@ let composite: BlockDefinition | undefined
 function compositeEntry(): BlockDefinition | undefined {
   const def = controlRegistry.get('composite')
   if (!def) return undefined
-  composite ??= { ...controlEntry(def), type: 'composite', catalog: { group: 'extension', get description() { return def.agent.summary }, needs: 'none', editAfterInsert: false } }
+  composite ??= { ...controlEntry(def), type: 'composite', catalog: { group: 'extension', get description() { return def.description }, needs: 'none', editAfterInsert: false } }
   return composite
 }
 

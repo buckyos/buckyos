@@ -429,7 +429,7 @@ pub fn bind(
             ctx.scan_records(table, &mut |row| {
                 let found = match row.values.get(key) {
                     Some(Value::Array(list)) => list.contains(&value),
-                    Some(Value::String(text)) => text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '，' | '、'))
+                    Some(Value::String(text)) => text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '，' | '、')) // i18n-exempt: separators people type
                         .any(|s| !s.is_empty() && value == s),
                     _ => false,
                 };

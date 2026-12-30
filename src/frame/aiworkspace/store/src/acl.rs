@@ -544,7 +544,7 @@ impl Workspace {
 
     /// Is `subject` acceptable on an entry allowing `allow` (§4.2, R18)?
     fn check_entry(&self, data: &AclData, subject: &str, allow: CapSet) -> WsResult<()> {
-        let refuse = |what: &str| Err(WsError::invalid_op(format!("{subject} cannot be allowed {what} (权限需求 R18)")));
+        let refuse = |what: &str| Err(WsError::invalid_op(format!("{subject} cannot be allowed {what}")));
         match subject {
             SUBJECT_OWNER => return Err(WsError::invalid_op("@owner always holds everything: it takes no entry")),
             SUBJECT_ALL | SUBJECT_GUEST => {
@@ -624,7 +624,7 @@ impl Workspace {
             }
             let touches_manage = allow.union(deny).has(Cap::Manage) || old.as_ref().is_some_and(|o| o.allow.union(o.deny).has(Cap::Manage));
             if touches_manage && !access.is_owner() {
-                return Err(at(WsError::sub(Code::PermissionDenied, "OWNER_ONLY", "only the owner gives or takes the manage capability (权限需求 R17)")));
+                return Err(at(WsError::sub(Code::PermissionDenied, "OWNER_ONLY", "only the owner gives or takes the manage capability")));
             }
             plan.push((subject, scope, allow, deny, old));
         }
@@ -762,7 +762,7 @@ impl Workspace {
         }
         let subject = format!("@{group_id}");
         if data.entries.iter().any(|e| e.subject == subject && e.allow.has(Cap::Manage)) && !access.is_owner() {
-            return Err(WsError::sub(Code::PermissionDenied, "OWNER_ONLY", "the group holds the manage capability: only the owner changes its members (权限需求 R17)"));
+            return Err(WsError::sub(Code::PermissionDenied, "OWNER_ONLY", "the group holds the manage capability: only the owner changes its members"));
         }
         for m in add {
             self.check_member(caller, m)?;

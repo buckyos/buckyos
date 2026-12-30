@@ -229,6 +229,12 @@ export function getCurrentLanguage(): SupportedLanguage {
   return normalizeLanguage(i18next.resolvedLanguage || i18next.language || getStoredLanguage() || detectSystemLanguage());
 }
 
+/** The current language as the Desktop names it (`src/apps/shared/locale.ts`). */
+export function getCurrentLocale(): string {
+  const language = getCurrentLanguage();
+  return language === 'zh' ? 'zh-CN' : language;
+}
+
 // 获取支持的语言列表
 export function getSupportedLanguages(): SupportedLanguage[] {
   return LANGUAGE_OPTIONS.map((option) => option.code);

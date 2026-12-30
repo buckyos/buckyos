@@ -24,6 +24,8 @@ export interface DesktopFolderListing {
   path: string
   /** True when this call created the folder (and wrote the seed). */
   created: boolean
+  /** There is no folder yet: asked without a seed, it is not created. */
+  missing?: boolean
   items: DesktopFolderEntry[]
 }
 
@@ -32,8 +34,8 @@ export interface DesktopSeedItem {
   text: string
 }
 
-/** Lists the folder; a missing folder is created with `seed` in it. */
-export async function listDesktopFolder(seed: DesktopSeedItem[]): Promise<DesktopFolderListing> {
+/** Lists the folder; a missing folder is created with `seed` in it, or reported when there is none. */
+export async function listDesktopFolder(seed?: DesktopSeedItem[]): Promise<DesktopFolderListing> {
   if (isMockRuntime()) {
     const { listMockDesktopFolder } = await import('./desktop_items_mock')
     return listMockDesktopFolder(seed)

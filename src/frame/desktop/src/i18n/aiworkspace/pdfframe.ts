@@ -2,6 +2,7 @@
 
 export const en: Record<string, string> = {
   'aiworkspace.pdfframe.title': 'PDF page frame',
+  'aiworkspace.pdfframe.description': 'A page with a header and a footer that repeat on every page when the canvas is printed to PDF.',
   'aiworkspace.pdfframe.header': 'Header',
   'aiworkspace.pdfframe.footer': 'Footer',
   'aiworkspace.pdfframe.content': 'Page content',
@@ -38,6 +39,7 @@ export const en: Record<string, string> = {
 
 export const zh: Record<string, string> = {
   'aiworkspace.pdfframe.title': 'PDF 页框',
+  'aiworkspace.pdfframe.description': '带页眉和页脚的页面，画布打印成 PDF 时每页都会重复。',
   'aiworkspace.pdfframe.header': '页眉',
   'aiworkspace.pdfframe.footer': '页脚',
   'aiworkspace.pdfframe.content': '页面内容',

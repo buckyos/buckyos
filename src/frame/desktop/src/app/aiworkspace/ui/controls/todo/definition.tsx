@@ -14,6 +14,7 @@ import { TodoBody } from './TodoBody'
 
 export const todoControl: ContainerDefinition = {
   kind: TODO_KIND, version: 3, get title() { return aiwsT('aiworkspace.todo.title') }, icon: ListChecks,
+  get description() { return aiwsT('aiworkspace.todo.description') },
   configSchema: {
     type: 'object',
     properties: {

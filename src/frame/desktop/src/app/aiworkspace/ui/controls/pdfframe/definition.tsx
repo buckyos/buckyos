@@ -105,6 +105,7 @@ const fields: ConfigField[] = [
 
 export const pdfFrameControl: ContainerDefinition = {
   kind: PDF_FRAME, version: 1, get title() { return aiwsT('aiworkspace.pdfframe.title') }, icon: PanelTopBottomDashed,
+  get description() { return aiwsT('aiworkspace.pdfframe.description') },
   configSchema: {
     type: 'object', additionalProperties: false,
     properties: {

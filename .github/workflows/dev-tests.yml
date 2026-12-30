@@ -73,6 +73,10 @@ jobs:
         with:
           deno-version: v2.x
 
+      - name: Desktop texts complete in every language
+        working-directory: ./src/frame/desktop
+        run: deno test -A --no-check --no-lock --node-modules-dir=none --unstable-sloppy-imports tests/datamodel/desktop-i18n.test.ts tests/datamodel/aiworkspace-i18n.test.ts
+
       - name: Install cargo test dependencies
         run: |
           sudo apt-get update

@@ -176,7 +176,7 @@ impl Workspace {
         }
         let held = data.allowed_anywhere(&format!("@{group_id}"));
         if held.has(Cap::Manage) || held.has(Cap::Run) {
-            return Err(WsError::invalid_op("an entry cannot lead into a group holding manage or run (权限需求 R8, R18)"));
+            return Err(WsError::invalid_op("an entry cannot lead into a group holding manage or run"));
         }
         if methods == 0 {
             return Err(WsError::invalid_op("an entry offers at least one way in"));

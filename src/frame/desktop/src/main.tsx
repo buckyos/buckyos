@@ -8,6 +8,7 @@ import './index.css'
 import App from './App.tsx'
 import { consumePendingSiteDataReset } from './app/settings/siteDataReset'
 import { isMockRuntime } from './runtime'
+import { browserLocale } from '../../../apps/shared/locale'
 import { dictionaries, localeDictionary } from './i18n/dictionaries'
 import { savedLocale, showTextLocale } from './i18n/language'
 import { isPublicRoute } from './publicRoutes'
@@ -168,7 +169,7 @@ function renderBootstrapFailure(error: unknown) {
   panel.append(title, body, retry)
   root.append(panel)
 
-  const locale = savedLocale() ?? 'en'
+  const locale = savedLocale() ?? browserLocale()
   void Promise.resolve(localeDictionary(locale)).then(table => {
     title.textContent = table['shell.bootstrapFailed']
     retry.textContent = table['common.retry']

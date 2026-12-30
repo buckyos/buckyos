@@ -1,7 +1,8 @@
-import { listDesktopFolder, writeDesktopItem } from '../../../api/desktop_items'
+import { writeDesktopItem } from '../../../api/desktop_items'
 import { translateNow } from '../../../i18n/translate'
 import { desktopUIStore } from '../../../models/DesktopUIDataModel'
-import { desktopSeed, fileNameStem, parseDesktopEntry, resolveShortcutApp, SHORTCUT_EXTENSION, shortcutText, uniqueFileName } from '../../../models/desktopFolder'
+import { fileNameStem, parseDesktopEntry, resolveShortcutApp, SHORTCUT_EXTENSION, shortcutText, uniqueFileName } from '../../../models/desktopFolder'
+import { openDesktopFolder } from '../../../models/openDesktopFolder'
 import { workspaceAppId } from '@buckyos/desktop-shared/workspaceApps'
 import type { Transport } from '../api/transport'
 import { onWorkspaceHost, WORKSPACE_ROUTE } from '../links'
@@ -9,7 +10,7 @@ import { onWorkspaceHost, WORKSPACE_ROUTE } from '../links'
 type DesktopAccess = 'desktop' | ReadonlySet<string>
 
 async function readFolder() {
-  const folder = await listDesktopFolder(desktopSeed(translateNow))
+  const folder = await openDesktopFolder()
   const entries = folder.items.map(parseDesktopEntry)
   return {
     apps: new Set(entries.flatMap((entry) => entry.kind === 'app' ? [entry.app] : [])),

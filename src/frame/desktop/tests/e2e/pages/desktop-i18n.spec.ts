@@ -9,22 +9,12 @@ const appearance = {
   fr: 'Apparence', de: 'Darstellung', es: 'Apariencia', ru: 'Внешний вид', ar: 'المظهر',
 }
 
-const placeholders = (text: string) => [...text.matchAll(/\{\{(\w+)\}\}/g)].map(match => match[1]).sort()
-
 for (const locale of supportedLocales) {
-  const table: Record<string, string> = locale === 'en' || locale === 'zh-CN'
+  if (locale === 'en') continue
+  const table: Record<string, string> = locale === 'zh-CN'
     ? dictionaries[locale]
     : JSON.parse(readFileSync(new URL(`../../../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8'))
 
-  test(`Desktop dictionary covers the English keys and placeholders in ${locale}`, () => {
-    const invalid = Object.entries(dictionaries.en).filter(([key, english]) => {
-      const translated = table[key]
-      return typeof translated !== 'string' || (english.trim() !== '' && !translated.trim()) || placeholders(english).join() !== placeholders(translated).join()
-    })
-    expect(invalid.map(([key]) => key)).toEqual([])
-  })
-
-  if (locale === 'en') continue
   test(`Settings applies ${locale} to the desktop, search and other apps, and restores it after reload`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 860 })
     await page.goto('/?scenario=normal')

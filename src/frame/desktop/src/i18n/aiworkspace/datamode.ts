@@ -65,8 +65,6 @@ export const en: Record<string, string> = {
   'aiworkspace.datamode.delete': 'Delete…',
   'aiworkspace.datamode.noStructure': 'No permission to change the structure here',
   'aiworkspace.datamode.noDelete': 'No permission to delete it',
-  'aiworkspace.datamode.noPermission': 'No permission',
-
   'aiworkspace.datamode.new.title': 'New {{kind}}',
   'aiworkspace.datamode.new.in': 'In “{{folder}}”',
   'aiworkspace.datamode.new.after': 'Right after “{{name}}”',
@@ -231,8 +229,6 @@ export const zh: Record<string, string> = {
   'aiworkspace.datamode.delete': '删除…',
   'aiworkspace.datamode.noStructure': '没有在这里改动结构的权限',
   'aiworkspace.datamode.noDelete': '没有删除它的权限',
-  'aiworkspace.datamode.noPermission': '没有权限',
-
   'aiworkspace.datamode.new.title': '新建{{kind}}',
   'aiworkspace.datamode.new.in': '放进“{{folder}}”',
   'aiworkspace.datamode.new.after': '放在“{{name}}”后面',

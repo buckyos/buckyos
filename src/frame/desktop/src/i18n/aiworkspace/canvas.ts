@@ -2,6 +2,7 @@
 
 export const en: Record<string, string> = {
   'aiworkspace.canvas.wall.title': "Sticky note wall",
+  'aiworkspace.canvas.wall.description': 'A board of sticky notes that arranges itself; notes can also be pinned in place.',
   'aiworkspace.canvas.wall.outline': "Notes",
   'aiworkspace.canvas.wall.search': "Search authors, notes and replies",
   'aiworkspace.canvas.wall.empty': "No notes yet",
@@ -516,6 +517,7 @@ export const en: Record<string, string> = {
 
 export const zh: Record<string, string> = {
   'aiworkspace.canvas.wall.title': "便签墙",
+  'aiworkspace.canvas.wall.description': '自动排列的便签墙，也可以把便签固定在某个位置。',
   'aiworkspace.canvas.wall.outline': "便签目录",
   'aiworkspace.canvas.wall.search': "搜索作者、正文和回复",
   'aiworkspace.canvas.wall.empty': "还没有便签",

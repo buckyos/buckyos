@@ -78,7 +78,7 @@ rtcp 是 BuckyOS 用设备 DID 认证的加密隧道协议，见[rtcp：基于 D
 | --- | --- |
 | `security/<设备主机名>/authentication.private.pem` | 设备的 Ed25519 私钥 |
 | `local/identity/<设备主机名>/did.json`、`device_doc.jwt`、`device_mini_doc.jwt` | 设备文档（JSON 与所有者签名的 JWT）和迷你文档 |
-| `security/start_config.json` | 启动配置：所有者文档、各文档的 JWT、管理员密码哈希、访客设置、启用的功能，自有域名时还有 `domain_hosting`。首次启动生成 system-config 内容时使用 |
+| `security/start_config.json` | 启动配置：所有者文档、各文档的 JWT、管理员密码哈希、访客设置、启用的功能、激活页所选的语言 `locale`（所有者账号的初始语言），自有域名时还有 `domain_hosting`。首次启动生成 system-config 内容时使用 |
 | `etc/zone_document.jwt` | 所有者签名的 Zone 文档 |
 | `etc/<Zone 主机名>.zone_lkgs.json` | 激活时签出的 Zone 文档，作为 Last Known Good State（见下文） |
 | `etc/sn_zone_info.json` | SN 返回的 Zone 信息，其中 `relay_sn` 是实际承担中继的 SN |

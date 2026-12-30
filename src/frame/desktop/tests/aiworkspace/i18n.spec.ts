@@ -80,6 +80,7 @@ test('i18n: in English, the list, a demo created from a template, its chrome, pa
   await expect(page.getByTestId('aiws-workspace')).toBeVisible({ timeout: 60_000 })
   await expect(page.getByTestId('aiws-canvas-block-blk-wish')).toBeVisible({ timeout: 30_000 })
   await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
+  await page.locator('[data-testid^="window-aiws-"]').getByRole('button', { name: desktopLabel('common.maximize') }).click()
   await expectEnglish(page, 'quarterly demo canvas')
 
   // the main menu and its submenus

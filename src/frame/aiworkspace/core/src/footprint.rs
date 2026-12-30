@@ -51,7 +51,7 @@ fn project(object: &Value, by: &str, attribution: &str) -> WsResult<JsonMap> {
             .iter()
             .map(|c| get_str(c, "name"))
             .collect::<WsResult<Vec<_>>>()?
-            .join("、"));
+            .join("、")); // i18n-exempt: stored data, the separator is part of the schema (schemas/standard-tables.md)
     }
     Ok(values.as_object().cloned().unwrap_or_default())
 }

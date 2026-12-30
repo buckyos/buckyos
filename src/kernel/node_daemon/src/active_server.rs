@@ -302,6 +302,9 @@ pub struct LocalSystemSettings {
     pub enabled_features: Value,
     #[serde(default)]
     pub host_account: String,
+    /// The language activation was done in (BCP 47): the owner's first language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -359,7 +362,7 @@ impl_redacted_debug!(WebOwnerMaterial { owner_public_jwk, evm_address });
 impl_redacted_debug!(DeviceKeyPair { public_key });
 impl_redacted_debug!(SignWebActiveDocumentsReq { prepared });
 impl_redacted_debug!(SignSnOwnerLoginReq { name });
-impl_redacted_debug!(LocalSystemSettings { guest_access, enabled_features, host_account });
+impl_redacted_debug!(LocalSystemSettings { guest_access, enabled_features, host_account, locale });
 impl_redacted_debug!(SnCommitConfig { sn_url, bns_url, relay_region });
 impl_redacted_debug!(CommitActiveReq { prepared, system_settings, sn, domain });
 impl_redacted_debug!(ApplyDomainRecordsReq { setup, provider, credential_id, confirm });
@@ -2228,6 +2231,9 @@ fn build_start_config(
         "friend_passcode": req.system_settings.friend_passcode,
         "enabled_features": req.system_settings.enabled_features
     });
+    if let Some(locale) = req.system_settings.locale.as_ref() {
+        config[buckyos_api::START_CONFIG_LOCALE] = json!(locale);
+    }
     if let Some(hosting) = hosting {
         config[buckyos_api::START_CONFIG_DOMAIN_HOSTING] = json!(hosting);
     }

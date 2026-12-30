@@ -12,10 +12,10 @@ with `.` are hidden. Two kinds of small JSON files are desktop objects rather th
 - `*.widget`  a widget, e.g. {"widget": "clock"} or {"widget": "notepad", "text": "..."}
 
 Actions (POST /api/desktop, `{action, ...}`):
-- `items.list {seed?: [{name, text}]}` → `{path, created, items: [{name, kind, size, mtime, text?}]}`.
+- `items.list {seed?: [{name, text}]}` → `{path, created, missing?, items: [{name, kind, size, mtime, text?}]}`.
   A missing folder is created and `seed` written into it (`created: true`), together with the shortcuts
-  `system/install_settings` declares for pre-installed Apps (`desktop_shortcut`); a folder the user emptied
-  stays empty. `kind` is `file` or `dir`; `text` is the content of a `.lnk`/`.widget` file of at most 64 KiB.
+  `system/install_settings` declares for pre-installed Apps (`desktop_shortcut`); without `seed` it is only
+  reported (`missing: true`). A folder the user emptied stays empty. `kind` is `file` or `dir`; `text` is the content of a `.lnk`/`.widget` file of at most 64 KiB.
 - `items.write {name, text, create?}` writes a `.lnk`/`.widget` file; with `create` an existing one is left
   alone and the call fails with `exists: {name}`.
 - `items.delete {name}` removes a `.lnk`/`.widget` file. Documents and folders are changed in Files.
@@ -75,10 +75,10 @@ pub(super) struct DesktopSeedItem {
     pub text: String,
 }
 
-/// `seed` of `items.list`; entries that are not desktop objects are refused, not skipped.
-pub(super) fn parse_seed(value: Option<&Value>) -> Result<Vec<DesktopSeedItem>, String> {
+/// `seed` of `items.list`, `None` without one; entries that are not desktop objects are refused, not skipped.
+pub(super) fn parse_seed(value: Option<&Value>) -> Result<Option<Vec<DesktopSeedItem>>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let entries = value.as_array().ok_or("seed must be an array")?;
     if entries.len() > MAX_SEED_ITEMS {
@@ -95,7 +95,8 @@ pub(super) fn parse_seed(value: Option<&Value>) -> Result<Vec<DesktopSeedItem>, 
                 text: text.to_string(),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()
+        .map(Some)
 }
 
 fn check_object(name: &str, text: &str) -> Result<(), String> {
@@ -326,9 +327,9 @@ mod tests {
     #[test]
     fn a_seed_only_holds_desktop_objects() {
         let ok = json!([{"name": "Clock.widget", "text": "{\"widget\":\"clock\"}"}]);
-        assert_eq!(parse_seed(Some(&ok)).unwrap().len(), 1);
-        assert!(parse_seed(None).unwrap().is_empty());
-        assert!(parse_seed(Some(&Value::Null)).unwrap().is_empty());
+        assert_eq!(parse_seed(Some(&ok)).unwrap().unwrap().len(), 1);
+        assert!(parse_seed(None).unwrap().is_none());
+        assert!(parse_seed(Some(&Value::Null)).unwrap().is_none());
         assert!(parse_seed(Some(&json!([{"name": "run.sh", "text": ""}]))).is_err());
         assert!(parse_seed(Some(
             &json!([{"name": "x.lnk", "text": "a".repeat(MAX_OBJECT_BYTES + 1)}])

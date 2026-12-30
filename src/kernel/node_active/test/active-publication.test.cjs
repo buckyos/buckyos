@@ -143,13 +143,14 @@ async function customDomain(t, overrides = {}) {
 
 test("the default domain is prepared, signed and committed without a domain", async () => {
   const { api, data, calls, methods } = await setup();
-  const result = await api.activateNode(data, { current: null });
+  const result = await api.activateNode(data, { current: null }, "zh-CN");
   assert.deepEqual(methods(), ["prepare_active_documents", "sign_web_active_documents", "auth.login", "commit_active"]);
   const commit = calls.at(-1).request;
   assert.equal(commit.domain, null);
   assert.deepEqual(Object.keys(commit.system_settings).sort(), [
-    "admin_password_hash", "enabled_features", "friend_passcode", "guest_access", "host_account",
+    "admin_password_hash", "enabled_features", "friend_passcode", "guest_access", "host_account", "locale",
   ]);
+  assert.equal(commit.system_settings.locale, "zh-CN");
   assert.deepEqual(plain(result), {
     accessHostname: "alice.web3.buckyos.ai",
     zoneDid: "did:bns:alice",

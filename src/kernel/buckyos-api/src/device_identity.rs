@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const START_CONFIG_SCHEMA: &str = "buckyos.start_config.v1";
+/// Optional: the language activation was done in (BCP 47).
+pub const START_CONFIG_LOCALE: &str = "locale";
 
 pub fn validate_start_config_schema(value: &Value) -> Result<(), String> {
     if value.get("schema").and_then(Value::as_str) == Some(START_CONFIG_SCHEMA) {

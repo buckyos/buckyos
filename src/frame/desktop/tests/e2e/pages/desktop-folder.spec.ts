@@ -200,6 +200,40 @@ test.describe('Desktop folder', () => {
     ]))
   })
 
+  test('the language chosen at activation is the first one; the note stays in it when the language changes', async ({ page }) => {
+    await page.addInitScript(() => {
+      if (window.sessionStorage.getItem('locale-seeded')) return
+      window.localStorage.setItem('buckyos.prototype.locale.v1', 'fr')
+      window.localStorage.setItem('buckyos.mock.desktop-state.appearance', JSON.stringify({ locale: 'zh-CN' }))
+      window.sessionStorage.setItem('locale-seeded', '1')
+    })
+    await page.goto('/?scenario=normal')
+    const note = page.getByTestId('notepad-preview-使用说明.widget')
+    await expect(note).toContainText('点击 My Agent，创建你自己的 Agent')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+
+    await openFromAllApps(page, 'settings')
+    const settings = page.getByTestId('window-settings')
+    await settings.getByRole('button', { name: '外观', exact: true }).click()
+    await settings.getByTestId('settings-language').selectOption('en')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+    await expect(note).toContainText('点击 My Agent，创建你自己的 Agent')
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+    await expect(note).toContainText('点击 My Agent，创建你自己的 Agent')
+  })
+
+  test.describe('an account without a language', () => {
+    test.use({ locale: 'ja-JP' })
+
+    test('starts in the language of the browser', async ({ page }) => {
+      await page.goto('/?scenario=normal')
+      await expect(page.getByTestId('notepad-preview-始める.widget')).toContainText('MessageHub')
+      await expect(page.locator('html')).toHaveAttribute('lang', 'ja')
+      await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('buckyos.mock.desktop-state.appearance') ?? '{}').locale)).toBe('ja')
+    })
+  })
+
   test('shortcuts are added from All apps and removed from the desktop; the folder keeps the change', async ({ page }) => {
     await page.goto('/?scenario=normal')
 

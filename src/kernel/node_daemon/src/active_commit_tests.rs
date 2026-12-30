@@ -626,6 +626,7 @@ impl Rig {
                 friend_passcode: String::new(),
                 enabled_features: json!({}),
                 host_account: String::new(),
+                locale: Some("zh-CN".to_string()),
             },
             sn: SnCommitConfig {
                 sn_url: "https://sn.buckyos.ai/kapi/sn".to_string(),
@@ -679,6 +680,7 @@ impl Rig {
             hosting.as_ref(),
             "{case}"
         );
+        assert_eq!(parsed[buckyos_api::START_CONFIG_LOCALE], "zh-CN", "{case}");
         let key_line = request.device_private_key.lines().nth(1).unwrap();
         for secret in [TOKEN, PROVIDER_TOKEN, key_line, MNEMONIC, "PRIVATE KEY"] {
             assert!(!start_config.contains(secret), "{case}: {secret}");

@@ -47,7 +47,7 @@ system-config 是 Zone 内的 KV 真相源。value 在存储层是字符串，�
 | `users/<user_id>/apps/<app_id>/info` | app 自有 info 路径，RBAC 中允许 app 写。当前未发现系统组件固定 schema。 | app 自己 | app 自有运行信息。 |
 | `users/<user_id>/agents/<agent_id>/info` | Agent app 自有 info 路径，RBAC 中允许 Agent 写。当前未发现系统组件固定 schema。 | Agent app 自己 | Agent 自有运行信息。 |
 | `users/<user_id>/desktop/<session_id>/_meta` | 桌面 UI session 元数据，包含名称和创建/更新时间。 | control-panel UI session manager | 桌面状态同步与管理。 |
-| `users/<user_id>/desktop/<session_id>/<state_key>` | 桌面 UI session 的单项状态 JSON。`default` 存账号通用的 `appearance`、`client_home`；`phone`、`pad`、`pc` 按设备类型存 `layout`、`taskbar`、`appearance`，格式版本在 `v` 字段（桌面上有哪些项目不在这里，而是用户 home 下的 `Desktop` 文件夹）。 | control-panel UI session manager | 桌面状态恢复。 |
+| `users/<user_id>/desktop/<session_id>/<state_key>` | 桌面 UI session 的单项状态 JSON。`default` 存账号通用的 `appearance`、`client_home`；`phone`、`pad`、`pc` 按设备类型存 `layout`、`taskbar`、`appearance`，格式版本在 `v` 字段（桌面上有哪些项目不在这里，而是用户 home 下的 `Desktop` 文件夹）。Zone 所有者的 `default/appearance` 初始值是 `{"locale": ...}`，即激活页所选的语言。 | scheduler 初始化（所有者的语言）；control-panel UI session manager | 桌面状态恢复。 |
 
 `users/<user_id>/apps/<app_id>/spec` 与 `users/<user_id>/agents/<agent_id>/spec` 分别保存普通 App desired state 和 Agent identity/binding。beta 2.2 不读取旧 `config` 或旧 Agent AppServiceSpec。
 

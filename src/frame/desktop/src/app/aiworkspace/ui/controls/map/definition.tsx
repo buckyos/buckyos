@@ -60,6 +60,7 @@ const fields: ConfigField[] = [
 
 export const mapControl: ContainerDefinition = {
   kind: MAP_KIND, version: CONTRACT_VERSION.map, get title() { return aiwsT('aiworkspace.map.title') }, icon: MapIcon,
+  get description() { return aiwsT('aiworkspace.map.description') },
   configSchema: {
     type: 'object',
     properties: {

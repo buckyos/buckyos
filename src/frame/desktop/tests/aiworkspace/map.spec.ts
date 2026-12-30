@@ -206,7 +206,7 @@ test('MP01 pins by day, the credit, tiles only in view; a pin opens the place; a
   await popover.getByTestId('aiws-panel-expand').click()
   await expect(popover.getByTestId('aiws-map-detail')).not.toContainText('Sight')
   await expect(popover.getByTestId('aiws-map-place-tags')).toHaveCount(0)
-  await expect(popover.getByRole('tab')).toHaveText(['Overview', '打卡样式', '编辑地点'])
+  await expect(popover.getByRole('tab')).toHaveText(['概览', '打卡样式', '编辑地点'])
   await expect(popover.getByTestId('aiws-map-tab-itinerary')).toHaveCount(0)
   await expect(popover.getByRole('link', { name: 'www.kiyomizudera.or.jp' })).toHaveAttribute('href', PLACES[1].values.url!)
   await expect(popover.getByTestId('aiws-map-detail-when')).toContainText('第 1 天')

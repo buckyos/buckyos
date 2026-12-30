@@ -85,6 +85,7 @@ export const en: Record<string, string> = {
   'aiworkspace.broadcast.playOriginal': 'Play the original video',
 
   'aiworkspace.todo.title': 'To-do',
+  'aiworkspace.todo.description': 'A to-do list that can also be shown as a board; tick, reorder and move items between statuses.',
   'aiworkspace.todo.mode': 'Show as',
   'aiworkspace.todo.mode.list': 'List',
   'aiworkspace.todo.mode.board': 'Board',
@@ -145,6 +146,7 @@ export const en: Record<string, string> = {
   'aiworkspace.todo.doneAt': 'Completed {{at}}',
 
   'aiworkspace.calendar.title': 'Calendar',
+  'aiworkspace.calendar.description': 'Events by day, week, month or as an agenda, repeating events included.',
   'aiworkspace.calendar.view': 'View',
   'aiworkspace.calendar.view.day': 'Day',
   'aiworkspace.calendar.view.week': 'Week',
@@ -412,6 +414,7 @@ export const zh: Record<string, string> = {
   'aiworkspace.broadcast.playOriginal': '播放原视频',
 
   'aiworkspace.todo.title': '待办',
+  'aiworkspace.todo.description': '待办清单，也可以显示为看板；可勾选、排序，并在状态之间移动。',
   'aiworkspace.todo.mode': '显示为',
   'aiworkspace.todo.mode.list': '列表',
   'aiworkspace.todo.mode.board': '看板',
@@ -468,6 +471,7 @@ export const zh: Record<string, string> = {
   'aiworkspace.todo.doneAt': '完成于 {{at}}',
 
   'aiworkspace.calendar.title': '日历',
+  'aiworkspace.calendar.description': '按日、周、月或日程列表显示活动，包括重复活动。',
   'aiworkspace.calendar.view': '视图',
   'aiworkspace.calendar.view.day': '日',
   'aiworkspace.calendar.view.week': '周',

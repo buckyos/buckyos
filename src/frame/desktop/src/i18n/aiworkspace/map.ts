@@ -2,6 +2,7 @@
 
 export const en: Record<string, string> = {
   'aiworkspace.map.title': 'Map',
+  'aiworkspace.map.description': 'Shows places on a map with each day’s pins, routes, walking times and navigation.',
   'aiworkspace.map.stops': 'Visits',
   'aiworkspace.map.choices': 'Choices',
   'aiworkspace.map.footprints': 'Footprints',
@@ -149,6 +150,7 @@ export const en: Record<string, string> = {
 
 export const zh: Record<string, string> = {
   'aiworkspace.map.title': '地图',
+  'aiworkspace.map.description': '在地图上显示地点，包括每天的标记、路线、步行时间和导航。',
   'aiworkspace.map.stops': '行程',
   'aiworkspace.map.choices': '候选',
   'aiworkspace.map.footprints': '足迹',
@@ -215,7 +217,7 @@ export const zh: Record<string, string> = {
   'aiworkspace.map.topics': '{{count}} 条讨论',
   'aiworkspace.map.sharePlace': '分享地点',
   'aiworkspace.map.openMap': '在系统地图中打开',
-  'aiworkspace.map.overview': 'Overview',
+  'aiworkspace.map.overview': '概览',
   'aiworkspace.map.collapse': '收起详情',
   'aiworkspace.map.expand': '展开详情',
   'aiworkspace.map.editPlace': '编辑地点',

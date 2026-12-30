@@ -119,6 +119,7 @@ fn commit_request(
             friend_passcode: String::new(),
             enabled_features: json!({}),
             host_account: String::new(),
+            locale: None,
         },
         sn: SnCommitConfig {
             sn_url: "https://sn.example.com/kapi/sn/".to_string(),

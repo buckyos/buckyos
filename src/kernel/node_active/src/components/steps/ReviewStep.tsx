@@ -18,6 +18,7 @@ import {
   deriveGatewayTopology,
   type SignedActivation,
 } from "../../../active_lib";
+import { getCurrentLocale } from "../../../i18n";
 import { activeErrorOf, certificateUntrusted, checkItemsOf } from "../../domain";
 import { errorText, type ErrorText } from "../../errors";
 import { CheckItem, GatewayType, RelayRegionOutcome, WizardData } from "../../types";
@@ -58,7 +59,7 @@ const ReviewStep = ({ wizardData, onUpdate, onActivated, onBack, isWalletRuntime
     setFailedItems([]);
     setLoading(true);
     try {
-      const result = await activateNode(wizardData, signed);
+      const result = await activateNode(wizardData, signed, getCurrentLocale());
       onUpdate({
         sn_access_token: null,
         sn_access_token_at: null,

@@ -8,6 +8,7 @@ import { StickyNoteWall } from './StickyNoteWall'
 
 export const stickyNoteWall: ContainerDefinition = {
   kind: STICKY_NOTE_WALL, version: 1, get title() { return aiwsT('aiworkspace.canvas.wall.title') }, icon: PanelsTopLeft,
+  get description() { return aiwsT('aiworkspace.canvas.wall.description') },
   configSchema: { type: 'object' }, children: { accepts: ['note'], containers: false },
   sizing: 'box', catalogGroup: 'layout', defaultSize: WALL_SIZE,
   layout: { direction: 'top_down', algorithm: 'fixed', solve: solveBox },

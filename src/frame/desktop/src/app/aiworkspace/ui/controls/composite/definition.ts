@@ -12,6 +12,7 @@ import { COMPOSITE, compositeCreate } from './model'
 
 export const compositeControl: ContainerDefinition = {
   kind: COMPOSITE, version: 1, get title() { return aiwsT('aiworkspace.ext.composite.title') }, icon: LayoutPanelTop,
+  get description() { return aiwsT('aiworkspace.ext.composite.description') },
   // the properties are each definition's (`config_schema`), checked by the clients (Q15)
   configSchema: { type: 'object' },
   children: { accepts: 'any', containers: true },
