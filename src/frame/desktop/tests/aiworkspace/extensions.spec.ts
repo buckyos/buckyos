@@ -772,6 +772,30 @@ test('Q33 a host older than the definition: a layout it does not ship is a marke
   await expect(page.locator('.aiws-html-frame')).toHaveCount(0)
 })
 
+test('a newer version of a package without the control a workspace took from it is not offered as its upgrade', async ({ page, api }) => {
+  const src = await api.freeCanvas(ALICE, `gone-src ${Date.now()}`)
+  const ident = (name: string) => ({ author_did: 'did:bns:alice', name })
+  const component = (name: string) => ({ manifest_version: 3, ident: ident(name), kind: 'declarative', title: name, allow_no_source: true, entry: 'declarative.json' })
+  const built: Record<string, string> = {}
+  for (const name of ['gone-e2e', 'stays-e2e']) built[name] = (await api.build(ALICE, src.workspace_id, { 'component.json': component(name), 'declarative.json': { items: [{ kind: 'text', text: name }] } })).def_entity_id
+  const name = `gone-${Date.now()}`
+  const save = async (version: string, controls: string[]) => {
+    const saved = await api.rpc(ALICE, 'ext.install', { from: { workspace_id: src.workspace_id, entity_ids: controls.map((c) => built[c]) }, package: { name, version } }) as J
+    expect(saved.version, JSON.stringify(saved)).toBe(version)
+  }
+  await save('0.1.0', ['gone-e2e', 'stays-e2e'])
+  const ws = await api.freeCanvas(ALICE, `gone ${Date.now()}`)
+  await api.rpc(ALICE, 'ext.import', { workspace_id: ws.workspace_id, items: ['gone-e2e', 'stays-e2e'].map((c) => ({ pkg_id: name, ident: `did:bns:alice#${c}` })) })
+  await save('0.2.0', ['stays-e2e'])
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const notice = page.getByTestId('aiws-notice').filter({ hasText: '本机库里有更新的版本' })
+  await notice.getByTestId('aiws-notice-action').click()
+  const all = page.getByTestId('aiws-ext-upgrade-all-form')
+  await expect(all.getByTestId('aiws-ext-upgrade-all-checked')).toBeVisible({ timeout: 30_000 })
+  await expect(all.getByTestId('aiws-ext-upgrade-all-list').getByRole('listitem')).toHaveCount(1)
+  await expect(all.getByTestId('aiws-ext-upgrade-all-list')).toContainText('stays-e2e')
+})
+
 test('PIKG G: the library records how a package came, a newer version is offered as one upgrade, a canvas template is added, an HTML control is trusted by a manager, a package is removed', async ({ page, api }) => {
   const UP = { manifest_version: 3, ident: { author_did: 'did:bns:alice', name: 'up-all-e2e' }, kind: 'declarative', title: 'Up All', allow_no_source: true, entry: 'declarative.json' }
   const src = await api.freeCanvas(ALICE, `pikg-g-src ${Date.now()}`)
