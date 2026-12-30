@@ -1006,7 +1006,7 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     let version = |db: &Connection| db.query_row(
         "SELECT value FROM workspace_meta WHERE key='format_version'", [], |r| r.get::<_, String>(0)
     ).unwrap();
-    assert_eq!(version(&staged), "1.4");
+    assert_eq!(version(&staged), "1.5");
     assert_eq!(version(&doc), "1.0");
     let storage = |db: &Connection| db.query_row(
         "SELECT value FROM workspace_meta WHERE key='storage_schema_version'", [], |r| r.get::<_, String>(0)
@@ -1023,9 +1023,9 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     let changes = run(root.path(), work.path()).unwrap();
     assert_eq!(changes.len(), 1);
     let upgraded = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
-    assert_eq!(version(&upgraded), "1.4");
+    assert_eq!(version(&upgraded), "1.5");
     assert_eq!(upgraded.query_row("SELECT payload_json FROM entities WHERE entity_id='old-note'", [], |r| r.get::<_, String>(0)).unwrap(), note);
-    // a 1.2 document: its formula cells are empty in 1.4, every other value is as it was
+    // a 1.2 document: its formula cells are empty, every other value is as it was
     doc.execute("UPDATE workspace_meta SET value='1.2' WHERE key='format_version'", []).unwrap();
     doc.execute(
         "INSERT INTO entities (entity_id,type_id,schema_version,payload_json,created_seq,meta_rev,content_rev,life_rev) VALUES ('budget','buckyos.table-source',1,'{}',1,1,1,1)",
@@ -1048,7 +1048,7 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     let changes = run(root.path(), work.path()).unwrap();
     assert_eq!(changes.len(), 1);
     let upgraded = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
-    assert_eq!(version(&upgraded), "1.4");
+    assert_eq!(version(&upgraded), "1.5");
     assert_eq!(upgraded.query_row("SELECT payload_json FROM entities WHERE entity_id='old-note'", [], |r| r.get::<_, String>(0)).unwrap(), discussion);
     let record = |db: &Connection, id: &str| -> (serde_json::Value, serde_json::Value) {
         let (v, m): (String, String) = db.query_row("SELECT values_json, meta_json FROM table_records WHERE record_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
@@ -1059,17 +1059,24 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     assert_eq!(record(&upgraded, "r3").0, serde_json::json!({ "title": "午饭", "ext": { "$formula": { "lang": "aiws" }, "other": 1 } }), "an object that only holds such a key is a value");
     assert!(record(&doc, "r1").0["total"].is_object(), "the live database is not touched");
     doc.execute_batch("DELETE FROM table_records; DELETE FROM entities WHERE entity_id='budget'; UPDATE workspace_meta SET value='1.4' WHERE key='format_version'").unwrap();
-    // a 1.4 document of storage 7: only the version moves, the history it holds stays as written
+    // a 1.4 document of storage 7: only the versions move, the history it holds stays as written
     doc.execute("INSERT INTO commits (seq,commit_id,principal,origin,idem_key,request_digest,accepted_at,result_json) VALUES (1,'cm','alice','human','k','d','2026-12-23T00:00:00.000Z','{}')", []).unwrap();
     doc.execute("INSERT INTO commit_deltas VALUES (1, '{\"richtext_states\":[{\"ast_json\":\"{}\"}]}')", []).unwrap();
     let work = tempdir().unwrap();
     let changes = run(root.path(), work.path()).unwrap();
     assert_eq!(changes.len(), 1);
     let staged = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
-    assert_eq!((version(&staged), storage(&staged)), ("1.4".to_string(), "8".to_string()));
+    assert_eq!((version(&staged), storage(&staged)), ("1.5".to_string(), "8".to_string()));
     let delta = |db: &Connection| db.query_row("SELECT rows_json FROM commit_deltas WHERE seq=1", [], |r| r.get::<_, String>(0)).unwrap();
     assert_eq!(delta(&staged), delta(&doc));
+    // a 1.4 document of the current storage: the format alone moves
     doc.execute_batch("DELETE FROM commit_deltas; DELETE FROM commits; UPDATE workspace_meta SET value='8' WHERE key='storage_schema_version'").unwrap();
+    let work = tempdir().unwrap();
+    let changes = run(root.path(), work.path()).unwrap();
+    assert_eq!(changes.len(), 1);
+    let staged = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
+    assert_eq!((version(&staged), storage(&staged)), ("1.5".to_string(), "8".to_string()));
+    doc.execute("UPDATE workspace_meta SET value='1.5' WHERE key='format_version'", []).unwrap();
     assert!(probe().unwrap().is_empty());
     local
         .execute_batch("INSERT INTO entry_acceptances VALUES ('share', 'member', 0, 1)")
@@ -3188,10 +3195,10 @@ fn trash_holds_workspaces_of_its_own_category_converted_like_the_ones_in_use() {
     store.apply(&changes, work.path(), "test").unwrap();
     for folder in [&deleted, &replaced] {
         let (version, values) = workspace_state(&folder.join("doc.sqlite"));
-        assert_eq!(version, "1.4");
+        assert_eq!(version, "1.5");
         assert_eq!(values, serde_json::json!({"title": "门票", "price": "30.00", "n": 2}), "the formula cell is empty");
     }
-    assert!(run(&root, store.work().unwrap().path()).unwrap().is_empty(), "a 1.4 folder is not changed");
+    assert!(run(&root, store.work().unwrap().path()).unwrap().is_empty(), "a current folder is not changed");
 
     // the trash folder must hold the Workspace its name says, and be readable
     let moved = trash.join("ws_moved-1765000000001");

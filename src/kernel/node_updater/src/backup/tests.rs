@@ -1040,7 +1040,7 @@ fn assert_ver0_workspace_converted(source: &Path, target: &Path) {
     let (version, values) = crate::readers::tests::workspace_state(
         &target.join("data/aiworkspace/workspaces/ws_ver0aaaa/doc.sqlite"),
     );
-    assert_eq!(version, "1.4");
+    assert_eq!(version, "1.5");
     assert_eq!(values, json!({"title": "门票", "price": "30.00", "n": 2}), "the formula cell is empty, the others stay");
     let local = rusqlite::Connection::open(target.join("data/aiworkspace/workspaces/ws_ver0aaaa/local.sqlite")).unwrap();
     assert_eq!(local.query_row("SELECT count(*) FROM macro_releases", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
@@ -1272,5 +1272,5 @@ fn a_ver0_backup_with_every_old_format_is_restored_in_one_import() {
     let (version, values) = crate::readers::tests::workspace_state(
         &target.join("data/aiworkspace/trash/ws_ver0bbbb-1765000000000/doc.sqlite"),
     );
-    assert_eq!((version.as_str(), values), ("1.4", json!({"title": "门票", "price": "30.00", "n": 2})));
+    assert_eq!((version.as_str(), values), ("1.5", json!({"title": "门票", "price": "30.00", "n": 2})));
 }

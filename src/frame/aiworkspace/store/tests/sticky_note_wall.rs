@@ -128,7 +128,7 @@ fn reactions_round_trip_with_the_picture_and_print_only_the_final_state() {
     let limited = ws.print_contents(&bob(),&request).unwrap();
     assert!(!limited.assets.iter().any(|(object,_)| object == &staged["object_id"]));
     let result = ws.export(&alice(),"share",true,None).unwrap();
-    assert_eq!(result["manifest"]["format_version"],"1.4");
+    assert_eq!(result["manifest"]["format_version"],aiworkspace_core::model::FORMAT_VIEWS);
     let pkg = fetched(&ws.objects,&result);
     let other = common::env();
     let loaded = other.svc.import(&alice(),&pkg,"new",false).unwrap();

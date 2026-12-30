@@ -17,8 +17,8 @@ use crate::id::is_valid_id;
 use crate::model::{BlockIndex, BlockInfo};
 use crate::value::normalize_reference;
 use loro::{
-    Container, ContainerID, ContainerTrait, ExpandType, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, LoroValue, StyleConfig,
-    StyleConfigMap, ValueOrContainer, VersionVector,
+    Container, ContainerID, ContainerTrait, ExpandType, ExportMode, Frontiers, LoroDoc, LoroList, LoroMap, LoroText, LoroValue, StyleConfig,
+    StyleConfigMap, ValueOrContainer, VersionVector, ID,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -111,6 +111,79 @@ pub fn export_updates(doc: &LoroDoc, since: &VersionVector) -> WsResult<Vec<u8>>
 pub fn import_update(doc: &LoroDoc, update: &[u8]) -> WsResult<bool> {
     let status = doc.import(update).map_err(|e| WsError::invalid_op(format!("undecodable update: {e}")))?;
     Ok(status.pending.is_none())
+}
+
+/// Blocks an update edited in containers the document replaced meanwhile (a block moved, replaced or deleted) while
+/// the editor that sent it did not know (`seen`: the version it had; without it, what its last operation builds on):
+/// the operations are in the history and what they wrote is nowhere in the text. `before` is the version without the
+/// update. An update that left its block as it was (a repeated delivery, an edit taken back) lost nothing.
+pub fn lost_edits(doc: &LoroDoc, before: &VersionVector, seen: Option<&VersionVector>) -> WsResult<Vec<String>> {
+    let after = doc.oplog_vv();
+    let mut gone: Vec<ContainerID> = Vec::new();
+    let mut last: Vec<ID> = Vec::new();
+    let mut own: Vec<(u64, i32)> = Vec::new();
+    for (peer, end) in after.iter() {
+        let start = before.get(peer).copied().unwrap_or(0);
+        if *end <= start {
+            continue;
+        }
+        own.push((*peer, start));
+        last.push(ID::new(*peer, *end - 1));
+        let touched = doc.get_changed_containers_in(ID::new(*peer, start), (*end - start) as usize);
+        gone.extend(touched.into_iter().filter(|c| doc.get_container(c.clone()).is_some_and(|c| c.is_deleted())));
+    }
+    if gone.is_empty() {
+        return Ok(vec![]);
+    }
+    let at = match seen {
+        Some(vv) => {
+            let mut known = VersionVector::new();
+            for (peer, end) in vv.iter() {
+                if let Some(have) = after.get(peer) {
+                    known.set_end(ID::new(*peer, (*end).min(*have)));
+                }
+            }
+            doc.vv_to_frontiers(&known)
+        }
+        None => Frontiers::from(last),
+    };
+    let mine = doc.fork_at(&at).map_err(crdt_err)?;
+    let mut base_vv = mine.oplog_vv();
+    for (peer, start) in own {
+        if base_vv.get(&peer).is_some_and(|end| *end > start) {
+            if start > 0 {
+                base_vv.set_end(ID::new(peer, start));
+            } else {
+                base_vv.remove(&peer);
+            }
+        }
+    }
+    let base = mine.fork_at(&mine.vv_to_frontiers(&base_vv)).map_err(crdt_err)?;
+    let mine_blocks = index_blocks(&decode_ast(&mine)?);
+    let base_blocks = index_blocks(&decode_ast(&base)?);
+    let mut owner = HashMap::new();
+    block_owners(&mine.get_map("doc"), "", &mut owner);
+    let lost: BTreeSet<&String> = gone.iter().filter_map(|c| owner.get(c)).filter(|b| mine_blocks.get(*b).map(|l| &l.node) != base_blocks.get(*b).map(|l| &l.node)).collect();
+    Ok(lost.into_iter().cloned().collect())
+}
+
+/// The block every container of a document belongs to.
+fn block_owners(map: &LoroMap, parent: &str, out: &mut HashMap<ContainerID, String>) {
+    let block = map_block_id(map).unwrap_or_else(|| parent.to_string());
+    if let Some(attrs) = as_map(map.get("attributes")) {
+        out.insert(attrs.id(), block.clone());
+    }
+    if let Some(children) = as_list(map.get("children")) {
+        for i in 0..children.len() {
+            match children.get(i) {
+                Some(ValueOrContainer::Container(Container::Text(t))) => { out.insert(t.id(), block.clone()); }
+                Some(ValueOrContainer::Container(Container::Map(m))) => block_owners(&m, &block, out),
+                _ => {}
+            }
+        }
+        out.insert(children.id(), block.clone());
+    }
+    out.insert(map.id(), block);
 }
 
 // ---- LoroValue <-> JSON ----
@@ -368,7 +441,7 @@ pub fn block_hash(node: &Value) -> WsResult<String> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocRef {
     pub block_id: String,
-    /// `embed` (object_embed) or `link` (object_link)
+    /// `embed` (object_embed), `image` (image) or `link` (object_link)
     pub kind: &'static str,
     pub reference: Value,
 }
@@ -417,6 +490,12 @@ fn walk(node: &Value, parent_block: &str, depth: usize, limits: &Limits, v: &mut
     match ty {
         "text" => v.text_utf16 += node["text"].as_str().map_or(0, |s| s.encode_utf16().count()),
         "object_embed" => v.refs.push(DocRef { block_id: scope.clone(), kind: "embed", reference: node["attrs"]["ref"].clone() }),
+        "image" => {
+            for k in ["alt", "caption"] {
+                v.text_utf16 += node["attrs"][k].as_str().map_or(0, |s| s.encode_utf16().count());
+            }
+            v.refs.push(DocRef { block_id: scope.clone(), kind: "image", reference: node["attrs"]["ref"].clone() });
+        }
         "object_link" => v.refs.push(DocRef { block_id: scope.clone(), kind: "link", reference: node["attrs"]["ref"].clone() }),
         _ => {}
     }
@@ -810,6 +889,28 @@ pub struct BlockLoc {
     pub parent: String,
     pub prev: Option<String>,
     pub node: Value,
+}
+
+pub fn has_images(ast: &Value) -> bool {
+    ast["content"].as_array().into_iter().flatten().any(|n| n["type"] == json!("image"))
+}
+
+/// The document without the pictures and embedded Blocks `keep` turns down: what a picture says of itself (its caption,
+/// else its alternative text) stays where it was, under the same block id.
+pub fn detached(ast: &Value, keep: &dyn Fn(&str) -> bool) -> Value {
+    let mut out = ast.clone();
+    for n in out["content"].as_array_mut().into_iter().flatten() {
+        if !matches!(n["type"].as_str(), Some("image" | "object_embed")) || n["attrs"]["ref"]["entity_id"].as_str().is_none_or(keep) {
+            continue;
+        }
+        let words = ["caption", "alt"].iter().filter_map(|k| n["attrs"][*k].as_str()).find(|t| !t.is_empty()).map(str::to_string);
+        let mut paragraph = json!({ "type": "paragraph", "attrs": { "block_id": n["attrs"]["block_id"] } });
+        if let Some(words) = words {
+            paragraph["content"] = json!([{ "type": "text", "text": words }]);
+        }
+        *n = paragraph;
+    }
+    out
 }
 
 /// Every block with its parent and previous sibling block.

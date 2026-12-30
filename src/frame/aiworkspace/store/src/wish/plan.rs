@@ -933,6 +933,9 @@ fn link_resolver<'b>(p: &'b Planner) -> impl Fn(&str) -> Option<Value> + 'b {
             "result" => p.ids.get(target).map(|id| json!({ "entity_id": id })),
             "input" => p.inputs.get(target).map(|id| json!({ "entity_id": id })),
             "entity" if aiworkspace_core::id::is_valid_id(target) => Some(json!({ "entity_id": target })),
+            "image" | "embed" => p.ctx.entity(target).ok().flatten()
+                .filter(|e| e.alive() && if scheme == "image" { aiworkspace_core::types::is_image(e) } else { e.type_id == TYPE_CELL })
+                .map(|_| json!({ "entity_id": target })),
             _ => None,
         }
     }
