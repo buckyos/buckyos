@@ -144,8 +144,20 @@ anchors/                  annotation anchors (design §3.7), the same model as c
                           ProseMirror plugin placing every annotation at the deepest level that resolves
 richtext/
   schema.ts               ProseMirror Schema generated from the schema JSON (`richtext_schema()` of the core)
-  collab.ts               confirmed doc + working doc, debounced `richtext.apply_update`, remote imports,
-                          refused update → draft + rebuild (design §3.3.7)
+  collab.ts               the document session (`RichTextCollab.acquire` / `release`), one per window and rich text
+                          however many places show it: confirmed doc + working doc, debounced `richtext.apply_update`,
+                          remote imports, one undo history, refused update → draft + rebuild (design §3.3.7)
+  sync.ts, patch.ts       one editor view on the working doc: the selection kept over other people's changes, documents
+                          brought in as small steps
+  merge.ts                three-way merge by block id and characters: Markdown source against a document that moved on,
+                          and edits of a block somebody replaced meanwhile
+  commands.ts             what the toolbar, the `/` menu and the keys do, with one rule for where a command applies
+  pictures.ts, incoming.ts  pictures between the paragraphs: placeholder → upload → one Commit with the asset and the
+                          reference; what a paste or a drop brings in
+  PictureView.tsx, PicturePicker.tsx  a picture at its place, or why it is not shown; choosing one and its words
+  html.ts                 rich text ⇄ HTML; references that mean nothing here
+  selection.ts            the selection shown while a tool holds the focus
+  drafts.ts, DraftsBar.tsx  what was refused, left by a closed page or overwritten: read, copied, put back next to its place
   blockId.ts              block_id plugin
   RichTextEditor.tsx      editor view, format tools (near toolbar on a canvas, a bubble over the selection elsewhere),
                           `/` menu items, Markdown source mode switch, object_embed node view, static renderer
@@ -237,6 +249,11 @@ ink/                      pen handwriting (notepads/aiworkspace-handwriting-todo
   annotations.tsx         cards next to a rich text, aligned with their anchors
   annotationInfo.ts       anchor states in words, labels, jump to an annotation
   notes/                  sticky notes, discussions, poll results, resolutions and Block or record attachments
+  documents/              a rich text as a document (see “Documents” below): preview.ts + useDocument.ts (title, first
+                          lines and first picture from one read, per version), DocumentCard.tsx, DocumentView.tsx +
+                          DocumentText.tsx (opened over the canvas, back to where this person was), documentLink.ts
+                          (address, the places that show it), documentOps.ts (one more place, a separate copy, an empty
+                          one goes again), fromNote.ts + NoteDocument.tsx, fromPage.ts + PageDocument.tsx
   ValueEditor.tsx, values.ts, creators.ts
 api/demos.ts              the two phase-two demos as commit sequences (季度经营分析, AI 短片工作流), built in the
                           language of the moment
@@ -300,6 +317,27 @@ Spanish and Russian. A Desktop language without a table (Arabic) reads English.
   through the list, a demo created in English, menus, panels, catalog, a wish card, presentation and data
   sources — and switches the language live and back; it also makes a workspace in Japanese and switches live to
   Russian (a table loaded on demand).
+
+## Documents (notepads/aiws-document-block-todo.md)
+
+A document is a `buckyos.richtext`; nothing else is stored for it. A Block shows it as text or, with
+`payload.config.display: "card"`, as a card (title, first lines, first picture). Opening it is a state of this window: over
+the canvas on a computer, full screen on a phone; Back leads to the same canvas, zoom, scroll and selection.
+
+- **One session, many views.** Every editor of a rich text in a window is a view on the same `RichTextCollab`. It stays
+  while something is unsent, a picture is on its way or a step can be undone, and goes with the last view otherwise. Cards
+  read `ui/documents/preview.ts` and start no session: 30 cards on a canvas are 0 editors and 0 collaboration requests.
+- **Addresses.** `page=document` opens the document of a Block (`block=`), `at=<block id>` goes to a paragraph; a paragraph
+  that is gone is said above the text.
+- **Copies.** On its own canvas a copied Block gets a text of its own; pasted on another canvas it shows the same document and
+  says so, with "a separate copy" a press away. The last Block that shows a document takes it along when deleted.
+- **Pictures.** An `image` block refers to an asset in the folder of the document. The bytes are read by whoever may read the
+  asset; a reader who may not, an asset that is gone and one not in the replica each say so at the picture's place.
+- **From a note, from a page.** Both make a new document in one Commit after a preview and leave the original as it is; the
+  last line links back. A page with anything but texts and pictures, with parts the user cannot see or with permissions
+  of its own is refused with the reason. "Grow into a canvas" puts the same document on a new flow page.
+- **Canvases left out of the navigation.** `config.unlisted: true` on a Surface: `entity.outline` gives `unlisted`, the canvas list and
+  the recent canvases skip it. Links, search and "show all" lead to it; permissions do not change.
 
 ## Offline (design §6, first-phase document §7)
 
@@ -797,7 +835,8 @@ sent by reference (`assetUploader`, Q22).
   keys); diagnostics and `VIEW_BROKEN`; derived and manual-override marks.
 - RichText: ProseMirror + Loro (`loro-prosemirror` sync plugin), confirmed + working documents,
   debounced updates (500 ms), remote updates into both documents (deferred during IME composition),
-  block_id plugin, object_embed node view (read-only cell), object_link, refused update → draft.
+  block_id plugin, object_embed node view (read-only cell), object_link, web links, pictures between the paragraphs,
+  refused update → draft, which goes back into the text next to where it came from.
 - Record, Asset (upload with a poster, authenticated fetch → blob URL, availability; videos and sounds play in
   place, other files open the Preview dialog), Annotation (table cell / block, anchor state).
 - UndoCoordinator: one stack of editor steps and commits, Ctrl/Cmd+Z pops exactly one, redo.
@@ -851,9 +890,9 @@ sent by reference (`assetUploader`, Q22).
   service's entries and logical groups by `api/legacyGrants.ts` (权限需求 §6 replaces these screens); no UI for checkpoints,
   `diag.*`; no partial undo (`mode: "partial"`):
   an undo that conflicts is reported and does nothing.
-- Rich text: no UI to create a `link` mark or set an ordered list's start; no remote cursors; the caret is
-  not restored after an undo. Drafts of refused updates live in `localStorage`, can be read and copied as
-  JSON, but cannot be re-applied to the editor with one click.
+- Rich text: no UI to set an ordered list's start; no remote cursors; no text around a picture. A picture stands between
+  paragraphs only (inside a list, a quote, a table or code it goes below, and the page says so). Pictures waiting for
+  their upload live in the open page: closing it asks first, and nothing of them is stored.
 - Lock: no "request hand-over"; the lock is released 30 s after focus leaves the cell (and on close), not
   on the blur itself.
 - UI improvement, not done (doc §13 P2 and the gaps it names): online members / presence, follow, remote
@@ -865,8 +904,7 @@ sent by reference (`assetUploader`, Q22).
   business relations (连接线方案 §3.2).
 - Standard object interaction, not done: whole-selection resizing, align / distribute, snapping guides, remote selections,
   HTML API v3 (`aiws.hover` / `aiws.toolbar`), touch editing beyond the handle sizes, keyboard rotation, rotating
-  groups (S5). Typing on a selected text starts editing only for keys that produce a keydown (an IME composition
-  does not; double-click instead). A note's colour is not a hover affordance (the toolbar has it).
+  groups (S5). A note's colour is not a hover affordance (the toolbar has it).
 - The app's own UI text is Chinese only (the app name and summary are in the Desktop dictionaries).
 - The zone transport follows the SDK's normal service path but has only been type-checked here; the e2e
   suite runs through the dev override.

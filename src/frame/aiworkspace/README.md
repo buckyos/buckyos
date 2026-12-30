@@ -123,8 +123,8 @@ A Surface's path runs through its folders (`/surfaces/日记/2026-11/11-13`); gr
 under `canvas-content`. A Surface names its content folder (`content_folder_id`); the folder may point back
 (`surface_id`). A Surface may carry `icon`: the id of a client-side preset icon (`[a-z][a-z0-9-]{0,31}`, Surfaces
 only; the client owns the preset list), a shared, undoable key projected into the outline like `title`. A Surface may also
-carry `config`, its page settings (`background`, `page_size`, `toolbar`; an object of at most 64 KiB the client checks, read with
-`doc.read`, not projected; draw.io 导入 TODO §2.5; shared changes require Surface `structure` except `background` and `page_size`, which use `update`. Changing `bindings`, `def_ref` or `on` on a Cell or container requires `structure`. For root `manage` see
+carry `config`, its page settings (`background`, `page_size`, `toolbar`, `unlisted`; an object of at most 64 KiB the client checks, read with
+`doc.read`, not projected except `unlisted`; draw.io 导入 TODO §2.5; shared changes require Surface `structure` except `background` and `page_size`, which use `update`. Changing `bindings`, `def_ref` or `on` on a Cell or container requires `structure`. For root `manage` see
 “Workspace settings”). `placement` is `{ x, y, w, h, rotation? }` relative to the parent (`rotation`: degrees clockwise about the centre,
 `[0, 360)`, absent = 0); stacking order is `order_key`. A Cell or a group may carry `locked: true`: a shared flag
 the client honours. The planner also prevents changes to viewport placement while locked.
@@ -1700,7 +1700,8 @@ packages and templates like the root's title. Every member reads them in `ws.get
 any), so it travels with the settings: a self-contained package, a clone and a template carry its bytes; a package
 without assets lists it as missing, and where its bytes are absent `ws.list` has no cover. A **Surface's** toolbar is `config.toolbar` on the
 Surface; changing it needs `structure` on that Surface. A load (package, clone, template) and a replay take both as they
-are.
+are. `config.unlisted: true` leaves a Surface out of lists of canvases (outline key `unlisted`); it is read, linked and found
+by search as any other. A Cell showing a rich text may carry `config.display: "card"` (else the text itself is shown).
 
 A Surface's `config.reading.header` accepts `title`, `title_field:{entity_id,record_id,field_id}`,
 `details:[{entity_id,record_id,field_id},{entity_id,aggregate:"count"}]` and a theme `art` slot.
@@ -1888,7 +1889,7 @@ paths and session entities) or `unavailable` (`reason: binary | too_large`). Per
 
 | Type | Format | Text |
 | --- | --- | --- |
-| rich text | `text/markdown` | each top-level block's Markdown (`richtext_block` parts) |
+| rich text | `text/markdown` | each top-level block's Markdown (`richtext_block` parts); a picture is `![alt](image:<asset id> "caption"){width=60%}`, an embedded Block `![](embed:<cell id>)`, both read back by `markdown.rs` |
 | table | `text/csv` | header `_id,<field names>[,_body]`, then one record per line (`table_record` parts) in `record_id` order; values as shown (§“Display values”) |
 | record | `text/plain` | `<property>: <value>` per property (`doc_key` parts) |
 | annotation | `text/plain` | `Note on <target path>`, the exact quote when the target is readable, and the annotation text |
@@ -2410,8 +2411,9 @@ they were judged where the Commit was admitted. The doc comment of each validato
 | table-source (standard) | `plan_table.rs` `delete_field` / `migrate_field` → `standard::check_field_change` | schema | a standard field — or a field of a user schema in a table that follows it — is never deleted and keeps its type |
 | sourced entities | `check_source`, `check_data_version`, `require_source_owner` | primitive / schema | the Source's shape and `def`; `data_version` only with a Source and only from a refresh; a Source changed by the workspace owner only |
 | table-source (standard) | `standard::check_records` (end of `plan_commit`; records noted by `insert_records`, `set_values`, `unset_values`, `restore_records`, `put_footprint`, `import_footprint`) | schema | per record, on the Commit's final values: required fields; a timed event has `start` (and no dates), an all-day one `start_date` (and no times); `end` / `end_date` not before the start; `order` an order key; the `ext` keys with a meaning (RRULE subset, `exdate`, `recurrence_id` never with `rrule`, `tz`, `reminders`, …) |
-| richtext | `plan_richtext::create` / `apply_update` | primitive | document conforms to `buckyos.richtext.basic.v1`, block ids unique, CRDT update applies to a known base |
-| richtext | `entity_refs` (`richtext_ref_edge`) | reference | `object_embed` / `object_link` targets are indexed as references; existence judged by the planner's `check_ref_target` |
+| richtext | `plan_richtext::create` / `apply_update` | primitive | document conforms to `buckyos.richtext.basic.v1`, block ids unique, CRDT update applies to a known base; a document with `image` blocks is written with protocol 1.5 or later |
+| richtext | `richtext::lost_edits` (`apply_update`) | merge | an update that edits a block replaced meanwhile (`replace_block`, `move_block`, `delete_blocks` make a new CRDT container) by a sender that had not seen it (`seen`, its version vector) is refused as a whole with a conflict per block: `REVISION_CONFLICT` with the block and its position now, `TARGET_DELETED` when it is gone. The sender merges and sends again (Desktop: `richtext/merge.ts`). A repeated delivery is no conflict |
+| richtext | `entity_refs` (`richtext_ref_edge`) | reference | `object_embed` / `object_link` / `image` targets are indexed as references (`image`, a `buckyos.asset-ref`, and `object_embed` strong: the target is not deleted while the text shows it); existence judged by the planner's `check_ref_target` |
 | asset | `validate_asset` | primitive | `object_id` is a `type:hex` object id; `media_type` / `size` come from the verified content, never the client; `image { width, height }`; `poster` (an uploaded PNG / JPEG / WebP / GIF asset picturing the content: a video frame, a PDF's first page, a cover), `duration_ms`, `page_count` (positive integers); a new `object_id` without new values drops `image`, `poster`, `duration_ms`, `page_count` (`ASSET_CONTENT_KEYS`; design/workspace/BuckyOS AI Workspace 多媒体对象.md) |
 | asset | `validate_asset` (object lookup) | reference | the object was uploaded and verified (`DEPENDENCY_UNAVAILABLE`); import tolerates a listed but missing object |
 | container | `container_primitive` (keys, kind, layout, system nodes) | primitive | tree node kinds `folder` / `surface` / `group` and the control kinds (`mindmap`, `composite`, `todo`, `calendar`, `map`, `params`, `pdf-frame`; a `pdf-frame`'s `config` keys and values, its bands' `slot`); `root` / `data` / `surfaces` only internal; kind never changes; `layout.mode` (implied by a control's kind; `def` for a composite, `data` for a data control); `system` only on a folder, `surface_id` only on a folder; `def_ref` / `on` only on a composite, `bindings` on a composite or a data control |

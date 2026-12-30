@@ -822,6 +822,7 @@ schema 定义文件放在 `src/frame/aiworkspace/schemas/richtext.basic.v1.json`
 | `ordered_list` | `list_item+` | `block_id`、`start`（≥1，缺省 1） |
 | `list_item` | `paragraph (paragraph \| bullet_list \| ordered_list)*` | `block_id` |
 | `object_embed`（块级原子） | 无 | `block_id`、`ref`（§2.4 引用，目标必须是 `buckyos.cell`） |
+| `image`（块级原子，只能是 `doc` 的直接子节点，format 1.5） | 无 | `block_id`、`ref`（目标必须是 `buckyos.asset-ref`，强引用）、`width`（占正文栏宽的百分比，5–100，可缺省）、`alt`、`caption`。宽度、替代文本和图注属于这一次插入，原图尺寸和文件归资源 |
 | `text` | | |
 | `hard_break`（行内原子） | | |
 | `object_link`（行内原子） | 无 | `ref`（任意实体引用）、`label`（引用失效时的回退文本） |
@@ -831,7 +832,7 @@ Marks：`strong`、`em`、`strike`、`code`、`link`（`href`，只允许 `http:
 `block_id` 规则：
 
 - 所有带 `block_id` 的节点在一个文档内唯一，格式同 §2.3。
-- 由前端插件负责分配：新建块、回车拆分出的后半块、粘贴进来的块（无论来源是否带 ID，一律重新分配）。拆分时前半块保留原 ID。合并两块时保留前一块的 ID。
+- 由前端插件负责分配：新建块、回车拆分出的后半块、粘贴进来的块（无论来源是否带 ID，一律重新分配；在同一篇里剪切、拖动的块保留原 ID）。拆分时前半块保留原 ID。合并两块时保留前一块的 ID。
 - 后台把重复或缺失的 `block_id` 当作 `INVALID_SCHEMA` 拒绝，不代为修补。并发合并导致重复（两人对同一块做了会复制 ID 的操作）时，先到者被接受，后到者被拒绝并在客户端触发“以确认状态为准重建工作文档”（§3.3.7）。
 
 限额（缺省值，可配置）：单文档块数 ≤ 5000，文本总量 ≤ 500 000 个 UTF-16 码元，嵌套深度 ≤ 8，单次更新 ≤ 1 MiB。
@@ -873,7 +874,8 @@ pub fn diff_blocks(base: &Ast, target: &Ast) -> Vec<BlockOp>;              // �
 
 ```json
 { "op": "richtext.apply_update", "entity_id": "project-notes",
-  "lineage_id": "ln_7f3k...", "update": "<base64：Loro Updates 导出字节>" }
+  "lineage_id": "ln_7f3k...", "update": "<base64：Loro Updates 导出字节>",
+  "seen": "<base64：导出更新时工作文档的版本向量，可选>" }
 ```
 
 写执行者对它的处理（对应 §2.5.2 的步骤）：
@@ -883,14 +885,18 @@ pub fn diff_blocks(base: &Ast, target: &Ast) -> Vec<BlockOp>;              // �
    - `candidate = authoritative_doc.fork()`。同批内此前的操作若已修改过该文档，则在覆盖层保存的候选文档上继续。
    - `status = candidate.import(update)`。解码失败 → `INVALID_OPERATION`。`status.pending` 非空 → `rejected`，`code: "BASE_UNKNOWN"`，`retryable: true`：客户端基于后台没有的操作，应先追赶变化流再重发。
    - `ast = decode_ast(candidate)`；`validate_ast` 检查 schema、限额、`block_id` 唯一。
-   - 引用检查：新出现的 `object_embed`/`object_link` 目标必须存在、未删除、类型符合，且主体对目标有 `read`。
+   - 引用检查：新出现的 `object_embed`/`object_link`/`image` 目标必须存在、未删除、类型符合，且主体对目标有 `read`。
+   - 迟到编辑检查（`richtext::lost_edits`）：`replace_block`、`move_block`、`delete_blocks` 会换掉块的 CRDT 容器。没见过这次替换的编辑仍写进旧容器，能并入历史，正文里却看不到。更新在旧容器里确实改了内容时，整个更新不接受，对每个这样的块给出冲突：块还在 → `REVISION_CONFLICT`，附当前块 AST 和位置；块已删 → `TARGET_DELETED`。`seen` 说明发送者当时知道哪些操作，缺省时按更新最后一个操作的依赖推断。重复投递，或改了又改回的更新不算冲突。
+   - 正文里有 `image` 时，协议版本低于 1.5 的请求被拒绝（`UNSUPPORTED_VERSION`）：不认识这个节点的编辑器写回时会把图片丢掉。
    - 产出 `StoreWrite::PutRichTextUpdate { entity_id, update_bytes }`、新的 AST 投影与 `BlockIndex`、`ref_changes`（由前后 AST 的引用集合差得到）、`touched`（变化的 `block_id` 列表，类别 `text`）。
 2. **事务**：与同批其他操作的写入一起，在一个 SQLite 事务中写入 `richtext_updates` 行、更新 `richtext_states` 的 AST 投影列和实体 `content_rev`。
 3. **发布**：事务提交后，把 `candidate` 换入为新的权威内存文档。事务失败或同批任一操作失败：丢弃 `candidate`，权威文档从未被修改。
 
 这就是第一期文档 §4.4 要求证明的性质：候选校验失败时，权威 CRDT、持久化状态、已广播状态三者均未被污染。**持久化的权威表示是 `richtext_states.snapshot` + 其后的 `richtext_updates` 行**；内存文档是它的缓存，进程重启后按 `snapshot` 导入、再按 `seq` 顺序导入各更新即可重建。由于 CRDT 导入满足交换与幂等，重建结果与崩溃前的内存文档一致。
 
-`richtext.apply_update` 的操作类别是 `Merge`：它不携带 `expect`，不与其他人的并发文本修改冲突。它仍然会因为实体被删除、schema 不合法、权限不足而被拒绝。
+`richtext.apply_update` 的操作类别是 `Merge`：它不携带 `expect`，不与其他人的并发文本修改冲突。它仍然会因为实体被删除、schema 不合法、权限不足而被拒绝，或因为改的是已被替换的块而得到上面的冲突。
+
+**插图与资源同批提交。** 编辑器把 `entity.create`（`buckyos.asset-ref`）和引用它的 `richtext.apply_update` 放在同一个 Commit 里，任一步失败都不留下孤儿资源或指向空处的图片。上传未完成的图片不进文档，正文里只有编辑器自己的占位，所以同时写下的文字照常提交。
 
 **混合批次的原子性（V10）**：一个 Commit 同时含 `richtext.apply_update`、`table.set_values`、`tree.move`，最后一步失败 → 第 1 步的 `candidate` 被丢弃，前面操作的 `StoreWrite` 只存在于覆盖层，也被丢弃。测试断言：数据库无变化、`head_seq` 不变、内存文档导出字节不变、变化流无新事件。
 
@@ -942,14 +948,18 @@ pub fn diff_blocks(base: &Ast, target: &Ast) -> Vec<BlockOp>;              // �
 
 #### 3.3.7 客户端文档管理
 
-每个打开的富文本，客户端持有两个 Loro 文档：
+同一窗口里，一份富文本不论显示在几处都共用一个协作会话（`richtext/collab.ts` 的 `RichTextCollab.acquire` / `release`），卡片、画布正文、展开页各自只有编辑器视图和选区。会话持有两个 Loro 文档：
 
 - **确认文档**：只导入已被后台接受的更新（自己的和变化流里别人的）。
-- **工作文档**：`确认文档.fork()` 之后叠加本地未确认的编辑，绑定到编辑器。
+- **工作文档**：`确认文档.fork()` 之后叠加本地未确认的编辑，绑定到所有显示它的编辑器。
 
-流程：编辑器事务 → 工作文档产生本地更新 → 防抖合并 → 作为 `richtext.apply_update` 提交。接受 → 把同一更新导入确认文档。收到别人的更新 → 导入确认文档和工作文档（CRDT 合并，编辑器选区由绑定保持）。**被拒绝**（schema 不合法、目标已删除、权限被撤回）→ 把工作文档当前的 AST 存为可恢复草稿（本地持久化，用户可查看和导出），丢弃工作文档，从确认文档重新分叉并重建编辑器状态，界面明确提示“修改未被接受，已保留为草稿”。不能让工作文档长期携带后台永远不会接受的操作。
+流程：编辑器事务 → 工作文档产生本地更新 → 防抖合并 → 作为 `richtext.apply_update` 提交。接受 → 把同一更新导入确认文档。收到别人的更新 → 导入确认文档和工作文档（CRDT 合并）。选区在导入前按两端相邻的字符记下，导入后放回同一处（`richtext/sync.ts`）。**被拒绝**（schema 不合法、目标已删除、权限被撤回）→ 把工作文档当前的 AST 存为可恢复草稿（本地持久化，用户可查看和导出），丢弃工作文档，从确认文档重新分叉并重建编辑器状态，界面明确提示“修改未被接受，已保留为草稿”。草稿可以复制，也可以把正文里没有的段落放回原位旁边。不能让工作文档长期携带后台永远不会接受的操作。
 
-本地撤销：每个编辑器一个 Loro `UndoManager`，绑定工作文档，排除来源为远端导入的操作。它产生的撤销也是普通本地更新，走同一条提交路径。由 §2.7 的 UndoCoordinator 决定何时调用它。
+**别人替换了我正在写的块。** 后台不替客户端合并。会话在导入这样的更新之前和之后各取一份文档，把我还没提交的编辑按 `block_id` 三方合并（`richtext/merge.ts`：基线、我的、对方的），再写进块现在的容器，然后提交。只有一方改过的块取那一方；同一块按字符合并。两边改了同一处文字，或一边删掉了另一边改过的块时，正文保留对方的写法，我的写法放进草稿并提示。Agent 收到冲突后应重读该块再写。
+
+**会话的生命周期。** 最后一个视图关闭后，只要还有未提交的内容、上传中的图片或可撤销的步骤，会话就留着。展示用的卡片只读预览（`ui/documents/preview.ts`），不启动会话。一次积累的更新超过单次上限时，按步骤切成多次提交。
+
+本地撤销：每个会话一个 Loro `UndoManager`，绑定工作文档，排除来源为远端导入的操作。关闭其中一个视图不影响撤销历史。它产生的撤销也是普通本地更新，走同一条提交路径。由 §2.7 的 UndoCoordinator 决定何时调用它。
 
 #### 3.3.8 存储、lineage 与历史
 
