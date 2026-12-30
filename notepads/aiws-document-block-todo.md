@@ -186,6 +186,12 @@ pnpm --dir src/frame/desktop exec playwright test --config=playwright.aiworkspac
 
 30 张文档卡片同屏时，编辑器 0 个，正文 DOM 0 个，协作请求 0 次，`doc.*` 请求 7 次。
 
+**自动化结果**（2026-12-30，基线 `da00b480e`）
+
+- 浏览器全套 960 条，820 条通过，64 条失败，57 条因缺团队旅游模板包没有运行。失败的在 main 上逐条对照，60 条同样失败且断言位置相同，4 条单独重跑通过。装上模板包另跑团队旅游 87 条，通过 86 条，剩下的 `trip-offline:16` 在 main 上也失败。
+- `cargo test`：`aiworkspace-core` 268 条、`aiworkspace-store` 263 条、`node_updater` 97 条全过。`aiworkspace` 剩 `notices` 和 `device_real` 各一条失败，main 上也失败。
+- 对应 §8 验收场景的用例：`richtext*.spec.ts`（同段协作、保存重开），`richtext-pictures.spec.ts` RP17（一次写作）和 RP18（四类身份），`documents.spec.ts` DOC15（30 篇攻略），`store/tests/richtext_image.rs`（换工作区打开、受限图不可见）。
+
 **没有验证的**
 
 - 真实手机的软键盘和相册、真实中文输入法、从其他应用复制到剪贴板的内容、弱网。自动化里用的是触摸模拟、CDP 输入法事件和构造的剪贴板数据。
