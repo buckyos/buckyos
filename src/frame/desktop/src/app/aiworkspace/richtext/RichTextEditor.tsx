@@ -33,7 +33,7 @@ import { blockIdPlugin } from './blockId'
 import { RichTextCollab } from './collab'
 import { arrowBeside, asStep, blockKind, fromSlash, insertDivider, insertEmbed, insertLink, limitsPlugin, linkAt, listKind, moveSelected, setAttrs, setBlock, setLink, stayInList, toggleList, toQuote, webAddress, writeBeside, type LimitName } from './commands'
 import { DraftsBar } from './DraftsBar'
-import { FormatBubble, MarkdownSourceEditor, SlashMenu, type SlashItem } from './EditorMenus'
+import { CaretPanel, FormatBubble, MarkdownSourceEditor, SlashMenu, type SlashItem } from './EditorMenus'
 import { knownAddress, localizeHtml, localizeSlice, objectTitle, richTextSerializer } from './html'
 import { addPictures, dragsPicture, dropPictures, gapAt, isWaiting, markPictures, pastePictures, placeAssets } from './incoming'
 import { codeFenceOnEnter, inputRulesPlugin, plainOnBackspace, undoInputRule, webAddresses } from './inputRules'
@@ -430,6 +430,8 @@ function EditorSurface(props: SurfaceProps) {
   const [docEvents] = useState(() => new Emitter())
   const [escapeHolder] = useState(() => new Map<'f' | 'a' | 'l', () => boolean>())
   const bubbleRef = useRef<HTMLDivElement>(null)
+  const panelOpen = useRef(false)
+  useEffect(() => { panelOpen.current = linkOpen || pictureOpen })
   const followRef = useRef<() => void>(() => undefined)
   const nameOfId = (id: string) => { const entity = entities.find((e) => e.entity_id === id); return entity?.title ?? entity?.name ?? id }
   const [names] = useState(() => new Map<'f', (id: string) => string>())
@@ -496,7 +498,8 @@ function EditorSurface(props: SurfaceProps) {
       const state = view.state
       // a menu or a field of the bubble is part of working on the selection
       const bubble = bubbleRef.current
-      const held = !view.hasFocus() && bubble !== null && (bubble.contains(document.activeElement) || bubble.querySelector('[aria-expanded="true"]') !== null)
+      const held = !view.hasFocus() && ((panelOpen.current && document.activeElement?.closest('.aiws-link-float') != null)
+        || (bubble !== null && (bubble.contains(document.activeElement) || bubble.querySelector('[aria-expanded="true"]') !== null)))
       setFloat((previous) => {
         const next = { focused: view.hasFocus() || held, from: state.selection.from, to: state.selection.to, slash: slashKey.getState(state) ?? null }
         return previous.focused === next.focused && previous.from === next.from && previous.to === next.to && previous.slash === next.slash ? previous : next
@@ -750,10 +753,11 @@ function EditorSurface(props: SurfaceProps) {
   ] : []
   useEffect(() => { escapeHolder.set('l', () => { if (!editable) return false; setLinkOpen(true); return true }) })
   const closeLink = () => { setLinkOpen(false); built?.view.focus() }
+  const leavePanel = useCallback(() => { setLinkOpen(false); setPictureOpen(false) }, [])
   const closePicture = () => { setPictureOpen(false); built?.view.focus() }
   useEffect(() => { for (const id of holders.keys()) if (!collab.pictures.get(id)) holders.delete(id) }, [holders, collab, uploads])
 
-  const showBubble = !inNearToolbar && !source.on && built !== null && float.focused && float.from !== float.to && tools.length > 0
+  const showBubble = !inNearToolbar && !linkOpen && !pictureOpen && !source.on && built !== null && float.focused && float.from !== float.to && tools.length > 0
   const overlay = root?.closest<HTMLElement>('.aiws-root') ?? null
   return (
     <div ref={bindRoot} className="aiws-richtext" data-editable={editable ? 'true' : 'false'} data-source={source.on ? 'true' : 'false'}>
@@ -779,18 +783,10 @@ function EditorSurface(props: SurfaceProps) {
         <SlashMenu view={built.view} state={float.slash} items={slashItems} container={overlay} bindKeys={(handler) => { if (handler) slashKeys.set('h', handler); else slashKeys.delete('h') }} />,
         overlay,
       )}
-      {linkOpen && editable && (
-        <div className="aiws-link-float" onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); closeLink() } }}>
-          {linkPicker(() => setLinkOpen(false))}
-          <button type="button" className="aiws-link" onClick={closeLink}>{t('aiworkspace.common.cancel')}</button>
-        </div>
-      )}
-      {pictureOpen && editable && (
-        <div className="aiws-link-float" onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); closePicture() } }}>
-          {picturePicker(closePicture)}
-          <button type="button" className="aiws-link" onClick={closePicture}>{t('aiworkspace.common.cancel')}</button>
-        </div>
-      )}
+      {(linkOpen || pictureOpen) && editable && built && overlay && createPortal(
+        <CaretPanel view={built.view} container={overlay} onClose={linkOpen ? closeLink : closePicture} onLeave={leavePanel}>
+          {linkOpen ? linkPicker(() => setLinkOpen(false)) : picturePicker(closePicture)}
+        </CaretPanel>, overlay)}
       {[...embeds].map(([dom, reference]) => createPortal(renderEmbed(reference), dom))}
       {[...pictures].map(([dom, { attrs, selected, setWidth }]) => createPortal(
         <Picture picture={attrs} local={collab.pictures.local(attrs.ref.entity_id)} onWidth={selected && editable ? setWidth : undefined} pressOpens={!editable}

@@ -25,6 +25,7 @@
 
 import { LoroDoc, LoroList, LoroMap, UndoManager, VersionVector, type ContainerID, type OpId, type PeerID } from 'loro-crdt'
 import { Node as PMNode } from 'prosemirror-model'
+import type { EditorView } from 'prosemirror-view'
 import { ServiceFailure } from '../api/client'
 import { base64ToBytes, bytesToBase64, randomId } from '../api/ids'
 import type { SubmissionEvent } from '../api/session'
@@ -279,6 +280,8 @@ export class RichTextCollab implements SyncHost {
     this.views.add(view)
     return () => { this.views.delete(view) }
   }
+
+  capture(view: EditorView) { this.pictures.capture(view) }
 
   /** Every change of the working document goes through here: the views keep their selections over it. */
   private change(run: () => void, from: ViewBinding | null = null, replayed = false) {

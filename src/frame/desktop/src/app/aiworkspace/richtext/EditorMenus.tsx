@@ -8,6 +8,7 @@ import type { Selection } from 'prosemirror-state'
 import type { EditorView } from 'prosemirror-view'
 import type { ToolbarItem } from '../ui/blocks/registry'
 import { InlineTools } from '../ui/canvas/tools'
+import { useOverlayMounted } from '../ui/shell/popover'
 import { useAiwsText } from '../useAiwsText'
 import type { RichTextCollab } from './collab'
 import { applyEdit, buildSource, changedRange, offsetAt, rebase, selectionFrom, sourceText, type MdCodec } from './markdownSource'
@@ -77,6 +78,7 @@ export function SlashMenu({ view, state, items, container, bindKeys }: {
   const index = usable[Math.min(active, usable.length - 1)] ?? -1
   const listRef = useRef<HTMLDivElement>(null)
   useFollowScroll()
+  useOverlayMounted()
   useEffect(() => {
     bindKeys((key) => {
       const count = usable.length
@@ -121,6 +123,33 @@ export function SlashMenu({ view, state, items, container, bindKeys }: {
     <div ref={listRef} className="aiws-slash" role="listbox" aria-label={t('aiworkspace.richtext.slash.menu')} data-testid="aiws-slash-menu" style={above ? { left, bottom: container.clientHeight - box.top + 4 } : { left, top: box.bottom + 4 }}
       onPointerDown={(event) => event.stopPropagation()}>
       {rows.length > 0 ? rows : <div className="aiws-slash-empty">{t('aiworkspace.richtext.slash.empty')}</div>}
+    </div>
+  )
+}
+
+// ---- a panel at the caret (a link, a picture), opened from the `/` menu or by its key
+
+export function CaretPanel({ view, container, onClose, onLeave, children }: { view: EditorView; container: HTMLElement; /** Closed by the user: back to the text. */ onClose: () => void; onLeave: () => void; children: ReactNode }) {
+  const { t } = useAiwsText()
+  useFollowScroll()
+  useOverlayMounted()
+  // a press elsewhere closes it; the focus goes where that press puts it
+  const [panel, setPanel] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!panel) return
+    const onDown = (event: PointerEvent) => { if (!panel.contains(event.target as Node)) onLeave() }
+    window.addEventListener('pointerdown', onDown, true)
+    return () => window.removeEventListener('pointerdown', onDown, true)
+  }, [panel, onLeave])
+  const box = caretBox(view, view.state.selection.head, container)
+  if (!box) return null
+  const above = box.bottom + 330 > container.clientHeight && box.top > 330
+  const left = Math.max(4, Math.min(box.left - 4, container.clientWidth - 344))
+  return (
+    <div ref={setPanel} className="aiws-link-float" style={above ? { left, bottom: container.clientHeight - box.top + 4 } : { left, top: box.bottom + 4 }}
+      onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
+      {children}
+      <button type="button" className="aiws-link" onClick={onClose}>{t('aiworkspace.common.cancel')}</button>
     </div>
   )
 }

@@ -11,6 +11,7 @@ import { Cursor, LoroMap, LoroText, type ContainerID, type LoroDoc } from 'loro-
 import { createNodeFromLoroObj, updateLoroToPmState, type LoroDocType, type LoroNodeMapping } from 'loro-prosemirror'
 import type { Node as PMNode, ResolvedPos, Schema } from 'prosemirror-model'
 import { AllSelection, NodeSelection, Plugin, PluginKey, Selection, TextSelection, type EditorState, type Transaction } from 'prosemirror-state'
+import type { EditorView } from 'prosemirror-view'
 import { patchDoc } from './patch'
 
 /** Set on transactions that bring in what the Loro document holds: nothing answers them with changes of its own. */
@@ -30,6 +31,8 @@ export interface ViewBinding {
 export interface SyncHost {
   readonly working: LoroDoc
   bind(view: ViewBinding): () => void
+  /** The document is about to change under this editor: keep what else stands at a place of its text. */
+  capture(view: EditorView): void
   /** Run a change made in this view on the working document; the other views follow. */
   edit(view: ViewBinding, run: () => void, step: boolean): void
 }
@@ -212,6 +215,7 @@ export function syncPlugin(host: SyncHost, mapping: LoroNodeMapping): Plugin {
         capture() {
           const { doc, selection } = view.state
           kept = { selection, anchor: savePoint(doc, loro, selection instanceof NodeSelection ? selection.from : selection.anchor), head: savePoint(doc, loro, selection.head) }
+          host.capture(view)
         },
         refresh(changed, replayed) {
           if (view.isDestroyed) return

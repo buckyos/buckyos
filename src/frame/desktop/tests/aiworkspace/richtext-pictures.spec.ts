@@ -1,9 +1,9 @@
 /* Pictures between the paragraphs of a rich text (notepads/aiws-document-block-todo.md §6): every way in leads to the
  * same placeholder → upload → picture, typing goes on meanwhile, the asset and the reference to it are one Commit. */
 
-import type { BrowserContext, Page, Route } from '@playwright/test'
+import { devices, type BrowserContext, type Page, type Route } from '@playwright/test'
 import type {} from '../../src/app/aiworkspace/api/testHooks'
-import { expect, expectAllCommitted, openCanvas, openWorkspace, test as base, type Api } from './fixtures'
+import { chooseFromDevice, expect, expectAllCommitted, openCanvas, openWorkspace, openWorkspacePage, test as base, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -331,4 +331,220 @@ test('RP07 who may only change the text is told before choosing a file and can s
   await expect.poll(() => inBackend(api, ws.workspace_id)).toEqual(['甲', '[图]', '乙', '第二段'])
   expect(await assets(api, ws.workspace_id)).toHaveLength(1)
   await expectAllCommitted(page)
+})
+
+test('RP08 a colleague types above and around a waiting picture: it goes where it was put, between the same words', async ({ api, user }) => {
+  const ws = await guide(api, 'rp08')
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', allow: ['read', 'update', 'append', 'comment'] }] })
+  const alice = await user(ALICE, ws.workspace_id, openCanvas)
+  const bob = await user(BOB, ws.workspace_id, openCanvas)
+  const uploads = await holdUploads(alice)
+  await write(alice)
+  await caretAt(alice, 'g-1', 1)
+  await paste(alice, { files: ['image.png'] })
+  await expect(waiting(alice)).toHaveCount(1)
+  await write(bob)
+  await caretAt(bob, 'g-1', 0)
+  await bob.keyboard.type('先说：')
+  await bob.keyboard.press('End')
+  await bob.keyboard.type('。')
+  await caretAt(bob, 'g-2', 0)
+  await bob.keyboard.press('Enter')
+  await expect.poll(() => inEditor(alice)).toEqual(['先说：甲乙。', '', '第二段'])
+  uploads.release()
+  await expect.poll(() => inBackend(api, ws.workspace_id)).toEqual(['先说：甲', '[图]', '乙。', '', '第二段'])
+  await expect.poll(() => inEditor(bob)).toEqual(['先说：甲', '[图]', '乙。', '', '第二段'])
+  await expect(editor(bob).locator('.aiws-picture-frame img')).toBeVisible()
+})
+
+test('RP09 the backend does not take the picture: the words around it are saved, it stands there to be tried again', async ({ api, user }) => {
+  const ws = await guide(api, 'rp09')
+  const page = await user(ALICE, ws.workspace_id, openCanvas)
+  let refuse = true
+  await page.route('**/kapi/aiworkspace', async (route) => {
+    const body = route.request().postDataJSON() as Json
+    const made = body?.method === 'doc.commit' && body.params.operations.find((op: Json) => op.type_id === 'buckyos.asset-ref')
+    if (!refuse || !made) { await route.fallback(); return }
+    made.payload.object_id = `${made.payload.object_id.slice(0, -4)}zzzz`
+    await route.continue({ postData: JSON.stringify(body) })
+  })
+  await write(page)
+  await caretAt(page, 'g-1', 1)
+  await paste(page, { files: ['image.png'] })
+  await page.keyboard.type('写着')
+  const placeholder = waiting(page)
+  await expect(placeholder).toHaveAttribute('data-state', 'failed', { timeout: 20_000 })
+  await expect.poll(async () => (await inBackend(api, ws.workspace_id)).join('')).toBe('甲写着乙第二段')
+  expect(await assets(api, ws.workspace_id)).toHaveLength(0)
+  refuse = false
+  await placeholder.getByTestId('aiws-picture-retry').click()
+  await expect.poll(async () => (await inBackend(api, ws.workspace_id)).filter((line) => line === '[图]')).toHaveLength(1)
+  expect((await inBackend(api, ws.workspace_id)).join('')).toMatch(/^甲.*写着乙第二段$/)
+  expect(await assets(api, ws.workspace_id)).toHaveLength(1)
+  await expect(page.getByTestId('aiws-drafts')).toHaveCount(0)
+  await expectAllCommitted(page)
+})
+
+test('RP10 a picture Block copied on the canvas and pasted into the text is the same picture; its width is dragged; the Markdown source keeps it as it is', async ({ api, user }) => {
+  const ws = await guide(api, 'rp10')
+  const uploaded = await api.uploadAsset(ALICE, ws.workspace_id, Buffer.from(PNG, 'base64'))
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'station', type_id: 'buckyos.asset-ref', parent_id: 'free-content', order_key: 'z', payload: { object_id: uploaded.object_id, file_name: 'station.png' } },
+    { op: 'entity.create', entity_id: 'station-cell', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'c', placement: { x: 620, y: 60, w: 240, h: 160 }, payload: { view: { type: 'asset' }, source_ref: { entity_id: 'station' } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  const page = await user(ALICE, ws.workspace_id, openCanvas)
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.getByTestId('aiws-canvas-block-station-cell').click()
+  await page.keyboard.press('Control+c')
+  await expect(page.getByTestId('aiws-notice').filter({ hasText: '已复制 1 个对象' })).toBeVisible()
+  await expect.poll(() => page.evaluate(async () => (await (await navigator.clipboard.read())[0].getType('text/plain')).text())).toBe('station.png')
+  await write(page)
+  await caretAt(page, 'g-1', 1)
+  await page.keyboard.press('Control+v')
+  await expect.poll(() => inBackend(api, ws.workspace_id)).toEqual(['甲', '[图]', '乙', '第二段'])
+  expect(pictures(await api.ast(ALICE, ws.workspace_id, 'guide'))[0].attrs.ref).toMatchObject({ entity_id: 'station' })
+  expect(await assets(api, ws.workspace_id)).toHaveLength(1)
+
+  const frame = editor(page).getByTestId('aiws-picture-station')
+  await expect(frame).toHaveAttribute('data-state', 'ready')
+  await frame.click()
+  const handle = page.getByTestId('aiws-picture-handle')
+  const from = (await handle.boundingBox())!
+  const column = (await editor(page).boundingBox())!
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(from.x + from.width / 2 + column.width / 2, from.y + from.height / 2, { steps: 6 })
+  await page.mouse.up()
+  const width = async () => pictures(await api.ast(ALICE, ws.workspace_id, 'guide'))[0].attrs.width as number
+  await expect.poll(width).toBeGreaterThan(30)
+  const before = await api.ast(ALICE, ws.workspace_id, 'guide')
+
+  // to the source and back with a word changed elsewhere: the picture, its size and its id are the same
+  await page.keyboard.press('Control+/')
+  const source = page.getByTestId('aiws-md-source')
+  await expect(source).toBeFocused()
+  expect(await source.inputValue()).toContain('station')
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type('，完')
+  await page.keyboard.press('Control+/')
+  await expect.poll(() => inBackend(api, ws.workspace_id)).toEqual(['甲', '[图]', '乙', '第二段，完'])
+  const after = await api.ast(ALICE, ws.workspace_id, 'guide')
+  expect(after.content.slice(0, 3)).toEqual(before.content.slice(0, 3))
+})
+
+test('RP11 pasted into another workspace, words and pictures arrive without a reference that leads nowhere', async ({ api, user }) => {
+  const from = await guide(api, 'rp11a')
+  const uploaded = await api.uploadAsset(ALICE, from.workspace_id, Buffer.from(PNG, 'base64'))
+  const made = await api.commit(ALICE, from, [
+    { op: 'entity.create', entity_id: 'station', type_id: 'buckyos.asset-ref', parent_id: 'free-content', order_key: 'z', payload: { object_id: uploaded.object_id, file_name: 'station.png' } },
+    { op: 'richtext.insert_blocks', entity_id: 'guide', position: { after: 'g-1' }, blocks: [{ type: 'image', attrs: { block_id: 'pic', ref: { entity_id: 'station' }, caption: '东口' } }] },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  const to = await guide(api, 'rp11b', [p('g-1', '另一篇')])
+  const page = await user(ALICE, from.workspace_id, openCanvas)
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await write(page)
+  await page.keyboard.press('Control+a')
+  await page.keyboard.press('Control+c')
+  const other = await page.context().newPage()
+  await openCanvas(other, ALICE, to.workspace_id)
+  await write(other)
+  await caretAt(other, 'g-1', 3)
+  await other.keyboard.press('Enter')
+  await other.keyboard.press('Control+v')
+  await expect.poll(async () => (await inBackend(api, to.workspace_id)).join('|')).toContain('第二段')
+  const doc = await api.ast(ALICE, to.workspace_id, 'guide')
+  expect(lines(doc).join('|')).toMatch(/^另一篇\|甲乙\|(\[图\]|东口)\|第二段/)
+  const known = new Set((await assets(api, to.workspace_id)).map((asset) => asset.entity_id))
+  for (const picture of pictures(doc)) expect(known).toContain(picture.attrs.ref.entity_id)
+  await expectAllCommitted(other)
+})
+
+test('RP12 a file of the Zone pasted into the text comes in as its picture; a file that is no picture is named', async ({ api, user }) => {
+  const ws = await guide(api, 'rp12')
+  const page = await user(ALICE, ws.workspace_id, openCanvas)
+  await write(page)
+  await caretAt(page, 'g-1', 1)
+  const zone = (path: string, name: string, mime: string) => ({ 'application/vnd.buckyos.content-refs+json': JSON.stringify({ v: 1, items: [{ origin: 'zone', kind: 'file', source: { kind: 'cyfs-path', path }, hints: { name, mime } }] }), 'text/plain': name })
+  await paste(page, { data: zone('cyfs:///home/Pictures/sketches/design-sketch.png', 'design-sketch.png', 'image/png') })
+  await expect.poll(() => inBackend(api, ws.workspace_id), { timeout: 20_000 }).toEqual(['甲', '[图]', '乙', '第二段'])
+  expect(((await assets(api, ws.workspace_id))[0] as Json).name).toContain('design-sketch')
+  await expectAllCommitted(page)
+})
+
+test('RP13 the notes of a to-do take pictures too: beside its table, seen again in the data page; nothing that belongs to a canvas is offered there', async ({ api, user }) => {
+  const ws = await api.freeCanvas(ALICE, `rp13 ${Date.now()}`)
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'tasks', type_id: 'buckyos.table-source', schema_id: 'buckyos.todo@1', parent_id: 'free-content', order_key: 'a', name: 'Tasks', payload: { title_field_id: 'title', fields: [
+      { field_id: 'title', name: 'Title', type: 'text' }, { field_id: 'status', name: 'Status', type: 'select', options: [{ option_id: 'todo', label: 'To do' }, { option_id: 'done', label: 'Done' }] },
+      { field_id: 'order', name: 'Order', type: 'text', nullable: true }, { field_id: 'due', name: 'Due', type: 'date', nullable: true }, { field_id: 'done_at', name: 'Completed', type: 'datetime', nullable: true }, { field_id: 'ext', name: 'Extension', type: 'json', nullable: true }] } },
+    { op: 'entity.create', entity_id: 'tl', type_id: 'buckyos.container', parent_id: 'free', order_key: 'b', placement: { x: 40, y: 40, w: 460, h: 480 }, payload: { kind: 'todo', layout: { mode: 'data' }, title: 'Week', bindings: { items: { entity_id: 'tasks' } } } },
+    { op: 'table.insert_records', source_id: 'tasks', records: [{ record_id: 'a', values: { title: '订票', status: 'todo', order: 'b' } }] },
+    { op: 'entity.create', entity_id: 'notes-a', type_id: 'buckyos.richtext', parent_id: 'tasks', order_key: 'n', payload: { content: { type: 'doc', content: [p('t-1', '出发前买好')] } } },
+    { op: 'table.set_body', source_id: 'tasks', record_id: 'a', body_ref: { entity_id: 'notes-a' }, expect: { rev: 1 } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  const page = await user(ALICE, ws.workspace_id, openCanvas)
+  const details = async () => {
+    const head = (await page.getByTestId('aiws-todo-head-tl').boundingBox())!
+    await page.mouse.click(head.x + 200, head.y + 12)
+    await expect(page.getByTestId('aiws-data-body-tl')).toHaveAttribute('data-active', 'true')
+    await page.locator('[data-proj="tl~title~a"]').click({ button: 'right' })
+    await page.getByTestId('aiws-ctl-menu-detail').click()
+  }
+  await details()
+  await expect(editor(page, 'notes-a')).toHaveAttribute('contenteditable', 'true')
+  await block(page, 't-1', 'notes-a').click()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('/')
+  const menu = page.getByTestId('aiws-slash-menu')
+  await expect(menu.getByTestId('aiws-slash-picture')).toBeVisible()
+  await expect(menu.locator('[data-testid^="aiws-slash-block-"]')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Backspace')
+  await paste(page, { files: ['ticket.png'] })
+  await expect.poll(() => inBackend(api, ws.workspace_id, 'notes-a')).toEqual(['出发前买好', '[图]', ''])
+  const asset = (await assets(api, ws.workspace_id))[0]
+  expect(asset.parent_id).toBe('free-content')
+  await expectAllCommitted(page)
+  await page.keyboard.press('Escape')
+  await page.reload()
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await details()
+  await expect(editor(page, 'notes-a').getByTestId(`aiws-picture-${asset.entity_id}`)).toHaveAttribute('data-state', 'ready')
+})
+
+test.describe('on a phone', () => {
+  test('RP14 a picture from the phone’s own files goes to the caret by touch; a tap selects it, its tools are in the bar over the keyboard', async ({ api, browser }) => {
+    const ws = await guide(api, 'rp14')
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- the browser comes from the project, the rest is the phone
+    const { defaultBrowserType, ...pixel } = devices['Pixel 7']
+    const context = await browser.newContext(pixel)
+    const page = await context.newPage()
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(String(error)))
+    await openWorkspacePage(page, ALICE, ws.workspace_id)
+    await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
+    await page.getByTestId('aiws-canvas-block-card').tap()
+    await page.getByTestId('aiws-ctxwin').getByTestId('aiws-ctxwin-expand').tap()
+    await block(page, 'g-1').tap()
+    const bar = page.getByTestId('aiws-format-bar')
+    await expect(bar).toBeVisible()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('ArrowRight')
+    await bar.getByTestId('aiws-near-picture').tap()
+    await chooseFromDevice(page, () => page.getByTestId('aiws-picture-file').tap(), { name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') })
+    await expect.poll(() => inBackend(api, ws.workspace_id), { timeout: 20_000 }).toEqual(['甲', '[图]', '乙', '第二段'])
+    const frame = editor(page).locator('.aiws-picture-frame')
+    await expect(frame).toHaveAttribute('data-state', 'ready')
+    await frame.tap()
+    await expect(bar.getByTestId('aiws-near-picture-words')).toBeVisible()
+    const [tools, status] = await Promise.all([bar.boundingBox(), page.getByTestId('aiws-status-row').boundingBox()])
+    expect(tools!.y + tools!.height).toBeLessThanOrEqual(status!.y + 1)
+    await expectAllCommitted(page)
+    expect(errors).toEqual([])
+    await context.close()
+  })
 })

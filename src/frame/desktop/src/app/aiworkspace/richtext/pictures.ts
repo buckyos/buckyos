@@ -119,7 +119,7 @@ function anchorAt(doc: PMNode, loro: LoroDoc, pos: number): Anchor {
   return { text: null, before: blockId($pos.nodeAfter), after: blockId($pos.nodeBefore), pos }
 }
 
-function findAnchor(doc: PMNode, loro: LoroDoc, anchor: Anchor): number {
+function findAnchor(doc: PMNode, loro: LoroDoc, anchor: Anchor, otherwise?: number): number {
   const text = anchor.text ? findPoint(doc, loro, anchor.text, 'previous') : null
   if (text !== null) return text
   const gaps = new Map<string, number>()
@@ -129,6 +129,7 @@ function findAnchor(doc: PMNode, loro: LoroDoc, anchor: Anchor): number {
   })
   const gap = gaps.get('before') ?? gaps.get('after')
   if (gap !== undefined) return gap
+  if (otherwise !== undefined) return otherwise
   const $pos = doc.resolve(Math.min(anchor.pos, doc.content.size))
   return $pos.depth === 0 ? $pos.pos : $pos.after(1)
 }
@@ -402,6 +403,15 @@ export class PictureUploads {
     return new Map([...this.entries].flatMap(([id, { anchor }]) => (anchor ? [[id, findAnchor(doc, working, anchor)] as const] : [])))
   }
 
+  /** The document is about to change, not by `view`: the placeholders keep their places by the characters around them. */
+  capture(view: EditorView) { if (this.entries.size > 0) this.keepAnchors([...this.entries.keys()], view) }
+
+  /** Where they stand in `doc`, the changed document; `mapped`: as far as the steps of the change tell. */
+  followed(doc: PMNode, mapped: ReadonlyMap<string, number>): Map<string, number> {
+    const { working } = this.host
+    return new Map([...mapped].map(([id, pos]) => { const anchor = this.entries.get(id)?.anchor; return [id, anchor ? findAnchor(doc, working, anchor, pos) : pos] }))
+  }
+
   private keepAnchors(ids: readonly string[] = [...this.entries.keys()], from?: EditorView) {
     const view = from ?? [...this.editors].find((editor) => !editor.isDestroyed)
     if (!view) return
@@ -496,6 +506,7 @@ export function picturesPlugin(uploads: PictureUploads, holder: (id: string) => 
             // deleted with the text around it; when somebody else deletes that, the picture is still to come
             return next.deletedAcross && !isSynced(tr) ? [] : [[id, next.pos] as const]
           }))
+          if (isSynced(tr)) at = uploads.followed(tr.doc, at)
         }
         const drop = set && 'drop' in set ? set.drop ?? null : tr.docChanged ? null : value.drop
         return at === value.at && drop === value.drop ? value : { at, drop }

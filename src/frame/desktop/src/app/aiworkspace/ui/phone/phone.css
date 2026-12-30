@@ -79,7 +79,7 @@
 .aiws-phone-expand-body .aiws-dir-topbar { display: none; }
 .aiws-phone-expand-text { overflow: auto; padding: 12px 16px 24px; box-sizing: border-box; }
 .aiws-phone-expand-none { padding: 24px 16px; }
-.aiws-phone-expand > .aiws-context-zone { bottom: calc(56px + var(--aiws-inset-bottom)); }
+.aiws-workspace[data-phone='true'] .aiws-phone-expand > .aiws-context-zone { bottom: calc(56px + var(--aiws-inset-bottom)); }
 
 /* ---- the writing bar on a phone (§6.3): wider than the screen, it scrolls; "done" stays in reach at its end */
 .aiws-workspace[data-phone='true'] .aiws-ink-bar > button[data-testid='aiws-ink-done'] {

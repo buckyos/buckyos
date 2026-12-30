@@ -92,15 +92,15 @@ function useBeside(ref: RefObject<HTMLDivElement | null>, anchor: AnchorRect, si
 }
 
 /** Outside presses and Esc close it (the press that opened it is over before these listen). */
-function useDismiss(ref: RefObject<HTMLDivElement | null>, onClose: () => void, overlays?: WorkspaceOverlays, suspended = false) {
+function useDismiss(ref: RefObject<HTMLDivElement | null>, onClose: () => void, overlays: WorkspaceOverlays, suspended = false) {
   // armed once per panel, Esc before the first paint: re-arming on every new `onClose` or a late arming loses an Esc
   const close = useRef(onClose)
   useLayoutEffect(() => { close.current = onClose })
   const ownsEvent = useWorkspaceEvent()
   useLayoutEffect(() => {
     if (suspended) return
-    const onDown = (event: PointerEvent) => { if (!overlays?.count && ownsEvent(event) && !ref.current?.contains(event.target as Node)) close.current() }
-    const onKey = (event: KeyboardEvent) => { if (!overlays?.count && ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); close.current() } }
+    const onDown = (event: PointerEvent) => { if (!overlays.count && ownsEvent(event) && !ref.current?.contains(event.target as Node)) close.current() }
+    const onKey = (event: KeyboardEvent) => { if (!overlays.count && ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); close.current() } }
     window.addEventListener('keydown', onKey, true)
     // the press that opened it is over before this listens
     const timer = window.setTimeout(() => window.addEventListener('pointerdown', onDown, true), 0)
@@ -178,7 +178,7 @@ function FloatingPanel({ anchor, onClose, disclosure, label, children, width = 3
     }
   }, [withDisclosure])
   const [overlays] = useState(() => new WorkspaceOverlays())
-  useDismiss(ref, () => dismiss(onClose, disclosure), disclosure ? overlays : undefined, disclosure?.suspended)
+  useDismiss(ref, () => dismiss(onClose, disclosure), overlays, disclosure?.suspended)
   // placed before the first paint (a layout effect) and never hidden, so what it opens with can take the focus (autoFocus)
   return createPortal(
     <div ref={ref} className="aiws-panel aiws-ctl-panel" data-expanded={disclosure?.expanded} data-suspended={disclosure?.suspended || undefined} role="dialog" aria-label={label} data-testid={testId}
@@ -188,7 +188,7 @@ function FloatingPanel({ anchor, onClose, disclosure, label, children, width = 3
         <b>{label}</b>
         <button type="button" className="aiws-tool aiws-tool-small" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-ctl-panel-close" onClick={onClose}><X size={16} aria-hidden="true" /></button>
       </div>}
-      <div className="aiws-ctl-panel-body">{disclosure ? <OverlayContext.Provider value={overlays}>{children}</OverlayContext.Provider> : children}</div>
+      <div className="aiws-ctl-panel-body"><OverlayContext.Provider value={overlays}>{children}</OverlayContext.Provider></div>
     </div>,
     useWorkspaceRoot(),
   )
@@ -207,7 +207,7 @@ function SheetPanel({ onClose, disclosure, label, children, testId }: ControlPan
   return (
     <Sheet label={label} testId={testId} className={'aiws-sheet-panel aiws-ctl-sheet' + (disclosure ? ' has-disclosure' + (disclosure.expanded ? ' is-expanded' : '') + (disclosure.suspended ? ' is-suspended' : '') : '')} onClose={() => dismiss(onClose, disclosure)}
       title={disclosure ? <>{disclosure.aboveSheet}<Disclosure disclosure={disclosure} onClose={onClose} phone /></> : (close) => <div className="aiws-sheet-head"><b>{label}</b><span className="aiws-grow" /><button type="button" className="aiws-tool" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-sheet-close" onClick={close}><X size={20} /></button></div>}>
-      <div className="aiws-sheet-body" onKeyDown={(event) => event.stopPropagation()}>{disclosure ? <OverlayContext.Provider value={overlays}>{children}</OverlayContext.Provider> : children}</div>
+      <div className="aiws-sheet-body" onKeyDown={(event) => event.stopPropagation()}><OverlayContext.Provider value={overlays}>{children}</OverlayContext.Provider></div>
     </Sheet>
   )
 }

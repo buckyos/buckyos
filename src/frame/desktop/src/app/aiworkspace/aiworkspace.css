@@ -1199,7 +1199,7 @@
 .aiws-bubble { padding: 2px; white-space: nowrap; }
 .aiws-bubble .aiws-inline-tools { flex-wrap: nowrap; padding: 0; margin: 0; border: none; }
 .aiws-bubble .aiws-near-btn { min-width: 28px; height: 28px; }
-.aiws-link-float { left: 0; top: 100%; margin-top: 4px; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.aiws-link-float { max-width: calc(100% - 8px); max-height: 60%; overflow: auto; box-sizing: border-box; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
 .aiws-link-web { display: flex; flex-direction: column; gap: 6px; width: 260px; }
 .aiws-link-web-actions { display: flex; gap: 4px; }
 /* the selection while a tool has the focus: the browser paints none then */
