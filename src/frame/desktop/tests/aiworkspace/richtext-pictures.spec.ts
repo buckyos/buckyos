@@ -572,6 +572,126 @@ test.describe('on a phone', () => {
   })
 })
 
+/** The browser's selection inside one block, as text offsets. */
+const selection = (page: Page, id: string) => block(page, id).evaluate((el) => {
+  const at = window.getSelection()
+  if (!at?.anchorNode || !at.focusNode || !el.contains(at.anchorNode) || !el.contains(at.focusNode)) return null
+  const offset = (node: Node, where: number) => { const range = document.createRange(); range.setStart(el, 0); range.setEnd(node, where); return range.toString().length }
+  return [offset(at.anchorNode, at.anchorOffset), offset(at.focusNode, at.focusOffset)]
+})
+
+test('RP17 one sitting: a line made a heading, a picture pasted, written on, commented, the source, the picture moved and put back, opened again', async ({ api, user }) => {
+  const ws = await guide(api, 'rp17', [p('g-1', '京都第一天'), p('g-2', '清水寺早上人少'), p('g-3', '下午去岚山')])
+  const page = await user(ALICE, ws.workspace_id, openCanvas)
+  await write(page, 'g-1')
+  await caretAt(page, 'g-1', 0)
+  await page.keyboard.press('Shift+End')
+  expect(await selection(page, 'g-1')).toEqual([0, 5])
+  await page.getByTestId('aiws-near-block-type').click()
+  await page.getByTestId('aiws-near-block-type-h2').click()
+  await expect.poll(async () => (await editorDoc(page)).content[0].type).toBe('heading')
+  await expect.poll(() => selection(page, 'g-1')).toEqual([0, 5])
+  await expect(editor(page)).toBeFocused()
+
+  await caretAt(page, 'g-2', 7)
+  await paste(page, { files: ['temple.png'] })
+  await page.keyboard.type('，出口右转')
+  await expect.poll(() => inBackend(api, ws.workspace_id)).toEqual(['京都第一天', '清水寺早上人少', '[图]', '，出口右转', '下午去岚山'])
+  const made = await api.ast(ALICE, ws.workspace_id, 'guide')
+  const [first] = pictures(made)
+  const [asset] = await assets(api, ws.workspace_id)
+  expect(first.attrs.ref.entity_id).toBe(asset.entity_id)
+
+  await caretAt(page, 'g-2', 0)
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowRight')
+  expect(await selection(page, 'g-2')).toEqual([0, 3])
+  await page.getByTestId('aiws-near-annotate-text').click()
+  await page.getByLabel('评论内容').fill('几点开门')
+  await page.getByTestId('aiws-annotation-save').click()
+  await expect(block(page, 'g-2').locator('.aiws-anno-range')).toHaveText('清水寺')
+  await expect.poll(async () => ((await api.outline(ALICE, ws.workspace_id)) as Json[]).filter((entity) => entity.type_id === 'buckyos.annotation' && entity.target_id === 'guide').length).toBe(1)
+
+  await write(page, 'g-3')
+  await caretAt(page, 'g-3', 5)
+  await page.keyboard.press('Control+/')
+  const source = page.getByTestId('aiws-md-source')
+  await expect(source).toBeFocused()
+  expect(await source.inputValue()).toContain('## 京都第一天')
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type('，坐小火车')
+  await page.keyboard.press('Control+/')
+  await expect(editor(page)).toBeFocused()
+  await expect.poll(() => inBackend(api, ws.workspace_id)).toEqual(['京都第一天', '清水寺早上人少', '[图]', '，出口右转', '下午去岚山，坐小火车'])
+  expect((await api.ast(ALICE, ws.workspace_id, 'guide')).content.slice(0, 4)).toEqual(made.content.slice(0, 4))
+
+  await editor(page).locator('figure.aiws-picture').click()
+  await page.keyboard.press('Alt+ArrowDown')
+  await expect.poll(() => inBackend(api, ws.workspace_id)).toEqual(['京都第一天', '清水寺早上人少', '，出口右转', '[图]', '下午去岚山，坐小火车'])
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(() => inBackend(api, ws.workspace_id)).toEqual(['京都第一天', '清水寺早上人少', '[图]', '，出口右转', '下午去岚山，坐小火车'])
+  expect(pictures(await api.ast(ALICE, ws.workspace_id, 'guide'))).toEqual([first])
+  await expectAllCommitted(page)
+
+  const [left, kept] = [await editorDoc(page), await api.ast(ALICE, ws.workspace_id, 'guide')]
+  expect(lines(left)).toEqual(lines(kept))
+  await page.close()
+  const again = await user(ALICE, ws.workspace_id, openCanvas)
+  await write(again, 'g-2')
+  await expect.poll(() => inEditor(again)).toEqual(lines(kept))
+  await expect(editor(again).locator('.aiws-picture img')).toBeVisible()
+  await expect(block(again, 'g-2').locator('.aiws-anno-range')).toHaveText('清水寺')
+  await expect(again.getByTestId('aiws-save-summary')).toHaveAttribute('data-unsaved', '0')
+  expect(await api.ast(ALICE, ws.workspace_id, 'guide')).toEqual(kept)
+  expect(await assets(api, ws.workspace_id)).toHaveLength(1)
+})
+
+test('RP18 four kinds of access: a reader sees the pictures, a commenter also comments, an editor also writes, who may add files also brings pictures in', async ({ api, user }) => {
+  const ws = await guide(api, 'rp18')
+  const uploaded = await api.uploadAsset(ALICE, ws.workspace_id, Buffer.from(PNG, 'base64'))
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'station', type_id: 'buckyos.asset-ref', parent_id: 'free-content', order_key: 'z', payload: { object_id: uploaded.object_id, file_name: 'station.png', media_type: 'image/png', size: uploaded.size } },
+    { op: 'richtext.insert_blocks', entity_id: 'guide', position: { after: 'g-1' }, blocks: [{ type: 'image', attrs: { block_id: 'pic', ref: { entity_id: 'station' }, caption: '东口' } }] },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  const kinds: [string[], { comments: boolean; writes: boolean; files: boolean }][] = [
+    [['read'], { comments: false, writes: false, files: false }],
+    [['read', 'comment'], { comments: true, writes: false, files: false }],
+    [['read', 'comment', 'update'], { comments: true, writes: true, files: false }],
+    [['read', 'comment', 'update', 'append', 'structure'], { comments: true, writes: true, files: true }],
+  ]
+  const card = (page: Page) => page.getByTestId('aiws-canvas-block-card')
+  for (const [allow, can] of kinds) {
+    await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', allow }] })
+    const was = await inBackend(api, ws.workspace_id)
+    const page = await user(BOB, ws.workspace_id, openCanvas)
+    await expect(card(page).locator('.aiws-picture img'), allow.join()).toBeVisible()
+    await expect(card(page).locator('figcaption').first()).toHaveText('东口')
+    await card(page).locator('[data-block-id="g-2"]').dblclick()
+    if (!can.writes) {
+      await page.keyboard.type('写不进去')
+      await expect(page.locator('.ProseMirror[contenteditable="true"]')).toHaveCount(0)
+      const answer = await api.commit(BOB, ws, [{ op: 'richtext.insert_blocks', entity_id: 'guide', position: { after: 'g-2' }, blocks: [p('no', '硬写')] }])
+      expect(answer.status).not.toBe('accepted')
+    } else {
+      await expect(editor(page)).toBeFocused()
+      await caretAt(page, 'g-2', 3)
+      await page.keyboard.type(can.files ? '丁' : '丙')
+      await expectAllCommitted(page)
+      await paste(page, { files: ['bob.png'] })
+      if (can.files) await expect.poll(async () => (await assets(api, ws.workspace_id)).length).toBe(2)
+      else await expect(page.getByText('不能往它所在的文件夹里添加文件').first()).toBeVisible()
+      await expect(waiting(page)).toHaveCount(0)
+      await expectAllCommitted(page)
+    }
+    const commented = await api.commit(BOB, ws, [{ op: 'entity.create', entity_id: `said-${allow.length}`, type_id: 'buckyos.annotation', parent_id: 'free-content', order_key: `s${allow.length}`, payload: { kind: 'note', body: '看过了', target: { entity_id: 'guide' } } }])
+    expect(commented.status === 'accepted', `${allow.join()} ${JSON.stringify(commented)}`).toBe(can.comments)
+    if (!can.writes) expect(await inBackend(api, ws.workspace_id)).toEqual(was)
+    await page.close()
+  }
+  const doc = await api.ast(ALICE, ws.workspace_id, 'guide')
+  expect(lines(doc)).toEqual(['甲乙', '[图]', '第二段丁', '[图]', '丙'])
+})
+
 test('RP15 printed: a picture stays on one page with its caption, one taller than a page is drawn smaller; nothing is cut or printed twice', async ({ page, api }, testInfo) => {
   const ws = await api.freeCanvas(ALICE, `rp15 ${Date.now()}`)
   const wide = await api.uploadAsset(ALICE, ws.workspace_id, png(400, 200))
