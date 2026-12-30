@@ -1480,9 +1480,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         await Promise.all(now.missing.map((data) => readDatum(store, data.id)))
         return represent(known).data
       }
-      const written = now.missing.length && canDefer
-        ? copyDeferredWithCommand(['text/plain', 'text/html', TRANSFER_HANDLE_FORMAT, ...(kind === 'copy' && onlyFiles(store, ids) ? [CONTENT_REFS_FORMAT] : [])], complete().then((data) => { immediate = data; return data }))
-        : event ? null : copyWithCommand(immediate)
+      const defer = () => copyDeferredWithCommand(['text/plain', 'text/html', TRANSFER_HANDLE_FORMAT, ...(kind === 'copy' && onlyFiles(store, ids) ? [CONTENT_REFS_FORMAT] : [])], complete().then((data) => { immediate = data; return data }))
+      // the browser puts down what the event wrote once the event is over, and Firefox and Safari then refuse a write
+      // begun before that
+      const written = !now.missing.length || !canDefer ? (event ? null : copyWithCommand(immediate))
+        : event ? new Promise<Awaited<ReturnType<typeof defer>>>((resolve) => { setTimeout(() => resolve(defer())) }) : defer()
       const [copied, result] = await Promise.all([clip, written])
       if (!copied || (result && 'cancelled' in result && result.cancelled)) { desktopTransfers.withdraw(offer.offerId); return }
       if (result && !result.ok) throw new Error(t('aiworkspace.canvas.clipboard.writeRefused'))

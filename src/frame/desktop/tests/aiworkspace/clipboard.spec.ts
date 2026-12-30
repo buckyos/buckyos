@@ -159,6 +159,10 @@ test('CB-05 a resource Block copied also offers its file: its name as text, an o
   ]) as { status: string }
   expect(made.status, JSON.stringify(made)).toBe('accepted')
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.addInitScript(() => {
+    const write = navigator.clipboard.write.bind(navigator.clipboard)
+    navigator.clipboard.write = (items) => { (window as { __writtenIn?: string }).__writtenIn = window.event?.type ?? 'nothing'; return write(items) }
+  })
   await openCanvas(page, ALICE, ws.workspace_id)
   await page.evaluate(() => navigator.clipboard.writeText('OLD'))
   // copied right after it is selected: what is not read yet is written when it arrived
@@ -166,6 +170,8 @@ test('CB-05 a resource Block copied also offers its file: its name as text, an o
   await page.keyboard.press('Control+c')
   await expect(page.getByTestId('aiws-notice').filter({ hasText: '已复制 1 个对象' })).toBeVisible()
   await expect.poll(() => systemText(page)).toBe('notes.txt')
+  // begun once the copy event is over: Firefox and Safari refuse a write that the event's own overtakes
+  expect(await page.evaluate(() => (window as { __writtenIn?: string }).__writtenIn)).toBe('nothing')
   const html = await systemHtml(page)
   expect(html).toContain(`href="obj://${note.object_id}"`)
   expect(html).toContain('data-buckyos-transfer')
