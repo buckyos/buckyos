@@ -1,9 +1,10 @@
 /* The rich text AST the docx importer writes (Office 导入 TODO §3, O0): `buckyos.richtext.basic.v1`
  * (`../schemas/richtext.basic.v1.json`, checked by the core in `core/src/richtext.rs`). Headings go to level 3;
  * table cells hold inline content only; a list item starts with exactly one paragraph; `object_embed` may only point
- * at a Block (a Cell), so pictures are not embedded (§12). `validateDoc` mirrors the core's checks that an importer
- * can get wrong — the node set, content rules, block ids, nesting depth, the block and text limits — so Deno tests
- * and the Agent host catch them without the WASM core; the Desktop validates again through WASM before committing. */
+ * at a Block (a Cell), an `image` at a picture of the workspace, both stand in the document itself. `validateDoc`
+ * mirrors the core's checks that an importer can get wrong — the node set, content rules, block ids, nesting depth, the
+ * block and text limits — so Deno tests and the Agent host catch them without the WASM core; the Desktop validates again
+ * through WASM before committing. */
 
 export type Mark = { type: 'strong' | 'em' | 'strike' | 'code' } | { type: 'link'; attrs: { href: string } }
 export interface AstNode {
@@ -18,8 +19,8 @@ export interface AstNode {
 export const LIMITS = { max_blocks: 5000, max_text_utf16: 500000, max_depth: 8 } as const
 export const MAX_HEADING = 3
 
-const BLOCK_ID = new Set(['paragraph', 'heading', 'bullet_list', 'ordered_list', 'list_item', 'blockquote', 'code_block', 'horizontal_rule', 'table', 'object_embed'])
-const BLOCK_GROUP = new Set(['paragraph', 'heading', 'bullet_list', 'ordered_list', 'blockquote', 'code_block', 'horizontal_rule', 'table', 'object_embed'])
+const BLOCK_ID = new Set(['paragraph', 'heading', 'bullet_list', 'ordered_list', 'list_item', 'blockquote', 'code_block', 'horizontal_rule', 'table', 'object_embed', 'image'])
+const BLOCK_GROUP = new Set(['paragraph', 'heading', 'bullet_list', 'ordered_list', 'blockquote', 'code_block', 'horizontal_rule', 'table', 'object_embed', 'image'])
 const INLINE = new Set(['text', 'hard_break', 'object_link'])
 const HREF = /^(https?:|mailto:|#)/
 
@@ -47,10 +48,14 @@ export function inlineText(nodes: AstNode[]): string {
   return nodes.map((n) => (n.type === 'text' ? n.text ?? '' : n.type === 'hard_break' ? '\n' : '')).join('')
 }
 
+/** What a node says itself: a text node its text, a picture its caption and its words for who cannot see it. */
+const ownWords = (node: AstNode): number => (node.type === 'text' ? (node.text ?? '').length
+  : node.type === 'image' ? ['alt', 'caption'].reduce((sum, key) => sum + String(node.attrs?.[key] ?? '').length, 0) : 0)
+
 /** Number of nodes carrying a block id, and UTF-16 length of the text. */
 export function measure(node: AstNode): { blocks: number; text: number } {
   let blocks = BLOCK_ID.has(node.type) ? 1 : 0
-  let length = node.type === 'text' ? (node.text ?? '').length : 0
+  let length = ownWords(node)
   for (const c of node.content ?? []) { const m = measure(c); blocks += m.blocks; length += m.text }
   return { blocks, text: length }
 }
@@ -94,9 +99,14 @@ export function validateDoc(doc: AstNode): string[] {
       else ids.add(id)
       blocks += 1
     }
+    length += ownWords(node)
+    if (node.type === 'image') {
+      const { ref, width } = node.attrs ?? {}
+      if (typeof ref !== 'object' || !ref.entity_id) problems.push(`${path}: picture without a reference`)
+      if (width !== undefined && !(typeof width === 'number' && width >= 5 && width <= 100)) problems.push(`${path}: picture width`)
+    }
     if (node.type === 'text') {
       if (typeof node.text !== 'string' || node.text === '') problems.push(`${path}: empty text`)
-      length += (node.text ?? '').length
       const names = new Set<string>()
       for (const m of node.marks ?? []) {
         if (names.has(m.type)) problems.push(`${path}: duplicate mark ${m.type}`)

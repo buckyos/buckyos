@@ -1,9 +1,11 @@
 /* Pictures between the paragraphs of a rich text (notepads/aiws-document-block-todo.md §6): every way in leads to the
  * same placeholder → upload → picture, typing goes on meanwhile, the asset and the reference to it are one Commit. */
 
+import { deflateSync } from 'node:zlib'
 import { devices, type BrowserContext, type Page, type Route } from '@playwright/test'
 import type {} from '../../src/app/aiworkspace/api/testHooks'
 import { chooseFromDevice, expect, expectAllCommitted, openCanvas, openWorkspace, openWorkspacePage, test as base, type Api } from './fixtures'
+import { renderPackage } from './print-package'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -13,6 +15,27 @@ const BOB = 'tok-bob'
 type Json = any
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII='
+
+/** A PNG of that many pixels, one colour. */
+function png(width: number, height: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data])
+    let crc = 0xffffffff
+    for (const byte of body) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8)
+    const head = Buffer.alloc(4)
+    head.writeUInt32BE(data.length)
+    const tail = Buffer.alloc(4)
+    tail.writeUInt32BE((crc ^ 0xffffffff) >>> 0)
+    return Buffer.concat([head, body, tail])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr.set([8, 2], 8)
+  const rows = Buffer.concat(Array.from({ length: height }, () => Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 3, 0x5a)])))
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
+}
 
 const test = base.extend<{ user: (token: string, workspaceId: string, open?: typeof openWorkspace) => Promise<Page> }>({
   user: async ({ browser }, use) => {
@@ -547,4 +570,49 @@ test.describe('on a phone', () => {
     expect(errors).toEqual([])
     await context.close()
   })
+})
+
+test('RP15 printed: a picture stays on one page with its caption, one taller than a page is drawn smaller; nothing is cut or printed twice', async ({ page, api }, testInfo) => {
+  const ws = await api.freeCanvas(ALICE, `rp15 ${Date.now()}`)
+  const wide = await api.uploadAsset(ALICE, ws.workspace_id, png(400, 200))
+  const tall = await api.uploadAsset(ALICE, ws.workspace_id, png(200, 900))
+  const asset = (id: string, file: Json) => ({ op: 'entity.create', entity_id: id, type_id: 'buckyos.asset-ref', parent_id: 'page-content', order_key: id, payload: { object_id: file.object_id, file_name: `${id}.png`, media_type: 'image/png', size: file.size } })
+  const picture = (id: string, entity: string, caption: string) => ({ type: 'image', attrs: { block_id: id, ref: { entity_id: entity }, width: 100, caption } })
+  const long = '一段说明文字，写得长一些，好让它占满几行。'.repeat(6)
+  const content = [
+    ...Array.from({ length: 30 }, (_, i) => [p(`t-${i}`, `${i} ${long}`), ...(i % 3 === 2 ? [picture(`w-${i}`, 'wide', `第 ${i} 段下面的图注`)] : [])]).flat(),
+    picture('tall-1', 'tall', '很高的一张图'), p('end', '最后一段'),
+  ]
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'page-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'p', payload: { kind: 'folder', system: 'surface_content', surface_id: 'page', title: '攻略' } },
+    { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'p', payload: { kind: 'surface', layout: { mode: 'flow' }, title: '攻略', content_folder_id: 'page-content' } },
+    asset('wide', wide), asset('tall', tall),
+    { op: 'entity.create', entity_id: 'body', type_id: 'buckyos.richtext', parent_id: 'page-content', order_key: 'z', payload: { content: { type: 'doc', content } } },
+    { op: 'entity.create', entity_id: 'body-cell', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'a', payload: { view: { type: 'richtext' }, source_ref: { entity_id: 'body' } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await page.goto('about:blank')
+  const printed = await renderPackage(page, api, ws.workspace_id, 'page', testInfo)
+  // every part of the text on a page is the whole text behind a window: what a page shows is what lies inside its window
+  const shown = await printed.evaluate(() => [...document.querySelectorAll('.aiws-print-frag')].flatMap((frag, index) => {
+    const pane = frag.getBoundingClientRect()
+    return [...frag.querySelectorAll('.aiws-picture')].map((figure) => {
+      const box = figure.getBoundingClientRect()
+      const image = figure.querySelector('img')
+      const visible = Math.min(box.bottom, pane.bottom) - Math.max(box.top, pane.top)
+      return { id: figure.getAttribute('data-block-id'), index, whole: visible >= box.height - 1, some: visible > 1, caption: figure.querySelector('figcaption')?.textContent ?? '',
+        ratio: image ? image.getBoundingClientRect().width / image.getBoundingClientRect().height : 0, loaded: (image?.naturalWidth ?? 0) > 0,
+        width: box.width / frag.getBoundingClientRect().width }
+    })
+  }).filter((entry) => entry.some))
+  expect(new Set(shown.map((entry) => entry.index)).size).toBeGreaterThan(2)
+  expect(shown.map((entry) => entry.id)).toEqual([...Array.from({ length: 10 }, (_, i) => `w-${i * 3 + 2}`), 'tall-1'])
+  expect(shown.filter((entry) => !entry.whole)).toEqual([])
+  for (const entry of shown) {
+    expect(entry.loaded).toBe(true)
+    expect(entry.caption).not.toBe('')
+    expect(entry.ratio).toBeCloseTo(entry.id === 'tall-1' ? 200 / 900 : 2, 1)
+  }
+  expect(shown.at(-1)!.width).toBeLessThan(0.99)
+  await printed.close()
 })
