@@ -14,7 +14,7 @@ import { MAX_ROW_HEIGHT, MIN_ROW_HEIGHT, ROW_HEIGHT } from './appearance'
 import { fieldIcon } from './fieldIcons'
 import { GridFieldName } from './GridFieldName'
 import { trackGridDrag } from './gridDrag'
-import { MAX_WIDTH, MIN_WIDTH, WIDTHS, cellAnchor, writeCell, type Column } from './model'
+import { MAX_WIDTH, MIN_WIDTH, WIDTHS, cellAnchor, isCopyKey, writeCell, type Column } from './model'
 import { visibleDurations } from './footprints'
 import { TableCell } from './TableCell'
 import { anchorOf, ConfirmPop, TableMenu, type AnchorRect, type MenuItem } from './TablePop'
@@ -149,6 +149,8 @@ export interface TableGridProps {
   onSortColumn?: (fieldId: string, direction: 'asc' | 'desc') => void
   /** Copy as a table: the given records (all of the view when null) and the given fields (all shown when absent). */
   onCopy?: (recordIds: string[] | null, fieldIds?: string[]) => void
+  /** Copy one cell: its value alone, without the header. */
+  onCopyCell?: (recordId: string, fieldId: string) => void
   focusRequest?: { recordId: string; fieldId?: string; action: 'edit' | 'focus' | 'rename'; seq: number } | null
   /** The table's base date as this reader has it; null when it declares none (待办与日历 TODO R4). */
   base?: RelBase | null
@@ -510,11 +512,10 @@ export function TableGrid(props: TableGridProps) {
   }
   const onTrackKey = (event: ReactKeyboardEvent<HTMLElement>, axis: Axis) => {
     if (picked?.axis !== axis) return
-    if (axis === 'column' && props.onCopy && (event.ctrlKey || event.metaKey)
-      && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c') {
+    if (props.onCopy && isCopyKey(event)) {
       event.preventDefault()
       event.stopPropagation()
-      if (!event.repeat) props.onCopy(null, picked.ids)
+      if (!event.repeat) { if (axis === 'row') props.onCopy(picked.ids); else props.onCopy(null, picked.ids) }
       return
     }
     if (axis === 'row' && tree?.onIndent && event.altKey && event.shiftKey && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
@@ -527,6 +528,20 @@ export function TableGrid(props: TableGridProps) {
     event.preventDefault()
     event.stopPropagation()
     askDelete(axis, picked.ids, event.currentTarget)
+  }
+  /** The keys of the check boxes of picked rows: copy them, delete them. */
+  const onCheckKey = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (!selection?.size) return
+    if (props.onCopy && isCopyKey(event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) props.onCopy([...selection])
+      return
+    }
+    if (!isDeleteKey(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    askDelete('row', [...selection], event.currentTarget)
   }
   const trackMenu = (target: Track, name: string) => (
     <button type="button" className="aiws-track-menu" aria-label={t('aiworkspace.table.grid.actions', { name })} aria-haspopup="menu"
@@ -615,7 +630,7 @@ export function TableGrid(props: TableGridProps) {
     const commented = props.annotations.some((mark) => mark.payload.target?.entity_id === props.sourceId && mark.payload.target.selector?.kind === 'table_cell'
       && mark.payload.target.selector.record_id === recordId && mark.payload.target.selector.field_id === fieldId)
     return [
-      ...(props.onCopy ? [{ id: 'copy-cell', label: t('aiworkspace.table.grid.copyCell'), run: () => props.onCopy?.([recordId], [fieldId]) }] : []),
+      ...(props.onCopyCell ? [{ id: 'copy-cell', label: t('aiworkspace.table.grid.copyCell'), run: () => props.onCopyCell?.(recordId, fieldId) }] : []),
       ...(clearable ? [{ id: 'clear-cell', label: t('aiworkspace.table.grid.clearCell'), run: () => { void writeCell(store, pager, props.sourceId, field, recordId, emptyInput(field), row.revs[fieldId] ?? 0) } }] : []),
       ...(props.onAnnotate && !commented && !phone ? [{ id: 'comment-cell', label: t('aiworkspace.table.cell.comment'), run: () => props.onAnnotate?.(cellAnchor(props.sourceId, field, row)) }] : []),
       openRecordItem(recordId), ...props.rowActions?.(recordId) ?? [],
@@ -700,9 +715,7 @@ export function TableGrid(props: TableGridProps) {
             <div className="aiws-track-header" style={{ height: railHeight }}>
               {selection && <div className="aiws-track-corner" style={{ width: headWidth }}>
                 <input type="checkbox" className="aiws-row-check" aria-label={t('aiworkspace.table.selectAllLoaded')} data-testid={`aiws-row-check-all-${tableId}`}
-                  checked={allSelected} onChange={(e) => props.onToggleAll(e.target.checked)} onKeyDown={(e) => {
-                    if (isDeleteKey(e) && selection.size) { e.preventDefault(); e.stopPropagation(); askDelete('row', [...selection], e.currentTarget) }
-                  }} />
+                  checked={allSelected} onChange={(e) => props.onToggleAll(e.target.checked)} onKeyDown={onCheckKey} />
               </div>}
               {showColumnHandles && columns.map((column, i) => {
                 const id = column.field.field_id, name = column.field.name
@@ -754,7 +767,7 @@ export function TableGrid(props: TableGridProps) {
                   {selection && <div className="aiws-td aiws-td-rowhead" style={{ width: headWidth }}>
                     <label className="aiws-row-check-hit"><input type="checkbox" className="aiws-row-check"
                       aria-label={t('aiworkspace.table.selectRecord', { name: title })} data-testid={`aiws-row-check-${id}`} checked={checked} onChange={(e) => props.onToggle(id, e.target.checked)}
-                      onKeyDown={(e) => { if (isDeleteKey(e) && selection?.size) { e.preventDefault(); e.stopPropagation(); askDelete('row', [...selection], e.currentTarget) } }} /></label>
+                      onKeyDown={onCheckKey} /></label>
                   </div>}
                   {showHandles && <div className="aiws-row-tools" ref={focus ? trackControls : undefined} style={{ left: checkWidth }}>
                     {grip({ axis: 'row', id }, t('aiworkspace.table.selectRecord', { name: title }), active)}

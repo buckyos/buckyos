@@ -32,7 +32,7 @@ import type { ndn } from 'buckyos'
 import type { ZoneContent } from 'buckyos/content'
 import { useSelectContent } from '../../../sysdlg'
 import { filesFromLocalSelection } from '../../../sysdlg/select/pickFiles'
-import { readTransferEvent } from '../../../transfer'
+import { picturesTable, readTransferEvent } from '../../../transfer'
 import { agentAskQuestionText, buildAgentAskAnswer, getMessageSenderName, type MessageObject, type VoiceNote } from '../model/msgobj'
 import { formatVoiceDuration, voiceRecordingSupported } from '../media/voice'
 import { attachmentKindOf } from '../media/source'
@@ -103,6 +103,8 @@ export interface ConversationComposerHandle {
    * per item in order. Nothing is sent; an item already in the draft is skipped.
    */
   addZoneContent: (items: ZoneContent[]) => Promise<ZoneAttachResult[]>
+  /** Words that came with dropped files, put at the caret. */
+  insertText: (text: string) => void
   /** Files of this device handed over by the Shell. */
   addFiles: (files: File[]) => void
   focus: () => void
@@ -642,22 +644,27 @@ const ConversationComposerInner = forwardRef<
     setZonePending(0)
   }, [])
 
+  const insertText = (text: string) => { if (text) insertTextAtSelection(text, inputValue, setInputValue, inputRef.current) }
+
   useImperativeHandle(ref, () => ({
     addTransferData,
     addZoneContent,
+    insertText,
     addFiles,
     focus: () => inputRef.current?.focus(),
-  }), [addTransferData, addZoneContent, addFiles])
+  }))
 
   const handlePaste = async (
     event: React.ClipboardEvent<HTMLTextAreaElement>,
   ) => {
     const clipboardData = event.clipboardData
-    // Zone files copied in BuckyOS join the draft; their names (the same items' text) are not typed in. An address
-    // pasted as text (`cyfs://…`) stays text (§7).
-    const refs = allowFiles ? readTransferEvent(clipboardData).contentRefs() : undefined
+    // Zone files copied in BuckyOS join the draft; their names (the same items' text) are not typed in, the words
+    // copied with them are. An address pasted as text (`cyfs://…`) stays text (§7).
+    const reader = readTransferEvent(clipboardData)
+    const refs = allowFiles ? reader.contentRefs() : undefined
     if (refs) {
       event.preventDefault()
+      insertText(refs.text)
       void addZoneContent(refs.items)
       return
     }
@@ -665,8 +672,8 @@ const ConversationComposerInner = forwardRef<
       (item) => item.kind === 'file',
     )
 
-    // Without files the browser pastes the text as usual.
-    if (!hasFileItems || !allowFiles) {
+    // Without files (the picture a spreadsheet adds to its cells is none) the browser pastes the text as usual.
+    if (!hasFileItems || !allowFiles || picturesTable(reader)) {
       return
     }
 

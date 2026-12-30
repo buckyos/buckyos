@@ -276,3 +276,28 @@ test('Terminal drops unacknowledged input, releases a page lease and clears the 
   expect(request.postDataJSON().params.client_id).toBeTruthy()
   expect(state.calls).not.toContain('close')
 })
+
+test('CP-01 a copy the browser refuses is said in the terminal until something else is selected', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new DOMException('refused', 'NotAllowedError')) } })
+    document.execCommand = () => false
+  })
+  await desktop(page)
+  await openFromAllApps(page, 'terminal')
+  const win = page.getByTestId('window-terminal')
+  const row = win.locator('.xterm-rows > div').first()
+  await expect(row).toContainText('demo')
+  const box = (await row.boundingBox())!
+  const select = async (from: number, to: number) => {
+    await page.mouse.move(box.x + from, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + to, box.y + box.height / 2, { steps: 4 })
+    await page.mouse.up()
+  }
+  await select(2, 60)
+  await page.keyboard.press('Control+Shift+C')
+  const failed = win.getByRole('alert').filter({ hasText: 'Could not copy' })
+  await expect(failed).toBeVisible()
+  await select(10, 40)
+  await expect(failed).toHaveCount(0)
+})

@@ -4,6 +4,7 @@
  * `source.refresh@1`, one Commit of origin `source`; its content stays read-only here. */
 
 import { useCallback, useState } from 'react'
+import { copyText } from '../../../../components/delivery'
 import { randomId } from '../../api/ids'
 import { unwrap } from '../../api/client'
 import { describeError } from '../../api/session'
@@ -78,7 +79,10 @@ export function PublicationSection({ entity }: { entity: EntityEnvelope }) {
         <>
           <div className="aiws-inline-form">
             <code data-testid="aiws-publish-link">{link}</code>
-            <button type="button" onClick={() => { void navigator.clipboard?.writeText(link ?? '') }}>{t('aiworkspace.data.publish.copy')}</button>
+            <button type="button" data-testid="aiws-publish-copy" onClick={() => {
+              setMessage(null)
+              copyText(link ?? '').catch(() => setMessage(t('aiworkspace.canvas.clipboard.copyFailed', { reason: t('aiworkspace.canvas.clipboard.writeRefused') })))
+            }}>{t('aiworkspace.data.publish.copy')}</button>
             {canManage && <button type="button" data-testid="aiws-unpublish" disabled={busy} onClick={() => act(() => store.session.unpublish(entity.entity_id))}>{t('aiworkspace.data.publish.unpublish')}</button>}
           </div>
           <div className="aiws-muted">{t('aiworkspace.data.publish.since', { at: dateTime(mine.published_at), by: mine.published_by })}</div>

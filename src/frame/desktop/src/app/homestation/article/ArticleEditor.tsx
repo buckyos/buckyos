@@ -18,6 +18,7 @@ import { useI18n } from '../../../i18n/provider'
 import { codeFenceOnEnter, inputRulesPlugin, plainOnBackspace, undoInputRule } from '../../aiworkspace/richtext/inputRules'
 import { closeSlash, slashKey, slashPlugin, type SlashKey } from '../../aiworkspace/richtext/slash'
 import { attachmentKindOf } from '../api/fileKind'
+import { postableItems } from '../publish/transfer'
 import type { ObjId } from '../protocol/feed'
 import { useHomeStationStore } from '../store/context'
 import { MentionMenu } from '../ui/MentionTextarea'
@@ -32,6 +33,8 @@ export interface ArticleEditorApi {
   insertFiles: (files: File[]) => void
   /** Zone pictures with an object ID; returns how many items couldn't go in. */
   insertZone: (items: ZoneContent[]) => number
+  /** Words dropped with them. */
+  insertText: (text: string) => void
 }
 
 export interface ArticleEditorProps {
@@ -314,10 +317,11 @@ export function ArticleEditor({ apiRef, initial, images, onChange, onMention, on
         const reader = readTransferEvent(event.clipboardData)
         const refs = reader.contentRefs()
         if (refs) {
-          const skipped = insertZone(current, refs.items)
+          const skipped = insertZone(current, postableItems(refs.items))
           if (skipped.length) latest.current.onNotice(skipped.some(item => !item.objId)
             ? translate('homestation.compose.zoneNotYet', 'This Zone file can’t be attached directly yet.')
             : translate('homestation.compose.article.onlyPictures', 'Only pictures go into a long read. Attach other files to a short post.'))
+          if (refs.text) current.pasteText(refs.text)
           return true
         }
         if (reader.files.length && !reader.text && !reader.html) {
@@ -354,6 +358,7 @@ export function ArticleEditor({ apiRef, initial, images, onChange, onMention, on
     if (apiRef) apiRef.current = {
       insertFiles: files => void insertFilesRef.current(view, files, view.state.doc.content.size),
       insertZone: items => insertZone(view, items).length,
+      insertText: text => { view.pasteText(text) },
     }
     return () => {
       if (apiRef) apiRef.current = null

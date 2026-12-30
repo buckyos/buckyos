@@ -43,6 +43,16 @@ Deno.test('a newer copy replaces an unused cut; reads are lazy and cached', asyn
   assertEquals(desktopTransfers.get(copy.offerId), undefined, 'another user drops every record')
 })
 
+Deno.test('a drag leaves a pending cut alone, whether it is dropped or given up', () => {
+  desktopTransfers.clear()
+  const cut = offer('cut')
+  const drag = offer('drag')
+  assertEquals(desktopTransfers.cutOf('files', 'w1')?.offerId, cut.offerId, 'the cut stands while something is dragged')
+  desktopTransfers.withdraw(drag.offerId)
+  assertEquals(desktopTransfers.get(drag.offerId), undefined, 'the drag is over')
+  assertEquals(desktopTransfers.reserve(cut.offerId, ['0', '1'], 'op'), { ok: true }, 'the cut can still be pasted')
+})
+
 Deno.test('the handle travels in its own MIME type and inside the HTML', () => {
   const reps = withTransferHandle({ 'text/plain': 'a.pdf', 'text/html': '<meta charset="utf-8"><a>a.pdf</a>', [CONTENT_REFS_FORMAT]: '{}' }, 'AbCdEfGhIjKlMnOpQrStUv')
   assertEquals(JSON.parse(reps[TRANSFER_HANDLE_FORMAT]), { v: 1, offerId: 'AbCdEfGhIjKlMnOpQrStUv' }, 'MIME')

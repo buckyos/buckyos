@@ -2869,6 +2869,7 @@
   "filebrowser.status.selectedOf": "выбрано {{count}} из {{total}}",
   "filebrowser.toast.addedToCollection": "Добавлено {{count}} ссылки на {{title}}.",
   "filebrowser.toast.copyItems": "Копировано {{count}} элемента",
+  "filebrowser.toast.copyItemsNames": "Скопировано элементов: {{count}}. В другие приложения можно вставить только имена.",
   "filebrowser.toast.cut": "Вырезать {{count}} элемента",
   "filebrowser.toast.delete": "Удалено {{count}} элемента(ов) (модель)",
   "filebrowser.toast.download": "Скачивать {{count}} элемента (модель).",

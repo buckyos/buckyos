@@ -2869,6 +2869,7 @@
   "filebrowser.status.selectedOf": "تم تحديد {{count}} من أصل {{total}}",
   "filebrowser.toast.addedToCollection": "وأضاف {{count}} إشارة إلى {{title}}",
   "filebrowser.toast.copyItems": "تم نسخ {{count}} من العناصر",
+  "filebrowser.toast.copyItemsNames": "تم نسخ {{count}} من العناصر. يمكن للتطبيقات الأخرى لصق الأسماء فقط.",
   "filebrowser.toast.cut": "تم قص {{count}} من العناصر",
   "filebrowser.toast.delete": "محذوف {{count}} عنصر(s) (mock)",
   "filebrowser.toast.download": "تنزيل {{count}} منتج(منتجات) (mok)",

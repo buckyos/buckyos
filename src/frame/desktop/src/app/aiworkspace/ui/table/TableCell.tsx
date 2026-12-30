@@ -10,7 +10,7 @@ import { useAiwsText } from '../../useAiwsText'
 import { ConflictBox } from './ConflictBox'
 import { ValueEditor } from '../ValueEditor'
 import { UNSET, emptyInput, formatValue, type Input } from '../values'
-import { cellAnchor, cellEditId, shownValue, writeCell, writeOperation } from './model'
+import { cellAnchor, cellEditId, isCopyKey, shownValue, writeCell, writeOperation } from './model'
 import { FootprintMedia } from './FootprintMedia'
 import { localTime } from './footprints'
 import { footprintActionKey } from './appearance'
@@ -37,7 +37,7 @@ interface TableCellProps extends TableGridProps {
   onTreeKey?: (recordId: string, action: 'indent' | 'outdent') => void
 }
 
-export function TableCell({ footprint, duration, onOpen, showHandles, annotatedRecords, pager, sourceId, field, row, rowIndex, colIndex, onNavigate, onTab, onExit, activeColumn, resizeColumn, compact, activateCells, width, sticky, editable: canEdit, resultTable, annotation, onAnnotate, onActivateAnnotation, phone, phoneCell, onPhoneCell, onPhoneEdit, base, tree, onTreeKey }: TableCellProps) {
+export function TableCell({ footprint, duration, onOpen, onCopyCell, showHandles, annotatedRecords, pager, sourceId, field, row, rowIndex, colIndex, onNavigate, onTab, onExit, activeColumn, resizeColumn, compact, activateCells, width, sticky, editable: canEdit, resultTable, annotation, onAnnotate, onActivateAnnotation, phone, phoneCell, onPhoneCell, onPhoneEdit, base, tree, onTreeKey }: TableCellProps) {
   const { t } = useAiwsText()
   const store = useStore()
   const editId = cellEditId(sourceId, row.record_id, field.field_id)
@@ -99,6 +99,12 @@ export function TableCell({ footprint, duration, onOpen, showHandles, annotatedR
       return
     }
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onExit(); return }
+    // the focused cell's value; words the user selected are the browser's to copy
+    if (onCopyCell && isCopyKey(event) && document.getSelection()?.isCollapsed !== false) {
+      event.preventDefault(); event.stopPropagation()
+      if (!event.repeat) onCopyCell(row.record_id, field.field_id)
+      return
+    }
     if ((event.key === 'Backspace' || event.key === 'Delete') && editable && value !== undefined) {
       event.preventDefault()
       if (field.required && !field.nullable) store.notify('error', t('aiworkspace.data.record.required', { name: field.name }))

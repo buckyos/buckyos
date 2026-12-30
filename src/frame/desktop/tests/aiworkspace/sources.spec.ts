@@ -18,6 +18,13 @@ test('M4: publish a table, insert its link elsewhere, the copy follows and stays
   const link = (await page.getByTestId('aiws-publish-link').textContent()) ?? ''
   // the publication link is on the workspace's own origin (the backend knows its public base)
   expect(link).toContain(`aiws-${a.workspace_id.replace(/^ws_/, '')}.localhost`)
+  // CP-01 a link the browser does not let be copied is said beside it
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new DOMException('refused', 'NotAllowedError')) } })
+    document.execCommand = () => false
+  })
+  await page.getByTestId('aiws-publish-copy').click()
+  await expect(page.getByTestId('aiws-publication')).toContainText('复制失败')
   const published = await api.rpc(ALICE, 'ws.list_publications', { workspace_id: a.workspace_id })
   expect(published.publications[0].entity_id).toBe('sales')
   const sourceRows = (await api.table(ALICE, a.workspace_id, { source_id: 'sales', limit: 100 })).rows.length

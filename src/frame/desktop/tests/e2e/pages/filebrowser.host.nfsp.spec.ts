@@ -127,8 +127,13 @@ test.describe('Files on real nfs_server: My files and the computer', () => {
     await report.click({ button: 'right' })
     await expect(page.getByRole('menuitem', { name: 'Share…' })).toHaveCount(0)
     await page.getByRole('menuitem', { name: 'Copy', exact: true }).click()
+    // FB-01 what another App can do with it is said: a computer's file goes out as its name
+    await expect(win.getByText('Copied 1 item(s). Other apps can only paste their names.')).toBeVisible()
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('My Report.txt')
     await aside.getByRole('button', { name: 'My files', exact: true }).click()
     await win.getByRole('cell', { name: 'Documents', exact: true }).dblclick()
+    // a folder still loading takes no paste
+    await expect(win.getByRole('cell', { name: 'zone.txt', exact: true })).toBeVisible()
     await win.getByTestId('filebrowser').focus()
     await page.keyboard.press('Control+v')
     await expect(win.getByTestId('batch-results')).toContainText('1 succeeded', { timeout: 30000 })

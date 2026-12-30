@@ -2869,6 +2869,7 @@
   "filebrowser.status.selectedOf": "전체 {{total}}개 중 {{count}}개 선택됨",
   "filebrowser.toast.addedToCollection": "{{title}}에 {{count}}개 참조 추가됨",
   "filebrowser.toast.copyItems": "항목 {{count}}개를 복사했습니다",
+  "filebrowser.toast.copyItemsNames": "항목 {{count}}개를 복사했습니다. 다른 앱에는 이름만 붙여넣을 수 있습니다",
   "filebrowser.toast.cut": "항목 {{count}}개를 잘라냈습니다",
   "filebrowser.toast.delete": "{{count}} 개의 항목을 삭제하시겠습니까? (가짜 데이터)",
   "filebrowser.toast.download": "{{count}} 개의 항목을 다운로드합니다 (모의 데이터)",

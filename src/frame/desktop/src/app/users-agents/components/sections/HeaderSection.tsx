@@ -1,10 +1,11 @@
 /* ── Shared entity card section ── */
 
-import { Copy, ExternalLink, ImagePlus, Pencil } from 'lucide-react'
+import { Check, Copy, ExternalLink, ImagePlus, Pencil } from 'lucide-react'
 import { Button, IconButton } from '@mui/material'
 import { EntityAvatar } from '../shared/EntityAvatar'
 import type { EntityAvatarKind } from '../shared/EntityAvatar'
 import { useI18n } from '../../../../i18n/provider'
+import { useCopyText } from '../../../../components/useCopyText'
 
 interface HeaderSectionProps {
   name: string
@@ -32,9 +33,7 @@ export function HeaderSection({
   onSubtitleEdit,
 }: HeaderSectionProps) {
   const { t } = useI18n()
-  const copyDid = () => {
-    if (did) navigator.clipboard.writeText(did)
-  }
+  const didCopy = useCopyText()
 
   const openPreview = () => {
     if (previewUrl) {
@@ -100,10 +99,13 @@ export function HeaderSection({
             >
               {did}
             </code>
-            <IconButton size="small" onClick={copyDid} aria-label={t('usersAgents.header.copyDid')}>
-              <Copy size={12} />
+            <IconButton size="small" onClick={() => void didCopy.copy(did)} aria-label={t('usersAgents.header.copyDid')}>
+              {didCopy.state === 'copied' ? <Check size={12} /> : <Copy size={12} />}
             </IconButton>
           </div>
+        )}
+        {did && didCopy.state === 'failed' && (
+          <div role="alert" className="mt-1 text-xs" style={{ color: 'var(--cp-danger)' }}>{t('delivery.failure.copyText')}</div>
         )}
 
         {badges && <div className="flex flex-wrap gap-1.5 mt-2">{badges}</div>}

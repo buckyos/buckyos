@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test'
 import { expect, openWorkspacePage, phoneRow, test, workspacePage, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
@@ -55,6 +56,89 @@ test('Directory presets stay selected across modes and notes turn automatic pick
   await expect(independent.locator('article[data-manual=true]')).toHaveCount(1)
   const result = await api.rpc(ALICE, 'dir.query', { workspace_id: ws.workspace_id, entity_ids: ['photos'] })
   expect(result.items).toHaveLength(2)
+})
+
+// ---- photos dragged out of a directory (剪贴板规范 §3.4, §4)
+
+/** A free canvas with a shape and a directory of three photos and a sub-folder, being edited. */
+async function photosOnCanvas(page: Page, api: Api, more: Record<string, unknown> = {}) {
+  const ws = await api.freeCanvas(ALICE, `photos ${Date.now()}`)
+  const members: Record<string, unknown> = { 归档: { kind: 'folder' }, ...more }
+  for (const name of ['a.png', 'b.png', 'c.png']) members[name] = { kind: 'file', object_id: (await api.uploadAsset(ALICE, ws.workspace_id, Buffer.concat([PNG, Buffer.from(name)]))).object_id }
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'goal', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement: { x: 900, y: 60, w: 200, h: 110 }, payload: { view: { type: 'shape' }, title: 'Quarterly goals', config: { shape: 'rect' } } },
+    { op: 'entity.create', entity_id: 'photos', type_id: 'buckyos.dir', parent_id: 'free-content', order_key: 'a', name: 'Photos', payload: { members } },
+    { op: 'entity.create', entity_id: 'album', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'b', placement: { x: 40, y: 60, w: 560, h: 460 }, payload: { view: { type: 'directory' }, source_ref: { entity_id: 'photos' } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'free')
+  const edit = async () => {
+    await page.getByTestId('aiws-canvas-block-album').click({ position: { x: 20, y: 12 } })
+    await page.keyboard.press('Enter')
+    await expect(page.locator('[data-testid="aiws-directory"][data-variant="edit"]')).toBeVisible()
+  }
+  const member = (name: string) => page.locator(`[data-testid="aiws-directory"][data-variant="edit"] [data-testid="aiws-directory-member"][data-name="${name}"]`)
+  const pick = async (...names: string[]) => {
+    await member(names[0]).click({ button: 'right' })
+    await page.getByTestId('aiws-directory-select').click()
+    for (const name of names.slice(1)) await member(name).getByTestId('aiws-directory-open').click()
+    for (const name of names) await expect(member(name)).toHaveAttribute('data-selected', 'true')
+  }
+  const cells = async () => (await api.outline(ALICE, ws.workspace_id)).filter((e: { type_id: string; parent_id: string; deleted?: boolean }) => e.type_id === 'buckyos.cell' && e.parent_id === 'free' && !e.deleted) as { entity_id: string; view_type: string; source_id: string; placement: { x: number; y: number } }[]
+  const names = async (entity: string) => Object.keys((await api.read(ALICE, ws.workspace_id, entity)).content.payload.members)
+  return { edit, member, pick, cells, names }
+}
+/** Drags to a point of the page with the real mouse. */
+async function dragBy(page: Page, from: ReturnType<Page['locator']>, to: { x: number; y: number }) {
+  const box = (await from.boundingBox())!
+  await page.mouse.move(box.x + 60, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 90, box.y + box.height / 2 + 10, { steps: 4 })
+  await page.mouse.move(to.x, to.y, { steps: 8 })
+  await page.mouse.up()
+}
+
+test('DP-01 a photo dragged and given up leaves a cut on the canvas as it was: the shape is still moved', async ({ page, api }) => {
+  const { edit, member, cells } = await photosOnCanvas(page, api)
+  const before = (await cells()).find((e) => e.entity_id === 'goal')!.placement
+  await page.getByTestId('aiws-canvas-block-goal').click()
+  await page.keyboard.press('Control+x')
+  await expect(page.getByTestId('aiws-notice').filter({ hasText: '已剪切 1 个对象' })).toBeVisible()
+  await edit()
+  // over the directory itself nothing takes it
+  const at = (await page.getByTestId('aiws-canvas-block-album').boundingBox())!
+  await dragBy(page, member('a.png'), { x: at.x + 300, y: at.y + 30 })
+  await page.getByTestId('aiws-canvas').click({ position: { x: 1200, y: 760 } })
+  await page.keyboard.press('Control+v')
+  await expect.poll(async () => (await cells()).find((e) => e.entity_id === 'goal')?.placement).not.toEqual(before)
+  expect((await cells()).map((e) => e.view_type).sort()).toEqual(['directory', 'shape'])
+})
+
+test('DP-02 one of three selected photos dragged onto the canvas brings all three; inside the directory it moves all three', async ({ page, api }) => {
+  const { edit, member, pick, cells, names } = await photosOnCanvas(page, api)
+  await edit()
+  await pick('a.png', 'b.png', 'c.png')
+  await dragBy(page, member('b.png'), { x: 1000, y: 700 })
+  await expect.poll(async () => (await cells()).filter((e) => e.view_type === 'asset').length).toBe(3)
+  expect((await cells()).filter((e) => e.view_type === 'richtext')).toHaveLength(0)
+  expect((await names('photos')).sort()).toEqual(['a.png', 'b.png', 'c.png', '归档'].sort())
+  await page.reload()
+  await edit()
+  await pick('a.png', 'b.png', 'c.png')
+  await member('b.png').dragTo(member('归档'))
+  await expect.poll(async () => (await names('photos')).sort()).toEqual(['归档', '归档/a.png', '归档/b.png', '归档/c.png'].sort())
+})
+
+test('DP-03 a selection with a sub-folder moves inside the directory and makes nothing on the canvas', async ({ page, api }) => {
+  const { edit, member, pick, cells, names } = await photosOnCanvas(page, api, { 收件: { kind: 'folder' } })
+  await edit()
+  await pick('a.png', '收件')
+  const before = (await cells()).length
+  await dragBy(page, member('a.png'), { x: 1000, y: 700 })
+  await member('a.png').dragTo(member('归档'))
+  await expect.poll(async () => (await names('photos')).sort()).toEqual(['b.png', 'c.png', '归档', '归档/a.png', '归档/收件'].sort())
+  expect((await cells()).length).toBe(before)
 })
 
 test('A queued photo survives a reload and a second upload under another name skips the bytes', async ({ page, api }) => {

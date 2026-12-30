@@ -34,7 +34,7 @@
 | 图像 | 可携带图片表示或用户选中的文件。 | 截图优先给可用的 `image/png`。仅在有意义时附说明文本。 |
 | Zone 文件、文件夹、对象 | Zone 内容引用列表（§2.2），复用 SDK 的 `ZoneContent`、`TransferableContentRef`、`ContentHints`。路径标识用户选中的位置；已知的 `objId` 或受支持的版本可标识选中时的内容。 | `text/plain` 给显示名称，`text/uri-list` 和 `text/html` 链接给 `cyfs://` 或 `obj://` 地址。用户明确“复制路径”“复制对象 ID”“复制链接”时，`text/plain` 只给其中一种文本，不用斜杠合写。图片另有“复制图片”，只写 `image/png`，不带引用：不超过约 1600 万像素时按原图像素，更大的把长边缩到 4096。浏览器不能把真实文件放进系统剪贴板，要交出文件本身用“下载到本机”或“发送副本…”（系统分享面板，浏览器支持文件分享时才有），无法拖出到本机时提供下载。菜单按“去哪里、对方拿到什么”命名，按“保存 → 复制 → 分享”分组：存到我的文件… / 下载到本机 / 复制图片 / 发送副本… / 复制（只在 Files，写引用列表）/ 复制路径、对象 ID、链接或公开链接 / 分享…。这些入口里不出现“引用”和“Zone”。 |
 | 本机文件、目录 | 浏览器交付的 `File` 及相对目录结构，沿用 `LocalFile`、`LocalFolder`，由目标决定预览、导入或加入草稿。 | 保留本机原生文件通道。目录枚举不可用时给出选择文件夹入口；不能静默丢失层级或文件。 |
-| AIWS Block、组、选区及其他专有对象 | App 自定义内容。源 App 声明版本和适用范围，如同一 Workspace。匹配的目标还原结构，其他目标可选择可读摘要、表格或已有链接。 | `text/plain` 给人能读的内容，例如标题、文字或选区内容，必要时另给 `text/html` 或 `image/png`。私有结构可留在桌面会话中（§3.4），不能写成文本标记。“复制链接”才输出相应链接。 |
+| AIWS Block、组、选区及其他专有对象 | App 自定义内容。源 App 声明版本和适用范围，例如 AIWS 的复制在同一桌面的各个工作区里都能粘贴，剪切只能在原工作区里粘贴。匹配的目标还原结构，其他目标可选择可读摘要、表格或已有链接。 | `text/plain` 给人能读的内容，例如标题、文字或选区内容，必要时另给 `text/html` 或 `image/png`。私有结构可留在桌面会话中（§3.4），不能写成文本标记。“复制链接”才输出相应链接。 |
 
 ### 2.1 格式登记与载体
 
@@ -52,7 +52,7 @@
 | `text/html` 中的 `data-buckyos-ref` | BuckyOS 标准（嵌入表示） | Zone 内容引用列表的链接标记 `{"v":1,"kind":"file"\|"folder"}` | 同 Zone 内容引用列表 |
 | `application/vnd.buckyos.transfer+json` | 传输句柄 | `{"v":1,"offerId":"…"}`，指向桌面传输记录；剪切另带 `"cut":true` | 剪切、体积大或延迟生成的表示、需要经 Shell 取回的私有选区（§3.4） |
 | `text/html` 中的 `data-buckyos-transfer` | 传输句柄（嵌入表示） | 同上，写在包住本次 HTML 的元素上 | 同上；供只能读到 Web 标准格式的粘贴路径使用（§3.4） |
-| `application/vnd.buckyos-aiws.clip+json` | App 自定义 | AIWS Block、组、连接线的复制 | AIWS 画布；体积可能较大且依赖源 Workspace，v1 经传输句柄取回 |
+| `application/vnd.buckyos-aiws.clip+json` | App 自定义 | AIWS Block、组、连接线的复制，连同它们用到的数据：富文本、表格、单条记录、文件、目录成员、便签正文 | AIWS 画布。只留在桌面记录里，经传输句柄取回，不写进系统剪贴板；可以贴到同一桌面的任何工作区，原件删掉后也能粘贴 |
 
 ### 2.2 BuckyOS 标准内容 v1
 
@@ -75,6 +75,10 @@
 ```
 
 同一次写入的标准表示：`text/plain` 每行一个显示名称；`text/uri-list` 每行一个 `cyfs://` 或 `obj://` 地址（路径各段按 URI 转义）；`text/html` 是同序的 `<a href="cyfs://…" data-buckyos-ref='{"v":1,"kind":"file"}'>名称</a>` 列表，`data-buckyos-ref` 标明这是引用列表的嵌入表示并给出版本和种类（文件或文件夹）。专用 MIME 被丢弃时，BuckyOS 接收端可从带该标记的链接还原引用，此时只有地址、种类和作名称提示的链接文字，没有 `objId` 和其他提示；不带标记的 `cyfs://` 链接按 BuckyOS 地址处理。这些地址、名称和 `objId` 会进入系统剪贴板，可能被剪贴板历史、跨设备同步或其他本机应用读到。路径不是凭证，读取仍需权限，v1 接受这一点；凭证、签名地址和未选择的条目仍按第 6 节禁止写入。
+
+链接指向 `obj://<objId>` 时，地址本身就是对象 ID，接收方从地址取 `objId`，按扩展名推断类型。
+
+**混合选择。** 只有选中的全是 Zone 文件或文件夹时，才写引用列表和 `text/uri-list`。同时选中了文件和文字时，不写这两种格式，改在 `text/html` 里按选择顺序放文件的标记链接和文字，`text/plain` 每项一段。接收方从 HTML 还原引用，把标记链接以外的文字作为文字插入（SDK 的 `contentRefs()` 在 `text` 字段里给出），文件名不重复插入。用户取消文件的导入选择时，这次粘贴的文字也不插入。
 
 **带类型表格。** 写在 `text/html` 的 `<table data-buckyos-table="…">` 上，属性值是 JSON `{"v":1,"fields":[…]}`，每个字段给 `name`、`type`，按类型另给 `scale`、`currency` 或 `options`（选项标签列表）。每个 `<td>` 可带 `data-buckyos-value`，值为该单元格的 JSON 线上值。字段类型取 AIWS 标准表的类型集合，作为系统级表格的字段类型标准：`text`、`boolean`、`number`、`decimal`、`date`、`datetime`、`select`、`multi_select`、`currency`、`json`。值的编码与 AIWS 核心一致，另有三条交付规则：
 - 选项写标签而不写选项 ID。
@@ -100,18 +104,18 @@ App 内部的拖拽，如排序、形状库到画布，只用 App 自定义 MIME
 
 1. 明确意图优先，例如“粘贴为纯文本”只取 `text/plain`。
 2. 焦点和落点决定可接受的格式（§3.3、第 4 节）：文本输入框只接受文字和它认领的附件，对象视图接受对象和引用。
-3. 在可接受的格式中依次尝试：自己认识的 App 自定义内容 → BuckyOS 标准内容（先专用 MIME，再 HTML 嵌入表示）→ Web 富格式（`Files`、`text/html`、图片）→ `text/plain`（再识别 BuckyOS 地址、TSV、SVG、draw.io 等）。表格软件（Excel、LibreOffice、Numbers）复制单元格时会把选区的图片一并放上剪贴板，浏览器把它当作文件交出；`text/html` 或 `text/plain` 是表格、且文件全是图片时，这些图片只是表格的样子，接受表格的目标按表格读。
+3. 在可接受的格式中依次尝试：自己认识的 App 自定义内容 → BuckyOS 标准内容（先专用 MIME，再 HTML 嵌入表示）→ Web 富格式（`Files`、`text/html`、图片）→ `text/plain`（再识别 BuckyOS 地址、TSV、SVG、draw.io 等）。表格软件（Excel、LibreOffice、Numbers）复制单元格时会把选区的图片一并放上剪贴板，浏览器把它当作文件交出；`text/html` 或 `text/plain` 是表格、且文件全是图片时，这些图片只是表格的样子：接受表格的目标按表格读，聊天、发布框等文本输入框只插入文字，不加图片附件。单独粘贴的截图仍是图片。
 4. 某一层失败（版本不认识、范围不符、解析失败、句柄失效或权限被拒）时只降到下一层，不能回落到内存记录或上一次复制的内容。
 5. 每项只按选中的一种表示执行一次操作，同一项的其他表示不再产生对象。
 
 ## 3. 剪贴板的读写与生命周期
 
-1. **复制与剪切。** 快捷键和系统菜单走真实的 `copy`、`cut` 事件，处理器在事件期间写 `clipboardData`。工具栏和右键菜单复用同一序列化器，可在前台用户手势中调用 `navigator.clipboard.write()`。同一项的可用表示应一次写入一个 `ClipboardItem`；耗时的表示可用 Promise 生成。写入的内容按 §2.3。写入失败要告知用户实际复制到了哪里，不能报告系统复制成功。[WebKit Async Clipboard](https://webkit.org/blog/10855/async-clipboard-api/)
+1. **复制与剪切。** 快捷键和系统菜单走真实的 `copy`、`cut` 事件，处理器在事件期间写 `clipboardData`。工具栏和右键菜单复用同一序列化器，可在前台用户手势中调用 `navigator.clipboard.write()`。同一项的可用表示应一次写入一个 `ClipboardItem`；耗时的表示可用 Promise 生成，内容从数据里取，不从页面 DOM 取，屏幕外和缩小后没有渲染的内容也要写全。在复制事件里先写已经知道的内容，等事件结束后再开始延后写入：Firefox 和 Safari 会拒绝与事件自身写入重叠的异步写入。浏览器不支持延后写入时，说明哪些内容只能在当前窗口粘贴。写入的内容按 §2.3。写入失败要在操作的位置附近说明，并告知用户实际复制到了哪里，不能报告系统复制成功。[WebKit Async Clipboard](https://webkit.org/blog/10855/async-clipboard-api/)
 2. **普通粘贴。** 真实 `paste` 优先使用事件携带的内容，在返回事件循环前提取文本、文件或所需句柄。显式“粘贴”按钮可在安全上下文和用户操作中尝试异步读取；被拒绝时，保留焦点并给出系统粘贴快捷键或菜单入口。Shell 不在启动、聚焦、悬停时预读系统剪贴板，不向 iframe 提供“读取当前剪贴板”的宿主代理。[W3C 剪贴板事件](https://www.w3.org/TR/clipboard-apis/#clipboard-event-api) · [浏览器权限与 iframe 委派](https://web.dev/articles/async-clipboard#permissions_policy_integration)
 3. **焦点优先。** 在输入框、富文本、表格单元格编辑器中，由最内层活动编辑器决定如何粘贴；弹窗打开时归弹窗。选中对象且没有文本插入点时，才由对象视图处理。处理器只在认领操作后调用 `preventDefault()`；嵌套容器还应停止或识别已处理事件。快捷键、工具栏和菜单对同一“粘贴”命令使用同一规则。
-4. **自包含内容与传输句柄。** BuckyOS 标准内容和小而自包含的自定义内容直接写在剪贴板或拖放数据里。外部复制会把它们与标准表示一起覆盖，因此无需另外证明它们对应本次粘贴。只有以下几类内容由桌面保留一份会话记录：剪切、体积大或延迟生成的表示，以及需要经 Shell 跨源交付的私有选区。写入时附带传输句柄 `application/vnd.buckyos.transfer+json`，其值仅含版本和不透明的 `offerId`，如 `{"v":1,"offerId":"…"}`；剪切的句柄另带 `"cut":true`，记录已不在（刷新、另一个标签页）时接收端仍能按第 6 节提示原剪切已失效，与内容格式和标准表示在同一次写入中给出。同文档原生拖放或剪贴板事件能保留格式时使用原名；支持 Web 自定义异步剪贴板的浏览器使用带 `web ` 前缀的格式名。同一次写入有 `text/html` 时，句柄另以 `data-buckyos-transfer` 属性嵌入其中：Chromium 的 `copy` 事件写入的自定义类型无法被异步剪贴板读到，Web 自定义格式也读不到 `paste` 事件，工具栏“粘贴”和快捷键“复制”之间只能靠这份嵌入表示衔接。嵌入的句柄和专用 MIME 一样会被外部复制覆盖。异步写入前按能力选择类型；私有格式导致整次写入失败时，若仍有用户激活，可只写 Web 标准表示（含 HTML 嵌入表示），否则提示重新复制。同步事件需要的标识应预先备好，不能在 `await` 后补写原事件。[Chromium Web 自定义格式](https://developer.chrome.com/blog/web-custom-formats-for-the-async-clipboard-api) · [WebKit 自定义 MIME 的同源约束](https://webkit.org/blog/8170/clipboard-api-improvements/)
+4. **自包含内容与传输句柄。** BuckyOS 标准内容和小而自包含的自定义内容直接写在剪贴板或拖放数据里。外部复制会把它们与标准表示一起覆盖，因此无需另外证明它们对应本次粘贴。只有以下几类内容由桌面保留一份会话记录：剪切、体积大或延迟生成的表示，以及需要经 Shell 跨源交付的私有选区。写入时附带传输句柄 `application/vnd.buckyos.transfer+json`，其值仅含版本和不透明的 `offerId`，如 `{"v":1,"offerId":"…"}`；剪切的句柄另带 `"cut":true`，记录已不在（刷新、另一个标签页）时接收端仍能按第 6 节提示原剪切已失效，与内容格式和标准表示在同一次写入中给出。同文档原生拖放或剪贴板事件能保留格式时使用原名；支持 Web 自定义异步剪贴板的浏览器使用带 `web ` 前缀的格式名。同一次写入有 `text/html` 时，句柄另以 `data-buckyos-transfer` 属性嵌入其中：Chromium 的 `copy` 事件写入的自定义类型无法被异步剪贴板读到，Web 自定义格式也读不到 `paste` 事件，工具栏“粘贴”和快捷键“复制”之间只能靠这份嵌入表示衔接。嵌入的句柄和专用 MIME 一样会被外部复制覆盖。拖拽也可以留一份会话记录，但要登记为拖拽，拖拽结束时撤掉；它不替换、也不取消正等着粘贴的剪切。异步写入前按能力选择类型；私有格式导致整次写入失败时，若仍有用户激活，可只写 Web 标准表示（含 HTML 嵌入表示），否则提示重新复制。同步事件需要的标识应预先备好，不能在 `await` 后补写原事件。[Chromium Web 自定义格式](https://developer.chrome.com/blog/web-custom-formats-for-the-async-clipboard-api) · [WebKit 自定义 MIME 的同源约束](https://webkit.org/blog/8170/clipboard-api-improvements/)
 5. **外部复制一定覆盖原意。** 本条约束传输句柄；直接写入的内容随剪贴板一起被覆盖。只有本次粘贴携带有效句柄、范围匹配且权限允许时，才能用桌面记录还原对象。缺句柄、过期、纯文本碰巧相同、读权限被拒或只有 `keydown`，都不能证明这次粘贴指向记录。例：复制 Block，再从网页复制“周五发版”，回到 AIWS 必须处理这句话或提示当前落点不收文本。需要取回桌面私有选区时，可单列“粘贴桌面对象…”并显示待粘贴对象和目的地。
-6. **保留范围。** v1 桌面记录限同一顶层桌面实例、登录用户和 Zone。普通复制可重复粘贴；对象剪切在移动成功后消费，取消剪切时解除标记。退出登录、切换用户或 Zone、桌面重载时清理；源文档关闭后使依赖该文档的延迟表示失效。直接写入的 BuckyOS 标准内容不受此限：刷新后、在另一个标签页或同 Zone 的另一个桌面实例里仍可粘贴，目标按自己的权限读取。系统剪贴板由系统管理，可能进入历史或跨设备同步；其中的 Zone 路径、`objId` 和名称按 §2.2 处理。桌面记录只保留当前操作所需数据，不默认记录历史或把内容同步到服务端。[Windows 剪贴板格式及历史控制](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats)
+6. **保留范围。** v1 桌面记录限同一顶层桌面实例、登录用户和 Zone。普通复制可重复粘贴；对象剪切在移动成功后消费，取消剪切时解除标记。退出登录、切换用户或 Zone、桌面重载时清理；源文档关闭后使依赖该文档的延迟表示失效。直接写入的 BuckyOS 标准内容不受此限：刷新后、在另一个标签页或同 Zone 的另一个桌面实例里仍可粘贴，目标按自己的权限读取。AIWS 画布的复制在刷新后或另一个标签页里能贴出的内容：单个表格走导入向导，文件仍是文件，富文本保留格式，其余 Block 只剩文字。系统剪贴板由系统管理，可能进入历史或跨设备同步；其中的 Zone 路径、`objId` 和名称按 §2.2 处理。桌面记录只保留当前操作所需数据，不默认记录历史或把内容同步到服务端。[Windows 剪贴板格式及历史控制](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats)
 
 ## 4. 拖放通道与落点
 
@@ -125,7 +129,7 @@ App 内部的拖拽，如排序、形状库到画布，只用 App 自定义 MIME
 
 **为什么要区分通道。** Linux 有界面浏览器最小页面对照中，Chromium 156 的同源兄弟 iframe 能在 `drop` 读到纯文本和自定义字符串，跨源兄弟及跨源父子两个方向均未向目标投递拖放事件。Firefox 157 在跨源兄弟和父→子时能读到这两种值，子→父时可收到 `drop`，但读取值为空。这是同一顶层页面内的字符串实验，不能外推为 Safari、本机文件和所有部署组合的结论。[Chromium 落点判断](https://chromium.googlesource.com/chromium/src/+/b45f8019a5003cb6ddb0cbffe1034bd029f88809/third_party/blink/renderer/core/page/drag_controller.cc#456) · [Mozilla 关于子框架向父框架拖放的说明](https://bugzilla.mozilla.org/show_bug.cgi?id=1727176)
 
-**原生事件。** 源在 `dragstart` 同步写入表示及 `effectAllowed`。目标在 `dragenter/dragover` 根据 `types`、当前落点和本地能力决定是否接收，对可接收的落点同步 `preventDefault()` 并设置 `dropEffect`。正文与文件应在 `drop` 读取。嵌套落点从内向外认领；例如可编辑目录认领文件后，外层画布必须跳过同一次事件。拖过窗口不会读取文件、建表、改布局或开始上传。[HTML 拖放数据模型](https://html.spec.whatwg.org/multipage/dnd.html#the-drag-data-store)
+**原生事件。** 源在 `dragstart` 同步写入表示及 `effectAllowed`。多选时带上全部选中项；选中项里有带不出去的（例如目录里的子目录），整组只能在源内部移动，不对外写内容，不能只带出一部分。拖拽的记录不影响剪切（§3.4）。目标在 `dragenter/dragover` 根据 `types`、当前落点和本地能力决定是否接收，对可接收的落点同步 `preventDefault()` 并设置 `dropEffect`。正文与文件应在 `drop` 读取。嵌套落点从内向外认领；例如可编辑目录认领文件后，外层画布必须跳过同一次事件。拖过窗口不会读取文件、建表、改布局或开始上传。[HTML 拖放数据模型](https://html.spec.whatwg.org/multipage/dnd.html#the-drag-data-store)
 
 **操作反馈。** 可接收的落点显示目的地和业务动作，如“移动到项目目录”“添加到附件草稿”“预览”。浏览器的 copy、link 等光标只补充传输效果。无法接收时显示禁止态。多选须显示数量。释放时按最终坐标、最上层可见目标和当时的权限复核。聊天草稿、预览和未确认的导入向导均不能消费剪切记录；发送仍由用户决定。[Apple 拖放交互指南](https://developer.apple.com/design/human-interface-guidelines/drag-and-drop)
 

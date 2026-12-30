@@ -726,6 +726,11 @@ fn record_refs(p: &Planner, rec: &RecordRow) -> WsResult<Vec<RefEdge>> {
 
 fn delete_records(p: &mut Planner, op: &Value) -> OpResult {
     only_keys(op, &["source_id", "records", "owned_bodies"])?;
+    // the table was deleted earlier in this very Commit (the undo of one that made it, its records and the Block that
+    // shows it): the intent is met, its records are gone and come back with it
+    if p.entity_opt(get_str(op, "source_id")?)?.is_some_and(|e| e.type_id == TYPE_TABLE && e.deleted_seq == Some(p.seq())) {
+        return Ok((op.clone(), Some(vec![])));
+    }
     let src = source(p, op, true)?;
     let sid = src.entity_id.clone();
     let sub = submitter_field(p, &sid)?;

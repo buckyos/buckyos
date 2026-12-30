@@ -8,12 +8,23 @@
  * types and options. */
 
 import { isRelative, toConcrete } from 'buckyos'
-import { typedTableRepresentations, type TableFieldType, type TypedTableCell, type TypedTableField } from 'buckyos/transfer'
+import { typedTableRepresentations, typedTableText, type TableFieldType, type TypedTableCell, type TypedTableField } from 'buckyos/transfer'
 import type { FieldDef, Json, QueryRow } from '../../api/types'
+import { perWorkspace } from '../../state/emitter'
+import { aiwsT } from '../../i18n'
 import type { RelBase } from '../reldates'
 import { formatValue, moneyParts } from '../values'
 
 export const COPY_LIMIT = 20_000
+
+/** What a table view shows: its columns and rows, in its order; `total` counts the rows past `COPY_LIMIT` too. */
+export interface ShownTable { fields: FieldDef[]; rows: QueryRow[]; total: number; base: RelBase | null }
+export interface TableCopy extends ShownTable { text: string; html: string }
+export const tableCopiesOf = perWorkspace(() => new Map<string, () => TableCopy | Promise<TableCopy>>())
+
+export function tableCopyNotice({ rows: { length: count }, total }: ShownTable) {
+  return count < total ? aiwsT('aiworkspace.data.table.copiedPart', { count, total }) : aiwsT('aiworkspace.data.table.copied', { count })
+}
 
 function typedField(field: FieldDef): TypedTableField {
   const type: TableFieldType = field.type === 'object_ref' || field.type === 'person' ? 'text' : field.type
@@ -25,12 +36,12 @@ function typedField(field: FieldDef): TypedTableField {
   }
 }
 
-/** The wire value with option ids as labels (ids mean nothing in another table), a reference as its text. */
+/** The wire value with option ids as labels (ids mean nothing in another table), a reference or people as their text. */
 function wireValue(field: FieldDef, value: Json): unknown {
   switch (field.type) {
     case 'select': return field.options?.find((o) => o.option_id === value)?.label ?? String(value)
     case 'multi_select': return (Array.isArray(value) ? value : []).map((id) => field.options?.find((o) => o.option_id === id)?.label ?? String(id))
-    case 'object_ref': return formatValue(field, value)
+    case 'object_ref': case 'person': return formatValue(field, value)
     case 'currency': return moneyParts(value) ?? undefined
     default: return value
   }
@@ -46,7 +57,19 @@ function typedCell(field: FieldDef, value: Json | undefined, base: RelBase | nul
   return { ...(wire !== undefined ? { value: wire } : {}), text: formatValue(field, value) }
 }
 
+/** One cell as text: what its column would hold in the tab-separated text, without the header and unquoted. */
+export function cellText(field: FieldDef, value: Json | undefined, base?: RelBase | null): string {
+  const cell = typedCell(field, value, base)
+  return cell.value !== undefined ? typedTableText(typedField(field), cell.value) : cell.text ?? ''
+}
+
 export function tableClipboard(fields: FieldDef[], rows: QueryRow[], base?: RelBase | null): { text: string; html: string } {
   const typed = typedTableRepresentations({ fields: fields.map(typedField), rows: rows.map((row) => fields.map((f) => typedCell(f, row.values[f.field_id], base))) })
   return { text: typed['text/plain'], html: typed['text/html'] }
+}
+
+/** The same as an ordinary table: one among other things is content, not a table to import. */
+export function plainTable({ fields, rows, base }: ShownTable): { text: string; html: string } {
+  const { text, html } = tableClipboard(fields, rows, base)
+  return { text, html: html.replace(/^<meta[^>]*>/, '').replace(/ data-buckyos-[a-z-]+="[^"]*"/g, '') }
 }

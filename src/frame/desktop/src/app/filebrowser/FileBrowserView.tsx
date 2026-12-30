@@ -88,7 +88,7 @@ import { mockHostRequestPassword } from './mock/host'
 import { toUiError } from './data/state'
 import { stashLocalInput, transferStore, type LocalUpload } from './data/transfers'
 import { describeUpload, droppedUploads, selectedUploads } from './data/localUploads'
-import { CONTENT_REFS_FORMAT, TRANSFER_HANDLE_FORMAT, transferTypes } from 'buckyos/transfer'
+import { CONTENT_REFS_FORMAT, TRANSFER_HANDLE_FORMAT, transferTypes, type TransferRepresentations } from 'buckyos/transfer'
 import { readZoneContent, type ZoneContent } from 'buckyos/content'
 import {
   afterShortcut, copyWithCommand, desktopTransfers, dfsPathOfContent, isEditableTarget, isZoneEntry, readClipboardCommand, readTransferEvent,
@@ -1061,15 +1061,18 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     const operations: TransferOperation[] = ['copy', ...(entries.every(isZoneEntry) ? ['link' as const] : []), ...(moves ? ['move' as const] : [])]
     return offerEntries(purpose, entries, { windowId, side: pane === right ? 'right' : 'left' }, operations, move.state === 'available' ? {} : { move: move.reason })
   }
-  const copiedToast = (purpose: 'copy' | 'cut', count: number) => showToast(purpose === 'cut'
+  /** `representations`: what was written — without a reference list other Apps get the names only (§2.2). */
+  const copiedToast = (purpose: 'copy' | 'cut', count: number, representations: TransferRepresentations) => showToast(purpose === 'cut'
     ? t('filebrowser.toast.cut', 'Cut {{count}} item(s)', { count })
-    : t('filebrowser.toast.copyItems', 'Copied {{count}} item(s)', { count }))
+    : CONTENT_REFS_FORMAT in representations
+      ? t('filebrowser.toast.copyItems', 'Copied {{count}} item(s)', { count })
+      : t('filebrowser.toast.copyItemsNames', 'Copied {{count}} item(s). Other apps can only paste their names.', { count }))
   /** Copy / Cut from the toolbar or a menu: the same representations through the async clipboard. */
   const copyCommand = async (pane: BrowserPane, purpose: 'copy' | 'cut', items: FileItem[]) => {
     if (!items.length) return
     const { offer, representations } = offerItems(pane, purpose, items)
     const result = await copyWithCommand(representations)
-    if (result.ok && result.complete) { copiedToast(purpose, items.length); return }
+    if (result.ok && result.complete) { copiedToast(purpose, items.length, representations); return }
     // Without `text/html` the handle did not reach the clipboard: nothing there can be pasted as these items.
     desktopTransfers.withdraw(offer.offerId)
     showToast(result.ok
@@ -1833,7 +1836,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     const { offer, representations } = offerItems(pane, purpose, items)
     if (!writeTransferEvent(event.clipboardData, representations)) { desktopTransfers.withdraw(offer.offerId); void copyCommand(pane, purpose, items); return }
     event.preventDefault()
-    copiedToast(purpose, items.length)
+    copiedToast(purpose, items.length, representations)
   }
   const clipboardListener = useRef(onClipboardEvent)
   useEffect(() => { clipboardListener.current = onClipboardEvent })

@@ -42,7 +42,7 @@ import { ConfirmDialog, ConflictDialog, DirDialog, DirMenu, ExistingDialog, Move
 import { uploadQueue } from './uploads'
 import type { ZoneContent } from 'buckyos/content'
 import { CONTENT_REFS_FORMAT, transferTypes } from 'buckyos/transfer'
-import { readTransferEvent } from '../../../../transfer'
+import { desktopTransfers, readTransferEvent } from '../../../../transfer'
 import { readZoneItems } from '../import/zoneItems'
 import type { CellPayload, Json, Result } from '../../api/types'
 import { unwrap } from '../../api/client'
@@ -52,7 +52,7 @@ import { Badge, PhotoLinks, Highlights } from './PhotoTools'
 import { photoLabels, album, fill, groupOf, targetOf, summary, photoFilter, type PhotoFilters, type Photo, type PhotoConfig, type Picked, type Preset } from './photos'
 import type { PhotoLink, PhotoRef, FileMember, Rating } from './model'
 import { changeWall, setOnWall, useAlbumWall } from './wall'
-import { placePhoto, transferPhoto } from './transfer'
+import { copyPhoto, dragPhotos, insertPhotos } from './transfer'
 import './directory.css'
 
 export interface DirectoryEditorProps {
@@ -472,7 +472,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
       { id:'time',testId:'aiws-directory-photo-time',label:label('time'),icon:Pencil,run:()=>setLinks({entries:[entry],time:true}) },
     ]:[]),
     ...(entry.kind === 'file' && !mounted && canExport ? [
-      {id:'copy',testId:'aiws-directory-photo-copy',label:label('copy'),icon:Copy,run:()=>transferPhoto(store,entry)},
+      {id:'copy',testId:'aiws-directory-photo-copy',label:label('copy'),icon:Copy,run:()=>copyPhoto(store,entry)},
       {id:'canvas',testId:'aiws-directory-photo-canvas',label:label('canvas'),icon:Plus,run:()=>setCanvas(entry)},
     ]:[]),
     ...(entry.kind === 'file' && canCurate && wallEnabled ? [{id:'pin',testId:'aiws-directory-photo-pin',label:label(chosen.has(entry.member.object_id)?'unpin':'pin'),icon:Pin,
@@ -545,10 +545,17 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
 
   // ---- desktop: files dropped in are added; rows dragged onto a folder or a breadcrumb step move
   const draggable = canWrite && !phone && variant === 'edit'
+  const photoDrag = useRef<string | null>(null)
+  const endPhotoDrag = () => { if (photoDrag.current) desktopTransfers.withdraw(photoDrag.current); photoDrag.current = null }
   const dragRows = (event: DragEvent, entry: Entry) => {
     const ids = selecting && selected.has(entry.id) ? [...selected] : [entry.id]
     event.dataTransfer.setData(MOVE_MIME, JSON.stringify({ place, ids }))
-    if (entry.kind === 'file' && !mounted && canExport && /^(image|video)\//.test(entry.member.media_type ?? '')) transferPhoto(store,entry,event.dataTransfer)
+    // outside this list the drag carries every dragged photo or none: a row that cannot go along (a sub-folder, another
+    // kind of file) leaves the rows a move inside the directory only
+    const dragged = entries.filter((e) => ids.includes(e.id))
+    const photosOnly = dragged.flatMap((e) => (e.kind === 'file' && /^(image|video)\//.test(e.member.media_type ?? '') ? [e] : []))
+    endPhotoDrag()
+    if (!mounted && canExport && photosOnly.length > 0 && photosOnly.length === dragged.length) photoDrag.current = dragPhotos(store,photosOnly,event.dataTransfer)
     event.dataTransfer.effectAllowed = 'copyMove'
   }
   const dropTarget = (to: Place) => ({
@@ -566,7 +573,8 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   // files from this device and Zone references; this editor claims the drop it takes (the canvas around skips it)
   const fileDrop = draggable ? {
     onDragOver: (event: DragEvent) => {
-      if (event.dataTransfer.types.includes(MOVE_MIME)) return
+      // rows let go of over a list and not on a folder: the drag is given up, the canvas around does not take it
+      if (event.dataTransfer.types.includes(MOVE_MIME)) { event.stopPropagation(); return }
       const types = transferTypes(event.dataTransfer)
       if (types.includes('files') || types.includes(CONTENT_REFS_FORMAT)) { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'copy'; setDropping(true) }
     },
@@ -627,7 +635,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     return (
       <div key={entry.id} className={`aiws-dir-row${isSelected ? ' is-selected' : ''}${shownKey !== null && preview && entry.kind === 'file' && entry.key === shownKey ? ' is-shown' : ''}`} role="listitem"
         data-testid="aiws-directory-member" data-name={entry.name} data-kind={entry.kind === 'file' ? 'file' : 'dir'} data-folder={entry.kind === 'folder' ? 'true' : undefined} data-selected={selecting ? String(isSelected) : undefined}
-        draggable={draggable && (own(entry) || canExport)} onDragStart={draggable && (own(entry) || canExport) ? (event) => dragRows(event, entry) : undefined} {...(entry.kind !== 'file' ? dropTarget(placeInside(place, entry)!) : {})}>
+        draggable={draggable && (own(entry) || canExport)} onDragStart={draggable && (own(entry) || canExport) ? (event) => dragRows(event, entry) : undefined} onDragEnd={endPhotoDrag} {...(entry.kind !== 'file' ? dropTarget(placeInside(place, entry)!) : {})}>
         <button type="button" className="aiws-dir-main" data-testid="aiws-directory-open" aria-label={selecting ? t(isSelected ? 'aiworkspace.directory.deselectNamed' : 'aiworkspace.directory.selectNamed', { name: entry.name }) : label}
           aria-pressed={selecting ? isSelected : undefined} onClick={() => activate(entry)} {...rowHandlers(entry)}>
           {selecting && <span className={`aiws-dir-tick${isSelected ? ' is-on' : ''}`} aria-hidden="true" />}
@@ -827,7 +835,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
         {canvas && <DirDialog label={label('canvas')} testId="aiws-photo-canvas" onClose={()=>setCanvas(null)} actions={null}>
           {store.outline.all().filter((e) => e.kind === 'surface' && !e.deleted && e.capabilities.includes('structure')).map((e) =>
             <button key={e.entity_id} onClick={() => void run(async () => {
-              await placePhoto(store,e.entity_id,{kind:'file',name:canvas.name,object_id:canvas.member.object_id,size:canvas.member.size ?? 0,media_type:canvas.member.media_type ?? ''})
+              await insertPhotos(store,e.entity_id,[{kind:'file',name:canvas.name,object_id:canvas.member.object_id,size:canvas.member.size ?? 0,media_type:canvas.member.media_type ?? ''}])
               setCanvas(null)
               ui.openEntity(e.entity_id)
             })}>{entityLabel(e)}</button>)}

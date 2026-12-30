@@ -305,5 +305,5 @@ export function readHtmlTable(name: string, html: string): Grid | null {
   if (mergedHeader) note(notes, 'merged_header', undefined, mergedHeader)
   if (merged) note(notes, 'merged_cells', undefined, merged)
   const header = columns ? true : table.head > 0 || (table.rows[0]?.length > 0 && table.rows[0].every((c) => c.th)) ? true : null
-  return { name, rows, header, columns: columns ?? [], notes }
+  return { name: (columns && table.attrs.title?.trim()) || name, rows, header, columns: columns ?? [], notes }
 }

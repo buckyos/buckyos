@@ -458,9 +458,14 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   entries that need data or a file ask for it first.
 - **Clipboard and drops** (`ui/canvas/transfer.ts`, 剪贴板规范 §2–§4). A copy or cut keeps the clip in a desktop
   transfer record scoped to the workspace and writes its handle with readable text (`text/plain`, `text/html`) and,
-  for resource Blocks, a Zone reference list; only a paste carrying that handle pastes objects. Copy = new Block /
-  group ids, same data references, one commit; cut = mark, paste moves in one commit (identity kept), consumed once.
-  A paste or drop goes: objects of this workspace → Zone references (read like a picked file, then the drop path) →
+  for resource Blocks, a Zone reference list. A valid handle in the same workspace restores the objects. A copy
+  creates new Block or group IDs and clones canvas-owned data on the same canvas. Other views share their source.
+  A cut marks the objects and moves them once, in one commit, keeping their identities.
+  Copying a single table Block also writes the current view as typed HTML and TSV. The table includes the visible
+  columns in order and up to 20,000 matching rows, including rows outside the viewport. In another workspace or
+  after a reload, pasting opens the table import dialog with the title and column types filled in. If the browser
+  blocks an asynchronous clipboard write, the native copy still works within the current workspace window.
+  A paste or drop tries objects of this workspace → Zone references (read like a picked file, then the drop path) →
   typed table → files → HTML table → text (BuckyOS addresses ask "file or text", TSV, draw.io, SVG, a text Block).
   Editors keep the text clipboard; an inner drop target (a directory) claims its drop.
 - **Desktop windows.** Opening a workspace from the list, an import or a deep link uses

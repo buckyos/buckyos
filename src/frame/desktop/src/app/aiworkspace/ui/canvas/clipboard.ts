@@ -1,9 +1,10 @@
-/* Canvas object clipboard (UI improvement §6.4). First version: Blocks and groups within one Workspace.
+/* Canvas object clipboard (UI improvement §6.4): Blocks and groups, within a Workspace and into another one.
  *
  *   copy → paste   new Block / group identities, the layout and view configuration copied; a Block's own data
  *                  (created with it on the canvas, not declared shared) is cloned through `entity.clone` when
  *                  pasted on the same canvas and shared when pasted elsewhere (内核架构改进 D05); shared data
- *                  of the data tree is always shared; one commit, one undo step
+ *                  of the data tree is always shared; one commit, one undo step. In another Workspace, or when
+ *                  the data was deleted since, it is made anew from what the copy read (./clipPlace.ts)
  *   cut  → paste   cut only marks the objects; paste moves them in one commit, identities and data
  *                  references unchanged; a refused paste leaves them where they were
  *   connectors     (连接线实现方案 §8.1) a copied line keeps only the bindings to objects copied with it, rebound to
@@ -28,24 +29,28 @@ import { num } from '@controls/placement'
 import { randomId } from '../../api/ids'
 import type { Json, Operation, StoredPlacement } from '../../api/types'
 import { aiwsT } from '../../i18n'
+import { objectTitle } from '../../richtext/html'
+import { perWorkspace } from '../../state/emitter'
 import type { WorkspaceStore } from '../../state/store'
 import { boxOf } from './connectors/geometry'
 import { isConnector } from './connectors/layout'
+import { readClipData, type ClipData, type ShownReader } from './clipData'
+import type { PlacedClip } from './clipPlace'
 import type { Point } from './geometry'
 import { isComposite, slotForDrop } from '../controls/composite/model'
-import { isBoxControl, isCanvasContainer } from '../controls/registry'
+import { controlRegistry, isBoxControl, isCanvasContainer } from '../controls/registry'
 import { boundsOf, topLevel, type Laid } from './layout'
 import type { Rect } from './render/camera'
 
 /** `ends`: a line's two ends (world) when it was copied. `node`: it was laid out by a control (its placement keeps the
  * stored "auto" components; `controlConfig`: that control's config, for a new map around it). `kind`: a container's. */
-interface ClipItem { rev?: number; id: string; isGroup: boolean; kind?: string; placement: StoredPlacement; payload: Record<string, Json>; children: ClipItem[]; ends?: [Point, Point]; node?: boolean; controlConfig?: Record<string, Json>
+export interface ClipItem { rev?: number; id: string; /** What a notice calls it (a copy). */ label?: string; isGroup: boolean; kind?: string; placement: StoredPlacement; payload: Record<string, Json>; children: ClipItem[]; ends?: [Point, Point]; node?: boolean; controlConfig?: Record<string, Json>
   /** The kind of the control laying it out (a tree control wraps pasted nodes in a new map; a composite does not). */
   controlKind?: string
   /** A top-level item's placement as stored (its "auto" size components). */
   stored?: StoredPlacement }
 
-export interface Clip {
+export interface Clip extends ClipData {
   workspaceId: string
   surfaceId: string
   kind: 'copy' | 'cut'
@@ -59,22 +64,19 @@ export interface Clip {
 async function snapshotItem(store: WorkspaceStore, laid: Map<string, Laid>, id: string, placement: StoredPlacement): Promise<ClipItem | null> {
   const entity = store.outline.get(id)
   if (!entity || entity.deleted) return null
-  const read = await store.session.read<{ payload: Record<string, Json> }>(id)
   const isGroup = entity.type_id === 'buckyos.container'
-  const children: ClipItem[] = []
   // a container's Blocks, and a node's children inside a control
-  for (const child of store.outline.childrenOf(id)) {
-    if (child.type_id !== 'buckyos.cell' && !isCanvasContainer(child)) continue
-    const item = await snapshotItem(store, laid, child.entity_id, child.placement ?? { x: 0, y: 0, w: 320, h: 200 })
-    if (item) children.push(item)
-  }
+  const inside = store.outline.childrenOf(id).filter((child) => child.type_id === 'buckyos.cell' || isCanvasContainer(child))
+  const [read, ...children] = await Promise.all([store.readBatched<{ payload: Record<string, Json> }>(id),
+    ...inside.map((child) => snapshotItem(store, laid, child.entity_id, child.placement ?? { x: 0, y: 0, w: 320, h: 200 }))])
   // a copy is never locked (标准对象的交互改进 §7.2)
   const { locked: _locked, ...payload } = read.content.payload
   void _locked
   const l = laid.get(id)
   const geom = l?.connector?.geom
   const control = l?.node ? store.outline.get(l.node.control) : undefined
-  return { id, isGroup, ...(isGroup ? { kind: entity.kind } : {}), placement, payload, children, ...(geom ? { ends: [geom.start.point, geom.end.point] as [Point, Point] } : {}),
+  return { id, label: objectTitle(store, id) || (isGroup ? controlRegistry.get(entity.kind)?.title ?? aiwsT('aiworkspace.canvas.group') : ''), isGroup, ...(isGroup ? { kind: entity.kind } : {}), placement, payload,
+    children: children.filter((child) => child !== null), ...(geom ? { ends: [geom.start.point, geom.end.point] as [Point, Point] } : {}),
     ...(l?.node ? { node: true, controlKind: control?.kind ?? undefined, controlConfig: (control?.config ?? {}) as Record<string, Json> } : {}) }
 }
 
@@ -89,8 +91,9 @@ function worldPlacement(l: Laid): StoredPlacement {
   return { x: Math.round(l.rect.x), y: Math.round(l.rect.y), w: Math.round(l.rect.w), h: Math.round(l.rect.h), ...(l.rotation ? { rotation: l.rotation } : {}) }
 }
 
-/** The clip of the top-level selection (a copy snapshots the view payloads now; Ctrl+D duplicates through it). */
-export async function makeClip(store: WorkspaceStore, surfaceId: string, laid: Map<string, Laid>, selection: ReadonlySet<string>, kind: 'copy' | 'cut'): Promise<Clip | null> {
+/** The clip of the top-level selection (a copy snapshots the view payloads now; Ctrl+D duplicates through it).
+ * `shown`: a copy that is kept reads the data its Blocks show too. */
+export async function makeClip(store: WorkspaceStore, surfaceId: string, laid: Map<string, Laid>, selection: ReadonlySet<string>, kind: 'copy' | 'cut', shown?: ShownReader): Promise<Clip | null> {
   // a cut moves the objects: locked ones stay out of it
   const ids = topLevel(laid, new Set(selection)).filter((id) => kind === 'copy' || !(laid.get(id)?.locked ?? store.outline.get(id)?.locked))
   const pinned = ids.filter((id) => store.outline.get(id)?.placement?.viewport)
@@ -98,14 +101,13 @@ export async function makeClip(store: WorkspaceStore, surfaceId: string, laid: M
   if (ids.length === 0 || !bounds) return null
   const items: ClipItem[] = []
   if (kind === 'copy') {
-    for (const id of ids) {
+    items.push(...(await Promise.all(ids.map(async (id) => {
       const l = laid.get(id)
       const stored = store.outline.get(id)?.placement
       const placement = stored?.viewport ? stored : l && worldPlacement(l)
-      if (!placement) continue
-      const item = await snapshotItem(store, laid, id, placement)
-      if (item) items.push({ ...item, stored })
-    }
+      const item = placement ? await snapshotItem(store, laid, id, placement) : null
+      return item ? [{ ...item, stored }] : []
+    }))).flat())
   } else {
     for (const id of ids) {
       const l = laid.get(id)
@@ -121,8 +123,19 @@ export async function makeClip(store: WorkspaceStore, surfaceId: string, laid: M
         ...(l.node ? { node: true, controlKind: control?.kind ?? undefined, controlConfig: (control?.config ?? {}) as Record<string, Json> } : {}) })
     }
   }
-  return { workspaceId: store.session.workspaceId, surfaceId, kind, ids, items, bounds, pastes: 0 }
+  const flat = (list: ClipItem[]): ClipItem[] => list.flatMap((item) => [item, ...flat(item.children)])
+  const data = kind === 'copy' && shown ? await readClipData(store, flat(items), shown) : { data: new Map(), shown: new Map() }
+  return { workspaceId: store.session.workspaceId, surfaceId, kind, ids, items, bounds, pastes: 0, ...data }
 }
+
+/** Copies still reading what their Blocks show: a deletion waits for them (./CanvasView.tsx). */
+const copiesOf = perWorkspace(() => new Set<Promise<unknown>>())
+export function holdForCopy(store: WorkspaceStore, clip: Promise<unknown>) {
+  const copies = copiesOf(store)
+  const settled = clip.catch(() => null).finally(() => copies.delete(settled))
+  copies.add(settled)
+}
+export const copySettled = async (store: WorkspaceStore) => { await Promise.all(copiesOf(store)) }
 
 /** Does a Block size itself inside a control (a text view, a control that wraps its Blocks)? Its pasted size then stays
  * "auto"; a box-sized control keeps the size the user gave it. */
@@ -145,8 +158,9 @@ export interface PasteTarget {
 }
 
 /** The operations of one paste (one commit); `newIds` are the top-level identities to select afterwards;
- * `refused` says why nothing is pasted. */
-export function pasteOperations(store: WorkspaceStore, clip: Clip, target: PasteTarget): { operations: Operation[]; newIds: string[]; label: string; refused?: string } {
+ * `refused` says why nothing is pasted. `placed`: the clip's data as it is here (./clipPlace.ts); a copy made on this
+ * canvas and pasted at once does without. */
+export function pasteOperations(store: WorkspaceStore, clip: Clip, target: PasteTarget, placed?: PlacedClip): { operations: Operation[]; newIds: string[]; label: string; refused?: string } {
   if (!target.isFree && hasLines(clip.items)) return { operations: [], newIds: [], label: '', refused: aiwsT('aiworkspace.canvas.clipboard.linesOnFlowPage') }
   // ink is written on free canvases (a flow page's handwriting is a later extension)
   if (!target.isFree && (clip.kind === 'copy' ? hasInk(clip.items) : clip.items.some((item) => store.outline.get(item.id)?.view_type === 'ink' || store.outline.descendants(item.id).some((d) => d.view_type === 'ink')))) {
@@ -232,9 +246,10 @@ export function pasteOperations(store: WorkspaceStore, clip: Clip, target: Paste
     return { operations, newIds, label: aiwsT('aiworkspace.canvas.clipboard.moveLabel', { count: newIds.length }) }
   }
   // every identity first, so a line can be rebound to the copy of an object it was copied with
-  const fresh = new Map<string, string>()
+  const fresh = placed?.fresh ?? new Map<string, string>()
   const allocate = (item: ClipItem) => { fresh.set(item.id, randomId(item.isGroup ? 'g' : 'c')); item.children.forEach(allocate) }
-  clip.items.forEach(allocate)
+  if (!placed) clip.items.forEach(allocate)
+  operations.unshift(...placed?.operations ?? [])
   const lines: Operation[] = []
   // a copied stroke is a stroke of its own: its segments get one new logical id, so erasing one never takes the other
   const strokes = new Map<string, string>()
@@ -269,7 +284,7 @@ export function pasteOperations(store: WorkspaceStore, clip: Clip, target: Paste
         return copy && b?.anchor ? { entity_id: copy, anchor: b.anchor } : null
       }
       const { rect, flip } = boxOf({ x: item.ends[0].x + dx, y: item.ends[0].y + dy }, { x: item.ends[1].x + dx, y: item.ends[1].y + dy })
-      const { flip: _flip, ...rest } = item.payload
+      const { flip: _flip, ...rest } = placed?.payload(item) ?? item.payload
       void _flip
       const payload: Record<string, Json> = { ...rest, start: rebind(item.payload.start), end: rebind(item.payload.end), ...(flip.h || flip.v ? { flip: { ...(flip.h ? { h: true } : {}), ...(flip.v ? { v: true } : {}) } } : {}) }
       lines.push({ op: 'entity.create', entity_id: id, type_id: 'buckyos.cell', parent_id: parentId, order_key: orderKey, placement: { x: rect.x - origin.x, y: rect.y - origin.y, w: rect.w, h: rect.h }, payload })
@@ -277,9 +292,10 @@ export function pasteOperations(store: WorkspaceStore, clip: Clip, target: Paste
     }
     const own = item.isGroup ? null : ownData(item.payload)
     // a slot is a role among siblings (R22): kept inside a copied parent (a new namespace), dropped by the copy itself
-    const { slot: _slot, ...base } = item.payload
+    const settings = placed?.payload(item) ?? item.payload
+    const { slot: _slot, ...base } = settings
     void _slot
-    const kept = top ? base : item.payload
+    const kept = top ? base : settings
     const payload = own ? { ...kept, source_ref: { ...(kept.source_ref as Record<string, Json>), entity_id: own } } : freshInk(kept)
     operations.push({ op: 'entity.create', entity_id: id, type_id: item.isGroup ? 'buckyos.container' : 'buckyos.cell', parent_id: parentId, order_key: orderKey, ...(placement ? { placement } : {}), payload })
     const here = placement ? { x: origin.x + (num(placement.x) ?? 0), y: origin.y + (num(placement.y) ?? 0) } : origin
@@ -309,13 +325,15 @@ export function pasteOperations(store: WorkspaceStore, clip: Clip, target: Paste
   })
   // lines after every object they may be bound to (§7: a binding needs its target to exist)
   operations.push(...lines)
+  const copies = new Set(fresh.values())
   for (const op of operations) {
     const payload = op.payload as { view?: {type:string}; config?: {source?:{cell_id:string}}; bindings?: {directory?:{entity_id:string}} } | undefined
     if (payload?.view?.type !== 'photo_wall') continue
     const source = payload.config?.source?.cell_id
     const dir = payload.bindings?.directory?.entity_id
-    if (source && dir && fresh.has(source)) {
-      op.payload = { ...payload, config: { ...payload.config, source: {cell_id:fresh.get(source)!} },
+    const cell = source && (fresh.get(source) ?? (copies.has(source) ? source : undefined))
+    if (cell && dir) {
+      op.payload = { ...payload, config: { ...payload.config, source: {cell_id:cell} },
         bindings:{ ...payload.bindings,directory:{entity_id:cloned.get(dir) ?? dir} } }
     }
   }
