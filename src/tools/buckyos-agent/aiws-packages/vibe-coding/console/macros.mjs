@@ -1,0 +1,120 @@
+/* The macros of the console: `front/` runs in the page of the person who presses a button and makes pages, writes rows and
+ * asks (its source exports the contract), `back/` runs with the Agent or on a device, `tidy` is a request the Agent carries
+ * out itself. Each can be replaced by another one that takes and writes the same. */
+
+import { Buffer } from 'node:buffer'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { fieldsOf } from './schema.mjs'
+
+const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+const sha = (text) => createHash('sha256').update(text).digest('hex')
+const canonical = (v) => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])])) : v
+export const assets = []
+
+const task = ['标识', '名称', '类型', '状态', '目标', '来源', '英文名', '分支', 'Runtime', '目录', '仓库清单', '版本']
+const ops = ['运行', '操作', '对象', '结果', '目标', '附加意图', '报告', '设备', '任务', '版本']
+const devices = ['linux', 'macos', 'windows'].map((resource) => ({ id: 'external.run', version: 1, resource, max_calls: 1 }))
+const github = (name, max_calls) => ({ id: 'github.' + name, version: 1, resource: 'github', max_calls })
+const runtime = { type: 'resource', command: 'external.run', title: 'Runtime' }
+const agent = { type: 'enum', title: '执行者', values: ['codex', 'claude'], default: 'codex' }
+const hint = { type: 'text', title: '附加意图', optional: true, max: 4000 }
+const theTask = { type: 'record', input: 'tasks', title: '任务', show: ['名称', '类型', '分支', '目录'] }
+
+const back = {
+  issues: {
+    title: '同步 Issue', about: '读取勾选了「同步 Issue」的仓库，首次收录打开的 Issue，之后增量更新。只读 GitHub，保留人工补充和处理结果。',
+    commands: [github('issues', 60)], confirm: false,
+    inputs: { repos: ['名称', '地址', '同步 Issue', '已同步到', '续读位置'], issues: ['标识', '标题', '状态', '正文'] },
+    results: { issues: ['标识', '标题', '地址', '仓库', '编号', '状态', '正文', '作者', '更新时间'], repos: ['同步结果', '同步时间', '已同步到', '续读位置'] },
+  },
+  pulls: {
+    title: '同步 PR', about: '读取勾选了「同步 PR」的仓库。PR 按分支归到对应任务的版本，没有任务的归到默认版本。只读 GitHub。',
+    commands: [github('pulls', 40), github('pull', 50)], confirm: false,
+    inputs: { repos: ['名称', '地址', '同步 PR'], versions: ['标识', '默认', '状态'], tasks: ['分支', '版本'], pulls: ['标识', '标题', '状态', '仓库', '编号', '提交', '版本'] },
+    results: { pulls: ['标识', '标题', '状态', '仓库', '编号', '分支', '目标分支', '作者', '地址', '提交', '版本', '更新时间'] }, text: true,
+  },
+  setup: {
+    title: '准备开发环境', about: '在选定的 Runtime 上定位授权仓库，为任务建立分支和工作树，按清单放好私有文件。再次运行沿用原目录，不覆盖已有内容。',
+    commands: devices, confirm: true, exclusive: 'task', params: { task: theTask, runtime },
+    inputs: { tasks: task, repos: ['名称', '目标分支', '主仓', '布局', '目录'], files: ['清单名', '仓库', '放到', '必需'] },
+    results: { tasks: ['Runtime', '目录', '分支', '环境', 'Agent 说明', '仓库清单'] }, log: true,
+  },
+  plan: {
+    title: '生成或调整计划', about: '让执行者只读查看任务目录，按目标和附加意图拆出或调整 TODO。不删除已有的 TODO，已完成的保持原样。',
+    commands: devices, confirm: true, exclusive: 'task', params: { task: theTask, hint, agent, runtime },
+    inputs: { tasks: task, prompts: ['操作', '提示词'], todos: ['标识', '任务', '任务项', '说明', '状态'] },
+    results: { todos: ['标识', '任务', '任务项', '说明', '状态', '顺序'] }, log: true,
+  },
+  run: {
+    title: '执行任务', about: '在任务目录里启动执行者。「修改代码」会留下改动和提交，不推送。「只产出报告」用于审查和测试，代码有变化时报错。',
+    commands: devices, confirm: true, exclusive: 'task',
+    params: { task: theTask, todo: { type: 'record', input: 'todos', title: 'TODO', optional: true, show: ['任务项', '说明', '状态'] }, mode: { type: 'enum', title: '方式', values: ['修改代码', '只产出报告'] }, hint, agent, runtime },
+    inputs: { tasks: task, prompts: ['操作', '提示词'], todos: ['标识', '任务', '任务项', '说明', '状态'] },
+    results: { todos: ['状态', '结果'], tasks: ['状态'] }, log: true,
+  },
+}
+export const backs = Object.keys(back)
+
+export const fronts = {
+  repo: '添加仓库', version: '新建版本', default: '设为默认版本', task: '创建任务',
+  goal: '调整目标', plan: '生成或调整计划', setup: '准备开发环境', run: '执行 TODO', state: '设状态',
+}
+
+const program = (key, source, manifest, api_version, produces) => {
+  const digest = sha(JSON.stringify(canonical({ source: sha(source), manifest })))
+  const placeholder = '__console_src_' + digest + '__'
+  assets.push({ placeholder, key, base64: Buffer.from(source).toString('base64') })
+  return { language: 'js', api_version, source: placeholder, digest, manifest, produces, size: Buffer.byteLength(source) }
+}
+const wish = (entity_id, order_key, title, about, more) => ({
+  op: 'entity.create', entity_id, type_id: 'buckyos.wish', parent_id: 'macros', order_key, name: title,
+  payload: {
+    title, prompt: about, executor: 'xllm', output_mode: 'overwrite',
+    analysis: { schema_version: 'wish.analysis.v3', status: 'ready', prompt: about, context_prompt: about, summary: about, output_contract: { results: [], dynamic: true }, checks: [], blockers: [], warnings: [] },
+    ...more,
+  },
+})
+const input = (name, entity_id) => ({ name, entity_id, selector: { kind: 'entity' }, version: { mode: 'follow' } })
+
+export function backOp(key, order) {
+  const spec = back[key]
+  const inputs = { ...spec.inputs, ...(spec.log ? { ops: ['运行'] } : {}) }
+  const results = { ...spec.results, ...(spec.log ? { ops } : {}) }
+  const declaration = { inputs, commands: spec.commands, confirm: spec.confirm, ...(spec.params ? { params: spec.params } : {}), ...(spec.exclusive ? { exclusive: spec.exclusive } : {}) }
+  const source = [
+    'const DECLARATION = ' + JSON.stringify(declaration, null, 2),
+    'export default async function main(aiws) {\n  aiws.declare(DECLARATION)\n  await run(aiws)\n}',
+    read('./back/' + key + '.js'), read('./back/lib.js'),
+  ].join('\n\n')
+  const manifest = canonical({
+    ...declaration,
+    inputs: Object.fromEntries(Object.entries(inputs).map(([name, fields]) => [name, { entity_id: name, type_id: 'buckyos.table-source', fields: fieldsOf(name, fields) }])),
+    results: { ...Object.fromEntries(Object.entries(results).map(([name, fields]) => [name, { type: 'table_rows', input: name, fields: fieldsOf(name, fields) }])), ...(spec.text ? { report: { type: 'richtext' } } : {}) },
+  })
+  const names = Object.keys(manifest.results)
+  const op = wish('back-' + key, order, spec.title, spec.about, {
+    inputs: Object.keys(inputs).map((name) => input(name, name)), output: { container_id: 'macros', surface_id: 'config', name: spec.title }, program: program(key, source, manifest, 4, names),
+  })
+  op.payload.analysis.output_contract = { results: names.map((name) => ({ name, ...(name === 'report' ? { type: 'richtext', title: spec.title } : { type: 'table_rows', target: name }) })), placement: 'below_wish' }
+  return op
+}
+
+export async function frontOp(key, order) {
+  const { contract } = await import(new URL('./front/' + key + '.js', import.meta.url).href)
+  return wish('front-' + key, order, fronts[key], fronts[key], { inputs: [], program: program('front-' + key, read('./front/' + key + '.js'), canonical({ inputs: {}, results: {}, ui: contract }), 5, []) })
+}
+
+/** The request each workbench has a copy of, with its version's own topics. */
+export function tidyOp(parent_id, order_key) {
+  const manifest = { inputs: { topics: { entity_id: 'topics', type_id: 'buckyos.table-source', fields: fieldsOf('topics', ['主题', '说明', '来源', '状态']) } }, results: { topics: { type: 'table_rows', input: 'topics', fields: fieldsOf('topics', ['主题', '说明', '来源', '状态']), key: ['主题'] } } }
+  return {
+    op: 'entity.create', entity_id: 'tidy', type_id: 'buckyos.wish', parent_id, order_key, name: '整理 Topic',
+    payload: {
+      title: '整理 Topic', executor: 'xllm', output_mode: 'overwrite', output: { container_id: parent_id, surface_id: 'bench', name: '整理 Topic' },
+      prompt: '把 Issue 表里「待整理」的条目和未规划意图里的便签，按用户目标归纳成主题。同一目标只留一个主题，已有的主题沿用原来的名称。「来源」逐条写清 Issue 的仓库、编号和地址，或便签的原话。已有主题的来源只增加不删除。拿不准归属的写在「说明」里。',
+      inputs: [input('issues', 'issues'), input('notes', 'backlog-content'), input('topics', 'topics')],
+      program: { language: 'agent', api_version: 3, manifest, digest: sha(JSON.stringify(canonical({ source: sha(''), manifest }))), produces: ['topics'] },
+    },
+  }
+}
