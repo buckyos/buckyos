@@ -18,6 +18,7 @@ function BindingField({ name, schema, required, value, change }: {
   const common = { required, 'aria-label': label, 'data-field': name }
   const number = schema.type === 'integer' || schema.type === 'number'
   const list = schema.type === 'array'
+  const structured = schema.type === 'object' || (list && name === 'argv')
   const [draft, setDraft] = useState<string | null>(null)
   return (
     <label className="aiws-dr-param">
@@ -33,6 +34,24 @@ function BindingField({ name, schema, required, value, change }: {
           <option value="">{t('aiworkspace.devicerun.choose')}</option>
           {schema.enum.map((item) => <option key={valueText(item)}>{valueText(item)}</option>)}
         </select>
+      ) : structured ? (
+        <textarea {...common} rows={4} spellCheck={false}
+          placeholder={list ? '[]' : '{}'} value={draft ?? (value === undefined ? '' : JSON.stringify(value, null, 2))}
+          onChange={(e) => {
+            const field = e.currentTarget
+            setDraft(field.value)
+            field.setCustomValidity('')
+            if (!field.value) return change(undefined)
+            let parsed: Json
+            try {
+              parsed = JSON.parse(field.value)
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) !== list) throw new Error()
+            } catch {
+              field.setCustomValidity(t('aiworkspace.data.value.invalidJson'))
+              return change(undefined)
+            }
+            change(parsed)
+          }} />
       ) : list ? (
         <textarea {...common} rows={3} placeholder={t('aiworkspace.devicerun.perLine')} value={draft ?? (Array.isArray(value) ? value.join('\n') : '')}
           onChange={(e) => {
@@ -121,11 +140,15 @@ function GrantsForm({ data, repos, focus }: { data: WorkspaceCommands; repos: st
           const grant = selected.get(key)
           const schema = definition?.resource_schema
           const kind = deviceKind(definition)
+          const external = definition?.resource_kind === 'external'
+          const copy = definition?.resource_kind === 'transfer'
+          const device = !!(kind || external || copy || definition?.device)
           const first = rows.find((r) => r.definition && r.request.resource === request.resource && selected.has(r.key))?.key === key
           const toggle = (checked: boolean) => {
             if (!checked) return select(key)
             const grant = newGrant(data, request, [...selected.values()])
             if (kind) grant.binding = { repos, isolated: false, ...grant.binding }
+            if (external) grant.binding = { argv: [], env: {}, ...grant.binding }
             select(key, grant)
           }
           const limits = definition && t('aiworkspace.devicerun.commandLimits', { calls: definition.max_calls, seconds: definition.timeout_ms / 1000 })
@@ -134,6 +157,9 @@ function GrantsForm({ data, repos, focus }: { data: WorkspaceCommands; repos: st
           const update = (patch: Partial<CommandGrant>) => { if (grant) select(key, { ...grant, ...patch }) }
           return (
             <fieldset key={key} disabled={busy} className="aiws-wd-section" data-testid="aiws-grant" data-command={request.id} data-resource={request.resource}>
+              {definition && <legend data-execution={device ? 'device' : 'service'}>
+                {device ? t('aiworkspace.devicerun.binding.device') : t('aiworkspace.devicerun.binding.service')}
+              </legend>}
               <label className="aiws-dr-check">
                 {!focus && <input type="checkbox" checked={!!grant} disabled={!grant && (!definition || !macros.length)} onChange={(e) => toggle(e.target.checked)} />}
                 <b>{request.id} v{request.version} · {request.resource}</b>
@@ -169,6 +195,18 @@ function GrantsForm({ data, repos, focus }: { data: WorkspaceCommands; repos: st
                       }} />
                     ))}
                   </div>}
+                  {first && (external || copy) && <>
+                    <div className="aiws-dr-value">
+                      {copy && valueText(grant.binding.source) + ' → '}
+                      {valueText(grant.binding.account)}{grant.binding.uid !== undefined && ' (' + valueText(grant.binding.uid) + ')'}
+                      {' · '}{valueText(grant.binding.runtime_id)}{' · '}{valueText(grant.binding.root)}
+                    </div>
+                    {external && <div className="aiws-warning">{t('aiworkspace.devicerun.binding.nodeShared')}</div>}
+                    {!data.grants.includes(grant) && <label className="aiws-dr-check">
+                      <input key={JSON.stringify(grant)} type="checkbox" required data-testid="aiws-confirm-device" />
+                      {t('aiworkspace.devicerun.binding.confirmDevice')}
+                    </label>}
+                  </>}
                   {first && kind && !!additions.length && <div>
                     <button type="button" className="aiws-link" data-testid="aiws-add-repositories" disabled={current.length + additions.length > 50}
                       onClick={() => update({ binding: { ...grant.binding, repos: [...current, ...additions] } })}>

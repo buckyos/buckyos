@@ -1,6 +1,6 @@
 //! Non-public shows in the store (第三期规划 §8.1, §8.3): the show lock closes a Workspace for document writes
 //! from every session, expires without renewal, and the temporary clone is a full copy that shares objects,
-//! keeps grants, wish runs and ids, never shows up in the list and is removed when the service starts again.
+//! keeps document ACLs, ordinary wish runs and ids, never shows up in the list and is removed when the service starts again.
 
 mod common;
 

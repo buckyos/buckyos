@@ -166,6 +166,17 @@ fn denied(request: &Value) -> WsError {
         .with_data(json!({"id":request["id"],"version":request["version"],"resource":request["resource"]}))
 }
 
+fn execution(contract: &Value) -> WsResult<&'static str> {
+    match (contract["id"].as_str(), contract["resource_kind"].as_str(), contract["device"].as_bool()) {
+        (Some("external.run"), Some("external"), Some(true)) if contract["version"] == 1 => Ok("external"),
+        (Some("file.copy"), Some("transfer"), Some(true)) if contract["version"] == 1 => Ok("transfer"),
+        (Some("external.run" | "file.copy"), _, _) | (_, Some("external" | "transfer"), _) => Err(denied(contract)),
+        (_, _, Some(false)) => Ok("krpc"),
+        (_, _, Some(true)) => Ok("job"),
+        _ => Err(denied(contract)),
+    }
+}
+
 async fn command_settings(state: &Arc<AppState>, ws_id: &str, caller: &Caller, update: Option<&Value>) -> WsResult<Value> {
     let c = caller.clone();
     with_ws(state, ws_id, move |ws| ws.require_macro_owner(&c)).await?;
@@ -203,6 +214,7 @@ async fn command_settings(state: &Arc<AppState>, ws_id: &str, caller: &Caller, u
                 .flatten()
                 .find(|c| c["id"] == id && c["version"] == item["version"])
                 .ok_or_else(|| denied(item))?;
+            execution(contract)?;
             let schedule = item["schedule"] == true;
             if contract["max_calls"].as_u64() < item["max_calls"].as_u64()
                 || item.get("schedule").is_some_and(|s| !s.is_boolean())
@@ -257,7 +269,31 @@ async fn command_settings(state: &Arc<AppState>, ws_id: &str, caller: &Caller, u
     }).await
 }
 
+// V1 releases that depended on an implicit import must stop before their first side effect.
+// Already recorded operations can still be queried and settled with the original grant.
+fn check_legacy_imports(body: &Value) -> WsResult<()> {
+    let ids: BTreeSet<_> = body["grants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|g| g["version"] == 1)
+        .filter_map(|g| g["id"].as_str())
+        .collect();
+    if ids
+        .iter()
+        .any(|id| matches!(*id, "coding.worktree" | "coding.develop" | "coding.verify" | "coding.test" | "github.accept"))
+        || ids.contains("github.bundle") && (ids.contains("coding.project") || ids.contains("coding.analyze"))
+    {
+        return Err(unavailable(
+            "COMMAND_REBIND_REQUIRED",
+            "this release depended on implicit file imports. Review the new commands, rebind and publish again",
+        ));
+    }
+    Ok(())
+}
+
 async fn platform_holds(state: &Arc<AppState>, owner: &str, body: &Value) -> WsResult<()> {
+    check_legacy_imports(body)?;
     let agent = &body["agent"];
     let (_, did) = owners_agent(state, owner, agent["agent_id"].as_str()).await?;
     if agent["did"] != did {
@@ -265,8 +301,14 @@ async fn platform_holds(state: &Arc<AppState>, owner: &str, body: &Value) -> WsR
     }
     let catalog = provider(json!({"op":"catalog"})).await?;
     for g in body["grants"].as_array().into_iter().flatten() {
-        if !catalog.as_array().is_some_and(|cs| cs.contains(&g["contract"])) {
+        if g["id"] != g["contract"]["id"] || g["version"] != g["contract"]["version"] || !catalog.as_array().is_some_and(|cs| cs.contains(&g["contract"])) {
             return Err(denied(g));
+        }
+        if matches!(execution(&g["contract"])?, "external" | "transfer") {
+            let binding = provider(json!({"op":"bind","id":g["id"],"version":g["version"],"binding":g["binding"]})).await?;
+            if binding != g["binding"] || g["schedule"] == true {
+                return Err(denied(g));
+            }
         }
     }
     Ok(())
@@ -308,7 +350,8 @@ fn release_view(release: &Value, owner: bool) -> Value {
     for cmd in contract["commands"].as_array_mut().into_iter().flatten() {
         if let Some(g) = matching(body["grants"].as_array().map(Vec::as_slice).unwrap_or_default(), cmd) {
             cmd["effect"] = g["contract"]["effect"].clone();
-            cmd["timeout_ms"] = g["contract"]["timeout_ms"].clone();
+            cmd["execution"] = json!(execution(&g["contract"]).ok());
+            cmd["timeout_ms"] = g["binding"].get("timeout_ms").unwrap_or(&g["contract"]["timeout_ms"]).clone();
             if owner {
                 cmd["binding"] = g["binding"].clone();
             }
@@ -926,12 +969,53 @@ pub fn decorate(ws: &Workspace, caller: &Caller, run: &Value, v: &mut Value, ful
         return Ok(());
     }
     let manage = ws.access(caller)?.ws_caps.has(Cap::Manage);
-    v["steps"] = json!(ws.run_steps(run["run_id"].as_str().unwrap_or(""))?.iter().map(|x| {
-        let r=&x["result"];
-        let mut o=json!({"seq":x["seq"],"kind":x["kind"],"target":x["target"],"action":x["action"],"version":x["request"]["version"],"device":x["device"]["name"],"state":x["state"],"duration_ms":r["duration_ms"],"error":r["error"],"started_at":x["started_at"],"ended_at":x["ended_at"]});
-        if manage {o["op_id"]=x["op_id"].clone();}
-        o
-    }).collect::<Vec<_>>());
+    let mut steps = Vec::new();
+    for x in ws.run_steps(run["run_id"].as_str().unwrap_or(""))? {
+        let full_receipt;
+        let r = if x["action"] == "external.run" && x["result"]["file"].is_string() {
+            full_receipt = ws.step_result(&x)?;
+            &full_receipt
+        } else {
+            &x["result"]
+        };
+        let mut o = json!({"seq":x["seq"],"kind":x["kind"],"target":x["target"],"action":x["action"],"version":x["request"]["version"],
+            "device":x["device"]["name"],"state":x["state"],"duration_ms":r["duration_ms"],"error":r["error"],
+            "started_at":x["started_at"],"ended_at":x["ended_at"]});
+        if manage {
+            o["op_id"] = x["op_id"].clone();
+            o["store_id"] = x["device"]["store_id"].clone();
+        } else if matches!(x["action"].as_str(), Some("external.run" | "file.copy")) && r["error"].is_object() {
+            o["error"] = json!({"code":r["error"]["code"]});
+        }
+        if x["action"] == "external.run" && r["result"].is_object() {
+            let process = &r["result"];
+            o["process_state"] = process["state"].clone();
+            for k in ["exit_code", "signal", "duration_ms", "truncated", "stdout_truncated", "stderr_truncated"] {
+                o[k] = process[k].clone();
+            }
+            if process["error"].is_object() {
+                o["error"] = json!({"code":process["error"]["code"]});
+                if manage {
+                    o["error"]["detail"] = process["error"]["detail"].clone();
+                }
+            }
+            if manage {
+                o["stdout"] = process["stdout"].clone();
+                o["stderr"] = process["stderr"].clone();
+            }
+        }
+        if x["action"] == "file.copy" {
+            let copy = if r["result"].is_object() { &r["result"] } else { r };
+            o["bytes_copied"] = copy["bytes_copied"].clone();
+            o["size"] = copy["size"].clone();
+            if manage {
+                o["source_store_id"] = x["device"]["source_store_id"].clone();
+                o["sha256"] = x["request"]["args"]["sha256"].clone();
+            }
+        }
+        steps.push(o);
+    }
+    v["steps"] = Value::Array(steps);
     if run["params"]["trial"] == json!(true) && run["state"] == json!("succeeded") {
         v["trial_results"] = run["candidate"]["results"].clone();
     }
@@ -951,6 +1035,12 @@ pub async fn pump(state: &Arc<AppState>, ws_id: &str, wish_id: &str) {
                 continue;
             }
             if r["detail"]["cancel"].is_null() {
+                if !at_work(ws, r["run_id"].as_str().unwrap_or(""))? {
+                    if let Err(e) = check_legacy_imports(&release["body"]) {
+                        revoke(ws, r, &e)?;
+                        continue;
+                    }
+                }
                 if let Err(e) = ws.release_holds(r) {
                     revoke(ws, r, &e)?;
                     continue;
@@ -1186,6 +1276,30 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
         Ok(run)
     };
     let run = state.with_ws(ws_id, current)?;
+    if p["phase"] == "progress" {
+        let key = s(p, "key")?;
+        trigger_holds(state, ws_id, &run)?;
+        return state.with_ws(ws_id, |ws| {
+            let run = current(ws)?;
+            ws.release_holds(&run)?;
+            if !run["detail"]["cancel"].is_null() {
+                return Err(WsError::new(Code::RunCancelled, "the run is being cancelled"));
+            }
+            let step = ws.run_step(run_id, key)?.ok_or_else(|| denied(p))?;
+            let size = p["size"].as_u64().ok_or_else(|| denied(p))?;
+            let offset = p["bytes_copied"].as_u64().ok_or_else(|| denied(p))?;
+            let req = &step["request"];
+            if step["action"] != "file.copy"
+                || offset > size
+                || size > req["binding"]["max_bytes"].as_u64().unwrap_or(0)
+                || req["args"]["size"].as_u64().is_some_and(|expected| expected != size)
+            {
+                return Err(denied(p));
+            }
+            ws.copy_progress(run_id, key, size, offset)?;
+            Ok(json!({"ok":true}))
+        });
+    }
     if p["phase"] == "end" {
         let key = s(p, "key")?;
         let step = state
@@ -1201,14 +1315,22 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
         let raw = &p["result"];
         let mut result = json!({"duration_ms":raw["duration_ms"].as_u64()});
         if raw["error"].is_object() || status == "unknown" {
+            if step["action"] == "file.copy" {
+                result["size"] = step["result"]["size"].clone();
+                result["bytes_copied"] = step["result"]["bytes_copied"].clone();
+            }
             let code = raw["error"]["code"]
                 .as_str()
-                .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+                .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')))
                 .unwrap_or("COMMAND_FAILED");
-            result["error"] =
-                json!({"code":code,"detail":redact(&raw["error"]["detail"].as_str().unwrap_or("command outcome unavailable").chars().take(1000).collect::<String>())});
+            result["error"] = json!({"code":code,"detail":redact(&raw["error"]["detail"].as_str().unwrap_or("command outcome unavailable").chars().take(1000).collect::<String>())});
         } else {
             result["result"] = validate(&step["request"], Some(&raw["result"]))?;
+            if matches!(step["action"].as_str(), Some("external.run" | "file.copy"))
+                && (result["result"]["op_id"] != step["op_id"] || result["result"]["store_id"] != step["device"]["store_id"])
+            {
+                return Err(denied(p));
+            }
             sanitized(&mut result["result"]);
         }
         let kept = state.with_ws(ws_id, |ws| {
@@ -1217,13 +1339,14 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
         })?;
         return Ok(json!({"ok":true,"state":status,"result":kept}));
     }
-    if p["phase"] != "begin"
+    let replay = p["phase"] == "replay";
+    if (!replay && p["phase"] != "begin")
         || p["kind"] != "command"
         || p.as_object().is_none_or(|o| {
             o.keys().any(|k| {
                 !matches!(
                     k.as_str(),
-                    "phase" | "kind" | "workspace_id" | "run_id" | "attempt" | "id" | "version" | "resource" | "args" | "nth" | "store_id"
+                    "phase" | "kind" | "workspace_id" | "run_id" | "attempt" | "id" | "version" | "resource" | "args" | "nth" | "store_id" | "source_store_id"
                 )
             })
         })
@@ -1243,7 +1366,16 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
         .find(|g| g["id"] == id && g["version"] == p["version"] && g["resource"] == resource)
         .ok_or_else(|| denied(p))?;
     let device = g["contract"]["device"] == true;
-    if device != p["store_id"].is_string() {
+    let transfer = execution(&g["contract"])? == "transfer";
+    if replay {
+        if !device || p.get("store_id").is_some() || p.get("source_store_id").is_some() {
+            return Err(denied(p));
+        }
+    } else if device != p["store_id"].is_string()
+        || transfer != p.get("source_store_id").is_some()
+        || transfer && !p["source_store_id"].as_str().is_some_and(|s| !s.is_empty() && s.len() <= 256)
+        || p["store_id"].as_str().is_some_and(|s| s.len() > 256 || s.is_empty() && id != "external.run")
+    {
         return Err(denied(p));
     }
     let nth = p["nth"].as_u64().ok_or_else(|| WsError::invalid_op("nth required"))?;
@@ -1262,7 +1394,7 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
     trigger_holds(state, ws_id, &run)?;
     tokio::runtime::Handle::current().block_on(writable(state, ws_id, s(&run["params"], "wish_id")?, body))?;
     let key = format!("{}#{nth}", step_digest("command", resource, id, &p["args"]));
-    let device = json!({"runtime_id":g["binding"]["runtime_id"],"name":g["binding"]["name"],"store_id":p["store_id"],"identity":did});
+    let device = json!({"runtime_id":g["binding"]["runtime_id"],"name":g["binding"]["name"],"store_id":p["store_id"],"source_store_id":p["source_store_id"],"identity":did});
     let step = StepRequest {
         key: &key,
         attempt,
@@ -1279,6 +1411,15 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
             return Err(WsError::new(Code::RunCancelled, "the run is being cancelled"));
         }
         ws.release_holds(&run)?;
+        if replay {
+            match ws.run_step(run_id, &key)? {
+                None => return Ok(json!({"state":"absent"})),
+                Some(previous) if previous["state"] == "started" => return Err(stale("settle the pending operation before replay")),
+                _ => {}
+            }
+        } else {
+            check_legacy_imports(body)?;
+        }
         ws.step_begin(run_id, &step)
     })?;
     v["key"] = json!(key);
@@ -1590,4 +1731,29 @@ async fn run_schedule(state: &Arc<AppState>, ws_id: &str, schedule: &Value, wind
     .await?;
     pump(state, ws_id, &wish_id).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incompatible_releases_stop_before_the_producer() {
+        let release = |ids: &[&str]| json!({"grants":ids.iter().map(|id| json!({"id":id,"version":1})).collect::<Vec<_>>()});
+        for ids in [
+            ["github.bundle", "coding.project"],
+            ["github.candidate", "coding.test"],
+            ["coding.develop", "github.accept"],
+        ] {
+            let error = check_legacy_imports(&release(&ids)).unwrap_err();
+            assert_eq!(error.sub, Some("COMMAND_REBIND_REQUIRED"));
+        }
+        for ids in [
+            ["github.issues", "github.status"],
+            ["github.candidate", "file.copy"],
+            ["external.run", "coding.project"],
+        ] {
+            check_legacy_imports(&release(&ids)).unwrap();
+        }
+    }
 }

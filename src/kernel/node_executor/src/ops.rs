@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use buckyos_api::{
     ComputerExecutionState, ComputerFeedbackState, ComputerResult,
-    executor_content_hash, executor_request_digest, ExecutorChannel, ExecutorChunk, ExecutorError,
+    executor_content_hash, executor_request_digest, ExecutorChannel, ExecutorChunk, ExecutorCommand, ExecutorError,
     ExecutorErrorCode, ExecutorFileResult, ExecutorLimits, ExecutorOpKind, ExecutorOpResult,
     ExecutorOpSpec, ExecutorOpState, ExecutorOpStatus, ExecutorOutputSummary, ExecutorProfile,
     ExecutorRunAs, EXECUTOR_MAX_QUERY_BYTES, EXECUTOR_MAX_QUERY_WAIT_MS,
@@ -180,8 +180,26 @@ fn validate_spec(spec: &ExecutorOpSpec, limits: &ExecutorLimits) -> Result<(), E
             env_overrides,
             execution_timeout_ms,
         } => {
-            if cmd.trim().is_empty() || cmd.contains('\0') {
-                return Err(err(ExecutorErrorCode::InvalidArgument, "cmd is empty or contains NUL"));
+            match cmd {
+                ExecutorCommand::Shell(script) => {
+                    if script.trim().is_empty() || script.contains('\0') {
+                        return Err(err(ExecutorErrorCode::InvalidArgument, "cmd is empty or contains NUL"));
+                    }
+                }
+                ExecutorCommand::Program { program, args, max_output_bytes } => {
+                    if program.trim().is_empty() || program.contains('\0') || args.iter().any(|arg| arg.contains('\0')) {
+                        return Err(err(ExecutorErrorCode::InvalidArgument, "invalid program or argument"));
+                    }
+                    if *max_output_bytes == 0 {
+                        return Err(err(ExecutorErrorCode::InvalidArgument, "max_output_bytes is 0"));
+                    }
+                    #[cfg(windows)]
+                    if Path::new(program).extension().and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
+                    {
+                        return Err(err(ExecutorErrorCode::InvalidArgument, "batch files require a command interpreter"));
+                    }
+                }
             }
             abs(cwd)?;
             for (k, v) in env_overrides {
@@ -337,24 +355,7 @@ impl OpsManager {
                 duplicate: true,
             });
         }
-        let budget = OpBudget {
-            execution_timeout_ms: match &spec {
-                ExecutorOpSpec::AiwsJob { execution_timeout_ms, .. } => (*execution_timeout_ms).min(ctx.limits.max_execution_ms),
-                ExecutorOpSpec::Computer { request } => request.execution_timeout_ms().min(ctx.limits.max_execution_ms),
-                ExecutorOpSpec::Exec {
-                    execution_timeout_ms,
-                    ..
-                } => execution_timeout_ms
-                    .unwrap_or(ctx.limits.max_execution_ms)
-                    .min(ctx.limits.max_execution_ms),
-                _ => 0,
-            },
-            max_output_bytes: ctx.limits.max_output_bytes_per_stream,
-            max_file_bytes: match &spec {
-                ExecutorOpSpec::Computer { .. } => ctx.limits.max_computer_image_bytes,
-                _ => ctx.limits.max_file_bytes,
-            },
-        };
+        let budget = OpBudget::for_spec(&spec, &ctx.limits);
         let record = OpRequestRecord {
             schema_version: STORE_SCHEMA_VERSION,
             store_id,
@@ -565,10 +566,7 @@ impl OpsManager {
         let max = max_bytes
             .unwrap_or(EXECUTOR_MAX_QUERY_BYTES)
             .min(EXECUTOR_MAX_QUERY_BYTES);
-        let (data, retained) = self
-            .store
-            .read_chunk(key, channel, offset, max)
-            .map_err(internal)?;
+        let (data, retained) = self.store.read_chunk(key, channel, offset, max)?;
         let summary = status.result.as_ref().and_then(|r| match channel {
             ExecutorChannel::Stdout => r.stdout.clone(),
             ExecutorChannel::Stderr => r.stderr.clone(),
@@ -857,12 +855,28 @@ impl OpsManager {
 
     async fn run_process(&self, op: &Arc<ActiveOp>, record: &OpRequestRecord) -> ExecutorOpResult {
         let (command, input, mut env, workdir) = match &record.spec {
-            ExecutorOpSpec::Exec { cmd, cwd, env_overrides, .. } => (
-                shell_command(&self.shell),
-                cmd.as_bytes().to_vec(),
-                self.base_env(&op.profile, env_overrides),
-                WorkerJob::ResolveDir { path: cwd.clone(), roots: op.profile.workdir_roots.clone() },
-            ),
+            ExecutorOpSpec::Exec { cmd, cwd, env_overrides, .. } => {
+                let (command, input) = match cmd {
+                    ExecutorCommand::Shell(script) => (shell_command(&self.shell), script.as_bytes().to_vec()),
+                    ExecutorCommand::Program { program, args, .. } => {
+                        #[cfg(windows)]
+                        let program = if program.contains(['/', '\\']) {
+                            Path::new(cwd).join(program)
+                        } else {
+                            PathBuf::from(program)
+                        };
+                        let mut command = tokio::process::Command::new(program);
+                        command.args(args);
+                        (command, Vec::new())
+                    }
+                };
+                (
+                    command,
+                    input,
+                    self.base_env(&op.profile, env_overrides),
+                    WorkerJob::ResolveDir { path: cwd.clone(), roots: op.profile.workdir_roots.clone() },
+                )
+            }
             ExecutorOpSpec::AiwsJob { job, .. } => {
                 let Some(root) = op.profile.workdir_roots.first() else {
                     return Self::failed(internal("no workspace root"), ExecutorOpState::Failed)
@@ -911,7 +925,8 @@ impl OpsManager {
                 ExecutorOpState::Cancelled,
             );
         }
-        let mut process = match spawn_process(command, &self.identity, run_as.as_ref(), &cwd, &env) {
+        let direct = matches!(&record.spec, ExecutorOpSpec::Exec { cmd: ExecutorCommand::Program { .. }, .. });
+        let mut process = match spawn_process(command, &self.identity, run_as.as_ref(), &cwd, &env, direct) {
             Ok(c) => c,
             Err(e) => {
                 drop(gate);
@@ -929,11 +944,12 @@ impl OpsManager {
             return Self::failed(internal("failed to record process startup"), ExecutorOpState::Failed);
         }
 
-        let mut stdin = process.child.stdin.take().expect("piped stdin");
-        tokio::spawn(async move {
-            let _ = stdin.write_all(&input).await;
-            let _ = stdin.shutdown().await;
-        });
+        if let Some(mut stdin) = process.child.stdin.take() {
+            tokio::spawn(async move {
+                let _ = stdin.write_all(&input).await;
+                let _ = stdin.shutdown().await;
+            });
+        }
         let dir = self.store.op_dir(&op.key);
         let (stop_tx, stop_rx) = watch::channel(false);
         let limit = record.budget.max_output_bytes;
@@ -949,6 +965,7 @@ impl OpsManager {
                 dir.join(channel.as_str()),
                 self.store.tmp_dir(),
                 limit,
+                !direct,
                 channel,
                 op.clone(),
                 self.events.clone(),
@@ -1329,6 +1346,12 @@ impl TailRing {
     }
 
     async fn push(&mut self, mut data: &[u8]) -> std::io::Result<()> {
+        if data.len() as u64 > self.size {
+            let skip = data.len() - self.size as usize;
+            data = &data[skip..];
+            self.written += skip as u64;
+            self.file.seek(SeekFrom::Start(self.written % self.size)).await?;
+        }
         while !data.is_empty() {
             let at = self.written % self.size;
             if at == 0 {
@@ -1345,7 +1368,7 @@ impl TailRing {
     /// Replace `path`, which holds the first `limit` bytes, with the start,
     /// a line saying how much is left out, and the end. A crash before the
     /// rename leaves the first `limit` bytes.
-    async fn finish(mut self, path: &Path, limit: u64) -> std::io::Result<()> {
+    async fn finish(mut self, path: &Path, limit: u64, inline_omission: bool) -> std::io::Result<()> {
         self.file.flush().await?;
         let mut ring = self.file.into_std().await;
         let path = path.to_path_buf();
@@ -1358,7 +1381,9 @@ impl TailRing {
                 let mut first = std::fs::File::open(&path)?;
                 let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
                 copy(&mut (&mut first).take(head), &mut out)?;
-                write!(out, "\n[... {written} bytes omitted ...]\n")?;
+                if inline_omission {
+                    write!(out, "\n[... {written} bytes omitted ...]\n")?;
+                }
                 let from_first = size.saturating_sub(written);
                 first.seek(SeekFrom::Start(limit - from_first))?;
                 copy(&mut first.take(from_first), &mut out)?;
@@ -1396,6 +1421,7 @@ async fn collect(
     path: PathBuf,
     tmp_dir: PathBuf,
     limit: u64,
+    inline_omission: bool,
     channel: ExecutorChannel,
     op: Arc<ActiveOp>,
     events: broadcast::Sender<OpEvent>,
@@ -1469,7 +1495,7 @@ async fn collect(
         } else {
             drop(f);
             let kept = match tail {
-                Some(Ok(ring)) => ring.finish(&path, limit).await,
+                Some(Ok(ring)) => ring.finish(&path, limit, inline_omission).await,
                 Some(Err(e)) => Err(e),
                 None => Ok(()),
             };

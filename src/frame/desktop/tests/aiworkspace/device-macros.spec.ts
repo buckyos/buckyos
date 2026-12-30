@@ -11,7 +11,7 @@ const body = (command: typeof system, args: object) => `
 export default async function main(aiws) {
   aiws.declare({ inputs: { tasks: ['编号', '标题', '状态'] }, params, commands, confirm, exclusive })
   const response = await aiws.buckyos.command(${JSON.stringify(command.id)}, ${JSON.stringify({ resource: command.resource, ...args })})
-  const version = response.version ?? response.sha ?? response.html_url
+  const version = response.version ?? response.sha ?? response.html_url ?? response.state
   aiws.result.rows('tasks', 'tasks', [{ 编号: aiws.request.params.todo, 状态: version ? '完成' : '失败' }], { key: ['编号'], fields: ['编号', '状态'], title: '任务' })
   aiws.result.text('report', version, { title: '报告' })
 }
@@ -135,6 +135,7 @@ test('workspace settings aggregate commands, preserve other grants and let only 
   await mainMenu(page, 'aiws-menu-workspace', 'aiws-menu-commands')
   const shared = page.locator('[data-testid="aiws-grant"][data-command="system.info"]')
   await expect(shared.locator('[data-wish-id]')).toHaveCount(2)
+  await expect(shared.locator('[data-execution="service"]')).toBeVisible()
   const media = page.locator('[data-testid="aiws-grant"][data-command="task.get"]')
   await media.getByRole('checkbox').check()
   await media.locator('[data-field="task_id"]').fill('transcode-1')
@@ -147,6 +148,77 @@ test('workspace settings aggregate commands, preserve other grants and let only 
   expect((await api.rpc(BOB, 'macro.grant', { workspace_id, revision: saved.revision, grants: [] })).error.sub_code).toBe('OWNER_ONLY')
   expect((await api.rpc(ALICE, 'macro.commands', { workspace_id })).revision).toBe(saved.revision)
   expect(agent.starts).toHaveLength(0)
+})
+
+test('a device grant requires valid structured arguments and a fresh account confirmation after edits', async ({ page, api }) => {
+  const run = { id: 'external.run', version: 1, resource: 'dev', max_calls: 1 }
+  const { workspace_id } = await workspace(api, `external grant ${Date.now()}`, false, run, { task: 'check' })
+  await openCanvas(page, ALICE, workspace_id)
+  await mainMenu(page, 'aiws-menu-workspace', 'aiws-menu-commands')
+  const grant = page.locator('[data-testid="aiws-grant"][data-command="external.run"]')
+  await expect(grant.locator('[data-execution="device"]')).toBeVisible()
+  await grant.getByRole('checkbox').check()
+  const field = (key: string) => grant.locator(`[data-field="${key}"]`)
+  const argv = ['check', { param: 'task', type: 'id' }]
+  const binding = {
+    account: 'builder', uid: 1001, runtime_id: 'dev', profile_id: 'exec-dev', executor_id: 'dev-01',
+    root: '/home/builder', cwd: 'work', program: '/opt/check', argv, env: { LANG: 'C' }, timeout_ms: 30000, max_output_bytes: 4096,
+  }
+  for (const [key, value] of Object.entries(binding)) {
+    await field(key).fill(typeof value === 'string' ? value : JSON.stringify(value))
+  }
+  const confirm = grant.getByTestId('aiws-confirm-device')
+  await confirm.check()
+  await field('argv').fill('{')
+  await expect(confirm).not.toBeChecked()
+  expect(await field('argv').evaluate((e: HTMLTextAreaElement) => e.checkValidity())).toBe(false)
+  await field('argv').fill(JSON.stringify(argv))
+  await confirm.check()
+  await page.getByTestId('aiws-grants-save').click()
+  await expect(grant).toHaveCount(0)
+  const saved = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+  expect(saved.grants).toEqual([expect.objectContaining({ ...run, binding })])
+  expect(agent.starts).toHaveLength(0)
+})
+
+test('the owner sees both process streams and their own limits after a nonzero exit', async ({ page, api }) => {
+  const run = { id: 'external.run', version: 1, resource: 'project', max_calls: 1 }
+  const { workspace_id } = await workspace(api, `external process ${Date.now()}`, true, run)
+  const settings = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+  const binding = {
+    account: 'builder', uid: 1001, runtime_id: 'dev', profile_id: 'exec-dev', executor_id: 'dev-01',
+    root: '/home/builder', cwd: 'work', program: '/opt/check', argv: [], env: {}, timeout_ms: 30000, max_output_bytes: 12,
+  }
+  const grants = [{ ...run, binding, agent: settings.agents[0].agent_id, schedule: false }]
+  const saved = await api.rpc(ALICE, 'macro.grant', { workspace_id, grants, revision: settings.revision })
+  expect(saved.ok, JSON.stringify(saved)).toBe(true)
+  const published = await api.rpc(ALICE, 'macro.publish', { workspace_id, wish_id: 'w', open: true, subjects: ['bob'] })
+  expect(published.release?.state, JSON.stringify(published)).toBe('open')
+  agent.fixture = { id: run.id, args: {}, result: {
+    state: 'exited', exit_code: 17, signal: null, stdout: 'ok', stderr: 'error detail',
+    stdout_truncated: false, stderr_truncated: true, truncated: true, duration_ms: 424,
+  } }
+  await openCanvas(page, ALICE, workspace_id)
+  await card(page).getByTestId('aiws-wish-run').click()
+  await dialog(page).getByTestId('aiws-device-param').getByRole('combobox').selectOption('t1')
+  await dialog(page).getByTestId('aiws-device-confirm').click()
+  const progress = dialog(page).getByTestId('aiws-device-run')
+  await expect(progress).toHaveAttribute('data-state', 'succeeded', { timeout: 30_000 })
+  const step = progress.getByTestId('aiws-device-step')
+  await expect(step).toHaveAttribute('data-state', 'done')
+  await expect(step).toContainText('进程已退出')
+  await expect(step).toContainText('退出码 17')
+  await expect(step).toContainText('test-store')
+  expect(agent.commands).toHaveLength(1)
+  await expect(step).toContainText(agent.commands[0])
+  await step.locator('summary').click()
+  await expect(step.locator('[data-stream="stdout"]')).toHaveText('ok')
+  await expect(step.locator('[data-stream="stderr"]')).toHaveText('error detail')
+  await expect(step.locator('details .aiws-warning')).toHaveCount(1)
+  await expect(step.locator('details div').filter({ hasText: 'stderr' })).toContainText('已截到上限')
+  const member = await api.rpc(BOB, 'proc.get', { workspace_id, run_id: await progress.getAttribute('data-run-id') })
+  expect(JSON.stringify(member)).not.toContain('error detail')
+  expect(JSON.stringify(member)).not.toContain('test-store')
 })
 
 test('C04 one member may verify a shared project but only the delivery macro may write to it', async ({ api }) => {

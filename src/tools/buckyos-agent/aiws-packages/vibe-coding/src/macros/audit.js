@@ -11,17 +11,16 @@ async function run(aiws) {
   const item = theItem(aiws, id, 'PR')
   const repo = reviewRepository(aiws, config, item)
   if (!repo) throw Error('请先在工作区配置仓库 ' + item.仓库 + '。')
-  const { pull, diff, artifact } = await aiws.buckyos.command('github.pull', { resource: 'github', repo: repo.path, number: item['PR 号'], detail: true })
+  const { pull } = await aiws.buckyos.command('github.pull', { resource: 'github', repo: repo.path, number: item['PR 号'] })
   if (pull.state !== 'OPEN') throw Error(item.编号 + ' 已经' + (pull.state === 'MERGED' ? '合并' : '关闭') + '，请重新扫描 PR。')
   const head = pull.headRefOid
-  if (!artifact || !validSha(head)) throw Error('缺少 PR 的受管提交包，请重新审查。')
+  if (!validSha(head)) throw Error('缺少 PR 的确定提交，请重新审查。')
   const asked = [
     expand(prompt, { 需求: item.标题, PR: item.编号, 分支: pull.headRefName, 目标分支: pull.baseRefName, 仓库: repo.path }),
     '## ' + item.编号 + '　' + pull.title + '\n' + clip(pull.body, 6000),
     '## 检查\n' + pullChecks(pull.statusCheckRollup),
-    '## 改动' + (diff.length > 300000 ? '（太长，只附前面一部分，其余请直接看代码）' : '') + '\n```diff\n' + diff.slice(0, 300000) + '\n```',
   ].join('\n\n')
-  const answer = await consult(aiws, tool, asked + CONTRACT, artifact)
+  const answer = await consult(aiws, tool, asked + CONTRACT, { repo: repo.path, base: pull.baseRefName, head, number: item['PR 号'] })
   const said = answer.answer ?? {}
   const verdict = ['可以合入', '需要修改', '有疑问'].includes(said.verdict) ? said.verdict : '有疑问'
   const findings = (Array.isArray(said.findings) ? said.findings : []).slice(0, 60)

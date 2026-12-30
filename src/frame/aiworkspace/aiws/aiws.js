@@ -311,6 +311,7 @@ export class ProgramHost {
         const key = c && `${c.id}/${c.resource}`
         if (!c || seen.has(key) || Object.keys(c).some((k) => !['id', 'version', 'resource', 'max_calls'].includes(k)) ||
           !/^[a-z0-9_-]+\.[a-z0-9_-]+$/.test(c.id) || /^(executor|agent|obj|aiws|rpc)\./.test(c.id) ||
+          (/^(external|file)\./.test(c.id) && (!['external.run', 'file.copy'].includes(c.id) || c.version !== 1)) ||
           !Number.isSafeInteger(c.version) || c.version < 1 || typeof c.resource !== 'string' || !/^[a-zA-Z_]\w{0,63}$/.test(c.resource) ||
           !Number.isSafeInteger(c.max_calls) || c.max_calls <= 0 || c.max_calls > 500) throw new Error('invalid or unavailable command request')
         seen.add(key)
@@ -347,6 +348,15 @@ export class ProgramHost {
     const { resource, ...args } = options
     const spec = this.declared?.commands?.find((c) => c.id === id && c.resource === resource)
     if (!spec) throw new Error(`command ${id} on ${resource} is not declared`)
+    if (id === 'external.run' && Object.keys(args).some((k) =>
+      /^(?:program|argv|cmd|cwd|env|binding|identity|token|agent|target|profile|account|uid|runtime|root|timeout_ms|max_output_bytes)$/i.test(k))) {
+      throw new Error('external.run accepts only approved business parameters')
+    }
+    if (id === 'file.copy' && (Object.keys(args).some((k) => !['sha256', 'size'].includes(k)) ||
+      typeof args.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(args.sha256) ||
+      ('size' in args && (!Number.isSafeInteger(args.size) || args.size < 0)))) {
+      throw new Error('file.copy needs a SHA-256 digest and optional size')
+    }
     const n = this.#calls.get(spec) ?? 0
     if (n >= spec.max_calls) throw new Error(`command ${id} exceeded max_calls`)
     this.#calls.set(spec, n + 1)

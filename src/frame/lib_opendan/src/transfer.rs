@@ -31,7 +31,7 @@ use crate::state::AgentStateClient;
 pub const ROLE_SESSION: &str = "session";
 pub const ROLE_WORKSPACE: &str = "workspace";
 /// Largest file copied through a Node Executor: every chunk stays in the
-/// node's operation ledger (its `max_store_bytes`, 2 GiB by default) for its
+/// node's transfer budget (`max_transfer_bytes`, 2 GiB by default) for its
 /// retention period.
 pub const MAX_NODE_TRANSFER_BYTES: u64 = 512 * 1024 * 1024;
 const TRANSFERS_DIR: &str = "transfers";

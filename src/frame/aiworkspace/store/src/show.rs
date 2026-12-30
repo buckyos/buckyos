@@ -7,6 +7,7 @@
 use crate::docdb::{db_err, meta_get, meta_set};
 use crate::service::Service;
 use crate::workspace::Workspace;
+use aiworkspace_core::id::is_prefixed_id;
 use aiworkspace_core::{Code, WsError, WsResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
@@ -57,6 +58,20 @@ impl Workspace {
 
 /// Concurrent show clones of one Workspace (D17).
 pub const MAX_CLONES: usize = 4;
+
+/// Show and session copies start from a full local database. A release, schedule or
+/// recoverable command belongs to the workspace in which its owner approved it.
+pub(crate) fn strip_command_state(local: &Connection) -> WsResult<()> {
+    local.execute_batch(
+        "BEGIN;
+         DELETE FROM run_steps;
+         DELETE FROM runs WHERE json_extract(params_json, '$.release_id') IS NOT NULL;
+         DELETE FROM macro_schedules;
+         DELETE FROM macro_releases;
+         DELETE FROM macro_grants;
+         COMMIT;",
+    ).map_err(db_err)
+}
 
 /// Hard-link every file of `src` into `dst` (same names): the runs of a clone share their working files.
 fn link_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -110,8 +125,8 @@ impl Service {
     }
 
     /// The temporary clone of a show (§8.3): both databases copied inside the source's writer, so the copy is one
-    /// consistent state; entity ids, `seq` / epoch, rich text lineages, grants and wish runs are kept (run folders
-    /// hard-linked), user state, locks and uploads are not. Objects are in the named store and the clone reads them
+    /// consistent state. It keeps entity ids, `seq` / epoch, rich text lineages, document ACLs and ordinary wish runs.
+    /// Command grants, delegated runs, user state, locks and uploads stay in the source. The clone reads objects
     /// through the source's bindings, sharing every asset, snapshot and program without copying a byte. Returns its id.
     pub fn clone_for_show(&self, source_id: &str, show_id: &str, expires_at: &str) -> WsResult<String> {
         let lease = self.allocate_workspace_id()?;
@@ -132,7 +147,16 @@ impl Service {
                     let conn = if name == "doc.sqlite" { &ws.doc } else { &ws.local };
                     conn.execute("VACUUM INTO ?1", [tmp.join(name).to_string_lossy().as_ref()]).map_err(db_err)?;
                 }
-                link_tree(&ws.dir.join("runs"), &tmp.join("runs")).map_err(io)?;
+                let local = Connection::open(tmp.join("local.sqlite")).map_err(db_err)?;
+                strip_command_state(&local)?;
+                // Only link surviving runs. A delegated run can have large receipts stored beside its work files.
+                let mut runs = local.prepare("SELECT run_id FROM runs").map_err(db_err)?;
+                for row in runs.query_map([], |r| r.get::<_, String>(0)).map_err(db_err)? {
+                    let run_id = row.map_err(db_err)?;
+                    if is_prefixed_id("run_", &run_id) {
+                        link_tree(&ws.dir.join("runs").join(&run_id), &tmp.join("runs").join(&run_id)).map_err(io)?;
+                    }
+                }
                 link_tree(&ws.dir.join("cache"), &tmp.join("cache")).map_err(io)?;
                 // the clone reads the source's current content for the show (D06); it counts on the source (D17)
                 let mut clones = live;

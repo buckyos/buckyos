@@ -37,10 +37,10 @@ async function run(aiws) {
     job = await versionAnalysis(aiws, tool, asked + CONTRACT)
   } else {
     if (all.some((row) => !row.样例 && existingTaskName(row) === task)) throw Error('规划目录与开发任务重名，请更换规划任务英文名。')
-    const project = await taskRepositories(aiws, config)
+    const project = taskRepositories(aiws, config)
     const context = project.repos.map(({ name, repo, base, sha }) => [name === project.primary ? '.' : '../' + name, name, repo, base, sha].join('　'))
     asked += '\n\n## 工作树\n' + context.join('\n')
-    job = await aiws.buckyos.command('coding.worktree', { resource: 'dev', mode: 'plan', task, ...project, tool, prompt: asked + CONTRACT + '\n当前为旧工作区，每项只填写一个 write 仓。' })
+    job = await projectTool(aiws, 'worktree', { mode: 'plan', task, ...project, tool, prompt: asked + CONTRACT + '\n当前为旧工作区，每项只填写一个 write 仓。' })
   }
   const answer = answerOf(job.text)
   const list = answer?.plan

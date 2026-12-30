@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use buckyos_api::{
     AiToolCall, encode_executor_control, encode_executor_data, executor_content_hash, is_forbidden_env_name,
-    read_executor_frame, ExecutorChannel, ExecutorClientInfo, ExecutorClientMessage,
+    read_executor_frame, ExecutorChannel, ExecutorClientInfo, ExecutorClientMessage, ExecutorCommand,
     ExecutorDataFrame, ExecutorDescribeOk, ExecutorDescribeRequest, ExecutorEdit,
     ExecutorEditRequest, ExecutorError, ExecutorErrorCode, ExecutorExecRequest, ExecutorFrame,
     ExecutorFileResult, ExecutorLimits, ExecutorLogin, ExecutorLoginOk, ExecutorOpRef, ExecutorOpState,
@@ -375,8 +375,18 @@ impl NodeClient {
         upload: Option<(&str, &[u8])>,
         wait: Duration,
     ) -> Result<ExecutorServerMessage, ExecutorError> {
+        self.request_with_attempts(build, upload, wait, self.attempts).await
+    }
+
+    async fn request_with_attempts(
+        &self,
+        build: impl Fn(&str, &str, &str) -> ExecutorClientMessage,
+        upload: Option<(&str, &[u8])>,
+        wait: Duration,
+        attempts: u8,
+    ) -> Result<ExecutorServerMessage, ExecutorError> {
         let mut last = unavailable("node executor stream lost");
-        for attempt in 0..self.attempts {
+        for attempt in 0..attempts {
             let conn = match self.conn().await {
                 Ok(conn) => conn,
                 Err(mut e) => {
@@ -497,6 +507,12 @@ impl NodeClient {
                 Ok(status) => return Ok(status),
                 Err(e) => e,
             };
+            if e.effect_unknown && matches!(op, RemoteOp::Exec { cmd: ExecutorCommand::Program { .. }, .. }) {
+                return match self.query(&loc.op_id, None, 0, 0).await {
+                    Ok((status, _)) => Ok(status),
+                    Err(query) => Err(query.unknown_effect()),
+                };
+            }
             unknown = e.effect_unknown || (unknown && e.code != ExecutorErrorCode::Busy);
             if matches!(e.code, ExecutorErrorCode::Busy | ExecutorErrorCode::Unavailable)
                 && Instant::now() + delay < deadline
@@ -534,7 +550,11 @@ impl NodeClient {
                 }), None, Duration::ZERO,
             ).await?,
             RemoteOp::Exec { cmd, cwd, env, timeout_ms } => {
-                self.request(
+                let attempts = match cmd {
+                    ExecutorCommand::Shell(_) => self.attempts,
+                    ExecutorCommand::Program { .. } => 1,
+                };
+                self.request_with_attempts(
                     |rid, store, run| {
                         ExecutorClientMessage::Exec(ExecutorExecRequest {
                             request_id: rid.into(),
@@ -542,7 +562,7 @@ impl NodeClient {
                             op_id: op_id.clone(),
                             run_id: run.into(),
                             call_id: call_id.clone(),
-                            cmd: cmd.to_string(),
+                            cmd: cmd.clone(),
                             cwd: cwd.to_string(),
                             env_overrides: (*env).clone(),
                             execution_timeout_ms: Some(*timeout_ms),
@@ -550,6 +570,7 @@ impl NodeClient {
                     },
                     None,
                     Duration::ZERO,
+                    attempts,
                 )
                 .await?
             }
@@ -790,7 +811,7 @@ pub(crate) enum RemoteOp<'a> {
     AiwsJob { job: &'a Value, timeout_ms: u64 },
     Computer { request: &'a buckyos_api::ComputerRequest },
     Exec {
-        cmd: &'a str,
+        cmd: ExecutorCommand,
         cwd: &'a str,
         env: &'a BTreeMap<String, String>,
         timeout_ms: u64,
@@ -956,29 +977,37 @@ static NEXT_LOCAL: AtomicU64 = AtomicU64::new(1);
 impl NodeClient {
     /// Reuse the locator of this call (same request) or create it.
     pub(crate) async fn locator(&self, call_id: &str, op: &RemoteOp<'_>) -> Result<OperationLocator, AgentToolError> {
+        self.operation_locator(call_id, op).await.map_err(tool_error)
+    }
+
+    async fn operation_locator(&self, call_id: &str, op: &RemoteOp<'_>) -> Result<OperationLocator, ExecutorError> {
         let binding = self.run.lock().expect("run binding").clone();
         let Some(run_dir) = binding.as_ref().and_then(|b| b.run_dir.clone()) else {
-            return Err(AgentToolError::ExecFailed(
-                "Capability: remote_node needs a persistent run directory for its operation locators".into(),
+            return Err(ExecutorError::new(
+                ExecutorErrorCode::Capability,
+                "remote_node needs a persistent run directory for its operation locators",
             ));
         };
         let digest = op.digest();
-        let existing = read_locator_checked(&run_dir, call_id)?;
+        let existing = read_locator_checked(&run_dir, call_id).map_err(|e| ExecutorError::new(ExecutorErrorCode::Internal, e.to_string()))?;
         if let Some(existing) = existing {
-            if existing.request_digest != digest || existing.kind != op.kind()
+            if existing.request_digest != digest
+                || existing.kind != op.kind()
                 || existing.executor_target != self.connector.executor_target()
                 || (existing.executor_target.is_none() && existing.node_did != self.node_did)
-                || existing.profile_id != self.profile_id {
-                return Err(AgentToolError::InvalidArgs(format!(
-                    "call {call_id} already has a different remote operation"
-                )));
+                || existing.profile_id != self.profile_id
+            {
+                return Err(ExecutorError::new(
+                    ExecutorErrorCode::Conflict,
+                    format!("call {call_id} already has a different remote operation"),
+                ));
             }
             return Ok(existing);
         }
         let executor_target = self.connector.executor_target();
         let store_id = match &executor_target {
             Some(target) => target.store_id.clone(),
-            None => self.login_info().await.map_err(tool_error)?.store_id,
+            None => self.login_info().await?.store_id,
         };
         let loc = OperationLocator {
             version: LOCATOR_VERSION,
@@ -995,11 +1024,11 @@ impl NodeClient {
             created_at_ms: now_ms(),
         };
         let path = locator_path(&run_dir, call_id);
-        let data = serde_json::to_vec_pretty(&loc).map_err(|e| AgentToolError::ExecFailed(e.to_string()))?;
+        let data = serde_json::to_vec_pretty(&loc).map_err(|e| ExecutorError::new(ExecutorErrorCode::Internal, e.to_string()))?;
         tokio::task::spawn_blocking(move || write_synced(&path, &data))
             .await
-            .map_err(|e| AgentToolError::ExecFailed(e.to_string()))?
-            .map_err(|e| AgentToolError::ExecFailed(format!("persist operation locator: {e}")))?;
+            .map_err(|e| ExecutorError::new(ExecutorErrorCode::Internal, e.to_string()))?
+            .map_err(|e| ExecutorError::new(ExecutorErrorCode::Internal, format!("persist operation locator: {e}")))?;
         Ok(loc)
     }
 
@@ -1139,7 +1168,7 @@ impl NodeBashRunner {
             .start_op(
                 &call_id,
                 RemoteOp::Exec {
-                    cmd: &req.command,
+                    cmd: ExecutorCommand::Shell(req.command.clone()),
                     cwd: &cwd,
                     env: &env,
                     timeout_ms,
@@ -1517,6 +1546,28 @@ impl RemoteNodeTarget {
         timeout_ms: u64,
         patience: Duration,
     ) -> Result<ExecutorOpStatus, ExecutorError> {
+        self.submit_operation(op_id, RemoteOp::Exec { cmd: cmd.into(), cwd, env, timeout_ms }, patience).await
+    }
+
+    pub async fn submit_program(
+        &self,
+        op_id: &str,
+        program: &str,
+        args: &[String],
+        cwd: &str,
+        env: &BTreeMap<String, String>,
+        timeout_ms: u64,
+        max_output_bytes: u64,
+        patience: Duration,
+    ) -> Result<ExecutorOpStatus, ExecutorError> {
+        if !self.caps.contains(&buckyos_api::ExecutorOp::Exec) {
+            return Err(ExecutorError::new(ExecutorErrorCode::Forbidden, "exec is not granted"));
+        }
+        let cmd = ExecutorCommand::Program {
+            program: program.into(),
+            args: args.to_vec(),
+            max_output_bytes,
+        };
         self.submit_operation(op_id, RemoteOp::Exec { cmd, cwd, env, timeout_ms }, patience).await
     }
 
@@ -1570,13 +1621,7 @@ impl RemoteNodeTarget {
     /// One remote operation under its own locator, waited for to its end.
     async fn op_status(&self, what: &str, op: RemoteOp<'_>) -> Result<ExecutorOpStatus, ExecutorError> {
         let call_id = format!("target-{}", uuid_like());
-        let loc = self.client.locator(&call_id, &op).await.map_err(|e| match e {
-            AgentToolError::Transport { message, effect_unknown } => {
-                let e = ExecutorError::new(ExecutorErrorCode::Unavailable, message);
-                if effect_unknown { e.unknown_effect() } else { e }
-            }
-            other => ExecutorError::new(ExecutorErrorCode::Internal, other.to_string()),
-        })?;
+        let loc = self.client.operation_locator(&call_id, &op).await?;
         self.client.submit(&loc, &op).await?;
         let status = self
             .client

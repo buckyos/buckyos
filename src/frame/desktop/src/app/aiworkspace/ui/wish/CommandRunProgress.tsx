@@ -18,6 +18,15 @@ const STEP_LABEL: Record<StepState, string> = {
   done: 'aiworkspace.devicerun.stepState.done', failed: 'aiworkspace.devicerun.stepState.failed', running: 'aiworkspace.devicerun.stepState.running', unknown: 'aiworkspace.devicerun.stepState.unknown',
 }
 
+const PROCESS_LABEL: Record<NonNullable<CommandRunStep['process_state']>, string> = {
+  not_dispatched: 'aiworkspace.devicerun.process.notDispatched',
+  refused: 'aiworkspace.devicerun.process.refused',
+  start_failed: 'aiworkspace.devicerun.process.startFailed',
+  exited: 'aiworkspace.devicerun.process.exited',
+  timed_out: 'aiworkspace.devicerun.process.timedOut',
+  cancelled: 'aiworkspace.devicerun.state.cancelled',
+}
+
 function StepIcon({ state, handled }: { state: StepState; handled: boolean }) {
   const { t } = useAiwsText()
   const Icon = state === 'done' ? Check : handled ? Minus : state === 'failed' ? X : state === 'unknown' ? HelpCircle : CircleDashed
@@ -31,23 +40,36 @@ function StepRow({ step, ended, last }: { step: CommandRunStep; ended: boolean; 
   const shown = state === 'running' && ended ? 'unknown' : state
   const handled = shown === 'failed' && !last && !step.error
   const meta = [
+    step.process_state && t(PROCESS_LABEL[step.process_state]),
+    step.source_store_id,
+    step.store_id,
     step.op_id,
+    step.signal ? 'signal ' + step.signal : '',
+    typeof step.bytes_copied === 'number' ? step.bytes_copied + ' / ' + step.size + ' B' : '',
+    step.sha256 && 'SHA-256 ' + step.sha256,
     typeof step.exit_code === 'number' ? t('aiworkspace.devicerun.exitCode', { code: step.exit_code }) : '',
     typeof step.duration_ms === 'number' ? durationText(step.duration_ms, text) : '',
     step.error ? runErrorText({ code: step.error.code ?? '', detail: step.error.detail, retryable: false }) ?? '' : '',
   ].filter(Boolean).join(' · ')
-  const output = [step.stdout, step.stderr].filter(Boolean).join('\n')
+  const streams = [
+    { name: 'stdout', value: step.stdout, truncated: step.stdout_truncated },
+    { name: 'stderr', value: step.stderr, truncated: step.stderr_truncated },
+  ].filter(({ value }) => typeof value === 'string')
   return (
     <li className="aiws-dr-step" data-testid="aiws-device-step" data-state={shown} data-kind={step.kind} data-action={step.action ?? ''}>
       <StepIcon state={shown} handled={handled} />
       <div className="aiws-dr-step-body">
         <div>{stepText(step)}</div>
         {meta && <div className={shown === 'failed' && !handled ? 'aiws-error' : 'aiws-muted'}>{meta}</div>}
-        {(step.command || output) && (
+        {step.error?.detail && !meta.includes(step.error.detail) && <pre className="aiws-dr-code">{step.error.detail}</pre>}
+        {(step.command || streams.length > 0) && (
           <details>
             <summary>{t('aiworkspace.devicerun.output')}</summary>
             {step.command && <pre className="aiws-dr-code">{step.command}</pre>}
-            {output && <pre className="aiws-dr-code">{output}</pre>}
+            {streams.map(({ name, value, truncated }) => <div key={name}>
+              <b>{name}</b>{truncated && <span className="aiws-warning"> · {t('aiworkspace.datasource.truncated')}</span>}
+              <pre className="aiws-dr-code" data-stream={name}>{value}</pre>
+            </div>)}
           </details>
         )}
       </div>

@@ -1664,8 +1664,10 @@ land where the task declared (`OUTPUT_NOT_DECLARED`).
 1. 工作区主人读取 `macro.commands`，通过 `macro.grant` 按修订号整体替换授权，再发布并指定可运行的人。授权、运行记录、版本和定时任务在 `local.sqlite`。升级到版本 3 时会停用旧设备版本、周期和执行凭证，保留历史与业务数据。
 2. `macro.prepare` 检查 Wish 的读和运行权限、所选记录与参数。确认凭证有效期十分钟，绑定人、工作区、Wish、版本、授权修订和记录摘要。`proc.start` 复核后创建运行，重复确认返回同一运行。
 3. 按 `max_concurrent` 排队，`exclusive` 防止同一参数重复运行。Agent 接收 `macro.start` 后需认领，未认领的派发上限为五次。发起人的权限决定能否运行和查看，受托 Agent 的权限决定能做什么。每步在 `run_steps` 记账后派发。
-4. 可信侧从工具包加载 WebSDK 命令注册表，按资源和契约验证输入、过滤结果。Zone 查询使用 Agent 会话，设备操作通过 NodeExecutor 的专用作业执行。恢复时按操作 ID 查回执，无法确认时记录 `OUTCOME_UNKNOWN`。写回冲突用 `proc.retry_write` 处理。
+4. 可信侧从工具包加载 WebSDK 命令注册表，按契约验证版本、授权、参数和结果。发布视图中 `execution` 区分原生 `krpc`、直接进程 `external`、显式复制 `transfer` 与旧作业 `job`。原生指令使用 Agent 会话调用服务。直接进程按固定程序和参数向 NodeExecutor 提交一次 `exec`。旧作业继续使用原授权，依赖隐式导入时要求重新绑定。按原 `store_id / op_id` 查回执，无法确认时记录 `OUTCOME_UNKNOWN`。写回冲突用 `proc.retry_write` 处理。
 5. 撤权、停止或更换绑定后停止新步骤，已派发的操作可以查询和取消。定时运行要求契约、主人授权和发布版本都允许，按时间窗口去重。
+
+`proc.get` 的 `steps` 区分回执登记状态和进程结果。`external.run` 返回 `process_state`、退出码、信号、耗时和两路截断标记。工作区管理者还可查看脱敏后的 stdout、stderr 及操作引用。`file.copy` 保存源和目标账本、SHA-256、字节数与进度。每次续传检查两端授权和原账本，校验临时文件后再改名并核对成品。不得通过计划隐式搬运文件。
 
 **The macro identity (权限需求 §4.5, Q31–Q32).** Coding and running read and write as the macro identity: the trigger's permissions
 as they are now, bounded by the wish's group when it is bound with `intersection` (`acl.bind_macro`; `union` adds nothing until
@@ -2592,7 +2594,7 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `macro.publish` / `macro.open` / `macro.stop` | experimental | `wish_id`, `revision?`, `agent?`, `limits?: { max_concurrent }`, `draft_digest?`, `open?`, `subjects?` (everyone who may run it: whoever had `run` on this wish and is left out loses it; absent: unchanged); `release_id`, `subjects?`; `wish_id` |
 | `macro.schedule` | experimental | `wish_id`, `every_secs?` (without it: off), `params?`, `timezone?` |
 | `macro.prepare` | experimental | `wish_id`, `params?`, `location?`, `event?`, `trial?: { agent?, revision?, draft_digest? }` (the owner: the draft, writes nothing) → what would run, its `problems` and, when there are none, a `confirm_token` |
-| `proc.step` | experimental | `run_id, attempt, phase: begin, kind: command, id, version, resource, args, nth, store_id?` 登记步骤，`phase: end, key, state, result` 登记回执 |
+| `proc.step` | experimental | `run_id, attempt, phase: begin, kind: command, id, version, resource, args, nth, store_id?, source_store_id?` 登记步骤，恢复时用 `phase: replay` 核对并重用已有设备回执，复制用 `phase: progress, key, size, bytes_copied` 报告进度，`phase: end, key, state, result` 登记回执 |
 | `proc.resume` / `proc.retry_write` | experimental | `run_id`, `overwrite?` — an interrupted run on a device is taken up again; the kept results of one are written again |
 | `proc.claim` | stable | `run_id`, `claim_token`, `executor?` — an executor takes the run (M3): the next attempt, a `run_token` (bearer for `proc.heartbeat` / `proc.report` / reads of this Workspace), a lease (90 s), and the stage it works on: `{ kind: model, stage, system, user, tools, model, iterations, source?, budget }` (analyze, code) or `{ kind: program, stage: run, source, manifest, budget }` |
 | `proc.heartbeat` | stable | `run_id`, `attempt`, `progress?` — renews the lease; a lapsed lease makes the run `interrupted` (D15) |

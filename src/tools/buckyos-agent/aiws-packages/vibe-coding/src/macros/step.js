@@ -29,15 +29,14 @@ async function run(aiws) {
   const asked = prompt + (hint?.trim() ? '\n\n## 补充指示\n' + hint.trim() : '') + (todo.row.待决问题 ? '\n\n## 上次留下的问题\n' + todo.row.待决问题 : '')
   if (todo.project?.task) return runProjectStep(aiws, todo, item, asked, tool, os)
   if (todo.repos.length && !todo.project?.legacy) throw Error('请先批准项目清单。')
-  const project = await taskRepositories(aiws, config, todo)
-  const { artifact } = project.repos.find((one) => one.name === project.primary)
+  const project = taskRepositories(aiws, config, todo)
   const resume = todo.row.未提交 ? { resume: todo.row.设备 } : {}
-  const prepared = await aiws.buckyos.command('coding.worktree', {
-    resource: 'dev', mode: 'develop', task, ...project, worktree: id, branch, head: from, ...resume,
+  const prepared = await projectTool(aiws, 'worktree', {
+    mode: 'develop', task, ...project, worktree: id, branch, head: from, ...resume,
   })
   if (!prepared.worktree) throw Error('工作树没有准备好。')
-  const job = await aiws.buckyos.command('coding.develop', {
-    resource: 'dev', tool, os, repo, branch, head: from, artifact, worktree: prepared.worktree, prompt: asked + CONTRACT,
+  const job = await projectTool(aiws, 'develop', {
+    tool, os, repo, branch, head: from, worktree: prepared.worktree, prompt: asked + CONTRACT,
     ...resume,
   })
   const said = answerOf(job.text) ?? {}
@@ -48,12 +47,10 @@ async function run(aiws) {
   const { head } = job
   const notes = [clip(job.report, 4000)]
   if (head !== from) {
-    if (!validSha(head) || !job.artifact || said.status !== 'done' || job.dirty) throw Error('开发作业返回的提交或验证回执不完整。')
-    const saved = await aiws.buckyos.command('github.accept', { resource: 'github', repo, branch, old: from, head, artifact: job.artifact })
-    if (saved.head !== head) throw Error('收回的提交与开发作业返回的不一致。')
+    if (!validSha(head) || said.status !== 'done' || job.dirty) throw Error('开发作业返回的提交或验证回执不完整。')
     after.验证 = job.verified === true ? '单仓验证通过' : job.verified === false ? '单仓验证未通过' : '未配置单仓验证'
     after.执行状态 = job.verified === false ? '验证未通过' : '待确认'
-    notes.push('### 改动', '```\n' + clip(saved.stat, 4000) + '\n```')
+    notes.push('本地提交　' + head)
   } else if (said.status === 'failed') {
     after.执行状态 = '失败'
   } else if (said.status === 'done' && from !== todo.base && !job.dirty) {
@@ -100,30 +97,20 @@ async function runProjectStep(aiws, todo, item, asked, tool, os) {
     '遇到需要人决定的问题请保留已有改动并提出问题。只输出 JSON 对象。',
     '{"status":"done 或 needs_input 或 failed","summary":"改动摘要","tests":[{"command":"命令","result":"结果"}],"questions":["待决问题"]}',
   ].join('\n\n')
-  const repos = []
-  for (const r of todo.repos) {
-    if (r.role === 'skip' && r.name !== p.primary) {
-      repos.push(r)
-      continue
-    }
-    const recover = r.role === 'write' && r.head && r.head !== r.sha && (!p.started || p.handoff)
-    repos.push(await getBundle(aiws, r, recover ? [{ branch: r.branch, head: r.head }] : []))
-  }
-  const args = projectArgs(p, 'develop', repos)
+  const args = projectArgs(p, 'develop', todo.repos)
   if (!p.started && !p.handoff) {
     args.expected = p.runtime
     delete args.resume
   }
-  const job = await aiws.buckyos.command('coding.project', { ...args, tool, os, prompt: instructions })
+  const job = await projectTool(aiws, 'project', { ...args, tool, os, prompt: instructions })
   const said = answerOf(job.text) ?? {}
-  const errors = []
   const notes = []
   let dirty = 0
   for (const r of todo.repos) {
     if (r.role === 'skip') continue
     const actual = job.repos.find((one) => one.name === r.name)
     if (!actual || actual.repo !== r.repo || actual.role !== r.role || actual.sha !== r.sha || actual.branch !== r.branch ||
-        actual.base !== r.base || !validSha(actual.head) || (r.role === 'read' && (actual.head !== r.sha || actual.dirty || actual.artifact)))
+        actual.base !== r.base || !validSha(actual.head) || (r.role === 'read' && (actual.head !== r.sha || actual.dirty)))
       throw Error(r.repo + ' 的实际工作树与批准记录不一致。')
     r.directory = actual.directory
     r.cache = actual.cache
@@ -132,26 +119,17 @@ async function runProjectStep(aiws, todo, item, asked, tool, os) {
     dirty += r.dirty
     const old = r.head || r.sha
     if (actual.head === old) continue
-    if (said.status !== 'done' || !actual.artifact) throw Error(r.repo + ' 的新提交没有有效的回执。')
+    if (said.status !== 'done' || actual.dirty) throw Error(r.repo + ' 的新提交没有有效的回执。')
     r.verified = actual.verified
     r.report = clip(actual.report, Math.min(2000, Math.floor(12000 / todo.writes.length)))
-    try {
-      const saved = await aiws.buckyos.command('github.accept', {
-        resource: 'github', repo: r.repo, branch: r.branch, old, head: actual.head, artifact: actual.artifact, project: true,
-      })
-      if (saved.head !== actual.head) throw Error('已收回的提交不一致。')
-      r.head = saved.head
-      delete r.pending
-      notes.push(r.repo + '\n' + clip(saved.stat, 3000))
-    } catch (error) {
-      r.pending = actual.head
-      errors.push(r.repo + ' ' + actual.head + '　' + clip(error.message, 400))
-    }
+    r.head = actual.head
+    delete r.pending
+    notes.push(r.repo + '　本地提交　' + r.head)
   }
   const next = { ...p, runtime: job.runtime, device: job.device, directory: job.directory, inspected: false, started: true, handoff: false }
   const head = todo.writes.find((r) => r.head && r.head !== r.sha)?.head
   const questions = texts(said.questions)
-  const status = errors.length ? '待收回' : said.status === 'failed' ? '失败' :
+  const status = said.status === 'failed' ? '失败' :
     said.status !== 'done' || !head || dirty ? '等待指令' : todo.writes.some((r) => r.verified === false) ? '验证未通过' : '待确认'
   if (status === '等待指令' && !questions.length) questions.push('没有可确认的新结果，请核对改动并补充指示。')
   const summary = clip(said.summary || job.text, 6000)
@@ -159,7 +137,7 @@ async function runProjectStep(aiws, todo, item, asked, tool, os) {
   const location = projectSummary({ ...next, repos: todo.repos })
   const after = {
     _id: todo.id, 状态: '进行中', 设备: job.device, 执行器: TOOL[tool], 运行: aiws.request.run_id, 摘要: summary,
-    待决问题: [...errors, ...questions].join('\n'), 未提交: dirty ? dirty + ' 个文件' : '', 执行状态: status, 验证: checks,
+    待决问题: questions.join('\n'), 未提交: dirty ? dirty + ' 个文件' : '', 执行状态: status, 验证: checks,
     提交: head || '', 仓库清单: JSON.stringify(todo.repos), 项目基线: JSON.stringify(next), 任务目录: location,
   }
   aiws.result.rows('plan', 'plan', [after], { fields: Object.keys(after).filter((k) => k !== '_id') })

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use buckyos_api::{
-    ExecutorChannel, ExecutorError, ExecutorErrorCode, ExecutorLimits, ExecutorOpKind,
+    ExecutorChannel, ExecutorCommand, ExecutorError, ExecutorErrorCode, ExecutorLimits, ExecutorOpKind,
     ExecutorOpResult, ExecutorOpSpec, ExecutorOpState, ExecutorOpStatus, ExecutorOutputSummary,
 };
 use fs2::FileExt;
@@ -33,6 +33,8 @@ use crate::now_ms;
 
 pub const STORE_SCHEMA_VERSION: u32 = 1;
 const RECORD_OVERHEAD_BYTES: u64 = 64 * 1024;
+const AIWS_RECEIPT_BYTES: u64 = 256 * 1024;
+const AIWS_CHUNK_RETENTION_SECS: u64 = 5 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Actor {
@@ -106,6 +108,35 @@ pub struct OpBudget {
     pub max_file_bytes: u64,
 }
 
+impl OpBudget {
+    pub fn for_spec(spec: &ExecutorOpSpec, limits: &ExecutorLimits) -> Self {
+        Self {
+            execution_timeout_ms: match spec {
+                ExecutorOpSpec::AiwsJob { execution_timeout_ms, .. } => (*execution_timeout_ms).min(limits.max_execution_ms),
+                ExecutorOpSpec::Computer { request } => request.execution_timeout_ms().min(limits.max_execution_ms),
+                ExecutorOpSpec::Exec {
+                    execution_timeout_ms,
+                    ..
+                } => execution_timeout_ms
+                    .unwrap_or(limits.max_execution_ms)
+                    .min(limits.max_execution_ms),
+                _ => 0,
+            },
+            max_output_bytes: match spec {
+                ExecutorOpSpec::Exec { cmd: ExecutorCommand::Program { max_output_bytes, .. }, .. } => {
+                    limits.max_output_bytes_per_stream.min(*max_output_bytes)
+                }
+                ExecutorOpSpec::AiwsJob { .. } => limits.max_output_bytes_per_stream.min(AIWS_RECEIPT_BYTES),
+                _ => limits.max_output_bytes_per_stream,
+            },
+            max_file_bytes: match spec {
+                ExecutorOpSpec::Computer { .. } => limits.max_computer_image_bytes,
+                _ => limits.max_file_bytes,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpRequestRecord {
     pub schema_version: u32,
@@ -120,6 +151,83 @@ pub struct OpRequestRecord {
     pub auth_generation: u64,
     pub budget: OpBudget,
     pub reservation_bytes: u64,
+}
+
+impl OpRequestRecord {
+    fn aiws_chunk_channel(&self) -> Option<ExecutorChannel> {
+        if !buckyos_api::is_aiws_node_profile_id(&self.identity.profile_id) {
+            return None;
+        }
+        let (path, channel) = match &self.spec {
+            ExecutorOpSpec::Read { path, length: Some(_), .. } => (path, ExecutorChannel::Content),
+            ExecutorOpSpec::Write { path, .. } => (path, ExecutorChannel::Upload),
+            _ => return None,
+        };
+        let path = Path::new(path);
+        if !path.parent()?.ends_with(".buckyos-aiws/artifacts") {
+            return None;
+        }
+        let name = path.file_name()?.to_str()?;
+        let hash = if channel == ExecutorChannel::Upload {
+            let (hash, id) = name.split_once(".part-")?;
+            if id.is_empty() {
+                return None;
+            }
+            hash
+        } else {
+            name
+        };
+        (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(channel)
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct Usage {
+    ledger: u64,
+    transfer: u64,
+}
+
+impl Usage {
+    fn add(&mut self, other: Self) {
+        self.ledger = self.ledger.saturating_add(other.ledger);
+        self.transfer = self.transfer.saturating_add(other.transfer);
+    }
+
+    fn remove(&mut self, other: Self) {
+        self.ledger = self.ledger.saturating_sub(other.ledger);
+        self.transfer = self.transfer.saturating_sub(other.transfer);
+    }
+
+    fn reserved(request: &OpRequestRecord) -> Self {
+        let transfer = match &request.spec {
+            ExecutorOpSpec::Read { length, .. } => length.unwrap_or(request.budget.max_file_bytes),
+            ExecutorOpSpec::Write { content_length, .. } => *content_length,
+            ExecutorOpSpec::Edit { .. } => request.budget.max_file_bytes,
+            _ => 0,
+        };
+        Self { ledger: request.reservation_bytes, transfer }
+    }
+}
+
+fn release_upload_and_measure(
+    dir: &Path,
+    spec: &ExecutorOpSpec,
+    chunk: Option<ExecutorChannel>,
+    state: ExecutorOpState,
+) -> Usage {
+    if chunk == Some(ExecutorChannel::Upload) && state == ExecutorOpState::Succeeded {
+        if let Err(e) = std::fs::remove_file(dir.join("upload")) {
+            if e.kind() != io::ErrorKind::NotFound {
+                log::warn!("executor: cannot release AIWS upload in {}: {e}", dir.display());
+            }
+        }
+    }
+    let transfer = match spec {
+        ExecutorOpSpec::Read { .. } | ExecutorOpSpec::Edit { .. } => file_len(&dir.join("content")),
+        ExecutorOpSpec::Write { .. } => file_len(&dir.join("upload")),
+        _ => 0,
+    };
+    Usage { ledger: dir_size(dir).saturating_sub(transfer), transfer }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,16 +281,17 @@ pub struct IndexEntry {
     pub state: ExecutorOpState,
     pub finished_at_ms: Option<u64>,
     pub tombstoned: bool,
-    bytes: u64,
-    reserved: u64,
+    aiws_chunk: Option<ExecutorChannel>,
+    bytes: Usage,
+    reserved: Usage,
 }
 
 #[derive(Default)]
 struct Index {
     entries: HashMap<String, IndexEntry>,
     calls: HashMap<String, String>,
-    used_bytes: u64,
-    reserved_bytes: u64,
+    used: Usage,
+    reserved: Usage,
 }
 
 #[derive(Debug)]
@@ -327,7 +436,7 @@ impl Store {
                 )));
             }
             index.calls.insert(tomb.call_hash.clone(), tomb.key_hash.clone());
-            index.used_bytes += file_len(&path);
+            index.used.ledger += file_len(&path);
             index.entries.insert(
                 tomb.key_hash.clone(),
                 IndexEntry {
@@ -335,8 +444,9 @@ impl Store {
                     state: tomb.result.state,
                     finished_at_ms: Some(tomb.result.finished_at_ms),
                     tombstoned: true,
-                    bytes: 0,
-                    reserved: 0,
+                    aiws_chunk: None,
+                    bytes: Usage::default(),
+                    reserved: Usage::default(),
                 },
             );
         }
@@ -386,18 +496,20 @@ impl Store {
                 state.version += 1;
                 atomic_replace_json(&dir.join("state.json"), &state)?;
             }
-            let bytes = dir_size(&dir);
-            index.used_bytes += bytes;
+            let aiws_chunk = request.aiws_chunk_channel();
+            let bytes = release_upload_and_measure(&dir, &request.spec, aiws_chunk, result.state);
+            index.used.add(bytes);
             index.calls.insert(request.call_hash.clone(), name.clone());
             index.entries.insert(
                 name,
                 IndexEntry {
+                    aiws_chunk,
                     digest: request.digest,
                     state: result.state,
                     finished_at_ms: Some(result.finished_at_ms),
                     tombstoned: false,
                     bytes,
-                    reserved: 0,
+                    reserved: Usage::default(),
                 },
             );
         }
@@ -455,7 +567,8 @@ impl Store {
     fn capacity_check(
         index: &Index,
         limits: &ExecutorLimits,
-        extra_bytes: u64,
+        requested: Usage,
+        staged: u64,
     ) -> Result<(), ExecutorError> {
         if index.entries.len() as u64 >= limits.max_records {
             return Err(ExecutorError::new(
@@ -463,7 +576,21 @@ impl Store {
                 "operation ledger reached max_records",
             ));
         }
-        if index.used_bytes + index.reserved_bytes + extra_bytes > limits.max_store_bytes {
+        let would_exceed = |used: u64, reserved: u64, extra: u64, limit: u64| {
+            u128::from(used) + u128::from(reserved) + u128::from(extra) > u128::from(limit)
+        };
+        if requested.transfer > 0 && would_exceed(
+            index.used.transfer,
+            index.reserved.transfer.saturating_sub(staged),
+            requested.transfer,
+            limits.max_transfer_bytes,
+        ) {
+            return Err(ExecutorError::new(
+                ExecutorErrorCode::CapacityExceeded,
+                "file transfer reached max_transfer_bytes",
+            ));
+        }
+        if would_exceed(index.used.ledger, index.reserved.ledger, requested.ledger, limits.max_store_bytes) {
             return Err(ExecutorError::new(
                 ExecutorErrorCode::CapacityExceeded,
                 "operation ledger reached max_store_bytes",
@@ -481,38 +608,26 @@ impl Store {
     }
 
     pub fn reservation_for(spec: &ExecutorOpSpec, budget: &OpBudget) -> u64 {
-        let body = match spec {
-            ExecutorOpSpec::Computer { request } => budget.max_file_bytes + serde_json::to_vec(request).map_or(0, |v| v.len() as u64),
-            // Per stream: the first bytes, the ring of the latest ones, and
-            // the file that replaces the first.
-            ExecutorOpSpec::Exec { cmd, .. } => cmd.len() as u64 + 2 * 3 * budget.max_output_bytes,
-            ExecutorOpSpec::AiwsJob { job, .. } => job.to_string().len() as u64 + 2 * 3 * budget.max_output_bytes,
-            ExecutorOpSpec::Read { .. } => budget.max_file_bytes,
-            ExecutorOpSpec::Write { content_length, .. } => *content_length,
-            ExecutorOpSpec::Edit { edits, .. } => {
-                budget.max_file_bytes
-                    + edits
-                        .iter()
-                        .map(|e| (e.old_string.len() + e.new_string.len()) as u64)
-                        .sum::<u64>()
-            }
-            ExecutorOpSpec::Mkdir { path } | ExecutorOpSpec::Stat { path, .. } | ExecutorOpSpec::Remove { path } => path.len() as u64,
-            ExecutorOpSpec::Rename { from, to, .. } => (from.len() + to.len()) as u64,
+        let output = match spec {
+            ExecutorOpSpec::Computer { .. } => budget.max_file_bytes,
+            ExecutorOpSpec::Exec { .. } | ExecutorOpSpec::AiwsJob { .. } => budget.max_output_bytes.saturating_mul(6),
+            _ => 0,
         };
-        body + RECORD_OVERHEAD_BYTES
+        let request = serde_json::to_vec_pretty(spec).map_or(u64::MAX, |v| v.len() as u64);
+        RECORD_OVERHEAD_BYTES.saturating_add(request).saturating_add(output)
     }
 
     /// Reserve space for an upload that is not yet a record.
     pub fn reserve(&self, limits: &ExecutorLimits, bytes: u64) -> Result<(), ExecutorError> {
         let mut index = self.index.lock().unwrap();
-        Self::capacity_check(&index, limits, bytes)?;
-        index.reserved_bytes += bytes;
+        Self::capacity_check(&index, limits, Usage { ledger: 0, transfer: bytes }, 0)?;
+        index.reserved.transfer += bytes;
         Ok(())
     }
 
     pub fn release(&self, bytes: u64) {
         let mut index = self.index.lock().unwrap();
-        index.reserved_bytes = index.reserved_bytes.saturating_sub(bytes);
+        index.reserved.transfer = index.reserved.transfer.saturating_sub(bytes);
     }
 
     /// Atomically publish an accepted operation in `starting`. `upload` is a
@@ -527,11 +642,15 @@ impl Store {
         if let Dedupe::Existing(key) =
             Self::dedupe_locked(&index, &record.key_hash, &record.call_hash, &record.digest)?
         {
+            if let Some((path, bytes)) = upload {
+                let _ = std::fs::remove_file(path);
+                index.reserved.transfer = index.reserved.transfer.saturating_sub(bytes);
+            }
             return Ok(Dedupe::Existing(key));
         }
         let upload_reserved = upload.map(|(_, n)| n).unwrap_or(0);
-        let extra = record.reservation_bytes.saturating_sub(upload_reserved);
-        Self::capacity_check(&index, limits, extra)?;
+        let reserved = Usage::reserved(record);
+        Self::capacity_check(&index, limits, reserved, upload_reserved)?;
 
         let staging = self.tmp_dir().join(format!("rec-{}", uuid::Uuid::new_v4().simple()));
         let publish = || -> io::Result<()> {
@@ -565,8 +684,8 @@ impl Store {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(internal(format!("persist operation: {e}")));
         }
-        index.reserved_bytes = index.reserved_bytes.saturating_sub(upload_reserved);
-        index.reserved_bytes += record.reservation_bytes;
+        index.reserved.transfer = index.reserved.transfer.saturating_sub(upload_reserved);
+        index.reserved.add(reserved);
         index
             .calls
             .insert(record.call_hash.clone(), record.key_hash.clone());
@@ -577,8 +696,9 @@ impl Store {
                 state: ExecutorOpState::Starting,
                 finished_at_ms: None,
                 tombstoned: false,
-                bytes: 0,
-                reserved: record.reservation_bytes,
+                aiws_chunk: record.aiws_chunk_channel(),
+                bytes: Usage::default(),
+                reserved,
             },
         );
         Ok(Dedupe::New)
@@ -641,16 +761,17 @@ impl Store {
                 atomic_replace_json(&path, &state)?;
             }
         }
-        let bytes = dir_size(&dir);
         if let Some(entry) = index.entries.get_mut(key_hash) {
+            let bytes = release_upload_and_measure(&dir, &request.spec, entry.aiws_chunk, final_result.state);
             let reserved = entry.reserved;
             entry.state = final_result.state;
             entry.finished_at_ms = Some(final_result.finished_at_ms);
-            entry.reserved = 0;
+            entry.reserved = Usage::default();
             let old = entry.bytes;
             entry.bytes = bytes;
-            index.reserved_bytes = index.reserved_bytes.saturating_sub(reserved);
-            index.used_bytes = index.used_bytes.saturating_sub(old) + bytes;
+            index.reserved.remove(reserved);
+            index.used.remove(old);
+            index.used.add(bytes);
         }
         Ok(final_result)
     }
@@ -703,13 +824,20 @@ impl Store {
         channel: ExecutorChannel,
         offset: u64,
         max: u64,
-    ) -> io::Result<(Vec<u8>, u64)> {
+    ) -> Result<(Vec<u8>, u64), ExecutorError> {
+        if channel == ExecutorChannel::Upload
+            && self.entry(key_hash).is_some_and(|entry| {
+                entry.aiws_chunk == Some(channel) && entry.state == ExecutorOpState::Succeeded
+            })
+        {
+            return Err(ExecutorError::new(ExecutorErrorCode::ResultExpired, "AIWS upload was consumed"));
+        }
         let path = self.op_dir(key_hash).join(channel_file(channel));
         let len = file_len(&path);
         if offset >= len {
             return Ok((Vec::new(), len));
         }
-        Ok((read_range(&path, offset, max)?, len))
+        Ok((read_range(&path, offset, max).map_err(internal)?, len))
     }
 
     /// Tombstone, then delete, terminal records older than the retention.
@@ -720,11 +848,16 @@ impl Store {
                 .entries
                 .iter()
                 .filter(|(_, e)| {
+                    let retention = if e.aiws_chunk.is_some() {
+                        retention_secs.min(AIWS_CHUNK_RETENTION_SECS)
+                    } else {
+                        retention_secs
+                    };
                     !e.tombstoned
                         && e.state.is_terminal()
-                        && e.finished_at_ms
-                            .map(|f| f + retention_secs * 1000 <= now)
-                            .unwrap_or(false)
+                        && e.finished_at_ms.is_some_and(|f| {
+                            f.saturating_add(retention.saturating_mul(1000)) <= now
+                        })
                 })
                 .map(|(k, _)| k.clone())
                 .collect()
@@ -769,8 +902,9 @@ impl Store {
             if let Some(entry) = index.entries.get_mut(&key) {
                 entry.tombstoned = true;
                 let bytes = entry.bytes;
-                entry.bytes = 0;
-                index.used_bytes = index.used_bytes.saturating_sub(bytes) + file_len(&tomb_path);
+                entry.bytes = Usage::default();
+                index.used.remove(bytes);
+                index.used.ledger += file_len(&tomb_path);
             }
             drop(index);
             std::fs::remove_dir_all(&dir)?;
@@ -830,23 +964,28 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn record(store: &Store, op_id: &str, call_id: &str, cmd: &str) -> OpRequestRecord {
-        let identity = OpIdentity {
-            actor: Actor {
-                agent_did: "did:web:jarvis.test.buckyos.io".into(),
-                app_instance_id: "jarvis.test.buckyos.io@devtest".into(),
-            },
-            profile_id: "dev".into(),
-            runtime_id: "node-dev".into(),
-            run_id: "run1".into(),
-            call_id: call_id.into(),
-            op_id: op_id.into(),
-        };
         let spec = ExecutorOpSpec::Exec {
             cmd: cmd.into(),
             cwd: "/tmp".into(),
             env_overrides: BTreeMap::new(),
             execution_timeout_ms: None,
         };
+        request(store, op_id, call_id, "dev", spec)
+    }
+
+    fn request(store: &Store, op_id: &str, call_id: &str, profile: &str, spec: ExecutorOpSpec) -> OpRequestRecord {
+        let identity = OpIdentity {
+            actor: Actor {
+                agent_did: "did:web:jarvis.test.buckyos.io".into(),
+                app_instance_id: "jarvis.test.buckyos.io@devtest".into(),
+            },
+            profile_id: profile.into(),
+            runtime_id: "node-dev".into(),
+            run_id: "run1".into(),
+            call_id: call_id.into(),
+            op_id: op_id.into(),
+        };
+        let budget = OpBudget::for_spec(&spec, &ExecutorLimits::default());
         OpRequestRecord {
             schema_version: STORE_SCHEMA_VERSION,
             store_id: store.store_id().into(),
@@ -854,17 +993,185 @@ mod tests {
             call_hash: identity.call_hash(store.store_id()),
             digest: buckyos_api::executor_request_digest("node-dev", "run1", call_id, op_id, &spec),
             identity,
-            spec,
             accepted_at_ms: now_ms(),
             server_epoch: "ep".into(),
             auth_generation: 1,
-            budget: OpBudget {
-                execution_timeout_ms: 1000,
-                max_output_bytes: 1024,
-                max_file_bytes: 1024,
-            },
-            reservation_bytes: 4096,
+            reservation_bytes: Store::reservation_for(&spec, &budget),
+            budget,
+            spec,
         }
+    }
+
+    #[test]
+    fn aiws_job_reservation_tracks_the_receipt_cap_and_respects_smaller_limits() {
+        let mut limits = ExecutorLimits::default();
+        let spec = ExecutorOpSpec::AiwsJob {
+            job: serde_json::json!({"id": "github.bundle"}),
+            execution_timeout_ms: 30_000,
+        };
+        let budget = OpBudget::for_spec(&spec, &limits);
+        assert_eq!(budget.max_output_bytes, 256 * 1024);
+        assert!(Store::reservation_for(&spec, &budget) < 2 * 1024 * 1024);
+        let exec = ExecutorOpSpec::Exec {
+            cmd: "echo hi".into(),
+            cwd: "/tmp".into(),
+            env_overrides: BTreeMap::new(),
+            execution_timeout_ms: None,
+        };
+        assert_eq!(OpBudget::for_spec(&exec, &limits).max_output_bytes, limits.max_output_bytes_per_stream);
+        limits.max_output_bytes_per_stream = 4096;
+        assert_eq!(OpBudget::for_spec(&spec, &limits).max_output_bytes, 4096);
+    }
+
+    #[test]
+    fn short_retention_only_applies_to_managed_aiws_transfer_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("ledger"), "did:dev:a").unwrap();
+        let profile = buckyos_api::aiws_node_profile_id("did:dev:a", "agent", "ws", false);
+        let hash = "a".repeat(64);
+        let path = format!("/work/.buckyos-aiws/artifacts/{hash}");
+        let range = |path: &str, length| ExecutorOpSpec::Read { path: path.into(), offset: 0, length };
+        let cases = [
+            ("dev", range(&path, Some(4))),
+            (profile.as_str(), range(&path, None)),
+            (&profile, range(&format!("/work/artifacts/{hash}"), Some(4))),
+            (&profile, range("/work/.buckyos-aiws/artifacts/unrelated", Some(4))),
+            (&profile, ExecutorOpSpec::Write {
+                path: path.clone(), mode: buckyos_api::ExecutorWriteMode::Replace,
+                expected_hash: None, expected_size: None, content_length: 0,
+                content_hash: buckyos_api::executor_content_hash(&[]),
+            }),
+            (&profile, ExecutorOpSpec::AiwsJob {
+                job: serde_json::json!({"id":"github.bundle"}), execution_timeout_ms: 30_000,
+            }),
+        ];
+        for (profile, spec) in cases {
+            assert!(request(&store, "id", "call", profile, spec).aiws_chunk_channel().is_none());
+        }
+    }
+
+    #[test]
+    fn aiws_chunk_gc_restores_admission_and_preserves_dedupe_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ledger");
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        let limits = ExecutorLimits {
+            max_store_bytes: 3 * 1024 * 1024,
+            max_transfer_bytes: 2 * 1024 * 1024,
+            ..Default::default()
+        };
+        let profile = |coding| buckyos_api::aiws_node_profile_id("did:dev:a", "agent", "ws", coding);
+        let data = vec![42; limits.max_file_bytes as usize];
+        let hash = buckyos_api::executor_content_hash(&data);
+        let path = format!("/work/.buckyos-aiws/artifacts/{}", hash.strip_prefix("sha256:").unwrap());
+        let read = request(&store, "r", "r", &profile(false), ExecutorOpSpec::Read {
+            path: path.clone(), offset: 0, length: Some(limits.max_file_bytes),
+        });
+        let write = request(&store, "w", "w", &profile(true), ExecutorOpSpec::Write {
+            path: format!("{path}.part-run_abc.2"), mode: buckyos_api::ExecutorWriteMode::Replace,
+            expected_hash: None, expected_size: None, content_length: limits.max_file_bytes, content_hash: hash,
+        });
+        let job = request(&store, "bundle", "bundle", &profile(false), ExecutorOpSpec::AiwsJob {
+            job: serde_json::json!({"id":"github.bundle"}), execution_timeout_ms: 30_000,
+        });
+        let finished = now_ms();
+        let result = ExecutorOpResult {
+            state: ExecutorOpState::Succeeded, exit_code: None, signal: None, error: None,
+            stdout: None, stderr: None, content: None, file: None, computer: None, finished_at_ms: finished,
+        };
+        store.admit(&read, &limits, None).unwrap();
+        std::fs::write(store.op_dir(&read.key_hash).join("content"), &data).unwrap();
+        store.publish_result(&read.key_hash, result.clone()).unwrap();
+        drop(store);
+
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        let upload = store.tmp_dir().join("chunk");
+        store.reserve(&limits, limits.max_file_bytes).unwrap();
+        std::fs::write(&upload, &data).unwrap();
+        store.admit(&write, &limits, Some((&upload, limits.max_file_bytes))).unwrap();
+        let full = store.reserve(&limits, 1).unwrap_err();
+        assert_eq!(full.code, ExecutorErrorCode::CapacityExceeded);
+        assert!(full.message.contains("max_transfer_bytes"));
+        let lower = ExecutorLimits { max_transfer_bytes: 1, ..limits.clone() };
+        let restricted = ExecutorLimits { max_store_bytes: 1, ..limits.clone() };
+        let full = store.admit(&job, &restricted, None).err().unwrap();
+        assert!(full.message.contains("max_store_bytes"));
+        assert!(matches!(store.admit(&job, &lower, None).unwrap(), Dedupe::New));
+        assert_eq!(store.gc(finished + 299_999, limits.result_retention_secs).unwrap(), 0);
+        assert_eq!(store.read_chunk(&read.key_hash, ExecutorChannel::Content, 0, 4).unwrap().0, [42; 4]);
+        assert!(!store.status(&write.key_hash).unwrap().expired);
+        assert_eq!(store.read_chunk(&write.key_hash, ExecutorChannel::Upload, 0, 4).unwrap().0, [42; 4]);
+        let receipt = buckyos_api::ExecutorFileResult {
+            path: format!("{path}.part-run_abc.2"), size: limits.max_file_bytes, ..Default::default()
+        };
+        store.publish_result(&write.key_hash, ExecutorOpResult {
+            finished_at_ms: finished + 299_999, file: Some(receipt.clone()), ..result
+        }).unwrap();
+        let staged = store.op_dir(&write.key_hash).join("upload");
+        assert!(!staged.exists());
+        assert_eq!(store.read_chunk(&write.key_hash, ExecutorChannel::Upload, 0, 4).unwrap_err().code,
+            ExecutorErrorCode::ResultExpired);
+        assert_eq!(store.status(&write.key_hash).unwrap().result.unwrap().file, Some(receipt.clone()));
+        store.reserve(&limits, limits.max_file_bytes).unwrap();
+        store.release(limits.max_file_bytes);
+        std::fs::write(&staged, &data).unwrap();
+        drop(store);
+
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        assert!(!staged.exists());
+        assert_eq!(store.status(&write.key_hash).unwrap().result.unwrap().file, Some(receipt));
+        assert!(matches!(store.admit(&job, &limits, None).unwrap(), Dedupe::Existing(_)));
+        assert_eq!(store.status(&job.key_hash).unwrap().state, ExecutorOpState::Unknown);
+        assert_eq!(store.gc(finished + 300_000, limits.result_retention_secs).unwrap(), 1);
+        assert!(!store.status(&job.key_hash).unwrap().expired);
+        assert_eq!(store.gc(finished + 301_000, 1).unwrap(), 2);
+        store.reserve(&limits, limits.max_transfer_bytes).unwrap();
+        store.release(limits.max_transfer_bytes);
+        drop(store);
+
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        for rec in [&read, &write] {
+            let status = store.status(&rec.key_hash).unwrap();
+            assert!(status.expired);
+            assert_eq!(status.state, ExecutorOpState::Succeeded);
+            assert!(!store.op_dir(&rec.key_hash).exists());
+            assert!(matches!(store.admit(rec, &limits, None).unwrap(), Dedupe::Existing(_)));
+        }
+    }
+
+    #[test]
+    fn historical_file_snapshots_do_not_consume_command_output_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ledger");
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        let limits = ExecutorLimits::default();
+        let bytes = vec![7; limits.max_file_bytes as usize];
+        let mut read = request(&store, "old", "old", "dev", ExecutorOpSpec::Read {
+            path: "/work/input".into(), offset: 0, length: None,
+        });
+        read.reservation_bytes = RECORD_OVERHEAD_BYTES + limits.max_file_bytes;
+        store.admit(&read, &limits, None).unwrap();
+        std::fs::write(store.op_dir(&read.key_hash).join("content"), &bytes).unwrap();
+        drop(store);
+
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        let limits = ExecutorLimits {
+            max_store_bytes: 128 * 1024,
+            max_transfer_bytes: 64 * 1024,
+            ..limits
+        };
+        assert_eq!(store.store_id(), read.store_id);
+        assert_eq!(store.status(&read.key_hash).unwrap().state, ExecutorOpState::Unknown);
+        assert_eq!(store.read_chunk(&read.key_hash, ExecutorChannel::Content, 0, 4).unwrap().0, [7; 4]);
+        assert!(matches!(store.admit(&read, &limits, None).unwrap(), Dedupe::Existing(_)));
+        let denied = store.reserve(&limits, 1).unwrap_err();
+        assert!(denied.message.contains("max_transfer_bytes"));
+        let exec = request(&store, "exec", "exec", "dev", ExecutorOpSpec::Exec {
+            cmd: ExecutorCommand::Program { program: "test".into(), args: vec![], max_output_bytes: 4096 },
+            cwd: "/work".into(), env_overrides: BTreeMap::new(), execution_timeout_ms: Some(1000),
+        });
+        assert!(matches!(store.admit(&exec, &limits, None).unwrap(), Dedupe::New));
+        assert_eq!(store.index.lock().unwrap().used.transfer, limits.max_file_bytes);
     }
 
     #[test]

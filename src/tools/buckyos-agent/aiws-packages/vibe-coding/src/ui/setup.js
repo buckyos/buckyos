@@ -37,8 +37,8 @@ function showSetup({ config, repos, policy, problem }) {
   if (second) {
     const { path, base } = config.product || config.primary
     setup.replaceChildren(h('div', { class: 'setup-body' }, steps, title, h('h3', {}, path + '　·　' + base),
-      h('p', {}, '仓库已保存。可以先手动写需求和计划，或选择 GitHub 账号和开发设备。'),
-      h('p', { class: 'quiet' }, '设置自动化后，前往「工作区配置 → 项目与版本目录」准备开发目录。先预览主仓入口，核对仓库和授权，再同步当前版本。'),
+      h('p', {}, '仓库已保存。可以先手动写需求和计划，也可以授权开发机上已安装的项目工具。同步 Issue 和交付需要单独授权。'),
+      h('p', { class: 'quiet' }, '在「系统命令与资源」核对 dev 的程序、设备账号和目录。前往「工作区配置 → 项目与版本目录」准备开发目录。先预览主仓入口，核对仓库和授权，再同步当前版本。'),
       h('div', { class: 'actions' }, act('设置自动化', () => automation(config), true), act('进入工作台', enterBoard), act('工作区配置', () => go('settings')))))
     return true
   }

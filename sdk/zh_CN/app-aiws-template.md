@@ -423,17 +423,23 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 
 工作台控件通过 `aiws.openCommandGrants(repos)` 提供仓库名。Desktop 根据 Agent 的运行环境预选设备、填入可用的设备标识和配置 ID，并让主人核对系统账号和仓库范围。多个新资源可以共用账号和仓库，也可以单独修改。模板中不要写入作者的设备标识、配置 ID 或系统账号。
 
-从 0.1.25 起，“核对设备与授权”通过 `aiws.openCommandGrants(repos, event)` 指定绑定“准备项目版本”的事件，只建议本次布局中参与准备的仓库。主人分别核对 `github.bundle` 和 `coding.project` 的仓库范围，保存后确认发布该宏，再用上次核准的提交和设备重新预览。修改共享资源会使引用旧授权的其他宏失效，需分别重新发布。
+预装版 0.1.25 的“核对设备与授权”曾分别绑定 `github.bundle` 和 `coding.project`。试用版 0.1.26 改为开发设备上的显式项目工具。升级时预览变更、核对定制草稿，保留在途任务的设备、根目录和工作树。旧版隐式导入会返回 `COMMAND_REBIND_REQUIRED`，需重新绑定并发布。旧作业权限不能转换为程序执行权限。
 
 0.1.24 的 `macro-sync` 通过 `github.issues@1` 逐批读取 GitHub。首次省略 `since`，之后以最近一次完整同步的时间回退 60 秒查询变更。整轮保持查询条件不变。收到 `truncated: true` 时，将原始 `items.length` 加到 `offset`，再请求下一批。跳过的 PR 和交付 Issue 也占位置。未完成时将续读位置和本次已读条目一起写回，读完后才推进时间。旧工作区需更新命令契约并重新发布“同步 Issue”。
 
 0.1.23 把产品主仓与主 Issue 仓库分开。工作台只保存产品入口、用户选择和实际回执。主仓的 `.aiws/prepare` 根据版本和任务返回仓库与目录布局，入口约定见 `src/tools/buckyos-agent/aiws-packages/vibe-coding/README.md`。简单单仓项目可省略脚本。
 
-- `macro-project` 先用 `github.bundle` 解析主仓提交，再把当前运行中的产物引用交给 `coding.project`。显式核准脚本后才能预览依赖。缺少授权时将仓库名交给宿主供主人核对。整组同步成功才写入版本记录。
-- 三个分析宏共用版本目录，只读运行。批准时冻结任务 ID、英文名、脚本提交、启动位置和逐仓角色。沿用旧基线需明确确认。`macro-step` 只传结构化清单，逐仓把同一运行的产物交给 `github.accept`。只读依赖按批准提交参加验证，交付只取实际改动的分支。
+- 试用版 `macro-project` 只调用 `external.run@1` 的 `dev` 资源。设备上事先安装项目工具，配置已有仓库。项目工具读取固定的入口提交，主人核准脚本后再预览依赖。整组同步成功才写入版本记录。
+- 三个分析宏共用版本目录，只读运行。批准时冻结任务 ID、英文名、脚本提交、启动位置和逐仓角色。沿用旧基线需明确确认。`macro-step` 只传结构化清单，由项目工具保留本地提交。推送和创建 PR 分别使用 `publish`、`proposal`，由主人单独授权。只读依赖按批准提交参加验证，交付只取实际改动的分支。
 - `macro-lifecycle` 负责原设备检查、交接和回收。设备在执行时重新校验授权和目录归属。控件不能指定绝对路径、传递凭据或上传脚本。升级旧工作区还需迁移表字段、已有任务和宏草稿，主人复核授权后重新发布。
 
 ### 给后台宏申请系统命令
+
+原生指令使用 Zone 的 kRPC 和资源权限。需要保存大对象时，让服务写入分布式桶，宏保存对象引用。使用引用仍需当前读权。
+
+需要调用设备程序时，模板只声明 `{id: "external.run", version: 1, resource: "dev", max_calls: 1}`。主人绑定程序和固定参数，可用 `{"param":"project","type":"id"}` 声明一个参数位置，类型还支持带 `values` 的 `enum` 和单个对象 `json`。运行时调用 `await aiws.buckyos.command("external.run", {resource:"dev", project:"demo"})`。先检查回执的 `state`、`exit_code`、`signal` 和 `stdout_truncated`，再按项目约定解析输出。非零退出码由宏处理。绑定示例和限制见 [SDK 说明](../../src/frame/aiworkspace/aiws/README.md)。
+
+交接文件另声明 `file.copy@1`，传入已批准的资源别名、文件的 64 位小写十六进制 `sha256` 和可选的 `size`。两端各自核对配置、账号、根与文件权限。相对路径只能固定或以单独的 `{sha256}` 文件名结尾。核对 `state === "completed"`、摘要和大小后再调用下游。不要依赖 `plan.imports`。
 
 后台宏的 v4 声明用 `commands` 列出精确的操作、契约版本、资源别名和每次运行的调用上限。模板只带申请，服务端保存主人的授权和实际绑定。只有工作区数据处理的后台宏可声明 `commands: []`。普通个人宏继续使用 v3。
 

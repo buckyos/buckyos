@@ -10,6 +10,26 @@ function equal(a: unknown, b: unknown, what = '') { if (a !== b) throw new Error
 
 const PAGES = 'aiworkspace.blocks.media.pages'
 
+Deno.test('device command and file errors distinguish operation storage limits from permission failures', () => {
+  setAiwsLocale('zh-CN')
+  try {
+    const detail = 'operation ledger reached max_store_bytes'
+    const message = '节点的操作记录存储额度不足。请等系统回收过期记录后重试，或联系管理员检查 max_store_bytes 设置。'
+    equal(commandCodeText('TARGET_REFUSED', { detail: `aiws.buckyos.command: the device refused the command: ${detail}` }), message)
+    equal(commandCodeText('TARGET_REFUSED', { detail: `the device refused the command: ${detail}` }), message)
+    equal(commandCodeText('FILE_FAILED', { detail: `${detail} (used_bytes=100, reserved_bytes=20)` }), message)
+    equal(commandCodeText('FILE_FAILED', { detail: 'operation ledger reached max_transfer_bytes' }), '文件传输额度不足，请检查 max_transfer_bytes。')
+    equal(commandCodeText('COMMAND_REBIND_REQUIRED'), '请升级此宏，重新绑定命令，核对授权后再发布。')
+    equal(commandCodeText('FILE_FAILED', { detail: 'operation ledger reached max_records' }), '文件读写失败。operation ledger reached max_records')
+    equal(commandCodeText('TARGET_REFUSED', { detail: 'access denied' }), '设备拒绝了这条命令。access denied')
+    equal(commandCodeText('COMMAND_FAILED', { detail }), `命令没能启动。${detail}`)
+    setAiwsLocale('en')
+    equal(commandCodeText('FILE_FAILED', { detail }), 'The node cannot save this operation record within its storage quota. Try again after expired records are cleared, or ask an administrator to check max_store_bytes.')
+  } finally {
+    setAiwsLocale(null)
+  }
+})
+
 Deno.test('macro dispatch failures identify unsupported Agents without showing RPC details', () => {
   setAiwsLocale('zh-CN')
   try {

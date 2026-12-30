@@ -231,7 +231,7 @@ Scheduler 是正常体系的最高配置来源；Owner 是正常体系之外的�
       "max_execution_ms": 3600000, "max_output_bytes_per_stream": 8388608,
       "max_file_bytes": 1048576, "max_computer_image_bytes": 8388608,
       "result_retention_secs": 604800, "max_records": 100000,
-      "max_store_bytes": 2147483648
+      "max_store_bytes": 2147483648, "max_transfer_bytes": 2147483648
     }
   }
 }
@@ -406,12 +406,14 @@ Stream 上是长度前缀的 JSON 控制帧 + 二进制数据帧（单帧 ≤ 16
 
 | 操作 | 请求 | 返回 | 约束 |
 | --- | --- | --- | --- |
-| `exec` | `{cmd, cwd, env_overrides, execution_timeout_ms}` | `accepted` → `started{pid}` → stdout/stderr → `exited{code}` | cmd 作为数据经有界管道交给 shell，不进 argv；无交互 stdin（v1）；命令环境另有执行器自己设的 `EXECUTOR_CALL_ID` / `EXECUTOR_RUN_ID`（本操作提交时的 call_id / run_id，覆盖同名 override），宿主配置的 `path_prefix`（BuckyOS 节点为 `$BUCKYOS_ROOT/bin/agent-tools`）排在 PATH 最前（2026-10-25） |
+| `exec` | `{cmd, cwd, env_overrides, execution_timeout_ms}` | `accepted` → `started{pid}` → stdout/stderr → `exited{code}` | 字符串 cmd 经管道交给 Shell。对象 cmd 直接传入程序和参数数组。两种方式均无交互 stdin。命令环境另有执行器自己设的 `EXECUTOR_CALL_ID` / `EXECUTOR_RUN_ID`（本操作提交时的 call_id / run_id，覆盖同名 override），宿主配置的 `path_prefix`（BuckyOS 节点为 `$BUCKYOS_ROOT/bin/agent-tools`）排在 PATH 最前（2026-10-25） |
 | `read` | `{path, range}` | `accepted` → 数据帧流 + `done{hash}` | 节点侧解析 roots/symlink；持久保存本次读取结果 |
 | `write` | `{path, mode, expected_hash?, expected_size?, content_length, content_hash}` + 数据帧 + `upload_end` | `accepted` → `done{hash}` | 完整上传后才接受；`replace`/`create_new` 为目标目录临时文件 + 原子替换；`append` 原地追加、不读入已有内容（分块传输用）；hash/size 不符 Conflict |
 | `edit` | `{path, edits[], expected_hash?}` | `accepted` → `done{hash, diff_summary}` | 读、匹配、写在同一目标完成 |
 | `cancel` | 操作定位字段 | 当前状态 + `cancel_requested` / 已有终态 / NotFound | 当前仍获授权的原主体可跨 Stream 取消；确认停止后才报告 cancelled |
 | `query` | 操作定位字段 + `{channel?, offset?, max_bytes?}` | 当前状态、持久工具结果或指定输出片段 | 返回 next_offset、retained_from、truncated、eof；不重新执行原工具 |
+
+执行外部程序时，`cmd` 填 `{"program":"git","args":["clone","--","<url>","checkout"],"max_output_bytes":131072}`。`program` 和各参数都是独立的字符串，不经过 Shell 插值。Windows 下不直接运行 `.cmd` 和 `.bat` 文件。每路输出限额取请求与设备上限的较小值。字符串与对象都要求 `Exec`，原有 `AiwsJob` 授权不包含该权限。旧设备无法识别对象时不能回退到 Shell 或设备作业。
 
 操作归属与准入：
 
@@ -419,7 +421,7 @@ Stream 上是长度前缀的 JSON 控制帧 + 二进制数据帧（单帧 ≤ 16
 - `op_id` 由客户端首次发送前生成并持久化，同一次 run/call 不变。去重键为 `(store_id, actor, profile_id, runtime_id, op_id)`；另约束 `(store_id, actor, profile_id, runtime_id, run_id, call_id)` 只能对应一个操作，不能换 op_id 或 kind 重做副作用。
 - 请求摘要覆盖校验并补齐默认值后的完整操作、目标、上下文和 write 内容摘要，map 规范排序；不含 token、request_id、连接信息或 server_epoch。先认证并检查归属，再查去重：同键同摘要返回既有状态，同键不同摘要 Conflict；其他主体不能查询、取消或接管该操作。
 - 不做待执行队列。请求完整、授权有效、执行槽和磁盘预算已预留后，原子发布不可变请求、摘要和 starting 记录并 fsync，然后才能返回 accepted、启动 worker。无槽返回 Busy，容量不足返回 CapacityExceeded；重复操作查询不占新执行槽。
-- write 上传先进入有界临时区，受 max_file_bytes、总磁盘预算和 30 秒上传期限约束；收齐内容、核对长度/hash、收到 upload_end 后再次检查授权与去重，再进入 starting。未完成的上传不改目标、不返回 accepted；断线或超时丢弃，若客户端显式重试须以原 ID/内容完整重传，不自动续传。cancel 只取消已接受操作；取消尚在上传的调用先中止上传，不能把 NotFound 当作上传以后不会提交的保证。
+- write 上传先进入有界临时区，受 max_file_bytes、max_transfer_bytes 和 30 秒上传期限约束；收齐内容、核对长度/hash、收到 upload_end 后再次检查授权与去重，再进入 starting。未完成的上传不改目标、不返回 accepted；断线或超时丢弃，若客户端显式重试须以原 ID/内容完整重传，不自动续传。cancel 只取消已接受操作；取消尚在上传的调用先中止上传，不能把 NotFound 当作上传以后不会提交的保证。
 - 有效操作集受 permission_mode 和 profile 双重限制。ReadOnly 一律禁止 write/edit/exec；首期不实现命令白名单例外（D-8）。
 
 ### 7.4 长命令、断线与恢复
@@ -428,7 +430,7 @@ Stream 上是长度前缀的 JSON 控制帧 + 二进制数据帧（单帧 ≤ 16
 - Stream 断开 ≠ 取消：已经 accepted 的操作继续到结束或超时，包括 read/write/edit。gateway 因设备 ACL 撤销而关流、授权快照过期同样遵循此规则；Agent/profile 撤权按 §5.6 主动取消。
 - 操作状态为 `starting → running → succeeded / failed / timed_out / cancelled / unknown`。starting 表示唯一启动机会已消费，必须在 spawn 前持久化；能证明未执行的启动失败记 failed。重启发现 starting/running，若没有匹配操作键/摘要的持久结果则记 unknown，不恢复派发；已有不可变 result 时据此恢复终态。所有终态（含 unknown/cancelled）不可改写；终态发布顺序为 fsync 已保留输出/文件结果、原子持久发布 result、更新 state、发送终态。没有 accepted 响应不证明服务端未接受，客户端丢响应后先 query。
 - 活跃 handle 归 Executor 的操作管理器。新 Stream 重新登录的原主体在当前仍有权限时可 query/cancel 旧操作；spawn、登记 handle、取消和撤权通过同一串行控制门。取消先持久记录 cancel_requested，确认受管执行退出后才发布终态；自然完成的既有终态不改写。daemon 重启后没有可信 handle 的 unknown 不支持按历史 PID 取消；取消不回滚已经发生的副作用或文件替换。
-- stdout/stderr 各保留 max_output_bytes_per_stream 字节：没超过时全部保留；超过后保留开头 1/8 和结尾 7/8（默认 1 MB + 7 MB），中间换成一行 `[... N bytes omitted ...]`，继续 drain 并标记 truncated。运行中只能读到前 max_output_bytes_per_stream 字节，命令结束时换成头尾；offset 是保留内容里的位置，没有截断时就是原输出的位置。中途崩溃时留下的是前 max_output_bytes_per_stream 字节。read 的数据和其他文件工具结果同样有界持久化，query 读取原结果，不再读一次可能已变化的目标文件。结果过期返回 ResultExpired 和墓碑终态；查询不能被输出背压或执行槽耗尽阻塞。
+- stdout/stderr 按各自限额留存。超过限额后保留开头 1/8 和结尾 7/8，继续排空管道并标记 `truncated`。原有 Shell 命令在两段中间另插入 `[... N bytes omitted ...]`。直接程序调用仅通过回执标记截断，保留字节数不超过有效限额。运行中只能读到限额内的前缀，命令结束时换成头尾；offset 是保留内容里的位置，没有截断时就是原输出的位置。中途崩溃时留下的是限额内的前缀。read 的数据和其他文件工具结果同样有界持久化，query 读取原结果，不再读一次可能已变化的目标文件。结果过期返回 ResultExpired 和墓碑终态；查询不能被输出背压或执行槽耗尽阻塞。
 - 客户端在 `<run_dir>/runtime_operations/<call-key>.json` 原子保存规范请求、摘要和绑定 Node/profile/runtime/run/call/op/store 的 locator，write 内容或不可变内容引用一起保存，fsync 后才发请求。`describe_interrupted` 只查询，不重放、不杀旧 PID；NotFound、unknown 或 StoreMismatch 都不能触发自动换 ID 重跑。
 - 不做离线队列：目标离线时 open_stream 直接失败；离线持久交接走 Task Dispatch Center。本地执行日志与去重墓碑仍须保留，无队列不等于无持久账本。
 
@@ -604,8 +606,10 @@ $BUCKYOS_ROOT/local/node_daemon/executor/        （形态 A；0700，daemon 私
 - 形态 B/C 使用平台等价的应用私有目录。
 - 普通关闭、重启、覆盖升级必须保留账本与 store_id。按现有安装配置清理 local/ 的卸载、全新安装/重装视为账本重建；需要延续旧操作的升级不能走该清理路径。显式重置或整个账本丢失后生成新 store_id；meta 缺失但存在其他记录、记录损坏或未知 schema 则拒绝执行并进入 degraded，不能按空库自举。node_did 不符拒绝打开，不能把其他节点的备份当本机账本。
 - login/describe 返回 store_id，descriptor、客户端 locator、所有操作与 query/cancel 都绑定它。旧账本请求返回 StoreMismatch，客户端禁止自动接受新 store_id 重投旧调用。server_epoch 随 Executor 重启变化，store_id 不随正常重启变化。
-- 结果默认保留 7 天；GC 先持久发布墓碑，再删除正文/大结果，查询返回 ResultExpired 与原终态。同一 store_id 下不按 TTL/FIFO 丢弃墓碑，最多 100000 条操作/墓碑、总容量默认 2 GiB；这些 limits 的工程默认值可由管理员调整，但不能通过降低上限隐式丢弃去重事实。
-- 准入前预留请求、输出、文件结果和终态空间，临时上传也计入总预算。满额返回 CapacityExceeded、停止新准入；磁盘写失败时继续 drain 输出并有界取消活跃执行，保留已有可验证记录。无法持久提交成功结果时不得报告成功，缺终态证据的操作按 unknown 处理。
+- 结果默认保留 7 天。托管 AIWS 设备在 `.buckyos-aiws/artifacts/` 下分段读取 `<sha256>`、写入 `<sha256>.part-<op_id>` 时，成功写入并持久化结果后立即释放账本中的上传副本，查询上传字节返回 ResultExpired，仍可查询写入结果。分块读取快照和其余中转记录保留 `min(result_retention_secs, 300)` 秒，从各分块进入终态时起算，覆盖客户端的提交重试和文件操作等待时间。重启后从已存请求识别这些分块。作业回执和普通文件结果仍按原保留期处理，实际仓库包与项目目录不参与账本回收。
+- GC 先持久发布墓碑，再删除正文和大结果，查询返回 ResultExpired 与原终态。同一 store_id 下不按 TTL/FIFO 丢弃墓碑，默认最多 100000 条操作和墓碑，所有操作共享 `max_records`。管理员可以调整这些限额，降低限额时仍保留去重事实。
+- `max_store_bytes` 限制请求、状态、墓碑、命令输出和 Computer 图像。`max_transfer_bytes` 单独限制 read / edit 快照、write 的上传副本和在途临时分块。两项各默认 2 GiB。准入时分别检查已用、预留和本次新增字节。超出哪一项就返回对应的 `CapacityExceeded`。重启时从旧账本的已存请求和实际文件长度重建两项统计。历史分块已经超过传输上限时仍可接收额度充足的普通命令。操作元数据和墓碑仍占用普通额度。
+- 磁盘写失败时继续 drain 输出并有界取消活跃执行，保留已有可验证记录。无法持久提交成功结果时不得报告成功，缺终态证据的操作按 unknown 处理。
 - P2 的 posture/recovery 状态不随 Command Stream 账本重置自动清零；恢复信任根与 seq 在重装/重置时的保留或重新激活契约须在 P2 定稿。初始化新的 store_id 不是接受旧恢复脚本的依据。
 
 ---
@@ -793,9 +797,10 @@ P0-A（配置与权限）与 P0-B（Command Stream 最小闭环，Linux 形态 A
 ### 17.4 执行与账本
 
 - 账本 `$BUCKYOS_ROOT/local/node_daemon/executor/`：`meta.json`、`owner.lock`（flock 单写者）、`operations/<key-hash>/{request.json,state.json,result.json,stdout,stderr,content,upload}`、`tombstones/<key-hash>.json`、`tmp/`。key-hash = sha256(`["op", store_id, agent_did, app_instance_id, profile, runtime_id, op_id]`)，另以 run/call 元组做第二唯一键。记录在 tmp 下写全并 fsync 后整目录 rename 发布，之后才回复 accepted；result.json 写一次。重启时 starting/running 而无结果的记 unknown（effect_unknown），meta 缺失但有记录、node_did 不符、记录损坏均拒绝打开（节点日志报错，执行器保持关闭）。
-- exec：先以目标身份跑一次 worker 解析 cwd（须在 roots 内），再在串行控制门内检查取消、直接 spawn `bash --noprofile --norc -c <wrapper>`（独立进程组；pre_exec 内显式 setgroups([gid])/setgid/setuid 并核对，以目标身份 chdir，继承的 fd 置 CLOEXEC（Linux 用 `close_range`，macOS 或 close_range 不可用时按 RLIMIT_NOFILE 逐个 fcntl）；Linux 另设 no_new_privs、清 ambient caps），脚本经 stdin 读入后 stdin 改为 /dev/null，不进 argv。**差异**：shell 进程本身就是降权 worker，没有再套一层持有 shell 的 worker。stdout/stderr 各保留前 N 字节、超出继续 drain；leader 退出后最多再等 500 ms 读管道；超时/取消对进程组 SIGTERM，2 s 后 SIGKILL，以 wait 确认后才发布 timed_out/cancelled；正常结束不清理后台进程。
+- exec：先以目标身份跑一次 worker 解析 cwd（须在 roots 内），再在串行控制门内检查取消。对象 cmd 直接启动程序并传入参数数组，stdin 连接空设备。字符串 cmd 启动 `bash --noprofile --norc -c <wrapper>`（独立进程组；pre_exec 内显式 setgroups([gid])/setgid/setuid 并核对，以目标身份 chdir，继承的 fd 置 CLOEXEC（Linux 用 `close_range`，macOS 或 close_range 不可用时按 RLIMIT_NOFILE 逐个 fcntl）；Linux 另设 no_new_privs、清 ambient caps），脚本经 stdin 读入后 stdin 改为 /dev/null，不进 argv。**差异**：shell 进程本身就是降权 worker，没有再套一层持有 shell 的 worker。stdout/stderr 保留规则见 §7.4；leader 退出后最多再等 500 ms 读管道；超时/取消对进程组 SIGTERM，2 s 后 SIGKILL，以 wait 确认后才发布 timed_out/cancelled；正常结束不清理后台进程。
+- 账本 v1 沿用 `spec.cmd` 字符串。Shell 字符串不允许 NUL。程序对象序列化为带 NUL 前缀的 JSON 文本，程序、参数和每路输出限额都进入去重摘要。网络上传递原始对象。
 - 文件操作：node_daemon 以 `--executor-worker` 重入自身、以 profile 身份执行；路径在打开后的 fd（Linux `/proc/self/fd`，macOS `F_GETPATH`）上校验是否在 roots 内；写入为同目录临时文件 + fsync + renameat + 目录 fsync（`append` 例外：`O_APPEND` 原地追加后 fsync，不受 max_file_bytes 对整文件的限制，只限单次上传；给出 expected_hash 时流式计算已有内容摘要）；rename/remove 在已校验的父目录句柄上 `renameat`/`linkat`/`unlinkat`；`write` 可创建 roots 内缺失的父目录；同一 canonical 路径的写串行（rename 同时锁定两端）；expected_hash / expected_size 不符为 Conflict。read/edit 的内容快照写入 `content`，query 读取的是快照而非现场文件。文件操作一旦开始不可中断，取消请求之后按自然结果发布。
-- 容量：准入前按操作预留空间（exec 为 2×输出上限，文件为 max_file_bytes，Computer 为 max_computer_image_bytes），计入 max_records（含墓碑）与 max_store_bytes，超出 CapacityExceeded；GC 每 60 s 先写墓碑再删目录，墓碑不按 TTL 删除。
+- 准入时按操作预留空间。exec 与 AIWS 作业分别为 stdout、stderr 预留每路上限的 3 倍，覆盖原文件、尾部缓冲和替换文件。旧 AIWS 作业每路上限取 `max_output_bytes_per_stream` 与设备工具回执上限 256 KiB 的较小值。直接程序取请求值与设备上限的较小值。采集和预留使用同一上限。read 指定长度时按该长度预留，其他 read 和 edit 按 max_file_bytes 预留，write 按上传长度预留，Computer 按 max_computer_image_bytes 预留。GC 每 60 秒检查到期记录，按 §11 回收。
 - 非 root 的 daemon 只声明 open_stream/describe/query/cancel，exec/read/write/edit/mkdir/stat/rename/remove 返回 Capability。
 - `describe` 的 `target` 另带 `workdir_roots`（profile 的 roots：控制侧据此放 Session 默认目录 `<root0>/.opendan/<agent>/sessions/<sid>`），`info` 另带 `identity_mode`（`current_user | switch_user`）与注入 Driver 时的 `desktop`（`ui/capture/input/accessibility` readiness）：A-system 与 A-desktop 由此区分，不猜安装形态。
 - node_daemon 桌面模式（A-desktop）：`--desktop_daemon` 构建、平台有 Driver（macOS/Windows）且进程非 root 时，以 `CurrentUser` 打开并注入 `computer_driver` crate 的共享 Driver（与 agent-daemon 同一实现、同一用户会话输入协调锁）；Linux 与 root 场景保持 A-system。两平台的 Driver 都提供语义观察（semantic/hybrid/auto）、element target 与 `invoke`/`set_value`/`toggle`/`select`/`expand`/`collapse`：Windows 基于 UI Automation，macOS 基于 Accessibility（与输入共用辅助功能权限），`desktop.accessibility` 报其就绪（行为与限制见 [agent_daemon.md](agent_daemon.md) 的 macOS 与 Windows ComputerUse 两节）。

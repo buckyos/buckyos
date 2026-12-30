@@ -35,11 +35,11 @@ async function run(aiws) {
     done.push({ entry, state: '失败', problem: text })
   }
 
-  const target = ({ repo, base, base_sha, branch, head }) => ({ resource: 'github', repo, base, base_sha, branch, head })
+  const target = ({ repo, base, base_sha, branch, head }) => ({ repo, base, base_sha, branch, head })
   const mainIssue = (links) => aiws.buckyos.command('github.issue', { resource: 'github', repo: config.primary.path, key, title: line(row.需求标题, 200), body: row.正文, links })
   try {
     for (const entry of work) {
-      const pushed = await aiws.buckyos.command('github.push', target(entry))
+      const pushed = await projectTool(aiws, 'push', target(entry), 'publish')
       if (pushed.head !== entry.head) throw Error(entry.repo + ' 推送后提交与清单不一致。')
       lines.push('推送　' + entry.repo + ' · ' + entry.branch + '　' + entry.head)
     }
@@ -48,7 +48,7 @@ async function run(aiws) {
     for (const entry of work) {
       try {
         const body = [entry.title, 'Refs ' + config.primary.path + '#' + issue.number, '提交 ' + entry.head, '### 测试', '联合验证通过，环境 ' + final.check.环境 + '，记录 ' + final.check.运行].join('\n\n')
-        const pull = await aiws.buckyos.command('github.propose', { ...target(entry), key, title: line(entry.title, 200), body, draft: Boolean(row['草稿 PR']) })
+        const pull = await projectTool(aiws, 'propose', { ...target(entry), key, title: line(entry.title, 200), body, draft: Boolean(row['草稿 PR']) }, 'proposal')
         done.push({ entry, url: pull.url, number: pull.number, state: pull.state === 'OPEN' ? (pull.isDraft ? '草稿' : '已打开') : pull.state === 'MERGED' ? '已合并' : '已关闭' })
         lines.push('PR　' + pull.url + '　' + entry.branch + ' → ' + entry.base)
       } catch (error) {

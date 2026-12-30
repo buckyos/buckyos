@@ -1,13 +1,19 @@
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolve } from "node:path";
 import { workspace } from "./src/seed.mjs";
 
 const at = (path: string) => new URL(path, import.meta.url);
+if (Deno.args.length !== 2 || Deno.args[0] !== "--direct") {
+  throw Error("Use make.ts --direct <new directory> to stage the external-command template separately from the preinstall.");
+}
+const destination = resolve(Deno.args[1]);
+const output = (name: string) => new URL(name, pathToFileURL(destination + "/"));
 const app = JSON.parse(await Deno.readTextFile(at("app.json")));
 const template = {
   id: app.name,
   title: app.show_name,
   description:
-    "从空白看板开始。可手动记录需求和计划，也可通过向导连接 GitHub，按需启用开发、验证和交付。",
+    "使用开发机上的本地仓库和已批准的项目工具。GitHub、交付和跨机复制单独授权。",
   category: "workspace",
   meta: { topic: "development" },
 };
@@ -109,8 +115,7 @@ async function write({ manifest, files }: Awaited<ReturnType<typeof create>>) {
     const [major, minor, patch] = app.version.split(".").map(Number);
     app.version = [major, minor, patch + 1].join(".");
   }
-  const stage = await Deno.makeTempDir({ dir: fileURLToPath(at(".")), prefix: ".export-" });
-  const moved: string[] = [], saved: string[] = [];
+  const stage = await Deno.makeTempDir({ dir: resolve(destination, ".."), prefix: ".export-" });
   try {
     for (const [name, bytes] of files) {
       if (
@@ -125,21 +130,11 @@ async function write({ manifest, files }: Awaited<ReturnType<typeof create>>) {
     for (const [name, data] of [["aiws-manifest.json", manifest], ["app.json", app]]) {
       await Deno.writeTextFile(stage + "/" + name, JSON.stringify(data, null, 2) + "\n");
     }
+    await Deno.mkdir(destination);
     for (const name of ["templates", "controls", "aiws-manifest.json", "app.json"]) {
-      try {
-        await Deno.rename(at(name), stage + "/old-" + name);
-        saved.push(name);
-      } catch (error) {
-        if (!(error instanceof Deno.errors.NotFound)) throw error;
-      }
-      await Deno.rename(stage + "/" + name, at(name));
-      moved.push(name);
+      await Deno.rename(stage + "/" + name, output(name));
     }
-    console.log(app.name, app.version, files.size, manifest.workspace_templates[0].digest);
-  } catch (error) {
-    for (const name of moved) await Deno.rename(at(name), stage + "/" + name);
-    for (const name of saved) await Deno.rename(stage + "/old-" + name, at(name));
-    throw error;
+    console.log(app.name, app.version, files.size, manifest.workspace_templates[0].digest, destination);
   } finally {
     await Deno.remove(stage, { recursive: true });
   }

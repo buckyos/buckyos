@@ -683,6 +683,15 @@ export interface CommandRunStep {
   action?: string | null
   version?: number
   op_id?: string
+  store_id?: string
+  source_store_id?: string
+  process_state?: 'not_dispatched' | 'refused' | 'start_failed' | 'exited' | 'timed_out' | 'cancelled'
+  signal?: number | null
+  stdout_truncated?: boolean
+  stderr_truncated?: boolean
+  bytes_copied?: number
+  size?: number
+  sha256?: string
   title?: string | null
   device?: string | null
   state: string
@@ -714,6 +723,7 @@ export interface DelegatedMacroParam {
   from?: string
 }
 export interface MacroCommand {
+  execution?: 'krpc' | 'external' | 'transfer' | 'job'
   id: string
   version: number
   resource: string
@@ -736,6 +746,7 @@ export interface ResourceSchema {
   properties?: Record<string, ResourceSchema>
 }
 export interface CommandDefinition {
+  device?: boolean
   id: string
   version: number
   resource_kind: string

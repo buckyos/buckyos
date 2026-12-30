@@ -630,6 +630,7 @@ struct WeakNetwork {
     exec: NodeExecutor,
     down: Arc<tokio::sync::watch::Sender<bool>>,
     lose_next_accepted: Arc<AtomicBool>,
+    accepted: Arc<AtomicUsize>,
     /// The operations that wrote to a file.
     writes: Arc<Mutex<BTreeSet<String>>>,
     /// Cut once this many of them were accepted, losing the last answer.
@@ -643,6 +644,7 @@ impl WeakNetwork {
             exec: exec.clone(),
             down: Arc::new(tokio::sync::watch::channel(false).0),
             lose_next_accepted: Default::default(),
+            accepted: Default::default(),
             writes: Default::default(),
             cut_at_write: Arc::new(AtomicUsize::new(usize::MAX)),
             target: None,
@@ -653,6 +655,7 @@ impl WeakNetwork {
         if message["type"] != "accepted" {
             return false;
         }
+        self.accepted.fetch_add(1, Ordering::SeqCst);
         if message["op"]["kind"] == "write" {
             let mut writes = self.writes.lock().unwrap();
             writes.insert(message["op"]["op_id"].as_str().unwrap().to_string());
@@ -875,7 +878,8 @@ fn parts_in(dir: &Path) -> usize {
 async fn a_stopped_copy_goes_on_from_what_already_arrived() {
     use libopendan::transfer::{copy, list, request_cancel, CopyRequest, TransferState};
     const MIB: usize = 1024 * 1024;
-    let (dir, work, exec, _) = own_executor(ExecutorLimits::default()).await;
+    let (dir, work, exec, granted) = own_executor(ExecutorLimits::default()).await;
+    keep_authorized(&exec, granted);
     let network = WeakNetwork::new(&exec);
     let (agent, sd) = lab_session(dir.path(), &work, network.clone()).await;
     let (source, target) = (sd.path().join("a.bin"), work.join("a.bin"));
@@ -1063,6 +1067,248 @@ async fn commands_are_followed_through_an_outage() {
     assert!(matches!(&state, TaskState::Unknown { reason } if reason.contains("disabled")), "{state:?}");
 }
 
+async fn wait_for_exec(
+    target: &agent_tool::runtime::node::RemoteNodeTarget,
+    mut status: ExecutorOpStatus,
+) -> ExecutorOpStatus {
+    let wait = std::time::Duration::from_secs(2);
+    assert_eq!(status.kind, ExecutorOpKind::Exec);
+    while !status.state.is_terminal() {
+        status = target.operation(&status.op_id, wait).await.unwrap();
+    }
+    status
+}
+
+#[path = "support/command_comparison.rs"]
+mod comparison;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_program_receipts_preserve_arguments_streams_and_execution_facts() {
+    use agent_tool::runtime::node::RemoteNodeTarget;
+    use std::time::Duration;
+    let limits = ExecutorLimits {
+        max_output_bytes_per_stream: 4096,
+        max_store_bytes: 1024 * 1024,
+        max_transfer_bytes: 1,
+        ..Default::default()
+    };
+    let (dir, work, exec, granted) = own_executor(limits).await;
+    keep_authorized(&exec, granted);
+    let network = WeakNetwork::new(&exec);
+    let target = RemoteNodeTarget::open(Arc::new(network.clone()), NODE_DID, "dev", "dev", dir.path().join("ops"))
+        .await
+        .unwrap()
+        .in_run("exec-comparison");
+    let wait = Duration::from_secs(3);
+    let cwd = work.to_str().unwrap();
+    comparison::report_script(&work);
+    let env = BTreeMap::from([("MESSAGE".into(), "环境".into())]);
+    let args = vec!["$(touch injected); *".into()];
+    let shell =
+        target.submit_command("shell", "./report '$(touch injected); *'", cwd, &env, 10_000, wait).await.unwrap();
+    network.lose_next_accepted.store(true, Ordering::SeqCst);
+    let direct = target.submit_program("direct", "./report", &args, cwd, &env, 10_000, 4096, wait).await.unwrap();
+    for status in [shell, direct] {
+        let status = wait_for_exec(&target, status).await;
+        assert_eq!(status.state, ExecutorOpState::Failed);
+        assert!(status.started_at_ms.is_some());
+        let result = status.result.unwrap();
+        assert_eq!(result.exit_code, Some(23));
+        assert!(result.error.is_none());
+        assert!(!result.stdout.unwrap().truncated);
+        assert!(!result.stderr.unwrap().truncated);
+        for (channel, expected) in
+            [(ExecutorChannel::Stdout, "out $(touch injected); *\n"), (ExecutorChannel::Stderr, "err 环境\n")]
+        {
+            assert_eq!(target.operation_output(&status.op_id, channel, 4096).await.unwrap(), expected.as_bytes());
+        }
+        comparison::operation_measurement(dir.path(), &status.op_id);
+    }
+    assert_eq!(std::fs::read_dir(dir.path().join("ledger/operations")).unwrap().count(), 2);
+    assert!(!work.join("injected").exists());
+    assert_eq!(network.accepted.load(Ordering::SeqCst), 2);
+    let duplicate = target.submit_program("direct", "./report", &args, cwd, &env, 10_000, 4096, wait).await.unwrap();
+    assert_eq!(duplicate.result.unwrap().exit_code, Some(23));
+    for (args, cap) in [(vec!["changed".into()], 4096), (args.clone(), 1024)] {
+        let error = target.submit_program("direct", "./report", &args, cwd, &env, 10_000, cap, wait).await.unwrap_err();
+        assert_eq!(error.code, ExecutorErrorCode::Conflict);
+    }
+    let empty_path = BTreeMap::from([("PATH".into(), cwd.into())]);
+    for (op, program, where_, environment) in [
+        ("no-git", "git", cwd, &empty_path),
+        ("missing-dir", "./report", work.join("absent").to_str().unwrap(), &env),
+        ("outside", "./report", dir.path().to_str().unwrap(), &env),
+    ] {
+        let status = target.submit_program(op, program, &[], where_, environment, 5_000, 128, wait).await.unwrap();
+        let status = wait_for_exec(&target, status).await;
+        assert_eq!(status.state, ExecutorOpState::Failed);
+        assert!(status.started_at_ms.is_none());
+        let result = status.result.unwrap();
+        assert!(result.exit_code.is_none() && result.error.is_some());
+    }
+    assert_eq!(std::fs::read_to_string(work.join("starts")).unwrap(), "started\nstarted\n");
+    let status = target.submit_program("short", "./report", &args, cwd, &env, 10_000, 4, wait).await.unwrap();
+    let result = wait_for_exec(&target, status).await.result.unwrap();
+    for summary in [result.stdout.unwrap(), result.stderr.unwrap()] {
+        assert!(summary.truncated && summary.total_bytes > 4);
+        assert_eq!(summary.retained_bytes, 4);
+    }
+    for (id, timeout, expected) in
+        [("timeout", 50, ExecutorOpState::TimedOut), ("cancel", 30_000, ExecutorOpState::Cancelled)]
+    {
+        let mut status = target.submit_program(id, "sleep", &["20".into()], cwd, &env, timeout, 4, wait).await.unwrap();
+        if expected == ExecutorOpState::Cancelled {
+            while status.state == ExecutorOpState::Starting {
+                status = target.operation(id, wait).await.unwrap();
+            }
+            target.cancel_operation(id).await.unwrap();
+        }
+        let status = wait_for_exec(&target, status).await;
+        assert_eq!(status.state, expected, "{status:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn git_repository_access_failure_is_a_process_exit() {
+    use agent_tool::runtime::node::RemoteNodeTarget;
+    use std::time::Duration;
+    if unsafe { geteuid() } == 0 {
+        eprintln!("skipping: repository permissions require an unprivileged account");
+        return;
+    }
+    let (dir, work, exec, granted) = own_executor(ExecutorLimits::default()).await;
+    keep_authorized(&exec, granted);
+    let target = RemoteNodeTarget::open(
+        Arc::new(InProcess { exec: Mutex::new(exec) }), NODE_DID, "dev", "dev", dir.path().join("ops"),
+    ).await.unwrap().in_run("exec-comparison");
+    let url = comparison::git_source(&work, "private", 4096);
+    let source = work.join("private");
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0)).unwrap();
+    let trace = dir.path().join("trace");
+    let args = ["clone", "--quiet", "--", &url, "checkout"].map(String::from);
+    let status = target.submit_program(
+        "no-access", "git", &args, work.to_str().unwrap(), &comparison::git_env(&trace),
+        30_000, 4096, Duration::from_secs(3),
+    ).await.unwrap();
+    let status = wait_for_exec(&target, status).await;
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(status.state, ExecutorOpState::Failed);
+    assert!(status.started_at_ms.is_some());
+    let result = status.result.unwrap();
+    assert!(result.exit_code.is_some_and(|code| code != 0));
+    assert!(result.error.is_none());
+    let stderr = target.operation_output("no-access", ExecutorChannel::Stderr, 4096).await.unwrap();
+    assert!(!stderr.is_empty());
+    eprintln!("no-access exit={:?} stderr={}", result.exit_code, String::from_utf8_lossy(&stderr));
+    comparison::verify_git_starts(&trace, 1);
+    comparison::operation_measurement(dir.path(), "no-access");
+    assert_eq!(std::fs::read_dir(dir.path().join("ledger/operations")).unwrap().count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_transfer_budget_allows_exec_and_full_command_budget_starts_nothing() {
+    use agent_tool::runtime::node::RemoteNodeTarget;
+    use std::time::Duration;
+    for (id, budget) in [("allow", 1024 * 1024), ("deny", 96 * 1024)] {
+        let limits = ExecutorLimits { max_store_bytes: budget, max_transfer_bytes: 3, ..Default::default() };
+        let (dir, work, exec, _) = own_executor(limits).await;
+        let target = RemoteNodeTarget::open(
+            Arc::new(InProcess { exec: Mutex::new(exec) }),
+            NODE_DID,
+            "dev",
+            "dev",
+            dir.path().join("ops"),
+        )
+        .await
+        .unwrap();
+        let file = work.join("data");
+        let file = file.to_str().unwrap();
+        target.write(file, b"abc").await.unwrap();
+        let err = target.write(file, b"d").await.unwrap_err();
+        assert!(err.to_string().contains("max_transfer_bytes"), "{err}");
+        let op = target
+            .submit_program(
+                id,
+                "touch",
+                &["started".into()],
+                work.to_str().unwrap(),
+                &BTreeMap::new(),
+                5_000,
+                16 * 1024,
+                Duration::from_secs(2),
+            )
+            .await;
+        if id == "allow" {
+            assert_eq!(wait_for_exec(&target, op.unwrap()).await.state, ExecutorOpState::Succeeded);
+            assert!(work.join("started").exists());
+        } else {
+            let err = op.unwrap_err();
+            assert_eq!(err.code, ExecutorErrorCode::CapacityExceeded);
+            assert!(err.message.contains("max_store_bytes"));
+            assert!(!work.join("started").exists());
+            assert_eq!(std::fs::read_dir(dir.path().join("ledger/operations")).unwrap().count(), 1);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "creates and clones a 200 MiB temporary Git repository"]
+async fn git_clone_budgets_are_independent_of_checkout_size() {
+    use agent_tool::runtime::node::RemoteNodeTarget;
+    use std::time::Duration;
+    let limits = ExecutorLimits {
+        max_output_bytes_per_stream: 4096,
+        max_store_bytes: 1024 * 1024,
+        max_transfer_bytes: 1,
+        ..Default::default()
+    };
+    let (dir, work, exec, mut granted) = own_executor(limits).await;
+    granted.profiles.get_mut("dev").unwrap().ops =
+        vec![ExecutorOp::OpenStream, ExecutorOp::Describe, ExecutorOp::Exec, ExecutorOp::Query, ExecutorOp::Cancel];
+    granted.revision = "sha256:exec-only".into();
+    granted.generation += 1;
+    exec.apply_config(Some(granted.clone())).await;
+    keep_authorized(&exec, granted);
+    let network = WeakNetwork::new(&exec);
+    let target = RemoteNodeTarget::open(Arc::new(network.clone()), NODE_DID, "dev", "dev", dir.path().join("ops"))
+        .await
+        .unwrap()
+        .in_run("git-comparison");
+    assert!(target.caps().contains(&ExecutorOp::Exec));
+    assert!(!target.caps().contains(&ExecutorOp::Read) && !target.caps().contains(&ExecutorOp::AiwsJob));
+    let wait = Duration::from_secs(4);
+    let cwd = work.to_str().unwrap();
+    let trace = dir.path().join("trace");
+    let env = comparison::git_env(&trace);
+    let mut reservations = BTreeMap::new();
+    for (repo, bytes) in [("small", 4096_u64), ("large", 200 * 1024 * 1024)] {
+        let url = comparison::git_source(&work, repo, bytes);
+        let args = ["clone", "--quiet", "--", &url, "checkout"].map(String::from);
+        for mode in ["shell", "direct"] {
+            let id = format!("{mode}-{repo}");
+            let status = if mode == "shell" {
+                target
+                    .submit_command(&id, &format!("git clone --quiet -- '{url}' checkout"), cwd, &env, 120_000, wait)
+                    .await
+            } else {
+                target.submit_program(&id, "git", &args, cwd, &env, 120_000, 4096, wait).await
+            }
+            .unwrap();
+            let status = wait_for_exec(&target, status).await;
+            assert_eq!(status.state, ExecutorOpState::Succeeded, "{status:?}");
+            assert_eq!(status.result.unwrap().exit_code, Some(0));
+            comparison::verify_checkout(&work, &id, bytes);
+            let (reserved, _) = comparison::operation_measurement(dir.path(), &id);
+            if let Some(previous) = reservations.insert(mode, reserved) {
+                assert_eq!(previous, reserved);
+            }
+        }
+    }
+    assert_eq!(std::fs::read_dir(dir.path().join("ledger/operations")).unwrap().count(), 4);
+    assert_eq!(network.accepted.load(Ordering::SeqCst), 4);
+    comparison::verify_git_starts(&trace, 4);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
     use agent_tool::runtime::node::RemoteNodeTarget;
@@ -1138,6 +1384,7 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
     };
     let executor = open().unwrap();
     let mut cfg = snapshot(&work);
+    cfg.limits.max_store_bytes = 2 * 1024 * 1024;
     let profile = cfg.profiles.get_mut("dev").unwrap();
     profile.run_as = None;
     profile.ops = vec![
@@ -1160,6 +1407,10 @@ async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
         .unwrap()
         .in_run("run-1");
     assert!(!target.caps().contains(&ExecutorOp::Exec));
+    let unauthorized = target.submit_program("legacy", "touch", &["unexpected".into()], work.to_str().unwrap(),
+        &BTreeMap::new(), 5000, 4096, Duration::from_secs(2)).await.unwrap_err();
+    assert_eq!(unauthorized.code, ExecutorErrorCode::Forbidden);
+    assert!(!work.join("unexpected").exists());
     let job = json!({
         "id":"github.status","version":1,"args":{"repo":"acme/app","base":"main"},
         "binding":{"node_did":NODE_DID,"profile_id":"dev","runtime_id":"ood",

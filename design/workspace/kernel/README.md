@@ -52,13 +52,13 @@
 
 ### 事件、宏与公式（[07](07-事件宏与公式预留.md)）
 
-- **宏代码及其运行环境没有正式定义**：没有宏定义实体（代码版本、入口、参数、Workspace / Canvas 作用域），没有受限运行器，也没有稳定对象 API。最接近的是 HTML host API（`window.aiws`，现为 v6）和许愿格程序用的 `aiws` 包，都不是宏 API；后台宏也没有托管执行入口。
+- **许愿格后端宏**已有[宏声明和宿主接口](../../../src/frame/aiworkspace/aiws/aiws.js)以及[发布与运行入口](../../../src/frame/aiworkspace/server/src/wish/macros.rs)。[命令系统设计](../aiws-macro-target-runtime-prd.md#命令系统的职责)区分原生 kRPC 和外部命令，文件传送单独授权。现有设备作业的迁移见[修正 TODO](../../../notepads/aiws-command-boundary-todo.md)。通用 Workspace / Canvas 宏的稳定对象 API 仍待补齐。
 - **统一动作模型不完整**：实例事件只能绑定 write / wish / open / notify 四种 handler（服务 README 的 Events and actions 一节）；扩展清单的 `actions` 另有 config / forward，并声明所需能力，但没有参数和结果。界面侧已有动作注册表（2026-11-14，[UI 框架 PRD](<../BuckyOS AI Workspace UI 框架PRD.md>) §3.3，Desktop `ui/framework/actions.ts`）：内置的工作区、画布、视图、协作动作和 Block 动作有稳定标识，工具栏、主菜单、右键菜单、手机菜单共用；宏按钮从大纲列出带程序的许愿格。它还不是内核里的统一动作目录：实例事件的 handler、扩展清单的动作和宏仍各有形状，没有参数和结果；由数据变化触发的自动化也没有提供。
 - **公式只有显示求值，缺输入和过期判断**：值格式、服务端行为、前端显示求值和物化已实现，规则见 [公式值与显示求值](07-事件宏与公式预留.md#公式值与显示求值)。缺的部分：编辑器不能用 `=` 前缀输入公式，公式值目前只能经 API 写入；只有表格视图显示求值结果，Record 属性中的公式不求值；表格复制到系统剪贴板时公式格输出为空（[ui/import/copyTable.ts](../../../src/frame/desktop/src/app/aiworkspace/ui/import/copyTable.ts)）；物化只记录公式文本和物化者，没有输入版本和求值语义版本，`doc.freshness` 无法判断物化结果是否过期。
 
 ### 任务执行与 AI（[08](08-任务执行与AI.md)）
 
-- **许愿格执行器只有浏览器与托管两种**：服务不再调用模型、不再运行程序（2026-11-12 下线服务内执行，`default_execution` 默认 `local`，[buckyos-api aiworkspace_client.rs](../../../src/kernel/buckyos-api/src/aiworkspace_client.rs)）。浏览器执行器的模型循环用 xllm TS，在页面主线程运行，没有循环 Worker；托管执行把 run 派给 Owner 的 Agent（[server/src/wish/exec.rs](../../../src/frame/aiworkspace/server/src/wish/exec.rs) `dispatch_hosted`）。新 attempt 从头跑阶段，不接着上一次的模型循环。
+- **许愿格执行**分浏览器与托管两种。浏览器执行器的模型循环用 xllm TS，在页面主线程运行。[个人托管](../../../src/frame/aiworkspace/server/src/wish/exec.rs)使用发起者的 Agent。[已发布的后端宏](08-任务执行与AI.md#已发布后端宏的命令)使用固定委托。重试时先核实已派发的外部操作。
 - **心流未实现**：没有可选的心流工作模式和建议区。
 
 ### 扩展、导入与模板（[09](09-扩展包导入与模板.md)）

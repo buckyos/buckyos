@@ -6,8 +6,7 @@ async function run(aiws) {
   checkTaskNames(items.map((todo) => todo.row), all)
   const rows = []
   const lines = []
-  const prepare = []
-  const sources = new Map()
+  let prepared = 0
   for (const todo of items) {
     const { repo, branch } = todo
     if (todo.base) {
@@ -16,7 +15,7 @@ async function run(aiws) {
     }
     const task = taskName(todo.row)
     if (!config.product && !todo.project && !todo.repos.length) {
-      const { sha: base } = await aiws.buckyos.command('github.prepare', { resource: 'github', repo: repo.path, base: repo.base, branch })
+      const { sha: base } = await projectTool(aiws, 'prepare', { repo: repo.path, base: repo.base, branch })
       if (!validSha(base)) throw Error(repo.path + ' 没有返回有效基线。')
       rows.push({ _id: todo.id, 任务英文名: task, 基线: base, 提交: '', 执行状态: '已准备' })
       lines.push(todo.title + '　' + repo.path + ' · ' + branch + ' → ' + repo.base + '　' + base)
@@ -31,17 +30,7 @@ async function run(aiws) {
       ({ name, repo: path, base, sha, ...(path === repo.path ? { role: 'write', branch } : { role: role === 'skip' ? 'skip' : 'read' }) }))
     const index = repos.findIndex((r) => r.name === p.primary)
     if (index < 0 || !repos.some((r) => r.role === 'write')) throw Error('请按版本布局选择本任务要修改的仓库。')
-    const source = repos[index]
-    const sourceKey = (r) => [r.repo, r.base, r.sha].join(' ')
-    for (const r of repos) {
-      if (r !== source && r.role === 'skip') continue
-      const key = sourceKey(r)
-      if (sources.has(key)) continue
-      if (sources.size >= 40) throw Error('一次批准最多核对 40 个仓库版本。')
-      sources.set(key, (await getBundle(aiws, r)).artifact)
-    }
-    repos[index] = { ...source, artifact: sources.get(sourceKey(source)) }
-    const job = await aiws.buckyos.command('coding.project', projectArgs(frozen, 'plan', repos))
+    const job = await projectTool(aiws, 'project', projectArgs(frozen, 'plan', repos))
     if (job.missing?.length) throw Error('缺少授权：' + job.missing.join('、'))
     if (!job.directory || job.runtime !== p.runtime || repos.length !== job.repos.length ||
         repos.some((r) => !job.repos.some((j) => j.name === r.name && j.repo === r.repo && j.base === r.base && j.role === r.role && j.sha === r.sha && j.branch === r.branch)))
@@ -49,19 +38,13 @@ async function run(aiws) {
     const layout = repos.map((r) => job.repos.find((j) => j.name === r.name))
     const approved = { ...frozen, cwd: job.cwd, directory: job.directory, device: job.device, repos: layout }
     const writes = layout.filter((r) => r.role === 'write')
-    for (const r of writes) prepare.push({ resource: 'github', repo: r.repo, base: r.base, branch: r.branch, sha: r.sha, key: todo.id })
+    prepared += writes.length
     rows.push({ _id: todo.id, 任务英文名: task, 基线: writes[0].sha, 提交: '', 执行状态: '已准备',
       项目基线: JSON.stringify(approved), 仓库清单: JSON.stringify(layout), 任务目录: projectSummary(approved) })
     lines.push(todo.title + '\n' + projectSummary(approved))
   }
-  if (prepare.length > 40) throw Error('一次批准最多支持 40 个开发分支。')
-  for (const probe of [true, false]) {
-    for (const target of prepare) {
-      const result = await aiws.buckyos.command('github.prepare', { ...target, probe })
-      if (result.sha !== target.sha) throw Error(target.repo + ' 的批准基线不符。')
-    }
-  }
-  aiws.result.rows('plan', 'plan', rows, { fields: ['基线', '提交', '执行状态', '任务英文名', ...(prepare.length ? ['项目基线', '仓库清单', '任务目录'] : [])] })
+  if (prepared > 40) throw Error('一次批准最多支持 40 个开发分支。')
+  aiws.result.rows('plan', 'plan', rows, { fields: ['基线', '提交', '执行状态', '任务英文名', ...(prepared ? ['项目基线', '仓库清单', '任务目录'] : [])] })
   aiws.result.rows('items', 'items', [{ _id: item._id, 阶段: '开发中' }], { fields: ['阶段'] })
   record(aiws, { subject: item.标题, need: item._id, result: '已准备 ' + items.length + ' 项', report: bullets(lines) })
 }

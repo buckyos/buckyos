@@ -559,3 +559,34 @@ Deno.test('media progress template only requests the bound task and an approved 
   assertEquals(calls.length, grant.max_calls)
   assertEquals(results.results[0].markdown, 'transcode-main running 50%\ntranscode-720p running 80%')
 })
+
+Deno.test('a published process takes business inputs and file handoff is a distinct call', async () => {
+  const dir = await workdir(`export default async function main(aiws) {
+    aiws.declare({ inputs: {}, commands: [
+      { id: 'external.run', version: 1, resource: 'dev', max_calls: 1 },
+      { id: 'file.copy', version: 1, resource: 'sign', max_calls: 1 },
+    ] })
+    const call = aiws.buckyos.command
+    let rejected = 0
+    for (const key of ['program','cwd','argv','env','profile','binding','target','agent','token','timeout_ms']) {
+      try { await call('external.run', {resource:'dev', [key]:'other'}) } catch { rejected++ }
+    }
+    const receipt = await call('external.run', {resource:'dev', task:'build'})
+    const sha256 = 'a'.repeat(64)
+    try { await call('file.copy', {resource:'sign',sha256,from:'other'}) } catch { rejected++ }
+    await call('file.copy', {resource:'sign',sha256,size:123})
+    aiws.facts({ rejected, receipt })
+  }`)
+  const receipt = { state: 'exited', exit_code: 17, stdout: 'a', stderr: 'b', truncated: false }
+  const { code, results, calls, stderr } = await runBridged(dir, (_, req) => {
+    if (req.id === 'external.run') {
+      assertEquals(req.args, { task: 'build' })
+      return { result: receipt }
+    }
+    assertEquals(req.args, { sha256: 'a'.repeat(64), size: 123 })
+    return { result: { state: 'completed' } }
+  })
+  assertEquals(code, 0, stderr)
+  assertEquals(calls.length, 2)
+  assertEquals(results.facts, { rejected: 11, receipt })
+})

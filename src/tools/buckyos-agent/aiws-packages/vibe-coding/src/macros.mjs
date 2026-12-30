@@ -10,6 +10,7 @@ const sha = (s) => createHash('sha256').update(s).digest('hex')
 export const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 export const shared = read('./workflow.mjs').replaceAll(/^export /gm, '')
 const library = read('./macros/lib.js')
+const tools = read('./macros/tool.js')
 const canonical = (value) =>
   Array.isArray(value)
     ? value.map(canonical)
@@ -48,7 +49,7 @@ const todo = { type: 'record', input: 'plan', title: 'TODO', show: ['任务', '�
 export const macros = {
   project: {
     title: '准备项目版本',
-    about: '从主仓入口分支取得确定提交，核对来源和授权后准备只读目录。同步成功后才替换上一组基线。',
+    about: '使用开发机上获准的本地仓库，核对入口提交和授权后准备只读目录。同步成功后才替换上一组基线。',
     params: { mode: { type: 'enum', title: '操作', values: ['preview', 'approve', 'sync'] }, entry: { type: 'text', title: '核准的产品主仓提交', optional: true, max: 64 } },
     confirm: true,
     commands: commands.project,
@@ -140,7 +141,7 @@ export const macros = {
   },
   step: {
     title: '执行下一项',
-    about: '在选定的开发机上执行一条 TODO，收回提交并核对。完成后由人确认。',
+    about: '在选定的开发机上执行一条 TODO，提交保留在该设备。完成后由人确认。',
     commands: commands.step,
     params: {
       todo,
@@ -157,7 +158,7 @@ export const macros = {
   },
   verify: {
     title: '运行 DV',
-    about: '在独立的 DV 环境组合这份需求的所有提交，运行各仓库自带的验证。',
+    about: '在已隔离的开发设备上组合本地提交，运行各仓库自带的验证。',
     commands: commands.verify,
     params: { need },
     confirm: true,
@@ -177,7 +178,7 @@ export const macros = {
   },
   audit: {
     title: '执行 Review',
-    about: '核对 PR 的最新提交和检查，由只读执行器给出审查结论。不写 GitHub。',
+    about: '核对 PR 的最新提交，在开发机直接拉取该 PR 并只读审查。不写 GitHub。',
     commands: commands.audit,
     params: { pull: { type: 'record', input: 'items', title: 'PR', show: ['编号', '标题', '提交', '检查'] }, tool, prompt: prompt() },
     confirm: true,
@@ -201,7 +202,7 @@ export const macros = {
   },
   test: {
     title: '运行发布测试',
-    about: '下载 CI 产物，核对校验和、版本和签名，再到干净环境里检查依赖、安装、升级和回归。',
+    about: '核验 CI 产物的版本、校验和与签名，显式复制单个文件到测试机，再检查依赖、安装、升级和回归。',
     commands: commands.test,
     params: {
       release: { type: 'record', input: 'releases', title: '候选构建', show: ['版本', '平台', '仓库', 'Actions 运行', '产物'] },
@@ -240,6 +241,7 @@ export function macroOps(key, parent_id, order_key) {
     'const DECLARATION = ' + JSON.stringify(declaration, null, 2),
     'export default async function main(aiws) {\n  aiws.declare(DECLARATION)\n  await run(aiws)\n}',
     (spec.before ?? '') + read('./macros/' + key + '.js'),
+    ...(spec.commands?.some((c) => c.id === 'external.run') ? [tools] : []),
     library,
     shared,
   ].join('\n\n')

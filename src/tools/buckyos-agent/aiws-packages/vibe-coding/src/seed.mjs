@@ -141,9 +141,9 @@ add(
 )
 
 const groups = [
-  ['github', '## OOD1 上的 GitHub 操作\n选择已获授权的仓库。「同步 Issue」和「扫描 PR」可以设定周期。', ['gh-status', 'sync', 'scan-pr', 'start', 'pr', 'return']],
-  ['dev', '## 开发机上的 Agent\n先核对产品主仓的准备入口，再同步版本。只读分析和开发分别授权。', ['project', 'draft', 'plan', 'develop', 'step', 'lifecycle', 'audit']],
-  ['dv', '## DV 和发布测试\n选择独立的测试环境，不要用开发机或 OOD1。', ['verify', 'test']],
+  ['github', '## OOD1 上的 GitHub 操作\n选择已获授权的仓库。「同步 Issue」和「扫描 PR」可以设定周期。', ['gh-status', 'sync', 'scan-pr', 'pr', 'return']],
+  ['dev', '## 开发机上的 Agent\n先授权 dev 的项目工具。核对本地主仓的准备入口和仓库范围，再同步版本。', ['project', 'draft', 'plan', 'develop', 'start', 'step', 'lifecycle', 'audit']],
+  ['dv', '## DV 和发布测试\n联合验证使用隔离开发机的本地提交。发布测试需要单独授权文件复制和测试机。', ['verify', 'test']],
   ['local', '## 不需要设备\n这两项只读取工作区里的内容。', ['config', 'pack']],
 ]
 add('放置业务宏', ...Object.keys(macros).map((key, i) => macroOps(key, 'macros-content', 'm' + String.fromCharCode(97 + i))))

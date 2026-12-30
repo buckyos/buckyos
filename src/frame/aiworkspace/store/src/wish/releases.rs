@@ -445,7 +445,7 @@ impl Workspace {
         self.local.query_row(&format!("SELECT {STEP_COLUMNS} FROM run_steps WHERE run_id = ?1 AND step_key = ?2"), params![run_id, key], step_of).optional().map_err(db_err)
     }
 
-    fn step_result(&self, step: &Value) -> WsResult<Value> {
+    pub fn step_result(&self, step: &Value) -> WsResult<Value> {
         match step["result"]["file"].as_str() {
             Some(f) => {
                 let path = self.dir.join("runs").join(step["run_id"].as_str().unwrap_or("")).join("steps").join(f);
@@ -464,7 +464,7 @@ impl Workspace {
             return match step["state"].as_str() {
                 Some("done") => Ok(json!({ "ok": true, "state": "done", "seq": step["seq"], "result": self.step_result(&step)? })),
                 Some("unknown") => Ok(json!({ "ok": true, "state": "unknown", "seq": step["seq"], "result": step["result"] })),
-                _ if step["device"]["store_id"] != s.device["store_id"] || step["device"]["runtime_id"] != s.device["runtime_id"] => {
+                _ if step["device"]["store_id"] != s.device["store_id"] || step["device"]["runtime_id"] != s.device["runtime_id"] || step["device"]["source_store_id"] != s.device["source_store_id"] => {
                     self.step_end(run_id, s.key, "unknown", &json!({ "error": { "code": "OUTCOME_UNKNOWN", "detail": "the device's operation ledger is another one than when this step was dispatched" } }))?;
                     Ok(json!({ "ok": true, "state": "unknown", "seq": step["seq"] }))
                 }
@@ -495,6 +495,18 @@ impl Workspace {
             )
             .map_err(db_err)?;
         Ok(json!({ "ok": true, "state": "new", "seq": seq, "op_id": op_id, "request": s.request }))
+    }
+
+    pub fn copy_progress(&mut self, run_id: &str, key: &str, size: u64, offset: u64) -> WsResult<()> {
+        let progress = json!({"size":size,"bytes_copied":offset});
+        let changed = self.local.execute(
+            "UPDATE run_steps SET result_json = ?3 WHERE run_id = ?1 AND step_key = ?2 AND action = 'file.copy' AND state = 'started'",
+            params![run_id, key, progress.to_string()],
+        ).map_err(db_err)?;
+        if changed == 0 {
+            return Err(WsError::invalid_op("copy step is no longer active"));
+        }
+        Ok(())
     }
 
     pub fn step_end(&mut self, run_id: &str, key: &str, state: &str, result: &Value) -> WsResult<Value> {

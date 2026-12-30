@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,7 +29,7 @@ const POLL: Duration = Duration::from_secs(5);
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
 const LOG_MAX: usize = 64 * 1024;
 const COPY_MAX: u64 = 256 * 1024 * 1024;
-const GIT_BUNDLE_MAX: u64 = 1024 * 1024 * 1024;
+
 const CALL_MAX: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,7 +156,6 @@ impl MacroHost {
             attempt,
             grants: claimed["stage"]["grants"].as_array().cloned().unwrap_or_default(),
             profile_sync_until: tokio::time::Instant::now() + PROFILE_SYNC,
-            artifacts: Default::default(),
             devices: Default::default(),
             asked: Default::default(),
             stop,
@@ -326,6 +325,17 @@ enum Ended {
     Stopped,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Program {
+    program: String,
+    argv: Vec<String>,
+    cwd: String,
+    env: BTreeMap<String, String>,
+    timeout_ms: u64,
+    max_output_bytes: u64,
+}
+
 struct Device {
     node: RemoteNodeTarget,
     expires_at_ms: Option<u64>,
@@ -339,7 +349,6 @@ struct MacroRun {
     attempt: u64,
     grants: Vec<Value>,
     profile_sync_until: tokio::time::Instant,
-    artifacts: Mutex<HashMap<(String, String), String>>,
     devices: tokio::sync::Mutex<HashMap<String, Arc<Device>>>,
     asked: Mutex<HashMap<String, u64>>,
     stop: watch::Sender<Stop>,
@@ -418,7 +427,7 @@ impl MacroRun {
 
     async fn carry_out(self: &Arc<Self>, stage: &Value, deno: &Path) -> Outcome {
         for step in stage["steps"].as_array().into_iter().flatten().filter(|s| s["kind"] == "command") {
-            if let Err(o) = self.settle(step).await {
+            if let Err(o) = self.settle(step, None).await {
                 return o;
             }
         }
@@ -614,42 +623,57 @@ impl MacroRun {
         }
         let alias = req["resource"].as_str().unwrap_or("");
         let mut p = json!({"phase":"begin","kind":"command","id":g["id"],"version":g["version"],"resource":alias,"args":req["args"],"nth":nth});
-        if g["contract"]["device"] == true {
-            let opened = tokio::select! {
-                biased;
-                _ = self.halted() => return Err(self.stop_outcome()),
-                result = self.open_device(alias, true) => result,
-            };
-            let device = match opened {
-                Ok(d) => d,
-                Err(e) => return Ok(json!({"error":e,"code":"TARGET_UNAVAILABLE"})),
-            };
-            p["store_id"] = json!(device.node.store_id());
-        }
-        let begun = match self.call("proc.step", p).await {
-            Ok(v) => v,
-            Err(e) if e.code == "RUN_CANCELLED" => {
-                self.stop.send_if_modified(Stop::cancel);
-                return Err(Outcome::Cancelled);
+        let mut unavailable = None;
+        let mut replay = self.attempt > 1 && g["contract"]["device"] == true;
+        let begun = loop {
+            if replay {
+                p["phase"] = json!("replay");
+            } else if g["contract"]["device"] == true {
+                p["phase"] = json!("begin");
+                let mut endpoints = vec![("store_id", alias.to_string())];
+                if g["id"] == "file.copy" {
+                    endpoints.push(("source_store_id", format!("{alias}:source")));
+                }
+                for (key, endpoint) in endpoints {
+                    let opened = tokio::select! {
+                        biased;
+                        _ = self.halted() => return Err(self.stop_outcome()),
+                        result = self.open_device(&endpoint, true) => result,
+                    };
+                    match opened {
+                        Ok(device) => p[key] = json!(device.node.store_id()),
+                        Err(e) if g["id"] == "external.run" => {
+                            unavailable = Some(e);
+                            p[key] = json!("");
+                        }
+                        Err(e) if g["id"] == "file.copy" => return Err(Outcome::Interrupted(failure("TARGET_UNAVAILABLE", e))),
+                        Err(e) => return Ok(json!({"error":e,"code":"TARGET_UNAVAILABLE"})),
+                    }
+                }
             }
-            Err(e) if e.answered => return Ok(json!({ "error": e.detail, "code": e.code })),
-            Err(e) => {
-                return Err(Outcome::Interrupted(
-                    json!({ "code": "INTERRUPTED", "detail": format!("the workspace could not be reached: {}", e.detail) }),
-                ))
-            }
+            match self.call("proc.step", p.clone()).await {
+                Ok(v) if replay && v["state"] == "absent" => replay = false,
+                Ok(v) if !replay || matches!(v["state"].as_str(), Some("done" | "unknown")) => break v,
+                Ok(_) => return Err(Outcome::Interrupted(unknown("the workspace could not confirm the prior step"))),
+                Err(e) if e.code == "RUN_CANCELLED" => {
+                    self.stop.send_if_modified(Stop::cancel);
+                    return Err(Outcome::Cancelled);
+                }
+                Err(e) if e.answered => return Ok(json!({ "error": e.detail, "code": e.code })),
+                Err(e) => {
+                    return Err(Outcome::Interrupted(
+                        json!({ "code": "INTERRUPTED", "detail": format!("the workspace could not be reached: {}", e.detail) }),
+                    ))
+                }
+            };
         };
         let result = match begun["state"].as_str() {
             Some("done") => begun["result"].clone(),
             Some("unknown") => return Err(Outcome::Interrupted(unknown("the device no longer knows an operation of this run"))),
-            _ => self.settle(&begun).await?,
+            _ => self.settle(&begun, unavailable).await?,
         };
         if let Some(e) = result["error"].as_object() {
             return Ok(json!({ "error": e.get("detail"), "code": e.get("code") }));
-        }
-        let producer = g["id"].as_str().unwrap_or("");
-        for hash in produced_artifacts(producer, &result["result"]) {
-            self.artifacts.lock().unwrap().insert((producer.into(), hash.into()), alias.into());
         }
         Ok(result)
     }
@@ -662,7 +686,7 @@ impl MacroRun {
         }
     }
 
-    async fn settle(&self, step: &Value) -> std::result::Result<Value, Outcome> {
+    async fn settle(&self, step: &Value, unavailable: Option<String>) -> std::result::Result<Value, Outcome> {
         let started = Instant::now();
         let mut request = step["request"].clone();
         let op_id = &step["op_id"];
@@ -672,8 +696,20 @@ impl MacroRun {
             return Err(Outcome::Failed(failure("COMMAND_DENIED", "invalid execution context")));
         }
         let alias = grant["resource"].as_str().unwrap_or("");
-        let ended = if grant["contract"]["device"] == true {
-            self.job(alias, step, request).await
+        let ended = if grant["id"] == "file.copy" {
+            match self.transfer(alias, step).await {
+                Ok(receipt) => Ended::Done(json!({"result":receipt})),
+                Err(e) => e,
+            }
+        } else if grant["id"] == "external.run" {
+            let outcome = if step["device"]["store_id"] == "" {
+                Ended::Done(thrown("TARGET_UNAVAILABLE", unavailable.unwrap_or_else(|| "no device was available at dispatch".into())))
+            } else {
+                self.job(alias, step, request, true).await
+            };
+            external_receipt(step, outcome)
+        } else if grant["contract"]["device"] == true {
+            self.job(alias, step, request, false).await
         } else if step["state"] != "new" && grant["contract"]["recovery"] != "retry" {
             Ended::Unknown("the service has not confirmed this operation".into())
         } else {
@@ -721,12 +757,14 @@ impl MacroRun {
         if let Some(d) = devices.get(alias).filter(|d| d.expires_at_ms.is_none_or(|t| t > crate::now_ms() + 30_000)) {
             return Ok(d.clone());
         }
+        let resource = alias.strip_suffix(":source").unwrap_or(alias);
+        let source = alias != resource;
         let grant = self
             .grants
             .iter()
-            .find(|g| g["resource"] == alias && g["contract"]["device"] == true)
+            .find(|g| g["resource"] == resource && g["contract"]["device"] == true && (!source || g["id"] == "file.copy"))
             .ok_or_else(|| "unapproved device".to_string())?;
-        let binding = &grant["binding"];
+        let binding = if source { &grant["binding"]["source"] } else { &grant["binding"] };
         let id = binding["runtime_id"].as_str().ok_or_else(|| format!("{alias} is not a target of this run"))?;
         let record = self
             .agent
@@ -735,29 +773,49 @@ impl MacroRun {
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("the Agent has no device {id}"))?;
-        let config = bound_device_config(&record, id, self.agent.agent_did(), &self.ws, grant)?;
+        let direct = matches!(grant["id"].as_str(), Some("external.run" | "file.copy"));
+        let config = if direct {
+            device_config(&record, id, self.agent.agent_did())?
+        } else {
+            bound_device_config(&record, id, self.agent.agent_did(), &self.ws, grant)?
+        };
         let ops = self.dir.join("ops");
         let open = || crate::runtime::open_node_target_of(id, &config, &ops);
-        let managed = record.builtin && config.remote_node.as_ref().is_some_and(|node| {
-            node.executor_id.is_none() && node.profile_id.as_deref().is_some_and(buckyos_api::is_aiws_node_profile_id)
-        });
+        let managed = record.builtin
+            && config
+                .remote_node
+                .as_ref()
+                .is_some_and(|node| node.executor_id.is_none() && node.profile_id.as_deref().is_some_and(buckyos_api::is_aiws_node_profile_id));
         let target = if first && managed {
             open_syncing_profile(id, self.profile_sync_until, open).await
         } else {
             open().await
-        }.map_err(|e| e.to_string())?;
+        }
+        .map_err(|e| e.to_string())?;
         let expires_at_ms = target.expires_at_ms();
         let d = Arc::new(Device {
             node: target.into_inner().in_run(&self.run_id),
             expires_at_ms,
         });
         let (executor, node) = identity(&d.node);
-        if binding["executor_id"] != json!(executor)
-            || binding["node_did"] != json!(node)
-            || binding["profile_id"] != d.node.described().target.profile_id
-            || !d.node.caps().contains(&ExecutorOp::AiwsJob)
-        {
+        if binding["executor_id"] != json!(executor) || binding["node_did"] != json!(node) || binding["profile_id"] != d.node.described().target.profile_id {
             return Err("the bound device or its permission changed".into());
+        }
+        let required: &[ExecutorOp] = match grant["id"].as_str() {
+            Some("external.run") => &[ExecutorOp::Exec, ExecutorOp::Query, ExecutorOp::Cancel],
+            Some("file.copy") if source => &[ExecutorOp::Stat, ExecutorOp::Read, ExecutorOp::Query],
+            Some("file.copy") => &[ExecutorOp::Stat, ExecutorOp::Write, ExecutorOp::Rename, ExecutorOp::Query],
+            _ => &[ExecutorOp::AiwsJob],
+        };
+        let target = &d.node.described().target;
+        if required.iter().any(|op| !d.node.caps().contains(op))
+            || direct
+                && (buckyos_api::is_aiws_node_profile_id(&target.profile_id)
+                    || binding["uid"] != json!(target.uid)
+                    || binding.get("os").is_some_and(|os| *os != d.node.os())
+                    || !target.workdir_roots.iter().any(|root| binding["root"] == root.as_str()))
+        {
+            return Err("device permission, execution account or work root changed; rebind and publish the command again".into());
         }
         devices.insert(alias.to_string(), d.clone());
         Ok(d)
@@ -785,20 +843,49 @@ impl MacroRun {
         }
     }
 
-    async fn job(&self, alias: &str, step: &Value, mut request: Value) -> Ended {
+    async fn job(&self, alias: &str, step: &Value, mut request: Value, external: bool) -> Ended {
         let op_id = step["op_id"].as_str().unwrap_or("");
-        let timeout_ms = step["grant"]["contract"]["timeout_ms"].as_u64().unwrap_or(60_000);
+        let store = step["device"]["store_id"].as_str().unwrap_or("");
+        let binding = &step["grant"]["binding"];
+        let timeout_ms = if external { binding } else { &step["grant"]["contract"] }["timeout_ms"]
+            .as_u64()
+            .unwrap_or(60_000);
         let mut plan = Value::Null;
+        let mut program = None;
         if step["state"] == "new" {
-            request["op"] = json!("plan");
-            plan = match buckyos_api::aiws_command::invoke(request.clone()).await {
-                Ok(p) => p,
-                Err(e) => return Ended::Done(provider_failure(&e)),
-            };
-            for file in plan["imports"].as_array().into_iter().flatten() {
-                if let Err(e) = self.transfer(&step["grant"], file, op_id).await {
-                    // An interrupted import cannot have dispatched this new job.
-                    return if matches!(e, Ended::Stopped) { self.unsent() } else { e };
+            if external {
+                let checked = buckyos_api::aiws_command::invoke(json!({
+                    "op":"validate","id":request["id"],"version":request["version"],"binding":binding,
+                    "args":request["args"],"trigger":request["trigger"]
+                }))
+                .await;
+                let v = match checked {
+                    Ok(v) if v["contract"] == step["grant"]["contract"] => v,
+                    _ => return Ended::Done(thrown("COMMAND_DENIED", "the approved program contract changed")),
+                };
+                let Ok(spec) = serde_json::from_value::<Program>(v["process"].clone()) else {
+                    return Ended::Done(thrown("COMMAND_DENIED", "the provider returned no validated program"));
+                };
+                if binding["program"] != spec.program
+                    || binding["cwd"] != spec.cwd
+                    || binding["env"] != json!(spec.env)
+                    || binding["max_output_bytes"] != spec.max_output_bytes
+                    || spec.timeout_ms != timeout_ms
+                {
+                    return Ended::Done(thrown("COMMAND_DENIED", "the program differs from the approved binding"));
+                }
+                program = Some(spec);
+            } else {
+                request["op"] = json!("plan");
+                plan = match buckyos_api::aiws_command::invoke(request.clone()).await {
+                    Ok(p) => p,
+                    Err(e) => return Ended::Done(provider_failure(&e)),
+                };
+                if plan.get("imports").is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty)) {
+                    return Ended::Done(thrown(
+                        "COMMAND_REBIND_REQUIRED",
+                        "declare file.copy separately, rebind and publish this macro again",
+                    ));
                 }
             }
         }
@@ -807,17 +894,26 @@ impl MacroRun {
         let mut lost_since: Option<Instant> = None;
         let mut status = loop {
             if *self.stopped.borrow() != Stop::No {
-                return if sent { self.abandon(alias, op_id).await } else { self.unsent() };
+                return if sent { self.abandon(alias, store, op_id).await } else { self.unsent() };
             }
             let patience = if sent { REACH_STARTED } else { REACH_NEW };
             let d = match self.reach(alias, patience).await {
                 Ok(d) => d,
                 Err(Reached::Stopped) => continue,
-                Err(Reached::Lost(e)) if sent => return Ended::Unverified(format!("the device cannot be reached, it is not known whether the command ran: {e}")),
-                Err(Reached::Lost(e)) => return Ended::Done(thrown("TARGET_OFFLINE", format!("the device cannot be reached, the command was not started: {e}"))),
+                Err(Reached::Lost(e)) if sent => {
+                    return Ended::Unverified(format!("the device cannot be reached, it is not known whether the command ran: {e}"))
+                }
+                Err(Reached::Lost(e)) => {
+                    return Ended::Done(thrown(
+                        "TARGET_OFFLINE",
+                        format!("the device cannot be reached, the command was not started: {e}"),
+                    ))
+                }
             };
             if let Some(store) = step["device"]["store_id"].as_str().filter(|s| *s != d.node.store_id()) {
-                return Ended::Unknown(format!("the device's record of operations was replaced ({store}): it is not known whether the command ran"));
+                return Ended::Unknown(format!(
+                    "the device's record of operations was replaced ({store}): it is not known whether the command ran"
+                ));
             }
             if *self.stopped.borrow() != Stop::No {
                 continue;
@@ -829,6 +925,22 @@ impl MacroRun {
             }
             let submitted = if sent {
                 d.node.operation(op_id, POLL).await
+            } else if let Some(spec) = &program {
+                let Some(cwd) = device_path(binding, &spec.cwd, d.node.os()) else {
+                    return Ended::Done(thrown("COMMAND_DENIED", "invalid working directory"));
+                };
+                d.node
+                    .submit_program(
+                        op_id,
+                        &spec.program,
+                        &spec.argv,
+                        &cwd,
+                        &spec.env,
+                        timeout_ms,
+                        spec.max_output_bytes,
+                        Duration::ZERO,
+                    )
+                    .await
             } else {
                 d.node.submit_aiws_job(op_id, &plan["job"], timeout_ms, Duration::from_secs(5)).await
             };
@@ -837,8 +949,20 @@ impl MacroRun {
                 Err(e) => e,
             };
             sent |= e.effect_unknown;
+            if external && !sent {
+                // Direct invocation gets one submission. Preserve a definite admission
+                // failure even if the device might become available on a later attempt.
+                let code = match e.code {
+                    ExecutorErrorCode::Busy => "TARGET_BUSY",
+                    ExecutorErrorCode::Unavailable => "TARGET_OFFLINE",
+                    ExecutorErrorCode::StoreMismatch | ExecutorErrorCode::ResultExpired => return Ended::Unknown(e.message),
+                    _ => "TARGET_REFUSED",
+                };
+                return Ended::Done(thrown(code, e.message));
+            }
             match e.code {
                 ExecutorErrorCode::Busy if begun.elapsed() < BUSY_WAIT => {}
+                ExecutorErrorCode::Busy if sent => return Ended::Unverified(e.message),
                 ExecutorErrorCode::Busy => return Ended::Done(thrown("TARGET_BUSY", "the device was busy for too long, the command was not started")),
                 ExecutorErrorCode::StoreMismatch | ExecutorErrorCode::ResultExpired => return Ended::Unknown(e.message),
                 ExecutorErrorCode::Unavailable
@@ -867,12 +991,13 @@ impl MacroRun {
         let mut lost_since: Option<Instant> = None;
         while !status.state.is_terminal() {
             if *self.stopped.borrow() != Stop::No {
-                return self.abandon(alias, op_id).await;
+                return self.abandon(alias, store, op_id).await;
             }
             let asked = match self.device(alias).await {
+                Ok(d) if d.node.store_id() != store => return Ended::Unknown("operation ledger changed during execution".into()),
                 Ok(d) => tokio::select! {
                     r = d.node.operation(op_id, POLL) => r,
-                    _ = self.halted() => return self.abandon(alias, op_id).await,
+                    _ = self.halted() => return self.abandon(alias, store, op_id).await,
                 },
                 Err(e) => Err(ExecutorError::new(ExecutorErrorCode::Unavailable, e)),
             };
@@ -881,7 +1006,14 @@ impl MacroRun {
                     lost_since = None;
                     status = s;
                 }
-                Err(e) if matches!(e.code, ExecutorErrorCode::NotFound | ExecutorErrorCode::ResultExpired | ExecutorErrorCode::StoreMismatch) => return Ended::Unknown(e.message),
+                Err(e)
+                    if matches!(
+                        e.code,
+                        ExecutorErrorCode::NotFound | ExecutorErrorCode::ResultExpired | ExecutorErrorCode::StoreMismatch
+                    ) =>
+                {
+                    return Ended::Unknown(e.message)
+                }
                 Err(e) => {
                     self.forget(alias).await;
                     let since = *lost_since.get_or_insert_with(Instant::now);
@@ -895,7 +1027,11 @@ impl MacroRun {
                 }
             }
         }
-        let raw = match self.outcome_of(alias, &status).await {
+        let receipt = self.outcome_of(alias, store, &status).await;
+        if external {
+            return receipt;
+        }
+        let raw = match receipt {
             Ended::Done(v) if v["error"].is_null() => v,
             other => return other,
         };
@@ -924,7 +1060,7 @@ impl MacroRun {
         }
     }
 
-    async fn abandon(&self, alias: &str, op_id: &str) -> Ended {
+    async fn abandon(&self, alias: &str, store: &str, op_id: &str) -> Ended {
         if *self.stopped.borrow() == Stop::Gone {
             let v = self.service.call("proc.get", json!({ "workspace_id": self.ws, "run_id": self.run_id })).await;
             if !v.is_ok_and(|v| v["state"] == json!("cancelled")) {
@@ -934,6 +1070,7 @@ impl MacroRun {
         let until = Instant::now() + CANCEL_WAIT;
         loop {
             let asked = match self.device(alias).await {
+                Ok(d) if d.node.store_id() != store => return Ended::Unknown("operation ledger changed before cancellation".into()),
                 Ok(d) => match d.node.cancel_operation(op_id).await {
                     Ok(s) if s.state.is_terminal() => Ok(s),
                     Ok(_) => d.node.operation(op_id, POLL).await,
@@ -942,8 +1079,8 @@ impl MacroRun {
                 Err(e) => Err(ExecutorError::new(ExecutorErrorCode::Unavailable, e)),
             };
             match asked {
-                Ok(s) if s.state.is_terminal() => return self.outcome_of(alias, &s).await,
-                Err(e) if e.code == ExecutorErrorCode::NotFound => return Ended::Done(thrown("RUN_CANCELLED", "the command had not started")),
+                Ok(s) if s.state.is_terminal() => return self.outcome_of(alias, store, &s).await,
+                Err(e) if e.code == ExecutorErrorCode::NotFound => return Ended::Unknown(e.message),
                 _ if Instant::now() > until => return Ended::Stopped,
                 Err(_) => {
                     self.forget(alias).await;
@@ -954,7 +1091,7 @@ impl MacroRun {
         }
     }
 
-    async fn outcome_of(&self, alias: &str, s: &ExecutorOpStatus) -> Ended {
+    async fn outcome_of(&self, alias: &str, store: &str, s: &ExecutorOpStatus) -> Ended {
         let r = s.result.as_ref();
         let said = r.and_then(|r| r.error.as_ref()).map(|e| e.message.clone()).unwrap_or_default();
         if s.state == ExecutorOpState::Unknown || s.expired {
@@ -970,15 +1107,20 @@ impl MacroRun {
             (ExecutorChannel::Stdout, r.and_then(|r| r.stdout.clone())),
             (ExecutorChannel::Stderr, r.and_then(|r| r.stderr.clone())),
         ] {
+            truncated |= kept.as_ref().is_some_and(|k| k.truncated);
             let Some(kept) = kept.filter(|k| k.retained_bytes > 0) else {
                 texts.push(String::new());
                 continue;
             };
-            truncated |= kept.truncated;
             let mut bytes = Err(String::new());
             for _ in 0..6 {
                 bytes = match self.device(alias).await {
-                    Ok(d) => d.node.operation_output(&s.op_id, channel, kept.retained_bytes as usize).await.map_err(|e| e.message),
+                    Ok(d) if d.node.store_id() != store => return Ended::Unknown("operation ledger changed while reading output".into()),
+                    Ok(d) => d
+                        .node
+                        .operation_output(&s.op_id, channel, kept.retained_bytes as usize)
+                        .await
+                        .map_err(|e| e.message),
                     Err(e) => Err(e),
                 };
                 if bytes.is_ok() {
@@ -988,19 +1130,45 @@ impl MacroRun {
                 tokio::time::sleep(POLL).await;
             }
             match bytes {
+                Ok(b) if b.len() as u64 != kept.retained_bytes => return Ended::Unverified("incomplete device output".into()),
                 Ok(b) => texts.push(String::from_utf8_lossy(&b).into_owned()),
                 Err(e) => return Ended::Unverified(format!("the command ended, but its output could not be read: {e}")),
             }
         }
         let stderr = texts.pop().unwrap_or_default();
         let stdout = texts.pop().unwrap_or_default();
-        let took = r.map(|r| r.finished_at_ms.saturating_sub(s.started_at_ms.unwrap_or(s.accepted_at_ms))).unwrap_or(0);
+        let took = r
+            .map(|r| r.finished_at_ms.saturating_sub(s.started_at_ms.unwrap_or(s.accepted_at_ms)))
+            .unwrap_or(0);
         let mut v = json!({ "exit_code": r.and_then(|r| r.exit_code), "stdout": stdout, "stderr": stderr, "truncated": truncated, "duration_ms": took });
+        v["signal"] = json!(r.and_then(|r| r.signal));
+        v["stdout_truncated"] = json!(r.and_then(|r| r.stdout.as_ref()).is_some_and(|c| c.truncated));
+        v["stderr_truncated"] = json!(r.and_then(|r| r.stderr.as_ref()).is_some_and(|c| c.truncated));
+        v["state"] = json!(match s.state {
+            ExecutorOpState::TimedOut => "timed_out",
+            ExecutorOpState::Cancelled => "cancelled",
+            _ if v["exit_code"].is_null() && v["signal"].is_null() => "start_failed",
+            _ => "exited",
+        });
         let error = match s.state {
-            ExecutorOpState::TimedOut => Some(("COMMAND_TIMED_OUT", format!("the command was stopped after {} s", took / 1000))),
+            ExecutorOpState::TimedOut => Some((
+                "COMMAND_TIMED_OUT",
+                if said.is_empty() {
+                    format!("the command was stopped after {took} ms")
+                } else {
+                    said
+                },
+            )),
             ExecutorOpState::Cancelled if *self.stopped.borrow() != Stop::No => Some(("RUN_CANCELLED", "the command was cancelled".to_string())),
-            ExecutorOpState::Cancelled => Some(("COMMAND_INTERRUPTED", if said.is_empty() { "the device stopped the command".to_string() } else { said })),
-            _ if v["exit_code"].is_null() => Some(("COMMAND_FAILED", if said.is_empty() { "the command did not start".to_string() } else { said })),
+            ExecutorOpState::Cancelled => Some((
+                "COMMAND_INTERRUPTED",
+                if said.is_empty() {
+                    "the device stopped the command".to_string()
+                } else {
+                    said
+                },
+            )),
+            _ if v["state"] == "start_failed" => Some(("COMMAND_FAILED", if said.is_empty() { "the command did not start".to_string() } else { said })),
             _ => None,
         };
         if let Some((code, detail)) = error {
@@ -1009,173 +1177,179 @@ impl MacroRun {
         Ended::Done(v)
     }
 
-    async fn file<T, F>(&self, alias: &str, f: impl Fn(Arc<Device>) -> F) -> std::result::Result<T, Ended>
-    where
-        F: std::future::Future<Output = std::result::Result<T, ExecutorError>>,
-    {
-        let begun = Instant::now();
-        loop {
-            let d = match self.reach(alias, REACH_NEW).await {
-                Ok(d) => d,
-                Err(Reached::Stopped) => return Err(Ended::Stopped),
-                Err(Reached::Lost(e)) => return Err(Ended::Done(thrown("TARGET_OFFLINE", format!("the device cannot be reached: {e}")))),
-            };
-            match f(d).await {
-                Ok(v) => return Ok(v),
-                Err(e) if matches!(e.code, ExecutorErrorCode::Unavailable | ExecutorErrorCode::AuthExpired | ExecutorErrorCode::Busy) && begun.elapsed() < REACH_NEW => {
-                    if e.code != ExecutorErrorCode::Busy {
-                        self.forget(alias).await;
-                    }
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                        _ = self.halted() => return Err(Ended::Stopped),
-                    }
-                }
-                Err(e) => {
-                    let code = match e.code {
-                        ExecutorErrorCode::NotFound => "FILE_NOT_FOUND",
-                        ExecutorErrorCode::Unavailable | ExecutorErrorCode::AuthExpired | ExecutorErrorCode::Busy => "TARGET_OFFLINE",
-                        ExecutorErrorCode::Forbidden | ExecutorErrorCode::Capability | ExecutorErrorCode::Disabled => "TARGET_REFUSED",
-                        _ => "FILE_FAILED",
-                    };
-                    return Err(Ended::Done(thrown(code, e.message)));
-                }
-            }
-        }
-    }
-
-    async fn transfer(&self, grant: &Value, file: &Value, op_id: &str) -> std::result::Result<(), Ended> {
-        let refused = || Ended::Done(thrown("ARTIFACT_DENIED", "a verified artifact of this run is required"));
-        let alias = grant["resource"].as_str().ok_or_else(refused)?;
-        let hash = file["sha256"]
+    async fn transfer(&self, alias: &str, step: &Value) -> std::result::Result<Value, Ended> {
+        let source = format!("{alias}:source");
+        let device = &step["device"];
+        let binding = &step["grant"]["binding"];
+        let op = &step["op_id"];
+        let args = &step["request"]["args"];
+        let denied = || Ended::Done(thrown("FILE_FAILED", "file path, size or SHA-256 differs from the approved transfer"));
+        let hash = args["sha256"]
             .as_str()
-            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) && file["id"] == *s)
-            .ok_or_else(refused)?;
-        let key = (file["producer"].as_str().unwrap_or("").to_string(), hash.to_string());
-        let origin = self.artifacts.lock().unwrap().get(&key).cloned().ok_or_else(refused)?;
-        let bundle = is_github_bundle_import(grant, &key.0);
-        let source = origin.as_str();
-        let src = self.device(source).await.map_err(|_| refused())?;
-        let dst = self.device(alias).await.map_err(|_| refused())?;
-        let dir = |d: &Device| {
-            let root = d.node.workdir_roots().first().ok_or_else(refused)?;
-            let sep = if d.node.described().info.os == "windows" { "\\" } else { "/" };
-            Ok([root.trim_end_matches(['/', '\\']), ".buckyos-aiws", "artifacts"].join(sep))
-        };
-        let dest = dir(&dst)?;
-        dst.node.mkdir(&dest).await.map_err(|_| refused())?;
-        let location = |d: &Device, dir: String| {
-            let sep = if d.node.described().info.os == "windows" { "\\" } else { "/" };
-            format!("{dir}{sep}{hash}")
-        };
-        let (from, to) = (location(&src, dir(&src)?), location(&dst, dest));
-        let part = format!("{to}.part-{op_id}");
-        let (to, from, part) = (to.as_str(), from.as_str(), part.as_str());
-        let begin = self.file(source, |d| async move { d.node.stat(from, true).await }).await?;
-        if !valid_artifact_source(&begin, hash, bundle) {
-            return Err(refused());
-        }
-        if bundle {
-            // Only reuse a local copy after verifying the producer and source in this run.
-            let cached = self.file(alias, |d| async move { d.node.stat(to, true).await }).await?;
-            if cached.path == to && cached.path_type == PathType::File && same_artifact(&begin, &cached) {
-                return Ok(());
+            .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(denied)?;
+        let path = |b: &Value, key: &str, d: &Device| device_path(b, &binding[key].as_str()?.replace("{sha256}", hash), d.node.os());
+        let mut lost = None;
+        loop {
+            if let Some(reason) = before_dispatch(&self.stop, self.call("proc.heartbeat", json!({})).await) {
+                return Err(reason);
             }
-        }
-        let max = src.node.limits().max_chunk_bytes.min(dst.node.limits().max_chunk_bytes);
-        if max == 0 {
-            return Err(refused());
-        }
-        let mut offset = 0u64;
-        while offset < begin.size || offset == 0 {
-            let want = begin.size - offset;
-            let data = if want == 0 {
-                Vec::new()
-            } else {
-                match self
-                    .file(source, |d| async move {
-                        let n = want.min(max);
-                        d.node.read_range(from, offset, n).await
-                    })
-                    .await
-                {
-                    Ok(r) if r.file_size == begin.size && !r.data.is_empty() && r.data.len() as u64 <= want.min(max) => r.data,
-                    Ok(_) => return Err(refused()),
-                    Err(e) => return Err(e),
+            let connect = |e: String| Ended::Unverified(format!("reconnect to resume the file copy: {e}"));
+            let src = self.device(&source).await.map_err(connect)?;
+            let dst = self.device(alias).await.map_err(connect)?;
+            if device["source_store_id"] != src.node.store_id() || device["store_id"] != dst.node.store_id() {
+                return Err(Ended::Unknown("one of the two operation ledgers changed during the transfer".into()));
+            }
+            let from = path(&binding["source"], "from", &src).ok_or_else(denied)?;
+            let to = path(binding, "to", &dst).ok_or_else(denied)?;
+            let part = format!("{to}.part-{}", op.as_str().ok_or_else(denied)?);
+            let max = src.node.limits().max_chunk_bytes.min(dst.node.limits().max_chunk_bytes);
+            if max == 0 {
+                return Err(denied());
+            }
+            let copy = async {
+                let begin = src.node.stat(&from, true).await?;
+                if !verified_file(&begin, &from, hash, args["size"].as_u64()) {
+                    return Err(denied());
                 }
-            };
-            let bytes = data.as_slice();
-            let mode = |first: bool| {
-                if first {
-                    (WholeWriteMode::Replace, None)
-                } else {
-                    (WholeWriteMode::Append, Some(offset))
+                let size = begin.size;
+                if size > binding["max_bytes"].as_u64().unwrap_or(0).min(COPY_MAX) {
+                    return Err(Ended::Done(thrown("FILE_TOO_LARGE", "the source exceeds the approved copy limit")));
                 }
-            };
-            let wrote = self
-                .file(alias, |d| async move {
-                    let (mode, expected_size) = mode(offset == 0);
-                    d.node
+                let complete =
+                    |bytes: u64| json!({"state":"completed","sha256":hash,"size":size,"bytes_copied":bytes,"store_id":device["store_id"],"op_id":op});
+                let dest = dst.node.stat(&to, true).await?;
+                if verified_file(&dest, &to, hash, Some(size)) {
+                    return Ok(complete(if step["state"] == "new" && lost.is_none() { 0 } else { size }));
+                }
+                if dest.path != to || !matches!(dest.path_type, PathType::File | PathType::Missing) {
+                    return Err(denied());
+                }
+                let pending = dst.node.stat(&part, false).await?;
+                if pending.path != part || !matches!(pending.path_type, PathType::File | PathType::Missing) || pending.size > size {
+                    return Err(denied());
+                }
+                let mut offset = pending.size;
+                let mut create = pending.path_type == PathType::Missing;
+                loop {
+                    if *self.stopped.borrow() != Stop::No {
+                        return Err(self.unsent());
+                    }
+                    let progress = json!({"phase":"progress","key":step["key"],"size":size,"bytes_copied":offset});
+                    match self.call("proc.step", progress).await {
+                        Ok(_) => {}
+                        Err(e) if e.answered => return Err(Ended::Done(thrown(&e.code, e.detail))),
+                        Err(e) => return Err(Ended::Unverified(e.detail)),
+                    }
+                    if !create && offset == size {
+                        break;
+                    }
+                    let n = (size - offset).min(max);
+                    let data = if n == 0 {
+                        Vec::new()
+                    } else {
+                        let r = src.node.read_range(&from, offset, n).await?;
+                        if r.path != from || r.file_size != size || r.data.len() as u64 != n {
+                            return Err(denied());
+                        }
+                        r.data
+                    };
+                    let wrote = dst
+                        .node
                         .write_chunk(
-                            part,
+                            &part,
                             WriteChunk {
-                                mode,
-                                expected_size,
+                                mode: if create { WholeWriteMode::CreateNew } else { WholeWriteMode::Append },
+                                expected_size: (!create).then_some(offset),
                                 expected_hash: None,
-                                data: bytes,
+                                data: &data,
                             },
                         )
-                        .await
-                })
-                .await;
-            if let Err(e) = wrote {
-                return Err(e);
+                        .await?;
+                    if wrote.path != part || wrote.size != offset + n {
+                        return Err(denied());
+                    }
+                    offset += n;
+                    create = false;
+                    lost = None;
+                }
+                if !verified_file(&dst.node.stat(&part, true).await?, &part, hash, Some(size)) {
+                    return Err(denied());
+                }
+                if let Some(reason) = before_dispatch(&self.stop, self.call("proc.heartbeat", json!({})).await) {
+                    return Err(reason);
+                }
+                dst.node.rename(&part, &to, true).await?;
+                if !verified_file(&dst.node.stat(&to, true).await?, &to, hash, Some(size)) {
+                    return Err(denied());
+                }
+                Ok(complete(size))
             }
-            offset += data.len() as u64;
-            if begin.size == 0 {
-                break;
+            .await;
+            match copy {
+                Err(Ended::Unverified(why)) => {
+                    if lost.get_or_insert_with(Instant::now).elapsed() >= REACH_NEW {
+                        return Err(Ended::Unverified(why));
+                    }
+                    self.forget(&source).await;
+                    self.forget(alias).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        _ = self.halted() => return Err(self.unsent()),
+                    }
+                }
+                other => return other,
             }
         }
-        let landed = match self.file(alias, |d| async move { d.node.stat(part, true).await }).await {
-            Ok(s) => s,
-            Err(e) => return Err(e),
-        };
-        if !same_artifact(&begin, &landed) {
-            let _ = self.file(alias, |d| async move { d.node.remove(part).await }).await;
-            return Err(refused());
-        }
-        self.file(alias, |d| async move { d.node.rename(part, to, true).await }).await?;
-        Ok(())
     }
 }
 
-fn produced_artifacts<'a>(producer: &str, result: &'a Value) -> impl Iterator<Item = &'a str> {
-    let outputs = match producer {
-        "coding.project" => result["repos"].as_array().map(Vec::as_slice).unwrap_or_default(),
-        _ => std::slice::from_ref(result),
-    };
-    outputs.iter().filter_map(|item| {
-        let artifact = &item["artifact"];
-        let hash = artifact["sha256"].as_str()?;
-        (artifact["id"] == hash && hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit())).then_some(hash)
-    })
+impl From<ExecutorError> for Ended {
+    fn from(e: ExecutorError) -> Self {
+        let code = match e.code {
+            ExecutorErrorCode::NotFound => "FILE_NOT_FOUND",
+            ExecutorErrorCode::StoreMismatch => return Ended::Unknown(e.message),
+            ExecutorErrorCode::Unavailable | ExecutorErrorCode::AuthExpired | ExecutorErrorCode::Busy => return Ended::Unverified(e.message),
+            ExecutorErrorCode::Forbidden | ExecutorErrorCode::Capability | ExecutorErrorCode::Disabled => "TARGET_REFUSED",
+            _ if e.effect_unknown => return Ended::Unverified(e.message),
+            _ => "FILE_FAILED",
+        };
+        Ended::Done(thrown(code, e.message))
+    }
 }
 
-fn is_github_bundle_import(grant: &Value, producer: &str) -> bool {
-    producer == "github.bundle"
-        && grant["version"] == 1
-        && grant["contract"]["device"] == true
-        && grant["contract"]["resource_kind"] == "coding"
-        && matches!(grant["id"].as_str(), Some("coding.worktree" | "coding.project" | "coding.develop" | "coding.verify"))
+fn verified_file(file: &FileStat, path: &str, hash: &str, size: Option<u64>) -> bool {
+    file.path == path && file.path_type == PathType::File && size.is_none_or(|n| file.size == n) && file.hash == Some(format!("sha256:{hash}"))
 }
 
-fn valid_artifact_source(source: &FileStat, hash: &str, bundle: bool) -> bool {
-    let limit = if bundle { GIT_BUNDLE_MAX } else { COPY_MAX };
-    source.size <= limit && source.hash == Some(format!("sha256:{hash}"))
+fn device_path(binding: &Value, relative: &str, os: &str) -> Option<String> {
+    let root = binding["root"].as_str()?;
+    if relative == "." {
+        return Some(root.into());
+    }
+    if relative
+        .split(['/', '\\'])
+        .any(|s| s.is_empty() || matches!(s, "." | "..") || s.contains(':') || s.chars().any(char::is_control))
+    {
+        return None;
+    }
+    let sep = if os == "windows" { "\\" } else { "/" };
+    Some(format!("{}{sep}{}", root.trim_end_matches(['/', '\\']), relative.replace(['/', '\\'], sep)))
 }
 
-fn same_artifact(source: &FileStat, copy: &FileStat) -> bool {
-    copy.size == source.size && source.hash.is_some() && copy.hash == source.hash
+fn external_receipt(step: &Value, outcome: Ended) -> Ended {
+    let Ended::Done(mut receipt) = outcome else { return outcome };
+    if receipt["state"].is_null() {
+        let state = match receipt["error"]["code"].as_str() {
+            Some("TARGET_REFUSED" | "TARGET_BUSY") => "refused",
+            _ => "not_dispatched",
+        };
+        receipt = json!({"state":state, "duration_ms":0, "exit_code":null, "signal":null, "stdout":"", "stderr":"",
+            "truncated":false, "stdout_truncated":false, "stderr_truncated":false, "error":receipt["error"]});
+    }
+    receipt["op_id"] = step["op_id"].clone();
+    receipt["store_id"] = step["device"]["store_id"].clone();
+    Ended::Done(json!({"result":receipt}))
 }
 
 enum Reached {
@@ -1257,72 +1431,35 @@ mod tests {
     use crate::protocol::{builtin_runtimes, PrivateRuntimeInfo};
 
     #[test]
-    fn collect_project_bundles_by_repository_without_trusting_unrelated_output() {
-        let (a, b) = ("a".repeat(64), "b".repeat(64));
-        let result = json!({
-            "repos": [
-                {"artifact":{"id": a, "sha256": a}},
-                {"artifact":{"id": b, "sha256": a}},
-                {"dirty": 2},
-                {"artifact":{"id": b, "sha256": b}},
-            ]
-        });
-        assert_eq!(produced_artifacts("coding.project", &result).collect::<Vec<_>>(), [a.as_str(), b.as_str()]);
-        assert!(produced_artifacts("coding.develop", &result).next().is_none());
-        assert_eq!(produced_artifacts("github.bundle", &result["repos"][0]).next(), Some(a.as_str()));
-    }
-
-    #[test]
-    fn only_github_bundles_imported_by_authorized_coding_commands_get_the_larger_limit() {
-        let mut grant = json!({
-            "id":"coding.worktree", "version":1, "resource":"dev",
-            "contract":{"device":true, "resource_kind":"coding"}
-        });
-        for id in ["coding.worktree", "coding.project", "coding.develop", "coding.verify"] {
-            grant["id"] = json!(id);
-            assert!(is_github_bundle_import(&grant, "github.bundle"));
-            assert!(!is_github_bundle_import(&grant, "github.pull"));
-            assert!(!is_github_bundle_import(&grant, "github.candidate"));
+    fn explicit_copy_checks_both_paths_and_the_full_digest() {
+        let root = json!({"root":"/dev/project"});
+        for path in ["../other", "work/../../a", "C:\\other", "/other", "a\\..\\b", "a//b"] {
+            assert!(device_path(&root, path, "linux").is_none());
         }
-        for (path, value) in [
-            ("/id", json!("coding.analyze")),
-            ("/id", json!("coding.test")),
-            ("/id", json!("github.accept")),
-            ("/version", json!(2)),
-            ("/contract/resource_kind", json!("github")),
-            ("/contract/device", json!(false)),
-        ] {
-            let mut other = grant.clone();
-            *other.pointer_mut(path).unwrap() = value;
-            assert!(!is_github_bundle_import(&other, "github.bundle"), "{path}");
-        }
-    }
-
-    #[test]
-    fn artifact_limits_and_cached_content_are_checked_before_reuse() {
+        assert_eq!(device_path(&root, "build/out", "linux").unwrap(), "/dev/project/build/out");
         let hash = "a".repeat(64);
-        let mut source = FileStat {
-            path: "/source".into(), path_type: PathType::File,
-            size: 256 * 1024 * 1024, hash: Some(format!("sha256:{hash}")),
+        let source = FileStat {
+            path: "/dev/project/build/out".into(),
+            path_type: PathType::File,
+            size: 1024,
+            hash: Some(format!("sha256:{hash}")),
         };
-        assert!(valid_artifact_source(&source, &hash, false));
-        source.size += 1;
-        assert!(!valid_artifact_source(&source, &hash, false));
-        assert!(valid_artifact_source(&source, &hash, true));
-        source.size = 1 << 30;
-        assert!(valid_artifact_source(&source, &hash, true));
-        assert!(!valid_artifact_source(&source, &"b".repeat(64), true));
-        let mut cached = FileStat { path: "/dest".into(), ..source.clone() };
-        assert!(same_artifact(&source, &cached));
-        cached.size -= 1;
-        assert!(!same_artifact(&source, &cached));
-        cached.size = source.size;
-        cached.hash = None;
-        assert!(!same_artifact(&source, &cached));
-        cached.hash = Some(format!("sha256:{}", "b".repeat(64)));
-        assert!(!same_artifact(&source, &cached));
-        source.size += 1;
-        assert!(!valid_artifact_source(&source, &hash, true));
+        assert!(verified_file(&source, &source.path, &hash, Some(1024)));
+        assert!(!verified_file(&source, &source.path, &hash, Some(1023)));
+        assert!(!verified_file(&source, "/other", &hash, None));
+        assert!(!verified_file(&source, &source.path, &"b".repeat(64), None));
+    }
+
+    #[test]
+    fn external_refusal_has_no_process_exit_code() {
+        let step = json!({"op_id":"x","device":{"store_id":"s"}});
+        let Ended::Done(v) = external_receipt(&step, Ended::Done(thrown("TARGET_REFUSED", "quota"))) else {
+            panic!()
+        };
+        assert_eq!(v["result"]["state"], "refused");
+        assert_eq!(v["result"]["store_id"], "s");
+        assert_eq!(v["result"]["exit_code"], Value::Null);
+        assert!(matches!(external_receipt(&step, Ended::Unknown("lost".into())), Ended::Unknown(_)));
     }
 
     #[test]

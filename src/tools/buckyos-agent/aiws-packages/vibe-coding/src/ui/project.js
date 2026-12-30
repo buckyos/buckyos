@@ -96,7 +96,7 @@ function projectSettings(repos, policy, config) {
   }
   return h('section', { class: 'box', id: 'project' },
     h('div', { class: 'row wrap' }, h('h3', { class: 'grow' }, '项目与版本目录'), prepared ? badge('已同步') : badge('待准备')),
-    !prepared && !preview ? h('p', { class: 'quiet text' }, '在这里准备开发目录。开发设备由「设置自动化」指定，运行器按主仓的 ', h('code', {}, '.aiws/prepare'), ' 布置仓库。单仓项目可使用内置 Git 流程。') : null,
+    !prepared && !preview ? h('p', { class: 'quiet text' }, '开发机上的项目工具从设备管理员指定的本地仓库读取版本，按主仓的 ', h('code', {}, '.aiws/prepare'), ' 布置仓库。单仓项目可使用项目工具的 Git 流程。') : null,
     h('div', { class: 'pair' }, field('产品主仓', product), field('入口分支', entry), field('版本 ID', id)),
     h('p', { class: 'quiet text' }, '入口分支与产品主仓的目标分支一致。版本 ID 决定目录，发布版本号可单独修改。', config?.primary ? '主 Issue 仓库为 ' + config.primary.path + '。' : ''),
     h('div', { class: 'actions' },
@@ -109,8 +109,8 @@ function projectSettings(repos, policy, config) {
       trust ? h('p', { class: 'text' }, [preview.device, preview.runtime].filter(Boolean).join(' · '), '\n入口提交　', h('code', {}, preview.entry)) : layoutDetails(preview, '待同步布局', true),
       preview.report ? report('主仓说明和准备入口', preview.report, Boolean(trust)) : null,
       trust ? h('p', { class: 'text' }, '核对该提交的 .aiws/prepare 和项目说明。只允许信任的代码在开发设备上运行。', copyLink(config.product.url + '/blob/' + preview.entry + '/.aiws/prepare', '复制入口链接')) : null,
-      missing.length ? h('p', { class: 'text setup-error' }, '上次预览时，开发设备缺少以下仓库的授权　' + missing.join('、') + '。保存授权后重新发布「准备项目版本」，再点「重新预览布局」。')
-        : !trust ? h('p', { class: 'text quiet' }, '同步前请核对 GitHub 和开发设备是否都已授权访问参与的仓库。') : null,
+      missing.length ? h('p', { class: 'text setup-error' }, '上次预览时，开发设备缺少以下仓库的授权　' + missing.join('、') + '。请在开发机核对项目工具的仓库清单。绑定变化后重新授权并发布「准备项目版本」，再点「重新预览布局」。')
+        : !trust ? h('p', { class: 'text quiet' }, '同步前请核对开发机本地仓库、目标分支和已批准的项目入口。') : null,
       h('div', { class: 'actions' },
         !trust && canConfigure ? act('核对设备与授权', () => automation(config, preview, DIRECTORY_EVENTS.project), missing.length > 0) : null,
         trust ? act('信任此提交并预览布局', () => run('approve'), true)
@@ -191,7 +191,7 @@ function lifecycleActions(row) {
   }
   return h('div', { class: 'actions' },
     act('检查任务目录', () => run('inspect')),
-    project.handoff ? badge('已交接') : act('准备换机', () => run('handoff')),
+    project.handoff ? badge('原目录已冻结，需单独交接文件') : act('准备换机', () => run('handoff')),
     isDone(row) ? project.inspected ? act('归档并回收', () => run('reclaim')) : h('span', { class: 'quiet' }, '检查后可以归档并回收。') : null,
   )
 }

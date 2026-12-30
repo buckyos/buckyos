@@ -6,14 +6,14 @@ import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 
-const [previous, next] = process.argv.slice(2)
-assert(previous && next, 'node verify-upgrade.mjs <0.1.22.pikg | 0.1.23.pikg | 0.1.24.pikg> <new.pikg>')
+const [previous, next, direct] = process.argv.slice(2)
+assert(previous && next, 'node verify-upgrade.mjs <old.pikg> <new.pikg> [staged-directory]')
 const sourceVersion = execFileSync('python3', ['-c',
   'import json, sys, zipfile; print(json.loads(zipfile.ZipFile(sys.argv[1]).read("APPDOC.json"))["version"])', previous,
 ], { encoding: 'utf8' }).trim()
-assert(['0.1.22', '0.1.23', '0.1.24'].includes(sourceVersion), 'Unsupported source version ' + sourceVersion)
+assert(['0.1.22', '0.1.23', '0.1.24', '0.1.25'].includes(sourceVersion), 'Unsupported source version ' + sourceVersion)
 const hasProject = sourceVersion !== '0.1.22'
-const hasResume = sourceVersion === '0.1.24'
+const hasResume = ['0.1.24','0.1.25'].includes(sourceVersion)
 const at = (path) => fileURLToPath(new URL(path, import.meta.url))
 const address = async () => {
   const server = createServer().listen(0, '127.0.0.1')
@@ -108,7 +108,7 @@ try {
   const upload = await fetch(nfs + '/bucket/v1/' + bucket_id + '/' + key, { method: 'PUT', body: readFileSync(next) })
   assert(upload.ok, await upload.text())
   await call('ext.install', { pikg: { bucket_id, key } }, 'tok-alice-cli')
-  const upgrade = (...args) => execFileSync(process.execPath, [at('upgrade.mjs'), '--zone', zone, '--workspace', workspace_id, ...args], {
+  const upgrade = (...args) => execFileSync(process.execPath, [at('upgrade.mjs'), '--zone', zone, '--workspace', workspace_id, ...(direct ? ['--direct', direct] : []), ...args], {
     env: { PATH: process.env.PATH, AIWS_TOKEN: 'tok-alice' }, encoding: 'utf8',
   })
   const before = (await rows('plan-data'))[0].values
@@ -126,11 +126,17 @@ try {
   assert.equal(await head(), originalHead)
   assert.deepEqual((await rows('plan-data'))[0].values, before)
   assert.equal(preview.control, true)
-  assert.equal(preview.version, '0.1.25')
+  assert.equal(preview.version, direct ? '0.1.26' : '0.1.25')
   if (hasProject) {
     assert.deepEqual(preview.fields, hasResume ? [] : ['sync-data.resume'])
-    assert.deepEqual(preview.macros, hasResume ? ['macro-project'] : ['macro-project', 'macro-sync'])
-    assert.deepEqual([preview.controls, preview.tasks, preview.skipped], [[], [], []])
+    if (direct) {
+      assert(preview.macros.includes('macro-project'))
+      assert(preview.macros.includes('macro-step'))
+      assert(!preview.macros.includes('macro-audit'))
+    } else {
+      assert.deepEqual(preview.macros, hasResume ? ['macro-project'] : ['macro-project', 'macro-sync'])
+    }
+    assert.deepEqual([preview.controls, preview.tasks, preview.skipped], [[], [], direct ? ['macro-audit'] : []])
     assert.deepEqual(JSON.parse(saved.preview).missing, ['acme/sdk'])
     assert.equal(saved.inbox.length, 47)
     assert.equal(saved.inbox.find((row) => row.record_id === 'issue-1').values.note, '保留人工补充')
@@ -150,13 +156,13 @@ try {
   assert.equal(saved.audit.prompt, '定制审查')
   assert.deepEqual(await retained(), saved)
   assert.notEqual((await read('macro-project')).payload.program.digest, projectDigest)
-  assert.equal((await read('macro-sync')).payload.program.digest === syncDigest, hasResume)
+  assert.equal((await read('macro-sync')).payload.program.digest === syncDigest, hasResume && !direct)
   const resume = (await read('sync-data')).fields.find((f) => f.field_id === 'resume')
   assert.deepEqual([resume.name, resume.type, resume.nullable], ['续读位置', 'text', true])
   assert.equal((await read('settings-work')).payload.on.run_pack.wish_id, 'macro-project')
   assert.equal((await read('branch-work')).payload.on.run_config.wish_id, 'macro-lifecycle')
   assert.deepEqual((await read('task-card')).payload.def_ref, prior)
-  assert.equal((await read(prior.entity_id)).payload.provenance.digest, JSON.parse(readFileSync(at('aiws-manifest.json'))).controls[0].digest)
+  assert.equal((await read(prior.entity_id)).payload.provenance.digest, JSON.parse(readFileSync(direct ? direct + '/aiws-manifest.json' : at('aiws-manifest.json'))).controls[0].digest)
   const upgradedHead = await head()
   const again = JSON.parse(upgrade())
   assert.deepEqual([again.control, again.controls, again.macros, again.fields, again.tasks], [false, [], [], [], []])

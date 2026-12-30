@@ -2,7 +2,7 @@
 
 **完成标准**　从「新建工作区 → 开发 → vibe coding工作台」开始，使用专用测试组织的两个 GitHub 仓库，走完一次真实的 Issue → 便签 → 需求 → 多仓开发 → 联合验证 → 人工验收 → 一个主 Issue 和多个 PR → Review。保留 AIWS 运行记录、实际提交和 GitHub 链接，第二次运行能证明没有重复操作。**搭建且交付可重建的测试环境是本任务的一部分。只演示模板、跑桩或展示成功文案不能验收。**
 
-**本轮待办见[第 7 节](#7-产品主仓与工作目录生命周期)。** 一个产品一个工作区，一个版本一套主分支目录，一个开发任务一套可续用的工作目录。产品主仓定义如何准备项目，AIWS 管理设备、授权和目录生命周期。由人决定是否采纳需求、启动下一项、验收、提交审查意见及合入。
+**2026-12-29 修订。** 命令执行和版本准备的后续工作见[AIWS 命令系统修正 TODO](aiws-command-boundary-todo.md)。设备配置者准备环境，项目工具管理目录，AIWS 负责授权、派发和回执。[第 7 节](#7-产品主仓与工作目录生命周期)保留原实现与验收记录，其中空设备初始化和默认传送提交包的做法不再作为新方案的要求。
 
 P0 至第 6 节保留[开发模板原图](<开发模版 PRD.drawio>)和[宏操作 Target Runtime 需求](../design/workspace/aiws-macro-target-runtime-prd.md)对应的原始任务与验收记录。第 6 节的真机验收对应 0.1.16，当时一份需求可以拆成多个单仓 TODO。第 7 节支持一个任务涉及多个仓库，逐仓记录分支和提交，需单独验收。
 
@@ -79,7 +79,7 @@ P0 至第 6 节保留[开发模板原图](<开发模版 PRD.drawio>)和[宏操�
 
 ### 3.2　执行下一项 `macro-step`
 
-重点改 [step.mjs](../src/tools/buckyos-agent/aiws-packages/vibe-coding/src/step.mjs)、[确认交互](../src/tools/buckyos-agent/aiws-packages/vibe-coding/src/ui/step.js) 和 [nativeProgram](../src/tools/buckyos-agent/aiws-packages/vibe-coding/src/github.mjs)。预置计划和新建画布复用同一实现。
+原计划涉及 `step.mjs`、`ui/step.js` 和 `github.mjs` 中的 `nativeProgram`。现行入口见[执行下一项](../src/tools/buckyos-agent/aiws-packages/vibe-coding/src/macros/step.js)。预置计划和新建画布复用同一实现。
 
 - [x] **创建时复制。** 生成计划、手工添加、原生待办框、表格插入都以创建时的 `templates-data.step` 初始化本条提示词，允许用户单独修改。旧行缺值只补一次。当前模板中原生表格直接新增可能延迟到首次确认才补齐，这个差异要消除。显式「从工作区重新复制」须保存后生效。禁止执行时用最新工作区模板覆盖已有值。
 - [x] **选择任务。** 取计划顺序最早的未完成项，同序用稳定 ID 决定顺序。已有运行、等待指令或结果待核实就打开原记录。没有下一项则进入 DV 或验收入口。校验单仓、分支、基线和工作树。空环境用 Linux，Windows 只匹配 Windows，OSX 与 macOS 统一为 `macos`。未知系统提示修正，不能跳过本项。

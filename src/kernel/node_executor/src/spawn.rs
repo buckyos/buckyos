@@ -363,10 +363,11 @@ pub fn spawn_process(
     run_as: Option<&ExecutorRunAs>,
     cwd: &Path,
     env: &BTreeMap<String, String>,
+    direct: bool,
 ) -> std::io::Result<ManagedProcess> {
     cmd.env_clear()
         .envs(env)
-        .stdin(Stdio::piped())
+        .stdin(if direct { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(false);

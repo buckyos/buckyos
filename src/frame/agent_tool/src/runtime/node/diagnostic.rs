@@ -62,7 +62,7 @@ async fn dispatch(
                             op_id: id.clone(),
                             run_id: run.into(),
                             call_id: id.clone(),
-                            cmd: command.clone(),
+                            cmd: command.as_str().into(),
                             cwd: cwd.clone(),
                             env_overrides: BTreeMap::new(),
                             execution_timeout_ms: None,

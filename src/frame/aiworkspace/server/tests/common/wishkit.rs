@@ -656,7 +656,8 @@ pub fn command_tools() {
     }
     static ROOT: std::sync::OnceLock<Option<tempfile::TempDir>> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
-        let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../buckyos-websdk");
+        let sdk = std::env::var_os("AIWS_TEST_SDK_ROOT").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../buckyos-websdk"));
         if !sdk.join("cli/runtime/aiws_command.ts").is_file() {
             return None;
         }

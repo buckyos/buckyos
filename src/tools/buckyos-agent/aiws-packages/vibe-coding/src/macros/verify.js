@@ -19,17 +19,16 @@ async function run(aiws) {
       const branches = todos.filter((r) => !r.role || (r.role === 'write' && r.head !== r.base)).map(({ branch, head }) => ({ branch, head }))
       const pinned = todos.find((r) => r.role)?.base
       if (todos.some((r) => r.repo.base !== base || r.repo.alias !== name || (pinned && r.base !== pinned))) throw Error(repo + ' 的任务基线不同，请统一版本后再验证。')
-      const { sha, artifact } = await aiws.buckyos.command('github.bundle', {
-        resource: 'github', repo, base, branches, ...(!branches.length && pinned ? { sha: pinned } : {}),
-      })
-      if (!branches.length && sha !== pinned) throw Error(repo + ' 的依赖版本不符。')
-      if (!validSha(sha)) throw Error(repo + ' 缺少最新的目标分支提交。')
-      bases.set(repo, sha)
-      repos.push({ name, repo, base, sha, branches, artifact })
+      repos.push({ name, repo, base, branches, ...(!branches.length && pinned ? { sha: pinned } : {}) })
     }
     const product = ready.find((r) => r.project?.primary)?.project.primary
     const primary = repos.find((repo) => repo.name === (product || config.primary.alias))?.name ?? repos[0].name
-    const job = await aiws.buckyos.command('coding.verify', { resource: 'dv', repos, primary })
+    const job = await projectTool(aiws, 'verify', { repos, primary })
+    for (const r of repos) {
+      const sha = job.bases.find((b) => b.repo === r.repo)?.sha
+      if (!validSha(sha) || (r.sha && sha !== r.sha)) throw Error(r.repo + ' 的验证基线不符。')
+      bases.set(r.repo, sha)
+    }
     device = job.device
     result = job.status === 'passed' ? '通过' : job.status === 'conflict' ? '冲突' : '失败'
     report = job.report

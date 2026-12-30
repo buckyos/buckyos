@@ -21,7 +21,10 @@ async function run(aiws) {
   if (candidate.ci !== 'success' || !candidate.checksum || !candidate.signed || !candidate.artifact || !validSha(candidate.sha)) {
     problems.push(candidate.report || '候选构建未通过检查。')
   } else {
-    const job = await aiws.buckyos.command('coding.test', { resource: 'box', os, artifact: candidate.artifact })
+    const copied = await aiws.buckyos.command('file.copy', { resource: 'candidate', sha256: candidate.artifact.sha256 })
+    if (copied.state !== 'completed' || copied.sha256 !== candidate.artifact.sha256) throw Error('候选构建复制尚未核实，不能开始测试。')
+    notes.push('已复制 ' + copied.size + ' 字节　SHA-256 ' + copied.sha256)
+    const job = await projectTool(aiws, 'test', { os, artifact: candidate.artifact }, 'box')
     after.环境 = job.device + ' · ' + SYSTEMS[os]
     notes.push(job.report)
     for (const [part, name] of [['depends', '依赖'], ['install', '安装'], ['upgrade', '升级'], ['regress', '回归']]) {

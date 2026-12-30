@@ -753,6 +753,7 @@ impl Workspace {
             traffic_quota: None,
             history_retention_ms: HISTORY_RETENTION_MS,
         };
+        ws.reconcile_session_commands()?;
         ws.reconcile_footprints()?;
         Ok(ws)
     }

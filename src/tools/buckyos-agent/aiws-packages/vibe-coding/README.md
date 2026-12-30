@@ -13,6 +13,102 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 | `src/workflow.mjs`、`src/need.mjs`、`src/task.mjs` | 需求、任务命名、计划、验证和交付的共用规则，界面与宏都用 |
 | `src/ui/` | 初始化向导、主画布、意图、需求、Review、发布与设置 |
 
+## 0.1.26 试用版 · 直接运行项目工具
+
+默认预装仍是 0.1.25。新模板需按下文单独构建、安装，由工作区主人确认授权和发布。旧版作业授权不包含 `exec`。遇到 `COMMAND_REBIND_REQUIRED` 时，先按原设备和操作号核对未完成步骤，保留原目录和本地改动。不要在原发布上把 `aiws_job` 换成 Shell 权限。等待独立 Agent Daemon 和 Zone 节点都验收通过后，再切换预装包。
+
+项目准备只需 `dev`。仓库和项目工具由设备管理员事先准备。工作台调用 `external.run@1`，一次传入一个 JSON 参数，得到原始退出码、标准输出和标准错误。宏只接受退出码为零、标准输出完整的 JSON 回执。Git 读取、工作树、隔离和验证由管理员选择的项目工具负责。通用命令路径不会拉取仓库、运行登录脚本或传送文件。
+
+| 功能 | 独立授权 |
+| --- | --- |
+| 预览、同步、整理意图、更新需求、拆分和批准计划、开发、管理任务目录、联合验证 | `dev` 在本机使用管理员批准的 checkout。开发和验证都使用本地提交。运行一个普通测试脚本时可单独绑定它，无需安装项目工具 |
+| 同步 Issue、扫描 PR、发送审查意见 | 只按需开放 `github` 对应的只读或写入命令。审查还用 `dev` 的 `review`，由开发机直接拉取指定 PR 并核对提交 |
+| 交付 | 确认验收记录、目标分支和仓库状态后，`publish` 按已核准的本地提交执行 Git 推送，`github` 管理主 Issue，`proposal` 检查远端分支和提交再开 PR。分别明确授权 |
+| 发布测试 | `github.candidate` 核验构建与签名，`file.copy@1` 的 `candidate` 资源显式复制一个文件。核对摘要和完成状态后，`box` 再读本地文件并核验摘要，然后测试。两个授权根下的相对路径均为 `.buckyos-aiws/artifacts/{sha256}`，目录由管理员准备，复制额度上限为 256 MiB |
+| 检查配置、生成交付清单 | 只使用工作区数据 |
+
+### 配置开发机
+
+参考工具位于相邻 WebSDK 的 `cli/runtime/vibe.ts`，也随新版本的 BuckyOS Tool 分发。可使用项目自己的工具，输入和回执格式见本目录的 `src/macros/tool.js`、`src/macros/project.js` 及参考工具的 `validateVibeInput`。自有工具按同样的权限和隔离条件部署。不要从待测分支安装执行程序或信任配置。
+
+先准备独立的非特权执行账号、工作目录和工具链。核对账号看不到个人文件、BuckyOS 或 Agent 的密钥、签名凭据和其他任务的私有文件。把源码、配置和可执行文件放到任务不能修改的位置。多仓模式需要 Linux 用户、挂载、进程和网络命名空间，以及 `unshare`、`mount`、`setpriv`、`chroot`。禁止无法隔离时降级执行。配置中的 `isolated` 只记录设备准备情况。显式安排 Git 同步本地仓库，工具只从配置指定的本地分支读取版本，保留个人工作树的未提交改动。
+
+例中项目工具在设备上读取 `/etc/vibe/ws_example.json`。这里的名称、账号、工作区 ID、运行环境 ID 和路径必须换成真实值。配置文件由设备管理员维护，每个工作区、每种用途单独配置，只列出批准的操作和仓库，仓库键使用小写。
+
+```json
+{
+  "workspace_id": "ws_example",
+  "runtime_id": "rt_dev",
+  "name": "开发机",
+  "account": "developer",
+  "isolated": true,
+  "actions": ["project.preview", "project.sync", "project.analyze", "project.plan", "project.develop", "project.inspect", "verify"],
+  "repos": {
+    "example/app": { "checkout": "/srv/src/app", "base": "main" },
+    "example/sdk": { "checkout": "/srv/src/sdk", "base": "develop" }
+  }
+}
+```
+
+需要管理目录时另加 `project.handoff` 或 `project.reclaim`。未使用版本目录的旧任务按需允许 `analyze`、`prepare`、`worktree`、`develop`。审查用 `review`，推送、开 PR、测试分别由 `publish`、`proposal`、`box` 配置中的 `push`、`propose`、`test` 控制。不要给开发中运行的不可信代码提供写入凭据。参考工具在原设备的同一受管目录推送，需通过设备侧凭据管理器单独授权。如果要更换账号或设备，先显式交接并核对目标提交。
+
+为 Agent 显式分配带 `exec`、`describe`、`query`、`cancel` 和 `open_stream` 的专用 profile。工作区主人在「系统命令与资源」为 `dev` 核对以下绑定，再确认并发布相应草稿。例中 `root` 必须与执行器公布的绝对根一致，`cwd` 是已存在的相对目录。Zone 节点用 `node_did` 代替 `executor_id`。程序、固定开关、角色和配置文件路径在绑定中固定，业务参数 `request` 是单独的 JSON 对象。宏不能设置程序或环境变量。
+
+```json
+{
+  "runtime_id": "rt_dev",
+  "executor_id": "exec-dev",
+  "profile_id": "dev-project",
+  "account": "developer",
+  "uid": 2001,
+  "os": "linux",
+  "root": "/srv/dev",
+  "cwd": ".buckyos-aiws",
+  "program": "/opt/buckyos/libexec/buckyos-tool/runtime/deno",
+  "argv": ["run", "--no-prompt", "--cached-only", "--no-config", "--no-lock", "--no-npm", "--no-remote", "--allow-read", "--allow-write", "--allow-env", "--allow-run", "--allow-sys", "/opt/buckyos/libexec/buckyos-tool/cli/runtime/vibe.ts", "dev", "/etc/vibe/ws_example.json", {"param": "request", "type": "json"}],
+  "env": {},
+  "timeout_ms": 3600000,
+  "max_output_bytes": 131072
+}
+```
+
+预览展示入口提交和说明。核对受信的 `.aiws/prepare` 后再批准布局，缺少依赖时请管理员核对设备清单。同步完成后，分析阶段复用只读基线，首次开发时按批准的清单建立任务分支和工作树。目录标识、任务锁、分支和版本记录保存在设备上。交接时先核对干净状态并冻结原目录，再单独转移数据。只有目标设备已具备对应提交，才能继续。归档前先核对所有本地提交已交付。回收任务工作树会保留本地开发分支和共享 Git 对象库。
+
+### 单独构建与升级
+
+在 BuckyOS 仓库的 `src/` 下运行。需要可用的 AIWS、NFS 调试程序和本机回环端口。下例生成试用版 PIKG，保留导出目录供升级时核对宏和控件。构建和测试不会更新已安装的工作区。
+
+```sh
+P=tools/buckyos-agent/aiws-packages/vibe-coding
+export STAGE="$(mktemp -d)"
+deno run -A "$P/make.ts" --direct "$STAGE/vibe-coding"
+python3 - <<'PY'
+from pathlib import Path
+from tools.finish_agent_tools_copy import _bundle, pack_aiws
+import json, os, time
+
+source = Path(os.environ["STAGE"]) / "vibe-coding"
+app = json.loads((source / "app.json").read_text())
+_, package = pack_aiws(app, _bundle(source), int(time.time()))
+target = source.parent / ("vibe-coding-" + app["version"] + ".pikg")
+target.write_bytes(package)
+print(target)
+PY
+node "$P/verify-upgrade.mjs" /path/to/vibe-coding-0.1.25.pikg "$STAGE/vibe-coding-0.1.26.pikg" "$STAGE/vibe-coding"
+```
+
+升级时先安装匹配的工具包、桌面、Agent 和设备执行器，再将试用版装到主人的工作区库。通过环境变量 `AIWS_TOKEN` 提供工作区主人短期会话，在可信开发机上预览并确认变更。升级只更新未定制的草稿和控件，核对 `skipped`，处理旧版在途操作和任务后再授权与发布。
+
+```sh
+node "$P/upgrade.mjs" --direct "$STAGE/vibe-coding" --zone https://your.zone --workspace ws_example
+node "$P/upgrade.mjs" --direct "$STAGE/vibe-coding" --zone https://your.zone --workspace ws_example --apply "$DIGEST"
+unset AIWS_TOKEN
+```
+
+## 0.1.25 及更早版本
+
+以下是原预装包的配置和升级说明，供核对历史发布和设备目录。新版宿主会停止需要隐式导入文件的旧步骤。若需要这些功能，按上文升级并重新授权。
+
 | 宏 | 逻辑资源 | 作用 |
 | --- | --- | --- |
 | `gh-status`、`sync`、`scan-pr` | `github` | 只读检查、收录 Issue、扫描 PR |
@@ -179,16 +275,15 @@ unset AIWS_TOKEN
 
 ## 再生和测试
 
-从 BuckyOS 仓库的 `src/` 开始。需要 Deno 2、Node、pnpm、git、Python 3、Desktop 的开发依赖和 Playwright Chromium。`macros_test.ts` 用真实 git 仓库和 `gh`、执行器的替身跑每个宏，不访问网络。本地用例直接调用相邻仓库的 `buckyos-websdk/cli/runtime/aiws_job.ts`，其他布局可设置 `AIWS_JOB_FILE`。再生模板还需要 `cargo build -p aiworkspace -p nfs_server` 的调试产物。可通过 `AIWS_BIN` 和 `NFS_BIN` 指定现有二进制的绝对路径。
+从 BuckyOS 仓库的 `src/` 开始。需要 Deno 2、Node、pnpm、git、Python 3、Desktop 的开发依赖和 Playwright Chromium。`macros_test.ts` 用真实 git 仓库和 `gh`、执行器的替身跑每个宏，不访问网络。本地用例直接调用相邻仓库的 `buckyos-websdk/cli/runtime/vibe.ts` 和 `aiws_job.ts`，其他布局可设置 `AIWS_JOB_FILE`。再生模板还需要 `cargo build -p aiworkspace -p nfs_server` 的调试产物。可通过 `AIWS_BIN` 和 `NFS_BIN` 指定现有二进制的绝对路径。
 
 ```sh
 P=tools/buckyos-agent/aiws-packages/vibe-coding
 deno test -A "$P/macros_test.ts" "$P/project_test.ts" ../test/aiws_vibe_coding/{prepare_test,project_fixture_test}.ts
-deno run -A "$P/make.ts"
 uv run python -m unittest discover -s tools/tests -p 'test_finish_agent_tools_copy.py'
 ```
 
-`make.ts` 复用 Desktop 独立测试服务，临时启动本机 AIWS 和 NFS。它在隔离工作区构建定义、写入默认配置并保留空需求文档目录，再导出 `controls/`、`templates/` 和 `aiws-manifest.json`。清单发生变化时自动递增 `app.json` 的补丁版本。将源码、版本、清单与导出文件一起提交。正常产品构建直接打包已导出的内容。
+`make.ts` 复用 Desktop 独立测试服务，临时启动本机 AIWS 和 NFS。它在隔离工作区构建定义、写入默认配置并保留空需求文档目录，再导出 `controls/`、`templates/` 和 `aiws-manifest.json`。清单发生变化时，试用版在指定目录递增补丁版本。正常产品构建仍打包原预装目录。
 
 打包后执行 `node "$P/verify-upgrade.mjs" /path/to/vibe-coding-0.1.24.pikg /path/to/vibe-coding-0.1.25.pikg`。也可用 0.1.22 或 0.1.23 作为源版本。脚本通过 Python 3 读取包版本，在临时 AIWS 和 NFS 服务中用旧模板创建工作区，检查预览、升级和重复执行。0.1.23 和 0.1.24 用例还会核对原有 47 条 Issue、人工补充、同步断点及缺少授权时的项目预览。
 

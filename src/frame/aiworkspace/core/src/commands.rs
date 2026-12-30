@@ -209,6 +209,9 @@ pub fn check_command(command: &Value) -> WsResult<(&str, &str)> {
     let Some((module, _)) = id.split_once('.').filter(|(m, op)| part(m) && part(op)) else {
         return Err(bad("a command id names one module and operation"));
     };
+    if matches!(module, "external" | "file") && (!matches!(id, "external.run" | "file.copy") || command["version"] != 1) {
+        return Err(bad("external.run and file.copy require the published v1 contract"));
+    }
     if matches!(module, "executor" | "agent" | "obj" | "aiws" | "rpc") {
         return Err(WsError::sub(Code::PermissionDenied, "COMMAND_DENIED", format!("{id} is not available to macros")));
     }
@@ -373,6 +376,8 @@ mod tests {
         assert!(check(json!([cmd, cmd])).is_err());
         for id in [
             "executor.exec",
+            "external.shell",
+            "file.read",
             "agent.runtime",
             "obj.call",
             "aiws.macro",

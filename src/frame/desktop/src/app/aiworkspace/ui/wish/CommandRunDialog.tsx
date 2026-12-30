@@ -23,7 +23,9 @@ export function Commands({ commands, missing, agent }: { commands: MacroCommand[
     <ul className="aiws-dr-commands" data-testid="aiws-device-commands">
       {commands.map((command) => (
         <li key={commandKey(command)} data-command={command.id} data-resource={command.resource}>
-          <b>{command.id} v{command.version} · {command.resource}</b>
+          <b>{command.execution && (command.execution === 'krpc' ? t('aiworkspace.devicerun.binding.service') : t('aiworkspace.devicerun.binding.device'))} {command.id} v{command.version} · {command.resource}</b>
+          {typeof command.binding?.account === 'string' && <span>{[command.binding.name || command.binding.runtime_id, command.binding.account, command.binding.profile_id, command.binding.root].filter(Boolean).join(' · ')}</span>}
+          {command.execution === 'external' && command.binding && <code>{valueText(command.binding.program)} {JSON.stringify(command.binding.argv)}</code>}
           <span className="aiws-muted">{[effectText(command.effect), command.timeout_ms ? t('aiworkspace.devicerun.commandLimits', { calls: command.max_calls, seconds: command.timeout_ms / 1000 }) : '× ' + command.max_calls].filter(Boolean).join(' · ')}</span>
           {command.binding && Object.keys(command.binding).length > 0 && <code>{valueText(command.binding)}</code>}
           {command.binding && commands.find((c) => c.resource === command.resource) === command && <DeviceRoot device={roots.data?.find((r) =>

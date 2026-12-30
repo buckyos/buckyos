@@ -10,9 +10,8 @@ async function run(aiws) {
   if (mode === 'reclaim' && (!todo.done || !p.inspected)) throw Error('只可回收已完成且检查过的目录。')
   if (mode !== 'inspect') {
     if (todo.row.未提交 || todo.writes.some((r) => r.pending)) throw Error('请先保留本机文件并收回所有提交。')
-    for (const r of todo.writes) await getBundle(aiws, r, [{ branch: r.branch, head: r.head || r.sha }])
   }
-  const job = await aiws.buckyos.command('coding.project', projectArgs({ ...p, handoff: false }, mode, todo.repos))
+  const job = await projectTool(aiws, 'project', projectArgs({ ...p, handoff: false }, mode, todo.repos))
   if (job.runtime !== p.runtime) throw Error('请先在原设备核实本地状态。')
   const next = { ...p, inspected: true, handoff: p.handoff || mode === 'handoff', reclaimed: mode === 'reclaim' }
   const status = { inspect: '已检查', handoff: '已交接', reclaim: '已回收' }[mode]

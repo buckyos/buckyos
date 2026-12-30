@@ -410,6 +410,8 @@ schema = "cyfs-ndn native layout (user_version 0)"
 audit = ["kernel/node_daemon/src/node_daemon.rs", "cyfs-ndn:src/package-lib/src/meta_index_db.rs"]
 depends = []
 
+# v1：exec 程序和参数以 NUL 前缀 JSON 存入原 cmd 字符串，旧 Shell 记录和摘要不变。
+# max_transfer_bytes 是默认省略的可选限额，传输占用由原有文件快照重建，无需转换已有账本。
 [[reader]]
 id = "node-executor"
 library = "node_executor"

@@ -1,8 +1,3 @@
-async function consult(aiws, tool, prompt, artifact) {
-  const { text, device } = await aiws.buckyos.command('coding.analyze', { resource: 'dev', tool, prompt, ...(artifact ? { artifact } : {}) })
-  return { text, device, answer: answerOf(text) }
-}
-
 const TOOL = { codex: 'Codex', claude: 'Claude Code' }
 
 function record(aiws, { subject, result, report, need = '', device = '', tool = '', prompt = '' }) {

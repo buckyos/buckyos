@@ -41,7 +41,10 @@ export function publication(data: WorkspaceCommands, macro: DelegatedMacro) {
     const grant = data.grants.find((item) => commandKey(item) === key)
     if (!contract || !grant || Math.min(grant.max_calls, contract.max_calls) < need.max_calls) missing.add(key)
     if (grant) agents.add(grant.agent)
-    return { ...need, binding: grant?.binding, timeout_ms: contract?.timeout_ms, effect: contract?.effect }
+    const execution: MacroCommand['execution'] = !contract ? undefined : contract.device === false ? 'krpc'
+      : contract.resource_kind === 'external' ? 'external' : contract.resource_kind === 'transfer' ? 'transfer' : 'job'
+    const timeout = grant?.binding.timeout_ms
+    return { ...need, execution, binding: grant?.binding, timeout_ms: typeof timeout === 'number' ? timeout : contract?.timeout_ms, effect: contract?.effect }
   })
   return { commands, missing, agents: [...agents] }
 }

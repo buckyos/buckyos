@@ -160,7 +160,7 @@ async fn main() {
                     op_id: op_id.clone(),
                     run_id: format!("dv-{}", std::process::id()),
                     call_id: "c1".into(),
-                    cmd: cmd.clone(),
+                    cmd: cmd.as_str().into(),
                     cwd: cwd.clone(),
                     env_overrides: BTreeMap::new(),
                     execution_timeout_ms: Some(60_000),

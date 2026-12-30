@@ -5,6 +5,7 @@ const TEXT: Record<string, string> = {
   NOT_RUNNER: 'aiworkspace.devicerun.error.notRunner',
   OWNER_ONLY: 'aiworkspace.devicerun.error.ownerOnly',
   GRANT_REVOKED: 'aiworkspace.devicerun.error.grantRevoked',
+  COMMAND_REBIND_REQUIRED: 'aiworkspace.devicerun.error.rebind',
   LEGACY_RELEASE: 'aiworkspace.devicerun.error.legacy',
   COMMAND_CALLS_EXCEEDED: 'aiworkspace.devicerun.error.tooMany',
   COMMAND_UNAVAILABLE: 'aiworkspace.devicerun.unavailable',
@@ -44,6 +45,10 @@ const TEXT: Record<string, string> = {
 export function commandCodeText(code: string | undefined, data?: Record<string, unknown> | null): string | undefined {
   if (!code || !Object.hasOwn(TEXT, code)) return undefined
   const detail = String(data?.detail ?? '')
+  if (code === 'FILE_FAILED' && detail.includes('max_transfer_bytes')) return aiwsT('aiworkspace.devicerun.error.transferQuota')
+  if ((code === 'TARGET_REFUSED' || code === 'FILE_FAILED') && /\boperation ledger reached max_store_bytes\b/.test(detail)) {
+    return aiwsT('aiworkspace.devicerun.error.ledgerQuota')
+  }
   if (code === 'NOT_DISPATCHED' && (detail.trimEnd().endsWith('the AI Workspace service calls sync.run and sync.get of an Agent, not macro.start') ||
     /\bunknown method:?\s+`?macro\.start`?\s*$/i.test(detail))) {
     return aiwsT(TEXT.AGENT_MACRO_UNSUPPORTED)

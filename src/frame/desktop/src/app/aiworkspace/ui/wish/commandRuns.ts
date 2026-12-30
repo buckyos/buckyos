@@ -119,5 +119,6 @@ export type StepState = 'done' | 'failed' | 'running' | 'unknown'
 export function stepState(step: CommandRunStep): StepState {
   if (step.state === 'unknown') return 'unknown'
   if (step.state !== 'done') return 'running'
+  if (step.process_state) return step.process_state === 'exited' ? 'done' : 'failed'
   return step.error || (step.exit_code ?? 0) !== 0 ? 'failed' : 'done'
 }

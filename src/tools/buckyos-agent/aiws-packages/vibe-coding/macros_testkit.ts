@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { ProgramHost } from "../../../../frame/aiworkspace/aiws/aiws.js";
@@ -29,6 +30,7 @@ export class Bench {
     box: { name: "Box", os: "linux" },
   };
   seq = 0;
+  checkouts: Record<string, string> = {};
 
   constructor(public dir: string) {}
 
@@ -154,6 +156,38 @@ export class Bench {
     return JSON.parse(new TextDecoder().decode(response.stdout));
   }
 
+  async external(alias: string, request: Row) {
+    const deviceAlias = alias === "publish" ? "dev" : alias === "proposal" ? "github" : alias;
+    const device = this.devices[deviceAlias];
+    const cwd = this.root(deviceAlias);
+    await Deno.mkdir(cwd, { recursive: true });
+    const config = cwd + "/vibe.json";
+    const repos = Object.fromEntries(this.env.AIWS_REPOS.split(",").map((name) => [
+      name,
+      { checkout: this.checkouts[name] ?? this.dir + "/github/origin/" + name + ".git", base: name.endsWith("-sdk") ? "dev" : "main" },
+    ]));
+    await Deno.writeTextFile(config, JSON.stringify({
+      account: userInfo().username, workspace_id: "bench", runtime_id: device.node ? "host" : "rt_" + alias,
+      name: device.name, isolated: true, repos,
+      actions: ["project.preview", "project.sync", "project.analyze", "project.plan", "project.develop", "project.inspect",
+        "project.handoff", "project.reclaim", "prepare", "worktree", "develop", "analyze", "verify", "review", "push", "propose", "test"],
+    }));
+    if (request.args.os) {
+      if (request.args.os !== device.os) throw Error("unsupported platform in fixture");
+      request = { ...request, args: { ...request.args, os: platform } };
+    }
+    const response = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "--allow-read", "--allow-write", "--allow-env", "--allow-run", "--allow-sys", jobFile.replace("aiws_job.ts", "vibe.ts"), alias, config, JSON.stringify(request)],
+      cwd, env: this.env, clearEnv: true,
+      stdin: "null", stdout: "piped", stderr: "piped",
+    }).output();
+    const decoder = new TextDecoder();
+    return {
+      state: "exited", exit_code: response.code, stdout: decoder.decode(response.stdout), stderr: decoder.decode(response.stderr),
+      stdout_truncated: false, stderr_truncated: false, truncated: false, op_id: request.run_id + ".external", store_id: alias, duration_ms: 0,
+    };
+  }
+
   async run(key: keyof typeof macros, params: Row = {}, more: Row = {}) {
     const { payload } = macroOps(key, "macros-content", "a");
     const { manifest } = payload.program;
@@ -218,36 +252,41 @@ export class Bench {
       release: { version: 1 },
     });
     const host = new ProgramHost(root);
-    const artifacts = new Map<string, string>();
     const counts: Record<string, number> = {};
     // deno-lint-ignore no-explicit-any
     (globalThis as any).__aiwsBridge = async (op: string, req: Row) => {
       if (op !== "buckyos.command") throw Error("Unexpected operation: " + op);
       const { resource: alias, id, args, version } = req;
       const spec = manifest.commands.find((one: Row) => one.id === id && one.resource === alias && one.version === version);
-      counts[id] = (counts[id] ?? 0) + 1;
-      if (!spec || counts[id] > spec.max_calls) throw Error(id + " refused by declaration");
-      const refs = [args.artifact, ...(args.repos?.map((one: Row) => one.artifact) ?? [])].filter((one) => one && typeof one === "object");
-      for (const ref of refs) {
-        const source = artifacts.get(ref.id);
-        if (!source || ref.id !== ref.sha256) throw Error("not an artifact of this run");
-        const dir = this.root(alias) + "/artifacts";
+      const key = id + "/" + alias;
+      counts[key] = (counts[key] ?? 0) + 1;
+      if (!spec || counts[key] > spec.max_calls) throw Error(id + " refused by declaration");
+      if (id === "external.run") {
+        const result = await this.external(alias, args.request);
+        this.calls.push({ alias, action: args.request.action, params: args.request.args, exit: result.exit_code });
+        return { result };
+      }
+      if (id === "file.copy") {
+        const source = this.root("github") + "/artifacts/" + args.sha256;
+        const file = await Deno.readFile(source);
+        const sha256 = createHash("sha256").update(file).digest("hex");
+        if (args.sha256 !== sha256 || alias !== "candidate") throw Error("invalid candidate transfer");
+        const dir = this.root("box") + "/artifacts";
         await Deno.mkdir(dir, { recursive: true });
-        await Deno.copyFile(source, dir + "/" + ref.id);
+        await Deno.writeFile(dir + "/" + args.sha256, file);
+        this.calls.push({ alias, action: "copy", params: args, exit: 0 });
+        return { result: { sha256, size: file.length, bytes_copied: file.length, state: "completed", ...more.copyReceipt } };
       }
       const reply = await this.job(alias, {
         id,
         version,
         args,
         run_id,
-        operation_id: run_id + "-" + id + "-" + counts[id],
+        operation_id: run_id + "-" + id + "-" + counts[key],
         trigger: more.schedule ? "schedule" : "manual",
       });
       this.calls.push({ alias, action: id.split(".")[1], params: args, exit: reply.ok ? 0 : 1 });
       if (!reply.ok) return { error: reply.error.message, code: reply.error.code };
-      for (const { artifact: ref } of [reply.result, ...reply.result.repos ?? []]) {
-        if (ref) artifacts.set(ref.id, this.root(alias) + "/artifacts/" + ref.id);
-      }
       return { result: reply.result };
     };
     const source = assets.find((a) => a.placeholder === payload.program.source)!;

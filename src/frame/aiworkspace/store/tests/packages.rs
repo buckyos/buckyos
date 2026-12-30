@@ -3,6 +3,7 @@
 
 mod common;
 use aiworkspace_core::{access::CapSet, Code};
+use aiworkspace_store::schema::{LOCAL_SCHEMA_VERSION, STORAGE_SCHEMA_VERSION};
 use aiworkspace_store::urlsource::GeneratedSource;
 use aiworkspace_store::workspace::Caller;
 use aiworkspace_store::Service;
@@ -448,7 +449,11 @@ fn v20_unknown_content_is_preserved() {
     env.svc.close(&id);
     let doc = dir.join("doc.sqlite");
     let local = dir.join("local.sqlite");
-    for (storage, local_version) in [("6", 2), ("7", 2), ("99", 2), ("8", 0), ("8", 1), ("8", 3)] {
+    let current_doc = STORAGE_SCHEMA_VERSION.to_string();
+    for (storage, local_version) in [
+        ("6", LOCAL_SCHEMA_VERSION), ("7", LOCAL_SCHEMA_VERSION), ("99", LOCAL_SCHEMA_VERSION),
+        (current_doc.as_str(), 0), (current_doc.as_str(), 1), (current_doc.as_str(), 2), (current_doc.as_str(), LOCAL_SCHEMA_VERSION + 1),
+    ] {
         {
             let conn = rusqlite::Connection::open(&doc).unwrap();
             conn.execute("UPDATE workspace_meta SET value = ?1 WHERE key = 'storage_schema_version'", [storage]).unwrap();

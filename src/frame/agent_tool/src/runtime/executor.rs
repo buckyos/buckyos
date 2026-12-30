@@ -443,7 +443,7 @@ impl TypedTool for ExecutorCallTool {
                 if commands.is_empty() || commands.len() > MAX_GROUP {
                     return Err(AgentToolError::InvalidArgs(format!("`cmd` takes 1 to {MAX_GROUP} commands")));
                 }
-                commands.iter().map(|cmd| RemoteOp::Exec { cmd, cwd, env, timeout_ms: *timeout_ms }).collect()
+                commands.iter().map(|cmd| RemoteOp::Exec { cmd: cmd.as_str().into(), cwd, env, timeout_ms: *timeout_ms }).collect()
             }
             ExecutorAction::Read { path } => vec![RemoteOp::Read { path }],
             ExecutorAction::Write { path, content } => vec![RemoteOp::Write {

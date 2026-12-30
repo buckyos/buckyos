@@ -168,7 +168,7 @@ export default async function main(aiws) {
 2. After checking the source, scope and limits, the owner publishes a version. Members need read and run access to that wish. Zone queries need no device. A schedule requires provider support, owner approval and a separately enabled interval. Set `confirm: true` to require a person every time.
 3. Read `record`, `text`, `line`, `enum`, `integer`, `boolean`, `id` and `time` parameters through `aiws.request.params`. Use `exclusive` to name the parameter that serializes runs with the same value. Read declared inputs with `aiws.sql`. Background macros have no AI, `zone.fetch`, subprocess, command-line or arbitrary file transfer access.
 4. Browser and coding previews return `{ simulated: true }`. An owner's trial makes real calls and skips writing results to the workspace. Device jobs accept scoped references. The provider checks the device, account, repository, commit and artifact digest.
-5. A failed call throws a structured error. Recovery restarts the macro from the beginning. Given the same inputs and receipts, issue the same calls in the same order. The host reuses completed receipts and checks pending jobs by their original operation IDs. Investigate `OUTCOME_UNKNOWN` before starting another run. Use `proc.retry_write` to retry only the write to the workspace.
+5. Invalid calls and service errors throw structured errors. A direct process returns a receipt even on nonzero exit. Recovery restarts the macro from the beginning. Given the same inputs and receipts, issue the same calls in the same order. The host reuses completed receipts and checks pending jobs by their original operation IDs. Investigate `OUTCOME_UNKNOWN` before starting another run. Use `proc.retry_write` to retry only the write to the workspace.
 
 The owner can use these grants for the example above after substituting the actual Agent and bucket. Optional `prefix` values start at the bucket root, e.g. `releases/2026/`. Omitting it lists the approved prefix.
 
@@ -180,6 +180,43 @@ The owner can use these grants for the example above after substituting the actu
 ```
 
 The [media workspace example](../examples/media-progress/main.js) calls `task.get` on a transcoding task and a named child. Declare a text output named `progress` on the wish. Adapt the Agent and task IDs in the [sample grants](../examples/media-progress/grants.example.json). The child must belong directly to the bound task. Submit the complete `grants` list, including grants still needed by other macros, and the current workspace `revision` to `macro.grant`.
+
+### Running one approved program
+
+Use `external.run@1` for a program already installed on a prepared device. The workspace owner reviews the following **binding** when publishing. Keep it outside the template. Use a profile with explicit Exec, Query and Cancel permissions. On a Zone node replace `executor_id` with `node_did`. Match the UID reported by the device. Choose an existing directory within the exact approved root.
+
+```json
+{
+  "runtime_id": "rt_dev", "executor_id": "exec-dev", "profile_id": "project",
+  "account": "developer", "uid": 2001, "os": "linux",
+  "root": "/srv/dev", "cwd": "checkout", "program": "/opt/project/check",
+  "argv": ["--project", {"param": "project", "type": "id"}],
+  "env": {"LANG": "C"}, "timeout_ms": 60000, "max_output_bytes": 65536
+}
+```
+
+```js
+export default async function main(aiws) {
+  aiws.declare({
+    inputs: {}, confirm: true,
+    commands: [{ id: 'external.run', version: 1, resource: 'dev', max_calls: 1 }],
+  })
+  const r = await aiws.buckyos.command('external.run', { resource: 'dev', project: 'demo' })
+  if (r.simulated) return aiws.result.text('report', 'Preview')
+  const ok = r.state === 'exited' && r.exit_code === 0
+  aiws.result.text('report', ok ? 'Passed' : (r.error?.code ?? `Exit ${r.exit_code}, signal ${r.signal}`))
+}
+```
+
+Each parameter occupies one argument. A slot accepts an `id`, an `enum` with fixed `values`, or one `json` object. Keep the program, flags, environment and device identity fixed. Only approve tools that treat those inputs as data. A run starts no setup, transfer or cleanup commands. The macro sandbox receives no shell, credentials or network access.
+
+Inspect `state` before using `exit_code` or `signal`. Possible states are `not_dispatched`, `refused`, `start_failed`, `exited`, `timed_out` and `cancelled`. Inspect `stdout`, `stderr`, `stdout_truncated`, `stderr_truncated`, `truncated`, `duration_ms` and any `error`. Keep sensitive output out of published results. Unknown outcomes interrupt the run for verification against the original `store_id` and `op_id`. Never submit the process again to recover a missing receipt.
+
+### Handing off one file
+
+Prefer a bucket object reference when both services can read it. The service checks current access on each read. Otherwise declare `{ id: 'file.copy', version: 1, resource: 'handoff', max_calls: 1 }` separately. The binding holds the destination identity and root, another identity and root in `source`, relative `from` and `to` paths and `max_bytes` (up to 256 MiB). A path may end with the exact filename placeholder `{sha256}`. Both profiles require Stat and Query. Grant Read on the source and Write and Rename on the destination.
+
+Call `await aiws.buckyos.command('file.copy', {resource: 'handoff', sha256, size})` with a lowercase 64-digit SHA-256 and optional byte size. Check `state === 'completed'`, digest and size before signing. Progress reports `bytes_copied`. On reconnection the host inspects the partial file and checks both ledgers. A matched destination can be reused. Old job profiles grant no process execution. On `COMMAND_REBIND_REQUIRED`, verify any in-flight operation, migrate to explicit grants and republish.
 
 ## Running it by hand
 

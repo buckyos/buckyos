@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { directoryHandlers } from './src/app.mjs'
 import { legacyTask } from './src/legacy.mjs'
@@ -7,11 +9,11 @@ import { repoPath } from './src/workflow.mjs'
 import { macroOps, macros } from './src/macros.mjs'
 import { sourceId, tables } from './src/schema.mjs'
 
-const { values: { zone, workspace: workspace_id, apply } } = parseArgs({
-  options: { zone: { type: 'string' }, workspace: { type: 'string' }, apply: { type: 'string' } },
+const { values: { zone, workspace: workspace_id, apply, direct } } = parseArgs({
+  options: { zone: { type: 'string' }, workspace: { type: 'string' }, apply: { type: 'string' }, direct: { type: 'string' } },
 })
 const token = process.env.AIWS_TOKEN
-if (!token || !zone || !workspace_id) throw Error('AIWS_TOKEN required. Usage: node upgrade.mjs --zone https://ZONE --workspace WS [--apply DIGEST]')
+if (!token || !zone || !workspace_id) throw Error('AIWS_TOKEN required. Usage: node upgrade.mjs --zone https://ZONE --workspace WS [--direct STAGED_DIRECTORY] [--apply DIGEST]')
 const url = new URL(zone)
 if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname))) {
   throw Error('Use HTTPS or a loopback test server')
@@ -34,7 +36,8 @@ async function rpc(method, params) {
 
 const pkg_id = 'vibe-coding.buckyos.bns.did'
 const read = async (entity_id) => (await rpc('doc.read', { workspace_id, entity_id })).content
-const json = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
+const staging = direct ? pathToFileURL(resolve(direct) + '/') : import.meta.url
+const json = (path, base = staging) => JSON.parse(readFileSync(new URL(path, base), 'utf8'))
 const hash = (data) => createHash('sha256').update(JSON.stringify(data, (_, v) =>
   v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v,
 )).digest('hex')
@@ -96,6 +99,7 @@ const from22 = {
 const version = json('app.json').version
 const digest = json('aiws-manifest.json').controls[0].digest
 const from = [
+  'sha256:9b9a6e5e79b069613850dcca563e482bb0742b334f4786647ea4e5dd05144b35',
   'sha256:18922347e1c7315abc98d796ebef6bb3f370fc846c30d986ccccb82535d9bbd6',
   'sha256:84add872944513b76edd5764e1ea0ec9ec15db5f95e61bc895ed209f60f2bb1a',
   'sha256:5fde048b14b24fdd62fcccda7fd33b770ad0b682006d3640c8ae84a1b9c94cbe',
@@ -157,13 +161,18 @@ if (fields.length) {
   const preview = await rpc('doc.prepare', { ...request, operations: fields })
   if (preview.status !== 'ok') throw Error('Table update refused')
 }
-const source = new Map()
-const objects = 'templates/vibe-coding/objects/'
-for (const file of readdirSync(new URL(objects, import.meta.url))) {
-  if (!file.endsWith('.jobj')) continue
-  const program = json(objects + file).content?.program
-  if (program) source.set(program.digest, program.source)
+function programs(base) {
+  const byTitle = new Map()
+  const objects = 'templates/vibe-coding/objects/'
+  for (const file of readdirSync(new URL(objects, base))) {
+    if (!file.endsWith('.jobj')) continue
+    const payload = json(objects + file, base).content
+    if (payload?.program) byTitle.set(payload.title, payload)
+  }
+  return byTitle
 }
+const target = programs(staging)
+const installed = programs(import.meta.url)
 const outline = (await rpc('doc.outline', { workspace_id })).entities
 const ids = new Set(outline.map((one) => one.entity_id))
 const records = async (entity_id) => {
@@ -195,9 +204,16 @@ const skipped = []
 const created = []
 for (const [i, name] of Object.keys(macros).entries()) {
   const op = macroOps(name, 'macros-content', 'mz' + String.fromCharCode(97 + i))
-  const { entity_id, payload } = op
-  payload.program.source = source.get(payload.program.digest)
-  if (!payload.program.source) throw Error('Rebuild the exported template before upgrading')
+  const { entity_id } = op
+  const payload = target.get(op.payload.title)
+  if (!payload?.program.source) throw Error('Rebuild the exported template before upgrading')
+  delete payload.analysis.basis
+  if (direct) {
+    op.payload.program.source = payload.program.source
+    if (hash(payload) !== hash(op.payload)) throw Error('Rebuild the exported template before upgrading')
+  }
+  const bundled = installed.get(payload.title)
+  op.payload = payload
   if (['project', 'lifecycle'].includes(name) && !ids.has(entity_id)) {
     created.push(op)
     created.push({
@@ -212,7 +228,9 @@ for (const [i, name] of Object.keys(macros).entries()) {
   const prior = beforeWorktrees[name]
   const original = old.program?.digest === previous[name] && keys.every((key) => key_revs[key] === 1)
   const values = hash(keys.map((key) => old[key]))
-  const released = values === from23[name] || values === from22[name] || (prior && old.program?.digest === prior.digest && values === prior.values)
+  const released = (bundled && values === hash(keys.map((key) => bundled[key]))) ||
+    values === from23[name] || values === from22[name] ||
+    (prior && old.program?.digest === prior.digest && values === prior.values)
   if ((!original && !released) || old.title !== payload.title) {
     skipped.push(entity_id)
     continue

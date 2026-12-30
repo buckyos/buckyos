@@ -344,6 +344,12 @@ pub struct ExecutorLimits {
     pub result_retention_secs: u64,
     pub max_records: u64,
     pub max_store_bytes: u64,
+    #[serde(skip_serializing_if = "default_transfer_limit")]
+    pub max_transfer_bytes: u64,
+}
+
+fn default_transfer_limit(bytes: &u64) -> bool {
+    *bytes == ExecutorLimits::default().max_transfer_bytes
 }
 
 impl Default for ExecutorLimits {
@@ -358,6 +364,7 @@ impl Default for ExecutorLimits {
             result_retention_secs: 7 * 24 * 3600,
             max_records: 100_000,
             max_store_bytes: 2 * 1024 * 1024 * 1024,
+            max_transfer_bytes: 2 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -373,6 +380,7 @@ impl ExecutorLimits {
             || self.result_retention_secs == 0
             || self.max_records == 0
             || self.max_store_bytes == 0
+            || self.max_transfer_bytes == 0
         {
             return Err("executor limits must all be positive".to_string());
         }
@@ -1054,6 +1062,17 @@ mod tests {
 
         config.principal_bindings.get_mut(&agent).unwrap().enabled = false;
         assert!(config.granted_ops("dev", &agent).is_empty());
+    }
+
+    #[test]
+    fn transfer_limit_is_independent_and_default_limits_keep_the_wire_shape() {
+        let mut limits: ExecutorLimits = serde_json::from_value(serde_json::json!({"max_store_bytes": 4096})).unwrap();
+        assert_eq!(limits.max_transfer_bytes, 2 * 1024 * 1024 * 1024);
+        assert!(serde_json::to_value(&limits).unwrap().get("max_transfer_bytes").is_none());
+        limits.max_transfer_bytes = 123;
+        assert_eq!(serde_json::to_value(&limits).unwrap()["max_transfer_bytes"], 123);
+        limits.max_transfer_bytes = 0;
+        assert!(limits.validate().is_err());
     }
 
     #[test]

@@ -254,6 +254,29 @@ fn event_json(session_id: &str, r: &rusqlite::Row) -> rusqlite::Result<Value> {
 const EVENT_COLS: &str = "seq, t_rel_ms, received_ms, actor, scope, track, type, command_id, schema, payload_json, commit_seq";
 
 impl Workspace {
+    /// Earlier session clones cleared the source runs and ACL audit but copied its command tables.
+    /// Only grants and releases approved in this session have local audit records. Keep the
+    /// evidence for runs started here so an unfinished operation can still be identified.
+    pub(crate) fn reconcile_session_commands(&self) -> WsResult<()> {
+        if !self.session_events || meta_get(&self.doc, "purpose")?.as_deref() != Some(PURPOSE_SESSION) {
+            return Ok(());
+        }
+        let published_here = "EXISTS (SELECT 1 FROM acl_audit WHERE action = 'macro.publish'
+            AND json_extract(after_json, '$.release_id') = macro_releases.release_id)";
+        self.local.execute_batch(&format!(
+            "BEGIN;
+             DELETE FROM run_steps WHERE run_id NOT IN (SELECT run_id FROM runs);
+             DELETE FROM macro_grants WHERE NOT EXISTS (SELECT 1 FROM acl_audit WHERE action = 'macro.grant'
+                 AND json_extract(target_json, '$.revision') = macro_grants.revision);
+             DELETE FROM macro_releases WHERE NOT {published_here} AND NOT EXISTS
+                 (SELECT 1 FROM runs WHERE json_extract(params_json, '$.release_id') = macro_releases.release_id);
+             UPDATE macro_releases SET state = 'stopped' WHERE state IN ('ready', 'open') AND NOT {published_here};
+             DELETE FROM macro_schedules WHERE NOT EXISTS
+                 (SELECT 1 FROM macro_releases WHERE release_id = macro_schedules.release_id AND {published_here});
+             COMMIT;"
+        )).map_err(db_err)
+    }
+
     pub fn is_session_run(&self) -> bool {
         self.session_events
     }
@@ -572,6 +595,7 @@ impl Service {
             }
             drop(doc);
             let local = Connection::open(tmp.join("local.sqlite")).map_err(db_err)?;
+            crate::show::strip_command_state(&local)?;
             local
                 .execute_batch(
                     "DELETE FROM acl_entries; DELETE FROM acl_groups; DELETE FROM acl_members; DELETE FROM acl_macro_bindings; DELETE FROM acl_audit; \

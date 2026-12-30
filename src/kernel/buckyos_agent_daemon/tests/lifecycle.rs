@@ -239,6 +239,16 @@ async fn open_stream(
     generation: u64,
     store_id: &str,
 ) -> DuplexStream {
+    open_stream_for(socket, listener, generation, store_id, 30_000).await
+}
+
+async fn open_stream_for(
+    socket: &mut Socket,
+    listener: &TcpListener,
+    generation: u64,
+    store_id: &str,
+    session_ms: u64,
+) -> DuplexStream {
     let stream_id = format!("stream-{generation}");
     let app_instance_id: AppInstanceId = format!("{APP}@{OWNER}").parse().unwrap();
     send(
@@ -258,7 +268,7 @@ async fn open_stream(
                 }
                 .authorization_key(),
                 app_instance_id: Some(app_instance_id),
-                expires_at_ms: node_executor::now_ms() + 30_000,
+                expires_at_ms: node_executor::now_ms() + session_ms,
             },
             session_token_sha256: hex::encode(Sha256::digest(TOKEN.as_bytes())),
         },
@@ -344,7 +354,11 @@ async fn exec(wire: &mut DuplexStream, store_id: &str, op: &str, command: &str, 
 }
 
 async fn finished(wire: &mut DuplexStream, store_id: &str, op: &str) -> ExecutorOpStatus {
-    for _ in 0..15 {
+    finished_within(wire, store_id, op, 15).await
+}
+
+async fn finished_within(wire: &mut DuplexStream, store_id: &str, op: &str, polls: usize) -> ExecutorOpStatus {
+    for _ in 0..polls {
         write_executor_control(
             wire,
             &ExecutorClientMessage::Query(ExecutorQueryRequest {
@@ -890,4 +904,133 @@ async fn local_pause_resume_is_reported_without_desktop_input() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(child.wait_with_output().await.unwrap().status.success());
+}
+
+#[cfg(unix)]
+#[path = "../../node_executor/tests/support/command_comparison.rs"]
+mod comparison;
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "creates and clones a 200 MiB temporary Git repository"]
+async fn real_daemon_compares_shell_and_direct_program() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    comparison::report_script(&work);
+    let repos = [("small", 4096_u64), ("large", 200 * 1024 * 1024)]
+        .map(|(name, bytes)| (name, bytes, comparison::git_source(&work, name, bytes)));
+    let data = temp.path().join("state");
+    let root = data.join("test-executor");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let child = start(&data, &listener).await;
+    let mut management = accept_management(&listener).await;
+    let mut cfg = config(&work, 1);
+    cfg.limits.max_output_bytes_per_stream = 4096;
+    cfg.limits.max_transfer_bytes = 1;
+    cfg.limits.max_store_bytes = 1024 * 1024;
+    cfg.profiles.get_mut("default").unwrap().ops =
+        vec![ExecutorOp::OpenStream, ExecutorOp::Describe, ExecutorOp::Exec, ExecutorOp::Query, ExecutorOp::Cancel];
+    let (_, store_id, _) = welcome_with(&mut management, cfg.clone(), None).await;
+    let mut wire = open_stream_for(&mut management, &listener, 1, &store_id, 300_000).await;
+    let (done, mut stop) = tokio::sync::oneshot::channel();
+    let heartbeats = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop => return management,
+                msg = receive(&mut management) => {
+                    assert!(matches!(msg, AgentDaemonClientMessage::Heartbeat { .. }));
+                    let server_time_ms = node_executor::now_ms();
+                    cfg.auth_valid_until_ms = server_time_ms + NODE_EXECUTOR_LEASE_MS;
+                    send(&mut management, AgentDaemonServerMessage::Snapshot {
+                        generation: 1, server_time_ms, expires_at_ms: None, config: cfg.clone(),
+                    }).await;
+                }
+            }
+        }
+    });
+    let trace = temp.path().join("trace");
+    let mut reservations = BTreeMap::new();
+    eprintln!("run1 store={store_id}");
+    for mode in ["shell", "direct"] {
+        let id = format!("{mode}-report");
+        let mut commands = vec![(
+            id,
+            if mode == "shell" {
+                "./report '$(touch injected); *'".into()
+            } else {
+                ExecutorCommand::Program {
+                    program: "./report".into(),
+                    args: vec!["$(touch injected); *".into()],
+                    max_output_bytes: 4096,
+                }
+            },
+            BTreeMap::from([("MESSAGE".into(), "环境".into())]),
+            None,
+        )];
+        for (repo, bytes, url) in &repos {
+            commands.push((
+                format!("{mode}-{repo}"),
+                if mode == "shell" {
+                    ExecutorCommand::Shell(format!("git clone --quiet -- '{url}' checkout"))
+                } else {
+                    ExecutorCommand::Program {
+                        program: "git".into(),
+                        args: ["clone", "--quiet", "--", url, "checkout"].map(String::from).into(),
+                        max_output_bytes: 4096,
+                    }
+                },
+                comparison::git_env(&trace),
+                Some(*bytes),
+            ));
+        }
+        for (id, cmd, env_overrides, source_bytes) in commands {
+            write_executor_control(
+                &mut wire,
+                &ExecutorClientMessage::Exec(ExecutorExecRequest {
+                    request_id: id.clone(),
+                    store_id: store_id.clone(),
+                    op_id: id.clone(),
+                    run_id: "run1".into(),
+                    call_id: id.clone(),
+                    cmd,
+                    cwd: work.to_str().unwrap().into(),
+                    env_overrides,
+                    execution_timeout_ms: Some(120_000),
+                }),
+            )
+            .await
+            .unwrap();
+            let accepted = reply(&mut wire, &id).await;
+            assert!(matches!(accepted, ExecutorServerMessage::Accepted(_)), "{accepted:?}");
+            let status = finished_within(&mut wire, &store_id, &id, 130).await;
+            assert_eq!(status.kind, ExecutorOpKind::Exec);
+            let result = status.result.unwrap();
+            let (reserved, _) = comparison::operation_measurement(&root, &id);
+            if let Some(bytes) = source_bytes {
+                assert_eq!(result.exit_code, Some(0), "{result:?}");
+                comparison::verify_checkout(&work, &id, bytes);
+                if let Some(previous) = reservations.insert(mode, reserved) {
+                    assert_eq!(previous, reserved);
+                }
+            } else {
+                assert_eq!(result.exit_code, Some(23));
+                for (stream, expected) in
+                    [(result.stdout.unwrap(), "out $(touch injected); *\n"), (result.stderr.unwrap(), "err 环境\n")]
+                {
+                    assert_eq!(stream.hash, Some(executor_content_hash(expected.as_bytes())));
+                    assert!(!stream.truncated);
+                }
+            }
+        }
+    }
+    comparison::verify_git_starts(&trace, 4);
+    assert_eq!(std::fs::read_dir(root.join("ledger/operations")).unwrap().count(), 6);
+    assert_eq!(std::fs::read_to_string(work.join("starts")).unwrap(), "started\nstarted\n");
+    assert!(!work.join("injected").exists());
+    done.send(()).unwrap();
+    let mut management = heartbeats.await.unwrap();
+    send(&mut management, AgentDaemonServerMessage::Closing { reason: "revoked".into() }).await;
+    let (code, stderr) = ended(child).await;
+    assert_eq!(code, Some(3), "{stderr}");
 }

@@ -49,6 +49,38 @@ async function sync(b: Bench) {
 
 const params = { project: "policy", need: "n", prompt: "查看源码" };
 
+Deno.test("Project · only dev and two local checkouts, one approved process per operation", async () => {
+  const b = await fixture();
+  try {
+    b.devices = { dev: b.devices.dev };
+    b.checkouts = { [app]: b.dir + "/seed/" + app, [sdk]: b.dir + "/seed/" + sdk };
+    await Deno.rename(b.dir + "/github", b.dir + "/offline");
+    await Deno.writeTextFile(b.checkouts[app] + "/local.txt", "unsent");
+    const project = await sync(b);
+    assert.deepEqual(b.calls.map((c) => [c.alias, c.action, c.params.mode]), [
+      ["dev", "project", "preview"], ["dev", "project", "preview"], ["dev", "project", "sync"],
+    ]);
+    assert.equal(project.entry, await sh(b.checkouts[app], "git", "rev-parse", "HEAD"));
+    assert.equal(await Deno.readTextFile(b.checkouts[app] + "/local.txt"), "unsent");
+    await assert.rejects(Deno.stat(b.root("dev") + "/artifacts"), Deno.errors.NotFound);
+    const { params: args } = b.calls[0];
+    for (const request of [
+      { action: "push", args },
+      { action: "project", args: { ...args, cwd: "/" } },
+      { action: "project", args: { ...args, repos: [{ ...args.repos[0], repo: "acme/hidden" }] } },
+      { action: "project", args: { ...args, repos: [{ ...args.repos[0], artifact: { id: "a".repeat(64) } }] } },
+      { action: "project", args: { ...args, version: "../../outside" } },
+      { action: "project", args, workspace_id: "other" },
+    ]) {
+      const response = await b.external("dev", { ...request, run_id: "invalid" });
+      assert.notEqual(response.exit_code, 0);
+      assert.equal(response.stdout, "");
+    }
+  } finally {
+    await b.close();
+  }
+});
+
 Deno.test("Project · retry a missing repository grant on the trusted commit and original development device", async () => {
   const b = await fixture();
   try {
@@ -73,7 +105,7 @@ Deno.test("Project · retry a missing repository grant on the trusted commit and
     delete b.devices.dev.node;
     assert.deepEqual(parse(row.项目预览).missing, [sdk]);
     await b.run("project", { mode: "approve", entry });
-    assert.equal(b.calls.at(-2)?.params.sha, entry);
+    assert.equal(b.calls.at(-1)?.params.repos[0].sha, entry);
     assert.equal(b.calls.at(-1)?.params.resume, runtime);
     const preview = parse(row.项目预览);
     assert.equal(preview.entry, entry);
@@ -122,30 +154,24 @@ Deno.test("Project · one pinned version for three analyses, one task, two commi
     await b.run("start", params);
     const todo = row._id;
     await b.agent({ files: { "app/app.txt": "ok export\n", "sdk/app.txt": "ok export\n" }, answer: { status: "done", summary: "导出" } });
-    const run = b.job.bind(b);
+    const run = b.external.bind(b);
     let drop = true;
-    b.job = async (alias, request, started) => {
-      const reply = await run(alias, request, started);
-      if (drop && reply.ok && request.id === "github.accept" && request.args.repo === sdk) {
+    b.external = async (alias, request) => {
+      const receipt = await run(alias, request);
+      if (drop && receipt.exit_code === 0 && request.args.mode === "develop") {
         drop = false;
-        return { ok: false, error: { message: "第二仓回执中断", code: "JOB_FAILED" } };
+        return { ...receipt, stdout_truncated: true };
       }
-      return reply;
+      return receipt;
     };
-    await b.run("step", { todo });
-    assert.equal(row.执行状态, "待收回");
-    const [first, pending] = parse(row.仓库清单);
-    assert.ok(first.head && pending.pending);
+    await assert.rejects(b.run("step", { todo }), /截断/);
     const attempts = (await b.prompts()).length;
     await b.run("step", { todo });
     assert.equal((await b.prompts()).length, attempts);
     assert.equal(row.执行状态, "待确认");
     const records = parse(row.仓库清单);
     assert.ok(records.every((r: Row) => r.verified && r.head !== r.sha));
-    assert.equal(records[0].head, first.head);
-    assert.equal(records[1].head, pending.pending);
-    assert.equal(records[1].pending, undefined);
-    assert.deepEqual(b.calls.filter((c) => c.action === "accept").map((c) => c.params.repo), [app, sdk, sdk]);
+    assert.ok(b.calls.every((c) => c.alias === "dev" && !["bundle", "accept", "copy"].includes(c.action)));
     row.状态 = "已完成";
     await b.run("verify", params);
     const checks = b.tables.verify;
@@ -183,6 +209,7 @@ Deno.test("Project · one pinned version for three analyses, one task, two commi
     for (const r of records) {
       await assert.rejects(Deno.stat(r.directory), Deno.errors.NotFound);
       assert.ok((await Deno.stat(r.cache)).isDirectory);
+      assert.equal(await sh(r.cache, "git", "rev-parse", "refs/heads/" + r.branch), r.head);
     }
   } finally {
     await b.close();

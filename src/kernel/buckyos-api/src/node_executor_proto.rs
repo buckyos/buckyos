@@ -149,6 +149,49 @@ pub struct ExecutorDescribeRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ExecutorCommand {
+    Shell(String),
+    Program {
+        program: String,
+        args: Vec<String>,
+        max_output_bytes: u64,
+    },
+}
+
+impl From<&str> for ExecutorCommand {
+    fn from(cmd: &str) -> Self {
+        Self::Shell(cmd.into())
+    }
+}
+
+mod stored_command {
+    use super::ExecutorCommand;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(cmd: &ExecutorCommand, serializer: S) -> Result<S::Ok, S::Error> {
+        match cmd {
+            ExecutorCommand::Shell(text) => serializer.serialize_str(text),
+            ExecutorCommand::Program { .. } => {
+                let spec = serde_json::to_string(cmd).map_err(serde::ser::Error::custom)?;
+                serializer.serialize_str(&format!("\0{spec}"))
+            }
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ExecutorCommand, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        match text.strip_prefix('\0') {
+            None => Ok(ExecutorCommand::Shell(text)),
+            Some(spec) => match serde_json::from_str(spec).map_err(serde::de::Error::custom)? {
+                program @ ExecutorCommand::Program { .. } => Ok(program),
+                _ => Err(serde::de::Error::custom("invalid stored program")),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutorExecRequest {
     pub request_id: String,
@@ -156,7 +199,7 @@ pub struct ExecutorExecRequest {
     pub op_id: String,
     pub run_id: String,
     pub call_id: String,
-    pub cmd: String,
+    pub cmd: ExecutorCommand,
     pub cwd: String,
     #[serde(default)]
     pub env_overrides: BTreeMap<String, String>,
@@ -700,7 +743,8 @@ pub enum ExecutorOpSpec {
     },
     Computer { request: crate::ComputerRequest },
     Exec {
-        cmd: String,
+        #[serde(with = "stored_command")]
+        cmd: ExecutorCommand,
         cwd: String,
         env_overrides: BTreeMap<String, String>,
         execution_timeout_ms: Option<u64>,
@@ -1018,6 +1062,41 @@ mod tests {
         assert!(serde_json::from_value::<ExecutorClientMessage>(ok).is_ok());
         let bad = serde_json::json!({"type": "ping", "request_id": "1", "x": 2});
         assert!(serde_json::from_value::<ExecutorClientMessage>(bad).is_err());
+    }
+
+    #[test]
+    fn exec_keeps_string_commands_and_binds_program_arguments_and_limits() {
+        let mut wire = serde_json::json!({
+            "request_id":"r", "store_id":"s", "op_id":"op", "run_id":"r", "call_id":"c",
+            "cmd":"echo hello", "cwd":"/w", "env_overrides":{}, "execution_timeout_ms":null
+        });
+        let shell: ExecutorExecRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&shell).unwrap(), wire);
+        let old = serde_json::json!({
+            "kind":"exec", "cmd":"echo hello", "cwd":"/w", "env_overrides":{}, "execution_timeout_ms":null
+        });
+        assert_eq!(serde_json::to_value(ExecutorOpSpec::from_exec(&shell)).unwrap(), old);
+        let digest = |spec: &ExecutorOpSpec| executor_request_digest("dev", "r", "c", "op", spec);
+        wire["cmd"] = serde_json::json!({"program":"echo", "args":["hello"], "max_output_bytes":128});
+        let req: ExecutorExecRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&req).unwrap(), wire);
+        let spec = ExecutorOpSpec::from_exec(&req);
+        let stored = serde_json::to_value(&spec).unwrap();
+        assert!(stored["cmd"].as_str().unwrap().starts_with('\0'));
+        assert_eq!(serde_json::from_value::<ExecutorOpSpec>(stored).unwrap(), spec);
+        assert_ne!(digest(&spec), digest(&ExecutorOpSpec::from_exec(&shell)));
+        for (field, val) in [
+            ("args", serde_json::json!(["other"])),
+            ("program", serde_json::json!("other")),
+            ("max_output_bytes", serde_json::json!(129)),
+        ] {
+            let mut changed = wire.clone();
+            changed["cmd"][field] = val;
+            let req = serde_json::from_value(changed).unwrap();
+            assert_ne!(digest(&spec), digest(&ExecutorOpSpec::from_exec(&req)));
+        }
+        wire["cmd"]["shell"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<ExecutorExecRequest>(wire).is_err());
     }
 
     #[test]

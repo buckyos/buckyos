@@ -228,7 +228,7 @@ native 保留本机工作目录锁；远端工作目录不取控制侧本地 flo
 | `rename(from, to, replace)` | 只移动普通文件（符号链接、目录被拒绝）；`replace=false` 时已有 `to` 原子地失败（hard link + unlink，文件系统不支持 hard link 时退为检查后 rename） |
 | `remove(path)` | 只删除普通文件；已不存在返回 `false` |
 
-错误使用 Node Executor 的错误码（`buckyos_api::ExecutorError`），调用方按枚举判断：已存在或 `expected_*` 不满足为 `Conflict`，`NotFound`，越出节点 roots 为 `Forbidden`，超过 chunk 上限或类型不符为 `InvalidArgument`，结果未知带 `effect_unknown`。实现：native 为 `LocalFileBackend`（不加 roots 限制，控制侧本机），`remote_node` 为 `RemoteNodeTarget`（每个原语是一个带 locator 的远端操作）。经 Executor 中转的数据会留在节点账本中（读内容、上传块），受 `max_store_bytes` 与保留期约束。
+错误使用 Node Executor 的错误码（`buckyos_api::ExecutorError`），调用方按枚举判断：已存在或 `expected_*` 不满足为 `Conflict`，`NotFound`，越出节点 roots 为 `Forbidden`，超过 chunk 上限或类型不符为 `InvalidArgument`，结果未知带 `effect_unknown`。实现：native 为 `LocalFileBackend`（不加 roots 限制，控制侧本机），`remote_node` 为 `RemoteNodeTarget`（每个原语是一个带 locator 的远端操作）。经 Executor 中转的数据会留在节点账本中（读内容、上传块），受 `max_transfer_bytes` 与保留期约束。记录元数据和命令输出受独立的 `max_store_bytes` 约束。
 
 ### 6.2 环境与 RuntimeInfo
 

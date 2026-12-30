@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { Bench, type Row, sh } from "./macros_testkit.ts";
 import { assets, macroOps, macros } from "./src/macros.mjs";
 import { legacyTask } from "./src/legacy.mjs";
@@ -412,7 +413,7 @@ Deno.test("GitHub and development on one node take a requirement through two rep
   b.devices.github.node = b.devices.dev.node = "did:web:ood1.example";
   try {
     const item = requirement(b);
-    b.tables.plan = [todo("t1", "a", "app", "feat/log"), todo("t2", "b", "sdk", "feat/log", { 开发环境: "Windows" })];
+    b.tables.plan = [todo("t1", "a", "app", "feat/log"), todo("t2", "b", "sdk", "feat/log")];
     await b.run("start", { need: "need1" });
     assert.equal(item.阶段, "开发中");
     const base = b.tables.plan[0].基线;
@@ -436,13 +437,12 @@ Deno.test("GitHub and development on one node take a requirement through two rep
     assert.equal(b.tables.log.at(-1)!.提示词版本, stamp(b.tables.log.at(-1)!.提示词));
     row.状态 = "已完成";
 
-    b.devices.dev = { name: "Windows 机", os: "windows" };
-    row = await step(b, "t2", { "app.txt": "ok sdk\n" }, undefined, { os: "windows", tool: "claude" });
-    assert.deepEqual([row.执行状态, row.执行器, row.设备], ["待确认", "Claude Code", "Windows 机"]);
+    row = await step(b, "t2", { "app.txt": "ok sdk\n" }, undefined, { os: "linux", tool: "claude" });
+    assert.deepEqual([row.执行状态, row.执行器, row.设备], ["待确认", "Claude Code", "工作机"]);
     await b.run("verify", { need: "need1" });
     assert.deepEqual([b.tables.verify[0].结论, b.tables.verify[0].最终组合, item.阶段], ["失败", false, "开发中"]);
     assert.match(b.tables.verify[0].报告, /integration\.sh 没有通过/);
-    row = await step(b, "t2", { "version.txt": "2\n" }, undefined, { os: "windows", tool: "claude" });
+    row = await step(b, "t2", { "version.txt": "2\n" }, undefined, { os: "linux", tool: "claude" });
     row.状态 = "已完成";
     await b.run("verify", { need: "need1" });
     assert.deepEqual([b.tables.verify[1].结论, b.tables.verify[1].最终组合, item.阶段], ["通过", true, "待验收"]);
@@ -567,7 +567,7 @@ Deno.test("Two branches of one repository conflict in the lab, or become two dra
   }
 });
 
-Deno.test("Another device continues from the verified commit, never over unsent changes", async () => {
+Deno.test("Another device needs an explicit Git handoff to continue from a verified commit, never over unsent changes", async () => {
   const b = await bench();
   try {
     requirement(b);
@@ -581,10 +581,20 @@ Deno.test("Another device continues from the verified commit, never over unsent 
     row = await step(b, "t1", { "app.txt": "ok 2\n" });
     assert.deepEqual([row.执行状态, row.未提交], ["待确认", ""]);
     b.devices.dev = { name: "备用机", os: "linux" };
+    const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+    const repo = (device: string) => b.dir + "/" + device + "/workspaces/" + digest("bench") + "/git/" + digest(APP) + ".git";
+    const handoff = async (from: string, to: string, head: string) => {
+      const ref = "refs/aiws/pins/" + head;
+      await sh(repo(to), "git", "fetch", repo(from), ref + ":" + ref);
+    };
+    await assert.rejects(step(b, "t1", { "app.txt": "ok 3\n" }), /缺少指定的提交/);
+    assert.ok(!b.calls.some((c) => c.action === "copy" || c.action === "bundle"));
+    await handoff("工作机", "备用机", row.提交);
     row = await step(b, "t1", { "app.txt": "ok 3\n" });
     assert.equal(row.设备, "备用机");
     b.devices.dev = { name: "工作机", os: "linux" };
     const last = row.提交;
+    await handoff("备用机", "工作机", last);
     row = await step(b, "t1", {});
     assert.deepEqual([row.提交, row.执行状态], [last, "待确认"]);
     await b.agent({ exit: 1, files: { "x.txt": "x" }, answer: { status: "failed" } });
@@ -680,7 +690,15 @@ Deno.test("A release is blocked until every platform has a verified candidate", 
       );
     };
     await made("Linux", 7, 'echo "$1"\n[ "$1" != depends ] || { echo "no database" >&2; exit 1; }\n');
+    for (const copyReceipt of [{ state: "pending" }, { sha256: "0".repeat(64) }]) {
+      await assert.rejects(b.run("test", { release: "Linux" }, { copyReceipt }), /复制尚未核实/);
+      assert.equal(b.calls.at(-1)?.action, "copy");
+      assert.ok(!b.calls.some((c) => c.alias === "box"));
+    }
     await b.run("test", { release: "Linux" });
+    assert.deepEqual(b.calls.slice(-3).map((c) => [c.alias, c.action]), [
+      ["github", "candidate"], ["candidate", "copy"], ["box", "test"],
+    ]);
     assert.deepEqual([b.tables.releases[0].依赖, b.tables.releases[0].安装, b.tables.releases[0].结论], ["失败", "", "阻断"]);
     assert.match(b.tables.releases[0].问题, /no database/);
     await made("Linux", 7, 'echo "$1"\n[ "$1" != upgrade ]\n');
@@ -727,7 +745,10 @@ Deno.test("All workbench macros ask only for controlled operations and separate 
     for (const command of program.manifest.commands) {
       assert.equal(command.version, 1);
       const [module, operation] = command.id.split(".");
-      assert.ok(["github", "coding"].includes(module));
+      assert.ok(["github", "external", "file"].includes(module));
+      assert.ok(!["github.bundle", "github.accept", "github.push"].includes(command.id));
+      if (command.id === "file.copy") assert.equal(key, "test");
+      if (["publish", "proposal"].includes(command.resource)) assert.equal(key, "pr");
       if (module === "github" && writes.includes(operation)) {
         assert.equal(key, operation === "review" ? "return" : "pr");
         assert.equal(program.manifest.confirm, true);

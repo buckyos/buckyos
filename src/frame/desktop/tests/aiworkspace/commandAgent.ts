@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Api } from './fixtures'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -69,7 +70,7 @@ export class CommandAgent {
       const { files } = await call('proc.files', {})
       const params = JSON.parse(files['request.json'].text).params ?? {}
       const fixture = this.fixture
-      const step = { phase: 'begin', kind: 'command', version: 1, nth: 0, ...(fixture ? { resource: 'project', store_id: 'test-store' } : { resource: 'zone' }) }
+      const step = { phase: 'begin', kind: 'command', version: 1, nth: 0, resource: fixture ? 'project' : 'zone', store_id: fixture ? 'test-store' : undefined }
       if (fixture?.denied) {
         const attempted = await call('proc.step', { ...step, ...fixture.denied })
         if (attempted.ok) throw new Error('The read-only job was allowed to write')
@@ -80,12 +81,21 @@ export class CommandAgent {
       let receipt = begun
       if (begun.state !== 'done') {
         this.commands.push(begun.op_id)
-        if (this.hold) await new Promise<void>((resolve) => { this.held.push(resolve) })
-        receipt = await call('proc.step', { phase: 'end', key: begun.key, state: 'done', result: { result: fixture?.result ?? { version: '0.7.101' }, duration_ms: 12 } })
+        if (this.hold) {
+          const released = new Promise<void>((resolve) => this.held.push(resolve))
+          while (this.hold) {
+            await Promise.race([released, delay(1000)])
+            if (this.hold && (await call('proc.heartbeat', {})).cancel) break
+          }
+        }
+        const result = fixture?.id === 'external.run'
+          ? { ...fixture.result, store_id: step.store_id, op_id: begun.op_id }
+          : fixture?.result ?? { version: '0.7.101' }
+        receipt = await call('proc.step', { phase: 'end', key: begun.key, state: 'done', result: { result, duration_ms: 12 } })
       }
       if (!receipt.ok) throw new Error(JSON.stringify(receipt.error))
       const result = receipt.result.result
-      const version = result.version ?? result.sha ?? result.html_url
+      const version = result.version ?? result.sha ?? result.html_url ?? result.state
       if ((await call('proc.heartbeat', {})).cancel) { await call('proc.report', { cancelled: true }); return }
       const results = {
         results: [
