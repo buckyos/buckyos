@@ -173,13 +173,13 @@ impl KRpcServer {
                 self.state_store_manager.clone(),
             )
             .with_disk(health.disk())
-            .with_signer(auth.signer()),
+            .with_request_client(auth.request_client()),
             query_service: KLogQueryService::new(
                 "KRpcServer",
                 self.raft.clone(),
                 self.state_store_manager.clone(),
             )
-            .with_signer(auth.signer()),
+            .with_request_client(auth.request_client()),
         };
 
         self.policy.append.validate("append")?;

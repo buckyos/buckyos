@@ -1,6 +1,6 @@
 # klog 身份、初始化、成员与认证
 
-本文描述当前独立 daemon 的行为。系统身份/安全传输的 provider 设计见 [接口契约](integration-contracts.md)，部署、成员编排及 Node Updater 设计见 [系统生命周期](system-lifecycle.md)；这些接入能力尚未实现，不改变本文的静态配置和显式管理方式。
+本文描述当前独立 daemon 的行为。实例级 provider 接口已抽取，库调用方可以注入凭据、内存信任快照和 HTTP 传输，见 [接口契约](integration-contracts.md)。系统身份与安全通道尚未接通，daemon 的静态文件配置和显式管理方式不变；部署、成员编排及 Node Updater 仍按 [系统生命周期](system-lifecycle.md) 规划。
 
 ## 持久边界
 

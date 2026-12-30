@@ -1,8 +1,9 @@
 use crate::config::{
     KLogJoinRetryConfig, KLogJoinRetryStrategy, KLogJoinTargetRole, KLogRuntimeConfig,
 };
-use klog::auth::{KLogSigner, send_request};
+use klog::auth::KLogAccess;
 use klog::network::{KLogAdminRequestType, KLogClusterStateResponse};
+use klog::providers::KLogRequestClient;
 use klog::{KNode, KRaftRef};
 use log::{error, info, warn};
 use rand::Rng;
@@ -48,11 +49,14 @@ pub async fn initialize_cluster_if_needed(
     Ok(false)
 }
 
-pub fn spawn_auto_join_task(cfg: &KLogRuntimeConfig, signer: KLogSigner) -> Option<JoinHandle<()>> {
+pub fn spawn_auto_join_task(
+    cfg: &KLogRuntimeConfig,
+    requests: KLogRequestClient,
+) -> Option<JoinHandle<()>> {
     if !cfg.auto_bootstrap && !cfg.join_targets.is_empty() {
         let join_cfg = cfg.clone();
         Some(tokio::spawn(async move {
-            run_auto_join_loop(join_cfg, signer).await;
+            run_auto_join_loop(join_cfg, requests).await;
         }))
     } else {
         if !cfg.auto_bootstrap {
@@ -64,7 +68,8 @@ pub fn spawn_auto_join_task(cfg: &KLogRuntimeConfig, signer: KLogSigner) -> Opti
     }
 }
 
-async fn run_auto_join_loop(cfg: KLogRuntimeConfig, signer: KLogSigner) {
+async fn run_auto_join_loop(cfg: KLogRuntimeConfig, requests: KLogRequestClient) {
+    let requests = requests.with_timeout(Duration::from_millis(cfg.join_retry.request_timeout_ms));
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(cfg.join_retry.request_timeout_ms))
@@ -88,7 +93,7 @@ async fn run_auto_join_loop(cfg: KLogRuntimeConfig, signer: KLogSigner) {
         }
         attempts += 1;
 
-        match try_join_once(&client, &cfg, &signer).await {
+        match try_join_once(&client, &cfg, &requests).await {
             Ok(msg) => {
                 info!(
                     "Auto-join succeeded: node_id={}, attempt={}, join_target_role={}, {}",
@@ -111,7 +116,7 @@ async fn run_auto_join_loop(cfg: KLogRuntimeConfig, signer: KLogSigner) {
 async fn try_join_once(
     client: &reqwest::Client,
     cfg: &KLogRuntimeConfig,
-    signer: &KLogSigner,
+    requests: &KLogRequestClient,
 ) -> Result<String, String> {
     let cluster_state_path = KLogAdminRequestType::ClusterState.klog_path();
     let mut errors = Vec::new();
@@ -124,7 +129,7 @@ async fn try_join_once(
 
     for target in &seed_targets {
         let seed_state =
-            match fetch_cluster_state(client, target, &cluster_state_path, signer).await {
+            match fetch_cluster_state(client, target, &cluster_state_path, requests).await {
                 Ok(state) => state,
                 Err(err) => {
                     errors.push(format!("target='{}': {}", target, err));
@@ -149,7 +154,7 @@ async fn try_join_once(
         dedup_targets(&mut admin_targets);
 
         for admin_target in admin_targets {
-            match join_and_promote_once(client, cfg, &admin_target, signer).await {
+            match join_and_promote_once(client, cfg, &admin_target, requests).await {
                 Ok(msg) => {
                     return Ok(format!(
                         "seed_target='{}', admin_target='{}', {}",
@@ -205,14 +210,14 @@ async fn join_and_promote_once(
     client: &reqwest::Client,
     cfg: &KLogRuntimeConfig,
     admin_target: &str,
-    signer: &KLogSigner,
+    requests: &KLogRequestClient,
 ) -> Result<String, String> {
     let cluster_state_path = KLogAdminRequestType::ClusterState.klog_path();
     let add_learner_path = KLogAdminRequestType::AddLearner.klog_path();
     let change_membership_path = KLogAdminRequestType::PromoteLearner.klog_path();
 
     let state_before =
-        fetch_cluster_state(client, admin_target, &cluster_state_path, signer).await?;
+        fetch_cluster_state(client, admin_target, &cluster_state_path, requests).await?;
     ensure_cluster_identity_matches(cfg, &state_before, admin_target, "before-change")?;
     info!(
         "Auto-join state before change: admin_target={}, cluster_name={}, cluster_id={}, node_id={}, leader={:?}, voters={:?}, learners={:?}",
@@ -290,8 +295,14 @@ async fn join_and_promote_once(
             advertised_rpc_port,
             cfg.join_blocking
         );
-        let add_result =
-            send_admin_post(client, add_url, "add-learner", signer, state_before.node_id).await?;
+        let add_result = send_admin_post(
+            client,
+            add_url,
+            "add-learner",
+            requests,
+            state_before.node_id,
+        )
+        .await?;
         info!(
             "Auto-join add-learner succeeded: admin_target={}, node_id={}, response={}",
             admin_target, cfg.node_id, add_result
@@ -304,7 +315,7 @@ async fn join_and_promote_once(
     }
 
     let state_after_add =
-        fetch_cluster_state(client, admin_target, &cluster_state_path, signer).await?;
+        fetch_cluster_state(client, admin_target, &cluster_state_path, requests).await?;
     ensure_cluster_identity_matches(cfg, &state_after_add, admin_target, "after-add-learner")?;
     if cfg.join_target_role == KLogJoinTargetRole::Learner {
         return Ok(format!(
@@ -334,7 +345,7 @@ async fn join_and_promote_once(
         client,
         change_url,
         "promote-learner",
-        signer,
+        requests,
         state_after_add.node_id,
     )
     .await?;
@@ -344,7 +355,7 @@ async fn join_and_promote_once(
     );
 
     let state_after_change =
-        fetch_cluster_state(client, admin_target, &cluster_state_path, signer).await?;
+        fetch_cluster_state(client, admin_target, &cluster_state_path, requests).await?;
     ensure_cluster_identity_matches(
         cfg,
         &state_after_change,
@@ -368,10 +379,11 @@ async fn fetch_cluster_state(
     client: &reqwest::Client,
     target: &str,
     cluster_state_path: &str,
-    signer: &KLogSigner,
+    requests: &KLogRequestClient,
 ) -> Result<KLogClusterStateResponse, String> {
     let url = build_admin_url(target, cluster_state_path)?;
-    let response = send_request(client.get(url.clone()), Some(signer), None)
+    let response = requests
+        .send(client.get(url.clone()), None, KLogAccess::Admin)
         .await
         .map_err(|e| {
             format!(
@@ -406,10 +418,11 @@ async fn send_admin_post(
     client: &reqwest::Client,
     url: reqwest::Url,
     action: &str,
-    signer: &KLogSigner,
+    requests: &KLogRequestClient,
     recipient: u64,
 ) -> Result<String, String> {
-    let response = send_request(client.post(url.clone()), Some(signer), Some(recipient))
+    let response = requests
+        .send(client.post(url.clone()), Some(recipient), KLogAccess::Admin)
         .await
         .map_err(|e| {
             format!(

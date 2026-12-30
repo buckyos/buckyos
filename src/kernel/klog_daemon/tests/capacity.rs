@@ -224,8 +224,50 @@ async fn retention_resumes_after_leader_loss_and_reports_removed_ranges() -> Res
         .map_err(string)?;
     assert_eq!(empty.retained_through, last);
     assert!(empty.items.is_empty());
-    assert_eq!(rpc.append_log(append(1)).await.map_err(string)?.id, first);
-    assert!(rpc.append_log(append(999)).await.map_err(string)?.id > last);
+    let mut fresh_id = 0;
+    for id in [1, 999] {
+        let response = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                match rpc.append_log(append(id)).await {
+                    Ok(response) => return Ok::<_, String>(response),
+                    Err(error)
+                        if error.retryable
+                            && matches!(
+                                error.error_code,
+                                KLogErrorCode::Timeout
+                                    | KLogErrorCode::Unavailable
+                                    | KLogErrorCode::NotLeader
+                                    | KLogErrorCode::LeaderUnavailable
+                            ) =>
+                    {
+                        eprintln!("Recovery append capacity-{id} will retry: {error}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    Err(error) => return Err(string(error)),
+                }
+            }
+        })
+        .await
+        .map_err(|_| {
+            format!("Recovery append capacity-{id} did not converge within 15 seconds")
+        })??;
+        if id == 1 {
+            assert_eq!(response.id, first);
+        } else {
+            assert!(response.id > last);
+            fresh_id = response.id;
+        }
+    }
+    let remaining_logs = rpc
+        .query_log(KLogQueryRequest {
+            strong_read: Some(true),
+            ..Default::default()
+        })
+        .await
+        .map_err(string)?;
+    assert_eq!(remaining_logs.retained_through, last);
+    assert_eq!(remaining_logs.items.len(), 1);
+    assert_eq!(remaining_logs.items[0].id, fresh_id);
     configure(&nodes[leader_index], false, 10)?;
     restart_node(&mut nodes[leader_index]).await?;
     wait_consistent_leader_on_ports(&ports, Duration::from_secs(30)).await?;
@@ -310,13 +352,38 @@ async fn low_disk_blocks_growth_but_keeps_replication_reads_and_retention() -> R
             .map_err(string)?;
         assert_eq!(ready.status().as_u16(), 503);
     }
-    let leader = wait_consistent_leader_on_ports(&ports, Duration::from_secs(30)).await?;
-    let active = nodes.iter().find(|node| node.node_id == leader).unwrap();
-    let response = advance(active, id, 0).await?;
-    let status = response.status().as_u16();
-    let body = response.text().await.map_err(string)?;
-    assert_eq!(status, 200, "Retention on current leader {leader}: {body}");
-    assert_eq!(wait_retained(active, id).await?.logs_removed, 1);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let leader = wait_consistent_leader_on_ports(
+            &ports,
+            deadline.saturating_duration_since(Instant::now()),
+        )
+        .await?;
+        let active = nodes.iter().find(|node| node.node_id == leader).unwrap();
+        let response = advance(active, id, 0).await?;
+        let status = response.status().as_u16();
+        let body = response.text().await.map_err(string)?;
+        if status == 200 {
+            let state: klog::state_store::KLogMaintenanceState =
+                serde_json::from_str(&body).map_err(string)?;
+            assert_eq!(state.retention_target, id);
+            assert!(state.retained_through <= id);
+            assert_eq!(wait_retained(active, id).await?.logs_removed, 1);
+            break;
+        }
+        if status == 412 {
+            let state = wait_retained(active, id).await?;
+            assert_eq!(state.retention_target, id);
+            assert_eq!(state.logs_removed, 1);
+            break;
+        }
+        assert_eq!(status, 503, "Retention failed: {body}");
+        eprintln!("Retention leader changed: {body}");
+        if Instant::now() >= deadline {
+            return Err("Retention election did not settle".into());
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
     for node in &mut nodes {
         assert!(node.child.try_wait().map_err(string)?.is_none());
         configure(node, false, 10)?;

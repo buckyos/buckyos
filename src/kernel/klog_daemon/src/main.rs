@@ -215,7 +215,7 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
     let raft = openraft::Raft::new(
         cfg.node_id,
         Arc::new(raft_config),
-        KNetworkFactory::new(cfg.node_id).with_signer(auth.signer()),
+        KNetworkFactory::new(cfg.node_id).with_request_client(auth.request_client()),
         log_storage.clone(),
         state_machine.clone(),
     )
@@ -239,7 +239,7 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
     let join_task = if initialized {
         None
     } else {
-        spawn_auto_join_task(&cfg, auth.signer())
+        spawn_auto_join_task(&cfg, auth.request_client())
     };
 
     let disk = klog::capacity::KLogDiskGuard::new(cfg.data_dir.clone(), cfg.disk.clone())?;

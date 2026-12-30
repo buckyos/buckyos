@@ -1,13 +1,13 @@
 # klog 系统接入接口契约
 
-> **规划：** 本文冻结接入职责、输入输出和失败语义，供后续实现使用。接口名称为设计名称，尚未成为 Rust 公共 API；不改变现有 HTTP/JSON-RPC、Raft 编码、配置或落盘格式。核对基线为 2026-12-31、`feature/klog@afb7e6af5`。生命周期和交付顺序见 [系统生命周期](system-lifecycle.md)。
+> **规划（部分实现）：** 本文定义系统接入的完整目标。阶段 A 已抽取实例级凭据、信任快照及传输接口，保留静态身份和 HTTP 实现，实际 API 与边界见第 3.3 节。系统身份供应、双向安全通道和部署编排仍待实现；HTTP/JSON-RPC、Raft 编码、配置和持久格式不变。原设计核对基线为 2026-12-31、`feature/klog@afb7e6af5`。生命周期和交付顺序见 [系统生命周期](system-lifecycle.md)。
 
 ## 1. 当前实现与接入目标
 
 | 维度 | 当前实现 | 本设计的目标 |
 | --- | --- | --- |
-| 身份 | `KLogAuth::from_config` 读 PEM；用 `did:dev` 取公钥；静态主体表需重启 | 上层供应稳定主体、签名能力和有版本的信任快照 |
-| 传输 | `KNetworkFactory`、`KDataClient`、业务客户端和健康探测自行构造 HTTP 请求 | 统一通过可替换的安全传输能力，认证目标与响应来源 |
+| 身份 | `from_config` 保留 PEM / `did:dev`；`from_providers` 可注入凭据及信任快照；daemon 静态文件配置仍需重启 | 系统供应稳定主体、签名能力和有版本的权威信任快照 |
+| 传输 | Raft、转发、业务、管理、加入和健康探测通过实例级 `KLogRequestClient`；默认仍为 HTTP | 接入安全传输，认证目标与响应来源 |
 | 系统配置 | daemon 读 TOML/环境变量，系统未安装 klog；system-config 当前默认 Sled | adapter 消费 system-config 配置，不依赖其底层存储；etcd 是目标方案 |
 | 生命周期 | 本地身份锁、唯一 bootstrap、显式成员 API 已有 | 系统管理层装配和编排，不进入状态机 |
 
@@ -73,6 +73,19 @@ Gateway 的 `Tunnel` / `TunnelBuilder` 可作为适配基础，但原始 stream 
 
 身份来源负责验证 DID 文档和控制关系。请求自带 DID 文档、角色或一个能解析到公钥的名字，都不足以获得权限。Raft 认证仍不能使用落后副本的旧 membership 拒绝已受信的新 Leader；Raft 协议自身检查 term/membership。业务转发保留当前受信任节点模型：发送节点签名绑定 `origin_did` 与原始内容，Leader 校验发送节点资格和 origin 的写权限；不把它描述为业务端到端委托证明。
 
+### 3.3 阶段 A 的实际 Rust API
+
+入口为 `src/kernel/klog/src/providers/`，没有新增依赖、持久字段或系统配置：
+
+- `CredentialProvider::principal/acquire(deadline)` 返回 `Arc<dyn CredentialLease>`；lease 提供主体、可选有效期和异步 `sign_request`。通过 `KLogHttpError` 区分身份错误、供应不可用和 deadline，供应故障保留可重试分类，但客户端不自动重发。静态 `KLogSigner` 实现两者，保留 `from_pem`、原签名协议和直接签名测试方式。有限有效期的自定义 lease 必须把 token 有效期限制在材料有效期内；系统轮换材料的实现仍在阶段 B。
+- `TrustSnapshot::from_static_principals` 复用现有 `did:dev` 校验材料，验证角色、唯一节点映射、bootstrap 与管理员。最多 10000 个主体，DID/cluster ID 最多 1024 字节；revision 和可选过期时间是进程内元数据，不写盘。
+- `InMemoryTrustProvider::publish` 原子替换完整快照，拒绝不同集群/bootstrap、非递增 revision 和已过期更新。`TrustProvider::snapshot` 在同一发布代次内返回同一不可变 Arc；准入前发现发布代次变动就拒绝并要求新请求。旧请求持有的快照不变，重放索引也不随刷新清空。信任供应不可用或快照过期返回 503，签名/主体错误仍为 401，避免将依赖故障当作调用者身份无效。静态配置没有新增有效期配置，仍按原配置使用；没有权威链解析、跨重启防回退或自动后台刷新。
+- `KLogRequestClient::with_credentials/with_transport/with_timeout` 装配实例；`send` 接收接收节点和访问面。一次 deadline 覆盖凭据获取、签名及发送，进入 HTTP 发送前将剩余预算写入 request timeout；实际正文读取继续受 reqwest timeout 约束。Future 取消停止该调用，不自动重发；自定义 provider 的后台 IO 生命周期由它自身保证。
+- `PeerTransport::send` 当前接收 reqwest Request 与包含接收节点、访问面、deadline 的 `RequestContext`，返回 reqwest Response。`HttpTransport` 是已有 HTTP 行为的适配，不提供 `PeerContext` 或双向身份保证。构造默认客户端时禁重定向；调用方显式传入自建 reqwest client 时，也必须禁重定向。未来安全 adapter 需补齐第 5 节，而非把当前 HTTP 实现标为安全通道。
+- `KLogAuth::from_providers` 校验本机主体与节点绑定并装配认证；`request_client()` 替代内部调用者取得具体 signer。网络工厂、转发/业务客户端和服务装配可使用 `with_request_client`；daemon 与 CLI 的现有配置保持不变，基准/测试用的 `auth::send_request` 保留原静态签名辅助路径和调用方 reqwest client 的超时设置，不覆盖为 provider 默认值。
+
+阶段 A 尚没有生产系统 profile、可信本地代理入口、传输端验证的远端 DID、轮换 key set 或新的控制面状态 API，不能据此宣称系统安全接入完成。
+
 ## 4. 更新、过期与权限边界
 
 1. 每次请求获取一致的信任快照，校验签名、集群/接收者、权限及重放。异步签名或等待额度结束后，在交付业务操作前确认凭据与授权仍有效；已撤销或已过期则拒绝。
@@ -125,7 +138,7 @@ Raft 重传由 OpenRaft 管理。业务 append 使用同主体、同 request ID�
 
 日志至少可关联 cluster/node、请求 ID、访问面、目标、信任 revision、凭据代次、失败阶段和耗时；不记录私钥或完整 token。上述维度用于诊断日志，不全部作为高基数指标标签。健康报告需要暴露身份/信任/通道就绪原因，这是待实现扩展，现有 `live/ready` 不能冒充 provider 就绪检查。
 
-## 7. 接口验收清单（待实现）
+## 7. 接口验收清单（分阶段实现）
 
 | ID | 场景与通过条件 | 层次 |
 | --- | --- | --- |
@@ -138,7 +151,7 @@ Raft 重传由 OpenRaft 管理。业务 append 使用同主体、同 request ID�
 | KC-07 | 快照中撤销身份或关机；提交前不换指针，提交后不回滚，后台引用和预留最终释放 | 本机存储/传输交叉 |
 | KC-08 | 配置/身份服务中断及重启；按有效期矩阵运行，无重复 bootstrap，无 provider IO 占用 mutation | 本机集成 |
 
-这些是设计验收 ID，尚无对应可执行用例，不加入当前测试清单冒充已覆盖。实现时将具体测试映射到统一 runner，保留 `not_run`、失败证据和资源报告。既有 `cluster_identity`、`control_plane`、`business_history`、`runtime_health`、`snapshot_io` 测试是必须保留的回归，不替代上述系统接入验证。
+阶段 A 的 `auth::provider_tests::*` 已映射到统一 runner 的 `unit-library`，其中真实 HTTP 用例明确标记 loopback 需求。KC-01 的实例隔离已覆盖；KC-03 覆盖本地快照原子发布、陈旧/无效更新、未知主体、过期及供应失败；KC-06 覆盖慢凭据获取/签名、取消和传输失败不重发，实际业务响应丢失/历史一致性继续由既有 `business_history`、`recovery` 验证。这些本机用例不证明系统权威链、真实安全通道或密钥轮换，KC-02/04/05/07/08 的完整系统验收仍待后续阶段。保留 `not_run`、失败证据和资源报告，不把接口可编译当作生产接入通过。
 
 ## 8. 源码核对入口
 
@@ -148,4 +161,4 @@ Raft 重传由 OpenRaft 管理。业务 append 使用同主体、同 request ID�
 - `src/kernel/sys_config_service/src/main.rs`：配置服务当前 provider。
 - 同级 cyfs-gateway 仓库的 `src/components/cyfs-gateway-lib/src/tunnel.rs`、`tunnel_mgr.rs`：隧道接口；复用接口不代表已满足本设计的全部身份上下文要求。
 
-本轮只有内部设计，公开文档仍准确标记 klog 未安装；没有新增 CLI、SDK、前端、运行配置或 `buckyos_admin` 操作步骤，因此不修改对外文档和随系统分发的操作 skill。
+阶段 A 只抽取独立库接口并保留 daemon 的既有配置和协议，公开文档仍准确标记 klog 未安装；没有新增系统 CLI、SDK、前端、运行配置或 `buckyos_admin` 操作步骤，因此不修改对外文档和随系统分发的操作 skill。

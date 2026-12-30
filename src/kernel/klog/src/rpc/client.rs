@@ -4,7 +4,7 @@ use super::{
     KLOG_RPC_METHOD_META_QUERY, KLogJsonRpcRequest, KLogJsonRpcResponse,
 };
 use crate::KNode;
-use crate::auth::{KLogHttpError, KLogSigner, send_request};
+use crate::auth::{KLogAccess, KLogHttpError, KLogSigner};
 use crate::error::{
     KLogErrorCode, KLogErrorEnvelope, generate_trace_id, map_http_status_to_error_code,
     map_json_rpc_error_code_to_klog_error_code, parse_error_envelope_json,
@@ -14,6 +14,7 @@ use crate::network::{
     KLogMetaDeleteResponse, KLogMetaPutRequest, KLogMetaPutResponse, KLogMetaQueryRequest,
     KLogMetaQueryResponse, KLogQueryRequest, KLogQueryResponse,
 };
+use crate::providers::KLogRequestClient;
 use reqwest::StatusCode;
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -77,10 +78,9 @@ impl KLogClientError {
 }
 
 pub struct KLogClient {
-    signer: Option<KLogSigner>,
     recipient: Option<u64>,
     endpoint: String,
-    client: reqwest::Client,
+    client: KLogRequestClient,
     next_id: AtomicU64,
     timeout: Duration,
     request_node_id: u64,
@@ -89,13 +89,9 @@ pub struct KLogClient {
 impl KLogClient {
     pub fn new(endpoint: impl Into<String>, request_node_id: u64) -> Self {
         Self {
-            signer: None,
             recipient: None,
             endpoint: normalize_endpoint(endpoint.into()),
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("Build HTTP client"),
+            client: KLogRequestClient::default(),
             next_id: AtomicU64::new(1),
             timeout: DEFAULT_RPC_TIMEOUT,
             request_node_id,
@@ -113,8 +109,14 @@ impl KLogClient {
         Self::from_daemon_addr("127.0.0.1:21101", request_node_id)
     }
 
+    pub fn with_request_client(mut self, client: KLogRequestClient, recipient: u64) -> Self {
+        self.client = client;
+        self.recipient = Some(recipient);
+        self
+    }
+
     pub fn with_signer(mut self, signer: KLogSigner, recipient: u64) -> Self {
-        self.signer = Some(signer);
+        self.client = self.client.with_signer(signer);
         self.recipient = Some(recipient);
         self
     }
@@ -251,20 +253,21 @@ impl KLogClient {
             id,
         };
 
-        let response = send_request(
+        let response = self.client.send(
             self.client
                 .post(self.endpoint.as_str())
                 .timeout(self.timeout)
                 .header(KLOG_TRACE_ID_HEADER, request_trace_id.clone())
                 .json(&request),
-            self.signer.as_ref(),
             self.recipient,
+            KLogAccess::Client,
         )
         .await
         .map_err(|e| {
             let code = if e.is_timeout() {
                 KLogErrorCode::Timeout
-            } else if matches!(&e, KLogHttpError::Http(error) if !error.is_builder()) {
+            } else if matches!(&e, KLogHttpError::Http(error) if !error.is_builder())
+                || matches!(&e, KLogHttpError::Unavailable(_)) {
                 KLogErrorCode::Unavailable
             } else {
                 KLogErrorCode::Internal

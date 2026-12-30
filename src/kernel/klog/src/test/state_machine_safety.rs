@@ -1259,7 +1259,7 @@ async fn capacity_read_failure_is_explicit_and_releases_mutation_lock() -> anyho
 
 #[tokio::test]
 async fn capacity_http_remains_observable_during_cancelled_atomic_install() -> anyhow::Result<()> {
-    use crate::auth::{KLogAuth, KLogPrincipal, KLogRole, KLogSecurityConfig, send_request};
+    use crate::auth::{KLogAuth, KLogPrincipal, KLogRole, KLogSecurityConfig};
     use crate::capacity::{CAPACITY_PATH, KLogCapacityReport, KLogCapacitySample};
     use crate::network::{KNetworkFactory, KNetworkServer};
     use crate::snapshot_io::SnapshotResources;
@@ -1344,8 +1344,14 @@ async fn capacity_http_remains_observable_during_cancelled_atomic_install() -> a
         .timeout(Duration::from_secs(1))
         .build()?;
     let url = format!("http://{admin_addr}{CAPACITY_PATH}");
-    let signer = auth.signer();
-    let request = || send_request(client.get(&url), Some(&signer), Some(1));
+    let requests = auth.request_client();
+    let request = || {
+        requests.send(
+            client.get(&url).timeout(Duration::from_secs(1)),
+            Some(1),
+            crate::auth::KLogAccess::Admin,
+        )
+    };
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             if let Ok(response) = request().await {

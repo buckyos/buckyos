@@ -472,6 +472,80 @@ async fn wait_partition_ready(nodes: &[TestNode]) -> Result<(), String> {
     Ok(())
 }
 
+async fn recovered_logs<F, Fut>(
+    budget: Duration,
+    delay: Duration,
+    mut read: F,
+) -> Result<(), String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Observation>,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    for attempt in 0..5 {
+        let observation = tokio::time::timeout_at(deadline, read())
+            .await
+            .map_err(|_| "partition recovery read deadline exceeded")?;
+        match observation {
+            Observation::Logs(_) => return Ok(()),
+            Observation::Unknown if attempt < 4 => {
+                tokio::time::sleep_until((tokio::time::Instant::now() + delay).min(deadline)).await;
+            }
+            other => {
+                return Err(format!(
+                    "partition recovery read did not converge: {other:?}"
+                ));
+            }
+        }
+    }
+    unreachable!()
+}
+
+#[tokio::test]
+async fn partition_recovery_reads_bound_attempts_and_reject_wrong_observations() {
+    let mut calls = 0;
+    recovered_logs(Duration::from_secs(1), Duration::ZERO, || {
+        calls += 1;
+        std::future::ready(if calls == 3 {
+            Observation::Logs(vec![])
+        } else {
+            Observation::Unknown
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls, 3);
+    calls = 0;
+    assert!(
+        recovered_logs(Duration::from_secs(1), Duration::ZERO, || {
+            calls += 1;
+            std::future::ready(Observation::Unknown)
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(calls, 5);
+    calls = 0;
+    assert!(
+        recovered_logs(Duration::from_secs(1), Duration::ZERO, || {
+            calls += 1;
+            std::future::ready(Observation::VersionConflict)
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(calls, 1);
+    assert!(
+        recovered_logs(
+            Duration::from_millis(5),
+            Duration::ZERO,
+            std::future::pending
+        )
+        .await
+        .is_err()
+    );
+}
+
 #[tokio::test]
 async fn isolated_leader_refuses_strong_reads_and_recovers_without_restart() -> Result<(), String> {
     require_localhost()?;
@@ -532,10 +606,10 @@ async fn isolated_leader_refuses_strong_reads_and_recovers_without_restart() -> 
         wait_partition_ready(&nodes).await?;
         for node in &nodes {
             let rpc = client(&cluster, node, node.rpc_port, 0);
-            assert!(matches!(
-                execute(&rpc, &recorder, Operation::ReadLogs).await,
-                Observation::Logs(_)
-            ));
+            recovered_logs(Duration::from_secs(15), Duration::from_secs(1), || {
+                execute(&rpc, &recorder, Operation::ReadLogs)
+            })
+            .await?;
         }
         recorder.verify(&root.join("history.json"));
         Ok(())

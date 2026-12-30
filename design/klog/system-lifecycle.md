@@ -164,7 +164,7 @@ export 只能在停服、禁止重启且确认独占后复制冻结集合；Raft
 
 | 阶段 | 交付与通过条件 | 环境 |
 | --- | --- | --- |
-| A：接口抽取 | 静态身份/现有 HTTP 作为测试实现；实例隔离，原业务与故障回归不退化；完成 KC-01/03/06 | 本机，不占用 VM |
+| A：接口抽取 | 已抽取静态身份/HTTP 的实例级 provider，新增实例隔离、信任更新和 deadline/取消回归；KC-01 已覆盖，KC-03/06 的本机范围及系统侧未覆盖项见接口文档第 7 节 | 本机，不占用 VM |
 | B：身份和传输 | 接通系统身份与真实安全通道，完成接口文档 KC-02/04/05/07/08；覆盖所有客户端和探测路径 | 本机系统组件集成 |
 | C：部署编排 | 包映射、目录权限、唯一初始化、learner 加入、停止和中断续接 | 本机小集群，之后跨 VM |
 | D：发布与恢复 | 可执行 reader、空间预检、转换和故障恢复、备份导入限制、版本能力矩阵 | 本机离线夹具，之后跨 VM |
@@ -194,4 +194,4 @@ export 只能在停服、禁止重启且确认独占后复制冻结集合；Raft
 - `src/kernel/node_updater/src/readers/mod.rs`、`transaction.rs`、`backup/scope.rs`、`backup/inspect.rs`、`src/kernel/node_updater/readers.toml`：本机迁移与备份恢复边界。
 - [Node Updater 设计](../../product/buckyos_desktop_installer/Node%20Updater%20设计.md)、[路径约定](../path_usage.md)、[服务开发流程](../../harness/Service%20Dev%20Loop.md)。
 
-本轮不修改程序、系统配置或发布内容；公开文档和操作 skill 仍保持“klog 未接入”的现状。后续实现改变用户可见入口时，再同步中文公开文档、`buckyos_admin` 及相关发布操作手册。
+生命周期设计尚未改变系统配置或发布内容；阶段 A 的独立库接口不等于系统接入，公开文档和操作 skill 仍保持“klog 未接入”的现状。后续实现改变用户可见入口时，再同步中文公开文档、`buckyos_admin` 及相关发布操作手册。

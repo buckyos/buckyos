@@ -217,11 +217,11 @@ impl KNetworkServer {
             write_service: self.state_store_manager.clone().map(|state_store_manager| {
                 KLogWriteService::new("KNetworkServer", self.raft.clone(), state_store_manager)
                     .with_disk(health.disk())
-                    .with_signer(auth.signer())
+                    .with_request_client(auth.request_client())
             }),
             query_service: self.state_store_manager.clone().map(|state_store_manager| {
                 KLogQueryService::new("KNetworkServer", self.raft.clone(), state_store_manager)
-                    .with_signer(auth.signer())
+                    .with_request_client(auth.request_client())
             }),
             admin_local_only: self.admin_local_only,
             cluster_name: self.cluster_name.clone(),

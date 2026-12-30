@@ -1,5 +1,5 @@
 use super::*;
-use klog::auth::{KLogAuth, KLogPrincipal, KLogRole, KLogSecurityConfig, send_request};
+use klog::auth::{KLogAuth, KLogPrincipal, KLogRole, KLogSecurityConfig};
 use klog::logs::MemoryLogStorage;
 use klog::network::KNetworkFactory;
 use klog::state_machine::{KLogStateMachine, SnapshotManager};
@@ -190,12 +190,15 @@ impl Fixture {
     async fn request(&self, port: u16, path: &str) -> reqwest::Response {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            if let Ok(response) = send_request(
-                reqwest::Client::new().get(format!("http://127.0.0.1:{port}{path}")),
-                Some(&self.auth.signer()),
-                Some(1),
-            )
-            .await
+            if let Ok(response) = self
+                .auth
+                .request_client()
+                .send(
+                    reqwest::Client::new().get(format!("http://127.0.0.1:{port}{path}")),
+                    Some(1),
+                    klog::auth::KLogAccess::Admin,
+                )
+                .await
             {
                 return response;
             }
@@ -321,8 +324,13 @@ async fn draining_refuses_business_reads_and_readiness() {
         .unwrap();
     fixture
         .auth
-        .signer()
-        .sign_request(&mut request, Some(1))
+        .request_client()
+        .sign_request(
+            &mut request,
+            Some(1),
+            tokio::time::Instant::now() + Duration::from_secs(1),
+        )
+        .await
         .unwrap();
     let mut replay = request.try_clone().unwrap();
     replay.url_mut().set_port(Some(ports[1])).unwrap();

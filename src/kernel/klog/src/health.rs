@@ -1,4 +1,5 @@
-use crate::auth::{KLogAccess, KLogAuth, KLogReplayStats, send_request};
+use crate::auth::{KLogAccess, KLogAuth, KLogReplayStats};
+use crate::providers::KLogRequestClient;
 use crate::{KLogId, KNodeId, KRaftRef};
 use openraft::ServerState;
 use serde::{Deserialize, Serialize};
@@ -42,7 +43,7 @@ pub struct KLogHealth {
     disk: Arc<crate::capacity::KLogDiskGuard>,
     raft: KRaftRef,
     auth: Arc<KLogAuth>,
-    client: reqwest::Client,
+    client: KLogRequestClient,
     draining: AtomicBool,
 }
 
@@ -68,12 +69,8 @@ impl KLogHealth {
             maintenance: Arc::new(Default::default()),
             disk,
             raft,
-            auth,
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(PROBE_TIMEOUT)
-                .build()
-                .expect("build klog health client"),
+            auth: auth.clone(),
+            client: auth.request_client(),
             draining: AtomicBool::new(false),
         })
     }
@@ -214,16 +211,20 @@ impl KLogHealth {
             .get_node(&leader_id)
             .cloned()
             .ok_or("leader_address_unknown")?;
-        let response = send_request(
-            self.client.get(format!(
-                "http://{}:{}{}?leader_only=true",
-                leader.addr, leader.admin_port, READY_PATH
-            )),
-            Some(&self.auth.signer()),
-            Some(leader_id),
-        )
-        .await
-        .map_err(|error| format!("leader_probe_failed: {error}"))?;
+        let response = self
+            .client
+            .send(
+                self.client
+                    .get(format!(
+                        "http://{}:{}{}?leader_only=true",
+                        leader.addr, leader.admin_port, READY_PATH
+                    ))
+                    .timeout(PROBE_TIMEOUT),
+                Some(leader_id),
+                KLogAccess::Admin,
+            )
+            .await
+            .map_err(|error| format!("leader_probe_failed: {error}"))?;
         if !response.status().is_success() {
             return Err(format!("leader_not_ready: {}", response.status()));
         }

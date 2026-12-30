@@ -1,4 +1,5 @@
-use klog::auth::{KLogSigner, send_request};
+use klog::auth::{KLogAccess, KLogSigner};
+use klog::providers::KLogRequestClient;
 use klog::recovery::{KLogRecoveryReport, RECOVERY_PATH};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -266,18 +267,17 @@ pub async fn run(args: Vec<String>) -> Result<serde_json::Value, String> {
         &config.cluster_id,
         config.bootstrap_node_id,
     )?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    let client = KLogRequestClient::default()
+        .with_signer(signer.clone())
+        .with_timeout(Duration::from_secs(8));
+    let response = client
+        .send(
+            client.get(base.join(RECOVERY_PATH).map_err(|e| e.to_string())?),
+            Some(config.node_id),
+            KLogAccess::Admin,
+        )
+        .await
         .map_err(|e| e.to_string())?;
-    let response = send_request(
-        client.get(base.join(RECOVERY_PATH).map_err(|e| e.to_string())?),
-        Some(&signer),
-        Some(config.node_id),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
     let (status, body) = response_text(response).await?;
     if !status.is_success() {
         return Err(format!("Recovery diagnosis failed: HTTP {status}: {body}"));
@@ -320,15 +320,18 @@ pub async fn run(args: Vec<String>) -> Result<serde_json::Value, String> {
         ),
     };
     query.push(("expected_membership", plan.expected_membership.to_string()));
-    let response = send_request(
-        client
-            .post(base.join(path).map_err(|e| e.to_string())?)
-            .query(&query),
-        Some(&signer),
-        Some(config.node_id),
-    )
-    .await
-    .map_err(|e| format!("Membership outcome unknown; run status before another command: {e}"))?;
+    let response = client
+        .send(
+            client
+                .post(base.join(path).map_err(|e| e.to_string())?)
+                .query(&query),
+            Some(config.node_id),
+            KLogAccess::Admin,
+        )
+        .await
+        .map_err(|e| {
+            format!("Membership outcome unknown; run status before another command: {e}")
+        })?;
     let (status, reply) = response_text(response).await.map_err(|e| {
         format!("Membership outcome unknown; run status before another command: {e}")
     })?;

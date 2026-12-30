@@ -226,6 +226,151 @@ where
     }
 }
 
+async fn cleanup_anchor<F, Fut>(
+    anchor: &Record,
+    journal: &Journal,
+    budget: Duration,
+    mut append: F,
+) -> Result<(), String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<KLogAppendResponse, klog::rpc::KLogClientError>>,
+{
+    let safe_until = anchor.started_ms.saturating_add(TTL_MS - 10_000);
+    let remaining = safe_until.saturating_sub(now_ms());
+    if remaining == 0 {
+        return Err("cleanup dedup anchor outside safe TTL window".into());
+    }
+    let deadline = tokio::time::Instant::now() + budget.min(Duration::from_millis(remaining));
+    let mut attempts = 0;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err("cleanup dedup retry deadline exceeded".into());
+        }
+        attempts += 1;
+        let reply = tokio::time::timeout_at(deadline, append())
+            .await
+            .map_err(|_| "cleanup dedup retry deadline exceeded")?;
+        match reply {
+            Ok(_) if now_ms() >= safe_until => {
+                return Err("cleanup dedup anchor expired during retry".into());
+            }
+            Ok(reply) if reply.id != anchor.id => {
+                return Err("trimmed request lost dedup protection before TTL".into());
+            }
+            Ok(_) => return Ok(()),
+            Err(e)
+                if e.retryable
+                    && matches!(
+                        e.error_code,
+                        KLogErrorCode::Unavailable
+                            | KLogErrorCode::Timeout
+                            | KLogErrorCode::LeaderUnavailable
+                    ) =>
+            {
+                journal.write(json!({"event":"anchor_retry","request_id":anchor.request.request_id,"expected_id":anchor.id,"attempt":attempts,"error":e.to_string(),"at_ms":now_ms()}))?;
+                tokio::time::sleep_until(
+                    (tokio::time::Instant::now() + Duration::from_millis(30)).min(deadline),
+                )
+                .await;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err("cleanup dedup retry deadline exceeded".into());
+                }
+            }
+            Err(e) => return Err(error(e)),
+        }
+    }
+}
+
+#[tokio::test]
+async fn cleanup_anchor_retry_preserves_id_ttl_and_error_boundaries() -> Result<(), String> {
+    let root = unique_tmp_path("cleanup_anchor_retry");
+    std::fs::create_dir_all(&root).map_err(error)?;
+    let journal = Journal(std::sync::Mutex::new(
+        std::fs::File::create(root.join("history.jsonl")).map_err(error)?,
+    ));
+    let anchor = Record {
+        id: 17,
+        request: cleanup::request(1),
+        started_ms: now_ms(),
+    };
+    let failure = |code, retryable| klog::rpc::KLogClientError {
+        endpoint: "fixture".into(),
+        method: "klog.log.append".into(),
+        http_status: Some(200),
+        error_code: code,
+        message: "fixture".into(),
+        retryable,
+        leader_hint: None,
+        trace_id: "fixture".into(),
+    };
+    let mut replies = std::collections::VecDeque::from([
+        Err(failure(KLogErrorCode::LeaderUnavailable, true)),
+        Ok(KLogAppendResponse { id: 17 }),
+    ]);
+    cleanup_anchor(&anchor, &journal, Duration::from_secs(1), || {
+        std::future::ready(replies.pop_front().unwrap())
+    })
+    .await?;
+    assert!(replies.is_empty());
+    for (code, retryable) in [
+        (KLogErrorCode::IdempotencyConflict, true),
+        (KLogErrorCode::Unavailable, false),
+    ] {
+        let mut calls = 0;
+        assert!(
+            cleanup_anchor(&anchor, &journal, Duration::from_secs(1), || {
+                calls += 1;
+                std::future::ready(Err(failure(code, retryable)))
+            })
+            .await
+            .is_err()
+        );
+        assert_eq!(calls, 1);
+    }
+    assert!(
+        cleanup_anchor(&anchor, &journal, Duration::from_secs(1), || {
+            std::future::ready(Ok(KLogAppendResponse { id: 18 }))
+        })
+        .await
+        .is_err()
+    );
+    assert!(
+        cleanup_anchor(
+            &anchor,
+            &journal,
+            Duration::from_millis(5),
+            std::future::pending
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        cleanup_anchor(&anchor, &journal, Duration::from_millis(5), || {
+            std::future::ready(Err(failure(KLogErrorCode::Unavailable, true)))
+        })
+        .await
+        .is_err()
+    );
+    let expired = Record {
+        started_ms: 0,
+        ..anchor
+    };
+    let mut calls = 0;
+    assert!(
+        cleanup_anchor(&expired, &journal, Duration::from_secs(1), || {
+            calls += 1;
+            std::future::ready(Ok(KLogAppendResponse { id: 17 }))
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(calls, 0);
+    drop(journal);
+    std::fs::remove_dir_all(root).map_err(error)?;
+    Ok(())
+}
+
 async fn verify_records(
     port: u16,
     records: &[Record],
@@ -259,9 +404,99 @@ async fn verify_records(
     Ok(())
 }
 
+fn cleanup_retention_action(
+    state: &KLogMaintenanceState,
+    request: &KLogRetentionRequest,
+) -> Result<bool, String> {
+    if state.retention_target == request.through && state.retained_through <= request.through {
+        return Ok(false);
+    }
+    if state.retention_target == request.expected_target
+        && state.retained_through <= request.expected_target
+    {
+        return Ok(true);
+    }
+    Err(format!(
+        "retention crossed authorized target or changed concurrently: {state:?}"
+    ))
+}
+
+async fn cleanup_retention(
+    ports: &[u16],
+    request: &KLogRetentionRequest,
+    journal: &Journal,
+) -> Result<KLogMaintenanceState, String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    tokio::time::timeout_at(deadline, async {
+        let http = reqwest::Client::new();
+        let mut attempt = 0;
+        loop {
+            let port = ports[attempt % ports.len()];
+            attempt += 1;
+            let url = format!("http://127.0.0.1:{port}/klog/admin/retention");
+            let read = http.get(&url).timeout(Duration::from_secs(2)).send_signed().await;
+            let response = match read {
+                Ok(response) if response.status().is_success() => {
+                    let state: KLogMaintenanceState = response.json().await.map_err(error)?;
+                    if !cleanup_retention_action(&state, request)? {
+                        if state.retained_through == request.through { return Ok(state); }
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        continue;
+                    }
+                    http.post(&url).json(request).timeout(Duration::from_secs(2)).send_signed().await
+                }
+                other => other,
+            };
+            match response {
+                Ok(response) if response.status().is_success() => {
+                    let state: KLogMaintenanceState = response.json().await.map_err(error)?;
+                    if cleanup_retention_action(&state, request)? {
+                        return Err("retention write acknowledged without target".into());
+                    }
+                    journal.write(json!({"event":"retention_accepted","state":state}))?;
+                }
+                Ok(response) if matches!(response.status().as_u16(), 412 | 503 | 504) => {
+                    journal.write(json!({"event":"retention_unknown","port":port,"status":response.status().as_u16(),"body":response.text().await.map_err(error)?}))?;
+                }
+                Ok(response) => return Err(format!("retention failed: {}", response.status())),
+                Err(e) if e.is_timeout() || e.is_connect() || e.is_request() => {
+                    journal.write(json!({"event":"retention_unknown","port":port,"error":e.to_string()}))?;
+                }
+                Err(e) => return Err(error(e)),
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }).await.map_err(|_| "retention backlog failed to converge within 20 seconds".to_string())?
+}
+
+#[test]
+fn cleanup_retention_reconciles_only_exact_target_and_preserves_cas() {
+    let request = KLogRetentionRequest {
+        through: 20,
+        expected_target: 10,
+    };
+    let state = |target, retained| KLogMaintenanceState {
+        retention_target: target,
+        retained_through: retained,
+        ..Default::default()
+    };
+    assert_eq!(cleanup_retention_action(&state(10, 10), &request), Ok(true));
+    assert_eq!(
+        cleanup_retention_action(&state(20, 10), &request),
+        Ok(false)
+    );
+    assert_eq!(
+        cleanup_retention_action(&state(20, 20), &request),
+        Ok(false)
+    );
+    for (target, retained) in [(11, 10), (21, 20), (9, 9), (10, 11), (20, 21)] {
+        assert!(cleanup_retention_action(&state(target, retained), &request).is_err());
+    }
+}
+
 async fn clean_once(
     port: u16,
-    admin: u16,
+    admins: &[u16],
     ledger: &Mutex<Ledger>,
     keep: usize,
     journal: &Journal,
@@ -280,34 +515,7 @@ async fn clean_once(
         through: target,
         expected_target: retained,
     };
-    let response = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{admin}/klog/admin/retention"))
-        .json(&request)
-        .timeout(Duration::from_secs(5))
-        .send_signed()
-        .await
-        .map_err(error)?
-        .error_for_status()
-        .map_err(error)?;
-    let accepted: KLogMaintenanceState = response.json().await.map_err(error)?;
-    if accepted.retention_target != target || accepted.retained_through > target {
-        return Err("invalid accepted retention state".into());
-    }
-    journal.write(json!({"event":"retention_accepted","state":accepted}))?;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let state: KLogMaintenanceState = report(admin, "/klog/admin/retention").await?;
-        if state.retention_target != target || state.retained_through > target {
-            return Err("retention crossed authorized target".into());
-        }
-        if state.retained_through == target {
-            break;
-        }
-        if Instant::now() >= deadline {
-            return Err("retention backlog failed to converge".into());
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    cleanup_retention(admins, &request, journal).await?;
     ledger.lock().await.retire(&prefix, target)?;
     journal.write(json!({"event":"retention_converged","target":target}))?;
     Ok(true)
@@ -519,13 +727,11 @@ async fn verify_nodes(
         if let Some(anchor) = &anchor
             && now_ms().saturating_sub(anchor.started_ms) < TTL_MS - 10_000
         {
-            let duplicate = client(node.rpc_port)
-                .append_log(anchor.request.clone())
-                .await
-                .map_err(error)?;
-            if duplicate.id != anchor.id {
-                return Err("trimmed request lost dedup protection before TTL".into());
-            }
+            let rpc = client(node.rpc_port);
+            cleanup_anchor(anchor, journal, Duration::from_secs(15), || {
+                rpc.append_log(anchor.request.clone())
+            })
+            .await?;
         }
         samples.push(sample(node).await?);
     }
@@ -566,7 +772,7 @@ async fn run_inner(config: Config, root: &Path, journal: Arc<Journal>) -> Result
     let leader = nodes.iter().position(|n| n.node_id == elected).unwrap();
     let lagger = nodes.iter().position(|n| n.node_id != elected).unwrap();
     let rpc = nodes[leader].rpc_port;
-    let admin = nodes[leader].admin_port;
+    let admins = nodes.iter().map(|n| n.admin_port).collect::<Vec<_>>();
     client(rpc)
         .put_meta(KLogMetaPutRequest {
             key: "cleanup/sentinel".into(),
@@ -630,12 +836,13 @@ async fn run_inner(config: Config, root: &Path, journal: Arc<Journal>) -> Result
             control.clone(),
         );
         let keep = config.keep;
+        let admins = admins.clone();
         async move {
             let result = async {
                 while !stop.load(Ordering::Relaxed) {
                     {
                         let _guard = control.lock().await;
-                        clean_once(rpc, admin, &ledger, keep, &journal).await?;
+                        clean_once(rpc, &admins, &ledger, keep, &journal).await?;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
@@ -732,7 +939,7 @@ async fn run_inner(config: Config, root: &Path, journal: Arc<Journal>) -> Result
     if let Some(e) = failures.lock().await.first() {
         return Err(e.clone());
     }
-    while clean_once(rpc, admin, &ledger, config.keep, &journal).await? {}
+    while clean_once(rpc, &admins, &ledger, config.keep, &journal).await? {}
     let final_state = verify_nodes(&nodes, leader, &ledger, &journal).await?;
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {

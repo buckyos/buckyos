@@ -1,3 +1,4 @@
+use crate::providers::{InMemoryTrustProvider, KLogRequestClient, TrustProvider, TrustSnapshot};
 use crate::{KNodeId, KRaftRef};
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
@@ -71,7 +72,7 @@ struct RequestClaims {
     body_sha256: String,
 }
 
-fn audience(cluster_id: &str, bootstrap_node_id: KNodeId) -> String {
+pub(crate) fn audience(cluster_id: &str, bootstrap_node_id: KNodeId) -> String {
     serde_json::to_string(&("klog-request-v1", cluster_id, bootstrap_node_id))
         .expect("serialize audience")
 }
@@ -80,7 +81,7 @@ fn body_digest(body: &[u8]) -> String {
     format!("{:x}", Sha256::digest(body))
 }
 
-fn decoding_key(did: &str) -> Result<DecodingKey, String> {
+pub(crate) fn decoding_key(did: &str) -> Result<DecodingKey, String> {
     DID::from_str(did)
         .map_err(|e| format!("Invalid principal DID: {e}"))?
         .get_auth_key()
@@ -172,6 +173,10 @@ pub enum KLogHttpError {
     Http(#[from] reqwest::Error),
     #[error("{0}")]
     Auth(String),
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("Request deadline exceeded")]
+    Deadline,
 }
 
 impl KLogHttpError {
@@ -179,7 +184,7 @@ impl KLogHttpError {
         matches!(self, Self::Http(error) if error.is_connect())
     }
     pub fn is_timeout(&self) -> bool {
-        matches!(self, Self::Http(error) if error.is_timeout())
+        matches!(self, Self::Deadline) || matches!(self, Self::Http(error) if error.is_timeout())
     }
 }
 
@@ -351,11 +356,32 @@ impl ReplayGuard {
     }
 }
 
+#[derive(Debug)]
+struct VerificationError {
+    status: StatusCode,
+    message: String,
+}
+
+impl From<String> for VerificationError {
+    fn from(message: String) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message,
+        }
+    }
+}
+
+impl From<&str> for VerificationError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 pub struct KLogAuth {
     local_node_id: KNodeId,
     audience: String,
-    signer: KLogSigner,
-    principals: BTreeMap<String, (KLogPrincipal, DecodingKey)>,
+    requests: KLogRequestClient,
+    trust: Arc<dyn TrustProvider>,
     replay: Mutex<ReplayGuard>,
 }
 
@@ -374,68 +400,80 @@ impl KLogAuth {
             cluster_id,
             bootstrap_node_id,
         )?;
-        let mut principals = BTreeMap::new();
-        let mut nodes = BTreeSet::new();
-        for principal in &config.principals {
-            let key = decoding_key(&principal.did)?;
-            if principal.roles.is_empty()
-                || principal.roles.contains(&KLogRole::Node) != principal.node_id.is_some()
-            {
-                return Err(
-                    "Node role requires a node_id; non-node principals must not have a node_id"
-                        .into(),
-                );
-            }
-            if let Some(id) = principal.node_id
-                && (id == 0 || !nodes.insert(id))
-            {
-                return Err("Duplicate or invalid node identity in security.principals".into());
-            }
-            if principals
-                .insert(principal.did.clone(), (principal.clone(), key))
-                .is_some()
-            {
-                return Err("Duplicate DID in security.principals".into());
-            }
-        }
-        if !principals
-            .values()
-            .any(|(p, _)| p.roles.contains(&KLogRole::Admin))
-            || !nodes.contains(&bootstrap_node_id)
-        {
-            return Err(
-                "Security configuration must authorize an administrator and the bootstrap node"
-                    .into(),
-            );
-        }
-        if principals
-            .get(&config.local_did)
-            .and_then(|(p, _)| p.node_id)
+        let snapshot = TrustSnapshot::from_static_principals(
+            cluster_id,
+            bootstrap_node_id,
+            0,
+            None,
+            &config.principals,
+        )?;
+        Self::from_providers(
+            cluster_id,
+            bootstrap_node_id,
+            local_node_id,
+            &config.replay,
+            KLogRequestClient::default().with_signer(signer),
+            Arc::new(InMemoryTrustProvider::new(snapshot)),
+        )
+    }
+
+    pub fn from_providers(
+        cluster_id: &str,
+        bootstrap_node_id: KNodeId,
+        local_node_id: KNodeId,
+        replay: &KLogReplayConfig,
+        requests: KLogRequestClient,
+        trust: Arc<dyn TrustProvider>,
+    ) -> Result<Arc<Self>, String> {
+        let auth = Self {
+            local_node_id,
+            audience: audience(cluster_id, bootstrap_node_id),
+            requests,
+            trust,
+            replay: Mutex::new(ReplayGuard::new(replay)?),
+        };
+        let snapshot = auth.trust_snapshot()?;
+        if auth
+            .requests
+            .principal()
+            .and_then(|did| snapshot.principal(did))
+            .and_then(|p| p.node_id)
             != Some(local_node_id)
         {
             return Err("Local signing identity is not authorized for configured node_id".into());
         }
-        Ok(Arc::new(Self {
-            local_node_id,
-            audience: audience(cluster_id, bootstrap_node_id),
-            signer,
-            principals,
-            replay: Mutex::new(ReplayGuard::new(&config.replay)?),
-        }))
+        Ok(Arc::new(auth))
     }
 
-    pub fn signer(&self) -> KLogSigner {
-        self.signer.clone()
+    pub fn request_client(&self) -> KLogRequestClient {
+        self.requests.clone()
     }
+
+    fn trust_snapshot(&self) -> Result<Arc<TrustSnapshot>, String> {
+        let snapshot = self.trust.snapshot()?;
+        snapshot.ensure_valid()?;
+        if snapshot.audience != self.audience {
+            return Err("Trust snapshot belongs to another cluster".into());
+        }
+        Ok(snapshot)
+    }
+
     pub fn may_write(&self, did: &str) -> bool {
-        self.principals.get(did).is_some_and(|(principal, _)| {
-            principal.roles.contains(&KLogRole::Write) || principal.roles.contains(&KLogRole::Node)
+        self.trust_snapshot().ok().is_some_and(|snapshot| {
+            snapshot.principal(did).is_some_and(|principal| {
+                principal.roles.contains(&KLogRole::Write)
+                    || principal.roles.contains(&KLogRole::Node)
+            })
         })
     }
+
     pub fn has_node(&self, id: KNodeId) -> bool {
-        self.principals.values().any(|(p, _)| p.node_id == Some(id))
+        self.trust_snapshot()
+            .ok()
+            .is_some_and(|snapshot| snapshot.has_node(id))
     }
 
+    #[cfg(test)]
     fn verify(
         &self,
         headers: &HeaderMap,
@@ -443,6 +481,18 @@ impl KLogAuth {
         uri: &Uri,
         body: &[u8],
     ) -> Result<(KLogPrincipal, RequestClaims), String> {
+        self.verify_snapshot(headers, method, uri, body)
+            .map(|(principal, claims, _)| (principal, claims))
+            .map_err(|error| error.message)
+    }
+
+    fn verify_snapshot(
+        &self,
+        headers: &HeaderMap,
+        method: &Method,
+        uri: &Uri,
+        body: &[u8],
+    ) -> Result<(KLogPrincipal, RequestClaims, Arc<TrustSnapshot>), VerificationError> {
         if headers.get_all(header::AUTHORIZATION).iter().count() != 1 {
             return Err("A single Authorization header is required".into());
         }
@@ -463,10 +513,11 @@ impl KLogAuth {
             .kid
             .as_ref()
             .ok_or("Credential has no signing key ID")?;
-        let (principal, key) = self
-            .principals
-            .get(did)
-            .ok_or("Untrusted signing identity")?;
+        let snapshot = self.trust_snapshot().map_err(|message| VerificationError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message,
+        })?;
+        let (principal, key) = snapshot.resolve(did).ok_or("Untrusted signing identity")?;
         let mut validation = Validation::new(Algorithm::EdDSA);
         validation.leeway = CLOCK_LEEWAY;
         validation.validate_nbf = true;
@@ -497,7 +548,29 @@ impl KLogAuth {
         {
             return Err("Signed request does not match method, URI or body".into());
         }
-        Ok((principal.clone(), claims))
+        Ok((principal.clone(), claims, snapshot))
+    }
+
+    fn admit_snapshot(
+        &self,
+        access: KLogAccess,
+        principal: &KLogPrincipal,
+        claims: &RequestClaims,
+        verified: &Arc<TrustSnapshot>,
+    ) -> Result<(), (StatusCode, &'static str)> {
+        let current = self.trust_snapshot().map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Trust provider unavailable",
+            )
+        })?;
+        if !Arc::ptr_eq(&current, verified) {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Trust changed before admission; sign a new request",
+            ));
+        }
+        self.admit(access, principal, claims)
     }
 
     fn admit(
@@ -639,13 +712,13 @@ pub async fn authenticate(
             );
         }
     };
-    let (principal, claims) =
+    let (principal, claims, snapshot) =
         match layer
             .auth
-            .verify(&parts.headers, &parts.method, &parts.uri, &body)
+            .verify_snapshot(&parts.headers, &parts.method, &parts.uri, &body)
         {
             Ok(principal) => principal,
-            Err(error) => return rejection(StatusCode::UNAUTHORIZED, &error),
+            Err(error) => return rejection(error.status, &error.message),
         };
     if !may_access(&principal, layer.access, &parts.method, &parts.uri, &body) {
         return rejection(
@@ -679,7 +752,11 @@ pub async fn authenticate(
             "Forwarded sender does not match authenticated peer",
         );
     }
-    if let Err((status, message)) = layer.auth.admit(layer.access, &principal, &claims) {
+    if let Err((status, message)) =
+        layer
+            .auth
+            .admit_snapshot(layer.access, &principal, &claims, &snapshot)
+    {
         return rejection(status, message);
     }
     if matches!(layer.access, KLogAccess::Client | KLogAccess::Forward)
@@ -1064,3 +1141,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "providers/tests.rs"]
+mod provider_tests;

@@ -67,8 +67,8 @@ impl KLogWriteService {
         Ok(())
     }
 
-    pub fn with_signer(mut self, signer: crate::auth::KLogSigner) -> Self {
-        self.data_client = self.data_client.with_signer(signer);
+    pub fn with_request_client(mut self, client: crate::providers::KLogRequestClient) -> Self {
+        self.data_client = self.data_client.with_request_client(client);
         self
     }
 
@@ -952,8 +952,8 @@ impl KLogQueryService {
         }
     }
 
-    pub fn with_signer(mut self, signer: crate::auth::KLogSigner) -> Self {
-        self.data_client = self.data_client.with_signer(signer);
+    pub fn with_request_client(mut self, client: crate::providers::KLogRequestClient) -> Self {
+        self.data_client = self.data_client.with_request_client(client);
         self
     }
 
