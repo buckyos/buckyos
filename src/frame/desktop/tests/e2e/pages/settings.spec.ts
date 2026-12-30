@@ -127,6 +127,66 @@ test.describe('settings', () => {
     await expect(win.getByTestId('settings-zone-page')).toBeVisible()
   })
 
+  test('appearance: font size changes labels, widgets and controls without resizing the icons', async ({ page }) => {
+    const win = await openSettings(page)
+    await win.getByRole('searchbox').fill('font size')
+    await win.getByRole('button', { name: 'Appearance Font size' }).click()
+    const sizes = win.getByRole('radiogroup', { name: 'Font size' })
+    await expect(sizes.getByRole('radio')).toHaveCount(3)
+    const standard = sizes.getByRole('radio', { name: /Standard/ })
+    await expect(standard).toBeChecked()
+
+    const tile = page.getByTestId('desktop-app-files')
+    const label = tile.locator('.desktop-icon-label')
+    const initial = await label.evaluate(el => parseFloat(getComputedStyle(el).fontSize))
+    const icon = tile.locator('span').first()
+    const width = await icon.evaluate(el => el.clientWidth)
+    const note = page.locator('.cp-notepad').first()
+    await expect(note).toHaveCSS('font-size', '13px')
+    const weekday = page.locator('.cp-clock__weekday').first()
+    const weekdaySize = await weekday.evaluate(el => parseFloat(getComputedStyle(el).fontSize))
+    await standard.press('ArrowRight')
+    await expect(sizes.getByRole('radio', { name: /^Large/ })).toBeChecked()
+    await expect(note).toHaveCSS('font-size', '14.95px')
+    await expect(note).toHaveCSS('line-height', '23px')
+    await sizes.getByText('Extra large').click()
+    await expect(note).toHaveCSS('font-size', '16.9px')
+    expect(await weekday.evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeCloseTo(weekdaySize * 1.3)
+    await expect(win.getByTestId('settings-theme')).toHaveCSS('font-size', '20.8px')
+    await expect(win.getByRole('heading', { name: 'Font size' })).toHaveCSS('font-size', '20.8px')
+    expect(await label.evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeCloseTo(initial * 1.3)
+    expect(await icon.evaluate(el => el.clientWidth)).toBe(width)
+    await expect(win.getByTestId('settings-icon-size')).toHaveValue('medium')
+
+    await page.reload()
+    await expect(note).toHaveCSS('font-size', '16.9px')
+    const settings = await page.context().newPage()
+    await settings.goto('/app/settings/appearance')
+    const other = settings.getByRole('radiogroup', { name: 'Font size' })
+    await expect(other.getByRole('radio', { name: /Extra large/ })).toBeChecked()
+    await other.getByText('Standard').click()
+    await expect(note).toHaveCSS('font-size', '13px')
+    await settings.close()
+  })
+
+  test('appearance: font size works for this page when the browser cannot save it', async ({ page }) => {
+    await page.goto('/app/settings/appearance')
+    const section = page.getByTestId('settings-font-size')
+    await expect(section).toBeVisible()
+    await page.evaluate(() => {
+      const save = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key, value) {
+        if (key === 'buckyos.desktop.fontSize') throw new DOMException('Full', 'QuotaExceededError')
+        save.call(this, key, value)
+      }
+    })
+    await section.getByText('Large', { exact: true }).click()
+    await expect(section.getByRole('alert')).toBeVisible()
+    await expect(section.getByRole('heading')).toHaveCSS('font-size', '18.4px')
+    await page.reload()
+    await expect(section.getByRole('radio', { name: /Standard/ })).toBeChecked()
+  })
+
   test('appearance: no session management; the icon size persists', async ({ page }) => {
     const win = await openSettings(page, 'Appearance')
     await expect(win.getByTestId('settings-appearance-page')).toBeVisible()
@@ -494,6 +554,45 @@ test.describe('settings', () => {
 
 test.describe('settings on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('appearance: font size falls back to standard and fits a narrow phone at the largest size', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await page.addInitScript(() => {
+      localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN')
+      localStorage.setItem('buckyos.desktop.fontSize', 'unknown')
+    })
+    await page.goto('/app/settings/appearance')
+    const sizes = page.getByRole('radiogroup', { name: '字体大小' })
+    await expect(sizes.getByRole('radio', { name: /标准/ })).toBeChecked()
+    await sizes.getByText('特大').tap()
+    await expect(sizes.getByRole('radio', { name: /特大/ })).toBeChecked()
+    await expect(page.getByRole('heading', { name: '字体大小' })).toHaveCSS('font-size', '20.8px')
+    const appearance = page.getByTestId('settings-appearance-page')
+    expect(await appearance.evaluate(el => {
+      const scroller = el.closest('main')!
+      return scroller.scrollWidth <= scroller.clientWidth
+    })).toBe(true)
+    await testInfo.attach('font-size', { body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
+    await page.getByTestId('settings-language').selectOption('de')
+    await expect(page.getByRole('radiogroup', { name: 'Schriftgröße' })).toBeVisible()
+    expect(await appearance.locator('figcaption').last().evaluate(el =>
+      el.getBoundingClientRect().right <= el.closest('section')!.getBoundingClientRect().right,
+    )).toBe(true)
+  })
+
+  test('appearance: extra large font size keeps two-line labels inside a small phone grid', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.addInitScript(() => localStorage.setItem('buckyos.desktop.fontSize', 'extraLarge'))
+    await page.goto('/?scenario=normal')
+    const label = page.getByTestId('desktop-app-users-agents').locator('.desktop-icon-label')
+    await expect(label).toHaveCSS('font-size', '14.3px')
+    await expect(label).toBeInViewport({ ratio: 1 })
+    expect(await label.evaluate(el => {
+      const style = getComputedStyle(el)
+      return el.clientHeight >= Math.floor(2 * parseFloat(style.lineHeight) + parseFloat(style.paddingTop))
+        && el.getBoundingClientRect().bottom <= el.closest('button')!.getBoundingClientRect().bottom + 1
+    })).toBe(true)
+  })
 
   test('Windows storage in Chinese fits a phone when opened directly', async ({ page }, testInfo) => {
     await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))

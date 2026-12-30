@@ -29,6 +29,8 @@ export const settingsSearchTerms: Record<SettingsPage, ReadonlyArray<readonly [s
     ["common.theme", "Theme"],
     ["common.language", "Language"],
     ["settings.appearance.desktop", "Desktop"],
+    ["settings.appearance.fontSize", "Font size"],
+    ["settings.appearance.fontSize.search", "Text size"],
     ["settings.appearance.iconSize", "Desktop icon size"],
     ["settings.appearance.restoreDesktop", "Restore default desktop"],
     ["settings.appearance.windows", "Windows"],

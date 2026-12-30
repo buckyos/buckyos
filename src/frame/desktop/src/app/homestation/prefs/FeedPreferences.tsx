@@ -3,6 +3,7 @@ import { ChevronRight, EyeOff, Plus, ScrollText, UsersRound } from 'lucide-react
 import { useCallback, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { useI18n } from '../../../i18n/provider'
+import { scaledFontSize } from '../../../theme/typography'
 import { useNetworkDialogs } from '../../../components/network/dialogs'
 import { filterRuleInputSchema, type FilterRuleInput } from '../datamodel/inputs'
 import type { AudienceSpec, FilterRule, GenerationTag, MuteRule } from '../datamodel/types'
@@ -82,7 +83,7 @@ function RuleEditor({ rule }: { rule: FilterRule }) {
       </label>
       <label className="mt-3 flex flex-wrap items-center gap-3 text-[13px]">
         {t('homestation.filters.unknown', 'When an item hasn’t been classified yet')}
-        <select className="hs-input" style={{ minHeight: 32, paddingTop: 4, paddingBottom: 4, fontSize: 13 }} {...form.register('unknown')}>
+        <select className="hs-input" style={{ minHeight: 32, paddingTop: 4, paddingBottom: 4, fontSize: scaledFontSize(13) }} {...form.register('unknown')}>
           <option value="show">{t('homestation.filters.unknownShow', 'show it (unknown is not “human-made”)')}</option>
           <option value="hide">{t('homestation.filters.unknownHide', 'hide it until classified')}</option>
         </select>

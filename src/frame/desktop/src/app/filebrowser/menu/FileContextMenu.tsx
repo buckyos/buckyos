@@ -8,6 +8,7 @@ import { Divider, ListItemIcon, ListItemText, Menu, MenuItem, Typography } from 
 import { ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
+import { scaledFontSize } from '../../../theme/typography'
 import { MENU_ICONS } from './icons'
 import type {
   FileMenuAction,
@@ -57,7 +58,7 @@ export function FileContextMenu({ position, sections, onInvoke, onClose }: FileC
             <Icon size={16} />
           </ListItemIcon>
         ) : null}
-        <ListItemText primary={resolve(item.label)} secondary={item.disabledReason ? t(`filebrowser.commandReason.${item.disabledReason}`, item.disabledReason) : undefined} primaryTypographyProps={{ fontSize: 13 }} />
+        <ListItemText primary={resolve(item.label)} secondary={item.disabledReason ? t(`filebrowser.commandReason.${item.disabledReason}`, item.disabledReason) : undefined} primaryTypographyProps={{ fontSize: scaledFontSize(13) }} />
         {item.shortcut ? (
           <Typography variant="caption" sx={{ ml: 2, color: 'var(--cp-muted)' }}>
             {item.shortcut}
@@ -80,7 +81,7 @@ export function FileContextMenu({ position, sections, onInvoke, onClose }: FileC
             <Icon size={16} />
           </ListItemIcon>
         ) : null}
-        <ListItemText primary={resolve(item.label)} primaryTypographyProps={{ fontSize: 13 }} />
+        <ListItemText primary={resolve(item.label)} primaryTypographyProps={{ fontSize: scaledFontSize(13) }} />
         <ChevronRight size={14} style={{ marginLeft: 12, opacity: 0.6 }} />
       </MenuItem>
     )

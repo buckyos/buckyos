@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { useI18n } from '../../../../i18n/provider'
+import { scaledFontSize } from '../../../../theme/typography'
 import { openAppLink } from '../../../openApp'
 import { record, resourceUrl, type JsonObject } from '../../datamodel/playground'
 import { monoStyle } from './styles'
@@ -33,7 +34,7 @@ export function JsonDetails({ label, value, open = false, variant = 'card', clas
           setTimeout(() => URL.revokeObjectURL(url), 1000)
         }}>{t('aiCenter.playground.download')}</button>
       </div>
-      <pre className="aic-inset max-h-96 overflow-auto whitespace-pre-wrap p-3 [overflow-wrap:anywhere]" style={{ ...monoStyle, fontSize: 12, lineHeight: '18px', color: 'var(--cp-text)' }}>{preview}</pre>
+      <pre className="aic-inset max-h-96 overflow-auto whitespace-pre-wrap p-3 [overflow-wrap:anywhere]" style={{ ...monoStyle, fontSize: scaledFontSize(12), lineHeight: 1.5, color: 'var(--cp-text)' }}>{preview}</pre>
       {source.length > preview.length && <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>{t('aiCenter.playground.truncated')}</p>}
     </div>
   </details>
@@ -99,7 +100,7 @@ export function PlaygroundResult({ request, response, task, elapsed, error }: { 
         <div role="alert" className="aic-notice flex-col !items-stretch !gap-2" data-tone="error">
           <strong className="font-medium">{t('aiCenter.playground.error')}</strong>
           <PolicyRefusalNote error={resultError} />
-          <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]" style={{ ...monoStyle, fontSize: 12, lineHeight: '18px' }}>{typeof resultError === 'string' ? resultError : JSON.stringify(resultError, null, 2)}</pre>
+          <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]" style={{ ...monoStyle, fontSize: scaledFontSize(12), lineHeight: 1.5 }}>{typeof resultError === 'string' ? resultError : JSON.stringify(resultError, null, 2)}</pre>
         </div>
       </div>}
       {textBlocks.map((block, index) => (typeof block.text === 'string' || typeof block.summary === 'string') && <div key={index} className="border-t px-4 py-4 md:px-5" style={lineStyle}>

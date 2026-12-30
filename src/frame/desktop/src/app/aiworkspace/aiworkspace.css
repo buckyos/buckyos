@@ -492,6 +492,7 @@
 .aiws-grant-form { border: 1px solid var(--cp-border); border-radius: 8px; padding: 6px; margin-top: 6px; }
 
 /* canvas view (§8, §9) */
+.aiws-world, .aiws-print-root { --cp-font-scale: 1; font-size: 13px; }
 .aiws-canvas-view { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .aiws-canvas-body { display: flex; flex: 1 1 auto; min-height: 0; position: relative; }
 .aiws-canvas-main { flex: 1 1 auto; min-width: 0; position: relative; overflow: clip; }

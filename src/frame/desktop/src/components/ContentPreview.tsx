@@ -67,6 +67,7 @@ import {
 } from 'react'
 import { contentRefsRepresentations } from 'buckyos/transfer'
 import { useI18n } from '../i18n/provider'
+import { scaledFontSize } from '../theme/typography'
 import { writeTransferEvent } from '../transfer'
 import { readAll, readProbe, readText } from './preview/io'
 import { zoneContentOfPreviewSource } from './preview/transferSource'
@@ -2806,7 +2807,7 @@ function TextRenderer({
       <div ref={scrollRef} className="desktop-scrollbar absolute inset-0 overflow-auto overscroll-contain bg-[color:var(--cp-surface-opaque)]" data-testid="content-preview-text">
         <pre
           className="select-text whitespace-pre-wrap break-words px-6 pb-10 pt-12 font-mono text-[color:var(--cp-text)]"
-          style={{ fontSize: `${13 * fontScale}px`, lineHeight: 1.6, tabSize: 4 }}
+          style={{ fontSize: scaledFontSize(13 * fontScale), lineHeight: 1.6, tabSize: 4 }}
         >
           {content}
         </pre>

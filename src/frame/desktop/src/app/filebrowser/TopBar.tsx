@@ -36,6 +36,7 @@ import {
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useI18n } from '../../i18n/provider'
+import { scaledFontSize } from '../../theme/typography'
 import type { LocationCapabilities } from './data/FolderReader'
 import { crumbsForUrl, displayPath } from './data/urls'
 import { ICON_SIZES, type IconSize } from './data/iconSize'
@@ -390,8 +391,8 @@ export function TopBar({
                 <ListItemText
                   primary={tab.title}
                   secondary={tab.path}
-                  primaryTypographyProps={{ noWrap: true, fontSize: 13 }}
-                  secondaryTypographyProps={{ noWrap: true, fontSize: 12 }}
+                  primaryTypographyProps={{ noWrap: true, fontSize: scaledFontSize(13) }}
+                  secondaryTypographyProps={{ noWrap: true, fontSize: scaledFontSize(12) }}
                 />
               </MenuItem>
             ))

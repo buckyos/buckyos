@@ -153,7 +153,9 @@
   user-select: text;
   -webkit-user-select: text;
   -webkit-touch-callout: default;
-  font: 14px/1.55 'Cascadia Mono', Consolas, SFMono-Regular, Menlo, 'DejaVu Sans Mono', monospace;
+  font-family: 'Cascadia Mono', Consolas, SFMono-Regular, Menlo, 'DejaVu Sans Mono', monospace;
+  font-size: 14px;
+  line-height: 1.55;
   font-variant-ligatures: none;
   overflow-wrap: anywhere;
   white-space: pre-wrap;

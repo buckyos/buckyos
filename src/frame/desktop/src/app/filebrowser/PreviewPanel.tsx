@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { useI18n } from '../../i18n/provider'
+import { scaledFontSize } from '../../theme/typography'
 import { entryKindLabel, fileIcon, formatBytes, formatDate } from './fileDisplay'
 import type { FileItem } from './data/FolderReader'
 import { usePreview } from './data/usePreview'
@@ -181,7 +182,7 @@ export function PreviewPanel({
         onChange={(_, value) => setTab(value)}
         variant="fullWidth"
         className="border-y border-[color:var(--files-hairline)]"
-        sx={{ minHeight: 40, '& .MuiTab-root': { minHeight: 40, fontSize: 13, textTransform: 'none', color: 'var(--cp-muted)' }, '& .Mui-selected': { color: 'var(--cp-text) !important', fontWeight: 500 }, '& .MuiTabs-indicator': { height: 2, backgroundColor: 'var(--cp-text)' } }}
+        sx={{ minHeight: 40, '& .MuiTab-root': { minHeight: 40, fontSize: scaledFontSize(13), textTransform: 'none', color: 'var(--cp-muted)' }, '& .Mui-selected': { color: 'var(--cp-text) !important', fontWeight: 500 }, '& .MuiTabs-indicator': { height: 2, backgroundColor: 'var(--cp-text)' } }}
       >
         <Tab label={t('filebrowser.preview.tab.meta', 'Meta')} />
         <Tab label={t('filebrowser.preview.tab.story', 'Story')} />

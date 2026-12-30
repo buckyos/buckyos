@@ -8,7 +8,7 @@
 .fb-column-size { text-align: right; }
 .fb-list-row > .fb-column-size { padding-right: 16px; }
 .fb-list-head > .fb-column-size { justify-content: flex-end; }
-.fb-list-head > [role="columnheader"] { line-height: 32px; }
+.fb-list-head > [role="columnheader"] { align-content: center; line-height: normal; }
 .fb-mobile button, .fb-mobile .MuiIconButton-root { min-width: 44px; min-height: 44px; }
 .fb-pane { container-type: inline-size; }
 @container (max-width: 460px) {

@@ -9,10 +9,14 @@ import {
 } from 'react'
 import { CssBaseline, ThemeProvider, createTheme } from '@mui/material'
 import type { ThemeMode } from '../models/ui'
+import { fontSizeKey, readFontSize, type FontSize } from './typography'
 
 interface ThemeModeContextValue {
   themeMode: ThemeMode
   setThemeMode: (mode: ThemeMode) => void
+  fontSize: FontSize
+  fontSizeRemembered: boolean
+  setFontSize: (size: FontSize) => void
 }
 
 const storageKey = 'buckyos.prototype.theme.v1'
@@ -29,6 +33,19 @@ export function PrototypeThemeProvider({ children, mode, initialMode }: PropsWit
     return saved === 'dark' || saved === 'light' ? saved : 'light'
   })
   const themeMode = mode ?? storedMode
+  const [fontSize, showFontSize] = useState(readFontSize)
+  const [fontSizeRemembered, setFontSizeRemembered] = useState(true)
+  const fontScale = fontSize.scale
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== fontSizeKey && event.key !== null) return
+      showFontSize(readFontSize())
+      setFontSizeRemembered(true)
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   useEffect(() => {
     if (!mode) window.localStorage.setItem(storageKey, themeMode)
@@ -83,6 +100,7 @@ export function PrototypeThemeProvider({ children, mode, initialMode }: PropsWit
       },
       typography: {
         fontFamily: 'var(--cp-font-sans)',
+        fontSize: 14 * fontScale,
         h1: { fontWeight: 500 },
         h2: { fontWeight: 500 },
         h3: { fontWeight: 500 },
@@ -96,6 +114,9 @@ export function PrototypeThemeProvider({ children, mode, initialMode }: PropsWit
         borderRadius: 12,
       },
       components: {
+        MuiCssBaseline: {
+          styleOverrides: { ':root': { '--cp-font-scale': fontScale } },
+        },
         MuiButton: {
           defaultProps: {
             disableElevation: true,
@@ -228,7 +249,7 @@ export function PrototypeThemeProvider({ children, mode, initialMode }: PropsWit
               borderRadius: 8,
               marginInline: 4,
               marginBlock: 2,
-              fontSize: 14,
+              fontSize: 14 * fontScale,
             },
           },
         },
@@ -242,14 +263,25 @@ export function PrototypeThemeProvider({ children, mode, initialMode }: PropsWit
         },
       },
     })
-  }, [themeMode])
+  }, [themeMode, fontScale])
 
-  const value = useMemo(
+  const value = useMemo<ThemeModeContextValue>(
     () => ({
       themeMode,
       setThemeMode,
+      fontSize,
+      fontSizeRemembered,
+      setFontSize(size) {
+        showFontSize(size)
+        try {
+          window.localStorage.setItem(fontSizeKey, size.value)
+          setFontSizeRemembered(true)
+        } catch {
+          setFontSizeRemembered(false)
+        }
+      },
     }),
-    [themeMode],
+    [themeMode, fontSize, fontSizeRemembered],
   )
 
   return (

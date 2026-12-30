@@ -243,8 +243,7 @@ function ScreenPreview({
         ) : null}
         <PreviewIcons device={device} onPicture={Boolean(wallpaper)} />
       </div>
-      {/* May be wider than the phone frame; it overhangs both sides rather than wrapping. */}
-      <figcaption className="whitespace-nowrap text-[11px] leading-4" style={{ color: 'var(--cp-muted)' }}>
+      <figcaption className="w-max max-w-[calc(100%+2rem)] text-balance text-center text-[11px] leading-4 [overflow-wrap:anywhere]" style={{ color: 'var(--cp-muted)' }}>
         {label}
       </figcaption>
     </figure>

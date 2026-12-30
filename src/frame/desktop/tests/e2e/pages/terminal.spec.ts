@@ -118,6 +118,22 @@ async function desktop(page: Page, owner = true) {
   return state
 }
 
+test('Terminal fits the new font size without restarting the session', async ({ page }) => {
+  const state = await desktop(page)
+  await openFromAllApps(page, 'terminal')
+  const rows = page.getByTestId('window-terminal').locator('.xterm-rows')
+  await expect(rows).toContainText('中文')
+  await expect.poll(() => state.calls).toContain('resize')
+  const cols = state.cols
+  const settings = await page.context().newPage()
+  await settings.goto('/app/settings/appearance')
+  await settings.getByTestId('settings-font-size').getByText('Extra large').click()
+  await expect.poll(() => state.cols).toBeLessThan(cols)
+  await expect(rows).toContainText('中文')
+  expect(state.calls).not.toContain('detach')
+  await settings.close()
+})
+
 test('Terminal restores a real emulator, sends keys once and keeps sessions when its window closes', async ({ page }) => {
   const state = await desktop(page)
   await openFromAllApps(page, 'terminal')

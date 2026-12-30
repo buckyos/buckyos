@@ -1,7 +1,9 @@
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, Slider, TextField } from '@mui/material'
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { localeLabels } from '../../../i18n/language'
+import { useThemeMode } from '../../../theme/provider'
+import { fontSizeOptions } from '../../../theme/typography'
 import { useSettingsSnapshot, useSettingsStore } from '../hooks/use-settings-store'
 import { Section } from '../components/shared/Section'
 import { WallpaperSection } from '../components/WallpaperSection'
@@ -25,6 +27,49 @@ const iconSizeOptions: { value: GridDensity; label: string }[] = [
   { value: 'medium', label: 'Medium' },
   { value: 'large', label: 'Large' },
 ]
+
+function FontSizeSection() {
+  const { t } = useI18n()
+  const { fontSize, fontSizeRemembered, setFontSize } = useThemeMode()
+  const name = useId()
+  const title = t('settings.appearance.fontSize', 'Font size')
+  return (
+    <Section title={title} description={t('settings.appearance.fontSize.hint', 'Applies to this device only.')} testId="settings-font-size">
+      <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label={title}>
+        {fontSizeOptions.map(size => (
+          <label
+            key={size.value}
+            className="flex min-h-11 cursor-pointer flex-col items-center gap-1 rounded-lg border px-0.5 py-2 text-center has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--cp-focus-ring)]"
+            style={{
+              borderColor: fontSize === size ? 'var(--cp-accent)' : 'var(--cp-border)',
+              background: fontSize === size ? 'color-mix(in srgb, var(--cp-accent) 8%, var(--cp-surface))' : 'var(--cp-surface)',
+            }}
+          >
+            <span className="flex flex-1 items-center text-balance font-medium leading-snug [overflow-wrap:anywhere]" style={{ fontSize: `${0.875 * size.scale}rem` }}>
+              {t(`settings.appearance.fontSize.${size.value}`, size.label)}
+            </span>
+            <span className="flex items-center gap-1.5 text-xs text-[color:var(--cp-muted)]">
+              <input
+                type="radio"
+                name={name}
+                value={size.value}
+                checked={fontSize === size}
+                onChange={() => setFontSize(size)}
+                className="accent-[var(--cp-accent)]"
+              />
+              {Math.round(size.scale * 100)}%
+            </span>
+          </label>
+        ))}
+      </div>
+      {!fontSizeRemembered && (
+        <p className="mt-2 text-sm text-[color:var(--cp-warning)]" role="alert">
+          {t('settings.desktop.device.notKept', 'This browser could not remember your choice; it lasts until the page is closed.')}
+        </p>
+      )}
+    </Section>
+  )
+}
 
 interface AppearancePageProps {
   appProps: AppContentLoaderProps
@@ -264,6 +309,8 @@ export function AppearancePage({ appProps }: AppearancePageProps) {
           </TextField>
         </div>
       </Section>
+
+      <FontSizeSection />
 
       <ZoneColorSection />
 

@@ -22,6 +22,7 @@ import { isSettingsPage } from '../app/settings/components/layout/navigation'
 import { AGENT_GUIDE_APP_ID } from '../app/agent-setup/model'
 import clsx from 'clsx'
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -1612,7 +1613,7 @@ function DesktopTile({
             // ~110px wide and the fixed row height only leaves room for one
             // label line, so the label scales with the cell instead of the
             // viewport (see the label's fontSize below).
-            style={{ paddingTop: 'var(--icon-padding-top)', containerType: 'inline-size' }}
+            style={{ paddingTop: 'var(--icon-padding-top)', containerType: 'size' }}
           >
             {tile.icon}
             {item.type === 'app' && !unavailable && app?.iconBadge ? (
@@ -1632,9 +1633,11 @@ function DesktopTile({
               style={{
                 paddingTop: 'var(--label-padding-top)',
                 fontSize: isDesktop
-                  ? 'clamp(11px, 12cqw, var(--font-size-label))'
-                  : 'var(--font-size-label)',
-                lineHeight: 'var(--line-height-label)',
+                  ? 'calc(clamp(11px, 12cqw, var(--font-size-label)) * var(--cp-font-scale))'
+                  : 'calc(var(--font-size-label) * var(--cp-font-scale))',
+                lineHeight: isDesktop
+                  ? 'var(--line-height-label)'
+                  : 'min(var(--line-height-label) * var(--cp-font-scale), (100cqh - var(--icon-size) - var(--label-padding-top)) / 2)',
                 display: '-webkit-box',
                 // Desktop rows are sized for a single label line; a second
                 // line would be clipped, so truncate with an ellipsis instead.
@@ -1642,7 +1645,9 @@ function DesktopTile({
                 WebkitBoxOrient: 'vertical',
               }}
             >
-              {tile.title}
+              {isDesktop ? tile.title : tile.title.split(/(?<=[a-z])(?=[A-Z])/).map((part, index) => (
+                <Fragment key={index}>{index > 0 && <wbr />}{part}</Fragment>
+              ))}
             </span>
           </button>
         ) : null}

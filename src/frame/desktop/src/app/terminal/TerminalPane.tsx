@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { useI18n } from '../../i18n/provider'
+import { useThemeMode } from '../../theme/provider'
 import { copyText } from '../../components/delivery'
 import { useTerminalDialogs } from './useTerminalDialogs'
 import type { Frame, Tab } from './rpc'
@@ -12,6 +13,7 @@ const font = 'Cascadia Mono, Consolas, SFMono-Regular, Menlo, DejaVu Sans Mono, 
 
 function LocalTerminal({ session, active }: { session: Session; active: boolean }) {
   const { t } = useI18n()
+  const { fontSize } = useThemeMode()
   const { paste } = useTerminalDialogs()
   const host = useRef<HTMLDivElement>(null)
   const emulator = useRef<Terminal | null>(null)
@@ -90,6 +92,11 @@ function LocalTerminal({ session, active }: { session: Session; active: boolean 
       terminal.dispose()
     }
   }, [session])
+
+  useLayoutEffect(() => {
+    emulator.current!.options.fontSize = Math.round(14 * fontSize.scale)
+    measure.current()
+  }, [fontSize, session])
 
   useLayoutEffect(() => {
     const terminal = emulator.current!

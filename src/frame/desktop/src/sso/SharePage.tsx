@@ -16,6 +16,7 @@ import { AuthPageFrame } from '../auth/AuthPageFrame'
 import { endSessionInPlace } from '../auth/signOut'
 import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
+import { scaledFontSize } from '../theme/typography'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { useZonePresentation } from '../presentation/zone'
 import { denialText } from './denial'
@@ -279,7 +280,7 @@ function ShareCard({ view, switched, onSignOut }: { view: ShareView; switched: b
       <>
         {did && <DidLoginForm redirectUrl={back} requiredDid={recipient} purpose="share" inviteId={inviteId} sharedAction={action} />}
         {did && (providers.length > 0 || (!signedIn && (password || register || guest))) && (
-          <Divider sx={{ color: 'text.secondary', fontSize: 13 }}>{t('sso.share.or')}</Divider>
+          <Divider sx={{ color: 'text.secondary', fontSize: scaledFontSize(13) }}>{t('sso.share.or')}</Divider>
         )}
         {!signedIn && password && (
           <Button fullWidth variant="outlined" disabled={busy} endIcon={<ChevronRight size={18} />}
