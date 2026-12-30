@@ -58,7 +58,7 @@ class ValidationTests(unittest.TestCase):
             (state / "node_data" / "WAL").write_bytes(b"committed state")
             (state / "node.pem").write_text("synthetic secret")
             (state / "credentials.json").write_text('{"private":"synthetic secret"}')
-            for name in ("cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json"):
+            for name in ("cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl"):
                 (state / name).write_text('{"synthetic":"evidence"}')
             (state / "node.toml").write_text('node_id=1')
             (state / "node.daemon.log").write_text("failure evidence")
@@ -71,7 +71,7 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual((case / "diagnostics/node.daemon.log").read_text(), "failure evidence")
             self.assertFalse((case / "diagnostics/node.pem").exists())
             self.assertFalse((case / "diagnostics/credentials.json").exists())
-            for name in ("cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json"):
+            for name in ("cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl"):
                 self.assertEqual((case / "diagnostics" / name).read_text(), '{"synthetic":"evidence"}')
 
     def test_cleanup_report_rejects_missing_cycles_gc_scope_and_final_state(self):

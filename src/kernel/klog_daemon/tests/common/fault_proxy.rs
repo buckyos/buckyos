@@ -4,15 +4,28 @@ use tokio::task::{JoinHandle, JoinSet};
 
 pub struct RaftProxy {
     enabled: watch::Sender<bool>,
+    delay_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
     task: JoinHandle<()>,
 }
 
 impl RaftProxy {
     pub async fn start(port: u16, target: u16) -> Result<Self, String> {
+        Self::start_throttled(port, target, std::time::Duration::ZERO).await
+    }
+
+    pub async fn start_throttled(
+        port: u16,
+        target: u16,
+        delay: std::time::Duration,
+    ) -> Result<Self, String> {
         let listener = TcpListener::bind(("127.0.0.1", port))
             .await
             .map_err(|e| e.to_string())?;
         let (enabled, mut state) = watch::channel(true);
+        let delay_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+            delay.as_millis().try_into().unwrap(),
+        ));
+        let shared_delay = delay_ms.clone();
         let task = tokio::spawn(async move {
             let mut connections = JoinSet::new();
             loop {
@@ -24,9 +37,27 @@ impl RaftProxy {
                     incoming = listener.accept() => {
                         let Ok((mut source, _)) = incoming else { break; };
                         if !*state.borrow() { continue; }
+                        let delay = std::time::Duration::from_millis(shared_delay.load(std::sync::atomic::Ordering::Relaxed));
                         connections.spawn(async move {
                             if let Ok(mut destination) = TcpStream::connect(("127.0.0.1", target)).await {
-                                let _ = tokio::io::copy_bidirectional(&mut source, &mut destination).await;
+                                if delay.is_zero() {
+                                    let _ = tokio::io::copy_bidirectional(&mut source, &mut destination).await;
+                                } else {
+                                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                                    let (mut input, mut output) = source.split();
+                                    let (mut reply, mut request) = destination.split();
+                                    let upload = async {
+                                        let mut buffer = [0; 1024];
+                                        loop {
+                                            let count = input.read(&mut buffer).await?;
+                                            if count == 0 { return request.shutdown().await; }
+                                            tokio::time::sleep(delay).await;
+                                            request.write_all(&buffer[..count]).await?;
+                                        }
+                                    };
+                                    let download = tokio::io::copy(&mut reply, &mut output);
+                                    let _ = tokio::try_join!(upload, async { download.await.map(|_| ()) });
+                                }
                             }
                         });
                     }
@@ -34,7 +65,19 @@ impl RaftProxy {
                 }
             }
         });
-        Ok(Self { enabled, task })
+        Ok(Self {
+            enabled,
+            delay_ms,
+            task,
+        })
+    }
+
+    pub fn set_delay(&self, delay: std::time::Duration) {
+        self.delay_ms.store(
+            delay.as_millis().try_into().unwrap(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.enabled.send_modify(|_| {});
     }
 
     pub fn set_enabled(&self, enabled: bool) {

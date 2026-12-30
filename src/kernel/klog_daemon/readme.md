@@ -264,7 +264,7 @@ checkpoint/backup 的构建和恢复工作区使用 `data_dir/state_store.rocks/
 
 ## 恢复运维
 
-普通用户无需介入选主、日志重传与快照追赶；进程重启由外部 supervisor 负责，klog 尚未接入系统托管。成员替换、晋升意图确认和灾备的数据取舍由管理员或明确授权的控制面负责，不自动清库或 bootstrap。
+普通用户无需介入选主、日志重传与快照追赶；进程重启由外部 supervisor 负责，klog 尚未接入系统托管。成员替换、晋升意图确认、中断后的联合配置续接和灾备的数据取舍由管理员或明确授权的控制面负责，不自动清库或 bootstrap。
 
 新增 admin 专用 `/klog/admin/recovery` 返回成员版本、joint quorum、复制进度及分级恢复建议；诊断返回 200 不表示业务可用。`klog_daemon admin --config operator.toml status` 查询状态，`promote`、`replace`、`remove-learner` 默认只输出计划，执行需要 `--apply --expected-membership V`。使用单独的管理员配置和私钥；请求超时先回读实际状态，不自动重发成员写入。配置例子、完整流程和备份约束见 [恢复运维与故障验证](../../../design/klog/recovery.md)。
 
@@ -281,3 +281,5 @@ checkpoint/backup 的构建和恢复工作区使用 `data_dir/state_store.rocks/
 恢复先校验完整候选库，再原子切换 CURRENT_STATE；普通用户无需参与正常追赶和中断清理。原生引擎临时文件并非硬配额，Windows、硬断电和真实 ENOSPC 尚未实测。格式、回归与同配置资源对比见 [流式快照设计](../../../design/klog/snapshot-streaming.md)。
 
 容量诊断的 `state.status` 为 `ready` 时才带一致的状态库采样；`busy` / `timed_out` / `error` 分别表示锁被占用、250 ms 采样等待超时及读取失败，均不伪造空状态。`snapshots`、`disk` 和 `maintenance` 独立返回，快照安装期间仍可观察空间预算。HTTP 200 表示诊断响应成功，不保证状态库采样可用。
+
+成员变更中途退出后，先运行 `admin --config operator.toml status`；若联合配置已应用且有新旧 quorum，审查 `resume-membership` 计划，再加 `--apply --expected-membership <计划版本>`。续接保留既有目标，退出 voter 集合的节点保留为 learner，另行清理。操作边界见 [恢复运维](../../../design/klog/recovery.md)，本机交叉场景见 [成员交叉验证](../../../design/klog/membership-pressure.md)。

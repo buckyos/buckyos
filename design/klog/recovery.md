@@ -11,6 +11,7 @@
 | 快照接收/发布中断 | 下次启动按 CURRENT_STATE 选择完整库，清理未发布 generation 和已识别暂存文件，依据持久状态重新生成或继续接收 | klog；见 [快照与 IO](snapshot-io.md) |
 | 磁盘容量低于阈值 | 暂停增长型写入，保留读取、复制和管理；恢复到高水位后自动开放写入 | 管理员扩容、修复磁盘或批准安全 retention；不自动删除未知用途的数据 |
 | 无法确认多数派 | 保留进程、等待原成员和网络恢复；拒绝需要 quorum 的操作 | 自动重试；持续异常需要管理员诊断。一次超时不能证明永久失去 quorum |
+| joint 配置提交后原调用方或 Leader 退出 | 按新旧两组 quorum 继续复制；不自动完成原请求的第二步 | 管理员回读当前 Leader，审查并执行带版本的 resume-membership；原 retain 意图未持久化 |
 | learner 加入后晋升中断，或节点被降级/移除 | 保留已有 membership，重启不自动重新加入或晋升 | 管理员或已授权控制面确认当前意图后执行带版本检查的操作 |
 | 节点永久损坏、换盘、换地址 | 有 quorum 时先加入新 ID 的 learner，追平后替换旧 voter | 管理员选择替换目标；未来系统可依据预授权策略自动执行，当前没有策略引擎 |
 | 身份缺失/不匹配、未知格式、存储缺失或损坏 | 拒绝启动或 Fatal 非零退出，保留数据 | 管理员检查与修复；supervisor 应限制重启频率，不能反复清库 |
@@ -51,7 +52,7 @@ klog_daemon admin --config operator.toml promote --node-id 4
 klog_daemon admin --config operator.toml promote --node-id 4 --apply --expected-membership 42
 ```
 
-变更命令默认只打印 `outcome=plan_only`，包括操作者、端点、成员版本、变更前后 voters/quorum、复制进度与需追上的 applied 位置。执行必须同时指定 `--apply` 和计划中的 `--expected-membership`；示例 42 不能照抄。客户端先获取新诊断，版本变化就拒绝；服务端在串行成员锁和线性一致屏障后再次检查版本。计划和复制进度不锁住集群，提交时仍可能因新日志未追平而被拒绝。
+变更命令默认只打印 `outcome=plan_only`，包括操作者、端点、成员版本、完整 voter_groups_before/required_quorums_before、变更前后 voters/quorum、移除 voter 的 retained_as_learners、复制进度与需追上的 applied 位置。执行必须同时指定 `--apply` 和计划中的 `--expected-membership`；示例 42 不能照抄。客户端先获取新诊断，版本变化就拒绝；服务端在串行成员锁和线性一致屏障后再次检查版本。计划和复制进度不锁住集群，提交时仍可能因新日志未追平而被拒绝。
 
 晋升通过既有 change-membership 增量构造目标 voters，保留其他成员；只有已追平 learner 可以新增为 voter。新建 learner 继续使用已认证 auto-join 或 add-learner 接口，管理工具不更改节点身份和配置。
 
@@ -78,6 +79,18 @@ klog_daemon admin --config operator.toml remove-learner --node-id 2 --apply --ex
 
 写请求发送一次，不自动重试。超时或响应丢失时，操作可能已经提交；CLI 非零退出并提示结果未知。先重新执行 status，再根据**实际**状态选择下一步：新 voter 已存在则不重复晋升，替换完成且旧节点为 learner 则进入清理，learner 已不存在则删除已完成。成员版本已变化时生成新计划，不能把旧版本替换成最新值后盲目重放原意图。
 
+如果 status 显示两组 voters、成员版本已应用，而原成员请求已经中断，应先恢复新旧两组所需 quorum，再用当前 Leader 的端点审查续接计划：
+
+```bash
+klog_daemon admin --config operator.toml resume-membership
+klog_daemon admin --config operator.toml resume-membership --apply --expected-membership 43
+klog_daemon admin --config operator.toml status
+```
+
+这里的 43 仅为示例，必须使用新计划的版本。默认只输出计划；目标固定为持久 membership 的最后一组 voters，不能借续接修改目标。已稳定、未应用、无 quorum、陈旧版本或不同目标均拒绝。联合配置期间即使 readiness=true，提交仍要求新旧两组各自的多数。不要把旧组的 `quorum_before` 单值当作联合配置的全部约束，使用 `required_quorums_before`。
+
+OpenRaft 的第二步依赖原调用方继续执行；持久 membership 不包含原请求的 retain 选择，因此此处不自动猜测删除意图。CLI 续接统一使用 retain=true，将退出 voter 集合的旧节点保留为 learner；确认结果后用单独的 remove-learner 计划清理。显式 HTTP change-membership 也可续接，但仍需当前版本及相同目标，并由管理员明确 retain 选择。正常选主和副本追赶继续自动进行，普通业务用户无需操作。
+
 回归会在真实 remove-learner 已处理后丢弃 HTTP 响应，确认 CLI 只发送一次 POST，并可回读已完成的状态。操作身份和 request_id 的审计帮助关联这类不确定结果。
 
 ## 备份与灾备约束
@@ -98,6 +111,8 @@ Raft 快照服务于同一集群的副本追赶，不是完整灾备包。快照
 - learner 重启后旧 voter 意图不自动晋升；管理员显式晋升、默认计划不写入、陈旧版本拒绝、越权诊断拒绝。
 - 三 voter 集群中替换损坏的离线 voter，保持三 voter 目标和 quorum=2，数据及去重结果保留，删除旧 learner 后旧进程重启不自动重新加入。
 - 成员操作已提交但响应丢失，只发送一次写请求并回读结果；低磁盘诊断区分写入背压与 quorum。
+
+成员变更中断与控制面压力组合见 [成员交叉验证](membership-pressure.md)，包含联合配置未应用时重启、切主后显式续接、快照携带联合配置和新旧 quorum 的独立判定。
 
 既有测试继续覆盖 Fatal、普通全体重启、切主、存储错误、快照取消/发布失败、清理与 purge 后真实快照追赶。此文件的本机 TCP 代理测试覆盖连接开关；内核 netem、跨 VM 非对称分区、WAL EIO/只读启动拒绝和多位置 ENOSPC 已另有隔离场景，范围以 [故障演练](fault-drills.md) 的矩阵为准。凭据轮换、灾备导入和完整长跑仍待专项交付或执行，后续测试顺序见 [覆盖审查](test-coverage.md)。真实 Follower ENOSPC 已由有界独立 ext4 场景验证，包含多数派继续写和修复后原身份恢复，见 [故障演练](fault-drills.md)。另有三台专用 VM 的进程崩溃、Leader VM 重启和对称认证隧道分区，逐项核对全部确认日志与幂等结果，见 [故障演练](fault-drills.md)。这些 VM 运行独立 daemon，不是已集成的 BuckyOS 多 OOD；未修改原有 BuckyOS 节点。
 

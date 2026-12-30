@@ -536,6 +536,25 @@ pub async fn spawn_node_with_raft_proxy(
     )
     .await
 }
+pub async fn spawn_learner_with_raft_proxy(
+    node_id: u64,
+    port: u16,
+    cluster: &str,
+    bootstrap: bool,
+    targets: &[String],
+    proxy_port: u16,
+) -> Result<TestNode, String> {
+    spawn_node_with_optional_raft_timing(
+        node_id,
+        port,
+        cluster,
+        bootstrap,
+        targets,
+        "learner",
+        (None, Some(proxy_port)),
+    )
+    .await
+}
 
 async fn spawn_node_with_optional_raft_timing(
     node_id: u64,
@@ -741,8 +760,8 @@ pub async fn wait_node_listeners_after_spawn(
         let mut listening = true;
         for (target, path) in [
             (admin_port, "/klog/admin/health"),
-            (inter_node_port, "/klog/data/query"),
-            (rpc_port, "/klog/data/query"),
+            (inter_node_port, "/klog/data/query?limit=1"),
+            (rpc_port, "/klog/data/query?limit=1"),
         ] {
             match client
                 .get(format!("http://127.0.0.1:{target}{path}"))

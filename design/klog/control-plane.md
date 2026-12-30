@@ -16,7 +16,7 @@
 
 leader 串行处理成员变更，经过线性一致性屏障读取最新 membership。add-learner 对同 ID 和相同端点幂等，拒绝同 ID 换端点；remove-learner 拒绝删除 voter。晋升采用 leader 端的增量 promote-learner 操作，要求节点已是 learner 并追上已应用位置。完整 change-membership 需要 expected_membership 版本前置条件；拒绝陈旧版本、空 voter 集合、未知节点和未追上的新增 voter。
 
-auto-join 默认只加入 learner；明确指定 voter 才请求晋升。重启已有 Raft 状态的节点不自动重新加入，防止已移除节点在重启后复活。joint consensus 或尚未应用的 membership 期间拒绝新变更并允许调用方重试。若 auto-join 在加入 learner 后、晋升前退出，重启保持 learner，需管理者显式晋升；不会为了恢复启动意图自动改变已持久化 membership。
+auto-join 默认只加入 learner；明确指定 voter 才请求晋升。重启已有 Raft 状态的节点不自动重新加入，防止已移除节点在重启后复活。尚未应用的 membership 期间拒绝新变更。已应用的 joint consensus 只允许 admin 用当前 expected_membership 和已记录的最后一组 voters 续接为单一配置；其他成员操作和临时换目标仍拒绝。中断原请求不会自动补齐第二步，管理员须先回读并审查 `resume-membership` 计划，见 [恢复运维](recovery.md)。若 auto-join 在加入 learner 后、晋升前退出，重启保持 learner，需管理者显式晋升；不会为了恢复启动意图自动改变已持久化 membership。
 
 ## 认证实现边界
 

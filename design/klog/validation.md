@@ -16,7 +16,7 @@
 | `vm` | 三台专用 VM 的认证隧道、崩溃、重启、对称分区及 Raft 转发段 netem、隔离卷只读/EIO/多位置 ENOSPC、2 万/10 万/50 万档、连续离线/安装中断及参数化长跑入口 | 全部确认日志与 meta/CAS 历史恢复、原身份/幂等校验和资源/延迟实测；不代表物理宿主或系统多 OOD 验收 |
 | `planned` | 多 OOD、灾备导入 | 尚无完整可执行场景；显式选择时返回 `not_run`，不会通过 |
 
-已补本机独立参考模型、实际 RocksDB 存储组合与有界业务历史判定，运行/重放及范围见 [模型与历史验证](model-history.md)。下一阶段补 retention/快照交叉场景和独立故障域演练，再设置容量长跑的吞吐、P99、积压和恢复时间门槛。2 万/10 万条跨 VM 已有全内容与 CAS 历史记录，50 万与长跑入口已建立，完整 50 万及小时级验收待操作者执行，见 [大状态基线](vm-large-state.md) 和 [长跑手册](scale-soak.md)。这些固定历史不能代替任意并发历史验证。覆盖边界、独立判定与下一批测试顺序见 [覆盖审查](test-coverage.md)。真实 Follower 磁盘满已有专用隔离入口；跨 VM 已覆盖 WAL 只读启动拒绝、EIO 和多位置 ENOSPC，具体范围见故障演练；灾备验收需等一致备份校验与导入工具完成。当前清单不伪造这些能力。
+已补本机独立参考模型、实际 RocksDB 存储组合与有界业务历史判定，运行/重放及范围见 [模型与历史验证](model-history.md)。已补 retention/快照交叉场景；成员变更与控制面压力见 [成员交叉验证](membership-pressure.md)，独立故障域演练仍待安排，再设置容量长跑的吞吐、P99、积压和恢复时间门槛。2 万/10 万条跨 VM 已有全内容与 CAS 历史记录，50 万与长跑入口已建立，完整 50 万及小时级验收待操作者执行，见 [大状态基线](vm-large-state.md) 和 [长跑手册](scale-soak.md)。这些固定历史不能代替任意并发历史验证。覆盖边界、独立判定与下一批测试顺序见 [覆盖审查](test-coverage.md)。真实 Follower 磁盘满已有专用隔离入口；跨 VM 已覆盖 WAL 只读启动拒绝、EIO 和多位置 ENOSPC，具体范围见故障演练；灾备验收需等一致备份校验与导入工具完成。当前清单不伪造这些能力。
 
 ## 入口
 
@@ -97,3 +97,5 @@ unit-library 还覆盖 capacity 在安装锁被占用时的真实签名 HTTP 响
 清理恢复回归新增 `unit-cleanup-oracle`、`cluster-retention-recovery`，并扩展 `unit-state-model`。手动 `local-cleanup-soak` 单列 `soak` 层，不由普通 Cargo、all 或 cluster 套件启动；参数、真实 TTL 覆盖及资源判定见 [清理恢复手册](retention-recovery.md)。统一入口保留三个 `cleanup-*` 报告/历史文件白名单，成功时仍删除数据库及测试私钥；清理报告缺失、时间不足、范围不符或副本证据不全均失败。
 
 跨 VM 外层报告通过 `validation_issues` 透出子报告未执行/失败原因，终端同步显示。二进制不匹配的错误和阶段事件包含 expected/actual SHA-256；`not_run` 保持未执行，不改成通过。`--preflight-only` 明确报告二进制一致性尚未检查，构建、部署、预检与运行的顺序见 [长跑手册](scale-soak.md)。
+
+成员变化新增 `unit-membership-pressure` 与 `cluster-membership-pressure`，使用五个本机 daemon 和有界查询负载，不连接 VM。成功后仍保留 `membership-events.jsonl`、`membership-report.json`，详见 [成员交叉验证](membership-pressure.md)。

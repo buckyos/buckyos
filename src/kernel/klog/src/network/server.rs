@@ -914,7 +914,7 @@ impl KNetworkServer {
         }
 
         let _change = state.membership_changes.lock().await;
-        let metrics = match Self::membership_state(&state).await {
+        let metrics = match Self::membership_state(&state, false).await {
             Ok(value) => value,
             Err(response) => return response,
         };
@@ -996,7 +996,7 @@ impl KNetworkServer {
         }
 
         let _change = state.membership_changes.lock().await;
-        let metrics = match Self::membership_state(&state).await {
+        let metrics = match Self::membership_state(&state, true).await {
             Ok(value) => value,
             Err(response) => return response,
         };
@@ -1028,6 +1028,15 @@ impl KNetworkServer {
             }
         };
 
+        let groups = metrics.membership_config.membership().get_joint_config();
+        if groups.len() == 2 && groups.last() != Some(&voter_ids.iter().copied().collect()) {
+            return Self::service_error_response(KLogServiceError::new(
+                StatusCode::CONFLICT.as_u16(),
+                KLogErrorCode::VersionConflict,
+                "Resuming joint membership must preserve its recorded target voters",
+                generate_trace_id(),
+            ));
+        }
         for node_id in &voter_ids {
             if let Err(response) = Self::check_promotion_ready(&metrics, *node_id) {
                 return response;
@@ -1067,7 +1076,7 @@ impl KNetworkServer {
         }
 
         let _change = state.membership_changes.lock().await;
-        let metrics = match Self::membership_state(&state).await {
+        let metrics = match Self::membership_state(&state, false).await {
             Ok(value) => value,
             Err(response) => return response,
         };
@@ -1134,7 +1143,7 @@ impl KNetworkServer {
             return response;
         }
         let _change = state.membership_changes.lock().await;
-        let metrics = match Self::membership_state(&state).await {
+        let metrics = match Self::membership_state(&state, false).await {
             Ok(value) => value,
             Err(response) => return response,
         };
@@ -1180,6 +1189,7 @@ impl KNetworkServer {
 
     async fn membership_state(
         state: &KNetworkServerState,
+        allow_committed_joint: bool,
     ) -> Result<openraft::RaftMetrics<KNodeId, KNode>, Response> {
         if let Err(error) = state.raft.ensure_linearizable().await {
             let status = if error.forward_to_leader::<KNode>().is_some() {
@@ -1193,12 +1203,8 @@ impl KNetworkServer {
             ));
         }
         let metrics = state.raft.metrics().borrow().clone();
-        if metrics
-            .membership_config
-            .membership()
-            .get_joint_config()
-            .len()
-            != 1
+        let groups = metrics.membership_config.membership().get_joint_config();
+        if (groups.len() != 1 && !(allow_committed_joint && groups.len() == 2))
             || *metrics.membership_config.log_id() > metrics.last_applied
         {
             return Err(Self::error_response(

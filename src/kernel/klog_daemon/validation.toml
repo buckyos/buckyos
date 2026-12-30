@@ -539,3 +539,21 @@ run_ignored = true
 manual = true
 assertions = "参数化本机清理长跑、真实 TTL GC、持续写入/retention 与反复 Follower 快照追赶和重启、完整剩余记录及资源窗口"
 loopback = true
+
+[[scenario]]
+id = "unit-membership-pressure"
+suite = "unit"
+kind = "rust"
+target = "membership_pressure"
+case = "joint_quorum_*"
+assertions = "联合配置的新旧 quorum 均须满足，单侧多数不算可提交"
+loopback = false
+
+[[scenario]]
+id = "cluster-membership-pressure"
+suite = "cluster"
+kind = "rust"
+target = "membership_pressure"
+case = "joint_membership_resumes_*"
+assertions = "联合配置中途重启/切主、陈旧管理计划拒绝、查询/快照/认证压力及资源释放"
+loopback = true

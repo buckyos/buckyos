@@ -64,11 +64,25 @@ impl KLogRecoveryReport {
                 "Local state cannot distinguish an unjoined node from a removed node. Inspect the current leader and authorized join intent before adding it.",
             );
         } else if !self.membership_stable {
-            add(
-                "await_membership",
-                RecoveryExecutor::Automatic,
-                "Raft completes committed membership changes when quorum is available. Retry diagnosis; do not submit a competing membership change.",
-            );
+            let applied = self
+                .health
+                .last_applied
+                .map(|id| id.index)
+                .zip(self.membership_version)
+                .is_some_and(|(applied, member)| applied >= member);
+            if self.voter_groups.len() == 2 && applied {
+                add(
+                    "review_joint_membership",
+                    RecoveryExecutor::Administrator,
+                    "An interrupted caller can leave a committed joint configuration. Inspect the current leader and review resume-membership with its current version; keep the recorded target. The original retain policy is not persisted, so CLI resume retains former voters as learners for separate cleanup.",
+                );
+            } else {
+                add(
+                    "await_membership",
+                    RecoveryExecutor::Automatic,
+                    "Wait for the pending membership entry to commit with all required quorums. If the caller was interrupted, a committed joint configuration requires explicit review before completion.",
+                );
+            }
         }
         if self.health.disk.blocked {
             add(

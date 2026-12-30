@@ -272,7 +272,7 @@ def retain_or_clean(state, case_dir, status, keep_passed=False):
     for path in state.rglob("*"):
         if path.is_symlink() or not path.is_file():
             continue
-        if path.name.endswith((".daemon.log", ".processes.jsonl", ".toml")) or path.name in {"cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json"}:
+        if path.name.endswith((".daemon.log", ".processes.jsonl", ".toml")) or path.name in {"cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl"}:
             target = evidence / path.relative_to(state)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
