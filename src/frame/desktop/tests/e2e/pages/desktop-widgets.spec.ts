@@ -37,6 +37,44 @@ async function cellPoint(page: Page, col: number, row: number) {
   return { x: clock.x + col * colStep + colStep / 2, y: clock.y + row * rowStep + rowStep / 2 }
 }
 
+test.describe('desktop clock', () => {
+  test.use({ locale: 'en-US', timezoneId: 'UTC' })
+
+  test.beforeEach(async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-12-31T23:58:00Z') })
+    await seedSparseDesktop(page)
+    await page.goto('/?scenario=normal')
+    await expect(page.locator('.cp-clock__time')).toHaveText('11:58 PM')
+    await page.clock.pauseAt(new Date('2026-12-31T23:58:50Z'))
+  })
+
+  test('a late first tick still updates at the next whole minute', async ({ page }) => {
+    await page.clock.fastForward(22_000)
+    await expect(page.locator('.cp-clock__time')).toHaveText('11:59 PM')
+    await page.clock.runFor(48_000)
+    await expect(page.locator('.cp-clock__time')).toHaveText('12:00 AM')
+  })
+
+  test('visibility and focus each refresh the clock immediately and realign the next tick', async ({ page }) => {
+    const time = page.locator('.cp-clock__time')
+    await page.clock.setSystemTime(new Date('2027-01-01T00:05:30Z'))
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect(time).toHaveText('12:05 AM')
+    await expect(page.locator('.cp-clock__date')).toHaveText('Jan 1, 2027')
+    await expect(page.locator('.cp-clock__weekday')).toHaveText('Fri')
+
+    await page.clock.setSystemTime(new Date('2027-01-01T00:09:40Z'))
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(time).toHaveText('12:09 AM')
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('focus'))
+    })
+    await page.clock.runFor(20_000)
+    await expect(time).toHaveText('12:10 AM')
+  })
+})
+
 test.describe('desktop menu and widgets', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 

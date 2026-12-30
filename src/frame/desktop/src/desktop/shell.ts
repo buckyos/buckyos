@@ -49,19 +49,24 @@ export function useMinuteClock() {
   const [now, setNow] = useState(() => new Date())
 
   useEffect(() => {
-    let intervalId: number | undefined
-    const timeoutId = window.setTimeout(() => {
-      setNow(new Date())
-      intervalId = window.setInterval(() => {
-        setNow(new Date())
-      }, 60_000)
-    }, 60_000 - (Date.now() % 60_000))
+    let timeoutId: number
+    function refresh() {
+      window.clearTimeout(timeoutId)
+      const current = new Date()
+      setNow(current)
+      timeoutId = window.setTimeout(refresh, 60_000 - (current.getTime() % 60_000))
+    }
+    function onVisibilityChange() {
+      if (document.visibilityState === 'visible') refresh()
+    }
 
+    refresh()
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       window.clearTimeout(timeoutId)
-      if (intervalId) {
-        window.clearInterval(intervalId)
-      }
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [])
 
