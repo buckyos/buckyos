@@ -160,6 +160,25 @@ test('§5 1/2/5/6/7/14: a new wish — analyze, code and run from its card; each
   await page.keyboard.press('Escape')
 })
 
+test('a card whose wish is still being read offers no next step: a press must not start an analysis of it', async ({ page, api }) => {
+  const ws = await api.demo(ALICE, 'quarterly', `wish slow ${Date.now()}`)
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  let reads = 0
+  await page.route('**/kapi/aiworkspace', async (route) => {
+    const body = route.request().postData() ?? ''
+    if (body.includes('"doc.read') && body.includes(`"${WISH}"`) && !body.includes(`"${BLOCK}"`)) { reads += 1; await held }
+    await route.continue()
+  })
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const card = wishCard(page, WISH)
+  await expect(card).toBeVisible()
+  await expect.poll(() => reads).toBeGreaterThan(0)
+  await expect(card.getByTestId('aiws-wish-next')).toHaveCount(0)
+  release()
+  await expect(card.getByTestId('aiws-wish-next')).toHaveAttribute('data-action', 'analyze')
+})
+
 test('§5 3/13: a warning of the analysis comes first, in bold, and coding still goes on; changing the request after it asks first — cancel keeps the text, going on makes the requirements and the macro out of date', async ({ page, api }) => {
   test.slow()
   const ws = await api.demo(ALICE, 'quarterly', `wish warn ${Date.now()}`)

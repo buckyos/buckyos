@@ -445,7 +445,9 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
   }
   if (compact) return <div {...common}>{head}{state}</div>
   const canEdit = mode === 'edit' && f.writeReason === null && f.executorOk
-  const next = mode === 'edit' && f.canUpdate ? nextStep(tab, w, f, store, wishId, cellId, text, publish) : null
+  // until the wish (and what a background macro may do) is read, its next step is not known
+  const known = Boolean(w.payload) && (!f.delegated || Boolean(macro.data) || Boolean(macro.error))
+  const next = known && mode === 'edit' && f.canUpdate ? nextStep(tab, w, f, store, wishId, cellId, text, publish) : null
   const stale: Record<WishTab, boolean> = {
     prompt: false,
     analysis: f.hasAnalysis && f.needsAnalysis,
