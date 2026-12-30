@@ -5,7 +5,7 @@
 `vm-large-state-20k` 与 `vm-large-state-100k` 是显式选择的 manual/ignored 场景，复用三个专用 VM 的身份、认证隧道、归属锁、失败留证与清理入口。只验证独立 klog daemon，不涉及完整 BuckyOS/多 OOD 接入。现有 VM 共用 PVE/底层存储，不能代表独立物理故障域。
 
 ```bash
-CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.py --inventory src/target/klog-lab/lab-104-106/inventory.json --scenario vm-large-state-20k
+CARGO_INCREMENTAL=0 CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.py --inventory src/target/klog-lab/lab-104-106/inventory.json --scenario vm-large-state-20k
 ```
 
 10 万档将上述 `--scenario` 改为 `vm-large-state-100k`，不会从 2 万档自动晋级。
@@ -46,13 +46,13 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 3. 写 128 条恢复前对照日志；与恢复并发阶段均为 4 个客户端，每次调用结束后等待 20 ms。批量造数每次等待 10 ms；发送率受 RPC 时长影响，不是固定吞吐。使用现有固定桶延迟直方图，统计成功和失败；原始请求/结果另外落盘，规模及重试次数有上限。
 4. 恢复隧道，同时持续业务日志写入与第二组 32 个键的 CAS 竞争。日志至少持续 3 秒且覆盖追赶观察窗口；追加上限分别为 3968 / 32768 条、追赶最多 120 秒、单请求最多 128 次且总重试窗口 30 秒。可重试错误只放行 Timeout/Unavailable/NotLeader/LeaderUnavailable/Overloaded，用原 request ID/内容重试；其他错误或预算耗尽直接失败。meta 保留原 expected_revision/内容，可重试的 LeaderUnavailable/NotLeader/Overloaded 有界重试。可能提交的 put/delete 遇到 Timeout/Unavailable 时，先以 strong_read 查询该键及全局 revision：只有完整前态且全局版本未变才重试；精确后态且版本仅前进一次才确认提交；并发竞争中读到另一候选值时确认落败。重试后的 VersionConflict 只有此前存在未知结果才进入读回确认，不直接合成为成功。读回发现额外变更、错误键/版本或不完整页面立即失败；最多 128 次、间隔 250 ms，含读回的整体窗口 30 秒。原始超时、读回内容和确认方式分别留证，报告单列读回确认次数；应当被拒绝的 stale/ABA 操作仍要求收到明确且不可重试的 VersionConflict。它们遇到 Timeout/Unavailable 后，先强一致回读确认原值与全局 revision 未变，再使用相同旧 expected_revision 有界重试；收到明确冲突后再次回读验证不变。任意意外成功、值/版本变化或不可重试错误均失败，不把“未变”的读结果直接当成冲突。整个流程最多 30 秒、128 次写请求，报告单列 conflicts_retried_after_unknown。
 5. Follower 必须安装新的大快照（snapshot index 满足同一实际水位下界，并验证 CURRENT_STATE generation 切换），并达到恢复前固定 applied 水位且 ready。恢复时间从开始恢复隧道计量，另记录全部隧道命令返回到观察到追平的时间；包含控制命令/轮询成本，不是内部 install 的纯 CPU/IO 时长。必须有业务写入和 CAS 请求的调用区间与该窗口相交。报告恢复前、整个并发阶段及与追赶窗口重叠部分的延迟，成功/失败分开。
-6. 通过恢复后的节点执行第三组 CAS 历史，等待全部副本到达最终固定水位。逐页核对每一条已确认日志的 ID、消息、时间戳、node_id、request_id、level、source 和 attrs；拒绝缺失、额外、重复或倒序项。meta 使用稳定 revision 游标分页，逐 key/value/revision 对照历史模型，并在副本间比较全部字段。旧游标必须返回 CursorStale；幂等重试必须返回原 ID；身份文件保持不变。2 万档重试首条，10 万档重试第 90000 条，使验证锚点仍位于产品默认 5 分钟去重窗口内；不扩大 TTL，也不声称窗口外永久去重。
+6. 通过恢复后的节点执行第三组 CAS 历史，等待全部副本到达最终固定水位。逐页核对每一条已确认日志的 ID、消息、时间戳、node_id、request_id、level、source 和 attrs；拒绝缺失、额外、重复或倒序项。meta 使用稳定 revision 游标分页，逐 key/value/revision 对照历史模型，并在副本间比较全部字段。旧游标必须返回 CursorStale；身份文件保持不变。快照去重锚点分别为第 1 / 90000 / 490000 条，按首次调用到重试完成的年龄检查产品默认 5 分钟窗口。年龄不足 270 秒时必须实际重试并返回原 ID；请求超时、ID 改变或完成时越过安全窗口均失败。年龄达到 270 秒则不发送旧请求，记录 `snapshot.status=outside_safe_window`。2 万快速场景仍要求该项 verified；10 万、50 万及相应种子的 soak 可继续验证其他性质，但必须明确报告 `fresh_only_snapshot_window_unverified`，不能计为快照 TTL 窗口内去重验收。所有规模额外发起一个新序列，通过恢复节点写入后分别经恢复节点和另一节点重试，20 秒内均须返回同一 ID，纳入历史模型并再次等待副本水位。不会扩大产品 TTL 或复用过期序列制造新数据。
 
 每组 CAS 历史对 32 个独立键执行同 revision 的两个并发 put，必须恰有一个提交、一个 VersionConflict（包含严格读回确认的落败）；旧版本 delete 被拒绝，正确版本 delete 返回原值，按 expected=0 重建后拒绝旧版本 ABA 更新，每四个键最终保留一次删除。全局 revision 必须按已确认变更逐次递增，失败不得消费版本。三组共 96 次竞争、288 次预期冲突，最终 976 个键、revision 1312；实际报告为准，任一不符合即失败。读回确认只适用于这里可穷举的两个候选值、单个 meta 历史执行器和唯一下一版本；不能当作通用客户端重试机制。这是有明确期望的有限历史，不是通用线性一致性检查器。
 
 ## 结果与清理
 
-`large-history.daemon.log` 保存调用意图及结果，包含原 payload 和区间；`capacity-history.daemon.log` 保存预算、状态可用性及请求耗时；每个节点保存 `resources.json`、`resource-samples.jsonl`；`large-state.json` 汇总固定水位、追赶时间、延迟、历史计数和预算，catchup 中还包含每节点 capacity_status_counts 与有界直方图 capacity_latency。统一入口记录源代码/二进制摘要和执行判定。采样失败或缺少任一 phase 的数据不能通过。
+`large-history.daemon.log` 保存调用意图及结果，包含原 payload 和区间；`capacity-history.daemon.log` 保存预算、状态可用性及请求耗时；每个节点保存 `resources.json`、`resource-samples.jsonl`；`large-state.json` 汇总固定水位、追赶时间、延迟、历史计数和预算，catchup 中还包含每节点 capacity_status_counts 与有界直方图 capacity_latency。`large-state.json` 使用报告 schema 2，分别记录 `dedup.snapshot`、`dedup.fresh` 和覆盖范围；统一入口校验完整历史/资源标志、新请求重试及 TTL 证据，不能只凭 Rust 退出码通过。`large-state-progress.json` 在固定水位追平、尾部排空、去重检查及初次全量历史核对后原子更新，始终属于阶段证据，不能代替最终报告。外层 `measurements.json` 同时收集阶段报告，`validation_checks` 和终端保留成功场景的覆盖限制。统一入口记录源代码/二进制摘要和执行判定。采样失败或缺少任一 phase 的数据不能通过。
 
 每轮检查三个节点的快照日志：按需重建至多一次，原 Leader 的复用次数必须大于零；正常 snapshot policy 构建另列 `built_total`，实际安装完成另列 `installed_total`。10 万档中，若首份快照传输/安装期间新策略快照推进 purge，Follower 可能需要再次安装；不能把重复安装与获取时按需重建混为同一计数。报告缺少复用、反复按需重建、无追赶重叠业务或历史不一致均失败。
 

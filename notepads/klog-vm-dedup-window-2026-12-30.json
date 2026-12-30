@@ -1,0 +1,42 @@
+{
+  "source": "src/target/klog-validation/vm-ff09d0a0fa62",
+  "status": "failed",
+  "reason": "dedup verification prerequisite expired: anchor age 727508694us leaves insufficient margin within the 5-minute TTL; recovery dedup was not verified",
+  "dedup_age_us": 727508694,
+  "nodes": [
+    {
+      "node": 1,
+      "status": "complete",
+      "rss_peak_bytes": 453525504,
+      "hwm_peak_bytes": 453525504,
+      "mem_available_min_bytes": 1067180032,
+      "open_fds_peak": 199,
+      "temporary_logical_peak_bytes": 1307846334,
+      "disk_free_min_bytes": 20279742464,
+      "max_sampling_gap_ms": 5019.4758779980475
+    },
+    {
+      "node": 2,
+      "status": "complete",
+      "rss_peak_bytes": 249802752,
+      "hwm_peak_bytes": 250023936,
+      "mem_available_min_bytes": 1423527936,
+      "open_fds_peak": 286,
+      "temporary_logical_peak_bytes": 1965841708,
+      "disk_free_min_bytes": 25469325312,
+      "max_sampling_gap_ms": 4974.017915999866
+    },
+    {
+      "node": 3,
+      "status": "complete",
+      "rss_peak_bytes": 395976704,
+      "hwm_peak_bytes": 395976704,
+      "mem_available_min_bytes": 1215623168,
+      "open_fds_peak": 192,
+      "temporary_logical_peak_bytes": 1307555039,
+      "disk_free_min_bytes": 22029717504,
+      "max_sampling_gap_ms": 4994.132647996594
+    }
+  ],
+  "scope": "Original failed run. No final large-state.json, no complete post-recovery log/meta scan. Sampled resource peaks are lower bounds."
+}

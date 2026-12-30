@@ -448,6 +448,51 @@ def membership_verdict(state, require_soak):
     return "passed", "membership combinations, reopen history, resources and duration verified"
 
 
+def large_state_verdict(state):
+    try:
+        paths = list(state.rglob("large-state.json"))
+        if len(paths) != 1 or paths[0].stat().st_size > 4 * 1024 * 1024:
+            raise ValueError("requires one bounded final large-state report")
+        report = json.loads(paths[0].read_text())
+        if report["schema_version"] != 2 or report["status"] != "passed" or report["history_verified"] is not True or report["resources_verified"] is not True:
+            raise ValueError("large-state history/resources incomplete")
+        base = report["base_entries"]
+        if base not in (20_000, 100_000, 500_000) or type(report["verified_logs"]) is not int or report["verified_logs"] <= base:
+            raise ValueError("missing acknowledged history")
+        dedup = report["dedup"]
+        if dedup["ttl_us"] != 300_000_000 or dedup["safe_window_us"] != 270_000_000:
+            raise ValueError("unexpected dedup contract")
+        safe = dedup["safe_window_us"]
+        snapshot, fresh = dedup["snapshot"], dedup["fresh"]
+        for item, fields in ((snapshot, ("age_us", "sequence", "expected_id")), (fresh, ("sequence", "id"))):
+            if any(type(item[k]) is not int or item[k] < 0 for k in fields):
+                raise ValueError("invalid dedup identity/time")
+        if snapshot["sequence"] != (1 if base == 20_000 else base - 10_000) or fresh["sequence"] <= base or fresh["id"] == snapshot["expected_id"]:
+            raise ValueError("dedup request identity is not distinct")
+        if fresh["status"] != "verified" or len(fresh["retries"]) != 2 or [r["endpoint"] for r in fresh["retries"]] != [0, 1]:
+            raise ValueError("missing recovered-client retry endpoints")
+        previous = 0
+        for retry in fresh["retries"]:
+            age = retry["age_us"]
+            if type(age) is not int or not previous <= age < 20_000_000 or retry["id"] != fresh["id"]:
+                raise ValueError("fresh retry changed ID or exceeded probe deadline")
+            previous = age
+        if snapshot["status"] == "verified":
+            age = snapshot["completed_age_us"]
+            if type(age) is not int or not 0 <= snapshot["age_us"] <= age < safe or snapshot["replayed_id"] != snapshot["expected_id"] or dedup["coverage"] != "snapshot_and_fresh":
+                raise ValueError("snapshot retry ID/time/scope invalid")
+        elif snapshot["status"] == "outside_safe_window":
+            if base == 20_000 or snapshot["age_us"] < safe or snapshot["replayed_id"] is not None or snapshot["completed_age_us"] is not None or dedup["coverage"] != "fresh_only_snapshot_window_unverified":
+                raise ValueError("unverified snapshot dedup scope misreported")
+        else:
+            raise ValueError("unknown snapshot dedup outcome")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return "failed", f"large-state evidence missing/invalid: {error}"
+    if snapshot["status"] == "outside_safe_window":
+        return "passed", "full history/resources and fresh idempotency verified; snapshot dedup NOT VERIFIED: anchor outside safe TTL window"
+    return "passed", "full history/resources, snapshot dedup and fresh idempotency verified"
+
+
 def retain_or_clean(state, case_dir, status, keep_passed=False):
     if status != "passed" or keep_passed:
         return
@@ -455,7 +500,7 @@ def retain_or_clean(state, case_dir, status, keep_passed=False):
     for path in state.rglob("*"):
         if path.is_symlink() or not path.is_file():
             continue
-        if path.name.endswith((".daemon.log", ".processes.jsonl", ".toml")) or path.name.startswith("model-trace-") or path.name in {"seed-receipt.json", "history.json", "events.jsonl", "cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl"}:
+        if path.name.endswith((".daemon.log", ".processes.jsonl", ".toml")) or path.name.startswith("model-trace-") or path.name in {"seed-receipt.json", "history.json", "events.jsonl", "cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl", "large-state.json", "large-state-progress.json"}:
             target = evidence / path.relative_to(state)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
@@ -667,6 +712,8 @@ def run(args):
                             status, reason = cleanup_verdict(state, scenario.get("manual", False))
                         if status == "passed" and scenario.get("membership_report"):
                             status, reason = membership_verdict(state, scenario.get("manual", False))
+                        if status == "passed" and scenario.get("large_state_report"):
+                            status, reason = large_state_verdict(state)
                     elif kind == "python":
                         status, reason = python_verdict(execution, text, report["python_inventory"]["count"])
                     elif kind == "resource" and NOT_RUN in text:

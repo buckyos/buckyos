@@ -403,6 +403,7 @@ assertions = "专用客体私有挂载与有界镜像、真实 enospc_snapshot_i
 
 [[scenario]]
 id = "vm-large-state-20k"
+large_state_report = true
 suite = "vm"
 kind = "rust"
 target = "cross_vm"
@@ -418,11 +419,13 @@ suite = "unit"
 kind = "rust"
 target = "cross_vm"
 case = "large_state::tests::*"
+exclude_cases = ["large_state::tests::recovered_client_dedup_checks_new_request_across_local_nodes"]
 assertions = "大状态日志全字段与 meta/CAS 历史拒绝遗漏、重复、错误版本；选主重试不掩盖不确定结果"
 loopback = false
 
 [[scenario]]
 id = "vm-large-state-100k"
+large_state_report = true
 suite = "vm"
 kind = "rust"
 target = "cross_vm"
@@ -456,6 +459,7 @@ assertions = "同一集群三轮捕获候选代且旧指针未发布，SIGKILL �
 
 [[scenario]]
 id = "vm-large-state-500k"
+large_state_report = true
 suite = "vm"
 kind = "rust"
 target = "cross_vm"
@@ -467,6 +471,7 @@ assertions = "50 万条 1 KiB 跨 VM 快照追赶、全历史/meta/CAS、2 GiB �
 
 [[scenario]]
 id = "vm-soak"
+large_state_report = true
 suite = "vm"
 kind = "rust"
 target = "cross_vm"
@@ -755,3 +760,12 @@ run_ignored = true
 manual = true
 loopback = false
 assertions = "独立有界镜像中 stage 成功预留和 IO 后的 enospc-race，真实错误、旧状态/purge 屏障、修复重试、完整历史及临时目录清理"
+
+[[scenario]]
+id = "cluster-recovered-client-dedup"
+suite = "cluster"
+kind = "rust"
+target = "cross_vm"
+case = "large_state::tests::recovered_client_dedup_checks_new_request_across_local_nodes"
+loopback = true
+assertions = "恢复后使用新序列跨 Follower/Leader 重试返回同一 ID，全部副本无额外写入，过期锚点不发送"

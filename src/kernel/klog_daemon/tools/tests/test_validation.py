@@ -76,7 +76,7 @@ class ValidationTests(unittest.TestCase):
             (state / "node_data" / "WAL").write_bytes(b"committed state")
             (state / "node.pem").write_text("synthetic secret")
             (state / "credentials.json").write_text('{"private":"synthetic secret"}')
-            for name in ("cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl"):
+            for name in ("cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl", "large-state.json", "large-state-progress.json"):
                 (state / name).write_text('{"synthetic":"evidence"}')
             (state / "node.toml").write_text('node_id=1')
             (state / "node.daemon.log").write_text("failure evidence")
@@ -89,8 +89,69 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual((case / "diagnostics/node.daemon.log").read_text(), "failure evidence")
             self.assertFalse((case / "diagnostics/node.pem").exists())
             self.assertFalse((case / "diagnostics/credentials.json").exists())
-            for name in ("cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl"):
+            for name in ("cleanup-report.json", "cleanup-history.jsonl", "cleanup-model-trace.json", "membership-report.json", "membership-events.jsonl", "large-state.json", "large-state-progress.json"):
                 self.assertEqual((case / "diagnostics" / name).read_text(), '{"synthetic":"evidence"}')
+
+    def test_large_state_dedup_scope_and_history_are_required(self):
+        report = {"schema_version":2,"status":"passed","history_verified":True,"resources_verified":True,
+                  "base_entries":500000,"verified_logs":519000,"dedup":{"ttl_us":300000000,"safe_window_us":270000000,
+                  "coverage":"fresh_only_snapshot_window_unverified",
+                  "snapshot":{"status":"outside_safe_window","sequence":490000,"expected_id":490708,
+                              "age_us":727508694,"replayed_id":None,"completed_age_us":None},
+                  "fresh":{"status":"verified","sequence":519000,"id":520000,
+                           "retries":[{"endpoint":0,"id":520000,"age_us":5000},{"endpoint":1,"id":520000,"age_us":9000}]}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "large-state.json"
+            self.assertEqual(validation.large_state_verdict(root)[0], "failed")
+            (root / "large-state-progress.json").write_text(json.dumps(report))
+            self.assertEqual(validation.large_state_verdict(root)[0], "failed")
+            path.write_text(json.dumps(report))
+            status, reason = validation.large_state_verdict(root)
+            self.assertEqual(status, "passed")
+            self.assertIn("NOT VERIFIED", reason)
+            mutations = [(("history_verified",), False), (("resources_verified",), False), (("status",), "incomplete"),
+                         (("dedup", "fresh", "status"), "not_run"), (("dedup", "fresh", "retries"), []),
+                         (("dedup", "fresh", "sequence"),490000), (("dedup", "fresh", "id"),490708),
+                         (("dedup", "fresh", "retries", 1, "id"),520001),
+                         (("dedup", "fresh", "retries", 1, "age_us"),20000000),
+                         (("dedup", "fresh", "retries", 1, "age_us"),4999),
+                         (("dedup", "fresh", "retries", 1, "endpoint"),0),
+                         (("dedup", "snapshot", "age_us"),269999999),
+                         (("dedup", "snapshot", "replayed_id"),490708),
+                         (("dedup", "snapshot", "status"),"verified"),
+                         (("dedup", "coverage"),"snapshot_and_fresh")]
+            for keys, value in mutations:
+                with self.subTest(keys=keys):
+                    changed = json.loads(json.dumps(report))
+                    target = changed
+                    for key in keys[:-1]:
+                        target = target[key]
+                    target[keys[-1]] = value
+                    path.write_text(json.dumps(changed))
+                    self.assertEqual(validation.large_state_verdict(root)[0], "failed")
+            report["base_entries"] = 20000
+            snapshot = report["dedup"]["snapshot"]
+            snapshot["sequence"] = 1
+            path.write_text(json.dumps(report))
+            self.assertEqual(validation.large_state_verdict(root)[0], "failed")
+            report["dedup"]["coverage"] = "snapshot_and_fresh"
+            snapshot.update(status="verified",age_us=269000000,replayed_id=490708,completed_age_us=269999999)
+            path.write_text(json.dumps(report))
+            self.assertEqual(validation.large_state_verdict(root)[0], "passed")
+            for key, value in [("age_us",270000000),("completed_age_us",270000000),("completed_age_us",268000000),("replayed_id",490709)]:
+                changed = json.loads(json.dumps(report))
+                changed["dedup"]["snapshot"][key] = value
+                path.write_text(json.dumps(changed))
+                self.assertEqual(validation.large_state_verdict(root)[0], "failed")
+
+    def test_large_state_scenarios_require_final_evidence(self):
+        scenarios = {s["id"]: s for s in validation.load_catalog(validation.MODULE / "validation.toml")}
+        for name in ["vm-large-state-20k", "vm-large-state-100k", "vm-large-state-500k", "vm-soak"]:
+            self.assertTrue(scenarios[name]["large_state_report"])
+        local = scenarios["cluster-recovered-client-dedup"]
+        self.assertTrue(local["loopback"])
+        self.assertEqual(validation.scenario_names(scenarios["unit-vm-large-state"], [local["case"]]), [])
 
     def test_cleanup_report_rejects_missing_cycles_gc_scope_and_final_state(self):
         node = lambda n: {"node":n,"clean_shutdown":True,"scratch_entries":0,"generations":1,"reopened_live_count":64,"dedup_count":100,"dedup_limit":500}

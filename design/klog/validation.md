@@ -117,7 +117,7 @@ unit-library 还覆盖 capacity 在安装锁被占用时的真实签名 HTTP 响
 
 清理恢复回归新增 `unit-cleanup-oracle`、`cluster-retention-recovery`，并扩展 `unit-state-model`。手动 `local-cleanup-soak` 单列 `soak` 层，不由普通 Cargo、all 或 cluster 套件启动；参数、真实 TTL 覆盖及资源判定见 [清理恢复手册](retention-recovery.md)。统一入口保留三个 `cleanup-*` 报告/历史文件白名单，成功时仍删除数据库及测试私钥；清理报告缺失、时间不足、范围不符或副本证据不全均失败。
 
-跨 VM 外层报告通过 `validation_issues` 透出子报告未执行/失败原因，终端同步显示。二进制不匹配的错误和阶段事件包含 expected/actual SHA-256；`not_run` 保持未执行，不改成通过。`--preflight-only` 明确报告二进制一致性尚未检查，构建、部署、预检与运行的顺序见 [长跑手册](scale-soak.md)。
+跨 VM 外层报告通过 `validation_issues` 透出子报告未执行/失败原因，终端同步显示。 `validation_checks` 同时保留成功场景的证据范围；大状态及 soak 必须提供 schema 2 最终报告，阶段进度文件不能使其通过。快照锚点超出 TTL 安全窗口时，较大规模只可报告全量历史/资源及新请求幂等验证通过，终端明确显示 snapshot dedup NOT VERIFIED。2 万场景继续强制旧锚点验证；本机 `cluster-recovered-client-dedup` 检查新序列跨节点重试和不发送过期锚点，见 [大状态判定](vm-large-state.md)。二进制不匹配的错误和阶段事件包含 expected/actual SHA-256；`not_run` 保持未执行，不改成通过。`--preflight-only` 明确报告二进制一致性尚未检查，构建、部署、预检与运行的顺序见 [长跑手册](scale-soak.md)。
 
 成员变化新增 `unit-membership-pressure` 与 `cluster-membership-pressure`，使用五个本机 daemon 和有界查询负载，不连接 VM。成功后仍保留 `membership-events.jsonl`、`membership-report.json`，详见 [成员交叉验证](membership-pressure.md)。
 

@@ -661,16 +661,105 @@ async fn meta_history(
     )
 }
 
+const DEDUP_SAFE_WINDOW_US: u64 = 270_000_000;
+
 fn anchor_age_us(started: Option<u64>, now: u64) -> Result<u64, String> {
-    let age = now
-        .checked_sub(started.ok_or("dedup anchor time missing")?)
-        .ok_or("dedup anchor clock went backwards")?;
-    if age >= 270_000_000 {
-        return Err(format!(
-            "dedup verification prerequisite expired: anchor age {age}us leaves insufficient margin within the 5-minute TTL; recovery dedup was not verified"
-        ));
-    }
-    Ok(age)
+    now.checked_sub(started.ok_or("dedup anchor time missing")?)
+        .ok_or_else(|| "dedup anchor clock went backwards".into())
+}
+
+fn snapshot_dedup_evidence(
+    sequence: u64,
+    expected_id: u64,
+    age_us: u64,
+    replay: Option<(u64, u64)>,
+) -> Result<Value, String> {
+    let status = match replay {
+        Some((id, completed_age)) => {
+            if id != expected_id || completed_age < age_us || completed_age >= DEDUP_SAFE_WINDOW_US
+            {
+                return Err("snapshot dedup retry changed ID or exceeded its safe window".into());
+            }
+            "verified"
+        }
+        None if age_us >= DEDUP_SAFE_WINDOW_US => "outside_safe_window",
+        None => return Err("snapshot dedup was not checked inside its safe window".into()),
+    };
+    Ok(
+        json!({"status":status,"sequence":sequence,"expected_id":expected_id,"age_us":age_us,
+        "replayed_id":replay.map(|v|v.0),"completed_age_us":replay.map(|v|v.1)}),
+    )
+}
+
+async fn verify_snapshot_dedup(
+    client: &KLogClient,
+    run: &str,
+    sequence: u64,
+    expected_id: u64,
+    started: Option<u64>,
+    origin: Instant,
+) -> Result<Value, String> {
+    let age = anchor_age_us(started, origin.elapsed().as_micros() as u64)?;
+    let replay = if age < DEDUP_SAFE_WINDOW_US {
+        let response = timeout(
+            Duration::from_micros((DEDUP_SAFE_WINDOW_US - age).min(10_000_000)),
+            client.append_log(request(run, sequence)),
+        )
+        .await
+        .map_err(|_| "snapshot dedup retry timed out inside safe window".to_string())?
+        .map_err(error)?;
+        Some((
+            response.id,
+            anchor_age_us(started, origin.elapsed().as_micros() as u64)?,
+        ))
+    } else {
+        None
+    };
+    snapshot_dedup_evidence(sequence, expected_id, age, replay)
+}
+
+async fn verify_fresh_dedup(
+    clients: &[Arc<KLogClient>; 2],
+    run: &str,
+    ledger: &mut Ledger,
+    file: &Journal,
+    origin: Instant,
+) -> Result<Value, String> {
+    let sequence = ledger
+        .sequences
+        .last_key_value()
+        .map_or(1, |(seq, _)| seq + 1);
+    let started = origin.elapsed().as_micros() as u64;
+    journal(
+        file,
+        json!({"event":"fresh-dedup-intent","sequence":sequence,"start_us":started}),
+    )?;
+    timeout(Duration::from_secs(20), async {
+        let first = clients[0].append_log(request(run, sequence)).await.map_err(error)?.id;
+        ledger.acknowledge(first, sequence)?;
+        journal(file, json!({"event":"fresh-dedup-ack","sequence":sequence,"id":first,"end_us":origin.elapsed().as_micros() as u64}))?;
+        let mut retries = Vec::new();
+        for (endpoint, client) in clients.iter().enumerate() {
+            let id = client.append_log(request(run, sequence)).await.map_err(error)?.id;
+            let age = anchor_age_us(Some(started), origin.elapsed().as_micros() as u64)?;
+            journal(file, json!({"event":"fresh-dedup-retry","sequence":sequence,"id":id,"endpoint":endpoint,"age_us":age}))?;
+            if id != first || age >= 20_000_000 {
+                return Err("fresh recovered-client retry changed ID or exceeded safe window".into());
+            }
+            retries.push(json!({"endpoint":endpoint,"id":id,"age_us":age}));
+        }
+        Ok(json!({"status":"verified","sequence":sequence,"id":first,"retries":retries}))
+    }).await.map_err(|_| "fresh recovered-client dedup timed out; result unverified".to_string())?
+}
+
+fn save_large_progress(directory: &Path, progress: &Value) -> Result<(), String> {
+    let pending = directory.join("large-state-progress.json.pending");
+    fs::write(
+        &pending,
+        serde_json::to_vec_pretty(progress).map_err(error)?,
+    )
+    .map_err(error)?;
+    fs::rename(pending, directory.join("large-state-progress.json")).map_err(error)
 }
 
 struct Load {
@@ -1371,6 +1460,10 @@ impl Lab {
         for &(id, seq) in &concurrent.acknowledged {
             ledger.acknowledge(id, seq)?;
         }
+        let mut progress = json!({"schema_version":1,"status":"incomplete","stage":"fixed_goal_reached",
+            "base_entries":entries,"victim":victim,"catchup":catchup,"acknowledged_logs":ledger.logs.len(),
+            "history_verified":false,"resources_verified":false});
+        save_large_progress(&self.local, &progress)?;
         let generation_after = self
             .ssh(
                 victim,
@@ -1446,34 +1539,62 @@ impl Lab {
         } else {
             entries - 2 * SNAPSHOT_INTERVAL
         };
-        let dedup_age_us = anchor_age_us(
-            if entries == 20_000 {
-                baseline.anchor_started_us
-            } else {
-                seed.anchor_started_us
-            },
-            origin.elapsed().as_micros() as u64,
-        )?;
+        progress["stage"] = "tail_drained".into();
+        progress["drained_at_us"] = drained_at.into();
+        progress["generation_before"] = generation_before.clone().into();
+        progress["generation_after"] = generation_after.clone().into();
+        save_large_progress(&self.local, &progress)?;
+        let first = *ledger
+            .sequences
+            .get(&dedup_sequence)
+            .ok_or("dedup anchor missing")?;
+        let snapshot_dedup = self
+            .guarded(verify_snapshot_dedup(
+                &recovered_clients[0],
+                &self.remote,
+                dedup_sequence,
+                first,
+                if entries == 20_000 {
+                    baseline.anchor_started_us
+                } else {
+                    seed.anchor_started_us
+                },
+                origin,
+            ))
+            .await?;
         journal(
             &file,
-            json!({"event":"snapshot-dedup-check","sequence":dedup_sequence,"age_us":dedup_age_us}),
+            json!({"event":"snapshot-dedup-check","evidence":snapshot_dedup}),
         )?;
-        let first = *ledger
-            .logs
-            .iter()
-            .find(|(_, seq)| **seq == dedup_sequence)
-            .ok_or("dedup anchor missing")?
-            .0;
-        if self
-            .client(victim)
-            .append_log(request(&self.remote, dedup_sequence))
-            .await
-            .map_err(error)?
-            .id
-            != first
-        {
-            return Err("idempotent retry changed after snapshot install".into());
+        progress["snapshot_dedup"] = snapshot_dedup.clone();
+        save_large_progress(&self.local, &progress)?;
+        if entries == 20_000 && snapshot_dedup["status"] != "verified" {
+            return Err("20k fast recovery requires snapshot dedup inside its safe window".into());
         }
+        let fresh_dedup = self
+            .guarded(verify_fresh_dedup(
+                &recovered_clients,
+                &self.remote,
+                &mut ledger,
+                &file,
+                origin,
+            ))
+            .await?;
+        let dedup = json!({"safe_window_us":DEDUP_SAFE_WINDOW_US,"ttl_us":300_000_000,
+            "coverage":if snapshot_dedup["status"] == "verified" { "snapshot_and_fresh" } else { "fresh_only_snapshot_window_unverified" },
+            "snapshot":snapshot_dedup,"fresh":fresh_dedup});
+        progress["dedup"] = dedup.clone();
+        progress["stage"] = "dedup_checked".into();
+        progress["acknowledged_logs"] = ledger.logs.len().into();
+        save_large_progress(&self.local, &progress)?;
+        let current_leader = self.leader(&[1, 2, 3], &[1, 2, 3]).await?;
+        let verified_goal = self
+            .health_report(current_leader)
+            .await?
+            .last_applied
+            .ok_or("missing post-dedup waterline")?
+            .index;
+        self.wait_applied(verified_goal).await?;
         if self
             .ssh(victim, &format!("cat {}/data/identity.json", self.remote))
             .await?
@@ -1482,6 +1603,10 @@ impl Lab {
             return Err("large snapshot recovery changed identity".into());
         }
         self.guarded(self.verify_large(&ledger)).await?;
+        progress["history_verified"] = true.into();
+        progress["verified_logs"] = ledger.logs.len().into();
+        progress["stage"] = "initial_history_verified".into();
+        save_large_progress(&self.local, &progress)?;
         let soak_report = if let Some(config) = self.soak.clone() {
             Some(self.run_soak(config, &mut ledger, &file).await?)
         } else {
@@ -1563,7 +1688,7 @@ impl Lab {
             }
             snapshot_activity.push(json!({"node":node,"rebuilt_on_demand":rebuilt,"reused":reused,"built_total":built,"installed_total":installed}));
         }
-        let report = json!({"schema_version":1,"status":"passed","soak":soak_report,"base_entries":entries,"concurrent_entry_budget":self.large_state.unwrap().concurrent_entries(),"dedup_sequence":dedup_sequence,"dedup_age_us":dedup_age_us,"snapshot_activity":snapshot_activity,"payload_bytes":1024,"meta_seed_keys":META_KEYS,"verified_logs":ledger.logs.len(),"verified_meta_keys":ledger.meta.len(),"meta_revision":ledger.revision,"expected_cas_conflicts":ledger.conflicts,"victim":victim,"minimum_snapshot_index":minimum_snapshot,"snapshot_interval":SNAPSHOT_INTERVAL,"generation_before":generation_before,"generation_after":generation_after,"before":before,"leader_before":leader_before,"catchup":catchup,"drained_at_us":drained_at,"parallel_write_attempts_overlapping_recovery":overlap,"parallel_cas_races_overlapping_recovery":meta_overlap,"seed_latency":seed.latency.summary(),"pre_catchup_latency":comparison.latency.summary(),"concurrent_latency":concurrent.latency.summary(),"recovery_overlap_latency":recovery_latency.summary(),"recovery_overlap_failure_latency":recovery_failures.summary(),"concurrent_failure_latency":concurrent.failures.summary(),"concurrent_errors":concurrent.errors,"seed_errors":seed.errors,"meta_history":[offline_meta,concurrent_meta,recovered_meta],"snapshot_budgets":budgets,"sampling":"guest 100ms filesystem/RSS samples are lower bounds; VmHWM and reservation peaks are process lifetime values; recovery latency includes tunnel restore and polling; no production SLO"});
+        let report = json!({"schema_version":2,"status":"passed","history_verified":true,"resources_verified":true,"dedup":dedup,"soak":soak_report,"base_entries":entries,"concurrent_entry_budget":self.large_state.unwrap().concurrent_entries(),"snapshot_activity":snapshot_activity,"payload_bytes":1024,"meta_seed_keys":META_KEYS,"verified_logs":ledger.logs.len(),"verified_meta_keys":ledger.meta.len(),"meta_revision":ledger.revision,"expected_cas_conflicts":ledger.conflicts,"victim":victim,"minimum_snapshot_index":minimum_snapshot,"snapshot_interval":SNAPSHOT_INTERVAL,"generation_before":generation_before,"generation_after":generation_after,"before":before,"leader_before":leader_before,"catchup":catchup,"drained_at_us":drained_at,"parallel_write_attempts_overlapping_recovery":overlap,"parallel_cas_races_overlapping_recovery":meta_overlap,"seed_latency":seed.latency.summary(),"pre_catchup_latency":comparison.latency.summary(),"concurrent_latency":concurrent.latency.summary(),"recovery_overlap_latency":recovery_latency.summary(),"recovery_overlap_failure_latency":recovery_failures.summary(),"concurrent_failure_latency":concurrent.failures.summary(),"concurrent_errors":concurrent.errors,"seed_errors":seed.errors,"meta_history":[offline_meta,concurrent_meta,recovered_meta],"snapshot_budgets":budgets,"sampling":"guest 100ms filesystem/RSS samples are lower bounds; VmHWM and reservation peaks are process lifetime values; recovery latency includes tunnel restore and polling; no production SLO"});
         fs::write(
             self.local.join("large-state.json"),
             serde_json::to_vec_pretty(&report).map_err(error)?,
@@ -1740,11 +1865,133 @@ mod tests {
     }
 
     #[test]
-    fn expired_or_missing_anchor_cannot_be_reported_as_dedup_recovery() {
-        assert_eq!(anchor_age_us(Some(10), 269_000_010).unwrap(), 269_000_000);
-        assert!(anchor_age_us(Some(10), 270_000_010).is_err());
+    fn snapshot_dedup_separates_expiry_from_verified_replay() {
+        assert_eq!(anchor_age_us(Some(10), 727_508_704).unwrap(), 727_508_694);
         assert!(anchor_age_us(None, 10).is_err());
         assert!(anchor_age_us(Some(11), 10).is_err());
+        assert_eq!(
+            snapshot_dedup_evidence(1, 5, 269_000_000, Some((5, 269_999_999))).unwrap()["status"],
+            "verified"
+        );
+        for age in [270_000_000, 300_000_000, 727_508_694] {
+            let report = snapshot_dedup_evidence(1, 5, age, None).unwrap();
+            assert_eq!(report["status"], "outside_safe_window");
+            assert!(report["replayed_id"].is_null());
+            assert!(snapshot_dedup_evidence(1, 5, age, Some((5, age))).is_err());
+        }
+        assert!(snapshot_dedup_evidence(1, 5, 269_000_000, None).is_err());
+        assert!(snapshot_dedup_evidence(1, 5, 269_000_000, Some((6, 269_500_000))).is_err());
+        assert!(snapshot_dedup_evidence(1, 5, 269_000_000, Some((5, 270_000_000))).is_err());
+        assert!(snapshot_dedup_evidence(1, 5, 269_000_000, Some((5, 268_000_000))).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn recovered_client_dedup_checks_new_request_across_local_nodes() -> Result<(), String> {
+        common::require_localhost()?;
+        let ports = common::choose_unique_ports(3)?;
+        let cluster = format!("fresh_dedup_{}", ports[0]);
+        let mut nodes = common::spawn_three_voter_cluster_with_raft_timing(
+            &cluster,
+            ports[0],
+            ports[1],
+            ports[2],
+            common::TestRaftTiming {
+                election_timeout_min_ms: 1000,
+                election_timeout_max_ms: 2000,
+                heartbeat_interval_ms: 250,
+                install_snapshot_timeout_ms: 10000,
+            },
+        )
+        .await?;
+        let result = async {
+            let leader =
+                common::wait_consistent_leader_on_ports(&ports, Duration::from_secs(40)).await?;
+            let client = |node: &common::TestNode| {
+                Arc::new(
+                    KLogClient::from_daemon_addr(&format!("127.0.0.1:{}", node.rpc_port), 9001)
+                        .with_signer(common::security::signer(&cluster, 1, 0), node.node_id)
+                        .with_timeout(Duration::from_secs(5)),
+                )
+            };
+            let clients = [
+                client(nodes.iter().find(|n| n.node_id != leader).unwrap()),
+                client(nodes.iter().find(|n| n.node_id == leader).unwrap()),
+            ];
+            let path = common::unique_tmp_path("fresh-dedup.daemon.log");
+            let file = Arc::new(Mutex::new(fs::File::create(&path).map_err(error)?));
+            let mut ledger = Ledger::default();
+            let origin = Instant::now();
+            let before = clients[1]
+                .append_log(request(&cluster, 1))
+                .await
+                .map_err(error)?
+                .id;
+            ledger.acknowledge(before, 1)?;
+            let report = verify_fresh_dedup(&clients, &cluster, &mut ledger, &file, origin).await?;
+            assert_eq!(report["sequence"], 2);
+            assert_eq!(report["status"], "verified");
+            assert_eq!(report["retries"].as_array().unwrap().len(), 2);
+            let immediate = verify_snapshot_dedup(
+                &clients[0],
+                &cluster,
+                2,
+                report["id"].as_u64().unwrap(),
+                Some(0),
+                origin,
+            )
+            .await?;
+            assert_eq!(immediate["status"], "verified");
+            let expired = verify_snapshot_dedup(
+                &clients[0],
+                &cluster,
+                999,
+                before,
+                Some(0),
+                Instant::now() - Duration::from_micros(727_508_694),
+            )
+            .await?;
+            assert_eq!(expired["status"], "outside_safe_window");
+            assert!(expired["replayed_id"].is_null());
+            for node in &nodes {
+                let page = client(node)
+                    .query_log(KLogQueryRequest {
+                        strong_read: Some(true),
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(error)?;
+                assert_eq!(page.items.len(), 2);
+                for entry in &page.items {
+                    ledger.check_log(&cluster, entry)?;
+                }
+            }
+            let text = fs::read_to_string(path).map_err(error)?;
+            assert_eq!(text.matches("fresh-dedup-retry").count(), 2);
+            Ok(())
+        }
+        .await;
+        for node in &mut nodes {
+            node.stop().await;
+        }
+        result
+    }
+
+    #[test]
+    fn partial_progress_survives_without_claiming_final_acceptance() {
+        let root = common::unique_tmp_path("large-progress");
+        fs::create_dir_all(&root).unwrap();
+        let mut report =
+            json!({"status":"incomplete","stage":"fixed_goal_reached","history_verified":false});
+        save_large_progress(&root, &report).unwrap();
+        report["stage"] = "dedup_checked".into();
+        save_large_progress(&root, &report).unwrap();
+        let saved: Value =
+            serde_json::from_slice(&fs::read(root.join("large-state-progress.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved, report);
+        assert!(!root.join("large-state-progress.json.pending").exists());
+        assert!(!root.join("large-state.json").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -71,6 +71,26 @@ class VmDrillTests(unittest.TestCase):
             self.assertEqual(len(report["cleanup"]), 3)
             self.assertIn("offline", report["cleanup"][0]["error"])
 
+    def test_passed_result_keeps_unverified_dedup_scope_visible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "inventory.json"
+            path.write_text(json.dumps(self.inventory()))
+            output = root / "output"
+            reason = "full history/resources and fresh idempotency verified; snapshot dedup NOT VERIFIED: anchor outside safe TTL window"
+            def execute(*args, **kwargs):
+                nested = output / "validation"
+                nested.mkdir()
+                (nested / "result.json").write_text(json.dumps({"status":"passed","counts":{"passed":1,"failed":0,"not_run":0},
+                    "phases":[],"cases":[{"name":"large_state","status":"passed","reason":reason}]}))
+                return {"exit_code":0,"termination":None}
+            console = io.StringIO()
+            with patch.object(runner, "inspect", side_effect=lambda _, n: self.evidence(n)), patch.object(runner, "tracked_execute", side_effect=execute), patch.object(runner, "execute", return_value='{"status":"already_released"}'), contextlib.redirect_stdout(console):
+                self.assertEqual(runner.run(path, output), 0)
+            report = json.loads((output / "result.json").read_text())
+            self.assertEqual(report["validation_checks"][0]["reason"], reason)
+            self.assertIn(reason, console.getvalue())
+
     def test_nested_not_run_reason_reaches_outer_report_and_console(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -93,11 +113,12 @@ class VmDrillTests(unittest.TestCase):
             self.assertIn(reason, console.getvalue())
 
     def test_long_task_bounds_reject_overflow_and_wrong_scenario_options(self):
+        self.assertEqual(runner.execution_plan('vm-soak',40418,21,20000)['environment']['KLOG_VM_SOAK_RATE'],'21')
         plan=runner.execution_plan('vm-soak',86400,4,500000)
         self.assertEqual(plan['case_timeout_seconds'],95400)
         self.assertGreater(plan['outer_timeout_seconds'],plan['case_timeout_seconds'])
         self.assertEqual(runner.execution_plan('vm-large-state-500k')['resource_entries'],500000)
-        for args in [('vm-soak',59,1,20000),('vm-soak',86401,1,20000),('vm-soak',3600,51,20000),('vm-soak',86400,10,500000),('vm-soak',3600,1,0),('cross-vm-recovery',3600,None,None)]:
+        for args in [('vm-soak',40419,21,20000),('vm-soak',59,1,20000),('vm-soak',86401,1,20000),('vm-soak',3600,51,20000),('vm-soak',86400,10,500000),('vm-soak',3600,1,0),('cross-vm-recovery',3600,None,None)]:
             with self.subTest(args=args),self.assertRaises(ValueError):runner.execution_plan(*args)
 
     def test_resource_preflight_only_cannot_run_cleanup_or_pause_timers(self):
@@ -129,12 +150,12 @@ class VmDrillTests(unittest.TestCase):
             root = Path(tmp)
             state = root / 'validation/cases/soak/case/state/run'
             state.mkdir(parents=True)
-            for name in ['soak.json', 'node-1-resources.json', 'node-2-resources.json', 'node-3-resources.json']:
+            for name in ['large-state-progress.json', 'soak.json', 'node-1-resources.json', 'node-2-resources.json', 'node-3-resources.json']:
                 (state / name).write_text('{"status":"complete"}')
             (state / 'node-1.toml').write_text('private fixture configuration')
             (state / 'key.pem').write_text('private fixture key')
             collected = runner.collect_measurements(root)
-            self.assertEqual(len(collected), 4)
+            self.assertEqual(len(collected), 5)
             report = (root / 'measurements.json').read_text()
             self.assertNotIn('private', report)
             self.assertIn('node-3-resources.json', json.loads(report))

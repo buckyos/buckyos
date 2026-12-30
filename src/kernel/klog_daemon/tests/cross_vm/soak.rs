@@ -24,7 +24,7 @@ impl Config {
         if !(60..=86400).contains(&self.seconds)
             || !(1..=50).contains(&self.rate)
             || ![20_000, 100_000, 500_000].contains(&self.seed_entries)
-            || self.seed_entries + 131_200 + self.seconds * self.rate + 1 > 1_000_000
+            || self.seed_entries + 131_200 + self.seconds * self.rate + 2 > 1_000_000
         {
             return Err("soak requires 60..86400 seconds, 1..50 requests/s, seed 20000/100000/500000 and at most 1M total records including catchup allowance".into());
         }
@@ -286,6 +286,8 @@ mod tests {
     fn duration_rate_and_total_history_are_bounded() {
         for (seconds, rate, seed_entries, valid) in [
             (60, 1, 20000, true),
+            (40418, 21, 20000, true),
+            (40419, 21, 20000, false),
             (3600, 10, 500000, true),
             (86400, 4, 500000, true),
             (59, 1, 20000, false),

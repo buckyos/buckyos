@@ -64,7 +64,7 @@ def execution_plan(scenario, duration_seconds=None, rate_per_second=None, seed_e
         duration = 3600 if duration_seconds is None else duration_seconds
         rate = 10 if rate_per_second is None else rate_per_second
         seed = 500000 if seed_entries is None else seed_entries
-        if not 60 <= duration <= 86400 or not 1 <= rate <= 50 or seed not in [20000, 100000, 500000] or seed + 131200 + duration * rate + 1 > 1000000:
+        if not 60 <= duration <= 86400 or not 1 <= rate <= 50 or seed not in [20000, 100000, 500000] or seed + 131200 + duration * rate + 2 > 1000000:
             raise ValueError("soak requires 60..86400 seconds, rate 1..50, seed 20000/100000/500000 and total <= 1M including catchup allowance")
         env = {"KLOG_VM_SOAK_SECONDS": str(duration), "KLOG_VM_SOAK_RATE": str(rate), "KLOG_VM_SOAK_SEED": str(seed)}
         timeout = 9000 + duration
@@ -104,7 +104,7 @@ else:raise ValueError(action)
 
 def collect_measurements(output):
     measurements = {}
-    for name in ['large-state.json', 'soak.json', 'node-1-resources.json', 'node-2-resources.json', 'node-3-resources.json']:
+    for name in ['large-state.json', 'large-state-progress.json', 'soak.json', 'node-1-resources.json', 'node-2-resources.json', 'node-3-resources.json']:
         paths = list((output / 'validation/cases').glob(f'*/*/state/*/{name}'))
         if len(paths) > 1:
             raise ValueError('ambiguous measurement reports')
@@ -165,6 +165,10 @@ def run(inventory_path, output, scenario="cross-vm-recovery", *, duration_second
         executed = tracked_execute(command, REPO, env, output / "runner.log", plan["outer_timeout_seconds"], graceful=True)
         result["execution"] = executed
         report = json.loads((output / "validation/result.json").read_text())
+        result["validation_checks"] = [
+            {"name": item.get("name", "validation"), "status": item["status"], "reason": str(item.get("reason", ""))[:1000]}
+            for item in report.get("cases", [])
+        ]
         result["validation_issues"] = [
             {"name": item.get("name", item.get("scenario", "validation")),
              "status": item["status"],
@@ -200,6 +204,9 @@ def run(inventory_path, output, scenario="cross-vm-recovery", *, duration_second
         except Exception as error:
             result.update(status="failed", measurement_error=str(error))
         write_json(output / "result.json", result)
+    for check in result.get("validation_checks", []):
+        if check["status"] == "passed":
+            print(f"passed: {check['name']}: {check['reason']}", flush=True)
     for issue in result.get("validation_issues", []):
         print(f"{issue['status']}: {issue['name']}: {issue['reason']}", flush=True)
     print(f"Result: {result['status']}; {output / 'result.json'}", flush=True)

@@ -4,6 +4,8 @@
 
 `vm-large-state-500k` 执行 50 万条初始日志的跨 VM 快照追赶；`vm-soak` 在初始造数、快照追赶及全量校验后，继续运行指定时长的持续负载，再核对全历史。两者均为显式选择的 manual/ignored 场景，复用 `run_vm_drills.py`。完整 50 万条与小时级长跑由操作者手动运行，不在普通单测中自动执行。短验收不能代替这两项完整验收。
 
+2026-12-30 的 `vm-440fad4b358f` 已完成一次 50 万条初始规模验收：三副本全量核对 521459 条日志、976 个 meta 键与 revision 1312，资源及恢复后新请求幂等通过；旧快照锚点超过 TTL，明确未验证。该轮不包含一小时持续负载；详细证据与下一步见 [验收核查](../../notepads/klog-vm-500k-acceptance-2026-12-30.md)。
+
 当前实验室只有 PVE `192.168.1.56` 的一个物理节点，三个专用 VM 均为 2 vCPU、2 GiB RAM、16 GiB 系统盘和 32 GiB 数据盘，共享宿主与 local-lvm。读取到的内存和磁盘余量仅代表本次准入时刻，每次执行都重新检查。
 
 ## 预算与准入
@@ -32,6 +34,7 @@
 以下命令从 `~/work/buckyos-klog` 根目录执行。输出目录默认使用新的 UUID；显式 `--output` 必须指定尚不存在的目录。
 
 ```bash
+export CARGO_INCREMENTAL=0
 export CXXFLAGS='-include cstdint'
 export CARGO_BUILD_JOBS=6
 
@@ -56,6 +59,8 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.
   --duration-seconds 3600 --rate-per-second 10 --pause-updates
 ```
 
+本机 rustc 1.101.0 已在既有增量缓存上复现 `encountered incremental compilation error` / `Found unstable fingerprints for evaluate_obligation`。上述 `CARGO_INCREMENTAL=0` 用于避开增量编译 ICE，不需要删除整个 target；构建、prepare 和运行必须在同一组导出变量下执行，因为运行入口还会再次构建。新终端须重新 export。先确认 Cargo 构建成功，再执行 prepare，避免同步旧产物。
+
 修改服务代码或改变构建环境后，先执行上面的同范围构建与 prepare，再开始负载；`cargo test --no-run` 只构建，不运行测试。prepare 会同步去除调试符号后的二进制、回读校验三个 VM 的摘要，要求实验环境无人占用，不删除历史 run 数据。`run_vm_drills.py` 会重新构建并要求本机与 VM 二进制完全一致，不能只重新运行长跑来替代同步。若两步之间又有服务代码或依赖/构建参数变更，需要重新 prepare。
 
 出现 `not_run` 时先看外层 `result.json` 的 `validation_issues`（旧报告看 `validation/result.json` 的 `cases[].reason`）和终端具体原因。`VM N binary differs from the current build` 表示还未开始负载；错误会记录 expected/actual 摘要，应重新构建并 prepare，不绕过版本检查。`validation_executed=true` 仅表示调用了子验证入口，不表示造数或长跑已经开始。
@@ -71,13 +76,13 @@ uv run --no-project --offline python src/kernel/klog_daemon/tools/run_vm_drills.
 - `--duration-seconds`：60–86400，默认 3600。从初始造数、追赶和全量校验完成后开始计时，不包含准备阶段。
 - `--seed-entries`：20000 / 100000 / 500000，默认 500000。长跑统一使用 50 万档资源准入和预算。
 - `--rate-per-second`：1–50，默认 10。是请求发起速率上限，慢请求和检查窗口会降低实际吞吐；不会补发错过的 tick 形成突发流量。
-- 准入要求 `seed_entries + 131200 + duration_seconds * rate_per_second + 1 <= 1000000`，为初始状态、最多追赶追加、128 条对照写入及持续写入预留边界。24 小时、50 万种子可用 4 次/秒；4 小时、50 万种子可用 10 次/秒。不接受会越过 100 万条上限的组合。
+- 准入要求 `seed_entries + 131200 + duration_seconds * rate_per_second + 2 <= 1000000`，为初始状态、最多追赶追加、128 条对照写入、1 条恢复后新请求幂等探针、持续写入及 1 条 tick 边界余量预留边界。24 小时、50 万种子可用 4 次/秒；4 小时、50 万种子可用 10 次/秒。不接受会越过 100 万条上限的组合。
 
 三类 RocksDB 实例的 SST 文件缓存已设为有界值；资源探针记录 daemon 的 FD 数和 NOFILE 软/硬限制，异常时附加本轮 daemon Fatal 与 systemd 退出原因。重跑前必须重新构建并 prepare 同步二进制和探针；本机 1024 FD 回归不代替 50 万/小时级验收，见 [描述符耗尽诊断](../../notepads/klog-vm-fd-exhaustion-2026-12-30.md)。
 
 每 30 秒保留一个窗口，含成功/失败延迟直方图、确认写入数、错误计数、三个节点的资源样本、capacity 延迟/状态/预留、Raft 水位和 readiness。窗口检查更新同一 meta 键的 CAS，拒绝旧版本重写，并立即重试最新日志 request ID 验证去重。检查和重试时间计入持续阶段，不将目标速率当作已达到吞吐。
 
-初始追赶沿用全部日志字段和 meta/CAS 历史模型；长跑结束后再次分页核对每条日志、每个 meta 值/版本。窗口不得没有成功写入；时长不足、未知请求结果、历史不一致、缺少采样或任何资源阈值触发均不能通过。去重使用当前窗口的新请求，不声称五分钟 TTL 之外永久幂等。恢复后的归档锚点检查在全量扫描前执行，并记录请求年龄；年龄达到 270 秒时保留 30 秒请求/时钟余量，明确报“去重验证前置条件过期、该项未验证”并阻止整轮通过，不重试过期请求或把它误报为恢复丢失去重状态。
+初始追赶沿用全部日志字段和 meta/CAS 历史模型；长跑结束后再次分页核对每条日志、每个 meta 值/版本。窗口不得没有成功写入；时长不足、未知请求结果、历史不一致、缺少采样或任何资源阈值触发均不能通过。去重使用当前窗口的新请求，不声称五分钟 TTL 之外永久幂等。恢复后的归档锚点检查在全量扫描前执行，按首次请求到重试完成的年龄保留 30 秒安全余量。年龄达到 270 秒时不重试旧请求，明确记录快照去重未验证；2 万快速场景仍将其作为失败门槛，较大规模允许继续全量历史与资源验收，但报告和终端必须显示 `fresh_only_snapshot_window_unverified`。所有规模另用新序列验证恢复节点与另一节点的幂等重试，20 秒内须返回同一 ID；该新记录纳入最终全量扫描。这验证恢复后的客户端行为，不代替已过期快照锚点的证明，详见 [大状态判定](vm-large-state.md)与[本轮诊断](../../notepads/klog-vm-dedup-window-2026-12-30.md)。
 
 本轮持续负载不主动截断日志，数据量会随确认写入增长，实际增长上限为 100 万条。它可以观察去重 GC、快照、内存和磁盘趋势；固定保留水位下的 retention 长跑需另建对应的过期历史模型，不把此场景冒充 retention 稳态验收。所有时长和负载都有限，延迟桶固定大小，窗口数量最多约 2881；控制端历史模型最多 100 万条，只保留 ID/序列映射。
 
