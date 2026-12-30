@@ -1209,20 +1209,9 @@ impl RocksDbGeneration {
 
     fn estimate_snapshot_bytes(&self) -> KResult<u64> {
         let db_path = self.db.path();
-        let mut size = 0_u64;
-        for entry in
-            fs::read_dir(db_path).map_err(|e| klog_err_with_context("Inspect database files", e))?
-        {
-            let entry = entry.map_err(|e| klog_err_with_context("Inspect database file", e))?;
-            let metadata = entry
-                .metadata()
-                .map_err(|e| klog_err_with_context("Inspect database file size", e))?;
-            if metadata.is_file() {
-                size = size
-                    .checked_add(metadata.len())
-                    .ok_or_else(|| klog_err("Snapshot size overflow"))?;
-            }
-        }
+        let entries = fs::read_dir(db_path)
+            .map_err(|e| klog_err_with_context("Inspect database files", e))?;
+        let mut size = estimate_database_files(entries, fs::DirEntry::metadata)?;
         for name in [CF_LOGS, CF_META, CF_INDEX_LEVEL, CF_INDEX_SOURCE] {
             let cf = self
                 .db
@@ -2221,9 +2210,69 @@ impl KLogStateStore for RocksDbGeneration {
     }
 }
 
+fn estimate_database_files(
+    entries: impl IntoIterator<Item = std::io::Result<fs::DirEntry>>,
+    mut inspect: impl FnMut(&fs::DirEntry) -> std::io::Result<fs::Metadata>,
+) -> KResult<u64> {
+    let mut size = 0_u64;
+    for entry in entries {
+        let entry = entry.map_err(|e| klog_err_with_context("Inspect database file", e))?;
+        let metadata = match inspect(&entry) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(klog_err_with_context(
+                    format!("Inspect database file size {}", entry.path().display()),
+                    error,
+                ));
+            }
+        };
+        if metadata.is_file() {
+            size = size
+                .checked_add(metadata.len())
+                .ok_or_else(|| klog_err("Snapshot size overflow"))?;
+        }
+    }
+    Ok(size)
+}
+
 #[cfg(test)]
 mod scratch_tests {
     use super::*;
+
+    #[test]
+    fn snapshot_estimate_tolerates_file_retired_after_enumeration() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("klog-estimate-{}", uuid::Uuid::now_v7()));
+        fs::create_dir(&root)?;
+        fs::write(root.join("live.sst"), b"live")?;
+        fs::write(root.join("obsolete.sst"), b"obsolete")?;
+        let entries = fs::read_dir(&root)?.collect::<Vec<_>>();
+        fs::remove_file(root.join("obsolete.sst"))?;
+        let result = estimate_database_files(entries, fs::DirEntry::metadata);
+        fs::remove_dir_all(root)?;
+        assert_eq!(result?, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_estimate_preserves_non_not_found_metadata_errors() -> anyhow::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("klog-estimate-error-{}", uuid::Uuid::now_v7()));
+        fs::create_dir(&root)?;
+        fs::write(root.join("live.sst"), b"live")?;
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Other,
+            std::io::ErrorKind::NotADirectory,
+        ] {
+            let result = estimate_database_files(fs::read_dir(&root)?, |_| {
+                Err(std::io::Error::new(kind, "injected metadata failure"))
+            });
+            assert!(result.is_err(), "metadata error was ignored: {kind:?}");
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn snapshot_scratch_is_local_guarded_cleaned_and_recovered() -> anyhow::Result<()> {

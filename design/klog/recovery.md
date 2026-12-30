@@ -19,6 +19,8 @@
 
 不将 readiness=false 作为重启命令：分区和低磁盘时重启无法恢复 quorum 或空间。Fatal 与启动失败应告警，是否重试由外部 supervisor 的策略决定。system-config 直接依赖 etcd，klog 恢复不应反过来成为其冷启动前置条件。
 
+当前锁文件使用的 OpenRaft 0.9.26 允许 Leader 在 `retain=true` 移出 voter 集后继续服务；稳定配置的 `voter_groups` 与进程 `server_state` 是不同维度。缩容成功不表示旧 Leader 已退位。计划停止或替换该进程时，应先确认目标 voter 组已应用最终配置且足以形成 quorum；受控停止后确认目标组实际选主，再核验旧节点重启只能按当前成员资格跟随。不能靠固定 sleep 或旧的 `current_leader` 指针判定完成，见 [成员中断组合](membership-pressure.md)。
+
 ## 恢复诊断
 
 `GET /klog/admin/recovery` 仅在 admin listener 提供，要求 admin 签名并遵守 loopback 限制。无 quorum 时仍返回 200 的诊断 JSON；200 只表示成功取得诊断，不表示业务可用。业务和节点角色不能通过该接口获得管理权限。

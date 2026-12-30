@@ -131,6 +131,12 @@ impl Pressure {
         self.counts.lock().unwrap().clone()
     }
     pub async fn saturated(&self) -> Result<(), String> {
+        self.wait_pressure(true).await
+    }
+    pub async fn saturated_existing_cache(&self) -> Result<(), String> {
+        self.wait_pressure(false).await
+    }
+    async fn wait_pressure(&self, require_initial_scan: bool) -> Result<(), String> {
         let before = self.stats();
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
@@ -140,12 +146,10 @@ impl Pressure {
                     return Err(e.clone());
                 }
             }
-            if stats
-                .iter()
-                .zip(before.iter())
-                .take(2)
-                .all(|(s, b)| s.scan_rejected > 0 && s.cache_rejected > b.cache_rejected)
-                && stats[2].scan_rejected > before[2].scan_rejected
+            if stats.iter().zip(before.iter()).take(2).all(|(s, b)| {
+                (!require_initial_scan || s.scan_rejected > 0)
+                    && s.cache_rejected > b.cache_rejected
+            }) && stats[2].scan_rejected > before[2].scan_rejected
             {
                 return Ok(());
             }
@@ -406,7 +410,18 @@ pub async fn strong_read_refused(node: &TestNode) -> Result<(), String> {
         .send_signed()
         .await
         .map_err(error)?;
-    assert!(!response.status().is_success());
-    assert!(matches!(response.status().as_u16(), 409 | 503));
+    let status = response.status().as_u16();
+    let body = response.json::<Value>().await.map_err(error)?;
+    assert!(
+        matches!(status, 409 | 502 | 503),
+        "status={status}, body={body}"
+    );
+    assert!(
+        matches!(
+            body["error_code"].as_str(),
+            Some("NOT_LEADER" | "LEADER_UNAVAILABLE" | "UNAVAILABLE")
+        ),
+        "{body}"
+    );
     Ok(())
 }

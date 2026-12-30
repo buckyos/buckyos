@@ -557,3 +557,35 @@ target = "membership_pressure"
 case = "joint_membership_resumes_*"
 assertions = "联合配置中途重启/切主、陈旧管理计划拒绝、查询/快照/认证压力及资源释放"
 loopback = true
+
+
+[[scenario]]
+id = "unit-membership-transitions"
+suite = "unit"
+kind = "rust"
+target = "membership_pressure"
+case = "transitions::joint_quorum_*"
+assertions = "缩容/替换保留与移除 Leader 的目标集合及单侧 quorum 独立判定"
+loopback = false
+
+[[scenario]]
+id = "cluster-membership-transitions"
+suite = "cluster"
+kind = "rust"
+target = "membership_pressure"
+case = "transitions::shrink_replace_interruptions_under_pressure"
+assertions = "四种缩容/替换中断，重启/切主/快照追赶、陈旧计划拒绝、降为 learner 和全历史重开验证"
+loopback = true
+membership_report = true
+
+[[scenario]]
+id = "local-membership-soak"
+suite = "soak"
+kind = "rust"
+target = "membership_pressure"
+case = "transitions::membership_transition_soak"
+assertions = "同一五进程数据目录循环四种成员中断，持续查询压力、资源采样及退出全历史重开验证"
+loopback = true
+membership_report = true
+manual = true
+run_ignored = true

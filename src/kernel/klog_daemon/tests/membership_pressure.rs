@@ -1,6 +1,8 @@
 mod common;
 #[path = "membership_pressure/support.rs"]
 mod support;
+#[path = "membership_pressure/transitions.rs"]
+mod transitions;
 
 use common::*;
 use klog::health::{HEALTH_PATH, KLogHealthReport, READY_PATH};
@@ -52,12 +54,20 @@ fn quorum(groups: &[BTreeSet<u64>], live: &BTreeSet<u64>) -> bool {
 }
 
 async fn wait_joint(node: &TestNode, applied: bool) -> Result<KLogRecoveryReport, String> {
+    wait_joint_for(node, &groups(), applied).await
+}
+
+async fn wait_joint_for(
+    node: &TestNode,
+    groups: &[BTreeSet<u64>],
+    applied: bool,
+) -> Result<KLogRecoveryReport, String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let r = recovery(node).await?;
-        if r.voter_groups == groups()
+        if r.voter_groups == groups
             && !r.membership_stable
-            && r.required_quorums == vec![2, 3]
+            && r.required_quorums == groups.iter().map(|g| g.len() / 2 + 1).collect::<Vec<_>>()
             && r.health
                 .last_applied
                 .map(|id| id.index)

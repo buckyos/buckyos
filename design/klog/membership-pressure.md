@@ -31,7 +31,7 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 
 ## 范围限制
 
-只覆盖三到五 voter 的扩容中断；缩容、替换目标组合和重叠管理员请求的排队/取消仍需扩展。此次资源判定覆盖认证条目、快照临时预留、代际目录及子进程回收，不代表小时级 RSS 稳定或真实磁盘掉电安全。跨 VM、完整五十万条和长跑由操作者独立执行。
+扩容场景保留接收临时文件与压力计数同步推进的判定；下述缩容/替换场景另外覆盖角色变化与旧 Leader 的快照恢复。重叠管理员请求排队/取消仍需扩展。进程故障不代表真实磁盘掉电或独立物理故障域；小时级资源结论必须来自对应长跑结果。
 
 ## 对应实现
 
@@ -47,3 +47,48 @@ CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=6 uv run --no-project --offline pyt
 压力夹具使用 1–2 秒选举区间、100 ms 心跳，生产默认配置不变。故障注入前等待所有副本复制到基线；观察到 Leader 的 joint 后，先要求存活 Follower 也持有相同的未提交 membership 版本，再做拒绝探测和重启。原先沿用 150–300 ms 的短选举区间，曾在 joint 尚未复制到存活 Follower 时提前切主，使指定中断点无法到达；这种执行仍判失败，不能当作恢复验证通过。当前仍实际验证仅旧侧多数不可提交、恢复新旧 quorum 后可提交及后续显式切主，不延长业务写入确认预算。
 
 快照追赶的观察门槛是停机后才提交到 Leader 的 joint 日志位置；离线节点不可能在停机前拥有该条目。必须观察到携带该 joint 的接收/安装，才解除代理限速并认定追赶完成。不得使用停机前较早的一次 applied 采样：该节点随后可能继续应用旧日志，重启时按恢复下界本地重建的快照会高于早期采样，却不代表已经接收到新 Leader 的快照。
+
+
+## 缩容、替换中断组合
+
+`cluster-membership-transitions` 在 Linux 本机同一组五进程和数据目录内依次执行四个组合：五到三 voter 缩容、三 voter 中替换一个节点，各覆盖保留和移除变更发起时的 Leader。目标按实际选举结果选择；替换的新成员已作为 learner 追平，属于既有身份晋升，不模拟磁盘毁损后的新设备供应。
+
+每轮先恢复所需的稳定配置并等待所有副本追平，再完成以下验证。复用节点的 Client/Forward 缓存可能已被上轮填满；因此每轮要求两路新产生的缓存拒绝和第三主体新产生的扫描拒绝，不要求刚启动的两个快速负载线程先重新经历一次准入。缓存真实归零在最后按 TTL 单独检查。
+
+1. 只留下旧组多数、新组不足多数，确认 joint 已复制到存活 Follower、尚未应用，再重启该 Follower 并 SIGKILL 原 Leader。随后恢复足够节点，确认实际在线的新 Leader、任期增长以及相同 joint 版本提交。
+2. 在 joint 下写入 32 条确认日志，等待 purge 超过原 Leader 已持有的 joint 日志位置。原 Leader 重启后必须安装高于该位置的快照并追平；恢复出来的 joint 版本、两组 voter 不变。后台查询与认证压力保持运行，但不将其计为接收临时文件阶段的精确压力重叠；该强断言由扩容场景负责。
+3. 先让目标组中的节点担任 Leader，再仅保留包含该 Leader 的新组多数、旧组不足多数，检查 readiness、强读和管理变更拒绝；避免仅向 Follower 诊断就宣称验证了 Leader quorum。Follower 转发到已停止 Leader 时，允许既有 `502/LEADER_UNAVAILABLE`；仍核对错误类型，不把任意 HTTP 失败计为 quorum 证明。
+4. 恢复 quorum，拒绝陈旧版本和改写 joint 既定目标；CLI 计划不写入，当前版本续接后必须形成唯一稳定配置。以实际提交后的配置和版本核对结果，不只看 CLI 是否收到成功响应。当前 OpenRaft 0.9.26 在 `retain=true` 下允许移出 voter 集的受理者继续任 Leader；不能把已不具备投票资格等同于已经退位。
+5. 先停止全部移出 voter 的节点，确认目标 voter 组选出在线 Leader，再重启旧节点，确认其跟随新 Leader 且仍是 learner、版本不回退；当前采用 `retain=true`，不等价于彻底删除节点。Leader 强读并等待五副本应用到确认位置后逐条回读本轮历史；Follower 的本地回读不占用被压力耗尽的同一 Forward 主体预算。最终干净停机并分页重开五份 RocksDB，核对成员版本/集合、应用水位和全部确认日志，不能仅抽查最后一页。
+
+快速回归：
+
+```bash
+CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=2 uv run --no-project --offline python \
+  src/kernel/klog_daemon/tools/run_validation.py \
+  --scenario unit-membership-transitions \
+  --scenario cluster-membership-transitions --timeout 360
+```
+
+只使用本机 loopback、临时端口及 runner 的独立 state 目录。无需等待 VM，不调用 `prepare`，不使用 VM inventory 或 lab 锁。测试输出默认在仓库 `src/target/klog-validation/`，不要将数据库放入空间紧张的 `/tmp` tmpfs。
+
+## 本机成员长跑
+
+`local-membership-soak` 是显式选择的 ignored 场景。沿用同一组节点、持久数据和身份循环上述四种组合；每轮起点至少间隔 60 秒，间隔期间继续查询压力和控制面探测。每轮进行 32 条确认写，故障恢复期间写入暂停；不是固定到达率压测，也不是持续写入与 retention 的组合。后者沿用 [清理与恢复长跑](retention-recovery.md)。
+
+```bash
+KLOG_MEMBERSHIP_SECONDS=3600 \
+CXXFLAGS='-include cstdint' CARGO_BUILD_JOBS=2 uv run --no-project --offline python \
+  src/kernel/klog_daemon/tools/run_validation.py \
+  --scenario local-membership-soak --timeout 4200
+```
+
+时长范围 300–86400 秒，默认 3600 秒；24 小时分别把时长和 runner 的 timeout 改为 `86400`、`88200`。实际完成时间还包括最后一轮、认证 TTL 等待、干净停机与原始库核验；超时必须失败，不能将部分执行算通过。至少覆盖全部四个组合，最多 1440 轮，确认历史最多 46128 条。复用进程和数据目录指每轮不重新初始化；故障注入仍会按步骤重启指定进程。
+
+每轮记录五节点 RSS、数据目录实际磁盘占用以及 health/capacity，保护线为单 daemon RSS 768 MiB、数据目录 1 GiB；单快照上限 128 MiB、快照总临时预算 512 MiB。日志历史有意增长，指标是阶段采样，不能据此宣称稳态平台或连续采样峰值；诊断日志在数据目录外，不计入 1 GiB 数据保护线，长跑前应为完整产物保留磁盘空间。负载统计仅保存计数、最大耗时和首个异常，阶段证据按 JSONL 流式写入。
+
+runner 对 `membership-report.json` 再判定组合计数、时长、确认历史条数、五副本重开/资源回收和采样范围，并和 `membership-events.jsonl` 的逐轮结果交叉核对；缺报告、缺组合、缺阶段记录或时长不足均失败。短回归不计为长跑通过。成功保留摘要和诊断，失败保留完整现场，不以重跑覆盖原结果。
+
+本轮还修复活动 RocksDB 文件被后台清理移走时快照大小预估误报 ENOENT 的启动竞态：只跳过预估阶段枚举后消失的文件，其他元数据错误仍失败，冻结 checkpoint/归档检查和实际字节预算仍严格执行。确定性测试先枚举再移除文件，另向元数据读取注入权限、IO 和路径类型错误验证不会吞掉其他失败。没有更改生产协议、落盘结构、SDK、内置运维 skill 或第三方依赖；`doc/zh_CN/` 对 klog 尚未接入系统的描述仍适用。
+
+新增入口：`src/kernel/klog_daemon/tests/membership_pressure/transitions.rs`、`src/kernel/klog_daemon/tools/tests/test_membership_report.py`。

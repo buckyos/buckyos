@@ -274,6 +274,57 @@ def cleanup_verdict(state, require_gc):
     return "passed", "cleanup history, recovery, resource and TTL scope verified"
 
 
+def membership_verdict(state, require_soak):
+    try:
+        paths = list(state.rglob("membership-report.json"))
+        if len(paths) != 1 or paths[0].stat().st_size > 1024 * 1024:
+            raise ValueError("requires one bounded membership report")
+        report = json.loads(paths[0].read_text())
+        if report["schema_version"] != 1 or report["status"] != "passed" or report["scope"] != "membership-transitions":
+            raise ValueError("membership report incomplete or wrong scope")
+        counts = report["matrix_counts"]
+        if len(counts) != 4 or any(type(n) is not int or n < 1 for n in counts) or sum(counts) != report["cycles"]:
+            raise ValueError("missing transition combinations")
+        if not 4 <= report["cycles"] <= 1440 or report["acknowledged_rows"] != 48 + 32 * report["cycles"]:
+            raise ValueError("incomplete acknowledged history")
+        seconds = report["seconds"]
+        elapsed = report["elapsed_seconds"]
+        if not math.isfinite(elapsed) or elapsed <= 0:
+            raise ValueError("invalid observation time")
+        if require_soak:
+            if not 300 <= seconds <= 86400 or elapsed < seconds:
+                raise ValueError("required soak duration not observed")
+        elif seconds != 0 or report["cycles"] != 4:
+            raise ValueError("quick matrix scope differs")
+        if report["reopened_nodes"] != 5 or report["released_nodes"] != 5:
+            raise ValueError("missing full-history reopen or resource release")
+        for samples in (report["baseline"], report["final"]):
+            if len(samples) != 5 or {n["node"] for n in samples} != set(range(1, 6)):
+                raise ValueError("missing replica resource samples")
+            for node in samples:
+                if not 0 < node["rss_bytes"] <= 768 * 1024**2 or not 0 < node["allocated_bytes"] <= 1024**3:
+                    raise ValueError("membership resource ceiling exceeded")
+        events = list(state.rglob("membership-events.jsonl"))
+        if len(events) != 1 or events[0].stat().st_size == 0:
+            raise ValueError("missing transition phase evidence")
+        observed = {name: 0 for name in ("shrink-retain-leader", "shrink-remove-leader", "replace-retain-leader", "replace-remove-leader")}
+        with events[0].open() as stream:
+            for line in stream:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("oversized membership event")
+                event = json.loads(line)
+                if event["phase"] == "cycle-passed":
+                    value = event["value"]
+                    if value["snapshot_restored"] is not True or value["verified_rows"] != 32 or value["final_version"] <= value["joint_version"]:
+                        raise ValueError("incomplete transition result")
+                    observed[value["kind"]] += 1
+        if list(observed.values()) != counts:
+            raise ValueError("phase evidence differs from report")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return "failed", f"membership evidence missing/invalid: {error}"
+    return "passed", "membership combinations, reopen history, resources and duration verified"
+
+
 def retain_or_clean(state, case_dir, status, keep_passed=False):
     if status != "passed" or keep_passed:
         return
@@ -446,6 +497,8 @@ def run(args):
                         status, reason = rust_verdict(execution, text)
                         if status == "passed" and scenario.get("cleanup_report"):
                             status, reason = cleanup_verdict(state, scenario.get("manual", False))
+                        if status == "passed" and scenario.get("membership_report"):
+                            status, reason = membership_verdict(state, scenario.get("manual", False))
                     elif kind == "python":
                         status, reason = python_verdict(execution, text)
                     elif kind == "resource" and NOT_RUN in text:

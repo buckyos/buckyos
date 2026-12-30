@@ -73,6 +73,12 @@ OpenRaft 0.9.26 的 GetSnapshot 与 Apply 共用同一个状态机 worker。若 
 
 日志分别记录 `Reusing current snapshot`、`Rebuilding current snapshot from applied state` 与正常构建完成事件。缓存读取保留原有复用事件名，并追加 `source=published` 和 `elapsed_ms`，计入 installation、applied 检查和独立打开的总等待时间。没有重启的跨 VM 大状态场景逐节点检查按需重建不超过一次，并要求原 Leader 确实发生复用；策略驱动的正常构建另计，不能把它们统称为重复重建。回归覆盖连续写入后的复用、并发获取、旧快照安装后补放尾部、显式构建刷新及重启时补齐下界。
 
+## 活动目录大小预估与后台文件清理
+
+捕获 checkpoint 前扫描活动 RocksDB 目录做空间预估时，后台 flush/compaction 可能在枚举后删除旧文件；预估仅对该文件元数据读取的 `NotFound` 跳过，权限、IO、路径类型及目录遍历错误继续失败。先记录文件条目再删除其中一个的确定性回归覆盖该窗口，另对元数据读取注入非 `NotFound` 错误。该处理不用于冻结 checkpoint、归档或恢复文件；捕获后的实际大小仍须落在既有预留内，最终归档和共享预算也继续检查，不将缺失的快照正文视为可恢复。
+
+此竞态曾在本机连续缩容中断的节点重启时触发，导致启动补建快照失败；修复与 [成员组合回归](membership-pressure.md) 一同验证。不改变落盘或网络格式。
+
 ## 节点级空间预算
 
 ```toml
