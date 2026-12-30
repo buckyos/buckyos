@@ -18,8 +18,8 @@
 框架服务的源码在 `src/frame/`。“框架服务”是一个架构上的层次，运行时它们和内核服务走同一条调度链路，区别在定位上（Zone 的启动不依赖框架服务）：
 
 - 调度器把内核服务和框架服务都按 `services/<服务>/spec` 登记，实例写进节点配置的 `kernel` 一节，node-daemon 用同样的方式在宿主机上拉起进程。
-- 权限上，默认权限策略（`src/kernel/buckyos-api/src/rbac_config.rs`）为系统服务设计了三组：`kernel`（全部权限）、`system`（除安全相关数据之外的全部权限）和 `frame`（权限最小），多数框架服务被列在 `frame` 组，control-panel（系统的控制面，代用户修改系统配置）和 local-models 列在 `system` 组。但调度器生成权限策略时，把 `services/` 下登记的系统服务一律归入 `kernel` 组，所以现在运行中的框架服务实际拥有和内核服务相同的权限，见下文“身份与权限”。
-- `src/kernel/` 里也有几个基础服务（task-manager、kmsg、workflow），运行方式和框架服务相同。
+- 权限上，默认权限策略（`src/kernel/buckyos-api/src/rbac_config.rs`）为系统服务设计了三组：`kernel`（全部权限）、`system`（除安全相关数据之外的全部权限）和 `frame`（权限最小），多数框架服务被列在 `frame` 组，control-panel（系统的控制面，代用户修改系统配置）和 local-models 列在 `system` 组。但调度器生成权限策略时，把 `services/` 下启用的系统服务归入 `kernel` 组，所以现在运行中的框架服务实际拥有和内核服务相同的权限，见下文“身份与权限”。
+- `src/kernel/` 下的 task-manager、kmsg、workflow 和框架服务采用相同的运行方式。“应用服务”里的[系统服务开关](system-services.md#启用和禁用)只管理六个可选框架服务。所有内核服务和框架服务中的 control-panel、nfs-server 都受保护。
 - OpenDAN 的源码在 `src/frame/opendan/`，但它不是一个 Zone 级服务：它是 Agent 的加载器，以应用身份运行，每个 Agent 一个进程。它的运行方式见 [应用层：应用分类](app-layer.md)。
 
 > **规划：** 节点配置里另有一节 `frame_services`，运行时类型里也有 `FrameService`，留给可以单独安装、运行在容器里的框架服务。现在还没有启用：`FrameServiceInstanceConfig::new` 直接返回未实现，node-daemon 不处理这一节。在这之前，框架服务只能随系统发布。
@@ -31,7 +31,7 @@
 1. 随系统发布。框架服务是 `src/bucky_project.yaml` 里的构建模块，安装到 `$BUCKYOS_ROOT/bin/<服务>/`，随系统一起升级。
 2. 首次启动时登记。Zone 第一次启动时，调度器以引导模式写入每个系统服务的 `services/<服务>/spec`：服务的元数据（AppDoc，类型是 `service`）、期望的实例数（当前都是 1）、主端口、对外暴露的路径 `/kapi/<服务>`，以及需要的 RDB 实例、对象桶和存储配额。有可调设置的服务还会写入默认的 `services/<服务>/settings`。
 3. 放置。调度器在状态就绪的 OOD 或 Server 类节点里选一个，把实例写进 `nodes/<节点>/config` 的 `kernel.<服务>`。
-4. 拉起。该节点的 node-daemon 每一轮检查本节点该运行的服务。服务不在运行时，它用本机设备私钥签一份登录凭据，放进环境变量 `<服务名>_SESSION_TOKEN`（服务名转成大写、`-` 换成 `_`，例如 `AICC_SESSION_TOKEN`、`MSG_CENTER_SESSION_TOKEN`），再启动 `$BUCKYOS_ROOT/bin/<服务>/` 下的程序。进程退出后，下一轮会被重新拉起。
+4. 拉起。该节点的 node-daemon 每一轮检查本节点该运行的服务。服务不在运行时，它用本机设备私钥签一份登录凭据，放进环境变量 `<服务名>_SESSION_TOKEN`（服务名转成大写、`-` 换成 `_`，例如 `AICC_SESSION_TOKEN`、`MSG_CENTER_SESSION_TOKEN`），再启动 `$BUCKYOS_ROOT/bin/<服务>/` 下的程序。目标状态为运行时，进程退出后下一轮会重新拉起。[禁用服务](system-services.md#启用和禁用)会让调度器把目标状态改为停止，node-daemon 停止进程。
 5. 上报。服务进程登录成功后开始监听自己的端口，并定期把实例信息（节点、端口、进程号、健康状态）写到 `services/<服务>/instances/<节点>`。调度器把各节点的实例信息汇总成 `services/<服务>/info`，调用方据此找到服务。
 
 框架服务以 node-daemon 的系统用户身份运行在宿主机上（Linux 上是 root），没有容器隔离。权限策略限制的是它通过系统接口能访问什么，而不是这个进程在宿主机上能做什么。这也是框架服务目前只能来自系统发布、不能由第三方安装的原因。
@@ -55,7 +55,7 @@
 
 默认权限策略为 `frame` 组设计的权限是：读 `boot/*`、`system/*` 下的全局配置和用户信息；读写自己 `services/<服务>/` 下的数据，只读其他服务的 `info`；管理自己的对象桶，向 NamedStore 上传、读取对象；此外的权限逐条写明，例如 aiworkspace 可以以发起者的身份调用 AICC（`obj://aicc/on_behalf_of`）。`system` 组则拥有除安全相关数据（`security/*`）和少数逐条禁止的项之外的全部权限。
 
-这些分组目前没有约束到运行中的服务。权限策略由默认策略和调度器生成的 `system/rbac/policy` 拼成，调度器为每个登记了 `services/<服务>/spec` 的系统服务写一行 `g, system:<服务>, kernel`；`kernel` 组的“允许全部”规则排在 `frame`、`system` 的规则之前，按“先匹配的规则决定结果”生效。所以现在每个框架服务实际拥有 `kernel` 组的权限，包括读写 `security/*`。策略的拼法和匹配规则见 [权限与隐私](permission-and-privacy.md)。
+这些分组目前没有约束到运行中的服务。权限策略由默认策略和调度器生成的 `system/rbac/policy` 拼成，调度器为每个启用的系统服务写一行 `g, system:<服务>, kernel`；`kernel` 组的“允许全部”规则排在 `frame`、`system` 的规则之前，按“先匹配的规则决定结果”生效。所以现在运行中的框架服务实际拥有 `kernel` 组的权限，包括读写 `security/*`。策略的拼法和匹配规则见 [权限与隐私](permission-and-privacy.md)。
 
 框架服务在处理请求时要检查调用者：先验证会话令牌，再用权限策略检查。每个请求都有两侧身份，“哪个用户”和“通过哪个应用（或服务）”，两侧都允许才放行。一个用户通过某个应用调用 msg-center，既要这个用户有权限，也要这个应用有权限。
 

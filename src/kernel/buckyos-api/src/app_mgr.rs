@@ -681,6 +681,21 @@ pub struct KernelServiceSpec {
     pub spec_config: ServiceSpecConfig,
 }
 
+impl KernelServiceSpec {
+    pub const OPTIONAL_SERVICES: &'static [&'static str] = &[
+        crate::AICC_SERVICE_UNIQUE_ID,
+        crate::AIWORKSPACE_UNIQUE_ID,
+        crate::HOMESTATION_UNIQUE_ID,
+        crate::LOCAL_MODELS_UNIQUE_ID,
+        crate::MSG_CENTER_SERVICE_UNIQUE_ID,
+        crate::REPO_SERVICE_UNIQUE_ID,
+    ];
+
+    pub fn is_optional_system_service(service_id: &str) -> bool {
+        Self::OPTIONAL_SERVICES.contains(&service_id)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct KernelServiceInstanceConfig {
     pub target_state: ServiceInstanceState,

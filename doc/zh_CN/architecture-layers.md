@@ -147,7 +147,7 @@ Zone 第一次启动时，调度器以引导模式运行一次，写入 `boot/co
 
 框架服务是内核之上、多个应用和用户共用的通用能力：统一的 AI 调用入口 AICC、消息中心 msg-center、文件与对象桶服务 nfs-server、应用仓库 repo-service、AiWorkspace 的后端 aiworkspace、控制面板后端 control-panel 等。Zone 没有它们也能启动，但应用要靠它们才好用。源码在 `src/frame/`。
 
-运行时，框架服务和内核服务由同一条链路调度：调度器在 Zone 首次启动时登记它们的 `services/<服务>/spec`，把实例放进节点配置的 `kernel` 一节，node-daemon 在宿主机上拉起进程；调度器生成的权限策略也把它们和内核服务一样归入 `kernel` 组。两者的区别在定位上：Zone 的启动、登录和调度不依赖框架服务。框架服务的边界、拉起方式、身份和调用约定见 [框架服务](frame-services.md)，具体有哪些服务见 [系统默认服务](system-services.md)。
+运行时，框架服务和内核服务由同一条链路调度：调度器在 Zone 首次启动时登记它们的 `services/<服务>/spec`，把实例放进节点配置的 `kernel` 一节，node-daemon 在宿主机上拉起进程；调度器把启用的框架服务和内核服务一样归入 `kernel` 组。两者的区别在定位上：Zone 的启动、登录和调度不依赖框架服务。框架服务的边界、拉起方式、身份和调用约定见 [框架服务](frame-services.md)，具体有哪些服务见 [系统默认服务](system-services.md)。
 
 ## 应用层
 
@@ -173,7 +173,7 @@ BuckyOS 面向没有运维能力的普通人，下面这些原则都服务于这
 `src/readme.md` 的原话是“保持 Kernel 的简洁，能在上层完成的功能就不要在底层完成”，设计原则里还有下一句：能不在系统服务里实现的，就不在系统服务里实现。体现：
 
 - 内核只有 Zone 启动必需的部分。AI 调用、消息、文件、工作区这些能力都在 `src/frame/`，没有放进内核。
-- 默认权限策略按这个思路给系统服务分了三档：`kernel`（node-daemon、调度器、system-config、verify-hub、cyfs-gateway 和命令行工具）、`system` 和权限最小的 `frame`。不过调度器生成的策略目前把 `services/` 下登记的系统服务都归入 `kernel` 组，`system`、`frame` 两档的规则对运行中的服务还没有起到限制作用（见 [权限与隐私](permission-and-privacy.md)）。
+- 默认权限策略按这个思路给系统服务分了三档：`kernel`（node-daemon、调度器、system-config、verify-hub、cyfs-gateway 和命令行工具）、`system` 和权限最小的 `frame`。不过调度器生成的策略目前把 `services/` 下启用的系统服务都归入 `kernel` 组，`system`、`frame` 两档的规则对运行中的服务还没有起到限制作用（见 [权限与隐私](permission-and-privacy.md)）。
 - 应用能用 SDK 和现有服务组合出来的功能，不再新增系统服务。
 
 ### 状态集中，推导确定

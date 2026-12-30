@@ -145,7 +145,7 @@ impl AgentKv for ZoneKv {
     }
 }
 
-async fn get_json<T: DeserializeOwned>(
+pub(crate) async fn get_json<T: DeserializeOwned>(
     kv: &dyn AgentKv,
     key: &str,
 ) -> Result<Option<(T, u64)>, RPCErrors> {

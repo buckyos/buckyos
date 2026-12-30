@@ -997,6 +997,279 @@ fn report_kernel_instances(input: &mut HashMap<String, String>) {
     }
 }
 
+fn set_kernel_enabled(input: &mut HashMap<String, String>, id: &str, enable: bool) {
+    let key = format!("services/{id}/spec");
+    let mut spec: KernelServiceSpec = serde_json::from_str(&input[&key]).unwrap();
+    spec.enable = enable;
+    input.insert(key, serde_json::to_string(&spec).unwrap());
+}
+
+#[tokio::test]
+async fn disabled_services_lose_routes_and_stop_in_place_despite_live_reports() {
+    use buckyos_api as api;
+    let mut input = zone_input(&[("ood1", "ood", true), ("node2", "server", true)]);
+    let protected = [
+        "scheduler",
+        "verify-hub",
+        "task-manager",
+        "kmsg",
+        "workflow",
+        "nfs-server",
+        "control-panel",
+    ];
+    input.insert(
+        "services/local-models/spec".into(),
+        serde_json::to_string(&local_models_spec()).unwrap(),
+    );
+    for (id, doc, port) in [
+        ("scheduler", api::generate_scheduler_service_doc(), 3400),
+        ("verify-hub", api::generate_verify_hub_service_doc(), 3300),
+        (
+            "control-panel",
+            api::generate_control_panel_service_doc(),
+            api::CONTROL_PANEL_SERVICE_PORT,
+        ),
+        (
+            "aicc",
+            api::generate_aicc_service_doc(),
+            api::AICC_SERVICE_SERVICE_PORT,
+        ),
+        (
+            "task-manager",
+            api::generate_task_manager_service_doc(),
+            api::TASK_MANAGER_SERVICE_PORT,
+        ),
+        (
+            "nfs-server",
+            api::generate_nfs_server_doc(),
+            api::NFS_SERVER_SERVICE_PORT,
+        ),
+        (
+            "msg-center",
+            api::generate_msg_center_service_doc(),
+            api::MSG_CENTER_SERVICE_PORT,
+        ),
+        (
+            "aiworkspace",
+            api::generate_aiworkspace_doc(),
+            api::AIWORKSPACE_SERVICE_PORT,
+        ),
+        (
+            "homestation",
+            api::generate_homestation_doc(),
+            api::HOMESTATION_SERVICE_PORT,
+        ),
+        (
+            "workflow",
+            api::generate_workflow_service_doc(),
+            api::WORKFLOW_SERVICE_PORT,
+        ),
+        (
+            "repo-service",
+            api::generate_repo_service_doc(),
+            api::REPO_SERVICE_SERVICE_PORT,
+        ),
+        (
+            "kmsg",
+            api::msg_queue::generate_kmsg_service_doc(),
+            api::msg_queue::KMSG_SERVICE_MAIN_PORT,
+        ),
+    ] {
+        let mut spec = kernel_service(doc, id, port);
+        spec.enable = !protected.contains(&id);
+        if id == "msg-center" {
+            spec.expected_instance_count = 2;
+        }
+        input.insert(
+            format!("services/{id}/spec"),
+            serde_json::to_string(&spec).unwrap(),
+        );
+    }
+    let initial = round(&mut input).await;
+    report_kernel_instances(&mut input);
+    let services = [
+        "msg-center",
+        "aiworkspace",
+        "homestation",
+        "repo-service",
+        "local-models",
+    ];
+    let check = |input: &HashMap<String, String>, enabled: bool| {
+        let read = |key: &str| serde_json::from_str::<Value>(&input[key]).unwrap();
+        for id in protected {
+            assert_eq!(read(&format!("services/{id}/spec"))["enable"], false);
+            let nodes = kernel_nodes(input, id);
+            assert_eq!(nodes.len(), 1);
+            let instance = &read(&format!("nodes/{}/config", nodes[0]))["kernel"][id];
+            assert_eq!(instance["service_sepc"]["enable"], true);
+            assert_eq!(instance["target_state"], "started");
+            assert!(input["system/rbac/policy"].contains(&format!("g, system:{id}, kernel")));
+        }
+        for id in services {
+            let placements = kernel_nodes(input, id);
+            assert_eq!(placements.len(), if id == "msg-center" { 2 } else { 1 });
+            for node in &placements {
+                let key = format!("nodes/{node}/config");
+                let instance = &read(&key)["kernel"][id];
+                assert_eq!(instance["service_sepc"]["enable"], enabled);
+                assert_eq!(
+                    instance["target_state"],
+                    if enabled { "started" } else { "stopped" }
+                );
+                assert_eq!(instance["node_id"], initial[&key]["kernel"][id]["node_id"]);
+            }
+            let info = read(&format!("services/{id}/info"));
+            assert_eq!(
+                info["node_list"].as_object().unwrap().len(),
+                if enabled { placements.len() } else { 0 }
+            );
+            let group = format!("g, system:{id}, kernel");
+            assert_eq!(
+                input["system/rbac/policy"]
+                    .lines()
+                    .any(|line| line == group),
+                enabled
+            );
+        }
+        for node in ["ood1", "node2"] {
+            let gateway = read(&format!("nodes/{node}/gateway_info"));
+            for id in protected.into_iter().chain(["aicc"]) {
+                assert!(gateway["service_info"][id].is_object(), "{id}");
+            }
+            for host in ["sys", "share", "s3"] {
+                assert!(gateway["app_info"][host].is_object(), "{host}");
+            }
+            for id in services {
+                assert_eq!(gateway["service_info"][id].is_object(), enabled, "{id}");
+            }
+            for host in ["messagehub", "aiws", "homestation"] {
+                assert_eq!(gateway["app_info"][host].is_object(), enabled, "{host}");
+            }
+        }
+    };
+    check(&input, true);
+    for id in services {
+        set_kernel_enabled(&mut input, id, false);
+    }
+    round(&mut input).await;
+    check(&input, false);
+    input.remove(SNAPSHOT_KEY);
+    report_kernel_instances(&mut input);
+    round(&mut input).await;
+    check(&input, false);
+    assert!(round(&mut input).await.is_empty());
+    let key = "nodes/ood1/config";
+    let mut stale: Value = serde_json::from_str(&input[key]).unwrap();
+    stale["kernel"]["msg-center"]["target_state"] = json!("started");
+    stale["kernel"]["msg-center"]["service_sepc"]["enable"] = json!(true);
+    input.insert(key.into(), stale.to_string());
+    round(&mut input).await;
+    check(&input, false);
+    for id in services {
+        set_kernel_enabled(&mut input, id, true);
+    }
+    round(&mut input).await;
+    report_kernel_instances(&mut input);
+    round(&mut input).await;
+    check(&input, true);
+
+    set_kernel_enabled(&mut input, "aicc", false);
+    let stopped = round(&mut input).await;
+    assert_eq!(stopped["services/aicc/info"]["node_list"], json!({}));
+    let node = &kernel_nodes(&input, "aicc")[0];
+    assert_eq!(
+        stopped[&format!("nodes/{node}/config")]["kernel"]["aicc"]["target_state"],
+        "stopped"
+    );
+}
+
+#[tokio::test]
+async fn protected_services_recover_old_disabled_instances_but_respect_stopped_specs() {
+    let mut input = zone_input(&[("ood1", "ood", true)]);
+    let mut spec = kernel_service(
+        buckyos_api::generate_workflow_service_doc(),
+        "workflow",
+        buckyos_api::WORKFLOW_SERVICE_PORT,
+    );
+    spec.enable = false;
+    spec.state = ServiceState::Running;
+    let key = "services/workflow/spec";
+    input.insert(key.into(), serde_json::to_string(&spec).unwrap());
+    let node_key = "nodes/ood1/config";
+    let mut node: NodeConfig = serde_json::from_str(&input[node_key]).unwrap();
+    node.kernel.insert(
+        "workflow".into(),
+        buckyos_api::KernelServiceInstanceConfig {
+            target_state: ServiceInstanceState::Stopped,
+            node_id: "ood1".into(),
+            service_sepc: spec.clone(),
+        },
+    );
+    input.insert(node_key.into(), serde_json::to_string(&node).unwrap());
+    round(&mut input).await;
+    let node: NodeConfig = serde_json::from_str(&input[node_key]).unwrap();
+    assert!(node.kernel["workflow"].service_sepc.enable);
+    assert_eq!(
+        node.kernel["workflow"].target_state,
+        ServiceInstanceState::Started
+    );
+    assert!(!round(&mut input).await.contains_key(node_key));
+
+    spec.state = ServiceState::Stopped;
+    input.insert(key.into(), serde_json::to_string(&spec).unwrap());
+    round(&mut input).await;
+    let node: NodeConfig = serde_json::from_str(&input[node_key]).unwrap();
+    assert_eq!(
+        node.kernel["workflow"].target_state,
+        ServiceInstanceState::Stopped
+    );
+    assert!(!round(&mut input).await.contains_key(node_key));
+}
+
+#[tokio::test]
+async fn a_disabled_service_waits_for_enable_and_respects_other_stop_requests() {
+    let mut input = zone_input(&[("ood1", "ood", true)]);
+    let mut spec = local_models_spec();
+    spec.enable = false;
+    let key = "services/local-models/spec";
+    input.insert(key.into(), serde_json::to_string(&spec).unwrap());
+    round(&mut input).await;
+    assert!(kernel_nodes(&input, "local-models").is_empty());
+    set_kernel_enabled(&mut input, "local-models", true);
+    round(&mut input).await;
+    assert_eq!(kernel_nodes(&input, "local-models"), ["ood1"]);
+
+    spec.state = ServiceState::Stopped;
+    input.insert(key.into(), serde_json::to_string(&spec).unwrap());
+    round(&mut input).await;
+    set_kernel_enabled(&mut input, "local-models", true);
+    round(&mut input).await;
+    let node: NodeConfig = serde_json::from_str(&input["nodes/ood1/config"]).unwrap();
+    assert_eq!(
+        node.kernel["local-models"].target_state,
+        ServiceInstanceState::Stopped
+    );
+}
+
+#[tokio::test]
+async fn disabling_local_models_suspends_engines_and_blocks_new_placements() {
+    let mut input = one_node_zone(&[("mem", 16000)]);
+    let mut model = model_app("qa", 21, 4000, "auto");
+    request(&mut input, &mut model, 100);
+    round(&mut input).await;
+    assert!(started(&input, &model));
+    let later = model_app("later", 22, 4000, "auto");
+    put_spec(&mut input, &later);
+    set_kernel_enabled(&mut input, "local-models", false);
+    round(&mut input).await;
+    assert_eq!(target(&input, &model), Some(ServiceInstanceState::Stopped));
+    assert!(entry(&input, &later).is_none());
+    set_kernel_enabled(&mut input, "local-models", true);
+    round(&mut input).await;
+    assert!(started(&input, &model));
+    assert_eq!(target(&input, &later), Some(ServiceInstanceState::Stopped));
+}
+
 #[tokio::test]
 async fn heartbeat_expiry_and_recovery_update_all_gateways_without_placement_changes() {
     let mut input = zone_input(&[("ood1", "ood", true), ("node2", "server", true)]);

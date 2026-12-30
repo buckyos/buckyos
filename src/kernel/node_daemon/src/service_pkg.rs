@@ -257,6 +257,50 @@ impl ServicePkg {
         self.status_with_env(params, Some(&self.env_vars)).await
     }
 
+    async fn disabled_service_processes(&self) -> Result<Option<Vec<ProcessIdentity>>> {
+        self.forget_managed_processes().await;
+        let env = new_package_env(self.pkg_env_path.clone());
+        let mut media = env.load(&self.pkg_id).await;
+        if media.is_err() && self.pkg_id.contains('#') {
+            media = env.load(&package_unique_name(&self.pkg_id)).await;
+        }
+        let media = match media {
+            Ok(media) => media,
+            Err(PkgError::FileNotFoundError(_)) => return Ok(None),
+            Err(err) => return Err(ServiceControlError::ReasonError(err.to_string())),
+        };
+        let spec = self.resolve_native_service_spec(&media.full_path)?;
+        let target = normalize_path_value(&spec.executable);
+        let (snapshot, _) = process_snapshot(false).await?;
+        let processes = snapshot
+            .iter()
+            .filter(|process| {
+                let path = process.executable.as_deref().or(process.cmd0.as_deref());
+                path.is_some_and(|path| path.strip_suffix(" (deleted)").unwrap_or(path) == target)
+            })
+            .filter(|process| process_identity_is_current(&process.managed.identity))
+            .map(|process| process.managed.identity.clone())
+            .collect();
+        Ok(Some(processes))
+    }
+
+    pub async fn disabled_service_status(&self) -> Result<ServiceInstanceState> {
+        Ok(match self.disabled_service_processes().await? {
+            None => ServiceInstanceState::NotExist,
+            Some(processes) if processes.is_empty() => ServiceInstanceState::Stopped,
+            Some(_) => ServiceInstanceState::Started,
+        })
+    }
+
+    pub async fn stop_disabled_service(&self) -> Result<()> {
+        for identity in self.disabled_service_processes().await?.unwrap_or_default() {
+            if process_identity_is_current(&identity) {
+                stop_process_tree_bounded(identity.pid, crate::native_app::STOP_GRACE).await?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn status_with_env(
         &self,
         params: Option<&Vec<String>>,
@@ -769,11 +813,7 @@ fn scan_processes() -> Vec<DiscoveredProcess> {
     processes
 }
 
-async fn discover_service_processes(
-    spec: &NativeServiceSpec,
-    executable: &str,
-    fresh: bool,
-) -> Result<Vec<ManagedProcess>> {
+async fn process_snapshot(fresh: bool) -> Result<(Arc<Vec<DiscoveredProcess>>, bool)> {
     let mut snapshot = process_discovery().lock().await;
     let reused = !fresh && snapshot.is_some();
     if fresh || snapshot.is_none() {
@@ -783,6 +823,15 @@ async fn discover_service_processes(
                 .map_err(|error| ServiceControlError::ReasonError(error.to_string()))?,
         ));
     }
+    Ok((snapshot.as_ref().unwrap().clone(), reused))
+}
+
+async fn discover_service_processes(
+    spec: &NativeServiceSpec,
+    executable: &str,
+    fresh: bool,
+) -> Result<Vec<ManagedProcess>> {
+    let (snapshot, reused) = process_snapshot(fresh).await?;
     let find_matches = |processes: &[DiscoveredProcess]| {
         processes
             .iter()
@@ -791,16 +840,12 @@ async fn discover_service_processes(
             .map(|process| process.managed.clone())
             .collect::<Vec<_>>()
     };
-    let processes = find_matches(snapshot.as_deref().unwrap());
+    let processes = find_matches(&snapshot);
     if !processes.is_empty() || !reused {
         return Ok(processes);
     }
-    *snapshot = Some(Arc::new(
-        tokio::task::spawn_blocking(scan_processes)
-            .await
-            .map_err(|error| ServiceControlError::ReasonError(error.to_string()))?,
-    ));
-    Ok(find_matches(snapshot.as_deref().unwrap()))
+    let (snapshot, _) = process_snapshot(true).await?;
+    Ok(find_matches(&snapshot))
 }
 
 fn check_local_port(port: u16) -> bool {
@@ -875,10 +920,16 @@ pub(crate) async fn stop_process_tree_bounded(pid: i32, grace: Duration) -> Resu
         vec!["/T".to_string(), "/PID".to_string(), pid.to_string()],
         vec!["/F".to_string(), "/T".to_string(), "/PID".to_string(), pid.to_string()],
     );
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
+    let target = if unsafe { libc::getpgid(pid) } == pid {
+        format!("-{pid}")
+    } else {
+        pid.to_string()
+    };
+    #[cfg(unix)]
     let (ask, kill) = (
-        vec!["-TERM".to_string(), "--".to_string(), format!("-{pid}")],
-        vec!["-KILL".to_string(), "--".to_string(), format!("-{pid}")],
+        vec!["-TERM".to_string(), "--".to_string(), target.clone()],
+        vec!["-KILL".to_string(), "--".to_string(), target],
     );
     let program = Path::new(if cfg!(target_os = "windows") { "taskkill" } else { "kill" });
     // A windowless Windows process refuses a polite taskkill: kill it now.
@@ -892,6 +943,9 @@ pub(crate) async fn stop_process_tree_bounded(pid: i32, grace: Duration) -> Resu
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    if gone() {
+        return Ok(());
     }
     warn!("pid {pid} did not stop within {}s, killing its process tree", grace.as_secs());
     let output = run_command(program, &kill, None, None).await?;
@@ -1543,6 +1597,41 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn disabled_service_stops_only_its_own_process_even_before_it_listens() {
+        let _guard = PROCESS_TEST_LOCK.lock().await;
+        let mut service = TestService::new("disabled");
+        let mut other = TestService::new("unrelated");
+        let media = service.directory.join("installed");
+        fs::create_dir(&media).unwrap();
+        std::os::unix::fs::symlink(&media, service.directory.join("repo-service")).unwrap();
+        for (item, path) in [
+            (&mut service, media.join("repo_service")),
+            (&mut other, media.parent().unwrap().join("repo_service")),
+        ] {
+            fs::rename(&item.spec.executable, &path).unwrap();
+            item.spec.executable = path;
+        }
+        let pid = service.spawn();
+        let unrelated = other.spawn();
+        let pkg = ServicePkg::new("repo-service#0.1.0".into(), service.directory.clone());
+        begin_service_process_round(&HashSet::new()).await;
+        assert_eq!(pkg.disabled_service_status().await.unwrap(), ServiceInstanceState::Started);
+        pkg.stop_disabled_service().await.unwrap();
+        assert!(!is_pid_running(pid));
+        assert!(is_pid_running(unrelated));
+
+        begin_service_process_round(&HashSet::new()).await;
+        let scans = service_process_check_counts().0;
+        for _ in 0..2 {
+            let pkg = ServicePkg::new("repo-service".into(), service.directory.clone());
+            assert_eq!(pkg.disabled_service_status().await.unwrap(), ServiceInstanceState::Stopped);
+        }
+        assert_eq!(service_process_check_counts().0 - scans, 1);
+        assert!(is_pid_running(unrelated));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn an_unhealthy_status_port_still_restarts_the_running_process() {
         let _guard = PROCESS_TEST_LOCK.lock().await;
         let mut service = TestService::new("unhealthy");
@@ -1765,6 +1854,20 @@ mod tests {
             0
         );
         assert_eq!(fs::read_dir(&attempts).unwrap().count(), 2);
+
+        let pkg = ServicePkg::new(
+            service.pkg.pkg_id.clone(),
+            service.directory.parent().unwrap().to_path_buf(),
+        );
+        pkg.stop_disabled_service().await.unwrap();
+        for _ in 0..100 {
+            if !is_pid_running(external_pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!is_pid_running(external_pid));
+        assert!(!check_local_port(port));
     }
 
     #[cfg(target_os = "linux")]

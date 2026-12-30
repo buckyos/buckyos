@@ -261,6 +261,34 @@ BuckyOS 正式发行的 Linux 版本附带安装脚本 `linux.sh`。拿到它时
 
 HTTP 80 上的浏览器跳转需要单独配置。为站点配置重定向时保留原路径和查询串，并限定在已配置的主机名上。根域或 `www` 用于官网时，保留 `sys.<域名>/login`、DID 解析入口（`/.well-known/`、`/1.0/identifiers/`）和 `/kapi/` 等系统路由，再将官网页面转给应用。最后从公网另行确认云安全组、防火墙允许所需的 TCP 端口，特别是 RTCP 2980。
 
+## 按需禁用系统服务
+
+以 Zone 管理员身份登录桌面，打开“应用服务”里的“系统服务”，在目标服务上选“禁用”。变更需要控制面板的 sudo 授权，按提示用管理员密码确认。开关对整个 Zone 生效，重启后仍然有效。
+
+如果 Zone 主要通过 AICC 调用外部模型，可以保留 `aicc`，逐项检查其余服务是否仍有用户、应用或 Agent 在用。开关只控制选中的服务，依赖它的应用可能继续发起请求。先等相关任务完成再禁用，以免中断请求。
+
+| 可选框架服务 | 禁用的影响 |
+| --- | --- |
+| `aicc` | AI 中心和应用无法通过这个 Zone 调用模型，OpenAI 和 Anthropic 兼容接口也会停止服务 |
+| `local-models` | 暂停本地模型实例，停止分配新实例。已经开始的后台部署或下载可能继续。使用本地推理时应保留 |
+| `msg-center` | 消息和通知不可用，包括 AICC 的供应商余额耗尽通知 |
+| `aiworkspace` | AI 工作区不可用 |
+| `homestation` | HomeStation 的发布、订阅和跨 Zone 访问不可用 |
+| `repo-service` | 包的上架、从本 Zone 的仓库安装包和分发扩展工具受影响 |
+
+只有表中的六个框架服务可以禁用。所有内核服务都受保护，包括 `verify-hub`、`scheduler`、`task-manager`、`kmsg` 和 `workflow`。框架服务中的 `control-panel` 和 `nfs-server` 也受保护。前者提供桌面和管理入口，后者提供文件和对象存储。AICC 依靠 `task-manager` 管理任务，用 `nfs-server` 保存生成的媒体文件。
+
+页面显示的是已保存的设置。调度器和节点还需要时间撤下网关路由、停止进程。例如禁用 `homestation` 后，在服务器上检查服务发现和监听端口。
+
+```bash
+sudo /opt/buckyos/bin/buckyos --yes system-config get services/homestation/info
+sudo ss -H -ltnp 'sport = :4130'
+```
+
+等待 `node_list` 为空、4130 端口没有监听进程，再核验保留的业务，例如通过 AICC 调用一次平时使用的模型。其他服务的端口见[路径与端口](paths-and-ports.md)。
+
+禁用后程序、配置和数据都保留。需要恢复时，在同一处选“启用”，等 `node_list` 重新列出服务所在的节点后验证业务。
+
 ## 加入更多节点（规划）
 
 > **规划（部分实现）：** 向已有 Zone 加入节点、组成 3 个或更多 OOD 的集群还不能使用。激活页和 `buckyos provision activate` 都只创建一个 OOD（`ood1`），Desktop 里“集群管理”显示的拓扑是只读的。多 OOD 已经实现了哪些部分，见 [BuckyOS 企业版](README.md)。
@@ -380,6 +408,8 @@ sudo /opt/buckyos/bin/buckyos --yes diagnostic collect --services scheduler,node
 - `src/kernel/buckyos-api/src/device_identity.rs`、`src/kernel/scheduler/src/system_config_builder.rs`：调度器首启时校验的启动配置格式
 - `../buckyos-websdk/cli/modules/system.ts`、`log.ts`、`diagnostic.ts`：`buckyos system`、`log`、`diagnostic` 命令
 - `src/kernel/scheduler/src/system_config_agent.rs`：ZoneGateway 443 端口（`zone_tls`）的生成条件
+- `src/frame/desktop/src/app/app-service/`、`src/frame/control_panel/src/system_services.rs`：系统服务开关与授权
+- `src/kernel/scheduler/src/scheduler.rs`、`src/kernel/node_daemon/src/kernel_mgr.rs`：系统服务的调度和启停
 - `src/rootfs/etc/cyfs_gateway.yaml`、`boot_gateway.yaml`：网关配置的加载顺序、默认 HTTP 监听器和系统路由
 - `../cyfs-gateway/src/components/cyfs-gateway-modules/src/acme_dns_api_provider.rs`、`../cyfs-gateway/src/components/cyfs-dns-provider/src/services/godaddy.rs`：网关 ACME 客户端的 DNS-01 挑战和 GoDaddy API 实现
 - `src/frame/desktop/src/app/settings/components/domain/`：Desktop 的“域名与证书”

@@ -13,6 +13,7 @@ use package_lib::*;
 pub struct KernelServiceRunItem {
     pub service_name: String,
     pub pkg_desc: SubPkgDesc,
+    pub target_state: RunItemTargetState,
     service_pkg: ServicePkg,
 }
 
@@ -26,9 +27,17 @@ impl KernelServiceRunItem {
             .unwrap_or_else(|| pkg_desc.pkg_id.clone());
         let mut service_pkg = ServicePkg::new(pkg_id.clone(), get_buckyos_system_bin_dir());
         service_pkg.service_identity = app_id.to_string();
+        let target_state = if !kernel_config.service_sepc.enable
+            && KernelServiceSpec::is_optional_system_service(app_id)
+        {
+            RunItemTargetState::Stopped
+        } else {
+            RunItemTargetState::from_instance_state(&kernel_config.target_state)
+        };
         Self {
             service_name: app_id.to_string(),
             pkg_desc,
+            target_state,
             service_pkg: service_pkg,
         }
     }
@@ -242,20 +251,20 @@ impl RunItemControl for KernelServiceRunItem {
     }
 
     async fn stop(&self, _params: Option<&Vec<String>>) -> Result<()> {
-        let result = self.service_pkg.stop(None).await.map_err(|err| {
-            return ControlRuntItemErrors::ExecuteError("stop".to_string(), err.to_string());
-        })?;
-        if result == 0 {
-            return Ok(());
-        } else {
-            return Err(ControlRuntItemErrors::ExecuteError(
-                "stop".to_string(),
-                "failed".to_string(),
-            ));
-        }
+        self.service_pkg
+            .stop_disabled_service()
+            .await
+            .map_err(|err| {
+                ControlRuntItemErrors::ExecuteError("stop".to_string(), err.to_string())
+            })
     }
 
     async fn get_state(&self, _params: Option<&Vec<String>>) -> Result<ServiceInstanceState> {
+        if matches!(self.target_state, RunItemTargetState::Stopped) {
+            return self.service_pkg.disabled_service_status().await.map_err(|err| {
+                ControlRuntItemErrors::ExecuteError("get_state".to_string(), err.to_string())
+            });
+        }
         self.ensure_exact_pkg_meta_indexed().await?;
         let result = self.service_pkg.status(None).await.map_err(|err| {
             return ControlRuntItemErrors::ExecuteError("get_state".to_string(), err.to_string());
@@ -267,12 +276,46 @@ impl RunItemControl for KernelServiceRunItem {
 #[cfg(test)]
 mod tests {
     use super::KernelServiceRunItem;
+    use crate::run_item::RunItemTargetState;
     use buckyos_api::{
         AppDoc, AppType, KernelServiceInstanceConfig, KernelServiceSpec, ServiceInstanceState,
         ServiceSpecConfig, ServiceState, SubPkgDesc,
     };
     use name_lib::DID;
     use ndn_lib::ObjId;
+
+    #[test]
+    fn only_optional_services_override_a_started_target_when_disabled() {
+        let mut config = KernelServiceInstanceConfig {
+            target_state: ServiceInstanceState::Started,
+            node_id: "ood1".into(),
+            service_sepc: KernelServiceSpec {
+                service_doc: buckyos_api::generate_homestation_doc(),
+                enable: false,
+                app_index: 0,
+                expected_instance_count: 1,
+                state: ServiceState::default(),
+                spec_config: ServiceSpecConfig::default(),
+            },
+        };
+        let target = |id: &str, config: &KernelServiceInstanceConfig| {
+            KernelServiceRunItem::new(id, config).target_state
+        };
+        assert!(matches!(target("homestation", &config), RunItemTargetState::Stopped));
+        config.service_sepc.enable = true;
+        assert!(matches!(target("homestation", &config), RunItemTargetState::Running));
+        config.service_sepc.enable = false;
+        for (id, doc) in [
+            ("workflow", buckyos_api::generate_workflow_service_doc()),
+            ("kmsg", buckyos_api::msg_queue::generate_kmsg_service_doc()),
+        ] {
+            config.service_sepc.service_doc = doc;
+            config.target_state = ServiceInstanceState::Started;
+            assert!(matches!(target(id, &config), RunItemTargetState::Running));
+            config.target_state = ServiceInstanceState::Stopped;
+            assert!(matches!(target(id, &config), RunItemTargetState::Stopped));
+        }
+    }
 
     #[test]
     fn kernel_service_run_item_uses_current_platform_pkg_desc() {

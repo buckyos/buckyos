@@ -1,6 +1,6 @@
 # 系统默认服务
 
-一个新激活的 Zone 里，除了内核，还默认运行着十几个系统服务：管理用户和应用的 control-panel、文件服务 nfs-server、消息中心 msg-center、AI 调用入口 AICC 等等。浏览器里打开的 BuckyOS 桌面，以及上面的“文件”“MessageHub”“AI 中心”这些界面，背后都是这些服务。
+一个新激活的 Zone 里，默认运行着十几个系统服务，包括管理用户和应用的 control-panel、文件服务 nfs-server、消息中心 msg-center、AI 调用入口 AICC 等。浏览器里打开的 BuckyOS 桌面，以及上面的“文件”“MessageHub”“AI 中心”这些界面，背后都是这些服务。
 
 本文逐个介绍这些服务：做什么，从哪里访问（服务名、网关路径、端口、桌面界面），数据放在哪里，用哪些命令查看或操作。读者是第一次接触 BuckyOS 的工程师、开发者和运维人员。读完后，你能把桌面上的一个界面、日志里的一个服务名、磁盘上的一个目录对应到具体的服务。
 
@@ -28,7 +28,13 @@ Zone（用户拥有的一组设备构成的逻辑云）第一次启动时，调�
 3. 节点上的 node-daemon 读到节点配置，从 `$BUCKYOS_ROOT/bin/<服务名>/` 以宿主机进程启动对应程序。服务启动后定期把自己的实例状态（所在节点、端口）写到 `services/<服务名>/instances/<节点>`。
 4. 调度器汇总各节点的实例，写出服务发现结果 `services/<服务名>/info`，并更新各节点网关的路由表。
 
-所以 `src/frame/` 下的框架服务现在和内核服务一样，登记在节点配置的 `kernel` 表里，以宿主机进程运行；在调度器生成的权限策略 `system/rbac/policy` 里，这 13 个服务都属于 `kernel` 组。调度器怎样推导这些配置，见[内核：调度器](kernel-scheduler.md)；启动的先后顺序见[内核流程：启动引导](flow-boot.md)；权限组见[权限与隐私](permission-and-privacy.md)。
+所以 `src/frame/` 下的框架服务现在和内核服务一样，登记在节点配置的 `kernel` 表里，以宿主机进程运行。调度器把启用的系统服务加入 `system/rbac/policy` 的 `kernel` 组。调度器怎样推导这些配置，见[内核：调度器](kernel-scheduler.md)；启动的先后顺序见[内核流程：启动引导](flow-boot.md)；权限组见[权限与隐私](permission-and-privacy.md)。
+
+### 启用和禁用
+
+Zone 管理员在桌面的“应用服务”里打开“系统服务”，可以逐项启用或禁用 `aicc`、`aiworkspace`、`homestation`、`local-models`、`msg-center` 和 `repo-service` 这六个框架服务。所有内核服务（含 `kmsg` 和 `workflow`）以及框架服务中的 `control-panel`、`nfs-server` 都受保护。各项影响和验证步骤见[企业部署指南](../../sdk/zh_CN/enterprise/deploy.md#按需禁用系统服务)。
+
+control-panel 的 `system.services.list` 只返回可管理的服务，每项包含 `service_id` 和 `enabled`。例如，要禁用 HomeStation，管理员用控制面板的 sudo 会话调用 `system.services.set_enabled`，传入 `{"service_id":"homestation","enabled":false}`。control-panel 只更新 `services/homestation/spec` 的 `enable` 字段。调度器随后清空该服务的节点列表，撤下对应的网关路由，node-daemon 停止进程。服务规格、设置和数据保留，重新启用时沿用。设置写入成功和进程完成启停之间有时间差。
 
 ### 怎样访问一个服务
 
@@ -78,7 +84,7 @@ system-config、node-daemon 和 cyfs-gateway 不在那 13 个服务规格里：n
 
 ## 框架服务与其他系统服务
 
-下面逐个介绍内核之外的默认服务。其中 task-manager 和 workflow 的源码在 `src/kernel/`，其余在 `src/frame/`。
+下面介绍八个框架服务（`src/frame/`），以及应用常用的两个内核服务 task-manager 和 workflow（`src/kernel/`）。
 
 各节的“数据”按[内核：RDB、DFS 与 NamedStore](kernel-storage.md)的分类写：
 
@@ -373,7 +379,8 @@ buckyos --yes log tail --service aicc
 - `src/bucky_project.yaml`：构建模块和安装到 `bin/` 下的目录
 - `src/kernel/buckyos-api/src/`：各服务的服务名、端口、RDB 实例与桶声明常量（`control_panel.rs`、`repo_client.rs`、`task_mgr.rs`、`task_dispatcher.rs`、`workflow_service.rs`、`nfs_share.rs`、`bucket_client.rs`、`msg_center_client.rs`、`homestation_client.rs`、`aicc_client.rs`、`aicc_usage_log.rs`、`local_models.rs`、`aiworkspace_client.rs`、`msg_queue.rs`、`kevent_client.rs`、`node_executor.rs`、`lib.rs`）
 - `src/kernel/buckyos-api/src/runtime.rs`：服务数据目录的约定，服务实例状态的上报（`services/<服务名>/instances/<节点>`）
-- `src/kernel/node_daemon/src/kernel_mgr.rs`、`service_pkg.rs`：从 `bin/<服务名>/` 启动服务
+- `src/kernel/buckyos-api/src/app_mgr.rs` 中的 `KernelServiceSpec::OPTIONAL_SERVICES` 列出允许禁用的服务
+- `src/kernel/node_daemon/src/kernel_mgr.rs`、`service_pkg.rs`：从 `bin/<服务名>/` 启动服务，按可执行文件路径识别和停止进程
 - `src/kernel/node_daemon/src/active_server.rs`：激活页（3182）
 - `src/kernel/node_daemon/src/node_executor_host.rs`：Node Executor（3184）
 - `src/kernel/node_daemon/src/model_runtime/`：本地模型引擎进程
@@ -385,6 +392,7 @@ buckyos --yes log tail --service aicc
 - `src/kernel/workflow/`：workflow；`src/kernel/workflow/src/system_defs.rs` 是内置的 `media.*` 定义，`state.rs` 是定义与 Run 的进程内状态，`persistence.rs` 是 `workflow.db`，`scheduled_task_manager.rs` 是计划任务
 - `src/frame/control_panel/`：control-panel；`pre_install_reconciler.rs` 安装预装应用，`agent_mgr.rs` 创建 Agent，`app_shelf.rs` 是货架，`ext_tools_mgr.rs` 是扩展工具，`desktop_folder.rs` 是桌面文件夹，`sn_account.rs` 提供 SN 账号状态和网页入口，`dashboard.rs` 是 `system.status`
 - `src/frame/repo_service/`：repo-service
+- `src/frame/control_panel/src/system_services.rs`、`src/frame/desktop/src/app/app-service/`：系统服务开关和桌面入口
 - `src/frame/nfs_server/`：nfs-server
 - `src/frame/msg_center/`：msg-center
 - `src/frame/homestation/`：homestation

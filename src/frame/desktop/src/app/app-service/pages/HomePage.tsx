@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import useSWR from 'swr'
 import {
   AlertTriangle,
   Boxes,
@@ -13,6 +15,7 @@ import {
 import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { useWindowMenu } from '../../../desktop/windows/MobileNavContext'
+import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useFormFactor } from '../../../models/DesktopUIDataModel'
 import { useServiceText } from '../useServiceText'
 import { AppIcon } from '../../../components/DesktopVisuals'
@@ -23,7 +26,8 @@ import { runtimeStatus } from '../mock/store'
 import type { AppInstallerDialogParams } from '../../../sysdlg'
 import { isMockRuntime } from '../../../runtime'
 import { desktopUIStore } from '../../../models/DesktopUIDataModel'
-import { useAppTasks, type AppTaskView } from '../data'
+import { getAppManagement, useAppTasks, useManagementAccess, type AppTaskView, type SystemServiceSetting } from '../data'
+import { useManagementSudo } from '../data/sudo'
 import { REVOKED_DIAGNOSTIC } from '../realApps'
 
 function statusColor(status: AppServiceItem['status']) {
@@ -92,7 +96,7 @@ function SectionHeading({
   description,
 }: {
   title: string
-  count: number
+  count?: number
   description?: string
 }) {
   return (
@@ -105,12 +109,12 @@ function SectionHeading({
           >
             {title}
           </h2>
-          <span
+          {count !== undefined && <span
             className="text-xs tabular-nums"
             style={{ color: 'var(--cp-muted)' }}
           >
             {count}
-          </span>
+          </span>}
         </div>
         {description && (
           <p
@@ -201,6 +205,97 @@ function AppCard({
         </span>
       </div>
     </button>
+  )
+}
+
+function SystemServices() {
+  const { t } = useI18n()
+  const dialog = useWindowDialog()
+  const sudo = useManagementSudo()
+  const api = getAppManagement().systemServices
+  const { data, error, mutate } = useSWR('app-service/system-services', api.list, {
+    refreshInterval: 15_000,
+    shouldRetryOnError: false,
+  })
+  const [busy, setBusy] = useState<string | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
+
+  const change = async ({ serviceId, enabled }: SystemServiceSetting) => {
+    if (busy) return
+    const label = t(enabled ? 'appServiceManage.system.disable' : 'appServiceManage.system.enable')
+    const title = t(enabled ? 'appServiceManage.system.disableTitle' : 'appServiceManage.system.enableTitle', undefined, { name: serviceId })
+    setBusy(serviceId)
+    try {
+      const confirmed = await dialog.open<boolean>({
+        title,
+        description: t(enabled ? 'appServiceManage.system.disableBody' : 'appServiceManage.system.enableBody'),
+        size: 'sm',
+        dismissible: true,
+        renderBody: () => <p className="text-sm">{t(`appServiceManage.system.impact.${serviceId}`, serviceId)}</p>,
+        renderActions: ({ close, dismiss }) => (
+          <>
+            <button type="button" onClick={() => dismiss()} className="min-h-11 rounded-xl px-4 text-sm font-semibold">{t('common.cancel')}</button>
+            <button type="button" onClick={() => close(true)} className="min-h-11 rounded-xl px-4 text-sm font-semibold text-[var(--cp-surface)]" style={{ background: enabled ? 'var(--cp-danger)' : 'var(--cp-accent)' }}>{label}</button>
+          </>
+        ),
+      })
+      if (!confirmed) return
+      const auth = await sudo(title, label)
+      if (!auth) return
+      setFailed(null)
+      await mutate(async (current) => {
+        await api.setEnabled(serviceId, !enabled, auth)
+        return current?.map((item) => item.serviceId === serviceId ? { ...item, enabled: !enabled } : item)
+      }, { revalidate: false })
+    } catch {
+      setFailed(serviceId)
+      void mutate()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <section data-testid="app-service-system">
+      <SectionHeading title={t('appService.layer.system')} count={data?.length} description={t('appServiceManage.system.description')} />
+      {error ? (
+        <div role="alert" className="flex items-center justify-between gap-3 text-sm text-[var(--cp-danger)]">
+          {t('appServiceManage.system.loadFailed')}
+          <button type="button" className="min-h-11 px-3 font-semibold" onClick={() => void mutate()}>{t('common.retry')}</button>
+        </div>
+      ) : !data ? <LoadingOrb size={18} /> : !data.length ? (
+        <p className="text-sm text-[var(--cp-muted)]">{t('appServiceManage.system.empty')}</p>
+      ) : (
+        <ul className="divide-y divide-[var(--cp-border)] overflow-hidden rounded-[18px] border border-[var(--cp-border)] bg-[var(--cp-surface)]">
+          {data.map((service) => (
+            <li key={service.serviceId} data-testid={`app-service-system-${service.serviceId}`} className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="break-all text-sm font-semibold">{service.serviceId}</span>
+                  <span className="inline-flex items-center gap-1.5 text-xs" style={{ color: service.enabled ? 'var(--cp-success)' : 'var(--cp-muted)' }}>
+                    <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
+                    {t(service.enabled ? 'appServiceManage.system.enabled' : 'appServiceManage.system.disabled')}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs leading-5 text-[var(--cp-muted)]">{t(`appServiceManage.system.impact.${service.serviceId}`, service.serviceId)}</p>
+                {failed === service.serviceId && <p role="alert" className="mt-1 text-xs text-[var(--cp-danger)]">{t('appServiceManage.system.saveFailed')}</p>}
+              </div>
+              <button
+                type="button"
+                disabled={busy !== null}
+                aria-busy={busy === service.serviceId}
+                onClick={() => void change(service)}
+                className="min-h-11 shrink-0 rounded-xl border border-[var(--cp-border)] px-4 text-sm font-semibold disabled:opacity-50"
+                style={{ color: service.enabled ? 'var(--cp-text)' : 'var(--cp-accent)' }}
+              >
+                {t(service.enabled ? 'appServiceManage.system.disable' : 'appServiceManage.system.enable')}
+                <span className="sr-only"> {service.serviceId}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }
 
@@ -428,7 +523,7 @@ export function HomePage({ onNavigate, onOpenInstaller }: HomePageProps) {
   const { t } = useI18n()
   const tasks = useAppTasks()
   const apps = store.getByLayer('app')
-  const systemServices = store.getByLayer('system')
+  const { isAdmin } = useManagementAccess()
   const kernelServices = store.getByLayer('kernel')
 
   const openInstaller = () => onNavigate({ page: 'install' })
@@ -572,31 +667,21 @@ export function HomePage({ onNavigate, onOpenInstaller }: HomePageProps) {
               </div>
             )}
           </section>
-
-          {(isMockRuntime() || systemServices.length > 0) && <section>
-            <SectionHeading
-              title={t('appService.layer.system', 'System Services')}
-              count={systemServices.length}
-              description={t(
-                'appService.layer.systemDescription',
-                'Zone services that support applications and system state.',
-              )}
-            />
-            <ServiceLedger services={systemServices} />
-          </section>}
-
-          {(isMockRuntime() || kernelServices.length > 0) && <section>
-            <SectionHeading
-              title={t('appService.layer.kernel', 'Kernel')}
-              count={kernelServices.length}
-              description={t(
-                'appService.layer.kernelDescription',
-                'Low-level node services are shown as read-only runtime information.',
-              )}
-            />
-            <ServiceLedger services={kernelServices} />
-          </section>}
         </>
+      )}
+      {isAdmin && <SystemServices />}
+      {store.viewStatus === 'ready' && kernelServices.length > 0 && (
+        <section>
+          <SectionHeading
+            title={t('appService.layer.kernel', 'Kernel')}
+            count={kernelServices.length}
+            description={t(
+              'appService.layer.kernelDescription',
+              'Low-level node services are shown as read-only runtime information.',
+            )}
+          />
+          <ServiceLedger services={kernelServices} />
+        </section>
       )}
     </div>
   )

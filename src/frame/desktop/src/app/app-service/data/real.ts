@@ -4,6 +4,7 @@
 
 import { buckyos, TaskOutcome, TaskPhase, type TaskSummary } from 'buckyos'
 import { callRpc } from '../../../api/rpc'
+import { systemServiceSettings } from './systemServices'
 import type {
   AppManagementOps,
   AppManagementState,
@@ -307,6 +308,19 @@ async function stagePackage(file: ZoneFile): Promise<StagedPackage> {
 }
 
 export const realManagement: AppManagementOps = {
+  systemServices: {
+    async list() {
+      const result = await rpc<Json>('system.services.list', {})
+      return systemServiceSettings(result.services)
+    },
+    async setEnabled(serviceId, enabled, auth) {
+      const method = 'system.services.set_enabled'
+      const result = await rpc<Json>(method, { service_id: serviceId, enabled }, auth)
+      if (result.service_id !== serviceId || result.enabled !== enabled) {
+        throw new ManagementError(method, 'Unexpected system service setting')
+      }
+    },
+  },
   async state(appInstanceId) {
     return stateOf(await rpc<Json>('apps.status', { selector: appInstanceId }))
   },

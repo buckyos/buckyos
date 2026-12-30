@@ -50,6 +50,7 @@ mod sso_identity;
 mod sso_settings;
 mod sys_auth_backend;
 mod sys_log_mgr;
+mod system_services;
 mod task_ops;
 mod terminal;
 #[cfg(test)]
@@ -1447,6 +1448,9 @@ impl ControlPanelServer {
             // System dashboard
             "ui.dashboard" => Box::pin(self.handle_dashboard(req)),
             "system.overview" => Box::pin(self.handle_system_overview(req)),
+            "system.services.list" | "system.services.set_enabled" => {
+                Box::pin(self.handle_system_services(req, principal))
+            }
             "system.buckyos_info.get" => Box::pin(self.handle_buckyos_info_get(req)),
             "system.product.get" => Box::pin(self.handle_system_product_get(req)),
             "system.dev_mode.get" => Box::pin(self.handle_dev_mode_get(req)),

@@ -140,11 +140,24 @@ fn create_service_spec_by_app_config(
     }
 }
 
+fn read_kernel_service_spec(service_id: &str, raw: &str) -> Result<KernelServiceSpec> {
+    let mut spec: KernelServiceSpec = serde_json::from_str(raw)
+        .with_context(|| format!("invalid services/{service_id}/spec"))?;
+    if !KernelServiceSpec::is_optional_system_service(service_id) {
+        spec.enable = true;
+    }
+    Ok(spec)
+}
+
 fn create_service_spec_by_service_config(
     service_name: &str,
     service_config: &KernelServiceSpec,
 ) -> ServiceSpec {
-    let spec_state = ServiceSpecState::from(service_config.state.clone());
+    let spec_state = if !service_config.enable && service_config.state != ServiceState::Deleted {
+        ServiceSpecState::Disable
+    } else {
+        ServiceSpecState::from(service_config.state.clone())
+    };
     let service_ports_config = service_config.spec_config.to_service_ports_config();
     ServiceSpec {
         id: service_name.to_string(),
@@ -302,11 +315,7 @@ pub fn create_scheduler_by_system_config(
         //add service service_spec
         if key.starts_with("services/") && key.ends_with("/spec") {
             let service_name = key.split('/').nth(1).unwrap();
-            let service_config: KernelServiceSpec =
-                serde_json::from_str(value.as_str()).map_err(|e| {
-                    error!("KernelServiceConfig serde_json::from_str failed: {:?}", e);
-                    e
-                })?;
+            let service_config = read_kernel_service_spec(service_name, value)?;
             let service_spec = create_service_spec_by_service_config(service_name, &service_config);
             scheduler_ctx.add_service_spec(service_spec);
         }
@@ -451,8 +460,10 @@ pub fn create_scheduler_by_system_config(
                     target.last_update_time = instance.last_update_time;
                 }
             }
-        } else if scheduler_ctx.replica_instances.contains_key(&instance.replica_key) {
-            scheduler_ctx.add_replica_instance(instance);
+        } else if let Some(target) = scheduler_ctx.replica_instances.get_mut(&instance.replica_key) {
+            if target.state == InstanceState::Running {
+                *target = instance;
+            }
         } else {
             info!("skip report of {}: not placed there", instance.replica_key);
         }
@@ -542,10 +553,8 @@ pub(crate) fn schedule_action_to_tx_actions(
                         ));
                     }
                     let service_config = service_config.unwrap();
-                    let service_config: KernelServiceSpec =
-                        serde_json::from_str(service_config.as_str())?;
-                    let instance_action =
-                        instance_service(new_instance, &service_config)?;
+                    let service_config = read_kernel_service_spec(&service_spec.id, service_config)?;
+                    let instance_action = instance_service(new_instance, &service_config)?;
                     info!("will instance service pod: {}", new_instance.spec_id);
                     result.extend(instance_action);
                 }
@@ -678,8 +687,9 @@ pub fn get_app_spec_by_spec_id(
     Err(anyhow::anyhow!("app_spec not found"))
 }
 
-fn reconcile_app_instance_specs(
+fn reconcile_instance_specs(
     input_system_config: &HashMap<String, String>,
+    scheduler_ctx: &NodeScheduler,
 ) -> Result<(HashMap<String, KVAction>, HashSet<String>)> {
     let mut actions = HashMap::new();
     let mut updated_nodes = HashSet::new();
@@ -694,6 +704,28 @@ fn reconcile_app_instance_specs(
         };
         let node_config: NodeConfig = serde_json::from_str(value)?;
         let mut set_paths = HashMap::new();
+
+        for (id, instance) in &node_config.kernel {
+            use buckyos_api::ServiceInstanceState::{Started, Stopped};
+            use ServiceSpecState::{Deployed, Disable, New};
+            let Some(spec) = scheduler_ctx.get_service_spec(id) else {
+                continue;
+            };
+            let target = match (
+                &spec.state,
+                &instance.target_state,
+                instance.service_sepc.enable,
+            ) {
+                (Disable, Started, _) => Stopped,
+                (New | Deployed, Started | Stopped, false) => Started,
+                _ => continue,
+            };
+            set_paths.insert(
+                format!("/kernel/{id}/service_sepc/enable"),
+                Some(json!(target == Started)),
+            );
+            set_paths.insert(format!("/kernel/{id}/target_state"), Some(json!(target)));
+        }
 
         for (instance_id, instance_config) in &node_config.apps {
             let spec_id = instance_config
@@ -1359,9 +1391,7 @@ fn build_gateway_endpoints(
                             service_id: spec_id.clone(),
                             selector: selector.clone(),
                         });
-                    // `homestation.<zone>` is HomeStation's own short host: like `www.<zone>`,
-                    // the Desktop serves it and opens the zone's default feed at `/`.
-                    for host in ["_", "www", "sys", "homestation"] {
+                    for host in ["_", "www", "sys"] {
                         node_gateway_info
                             .app_info
                             .entry(host.to_string())
@@ -1504,10 +1534,14 @@ fn build_gateway_endpoints(
             .app_info
             .entry("www".to_string())
             .or_insert_with(|| control_panel_entry.clone());
-        node_gateway_info
-            .app_info
-            .entry("homestation".to_string())
-            .or_insert(control_panel_entry);
+        // `homestation.<zone>` is HomeStation's own short host: like `www.<zone>`,
+        // the Desktop serves it and opens the zone's default feed at `/`.
+        if !scheduler_ctx.is_system_service_disabled(buckyos_api::HOMESTATION_UNIQUE_ID) {
+            node_gateway_info
+                .app_info
+                .entry("homestation".to_string())
+                .or_insert(control_panel_entry);
+        }
     }
 
     Ok(node_gateway_info)
@@ -1889,6 +1923,9 @@ async fn update_rbac(
     spec_ids.sort();
     for spec_id in spec_ids {
         let service_spec = &scheduler_ctx.specs[spec_id];
+        if service_spec.is_disabled_system_service() {
+            continue;
+        }
         match service_spec.spec_type {
             ServiceSpecType::App => {
                 if !read_only_apps
@@ -2494,7 +2531,7 @@ pub(crate) mod app_lifecycle_tests {
             input.insert("nodes/node1/config".into(), config.to_string());
             let node: NodeConfig = serde_json::from_str(&input["nodes/node1/config"]).unwrap();
             assert_eq!(node.apps[&app_instance_id].run_mode, AppRunMode::Native);
-            assert!(reconcile_app_instance_specs(&input).unwrap().0.is_empty(), "stable");
+            assert!(reconcile_instance_specs(&input, &scheduler).unwrap().0.is_empty(), "stable");
 
             // The owner makes the container the default again.
             input.insert(
@@ -2504,7 +2541,7 @@ pub(crate) mod app_lifecycle_tests {
             let (scheduler, _) = create_scheduler_by_system_config(&input).unwrap();
             let agent_spec = scheduler.get_service_spec(&app_instance_id.to_string()).unwrap();
             assert!(agent_spec.need_container && agent_spec.node_affinity.is_none());
-            let (actions, nodes) = reconcile_app_instance_specs(&input).unwrap();
+            let (actions, nodes) = reconcile_instance_specs(&input, &scheduler).unwrap();
             assert!(nodes.contains("node1"));
             apply_node_actions(&mut input, actions);
             let node: NodeConfig = serde_json::from_str(&input["nodes/node1/config"]).unwrap();
@@ -2572,7 +2609,7 @@ pub(crate) mod app_lifecycle_tests {
                 AppRunMode::Native
             };
             assert_eq!(node.apps[&spec.app_instance_id].run_mode, expected);
-            assert!(reconcile_app_instance_specs(&input).unwrap().0.is_empty(), "stable");
+            assert!(reconcile_instance_specs(&input, &scheduler).unwrap().0.is_empty(), "stable");
         }
     }
 
@@ -3086,10 +3123,10 @@ pub(crate) async fn build_schedule_plan(
         extend_kv_action_map(&mut tx_actions, &new_tx_actions);
     }
 
-    let (app_instance_spec_actions, refreshed_app_nodes) =
-        reconcile_app_instance_specs(input_system_config)?;
-    extend_kv_action_map(&mut tx_actions, &app_instance_spec_actions);
-    need_update_gateway_node_list.extend(refreshed_app_nodes);
+    let (instance_spec_actions, refreshed_nodes) =
+        reconcile_instance_specs(input_system_config, &scheduler_ctx)?;
+    extend_kv_action_map(&mut tx_actions, &instance_spec_actions);
+    need_update_gateway_node_list.extend(refreshed_nodes);
 
     if is_boot || last_schedule_snapshot.is_none() {
         need_update_rbac = true;

@@ -71,7 +71,7 @@ Rust 代码通过 `SystemConfigClient`（`src/kernel/buckyos-api/src/system_conf
 | `users/<user>/apps/<app>/install_record` | 安装记录 | 安装流程 | Control Panel |
 | `users/<user>/apps/<app>/settings` | 应用自己的设置 | 应用自己、管理界面 | 应用自己 |
 | `users/<user>/agents/<agent>/...` | Agent 的 `spec`、`settings`、`profile`、`info`、`install_record`，以及 Agent 自己的私钥 `key` | Agent 安装与管理流程 | 调度器、Agent 运行时 |
-| `security/<user>/key`、`security/verify-hub/key` | 私钥 | 初始化、账号管理 | 只有 `kernel` 角色（目前包括所有系统服务）、OOD 设备和 root、`su_admin` 能读 |
+| `security/<user>/key`、`security/verify-hub/key` | 私钥 | 初始化、账号管理 | 只有 `kernel` 角色（目前包括所有启用的系统服务）、OOD 设备和 root、`su_admin` 能读 |
 | `services/<service>/spec` | 系统服务的期望状态 | 初始化、管理流程 | 调度器 |
 | `services/<service>/instances/<node>` | 某个节点上实例的上报 | 服务自己或 node-daemon | 调度器 |
 | `services/<service>/info` | 服务发现信息：可用节点和端口 | 调度器 | 调用方、网关配置 |
@@ -137,7 +137,7 @@ system-config 只有一个服务进程和一个数据库，服务端对存储加
 
 信任公钥来自 `boot/config` 里的 verify-hub 公钥和所有者公钥，以及本设备的公钥。`verify-hub` 只能使用启动配置里的公钥。遇到其他未缓存的签发人时，如果它是管理员级的账号（root 或管理员类型），或是已登记的 OOD、普通节点，system-config 从自己的库里读出它的 DID 文档取得公钥，并缓存下来。
 
-键 `k` 对应的资源路径是 `obj://config/<k>`；读和列目录检查 `read`，各种写操作检查 `write`，`exec_tx` 里的每个键都单独检查。规则可以用和角色同名的占位符指代请求者自己，例如 `users` 角色的 `obj://config/users/{users}/*` 只允许用户读自己名下的键，`app` 角色的 `obj://config/users/{user}/apps/{app}/settings` 只允许应用读写自己的设置。按默认策略，普通用户和应用只能读写自己名下的键，读启动配置和各服务的 `info`；`services/` 下的系统服务目前都在 `kernel` 角色里，可以读写全部键。
+键 `k` 对应的资源路径是 `obj://config/<k>`；读和列目录检查 `read`，各种写操作检查 `write`，`exec_tx` 里的每个键都单独检查。规则可以用和角色同名的占位符指代请求者自己，例如 `users` 角色的 `obj://config/users/{users}/*` 只允许用户读自己名下的键，`app` 角色的 `obj://config/users/{user}/apps/{app}/settings` 只允许应用读写自己的设置。按默认策略，普通用户和应用只能读写自己名下的键，读启动配置和各服务的 `info`；`services/` 下启用的系统服务目前都在 `kernel` 角色里，可以读写全部键。
 
 除了 RBAC，system-config 还有几条硬性检查：
 

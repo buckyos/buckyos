@@ -182,7 +182,16 @@ export interface ZoneFile {
   size: number | null
 }
 
+export interface SystemServiceSetting {
+  serviceId: string
+  enabled: boolean
+}
+
 export interface AppManagementOps {
+  systemServices: {
+    list(): Promise<SystemServiceSetting[]>
+    setEnabled(serviceId: string, enabled: boolean, auth: Authorization): Promise<void>
+  }
   state(appInstanceId: string): Promise<AppManagementState>
   lifecycle(appInstanceId: string, verb: LifecycleVerb, auth: Authorization): Promise<StartedTask | null>
   /** Whether a lifecycle, uninstall or rollback task is still going, and how it ended. */

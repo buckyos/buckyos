@@ -404,9 +404,9 @@ export function seedServices(): AppServiceItem[] {
   secondOwner.serviceInfo = { node: 'studio-pc' }
   apps.push(secondOwner)
   for (const [name, label, layer] of [
-    ['gateway', 'Zone Gateway', 'system'],
-    ['scheduler', 'Scheduler', 'system'],
-    ['verify-hub', 'Verify Hub', 'system'],
+    ['gateway', 'Zone Gateway', 'kernel'],
+    ['scheduler', 'Scheduler', 'kernel'],
+    ['verify-hub', 'Verify Hub', 'kernel'],
     ['node-daemon', 'Node Daemon', 'kernel'],
     ['kmsg', 'KMsg', 'kernel'],
   ] as const) {

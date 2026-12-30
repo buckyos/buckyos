@@ -28,7 +28,7 @@ system-config 目前没有变更订阅，调度不是由“某个键变了”这
 3. 首次启动的引导调度。第一个 OOD 的 node-daemon 发现本地 system-config 缺少 `boot/config` 时，会运行 `scheduler --boot`。调度器结合已登记的设备和初始数据计算一次，把初始数据与调度结果一起提交，再让 system-config 刷新信任公钥并结束引导模式。之后 node-daemon 按节点配置启动常驻调度器。详见[内核流程：启动引导](flow-boot.md)。
 4. 只重算权限。Control Panel 修改用户组、Agent 运行时设置等之后，调用调度器的 `refresh_rbac`。它只重新生成 `system/rbac/policy`，不做放置。
 
-正常情况下，调度器和 node-daemon 各有约 5 秒的轮询间隔。调度器先读到新的 spec 并写入节点配置，node-daemon 读到配置后才开始部署。服务信息对同一个服务最多 30 秒刷新一次，客户端对 `services/` 下的键还有 10 秒缓存。
+正常情况下，调度器和 node-daemon 各有约 5 秒的轮询间隔。调度器先读到新的 spec 并写入节点配置，node-daemon 读到配置后才开始部署。同一个服务的信息通常最多每 30 秒刷新一次，客户端对 `services/` 下的键还有 10 秒缓存。禁用系统服务时，调度器在处理变更的当轮清空服务发现中的节点，无需等满 30 秒。
 
 ## 一轮里发生什么
 
@@ -45,7 +45,7 @@ system-config 目前没有变更订阅，调度不是由“某个键变了”这
 5. 对带有清理请求、目标状态又不是运行的应用实例，执行一次清理。
 6. 读取 `nodes/<node>/gateway_info` 和 `nodes/<node>/gateway_config`，内容变了就写到 `$BUCKYOS_ROOT/etc/node_gateway_info.json` 和 `$BUCKYOS_ROOT/etc/node_gateway.json`，让本机 cyfs-gateway 重新加载，必要时重启它。
 
-`ensure_run_item_state()` 是一个小状态机。节点配置里的目标状态 `Started` 对应“运行”，`Exited` 对应“只部署”，其他值对应“停止”。它先观察实例当前的状态，再决定做什么：
+`ensure_run_item_state()` 是一个小状态机。节点配置里的目标状态 `Started` 对应“运行”，`Exited` 对应“只部署”，其他值对应“停止”。只有[可选框架服务](system-services.md#启用和禁用)受 `service_sepc.enable` 开关控制。对这些服务，即使目标状态仍写着 `Started`，只要开关为 `false`，node-daemon 就按“停止”处理。它先观察实例当前的状态，再决定做什么。
 
 | 目标 | 当前状态 | 动作 |
 | --- | --- | --- |

@@ -1419,9 +1419,7 @@ async fn node_main(
             let kernel_run_item =
                 KernelServiceRunItem::new(kernel_service_name.as_str(), &kernel_cfg);
 
-            let target_state = RunItemTargetState::from_instance_state(&kernel_cfg.target_state);
-
-            let _ = ensure_run_item_state(&kernel_run_item, target_state)
+            let _ = ensure_run_item_state(&kernel_run_item, kernel_run_item.target_state.clone())
                 .await
                 .map_err(|err| {
                     error!(

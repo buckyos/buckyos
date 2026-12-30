@@ -126,8 +126,20 @@ const shelf: ShelfItem[] = [
 ]
 const staged = new Map<string, StagedPackage>()
 const shares = new Map<string, ShelfShare[]>()
+const systemServices = ['aicc', 'aiworkspace', 'homestation', 'local-models', 'msg-center', 'repo-service']
+  .map((serviceId) => ({ serviceId, enabled: true }))
 
 export const mockManagement: AppManagementOps = {
+  systemServices: {
+    async list() {
+      return structuredClone(systemServices)
+    },
+    async setEnabled(serviceId, enabled) {
+      const service = systemServices.find((entry) => entry.serviceId === serviceId)
+      if (!service || getSharedAppServiceStore().scope.role !== 'admin') throw new Error('ADMIN_REQUIRED')
+      service.enabled = enabled
+    },
+  },
   async state(appInstanceId) {
     return stateOf(serviceOf(appInstanceId))
   },

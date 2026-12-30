@@ -49,6 +49,32 @@ async function authorize(page: Page, confirm: string) {
   await dialog.getByRole('button', { name: confirm, exact: true }).click()
 }
 
+test('system service settings require confirmation and sudo, and can be reversed', async ({ page }) => {
+  await openApp(page)
+  const services = page.getByTestId('app-service-system')
+  const homestation = services.getByTestId('app-service-system-homestation')
+  await expect(homestation).toContainText('Enabled')
+  await expect(services.getByRole('listitem')).toHaveCount(6)
+  for (const id of ['scheduler', 'kmsg', 'workflow', 'control-panel', 'nfs-server']) {
+    await expect(services.getByTestId(`app-service-system-${id}`)).toHaveCount(0)
+  }
+  await services.getByRole('button', { name: 'Disable homestation', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Disable homestation for this Zone?')
+  await expect(dialog).toContainText('Data and settings are kept')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(homestation).toContainText('Enabled')
+  await homestation.getByRole('button', { name: 'Disable' }).click()
+  await dialog.getByRole('button', { name: 'Disable', exact: true }).click()
+  await expect(homestation).toContainText('Enabled')
+  await authorize(page, 'Disable')
+  await expect(homestation).toContainText('Disabled')
+  await expect(services.getByTestId('app-service-system-aicc')).toContainText('Enabled')
+  await services.getByRole('button', { name: 'Enable homestation', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Enable', exact: true }).click()
+  await expect(homestation).toContainText('Enabled')
+})
+
 test('restart goes through stop and start, and the deployment facts are shown apart', async ({ page }) => {
   await openDetail(page, ALICE_RELAY)
   const deployment = page.getByTestId('app-service-deployment')
@@ -140,6 +166,7 @@ test('someone who is not an administrator sees the administrator actions disable
   await expect(page.getByTestId('app-service-reconfigure')).toBeDisabled()
   await expect(page.getByTestId('app-service-uninstall')).toBeDisabled()
   await page.getByRole('button', { name: 'Back to applications' }).click()
+  await expect(page.getByTestId('app-service-system')).toHaveCount(0)
   await page.getByTestId('app-service-open-shelf').click()
   await expect(page.getByTestId('app-service-shelf-share').first()).toBeDisabled()
 })
@@ -265,6 +292,34 @@ async function openManagementHarness(page: Page) {
   await page.goto('/manage-harness')
 }
 
+test('system service RPCs keep sudo on writes and verify the saved service and setting', async ({ page }) => {
+  await openManagementHarness(page)
+  const results = await page.evaluate(async () => {
+    const calls: unknown[] = []
+    const off = { service_id: 'homestation', enabled: false }
+    const answers = [{ services: [off] }, { ...off, enabled: true }, off, { ...off, service_id: 'aicc' }]
+    ;(globalThis as unknown as { managementStub: unknown }).managementStub = {
+      callRpc: async (...args: unknown[]) => {
+        calls.push(args)
+        return { data: answers.shift(), error: null }
+      },
+    }
+    const modulePath = '/src/app/app-service/data/real.ts'
+    const { realManagement: { systemServices } } = await import(modulePath)
+    const list = await systemServices.list()
+    const save = () => systemServices.setEnabled('homestation', true, { sessionToken: 'test-sudo' })
+    await save()
+    const errors = await Promise.allSettled([save(), save()])
+    return { list, calls, errors: errors.map((item) => item.status) }
+  })
+  expect(results.list).toEqual([{ serviceId: 'homestation', enabled: false }])
+  expect(results.calls.slice(0, 2)).toEqual([
+    ['system.services.list', {}, {}],
+    ['system.services.set_enabled', { service_id: 'homestation', enabled: true }, { sessionToken: 'test-sudo' }],
+  ])
+  expect(results.errors).toEqual(['rejected', 'rejected'])
+})
+
 test('shelf RPCs use the content ID, authorize mutations and reject missing link data', async ({ page }) => {
   await openManagementHarness(page)
   const results = await page.evaluate(async () => {
@@ -335,6 +390,17 @@ test('on a Zone an upgrade asks no password: the waiting task, a replay, nothing
 
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
+
+  test('system services explain the impact before disabling local models', async ({ page }) => {
+    await page.goto('/?scenario=normal')
+    await openFromAllApps(page, 'app-service')
+    const row = page.getByTestId('app-service-system-local-models')
+    await row.getByRole('button', { name: 'Disable' }).click()
+    await expect(page.getByRole('dialog')).toContainText('Disabling pauses local model instances')
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
+    await expect(row).toContainText('Enabled')
+    expect(await row.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBeTruthy()
+  })
 
   test('the detail page and the published packages stay within the screen', async ({ page }, testInfo) => {
     await page.goto('/?scenario=normal')

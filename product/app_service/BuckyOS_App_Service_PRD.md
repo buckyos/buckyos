@@ -38,7 +38,11 @@ App Service 管理装在 Zone 里的应用：从哪里装、装到哪里、运�
 
 ## 3. 信息架构与页面
 
-**首页**：应用卡片在前。真实模式只列 `apps.list` 返回的应用，系统服务列表和内核信息只在原型里有。DID 文档被撤销的应用，卡片上带提示。任务条列出 TaskMgr 里的 App 任务（`app.install/v1`、`app.update/v1`、`app.uninstall/v1`、`app.start/v1`、`app.update_batch/v1`）：进行中的，加上 30 分钟内结束的；有任务进行时 4 秒读一次，否则 15 秒。安装和升级任务在安装对话框里看，其余在 Task Center 打开。“我上架的包”的入口在桌面的页头，手机在“更多”菜单。
+**首页**的应用卡片列出 `apps.list` 返回的应用。内核信息只在原型里有。DID 文档被撤销的应用，卡片上带提示。任务条列出 TaskMgr 里的 App 任务（`app.install/v1`、`app.update/v1`、`app.uninstall/v1`、`app.start/v1`、`app.update_batch/v1`）：进行中的，加上 30 分钟内结束的；有任务进行时 4 秒读一次，否则 15 秒。安装和升级任务在安装对话框里看，其余在 Task Center 打开。“我上架的包”的入口在桌面的页头，手机在“更多”菜单。
+
+**系统服务**位于应用卡片下方。Zone 管理员可以逐项禁用不用的框架服务，减少常驻进程和对外入口。开关仅覆盖 `aicc`、`aiworkspace`、`homestation`、`local-models`、`msg-center` 和 `repo-service`。所有内核服务（含 `kmsg` 和 `workflow`）以及框架服务中的 `control-panel`、`nfs-server` 都受保护，页面不显示其开关，控制面板也拒绝对它们的变更请求。
+
+每次变更先确认对整个 Zone 的影响，再用控制面板的 sudo 会话提交。页面显示保存的启用设置，调度器和节点随后执行。禁用保留配置和数据，重启后继续生效，管理员可在原处重新启用。各服务的影响和 AICC 依赖见[企业部署指南](../../sdk/zh_CN/enterprise/deploy.md#按需禁用系统服务)。
 
 **详情页**：
 

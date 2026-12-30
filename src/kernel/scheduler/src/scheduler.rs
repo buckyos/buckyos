@@ -103,7 +103,6 @@ SchedulerAction 的执行由外部模块负责：
 - 系统级管理（重启/暂停/启动/关闭/备份/恢复）
 - 完整的用户管理（删除/停用/启用用户及其服务）
 - Node 日常体检、维护（排空/暂停）、替换、区域维护
-- ServiceSpec Disable 状态的处理逻辑
 - Instance 动态资源调整、优先级管理、自动错误隔离
 - 运维 event 管理（异步决策）
 - 树状资源组
@@ -308,6 +307,10 @@ pub struct ServiceSpec {
 }
 
 impl ServiceSpec {
+    pub fn is_disabled_system_service(&self) -> bool {
+        !self.spec_type.is_app_like() && self.state == ServiceSpecState::Disable
+    }
+
     /// The spec as the generic path sees it (other specs' instances, the policy): a model App's
     /// state and demand change with every load, so of those only its deletion counts there.
     pub fn generic_part(&self) -> ServiceSpec {
@@ -660,6 +663,11 @@ impl NodeScheduler {
         self.specs.get(spec_id)
     }
 
+    pub fn is_system_service_disabled(&self, id: &str) -> bool {
+        self.get_service_spec(id)
+            .is_some_and(ServiceSpec::is_disabled_system_service)
+    }
+
     pub fn get_replica_instance(&self, key: &ReplicaKey) -> Option<&ReplicaInstance> {
         self.replica_instances.get(key)
     }
@@ -762,10 +770,12 @@ impl NodeScheduler {
                 .push(instance);
         }
 
-        for (spec_id, _spec) in self.specs.iter() {
+        let models_disabled = self.is_system_service_disabled(LOCAL_MODELS_UNIQUE_ID);
+        for (spec_id, spec) in self.specs.iter() {
+            let disabled = spec.is_disabled_system_service() || (spec.model.is_some() && models_disabled);
             let mut info_map = HashMap::new();
 
-            if let Some(instances) = spec_instances.get(spec_id.as_str()) {
+            if let Some(instances) = spec_instances.get(spec_id.as_str()).filter(|_| !disabled) {
                 for instance in instances {
                     if instance.state == InstanceState::Running {
                         // 调度器只基于“最近一次存活证明”决定是否继续对外发布 service_info。
@@ -785,7 +795,7 @@ impl NodeScheduler {
                 }
             }
 
-            if info_map.is_empty() {
+            if info_map.is_empty() && !disabled {
                 warn!("spec_id:{} NO running instance", spec_id);
             }
 
@@ -812,10 +822,11 @@ impl NodeScheduler {
                 Some(old) => old != &new_info,
                 None => true,
             };
-            if is_need_update {
+            let refresh_time = if is_need_update {
                 // A refresh time ahead of the clock (the clock was set back) is
                 // stale, not recent: otherwise the info would freeze until then.
-                if old_info.is_some()
+                if !disabled
+                    && old_info.is_some()
                     && old_refresh_time <= now
                     && now - old_refresh_time < SERVICE_INFO_REFRESH_INTERVAL
                 {
@@ -835,11 +846,12 @@ impl NodeScheduler {
                     new_info.clone(),
                 ));
                 debug!("spec_id:{} calc new service info: {:?}", spec_id, new_info);
-                self.service_info_refresh_times.insert(spec_id.clone(), now);
+                now
             } else {
-                self.service_info_refresh_times
-                    .insert(spec_id.clone(), old_refresh_time);
-            }
+                old_refresh_time
+            };
+            self.service_info_refresh_times
+                .insert(spec_id.clone(), if disabled { 0 } else { refresh_time });
             self.service_infos.insert(spec_id.clone(), new_info);
         }
         Ok(actions)
@@ -1129,6 +1141,9 @@ impl NodeScheduler {
 
     /// The node model Apps go on: where `local-models` is placed (one instance per Zone).
     fn local_models_node(&self) -> std::result::Result<Option<String>, String> {
+        if self.is_system_service_disabled(LOCAL_MODELS_UNIQUE_ID) {
+            return Ok(None);
+        }
         let mut nodes: Vec<&String> = self
             .replica_instances
             .values()

@@ -1,6 +1,6 @@
 # App Service / App Installer UI DataModel
 
-更新：2026-12-16。App Service 和系统安装对话框接真实后端（PIKG 冻结与安装器，`b304afb1b`）。`VITE_CP_USE_MOCK` 下跑的是 beta 2.2 的 Mock 原型，只给 e2e 用；§4–§9 记的是原型的模型，真实模式不用它们。
+更新：2026-12-30。App Service 和系统安装对话框接真实后端（PIKG 冻结与安装器，`b304afb1b`）。`VITE_CP_USE_MOCK` 下跑的是 beta 2.2 的 Mock 原型，只给 e2e 用；§4–§9 记的是原型的模型，真实模式不用它们。
 
 依据：[PRD](../../../../../../product/app_service/BuckyOS_App_Service_PRD.md)、[Sys Dlg](../../../../../../product/BuckyOS%20Sys%20Dlg.md)、[权威安装协议](../../../../../../design/App%20安装协议.md)、[PIKG 类型登记](../../../../../../design/pikg/types.md)。从本目录到仓库根是六层。真实模式的单一事实来源是 `src/sysdlg/app_installer/wire.ts`（后端的返回形状，计划原样回送）和 [data/types.ts](./data/types.ts)（管理操作的视图类型）；原型的是 [types.ts](./types.ts)、[schemas.ts](./schemas.ts)。
 
@@ -9,7 +9,7 @@
 | 入口 | 职责 |
 |---|---|
 | `AppServiceAppPanel.tsx` / `components/layout/AppServiceShell.tsx` | 首页、来源、详情、我上架的包的导航，窗口及移动端容器 |
-| `pages/HomePage.tsx` | 应用卡片、任务条、“我上架的包”入口（桌面在页头，手机在“更多”菜单） |
+| `pages/HomePage.tsx` | 应用卡片、任务条、系统服务开关、“我上架的包”入口（桌面在页头，手机在“更多”菜单） |
 | `pages/DetailPage.tsx` | 启停、部署、撤销提示、Settings（只读）、谁能用、资源邀请、App 登录、管理区（升级、改安装选项、回到上一个版本、卸载） |
 | `pages/InstallWizard.tsx` | 来源页：“选择应用包”拉起系统选择器，或拖入文件；原型的 fixture 来源只在 Mock 下显示 |
 | `pages/ShelfPage.tsx`、`pages/ShelfLinks.tsx` | 我上架的包：列出、上架、按版本分享、下架 |
@@ -92,7 +92,7 @@
 
 ### 3.3 应用列表与运行证据
 
-真实模式仅展示 `apps.list` 的授权应用，不加载 Mock 应用、系统/内核服务、安装任务和草稿。列表不是全 Zone 管理清单。
+真实模式的应用卡片只展示 `apps.list` 的授权应用。管理员在卡片下方还能管理整个 Zone 的可选系统服务（§3.4）。内核信息只在原型中展示。
 
 `apps.list.runtime_type` 来自 AppDoc 的应用分类，`dapp`/`service` 不代表 Docker。`state` 是期望配置状态，运行成功需要 `apps.status` 的新鲜观测。
 
@@ -113,6 +113,16 @@
 每次读取为一次 `apps.list` 加每应用一次 `apps.status`，最多四个状态请求并发，同一 Store 的并行刷新合并。App Service 挂载期间每 15 秒刷新，关闭后清理定时器；单个状态查询失败会置该项 unknown。上下文切换用 generation 丢弃旧响应。没有后端批量接口，RPC 数量随应用数线性增长。
 
 真实模式的运行日志为空，Settings 为空且只读；Docker 与跨节点诊断没有接。
+
+### 3.4 系统服务开关
+
+只有 `useManagementAccess` 判定为管理员才加载这个分区。首页用 SWR 每 15 秒发一次 `system.services.list`。后端并行读取 `KernelServiceSpec::OPTIONAL_SERVICES` 中六个框架服务的规格，跳过未登记和已删除的项。内核服务、`control-panel` 和 `nfs-server` 不提供开关。列表读取失败时在本区重试，不影响应用卡片。应用列表出错也能重新启用服务。
+
+| RPC 字段 | 页面行为 |
+| --- | --- |
+| `services[].service_id` | `SystemServiceSetting.serviceId`，作为行标识和影响说明的文案键。重复、缺失或非法标识使列表报错 |
+| `services[].enabled` | 对应 `KernelServiceSpec.enable` 的布尔值，显示“已启用”或“已禁用”。节点执行有延迟，不推断进程状态 |
+| `system.services.set_enabled` 返回的 `service_id`、`enabled` | 确认影响、取得 sudo 后提交目标值。两项都匹配才更新本行，失败时提示并重读。禁用后保留该行以便恢复 |
 
 ## 4. 原型：身份与模型分层
 
@@ -391,6 +401,7 @@ AppDoc v1 输入预检样本：
 | 安装链接 | `apps.shelf.share.list { content_id }` → `{ items }`，`apps.shelf.share.create { content_id, expires_in }` → `{ share }`，`apps.shelf.share.revoke { content_id, share_id }` → `{ ok: true }` | 创建和撤销要 sudo，`expires_in` 为秒数 |
 | 首页任务条 | TaskMgr `listTasks { schema_id, newest_first, limit: 10 }` | 五个 App 任务 schema |
 | 应用列表 | `apps.list`，每个应用一次 `apps.status` | 最多四个并发 |
+| 可选系统服务 | `system.services.list {}` → `{ services }`，`system.services.set_enabled { service_id, enabled }` | 管理员控制面板会话，写入需要 sudo |
 | 谁能用、资源邀请 | `apps.availability.get/set`、`apps.share.get/set` | |
 
 拒绝的错误里带 `[install:admin_required]`、`[install:session_not_allowed]` 或 `[install:sudo_required]`（control_panel `require_install_admin`）；对话框把它们变成错误码显示。
@@ -409,6 +420,8 @@ AppDoc v1 输入预检样本：
 “稳定”指 UI 语义；后端字段以 `buckyos-api` 的 `app_install.rs`、`pikg_trust`、`app_lifecycle.rs` 为准。
 
 ## 12. 变更与验证
+
+2026-12-30 增加系统服务开关。`app-service-manage.spec.ts` 覆盖管理员确认、取消、重新启用、普通用户权限、手机和 RPC 参数校验。`tests/datamodel/system-services.test.ts` 校验空列表和非法设置，并测量映射耗时。本地 Deno 单次映射 1、10、1000 行分别约 0.01、0.02、0.21 毫秒，不含网络和渲染。
 
 2026-12-16 增加固定版本安装链接。管理页面对每个展开的版本只发一次列表请求，创建和撤销后直接更新该列表，用户可手动刷新。`app-service-manage.spec.ts` 覆盖桌面和手机交互、各版本隔离、到期和撤销，以及实际 RPC 适配层的请求参数和异常响应。
 
