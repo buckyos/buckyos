@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { RotateCw, X } from 'lucide-react'
+import { Check, ExternalLink, Link2, RotateCw, X } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -11,6 +11,10 @@ import {
   type Ref,
 } from 'react'
 import { AppIcon } from '../../components/DesktopVisuals'
+import { useCopyText } from '../../components/useCopyText'
+import { standaloneFrame } from '../../app/standalone/frame'
+import { appEntryAddress, openSiteTab } from '../../app/standalone/host'
+import { canOpenSiteTab } from '../../app/windowDeclaration'
 import { useI18n } from '../../i18n/provider'
 import { useAppText } from '../../presentation/appText'
 import type { ThemeMode, WindowAppearancePreferences } from '../../models/ui'
@@ -182,6 +186,9 @@ export function DesktopWindowContainer({
   const chrome = useWindowChrome(windowId)
   const chromeStore = useWindowChromeStore()
   const { reopen } = chrome
+  const siteActions = !mobile && !standaloneFrame.inClient && canOpenSiteTab(app)
+  const { state: copyState, copy } = useCopyText()
+  const copyLabel = t(copyState === 'copied' ? 'common.copied' : copyState === 'failed' ? 'delivery.failure.copyText' : 'webFrame.copyAddress')
   const windowRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const setWindowNode = useCallback(
@@ -298,8 +305,8 @@ export function DesktopWindowContainer({
           <div
             className={clsx(
               'absolute inset-y-0 flex min-w-0 items-center gap-2',
-              reopen ? 'right-28' : 'right-20',
-              isMaximized ? [reopen ? 'left-28' : 'left-20', 'justify-center'] : 'left-3 justify-start',
+              siteActions ? 'right-40' : reopen ? 'right-28' : 'right-20',
+              isMaximized ? [siteActions ? 'left-40' : reopen ? 'left-28' : 'left-20', 'justify-center'] : 'left-3 justify-start',
             )}
           >
             <span
@@ -327,6 +334,22 @@ export function DesktopWindowContainer({
             className="relative flex items-center gap-px"
             onPointerDown={(event) => event.stopPropagation()}
           >
+            {siteActions && <>
+              <WindowChromeButton
+                ariaLabel={copyLabel}
+                title={copyLabel}
+                onClick={() => void copy(appEntryAddress(app))}
+              >
+                {copyState === 'copied' ? <Check size={14} /> : <Link2 size={14} className={copyState === 'failed' ? 'text-[color:var(--cp-danger)]' : undefined} />}
+              </WindowChromeButton>
+              <WindowChromeButton
+                ariaLabel={t('filebrowser.menu.openNewTab')}
+                title={t('webFrame.openHint')}
+                onClick={() => openSiteTab(app, { path: uiModel.path, launch: uiModel.launch, windowPath: uiModel.windowPath })}
+              >
+                <ExternalLink size={13} />
+              </WindowChromeButton>
+            </>}
             {reopen && (
               <WindowChromeButton
                 ariaLabel={t('webFrame.reopen')}

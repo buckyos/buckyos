@@ -617,10 +617,30 @@ pub enum AppMobileHeader {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum AppMobileBrowserOpen {
+#[serde(rename_all = "snake_case", try_from = "String")]
+pub enum AppBrowserOpen {
     Desktop,
     Tab,
+}
+
+pub use AppBrowserOpen as AppMobileBrowserOpen;
+
+impl TryFrom<String> for AppBrowserOpen {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        match value.as_str() {
+            "desktop" => Ok(Self::Desktop),
+            "tab" => Ok(Self::Tab),
+            _ => Err("browser open mode must be desktop or tab"),
+        }
+    }
+}
+
+fn deserialize_present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 pub const APP_WINDOW_MAX_SIZE: u32 = 16384;
@@ -656,11 +676,46 @@ pub struct AppWindowDeclaration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mobile_header: Option<AppMobileHeader>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mobile_browser_open: Option<AppMobileBrowserOpen>,
+    #[serde(deserialize_with = "deserialize_present")]
+    pub mobile_browser_open: Option<AppBrowserOpen>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_present")]
+    pub desktop_browser_open: Option<AppBrowserOpen>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_present")]
+    pub browser_open_modes: Option<Vec<AppBrowserOpen>>,
 }
 
 impl AppWindowDeclaration {
+    fn validate_browser_open(&self) -> Result<()> {
+        let Some(modes) = &self.browser_open_modes else {
+            return Ok(());
+        };
+        if modes.is_empty()
+            || modes
+                .iter()
+                .enumerate()
+                .any(|(i, mode)| modes[..i].contains(mode))
+        {
+            return Err(RPCErrors::ReasonError(
+                "AppDoc window.browser_open_modes must be non-empty with no duplicates".into(),
+            ));
+        }
+        for (field, preference) in [
+            ("desktop_browser_open", self.desktop_browser_open),
+            ("mobile_browser_open", self.mobile_browser_open),
+        ] {
+            if preference.is_some_and(|mode| !modes.contains(&mode)) {
+                return Err(RPCErrors::ReasonError(format!(
+                    "AppDoc window.{field} must be one of window.browser_open_modes"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<()> {
+        self.validate_browser_open()?;
         for (name, value) in [
             ("width", self.width),
             ("height", self.height),
@@ -781,6 +836,11 @@ impl<'de> Deserialize<'de> for AppDoc {
         D: serde::Deserializer<'de>,
     {
         let wire = AppDocWire::deserialize(deserializer)?;
+        if let Some(window) = &wire.window {
+            window
+                .validate_browser_open()
+                .map_err(serde::de::Error::custom)?;
+        }
         Ok(Self {
             _base: BaseContentObject {
                 did: Some(wire.did),

@@ -68,7 +68,9 @@ AppDoc 的 `app_type` 还有一个取值 `service`，表示系统内置服务的
 
 普通安装在调度器发布配置后完成。`config_published` 只表示配置已发布。带受管 SQLite 升级计划的脚本应用还要等节点提交生效记录。用 `buckyos app status` 对照目标版本、服务版本、迁移进度和保留空间。渐进迁移可以在新版开放服务后继续。
 
-从 Desktop 打开有独立站点的应用时，桌面窗口和手机浏览器标签页都通过 `auth.prepare_app_launch` 请求委托登录。Control Panel 核对目标地址、用户权限和 Web 入口的就绪状态后，用桌面会话为目标应用实例换发独立会话。浏览器通过应用域名上的一次性回调进入指定页面。桌面会话令牌不会传给应用，也不会写入 URL。
+从浏览器的 Desktop 打开有独立站点的应用时，电脑默认使用桌面窗口，手机默认打开独立网页。Desktop 根据 [AppDoc 的窗口声明](../../sdk/zh_CN/app-types.md#在浏览器中打开-web-应用)选择打开方式。只支持独立网页的应用直接走 `/app-launch`，无需放宽站点的嵌入限制。
+
+两种方式都通过 `auth.prepare_app_launch` 请求委托登录。Control Panel 核对目标地址、用户权限和 Web 入口的就绪状态后，用桌面会话为目标应用实例换发独立会话。浏览器通过应用域名上的一次性回调进入指定页面。桌面会话令牌不会传给应用，也不会写入 URL。入口就绪只表示服务可以接收请求，浏览器仍会检查页面的嵌入策略。
 
 网关直接提供文件的静态应用没有后端，以网关是否已经切到目标部署为准。各节点的 node-daemon 重载网关后上报正在提供的部署，Control Panel 所在节点已切换、其他在线节点也不再提供别的部署时才算就绪，因此安装或升级刚完成时打开不会进入旧版。其他应用等待后端启动。实例在 Control Panel 所在节点上时，Control Panel 向网关转发的同一个本机端口发一个 HTTP 请求，收到任何应答就算就绪（端口转发在容器里的服务监听之前就接受连接，只看端口是否打开不够）。实例在其他节点上时，以节点上报的运行状态为准。应用还在启动时，桌面显示“正在启动”，退避重试，最多等 30 秒，等待期间不签发会话。部署失败、启动失败、应用已停止或等待超时时，桌面说明原因并提供“重试”和“查看诊断”（打开应用服务里这个应用的详情）。
 
@@ -163,6 +165,7 @@ AppDoc 里声明应用需要的额外权限（`permissions`）。目前由系统
 - `src/frame/control_panel/src/app_install_planner.rs`：安装计划与默认权限
 - `src/frame/control_panel/src/pre_install_reconciler.rs`：预装
 - `src/frame/control_panel/src/sys_auth_backend.rs`：打开应用前的就绪检查 `app_launch_wait`
+- `src/frame/desktop/src/app/standalone/host.ts`、`src/frame/desktop/src/app/standalone/SiteLaunchPage.tsx`：独立网页启动
 - `src/frame/desktop/src/app/web-frame/launch.ts`：桌面打开应用时的等待与超时
 - `src/frame/desktop/src/app/web-frame/WebAppFramePanel.tsx`：静态网页应用的重新打开与关闭确认
 - `src/frame/control_panel/src/agent_mgr.rs`：Agent 模板与 Agent 的构造

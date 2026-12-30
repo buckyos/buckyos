@@ -34,7 +34,7 @@ ver0 的数据在 0.7.1 上读得出的变化，不用转换：
 - reader 同时接受 1.1、1.2 的工作区文档。它们从未发布，留着给开发环境的 Zone。
 - 1.4 里加进工作区的内容（便签墙、订单、明信片、足迹、模板数据、画布参数）对 1.0 的文档都是只增不减。local_meta 新增 upload_key、pending_footprint/*；user_state 新增会过期的 @map-locations:*。
 - msg-center 的 JoinedGroupState 加了可选的 unverified（f8f9362ad）；NotifySource 加了 4 个可选字段（7b8187d83）；msg_idempotency 多了操作域 app_send_v1。
-- AppDoc 加了可选的 window.mobile_browser_open 和 content_handlers[].intents.share。
+- AppDoc 加了可选的 window.mobile_browser_open、window.desktop_browser_open、window.browser_open_modes 和 content_handlers[].intents.share。未声明的字段不写回，旧包的 ObjectId 保持不变。
 - task-manager 的内置 schema download/v1 到版本 3，是启动时补的种子行，库版本 8 不变。
 - nfs 的 shares 表出现 source_path 为 repo:* 的货架链接，评分写进 meta_records，DDL 不变。
 - worklog 的 Outcome 加了可选的 call_id，新增 kind process_ended。

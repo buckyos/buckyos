@@ -122,6 +122,11 @@ const messages = {
   "studio.manifest": ["Manifest", "清单"],
   "studio.rule": ["Rule", "规则"],
   "webFrame.forceClose": ["App is not responding. Force close?", "应用无响应，是否强制关闭？"],
+  "webFrame.copyAddress": ["Copy app address", "复制应用地址"],
+  "webFrame.tabRequired": ["{{app}} needs to open in a separate tab.", "{{app}} 需要在独立网页中打开。"],
+  "webFrame.openSeparately": ["Open {{app}} in a new tab or copy its address.", "请在新标签页中打开 {{app}}，或复制应用地址。"],
+  "webFrame.openHint": ["Open in new tab if this page does not display", "如果页面无法显示，可在新标签页中打开"],
+  "webFrame.displayFailed": ["Desktop could not display {{app}}. Try again.", "暂时无法在桌面内显示 {{app}}，请重试。"],
   "webFrame.reopen": ["Reopen app", "重新打开应用"],
   "webFrame.unableToOpen": ["Unable to open {{app}}", "无法打开 {{app}}"],
 }

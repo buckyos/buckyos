@@ -143,6 +143,8 @@ export interface WindowManifest {
   allowClose: boolean
   allowFullscreen: boolean
   mobileStatusBarMode: MobileStatusBarMode
+  browserOpenModes?: AppWindowDeclaration['browser_open_modes']
+  desktopBrowserOpen?: AppWindowDeclaration['desktop_browser_open']
   mobileBrowserOpen?: AppWindowDeclaration['mobile_browser_open']
   titleBarMode: 'system' | 'custom'
   placement: 'inplace' | 'new-container'

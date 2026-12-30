@@ -120,6 +120,34 @@ test('the desktop opens an App signed in, without a password page', async ({ bro
   await context.close()
 })
 
+test('opening the framed App in a new tab gets a fresh session through the launch page', async ({ browser }) => {
+  const { context, page } = await uiLogin(browser, owner, ownerPassword)
+  try {
+    const navigation: string[] = []
+    context.on('request', request => {
+      if (!request.isNavigationRequest()) return
+      const url = new URL(request.url())
+      if (url.origin === origin || url.origin === appOrigin) navigation.push(url.pathname)
+    })
+    await openFromAllApps(page, launchApp)
+    await landedFrame(page)
+    const shell = page.getByTestId('window-' + launchApp)
+    await expect(shell.getByRole('button', { name: /Copy app address|复制应用地址/ })).toBeVisible()
+    const opened = context.waitForEvent('page')
+    await shell.getByRole('button', { name: /Open in new tab|在新标签页中打开/ }).click()
+    const tab = await opened
+    await tab.waitForURL(url => url.origin === appOrigin && url.pathname === '/')
+    expect(await tab.evaluate(() => window.opener === null)).toBe(true)
+    expect(navigation.filter(path => path === '/app-launch' || path === '/sso_callback')).toEqual(['/sso_callback', '/app-launch', '/sso_callback'])
+    expect(navigation).not.toContain('/login')
+    const { session } = await appCookies(context)
+    expect(claims(session!.value)).toMatchObject({ sub: owner, app_instance_id: launchApp })
+    await expect(shell).toBeVisible()
+  } finally {
+    await context.close()
+  }
+})
+
 test('a content open lands on the full App URL and the AppFrame handshake completes', async ({ browser, request }) => {
   const { token } = await apiLogin(request, owner, ownerPassword)
   const name = `app-launch-dv-${Date.now().toString(36)}.md`

@@ -6,7 +6,8 @@ import { isWorkspaceAppId } from '@buckyos/desktop-shared/workspaceApps'
 import { readAppWindowDeclaration } from 'buckyos/open-app'
 import { appPath, systemAppAddress, systemAppPath } from '../../src/app/standalone/address.ts'
 import { hasStandalonePage, systemApps } from '../../src/app/standalone/catalog.ts'
-import { windowDeclarationOf, windowManifestOf } from '../../src/app/windowDeclaration.ts'
+import { browserSiteTarget, canOpenSiteTab, windowDeclarationOf, windowManifestOf } from '../../src/app/windowDeclaration.ts'
+import type { AppDefinition } from '../../src/models/ui.ts'
 
 function assertEquals<T>(actual: T, expected: T, message: string) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
@@ -52,5 +53,45 @@ Deno.test('a window declaration survives the desktop manifest and back', () => {
     const declaration = windowDeclarationOf(app.manifest)
     assertEquals(sorted(readAppWindowDeclaration(declaration)), sorted(declaration), `${app.id} reads back`)
     assertEquals(windowDeclarationOf({ ...app.manifest, ...windowManifestOf(declaration) }), declaration, `${app.id} round trip`)
+  }
+})
+
+function siteApp(declaration: unknown): AppDefinition {
+  return {
+    id: 'notes', iconKey: 'notes', labelKey: 'notes', summaryKey: '', accent: '', tier: 'sdk', webHosts: ['notes'],
+    manifest: {
+      allowClose: true, allowFullscreen: true, titleBarMode: 'system', placement: 'inplace',
+      ...windowManifestOf(readAppWindowDeclaration(declaration)),
+    },
+  }
+}
+
+Deno.test('browser opening modes round trip and constrain desktop and phone preferences independently', () => {
+  const cases = [
+    [{}, 'desktop', 'tab', true],
+    [{ mobile_browser_open: 'desktop' }, 'desktop', 'desktop', true],
+    [{ desktop_browser_open: 'tab' }, 'tab', 'tab', true],
+    [{ browser_open_modes: ['desktop'] }, 'desktop', 'desktop', false],
+    [{ browser_open_modes: ['tab'] }, 'tab', 'tab', true],
+    [{ browser_open_modes: ['desktop', 'tab'] }, 'desktop', 'tab', true],
+    [{ browser_open_modes: ['tab', 'desktop'] }, 'desktop', 'tab', true],
+    [{ browser_open_modes: ['desktop', 'tab'], desktop_browser_open: 'tab', mobile_browser_open: 'desktop' }, 'tab', 'desktop', true],
+  ] as const
+  for (const [fields, desktop, mobile, allowTab] of cases) {
+    const app = siteApp(fields)
+    const label = JSON.stringify(fields)
+    assertEquals(browserSiteTarget(app, 'desktop'), desktop, `${label} desktop`)
+    assertEquals(browserSiteTarget(app, 'mobile'), mobile, `${label} phone`)
+    assertEquals(canOpenSiteTab(app), allowTab, `${label} tab action`)
+    assertEquals(sorted(windowDeclarationOf(app.manifest)), sorted({ ...readAppWindowDeclaration({}), ...fields }), `${label} round trip`)
+  }
+})
+
+Deno.test('apps without their own site never open a site tab, even when the declaration requests one', () => {
+  for (const webHosts of [undefined, []]) {
+    const app = { ...siteApp({ browser_open_modes: ['tab'] }), webHosts }
+    assertEquals(browserSiteTarget(app, 'desktop'), undefined, 'desktop')
+    assertEquals(browserSiteTarget(app, 'mobile'), undefined, 'phone')
+    assertEquals(canOpenSiteTab(app), false, 'no tab action')
   }
 })

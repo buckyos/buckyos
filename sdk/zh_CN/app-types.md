@@ -47,19 +47,28 @@ npx buckyos pikg info dapp_dist/<名字>-<版本>.pikg   # 离线校验包
 
 `pikg init` 写两个文件：`dapp_meta/app.json`（应用元数据，会成为 AppDoc）和 `dapp_meta/pikg.json`（子包从哪里来）；AiWorkspace 扩展、Skills 等类型的源码目录还不存在时，它另外写一个骨架。`dapp_meta/` 要提交到版本库；`dapp_dist/` 每次构建重新生成。应用的标识由 `--owner` 和名字推出：名字 `notes`、所有者 `did:bns:alice`，得到 App DID `did:bns:notes.alice`，AppId 是 `notes.alice.bns.did`。需要证明发布者身份时用 `pikg sign` 签名。以上步骤都不需要运行中的 Zone。
 
-### 在手机浏览器中打开 Web 应用
+### 在浏览器中打开 Web 应用
 
-有独立站点的应用可以在 `dapp_meta/app.json` 中声明手机浏览器的打开方式。例如，下面的应用在 Desktop 内打开，用户从任务栏切回时可以继续使用原来的页面。
+从浏览器的 Desktop 打开有独立站点的应用时，电脑默认在桌面窗口里打开（`desktop`），手机默认打开独立网页（`tab`）。如果站点的 CSP `frame-ancestors` 或 `X-Frame-Options` 禁止 Desktop 嵌入，保留这些限制，在 `dapp_meta/app.json` 声明只支持独立网页。电脑和手机就都会跳过嵌入。
 
 ```json
 {
-  "window": { "mobile_browser_open": "desktop", "instance": "single" }
+  "window": { "browser_open_modes": ["tab"] }
 }
 ```
 
-选用 `"desktop"` 时，应用站点需要允许 Desktop 嵌入。用户也可以从标题栏的“更多”菜单选择“在新标签页中打开”。将 `mobile_browser_open` 设为 `"tab"` 或省略它时，用户点按应用图标会打开新标签页，没有用户手势的启动请求在当前页继续。`mobile_header` 只控制标题栏样式。电脑桌面和原生手机客户端沿用各自的打开方式。
+`window.browser_open_modes` 省略时两种方式都支持。数组至少包含一种方式，不能重复，顺序不表示偏好。只列一种时，两端都使用它。如果两种都支持，可以分别指定首选方式。
 
-从手机浏览器的 Desktop 启动已安装的应用时，只要桌面会话有效且用户有权访问，即使应用站点还没有 Cookie，也无需再次登录。两种打开方式都会先为应用实例建立独立会话，再进入指定页面，保留原路径、查询参数和 `#` 后的片段。应用在 Desktop 里的地址 `/app/<AppId><页面路径>` 也按这个流程打开，在哪种浏览器里都一样；通知的“打开相关页面”指向已安装应用的页面时同样如此（见[给用户发通知](app-notify.md#sourcelink-怎么写)）。直接访问应用站点、通过分享链接以访客身份访问或接受跨 Zone 邀请，仍按各自的授权流程处理。
+- `"desktop_browser_open": "tab"` 让电脑优先打开独立网页。
+- `"mobile_browser_open": "desktop"` 让手机优先使用桌面窗口。配合 `"instance": "single"`，用户可以从任务栏切回原来的页面。`mobile_header` 只控制标题栏样式。
+
+首选方式必须在支持列表中，否则打包会失败。这些设置不影响原生客户端。使用 `browser_open_modes` 或 `desktop_browser_open` 前，请确认打包工具和目标 Zone 支持新字段，旧版本可能拒绝未知字段。
+
+应用同时支持两种方式时，用户可以从窗口标题栏在新标签页打开站点。电脑上还可以复制启动地址。手机浏览器采用 `tab` 时，用户点按会打开新标签页，没有用户手势时在当前页继续。
+
+两种方式都会先用有效的桌面会话为有权访问的用户建立独立的应用会话，再进入指定页面，保留路径、查询参数和 `#` 后的片段。独立网页通过 `/app-launch` 启动，复制的地址不含一次性登录凭据。应用自身的登录要求仍然有效。
+
+应用在 Desktop 里的地址 `/app/<AppId><页面路径>` 和[通知的“打开相关页面”](app-notify.md#sourcelink-怎么写)也会先建立应用会话。直接访问应用站点、通过分享链接以访客身份访问或接受跨 Zone 邀请，仍按各自的授权流程处理。
 
 ### 安装应用
 
@@ -223,7 +232,8 @@ npx buckyos skill install dapp_dist/<名字>-<版本>.pikg --agent <AgentId>
 - buckyos-websdk `cli/modules/aiws.ts`、`src/aiws_ext.ts`：`buckyos aiws` 的扩展控件命令和打包检查
 - buckyos-websdk `cli/modules/skill.ts`：`buckyos skill` 命令
 - `src/kernel/buckyos-api/src/app_doc.rs`：AppDoc、`service_config_tips`、`service_endpoints`
-- `src/frame/desktop/src/desktop/DesktopRoute.tsx`、`src/frame/desktop/src/app/standalone/host.ts` 和 buckyos-websdk `src/open_app.ts` 负责窗口声明和手机浏览器启动
+- `src/frame/desktop/src/app/windowDeclaration.ts` 和 buckyos-websdk `src/open_app.ts` 负责窗口声明和打开方式选择
+- `src/frame/desktop/src/desktop/DesktopRoute.tsx`、`src/frame/desktop/src/app/standalone/host.ts` 负责浏览器启动
 - `src/kernel/buckyos-api/src/pikg_trust.rs`：版本规则、安全等级、内容类别、风险等级
 - `src/kernel/buckyos-api/src/product.rs`、`src/product/`：产品版本和准入规则（Lite 版）
 - `src/kernel/scheduler/src/app.rs`：脚本应用在容器里还是原生运行（`app_run_mode`）

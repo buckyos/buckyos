@@ -37,7 +37,8 @@ import GridLayoutBase, { getCompactor } from 'react-grid-layout'
 import { calcGridColWidth, type PositionParams } from 'react-grid-layout/core'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { standaloneFrame } from '../app/standalone/frame'
-import { mobileSiteTarget, openSiteTab, openStandaloneWindow } from '../app/standalone/host'
+import { openSiteTab, openStandaloneWindow } from '../app/standalone/host'
+import { browserSiteTarget, canOpenSiteTab } from '../app/windowDeclaration'
 import type { Swiper as SwiperInstance } from 'swiper'
 import { Pagination } from 'swiper/modules'
 import { Swiper, SwiperSlide } from 'swiper/react'
@@ -496,11 +497,11 @@ export function DesktopRoute() {
     store.setWindowOpener(openStandaloneWindow)
     return () => { store.setWindowOpener(null); stopScroll(); disconnect() }
   }, [inMobileClient, store])
-  useEffect(() => {
-    if (!isMobile || inMobileClient) return
-    store.setWindowOpener(openSiteTab, (app) => mobileSiteTarget(app) === 'tab')
+  useLayoutEffect(() => {
+    if (framePage.container !== 'browser') return
+    store.setWindowOpener(openSiteTab, (app) => browserSiteTarget(app, formFactor) === 'tab')
     return () => store.setWindowOpener(null)
-  }, [isMobile, inMobileClient, store])
+  }, [formFactor, framePage.container, store])
   useEffect(() => {
     if (clientTab) {
       standaloneFrame.setHeader({
@@ -938,7 +939,7 @@ export function DesktopRoute() {
                       connectionState={connectionState}
                       mainWindow={!topMobileWindow.windowPath}
                       onMinimize={() => minimizeWindow(topMobileWindow.id)}
-                      onOpenTab={!inMobileClient && mobileSiteTarget(activeMobileApp) === 'desktop'
+                      onOpenTab={framePage.container === 'browser' && canOpenSiteTab(activeMobileApp)
                         ? () => openSiteTab(activeMobileApp, { path: topMobileWindow.path, launch: topMobileWindow.launch })
                         : undefined}
                       onOpenSidebar={toggleSidebar}

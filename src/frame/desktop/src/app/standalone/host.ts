@@ -1,27 +1,26 @@
 /* ── Where a page that shows one app alone sends what the desktop's windows do ── */
 
 import { buckyos } from 'buckyos'
-import { appWindowId, isAppPath, readAppOpenRequest, systemOpenAppUrl } from 'buckyos/open-app'
+import { appWindowId, isAppPath, readAppOpenRequest, resolveOpenApp, systemAppUrl, systemOpenAppUrl, type OpenAppWindow } from 'buckyos/open-app'
 import { fetchAppList } from '../../api/app_mgr'
 import { loadDesktopMock } from '../../desktopMock'
 import { desktopUIStore, type OpenWindowRequest } from '../../models/DesktopUIDataModel'
 import { translateNow } from '../../i18n/translate'
 import { appTitleNow } from '../../presentation/appText'
 import { currentZoneHost } from '../../presentation/zone'
+import { presentationStore } from '../../presentation/store'
 import { isMockRuntime } from '../../runtime'
 import { createBackendAppDefinitionMapper, desktopCatalogIdForLogicalApp } from '../backend-apps'
 import { pathOfLaunch } from '../launchPath'
+import { canOpenSiteTab, requiresSiteTab, windowDeclarationOf } from '../windowDeclaration'
 import { agentGuide } from '../agent-setup/guide'
 import { AGENT_GUIDE_APP_ID } from '../agent-setup/model'
 import type { DesktopAppItem } from '../types'
 import { systemAppAddress } from './address'
 import { standaloneFrame } from './frame'
 
-/** An installed App with a site of its own, not one of the desktop's. */
-const hasOwnSite = (app: DesktopAppItem) => Boolean(app.webHosts?.length)
-
-export function mobileSiteTarget(app: DesktopAppItem) {
-  return hasOwnSite(app) ? app.manifest.mobileBrowserOpen ?? 'tab' : undefined
+export function appEntryAddress(app: DesktopAppItem) {
+  return systemAppUrl(window.location.origin, { app: app.appInstanceId ?? app.id })
 }
 
 /** The address an installed web App has of its own. */
@@ -80,7 +79,8 @@ function siteLaunchAddress(app: DesktopAppItem, path = '/'): string | null {
  * desktop, which opens the app in a window. */
 export async function forwardedAppAddress(appId: string, path: string): Promise<string> {
   const app = await installedApp(appId).catch(() => undefined)
-  return (app && siteLaunchAddress(app, path)) ?? systemOpenAppUrl(window.location.origin, path === '/' ? { app: appId } : { app: appId, path })
+  const site = app && (standaloneFrame.inClient || canOpenSiteTab(app)) && siteLaunchAddress(app, path)
+  return site || systemOpenAppUrl(window.location.origin, path === '/' ? { app: appId } : { app: appId, path })
 }
 
 /**
@@ -120,13 +120,9 @@ export function openStandaloneWindow(app: DesktopAppItem, request: OpenWindowReq
     void openInClient(app, request)
     return app.id
   }
+  if (app.webHosts?.length) return openSiteTab(app, request)
   const path = request.path ?? pathOfLaunch(app, request.launch)
   const catalogId = desktopCatalogIdForLogicalApp(app.logicalAppId ?? app.id)
-  if (hasOwnSite(app)) {
-    const address = siteLaunchAddress(app, path)
-    if (address) window.open(address, '_blank', 'noopener')
-    return app.id
-  }
   const name = request.mode === 'new' ? '_blank' : appWindowId(currentZoneHost(), app.id, request.windowPath)
   const address = systemAppAddress(catalogId, path)
   if (name === '_blank') window.open(address, name)
@@ -142,14 +138,63 @@ export function siteLaunchTarget(params: URLSearchParams) {
   if (url) return { app: request.app, url, host }
 }
 
-/** An installed App on a phone browser: its own site in a tab of its own — a new one when a tap asked for it, else this
- * one, as a browser opens no tab a page asks for by itself. This one goes once the desktop has settled its own address
- * (`/?open-app=` drops the request), which would otherwise cancel the navigation. */
+let siteTabs: (OpenAppWindow & { tab: Window; scope: string })[] = []
+
+function showSiteTab(app: DesktopAppItem, request: OpenWindowRequest, address: string, path?: string) {
+  const scope = presentationStore.getScope()
+  const zone = currentZoneHost()
+  const appInstance = app.appInstanceId ?? app.id
+  siteTabs = siteTabs.filter(entry => entry.scope === scope && !entry.tab.closed)
+  const declaration = windowDeclarationOf(app.manifest)
+  if (request.multi) declaration.instance = 'multi'
+  const decision = resolveOpenApp({ zone, app: appInstance, path, window: request.windowPath, mode: request.mode }, appInstance, declaration, siteTabs)
+  const existing = siteTabs.find(entry => entry.id === decision.windowId)
+  if (existing) {
+    try {
+      if (decision.action === 'focus' && decision.navigate) {
+        existing.tab.location.replace(new URL(address, window.location.origin).href)
+        existing.path = decision.navigate
+      }
+      existing.lastActive = performance.now()
+      existing.tab.focus()
+      return true
+    } catch {
+      siteTabs = siteTabs.filter(entry => entry !== existing)
+    }
+  }
+  let tab: Window | null = null
+  try {
+    tab = window.open('about:blank', '_blank')
+    if (!tab || tab.closed) return false
+    tab.opener = null
+    tab.location.replace(address)
+    const windowPath = decision.action === 'create' ? decision.windowPath : existing?.windowPath ?? ''
+    siteTabs.push({ id: decision.windowId, zone, appInstance, windowPath, path: path ?? '/', tab, scope, lastActive: performance.now() })
+    return true
+  } catch {
+    tab?.close()
+    return false
+  }
+}
+
 export function openSiteTab(app: DesktopAppItem, request: OpenWindowRequest): string | null {
-  const address = siteLaunchAddress(app, request.path ?? pathOfLaunch(app, request.launch))
+  const path = request.path ?? pathOfLaunch(app, request.launch)
+  const standalone = canOpenSiteTab(app)
+  const address = standalone ? siteLaunchAddress(app, path) : systemOpenAppUrl(window.location.origin, {
+    app: app.appInstanceId ?? app.id, path, window: request.windowPath, mode: request.mode,
+  })
   if (!address) return null
-  if (navigator.userActivation?.isActive === false) window.setTimeout(() => window.location.assign(address))
-  else window.open(address, '_blank', 'noopener')
+  const active = navigator.userActivation?.isActive !== false
+  const mobile = desktopUIStore.getSnapshot().formFactor === 'mobile'
+  if (!active && mobile && !desktopUIStore.isStandalone()) {
+    window.setTimeout(() => window.location.assign(address))
+    return app.id
+  }
+  const openTab = () => showSiteTab(app, request, address, path)
+  if (!active || !openTab()) {
+    const message = translateNow(requiresSiteTab(app) ? 'webFrame.tabRequired' : 'webFrame.openSeparately').replace('{{app}}', () => appTitleNow(app))
+    desktopUIStore.setFailure({ message, appAddress: appEntryAddress(app), openTab, blocked: active })
+  }
   return app.id
 }
 

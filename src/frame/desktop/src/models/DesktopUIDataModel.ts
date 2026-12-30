@@ -38,7 +38,7 @@ import {
   buildAuthorizedAppDefinitions,
   withAccountBuiltins,
 } from '../app/backend-apps'
-import { windowDeclarationOf } from '../app/windowDeclaration'
+import { requiresSiteTab, windowDeclarationOf } from '../app/windowDeclaration'
 import type { DesktopAppItem } from '../app/types'
 import {
   getDesktopWindowPositionBounds,
@@ -141,7 +141,7 @@ export interface DesktopRuntimeState {
   /** 活动日志 */
   activityLog: string[]
   /** 没有就地位置可显示的失败（Desktop 文件夹写入、应用链接），由 ShellFailureDialog 弹出 */
-  failure: string | null
+  failure: string | { message: string; appAddress: string; openTab: () => boolean; blocked: boolean } | null
   /** 系统侧边栏是否展开（桌面端即左侧 taskbar 是否划出） */
   isSystemSidebarOpen: boolean
   /** 桌面端 taskbar 是否锁定常驻（持久化到 localStorage） */
@@ -1405,6 +1405,9 @@ export class DesktopUIStore {
     if (!app || (app.workspaceRevoked && !opts.windowId)) return null
     const { windows } = this.snapshot.runtime
     if (opts.windowId && !windows.some(w => w.id === opts.windowId && w.appId === app.id)) return null
+    if (!opts.windowId && !this.standalone && requiresSiteTab(app) && this.windowOpener?.only?.(app)) {
+      return this.windowOpener.open(app, opts)
+    }
     const decision = opts.windowId ? null : this.openWindowDecision(app, opts)
     const target = decision?.action === 'create'
       ? undefined
@@ -2171,7 +2174,7 @@ export class DesktopUIStore {
   // Simple setters for transient UI state (runtime)
   // ========================================================================
 
-  setFailure(message: string | null) {
+  setFailure(message: DesktopRuntimeState['failure']) {
     this.update({ runtime: { failure: message } })
   }
 

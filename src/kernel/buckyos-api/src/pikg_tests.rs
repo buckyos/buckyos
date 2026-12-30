@@ -329,7 +329,12 @@ fn raw_jws(header: &str, claims: &Value, pem: &str) -> String {
 
 #[tokio::test]
 async fn signed_appdoc_verifies_and_keeps_the_object_id() {
-    let fixture = build_fixture();
+    let mut fixture = build_fixture();
+    fixture.app_doc.window = Some(crate::AppWindowDeclaration {
+        browser_open_modes: Some(vec![crate::AppBrowserOpen::Tab]),
+        desktop_browser_open: Some(crate::AppBrowserOpen::Tab),
+        ..Default::default()
+    });
     let (did, pem, x) = test_signer();
     let unsigned = PikgReader::open(&build_valid_pikg(&fixture).await, None)
         .await
@@ -359,6 +364,7 @@ async fn signed_appdoc_verifies_and_keeps_the_object_id() {
 
     let reader = PikgReader::open(&signed_path, None).await.unwrap();
     let inspection = reader.inspection();
+    assert_eq!(inspection.app_doc.window, fixture.app_doc.window);
     let signature = inspection.signature.clone().unwrap();
     assert_eq!(signature.signer_did, did);
     assert_eq!(signature.public_key, x);

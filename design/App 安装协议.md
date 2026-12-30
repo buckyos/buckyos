@@ -167,8 +167,23 @@ scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_re
         "allow_minimize": { "type": "boolean" },
         "allow_maximize": { "type": "boolean" },
         "mobile_header": { "enum": ["immersive", "standard"] },
+        "browser_open_modes": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "enum": ["desktop", "tab"] }
+        },
+        "desktop_browser_open": { "enum": ["desktop", "tab"] },
         "mobile_browser_open": { "enum": ["desktop", "tab"] }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["browser_open_modes"], "properties": { "browser_open_modes": { "const": ["desktop"] } } },
+          "then": { "properties": { "desktop_browser_open": { "const": "desktop" }, "mobile_browser_open": { "const": "desktop" } } }
+        },
+        {
+          "if": { "required": ["browser_open_modes"], "properties": { "browser_open_modes": { "const": ["tab"] } } },
+          "then": { "properties": { "desktop_browser_open": { "const": "tab" }, "mobile_browser_open": { "const": "tab" } } }
+        }
+      ]
     },
     "presentation": {
       "type": "object",
@@ -385,9 +400,13 @@ PackageMeta 分别绑进 `zone/control-panel/_/packages` 与 `package_objects`�
 | `resizable` | `true` | `false` 即固定大小 |
 | `allow_minimize`、`allow_maximize` | `true` | 窗口按钮 |
 | `mobile_header` | `immersive` | 手机上的标题行：`immersive`（全面屏）浮在页面上，页面从屏幕顶边开始，用 `--buckyos-inset-top` 留白；`standard` 有整条底色，页面从它下方开始。见 websdk `SDK.md`“移动端的 Header” |
-| `mobile_browser_open` | 由宿主决定 | 只用于手机浏览器 Desktop 中有独立站点的应用。`desktop` 使用桌面内窗口，`tab` 直接打开应用站点。省略时沿用现有的站点打开方式。 |
+| `browser_open_modes` | `["desktop", "tab"]` | 支持的打开方式。`desktop` 为桌面内窗口，`tab` 为独立网页。数组不能为空或含重复项，顺序不表示偏好。 |
+| `desktop_browser_open` | `desktop` | 电脑浏览器首选的打开方式 |
+| `mobile_browser_open` | `tab` | 手机浏览器首选的打开方式 |
 
-在手机浏览器里，直接打开站点时，用户点击会打开新标签页，无用户手势的链接在当前页跳转。选择 `desktop` 时，Desktop 按 `instance` 和窗口路径复用窗口，切换应用和最小化时保留页面。用户也可以从标题栏的“更多”菜单在新标签页打开站点。应用仍须允许所在 Zone 的 Desktop 嵌入页面。电脑桌面和原生客户端忽略此字段。
+这三个字段只适用于浏览器 Desktop 中有独立站点的应用，原生客户端忽略它们。显式声明的首选方式必须在支持列表中，否则拒绝打包。只支持一种方式时，电脑和手机都采用该方式。站点禁止 Desktop 嵌入时声明 `"browser_open_modes": ["tab"]`，保留站点的 CSP 和 X-Frame-Options。旧版打包工具和安装器可能拒绝含新字段的声明。
+
+桌面内窗口按 `instance` 和窗口路径复用，切换应用和最小化时保留页面。应用也支持 `tab` 时，用户可从窗口标题栏在新标签页打开站点。独立网页通过 `/app-launch` 启动，沿用目标校验和会话授权。电脑端可复制启动入口，地址中不得带一次性登录回调或令牌。手机浏览器采用 `tab` 时，用户点按会打开新标签页，无用户手势时在当前页跳转。
 
 control-panel `apps.list` 和 `apps.details` 的 summary 用 `window` 原样带出声明，没有声明时为 `null`。
 

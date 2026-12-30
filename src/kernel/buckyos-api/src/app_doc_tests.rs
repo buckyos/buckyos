@@ -175,6 +175,11 @@ fn app_doc_window_declaration_round_trips_and_is_checked() {
         assert!(serde_json::from_value::<AppDoc>(body).is_err(), "{bad}");
     }
     for bad in [
+        AppWindowDeclaration {
+            browser_open_modes: Some(vec![AppBrowserOpen::Tab]),
+            desktop_browser_open: Some(AppBrowserOpen::Desktop),
+            ..Default::default()
+        },
         AppWindowDeclaration { width: Some(0), ..Default::default() },
         AppWindowDeclaration { height: Some(APP_WINDOW_MAX_SIZE + 1), ..Default::default() },
         AppWindowDeclaration { width: Some(400), min_width: Some(500), ..Default::default() },
@@ -187,6 +192,60 @@ fn app_doc_window_declaration_round_trips_and_is_checked() {
         .build()
         .unwrap();
     assert_eq!(built.window.unwrap().min_width, Some(400));
+}
+
+#[test]
+fn browser_open_declarations_preserve_the_published_body_and_object_id() {
+    let mut body: serde_json::Value =
+        serde_json::from_str(include_str!("../testdata/appdoc-v1.json")).unwrap();
+    for window in [
+        json!({ "mobile_browser_open": "desktop" }),
+        json!({ "desktop_browser_open": "tab" }),
+        json!({ "browser_open_modes": ["desktop"] }),
+        json!({ "browser_open_modes": ["tab"] }),
+        json!({ "browser_open_modes": ["desktop", "tab"], "mobile_browser_open": "tab" }),
+        json!({
+            "browser_open_modes": ["tab", "desktop"],
+            "desktop_browser_open": "desktop",
+            "mobile_browser_open": "tab"
+        }),
+    ] {
+        body["window"] = window;
+        let doc: AppDoc = serde_json::from_value(body.clone()).unwrap();
+        doc.validate().unwrap();
+        assert_eq!(serde_json::to_value(&doc).unwrap(), body);
+        assert_eq!(
+            doc.gen_obj_id().0,
+            ndn_lib::build_named_object_by_json(OBJ_TYPE_APP_DOC, &body).0
+        );
+    }
+}
+
+#[test]
+fn app_doc_rejects_invalid_browser_open_declarations() {
+    let mut body: serde_json::Value =
+        serde_json::from_str(include_str!("../testdata/appdoc-v1.json")).unwrap();
+    for window in [
+        json!({ "browser_open_modes": null }),
+        json!({ "browser_open_modes": "tab" }),
+        json!({ "browser_open_modes": [] }),
+        json!({ "browser_open_modes": ["tab", "tab"] }),
+        json!({ "browser_open_modes": ["desktop", "tab", "desktop"] }),
+        json!({ "browser_open_modes": ["iframe"] }),
+        json!({ "browser_open_modes": [{"desktop": null}] }),
+        json!({ "desktop_browser_open": "windowed" }),
+        json!({ "desktop_browser_open": null }),
+        json!({ "mobile_browser_open": null }),
+        json!({ "browser_open_modes": ["tab"], "desktop_browser_open": "desktop" }),
+        json!({ "browser_open_modes": ["desktop"], "mobile_browser_open": "tab" }),
+    ] {
+        body["window"] = window;
+        assert!(
+            serde_json::from_value::<AppDoc>(body.clone()).is_err(),
+            "{}",
+            body["window"]
+        );
+    }
 }
 
 #[test]

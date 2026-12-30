@@ -10,6 +10,9 @@ import type { AppContentLoaderProps } from '../types'
 import { appFrames, openContent } from '../content/open'
 import { webAppPath } from '../launchPath'
 import { openAppRequest } from '../openApp'
+import { standaloneFrame } from '../standalone/frame'
+import { openSiteTab } from '../standalone/host'
+import { canOpenSiteTab, requiresSiteTab } from '../windowDeclaration'
 import { requestOpenWith } from '../content/OpenWithSheet'
 import { openPreview } from '../preview/launch'
 import { isMockRuntime } from '../../runtime'
@@ -56,8 +59,10 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
       return url.href
     } catch { return undefined }
   }, [origin, nonce, request, launch])
-  const { outcome, retry } = useAppLaunch(app.appInstanceId ?? app.id, src, `${nonce}/${launch?.requestId ?? ''}`)
-  const frameUrl = outcome?.kind === 'ready' ? outcome.url : undefined
+  const [requiresTab] = useState(() => !standaloneFrame.inClient && requiresSiteTab(app))
+  const { outcome, retry } = useAppLaunch(app.appInstanceId ?? app.id, requiresTab ? undefined : src, `${nonce}/${launch?.requestId ?? ''}`)
+  const [failed, setFailed] = useState<typeof outcome>()
+  const frameUrl = outcome?.kind === 'ready' && failed !== outcome ? outcome.url : undefined
   const unopenable = !src || outcome?.kind === 'invalid_target'
   const systemDialog = useSystemDialog()
   const zoneDid = useZonePresentation().did
@@ -152,20 +157,18 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
       catch { return window.confirm(latest.current.t('webFrame.forceClose')) }
     }
     const unregister = desktopUIStore.registerCloseGuard(windowId, canLeave)
-    if (app.isStaticWeb) {
-      let reopening = false
-      chromeStore?.setReopen(windowId, async () => {
-        if (reopening) return
-        reopening = true
-        if (await canLeave() && host.current === frame) retry()
-        else reopening = false
-      })
-    }
+    let reopening = false
+    chromeStore?.setReopen(windowId, async () => {
+      if (reopening) return
+      reopening = true
+      if (await canLeave() && host.current === frame) retry()
+      else reopening = false
+    })
     return () => {
-      if (app.isStaticWeb) chromeStore?.setReopen(windowId, undefined)
+      chromeStore?.setReopen(windowId, undefined)
       unregister(); appFrames.delete(windowId); frame.dispose(); transfer.dispose(); host.current = undefined; setHeader({})
     }
-  }, [origin, frameUrl, windowId, app.id, app.appInstanceId, app.isStaticWeb, nonce, payload?.handlerKey, chromeStore, retry])
+  }, [origin, frameUrl, windowId, app.id, app.appInstanceId, nonce, payload?.handlerKey, chromeStore, retry])
   const toldInsets = useRef(false)
   useEffect(() => {
     host.current?.update({ formFactor })
@@ -190,6 +193,20 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     void host.current?.back().then(handled => { if (!handled && windowId) desktopUIStore.closeWindow(windowId) }).catch(() => { if (windowId) desktopUIStore.closeWindow(windowId) })
   } : null)
   if (!src) return <p>{t('webFrame.unableToOpen', undefined, { app: title })}</p>
+  if (requiresTab || (failed && failed === outcome)) {
+    return (
+      <div role="alert" className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm">
+        <p>{t(requiresTab ? 'webFrame.tabRequired' : 'webFrame.displayFailed', undefined, { app: title })}</p>
+        <div className="flex flex-wrap justify-center">
+          {!requiresTab && <button type="button" className="min-h-11 px-3 underline" onClick={retry}>{t('common.retry')}</button>}
+          {!standaloneFrame.inClient && canOpenSiteTab(app) && <button type="button" className="min-h-11 px-3 underline" onClick={() => openSiteTab(app, { launch })}>{t('filebrowser.menu.openNewTab')}</button>}
+        </div>
+      </div>
+    )
+  }
   if (!frameUrl) return <AppLaunchStatus outcome={outcome} title={title} app={app.appInstanceId ?? app.id} onRetry={retry} />
-  return <iframe ref={iframe} name={appFrameName(nonce)} className="block h-full w-full border-0" data-testid="web-app-frame" src={frameUrl} title={title} allow="clipboard-read; clipboard-write; fullscreen" onError={() => { if (request) openPreview({ source: request.source, session: request.session }) }} />
+  return <iframe ref={iframe} name={appFrameName(nonce)} className="block h-full w-full border-0" data-testid="web-app-frame" src={frameUrl} title={title} allow="clipboard-read; clipboard-write; fullscreen" onError={() => {
+    if (request) openPreview({ source: request.source, session: request.session })
+    else setFailed(outcome)
+  }} />
 }
