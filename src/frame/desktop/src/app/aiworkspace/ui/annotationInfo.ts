@@ -40,7 +40,8 @@ export function annotationLabel(mark: AnnotationMark): string {
 
 /** Scroll to where the annotation is shown, if it is shown. */
 export function revealAnnotation(entityId: string) {
-  const element = document.querySelector(`[data-anno-${CSS.escape(entityId)}]`)
+  // a canvas under an opened document shows the same text, inert
+  const element = [...document.querySelectorAll(`[data-anno-${CSS.escape(entityId)}]`)].find((shown) => !shown.closest('[inert]'))
   element?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  return element !== null
+  return element !== undefined
 }

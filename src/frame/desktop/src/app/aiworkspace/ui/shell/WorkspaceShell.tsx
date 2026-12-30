@@ -49,6 +49,7 @@ import { isDataControl } from '@controls/contract'
 import { ControlPage } from '../controls/data/ControlPage'
 import { onControlPage, requestRecordFocus } from '../controls/data/focus'
 import { surfaceOf } from '../controls/schedule/params'
+import { DocumentView, type OpenedDocument } from '../documents/DocumentView'
 import type { RecordTarget } from '../../links'
 
 export type { TopMode } from './shellContext'
@@ -63,12 +64,12 @@ export interface LaunchTarget extends RecordTarget {
 }
 
 /** Annotations in scope: under `parentId` or anchored to anything under it (plus the sources of Blocks there). */
-function useAnnotations(parentId: string | null, entities: EntityEnvelope[]): AnnotationMark[] {
+function useAnnotations(parentId: string | null, entities: EntityEnvelope[], documentId: string | null): AnnotationMark[] {
   const store = useStore()
   const version = useVersion('annotations')
   const key = useMemo(() => {
     if (!parentId) return ''
-    const shown = new Set<string>()
+    const shown = new Set<string>(documentId ? [documentId] : [])
     for (const e of store.outline.descendants(parentId)) { shown.add(e.entity_id); if (e.source_id) shown.add(e.source_id) }
     // a Surface's content folder: also what its Blocks show from the first-level data
     const surface = entities.find((e) => e.kind === 'surface' && e.content_folder_id === parentId)
@@ -78,7 +79,7 @@ function useAnnotations(parentId: string | null, entities: EntityEnvelope[]): An
       for (const id of Object.values(e.bindings ?? {}).flat()) shown.add(id)
     }
     return [...shown].sort().join(',')
-  }, [parentId, entities, store])
+  }, [parentId, entities, store, documentId])
   const load = useCallback(async (): Promise<AnnotationMark[]> => {
     if (!parentId) return []
     const ids = key ? key.split(',') : []
@@ -200,9 +201,29 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
   const [activeAnnotation, setActiveAnnotation] = useState<string | null>(target?.annotation ?? null)
   const [annotationFilter, setAnnotationFilter] = useState<string | null>(target?.annotation ?? null)
   const [discussion, setDiscussion] = useState<WorkspaceUi['discussion']>({})
-  const [opened, setOpened] = useState(target)
-  if (target !== opened) {
-    setOpened(target)
+  /** The documents opened over the page, the one in front last (a link in one opened the next). */
+  const [documents, setDocuments] = useState<OpenedDocument[]>([])
+  const opened = documents.at(-1) ?? null
+  const openedId = opened?.id ?? null
+  const cameFrom = useRef<HTMLElement | null>(null)
+  const openDocument = useCallback<NonNullable<WorkspaceUi['openDocument']>>((id, from) => {
+    if (document.activeElement instanceof HTMLElement && !document.activeElement.closest('.aiws-doc-view, .aiws-phone-expand')) cameFrom.current = document.activeElement
+    setDocuments((open) => {
+      const at = open.findIndex((one) => one.id === id)
+      return [...(at < 0 ? open : open.slice(0, at)), { id, cellId: from?.cellId ?? open[at]?.cellId ?? null, at: from?.at ?? null }]
+    })
+  }, [])
+  const closeDocument = useCallback(() => setDocuments((open) => open.slice(0, -1)), [])
+  // back on the page as it was: the focus too
+  useEffect(() => {
+    if (openedId || !cameFrom.current) return
+    if (cameFrom.current.isConnected) cameFrom.current.focus({ preventScroll: true })
+    cameFrom.current = null
+  }, [openedId])
+  const [targetSeen, setTargetSeen] = useState(target)
+  if (target !== targetSeen) {
+    setTargetSeen(target)
+    setDocuments([])
     setPageChoice(undefined)
     if (target?.annotation && !target.surfaceId) setPhoneMode('sources')
     setDraft(null)
@@ -216,8 +237,8 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
   const scopeParent = mode === 'canvas' ? (activeSurface?.content_folder_id ?? null) : (selected ? (store.outline.get(selected)?.type_id === 'buckyos.container' ? selected : store.outline.get(selected)?.parent_id ?? 'data') : 'data')
   // a comment goes under the scope's folder and needs `comment` there: someone shared a canvas (or a canvas folder) holds
   // it on the canvas's content folder only, with nothing on the Workspace itself (权限 PRD §2.8: entity capabilities)
-  const canComment = commentsIn(store, scopeParent)
-  const annotations = useAnnotations(scopeParent, entities)
+  const canComment = commentsIn(store, openedId ? store.outline.get(openedId)?.parent_id ?? null : scopeParent)
+  const annotations = useAnnotations(scopeParent, entities, openedId)
 
   const lockRequired = entities.some((entity) => entity.write_policy === 'lock_required')
   useEffect(() => { store.setLockPolling(lockRequired); return () => store.setLockPolling(false) }, [store, lockRequired])
@@ -287,6 +308,9 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
       store.userState.set('surface:active', surfaceId)
       setTopMode('canvas')
       setFocus({ surfaceId, blockId: target.blockId ?? null, nonce: Date.now() })
+      const cell = target.page === 'document' && target.blockId ? store.outline.get(target.blockId) : undefined
+      if (cell?.source_id) openDocument(cell.source_id, { cellId: cell.entity_id, at: target.at })
+      else if (target.page === 'document') store.notify('info', t('aiworkspace.shell.workspace.targetGoneFallback'))
     }
     if (handover?.newSurface) {
       // the canvas chosen in the panel as "New canvas": made now, then it takes the files
@@ -314,7 +338,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
       if (handover) externalImports.retarget(handover.id, null, t('aiworkspace.handover.canvasGone'))
       else store.notify('info', surfaces.length > 0 ? t('aiworkspace.shell.workspace.targetGoneFallback') : t('aiworkspace.shell.workspace.targetGone'))
     }
-  }, [loaded, target, surfaces, store, t, setTopMode, phone, home])
+  }, [loaded, target, surfaces, store, t, setTopMode, phone, home, openDocument])
 
   // a new problem that needs a decision opens the status panel (UI 框架 PRD §4.5): problems stay visible (§10)
   const edits = useEdits()
@@ -337,6 +361,11 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
     return () => observer.disconnect()
   }, [rootRef])
 
+  const showAnnotations = useCallback<WorkspaceUi['showAnnotations']>((target, record, tool) => {
+    setDraft(null)
+    setDiscussion({ record, tool, noteIds: Array.isArray(target) ? target : undefined })
+    setAnnotationFilter(Array.isArray(target) ? target[0] ?? null : target)
+  }, [])
   /** Show an entity: a Block focuses its Surface on the canvas; data opens its standard editor in a tab of its own in
    * the data mode — on a phone too, full screen (UI 框架 PRD §5.3, §5.6). */
   const openEntity = useCallback((entityId: string) => {
@@ -345,30 +374,29 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
     const focusBlock = (blockId: string) => {
       const surfaceId = surfaceOf(store, blockId)
       if (!surfaceId) return
+      setDocuments([])
       setFocus({ surfaceId, blockId, nonce: Date.now() })
       store.userState.set('surface:active', surfaceId)
       setTopMode('canvas')
     }
     if (entity.type_id === 'buckyos.cell' || isCanvasContainer(entity)) { focusBlock(entityId); return }
-    if (entity.kind === 'surface') { setFocus({ surfaceId: entityId, blockId: null, nonce: Date.now() }); store.userState.set('surface:active', entityId); setTopMode('canvas'); return }
+    if (entity.kind === 'surface') { setDocuments([]); setFocus({ surfaceId: entityId, blockId: null, nonce: Date.now() }); store.userState.set('surface:active', entityId); setTopMode('canvas'); return }
+    if (entity.type_id === 'buckyos.richtext' && mode === 'canvas') { openDocument(entityId); return }
+    if (entity.type_id === 'buckyos.annotation' && mode === 'canvas') { showAnnotations([entityId]); return }
     openDataEditor(store, entityId)
-  }, [store, setTopMode])
+  }, [store, setTopMode, mode, openDocument, showAnnotations])
   // "open this object's editor in the data mode" from anywhere (openDataEditor: the canvas's "查看数据", a phone's "展开",
   // "成员与权限…"): the data mode, with the object's tab current
   useEffect(() => onDataEditorRequest(store, ({ entityId, ...options }) => {
+    setDocuments([])
     dataTabsOf(store).open(entityId, options)
     setTopMode('sources')
   }), [store, setTopMode])
   const annotate = useCallback((anchor: CapturedAnchor) => {
     setAnnotationFilter(null)
     setDraft(anchor)
-    if (store.userState.get('mode') !== 'sources') store.userState.set('ui:side', 'annotations')
-  }, [store])
-  const showAnnotations = useCallback<WorkspaceUi['showAnnotations']>((target, record, tool) => {
-    setDraft(null)
-    setDiscussion({ record, tool, noteIds: Array.isArray(target) ? target : undefined })
-    setAnnotationFilter(Array.isArray(target) ? target[0] ?? null : target)
-  }, [])
+    if (!openedId && store.userState.get('mode') !== 'sources') store.userState.set('ui:side', 'annotations')
+  }, [store, openedId])
   useEffect(() => {
     if (!loaded || !target?.annotation) return
     if (!phone && !target.surfaceId) store.userState.set('mode', 'sources')
@@ -387,8 +415,8 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
   const ui = useMemo<WorkspaceUi & { draft: CapturedAnchor | null; clearDraft: () => void }>(() => ({
     entities, byId: new Map(entities.map((entity) => [entity.entity_id, entity])), annotations, openEntity,
     annotate: canComment ? annotate : null, activeAnnotation, setActiveAnnotation, renderCell, draft, clearDraft: () => setDraft(null),
-    annotationFilter, showAnnotations, discussion,
-  }), [entities, annotations, openEntity, annotate, canComment, activeAnnotation, renderCell, draft, annotationFilter, showAnnotations, discussion])
+    annotationFilter, showAnnotations, discussion, openDocument, openedDocument: openedId,
+  }), [entities, annotations, openEntity, openDocument, openedId, annotate, canComment, activeAnnotation, renderCell, draft, annotationFilter, showAnnotations, discussion])
 
   const runOffline = useCallback((label: string, work: () => Promise<void>) => {
     setOfflineBusy(label)
@@ -429,7 +457,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
 
   const workspaceInfo = store.session.info()
   const controlPage = pageControl && store.outline.get(pageControl) ? pageControl : null
-  const discussionOutsideCanvas = !showSession && (mode === 'sources' || controlPage || !activeSurface) ? annotationFilter : null
+  const discussionOutsideCanvas = !showSession && (mode === 'sources' || controlPage || !activeSurface || openedId) ? annotationFilter : null
   return (
     <div ref={rootRef} className="aiws-workspace" data-testid="aiws-workspace" data-workspace-id={store.session.workspaceId} data-session-id={store.session.sessionId} data-top-mode={mode} data-size={size} data-phone={phone ? 'true' : undefined}>
       {phone && <PhoneShellRow title={store.session.info().title} onBack={back} />}
@@ -437,11 +465,12 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
         {loadError && !loaded && <div className="aiws-error" role="alert">{t('aiworkspace.shell.workspace.loadError', { error: loadError })}</div>}
         {loaded && (
           <WorkspaceUiContext.Provider value={ui}>
-            <div className="aiws-stage" inert={!!discussionOutsideCanvas}>
+            <div className="aiws-stage" inert={!!discussionOutsideCanvas || (openedId !== null && !showSession)}>
               {showSession ? <StageView session={showSession} client={client} onExit={endShow} /> : mode === 'sources' ? (
                 <DataModeStage onActive={setSelected} />
               ) : controlPage ? <ControlPage containerId={controlPage} onBack={() => setPageChoice(null)} /> : <CanvasView focus={focus} />}
             </div>
+            {opened && !showSession && <DocumentView key={opened.id} opened={opened} onBack={closeDocument} />}
             {discussionOutsideCanvas && <Discussion key={discussionOutsideCanvas} id={discussionOutsideCanvas} />}
             {startRequest && !showSession && (
               <StartShowDialog initialPathId={startRequest.pathId} initialStepId={startRequest.stepId} onClose={() => setStartRequest(null)} transport={client.transport}

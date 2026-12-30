@@ -91,10 +91,11 @@ export function contactRecordHref(fieldId: string, value: unknown): string | nul
 export interface PageSurface { id: string; title: string }
 
 /** What a link may point at inside a Block (控件机制 TODO G12): a record a data control shows (`record`), one occurrence
- * of a repeating event (`occ`: its original start), and the control as a page of its own (`page=control`, G14). */
-export interface RecordTarget { annotation?: string | null; record?: string | null; occurrence?: string | null; page?: 'control' | null }
+ * of a repeating event (`occ`: its original start), the control as a page of its own (`page=control`, G14), or the
+ * document it shows, opened (`page=document`), at a paragraph (`at`: its block id). */
+export interface RecordTarget { annotation?: string | null; record?: string | null; occurrence?: string | null; page?: 'control' | 'document' | null; at?: string | null }
 
-/** A Workspace's page: `<public_base>/<workspace slug>[/<surface slug>?id=<surface id>[&block=][&record=][&occ=][&page=]]`;
+/** A Workspace's page: `<public_base>/<workspace slug>[/<surface slug>?id=<surface id>[&block=][&record=][&occ=][&page=][&at=]]`;
  * null without a public base (then there is no page to link to). */
 export function workspacePageUrl(publicBase: string | null | undefined, workspaceTitle: string, surface?: PageSurface | null, blockId?: string | null, inner?: RecordTarget): string | null {
   if (!publicBase) return null
@@ -112,6 +113,7 @@ export function targetQuery(surfaceId: string, blockId?: string | null, inner?: 
   if (inner?.record) query.set('record', inner.record)
   if (inner?.occurrence) query.set('occ', inner.occurrence)
   if (inner?.page) query.set('page', inner.page)
+  if (inner?.at) query.set('at', inner.at)
   return query
 }
 
@@ -123,13 +125,15 @@ export function workspaceOriginOn(zoneHost: string, workspaceId: string): string
 }
 
 /** What a page's address asks to open: `id` names the Surface, `block` the Block in it, `record` / `occ` a record (an
- * occurrence) the Block shows, `page=control` the Block as its own page. */
+ * occurrence) the Block shows, `page=control` the Block as its own page, `page=document` the document it shows. */
 export function targetOf(search: URLSearchParams): LaunchTarget | null {
   const surfaceId = search.get('id')
   const blockId = search.get('block')
   const annotation = search.getAll('annotation')
   if (annotation.length > 1 || (!surfaceId && !blockId && !annotation[0])) return null
-  return { surfaceId, blockId, ...(annotation[0] ? { annotation: annotation[0] } : {}), record: search.get('record'), occurrence: search.get('occ'), page: search.get('page') === 'control' ? 'control' : null }
+  const page = search.get('page')
+  return { surfaceId, blockId, ...(annotation[0] ? { annotation: annotation[0] } : {}), record: search.get('record'), occurrence: search.get('occ'),
+    page: page === 'control' || page === 'document' ? page : null, ...(page === 'document' && search.get('at') ? { at: search.get('at') } : {}) }
 }
 
 /** The Desktop login on the Zone host, coming back to the current address afterwards (a guest who wants to sign in, a

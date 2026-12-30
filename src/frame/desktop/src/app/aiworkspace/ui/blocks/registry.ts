@@ -160,6 +160,8 @@ export const CATALOG_GROUP_LABEL = localizedLabels<CatalogGroup>({
 export interface CatalogInfo {
   group: CatalogGroup
   description: string
+  /** Other words the insert catalog finds it by. */
+  keywords?: string
   /** What insertion needs first: nothing (the definition creates its own data, or is pure UI), existing data of
    * an accepted type, a file, or a workspace Block definition (`buckyos.block-def`). */
   needs: 'none' | 'data' | 'file' | 'definition'

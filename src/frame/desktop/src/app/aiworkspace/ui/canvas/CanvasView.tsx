@@ -131,6 +131,10 @@ import { InkControl } from '../../ink/input'
 import { inkStyleOf, useInkPrefs } from '../../ink/prefs'
 import { actionOffered, configDefaults, declaredActions, declaredPrimary, runAction, type ActionHost } from '../extensions/actions'
 import { openLink } from '../blocks/affordances'
+import { placesOf } from '../documents/documentLink'
+import { readableSource } from '../documents/preview'
+import { RichTextCollab } from '../../richtext/collab'
+import { duplicateAs, leaveMadeDocument, noteMadeDocument, separateDocuments } from '../documents/documentOps'
 import { copyBlockLink, expandOf, usePublishedActions } from '../blockui/commands'
 import { menuItemsOf, toolOf, typeEntries, type BlockEntry } from '../blockui/entries'
 import { iconByName } from '../blockui/icons'
@@ -393,6 +397,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   // selection survives mode switches when the policy still allows it (§10.2); editors are released
   const setSelection = (next: Set<string>) => { const whole = wholeStrokes(next); setSelectionState(whole); pickForAnnotation(whole) }
   const { setSide } = shell
+  useEffect(() => leaveMadeDocument(store, (made) => editing === made.cellId || selection.has(made.cellId) || ui.openedDocument === made.sourceId), [editing, selection, ui.openedDocument, store])
+  useEffect(() => () => leaveMadeDocument(store), [store])
+  /** Blocks pasted a moment ago that show a document other places show as well: told in place, with the way out. */
+  const [samePasted, setSamePasted] = useState<string[]>([])
+  const pastedTogether = samePasted.length > 0 && samePasted.some((id) => selection.has(id)) && !editing
   const setEditing = useCallback((id: string | null, caretAt?: CanvasCaret) => {
     if (editing && editing !== id) dropTyped(store, editing)
     // a flow page has no editing state (流式页交互改进 §2.1): every editor is live, the caret goes where an intent puts it,
@@ -728,6 +737,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (request.entry.catalog.editAfterInsert && !request.sourceId && policy.editContent) {
       requestIntent(store, cellId, 'end')
       setEditing(cellId)
+      if (definition.type === 'richtext' && isFree && !config?.doc && !request.sourceId) noteMadeDocument(store, { cellId, sourceId: dataId, commitId: outcome.status === 'accepted' ? outcome.commit_id : null })
     }
     return true
     // eslint-disable-next-line react-hooks/exhaustive-deps -- centreSpot reads the camera at call time
@@ -1565,6 +1575,10 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       if (outcome.status === 'accepted' || outcome.status === 'saved_locally') {
         setSelectionState(new Set(newIds))
         if (placed) tellLeft(placed.left)
+        setSamePasted(cutting ? [] : operations.flatMap((op) => {
+          const shown = op.op === 'entity.create' ? (op.payload as { source_ref?: { entity_id?: string } } | undefined)?.source_ref?.entity_id : undefined
+          return shown && store.outline.get(shown)?.type_id === 'buckyos.richtext' && !operations.some((made) => made.new_entity_id === shown || made.entity_id === shown) ? [String(op.entity_id)] : []
+        }))
         if (cutting) { desktopTransfers.consume(record.offerId, clip.ids, operationId); spendCut(record.offerId) } else clip.pastes += 1
         return
       }
@@ -1777,7 +1791,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       const background = windowBackground(windowId, target)
       if (background && target?.closest('button') && (event.key === 'Enter' || event.key === ' ')) return
       // a guide owns the keys while it runs (第三期规划 §10.4)
-      if (reading || shell.guide || event.defaultPrevented || floating.list || floating.fullscreen || target?.closest('.aiws-floating-content, .aiws-floating-frame button')) return
+      if (reading || shell.guide || ui.openedDocument || event.defaultPrevented || floating.list || floating.fullscreen || target?.closest('.aiws-floating-content, .aiws-floating-frame button')) return
       // F2 is "properties" (UI 框架 PRD §10.2): also from inside a flow Block's editor (it types nothing), for that Block
       if (event.key === 'F2' && !event.isComposing && policy.select && (hostRef.current?.contains(target) || background) && !target?.closest('.aiws-dialog, .aiws-menu, .aiws-popover, .aiws-props-panel')) {
         event.preventDefault()
@@ -1885,7 +1899,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const ours = (event: ClipboardEvent) => {
       const shortcut = armed.current === event.type
       armed.current = null
-      return inFront(windowId) && Boolean(event.clipboardData) && !event.defaultPrevented && (shortcut || !outside(event.target))
+      return inFront(windowId) && !ui.openedDocument && Boolean(event.clipboardData) && !event.defaultPrevented && (shortcut || !outside(event.target))
     }
     const onCopy = (event: ClipboardEvent) => {
       const kind = event.type === 'cut' ? 'cut' : 'copy'
@@ -2012,7 +2026,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     // open: expand (the data's own editor, a control's page, an asset's preview), properties
     // a phone opens the data's standard editor full screen (§6.4); a data control's page and an asset's preview as anywhere
     const fullScreen = phone && source && !source.deleted && single.type_id === 'buckyos.cell' && PHONE_EDITORS.has(source.type_id)
-    const expand = floating.roots.some((r) => r.entity_id === single.entity_id && r.placement.viewport.fill) ? () => floating.locate(single.entity_id) : fullScreen ? () => setExpanded({ cellId: single.entity_id, sourceId: source.entity_id }) : expandOf(store, single, source, ui.openEntity)
+    const expand = floating.roots.some((r) => r.entity_id === single.entity_id && r.placement.viewport.fill) ? () => floating.locate(single.entity_id) : fullScreen ? () => setExpanded({ cellId: single.entity_id, sourceId: source.entity_id }) : expandOf(store, single, source, ui.openEntity, ui.openDocument)
     if (expand) entries.push({ id: 'expand', actionId: 'block.expand', group: 'open', icon: Expand, label: t('aiworkspace.blockui.expand'), run: expand })
     if (single.parent_id === surfaceId && viewportAllowed(single)) {
       const pinned = Boolean(single.placement?.viewport)
@@ -2060,10 +2074,16 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (policy.layout && !allLocked) entries.push({ id: 'cut', actionId: 'block.cut', group: 'clipboard', label: t('aiworkspace.canvas.clipboard.cutAction'), key: 'Ctrl+X', disabled: cut.reason ?? false, run: cut.run })
   }
   if (selection.size > 0 && policy.insert && !allLocked) {
+    const shown = single?.view_type === 'richtext' ? store.outline.get(single.source_id ?? '') : undefined
+    const document = readableSource(shown) && shown.type_id === 'buckyos.richtext' ? shown : null
     const reason = insertReason ?? (layoutable.length > 0 ? false : t('aiworkspace.canvas.reason.noLayoutPermission'))
     entries.push(selectionControl?.nodeId
       ? { id: 'mindmap-duplicate', actionId: 'block.duplicate', group: 'clipboard', label: t('aiworkspace.mindmap.duplicate'), key: 'Ctrl+D', disabled: reason, run: () => { void duplicateNode(selectionControl.nodeId!) } }
-      : { id: 'duplicate', actionId: 'block.duplicate', group: 'clipboard', label: t('aiworkspace.blockui.duplicate'), disabled: reason, run: () => { void duplicateSelection() } })
+      : { id: 'duplicate', actionId: 'block.duplicate', group: 'clipboard', label: t(document ? 'aiworkspace.documents.makeCopy' : 'aiworkspace.blockui.duplicate'), disabled: reason, run: () => { void duplicateSelection(document ? { source: document, separate: true } : undefined) } })
+    if (document && single) {
+      entries.push({ id: 'document-again', actionId: 'block.richtext.show-again', group: 'clipboard', label: t('aiworkspace.documents.placeAgain'), disabled: reason, run: () => { void duplicateSelection({ source: document, separate: false }) } })
+      if (single.capabilities.includes('update') && placesOf(store, document.entity_id).length > 1) entries.push({ id: 'document-separate', actionId: 'block.richtext.separate', group: 'clipboard', label: t('aiworkspace.documents.separate'), disabled: insertReason ?? false, run: () => { void separateDocuments(store, [single.entity_id], surface.content_folder_id ?? 'data') } })
+    }
   }
   if (layoutable.length > 0 && !allLocked) {
     if (!nodesSelected && (isFree || isFloating(single))) entries.push({ id: 'front', actionId: 'block.front', group: 'arrange', label: t('aiworkspace.canvas.order.front'), key: 'Ctrl+]', run: () => reorder('front') }, { id: 'back', actionId: 'block.back', group: 'arrange', label: t('aiworkspace.canvas.order.back'), key: 'Ctrl+[', run: () => reorder('back') })
@@ -2168,13 +2188,15 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (r) setMenu({ trigger: document.activeElement instanceof HTMLElement ? document.activeElement : undefined, at: { x: Math.round(r.x + 8), y: Math.round(r.y + Math.min(r.h, 40) + 8) }, world: null, blockId: single.entity_id })
   }
   /** Duplicate the selection beside itself (a flow page: right after the Block). */
-  const duplicateSelection = async () => {
+  const duplicateSelection = async (document?: { source: EntityEnvelope; separate: boolean }) => {
+    if (document) await RichTextCollab.settled(store, document.source.entity_id)
     const clip = await makeClip(store, surfaceId, laid, selection, 'copy')
     if (!clip) return
     const c = camera.center
     const into = !isFree && single?.parent_id && !isFloating(single) ? { parentId: single.parent_id, after: single.entity_id } : undefined
-    const { operations, newIds, refused } = pasteOperations(store, clip, { surfaceId, isFree, at: isFree ? { x: clip.bounds.x + 24, y: clip.bounds.y + 24 } : null, center: camera.toWorld(c.x, c.y), into })
+    const { operations: copied, newIds, refused } = pasteOperations(store, clip, { surfaceId, isFree, at: isFree ? { x: clip.bounds.x + 24, y: clip.bounds.y + 24 } : null, center: camera.toWorld(c.x, c.y), into })
     if (refused) { store.notify('info', refused); return }
+    const operations = document ? duplicateAs(store, copied, document.source, surface.content_folder_id ?? 'data', document.separate) : copied
     if (into) for (const op of operations) delete (op as { placement?: unknown }).placement
     const outcome = await store.submit({ editId: `duplicate:${randomId().slice(0, 8)}`, label: t('aiworkspace.blockui.duplicateLabel', { count: newIds.length }), operations })
     if ((outcome.status === 'accepted' || outcome.status === 'saved_locally') && isFree) setSelectionState(new Set(newIds))
@@ -2243,7 +2265,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       // properties are the floating properties panel now (UI 框架 PRD §10.2)
       case 'inspector': return null
       case 'relations': return single?.source_id ? <RelationsPanel entityId={single.source_id} /> : <div className="aiws-muted">{t('aiworkspace.canvas.side.noDataSelection')}</div>
-      case 'annotations': return <AnnotationsPanel parentId={surface.content_folder_id ?? null} noteDraft={noteDraft ? { save: saveNoteDraft, start: noteDraft.start, cancel: () => setNoteDraft(null) } : null}
+      case 'annotations': return ui.openedDocument ? null : <AnnotationsPanel parentId={surface.content_folder_id ?? null} noteDraft={noteDraft ? { save: saveNoteDraft, start: noteDraft.start, cancel: () => setNoteDraft(null) } : null}
         existing={existing && { structure: !!store.outline.get(existing.parent)?.capabilities.includes('structure'), cancel: () => setExisting(undefined), pick: (sourceId) => {
           if (store.outline.get(existing.parent)?.kind === STICKY_NOTE_WALL) { void putOnWall(sourceId, existing.parent); return }
           if (noteEntry) void insert({ entry: noteEntry, sourceId }, existing.world ?? null, existing.parent, undefined, existing.after).then((ok) => {
@@ -2387,9 +2409,15 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
                   : t(phone ? 'aiworkspace.canvas.hint.annotatePhone' : 'aiworkspace.canvas.hint.annotate')}
               </div>
             )}
+            {pastedTogether && !placing && !annotatePick && (
+              <div className="aiws-hint has-action" role="status" data-testid="aiws-same-document">
+                {t('aiworkspace.documents.samePasted')}
+                {insertReason === null && <button type="button" data-testid="aiws-same-document-separate" onClick={() => { setSamePasted([]); void separateDocuments(store, samePasted, surface.content_folder_id ?? 'data') }}>{t('aiworkspace.documents.separate')}</button>}
+              </div>
+            )}
             {nextObject && <ContextMenu at={nextObject.at} onClose={() => setNextObject(null)}
               items={NEXT_OBJECTS.flatMap((type) => { const entry = registryEntries().find((e) => e.definition.type === type && !e.variant); return entry ? [{ id: `next-${type}`, label: entry.title, run: () => insertAtLineEnd(entry) }] : [] })} />}
-            {phone && !isFree && <FormatBar />}
+            {phone && !isFree && !ui.openedDocument && <FormatBar />}
             <StatusDock />
             {expanded && <ExpandView key={expanded.sourceId} target={expanded} onClose={() => setExpanded(null)} menu={() => (single?.entity_id === expanded.cellId ? menuItemsOf(entries.filter((entry) => entry.id !== 'expand'), 'menu') : [])} />}
             {propertyPanel}
@@ -2456,7 +2484,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         </div>
       </div>
       {onWall && <Composer wall start post={saveNoteDraft} cancel={() => setNoteDraft(null)} about={noteDraft?.start?.about} />}
-      {ui.annotationFilter && <Discussion key={ui.annotationFilter} id={ui.annotationFilter} place={placeNote}
+      {ui.annotationFilter && !ui.openedDocument && <Discussion key={ui.annotationFilter} id={ui.annotationFilter} place={placeNote}
         wallActions={note => currentCell && currentCell.source_id === note.entityId && (policy.annotate || policy.layout) &&
           <WallActions note={note} cell={currentCell} surface={surface} width={wallWidth(currentCell.parent_id ?? undefined)}
             locate={() => { ui.showAnnotations(null); locateCell({ cell: currentCell.entity_id }) }} />} />}

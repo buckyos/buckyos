@@ -5,15 +5,18 @@
  * the Block's menu in "more". The editor gets the whole height below that row. Writing follows the data's
  * rights and the window's read-only state (Q12): the canvas stays in view mode, and shows the changes when it is back. */
 
-import { useCallback, useEffect } from 'react'
-import type { Reference } from '../../api/types'
-import { useDirectReadOnly, useOutlineVersion, useStore, useWorkspaceUi } from '../../state/hooks'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import type { EditorView } from 'prosemirror-view'
+import { useDirectReadOnly, useOutlineVersion, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useBlockContext } from '../blocks/useBlockContext'
-import { RecordCell, RichTextCell } from '../blocks/editors'
+import { RecordCell } from '../blocks/editors'
+import { DocumentText } from '../documents/DocumentText'
+import { useDocumentTitle } from '../documents/useDocument'
 import { DirectoryEditor } from '../directory/DirectoryEditor'
 import { useOverlayMounted, type MenuItem } from '../shell/popover'
 import { useShell } from '../shell/shellContext'
+import { StatusDock } from '../shell/StatusSummary'
 import { entryLabel } from '../surfaces/tree'
 import { StandardTableEditor } from '../table/StandardTableEditor'
 import { FormatBar, FormatScope } from './FormatBar'
@@ -34,37 +37,47 @@ export function FullscreenData({ target }: { target: ExpandTarget }) {
   return <StandardTableEditor cellId={saved ? target.cellId : undefined} sourceId={source.entity_id} source={source} size="fullscreen" readOnly={!!readOnlyReason || Boolean(source.source)} readOnlyReason={readOnlyReason} />
 }
 
-export function ExpandView({ target, onClose, menu }: { target: ExpandTarget; onClose: () => void; menu: () => MenuItem[] }) {
+export function ExpandView({ target, onClose, menu, at, viewRef }: {
+  target: ExpandTarget; onClose: () => void; menu: () => MenuItem[]
+  /** A document: the paragraph to show, and its editor for the menu. */
+  at?: string | null
+  viewRef?: RefObject<EditorView | null>
+}) {
   const store = useStore()
-  const ui = useWorkspaceUi()
   const shell = useShell()
   const { t } = useAiwsText()
   useOutlineVersion()
   useOverlayMounted(true)
   const readOnly = useDirectReadOnly()
+  const [missing, setMissing] = useState(false)
+  const onMissing = useCallback(() => setMissing(true), [])
   const source = store.outline.get(target.sourceId)
   const cell = store.outline.get(target.cellId)
-  const name = source?.title ?? source?.name ?? cell?.title ?? t('aiworkspace.phone.untitled')
-  const renderEmbed = useCallback((reference: Reference) => ui.renderCell(reference.entity_id, 1), [ui])
+  const own = useRef<EditorView | null>(null)
+  const editor = viewRef ?? own
+  const words = useDocumentTitle(cell, source, editor)
+  const name = source?.type_id === 'buckyos.richtext' ? words : source?.title ?? source?.name ?? cell?.title ?? t('aiworkspace.phone.untitled')
   // the data went away (deleted elsewhere): back to the canvas
   const gone = !source || source.deleted
   useEffect(() => { if (gone) onClose() }, [gone, onClose])
   const row = usePhoneRow(gone ? null : { title: name, subtitle: shell.activeSurface ? entryLabel(shell.activeSurface) : null, back: onClose, menu, cover: true },
     { label: t('aiworkspace.canvas.near.more'), testId: 'aiws-context-menu' })
   if (gone) return null
-  let editor
+  let content
   switch (source.type_id) {
-    case 'buckyos.table-source': case 'buckyos.dir': editor = <FullscreenData target={target} />; break
-    case 'buckyos.richtext': editor = <FormatScope id={`expand:${source.entity_id}`}><div className="aiws-phone-expand-text"><RichTextCell entity={source} entityId={source.entity_id} renderEmbed={renderEmbed} /></div></FormatScope>; break
-    case 'buckyos.record': editor = <div className="aiws-phone-expand-text"><RecordCell entityId={source.entity_id} entity={source} readOnly={readOnly} /></div>; break
-    default: editor = <div className="aiws-muted aiws-phone-expand-none">{t('aiworkspace.phone.noEditor')}</div>
+    case 'buckyos.table-source': case 'buckyos.dir': content = <FullscreenData target={target} />; break
+    case 'buckyos.richtext': content = <FormatScope id={`expand:${source.entity_id}`}><DocumentText source={source} viewRef={editor} at={at} focus={false} onExit={onClose} onMissing={onMissing} /></FormatScope>; break
+    case 'buckyos.record': content = <div className="aiws-phone-expand-text"><RecordCell entityId={source.entity_id} entity={source} readOnly={readOnly} /></div>; break
+    default: content = <div className="aiws-muted aiws-phone-expand-none">{t('aiworkspace.phone.noEditor')}</div>
   }
   return (
     <div className="aiws-phone-expand" role="dialog" aria-modal="true" aria-label={t('aiworkspace.phone.expanded', { name })} data-testid="aiws-phone-expand" data-source-id={source.entity_id} data-type={source.type_id}
       onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); onClose() } }}>
       {row}
-      <div className="aiws-phone-expand-body">{editor}</div>
+      {missing && <div className="aiws-doc-notice" role="status" data-testid="aiws-doc-missing">{t('aiworkspace.documents.placeGone')}</div>}
+      <div className="aiws-phone-expand-body">{content}</div>
       <FormatBar />
+      <StatusDock document />
     </div>
   )
 }

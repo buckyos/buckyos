@@ -79,6 +79,7 @@ import { nodeMeasurer } from '../../controls/measure'
 import { isFixedComposite } from '../../controls/composite/model'
 import { controlRegistry, isBoxControl, type ControlChromeProps } from '../../controls/registry'
 import { ShellContext } from '../../shell/shellContext'
+import { PlacedDocumentName } from '../../documents/DocumentCard'
 import { Camera, intersects, type Rect } from './camera'
 import { SpatialIndex } from './spatialIndex'
 import { TouchGestures, type OneFingerDrag, type Point, type TouchActions } from './touch'
@@ -1653,7 +1654,7 @@ export function RenderHost(props: RenderHostProps) {
             : l.entity.title || l.unknownKind ? <div className="aiws-group-chrome"><span className="aiws-group-title">{l.entity.title}</span>
               {l.unknownKind && <span className="aiws-group-unknown" data-testid={`aiws-unknown-kind-${id}`} title={t('aiworkspace.mindmap.unknownKind', { kind: l.unknownKind })}>{l.unknownKind}</span>}</div> : null
         ) : lod === 'placeholder' ? (
-          <div className="aiws-block-placeholder" data-testid={`aiws-placeholder-${id}`}>{l.entity.title ?? l.entity.view_type ?? ''}</div>
+          <div className="aiws-block-placeholder" data-testid={`aiws-placeholder-${id}`}>{l.entity.view_type === 'richtext' ? <PlacedDocumentName cell={l.entity} /> : l.entity.title ?? l.entity.view_type ?? ''}</div>
         ) : (
           <BlockHost cellId={id} mode={mode} view="canvas" selected={selection.has(id)} hovered={hover === id} editorActive={editing === id}
             onSelect={l.entity.view_type === 'table' ? selectTable : undefined}

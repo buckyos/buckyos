@@ -58,7 +58,7 @@ export function InsertCatalog({ initialTab = 'all', initialKey, canPlace, onClos
   const [chosenKey, setChosenKey] = useState<string | null>(initialKey ?? null)
   const q = query.trim().toLowerCase()
   const shown = tab === 'existing' ? [] : entries.filter((entry) => (tab === 'all' || entry.group === tab)
-    && (!q || entry.title.toLowerCase().includes(q) || entry.catalog.description.toLowerCase().includes(q) || entry.definition.type.toLowerCase().includes(q)))
+    && (!q || entry.title.toLowerCase().includes(q) || entry.catalog.description.toLowerCase().includes(q) || entry.definition.type.toLowerCase().includes(q) || Boolean(entry.catalog.keywords?.toLowerCase().includes(q))))
   const chosen = shown.find((entry) => entry.key === chosenKey) ?? shown[0]
   const dialogRef = useRef<HTMLDivElement>(null)
   const pickFile = useFilePicker((message) => store.notify('error', message))

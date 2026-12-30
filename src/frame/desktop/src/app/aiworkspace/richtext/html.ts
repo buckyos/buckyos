@@ -8,6 +8,7 @@ import type { AstNode, Json, Reference } from '../api/types'
 import { aiwsT } from '../i18n'
 import type { WorkspaceStore } from '../state/store'
 import { blockRegistry } from '../ui/blocks/registry'
+import { documentTitle } from '../ui/documents/preview'
 import { newBlockId } from './blockId'
 import { webAddresses } from './inputRules'
 
@@ -16,6 +17,8 @@ export function objectTitle(store: WorkspaceStore, id: string): string {
   const entity = store.outline.get(id)
   if (!entity) return ''
   const source = entity.source_id ? store.outline.get(entity.source_id) : undefined
+  const text = source ?? entity
+  if (text.type_id === 'buckyos.richtext') return documentTitle(store, source ? entity : null, text)
   const title = entity.title ?? source?.title
   return (title ? plainInline(title) : '') || source?.name || entity.name || (entity.view_type ? blockRegistry.get(entity.view_type)?.title : '') || ''
 }

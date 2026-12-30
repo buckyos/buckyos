@@ -6,12 +6,12 @@ import type { Shape } from '../canvas/connectors/anchors'
 import type { HoverAffordance, RenderContext } from './registry'
 
 /** `top-left-out`: type icon + the data's name (+ freshness of a generated result), in edit and view mode. */
-export function sourceLabel(context: RenderContext, icon: LucideIcon = Database): HoverAffordance[] {
+export function sourceLabel(context: RenderContext, icon: LucideIcon = Database, name?: string): HoverAffordance[] {
   const source = context.source
   if (!source) return []
   return [{
     id: 'name', kind: 'label', at: 'top-left-out', icon, modes: ['edit', 'view'],
-    label: source.title ?? source.name ?? context.payload.title ?? context.definition.title,
+    label: name ?? source.title ?? source.name ?? context.payload.title ?? context.definition.title,
     ...(source.derived ? { freshness: source.entity_id } : {}),
   }]
 }

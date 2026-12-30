@@ -141,6 +141,11 @@ export interface WorkspaceUi {
   annotations: AnnotationMark[]
   /** Show an entity: its detail in the data-source view, or its Block on the canvas. */
   openEntity: (entityId: string) => void
+  /** Open a document (a rich text) over what is shown, at the paragraph `at`: `cellId` is the Block it is opened from. Absent
+   * where there is nowhere to go (a stage, a printed page). */
+  openDocument?: (sourceId: string, from?: { cellId?: string | null; at?: string | null }) => void
+  /** The document opened over the canvas or the data mode. */
+  openedDocument?: string | null
   /** Start writing an annotation; null without the `comment` capability (or in a mode that refuses it). */
   annotate: ((anchor: CapturedAnchor) => void) | null
   activeAnnotation: string | null

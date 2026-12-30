@@ -4,6 +4,7 @@
  * the Editor's tools — a lock control in that toolbar, with only a lost lock left as an alert in the Block
  * (标准对象的交互改进 §4.4). */
 
+import type { EditorView } from 'prosemirror-view'
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { Lock, LockKeyhole, LockOpen, Paperclip } from 'lucide-react'
 import { ServiceFailure } from '../../api/client'
@@ -135,7 +136,7 @@ export function LockScope({ entity, onAcquired, intentKey, children }: { entity:
 
 // ---- rich text
 
-export function RichTextCell({ entity, entityId, renderEmbed, intentKey, placeholder, onExit }: { entity: EntityEnvelope | undefined; entityId: string; renderEmbed: (reference: Reference) => ReactNode; intentKey?: string; placeholder?: string; onExit?: () => void }) {
+export function RichTextCell({ entity, entityId, renderEmbed, intentKey, placeholder, onExit, onReady }: { entity: EntityEnvelope | undefined; entityId: string; renderEmbed: (reference: Reference) => ReactNode; intentKey?: string; placeholder?: string; onExit?: () => void; onReady?: (view: EditorView) => void }) {
   const ui = useWorkspaceUi()
   const access = useWriteAccess(entity)
   const collabRef = useRef<RichTextCollab | null>(null)
@@ -157,6 +158,7 @@ export function RichTextCell({ entity, entityId, renderEmbed, intentKey, placeho
         intentKey={intentKey}
         placeholder={placeholder}
         onExit={onExit}
+        onReady={onReady}
       />
     </LockScope>
   )

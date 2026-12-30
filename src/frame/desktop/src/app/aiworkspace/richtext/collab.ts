@@ -28,9 +28,10 @@ import { Node as PMNode } from 'prosemirror-model'
 import { ServiceFailure } from '../api/client'
 import { base64ToBytes, bytesToBase64, randomId } from '../api/ids'
 import type { SubmissionEvent } from '../api/session'
-import type { AstNode, CollabState, CommitEvent, CommitOutcome, Json, Operation } from '../api/types'
+import type { AstNode, CollabState, CommitEvent, CommitOutcome, Json, Operation, RichTextContent } from '../api/types'
 import { Emitter } from '../state/emitter'
 import { aiwsT } from '../i18n'
+import { documentTitle } from '../ui/documents/preview'
 import type { WorkspaceStore } from '../state/store'
 import { astPlainText, deleteDraft, listDrafts, saveDraft, type RichTextDraft } from './drafts'
 import { newBlockId } from './blockId'
@@ -58,6 +59,9 @@ function ahead(a: LoroDoc, b: LoroDoc): boolean {
   const order = a.oplogVersion().compare(b.oplogVersion())
   return order === undefined || order > 0
 }
+
+const THINGS = new Set(['image', 'object_embed', 'object_link', 'table', 'horizontal_rule'])
+const nothingIn = (node: AstNode | JsonNode): boolean => !node.text && !THINGS.has(node.type) && ((node.content ?? []) as JsonNode[]).every(nothingIn)
 
 /** What both versions hold. */
 function meet(a: VersionVector, b: VersionVector): VersionVector {
@@ -196,6 +200,19 @@ export class RichTextCollab implements SyncHost {
     }
   }
 
+  /** Is there nothing in this text, nor anything on its way into it? */
+  static async blank(store: WorkspaceStore, entityId: string): Promise<boolean> {
+    const collab = open.get(store)?.get(entityId)?.collab
+    if (!collab) return nothingIn((await store.session.read<RichTextContent>(entityId)).content.content)
+    await collab.flush()
+    return !collab.busy() && nothingIn(collab.json())
+  }
+
+  /** What was written in this text so far is on its way. */
+  static async settled(store: WorkspaceStore, entityId: string): Promise<void> {
+    await open.get(store)?.get(entityId)?.collab?.flush()
+  }
+
   private busy(): boolean {
     return this.sending || this.rebuilding || this.hasUnsent() || this.deferredForWorking.length > 0 || this.pictures.pending
   }
@@ -237,7 +254,8 @@ export class RichTextCollab implements SyncHost {
   get blocked(): string | null { return this.blockedReason }
 
   private get editId() { return `rt:${this.entityId}` }
-  private get label() { return aiwsT('aiworkspace.richtext.collab.label', { id: this.entityId }) }
+  private get name() { return documentTitle(this.store, null, this.store.outline.get(this.entityId)) }
+  private get label() { return aiwsT('aiworkspace.richtext.collab.label', { id: this.name }) }
 
   /** The document as the editor writes it (the CRDT's own shape is not readable anywhere else). */
   json(doc: LoroDoc = this.workingDoc): JsonNode {
@@ -718,8 +736,8 @@ export class RichTextCollab implements SyncHost {
     attention()
     this.store.noteUnsaved(this.editId, null)
     this.store.notify('error', kept
-      ? aiwsT('aiworkspace.richtext.collab.refusedNoticeKept', { id: this.entityId, code })
-      : aiwsT('aiworkspace.richtext.collab.refusedNoticeLost', { id: this.entityId, code }))
+      ? aiwsT('aiworkspace.richtext.collab.refusedNoticeKept', { id: this.name, code })
+      : aiwsT('aiworkspace.richtext.collab.refusedNoticeLost', { id: this.name, code }))
     this.refusals += 1
     const adopt = (docs: Documents) => {
       const later = this.refusals < 3 && this.workingDoc.cmpWithFrontiers(sent) !== 0 ? { base: this.json(this.workingDoc.forkAt(sent)), mine: this.json() } : null
@@ -751,7 +769,7 @@ export class RichTextCollab implements SyncHost {
         adopt(RichTextCollab.documents(this.store, state))
       }, (error: unknown) => {
         keepNow()
-        this.store.edits.set({ id: this.editId, label: this.label, state: 'needs_attention', code, detail: aiwsT('aiworkspace.richtext.collab.rebuildFailed', { id: this.entityId, detail: error instanceof Error ? error.message : String(error) }) })
+        this.store.edits.set({ id: this.editId, label: this.label, state: 'needs_attention', code, detail: aiwsT('aiworkspace.richtext.collab.rebuildFailed', { id: this.name, detail: error instanceof Error ? error.message : String(error) }) })
         window.setTimeout(again, 3000)
       })
     }

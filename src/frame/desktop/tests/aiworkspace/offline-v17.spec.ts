@@ -87,7 +87,7 @@ test('V17 permission revoked while offline: the old right is not honoured, the i
   await expect(rich).toHaveAttribute('data-state', 'needs_attention')
   await expect(rich).toHaveAttribute('data-code', 'PERMISSION_DENIED')
   await expect(page.getByTestId('aiws-richtext-notes')).not.toContainText('bob 离线写的文字')
-  await expect(page.getByTestId('aiws-drafts')).toContainText('已保留为草稿（1）')
+  await expect(page.getByTestId('aiws-drafts')).toContainText('本机草稿（1）')
   await expect(rich.getByTestId('aiws-edit-mine')).toContainText('bob 离线写的文字')
   expect(JSON.stringify(await api.ast(ALICE, ws.workspace_id, 'notes'))).not.toContain('bob 离线写的文字')
   const entry = page.locator('[data-testid="aiws-edit-entry"][data-code="PERMISSION_DENIED"][data-edit-id^="cell:"]')

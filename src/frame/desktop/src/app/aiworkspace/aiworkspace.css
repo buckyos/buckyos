@@ -930,6 +930,8 @@
 .aiws-canvas-main.no-grid .aiws-canvas { background-image: none; }
 .aiws-place-ghost { position: absolute; left: 0; top: 0; z-index: 30; pointer-events: none; box-sizing: border-box; border: 2px dashed var(--cp-accent); border-radius: 8px; background: color-mix(in srgb, var(--cp-accent) 8%, transparent); display: flex; align-items: center; justify-content: center; color: var(--cp-accent); font-size: 12px; }
 .aiws-hint { position: absolute; top: 70px; left: 50%; transform: translateX(-50%); z-index: 26; padding: 6px 14px; border-radius: 999px; background: color-mix(in srgb, var(--cp-text) 86%, transparent); color: var(--cp-bg); font-size: 12px; white-space: nowrap; pointer-events: none; }
+.aiws-hint.has-action { display: flex; align-items: center; gap: 12px; padding: 4px 4px 4px 14px; max-width: calc(100% - 24px); box-sizing: border-box; white-space: normal; border-radius: 18px; }
+.aiws-root .aiws-hint > button { pointer-events: auto; flex: none; padding: 4px 12px; border: none; border-radius: 999px; background: color-mix(in srgb, var(--cp-bg) 22%, transparent); color: inherit; font: inherit; }
 .aiws-empty .aiws-dialog-actions { justify-content: center; }
 .aiws-canvas-main.is-empty { display: flex; align-items: center; justify-content: center; }
 

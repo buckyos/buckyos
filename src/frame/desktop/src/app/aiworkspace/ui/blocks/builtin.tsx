@@ -6,12 +6,12 @@
  * what hovering it offers and the type section of the near toolbar. They are registered like any
  * extension would be. */
 
-import { useCallback, useContext, type CSSProperties, type ReactNode } from 'react'
-import { ALargeSmall, ClipboardCopy, Columns3, Eye, File as FileIcon, FileText, Film, Image as ImageIcon, LayoutGrid, LetterText, ListFilter, ListTree, MousePointerClick, Music, Play, Plus, Replace, Reply, Scan, StickyNote, Table } from 'lucide-react'
+import { useCallback, useContext, useState, type CSSProperties, type ReactNode } from 'react'
+import { ALargeSmall, ClipboardCopy, Columns3, Eye, File as FileIcon, FileText, Film, Image as ImageIcon, LayoutGrid, LetterText, ListFilter, ListTree, MousePointerClick, Music, PanelTop, Play, Plus, Replace, Reply, Scan, StickyNote, Table } from 'lucide-react'
 import { ordinaryTableOps } from '../fieldOps'
 import { randomId } from '../../api/ids'
 import type { ReadOk } from '../../api/session'
-import type { AnnotationContent, Json, KeyedContent, Operation, Reference, RichTextContent } from '../../api/types'
+import type { AnnotationContent, Json, KeyedContent, Operation, Reference } from '../../api/types'
 import { StaticRichText } from '../../richtext/RichTextEditor'
 import { standardTableOp } from 'buckyos'
 import { aiwsT, sdkLocale } from '../../i18n'
@@ -25,6 +25,8 @@ import type { WorkspaceStore } from '../../state/store'
 import { pdfImportsOf } from '../canvas/pdfImportRequest'
 import { officeImportsOf } from '../import/officeImportRequest'
 import { officeKind } from '@office/package'
+import { DocumentCard, DocumentCardEditor, DocumentName } from '../documents/DocumentCard'
+import { documentTitle, isCard } from '../documents/preview'
 import { TableBlockContext } from '../table/TableBlockContext'
 import { StandardTableEditor } from '../table/StandardTableEditor'
 import { sourceLabel } from './affordances'
@@ -152,6 +154,7 @@ function RichTextStatic(context: RenderContext) {
   const renderEmbed = useEmbedRenderer(context.depth)
   if (!context.source) return null
   const { size, style } = textStyle(context)
+  if (isCard(context)) return <DocumentCard {...context} />
   return <div className="aiws-block-static" data-text-size={size} style={style}>
     {textNotice(context)}
     <StaticRichText entityId={context.source.entity_id} renderEmbed={renderEmbed} />
@@ -160,8 +163,11 @@ function RichTextStatic(context: RenderContext) {
 
 function RichTextEditorView(context: RenderContext) {
   const renderEmbed = useEmbedRenderer(context.depth)
+  const card = isCard(context)
+  const [started] = useState(card)
   if (!context.source) return null
   const { size, style } = textStyle(context)
+  if (card) return <DocumentCardEditor context={context} started={started} />
   return (
     <div className="aiws-block-static" data-text-size={size} style={style}>
       {textNotice(context)}
@@ -172,24 +178,7 @@ function RichTextEditorView(context: RenderContext) {
 }
 
 function RichTextSimplified(context: RenderContext) {
-  const { t } = useAiwsText()
-  const store = useStore()
-  const id = context.source?.entity_id ?? ''
-  const version = useVersion(`e:${id}`)
-  const load = useCallback(() => store.readBatched<RichTextContent>(id), [store, id])
-  const read = useLoad<ReadOk<RichTextContent>>(load, version)
-  const text = read.data ? firstText(read.data.content.content) : ''
-  return <div className="aiws-block-simplified">{textNotice(context)}{text || t('aiworkspace.blocks.richtext.title')}</div>
-}
-
-function firstText(node: { text?: string; content?: unknown[] } | undefined, limit = 80): string {
-  if (!node) return ''
-  if (node.text) return node.text.slice(0, limit)
-  for (const child of (node.content ?? []) as { text?: string; content?: unknown[] }[]) {
-    const t = firstText(child, limit)
-    if (t) return t
-  }
-  return ''
+  return <div className="aiws-block-simplified">{textNotice(context)}<DocumentName cell={context.cell} source={context.source ?? undefined} /></div>
 }
 
 const richtext: BlockDefinition = {
@@ -197,13 +186,17 @@ const richtext: BlockDefinition = {
   defaultSize: { w: 420, h: 220 }, cost: { editor: true, html: false }, icon: LetterText,
   traits: { typeToEdit: true, flowUntitled: true },
   Static: RichTextStatic, Simplified: RichTextSimplified, Editor: RichTextEditorView,
-  catalog: { group: 'text', get description() { return aiwsT('aiworkspace.blocks.richtext.description') }, needs: 'none', editAfterInsert: true, standard: true, toolPicker: 2 },
+  catalog: { group: 'text', get description() { return aiwsT('aiworkspace.blocks.richtext.description') }, get keywords() { return aiwsT('aiworkspace.blocks.richtext.keywords') }, needs: 'none', editAfterInsert: true, standard: true, toolPicker: 2 },
   actions: [{ id: 'edit', get label() { return aiwsT('aiworkspace.blocks.action.editContent') }, modes: ['edit'], needs: ['update'], onSource: true, run: (context) => context.activateEditor(), key: 'Enter' }],
-  hover: (context) => sourceLabel(context, LetterText),
+  hover: (context, store) => sourceLabel(context, LetterText, documentTitle(store, null, context.source ?? undefined)),
   // text size and colour of the whole Block: the Cell's configuration (§5.2), not its data
   configFields: [
-    { key: 'text_size', id: 'text-size', get label() { return aiwsT('aiworkspace.blocks.fontSize') }, kind: 'select', quick: true, icon: ALargeSmall, default: 'm', get options() { return textSizes() } },
-    { key: 'text_color', id: 'text-color', get label() { return aiwsT('aiworkspace.blocks.textColor') }, kind: 'color', quick: true, palette: 'ink', default: '' },
+    // where the Block has a size of its own: the text itself, or a card that opens it
+    { key: 'display', id: 'document-display', get label() { return aiwsT('aiworkspace.documents.display') }, kind: 'select', quick: true, icon: PanelTop, default: 'body',
+      when: (context) => isCard(context) || (typeof context.cell.placement?.w === 'number' && typeof context.cell.placement.h === 'number'),
+      get options() { return [{ value: 'body', label: aiwsT('aiworkspace.documents.displayBody') }, { value: 'card', label: aiwsT('aiworkspace.documents.displayCard') }] } },
+    { key: 'text_size', id: 'text-size', get label() { return aiwsT('aiworkspace.blocks.fontSize') }, kind: 'select', quick: true, icon: ALargeSmall, default: 'm', when: (context) => !isCard(context), get options() { return textSizes() } },
+    { key: 'text_color', id: 'text-color', get label() { return aiwsT('aiworkspace.blocks.textColor') }, kind: 'color', quick: true, palette: 'ink', default: '', when: (context) => !isCard(context) },
   ],
   // `config.doc`: the document a new text starts with (pasted text, 剪贴板规范 §7 case 6); it is the data's, not the Cell's
   create: (args) => {

@@ -2,7 +2,7 @@
 
 export const en: Record<string, string> = {
   // the editor
-  'aiworkspace.richtext.openFailed': 'Couldn’t open the rich text: {{detail}}',
+  'aiworkspace.richtext.openFailed': 'Couldn’t open the document: {{detail}}',
   'aiworkspace.richtext.renderFailed': 'Couldn’t render: {{detail}}',
   'aiworkspace.richtext.unavailableObject': 'Unavailable object',
   'aiworkspace.richtext.limit.blocks': 'Not changed: one document holds at most {{max}} blocks. Continue in another document.',
@@ -115,8 +115,8 @@ export const en: Record<string, string> = {
   'aiworkspace.richtext.placeholder.emptyLine': 'Type “/” to choose a format',
 
   // committing (pending changes, edit lock, refusals)
-  'aiworkspace.richtext.collab.label': 'Rich text {{id}}',
-  'aiworkspace.richtext.collab.commitMessage': 'Edit rich text',
+  'aiworkspace.richtext.collab.label': 'Document “{{id}}”',
+  'aiworkspace.richtext.collab.commitMessage': 'Edit document',
   'aiworkspace.richtext.collab.overwritten': 'Someone else changed the same words. The text keeps their version; yours is in the drafts below it.',
   'aiworkspace.richtext.collab.storageFailed': 'Not saved: {{detail}}. The content is still in the editor and can be exported.',
   'aiworkspace.richtext.collab.notDelivered': 'Not delivered to the server yet: {{detail}}',
@@ -127,9 +127,9 @@ export const en: Record<string, string> = {
   'aiworkspace.richtext.collab.refusedKeptDetail': 'The changes were refused ({{code}}: {{detail}}) and kept as a draft; the editor is back to the confirmed content.',
   'aiworkspace.richtext.collab.refusedLost': 'The changes were refused ({{code}}), and the draft couldn’t be written to this device’s storage; the editor is back to the confirmed content.',
   'aiworkspace.richtext.collab.refusedLostDetail': 'The changes were refused ({{code}}: {{detail}}), and the draft couldn’t be written to this device’s storage; the editor is back to the confirmed content.',
-  'aiworkspace.richtext.collab.refusedNoticeKept': 'Changes to rich text {{id}} were refused ({{code}}) and kept as a draft.',
-  'aiworkspace.richtext.collab.refusedNoticeLost': 'Changes to rich text {{id}} were refused ({{code}}); saving the draft failed.',
-  'aiworkspace.richtext.collab.rebuildFailed': 'Couldn’t rebuild rich text {{id}} from the local copy: {{detail}}',
+  'aiworkspace.richtext.collab.refusedNoticeKept': 'Changes to the document “{{id}}” were refused ({{code}}) and kept as a draft.',
+  'aiworkspace.richtext.collab.refusedNoticeLost': 'Changes to the document “{{id}}” were refused ({{code}}); saving the draft failed.',
+  'aiworkspace.richtext.collab.rebuildFailed': 'Couldn’t rebuild the document “{{id}}” from the local copy: {{detail}}',
 
   // annotation anchors (labels kept with the comment)
   'aiworkspace.richtext.anchor.quote': '“{{text}}”',
@@ -138,7 +138,7 @@ export const en: Record<string, string> = {
 }
 
 export const zh: Record<string, string> = {
-  'aiworkspace.richtext.openFailed': '无法打开富文本：{{detail}}',
+  'aiworkspace.richtext.openFailed': '无法打开文档：{{detail}}',
   'aiworkspace.richtext.renderFailed': '无法渲染：{{detail}}',
   'aiworkspace.richtext.unavailableObject': '无法访问的对象',
   'aiworkspace.richtext.limit.blocks': '没有改动：一篇文档最多 {{max}} 个段落，请另建一篇继续写。',
@@ -250,8 +250,8 @@ export const zh: Record<string, string> = {
   'aiworkspace.richtext.placeholder.emptyDoc': '输入文字，或输入“/”选择格式',
   'aiworkspace.richtext.placeholder.emptyLine': '输入“/”选择格式',
 
-  'aiworkspace.richtext.collab.label': '富文本 {{id}}',
-  'aiworkspace.richtext.collab.commitMessage': '编辑富文本',
+  'aiworkspace.richtext.collab.label': '文档「{{id}}」',
+  'aiworkspace.richtext.collab.commitMessage': '编辑文档',
   'aiworkspace.richtext.collab.overwritten': '别人同时改了同一处文字。正文保留了对方的写法，你的写法在正文下方的草稿里。',
   'aiworkspace.richtext.collab.storageFailed': '没有保存：{{detail}}。内容仍在编辑器中，可以导出。',
   'aiworkspace.richtext.collab.notDelivered': '尚未送达后台：{{detail}}',
@@ -262,9 +262,9 @@ export const zh: Record<string, string> = {
   'aiworkspace.richtext.collab.refusedKeptDetail': '修改未被接受（{{code}}：{{detail}}），已保留为草稿；编辑器已恢复到已确认内容。',
   'aiworkspace.richtext.collab.refusedLost': '修改未被接受（{{code}}），且草稿无法写入本机存储；编辑器已恢复到已确认内容。',
   'aiworkspace.richtext.collab.refusedLostDetail': '修改未被接受（{{code}}：{{detail}}），且草稿无法写入本机存储；编辑器已恢复到已确认内容。',
-  'aiworkspace.richtext.collab.refusedNoticeKept': '富文本 {{id}} 的修改未被接受（{{code}}），已保留为草稿。',
-  'aiworkspace.richtext.collab.refusedNoticeLost': '富文本 {{id}} 的修改未被接受（{{code}}），草稿保存失败。',
-  'aiworkspace.richtext.collab.rebuildFailed': '无法从本机副本重建富文本 {{id}}：{{detail}}',
+  'aiworkspace.richtext.collab.refusedNoticeKept': '文档「{{id}}」的修改未被接受（{{code}}），已保留为草稿。',
+  'aiworkspace.richtext.collab.refusedNoticeLost': '文档「{{id}}」的修改未被接受（{{code}}），草稿保存失败。',
+  'aiworkspace.richtext.collab.rebuildFailed': '无法从本机副本重建文档「{{id}}」：{{detail}}',
 
   'aiworkspace.richtext.anchor.quote': '「{{text}}」',
   'aiworkspace.richtext.anchor.block': '块「{{text}}」',

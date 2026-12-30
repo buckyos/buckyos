@@ -66,6 +66,8 @@ export interface RichTextEditorProps {
   intentKey?: string
   /** Esc in the text: back to the object it is the text of. */
   onExit?: () => void
+  /** The editor's view, each time there is a new one. */
+  onReady?: (view: EditorView) => void
 }
 
 export function RichTextEditor(props: RichTextEditorProps) {
@@ -481,6 +483,8 @@ function EditorSurface(props: SurfaceProps) {
     view.focus()
   }
   const intent = useIntent(intentKey ?? '')
+  const { onReady } = props
+  useEffect(() => { if (built && !built.view.isDestroyed) onReady?.(built.view) }, [built, onReady])
 
   useEffect(() => {
     const host = hostRef.current
@@ -852,14 +856,18 @@ function LinkPicker({ objects, cells, nameOf, href, schemes, onPick, onAddress }
  * they are pressed, or reached with Tab and opened with Enter, like the web links beside them. */
 export function StaticRichText({ entityId, renderEmbed }: { entityId: string; renderEmbed: (reference: Reference) => ReactNode }) {
   const store = useStore()
-  const { openEntity } = useWorkspaceUi()
   const version = useVersion(`e:${entityId}`)
+  const load = useCallback(() => store.session.read<RichTextContent>(entityId), [store, entityId])
+  const { data, error } = useLoad(load, version)
+  return error ? <div className="aiws-error">{error}</div> : <StaticDocument ast={data?.content.content} renderEmbed={renderEmbed} />
+}
+
+export function StaticDocument({ ast, renderEmbed }: { ast: AstNode | undefined; renderEmbed: (reference: Reference) => ReactNode }) {
+  const store = useStore()
+  const { openEntity } = useWorkspaceUi()
   const hostRef = useRef<HTMLDivElement>(null)
   const [shown, setShown] = useState<{ embeds: Embeds; pictures: ReadonlyMap<HTMLElement, PictureAttrs> }>({ embeds: new Map(), pictures: new Map() })
   const [large, setLarge] = useState<HTMLElement | null>(null)
-  const load = useCallback(() => store.session.read<RichTextContent>(entityId), [store, entityId])
-  const { data, error } = useLoad(load, version)
-  const ast: AstNode | undefined = data?.content.content
   useEffect(() => {
     const host = hostRef.current
     if (!host || !ast) return
@@ -890,7 +898,6 @@ export function StaticRichText({ entityId, renderEmbed }: { entityId: string; re
     const id = window.setTimeout(() => setShown({ embeds, pictures }), 0)
     return () => window.clearTimeout(id)
   }, [ast, store])
-  if (error) return <div className="aiws-error">{error}</div>
   const follow = (event: ReactMouseEvent<HTMLElement>) => {
     const link = event.target instanceof Element ? event.target.closest('a.aiws-object-link') : null
     if (!link) return

@@ -15,7 +15,7 @@ import { ChevronDown } from 'lucide-react'
 import { EDIT_STATE_LABEL } from '../../state/edits'
 import { unwrap } from '../../api/client'
 import { describeError } from '../../api/session'
-import { useAppCache, useEdits, useSessionStatus, useShowLock, useStore } from '../../state/hooks'
+import { useAppCache, useEdits, useSessionStatus, useShowLock, useStore, useWorkspaceUi } from '../../state/hooks'
 import { useRunLog } from '../../state/runLog'
 import { useAiwsText } from '../../useAiwsText'
 import '../framework/framework.css'
@@ -114,14 +114,20 @@ function StatusSummary({ ref, open, onToggle }: { ref: Ref<HTMLButtonElement>; o
 /** The status bar: placed by the view that owns the work area (canvas, data source), clear of the side drawer. `info`:
  * the data mode's bar across the bottom (§5.5) — the current object on its left half, this status on the right, the
  * panel and the alerts above it. */
-export function StatusDock({ info }: { info?: ReactNode } = {}) {
+export function StatusDock({ info, document = false }: {
+  info?: ReactNode
+  /** The one of an opened document: the page underneath has none meanwhile. */
+  document?: boolean
+} = {}) {
   const [open, setOpen] = useStatusExpanded()
+  const covered = Boolean(useWorkspaceUi().openedDocument) !== document
   const statusButton = useRef<HTMLButtonElement>(null)
   const isBar = info !== undefined
   const collapse = () => {
     setOpen(false)
     statusButton.current?.focus({ preventScroll: true })
   }
+  if (covered) return null
   const details = <><ShellAlerts />{open && <StatusPanel onCollapse={collapse} />}</>
   return (
     <div className={`aiws-status-dock${isBar ? ' is-bar' : ''}`} data-testid="aiws-status-dock">
@@ -147,7 +153,7 @@ function StatusPanel({ onCollapse }: { onCollapse: () => void }) {
   // at most half the work area's height (the dock itself has no definite height to take a percentage of)
   useLayoutEffect(() => {
     const el = ref.current
-    const area = el?.closest<HTMLElement>('.aiws-canvas-main, .aiws-sources-work, .aiws-canvas-body')
+    const area = el?.closest<HTMLElement>('.aiws-canvas-main, .aiws-sources-work, .aiws-canvas-body, .aiws-doc-view')
     if (!el || !area) return
     const fit = () => { el.style.maxHeight = `${Math.max(120, Math.floor(area.clientHeight / 2))}px` }
     fit()
