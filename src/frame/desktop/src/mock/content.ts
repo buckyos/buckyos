@@ -22,7 +22,12 @@ const registry: ContentRegistry = { schema_version: 1, handlers: Object.fromEntr
     } } }], [`${instance}#document`, { provider: 'app', app_instance_id: instance, handler_id: 'document', handler_version: 1,
     enabled: true, selectors: [{ objType: 'jobj', schema: name === 'notes' ? 'notes.page.v1' : ['reader.book.v1', 'reader.book.v2'] }], intents: { open: {
       entry: { type: 'web', path: '/document?src={source}' }, modes: ['view'], window: 'new',
-    } } }]]
+    } } }],
+    // Like Text Editor, notes also takes any file when asked to: a second handler for Markdown.
+    ...(name === 'notes' ? [[`${instance}#any`, { provider: 'app', app_instance_id: instance, handler_id: 'any', handler_version: 1,
+      enabled: true, selectors: [{ mime: '*/*' }], intents: { open: {
+        entry: { type: 'web', path: '/open?src={source}&session={session}' }, modes: ['edit'], window: 'reuse', priority: 10,
+      } } }]] : [])]
 })) }
 export const mockContentRegistry = new ContentRegistryClient({
   get: async key => ({ value: key === 'system/content_registry' ? JSON.stringify(registry) : localStorage.getItem('mock.content.defaults') ?? JSON.stringify(emptyDefaults()) }),
