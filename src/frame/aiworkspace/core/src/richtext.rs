@@ -507,26 +507,28 @@ fn walk(node: &Value, parent_block: &str, depth: usize, limits: &Limits, v: &mut
     Ok(())
 }
 
-/// Longest common subsequence membership of `b` relative to `a` (same element set).
+/// Longest common subsequence membership of `b` relative to `a` (same element set, each id once). Of several longest
+/// ones, the one whose members stand last in `a`.
 fn lcs_keep(a: &[&String], b: &[&String]) -> BTreeSet<String> {
-    let (n, m) = (a.len(), b.len());
-    let mut dp = vec![vec![0u32; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            dp[i][j] = if a[i] == b[j] { dp[i + 1][j + 1] + 1 } else { dp[i + 1][j].max(dp[i][j + 1]) };
+    let place: HashMap<&String, usize> = b.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+    // by the length of the longest run in the order of `b` that starts there: the positions in `a`, from last to first
+    let mut starts: Vec<Vec<usize>> = vec![];
+    let at = |i: usize| place.get(a[i]).copied();
+    for i in (0..a.len()).rev() {
+        let Some(pos) = at(i) else { continue };
+        let length = starts.partition_point(|group| group.last().and_then(|last| at(*last)).is_some_and(|highest| highest > pos));
+        if length == starts.len() {
+            starts.push(vec![]);
         }
+        starts[length].push(i);
     }
-    let (mut i, mut j, mut keep) = (0, 0, BTreeSet::new());
-    while i < n && j < m {
-        if a[i] == b[j] {
-            keep.insert(a[i].clone());
-            i += 1;
-            j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
-            i += 1;
-        } else {
-            j += 1;
-        }
+    let (mut from, mut least, mut keep) = (0, 0, BTreeSet::new());
+    for group in starts.iter().rev() {
+        let next = group.iter().copied().find(|i| *i >= from && at(*i).is_some_and(|pos| pos >= least));
+        let Some(i) = next else { break };
+        keep.insert(a[i].clone());
+        from = i + 1;
+        least = at(i).map_or(least, |pos| pos + 1);
     }
     keep
 }
@@ -1200,6 +1202,51 @@ mod tests {
             { "type": "object_embed", "attrs": { "block_id": "e1", "ref": { "entity_id": "cell-open-tasks" } } },
             { "type": "paragraph", "attrs": { "block_id": "p2" } }
         ] })
+    }
+
+    /// The definition: a table over both orders.
+    fn table_keep(a: &[&String], b: &[&String]) -> BTreeSet<String> {
+        let (n, m) = (a.len(), b.len());
+        let mut dp = vec![vec![0u32; m + 1]; n + 1];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                dp[i][j] = if a[i] == b[j] { dp[i + 1][j + 1] + 1 } else { dp[i + 1][j].max(dp[i][j + 1]) };
+            }
+        }
+        let (mut i, mut j, mut keep) = (0, 0, BTreeSet::new());
+        while i < n && j < m {
+            if a[i] == b[j] {
+                keep.insert(a[i].clone());
+                i += 1;
+                j += 1;
+            } else if dp[i + 1][j] >= dp[i][j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        keep
+    }
+
+    #[test]
+    fn the_blocks_that_kept_their_place_are_those_of_the_table() {
+        let mut seed = 7u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below.max(1)
+        };
+        for round in 0..400 {
+            let a: Vec<String> = (0..next(24)).map(|i| format!("b{i}")).collect();
+            let mut b = a.clone();
+            for _ in 0..(if round % 2 == 0 { 2 } else { 40 }) {
+                if !b.is_empty() {
+                    let moved = b.remove(next(b.len()));
+                    b.insert(next(b.len() + 1), moved);
+                }
+            }
+            let (a, b): (Vec<_>, Vec<_>) = (a.iter().collect(), b.iter().collect());
+            assert_eq!(lcs_keep(&a, &b), table_keep(&a, &b), "{a:?} {b:?}");
+        }
     }
 
     #[test]
