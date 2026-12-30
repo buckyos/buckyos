@@ -1679,12 +1679,12 @@ impl AppLoader {
         })
     }
 
-    /// Why this instance's native process last failed to run, while that
-    /// still holds (cleared once it runs and listens).
+    /// Why this deployment's native process last failed to run, while that
+    /// still holds (cleared once it runs and listens, or is stopped).
     pub(crate) fn native_failure(&self) -> Option<DeploymentError> {
         match self.resolve_runtime() {
             Ok(RuntimeType::NativeAgent | RuntimeType::NativeScript) => {
-                self.native_process().failure().map(|failure| failure.error)
+                self.native_process().failure(&self.deployment_key()).map(|failure| failure.error)
             }
             Ok(RuntimeType::Model) => match &self.config {
                 LoaderConfig::Service(config) => {
@@ -1726,10 +1726,7 @@ impl AppLoader {
     /// another one restarts it.
     fn deployment_key(&self) -> String {
         match &self.config {
-            LoaderConfig::Service(config) => format!(
-                "{}#{}",
-                config.deployment.app_doc_object_id, config.deployment.spec_generation
-            ),
+            LoaderConfig::Service(config) => crate::native_app::deployment_key(&config.deployment),
             LoaderConfig::Local(config) => config.app_doc.app_did().to_string(),
         }
     }
@@ -1747,8 +1744,17 @@ impl AppLoader {
 
     /// A native process is ready when its service ports answer, not when its
     /// pid lives. A process gone without `stop` crashed: the next start
-    /// waits out the backoff, and the error stays visible meanwhile.
+    /// waits out the backoff, and the error stays visible meanwhile. That is
+    /// for the deployment that failed: another one starts at once.
     async fn observe_native(&self, pkg_id: Option<String>) -> Result<AppDeploymentObservation> {
+        let process = self.native_process();
+        if self.wanted_stopped() && process.running().is_none() {
+            // Nobody calls `stop` when nothing runs: stopping an instance
+            // that crashed or never started forgets why, so that the next
+            // start is a fresh one.
+            process.stop().await?;
+            process.clear_failure();
+        }
         let installed = match pkg_id {
             Some(pkg_id) => self.try_load_pkg(&pkg_id).await.is_some(),
             None => false,
@@ -1756,9 +1762,9 @@ impl AppLoader {
         if !installed {
             return Ok(AppDeploymentObservation::without_container(ServiceInstanceState::NotExist));
         }
-        let process = self.native_process();
+        let deployment = self.deployment_key();
         if let Some(record) = process.running() {
-            if record.deployment != self.deployment_key() {
+            if record.deployment != deployment {
                 // Another deployment (an update): start replaces it.
                 return Ok(AppDeploymentObservation::without_container(ServiceInstanceState::Stopped));
             }
@@ -1783,7 +1789,8 @@ impl AppLoader {
                 ),
             });
         }
-        if let Some(failure) = process.reap_crash().or_else(|| process.failure()) {
+        let crash = process.reap_crash().filter(|failure| failure.deployment == deployment);
+        if let Some(failure) = crash.or_else(|| process.failure(&deployment)) {
             return Ok(AppDeploymentObservation::native(
                 ServiceInstanceState::Exited,
                 DeploymentHealth::Unhealthy,
@@ -1793,14 +1800,26 @@ impl AppLoader {
         Ok(AppDeploymentObservation::without_container(ServiceInstanceState::Stopped))
     }
 
-    /// Runs `attempt` unless the last failure still backs off; a failed
-    /// attempt is recorded for the next observation and backoff.
+    /// Whether this instance is to be stopped (what `run_item` takes as such).
+    fn wanted_stopped(&self) -> bool {
+        match &self.config {
+            LoaderConfig::Service(config) => !matches!(
+                config.target_state,
+                ServiceInstanceState::Started | ServiceInstanceState::Exited
+            ),
+            LoaderConfig::Local(_) => false,
+        }
+    }
+
+    /// Runs `attempt` unless the last failure of this deployment still backs
+    /// off; a failed attempt is recorded for the next observation and backoff.
     async fn start_native<F>(&self, attempt: F) -> Result<()>
     where
         F: std::future::Future<Output = std::result::Result<(), (&'static str, String)>>,
     {
         let process = self.native_process();
-        if let Some((wait, failure)) = process.backoff(buckyos_get_unix_timestamp()) {
+        let deployment = self.deployment_key();
+        if let Some((wait, failure)) = process.backoff(&deployment, buckyos_get_unix_timestamp()) {
             return Err(exec_error(
                 "start",
                 format!(
@@ -1812,7 +1831,7 @@ impl AppLoader {
         match attempt.await {
             Ok(()) => Ok(()),
             Err((code, message)) => {
-                process.record_failure(code, message.clone());
+                process.record_failure(&deployment, code, message.clone());
                 Err(exec_error("start", message))
             }
         }

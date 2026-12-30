@@ -28,7 +28,7 @@ mod weights;
 mod tests;
 
 use crate::app_loader::AppDeploymentObservation;
-use crate::native_app::{exec_error, log_tail, port_free, NativeProcess, ERR_EXITED, ERR_PORT_CONFIG, ERR_PORT_CONFLICT, ERR_SPAWN};
+use crate::native_app::{deployment_key, exec_error, log_tail, port_free, NativeProcess, ERR_EXITED, ERR_PORT_CONFIG, ERR_PORT_CONFLICT, ERR_SPAWN};
 use crate::run_item::Result;
 use buckyos_api::*;
 use buckyos_kit::{buckyos_get_unix_timestamp, get_buckyos_root_dir};
@@ -381,6 +381,11 @@ impl<'a> ModelInstance<'a> {
         NativeProcess::new(self.env.engines_dir(), self.key.clone())
     }
 
+    /// The deployment a crash counts for: another one does not wait out its backoff (#976).
+    fn deployment_key(&self) -> String {
+        deployment_key(&self.config.deployment)
+    }
+
     pub(crate) fn load(&self) -> LocalModel {
         let mut local: LocalModel = fs::read_to_string(self.local_path()).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
         local.app_id = self.app_id.clone();
@@ -712,7 +717,7 @@ impl<'a> ModelInstance<'a> {
             info!("model runtime {}: asked for again since its start failed; starting it", self.app_id);
             self.update(|m| m.start_failed = None);
         }
-        if let Some((wait, failure)) = self.failures().backoff(buckyos_get_unix_timestamp()) {
+        if let Some((wait, failure)) = self.failures().backoff(&self.deployment_key(), buckyos_get_unix_timestamp()) {
             return Err(exec_error("start", format!("{} starts again in {wait}s; last failure: {} ({})", self.app_id, failure.error.message, failure.error.code)));
         }
         let Some(port) = self.config.service_ports_config.get(MODEL_ENGINE_SERVICE_NAME).copied() else {
@@ -842,7 +847,7 @@ impl<'a> ModelInstance<'a> {
 
     /// Why it does not run, while that holds.
     pub(crate) fn failure(&self) -> Option<DeploymentError> {
-        self.load().start_failed.or_else(|| self.failures().failure().map(|f| f.error))
+        self.load().start_failed.or_else(|| self.failures().failure(&self.deployment_key()).map(|f| f.error))
     }
 
     pub(crate) async fn observe(&self) -> Result<AppDeploymentObservation> {
@@ -933,7 +938,7 @@ impl<'a> ModelInstance<'a> {
         if let Some(failure) = local.start_failed.clone() {
             return Ok(AppDeploymentObservation::native(ServiceInstanceState::Exited, DeploymentHealth::Unhealthy, Some(failure)));
         }
-        if let Some(failure) = self.failures().failure() {
+        if let Some(failure) = self.failures().failure(&self.deployment_key()) {
             return Ok(AppDeploymentObservation::native(ServiceInstanceState::Exited, DeploymentHealth::Unhealthy, Some(failure.error)));
         }
         self.report(|m| {
@@ -963,7 +968,7 @@ impl<'a> ModelInstance<'a> {
             });
             (failure, ModelFailure::Start)
         } else {
-            (self.failures().record_failure(ERR_EXITED, format!("the engine (pid {}) exited; last log lines: {tail}", record.pid)).error, ModelFailure::Exited)
+            (self.failures().record_failure(&self.deployment_key(), ERR_EXITED, format!("the engine (pid {}) exited; last log lines: {tail}", record.pid)).error, ModelFailure::Exited)
         };
         warn!("model runtime {}: {}", self.app_id, failure.message);
         self.report(|m| {

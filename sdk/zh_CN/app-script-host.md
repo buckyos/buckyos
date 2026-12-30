@@ -327,7 +327,7 @@ const db = await buckyos.openRdb('library')
 
 - 启动：安装完成后，节点上的 node-daemon 在下一轮收敛中启动应用。node-daemon 周期性（约每 5 秒一轮）检查本机应运行的应用，已停止或已退出的会被重新启动。
 - 容器模式：容器以 `--rm` 方式运行、不设 Docker 的重启策略，进程退出后容器随之删除，由 node-daemon 重新创建。
-- 原生模式：进程如果在启动后 500 毫秒内退出，这次启动算失败，错误里带日志末尾几行。连续失败时，下一次尝试的间隔从 5 秒起翻倍，最长 300 秒。
+- 原生模式：进程如果在启动后 500 毫秒内退出，这次启动算失败，错误里带日志末尾几行。连续失败时，下一次尝试的间隔从 5 秒起翻倍，最长 300 秒。安装新版本、回滚、停止或重启应用后重新计数，不用等完这段时间。
 - 每次启动前，加载器都会重新检查运行配置是否最新，以及产品版本是否仍然允许运行这个应用。
 - 手动操作：`buckyos app stop <app>`、`buckyos app start <app>`、`buckyos app restart <app>`；`buckyos app status <app>` 看运行状态、子域名和可做的操作。`<app>` 写 AppId（如 `hello-script.alice.bns.did`）或 App DID，只写 `hello-script` 会被当成 `did:bns:hello-script` 而找不到。上一个操作还没完成时，新的操作会被拒绝（`APP_MUTATION_IN_PROGRESS`），等一会儿再试。
 - 升级：安装更高版本的包（`buckyos --yes app install ./hello-script-0.2.0.pikg`）。升级会中断服务（`app status` 输出里 `upgrade_interrupts_service` 为 `true`），数据目录保留。版本只能往上走：同版本不同内容、更低版本都会被拒绝，回退到上一个版本用 `buckyos app rollback <app>`（先检查受管数据库是否兼容，数据不会自动回退）。

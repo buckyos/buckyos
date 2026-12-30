@@ -2707,6 +2707,175 @@ fn a_users_script_app_runs_only_a_deno_entry() {
     assert_eq!(loader.test_own_script_entry(empty.path()).unwrap_err().0, "entry_missing");
 }
 
+/// #976: failures and their backoff belong to the deployment that failed. The
+/// next one (an update, a rollback) starts at once, reports nothing of them
+/// and its database upgrade is not given up for them; stopping the instance
+/// forgets its own.
+#[tokio::test]
+async fn a_deployment_does_not_inherit_the_failures_of_another() {
+    // The package and the upgrade records are under the real BuckyOS root.
+    if std::env::var_os("NATIVE_FAILURE_TEST").is_none() {
+        let root = tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "test_app_loader::a_deployment_does_not_inherit_the_failures_of_another", "--nocapture"])
+            .env("BUCKYOS_ROOT", root.path())
+            .env("NATIVE_FAILURE_TEST", "1")
+            .output()
+            .unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{stderr}");
+        return;
+    }
+    use crate::app_mgr::AppRunItem;
+    use crate::native_app::{deployment_key, NativeProcess, ERR_EXITED, ERR_INTERPRETER, ERR_PORT_CONFLICT};
+    use crate::run_item::{ensure_run_item_state, RunItemTargetState};
+
+    let root = buckyos_kit::get_buckyos_root_dir();
+    let state = root.join("state");
+    let owner = DID::from_str("did:bns:alice").unwrap();
+    // Its script package is installed.
+    let package = "all.script.games.example";
+    let meta = package_lib::PackageMeta::new(package, "1.0.0", "alice", &owner, None);
+    let (package_id, meta_raw) = ndn_lib::NamedObject::gen_obj_id(&meta);
+    let installed = root.join("bin/pkgs").join(package).join(package_id.to_filename());
+    fs::create_dir_all(&installed).unwrap();
+    fs::write(installed.join("main.ts"), "").unwrap();
+    let index = package_lib::MetaIndexDb::create_or_open(root.join("bin/pkgs/meta_index.db")).unwrap();
+    index.add_pkg_meta(&package_id.to_string(), &meta_raw, "alice", None).unwrap();
+    index.set_pkg_version(package, "alice", "1.0.0", &package_id.to_string(), None).unwrap();
+
+    let doc = AppDoc::builder(AppType::AppService, "games", "1.0.0", "did:bns:alice", &owner)
+        .app_did(DID::from_str("did:web:games.example").unwrap())
+        .script_pkg(SubPkgDesc::new(&format!("{package}#1.0.0")).package_meta_object_id(package_id))
+        .service_port("www", 3000)
+        .build()
+        .unwrap();
+    let mut spec_config = ServiceSpecConfig::default();
+    spec_config.rdb_instances = serde_json::from_value(serde_json::json!({
+        "games": {"backend": "sqlite", "version": 1, "partitions": ["user_data"]}
+    }))
+    .unwrap();
+    let failing = build_test_app_spec(doc, spec_config);
+    let id = failing.app_instance_id.clone();
+    for (_, _, path) in buckyos_api::app_rdb_paths(&root, id.app_id().as_str(), "alice", &failing.spec_config.rdb_instances).unwrap() {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        rusqlite::Connection::open(path).unwrap().execute_batch("CREATE TABLE claims(id TEXT); PRAGMA user_version=1;").unwrap();
+    }
+    // The update upgrades its database.
+    let mut update = failing.clone();
+    update.deployment.spec_generation += 1;
+    update.deployment.task_id = "upgrade-2".into();
+    update.app_doc.schema_version = 2;
+    update.app_doc.version = "2.0.0".into();
+    update.spec_config.rdb_instances.get_mut("games").unwrap().version = 2;
+    update.app_doc.service_config_tips.rdb_instances =
+        serde_json::from_value(serde_json::to_value(&update.spec_config.rdb_instances).unwrap()).unwrap();
+    update.app_doc.service_config_tips.rdb_upgrade = Some(serde_json::from_value(serde_json::json!({
+        "mode":"progressive", "resources":[{"name":"games","target":2, "readable":[1],
+        "partition":"user_data","steps":[{"id":"split","from":1,"to":2,"digest":format!("sha256:{:064x}",1)}]}]
+    })).unwrap());
+    update.spec_config.rdb_upgrade = buckyos_api::inspect_app_upgrade(
+        &root, &id, Some(&failing), &update.app_doc, &update.spec_config.rdb_instances,
+    )
+    .unwrap();
+    assert!(update.spec_config.rdb_upgrade.is_some());
+    // Back to the package that failed: the same document, a new generation.
+    let mut back = failing.clone();
+    back.deployment.spec_generation += 2;
+
+    let item = |spec: &AppServiceSpec, target: ServiceInstanceState| {
+        let mut config = AppServiceInstanceConfig::new("ood1", spec).unwrap();
+        config.service_ports_config = HashMap::from([("www".to_string(), 10048)]);
+        config.run_mode = buckyos_api::AppRunMode::Native;
+        config.target_state = target;
+        let app_loader = AppLoader::new_for_service(&id.to_string(), config.clone())
+            .with_platform(PlatformTarget::new(PlatformOs::Linux, PlatformArch::Amd64))
+            .with_product(lite_product())
+            // No Deno: a start that is really tried fails with that.
+            .with_native_script(root.join("no-deno"), &state);
+        AppRunItem { app_instance_config: config, app_loader }
+    };
+    let started = |spec: &AppServiceSpec| item(spec, ServiceInstanceState::Started);
+    let run = |item: AppRunItem| async move {
+        ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap_err().to_string()
+    };
+    let process = NativeProcess::new(state.clone(), id.runtime_key());
+    let failed = deployment_key(&failing.deployment);
+    let fail_repeatedly = || {
+        process.clear_failure();
+        for _ in 0..4 {
+            process.record_failure(&failed, ERR_PORT_CONFLICT, "the port is taken");
+        }
+    };
+
+    fail_repeatedly();
+    let observed = started(&failing).app_loader.observe_deployment().await.unwrap();
+    assert_eq!(observed.state, ServiceInstanceState::Exited);
+    assert_eq!(observed.deployment_error.unwrap().code, ERR_PORT_CONFLICT);
+    let held = run(started(&failing)).await;
+    assert!(held.contains("starts again in"), "its own retries stay limited: {held}");
+
+    for next in [&update, &back] {
+        fail_repeatedly();
+        let observed = started(next).app_loader.observe_deployment().await.unwrap();
+        assert_eq!((observed.state, observed.deployment_error), (ServiceInstanceState::Stopped, None));
+        assert!(started(next).app_loader.native_failure().is_none());
+        let tried = run(started(next)).await;
+        assert!(tried.contains("Deno is missing"), "started at once: {tried}");
+        assert_eq!(started(next).app_loader.native_failure().unwrap().code, ERR_INTERPRETER);
+        assert_eq!(process.failure(&deployment_key(&next.deployment)).unwrap().consecutive, 1);
+        let held = run(started(next)).await;
+        assert!(held.contains("starts again in"), "then its own failure counts: {held}");
+    }
+    let upgrade = buckyos_api::read_app_upgrade_status(&root, &id).unwrap().unwrap();
+    assert_eq!(upgrade.target_deployment, update.deployment);
+    assert_eq!(upgrade.error.as_deref(), Some(ERR_INTERPRETER), "given up for its own failure only");
+
+    // A crash nobody saw before the switch is the crash of what ran.
+    #[cfg(unix)]
+    {
+        process.clear_failure();
+        let crash = || async {
+            let record = process
+                .spawn(Path::new("/bin/sh"), &["-c".into(), "sleep 0.2".into()], &HashMap::new(), &root, &state.join("native.log"), &failed, Default::default())
+                .unwrap();
+            for _ in 0..100 {
+                crate::service_pkg::reap_detached_children();
+                if crate::service_pkg::read_process_identity(record.pid).is_none() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("pid {} still runs", record.pid);
+        };
+        crash().await;
+        let observed = started(&back).app_loader.observe_deployment().await.unwrap();
+        assert_eq!((observed.state, observed.deployment_error), (ServiceInstanceState::Stopped, None));
+        assert_eq!(process.failure(&failed).unwrap().error.code, ERR_EXITED);
+
+        // Stopped after a crash: not a failure to report or to wait out.
+        crash().await;
+        ensure_run_item_state(&item(&failing, ServiceInstanceState::Stopped), RunItemTargetState::Stopped).await.unwrap();
+        assert!(process.record().is_none() && process.failure(&failed).is_none());
+    }
+
+    // Stopping what does not run forgets why, whether or not its package is there.
+    for with_package in [true, false] {
+        if !with_package {
+            fs::remove_dir_all(&installed).unwrap();
+        }
+        fail_repeatedly();
+        let stopped = item(&failing, ServiceInstanceState::Stopped);
+        ensure_run_item_state(&stopped, RunItemTargetState::Stopped).await.unwrap();
+        let observed = stopped.app_loader.observe_deployment().await.unwrap();
+        let state = if with_package { ServiceInstanceState::Stopped } else { ServiceInstanceState::NotExist };
+        assert_eq!((observed.state, observed.deployment_error), (state, None));
+        assert!(process.failure(&failed).is_none());
+        let tried = run(started(&failing)).await;
+        assert!(!tried.contains("starts again in"), "a fresh start: {tried}");
+    }
+}
+
 /// What this edition cannot run does not exist on the node: a stopped
 /// instance needs nothing done (no error every round), the reason is reported.
 #[tokio::test]

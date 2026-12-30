@@ -40,6 +40,9 @@ const UNINSTALL_TASK_TYPE: &str = "app.uninstall";
 const START_TASK_TYPE: &str = "app.start";
 const WAIT_INTERVAL_MS: u64 = 1_000;
 const WAIT_TIMEOUT_SECS: u64 = 45;
+/// How long a restart waits for the nodes to forget why the instance did not run: a scheduler round and a node round
+/// (5 s each), with room for slow ones.
+const RESTART_FORGET_SECS: u64 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppSubmitAction {
@@ -569,6 +572,51 @@ impl AppInstaller {
         Err(error)
     }
 
+    /// A restart also starts anew what crashed or failed to start. Nothing runs then, so the stop is over at once,
+    /// but a node forgets the failure and its backoff only when it sees the instance stopped; from then on it reports
+    /// no error (#976). Without this wait the node may never see the stop. A node that keeps reporting the failure (an
+    /// older node_daemon) only delays the restart by `limit`.
+    async fn wait_for_failures_forgotten_in(
+        client: &SystemConfigClient,
+        spec: &AppServiceSpec,
+        interval: Duration,
+        limit: Duration,
+    ) -> Result<(), RPCErrors> {
+        let instances_key = format!("services/{}/instances", Self::service_spec_id(spec));
+        let mut waited = Duration::ZERO;
+        loop {
+            let now = buckyos_get_unix_timestamp();
+            let mut failed = false;
+            for node_id in Self::list_children(client, &instances_key).await? {
+                let key = format!("{instances_key}/{node_id}");
+                // The client keeps `services/` values for 10 s, longer than a node round.
+                client.invalidate_cache(&key).await;
+                failed |= Self::get_optional_json::<ServiceInstanceReportInfo>(client, &key)
+                    .await?
+                    .is_some_and(|instance| {
+                        instance.state == ServiceInstanceState::Exited
+                            && instance.deployment_error.is_some()
+                            && instance.deployment.as_ref() == Some(&spec.deployment)
+                            && instance.expires_at > now
+                    });
+            }
+            if !failed {
+                return Ok(());
+            }
+            if waited >= limit {
+                warn!(
+                    "restart app `{}` user `{}`: a node still reports its last failure after {}s, starting anyway",
+                    spec.app_id(),
+                    spec.owner_user_id,
+                    limit.as_secs()
+                );
+                return Ok(());
+            }
+            sleep(interval).await;
+            waited += interval;
+        }
+    }
+
     async fn create_task(
         &self,
         name: String,
@@ -760,6 +808,13 @@ impl AppInstaller {
                 spec.state = ServiceState::Stopped;
                 Self::set_spec_at(&client, &spec_key, &spec).await?;
                 self.wait_for_instances_removed(&spec).await?;
+                Self::wait_for_failures_forgotten_in(
+                    &client,
+                    &spec,
+                    self.wait_interval,
+                    Duration::from_secs(RESTART_FORGET_SECS),
+                )
+                .await?;
                 if self.acknowledge_pending_cancel(&task_id).await? {
                     return Ok(());
                 }
@@ -4278,5 +4333,46 @@ mod instance_wait_tests {
         config.put(&key, &report(&spec, ServiceInstanceState::Started));
         let error = AppInstaller::wait_for_instances_removed_in(&config.client(), &spec, interval, timeout).await.unwrap_err();
         assert!(error.to_string().contains("Timed out"), "{error}");
+    }
+
+    /// #976: nothing of a crashed instance runs, so the stop of a restart is over at once; starting it again at once
+    /// would be before the node saw the stop, which is when it forgets the crash and its backoff.
+    #[tokio::test]
+    async fn a_restart_waits_until_the_node_forgot_the_failure() {
+        let config = TestSystemConfig::start().await;
+        let client = config.client();
+        let spec = model_spec();
+        let key = format!("services/{}/instances/ood1", spec.app_instance_id());
+        let mut crashed = report(&spec, ServiceInstanceState::Exited);
+        crashed.deployment_error = Some(buckyos_api::DeploymentError {
+            code: "exited".into(),
+            message: "the process exited".into(),
+            detail: None,
+        });
+        let interval = Duration::from_millis(20);
+        let long = Duration::from_secs(600);
+
+        config.put(&key, &crashed);
+        AppInstaller::wait_for_instances_removed_in(&client, &spec, interval, long).await.unwrap();
+        let wait = AppInstaller::wait_for_failures_forgotten_in(&client, &spec, interval, long);
+        tokio::pin!(wait);
+        assert!(tokio::time::timeout(Duration::from_millis(300), &mut wait).await.is_err(), "the failure still stands");
+        config.put(&key, &report(&spec, ServiceInstanceState::Stopped));
+        tokio::time::timeout(Duration::from_secs(5), wait).await.expect("the node saw the stop").unwrap();
+
+        // Nothing to wait for: another deployment's failure, one no node stands by any more, an exit without an error.
+        let mut other = crashed.clone();
+        other.deployment.as_mut().unwrap().spec_generation += 1;
+        let mut expired = crashed.clone();
+        expired.expires_at = 1;
+        for report in [other, expired, report(&spec, ServiceInstanceState::Exited)] {
+            config.put(&key, &report);
+            let wait = AppInstaller::wait_for_failures_forgotten_in(&client, &spec, interval, long);
+            tokio::time::timeout(Duration::from_secs(5), wait).await.expect("does not wait").unwrap();
+        }
+
+        // A node that never forgets it delays the restart, it does not fail it.
+        config.put(&key, &crashed);
+        AppInstaller::wait_for_failures_forgotten_in(&client, &spec, interval, Duration::from_millis(100)).await.unwrap();
     }
 }

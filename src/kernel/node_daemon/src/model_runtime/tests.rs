@@ -931,6 +931,10 @@ async fn a_crash_while_running_restarts_after_the_backoff() {
     let backoff = ensure_run_item_state(&item, RunItemTargetState::Running).await.unwrap_err().to_string();
     assert!(backoff.contains("starts again in"), "{backoff}");
     assert_eq!(f.report(&started).unwrap().failure, Some(ModelFailure::Exited), "still an exit while it backs off");
+    let mut updated = started.clone();
+    updated.deployment.spec_generation += 1;
+    assert!(f.item(&updated).app_loader.native_failure().is_none(), "another deployment did not crash (#976)");
+    assert_eq!(state(&f.item(&updated)).await, ServiceInstanceState::Stopped, "and may start at once");
     f.knobs(serde_json::json!({}));
     until("the restart", 15, || async { ensure_run_item_state(&item, RunItemTargetState::Running).await.is_ok() && f.record(&started).is_some() }).await;
     let report = f.report(&started).unwrap();
