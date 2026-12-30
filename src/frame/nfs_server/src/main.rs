@@ -68,7 +68,7 @@ fn main() {
         .arg(
             Arg::new("auth-test-config")
                 .long("auth-test-config")
-                .help("Test token key + zone owner JSON enabling ACL auth; standalone loopback + --debug-api only"),
+                .help("Test auth JSON with public_key, zone_owner and optional installed_apps (App IDs). Requires standalone loopback and --debug-api"),
         )
         .arg(
             Arg::new("host-root")
@@ -118,20 +118,14 @@ fn main() {
     if standalone {
         let level = matches.get_one::<String>("log-level").unwrap().clone();
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(level)).init();
-        let config = standalone_config(&matches);
-        if let AuthMode::TestKey { zone_owner, .. } = &config.auth {
-            let groups = format!("g, {}, admin\ng, system:control-panel, system\n", zone_owner);
-            let policy = buckyos_api::overlap_rbac_policy(buckyos_api::DEFAULT_RBAC_POLICY, &groups);
-            rt.block_on(rbac::create_enforcer(buckyos_api::DEFAULT_RBAC_MODEL.trim(), policy.trim())).expect("test RBAC");
-        }
-        rt.block_on(serve(config));
+        rt.block_on(standalone_main(&matches));
     } else {
         init_logging("nfs_server", true);
         rt.block_on(buckyos_service_main(&matches));
     }
 }
 
-fn standalone_config(matches: &clap::ArgMatches) -> ServerConfig {
+async fn standalone_main(matches: &clap::ArgMatches) {
     let data_dir = matches.get_one::<String>("data-dir").unwrap_or_else(|| {
         eprintln!("error: --data-dir is required in standalone mode (given --export)");
         std::process::exit(2);
@@ -166,26 +160,44 @@ fn standalone_config(matches: &clap::ArgMatches) -> ServerConfig {
     if let Some(path) = matches.get_one::<String>("bucket-specs") {
         config.bucket_specs = serde_json::from_slice(&std::fs::read(path).expect("bucket specs")).expect("bucket specs JSON");
     }
+    let loopback = config.listen.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback());
     if let Some(path) = matches.get_one::<String>("copy-test-config") {
-        assert!(config.debug_api && config.listen.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback()), "copy test config requires standalone loopback and --debug-api");
+        assert!(config.debug_api && loopback, "copy test config requires standalone loopback and --debug-api");
         config.copy_test = Some(serde_json::from_slice(&std::fs::read(path).expect("copy test config")).expect("copy test config JSON"));
     }
-    if !config.listen.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback()) && matches.get_one::<String>("auth-test-config").is_none() {
+    if let Some(path) = matches.get_one::<String>("auth-test-config") {
+        if !config.debug_api || !loopback {
+            eprintln!("error: --auth-test-config requires standalone loopback and --debug-api");
+            std::process::exit(2);
+        }
+        let test: AuthTestConfig = std::fs::read(path)
+            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
+            .unwrap_or_else(|e| {
+                eprintln!("error: invalid --auth-test-config {path}: {e}");
+                std::process::exit(2);
+            });
+        if test.zone_owner.contains([',', '\r', '\n']) {
+            eprintln!("error: --auth-test-config zone_owner must be a single user ID");
+            std::process::exit(2);
+        }
+        let mut groups = format!("g, {}, admin\ng, system:control-panel, system\n", test.zone_owner);
+        for app_id in test.installed_apps {
+            groups.push_str(&format!("g, app:{app_id}, app\n"));
+        }
+        let rbac_config = buckyos_api::build_current_rbac_config(Some(&groups));
+        rbac::create_enforcer(&rbac_config.model, &rbac_config.policy).await.expect("test RBAC");
+        config.auth = AuthMode::TestKey { public_key: test.public_key, zone_owner: test.zone_owner };
+    } else if !loopback {
         eprintln!("warning: standalone mode without --auth-test-config does not authenticate; every client on {} gets full access", config.listen);
     }
-    if let Some(path) = matches.get_one::<String>("auth-test-config") {
-        assert!(config.debug_api && config.listen.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback()), "auth test config requires standalone loopback and --debug-api");
-        let test: AuthTestConfig = serde_json::from_slice(&std::fs::read(path).expect("auth test config")).expect("auth test config JSON");
-        config.auth = AuthMode::TestKey { public_key: test.public_key, zone_owner: test.zone_owner };
-    }
     if let Some(root) = matches.get_one::<String>("host-root") {
-        assert!(config.debug_api && config.listen.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback()), "host root requires standalone loopback and --debug-api");
+        assert!(config.debug_api && loopback, "host root requires standalone loopback and --debug-api");
         let root = std::path::PathBuf::from(root);
         assert!(root.is_absolute() && root.is_dir(), "--host-root must be an absolute directory");
         let label = matches.get_one::<String>("host-label").cloned().unwrap_or_else(host_label);
         config.host = Some(HostRealm::new(root, label));
     }
-    config
+    serve(config).await;
 }
 
 fn parse_scan_interval(matches: &clap::ArgMatches) -> Option<u64> {

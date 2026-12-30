@@ -64,6 +64,34 @@ nfs_server --listen 127.0.0.1:3260 \
 cargo test -p nfs_server        # 单元与集成测试，不需要外部服务
 ```
 
+#### 独立验证应用自有桶
+
+`--bucket-specs` 只声明桶和配额。要模拟已安装的普通应用，在 `--auth-test-config` 的 JSON 里填写可选的 `installed_apps` 数组。
+启动时按 `AppId::parse` 校验，去重后为每个 AppId 加入 `g, app:<appid>, app` 分组。省略该字段或传 `[]` 都不添加应用角色。
+正式 Zone 由调度器根据应用规格生成分组。
+
+在临时目录准备 `auth.json`，把占位符换成本次测试的 Ed25519 公钥 x 值。名单只填 AppId，`app:` 前缀和 `@alice` 后缀用于会话目标。
+
+```json
+{"public_key":"<测试公钥 x>","zone_owner":"alice","installed_apps":["photo-album.example.bns.did"]}
+```
+
+在同一目录准备 `specs.json`。
+
+```json
+{"photo-album.example.bns.did":{"storage_quota_mib":512,"buckets":{"published":{"kind":"data","data_policy":"app_data"}}}}
+```
+
+```bash
+mkdir -p home/alice
+nfs_server --listen 127.0.0.1:3260 --debug-api \
+  --data-dir "$PWD/state" --named-store "$PWD/objects" --export "home=$PWD/home" \
+  --auth-test-config auth.json --bucket-specs specs.json
+```
+
+用配套测试私钥签发主体为 `alice`、目标为 `app:photo-album.example.bns.did@alice` 的 App 和 User 会话。
+两者都能读写 `user/photo-album.example.bns.did/alice/published`。移除名单中的应用并重启后，两种会话都应被拒绝。
+
 ## 协议覆盖(nfs_server.md §4.1 对照)
 
 | 组 | 方法 | 状态 |
@@ -282,7 +310,8 @@ manifest 可带 `auto_bind: { bucket_id, key, content_type?, metadata?, tags?, e
 
 - Files 投影（设计 §4.5.4，`src/bucket/projection.rs`）：用户 `documents` 档的 `data` 桶只读投影到 `cyfs:///home/<user>/Apps/<App 显示名>/<桶名>/<key 按 / 展开>`，`collected` 档到 `Collected/`；本地真实目录同名时真实目录优先。App 显示名取 spec 的 `app_doc.show_name` / `service_doc.show_name`（独立模式取 `--bucket-specs` 的 `show_name`），重名追加 ` (<appid>)`，App 全部桶都是孤儿时目录名加 `（已卸载）`（部分桶孤儿时加在桶目录上）；key `a` 与前缀 `a/` 并存时文件显示为 `a~file`。节点 ref 为 `bk_<base64url(home 下路径)>`、条目 `binding: "projection"`、`flags: ["read_only"]`、没有 `copy_ref`；文件的 `access_urls.read` 是 `/bucket/v1/<bucket_id>/<key>`。可写操作只有 `delete`：删文件 = 解绑该 key，删前缀目录要 `recursive: true`（解绑其下所有 key），桶与 App 目录不能从 Files 删除；权限按 home 的 NFS ACL（本人 Manage）。不提供：投影内新建/写入/移动/复制（复制走 `read` URL 下载）、目录变化的 watch 推送（revision 随桶的 key 数与版本数变化）。
 
-回归：`cargo test -p nfs_server --test bucket --test projection`；lib 单测 `cargo test -p bucket_store -p s3_gateway`（cyfs-ndn）。
+在 BuckyOS 的 `src/` 下运行 `cargo test -p nfs_server --test bucket --test standalone_bucket --test projection` 做回归。
+在 cyfs-ndn 中运行 `cargo test -p bucket_store -p s3_gateway` 做库单测。
 
 ## 预览管线(repr)
 

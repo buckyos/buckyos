@@ -129,6 +129,8 @@ pub fn host_label() -> String {
 pub struct AuthTestConfig {
     pub public_key: String,
     pub zone_owner: String,
+    #[serde(default)]
+    pub installed_apps: std::collections::BTreeSet<buckyos_api::AppId>,
 }
 
 #[derive(Debug, Clone)]
@@ -298,6 +300,20 @@ pub fn parse_export_spec(spec: &str) -> Result<ExportRoot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_apps_are_validated_and_deduplicated() {
+        let parse = |apps| {
+            serde_json::from_value::<AuthTestConfig>(serde_json::json!({
+                "public_key": "test", "zone_owner": "alice", "installed_apps": apps
+            }))
+        };
+        let config = parse(vec!["photos", "photos", "editor.example.bns.did"]).unwrap();
+        assert_eq!(config.installed_apps.len(), 2);
+        for invalid in ["", "app:photos", "photos@alice", "photos, admin", "photos\ng, editor, app"] {
+            assert!(parse(vec!["photos", invalid]).is_err(), "{invalid:?}");
+        }
+    }
 
     #[test]
     fn data_root_discovery() {
