@@ -4,8 +4,7 @@
 import { useCallback, useContext, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { FileText } from 'lucide-react'
-import { describeError, errorCodeText } from '../../api/session'
-import type { CommitOutcome } from '../../api/types'
+import { describeError } from '../../api/session'
 import { StaticDocument } from '../../richtext/RichTextEditor'
 import { useDirectReadOnly, useLoad, useOutlineVersion, useStore, useVersion, useWorkspaceUi, type AnnotationMark } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
@@ -16,6 +15,7 @@ import { ShellContext } from '../shell/shellContext'
 import { entryLabel } from '../surfaces/tree'
 import { useWorkspaceRoot } from '../window'
 import { canvasesFor, documentOfNote, noteDocument, noteDocumentOps, noteTitle, pictureOf } from './fromNote'
+import { reasonOf } from './outcome'
 
 export function NoteDocumentAction({ note, replies }: { note: AnnotationMark; replies: AnnotationMark[] }) {
   const { t } = useAiwsText()
@@ -98,9 +98,4 @@ function NoteDocumentDialog({ note, replies, onClose, onMade }: { note: Annotati
         <button type="button" onClick={onClose}>{t('aiworkspace.common.cancel')}</button>
       </div>
     </Modal>, root)
-}
-
-function reasonOf(outcome: CommitOutcome): string {
-  const refused = outcome as { code?: string; errors?: { data?: unknown }[]; status: string }
-  return errorCodeText(refused.code, refused.errors?.[0]?.data as Record<string, unknown> | undefined) ?? refused.code ?? refused.status
 }

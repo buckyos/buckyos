@@ -242,6 +242,7 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
     }
     items.push({ id: 'rename', testId: `aiws-surface-rename-${id}`, label: t('aiworkspace.surfaces.rename'), disabled: own !== null, reason: own, run: () => startRename(e) })
     if (!folder) items.push({ id: 'duplicate', testId: `aiws-surface-duplicate-${id}`, label: t('aiworkspace.surfaces.duplicate'), disabled: beside !== null, reason: beside, run: () => duplicate(e) })
+    if (!folder && e.layout?.mode === 'flow') items.push({ id: 'to-document', testId: `aiws-surface-to-document-${id}`, label: t('aiworkspace.documents.fromPage.action'), disabled: readOnly !== null, reason: readOnly, run: () => { onClose(); shell.openDialog({ kind: 'page-document', page: e }) } })
     items.push({ id: 'move', testId: `aiws-surface-move-${id}`, label: t('aiworkspace.surfaces.move'), disabled: own !== null, reason: own, run: () => setMoving(id) })
     if (!folder) {
       const clear = defaultId === id

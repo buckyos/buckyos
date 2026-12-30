@@ -132,7 +132,8 @@ import { inkStyleOf, useInkPrefs } from '../../ink/prefs'
 import { actionOffered, configDefaults, declaredActions, declaredPrimary, runAction, type ActionHost } from '../extensions/actions'
 import { openLink } from '../blocks/affordances'
 import { placesOf } from '../documents/documentLink'
-import { readableSource } from '../documents/preview'
+import { documentTitle, readableSource } from '../documents/preview'
+import { canvasOfDocumentOps } from '../documents/fromPage'
 import { RichTextCollab } from '../../richtext/collab'
 import { duplicateAs, leaveMadeDocument, noteMadeDocument, separateDocuments } from '../documents/documentOps'
 import { copyBlockLink, expandOf, usePublishedActions } from '../blockui/commands'
@@ -2093,6 +2094,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (document && single) {
       entries.push({ id: 'document-again', actionId: 'block.richtext.show-again', group: 'clipboard', label: t('aiworkspace.documents.placeAgain'), disabled: reason, run: () => { void duplicateSelection({ source: document, separate: false }) } })
       if (single.capabilities.includes('update') && placesOf(store, document.entity_id).length > 1) entries.push({ id: 'document-separate', actionId: 'block.richtext.separate', group: 'clipboard', label: t('aiworkspace.documents.separate'), disabled: insertReason ?? false, run: () => { void separateDocuments(store, [single.entity_id], surface.content_folder_id ?? 'data') } })
+      if (canCreateSurfaces) entries.push({ id: 'document-canvas', actionId: 'block.richtext.canvas', group: 'clipboard', label: t('aiworkspace.documents.growCanvas'), disabled: readOnlyReason ?? false, run: () => { void growCanvas(single, document) } })
     }
   }
   if (layoutable.length > 0 && !allLocked) {
@@ -2196,6 +2198,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       return { x: box.left - area.left, y: box.top - area.top, w: box.width, h: 0 }
     })())
     if (r) setMenu({ trigger: document.activeElement instanceof HTMLElement ? document.activeElement : undefined, at: { x: Math.round(r.x + 8), y: Math.round(r.y + Math.min(r.h, 40) + 8) }, world: null, blockId: single.entity_id })
+  }
+  /** A canvas for a document that has outgrown its Block: it shows the same text, more can be put around it. */
+  const growCanvas = async (cell: EntityEnvelope, document: EntityEnvelope) => {
+    const made = canvasOfDocumentOps(store, document.entity_id, documentTitle(store, cell, document))
+    const outcome = await store.submit({ editId: `document-canvas:${made.surfaceId}`, label: t('aiworkspace.documents.growCanvas'), operations: made.operations })
+    if (outcome.status === 'accepted' || outcome.status === 'saved_locally') shell.selectSurface(made.surfaceId)
   }
   /** Duplicate the selection beside itself (a flow page: right after the Block). */
   const duplicateSelection = async (document?: { source: EntityEnvelope; separate: boolean }) => {

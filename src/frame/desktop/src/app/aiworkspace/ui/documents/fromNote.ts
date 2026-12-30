@@ -19,8 +19,8 @@ export interface NoteDraft { title: string; conclusions: string[] }
 export const CARD = { w: 340, h: 260 }
 const GAP = 40
 
-const paragraph = (content: AstNode[]): AstNode => ({ type: 'paragraph', attrs: { block_id: randomId('b') }, ...(content.length ? { content } : {}) })
-const heading = (level: number, text: string): AstNode => ({ type: 'heading', attrs: { block_id: randomId('b'), level }, content: [{ type: 'text', text }] })
+export const paragraph = (content: AstNode[]): AstNode => ({ type: 'paragraph', attrs: { block_id: randomId('b') }, ...(content.length ? { content } : {}) })
+export const heading = (level: number, text: string): AstNode => ({ type: 'heading', attrs: { block_id: randomId('b'), level }, content: [{ type: 'text', text }] })
 const lines = (text: string): AstNode[] => ((textDocument(text)?.content ?? []) as AstNode[]).filter((line) => line.content?.length)
 const bullets = (items: AstNode[][]): AstNode => ({ type: 'bullet_list', attrs: { block_id: randomId('b') }, content: items.map((content) => ({ type: 'list_item', attrs: { block_id: randomId('b') }, content })) })
 
@@ -60,8 +60,8 @@ export async function documentOfNote(store: WorkspaceStore, noteId: string): Pro
 }
 
 /** Beside the note (or the wall it hangs on) when it is on this canvas, else to the right of everything; never on a Block. */
-function spotFor(store: WorkspaceStore, surface: EntityEnvelope, beside: EntityEnvelope | undefined): { x: number; y: number } {
-  const placed = [...layoutSurface(store.outline, surface.entity_id).values()].filter((l) => l.parentId === surface.entity_id)
+function spotFor(store: WorkspaceStore, surfaceId: string, beside: EntityEnvelope | undefined): { x: number; y: number } {
+  const placed = [...layoutSurface(store.outline, surfaceId).values()].filter((l) => l.parentId === surfaceId)
   if (!placed.length) return { x: GAP, y: GAP }
   const from = placed.find((l) => l.entity.entity_id === beside?.entity_id)?.bounds
   const spot = from ? { x: from.x + from.w + GAP, y: from.y } : { x: Math.max(...placed.map((l) => l.bounds.x + l.bounds.w)) + GAP, y: Math.min(...placed.map((l) => l.bounds.y)) }
@@ -72,21 +72,36 @@ function spotFor(store: WorkspaceStore, surface: EntityEnvelope, beside: EntityE
   }
 }
 
-export function noteDocumentOps(store: WorkspaceStore, note: AnnotationMark, draft: NoteDraft, surface: EntityEnvelope): { cellId: string; sourceId: string; operations: Operation[] } {
+/** The canvas a new document goes on; one that is only being made has no Blocks yet. */
+export type DocumentPlace = Pick<EntityEnvelope, 'entity_id' | 'content_folder_id' | 'layout'>
+
+/** A new document and the Block that shows it (a card on a free canvas). `pictures` become copies of its own: the
+ * originals may go with what they belong to. */
+export function newDocumentOps(store: WorkspaceStore, surface: DocumentPlace, pictures: readonly string[], content: (copies: ReadonlyMap<string, string>) => AstNode, beside?: EntityEnvelope): { cellId: string; sourceId: string; operations: Operation[] } {
   const folder = surface.content_folder_id ?? 'data'
   const [cellId, sourceId] = [randomId('c'), randomId('d')]
+  const free = surface.layout?.mode === 'free'
+  const copies = new Map<string, string>()
+  const operations: Operation[] = []
+  let key = siblingKey(store, folder)
+  for (const picture of pictures) {
+    const copy = randomId('d')
+    copies.set(picture, copy)
+    operations.push({ op: 'entity.clone', entity_id: picture, new_entity_id: copy, parent_id: folder, order_key: key })
+    key = store.core.order_key_between(key, undefined)
+  }
+  operations.push(
+    { op: 'entity.create', entity_id: sourceId, type_id: 'buckyos.richtext', parent_id: folder, order_key: key, payload: { content: content(copies) as unknown as Json } },
+    { op: 'entity.create', entity_id: cellId, type_id: 'buckyos.cell', parent_id: surface.entity_id, order_key: siblingKey(store, surface.entity_id, free ? undefined : beside?.entity_id),
+      ...(free ? { placement: { ...spotFor(store, surface.entity_id, beside), ...CARD } } : {}), payload: { view: { type: 'richtext' }, source_ref: { entity_id: sourceId }, ...(free ? { config: { display: 'card' } } : {}) } },
+  )
+  return { cellId, sourceId, operations }
+}
+
+export function noteDocumentOps(store: WorkspaceStore, note: AnnotationMark, draft: NoteDraft, surface: EntityEnvelope) {
   const original = pictureOf(store, note)
-  const picture = original ? randomId('d') : null
   // on a wall the note hangs in it: what stands on the canvas itself is the wall
   let beside = store.outline.all().find((cell) => cell.type_id === 'buckyos.cell' && cell.source_id === note.entityId && !cell.deleted && store.outline.ancestors(cell.entity_id).includes(surface.entity_id))
   while (beside && beside.parent_id !== surface.entity_id) beside = store.outline.get(beside.parent_id ?? '')
-  const free = surface.layout?.mode === 'free'
-  const pictureKey = siblingKey(store, folder)
-  return { cellId, sourceId, operations: [
-    // a picture of the document's own: the note's may go with the note
-    ...(original && picture ? [{ op: 'entity.clone', entity_id: original, new_entity_id: picture, parent_id: folder, order_key: pictureKey } as Operation] : []),
-    { op: 'entity.create', entity_id: sourceId, type_id: 'buckyos.richtext', parent_id: folder, order_key: store.core.order_key_between(pictureKey, undefined), payload: { content: noteDocument(note, draft, picture) as unknown as Json } },
-    { op: 'entity.create', entity_id: cellId, type_id: 'buckyos.cell', parent_id: surface.entity_id, order_key: siblingKey(store, surface.entity_id, free ? undefined : beside?.entity_id),
-      ...(free ? { placement: { ...spotFor(store, surface, beside), ...CARD } } : {}), payload: { view: { type: 'richtext' }, source_ref: { entity_id: sourceId }, ...(free ? { config: { display: 'card' } } : {}) } },
-  ] }
+  return newDocumentOps(store, surface, original ? [original] : [], (copies) => noteDocument(note, draft, original ? copies.get(original) ?? null : null), beside)
 }

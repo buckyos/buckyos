@@ -49,6 +49,7 @@ import { isDataControl } from '@controls/contract'
 import { ControlPage } from '../controls/data/ControlPage'
 import { onControlPage, requestRecordFocus } from '../controls/data/focus'
 import { surfaceOf } from '../controls/schedule/params'
+import { PageDocumentDialog } from '../documents/PageDocument'
 import { DocumentView, type OpenedDocument } from '../documents/DocumentView'
 import type { RecordTarget } from '../../links'
 
@@ -489,6 +490,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
             {dialog?.kind === 'extensions' && <ExtensionsDialog initialDefId={dialog.defId} initialView={dialog.upgradeAll ? 'upgrade-all' : undefined} phone={phone} onClose={() => setDialog(null)} />}
             {dialog?.kind === 'save-template' && <SaveTemplateDialog initialSurfaceId={activeSurface?.entity_id ?? null} onClose={() => setDialog(null)} />}
             {dialog?.kind === 'delete-surface' && <SurfaceDeleteDialog key={dialog.surface.entity_id} surface={dialog.surface} onClose={() => setDialog(null)} onDeleted={(next) => { if (next) selectSurface(next) }} />}
+            {dialog?.kind === 'page-document' && <PageDocumentDialog key={dialog.page.entity_id} page={dialog.page} onClose={() => setDialog(null)} onMade={(cellId) => { setDialog(null); openEntity(cellId) }} />}
             <TableImportHost />
             <OfficeImportHost />
             <BindDialogHost />

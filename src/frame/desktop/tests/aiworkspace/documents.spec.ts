@@ -483,3 +483,108 @@ base('DOC10 on a phone a card opens full screen, is written in with the format b
   expect(errors).toEqual([])
   await context.close()
 })
+
+const flowPage = (id: string, title: string, order = 'd') => canvas(id, title, order).map((op) => (op.entity_id === id ? { ...op, payload: { ...op.payload, layout: { mode: 'flow' } } } : op))
+const onPage = (cell: string, source: string, surface: string, view: Json = { type: 'richtext' }, more: Json = {}) => ({ op: 'entity.create', entity_id: cell, type_id: 'buckyos.cell', parent_id: surface, order_key: key(), payload: { view, source_ref: { entity_id: source }, ...more } })
+const toDocument = async (page: Page, surface: string) => {
+  await page.getByTestId('aiws-surface-switch').click()
+  await page.getByTestId(`aiws-surface-more-${surface}`).click()
+  await page.getByTestId(`aiws-surface-to-document-${surface}`).click()
+}
+
+test('DOC12 a flow page of text and pictures made into a document: what goes in and what stays is listed first; one card more on the canvas, its own pictures, the page and its comments untouched', async ({ api, user }) => {
+  const ws = await api.freeCanvas(ALICE, `doc12 ${Date.now()}`)
+  const file = await api.uploadAsset(ALICE, ws.workspace_id, Buffer.from(PNG, 'base64'))
+  const asset = (id: string) => ({ op: 'entity.create', entity_id: id, type_id: 'buckyos.asset-ref', parent_id: 'day-content', order_key: key(), payload: { object_id: file.object_id, file_name: `${id}.png`, media_type: 'image/png', size: file.size } })
+  await commit(api, ws, [
+    ...flowPage('day', '第一天'),
+    createDoc('gone', [p('x-1')]),
+    asset('pic-a'), asset('pic-b'),
+    createDoc('one', [p('a-1', '清水寺早上人少。'), { type: 'paragraph', attrs: { block_id: 'a-2' }, content: [say('见 '), { type: 'object_link', attrs: { ref: { entity_id: 'gone' }, label: '旧清单' } }] }], 'day-content'),
+    createDoc('two', [h('a-1', '下午', 2), p('b-2', '去岚山。'), picture('b-3', 'pic-b')], 'day-content'),
+    createDoc('three', [p('c-1', '晚上回酒店。')], 'day-content'),
+    onPage('c-one', 'one', 'day'), onPage('c-pic', 'pic-a', 'day', { type: 'asset' }, { title: '清晨的寺' }),
+    { op: 'entity.create', entity_id: 'group', type_id: 'buckyos.container', parent_id: 'day', order_key: key(), payload: { kind: 'group', title: '后半天' } },
+    onPage('c-two', 'two', 'group'), onPage('c-three', 'three', 'day'),
+    createDoc('plan', [{ type: 'paragraph', attrs: { block_id: 'p-1' }, content: [{ type: 'object_link', attrs: { ref: { entity_id: 'day' }, label: '第一天' } }] }]),
+    show('c-plan', 'plan', { x: 40, y: 40 }, CARD), show('c-three-too', 'three', { x: 420, y: 40 }),
+    { op: 'entity.create', entity_id: 'said', type_id: 'buckyos.annotation', parent_id: 'day-content', order_key: key(), payload: { kind: 'note', body: '几点出发？', target: { entity_id: 'one' } } },
+  ])
+  const { life_rev } = await api.read(ALICE, ws.workspace_id, 'gone')
+  await commit(api, ws, [{ op: 'entity.delete', entity_id: 'gone', expect: { rev: life_rev } }])
+  const stays = async () => (await Promise.all(['day', 'c-one', 'one', 'c-pic', 'two', 'c-two', 'three', 'c-three', 'said', 'plan'].map((id) => api.read(ALICE, ws.workspace_id, id)))).map((read) => JSON.stringify(read.content))
+  const before = await stays()
+  const surfaces = async () => (await alive(api, ws, 'buckyos.container')).filter((entity) => entity.kind === 'surface').map((entity) => entity.entity_id).sort()
+
+  const page = await user(ALICE, ws.workspace_id)
+  await toDocument(page, 'day')
+  const dialog = page.getByTestId('aiws-page-document')
+  const facts = page.getByTestId('aiws-page-document-facts')
+  await expect(page.getByTestId('aiws-page-document-title')).toHaveValue('第一天')
+  await expect(facts).toContainText('标题 2 个，图片 2 张')
+  for (const [kind, count] of [['comments', 1], ['incoming', 1], ['shared', 1], ['links', 1]] as const) await expect(facts.locator(`li[data-kind="${kind}"]`)).toContainText(`${count}`)
+  await expect(facts.locator('li')).toHaveCount(4)
+  await expect(page.getByTestId('aiws-page-document-preview')).toContainText('晚上回酒店')
+  await expect(page.getByTestId('aiws-page-document-canvas')).toHaveValue('free')
+  await page.screenshot({ path: 'test-results/doc12.png' })
+  expect(await stays()).toEqual(before)
+  await page.getByTestId('aiws-page-document-unlist').check()
+  await page.getByTestId('aiws-page-document-create').click()
+  await expect(dialog).toHaveCount(0)
+
+  expect(await surfaces()).toEqual(['day', 'free'])
+  const cell = (await alive(api, ws, 'buckyos.cell')).find((one) => one.parent_id === 'free' && !['c-plan', 'c-three-too'].includes(one.entity_id)) as Json
+  await expect(card(page, cell.entity_id).getByTestId('aiws-doc-title')).toHaveText('第一天')
+  const doc = await api.ast(ALICE, ws.workspace_id, cell.source_id)
+  expect((doc.content as Json[]).map((node) => (node.type === 'image' ? `[${node.attrs.caption ?? ''}]` : words(node)))).toEqual(['第一天', '清水寺早上人少。', '见 旧清单', '[清晨的寺]', '后半天', '下午', '去岚山。', '[]', '晚上回酒店。', '来自页面：'])
+  const ids = (doc.content as Json[]).map((node) => node.attrs.block_id)
+  expect(new Set(ids).size).toBe(ids.length)
+  const pictures = (doc.content as Json[]).filter((node) => node.type === 'image').map((node) => node.attrs.ref.entity_id)
+  expect(pictures.some((id) => ['pic-a', 'pic-b'].includes(id))).toBe(false)
+  expect((await stays()).slice(1)).toEqual(before.slice(1))
+  expect((await alive(api, ws, 'buckyos.container')).find((entity) => entity.entity_id === 'day')).toMatchObject({ unlisted: true, title: '第一天' })
+  // the way back to the page
+  await page.getByTestId(`aiws-doc-open-${cell.entity_id}`).click()
+  await page_(page).locator('.aiws-object-link').last().click({ modifiers: ['Control'] })
+  await expect(page.getByTestId('aiws-flow')).toContainText('清水寺早上人少')
+  // taken back in one step
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(async () => (await alive(api, ws, 'buckyos.richtext')).map((entity) => entity.entity_id).sort()).toEqual(['one', 'plan', 'three', 'two'])
+})
+
+test('DOC13 a page with a table, or with permissions of its own, is not merged: it says why and nothing is written', async ({ api, user }) => {
+  const ws = await api.freeCanvas(ALICE, `doc13 ${Date.now()}`)
+  await commit(api, ws, [
+    ...flowPage('mixed', '清单页', 'd'), ...flowPage('closed', '内部页', 'e'),
+    createDoc('m-1', [p('a-1', '要带的东西')], 'mixed-content'), createDoc('s-1', [p('a-1', '只给几个人看')], 'closed-content'),
+    { op: 'entity.create', entity_id: 'items', type_id: 'buckyos.table-source', parent_id: 'mixed-content', order_key: key(), name: '物品', payload: { fields: [{ field_id: 'f-1', name: '名称', type: 'text' }] } },
+    onPage('c-m', 'm-1', 'mixed'), onPage('c-t', 'items', 'mixed', { type: 'table' }), onPage('c-s', 's-1', 'closed'),
+  ])
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: 'closed', allow: ['read'] }] })
+  const head = await api.headSeq(ALICE, ws.workspace_id)
+  const page = await user(ALICE, ws.workspace_id)
+  const refused = page.getByTestId('aiws-page-document-refused')
+  for (const [surface, kind] of [['mixed', 'others'], ['closed', 'permissions']] as const) {
+    await toDocument(page, surface)
+    await expect(refused.locator('li')).toHaveCount(1)
+    await expect(refused.locator(`li[data-kind="${kind}"]`)).toBeVisible()
+    await expect(page.getByTestId('aiws-page-document-create')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('aiws-page-document')).toHaveCount(0)
+  }
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head)
+})
+
+test('DOC14 a document grows into a canvas: the new page shows the same text, written once for both', async ({ api, user }) => {
+  const ws = await api.freeCanvas(ALICE, `doc14 ${Date.now()}`)
+  await commit(api, ws, [createDoc('guide', [h('g-h', '京都三日'), p('g-1', '清水寺早上人少。')]), show('c-guide', 'guide', { x: 40, y: 40 }, CARD)])
+  const page = await user(ALICE, ws.workspace_id)
+  await block(page, 'c-guide').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '扩展为画布' }).click()
+  await expect(page.getByTestId('aiws-flow')).toContainText('清水寺早上人少')
+  const cells = await alive(api, ws, 'buckyos.cell')
+  expect(cells.map((cell) => cell.source_id)).toEqual(['guide', 'guide'])
+  expect((await alive(api, ws, 'buckyos.richtext')).map((entity) => entity.entity_id)).toEqual(['guide'])
+  const grown = (await alive(api, ws, 'buckyos.container')).find((entity) => entity.kind === 'surface' && entity.entity_id !== 'free')
+  expect(grown).toMatchObject({ title: '京都三日', layout: { mode: 'flow' } })
+})
