@@ -53,13 +53,14 @@
 | `console_test.ts` | 8 过 |
 | `device/test_workspace.py` | 11 过 |
 | `plan.test.mjs` | 5 过 |
-| `cargo test -p aiworkspace --test ext --test device_macros` | 19、16 过 |
+| `cargo test -p aiworkspace-core -p aiworkspace`（含 `ext` 16 条、`device_macros` 19 条） | 442 过，3 失败，见下 |
 | `cargo test -p libopendan --lib skills` | 16 过 |
 | 旧版：`macros_test.ts`、`project_test.ts` | 29 过 |
 | 旧版：`verify-upgrade.mjs`，0.1.25 → 0.1.26 | 通过 |
 | 旧版：`vibe-coding.spec.ts`，0.1.25 包 | 7 过，5 失败 |
 
 - 5 条失败都停在「请重新绑定命令」，也就是 `COMMAND_REBIND_REQUIRED`。这是提交 `c3769f0a5` 起的行为，早于本分支。
+- Rust 的 3 条失败：`notices` 的 `discussions_notify_only_their_own_participants` 在基线 `3919c1ef7` 上同样失败，报 `a sticky note needs text or a picture`。`activity` 的 2 条是机器负载高时测试服务 5 秒内没有起来，单独重跑 3 次都通过。
 - `tsc -b` 有 6 条错误，都在 `windowDeclaration.ts` 和 `models/ui.ts`，来自本机安装的 `@buckyos/desktop-shared` 版本，与本分支无关。
 
 `vibe-console` 里的替身是 Codex（脚本）、GitHub（本地服务）、模型（按脚本回答）和 Windows（同一台 Linux 上报 Windows 的设备工具）。这些在真机一节都换成了真实的。
