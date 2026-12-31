@@ -1,19 +1,31 @@
 async function run(aiws) {
   const task = byId(aiws, 'tasks', aiws.request.params.task, '任务')
   if (!task.英文名) throw Error('请先给任务填写英文名，它用于目录和分支。')
-  const repos = rowsOf(aiws, 'repos').filter((repo) => repo.布局 !== '不参与开发')
-  const listed = repos.map((repo) => ({ name: repo.名称, role: repo.主仓 ? 'main' : repo.布局 === '子模块' ? 'submodule' : 'sibling', ...(repo.目标分支 && repo.布局 !== '子模块' ? { base: repo.目标分支 } : {}), ...(repo.目录 ? { path: repo.目录 } : {}) }))
-  if (listed.filter((repo) => repo.role === 'main').length !== 1) throw Error('请在仓库表里勾选一个主仓。')
-  const files = rowsOf(aiws, 'files').filter((file) => file.清单名).map((file) => ({ name: file.清单名, repo: file.仓库, path: file.放到, required: Boolean(file.必需) }))
-  const branch = task.分支 || 'feature/' + slugOf(task.版本) + '/' + task.英文名
-  const done = await onDevice(aiws, 'setup', { dir: slugOf(task.版本) + '/' + task.英文名, branch, repos: listed, files })
-  const kept = done.repos.every((repo) => repo.reused)
+  const own = rowsOf(aiws, 'versions').find((version) => version.标识 === task.版本)?.目标分支
+  const repos = rowsOf(aiws, 'repos').filter((repo) => repo.布局 !== '不参与开发').map((repo) => {
+    const base = (repo.主仓 && own) || repo.目标分支
+    return { name: repo.名称, role: repo.主仓 ? 'main' : repo.布局 === '子模块' ? 'submodule' : 'sibling', ...(base && repo.布局 !== '子模块' ? { base } : {}), ...(repo.目录 ? { path: repo.目录 } : {}) }
+  })
+  const main = repos.filter((repo) => repo.role === 'main')
+  if (main.length !== 1) throw Error('请在仓库表里勾选一个主仓。')
+  const subject = task.PR || task.提交 ? { repo: task.对象仓库 || main[0].name, ...(task.提交 ? { commit: task.提交 } : {}), ...(task.PR ? { pull: task.PR } : {}) } : null
+  if (subject && !repos.some((repo) => repo.name === subject.repo && repo.role !== 'submodule')) throw Error('要检查的仓库 ' + subject.repo + ' 没有参与开发，请在仓库表里改它的布局。')
+  // a review and a test look at one commit; the others work on a branch of their own
+  const branch = ['Review', '测试'].includes(task.类型) ? null : task.分支 || 'feature/' + slugOf(task.版本) + '/' + task.英文名
+  const done = await onDevice(aiws, 'setup', {
+    ...common(aiws, task), dir: slugOf(task.版本) + '/' + task.英文名, branch, adopt: Boolean(task.分支), repos,
+    ...(subject ? { subject } : {}), ...(task.候选包 ? { package: { name: task.候选包, ...(task.包摘要 ? { sha256: task.包摘要 } : {}) } } : {}),
+  })
   const guide = done.guide.map((one) => '### ' + one.path + '\n\n' + one.text).join('\n\n')
-  const env = done.missing.length ? '缺少私有文件：' + done.missing.join('、') : kept ? '沿用原有目录' : '已准备'
-  aiws.result.rows('tasks', 'tasks', [{ _id: task._id, Runtime: aiws.request.params.runtime, 目录: done.dir, 分支: done.branch, 环境: env, 'Agent 说明': clip(guide, 8000), 仓库清单: done.repos }], { fields: ['Runtime', '目录', '分支', '环境', 'Agent 说明', '仓库清单'] })
-  record(aiws, task, { 操作: '准备环境', 对象: task.名称, 结果: env, 设备: aiws.request.params.runtime, 报告: [
-    '目录：' + done.dir, '分支：' + done.branch,
-    ...done.repos.map((repo) => '- ' + repo.name + '　' + repo.dir + '　' + repo.head.slice(0, 12) + (repo.reused ? '　沿用' : '')),
+  const env = done.missing.length ? '缺少私有文件：' + done.missing.join('、') : done.repos.some((repo) => repo.moved) ? '已换到新的提交' : done.repos.every((repo) => repo.reused) ? '沿用原有目录' : '已准备'
+  const looked = done.repos.find((repo) => repo.name === (subject?.repo ?? main[0].name))
+  aiws.result.rows('tasks', 'tasks', [{
+    _id: task._id, 所在设备: aiws.request.params.runtime, 目录: done.dir, 分支: done.branch ?? '', 当前提交: looked.head, 包摘要: done.package?.sha256 ?? '', 环境: env, 'Agent 说明': clip(guide, 8000), 仓库清单: done.repos,
+  }], { fields: ['所在设备', '目录', '分支', '当前提交', '包摘要', '环境', 'Agent 说明', '仓库清单'] })
+  record(aiws, { ...ofTask(task), 操作: '准备环境', 对象: task.名称, 结果: env, 设备: deviceName(aiws), 报告: [
+    '设备：' + deviceName(aiws) + '（' + done.system + '）', '目录：' + done.dir, done.branch ? '分支：' + done.branch : '检查的对象：' + subjectOf({ ...task, 仓库清单: done.repos, 当前提交: looked.head }),
+    ...(done.package ? ['候选包：' + done.package.name + '　sha256 ' + done.package.sha256] : []),
+    ...done.repos.map((repo) => '- ' + repo.name + '　' + repo.dir + '　' + repo.head.slice(0, 12) + '　基线 ' + repo.base + (repo.base_commit ? ' ' + repo.base_commit.slice(0, 12) : '') + (repo.reused ? '　沿用' : '') + (repo.note ? '　' + repo.note : '')),
     ...done.files.map((file) => '- 私有文件 ' + file.name + '　' + file.repo + '/' + file.path + '　' + { placed: '已放好', kept: '保留原文件', missing: '设备上没有' }[file.state]),
   ].join('\n') })
 }

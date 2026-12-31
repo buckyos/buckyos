@@ -1,0 +1,1 @@
+{"content":{"on":{"click":{"kind":"wish","ui":{"blocks":{"line":{"cell_id":"ops-view"}},"tables":{"ops":{"entity_id":"ops"}}},"wish_id":"front-history"}},"title":"查看运行","view":{"type":"button"}},"schema_version":1,"ws_type":"buckyos.cell"}

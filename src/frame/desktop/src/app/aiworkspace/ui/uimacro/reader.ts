@@ -42,7 +42,7 @@ export async function rowsById(store: WorkspaceStore, sourceId: string, ids: rea
   return found
 }
 
-async function readRecords(store: WorkspaceStore, sourceId: string, ids: readonly string[]): Promise<{ record: UiRecord; rev: string }[]> {
+export async function readRecords(store: WorkspaceStore, sourceId: string, ids: readonly string[]): Promise<{ record: UiRecord; rev: string }[]> {
   const meta = (await store.session.read<TableSourceContent>(sourceId)).content
   const found = await rowsById(store, sourceId, ids)
   const titleField = titleFieldOf(meta.fields, meta.payload.title_field_id)

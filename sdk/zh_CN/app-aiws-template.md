@@ -417,13 +417,25 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 
 ### 开发模板示例
 
-预装包 `vibe-coding.buckyos.bns.did#vibe-coding` 在 `category` 中声明 `workspace`，用 `meta.topic` 的 `development` 进入“开发”分类。新建的“vibe coding工作台”从空表开始。初始化向导在主画布中运行，保存主仓库和手动创建需求都无需后台宏。导出时用 `data: ["req-docs"]` 带上尚未被需求画布引用的空文档目录。
+预装包 `vibe-coding.buckyos.bns.did#vibe-coding` 是“VibeCoding 控制台”。它在 `category` 中声明 `workspace`，用 `meta.topic` 的 `development` 进入“开发”分类。模板里没有 HTML 控件（`controls` 为空），每个页面都由标准表格、文档、便签和按钮组成，使用者可以在画布上继续改。源码在 `src/tools/buckyos-agent/aiws-packages/vibe-coding/console/`，可以照着做：
+
+- **按钮**绑定[前端宏](app-aiws-ui-macros.md)，读取页面上选中的记录，弹窗确认，再写表、按样板建页或启动一个后台宏。同一个宏用不同的预设值就是不同的入口，例如“集成测试”和“发布测试”。
+- **样板**是普通画布。“新建版本”和“开始开发”用 `ui.createPage` 复制它，使用者改了样板，以后建的页面就跟着变。
+- **后台宏**只声明命令、版本、资源别名和次数。模板不带授权、设备标识和账号，由工作区主人在“系统命令与资源”里绑定，再发布。
+- **历史**写进普通的表，用 `run_id` 对应一次运行，`ui.openRun` 打开它的详情。
+- **导出**时用 `data: ["records", "macros"]` 带上没有放在画布上的空表和宏。`make.ts --refresh` 建一个临时工作区、写入源码、导出并整体替换预装快照。内容变化时先提高 `console/app.json` 的版本。
+
+包里的设备工具 `device/workspace.py` 是源码，不会随模板安装到设备。需要设备程序的模板应当像它一样写明来源、版本和摘要的核对方法，并在工具太旧时让宏停下来说明原因。
+
+#### 0.1.x 旧工作台
+
+以下说明用 HTML 控件实现的旧版工作台，供维护存量工作区时参考。它的快照在 `legacy/`，源码在 `src/`，不再预装。初始化向导在主画布中运行，保存主仓库和手动创建需求都无需后台宏。导出时用 `data: ["req-docs"]` 带上尚未被需求画布引用的空文档目录。
 
 生成器用 `ext.build` 构建按钮和 HTML 控件，分别用 `ext.export_template`、`ext.export` 导出工作区快照和控件源码。按钮发事件，由绑定的宏按主人批准的版本调用命令。Desktop 负责确认、进度、取消和写回冲突。主人可通过“设置自动化”按功能选择未发布的宏，同一资源只绑定一次。确认后先保存授权，再逐个发布，已经发布的版本和成员设置保持原样。
 
 工作台控件通过 `aiws.openCommandGrants(repos)` 提供仓库名。Desktop 根据 Agent 的运行环境预选设备、填入可用的设备标识和配置 ID，并让主人核对系统账号和仓库范围。多个新资源可以共用账号和仓库，也可以单独修改。模板中不要写入作者的设备标识、配置 ID 或系统账号。
 
-预装版 0.1.25 的“核对设备与授权”曾分别绑定 `github.bundle` 和 `coding.project`。试用版 0.1.26 改为开发设备上的显式项目工具。升级时预览变更、核对定制草稿，保留在途任务的设备、根目录和工作树。旧版隐式导入会返回 `COMMAND_REBIND_REQUIRED`，需重新绑定并发布。旧作业权限不能转换为程序执行权限。
+0.1.25 的“核对设备与授权”曾分别绑定 `github.bundle` 和 `coding.project`。试用版 0.1.26 改为开发设备上的显式项目工具。升级时预览变更、核对定制草稿，保留在途任务的设备、根目录和工作树。旧版隐式导入会返回 `COMMAND_REBIND_REQUIRED`，需重新绑定并发布。旧作业权限不能转换为程序执行权限。
 
 0.1.24 的 `macro-sync` 通过 `github.issues@1` 逐批读取 GitHub。首次省略 `since`，之后以最近一次完整同步的时间回退 60 秒查询变更。整轮保持查询条件不变。收到 `truncated: true` 时，将原始 `items.length` 加到 `offset`，再请求下一批。跳过的 PR 和交付 Issue 也占位置。未完成时将续读位置和本次已读条目一起写回，读完后才推进时间。旧工作区需更新命令契约并重新发布“同步 Issue”。
 
@@ -530,7 +542,7 @@ pnpm exec playwright test --config=playwright.aiworkspace.config.ts activity-tem
 - `src/frame/aiworkspace/server/tests/ext.rs`：`template_rich_texts_are_filled_and_template_controls_upgrade` 覆盖占位符替换和模板控件升级
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/SaveTemplateDialog.tsx`：“保存为模板”对话框；同目录的 `outdated.ts` 找出可以升级的控件
 - `src/tools/buckyos-agent/aiws-packages/team-trip/`：团队旅行模板的生成脚本、升级脚本和测试
-- `src/tools/buckyos-agent/aiws-packages/vibe-coding/` 下的 `make.ts`、`src/macros.mjs`、`src/ui/project.js` 和 `src/ui/need.js` 演示预装模板生成、项目布局、宏绑定与执行前确认
+- `src/tools/buckyos-agent/aiws-packages/vibe-coding/`：`make.ts` 和 `console/` 演示只用标准 Block 和宏的预装模板，`src/macros.mjs`、`src/ui/project.js` 和 `src/ui/need.js` 是旧工作台的宏绑定与执行前确认
 - `src/tools/finish_agent_tools_copy.py`：构建系统时把 `aiws-packages/` 下的模板打成预装包
 - buckyos-websdk `src/aiws_write.ts`：`canvasCreate`、`fieldAdd`、`markdownToBlocks`、`commitOps`
 - `src/frame/aiworkspace/aiws/aiws.js` 和 buckyos-websdk `cli/modules/task.ts` 提供后台宏接口及转码进度示例使用的命令

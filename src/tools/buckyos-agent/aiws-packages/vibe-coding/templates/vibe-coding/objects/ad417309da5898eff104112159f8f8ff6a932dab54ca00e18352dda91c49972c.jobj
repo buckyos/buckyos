@@ -1,0 +1,1 @@
+{"content":{"data_ownership":"fresh","fields":[{"field_id":"name","width":150},{"field_id":"detail","width":190},{"field_id":"from","width":170},{"field_id":"state","width":80},{"field_id":"note","width":90}],"source_ref":{"entity_id":"topics","version":{"mode":"live_head"}},"title":"主题","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

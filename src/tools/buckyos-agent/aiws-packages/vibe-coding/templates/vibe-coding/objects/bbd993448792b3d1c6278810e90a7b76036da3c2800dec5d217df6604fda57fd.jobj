@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"name","name":"操作","nullable":true,"type":"text"},{"field_id":"text","name":"提示词","nullable":true,"type":"text"}],"records":{"count":4,"encoding":"jsonl+jcs","file":"cyfile:988da983f455cabe809459c258c2a83298a9ae2f3523ff7423e7bddebadf469a"},"title_field_id":"name"},"schema_version":1,"ws_type":"buckyos.table-source"}

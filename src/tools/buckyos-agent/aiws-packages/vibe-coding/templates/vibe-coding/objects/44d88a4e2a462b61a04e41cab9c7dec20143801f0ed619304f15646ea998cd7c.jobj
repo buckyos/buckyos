@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"name","width":160},{"field_id":"repo","width":110},{"field_id":"path","width":200},{"field_id":"required","width":80},{"field_id":"note","width":240}],"source_ref":{"entity_id":"files","version":{"mode":"live_head"}},"title":"私有文件","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

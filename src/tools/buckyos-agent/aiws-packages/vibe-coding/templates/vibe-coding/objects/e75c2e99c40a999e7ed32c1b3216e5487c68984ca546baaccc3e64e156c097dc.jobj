@@ -1,0 +1,1 @@
+{"content":{"on":{"click":{"kind":"wish","ui":{"blocks":{"picked":{"cell_id":"topics-view"},"runtimes":{"cell_id":"runtimes-view"}},"config":{"kind":"开发"},"samples":{"task":{"entity_id":"s-task"}},"tables":{"ops":{"entity_id":"ops"},"tasks":{"entity_id":"tasks"}}},"wish_id":"front-task"}},"title":"开始开发","view":{"type":"button"}},"schema_version":1,"ws_type":"buckyos.cell"}

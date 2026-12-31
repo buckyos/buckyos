@@ -13,7 +13,8 @@ import { useBlockContext } from '../blocks/useBlockContext'
 import { makeBridge } from '../extensions/bridge'
 import { HtmlRuntime, type HostBridge } from '../extensions/htmlRuntime'
 import { usePhone } from '../shell/shellContext'
-import { answerOf } from './contract'
+import { answerOf, recordId } from './contract'
+import type { UiRecord } from './reader'
 
 /** The code this person let run as a dialog, for as long as the page is open: changed code asks again. */
 const allowedOf = perWorkspace(() => new Set<string>())
@@ -24,8 +25,8 @@ function collecting(full: HostBridge, refusal: string): HostBridge {
   return new Proxy(allowed as HostBridge, { get: (target, key) => Object.hasOwn(target, key) ? target[key as keyof HostBridge] : typeof full[key as keyof HostBridge] === 'function' ? refuse : undefined })
 }
 
-export function BlockDialog({ cellId, name, spec, initial, working, onAnswer, onCancel }: {
-  cellId: string; name: string; spec: UiDialogSpec; initial: Record<string, Json>; working: boolean; onAnswer: (values: Record<string, Json>) => void; onCancel: () => void
+export function BlockDialog({ cellId, name, spec, initial, choices, working, onAnswer, onCancel }: {
+  cellId: string; name: string; spec: UiDialogSpec; initial: Record<string, Json>; choices: Record<string, UiRecord[]>; working: boolean; onAnswer: (values: Record<string, Json>) => void; onCancel: () => void
 }) {
   const store = useStore()
   const phone = usePhone()
@@ -53,14 +54,17 @@ export function BlockDialog({ cellId, name, spec, initial, working, onAnswer, on
       let values = initial
       let errors: Record<string, string> = {}
       for (;;) {
-        const given = await runtime.request('dialog', { name, title: spec.title ?? null, fields: spec.fields, values, errors } as unknown as Json, Infinity, ending.signal)
+        const given = await runtime.request('dialog', { name, title: spec.title ?? null, fields: spec.fields, values, choices, errors } as unknown as Json, Infinity, ending.signal)
         if (ending.signal.aborted) return
         if (given === null || given === undefined) { answer.current.onCancel(); return }
         if (typeof given !== 'object' || Array.isArray(given)) throw new Error(t('aiworkspace.uimacro.dialog.answer'))
         const extra = Object.keys(given).find((key) => !spec.fields.some((field) => field.name === key))
         if (extra) throw new Error(t('aiworkspace.uimacro.error.noField', { dialog: spec.title ?? name, field: extra }))
         const asked: Record<string, Json | undefined> = { ...given }
-        for (const field of spec.fields) if (field.readonly || field.type === 'record') asked[field.name] = initial[field.name]
+        for (const field of spec.fields) {
+          if (field.readonly || (field.type === 'record' && !choices[field.name])) asked[field.name] = initial[field.name]
+          else if (field.type === 'record') asked[field.name] = choices[field.name].find((one) => one.record_id === recordId('record', given[field.name] ?? '')) as Json | undefined
+        }
         const checked = answerOf(spec.fields, asked, t('aiworkspace.uimacro.value.empty'))
         if (Object.keys(checked.problems).length === 0) { answer.current.onAnswer(checked.values); return }
         values = checked.values

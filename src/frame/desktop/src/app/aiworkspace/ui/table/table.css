@@ -388,6 +388,7 @@
 }
 .aiws-table-properties { display: grid; gap: 10px; }
 .aiws-cell-reference, .aiws-ref-input { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.aiws-cell-reference-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aiws-ref-input select { min-width: 0; }
 .aiws-cell-image { display: inline-flex; max-width: 100%; height: 100%; align-items: center; }
 .aiws-cell-image img { max-width: 100%; max-height: 100%; height: 1.7em; object-fit: contain; }

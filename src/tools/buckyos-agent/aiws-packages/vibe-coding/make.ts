@@ -1,15 +1,19 @@
+import { cp } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 
 const at = (path: string) => new URL(path, import.meta.url);
-if (Deno.args.length !== 2 || !["--direct", "--console"].includes(Deno.args[0])) {
-  throw Error("Use make.ts --direct|--console <new directory> to stage the external-command template or the console of standard Blocks separately from the preinstall.");
+const [mode, directory, ...rest] = Deno.args;
+const refresh = mode === "--refresh";
+if (rest.length || !(refresh ? !directory : ["--direct", "--console"].includes(mode) && directory)) {
+  throw Error("Use make.ts --refresh to rebuild the preinstalled console beside this file, make.ts --console <new directory> to stage it elsewhere, or make.ts --direct <new directory> to stage the 0.1.x workbench of src/.");
 }
-const console_ = Deno.args[0] === "--console";
+const console_ = mode !== "--direct";
 const { workspace } = await import(console_ ? "./console/seed.mjs" : "./src/seed.mjs");
-const destination = resolve(Deno.args[1]);
+const scratch = refresh ? await Deno.makeTempDir({ prefix: "vibe-coding-" }) : "";
+const destination = resolve(refresh ? scratch + "/vibe-coding" : directory);
 const output = (name: string) => new URL(name, pathToFileURL(destination + "/"));
-const app = JSON.parse(await Deno.readTextFile(at(console_ ? "console/app.json" : "app.json")));
+const app = JSON.parse(await Deno.readTextFile(at(console_ ? "console/app.json" : "legacy/app.json")));
 const template = {
   id: app.name,
   title: app.show_name,
@@ -111,11 +115,7 @@ async function create() {
 }
 
 async function write({ manifest, files }: Awaited<ReturnType<typeof create>>) {
-  const previous = console_ ? null : await Deno.readTextFile(at("aiws-manifest.json")).catch((error) => {
-    if (error instanceof Deno.errors.NotFound) return null;
-    throw error;
-  });
-  if (previous && JSON.stringify(JSON.parse(previous)) !== JSON.stringify(manifest)) {
+  if (!console_ && JSON.stringify(JSON.parse(await Deno.readTextFile(at("legacy/aiws-manifest.json")))) !== JSON.stringify(manifest)) {
     const [major, minor, patch] = app.version.split(".").map(Number);
     app.version = [major, minor, patch + 1].join(".");
   }
@@ -142,6 +142,32 @@ async function write({ manifest, files }: Awaited<ReturnType<typeof create>>) {
   } finally {
     await Deno.remove(stage, { recursive: true });
   }
+}
+
+const PACKAGE = ["app.json", "aiws-manifest.json", "templates", "controls"];
+
+/** The staged console in place of the package beside this file: all of it, or nothing. */
+async function replace() {
+  const held = (await Deno.readTextFile(at("app.json")).catch(() => null)) && {
+    app: JSON.parse(await Deno.readTextFile(at("app.json"))),
+    manifest: JSON.parse(await Deno.readTextFile(at("aiws-manifest.json"))),
+  };
+  const manifest = JSON.parse(await Deno.readTextFile(output("aiws-manifest.json")));
+  // the same checks as when the product is built
+  const { success, stderr } = await new Deno.Command("python3", {
+    args: ["-B", "-c", "import sys; from pathlib import Path; from finish_agent_tools_copy import _bundle; _bundle(Path(sys.argv[1]))", destination],
+    cwd: at("../../../"),
+  }).output();
+  if (!success) throw Error(new TextDecoder().decode(stderr));
+  if (manifest.controls.length || manifest.workspace_templates[0].requires?.controls?.length) throw Error("The console takes no custom controls");
+  if (held && JSON.stringify(held.manifest) !== JSON.stringify(manifest)) {
+    const [was, now] = [held.app, app].map((one) => one.version.split(".").map(Number));
+    const newer = now.findIndex((n: number, i: number) => n !== was[i]);
+    if (newer < 0 || now[newer] < was[newer]) throw Error("The preinstalled package is " + held.app.version + " with other content. Raise the version in console/app.json: a version never changes what it holds.");
+  }
+  for (const name of PACKAGE) await Deno.remove(at(name), { recursive: true }).catch((error) => { if (!(error instanceof Deno.errors.NotFound)) throw error; });
+  for await (const { name } of Deno.readDir(destination)) await cp(output(name), at(name), { recursive: true });
+  console.log("The preinstalled package is now " + app.version);
 }
 
 const backend = new Deno.Command("node", {
@@ -180,6 +206,8 @@ try {
     }
   }
   await write(await create());
+  if (refresh) await replace();
 } finally {
   await stopBackend();
+  if (refresh) await Deno.remove(scratch, { recursive: true });
 }

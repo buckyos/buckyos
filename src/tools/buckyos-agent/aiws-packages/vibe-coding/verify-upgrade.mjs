@@ -162,7 +162,7 @@ try {
   assert.equal((await read('settings-work')).payload.on.run_pack.wish_id, 'macro-project')
   assert.equal((await read('branch-work')).payload.on.run_config.wish_id, 'macro-lifecycle')
   assert.deepEqual((await read('task-card')).payload.def_ref, prior)
-  assert.equal((await read(prior.entity_id)).payload.provenance.digest, JSON.parse(readFileSync(direct ? direct + '/aiws-manifest.json' : at('aiws-manifest.json'))).controls[0].digest)
+  assert.equal((await read(prior.entity_id)).payload.provenance.digest, JSON.parse(readFileSync(direct ? direct + '/aiws-manifest.json' : at('legacy/aiws-manifest.json'))).controls[0].digest)
   const upgradedHead = await head()
   const again = JSON.parse(upgrade())
   assert.deepEqual([again.control, again.controls, again.macros, again.fields, again.tasks], [false, [], [], [], []])

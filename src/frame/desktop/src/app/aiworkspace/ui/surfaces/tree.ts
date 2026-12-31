@@ -41,8 +41,10 @@ export function isCanvasFolder(store: TreeSource, e: EntityEnvelope | undefined)
   return Boolean(e && e.type_id === 'buckyos.container' && e.kind === 'folder' && store.outline.ancestors(e.entity_id).includes(SURFACES_ROOT))
 }
 
-/** In the canvas navigation: every canvas its members did not take out of it (`config.unlisted`), and the folders. */
+/** In the canvas navigation: every canvas and folder its members did not take out of it (`config.unlisted`). */
 export const isListed = (e: EntityEnvelope): boolean => e.unlisted !== true
+/** Listed, and so is every folder it is in. */
+export const inNavigation = (store: TreeSource, e: EntityEnvelope): boolean => store.outline.ancestors(e.entity_id).every((id) => store.outline.node(id)?.unlisted !== true)
 
 export function entryLabel(e: EntityEnvelope): string {
   if (e.path_only) return aiwsT('aiworkspace.pathnode.folder')
@@ -61,17 +63,18 @@ export function entriesOf(store: TreeSource, parentId: string, byName = false): 
 
 export interface TreeRow { kind: 'folder' | 'surface'; entity: EntityEnvelope; depth: number; collapsed: boolean; childCount: number }
 
-/** The tree as rows, depth first; a collapsed folder hides what is in it. `unlisted`: with the canvases left out of the
+/** The tree as rows, depth first; a collapsed folder hides what is in it. `unlisted`: with what was left out of the
  * navigation. */
 export function treeRows(store: TreeSource, collapsed: ReadonlySet<string>, byName: boolean, unlisted: boolean): TreeRow[] {
   const out: TreeRow[] = []
   const walk = (parentId: string, depth: number) => {
     for (const e of entriesOf(store, parentId, byName)) {
+      if (!unlisted && !isListed(e)) continue
       if (e.kind === 'folder') {
         const shut = collapsed.has(e.entity_id)
         out.push({ kind: 'folder', entity: e, depth, collapsed: shut, childCount: entriesOf(store, e.entity_id).length })
         if (!shut) walk(e.entity_id, depth + 1)
-      } else if (unlisted || isListed(e)) out.push({ kind: 'surface', entity: e, depth, collapsed: false, childCount: 0 })
+      } else out.push({ kind: 'surface', entity: e, depth, collapsed: false, childCount: 0 })
     }
   }
   walk(SURFACES_ROOT, 0)

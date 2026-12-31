@@ -1,0 +1,1 @@
+{"content":{"config":{"interactive":true,"params":{"definitions":[{"default":"样板","id":"version","type":"text"},{"default":"样板","id":"task","type":"text"}],"embedded":true}},"content_folder_id":"s-task-content","kind":"surface","layout":{"mode":"flow"},"title":"任务样板"},"schema_version":1,"ws_type":"buckyos.container"}

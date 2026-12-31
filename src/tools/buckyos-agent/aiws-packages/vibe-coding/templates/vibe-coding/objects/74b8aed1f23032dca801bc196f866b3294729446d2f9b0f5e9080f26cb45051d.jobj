@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"name","width":160},{"field_id":"os","width":90},{"field_id":"alias","width":100},{"field_id":"note","width":320}],"source_ref":{"entity_id":"runtimes","version":{"mode":"live_head"}},"title":"Runtime","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

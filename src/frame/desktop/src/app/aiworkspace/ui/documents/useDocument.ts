@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type RefObject } from 'react'
 import type { Node as PMNode } from 'prosemirror-model'
 import type { EditorView } from 'prosemirror-view'
 import type { EntityEnvelope, RichTextContent } from '../../api/types'
+import { objectTitle } from '../../richtext/html'
 import { useLoad, useStore, useVersion } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { givenTitle, knownPreview, previewOf, previews, readableSource, titleIn, type DocumentPreview } from './preview'
@@ -19,7 +20,7 @@ export function useDocumentPreview(id: string | null | undefined, paused = false
     const known = previews(store)
     if (known.get(id)?.version === version) return
     const read = await store.readBatched<RichTextContent>(id)
-    known.set(id, { version, preview: previewOf(read.content.content) })
+    known.set(id, { version, preview: previewOf(read.content.content, (link) => objectTitle(store, link)) })
   }, [store, id, readable, version, paused])
   const { error, loading } = useLoad(load)
   useEffect(() => { if (id && !readable) previews(store).delete(id) }, [store, id, readable])

@@ -2,6 +2,7 @@
 """The project tool of the VibeCoding console, run on a development device through `external.run`.
 
   python3 workspace.py <config.json> <request>
+  python3 workspace.py --version
 
 The administrator of the device installs this file and the configuration, and names both in the approved command. The
 request is one JSON argument `{action, args, run_id}`; the answer is one JSON object on stdout, a refusal goes to stderr
@@ -12,18 +13,24 @@ which repositories, private files and Agents there are on this device; a request
     "root": "/home/dev/work",
     "repos": {"app": {"checkout": "/home/dev/src/app", "base": "main"}},
     "private": {"app.env": "/home/dev/private/app.env"},
+    "packages": "/home/dev/packages",
     "agents": {"codex": {"change": ["codex", "exec", "--sandbox", "workspace-write", "-"],
                          "report": ["codex", "exec", "--sandbox", "read-only", "-"]}}
   }
 
 `setup` makes one directory per task under `root`: a worktree of the main repository, worktrees of sibling repositories
-beside it, submodules inside it, each on the task's branch, and places the private files listed for them. Asked again it
-keeps the directory, the branches and every file it finds. `run` starts an Agent there with a prompt on its stdin.
-Neither the content nor the place of a private file is ever answered.
+beside it, submodules inside it, and places the private files listed for them. They are on the task's own branch, or at
+the commit the task looks at (a pull request's head, a commit, the target branch). Asked again it keeps the directory, the
+branches and every file it finds. A directory and a branch belong to the task that made them; another task, also one of
+the same name in another workspace, is refused. `run` starts an Agent there with a prompt on its stdin, after it found the
+branch, the commit, the required private files and the candidate package to be what the request says. Neither the content
+nor the place of a private file is ever answered.
 """
 
+import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -36,6 +43,16 @@ SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 REPORT_LIMIT = 24_000
 GUIDE_LIMIT = 4_000
 GUIDES = ("AGENTS.md", "CLAUDE.md")
+VERSION = "0.2.2"
+# the macros of the console refuse a tool that answers a lower number: it does not make the checks they ask for
+TOOL = 2
+LOCK = ".vibe-console.lock"
+MARK = ".vibe-console.json"
+OWNER = "vibeConsoleOwner"
+SYSTEMS = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}
+# nobody is there to answer a question or to wait for a dead connection
+QUIET = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "LC_ALL": "C", "GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "20",
+         "GIT_SSH_COMMAND": os.environ.get("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15")}
 
 
 class Refused(Exception):
@@ -44,8 +61,8 @@ class Refused(Exception):
 
 def git(cwd, *args, ok=(0,), **env):
     done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace",
-                          env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **env})
-    if done.returncode not in ok:
+                          env={**os.environ, **QUIET, **env})
+    if ok is not None and done.returncode not in ok:
         raise Refused(f"git {args[0]} 失败：{(done.stderr or done.stdout).strip()[-600:]}")
     return done
 
@@ -86,6 +103,7 @@ class Device:
         self.repos = config.get("repos", {})
         self.private = config.get("private", {})
         self.agents = config.get("agents", {})
+        self.packages = config.get("packages")
         if not self.root.is_absolute() or not self.root.is_dir():
             raise Refused("设备配置的 root 必须是已有目录的绝对路径。")
 
@@ -108,7 +126,7 @@ class Device:
     def only_one(self, directory):
         """One operation at a time in a task's directory; the system lets go of it when the process ends."""
         directory.mkdir(parents=True, exist_ok=True)
-        with open(directory / ".vibe-console.lock", "a+") as lock:
+        with open(directory / LOCK, "a+") as lock:
             try:
                 if os.name == "nt":
                     import msvcrt
@@ -120,22 +138,37 @@ class Device:
                 raise Refused("这个任务目录里还有一项操作在执行，请等它结束。") from None
             yield
 
+    def owned(self, directory, owner, made=False):
+        """The directory is this task's. One made before anybody asked for it, or by another task, is left alone."""
+        if owner is None:
+            return
+        mark = directory / MARK
+        if mark.exists():
+            if json.loads(mark.read_text("utf-8")).get("owner") == owner:
+                return
+        elif not made and not any(p.name != LOCK for p in directory.iterdir()):
+            mark.write_text(json.dumps({"owner": owner, "tool": VERSION}, ensure_ascii=False), "utf-8")
+            return
+        raise Refused(f"目录 {directory.relative_to(self.root).as_posix()} 是另一个任务的，没有改动它。请给这个任务换一个英文名，再准备开发环境。")
+
     def setup(self, args):
         directory = self.task_dir(args["dir"])
-        branch = args["branch"]
-        if git(self.root, "check-ref-format", "--branch", branch, ok=(0, 1, 128)).returncode:
+        branch = args.get("branch")
+        if branch and git(self.root, "check-ref-format", "--branch", branch, ok=(0, 1, 128)).returncode:
             raise Refused(f"分支名不可用：{branch}")
         repos = args["repos"]
         main = [r for r in repos if r["role"] == "main"]
         if len(main) != 1:
             raise Refused("请在仓库表里指定一个主仓。")
         with self.only_one(directory):
+            self.owned(directory, args.get("owner"))
+            package = self.candidate(args.get("package"))
             home = directory / relative(main[0].get("path") or main[0]["name"], "主仓目录")
-            done = [self.worktree(directory, home, main[0], branch)]
+            done = [self.worktree(directory, home, main[0], args)]
             for repo in repos:
                 path = relative(repo.get("path") or repo["name"], f"{repo['name']} 的目录")
                 if repo["role"] == "sibling":
-                    done.append(self.worktree(directory, directory / path, repo, branch))
+                    done.append(self.worktree(directory, directory / path, repo, args))
                 elif repo["role"] == "submodule":
                     done.append(self.submodule(directory, home, path, repo, branch))
             places = {r["name"]: directory / r["dir"] for r in done}
@@ -146,37 +179,120 @@ class Device:
                 file = home / name
                 if file.is_file() and not file.is_symlink():
                     guide.append({"path": name, "text": file.read_text("utf-8", "replace")[:GUIDE_LIMIT]})
-        return {"dir": str(directory), "branch": branch, "repos": done, "files": files, "missing": missing, "guide": guide}
+        return {"dir": str(directory), "branch": branch, "repos": done, "files": files, "missing": missing, "guide": guide, "package": known(package)}
+
+    def candidate(self, wanted):
+        """The package the task is about, as it is on this device now."""
+        if not wanted:
+            return None
+        name = wanted["name"]
+        if not self.packages or not Path(self.packages).is_absolute():
+            raise Refused("设备配置里没有候选包目录 packages，请设备管理员添加。")
+        root = Path(self.packages)
+        path = inside(root, root / relative(name, "候选包"), "候选包")
+        if not path.is_file():
+            raise Refused(f"设备的候选包目录里没有 {name}。请放好后再准备，或用「调整目标」换一个。")
+        digest = hashlib.sha256()
+        with open(path, "rb") as file:
+            while part := file.read(1 << 20):
+                digest.update(part)
+        found = digest.hexdigest()
+        if wanted.get("sha256") and wanted["sha256"] != found:
+            raise Refused(f"候选包 {name} 和记录的不是同一个：现在是 {found[:12]}，记录的是 {wanted['sha256'][:12]}。请用「调整目标」确认要测的包。")
+        return {"name": name, "sha256": found, "path": str(path)}
+
+    def latest(self, checkout, ref):
+        """The commit a ref has at `origin` now, kept under a name of our own; None and the reason without one."""
+        if git(checkout, "remote", "get-url", "origin", ok=None).returncode:
+            return None, "设备上的仓库没有 origin"
+        own = "refs/vibe-console/" + hashlib.sha256(ref.encode()).hexdigest()[:16]
+        done = git(checkout, "fetch", "--quiet", "--no-tags", "origin", f"+{ref}:{own}", ok=None)
+        return (None, done.stderr.strip()[-300:]) if done.returncode else (out(checkout, "rev-parse", f"{own}^{{commit}}"), "")
+
+    def found(self, checkout, name):
+        return git(checkout, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}", ok=(0, 1, 128)).stdout.strip()
 
     def base_of(self, checkout, known, repo):
         base = repo.get("base") or known.get("base") or "HEAD"
-        found = git(checkout, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}", ok=(0, 1, 128)).stdout.strip()
-        if not found:
-            raise Refused(f"仓库 {repo['name']} 在设备上没有目标分支 {base}，请先在设备上拉取。")
-        return base, found
+        if base != "HEAD":
+            commit, _ = self.latest(checkout, "refs/heads/" + (base[len("origin/"):] if base.startswith("origin/") else base))
+            if commit:
+                return base, commit, ""
+        commit = self.found(checkout, base)
+        if not commit:
+            raise Refused(f"仓库 {repo['name']} 没有目标分支 {base}，远端和设备上都找不到。")
+        return base, commit, "" if base == "HEAD" else f"没能从远端更新，用的是设备上已有的 {base}"
 
-    def described(self, directory, path, repo, branch, base, reused):
-        return {"name": repo["name"], "role": repo["role"], "dir": path.relative_to(directory).as_posix(), "branch": branch,
-                "base": base, "head": out(path, "rev-parse", "HEAD"), "reused": reused}
+    def looked_at(self, checkout, repo, subject):
+        """The commit a review or a test is about. A pull request that moved on is not the one the person chose."""
+        wanted = subject.get("commit") or ""
+        if subject.get("pull"):
+            number = int(subject["pull"])
+            head, why = self.latest(checkout, f"refs/pull/{number}/head")
+            if not head:
+                raise Refused(f"没能取到 {repo['name']} 的 PR #{number}：{why}")
+            if not head.startswith(wanted):
+                raise Refused(f"{repo['name']} 的 PR #{number} 现在是 {head[:12]}，任务记录的是 {wanted[:12]}。请同步 PR，用「调整目标」改成新的提交，再准备一次。")
+            return head
+        commit = self.found(checkout, wanted)
+        if not commit:
+            git(checkout, "fetch", "--quiet", "--no-tags", "origin", *([wanted] if len(wanted) == 40 else []), ok=None)
+            commit = self.found(checkout, wanted)
+        if not commit:
+            raise Refused(f"设备上找不到 {repo['name']} 的提交 {wanted[:12]}。请先把它推到远端，或选有这个提交的设备。")
+        return commit
 
-    def worktree(self, directory, path, repo, branch):
+    def described(self, directory, path, repo, branch, base, reused, **more):
+        return {"name": repo["name"], "role": repo["role"], "dir": path.relative_to(directory).as_posix(), "branch": branch or "",
+                "base": base, "head": out(path, "rev-parse", "HEAD"), "reused": reused, **more}
+
+    def take(self, checkout, branch, start, args):
+        """How Git takes the task's branch: the one there is when it is this task's or a person named it, else a new one."""
+        owner = args.get("owner")
+        if git(checkout, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", ok=(0, 1)).returncode == 0:
+            whose = git(checkout, "config", "--get", f"branch.{branch}.{OWNER}", ok=(0, 1)).stdout.strip()
+            if owner is not None and whose != owner and (whose or not args.get("adopt")):
+                raise Refused(f"分支 {branch} 在设备上已经有了，不是这个任务建立的，没有改动它。请给任务换一个英文名；要沿用它，就在「开发环境」里把分支填成它。" if not whose
+                              else f"分支 {branch} 是另一个任务的，没有改动它。请给这个任务换一个英文名或分支。")
+            return [], branch, "沿用已有分支"
+        pushed = self.latest(checkout, f"refs/heads/{branch}")[0] if args.get("adopt") else None
+        return ["--no-track", "-b", branch], pushed or start, "从远端的同名分支接着做" if pushed else ""
+
+    def worktree(self, directory, path, repo, args):
         checkout, known = self.source(repo["name"])
         inside(directory, path, "仓库目录")
-        base, commit = self.base_of(checkout, known, repo)
+        place = path.relative_to(directory).as_posix()
+        branch, subject, owner = args.get("branch"), args.get("subject"), args.get("owner")
+        base, commit, note = self.base_of(checkout, known, repo)
+        chosen = bool(subject) and subject["repo"] == repo["name"]
+        start = self.looked_at(checkout, repo, subject) if chosen else commit
+
+        def answer(reused, moved=False, more=""):
+            if branch and not reused and owner is not None and more != "沿用已有分支":
+                git(checkout, "config", f"branch.{branch}.{OWNER}", owner)
+            return self.described(directory, path, repo, branch, base, reused, base_commit=commit, moved=moved, note="，".join(n for n in (note, more) if n))
+
         if path.exists() and any(path.iterdir()):
             common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", ok=(0, 128)).stdout.strip()
             own = out(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
             if not common or os.path.realpath(common) != os.path.realpath(own):
-                raise Refused(f"{path.relative_to(directory)} 已有别的内容，没有改动它。")
+                raise Refused(f"{place} 已有别的内容，没有改动它。")
             now = git(path, "symbolic-ref", "--quiet", "--short", "HEAD", ok=(0, 1)).stdout.strip()
-            if now != branch:
-                raise Refused(f"{path.relative_to(directory)} 正在 {now or '游离提交'} 上，不是 {branch}，没有改动它。")
-            return self.described(directory, path, repo, branch, base, True)
+            if now and now != branch:
+                raise Refused(f"{place} 正在 {now} 上，不是 {branch or '要检查的提交'}，没有改动它。")
+            head = out(path, "rev-parse", "HEAD")
+            if now or (not branch and (head == start or not chosen)):
+                return answer(True, more="" if now or head == start else f"目标分支已到 {start[:12]}，目录仍在原来的提交")
+            if out(path, "status", "--porcelain"):
+                raise Refused(f"{place} 有没提交的改动，没有换到 {branch or start[:12]}。请先处理这些改动。")
+            options, target, more = self.take(checkout, branch, start, args) if branch else (["--detach"], start, "")
+            git(path, "checkout", "--quiet", *options, target)
+            return answer(False, True, more)
         path.parent.mkdir(parents=True, exist_ok=True)
         git(checkout, "worktree", "prune")
-        exists = git(checkout, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", ok=(0, 1)).returncode == 0
-        git(checkout, "worktree", "add", "--quiet", *([str(path), branch] if exists else ["--no-track", "-b", branch, str(path), commit]))
-        return self.described(directory, path, repo, branch, base, exists)
+        options, target, more = self.take(checkout, branch, start, args) if branch else (["--detach"], start, "")
+        git(checkout, "worktree", "add", "--quiet", *options, str(path), target)
+        return answer(False, more=more)
 
     def submodule(self, directory, home, path, repo, branch):
         """At the commit the main repository records, from the checkout on this device."""
@@ -186,16 +302,20 @@ class Device:
         name = next((line.split(" ", 1)[0][len("submodule."):-len(".path")] for line in listed if line.split(" ", 1)[1] == path.as_posix()), None)
         if name is None:
             raise Refused(f"主仓没有登记子模块 {path.as_posix()}。")
+        recorded = out(home, "rev-parse", f"HEAD:{path.as_posix()}")
         reused = (place / ".git").exists()
-        if not reused:
+        moved = reused and not branch and out(place, "rev-parse", "HEAD") != recorded
+        if moved and out(place, "status", "--porcelain"):
+            raise Refused(f"子模块 {path.as_posix()} 有没提交的改动，没有换到 {recorded[:12]}。请先处理这些改动。")
+        if not reused or moved:
             git(home, "-c", "protocol.file.allow=always", "-c", f"submodule.{name}.url={checkout}", "submodule", "update", "--init", "--quiet", "--", path.as_posix())
         now = git(place, "symbolic-ref", "--quiet", "--short", "HEAD", ok=(0, 1)).stdout.strip()
-        if now != branch:
+        if now != (branch or ""):
             if now:
-                raise Refused(f"子模块 {path.as_posix()} 正在 {now} 上，不是 {branch}，没有改动它。")
+                raise Refused(f"子模块 {path.as_posix()} 正在 {now} 上，不是 {branch or '主仓登记的提交'}，没有改动它。")
             exists = git(place, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", ok=(0, 1)).returncode == 0
             git(place, "checkout", "--quiet", *([branch] if exists else ["-b", branch]))
-        return self.described(directory, place, repo, branch, out(home, "rev-parse", f"HEAD:{path.as_posix()}"), reused)
+        return self.described(directory, place, repo, branch, recorded, reused, moved=moved)
 
     def place(self, places, file):
         name = file["name"]
@@ -233,6 +353,27 @@ class Device:
                            "head": out(path, "rev-parse", "HEAD"), "dirty": bool(out(path, "status", "--porcelain"))})
         return states
 
+    def ready(self, directory, args):
+        """What the request says is there, found to be so before anything is started."""
+        repos = args["repos"]
+        states = self.state(directory, repos)
+        for repo, now in zip(repos, states):
+            if repo.get("branch") and now["branch"] != repo["branch"]:
+                raise Refused(f"{repo['dir']} 正在 {now['branch']} 上，不是 {repo['branch']}。请切回去，或重新准备开发环境。")
+        places = {repo["name"]: directory / repo["dir"] for repo in repos}
+        missing = [f["name"] for f in args.get("files", []) if f.get("required") and not (f["repo"] in places and (places[f["repo"]] / relative(f["path"], f["name"])).is_file())]
+        if missing:
+            raise Refused(f"缺少私有文件：{'、'.join(missing)}。请设备管理员补上，再准备一次开发环境。")
+        subject = args.get("subject")
+        if subject:
+            now = next((s for s in states if s["name"] == subject["repo"]), None)
+            if now is None or now["head"] != subject.get("commit"):
+                raise Refused(f"目录里的 {subject['repo']} 是 {now['head'][:12] if now else '（没有）'}，不是要检查的 {(subject.get('commit') or '（没有记录）')[:12]}。请重新准备开发环境。")
+            dirty = [s["dir"] for s in states if s["dirty"]]
+            if dirty:
+                raise Refused(f"{'、'.join(dirty)} 有没提交的改动，结果不能代表要检查的提交。请先处理这些改动。")
+        return states
+
     def run(self, args):
         directory = self.task_dir(args["dir"])
         if not directory.is_dir():
@@ -242,14 +383,16 @@ class Device:
             raise Refused(f"设备配置里没有 {args['agent']} 的 {args['mode']} 命令，请设备管理员添加。")
         repos = args["repos"]
         with self.only_one(directory):
-            before = self.state(directory, repos)
+            self.owned(directory, args.get("owner"), made=True)
+            package = self.candidate(args.get("package"))
+            before = self.ready(directory, args)
             had = [content(directory / repo["dir"]) for repo in repos]
             home = directory / repos[0]["dir"]
             program = shutil.which(command[0])
             if not program:
                 raise Refused(f"设备上找不到 {command[0]}。")
-            done = subprocess.run([program, *command[1:]], cwd=home, input=args["prompt"], capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace")
+            done = subprocess.run([program, *command[1:]], cwd=home, input=args["prompt"].replace("{{候选包}}", package["path"] if package else ""),
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
             after = self.state(directory, repos)
             has = [content(directory / repo["dir"]) for repo in repos]
         report = done.stdout.strip()
@@ -257,7 +400,7 @@ class Device:
             raise Refused(f"{args['agent']} 退出码 {done.returncode}：{(done.stderr or report).strip()[-2000:]}")
         for repo, was in zip(after, before):
             repo["commits"] = int(out(directory / repo["dir"], "rev-list", "--count", f"{was['head']}..{repo['head']}")) if was["head"] != repo["head"] else 0
-        return {"report": report[-REPORT_LIMIT:], "truncated": len(report) > REPORT_LIMIT, "repos": after,
+        return {"report": report[-REPORT_LIMIT:], "truncated": len(report) > REPORT_LIMIT, "repos": after, "package": known(package),
                 "changed": had != has or any(a["head"] != b["head"] for a, b in zip(after, before))}
 
     def inspect(self, args):
@@ -265,7 +408,14 @@ class Device:
         return {"dir": str(directory), "repos": self.state(directory, args["repos"])}
 
 
+def known(package):
+    """What may be said of a package: not where it is."""
+    return package and {"name": package["name"], "sha256": package["sha256"]}
+
+
 def main(argv):
+    if argv == ["--version"]:
+        return {"version": VERSION, "tool": TOOL, "sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
     if len(argv) != 2:
         raise Refused(__doc__.split("\n\n")[1].strip())
     config = json.loads(Path(argv[0]).read_text("utf-8"))
@@ -274,7 +424,11 @@ def main(argv):
     action = actions.get(request.get("action"))
     if action is None:
         raise Refused(f"没有这项操作：{request.get('action')}")
-    return action(Device(config), request["args"])
+    args = request["args"]
+    here = SYSTEMS.get(platform.system(), platform.system())
+    if args.get("os") and args["os"] != here:
+        raise Refused(f"这台设备的系统是 {platform.system()}，Runtime 表里写的是别的系统。请改正 Runtime 表，或换一台设备。")
+    return {**action(Device(config), args), "tool": TOOL, "version": VERSION, "system": f"{platform.system()} {platform.release()}"}
 
 
 if __name__ == "__main__":

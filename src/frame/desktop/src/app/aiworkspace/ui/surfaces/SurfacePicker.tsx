@@ -25,7 +25,7 @@ import { openPermissions } from '../blockui/bus'
 import { useShell } from '../shell/shellContext'
 import { usePickerList } from './usePickerList'
 import {
-  allFolders, canMoveInto, COLLAPSED_KEY, createFolderOps, entityPath, entriesOf, entryLabel, folderTrail, isListed, isPathFolder, moveEntryOps, RECENT_KEY,
+  allFolders, canMoveInto, COLLAPSED_KEY, createFolderOps, entityPath, entriesOf, entryLabel, folderTrail, inNavigation, isListed, isPathFolder, moveEntryOps, RECENT_KEY,
   searchEntries, SORT_KEY, SURFACES_ROOT, treeRows, type SortMode,
 } from './tree'
 import './surfaces.css'
@@ -52,7 +52,7 @@ function coarsePointer(): boolean {
 function useRecentSurfaces() {
   const store = useStore()
   const active = useShell().activeSurface
-  const activeId = active && isListed(active) ? active.entity_id : null
+  const activeId = active && inNavigation(store, active) ? active.entity_id : null
   useEffect(() => {
     if (!activeId) return
     let live = true
@@ -109,7 +109,7 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
   const coarse = useMemo(() => coarsePointer(), [])
   const rowHeight = phone || coarse ? 48 : 34
   const activeId = shell.activeSurface?.entity_id ?? null
-  const count = shell.surfaces.filter(isListed).length
+  const count = shell.surfaces.filter((e) => inNavigation(store, e)).length
   const unlisted = shell.surfaces.length - count
   const [showAll, setShowAll] = useState(false)
   const root = store.outline.get(SURFACES_ROOT)
@@ -131,7 +131,7 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
     }
     const out: Row[] = []
     if (count > RECENT_FROM) {
-      const recent = (recentIds ?? []).map((id) => store.outline.get(id)).filter((e): e is EntityEnvelope => Boolean(e && !e.deleted && e.kind === 'surface' && isListed(e))).slice(0, RECENT_SHOWN)
+      const recent = (recentIds ?? []).map((id) => store.outline.get(id)).filter((e): e is EntityEnvelope => Boolean(e && !e.deleted && e.kind === 'surface' && inNavigation(store, e))).slice(0, RECENT_SHOWN)
       if (recent.length > 0) {
         out.push({ type: 'heading', key: 'h-recent', label: t('aiworkspace.surfaces.recent') })
         for (const e of recent) out.push(entryRow(e, 0, false, 0, trailOf(e.entity_id) || null, `aiws-surface-recent-${e.entity_id}`))
@@ -250,9 +250,9 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
       const label = t(clear ? 'aiworkspace.surfaces.clearDefault' : 'aiworkspace.surfaces.setDefault')
       items.push({ id: 'default', testId: `aiws-surface-default-${id}`, label, disabled: settings.loading || !!settings.writeReason, reason: settings.writeReason,
         run: () => { void settings.update({ default_surface: clear ? null : id }, label).then(fail) } })
-      items.push({ id: 'listed', testId: `aiws-surface-listed-${id}`, label: t('aiworkspace.surfaces.listed'), checked: isListed(e), disabled: own !== null, reason: own,
-        run: () => { setSurfaceListed(store, e, !isListed(e)).then(fail, (error: unknown) => store.notify('error', describeError(error))) } })
     }
+    items.push({ id: 'listed', testId: `aiws-surface-listed-${id}`, label: t('aiworkspace.surfaces.listed'), checked: isListed(e), disabled: own !== null, reason: own,
+      run: () => { setSurfaceListed(store, e, !isListed(e)).then(fail, (error: unknown) => store.notify('error', describeError(error))) } })
     items.push({ id: 'permissions', testId: `aiws-surface-permissions-${id}`, label: t('aiworkspace.surfaces.permissions'), run: () => permissions(e) })
     items.push({ id: 'copy-path', testId: `aiws-surface-copy-path-${id}`, label: t('aiworkspace.surfaces.copyPath'), run: () => { void copyPath(e) } })
     items.push({ id: 'sep-delete', separator: true })
@@ -395,7 +395,7 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
                       <span className="aiws-sp-name">{entryLabel(e)}</span>
                       {row.trail && <small className="aiws-sp-trail aiws-muted" data-testid="aiws-surface-trail">{row.trail}</small>}
                     </span>
-                    {!folder && !isListed(e) && <span className="aiws-chip" data-testid="aiws-surface-unlisted">{t('aiworkspace.surfaces.unlisted')}</span>}
+                    {!isListed(e) && <span className="aiws-chip" data-testid="aiws-surface-unlisted">{t('aiworkspace.surfaces.unlisted')}</span>}
                     {!folder && e.entity_id === defaultId && <span className="aiws-chip aiws-chip-derived" data-testid="aiws-surface-default-badge">{t('aiworkspace.surfaces.default')}</span>}
                     {folder
                       ? row.childCount === 0 && !results && <span className="aiws-chip">{t('aiworkspace.surfaces.emptyFolder')}</span>

@@ -2,6 +2,8 @@
 
 用真实的 Zone、设备、浏览器和专用 GitHub 组织，跑 [TODO](../../notepads/aiws-vibe-coding-todo.md) 里的 K01–K04 和 V01–V09。浏览器用例在 `src/frame/desktop/tests/dv/aiworkspace.devices.spec.ts` 和 `aiworkspace.vibe-coding.spec.ts`，这里是搭建、预检、执行和回收的脚本。
 
+预装的 VibeCoding 控制台见[控制台](#控制台)和[系统预装和存量工作区](#系统预装和存量工作区)两节。K01–K04、V01–V09 和其余各节针对 0.1.x 工作台，运行前要在主人的模板库里换成对应的旧版本，见[工作台说明](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/README.md#存量工作区)。
+
 [测试环境](../../notepads/aiws-vibe-coding-test-env.md) 记录了上一版的机器分工。旧配置中的设备登记、工作区和快照需要按本文重新核对。请先更新 Zone、Agent、桌面、设备 daemon 及其命令提供方，再按下面的步骤登记。
 
 脚本默认只读，加 `--write` 才会修改测试环境。运行记录和报告保存在本机归档目录。只会写配置里列出的两个测试仓库，遇到 `buckyos`、`buckyos-enterprise`、`fogworks`、`xunleiopen` 直接拒绝。
@@ -15,15 +17,48 @@
 ```sh
 P=src/tools/buckyos-agent/aiws-packages/vibe-coding
 deno test -A "$P/macros_test.ts" "$P/project_test.ts" test/aiws_vibe_coding/{prepare_test,project_fixture_test}.ts
-node "$P/verify-upgrade.mjs" /path/to/vibe-coding-0.1.22.pikg /path/to/vibe-coding-0.1.23.pikg
+node "$P/verify-upgrade.mjs" /path/to/vibe-coding-0.1.25.pikg /path/to/vibe-coding-0.1.26.pikg /path/to/staged/vibe-coding
 (cd ../buckyos-websdk/cli && deno test -A tests/aiws*_test.ts)
 ```
 
-## 控制台 0.2.0
+## 系统预装和存量工作区
 
-`src/frame/desktop/tests/dv/aiworkspace.console.spec.ts` 用页面上的按钮走完控制台：建版本和任务、开通节点的 GitHub、绑定设备程序并发布、准备环境、计划和开发、只产出报告、同步 Issue 和 PR、其他系统的设备。会真的调用 Codex 或 Claude Code。
+`preinstall.test.mjs` 在本机启动真正的 AIWS 和 NFS 服务，用构建产物里的预装包检查：
 
-先把控制台包装进模板库，每台设备按[控制台说明](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/console/README.md)放好 `workspace.py` 和它的配置，设备的 daemon 要与 Zone 同期构建。用例只读写配置里的仓库和设备目录，不推送。
+- 从未打开过、装着 0.1.25、手工装过 0.2.0、卸载过的四种用户，更新后各有一个条目，来源、版本和摘要正确。
+- 旧工作区的控件、按钮、布局、表、提示词、授权、发布和历史逐项相同。更新时正在执行的一次运行继续原来的操作编号，不会在设备上再启动一次。旧的升级脚本拒绝新版本。
+- 用新模板建的工作区没有授权、发布和 HTML 控件，宏要用的命令、版本和次数都在系统的命令目录里。
+- 同版本的不同内容被拒绝。手工装的更高版本不被覆盖。卸载后重启不会装回，更高版本才会。系统退回上一版时用户的库不降级，再发更高版本后全部恢复。
+
+从仓库根目录运行。先按标准流程构建，再把 `rootfs` 的 `bin` 和 `libexec` 复制到仓库外面，`BUCKYOS_ROOT` 指向这份副本。在仓库里直接运行时，Deno 会读到上层目录的配置，命令目录启动不了。
+
+```sh
+R=<副本目录>
+BUCKYOS_ROOT=$R AIWS_PACKAGES=$R/libexec/buckyos-agent/aiws-packages \
+AIWS_BIN=$R/bin/aiworkspace/aiworkspace NFS_BIN=<nfs_server 程序> \
+  node --test test/aiws_vibe_coding/preinstall.test.mjs
+```
+
+有 0.2.0 预览版的原包时，用 `AIWS_TRIAL_PIKG` 指定它。没有就用当前内容代替。
+
+## 控制台
+
+`src/frame/desktop/tests/dv/aiworkspace.console.spec.ts` 在真实 Zone 上从系统预装的模板新建工作区，用页面上的按钮走完控制台，会真的调用 Codex 或 Claude Code。不需要手工安装模板包。
+
+| 用例 | 内容 |
+| --- | --- |
+| C01 | 核对模板库里的版本、来源和摘要，新建工作区、版本、任务，确认没有任何授权 |
+| C02、C03 | 主人开通节点的 GitHub，绑定设备程序，发布宏，核对命令目录里的版本和次数 |
+| C04 | 准备开发环境，再准备一次，目录、分支和文件不变 |
+| C05 | 生成计划，开发一项 TODO，产生提交 |
+| C06 | 修改测试提示词，集成测试检查 C05 的那个提交 |
+| C07 | 同步 Issue 和 PR，同步两次不重复，Review 选中的 PR |
+| C08 | 复制“集成测试”按钮并改成其他系统，在那台设备上真的执行 |
+| C09 | 发布测试，核对指定候选包的摘要 |
+| C10 | 执行到一半取消 |
+| C11 | 用真实模型整理便签和 Issue，重复整理不改已有主题 |
+
+每台设备先按[控制台说明](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/console/README.md#接入设备)放好 `workspace.py` 和它的配置，设备的 daemon 要认识 `external.run`。用例只读写配置里的仓库和设备目录，不推送。
 
 ```sh
 cd src/frame/desktop
@@ -31,7 +66,7 @@ AIWS_CONSOLE_DV=/secure/vibe/console.json BUCKYOS_TEST_ZONE_ADDRESS=<Zone 地址
   pnpm exec playwright test --config=playwright.dv.config.ts tests/dv/aiworkspace.console.spec.ts
 ```
 
-用例前后相连，工作区和已建的内容记在 `state` 里。加 `-g C05` 可以只重跑一项。换一个 `state` 文件和版本名就是全新一轮。设 `AIWS_SHOTS=<目录>` 会保存各步的截图。
+用例前后相连，工作区、运行编号和已建的内容记在 `state` 里。加 `-g C05` 可以只重跑一项。每一轮新的验收都换一个 `state` 文件和版本名。设 `AIWS_SHOTS=<目录>` 会保存各步的截图。
 
 | 配置字段 | 内容 |
 | --- | --- |
@@ -40,9 +75,14 @@ AIWS_CONSOLE_DV=/secure/vibe/console.json BUCKYOS_TEST_ZONE_ADDRESS=<Zone 地址
 | `title`、`version`、`state` | 新工作区的标题、版本名、过程记录文件 |
 | `repos` | 仓库列表：`name`、`url`、`base`，以及 `main`、`issues`、`pulls` 三个勾选 |
 | `file`、`private` | 要放进工作树的私有文件（`name`、`repo`、`path`）和它的内容。用例核对内容没有进入任何表 |
-| `devices` | 每台设备的 `resource`（`linux`、`macos`、`windows`）和 `binding`，后者就是 `external.run` 的绑定 |
-| `development`、`report` | 开发任务的 `name`、`slug`、`goal`，报告任务的 `slug`、`goal` |
-| `elsewhere` | 可选。在其他设备上准备环境的任务：`resource`、`name`、`slug`、`goal`。加 `agent`（`codex` 或 `claude`）会再产出一份报告 |
+| `devices` | 每台设备的 `resource`（`linux`、`macos`、`windows`）和 `binding`，后者就是 `external.run` 的绑定。第一台用于 C04–C07 |
+| `development`、`report` | 开发任务的 `name`、`slug`、`goal`，集成测试的 `slug`、`goal` |
+| `review` | 要审查的 PR，必须是打开的：`repo`、`pull`、`slug` |
+| `elsewhere` | 可选。在其他系统上执行的任务：`resource`、`os`、`agent`、`name`、`slug`、`goal` |
+| `release` | 可选。发布测试：`resource`、`package`（文件名）、`sha256`、`slug`、`goal` |
+| `tidy` | 可选。整理主题，需要 Zone 配好模型 |
+
+没有配置的可选项会显示为跳过，不算通过。
 
 ## 要准备什么
 

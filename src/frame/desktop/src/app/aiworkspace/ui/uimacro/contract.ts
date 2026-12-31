@@ -4,6 +4,7 @@
  * button binds each name to an object (`on.click.ui`). The core checks both shapes (`aiworkspace_core::uimacro`). */
 
 import type { EventHandler, Json, UiBinding, UiContract, UiField, WishProgram } from '../../api/types'
+import { recordRefId } from 'buckyos'
 import { aiwsT } from '../../i18n'
 
 /** The program API of a macro with a `ui` contract: a host that does not know it refuses to run it. */
@@ -107,9 +108,9 @@ export function valueProblem(spec: ValueSpec, value: Json): string | null {
   }
 }
 
-/** A record as its id, where an id is what counts. */
+/** A record, or a cell that refers to one, as its id, where an id is what counts. */
 export function recordId(type: string, value: Json): Json {
-  return type === 'record' && value && typeof value === 'object' && !Array.isArray(value) ? value.record_id ?? '' : value
+  return type === 'record' && value && typeof value === 'object' && !Array.isArray(value) ? value.record_id ?? recordRefId(value) ?? '' : value
 }
 
 /** The answer of a form, by the fields its dialog declares: null is "left empty". `problems` names the fields to correct. */

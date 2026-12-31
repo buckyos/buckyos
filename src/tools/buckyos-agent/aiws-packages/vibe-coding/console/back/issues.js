@@ -42,6 +42,7 @@ async function run(aiws) {
   }
   aiws.result.rows('issues', 'issues', issues, { key: ['标识'] })
   aiws.result.rows('repos', 'repos', progress, { fields: ['同步结果', '同步时间', '已同步到', '续读位置'] })
+  record(aiws, { 操作: '同步 Issue', 结果: progress.some((repo) => repo.同步结果.startsWith('失败')) ? '有仓库失败' : issues.length + ' 条有变化', 报告: repos.map((repo, i) => repo.名称 + '：' + progress[i].同步结果).join('\n') })
 }
 
 function pathOf(repo) {

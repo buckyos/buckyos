@@ -1700,8 +1700,9 @@ packages and templates like the root's title. Every member reads them in `ws.get
 any), so it travels with the settings: a self-contained package, a clone and a template carry its bytes; a package
 without assets lists it as missing, and where its bytes are absent `ws.list` has no cover. A **Surface's** toolbar is `config.toolbar` on the
 Surface; changing it needs `structure` on that Surface. A load (package, clone, template) and a replay take both as they
-are. `config.unlisted: true` leaves a Surface out of lists of canvases (outline key `unlisted`); it is read, linked and found
-by search as any other. A Cell showing a rich text may carry `config.display: "card"` (else the text itself is shown).
+are. `config.unlisted: true` leaves a Surface out of lists of canvases (outline key `unlisted`), and a folder with everything
+in it; it is read, linked and found by search as any other. It is the only `config` a folder takes, and changing it needs
+`structure` on the folder. A Cell showing a rich text may carry `config.display: "card"` (else the text itself is shown).
 
 A Surface's `config.reading.header` accepts `title`, `title_field:{entity_id,record_id,field_id}`,
 `details:[{entity_id,record_id,field_id},{entity_id,aggregate:"count"}]` and a theme `art` slot.

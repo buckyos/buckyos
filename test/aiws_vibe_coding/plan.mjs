@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
-import app from '../../src/tools/buckyos-agent/aiws-packages/vibe-coding/app.json' with { type: 'json' }
-import { macros as workbench } from '../../src/tools/buckyos-agent/aiws-packages/vibe-coding/src/macros.mjs'
+import released from '../../src/tools/buckyos-agent/aiws-packages/vibe-coding/legacy/commands.json' with { type: 'json' }
+import { macros } from '../../src/tools/buckyos-agent/aiws-packages/vibe-coding/src/macros.mjs'
+
+/** What the macros of each build of the 0.1.x workbench declare: the last one preinstalled, and the trial that `make.ts --direct` stages from src/. */
+export const workbenches = { '0.1.25': released, '0.1.26': macros }
 
 export const ops = ['open_stream', 'describe', 'aiws_job', 'read', 'write', 'mkdir', 'stat', 'rename', 'remove', 'query', 'cancel']
 const platforms = { ood1: 'linux', linux: 'linux', spare: 'linux', windows: 'windows', macos: 'macos', dv: 'linux' }
@@ -64,20 +67,24 @@ export function checkArchive(config, box, wanted = []) {
 export async function workbenchPackage(owner) {
   const { packages } = await owner.call('aiworkspace', 'ext.list_library', {})
   const installed = packages.find((one) => one.pkg_id === 'vibe-coding.buckyos.bns.did')
-  if (installed?.version !== app.version || !installed.templates.some((t) => t.id === 'vibe-coding')) throw Error('Install the Vibe Coding workbench from this build (' + app.version + ')')
+  if (!Object.hasOwn(workbenches, installed?.version) || !installed.templates.some((t) => t.id === 'vibe-coding')) throw Error('Remove Vibe Coding from this library and install the workbench ' + Object.keys(workbenches).join(' or ') + ' by hand. It holds ' + (installed?.version ?? 'none'))
   return installed
 }
 
-export function checkCatalog({ catalog, macros, revision }, flow) {
+/** The commands a workspace needs, against the catalog. The workbench has to be `version` as a whole, or one of them when none is named. */
+export function checkCatalog({ catalog, macros, revision }, flow, version) {
+  const declares = (one) => (key) => {
+    const macro = macros.find((m) => m.wish_id === 'macro-' + key)
+    return macro?.declared && isDeepStrictEqual(macro.draft?.commands, one[key].commands ?? [])
+  }
+  const builds = version ? [workbenches[version]] : Object.values(workbenches)
+  const workbench = (flow && builds.find((one) => Object.keys(one).every(declares(one)))) || builds.at(-1)
   if (!revision || !Array.isArray(catalog) || catalog.some((c) => c.id === 'executor.exec')) throw Error('Missing or unsafe command catalog')
   if (flow && macros.length !== Object.keys(workbench).length) throw Error('Use a dedicated Vibe Coding workbench without extra macros')
   if (!flow && macros.some((one) => !['macro-status', 'macro-ood', 'macro-long', 'macro-slow', 'macro-collect'].includes(one.wish_id))) throw Error('Use the dedicated device test workspace')
   for (const [key, spec] of Object.entries(workbench)) {
     const needs = spec.commands ?? []
-    if (flow) {
-      const macro = macros.find((one) => one.wish_id === 'macro-' + key)
-      if (!macro?.declared || !isDeepStrictEqual(macro.draft?.commands, needs)) throw Error('Install a new workbench with the current command declarations for ' + key)
-    }
+    if (flow && !declares(workbench)(key)) throw Error('The macros of this workspace are of no known workbench: the commands of ' + key + ' differ')
     for (const { id, version, max_calls } of needs) {
       const entry = catalog.find((one) => one.id === id && one.version === version)
       if (!entry?.device || !entry.triggers?.includes('manual') || !(entry.max_calls >= max_calls)) throw Error('Missing or incompatible command: ' + id)

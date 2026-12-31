@@ -987,7 +987,7 @@ fn container_primitive(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow
         if kind == "root" && old != new {
             p.require(ROOT_ID, Cap::Manage)?;
         }
-        if kind == "surface" && old != new {
+        if matches!(kind.as_str(), "surface" | "folder") && old != new {
             let keys = [old, new].into_iter().flatten().filter_map(Value::as_object).flat_map(|c| c.keys());
             for key in keys {
                 if !matches!(key.as_str(), "background" | "page_size") && old.and_then(|c| c.get(key)) != new.and_then(|c| c.get(key)) {
@@ -1138,7 +1138,10 @@ fn container_schema(e: &EntityRow) -> WsResult<()> {
         }
     }
     if let Some(c) = e.payload.get("config") {
-        let c = c.as_object().filter(|_| kind == "surface" || kind == "root" || control).ok_or_else(|| bad("config must be an object on a surface, the root (the Workspace's settings) or a control"))?;
+        let c = c.as_object().filter(|_| matches!(kind, "surface" | "folder" | "root") || control).ok_or_else(|| bad("config must be an object on a surface, a folder, the root (the Workspace's settings) or a control"))?;
+        if kind == "folder" && c.iter().any(|(k, v)| k != "unlisted" || !v.is_boolean()) {
+            return Err(bad("the config of a folder is { unlisted: boolean }"));
+        }
         if canonical_len(&Value::Object(c.clone())) > MAX_CONFIG_BYTES {
             return Err(WsError::limit(format!("config is limited to {MAX_CONFIG_BYTES} bytes")));
         }

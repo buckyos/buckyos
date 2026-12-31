@@ -12,7 +12,7 @@ import { accepted } from '../canvas/surfaceManage'
 import { useAcl } from '../permissions/aclData'
 import { Modal } from '../shell/dialogs'
 import { ShellContext } from '../shell/shellContext'
-import { entryLabel, isListed } from '../surfaces/tree'
+import { entryLabel, inNavigation, isListed } from '../surfaces/tree'
 import { canvasesFor } from './fromNote'
 import { pageDocument, pageDocumentOps, pageExcess, pageObstacles, readPage } from './fromPage'
 import { reasonOf } from './outcome'
@@ -34,7 +34,7 @@ export function PageDocumentDialog({ page, onClose, onMade }: { page: EntityEnve
   const canCreate = store.session.info().capabilities.includes('structure')
   const [title, setTitle] = useState(() => entryLabel(page))
   const [surfaceId, setSurfaceId] = useState(() => {
-    const free = canvases.filter((surface) => surface.layout?.mode === 'free' && isListed(surface))
+    const free = canvases.filter((surface) => surface.layout?.mode === 'free' && inNavigation(store, surface))
     return (free.find((surface) => surface.entity_id === shell?.activeSurface?.entity_id) ?? free[0])?.entity_id ?? (canCreate ? NEW : canvases[0]?.entity_id ?? '')
   })
   const [unlist, setUnlist] = useState(false)

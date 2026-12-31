@@ -1,0 +1,1 @@
+{"content":{"config":{"interactive":true,"params":{"definitions":[{"default":"样板","id":"version","type":"text"}],"embedded":true}},"content_folder_id":"bench-content","kind":"surface","layout":{"mode":"free"},"title":"工作台"},"schema_version":1,"ws_type":"buckyos.container"}

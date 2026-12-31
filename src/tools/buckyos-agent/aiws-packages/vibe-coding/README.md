@@ -1,23 +1,46 @@
-# vibe coding工作台
+# VibeCoding 控制台
 
-AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从「新建工作区 → 开发」创建独立工作区，使用方法见[官方说明](../../../../../doc/zh_CN/aiworkspace.md#vibe-coding工作台)。主画布首次打开时显示初始化向导。可以填写主仓库，也可以先手动记录需求。两种方式都不会授权或运行宏。
+AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。系统安装或更新后，每个用户的模板库里都有它，用「新建 → 开发 → VibeCoding 控制台」创建工作区。使用方法见[官方文档](../../../../../doc/zh_CN/aiworkspace.md#vibecoding-控制台)，画布、宏和设备工具的说明见 [`console/`](console/README.md)。
 
-0.2.0 预览版用标准 Block 重新组织了工作台，源码和说明在 [`console/`](console/README.md)。下面说的是 0.1.x。
-
-## 从哪里改
-
-| 文件 | 用途 |
+| 位置 | 内容 |
 | --- | --- |
-| `src/schema.mjs`、`src/seed.mjs` | 表、字段和选项，画布、默认策略和提示词 |
-| `src/blocks.mjs`、`src/edges.mjs`、`src/app.mjs` | 画布块、连线、HTML 控件及按钮到宏的绑定 |
-| `src/actions.mjs` | 每个宏声明的 WebSDK 命令 ID、版本、资源和调用次数上限 |
-| `src/macros.mjs`、`src/macros/*.js` | 每个宏的声明和正文，`lib.js` 是共用函数 |
-| `src/workflow.mjs`、`src/need.mjs`、`src/task.mjs` | 需求、任务命名、计划、验证和交付的共用规则，界面与宏都用 |
-| `src/ui/` | 初始化向导、主画布、意图、需求、Review、发布与设置 |
+| `app.json`、`aiws-manifest.json`、`templates/` | 预装的模板快照，由 `make.ts --refresh` 生成，不手改 |
+| `console/` | 控制台的源码：表、页面、前端宏、后台宏、设备工具和用例 |
+| `legacy/` | 0.1.25 的快照，冻结。只供旧工作区的升级脚本和用例使用，不进安装包 |
+| `src/`、`macros_test.ts`、`project_test.ts` | 0.1.x 工作台的源码和用例，用于生成 0.1.26 试用版 |
+| `upgrade.mjs`、`verify-upgrade.mjs` | 0.1.x 旧工作区的升级和它的检查，遇到 0.2.0 及以后的包会拒绝 |
 
-## 0.1.26 试用版 · 直接运行项目工具
+## 修改并重新生成
 
-默认预装仍是 0.1.25。新模板需按下文单独构建、安装，由工作区主人确认授权和发布。旧版作业授权不包含 `exec`。遇到 `COMMAND_REBIND_REQUIRED` 时，先按原设备和操作号核对未完成步骤，保留原目录和本地改动。不要在原发布上把 `aiws_job` 换成 Shell 权限。等待独立 Agent Daemon 和 Zone 节点都验收通过后，再切换预装包。
+1. 改 `console/` 下的源码。
+2. 提高 `console/app.json` 的 `version`。用户的模板库拒绝同一版本号下的不同内容。
+3. 在 `src/` 目录生成并检查。需要 `cargo build -p aiworkspace -p nfs_server` 的产物，或用环境变量 `AIWS_BIN`、`NFS_BIN` 指定。
+
+   ```sh
+   P=tools/buckyos-agent/aiws-packages/vibe-coding
+   deno run -A "$P/make.ts" --refresh
+   deno test -A --no-config "$P/console/console_test.ts"
+   uv run python -m unittest discover -s "$P/console/device" -p 'test_*.py'
+   uv run python -m unittest discover -s tools/tests -p 'test_finish_agent_tools_copy.py'
+   ```
+
+`--refresh` 在临时目录里启动本机服务，按源码建一个工作区并导出，再整体替换这个目录下的快照。标准构建把它打成 `rootfs/libexec/buckyos-agent/aiws-packages/vibe-coding-<版本>.pikg`。用 `make.ts --console <新目录>` 可以只导出到别处。
+
+已有工作区不随包更新。新版本只影响之后新建的工作区。
+
+## 存量工作区
+
+0.1.x 和 0.2.0 预览版建立的工作区保留原来的内容、授权、发布和运行记录，系统更新不改动它们，也不转换成新控制台。0.1.x 的表、宏和设备目录与新控制台不同，先在原工作区完成在途任务，再用新模板建工作区继续后面的工作。
+
+需要升级旧工作区的后台宏时，按下文构建 0.1.26 并在原工作区升级。模板库里每个包只保留一个版本，低版本不能覆盖高版本，所以由主人这样做：
+
+1. 在自己的模板库移除 `vibe-coding`，再安装 0.1.26 的 `.pikg`。这不影响已有工作区，也不影响其他用户。
+2. 按下文预览、核对并应用升级。
+3. 移除 0.1.26，再装回系统的 `libexec/buckyos-agent/aiws-packages/vibe-coding-<版本>.pikg`。不装回的话，要到下一个更高版本随系统更新时才会恢复。
+
+### 0.1.26 试用版 · 直接运行项目工具
+
+它是 0.1.25 工作区的升级目标，需按下文单独构建，由工作区主人确认授权和发布。旧版作业授权不包含 `exec`。遇到 `COMMAND_REBIND_REQUIRED` 时，先按原设备和操作号核对未完成步骤，保留原目录和本地改动。不要在原发布上把 `aiws_job` 换成 Shell 权限。
 
 项目准备只需 `dev`。仓库和项目工具由设备管理员事先准备。工作台调用 `external.run@1`，一次传入一个 JSON 参数，得到原始退出码、标准输出和标准错误。宏只接受退出码为零、标准输出完整的 JSON 回执。Git 读取、工作树、隔离和验证由管理员选择的项目工具负责。通用命令路径不会拉取仓库、运行登录脚本或传送文件。
 
@@ -29,7 +52,7 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 | 发布测试 | `github.candidate` 核验构建与签名，`file.copy@1` 的 `candidate` 资源显式复制一个文件。核对摘要和完成状态后，`box` 再读本地文件并核验摘要，然后测试。两个授权根下的相对路径均为 `.buckyos-aiws/artifacts/{sha256}`，目录由管理员准备，复制额度上限为 256 MiB |
 | 检查配置、生成交付清单 | 只使用工作区数据 |
 
-### 配置开发机
+#### 配置开发机
 
 参考工具位于相邻 WebSDK 的 `cli/runtime/vibe.ts`，也随新版本的 BuckyOS Tool 分发。可使用项目自己的工具，输入和回执格式见本目录的 `src/macros/tool.js`、`src/macros/project.js` 及参考工具的 `validateVibeInput`。自有工具按同样的权限和隔离条件部署。不要从待测分支安装执行程序或信任配置。
 
@@ -76,7 +99,7 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 
 预览展示入口提交和说明。核对受信的 `.aiws/prepare` 后再批准布局，缺少依赖时请管理员核对设备清单。同步完成后，分析阶段复用只读基线，首次开发时按批准的清单建立任务分支和工作树。目录标识、任务锁、分支和版本记录保存在设备上。交接时先核对干净状态并冻结原目录，再单独转移数据。只有目标设备已具备对应提交，才能继续。归档前先核对所有本地提交已交付。回收任务工作树会保留本地开发分支和共享 Git 对象库。
 
-### 单独构建与升级
+#### 单独构建与升级
 
 在 BuckyOS 仓库的 `src/` 下运行。需要可用的 AIWS、NFS 调试程序和本机回环端口。下例生成试用版 PIKG，保留导出目录供升级时核对宏和控件。构建和测试不会更新已安装的工作区。
 
@@ -107,9 +130,9 @@ node "$P/upgrade.mjs" --direct "$STAGE/vibe-coding" --zone https://your.zone --w
 unset AIWS_TOKEN
 ```
 
-## 0.1.25 及更早版本
+### 0.1.25 及更早版本
 
-以下是原预装包的配置和升级说明，供核对历史发布和设备目录。新版宿主会停止需要隐式导入文件的旧步骤。若需要这些功能，按上文升级并重新授权。
+以下是当时预装包的配置和升级说明，供核对历史发布和设备目录。新版宿主会停止需要隐式导入文件的旧步骤。若需要这些功能，按上文升级并重新授权。
 
 | 宏 | 逻辑资源 | 作用 |
 | --- | --- | --- |
@@ -129,11 +152,11 @@ unset AIWS_TOKEN
 
 17 个宏使用 v4 声明。主人点「设置自动化」，选择需要的功能、执行 Agent 和设备。每个资源别名只填一次，仓库清单由控件预填，已有绑定沿用原范围。核对后点「授权并发布」，只发布所选的未发布宏，保留原有授权。配置检查、交付清单的命令清单为空，只需选 Agent。要调整范围、撤权或允许定时运行，打开「系统命令与资源」里的「逐条管理命令」。到「宏与授权」重新发布受影响的宏、设置运行成员和定时周期。模板不能指定设备路径、注入环境变量或上传可执行脚本。
 
-## 节点上的设备作业
+### 节点上的设备作业
 
 本机 OOD 和其他 Zone 节点通过内置 Node Executor 执行作业，使用 `node_did`。独立 Agent daemon 使用 `executor_id`。两者都需要已安装的 BuckyOS Tool、可读写的执行 Agent 和管理员显式授予的作业权限。分配节点、开通节点作业、授权并发布工作区宏是三个独立的操作。
 
-### 在本机 OOD 上开通
+#### 在本机 OOD 上开通
 
 1. 在“设置 → Agent 运行环境”中开放节点并分配给 Agent。若已显示“已启用”，直接回到工作台。使用 GitHub 作业时，请先确认节点上的 `gh` 已登录。
 2. Zone 所有者在桌面中打开该工作区和“设置自动化”。如果使用工作区独立页面，请先通过授权提示中的链接在桌面中打开工作区。按需选择 GitHub、开发或验证功能，在“配置资源”中选择该 Agent 和 OOD。分别核对工作区、作业类型和仓库范围，再点“确认开通节点作业”。无需另建系统账号或登记运行环境。
@@ -145,7 +168,7 @@ unset AIWS_TOKEN
 
 若没有开通选项，请确认控制面板运行在目标 OOD 上，所选 Agent 可读写且已启用节点，`executor.owner_agents` 允许执行命令（`exec`），并且没有同名的手工配置覆盖该 Agent 的默认配置。允许的目录必须覆盖节点给该工作区登记的持久根。
 
-### 节点如何选择执行身份
+#### 节点如何选择执行身份
 
 Desktop Lite 在 Windows 和 macOS 上使用当前桌面用户。Linux 节点使用 `executor.owner_agents.run_as` 指定的非特权身份，系统核对 UID 和主组 GID。未开放宿主执行的节点不会自动开放，也不会退回 root。
 
@@ -167,7 +190,7 @@ Desktop Lite 在 Windows 和 macOS 上使用当前桌面用户。Linux 节点使
 
 `aiws-coding` 只声明可选的隔离账号和目录，`ops` 必须只有 `open_stream`。配置存在时，向导遵循该配置的 Agent 清单和账号约束，校验失败不会自动改用共用身份。若 `owner_agents` 本身已隔离且标记为 `AIWS_ISOLATED=1`，向导只提供开发作业。账号选择规则见 `src/kernel/buckyos-api/src/node_executor.rs` 的 `aiws_node_account_and_roots`。
 
-### 管理员手动配置其他节点或自定义运行环境
+#### 管理员手动配置其他节点或自定义运行环境
 
 对于远程节点、已有专用配置或不支持向导开通的节点，仍可按以下步骤登记。独立 Agent daemon 沿用签发设备时的账号、权限和配置，按 `executor_id` 选择。
 
@@ -184,7 +207,7 @@ xagent runtime check ood_dev
 
 在本机 OOD 上使用共用身份时，请直接使用向导生成的权限，手动配置不接受 `AIWS_JOB_KIND`。
 
-### 开发与验证环境
+#### 开发与验证环境
 
 请在运行窗口核对执行器。设备按本次确认的选择启动 `codex` 或 `claude`。Linux 和 macOS 上通过向导开通的共用账号开发作业会在节点的 `PATH` 末尾追加执行账号的 `~/.local/bin`，仅用于启动这两个工具。执行器不加载交互式 Shell 的配置。隔离账号和手动配置的设备需要确保工具在作业的 `PATH` 中。
 
@@ -263,7 +286,7 @@ test -e "$hooks/buckyos.sh" || install -m 700 test/aiws_vibe_coding/hooks/worktr
 
 0.1.17 工作区可在库中更新工作台控件，已有样例需由本人在「工作区配置」核对后点「清除样例」。以下脚本也支持 0.1.16 的宏迁移。
 
-完成 BuckyOS 升级并在主人的工作区库中安装本目录 `app.json` 对应版本后，在可信开发机上进入此源码目录。通过环境变量 `AIWS_TOKEN` 提供工作区主人的短期会话，只向自己的 HTTPS Zone 发起请求。先预览并核对目标、控件和宏清单，再传回该次预览的摘要。
+完成 BuckyOS 升级，并在主人的模板库中安装目标版本（0.1.25 见 `legacy/`，0.1.26 用 `--direct`）后，在可信开发机上进入此源码目录。通过环境变量 `AIWS_TOKEN` 提供工作区主人的短期会话，只向自己的 HTTPS Zone 发起请求。先预览并核对目标、控件和宏清单，再传回该次预览的摘要。
 
 ```sh
 node upgrade.mjs --zone https://your.zone --workspace ws_example
@@ -285,11 +308,13 @@ deno test -A "$P/macros_test.ts" "$P/project_test.ts" ../test/aiws_vibe_coding/{
 uv run python -m unittest discover -s tools/tests -p 'test_finish_agent_tools_copy.py'
 ```
 
-`make.ts` 复用 Desktop 独立测试服务，临时启动本机 AIWS 和 NFS。它在隔离工作区构建定义、写入默认配置并保留空需求文档目录，再导出 `controls/`、`templates/` 和 `aiws-manifest.json`。清单发生变化时，试用版在指定目录递增补丁版本。正常产品构建仍打包原预装目录。
+`make.ts` 复用 Desktop 独立测试服务，临时启动本机 AIWS 和 NFS。它在隔离工作区构建定义、写入默认配置并保留空需求文档目录，再导出 `controls/`、`templates/` 和 `aiws-manifest.json`。清单发生变化时，试用版在指定目录递增补丁版本。标准构建只打包控制台的快照。
 
 打包后执行 `node "$P/verify-upgrade.mjs" /path/to/vibe-coding-0.1.24.pikg /path/to/vibe-coding-0.1.25.pikg`。也可用 0.1.22 或 0.1.23 作为源版本。脚本通过 Python 3 读取包版本，在临时 AIWS 和 NFS 服务中用旧模板创建工作区，检查预览、升级和重复执行。0.1.23 和 0.1.24 用例还会核对原有 47 条 Issue、人工补充、同步断点及缺少授权时的项目预览。
 
 ## 独立验证预装路径
+
+安装、更新、存量工作区和恢复由 [`test/aiws_vibe_coding/preinstall.test.mjs`](../../../../../test/aiws_vibe_coding/preinstall.test.mjs) 在本机服务上检查，见[验收说明](../../../../../test/aiws_vibe_coding/README.md#系统预装和存量工作区)。下面的步骤用打好的包跑浏览器用例。
 
 以下步骤也从 `src/` 开始。只向临时目录写入 PIKG。`pack_aiws_packages` 会用产物替换传入目录下的包源码，务必只传构建副本。
 
@@ -309,7 +334,7 @@ export AIWS_E2E_PACKAGE_VERSION="$(node -p "require('./tools/buckyos-agent/aiws-
 export AIWS_E2E_PIKG="$AIWS_STAGE/aiws-packages/vibe-coding-$AIWS_E2E_PACKAGE_VERSION.pikg"
 buckyos pikg info "$AIWS_E2E_PIKG"
 cd frame/desktop
-AIWS_E2E_TAG=vibe-coding pnpm exec playwright test -c playwright.aiworkspace.config.ts vibe-coding.spec.ts
+AIWS_E2E_TAG=vibe-console pnpm exec playwright test -c playwright.aiworkspace.config.ts vibe-console.spec.ts
 ```
 
 确保 AIWS 的运行时已安装包含命令目录的新版 WebSDK。浏览器用例在本机用临时 Agent 走真实的宏领取、步骤记账和设备作业，GitHub 和编码工具使用替身。检查浏览器用例确实执行并通过。缺少 `AIWS_E2E_PIKG` 或指定其他包时，专用用例会跳过。

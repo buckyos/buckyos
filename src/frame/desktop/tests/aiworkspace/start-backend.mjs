@@ -26,8 +26,9 @@ if (!existsSync(binary)) throw new Error(`aiworkspace binary not found: ${binary
 
 const root = mkdtempSync(join(tmpdir(), 'aiws-e2e-'))
 const data = process.env.AIWS_E2E_DATA ?? join(root, 'data')
-const preinstalled = join(root, 'preinstalled')
-mkdirSync(preinstalled)
+// a folder of the caller's, which it may change before it asks for a restart (test/aiws_vibe_coding/preinstall.test.mjs)
+const preinstalled = process.env.AIWS_E2E_PREINSTALLED ?? join(root, 'preinstalled')
+mkdirSync(preinstalled, { recursive: true })
 const packagePath = process.env.AIWS_E2E_PIKG
 const expectedVersion = process.env.AIWS_E2E_PACKAGE_VERSION
 if (packagePath || expectedVersion) {

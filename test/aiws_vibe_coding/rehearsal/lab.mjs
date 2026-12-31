@@ -111,6 +111,8 @@ export class Lab {
       })
       return { child, status }
     }
+    // a kind of job that starts a program of its own adds it here, to be stopped with the run
+    launch.children = children
     this.running.add(cancel)
     const timer = setInterval(() => {
       call('proc.heartbeat', {}).then((r) => r.cancel && cancel()).catch(cancel)
@@ -156,7 +158,8 @@ export class Lab {
         if (body.error) body = { code: body.error.code, error: body.error.detail }
         child.stdin.write(JSON.stringify({ id: msg.id, body }) + '\n')
       }
-      if (await status !== 0) throw Error('macro exited abnormally')
+      // a macro that threw says so in its results: the service ends the run with it, as it does for the real runner
+      await status
       const results = JSON.parse(readFileSync(join(root, 'output/.aiws/results.json'), 'utf8'))
       await call('proc.program', { source, results, log: '', files: {} })
       await call('proc.report', { finished: true })

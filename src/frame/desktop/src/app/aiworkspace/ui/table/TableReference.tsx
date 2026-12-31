@@ -43,7 +43,8 @@ export function ReferenceDisplay({ field, value, print }: { field: ValueDef; val
   if (!id) return null
   if (!entity || !readableTarget(entity, field)) return <span className="aiws-muted">{t('aiworkspace.table.ref.unavailable')}</span>
   if (field.ref_purpose === 'image') return <ImageValue key={id} entity={entity} />
-  return <span className="aiws-cell-reference">{entity.title ?? entity.name ?? id}
+  const name = entity.title ?? entity.name ?? id
+  return <span className="aiws-cell-reference">{print ? name : <span className="aiws-cell-reference-name" title={name}>{name}</span>}
     {!print && shell && field.ref_purpose === 'canvas' && <button type="button" aria-label={t('aiworkspace.table.ref.enter')} title={t('aiworkspace.table.ref.enter')}
       onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); shell.selectSurface(id); shell.setTopMode('canvas') }}><ExternalLink size={14} /></button>}
   </span>

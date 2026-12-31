@@ -1,39 +1,23 @@
 {
   "manifest_version": 7,
   "purpose": "aiws",
-  "host_api": {
-    "html": 8
-  },
-  "controls": [
-    {
-      "digest": "sha256:9b9a6e5e79b069613850dcca563e482bb0742b334f4786647ea4e5dd05144b35",
-      "dir": "controls/vibe-workbench/",
-      "ident": "did:bns:buckyos#vibe-workbench",
-      "kind": "html",
-      "name": "vibe-workbench",
-      "title": "开发工作台",
-      "version": 1
-    }
-  ],
+  "host_api": {},
+  "controls": [],
   "workspace_templates": [
     {
       "category": "workspace",
-      "description": "从空白看板开始。可手动记录需求和计划，也可通过向导连接 GitHub，按需启用开发、验证和交付。",
-      "digest": "sha256:4c6c753a10ba6319123b6866e9b99cd369a9e5e08f0879724fd97880ab6315cf",
+      "description": "用普通的表格、按钮和画布管理版本、任务和执行记录。每个块都可以改、可以换。设备和 GitHub 由主人单独批准。",
+      "digest": "sha256:f1f15672b194c3d6ddc66536fd15c74b68c74be34331d48b51fa3ff34b2169a1",
       "id": "vibe-coding",
       "meta": {
         "topic": "development"
       },
       "requires": {
-        "controls": [
-          "did:bns:buckyos#vibe-workbench"
-        ],
-        "host_api": {
-          "html": 8
-        }
+        "controls": [],
+        "host_api": {}
       },
       "snapshot": "templates/vibe-coding/snapshot.json",
-      "title": "vibe coding工作台"
+      "title": "VibeCoding 控制台"
     }
   ]
 }

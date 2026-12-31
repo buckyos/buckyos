@@ -1,0 +1,1 @@
+{"content":{"on":{"click":{"kind":"wish","ui":{"backends":{"sync":{"wish_id":"back-pulls"}},"config":{"what":"同步 PR"},"tables":{"ops":{"entity_id":"ops"}}},"wish_id":"front-sync"}},"title":"同步 PR","view":{"type":"button"}},"schema_version":1,"ws_type":"buckyos.cell"}

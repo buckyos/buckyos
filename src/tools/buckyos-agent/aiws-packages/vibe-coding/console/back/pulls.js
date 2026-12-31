@@ -1,8 +1,9 @@
-/* A pull request belongs to the version of the task whose branch it is from, one without a task to the default version. */
+/* A pull request belongs to the version of the task that works on its branch of its repository. One without a task keeps its
+ * version, a new one gets the version the button is on, or the default one. */
 async function run(aiws) {
   const known = new Map(rowsOf(aiws, 'pulls').map((row) => [row.标识, row]))
-  const branches = new Map(rowsOf(aiws, 'tasks').filter((task) => task.分支).map((task) => [task.分支, task.版本]))
-  const usual = rowsOf(aiws, 'versions').find((version) => version.默认 && version.状态 !== '已隐藏')?.标识 ?? ''
+  const branches = new Map(rowsOf(aiws, 'tasks').flatMap((task) => (task.仓库清单 ?? []).filter((repo) => repo.branch).map((repo) => [repo.name + '\n' + repo.branch, task.版本])))
+  const usual = aiws.request.params?.version || rowsOf(aiws, 'versions').find((version) => version.默认 && !version.隐藏)?.标识 || ''
   const repos = rowsOf(aiws, 'repos').filter((repo) => repo['同步 PR'] && repo.地址)
   if (!repos.length) throw Error('没有勾选「同步 PR」的仓库。')
   const out = []
@@ -25,7 +26,7 @@ async function run(aiws) {
   }
   if (problems.length === repos.length) throw Error(problems.join('\n'))
   aiws.result.rows('pulls', 'pulls', out, { key: ['标识'] })
-  aiws.result.text('report', [out.length + ' 条有变化。', ...problems].join('\n\n'), { title: '同步 PR' })
+  record(aiws, { 操作: '同步 PR', 结果: problems.length ? '有仓库失败' : out.length + ' 条有变化', 报告: [...out.map((row) => '- ' + row.仓库 + ' #' + row.编号 + '　' + row.状态 + '　' + row.标题), ...problems].join('\n') })
 
   function push(repo, id, pull) {
     const 标识 = id + '#' + pull.number
@@ -33,7 +34,7 @@ async function run(aiws) {
     const row = {
       标识, 标题: line(pull.title), 仓库: repo.名称, 编号: pull.number, 分支: pull.headRefName, 目标分支: pull.baseRefName, 提交: pull.headRefOid, 作者: pull.author?.login ?? '', 地址: pull.url,
       状态: pull.state === 'MERGED' ? '已合并' : pull.state !== 'OPEN' ? '已关闭' : pull.isDraft ? '草稿' : '待 Review', 更新时间: pull.updatedAt,
-      版本: branches.get(pull.headRefName) ?? (old?.版本 || usual),
+      版本: branches.get(repo.名称 + '\n' + pull.headRefName) ?? (old?.版本 || usual),
     }
     if (old && ['标题', '状态', '提交', '版本'].every((name) => (old[name] ?? '') === row[name])) return
     out.push(row)

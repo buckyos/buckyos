@@ -8,7 +8,7 @@ type Json = any
 const ALICE = 'tok-alice'
 const LIBRARY = 'vibe-coding.buckyos.bns.did-vibe-coding'
 
-test.skip(!process.env.AIWS_E2E_PIKG?.includes('vibe-coding'), 'Set AIWS_E2E_PIKG and AIWS_E2E_PACKAGE_VERSION to preinstall the vibe-coding package')
+test.skip(!(process.env.AIWS_E2E_PIKG?.includes('vibe-coding') && process.env.AIWS_E2E_PACKAGE_VERSION?.startsWith('0.1.')), 'Set AIWS_E2E_PIKG and AIWS_E2E_PACKAGE_VERSION to a packed 0.1.x workbench (legacy/ of the vibe-coding package)')
 
 const control = (page: Page, id: string): FrameLocator => page.getByTestId('aiws-html-active-' + id).frameLocator('iframe.aiws-html-frame')
 

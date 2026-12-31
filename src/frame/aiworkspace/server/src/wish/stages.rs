@@ -178,6 +178,7 @@ pub fn open_stage(state: &Arc<AppState>, caller: &Caller, ws_id: &str, run_id: &
     };
     let mut request = request_params(&params);
     request["run_id"] = json!(run_id);
+    request["workspace_id"] = json!(ws_id);
     let opts = StageOptions {
         kind,
         location: params.get("location").cloned().unwrap_or(json!({})),
