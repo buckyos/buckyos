@@ -239,7 +239,10 @@ class WorkspaceTool(unittest.TestCase):
     def test_it_says_which_it_is(self):
         done = json.loads(subprocess.run([sys.executable, str(TOOL), "--version"], check=True, capture_output=True, text=True).stdout)
         self.assertEqual(done["sha256"], hashlib.sha256(TOOL.read_bytes()).hexdigest())
-        self.assertEqual(done["version"], json.loads(TOOL.parent.with_name("app.json").read_text())["version"])
+        # what an administrator compares it with, and what the macros ask for at least
+        guide = (TOOL.parent.parent / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f'当前版本 {done["version"]}，SHA-256 `{done["sha256"]}`', guide)
+        self.assertIn(f'const TOOL = {done["tool"]}\n', (TOOL.parent.parent / "back" / "lib.js").read_text(encoding="utf-8"))
 
     def test_what_it_refuses(self):
         self.refused("setup", {**self.request, "dir": "../out"}, "相对路径")

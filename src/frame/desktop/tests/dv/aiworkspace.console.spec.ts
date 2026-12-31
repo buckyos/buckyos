@@ -453,7 +453,7 @@ test('C09 a release test looks at the package it names, by its digest', async ({
   await go(owner, '准备开发环境', 'release-setup', { runtime: await device(owner, resource) })
   expect((await task(owner, name)).包摘要).toBe(sha256)
   const { run_id } = await go(owner, 'DO IT!', 'release')
-  expect(await reported(owner, name, run_id, (await task(owner, name)).当前提交)).toContain(`候选包：${file}　sha256 ${sha256}`)
+  expect(await reported(owner, name, run_id, (await task(owner, name)).当前提交)).toContain(`候选包：${file}\u3000sha256 ${sha256}`)
 })
 
 test('C10 a run stopped by hand says so, and leaves the directory as it was', async ({ owner }) => {
@@ -486,21 +486,25 @@ test('C10 a run stopped by hand says so, and leaves the directory as it was', as
 test('C11 the Agent of the Zone makes topics of notes and Issues with a real model', async ({ owner }) => {
   const { page, client } = owner
   test.skip(!config.tidy, 'The Zone has no model to tidy with')
-  await open(owner, 'backlog')
-  const notes = (await outline(owner)).filter((e) => e.parent_id === 'backlog' && e.name === 'idea-1')
-  log('notes', notes.map((e) => e.entity_id))
+  const noted = '同事说导出的日志看不出是哪个版本的程序写的，排查时要来回问。另外想要一个只看最近几行的办法。'
+  if (!(await outline(owner)).some((e) => e.entity_id === 'said')) {
+    expect(await client.commit(ws(), [
+      { op: 'entity.create', entity_id: 'said', type_id: 'buckyos.annotation', parent_id: 'backlog-content', order_key: 's', payload: { kind: 'note', body: noted, style: { look: 'sticky', color: '#fff0ac' } } },
+      { op: 'entity.create', entity_id: 'said-cell', type_id: 'buckyos.cell', parent_id: 'backlog', order_key: 's', placement: { x: 940, y: 136, w: 220, h: 220 }, payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: 'said' } } },
+    ] as Json)).toMatchObject({ status: 'accepted' })
+  }
   const tidy = (await inPage(owner, state.bench, '整理 Topic')).source_id
   const topics = (await inPage(owner, state.bench, '主题')).source_id
   const carry = async () => {
     const before = (await client.ok<Json>('proc.list', { workspace_id: state.workspace_id, wish_id: tidy })).runs.map((one: Json) => one.run_id)
     await open(owner, state.bench)
     await fitAll(page)
-    await block(page, (await inPage(owner, state.bench, '整理 Topic')).entity_id).getByTestId('aiws-wish-next').click()
+    await block(page, (await inPage(owner, state.bench, '整理 Topic')).entity_id).getByTestId('aiws-wish-run').click()
     let run: Json
     await expect.poll(async () => {
       run = (await client.ok<Json>('proc.list', { workspace_id: state.workspace_id, wish_id: tidy })).runs.find((one: Json) => !before.includes(one.run_id))
       return run?.state
-    }, { timeout: 900_000 }).toMatch(/^(succeeded|failed|interrupted)$/)
+    }, { timeout: 1_800_000 }).toMatch(/^(succeeded|failed|interrupted)$/)
     keep({ runs: [...(state.runs ?? []), { what: 'tidy', run_id: run.run_id, state: run.state, error: run.error?.detail ?? null, at: new Date().toISOString() }] })
     log('tidy', [run.run_id, run.state, run.error?.detail ?? null, (await rows(owner, topics)).map((t) => [t.主题, t.说明, t.来源, t.状态, t.备注])])
     expect(run.state, JSON.stringify(run.error)).toBe('succeeded')
@@ -508,11 +512,17 @@ test('C11 the Agent of the Zone makes topics of notes and Issues with a real mod
   await carry()
   const made = await rows(owner, topics)
   expect(made.length).toBeGreaterThan(0)
-  expect(JSON.stringify(made)).toContain('#')
+  // where each came from: the address of the Issue, and the words of the note
+  expect(JSON.stringify(made)).toMatch(/\/issues\/\d+/)
+  expect(JSON.stringify(made)).toContain('看不出是哪个版本')
+  // nothing of the page's own words was taken for an idea
+  for (const one of made) expect(one.来源).toMatch(/\/issues\/\d+|看不出是哪个版本|只看最近几行/)
   await shot(page, 'topics')
   // a remark of the owner stays when it is asked again
   const row = (await client.table(ws(), { source_id: topics, limit: 50 })).rows[0] as Json
   expect(await client.commit(ws(), [{ op: 'table.set_values', source_id: topics, values: [{ record_id: row.record_id, field_id: 'note', value: '主人：下周做', expect: { rev: row.revs.note ?? 0 } }] }] as Json)).toMatchObject({ status: 'accepted' })
   await carry()
-  expect((await rows(owner, topics)).find((t) => t._id === row.record_id)?.备注).toBe('主人：下周做')
+  const again = await rows(owner, topics)
+  expect(again.find((t) => t._id === row.record_id)?.备注).toBe('主人：下周做')
+  expect(new Set(again.map((t) => t.主题)).size).toBe(again.length)
 })

@@ -1,4 +1,4 @@
-import { note, surface, text } from '../src/blocks.mjs'
+import { surface, text } from '../src/blocks.mjs'
 import { assets, backOp, backs, frontOp, fronts, tidyOp } from './macros.mjs'
 import { tables } from './schema.mjs'
 
@@ -94,17 +94,17 @@ add('布置工作区配置',
 const syncing = (id, page, order, key, title, placement) => press(id, page, order, title, front('sync', { backends: { sync: key }, tables: { ops: 'ops' }, config: { what: title } }), placement)
 const unsorted = { filter: { op: 'or', args: [cmp('issues', '处理', 'is_empty'), cmp('issues', '处理', 'eq', optionOf('issues', '处理', '待整理'))] } }
 add('布置未规划意图',
-  text('backlog-head', 'backlog', 'a', rect(40, 24, 640, 90), '# 未规划意图\n先收集，再在版本工作台里整理。[工作区配置](#config)'),
+  // 「整理 Topic」 reads everything in this page's own folder as an idea, so what the page says about itself is kept elsewhere
+  text('backlog-head', 'backlog', 'a', rect(40, 24, 640, 90), '# 未规划意图\n把想法写成便签，随意摆放。在版本工作台整理 Topic 时会读这里的 Issue 和便签。[工作区配置](#config)')
+    .map((op) => op.entity_id === 'backlog-head-data' ? { ...op, parent_id: 'records', order_key: 'y', name: '未规划意图说明' } : op),
   syncing('sync-issues', 'backlog', 'b', 'issues', '同步 Issue', rect(720, 40, 180, 56)),
   view('issues-view', 'backlog', 'c', 'issues', 'Issue', [['标题', 300], ['仓库', 90], ['编号', 70], ['状态', 80], ['处理', 100], ['人工补充', 200], ['地址', 220]], unsorted, rect(40, 136, 860, 420)),
-  note('idea-1', 'backlog', 'd', rect(940, 136, 220, 180), '把想法写成便签，随意摆放。'),
-  note('idea-2', 'backlog', 'e', rect(940, 340, 220, 180), '整理 Topic 时会一起读这里的便签。', 'sticky', '#d9f0ff'),
 )
 
 const forVersion = (source) => ({ filter: cmp(source, '版本', 'eq', { $param: 'version' }) })
 const newTask = (id, order, title, picked, config, placement) => press(id, 'bench', order, title, front('task', { blocks: { picked, runtimes: 'runtimes-view' }, samples: { task: 's-task' }, tables: { tasks: 'tasks', ops: 'ops' }, config }), placement)
 const past = (id, page, order, line) => press(id, page, order, '查看运行', front('history', { blocks: { line }, tables: { ops: 'ops' } }))
-const lines = [['时间', 150], ['操作', 120], ['对象', 170], ['结果', 150], ['附加意图', 160], ['目标', 200], ['设备', 110], ['报告', 320], ['运行', 150]]
+const lines = [['时间', 180], ['操作', 150], ['对象', 170], ['结果', 150], ['附加意图', 160], ['目标', 200], ['设备', 110], ['报告', 320], ['运行', 150]]
 const newestFirst = { sorts: [{ field_id: 'at', direction: 'desc' }] }
 add('布置版本样板',
   text('bench-head', 'bench', 'a', rect(40, 24, 1160, 90), '## 版本工作台\n点左侧的「设计」就能移动、复制、删除和连线，点「运行」再使用按钮。新任务的入口会放在按钮下面，可以随意移动。[操作记录](#oplog)　[工作区配置](#config)'),
@@ -131,14 +131,14 @@ const mine = (source, name) => ({ filter: cmp(source, name, 'eq', { $param: 'tas
 const onTask = { task: 'task-view' }
 const andDevices = { ...onTask, runtimes: 'runtimes-view' }
 add('布置任务样板',
-  view('task-view', 's-task', 'a', 'tasks', '任务信息', [['名称', 200], ['状态', 90], ['目标', 320], ['来源', 220]], { ...mine('tasks', '标识'), config: { layout: 'cards' } }),
+  view('task-view', 's-task', 'a', 'tasks', '任务信息', [['名称', 200], ['状态', 90], ['目标', 320], ['来源', 220]], { ...mine('tasks', '标识'), config: { layout: 'cards', card: { mode: 'summary', title: 'name', status: 'state', summary: 'goal' } } }),
   press('do-goal', 's-task', 'b', '调整目标', front('goal', { blocks: andDevices, tables: { tasks: 'tasks', ops: 'ops' } })),
   press('do-plan', 's-task', 'c', '生成或调整计划', front('plan', { blocks: onTask, backends: { plan: 'plan' }, tables: { ops: 'ops' } })),
   view('todos-view', 's-task', 'd', 'todos', 'TODO', [['任务项', 260], ['状态', 150], ['说明', 320], ['结果', 280]], { ...mine('todos', '任务'), sorts: [{ field_id: 'order', direction: 'asc' }], config: { create_defaults: { task: { $param: 'task' } } } }),
   press('do-run', 's-task', 'e', 'DO IT!', front('run', { blocks: { ...andDevices, todo: 'todos-view' }, backends: { run: 'run' }, tables: { ops: 'ops' } })),
   press('do-state', 's-task', 'f', '设状态', front('state', { blocks: onTask, tables: { tasks: 'tasks', ops: 'ops' } })),
   press('do-setup', 's-task', 'g', '准备开发环境', front('setup', { blocks: andDevices, backends: { setup: 'setup' }, tables: { ops: 'ops' } })),
-  view('env-view', 's-task', 'h', 'tasks', '开发环境', [['环境', 130], ['平台', 80], ['首选 Runtime', 130], ['所在设备', 90], ['分支', 210], ['当前提交', 130], ['目录', 260], ['提交', 130], ['候选包', 150], ['包摘要', 130], ['Agent 说明', 300], ['英文名', 120]], mine('tasks', '标识')),
+  view('env-view', 's-task', 'h', 'tasks', '开发环境', [['环境', 130], ['平台', 80], ['首选 Runtime', 130], ['所在设备', 90], ['分支', 210], ['当前提交', 130], ['目录', 260], ['提交', 130], ['候选包', 150], ['包摘要', 130], ['来源', 240], ['Agent 说明', 300], ['英文名', 120]], mine('tasks', '标识')),
   view('ops-view', 's-task', 'i', 'ops', '执行记录', lines, { ...mine('ops', '任务'), ...newestFirst }),
   past('ops-open', 's-task', 'j', 'ops-view'),
   text('task-notes', 's-task', 'k', null, '## 笔记\n这里的内容每个任务各有一份。想让以后的任务多一份清单或图表，就加到「任务样板」里。'),

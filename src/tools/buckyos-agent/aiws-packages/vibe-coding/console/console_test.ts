@@ -187,3 +187,9 @@ Deno.test("front: what each macro writes is a field of its table", async () => {
     }
   }
 });
+
+Deno.test("front: a run that was cancelled, one that was interrupted and one that failed are told apart in the record", async () => {
+  const ending = new Function(await Deno.readTextFile(new URL("./front/lib.js", import.meta.url)) + "\nreturn ending")();
+  deepEqual(["cancelled", "interrupted", "failed"].map((state) => ending({ state, error: { detail: "x" } }).结果), ["已取消", "已中断", "失败"]);
+  equal(ending({ state: "failed", error: { detail: "额度用完了" } }).报告, "额度用完了");
+});

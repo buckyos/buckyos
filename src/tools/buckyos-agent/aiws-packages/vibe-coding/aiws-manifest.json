@@ -7,7 +7,7 @@
     {
       "category": "workspace",
       "description": "用普通的表格、按钮和画布管理版本、任务和执行记录。每个块都可以改、可以换。设备和 GitHub 由主人单独批准。",
-      "digest": "sha256:c35c325e8453c87595b0c39a5e9a747dd5b58eab9bc3e42c17683202f879087d",
+      "digest": "sha256:f1f15672b194c3d6ddc66536fd15c74b68c74be34331d48b51fa3ff34b2169a1",
       "id": "vibe-coding",
       "meta": {
         "topic": "development"

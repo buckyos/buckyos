@@ -7,7 +7,7 @@
 {"entity_id":"backlog","name":"未规划意图","object_id":"jobj:47130f738721ba00e99f0e52da0933ba7326b25d90982c4c7794edb95443d9df","order_key":"b","parent_id":"surfaces","schema_version":1,"type_id":"buckyos.container"}
 {"entity_id":"backlog-content","name":"未规划意图","object_id":"jobj:f0e97bca2953071c9d39afdc24d53567023fef0512661c1cb8385157802e900c","order_key":"b","parent_id":"canvas-content","schema_version":1,"type_id":"buckyos.container"}
 {"entity_id":"backlog-head","name":"richtext-1","object_id":"jobj:c4adf95a064b97df2603ec5e3c49f0a97b20626ae63d76fe853df127a3af8539","order_key":"a","parent_id":"backlog","placement":{"h":90,"w":640,"x":40,"y":24},"schema_version":1,"type_id":"buckyos.cell"}
-{"entity_id":"backlog-head-data","name":"doc-1","object_id":"jobj:8a29b1b453b2742e164c357f76ea0fd5b5738e5e67cbcb48b52dca4971fa4356","order_key":"a","parent_id":"backlog-content","schema_version":1,"type_id":"buckyos.richtext"}
+{"entity_id":"backlog-head-data","name":"未规划意图说明","object_id":"jobj:e17db09fa78df68f776acfbcac5dc685120301ebda24eb152850e0151bb97046","order_key":"y","parent_id":"records","schema_version":1,"type_id":"buckyos.richtext"}
 {"entity_id":"bench","name":"工作台","object_id":"jobj:d5269d06710dffea43ece8ac85f08480f46d6d6787ceacc9ca48d27f620e3a5a","order_key":"d","parent_id":"s-version","schema_version":1,"type_id":"buckyos.container"}
 {"entity_id":"bench-content","name":"工作台","object_id":"jobj:c2c8f337650212f8862182924b7ee51e164d6c75ffac52a29cecdc422aeebef3","order_key":"d","parent_id":"canvas-content","schema_version":1,"type_id":"buckyos.container"}
 {"entity_id":"bench-head","name":"richtext-1","object_id":"jobj:868856f7c02a8438cd67ac8a351e9f134ce8e5840b4521fc49cc2abcee84862e","order_key":"a","parent_id":"bench","placement":{"h":90,"w":1160,"x":40,"y":24},"schema_version":1,"type_id":"buckyos.cell"}
@@ -38,7 +38,7 @@
 {"entity_id":"do-run","name":"DO IT!","object_id":"jobj:62b84e0b4e547505c3366c028c4c1b995402edc5dcef5e91893b469c96141a96","order_key":"e","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"do-setup","name":"准备开发环境","object_id":"jobj:94a950f8bcfc1504d280a20c00f6ed0d20da9963da636804cc552d01d1f3f5ef","order_key":"g","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"do-state","name":"设状态","object_id":"jobj:fa5eadb511d7b29e2807357b115616f4ea255fc2bc7ce97be309f4ccd6ffeafc","order_key":"f","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
-{"entity_id":"env-view","name":"开发环境","object_id":"jobj:f082a4f04a58d5f7b91d1ab4bb705e2f3600cb30a36b0025139ef395380c4f6a","order_key":"h","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
+{"entity_id":"env-view","name":"开发环境","object_id":"jobj:7e0ef7ff3f13e1334d3466357b9adbcc17dd8a6af2615d35b596d1565e7b7baf","order_key":"h","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"files","name":"私有文件","object_id":"jobj:e1819c495666222412e587415b7eafa6516e87df46078d210440929a3a13d0e8","order_key":"i","parent_id":"records","schema_version":1,"type_id":"buckyos.table-source"}
 {"entity_id":"files-view","name":"私有文件","object_id":"jobj:44d88a4e2a462b61a04e41cab9c7dec20143801f0ed619304f15646ea998cd7c","order_key":"k","parent_id":"config","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"front-default","name":"设为默认版本","object_id":"jobj:e154e4addcf70e88727c65c29c93fc1601f620d04afead47db279bcbbce08293","order_key":"fc","parent_id":"macros","schema_version":1,"type_id":"buckyos.wish"}
@@ -55,10 +55,6 @@
 {"entity_id":"front-version","name":"新建版本","object_id":"jobj:2d10396cab5cdb074776c8397d39aac4a2c30ceb6b2b084d4d89e3279b7882c0","order_key":"fb","parent_id":"macros","schema_version":1,"type_id":"buckyos.wish"}
 {"entity_id":"hidden-view","name":"收起的版本","object_id":"jobj:bd53b863f160b131e0141c1887132cf907f2a85af4275c08e54f2867a1f04b90","order_key":"eb","parent_id":"config","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"hide-version","name":"收起选中的版本","object_id":"jobj:9b00c65ac9a315bc1f11e29795e73788ddc7038bf218bb4876bb602d11748675","order_key":"ea","parent_id":"config","schema_version":1,"type_id":"buckyos.cell"}
-{"entity_id":"idea-1","name":"note-1","object_id":"jobj:0ab26f162ecdd4ef924fab5ed88e908a81d149a56254992f535c1abaaa8fe934","order_key":"d","parent_id":"backlog","placement":{"h":180,"w":220,"x":940,"y":136},"schema_version":1,"type_id":"buckyos.cell"}
-{"entity_id":"idea-1-data","name":"note-1","object_id":"jobj:2c4491e6e45daeb50e041b4edb35e41b0f233702a1d87670e8af5a6c3f9f1d4a","order_key":"d","parent_id":"backlog-content","schema_version":1,"type_id":"buckyos.annotation"}
-{"entity_id":"idea-2","name":"note-2","object_id":"jobj:ae41290029cd56407e121536542ce41f4b141c8de199a1581389e25f6d7cb096","order_key":"e","parent_id":"backlog","placement":{"h":180,"w":220,"x":940,"y":340},"schema_version":1,"type_id":"buckyos.cell"}
-{"entity_id":"idea-2-data","name":"note-2","object_id":"jobj:02e19219f134d271143f0d08b7bb4216a33482aa8d3d6eaea3e838caf223c36b","order_key":"e","parent_id":"backlog-content","schema_version":1,"type_id":"buckyos.annotation"}
 {"entity_id":"issues","name":"Issue","object_id":"jobj:2be6d406bf47bc0e65897382a7fd2ef805e4a338d10a88b0518a5ccbcdc62d3b","order_key":"e","parent_id":"records","schema_version":1,"type_id":"buckyos.table-source"}
 {"entity_id":"issues-view","name":"Issue","object_id":"jobj:390d7c52b5f2967b8aceb2dfd5ccb9d7aea0d7c7bb9f97fb53c267af417e7e4e","order_key":"c","parent_id":"backlog","placement":{"h":420,"w":860,"x":40,"y":136},"schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"macro-issues","name":"wish-1","object_id":"jobj:74ff31b18af81ed6ba5149fb60d2a8ceccc8d91d5dcb920bb45aba2103161fec","order_key":"oa","parent_id":"config","schema_version":1,"type_id":"buckyos.cell"}
@@ -76,10 +72,10 @@
 {"entity_id":"oplog-tidy","name":"richtext-2","object_id":"jobj:fa2822d57457ae949b8b781a3c0e971ca37bbf88148b61b607007ce83c21edf7","order_key":"d","parent_id":"oplog","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"oplog-tidy-data","name":"doc-2","object_id":"jobj:c48376dd1fcd23a922b6c2895765d3b9f95c5379a905029e848549c79b1c3ff7","order_key":"d","parent_id":"oplog-content","schema_version":1,"type_id":"buckyos.richtext"}
 {"entity_id":"oplog-tidy-view","name":"整理 Topic","object_id":"jobj:015093f441bea428f9b6c5334d9fa2c4deff8cd8e81f0d3c4d5936788032e59a","order_key":"e","parent_id":"oplog","schema_version":1,"type_id":"buckyos.cell"}
-{"entity_id":"oplog-view","name":"操作记录","object_id":"jobj:02211fa61af7f4529b8ace622cadd07c3d2c7ba933b03850b08063a38ba1f3a6","order_key":"b","parent_id":"oplog","schema_version":1,"type_id":"buckyos.cell"}
+{"entity_id":"oplog-view","name":"操作记录","object_id":"jobj:0384a354663217a8af4291f182ac7f649cec1739dd1804755ec4e24b7b82e66d","order_key":"b","parent_id":"oplog","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"ops","name":"操作记录","object_id":"jobj:2e379c4b60bb19ebf8ffbb1d5260952fadd449f082062fdc56c94a3b3e1cefcb","order_key":"d","parent_id":"records","schema_version":1,"type_id":"buckyos.table-source"}
 {"entity_id":"ops-open","name":"查看运行","object_id":"jobj:45a849c9f234a481f0530202ae9ad07aa778009cc85eb25906fef4d6d344d43a","order_key":"j","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
-{"entity_id":"ops-view","name":"执行记录","object_id":"jobj:89f59198c453488009eb294398fcf5e69bb6dd42a99605d137605e09cabb22a5","order_key":"i","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
+{"entity_id":"ops-view","name":"执行记录","object_id":"jobj:0f14e9f137b0bfb0aecf47c7280fb9b440e5d115523ef70e67f86f86ddffc30a","order_key":"i","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"prompts","name":"提示词","object_id":"jobj:bbd993448792b3d1c6278810e90a7b76036da3c2800dec5d217df6604fda57fd","order_key":"j","parent_id":"records","schema_version":1,"type_id":"buckyos.table-source"}
 {"entity_id":"prompts-view","name":"提示词","object_id":"jobj:6061d18dbc3b3cab328a3a580832ef2415d2c21bd0d5199dde4a8d9d3b6b3d94","order_key":"m","parent_id":"config","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"pulls","name":"PR","object_id":"jobj:cc14c4485fde980e425445fc6467cc24f06a11f216b60fb7f85c5ecee61b8bb1","order_key":"f","parent_id":"records","schema_version":1,"type_id":"buckyos.table-source"}
@@ -106,7 +102,7 @@
 {"entity_id":"task-notes","name":"richtext-1","object_id":"jobj:a2ab578ff5506c434c46f3a69b90c53e7fae69af8511d737a65a346917e4e98f","order_key":"k","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"task-notes-data","name":"doc-1","object_id":"jobj:abbbfa01327bec814ca0c64c569fb275ca908fde358ccec18c202eb9ff057dc2","order_key":"k","parent_id":"s-task-content","schema_version":1,"type_id":"buckyos.richtext"}
 {"entity_id":"task-version","name":"所属版本","object_id":"jobj:c24789c1617220fdc7ca6b71cc3765f94918852bcbf0e8538bc15fe719a1dd4e","order_key":"l","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
-{"entity_id":"task-view","name":"任务信息","object_id":"jobj:0cbe5f669d1483f3eb60b62f55e1ae7b4fc114aff63fac44c2f72e450b8305b9","order_key":"a","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
+{"entity_id":"task-view","name":"任务信息","object_id":"jobj:d64407b20d8769c582bbd49096805f441d191138fb6fee564f889264ca80d165","order_key":"a","parent_id":"s-task","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"tasks","name":"任务","object_id":"jobj:26d5319cd4558ddf51b171b55c43a9e30afc96f064e0b78f72c5f5e440b20263","order_key":"b","parent_id":"records","schema_version":1,"type_id":"buckyos.table-source"}
 {"entity_id":"tasks-view","name":"任务","object_id":"jobj:c9ca9585a51f9d70ca7c28762d0df56ab89770bc4211a96987a7883984ae691d","order_key":"i","parent_id":"bench","placement":{"h":300,"w":420,"x":40,"y":860},"schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"tidy","name":"整理 Topic","object_id":"jobj:25ff56c2833acce396b8c634bf8ac9268ead8dee2220225ca916daef733f08e5","order_key":"b","parent_id":"bench-content","schema_version":1,"type_id":"buckyos.wish"}

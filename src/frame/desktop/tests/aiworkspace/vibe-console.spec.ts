@@ -162,10 +162,20 @@ test('versions and tasks are pages of ordinary Blocks: no device, no Agent, noth
   await titled(page, 'DO IT!').click()
   await expect(note(page)).toContainText('准备开发环境')
   await titled(page, '调整目标').click()
-  await field(page, 'goal').getByRole('textbox').fill('登录失败时自动重试一次')
+  const goal = '登录失败时自动重试一次\n网络错误和服务端 5xx 都算失败，密码错误不重试。两次之间等一秒，第二次还失败就把原来的错误告诉用户，不要改写成别的说法。\n验收：断网点一次登录，日志里正好有两次请求。'
+  await field(page, 'goal').getByRole('textbox').fill(goal)
   await field(page, 'hint').getByRole('textbox').fill('只试一次')
   await submit(page)
   await expect(note(page)).toContainText('已保存')
+  // the whole goal is on the page as it was written, no line cut off
+  const told = page.locator('.aiws-card-summary')
+  await expect(told).toHaveText(goal)
+  await expect(page.locator('.aiws-card-tail')).toHaveText('未开始')
+  expect(await told.evaluate((el) => {
+    const cut = (one: Element): boolean => (getComputedStyle(one).overflow !== 'visible' && (one.scrollWidth > one.clientWidth + 1 || one.scrollHeight > one.clientHeight + 1)) || [...one.children].some(cut)
+    return cut(el.closest('.aiws-table-card-item')!)
+  })).toBe(false)
+  await shot(page, 'task-goal')
   await titled(page, '设状态').click()
   await field(page, 'state').getByRole('combobox').selectOption('进行中')
   await submit(page)
@@ -188,12 +198,6 @@ test('versions and tasks are pages of ordinary Blocks: no device, no Agent, noth
   await newTask(page, api, ws, '开始开发', { name: '另一件事', goal: '不动布局' }, '0.8.0')
   expect(await placed()).toEqual(moved)
   await open(page, ws, bench)
-  // too small to be read as a link, it is still called what it leads to
-  await fitAll(page)
-  await expect(block(page, link)).toHaveAttribute('data-lod', 'placeholder')
-  await expect(block(page, link)).toHaveText('登录重试')
-  await page.getByTestId('aiws-zoom-menu').click()
-  await page.getByTestId('aiws-zoom-100').click()
   await block(page, link).locator('.aiws-object-link').click()
   await expect(page.getByText('登录失败时自动重试一次').first()).toBeVisible({ timeout: 20_000 })
   // back from a task page to its workbench by the version it shows
@@ -261,6 +265,11 @@ test('versions and tasks are pages of ordinary Blocks: no device, no Agent, noth
   await expect(page.getByTestId('aiws-row').filter({ hasText: '秋季版' })).toBeVisible()
   await open(page, ws, second)
   await expect(page.getByTestId('aiws-row').filter({ hasText: '登录重试' })).toBeVisible()
+  // too small to be read as a link, it is still called what it leads to
+  const far = block(page, (await entries(api, ws, second))[other.任务页.entity_id].entity_id)
+  await fitAll(page)
+  await expect(far).toHaveAttribute('data-lod', 'placeholder')
+  await expect(far).toHaveText('登录重试')
 })
 
 test('the person goes on designing: a copied button with its own platform, a check list for the next tasks, own diagrams that stay', async ({ page, api, context }) => {
@@ -530,6 +539,9 @@ else:
     test.setTimeout(420_000)
     const ws = await prepared(page, api, 'console device')
     const id = ws.workspace_id
+
+    // the page starts without an idea of its own: there is nothing yet in what 「整理 Topic」 reads
+    expect((await outline(api, id)).filter((e) => e.parent_id === 'backlog-content')).toEqual([])
 
     // Issues come into the unplanned page; what a person wrote stays when they are read again
     const issue = { number: 7, state: 'open', updated: '2026-01-01T00:00:00Z', author: 'dev', title: '登录会失败', body: '希望再试一次' }
@@ -818,7 +830,7 @@ else:
     const reviewed = async () => (await opsOf(api, ws, 'app 的重试')).filter((o) => o.操作.startsWith('执行') && o.结果 === '已产出报告')
     expect((await reviewed())[0].报告).toContain('app.txt 是 from the pull request')
     expect((await reviewed())[0].报告).toContain(`仓库 app 的 PR #9，提交 ${heads.app}`)
-    expect(readFileSync(join(root('linux'), 'prompts.log'), 'utf8')).toContain(JSON.stringify(`审查对象：仓库 app 的 PR #9，提交 ${heads.app}`).slice(1, -1).replace(/[^\x00-\x7f]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')))
+    expect(readFileSync(join(root('linux'), 'prompts.log'), 'utf8')).toContain(JSON.stringify(`审查对象：仓库 app 的 PR #9，提交 ${heads.app}`).slice(1, -1).replace(/[^ -~]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')))
 
     // new commits, known here after the next sync: the old directory is not reviewed as if it were them
     const next = push('app', 9, 'pushed later')
@@ -853,7 +865,7 @@ else:
     const digest = (await taskNamed(api, ws, '发布测试')).包摘要
     expect(digest).toBe(createHash('sha256').update('candidate one').digest('hex'))
     await go(page, 'DO IT!')
-    expect((await opsOf(api, ws, '发布测试')).find((o) => o.结果 === '已产出报告').报告).toContain(`候选包：app-0.8.pkg　sha256 ${digest}`)
+    expect((await opsOf(api, ws, '发布测试')).find((o) => o.结果 === '已产出报告').报告).toContain(`候选包：app-0.8.pkg\u3000sha256 ${digest}`)
     writeFileSync(file, 'candidate two')
     await go(page, 'DO IT!', {}, 'failed')
     await expect.poll(async () => (await opsOf(api, ws, '发布测试')).find((o) => o.结果 === '失败' && o.操作.startsWith('执行'))?.报告).toContain('不是同一个')
@@ -871,6 +883,7 @@ else:
 
     // stopped while it runs, with the window closed in between
     await titled(page, 'DO IT!').click()
+    await expect(form(page)).toContainText('按整个目标执行？')
     await field(page, 'hint').getByRole('textbox').fill('慢慢来')
     await submit(page)
     await run(page).getByTestId('aiws-device-confirm').click()

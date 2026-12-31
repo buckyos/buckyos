@@ -2,7 +2,7 @@
 
 这里记录已经搭好、正在运行的这一套环境：有哪些机器和账号，资料放在哪里，怎么使用和维护。要另外搭一套，看 [验收脚本的 README](../test/aiws_vibe_coding/README.md)。验收结果在 [TODO 第 6 节](aiws-vibe-coding-todo.md)。
 
-内容于 2026-12-28 逐台核对，核对后预检 17 项全过。2026-12-30 更新了 Zone 并加了一套控制台 0.2.0 用的设备，见「2026-12-30 的变化」。本文不写密码、令牌和访问 URL，只写它们放在哪里。
+内容于 2026-12-28 逐台核对，核对后预检 17 项全过。2026-12-30 两次更新 Zone，并加了一套控制台用的设备，见「2026-12-30 的变化」和「预装控制台后的变化」。本文不写密码、令牌和访问 URL，只写它们放在哪里。
 
 ## 机器
 
@@ -30,7 +30,7 @@
 - 地址是 `https://test.buckyos.io`，只在内网，没有公网解析。用浏览器打开时，在自己电脑的 hosts 里把 `test.buckyos.io` 和 `sys.test.buckyos.io` 指到 `192.168.1.92`，并信任测试 CA。
 - 测试 CA 在本机 `~/buckycli/ca/buckyos_test_ca_ca_cert.pem`。Zone 证书 2027-12-27 到期。
 - 程序在 390 的 `/opt/buckyos`，系统服务名 `buckyos`。Agent 是 `jarvis.test.buckyos.io`，运行在容器 `buckyos-app-jarvis` 里，镜像 `local/aios-vibe:latest-amd64`。
-- 装的是分支 `worktree-aiws-frontend-macro` 的构建（2026-12-30，`0.7.1+build261230`），模板库里是控制台 0.2.0。
+- 装的是分支 `worktree-aiws-vibe-cutover` 的构建（2026-12-30）。三个用户的模板库里都是系统预装的控制台 0.2.3。
 
 ## 账号
 
@@ -108,7 +108,8 @@ node test/aiws_vibe_coding/reclaim.mjs --config $C --run aiws-20261229-0a1b2c --
 ```
 
 - 四个部分可以只选需要的：`bin` 是 AIWS、OpenDAN 和 node_updater，`pkg` 是 vibe coding 模板包，`web` 是 Desktop，`image` 是 Agent 镜像。
-- `image` 使用已有的 `bin` 构建结果和 Zone 上的模板包，所以改了 Agent 端程序或模板时要一起选。镜像基于本机的 `local/aios-test:0.7.1-amd64`。
+- `pkg` 打包仓库里现有的快照。改了模板源码要先运行 `make.ts --refresh`。
+- `image` 使用已有的 `bin` 构建结果和 Zone 上的 `libexec/buckyos-agent`，所以改了 Agent 端程序或模板时要一起选。镜像基于本机的 `local/aios-test:latest-amd64`，它要由 `build_aios` 在 2026-12-29 以后构建。更早的镜像里没有 `libexec/buckyos-tool/runtime/deno`，后台宏会报 `the installed BuckyOS command provider did not answer`。
 - 全部更新约 5 分钟，最后会重启 Zone 并等它恢复。
 
 ## 关机和重启
@@ -150,6 +151,17 @@ Zone 更新到分支 `worktree-aiws-frontend-macro`，用来测[控制台 0.2.0]
 - Windows 的新 daemon 由本机用 MinGW 交叉编译，桌面控制是空实现，只用于执行命令。
 - 控制台用例的配置和过程记录在本机 `~/aiws-vibe-test/console/`。`config-full.json` 是最终一轮，跑法见[验收脚本的 README](../test/aiws_vibe_coding/README.md)的「控制台 0.2.0」。
 - 390 的 AICC 没有可用模型。要测「整理 Topic」，先给它配一个模型。
+
+## 预装控制台后的变化
+
+同一天晚些时候，Zone 更新到分支 `worktree-aiws-vibe-cutover`，控制台改为系统预装，见[切换实施记录](aiws-vibe-coding-cutover-impl.md)。
+
+- **还原。** 更新前的整机快照是 390 的 `beforecutover20261230`，停服后拍的。执行 `sudo qm rollback 390 beforecutover20261230` 会丢失之后的全部内容。
+- **范围。** 标准发布构建的服务程序、整个 `libexec`、Desktop 和 Agent 镜像（同时标为 `vibe-cutover-amd64`）。激活页、OpenDAN 网页、文本编辑器、系统测试应用和 `cyfs-gateway` 没有更新。
+- **模型。** 装了产品目录里的 `Qwen3.5 4B (Q4_K_M)`，用 CPU 推理，上下文设为 32K，闲置 5 分钟退出。不用时在「本地模型」里卸载。
+- **设备工具。** 391、394、395 的 `workspace.py` 换成 0.2.2，旧文件留作 `workspace.py.0.2.0`。391 的配置加了候选包目录 `/home/dev/console-zone-1230/packages`，Codex 的 `report` 改为 `workspace-write`，原配置是 `config.json.0.2.0`。
+- **Mac 的地址**变成 `192.168.1.181`，SSH 主机指纹没有变，可以加 `-o HostKeyAlias=192.168.1.144`。
+- **用例配置**是 `~/aiws-vibe-test/console/` 的 `config-cutover.json`（分步）和 `config-cutover-final.json`（连续一轮）。
 
 ## 特殊设置
 
