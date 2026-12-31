@@ -45,6 +45,7 @@ const PADDING = 22
 export interface TableCardsProps {
   onCheckin?: (id: string) => void
   highlight?: string
+  picked?: string
   revealKey?: number
   card?: CardFields<FieldDef> | null
   itemFields?: Json
@@ -186,7 +187,7 @@ function useCardColors(scrollRef: RefObject<HTMLDivElement | null>, on: boolean)
   return on ? colors : null
 }
 
-function Card({ onCheckin, computed, onField, stopFields, route, highlight, card: mapped, photo, singleDay, itemStyle, columns, duration, sourceId, row, lines, style, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift, measure, colors, rendered, pager }: TableCardsProps & {
+function Card({ onCheckin, computed, onField, stopFields, route, highlight, picked, card: mapped, photo, singleDay, itemStyle, columns, duration, sourceId, row, lines, style, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift, measure, colors, rendered, pager }: TableCardsProps & {
   rendered?: RenderedCard
   duration?: number; route?: MapRoute; photo?: PreviewFile; row: QueryRow; lines: FieldDef[]; style: CSSProperties; shift: TreeShift | null
   measure?: { index: number; ref: (node: HTMLDivElement | null) => void }; colors?: CardColors | null
@@ -232,7 +233,7 @@ function Card({ onCheckin, computed, onField, stopFields, route, highlight, card
   return (
     <div role="listitem" className={`aiws-table-card-item${measure ? ' is-plain' : ''}`} style={{ ...style, ...look, ...(place ? { '--aiws-tree-depth': place.depth } : {}) } as CSSProperties}
       ref={measure?.ref} data-index={measure?.index} data-tree-depth={place ? place.depth : undefined} aria-level={place ? place.depth + 1 : undefined}>
-      <div ref={bindCard} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click() } }} className={`aiws-table-card${selected || highlight === row.record_id ? ' is-selected' : ''}${place?.context ? ' is-context' : ''}`} data-current-stop={highlight === row.record_id || undefined} data-testid="aiws-table-card" data-record-id={row.record_id}
+      <div ref={bindCard} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click() } }} className={`aiws-table-card${selected || highlight === row.record_id || picked === row.record_id ? ' is-selected' : ''}${place?.context ? ' is-context' : ''}`} data-current-stop={highlight === row.record_id || undefined} data-picked={picked === row.record_id || undefined} data-testid="aiws-table-card" data-record-id={row.record_id}
         data-context={place?.context ? 'true' : undefined} aria-pressed={selection ? selected : undefined} {...press}>
         {custom ? <>
           {selection && <span className="aiws-table-card-check" data-checked={selected} />}{custom}</> : <>

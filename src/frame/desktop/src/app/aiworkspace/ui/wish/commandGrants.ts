@@ -35,7 +35,12 @@ export function grantRows(data: WorkspaceCommands) {
 export function publication(data: WorkspaceCommands, macro: DelegatedMacro) {
   const agents = new Set<string>()
   const missing = new Set((macro.draft?.missing ?? []).map(commandKey))
-  const commands = (macro.draft?.commands ?? []).map((need) => {
+  const granted = (need: MacroCommand) => data.grants.some((item) => commandKey(item) === commandKey(need))
+  // of the devices a parameter chooses among, those not approved are not part of what is published
+  const spare = (need: MacroCommand) => !missing.has(commandKey(need)) && !granted(need) &&
+    (macro.draft?.params ?? []).some((param) => param.type === 'resource' && param.command === need.id) &&
+    macro.draft!.commands.some((other) => other.id === need.id && granted(other))
+  const commands = (macro.draft?.commands ?? []).filter((need) => !spare(need)).map((need) => {
     const key = commandKey(need)
     const contract = definitionOf(data.catalog, need)
     const grant = data.grants.find((item) => commandKey(item) === key)
@@ -70,6 +75,7 @@ export function needsDeviceSetup(macro: DelegatedMacro | null | undefined) {
     missing.length > 0 && missing.every((cmd) => cmd.version === 1 && /^(github|coding)\./.test(cmd.id))
 }
 
+/** What the setup steps can bind on their own, by what it is for. The rest is in `setupRest`. */
 export function setupGroups(data: WorkspaceCommands) {
   const groups = new Map<string, DelegatedMacro[]>()
   for (const macro of data.macros) {
@@ -84,6 +90,19 @@ export function setupGroups(data: WorkspaceCommands) {
   }
   const order = (key: string) => key === 'read' ? 0 : key === 'workspace' ? 1 : key === 'write' ? 3 : 2
   return new Map([...groups].sort(([a], [b]) => order(a) - order(b)))
+}
+
+/** The macros the setup steps leave out: some command of theirs names a program, an account or a folder nobody can guess. */
+export function setupRest(data: WorkspaceCommands, groups: ReturnType<typeof setupGroups>): DelegatedMacro[] {
+  const covered = new Set([...groups.values()].flat())
+  return data.macros.filter((macro) => !covered.has(macro) && !!macro.draft?.commands.length)
+}
+
+/** Every command of the macro runs on a GitHub or development device that is granted: only its repositories may be missing. */
+export function onlyRepositories(data: WorkspaceCommands, macro: DelegatedMacro): boolean {
+  const commands = macro.release && macro.draft?.commands
+  return !!commands && commands.length > 0 && commands.every((cmd) =>
+    deviceKind(definitionOf(data.catalog, cmd)) && data.grants.some((g) => commandKey(g) === commandKey(cmd)))
 }
 
 export interface DeviceChoice {

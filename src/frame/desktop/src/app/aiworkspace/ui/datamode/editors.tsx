@@ -17,6 +17,7 @@ import { useShell } from '../shell/shellContext'
 import { FreshnessBadge } from '../sources/FreshnessBadge'
 import { entityLabel } from '../sources/dataOps'
 import { StandardTableEditor } from '../table/StandardTableEditor'
+import { agentOnly } from '../wish/macro'
 import { ProgramView } from '../wish/ProgramView'
 import { WishCard } from '../wish/WishCard'
 import { WishRecords } from '../wish/WishRecords'
@@ -125,8 +126,8 @@ function MacroEditor({ entity, readOnly, page, onPage }: { entity: EntityEnvelop
       </div>
       <div className="aiws-dm-page" role="tabpanel">
         {page === 'task' && <WishCard wishId={entity.entity_id} mode="edit" readOnly={readOnly} />}
-        {page === 'code' && (payload && !payload.program
-          ? <div className="aiws-muted" data-testid="aiws-dm-code-none">{t('aiworkspace.datamode.code.none')}</div>
+        {page === 'code' && (payload && (!payload.program || agentOnly(payload.program))
+          ? <div className="aiws-muted" data-testid="aiws-dm-code-none">{t(payload.program ? 'aiworkspace.wish.agentOnly.noCode' : 'aiworkspace.datamode.code.none')}</div>
           : <ProgramView wishId={entity.entity_id} canEdit={!readOnly && codeReason === null} reason={codeReason} />)}
         {page === 'runs' && <WishRecords wishId={entity.entity_id} stage="all" readOnly={readOnly} />}
       </div>

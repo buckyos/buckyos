@@ -177,6 +177,7 @@ export class PrintSession implements WorkspaceSession {
   procCancel() { return this.refuse() }
   wishStart() { return this.refuse() }
   wishGet() { return this.refuse() }
+  wishConfirmed() { return this.refuse() }
   async wishList() { return [] }
   delegatedMacro() { return this.refuse() }
   procRollback() { return this.refuse() }

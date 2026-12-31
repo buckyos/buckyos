@@ -65,7 +65,7 @@ function StepRow({ step, ended, last }: { step: CommandRunStep; ended: boolean; 
         {(step.command || streams.length > 0) && (
           <details>
             <summary>{t('aiworkspace.devicerun.output')}</summary>
-            {step.command && <pre className="aiws-dr-code">{step.command}</pre>}
+            {step.command && <><b>{t('aiworkspace.devicerun.executed')}</b><pre className="aiws-dr-code" data-testid="aiws-device-step-command">{step.command}</pre></>}
             {streams.map(({ name, value, truncated }) => <div key={name}>
               <b>{name}</b>{truncated && <span className="aiws-warning"> · {t('aiworkspace.datasource.truncated')}</span>}
               <pre className="aiws-dr-code" data-stream={name}>{value}</pre>

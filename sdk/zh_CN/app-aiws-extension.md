@@ -91,6 +91,7 @@ hello-card/
 | `catalog` | 在插入目录里怎么显示：`{ "group", "icon", "description" }` |
 | `agent` | 给 Agent 的 Markdown 自述文件名，最大 64 KiB |
 | `deps` | 依赖的其他控件身份，最多 32 个 |
+| `outputs` | HTML 控件提供给前端宏读取的值，最多 16 个，见[前端宏](app-aiws-ui-macros.md#让控件提供一个值) |
 
 入口文件、`AGENT.md` 会内联进定义，整个定义不超过 512 KiB。
 
@@ -102,7 +103,7 @@ hello-card/
 | 2 | 组合控件、`deps` |
 | 3 | `events`、HTML `host_api: 3`、声明式的按钮、组合控件的事件和 `grid` 布局 |
 | 4 | `actions`、HTML `host_api: 4`、组合控件的投影、媒体槽、限时可见 |
-| 5 | `on_bind`、`on_init_control`（放置时绑定什么、放好后做什么）、HTML `host_api: 5` 至 `8` |
+| 5 | `on_bind`、`on_init_control`（放置时绑定什么、放好后做什么）、`outputs`、HTML `host_api: 5` 至 `8` |
 | 6 | 包清单里模板的 `category`；`component.json` 没有新增 |
 | 7 | 包清单里模板的 `data`（场景模板要的数据，见“模板”）和模板带的 schema 文档；`component.json` 没有新增 |
 
@@ -400,7 +401,13 @@ async function openSession(number) {
 
 新版 Desktop 在 `aiws.context.owner` 标明当前用户是否为工作区主人。检测到 `aiws.openCommandGrants` 后，在线的主人可在交互式控件的点击事件中调用 `await aiws.openCommandGrants(repos)` 打开宿主的“系统命令与资源”。可选的 `repos` 是最多 50 个 `owner/repo` 字符串，用于建议仓库范围。控件无法指定执行身份、勾选权限或读取设备绑定。调用返回只表示已打开窗口，授权和发布均由主人在宿主里确认。
 
-控件也可调用 `await aiws.openCommandGrants(repos, event)`。第二个参数为当前控件在 `on` 中直接绑定到单个 `kind: "wish"` 动作的事件名。对于已发布、由主人运行且草稿命令均已绑定 GitHub 或开发设备的宏，Desktop 会列出各资源缺少的仓库及共用这些资源的宏。主人保存后进入该宏的发布确认页。其他宏须逐个核对并发布。尚未发布时仍走常规设置流程。旧版 Desktop 会忽略第二个参数。
+控件也可调用 `await aiws.openCommandGrants(repos, event)`。第二个参数为当前控件在 `on` 中直接绑定到单个 `kind: "wish"` 动作的事件名，用来只处理这个宏。
+
+- 已发布、由主人运行、草稿命令均已绑定 GitHub 或开发设备的宏，窗口列出各资源缺少的仓库和共用这些资源的宏。
+- 使用 `external.run`、`file.copy` 等命令的宏没有仓库的概念。窗口只列出这个宏申请的命令，由主人填写程序、账号和目录。
+- 其他尚未授权的宏走常规设置流程。向导处理不了的宏会列在“这些宏需要逐条授权”里。
+
+主人保存后进入该宏的发布确认页，其他宏须逐个核对并发布。旧版 Desktop 会忽略第二个参数，也不列出向导处理不了的宏。
 
 使用 `aiws.watch("$notes", refresh)` 监听便签变化，重新检查读权限后再显示摘要。点开原讨论用 `aiws.openNote(entityId)`。
 
@@ -467,6 +474,7 @@ API 8 的宿主可提供以下两个方法，调用前请先判断是否存在�
 | --- | --- |
 | `{ "kind": "write", "target", "what", "args" }` | 写实例绑定的数据：`recordSet`、`upsert` 或 `setMarkdown` |
 | `{ "kind": "wish", "wish_id", "inputs" }` | 运行一个许愿格（写下要求、由 Agent 执行并写回结果的格子）的下一步 |
+| `{ "kind": "wish", "wish_id", "ui" }` | 启动一个[前端宏](app-aiws-ui-macros.md)，`ui` 写明它读哪些 Block、调用哪个后台宏 |
 | `{ "kind": "open", "target" }` | 打开一个绑定或实体 |
 | `{ "kind": "notify", "text" }` | 本地提示 |
 

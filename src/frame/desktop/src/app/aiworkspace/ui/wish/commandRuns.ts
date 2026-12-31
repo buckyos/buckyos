@@ -1,6 +1,6 @@
 import { ServiceFailure } from '../../api/client'
 import { commandCodeText } from '../../api/commandText'
-import type { DelegatedMacroParam, CommandRunStep, Json, PreparedCommandRun, WishProgram, WishRunView } from '../../api/types'
+import type { DelegatedMacroParam, CommandRunStep, Json, MacroCommand, PreparedCommandRun, WishProgram, WishRunView } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import { Emitter, perWorkspace } from '../../state/emitter'
 import type { WorkspaceStore } from '../../state/store'
@@ -16,12 +16,22 @@ export interface CommandRunRequest {
   trial?: CommandTrial
   started: (run: WishRunView) => void
   closed: () => void
+  /** A run a front-end macro asked for: its window shows the request, not the workspace's. */
+  ui?: {
+    close: () => void
+    /** Back to the form it came from, with what was typed. */
+    back?: () => void
+    /** False: something changed since it was read, and the call already says so. */
+    check: () => Promise<boolean>
+    start: (confirmToken: string) => Promise<WishRunView>
+  }
 }
 
 interface CommandDialogs { run: CommandRunRequest | null; publish: string | null; grants: { repos: string[]; wishId?: string } | null; changes: number; emitter: Emitter }
 export const commandDialogsOf = perWorkspace((): CommandDialogs => ({ run: null, publish: null, grants: null, changes: 0, emitter: new Emitter() }))
 
 let requests = 0
+export const nextRequest = () => ++requests
 
 export function isDelegated(program: WishProgram | null | undefined): boolean {
   return Array.isArray((program?.manifest as { commands?: unknown } | null | undefined)?.commands)
@@ -79,14 +89,35 @@ export async function runDelegated(store: WorkspaceStore, wishId: string, option
     throw e
   })
   if (prepared?.confirm_token && !prepared.release.confirm && !prepared.running) return store.wish.startDelegated(wishId, prepared.confirm_token, options.idempotencyKey)
-  return new Promise((resolve) => openRun(store, { id: ++requests, wishId, options, params, prepared, started: resolve, closed: () => resolve(null) }))
+  return new Promise((resolve) => openRun(store, { id: nextRequest(), wishId, options, params, prepared, started: resolve, closed: () => resolve(null) }))
 }
 
 export function tryDelegated(store: WorkspaceStore, wishId: string, trial: CommandTrial) {
-  openRun(store, { id: ++requests, wishId, options: {}, params: {}, prepared: null, trial, started: () => undefined, closed: () => undefined })
+  openRun(store, { id: nextRequest(), wishId, options: {}, params: {}, prepared: null, trial, started: () => undefined, closed: () => undefined })
 }
 
 export function paramLabel(param: Pick<DelegatedMacroParam, 'name' | 'title'>): string { return param.title || param.name }
+
+const OS_NAME: Record<string, string> = { linux: 'Linux', macos: 'macOS', windows: 'Windows' }
+/** A device a run may use, by the name it was approved under and its system. */
+export function choiceText(choice: NonNullable<DelegatedMacroParam['choices']>[number]): string {
+  const os = choice.os ? OS_NAME[choice.os] ?? choice.os : ''
+  return [choice.name || choice.value, os !== choice.name && os].filter(Boolean).join(' · ')
+}
+
+/** The commands a run may start: of a command whose resource is a parameter, only those on the one chosen. */
+export function commandsFor(commands: MacroCommand[], params: DelegatedMacroParam[]): MacroCommand[] {
+  return commands.filter((c) => {
+    const picks = params.filter((p) => p.type === 'resource' && p.command === c.id && p.value)
+    return !picks.length || picks.some((p) => p.value === c.resource)
+  })
+}
+
+/** An approved program with its arguments, the ones a run fills in by name: `check <task>`. */
+export function commandTemplate(binding: Record<string, Json>): string {
+  const argv = Array.isArray(binding.argv) ? binding.argv : []
+  return [valueText(binding.program), ...argv.map((a) => (a && typeof a === 'object' && !Array.isArray(a) ? `<${valueText(a.param)}>` : /\s/.test(String(a)) ? JSON.stringify(a) : String(a)))].join(' ')
+}
 
 export function effectText(effect?: string): string {
   switch (effect) {

@@ -109,7 +109,7 @@ function renditionOf(options: Json | null | undefined, allowInline: boolean): { 
     : "aiws.input(name).bytes(options?): options are { purpose: 'thumbnail', width, height } (CSS px) (host API 7)")
 }
 
-function plain(field: FieldDef, v: Json | undefined): Json | undefined {
+export function plain(field: FieldDef, v: Json | undefined): Json | undefined {
   if (v === undefined || v === null) return v
   const label = (id: Json) => field.options?.find((o) => o.option_id === id)?.label ?? id
   if (field.type === 'decimal' && typeof v === 'string') { const n = Number(v); return Number.isFinite(n) ? n : v }
@@ -119,7 +119,7 @@ function plain(field: FieldDef, v: Json | undefined): Json | undefined {
 }
 
 /** A plain value in the stored form of `field` (labels → option ids, numbers → decimals). */
-function stored(field: FieldDef, v: Json | undefined): Json | undefined {
+export function stored(field: FieldDef, v: Json | undefined): Json | undefined {
   if (v === undefined || v === null || (v === '' && field.type !== 'text')) return undefined
   const option = (x: Json) => {
     const o = field.options?.find((opt) => opt.label === x || opt.option_id === x)

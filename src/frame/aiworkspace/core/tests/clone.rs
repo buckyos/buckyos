@@ -2,6 +2,7 @@
 //! and rebound, shared data kept shared, connectors copied only when both ends are inside, rich text forked as a new
 //! lineage, the same result planned by the service and by an offline replica, undone as one.
 
+use aiworkspace_core::wish::macro_digest;
 use aiworkspace_core::access::Access;
 use aiworkspace_core::model::*;
 use aiworkspace_core::plan::{clone_id, plan_commit};
@@ -147,4 +148,153 @@ fn clones_land_where_their_parent_allows() {
     // the same seed twice collides
     let f = ws.fail(into(json!("cards")));
     assert_eq!(f["errors"][0]["sub_code"], "ID_CONFLICT", "{f}");
+}
+
+#[test]
+fn a_button_copied_with_its_blocks_reads_the_copies() {
+    let mut ws = setup();
+    let on = |todo: &str| json!({ "click": { "kind": "wish", "wish_id": "front", "ui": {
+        "blocks": { "todo": { "cell_id": todo }, "goal": { "cell_id": "out" } },
+        "backends": { "run": { "wish_id": "back" } }, "config": { "os": "linux" } } } });
+    ws.ok(json!([block("go", "g", "e", 0.0, json!({ "view": { "type": "button" }, "on": on("tbl") }))]));
+    ws.ok(clone_op("t1"));
+    // the block copied along is the copy's; the one outside, the macros and the presets are as they were
+    assert_eq!(ws.store.entities[&clone_id("t1", "go")].payload["on"], on(&clone_id("t1", "tbl")));
+    assert_eq!(ws.store.entities["go"].payload["on"], on("tbl"));
+    let wrong = ws.commit(json!([block("bad", "s", "z", 0.0, json!({ "view": { "type": "button" }, "on": { "click": { "kind": "wish", "wish_id": "front", "ui": { "blocks": { "todo": "tbl" } } } } }))]));
+    assert!(wrong.is_err());
+}
+
+/// Folder `v`: the bench `b` with a button to the page `t`; `t` shows its goal, its list, a history, a table of its own
+/// that every copy goes on sharing, and the Workspace's `shared` table filtered by the page parameter `task`.
+fn sample() -> MemWorkspace {
+    let mut ws = setup();
+    let page = |id: &str, key: &str, config: Value| vec![
+        json!({ "op": "entity.create", "entity_id": format!("{id}-content"), "type_id": TYPE_CONTAINER, "parent_id": CANVAS_CONTENT_ID, "order_key": format!("b{key}"),
+                "payload": { "kind": "folder", "system": "surface_content", "surface_id": id } }),
+        json!({ "op": "entity.create", "entity_id": id, "type_id": TYPE_CONTAINER, "parent_id": "v", "order_key": key,
+                "payload": { "kind": "surface", "layout": { "mode": "free" }, "title": id, "content_folder_id": format!("{id}-content"), "config": config } }),
+    ];
+    let table = |id: &str, more: Value| {
+        let mut fields = vec![json!({ "field_id": "title", "name": "标题", "type": "text" })];
+        fields.extend(more.as_array().cloned().unwrap_or_default());
+        json!({ "op": "entity.create", "entity_id": id, "type_id": TYPE_TABLE, "parent_id": "t-content", "order_key": id, "payload": { "fields": fields } })
+    };
+    let mut ops = vec![json!({ "op": "entity.create", "entity_id": "v", "type_id": TYPE_CONTAINER, "parent_id": SURFACES_ID, "order_key": "v", "payload": { "kind": "folder", "title": "样板" } })];
+    ops.extend(page("b", "a", json!({})));
+    ops.extend(page("t", "b", json!({ "params": { "embedded": true, "definitions": [{ "id": "task", "type": "text", "default": "none" }] } })));
+    ws.ok(json!(ops));
+    let view = |id: &str, source: &str, more: Value| {
+        let mut payload = json!({ "view": { "type": "table" }, "source_ref": { "entity_id": source } });
+        payload.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+        block(id, "t", &id.replace('-', ""), 0.0, payload)
+    };
+    ws.ok(json!([
+        { "op": "entity.create", "entity_id": "goal-doc", "type_id": TYPE_RICHTEXT, "parent_id": "t-content", "order_key": "a", "payload": { "content": { "type": "doc", "content": [para("p1", "目标")] } } },
+        // the list refers to the checks and comes first: its copy has to wait for theirs
+        table("checks", json!([])),
+        table("list", json!([{ "field_id": "check", "name": "检查", "type": "object_ref", "nullable": true, "ref_purpose": "record", "ref_table": "checks" }])),
+        table("history", json!([])),
+        table("prices", json!([])),
+        block("goal", "t", "a", 0.0, json!({ "view": { "type": "richtext" }, "source_ref": { "entity_id": "goal-doc" } })),
+        view("list-view", "list", json!({})),
+        view("checks-view", "checks", json!({})),
+        view("history-view", "history", json!({ "data_ownership": "fresh" })),
+        view("prices-view", "prices", json!({ "data_ownership": "shared" })),
+        view("shared-view", "shared", json!({ "filter": { "op": "cmp", "field_id": "title", "operator": "eq", "value": { "$param": "task" } } })),
+        block("open", "b", "a", 0.0, json!({ "view": { "type": "button" }, "on": { "click": { "kind": "open", "destination": { "entity_id": "goal" }, "surface": { "entity_id": "t" } } } })),
+    ]));
+    let row = |id: &str, values: Value| json!({ "record_id": id, "values": values });
+    ws.ok(json!([
+        { "op": "table.insert_records", "source_id": "checks", "records": [row("c1", json!({ "title": "冒烟" }))] },
+        { "op": "table.insert_records", "source_id": "history", "records": [row("h1", json!({ "title": "上次" }))] },
+        { "op": "table.insert_records", "source_id": "prices", "records": [row("x1", json!({ "title": "价目" }))] },
+    ]));
+    ws.ok(json!([{ "op": "table.insert_records", "source_id": "list", "records": [row("l1", json!({ "title": "验收", "check": { "entity_id": "checks", "selector": { "kind": "table_record", "record_id": "c1" } } }))] }]));
+    ws
+}
+
+fn rows(ws: &MemWorkspace, table: &str) -> Vec<String> {
+    ws.store.records.iter().filter(|((t, _), r)| t == table && r.alive()).map(|((_, id), _)| id.clone()).collect()
+}
+
+#[test]
+fn a_page_made_from_a_sample_has_its_own_data_an_empty_history_and_the_shared_tables() {
+    let mut ws = sample();
+    let seq = ws.ok(json!([{ "op": "tree.clone", "source_id": "t", "parent_id": "v", "id_seed": "n1", "title": "登录", "params": { "task": "t-7" } }]));
+    let id = |old: &str| clone_id("n1", old);
+    let page = &ws.store.entities[&id("t")].payload;
+    assert_eq!((page["title"].as_str(), page["content_folder_id"].as_str()), (Some("登录"), Some(id("t-content").as_str())));
+    assert_eq!(page["config"]["params"]["defaults"], json!({ "task": "t-7" }));
+    assert_eq!(ws.store.entities[&id("t-content")].payload["surface_id"], id("t").as_str());
+    assert_eq!(ws.store.edges[&id("t-content")].parent_id, CANVAS_CONTENT_ID);
+    assert!(ws.store.entities["t"].payload["config"]["params"].get("defaults").is_none());
+    let source = |view: &str| ws.store.entities[&id(view)].payload["source_ref"]["entity_id"].as_str().unwrap().to_string();
+    for (view, data) in [("goal", "goal-doc"), ("list-view", "list"), ("checks-view", "checks"), ("history-view", "history")] {
+        assert_eq!(source(view), id(data), "{view}");
+        assert_eq!(ws.store.edges[&id(data)].parent_id, id("t-content"), "{view}");
+        assert!(ws.store.refs.iter().any(|r| r.kind == "owns" && r.src_entity_id == id(view) && r.dst_entity_id == id(data)), "{view}");
+    }
+    assert_eq!((source("prices-view").as_str(), source("shared-view").as_str()), ("prices", "shared"));
+    // the list follows the checks copied with it; the history starts empty and the sample keeps its own
+    assert_eq!((rows(&ws, &id("list")), rows(&ws, &id("checks")), rows(&ws, &id("history"))), (vec!["l1".to_string()], vec!["c1".to_string()], vec![]));
+    assert_eq!(ws.store.records[&(id("list"), "l1".to_string())].values["check"]["entity_id"], id("checks").as_str());
+    assert_eq!(rows(&ws, "history"), ["h1"]);
+    // what is added to the sample comes with the next page and leaves this one as it is
+    ws.ok(json!([{ "op": "table.insert_records", "source_id": "checks", "records": [{ "record_id": "c2", "values": { "title": "升级" } }] }]));
+    ws.ok(json!([{ "op": "tree.clone", "source_id": "t", "parent_id": "v", "id_seed": "n2" }]));
+    assert_eq!((rows(&ws, &clone_id("n2", "checks")).len(), rows(&ws, &id("checks")).len()), (2, 1));
+    // undone as one
+    ws.undo(seq).map_err(|f| f.to_json()).unwrap();
+    for gone in ["t", "t-content", "goal", "goal-doc", "list", "history"] {
+        assert!(!ws.store.entities[&id(gone)].alive(), "{gone}");
+    }
+    assert!(ws.store.entities["t"].alive() && ws.store.entities["prices"].alive());
+}
+
+#[test]
+fn a_wish_without_a_macro_comes_with_the_page_and_updates_its_table_there() {
+    let mut ws = sample();
+    let field = json!({ "field_id": "title", "name": "标题", "type": "text" });
+    let manifest = json!({
+        "inputs": { "list": { "entity_id": "checks", "type_id": TYPE_TABLE, "fields": [field] } },
+        "results": { "list": { "type": "table_rows", "input": "list", "fields": [field], "key": ["标题"] } },
+    });
+    let input = |name: &str, id: &str| json!({ "name": name, "entity_id": id, "selector": { "kind": "entity" }, "version": { "mode": "follow" } });
+    let wish = |id: &str, key: &str, program: Value| json!({ "op": "entity.create", "entity_id": id, "type_id": TYPE_WISH, "parent_id": "t-content", "order_key": key, "payload": {
+        "title": id, "prompt": "整理", "executor": "xllm", "output_mode": "overwrite", "inputs": [input("list", "checks"), input("all", "shared")], "program": program } });
+    ws.ok(json!([
+        // before the table it reads, so its copy has to wait
+        wish("tidy", "aa", json!({ "language": "agent", "api_version": 3, "manifest": manifest, "digest": macro_digest("", &manifest), "produces": ["list"] })),
+        block("tidy-view", "t", "aa", 0.0, json!({ "view": { "type": "wish" }, "source_ref": { "entity_id": "tidy" } })),
+    ]));
+    ws.ok(json!([{ "op": "tree.clone", "source_id": "t", "parent_id": "v", "id_seed": "n1" }]));
+    let id = |old: &str| clone_id("n1", old);
+    assert_eq!(ws.store.entities[&id("tidy-view")].payload["source_ref"]["entity_id"], id("tidy").as_str());
+    let copy = &ws.store.entities[&id("tidy")].payload;
+    assert_eq!((copy["inputs"][0]["entity_id"].as_str(), copy["inputs"][1]["entity_id"].as_str()), (Some(id("checks").as_str()), Some("shared")));
+    let program = &copy["program"];
+    assert_eq!(program["manifest"]["inputs"]["list"]["entity_id"], id("checks").as_str());
+    assert_eq!(program["digest"], macro_digest("", &program["manifest"]).as_str());
+    assert_eq!(ws.store.entities["tidy"].payload["program"]["manifest"], manifest);
+}
+
+#[test]
+fn a_folder_of_canvases_is_copied_with_what_links_them() {
+    let mut ws = sample();
+    ws.ok(json!([{ "op": "tree.clone", "source_id": "v", "parent_id": SURFACES_ID, "id_seed": "r1", "title": "0.8", "params": { "task": "r" } }]));
+    let id = |old: &str| clone_id("r1", old);
+    assert_eq!(ws.store.entities[&id("v")].payload["title"], "0.8");
+    assert_eq!((ws.store.edges[&id("b")].parent_id.as_str(), ws.store.edges[&id("t")].parent_id.as_str()), (id("v").as_str(), id("v").as_str()));
+    assert_eq!(ws.store.entities[&id("open")].payload["on"]["click"], json!({ "kind": "open", "destination": { "entity_id": id("goal") }, "surface": { "entity_id": id("t") } }));
+    assert_eq!(ws.store.edges[&id("list")].parent_id, id("t-content"));
+    // nothing is left behind by one that cannot be done
+    let before = ws.store.entities.len();
+    for (more, why) in [(json!({ "params": { "other": 1 } }), "INVALID_OPERATION"), (json!({ "parent_id": "t" }), "INVALID_OPERATION")] {
+        let mut op = json!({ "op": "tree.clone", "source_id": "v", "parent_id": SURFACES_ID, "id_seed": "r2" });
+        op.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap());
+        assert_eq!(code(&ws.fail(json!([op]))), why);
+    }
+    assert_eq!(code(&ws.fail(json!([{ "op": "tree.clone", "source_id": "goal", "parent_id": "t", "title": "x" }]))), "INVALID_OPERATION");
+    assert_eq!(ws.store.entities.len(), before);
 }

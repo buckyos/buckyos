@@ -1,4 +1,4 @@
-/* M15: the definitions of a Workspace whose package has a newer version in the caller's library. The outline names
+/* M15: the definitions of a Workspace that a newer version of their package in the caller's library still has. The outline names
  * each definition's package (`provenance_pkg`); the version it was imported at is in its payload, read only for the
  * definitions whose package the library holds. */
 
@@ -20,6 +20,7 @@ export async function outdatedDefinitions(store: WorkspaceStore, library: Librar
   const out: OutdatedDefinition[] = []
   for (const d of defs) {
     const pkg = byPkg.get(d.provenance_pkg as string) as LibraryPackage
+    if (!pkg.controls.some((c) => c.ident === d.ident)) continue
     let from: string | undefined
     try { from = (await store.session.read<BlockDefRead>(d.entity_id)).content.payload.provenance?.version } catch { continue }
     if (from && isNewerVersion(pkg.version, from)) out.push({ defId: d.entity_id, title: d.title ?? d.def_id ?? d.entity_id, pkgId: pkg.pkg_id, from, to: pkg.version })

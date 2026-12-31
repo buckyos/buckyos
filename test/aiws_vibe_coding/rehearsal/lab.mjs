@@ -138,12 +138,13 @@ export class Lab {
         const name = id + '/' + resource
         const nth = counts.get(name) ?? 0
         counts.set(name, nth + 1)
-        const begun = await call('proc.step', { phase: 'begin', kind: 'command', store_id: 'lab-' + resource, nth, id, version, resource, args })
+        const store = 'lab-' + resource
+        const begun = await call('proc.step', { phase: 'begin', kind: 'command', store_id: store, nth, id, version, resource, args })
         let body = begun.result
         if (begun.state !== 'done') {
           const start = Date.now()
           const job = { ...begun.request, operation_id: begun.op_id }
-          const reply = await this.runJob(launch, job, artifacts).catch((error) => {
+          const reply = await this.runJob(launch, job, artifacts, store).catch((error) => {
             if (!cancelled) throw error
             return { ok: false, error: { code: 'RUN_CANCELLED', message: 'device job stopped' } }
           })

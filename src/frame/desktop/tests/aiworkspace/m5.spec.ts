@@ -78,14 +78,14 @@ test('T5-4: duplicating a canvas clones its own data and references shared data;
   await page.getByTestId('aiws-surface-more-sf-analysis').click()
   await page.getByTestId('aiws-surface-duplicate-sf-analysis').click()
   await expect.poll(async () => ((await api.rpc(ALICE, 'doc.outline', { workspace_id: ws.workspace_id })).entities as { kind?: string; parent_id?: string }[]).filter((e) => e.kind === 'surface').length).toBe(before.filter((e) => e.kind === 'surface').length + 1)
-  const after = (await api.rpc(ALICE, 'doc.outline', { workspace_id: ws.workspace_id })).entities as { entity_id: string; type_id: string; parent_id?: string; source_id?: string | null; kind?: string; title?: string | null }[]
+  const after = (await api.rpc(ALICE, 'doc.outline', { workspace_id: ws.workspace_id })).entities as { entity_id: string; type_id: string; parent_id?: string; source_id?: string | null; kind?: string; title?: string | null; content_folder_id?: string }[]
   const copy = after.find((e) => e.kind === 'surface' && e.entity_id !== 'sf-analysis' && e.title?.includes('副本'))!
   expect(copy).toBeTruthy()
   const copied = after.filter((e) => e.type_id === 'buckyos.cell' && e.parent_id === copy.entity_id)
   expect(copied.length).toBe(blocksBefore)
   // the shared sales table is referenced, the own table is cloned into the copy's own folder
   expect(copied.some((b) => b.source_id === 'sales')).toBe(true)
-  const ownCopy = copied.find((b) => b.source_id && b.source_id !== 'own-t' && after.find((e) => e.entity_id === b.source_id)?.parent_id === `${copy.entity_id}-content`)
+  const ownCopy = copied.find((b) => b.source_id && b.source_id !== 'own-t' && after.find((e) => e.entity_id === b.source_id)?.parent_id === copy.content_folder_id)
   expect(ownCopy).toBeTruthy()
   expect(copied.some((b) => b.source_id === 'own-t')).toBe(false)
   // pinning: the own table leaves the canvas and lives in the data tree

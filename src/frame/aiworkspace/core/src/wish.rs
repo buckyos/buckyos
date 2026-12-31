@@ -17,6 +17,7 @@ use crate::canonical::{canonical_json, is_obj_id, sha256_hex};
 use crate::error::{WsError, WsResult};
 use crate::id::is_valid_id;
 use crate::model::{JsonMap, TYPE_TABLE};
+use crate::uimacro::{check_ui, is_ui_macro, UI_API_VERSION};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
@@ -148,10 +149,43 @@ pub fn check_refinements(v: &Value) -> WsResult<()> {
     Ok(())
 }
 
+/// `program.language` of a wish without a macro: whoever runs it reads the bound inputs, does what the request says and
+/// hands in the rows itself. Its manifest names the tables it updates, the columns it may write and the `key` that tells
+/// one row from another; the request may change at any time without a new analysis.
+pub const LANGUAGE_AGENT: &str = "agent";
+
+pub fn is_agent_only(payload: &JsonMap) -> bool {
+    payload.get("program").and_then(|p| p.get("language")).and_then(Value::as_str) == Some(LANGUAGE_AGENT)
+}
+
+fn check_agent_program(o: &Map<String, Value>) -> WsResult<()> {
+    only(o, &["language", "api_version", "digest", "manifest", "produces"], "program without a macro")?;
+    let manifest = o.get("manifest").ok_or_else(|| bad("program.manifest required"))?;
+    check_manifest(manifest)?;
+    only(manifest.as_object().unwrap_or(&Map::new()), &["inputs", "results"], "manifest of a wish without a macro")?;
+    let results = manifest["results"].as_object().filter(|r| !r.is_empty()).ok_or_else(|| bad("a wish without a macro names the tables it updates"))?;
+    for (name, r) in results {
+        if r["type"] != json!("table_rows") || r["key"].as_array().is_none_or(Vec::is_empty) {
+            return Err(bad(format!("manifest result {name}: a wish without a macro updates rows (table_rows) found by a key")));
+        }
+    }
+    if o.get("api_version").and_then(Value::as_u64) != Some(PROGRAM_API_VERSION) || o.get("digest").and_then(Value::as_str) != Some(macro_digest("", manifest).as_str()) {
+        return Err(bad("program.api_version or digest does not fit the manifest"));
+    }
+    let named: BTreeSet<&str> = results.keys().map(String::as_str).collect();
+    if o.get("produces").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect::<BTreeSet<_>>()) != Some(named) {
+        return Err(bad("program.produces lists the results of the manifest"));
+    }
+    Ok(())
+}
+
 /// `{ language: "js", api_version: 3, source: <object id>, digest, manifest, produces: [names], run_id?, size? }`.
-/// Returns the source object id (an uploaded text asset).
-pub fn check_program(v: &Value) -> WsResult<&str> {
+/// Returns the source object id (an uploaded text asset); a wish without a macro ([`LANGUAGE_AGENT`]) has none.
+pub fn check_program(v: &Value) -> WsResult<Option<&str>> {
     let o = v.as_object().ok_or_else(|| bad("program must be an object"))?;
+    if o.get("language").and_then(Value::as_str) == Some(LANGUAGE_AGENT) {
+        return check_agent_program(o).map(|_| None);
+    }
     only(o, &["language", "api_version", "source", "digest", "manifest", "produces", "run_id", "size", "edited_by"], "program")?;
     if o.get("language").and_then(Value::as_str) != Some("js") {
         return Err(bad("program.language must be js"));
@@ -164,11 +198,11 @@ pub fn check_program(v: &Value) -> WsResult<&str> {
     if !o.get("digest").and_then(Value::as_str).is_some_and(is_hex_digest) {
         return Err(bad("program.digest must be a sha256 hex digest"));
     }
-    if let Some(v @ (PROGRAM_API_VERSION | COMMANDS_API_VERSION)) = o.get("api_version").and_then(Value::as_u64) {
+    if let Some(v @ (PROGRAM_API_VERSION | COMMANDS_API_VERSION | UI_API_VERSION)) = o.get("api_version").and_then(Value::as_u64) {
         let manifest = o.get("manifest").ok_or_else(|| bad(format!("program.manifest required (api_version {v})")))?;
         check_manifest(manifest)?;
         if api_version_of(manifest) != v {
-            return Err(bad(format!("program.api_version is {COMMANDS_API_VERSION} for a macro with commands and {PROGRAM_API_VERSION} for one without")));
+            return Err(bad(format!("program.api_version is {COMMANDS_API_VERSION} for a macro with commands, {UI_API_VERSION} for one with ui and {PROGRAM_API_VERSION} for any other")));
         }
     }
     let produces = o.get("produces").and_then(Value::as_array).ok_or_else(|| bad("program.produces must be an array"))?;
@@ -180,7 +214,7 @@ pub fn check_program(v: &Value) -> WsResult<&str> {
             return Err(bad(format!("program.{k} must be a short string")));
         }
     }
-    Ok(source)
+    Ok(Some(source))
 }
 
 fn is_hex_digest(d: &str) -> bool {
@@ -206,6 +240,13 @@ fn positive(v: Option<&Value>) -> bool {
 pub fn check_manifest(v: &Value) -> WsResult<()> {
     let o = v.as_object().ok_or_else(|| bad("manifest must be an object"))?;
     let commands = crate::commands::has_commands(v);
+    if let Some(ui) = o.get("ui") {
+        only(o, &["inputs", "results", "ui"], "manifest")?;
+        if ["inputs", "results"].iter().any(|k| !o.get(*k).and_then(Value::as_object).is_some_and(Map::is_empty)) {
+            return Err(bad("a macro with ui reads and writes no data itself: manifest.inputs and manifest.results are {}"));
+        }
+        return check_ui(ui);
+    }
     only(o, if commands { &["inputs", "results", "params", "resources", "commands", "confirm", "exclusive"] } else { &["inputs", "results", "ai", "zone", "params", "resources"] }, "manifest")?;
     let inputs = o.get("inputs").and_then(Value::as_object).ok_or_else(|| bad("manifest.inputs must be an object"))?;
     if inputs.len() > MAX_MANIFEST_INPUTS {
@@ -239,11 +280,14 @@ pub fn check_manifest(v: &Value) -> WsResult<()> {
     }
     for (name, r) in results {
         let ro = r.as_object().filter(|_| is_result_name(name)).ok_or_else(|| bad(format!("manifest result {name:?} is invalid")))?;
-        only(ro, &["type", "code_digest", "input", "fields"], "manifest result")?;
+        only(ro, &["type", "code_digest", "input", "fields", "key"], "manifest result")?;
         let rows = ro.get("type").and_then(Value::as_str) == Some("table_rows");
         let fields_ok = ro.get("fields").and_then(Value::as_array).is_some_and(|a| !a.is_empty() && a.len() <= MAX_MANIFEST_FIELDS && a.iter().all(manifest_field_ok));
         if rows && (!ro.get("input").and_then(Value::as_str).is_some_and(|i| inputs.contains_key(i)) || !fields_ok) || !rows && (ro.contains_key("input") || ro.contains_key("fields")) {
             return Err(bad(format!("manifest result {name}: table_rows names a declared input and the fields it writes; no other type does")));
+        }
+        if ro.get("key").is_some_and(|k| !rows || !k.as_array().is_some_and(|k| k.iter().all(|n| ro["fields"].as_array().into_iter().flatten().any(|f| f["name"] == *n)))) {
+            return Err(bad(format!("manifest result {name}: key lists names of the fields it writes")));
         }
         if !text_ok(ro.get("type"), 32) || ro.get("code_digest").is_some_and(|d| !d.as_str().is_some_and(is_hex_digest)) {
             return Err(bad(format!("manifest result {name}: type, and code_digest a sha256 hex digest")));
@@ -301,7 +345,9 @@ fn manifest_field_ok(f: &Value) -> bool {
 }
 
 pub fn api_version_of(manifest: &Value) -> u64 {
-    if crate::commands::has_commands(manifest) {
+    if is_ui_macro(manifest) {
+        UI_API_VERSION
+    } else if crate::commands::has_commands(manifest) {
         COMMANDS_API_VERSION
     } else {
         PROGRAM_API_VERSION
@@ -319,7 +365,7 @@ pub fn macro_digest(source: &str, manifest: &Value) -> String {
 pub fn macro_check(ctx: &dyn crate::model::ReadCtx, payload: &JsonMap) -> WsResult<Vec<Value>> {
     let Some(prog) = payload.get("program").filter(|p| p.is_object()) else { return Ok(vec![json!({ "code": "no_macro" })]) };
     let version = prog.get("api_version").and_then(Value::as_u64);
-    if !matches!(version, Some(PROGRAM_API_VERSION | COMMANDS_API_VERSION)) || version != Some(api_version_of(&prog["manifest"])) || prog["manifest"].get("targets").is_some() {
+    if !matches!(version, Some(PROGRAM_API_VERSION | COMMANDS_API_VERSION | UI_API_VERSION)) || version != Some(api_version_of(&prog["manifest"])) || prog["manifest"].get("targets").is_some() {
         return Ok(vec![json!({ "code": "api_version", "found": version, "expected": PROGRAM_API_VERSION })]);
     }
     let Some(inputs) = prog.get("manifest").and_then(|m| m.get("inputs")).and_then(Value::as_object) else { return Ok(vec![json!({ "code": "no_macro" })]) };
@@ -694,6 +740,9 @@ pub fn with_basis(payload: &mut JsonMap) {
 
 /// Whether the wish must be analysed (again) before it can be coded or run.
 pub fn needs_analysis(payload: &JsonMap) -> bool {
+    if is_agent_only(payload) {
+        return false;
+    }
     let Some(a) = payload.get("analysis").filter(|a| a.is_object()) else { return true };
     let recorded = a.get("basis").and_then(|b| b.get("digest")).and_then(Value::as_str);
     recorded != Some(basis_digest(payload).as_str())
@@ -944,7 +993,7 @@ mod tests {
     fn program_v3_carries_a_manifest_and_its_digest_covers_it() {
         let source = format!("mix256:{}", "c".repeat(64));
         let mut p = json!({ "language": "js", "api_version": PROGRAM_API_VERSION, "source": source, "digest": "b".repeat(64), "manifest": manifest(), "produces": ["monthly"] });
-        assert_eq!(check_program(&p).unwrap(), source);
+        assert_eq!(check_program(&p).unwrap(), Some(source.as_str()));
         let mut no_manifest = p.clone();
         no_manifest.as_object_mut().unwrap().remove("manifest");
         assert!(check_program(&no_manifest).is_err(), "api_version 3 needs its manifest");
@@ -967,6 +1016,27 @@ mod tests {
 
     /// The plain text of a manifest (a wish's body): what it reads under which names, what it writes, its AI and
     /// Zone allowances, its parameters.
+    #[test]
+    fn a_wish_without_a_macro_names_the_rows_it_may_write() {
+        let field = |id: &str, name: &str| json!({ "field_id": id, "name": name, "type": "text" });
+        let manifest = json!({ "inputs": { "topics": { "entity_id": "t", "type_id": TYPE_TABLE, "fields": [field("f1", "主题")] } },
+            "results": { "topics": { "type": "table_rows", "input": "topics", "key": ["主题"], "fields": [field("f1", "主题"), field("f2", "来源")] } } });
+        let program = |m: &Value| json!({ "language": "agent", "api_version": PROGRAM_API_VERSION, "manifest": m, "digest": macro_digest("", m), "produces": ["topics"] });
+        assert_eq!(check_program(&program(&manifest)).unwrap(), None);
+        for (path, value) in [("/results/topics/key", json!([])), ("/results/topics/key", json!(["别的"])), ("/results/topics/type", json!("richtext")), ("/results", json!({}))] {
+            let mut m = manifest.clone();
+            *m.pointer_mut(path).unwrap() = value;
+            assert!(check_program(&program(&m)).is_err(), "{path}");
+        }
+        let mut p = program(&manifest);
+        p["source"] = json!(format!("mix256:{}", "c".repeat(64)));
+        assert!(check_program(&p).is_err(), "it has no source");
+        let mut wish = payload();
+        wish.insert("program".into(), program(&manifest));
+        wish.insert("prompt".into(), json!("another request"));
+        assert!(is_agent_only(&wish) && !needs_analysis(&wish));
+    }
+
     #[test]
     fn manifest_as_text() {
         let t = crate::body::manifest_text(&manifest());

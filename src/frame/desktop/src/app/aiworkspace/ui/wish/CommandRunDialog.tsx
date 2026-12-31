@@ -2,16 +2,17 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { RefreshCw } from 'lucide-react'
 import { ServiceFailure } from '../../api/client'
 import { describeError } from '../../api/session'
-import type { MacroCommand, DelegatedMacroParam, Json, PreparedCommandRun, QueryPage } from '../../api/types'
+import type { MacroCommand, DelegatedMacroParam, Json, PreparedCommandRun, QueryPage, WishRunView } from '../../api/types'
 import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useWorkspaceCaps } from '../permissions/aclData'
+import { UiMacroError } from '../uimacro/contract'
 import { commandKey } from './commandGrants'
 import { DeviceRoot } from './DeviceBinding'
 import { useDeviceRoots } from './deviceDirectory'
 import { WishDialog } from './confirm'
 import { CommandRunProgress } from './CommandRunProgress'
-import { closeRun, effectText, macroChanged, openPublish, paramLabel, prepareRun, problemText, valueText, type CommandRunRequest } from './commandRuns'
+import { choiceText, closeRun, commandsFor, commandTemplate, effectText, macroChanged, openPublish, paramLabel, prepareRun, problemText, valueText, type CommandRunRequest } from './commandRuns'
 import './commandRuns.css'
 
 export function Commands({ commands, missing, agent }: { commands: MacroCommand[]; missing?: Set<string>; agent?: string }) {
@@ -25,7 +26,7 @@ export function Commands({ commands, missing, agent }: { commands: MacroCommand[
         <li key={commandKey(command)} data-command={command.id} data-resource={command.resource}>
           <b>{command.execution && (command.execution === 'krpc' ? t('aiworkspace.devicerun.binding.service') : t('aiworkspace.devicerun.binding.device'))} {command.id} v{command.version} · {command.resource}</b>
           {typeof command.binding?.account === 'string' && <span>{[command.binding.name || command.binding.runtime_id, command.binding.account, command.binding.profile_id, command.binding.root].filter(Boolean).join(' · ')}</span>}
-          {command.execution === 'external' && command.binding && <code>{valueText(command.binding.program)} {JSON.stringify(command.binding.argv)}</code>}
+          {command.execution === 'external' && command.binding && <code data-testid="aiws-device-command-template">{commandTemplate(command.binding)}</code>}
           <span className="aiws-muted">{[effectText(command.effect), command.timeout_ms ? t('aiworkspace.devicerun.commandLimits', { calls: command.max_calls, seconds: command.timeout_ms / 1000 }) : '× ' + command.max_calls].filter(Boolean).join(' · ')}</span>
           {command.binding && Object.keys(command.binding).length > 0 && <code>{valueText(command.binding)}</code>}
           {command.binding && commands.find((c) => c.resource === command.resource) === command && <DeviceRoot device={roots.data?.find((r) =>
@@ -71,6 +72,15 @@ function ParamInput({ param, disabled, onChange }: { param: DelegatedMacroParam;
   }
   if (param.type === 'record') return <RecordPick param={param} value={value} disabled={disabled} onChange={onChange} />
   if (param.type === 'boolean') return <input type="checkbox" checked={param.value === true} disabled={disabled} aria-label={paramLabel(param)} onChange={(event) => onChange(event.target.checked)} />
+  if (param.type === 'resource') {
+    const choices = param.choices ?? []
+    return (
+      <select value={value} disabled={disabled || choices.length === 0} aria-label={paramLabel(param)} onChange={(event) => onChange(event.target.value)}>
+        {!value && <option value="">{t(choices.length ? 'aiworkspace.devicerun.choose' : 'aiworkspace.devicerun.noDevice')}</option>}
+        {choices.map((c) => <option key={c.value} value={c.value}>{choiceText(c)}</option>)}
+      </select>
+    )
+  }
   if (param.values?.length) {
     return (
       <select value={value} disabled={disabled} aria-label={paramLabel(param)} onChange={(event) => onChange(event.target.value)}>
@@ -90,7 +100,7 @@ function ParamRow({ param, given, disabled, onChange }: { param: DelegatedMacroP
   return (
     <div className="aiws-dr-param" data-testid="aiws-device-param" data-param={param.name} data-editable={editable}>
       <span className="aiws-props-label">{paramLabel(param)}</span>
-      {editable ? <ParamInput key={valueText(param.value)} param={param} disabled={disabled} onChange={onChange} /> : rows.length === 0 && <span className="aiws-dr-value">{valueText(param.value)}</span>}
+      {editable ? <ParamInput key={valueText(param.value)} param={param} disabled={disabled} onChange={onChange} /> : rows.length === 0 && <span className="aiws-dr-value">{param.type === 'resource' ? choiceText(param.choices?.find((c) => c.value === param.value) ?? { value: valueText(param.value) }) : valueText(param.value)}</span>}
       {rows.length > 0 && <dl className="aiws-wd-props">{rows.map((row) => <div key={row.name}><dt>{row.name}</dt><dd>{valueText(row.value)}</dd></div>)}</dl>}
       {param.description && <span className="aiws-muted">{param.description}</span>}
     </div>
@@ -147,11 +157,13 @@ export function CommandRunDialog({ request }: { request: CommandRunRequest }) {
     })
   }, [request, ask])
 
-  const run = runId ? store.wish.run(wishId) : undefined
-  if (run && run.run_id === runId) {
+  const [unknown, setUnknown] = useState(false)
+  const close = request.ui?.close ?? (() => closeRun(store))
+  const run = runId ? store.wish.runById(runId) : undefined
+  if (run) {
     return (
-      <WishDialog title={t(trial ? 'aiworkspace.devicerun.trialTitle' : 'aiworkspace.devicerun.title', { name })} kind="device-run" onClose={() => closeRun(store)} wide
-        actions={<button type="button" className="is-primary" data-testid="aiws-device-run-done" onClick={() => closeRun(store)}>{t('aiworkspace.common.close')}</button>}>
+      <WishDialog title={t(trial ? 'aiworkspace.devicerun.trialTitle' : 'aiworkspace.devicerun.title', { name })} kind="device-run" onClose={close} wide
+        actions={<button type="button" className="is-primary" data-testid="aiws-device-run-done" onClick={close}>{t('aiworkspace.common.close')}</button>}>
         <CommandRunProgress run={run} />
         {trial && run.state === 'succeeded' && (
           <div className="aiws-wd-section" data-testid="aiws-device-trial-results">
@@ -170,30 +182,52 @@ export function CommandRunDialog({ request }: { request: CommandRunRequest }) {
     setParams(next)
     void prepare(next)
   }
+  const took = (started: WishRunView) => {
+    setRunId(started.run_id)
+    request.started(started)
+    macroChanged(store)
+  }
   const start = async () => {
     if (busy || !prepared?.ready || !prepared.confirm_token) return
     setBusy('starting')
     setError(null)
+    setUnknown(false)
     try {
-      const started = await store.wish.beginDelegated(wishId, prepared.confirm_token, request.options.idempotencyKey)
-      setRunId(started.run_id)
-      request.started(started)
-      macroChanged(store)
+      if (request.ui && !await request.ui.check()) return
+      took(await (request.ui ? request.ui.start(prepared.confirm_token) : store.wish.beginDelegated(wishId, prepared.confirm_token, request.options.idempotencyKey)))
     } catch (e) {
       const said = describeError(e)
-      await prepare(params)
+      if (e instanceof UiMacroError && e.code === 'START_UNKNOWN') setUnknown(true)
+      else await prepare(params)
       setError(said)
     } finally {
       setBusy(null)
     }
   }
+  /** Look for the run of this confirmation; without one the same confirmation may be used again: it starts one run. */
+  const verify = async () => {
+    if (busy || !prepared?.confirm_token) return
+    setBusy('starting')
+    try {
+      const found = await store.wish.confirmedRun(prepared.confirm_token)
+      if (found) took(found)
+      else { setUnknown(false); setError(t('aiworkspace.uimacro.unknown.none')) }
+    } catch (e) {
+      setError(t('aiworkspace.uimacro.unknown.stillUnknown', { reason: describeError(e) }))
+    } finally {
+      setBusy(null)
+    }
+  }
   const release = prepared?.release
+  const commands = commandsFor(release?.commands ?? [], prepared?.params ?? [])
   const problems = prepared?.problems ?? []
   const open = prepared?.running
   return (
-    <WishDialog title={t(trial ? 'aiworkspace.devicerun.trialTitle' : 'aiworkspace.devicerun.title', { name })} kind="device-run" onClose={() => closeRun(store)} wide actions={<>
-      <button type="button" data-testid="aiws-device-cancel" onClick={() => closeRun(store)}>{t('aiworkspace.common.cancel')}</button>
-      <button type="button" className="is-primary" data-testid="aiws-device-confirm" disabled={busy !== null || !prepared?.ready || !prepared.confirm_token || Boolean(open)} onClick={() => { void start() }}>
+    <WishDialog title={t(trial ? 'aiworkspace.devicerun.trialTitle' : 'aiworkspace.devicerun.title', { name })} kind="device-run" onClose={close} wide actions={<>
+      {request.ui?.back && <button type="button" data-testid="aiws-ui-back" disabled={busy === 'starting' || unknown} onClick={request.ui.back}>{t('aiworkspace.uimacro.back')}</button>}
+      <button type="button" data-testid="aiws-device-cancel" onClick={close}>{t('aiworkspace.common.cancel')}</button>
+      {unknown && <button type="button" className="is-primary" data-testid="aiws-device-verify" disabled={busy !== null} onClick={() => { void verify() }}>{t('aiworkspace.uimacro.unknown.verify')}</button>}
+      <button type="button" className="is-primary" data-testid="aiws-device-confirm" disabled={busy !== null || unknown || !prepared?.ready || !prepared.confirm_token || Boolean(open)} onClick={() => { void start() }}>
         {t(busy === 'starting' ? 'aiworkspace.devicerun.starting' : trial ? 'aiworkspace.devicerun.tryNow' : 'aiworkspace.devicerun.confirm')}
       </button>
     </>}>
@@ -208,14 +242,15 @@ export function CommandRunDialog({ request }: { request: CommandRunRequest }) {
         <ParamRow key={param.name} param={param} given={Object.hasOwn(request.params, param.name) || (param.from !== undefined && param.value !== undefined)} disabled={busy === 'starting'} onChange={(value) => changeParam(param.name, value)} />
       ))}
       <div className="aiws-dr-target-head">
-        <b>{release && t('aiworkspace.devicerun.commands', { n: release.commands.length })}</b>
+        <b>{release && t('aiworkspace.devicerun.commands', { n: commands.length })}</b>
         <button type="button" className="aiws-link" data-testid="aiws-device-refresh" disabled={busy !== null} onClick={() => { void prepare(params) }}><RefreshCw size={14} aria-hidden="true" /> {t('aiworkspace.devicerun.refresh')}</button>
       </div>
-      <Commands commands={release?.commands ?? []} agent={release?.agent_id} />
+      <Commands commands={commands} agent={release?.agent_id} />
+      {commands.some((c) => c.execution === 'external') && <div className="aiws-muted" data-testid="aiws-device-preview-note">{t('aiworkspace.devicerun.previewNote')}</div>}
       {problems.length > 0 && <ul className="aiws-wd-list aiws-error" data-testid="aiws-device-problems">{problems.map((problem, i) => <li key={i} data-code={problem.code}>{problemText(problem)}</li>)}</ul>}
-      {open && <div className="aiws-warning" data-testid="aiws-device-already">{t(open.state === 'interrupted' ? 'aiworkspace.devicerun.alreadyInterrupted' : 'aiworkspace.devicerun.alreadyRunning')} <button type="button" className="aiws-link" onClick={() => { void store.wish.follow(open.run_id, wishId).catch((e: unknown) => setError(describeError(e))); setRunId(open.run_id) }}>{t('aiworkspace.devicerun.viewRun')}</button></div>}
+      {open && <div className="aiws-warning" data-testid="aiws-device-already">{t(open.state === 'interrupted' ? 'aiworkspace.devicerun.alreadyInterrupted' : 'aiworkspace.devicerun.alreadyRunning')} <button type="button" className="aiws-link" onClick={() => { void store.wish.follow(open.run_id).catch((e: unknown) => setError(describeError(e))); setRunId(open.run_id) }}>{t('aiworkspace.devicerun.viewRun')}</button></div>}
       {error && <div className="aiws-error" role="alert" data-testid="aiws-device-error">{owner && publishAction === 'GRANT_REVOKED' ? t('aiworkspace.devicerun.error.republishOwner') : error}</div>}
-      {publishAction && owner && !trial && <div className="aiws-inline-form"><button type="button" disabled={busy !== null} data-testid="aiws-device-to-publish" onClick={() => { closeRun(store); openPublish(store, wishId) }}>{t(publishAction === 'GRANT_REVOKED' ? 'aiworkspace.devicerun.publishAgain' : 'aiworkspace.devicerun.publishOpen')}</button></div>}
+      {publishAction && owner && !trial && <div className="aiws-inline-form"><button type="button" disabled={busy !== null} data-testid="aiws-device-to-publish" onClick={() => { close(); openPublish(store, wishId) }}>{t(publishAction === 'GRANT_REVOKED' ? 'aiworkspace.devicerun.publishAgain' : 'aiworkspace.devicerun.publishOpen')}</button></div>}
     </WishDialog>
   )
 }

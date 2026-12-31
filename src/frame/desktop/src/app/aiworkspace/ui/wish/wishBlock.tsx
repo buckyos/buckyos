@@ -39,6 +39,7 @@ function runReason(context: RenderContext, store: WorkspaceStore): string | fals
   if (!wish) return false
   if (!wish.capabilities.includes('update')) return aiwsT(wish.capabilities.includes('run') ? 'aiworkspace.wish.runOnlyUnavailable' : 'aiworkspace.blocks.noPermission')
   const fresh = store.freshness.get(wish.entity_id)
+  if (fresh?.interactive) return aiwsT('aiworkspace.uimacro.fromButton')
   if (isActive(store.wish.run(wish.entity_id))) return aiwsT('aiworkspace.wishcard.reason.busy')
   if (fresh?.needs_analysis) return aiwsT('aiworkspace.wishcard.reason.analysisStale')
   const reasons = fresh?.needs_coding?.reasons ?? []

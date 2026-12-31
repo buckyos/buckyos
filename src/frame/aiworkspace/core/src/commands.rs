@@ -11,7 +11,10 @@ pub const MAX_TEXT_CHARS: usize = 200_000;
 pub const DEFAULT_TEXT_CHARS: usize = 20_000;
 pub const MAX_LINE_CHARS: usize = 256;
 const MAX_INTEGER: i64 = (1 << 53) - 1;
-pub const PARAM_TYPES: &[&str] = &["record", "text", "line", "enum", "integer", "boolean", "id", "time"];
+/// `resource`: which of the resource aliases the macro declares for `command` this run uses (one entry, several devices);
+/// `os` keeps those bound to a device of that system. It names an alias of the release, never a target.
+pub const PARAM_TYPES: &[&str] = &["record", "text", "line", "enum", "integer", "boolean", "id", "time", "resource"];
+pub const OSES: &[&str] = &["linux", "macos", "windows"];
 const RUN_ID: &str = "run_id";
 fn bad(detail: impl Into<String>) -> WsError {
     WsError::invalid_schema(detail)
@@ -82,13 +85,13 @@ fn check_param_spec(name: &str, spec: &Value, types: &[&str], what: &str) -> WsR
     }
     let Some(o) = spec.as_object() else {
         return match ty {
-            "enum" | "record" => Err(bad(format!("{what}.{name}: {ty} needs an object"))),
+            "enum" | "record" | "resource" => Err(bad(format!("{what}.{name}: {ty} needs an object"))),
             _ => Ok(()),
         };
     };
     only(
         o,
-        &["type", "title", "values", "input", "show", "min", "max", "default", "from", "optional", "editable"],
+        &["type", "title", "values", "input", "show", "min", "max", "default", "from", "optional", "editable", "command", "os"],
         &format!("{what}.{name}"),
     )?;
     if !short(o.get("title"), 128) {
@@ -126,6 +129,13 @@ fn check_param_spec(name: &str, spec: &Value, types: &[&str], what: &str) -> WsR
     } else if o.contains_key("input") || o.contains_key("show") {
         return Err(bad(format!("{what}.{name}: input and show go with record")));
     }
+    if ty == "resource" {
+        if o.get("command").and_then(Value::as_str).is_none() || o.get("os").is_some_and(|v| !v.as_str().is_some_and(|s| OSES.contains(&s))) {
+            return Err(bad(format!("{what}.{name}: resource names a declared command; os is one of {}", OSES.join(", "))));
+        }
+    } else if o.contains_key("command") || o.contains_key("os") {
+        return Err(bad(format!("{what}.{name}: command and os go with resource")));
+    }
     match ty {
         "integer" => {
             if ["min", "max"].iter().any(|k| o.get(*k).is_some_and(|v| v.as_i64().is_none())) {
@@ -141,7 +151,7 @@ fn check_param_spec(name: &str, spec: &Value, types: &[&str], what: &str) -> WsR
         _ => {}
     }
     if o.contains_key("from")
-        && (matches!(ty, "record" | "boolean")
+        && (matches!(ty, "record" | "boolean" | "resource")
             || !o
                 .get("from")
                 .and_then(Value::as_str)
@@ -187,6 +197,7 @@ pub fn check_param(name: &str, spec: &Value, v: &Value) -> WsResult<Value> {
         "line" => !s.is_empty() && s.chars().count() <= MAX_LINE_CHARS && !s.chars().any(char::is_control),
         "enum" => enum_values(spec).contains(&s),
         "id" => is_plain_id(s),
+        "resource" => is_input_name(s),
         "time" => is_time(s),
         _ => false,
     };
@@ -196,6 +207,7 @@ pub fn check_param(name: &str, spec: &Value, v: &Value) -> WsResult<Value> {
             "line" => "one line of at most 256 characters",
             "enum" => "one of its declared values",
             "id" => "letters, digits, . _ -",
+            "resource" => "one of the resources the macro declares",
             "time" => "a UTC time such as 2026-01-31T08:00:00Z",
             _ => "a text",
         }));
@@ -258,6 +270,12 @@ pub fn check_commands(manifest: &Map<String, Value>) -> WsResult<()> {
         {
             return Err(bad(format!("manifest.params.{name}: input names no declared table input")));
         }
+        if type_of(spec) == "resource" {
+            let aliases: Vec<&Value> = commands.iter().filter(|c| c["id"] == spec["command"]).map(|c| &c["resource"]).collect();
+            if aliases.is_empty() || spec.get("default").is_some_and(|d| !aliases.contains(&d)) {
+                return Err(bad(format!("manifest.params.{name}: command names a declared command, default one of its resources")));
+            }
+        }
         if let Some((p, f)) = spec["from"].as_str().and_then(|f| f.split_once('.')) {
             let of = params.get(p).filter(|r| type_of(r) == "record");
             let fields = of.and_then(|r| manifest["inputs"][r["input"].as_str().unwrap_or("")]["fields"].as_array());
@@ -273,6 +291,13 @@ pub fn check_commands(manifest: &Map<String, Value>) -> WsResult<()> {
         return Err(bad("manifest.exclusive names a parameter"));
     }
     Ok(())
+}
+
+/// Whether a call of `id` on `resource` keeps to the resource this run was started with: a macro with a `resource`
+/// parameter for the command uses the one chosen, not another it declares.
+pub fn chosen_resource(manifest: &Value, params: &Value, id: &str, resource: &str) -> bool {
+    let mut chosen = manifest["params"].as_object().into_iter().flatten().filter(|(_, s)| type_of(s) == "resource" && s["command"] == json!(id)).peekable();
+    chosen.peek().is_none() || chosen.any(|(name, _)| params[name.as_str()] == json!(resource))
 }
 
 pub fn step_digest(kind: &str, alias: &str, action: &str, params: &Value) -> String {
@@ -418,6 +443,22 @@ mod tests {
         assert!(!valid(json!({"todo":{"type":"record","input":"other"}})));
         assert!(!valid(json!({"todo":{"type":"record","input":"plan"},"label":{"type":"text","from":"todo.hidden"}})));
         assert!(!valid(json!({"run_id":"id"})));
+    }
+
+    #[test]
+    fn a_resource_parameter_picks_one_declared_alias() {
+        let call = |id: &str, r: &str| json!({"id":id,"version":1,"resource":r,"max_calls":1});
+        let manifest = |spec: Value| json!({"inputs":{},"commands":[call("external.run","linux"),call("external.run","windows"),call("system.info","zone")],"params":{"runtime":spec}});
+        let check = |spec: Value| check_commands(manifest(spec).as_object().unwrap());
+        let good = json!({"type":"resource","command":"external.run","title":"Runtime","os":"windows","default":"windows"});
+        assert!(check(good.clone()).is_ok());
+        for bad in [json!("resource"), json!({"type":"resource"}), json!({"type":"resource","command":"file.copy"}), json!({"type":"resource","command":"external.run","default":"zone"}),
+                    json!({"type":"resource","command":"external.run","os":"beos"}), json!({"type":"line","command":"external.run"})] {
+            assert!(check(bad.clone()).is_err(), "{bad}");
+        }
+        let (m, params) = (manifest(good), json!({"runtime":"windows"}));
+        assert!(chosen_resource(&m, &params, "external.run", "windows") && !chosen_resource(&m, &params, "external.run", "linux"));
+        assert!(chosen_resource(&m, &params, "system.info", "zone") && !chosen_resource(&m, &json!({}), "external.run", "linux"));
     }
 
     #[test]

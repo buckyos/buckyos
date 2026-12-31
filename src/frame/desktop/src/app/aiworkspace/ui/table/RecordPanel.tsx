@@ -42,6 +42,7 @@ import { PlaceLink, RecordRefDisplay } from './recordRefs'
 import { OriginalRecord, RecordLinks } from './RecordLinks'
 import { ParentPath } from './TableTree'
 import { PanelRelations } from './RecordRelations'
+import { namedReasons, namedValues, usePublishedForm } from '../uimacro/instances'
 
 /** `preset`: values a new record starts with that its form does not ask for (a sub-item's parent and place). */
 export type RecordPanelState = { kind: 'edit'; recordId: string; focusField?: string } | { kind: 'new'; preset?: Record<string, Json>; focusPaste?: boolean }
@@ -273,7 +274,7 @@ function PlacePasteInput({ sourceId, titleField, autoFocus, disabled, paste, onO
   )
 }
 
-function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, readOnlyReason, computed, form, starts, base, tree, onInsert, onOpen, onClose }: TableRecordPanelProps) {
+function NewRecord({ state, cellId, sourceId, fields, titleField, schemaId, canAppend, readOnlyReason, computed, form, starts, base, tree, onInsert, onOpen, onClose }: TableRecordPanelProps) {
   const { t } = useAiwsText()
   const store = useStore()
   const preset = state.kind === 'new' ? state.preset : undefined
@@ -295,6 +296,7 @@ function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, r
   const unseen = Object.fromEntries(Object.entries(starts ?? {}).filter(([id]) => !asked.some((field) => field.id === id)))
   const values = { ...unseen, ...preset, ...draft.values }
   const missing = missingRecordFields(store.core, fields, schemaId, values)
+  usePublishedForm(cellId, () => ({ values: namedValues(fields, values), invalid: { ...namedReasons(fields, draft.invalid), ...Object.fromEntries(missing.map((id) => [fields.find((f) => f.field_id === id)?.name ?? id, t('aiworkspace.uimacro.value.empty')])) } }))
   const [expanded, setExpanded] = useState(missing.length === 0)
   const visible = form || schemaId === PLACE_SCHEMA_ID ? asked : asked.filter((field) => expanded || missing.includes(field.id) || field.id in draft.drafts || field.id in draft.errors)
   const pairs = plan.entries.flatMap((entry) => (entry.kind === 'editor' ? [[asked.find((f) => f.id === entry.fields.lat.field_id), asked.find((f) => f.id === entry.fields.lon.field_id)] as const] : []))

@@ -858,6 +858,7 @@ fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller, ses
             wish::start(state, caller, ws_id()?, s(p, "program")?, p.get("params").unwrap_or(&Value::Null), s(p, "idempotency_key")?, session)?
         }
         "proc.start" => return Err(WsError::new(Code::MissingExtension, format!("unknown program {}", s(p, "program")?))),
+        "proc.get" if p.get("confirm_token").is_some() => wish::get_confirmed(state, caller, ws_id()?, s(p, "confirm_token")?)?,
         "proc.get" if is_wish_run(state, ws_id()?, s(p, "run_id")?) => wish::get(state, caller, ws_id()?, s(p, "run_id")?)?,
         "proc.get" => state.with_ws(ws_id()?, |ws| ws.source_run_get(caller, s(p, "run_id")?))?,
         "proc.cancel" if is_wish_run(state, ws_id()?, s(p, "run_id")?) => wish::cancel(state, caller, ws_id()?, s(p, "run_id")?)?,

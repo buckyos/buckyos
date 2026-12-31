@@ -212,8 +212,9 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
     fail(await store.submit({ editId: `surface:${id}:move`, label: t('aiworkspace.surfaces.moveLabel', { name: entryLabel(entity) }), operations: moveEntryOps(store, id, parentId, at) }))
   }
   const duplicate = (e: EntityEnvelope) => {
-    void duplicateSurfaceOps(store, e.entity_id)
-      .then((made) => store.submit({ editId: `surface:${made.surfaceId}`, label: t('aiworkspace.surfaces.duplicate'), operations: made.ops }).then((outcome) => { fail(outcome); if (accepted(outcome)) pick(made.surfaceId) }))
+    const made = duplicateSurfaceOps(store, e.entity_id)
+    void store.submit({ editId: `surface:${made.surfaceId}`, label: t('aiworkspace.surfaces.duplicate'), operations: made.ops })
+      .then((outcome) => { fail(outcome); if (accepted(outcome)) pick(made.surfaceId) })
       .catch((error: unknown) => store.notify('error', describeError(error)))
   }
   const copyPath = async (e: EntityEnvelope) => {

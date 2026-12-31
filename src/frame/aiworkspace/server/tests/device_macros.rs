@@ -289,7 +289,7 @@ fn owner_approves_only_catalog_operations() {
         let settings = srv.rpc("macro.commands", json!({})).await;
         assert_eq!(settings["macros"][0]["draft"]["missing"].as_array().unwrap().len(), 2);
         assert!(!settings["catalog"].to_string().contains("executor.exec"));
-        assert_eq!(sub(&srv.rpc_raw("macro.publish", json!({"wish_id":"w"})).await), "COMMAND_DENIED");
+        assert_eq!(sub(&srv.call_as("tok-alice", "macro.publish", json!({"wish_id":"w"})).await), "COMMAND_DENIED");
         for id in ["executor.exec", "obj.call", "agent.runtime", "aiws.macro", "bucket.get", "bucket.*", "new.module"] {
             let mut list = grants();
             list[0]["id"] = json!(id);
@@ -386,6 +386,57 @@ fn a_row_deleted_meanwhile_is_not_brought_back() {
             done["record"]["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w["code"] == json!("rows_gone"))),
             "{done}"
         );
+    });
+}
+
+/// One entry, several devices: a `resource` parameter offers the aliases this release was approved for, and the run
+/// keeps to the one chosen.
+#[test]
+fn a_run_uses_the_approved_resource_it_was_started_for() {
+    run_test(|| async {
+        let (bot, _) = start().await;
+        let srv = bot.srv();
+        let mut m = manifest();
+        m["params"]["where"] = json!({ "type": "resource", "command": "bucket.ls", "title": "去哪里找" });
+        m["commands"].as_array_mut().unwrap().push(json!({"id":"bucket.ls","resource":"archive","version":1,"max_calls":1}));
+        let read = srv.rpc("doc.read", json!({ "entity_id": "w" })).await["content"].clone();
+        let mut program = read["payload"]["program"].clone();
+        program["digest"] = json!(aiworkspace_core::wish::macro_digest(&source(&manifest()), &m));
+        program["manifest"] = m;
+        srv.commit(json!([{ "op": "entity.set_keys", "entity_id": "w", "keys": [{ "key": "program", "value": program, "expect": { "rev": read["key_revs"]["program"] } }] }])).await;
+        let mut list = grants();
+        let mut archive = list[1].clone();
+        archive["resource"] = json!("archive");
+        archive["binding"]["target"] = json!("user/test/alice/demo/archive/");
+        // one of the two is enough to publish: the other is not offered; none is not
+        let two: Vec<Value> = list.as_array().unwrap().iter().filter(|g| g["id"] != "bucket.ls").cloned().collect();
+        grant(srv, json!(two)).await;
+        assert_eq!(sub(&srv.call_as("tok-alice", "macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]})).await), "COMMAND_DENIED");
+        grant(srv, list.clone()).await;
+        let r = srv.rpc("macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]})).await;
+        assert_eq!(r["release"]["params"].as_array().unwrap().iter().find(|p| p["name"] == "where").unwrap()["choices"].as_array().unwrap().len(), 1, "{r}");
+        assert_eq!(r["draft"]["missing"], json!([]), "{r}");
+        list.as_array_mut().unwrap().push(archive);
+        grant(srv, list.clone()).await;
+        let r = srv.rpc("macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]})).await;
+        assert_eq!(r["release"]["params"].as_array().unwrap().iter().find(|p| p["name"] == "where").unwrap()["choices"].as_array().unwrap().len(), 2, "{r}");
+        let ask = |params: Value| srv.call_as("tok-bob", "macro.prepare", json!({ "wish_id": "w", "params": params, "location": { "cell_id": "blk-w" } }));
+        // nothing chosen, or something this release was not approved for: it does not start
+        for (params, code) in [(json!({"todo":"t1"}), "PARAM_MISSING"), (json!({"todo":"t1","where":"elsewhere"}), "RESOURCE_UNAVAILABLE"), (json!({"todo":"t1","where":"zone"}), "RESOURCE_UNAVAILABLE")] {
+            let asked = ask(params).await["result"].clone();
+            assert_eq!((asked["ready"].as_bool(), asked["problems"][0]["code"].as_str(), asked["confirm_token"].is_null()), (Some(false), Some(code), true), "{asked}");
+        }
+        bot.hold.store(true, Ordering::SeqCst);
+        let ready = ask(json!({"todo":"t1","where":"archive"})).await["result"].clone();
+        let id = go(srv, "tok-bob", &ready["confirm_token"]).await["result"]["run_id"].as_str().unwrap_or_else(|| panic!("{ready}")).to_string();
+        let (rt, attempt, _) = taken(&bot, &id).await;
+        let step = |resource: &str| srv.call_as(&rt, "proc.step", json!({"run_id":id,"attempt":attempt,"phase":"begin","kind":"command","id":"bucket.ls","version":1,"resource":resource,"args":{},"nth":0}));
+        assert_eq!(sub(&step("builds").await), "COMMAND_DENIED");
+        assert_eq!(step("archive").await["result"]["grant"]["binding"]["target"], "user/test/alice/demo/archive/");
+        // the alias bound elsewhere since: the release it was started from no longer holds
+        list[2]["binding"]["target"] = json!("user/test/alice/demo/other/");
+        grant(srv, list).await;
+        assert_eq!(sub(&ask(json!({"todo":"t1","where":"archive"})).await), "GRANT_REVOKED");
     });
 }
 
@@ -547,6 +598,56 @@ fn a_run_whose_service_restarted_goes_on_with_a_new_attempt() {
         let done = srv.wait_as("tok-bob", &id).await;
         srv.done(&done);
         assert_eq!(done["steps"].as_array().map(Vec::len), Some(2), "{done}");
+    });
+}
+
+#[test]
+fn a_finished_step_is_read_back_after_an_upgrade_changed_its_command() {
+    run_test(|| async {
+        let (bot, state) = start().await;
+        let srv = bot.srv();
+        let mut m = manifest();
+        m["commands"] = json!([{"id":"external.run","resource":"dev","version":1,"max_calls":2}]);
+        let code = source(&m);
+        let put = srv.nfs.put("alice", "assets", "device.js", code.as_bytes().to_vec()).await;
+        let asset = srv.rpc("asset.import_object", json!({"bucket_id":put["bucket_id"],"key":put["key"],"media_type":"text/javascript"})).await;
+        let program = json!({"language":"js","api_version":4,"source":asset["object_id"],"digest":aiworkspace_core::wish::macro_digest(&code,&m),"manifest":m,"produces":["tasks","report"],"size":code.len()});
+        let rev = srv.rpc("doc.read", json!({"entity_id":"w"})).await["content"]["key_revs"]["program"].clone();
+        srv.commit(json!([{"op":"entity.set_keys","entity_id":"w","keys":[{"key":"program","value":program,"expect":{"rev":rev}}]}])).await;
+        let binding = json!({"runtime_id":"rt_dev","executor_id":"dev","profile_id":"dev","account":"dev","root":"/work","cwd":".","program":"/bin/true","argv":[],"env":{},"timeout_ms":60000,"max_output_bytes":1024});
+        grant(srv, json!([{"agent":"bot.example","id":"external.run","resource":"dev","version":1,"max_calls":2,"binding":binding}])).await;
+        srv.rpc("macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]})).await;
+        let (id, rt, attempt, _) = claimed_run(&bot, "t1").await;
+        let step = |phase: &str, nth: u32| json!({"run_id":id,"phase":phase,"kind":"command","id":"external.run","version":1,"resource":"dev","args":{},"nth":nth});
+        let begin = |attempt: &Value, nth: u32| {
+            let mut p = step("begin", nth);
+            p["attempt"] = attempt.clone();
+            p["store_id"] = json!("st");
+            p
+        };
+        let begun = srv.call_as(&rt, "proc.step", begin(&attempt, 0)).await["result"].clone();
+        assert_eq!(begun["state"], "new", "{begun}");
+        let receipt = json!({"state":"exited","exit_code":0,"signal":null,"stdout":"paid for","stderr":"","stdout_truncated":false,"stderr_truncated":false,"truncated":false,"duration_ms":1,"store_id":"st","op_id":begun["op_id"]});
+        let ended = srv.call_as(&rt, "proc.step", json!({"run_id":id,"attempt":attempt,"phase":"end","key":begun["key"],"state":"done","result":{"result":receipt,"duration_ms":1}})).await;
+        assert_eq!(ended["result"]["state"], "done", "{ended}");
+
+        let db = srv._dir.path().join("data/workspaces").join(&srv.ws).join("local.sqlite");
+        let changed = std::process::Command::new(std::path::Path::new(&std::env::var("BUCKYOS_ROOT").unwrap()).join("libexec/buckyos-tool/runtime/deno"))
+            .args(["eval", "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(Deno.args[0]); if (db.prepare(`UPDATE macro_releases SET body_json = json_set(body_json, '$.grants[0].contract.max_calls', 1)`).run().changes !== 1) throw Error('no release')"])
+            .arg(&db)
+            .output()
+            .unwrap();
+        assert!(changed.status.success(), "{}", String::from_utf8_lossy(&changed.stderr));
+        state.wish.drop_hosted(&id);
+        assert_eq!(sub(&srv.call_as(&rt, "proc.heartbeat", json!({"run_id":id,"attempt":attempt})).await), "RUN_REVOKED");
+        aiworkspace_server::wish::macros::tick(&state).await;
+        let (rt, next, _) = taken(&bot, &id).await;
+        let mut again = step("replay", 0);
+        again["attempt"] = next.clone();
+        let read = srv.call_as(&rt, "proc.step", again).await["result"].clone();
+        assert_eq!((read["state"].clone(), read["result"]["result"]["stdout"].clone()), (json!("done"), json!("paid for")), "{read}");
+        assert_eq!(sub(&srv.call_as(&rt, "proc.step", begin(&next, 1)).await), "COMMAND_DENIED");
+        assert_eq!(srv.rpc("proc.get", json!({"run_id":id})).await["steps"].as_array().map(Vec::len), Some(1));
     });
 }
 

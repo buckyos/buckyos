@@ -169,6 +169,8 @@ pub fn open_stage(state: &Arc<AppState>, caller: &Caller, ws_id: &str, run_id: &
     // running the stored macro: only what its manifest declares is materialized
     let release = state.with_ws(ws_id, |ws| ws.run_release(&run))?;
     let frozen = release.as_ref().and_then(|r| r["body"]["payload"].as_object().cloned());
+    let agent_only = kind == StageKind::Run && frozen.is_none() && aiworkspace_core::wish::is_agent_only(&snap.readable(&wish_id)?.payload);
+    let kind = if agent_only { StageKind::Agent } else { kind };
     let manifest = match &frozen {
         Some(p) => p.get("program").map(|p| p["manifest"].clone()),
         None if kind == StageKind::Run => snap.readable(&wish_id)?.payload.get("program").and_then(|p| p.get("manifest")).cloned().filter(|m| m.is_object()),
@@ -640,6 +642,44 @@ async fn stage_files(state: &Arc<AppState>, caller: &Caller, ws_id: &str, cand: 
 }
 
 
+// ---- running a wish without a macro: the model reads the inputs and hands in the rows
+
+/// The user message of such a run: the request as it is now, the inputs, and each table it updates.
+fn agent_prepare(st: &Arc<StageState>) -> WsResult<String> {
+    let stage = st.stage.lock().unwrap();
+    super::ready(&stage.ctx(), &stage.wish.payload, STAGE_RUN)?;
+    let p = wish_payload(&stage);
+    let manifest = p["program"]["manifest"].clone();
+    let results = manifest["results"].as_object().cloned().unwrap_or_default();
+    let mut c = collector_for(&stage, Some(manifest))?;
+    c.contract = json!({ "results": results.iter().map(|(n, r)| json!({ "name": n, "type": "table_rows", "target": r["input"] })).collect::<Vec<_>>() });
+    c.checks_def = Vec::new();
+    let mut tables = String::new();
+    for (name, r) in &results {
+        let input = r["input"].as_str().unwrap_or("");
+        let id = stage.inputs.iter().find(|i| i.name == input).map(|i| i.entity_id.as_str()).unwrap_or("");
+        tables.push_str(&format!("### {name} (the input `{input}`, key: {})\n\n", r["key"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" + ")));
+        let live = aiworkspace_core::filter::live_fields(&stage.ctx(), id)?;
+        for f in r["fields"].as_array().into_iter().flatten() {
+            let options = live.iter().find(|x| Some(x.field_id.as_str()) == f["field_id"].as_str()).and_then(|x| x.def.options.as_ref()).map(|o| o.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(" / "));
+            tables.push_str(&format!("- {} ({}{})\n", f["name"].as_str().unwrap_or(""), f["type"].as_str().unwrap_or(""), options.map(|o| format!(": {o}")).unwrap_or_default()));
+        }
+        tables.push('\n');
+    }
+    *st.collector.lock().unwrap() = c;
+    let map = std::fs::read_to_string(stage.workdir.join("WORKSPACE.md")).unwrap_or_default();
+    let mut u = String::from("# Wish (done by you, without a macro)\n\n");
+    u.push_str(&section("Request", p["prompt"].as_str().unwrap_or("")));
+    u.push_str(&section("Wish knowledge (definitions, background, preferences)", p["knowledge"].as_str().unwrap_or("")));
+    u.push_str(&section("Refinements (must be followed)", &refinement_lines(&p)));
+    u.push_str(&section("Inputs", &input_lines(&stage)));
+    u.push_str(&section("Tables you update (submit_results: columns you may write)", &tables));
+    u.push_str(&section("Fixed parameters", &serde_json::to_string(&stage.request).unwrap_or_default()));
+    u.push_str("---\n\n");
+    u.push_str(&map);
+    Ok(u)
+}
+
 // ---- running the stored macro (第一期 §2.1): no model loop
 
 /// The stored macro, written into the stage for its run; refused (`NEEDS_CODING`) when it no longer fits its inputs.
@@ -725,9 +765,15 @@ async fn run_tail(state: &Arc<AppState>, caller: &Caller, ws_id: &str, st: &Arc<
         let stage = st.stage.lock().unwrap();
         let mut c = st.collector.lock().unwrap();
         let Some(log) = c.program.as_ref().map(|p| p.logs.clone()) else {
-            return Err(WsError::sub(Code::InvalidOperation, "PROGRAM_FAILED", "The macro did not run"));
+            return Err(if stage.kind == StageKind::Agent {
+                WsError::sub(Code::DependencyUnavailable, "RESULTS_MISSING", "The Agent ended without handing in results: nothing was written").with_data(json!({ "said": *st.said.lock().unwrap() }))
+            } else {
+                WsError::sub(Code::InvalidOperation, "PROGRAM_FAILED", "The macro did not run")
+            });
         };
-        c.finished = Some(json!({ "summary": "Ran the macro (no model loop)" }));
+        if stage.kind != StageKind::Agent {
+            c.finished = Some(json!({ "summary": "Ran the macro (no model loop)" }));
+        }
         let (mut cand, ev) = candidate_from(st, &stage, &c)?;
         if let Some(results) = cand["results"].as_array_mut() {
             aiworkspace_store::wish::plan::guard_rows(&stage.ctx(), results)?;
@@ -771,6 +817,14 @@ pub fn host_open(state: &Arc<AppState>, caller: &Caller, ws_id: &str, run_id: &s
                 let (user, _) = analyze_user(&st)?;
                 json!({ "kind": "model", "stage": stage_name, "system": ANALYZE_SYSTEM, "user": user, "tools": tool_specs(&ANALYZE_KINDS), "model": cfg.analyze_model,
                         "iterations": cfg.analyze_tool_iterations, "budget": st.budget })
+            }
+            STAGE_RUN if st.stage.lock().unwrap().kind == StageKind::Agent => {
+                active.progress.lock().unwrap()["model"] = json!(cfg.execute_model);
+                let user = agent_prepare(&st)?;
+                let mut kinds = Kind::READ.to_vec();
+                kinds.push(Kind::SubmitResults);
+                json!({ "kind": "model", "stage": stage_name, "system": super::AGENT_SYSTEM, "user": user, "tools": tool_specs(&kinds), "model": cfg.execute_model,
+                        "iterations": cfg.execute_tool_iterations, "budget": st.budget })
             }
             STAGE_RUN => {
                 let (source, manifest) = run_prepare(&st)?;
@@ -950,6 +1004,9 @@ pub fn host_program(st: &Arc<StageState>, source: &str, results: Option<&Value>,
     if kind == StageKind::Analyze {
         return Ok(tool_error("an analysis has no macro to run", None));
     }
+    if kind == StageKind::Agent {
+        return Ok(tool_error("this wish has no macro: hand in the rows with submit_results", None));
+    }
     if let Some((stored, _)) = &st.stored {
         if stored != source {
             return Ok(tool_error("running a wish runs its stored macro, unchanged: code it to change the macro", Some("MACRO_CODE_CHANGED")));
@@ -1081,6 +1138,6 @@ async fn host_finish(state: &Arc<AppState>, caller: &Caller, ws_id: &str, st: &A
             analyze_tail(state, caller, ws_id, st, evidence, json!({ "status": "external" })).await
         }
         StageKind::Code => code_tail(state, caller, ws_id, st).await,
-        StageKind::Run => run_tail(state, caller, ws_id, st).await,
+        StageKind::Run | StageKind::Agent => run_tail(state, caller, ws_id, st).await,
     }
 }

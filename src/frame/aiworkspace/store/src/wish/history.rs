@@ -91,9 +91,9 @@ pub fn basis_of(payload: &JsonMap, stage: &str) -> Value {
 }
 
 /// `usage` of a record (§2.9): what the executor reported for a model stage; for running, the macro's own AI calls —
-/// none when it made none.
+/// none when it made none. A run without a macro (no `ai`) is a model stage too.
 pub fn record_usage(stage: &str, reported: &Value, ai: &Value) -> Option<Value> {
-    if stage != STAGE_RUN {
+    if stage != STAGE_RUN || ai.is_null() && reported.is_object() {
         let o = reported.as_object()?;
         let u: Map<String, Value> = ["model", "input_tokens", "output_tokens", "calls"].iter().filter_map(|k| o.get(*k).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone()))).collect();
         return (!u.is_empty()).then_some(Value::Object(u));
@@ -321,6 +321,10 @@ impl Workspace {
                     results.push(o);
                 }
                 r["summary"] = json!({ "created": created, "updated": updated });
+                if let Some(t) = candidate["summary"].as_str().filter(|t| aiworkspace_core::wish::is_agent_only(payload) && !t.trim().is_empty()) {
+                    r["summary"]["text"] = json!(t);
+                    warnings.extend(strings(&candidate["warnings"]));
+                }
                 r["outputs"] = json!({ "results": results });
                 r["checks"] = json!(record_checks(&checks));
                 warnings.extend(check_warnings(&checks));

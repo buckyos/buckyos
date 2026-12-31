@@ -1012,3 +1012,94 @@ fn an_executor_works_on_the_services_stage_through_proc_tool_and_proc_program() 
     assert_eq!(again["result"]["error"]["code"], "RUN_REVOKED", "{again}");
     });
 }
+
+/// A wish without a macro (VibeCoding 控制台 P1): each run reads the bound inputs under the request as it is then and
+/// hands in rows; the same things keep their rows, a changed request needs no analysis, nothing else can be read.
+#[test]
+fn a_wish_without_a_macro_updates_its_table_from_what_the_agent_hands_in() {
+    run_test(|| async move {
+    let mut srv = Srv::start(tempfile::tempdir().unwrap(), scripted()).await;
+    let made = srv.rpc("ws.create", json!({ "title": "未规划" })).await;
+    srv.ws = made["workspace_id"].as_str().unwrap().into();
+    let field = |id: &str, name: &str| json!({ "field_id": id, "name": name, "type": "text" });
+    let table = |id: &str, name: &str, fields: Value| json!({ "op": "entity.create", "entity_id": id, "type_id": "buckyos.table-source", "parent_id": "data", "order_key": id, "name": name, "payload": { "fields": fields } });
+    let mut manifest = json!({ "inputs": { "topics": { "entity_id": "topics", "type_id": "buckyos.table-source", "fields": [field("name", "主题"), field("state", "状态"), field("from", "来源"), field("mine", "备注")] } },
+        "results": { "topics": { "type": "table_rows", "input": "topics", "key": ["主题"], "fields": [field("name", "主题"), field("from", "来源"), { "field_id": "state", "name": "状态", "type": "select" }] } } });
+    manifest["inputs"]["topics"]["fields"][1]["type"] = json!("select");
+    let program = json!({ "language": "agent", "api_version": 3, "manifest": manifest, "produces": ["topics"], "digest": aiworkspace_core::wish::macro_digest("", &manifest) });
+    let wish = |program: &Value| json!({ "title": "整理意图", "prompt": "把 Issue 和便签整理成主题", "executor": "xllm", "output_mode": "overwrite", "program": program,
+        "inputs": [{ "name": "issues", "entity_id": "issues", "selector": { "kind": "entity" }, "version": { "mode": "follow" } },
+                   { "name": "topics", "entity_id": "topics", "selector": { "kind": "entity" }, "version": { "mode": "follow" } }] });
+    srv.commit(json!([
+        table("issues", "Issues", json!([field("no", "编号"), field("title", "标题")])), table("secret", "私人", json!([field("t", "内容")])),
+        table("topics", "主题", json!([field("name", "主题"), { "field_id": "state", "name": "状态", "type": "select", "options": [{ "option_id": "new", "label": "待定" }] }, field("from", "来源"), field("mine", "备注")])),
+        { "op": "table.insert_records", "source_id": "issues", "records": [{ "record_id": "i1", "values": { "no": "#1", "title": "登录失败" } }, { "record_id": "i2", "values": { "no": "#2", "title": "无法登录" } }] },
+        { "op": "entity.create", "entity_id": "w", "type_id": "buckyos.wish", "parent_id": "data", "order_key": "w", "name": "整理意图", "payload": wish(&program) },
+    ])).await;
+    let fresh = srv.rpc("doc.freshness", json!({ "entity_ids": ["w"] })).await;
+    let f = fresh["entities"].as_array().or(fresh["items"].as_array()).unwrap_or_else(|| panic!("{fresh}"))[0].clone();
+    assert_eq!((&f["agent_only"], &f["needs_analysis"], &f["needs_coding"]), (&json!(true), &json!(false), &Value::Null), "{f}");
+    // no macro to make
+    let refused = srv.rpc_raw("proc.start", json!({ "program": "wish.xllm@1", "idempotency_key": "c", "params": { "wish_id": "w", "stage": "code", "execution": { "mode": "local" } } })).await;
+    assert!(refused["result"]["error"]["detail"].as_str().unwrap().contains("has no macro"), "{refused}");
+
+    let ws = srv.ws.clone();
+    let run = |key: &str| json!({ "program": "wish.xllm@1", "idempotency_key": key, "params": { "wish_id": "w", "stage": "run", "execution": { "mode": "local" }, "request": { "today": "2026-12-30" } } });
+    let mut handed: Vec<(&str, Value, &str)> = vec![
+        ("r1", json!([{ "主题": "登录", "来源": "#1 #2", "状态": "待定" }]), "两个 Issue 是同一件事，合成一个主题。"),
+        ("r2", json!([]), "没有新的内容。"),
+        ("r3", json!([{ "主题": "登录", "来源": "#1 #2 便签" }, { "主题": "升级", "来源": "便签", "状态": "待定" }]), "加入便签。"),
+    ];
+    let mut first = Value::Null;
+    for (key, results, summary) in handed.drain(..) {
+        if key == "r3" {
+            let rev = srv.rpc("doc.read", json!({ "entity_id": "w" })).await["content"]["key_revs"]["prompt"].clone();
+            srv.commit(json!([{ "op": "entity.set_keys", "entity_id": "w", "keys": [{ "key": "prompt", "value": "把 Issue 和便签整理成主题，便签也算来源", "expect": { "rev": rev } }] }])).await;
+            // a person's own column stays through every run
+            srv.commit(json!([{ "op": "table.set_values", "source_id": "topics", "values": [{ "record_id": first, "field_id": "mine", "value": "我来跟", "expect": { "rev": 0 } }] }])).await;
+        }
+        let start = srv.rpc("proc.start", run(key)).await;
+        let run_id = start["run_id"].as_str().unwrap_or_else(|| panic!("{start}")).to_string();
+        let claimed = srv.rpc("proc.claim", json!({ "run_id": run_id, "claim_token": start["claim_token"] })).await;
+        let stage = &claimed["stage"];
+        assert_eq!((stage["kind"].as_str(), stage["stage"].as_str()), (Some("model"), Some("run")), "{claimed}");
+        let user = stage["user"].as_str().unwrap();
+        assert!(user.contains("- 状态 (select: 待定)") && user.contains("key: 主题") && user.contains(if key == "r3" { "便签也算来源" } else { "整理成主题" }), "{user}");
+        let names: Vec<&str> = stage["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"submit_results") && names.contains(&"ws_read") && !names.contains(&"run_program"), "{names:?}");
+        let rt = claimed["run_token"].as_str().unwrap().to_string();
+        let tool = |name: &str, args: Value| json!({ "workspace_id": ws, "run_id": run_id, "attempt": 1, "name": name, "args": args });
+        let read = srv.call_as(&rt, "proc.tool", tool("ws_read", json!({ "target": "issues" }))).await;
+        assert!(read["result"]["status"] == "ok" && read["result"]["text"].as_str().unwrap().contains("登录失败"), "{read}");
+        let hidden = srv.call_as(&rt, "proc.tool", tool("ws_read", json!({ "target": "secret" }))).await;
+        assert!(hidden["result"]["status"] == "error" && hidden["result"]["text"].as_str().unwrap().contains("not an input"), "{hidden}");
+        for (bad, why) in [(json!([{ "主题": "x", "备注": "改掉" }]), "备注"), (json!([{ "来源": "x" }]), "without _id or its key"), (json!([{ "主题": "a" }, { "主题": "a" }]), "twice")] {
+            let r = srv.call_as(&rt, "proc.tool", tool("submit_results", json!({ "results": [{ "name": "topics", "rows": bad }], "summary": "x" }))).await;
+            assert!(r["result"]["status"] == "error" && r["result"]["text"].as_str().unwrap().contains(why), "{why}: {r}");
+        }
+        let program = srv.call_as(&rt, "proc.program", json!({ "workspace_id": ws, "run_id": run_id, "attempt": 1, "source": PROGRAM, "results": {}, "log": "", "files": {} })).await;
+        assert_eq!(program["result"]["status"], "error", "{program}");
+        let ok = srv.call_as(&rt, "proc.tool", tool("submit_results", json!({ "results": [{ "name": "topics", "rows": results }], "summary": summary }))).await;
+        assert_eq!(ok["result"]["status"], "ok", "{ok}");
+        srv.call_as(&rt, "proc.report", json!({ "workspace_id": ws, "run_id": run_id, "attempt": 1, "finished": true, "usage": { "model": "llm.chat", "input_tokens": 900, "output_tokens": 80, "calls": 3 } })).await;
+        let done = srv.wait(&run_id).await;
+        srv.done(&done);
+        assert_eq!((done["record"]["summary"]["text"].as_str(), &done["record"]["usage"]["calls"]), (Some(summary), &json!(3)), "{done}");
+        let list = srv.records("topics").await;
+        assert_eq!(list.len(), if key == "r3" { 2 } else { 1 }, "{key}: {list:?}");
+        if key == "r1" { first = list[0]["record_id"].clone(); }
+        let topic = list.iter().find(|r| r["record_id"] == first).unwrap();
+        assert_eq!((&topic["values"]["state"], topic["values"]["from"].as_str()), (&json!("new"), Some(if key == "r3" { "#1 #2 便签" } else { "#1 #2" })), "{topic}");
+        if key == "r3" { assert_eq!(topic["values"]["mine"], "我来跟"); }
+    }
+    // it ended without handing anything in: a failed run with its record, nothing written
+    let start = srv.rpc("proc.start", run("r4")).await;
+    let run_id = start["run_id"].as_str().unwrap().to_string();
+    let claimed = srv.rpc("proc.claim", json!({ "run_id": run_id, "claim_token": start["claim_token"] })).await;
+    let rt = claimed["run_token"].as_str().unwrap().to_string();
+    srv.call_as(&rt, "proc.report", json!({ "workspace_id": ws, "run_id": run_id, "attempt": 1, "finished": true })).await;
+    let failed = srv.wait(&run_id).await;
+    assert_eq!((failed["state"].as_str(), failed["error"]["sub_code"].as_str(), failed["record"]["ok"].as_bool()), (Some("failed"), Some("RESULTS_MISSING"), Some(false)), "{failed}");
+    assert_eq!(srv.records("topics").await.len(), 2);
+    });
+}

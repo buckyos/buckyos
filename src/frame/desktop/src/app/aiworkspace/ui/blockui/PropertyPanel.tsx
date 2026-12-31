@@ -18,6 +18,7 @@ import { aiwsT } from '../../i18n'
 import type { WorkspaceStore } from '../../state/store'
 import { setLive } from '../../presentation/pathOps'
 import { useStore, useUserState, useWorkspaceUi } from '../../state/hooks'
+import { DataOwnership } from '../uimacro/CopiedData'
 import { useAiwsText } from '../../useAiwsText'
 import { BlockBoundary } from '../blocks/BlockHost'
 import { setCellConfig } from '../blocks/ops'
@@ -251,9 +252,10 @@ function BlockSections({ subject: cell, count, selected, context, resolved, regi
         </BlockBoundary>
       ))}
       {control?.Inspector && section('control', control.title, <control.Inspector containerId={cell.entity_id} readOnly={instanceReason} />)}
-      {section('data', t('aiworkspace.blockui.section.data'), (source || instance || cell.def_id) && (
+      {section('data', t('aiworkspace.blockui.section.data'), (source || instance || cell.def_id || cell.bindings) && (
         <>
           {source && <div className="aiws-muted">{tNode('aiworkspace.canvas.inspector.source', { name: <button type="button" className="aiws-link" data-testid="aiws-props-open-source" onClick={() => ui.openEntity(source.entity_id)}>{source.title ?? source.name ?? source.entity_id}</button>, type: source.type_id.replace('buckyos.', '') })}</div>}
+          <DataOwnership block={cell} readOnly={mode !== 'edit'} />
           {instance ? <InstanceData entity={cell} readOnly={instanceReason} />
             : cell.def_id && <button type="button" className="aiws-link" onClick={() => ui.openEntity(cell.def_id!)}>{t('aiworkspace.ext.composite.openDefinition')}</button>}
         </>

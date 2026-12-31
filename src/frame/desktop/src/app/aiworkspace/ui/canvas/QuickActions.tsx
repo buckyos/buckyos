@@ -111,7 +111,7 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
       {dir && queue.list(dir).map(job => <span key={job.id}>{job.name} · {job.error ?? job.state}
         {(job.state === 'failed' || job.state === 'paused') && <button onClick={() => queue.retry(job.id)}>{t('aiworkspace.common.retry')}</button>}</span>)}
     </div>}
-    {form && active?.action === 'form' && <QuickForm key={form.key} item={active} title={label(active)} params={form.params} onClose={() => setForm(undefined)} />}
+    {form && active?.action === 'form' && <QuickForm key={form.key} surfaceId={surfaceId} item={active} title={label(active)} params={form.params} onClose={() => setForm(undefined)} />}
     {footprint?.action === 'footprint' && footprint.target && foot && !visitReason && enabled.some(({ item }) => item.action === 'footprint') && createPortal(
       <FootprintLayer active onClose={() => setFoot(false)}>
         <div className={'aiws-table-record' + (phone ? ' is-phone' : '')} role="dialog" aria-modal="true" aria-label={labels.footprint}

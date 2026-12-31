@@ -2,7 +2,7 @@
 
 import { describeError } from '../../api/session'
 import { aiwsT } from '../../i18n'
-import type { AssetContent, CellPayload, Json, KeyedContent, Operation } from '../../api/types'
+import type { AssetContent, CellPayload, EventHandler, Json, KeyedContent, Operation } from '../../api/types'
 import type { WorkspaceStore } from '../../state/store'
 import type { CreateArgs, RenderContext } from './registry'
 import { mediaKindOf } from '../media/kinds'
@@ -101,23 +101,36 @@ export async function submitProps(store: WorkspaceStore, args: { entityId: strin
   })
 }
 
-const configChains = new Map<string, Promise<unknown>>()
+const chains = new Map<string, Promise<unknown>>()
+
+/** Edits of one Block one after another, each on the versions as they are then: quick successive changes would otherwise
+ * write against a version the previous one already replaced. */
+function inTurn(id: string, run: () => Promise<unknown>): Promise<unknown> {
+  const next = (chains.get(id) ?? Promise.resolve()).then(run, run)
+  chains.set(id, next)
+  void next.catch(() => undefined).finally(() => { if (chains.get(id) === next) chains.delete(id) })
+  return next
+}
+
+/** Change what a Block does on `event`, from what it does now. */
+export function changeHandler(store: WorkspaceStore, id: string, event: string, change: (now: EventHandler | null) => EventHandler | null, label: string) {
+  return inTurn(id, async () => {
+    const { payload, key_revs } = (await store.session.read<KeyedContent<CellPayload>>(id)).content
+    const now = payload.on?.[event] ?? null
+    await submitProps(store, { entityId: id, key: 'on', keyRevs: key_revs, label, props: { [event]: change(Array.isArray(now) ? now[0] ?? null : now) as unknown as Json } })
+  })
+}
 
 /** Write `patch` into a Cell's `config` (null removes a key): one undoable `entity.set_props`, each property guarded by
- * its own version, so someone changing another property of the same Block keeps theirs (Q28). Patches of one Cell run
- * one after another, each on the versions as they are then (quick successive tool clicks would otherwise write against a
- * version the previous click already replaced). */
+ * its own version, so someone changing another property of the same Block keeps theirs (Q28). */
 export function setCellConfig(context: RenderContext, store: WorkspaceStore, patch: Record<string, Json | null>, label: string) {
   const id = context.cell.entity_id
-  const run = async () => {
+  void inTurn(id, async () => {
     const read = await store.session.read<KeyedContent<CellPayload>>(id)
     const current = read.content.payload.config ?? {}
     const props = Object.fromEntries(Object.entries(patch).filter(([key, value]) => (value === null ? key in current : JSON.stringify(current[key]) !== JSON.stringify(value))))
     await submitProps(store, { entityId: id, key: 'config', props, keyRevs: read.content.key_revs, defId: read.content.payload.def_ref?.entity_id, label, editId: `config:${id}` })
-  }
-  const next = (configChains.get(id) ?? Promise.resolve()).then(run, run)
-  configChains.set(id, next)
-  void next.finally(() => { if (configChains.get(id) === next) configChains.delete(id) })
+  })
 }
 
 /** Set (or with null, remove) one key of a Cell. */

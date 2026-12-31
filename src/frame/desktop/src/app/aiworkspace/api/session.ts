@@ -374,6 +374,8 @@ export interface WorkspaceSession {
   /** `idempotencyKey`: an event's run (扩展控件 P2) is keyed like its writes, so a repeat starts nothing new. */
   wishStart(program: 'wish.xllm@1', params: Record<string, Json>, idempotencyKey?: string): Promise<WishRunView>
   wishGet(runId: string): Promise<WishRunView>
+  /** The run a delegated confirmation started; `NOT_FOUND` when it started none. Starts nothing. */
+  wishConfirmed(confirmToken: string): Promise<WishRunView>
   wishList(wishId: string, limit?: number): Promise<WishRunView[]>
   delegatedMacro<M extends DelegatedMacroMethod>(method: M, params: Record<string, Json>): Promise<DelegatedMacroCalls[M]>
   /** Roll a stage's current record back (许愿格交互升级 §2.1, §2.3); `confirm` accepts losing the later changes it named. */
@@ -976,6 +978,7 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   async wishStart(program: 'wish.xllm@1', params: Record<string, Json>, idempotencyKey?: string) {
     return unwrap(await this.client.wishStart(this.ws, program, params, idempotencyKey ?? `${this.sessionId}/wish/${randomId()}`))
   }
+  async wishConfirmed(confirmToken: string) { return unwrap(await this.client.wishConfirmed(this.ws, confirmToken)) }
   async wishGet(runId: string) {
     const run = unwrap(await this.client.wishGet(this.ws, runId))
     // the stage committed on the service: follow it at once
@@ -1122,6 +1125,7 @@ export function wishRunCodeText(subCode: string | undefined, data: Record<string
       if (typeof data?.said === 'string' && data.said) parts.push(aiwsT('aiworkspace.wishcard.error.modelSaid', { text: data.said }))
       return parts.join(' ')
     }
+    case 'RESULTS_MISSING': return aiwsT('aiworkspace.wish.agentOnly.resultsMissing')
     case 'NOT_CURRENT_RECORD': return aiwsT('aiworkspace.wishcard.error.notCurrentRecord')
     case 'NEEDS_CODING': {
       const reasons = Array.isArray(data?.reasons) ? (data.reasons as NeedsCodingReason[]) : []

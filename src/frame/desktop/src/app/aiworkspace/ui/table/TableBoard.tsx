@@ -32,11 +32,12 @@ export interface TableBoardProps {
   scrollRef: RefObject<HTMLDivElement | null>
   maxHeight: number | null
   highlight?: string
+  picked?: string
   base?: RelBase | null
   onOpen: (recordId: string) => void
 }
 
-export function TableBoard({ tableId, by, columns, titleField, card, rows, pager, scrollRef, maxHeight, highlight, base, onOpen }: TableBoardProps) {
+export function TableBoard({ tableId, by, columns, titleField, card, rows, pager, scrollRef, maxHeight, highlight, picked, base, onOpen }: TableBoardProps) {
   const { t } = useAiwsText()
   const loaded = rows.rows.length
   useEffect(() => { if (!rows.done && !rows.loading && loaded < BOARD_ROWS) pager.ensure(Math.min(BOARD_ROWS, loaded + 100) - 1) }, [pager, rows.done, rows.loading, loaded])
@@ -57,7 +58,7 @@ export function TableBoard({ tableId, by, columns, titleField, card, rows, pager
               </header>
               <div role="list" className="aiws-board-cards">
                 {lane.rows.map((row) => <BoardCard key={row.record_id} row={row} card={card} titleField={titleField} lines={plainCardLines(others, row)} base={base}
-                  current={highlight === row.record_id} onOpen={onOpen} />)}
+                  current={highlight === row.record_id || picked === row.record_id} onOpen={onOpen} />)}
               </div>
             </section>
           )

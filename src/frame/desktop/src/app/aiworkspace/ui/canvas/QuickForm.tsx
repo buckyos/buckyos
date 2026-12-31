@@ -17,6 +17,7 @@ import { usePhone } from '../shell/shellContext'
 import { insertRecordOp, missingRecordFields } from '../table/insert'
 import { DraftRecordForm, useDraftRecord } from '../table/RecordForm'
 import { outcomeReason } from '../table/TableTree'
+import { namedReasons, namedValues, usePublishedForm } from '../uimacro/instances'
 
 type Values = Record<string, Json>
 export type FormItem = {
@@ -29,7 +30,7 @@ export type FormItem = {
   location?: { lat?: string; lon?: string; place?: string }
   upload?: { entity_id: string; field: string }
 }
-type Props = { item: FormItem; title: string; params: Values; onClose: () => void }
+type Props = { item: FormItem; surfaceId: string; title: string; params: Values; onClose: () => void }
 
 function initial(field: FieldDef, value: Json, params: Values, viewer: string | null, now: Date) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value
@@ -102,7 +103,7 @@ function Location({ config, field, value, set }: {
   </>
 }
 
-function Confirm({ item, title, params, onClose, table, files }: Props & { table: TableSourceContent; files: UploadJob[] }) {
+function Confirm({ item, surfaceId, title, params, onClose, table, files }: Props & { table: TableSourceContent; files: UploadJob[] }) {
   const { t } = useAiwsText()
   const store = useStore()
   const source = item.target.entity_id
@@ -139,6 +140,7 @@ function Confirm({ item, title, params, onClose, table, files }: Props & { table
   for (const id of Object.keys(draft.drafts)) {
     if (id === location?.place && draft.drafts[id].length === 0) delete values[id]
   }
+  usePublishedForm(surfaceId, () => ({ values: namedValues(table.fields, values), invalid: namedReasons(table.fields, draft.invalid) }))
   const add = async () => {
     if (submitting.current) return
     const invalid = { ...draft.invalid }

@@ -1,6 +1,6 @@
 import { deepEqual, equal } from 'node:assert/strict'
 import type { CommandDefinition, CommandGrant, DelegatedMacro, MacroCommand, WorkspaceCommands } from '../../src/app/aiworkspace/api/types.ts'
-import { accountHint, commandKey, conflictingNodeGrants, deviceKey, deviceOptions, grantRows, missingRepositories, newGrant, nodeProfileId, publication, type DeviceChoice } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
+import { accountHint, commandKey, conflictingNodeGrants, deviceKey, deviceOptions, grantRows, missingRepositories, newGrant, nodeProfileId, onlyRepositories, publication, setupGroups, setupRest, type DeviceChoice } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
 
 const read = { id: 'bucket.ls', version: 1, resource: 'project', max_calls: 2 }
 const task = { id: 'task.get', version: 1, resource: 'project', max_calls: 1 }
@@ -53,6 +53,22 @@ Deno.test('publication uses each macro’s own cap and requires one Agent and a 
   equal(preview.missing.size, 0)
   data.catalog.pop()
   deepEqual([...publication(data, wish).missing], [commandKey(task)])
+})
+
+Deno.test('of the devices a parameter chooses among one approved is enough, the others are not published', () => {
+  const linux = { id: 'external.run', version: 1, resource: 'linux', max_calls: 1 }
+  const mac = { ...linux, resource: 'macos' }
+  const wish = macro('run', linux, mac)
+  wish.draft!.params = [{ name: 'runtime', type: 'resource', command: 'external.run', title: 'Runtime' }]
+  wish.draft!.missing = []
+  const data = workspace(wish)
+  data.catalog.push(definition('external.run', 'external'))
+  data.grants.push({ ...linux, binding: { runtime_id: 'dev' }, agent: 'worker', schedule: false })
+  deepEqual(publication(data, wish).commands.map((c) => c.resource), ['linux'])
+  equal(publication(data, wish).missing.size, 0)
+  data.grants.pop()
+  wish.draft!.missing = [linux, mac]
+  deepEqual([...publication(data, wish).missing], [linux, mac].map(commandKey))
 })
 
 Deno.test('node profiles use the full Agent DID and account hints require a single personal home', async () => {
@@ -124,4 +140,32 @@ Deno.test('repository suggestions only add missing dependencies to the explicit 
   deepEqual(missingRepositories(asked, granted), ['Team/SDK'])
   deepEqual(missingRepositories([], granted), [])
   deepEqual(granted, ['team/app', 'team/tools'])
+})
+
+Deno.test('setup covers development only, GitHub only and mixed workspaces: what it cannot bind is listed, never dropped', () => {
+  const device = (id: string, kind: string, effect = 'read') => ({ ...definition(id, kind), device: true, effect, resource_schema: { type: 'object', properties: { runtime_id: { type: 'string' } } } })
+  const catalog = [device('external.run', 'external', 'external'), device('file.copy', 'transfer', 'external'), device('github.issues', 'github'), device('github.merge', 'github', 'external'), device('coding.build', 'coding', 'external')]
+  const need = (id: string, resource: string): MacroCommand => ({ id, version: 1, resource, max_calls: 1 })
+  const asked = (wish_id: string, ...commands: MacroCommand[]) => ({ ...macro(wish_id, ...commands), draft_digest: wish_id })
+  const run = asked('develop', need('external.run', 'dev'))
+  const copy = asked('deliver', need('external.run', 'dev'), need('file.copy', 'package'))
+  const sync = asked('sync', need('github.issues', 'github'))
+  const merge = asked('merge', need('github.merge', 'github'))
+  const release = asked('release', need('github.merge', 'github'), need('external.run', 'dev'))
+  const plain = asked('tidy')
+  const steps = (...macros: DelegatedMacro[]) => {
+    const data = { ...workspace(...macros), catalog, grants: [] }
+    const groups = setupGroups(data)
+    return [Object.fromEntries([...groups].map(([key, list]) => [key, list.map((m) => m.wish_id)])), setupRest(data, groups).map((m) => m.wish_id)]
+  }
+  deepEqual(steps(run, copy, plain), [{ workspace: ['tidy'] }, ['develop', 'deliver']])
+  deepEqual(steps(sync, merge), [{ read: ['sync'], write: ['merge'] }, []])
+  deepEqual(steps(run, sync, release, plain), [{ read: ['sync'], workspace: ['tidy'] }, ['develop', 'release']])
+  // only a released macro whose devices are all granted is reviewed by its repositories alone
+  const granted = (m: DelegatedMacro) => ({ ...workspace(m), catalog, grants: m.draft!.commands.map((c) => ({ ...c, agent: 'worker', binding: {}, schedule: false })) })
+  const opened = (m: DelegatedMacro): DelegatedMacro => ({ ...m, release: { ...m.draft!, can_schedule: false, release_id: 'r', version: 1, state: 'open', created_by: 'alice', created_at: '' } })
+  equal(onlyRepositories(granted(sync), sync), false)
+  equal(onlyRepositories(granted(sync), opened(sync)), true)
+  equal(onlyRepositories({ ...granted(sync), grants: [] }, opened(sync)), false)
+  equal(onlyRepositories(granted(release), opened(release)), false)
 })

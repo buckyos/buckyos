@@ -2,6 +2,8 @@
 
 AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从「新建工作区 → 开发」创建独立工作区，使用方法见[官方说明](../../../../../doc/zh_CN/aiworkspace.md#vibe-coding工作台)。主画布首次打开时显示初始化向导。可以填写主仓库，也可以先手动记录需求。两种方式都不会授权或运行宏。
 
+0.2.0 预览版用标准 Block 重新组织了工作台，源码和说明在 [`console/`](console/README.md)。下面说的是 0.1.x。
+
 ## 从哪里改
 
 | 文件 | 用途 |

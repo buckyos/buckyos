@@ -35,6 +35,22 @@ onmessage = (event) => {
 
 const SANDBOX_DOC = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}"><script>${SANDBOX_SCRIPT}</script>`
 
+/** Start `runner` (a classic Worker's text) with `run` as its first message, inside the sandbox above. `onData` gets what
+ * the sandbox posts, as is: check it. */
+export function openSandbox(title: string, runnerText: string, run: unknown, onData: (data: unknown) => void): { post: (message: unknown) => void; close: () => void } {
+  const iframe = document.createElement('iframe')
+  iframe.setAttribute('sandbox', 'allow-scripts')
+  iframe.hidden = true
+  iframe.title = title
+  iframe.srcdoc = SANDBOX_DOC
+  const post = (message: unknown) => iframe.contentWindow?.postMessage(message, '*')
+  const onMessage = (event: MessageEvent) => { if (event.source === iframe.contentWindow) onData(event.data) }
+  window.addEventListener('message', onMessage)
+  iframe.addEventListener('load', () => post({ runner: runnerText, run }), { once: true })
+  document.body.append(iframe)
+  return { post, close: () => { window.removeEventListener('message', onMessage); iframe.remove() } }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype
 }
@@ -70,12 +86,6 @@ export function runProgram(
   options: { timeoutMs: number; signal?: AbortSignal },
 ): Promise<ProgramOutcome> {
   return new Promise((resolve, reject) => {
-    const iframe = document.createElement('iframe')
-    iframe.setAttribute('sandbox', 'allow-scripts')
-    iframe.hidden = true
-    iframe.title = 'aiworkspace-wish-program'
-    iframe.srcdoc = SANDBOX_DOC
-    const post = (msg: unknown) => iframe.contentWindow?.postMessage(msg, '*')
     let settled = false
     // the time the program itself took: waits for generated media are not counted
     const started = Date.now()
@@ -88,22 +98,21 @@ export function runProgram(
       settled = true
       window.clearInterval(timer)
       options.signal?.removeEventListener('abort', onAbort)
-      window.removeEventListener('message', onMessage)
-      iframe.remove()
+      sandbox.close()
       fn()
     }
     const onAbort = () => finish(() => reject(new DOMException('aborted', 'AbortError')))
-    const onMessage = (event: MessageEvent) => {
-      if (event.source !== iframe.contentWindow || settled) return
-      const msg = parseOut(event.data)
+    const onData = (data: unknown) => {
+      if (settled) return
+      const msg = parseOut(data)
       if (!msg) return
       if (msg.type === 'done') finish(() => resolve({ results: msg.results, log: msg.log, files: msg.files }))
       else {
         const waiting = MEDIA_OPS.has(msg.op)
         if (waiting && media++ === 0) mediaSince = Date.now()
         bridge(msg.op, msg.req)
-          .then((body) => post({ type: 'bridge', id: msg.id, body } satisfies BridgeReply))
-          .catch((error: unknown) => post({ type: 'bridge', id: msg.id, body: { error: error instanceof Error ? error.message : String(error) } } satisfies BridgeReply))
+          .then((body) => sandbox.post({ type: 'bridge', id: msg.id, body } satisfies BridgeReply))
+          .catch((error: unknown) => sandbox.post({ type: 'bridge', id: msg.id, body: { error: error instanceof Error ? error.message : String(error) } } satisfies BridgeReply))
           .finally(() => { if (waiting && --media === 0) mediaMs += Date.now() - mediaSince })
       }
     }
@@ -111,8 +120,6 @@ export function runProgram(
       if (used() > options.timeoutMs) finish(() => resolve({ results: { error: `The program timed out (${Math.round(options.timeoutMs / 1000)} s)` }, log: '', files: {} }))
     }, 1000)
     options.signal?.addEventListener('abort', onAbort)
-    window.addEventListener('message', onMessage)
-    iframe.addEventListener('load', () => post({ runner, run: { type: 'run', source, files } satisfies RunMessage }), { once: true })
-    document.body.append(iframe)
+    const sandbox = openSandbox('aiworkspace-wish-program', runner, { type: 'run', source, files } satisfies RunMessage, onData)
   })
 }

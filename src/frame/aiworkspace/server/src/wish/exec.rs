@@ -83,7 +83,11 @@ pub fn execution_context(ws: &Workspace, caller: &Caller, wish_id: &str, payload
         }
     };
     let payload_map = payload.as_object().cloned().unwrap_or_default();
-    let contract: Vec<Value> = payload["analysis"]["output_contract"]["results"].as_array().map(|a| a.iter().map(|r| json!({ "name": r["name"], "type": r["type"] })).collect()).unwrap_or_default();
+    let contract: Vec<Value> = if aiworkspace_core::wish::is_agent_only(&payload_map) {
+        payload["program"]["manifest"]["results"].as_object().into_iter().flatten().map(|(n, r)| json!({ "name": n, "type": r["type"] })).collect()
+    } else {
+        payload["analysis"]["output_contract"]["results"].as_array().map(|a| a.iter().map(|r| json!({ "name": r["name"], "type": r["type"] })).collect()).unwrap_or_default()
+    };
     Ok(json!({
         "trigger": caller.principal,
         // the class the trigger signed in as: the service acts for it later as the same kind of caller (权限需求 R14)

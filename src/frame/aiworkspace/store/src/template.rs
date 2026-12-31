@@ -17,7 +17,7 @@ use aiworkspace_core::materialize::{load_ops, materialize_template_with_stamps, 
 use aiworkspace_core::model::*;
 use aiworkspace_core::naming::{self, Base, Sibling};
 use aiworkspace_core::order_key::order_key_between;
-use aiworkspace_core::plan::clone_id;
+use aiworkspace_core::plan::{clone_id, remap_ids};
 use aiworkspace_core::types::{ident_string, is_url_table, CHECKIN_IMAGE, SOURCE_TYPES};
 use aiworkspace_core::{Code, WsError, WsResult};
 use serde_json::{json, Map, Value};
@@ -563,6 +563,7 @@ impl Workspace {
             for edge in ctx.children(&cur)? {
                 queue.push(edge.child_id);
             }
+            queue.extend(raised_macros(&e.payload));
             for r in ctx.refs_from(&cur)? {
                 let picture = r.src_selector == CHECKIN_IMAGE
                     && ctx.entity(&r.dst_entity_id)?.is_some_and(|e| e.alive() && e.type_id == TYPE_ASSET
@@ -1039,10 +1040,10 @@ impl Workspace {
                                 remap_note_art(t, &ids);
                             }
                         }
-                        remap(&mut payload, &ids);
+                        remap_ids(&mut payload, &ids);
                         assets.extend(aiworkspace_core::materialize::materialized_assets(type_id, payload.as_object().expect("an object")).into_iter().map(str::to_string));
                         if let Some(p) = op.get_mut("placement") {
-                            remap(p, &ids);
+                            remap_ids(p, &ids);
                         }
                         op["entity_id"] = json!(new_id);
                         op["parent_id"] = json!(new_parent);
@@ -1062,7 +1063,7 @@ impl Workspace {
                                     }
                                 }
                             }
-                            remap(r, &ids);
+                            remap_ids(r, &ids);
                         }
                     }
                     "entity.set_write_policy" | "entity.set_derived" => {
@@ -1072,7 +1073,7 @@ impl Workspace {
                         }
                         op["entity_id"] = json!(ids[old]);
                         if let Some(d) = op.get_mut("derived") {
-                            remap(d, &ids);
+                            remap_ids(d, &ids);
                         }
                     }
                     // the session folder and the root's own keys belong to this Workspace
@@ -1111,31 +1112,18 @@ impl Workspace {
     }
 }
 
-/// The keys whose text names an entity of the Workspace: references (`{ entity_id }`: bindings, sources, definitions,
-/// anchors, record bodies and values — a record reference names its table, the parent of a tree table's record that
-/// table itself —, a table's `base_date.ref`, rich text links, dependencies), a Surface's content folder and its way
-/// back, a wish's output, a selector's Cell, a result's wish, the table a record reference field points into
-/// (`ref_table`).
-const ID_KEYS: &[&str] = &["entity_id", "content_folder_id", "surface_id", "container_id", "cell_id", "wish_id", "ref_table", "default_surface"];
-
-/// Every entity id `v` names, as `ids` maps it; another Workspace's references (`workspace_id`) are left as they are.
-fn remap(v: &mut Value, ids: &BTreeMap<String, String>) {
-    match v {
-        Value::Object(o) if !o.contains_key("workspace_id") => {
-            for (k, x) in o.iter_mut() {
-                match x {
-                    Value::String(id) if ID_KEYS.contains(&k.as_str()) => {
-                        if let Some(n) = ids.get(id.as_str()) {
-                            *id = n.clone();
-                        }
-                    }
-                    _ => remap(x, ids),
-                }
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(|x| remap(x, ids)),
-        _ => {}
+/// The macros a Block's buttons and events start, and the ones a front-end macro is bound to: a template takes them along.
+fn raised_macros(payload: &JsonMap) -> Vec<String> {
+    let handlers = payload.get("on").and_then(Value::as_object).into_iter().flat_map(|on| on.values()).flat_map(|h| match h {
+        Value::Array(list) => list.iter().collect(),
+        h => vec![h],
+    });
+    let mut out = Vec::new();
+    for h in handlers.filter(|h| h["kind"] == "wish") {
+        out.extend(h["wish_id"].as_str().map(str::to_string));
+        out.extend(h["ui"]["backends"].as_object().into_iter().flat_map(|b| b.values()).filter_map(|b| b["wish_id"].as_str()).map(str::to_string));
     }
+    out
 }
 
 /// Parse the item and files a client or the library hands over for creation.
