@@ -76,7 +76,8 @@ buckyos aiws library install <上一步输出的 .pikg>
    }
    ```
 
-4. 同步 Issue 和 PR 另行绑定 `github` 资源，只需要读取权限。
+   设备上的 `buckyos_agent_daemon` 要与 Zone 同期构建。太旧的 daemon 不认识这条命令，运行会显示为中断、`operation not found`，设备上什么也没有执行。
+4. 同步 Issue 和 PR 另行绑定 `github` 资源，只需要读取权限。首次只收打开的 Issue，以后更新已收进来的，关闭后也会改状态。
 5. 发布「工作区配置」页上的后台宏。「整理 Topic」不写宏，也不需要发布。
 
 ## 目录和分支

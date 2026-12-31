@@ -19,6 +19,31 @@ node "$P/verify-upgrade.mjs" /path/to/vibe-coding-0.1.22.pikg /path/to/vibe-codi
 (cd ../buckyos-websdk/cli && deno test -A tests/aiws*_test.ts)
 ```
 
+## 控制台 0.2.0
+
+`src/frame/desktop/tests/dv/aiworkspace.console.spec.ts` 用页面上的按钮走完控制台：建版本和任务、开通节点的 GitHub、绑定设备程序并发布、准备环境、计划和开发、只产出报告、同步 Issue 和 PR、其他系统的设备。会真的调用 Codex 或 Claude Code。
+
+先把控制台包装进模板库，每台设备按[控制台说明](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/console/README.md)放好 `workspace.py` 和它的配置，设备的 daemon 要与 Zone 同期构建。用例只读写配置里的仓库和设备目录，不推送。
+
+```sh
+cd src/frame/desktop
+AIWS_CONSOLE_DV=/secure/vibe/console.json BUCKYOS_TEST_ZONE_ADDRESS=<Zone 地址> BUCKYOS_UI_DV_BASE_URL=https://<Zone 域名> \
+  pnpm exec playwright test --config=playwright.dv.config.ts tests/dv/aiworkspace.console.spec.ts
+```
+
+用例前后相连，工作区和已建的内容记在 `state` 里。加 `-g C05` 可以只重跑一项。换一个 `state` 文件和版本名就是全新一轮。设 `AIWS_SHOTS=<目录>` 会保存各步的截图。
+
+| 配置字段 | 内容 |
+| --- | --- |
+| `user`、`password_file` | 工作区主人和密码文件 |
+| `agent`、`node` | 执行后台宏的 Agent 编号，发布 GitHub 命令用的节点设备（通常是 `host`） |
+| `title`、`version`、`state` | 新工作区的标题、版本名、过程记录文件 |
+| `repos` | 仓库列表：`name`、`url`、`base`，以及 `main`、`issues`、`pulls` 三个勾选 |
+| `file`、`private` | 要放进工作树的私有文件（`name`、`repo`、`path`）和它的内容。用例核对内容没有进入任何表 |
+| `devices` | 每台设备的 `resource`（`linux`、`macos`、`windows`）和 `binding`，后者就是 `external.run` 的绑定 |
+| `development`、`report` | 开发任务的 `name`、`slug`、`goal`，报告任务的 `slug`、`goal` |
+| `elsewhere` | 可选。在其他设备上准备环境的任务：`resource`、`name`、`slug`、`goal`。加 `agent`（`codex` 或 `claude`）会再产出一份报告 |
+
 ## 要准备什么
 
 | 项目 | 要求 |

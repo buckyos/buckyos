@@ -2,7 +2,7 @@
 
 这里记录已经搭好、正在运行的这一套环境：有哪些机器和账号，资料放在哪里，怎么使用和维护。要另外搭一套，看 [验收脚本的 README](../test/aiws_vibe_coding/README.md)。验收结果在 [TODO 第 6 节](aiws-vibe-coding-todo.md)。
 
-内容于 2026-12-28 逐台核对，核对后预检 17 项全过。本文不写密码、令牌和访问 URL，只写它们放在哪里。
+内容于 2026-12-28 逐台核对，核对后预检 17 项全过。2026-12-30 更新了 Zone 并加了一套控制台 0.2.0 用的设备，见「2026-12-30 的变化」。本文不写密码、令牌和访问 URL，只写它们放在哪里。
 
 ## 机器
 
@@ -17,7 +17,7 @@
 | 394 | Windows 开发机 | Windows 10 22H2，4 核 8 GB | `192.168.1.126` | Codex 0.180.0、Git for Windows 2.56.1 | Windows机，`C:\work` |
 | 395 | Mac 开发机 | macOS 26.7.1（x86_64），8 核 8 GB | `192.168.1.144` | Claude Code 2.1.352 | Mac，`/Users/buckyos/work` |
 
-地址都由 DHCP 分配，重启后没有变过，但没有做保留。
+地址都由 DHCP 分配，没有做保留。395 在 2026-12-30 一天内从 `.144` 变到 `.71` 又变到 `.181`，连不上时按 MAC `bc:24:11:b0:c5:a7` 查当前地址，并用 `-o HostKeyAlias=192.168.1.144` 核对主机密钥。
 
 进入机器：
 
@@ -30,7 +30,7 @@
 - 地址是 `https://test.buckyos.io`，只在内网，没有公网解析。用浏览器打开时，在自己电脑的 hosts 里把 `test.buckyos.io` 和 `sys.test.buckyos.io` 指到 `192.168.1.92`，并信任测试 CA。
 - 测试 CA 在本机 `~/buckycli/ca/buckyos_test_ca_ca_cert.pem`。Zone 证书 2027-12-27 到期。
 - 程序在 390 的 `/opt/buckyos`，系统服务名 `buckyos`。Agent 是 `jarvis.test.buckyos.io`，运行在容器 `buckyos-app-jarvis` 里，镜像 `local/aios-vibe:latest-amd64`。
-- 装的是分支 `aiws-vibe-coding` 的构建，模板 0.1.16。
+- 装的是分支 `worktree-aiws-frontend-macro` 的构建（2026-12-30，`0.7.1+build261230`），模板库里是控制台 0.2.0。
 
 ## 账号
 
@@ -128,6 +128,29 @@ ssh -n buckyos@192.168.1.144 '~/daemon/start.sh'
 
 以上在 2026-12-28 把六台全部关机再开机验证过。
 
+## 2026-12-30 的变化
+
+Zone 更新到分支 `worktree-aiws-frontend-macro`，用来测[控制台 0.2.0](aiws-vibe-coding-console-impl.md)。
+
+- **还原。** 更新前的整机快照是 390 的 `beforeconsole20261230`，状态是受控命令验收结束时的构建。要重跑那一轮，执行 `sudo qm rollback 390 beforeconsole20261230`，之后的内容会全部丢失。迁移前的原件在 `/opt/buckyos/migrate-backups/`，当时的附加服务配置在 `/home/dev/aiws-v4-stack.conf.saved`。
+- **镜像。** `local/aios-vibe:latest-amd64` 是新构建，同时标为 `frontend-macro-amd64`。更新前的是 `v4accept-amd64`。
+- **没有更新的部分：** 激活页、OpenDAN 网页、文本编辑器、系统测试应用和 `cyfs-gateway`。
+- **模板库**只留一个版本。旧的 0.1.x 工作区都还能打开。测试工作区是 `ws_261214cb`（完整一轮）和 `ws_261264oe`（升级保留）。
+
+新增三台设备，与原有的登记分开：
+
+| 设备 | 机器 | 程序 | 工作目录 | 启动方式 |
+| --- | --- | --- | --- | --- |
+| 控制台工作机 | 391 | `/opt/aiws-console/` | `~/console-zone-1230/` | 系统服务 `aiws-console` |
+| 控制台 Mac | 395 | `~/aiws-console/` | `~/work/console-zone-1230/` | 手工执行 `~/aiws-console/run.sh` |
+| 控制台 Windows | 394 | `C:\aiws-console\` | `C:\work\console-zone-1230\` | 计划任务 `aiws-console` |
+
+- 原有各设备的 daemon 是 2026-12-27 前后的构建，跑不了 `external.run`，要先换成当前构建。
+- 「Windows机」和「v4-windows」在更新前就已离线。前者缺 `C:\aiws\url`，要重新登记。
+- Windows 的新 daemon 由本机用 MinGW 交叉编译，桌面控制是空实现，只用于执行命令。
+- 控制台用例的配置和过程记录在本机 `~/aiws-vibe-test/console/`。`config-full.json` 是最终一轮，跑法见[验收脚本的 README](../test/aiws_vibe_coding/README.md)的「控制台 0.2.0」。
+- 390 的 AICC 没有可用模型。要测「整理 Topic」，先给它配一个模型。
+
 ## 特殊设置
 
 这些是为了让真实工具跑起来而改的，重装或换机器时要重做：
@@ -149,7 +172,7 @@ ssh -n buckyos@192.168.1.144 '~/daemon/start.sh'
 | 重新登记了设备 | 把新的 `exec-…` 填进 `config-real.json`。登记的是 393 时，还要重打快照 `real` |
 | 预检说 GitHub 账号或仓库不对 | 用 `login.sh check` 和 `login.sh ood1-check` 看是哪一边，再重新登录 |
 | OOD1 一直报未登录或无权 | 可能有没清掉的故障，在 390 上执行 `fault clear` |
-| Desktop 打开后空白 | 重新打开。原因还没查明，见 TODO 第 6 节的遗留 |
+| Desktop 打开后空白 | 重新打开。与 Service Worker 有关，复现办法见[控制台实施记录](aiws-vibe-coding-console-impl.md)的「遗留」 |
 
 ## 来源和拆除
 

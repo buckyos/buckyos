@@ -67,6 +67,8 @@
 | WebSDK `aiws_ext.test.ts` | 18 过，2 跳过 |
 | Desktop `tsc -b`、eslint | 无错误 |
 
+真实 Zone 上修完问题后又跑了一遍受影响的部分：`vibe-console` 3 过，`wish`、`agent-only`、`ui-macros` 共 32 过，`extensions` 15 过，另有上表中主干原有的 2 条失败。`device_macros.rs` 19 过，`libopendan` 宏用例 8 过。新增用例在修复前都失败。
+
 旧包的失败都不是本分支引起的：
 
 - 0.1.25 的 5 条停在发布一步。向导提示「请升级此宏，重新绑定命令」，也就是 `COMMAND_REBIND_REQUIRED`。没有执行设备命令。
@@ -90,13 +92,54 @@
 
 任务页是 `c079366cfd5908f05566badb12b` 和 `c6bd399e27cf753b31e2475dc69`。每一步只启动一次，没有推送，也没有建 PR。工作区的表里查不到私有文件的内容。测试目录留在 VM 391 的 `~/console-real-1230/`。
 
-没有更新 VM 390 上的 Zone。它停在上一轮受控命令验收的专用状态，还要给另一位开发者重跑。
+这一轮的 Agent 是测试替身。经过已部署 Zone 的完整测试见下一节。
+
+## 已部署的 Zone
+
+2026-12-30 把 VM 390（`test.buckyos.io`）更新到本分支，用真实的 Agent 容器、节点执行器、网关、GitHub 和三种系统的设备跑完控制台 0.2.0。用例是 `src/frame/desktop/tests/dv/aiworkspace.console.spec.ts`，配置见[验收脚本的 README](../test/aiws_vibe_coding/README.md)。全新工作区 `ws_261214cb`，版本 `zone-1230-full`。
+
+C01–C08 连续跑一遍，7 项通过。C04 的断言写错（把「新建／沿用」标记也当成不变），改正后与 C07、C08 一起重跑，3 项通过。
+
+| 步骤 | 运行 ID | 结果 |
+| --- | --- | --- |
+| 准备开发环境，两次 | `run_opyojw7hhzp3shh3jyzi5rmjaf`、`run_3igfndcgrct3qintijgrnh4lty` | 两个工作树，分支 `feature/zone-1230-full/export-count`。第二次沿用原目录 |
+| 生成计划 | `run_2xavh4aeimmjocqwnrs47a3rl7` | 2 项，Codex 用 11 秒 |
+| 执行 TODO | `run_so366hc6vh5eakmyj3dpaddobc` | Codex 提交 `24541ff`，38 秒，任务变为待确认 |
+| 集成测试，只产出报告 | `run_no5btnajh65ii5lgmptoiojw7f` | 运行了 `sh .aiws/verify.sh`，代码没有变化 |
+| 同步 Issue | `run_ad6p37opj5v26k3mm2g5uc7cwr`、`run_qr2ldrqj3tqtlohjsggavyetzn` | 新增 1，第二次新增 0 |
+| 同步新的 Issue 52、PR 53 | `run_cw3pbdbell2vyxacmmze4saunq`、`run_i62ml4ytzxocgo5v7rilo7dsby` | 各多一行，PR 按任务分支归到 `zone-1230-full` |
+| 两者关闭后再同步 | `run_osy5cmcimirfn4bomlifidmfr6` 等 | 原来的行变为已关闭，没有重复 |
+| Windows，准备环境和报告 | `run_egsxpuvghqolpvhidbs26asiqr`、`run_tts7p7pa4yjwak6cmywksjakup` | Codex 写出报告，77 秒 |
+| macOS，准备环境和报告 | `run_yiibjwwzwsybdltaddxvobz3lh`、`run_uv3dmb6y3vqdbpyc7corwpx6rx` | Claude Code 写出报告，44 秒 |
+
+任务页是 `c1f7c88b82755ed1e97196d71ee` 和 `c913394acbcc1c02b35db3d181f`。每次点击只启动一次设备命令。跑完后三台设备的工作树都没有未提交的改动，也没有残留的执行器进程。没有推送任务分支。
+
+第一轮工作区 `ws_261264oe`（版本 `zone-1230`）另有一次开发，运行 `run_akjzbzqqcew4344c3nmvtrjqcx`，提交 `f790f9a`。
+
+**升级。** 从上一轮验收的构建更新到本分支，41 个工作区、680 次运行和 7867 个步骤逐条一致。
+
+| 场景 | 结果 |
+| --- | --- |
+| 0.1.x 的工作区，库里已换成 0.2.0 | `ws_26125zxs`（0.1.26）能打开，能查运行历史，页面没有报错。`ws_26121le2` 能打开 |
+| 0.1.25 升到 0.1.26 时有命令在跑 | `run_x7jz7cfe65zt2q4tvgxxs33lcp` 用同一操作编号完成，步骤只有 1 条 |
+| 停服换程序时有命令在跑 | `run_4tgkemxwdppvqbjekyixvgkvqv` 先中断，再用同一编号核实。节点上的命令随 node_daemon 停止被取消，运行如实失败，没有重复执行 |
+| 旧构建启动的命令由新构建核实 | 发现一处缺陷并修掉，见下一节 |
+| 0.2.0 工作区里用户加的清单、风险表、架构图和字段 | 库换成临时的 0.2.1 后，146 个实体与换之前完全一致。新任务带清单，旧任务不变 |
+
+控制台 0.2.x 没有控件，升级只换库里的模板，已有工作区不会被改动。
 
 ## 实现中修掉的问题
 
 - 后台宏不覆盖启动后被改过的单元格。按钮先写「结果：执行中」会使写回冲突。现在按钮和后台宏写同一行的不同列。
 - 设备工具原来只比较有没有未提交的改动。执行前就有改动时，会把新改动当成没变。现在比较整个工作目录的内容。
 - 复制画布统一用 `tree.clone`，按钮、弹窗和表的引用一起跟随。
+
+以下是在已部署的 Zone 上发现的：
+
+- 命令契约随版本变化后，升级前已完成的步骤无法读回，运行卡在错误上。现在核实旧操作时不比较契约，只有新派发才比较。
+- 卡片内容还没读回时，「下一步」显示为可点的「分析」，误点会真的启动分析。现在读回之前不显示。
+- 库换成 0.2.x 后，0.1.x 工作区提示「控件有新版本」，点了必定报错，因为新包里没有这个控件。现在不再提示。
+- 控制台第二次同步会把从没收进来过的已关闭 Issue 当成新增。现在只收打开的，已收进来的照常更新为关闭。
 
 ## 旧机制的去留
 
@@ -129,12 +172,20 @@
 
 **默认预装不切换**，仍是 0.1.25。0.2.0 作为预览包单独构建。切换前要先决定旧工作区的去向，两者的表和宏不同，没有自动转换。
 
+## 使用时要知道的
+
+- 设备上的 daemon 要与 Zone 同期构建。`external.run` 从提交 `c3769f0a5` 起传结构化参数，更早的 daemon 会丢弃请求。运行显示为中断、`operation not found`，命令没有执行。
+- 停止 node_daemon 会取消 Zone 节点上正在跑的命令。独立设备上的命令不受影响。
+- 从卡片打开「设置自动化」时，0.2.0 不会预填「允许的仓库」，要手工填 `组织/仓库`。
+- 绑定了多台设备时，任务第一次准备环境要在确认窗口里选设备。以后沿用，不再询问。
+- 模板库里同名的包只留一个版本。换回较旧的版本，或换同版本的新内容，要先移除再装。
+
 ## 没有验证的部分
 
-- 已部署 Zone 里的完整链路：真实 Agent 容器、节点执行器和网关。`external.run` 本身在[命令边界验收](aiws-command-boundary-todo.md)中用独立 Daemon 验证过。
-- 真实 GitHub 的 Issue 和 PR 同步。当时本机到 GitHub 的连接大多被拒，同步按预期写明失败原因。成功路径只用替身验证过。
-- 0.1.25 升级到 0.1.26 后查看旧运行历史、继续核实在途任务。升级演练里没有在途步骤，只有 `device_macros.rs` 覆盖同一版本内的核实。
-- 0.2.0 工作区升级后保留用户自己加的内容。目前只有这一个版本。
-- Windows、macOS 设备上的 `workspace.py`，以及 Claude Code。
-- 真实模型执行「整理 Topic」。用例中的模型是替身。
+- 真实模型执行「整理 Topic」。VM 390 的 AICC 没有可用模型，用例中的模型是替身。
+- Windows 上的 daemon 是本机用 MinGW 交叉编译的，桌面控制部分是空实现。正式的 MSVC 构建没有测。
 - 在旧版系统上实际打开含前端宏的工作区。上表「旧版遇到时」的行为来自阅读旧代码。
+
+## 遗留
+
+工作区跳转到登录页时偶尔空白，重新打开就好。本分支没有改动这部分代码，[旧记录](aiws-vibe-coding-todo.md)第 6 节的遗留里有同样的现象。用全新浏览器会话反复打开，启用 Service Worker 时 60 次有 9 次空白，禁用后 24 次都正常。旧页面只跳转了一次，登录页的脚本请求随即全部被取消（`net::ERR_ABORTED`），页面停在空的 `#root`。可以确定与 `src/service-worker/sw.template.js` 接管页面脚本有关，具体机制还没有查明。

@@ -106,7 +106,7 @@ export default async function main(ui) {
 | 旧发布隐式导入保护和持久目录登记 | 保留至迁移验证完成 | `check_legacy_imports` 会在副作用前返回 `COMMAND_REBIND_REQUIRED`。核实旧发布、未决操作、未提交工作树与 `src/kernel/node_updater/readers.toml` 中的目录和账本格式。不得把旧作业权限自动扩大为 `exec` |
 
 - [x] 每个拟移除项列出调用方、最后发布范围、替代入口、存量数据处理、回归用例和回退方法。区分新建入口、旧发布执行和历史记录读取。没有调用证据时先隔离，查清后再删。仅在已发布格式确有变化时按仓库规则补版本、reader 和迁移测试。
-- [ ] 核对正式包和试用包实际产物，分别验证升级前后可打开、可查历史、可继续核实在途任务。保留用户定制的控件和宏。默认预装切换单独记录结论。 **2026-12-30：** 两个包都能打开，升级保留了定制和数据，预装结论已记录。升级后的运行历史和在途任务没有验证。
+- [x] 核对正式包和试用包实际产物，分别验证升级前后可打开、可查历史、可继续核实在途任务。保留用户定制的控件和宏。默认预装切换单独记录结论。 **2026-12-30：** 两个包都能打开，升级保留了定制和数据，预装结论已记录。升级后的运行历史和在途任务已在 VM 390 的 Zone 上验证，运行 ID 见[实施记录](aiws-vibe-coding-console-impl.md)「已部署的 Zone」。
 
 ## 3. P1　补齐第二批通用能力
 
@@ -121,7 +121,7 @@ export default async function main(ui) {
 - [x] **版本工作台。** 把整理 Topic 的 Wish、同步 PR、启动开发、集成测试、发布测试和任务链接分别放成独立块。允许移动、复制、删除和自行连线。开发、Review、测试共用「创建任务」和任务样板，按钮预填不同目标。点击任务入口打开对应的流式页。
 - [x] **任务页。** 一张 WorkSession 保存可改的目标、TODO、状态、目录上下文与执行记录。调整目标、生成或调整计划、执行 TODO、设状态可以独立使用。每次操作保留类型、附加意图、目标、运行引用和结果。版本操作记录与单个任务的执行详情分别可追溯。测试和审查可只产出报告。
 - [x] **开发环境初始化。** 开发任务首次需要时，用可替换的宏在目标 Runtime 定位授权仓库、建立分支和 worktree、按清单放置私有文件，显示实际目录与 Agent 说明。支持主仓加 submodule 和 BuckyOS 的同级多仓布局。重试复用原目录，私有文件内容不进模板、提示词或日志。
-- [ ] **验证用户能继续设计。** 让用户复制集成测试按钮改成 Windows 升级回归，再给任务样板加一份验收清单。新任务自动带清单，旧任务不变。用户新增的架构图、风险表及布局在刷新、再次建任务和升级后保留。只有标准块和通用弹窗无法满足的局部交互再做自定义控件。 **2026-12-30：** 复制按钮、加清单、刷新和再次建任务已验证。升级后保留没有验证，0.2.x 还没有可升级的版本。
+- [x] **验证用户能继续设计。** 让用户复制集成测试按钮改成 Windows 升级回归，再给任务样板加一份验收清单。新任务自动带清单，旧任务不变。用户新增的架构图、风险表及布局在刷新、再次建任务和升级后保留。只有标准块和通用弹窗无法满足的局部交互再做自定义控件。 **2026-12-30：** 复制按钮、加清单、刷新和再次建任务已验证。升级后保留用临时的 0.2.1 包在 VM 390 的 Zone 上验证，146 个实体前后一致。
 
 ## 5. 回归和交付
 
@@ -134,6 +134,6 @@ cargo test --manifest-path src/Cargo.toml -p aiworkspace --test device_macros --
 (cd src/frame/desktop && pnpm exec playwright test -c playwright.aiworkspace.config.ts framework.spec.ts datamode.spec.ts device-macros.spec.ts quick-form.spec.ts extensions.spec.ts)
 ```
 
-- [ ] 模板阶段另跑 `vibe-coding.spec.ts`，指定实际构建包的 `AIWS_E2E_PIKG` 和 `AIWS_E2E_PACKAGE_VERSION`，核对用例确实执行。旧包的初始化向导用例保留为升级回归。按[测试环境记录](aiws-vibe-coding-test-env.md)用真实授权做一次开发和一次只产出报告的测试，记录实际启动次数、任务页、运行 ID 及结果。 **2026-12-30：** 用例已跑。真实 Codex 在 VM 391 上完成了一次开发和一次只产出报告，Agent 是测试替身，没有经过已部署的 Zone。
+- [x] 模板阶段另跑 `vibe-coding.spec.ts`，指定实际构建包的 `AIWS_E2E_PIKG` 和 `AIWS_E2E_PACKAGE_VERSION`，核对用例确实执行。旧包的初始化向导用例保留为升级回归。按[测试环境记录](aiws-vibe-coding-test-env.md)用真实授权做一次开发和一次只产出报告的测试，记录实际启动次数、任务页、运行 ID 及结果。 **2026-12-30：** 用例已跑。真实 Codex 在 VM 391 上完成了一次开发和一次只产出报告，Agent 是测试替身。随后在 VM 390 的 Zone 上用真实 Agent 又各做一次，每次只启动一次，任务页和运行 ID 见[实施记录](aiws-vibe-coding-console-impl.md)「已部署的 Zone」。
 - [x] 若扩展事件或引用格式，核对 Desktop 的 `api/types.ts`、`ui/extensions/EventsForm.tsx`、内核 `core/src/types.rs`、`store/src/ext.rs` 以及 WebSDK 的 `src/aiws_ext.ts`。旧按钮仍能直跑，旧宿主遇到无法识别的新交互时应明确提示，不能跳过收参直接启动。
 - [x] 实现时同步维护 `doc/zh_CN/aiworkspace.md`、受影响的 SDK 接口、模板 README 和 `aiworkspace_template_dev`、`aiworkspace_run` 的说明。交付一个可直接复制的最小前端宏样例和一个专用对话框样例，附上第 2 节各项保留、迁移或退役的最终依据。
