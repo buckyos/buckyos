@@ -164,6 +164,12 @@ Deno.test("GitHub: only the marked repositories, a page at a time; a pull reques
   deepEqual([got.results.repos[0].同步结果, got.results.repos[0].已同步到], ["新增 2，更新 0", "2026-01-01T00:00:04Z"]);
   const later = await run("issues", { repos, issues: [{ _id: "i1", 标识: "R#1", 标题: "I1", 状态: "open", 正文: "" }] }, {}, () => ({ id: "R", items: [{ ...issue(1), state: "closed" }, { ...issue(2), state: "closed" }], truncated: false }));
   deepEqual(later.results.issues.map((row) => [row.标识, row.状态]), [["R#1", "closed"]]);
+  // opened again it is the same row, and what a person wrote beside it is not in what is written
+  const reopened = await run("issues", { repos, issues: [{ _id: "i1", 标识: "R#1", 标题: "I1", 状态: "closed", 正文: "", 人工补充: "先看超时", 处理: "已整理" }] }, {}, () => ({ id: "R", items: [issue(1)], truncated: false }));
+  deepEqual(reopened.results.issues.map((row) => [row.标识, row.状态, "人工补充" in row, "处理" in row]), [["R#1", "open", false, false]]);
+  // the same number in another repository is another Issue
+  const both = await run("issues", { repos: repos.map((repo) => ({ ...repo, "同步 Issue": true })), issues: [] }, {}, ({ args }) => ({ id: args.repo === "acme/app" ? "R" : "S", items: [issue(1)], truncated: false }));
+  deepEqual(both.results.issues.map((row) => [row.标识, row.仓库]), [["R#1", "app"], ["S#1", "sdk"]]);
   const pull = (number: number, headRefName: string, state = "OPEN") => ({ number, state, title: "P" + number, headRefName, baseRefName: "main", headRefOid: "c", url: "p", isDraft: false, updatedAt: "" });
   const given = {
     repos: [...repos, { _id: "r3", 名称: "web", 地址: "https://github.com/acme/web", "同步 PR": true }], tasks: [ready], versions: [{ _id: "v1", 标识: "0.9.0", 默认: true }], pulls: [{ _id: "x", 标识: "R#1", 标题: "P1", 状态: "待 Review", 仓库: "app", 编号: 1, 提交: "c", 版本: "0.7.0" }],

@@ -147,7 +147,8 @@ async function reported(owner: Actor, name: string, run_id: string, commit: stri
   log('report', [name, line.设备, line.结果, line.报告])
   expect(line.结果).toBe('已产出报告')
   expect(line.报告).toContain(commit)
-  expect(line.报告).not.toContain('有未提交的改动')
+  // the lines the device adds under the report, not the words of the Agent
+  expect(line.报告).not.toMatch(/^- \S+\u3000[0-9a-f]{40}.*有未提交的改动/m)
   return line.报告 as string
 }
 

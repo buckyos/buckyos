@@ -30,7 +30,7 @@
 - 地址是 `https://test.buckyos.io`，只在内网，没有公网解析。用浏览器打开时，在自己电脑的 hosts 里把 `test.buckyos.io` 和 `sys.test.buckyos.io` 指到 `192.168.1.92`，并信任测试 CA。
 - 测试 CA 在本机 `~/buckycli/ca/buckyos_test_ca_ca_cert.pem`。Zone 证书 2027-12-27 到期。
 - 程序在 390 的 `/opt/buckyos`，系统服务名 `buckyos`。Agent 是 `jarvis.test.buckyos.io`，运行在容器 `buckyos-app-jarvis` 里，镜像 `local/aios-vibe:latest-amd64`。
-- 装的是分支 `worktree-aiws-vibe-cutover` 的构建（2026-12-30）。三个用户的模板库里都是系统预装的控制台 0.2.3。
+- 装的是分支 `worktree-aiws-vibe-cutover` 的构建（2026-12-30）。三个用户的模板库里都是系统预装的控制台 0.2.5。
 
 ## 账号
 
@@ -158,10 +158,10 @@ Zone 更新到分支 `worktree-aiws-frontend-macro`，用来测[控制台 0.2.0]
 
 - **还原。** 更新前的整机快照是 390 的 `beforecutover20261230`，停服后拍的。执行 `sudo qm rollback 390 beforecutover20261230` 会丢失之后的全部内容。
 - **范围。** 标准发布构建的服务程序、整个 `libexec`、Desktop 和 Agent 镜像（同时标为 `vibe-cutover-amd64`）。激活页、OpenDAN 网页、文本编辑器、系统测试应用和 `cyfs-gateway` 没有更新。
-- **模型。** 装了产品目录里的 `Qwen3.5 4B (Q4_K_M)`，用 CPU 推理，上下文设为 32K，闲置 5 分钟退出。不用时在「本地模型」里卸载。
-- **设备工具。** 391、394、395 的 `workspace.py` 换成 0.2.2，旧文件留作 `workspace.py.0.2.0`。391 的配置加了候选包目录 `/home/dev/console-zone-1230/packages`，Codex 的 `report` 改为 `workspace-write`，原配置是 `config.json.0.2.0`。
+- **模型。** 装了产品目录里的 `Qwen3.5 4B (Q4_K_M)`，用 CPU 推理，上下文设为 32K，闲置 5 分钟退出。产品默认不让本地小模型承担编码用途，所以在 `devtest` 的「AI 中心」把 `llm.code` 指到了它。不用时先撤掉这条路由，再在「本地模型」里卸载。
+- **设备工具。** 391、394、395 的 `workspace.py` 换成 0.2.2，旧文件留作 `workspace.py.0.2.0`。391 的配置加了候选包目录 `/home/dev/console-zone-1230/packages`，Codex 的 `report` 改为 `workspace-write`，原配置是 `config.json.0.2.0`。395 的 Claude Code 的 `report` 从计划模式改为只放行脚本和只读 git 命令，原配置是 `config.json.plan-mode`。
 - **Mac 的地址**变成 `192.168.1.181`，SSH 主机指纹没有变，可以加 `-o HostKeyAlias=192.168.1.144`。
-- **用例配置**是 `~/aiws-vibe-test/console/` 的 `config-cutover.json`（分步）和 `config-cutover-final.json`（连续一轮）。
+- **用例配置**是 `~/aiws-vibe-test/console/` 的 `config-cutover.json`（分步）和 `config-cutover-final.json`（连续一轮）。每轮的过程和运行编号在它指定的 `state` 文件里，最后一轮是 `state-cutover-025b.json`。审查用的 PR 54 已关闭，分支已删。重跑前要在 `workbench-app` 开一个新 PR，把编号写进配置的 `review.pull`，并换新的 `version` 和 `state`。
 
 ## 特殊设置
 

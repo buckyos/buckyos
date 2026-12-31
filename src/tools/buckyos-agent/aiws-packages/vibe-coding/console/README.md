@@ -45,6 +45,10 @@
        "codex": {
          "change": ["codex", "exec", "--sandbox", "workspace-write", "-"],
          "report": ["codex", "exec", "--sandbox", "read-only", "-"]
+       },
+       "claude": {
+         "change": ["claude", "-p", "--permission-mode", "acceptEdits", "--allowedTools", "Bash(sh:*)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)"],
+         "report": ["claude", "-p", "--allowedTools", "Bash(sh:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git rev-parse:*)"]
        }
      }
    }
@@ -53,7 +57,7 @@
    - `repos` 的名字和工作区「仓库」表的「名称」相同。没有列出的仓库不能使用，工作区里填的地址不会用来下载代码。
    - `private` 的名字和「私有文件」表的「清单名」相同。内容和路径只留在设备上。
    - `packages` 可选，是放候选包的目录。发布测试按文件名在这里找，并核对任务里记录的 SHA-256。
-   - `agents` 的 `report` 用于计划、测试和 Review。测试要写临时文件时可以改用 `workspace-write`。无论哪种方式，执行后代码、提交或分支有变化，工具都会报错。
+   - `agents` 的 `report` 用于计划、测试和 Review。Codex 的测试要写临时文件时可以改用 `workspace-write`。Claude Code 不要用计划模式（`--permission-mode plan`），它有时会拒绝运行测试脚本，只写一份没有实测的报告。项目的测试命令不是 `sh` 时，把它加进 `--allowedTools`。无论哪种方式，执行后代码、提交或分支有变化，工具都会报错。
 4. 工作区主人打开「系统命令与资源」，给资源别名 `linux`、`macos` 或 `windows` 中的一个或几个绑定 `external.run`。至少一个就能发布：
 
    ```json
