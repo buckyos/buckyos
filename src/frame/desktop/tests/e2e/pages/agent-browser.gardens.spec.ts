@@ -104,7 +104,7 @@ test('a website for one garden is asked of the Agent with the garden; one the ow
   await page.getByTestId('ab-garden-add').tap()
   await expect(page.getByTestId('ab-garden-add-said')).toHaveAttribute('data-outcome', 'queued')
   await expect(page.getByTestId('ab-garden-add-said')).toContainText('This garden reads it once it is ready.')
-  await expect.poll(() => asks(page)).toEqual([['Please add this website as a reading source.', 'URL: https://www3.nhk.or.jp/news/', `Garden: ${NEWS}`].join('\n')])
+  await expect.poll(() => asks(page)).toEqual([['Please add this website as a reading source.', 'URL: https://www3.nhk.or.jp/news/', `Garden: ${NEWS}`, 'Language: en'].join('\n')])
   // The sheet stays where it was; home shows the website waiting behind it.
   await expect(page.getByTestId('ab-garden-sheet')).toBeVisible()
   await expect(page.getByTestId('ab-site-add')).toHaveAttribute('data-state', 'asked')
@@ -177,6 +177,7 @@ test('a new secret garden is asked of the Agent in the fixed format, one New lin
     'New: https://www3.nhk.or.jp/news/',
     'New: https://www.timeout.com/tokyo',
     'Note: Food and events first',
+    'Language: en',
   ].join('\n')])
   const pending = page.getByTestId('ab-garden-pending')
   await expect(pending).toHaveAttribute('data-state', 'asked')
@@ -209,7 +210,7 @@ test('a garden request that cannot be sent says so, and goes out when the owner 
   await recordAsks(page)
   await page.getByTestId('ab-garden-pending-retry').tap()
   await expect(pending).toHaveAttribute('data-state', 'asked')
-  expect(await asks(page)).toEqual([['Please build a secret garden.', 'Name: morning', 'Title: Morning', `Sources: ${HN}`].join('\n')])
+  expect(await asks(page)).toEqual([['Please build a secret garden.', 'Name: morning', 'Title: Morning', `Sources: ${HN}`, 'Language: en'].join('\n')])
   await page.getByTestId('ab-garden-pending-remove').tap()
   await expect(pending).toHaveCount(0)
 })

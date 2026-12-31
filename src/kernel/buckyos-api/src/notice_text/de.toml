@@ -1,0 +1,89 @@
+[notify]
+todo = "Aufgaben"
+agent = "Agent"
+app = "App-Notifications"
+options = "Optionen: {options}"
+client = "In der App öffnen: {url}"
+open = "Öffnen: {url}"
+
+[friend]
+request = "Neue Freundschaftsanfrage"
+added = "Ihr seid jetzt befreundet"
+
+[download]
+failed = "Download fehlgeschlagen"
+failed_text = "Die Datei konnte nicht heruntergeladen werden. Öffnen Sie die Aufgabe, um den Grund zu sehen."
+
+[turn]
+credit = "Eine Aufgabe wurde unterbrochen: Das KI-Guthaben ist aufgebraucht"
+quota = "Eine Aufgabe wurde unterbrochen: Das Modellkontingent ist aufgebraucht"
+unavailable = "Eine Aufgabe wurde unterbrochen: Der Modelldienst war auch nach mehreren Versuchen nicht erreichbar"
+hint = "Prüfen Sie den Zustand des KI-Dienstes. Sobald das Problem behoben ist, können Sie in derselben Unterhaltung fortfahren."
+
+[ai_balance]
+title = "AI-Token-Guthaben aufgebraucht: {name}"
+text = "Das Guthaben bei {name} ist aufgebraucht. KI-Aufrufe darüber (Agenten, Medienverständnis und andere KI-Funktionen) schlagen fehl, bis das Konto aufgeladen wird."
+link = "Öffnen Sie den Link, um das Guthaben zu prüfen und aufzuladen."
+website = "Prüfen Sie das Guthaben auf der Website des Anbieters."
+provider = "(Anbieter: {id})"
+operation = "KI-Anbieter {name}"
+
+[domain]
+credential = "Das DNS-Token von {domain} funktioniert nicht mehr"
+credential_text = "Der DNS-Dienst hat es abgelehnt. Das Zertifikat kann daher nicht erneuert und die Einträge können nicht repariert werden. Öffnen Sie Einstellungen > Zone-Konfiguration und geben Sie ein neues Token ein."
+renewal = "Das Zertifikat von {domain} konnte nicht erneuert werden"
+renewal_text = "{cause} Öffnen Sie Einstellungen > Zone-Konfiguration, um die Ursache zu sehen."
+stopped = "Das Zertifikat von {domain} wird nicht mehr angefordert"
+stopped_text = "Es wurde etwa einen Tag lang abgelehnt. {cause} Öffnen Sie Einstellungen > Clusterverwaltung, um die Ursache zu sehen und neu zu beginnen."
+expiring = "Das Zertifikat von {domain} läuft bald ab"
+expiring_text = "Die Erneuerung schlägt weiterhin fehl. Nach dem Ablauf öffnen Browser die Zone nicht mehr. {cause} Öffnen Sie Einstellungen > Zone-Konfiguration, um die Ursache zu sehen."
+
+[workspace]
+guest = "{name} (Gast)"
+comment = "{who} hat „{title}“ kommentiert"
+comment_named = "{who} hat Sie in einem Kommentar zu „{title}“ erwähnt"
+comment_resolved = "{who} hat den Erledigt-Status von „{title}“ aktualisiert"
+comments_in = "Kommentare im Arbeitsbereich „{workspace}“"
+todo = "Aufgabe"
+event = "Termin"
+due = "Fällig am {date}"
+all_day = "{date}, ganztägig"
+starts = "Beginn: {time} ({zone})"
+todo_in = "Eine Aufgabe im Arbeitsbereich „{workspace}“"
+event_in = "Ein Termin im Arbeitsbereich „{workspace}“"
+
+[homestation]
+comment = "{name} hat Ihren Beitrag kommentiert"
+comment_text = "Öffnen Sie den Kommentar, um ihn zu lesen."
+follow = "Neuer Follower"
+unfollow = "Folgt Ihnen nicht mehr"
+mention = "{name} hat Sie erwähnt"
+draft_failed = "Ein geplanter Beitrag wurde nicht veröffentlicht"
+
+[invite]
+resend = "Eine exklusive Einladung braucht einen neuen Link"
+resend_text = "Das Konto {user} hat einen neuen Anmeldelink angefordert; der bisherige Link ist abgelaufen."
+resource = "Ressource: {title}."
+rotate = "Erneuern Sie den Link unter Benutzer und Agenten > Exklusive Einladungen und senden Sie ihn über den ursprünglichen Kanal."
+
+[goal]
+ended = "Das Ziel „{title}“ arbeitet nicht mehr"
+ended_text = "Seine Arbeitssitzung ist beendet; bis zu einem Neustart tut es nichts mehr."
+ended_hint = "Starten Sie es neu, sobald die Ursache behoben ist, oder versetzen Sie es in den Ruhezustand."
+failing = "Das Ziel „{title}“ schlägt immer wieder fehl"
+failing_text = "Seine letzten {count} Aktivierungen wurden nicht ordnungsgemäß abgeschlossen."
+failing_hint = "Es läuft weiter wie bisher. Sagen Sie ihm oder mir, was sich ändern soll, oder versetzen Sie es in den Ruhezustand."
+
+[sync]
+credential = "Die Synchronisierung „{title}“ benötigt Zugangsdaten"
+credential_text = "Nur Sie können sie eingeben: Öffnen Sie die Eigenschaften der Datenquelle im AI Workspace. Bis dahin behält die Datenquelle ihre letzten gültigen Daten."
+failing = "Die Synchronisierung „{title}“ schlägt immer wieder fehl"
+failing_text = "Sie ist {count}-mal in Folge fehlgeschlagen: {error}"
+failing_hint = "Bitten Sie Ihren Agenten, die Synchronisierungsaufgabe {task} zu reparieren (Handbuch aiworkspace_sync). Die Datenquelle behält ihre letzten gültigen Daten."
+operation = "Synchronisierungsaufgabe {task}"
+
+[runtime]
+unusable = "Die Laufzeitumgebung `{name}` ist nicht nutzbar"
+unusable_text = "{cause}. Laufende Sitzungen darin: {count}. Sie werden nicht in eine andere Laufzeitumgebung verschoben: {sessions}. Machen Sie die Laufzeitumgebung wieder nutzbar oder beenden Sie die Sitzungen."
+interrupted = "Ein Neustart hat laufende Arbeit unterbrochen"
+interrupted_text = "Bei meinem Neustart waren Sitzungen in Arbeit ({count}). Sie pausieren, bis Sie sie wieder aufnehmen: {sessions}. Das geht auf meiner Startseite („Alle wieder aufnehmen“), in der Unterhaltung, in der sie begonnen wurden, oder mit /resume; Sie können sie auch beenden."

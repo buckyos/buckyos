@@ -29,7 +29,16 @@ Desktop 移动端状态栏的铃铛（蓝色计数）列出该用户所有 `open
 
 `source.link` 是业务页面。`url` 保留原站内详情入口，问题没有主记录时按 `question` 恢复原消息。外部默认输出 HTTPS，部署并验证 Zone 的 Jump 后可在 msg-center 设置 `BUCKYOS_NOTIFY_JUMP_HOST` 为完整桌面主机名。只有和目标主机完全一致时才附加绑定该 Zone 的 Jump。普通主机和 `sys.` 使用同一组 SDK 样例，后者包含 `desktop=sys`。不把 Jump 或 scheme 写回业务字段。
 
-`notifies.row_json` 沿用原有 source 对象和投递进度，新增键均可省略，不增加 SQL 列、必填字段或投递状态值。策略由事件投影，问题锚点由已提交的 native delivery 和收件人推导。无事件的行仍按原规则读取。恢复使用原请求者与幂等键，清理不会删除去重依据。旧版客户端可能把 revision 3 下载的终态再弹一次。先升级读取端和 TaskMgr，再启用发送端，回退时保留支持新问题的读取端。
+`notifies.row_json` 沿用原有 source 对象和投递进度，新增键均可省略，不增加 SQL 列、必填字段或投递状态值。`locale` 是发送时收件人的语言，恢复投递时标签仍用它。策略由事件投影，问题锚点由已提交的 native delivery 和收件人推导。无事件的行仍按原规则读取。恢复使用原请求者与幂等键，清理不会删除去重依据。旧版客户端可能把 revision 3 下载的终态再弹一次。先升级读取端和 TaskMgr，再启用发送端，回退时保留支持新问题的读取端。
+
+### 1.2 文案的语言
+
+文案由发送方写好，按收件人账号的语言（`users/<user>/desktop/default/appearance` 的 `locale`）在发送时确定，存下来的就是文字，之后换语言不改已发出的通知。Telegram 等渠道直接显示这段文字，所以不能只在界面里翻译。
+
+- 系统服务自己写的通知用 `buckyos-api` 的 `notice_text(locale, key, vars)`，`locale` 取自 `user_locale(user)`。文案在 `src/kernel/buckyos-api/src/notice_text/<语言>.toml`，十种界面语言都要有，缺条目或变量对不上时单元测试失败。读不到语言时用英文。
+- 下载失败和模型中断的通知，msg-center 核对任务后自己按收件人的语言重写标题和说明，发送方写的文字不采用。
+- msg-center 加的标签（分类会话的标题、正文里的“选项”“处理”）同样用收件人的语言。
+- 用户、模型或脚本写的内容（评论正文、Agent 的提问、Goal 的通知）原样发送。
 
 ## 2. 方法
 

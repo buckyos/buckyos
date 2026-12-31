@@ -75,7 +75,7 @@ jobs:
 
       - name: Desktop texts complete in every language
         working-directory: ./src/frame/desktop
-        run: deno test -A --no-check --no-lock --node-modules-dir=none --unstable-sloppy-imports tests/datamodel/desktop-i18n.test.ts tests/datamodel/aiworkspace-i18n.test.ts
+        run: deno test -A --no-check --no-lock --node-modules-dir=none --unstable-sloppy-imports tests/datamodel/desktop-i18n.test.ts tests/datamodel/aiworkspace-i18n.test.ts tests/datamodel/agent-browser-messages.test.ts
 
       - name: Install cargo test dependencies
         run: |

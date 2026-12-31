@@ -38,6 +38,9 @@ impl Notifier for Center {
         self.sent.lock().unwrap().entry(req.idempotency_key.clone()).or_insert(req);
         Ok(())
     }
+    async fn locale(&self, user: &str) -> &'static str {
+        if user == "carol" { "zh-CN" } else { "en" }
+    }
 }
 
 impl Center {
@@ -236,6 +239,8 @@ async fn a_comment_tells_whom_it_concerns_and_nobody_else() {
     let env = Env { state, center, clock, ws, dir };
     let sent = env.after(MIN).await;
     assert_eq!(people(&sent), ["alice", "carol"], "the maker, and who commented before");
+    assert_eq!((title(&sent[0]), title(&sent[1])), ("bob commented on “Calendar”".into(), "bob 评论了“Calendar”".into()), "each in their own language");
+    assert_eq!(sent[1].source.as_ref().unwrap().operation.as_deref(), Some("工作区“Team plan”中的评论"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

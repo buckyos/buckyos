@@ -31,7 +31,7 @@ use crate::records::{self, AgentRecords};
 use crate::rootfs::{self, RootIdentity};
 use crate::service::{Access, LoaderInfo, ModuleStatus, StateService, SERVICE_PATH, WEB_API_PATH};
 use crate::tasks::{owner_of, CancelBridge, TaskService, TurnTasks};
-use crate::ui::{MailService, MsgCenterSink, OutboundTexts, SpeechService, UiModule};
+use crate::ui::{AgentTexts, MailService, MsgCenterSink, SpeechService, UiModule};
 
 /// The AgentSpec this process hosts the agent of.
 #[derive(Debug, Clone, PartialEq)]
@@ -291,10 +291,15 @@ impl Loader {
                 who: env.who.clone(),
             }));
         }
+        let texts = AgentTexts {
+            agent_root: env.agent_root.clone(),
+            language: config.language.clone(),
+            notify: env.notify.clone(),
+        };
         let outbound: Option<Arc<dyn OutboundSink>> = env.mail.clone().map(|mail| {
             Arc::new(MsgCenterSink {
                 mail,
-                texts: OutboundTexts::load(&env.agent_root, &config.language),
+                texts: texts.clone(),
             }) as Arc<dyn OutboundSink>
         });
         if env.session_cli.is_none() {
@@ -428,6 +433,7 @@ impl Loader {
                     supervisor.clone(),
                     env.agent_root.join("sessions"),
                     browser.clone(),
+                    texts,
                 ))
             }
         };
@@ -771,14 +777,13 @@ pub async fn mark_runtime_sessions(agent: &dyn AgentStateClient, notify: Option<
         let names = marked.iter().map(|e| format!("{} ({})", e.title.clone().unwrap_or_else(|| e.objective.clone()), e.session_id)).collect::<Vec<_>>();
         log::warn!("loader: {reason}; {} session(s) in progress on it: {}", marked.len(), names.join(", "));
         let Some(notify) = notify else { continue };
+        let locale = notify.owner_locale().await;
+        let (count, sessions) = (marked.len().to_string(), names.join("; "));
+        let vars = [("name", r.name.as_str()), ("cause", reason.as_str()), ("count", count.as_str()), ("sessions", sessions.as_str())];
         let request = libopendan::notify::NotifySendReq::notice(
             "",
-            format!("Runtime `{}` is not usable", r.name),
-            format!(
-                "{reason}. {} session(s) were in progress on it and are not moved to another runtime: {}. Make the runtime usable again, or stop them.",
-                marked.len(),
-                names.join("; ")
-            ),
+            buckyos_api::notice_text(locale, "runtime.unusable", &vars),
+            buckyos_api::notice_text(locale, "runtime.unusable_text", &vars),
             format!("runtime-unusable:{}:{}", r.runtime_id, marked.iter().map(|e| e.session_id.as_str()).collect::<Vec<_>>().join(",")),
         );
         if let Err(e) = notify.send(request).await {
@@ -821,14 +826,12 @@ async fn tell_interrupted(
         .collect::<Vec<_>>();
     log::warn!("loader: {} session(s) were working when the host stopped; interrupted until resumed: {}", interrupted.len(), names.join(", "));
     let Some(notify) = notify else { return };
+    let locale = notify.owner_locale().await;
+    let (count, sessions) = (interrupted.len().to_string(), names.join("; "));
     let request = libopendan::notify::NotifySendReq::notice(
         "",
-        "Work was interrupted by a restart".to_string(),
-        format!(
-            "{} session(s) were working when I restarted and are on hold until you resume them: {}. Resume them on my home page (\"Resume all\"), in the conversation that started them, or with /resume; or stop them.",
-            interrupted.len(),
-            names.join("; ")
-        ),
+        buckyos_api::notice_text(locale, "runtime.interrupted", &[]),
+        buckyos_api::notice_text(locale, "runtime.interrupted_text", &[("count", &count), ("sessions", &sessions)]),
         format!("interrupted:{}", interrupted.iter().map(|e| e.session_id.as_str()).collect::<Vec<_>>().join(",")),
     );
     if let Err(e) = notify.send(request).await {

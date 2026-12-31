@@ -440,10 +440,14 @@ async fn an_app_notice_is_one_record_in_the_app_session_and_replays_once() {
         .await
         .unwrap()
         .unwrap();
-    assert!(msg.content.content.ends_with(&format!("处理：{}", view.url)));
+    assert!(msg.content.content.ends_with(&format!("Open: {}", view.url)));
     let data = notify_message_data(&msg).unwrap();
     assert!(data.home);
     assert_eq!(data.notify_id, view.notify_id);
+    let mut row = c.notifies.get(&view.notify_id).await.unwrap().unwrap();
+    assert_eq!(row.locale, "en");
+    row.locale = "zh-CN".into();
+    assert!(MessageCenter::notify_text(&row).ends_with(&format!("处理：{}", view.url)));
 
     let session = c
         .msg_box_db
@@ -453,7 +457,7 @@ async fn an_app_notice_is_one_record_in_the_app_session_and_replays_once() {
         .unwrap();
     assert!(session.registered);
     assert_eq!(session.peer_did, Some(zone()));
-    assert_eq!(session.title.as_deref(), Some("应用通知"));
+    assert_eq!(session.title.as_deref(), Some("App notifications"));
     let sessions = c
         .list_sessions_scoped(alice(), None, None, None, None, None, Some(SessionListOrder::Activity))
         .await
@@ -1963,7 +1967,7 @@ async fn failed_download_requires_the_terminal_task_and_replays_without_im() {
     task.outcome = Some(TaskOutcome::Failed);
     task.error = Some(TaskError::new("download_failed", "private URL"));
     task.completed_at = Some(1_700_000_000_000);
-    let req = download_notice(&task).unwrap();
+    let req = localized_download_notice(&task, "zh-CN").unwrap();
     assert_eq!(req.source.as_ref().unwrap().occurred_at_ms, None);
     assert!(!serde_json::to_string(&req).unwrap().contains("private URL"));
     for field in [json!({"install_task_id":"t-2"}), json!({})] {
@@ -1989,6 +1993,7 @@ async fn failed_download_requires_the_terminal_task_and_replays_without_im() {
     let sent = send(c, req.clone(), ctx()).await.unwrap();
     assert_eq!(sent.delivery_mode, NotifyDeliveryMode::CenterOnly);
     assert_eq!(sent.source.link.as_deref(), Some("/taskcenter?taskid=t-42"));
+    assert_eq!(sent.prompt.title.as_deref(), Some("Download failed"));
     assert_eq!(sent.source.occurred_at_ms, task.completed_at);
     let open_download = || async {
         call::<NotifyListResult>(c, METHOD_NOTIFY_LIST, json!({"status":["open"]}), user_ctx("alice"))
@@ -2024,12 +2029,16 @@ async fn failed_download_requires_the_terminal_task_and_replays_without_im() {
     task.input = json!({"agent_did":jarvis().to_string(),"session_id":"private","turn":3});
     task.executor = TaskExecutor::App { app_id: "jarvis.test.buckyos.io".into(), app_instance_id: None, target_id: None };
     task.error.as_mut().unwrap().detail = Some(json!({"kind":"ai_quota","refusal":"credit_insufficient"}));
-    let interruption = turn_notice(&task, "alice").unwrap();
+    let mut interruption = localized_turn_notice(&task, "alice", "zh-CN").unwrap();
+    assert_eq!(interruption.prompt.title.as_deref(), Some("任务因 AI 余额不足中断"));
+    interruption.prompt.message = Some("my own words".into());
     assert!(send(c, interruption.clone(), agent_ctx()).await.is_err());
     env.tasks.tasks.lock().unwrap().insert(task.task_id.clone(), task);
     let fault = send(c, interruption, agent_ctx()).await.unwrap();
     assert!(fault.deliveries.is_empty());
     assert_eq!(fault.source.link.as_deref(), Some("/app/ai-center/credit"));
+    assert_eq!(fault.prompt.title.as_deref(), Some("A task was interrupted: the AI balance is used up"), "worded for the recipient, not by the sender");
+    assert!(!serde_json::to_string(&fault).unwrap().contains("my own words"));
 }
 
 #[tokio::test]

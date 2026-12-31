@@ -267,7 +267,7 @@ test('websites signed in to: what each is, the sources using it; a pending one i
 
   // "Check" asks the Agent in the fixed format, on the page the sign-in was noticed on; its report makes the row green.
   await nikkei.getByTestId('ab-signin-check').tap()
-  expect(await asks(page)).toEqual(['Please check which account I am signed in with on this website.\nSite: www.nikkei.com\nURL: https://www.nikkei.com/mypage'])
+  expect(await asks(page)).toEqual(['Please check which account I am signed in with on this website.\nSite: www.nikkei.com\nURL: https://www.nikkei.com/mypage\nLanguage: en'])
   await expect(nikkei.getByTestId('ab-signin-state')).toHaveText('CodeAssistant is asked to check it')
   await mock(page, (control, agent) => control.home.report(agent, 'www.nikkei.com', true, 'alice@nikkei'))
   await expect(nikkei).toHaveAttribute('data-state', 'signed_in', { timeout: 40_000 })
@@ -310,8 +310,8 @@ test('a recommended source is one press: the Agent is asked at once, and home sh
   await expect(add).toHaveCount(2)
   await expect(add.nth(1)).toHaveAttribute('data-state', 'asked')
   expect(await asks(page)).toEqual([
-    ['Please add this website as a reading source.', `Title: ${preset(HN).title}`, `Preset: ${HN}`].join('\n'),
-    ['Please add this website as a reading source.', `Title: ${preset(YAHOO).title}`, `Preset: ${YAHOO}`].join('\n'),
+    ['Please add this website as a reading source.', `Title: ${preset(HN).title}`, `Preset: ${HN}`, 'Language: en'].join('\n'),
+    ['Please add this website as a reading source.', `Title: ${preset(YAHOO).title}`, `Preset: ${YAHOO}`, 'Language: en'].join('\n'),
   ])
   await shot(page, testInfo, 'home-preset-asked')
 
@@ -336,7 +336,7 @@ test('a request that cannot be sent says so and goes out when the owner tries ag
   await recordAsks(page)
   await page.getByTestId('ab-site-add-retry').tap()
   await expect(add).toHaveAttribute('data-state', 'asked')
-  expect(await asks(page)).toEqual([['Please add this website as a reading source.', `Title: ${preset(HN).title}`, `Preset: ${HN}`].join('\n')])
+  expect(await asks(page)).toEqual([['Please add this website as a reading source.', `Title: ${preset(HN).title}`, `Preset: ${HN}`, 'Language: en'].join('\n')])
   await page.getByTestId('ab-site-add-remove').tap()
   await expect(add).toHaveCount(0)
 })
@@ -464,8 +464,8 @@ test('bookmarks are imported from a file of the Zone: one entry per website, non
   await expect(adds).toHaveCount(2)
   await expect(adds.nth(1)).toHaveAttribute('data-state', 'asked')
   await expect.poll(() => asks(page)).toEqual([
-    'Please add this website as a reading source.\nURL: https://www3.nhk.or.jp/news/\nTitle: NHK ニュース',
-    'Please add this website as a reading source.\nURL: https://www.itmedia.co.jp/\nTitle: www.itmedia.co.jp',
+    'Please add this website as a reading source.\nURL: https://www3.nhk.or.jp/news/\nTitle: NHK ニュース\nLanguage: en',
+    'Please add this website as a reading source.\nURL: https://www.itmedia.co.jp/\nTitle: www.itmedia.co.jp\nLanguage: en',
   ])
   await shot(page, testInfo, 'home-adds')
   // One became a source (here: one that failed): it is a source row, no longer being added.
@@ -501,6 +501,7 @@ test('an upgrade request is answered from its link: "Upgrade" asks the Agent in 
     'Upgrade: hn-comments-layout',
     'File: upgrades/2026-11-24-hn-comments-layout.md',
     `Goal: ${GOAL}`,
+    'Language: en',
   ].join('\n')])
   let spider = await spiderNow(page)
   const accepted = spider.upgrades.find((upgrade) => upgrade.id === 'hn-comments-layout')!

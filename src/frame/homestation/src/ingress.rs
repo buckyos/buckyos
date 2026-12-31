@@ -515,7 +515,7 @@ impl Station {
         if let Some(target) = &comment {
             let query = buckyos_api::notify_query(&[("entry", target), ("comment", &obj_id)]);
             let name = crate::projection::did_display_name(&arrived.publisher);
-            self.notify_event(&format!("{name} commented on your post"), "Open the comment to read it.",
+            self.notify_event(&self.notice_text("comment", &[("name", &name)]).await, &self.notice_text("comment_text", &[]).await,
                 &format!("comment:{}", normalize_obj_id(&obj_id)), Some("home.comment"), format!("/homestation?{query}")).await;
         }
         if let Err(e) = self.note_mention(&obj_id, &arrived, comment.is_some()).await {
@@ -527,9 +527,9 @@ impl Station {
     async fn notify_follow(&self, change: Option<FollowerChange>) {
         let Some(FollowerChange { did, entry, state, seq }) = change else { return };
         if did == self.cfg.owner || self.relation(&did).await.map_or(true, |r| r.blocked) { return; }
-        let (event, title) = if state == HeadState::Active { ("home.follow", "New follower") } else { ("home.unfollow", "No longer following you") };
+        let (event, title) = if state == HeadState::Active { ("home.follow", "follow") } else { ("home.unfollow", "unfollow") };
         let query = buckyos_api::notify_query(&[("entity", &did)]);
-        self.notify_event(title, &crate::projection::did_display_name(&did), &format!("{event}:{entry}:{seq}"),
+        self.notify_event(&self.notice_text(title, &[]).await, &crate::projection::did_display_name(&did), &format!("{event}:{entry}:{seq}"),
             Some(event), format!("/app/my-network?{query}")).await;
     }
 

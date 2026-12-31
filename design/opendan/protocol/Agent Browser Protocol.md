@@ -467,7 +467,7 @@ Spider 库（[Spider Library Protocol](<Personal Site Protocol.md>)）的来源�
 
 ### 5.4 写给浏览器会话的固定消息
 
-只在主人明确按下时发；App 不会因为打开一个网址、点一个链接而自动请 Agent 或启动浏览器。消息不随界面语言变，`browser` 手册逐字引用第一行；定义在 `src/frame/desktop/src/app/agent-browser/site/messages.ts`。格式：第一行英文固定句，下面 `Name: value` 行（没有值的行省略），主人写的话放在空一行之后，可以多行。
+只在主人明确按下时发；App 不会因为打开一个网址、点一个链接而自动请 Agent 或启动浏览器。消息不随界面语言变，`browser` 手册逐字引用第一行；定义在 `src/frame/desktop/src/app/agent-browser/site/messages.ts`。格式：第一行英文固定句，下面 `Name: value` 行（没有值的行省略），主人写的话放在空一行之后，可以多行。每条消息的最后一个 `Name: value` 行都是 `Language: <BCP 47>`，值是界面当前的语言：Agent 的回复，以及由它起的 Work 的标题、待办、进度、通知和报告都用这种语言，提到按钮时用界面上的名字；主人自己写的话是另一种语言，或要求用另一种语言时，以主人的为准（#984）。
 
 | 用途 | 第一行 | 下面的行 |
 | --- | --- | --- |

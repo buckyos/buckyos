@@ -10,7 +10,7 @@ use aiworkspace_core::value::parse_datetime_ms;
 use aiworkspace_core::{WsError, WsResult};
 use aiworkspace_store::notices::{Comment, Place, ReminderRecord};
 use aiworkspace_store::Caller;
-use buckyos_api::{NotifyCategory, NotifyLevel, NotifySendReq, NotifySource};
+use buckyos_api::{notice_text, NotifyCategory, NotifyLevel, NotifySendReq, NotifySource};
 use chrono::TimeZone;
 use chrono_tz::Tz;
 use serde_json::Value;
@@ -38,6 +38,8 @@ pub trait Notifier: Send + Sync {
     /// Whether there is a message center to send to (none in standalone mode).
     fn available(&self) -> bool;
     async fn send(&self, req: NotifySendReq) -> Result<(), String>;
+    /// The language of the account `user`.
+    async fn locale(&self, user: &str) -> &'static str;
 }
 
 pub struct RuntimeNotifier;
@@ -51,6 +53,10 @@ impl Notifier for RuntimeNotifier {
     async fn send(&self, req: NotifySendReq) -> Result<(), String> {
         let client = buckyos_api::get_buckyos_api_runtime().map_err(|e| e.to_string())?.get_msg_center_client().await.map_err(|e| e.to_string())?;
         client.notify_send(req).await.map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    async fn locale(&self, user: &str) -> &'static str {
+        buckyos_api::user_locale(user).await
     }
 }
 
@@ -206,8 +212,10 @@ async fn comments(state: &Arc<AppState>, ws_id: &str, users: &BTreeSet<String>) 
             ws.readable_comments(&caller, &ids)
         })).await?;
         let list: Vec<(Comment, bool)> = list.into_iter().filter(|(c, _)| readable.contains(&c.annotation_id)).collect();
+        if list.is_empty() { continue; }
+        let locale = state.notifier.locale(&user).await;
         for (comment, named) in list {
-            let req = comment_notice(state, ws_id, &title, &slug, &user, &comment, named);
+            let req = comment_notice(state, ws_id, &title, &slug, &user, locale, &comment, named);
             state.notifier.send(req).await.map_err(|e| WsError::io(format!("notify {user}: {e}")))?;
             sent = true;
         }
@@ -216,10 +224,11 @@ async fn comments(state: &Arc<AppState>, ws_id: &str, users: &BTreeSet<String>) 
     blocking(move || st.with_ws(&w, |ws| ws.comments_told(upto, sent.then_some(now)))).await
 }
 
-fn comment_notice(state: &Arc<AppState>, ws_id: &str, ws_title: &str, slug: &str, user: &str, comment: &Comment, named: bool) -> NotifySendReq {
-    let who = comment.author_name.as_ref().map(|n| format!("{n} (guest)")).unwrap_or_else(|| comment.author.clone());
-    let what = if comment.resolved { "updated the resolution of" } else if named { "mentioned you in a comment on" } else { "commented on" };
-    let title = format!("{who} {what} “{}”", shorten(&comment.title, 60));
+#[allow(clippy::too_many_arguments)]
+fn comment_notice(state: &Arc<AppState>, ws_id: &str, ws_title: &str, slug: &str, user: &str, locale: &str, comment: &Comment, named: bool) -> NotifySendReq {
+    let who = comment.author_name.as_ref().map(|n| notice_text(locale, "workspace.guest", &[("name", n)])).unwrap_or_else(|| comment.author.clone());
+    let what = if comment.resolved { "workspace.comment_resolved" } else if named { "workspace.comment_named" } else { "workspace.comment" };
+    let title = notice_text(locale, what, &[("who", &who), ("title", &shorten(&comment.title, 60))]);
     let direct = comment.resolved || named || comment.direct.as_deref() == Some(user);
     let id = &comment.annotation_id;
     let event = if comment.resolved { format!("resolved:{}:{id}", comment.seq) } else { id.clone() };
@@ -229,7 +238,7 @@ fn comment_notice(state: &Arc<AppState>, ws_id: &str, ws_title: &str, slug: &str
         event_type: Some(if comment.resolved { "aiws.comment.resolved" } else if direct { "aiws.comment.direct" } else { "aiws.comment.participant" }.into()),
         occurred_at_ms: u64::try_from(comment.at_ms).ok(),
         group_key: Some(format!("aiws:{ws_id}")),
-        operation: Some(format!("Comments in the workspace “{}”", shorten(ws_title, 60))),
+        operation: Some(notice_text(locale, "workspace.comments_in", &[("workspace", &shorten(ws_title, 60))])),
         link: link(state, ws_id, slug, &comment.place, None).and_then(|href| {
             let mut url = url::Url::parse(&href).ok()?;
             url.query_pairs_mut().append_pair("annotation", &comment.thread_id);
@@ -264,8 +273,10 @@ async fn reminders(state: &Arc<AppState>, ws_id: &str, users: &BTreeSet<String>)
     let mut sent = false;
     for record in watched.records.iter() {
         let Some((user, tz, due)) = reminded(state, ws_id, record, &owner, users, since, now).await? else { continue };
+        if due.is_empty() { continue; }
+        let locale = state.notifier.locale(&user).await;
         for due in due {
-            let req = reminder_notice(state, ws_id, &title, &slug, &user, record, &due, tz);
+            let req = reminder_notice(state, ws_id, &title, &slug, &user, locale, record, &due, tz);
             state.notifier.send(req).await.map_err(|e| WsError::io(format!("notify {user}: {e}")))?;
             sent = true;
         }
@@ -389,16 +400,16 @@ fn due_reminders(record: &ReminderRecord, tz: Tz, since: i64, now: i64) -> Vec<D
 }
 
 #[allow(clippy::too_many_arguments)]
-fn reminder_notice(state: &Arc<AppState>, ws_id: &str, ws_title: &str, slug: &str, user: &str, record: &ReminderRecord, due: &Due, tz: Tz) -> NotifySendReq {
+fn reminder_notice(state: &Arc<AppState>, ws_id: &str, ws_title: &str, slug: &str, user: &str, locale: &str, record: &ReminderRecord, due: &Due, tz: Tz) -> NotifySendReq {
     let todo = record.schema_id == TODO_SCHEMA;
     let name = record.values["title"].as_str().map(|t| shorten(t, 120)).filter(|t| !t.is_empty());
-    let title = name.unwrap_or_else(|| if todo { "To-do".to_string() } else { "Event".to_string() });
+    let title = name.unwrap_or_else(|| notice_text(locale, if todo { "workspace.todo" } else { "workspace.event" }, &[]));
     let mut message = match (&due.date, todo) {
-        (Some(date), true) => format!("Due {date}"),
-        (Some(date), false) => format!("{date}, all day"),
+        (Some(date), true) => notice_text(locale, "workspace.due", &[("date", date)]),
+        (Some(date), false) => notice_text(locale, "workspace.all_day", &[("date", date)]),
         (None, _) => {
             let local = tz.timestamp_millis_opt(due.at_ms).unwrap();
-            format!("Starts {} ({})", local.format("%Y-%m-%d %H:%M"), tz.name())
+            notice_text(locale, "workspace.starts", &[("time", &local.format("%Y-%m-%d %H:%M").to_string()), ("zone", tz.name())])
         }
     };
     if let Some(location) = record.values["ext"]["location"].as_str().filter(|l| !l.trim().is_empty()) {
@@ -410,7 +421,7 @@ fn reminder_notice(state: &Arc<AppState>, ws_id: &str, ws_title: &str, slug: &st
     req.category = todo.then_some(NotifyCategory::Todo);
     req.expires_at_ms = u64::try_from(due.at_ms + REMINDER_OPEN_MS).ok();
     req.source = Some(NotifySource {
-        operation: Some(format!("{} in the workspace “{}”", if todo { "A to-do" } else { "An event" }, shorten(ws_title, 60))),
+        operation: Some(notice_text(locale, if todo { "workspace.todo_in" } else { "workspace.event_in" }, &[("workspace", &shorten(ws_title, 60))])),
         link: link(state, ws_id, slug, &record.place, due.occurrence.as_deref()),
         ..Default::default()
     });

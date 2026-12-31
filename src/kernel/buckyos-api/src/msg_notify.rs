@@ -13,8 +13,8 @@
 //! MessageHub groups it are not part of the contract.
 
 use crate::{
-    AppId, AppInstanceId, CommitResultReq, HumanPromptControl, HumanPromptOption, HumanTaskPrompt, Task, TaskDataResult,
-    TaskOutcome, TaskPhase, TASK_ERR_ALREADY_COMPLETED, TASK_ERR_REVISION_CONFLICT,
+    notice_text, AppId, AppInstanceId, CommitResultReq, HumanPromptControl, HumanPromptOption, HumanTaskPrompt, Task, TaskDataResult,
+    TaskOutcome, TaskPhase, DEFAULT_LOCALE, TASK_ERR_ALREADY_COMPLETED, TASK_ERR_REVISION_CONFLICT,
 };
 use ::kRPC::{RPCErrors, Result};
 use serde::{Deserialize, Serialize};
@@ -815,7 +815,13 @@ pub fn valid_comment_link(link: &str, host: Option<&str>, key: &str, user: &str)
     fields.contains("annotation")
 }
 
+/// The notice of a failed download as its reporter sends it. msg-center words
+/// it in the recipient's language once it is checked against the task.
 pub fn download_notice(task: &Task) -> Option<NotifySendReq> {
+    localized_download_notice(task, DEFAULT_LOCALE)
+}
+
+pub fn localized_download_notice(task: &Task, locale: &str) -> Option<NotifySendReq> {
     if task.schema_id != crate::DOWNLOAD_TASK_SCHEMA_ID
         || task.schema_version != crate::DOWNLOAD_TASK_SCHEMA_SERVER_VERSION
         || !matches!(&task.executor, crate::TaskExecutor::App { app_id, .. } if app_id == crate::CONTROL_PANEL_SERVICE_NAME)
@@ -827,7 +833,7 @@ pub fn download_notice(task: &Task) -> Option<NotifySendReq> {
     }
     let user = &task.creator.user_id;
     let id = &task.task_id;
-    let mut req = NotifySendReq::notice(user, "下载失败", "无法完成文件下载。打开任务查看原因。",
+    let mut req = NotifySendReq::notice(user, notice_text(locale, "download.failed", &[]), notice_text(locale, "download.failed_text", &[]),
         format!("download:failed:{id}:{user}"));
     req.level = Some(NotifyLevel::Timely);
     req.source = Some(NotifySource {
@@ -840,20 +846,26 @@ pub fn download_notice(task: &Task) -> Option<NotifySendReq> {
     Some(req)
 }
 
+/// `(event, notice text key of the title, link)` of an error that interrupted a Turn.
 pub fn turn_interruption(detail: &Value) -> Option<(&'static str, &'static str, &'static str)> {
     match detail["kind"].as_str()? {
         "ai_quota" => match detail["refusal"].as_str()? {
-            "credit_insufficient" => Some(("ai.credit", "任务因 AI 余额不足中断", "/app/ai-center/credit")),
-            "quota_exhausted" => Some(("ai.quota", "任务因模型额度不足中断", "/app/ai-center/usage")),
+            "credit_insufficient" => Some(("ai.credit", "turn.credit", "/app/ai-center/credit")),
+            "quota_exhausted" => Some(("ai.quota", "turn.quota", "/app/ai-center/usage")),
             _ => None,
         },
         "provider_unavailable" if detail["retries_exhausted"] == true && detail["model_unreachable"] == true =>
-            Some(("ai.unavailable", "重试后仍无法连接模型服务，任务已中断", "/app/ai-center/providers")),
+            Some(("ai.unavailable", "turn.unavailable", "/app/ai-center/providers")),
         _ => None,
     }
 }
 
+/// The notice of an interrupted Turn, sent like [`download_notice`].
 pub fn turn_notice(task: &Task, user: &str) -> Option<NotifySendReq> {
+    localized_turn_notice(task, user, DEFAULT_LOCALE)
+}
+
+pub fn localized_turn_notice(task: &Task, user: &str, locale: &str) -> Option<NotifySendReq> {
     if task.schema_id != crate::OPENDAN_AGENT_TURN_TASK_SCHEMA_ID
         || !task.phase.is_terminal() || task.outcome != Some(TaskOutcome::Failed)
         || task.parent_id.is_some()
@@ -865,7 +877,7 @@ pub fn turn_notice(task: &Task, user: &str) -> Option<NotifySendReq> {
     let session = task.input["session_id"].as_str()?;
     let turn = task.input["turn"].as_u64()?;
     let key = format!("turn:{}", notify_query(&[("agent", agent), ("session", session), ("turn", &turn.to_string()), ("user", user)]));
-    let mut req = NotifySendReq::notice(user, title, "查看 AI 服务状态，处理后可回到原会话继续。", key);
+    let mut req = NotifySendReq::notice(user, notice_text(locale, title, &[]), notice_text(locale, "turn.hint", &[]), key);
     req.level = Some(NotifyLevel::Timely);
     req.source = Some(NotifySource {
         event_type: Some(event.into()),

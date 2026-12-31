@@ -164,7 +164,7 @@ test('the queue: a free Agent gets the page with the task; later ones wait, star
   // Free: the confirmation gives it to the Agent, the page is handed over and the task message sent (K6).
   expect(await giveTask(page, 'Sign me in')).toBe('Give it to CodeAssistant')
   await expect.poll(() => rpcCalls(page, 'browser.hand_to_agent')).toEqual([{ group_id: 'default' }])
-  await expect.poll(sent.bind(null, page)).toEqual(['Please do this task in my browser.\nURL: https://example.com/login\nTitle: example.com\n\nSign me in'])
+  await expect.poll(sent.bind(null, page)).toEqual(['Please do this task in my browser.\nURL: https://example.com/login\nTitle: example.com\nLanguage: en\n\nSign me in'])
   const first = String(await agentTasks(page, 'add', 'Sign in'))
   await expect(avatar).toHaveAttribute('data-state', 'agent', READ)
   await expect(status).toHaveText('CodeAssistant: Sign in · page view only')

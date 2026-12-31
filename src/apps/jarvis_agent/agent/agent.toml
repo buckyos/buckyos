@@ -2,7 +2,9 @@
 # session templates are read by libopendan (SessionTemplate).
 
 [runtime]
-language = "zh"
+# Language of the texts the runtime itself sends (`i18n/<language>.toml`);
+# left out: the language of the owner's account.
+# language = "en"
 
 # Base `.llm_context` of the sessions the Loader creates. A behavior lays its
 # own model / loop / tools / budget over it. `context_window` is left out on

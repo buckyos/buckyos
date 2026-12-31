@@ -54,12 +54,13 @@ fn db_error(e: impl std::fmt::Display) -> RPCErrors {
     RPCErrors::ReasonError(format!("notify-db: {e}"))
 }
 
-fn category_title(category: NotifyCategory) -> &'static str {
-    match category {
-        NotifyCategory::Todo => "待办",
-        NotifyCategory::Agent => "Agent",
-        NotifyCategory::App => "应用通知",
-    }
+fn category_title(category: NotifyCategory, locale: &str) -> String {
+    let key = match category {
+        NotifyCategory::Todo => "notify.todo",
+        NotifyCategory::Agent => "notify.agent",
+        NotifyCategory::App => "notify.app",
+    };
+    notice_text(locale, key, &[])
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -215,6 +216,9 @@ pub(crate) struct NotifyRow {
     pub level: NotifyLevel,
     pub title: String,
     pub prompt: HumanTaskPrompt,
+    /// The recipient's language at send time, of the labels msg-center adds.
+    #[serde(default)]
+    pub locale: String,
     pub source: NotifySource,
     pub sender: DID,
     pub url: String,
@@ -680,14 +684,17 @@ impl MessageCenter {
                 }
                 return Err(denied("not this application's failed task"));
             }
+            let locale = user_locale(&req.to_user).await;
             let expected = if download {
-                download_notice(&task)
+                localized_download_notice(&task, locale)
             } else if task.input["agent_did"].as_str() == agent.map(|d| d.to_string()).as_deref()
                 && task.creator.user_id == req.to_user
                 && caller.task_principal.as_ref().is_some_and(|(_, app)| app == &task.creator.app_id)
                 && matches!(&task.executor, TaskExecutor::App { app_id, .. } if Some(app_id) == caller.app_id.as_ref()) {
-                turn_notice(&task, &req.to_user)
+                localized_turn_notice(&task, &req.to_user, locale)
             } else { None };
+            // The words are msg-center's, in the recipient's language; the rest has to be the task's notice.
+            if let Some(expected) = &expected { req.prompt = expected.prompt.clone(); }
             if expected.as_ref() != Some(req) { return Err(denied("task does not match this notice")); }
             if let (true, Some(source)) = (download, &mut req.source) {
                 source.occurred_at_ms = task.completed_at;
@@ -730,15 +737,6 @@ impl MessageCenter {
                 "idempotency_key is required".into(),
             ));
         }
-        let title = req
-            .prompt
-            .title
-            .as_deref()
-            .or(req.prompt.message.as_deref())
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(|t| truncate(t, MAX_TITLE_CHARS))
-            .ok_or_else(|| RPCErrors::ParseRequestError("prompt needs a title".into()))?;
         let owner_did = self
             .token_verifier
             .get()
@@ -755,6 +753,15 @@ impl MessageCenter {
             )));
         }
         self.validate_and_enrich_event(caller, &mut req).await?;
+        let title = req
+            .prompt
+            .title
+            .as_deref()
+            .or(req.prompt.message.as_deref())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| truncate(t, MAX_TITLE_CHARS))
+            .ok_or_else(|| RPCErrors::ParseRequestError("prompt needs a title".into()))?;
         let derived = if caller.agent_did.is_some() {
             NotifyCategory::Agent
         } else {
@@ -797,6 +804,7 @@ impl MessageCenter {
                 let (sender, zone_host) = self.notify_identity();
                 let notify_id = format!("{}{}", NOTIFY_ID_PREFIX, uuid::Uuid::new_v4().simple());
                 let row = NotifyRow {
+                    locale: user_locale(&to_user).await.to_string(),
                     url: notify_url(zone_host.as_deref(), &notify_id),
                     notify_id,
                     to_user,
@@ -882,7 +890,7 @@ impl MessageCenter {
         }
         let planned = row.planned.clone().unwrap_or_default();
         if row.source.delivery_mode() != NotifyDeliveryMode::ConversationOnly && row.home.is_none() {
-            self.ensure_notify_session(&row.owner_did, row.category, &row.sender)
+            self.ensure_notify_session(&row)
                 .await?;
             let unread = match row.level {
                 NotifyLevel::Quiet => false,
@@ -1021,7 +1029,7 @@ impl MessageCenter {
     }
 
     /// Body text for clients that do not know the intent (Telegram).
-    fn notify_text(row: &NotifyRow) -> String {
+    pub(crate) fn notify_text(row: &NotifyRow) -> String {
         let mut lines = vec![row.title.clone()];
         if let Some(message) = row
             .prompt
@@ -1034,14 +1042,12 @@ impl MessageCenter {
         }
         let options = prompt_options(&row.prompt);
         if !options.is_empty() {
-            lines.push(format!(
-                "选项：{}",
-                options
-                    .iter()
-                    .map(|o| o.label.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" / ")
-            ));
+            let options = options
+                .iter()
+                .map(|o| o.label.as_str())
+                .collect::<Vec<_>>()
+                .join(" / ");
+            lines.push(notice_text(&row.locale, "notify.options", &[("options", &options)]));
         }
         let question = row.source.delivery_mode() == NotifyDeliveryMode::ConversationOnly;
         let anchor = Self::question_record(row);
@@ -1056,9 +1062,9 @@ impl MessageCenter {
                     .filter(|host| std::env::var("BUCKYOS_NOTIFY_JUMP_HOST").as_deref() == Ok(*host))
                     .and_then(|host| notify_jump(host, "messagehub", &query));
                 if let Some(url) = jump {
-                    lines.push(format!("客户端：{url}"));
+                    lines.push(notice_text(&row.locale, "notify.client", &[("url", &url)]));
                 }
-                lines.push(format!("处理：{direct}"));
+                lines.push(notice_text(&row.locale, "notify.open", &[("url", &direct)]));
             }
         }
         lines.join("\n")
@@ -1104,21 +1110,19 @@ impl MessageCenter {
 
     async fn ensure_notify_session(
         &self,
-        owner: &DID,
-        category: NotifyCategory,
-        sender: &DID,
+        row: &NotifyRow,
     ) -> Result<()> {
-        let session_id = category.session_id();
-        if let Some(state) = self.msg_box_db.get_owner_session(owner, &session_id).await? {
+        let session_id = row.category.session_id();
+        if let Some(state) = self.msg_box_db.get_owner_session(&row.owner_did, &session_id).await? {
             if state.registered {
                 return Ok(());
             }
         }
         self.create_session_internal(MsgCenterCreateSessionReq {
-            owner: owner.clone(),
-            peer_did: sender.clone(),
+            owner: row.owner_did.clone(),
+            peer_did: row.sender.clone(),
             session_id: Some(session_id),
-            title: Some(category_title(category).to_string()),
+            title: Some(category_title(row.category, &row.locale)),
             binding: None,
             origin: Some(NOTIFY_SESSION_ORIGIN.to_string()),
             set_default: false,

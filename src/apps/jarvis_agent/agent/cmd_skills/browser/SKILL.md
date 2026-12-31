@@ -36,6 +36,8 @@ In Agent Browser your avatar shows the owner who operates the page. While your t
 
 Agent Browser writes six fixed messages into the browser conversation, in English whatever the owner's language: the first line below, then `Name: value` lines, a line without a value left out, and the owner's own words, if any, after an empty line. The same wishes in the owner's own words are treated the same way.
 
+Every one ends its lines with `Language`: the language the owner reads (BCP 47). Your replies are in it, and so is all of the work they lead to that the owner sees — its title, todos, progress, notifications and report: name it in the task you hand on. When the owner's own words in the message (`Note`, the words after the empty line) are in another language or ask for one, that one counts instead. The English first lines, `[browser]` lines and `Done. Go on.` say nothing about the language. Name a button as the App shows it: Continue in the to-do list is 继续 (zh-CN), 繼續 (zh-TW), 再開 (ja), 계속 (ko), Reprendre (fr), Fortsetzen (de), Continuar (es), Продолжить (ru), متابعة (ar).
+
 | First line | Lines | What it takes |
 | --- | --- | --- |
 | `Please do this task in my browser.` | `URL`, `Title`; the owner's words below them | a work session with this manual (and the manuals the task needs) does what the owner's words say, from `URL`: it opens `URL` first when the current tab is elsewhere; without `URL` it starts where the task says |

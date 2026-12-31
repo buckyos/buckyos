@@ -297,6 +297,52 @@ impl MailService for ZoneMailService {
     }
 }
 
+/// The words the runtime itself says for the agent, from the agent package
+/// (`i18n/<language>.toml`): in the language `[runtime] language` names,
+/// else in the owner's.
+#[derive(Clone)]
+pub struct AgentTexts {
+    pub agent_root: PathBuf,
+    pub language: Option<String>,
+    pub notify: Option<Arc<dyn libopendan::notify::NotifyHost>>,
+}
+
+impl AgentTexts {
+    pub async fn language(&self) -> String {
+        match (&self.language, &self.notify) {
+            (Some(language), _) => language.clone(),
+            (None, Some(notify)) => notify.owner_locale().await.to_string(),
+            (None, None) => buckyos_api::DEFAULT_LOCALE.to_string(),
+        }
+    }
+
+    pub async fn outbound(&self) -> OutboundTexts {
+        OutboundTexts::load(&self.agent_root, &self.language().await)
+    }
+}
+
+/// The package's texts for `language`, nearest first: its own (`zh-TW`),
+/// the plain language's (`zh`), English for what these lack.
+fn text_tables(agent_root: &std::path::Path, language: &str) -> Vec<toml::Table> {
+    let plain = language.split('-').next().unwrap_or_default();
+    let mut names = vec![language, plain, buckyos_api::DEFAULT_LOCALE];
+    names.dedup();
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let text = std::fs::read_to_string(agent_root.join("i18n").join(format!("{name}.toml"))).ok()?;
+            toml::from_str(&text).ok()
+        })
+        .collect()
+}
+
+fn text_of<'a>(tables: &'a [toml::Table], table: &str, key: &str) -> Option<&'a str> {
+    tables
+        .iter()
+        .filter_map(|t| t.get(table)?.get(key)?.as_str())
+        .find(|text| !text.trim().is_empty())
+}
+
 /// Texts of the agent package (`i18n/<language>.toml`, table `[outbound]`).
 /// A text the package does not carry is simply not sent.
 #[derive(Debug, Clone, Default)]
@@ -342,21 +388,8 @@ pub struct OutboundTexts {
 
 impl OutboundTexts {
     pub fn load(agent_root: &std::path::Path, language: &str) -> Self {
-        let read = |lang: &str| -> Option<toml::Table> {
-            let text = std::fs::read_to_string(agent_root.join("i18n").join(format!("{lang}.toml"))).ok()?;
-            toml::from_str::<toml::Table>(&text).ok()
-        };
-        let Some(table) = read(language).or_else(|| read("en")) else {
-            return Self::default();
-        };
-        let get = |k: &str| {
-            table
-                .get("outbound")
-                .and_then(|o| o.get(k))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .filter(|s| !s.trim().is_empty())
-        };
+        let tables = text_tables(agent_root, language);
+        let get = |k: &str| text_of(&tables, "outbound", k).map(str::to_string);
         Self {
             delivery_failure_notice: get("delivery_failure_notice"),
             turn_failed: get("turn_failed"),
@@ -371,15 +404,13 @@ impl OutboundTexts {
             finished: get("finished"),
             route_fallback_coverage: get("route_fallback_coverage"),
             route_fallback_unavailable: get("route_fallback_unavailable"),
-            usecases: table
-                .get("usecase")
-                .and_then(|t| t.as_table())
-                .map(|t| {
-                    t.iter()
-                        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            usecases: tables
+                .iter()
+                .rev()
+                .filter_map(|t| t.get("usecase")?.as_table())
+                .flatten()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                .collect(),
         }
     }
 
@@ -411,7 +442,7 @@ pub const ROUTE_FALLBACK_INTENT: &str = "opendan.route_fallback";
 /// Replies of hosted sessions → `post_send`.
 pub struct MsgCenterSink {
     pub mail: Arc<dyn MailService>,
-    pub texts: OutboundTexts,
+    pub texts: AgentTexts,
 }
 
 impl MsgCenterSink {
@@ -439,6 +470,7 @@ impl OutboundSink for MsgCenterSink {
         reply: &TurnReply,
         objects: Option<&dyn ObjectStore>,
     ) -> libopendan::Result<Option<MsgObject>> {
+        let texts = self.texts.outbound().await;
         match reply.status {
             TurnStatus::Completed => {}
             // A stop is the user's own request; nothing to add, except to
@@ -446,7 +478,7 @@ impl OutboundSink for MsgCenterSink {
             TurnStatus::Stopped => {
                 return Ok(reply
                     .has_placeholder
-                    .then(|| Self::text(base, &self.texts.stopped))
+                    .then(|| Self::text(base, &texts.stopped))
                     .flatten());
             }
             // Failures of Turns nobody asked for (timers, task events) have
@@ -458,7 +490,7 @@ impl OutboundSink for MsgCenterSink {
                     }
                     if !reply.answers_a_message() && !reply.has_placeholder { return Ok(None); }
                     let mut status = base;
-                    status.content.content = title.to_string();
+                    status.content.content = buckyos_api::notice_text(&self.texts.language().await, title, &[]);
                     status.content.machine = buckyos_api::machine_content("opendan.turn.interrupted",
                         &json!({"event": event, "turn": reply.turn})).ok();
                     return Ok(Some(status));
@@ -478,40 +510,40 @@ impl OutboundSink for MsgCenterSink {
                 // the reply too: it learns only that the Agent is limited.
                 let owner_only = base.kind != MsgObjKind::GroupMsg;
                 let candidates = match refusal {
-                    None => vec![&self.texts.turn_failed],
+                    None => vec![&texts.turn_failed],
                     // Not the owner's AI policy: a group learns only that it failed.
                     Some(libopendan::runner::PROVIDER_BALANCE_EXHAUSTED_ERROR_KIND) => {
                         if owner_only {
                             vec![
-                                &self.texts.ai_provider_balance_exhausted_owner,
-                                &self.texts.turn_failed,
+                                &texts.ai_provider_balance_exhausted_owner,
+                                &texts.turn_failed,
                             ]
                         } else {
-                            vec![&self.texts.turn_failed]
+                            vec![&texts.turn_failed]
                         }
                     }
                     Some("resource_not_permitted") if owner_only => vec![
-                        &self.texts.ai_resource_not_permitted_owner,
-                        &self.texts.ai_quota_limited,
-                        &self.texts.turn_failed,
+                        &texts.ai_resource_not_permitted_owner,
+                        &texts.ai_quota_limited,
+                        &texts.turn_failed,
                     ],
                     Some("credit_insufficient") if owner_only => vec![
-                        &self.texts.ai_credit_insufficient_owner,
-                        &self.texts.ai_quota_limited_owner,
-                        &self.texts.ai_quota_limited,
-                        &self.texts.turn_failed,
+                        &texts.ai_credit_insufficient_owner,
+                        &texts.ai_quota_limited_owner,
+                        &texts.ai_quota_limited,
+                        &texts.turn_failed,
                     ],
                     Some(_) if owner_only => vec![
-                        &self.texts.ai_quota_limited_owner,
-                        &self.texts.ai_quota_limited,
-                        &self.texts.turn_failed,
+                        &texts.ai_quota_limited_owner,
+                        &texts.ai_quota_limited,
+                        &texts.turn_failed,
                     ],
-                    Some(_) => vec![&self.texts.ai_quota_limited, &self.texts.turn_failed],
+                    Some(_) => vec![&texts.ai_quota_limited, &texts.turn_failed],
                 };
                 let text = candidates
                     .into_iter()
                     .find(|text| text.is_some())
-                    .unwrap_or(&self.texts.turn_failed);
+                    .unwrap_or(&texts.turn_failed);
                 return Ok((reply.answers_a_message() || reply.has_placeholder)
                     .then(|| self.notice(base, text))
                     .flatten());
@@ -519,7 +551,7 @@ impl OutboundSink for MsgCenterSink {
         }
         match compose_reply(base.clone(), reply, objects).await {
             Ok(Some(mut msg)) => {
-                if let Some(text) = &self.texts.delivery_failure_notice {
+                if let Some(text) = &texts.delivery_failure_notice {
                     msg.meta
                         .insert("delivery_failure_notice".to_string(), json!(text));
                 }
@@ -527,12 +559,12 @@ impl OutboundSink for MsgCenterSink {
             }
             Ok(None) => Ok(reply
                 .has_placeholder
-                .then(|| Self::text(base, &self.texts.finished))
+                .then(|| Self::text(base, &texts.finished))
                 .flatten()),
             Err(e) => {
                 // The reply itself stays in the worklog.
                 log::warn!("reply of turn {} could not be converted: {e}", reply.turn);
-                Ok(self.notice(base, &self.texts.convert_failed))
+                Ok(self.notice(base, &texts.convert_failed))
             }
         }
     }
@@ -547,7 +579,7 @@ impl OutboundSink for MsgCenterSink {
         if base.kind == MsgObjKind::GroupMsg {
             return None;
         }
-        base.content.content = self.texts.route_notice(note)?;
+        base.content.content = self.texts.outbound().await.route_notice(note)?;
         base.content.machine = buckyos_api::machine_content(ROUTE_FALLBACK_INTENT, note).ok();
         Some(base)
     }
@@ -558,7 +590,7 @@ impl OutboundSink for MsgCenterSink {
         base: MsgObject,
         _turn: u64,
     ) -> Option<MsgObject> {
-        let msg = Self::text(base, &self.texts.accepted)?;
+        let msg = Self::text(base, &self.texts.outbound().await.accepted)?;
         // Unknown counts as not editable: the Turn then only sends its reply.
         match self.mail.edit_capability(msg.clone()).await {
             Ok(c) if c.editable => Some(msg),
@@ -652,6 +684,7 @@ pub struct UiModule {
     pub sessions_dir: PathBuf,
     /// The agent's browser: its conversation's sessions get the browser's manual.
     browser: Arc<BrowserModule>,
+    texts: AgentTexts,
     status: Mutex<BTreeMap<String, InboxStatus>>,
     scan: Mutex<UiStatus>,
     /// Interruptions the conversation was already told about (session id →
@@ -704,6 +737,7 @@ impl UiModule {
         supervisor: Arc<Supervisor>,
         sessions_dir: PathBuf,
         browser: Arc<BrowserModule>,
+        texts: AgentTexts,
     ) -> Arc<Self> {
         Arc::new(Self {
             config,
@@ -719,6 +753,7 @@ impl UiModule {
             supervisor,
             sessions_dir,
             browser,
+            texts,
             status: Mutex::new(BTreeMap::new()),
             scan: Mutex::new(UiStatus::default()),
             told: Mutex::new(BTreeMap::new()),
@@ -742,27 +777,13 @@ impl UiModule {
     }
 
     /// A word of a chat command in the agent's language (`i18n/<lang>.toml
-    /// [commands]`, else English, else built in), `{name}` replaced.
-    fn command_text(&self, key: &str, vars: &[(&str, String)]) -> String {
-        let read = |lang: &str| -> Option<String> {
-            let root = self.agent.agent_root()?;
-            let text = std::fs::read_to_string(root.join("i18n").join(format!("{lang}.toml"))).ok()?;
-            toml::from_str::<toml::Table>(&text)
-                .ok()?
-                .get("commands")?
-                .get(key)?
-                .as_str()
-                .map(str::to_string)
-                .filter(|s| !s.trim().is_empty())
-        };
-        let mut text = read(&self.config.language)
-            .or_else(|| read("en"))
-            .or_else(|| COMMAND_TEXTS.iter().find(|(k, _)| *k == key).map(|(_, t)| t.to_string()))
+    /// [commands]`, else built in), `{name}` replaced.
+    async fn command_text(&self, key: &str, vars: &[(&str, &str)]) -> String {
+        let tables = text_tables(&self.texts.agent_root, &self.texts.language().await);
+        let text = text_of(&tables, "commands", key)
+            .or_else(|| COMMAND_TEXTS.iter().find(|(k, _)| *k == key).map(|(_, t)| *t))
             .unwrap_or_default();
-        for (name, value) in vars {
-            text = text.replace(&format!("{{{name}}}"), value);
-        }
-        text
+        buckyos_api::fill_text(text, vars)
     }
 
     /// Say `text` in the conversation `msg` came from (no session involved).
@@ -988,10 +1009,10 @@ impl UiModule {
         let current = self.current(route_key).await.map_err(|e| e.to_string())?;
         let who = self.owner.to_string();
         let text = match (name, current) {
-            ("clean" | "new", None) => self.command_text("already_new", &[]),
+            ("clean" | "new", None) => self.command_text("already_new", &[]).await,
             ("clean" | "new", Some(e)) => match self.rotate(&e.session_id, &who).await {
-                Ok(r) if r["finished"] == true => self.command_text("cleaned", &[]),
-                Ok(_) => self.command_text("clean_pending", &[]),
+                Ok(r) if r["finished"] == true => self.command_text("cleaned", &[]).await,
+                Ok(_) => self.command_text("clean_pending", &[]).await,
                 Err(OpenDanError::InvalidArgument(m)) if m.starts_with("unfinished_works") => {
                     let works = self.unfinished_works(&e.session_id).await.map_err(|e| e.to_string())?;
                     let names = works
@@ -999,15 +1020,15 @@ impl UiModule {
                         .map(|w| w.title.clone().unwrap_or_else(|| w.session_id.clone()))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    self.command_text("clean_refused", &[("works", names)])
+                    self.command_text("clean_refused", &[("works", &names)]).await
                 }
-                Err(e) => self.command_text("command_failed", &[("error", e.to_string())]),
+                Err(e) => self.command_text("command_failed", &[("error", &e.to_string())]).await,
             },
-            ("resume", None) => self.command_text("nothing_to_resume", &[]),
+            ("resume", None) => self.command_text("nothing_to_resume", &[]).await,
             ("resume", Some(e)) => match self.resume_interrupted(&e.session_id, &who).await {
-                Ok(0) => self.command_text("nothing_to_resume", &[]),
-                Ok(n) => self.command_text("resumed", &[("count", n.to_string())]),
-                Err(e) => self.command_text("command_failed", &[("error", e.to_string())]),
+                Ok(0) => self.command_text("nothing_to_resume", &[]).await,
+                Ok(n) => self.command_text("resumed", &[("count", &n.to_string())]).await,
+                Err(e) => self.command_text("command_failed", &[("error", &e.to_string())]).await,
             },
             _ => return Ok(true),
         };
@@ -1033,7 +1054,7 @@ impl UiModule {
         if self.told.lock().expect("told").insert(sid.to_string(), at) == Some(at) {
             return;
         }
-        self.say(msg, key, "interrupted", self.command_text("interrupted_notice", &[])).await;
+        self.say(msg, key, "interrupted", self.command_text("interrupted_notice", &[]).await).await;
     }
 
     /// The session bound to `route_key`: the latest unfinished one, else a
@@ -1425,7 +1446,7 @@ impl UiModule {
                         }
                         None => {
                             if stop {
-                                self.say(&msg, &key, "cmd", self.command_text("nothing_to_stop", &[])).await;
+                                self.say(&msg, &key, "cmd", self.command_text("nothing_to_stop", &[]).await).await;
                             }
                             None
                         }
@@ -1787,10 +1808,10 @@ mod route_notice_tests {
     #[test]
     fn the_jarvis_package_names_the_usecase_in_its_language() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/jarvis_agent/agent");
-        let zh = OutboundTexts::load(&root, "zh");
+        let zh = OutboundTexts::load(&root, "zh-CN");
         assert_eq!(
             zh.route_notice(&note(RouteFallbackKind::Coverage, "llm.plan", None)).unwrap(),
-            "规划没有配置模型，正在使用兜底模型 small-1@local。可在 AI Center › 用途 为它选择模型。"
+            "规划没有配置模型，正在使用兜底模型 small-1@local。可在 AI 中心 › 用途 为它选择模型。"
         );
         let en = OutboundTexts::load(&root, "en");
         let text = en
@@ -1801,5 +1822,89 @@ mod route_notice_tests {
         let text = en.route_notice(&note(RouteFallbackKind::Coverage, "image.txt2img", None)).unwrap();
         assert!(text.contains("image.txt2img"), "{text}");
         assert_eq!(OutboundTexts::default().route_notice(&note(RouteFallbackKind::Coverage, "llm.plan", None)), None);
+    }
+
+    #[test]
+    fn the_jarvis_package_has_every_text_in_every_language() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/jarvis_agent/agent/i18n");
+        let texts = |name: &str| -> BTreeMap<String, String> {
+            let text = std::fs::read_to_string(dir.join(format!("{name}.toml"))).unwrap();
+            toml::from_str::<toml::Table>(&text)
+                .unwrap()
+                .iter()
+                .flat_map(|(table, texts)| {
+                    let texts = texts.as_table().unwrap();
+                    texts.iter().map(move |(key, text)| (format!("{table}.{key}"), text.as_str().unwrap().to_string()))
+                })
+                .collect()
+        };
+        let variables = |text: &str| -> std::collections::BTreeSet<String> {
+            text.split('{').skip(1).filter_map(|part| Some(part.split_once('}')?.0.to_string())).collect()
+        };
+        let english = texts("en");
+        for language in ["zh", "zh-TW", "ja", "ko", "fr", "de", "es", "ru", "ar"] {
+            let texts = texts(language);
+            assert_eq!(texts.keys().collect::<Vec<_>>(), english.keys().collect::<Vec<_>>(), "{language}");
+            for (key, text) in &texts {
+                assert!(!text.trim().is_empty(), "{language} {key}");
+                assert_eq!(variables(text), variables(&english[key]), "{language} {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_a_language_lacks_is_said_in_english() {
+        let dir = tempfile::tempdir().unwrap();
+        let i18n = dir.path().join("i18n");
+        std::fs::create_dir(&i18n).unwrap();
+        std::fs::write(i18n.join("en.toml"), "[outbound]\nstopped = \"Stopped.\"\nfinished = \"Done.\"\n[usecase]\nllm_chat = \"Chat\"\ndecision = \"Decisions\"\n").unwrap();
+        std::fs::write(i18n.join("zh.toml"), "[outbound]\nstopped = \"已停止。\"\nfinished = \"\"\n[usecase]\nllm_chat = \"对话\"\n").unwrap();
+        for (language, stopped, chat) in [("zh-CN", "已停止。", "对话"), ("zh", "已停止。", "对话"), ("ja", "Stopped.", "Chat")] {
+            let texts = OutboundTexts::load(dir.path(), language);
+            assert_eq!(texts.stopped.as_deref(), Some(stopped), "{language}");
+            assert_eq!(texts.finished.as_deref(), Some("Done."), "{language}");
+            assert_eq!(texts.accepted, None);
+            assert_eq!((texts.usecases["llm_chat"].as_str(), texts.usecases["decision"].as_str()), (chat, "Decisions"));
+        }
+    }
+
+    struct Owner(&'static str);
+
+    #[async_trait]
+    impl libopendan::notify::NotifyHost for Owner {
+        async fn send(&self, _: buckyos_api::NotifySendReq) -> libopendan::Result<buckyos_api::NotifyView> {
+            unreachable!()
+        }
+        async fn owner_locale(&self) -> &'static str {
+            self.0
+        }
+        async fn state(&self, _: &str) -> libopendan::Result<buckyos_api::NotifyView> {
+            unreachable!()
+        }
+        async fn list(&self, _: buckyos_api::NotifyListReq) -> libopendan::Result<Vec<buckyos_api::NotifyView>> {
+            unreachable!()
+        }
+        async fn cancel(&self, _: &str, _: &str) -> libopendan::Result<buckyos_api::NotifyView> {
+            unreachable!()
+        }
+        async fn answer(
+            &self,
+            _: &str,
+            _: buckyos_api::NotifyAnswer,
+            _: Option<libopendan::notify::NotifyVia>,
+        ) -> libopendan::Result<buckyos_api::NotifyView> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_agent_speaks_its_owners_language_unless_it_names_one() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/jarvis_agent/agent");
+        let mut texts = AgentTexts { agent_root: root, language: None, notify: Some(Arc::new(Owner("ja"))) };
+        assert_eq!(texts.outbound().await.stopped.as_deref(), Some("停止しました。"));
+        texts.language = Some("zh".into());
+        assert_eq!(texts.outbound().await.stopped.as_deref(), Some("已停止。"));
+        texts = AgentTexts { language: None, notify: None, ..texts };
+        assert_eq!(texts.outbound().await.stopped.as_deref(), Some("Stopped."));
     }
 }

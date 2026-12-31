@@ -1,0 +1,89 @@
+[notify]
+todo = "Tâches"
+agent = "Agent"
+app = "Notifications d'application"
+options = "Options : {options}"
+client = "Ouvrir dans l’application : {url}"
+open = "Ouvrir : {url}"
+
+[friend]
+request = "Nouvelle demande d’ami"
+added = "Vous êtes maintenant amis"
+
+[download]
+failed = "Échec du téléchargement"
+failed_text = "Le fichier n’a pas pu être téléchargé. Ouvrez la tâche pour en voir la raison."
+
+[turn]
+credit = "Une tâche a été interrompue : le solde IA est épuisé"
+quota = "Une tâche a été interrompue : le quota du modèle est épuisé"
+unavailable = "Une tâche a été interrompue : le service de modèles est resté injoignable après plusieurs tentatives"
+hint = "Vérifiez l’état du service d’IA. Une fois le problème résolu, poursuivez dans la même conversation."
+
+[ai_balance]
+title = "Solde AI Token épuisé : {name}"
+text = "Le solde de {name} est épuisé : les appels à l’IA qui passent par lui (agents, compréhension des médias et autres fonctions d’IA) échouent jusqu’à ce que le compte soit rechargé."
+link = "Ouvrez le lien pour vérifier le solde et le recharger."
+website = "Vérifiez le solde sur le site du fournisseur."
+provider = "(Fournisseur : {id})"
+operation = "Fournisseur d’IA {name}"
+
+[domain]
+credential = "Le jeton DNS de {domain} ne fonctionne plus"
+credential_text = "Le service DNS l’a refusé : le certificat ne peut pas être renouvelé et les enregistrements ne peuvent pas être réparés. Ouvrez Paramètres > Configuration de la Zone et saisissez un nouveau jeton."
+renewal = "Le certificat de {domain} n’a pas pu être renouvelé"
+renewal_text = "{cause} Ouvrez Paramètres > Configuration de la Zone pour voir la cause."
+stopped = "Le certificat de {domain} n’est plus demandé"
+stopped_text = "La demande a été refusée pendant environ une journée. {cause} Ouvrez Paramètres > Gestion du cluster pour voir la cause et recommencer."
+expiring = "Le certificat de {domain} arrive à expiration"
+expiring_text = "Son renouvellement échoue toujours ; une fois le certificat expiré, les navigateurs n’ouvriront plus la Zone. {cause} Ouvrez Paramètres > Configuration de la Zone pour voir la cause."
+
+[workspace]
+guest = "{name} (invité)"
+comment = "{who} a commenté « {title} »"
+comment_named = "{who} vous a mentionné dans un commentaire sur « {title} »"
+comment_resolved = "{who} a mis à jour la résolution de « {title} »"
+comments_in = "Commentaires dans l’espace de travail « {workspace} »"
+todo = "Tâche"
+event = "Événement"
+due = "Échéance : {date}"
+all_day = "{date}, toute la journée"
+starts = "Début : {time} ({zone})"
+todo_in = "Une tâche dans l’espace de travail « {workspace} »"
+event_in = "Un événement dans l’espace de travail « {workspace} »"
+
+[homestation]
+comment = "{name} a commenté votre publication"
+comment_text = "Ouvrez le commentaire pour le lire."
+follow = "Nouvel abonné"
+unfollow = "Ne vous suit plus"
+mention = "{name} vous a mentionné"
+draft_failed = "Une publication programmée n’a pas été publiée"
+
+[invite]
+resend = "Une invitation exclusive a besoin d’un nouveau lien"
+resend_text = "Le compte {user} a demandé un nouveau lien de connexion ; le précédent a expiré."
+resource = "Ressource : {title}."
+rotate = "Renouvelez le lien dans Utilisateurs et agents > Invitations exclusives et envoyez-le par le canal d’origine."
+
+[goal]
+ended = "L’objectif « {title} » a cessé de fonctionner"
+ended_text = "Sa session de travail est terminée : il ne fera plus rien tant qu’il n’aura pas été redémarré."
+ended_hint = "Redémarrez-le une fois la cause corrigée, ou mettez-le en veille."
+failing = "L’objectif « {title} » échoue sans cesse"
+failing_text = "Ses {count} dernières activations ne se sont pas terminées correctement."
+failing_hint = "Il continue comme avant. Dites-lui ou dites-moi ce qu’il faut changer, ou mettez-le en veille."
+
+[sync]
+credential = "La synchronisation « {title} » a besoin d’un identifiant"
+credential_text = "Vous seul pouvez le saisir : ouvrez les propriétés de la source de données dans AI Workspace. D’ici là, la source conserve ses dernières données valides."
+failing = "La synchronisation « {title} » échoue sans cesse"
+failing_text = "Elle a échoué {count} fois de suite : {error}"
+failing_hint = "Demandez à votre agent de réparer la tâche de synchronisation {task} (manuel aiworkspace_sync). La source conserve ses dernières données valides."
+operation = "Tâche de synchronisation {task}"
+
+[runtime]
+unusable = "L’environnement d’exécution `{name}` est inutilisable"
+unusable_text = "{cause}. Sessions en cours dans cet environnement : {count}. Elles ne sont pas déplacées vers un autre : {sessions}. Rétablissez l’environnement ou arrêtez-les."
+interrupted = "Un redémarrage a interrompu du travail"
+interrupted_text = "J’ai redémarré alors que des sessions travaillaient ({count}). Elles sont en attente jusqu’à ce que vous les repreniez : {sessions}. Reprenez-les sur ma page d’accueil (« Reprendre tout »), dans la conversation qui les a lancées ou avec /resume ; vous pouvez aussi les arrêter."

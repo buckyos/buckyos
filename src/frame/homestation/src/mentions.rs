@@ -58,7 +58,7 @@ impl Station {
         if new && !already_notified {
             let name = self.identity_names().await.get(&feed.publisher).cloned().unwrap_or_else(|| crate::projection::did_display_name(&feed.publisher));
             let text: String = feed.content.as_ref().and_then(|c| c.text.clone().or_else(|| c.title.clone())).unwrap_or_default().chars().take(120).collect();
-            self.notify(&format!("{name} mentioned you"), &text, &format!("mention:{}", normalize_obj_id(obj_id))).await;
+            self.notify(&self.notice_text("mention", &[("name", &name)]).await, &text, &format!("mention:{}", normalize_obj_id(obj_id))).await;
         }
         Ok(())
     }

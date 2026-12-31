@@ -1,0 +1,89 @@
+[notify]
+todo = "To-do"
+agent = "Agent"
+app = "App notifications"
+options = "Options: {options}"
+client = "Open in the app: {url}"
+open = "Open: {url}"
+
+[friend]
+request = "New friend request"
+added = "You are now friends"
+
+[download]
+failed = "Download failed"
+failed_text = "The file could not be downloaded. Open the task to see why."
+
+[turn]
+credit = "A task was interrupted: the AI balance is used up"
+quota = "A task was interrupted: the model quota is used up"
+unavailable = "A task was interrupted: the model service could not be reached after several tries"
+hint = "Check the state of the AI service. Once it is fixed, go on in the same conversation."
+
+[ai_balance]
+title = "AI Token balance used up: {name}"
+text = "{name} has no balance left, so AI calls through it fail (Agents, media understanding and other AI features) until the account is topped up."
+link = "Open the link to check the balance and top it up."
+website = "Check the balance on the provider's website."
+provider = "(Provider: {id})"
+operation = "AI provider {name}"
+
+[domain]
+credential = "The DNS token of {domain} no longer works"
+credential_text = "The DNS service refused it, so the certificate cannot be renewed and the records cannot be repaired. Open Settings > Zone Config and enter a new token."
+renewal = "The certificate of {domain} could not be renewed"
+renewal_text = "{cause} Open Settings > Zone Config to see the cause."
+stopped = "The certificate of {domain} is not requested any more"
+stopped_text = "It was refused for about a day. {cause} Open Settings > Cluster Manager to see the cause and start again."
+expiring = "The certificate of {domain} is about to expire"
+expiring_text = "Renewing it still fails, and browsers stop opening the Zone when it expires. {cause} Open Settings > Zone Config to see the cause."
+
+[workspace]
+guest = "{name} (guest)"
+comment = "{who} commented on “{title}”"
+comment_named = "{who} mentioned you in a comment on “{title}”"
+comment_resolved = "{who} updated the resolution of “{title}”"
+comments_in = "Comments in the workspace “{workspace}”"
+todo = "To-do"
+event = "Event"
+due = "Due {date}"
+all_day = "{date}, all day"
+starts = "Starts {time} ({zone})"
+todo_in = "A to-do in the workspace “{workspace}”"
+event_in = "An event in the workspace “{workspace}”"
+
+[homestation]
+comment = "{name} commented on your post"
+comment_text = "Open the comment to read it."
+follow = "New follower"
+unfollow = "No longer following you"
+mention = "{name} mentioned you"
+draft_failed = "A scheduled post was not published"
+
+[invite]
+resend = "An exclusive invite needs a new link"
+resend_text = "Account {user} asked for a new sign-in link; its previous link has expired."
+resource = "Resource: {title}."
+rotate = "Rotate the invite under Users & Agents > Exclusive invites and send the new link through the original channel."
+
+[goal]
+ended = "Goal “{title}” stopped working"
+ended_text = "Its working session ended, so it does nothing until it is restarted."
+ended_hint = "Restart it once the cause is fixed, or put it to sleep."
+failing = "Goal “{title}” keeps failing"
+failing_text = "Its last {count} activations did not finish properly."
+failing_hint = "It goes on as before. Tell it or me what to change, or put it to sleep."
+
+[sync]
+credential = "Sync “{title}” needs a credential"
+credential_text = "Only you can enter it: open the data source's properties in the AI Workspace. The data source keeps its last good data until then."
+failing = "Sync “{title}” keeps failing"
+failing_text = "It failed {count} times in a row: {error}"
+failing_hint = "Ask your Agent to repair sync task {task} (manual aiworkspace_sync). The data source keeps its last good data."
+operation = "Sync task {task}"
+
+[runtime]
+unusable = "Runtime `{name}` is not usable"
+unusable_text = "{cause}. {count} session(s) were in progress on it and are not moved to another runtime: {sessions}. Make the runtime usable again, or stop them."
+interrupted = "Work was interrupted by a restart"
+interrupted_text = "{count} session(s) were working when I restarted and are on hold until you resume them: {sessions}. Resume them on my home page (“Resume all”), in the conversation that started them, or with /resume; or stop them."

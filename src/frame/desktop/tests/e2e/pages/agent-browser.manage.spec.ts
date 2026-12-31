@@ -130,6 +130,7 @@ test('removing a website is asked of the Agent once, in the fixed format; a webs
     `Source: ${HN}`,
     'Title: Hacker News',
     'URL: https://news.ycombinator.com/',
+    'Language: en',
   ].join('\n')])
   // It is not asked for twice, also after the App was opened again.
   await more(page, HN).tap()
@@ -150,7 +151,7 @@ test('removing a website is asked of the Agent once, in the fixed format; a webs
   await expect(page.getByTestId('ab-source-actions').getByRole('button')).toHaveText(['Ask CodeAssistant to try adding it again', 'Open the original site', 'Remove from my sources…'])
   await page.getByTestId('ab-source-retry').tap()
   await expect(page.getByTestId('ab-site-notice')).toHaveAttribute('data-kind', 'add_again')
-  expect(await asks(page)).toEqual(['Please add this website as a reading source.\nURL: https://www.nikkei.com/\nTitle: 日经'])
+  expect(await asks(page)).toEqual(['Please add this website as a reading source.\nURL: https://www.nikkei.com/\nTitle: 日经\nLanguage: en'])
   expect(await rpc(page, 'goals.job_run')).toEqual([])
 })
 

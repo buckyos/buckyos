@@ -230,6 +230,11 @@ impl Station {
         self.wizard_model.get().cloned().or_else(|| self.model.clone())
     }
 
+    /// The notice text `homestation.<name>` in the user's language.
+    async fn notice_text(&self, name: &str, vars: &[(&str, &str)]) -> String {
+        buckyos_api::notice_text(buckyos_api::user_locale(&self.cfg.user).await, &format!("homestation.{name}"), vars)
+    }
+
     /// Tells the user something through System Notify; without one (standalone) or for an
     /// Agent's home (not a zone user) nothing happens.
     pub async fn notify(&self, title: &str, message: &str, key: &str) {

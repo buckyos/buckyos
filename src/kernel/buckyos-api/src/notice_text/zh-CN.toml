@@ -1,0 +1,89 @@
+[notify]
+todo = "待办"
+agent = "智能体"
+app = "应用通知"
+options = "选项：{options}"
+client = "客户端：{url}"
+open = "处理：{url}"
+
+[friend]
+request = "新的好友申请"
+added = "已成为好友"
+
+[download]
+failed = "下载失败"
+failed_text = "无法完成文件下载。打开任务查看原因。"
+
+[turn]
+credit = "任务因 AI 余额不足中断"
+quota = "任务因模型额度不足中断"
+unavailable = "重试后仍无法连接模型服务，任务已中断"
+hint = "查看 AI 服务状态，处理后可回到原会话继续。"
+
+[ai_balance]
+title = "AI Token 余额已用完：{name}"
+text = "{name} 的余额已用完，充值之前，经过它的 AI 调用（Agent、媒体理解和其它 AI 功能）都会失败。"
+link = "打开链接查看余额并充值。"
+website = "请到服务商的网站查看余额。"
+provider = "（Provider：{id}）"
+operation = "AI 服务商 {name}"
+
+[domain]
+credential = "{domain} 的 DNS 令牌已失效"
+credential_text = "DNS 服务拒绝了它，因此证书无法续期，DNS 记录也无法修复。请打开 设置 > Zone 配置，填写新的令牌。"
+renewal = "{domain} 的证书没能续期"
+renewal_text = "{cause} 请打开 设置 > Zone 配置 查看原因。"
+stopped = "{domain} 的证书已停止申请"
+stopped_text = "申请已被拒绝约一天。{cause} 请打开 设置 > 集群管理 查看原因并重新开始。"
+expiring = "{domain} 的证书即将到期"
+expiring_text = "续期仍然失败；证书到期后，浏览器将无法打开这个 Zone。{cause} 请打开 设置 > Zone 配置 查看原因。"
+
+[workspace]
+guest = "{name}（访客）"
+comment = "{who} 评论了“{title}”"
+comment_named = "{who} 在“{title}”的评论中提到了你"
+comment_resolved = "{who} 更新了“{title}”的处理状态"
+comments_in = "工作区“{workspace}”中的评论"
+todo = "待办"
+event = "日程"
+due = "{date} 到期"
+all_day = "{date}，全天"
+starts = "{time} 开始（{zone}）"
+todo_in = "工作区“{workspace}”中的待办"
+event_in = "工作区“{workspace}”中的日程"
+
+[homestation]
+comment = "{name} 评论了你的帖子"
+comment_text = "打开查看这条评论。"
+follow = "新的关注者"
+unfollow = "不再关注你"
+mention = "{name} 提到了你"
+draft_failed = "一篇定时发布的帖子没有发出"
+
+[invite]
+resend = "一个专属邀请需要新的链接"
+resend_text = "账号 {user} 申请新的登录链接，之前的链接已过期。"
+resource = "资源：{title}。"
+rotate = "请在 用户与 Agent > 专属邀请 中更换链接，并通过原来的渠道发给对方。"
+
+[goal]
+ended = "目标“{title}”已停止工作"
+ended_text = "它的工作会话已经结束，重启之前不会再做任何事。"
+ended_hint = "原因解决后请重启它，或让它休眠。"
+failing = "目标“{title}”持续失败"
+failing_text = "它最近 {count} 次被唤醒都没有正常完成。"
+failing_hint = "它会照常继续运行。请告诉它或告诉我需要改什么，也可以让它休眠。"
+
+[sync]
+credential = "同步“{title}”需要凭证"
+credential_text = "只有你能填写：请在 AI 工作区中打开这个数据源的属性。在此之前，数据源保留最近一次的有效数据。"
+failing = "同步“{title}”持续失败"
+failing_text = "已连续失败 {count} 次：{error}"
+failing_hint = "请让你的 Agent 修复同步任务 {task}（手册 aiworkspace_sync）。数据源保留最近一次的有效数据。"
+operation = "同步任务 {task}"
+
+[runtime]
+unusable = "运行环境 `{name}` 不可用"
+unusable_text = "{cause}。有 {count} 个会话正在它上面进行，不会转到其它运行环境：{sessions}。请恢复这个运行环境，或停止这些会话。"
+interrupted = "有工作被重启中断"
+interrupted_text = "我重启时有 {count} 个会话正在工作，它们已暂停，等你恢复：{sessions}。可以在我的主页（“全部恢复”）、发起它们的对话中，或用 /resume 恢复；也可以停止它们。"

@@ -1042,20 +1042,18 @@ impl SyncHost {
             return false;
         };
         let error = run.error.clone().unwrap_or_default();
+        let locale = notify.owner_locale().await;
+        let count = failures.to_string();
+        let vars = [("title", def.title.as_str()), ("task", def.task_id.as_str()), ("count", count.as_str()), ("error", error.as_str())];
+        let text = |key: &str| buckyos_api::notice_text(locale, key, &vars);
         let (title, message) = if run.kind == Some(FailureKind::Auth) {
-            (
-                format!("Sync “{}” needs a credential", def.title),
-                format!("{error}\nOnly you can enter it: open the data source's properties in the AI Workspace. The data source keeps its last good data until then."),
-            )
+            (text("sync.credential"), format!("{error}\n{}", text("sync.credential_text")))
         } else {
-            (
-                format!("Sync “{}” keeps failing", def.title),
-                format!("It failed {failures} times in a row: {error}\nAsk your Agent to repair sync task {} (manual aiworkspace_sync). The data source keeps its last good data.", def.task_id),
-            )
+            (text("sync.failing"), format!("{}\n{}", text("sync.failing_text"), text("sync.failing_hint")))
         };
         let mut req = crate::notify::NotifySendReq::notice(String::new(), title.chars().take(200).collect::<String>(), message, format!("sync:{}:{}", def.task_id, run.run_id));
         req.source = Some(crate::notify::NotifySource {
-            operation: Some(format!("sync task {}", def.task_id)),
+            operation: Some(text("sync.operation")),
             ..Default::default()
         });
         match notify.send(req).await {

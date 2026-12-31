@@ -7,7 +7,7 @@
 use crate::health::HealthTransition;
 use crate::runtime::RuntimeState;
 use buckyos_api::{
-    get_buckyos_api_runtime, NotifyCategory, NotifyLevel, NotifySendReq, NotifySource, SN_ACCOUNT_APP_PATH,
+    get_buckyos_api_runtime, join_sentences, notice_text, NotifyCategory, NotifyLevel, NotifySendReq, NotifySource, SN_ACCOUNT_APP_PATH,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -119,25 +119,27 @@ impl ExhaustedProvider {
 /// it one notice per period.
 pub(crate) fn balance_notice(
     owner: &str,
+    locale: &str,
     provider: &ExhaustedProvider,
     since_ms: u64,
 ) -> NotifySendReq {
     let name = &provider.display_name;
-    let mut message = format!(
-        "{name} has no balance left, so AI calls through it fail (Agents, media understanding and other AI features) until the account is topped up."
-    );
-    message.push_str(if provider.balance_url.is_some() {
-        " Open the link to check the balance and top it up."
-    } else {
-        " Check the balance on the provider's website."
-    });
+    let vars = [("name", name.as_str()), ("id", provider.provider_instance_name.as_str())];
+    let mut message = vec![
+        notice_text(locale, "ai_balance.text", &vars),
+        notice_text(
+            locale,
+            if provider.balance_url.is_some() { "ai_balance.link" } else { "ai_balance.website" },
+            &[],
+        ),
+    ];
     if provider.provider_instance_name != *name {
-        message.push_str(&format!(" (Provider: {})", provider.provider_instance_name));
+        message.push(notice_text(locale, "ai_balance.provider", &vars));
     }
     let mut req = NotifySendReq::notice(
         owner,
-        format!("AI Token balance used up: {name}"),
-        message,
+        notice_text(locale, "ai_balance.title", &vars),
+        join_sentences(&message),
         format!(
             "aicc:provider-balance-exhausted:{}:{since_ms}",
             provider.provider_instance_name
@@ -147,7 +149,7 @@ pub(crate) fn balance_notice(
     req.level = Some(NotifyLevel::Timely);
     req.source = Some(NotifySource {
         event_type: Some("ai.provider_balance".into()),
-        operation: Some(format!("AI provider {name}")),
+        operation: Some(notice_text(locale, "ai_balance.operation", &vars)),
         link: provider.balance_url.clone(),
         ..Default::default()
     });
@@ -219,18 +221,20 @@ impl BalanceNotices {
 
 async fn send_to_owner(provider: &ExhaustedProvider, since_ms: u64) -> Result<(), String> {
     let runtime = get_buckyos_api_runtime().map_err(|error| error.to_string())?;
-    let owner = runtime
+    let config = runtime
         .get_system_config_client()
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    let owner = config
         .get_zone_owner_user_id()
         .await
         .map_err(|error| error.to_string())?;
+    let locale = config.get_user_locale(&owner).await;
     runtime
         .get_msg_center_client()
         .await
         .map_err(|error| error.to_string())?
-        .notify_send(balance_notice(&owner, provider, since_ms))
+        .notify_send(balance_notice(&owner, locale, provider, since_ms))
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())
@@ -302,7 +306,7 @@ mod tests {
     #[test]
     fn the_owner_is_told_once_per_period_with_the_balance_page() {
         let provider = ExhaustedProvider::assigned_by_sn("sn-ai-provider-default", true, None);
-        let req = balance_notice("alice", &provider, 1_796_950_796_047);
+        let req = balance_notice("alice", "en", &provider, 1_796_950_796_047);
         assert_eq!(req.to_user, "alice");
         assert_eq!(req.kind, buckyos_api::NotifyKind::Notice);
         assert_eq!(req.category, Some(NotifyCategory::Todo));
@@ -330,18 +334,18 @@ mod tests {
 
         let page = "https://sn.example/recharge";
         let assigned = ExhaustedProvider::assigned_by_sn("sn-aicc-provider", true, Some(page.into()));
-        let req = balance_notice("alice", &assigned, 9);
+        let req = balance_notice("alice", "en", &assigned, 9);
         assert_eq!(req.source.unwrap().link.as_deref(), Some("/app/my-sn-account"));
 
         let other = ExhaustedProvider::assigned_by_sn("another-sn", false, Some(page.into()));
-        assert_eq!(balance_notice("alice", &other, 9).source.unwrap().link.as_deref(), Some(page));
+        assert_eq!(balance_notice("alice", "en", &other, 9).source.unwrap().link.as_deref(), Some(page));
 
         let bare = ExhaustedProvider {
             provider_instance_name: "my-proxy".into(),
             display_name: "my-proxy".into(),
             balance_url: None,
         };
-        let req = balance_notice("alice", &bare, 7);
+        let req = balance_notice("alice", "en", &bare, 7);
         let message = req.prompt.message.as_deref().unwrap();
         assert!(message.contains("provider's website") && !message.contains("(Provider:"));
         assert_eq!(req.source.unwrap().link, None);

@@ -1,7 +1,10 @@
 /* The fixed-format messages the App writes to the browser conversation (Spider–garden split TODO §3.12 K17, Agent
  * browser product upgrade TODO K6). Each is the owner's own message: the first line says what is wanted, the lines
  * under it are `Name: value`. The Agent's manuals quote the first lines word for word, so they are English whatever
- * the App's language, and are changed together with the manuals. */
+ * the App's language, and are changed together with the manuals. `Language` names the language the owner reads, which
+ * the Agent's replies, tasks and reports are in. */
+
+import { currentTextLocale } from '../../../i18n/language'
 
 /** The owner wants a website collected as a reading source and kept up to date. */
 export const ADD_SOURCE_REQUEST = 'Please add this website as a reading source.'
@@ -19,7 +22,7 @@ export const CHECK_SIGN_IN_REQUEST = 'Please check which account I am signed in 
 export const CONTINUE_ANSWER = 'Done. Go on.'
 
 const lines = (head: string, fields: Array<[name: string, value: string]>): string =>
-  [head, ...fields.filter(([, value]) => value).map(([name, value]) => `${name}: ${value}`)].join('\n')
+  [head, ...[...fields, ['Language', currentTextLocale()]].filter(([, value]) => value).map(([name, value]) => `${name}: ${value}`)].join('\n')
 
 /** One line, so a field never runs into the next one. */
 const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim()

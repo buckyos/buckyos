@@ -1346,7 +1346,7 @@ fn turn_error_line(session: &Session, turn: u64, error: Option<&Value>) -> Optio
 /// model why the run ended (`[outcome error: …]`), not only that it did.
 pub(super) fn error_line(error: &Value) -> Option<String> {
     if let Some((event, title, _)) = buckyos_api::turn_interruption(error) {
-        return Some(format!("{event}: {title}"));
+        return Some(format!("{event}: {}", buckyos_api::notice_text(buckyos_api::DEFAULT_LOCALE, title, &[])));
     }
     if error["kind"] == PROVIDER_BALANCE_EXHAUSTED_ERROR_KIND {
         return Some("AI service interrupted".into());

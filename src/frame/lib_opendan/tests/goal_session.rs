@@ -2941,7 +2941,7 @@ async fn a_goal_that_keeps_failing_tells_the_user_once_per_row() {
     assert!(last_header(&llm).contains("<state activations_failed_in_a_row=\"3\">"), "{}", last_header(&llm));
     let v = local.list(NotifyListReq::default()).await.unwrap().remove(0);
     assert!(v.prompt.title.as_deref().unwrap().contains("site watcher"), "{v:?}");
-    assert!(v.prompt.message.as_deref().unwrap().contains("the last one: failed"), "{v:?}");
+    assert!(v.prompt.message.as_deref().unwrap().contains("did not finish properly"), "{v:?}");
     assert_eq!(v.source.goal_id.as_deref(), Some(g.goal_id.as_str()));
     // It recovers: the row ends. Three more: told again.
     std::fs::write(&good, "").unwrap();

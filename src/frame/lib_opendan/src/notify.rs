@@ -60,6 +60,10 @@ pub trait NotifyHost: Send + Sync {
     /// Notify the agent's owner (`to_user` is filled by the host).
     /// Idempotent for the same `idempotency_key`.
     async fn send(&self, req: NotifySendReq) -> Result<NotifyView>;
+    /// The language of the owner's account, for the texts the host itself writes.
+    async fn owner_locale(&self) -> &'static str {
+        buckyos_api::DEFAULT_LOCALE
+    }
     async fn state(&self, notify_id: &str) -> Result<NotifyView>;
     /// The owner's notifications.
     async fn list(&self, req: NotifyListReq) -> Result<Vec<NotifyView>>;
@@ -159,6 +163,10 @@ impl NotifyHost for ZoneNotify {
     async fn send(&self, mut req: NotifySendReq) -> Result<NotifyView> {
         req.to_user = self.owner_user.clone();
         Self::msg_center().await?.notify_send(req).await.map_err(zone_err)
+    }
+
+    async fn owner_locale(&self) -> &'static str {
+        buckyos_api::user_locale(&self.owner_user).await
     }
 
     async fn state(&self, notify_id: &str) -> Result<NotifyView> {

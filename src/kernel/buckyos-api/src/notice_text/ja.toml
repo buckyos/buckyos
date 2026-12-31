@@ -1,0 +1,89 @@
+[notify]
+todo = "ToDo"
+agent = "エージェント"
+app = "アプリ通知"
+options = "選択肢：{options}"
+client = "アプリで開く：{url}"
+open = "開く：{url}"
+
+[friend]
+request = "新しい友達リクエスト"
+added = "友達になりました"
+
+[download]
+failed = "ダウンロードに失敗しました"
+failed_text = "ファイルをダウンロードできませんでした。タスクを開いて原因を確認してください。"
+
+[turn]
+credit = "AI の残高不足のため、タスクが中断されました"
+quota = "モデルの利用枠を使い切ったため、タスクが中断されました"
+unavailable = "再試行してもモデルサービスに接続できず、タスクが中断されました"
+hint = "AI サービスの状態を確認してください。解決したら、元の会話で続けられます。"
+
+[ai_balance]
+title = "AI Token の残高がなくなりました：{name}"
+text = "{name} の残高がなくなったため、チャージするまで、これを使う AI 呼び出し（エージェント、メディア理解、その他の AI 機能）は失敗します。"
+link = "リンクを開いて残高を確認し、チャージしてください。"
+website = "プロバイダーのウェブサイトで残高を確認してください。"
+provider = "（プロバイダー：{id}）"
+operation = "AI プロバイダー {name}"
+
+[domain]
+credential = "{domain} の DNS トークンが無効になりました"
+credential_text = "DNS サービスに拒否されたため、証明書の更新も DNS レコードの修復もできません。設定 > Zone 設定 を開き、新しいトークンを入力してください。"
+renewal = "{domain} の証明書を更新できませんでした"
+renewal_text = "{cause} 設定 > Zone 設定 を開いて原因を確認してください。"
+stopped = "{domain} の証明書の申請を停止しました"
+stopped_text = "約 1 日にわたって拒否されました。{cause} 設定 > クラスター管理 を開いて原因を確認し、もう一度開始してください。"
+expiring = "{domain} の証明書の有効期限が近づいています"
+expiring_text = "更新はまだ失敗しています。期限が切れると、ブラウザーでこの Zone を開けなくなります。{cause} 設定 > Zone 設定 を開いて原因を確認してください。"
+
+[workspace]
+guest = "{name}（ゲスト）"
+comment = "{who} さんが「{title}」にコメントしました"
+comment_named = "{who} さんが「{title}」のコメントであなたにメンションしました"
+comment_resolved = "{who} さんが「{title}」の解決状態を更新しました"
+comments_in = "ワークスペース「{workspace}」のコメント"
+todo = "ToDo"
+event = "予定"
+due = "期限：{date}"
+all_day = "{date}（終日）"
+starts = "{time} 開始（{zone}）"
+todo_in = "ワークスペース「{workspace}」の ToDo"
+event_in = "ワークスペース「{workspace}」の予定"
+
+[homestation]
+comment = "{name} さんがあなたの投稿にコメントしました"
+comment_text = "開いてコメントを読む。"
+follow = "新しいフォロワー"
+unfollow = "フォローが解除されました"
+mention = "{name} さんがあなたにメンションしました"
+draft_failed = "予約投稿を公開できませんでした"
+
+[invite]
+resend = "限定招待に新しいリンクが必要です"
+resend_text = "アカウント {user} が新しいサインインリンクを求めています。以前のリンクは期限切れです。"
+resource = "リソース：{title}。"
+rotate = "ユーザーとエージェント > 限定招待 でリンクを更新し、元の連絡手段で送ってください。"
+
+[goal]
+ended = "目標「{title}」が動作を停止しました"
+ended_text = "作業セッションが終了したため、再起動するまで何も行いません。"
+ended_hint = "原因を解決してから再起動するか、休眠させてください。"
+failing = "目標「{title}」が失敗し続けています"
+failing_text = "直近 {count} 回の起動が、いずれも正常に完了しませんでした。"
+failing_hint = "これまでどおり動作を続けます。変更したい点を目標または私に伝えるか、休眠させてください。"
+
+[sync]
+credential = "同期「{title}」に認証情報が必要です"
+credential_text = "入力できるのはあなただけです。AI ワークスペースでこのデータソースのプロパティを開いてください。それまでは、最後に取得できた正常なデータが保持されます。"
+failing = "同期「{title}」が失敗し続けています"
+failing_text = "{count} 回続けて失敗しました：{error}"
+failing_hint = "エージェントに同期タスク {task} の修復を依頼してください（マニュアル aiworkspace_sync）。データソースには、最後に取得できた正常なデータが保持されます。"
+operation = "同期タスク {task}"
+
+[runtime]
+unusable = "ランタイム `{name}` を使用できません"
+unusable_text = "{cause}。このランタイムで進行中のセッションは {count} 件です。別のランタイムには移されません：{sessions}。ランタイムを使える状態に戻すか、セッションを停止してください。"
+interrupted = "再起動により作業が中断されました"
+interrupted_text = "再起動したとき、{count} 件のセッションが作業中でした。再開するまで保留されます：{sessions}。私のホームページ（「すべて再開」）、開始元の会話、または /resume で再開できます。停止することもできます。"

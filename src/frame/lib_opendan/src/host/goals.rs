@@ -22,6 +22,8 @@ use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::Value;
 
+use buckyos_api::notice_text;
+
 use crate::error::{OpenDanError, Result};
 use crate::goal::{
     activate_key, defaults, effective_budget, ensure_goal_session, gate_now, guarantee_since_ms, post_activation,
@@ -1023,14 +1025,15 @@ impl GoalHost {
         );
         if let Some(notify) = sup.host.notify.clone() {
             let title = if goal.title.trim().is_empty() { goal.objective.as_str() } else { goal.title.as_str() };
-            let mut text = String::from("Its working session ended, so it does nothing until it is restarted.");
+            let locale = notify.owner_locale().await;
+            let mut text = notice_text(locale, "goal.ended_text", &[]);
             if !message.is_empty() {
                 text.push_str(&format!("\n{}", message.chars().take(600).collect::<String>()));
             }
-            text.push_str("\nRestart it once the cause is fixed, or put it to sleep.");
+            text.push_str(&format!("\n{}", notice_text(locale, "goal.ended_hint", &[])));
             let mut req = crate::notify::NotifySendReq::notice(
                 String::new(),
-                format!("Goal “{}” stopped working", title.chars().take(120).collect::<String>()),
+                notice_text(locale, "goal.ended", &[("title", &title.chars().take(120).collect::<String>())]),
                 text,
                 format!("goal:{}:ended:{epoch}", goal.goal_id),
             );
@@ -1092,19 +1095,16 @@ impl GoalHost {
         }
         let title = if goal.title.trim().is_empty() { goal.objective.as_str() } else { goal.title.as_str() };
         let last = st.last_activation.as_ref();
-        let mut message = format!(
-            "Its last {} activations did not finish properly (the last one: {}).",
-            st.activations_failed_in_a_row,
-            last.map(|l| l.outcome.as_str()).unwrap_or("unknown")
-        );
+        let locale = notify.owner_locale().await;
+        let mut message = notice_text(locale, "goal.failing_text", &[("count", &st.activations_failed_in_a_row.to_string())]);
         let error = st.last_error.as_ref().and_then(|e| e.get("message")).and_then(Value::as_str);
         if let Some(e) = error.or_else(|| last.map(|l| l.summary.as_str())).filter(|t| !t.trim().is_empty()) {
             message.push_str(&format!("\n{}", e.trim().chars().take(600).collect::<String>()));
         }
-        message.push_str("\nIt goes on as before. Tell it or me what to change, or put it to sleep.");
+        message.push_str(&format!("\n{}", notice_text(locale, "goal.failing_hint", &[])));
         let mut req = crate::notify::NotifySendReq::notice(
             String::new(),
-            format!("Goal “{}” keeps failing", title.chars().take(120).collect::<String>()),
+            notice_text(locale, "goal.failing", &[("title", &title.chars().take(120).collect::<String>())]),
             message,
             format!("goal:{}:failing:{}", goal.goal_id, st.failing_since_ms),
         );

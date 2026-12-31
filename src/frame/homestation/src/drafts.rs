@@ -244,7 +244,7 @@ impl Station {
                 None => error,
             };
             let query = buckyos_api::notify_query(&[("draft", &draft.id)]);
-            self.notify_event("A scheduled post was not published", &message, &format!("draft-failed:{}:{scheduled_at}", draft.id),
+            self.notify_event(&self.notice_text("draft_failed", &[]).await, &message, &format!("draft-failed:{}:{scheduled_at}", draft.id),
                 Some("home.draft.failed"), format!("/homestation?{query}")).await;
         }
         Ok(published)

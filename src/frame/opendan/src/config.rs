@@ -171,7 +171,9 @@ struct AgentToml {
 pub struct AgentConfig {
     pub loader: LoaderSection,
     pub llm_context: Value,
-    pub language: String,
+    /// `[runtime] language`: the language of the texts the runtime itself
+    /// sends, when it is not to follow the owner's.
+    pub language: Option<String>,
 }
 
 impl AgentConfig {
@@ -193,7 +195,7 @@ impl AgentConfig {
         let cfg = Self {
             loader: toml.loader,
             llm_context,
-            language: toml.runtime.language.unwrap_or_else(|| "en".to_string()),
+            language: toml.runtime.language.filter(|l| !l.trim().is_empty()),
         };
         cfg.check(agent_root)
             .with_context(|| format!("{}", path.display()))?;
@@ -353,7 +355,7 @@ default_behavior = "groupchat_route"
 "#,
         )
         .unwrap();
-        assert_eq!(cfg.language, "zh");
+        assert_eq!(cfg.language.as_deref(), Some("zh"));
         assert!(!cfg.loader.webui);
         assert_eq!(cfg.llm_context["provider"]["type"], "buckyos");
         assert_eq!(cfg.ui_rule(ON_MSG_CHAT).unwrap().idle_unload_secs, Some(60));

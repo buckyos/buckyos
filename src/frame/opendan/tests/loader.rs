@@ -2129,7 +2129,7 @@ async fn the_jarvis_package_loads_and_answers() {
     let mut env = w.env(llm, port).await;
     env.package_root = Some(package);
     let loader = Loader::start(env).await.unwrap();
-    assert_eq!(loader.config.language, "zh");
+    assert_eq!(loader.config.language, None, "Jarvis speaks its owner's language");
     assert_eq!(loader.config.llm_context["provider"]["type"], "buckyos");
     for name in ["chat_route", "work_simple", "explore", "goal", "plan_simple"] {
         let b = loader.agent.behaviors().get(name).await.unwrap().unwrap();
@@ -2195,7 +2195,7 @@ async fn the_jarvis_package_loads_and_answers() {
     until("reply", || w.mail.sent().len() == 1).await;
     let (_, reply) = w.mail.sent().remove(0);
     assert_eq!(reply.content.content, "你好");
-    assert!(reply.meta["delivery_failure_notice"].as_str().unwrap().contains("没能送达"));
+    assert!(reply.meta["delivery_failure_notice"].as_str().unwrap().contains("could not be delivered"));
     let system = seen.lock().unwrap().clone();
     assert!(system.contains("You are the owner's personal Agent"), "identity is part of the system text");
     assert!(system.contains("Your name is jarvis"), "{system}");

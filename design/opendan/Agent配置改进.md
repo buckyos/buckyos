@@ -145,7 +145,7 @@ display_name = ""                       # 空 ⇒ 从目录名推断
 # ─── Runtime ─────────────────────────────────────────────────
 [runtime]
 cancel_reason = "user requested cancel" # Observation::Cancelled 文案兜底
-language = "en"                         # 选择 i18n/<language>.toml,空值等同 en
+language = "en"                         # 可省略,省略时用主人账号的语言；选择 i18n/<language>.toml,缺的条目用 en
 # 支持 zh / zh-TW / en / es / fr / de / ko / ja / ru; zh-CN、en-US 等 alias 会归一化。
 preserve_attachment_tag_in_egress = false
 

@@ -1,0 +1,89 @@
+[notify]
+todo = "Tareas"
+agent = "Agente"
+app = "Notificaciones de aplicaciones"
+options = "Opciones: {options}"
+client = "Abrir en la aplicación: {url}"
+open = "Abrir: {url}"
+
+[friend]
+request = "Nueva solicitud de amistad"
+added = "Ahora sois amigos"
+
+[download]
+failed = "Error en la descarga"
+failed_text = "No se pudo descargar el archivo. Abra la tarea para ver el motivo."
+
+[turn]
+credit = "Una tarea se interrumpió: el saldo de IA está agotado"
+quota = "Una tarea se interrumpió: la cuota del modelo está agotada"
+unavailable = "Una tarea se interrumpió: no se pudo conectar con el servicio de modelos tras varios intentos"
+hint = "Compruebe el estado del servicio de IA. Cuando esté resuelto, continúe en la misma conversación."
+
+[ai_balance]
+title = "Saldo de AI Token agotado: {name}"
+text = "{name} no tiene saldo, por lo que las llamadas de IA que pasan por él (agentes, comprensión de medios y otras funciones de IA) fallan hasta que se recargue la cuenta."
+link = "Abra el enlace para consultar el saldo y recargarlo."
+website = "Consulte el saldo en el sitio web del proveedor."
+provider = "(Proveedor: {id})"
+operation = "Proveedor de IA {name}"
+
+[domain]
+credential = "El token de DNS de {domain} ya no funciona"
+credential_text = "El servicio de DNS lo rechazó, así que no se puede renovar el certificado ni reparar los registros. Abra Ajustes > Configuración de la Zone e introduzca un token nuevo."
+renewal = "No se pudo renovar el certificado de {domain}"
+renewal_text = "{cause} Abra Ajustes > Configuración de la Zone para ver la causa."
+stopped = "Ya no se solicita el certificado de {domain}"
+stopped_text = "Se rechazó durante aproximadamente un día. {cause} Abra Ajustes > Gestión del clúster para ver la causa y empezar de nuevo."
+expiring = "El certificado de {domain} está a punto de caducar"
+expiring_text = "La renovación sigue fallando y, cuando caduque, los navegadores dejarán de abrir la Zone. {cause} Abra Ajustes > Configuración de la Zone para ver la causa."
+
+[workspace]
+guest = "{name} (invitado)"
+comment = "{who} comentó «{title}»"
+comment_named = "{who} le mencionó en un comentario sobre «{title}»"
+comment_resolved = "{who} actualizó la resolución de «{title}»"
+comments_in = "Comentarios en el espacio de trabajo «{workspace}»"
+todo = "Tarea"
+event = "Evento"
+due = "Vence el {date}"
+all_day = "{date}, todo el día"
+starts = "Empieza: {time} ({zone})"
+todo_in = "Una tarea en el espacio de trabajo «{workspace}»"
+event_in = "Un evento en el espacio de trabajo «{workspace}»"
+
+[homestation]
+comment = "{name} comentó su publicación"
+comment_text = "Abra el comentario para leerlo."
+follow = "Nuevo seguidor"
+unfollow = "Ya no le sigue"
+mention = "{name} le mencionó"
+draft_failed = "Una publicación programada no se publicó"
+
+[invite]
+resend = "Una invitación exclusiva necesita un enlace nuevo"
+resend_text = "La cuenta {user} pidió un nuevo enlace de inicio de sesión; el anterior ha caducado."
+resource = "Recurso: {title}."
+rotate = "Renueve el enlace en Usuarios y agentes > Invitaciones exclusivas y envíelo por el canal original."
+
+[goal]
+ended = "El objetivo «{title}» dejó de funcionar"
+ended_text = "Su sesión de trabajo terminó, así que no hará nada hasta que se reinicie."
+ended_hint = "Reinícielo cuando se corrija la causa, o póngalo en reposo."
+failing = "El objetivo «{title}» sigue fallando"
+failing_text = "Sus últimas {count} activaciones no terminaron correctamente."
+failing_hint = "Sigue como antes. Dígale a él o a mí qué hay que cambiar, o póngalo en reposo."
+
+[sync]
+credential = "La sincronización «{title}» necesita una credencial"
+credential_text = "Solo usted puede introducirla: abra las propiedades de la fuente de datos en AI Workspace. Hasta entonces, la fuente conserva sus últimos datos válidos."
+failing = "La sincronización «{title}» sigue fallando"
+failing_text = "Falló {count} veces seguidas: {error}"
+failing_hint = "Pida a su agente que repare la tarea de sincronización {task} (manual aiworkspace_sync). La fuente conserva sus últimos datos válidos."
+operation = "Tarea de sincronización {task}"
+
+[runtime]
+unusable = "El entorno de ejecución `{name}` no se puede usar"
+unusable_text = "{cause}. Sesiones en curso en él: {count}. No se trasladan a otro entorno: {sessions}. Haga que el entorno vuelva a funcionar o deténgalas."
+interrupted = "Un reinicio interrumpió el trabajo"
+interrupted_text = "Me reinicié mientras había sesiones trabajando ({count}). Están en espera hasta que las reanude: {sessions}. Puede hacerlo en mi página de inicio («Reanudar todo»), en la conversación que las inició o con /resume; también puede detenerlas."

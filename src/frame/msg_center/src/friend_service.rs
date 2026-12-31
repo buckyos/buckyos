@@ -1064,12 +1064,13 @@ impl MessageCenter {
         let (event, level, title, target) = if let Some(record) = record {
             let Some(session) = record.session_id.as_deref() else { return };
             let query = buckyos_api::notify_query(&[("entityId", &peer), ("sessionId", session), ("messageId", &record.msg_id.to_string())]);
-            ("friend.request", buckyos_api::NotifyLevel::Timely, "新的好友申请", format!("/messagehub?{query}"))
+            ("friend.request", buckyos_api::NotifyLevel::Timely, "friend.request", format!("/messagehub?{query}"))
         } else {
             let query = buckyos_api::notify_query(&[("entity", &peer)]);
-            ("friend.added", buckyos_api::NotifyLevel::Quiet, "已成为好友", format!("/app/my-network?{query}"))
+            ("friend.added", buckyos_api::NotifyLevel::Quiet, "friend.added", format!("/app/my-network?{query}"))
         };
         let key = buckyos_api::notify_query(&[("event", event), ("user", &user), ("peer", &peer), ("request", id)]);
+        let title = buckyos_api::notice_text(buckyos_api::user_locale(&user).await, title, &[]);
         let mut req = buckyos_api::NotifySendReq::notice(&user, title, &peer, key);
         req.level = Some(level);
         req.source = Some(buckyos_api::NotifySource {

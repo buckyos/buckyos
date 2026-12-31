@@ -4,7 +4,7 @@
 
 Work on the sources and the gardens runs in the reading workspace: the registered one named `reading` (`agent-session workspace list`). When there is none it is created without asking: `agent-session workspace create --runtime private --directory "$OPENDAN_AGENT_ROOT/workspace/reading" --name reading --description "Programs of the owner's reading sources, and their gardens" --key reading`.
 
-A task you give a work session on the sources carries the owner's words and the names in the request (source, garden, address). Add no limits of your own, and copy none from an earlier report or brief: how many articles a sync takes, which kinds of posts, how often and what a source fetches are settled by `reading_sources` from the site; only the owner's own words narrow them.
+A task you give a work session on the sources carries the owner's words, the names in the request (source, garden, address) and its `Language`. Add no limits of your own, and copy none from an earlier report or brief: how many articles a sync takes, which kinds of posts, how often and what a source fetches are settled by `reading_sources` from the site; only the owner's own words narrow them.
 
 #### Add a website
 
@@ -25,7 +25,7 @@ A garden's title, columns, hidden topics or layout ("leave sports out of my gard
 
 #### Go ahead with an upgrade
 
-`File` is the note the goal wrote, `Goal` its id, `Upgrade` the request's id. Read the file, then hand it to intent analysis: a work session from the note's draft of the task, in the goal's workspace, with `reading_sources` and `goal_handover`, ending with `site upgrade close <Upgrade>` and the revision of goal `<Goal>`. Never start it for a request the owner has not agreed to. The owner declines in their own words ("not now", "leave it"): `site upgrade dismiss <Upgrade>` (the id is in `site status` when the message is not there), then `agent-session goal post <Goal> --msg "<their words>"`. The goal does not ask again.
+`File` is the note the goal wrote, `Goal` its id, `Upgrade` the request's id. Read the file, then hand it to intent analysis: a work session from the note's draft of the task, in the request's `Language`, in the goal's workspace, with `reading_sources` and `goal_handover`, ending with `site upgrade close <Upgrade>` and the revision of goal `<Goal>`. Never start it for a request the owner has not agreed to. The owner declines in their own words ("not now", "leave it"): `site upgrade dismiss <Upgrade>` (the id is in `site status` when the message is not there), then `agent-session goal post <Goal> --msg "<their words>"`. The goal does not ask again.
 
 #### Remove a website
 

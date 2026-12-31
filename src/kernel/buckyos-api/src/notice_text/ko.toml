@@ -1,0 +1,89 @@
+[notify]
+todo = "할 일"
+agent = "에이전트"
+app = "앱 알림"
+options = "선택지: {options}"
+client = "앱에서 열기: {url}"
+open = "열기: {url}"
+
+[friend]
+request = "새 친구 요청"
+added = "친구가 되었습니다"
+
+[download]
+failed = "다운로드 실패"
+failed_text = "파일을 다운로드하지 못했습니다. 작업을 열어 원인을 확인하세요."
+
+[turn]
+credit = "AI 잔액이 부족해 작업이 중단되었습니다"
+quota = "모델 할당량이 부족해 작업이 중단되었습니다"
+unavailable = "다시 시도해도 모델 서비스에 연결할 수 없어 작업이 중단되었습니다"
+hint = "AI 서비스 상태를 확인하세요. 해결되면 원래 대화에서 계속할 수 있습니다."
+
+[ai_balance]
+title = "AI Token 잔액 소진: {name}"
+text = "{name}의 잔액이 모두 소진되어, 충전할 때까지 이를 거치는 AI 호출(에이전트, 미디어 이해 및 기타 AI 기능)이 실패합니다."
+link = "링크를 열어 잔액을 확인하고 충전하세요."
+website = "제공업체 웹사이트에서 잔액을 확인하세요."
+provider = "(제공업체: {id})"
+operation = "AI 제공업체 {name}"
+
+[domain]
+credential = "{domain}의 DNS 토큰이 더 이상 작동하지 않습니다"
+credential_text = "DNS 서비스가 토큰을 거부하여 인증서를 갱신할 수 없고 DNS 레코드도 복구할 수 없습니다. 설정 > Zone 설정을 열고 새 토큰을 입력하세요."
+renewal = "{domain}의 인증서를 갱신하지 못했습니다"
+renewal_text = "{cause} 설정 > Zone 설정을 열어 원인을 확인하세요."
+stopped = "{domain}의 인증서 신청이 중지되었습니다"
+stopped_text = "약 하루 동안 거부되었습니다. {cause} 설정 > 클러스터 관리를 열어 원인을 확인하고 다시 시작하세요."
+expiring = "{domain}의 인증서가 곧 만료됩니다"
+expiring_text = "갱신이 계속 실패하고 있으며, 만료되면 브라우저에서 이 Zone을 열 수 없습니다. {cause} 설정 > Zone 설정을 열어 원인을 확인하세요."
+
+[workspace]
+guest = "{name}(게스트)"
+comment = "{who} 님이 “{title}”에 댓글을 남겼습니다"
+comment_named = "{who} 님이 “{title}”의 댓글에서 나를 언급했습니다"
+comment_resolved = "{who} 님이 “{title}”의 해결 상태를 업데이트했습니다"
+comments_in = "워크스페이스 “{workspace}”의 댓글"
+todo = "할 일"
+event = "일정"
+due = "{date} 마감"
+all_day = "{date}, 하루 종일"
+starts = "{time} 시작({zone})"
+todo_in = "워크스페이스 “{workspace}”의 할 일"
+event_in = "워크스페이스 “{workspace}”의 일정"
+
+[homestation]
+comment = "{name} 님이 내 게시물에 댓글을 남겼습니다"
+comment_text = "열어서 댓글을 확인하세요."
+follow = "새 팔로워"
+unfollow = "더 이상 나를 팔로우하지 않음"
+mention = "{name} 님이 나를 언급했습니다"
+draft_failed = "예약 게시물이 게시되지 않았습니다"
+
+[invite]
+resend = "전용 초대에 새 링크가 필요합니다"
+resend_text = "계정 {user}에서 새 로그인 링크를 요청했습니다. 이전 링크는 만료되었습니다."
+resource = "리소스: {title}."
+rotate = "사용자 및 에이전트 > 전용 초대에서 링크를 교체한 뒤 원래 채널로 보내 주세요."
+
+[goal]
+ended = "목표 “{title}”의 작동이 멈췄습니다"
+ended_text = "작업 세션이 종료되어 다시 시작할 때까지 아무 일도 하지 않습니다."
+ended_hint = "원인을 해결한 뒤 다시 시작하거나 휴면 상태로 전환하세요."
+failing = "목표 “{title}”이(가) 계속 실패합니다"
+failing_text = "최근 {count}번 깨어났지만 모두 정상적으로 완료되지 않았습니다."
+failing_hint = "이전처럼 계속 실행됩니다. 바꿀 내용을 목표나 저에게 알려 주거나 휴면 상태로 전환하세요."
+
+[sync]
+credential = "동기화 “{title}”에 자격 증명이 필요합니다"
+credential_text = "직접 입력하셔야 합니다. AI 워크스페이스에서 이 데이터 소스의 속성을 여세요. 그때까지 데이터 소스는 마지막 정상 데이터를 유지합니다."
+failing = "동기화 “{title}”이(가) 계속 실패합니다"
+failing_text = "연속으로 {count}번 실패했습니다: {error}"
+failing_hint = "에이전트에게 동기화 작업 {task} 복구를 요청하세요(매뉴얼 aiworkspace_sync). 데이터 소스는 마지막 정상 데이터를 유지합니다."
+operation = "동기화 작업 {task}"
+
+[runtime]
+unusable = "런타임 `{name}`을(를) 사용할 수 없습니다"
+unusable_text = "{cause}. 이 런타임에서 진행 중인 세션이 {count}개 있으며 다른 런타임으로 옮겨지지 않습니다: {sessions}. 런타임을 다시 사용할 수 있게 하거나 세션을 중지하세요."
+interrupted = "다시 시작되어 작업이 중단되었습니다"
+interrupted_text = "제가 다시 시작될 때 세션 {count}개가 작업 중이었습니다. 재개할 때까지 보류됩니다: {sessions}. 제 홈 페이지(“모두 재개”), 세션을 시작한 대화 또는 /resume으로 재개하거나 중지할 수 있습니다."

@@ -1057,19 +1057,17 @@ impl ControlPanelServer {
             return success(ResendDecision::NotApplicable, req.seq);
         };
         let count = invite.resend.as_ref().map_or(0, |resend| resend.count) + 1;
-        let title = "An exclusive invite needs a new link";
-        let mut body = format!(
-            "Account {} asked for a new sign-in link; its previous link has expired.",
-            invite.user_id
-        );
+        let locale = buckyos_api::user_locale(issuer).await;
+        let text = |key: &str, vars: &[(&str, &str)]| buckyos_api::notice_text(locale, key, vars);
+        let mut body = vec![text("invite.resend_text", &[("user", &invite.user_id)])];
         if let Some(title) = resource_title(invite.resource.as_ref()) {
-            body.push_str(&format!(" Resource: {title}."));
+            body.push(text("invite.resource", &[("title", &title)]));
         }
-        body.push_str(" Rotate the invite under Users → Exclusive invites and send the new link through the original channel.");
+        body.push(text("invite.rotate", &[]));
         let mut notice = NotifySendReq::notice(
             issuer.clone(),
-            title,
-            body,
+            text("invite.resend", &[]),
+            buckyos_api::join_sentences(&body),
             format!("exclusive-invite-resend:{}:{count}", invite.invite_id),
         );
         let query = buckyos_api::notify_query(&[("invite", &invite.invite_id)]);

@@ -11,8 +11,8 @@ use std::time::Duration;
 use ::kRPC::{kRPC, RPCErrors, RPCHandler, RPCRequest, RPCResponse, RPCResult, RPCSessionToken};
 use async_trait::async_trait;
 use buckyos_api::{
-    atomic_write, get_buckyos_api_runtime, validate_verify_hub_token_claims, AuthTarget,
-    DomainCertificateSource, DomainHosting, DomainHostingMode, NotifySendReq, SystemConfigError,
+    atomic_write, get_buckyos_api_runtime, notice_text, validate_verify_hub_token_claims,
+    AuthTarget, DomainCertificateSource, DomainHosting, DomainHostingMode, NotifySendReq, SystemConfigError,
     TokenPrincipalKind, TokenUse, CONTROL_PANEL_SERVICE_UNIQUE_ID, DOMAIN_HOSTING_KEY,
     START_CONFIG_DOMAIN_HOSTING,
 };
@@ -79,8 +79,13 @@ pub trait ZoneAccess: Send + Sync {
     async fn set_hosting(&self, hosting: &DomainHosting) -> Result<(), String>;
     async fn cert_status(&self) -> Result<Vec<Value>, String>;
     async fn restart_cert(&self, host: &str) -> Result<(), String>;
-    async fn notify_owner(&self, title: String, message: String, key: String)
-        -> Result<(), String>;
+    /// Tells the Zone owner `domain.<notice>` of the notice texts, in their language.
+    async fn notify_owner(
+        &self,
+        notice: &str,
+        vars: &[(&str, &str)],
+        key: String,
+    ) -> Result<(), String>;
     fn binding(&self) -> Box<dyn DomainBinding>;
     fn sn_challenge(&self) -> Result<Arc<dyn ChallengeWriter>, String>;
 }
@@ -509,8 +514,8 @@ impl DomainRuntime {
         let mut notices = Vec::new();
         if let Some((id, since)) = &episodes.credential_rejected {
             notices.push((
-                format!("The DNS token of {domain} no longer works"),
-                "The DNS service refused it, so the certificate cannot be renewed and the records cannot be repaired. Open Settings > Zone Config and enter a new token.".to_string(),
+                "credential",
+                String::new(),
                 format!("domain-credential-rejected:{id}:{since}"),
             ));
         }
@@ -525,38 +530,30 @@ impl DomainRuntime {
             };
             if now >= since + grace {
                 notices.push((
-                    format!("The certificate of {domain} could not be renewed"),
-                    format!(
-                        "{} Open Settings > Zone Config to see the cause.",
-                        failure.message
-                    ),
+                    "renewal",
+                    failure.message.clone(),
                     format!("domain-renewal-failed:{domain}:{since}"),
                 ));
                 if failure.stopped {
                     notices.push((
-                        format!("The certificate of {domain} is not requested any more"),
-                        format!(
-                            "It was refused for about a day. {} Open Settings > Cluster Manager to see the cause and start again.",
-                            failure.message
-                        ),
+                        "stopped",
+                        failure.message.clone(),
                         format!("domain-certificate-stopped:{domain}:{since}"),
                     ));
                 }
                 if expiring {
                     let not_after = failure.not_after.unwrap_or_default();
                     notices.push((
-                        format!("The certificate of {domain} is about to expire"),
-                        format!(
-                            "Renewing it still fails, and browsers stop opening the Zone when it expires. {} Open Settings > Zone Config to see the cause.",
-                            failure.message
-                        ),
+                        "expiring",
+                        failure.message.clone(),
                         format!("domain-certificate-expiring:{domain}:{not_after}"),
                     ));
                 }
             }
         }
-        for (title, message, key) in notices {
-            if let Err(error) = self.zone.notify_owner(title, message, key).await {
+        for (notice, cause, key) in notices {
+            let vars = [("domain", domain.as_str()), ("cause", cause.as_str())];
+            if let Err(error) = self.zone.notify_owner(notice, &vars, key).await {
                 warn!("owner not told about the domain: {error}");
             }
         }
@@ -1135,19 +1132,26 @@ impl ZoneAccess for RuntimeZone {
 
     async fn notify_owner(
         &self,
-        title: String,
-        message: String,
+        notice: &str,
+        vars: &[(&str, &str)],
         key: String,
     ) -> Result<(), String> {
         let runtime = get_buckyos_api_runtime().map_err(|error| error.to_string())?;
-        let owner = runtime
+        let config = runtime
             .get_system_config_client()
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        let owner = config
             .get_zone_owner_user_id()
             .await
             .map_err(|error| error.to_string())?;
-        let mut notice = NotifySendReq::notice(owner, title, message, key);
+        let locale = config.get_user_locale(&owner).await;
+        let mut notice = NotifySendReq::notice(
+            owner,
+            notice_text(locale, &format!("domain.{notice}"), vars),
+            notice_text(locale, &format!("domain.{notice}_text"), vars),
+            key,
+        );
         notice.source = Some(buckyos_api::NotifySource {
             link: Some("/app/settings/zone".into()),
             ..Default::default()

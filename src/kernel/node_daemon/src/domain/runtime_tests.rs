@@ -52,10 +52,13 @@ impl ZoneAccess for FakeZone {
 
     async fn notify_owner(
         &self,
-        title: String,
-        _message: String,
+        notice: &str,
+        vars: &[(&str, &str)],
         key: String,
     ) -> Result<(), String> {
+        let text = |key: String| buckyos_api::notice_text("en", &key, vars);
+        assert!(!text(format!("domain.{notice}_text")).contains('{'));
+        let title = text(format!("domain.{notice}"));
         self.notices.lock().unwrap().insert(key, title);
         Ok(())
     }

@@ -228,7 +228,7 @@ test.describe('in a window', () => {
     await expect.poll(() => bound(page)).toHaveLength(1)
     const [browser] = await bound(page)
     expect(browser).not.toBe(DOCS)
-    await expect.poll(() => sent(page, browser)).toEqual(['Please do this task in my browser.\nURL: https://example.com\nTitle: example.com\n\nBook two tickets for Friday'])
+    await expect.poll(() => sent(page, browser)).toEqual(['Please do this task in my browser.\nURL: https://example.com\nTitle: example.com\nLanguage: en\n\nBook two tickets for Friday'])
     const order = await page.evaluate(() => (window as unknown as MockWindow).__agentBrowserMock.rpc.map((call) => call.method).filter((method) => method === 'browser.hand_to_agent' || method === 'browser.bind_default'))
     expect(order).toEqual(['browser.hand_to_agent', 'browser.bind_default'])
     expect(await sent(page, DOCS)).toEqual([])
@@ -291,7 +291,7 @@ test.describe('in a window', () => {
     expect(await sent(page, browser)).toHaveLength(2)
   })
 
-  test('the messages and the browser conversation’s name follow the language; the task message stays English', async ({ page }) => {
+  test('the messages and the browser conversation’s name follow the language; the task message stays English and names the language', async ({ page }) => {
     await page.addInitScript(() => window.localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
     await openBrowser(page)
     await agentSays(page, DOCS, '我去登录银行。')
@@ -306,7 +306,7 @@ test.describe('in a window', () => {
     await page.getByTestId('ab-task-confirm').click()
     await expect.poll(() => bound(page)).toHaveLength(1)
     const [browser] = await bound(page)
-    await expect.poll(() => sent(page, browser)).toEqual(['Please do this task in my browser.\nURL: https://example.com\nTitle: example.com\n\n订两张周五的票'])
+    await expect.poll(() => sent(page, browser)).toEqual(['Please do this task in my browser.\nURL: https://example.com\nTitle: example.com\nLanguage: zh-CN\n\n订两张周五的票'])
     expect((await sessionsOfAgent(page)).find((session) => session.id === browser)?.title).toBe('浏览器')
 
     await agentSide(page, 'agentAcquire')
