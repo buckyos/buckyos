@@ -282,12 +282,23 @@ fn a_wish_without_a_macro_comes_with_the_page_and_updates_its_table_there() {
 #[test]
 fn a_folder_of_canvases_is_copied_with_what_links_them() {
     let mut ws = sample();
+    let link = |to: &str| json!({ "type": "object_link", "attrs": { "ref": { "entity_id": to }, "label": to } });
+    let text = |ws: &MemWorkspace, doc: &str| ws.store.richtext(doc).unwrap().unwrap().meta.ast["content"][0]["content"].clone();
+    ws.ok(json!([
+        { "op": "entity.create", "entity_id": "way", "type_id": TYPE_RICHTEXT, "parent_id": "b-content", "order_key": "a",
+          "payload": { "content": { "type": "doc", "content": [{ "type": "paragraph", "attrs": { "block_id": "p1" }, "content": [link("t"), link("shared")] }] } } },
+        block("way-view", "b", "b", 100.0, json!({ "view": { "type": "richtext" }, "source_ref": { "entity_id": "way" } })),
+    ]));
     ws.ok(json!([{ "op": "tree.clone", "source_id": "v", "parent_id": SURFACES_ID, "id_seed": "r1", "title": "0.8", "params": { "task": "r" } }]));
     let id = |old: &str| clone_id("r1", old);
     assert_eq!(ws.store.entities[&id("v")].payload["title"], "0.8");
     assert_eq!((ws.store.edges[&id("b")].parent_id.as_str(), ws.store.edges[&id("t")].parent_id.as_str()), (id("v").as_str(), id("v").as_str()));
     assert_eq!(ws.store.entities[&id("open")].payload["on"]["click"], json!({ "kind": "open", "destination": { "entity_id": id("goal") }, "surface": { "entity_id": id("t") } }));
     assert_eq!(ws.store.edges[&id("list")].parent_id, id("t-content"));
+    // a link in a text goes to the page copied with it, and to what is not copied as before
+    let targets = |content: Value| content.as_array().unwrap().iter().map(|n| n["attrs"]["ref"]["entity_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(targets(text(&ws, &id("way"))), [id("t"), "shared".to_string()]);
+    assert_eq!(targets(text(&ws, "way")), ["t", "shared"]);
     // nothing is left behind by one that cannot be done
     let before = ws.store.entities.len();
     for (more, why) in [(json!({ "params": { "other": 1 } }), "INVALID_OPERATION"), (json!({ "parent_id": "t" }), "INVALID_OPERATION")] {

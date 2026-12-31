@@ -610,7 +610,8 @@ export default async function main(ui) {
 export default async function main(ui) {
   const row = await ui.block('list').selectedRecord()
   if (!row) return ui.notice('请先选择一行')
-  return ui.openRun(row.fields.标题)
+  const end = await ui.openRun(row.fields.标题)
+  return ui.notice('看完了：' + end.state)
 }
 `
   const cell = { op: 'entity.create', entity_id: 'open', type_id: 'buckyos.cell', parent_id: 'sf', order_key: 'z', placement: { x: 820, y: 640, w: 220, h: 60 }, payload: { title: '查看运行', view: { type: 'button' }, on: { click: { kind: 'wish', wish_id: 'again', ui: { blocks: { list: { cell_id: 'list2' } } } } } } }
@@ -643,6 +644,7 @@ export default async function main(ui) {
   await expect(win(page, 'ui-run').getByTestId('aiws-ui-run-given')).toContainText('t2')
   await shot(page, 'ui-open-run')
   await win(page, 'ui-run').getByTestId('aiws-ui-run-close').click()
+  await expect(note(page)).toContainText('看完了：succeeded')
   await pick(page, 'list2', 't1')
   await button(page, 'open').click()
   await expect(note(page)).toContainText('run not found')

@@ -86,6 +86,8 @@ export function dismissNote(store: WorkspaceStore, cellId: string) {
 /** The window goes away (another workspace, the page closes): every open question ends. */
 export function endUiCalls(store: WorkspaceStore) { uiCallsOf(store).shown?.close() }
 
+const outcomeOf = (run: WishRunView): Json => ({ run_id: run.run_id, state: run.state, error: run.error ? { code: run.error.sub_code ?? run.error.code, detail: run.error.detail ?? '' } : null })
+
 export class UiCall {
   phase: UiPhase | null = null
   title = ''
@@ -205,8 +207,10 @@ export class UiCall {
     this.settleForm?.(values)
   }
 
-  /** Close the window: before a run has started this is "cancel", afterwards the run goes on without it. */
+  /** Close the window: before a run has started this is "cancel", afterwards the run goes on without it. A run that was
+   * only looked at gives way to the rest of the script. */
   readonly close = () => {
+    if (this.phase?.kind === 'run') { const seen = this.settleForm; this.settleForm = null; this.show(null); seen?.(null); return }
     if (this.started) { this.show(null); return }
     this.cancelled = true
     const form = this.settleForm
@@ -281,8 +285,7 @@ export class UiCall {
       case 'callBackend': return this.callBackend(question.name, question.params)
       case 'waitRun': {
         if (question.run_id !== this.started?.run_id) throw new UiMacroError('NOT_THIS_RUN', aiwsT('aiworkspace.uimacro.error.notThisRun'))
-        const run = await this.store.wish.ended(question.run_id)
-        return { run_id: run.run_id, state: run.state, error: run.error ? { code: run.error.sub_code ?? run.error.code, detail: run.error.detail ?? '' } : null }
+        return outcomeOf(await this.store.wish.ended(question.run_id))
       }
       case 'openRun': {
         await this.store.wish.follow(question.run_id)
@@ -290,7 +293,8 @@ export class UiCall {
           this.settleForm = () => resolve()
           this.show({ kind: 'run', runId: question.run_id })
         })
-        return null
+        const run = this.store.wish.runById(question.run_id)
+        return run ? outcomeOf(run) : null
       }
     }
   }

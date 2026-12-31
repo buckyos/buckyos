@@ -101,7 +101,7 @@ const runtimes = await ui.block('runtimes').records()
 const answer = await ui.dialog('ask', { runtime: runtimes[0] }, { choices: { runtime: runtimes } })
 ```
 
-候选最多 200 条，按记录标题显示。`readonly` 的字段不提供选择。
+初始值可以是一条记录、它的 `record_id`，或表里引用记录的那一格。候选最多 200 条，按记录标题显示。`readonly` 的字段不提供选择。
 
 `ui.dialog(name, initial, options)` 返回 `{ cancelled, values }`。没填的可选字段是 `null`。
 
@@ -117,7 +117,7 @@ const answer = await ui.dialog('ask', { runtime: runtimes[0] }, { choices: { run
 | `ui.createPage(样板名, { key?, title?, params?, rows?, open?, link? })` | 复制样板，返回 `{ id, title, created }`。相同的 `key` 返回上次建好的那一页。`link: true` 时在按钮所在的页面放一个指向新页的链接 |
 | `ui.callBackend(name, params)` | 启动绑定的后台宏，返回 `{ run_id, state: 'started' }` 或 `{ cancelled: true }`。一次点击只能启动一个 |
 | `ui.waitRun(run_id)` | 等本次启动的运行结束，返回 `{ run_id, state, error }` |
-| `ui.openRun(run_id)` | 打开一次运行的详情：输入、每一步的设备、输出和结束状态。编号可以来自以前记在表里的一行 |
+| `ui.openRun(run_id)` | 打开一次运行的详情：输入、每一步的设备、输出和结束状态。编号可以来自以前记在表里的一行。关闭窗口后返回 `{ run_id, state, error }`，没结束的运行 `state` 是 `queued` 或 `running` |
 | `ui.config` | 这个按钮的预设 |
 | `ui.page` | 按钮所在的页面，`{ id, title, params }` |
 | `ui.newPage` | 在 `createPage` 的 `rows` 里表示正在新建的页面 |

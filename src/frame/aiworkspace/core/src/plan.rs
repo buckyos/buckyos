@@ -1384,7 +1384,9 @@ fn clone_data(p: &mut Planner, op: &Value, ids: &BTreeMap<String, String>, fresh
         TYPE_RECORD => crate::types::record_nested(&payload),
         TYPE_RICHTEXT => {
             let rt = p.ov.richtext(id)?.ok_or_else(|| WsError::invalid_op("rich text state missing"))?;
-            if fresh { json!({}) } else { json!({ "content": rt.meta.ast }) }
+            let mut payload = if fresh { json!({}) } else { json!({ "content": rt.meta.ast }) };
+            remap_ids(&mut payload, ids);
+            payload
         }
         TYPE_TABLE => {
             payload.remove("source_ref");
