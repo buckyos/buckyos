@@ -1,5 +1,7 @@
 /* The tables of the console. Tasks, their TODO and the record of operations are shared by every version: a page shows its
- * own by the `标识` (a key that stays when a name changes) its page parameters carry. A version's topics are its page's own. */
+ * own by the `标识` (a key that stays when a name changes) its page parameters carry. A version's topics are its page's own.
+ * A task keeps what it would like to run on (`平台`, `首选 Runtime`) apart from the device its directory is on (`所在设备`),
+ * and what it is about (`对象仓库`, `PR`, `提交`, `候选包`) apart from its goal, which anybody may reword. */
 
 const field = (field_id, name, type = 'text', more = {}) => ({ field_id, name, type, nullable: true, ...more })
 const choice = (field_id, name, options, fallback) => field(field_id, name, 'select', {
@@ -10,11 +12,12 @@ const page = (field_id, name) => field(field_id, name, 'object_ref', { ref_purpo
 const key = field('key', '标识')
 
 export const KINDS = { dev: '开发', review: 'Review', test: '测试', other: '其他' }
+const SYSTEMS = { linux: 'Linux', macos: 'macOS', windows: 'Windows' }
 
 export const tables = {
   versions: { title: '版本', fields: [
     { ...field('name', '名称'), required: true, nullable: false }, page('page', '工作台'),
-    choice('state', '状态', { active: '进行中', done: '已完成', hidden: '已隐藏' }, 'active'),
+    choice('state', '状态', { active: '进行中', done: '已完成' }, 'active'), field('hidden', '隐藏', 'boolean'),
     field('current', '默认', 'boolean'), field('base', '目标分支'), field('note', '说明'), field('at', '创建时间', 'datetime'), key,
   ] },
   repos: { title: '仓库', fields: [
@@ -24,7 +27,7 @@ export const tables = {
     field('result', '同步结果'), field('at', '同步时间', 'datetime'), field('since', '已同步到'), field('resume', '续读位置'),
   ] },
   runtimes: { title: 'Runtime', fields: [
-    field('name', '名称'), choice('os', '系统', { linux: 'Linux', macos: 'macOS', windows: 'Windows' }), field('alias', '资源别名'), field('note', '说明'),
+    field('name', '名称'), choice('os', '系统', SYSTEMS), field('alias', '资源别名'), field('note', '说明'),
   ] },
   files: { title: '私有文件', fields: [
     field('name', '清单名'), field('repo', '仓库'), field('path', '放到'), field('required', '必需', 'boolean'), field('note', '说明'),
@@ -42,7 +45,10 @@ export const tables = {
   tasks: { title: '任务', fields: [
     { ...field('name', '名称'), required: true, nullable: false }, page('page', '任务页'), choice('kind', '类型', KINDS, 'dev'),
     choice('state', '状态', { new: '未开始', doing: '进行中', check: '待确认', done: '已完成', off: '已取消' }, 'new'),
-    field('goal', '目标'), field('from', '来源'), field('slug', '英文名'), field('branch', '分支'), field('runtime', 'Runtime'), field('dir', '目录'),
+    field('goal', '目标'), field('from', '来源'),
+    choice('os', '平台', { any: '不限', ...SYSTEMS }, 'any'), field('runtime', '首选 Runtime', 'object_ref', { ref_purpose: 'record', ref_table: 'runtimes' }),
+    field('repo', '对象仓库'), field('pull', 'PR', 'number'), field('commit', '提交'), field('package', '候选包'), field('digest', '包摘要'),
+    field('slug', '英文名'), field('branch', '分支'), field('device', '所在设备'), field('dir', '目录'), field('head', '当前提交'),
     field('env', '环境'), field('guide', 'Agent 说明'), field('repos', '仓库清单', 'json'), field('version', '版本'), field('at', '创建时间', 'datetime'), key,
   ] },
   todos: { title: 'TODO', schema: 'buckyos.todo@1', fields: [

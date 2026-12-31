@@ -38,6 +38,7 @@ async function rows(api: Api, workspace_id: string, source_id: string): Promise<
 const outline = async (api: Api, workspace_id: string): Promise<Json[]> => (await api.rpc(ALICE, 'doc.outline', { workspace_id })).entities.filter((e: Json) => !e.deleted)
 
 async function create(page: Page, api: Api, title: string): Promise<{ workspace_id: string; epoch: string }> {
+  page.setDefaultTimeout(30_000)
   await asUser(page, ALICE)
   await page.goto('/workspace')
   await page.getByTestId('aiws-new').click()
@@ -63,21 +64,54 @@ async function newVersion(page: Page, api: Api, ws: { workspace_id: string }, na
 }
 async function newTask(page: Page, api: Api, ws: { workspace_id: string }, button: string, values: Record<string, string>, version: string): Promise<Json> {
   await titled(page, button).click()
+  return askTask(page, api, ws, values, version)
+}
+async function askTask(page: Page, api: Api, ws: { workspace_id: string }, values: Record<string, string>, version: string): Promise<Json> {
   for (const [name, value] of Object.entries(values)) {
-    if (name === 'kind') await field(page, name).getByRole('combobox').selectOption(value)
+    if (name === 'kind' || name === 'os') await field(page, name).getByRole('combobox').selectOption(value)
+    else if (name === 'runtime') await field(page, name).getByRole('combobox').selectOption({ label: value })
     else await field(page, name).getByRole('textbox').fill(value)
   }
   const name = await field(page, 'name').getByRole('textbox').inputValue()
-  await form(page).getByTestId('aiws-ui-submit').click()
+  await submit(page)
   const mine = async () => (await rows(api, ws.workspace_id, 'tasks')).find((t) => t.名称 === name && t.版本 === version)
   await expect.poll(mine).toBeTruthy()
+  await expect(titled(page, 'DO IT!')).toBeVisible({ timeout: 20_000 })
   return mine()
 }
+const submit = (page: Page) => form(page).getByTestId('aiws-ui-submit').click()
 const inPage = async (api: Api, ws: { workspace_id: string }, page: string, title: string) => (await outline(api, ws.workspace_id)).find((e) => e.parent_id === page && e.title === title)
+/** A link in a text, as a reader follows it. */
+const follow = (page: Page, text: string) => page.locator('.aiws-object-link').filter({ hasText: new RegExp(`^${text}$`) }).first().click()
+const drag = async (page: Page, from: { x: number; y: number }, to: { x: number; y: number }) => {
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 6 })
+  await page.mouse.move(to.x, to.y, { steps: 6 })
+  await page.mouse.up()
+}
+const boxOf = async (page: Page, id: string) => (await block(page, id).boundingBox())!
+/** Design mode of the page in front: buttons are Blocks to select, not to press. */
+async function designing(page: Page) {
+  await setCanvasMode(page, 'edit')
+  const toggle = page.getByTestId('aiws-run-toggle')
+  if (await toggle.count() && await toggle.getAttribute('data-interactive') === 'true') await toggle.click()
+}
+/** The links to task pages on a workbench, by the page they open. */
+const entries = async (api: Api, ws: { workspace_id: string }, bench: string): Promise<Record<string, Json>> => {
+  const all = await outline(api, ws.workspace_id)
+  const found: Record<string, Json> = {}
+  for (const cell of all.filter((e) => e.parent_id === bench && e.view_type === 'richtext')) {
+    const target = /"entity_id":"([^"]+)"/.exec(JSON.stringify((await api.read(ALICE, ws.workspace_id, cell.source_id)).content.content))?.[1]
+    if (target) found[target] = cell
+  }
+  return found
+}
 
 test('versions and tasks are pages of ordinary Blocks: no device, no Agent, nothing mixed between two versions', async ({ page, api }) => {
-  test.slow()
+  test.setTimeout(420_000)
   const ws = await create(page, api, `console ${Date.now()}`)
+  const id = ws.workspace_id
   await shot(page, 'config')
   await setCanvasMode(page, 'view')
   // a repository
@@ -85,22 +119,23 @@ test('versions and tasks are pages of ordinary Blocks: no device, no Agent, noth
   await field(page, 'name').getByRole('textbox').fill('app')
   await field(page, 'url').getByRole('textbox').fill('https://token@github.com/acme/app')
   await field(page, 'main').getByRole('checkbox').check()
-  await form(page).getByTestId('aiws-ui-submit').click()
+  await submit(page)
   await expect(page.getByTestId('aiws-ui-error')).toContainText('https://github.com/')
   await page.getByTestId('aiws-ui-back').click()
   await field(page, 'url').getByRole('textbox').fill('https://github.com/acme/app')
-  await form(page).getByTestId('aiws-ui-submit').click()
-  await expect.poll(async () => await rows(api, ws.workspace_id, 'repos')).toMatchObject([{ 名称: 'app', 主仓: true, '同步 Issue': true, 布局: '同级目录' }])
+  await submit(page)
+  await expect.poll(async () => await rows(api, id, 'repos')).toMatchObject([{ 名称: 'app', 主仓: true, '同步 Issue': true, 布局: '同级目录' }])
 
   // a version is a folder with its workbench and its record; the task pages come later
   const bench = await newVersion(page, api, ws, '0.8.0')
-  await expect(titled(page, '启动开发')).toBeVisible({ timeout: 20_000 })
+  await expect(titled(page, '开始开发')).toBeVisible({ timeout: 20_000 })
   await shot(page, 'bench')
-  const all = await outline(api, ws.workspace_id)
+  const all = await outline(api, id)
   const folder = all.find((e) => e.entity_id === bench).parent_id
   expect(all.find((e) => e.entity_id === folder)).toMatchObject({ kind: 'folder', title: '0.8.0' })
   expect(all.filter((e) => e.parent_id === folder).map((e) => e.title).sort()).toEqual(['工作台', '操作记录'])
-  expect((await rows(api, ws.workspace_id, 'versions'))[0]).toMatchObject({ 名称: '0.8.0', 默认: true, 状态: '进行中' })
+  expect((await rows(api, id, 'versions'))[0]).toMatchObject({ 名称: '0.8.0', 默认: true, 状态: '进行中' })
+  expect([await rows(api, id, 'tasks'), await rows(api, id, 'ops')]).toEqual([[], []])
 
   // from a topic of this version
   const topics = (await inPage(api, ws, bench, '主题')).source_id
@@ -108,132 +143,248 @@ test('versions and tasks are pages of ordinary Blocks: no device, no Agent, noth
   const added = await api.commit(ALICE, ws, [{ op: 'table.insert_records', source_id: topics, records: [{ record_id: 'n1', values: { name: '登录重试', detail: '失败后自动再试一次', from: 'app #7 https://github.com/acme/app/issues/7' } }] }])
   expect(added.status, JSON.stringify(added)).toBe('accepted')
   await pick(page, '登录重试')
-  await titled(page, '启动开发').click()
+  await titled(page, '开始开发').click()
   await expect(field(page, 'name').getByRole('textbox')).toHaveValue('登录重试')
   await expect(field(page, 'from').getByRole('textbox')).toHaveValue(/app #7/)
-  await field(page, 'goal').getByRole('textbox').fill('登录失败时自动重试')
-  await field(page, 'slug').getByRole('textbox').fill('login-retry')
   await shot(page, 'new-task')
-  await form(page).getByTestId('aiws-ui-submit').click()
-  await expect(titled(page, '执行 TODO')).toBeVisible({ timeout: 20_000 })
+  const task = await askTask(page, api, ws, { goal: '登录失败时自动重试', slug: 'login-retry' }, '0.8.0')
   await expect(page.getByText('登录失败时自动重试').first()).toBeVisible()
   await shot(page, 'task')
-  const task = (await rows(api, ws.workspace_id, 'tasks'))[0]
-  expect(task).toMatchObject({ 名称: '登录重试', 类型: '开发', 状态: '未开始', 英文名: 'login-retry', 版本: '0.8.0' })
-  expect((await outline(api, ws.workspace_id)).find((e) => e.entity_id === task.任务页.entity_id)).toMatchObject({ parent_id: folder, title: '登录重试' })
+  expect(task).toMatchObject({ 名称: '登录重试', 类型: '开发', 状态: '未开始', 平台: '不限', 英文名: 'login-retry', 版本: '0.8.0' })
+  expect((await outline(api, id)).find((e) => e.entity_id === task.任务页.entity_id)).toMatchObject({ parent_id: folder, title: '登录重试' })
 
-  // the goal and the state are operations of their own, each leaves its line
-  await titled(page, '执行 TODO').click()
+  // the goal and the state are operations of their own, each leaves its line; no directory yet
+  await titled(page, 'DO IT!').click()
   await expect(note(page)).toContainText('准备开发环境')
   await titled(page, '调整目标').click()
   await field(page, 'goal').getByRole('textbox').fill('登录失败时自动重试一次')
   await field(page, 'hint').getByRole('textbox').fill('只试一次')
-  await form(page).getByTestId('aiws-ui-submit').click()
-  await expect(note(page)).toContainText('目标已更新')
+  await submit(page)
+  await expect(note(page)).toContainText('已保存')
   await titled(page, '设状态').click()
   await field(page, 'state').getByRole('combobox').selectOption('进行中')
-  await form(page).getByTestId('aiws-ui-submit').click()
+  await submit(page)
   await expect(note(page)).toContainText('进行中')
-  expect((await rows(api, ws.workspace_id, 'ops')).map((o) => [o.操作, o.结果, o.附加意图 ?? '', o.任务, o.版本]).sort()).toEqual([
-    ['设状态', '未开始 → 进行中', '', task.标识, '0.8.0'], ['调整目标', '已保存', '只试一次', task.标识, '0.8.0'],
-  ])
+  expect((await rows(api, id, 'ops')).map((o) => [o.操作, o.结果, o.附加意图 ?? '', o.任务, o.版本]).sort()).toEqual([
+    ['创建任务', '已创建', '', task.标识, '0.8.0'], ['设状态', '未开始 → 进行中', '', task.标识, '0.8.0'], ['调整目标', '已改目标', '只试一次', task.标识, '0.8.0'],
+  ].sort())
+
+  // the page is on the workbench as a link: it can be moved, stays there when the next one comes, and can go without the task
+  await open(page, ws, bench)
+  const link = (await entries(api, ws, bench))[task.任务页.entity_id].entity_id
+  const placed = async () => (await outline(api, id)).find((e) => e.entity_id === link)?.placement
+  const was = await placed()
+  await designing(page)
+  const box = await boxOf(page, link)
+  await drag(page, { x: box.x + box.width - 12, y: box.y + box.height / 2 }, { x: box.x + box.width - 12, y: box.y + box.height / 2 + 120 })
+  await expect.poll(async () => (await placed()).y).toBeGreaterThan(was.y + 60)
+  const moved = await placed()
+  await open(page, ws, bench)
+  await newTask(page, api, ws, '开始开发', { name: '另一件事', goal: '不动布局' }, '0.8.0')
+  expect(await placed()).toEqual(moved)
+  await open(page, ws, bench)
+  await block(page, link).locator('.aiws-object-link').click()
+  await expect(page.getByText('登录失败时自动重试一次').first()).toBeVisible({ timeout: 20_000 })
+  // back from a task page to its workbench by the version it shows
+  await page.getByTestId('aiws-row').filter({ hasText: '0.8.0' }).last().getByRole('button', { name: '进入画布' }).click({ force: true })
+  await expect(titled(page, '发布测试')).toBeVisible({ timeout: 20_000 })
+  await designing(page)
+  const again = await boxOf(page, link)
+  await page.mouse.click(again.x + again.width - 12, again.y + again.height / 2)
+  await page.keyboard.press('Delete')
+  await expect.poll(placed).toBeUndefined()
+  expect((await rows(api, id, 'tasks')).map((t) => t.名称).sort()).toEqual(['另一件事', '登录重试'])
+  expect((await outline(api, id)).some((e) => e.entity_id === task.任务页.entity_id)).toBe(true)
 
   // a second version; the same name there is another task, asked twice it is the same page
   await open(page, ws, 'config')
   const second = await newVersion(page, api, ws, '0.9.0')
   await expect(titled(page, '集成测试')).toBeVisible({ timeout: 20_000 })
   await expect(page.getByTestId('aiws-row').filter({ hasText: '登录重试' })).toHaveCount(0)
-  const other = await newTask(page, api, ws, '启动开发', { name: '登录重试', goal: '换一种做法' }, '0.9.0')
+  const other = await newTask(page, api, ws, '开始开发', { name: '登录重试', goal: '换一种做法' }, '0.9.0')
   expect(other.任务页.entity_id).not.toBe(task.任务页.entity_id)
-  await expect(titled(page, '执行 TODO')).toBeVisible({ timeout: 20_000 })
   await expect(page.getByText('只试一次')).toHaveCount(0)
   await open(page, ws, second)
-  await newTask(page, api, ws, '启动开发', { name: '登录重试', goal: '第三种' }, '0.9.0')
+  await newTask(page, api, ws, '开始开发', { name: '登录重试', goal: '第三种' }, '0.9.0')
   await expect(page.getByText('换一种做法').first()).toBeVisible({ timeout: 20_000 })
-  expect(await rows(api, ws.workspace_id, 'tasks')).toHaveLength(2)
-  // the record of a version is its own page
-  const log = (await outline(api, ws.workspace_id)).find((e) => e.parent_id === folder && e.title === '操作记录').entity_id
-  await open(page, ws, log)
-  await expect(page.getByTestId('aiws-row')).toHaveCount(2)
+  expect(await rows(api, id, 'tasks')).toHaveLength(3)
 
-  // the default can move, a hidden version comes back; names change, what belongs together stays
-  await open(page, ws, 'config')
-  const nine = (await rows(api, ws.workspace_id, 'versions')).find((v) => v.名称 === '0.9.0')
+  // workbench → record → workbench → configuration, clicked in both versions: each stays in its own
+  for (const [start, lines, mine] of [[bench, 4, '另一件事'], [second, 1, '登录重试']] as const) {
+    await open(page, ws, start)
+    await follow(page, '操作记录')
+    await expect(page.getByTestId('aiws-row').filter({ hasText: '创建任务' }).filter({ hasText: mine })).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('aiws-row')).toHaveCount(lines)
+    await follow(page, '工作台')
+    await expect(titled(page, '发布测试')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('aiws-row').filter({ hasText: '另一件事' })).toHaveCount(start === bench ? 1 : 0)
+    await follow(page, '工作区配置')
+    await expect(titled(page, '新建版本')).toBeVisible({ timeout: 20_000 })
+  }
+
+  // put away the default version, make the other one the default, bring the first back: one default, nothing lost
+  const versions = async () => Object.fromEntries((await rows(api, id, 'versions')).map((v) => [v.名称, [Boolean(v.默认), Boolean(v.隐藏)]]))
+  const shownIn = async (name: string) => (await outline(api, id)).find((e) => e.kind === 'folder' && e.title === name)?.unlisted !== true
+  await pick(page, '0.8.0')
+  await titled(page, '收起选中的版本').click()
+  await expect(note(page)).toContainText('已收起')
+  await expect.poll(versions).toEqual({ '0.8.0': [true, true], '0.9.0': [false, false] })
+  expect(await shownIn('0.8.0')).toBe(false)
+  await expect(block(page, 'versions-view').getByTestId('aiws-row').filter({ hasText: '0.8.0' })).toHaveCount(0)
+  await shot(page, 'config-hidden')
   await pick(page, '0.9.0')
   await titled(page, '设为默认版本').click()
-  await expect.poll(async () => Object.fromEntries((await rows(api, ws.workspace_id, 'versions')).map((v) => [v.名称, Boolean(v.默认)]))).toEqual({ '0.8.0': false, '0.9.0': true })
-  const set = async (field_id: string, value: string) => {
-    const row = (await api.table(ALICE, ws.workspace_id, { source_id: 'versions' })).rows.find((r: Json) => r.record_id === nine._id) as Json
-    expect((await api.commit(ALICE, ws, [{ op: 'table.set_values', source_id: 'versions', values: [{ record_id: nine._id, field_id, value, expect: { rev: row.revs[field_id] ?? 0 } }] }])).status).toBe('accepted')
-  }
-  await set('state', 'hidden')
-  await expect(page.getByTestId('aiws-row').filter({ hasText: '0.9.0' })).toHaveCount(0)
-  await set('state', 'active')
-  await set('name', '秋季版')
+  await expect.poll(versions).toEqual({ '0.8.0': [false, true], '0.9.0': [true, false] })
+  // its pages still open by their address, with what is on them
+  await open(page, ws, bench)
+  await expect(page.getByTestId('aiws-row').filter({ hasText: '另一件事' })).toBeVisible()
+  await open(page, ws, 'config')
+  await pick(page, '0.8.0')
+  await titled(page, '恢复选中的版本').click()
+  await expect.poll(versions).toEqual({ '0.8.0': [false, false], '0.9.0': [true, false] })
+  expect(await shownIn('0.8.0')).toBe(true)
+  // a name changes, what belongs together stays
+  const nine = (await rows(api, id, 'versions')).find((v) => v.名称 === '0.9.0')
+  const row = (await api.table(ALICE, id, { source_id: 'versions' })).rows.find((r: Json) => r.record_id === nine._id) as Json
+  expect((await api.commit(ALICE, ws, [{ op: 'table.set_values', source_id: 'versions', values: [{ record_id: nine._id, field_id: 'name', value: '秋季版', expect: { rev: row.revs.name ?? 0 } }] }])).status).toBe('accepted')
   await expect(page.getByTestId('aiws-row').filter({ hasText: '秋季版' })).toBeVisible()
   await open(page, ws, second)
   await expect(page.getByTestId('aiws-row').filter({ hasText: '登录重试' })).toBeVisible()
 })
 
-test('the person goes on designing: a copied button, a check list for the next tasks, own diagrams that stay', async ({ page, api, context }) => {
-  test.slow()
+test('the person goes on designing: a copied button with its own platform, a check list for the next tasks, own diagrams that stay', async ({ page, api, context }) => {
+  test.setTimeout(420_000)
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const ws = await create(page, api, `console design ${Date.now()}`)
+  const id = ws.workspace_id
   await setCanvasMode(page, 'view')
   const bench = await newVersion(page, api, ws, '0.8.0')
   await expect(titled(page, '集成测试')).toBeVisible({ timeout: 20_000 })
-  const before = await newTask(page, api, ws, '集成测试', {}, '0.8.0')
-  expect(before).toMatchObject({ 名称: '集成测试', 类型: '测试' })
-  await expect(titled(page, '执行 TODO')).toBeVisible({ timeout: 20_000 })
+  const before = await newTask(page, api, ws, '集成测试', { name: '早先的测试' }, '0.8.0')
+  expect(before).toMatchObject({ 类型: '测试', 平台: '不限' })
 
-  // the test button, copied and given its own name and goal in the properties
-  await openWorkspacePage(page, ALICE, ws.workspace_id, bench)
+  // the test button, copied; the copy gets a title, a name, a goal and a platform in the properties
+  await openWorkspacePage(page, ALICE, id, bench)
   const button = (await inPage(api, ws, bench, '集成测试')).entity_id
-  await setCanvasMode(page, 'edit')
-  const design = page.getByTestId('aiws-run-toggle')
-  if (await design.getAttribute('data-interactive') === 'true') await design.click()
+  const preset = async (cell: string) => (await api.read(ALICE, id, cell)).content.payload.on.click.ui
+  const original = await preset(button)
+  await designing(page)
   await block(page, button).click()
   await page.keyboard.press('ControlOrMeta+c')
   await page.keyboard.press('ControlOrMeta+v')
-  await expect.poll(async () => (await outline(api, ws.workspace_id)).filter((e) => e.parent_id === bench && e.title === '集成测试')).toHaveLength(2)
-  const copy = (await outline(api, ws.workspace_id)).find((e) => e.parent_id === bench && e.title === '集成测试' && e.entity_id !== button).entity_id
+  await expect.poll(async () => (await outline(api, id)).filter((e) => e.parent_id === bench && e.title === '集成测试')).toHaveLength(2)
+  const copy = (await outline(api, id)).find((e) => e.parent_id === bench && e.title === '集成测试' && e.entity_id !== button).entity_id
   await openProperties(page)
+  await page.getByTestId('aiws-props-title').fill('Windows 升级回归')
+  await page.getByTestId('aiws-props-title').blur()
   await page.getByTestId('aiws-ui-preset-name').fill('Windows 升级回归')
   await page.getByTestId('aiws-ui-preset-goal').fill('从 0.7.1 升级到这个版本，在 Windows 上回归')
   await page.getByTestId('aiws-ui-preset-goal').blur()
-  await expect.poll(async () => (await api.read(ALICE, ws.workspace_id, copy)).content.payload.on.click.ui.config).toMatchObject({ kind: '测试', name: 'Windows 升级回归' })
-  expect((await api.read(ALICE, ws.workspace_id, button)).content.payload.on.click.ui.config.name).toBe('集成测试')
+  await page.getByTestId('aiws-ui-preset-os').selectOption('Windows')
+  await page.getByTestId('aiws-ui-preset-runtime').fill('Windows 开发机')
+  await page.getByTestId('aiws-ui-preset-runtime').blur()
+  await expect.poll(async () => (await preset(copy)).config).toMatchObject({ kind: '测试', name: 'Windows 升级回归', os: 'Windows', runtime: 'Windows 开发机' })
+  await shot(page, 'design-preset')
+  // both are the same macro with the same sample, and no macro was made
+  expect(await preset(button)).toEqual(original)
+  expect((await preset(copy)).samples).toEqual(original.samples)
+  expect((await api.read(ALICE, id, copy)).content.payload.on.click.wish_id).toBe((await api.read(ALICE, id, button)).content.payload.on.click.wish_id)
+  await page.getByTestId('aiws-props-close').click()
 
-  // a check list on the sample, a diagram and a risk table on the workbench
-  const table = (id: string, folder: string, title: string, rows: string[]) => [
-    { op: 'entity.create', entity_id: id, type_id: 'buckyos.table-source', parent_id: folder, order_key: 'x', name: title, payload: { fields: [{ field_id: 'item', name: '检查项', type: 'text' }] } },
-    { op: 'table.insert_records', source_id: id, records: rows.map((item, i) => ({ record_id: `r${i}`, values: { item } })) },
-  ]
-  const contents = (await outline(api, ws.workspace_id)).find((e) => e.entity_id === bench).content_folder_id
-  const designed = await api.commit(ALICE, ws, [
-    ...table('checks', 's-task-content', '验收清单', ['能安装', '能升级']),
-    { op: 'entity.create', entity_id: 'checks-view', type_id: 'buckyos.cell', parent_id: 's-task', order_key: 'z', payload: { title: '验收清单', view: { type: 'table' }, source_ref: { entity_id: 'checks' } } },
-    ...table('risks', contents, '风险表', ['升级中断']),
-    { op: 'entity.create', entity_id: 'risks-view', type_id: 'buckyos.cell', parent_id: bench, order_key: 'z', placement: { x: 40, y: 1200, w: 480, h: 240 }, payload: { title: '风险表', view: { type: 'table' }, source_ref: { entity_id: 'risks' } } },
-    { op: 'entity.create', entity_id: 'chart-data', type_id: 'buckyos.richtext', parent_id: contents, order_key: 'y', payload: { content: { type: 'doc', content: [{ type: 'paragraph', attrs: { block_id: 'p1' }, content: [{ type: 'text', text: '架构图：网关 → 服务' }] }] } } },
-    { op: 'entity.create', entity_id: 'chart', type_id: 'buckyos.cell', parent_id: bench, order_key: 'zz', placement: { x: 560, y: 1200, w: 480, h: 240 }, payload: { title: '架构图', view: { type: 'richtext' }, source_ref: { entity_id: 'chart-data' } } },
-  ])
-  expect(designed.status, JSON.stringify(designed)).toBe('accepted')
+  // moved, and joined to the button it was copied from
+  await page.getByTestId('aiws-canvas').press('Escape')
+  const start = await boxOf(page, copy)
+  const target = { x: start.x + start.width / 2 + 40, y: start.y + start.height / 2 + 130 }
+  const at = (await outline(api, id)).find((e) => e.entity_id === copy).placement
+  await drag(page, { x: start.x + start.width / 2, y: start.y + start.height / 2 }, target)
+  await expect.poll(async () => (await outline(api, id)).find((e) => e.entity_id === copy).placement.y).toBeGreaterThan(at.y + 60)
+  await page.keyboard.press('Escape')
+  await page.getByTestId('aiws-tool-insert-connector').click()
+  const [a, b] = [await boxOf(page, button), await boxOf(page, copy)]
+  await drag(page, { x: a.x + a.width / 2, y: a.y + a.height / 2 }, { x: b.x + b.width / 2, y: b.y + b.height / 2 })
+  const lines = async () => (await outline(api, id)).filter((e) => e.parent_id === bench && e.connector)
+  await expect.poll(async () => (await lines()).map((e) => [e.connector.start?.entity_id, e.connector.end?.entity_id])).toEqual([[button, copy]])
+  await page.keyboard.press('Escape')
 
+  // a risk table drawn on the workbench
+  await page.getByTestId('aiws-tool-table').click()
+  await page.getByTestId('aiws-tool-insert-table').click()
+  const canvas = (await page.getByTestId('aiws-canvas').boundingBox())!
+  const tables = async (parent: string) => (await outline(api, id)).filter((e) => e.parent_id === parent && e.view_type === 'table')
+  const had = (await tables(bench)).map((e) => e.entity_id)
+  await page.mouse.click(canvas.x + canvas.width - 260, canvas.y + canvas.height - 180)
+  await expect.poll(async () => (await tables(bench)).length).toBe(had.length + 1)
+  const risks = (await tables(bench)).find((e) => !had.includes(e.entity_id))
+  const writeFirst = async (source: string, text: string) => {
+    const { rows: [first] } = await api.table(ALICE, id, { source_id: source, limit: 1 })
+    const [column] = (await api.read(ALICE, id, source)).content.fields
+    const cell = page.getByTestId(`aiws-cell-${first.record_id}-${column.field_id}`)
+    await cell.dblclick()
+    await cell.getByRole('textbox').fill(text)
+    await cell.getByRole('textbox').press('Enter')
+    await expect.poll(async () => JSON.stringify((await api.table(ALICE, id, { source_id: source })).rows)).toContain(text)
+  }
+  await writeFirst(risks.source_id, '升级中断')
+  await shot(page, 'design-bench')
+
+  // a check list at the end of the sample, from the menu of the page
+  await openWorkspacePage(page, ALICE, id, 's-task')
+  await setCanvasMode(page, 'edit')
+  await page.getByText('这里的内容每个任务各有一份').click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.press('Enter')
+  const sample = (await tables('s-task')).map((e) => e.entity_id)
+  await page.keyboard.type('/表格')
+  await page.getByTestId('aiws-slash-block-table').click()
+  await expect.poll(async () => (await tables('s-task')).length).toBe(sample.length + 1)
+  const checks = (await tables('s-task')).find((e) => !sample.includes(e.entity_id))
+  await page.getByTestId(`aiws-cell-title-${checks.entity_id}`).dblclick()
+  await page.getByTestId(`aiws-cell-title-input-${checks.entity_id}`).fill('验收清单')
+  await page.getByTestId(`aiws-cell-title-input-${checks.entity_id}`).press('Enter')
+  await expect.poll(async () => (await outline(api, id)).find((e) => e.entity_id === checks.entity_id).title).toBe('验收清单')
+  await writeFirst(checks.source_id, '能升级')
+  await shot(page, 'design-sample')
+
+  // the copy and the original each make a task with a check list of its own; the one made before stays as it was
   await open(page, ws, bench)
   await block(page, copy).getByTestId('aiws-macro-button').click()
   await expect(field(page, 'goal').getByRole('textbox')).toHaveValue(/0\.7\.1/)
-  await form(page).getByTestId('aiws-ui-submit').click()
-  const made = async () => (await rows(api, ws.workspace_id, 'tasks')).find((t) => t.名称 === 'Windows 升级回归')
-  await expect.poll(made).toBeTruthy()
-  const list = await inPage(api, ws, (await made()).任务页.entity_id, '验收清单')
-  expect((await rows(api, ws.workspace_id, list.source_id)).map((r) => r.检查项)).toEqual(['能安装', '能升级'])
-  expect(await inPage(api, ws, before.任务页.entity_id, '验收清单')).toBeUndefined()
+  await expect(field(page, 'os').getByRole('combobox')).toHaveValue('Windows')
+  await expect(field(page, 'runtime').getByRole('combobox').locator('option:checked')).toHaveText('Windows 开发机')
+  await shot(page, 'new-windows-task')
+  const windows = await askTask(page, api, ws, {}, '0.8.0')
+  await open(page, ws, bench)
+  await block(page, button).getByTestId('aiws-macro-button').click()
+  await expect(field(page, 'os').getByRole('combobox')).toHaveValue('不限')
+  // what is asked for and the device chosen do not agree: said, and corrected
+  await field(page, 'os').getByRole('combobox').selectOption('Linux')
+  await field(page, 'runtime').getByRole('combobox').selectOption({ label: 'Windows 开发机' })
+  await submit(page)
+  await expect(page.getByTestId('aiws-ui-error')).toContainText('和想用的平台 Linux 不符')
+  await page.getByTestId('aiws-ui-back').click()
+  const linux = await askTask(page, api, ws, { runtime: 'Linux 开发机' }, '0.8.0')
+  expect([windows, linux].map((t) => [t.名称, t.类型, t.平台, t['首选 Runtime'].selector.record_id])).toEqual([['Windows 升级回归', '测试', 'Windows', 'windows'], ['集成测试', '测试', 'Linux', 'linux']])
+  const lists = await Promise.all([windows, linux, before].map((t) => inPage(api, ws, t.任务页.entity_id, '验收清单')))
+  expect(lists[2]).toBeUndefined()
+  expect(new Set([checks.source_id, lists[0].source_id, lists[1].source_id]).size).toBe(3)
+  for (const list of lists.slice(0, 2)) expect(JSON.stringify((await api.table(ALICE, id, { source_id: list.source_id })).rows)).toContain('能升级')
 
+  // after a reload and another version, the workbench is as it was drawn, and the next version has the sample's own
   await page.reload()
   await open(page, ws, bench)
-  await expect(page.getByText('架构图：网关 → 服务')).toBeAttached()
-  await expect(block(page, 'risks-view')).toContainText('升级中断')
+  await expect(block(page, risks.entity_id)).toContainText('升级中断')
+  await expect(block(page, copy).getByTestId('aiws-macro-button')).toHaveText('Windows 升级回归')
+  await shot(page, 'design-done')
+  const kept = (await outline(api, id)).filter((e) => e.parent_id === bench).map((e) => [e.entity_id, e.placement])
+  await open(page, ws, 'config')
+  const next = await newVersion(page, api, ws, '0.9.0')
+  await expect(titled(page, '集成测试')).toBeVisible({ timeout: 20_000 })
+  expect((await outline(api, id)).filter((e) => e.parent_id === bench).map((e) => [e.entity_id, e.placement])).toEqual(kept)
+  expect(await inPage(api, ws, next, 'Windows 升级回归')).toBeUndefined()
+  // a preset that names no Runtime of the table: the task is made, and it is said
+  const after = await newTask(page, api, ws, '集成测试', { name: '下个版本的测试' }, '0.9.0')
+  expect(await inPage(api, ws, after.任务页.entity_id, '验收清单')).toBeTruthy()
+  expect(new Set((await rows(api, id, 'tasks')).map((t) => t.任务页.entity_id)).size).toBe(4)
 })
 
 class Console extends Lab {

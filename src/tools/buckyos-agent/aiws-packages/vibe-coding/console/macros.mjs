@@ -12,53 +12,58 @@ const sha = (text) => createHash('sha256').update(text).digest('hex')
 const canonical = (v) => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])])) : v
 export const assets = []
 
-const task = ['标识', '名称', '类型', '状态', '目标', '来源', '英文名', '分支', 'Runtime', '目录', '仓库清单', '版本']
+const task = ['标识', '名称', '类型', '状态', '目标', '来源', '平台', '对象仓库', 'PR', '提交', '候选包', '包摘要', '英文名', '分支', '所在设备', '目录', '当前提交', '环境', '仓库清单', '版本']
 const ops = ['运行', '操作', '对象', '结果', '目标', '附加意图', '报告', '设备', '任务', '版本']
 const devices = ['linux', 'macos', 'windows'].map((resource) => ({ id: 'external.run', version: 1, resource, max_calls: 1 }))
 const github = (name, max_calls) => ({ id: 'github.' + name, version: 1, resource: 'github', max_calls })
 const runtime = { type: 'resource', command: 'external.run', title: 'Runtime' }
 const agent = { type: 'enum', title: '执行者', values: ['codex', 'claude'], default: 'codex' }
 const hint = { type: 'text', title: '附加意图', optional: true, max: 4000 }
-const theTask = { type: 'record', input: 'tasks', title: '任务', show: ['名称', '类型', '分支', '目录'] }
+const theTask = { type: 'record', input: 'tasks', title: '任务', show: ['名称', '类型', '平台', '所在设备', '目录', '分支'] }
+const repos = ['名称', '目标分支', '主仓', '布局', '目录']
+const runtimes = ['名称', '系统', '资源别名']
+const files = ['清单名', '仓库', '放到', '必需']
+const pulls = ['仓库', '编号', '提交']
 
 const back = {
   issues: {
     title: '同步 Issue', about: '读取勾选了「同步 Issue」的仓库，首次收录打开的 Issue，之后增量更新。只读 GitHub，保留人工补充和处理结果。',
     commands: [github('issues', 60)], confirm: false,
     inputs: { repos: ['名称', '地址', '同步 Issue', '已同步到', '续读位置'], issues: ['标识', '标题', '状态', '正文'] },
-    results: { issues: ['标识', '标题', '地址', '仓库', '编号', '状态', '正文', '作者', '更新时间'], repos: ['同步结果', '同步时间', '已同步到', '续读位置'] },
+    results: { issues: ['标识', '标题', '地址', '仓库', '编号', '状态', '正文', '作者', '更新时间'], repos: ['同步结果', '同步时间', '已同步到', '续读位置'] }, log: true,
   },
   pulls: {
-    title: '同步 PR', about: '读取勾选了「同步 PR」的仓库。PR 按分支归到对应任务的版本，没有任务的归到默认版本。只读 GitHub。',
-    commands: [github('pulls', 40), github('pull', 50)], confirm: false,
-    inputs: { repos: ['名称', '地址', '同步 PR'], versions: ['标识', '默认', '状态'], tasks: ['分支', '版本'], pulls: ['标识', '标题', '状态', '仓库', '编号', '提交', '版本'] },
-    results: { pulls: ['标识', '标题', '状态', '仓库', '编号', '分支', '目标分支', '作者', '地址', '提交', '版本', '更新时间'] }, text: true,
+    title: '同步 PR', about: '读取勾选了「同步 PR」的仓库。PR 按仓库和分支归到对应任务的版本。新的 PR 找不到任务时，归到按下按钮的那个版本，没有指定时归到默认版本。只读 GitHub。',
+    commands: [github('pulls', 40), github('pull', 50)], confirm: false, params: { version: { type: 'text', title: '版本', optional: true, max: 256 } },
+    inputs: { repos: ['名称', '地址', '同步 PR'], versions: ['标识', '默认', '隐藏'], tasks: ['仓库清单', '版本'], pulls: ['标识', '标题', '状态', '仓库', '编号', '提交', '版本'] },
+    results: { pulls: ['标识', '标题', '状态', '仓库', '编号', '分支', '目标分支', '作者', '地址', '提交', '版本', '更新时间'] }, log: true,
   },
   setup: {
-    title: '准备开发环境', about: '在选定的 Runtime 上定位授权仓库，为任务建立分支和工作树，按清单放好私有文件。再次运行沿用原目录，不覆盖已有内容。',
+    title: '准备开发环境', about: '在选定的 Runtime 上定位授权仓库，为任务建立目录。开发任务从版本的目标分支建立开发分支，审查和测试直接检出要检查的提交。按清单放好私有文件，核对候选包。再次运行沿用原目录，不覆盖已有内容。',
     commands: devices, confirm: true, exclusive: 'task', params: { task: theTask, runtime },
-    inputs: { tasks: task, repos: ['名称', '目标分支', '主仓', '布局', '目录'], files: ['清单名', '仓库', '放到', '必需'] },
-    results: { tasks: ['Runtime', '目录', '分支', '环境', 'Agent 说明', '仓库清单'] }, log: true,
+    inputs: { tasks: task, versions: ['标识', '目标分支'], repos, files, runtimes },
+    results: { tasks: ['所在设备', '目录', '分支', '当前提交', '包摘要', '环境', 'Agent 说明', '仓库清单'] }, log: true,
   },
   plan: {
     title: '生成或调整计划', about: '让执行者只读查看任务目录，按目标和附加意图拆出或调整 TODO。不删除已有的 TODO，已完成的保持原样。',
     commands: devices, confirm: true, exclusive: 'task', params: { task: theTask, hint, agent, runtime },
-    inputs: { tasks: task, prompts: ['操作', '提示词'], todos: ['标识', '任务', '任务项', '说明', '状态'] },
+    inputs: { tasks: task, files, runtimes, pulls, prompts: ['操作', '提示词'], todos: ['标识', '任务', '任务项', '说明', '状态'] },
     results: { todos: ['标识', '任务', '任务项', '说明', '状态', '顺序'] }, log: true,
   },
   run: {
-    title: '执行任务', about: '在任务目录里启动执行者。「修改代码」会留下改动和提交，不推送。「只产出报告」用于审查和测试，代码有变化时报错。',
+    title: '执行任务', about: '在任务目录里启动执行者。「修改代码」会留下改动和提交，不推送。「只产出报告」用于审查和测试，代码有变化时报错。执行前核对目录里的提交和候选包，报告写明实际检查的对象。',
     commands: devices, confirm: true, exclusive: 'task',
     params: { task: theTask, todo: { type: 'record', input: 'todos', title: 'TODO', optional: true, show: ['任务项', '说明', '状态'] }, mode: { type: 'enum', title: '方式', values: ['修改代码', '只产出报告'] }, hint, agent, runtime },
-    inputs: { tasks: task, prompts: ['操作', '提示词'], todos: ['标识', '任务', '任务项', '说明', '状态'] },
-    results: { todos: ['状态', '结果'], tasks: ['状态'] }, log: true,
+    inputs: { tasks: task, files, runtimes, pulls, prompts: ['操作', '提示词'], todos: ['标识', '任务', '任务项', '说明', '状态'] },
+    results: { todos: ['状态', '结果'], tasks: ['状态', '当前提交'] }, log: true,
   },
 }
 export const backs = Object.keys(back)
 
 export const fronts = {
   repo: '添加仓库', version: '新建版本', default: '设为默认版本', task: '创建任务',
-  goal: '调整目标', plan: '生成或调整计划', setup: '准备开发环境', run: '执行 TODO', state: '设状态',
+  goal: '调整目标', plan: '生成或调整计划', setup: '准备开发环境', run: 'DO IT!', state: '设状态',
+  sync: '同步', hide: '收起或恢复版本', history: '查看运行',
 }
 
 const program = (key, source, manifest, api_version, produces) => {
@@ -90,19 +95,19 @@ export function backOp(key, order) {
   const manifest = canonical({
     ...declaration,
     inputs: Object.fromEntries(Object.entries(inputs).map(([name, fields]) => [name, { entity_id: name, type_id: 'buckyos.table-source', fields: fieldsOf(name, fields) }])),
-    results: { ...Object.fromEntries(Object.entries(results).map(([name, fields]) => [name, { type: 'table_rows', input: name, fields: fieldsOf(name, fields) }])), ...(spec.text ? { report: { type: 'richtext' } } : {}) },
+    results: Object.fromEntries(Object.entries(results).map(([name, fields]) => [name, { type: 'table_rows', input: name, fields: fieldsOf(name, fields) }])),
   })
   const names = Object.keys(manifest.results)
   const op = wish('back-' + key, order, spec.title, spec.about, {
     inputs: Object.keys(inputs).map((name) => input(name, name)), output: { container_id: 'macros', surface_id: 'config', name: spec.title }, program: program(key, source, manifest, 4, names),
   })
-  op.payload.analysis.output_contract = { results: names.map((name) => ({ name, ...(name === 'report' ? { type: 'richtext', title: spec.title } : { type: 'table_rows', target: name }) })), placement: 'below_wish' }
+  op.payload.analysis.output_contract = { results: names.map((name) => ({ name, type: 'table_rows', target: name })), placement: 'below_wish' }
   return op
 }
 
 export async function frontOp(key, order) {
   const { contract } = await import(new URL('./front/' + key + '.js', import.meta.url).href)
-  return wish('front-' + key, order, fronts[key], fronts[key], { inputs: [], program: program('front-' + key, read('./front/' + key + '.js'), canonical({ inputs: {}, results: {}, ui: contract }), 5, []) })
+  return wish('front-' + key, order, fronts[key], fronts[key], { inputs: [], program: program('front-' + key, read('./front/' + key + '.js') + '\n' + read('./front/lib.js'), canonical({ inputs: {}, results: {}, ui: contract }), 5, []) })
 }
 
 /** The request each workbench has a copy of, with its version's own topics. */

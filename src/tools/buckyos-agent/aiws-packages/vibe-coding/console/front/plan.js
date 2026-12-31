@@ -13,14 +13,11 @@ export const contract = {
 export default async function main(ui) {
   const task = await ui.block('task').selectedRecord()
   if (!task) return ui.notice('这一页没有对应的任务，请从版本工作台创建。')
-  if (!task.fields.目标) return ui.notice('请先填写目标。')
-  const answer = await ui.dialog('ask', { goal: task.fields.目标, agent: ui.config.agent })
+  const f = task.fields
+  if (!f.目标) return ui.notice('请先填写目标。')
+  if (notReady(f)) return ui.notice('计划要对照代码来写。' + notReady(f) + '也可以直接在 TODO 里手工添加。')
+  const answer = await ui.dialog('ask', { goal: f.目标, agent: ui.config.agent })
   if (answer.cancelled) return
   const { hint, agent } = answer.values
-  const run = await ui.callBackend('plan', { task: task.record_id, hint: hint ?? '', agent, ...(task.fields.Runtime ? { runtime: task.fields.Runtime } : {}) })
-  if (run.cancelled) return
-  const line = { key: run.run_id, fields: { 运行: run.run_id, 操作: '生成计划', 对象: task.fields.名称, 目标: task.fields.目标, 附加意图: hint, 任务: task.fields.标识, 版本: task.fields.版本, 时间: new Date().toISOString() } }
-  await ui.save({ ops: [line] })
-  const end = await ui.waitRun(run.run_id)
-  if (end.state !== 'succeeded') await ui.save({ ops: [{ key: run.run_id, fields: { 结果: end.state === 'cancelled' ? '已取消' : '失败', 报告: end.error?.detail ?? '' } }] })
+  await logged(ui, 'plan', { task: task.record_id, hint: hint ?? '', agent, runtime: f.所在设备 }, { 操作: '生成计划', 对象: f.名称, 目标: f.目标, 附加意图: hint, 任务: f.标识, 版本: f.版本 })
 }
