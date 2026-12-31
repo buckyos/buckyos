@@ -36,7 +36,6 @@ pub enum ExecutorOp {
     OpenStream,
     Describe,
     Exec,
-    AiwsJob,
     Read,
     Write,
     Edit,
@@ -56,11 +55,10 @@ pub enum ExecutorOp {
 }
 
 impl ExecutorOp {
-    pub const ALL: [ExecutorOp; 16] = [
+    pub const ALL: [ExecutorOp; 15] = [
         ExecutorOp::OpenStream,
         ExecutorOp::Describe,
         ExecutorOp::Exec,
-        ExecutorOp::AiwsJob,
         ExecutorOp::Read,
         ExecutorOp::Write,
         ExecutorOp::Edit,
@@ -80,7 +78,6 @@ impl ExecutorOp {
             ExecutorOp::OpenStream => "open_stream",
             ExecutorOp::Describe => "describe",
             ExecutorOp::Exec => "exec",
-            ExecutorOp::AiwsJob => "aiws_job",
             ExecutorOp::Read => "read",
             ExecutorOp::Write => "write",
             ExecutorOp::Edit => "edit",
@@ -104,7 +101,6 @@ impl ExecutorOp {
         matches!(
             self,
             ExecutorOp::Exec
-                | ExecutorOp::AiwsJob
                 | ExecutorOp::Write
                 | ExecutorOp::Edit
                 | ExecutorOp::Mkdir
@@ -183,81 +179,6 @@ impl ComputerAccess {
 /// `owner_agents` policy is open: `agent-<12 hex of sha256(agent_did)>`.
 pub fn owner_agent_profile_id(agent_did: &str) -> String {
     format!("agent-{}", &hex_lower(&Sha256::digest(agent_did.as_bytes()))[..12])
-}
-
-const AIWS_NODE_PROFILE_PREFIX: &str = "aiws-ws-";
-pub const AIWS_NODE_PROFILE_OPS: [ExecutorOp; 11] = [
-    ExecutorOp::OpenStream,
-    ExecutorOp::Describe,
-    ExecutorOp::AiwsJob,
-    ExecutorOp::Query,
-    ExecutorOp::Cancel,
-    ExecutorOp::Mkdir,
-    ExecutorOp::Stat,
-    ExecutorOp::Read,
-    ExecutorOp::Write,
-    ExecutorOp::Rename,
-    ExecutorOp::Remove,
-];
-
-pub fn aiws_node_profile_id(
-    node_did: &str,
-    agent_did: &str,
-    workspace_id: &str,
-    coding: bool,
-) -> String {
-    let scope = serde_json::to_vec(&(node_did, agent_did, workspace_id, coding))
-        .expect("AIWS profile scope is a tuple of strings and a boolean");
-    let hash = hex_lower(&Sha256::digest(scope));
-    format!("{AIWS_NODE_PROFILE_PREFIX}{}", &hash[..32])
-}
-
-fn has_aiws_id(id: &str, prefix: &str) -> bool {
-    id.strip_prefix(prefix).is_some_and(|hash| {
-        hash.len() == 32
-            && hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
-}
-
-pub fn is_aiws_node_profile_id(id: &str) -> bool {
-    has_aiws_id(id, AIWS_NODE_PROFILE_PREFIX)
-}
-
-pub fn aiws_node_directory_id(node_did: &str, workspace: &str, coding: bool) -> String {
-    let scope = serde_json::to_vec(&(node_did, workspace, coding))
-        .expect("AIWS directory scope is a tuple of strings and a boolean");
-    let hash = hex_lower(&Sha256::digest(scope));
-    format!("aiws-dir-{}", &hash[..32])
-}
-
-pub fn is_aiws_node_directory_id(id: &str) -> bool {
-    has_aiws_id(id, "aiws-dir-")
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "schema", deny_unknown_fields)]
-pub enum AiwsNodeDirectory {
-    #[serde(rename = "aiws.directory/1")]
-    V1 {
-        root: String,
-        run_as: Option<ExecutorRunAs>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        legacy_agent: Option<String>,
-    },
-}
-
-impl AiwsNodeDirectory {
-    pub fn name(&self, node: &str, workspace: &str, coding: bool) -> String {
-        match self {
-            Self::V1 {
-                legacy_agent: Some(agent),
-                ..
-            } => aiws_node_profile_id(node, agent, workspace, coding),
-            _ => aiws_node_directory_id(node, workspace, coding),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,7 +344,7 @@ pub struct OwnerAgentsPolicy {
     pub workdir_roots: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Operations granted at most. AIWS jobs always require an explicit grant.
+    /// Operations granted at most (empty: all).
     #[serde(default, deserialize_with = "read_policy_ops")]
     pub ops: Vec<ExecutorOp>,
     /// ComputerUse granted.
@@ -461,7 +382,7 @@ impl OwnerAgentsPolicy {
     /// The ops the policy grants, control ops always included.
     pub fn effective_ops(&self) -> Vec<ExecutorOp> {
         let mut ops: BTreeSet<ExecutorOp> = if self.ops.is_empty() {
-            ExecutorOp::ALL.into_iter().filter(|op| *op != ExecutorOp::AiwsJob).collect()
+            ExecutorOp::ALL.into_iter().collect()
         } else {
             self.ops.iter().copied().collect()
         };
@@ -492,8 +413,6 @@ pub struct ExecutorSettings {
     pub allowed_devices: Vec<String>,
     #[serde(default)]
     pub profiles: BTreeMap<String, ExecutorProfile>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub aiws_dirs: BTreeMap<String, AiwsNodeDirectory>,
     /// Absent: the node was never initialized for the owner's Agents;
     /// `enabled = false`: the administrator closed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -529,7 +448,6 @@ impl From<StoredExecutorSettings> for ExecutorSettings {
             enabled: stored.enabled,
             allowed_devices: stored.allowed_devices,
             profiles: stored.profiles,
-            aiws_dirs: BTreeMap::new(),
             owner_agents: stored.owner_agents,
             limits: stored.limits,
         }
@@ -561,133 +479,6 @@ impl ExecutorSettings {
         }
         self.limits.validate()
     }
-}
-
-pub struct AiwsNodeAccount<'a> {
-    pub run_as: Option<&'a ExecutorRunAs>,
-    pub roots: &'a [String],
-    pub isolated: bool,
-}
-
-pub fn aiws_node_account_and_roots<'a>(
-    executor: &'a ExecutorSettings,
-    agent_did: &str,
-    coding: bool,
-) -> Option<AiwsNodeAccount<'a>> {
-    let owner = executor.owner_agents.as_ref()?;
-    if !executor.enabled
-        || !owner.enabled
-        || !agent_did.starts_with("did:")
-        || agent_did.contains('*')
-        || executor.profiles.contains_key(&owner_agent_profile_id(agent_did))
-        || !owner.effective_ops().contains(&ExecutorOp::Exec)
-    {
-        return None;
-    }
-    owner.validate().ok()?;
-    let isolated = owner.env.get("AIWS_ISOLATED").is_some_and(|v| v == "1");
-    if isolated && !coding {
-        return None;
-    }
-    if coding && !isolated {
-        if let Some(dedicated) = executor.profiles.get("aiws-coding") {
-            dedicated.validate("aiws-coding").ok()?;
-            let separate = dedicated.run_as.as_ref()?;
-            if separate.uid == owner.run_as.as_ref()?.uid
-                || dedicated.ops != [ExecutorOp::OpenStream]
-                || !dedicated.principals.iter().any(|p| p == agent_did)
-                || dedicated.env.get("AIWS_ISOLATED")?.as_str() != "1"
-            {
-                return None;
-            }
-            return Some(AiwsNodeAccount {
-                run_as: Some(separate),
-                roots: &dedicated.workdir_roots,
-                isolated: true,
-            });
-        }
-    }
-    Some(AiwsNodeAccount {
-        run_as: owner.run_as.as_ref(),
-        roots: &owner.workdir_roots,
-        isolated,
-    })
-}
-
-pub fn aiws_node_profile_is_coding(
-    node_did: &str,
-    id: &str,
-    profile: &ExecutorProfile,
-) -> Option<bool> {
-    let [agent] = profile.principals.as_slice() else {
-        return None;
-    };
-    if profile.workdir_roots.len() != 1 {
-        return None;
-    }
-    let kind = profile.env.get("AIWS_JOB_KIND").map(String::as_str);
-    let coding = match (kind, profile.env.get("AIWS_ISOLATED")?.as_str()) {
-        (Some("coding"), "0") | (None, "1") => true,
-        (None, "0") => false,
-        _ => return None,
-    };
-    let workspace = profile.env.get("AIWS_WORKSPACES")?;
-    let repos = profile.env.get("AIWS_REPOS")?;
-    if workspace.is_empty()
-        || workspace.contains([',', '*'])
-        || workspace.trim() != workspace
-        || repos.contains('*')
-        || repos.split(',').any(|repo| repo.trim().is_empty())
-        || id != aiws_node_profile_id(node_did, agent, workspace, coding)
-        || profile.validate(id).is_err()
-        || !profile.ops.contains(&ExecutorOp::AiwsJob)
-        || !profile.ops.iter().all(|op| AIWS_NODE_PROFILE_OPS.contains(op))
-    {
-        return None;
-    }
-    Some(coding)
-}
-
-pub fn aiws_node_profile_active(
-    executor: &ExecutorSettings,
-    node_did: &str,
-    id: &str,
-    profile: &ExecutorProfile,
-) -> bool {
-    let Some(coding) = aiws_node_profile_is_coding(node_did, id, profile) else {
-        return false;
-    };
-    let agent = &profile.principals[0];
-    let Some(account) = aiws_node_account_and_roots(executor, agent, coding) else {
-        return false;
-    };
-    let node_path = |path: &str| {
-        if path.starts_with('/') {
-            std::path::PathBuf::from(path)
-        } else {
-            std::path::PathBuf::from(path.replace('\\', "/"))
-        }
-    };
-    let workspace = &profile.env["AIWS_WORKSPACES"];
-    let key = aiws_node_directory_id(node_did, workspace, coding);
-    let name = match executor.aiws_dirs.get(&key) {
-        Some(registration @ AiwsNodeDirectory::V1 { root, run_as, .. }) => {
-            if root != &profile.workdir_roots[0] || run_as != &profile.run_as {
-                return false;
-            }
-            registration.name(node_did, workspace, coding)
-        }
-        None => id.to_string(),
-    };
-    let dir = node_path(&profile.workdir_roots[0]);
-    profile.run_as.as_ref() == account.run_as
-        && (profile.env["AIWS_ISOLATED"] == "1") == account.isolated
-        && profile.env.get("AIWS_DIRECTORY").map_or(id, String::as_str) == name
-        && dir.ends_with(std::path::Path::new(".buckyos-aiws").join(name))
-        && account
-            .roots
-            .iter()
-            .any(|base| dir.starts_with(node_path(base)))
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -896,107 +687,6 @@ mod tests {
     }
 
     #[test]
-    fn aiws_profile_ids_bind_the_whole_scope_and_reserve_only_canonical_ids() {
-        let agent = "did:web:jarvis.test.buckyos.io";
-        let id = aiws_node_profile_id("did:dev:a", agent, "ws_1", false);
-        assert_eq!(id, "aiws-ws-8e48db8303998e54b2535685f7ad3cba");
-        assert!(is_aiws_node_profile_id(&id));
-        assert!(is_valid_profile_id(&id));
-        assert_ne!(id, aiws_node_profile_id("did:dev:a", agent, "ws_1", true));
-        assert_ne!(id, aiws_node_profile_id("did:dev:b", agent, "ws_1", false));
-        assert_ne!(id, aiws_node_profile_id("did:dev:a", agent, "ws_2", false));
-        assert_ne!(
-            aiws_node_profile_id("a:b", "c", "d", true),
-            aiws_node_profile_id("a", "b:c", "d", true),
-        );
-        assert!(!is_aiws_node_profile_id(&id[..id.len() - 1]));
-        assert!(!is_aiws_node_profile_id(&format!("{id}0")));
-        assert!(!is_aiws_node_profile_id(&id.replace('8', "g")));
-        assert!(!is_aiws_node_profile_id(&format!("aiws-ws-{}", "F".repeat(32))));
-        assert!(!is_aiws_node_profile_id("aiws-coding"));
-    }
-
-    #[test]
-    fn aiws_directory_ids_are_stable_for_the_device_workspace_and_role() {
-        let name = aiws_node_directory_id("did:dev:a", "ws_1", false);
-        assert_eq!(name, "aiws-dir-17930f89655f2d521d5364492e5172b2");
-        assert!(is_aiws_node_directory_id(&name));
-        assert!(!is_aiws_node_profile_id(&name));
-        assert!(!is_aiws_node_directory_id(&name.to_uppercase()));
-        assert_ne!(name, aiws_node_directory_id("did:dev:b", "ws_1", false));
-        assert_ne!(name, aiws_node_directory_id("did:dev:a", "ws_2", false));
-        assert_ne!(name, aiws_node_directory_id("did:dev:a", "ws_1", true));
-    }
-
-    #[test]
-    fn aiws_roles_share_the_owner_unless_a_dedicated_policy_applies() {
-        let agent = "did:web:jarvis.test.buckyos.io";
-        let mut settings = ExecutorSettings {
-            enabled: true,
-            owner_agents: Some(OwnerAgentsPolicy {
-                enabled: true,
-                workdir_roots: vec!["/home/owner".into()],
-                env: BTreeMap::new(),
-                ops: vec![],
-                computer: ComputerAccess::None,
-                run_as: profile().run_as,
-            }),
-            ..ExecutorSettings::default()
-        };
-        let account = |s: &ExecutorSettings, coding| {
-            aiws_node_account_and_roots(s, agent, coding)
-                .map(|a| (a.run_as.map(|u| u.uid), a.roots[0].clone(), a.isolated))
-        };
-        for coding in [false, true] {
-            assert_eq!(account(&settings, coding), Some((Some(1001), "/home/owner".into(), false)));
-            let mut desktop = settings.clone();
-            desktop.owner_agents.as_mut().unwrap().run_as = None;
-            assert_eq!(account(&desktop, coding), Some((None, "/home/owner".into(), false)));
-        }
-        let mut coding = profile();
-        coding.workdir_roots = vec!["/home/coding".into()];
-        coding.env.insert("AIWS_ISOLATED".into(), "1".into());
-        coding.ops = vec![ExecutorOp::OpenStream];
-        settings.profiles.insert("aiws-coding".into(), coding);
-        assert_eq!(account(&settings, true), None);
-        settings.profiles.get_mut("aiws-coding").unwrap().run_as =
-            Some(ExecutorRunAs { uid: 1002, gid: 1002 });
-        assert_eq!(account(&settings, true), Some((Some(1002), "/home/coding".into(), true)));
-        assert!(aiws_node_account_and_roots(&settings, "did:web:other", true).is_none());
-        let reject = |edit: fn(&mut ExecutorProfile)| {
-            let mut invalid = settings.clone();
-            edit(invalid.profiles.get_mut("aiws-coding").unwrap());
-            assert_eq!(account(&invalid, true), None);
-        };
-        reject(|p| p.run_as = None);
-        reject(|p| p.run_as.as_mut().unwrap().uid = 0);
-        reject(|p| p.run_as.as_mut().unwrap().gid = 0);
-        reject(|p| p.ops.push(ExecutorOp::Exec));
-        reject(|p| p.env.clear());
-        reject(|p| p.workdir_roots.clear());
-        let reject_both = |edit: fn(&mut OwnerAgentsPolicy)| {
-            let mut invalid = settings.clone();
-            edit(invalid.owner_agents.as_mut().unwrap());
-            assert_eq!(account(&invalid, true), None);
-            assert_eq!(account(&invalid, false), None);
-        };
-        let mut desktop = settings.clone();
-        desktop.owner_agents.as_mut().unwrap().run_as = None;
-        assert_eq!(account(&desktop, true), None);
-        reject_both(|p| p.run_as.as_mut().unwrap().uid = 0);
-        reject_both(|p| p.run_as.as_mut().unwrap().gid = 0);
-        reject_both(|p| p.ops = vec![ExecutorOp::Read]);
-        reject_both(|p| p.enabled = false);
-        settings.profiles.insert(owner_agent_profile_id(agent), profile());
-        assert_eq!(account(&settings, true), None);
-        assert_eq!(account(&settings, false), None);
-        settings.profiles.clear();
-        settings.owner_agents.as_mut().unwrap().env.insert("AIWS_ISOLATED".into(), "1".into());
-        assert_eq!(account(&settings, false), None);
-        assert_eq!(account(&settings, true), Some((Some(1001), "/home/owner".into(), true)));
-    }
-
-    #[test]
     fn settings_reject_unknown_fields_and_open_profiles() {
         let raw = serde_json::json!({"enabled": true, "allowed_devices": ["did:dev:a"], "profiles": {}, "extra": 1});
         assert!(serde_json::from_value::<ExecutorSettings>(raw).is_err());
@@ -1004,7 +694,6 @@ mod tests {
         let mut settings = ExecutorSettings {
             enabled: true,
             allowed_devices: vec!["did:dev:a".into()],
-            aiws_dirs: BTreeMap::new(),
             profiles: BTreeMap::from([("dev".into(), profile())]),
             owner_agents: None,
             limits: ExecutorLimits::default(),
@@ -1108,7 +797,6 @@ mod tests {
         let mut settings = ExecutorSettings {
             enabled: true,
             allowed_devices: vec!["did:dev:a".into()],
-            aiws_dirs: BTreeMap::new(),
             profiles: BTreeMap::new(),
             owner_agents: Some(OwnerAgentsPolicy {
                 enabled: true,
@@ -1134,7 +822,6 @@ mod tests {
         assert_eq!(ComputerAccess::of_ops(&[ExecutorOp::ComputerAct, ExecutorOp::ComputerInspect]), ComputerAccess::Control);
         assert!(profile.ops.contains(&ExecutorOp::Mkdir) && profile.ops.contains(&ExecutorOp::Stat));
         assert!(profile.ops.contains(&ExecutorOp::Rename) && profile.ops.contains(&ExecutorOp::Remove));
-        assert!(!profile.ops.contains(&ExecutorOp::AiwsJob));
         profile.validate(&owner_agent_profile_id("did:web:jarvis.test.buckyos.io")).unwrap();
         settings.owner_agents.as_mut().unwrap().computer = ComputerAccess::None;
         let none = settings.owner_agents.as_ref().unwrap().profile_for("did:web:a");
@@ -1174,7 +861,6 @@ mod tests {
         let ops = config.granted_ops("dev", &agent);
         assert!(ops.contains(&ExecutorOp::Read));
         assert!(!ops.contains(&ExecutorOp::Exec));
-        assert!(!ExecutorOp::AiwsJob.allowed_by(AgentPermissionMode::ReadOnly));
         assert!(!ExecutorOp::Rename.allowed_by(AgentPermissionMode::ReadOnly));
         assert!(!ExecutorOp::Remove.allowed_by(AgentPermissionMode::ReadOnly));
 

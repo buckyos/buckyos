@@ -147,11 +147,6 @@ pub fn modules(manifest: &Manifest) -> Vec<Value> {
                 "unsupported",
                 "the data is newer than this BuckyOS; upgrade this node first".to_string(),
             ),
-            Some(h) if id == "application-config"
-                && schema.as_str().is_some_and(|source| *h == format!("{source}, aiws.directory/1")) =>
-            {
-                ("convert", String::new())
-            }
             Some(h) if id == "service-settings" && schema.as_str().is_some_and(|source| {
                 *h == source
                     .replace(crate::readers::SMB_SETTINGS_VER0, "")

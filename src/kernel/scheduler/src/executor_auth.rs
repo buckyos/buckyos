@@ -9,9 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use buckyos_api::{
-    agent_settings_key, aiws_node_profile_active, executor_revision, is_aiws_node_profile_id,
-    owner_agent_profile_id, user_app_spec_key, AgentRuntimeTarget, AgentSettings, AgentSpec,
-    AppInstanceId, AppServiceSpec, ExecutorConfig, ExecutorLimits, ExecutorOp,
+    agent_settings_key, executor_revision, owner_agent_profile_id, user_app_spec_key,
+    AgentSettings, AgentSpec, AppInstanceId, AppServiceSpec, ExecutorConfig, ExecutorLimits,
     ExecutorPrincipalBinding, ExecutorProfile, ExecutorSettings, NodeSettings,
     NODE_EXECUTOR_LEASE_MS, NODE_EXECUTOR_RENEW_BEFORE_MS, ZONE_OWNER_USER_ID_KEY,
 };
@@ -172,45 +171,12 @@ fn owner_agent_profiles(
     out
 }
 
-fn app_service(input: &HashMap<String, String>, instance: &AppInstanceId) -> Option<AppServiceSpec> {
+fn app_installed(input: &HashMap<String, String>, instance: &AppInstanceId) -> bool {
     input
         .get(&user_app_spec_key(instance.owner_user_id(), instance.app_id()))
         .and_then(|raw| serde_json::from_str::<AppServiceSpec>(raw).ok())
-}
-
-fn assigned_aiws_node(
-    node_id: &str,
-    executor: &ExecutorSettings,
-    input: &HashMap<String, String>,
-    spec: &AgentSpec,
-) -> Option<String> {
-    let owner = zone_owner(input)?;
-    if spec.binding.target_app_instance_id.owner_user_id() != owner
-        || !ExecutorOp::AiwsJob.allowed_by(spec.permission_mode)
-        || &serde_json::from_str::<AgentSpec>(
-            input.get(&buckyos_api::agent_spec_key(&owner, &spec.agent_id))?,
-        ).ok()? != spec
-    {
-        return None;
-    }
-    let settings = agent_settings(input, spec)?;
-    settings.validate_runtimes().ok()?;
-    let (_, runtime) = settings.node_runtime(node_id)?;
-    let AgentRuntimeTarget::Node { node_did, .. } = &runtime.target else {
-        return None;
-    };
-    let info: DeviceInfo = serde_json::from_str(input.get(&format!("devices/{node_id}/info"))?).ok()?;
-    let switch_user = executor.owner_agents.as_ref()?.run_as.is_some();
-    let supported = match info.os.as_str() {
-        "linux" => switch_user,
-        "apple" | "windows" => !switch_user,
-        _ => false,
-    };
-    (settings.enabled
-        && supported
-        && info.device_doc.device_type == "ood"
-        && info.device_doc.id.to_string() == *node_did)
-        .then(|| node_did.clone())
+        .map(|spec| spec.is_installed())
+        .unwrap_or(false)
 }
 
 /// Principal mapping of §7.2: one existing AgentSpec per App instance
@@ -254,6 +220,9 @@ fn derive(
         warn!("executor: nodes/{node_id}: no known allowed device");
         return None;
     }
+    if profiles.is_empty() {
+        return None;
+    }
     let mut per_instance: HashMap<&AppInstanceId, usize> = HashMap::new();
     for spec in specs {
         *per_instance
@@ -264,12 +233,6 @@ fn derive(
         .values()
         .flat_map(|p| p.principals.iter())
         .collect();
-    let managed: BTreeSet<&String> = profiles
-        .iter()
-        .filter(|(id, _)| is_aiws_node_profile_id(id))
-        .flat_map(|(_, p)| p.principals.iter())
-        .collect();
-    let mut aiws_nodes = BTreeMap::new();
     let mut principal_bindings = BTreeMap::new();
     for agent_did in principals {
         let Some(spec) = specs.iter().find(|s| &s.agent_did.to_string() == agent_did) else {
@@ -285,16 +248,6 @@ fn derive(
             warn!("executor: principal {agent_did} runtime {instance} has a different AppDID");
             continue;
         }
-        let app = app_service(input, instance);
-        let app_installed = app.as_ref().is_some_and(AppServiceSpec::is_installed);
-        if managed.contains(agent_did)
-            && app_installed
-            && app.is_some_and(|app| &app.app_instance_id == instance)
-        {
-            if let Some(did) = assigned_aiws_node(node_id, settings, input, spec) {
-                aiws_nodes.insert(agent_did.clone(), did);
-            }
-        }
         principal_bindings.insert(
             agent_did.clone(),
             ExecutorPrincipalBinding {
@@ -302,18 +255,10 @@ fn derive(
                 agent_generation: spec.generation,
                 binding_generation: spec.binding.generation,
                 enabled: agent_enabled(input, spec),
-                app_installed,
+                app_installed: app_installed(input, instance),
                 permission_mode: spec.permission_mode,
             },
         );
-    }
-    profiles.retain(|id, profile| {
-        !is_aiws_node_profile_id(id)
-            || profile.principals.first().and_then(|agent| aiws_nodes.get(agent))
-                .is_some_and(|did| aiws_node_profile_active(settings, did, id, profile))
-    });
-    if profiles.is_empty() {
-        return None;
     }
     Some(Derived {
         allowed_devices,
@@ -469,7 +414,7 @@ pub(crate) fn executor_rbac_lines(input: &HashMap<String, String>) -> Vec<String
 mod tests {
     use super::*;
     use buckyos_api::{
-        AgentId, AgentPermissionMode, AgentServiceBinding, ExecutorRunAs, AGENT_SPEC_SCHEMA_VERSION,
+        AgentId, AgentPermissionMode, AgentServiceBinding, ExecutorOp, ExecutorRunAs, AGENT_SPEC_SCHEMA_VERSION,
     };
     use name_lib::{generate_ed25519_key_pair, AgentDocument, DeviceDocument, DID};
 
@@ -535,7 +480,6 @@ mod tests {
             executor: Some(ExecutorSettings {
                 enabled: true,
                 allowed_devices: vec![device_did.clone(), "did:dev:unknown".into()],
-                aiws_dirs: BTreeMap::new(),
                 profiles: BTreeMap::from([(
                     "dev".to_string(),
                     ExecutorProfile {

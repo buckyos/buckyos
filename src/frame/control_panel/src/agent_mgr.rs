@@ -4040,14 +4040,7 @@ impl ControlPanelServer {
             }
             None => (principal.owner_user_id.clone(), None, None),
         };
-        let workspace = req.params.get("aiws_workspace_id").and_then(Value::as_str);
-        let aiws = match (agent.as_ref(), settings.as_ref(), workspace) {
-            (Some(agent), Some(settings), Some(workspace)) => Some((agent, settings, workspace)),
-            _ => None,
-        };
-        let offers = crate::agent_runtimes::runtime_directory_with_aiws(
-            &kv, &owner, aiws, crate::aiws_node::may_manage(principal) && principal.username == owner,
-        ).await?;
+        let offers = crate::agent_runtimes::runtime_directory(&kv, &owner).await?;
         let container_available = crate::agent_runtimes::container_available(&kv).await;
         let others: Vec<_> = crate::agent_runtimes::assignments(&kv, &owner)
             .await?

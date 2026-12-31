@@ -541,13 +541,6 @@ impl NodeClient {
         let op_id = loc.op_id.clone();
         let call_id = loc.call_id.clone();
         let reply = match op {
-            RemoteOp::AiwsJob { job, timeout_ms } => self.request(
-                |rid, store, run| ExecutorClientMessage::AiwsJob(buckyos_api::ExecutorAiwsJobRequest {
-                    request_id: rid.into(), store_id: store.into(), op_id: op_id.clone(),
-                    run_id: run.into(), call_id: call_id.clone(), job: (*job).clone(),
-                    execution_timeout_ms: *timeout_ms,
-                }), None, Duration::ZERO,
-            ).await?,
             RemoteOp::Computer { request } => self.request(
                 |rid, store, run| ExecutorClientMessage::Computer(buckyos_api::ExecutorComputerRequest {
                     request_id: rid.into(), store_id: store.into(), op_id: op_id.clone(),
@@ -813,7 +806,6 @@ impl NodeClient {
 }
 
 pub(crate) enum RemoteOp<'a> {
-    AiwsJob { job: &'a Value, timeout_ms: u64 },
     Computer { request: &'a buckyos_api::ComputerRequest },
     Exec {
         cmd: ExecutorCommand,
@@ -861,7 +853,6 @@ pub(crate) enum RemoteOp<'a> {
 impl RemoteOp<'_> {
     fn kind(&self) -> &'static str {
         match self {
-            RemoteOp::AiwsJob { .. } => "aiws_job",
             RemoteOp::Computer { .. } => "computer",
             RemoteOp::Exec { .. } => "exec",
             RemoteOp::Read { .. } | RemoteOp::ReadRange { .. } => "read",
@@ -876,7 +867,6 @@ impl RemoteOp<'_> {
 
     fn digest(&self) -> String {
         let value = match self {
-            RemoteOp::AiwsJob { job, timeout_ms } => json!({"kind": "aiws_job", "job": job, "timeout_ms": timeout_ms}),
             RemoteOp::Computer { request } => json!({"kind": "computer", "request": request}),
             RemoteOp::Exec { cmd, cwd, env, timeout_ms } => {
                 json!({"kind": "exec", "cmd": cmd, "cwd": cwd, "env": env, "timeout_ms": timeout_ms})
@@ -1575,19 +1565,6 @@ impl RemoteNodeTarget {
             max_output_bytes,
         };
         self.submit_operation(op_id, RemoteOp::Exec { cmd, cwd, env, timeout_ms }, patience).await
-    }
-
-    pub async fn submit_aiws_job(
-        &self,
-        op_id: &str,
-        job: &Value,
-        timeout_ms: u64,
-        wait: Duration,
-    ) -> Result<ExecutorOpStatus, ExecutorError> {
-        if !self.caps.contains(&buckyos_api::ExecutorOp::AiwsJob) {
-            return Err(ExecutorError::new(ExecutorErrorCode::Forbidden, "aiws_job is not granted"));
-        }
-        self.submit_operation(op_id, RemoteOp::AiwsJob { job, timeout_ms }, wait).await
     }
 
     async fn submit_operation(&self, op_id: &str, op: RemoteOp<'_>, patience: Duration) -> Result<ExecutorOpStatus, ExecutorError> {

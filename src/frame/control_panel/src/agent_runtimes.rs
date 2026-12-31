@@ -22,10 +22,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use buckyos_api::{
-    agent_settings_key, agent_spec_key, is_valid_runtime_id, node_settings_key, owner_agent_profile_id,
-    user_app_spec_key, AgentId, AgentRuntimeSettings, AgentRuntimeTarget, AgentSettings, AgentSpec,
-    AppInstanceId, AppServiceSpec, ComputerAccess, ExecutorOp, ExecutorProfile, ExecutorSettings,
-    NodeSettings, ProductProfile, TokenPrincipalKind,
+    agent_settings_key, is_valid_runtime_id, node_settings_key, AgentId, AgentRuntimeSettings, AgentRuntimeTarget,
+    AgentSettings, AppInstanceId, ComputerAccess, NodeSettings, ProductProfile, TokenPrincipalKind,
     CONTAINER_RUNTIME_ID, HOST_RUNTIME_ID, PRODUCT_PROFILE_KEY, ZONE_OWNER_USER_ID_KEY,
 };
 use buckyos_kit::KVAction;
@@ -66,10 +64,6 @@ pub(crate) struct NodeRuntimeOffer {
     /// A node whose administrator closed the policy, or a device that is
     /// revoked or expired.
     pub closed: bool,
-    #[serde(skip)]
-    aiws_profiles: Option<Vec<Value>>,
-    #[serde(skip)]
-    aiws_setup: Option<Vec<Value>>,
     /// `linux | windows | apple` as the device reports it (unknown for a
     /// device joined by URL).
     pub os: String,
@@ -118,84 +112,8 @@ fn node_runtime_id(index: usize, node_id: &str) -> String {
 /// owner's desktop is `host`; other users have no node runtimes), then the
 /// devices the owner issued a daemon URL for.
 pub(crate) async fn runtime_directory(kv: &dyn AgentKv, owner: &str) -> Result<Vec<NodeRuntimeOffer>, RPCErrors> {
-    runtime_directory_with_aiws(kv, owner, None, false).await
-}
-
-pub(crate) async fn can_run_aiws(kv: &dyn AgentKv, owner: &str, agent: &AgentId) -> bool {
-    let Some(spec) = get_value::<AgentSpec>(kv, &agent_spec_key(owner, agent)).await else {
-        return false;
-    };
-    let instance = &spec.binding.target_app_instance_id;
-    spec.validate().is_ok()
-        && spec.agent_id == *agent
-        && spec.agent_did == agent.agent_did()
-        && instance.owner_user_id() == owner
-        && instance.app_id().app_did() == spec.agent_did
-        && ExecutorOp::AiwsJob.allowed_by(spec.permission_mode)
-        && get_value::<AppServiceSpec>(kv, &user_app_spec_key(owner, instance.app_id()))
-            .await
-            .is_some_and(|app| app.is_installed() && &app.app_instance_id == instance)
-}
-
-fn aiws_profiles(executor: &ExecutorSettings, agent_did: &str, workspace: &str) -> Vec<Value> {
-    let Some(policy) = executor.owner_agents.as_ref().filter(|policy| policy.enabled) else {
-        return Vec::new();
-    };
-    if !executor.enabled || executor.validate().is_err() {
-        return Vec::new();
-    }
-    let mut profiles = Vec::new();
-    let mut add = |id: &str, profile: &ExecutorProfile| {
-        if !profile.principals.iter().any(|did| did == agent_did)
-            || !profile.ops.contains(&ExecutorOp::AiwsJob)
-            || !profile.env.get("AIWS_WORKSPACES").is_some_and(|csv| csv.split(',').any(|s| s.trim() == workspace))
-        {
-            return;
-        }
-        let Some(repos) = profile.env.get("AIWS_REPOS") else {
-            return;
-        };
-        let repos: Vec<_> = repos.split(',')
-            .map(str::trim)
-            .filter(|repo| !repo.is_empty() && !repo.contains('*'))
-            .collect();
-        if !repos.is_empty() {
-            profiles.push(json!({
-                "profile_id": id,
-                "isolated": profile.env.get("AIWS_ISOLATED").is_some_and(|v| v == "1"),
-                "repos": repos,
-                "workdir_roots": profile.workdir_roots,
-            }));
-        }
-    };
-    for (id, profile) in &executor.profiles {
-        if !buckyos_api::is_aiws_node_profile_id(id) {
-            add(id, profile);
-        }
-    }
-    let derived_id = owner_agent_profile_id(agent_did);
-    if !executor.profiles.contains_key(&derived_id) {
-        add(&derived_id, &policy.profile_for(agent_did));
-    }
-    profiles
-}
-
-pub(crate) async fn runtime_directory_with_aiws(
-    kv: &dyn AgentKv,
-    owner: &str,
-    aiws: Option<(&AgentId, &AgentSettings, &str)>,
-    manage: bool,
-) -> Result<Vec<NodeRuntimeOffer>, RPCErrors> {
     let mut offers = Vec::new();
     if zone_owner(kv).await.as_deref() == Some(owner) {
-        let aiws = aiws.filter(|(_, settings, _)| settings.validate_runtimes().is_ok());
-        let allowed = match aiws {
-            Some((agent, settings, workspace)) => settings.enabled
-                && !workspace.trim().is_empty()
-                && !workspace.contains('*')
-                && can_run_aiws(kv, owner, agent).await,
-            None => false,
-        };
         for node_id in kv.list("nodes").await? {
             let Some(settings) = get_value::<NodeSettings>(kv, &node_settings_key(&node_id)).await else {
                 continue;
@@ -209,31 +127,10 @@ pub(crate) async fn runtime_directory_with_aiws(
             let Some(info) = get_value::<DeviceInfo>(kv, &format!("devices/{node_id}/info")).await else {
                 continue;
             };
-            let node_did = info.device_doc.id.to_string();
-            let closed = !executor.enabled || !policy.enabled;
-            let mut aiws_setup = None;
-            let aiws_profiles = aiws.and_then(|(agent, settings, workspace)| {
-                let (_, runtime) = settings.node_runtime(&node_id)?;
-                let AgentRuntimeTarget::Node { node_did: target, .. } = &runtime.target else {
-                    return None;
-                };
-                if closed || target != &node_did {
-                    return None;
-                }
-                Some(if allowed {
-                    let did = agent.agent_did().to_string();
-                    if crate::aiws_node::local_ood(&node_id, &node_did, &info) {
-                        aiws_setup = crate::aiws_node::options(executor, &node_did, &did, workspace, manage);
-                    }
-                    aiws_profiles(executor, &did, workspace)
-                } else {
-                    Vec::new()
-                })
-            });
             offers.push(NodeRuntimeOffer {
                 runtime_id: String::new(),
                 node_id: node_id.clone(),
-                node_did,
+                node_did: info.device_doc.id.to_string(),
                 device_type: info.device_doc.device_type.clone(),
                 executor_id: None,
                 name: info.device_doc.name.clone(),
@@ -242,9 +139,7 @@ pub(crate) async fn runtime_directory_with_aiws(
                 read_only: !policy.effective_ops().iter().any(|op| op.is_mutating() && !op.is_computer()),
                 expires_at_ms: None,
                 run_as: policy.run_as.is_some(),
-                closed,
-                aiws_profiles,
-                aiws_setup,
+                closed: !executor.enabled || !policy.enabled,
                 os: info.os.clone(),
             });
         }
@@ -274,8 +169,6 @@ pub(crate) async fn runtime_directory_with_aiws(
             expires_at_ms: device.expires_at_ms,
             run_as: false,
             closed: !active,
-            aiws_profiles: None,
-            aiws_setup: None,
             os: String::new(),
         });
     }
@@ -551,12 +444,6 @@ pub(crate) fn directory_view(
             if let Some((id, _)) = chosen {
                 view["runtime_id"] = json!(id);
             }
-            if let Some(profiles) = &o.aiws_profiles {
-                view["aiws_profiles"] = json!(profiles);
-            }
-            if let Some(setup) = &o.aiws_setup {
-                view["aiws_setup"] = json!(setup);
-            }
             view["assigned"] = json!(chosen.is_some());
             view["enabled"] = json!(chosen.is_some_and(|(_, c)| c.enabled));
             view["in_use_by"] = json!(o.executor_id.as_deref().and_then(|id| device_user(others, id)).map(ToString::to_string));
@@ -818,8 +705,6 @@ mod tests {
             expires_at_ms: Some(42),
             run_as: false,
             closed: false,
-            aiws_profiles: None,
-            aiws_setup: None,
             os: String::new(),
         }
     }

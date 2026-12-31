@@ -1321,7 +1321,7 @@ async fn git_clone_budgets_are_independent_of_checkout_size() {
         .unwrap()
         .in_run("git-comparison");
     assert!(target.caps().contains(&ExecutorOp::Exec));
-    assert!(!target.caps().contains(&ExecutorOp::Read) && !target.caps().contains(&ExecutorOp::AiwsJob));
+    assert!(!target.caps().contains(&ExecutorOp::Read));
     let wait = Duration::from_secs(4);
     let cwd = work.to_str().unwrap();
     let trace = dir.path().join("trace");

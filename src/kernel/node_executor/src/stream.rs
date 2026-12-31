@@ -23,7 +23,7 @@ use crate::auth::{self, Grant};
 use crate::ops::{CancelReason, OpContext, OpEvent};
 use crate::spawn::{run_file_job, FileJobOutcome};
 use crate::store::{op_key_hash, OpIdentity};
-use crate::worker::{managed_aiws_profile, WorkerJob, WorkerRequest};
+use crate::worker::WorkerJob;
 use crate::{now_ms, ExecutorInner, StreamEntry};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -556,9 +556,6 @@ async fn submit(
             return Err(err);
         }
     };
-    if let ExecutorOpSpec::AiwsJob { job, .. } = &spec {
-        crate::aiws::authorize(inner, &grant.profile, &ident, job)?;
-    }
     let key = ident.key_hash(inner.store.store_id());
     watched.lock().unwrap().insert(key);
     let cleanup_upload = upload.clone();
@@ -592,12 +589,6 @@ async fn handle_request(
             let required = req.request.required_op();
             let spec = ExecutorOpSpec::Computer { request: req.request };
             let reply = submit(inner, session, required, &req.store_id,
-                (&req.run_id, &req.call_id, &req.op_id), spec, None, watched).await;
-            send_op_reply(out, req.request_id, reply, true).await;
-        }
-        ExecutorClientMessage::AiwsJob(req) => {
-            let spec = ExecutorOpSpec::AiwsJob { job: req.job, execution_timeout_ms: req.execution_timeout_ms };
-            let reply = submit(inner, session, ExecutorOp::AiwsJob, &req.store_id,
                 (&req.run_id, &req.call_id, &req.op_id), spec, None, watched).await;
             send_op_reply(out, req.request_id, reply, true).await;
         }
@@ -768,12 +759,9 @@ async fn describe(
                 &inner.launcher,
                 &inner.identity,
                 grant.profile.run_as.as_ref(),
-                WorkerRequest {
-                    managed_profile: managed_aiws_profile(&grant.profile_id, &grant.profile),
-                    job: &WorkerJob::ResolveDir {
-                        path,
-                        roots: grant.profile.workdir_roots.clone(),
-                    },
+                &WorkerJob::ResolveDir {
+                    path,
+                    roots: grant.profile.workdir_roots.clone(),
                 },
                 &[],
                 0,

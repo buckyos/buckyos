@@ -11,7 +11,7 @@ use buckyos_api::{ExecutorError, ExecutorErrorCode, ExecutorRunAs};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
-use crate::worker::{WorkerJob, WorkerReply, WorkerRequest};
+use crate::worker::{WorkerJob, WorkerReply};
 
 /// Reads the script from stdin, then runs it with stdin on /dev/null, so the
 /// command text never appears in argv.
@@ -324,19 +324,6 @@ impl ManagedProcess {
     }
 }
 
-pub fn aiws_runtime(tool: &Path) -> PathBuf {
-    tool.join(if cfg!(windows) { "runtime/deno.exe" } else { "runtime/deno" })
-}
-
-pub fn aiws_command(tool: &Path) -> Command {
-    let mut cmd = Command::new(aiws_runtime(tool));
-    cmd.args(["run", "--no-prompt", "--cached-only", "--no-npm", "--no-remote", "--no-lock", "--config"])
-        .arg(tool.join("cli/deno.json"))
-        .args(["--allow-read", "--allow-write", "--allow-run", "--allow-env", "--allow-sys"])
-        .arg(tool.join("cli/runtime/aiws_job.ts"));
-    cmd
-}
-
 #[cfg(unix)]
 pub fn shell_command(shell: &Path) -> Command {
     let mut cmd = Command::new(shell);
@@ -432,7 +419,7 @@ pub async fn run_file_job(
     launcher: &WorkerLauncher,
     identity: &HostIdentity,
     run_as: Option<&ExecutorRunAs>,
-    request: WorkerRequest<&WorkerJob>,
+    job: &WorkerJob,
     payload: &[u8],
     max_reply_payload: u64,
     mut cancel: Option<tokio::sync::watch::Receiver<Option<crate::ops::CancelReason>>>,
@@ -449,7 +436,7 @@ pub async fn run_file_job(
         Ok(c) => c,
         Err(e) => return FileJobOutcome::SpawnFailed(internal(format!("cannot start executor worker: {e}"))),
     };
-    let mut line = match serde_json::to_vec(&request) {
+    let mut line = match serde_json::to_vec(job) {
         Ok(v) => v,
         Err(e) => return FileJobOutcome::SpawnFailed(internal(e.to_string())),
     };

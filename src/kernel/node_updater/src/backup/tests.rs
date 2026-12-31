@@ -1153,7 +1153,7 @@ fn every_released_manifest_is_restorable() {
                 .map(|m| m["id"].as_str().unwrap())
                 .collect();
             converted.sort();
-            assert_eq!(converted, ["agent-storage", "aicc", "aiworkspace", "application-config", "msg-center", "nfs-metadata", "nfs-server", "service-settings"]);
+            assert_eq!(converted, ["agent-storage", "aicc", "aiworkspace", "msg-center", "nfs-metadata", "nfs-server", "service-settings"]);
         }
     }
 }
