@@ -964,6 +964,59 @@ fn test_service_info_refresh_is_throttled_within_30_seconds() {
 }
 
 #[test]
+fn test_service_info_is_published_at_once_when_the_service_comes_back() {
+    let new_round = |step, last_update_time| {
+        let mut scheduler = NodeScheduler::new_empty(step);
+        scheduler.add_node(create_test_node(
+            "node1",
+            4000,
+            1024 * 1024 * 2048,
+            vec!["core".to_string()],
+            NodeState::Ready,
+            "zone-1",
+        ));
+        let mut api_service = create_test_service_spec("api-service");
+        api_service.state = ServiceSpecState::Deployed;
+        scheduler.add_service_spec(api_service);
+        scheduler.add_replica_instance(create_test_replica_instance(
+            "api-service",
+            "node1",
+            InstanceState::Running,
+            last_update_time,
+        ));
+        scheduler
+    };
+    let now = buckyos_get_unix_timestamp();
+
+    // First round after a restart: the last report is from before the stop.
+    let mut stale = new_round(1, now - 600);
+    stale.schedule(None).unwrap();
+    assert!(service_info_nodes(stale.service_infos.get("api-service").unwrap()).is_empty());
+
+    // The service reports again seconds later, well within the 30 seconds.
+    let mut back = new_round(2, now);
+    let actions = back.schedule(Some(&stale)).unwrap();
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    match &actions[0] {
+        SchedulerAction::UpdateServiceInfo(spec_id, ServiceInfo::SingleInstance(instance)) => {
+            assert_eq!(spec_id, "api-service");
+            assert_eq!(instance.node_id, "node1");
+        }
+        other => panic!("unexpected action: {:?}", other),
+    }
+    assert!(back.service_info_refresh_times["api-service"] >= now);
+
+    // Losing it again right away waits as before, so a flapping service stays throttled.
+    let mut lost = new_round(3, now - 600);
+    let actions = lost.schedule(Some(&back)).unwrap();
+    assert!(actions.is_empty(), "{actions:?}");
+    assert_eq!(
+        service_info_nodes(lost.service_infos.get("api-service").unwrap()),
+        node_set(&["node1"])
+    );
+}
+
+#[test]
 fn test_service_info_refresh_allows_update_after_30_seconds() {
     let mut last_snapshot = NodeScheduler::new_empty(1);
     last_snapshot.add_node(create_test_node(

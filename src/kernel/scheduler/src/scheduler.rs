@@ -68,7 +68,8 @@ Step4. calc_service_infos() — 基于存活的 Instance 计算 ServiceInfo
     - 只有 Running 状态且 last_update_time 在 INSTANCE_ALIVE_TIME 内的 Instance 才计入
     - 启动期调度器会注入 bootstrap 假上报（创建 Instance 时设置当前时间戳），
       避免内核服务之间的启动依赖环
-    - fake service_info 也算一次成功刷新；同一 spec 两次刷新至少间隔 30 秒
+    - fake service_info 也算一次成功刷新；同一 spec 两次刷新至少间隔 30 秒，
+      但从没有可用实例变为有可用实例时立即刷新
     - 仅在 ServiceInfo 发生变化时才产生 UpdateServiceInfo Action
 
 ## 执行器层（system_config_agent.rs + service.rs，非本文件）
@@ -593,6 +594,15 @@ pub enum ServiceInfo {
     RandomCluster(HashMap<ReplicaKey, (u32, ReplicaInstance)>),
 }
 
+impl ServiceInfo {
+    fn has_instance(&self) -> bool {
+        match self {
+            ServiceInfo::SingleInstance(_) => true,
+            ServiceInfo::RandomCluster(cluster) => !cluster.is_empty(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum SchedulerAction {
     ChangeNodeStatus(String, NodeState),
@@ -822,10 +832,15 @@ impl NodeScheduler {
                 Some(old) => old != &new_info,
                 None => true,
             };
+            // While the info lists no instance the Gateway answers 503 for the
+            // service, so its return is not held back. After a restart the first
+            // round often sees only expired reports and publishes such an info.
+            let is_back = new_info.has_instance() && old_info.is_some_and(|old| !old.has_instance());
             let refresh_time = if is_need_update {
                 // A refresh time ahead of the clock (the clock was set back) is
                 // stale, not recent: otherwise the info would freeze until then.
                 if !disabled
+                    && !is_back
                     && old_info.is_some()
                     && old_refresh_time <= now
                     && now - old_refresh_time < SERVICE_INFO_REFRESH_INTERVAL
