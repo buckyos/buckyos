@@ -121,6 +121,8 @@ Deno.test("GitHub: only the marked repositories, a page at a time; a pull reques
   deepEqual(got.calls.map((call) => [call.args.repo, call.args.offset]), [["acme/app", 0], ["acme/app", 2]]);
   deepEqual(got.results.issues.map((row) => row.标识), ["R#2", "R#4"]);
   deepEqual([got.results.repos[0].同步结果, got.results.repos[0].已同步到], ["新增 2，更新 0", "2026-01-01T00:00:04Z"]);
+  const later = await run("issues", { repos, issues: [{ _id: "i1", 标识: "R#1", 标题: "I1", 状态: "open", 正文: "" }] }, {}, () => ({ id: "R", items: [{ ...issue(1), state: "closed" }, { ...issue(2), state: "closed" }], truncated: false }));
+  deepEqual(later.results.issues.map((row) => [row.标识, row.状态]), [["R#1", "closed"]]);
   const pull = (number: number, headRefName: string, state = "OPEN") => ({ number, state, title: "P" + number, headRefName, baseRefName: "main", headRefOid: "c", url: "p", isDraft: false, updatedAt: "" });
   const pulls = await run("pulls", {
     repos, tasks: [{ _id: "t1", 分支: ready.分支, 版本: "0.8.0" }], versions: [{ _id: "v1", 标识: "0.9.0", 默认: true }], pulls: [{ _id: "x", 标识: "R#1", 标题: "P1", 状态: "待 Review", 仓库: "app", 编号: 1, 提交: "c", 版本: "0.7.0" }],

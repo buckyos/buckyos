@@ -28,6 +28,7 @@ async function run(aiws) {
         if (issue.pull) continue
         const row = { 标识: got.id + '#' + issue.number, 标题: line(issue.title), 地址: issue.html_url, 仓库: repo.名称, 编号: issue.number, 状态: issue.state, 正文: clip(issue.body, 6000), 作者: issue.author ?? '', 更新时间: issue.updated_at }
         const old = known.get(row.标识)
+        if (!old && issue.state !== 'open') continue
         if (old && ['标题', '状态', '正文'].every((name) => (old[name] ?? '') === row[name])) continue
         if (old) changed++
         else added++
