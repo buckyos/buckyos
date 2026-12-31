@@ -48,7 +48,10 @@ export function HeaderAvatar({ kind, user, connectionState, onClick, taskbarOpen
       )}
       style={{ height: headerMetrics.button }}
     >
-      <span className="relative flex aspect-square h-full shrink-0 items-center justify-center rounded-full">
+      <span
+        className="relative flex h-full shrink-0 items-center justify-center rounded-full"
+        style={{ width: headerMetrics.button - 2 }}
+      >
         <UserAvatar size={headerMetrics.button} user={user} />
         {showConnection ? (
           <span

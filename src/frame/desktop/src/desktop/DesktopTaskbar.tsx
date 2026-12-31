@@ -467,7 +467,10 @@ export function DesktopTaskbar({
           height: desktopAvatarSize,
         }}
       >
-        <span className="flex aspect-square h-full shrink-0 items-center justify-center rounded-full bg-[color:var(--cp-surface-opaque)]">
+        <span
+          className="flex h-full shrink-0 items-center justify-center rounded-full bg-[color:var(--cp-surface-opaque)]"
+          style={{ width: desktopAvatarSize - 2 }}
+        >
           <UserAvatar size={desktopAvatarSize} user={user} />
         </span>
         {!visible && <Menu aria-hidden className="ml-0.5 mr-1.5 size-4" strokeWidth={2.25} />}

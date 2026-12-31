@@ -16,6 +16,31 @@ function trackConsoleErrors(page: Page): string[] {
   return errors
 }
 
+test('the phone header shows both count badges without clipping them or covering the icons', async ({ page }) => {
+  await page.setViewportSize({ width: 402, height: 691 })
+  await page.goto('/?scenario=normal')
+
+  for (const tray of ['messages', 'notifications']) {
+    const button = page.getByTestId(`status-tray-${tray}-button`)
+    const badge = button.getByTestId(`status-tray-${tray}-badge`)
+    await expect(badge).toBeVisible()
+    const visible = await badge.evaluate((node) => {
+      const { top, bottom, left, right } = node.getBoundingClientRect()
+      const x = (left + right) / 2
+      const y = (top + bottom) / 2
+      return [[x, top + 1], [x, bottom - 1], [left + 1, y], [right - 1, y]]
+        .every(([px, py]) => document.elementFromPoint(px, py) === node)
+    })
+    expect(visible).toBe(true)
+    const icon = await button.locator('svg').boundingBox()
+    const count = await badge.boundingBox()
+    expect(count!.y + count!.height).toBeLessThanOrEqual(icon!.y)
+    await badge.tap()
+    await expect(page.getByTestId(`status-tray-${tray}-panel`)).toBeVisible()
+    await page.keyboard.press('Escape')
+  }
+})
+
 test('message tray lists unread conversations, hides their content on request and opens the session', async ({ page }) => {
   const errors = trackConsoleErrors(page)
   await page.goto('/?scenario=normal')

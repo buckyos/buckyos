@@ -115,6 +115,33 @@ test.describe('object presentation', () => {
     await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).locator('img')).toHaveCount(0)
   })
 
+  test('a full-size profile picture keeps the taskbar button compact on phone and desktop', async ({ page }) => {
+    await page.addInitScript((key) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 192
+      const profile = { avatar: canvas.toDataURL('image/jpeg') }
+      localStorage.setItem(key, JSON.stringify({
+        account: { user_id: 'alice', user_name: 'Alice', user_type: 'admin', did: 'did:bns:alice', profile },
+      }))
+    }, MOCK_CONTROL_PANEL_KEY)
+    await page.setViewportSize({ width: 402, height: 691 })
+    await page.goto('/?scenario=normal')
+    const mobile = page.getByTestId('mobile-header-avatar')
+    await expect(mobile.locator('img')).toHaveJSProperty('naturalWidth', 192)
+    await expect(mobile).toHaveCSS('width', '70px')
+    await mobile.locator('svg').click()
+    await expect(mobile).toHaveCSS('width', '40px')
+    await page.keyboard.press('Escape')
+    await expect(mobile).toHaveCSS('width', '70px')
+
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const desktop = page.getByTestId('desktop-taskbar-avatar')
+    await expect(desktop.locator('img')).toHaveJSProperty('naturalWidth', 192)
+    await expect(desktop).toHaveCSS('width', '52px')
+    await desktop.click()
+    await expect(desktop).toHaveCSS('width', '28px')
+  })
+
   test('a broken picture falls back to the default without a broken image', async ({ page }) => {
     await page.addInitScript((key) => {
       window.localStorage.setItem(key, JSON.stringify({

@@ -164,8 +164,8 @@ function TrayPopover({
           <span
             data-testid={`${testId}-badge`}
             className={clsx(
-              'absolute -right-1.5 -top-1.5 inline-flex min-h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-semibold leading-none text-white',
-              badgeTone === 'danger' ? 'bg-[color:var(--cp-danger)]' : 'bg-[color:var(--cp-accent)]',
+              'absolute -top-2 right-0 inline-flex min-h-3.5 min-w-3.5 translate-x-[40%] items-center justify-center whitespace-nowrap rounded-full px-[3px] text-[10px] font-semibold leading-none text-[color:var(--cp-surface-opaque)] ring-1 ring-[color:var(--cp-bg)]',
+              badgeTone === 'danger' ? 'bg-[color:color-mix(in_srgb,var(--cp-danger)_80%,var(--cp-text))]' : 'bg-[color:var(--cp-accent)]',
             )}
           >
             {badgeLabel(badge)}
