@@ -168,9 +168,12 @@ test.describe('Desktop folder', () => {
     const entries = await folderEntries(page)
     expect(Object.keys(entries).sort()).toEqual([
       'AI Center.lnk', 'AI Workspace.lnk', 'Agent Browser.lnk', 'App Service.lnk', 'Clock.widget', 'Files.lnk',
-      'Getting Started.widget', 'HomeStation.lnk', 'MessageHub.lnk', 'My Agent.lnk', 'My Network.lnk', 'My SN Account.lnk', 'Settings.lnk', 'Users & Agents.lnk',
+      'Getting Started.widget', 'HomeStation.lnk', 'MessageHub.lnk', 'My Agent.lnk', 'My Network.lnk', 'My SN.lnk', 'Settings.lnk', 'Users & Agents.lnk',
     ])
     expect(JSON.parse(entries['MessageHub.lnk'].text!)).toEqual({ app: 'messagehub' })
+    const shortcut = page.getByTestId('desktop-app-my-sn-account')
+    await expect(shortcut).toContainText('My SN')
+    await expect(shortcut.locator('img')).toHaveAttribute('src', '/my-sn-account/icon.svg')
     const sn = await center(page, 'desktop-app-my-sn-account')
     expect(sn.x).toBeCloseTo((await center(page, 'desktop-app-my-network')).x, 0)
     expect(sn.y).toBeCloseTo((await center(page, 'desktop-app-users-agents')).y, 0)
@@ -196,7 +199,7 @@ test.describe('Desktop folder', () => {
     const names = Object.keys(await folderEntries(page))
     expect(names).toEqual(expect.arrayContaining([
       '时钟.widget', '使用说明.widget', '文件.lnk', 'MessageHub.lnk', 'Agent 浏览器.lnk', 'HomeStation.lnk',
-      'AI 中心.lnk', '我的网络.lnk', '设置.lnk', '应用服务.lnk', '用户与 Agent.lnk', '我的 SN 账号.lnk',
+      'AI 中心.lnk', '我的网络.lnk', '设置.lnk', '应用服务.lnk', '用户与 Agent.lnk', '我的SN.lnk',
     ]))
   })
 

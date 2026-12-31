@@ -701,7 +701,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
         open={confirmDelete}
         title={t('aiCenter.providers.deleteTitle', 'Delete Provider')}
         message={managedSn
-          ? t('aiCenter.providers.deleteSnConfirm', 'This Zone stops using the AI of your SN account. You can add SN Router again from Add Provider.')
+          ? t('aiCenter.providers.deleteSnConfirm', 'This Zone will stop using AI from your SN account. The Zone owner can restore SN Router in My SN or add it again from Add Provider.')
           : t('aiCenter.providers.deleteConfirm', 'Are you sure you want to delete this provider? This action cannot be undone.')}
         confirmLabel={t('aiCenter.providers.delete', 'Delete')}
         confirming={deleting}

@@ -104,7 +104,7 @@ for (const [name, link] of LINKS) {
   })
 }
 
-test('the SN balance notification opens My SN Account in the desktop', async ({ page, context }) => {
+test('the SN balance notification opens My SN in the desktop', async ({ page, context }) => {
   await seedLink(page, '/app/my-sn-account')
   await page.goto(DESKTOP)
   await expect(anchor(page)).toHaveAttribute('href', '/app/my-sn-account')
@@ -113,7 +113,7 @@ test('the SN balance notification opens My SN Account in the desktop', async ({ 
   expect(context.pages()).toHaveLength(1)
 })
 
-test('the SN balance notice in the phone tray opens My SN Account directly', async ({ page }) => {
+test('the SN balance notice in the phone tray opens My SN directly', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await seedLink(page, '/app/my-sn-account')
   await page.goto('/?scenario=normal')

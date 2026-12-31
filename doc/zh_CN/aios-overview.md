@@ -75,7 +75,9 @@ Provider 是提供模型调用的服务方。AICC 把一个 Provider 拆开描�
 
 除了内置的服务商，用户可以接入自建的推理服务和网关（LiteLLM、Ollama、vLLM、LM Studio 等都有现成的 Profile，不必填 key），或者添加“其他兼容端点”：添加时探测端点支持哪些协议客户端，由用户确认，之后不再探测；也可以把另一个 Zone 的 AICC 当成 Provider（`zone-aicc`），用 API Token 或跨 Zone 登录访问，两边不需要交换密钥。
 
-有 SN 账号的 Zone 激活后不做配置就能用 AI：调度器写入一个名为 `sn-aicc-provider` 的 `zone-aicc` 实例，地址是 Zone 的 SN。SN 自己不提供模型，只回答由哪台 AICC 为这个 Zone 服务；AICC 在那台服务器上登录、取模型和调用，费用记在 `credit:<SN 域名>` 下。SN 给账号换了服务器后，下一次付费请求失败并提示重试，随后改用新地址，模型名和用户设过的汇率不变。SN 连不上时沿用上一次得到的地址。余额用完时，Zone 主人收到的通知会打开“我的 SN 账号”，可在这里查看余额并前往 SN 网站充值。AI 中心把这个实例显示为 “SN Router”，删除后可以在添加 Provider 时加回。在有这个实例之前激活的 Zone 不会自动得到它，同样在添加 Provider 时加上。
+有 SN 账号的 Zone 激活后不做配置就能用 AI：调度器写入一个名为 `sn-aicc-provider` 的 `zone-aicc` 实例，地址是 Zone 的 SN。SN 自己不提供模型，只回答由哪台 AICC 为这个 Zone 服务；AICC 在那台服务器上登录、取模型和调用，费用记在 `credit:<SN 域名>` 下。SN 给账号换了服务器后，下一次付费请求失败并提示重试，随后改用新地址，模型名和用户设过的汇率不变。SN 连不上时沿用上一次得到的地址。余额用完时，Zone 主人可以从通知打开“我的SN”，查看余额并前往 SN 网站充值。
+
+AI 中心把这个实例显示为“SN Router”。误删后，Zone 主人可在“我的SN”中点击“恢复并启用”，也可在 AI 中心通过“添加 Provider”重新添加。在引入这个实例之前激活的 Zone 不会自动获得它，也可通过这两个入口添加。已停用的实例可直接在“我的SN”中点击“启用”。
 
 本地模型也是 Provider。模型权重以标准应用的形式发布（应用类型 `model`），运行在 `local-models` 服务所在的节点上，由调度器按那里的内存和显存决定什么时候启动；`local-models` 服务按需启动推理引擎（llama.cpp，在 Apple Silicon 上还有 MLX），空闲时退出，并作为名为 `local` 的 Provider 实例出现在 AICC 里。对调用方来说，本地模型和云端模型没有区别。
 

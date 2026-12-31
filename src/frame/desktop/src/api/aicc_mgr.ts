@@ -493,7 +493,7 @@ interface AiccDataProvider {
   refreshProviderModels(id: string): Promise<void>
   updateProviderKey(provider: ProviderView, apiKey: string): Promise<void>
   updateProviderRules(provider: ProviderView, draft: Partial<WizardDraft>): Promise<void>
-  setProviderEnabled(provider: ProviderView, enabled: boolean): Promise<void>
+  setProviderEnabled(instance: string, enabled: boolean, revision?: number): Promise<void>
   setProviderMarkedFaulty(provider: ProviderView, marked: boolean): Promise<void>
   setProviderWeight(providerInstanceName: string, weight: number): Promise<void>
   validateConnection(draft: WizardDraft): Promise<ValidationResult>
@@ -795,7 +795,7 @@ export class AICCModelStore implements AICCMgr {
 
   async setProviderEnabled(provider: ProviderView, enabled: boolean): Promise<void> {
     try {
-      await this.provider.setProviderEnabled(provider, enabled)
+      await this.provider.setProviderEnabled(provider.config.provider_instance_name, enabled)
     } catch (error) {
       if (isSettingsRevisionConflict(error)) await this.refresh()
       throw error
@@ -884,10 +884,16 @@ export class AICCModelStore implements AICCMgr {
   }
 }
 
+let desktopMock: MockAiccProvider | undefined
+
+function mockAiccProvider() {
+  return desktopMock ??= new MockAiccProvider()
+}
+
 export function createAICCMgr(options: { useMock?: boolean } = {}): AICCMgr {
   const useMock = options.useMock ?? isMockRuntime()
   if (useMock) {
-    const provider = new MockAiccProvider()
+    const provider = options.useMock ? new MockAiccProvider() : mockAiccProvider()
     return new AICCModelStore(provider, provider.fetchSnapshotSync())
   }
   return new AICCModelStore(new BuckyOSAiccProvider())
@@ -979,7 +985,11 @@ class MockAiccProvider implements AiccDataProvider {
     this.store.updateProviderKey(provider.config.id)
   }
 
-  async setProviderEnabled(provider: ProviderView, enabled: boolean): Promise<void> {
+  async setProviderEnabled(instance: string, enabled: boolean, revision?: number): Promise<void> {
+    const snapshot = this.store.getSnapshot()
+    if (revision !== undefined && snapshot.settingsRevision !== revision) throw new Error('settings_revision_conflict')
+    const provider = snapshot.providers.find(item => item.config.provider_instance_name === instance)
+    if (!provider) throw new Error('provider_not_found')
     this.store.setProviderEnabled(provider.config.id, enabled)
   }
 
@@ -1279,12 +1289,13 @@ class BuckyOSAiccProvider implements AiccDataProvider {
     this.settingsRevision = asNumber(result.settings_revision, this.settingsRevision)
   }
 
-  async setProviderEnabled(provider: ProviderView, enabled: boolean): Promise<void> {
+  async setProviderEnabled(instance: string, enabled: boolean, revision = this.settingsRevision): Promise<void> {
     const result = await this.callProviderUpdate({
-      provider_instance_name: provider.config.provider_instance_name,
-      settings_revision: this.settingsRevision,
+      provider_instance_name: instance,
+      settings_revision: revision,
       enabled,
     })
+    if (result.ok !== true) throw new Error('aicc.provider_update_failed')
     this.settingsRevision = asNumber(result.settings_revision, this.settingsRevision)
   }
 
@@ -3012,6 +3023,61 @@ function requiredFeatures(raw: RawRecord): string[] {
 /** The Provider the scheduler writes for a Zone with an SN account: a `zone-aicc` instance whose address is the SN. */
 export const MANAGED_SN_PROVIDER = 'sn-aicc-provider'
 export const MANAGED_SN_PROVIDER_NAME = 'SN Router'
+export const SN_PROVIDER_CHANGED = 'buckyos:sn-provider-changed'
+
+export interface SnProviderStatus {
+  state: 'missing' | 'disabled' | 'enabled' | 'conflict'
+  settings_revision: number
+}
+
+export function validationCanProceed(validation: ValidationResult): boolean {
+  const blockingDetails = validation.error_details?.filter((error) => error.kind !== 'balance') ?? []
+  const hasBlockingError = blockingDetails.length > 0
+    || (!validation.error_details?.length && validation.errors.some((error) => !error.toLowerCase().includes('balance')))
+  return !hasBlockingError && validation.base_url_reachable && validation.auth_valid
+}
+
+export class SnValidationError extends Error {}
+
+export async function validateSnRouter(api: Pick<AICCMgr, 'validateConnection'>, baseUrl: string): Promise<WizardDraft> {
+  const draft: WizardDraft = {
+    provider_profile_id: 'zone-aicc',
+    provider_instance_name: MANAGED_SN_PROVIDER,
+    display_name: MANAGED_SN_PROVIDER_NAME,
+    base_url: baseUrl,
+    operation_base_urls: {},
+    protocol_adapters: [],
+    auth_mode: 'dynamic_login',
+    api_key: '',
+    auto_sync_models: true,
+  }
+  const checked = await api.validateConnection(draft)
+  if (!validationCanProceed(checked)) {
+    throw new SnValidationError(checked.error_details?.find(detail => detail.kind !== 'balance')?.message ?? checked.errors[0])
+  }
+  return draft
+}
+
+export function mockSnProviderStatus(): SnProviderStatus {
+  const snapshot = mockAiccProvider().fetchSnapshotSync()
+  const managed = snapshot.providers.find(item => item.config.provider_instance_name === MANAGED_SN_PROVIDER)
+  return {
+    state: !managed ? 'missing' : managed.config.enabled ? 'enabled' : 'disabled',
+    settings_revision: snapshot.settingsRevision,
+  }
+}
+
+export async function enableSnProvider(status: SnProviderStatus, baseUrl: string): Promise<void> {
+  const api = isMockRuntime() ? mockAiccProvider() : new BuckyOSAiccProvider()
+  if (status.state === 'missing') {
+    await api.addProvider(await validateSnRouter(api, baseUrl))
+  } else if (status.state === 'disabled') {
+    await api.setProviderEnabled(MANAGED_SN_PROVIDER, true, status.settings_revision)
+  } else {
+    return
+  }
+  window.dispatchEvent(new Event(SN_PROVIDER_CHANGED))
+}
 
 /** The SN's own protocol: the managed instance of a Zone activated before `sn-aicc-provider`; no longer added. */
 export const LEGACY_SN_PROVIDER_PROFILE = 'sn'

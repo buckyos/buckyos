@@ -25,7 +25,7 @@ Desktop 移动端状态栏的铃铛（蓝色计数）列出该用户所有 `open
 
 `activity_policy` 默认 `keep`，已读和已答可回看。`hidden` 隐藏 IM 提问，`unread_only` 只保留 open，后者预留给单独批准的重要成果。各端排除 dismissed、expired 和 canceled。阅读 IM 不提交答案，查看输入卡片也不结束任务。普通通知显式确认用 `notify.ack`，清理用 `notify.dismiss`。业务页面没有可信到达回执时保留显式确认。客户端不得根据预加载、创建窗口或切到后台确认已读。
 
-来自 `system:aicc` 的 `ai.provider_balance` 通知（`notice`、`timely`）可以使用固定路径 `/app/my-sn-account`。桌面和 BuckyOS App 只对这个发送者、事件和精确路径直接打开“我的 SN 账号”。通知不携带登录凭证。其他服务商仍可给出 HTTP(S) 余额页或省略链接。
+来自 `system:aicc` 的 `ai.provider_balance` 通知（`notice`、`timely`）可以使用固定路径 `/app/my-sn-account`。桌面和 BuckyOS App 只对这个发送者、事件和精确路径直接打开“我的SN”。通知不携带登录凭证。其他服务商仍可给出 HTTP(S) 余额页或省略链接。
 
 `source.link` 是业务页面。`url` 保留原站内详情入口，问题没有主记录时按 `question` 恢复原消息。外部默认输出 HTTPS，部署并验证 Zone 的 Jump 后可在 msg-center 设置 `BUCKYOS_NOTIFY_JUMP_HOST` 为完整桌面主机名。只有和目标主机完全一致时才附加绑定该 Zone 的 Jump。普通主机和 `sys.` 使用同一组 SDK 样例，后者包含 `desktop=sys`。不把 Jump 或 scheme 写回业务字段。
 

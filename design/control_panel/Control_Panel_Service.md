@@ -303,11 +303,14 @@ Desktop 只将登记的业务参数附到该 App 页面。配置的处理页同�
 
 ---
 
-### 4.10 我的 SN 账号
+### 4.10 我的SN（My SN）
 
 `apps.list` 的 `has_sn` 表示 `ZoneDocument.sn` 非空。`is_zone_owner` 和 `has_sn` 都为真时，桌面才提供 `my-sn-account`。两个方法均重新核对 Control Panel 用户会话和当前 Zone 主人，不接受受限会话或其他应用的会话，无需 sudo。没有 SN 时拒绝调用。响应带 `Cache-Control: no-store`。
 
-- `sn.account.status {}` 返回 `account_name`、`sn`、`relay`、`upstream`、`balance`、`balance_error`、`can_recharge`、`can_manage`。中继来自 `etc/sn_zone_info.json`。从本机 `provider.list` 中选取配置地址与 SN 同源的 `zone-aicc`，优先 `sn-aicc-provider`，沿用其 `upstream` 中的 `state`、`base_url` 和 `message`。不触发 `provider.profile` 查询。设备登录后读取 `/api/v1/credit/ai-token/summary`，金额保留十进制字符串，`unit` 是 `cent` 或 `credit`。各项独立失败时对应值为 null。余额错误分为 `not_ready`、`unavailable` 和 `unsupported`，不支持账号接口时只显示 SN 明确给出的页面入口。
+- `sn.account.status {}` 返回 `account_name`、`sn`、`relay`、`provider`、`upstream`、`balance`、`balance_error`、`can_recharge`、`can_manage`。中继来自 `etc/sn_zone_info.json`。设备登录后读取 `/api/v1/credit/ai-token/summary`，金额保留十进制字符串，`unit` 是 `cent` 或 `credit`。各项独立失败时对应值为 null。余额错误分为 `not_ready`、`unavailable` 和 `unsupported`，不支持账号接口时只显示 SN 明确给出的页面入口。
+  - `provider` 和 `upstream` 共用一次本机 `provider.list {view: "manage"}`。读取失败或超时时两者均为 null。`upstream` 取配置地址与 SN 同源的 `zone-aicc` 返回的 `state`、`base_url` 和 `message`，优先 `sn-aicc-provider`。不触发 `provider.profile` 查询。
+  - `provider` 返回 `{state, settings_revision}`。未找到名为 `sn-aicc-provider` 的实例时，`state` 为 `missing`。同名实例须使用 `zone-aicc`、`dynamic_login` 和当前 SN 的 `https://<sn>/kapi/aicc`，否则为 `conflict`。匹配后按配置返回 `enabled` 或 `disabled`，与上游是否就绪无关。
+  - 主人点击启用时，桌面对缺失的实例调用 AICC 的 `provider.validate` 和 `provider.add`，对已禁用的实例携带 `settings_revision` 调用 `provider.update`，只修改 `enabled`。AICC 按当前用户权限校验写入。状态未知、同名冲突或已启用时不写入。
 - `sn.account.open {target}` 只接受 `recharge` 或 `manage`，返回 `{url}`。页面地址取同一份本机状态里的 `recharge_url` 或 `manage_url`，缺失时分别使用 SN 的 `/billing/ai-token` 和 `/userinfo`。只允许 HTTPS。目标和 SN 同源时才用设备 token 换取一次性 nonce，生成 `/api/user/sso_callback` 地址。不同源或登录失败则返回原页面地址。浏览器在用户点击时创建窗口，随后请求地址，原生客户端使用 `buckyos.openExternalUrl`。会话只在本次请求中使用，登录链接不得预取、记录或放进通知。
 
 ## 5. App 安装协议 (App Installer Protocol)

@@ -297,7 +297,7 @@ OpenDAN 是 Agent 的运行时，不是一个全局服务。每个 Agent 都是�
 | MessageHub、我的网络 | msg-center |
 | AI 工作区 | aiworkspace |
 | AI 中心 | aicc、local-models |
-| 我的 SN 账号 | control-panel、aicc、SN |
+| 我的SN | control-panel、aicc、SN |
 | HomeStation | homestation |
 | 文件、预览、我的内容 | nfs-server |
 | 应用服务 | control-panel、repo-service |
@@ -305,9 +305,11 @@ OpenDAN 是 Agent 的运行时，不是一个全局服务。每个 Agent 都是�
 | 任务中心 | task-manager |
 | 工作流 | workflow |
 
-“我的 SN 账号”只对 Zone 文档中指定了 SN 的主人开放。用激活码、钱包激活或助记词恢复的 Zone 都适用。新桌面和恢复默认布局后的桌面会显示快捷方式。升级保留原布局，主人可以在“全部应用”里打开它。
+“我的SN”只对 Zone 文档中指定了 SN 的主人开放。用激活码、钱包激活或助记词恢复的 Zone 都适用。新桌面会显示快捷方式。升级保留原布局，主人可以在“全部应用”里打开它，或在设置中补回缺少的默认桌面项目。
 
 账号页显示 SN 账号、AI 余额、AICC 服务器和中继服务器。中继信息来自节点缓存，AI 服务状态来自本机 AICC。SN 暂时不可用时，仍可查看已知信息。自搭 SN 没有提供的余额和管理功能会隐藏。
+
+误删 `sn-aicc-provider` 后，主人可以在“我的SN”的“SN Router”一栏点击“恢复并启用”。如果只是停用了这个 Provider，点击“启用”即可，原配置和访问策略不变。同名实例与当前 SN 的配置不符时，请在 AI 中心检查。
 
 点击“充值”或“管理账号”会打开 SN 网站。AI 中心里 SN Router 的相应按钮使用同一个入口。同源页面通过设备登录获取一次性链接，不需要输入 SN 密码。目标站点不同或获取链接失败时，浏览器直接打开目标页面，可能需要手动登录。返回账号页后会刷新余额。
 

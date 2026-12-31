@@ -474,6 +474,7 @@ async function routeRealDesktop(page: Page) {
         getServiceRpcClient: () => ({ getSessionToken: () => account.session_token, call: async (method, params) => {
           if (method === 'apps.list') return window.listDesktopApps(account.user_id)
           if (method.startsWith('sn.account.')) return window.snAccountCall(method, params)
+          if (method.startsWith('provider.')) return window.providerCall(method, params)
           if (method === 'system.metrics') return {cpu: {usagePercent: 1}, memory: {usagePercent: 1}, disk: {usagePercent: 1}, network: {}}
           if (method === 'auth.prepare_app_launch') {
             const callback = new URL('/sso_callback', params.redirect_url)
@@ -530,12 +531,13 @@ test('real desktop ignores mock scenarios and retries a failed app list', async 
   expect(mockRequests).toEqual([])
 })
 
-test('real desktop opens My SN Account on demand, refreshes on return and hides it on access loss', async ({ page, context }, testInfo) => {
+test('real desktop opens My SN on demand, refreshes on return and hides it on access loss', async ({ page, context }, testInfo) => {
   const { rpc } = await routeRealDesktop(page)
   rpc.access = { is_zone_owner: true, has_sn: true }
   const account = {
     account_name: 'alice', sn: 'sn.example', relay: 'relay.example',
     balance: { unit: 'cent', balance: '-9007199254740993' },
+    provider: { state: 'enabled', settings_revision: 3 },
     upstream: { state: 'switching', base_url: 'https://ai.example/kapi/aicc' },
     can_recharge: true, can_manage: true,
   }
@@ -556,6 +558,8 @@ test('real desktop opens My SN Account on demand, refreshes on return and hides 
   await openFromAllApps(page, 'my-sn-account')
   const panel = page.getByTestId('my-sn-account')
   await expect(panel).toContainText('alice')
+  await expect(panel.getByTestId('sn-provider')).toContainText('已启用')
+  await expect(panel.getByTestId('sn-provider').getByRole('button')).toHaveCount(0)
   for (const text of ['sn.example', 'relay.example', 'ai.example', '正在切换服务器']) await expect(panel).toContainText(text)
   await expect(panel.getByTestId('sn-account-balance')).toHaveText('-US$90,071,992,547,409.93')
   expect(calls).toEqual([])
@@ -596,6 +600,96 @@ test('real desktop opens My SN Account on demand, refreshes on return and hides 
   await page.setViewportSize({ width: 1280, height: 800 })
   await expect(page.getByTestId('desktop-taskbar')).toBeAttached()
   await expect(panel).toHaveCount(0)
+})
+
+test('My SN validates the current SN before restoring a missing provider and never writes on a failed check', async ({ page }, testInfo) => {
+  const { rpc } = await routeRealDesktop(page)
+  rpc.access = { is_zone_owner: true, has_sn: true }
+  let state = 'missing'
+  await page.exposeFunction('snAccountCall', () => ({
+    account_name: 'alice', sn: 'sn.example:8443', relay: 'relay.example',
+    balance: { unit: 'cent', balance: '1250' }, can_recharge: true, can_manage: true,
+    upstream: { state: 'ready', base_url: 'https://ai.example/kapi/aicc' },
+    provider: { state, settings_revision: 42 },
+  }))
+  const calls: { method: string; params: Record<string, unknown> }[] = []
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.exposeFunction('providerCall', async (method: string, params: Record<string, unknown>) => {
+    calls.push({ method, params })
+    if (calls.length === 1) return { errors: ['SN is on hold'], base_url_reachable: true, auth_valid: false }
+    if (method === 'provider.validate') {
+      await pending
+      return { base_url_reachable: true, auth_valid: true, errors: [] }
+    }
+    if (method === 'provider.add') state = 'enabled'
+    return { ok: true }
+  })
+  await page.goto('/')
+  await openFromAllApps(page, 'my-sn-account')
+  const panel = page.getByTestId('my-sn-account')
+  const provider = panel.getByTestId('sn-provider')
+  const restore = provider.getByRole('button', { name: '恢复并启用' })
+  await expect(restore).toBeVisible()
+  await panel.screenshot({ path: testInfo.outputPath('restore.png') })
+  await restore.click()
+  await expect(provider.getByRole('alert')).toContainText('SN is on hold')
+  expect(calls.map(call => call.method)).toEqual(['provider.validate'])
+  await restore.click()
+  await expect(provider.getByRole('button')).toBeDisabled()
+  await expect(panel.getByRole('button', { name: '刷新账号信息' })).toBeDisabled()
+  release()
+  await expect(provider).toContainText('已启用')
+  await expect(provider.getByRole('button')).toHaveCount(0)
+  await expect(provider.getByRole('alert')).toHaveCount(0)
+  expect(calls.map(call => call.method)).toEqual(['provider.validate', 'provider.validate', 'provider.add'])
+  expect(calls[2].params).toEqual(calls[1].params)
+  expect(calls[2].params).toMatchObject({
+    provider_instance_name: 'sn-aicc-provider', provider_profile_id: 'zone-aicc',
+    base_url: 'https://sn.example:8443/kapi/aicc', auto_sync_models: true,
+    auth: { mode: 'dynamic_login', login_profile: 'zone-aicc', login_endpoint: 'https://sn.example:8443' },
+    credentials: { session: { runtime_ref: 'runtime://zone-aicc-login' } },
+  })
+})
+
+test('My SN on a phone only re-enables the disabled instance at its current revision', async ({ page }, testInfo) => {
+  const { rpc } = await routeRealDesktop(page)
+  rpc.access = { is_zone_owner: true, has_sn: true }
+  await page.setViewportSize({ width: 320, height: 568 })
+  let provider: { state: string; settings_revision: number } | null = null
+  const calls: unknown[] = []
+  await page.exposeFunction('snAccountCall', () => ({
+    account_name: 'alice', sn: 'sn.example', provider, upstream: null, balance_error: 'unsupported',
+  }))
+  await page.exposeFunction('providerCall', (method: string, params: unknown) => {
+    calls.push({ method, params })
+    if (calls.length === 1) {
+      provider = { state: 'disabled', settings_revision: 8 }
+      throw new Error('settings_revision_conflict')
+    }
+    provider = { state: 'enabled', settings_revision: 9 }
+    return { ok: true, settings_revision: 9 }
+  })
+  await page.goto('/app/my-sn-account')
+  const row = page.getByTestId('sn-provider')
+  await expect(row).toContainText('无法获取 Provider 状态')
+  await expect(row.getByRole('button')).toHaveCount(0)
+  provider = { state: 'conflict', settings_revision: 6 }
+  await page.getByRole('button', { name: '刷新账号信息' }).click()
+  await expect(row).toContainText('同名 Provider')
+  await expect(row.getByRole('button')).toHaveCount(0)
+  provider = { state: 'disabled', settings_revision: 7 }
+  await page.getByRole('button', { name: '刷新账号信息' }).click()
+  const enable = row.getByRole('button', { name: '启用', exact: true })
+  await expect(enable).toBeInViewport()
+  await page.screenshot({ path: testInfo.outputPath('enable.png') })
+  await enable.click()
+  await expect(row.getByRole('alert')).toContainText('无法启用')
+  await enable.click()
+  await expect(row).toContainText('已启用')
+  expect(calls).toEqual([7, 8].map(settings_revision => ({
+    method: 'provider.update', params: { provider_instance_name: 'sn-aicc-provider', settings_revision, enabled: true },
+  })))
 })
 
 test('real desktop on a phone keeps the account and relay when the SN is down and hides unsupported billing', async ({ page }, testInfo) => {
@@ -639,7 +733,7 @@ test('real desktop denies the standalone SN page to a non-owner even when the Zo
 })
 
 for (const reason of ['denied', 'offline']) {
-  test(`native SN Account requests close after the handshake when apps.list is ${reason}`, async ({ page }) => {
+  test(`native My SN requests close after the handshake when apps.list is ${reason}`, async ({ page }) => {
     const { rpc } = await routeRealDesktop(page)
     rpc.access = { is_zone_owner: false, has_sn: true }
     rpc.available = reason !== 'offline'

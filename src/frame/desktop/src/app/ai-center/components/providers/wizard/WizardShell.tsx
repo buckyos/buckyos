@@ -6,7 +6,7 @@ import { useI18n } from '../../../../../i18n/provider'
 import { useFormFactor } from '../../../../../models/DesktopUIDataModel'
 import { useMobileBackHandler, useMobileHeader } from '../../../../../desktop/windows/MobileNavContext'
 import { useAICCStore, useProviders } from '../../../hooks/use-aicc-store'
-import { MANAGED_SN_PROVIDER, MANAGED_SN_PROVIDER_NAME, type ProviderSetupCatalog, type ProviderType, type ValidationResult, type WizardDraft } from '../../../../../api/aicc_mgr'
+import { MANAGED_SN_PROVIDER, validateSnRouter, validationCanProceed, type ProviderSetupCatalog, type ProviderType, type ValidationResult, type WizardDraft } from '../../../../../api/aicc_mgr'
 import { fetchZoneDevices } from '../../../../../api/settings'
 import { Stepper } from '../../shared/Stepper'
 import { StepChooseType } from './StepChooseType'
@@ -149,20 +149,10 @@ export function WizardShell({ onBack, onCreated, onOpenPrices }: WizardShellProp
   /** `sn-aicc-provider` as the scheduler writes it, with nothing to fill in; validated here since no step does it. */
   const addSnRouter = async () => {
     if (!snBaseUrl) return
-    const target: WizardDraft = {
-      ...INITIAL_DRAFT,
-      provider_profile_id: ZONE_AICC_PROFILE,
-      provider_instance_name: MANAGED_SN_PROVIDER,
-      display_name: MANAGED_SN_PROVIDER_NAME,
-      base_url: snBaseUrl,
-      auth_mode: 'dynamic_login',
-    }
     setCreating(true)
     setSnError(null)
     try {
-      const checked = await store.validateConnection(target)
-      if (!validationCanProceed(checked)) throw new Error(checked.error_details?.find((detail) => detail.kind !== 'balance')?.message ?? checked.errors[0])
-      await addProvider(target)
+      await addProvider(await validateSnRouter(store, snBaseUrl))
     } catch (error) {
       console.error('aicc.add_sn_router failed', error)
       const reason = errorText(error)
@@ -530,11 +520,4 @@ function slugify(value: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
   return slug || 'provider'
-}
-
-function validationCanProceed(validation: ValidationResult): boolean {
-  const blockingDetails = validation.error_details?.filter((error) => error.kind !== 'balance') ?? []
-  const hasBlockingError = blockingDetails.length > 0
-    || (!validation.error_details?.length && validation.errors.some((error) => !error.toLowerCase().includes('balance')))
-  return !hasBlockingError && validation.base_url_reachable && validation.auth_valid
 }

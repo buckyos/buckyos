@@ -109,7 +109,7 @@ Deno.test('a device without saved positions shows the default arrangement', () =
     [[0, 2, 1, 1, 1], [0, 3, 1, 1, 1], [0, 4, 1, 1, 1], [0, 5, 1, 1, 1]], 'row 2')
   assertEquals([at['Settings.lnk'], at['App Service.lnk'], at['Users & Agents.lnk']],
     [[0, 2, 2, 1, 1], [0, 3, 2, 1, 1], [0, 4, 2, 1, 1]], 'row 3')
-  assertEquals(at['My SN Account.lnk'], [0, 5, 2, 1, 1], 'last slot in row 3')
+  assertEquals(at['My SN.lnk'], [0, 5, 2, 1, 1], 'last slot in row 3')
   assertEquals(at['Editor.lnk'], [0, 2, 3, 1, 1], 'additional shortcuts below the defaults')
   assertEquals(layout.pages.length, 1, 'one screen')
   // Default items carry their slot (column-major on the desktop grid) and order.
@@ -118,7 +118,7 @@ Deno.test('a device without saved positions shows the default arrangement', () =
     [3 * grid.rows, 0, 'auto', 'number'], 'slot fields')
 })
 
-Deno.test('only an owner with an SN has My SN Account, and existing desktops gain no shortcut', () => {
+Deno.test('only an owner with an SN has My SN, and existing desktops gain no shortcut', () => {
   const seed = seedEntries()
   const old = seed.filter(entry => desktopEntryTarget(entry) !== 'app:my-sn-account')
   for (const zoneOwner of [false, true]) for (const hasSn of [undefined, false, true]) {
@@ -128,8 +128,8 @@ Deno.test('only an owner with an SN has My SN Account, and existing desktops gai
     const desktop = (entries: DesktopEntry[]) => positionsOf(buildDesktopLayout({
       entries, apps, folderPath: '/d', formFactor: 'desktop', deadZone, positions: null, ...grid,
     }))
-    assertEquals('My SN Account.lnk' in desktop(seed), shown, 'shortcut visibility')
-    assertEquals('My SN Account.lnk' in desktop(old), false, 'preserve old desktop')
+    assertEquals('My SN.lnk' in desktop(seed), shown, 'shortcut visibility')
+    assertEquals('My SN.lnk' in desktop(old), false, 'preserve old desktop')
   }
 })
 

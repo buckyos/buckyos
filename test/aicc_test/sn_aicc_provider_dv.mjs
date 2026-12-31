@@ -83,10 +83,11 @@ async function zero() {
     `${USER} has ${PROVIDER}: a BuckyOS AICC whose address is the SN`, view);
   check(serverOf(view), 'the SN said which AICC serves her', view.upstream);
   const apps = await rpc(USER, 'control-panel', 'apps.list', {}, tokens[USER]);
-  check(apps.is_zone_owner && apps.has_sn, 'My SN Account is available to the owner');
+  check(apps.is_zone_owner && apps.has_sn, 'My SN is available to the owner');
   const account = await rpc(USER, 'control-panel', 'sn.account.status', {}, tokens[USER]);
   check(account.account_name === USER && account.sn === SN_HOST, 'the owner sees her SN account');
-  check(account.upstream?.state === 'ready' && account.upstream.base_url === view.upstream.base_url, 'My SN Account follows the local provider');
+  check(account.provider?.state === 'enabled' && Number.isInteger(account.provider.settings_revision), 'My SN shows the enabled instance and its settings revision');
+  check(account.upstream?.state === 'ready' && account.upstream.base_url === view.upstream.base_url, 'My SN follows the local provider');
   if (!view.upstream.recharge_url && !view.upstream.manage_url) {
     check(account.balance_error === 'unsupported' && !account.can_manage && !account.can_recharge, 'the open source SN has no billing actions');
   }
@@ -257,7 +258,7 @@ async function exhausted() {
     log('notices', told.map(item => ({ prompt: item.prompt, source: item.source })));
     check(told.length === 1, 'the owner is told once', told.map(item => item.prompt));
     check(JSON.stringify(told[0].prompt).includes('BuckyOS SN'), 'the notice names the SN');
-    check(told[0].source?.link === '/app/my-sn-account', 'the balance notice opens My SN Account');
+    check(told[0].source?.link === '/app/my-sn-account', 'the balance notice opens My SN');
   } finally {
     if (Number(balance) > 0) await adjust(String(balance));
   }

@@ -32,7 +32,9 @@ test('system-apps.json lists every system app with its names, icon image, page a
   expect(byId.get('messagehub')).toMatchObject({ path: '/messagehub', show_in_launcher: true, audience: 'all', window: { instance: 'single', default_mode: 'windowed', mobile_header: 'immersive' } })
   expect(byId.get('preview')).toMatchObject({ path: '/app/preview', window: { instance: 'multi', resizable: true } })
   expect(byId.get('task-center')).toMatchObject({ path: '/taskcenter' })
-  expect(byId.get('my-sn-account')).toMatchObject({ path: '/app/my-sn-account', show_in_launcher: false, audience: 'sn_owner' })
+  const sn = byId.get('my-sn-account')!
+  expect(sn).toMatchObject({ path: '/app/my-sn-account', names: { en: 'My SN', 'zh-CN': '我的SN' }, show_in_launcher: false, audience: 'sn_owner' })
+  expect(await (await page.request.get(sn.icon)).text()).toEqual(await (await page.request.get('/my-sn-account/icon.svg')).text())
   expect(byId.get('agent-setup')).toMatchObject({ show_in_launcher: false, audience: 'agent_user' })
 })
 

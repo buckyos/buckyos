@@ -216,7 +216,7 @@ const messages: Record<string, [string, string]> = {
   'aiCenter.providers.upstream.unknown': ['The SN reported a status this version of BuckyOS does not know: {{state}}.', 'SN 返回了这个版本的 BuckyOS 不认识的状态：{{state}}。'],
   'aiCenter.providers.upstream.message': ['Message from the SN: {{message}}', 'SN 的说明：{{message}}'],
   'aiCenter.providers.upstream.server': ['AI server', 'AI 服务器'],
-  'aiCenter.providers.deleteSnConfirm': ['This Zone stops using the AI of your SN account. You can add SN Router again from Add Provider.', '删除后，本 Zone 不再使用 SN 账号的 AI。之后可以在“添加 Provider”里重新添加 SN Router。'],
+  'aiCenter.providers.deleteSnConfirm': ['This Zone will stop using AI from your SN account. The Zone owner can restore SN Router in My SN or add it again from Add Provider.', '删除后，本 Zone 不再使用 SN 账号的 AI。Zone 主人可以在“我的SN”中恢复 SN Router，或通过“添加 Provider”重新添加。'],
   'aiCenter.providers.enabledNotice': ['This Provider participates in model routing.', '此 Provider 参与模型路由。'],
   'aiCenter.providers.disabledNotice': ['This Provider is disabled and does not participate in model routing.', '此 Provider 已禁用，不参与模型路由。'],
   'aiCenter.providers.enabled': ['Enabled', '启用'],

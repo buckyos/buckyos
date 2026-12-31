@@ -1,10 +1,12 @@
 import { Button, IconButton } from '@mui/material'
-import { CircleUserRound, ExternalLink, Network, RefreshCw, Server, Sparkles, Wallet } from 'lucide-react'
+import { Check, ExternalLink, Network, RefreshCw, RotateCcw, Server, Sparkles, Wallet } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { enableSnProvider, MANAGED_SN_PROVIDER, MANAGED_SN_PROVIDER_NAME, SnValidationError } from '../../api/aicc_mgr'
 import { onZoneRecovered } from '../../api/zone_link'
 import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import { useDesktopUIStore, useFormFactor } from '../../models/DesktopUIDataModel'
+import { zoneAiccBaseUrl } from '../ai-center/components/providers/wizard/zoneAicc'
 import { standaloneFrame } from '../standalone/frame'
 import type { AppContentLoaderProps } from '../types'
 import { openSnAccount, readSnAccount, type SnAccountStatus } from './account'
@@ -14,22 +16,41 @@ function useAccount(windowId?: string) {
   const active = useSyncExternalStore(store.subscribe, () => store.getWindowLayerModel().topWindow?.id === windowId)
   const [account, setAccount] = useState<SnAccountStatus | null>(null)
   const [failed, setFailed] = useState(false)
-  const [busy, setBusy] = useState(true)
+  const [operation, setOperation] = useState<'refresh' | 'enable' | null>('refresh')
+  const [enableError, setEnableError] = useState<{ reason?: string } | null>(null)
   const pending = useRef(false)
-  const refresh = useCallback(async () => {
+  const load = useCallback(async (restore?: SnAccountStatus) => {
     if (pending.current) return
     pending.current = true
-    setBusy(true)
+    setOperation(restore ? 'enable' : 'refresh')
+    setEnableError(null)
     try {
-      setAccount(await readSnAccount())
+      if (restore?.provider) {
+        try {
+          await enableSnProvider(restore.provider, zoneAiccBaseUrl(restore.sn))
+        } catch (error) {
+          if (error instanceof SnValidationError) {
+            setEnableError({ reason: error.message })
+            return
+          }
+          setEnableError({})
+        }
+      }
+      const next = await readSnAccount()
+      setAccount(next)
       setFailed(false)
+      if (restore) {
+        const stillInactive = next.provider?.state === 'missing' || next.provider?.state === 'disabled'
+        setEnableError(stillInactive ? {} : null)
+      }
     } catch {
       setFailed(true)
     } finally {
       pending.current = false
-      setBusy(false)
+      setOperation(null)
     }
   }, [])
+  const refresh = useCallback(() => load(), [load])
   useEffect(() => {
     if (!active) return
     let frame = 0
@@ -50,7 +71,10 @@ function useAccount(windowId?: string) {
       document.removeEventListener('visibilitychange', resume)
     }
   }, [active, refresh])
-  return { account, failed, busy, refresh }
+  return {
+    account, failed, busy: operation !== null, refresh, enabling: operation === 'enable', enableError,
+    enable: () => { if (account?.provider && !failed) void load(account) },
+  }
 }
 
 function Balance({ account }: { account: SnAccountStatus }) {
@@ -75,7 +99,7 @@ function Balance({ account }: { account: SnAccountStatus }) {
 export function MySnAccountAppPanel({ windowId }: AppContentLoaderProps) {
   const { t } = useI18n()
   const mobile = useFormFactor() === 'mobile'
-  const { account, failed, busy, refresh } = useAccount(windowId)
+  const { account, failed, busy, refresh, enabling, enableError, enable } = useAccount(windowId)
   const [opening, setOpening] = useState(false)
   const open = async (target: 'recharge' | 'manage') => {
     setOpening(true)
@@ -91,7 +115,7 @@ export function MySnAccountAppPanel({ windowId }: AppContentLoaderProps) {
     </div>
   )
 
-  const { upstream } = account
+  const { upstream, provider } = account
   const hasBalance = account.balance_error !== 'unsupported'
   const unavailable = t('systemInfo.unavailable')
   const server = upstream?.base_url && URL.canParse(upstream.base_url) ? new URL(upstream.base_url).host : null
@@ -106,7 +130,7 @@ export function MySnAccountAppPanel({ windowId }: AppContentLoaderProps) {
     <div className="desktop-scrollbar h-full overflow-y-auto bg-[color:var(--cp-bg)] text-[color:var(--cp-text)]" data-testid="my-sn-account">
       <div className={`mx-auto flex max-w-2xl flex-col gap-5 [overflow-wrap:anywhere] ${mobile ? 'p-4' : 'p-6'}`}>
         <div className="flex items-center gap-3">
-          <CircleUserRound className="shrink-0 text-[color:var(--cp-muted)]" strokeWidth={1.5} size={40} />
+          <img className="size-11 shrink-0" src="/my-sn-account/icon.svg" alt="" />
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-xl font-semibold"><bdi>{account.account_name}</bdi></h2>
             <p className="text-sm text-[color:var(--cp-muted)]"><bdi>{account.sn}</bdi></p>
@@ -133,6 +157,31 @@ export function MySnAccountAppPanel({ windowId }: AppContentLoaderProps) {
           </section>
         )}
         <dl className="divide-y divide-[color:var(--cp-border)] text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 py-3" data-testid="sn-provider">
+            <dt>
+              <span className="font-semibold">{MANAGED_SN_PROVIDER_NAME}</span>
+              <bdi className="block text-xs text-[color:var(--cp-muted)]">{MANAGED_SN_PROVIDER}</bdi>
+            </dt>
+            <dd aria-live="polite">
+              {provider?.state === 'enabled' ? (
+                <span className="flex items-center gap-1 font-medium text-[color:color-mix(in_srgb,var(--cp-success)_55%,var(--cp-text))]">
+                  <Check size={16} />{t('snAccount.providerEnabled')}
+                </span>
+              ) : provider?.state === 'missing' || provider?.state === 'disabled' ? (
+                <Button variant="outlined" disabled={busy || failed} onClick={enable}
+                  startIcon={provider.state === 'missing' ? <RotateCcw size={16} /> : undefined}>
+                  {t(enabling ? 'snAccount.providerBusy' : provider.state === 'missing' ? 'snAccount.restoreProvider' : 'snAccount.enableProvider')}
+                </Button>
+              ) : (
+                <span className="text-[color:var(--cp-muted)]">
+                  {t(provider?.state === 'conflict' ? 'snAccount.providerConflict' : 'snAccount.providerUnknown')}
+                </span>
+              )}
+            </dd>
+            {enableError && <dd role="alert" className="w-full text-[color:var(--cp-danger)]">
+              {enableError.reason ? t('aiCenter.wizard.snRouterAddFailed', undefined, { reason: enableError.reason }) : t('snAccount.enableFailed')}
+            </dd>}
+          </div>
           {details.map(({ icon: Icon, label, text }) => (
             <div className={`flex py-3 ${mobile ? 'flex-col gap-1' : 'items-baseline justify-between gap-5'}`} key={label}>
               <dt className="flex shrink-0 items-center gap-2 text-[color:var(--cp-muted)]"><Icon size={16} />{label}</dt>

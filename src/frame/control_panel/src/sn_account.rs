@@ -2,9 +2,9 @@ use crate::agent_mgr::ZoneKv;
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 use buckyos_api::{
     generate_sn_user_device_token, get_buckyos_api_runtime, login_sn_user_by_device_token,
-    read_sn_ai_token_summary, AiccListView, ProviderInstanceView, ProviderListRequest,
-    SnAiTokenSummary, SnProviderProfileResp, SnUserLoginError, SnUserSession, SnZoneInfoResp,
-    CONTROL_PANEL_SERVICE_NAME,
+    read_sn_ai_token_summary, AiccListView, ProviderInstanceAuthMode, ProviderListRequest,
+    ProviderListResponse, SnAiTokenSummary, SnProviderProfileResp, SnUserLoginError, SnUserSession,
+    SnZoneInfoResp, CONTROL_PANEL_SERVICE_NAME,
 };
 use kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::timeout;
 use url::Url;
+
+const MANAGED_SN_PROVIDER: &str = "sn-aicc-provider";
 
 pub(crate) fn zone_sn() -> Option<String> {
     let sn = get_buckyos_api_runtime()
@@ -89,40 +91,62 @@ impl Target {
     }
 }
 
-async fn upstream(origin: &Url) -> Option<SnProviderProfileResp> {
+async fn provider_list() -> Option<ProviderListResponse> {
     timeout(Duration::from_secs(3), async {
         let client = get_buckyos_api_runtime()
             .ok()?
             .get_aicc_client()
             .await
             .ok()?;
-        let list = client
+        client
             .list_providers(ProviderListRequest {
                 view: Some(AiccListView::Manage),
                 ..Default::default()
             })
             .await
-            .ok()?;
-        select_profile(origin, list.providers)
+            .ok()
     })
     .await
     .ok()
     .flatten()
 }
 
-fn select_profile(
+fn provider_status(origin: &Url, list: &ProviderListResponse) -> Value {
+    let mut endpoint = origin.clone();
+    endpoint.set_path("/kapi/aicc");
+    let managed = list
+        .providers
+        .iter()
+        .find(|provider| provider.provider_instance_name == MANAGED_SN_PROVIDER);
+    let state = match managed {
+        None => "missing",
+        Some(provider)
+            if provider.provider_profile_id != "zone-aicc"
+                || provider.auth.mode != Some(ProviderInstanceAuthMode::DynamicLogin)
+                || https_url(&provider.base_url).as_ref() != Some(&endpoint) =>
+        {
+            "conflict"
+        }
+        Some(provider) if provider.enabled => "enabled",
+        Some(_) => "disabled",
+    };
+    json!({ "state": state, "settings_revision": list.settings_revision })
+}
+
+fn select_profile<'a>(
     origin: &Url,
-    providers: Vec<ProviderInstanceView>,
-) -> Option<SnProviderProfileResp> {
-    providers
-        .into_iter()
+    list: Option<&'a ProviderListResponse>,
+) -> Option<&'a SnProviderProfileResp> {
+    list?
+        .providers
+        .iter()
         .filter(|provider| {
             provider.provider_profile_id == "zone-aicc"
                 && provider.upstream.is_some()
                 && https_url(&provider.base_url).is_some_and(|url| url.origin() == origin.origin())
         })
-        .min_by_key(|provider| provider.provider_instance_name != "sn-aicc-provider")
-        .and_then(|provider| provider.upstream)
+        .min_by_key(|provider| provider.provider_instance_name != MANAGED_SN_PROVIDER)
+        .and_then(|provider| provider.upstream.as_ref())
 }
 
 async fn relay(account: &str) -> Option<String> {
@@ -192,23 +216,25 @@ impl Account<'_> {
     }
 
     async fn status(&self) -> Value {
-        let (relay, profile, balance) =
-            tokio::join!(relay(self.name), upstream(&self.origin), self.balance());
-        self.status_view(relay, profile.as_ref(), balance)
+        let (relay, list, balance) =
+            tokio::join!(relay(self.name), provider_list(), self.balance());
+        self.status_view(relay, list.as_ref(), balance)
     }
 
     fn status_view(
         &self,
         relay: Option<String>,
-        profile: Option<&SnProviderProfileResp>,
+        list: Option<&ProviderListResponse>,
         balance: Result<SnAiTokenSummary, BalanceError>,
     ) -> Value {
+        let profile = select_profile(&self.origin, list);
         let error = balance.as_ref().err().copied();
         let has_billing = error != Some(BalanceError::Unsupported);
         json!({
             "account_name": self.name,
             "sn": &self.origin[url::Position::BeforeHost..url::Position::AfterPort],
             "relay": relay,
+            "provider": list.map(|list| provider_status(&self.origin, list)),
             "upstream": profile.map(|profile| json!({
                 "state": profile.state,
                 "base_url": profile.base_url,
@@ -222,8 +248,8 @@ impl Account<'_> {
     }
 
     async fn open(&self, target: Target) -> Url {
-        let profile = upstream(&self.origin).await;
-        let page = target.page(&self.origin, profile.as_ref());
+        let list = provider_list().await;
+        let page = target.page(&self.origin, select_profile(&self.origin, list.as_ref()));
         self.open_page(page, async |redirect| {
             self.login(Some(redirect)).await.ok()?.1.sso_nonce
         })
@@ -275,7 +301,7 @@ impl ControlPanelServer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use buckyos_api::{SnProviderState, TokenPrincipalKind, UserType};
+    use buckyos_api::{ProviderInstanceView, SnProviderState, TokenPrincipalKind, UserType};
 
     fn owner() -> RpcAuthPrincipal {
         RpcAuthPrincipal {
@@ -415,33 +441,42 @@ mod tests {
         assert!(cached_relay("alice", b"{").is_none());
     }
 
+    fn provider(name: &str, host: &str, state: &str) -> ProviderInstanceView {
+        serde_json::from_value(json!({
+            "provider_instance_name": name, "provider_type":"cloud_api",
+            "provider_profile_id":"zone-aicc", "protocol_adapter_id":"aicc-krpc",
+            "base_url":format!("https://{host}/kapi/aicc"), "enabled":true,
+            "auth":{"mode":"dynamic_login","configured":true}, "health":{"state":"not_loaded"},
+            "inventory":{"state":"not_loaded","model_count":0,"filtered_capabilities":[],
+                         "unmatched_models":[],"unavailable_presets":[],"unpriced_models":[]},
+            "upstream":{"state":state}
+        }))
+        .unwrap()
+    }
+
+    fn list(providers: Vec<ProviderInstanceView>) -> ProviderListResponse {
+        ProviderListResponse {
+            providers,
+            settings_revision: 42,
+            inventory_revision: "1:2".into(),
+        }
+    }
+
     #[test]
     fn only_this_zones_sn_supplies_the_profile_even_while_no_models_are_loaded() {
-        let provider = |name: &str, host: &str, state: &str| {
-            serde_json::from_value::<ProviderInstanceView>(json!({
-                "provider_instance_name": name, "provider_type":"cloud_api",
-                "provider_profile_id":"zone-aicc", "protocol_adapter_id":"zone-aicc",
-                "base_url":format!("https://{host}/kapi/aicc"), "enabled":true,
-                "auth":{"configured":true}, "health":{"state":"not_loaded"},
-                "inventory":{"state":"not_loaded","model_count":0,"filtered_capabilities":[],
-                             "unmatched_models":[],"unavailable_presets":[],"unpriced_models":[]},
-                "upstream":{"state":state}
-            }))
-            .unwrap()
-        };
         let origin = account().origin;
         let other = provider("sn-aicc-provider", "sn.example", "ready");
         let manual = provider("manual", "sn.example:8443", "pending");
-        assert!(select_profile(&origin, vec![other.clone()]).is_none());
+        assert!(select_profile(&origin, Some(&list(vec![other.clone()]))).is_none());
         assert_eq!(
-            select_profile(&origin, vec![other, manual.clone()])
+            select_profile(&origin, Some(&list(vec![other, manual.clone()])))
                 .unwrap()
                 .state,
             SnProviderState::Pending
         );
         let managed = provider("sn-aicc-provider", "sn.example:8443", "switching");
         assert_eq!(
-            select_profile(&origin, vec![manual, managed])
+            select_profile(&origin, Some(&list(vec![manual, managed])))
                 .unwrap()
                 .state,
             SnProviderState::Switching
@@ -449,15 +484,67 @@ mod tests {
     }
 
     #[test]
+    fn provider_state_uses_the_managed_instance_even_without_an_upstream() {
+        let account = account();
+        let mut providers = list(vec![provider("manual", "sn.example:8443", "ready")]);
+        let view = account.status_view(None, Some(&providers), Err(BalanceError::Unavailable));
+        assert_eq!(view["upstream"]["state"], "ready");
+        assert_eq!(
+            view["provider"],
+            json!({"state":"missing","settings_revision":42})
+        );
+
+        let mut managed = provider("sn-aicc-provider", "sn.example:8443", "ready");
+        managed.upstream = None;
+        providers.providers = vec![managed];
+        for (enabled, state) in [(false, "disabled"), (true, "enabled")] {
+            providers.providers[0].enabled = enabled;
+            let view = account.status_view(None, Some(&providers), Err(BalanceError::Unavailable));
+            assert!(view["upstream"].is_null());
+            assert_eq!(
+                view["provider"],
+                json!({"state":state,"settings_revision":42})
+            );
+        }
+    }
+
+    #[test]
+    fn a_repurposed_instance_is_never_offered_for_recovery() {
+        let origin = account().origin;
+        let mut managed = provider("sn-aicc-provider", "sn.example:8443", "ready");
+        managed.enabled = false;
+        let mut different_profile = managed.clone();
+        different_profile.provider_profile_id = "sn".into();
+        let mut different_auth = managed.clone();
+        different_auth.auth.mode = Some(ProviderInstanceAuthMode::ApiKey);
+        let mut different_path = managed.clone();
+        different_path.base_url = "https://sn.example:8443/kapi/other".into();
+        for provider in [
+            different_profile,
+            different_auth,
+            different_path,
+            provider("sn-aicc-provider", "sn.example", "ready"),
+        ] {
+            assert_eq!(
+                provider_status(&origin, &list(vec![provider])),
+                json!({"state":"conflict","settings_revision":42})
+            );
+        }
+    }
+
+    #[test]
     fn status_preserves_partial_results_and_hides_unsupported_pages() {
         let account = account();
-        let mut profile: SnProviderProfileResp = serde_json::from_value(json!({
-            "state":"ready", "base_url":"https://aicc.example/kapi/aicc"
-        }))
-        .unwrap();
+        let mut providers = list(vec![provider(
+            "sn-aicc-provider",
+            "sn.example:8443",
+            "ready",
+        )]);
+        providers.providers[0].upstream.as_mut().unwrap().base_url =
+            Some("https://aicc.example/kapi/aicc".into());
         let view = account.status_view(
             Some("relay.example".into()),
-            Some(&profile),
+            Some(&providers),
             Err(BalanceError::Unavailable),
         );
         assert_eq!(view["account_name"], "alice");
@@ -466,11 +553,12 @@ mod tests {
         assert_eq!(view["upstream"]["state"], "ready");
         assert_eq!(view["balance_error"], "unavailable");
         assert_eq!(view["can_recharge"], true);
-        let view = account.status_view(None, Some(&profile), Err(BalanceError::Unsupported));
+        let view = account.status_view(None, Some(&providers), Err(BalanceError::Unsupported));
         assert_eq!(view["can_manage"], false);
         assert_eq!(view["can_recharge"], false);
-        profile.manage_url = Some("https://management.example/".into());
-        let view = account.status_view(None, Some(&profile), Err(BalanceError::Unsupported));
+        providers.providers[0].upstream.as_mut().unwrap().manage_url =
+            Some("https://management.example/".into());
+        let view = account.status_view(None, Some(&providers), Err(BalanceError::Unsupported));
         assert_eq!(view["can_manage"], true);
         assert_eq!(view["can_recharge"], false);
         assert!(view["upstream"].get("manage_url").is_none());
@@ -483,6 +571,7 @@ mod tests {
             }),
         );
         assert_eq!(view["balance"]["balance"], "-0.000001");
+        assert_eq!(view.get("provider"), Some(&Value::Null));
         assert!(view["balance_error"].is_null() && view["upstream"].is_null());
     }
 }

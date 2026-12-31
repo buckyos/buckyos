@@ -137,7 +137,7 @@ const SEED_SHORTCUTS: readonly SeedShortcut[] = [
   { app: 'settings', labelKey: 'apps.settings', fallback: 'Settings' },
   { app: 'app-service', labelKey: 'apps.appService', fallback: 'App Service' },
   { app: 'users-agents', labelKey: 'apps.usersAgents', fallback: 'Users & Agents' },
-  { app: 'my-sn-account', labelKey: 'apps.mySnAccount', fallback: 'My SN Account' },
+  { app: 'my-sn-account', labelKey: 'apps.mySnAccount', fallback: 'My SN' },
 ]
 
 /** A display name as one file name: no separators or control characters. */

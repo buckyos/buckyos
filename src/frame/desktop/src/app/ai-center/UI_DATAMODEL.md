@@ -72,7 +72,16 @@ interface ProviderUpstream {
 
 `upstream` is what the SN last said about this Zone's AI access. `provider.list` sets it only on a `zone-aicc` instance whose configured address is an SN that answered, also while that instance has no model. The UI keeps `recharge_url` and `manage_url` only when they are `https://`.
 
-The managed SN Provider is recognised by its instance name `sn-aicc-provider` (`isManagedSnProvider`); the instance of a Zone activated before it — `provider_profile_id: 'sn'` with `auth_mode: 'dynamic_login'` (`isLegacySnProvider`) — counts as well. Both are named **SN Router** and marked system managed: there is no key to update. `sn-aicc-provider` can be disabled and deleted like any Provider, since Add Provider offers it again; the legacy instance and `local` have no Delete.
+The managed SN Provider is recognised by its instance name `sn-aicc-provider` (`isManagedSnProvider`); the instance of a Zone activated before it — `provider_profile_id: 'sn'` with `auth_mode: 'dynamic_login'` (`isLegacySnProvider`) — counts as well. Both are named **SN Router** and marked system managed: there is no key to update. Users can disable or delete `sn-aicc-provider` and add it again from **Add Provider**. The legacy instance and `local` have no Delete.
+
+In **My SN**, Control Panel returns `provider: { state, settings_revision }` in `sn.account.status` from the same AICC `provider.list` management view used to look up `upstream`. The state describes `sn-aicc-provider` independently of upstream availability. If the list cannot be read, `provider` is `null` and the owner can refresh.
+
+| State | Action in My SN |
+| --- | --- |
+| `missing` | **Restore and enable** builds the Wizard’s `zone-aicc` draft from `account.sn` with `dynamic_login`, runs `provider.validate`, then calls `provider.add` on success. Existing access policies are left intact. |
+| `disabled` | **Enable** calls `provider.update` with the instance name, `settings_revision` and `enabled: true`. Existing configuration and access policies are preserved. |
+| `enabled` | The owner sees **Enabled**. |
+| `conflict` | The instance name matches but the profile, login mode or SN endpoint differs. My SN directs the owner to AI Center and leaves the instance unchanged. |
 
 The detail page reads everything about the SN from `upstream`, on whichever instance carries it. The Overview notice explains `state` in the owner's terms (`pending` and `switching` need no action, `blocked` points to the SN account, `ineligible` to adding another Provider); a state this build does not know is named as such. `message`, when present, follows as the SN's own words. **Top up** and **Manage** appear only with `recharge_url` / `manage_url`. For the managed SN Provider, only the Zone owner with an SN sees these actions. A click calls Control Panel `sn.account.open` with `target` set to `recharge` or `manage`. The returned URL goes straight to the newly opened browser tab or the client's `buckyos.openExternalUrl`. Other Providers keep their own external links. With `ready`, an **AI server** row shows the host of `upstream.base_url`.
 
@@ -126,7 +135,7 @@ Home and Usage expose an explicit usage scope. Administrators default to the ent
 
 The Home overview, breakdowns, and user table cover the last 30 local calendar days; today and current-month counters use their respective local boundaries. Recent events and Usage details retain their own time filter. The user table groups by `user_id` and shows requests, tokens, separate currency totals, and incomplete-finance status. Agent usage belongs to its owner; autonomous system calls belong to the system account. Usage events retain both `user_id` and `tenant_id`. Scope switches discard the previous detail cursor and records; a failed part shows an error with retry in its own card rather than zero totals.
 
-The Home **SN Credit** card carries no balance: AI Center does not read one from the SN. It uses the same `sn.account.open` action as **Top up**. It appears only for an owner with access to My SN Account when the managed SN Provider has an `upstream.recharge_url`.
+The Home **SN Credit** card carries no balance: AI Center does not read one from the SN. It uses the same `sn.account.open` action as **Top up**. It appears only for an owner with access to My SN when the managed SN Provider has an `upstream.recharge_url`.
 
 AI Credit (the Zone's unit for AI use, `policy.*` / `price.*` / `credit.*`) is shown apart from Provider account balances and SN Credit: summaries, user rows and events carry `credit_total` / `credit` with `credit_complete` / `credit_status`, and the system scope adds a table grouped by `user_group` (`type:*` / `group:*` at the time of each call; administrators only). Route trace queries remain restricted to the current user's tenant, so cross-user usage rows show task identifiers without trace links. User-table rows only select the usage scope. Breakdown shortcuts open the quota assignment for the selected user or their App. An ordinary user can select one of their own Apps.
 

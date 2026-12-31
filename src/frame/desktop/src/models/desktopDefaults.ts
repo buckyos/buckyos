@@ -363,9 +363,10 @@ const appCatalog: AppDefinition[] = [
   {
     id: 'my-sn-account',
     iconKey: 'my-sn-account',
+    iconUrl: '/my-sn-account/icon.svg',
     labelKey: 'apps.mySnAccount',
     summaryKey: 'appSummary.mySnAccount',
-    accent: 'var(--cp-app-green)',
+    accent: 'oklch(0.19 0.005 80)',
     tier: 'system',
     manifest: {
       defaultMode: 'windowed',
@@ -377,7 +378,7 @@ const appCatalog: AppDefinition[] = [
       titleBarMode: 'system',
       placement: 'inplace',
       contentPadding: 'none',
-      desktopWindow: { width: 610, height: 490, minWidth: 390, minHeight: 360 },
+      desktopWindow: { width: 610, height: 550, minWidth: 390, minHeight: 360 },
     },
   },
   {

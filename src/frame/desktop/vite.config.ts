@@ -58,7 +58,10 @@ function systemApps(): Plugin {
     const tokens = Object.fromEntries([...read('node_modules/@buckyos/desktop-shared/dist/tokens.css').matchAll(/(--cp-app-[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2]]))
     const locales = resolve(import.meta.dirname, 'src/i18n/locales')
     const languagePacks = Object.fromEntries(readdirSync(locales).filter((name) => name.endsWith('.json')).map((name) => [name.slice(0, -5), JSON.parse(readFileSync(join(locales, name), 'utf8'))]))
-    return module.systemAppsFiles({ tokens, languagePacks, images: { aiworkspace: read('public/aiworkspace/icon.svg') } })
+    return module.systemAppsFiles({
+      tokens, languagePacks,
+      images: { aiworkspace: read('public/aiworkspace/icon.svg'), 'my-sn-account': read('public/my-sn-account/icon.svg') },
+    })
   }
   return {
     name: 'desktop-system-apps',

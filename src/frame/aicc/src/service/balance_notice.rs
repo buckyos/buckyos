@@ -2,7 +2,7 @@
 //! (`HealthTransition::BalanceExhausted`): the Zone owner is told once per
 //! period, until a call of that Provider succeeds again, with the Provider's
 //! balance page (`ui_hints.balance_url` of its Known Provider) as the link.
-//! The Zone’s own SN links to My SN Account.
+//! The Zone’s own SN links to My SN.
 
 use crate::health::HealthTransition;
 use crate::runtime::RuntimeState;

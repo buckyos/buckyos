@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AICCStoreContext } from './hooks/use-aicc-store'
-import { createAICCMgr } from '../../api/aicc_mgr'
+import { createAICCMgr, SN_PROVIDER_CHANGED } from '../../api/aicc_mgr'
 import { AICenterShell } from './components/layout/AICenterShell'
 import type { AICenterPage } from './components/layout/Sidebar'
 import { HomePage } from './HomePage'
@@ -91,7 +91,10 @@ export function AICenterAppPanel({ launch }: AppContentLoaderProps) {
   const [routingModel, setRoutingModel] = useState<string | null>(null)
 
   useEffect(() => {
-    void store.refresh()
+    const refresh = () => void store.refresh().catch(error => console.warn('AICC inventory refresh failed', error))
+    refresh()
+    window.addEventListener(SN_PROVIDER_CHANGED, refresh)
+    return () => window.removeEventListener(SN_PROVIDER_CHANGED, refresh)
   }, [store])
 
   return (

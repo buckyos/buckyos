@@ -61,11 +61,12 @@ export function AppIcon({
       style={{ width: '100%', height: '100%', ...style }} />
   }
 
-  const size = fill ? 'var(--icon-size)' : 'calc(var(--icon-size) * 0.5)'
+  const tileImage = workspaceIcon || iconKey === 'my-sn-account'
+  const size = fill ? 'var(--icon-size)' : tileImage ? '100%' : 'calc(var(--icon-size) * 0.5)'
   return (
     <ObjectImage
       icons={workspaceIcon ? [iconUrl, '/aiworkspace/icon.svg'] : [iconUrl]}
-      className={clsx('relative z-10 shrink-0', workspaceIcon ? 'object-contain' : 'object-cover', !workspaceIcon && !fill && 'rounded-full', className)}
+      className={clsx('relative z-10 shrink-0', tileImage ? 'object-contain' : 'object-cover', !tileImage && !fill && 'rounded-full', className)}
       style={{ width: size, height: size, ...style }}
       fallback={
         <Icon

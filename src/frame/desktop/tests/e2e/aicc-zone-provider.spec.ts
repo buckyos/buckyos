@@ -321,7 +321,7 @@ async function deleteSnRouter(page: Page) {
   await page.getByRole('button', { name: 'Provider actions', exact: true }).click()
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog).toContainText('You can add SN Router again from Add Provider.')
+  await expect(dialog).toContainText('The Zone owner can restore SN Router in My SN or add it again from Add Provider.')
   await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(snRouterCard(page)).toHaveCount(0)
 }
@@ -410,6 +410,20 @@ test('SN Router in Chinese: 充值 and 管理', async ({ page }) => {
   await expect(page.getByTestId('provider-notice')).toContainText('你的 SN 账号的 AI 已暂停')
   await expect(page.getByTestId('provider-top-up')).toHaveText('充值')
   await expect(page.getByTestId('provider-manage')).toHaveText('管理')
+})
+
+test('My SN restores a deleted SN Router in the open AI Center', async ({ page }) => {
+  const errors = trackErrors(page)
+  await openAiCenter(page)
+  await openPage(page, 'Providers')
+  await deleteSnRouter(page)
+  await openFromAllApps(page, 'my-sn-account')
+  const provider = page.getByTestId('sn-provider')
+  await provider.getByRole('button', { name: 'Restore and enable' }).click()
+  await expect(provider).toContainText('Enabled')
+  await expect(snRouterCard(page)).toHaveCount(1)
+  await expect(page.getByTestId('my-sn-account')).toContainText('aicc-1.buckyos.ai')
+  expect(errors).toEqual([])
 })
 
 test('Add Provider: a deleted SN Router is added back in one click, and offered only while it is missing', async ({ page }, testInfo) => {
