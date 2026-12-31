@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { macros } from '../../src/tools/buckyos-agent/aiws-packages/vibe-coding/src/macros.mjs'
+import { macroOps } from '../../src/tools/buckyos-agent/aiws-packages/vibe-coding/src/macros.mjs'
 import { load, options } from './env.mjs'
-import { checkArchive, checkCatalog, checkDevice, ops, selectCases, validatePlan } from './plan.mjs'
+import { checkArchive, checkCatalog, checkDevice, ops, selectCases, validatePlan, workbenches } from './plan.mjs'
 
 function plan() {
   const config = load(fileURLToPath(new URL('config.example.json', import.meta.url)))
@@ -44,22 +44,37 @@ test('legacy configuration and mismatched workspace archives are refused before 
   checkArchive(plan(), { has: () => false }, ['K01', 'V01', 'V02'])
 })
 
-test('the full workbench declaration must match the catalog, including scheduled reads', () => {
-  const objects = new URL('../../src/tools/buckyos-agent/aiws-packages/vibe-coding/templates/vibe-coding/objects/', import.meta.url)
-  const drafts = readdirSync(objects).filter((name) => name.endsWith('.jobj'))
-    .map((name) => JSON.parse(readFileSync(new URL(name, objects), 'utf8')))
-    .filter((one) => one.ws_type === 'buckyos.wish')
-    .map(({ content }) => ({
-      wish_id: 'macro-' + Object.keys(macros).find((key) => macros[key].title === content.title),
-      declared: Array.isArray(content.program.manifest.commands),
-      draft: content.program.manifest,
-    }))
-  const catalog = drafts.flatMap((one) => one.draft.commands.map((c) => ({ ...c, max_calls: 100, device: true, triggers: ['manual', 'schedule'], effect: 'read' })))
-  const data = { revision: '0', macros: drafts, catalog }
+/** The macros of a build, as a workspace made from it has them: the released one out of its frozen snapshot, the trial as src/ writes it. */
+const drafts = {
+  '0.1.25': () => {
+    const objects = new URL('../../src/tools/buckyos-agent/aiws-packages/vibe-coding/legacy/templates/vibe-coding/objects/', import.meta.url)
+    return readdirSync(objects).filter((name) => name.endsWith('.jobj'))
+      .map((name) => JSON.parse(readFileSync(new URL(name, objects), 'utf8')))
+      .filter((one) => one.ws_type === 'buckyos.wish')
+      .map((one) => one.content)
+  },
+  '0.1.26': () => Object.keys(workbenches['0.1.26']).map((name, i) => macroOps(name, 'macros-content', 'm' + i).payload),
+}
+
+for (const [version, build] of Object.entries(workbenches)) test('the workbench ' + version + ' declares what it was made with, and the catalog offers it, scheduled reads included', () => {
+  const macros = drafts[version]().map((payload) => ({
+    wish_id: 'macro-' + Object.keys(build).find((key) => build[key].title === payload.title),
+    declared: Array.isArray(payload.program.manifest.commands),
+    draft: payload.program.manifest,
+  }))
+  const catalog = macros.flatMap((one) => one.draft.commands.map((c) => ({ ...c, max_calls: 100, device: true, triggers: ['manual', 'schedule'], effect: 'read' })))
+  const data = { revision: '0', macros, catalog }
+  checkCatalog(data, true, version)
   checkCatalog(data, true)
-  assert.throws(() => checkCatalog({ ...data, macros: drafts.slice(1) }, true))
+  // the declarations of the other build, a macro less, a command more: refused
+  const [other] = Object.keys(workbenches).filter((one) => one !== version)
+  assert.throws(() => checkCatalog(data, true, other), /of no known workbench/)
+  assert.throws(() => checkCatalog({ ...data, macros: macros.slice(1) }, true))
+  const [first, ...others] = macros
+  const changed = { ...first, draft: { ...first.draft, commands: [...first.draft.commands, { id: 'external.run', version: 1, resource: 'box', max_calls: 9 }] } }
+  assert.throws(() => checkCatalog({ ...data, macros: [changed, ...others] }, true), /of no known workbench/)
   catalog.find((one) => one.id === 'github.issues').triggers = ['manual']
-  assert.throws(() => checkCatalog(data, true))
+  assert.throws(() => checkCatalog(data, true), /Scheduled reads unavailable/)
 })
 
 test('one non-default profile may be selected implicitly only with the correct assignment and resource scope', () => {

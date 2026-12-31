@@ -11,7 +11,7 @@ export const contract = {
     runtimes: { kind: 'records', shown: true, title: 'Runtime 表' },
   },
   dialogs: {
-    ask: { title: 'DO IT!', submit: '下一步', fields: [{ name: 'todo', type: 'record', title: 'TODO', readonly: true }, ...fields] },
+    ask: { title: 'DO IT!', submit: '下一步', fields: [{ name: 'todo', type: 'text', title: 'TODO', readonly: true }, { name: 'detail', type: 'text', title: '说明', readonly: true, optional: true }, ...fields] },
     whole: { title: '按整个目标执行？', submit: '按整个目标执行', description: '没有选中 TODO。只想做其中一项时，请取消，在列表里选中它再点。', fields },
   },
   backends: { run: { title: '执行' } },
@@ -29,7 +29,7 @@ export default async function main(ui) {
   if (!here) return ui.notice('Runtime 表里没有别名是「' + f.所在设备 + '」的设备，任务目录在它上面。请在工作区配置里补上。')
   if (!suits(f.平台)(here)) return ui.notice('任务想用 ' + f.平台 + '，准备好的目录却在「' + nameOf(here) + '」（' + here.fields.系统 + '）上。请先在符合的设备上点「准备开发环境」。')
   const todo = await ui.block('todo').selectedRecord()
-  const answer = await ui.dialog(todo ? 'ask' : 'whole', { ...(todo ? { todo } : {}), goal: f.目标 ?? '', mode: f.类型 === '开发' ? '修改代码' : '只产出报告', agent: ui.config.agent, runtime: here }, { choices: { runtime: devices } })
+  const answer = await ui.dialog(todo ? 'ask' : 'whole', { ...(todo ? { todo: todo.fields.任务项, detail: todo.fields.说明 ?? '' } : {}), goal: f.目标 ?? '', mode: f.类型 === '开发' ? '修改代码' : '只产出报告', agent: ui.config.agent, runtime: here }, { choices: { runtime: devices } })
   if (answer.cancelled) return
   const { hint, mode, agent, runtime } = answer.values
   if (runtime.record_id !== here.record_id) throw Error('任务目录在「' + nameOf(here) + '」上，「' + nameOf(runtime) + '」还没有准备。请先点「准备开发环境」选它。')

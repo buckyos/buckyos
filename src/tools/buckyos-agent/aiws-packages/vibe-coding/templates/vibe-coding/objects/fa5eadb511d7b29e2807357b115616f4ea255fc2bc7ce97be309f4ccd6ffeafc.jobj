@@ -1,0 +1,1 @@
+{"content":{"on":{"click":{"kind":"wish","ui":{"blocks":{"task":{"cell_id":"task-view"}},"tables":{"ops":{"entity_id":"ops"},"tasks":{"entity_id":"tasks"}}},"wish_id":"front-state"}},"title":"设状态","view":{"type":"button"}},"schema_version":1,"ws_type":"buckyos.cell"}

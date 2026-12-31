@@ -1,0 +1,1 @@
+{"content":{"on":{"click":{"kind":"wish","ui":{"blocks":{"picked":{"cell_id":"hidden-view"}},"config":{"hide":false},"tables":{"versions":{"entity_id":"versions"}}},"wish_id":"front-hide"}},"title":"恢复选中的版本","view":{"type":"button"}},"schema_version":1,"ws_type":"buckyos.cell"}

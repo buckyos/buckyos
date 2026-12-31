@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"name","width":160},{"field_id":"page","width":180},{"field_id":"base","width":140}],"filter":{"field_id":"key","op":"cmp","operator":"eq","value":{"$param":"version"}},"source_ref":{"entity_id":"versions","version":{"mode":"live_head"}},"title":"所属版本","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

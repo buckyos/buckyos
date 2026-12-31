@@ -1,0 +1,1 @@
+{"content":{"fields":[{"field_id":"title","width":170},{"field_id":"repo","width":70},{"field_id":"number","width":60},{"field_id":"handled","width":80},{"field_id":"url","width":220}],"source_ref":{"entity_id":"issues","version":{"mode":"live_head"}},"title":"Issue 来源","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

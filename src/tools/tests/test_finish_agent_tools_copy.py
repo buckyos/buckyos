@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -178,28 +179,49 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
             self.assertLessEqual(len(json.dumps(t["meta"], ensure_ascii=False, separators=(",", ":")).encode()), 4096)
             self.assertIn(f"templates/{t['id']}/snapshot.json", files)
 
-    def test_vibe_coding_is_bundled_as_a_development_workspace(self) -> None:
+    def test_vibe_coding_is_the_console_of_standard_blocks(self) -> None:
         module = _load()
         app = json.loads((VIBE_CODING / "app.json").read_text(encoding="utf-8"))
+        # `make.ts --refresh` wrote the package from the sources beside it
+        self.assertEqual(app, json.loads((VIBE_CODING / "console" / "app.json").read_text(encoding="utf-8")))
         with tempfile.TemporaryDirectory() as temporary:
             directory = self._copy(temporary, {})
             source = directory / "aiws-packages" / "vibe-coding"
             shutil.copytree(VIBE_CODING, source)
             self.assertEqual(module.finish(directory, "/nonexistent/deno"), 0)
             self.assertFalse(source.exists())
+            # the 0.1.x workbench kept in legacy/ is not a second package
+            self.assertEqual([path.name for path in source.parent.iterdir()], [f"vibe-coding-{app['version']}.pikg"])
             app_doc, _, files = self._read_pikg(source.parent / f"vibe-coding-{app['version']}.pikg")
+        self.assertEqual((app_doc["did"], app_doc["show_name"]), ("did:bns:vibe-coding.buckyos", "VibeCoding 控制台"))
         self.assertEqual(app_doc["pkg_list"]["aiws"]["pkg_id"], f"all.aiws.vibe-coding.buckyos.bns.did#{app['version']}")
         manifest = json.loads(files["aiws-manifest.json"])
-        template = next(t for t in manifest["workspace_templates"] if t["id"] == "vibe-coding")
-        self.assertEqual((template["title"], template["category"], template["meta"]["topic"]),
-                         ("vibe coding工作台", "workspace", "development"))
-        self.assertTrue(manifest["controls"])
-        self.assertEqual(set(template["requires"]["controls"]), {c["ident"] for c in manifest["controls"]})
-        self.assertEqual(template["requires"]["host_api"], manifest["host_api"])
+        (template,) = manifest["workspace_templates"]
+        self.assertEqual((template["id"], template["title"], template["category"], template["meta"]["topic"]),
+                         ("vibe-coding", "VibeCoding 控制台", "workspace", "development"))
+        self.assertEqual((manifest["controls"], template["requires"].get("controls", [])), ([], []))
+        self.assertFalse(any(name.startswith("controls/") for name in files))
         snapshot = json.loads(files[template["snapshot"]])
         self.assertEqual(snapshot["format"], "aiws-template/1")
-        kind, digest = snapshot["content_root"].split(":")
-        self.assertIn(f"templates/vibe-coding/objects/{digest}.{kind}", files)
+        root = "templates/vibe-coding/"
+        held = {f"{kind}:{digest}": data for name, data in files.items() if name.startswith(root + "objects/")
+                for digest, _, kind in [name.rpartition("/")[2].partition(".")]}
+        chunks = {f"mix256:{name.rpartition('/')[2].removesuffix('.mix256')}": data for name, data in files.items() if name.startswith(root + "chunks/")}
+        # complete: the content, the list of its entities, each entity, each file and its bytes
+        index = json.loads(held[json.loads(held[snapshot["content_root"]])["entities"]["file"]])["content"]
+        self.assertEqual(len(chunks[index].splitlines()), snapshot["entities"])
+        text = b"".join([*held.values(), chunks[index]]).decode("utf-8")
+        self.assertLessEqual(set(re.findall(r"\b(?:jobj|cyfile):[0-9a-f]{64}\b", text)), set(held))
+        self.assertLessEqual(set(re.findall(r"\bmix256:[0-9a-f]+\b", text)), set(chunks))
+        objects = [json.loads(data) for name, data in held.items() if name.startswith("jobj:")]
+        # every macro of the sources, each with its program, and the request the Agent carries out
+        wishes = [o["content"] for o in objects if o.get("ws_type") == "buckyos.wish"]
+        programs = [w["program"]["source"] for w in wishes if w.get("program", {}).get("source")]
+        written = [p for part in ("front", "back") for p in (VIBE_CODING / "console" / part).glob("*.js") if p.name != "lib.js"]
+        self.assertEqual((len(wishes), len(programs)), (len(written) + 1, len(written)))
+        self.assertLessEqual(set(programs), set(held))
+        # the tool of the devices is installed by their administrator, a template does not bring it
+        self.assertFalse(any(name.endswith(".py") for name in files))
 
     def test_controls_with_dependencies_and_a_template_pack_from_a_clean_copy(self) -> None:
         module = _load()

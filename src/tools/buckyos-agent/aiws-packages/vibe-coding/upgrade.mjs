@@ -36,7 +36,8 @@ async function rpc(method, params) {
 
 const pkg_id = 'vibe-coding.buckyos.bns.did'
 const read = async (entity_id) => (await rpc('doc.read', { workspace_id, entity_id })).content
-const staging = direct ? pathToFileURL(resolve(direct) + '/') : import.meta.url
+const released = new URL('legacy/', import.meta.url)
+const staging = direct ? pathToFileURL(resolve(direct) + '/') : released
 const json = (path, base = staging) => JSON.parse(readFileSync(new URL(path, base), 'utf8'))
 const hash = (data) => createHash('sha256').update(JSON.stringify(data, (_, v) =>
   v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v,
@@ -97,6 +98,8 @@ const from22 = {
   "pack": "393c9ba650f35257905299829b8afe825403446781a83247c0eeb766991273fb"
 }
 const version = json('app.json').version
+// the console (0.2) shares the package id and nothing else: its pages are not made of this control and these macros
+if (!version.startsWith('0.1.')) throw Error('This upgrade writes the 0.1.x workbench only, not ' + version)
 const digest = json('aiws-manifest.json').controls[0].digest
 const from = [
   'sha256:9b9a6e5e79b069613850dcca563e482bb0742b334f4786647ea4e5dd05144b35',
@@ -113,6 +116,9 @@ if (!ws?.owner) throw Error('Run this upgrade as the workspace owner')
 const library = await rpc('ext.list_library', {})
 const pkg = library.packages.find((p) => p.pkg_id === pkg_id && p.version === version)
 if (pkg?.controls?.[0]?.digest !== digest) throw Error('Install the matching Vibe Coding package in your library first')
+const outline = (await rpc('doc.outline', { workspace_id })).entities
+const ids = new Set(outline.map((one) => one.entity_id))
+if (!ids.has('task-card')) throw Error('This workspace was not made from the 0.1.x workbench. Nothing was changed.')
 const def_entity_id = (await read('task-card')).payload.def_ref.entity_id
 const def = (await read(def_entity_id)).payload.provenance
 if (def?.pkg_id !== pkg_id || ![...from, digest].includes(def.digest)) throw Error('Unknown or customized workbench control')
@@ -172,9 +178,7 @@ function programs(base) {
   return byTitle
 }
 const target = programs(staging)
-const installed = programs(import.meta.url)
-const outline = (await rpc('doc.outline', { workspace_id })).entities
-const ids = new Set(outline.map((one) => one.entity_id))
+const installed = programs(released)
 const records = async (entity_id) => {
   const rows = []
   let cursor
@@ -228,10 +232,10 @@ for (const [i, name] of Object.keys(macros).entries()) {
   const prior = beforeWorktrees[name]
   const original = old.program?.digest === previous[name] && keys.every((key) => key_revs[key] === 1)
   const values = hash(keys.map((key) => old[key]))
-  const released = (bundled && values === hash(keys.map((key) => bundled[key]))) ||
+  const shipped = (bundled && values === hash(keys.map((key) => bundled[key]))) ||
     values === from23[name] || values === from22[name] ||
     (prior && old.program?.digest === prior.digest && values === prior.values)
-  if ((!original && !released) || old.title !== payload.title) {
+  if ((!original && !shipped) || old.title !== payload.title) {
     skipped.push(entity_id)
     continue
   }

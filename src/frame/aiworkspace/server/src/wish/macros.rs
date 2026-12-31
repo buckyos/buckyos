@@ -333,6 +333,9 @@ fn contract(manifest: &Value) -> Value {
             let mut p = spec.as_object().cloned().unwrap_or_default();
             p.insert("name".into(), json!(name));
             p.insert("type".into(), json!(type_of(spec)));
+            if let Some(input) = spec["input"].as_str() {
+                p.insert("input_id".into(), manifest["inputs"][input]["entity_id"].clone());
+            }
             Value::Object(p)
         })
         .collect();

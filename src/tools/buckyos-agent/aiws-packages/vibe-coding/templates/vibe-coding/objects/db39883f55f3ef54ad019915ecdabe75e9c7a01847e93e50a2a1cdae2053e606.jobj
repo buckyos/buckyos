@@ -1,0 +1,1 @@
+{"content":{"doc":{"content":[{"attrs":{"block_id":"p1","level":2},"content":[{"text":"版本","type":"text"}],"type":"heading"},{"attrs":{"block_id":"p2"},"content":[{"text":"没有指明版本的操作归到默认版本。做完的版本可以收起，它的画布、任务和记录都留着。","type":"text"}],"type":"paragraph"}],"type":"doc"},"editor_schema":"buckyos.richtext.basic.v1"},"schema_version":1,"ws_type":"buckyos.richtext"}

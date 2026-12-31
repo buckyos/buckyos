@@ -352,7 +352,12 @@ export class UiCall {
     })
     // a value the macro refuses goes back to the form it came from
     const wrong = prepared?.problems.find((problem) => problem.param && problem.param in given)
-    if (wrong) throw new UiMacroError(wrong.code, aiwsT('aiworkspace.uimacro.error.param', { param: paramTitle(release?.params, wrong.param!), reason: problemText(wrong) }), wrong.param)
+    if (wrong) {
+      const param = paramTitle(release?.params, wrong.param!)
+      // some of the reasons begin with the name themselves
+      const reason = problemText({ ...wrong, param })
+      throw new UiMacroError(wrong.code, reason.startsWith(param) ? reason : aiwsT('aiworkspace.uimacro.error.param', { param, reason }), wrong.param)
+    }
     if (refusal instanceof ServiceFailure && refusal.subCode === 'PARAM_REFUSED') throw refusal
     const start = (token: string) => this.start(wishId, token)
     if (prepared?.confirm_token && prepared.ready && !prepared.release.confirm && !prepared.running) {
