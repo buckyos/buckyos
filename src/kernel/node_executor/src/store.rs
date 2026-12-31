@@ -1008,6 +1008,39 @@ mod tests {
     }
 
     #[test]
+    fn the_record_of_an_aiws_job_stays_readable_until_and_after_it_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ledger");
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        let limits = ExecutorLimits::default();
+        let spec = serde_json::from_value(serde_json::json!({
+            "kind": "aiws_job", "job": {"id": "github.status", "version": 1}, "execution_timeout_ms": 30_000
+        }))
+        .unwrap();
+        let job = request(&store, "old", "old", "aiws-ws-8e48db8303998e54b2535685f7ad3cba", spec);
+        store.admit(&job, &limits, None).unwrap();
+        store
+            .publish_result(&job.key_hash, ExecutorOpResult {
+                state: ExecutorOpState::Succeeded, exit_code: Some(0), signal: None, error: None,
+                stdout: None, stderr: None, content: None, file: None, computer: None, finished_at_ms: 1,
+            })
+            .unwrap();
+        drop(store);
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        let status = store.status(&job.key_hash).unwrap();
+        assert_eq!((status.kind, status.state, status.expired), (ExecutorOpKind::AiwsJob, ExecutorOpState::Succeeded, false));
+        assert_eq!(store.gc(now_ms(), 1).unwrap(), 1);
+        drop(store);
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        let status = store.status(&job.key_hash).unwrap();
+        assert_eq!((status.kind, status.state, status.expired), (ExecutorOpKind::AiwsJob, ExecutorOpState::Succeeded, true));
+        let wire = serde_json::to_string(&status).unwrap();
+        assert_eq!(serde_json::from_str::<ExecutorOpStatus>(&wire).unwrap(), status);
+        let next = record(&store, "next", "next", "echo hi");
+        assert!(matches!(store.admit(&next, &limits, None).unwrap(), Dedupe::New));
+    }
+
+    #[test]
     fn a_copy_leaves_its_transfer_budget_and_keeps_dedupe_across_restarts() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("ledger");

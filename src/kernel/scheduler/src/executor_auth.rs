@@ -469,9 +469,7 @@ pub(crate) fn executor_rbac_lines(input: &HashMap<String, String>) -> Vec<String
 mod tests {
     use super::*;
     use buckyos_api::{
-        aiws_node_profile_id, AgentId, AgentPermissionMode, AgentRuntimeSettings,
-        AgentServiceBinding, ExecutorRunAs, OwnerAgentsPolicy, AGENT_SPEC_SCHEMA_VERSION,
-        AIWS_NODE_PROFILE_OPS,
+        AgentId, AgentPermissionMode, AgentServiceBinding, ExecutorRunAs, AGENT_SPEC_SCHEMA_VERSION,
     };
     use name_lib::{generate_ed25519_key_pair, AgentDocument, DeviceDocument, DID};
 
@@ -578,221 +576,59 @@ mod tests {
         current_config(input, "ood1")
     }
 
-    fn aiws_input(agent: &AgentSpec) -> (HashMap<String, String>, String, String) {
-        let (mut input, node) = base_input(agent);
+    /// `nodes/ood1` as builds with AIWS jobs left it.
+    #[test]
+    fn a_node_saved_with_aiws_jobs_still_gives_the_agent_its_machine() {
+        use buckyos_api::{AgentRuntimeSettings, AgentRuntimeTarget};
+        let agent = agent_spec("devtest", "jarvis", "jarvis");
         let did = agent.agent_did.to_string();
-        let mut info: DeviceInfo = serde_json::from_str(&input["devices/ood1/info"]).unwrap();
-        info.os = "linux".into();
-        info.device_doc.device_type = "ood".into();
-        input.insert("devices/ood1/info".into(), serde_json::to_string(&info).unwrap());
+        let (mut input, node) = base_input(&agent);
+        put_app(&mut input, &agent.binding.target_app_instance_id);
         input.insert(ZONE_OWNER_USER_ID_KEY.into(), json!("devtest").to_string());
-        let instance = &agent.binding.target_app_instance_id;
-        let mut app = crate::system_config_agent::app_lifecycle_tests::app_spec();
-        app.app_instance_id = instance.clone();
-        input.insert(user_app_spec_key("devtest", instance.app_id()), serde_json::to_string(&app).unwrap());
-        let runtime = AgentRuntimeSettings {
-            enabled: true,
-            target: AgentRuntimeTarget::Node { node_id: "ood1".into(), node_did: node.clone() },
-        };
         let settings = AgentSettings {
-            enabled: true,
-            runtimes: BTreeMap::from([("host".to_string(), runtime)]),
+            runtimes: BTreeMap::from([(
+                "host".to_string(),
+                AgentRuntimeSettings {
+                    enabled: true,
+                    target: AgentRuntimeTarget::Node { node_id: "ood1".into(), node_did: node.clone() },
+                },
+            )]),
             ..AgentSettings::default()
         };
         input.insert(agent_settings_key("devtest", &agent.agent_id), serde_json::to_string(&settings).unwrap());
-        let mut executor = executor_settings(&input, "ood1").unwrap();
-        let owner = ExecutorRunAs { uid: 1001, gid: 1001 };
-        let coding = ExecutorRunAs { uid: 1002, gid: 1002 };
-        executor.owner_agents = Some(OwnerAgentsPolicy {
-            enabled: true,
-            workdir_roots: vec!["/home/owner".into()],
-            env: BTreeMap::new(),
-            ops: vec![],
-            computer: Default::default(),
-            run_as: Some(owner.clone()),
+        let job_profile = format!("aiws-ws-{}", "8".repeat(32));
+        let run_as = json!({"uid": 1001, "gid": 1001});
+        let profiles = json!({&job_profile: {
+            "run_as": run_as, "workdir_roots": [format!("/home/owner/.buckyos-aiws/{job_profile}")],
+            "env": {"AIWS_WORKSPACES": "ws_1", "AIWS_REPOS": "team/project", "AIWS_ISOLATED": "0"},
+            "principals": [did], "ops": ["open_stream", "describe", "aiws_job", "query", "cancel"]
+        }});
+        let executor = json!({
+            "enabled": true, "allowed_devices": [], "profiles": profiles,
+            "aiws_dirs": {format!("aiws-dir-{}", "1".repeat(32)): {
+                "schema": "aiws.directory/1", "root": "/home/owner/.buckyos-aiws/x", "run_as": run_as
+            }},
+            "owner_agents": {"enabled": true, "workdir_roots": ["/home/owner"], "run_as": run_as}
         });
-        executor.profiles.insert("aiws-coding".into(), ExecutorProfile {
-            run_as: Some(coding.clone()),
-            workdir_roots: vec!["/home/coding".into()],
-            env: BTreeMap::from([("AIWS_ISOLATED".into(), "1".into())]),
-            principals: vec![did.clone()],
-            ops: vec![ExecutorOp::OpenStream],
-        });
-        let id = |iso| aiws_node_profile_id(&node, &did, "ws_1", iso);
-        for (isolated, account, home) in [(false, owner, "/home/owner"), (true, coding, "/home/coding")] {
-            let profile = ExecutorProfile {
-                run_as: Some(account),
-                workdir_roots: vec![format!("{home}/.buckyos-aiws/{}", id(isolated))],
-                env: BTreeMap::from([
-                    ("AIWS_ISOLATED".into(), u8::from(isolated).to_string()),
-                    ("AIWS_WORKSPACES".into(), "ws_1".into()),
-                    ("AIWS_REPOS".into(), "team/project".into()),
-                ]),
-                principals: vec![did.clone()],
-                ops: AIWS_NODE_PROFILE_OPS.to_vec(),
-            };
-            executor.profiles.insert(id(isolated), profile);
-        }
         input.insert("nodes/ood1/settings".into(), json!({"executor": executor}).to_string());
-        (input, id(false), id(true))
-    }
+        let mut config: Value = serde_json::from_str(&input["nodes/ood1/config"]).unwrap();
+        config["executor"] = json!({
+            "enabled": true, "revision": "sha256:0", "generation": 7, "auth_valid_until_ms": NOW + 15_000,
+            "allowed_devices": [node], "profiles": profiles
+        });
+        input.insert("nodes/ood1/config".into(), config.to_string());
 
-    #[test]
-    fn aiws_profiles_and_rbac_follow_the_assignment_without_changing_the_host() {
-        let agent = agent_spec("devtest", "jarvis", "jarvis");
-        let did = agent.agent_did.to_string();
-        let (mut input, github, coding) = aiws_input(&agent);
         let (actions, changed) = update_executor_snapshots(&input, NOW);
         assert!(changed);
-        let active = apply(&mut input, &actions).unwrap();
-        let host = owner_agent_profile_id(&did);
-        assert!(active.granted_ops(&host, &did).contains(&ExecutorOp::Exec));
-        assert!(!active.granted_ops(&host, &did).contains(&ExecutorOp::AiwsJob));
+        let snapshot = apply(&mut input, &actions).unwrap();
+        assert_eq!(snapshot.generation, 8);
+        let own = owner_agent_profile_id(&did);
+        assert_eq!(snapshot.profiles.keys().collect::<Vec<_>>(), [&own]);
+        assert!(snapshot.granted_ops(&own, &did).contains(&ExecutorOp::Exec));
         let lines = executor_rbac_lines(&input);
-        for id in [&github, &coding] {
-            let ops = active.granted_ops(id, &did);
-            assert!(ops.contains(&ExecutorOp::AiwsJob) && !ops.contains(&ExecutorOp::Exec));
-            assert_eq!(lines.iter().filter(|l| l.contains(id) && l.contains("aiws_job")).count(), 2);
-        }
-        assert!(update_executor_snapshots(&input, NOW + 1).0.is_empty());
-        input.remove(&agent_settings_key("devtest", &agent.agent_id));
-        let (actions, changed) = update_executor_snapshots(&input, NOW + 2);
-        assert!(changed);
-        let revoked = apply(&mut input, &actions).unwrap();
-        assert_eq!(revoked.generation, active.generation + 1);
-        assert!(!revoked.profiles.contains_key(&github) && !revoked.profiles.contains_key(&coding));
-        assert_eq!(revoked.profiles["dev"], active.profiles["dev"]);
-        assert!(!executor_rbac_lines(&input).iter().any(|l| l.contains(&github) || l.contains(&coding)));
-    }
-
-    #[test]
-    fn aiws_managed_roles_work_with_one_authorized_identity() {
-        let agent = agent_spec("devtest", "jarvis", "jarvis");
-        let (mut input, github, coding) = aiws_input(&agent);
-        let specs = agent_specs(&input);
-        let mut settings = executor_settings(&input, "ood1").unwrap();
-        let dedicated = settings.profiles.remove("aiws-coding").unwrap();
-        let mut shared = settings.profiles[&github].clone();
-        shared.workdir_roots[0] = shared.workdir_roots[0].replace(&github, &coding);
-        shared.env.insert("AIWS_JOB_KIND".into(), "coding".into());
-        settings.profiles.insert(coding.clone(), shared);
-        let active = |s: &ExecutorSettings, data: &HashMap<String, String>| {
-            let profiles = derive("ood1", s, data, &specs).unwrap().profiles;
-            (profiles.contains_key(&github), profiles.contains_key(&coding))
-        };
-        assert_eq!(active(&settings, &input), (true, true));
-        let mut restricted = settings.clone();
-        restricted.profiles.insert("aiws-coding".into(), dedicated);
-        assert_eq!(active(&restricted, &input), (true, false));
-        let mut invalid = settings.clone();
-        invalid.profiles.get_mut(&coding).unwrap().env.remove("AIWS_JOB_KIND");
-        assert_eq!(active(&invalid, &input), (true, false));
-        let mut invalid = settings.clone();
-        invalid.profiles.get_mut(&github).unwrap().env.insert("AIWS_JOB_KIND".into(), "coding".into());
-        assert_eq!(active(&invalid, &input), (false, true));
-
-        settings.owner_agents.as_mut().unwrap().run_as = None;
-        for id in [&github, &coding] {
-            settings.profiles.get_mut(id).unwrap().run_as = None;
-        }
-        assert_eq!(active(&settings, &input), (false, false));
-        for (os, home, sep) in [("apple", "/Users/owner", "/"), ("windows", r"C:\Users\owner", "\\")] {
-            settings.owner_agents.as_mut().unwrap().workdir_roots = vec![home.into()];
-            for id in [&github, &coding] {
-                settings.profiles.get_mut(id).unwrap().workdir_roots =
-                    vec![[home, ".buckyos-aiws", id].join(sep)];
-            }
-            let mut info: Value = serde_json::from_str(&input["devices/ood1/info"]).unwrap();
-            info["os"] = json!(os);
-            input.insert("devices/ood1/info".into(), info.to_string());
-            assert_eq!(active(&settings, &input), (true, true));
-        }
-    }
-
-    #[test]
-    fn aiws_requires_an_enabled_owner_agent_on_the_assigned_ood() {
-        let mut agent = agent_spec("devtest", "jarvis", "jarvis");
-        let (input, github, coding) = aiws_input(&agent);
-        let key = agent_settings_key("devtest", &agent.agent_id);
-        let app = user_app_spec_key("devtest", agent.binding.target_app_instance_id.app_id());
-        for (record, path, value) in [
-            (key.as_str(), "/enabled", json!(false)),
-            (&key, "/runtimes/host/enabled", json!(false)),
-            (&key, "/runtimes/host/target/node_id", json!("ood2")),
-            (&key, "/runtimes/host/target/node_did", json!("did:dev:other")),
-            ("devices/ood1/info", "/os", json!("windows")),
-            ("devices/ood1/info", "/device_type", json!("server")),
-            (&app, "/app_instance_id", json!("other.example.com@devtest")),
-            (ZONE_OWNER_USER_ID_KEY, "", json!("other")),
-        ] {
-            let mut invalid = input.clone();
-            let mut parsed: Value = serde_json::from_str(&input[record]).unwrap();
-            *parsed.pointer_mut(path).unwrap() = value;
-            invalid.insert(record.to_string(), parsed.to_string());
-            let lines = executor_rbac_lines(&invalid);
-            assert!(!lines.iter().any(|l| l.contains(&github) || l.contains(&coding)), "{record} {path}");
-        }
-        let mut invalid = input;
-        agent.permission_mode = AgentPermissionMode::ReadOnly;
-        put_spec(&mut invalid, &agent);
-        assert!(!executor_rbac_lines(&invalid).iter().any(|l| l.contains(&github) || l.contains(&coding)));
-    }
-
-    #[test]
-    fn aiws_profiles_cannot_outlive_their_scope_or_account_policy() {
-        let agent = agent_spec("devtest", "jarvis", "jarvis");
-        let (input, github, coding) = aiws_input(&agent);
-        let settings = executor_settings(&input, "ood1").unwrap();
-        let specs = agent_specs(&input);
-        let check = |s: &ExecutorSettings, gh, dev| {
-            let profiles = derive("ood1", s, &input, &specs).unwrap().profiles;
-            assert_eq!(profiles.contains_key(&github), gh);
-            assert_eq!(profiles.contains_key(&coding), dev);
-            assert_eq!(profiles["dev"], settings.profiles["dev"]);
-        };
-        let reject = |edit: fn(&mut ExecutorProfile)| {
-            let mut invalid = settings.clone();
-            edit(invalid.profiles.get_mut(&github).unwrap());
-            check(&invalid, false, true);
-        };
-        reject(|p| p.principals.push("did:web:other".into()));
-        reject(|p| p.ops.push(ExecutorOp::Exec));
-        reject(|p| p.run_as.as_mut().unwrap().uid += 1);
-        reject(|p| p.run_as.as_mut().unwrap().gid += 1);
-        reject(|p| p.workdir_roots.push("/home/owner".into()));
-        reject(|p| p.workdir_roots[0] = p.workdir_roots[0].replace("owner", "owner2"));
-        reject(|p| p.workdir_roots[0] = "/home/owner".into());
-        reject(|p| p.env.get_mut("AIWS_WORKSPACES").unwrap().push_str(",ws_2"));
-        reject(|p| p.env.get_mut("AIWS_WORKSPACES").unwrap().push('2'));
-        reject(|p| p.env.get_mut("AIWS_REPOS").unwrap().clear());
-        reject(|p| p.env.get_mut("AIWS_ISOLATED").unwrap().clear());
-        let mut registered = settings.clone();
-        let node: DeviceInfo = serde_json::from_str(&input["devices/ood1/info"]).unwrap();
-        let key = buckyos_api::aiws_node_directory_id(&node.device_doc.id.to_string(), "ws_1", true);
-        let profile = registered.profiles.get_mut(&coding).unwrap();
-        let root = profile.workdir_roots[0].replace(&coding, &key);
-        profile.workdir_roots = vec![root.clone()];
-        profile.env.insert("AIWS_DIRECTORY".into(), key.clone());
-        let run_as = profile.run_as.clone();
-        check(&registered, true, false);
-        registered.aiws_dirs.insert(key.clone(), buckyos_api::AiwsNodeDirectory::V1 {
-            root, run_as, legacy_agent: None,
-        });
-        check(&registered, true, true);
-        let buckyos_api::AiwsNodeDirectory::V1 { root, .. } = registered.aiws_dirs.get_mut(&key).unwrap();
-        root.push_str("-other");
-        check(&registered, true, false);
-        let mut invalid = settings.clone();
-        invalid.profiles.remove("aiws-coding");
-        check(&invalid, true, false);
-        let mut invalid = settings.clone();
-        invalid.owner_agents.as_mut().unwrap().workdir_roots = vec!["/srv".into()];
-        check(&invalid, false, true);
-        invalid.owner_agents.as_mut().unwrap().ops = vec![ExecutorOp::Read];
-        check(&invalid, false, false);
-        let mut invalid = settings.clone();
-        invalid.owner_agents.as_mut().unwrap().enabled = false;
-        check(&invalid, false, false);
+        assert!(lines.iter().any(|l| l.contains(&own) && l.contains("exec")));
+        assert!(!lines.iter().any(|l| l.contains("aiws")), "{lines:?}");
+        assert!(!input["nodes/ood1/config"].contains("aiws"));
     }
 
     #[test]

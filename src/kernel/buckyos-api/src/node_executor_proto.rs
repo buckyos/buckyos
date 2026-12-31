@@ -436,6 +436,7 @@ pub struct ExecutorLoginOk {
     pub posture: ExecutorPosture,
     pub principal: String,
     pub app_instance_id: String,
+    #[serde(deserialize_with = "crate::read_executor_ops")]
     pub caps: Vec<ExecutorOp>,
     pub limits: ExecutorLimits,
     pub revision: String,

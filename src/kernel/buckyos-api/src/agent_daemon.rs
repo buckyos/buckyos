@@ -118,6 +118,7 @@ where
         env: BTreeMap<String, String>,
         #[serde(default)]
         principals: Vec<String>,
+        #[serde(deserialize_with = "crate::read_executor_ops")]
         ops: Vec<ExecutorOp>,
         #[serde(rename = "baseline")]
         _baseline: Option<RuntimeBaseline>,

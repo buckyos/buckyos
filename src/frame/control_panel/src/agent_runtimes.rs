@@ -702,6 +702,7 @@ pub(crate) fn patch_owner_agents(raw: &str, params: &Value) -> Result<String, RP
         if let Some(policy) = executor.owner_agents.as_ref().filter(|p| p.enabled) {
             policy.validate().map_err(|e| reason("invalid_policy", e))?;
         }
+        settings["executor"] = json!(executor);
     }
     serde_json::to_string(&settings).map_err(|e| RPCErrors::ReasonError(e.to_string()))
 }
@@ -803,50 +804,6 @@ mod tests {
         AgentId::parse(&format!("{name}.test.buckyos.io")).unwrap()
     }
 
-    #[test]
-    fn aiws_profiles_only_expose_effective_workspace_grants_and_respect_overrides() {
-        let did = agent("jarvis").agent_did().to_string();
-        let other = agent("helper").agent_did().to_string();
-        let derived = owner_agent_profile_id(&did);
-        let mut executor: ExecutorSettings = serde_json::from_value(json!({
-            "enabled": true,
-            "owner_agents": {
-                "enabled": true, "computer": "none", "workdir_roots": ["/default"], "ops": ["aiws_job"],
-                "env": {"AIWS_WORKSPACES": "ws_1", "AIWS_REPOS": "owner/default"}
-            }
-        })).unwrap();
-        let policy = executor.owner_agents.as_ref().unwrap();
-        let mut dev = policy.profile_for(&did);
-        dev.workdir_roots = vec!["/dev".into()];
-        dev.env.insert("AIWS_REPOS".into(), " team/a, , team/b, *".into());
-        dev.env.insert("AIWS_ISOLATED".into(), "1".into());
-        dev.env.insert("PRIVATE".into(), "secret".into());
-        let mut github = policy.profile_for(&did);
-        github.env.insert("AIWS_REPOS".into(), "team/a".into());
-        let mut denied = policy.profile_for(&did);
-        denied.ops.retain(|op| *op != ExecutorOp::AiwsJob);
-        let mut empty = policy.profile_for(&did);
-        empty.env.insert("AIWS_REPOS".into(), " , *".into());
-        executor.profiles = BTreeMap::from([
-            (derived.clone(), denied),
-            ("other".into(), policy.profile_for(&other)),
-            ("dev".into(), dev),
-            ("github".into(), github.clone()),
-            ("empty".into(), empty),
-        ]);
-        assert_eq!(aiws_profiles(&executor, &did, "ws_1"), vec![
-            json!({"profile_id":"dev", "isolated":true, "repos":["team/a","team/b"], "workdir_roots":["/dev"]}),
-            json!({"profile_id":"github", "isolated":false, "repos":["team/a"], "workdir_roots":["/default"]}),
-        ]);
-        executor.profiles = BTreeMap::from([(derived.clone(), github)]);
-        assert_eq!(aiws_profiles(&executor, &did, "ws_1"), vec![
-            json!({"profile_id":derived, "isolated":false, "repos":["team/a"], "workdir_roots":["/default"]}),
-        ]);
-        executor.profiles.clear();
-        executor.owner_agents.as_mut().unwrap().ops.clear();
-        assert!(aiws_profiles(&executor, &did, "ws_1").is_empty());
-    }
-
     fn device_offer(executor_id: &str) -> NodeRuntimeOffer {
         NodeRuntimeOffer {
             runtime_id: device_runtime_id(executor_id),
@@ -933,6 +890,12 @@ mod tests {
         assert_eq!((policy.get("baseline"), policy["enabled"].as_bool()), (None, Some(false)));
         assert_eq!(next["kept"]["by"], "someone else");
         assert_eq!(next["executor"]["limits"]["max_streams"], 8);
+
+        let mut with_jobs: Value = serde_json::from_str(&raw).unwrap();
+        with_jobs["executor"]["aiws_dirs"] = json!({"aiws-dir-x": {"schema": "aiws.directory/1", "root": "/home/dev/.buckyos-aiws/x"}});
+        with_jobs["executor"]["owner_agents"]["ops"] = json!(["exec", "aiws_job"]);
+        let next = patch_owner_agents(&with_jobs.to_string(), &json!({"computer": "none"})).unwrap();
+        assert!(!next.contains("aiws") && next.contains("someone else"), "{next}");
 
         assert!(patch_owner_agents(&raw, &json!({"workdir_roots": ["relative"]})).unwrap_err().to_string().contains("invalid_policy"));
         assert!(patch_owner_agents(&raw, &json!({"computer": "all"})).is_err());

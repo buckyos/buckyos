@@ -78,3 +78,21 @@ fn management_config_still_rejects_invalid_and_duplicate_fields() {
         assert!(serde_json::from_str::<AgentDaemonServerMessage>(&wire.to_string()).is_err());
     }
 }
+
+#[test]
+fn profiles_that_name_aiws_jobs_are_read_without_them() {
+    for kind in ["welcome", "snapshot"] {
+        let mut wire = message(kind);
+        let expected: ExecutorConfig = serde_json::from_value(wire["config"].clone()).unwrap();
+        wire["config"]["profiles"]["default"]["ops"] = json!(["open_stream", "aiws_job", "read"]);
+        assert_eq!(serde_json::from_value::<ExecutorConfig>(wire["config"].clone()).unwrap(), expected);
+        let (AgentDaemonServerMessage::Welcome { config, .. } | AgentDaemonServerMessage::Snapshot { config, .. }) =
+            serde_json::from_str(&wire.to_string()).unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(config, expected);
+        wire["config"]["profiles"]["default"]["ops"] = json!(["open_stream", "job"]);
+        assert!(serde_json::from_str::<AgentDaemonServerMessage>(&wire.to_string()).is_err());
+    }
+}

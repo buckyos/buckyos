@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::de::{Error, IgnoredAny, IntoDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{AgentPermissionMode, AppInstanceId};
@@ -123,6 +124,22 @@ impl ExecutorOp {
     pub fn allowed_by(&self, mode: AgentPermissionMode) -> bool {
         mode == AgentPermissionMode::ReadWrite || !self.is_mutating()
     }
+}
+
+/// Builds of 2026-12-28 to 12-31 also had the operation `aiws_job`: it is
+/// left out; any other unknown name is an error.
+fn known_ops<E: Error>(names: Vec<String>) -> Result<Vec<ExecutorOp>, E> {
+    names
+        .into_iter()
+        .filter(|name| name != "aiws_job")
+        .map(|name| ExecutorOp::deserialize(name.into_deserializer()))
+        .collect()
+}
+
+/// `deserialize_with` of every list of operations that is saved or comes
+/// from another machine.
+pub fn read_executor_ops<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ExecutorOp>, D::Error> {
+    known_ops(Vec::deserialize(deserializer)?)
 }
 
 /// ComputerUse capability of an Agent on a runtime: `none` grants no
@@ -265,6 +282,7 @@ pub struct ExecutorProfile {
     /// one Agent the device is assigned to and switched on for.
     #[serde(default)]
     pub principals: Vec<String>,
+    #[serde(deserialize_with = "read_executor_ops")]
     pub ops: Vec<ExecutorOp>,
 }
 
@@ -406,7 +424,7 @@ pub struct OwnerAgentsPolicy {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// Operations granted at most. AIWS jobs always require an explicit grant.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_policy_ops")]
     pub ops: Vec<ExecutorOp>,
     /// ComputerUse granted.
     #[serde(default)]
@@ -414,6 +432,15 @@ pub struct OwnerAgentsPolicy {
     /// Form A-system nodes switch to this OS identity; desktop nodes omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_as: Option<ExecutorRunAs>,
+}
+
+/// An empty list grants every operation, so a list that only named
+/// `aiws_job` keeps the control operations.
+fn read_policy_ops<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ExecutorOp>, D::Error> {
+    let names = Vec::<String>::deserialize(deserializer)?;
+    let listed = !names.is_empty();
+    let ops = known_ops::<D::Error>(names)?;
+    Ok(if listed && ops.is_empty() { vec![ExecutorOp::OpenStream] } else { ops })
 }
 
 impl OwnerAgentsPolicy {
@@ -457,7 +484,7 @@ impl OwnerAgentsPolicy {
 
 /// Administrator input at `nodes/<node>/settings` → `executor`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "StoredExecutorSettings")]
 pub struct ExecutorSettings {
     #[serde(default)]
     pub enabled: bool,
@@ -473,6 +500,40 @@ pub struct ExecutorSettings {
     pub owner_agents: Option<OwnerAgentsPolicy>,
     #[serde(default)]
     pub limits: ExecutorLimits,
+}
+
+/// The settings as saved. AIWS jobs, removed on 2026-12-31, had a directory
+/// registry and one profile per workspace here: both are left out, and the
+/// next save drops them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredExecutorSettings {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    allowed_devices: Vec<String>,
+    #[serde(default)]
+    profiles: BTreeMap<String, ExecutorProfile>,
+    #[serde(default, rename = "aiws_dirs")]
+    _aiws_dirs: IgnoredAny,
+    #[serde(default)]
+    owner_agents: Option<OwnerAgentsPolicy>,
+    #[serde(default)]
+    limits: ExecutorLimits,
+}
+
+impl From<StoredExecutorSettings> for ExecutorSettings {
+    fn from(mut stored: StoredExecutorSettings) -> Self {
+        stored.profiles.retain(|id, _| !id.strip_prefix("aiws-ws-").is_some_and(|hash| hash.len() == 32));
+        Self {
+            enabled: stored.enabled,
+            allowed_devices: stored.allowed_devices,
+            profiles: stored.profiles,
+            aiws_dirs: BTreeMap::new(),
+            owner_agents: stored.owner_agents,
+            limits: stored.limits,
+        }
+    }
 }
 
 impl ExecutorSettings {
@@ -983,6 +1044,63 @@ mod tests {
         settings.profiles.get_mut("dev").unwrap().env.clear();
         settings.allowed_devices.clear();
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn settings_saved_with_aiws_jobs_are_read_without_them_and_saved_clean() {
+        let job_profile = format!("aiws-ws-{}", "8".repeat(32));
+        let owner = serde_json::json!({
+            "enabled": true, "workdir_roots": ["/home/owner"], "env": {}, "computer": "none",
+            "ops": ["exec", "aiws_job", "read"], "run_as": {"uid": 1001, "gid": 1001}
+        });
+        let saved = serde_json::json!({
+            "enabled": true,
+            "allowed_devices": [],
+            "profiles": {
+                "dev": {"workdir_roots": ["/srv"], "principals": ["did:web:a"], "ops": ["open_stream", "aiws_job", "exec"]},
+                "aiws-ws-own": {"workdir_roots": ["/srv"], "principals": ["did:web:a"], "ops": ["open_stream"]},
+                &job_profile: {
+                    "run_as": {"uid": 1001, "gid": 1001},
+                    "workdir_roots": [format!("/home/owner/.buckyos-aiws/{job_profile}")],
+                    "env": {"AIWS_WORKSPACES": "ws_1", "AIWS_REPOS": "team/project", "AIWS_ISOLATED": "0"},
+                    "principals": ["did:web:a"],
+                    "ops": ["open_stream", "describe", "aiws_job", "query", "cancel"]
+                }
+            },
+            "aiws_dirs": {"aiws-dir-17930f89655f2d521d5364492e5172b2": {
+                "schema": "aiws.directory/1", "root": "/home/owner/.buckyos-aiws/x", "run_as": {"uid": 1001, "gid": 1001}
+            }},
+            "owner_agents": owner,
+            "limits": {}
+        });
+        let settings: NodeSettings = serde_json::from_value(serde_json::json!({"executor": saved})).unwrap();
+        let executor = settings.executor.as_ref().unwrap();
+        executor.validate().unwrap();
+        assert_eq!(executor.profiles.keys().collect::<Vec<_>>(), ["aiws-ws-own", "dev"]);
+        assert_eq!(executor.profiles["dev"].ops, [ExecutorOp::OpenStream, ExecutorOp::Exec]);
+        let policy = executor.owner_agents.as_ref().unwrap();
+        assert_eq!(policy.ops, [ExecutorOp::Exec, ExecutorOp::Read]);
+        let next = serde_json::to_string(&settings).unwrap();
+        assert!(!next.contains("aiws_") && !next.contains(&job_profile), "{next}");
+        assert_eq!(serde_json::from_str::<NodeSettings>(&next).unwrap(), settings);
+
+        let mut only_jobs = saved.clone();
+        only_jobs["owner_agents"]["ops"] = serde_json::json!(["aiws_job"]);
+        let policy = serde_json::from_value::<ExecutorSettings>(only_jobs).unwrap().owner_agents.unwrap();
+        assert!(!policy.effective_ops().contains(&ExecutorOp::Exec), "an empty list would grant everything");
+
+        for (path, value) in [
+            ("/owner_agents/ops", serde_json::json!(["exec", "job"])),
+            ("/owner_agents/aiws_dirs", serde_json::json!({})),
+            ("/profiles/dev/ops", serde_json::json!(["open_stream", "job"])),
+            ("/profiles/dev/aiws_dirs", serde_json::json!({})),
+            ("/other_dirs", serde_json::json!({})),
+        ] {
+            let mut invalid = saved.clone();
+            let (parent, name) = path.rsplit_once('/').unwrap();
+            invalid.pointer_mut(parent).unwrap()[name] = value;
+            assert!(serde_json::from_value::<ExecutorSettings>(invalid).is_err(), "{path}");
+        }
     }
 
     #[test]

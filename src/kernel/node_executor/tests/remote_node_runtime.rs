@@ -636,6 +636,8 @@ struct WeakNetwork {
     /// Cut once this many of them were accepted, losing the last answer.
     cut_at_write: Arc<AtomicUsize>,
     target: Option<ExecutorTarget>,
+    /// The node still reports the operation `aiws_job`.
+    old_daemon: bool,
 }
 
 impl WeakNetwork {
@@ -648,6 +650,7 @@ impl WeakNetwork {
             writes: Default::default(),
             cut_at_write: Arc::new(AtomicUsize::new(usize::MAX)),
             target: None,
+            old_daemon: false,
         }
     }
 
@@ -688,7 +691,10 @@ impl NodeExecutorConnector for WeakNetwork {
                 while let Ok(Some(frame)) = read_executor_frame(&mut server_read).await {
                     let bytes = match frame {
                         ExecutorFrame::Control(bytes) => {
-                            let message: Value = serde_json::from_slice(&bytes).unwrap();
+                            let mut message: Value = serde_json::from_slice(&bytes).unwrap();
+                            if network.old_daemon && message["type"] == "login_ok" {
+                                message["caps"].as_array_mut().unwrap().insert(3, json!("aiws_job"));
+                            }
                             if network.loses(&message) {
                                 return;
                             }
@@ -1079,6 +1085,46 @@ async fn wait_for_exec(
     status
 }
 
+/// A node whose daemon still has AIWS jobs, and the ledger such a daemon
+/// left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_that_had_aiws_jobs_runs_ordinary_commands_and_answers_for_its_old_jobs() {
+    use agent_tool::runtime::node::RemoteNodeTarget;
+    use std::time::Duration;
+    let (dir, work, exec, granted) = own_executor(ExecutorLimits::default()).await;
+    let wait = Duration::from_secs(3);
+    let cwd = work.to_str().unwrap();
+    let env = BTreeMap::new();
+    let open = |exec: &NodeExecutor| {
+        let network = WeakNetwork { old_daemon: true, ..WeakNetwork::new(exec) };
+        RemoteNodeTarget::open(Arc::new(network), NODE_DID, "dev", "dev", dir.path().join("ops"))
+    };
+    let target = open(&exec).await.unwrap().in_run("run-old");
+    assert!(target.caps().contains(&ExecutorOp::Exec));
+    let status = target.submit_command("old-job", "echo done", cwd, &env, 10_000, wait).await.unwrap();
+    assert_eq!(wait_for_exec(&target, status).await.state, ExecutorOpState::Succeeded);
+    drop((target, exec));
+
+    let operation = std::fs::read_dir(dir.path().join("ledger/operations")).unwrap().next().unwrap().unwrap().path();
+    let request = operation.join("request.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&request).unwrap()).unwrap();
+    record["spec"] = json!({
+        "kind": "aiws_job", "execution_timeout_ms": 10_000,
+        "job": {"id": "github.status", "version": 1, "args": {"repo": "acme/app"}, "trigger": "manual"}
+    });
+    std::fs::write(&request, record.to_string()).unwrap();
+    node_executor::validate_offline_record("request", record.to_string().as_bytes()).unwrap();
+
+    let exec = open_executor(dir.path(), "ledger", ExecutorIdentityMode::CurrentUser);
+    exec.apply_config(Some(granted)).await;
+    let target = open(&exec).await.unwrap().in_run("run-old");
+    let old = target.operation("old-job", wait).await.unwrap();
+    assert_eq!((old.kind, old.state), (ExecutorOpKind::AiwsJob, ExecutorOpState::Succeeded));
+    assert_eq!(target.operation_output("old-job", ExecutorChannel::Stdout, 4096).await.unwrap(), b"done\n");
+    let status = target.submit_command("next", "echo next", cwd, &env, 10_000, wait).await.unwrap();
+    assert_eq!(wait_for_exec(&target, status).await.state, ExecutorOpState::Succeeded);
+}
+
 #[path = "support/command_comparison.rs"]
 mod comparison;
 
@@ -1307,362 +1353,4 @@ async fn git_clone_budgets_are_independent_of_checkout_size() {
     assert_eq!(std::fs::read_dir(dir.path().join("ledger/operations")).unwrap().count(), 4);
     assert_eq!(network.accepted.load(Ordering::SeqCst), 4);
     comparison::verify_git_starts(&trace, 4);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn aiws_job_needs_its_own_grant_and_runs_once_without_a_shell() {
-    use agent_tool::runtime::node::RemoteNodeTarget;
-    use std::time::Duration;
-
-    if unsafe { geteuid() } == 0 {
-        eprintln!("skipping: AIWS jobs require a non-root account");
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let work = root.join("work");
-    let tool = root.join("libexec/buckyos-tool");
-    let Some(deno) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|d| d.join("deno"))
-        .chain(std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".deno/bin/deno")))
-        .find(|p| p.is_file())
-    else {
-        eprintln!("skipping: Deno is not installed");
-        return;
-    };
-    std::fs::create_dir_all(&work).unwrap();
-    std::fs::create_dir_all(tool.join("runtime")).unwrap();
-    std::fs::create_dir_all(tool.join("cli/runtime")).unwrap();
-    std::fs::copy(deno, tool.join("runtime/deno")).unwrap();
-    std::fs::write(tool.join("cli/runtime/aiws_device.ts"), "").unwrap();
-    std::fs::write(tool.join("cli/runtime/aiws_project.ts"), "").unwrap();
-    std::fs::write(tool.join("cli/runtime/aiws_sandbox.ts"), "").unwrap();
-    std::fs::write(tool.join("cli/deno.json"), "{}").unwrap();
-    std::fs::write(
-        tool.join("cli/runtime/aiws_job.ts"),
-        r#"
-        const job = await new Response(Deno.stdin.readable).json()
-        if (Deno.args.length || Deno.env.get("SECRET")) throw Error("unexpected authority")
-        if (job.binding.isolated !== (Deno.env.get("AIWS_ISOLATED") === "1")) throw Error("wrong isolation policy")
-        await Deno.writeTextFile("operations", job.operation_id + "\n", { append: true })
-        if (job.operation_id === "op-cancel") await new Promise(resolve => setTimeout(resolve, 30000))
-        console.log(JSON.stringify({ ok: true, result: { id: job.id } }))
-    "#,
-    )
-    .unwrap();
-    let digest = |file: &str| executor_content_hash(&std::fs::read(tool.join(file)).unwrap())[7..].to_owned();
-    let files = [
-        "cli/deno.json",
-        "cli/runtime/aiws_job.ts",
-        "cli/runtime/aiws_device.ts",
-        "cli/runtime/aiws_project.ts",
-        "cli/runtime/aiws_sandbox.ts",
-    ]
-    .map(|file| json!({"path":file, "size":tool.join(file).metadata().unwrap().len(), "sha256":digest(file)}));
-    let release = json!({"schema_version":1,"npm_files":files,"deno_sha256":digest("runtime/deno")});
-    std::fs::write(tool.join("distribution.json"), release.to_string()).unwrap();
-    let open = || {
-        NodeExecutor::open_with_options(
-            ExecutorHost {
-                node_id: "ood1".into(),
-                node_did: NODE_DID.into(),
-                store_dir: root.join("ledger"),
-                worker: WorkerLauncher {
-                    program: env!("CARGO_BIN_EXE_node_executor_worker").into(),
-                    args: vec![],
-                },
-                shell: root.join("no-shell-on-this-device"),
-                verifier: Arc::new(Verifier),
-                rbac: Arc::new(AllowAll),
-            },
-            ExecutorOptions {
-                identity_mode: ExecutorIdentityMode::CurrentUser,
-                buckyos_root: Some(root.to_path_buf()),
-                ..Default::default()
-            },
-        )
-    };
-    let executor = open().unwrap();
-    let mut cfg = snapshot(&work);
-    cfg.limits.max_store_bytes = 2 * 1024 * 1024;
-    let profile = cfg.profiles.get_mut("dev").unwrap();
-    profile.run_as = None;
-    profile.ops = vec![
-        ExecutorOp::OpenStream,
-        ExecutorOp::Describe,
-        ExecutorOp::AiwsJob,
-        ExecutorOp::Mkdir,
-        ExecutorOp::Query,
-        ExecutorOp::Cancel,
-    ];
-    profile.env.insert("AIWS_WORKSPACES".into(), "bench".into());
-    profile.env.insert("AIWS_REPOS".into(), "acme/app".into());
-    profile.env.insert("SECRET".into(), "must stay out".into());
-    executor.apply_config(Some(cfg.clone())).await;
-    let connector = Arc::new(InProcess {
-        exec: Mutex::new(executor.clone()),
-    });
-    let target = RemoteNodeTarget::open(connector.clone(), NODE_DID, "dev", "ood", root.join("ops"))
-        .await
-        .unwrap()
-        .in_run("run-1");
-    assert!(!target.caps().contains(&ExecutorOp::Exec));
-    let unauthorized = target.submit_program("legacy", "touch", &["unexpected".into()], work.to_str().unwrap(),
-        &BTreeMap::new(), 5000, 4096, Duration::from_secs(2)).await.unwrap_err();
-    assert_eq!(unauthorized.code, ExecutorErrorCode::Forbidden);
-    assert!(!work.join("unexpected").exists());
-    let job = json!({
-        "id":"github.status","version":1,"args":{"repo":"acme/app","base":"main"},
-        "binding":{"node_did":NODE_DID,"profile_id":"dev","runtime_id":"ood",
-            "account":String::from_utf8(std::process::Command::new("id").arg("-un").output().unwrap().stdout).unwrap().trim(),
-            "repos":["acme/app"],"isolated":false},
-        "workspace_id":"bench","identity":AppId::parse(APP).unwrap().app_did().to_string(),
-        "run_id":"run-1","operation_id":"op-1","trigger":"manual"
-    });
-    let wait = Duration::from_secs(2);
-    for (path, value) in [
-        ("/id", json!("executor.exec")),
-        ("/version", json!(2)),
-        ("/workspace_id", json!("foreign")),
-        ("/binding/account", json!("root")),
-        ("/identity", json!("did:other")),
-        ("/operation_id", json!("op-2")),
-        ("/binding/node_did", json!("did:web:other")),
-        ("/binding/repos", json!(["acme/other"])),
-        ("/id", json!("coding.test")),
-        ("/id", json!("coding.worktree")),
-        ("/id", json!("coding.project")),
-        ("/args", json!({"argv":["untrusted"]})),
-        ("/args/repo", json!("acme/other")),
-        ("/args", json!({"repos":[{"repo":"acme/other"}]})),
-        ("/args", json!({"command":"untrusted"})),
-        ("/binding/isolated", json!(true)),
-    ] {
-        let mut forged = job.clone();
-        *forged.pointer_mut(path).unwrap() = value;
-        let denied = target.submit_aiws_job("op-1", &forged, 10_000, wait).await.unwrap_err();
-        assert_eq!(denied.code, ExecutorErrorCode::Forbidden, "{path}: {denied:?}");
-        assert!(!work.join(".buckyos-aiws").exists());
-    }
-    let mut scheduled = job.clone();
-    scheduled["trigger"] = json!("schedule");
-    for id in ["github.push", "github.pull"] {
-        scheduled["id"] = json!(id);
-        scheduled["args"]["detail"] = json!(true);
-        assert_eq!(
-            target
-                .submit_aiws_job("op-1", &scheduled, 10_000, wait)
-                .await
-                .unwrap_err()
-                .code,
-            ExecutorErrorCode::Forbidden
-        );
-        assert!(!work.join(".buckyos-aiws").exists());
-    }
-    let artifacts = work.join(".buckyos-aiws/artifacts");
-    target.mkdir(artifacts.to_str().unwrap()).await.unwrap();
-    for dir in [artifacts.as_path(), artifacts.parent().unwrap()] {
-        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o077, 0);
-    }
-    let mut status = target.submit_aiws_job("op-1", &job, 10_000, wait).await.unwrap();
-    assert_eq!(status.kind, ExecutorOpKind::AiwsJob);
-    while !status.state.is_terminal() {
-        status = target.operation("op-1", wait).await.unwrap();
-    }
-    assert_eq!(status.state, ExecutorOpState::Succeeded, "{status:?}");
-    let data = target
-        .operation_output("op-1", ExecutorChannel::Stdout, 4096)
-        .await
-        .unwrap();
-    assert_eq!(
-        serde_json::from_slice::<Value>(&data).unwrap(),
-        json!({"ok":true,"result":{"id":"github.status"}})
-    );
-    let duplicate = target.submit_aiws_job("op-1", &job, 10_000, wait).await.unwrap();
-    assert_eq!(duplicate.state, ExecutorOpState::Succeeded);
-    let mut changed = job.clone();
-    changed["args"]["base"] = json!("next");
-    assert_eq!(
-        target
-            .submit_aiws_job("op-1", &changed, 10_000, wait)
-            .await
-            .unwrap_err()
-            .code,
-        ExecutorErrorCode::Conflict
-    );
-    let store = target.store_id().to_string();
-    let records = std::fs::read_dir(root.join("ledger/operations"))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(records.len(), 2);
-    for operation in records {
-        for record in ["request", "state", "result"] {
-            let bytes = std::fs::read(operation.path().join(format!("{record}.json"))).unwrap();
-            node_executor::validate_offline_record(record, &bytes).unwrap();
-        }
-    }
-    drop(target);
-    drop(connector);
-    drop(executor);
-    let executor = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            match open() {
-                Ok(executor) => break executor,
-                Err(node_executor::StoreOpenError::Locked(_)) => tokio::time::sleep(Duration::from_millis(10)).await,
-                Err(error) => panic!("ledger could not be reopened: {error:?}"),
-            }
-        }
-    })
-    .await
-    .unwrap();
-    executor.apply_config(Some(cfg.clone())).await;
-    let connector = Arc::new(InProcess {
-        exec: Mutex::new(executor.clone()),
-    });
-    let target = RemoteNodeTarget::open(connector.clone(), NODE_DID, "dev", "ood", root.join("ops"))
-        .await
-        .unwrap()
-        .in_run("run-1");
-    assert_eq!(target.store_id(), store);
-    assert_eq!(
-        target.operation("op-1", wait).await.unwrap().state,
-        ExecutorOpState::Succeeded
-    );
-    assert_eq!(
-        target.submit_aiws_job("op-1", &job, 10_000, wait).await.unwrap().state,
-        ExecutorOpState::Succeeded
-    );
-    assert_eq!(
-        target
-            .operation_output("op-1", ExecutorChannel::Stdout, 4096)
-            .await
-            .unwrap(),
-        data
-    );
-    let operations = work.join(".buckyos-aiws/operations");
-    assert_eq!(std::fs::read_to_string(&operations).unwrap(), "op-1\n");
-    let mut cancel = job.clone();
-    cancel["operation_id"] = json!("op-cancel");
-    target
-        .submit_aiws_job("op-cancel", &cancel, 10_000, wait)
-        .await
-        .unwrap();
-    tokio::time::timeout(wait, async {
-        while !std::fs::read_to_string(&operations).unwrap().contains("op-cancel") {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let mut status = target.cancel_operation("op-cancel").await.unwrap();
-    while !status.state.is_terminal() {
-        status = target.operation("op-cancel", wait).await.unwrap();
-    }
-    assert_eq!(status.state, ExecutorOpState::Cancelled);
-    let mut coding = job.clone();
-    coding["id"] = json!("coding.analyze");
-    coding["args"] = json!({"tool":"codex","prompt":"Analyze the project"});
-    coding["binding"]["isolated"] = json!(true);
-    coding["operation_id"] = json!("op-test");
-    assert_eq!(
-        target.submit_aiws_job("op-test", &coding, 10_000, wait).await.unwrap_err().code,
-        ExecutorErrorCode::Forbidden
-    );
-    cfg.generation += 1;
-    cfg.revision = "sha256:r2".into();
-    cfg.profiles
-        .get_mut("dev")
-        .unwrap()
-        .env
-        .insert("AIWS_ISOLATED".into(), "1".into());
-    executor.apply_config(Some(cfg.clone())).await;
-    let target = RemoteNodeTarget::open(connector.clone(), NODE_DID, "dev", "ood", root.join("ood"))
-        .await
-        .unwrap()
-        .in_run("run-1");
-    for (path, value) in [
-        ("/trigger", json!("schedule")),
-        ("/id", json!("github.status")),
-        ("/binding/isolated", json!(false)),
-        ("/binding/node_did", json!("did:web:other")),
-        ("/binding/account", json!("root")),
-        ("/binding/repos", json!(["acme/other"])),
-        ("/workspace_id", json!("foreign")),
-    ] {
-        let mut forged = coding.clone();
-        *forged.pointer_mut(path).unwrap() = value;
-        let denied = target.submit_aiws_job("op-test", &forged, 10_000, wait).await.unwrap_err();
-        assert_eq!(denied.code, ExecutorErrorCode::Forbidden, "{path}: {denied:?}");
-    }
-    let mut status = target.submit_aiws_job("op-test", &coding, 10_000, wait).await.unwrap();
-    while !status.state.is_terminal() {
-        status = target.operation("op-test", wait).await.unwrap();
-    }
-    assert_eq!(status.state, ExecutorOpState::Succeeded, "{status:?}");
-    let mut worktree = coding.clone();
-    worktree["id"] = json!("coding.worktree");
-    worktree["operation_id"] = json!("op-worktree");
-    worktree["args"] = json!({
-        "mode":"plan","task":"export-logs","tool":"codex","prompt":"Plan export","primary":"app",
-        "repos":[{"name":"app","repo":"acme/app","base":"main","sha":"a".repeat(40),
-            "artifact":{"id":"b".repeat(64),"sha256":"b".repeat(64)}}]
-    });
-    let mut project = worktree.clone();
-    project["id"] = json!("coding.project");
-    project["operation_id"] = json!("op-project");
-    project["args"] = json!({"mode":"preview", "version":"v1", "primary":"app", "repos":worktree["args"]["repos"]});
-    for request in [worktree, project] {
-        let id = request["operation_id"].as_str().unwrap();
-        for (path, value) in [
-            ("/trigger", json!("schedule")),
-            ("/args/repos/0/repo", json!("acme/other")),
-            ("/args/repos/0", json!({"repo":"acme/app","script":"untrusted"})),
-        ] {
-            let mut forged = request.clone();
-            *forged.pointer_mut(path).unwrap() = value;
-            let denied = target.submit_aiws_job(id, &forged, 10_000, wait).await.unwrap_err();
-            assert_eq!(denied.code, ExecutorErrorCode::Forbidden, "{id} {path}: {denied:?}");
-        }
-        let mut status = target.submit_aiws_job(id, &request, 10_000, wait).await.unwrap();
-        while !status.state.is_terminal() {
-            status = target.operation(id, wait).await.unwrap();
-        }
-        assert_eq!(status.state, ExecutorOpState::Succeeded, "{status:?}");
-    }
-    std::fs::write(tool.join("cli/runtime/aiws_project.ts"), "changed").unwrap();
-    let mut altered = coding.clone();
-    altered["operation_id"] = json!("op-changed");
-    let mut status = target
-        .submit_aiws_job("op-changed", &altered, 10_000, wait)
-        .await
-        .unwrap();
-    while !status.state.is_terminal() {
-        status = target.operation("op-changed", wait).await.unwrap();
-    }
-    assert_eq!(status.state, ExecutorOpState::Failed);
-    assert_eq!(
-        status.result.unwrap().error.unwrap().code,
-        ExecutorErrorCode::Capability
-    );
-    cfg.generation += 1;
-    cfg.revision = "sha256:r3".into();
-    let profile = cfg.profiles.get_mut("dev").unwrap();
-    profile.ops.retain(|op| *op != ExecutorOp::AiwsJob);
-    profile.ops.push(ExecutorOp::Exec);
-    executor.apply_config(Some(cfg)).await;
-    let target = RemoteNodeTarget::open(connector, NODE_DID, "dev", "ood", root.join("next"))
-        .await
-        .unwrap()
-        .in_run("run-1");
-    assert!(target.caps().contains(&ExecutorOp::Exec));
-    assert_eq!(
-        target
-            .submit_aiws_job("op-1", &job, 10_000, wait)
-            .await
-            .unwrap_err()
-            .code,
-        ExecutorErrorCode::Forbidden
-    );
-    assert_eq!(std::fs::read_to_string(&operations).unwrap(), "op-1\nop-cancel\nop-test\nop-worktree\nop-project\n");
 }
