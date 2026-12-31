@@ -13,7 +13,7 @@ import { useOverlayMounted } from '../shell/popover'
 import type { WorkspaceStore } from '../../state/store'
 import { useLoad, useStore, useVersion } from '../../state/hooks'
 import { setConfigOp } from '../../state/settings'
-import { isListed } from '../surfaces/tree'
+import { inNavigation } from '../surfaces/tree'
 import { surfacesOf } from './surfaceOps'
 
 export interface RenameBase { titleRev: number; metaRev: number }
@@ -141,7 +141,7 @@ export function SurfaceDeleteDialog({ surface, onClose, onDeleted }: { surface: 
     const outcome = await store.submit({ editId: `surface:${surface.entity_id}:delete`, label: aiwsT('aiworkspace.canvas.surface.deleteLabel', { name: surface.title ?? surface.name ?? '' }), operations: ops })
     onClose()
     const left = surfacesOf(store).filter((s) => s.entity_id !== surface.entity_id)
-    if (accepted(outcome)) onDeleted((left.find(isListed) ?? left[0])?.entity_id ?? null)
+    if (accepted(outcome)) onDeleted((left.find((s) => inNavigation(store, s)) ?? left[0])?.entity_id ?? null)
   }
   const blocked = state.referrers !== null && (state.referrers.length > 0 || state.hidden)
   return (

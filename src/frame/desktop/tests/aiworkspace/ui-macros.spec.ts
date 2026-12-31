@@ -587,3 +587,64 @@ test('the samples of examples/ui-macros run as they are: a question, a row hande
   await expect.poll(() => stateOf(api, ws, 't2'), { timeout: 30_000 }).toBe('完成')
   expect(agent.params).toEqual([{ todo: 't1', hint: '先看日志' }, { todo: 't2', hint: '完整检查' }])
 })
+
+test('a question offers rows of a table to choose from, and a run is opened again by the number a row keeps', async ({ page, api }) => {
+  test.slow()
+  const contract = {
+    blocks: { list: { kind: 'records', shown: true } },
+    dialogs: { ask: { title: '执行任务', fields: [{ name: 'todo', type: 'record', title: '任务' }, { name: 'after', type: 'record', title: '完成后接着做', optional: true }] } },
+    backends: { execute: {} }, tables: { tasks: {} },
+  }
+  const main = `
+export default async function main(ui) {
+  const rows = await ui.block('list').records()
+  const answer = await ui.dialog('ask', { todo: rows[1] }, { choices: { todo: rows, after: rows } })
+  if (answer.cancelled) return
+  const { todo, after } = answer.values
+  const { run_id } = await ui.callBackend('execute', { todo: todo.record_id, hint: after ? after.title : '没有下一项' })
+  if (run_id) await ui.save({ tasks: [{ id: 't2', fields: { 标题: run_id } }] })
+}
+`
+  const ws = await buttonPage(api, `ui choices ${Date.now()}`, { contract, main, ui: { blocks: { list: { cell_id: 'list2' } }, backends: { execute: { wish_id: 'w' } }, tables: { tasks: { entity_id: 'tasks' } } } })
+  const again = `
+export default async function main(ui) {
+  const row = await ui.block('list').selectedRecord()
+  if (!row) return ui.notice('请先选择一行')
+  return ui.openRun(row.fields.标题)
+}
+`
+  const cell = { op: 'entity.create', entity_id: 'open', type_id: 'buckyos.cell', parent_id: 'sf', order_key: 'z', placement: { x: 820, y: 640, w: 220, h: 60 }, payload: { title: '查看运行', view: { type: 'button' }, on: { click: { kind: 'wish', wish_id: 'again', ui: { blocks: { list: { cell_id: 'list2' } } } } } } }
+  expect((await api.commit(ALICE, ws, [await frontWish(api, ws.workspace_id, 'again', '查看运行', { blocks: { list: { kind: 'record' } } }, again), cell])).status).toBe('accepted')
+  await open(page, ALICE, ws)
+  await button(page).click()
+  const todo = field(page, 'todo').getByRole('combobox')
+  await expect(todo).toHaveValue('t2')
+  await expect(field(page, 'after').getByRole('combobox')).toHaveValue('')
+  await todo.selectOption({ label: 't1' })
+  await form(page).getByTestId('aiws-ui-submit').click()
+  await expect(confirmation(page)).toContainText('没有下一项')
+  await confirmation(page).getByTestId('aiws-ui-back').click()
+  // what was chosen is still chosen
+  await expect(todo).toHaveValue('t1')
+  await field(page, 'after').getByRole('combobox').selectOption({ label: 't2' })
+  await form(page).getByTestId('aiws-ui-submit').click()
+  await confirmation(page).getByTestId('aiws-device-confirm').click()
+  await expect.poll(() => stateOf(api, ws, 't1'), { timeout: 30_000 }).toBe('完成')
+  await page.keyboard.press('Escape')
+  await expect.poll(async () => (await api.cell(ALICE, ws.workspace_id, 'tasks', 't2', 'title')).value).toBe(agent.starts[0])
+
+  // later, on a page that knows nothing of it
+  await open(page, ALICE, ws)
+  await button(page, 'open').click()
+  await expect(note(page)).toContainText('请先选择一行')
+  await pick(page, 'list2', 't2')
+  await button(page, 'open').click()
+  await expect(win(page, 'ui-run').getByTestId('aiws-device-run')).toHaveAttribute('data-run-id', agent.starts[0])
+  await expect(win(page, 'ui-run').getByTestId('aiws-ui-run-given')).toContainText('t2')
+  await shot(page, 'ui-open-run')
+  await win(page, 'ui-run').getByTestId('aiws-ui-run-close').click()
+  await pick(page, 'list2', 't1')
+  await button(page, 'open').click()
+  await expect(note(page)).toContainText('run not found')
+  expect(await runs(api, ws)).toBe(1)
+})

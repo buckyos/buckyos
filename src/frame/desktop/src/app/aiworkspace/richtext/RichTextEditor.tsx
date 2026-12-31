@@ -34,7 +34,7 @@ import { RichTextCollab } from './collab'
 import { arrowBeside, asStep, blockKind, fromSlash, insertDivider, insertEmbed, insertLink, limitsPlugin, linkAt, listKind, moveSelected, setAttrs, setBlock, setLink, stayInList, toggleList, toQuote, webAddress, writeBeside, type LimitName } from './commands'
 import { DraftsBar } from './DraftsBar'
 import { CaretPanel, FormatBubble, MarkdownSourceEditor, SlashMenu, type SlashItem } from './EditorMenus'
-import { knownAddress, localizeHtml, localizeSlice, objectTitle, richTextSerializer } from './html'
+import { knownAddress, linkIds, localizeHtml, localizeSlice, objectTitle, richTextSerializer } from './html'
 import { addPictures, dragsPicture, dropPictures, gapAt, isWaiting, markPictures, pastePictures, placeAssets } from './incoming'
 import { codeFenceOnEnter, inputRulesPlugin, plainOnBackspace, undoInputRule, webAddresses } from './inputRules'
 import { markdownCodec, type MdCodec } from './markdownSource'
@@ -864,6 +864,8 @@ export function StaticDocument({ ast, renderEmbed }: { ast: AstNode | undefined;
   const hostRef = useRef<HTMLDivElement>(null)
   const [shown, setShown] = useState<{ embeds: Embeds; pictures: ReadonlyMap<HTMLElement, PictureAttrs> }>({ embeds: new Map(), pictures: new Map() })
   const [large, setLarge] = useState<HTMLElement | null>(null)
+  const links = useMemo(() => (ast ? linkIds(ast) : []), [ast])
+  const titles = useSyncExternalStore(store.outline.subscribe, () => links.map((id) => objectTitle(store, id)).join('\n'))
   useEffect(() => {
     const host = hostRef.current
     if (!host || !ast) return
@@ -893,7 +895,7 @@ export function StaticDocument({ ast, renderEmbed }: { ast: AstNode | undefined;
     }
     const id = window.setTimeout(() => setShown({ embeds, pictures }), 0)
     return () => window.clearTimeout(id)
-  }, [ast, store])
+  }, [ast, store, titles])
   const follow = (event: ReactMouseEvent<HTMLElement>) => {
     const link = event.target instanceof Element ? event.target.closest('a.aiws-object-link') : null
     if (!link) return

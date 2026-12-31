@@ -6,7 +6,8 @@ import type { Json } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import { openSandbox } from '../../executor/programHost'
 import { UiMacroError } from './contract'
-import type { UiPageRequest, UiRows } from './writes'
+import type { UiRecord } from './reader'
+import type { UiPageRequest, UiPageState, UiRows } from './writes'
 
 /** How long a script may compute between two questions. */
 export const SCRIPT_TIMEOUT_MS = 10_000
@@ -35,12 +36,13 @@ function api(start) {
     page: Object.freeze(start.page || {}),
     newPage: Object.freeze({ $new: 'page' }),
     block: block,
-    dialog: function (name, initial) { return ask('dialog', { name: String(name), initial: initial || {} }); },
+    dialog: function (name, initial, options) { return ask('dialog', { name: String(name), initial: initial || {}, choices: (options && options.choices) || {} }); },
     notice: function (text) { return ask('notice', { text: String(text) }); },
-    save: function (rows) { return ask('save', { rows: rows || {} }); },
+    save: function (rows, options) { return ask('save', { rows: rows || {}, pages: (options && options.pages) || [] }); },
     createPage: function (sample, options) { return ask('createPage', { name: String(sample), options: options || {} }); },
     callBackend: function (name, params) { return ask('callBackend', { name: String(name), params: params || {} }); },
-    waitRun: function (runId) { return ask('waitRun', { run_id: String(runId) }); }
+    waitRun: function (runId) { return ask('waitRun', { run_id: String(runId) }); },
+    openRun: function (runId) { return ask('openRun', { run_id: String(runId) }); }
   });
 }
 function failed(e) {
@@ -69,32 +71,37 @@ self.onmessage = function (event) {
 
 export type UiQuestion =
   | { what: 'read'; name: string; kind: string }
-  | { what: 'dialog'; name: string; initial: Record<string, Json> }
+  | { what: 'dialog'; name: string; initial: Record<string, Json>; choices: Record<string, UiRecord[]> }
   | { what: 'notice'; text: string }
-  | { what: 'save'; rows: UiRows }
+  | { what: 'save'; rows: UiRows; pages: UiPageState[] }
   | { what: 'createPage'; name: string; options: UiPageRequest }
   | { what: 'callBackend'; name: string; params: Record<string, Json | undefined> }
   | { what: 'waitRun'; run_id: string }
+  | { what: 'openRun'; run_id: string }
 
 type Rec = Record<string, unknown>
 const isRecord = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 const isRows = (v: unknown): v is UiRows => isRecord(v) && Object.values(v).every((list) => Array.isArray(list) && list.length <= MAX_ROWS && list.every((row) => isRecord(row) && isRecord(row.fields) && ['id', 'key'].every((k) => row[k] === undefined || typeof row[k] === 'string')))
 
+const isChoices = (v: unknown): v is Record<string, UiRecord[]> => isRecord(v) && Object.values(v).every((list) => Array.isArray(list) && list.length <= MAX_ROWS && list.every((one) => isRecord(one) && typeof one.record_id === 'string' && isRecord(one.fields)))
+const isPages = (v: unknown): v is UiPageState[] => Array.isArray(v) && v.length <= MAX_ROWS && v.every((one) => isRecord(one) && typeof (isRecord(one.page) ? one.page.entity_id : one.page) === 'string' && typeof one.listed === 'boolean' && (one.folder === undefined || typeof one.folder === 'boolean'))
+
 function questionOf(what: unknown, args: unknown): UiQuestion | null {
   if (!isRecord(args)) return null
   switch (what) {
     case 'read': return typeof args.name === 'string' && typeof args.kind === 'string' ? { what, name: args.name, kind: args.kind } : null
-    case 'dialog': return typeof args.name === 'string' && isRecord(args.initial) ? { what, name: args.name, initial: args.initial as Record<string, Json> } : null
+    case 'dialog': return typeof args.name === 'string' && isRecord(args.initial) && isChoices(args.choices) ? { what, name: args.name, initial: args.initial as Record<string, Json>, choices: args.choices } : null
     case 'notice': return typeof args.text === 'string' ? { what, text: args.text.slice(0, 2000) } : null
-    case 'save': return isRows(args.rows) ? { what, rows: args.rows } : null
+    case 'save': return isRows(args.rows) && isPages(args.pages) ? { what, rows: args.rows, pages: args.pages } : null
     case 'createPage': {
       const o = args.options
-      const fits = isRecord(o) && ['key', 'title'].every((k) => o[k] === undefined || typeof o[k] === 'string') && (o.params === undefined || isRecord(o.params)) && (o.rows === undefined || isRows(o.rows)) && (o.open === undefined || typeof o.open === 'boolean')
+      const fits = isRecord(o) && ['key', 'title'].every((k) => o[k] === undefined || typeof o[k] === 'string') && (o.params === undefined || isRecord(o.params)) && (o.rows === undefined || isRows(o.rows)) && ['open', 'link'].every((k) => o[k] === undefined || typeof o[k] === 'boolean')
       return typeof args.name === 'string' && fits ? { what, name: args.name, options: o as UiPageRequest } : null
     }
     case 'callBackend': return typeof args.name === 'string' && isRecord(args.params) ? { what, name: args.name, params: args.params as Record<string, Json> } : null
-    case 'waitRun': return typeof args.run_id === 'string' ? { what, run_id: args.run_id } : null
+    case 'waitRun':
+    case 'openRun': return typeof args.run_id === 'string' ? { what, run_id: args.run_id } : null
     default: return null
   }
 }

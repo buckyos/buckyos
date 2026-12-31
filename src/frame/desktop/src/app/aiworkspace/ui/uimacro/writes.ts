@@ -7,13 +7,15 @@ import { ID_PATTERN, randomId } from '../../api/ids'
 import { ServiceFailure } from '../../api/client'
 import type { EntityEnvelope, FieldDef, Json, Operation, TableSourceContent, UiBinding, UiContract } from '../../api/types'
 import { aiwsT } from '../../i18n'
+import { setConfigOp } from '../../state/settings'
 import type { WorkspaceStore } from '../../state/store'
+import { layoutSurface } from '../canvas/layout'
 import { surfacesIn } from '../canvas/surfaceOps'
 import { readable } from '../canvas/reading'
 import { surfaceOf } from '../controls/schedule/params'
 import { accepted } from '../datamode/ops'
 import { stored } from '../extensions/bridge'
-import { SURFACES_ROOT } from '../surfaces/tree'
+import { orderKeyAfter, SURFACES_ROOT } from '../surfaces/tree'
 import { insertRecordOp } from '../table/insert'
 import { entryTitle, UiMacroError } from './contract'
 import { rowsById } from './reader'
@@ -21,7 +23,11 @@ import { rowsById } from './reader'
 /** `id`: a record there is; `key`: any text, the same row for the same text; neither: a new row. */
 export interface UiRow { id?: string; key?: string; fields: Record<string, Json> }
 export type UiRows = Record<string, UiRow[]>
-export interface UiPageRequest { key?: string; title?: string; params?: Record<string, Json>; rows?: UiRows; open?: boolean }
+export interface UiPageRequest { key?: string; title?: string; params?: Record<string, Json>; rows?: UiRows; open?: boolean; /** Put a link to the new page on the button's page. */ link?: boolean }
+/** Whether a canvas (its id, or as a row refers to it), or the folder it is in, is in the canvas navigation. */
+export interface UiPageState { page: string | { entity_id: string }; folder?: boolean; listed: boolean }
+
+const LINK = { w: 220, h: 56, gap: 12 }
 
 const isObject = (v: Json | undefined): v is Record<string, Json> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isNewPage = (v: Json) => isObject(v) && v.$new === 'page'
@@ -129,16 +135,46 @@ export class UiWriter {
     throw new UiMacroError(outcome.status === 'rejected' ? outcome.sub_code ?? outcome.code : 'NOT_WRITTEN', aiwsT('aiworkspace.uimacro.error.notWritten', { reason }))
   }
 
-  /** Write rows: one that is there gets the given fields, another is added. Returns the record ids. */
-  async save(rows: UiRows): Promise<Json> {
+  /** Write rows: one that is there gets the given fields, another is added. Returns the record ids. `pages` go into the
+   * canvas navigation or out of it with them. */
+  async save(rows: UiRows, pages: readonly UiPageState[]): Promise<Json> {
     const { ops, ids } = await this.rowOps(rows, `${this.press}/${this.saves++}`, null)
-    await this.commit(ops)
+    await this.commit([...ops, ...pages.map((page) => this.listOp(page))])
     return ids
+  }
+
+  private listOp({ page: ref, folder, listed }: UiPageState): Operation {
+    const { outline } = this.store
+    const id = typeof ref === 'string' ? ref : ref.entity_id
+    const page = outline.get(id)
+    const target = folder ? outline.get(page?.parent_id ?? '') : page
+    if (!readable(page) || page.kind !== 'surface' || !target || target.entity_id === SURFACES_ROOT) throw new UiMacroError('GONE', aiwsT('aiworkspace.uimacro.error.gone', { name: page?.title ?? id }), id)
+    return setConfigOp(target.entity_id, { unlisted: listed ? null : true }, null)
+  }
+
+  /** A text with the link of `page`, named as the page is: below the button where nothing is yet, on a flow page after it. */
+  private linkOps(here: EntityEnvelope, page: string, seed: string): Operation[] {
+    const { store } = this
+    const text = store.core.clone_id(seed, 'link-text')
+    const content = here.content_folder_id ?? ''
+    const last = store.outline.childrenOf(content).at(-1)?.order_key
+    const from = here.layout?.mode === 'free' ? layoutSurface(store.outline, here.entity_id) : null
+    const button = from?.get(this.cellId)?.rect
+    const at = { x: button?.x ?? 0, y: (button?.y ?? 0) + (button?.h ?? 0) + LINK.gap, w: Math.max(LINK.w, button?.w ?? 0), h: LINK.h }
+    const taken = [...from?.values() ?? []].filter((one) => !one.isGroup && !one.connector).map((one) => one.bounds)
+    while (taken.some((one) => one.x < at.x + at.w && at.x < one.x + one.w && one.y < at.y + at.h && at.y < one.y + one.h)) at.y += LINK.h + LINK.gap
+    return [
+      { op: 'entity.create', entity_id: text, type_id: 'buckyos.richtext', parent_id: content, order_key: store.core.order_key_between(last, undefined),
+        payload: { content: { type: 'doc', content: [{ type: 'paragraph', attrs: { block_id: 'link' }, content: [{ type: 'object_link', attrs: { ref: { entity_id: page }, label: '' } }] }] } } },
+      { op: 'entity.create', entity_id: store.core.clone_id(seed, 'link'), type_id: 'buckyos.cell', parent_id: here.entity_id,
+        order_key: from ? store.core.order_key_between(store.outline.childrenOf(here.entity_id).at(-1)?.order_key, undefined) : orderKeyAfter(store, here.entity_id, this.cellId),
+        ...(from ? { placement: at } : {}), payload: { view: { type: 'richtext' }, source_ref: { entity_id: text } } },
+    ]
   }
 
   /** Copy a sample beside the button's page. `key` says which page it is: the one made for it before is returned as it
    * is now, with everything people changed since. */
-  async createPage(name: string, { key, title, params, rows }: UiPageRequest): Promise<{ id: string; title: string; created: boolean }> {
+  async createPage(name: string, { key, title, params, rows, link }: UiPageRequest): Promise<{ id: string; title: string; created: boolean }> {
     const { store } = this
     const sample = this.bound('samples', name)
     const from = sample.kind === 'surface' ? sample : surfacesIn(store, sample.entity_id)[0]
@@ -153,7 +189,7 @@ export class UiWriter {
     if (before) return before
     if (!store.outline.get(parent)?.capabilities.includes('structure')) throw new UiMacroError('NO_STRUCTURE', aiwsT('aiworkspace.uimacro.error.noStructure'), name)
     const { ops } = await this.rowOps(rows ?? {}, seed, id)
-    const { exists } = await this.commit([{ op: 'tree.clone', source_id: sample.entity_id, parent_id: parent, id_seed: seed, ...(title ? { title } : {}), ...(params && Object.keys(params).length ? { params } : {}) }, ...ops])
+    const { exists } = await this.commit([{ op: 'tree.clone', source_id: sample.entity_id, parent_id: parent, id_seed: seed, ...(title ? { title } : {}), ...(params && Object.keys(params).length ? { params } : {}) }, ...ops, ...(link && here ? this.linkOps(here, id, seed) : [])])
     // the event of a copy names none of what it made: this window reads it before the page is opened
     if (!store.outline.get(id)) await store.outline.reload()
     if (!exists) return { id, title: title ?? sample.title ?? '', created: true }

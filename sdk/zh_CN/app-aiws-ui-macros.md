@@ -94,25 +94,36 @@ export default async function main(ui) {
 
 ### 弹窗字段
 
-字段类型有 `text`（多行）、`line`（一行）、`enum`、`integer`、`boolean`、`time` 和 `record`。可用的键有 `title`、`description`、`placeholder`、`optional`、`readonly`、`values`、`min`、`max`、`default`。`min` 和 `max` 只用于 `integer` 和 `text`。`record` 字段只显示脚本传入的记录。
+字段类型有 `text`（多行）、`line`（一行）、`enum`、`integer`、`boolean`、`time` 和 `record`。可用的键有 `title`、`description`、`placeholder`、`optional`、`readonly`、`values`、`min`、`max`、`default`。`min` 和 `max` 只用于 `integer` 和 `text`。`record` 字段默认只显示脚本传入的记录。脚本给了候选时，由填写的人从中选一条，返回选中的那条记录：
 
-`ui.dialog(name, initial)` 返回 `{ cancelled, values }`。没填的可选字段是 `null`。
+```js
+const runtimes = await ui.block('runtimes').records()
+const answer = await ui.dialog('ask', { runtime: runtimes[0] }, { choices: { runtime: runtimes } })
+```
+
+候选最多 200 条，按记录标题显示。`readonly` 的字段不提供选择。
+
+`ui.dialog(name, initial, options)` 返回 `{ cancelled, values }`。没填的可选字段是 `null`。
 
 ## 脚本接口
 
 | 接口 | 说明 |
 | --- | --- |
 | `ui.block(name)` | 见上一节 |
-| `ui.dialog(name, initial?)` | 弹窗，等待填写 |
+| `ui.dialog(name, initial?, { choices? })` | 弹窗，等待填写 |
 | `ui.notice(text)` | 在按钮旁显示一句话 |
 | `ui.save({ 表名: [{ id?, key?, fields }] })` | 写入声明的表。`id` 改已有的一行。`key` 是任意文字，相同的 `key` 总是同一行。都不写则新增 |
-| `ui.createPage(样板名, { key?, title?, params?, rows?, open? })` | 复制样板，返回 `{ id, title, created }`。相同的 `key` 返回上次建好的那一页 |
+| `ui.save(rows, { pages: [{ page, folder?, listed }] })` | 同一个提交里把画布放进画布导航或移出。`page` 是画布的编号，或表里引用画布的那一格。`folder: true` 指它所在的文件夹。移出后链接、搜索和「显示全部」仍能打开 |
+| `ui.createPage(样板名, { key?, title?, params?, rows?, open?, link? })` | 复制样板，返回 `{ id, title, created }`。相同的 `key` 返回上次建好的那一页。`link: true` 时在按钮所在的页面放一个指向新页的链接 |
 | `ui.callBackend(name, params)` | 启动绑定的后台宏，返回 `{ run_id, state: 'started' }` 或 `{ cancelled: true }`。一次点击只能启动一个 |
 | `ui.waitRun(run_id)` | 等本次启动的运行结束，返回 `{ run_id, state, error }` |
+| `ui.openRun(run_id)` | 打开一次运行的详情：输入、每一步的设备、输出和结束状态。编号可以来自以前记在表里的一行 |
 | `ui.config` | 这个按钮的预设 |
 | `ui.page` | 按钮所在的页面，`{ id, title, params }` |
 | `ui.newPage` | 在 `createPage` 的 `rows` 里表示正在新建的页面 |
 | `ui.event` | 由控件事件启动时的事件名和参数 |
+
+`link: true` 放下的是一个普通的富文本 Block，显示那一页当前的名称，点击打开。自由画布上它排在按钮下方的第一个空位，已有的 Block 不会移动；流式页面上它排在按钮后面。它可以移动、连线和删除，删除它不影响那一页，再次用同一个 `key` 也不会重新放一个。
 
 写入和建页使用点击者自己的权限。`createPage` 和它的 `rows` 在一个提交里完成，中途失败不会留下半成品。脚本可能因为“查看当前内容”或“返回修改”从头再运行一遍，`save` 和 `createPage` 不会因此写两次。
 
@@ -151,7 +162,7 @@ export default async function main(ui) {
 
 ```js
 aiws.on('dialog', (ask) => {
-  // ask: { name, title, fields, values, errors }
+  // ask: { name, title, fields, values, choices, errors }
   document.getElementById('what').textContent = ask.values.todo?.title ?? ask.title
   return new Promise((resolve) => {
     document.getElementById('full').onclick = () => resolve({ hint: '完整检查' })
@@ -161,7 +172,7 @@ aiws.on('dialog', (ask) => {
 aiws.ready()
 ```
 
-宿主按 `contract` 核对返回值，不符合时带着 `errors` 再问一次。只读字段和记录始终以脚本传入的为准。作为弹窗运行的是单独的一份实例，只能收集输入，不能写数据、启动宏或打开其他窗口。
+宿主按 `contract` 核对返回值，不符合时带着 `errors` 再问一次。只读字段和没有候选的记录始终以脚本传入的为准。有候选的 `record` 字段返回所选记录的 `record_id`。作为弹窗运行的是单独的一份实例，只能收集输入，不能写数据、启动宏或打开其他窗口。
 
 ## 让控件提供一个值
 

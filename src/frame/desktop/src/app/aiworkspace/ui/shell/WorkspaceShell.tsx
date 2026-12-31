@@ -24,7 +24,7 @@ import { CanvasView, type CanvasFocus } from '../canvas/CanvasView'
 import { accepted, SurfaceDeleteDialog } from '../canvas/surfaceManage'
 import { createSurfaceOps, surfacesOf } from '../canvas/surfaceOps'
 import { externalImports, type HandoverTarget } from '../import/externalImport'
-import { isCanvasFolder, isListed, SURFACES_ROOT } from '../surfaces/tree'
+import { inNavigation, isCanvasFolder, SURFACES_ROOT } from '../surfaces/tree'
 import { DataModeStage } from '../datamode/DataModeView'
 import { dataTabsOf, onDataEditorRequest, openDataEditor, PERMISSIONS_TAB } from '../datamode/tabs'
 import type { OfflineActions } from '../WorkspaceView'
@@ -160,7 +160,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
   const home = store.session.info().settings?.default_surface
   const [refresh] = useState(() => (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload')
   const lastSurface = surfaces.find(s => s.entity_id === remembered)
-  const activeSurface = lastSurface ?? surfaces.find(isListed) ?? surfaces[0] ?? null
+  const activeSurface = lastSurface ?? surfaces.find((s) => inNavigation(store, s)) ?? surfaces[0] ?? null
   useLayoutEffect(() => {
     if (!loaded || entered.current) return
     entered.current = true

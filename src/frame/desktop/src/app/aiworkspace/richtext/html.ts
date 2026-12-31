@@ -63,6 +63,12 @@ export function pictureIds(node: AstNode): string[] {
   return (node.content ?? []).flatMap(pictureIds)
 }
 
+/** The objects its links go to. */
+export function linkIds(node: AstNode): string[] {
+  if (node.type === 'object_link') return [String((node.attrs?.ref as { entity_id?: string } | undefined)?.entity_id ?? '')]
+  return (node.content ?? []).flatMap(linkIds)
+}
+
 /** The label a link shows (an id is no label); what a picture is described with. */
 export const linkLabel = (node: AstNode): string => {
   if (node.type === 'image') return String(node.attrs?.caption || node.attrs?.alt || '')

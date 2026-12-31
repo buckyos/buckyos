@@ -40,7 +40,7 @@ function knownPayload(e: EntityEnvelope): Record<string, unknown> {
     source_ref: ref(e.source_id), def_ref: ref(e.def_id), def_id: e.def_id, target: ref(e.target_id), source_dir: ref(e.source_dir_id),
     executor: e.executor, output_mode: e.output_mode, media_type: e.media_type,
     ...e.connector,
-    config: e.kind === 'surface' ? (e.unlisted ? { unlisted: true } : undefined) : e.type_id === 'buckyos.container' ? e.config ?? undefined
+    config: e.kind === 'surface' || e.kind === 'folder' ? (e.unlisted ? { unlisted: true } : undefined) : e.type_id === 'buckyos.container' ? e.config ?? undefined
       : { ...e.config, stroke: e.ink_stroke ?? undefined, side: e.side ?? undefined, branch_color: e.branch_color ?? undefined },
     bindings: e.bindings ? Object.fromEntries(Object.entries(e.bindings).map(([name, id]) => [name, Array.isArray(id) ? id.map(bound) : bound(id)])) : undefined,
     presentation: e.live ? { live: true } : undefined,

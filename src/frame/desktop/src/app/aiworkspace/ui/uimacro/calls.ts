@@ -14,16 +14,17 @@ import { readParams, surfaceOf } from '../controls/schedule/params'
 import { macroChanged, nextRequest, prepareRun, problemText, type CommandRunRequest } from '../wish/commandRuns'
 import { entryTitle, presetsOf, recordId, UiMacroError, unboundNames, uiOf, valueProblem } from './contract'
 import type { InstanceSnapshot } from './instances'
-import { BlockReader } from './reader'
+import { BlockReader, type UiRecord } from './reader'
 import { runScript, type UiQuestion } from './sandbox'
 import { UiWriter } from './writes'
 
-export interface UiFormPhase { kind: 'form'; name: string; spec: UiDialogSpec; initial: Record<string, Json>; cellId?: string; round: number }
+export interface UiFormPhase { kind: 'form'; name: string; spec: UiDialogSpec; initial: Record<string, Json>; /** The records a person chooses among, by field. */ choices: Record<string, UiRecord[]>; cellId?: string; round: number }
 export type UiPhase =
   | UiFormPhase
   /** Something the call read was edited since: look at it again. */
   | { kind: 'changed'; titles: string[] }
   | { kind: 'confirm'; request: CommandRunRequest }
+  | { kind: 'run'; runId: string }
   | { kind: 'failed'; error: string; at?: string }
 
 /** What the button says next to itself: the script's notice, or why the call could not go on. */
@@ -265,12 +266,12 @@ export class UiCall {
     if (this.cancelled && question.what !== 'notice') { this.ending.abort(CANCELLED); throw new UiMacroError('CANCELLED', '') }
     switch (question.what) {
       case 'read': return this.reader.read(question.name, question.kind)
-      case 'dialog': return this.dialog(question.name, question.initial)
+      case 'dialog': return this.dialog(question.name, question.initial, question.choices)
       case 'notice': this.note('notice', question.text); return null
       case 'save':
         // once a run has started, what it writes itself is no reason to ask again
         if (!this.started && !await this.unchanged()) return this.waitAgain()
-        return this.writer.save(question.rows)
+        return this.writer.save(question.rows, question.pages)
       case 'createPage': {
         if (!await this.unchanged()) return this.waitAgain()
         const page = await this.writer.createPage(question.name, question.options)
@@ -283,30 +284,40 @@ export class UiCall {
         const run = await this.store.wish.ended(question.run_id)
         return { run_id: run.run_id, state: run.state, error: run.error ? { code: run.error.sub_code ?? run.error.code, detail: run.error.detail ?? '' } : null }
       }
+      case 'openRun': {
+        await this.store.wish.follow(question.run_id)
+        await new Promise<void>((resolve) => {
+          this.settleForm = () => resolve()
+          this.show({ kind: 'run', runId: question.run_id })
+        })
+        return null
+      }
     }
   }
 
-  private async dialog(name: string, initial: Record<string, Json>): Promise<Json> {
+  private async dialog(name: string, initial: Record<string, Json>, choices: Record<string, UiRecord[]>): Promise<Json> {
     const spec = this.contract.dialogs?.[name]
     if (!spec) throw new UiMacroError('UNDECLARED', aiwsT('aiworkspace.uimacro.error.undeclared', { name }), name)
     if (this.called) throw new UiMacroError('ALREADY_CALLED', aiwsT('aiworkspace.uimacro.error.afterCall'))
     const fields = new Map(spec.fields.map((field) => [field.name, field]))
+    const noField = (key: string) => new UiMacroError('UNDECLARED', aiwsT('aiworkspace.uimacro.error.noField', { dialog: entryTitle(name, spec), field: key }), key)
+    for (const key of Object.keys(choices)) if (fields.get(key)?.type !== 'record') throw noField(key)
     const values: Record<string, Json> = {}
     for (const field of spec.fields) if (field.default !== undefined) values[field.name] = field.default
     for (const [key, value] of Object.entries(initial)) {
       const field = fields.get(key)
-      if (!field) throw new UiMacroError('UNDECLARED', aiwsT('aiworkspace.uimacro.error.noField', { dialog: entryTitle(name, spec), field: key }), key)
+      if (!field) throw noField(key)
       if (value === null || value === undefined || value === '') { if (value === null) delete values[key]; else if (value === '') values[key] = ''; continue }
       const problem = valueProblem(field.type === 'enum' && field.readonly ? { ...field, type: 'line' } : field, recordId(field.type, value))
       if (problem) throw new UiMacroError('INITIAL', aiwsT('aiworkspace.uimacro.error.field', { field: entryTitle(key, field), reason: problem }), key)
       values[key] = value
     }
     const typed = this.typed.get(name)
-    if (typed) for (const field of spec.fields) if (!field.readonly && field.type !== 'record' && field.name in typed) values[field.name] = typed[field.name]
+    if (typed) for (const field of spec.fields) if (!field.readonly && (field.type !== 'record' || field.name in choices) && field.name in typed) values[field.name] = typed[field.name]
     const cellId = this.request.binding.dialogs?.[name]?.cell_id
     const answered = await new Promise<Record<string, Json> | null>((resolve) => {
       this.settleForm = resolve
-      this.show({ kind: 'form', name, spec, initial: values, cellId, round: ++this.rounds })
+      this.show({ kind: 'form', name, spec, initial: values, choices, cellId, round: ++this.rounds })
     })
     this.settleForm = null
     if (!answered) return { cancelled: true, values: {} }

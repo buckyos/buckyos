@@ -1,20 +1,21 @@
 /* The window of a front-end macro's call: one frame for its questions, what changed meanwhile, and why it stopped; the
  * confirmation of the background run is the one every delegated run has (CommandRunDialog). */
 
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { Json, UiField } from '../../api/types'
 import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
-import { useStore } from '../../state/hooks'
+import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { DraftRecordForm, useDraftRecord, type DraftFieldDef } from '../table/RecordForm'
 import type { ValueDef } from '../values'
 import { CommandRunDialog } from '../wish/CommandRunDialog'
-import { valueText } from '../wish/commandRuns'
+import { CommandRunProgress } from '../wish/CommandRunProgress'
+import { paramLabel, valueText } from '../wish/commandRuns'
 import { WishDialog } from '../wish/confirm'
 import { endUiCalls, uiCallsOf, type UiCall, type UiFormPhase } from './calls'
 import { BlockDialog } from './BlockDialog'
-import { answerOf, entryTitle } from './contract'
-import type { UiRecord } from './reader'
+import { answerOf, entryTitle, recordId } from './contract'
+import { readRecords, type UiRecord } from './reader'
 import './uimacro.css'
 
 export function UiMacroHost() {
@@ -29,6 +30,7 @@ export function UiMacroHost() {
   switch (phase.kind) {
     case 'form': return <FormWindow key={phase.round} call={call} phase={phase} working={working} />
     case 'confirm': return <CommandRunDialog key={phase.request.id} request={phase.request} />
+    case 'run': return <RunWindow call={call} runId={phase.runId} />
     case 'changed': return <ChangedWindow call={call} titles={phase.titles} />
     case 'failed': return <FailedWindow call={call} error={phase.error} at={phase.at} />
   }
@@ -47,6 +49,31 @@ function ChangedWindow({ call, titles }: { call: UiCall; titles: string[] }) {
   )
 }
 
+/** A run by its id, as the service knows it now: what it was given, each step with its device and output, how it ended. */
+function RunWindow({ call, runId }: { call: UiCall; runId: string }) {
+  const store = useStore()
+  const { t } = useAiwsText()
+  const run = useSyncExternalStore(store.wish.subscribe, () => store.wish.runById(runId))
+  const wish = store.outline.get(run?.wish_id ?? '')
+  const asked = JSON.stringify(run?.params.params ?? {})
+  const wishId = run?.wish_id
+  const load = useCallback(async () => {
+    const { release } = await store.session.delegatedMacro('macro.get', { wish_id: wishId ?? '' })
+    return Promise.all(Object.entries(JSON.parse(asked) as Record<string, Json>).filter(([, value]) => value !== null && value !== '').map(async ([name, value]) => {
+      const spec = release?.params.find((p) => p.name === name)
+      const [found] = spec?.type === 'record' && spec.input_id ? await readRecords(store, spec.input_id, [String(value)]) : []
+      return { name, label: spec ? paramLabel(spec) : name, value: found?.record.title ?? valueText(value) }
+    }))
+  }, [store, wishId, asked])
+  const given = useLoad(load).data ?? []
+  return (
+    <WishDialog title={wish?.title ?? wish?.name ?? call.title} kind="ui-run" onClose={call.close} wide actions={<button type="button" className="is-primary" autoFocus data-testid="aiws-ui-run-close" onClick={call.close}>{t('aiworkspace.common.close')}</button>}>
+      {given.length > 0 && <dl className="aiws-wd-props" data-testid="aiws-ui-run-given">{given.map((one) => <div key={one.name}><dt>{one.label}</dt><dd>{one.value}</dd></div>)}</dl>}
+      {run && <CommandRunProgress run={run} />}
+    </WishDialog>
+  )
+}
+
 function FailedWindow({ call, error, at }: { call: UiCall; error: string; at?: string }) {
   const { t } = useAiwsText()
   return (
@@ -59,8 +86,9 @@ function FailedWindow({ call, error, at }: { call: UiCall; error: string; at?: s
   )
 }
 
-function defOf(field: UiField): ValueDef {
+function defOf(field: UiField, choices: UiRecord[] | undefined): ValueDef {
   const required = !field.optional
+  if (choices) return { type: 'select', required, options: choices.map((one) => ({ option_id: one.record_id, label: one.title })) }
   switch (field.type) {
     case 'enum': return { type: 'select', required, options: (field.values ?? []).map((value) => ({ option_id: value, label: value })) }
     case 'integer': return { type: 'number', required }
@@ -89,13 +117,13 @@ function ShownValue({ value }: { value: Json | undefined }) {
 
 function FormWindow({ call, phase, working }: { call: UiCall; phase: UiFormPhase; working: boolean }) {
   const { t } = useAiwsText()
-  const { spec, initial, cellId } = phase
+  const { spec, initial, choices, cellId } = phase
   const title = spec.title ?? call.title
   if (cellId) {
     return (
       <WishDialog title={title} kind="ui-form" onClose={call.close} wide>
         {spec.description && <p className="aiws-muted">{spec.description}</p>}
-        <BlockDialog cellId={cellId} name={phase.name} spec={spec} initial={initial} working={working} onAnswer={(values) => call.submitForm(values)} onCancel={call.close} />
+        <BlockDialog cellId={cellId} name={phase.name} spec={spec} initial={initial} choices={choices} working={working} onAnswer={(values) => call.submitForm(values)} onCancel={call.close} />
       </WishDialog>
     )
   }
@@ -104,18 +132,21 @@ function FormWindow({ call, phase, working }: { call: UiCall; phase: UiFormPhase
 
 function StandardForm({ title, call, phase, working, submitText }: { title: string; call: UiCall; phase: UiFormPhase; working: boolean; submitText: string }) {
   const { t } = useAiwsText()
-  const { spec, initial } = phase
+  const { spec, initial, choices } = phase
   const byName = useMemo(() => new Map(spec.fields.map((field) => [field.name, field])), [spec])
   const fields = useMemo(() => spec.fields.map((field): DraftFieldDef => ({
-    id: field.name, name: entryTitle(field.name, field), def: defOf(field), testId: `aiws-ui-field-${field.name}`,
-    start: initial[field.name] === '' ? undefined : initial[field.name],
-  })), [spec, initial])
+    id: field.name, name: entryTitle(field.name, field), def: defOf(field, choices[field.name]), testId: `aiws-ui-field-${field.name}`,
+    start: initial[field.name] === '' ? undefined : choices[field.name] ? recordId('record', initial[field.name]) : initial[field.name],
+  })), [spec, initial, choices])
   const draft = useDraftRecord(fields)
-  const shown = (field: UiField) => field.readonly || field.type === 'record'
+  const shown = (field: UiField) => field.readonly || (field.type === 'record' && !choices[field.name])
   const submit = () => {
     if (working) return
     const given: Record<string, Json | undefined> = { ...draft.values }
-    for (const field of spec.fields) if (shown(field)) given[field.name] = initial[field.name]
+    for (const field of spec.fields) {
+      if (shown(field)) given[field.name] = initial[field.name]
+      else if (field.type === 'record') given[field.name] = choices[field.name].find((one) => one.record_id === given[field.name]) as Json | undefined
+    }
     const { values, problems } = answerOf(spec.fields, given, t('aiworkspace.uimacro.value.empty'))
     const wrong = { ...problems, ...draft.invalid }
     draft.setErrors(wrong)
@@ -142,9 +173,9 @@ function StandardForm({ title, call, phase, working, submitText }: { title: stri
                 <div className="aiws-record-control">
                   {shown(field) ? <ShownValue value={initial[field.name]} />
                     : field.type === 'text' ? <textarea id={id} className="aiws-field-input" rows={4} value={String(raw)} placeholder={field.placeholder} aria-invalid={error ? true : undefined} onChange={(event) => draft.set(item.id, event.target.value)} />
-                      : field.type === 'enum' ? <select id={id} className="aiws-field-input" value={String(raw)} aria-invalid={error ? true : undefined} onChange={(event) => draft.set(item.id, event.target.value)}>
+                      : item.def.type === 'select' ? <select id={id} className="aiws-field-input" value={String(raw)} aria-invalid={error ? true : undefined} onChange={(event) => draft.set(item.id, event.target.value)}>
                         <option value="">{t('aiworkspace.data.value.notSet')}</option>
-                        {(field.values ?? []).map((value) => <option key={value} value={value}>{value}</option>)}
+                        {(item.def.options ?? []).map((one) => <option key={one.option_id} value={one.option_id}>{one.label}</option>)}
                       </select>
                         : field.type === 'boolean' ? <input id={id} type="checkbox" checked={raw === 'true'} onChange={(event) => draft.set(item.id, event.target.checked ? 'true' : 'false')} />
                           : <input id={id} className="aiws-field-input" type={field.type === 'time' ? 'datetime-local' : 'text'} inputMode={field.type === 'integer' ? 'numeric' : undefined} value={String(raw)} placeholder={field.placeholder} aria-invalid={error ? true : undefined} onChange={(event) => draft.set(item.id, event.target.value)} />}

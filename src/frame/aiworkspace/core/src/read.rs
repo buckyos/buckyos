@@ -325,8 +325,8 @@ pub fn outline_extras(env: &mut Value, type_id: &str, payload: &JsonMap) {
                     env[k] = v.clone();
                 }
             }
-            // a canvas left out of the lists of canvases (`config.unlisted`): it is opened as any other
-            if env["kind"] == "surface" && payload.get("config").is_some_and(|c| c["unlisted"] == json!(true)) {
+            // a canvas, or a folder with what is in it, left out of the lists of canvases (`config.unlisted`): opened as any other
+            if matches!(env["kind"].as_str(), Some("surface" | "folder")) && payload.get("config").is_some_and(|c| c["unlisted"] == json!(true)) {
                 env["unlisted"] = json!(true);
             }
             // a control's attributes drive its layout, computed from the outline alone (脑图方案 §5.4); a composite

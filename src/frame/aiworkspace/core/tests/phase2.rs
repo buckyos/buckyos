@@ -535,6 +535,20 @@ fn an_unlisted_surface_stays_in_the_outline() {
     assert_eq!(unlisted(&ws), None);
 }
 
+/// A folder of canvases too, by itself: what is in it says nothing.
+#[test]
+fn an_unlisted_folder_says_so_and_its_canvases_do_not() {
+    let mut ws = MemWorkspace::new();
+    ws.ok(json!([{ "op": "entity.create", "entity_id": "f1", "type_id": TYPE_CONTAINER, "parent_id": "surfaces", "order_key": "a", "payload": { "kind": "folder", "title": "0.7" } }]));
+    ws.ok(json!(surface("s1", "flow")));
+    ws.ok(json!([{ "op": "tree.move", "entity_id": "s1", "new_parent_id": "f1", "order_key": "a" },
+                 { "op": "entity.set_props", "entity_id": "f1", "key": "config", "props": { "unlisted": true } }]));
+    let unlisted = |ws: &MemWorkspace, id: &str| aiworkspace_core::read::outline(&ws.store, &Access::full("alice")).unwrap().iter().find(|e| e["entity_id"] == id).unwrap().get("unlisted").cloned();
+    assert_eq!((unlisted(&ws, "f1"), unlisted(&ws, "s1")), (Some(json!(true)), None));
+    ws.ok(json!([{ "op": "entity.set_props", "entity_id": "f1", "key": "config", "props": { "unlisted": null } }]));
+    assert_eq!(unlisted(&ws, "f1"), None);
+}
+
 /// draw.io 导入 TODO §2.5: a Surface's page settings live in `config` (an object the client checks, ≤ 64 KiB),
 /// on Surfaces only.
 #[test]
@@ -548,7 +562,7 @@ fn surface_config_holds_page_settings() {
     assert_eq!(code(&ws.fail(json!([{ "op": "entity.set_keys", "entity_id": "s1", "keys": [{ "key": "config", "value": "#fff", "expect": { "rev": rev } }] }]))), "INVALID_SCHEMA");
     assert_eq!(code(&ws.fail(json!([{ "op": "entity.set_keys", "entity_id": "s1", "keys": [{ "key": "config", "value": { "x": "y".repeat(70_000) }, "expect": { "rev": rev } }] }]))), "LIMIT_EXCEEDED");
     assert_eq!(code(&ws.fail(json!([{ "op": "entity.create", "entity_id": "f-config", "type_id": TYPE_CONTAINER, "parent_id": DATA_ID, "order_key": "a",
-        "payload": { "kind": "folder", "config": {} } }]))), "INVALID_SCHEMA");
+        "payload": { "kind": "folder", "config": { "background": "#fff" } } }]))), "INVALID_SCHEMA");
 }
 
 /// 标准对象的交互改进 §7.1–§7.2: `placement.rotation` is layout (same operations, same capability),

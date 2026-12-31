@@ -174,3 +174,115 @@ test('a page that cannot be made whole leaves nothing, and needs the right to ad
   expect(await count()).toBe(before)
   await expect(note(page)).toHaveCount(0)
 })
+
+const UI = { samples: { task: { entity_id: 'one' } }, tables: { tasks: { entity_id: 'tasks' } } }
+const wish = async (api: Api, workspace_id: string, id: string, title: string, contract: object, main: string) => {
+  const op = await frontWish(api, workspace_id, id, title, contract, main)
+  return { ...op, parent_id: 'data', payload: { ...op.payload, output: undefined } }
+}
+const pressButton = (id: string, parent_id: string, order_key: string, title: string, wish_id: string, ui: object, placement?: object) =>
+  ({ op: 'entity.create', entity_id: id, type_id: 'buckyos.cell', parent_id, order_key, ...(placement ? { placement } : {}), payload: { title, view: { type: 'button' }, on: { click: { kind: 'wish', wish_id, ui } } } })
+const press = (page: Page, id: string) => block(page, id).getByTestId('aiws-macro-button').click()
+
+test('a new page leaves a link where its button is: a Block like any other, below what is there, once for each page', async ({ page, api }) => {
+  test.slow()
+  const ws = await workbench(api, `ui page links ${Date.now()}`)
+  const MAKE = `
+export default async function main(ui) {
+  const answer = await ui.dialog('ask', { title: '', kind: '开发' })
+  if (answer.cancelled) return
+  const { title } = answer.values
+  await ui.createPage('task', { key: title, title, params: { task: title }, link: true, rows: { tasks: [{ key: title, fields: { 名称: title, 页面: ui.newPage } }] } })
+}
+`
+  expect((await api.commit(ALICE, ws, [
+    await wish(api, ws.workspace_id, 'make', '创建并留链接', CONTRACT, MAKE),
+    pressButton('mk', 'bench', 'c', '创建并留链接', 'make', UI, { x: 300, y: 300, w: 240, h: 60 }),
+    { op: 'entity.create', entity_id: 'under', type_id: 'buckyos.cell', parent_id: 'bench', order_key: 'd', placement: { x: 320, y: 380, w: 200, h: 100 }, payload: { view: { type: 'button' }, title: '占着位置' } },
+    pressButton('mk-flow', 'one', 'e', '创建并留链接', 'make', UI),
+  ].map((op) => JSON.parse(JSON.stringify(op))))).status).toBe('accepted')
+  const before = await blocksOf(api, ws, 'bench')
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'bench')
+  await setCanvasMode(page, 'view')
+  const make = async (id: string, title: string) => {
+    await press(page, id)
+    await form(page).getByTestId('aiws-ui-field-title').getByRole('textbox').fill(title)
+    await form(page).getByTestId('aiws-ui-submit').click()
+    await expect(form(page)).toHaveCount(0)
+    await expect.poll(() => pageOf(api, ws, title)).toBeTruthy()
+  }
+  await make('mk', '登录')
+  await make('mk', '注销')
+  await make('mk', '登录')
+  const after = await blocksOf(api, ws, 'bench')
+  const links = after.filter((e) => !before.some((b) => b.entity_id === e.entity_id))
+  expect(links).toHaveLength(2)
+  for (const b of before) expect(after.find((e) => e.entity_id === b.entity_id)?.placement).toEqual(b.placement)
+  const boxes = after.map((e) => e.placement)
+  for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) expect(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h, JSON.stringify([a, b])).toBe(false)
+  expect(links.map((e) => e.placement.x)).toEqual([300, 300])
+
+  // it says what the page is called, and a click opens it
+  const made = await pageOf(api, ws, '登录')
+  const { key_revs } = (await api.read(ALICE, ws.workspace_id, made)).content
+  expect((await api.commit(ALICE, ws, [{ op: 'entity.set_keys', entity_id: made, keys: [{ key: 'title', value: '登录和注册', expect: { rev: key_revs.title ?? 0 } }] }])).status).toBe('accepted')
+  if (process.env.AIWS_SHOTS) await page.screenshot({ path: `${process.env.AIWS_SHOTS}/ui-page-links.png` })
+  await page.locator('.aiws-object-link', { hasText: '登录和注册' }).click()
+  await expect(taskRow(page, '登录')).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('[data-surface-id]').first()).toHaveAttribute('data-surface-id', made)
+
+  // on a flow page it comes right after the button
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'one')
+  await setCanvasMode(page, 'view')
+  await make('mk-flow', '退款')
+  expect((await blocksOf(api, ws, 'one')).sort((a, b) => (a.order_key < b.order_key ? -1 : 1)).map((e) => e.entity_id).slice(-2)[0]).toBe('mk-flow')
+  await page.locator('.aiws-object-link', { hasText: '退款' }).click()
+  await expect(taskRow(page, '退款')).toBeVisible({ timeout: 15_000 })
+})
+
+test('the folder of a page leaves the canvas navigation with the row that says so; its links, the search and "show all" still reach it', async ({ page, api }) => {
+  const ws = await workbench(api, `ui page folder ${Date.now()}`)
+  const contract = { blocks: { list: { kind: 'records', title: '任务列表', shown: true } }, tables: { tasks: {} }, config: { listed: { type: 'boolean', default: false } } }
+  const HIDE = `
+export default async function main(ui) {
+  const [row] = await ui.block('list').records()
+  await ui.save({ tasks: [{ id: row.record_id, fields: { 状态: ui.config.listed ? '进行中' : '已收起' } }] }, { pages: [{ page: row.fields.页面, folder: true, listed: ui.config.listed }] })
+}
+`
+  const ui = (listed: boolean) => ({ blocks: { list: { cell_id: 'list' } }, tables: UI.tables, config: { listed } })
+  const made = await api.commit(ALICE, ws, [
+    { op: 'table.insert_records', source_id: 'tasks', records: [{ record_id: 't1', values: { name: '0.8', page: { entity_id: 'bench' } } }] },
+    { op: 'entity.create', entity_id: 'home-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'h', payload: { kind: 'folder', system: 'surface_content', surface_id: 'home', title: '首页' } },
+    { op: 'entity.create', entity_id: 'home', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'c', name: '首页', payload: { kind: 'surface', layout: { mode: 'flow' }, title: '首页', content_folder_id: 'home-content' } },
+    await wish(api, ws.workspace_id, 'hide', '收起', contract, HIDE),
+    pressButton('hide-btn', 'bench', 'c', '收起', 'hide', ui(false), { x: 300, y: 300, w: 240, h: 60 }),
+    pressButton('show-btn', 'bench', 'd', '恢复', 'hide', ui(true), { x: 600, y: 300, w: 240, h: 60 }),
+  ].map((op) => JSON.parse(JSON.stringify(op))))
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  const listed = async () => (await api.rpc(ALICE, 'doc.outline', { workspace_id: ws.workspace_id })).entities.find((e: Json) => e.entity_id === 'v').unlisted !== true
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'bench')
+  await setCanvasMode(page, 'view')
+  await press(page, 'hide-btn')
+  await expect.poll(async () => (await taskOf(api, ws, '0.8')).values.state).toBe('已收起')
+  expect(await listed()).toBe(false)
+  await page.getByTestId('aiws-surface-switch').click()
+  const list = page.getByTestId('aiws-surface-list')
+  await expect(list.getByTestId('aiws-surface-item-home')).toBeVisible()
+  await expect(list.getByTestId('aiws-surface-folder-v')).toHaveCount(0)
+  await expect(list.getByTestId('aiws-surface-item-bench')).toHaveCount(0)
+  await list.getByTestId('aiws-surface-search').fill('工作台')
+  await expect(list.getByTestId('aiws-surface-item-bench')).toBeVisible()
+  await list.getByTestId('aiws-surface-search').fill('')
+  await list.getByTestId('aiws-surface-show-all').click()
+  await expect(list.getByTestId('aiws-surface-folder-v').getByTestId('aiws-surface-unlisted')).toBeVisible()
+  await list.getByTestId('aiws-surface-item-bench').click()
+  await press(page, 'show-btn')
+  await expect.poll(async () => (await taskOf(api, ws, '0.8')).values.state).toBe('进行中')
+  expect(await listed()).toBe(true)
+  // a folder is taken out by hand as a canvas is
+  await page.getByTestId('aiws-surface-switch').click()
+  await list.getByTestId('aiws-surface-more-v').click()
+  await page.getByTestId('aiws-surface-listed-v').click()
+  await expect.poll(listed).toBe(false)
+  await expect(list.getByTestId('aiws-surface-folder-v')).toHaveCount(0)
+})
