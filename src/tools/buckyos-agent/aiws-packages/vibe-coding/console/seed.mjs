@@ -28,6 +28,7 @@ const front = (key, { blocks, backends, samples, tables: written, config } = {})
   ...(blocks ? { blocks: cells(blocks) } : {}), ...(samples ? { samples: entities(samples) } : {}), ...(written ? { tables: entities(written) } : {}),
   ...(backends ? { backends: Object.fromEntries(Object.entries(backends).map(([name, key]) => [name, { wish_id: 'back-' + key }])) } : {}), ...(config ? { config } : {}),
 } })
+const listed = (kind, macros) => Object.entries(macros).map(([key, title]) => '[' + title + '](#' + kind + '-' + key + ')').join('　')
 const macro = (key, page, order) => card('macro-' + key, page, order, 'back-' + key)
 const params = (...ids) => ({ interactive: true, params: { embedded: true, definitions: ids.map((id) => ({ id, type: 'text', default: '样板' })) } })
 const records = (source, rows) => ({ op: 'table.insert_records', source_id: source, records: rows.map(([record_id, values]) => ({ record_id, values: Object.fromEntries(Object.entries(values).map(([name, value]) => {
@@ -64,7 +65,7 @@ add('填入提示词和 Runtime 说明',
   ]),
 )
 
-add('放置宏', ...backs.map((key, i) => backOp(key, 'b' + letters[i])), ...(await Promise.all(Object.keys(fronts).map((key, i) => frontOp(key, 'f' + letters[i])))), tidyOp('bench-content', 'b'))
+add('放置宏', ...Object.keys(backs).map((key, i) => backOp(key, 'b' + letters[i])), ...(await Promise.all(Object.keys(fronts).map((key, i) => frontOp(key, 'f' + letters[i])))), tidyOp('bench-content', 'b'))
 
 const showing = { op: 'or', args: [cmp('versions', '隐藏', 'is_empty'), cmp('versions', '隐藏', 'eq', false)] }
 const versionViews = { versions: 'versions-view', hidden: 'hidden-view' }
@@ -86,8 +87,8 @@ add('布置工作区配置',
   view('files-view', 'config', 'k', 'files', '私有文件', [['清单名', 160], ['仓库', 110], ['放到', 200], ['必需', 80], ['说明', 240]]),
   text('config-prompts', 'config', 'l', null, '## 提示词\n可用 {{任务}}、{{目标}}、{{来源}}、{{TODO}}、{{附加意图}}、{{分支}}、{{对象}}、{{候选包}}、{{现有计划}}。改动从下一次执行起生效。'),
   view('prompts-view', 'config', 'm', 'prompts', '提示词', [['操作', 110], ['提示词', 640]]),
-  text('config-macros', 'config', 'n', null, '## 宏\n按钮做的事都写在宏里，可以打开修改，也可以换成输入输出相同的另一个。改过的宏由主人重新发布后生效。\n\n按钮用的前端宏：' + Object.entries(fronts).map(([key, title]) => '[' + title + '](#front-' + key + ')').join('　') + '\n\n同步 GitHub 和在设备上执行的宏：'),
-  ...backs.map((key, i) => macro(key, 'config', 'o' + letters[i])),
+  text('config-macros', 'config', 'n', null, '## 宏\n按钮做的事都写在宏里，可以打开修改，也可以换成输入输出相同的另一个。改过的宏由主人重新发布后生效。\n\n按钮用的前端宏：' + listed('front', fronts) + '\n\n同步 GitHub 和在设备上执行的宏：' + listed('back', backs) + '\n\n点名称打开代码。后面这几个要主人在下面的卡片里发布。'),
+  ...Object.keys(backs).map((key, i) => macro(key, 'config', 'o' + letters[i])),
 )
 
 const syncing = (id, page, order, key, title, placement) => press(id, page, order, title, front('sync', { backends: { sync: key }, tables: { ops: 'ops' }, config: { what: title } }), placement)

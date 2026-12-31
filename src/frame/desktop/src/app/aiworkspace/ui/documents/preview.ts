@@ -26,12 +26,13 @@ const plain = (text: string) => text.replace(/\s+/g, ' ').trim()
 /** A line as a title. */
 export const titleIn = (text: string) => cut(plain(text))
 
-export function previewOf(content: AstNode): DocumentPreview {
+/** `called` names what a link without words of its own leads to. */
+export function previewOf(content: AstNode, called: (id: string) => string): DocumentPreview {
   const lines: string[] = []
   const pictures: string[] = []
   let heading = ''
   let length = 0
-  const words = (node: AstNode): string => node.text ?? (node.type === 'object_link' ? String(node.attrs?.label ?? '') : (node.content ?? []).map(words).join(node.type === 'hard_break' ? ' ' : ''))
+  const words = (node: AstNode): string => node.text ?? (node.type === 'object_link' ? String(node.attrs?.label || called(String((node.attrs?.ref as { entity_id?: string } | undefined)?.entity_id ?? ''))) : (node.content ?? []).map(words).join(node.type === 'hard_break' ? ' ' : ''))
   const walk = (node: AstNode) => {
     if (LINES.has(node.type)) {
       if (heading && length >= SUMMARY_LENGTH) return

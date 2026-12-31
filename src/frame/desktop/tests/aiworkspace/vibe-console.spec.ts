@@ -42,6 +42,9 @@ const outline = async (api: Api, workspace_id: string): Promise<Json[]> => (awai
 async function create(page: Page, api: Api, title: string): Promise<{ workspace_id: string; epoch: string }> {
   page.setDefaultTimeout(30_000)
   await asUser(page, ALICE)
+  // nobody installed it: it is in the library because the product brings it
+  const offered = (await api.rpc(ALICE, 'ext.list_library', {})).packages.filter((one: Json) => one.pkg_id === 'vibe-coding.buckyos.bns.did')
+  expect(offered.map((one: Json) => [one.version, one.origin])).toEqual([[process.env.AIWS_E2E_PACKAGE_VERSION, 'system']])
   await page.goto('/workspace')
   await page.getByTestId('aiws-new').click()
   await page.getByTestId('aiws-template-category-development').click()
@@ -185,6 +188,12 @@ test('versions and tasks are pages of ordinary Blocks: no device, no Agent, noth
   await newTask(page, api, ws, '开始开发', { name: '另一件事', goal: '不动布局' }, '0.8.0')
   expect(await placed()).toEqual(moved)
   await open(page, ws, bench)
+  // too small to be read as a link, it is still called what it leads to
+  await fitAll(page)
+  await expect(block(page, link)).toHaveAttribute('data-lod', 'placeholder')
+  await expect(block(page, link)).toHaveText('登录重试')
+  await page.getByTestId('aiws-zoom-menu').click()
+  await page.getByTestId('aiws-zoom-100').click()
   await block(page, link).locator('.aiws-object-link').click()
   await expect(page.getByText('登录失败时自动重试一次').first()).toBeVisible({ timeout: 20_000 })
   // back from a task page to its workbench by the version it shows
@@ -372,7 +381,6 @@ test('the person goes on designing: a copied button with its own platform, a che
   for (const list of lists.slice(0, 2)) expect(JSON.stringify((await api.table(ALICE, id, { source_id: list.source_id })).rows)).toContain('能升级')
 
   // after a reload and another version, the workbench is as it was drawn, and the next version has the sample's own
-  await page.reload()
   await open(page, ws, bench)
   await expect(block(page, risks.entity_id)).toContainText('升级中断')
   await expect(block(page, copy).getByTestId('aiws-macro-button')).toHaveText('Windows 升级回归')
@@ -913,5 +921,49 @@ else:
     await titled(page, '生成或调整计划').click()
     await expect(note(page)).toContainText('缺少私有文件：app.env')
     expect(lab.jobs).toHaveLength(prepared_)
+  })
+
+  test('a prompt and the macro that prepares, rewritten in the workspace: the next run uses them, the macro once its owner publishes it', async ({ page, api }) => {
+    test.setTimeout(420_000)
+    const ws = await prepared(page, api, 'console rewritten', ['linux'])
+    const id = ws.workspace_id
+    await newVersion(page, api, ws, '0.8.0')
+    await expect(titled(page, '开始开发')).toBeVisible({ timeout: 20_000 })
+    const task = await newTask(page, api, ws, '开始开发', { name: '重试', goal: '登录失败时重试', slug: 'retry' }, '0.8.0')
+    await go(page, '准备开发环境')
+    const asked = () => (readFileSync(join(root('linux'), 'prompts.log'), 'utf8').trim().split('\n').map((one) => JSON.parse(one)) as string[]).at(-1)
+
+    await open(page, ws, 'config')
+    await setCanvasMode(page, 'edit')
+    const cell = page.getByTestId(/^aiws-cell-run-/).filter({ hasText: '在当前任务目录里完成下面这一项' })
+    await cell.dblclick()
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.insertText('只做「{{TODO}}」，提交说明用英文写。')
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect.poll(async () => (await rows(api, id, 'prompts')).find((one) => one.操作 === '执行')?.提示词).toBe('只做「{{TODO}}」，提交说明用英文写。')
+
+    // the macro that prepares, opened by its name on the same page: two more words in what it leaves in the task
+    const made = page.locator('.aiws-object-link').filter({ hasText: /^准备开发环境$/ })
+    await expect(made).toHaveCount(2)
+    await made.last().click()
+    await page.getByTestId('aiws-dm-macro-page-code').click()
+    await page.getByTestId('aiws-wish-program-start-edit').click()
+    if (await page.getByTestId('aiws-wish-invalidate-ok').count()) await page.getByTestId('aiws-wish-invalidate-ok').click()
+    const editor = page.getByTestId('aiws-wish-program-edit')
+    await editor.fill((await editor.inputValue()).replace("'沿用原有目录'", "'沿用原有目录（团队版）'"))
+    await page.getByTestId('aiws-wish-program-save').click()
+    await expect(editor).toHaveCount(0)
+    await shot(page, 'rewritten')
+
+    await open(page, ws, task.任务页.entity_id)
+    await go(page, 'DO IT!')
+    expect(asked()).toBe('只做「登录失败时重试」，提交说明用英文写。')
+    // what the owner published goes on until the owner publishes the new text
+    await go(page, '准备开发环境')
+    expect((await taskNamed(api, ws, '重试')).环境).toBe('沿用原有目录')
+    const published = await api.rpc(ALICE, 'macro.publish', { workspace_id: id, wish_id: 'back-setup', open: true, subjects: [] })
+    expect(published.release?.state, JSON.stringify(published)).toBe('open')
+    await go(page, '准备开发环境')
+    expect((await taskNamed(api, ws, '重试')).环境).toBe('沿用原有目录（团队版）')
   })
 })

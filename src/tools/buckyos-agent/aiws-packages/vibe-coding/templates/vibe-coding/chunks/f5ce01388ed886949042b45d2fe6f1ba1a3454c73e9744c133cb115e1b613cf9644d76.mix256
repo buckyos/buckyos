@@ -22,7 +22,7 @@
 {"entity_id":"config-intro","name":"richtext-1","object_id":"jobj:b68da7b377625e20668bfce253bd74cef5e5882e6acbb4e61a27cb676f83056a","order_key":"a","parent_id":"config","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"config-intro-data","name":"doc-1","object_id":"jobj:1f8352a276a26620c62d304c830d8d9894acac45ceebfcb768bc7a9be16b0aed","order_key":"a","parent_id":"config-content","schema_version":1,"type_id":"buckyos.richtext"}
 {"entity_id":"config-macros","name":"richtext-6","object_id":"jobj:66b64e1cf59b2c5f1e6254ee8b38f66ee487d190fc36682e81efe6ba6314b439","order_key":"n","parent_id":"config","schema_version":1,"type_id":"buckyos.cell"}
-{"entity_id":"config-macros-data","name":"doc-6","object_id":"jobj:b40305020fcd1f950b9dd61fc2e6cd97acb1a023b544a4c4c00c803aa05720a9","order_key":"n","parent_id":"config-content","schema_version":1,"type_id":"buckyos.richtext"}
+{"entity_id":"config-macros-data","name":"doc-6","object_id":"jobj:7ae46b6466e13d8f6ddc38a317403a894b2e19827292788bea4622abc97b6469","order_key":"n","parent_id":"config-content","schema_version":1,"type_id":"buckyos.richtext"}
 {"entity_id":"config-prompts","name":"richtext-5","object_id":"jobj:dc28a63f4a14f14f2eea714a045fb123d5dd31c49bfedee4e7b068302ac9dcc1","order_key":"l","parent_id":"config","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"config-prompts-data","name":"doc-5","object_id":"jobj:3ab408842ff44635e36c94f3231f25fe12fa58640c4f471fc5fc50a7ff6f50ed","order_key":"l","parent_id":"config-content","schema_version":1,"type_id":"buckyos.richtext"}
 {"entity_id":"config-repos","name":"richtext-3","object_id":"jobj:ce5229609aa31f566833be7ca85caf515fcad616ad9f73bfcdb837691421fbc6","order_key":"f","parent_id":"config","schema_version":1,"type_id":"buckyos.cell"}

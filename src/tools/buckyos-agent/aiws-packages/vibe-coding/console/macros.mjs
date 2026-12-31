@@ -58,7 +58,7 @@ const back = {
     results: { todos: ['状态', '结果'], tasks: ['状态', '当前提交'] }, log: true,
   },
 }
-export const backs = Object.keys(back)
+export const backs = Object.fromEntries(Object.entries(back).map(([key, { title }]) => [key, title]))
 
 export const fronts = {
   repo: '添加仓库', version: '新建版本', default: '设为默认版本', task: '创建任务',
