@@ -254,6 +254,8 @@ pub struct UsageQueryFilters {
     /// Only usage served by a usecase's "when unavailable" policy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fallback_only: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_only: bool,
 }
 
 /// Group dimensions supported by `query_usage`. Multiple values produce a
@@ -570,13 +572,20 @@ mod tests {
 
     #[test]
     fn usage_query_filters_round_trip_and_reject_unknown_fields() {
+        for value in [json!({}), json!({"local_only": false})] {
+            let filters: UsageQueryFilters = serde_json::from_value(value).unwrap();
+            assert!(!filters.local_only);
+            assert_eq!(serde_json::to_value(filters).unwrap(), json!({}));
+        }
         let filters = UsageQueryFilters {
             user_ids: vec!["user-1".to_string()],
             methods: vec![ai_methods::EMBEDDING_TEXT.to_string()],
             provider_instance_names: vec!["openai-main".to_string()],
+            local_only: true,
             ..Default::default()
         };
         let value = serde_json::to_value(&filters).expect("serialize usage filters");
+        assert_eq!(value["local_only"], true);
         assert_eq!(
             serde_json::from_value::<UsageQueryFilters>(value).expect("deserialize usage filters"),
             filters

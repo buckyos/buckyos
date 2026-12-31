@@ -1642,6 +1642,62 @@ fn usage_request(output_mode: UsageQueryOutputMode) -> QueryUsageRequest {
 }
 
 #[tokio::test]
+async fn local_only_filters_usage_before_aggregation_and_paging() {
+    let db = db().await;
+    for id in ["e1", "e2", "e3", "e4", "other-user", "other-model", "other-provider", "end"] {
+        let mut event = usage_event(id, None, None);
+        match id {
+            "e2" | "e4" => {
+                event.origin_zone = Some("did:web:jp.example".into());
+                event.caller_app_id = Some("imported-app".into());
+            }
+            "other-user" => event.user_id = "user-b".into(),
+            "other-model" => event.request_model = "other".into(),
+            "other-provider" => event.provider_instance_name = "other".into(),
+            "end" => event.created_at_ms = 20_000,
+            _ => {}
+        }
+        db.write_usage(&event).await.unwrap();
+    }
+    let mut request = usage_request(UsageQueryOutputMode::SummaryAndEvents);
+    request.filters.user_ids = vec!["user-a".into()];
+    request.filters.request_models = vec!["llm.chat".into()];
+    request.filters.provider_instance_names = vec!["openai-primary".into()];
+    request.group_by = vec![UsageQueryGroup::CallerAppId];
+    request.group_limit = Some(1);
+    request.time_bucket = Some(UsageQueryBucket::Hour);
+    request.limit = Some(1);
+    let all = db.query_usage(&request, 20_000).await.unwrap();
+    assert_eq!(all.total_count, Some(4));
+    assert_eq!(all.events[0].event_id, "e4");
+    assert_eq!(all.next_group_offset, Some(1));
+
+    request.filters.local_only = true;
+    let first = db.query_usage(&request, 20_000).await.unwrap();
+    let total = first.total.unwrap();
+    assert_eq!(total.total_requests, 2);
+    assert_eq!(first.total_count, Some(2));
+    assert_eq!(first.grouped.len(), 1);
+    assert_eq!(first.grouped[0].group["caller_app_id"], "app-a");
+    assert_eq!(first.grouped[0].aggregate, total);
+    assert_eq!(first.next_group_offset, None);
+    assert_eq!(first.buckets.len(), 1);
+    assert_eq!(first.buckets[0].aggregate, total);
+    assert_eq!(first.events.len(), 1);
+    assert_eq!(first.events[0].event_id, "e3");
+
+    request.output_mode = UsageQueryOutputMode::Page;
+    request.group_by.clear();
+    request.time_bucket = None;
+    request.cursor = first.next_cursor;
+    let last = db.query_usage(&request, 20_000).await.unwrap();
+    assert_eq!(last.total_count, Some(2));
+    assert_eq!(last.events.len(), 1);
+    assert_eq!(last.events[0].event_id, "e1");
+    assert_eq!(last.next_cursor, None);
+}
+
+#[tokio::test]
 async fn an_event_page_counts_matches_without_aggregating() {
     let db = db().await;
     for index in 0..5 {

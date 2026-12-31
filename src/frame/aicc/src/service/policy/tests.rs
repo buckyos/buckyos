@@ -1380,3 +1380,39 @@ async fn t2_export_and_import_refuse_what_does_not_fit() {
         .unwrap_err();
     assert_eq!(code(error), AiccErrorCode::InvalidRequest);
 }
+
+#[tokio::test]
+async fn t3_local_only_counts_each_origin_once_after_multiple_moves_and_a_return() {
+    let (jp, jp_admin) = zone(JP, "jp-admin", "robert").await;
+    let (us, us_admin) = zone(US, "us-admin", "bob").await;
+    let (eu, eu_admin) = zone("did:web:eu.example", "eu-admin", "rob").await;
+    jp.storage.write_provider_completion(usage_of("robert", "jp-1", 100)).await.unwrap();
+    migrate((&jp, &jp_admin), (&us, &us_admin), "jp-us").await;
+    us.storage.write_provider_completion(usage_of("bob", "us-1", 200)).await.unwrap();
+    migrate((&us, &us_admin), (&eu, &eu_admin), "us-eu").await;
+    eu.storage.write_provider_completion(usage_of("rob", "eu-1", 300)).await.unwrap();
+    migrate((&eu, &eu_admin), (&jp, &jp_admin), "eu-jp").await;
+    let (replay, _) = migrate((&eu, &eu_admin), (&jp, &jp_admin), "eu-jp").await;
+    assert_eq!(replay.iter().map(|page| page.skipped).sum::<u64>(), 3);
+
+    let mut request = buckyos_api::QueryUsageRequest::new(buckyos_api::UsageQueryTimeRange::Explicit {
+        start_time_ms: 0,
+        end_time_ms: 1_000,
+    });
+    let history = jp.storage.query_usage(&request, 1_000).await.unwrap().total.unwrap();
+    assert_eq!((history.credit_total.as_str(), history.total_requests, history.total_tokens), ("9", 3, 36));
+
+    request.filters.local_only = true;
+    request.output_mode = buckyos_api::UsageQueryOutputMode::SummaryAndEvents;
+    let (mut credit_micro, mut requests, mut tokens) = (0, 0, 0);
+    for (service, event_id) in [(&jp, "jp-1"), (&us, "us-1"), (&eu, "eu-1")] {
+        let local = service.storage.query_usage(&request, 1_000).await.unwrap();
+        assert_eq!(local.events.len(), 1);
+        assert_eq!(local.events[0].event_id, event_id);
+        let total = local.total.unwrap();
+        credit_micro += parse_credit_micro(&total.credit_total).unwrap();
+        requests += total.total_requests;
+        tokens += total.total_tokens;
+    }
+    assert_eq!((credit_micro, requests, tokens), (9_000_000, 3, 36));
+}

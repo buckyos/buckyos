@@ -224,6 +224,7 @@ AICC（AI Compute Center）是 Zone 统一的 AI 调用入口。应用和 Agent 
 - 用途到模型的对应由用途表决定，可以在 Zone、路由组和用户三层设置。调用失败时默认不换模型或 Provider，只有用途上设置了“不可用时”的策略才换一次。
 - 除了 kRPC，AICC 还提供 OpenAI 兼容的接口 `/kapi/aicc/openai/v1`（`/chat/completions`、`/models`、`/embeddings`、`/images/generations`、`/images/edits`、`/audio/speech`、`/audio/transcriptions`、`/videos`）和 Anthropic 兼容的接口 `/kapi/aicc/anthropic`（`/v1/messages`、`/v1/models`），用 `bkai_` 开头的 API Token 鉴权，给不认识 BuckyOS 的软件或另一个 Zone 的 AICC 使用。只接受精确模型名，不支持流式；参数规则见 `src/frame/aicc/protocol_clients.md`。
 - 模型、Provider 等元数据来自签名的配置订阅：系统预装一份，叠加订阅源和本地设置，结果缓存在 `data/aicc/config_feed/`。
+- 用户跨区迁移后，`usage.query` 默认保留迁入的历史用量。跨区汇总时，对统计期内产生用量的每个 Zone 使用相同的时间范围，每页都传 `filters.local_only: true`，只统计该 Zone 产生的用量。
 
 入口：`/kapi/aicc`，端口 4040。
 

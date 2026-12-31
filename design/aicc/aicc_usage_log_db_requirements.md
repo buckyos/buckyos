@@ -122,6 +122,7 @@ Input:
   - `task_ids`
   - `idempotency_keys`
   - `fallback_only`: only events with `fallback_from`
+  - `local_only`: when true, select only events recorded by this Zone (`origin_zone IS NULL`) before aggregation, counting and pagination. Omitted or false includes imported history.
 
 Array filter fields use exact multi-value matching. Empty arrays mean no filter on that dimension. `*_query` fields use case-insensitive fuzzy matching for UI text filters, such as selecting all provider models whose name contains `gpt5`.
 - optional grouping
@@ -162,6 +163,8 @@ Output:
 - `next_group_offset` when more groups are available
 - `total` is absent in the `page` and `groups` modes
 - zero events return an empty `finance_totals` with `finance_complete=true`
+
+To sum usage across Zones after a user moves, query each original Zone once for the same time range with `filters.local_only` set to `true` on every page. Upgrade all participating AICCs first. Older versions reject unknown filters. Missing an original Zone omits its usage.
 
 Paging all events of a range in time order (`output_mode: "page"` with `sort_order: "asc"`), for example to export or reconcile them:
 

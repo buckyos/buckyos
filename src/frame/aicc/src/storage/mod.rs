@@ -1992,6 +1992,9 @@ fn usage_query(
     if filters.fallback_only {
         query.push(" AND fallback_from IS NOT NULL");
     }
+    if filters.local_only {
+        query.push(" AND origin_zone IS NULL");
+    }
     if !filters.user_groups.is_empty() {
         query.push(" AND event_id IN (SELECT event_id FROM aicc_usage_event_subject WHERE subject IN (");
         let mut separated = query.separated(",");
