@@ -11,7 +11,7 @@
 | `notice` | 告诉用户一件事，不需要回答 | msg-center 中这条消息的记录（已读、归档） |
 | `input` | 向用户提问，需要回答 | 另挂的 TaskMgr 人工任务（HumanSet，schema `human.input/v1`）；回答就是任务结果 |
 
-Desktop 移动端状态栏的铃铛（蓝色计数）列出该用户所有 `open` 的通知（`notify.list {status: [open]}`，计数来自 `notify.summary`），点击后按最新的通知视图打开已核实的业务对象或卡片。“设置 → 通知”里按应用开关（§4.1）。用户在 MessageHub 的“系统通知”里看到通知：按对用户的重要程度分为三个会话——**待办**（`todo`）、**Agent**（`agent`）、**应用通知**（`app`），每条通知是其中一张卡片，可以原地回答、确认或忽略。统一链接 `https://<zone host>/messagehub?notify=<notify_id>` 打开这张卡片。
+Desktop 的铃铛（蓝色计数；移动端在状态栏，桌面布局在任务栏）列出该用户所有 `open` 的通知（`notify.list {status: [open]}`，计数来自 `notify.summary`），点击后按最新的通知视图打开已核实的业务对象或卡片。桌面布局里 MessageHub 图标（桌面和任务栏）带未读消息数（`messages.unread`），标签页标题前是未读消息数与铃铛计数之和（`(3) …`，单独打开的 MessageHub 页面也一样）。右上角的提示只给 `timely` 及以上的新通知，`normal` 只进铃铛。“设置 → 通知”里按应用开关（§4.1）。用户在 MessageHub 的“系统通知”里看到通知：按对用户的重要程度分为三个会话——**待办**（`todo`）、**Agent**（`agent`）、**应用通知**（`app`），每条通知是其中一张卡片，可以原地回答、确认或忽略。统一链接 `https://<zone host>/messagehub?notify=<notify_id>` 打开这张卡片。
 
 ### 1.1 投递和展示
 
@@ -23,7 +23,17 @@ Desktop 移动端状态栏的铃铛（蓝色计数）列出该用户所有 `open
 | `center_only` | 已验证的任务失败、模型中断、服务商余额、好友、关注、评论、定时发布失败 | 只投分类卡片。接入的下载用 `download/v1` revision 3，终态由服务端接管，revision 2 仍在客户端提示 |
 | `conversation_only` | 绑定用户的 Agent 发送 `agent.question` | 在接收人私聊中写入带 `buckyos.agent.question` 的普通 Chat，可另投已选 Tunnel。无 `home`，`question` 指明接收人的消息和会话。默认列表和摘要均排除，等待者使用 `include_questions: true` 遍历游标 |
 
-`activity_policy` 默认 `keep`，已读和已答可回看。`hidden` 隐藏 IM 提问，`unread_only` 只保留 open，后者预留给单独批准的重要成果。各端排除 dismissed、expired 和 canceled。阅读 IM 不提交答案，查看输入卡片也不结束任务。普通通知显式确认用 `notify.ack`，清理用 `notify.dismiss`。业务页面没有可信到达回执时保留显式确认。客户端不得根据预加载、创建窗口或切到后台确认已读。
+`activity_policy` 默认 `keep`，已读和已答可回看。`hidden` 隐藏 IM 提问，`unread_only` 只保留 open，后者预留给单独批准的重要成果。各端排除 dismissed、expired 和 canceled。阅读 IM 不提交答案，查看输入卡片也不结束任务。清理用 `notify.dismiss`。客户端不得根据预加载、创建窗口或切到后台确认已读。
+
+已读由查看决定，不需要用户逐条确认：
+
+- **告知显示即已读。** `notice` 的卡片在屏幕上停留约 1 秒（页面在前台、窗口有焦点、卡片中心没有被遮住）后，客户端调用 `notify.ack`，主记录和各会话里的副本一起变为已读。失败时卡片上显示错误，下次显示时再试。卡片上没有“知道了”，只有“忽略”（`notify.dismiss`）。
+- **点开即已读。** 从铃铛的一行、右上角的提示、BuckyOS App 的 Activity 行或原生提醒打开一条未读的 `notice` 时先 `notify.ack` 再跳转，标记失败不妨碍跳转。汇总多条的原生提醒只打开列表，不标记。
+- **提问只算未答。** `input` 的卡片显示后，客户端只把这一条记录标为已读（`msg.update_record_state`），通知仍是 `open`，留在铃铛和“待处理”里，直到回答、忽略、过期或被撤回；那时 msg-center 把它的主记录和副本标为已读（回答提交给 TaskMgr，由清扫得知，至多约 30 秒）。以 Chat 消息提出的 `agent.question` 是会话自己的消息，不受影响。
+- **全部标为已读**包括告知（逐条 `notify.ack`），跳过未答的提问。
+- **`quiet` 不计数。** `quiet` 的 `notice` 发出时就是 `read`：不进铃铛，不计入 `notify.summary`，主记录写入时已读，只能在所在会话的“全部”里看到。`quiet` 的 `input` 照常等待回答。
+
+MessageHub 的系统通知会话按这个口径筛选：“待处理”是未答的提问（`notify.list {kind: input, status: [open], category}`，标签上带数量），“已处理”是已结束的通知和已读的告知，未读的告知只在“全部”里。已读的告知不再轮询，卡片只在接近屏幕时查询，屏幕上的先查。
 
 来自 `system:aicc` 的 `ai.provider_balance` 通知（`notice`、`timely`）可以使用固定路径 `/app/my-sn-account`。桌面和 BuckyOS App 只对这个发送者、事件和精确路径直接打开“我的SN”。通知不携带登录凭证。其他服务商仍可给出 HTTP(S) 余额页或省略链接。
 
@@ -104,13 +114,13 @@ kRPC 服务 `msg-center`（`/kapi/msg-center`）：
 | 状态 | `notice` | `input` |
 |---|---|---|
 | `open` | 还没有任何记录被读 | 任务在等待 |
-| `read` | 有记录已读，或被 `ack` | — |
+| `read` | 有记录已读，或被 `ack`；`quiet` 的告知发出时就是 | — |
 | `answered` | — | 已回答（`result.action = answer`） |
 | `dismissed` | 被 `dismiss` | 用户选择了忽略（`result.action = dismiss`） |
 | `expired` | 过期 | 过期，任务被撤销 |
 | `canceled` | 被发送方撤销 | 任务以其它原因被撤销（`closed_reason` 说明原因） |
 
-`open` 与 `read` 是未结束；其余四个是最终状态。
+`open` 与 `read` 是未结束；其余四个是最终状态。`closed_reason` 由发送方给出；`resolved` 表示通知所说的问题已经不存在，卡片上显示为“已解决”（见 §6.3）。
 
 ### 2.3 `notify.list`
 
@@ -130,7 +140,8 @@ kRPC 服务 `msg-center`（`/kapi/msg-center`）：
 
 - 每条通知在目标用户的分类会话（`sysnotify:todo|agent|app`）里有一条主记录，发送者是“系统通知发送者”（Zone DID）。这三个会话不能打字。
 - 来自 Agent 的通知还会按等级另投到用户与该 Agent 已有的会话里（原生或 Telegram）：`quiet` 不另投；`normal` 投到来源会话，没有来源会话时投到这个 Agent 的默认会话，Goal 发的总投默认会话；`timely` 再加默认会话；`urgent` 投到全部会话和默认会话。默认会话总是存在：用户没设过时由系统选定，被删掉之后由下一次用到它的通知或主入口新建。默认会话是 Telegram 会话时，这些通知经 Telegram 到用户。未读只落在用户最可能看的那一处。
-- 非 Agent 来源的通知只有主记录（`quiet` 时为已读）。
+- 非 Agent 来源的通知只有主记录。
+- `quiet` 的告知主记录写入时已读，不另投。
 
 ## 4. 权限
 
@@ -233,6 +244,27 @@ await msgCenter.notifyCancel(view.notify_id, 'no_longer_needed')
 ```
 
 类型与 Rust 同名同字段（snake_case）。`MsgCenterClient` 上的方法：`notifySend(req)`、`notifyGet(id)`、`notifyList(req?)`、`notifyAck(id, onBehalf?)`、`notifyDismiss(id)`、`notifyCancel(id, reason?)`。辅助函数：`inputPrompt(title, message, options, allowText = false)`、`promptOptions(prompt)`、`validateNotifyAnswer(answer, prompt)`（返回错误文本或 `null`）、`notifyAnswerToTaskResult(answer, submittedBy, submittedAtMs)`、`notifyUrl(zoneHost, id)`、`notifyMessageData(msg)`、`commitNotifyAnswer(taskMgr, taskId, answer, submittedBy, nowMs?)`、`waitNotify(msgCenter, id, deadlineMs, { kevent? })`、`answerNotify(msgCenter, taskMgr, id, answer, submittedBy?)`（`submittedBy` 缺省为通知的 `to_user`）。
+
+### 6.3 发送方的约定
+
+系统不替发送方改等级，不限频，不合并（对第三方应用只靠文档约束，见 `sdk/zh_CN/app-notify.md`“发送方的约定”）。
+
+- **成功类用 `quiet`。** 失败，或者用户正在等的结果，才用 `normal` 及以上；`timely` 及以上会在桌面弹出提示。
+- **状态类通知恢复时撤回。** `notify.cancel {reason: "resolved"}`，卡片显示“已解决”，不再计数。系统里已经这样做的：
+
+  | 发送方 | 通知 | 撤回的时机 | 已知限制 |
+  | --- | --- | --- | --- |
+  | AICC（`service/balance_notice.rs`） | Provider 余额用完 | 该 Provider 实例下一次调用成功，或它的配置被清掉（`clear_provider`） | 周期记在内存里，服务重启前发的那一条撤不到 |
+  | node-daemon（`domain/runtime.rs`） | 域名凭据被拒、证书续期失败、已停止续期、即将过期 | 下一轮检查里这个问题不在了 | 通知 ID 记在内存里；重启后问题还在时会按原幂等键再取到同一条 |
+  | OpenDAN 同步任务（`lib_opendan/src/sync.rs`） | 同步连续失败 | 这个任务的一次运行成功 | 通知 ID 记在内存里，Agent 重启前发的撤不到 |
+  | OpenDAN Goal（`host/goals.rs` 的 `tell_failing`） | Goal 的 Activation 连续失败 | 下一次成功，或开始了新的一轮失败 | 按原幂等键取回通知，重启后仍能撤回 |
+  | Agent 浏览器的升级请求（`site upgrade close`） | Goal 按手册发的升级通知 | 升级的 Work 做完、关闭请求时 | 按幂等键 `upgrade:<goal_id>:<name>` 取回；会话连不到 Agent Service 时不撤回 |
+
+  没有这样处理的：Goal 结束等待重启、Agent Loader 的运行环境不可用，这两条是一次性的事件，不是持续的状态。
+- **业务办完时撤回或结案。**
+- **需要用户再作决定时给一个能点的入口**（`input`，或 `source.link` 指到确认页），不只写文字报告。
+- **结果带上来源**（`source.operation`、`source.link`），能回到原来的请求。
+- 撤回要用通知的 ID：没有记下时，用同一个幂等键再发一次 `notify.send`，返回的是原来那条通知。
 
 ## 7. 不要这样用
 
