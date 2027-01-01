@@ -167,6 +167,7 @@ Zone 更新到分支 `worktree-aiws-frontend-macro`，用来测[控制台 0.2.0]
 2026-12-31 到 2027-01-01，Zone 更新到分支 `worktree-aiws-command-levels`，见[命令三级设计](aiws-command-levels-todo.md)。
 
 - **还原。** 更新前的整机快照是 390 的 `beforelevels20261231`。执行 `sudo qm rollback 390 beforelevels20261231` 会丢失之后的全部内容。Agent 镜像同时标为 `levels-amd64`。
+- **节点清理。** 2027-01-01 又更新到分支 `aiws-command-levels-nodes`（scheduler、control-panel、node-daemon、aiworkspace、opendan、node_updater），更新前的快照是 `beforenodes20270101`，镜像标为 `levels5-amd64`。要退回就用快照。
 - **开发者模式。** 在 Zone 里运行自定义命令要先开启，在「设置 → 开发者模式」。平时关着。
 - **设备工具。** 391、394、395 上装了 `aiws-workspace`，配置在各自账号的 `~/.aiws-workspace.json`。394 为此装了 Python 3.13。旧的 `/opt/aiws-console`、`~/aiws-console`、`C:\aiws-console` 里只有 daemon 还在用。
 - **新增设备** Windows 开发机（394）：工作目录 `C:\work`，程序在 `C:\aiws-dev`，由计划任务 `aiws-dev` 启动。它代替已经起不来的「Windows机」。
