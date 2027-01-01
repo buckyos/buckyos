@@ -605,7 +605,7 @@ test('RP17 one sitting: a line made a heading, a picture pasted, written on, com
   await caretAt(page, 'g-2', 0)
   for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowRight')
   expect(await selection(page, 'g-2')).toEqual([0, 3])
-  await page.getByTestId('aiws-near-annotate-text').click()
+  await page.getByTestId('aiws-near-toolbar').getByTestId('aiws-near-annotate-text').click()
   await page.getByLabel('评论内容').fill('几点开门')
   await page.getByTestId('aiws-annotation-save').click()
   await expect(block(page, 'g-2').locator('.aiws-anno-range')).toHaveText('清水寺')

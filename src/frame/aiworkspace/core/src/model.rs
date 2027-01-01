@@ -62,7 +62,7 @@ pub const MEMBERS_KEY: &str = "#members";
 /// `base_date`, a table view's `tree`, relative dates and times (`D<n>`, `D<n>T<HH:MM>`). 1.3: canvas parameters. 1.4
 /// (Table 内核与扩展 TODO E7): a table's view part (`view`, `data_mode: "view"`) and its own display defaults
 /// (`config`); a cell no longer holds a formula (`{ "$formula" }` of the older formats reads as an empty cell). 1.5: a
-/// rich text holds pictures (`image` blocks). A content root says the lowest format that can read it
+/// rich text holds pictures (`image` blocks) and the marks `underline`, `text_color`, `highlight`. A content root says the lowest format that can read it
 /// ([`FORMAT_VIEWS`], [`FORMAT_PARAMS`], [`FORMAT_RECORDS`], [`FORMAT_VIEWPORT`], [`BASE_FORMAT`]): content that uses
 /// none of the additions still loads on an older release.
 pub const FORMAT_VERSION: &str = "1.5";
@@ -83,8 +83,9 @@ pub fn format_supported(version: &str) -> bool {
 /// path }`, `doc.query` takes `text` or `sql` only (the table query moved to SQL, URL tables to `doc.source_query`),
 /// every entity has a name. 1.3: `placement.viewport`. 1.4: a rich text change in `doc.get_changes` carries its update
 /// bytes and the position versions it gave, no longer the whole ast and block index (内核性能 H2). 1.5: a rich text
-/// holds `image` blocks; an editor of an older minor drops the blocks it does not know, so its `richtext.apply_update`
-/// is refused on a text with pictures. Commit requests of an older minor are still accepted.
+/// holds `image` blocks and the marks `underline`, `text_color`, `highlight`; an editor of an older minor drops what
+/// it does not know, so its `richtext.apply_update` is refused on a text with any of them. Commit requests of an
+/// older minor are still accepted.
 pub const PROTOCOL_VERSION: &str = "1.5";
 
 /// Requests speaking `version` are understood: the same major version, a minor not newer than ours.

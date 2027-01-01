@@ -1,5 +1,5 @@
 //! Pictures in a rich text (`image` blocks): who may put them in, what holds them, when they go, and what an older
-//! editor, an export and a copy make of them.
+//! editor, an export and a copy make of them; the marks of the same format with them.
 
 use aiworkspace_core::access::{Access, Cap, CapSet};
 use aiworkspace_core::canonical::{chunk_id, file_object, named_object};
@@ -230,6 +230,35 @@ fn the_format_says_a_text_has_pictures_and_an_export_leaves_no_dangling_one() {
     let (version, nodes) = of(&ws, "pic");
     assert_eq!(version, BASE_FORMAT);
     assert_eq!(nodes[1], para("i", "清晨的桥"));
+}
+
+#[test]
+fn words_underlined_or_coloured_are_of_the_same_format_as_pictures() {
+    let mut ws = world();
+    let format = |ws: &MemWorkspace| materialize(&ws.store, &mut Sink::default(), &|_| Ok(true), &mut |_, _| None).unwrap().format_version;
+    assert_eq!(format(&ws), BASE_FORMAT);
+    let marked = |id: &str, mark: Value| json!({ "type": "paragraph", "attrs": { "block_id": id }, "content": [{ "type": "text", "text": "有格式的字", "marks": [mark] }] });
+    ws.ok(json!([insert(&ws, marked("u", json!({ "type": "underline" })))]));
+    assert_eq!(format(&ws), FORMAT_VERSION);
+    // an editor of an older minor does not know the marks: what it writes back would be without them
+    let alice = Access::full("alice");
+    let old = |ops: Value| {
+        let mut req = MemWorkspace::request(ops);
+        req.protocol_version = "1.4".into();
+        req
+    };
+    let typing = old(json!([insert(&ws, para("w", "旧端写的字"))]));
+    let refused = ws.commit_with(&alice, &ws.env("alice", "human", None, false), &typing).unwrap_err().to_json();
+    assert_eq!(code(&refused), "UNSUPPORTED_VERSION", "{refused}");
+    // nor does it bring them in
+    ws.ok(json!([typed(&ws, &[BlockOp::Delete { block_ids: vec!["u".into()] }])]));
+    assert_eq!(format(&ws), BASE_FORMAT);
+    for mark in [json!({ "type": "text_color", "attrs": { "color": "red" } }), json!({ "type": "highlight", "attrs": { "color": "yellow" } })] {
+        let coloured = old(json!([insert(&ws, marked("c", mark))]));
+        let refused = ws.commit_with(&alice, &ws.env("alice", "human", None, false), &coloured).unwrap_err().to_json();
+        assert_eq!(code(&refused), "UNSUPPORTED_VERSION", "{refused}");
+    }
+    assert_eq!(ids(&ws), ["a", "b"]);
 }
 
 #[test]

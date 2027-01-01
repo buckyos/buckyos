@@ -156,11 +156,15 @@ export function CaretPanel({ view, container, onClose, onLeave, children }: { vi
 
 // ---- format bubble over a selection
 
+/** The toolbars the bubble keeps clear of: a canvas's near toolbar (over the Block), the tools of a document's page. */
+const TOOLBARS = '.aiws-near[role="toolbar"], .aiws-doc-tools'
+
 /** Stays while one of its menus or fields has the focus (`onFocusMoved`: look again where it is). When a menu closes — an
- * item picked, Esc — the focus is back in the text, on the same selection. */
+ * item picked, Esc — the focus is back in the text, on the same selection. Over the selection; below it where a toolbar
+ * stands there (the first line of a Block on a canvas) or the window ends. */
 export function FormatBubble({ ref, view, items, container, version, onFocusMoved }: { ref: RefObject<HTMLDivElement | null>; view: EditorView; items: ToolbarItem[]; container: HTMLElement; version: string; onFocusMoved: () => void }) {
   const { t } = useAiwsText()
-  const [width, setWidth] = useState(0)
+  const [size, setSize] = useState({ w: 0, h: 0 })
   const moved = useRef(onFocusMoved)
   useEffect(() => { moved.current = onFocusMoved })
   const shown = caretBox(view, view.state.selection.from, container) !== null
@@ -180,16 +184,24 @@ export function FormatBubble({ ref, view, items, container, version, onFocusMove
     return () => { watch.disconnect(); document.removeEventListener('focusin', look); document.removeEventListener('pointerup', look) }
   }, [ref, view, shown])
   useFollowScroll()
-  useLayoutEffect(() => { if (ref.current) setWidth(ref.current.offsetWidth) }, [ref, version, items.length])
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (el) setSize((now) => (now.w === el.offsetWidth && now.h === el.offsetHeight ? now : { w: el.offsetWidth, h: el.offsetHeight }))
+  }, [ref, version, items.length])
   const { from, to } = view.state.selection
   const start = caretBox(view, from, container)
   const end = caretBox(view, to, container)
   if (!start || !end || items.length === 0) return null
   const top = Math.min(start.top, end.top) - 44
   const center = start.top === end.top ? (start.left + end.left) / 2 : start.left + 80
-  const left = Math.max(4, Math.min(center - width / 2, container.clientWidth - width - 4))
+  const left = Math.max(4, Math.min(center - size.w / 2, container.clientWidth - size.w - 4))
+  const area = container.getBoundingClientRect()
+  const covered = [...container.querySelectorAll(TOOLBARS)].some((bar) => {
+    const box = bar.getBoundingClientRect()
+    return box.width > 0 && left < box.right - area.left && left + size.w > box.left - area.left && top < box.bottom - area.top && top + (size.h || 36) > box.top - area.top
+  })
   return (
-    <div ref={ref} className="aiws-bubble" data-testid="aiws-format-bubble" style={{ left, top: top < 4 ? end.bottom + 8 : top }} onPointerDown={(event) => event.stopPropagation()}>
+    <div ref={ref} className="aiws-bubble" data-testid="aiws-format-bubble" data-side={top < 4 || covered ? 'below' : 'above'} style={{ left, top: top < 4 || covered ? Math.max(start.bottom, end.bottom) + 8 : top }} onPointerDown={(event) => event.stopPropagation()}>
       <InlineTools items={items} label={t('aiworkspace.richtext.format.bubble')} />
     </div>
   )

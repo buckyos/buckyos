@@ -652,10 +652,12 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   map, Markdown / OPML export, outline files dropped on a canvas), `FlowMindmap.tsx` (a map on a flow page: static
   SVG, pan and zoom).
 - **Gestures** (`RenderHost.tsx`): a node drag moves its subtree; on a node it hangs as its child (beside it near an
-  edge across the growth), on the map's blank space it is pinned (R16), outside the map it is refused (R9) — the other
+  edge across the growth), on blank space it is pinned (R16) — also far from the map, whose box is its nodes' extent
+  and follows; only a control with a box of its own (a composite, a to-do) refuses a drop outside it (R9) — the other
   nodes show the proposed layout meanwhile. Blocks of the canvas (not lines or pen strokes) dragged onto a node hang
   the same way (child, or beside it), laid out at their own size; elsewhere they move as before. A root's drag moves
-  its map. Controls have no resize handles, nodes do
+  its map. The blank part of a map's box on the canvas covers nothing (`hitAt`): what lies under it is pressed first,
+  except the group the map sits in; with nothing under it, it is the map. Controls have no resize handles, nodes do
   not turn and have no connection handles (their fold handle is there; relation lines are drawn with the line
   tool). Fold handles are screen-sized overlay buttons.
 - **Clipboard** (`ui/canvas/clipboard.ts`): a node is copied with its subtree and its "auto" placement; pasted with

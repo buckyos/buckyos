@@ -378,8 +378,10 @@ test('OX10 rich text: double-click, Enter or typing opens it in place; the forma
   await expect(page.getByTestId('aiws-near-bold')).toBeVisible()
   await expect(page.getByTestId('aiws-near-bold')).toHaveAttribute('aria-pressed', 'false')
   await page.keyboard.press('Shift+ArrowLeft')
-  await page.getByTestId('aiws-near-bold').click()
-  await expect(page.getByTestId('aiws-near-bold')).toHaveAttribute('aria-pressed', 'true')
+  // with a selection the character formats are in the bubble at it as well
+  const near = page.getByTestId('aiws-near-toolbar')
+  await near.getByTestId('aiws-near-bold').click()
+  await expect(near.getByTestId('aiws-near-bold')).toHaveAttribute('aria-pressed', 'true')
   await expect(prose.locator('strong')).toHaveText('X')
   await shot(page, 'ox10-richtext-editing')
   // block type and the searchable link picker
@@ -387,7 +389,7 @@ test('OX10 rich text: double-click, Enter or typing opens it in place; the forma
   await page.getByTestId('aiws-near-block-type-h2').click()
   await expect(prose.locator('h2')).toHaveCount(1)
   await page.keyboard.press('End')
-  await page.getByTestId('aiws-near-link').click()
+  await near.getByTestId('aiws-near-link').click()
   await page.getByTestId('aiws-link-kind-link').click()
   await page.getByTestId('aiws-link-search').fill('原始销售')
   await page.getByTestId('aiws-link-pick-sales').click()

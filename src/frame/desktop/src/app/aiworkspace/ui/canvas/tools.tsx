@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- the tool controls and what a tool is in a menu */
 /* Canvas tools (phase two §8.1, §8.4; UI improvement §9.2; 标准对象的交互改进 §5): the near toolbar of the
  * selection (screen coordinates, avoiding the floating toolbars and the window edges), the context menu of a
  * blank spot or a Block, and the Block inspector. Tools follow the task: nothing sits permanently on every
@@ -33,7 +34,7 @@ const PALETTES: Record<'fill' | 'ink', { value: string; key: string }[]> = {
 type Translate = (key: string, vars?: TextVars) => string
 
 /** The colours a colour control offers: its extras, then the palette, named in the current language. */
-const paletteOf = (item: Extract<ToolbarItem, { kind: 'color' }>, t: Translate) => [...(item.extras ?? []), ...PALETTES[item.palette ?? 'fill'].map((c) => ({ value: c.value, label: t(c.key) }))]
+const paletteOf = (item: Pick<Extract<ToolbarItem, { kind: 'color' }>, 'extras' | 'choices' | 'palette'>, t: Translate): { value: string; label: string; color?: string }[] => [...(item.extras ?? []), ...(item.choices ?? PALETTES[item.palette ?? 'fill'].map((c) => ({ value: c.value, label: t(c.key) })))]
 
 /** Special colour values: no colour (`none`), the theme's colour (`auto`, or empty for "默认"). */
 const swatchClass = (value: string) => (value === 'none' ? ' is-none' : value === 'auto' ? ' is-auto' : '')
@@ -65,20 +66,20 @@ function NearMenu({ item }: { item: Extract<ToolbarItem, { kind: 'menu' }> }) {
 }
 
 /** The colours of a colour control as a grid of swatches (the toolbar's palette pop-over, the properties panel). */
-export function PaletteGrid({ label, palette = 'fill', extras, value, disabled, testId, onPick }: {
-  label: string; palette?: 'fill' | 'ink'; extras?: { value: string; label: string }[]; value: string | undefined; disabled?: boolean; testId?: string; onPick: (hex: string) => void
+export function PaletteGrid({ label, palette = 'fill', extras, choices, value, disabled, testId, onPick }: {
+  label: string; palette?: 'fill' | 'ink'; extras?: { value: string; label: string }[]; choices?: { value: string; label: string; color: string }[]; value: string | undefined; disabled?: boolean; testId?: string; onPick: (hex: string) => void
 }) {
   const { t } = useAiwsText()
-  const colors = [...(extras ?? []), ...PALETTES[palette].map((c) => ({ value: c.value, label: t(c.key) }))]
+  const colors = paletteOf({ extras, choices, palette }, t)
   return (
     <div className="aiws-palette-body" role="group" aria-label={label} data-testid={testId}>
       <div className="aiws-palette-grid">
         {colors.map((color) => (
           <button key={color.value || 'default'} type="button" className={`aiws-palette-swatch${swatchClass(color.value)}`} aria-label={color.label} title={color.label} aria-pressed={(value ?? '') === color.value}
-            disabled={disabled} data-testid={`aiws-color-${color.value.replace('#', '') || 'default'}`} style={swatchStyle(color.value)} onMouseDown={keepFocus} onClick={() => onPick(color.value)} />
+            disabled={disabled} data-testid={`aiws-color-${color.value.replace('#', '') || 'default'}`} style={swatchStyle(color.color ?? color.value)} onMouseDown={keepFocus} onClick={() => onPick(color.value)} />
         ))}
       </div>
-      <label className="aiws-palette-custom">{t('aiworkspace.canvas.color.custom')} <input type="color" aria-label={t('aiworkspace.canvas.color.customColor')} disabled={disabled} defaultValue={value && value.startsWith('#') ? value : '#4f8df7'} onChange={(event) => onPick(event.target.value)} /></label>
+      {!choices && <label className="aiws-palette-custom">{t('aiworkspace.canvas.color.custom')} <input type="color" aria-label={t('aiworkspace.canvas.color.customColor')} disabled={disabled} defaultValue={value && value.startsWith('#') ? value : '#4f8df7'} onChange={(event) => onPick(event.target.value)} /></label>}
     </div>
   )
 }
@@ -91,11 +92,12 @@ function NearColor({ item }: { item: Extract<ToolbarItem, { kind: 'color' }> }) 
     <span ref={bindAnchor} className="aiws-anchor">
       <button ref={bindTrigger} type="button" className="aiws-near-btn" data-testid={`aiws-near-${item.id}`} aria-label={item.label} title={tip(t, item.label, undefined, item.disabled)}
         aria-haspopup="dialog" aria-expanded={open} disabled={Boolean(item.disabled)} onMouseDown={keepFocus} onClick={toggle}>
-        {item.value === undefined ? <Palette size={18} aria-hidden="true" /> : <span className={`aiws-swatch${swatchClass(item.value)}`} style={swatchStyle(item.value)} aria-hidden="true" />}
+        {item.icon ? <span className="aiws-near-ink" aria-hidden="true"><item.icon size={16} /><i style={{ background: item.choices?.find((choice) => choice.value === item.value)?.color }} /></span>
+          : item.value === undefined ? <Palette size={18} aria-hidden="true" /> : <span className={`aiws-swatch${swatchClass(item.value)}`} style={swatchStyle(item.value)} aria-hidden="true" />}
       </button>
       {open && (
         <PopoverPanel label={item.label} testId={`aiws-palette-${item.id}`} className="aiws-palette">
-          <PaletteGrid label={item.label} palette={item.palette} extras={item.extras} value={item.value} onPick={pick} />
+          <PaletteGrid label={item.label} palette={item.palette} extras={item.extras} choices={item.choices} value={item.value} onPick={pick} />
         </PopoverPanel>
       )}
     </span>
@@ -133,8 +135,8 @@ export function ToolItem({ item }: { item: ToolbarItem }) {
   }
 }
 
-/** What an item that did not fit becomes in "more"; a panel opens its pop-over from there (`openPanel`). */
-function asMenuItem(item: ToolbarItem, t: Translate, openPanel: (item: Extract<ToolbarItem, { kind: 'panel' }>) => void): MenuItem | null {
+/** What a tool is in a menu (the toolbar's "more", an Editor's context menu); a panel opens its pop-over from there (`openPanel`). */
+export function asMenuItem(item: ToolbarItem, t: Translate, openPanel: (item: Extract<ToolbarItem, { kind: 'panel' }>) => void): MenuItem | null {
   switch (item.kind) {
     case 'separator': return null
     case 'button': return { id: item.id, testId: `aiws-near-${item.id}`, label: item.label, hint: item.key, disabled: Boolean(item.disabled), reason: item.disabled || null, checked: item.active, run: item.run }
@@ -348,7 +350,7 @@ export function ContextMenu({ at, items, onClose, label, testId = 'aiws-context-
   }, [ownsEvent, onClose])
   return (
     <div ref={ref} className={`aiws-context-menu${sheet ? ' is-sheet' : ''}`} data-testid={testId} style={sheet ? undefined : { left: spot.x, top: spot.y }}
-      onPointerDown={(event) => { pressed.current = true; event.stopPropagation() }}
+      onPointerDown={(event) => { pressed.current = true; event.stopPropagation() }} onContextMenu={(event) => event.preventDefault()}
       onClickCapture={(event) => { if (!pressed.current && event.detail > 0) { event.preventDefault(); event.stopPropagation() } }}>
       <MenuList items={items} label={label ?? t('aiworkspace.blockui.menu')} className="aiws-context-menu-list" onDone={onClose} drillDown={drillDown} />
     </div>

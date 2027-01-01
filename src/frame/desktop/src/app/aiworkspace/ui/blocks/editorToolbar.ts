@@ -11,6 +11,7 @@ import type { WorkspaceStore } from '../../state/store'
 import { useStore } from '../../state/hooks'
 import { Emitter, perWorkspace } from '../../state/emitter'
 import type { Shape } from '../canvas/connectors/anchors'
+import type { MenuItem } from '../shell/popover'
 import type { HoverAffordance, RenderContext, ToolbarItem } from './registry'
 
 export class ToolbarSink {
@@ -52,6 +53,13 @@ export function useEditorToolbar(owner: string, items: ToolbarItem[] | null): bo
   useEffect(() => () => sink?.set(owner, null), [sink, owner])
   return sink !== null
 }
+
+/** An Editor's own context menu (its text tools at the pointer), shown by the page with the Block's menu as its last
+ * item: the Block is not left for it. False when the Editor is not the one of a Block of this page: then it shows the
+ * menu itself. `at` is in client coordinates; the focus returns to `trigger`. */
+export type EditorMenuHost = (request: { blockId: string; at: { x: number; y: number }; items: MenuItem[]; trigger: HTMLElement }) => boolean
+
+export const EditorMenuContext = createContext<EditorMenuHost | null>(null)
 
 export interface CanvasCaret { left: number; top: number; scrollLeft: number; scrollTop: number }
 

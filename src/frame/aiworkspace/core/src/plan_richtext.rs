@@ -199,9 +199,10 @@ fn apply_update(p: &mut Planner, op: &Value) -> OpResult {
     if !richtext::import_update(&cand, &bytes)? {
         return Err(WsError::new(Code::BaseUnknown, "update depends on operations the backend does not have; catch up and resend"));
     }
-    // an editor that does not know `image` blocks leaves them out of the document it writes back
-    if !p.env.replay && !p.image_protocol && (richtext::has_images(&st.meta.ast) || richtext::has_images(&richtext::decode_ast(&cand)?)) {
-        return Err(WsError::new(Code::UnsupportedVersion, "a rich text with pictures is edited with protocol_version 1.5"));
+    // an editor that does not know `image` blocks or the marks of 1.5 leaves them out of the document it writes back
+    let newer = |ast: &Value| richtext::has_images(ast) || richtext::has_new_marks(ast);
+    if !p.env.replay && !p.image_protocol && (newer(&st.meta.ast) || newer(&richtext::decode_ast(&cand)?)) {
+        return Err(WsError::new(Code::UnsupportedVersion, "a rich text with pictures, underlined, coloured or highlighted words is edited with protocol_version 1.5"));
     }
     if !p.env.replay {
         let lost = richtext::lost_edits(&cand, &before, seen.as_ref())?;

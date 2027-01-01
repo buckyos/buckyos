@@ -283,7 +283,13 @@ fn canon_attrs(spec: &Value, attrs: Option<&Value>, node: &str) -> WsResult<Map<
                 }
                 json!(n)
             }
-            "string" => json!(v.as_str().ok_or_else(|| bad(format!("{node}.{k}: expected string")))?),
+            "string" => {
+                let s = v.as_str().ok_or_else(|| bad(format!("{node}.{k}: expected string")))?;
+                if a["values"].as_array().is_some_and(|x| !x.iter().any(|p| p.as_str() == Some(s))) {
+                    return Err(bad(format!("{node}.{k}: not one of its values")));
+                }
+                json!(s)
+            }
             "reference" => normalize_reference(v)?,
             "href" => {
                 let s = v.as_str().ok_or_else(|| bad("link.href: expected string"))?;
@@ -897,6 +903,12 @@ pub fn has_images(ast: &Value) -> bool {
     ast["content"].as_array().into_iter().flatten().any(|n| n["type"] == json!("image"))
 }
 
+/// Words underlined, coloured or highlighted: the marks format 1.5 added.
+pub fn has_new_marks(node: &Value) -> bool {
+    node["marks"].as_array().into_iter().flatten().any(|m| matches!(m["type"].as_str(), Some("underline" | "text_color" | "highlight")))
+        || node["content"].as_array().into_iter().flatten().any(has_new_marks)
+}
+
 /// The document without the pictures and embedded Blocks `keep` turns down: what a picture says of itself (its caption,
 /// else its alternative text) stays where it was, under the same block id.
 pub fn detached(ast: &Value, keep: &dyn Fn(&str) -> bool) -> Value {
@@ -1268,6 +1280,26 @@ mod tests {
         assert_eq!(v.order[""], vec!["h1", "p1", "l1", "e1", "p2"]);
         assert_eq!(v.refs.len(), 2);
         assert_eq!(v.blocks["li2p"].0, "li2");
+    }
+
+    /// Underline and the two colours are marks like the others: sorted by name, kept through the CRDT, a colour is one
+    /// of its names.
+    #[test]
+    fn underline_and_colours_roundtrip_through_crdt() {
+        let red = json!({ "type": "text_color", "attrs": { "color": "red" } });
+        let text = |t: &str, marks: Value| json!({ "type": "text", "text": t, "marks": marks });
+        let doc = |content: Value| json!({ "type": "doc", "content": [{ "type": "paragraph", "attrs": { "block_id": "p" }, "content": content }] });
+        let ast = canonicalize(&doc(json!([
+            text("a", json!([{ "type": "underline" }, red, { "type": "highlight", "attrs": { "color": "teal" } }])),
+            text("b", json!([red])), { "type": "text", "text": "c" },
+        ]))).unwrap();
+        assert_eq!(ast["content"][0]["content"][0]["marks"], json!([{ "type": "highlight", "attrs": { "color": "teal" } }, red, { "type": "underline" }]));
+        let built = build_doc(&ast, 7).unwrap();
+        assert_eq!(decode_ast(&built).unwrap(), ast);
+        assert_eq!(decode_ast(&load_doc(&export_snapshot(&built).unwrap(), std::iter::empty()).unwrap()).unwrap(), ast);
+        for marks in [json!([{ "type": "text_color" }]), json!([{ "type": "text_color", "attrs": { "color": "teal" } }]), json!([{ "type": "highlight", "attrs": { "color": "#ffff00" } }]), json!([red, { "type": "code" }])] {
+            assert!(canonicalize(&doc(json!([text("a", marks.clone())]))).is_err(), "{marks}");
+        }
     }
 
     /// Unmarked text that follows marked text keeps no marks after a build (the

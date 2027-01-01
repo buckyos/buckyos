@@ -10,6 +10,11 @@
 //! A picture of the Workspace is `![alt](image:<asset id> "caption"){width=60%}` (the caption and the width, a share of
 //! the text column, are optional), an embedded Block `![name](embed:<cell id>)`; both come back as the blocks they were.
 //! Where a block cannot stand (a list, a quote, a table cell) they become an `object_link`.
+//!
+//! What Markdown has no syntax for is written as inline HTML, these tags and no others: `<u>…</u>` (underline),
+//! `<mark>…</mark>` (highlight; another colour than yellow `<mark style="background:teal">`) and
+//! `<span style="color:red">…</span>` (text colour). Colours are the names of the schema; a CSS colour that is not one
+//! of them is read as the closest of them. Any other HTML stays the text it is.
 
 use crate::error::{WsError, WsResult};
 use crate::richtext;
@@ -25,17 +30,118 @@ enum Mark {
     Em,
     Strike,
     Code,
+    Underline,
+    Highlight(&'static str),
+    Color(&'static str),
 }
 
 impl Mark {
-    fn name(self) -> &'static str {
+    fn json(self) -> Value {
         match self {
-            Mark::Strong => "strong",
-            Mark::Em => "em",
-            Mark::Strike => "strike",
-            Mark::Code => "code",
+            Mark::Strong => json!({ "type": "strong" }),
+            Mark::Em => json!({ "type": "em" }),
+            Mark::Strike => json!({ "type": "strike" }),
+            Mark::Code => json!({ "type": "code" }),
+            Mark::Underline => json!({ "type": "underline" }),
+            Mark::Highlight(color) => json!({ "type": "highlight", "attrs": { "color": color } }),
+            Mark::Color(color) => json!({ "type": "text_color", "attrs": { "color": color } }),
         }
     }
+}
+
+/// The colours of a mark: their names with the value each is shown in on a light page, and which of them a hue
+/// (degrees, below the bound) is read as; past the last bound it is red again. Below `gray` saturation it is gray.
+struct Palette {
+    colors: &'static [(&'static str, u32)],
+    hues: &'static [(f64, &'static str)],
+    gray: f64,
+}
+
+const INK: Palette = Palette {
+    colors: &[("red", 0xd1242f), ("orange", 0xd4600f), ("ochre", 0x9a6700), ("green", 0x1a7f37), ("blue", 0x0969da), ("purple", 0x8250df), ("gray", 0x6e7781)],
+    hues: &[(15.0, "red"), (45.0, "orange"), (70.0, "ochre"), (170.0, "green"), (250.0, "blue"), (345.0, "purple")],
+    gray: 0.15,
+};
+const FILL: Palette = Palette {
+    colors: &[("yellow", 0xfff2cc), ("orange", 0xffe2c6), ("red", 0xffd9d9), ("purple", 0xf3dcff), ("blue", 0xdbe8ff), ("teal", 0xd5f2ee), ("green", 0xdcf3d6), ("gray", 0xececec)],
+    hues: &[(15.0, "red"), (40.0, "orange"), (70.0, "yellow"), (150.0, "green"), (190.0, "teal"), (250.0, "blue"), (345.0, "purple")],
+    gray: 0.08,
+};
+/// CSS colour names a writer is likely to use.
+const CSS_COLORS: &[(&str, u32)] = &[
+    ("black", 0x000000), ("white", 0xffffff), ("gray", 0x808080), ("grey", 0x808080), ("silver", 0xc0c0c0), ("red", 0xff0000), ("maroon", 0x800000),
+    ("orange", 0xffa500), ("brown", 0xa52a2a), ("gold", 0xffd700), ("yellow", 0xffff00), ("ochre", 0x9a6700), ("olive", 0x808000), ("lime", 0x00ff00),
+    ("green", 0x008000), ("teal", 0x008080), ("cyan", 0x00ffff), ("aqua", 0x00ffff), ("blue", 0x0000ff), ("navy", 0x000080), ("indigo", 0x4b0082),
+    ("purple", 0x800080), ("violet", 0xee82ee), ("magenta", 0xff00ff), ("fuchsia", 0xff00ff), ("pink", 0xffc0cb),
+];
+
+/// A CSS colour (`#rgb`, `#rrggbb`, `rgb(r, g, b)`, a name) as 0xRRGGBB.
+fn css_color(value: &str) -> Option<u32> {
+    if let Some(hex) = value.strip_prefix('#') {
+        let d: Vec<u32> = hex.chars().map(|c| c.to_digit(16)).collect::<Option<_>>()?;
+        return match d.len() {
+            3 | 4 => Some(d[0] * 0x110000 + d[1] * 0x1100 + d[2] * 0x11),
+            6 | 8 => Some(d[..6].iter().fold(0, |n, x| n * 16 + x)),
+            _ => None,
+        };
+    }
+    if let Some(body) = value.strip_prefix("rgba(").or_else(|| value.strip_prefix("rgb(")).and_then(|b| b.strip_suffix(')')) {
+        let number = |p: &str| p.split('.').all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse::<f64>().ok()).flatten();
+        let parts: Vec<u32> = body.split(|c: char| c == ',' || c == '/' || c.is_whitespace()).filter(|p| !p.is_empty()).take(3).map(|p| number(p).map(|n| n.min(255.0).round() as u32)).collect::<Option<_>>()?;
+        return (parts.len() == 3).then(|| parts[0] << 16 | parts[1] << 8 | parts[2]);
+    }
+    CSS_COLORS.iter().find(|(name, _)| *name == value).map(|(_, rgb)| *rgb)
+}
+
+/// The colour of `palette` a CSS colour stands for: its own name or value, otherwise the closest by hue.
+fn palette_color(palette: &Palette, value: &str) -> Option<&'static str> {
+    let value = value.trim().to_ascii_lowercase();
+    if let Some((name, _)) = palette.colors.iter().find(|(name, _)| *name == value) {
+        return Some(name);
+    }
+    let rgb = css_color(&value)?;
+    if let Some((name, _)) = palette.colors.iter().find(|(_, own)| *own == rgb) {
+        return Some(name);
+    }
+    let [r, g, b] = [rgb >> 16, rgb >> 8 & 0xff, rgb & 0xff].map(|n| n as f64 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    if max < 0.15 || (max - min) / max < palette.gray {
+        return Some("gray");
+    }
+    let d = max - min;
+    let hue = 60.0 * if max == r { ((g - b) / d).rem_euclid(6.0) } else if max == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    Some(palette.hues.iter().find(|(below, _)| hue < *below).map_or("red", |(_, name)| name))
+}
+
+/// The value of one of `properties` in a tag's `style="…"`.
+fn style_value(attrs: &str, properties: &[&str]) -> Option<String> {
+    let lower = attrs.to_ascii_lowercase();
+    let at = lower.match_indices("style").find(|(i, _)| lower[..*i].ends_with(|c: char| c.is_ascii_whitespace()))?.0;
+    let rest = attrs[at + 5..].trim_start().strip_prefix('=')?.trim_start();
+    let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let body = rest[1..].split(quote).next()?;
+    body.split(';').filter_map(|d| d.split_once(':')).find(|(k, _)| properties.iter().any(|p| p.eq_ignore_ascii_case(k.trim()))).map(|(_, v)| v.to_string())
+}
+
+/// An inline HTML tag that stands for a mark: its name, whether it closes, and the mark an opening one gives (none for
+/// a `<span>` without a colour, which stays text together with its closing tag).
+fn html_tag(tag: &str) -> Option<(&'static str, bool, Option<Mark>)> {
+    let inner = tag.trim().strip_prefix('<')?.strip_suffix('>')?;
+    let (closes, inner) = inner.strip_prefix('/').map_or((false, inner), |rest| (true, rest));
+    let (name, attrs) = inner.split_at(inner.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(inner.len()));
+    let name = ["u", "mark", "span"].into_iter().find(|n| n.eq_ignore_ascii_case(name))?;
+    if closes {
+        return attrs.trim().is_empty().then_some((name, true, None));
+    }
+    if attrs.trim_end().ends_with('/') {
+        return None;
+    }
+    let mark = match name {
+        "u" => Some(Mark::Underline),
+        "mark" => Some(Mark::Highlight(style_value(attrs, &["background", "background-color"]).and_then(|v| palette_color(&FILL, &v)).unwrap_or("yellow"))),
+        _ => style_value(attrs, &["color"]).and_then(|v| palette_color(&INK, &v)).map(Mark::Color),
+    };
+    Some((name, false, mark))
 }
 
 enum Link {
@@ -58,6 +164,8 @@ struct Builder<'a> {
     n: usize,
     stack: Vec<Frame>,
     marks: Vec<Mark>,
+    /// The HTML tags open in the text block being read, with the mark each gave.
+    html: Vec<(&'static str, Option<Mark>)>,
     links: Vec<Link>,
     /// Pending object-link label (text between `[` and `]` of an object link).
     object_label: Option<String>,
@@ -146,10 +254,12 @@ impl<'a> Builder<'a> {
                 // `code` excludes every other mark
                 marks.push(json!({ "type": "code" }));
             } else {
+                // of two marks of one kind (a colour inside a colour) the inner one counts
                 for m in &self.marks {
-                    let v = json!({ "type": m.name() });
-                    if !marks.contains(&v) {
-                        marks.push(v);
+                    let v = m.json();
+                    match marks.iter_mut().find(|x| x["type"] == v["type"]) {
+                        Some(x) => *x = v,
+                        None => marks.push(v),
                     }
                 }
                 if let Some(Link::Href(h)) = self.links.iter().rev().find(|l| !matches!(l, Link::Plain)) {
@@ -166,6 +276,39 @@ impl<'a> Builder<'a> {
     fn atom(&mut self, node: Value) {
         self.ensure_inline_container();
         self.top().content.push(node);
+    }
+
+    fn unmark(&mut self, mark: Mark) {
+        if let Some(i) = self.marks.iter().rposition(|m| *m == mark) {
+            self.marks.remove(i);
+        }
+    }
+
+    /// `<u>`, `<mark>`, `<span style="color:…">` and their closing tags; anything else is text.
+    fn html(&mut self, tag: &str) {
+        match html_tag(tag) {
+            Some((name, false, mark)) => {
+                self.html.push((name, mark));
+                match mark {
+                    Some(m) => self.marks.push(m),
+                    None => self.text(tag),
+                }
+            }
+            Some((name, true, _)) => match self.html.iter().rposition(|(n, _)| *n == name).map(|i| self.html.remove(i)) {
+                Some((_, Some(m))) => self.unmark(m),
+                _ => self.text(tag),
+            },
+            None => self.text(tag),
+        }
+    }
+
+    /// A tag left open ends with its text block.
+    fn end_html(&mut self) {
+        for (_, mark) in std::mem::take(&mut self.html) {
+            if let Some(m) = mark {
+                self.unmark(m);
+            }
+        }
     }
 
     /// A picture or an embedded Block: a block of its own between the text before and after it.
@@ -256,6 +399,7 @@ pub fn to_richtext(markdown: &str, prefix: &str, resolve: LinkResolver) -> WsRes
         n: 0,
         stack: vec![Frame { ty: "doc", attrs: Map::new(), content: Vec::new() }],
         marks: Vec::new(),
+        html: Vec::new(),
         links: Vec::new(),
         object_label: None,
         resolve,
@@ -264,6 +408,9 @@ pub fn to_richtext(markdown: &str, prefix: &str, resolve: LinkResolver) -> WsRes
     };
     for event in Parser::new_ext(markdown, opts) {
         let after_image = std::mem::take(&mut b.after_image);
+        if matches!(event, Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::TableCell | TagEnd::Item)) {
+            b.end_html();
+        }
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => {
@@ -379,9 +526,9 @@ pub fn to_richtext(markdown: &str, prefix: &str, resolve: LinkResolver) -> WsRes
                     b.close();
                 }
                 TagEnd::TableRow => b.close(),
-                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
-                    b.marks.pop();
-                }
+                TagEnd::Emphasis => b.unmark(Mark::Em),
+                TagEnd::Strong => b.unmark(Mark::Strong),
+                TagEnd::Strikethrough => b.unmark(Mark::Strike),
                 TagEnd::Link | TagEnd::Image => match b.links.pop() {
                     Some(Link::Object(r)) => {
                         let label = b.object_label.take().unwrap_or_default();
@@ -422,10 +569,11 @@ pub fn to_richtext(markdown: &str, prefix: &str, resolve: LinkResolver) -> WsRes
             Event::Code(t) => {
                 b.marks.push(Mark::Code);
                 b.text(&t);
-                b.marks.pop();
+                b.unmark(Mark::Code);
             }
             Event::InlineMath(t) | Event::DisplayMath(t) => b.text(&t),
-            Event::Html(t) | Event::InlineHtml(t) => {
+            Event::InlineHtml(t) => b.html(&t),
+            Event::Html(t) => {
                 let t = t.trim_end_matches('\n');
                 if !t.trim().is_empty() {
                     b.text(t);
@@ -542,9 +690,31 @@ pub fn from_richtext(ast: &Value) -> String {
     out.trim_end().to_string() + "\n"
 }
 
+/// The inline HTML a mark without Markdown syntax is written as: its opening and closing tag.
+fn html_of(mark: &Value) -> Option<(String, &'static str)> {
+    let color = mark["attrs"]["color"].as_str().unwrap_or("");
+    match mark["type"].as_str()? {
+        "underline" => Some(("<u>".into(), "</u>")),
+        "highlight" if color == "yellow" => Some(("<mark>".into(), "</mark>")),
+        "highlight" => Some((format!("<mark style=\"background:{color}\">"), "</mark>")),
+        "text_color" => Some((format!("<span style=\"color:{color}\">"), "</span>")),
+        _ => None,
+    }
+}
+
 fn inline(nodes: &[Value]) -> String {
     let mut s = String::new();
+    // the HTML marks of the text being written: one pair of tags around neighbours that share them, the outer ones kept open
+    let mut open: Vec<&Value> = Vec::new();
+    let close = |open: &[&Value], s: &mut String| open.iter().rev().filter_map(|m| html_of(m)).for_each(|(_, end)| s.push_str(end));
     for n in nodes {
+        let html: Vec<&Value> = n.get("marks").and_then(Value::as_array).into_iter().flatten().filter(|m| html_of(m).is_some()).collect();
+        if html != open {
+            let keep = open.iter().zip(&html).take_while(|(a, b)| a == b).count();
+            close(&open[keep..], &mut s);
+            html[keep..].iter().filter_map(|m| html_of(m)).for_each(|(start, _)| s.push_str(&start));
+            open = html;
+        }
         match n["type"].as_str().unwrap_or("") {
             "text" => {
                 let mut t = n["text"].as_str().unwrap_or("").to_string();
@@ -568,6 +738,7 @@ fn inline(nodes: &[Value]) -> String {
             _ => {}
         }
     }
+    close(&open, &mut s);
     s
 }
 
@@ -738,6 +909,56 @@ mod tests {
         let strong = &ast["content"][1]["content"].as_array().unwrap().iter().find(|n| n["text"] == json!("https://b.org/x")).unwrap()["marks"];
         assert_eq!(strong.as_array().unwrap().len(), 2);
         assert_eq!(to_richtext(&from_richtext(&ast), "u", &none).unwrap(), ast);
+    }
+
+    #[test]
+    fn underline_highlight_and_colour_are_inline_html() {
+        let marks = |md: &str| -> Vec<(String, String)> {
+            let ast = to_richtext(md, "x", &none).unwrap_or_else(|e| panic!("{md:?}: {e:?}"));
+            ast["content"][0]["content"].as_array().unwrap().iter().map(|n| {
+                let marks: Vec<String> = n["marks"].as_array().into_iter().flatten().map(|m| format!("{}{}", m["type"].as_str().unwrap(), m["attrs"]["color"].as_str().map(|c| format!("={c}")).unwrap_or_default())).collect();
+                (n["text"].as_str().unwrap_or("").to_string(), marks.join("+"))
+            }).collect()
+        };
+        let pair = |t: &str, m: &str| (t.to_string(), m.to_string());
+        assert_eq!(marks("a <u>b</u> <mark>c</mark> <mark style=\"background:teal\">d</mark> <span style=\"color:red\">e</span>"), [
+            pair("a ", ""), pair("b", "underline"), pair(" ", ""), pair("c", "highlight=yellow"), pair(" ", ""), pair("d", "highlight=teal"), pair(" ", ""), pair("e", "text_color=red"),
+        ]);
+        // a colour that is not of the palette is read as the closest one; the case of a tag and the quotes are free
+        assert_eq!(marks("<SPAN STYLE='font-weight:bold; Color: #FF0000'>a</SPAN><span style=\"color:rgb(0, 0, 255)\">b</span><span style=\"color:#ffa500\">c</span><span style=\"color:yellow\">d</span><span style=\"color:#333\">e</span><span style=\"color:#9a6700\">f</span>"), [
+            pair("a", "text_color=red"), pair("b", "text_color=blue"), pair("c", "text_color=orange"), pair("d", "text_color=ochre"), pair("e", "text_color=gray"), pair("f", "text_color=ochre"),
+        ]);
+        assert_eq!(marks("<mark style=\"background-color:#ffff00\">a</mark><mark style=\"background:lightgoldenrod\">b</mark><mark style=\"background:#00ffff\">c</mark><mark style=\"background:pink\">d</mark><mark style=\"background:#eee\">e</mark>"), [
+            pair("ab", "highlight=yellow"), pair("c", "highlight=teal"), pair("d", "highlight=red"), pair("e", "highlight=gray"),
+        ]);
+        // with Markdown's own marks, in either order; the inner of two colours counts; a tag left open ends with its paragraph
+        assert_eq!(marks("**a <u>b** c</u> d"), [pair("a ", "strong"), pair("b", "strong+underline"), pair(" c", "underline"), pair(" d", "")]);
+        assert_eq!(marks("<span style=\"color:red\">a<span style=\"color:blue\">b</span>c</span>d"), [pair("a", "text_color=red"), pair("b", "text_color=blue"), pair("c", "text_color=red"), pair("d", "")]);
+        let open = to_richtext("<u>a\n\nb", "x", &none).unwrap();
+        assert_eq!(open["content"][0]["content"][0]["marks"], json!([{ "type": "underline" }]));
+        assert_eq!(open["content"][1]["content"][0].get("marks"), None);
+        // any other HTML, and a span that gives no colour, stay the words they are
+        assert_eq!(marks("<b>a</b> <span>b</span> <span style=\"color:no\">c</span> </u> <u/>"), [pair("<b>a</b> <span>b</span> <span style=\"color:no\">c</span> </u> <u/>", "")]);
+        assert_eq!(marks("`<u>a</u>` \\<u>b\\</u>"), [pair("<u>a</u>", "code"), pair(" <u>b</u>", "")]);
+
+        // written back: the names, one pair of tags around neighbours that share a mark, Markdown's marks inside them
+        let text = |t: &str, m: Value| json!({ "type": "text", "text": t, "marks": m });
+        let red = json!({ "type": "text_color", "attrs": { "color": "red" } });
+        let ast = richtext::canonicalize(&json!({ "type": "doc", "content": [{ "type": "paragraph", "attrs": { "block_id": "p1" }, "content": [
+            text("红", json!([red])), text("粗", json!([red, { "type": "strong" }])), text("线", json!([red, { "type": "underline" }])),
+            { "type": "text", "text": " 平 " }, text("黄", json!([{ "type": "highlight", "attrs": { "color": "yellow" } }])), text("青", json!([{ "type": "highlight", "attrs": { "color": "teal" } }, { "type": "link", "attrs": { "href": "https://example.com" } }])),
+        ] }] })).unwrap();
+        let md = from_richtext(&ast);
+        assert_eq!(md, "<span style=\"color:red\">红**粗**<u>线</u></span> 平 <mark>黄</mark><mark style=\"background:teal\">[青](https://example.com)</mark>\n");
+        let back = to_richtext(&md, "p", &none).unwrap();
+        assert_eq!(back["content"][0]["content"], ast["content"][0]["content"]);
+        // the schema takes the names of the palettes and no other value
+        for (mark, palette) in [("text_color", &INK), ("highlight", &FILL)] {
+            let names: Vec<Value> = palette.colors.iter().map(|(name, _)| json!(name)).collect();
+            assert_eq!(richtext::schema()["marks"][mark]["attrs"]["color"]["values"], json!(names));
+        }
+        let wrong = json!({ "type": "doc", "content": [{ "type": "paragraph", "attrs": { "block_id": "p1" }, "content": [text("a", json!([{ "type": "text_color", "attrs": { "color": "#ff0000" } }]))] }] });
+        assert!(richtext::canonicalize(&wrong).is_err());
     }
 
     #[test]
