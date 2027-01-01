@@ -14,17 +14,6 @@
 - 同级 `buckyos-websdk` 仓库存在时从源码构建 SDK/CLI；不存在时使用 npm 发布的 `buckyos@latest`。本地源码构建失败会中止，不回退到发布包。可通过 `BUCKYOS_SDK_TOOL_SOURCE` 指定源码位置、`BUCKYOS_SDK_TOOL_DENO` 指定 Deno。
 - `--skip-web` 和 `-s` 构建也会准备 SDK/CLI。使用预构建分发包时，`BUCKYOS_SDK_TOOL_ARTIFACT`、`BUCKYOS_SDK_TOOL_RELEASE_MANIFEST`、`BUCKYOS_SDK_TOOL_DENO`、`BUCKYOS_SDK_TOOL_SBOM` 四项必须齐全；单独设置 Deno 路径不会进入预构建模式。具体判断以 `src/buckyos-build.py` 为准。
 
-### 在 AIWS 工作台准备版本和任务
-
-使用 `buckyos/buckyos` 作为产品主仓，短名填 `buckyos`，选择版本入口分支。在 Linux 开发设备上准备 Git、Python 3、Codex 或 Claude Code。设备要能用 `unshare`、`mount`、`setpriv` 和 `chroot` 隔离准备脚本及工作树。工作区主人需分别核准产品入口提交和 GitHub、开发、联合验证设备的仓库权限。缺仓或缺权限时先检查预览，补齐后重新预览，不要在个人 checkout 中补建分支。
-
-- 项目规则见 [`.aiws/prepare`](.aiws/prepare)。运行器在已核准提交的完整主仓目录中调用它，通过标准输入传入 JSON。无位置参数时准备版本，传一个英文任务名时准备任务。先在 `plan` 阶段输出仓库、角色、分支和启动目录，运行器核对授权并挂载后再由 `apply` 检查所需文件。入口不访问网络。任务分支中的同名文件不参与本次准备。
-- `versions/<版本ID>/base/` 下的 `buckyos`、`buckyos-websdk` 和 `cyfs-gateway` 同级。主仓沿用入口分支，后两仓跟踪各自的 `main`。只读分析从三仓的父目录启动。每个版本以最近一次完整同步确认的提交为准。
-- `versions/<版本ID>/tasks/<英文名>/` 保留同样的相对布局。单仓修复从选中的修改仓启动，其余仓按需只读或排除。系统与 SDK 联调时将前两仓设为修改，从任务根启动。开发分支沿用批准清单，没有指定时采用 `feature/<版本ID>/<英文名>`。重试时复用原目录，遇到未回传状态先在原设备核实。
-- 做联编时在验证报告中记录各仓提交及实际依赖来源。构建脚本会读取同级 SDK。Cargo 使用的 Git 依赖仍按 `src/Cargo.toml` 解析，若需验证本地网关改动，需显式配置 Cargo 本地依赖覆盖并用 `cargo metadata` 核实来源。
-
-从仓库根目录运行 `deno test -A test/aiws_vibe_coding/prepare_test.ts`，用临时 Git 仓库和同级 WebSDK 的设备运行器检查入口、授权与多仓目录。
-
 ### 开发命令
 
 **以下命令均在 `buckyos/src/` 下运行。**
