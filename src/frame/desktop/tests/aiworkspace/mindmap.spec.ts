@@ -1,8 +1,9 @@
 /* Mind maps (design/workspace/脑图对象方案讨论.md; notepads/done/aiworkspace-mindmap-todo.md M1–M2): the M0 fixture
  * (src/frame/aiworkspace/fixtures/mindmap/commits.json) drawn by the shared layout — four directions, a pinned node,
  * a nested control, a non-text node — folding as the reader's own state, building a map with the keyboard, dragging
- * nodes (re-hang, pin, refused outside), copy and paste of branches, a map on a flow page and an unknown control kind
- * drawn as a group, a canvas Block dragged onto a node and any object inserted under a node from its toolbar. */
+ * nodes (re-hang, pin — also far from the map), copy and paste of branches, a map on a flow page and an unknown control kind
+ * drawn as a group, a canvas Block dragged onto a node, any object inserted under a node from its toolbar and what a
+ * press takes under the blank part of a map's box. */
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -210,7 +211,7 @@ test('MM11 the node and its selection follow the text while typing, deleting and
   await shot(page, 'mm11-grow')
 })
 
-test('MM04 dragging a node: onto another node re-hangs it, onto blank space pins it, outside the map is refused', async ({ page, api }) => {
+test('MM04 dragging a node: onto another node re-hangs it, onto blank space pins it — also far from the map, whose box follows', async ({ page, api }) => {
   const ws = await mindWorkspace(api, `mm-drag ${Date.now()}`)
   await openCanvas(page, ALICE, ws.workspace_id)
   await fitAll(page)
@@ -235,17 +236,50 @@ test('MM04 dragging a node: onto another node re-hangs it, onto blank space pins
   await page.getByTestId('aiws-canvas-block-right-4').click()
   await page.getByTestId('aiws-near-mindmap-auto').click()
   await expect.poll(async () => ((await entity(api, ws.workspace_id, 'right-4'))?.placement as Json | undefined)?.x).toBe('auto')
-  // refused outside: dropped far away, nothing changes
-  const seq = await api.headSeq(ALICE, ws.workspace_id)
+  // far from the map is blank space too (owner 2027-01-01): nothing is refused, the node is pinned where it is dropped,
+  // still a child of its parent, and the map's box grows to hold it
   const two = await blockCenter(page, 'right-2')
-  const canvas = await page.getByTestId('aiws-canvas').boundingBox()
+  const before = await box(page, 'mm-right')
+  const far = { x: before.x + before.width + 160, y: before.y + before.height + 120 }
   await page.mouse.move(two.x, two.y)
   await page.mouse.down()
-  await page.mouse.move(canvas!.x + canvas!.width - 20, canvas!.y + canvas!.height - 60, { steps: 12 })
-  await expect(page.getByTestId('aiws-drop-refused')).toBeVisible()
+  await page.mouse.move(far.x, far.y, { steps: 12 })
+  await expect(page.getByTestId('aiws-drop-refused')).toHaveCount(0)
+  await shot(page, 'mm04-far')
   await page.mouse.up()
-  await page.waitForTimeout(400)
-  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(seq)
+  await expect.poll(async () => typeof ((await entity(api, ws.workspace_id, 'right-2'))?.placement as Json | undefined)?.x).toBe('number')
+  expect((await entity(api, ws.workspace_id, 'right-2'))?.parent_id).toBe('right-root')
+  await expect(page.getByTestId('aiws-pin-right-2')).toBeVisible()
+  await expect(page.getByTestId('aiws-notice').filter({ hasText: '节点只能留在所在的脑图里' })).toHaveCount(0)
+  await expect.poll(async () => { const b = await box(page, 'mm-right'); return b.x + b.width >= far.x && b.y + b.height >= far.y }).toBe(true)
+  const dropped = await blockCenter(page, 'right-2')
+  expect(Math.abs(dropped.x - far.x) + Math.abs(dropped.y - far.y)).toBeLessThan(6)
+})
+
+test('MM12 the blank part of a map\'s box covers nothing: what lies under it is picked, with nothing under it it is the map', async ({ page, api }) => {
+  const ws = await mindWorkspace(api, `mm-box ${Date.now()}`)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await fitAll(page)
+  const right = await box(page, 'mm-right')
+  const left = await box(page, 'mm-left')
+  // 三 of the left map (painted above the right one) pinned beyond the right map: the left map's box now lies over it
+  const under = await box(page, 'right-2')
+  await drag(page, await blockCenter(page, 'left-3'), { x: under.x - 120, y: under.y - 60 }, 15)
+  await expect.poll(async () => typeof ((await entity(api, ws.workspace_id, 'left-3'))?.placement as Json | undefined)?.x).toBe('number')
+  await expect.poll(async () => { const b = await box(page, 'mm-left'); return b.x < under.x && b.y < under.y && b.x + b.width > under.x + under.width && b.y + b.height > under.y + under.height }).toBe(true)
+  await page.keyboard.press('Escape')
+  // a node of the right map is still picked and dragged
+  const target = await blockCenter(page, 'right-2')
+  await page.mouse.click(target.x, target.y)
+  await expect(page.getByTestId('aiws-selection-right-2')).toBeVisible()
+  await expect(page.getByTestId('aiws-selection-mm-left')).toHaveCount(0)
+  await drag(page, target, await blockCenter(page, 'right-4'))
+  await expect.poll(async () => (await entity(api, ws.workspace_id, 'right-2'))?.parent_id).toBe('right-4')
+  await page.keyboard.press('Escape')
+  // between the two maps there is nothing under the box: a press there is the left map
+  await page.mouse.click((right.x + right.width + left.x) / 2, left.y + left.height / 2)
+  await expect(page.getByTestId('aiws-selection-mm-left')).toBeVisible()
+  await shot(page, 'mm12-box')
 })
 
 test('MM05 copy and paste: a branch pasted under a selected node, nodes pasted on the canvas become a new map', async ({ page, api }) => {

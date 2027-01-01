@@ -41,7 +41,8 @@
  * Block-controls (脑图方案 §6–§7): a control's frame draws its chrome (a mind map's implicit edges, fold handles, pins)
  * under its Blocks; the control is sized by its layout (no resize handles) and moved by pressing its box or its root.
  * Dragging a node moves its subtree and asks the control where it would hang — on a node: as its child, or before /
- * after it near an edge; on the map's blank space: pinned there (a free topic, R16); outside the map: refused (R9). The
+ * after it near an edge; on blank space, also beyond the map's box: pinned there (a free topic, R16) — the box wraps its
+ * nodes, so it follows. Only a control with a box of its own (a composite, a to-do) refuses a drop outside it (R9). The
  * other nodes show the proposed layout while the pointer moves. Resizing a node writes its size only; nodes do not turn. */
 
 import { inFront, useWorkspaceWindow } from '../../window'
@@ -125,7 +126,8 @@ export interface LayoutChange { id: string; placement: StoredPlacement; parentId
 /** A node re-hung inside its control, or a Block of the canvas dragged onto a node (脑图方案 §7.2): under `parentId`,
  * before `beforeId` (null: last). */
 export interface NodeMove { id: string; parentId: string; beforeId: string | null }
-/** Where a dragged node would go: under a node, beside one, pinned on the map's blank space, or nowhere (outside). */
+/** Where a dragged node would go: under a node, beside one, pinned on blank space, or nowhere (outside a control that
+ * keeps a box of its own). */
 type NodeDrop = { kind: 'child'; parent: string } | { kind: 'before' | 'after'; sibling: string; parent: string } | { kind: 'pin' } | { kind: 'outside' }
 type HangDrop = Extract<NodeDrop, { parent: string }>
 /** Blocks hung into a control by a drag (its own nodes, or Blocks dragged onto one of its nodes): what moves (`affected`:
@@ -479,8 +481,8 @@ export function RenderHost(props: RenderHostProps) {
   /** What a press on a Block moves: a control's root stands for the control (dragging the root moves the map). */
   const pressTarget = (id: string): string => { const n = laid.get(id)?.node; return n && n.parent === null && laid.get(n.control)?.control?.kind !== COMPOSITE ? n.control : id }
   /** Where nodes dragged to world point `w` would go (脑图方案 §7.2): on a node — its child, or beside it near an edge
-   * across the growth; a group or a nested control as a node takes no children (beside only); on the map's blank
-   * space — pinned; further out — nowhere (R9). */
+   * across the growth; a group or a nested control as a node takes no children (beside only); on blank space — pinned
+   * (a tree's box is its nodes' extent: there is no outside of it); outside a control with a box of its own — nowhere (R9). */
   /** The top-most node at world point `w` (of `control`, or of any control) that is not one of `moving`. */
   const nodeUnder = (w: Point, moving: ReadonlySet<string>, control?: string): Laid | null => {
     let over: Laid | null = null
@@ -521,8 +523,9 @@ export function RenderHost(props: RenderHostProps) {
   const nodeDropAt = (drag: Extract<Drag, { kind: 'node' }>, w: Point): NodeDrop => {
     const over = nodeUnder(w, new Set(drag.affected), drag.control)
     if (over) return dropOnNode(over, w) ?? { kind: 'pin' }
-    // inside a stacking composite, blank space appends to it; a fixed one keeps the Block where it is dropped
     const host = laid.get(drag.control)
+    if (controlRegistry.get(host?.control?.kind)?.layout.algorithm === 'tree') return { kind: 'pin' }
+    // inside a stacking composite, blank space appends to it; a fixed one keeps the Block where it is dropped
     if (host?.control?.kind === COMPOSITE && !isFixedComposite(store, drag.control)) {
       const r = host.rect
       if (w.x >= r.x && w.x <= r.x + r.w && w.y >= r.y && w.y <= r.y + r.h) return { kind: 'child', parent: drag.control }
@@ -628,11 +631,20 @@ export function RenderHost(props: RenderHostProps) {
     return Boolean(el?.closest?.('[data-role="editor"], input, textarea, select, [contenteditable="true"], .aiws-near, .aiws-menu, button:not(:disabled)'))
   }
   /** The top-most Block at a world point, as painted: the Block being edited first, then the paint order;
-   * a line within a few screen pixels of its path. */
+   * a line within a few screen pixels of its path. The blank part of a mind map's box (on the canvas it draws nothing
+   * there, and it reaches as far as a node pinned away from the map) covers nothing: what lies under it is taken
+   * first, except what the map sits in (a group and its backing). A map inside a node shows its box and keeps it. */
   const hitAt = (x: number, y: number) => {
     const top = editing ? index.get(editing) : undefined
     if (top && !top.line && (top.turned ? containsPoint(top.turned.rect, top.turned.rotation, x, y) : x >= top.rect.x && x <= top.rect.x + top.rect.w && y >= top.rect.y && y <= top.rect.y + top.rect.h)) return top
-    return index.hit(x, y, { slop: LINE_HIT_PX / camera.zoom, lineTolerance: (item) => lines.halfWidth(item.id) })
+    const options = { slop: LINE_HIT_PX / camera.zoom, lineTolerance: (item: { id: string }) => lines.halfWidth(item.id) }
+    const hit = index.hit(x, y, options)
+    const blankBox = (id: string) => { const l = laid.get(id); return !l?.node && controlRegistry.get(l?.control?.kind)?.layout.algorithm === 'tree' }
+    if (!hit || !blankBox(hit.id)) return hit
+    const holders = new Set<string>()
+    for (let cur = laid.get(hit.id)?.parentId; cur && !holders.has(cur); cur = laid.get(cur)?.parentId) holders.add(cur)
+    const under = index.hit(x, y, { ...options, accept: (item) => { const l = laid.get(item.id); return !blankBox(item.id) && !holders.has(item.id) && !(l?.backing && holders.has(l.parentId)) } })
+    return under ?? hit
   }
   /** What a press on a Block means: a group's backing (its frame or shape, draw.io 导入 TODO §2.2) stands for the group. */
   const asTarget = <T extends { id: string }>(hit: T | null): T | null => {
