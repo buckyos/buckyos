@@ -58,6 +58,7 @@
     "NOT_PUBLISHED",
     "PARAM_REFUSED",
     "NEEDS_PERSON",
+    "AGENT_REQUIRED",
     "REPLAY_DIVERGED"
    ]
   },
@@ -99,6 +100,7 @@
     "NOT_RUNNER",
     "OWNER_ONLY",
     "COMMAND_DENIED",
+    "DEV_MODE_OFF",
     "AI_ATTRIBUTION_UNAVAILABLE"
    ]
   },
@@ -302,8 +304,7 @@
    "sub_codes": [
     "RELEASE_REVOKED",
     "GRANT_REVOKED",
-    "RECORD_CHANGED",
-    "LEGACY_RELEASE"
+    "RECORD_CHANGED"
    ]
   },
   {

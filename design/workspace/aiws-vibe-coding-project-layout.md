@@ -1,5 +1,7 @@
 # 开发工作台的多仓项目目录与任务分支
 
+> **不再采用（2026-12-31）。** 本文依赖的 `coding.project`、`.aiws/prepare` 和 0.1.x 工作台都已删除，正文保留作设计记录，其中的路径和命令不能再用。现在的做法见[宏命令设计](aiws-macro-target-runtime-prd.md#命令系统的职责)和 [VibeCoding 控制台说明](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/console/README.md)。
+
 **2026-12-29 修订稿，0.1.26 试用版。** 本文按[宏命令系统的职责](aiws-macro-target-runtime-prd.md#命令系统的职责)调整版本准备流程。以下以 BuckyOS 为例，示例配置不改变现有授权。迁移与验收见[命令系统修正 TODO](../../notepads/aiws-command-boundary-todo.md)。
 
 ## 在准备好的开发机上执行
@@ -19,7 +21,7 @@
 
 ## 现有工作台与迁移范围
 
-**0.1.25 的「准备项目版本」。** [工作台宏](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/src/macros/project.js)在预览和同步时调用 [getBundle](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/src/macros/project-lib.js)。`github.bundle` 在 GitHub 执行端取对象并打包，`coding.project` 使用这些产物。[OpenDAN](../../src/frame/lib_opendan/src/macros.rs) 按作业计划导入缺失的文件，可能分块读取再写入开发端。同一台机器上的两个授权范围也可能使用不同的目录。操作账本达到 `max_store_bytes` 时，执行器可以在启动新命令前拒绝请求。
+**0.1.25 的「准备项目版本」。** 工作台宏在预览和同步时调用 getBundle。`github.bundle` 在 GitHub 执行端取对象并打包，`coding.project` 使用这些产物。[OpenDAN](../../src/frame/lib_opendan/src/macros.rs) 按作业计划导入缺失的文件，可能分块读取再写入开发端。同一台机器上的两个授权范围也可能使用不同的目录。操作账本达到 `max_store_bytes` 时，执行器可以在启动新命令前拒绝请求。
 
 **迁移后。** 去掉默认的 GitHub 端打包和开发端导入。需要访问 GitHub Issue 或 PR 时，再为相关步骤配置 `gh` 等外部命令。若只有另一台机器能获取源码，作者可以显式安排「源端导出 → 复制指定文件 → 开发端导入」。未配置该流程时，开发机拉取失败就展示实际错误。旧发布、目录和未交付改动保留，切换执行方式需重新确认授权。
 
@@ -30,7 +32,7 @@
 3. **按批准范围准备。** 项目工具先报告仓库、分支、角色及相对路径，工作台展示授权差额。缺少授权时在创建分支前停止。核准后由设备上的项目工具在原地执行。AIWS 不注入 GitHub 凭据。设备无法隔离脚本副作用时只能运行经明确批准的可信代码。
 4. **校验并登记。** 核对每个工作树所在目录、Git 公共目录、分支、提交和读写范围。保存主仓提交、实际仓库清单、启动目录以及各仓状态。运行器据此启动 Codex。主仓在子目录而启动目录在其父目录时，显式传入主仓的 Agent 说明，避免依赖工具自动发现。
 
-例如 BuckyOS 的 [`.aiws/prepare`](../../.aiws/prepare) 由项目工具调用。下例只列位置参数，调用方还需按[项目说明](../../AGENTS.md)从标准输入传入 `plan` 或 `apply` 的 JSON。现有脚本计算布局和检查文件，不自行联网取仓。版本入口和任务入口可以返回不同的 Codex 工作目录。
+例如 BuckyOS 的 `.aiws/prepare` 由项目工具调用。下例只列位置参数，调用方还需按[项目说明](../../AGENTS.md)从标准输入传入 `plan` 或 `apply` 的 JSON。现有脚本计算布局和检查文件，不自行联网取仓。版本入口和任务入口可以返回不同的 Codex 工作目录。
 
 ```sh
 ./.aiws/prepare

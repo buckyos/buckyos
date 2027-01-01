@@ -177,6 +177,7 @@ pub const METHODS: &[MethodSpec] = &[
     m("macro.list", "experimental", &[Reads]),
     m("macro.get", "experimental", &[Entity(Cap::Read, "wish_id")]),
     m("macro.commands", "experimental", &[Owner, Handler("signed in as themselves, not through an Agent")]),
+    m("macro.set_commands", "experimental", &[Owner, Handler("signed in as themselves, not through an Agent")]),
     m("macro.grant", "experimental", &[Owner, Handler("signed in as themselves, not through an Agent")]),
     m("macro.publish", "experimental", &[Owner, Handler("signed in as themselves, not through an Agent")]),
     m("macro.open", "experimental", &[Owner, Handler("signed in as themselves, not through an Agent")]),

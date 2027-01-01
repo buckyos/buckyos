@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Stands in for `gh api graphql`: the queries the VibeCoding console asks, answered from github.json in the home directory."""
+import json
+import re
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+state = json.loads((Path.home() / "github.json").read_text())
+with open(Path.home() / "gh.log", "a") as log:
+    log.write(json.dumps(args) + "\n")
+if state.get("failing"):
+    sys.exit("gh: " + state["failing"])
+if args[:4] != ["api", "graphql", "--hostname", "github.com"]:
+    sys.exit("unknown command")
+given = dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag == "-f")
+query, name = given["query"], given["owner"] + "/" + given["name"]
+repo = state["repos"].get(name)
+if repo is None:
+    sys.exit(f"gh: Could not resolve to a Repository with the name '{name}'.")
+
+
+def page(rows, size):
+    first = int(given.get("after", 0))
+    return {"nodes": rows[first:first + size], "pageInfo": {"hasNextPage": first + size < len(rows), "endCursor": str(first + size)}}
+
+
+answer = {"id": "R_" + name}
+if "issues(" in query:
+    rows = [i for i in repo["issues"] if i["updatedAt"] >= given.get("since", "") and ("states: OPEN" not in query or i["state"] == "OPEN")]
+    answer["issues"] = page(sorted(rows, key=lambda i: i["updatedAt"]), int(re.search(r"issues\(first: (\d+)", query)[1]))
+if "pullRequests(" in query:
+    answer["pullRequests"] = page([p for p in repo["pulls"] if p["state"] == "OPEN"], int(re.search(r"pullRequests\(first: (\d+)", query)[1]))
+for alias, number in re.findall(r"(\w+): pullRequest\(number: (\d+)\)", query):
+    answer[alias] = next(p for p in repo["pulls"] if p["number"] == int(number))
+print(json.dumps({"data": {"repository": answer}}))

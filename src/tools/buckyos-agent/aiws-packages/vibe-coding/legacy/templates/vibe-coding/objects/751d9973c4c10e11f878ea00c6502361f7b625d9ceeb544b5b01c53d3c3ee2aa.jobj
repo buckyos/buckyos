@@ -1,1 +1,0 @@
-{"content":{"fields":[{"field_id":"title","width":190},{"field_id":"decision","width":70},{"field_id":"state","width":90},{"field_id":"at","width":130},{"field_id":"issue","width":220},{"field_id":"problem","width":200}],"source_ref":{"entity_id":"deliveries-data","version":{"mode":"live_head"}},"title":"验收与交付","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

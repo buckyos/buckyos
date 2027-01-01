@@ -5,8 +5,6 @@ import type { Api } from './fixtures'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any
 
-const TOKEN = 'tok-coder'
-
 async function bodyOf(request: IncomingMessage): Promise<Json> {
   const chunks: Buffer[] = []
   for await (const chunk of request) chunks.push(chunk as Buffer)
@@ -20,14 +18,18 @@ export class CommandAgent {
   readonly params: Json[] = []
   readonly denials: string[] = []
   startError?: string
-  fixture?: { id: string; resource?: string; args: Json; result: Json; denied?: { id: string; resource?: string; args: Json } }
+  /** The one command its macro starts, `system.info` when not given, and one the service has to refuse first. */
+  fixture?: { name: string; request: Json; result: Json; denied?: { name: string; request: Json } }
+  machines = [{ runtime_id: 'rt_dev', name: '开发机', os: 'linux', default: true }]
   hold = false
   private held: (() => void)[] = []
   private readonly server: Server
   private readonly api: Api
+  private readonly token: string
 
-  constructor(api: Api) {
+  constructor(api: Api, token = 'tok-coder') {
     this.api = api
+    this.token = token
     this.server = createServer((request, response) => {
       void bodyOf(request).then((body) => {
         const answer = this.answer(body.method as string, body.params)
@@ -61,11 +63,12 @@ export class CommandAgent {
       void this.carry(params.workspace_id, params.run_id, params.claim_token)
       return { result: { accepted: true, run_id: params.run_id } }
     }
+    if (method === 'macro.runtimes') return { result: { runtimes: this.machines } }
     return { error: `unknown method ${method}` }
   }
 
   private async carry(workspace_id: string, run_id: string, claim_token: string) {
-    const claimed = await this.api.rpc(TOKEN, 'proc.claim', { workspace_id, run_id, claim_token })
+    const claimed = await this.api.rpc(this.token, 'proc.claim', { workspace_id, run_id, claim_token })
     if (!claimed.run_token) return
     const call = (method: string, p: Json) => this.api.rpc(claimed.run_token as string, method, { workspace_id, run_id, attempt: claimed.attempt, ...p })
     try {
@@ -73,13 +76,17 @@ export class CommandAgent {
       const params = JSON.parse(files['request.json'].text).params ?? {}
       this.params.push(params)
       const fixture = this.fixture
-      const step = { phase: 'begin', kind: 'command', version: 1, nth: 0, resource: fixture ? fixture.resource ?? 'project' : 'zone', store_id: fixture ? 'test-store' : undefined }
+      const machine = String(params.runtime ?? claimed.stage.runtime?.runtime_id ?? '')
+      const begin = ({ name, request }: { name: string; request: Json }) => call('proc.step', {
+        phase: 'begin', name, request, nth: 0,
+        ...(name.includes('.') ? {} : { runtime_id: machine, device: { name: this.machines.find((m) => m.runtime_id === machine)?.name ?? machine, store_id: 'test-store', account: 'builder' } }),
+      })
       if (fixture?.denied) {
-        const attempted = await call('proc.step', { ...step, ...fixture.denied })
-        if (attempted.ok) throw new Error('The read-only job was allowed to write')
+        const attempted = await begin(fixture.denied)
+        if (attempted.ok) throw new Error('The service let a macro start a command it did not declare')
         this.denials.push(attempted.error.sub_code)
       }
-      const begun = await call('proc.step', { ...step, id: fixture?.id ?? 'system.info', args: fixture?.args ?? {} })
+      const begun = await begin(fixture ?? { name: 'system.info', request: {} })
       if (!begun.ok) throw new Error(JSON.stringify(begun.error))
       let receipt = begun
       if (begun.state !== 'done') {
@@ -91,14 +98,12 @@ export class CommandAgent {
             if (this.hold && (await call('proc.heartbeat', {})).cancel) break
           }
         }
-        const result = fixture?.id === 'external.run'
-          ? { ...fixture.result, store_id: step.store_id, op_id: begun.op_id }
-          : fixture?.result ?? { version: '0.7.101' }
+        const result = fixture?.result ?? { version: '0.7.101' }
         receipt = await call('proc.step', { phase: 'end', key: begun.key, state: 'done', result: { result, duration_ms: 12 } })
       }
       if (!receipt.ok) throw new Error(JSON.stringify(receipt.error))
       const result = receipt.result.result
-      const version = result.version ?? result.sha ?? result.html_url ?? result.state
+      const version = result.version ?? result.stdout ?? result.state
       if ((await call('proc.heartbeat', {})).cancel) { await call('proc.report', { cancelled: true }); return }
       const results = {
         results: [

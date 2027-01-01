@@ -705,13 +705,13 @@ impl Service {
     /// reported. `cloned_from` is provenance only.
     pub fn clone_workspace(&self, caller: &Caller, source_id: &str) -> WsResult<Value> {
         require_may_create(caller)?;
-        let (cp, title, design) = {
+        let (cp, title, design, commands) = {
             let handle = self.workspace(source_id)?;
             let ws = handle.lock().unwrap();
             let access = ws.require_ws(caller, Cap::Export)?;
             let cp = ws.materialize_for(&access, "clone_source", &caller.principal)?;
             let design = if access.ws_caps.has(Cap::Manage) { Some(ws.permission_design(&|id| cp.objects.contains_key(id))?) } else { None };
-            (cp, ws.title(), design)
+            (cp, ws.title(), design, ws.command_table()?.commands)
         };
         let lease = self.allocate_workspace_id()?;
         let id = lease.id.clone();
@@ -746,6 +746,11 @@ impl Service {
             },
             None => None,
         };
+        if let Err(e) = ws.bring_commands(caller, &json!(commands)) {
+            drop(ws);
+            self.discard(&tmp);
+            return Err(e);
+        }
         let info = json!({ "ok": true, "workspace_id": id, "epoch": ws.epoch, "head_seq": ws.head_seq, "content_root": cp.content_root,
                            "cloned_from": { "workspace_id": source_id, "snapshot": cp.snapshot_id }, "excluded_entities": cp.excluded,
                            "permission_design": loaded });
@@ -804,6 +809,9 @@ impl Service {
                 None => None,
             };
             let bound = ws.template_finish(caller, &tf.item, origin, params, scene.as_ref().map(|(_, d, ..)| d))?;
+            if let Some(commands) = tf.item.pointer("/meta/commands") {
+                ws.bring_commands(caller, commands)?;
+            }
             let recorded = match &scene {
                 Some((url, _, obj_id, text)) => {
                     // kept by a retention set of its own, like a snapshot's objects (a data bucket binds no other type)

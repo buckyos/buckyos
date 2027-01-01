@@ -1,1 +1,0 @@
-{"content":{"fields":[{"field_id":"title","width":150},{"field_id":"prompt","width":430}],"source_ref":{"entity_id":"templates-data","version":{"mode":"live_head"}},"title":"宏提示词","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

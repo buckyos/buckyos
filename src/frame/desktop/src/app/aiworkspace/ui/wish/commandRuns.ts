@@ -1,11 +1,12 @@
 import { ServiceFailure } from '../../api/client'
 import { commandCodeText } from '../../api/commandText'
-import type { DelegatedMacroParam, CommandRunStep, Json, MacroCommand, PreparedCommandRun, WishProgram, WishRunView } from '../../api/types'
+import { describeError } from '../../api/session'
+import type { DelegatedMacro, DelegatedMacroParam, CommandRunStep, Json, MachineChoice, PreparedCommandRun, WishProgram, WishRunView } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import { Emitter, perWorkspace } from '../../state/emitter'
 import type { WorkspaceStore } from '../../state/store'
 
-export interface CommandTrial { agent?: string; revision: string; draft_digest?: string | null }
+export interface CommandTrial { draft_digest?: string | null }
 export interface CommandRunOptions { cellId?: string; event?: Json; idempotencyKey?: string }
 export interface CommandRunRequest {
   id: number
@@ -27,8 +28,8 @@ export interface CommandRunRequest {
   }
 }
 
-interface CommandDialogs { run: CommandRunRequest | null; publish: string | null; grants: { repos: string[]; wishId?: string } | null; changes: number; emitter: Emitter }
-export const commandDialogsOf = perWorkspace((): CommandDialogs => ({ run: null, publish: null, grants: null, changes: 0, emitter: new Emitter() }))
+interface CommandDialogs { run: CommandRunRequest | null; grants: boolean; changes: number; emitter: Emitter }
+export const commandDialogsOf = perWorkspace((): CommandDialogs => ({ run: null, grants: false, changes: 0, emitter: new Emitter() }))
 
 let requests = 0
 export const nextRequest = () => ++requests
@@ -37,15 +38,9 @@ export function isDelegated(program: WishProgram | null | undefined): boolean {
   return Array.isArray((program?.manifest as { commands?: unknown } | null | undefined)?.commands)
 }
 
-export function openPublish(store: WorkspaceStore, wishId: string | null) {
+export function openGrants(store: WorkspaceStore, open: boolean) {
   const dialogs = commandDialogsOf(store)
-  dialogs.publish = wishId
-  dialogs.emitter.emit()
-}
-
-export function openGrants(store: WorkspaceStore, open: boolean, repos: string[] = [], wishId?: string) {
-  const dialogs = commandDialogsOf(store)
-  dialogs.grants = open ? { repos, wishId } : null
+  dialogs.grants = open
   dialogs.emitter.emit()
 }
 
@@ -72,11 +67,14 @@ async function givenParams(store: WorkspaceStore, wishId: string, event?: Json):
   return Object.fromEntries(Object.entries(given).filter(([name, value]) => names.has(name) && value !== null && value !== undefined))
 }
 
-export function prepareRun(store: WorkspaceStore, request: Pick<CommandRunRequest, 'wishId' | 'options' | 'trial'>, params: Record<string, Json>): Promise<PreparedCommandRun> {
+const timezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC'
+
+export function prepareRun(store: WorkspaceStore, request: Pick<CommandRunRequest, 'wishId' | 'options' | 'trial'>, params: Record<string, Json>, runtime?: string | null): Promise<PreparedCommandRun> {
   return store.session.delegatedMacro('macro.prepare', {
     wish_id: request.wishId, params, session_id: store.session.sessionId,
     location: store.wish.location(request.wishId, request.options.cellId) as unknown as Json,
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC',
+    timezone: timezone(),
+    ...(runtime ? { runtime } : {}),
     ...(request.options.event ? { event: request.options.event } : {}),
     ...(request.trial ? { trial: request.trial as unknown as Json } : {}),
   })
@@ -98,34 +96,23 @@ export function tryDelegated(store: WorkspaceStore, wishId: string, trial: Comma
 
 export function paramLabel(param: Pick<DelegatedMacroParam, 'name' | 'title'>): string { return param.title || param.name }
 
+export const EVERY = [900, 3600, 21600, 86400]
+const EVERY_TEXT: Record<number, string> = {
+  900: 'aiworkspace.devicerun.every.quarter', 3600: 'aiworkspace.devicerun.every.hour', 21600: 'aiworkspace.devicerun.every.sixHours', 86400: 'aiworkspace.devicerun.every.day',
+}
+export const everyText = (secs: number) => aiwsT(EVERY_TEXT[secs] ?? 'aiworkspace.devicerun.every.minutes', { minutes: Math.round(secs / 60) })
+
+/** `every`: null switches it off. */
+export async function setSchedule(store: WorkspaceStore, wishId: string, every: number | null, params: Record<string, Json> = {}, runtime?: string | null) {
+  await store.session.delegatedMacro('macro.schedule', { wish_id: wishId, timezone: timezone(), ...(every ? { every_secs: every, params, ...(runtime ? { runtime } : {}) } : {}) })
+  macroChanged(store)
+}
+
 const OS_NAME: Record<string, string> = { linux: 'Linux', macos: 'macOS', windows: 'Windows' }
-/** A device a run may use, by the name it was approved under and its system. */
-export function choiceText(choice: NonNullable<DelegatedMacroParam['choices']>[number]): string {
-  const os = choice.os ? OS_NAME[choice.os] ?? choice.os : ''
-  return [choice.name || choice.value, os !== choice.name && os].filter(Boolean).join(' · ')
-}
-
-/** The commands a run may start: of a command whose resource is a parameter, only those on the one chosen. */
-export function commandsFor(commands: MacroCommand[], params: DelegatedMacroParam[]): MacroCommand[] {
-  return commands.filter((c) => {
-    const picks = params.filter((p) => p.type === 'resource' && p.command === c.id && p.value)
-    return !picks.length || picks.some((p) => p.value === c.resource)
-  })
-}
-
-/** An approved program with its arguments, the ones a run fills in by name: `check <task>`. */
-export function commandTemplate(binding: Record<string, Json>): string {
-  const argv = Array.isArray(binding.argv) ? binding.argv : []
-  return [valueText(binding.program), ...argv.map((a) => (a && typeof a === 'object' && !Array.isArray(a) ? `<${valueText(a.param)}>` : /\s/.test(String(a)) ? JSON.stringify(a) : String(a)))].join(' ')
-}
-
-export function effectText(effect?: string): string {
-  switch (effect) {
-    case 'read': return aiwsT('aiworkspace.devicerun.effect.read')
-    case 'write': return aiwsT('aiworkspace.devicerun.effect.write')
-    case 'execute': return aiwsT('aiworkspace.devicerun.effect.execute')
-    default: return effect ?? ''
-  }
+/** A machine by its name and its system. */
+export function machineText(machine: Pick<MachineChoice, 'name' | 'os'> & { value?: string; runtime_id?: string }): string {
+  const os = machine.os ? OS_NAME[machine.os] ?? machine.os : ''
+  return [machine.name || machine.value || machine.runtime_id, os !== machine.name && os].filter(Boolean).join(' · ')
 }
 
 export function valueText(value: Json | undefined): string {
@@ -139,11 +126,10 @@ export function problemText(problem: { code?: string; detail?: string; param?: s
   return commandCodeText(problem.code, problem as Record<string, unknown>) ?? problem.detail ?? problem.code ?? ''
 }
 
-const STEP_TEXT: Record<CommandRunStep['kind'], string> = {
-  command: 'aiworkspace.devicerun.step.command', exec: 'aiworkspace.devicerun.step.exec', write: 'aiworkspace.devicerun.step.write', read: 'aiworkspace.devicerun.step.read', copy: 'aiworkspace.devicerun.step.copy',
-}
+/** The command and the machine it ran on, `file.copy` with both of its machines. */
 export function stepText(step: CommandRunStep): string {
-  return aiwsT(STEP_TEXT[step.kind], { name: step.title || step.action || '', version: step.version ?? '', device: step.kind === 'command' ? [step.target, step.device].filter(Boolean).join(' · ') : step.device || step.target })
+  const machines = [step.source_device, step.device].filter(Boolean).join(' → ')
+  return [step.action, machines || (step.target === 'zone' ? '' : step.target)].filter(Boolean).join(' · ')
 }
 
 export type StepState = 'done' | 'failed' | 'running' | 'unknown'
@@ -152,4 +138,20 @@ export function stepState(step: CommandRunStep): StepState {
   if (step.state !== 'done') return 'running'
   if (step.process_state) return step.process_state === 'exited' ? 'done' : 'failed'
   return step.error || (step.exit_code ?? 0) !== 0 ? 'failed' : 'done'
+}
+
+export type Failures = Record<string, string>
+
+/** Publish what the owner already allowed: `failures` says why one could not be, by its wish. Members who may run it keep that. */
+export async function publishMacros(store: WorkspaceStore, macros: DelegatedMacro[]): Promise<Failures> {
+  const failures: Failures = {}
+  for (const macro of macros) {
+    try {
+      await store.session.delegatedMacro('macro.publish', { wish_id: macro.wish_id, draft_digest: macro.draft_digest ?? null, open: true } satisfies Record<string, Json>)
+    } catch (e) {
+      failures[macro.wish_id] = describeError(e)
+    }
+  }
+  macroChanged(store)
+  return failures
 }

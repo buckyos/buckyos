@@ -1,16 +1,16 @@
 # 前端宏：读页面、问参数、启动后台宏
 
-前端宏是由画布按钮启动的一段脚本。它在点击者的页面里运行，读取按钮绑定的 Block，弹窗收集参数，再启动一个已发布的后台宏。这篇写给要在 AiWorkspace 里做交互按钮的开发者，读完你会知道：怎么写 `contract`、脚本能用哪些接口、按钮怎么绑定、怎么用自己的控件当弹窗，以及怎么让同一个后台宏在多台设备中选一台运行。
+前端宏是由画布按钮启动的一段脚本。它在点击者的页面里运行，读取按钮绑定的 Block，弹窗收集参数，再启动一个已发布的后台宏。这篇写给要在 AiWorkspace 里做交互按钮的开发者，读完你会知道：怎么写 `contract`、脚本能用哪些接口、按钮怎么绑定、怎么用自己的控件当弹窗，以及怎么让同一个后台宏在多台机器中选一台运行。
 
 三种宏的分工：
 
 | 宏 | 在哪里运行 | 用来做什么 |
 | --- | --- | --- |
 | 普通宏 | 发起者的浏览器或自己的 Agent | 对工作区数据做计算，把结果写回许愿格 |
-| 后台宏 | 主人选定的 Agent | 用获准的系统命令访问设备或服务，关掉窗口也会继续 |
+| 后台宏 | 主人选定的 Agent | 用主人允许的命令访问机器或服务，关掉窗口也会继续 |
 | 前端宏 | 点击者的页面 | 读选中的记录和正在填写的内容，弹窗，按样板建页，启动一个后台宏 |
 
-前端宏没有网络、没有系统命令，也不能调用 AI。需要这些能力的步骤放进后台宏。
+前端宏没有网络，不能使用命令，也不能调用 AI。需要这些能力的步骤放进后台宏。
 
 ## 最小的例子
 
@@ -97,8 +97,8 @@ export default async function main(ui) {
 字段类型有 `text`（多行）、`line`（一行）、`enum`、`integer`、`boolean`、`time` 和 `record`。可用的键有 `title`、`description`、`placeholder`、`optional`、`readonly`、`values`、`min`、`max`、`default`。`min` 和 `max` 只用于 `integer` 和 `text`。`record` 字段默认只显示脚本传入的记录。脚本给了候选时，由填写的人从中选一条，返回选中的那条记录：
 
 ```js
-const runtimes = await ui.block('runtimes').records()
-const answer = await ui.dialog('ask', { runtime: runtimes[0] }, { choices: { runtime: runtimes } })
+const topics = await ui.block('topics').records()
+const answer = await ui.dialog('ask', { topic: topics[0] }, { choices: { topic: topics } })
 ```
 
 初始值可以是一条记录、它的 `record_id`，或表里引用记录的那一格。候选最多 200 条，按记录标题显示。`readonly` 的字段不提供选择。
@@ -117,7 +117,7 @@ const answer = await ui.dialog('ask', { runtime: runtimes[0] }, { choices: { run
 | `ui.createPage(样板名, { key?, title?, params?, rows?, open?, link? })` | 复制样板，返回 `{ id, title, created }`。相同的 `key` 返回上次建好的那一页。`link: true` 时在按钮所在的页面放一个指向新页的链接 |
 | `ui.callBackend(name, params)` | 启动绑定的后台宏，返回 `{ run_id, state: 'started' }` 或 `{ cancelled: true }`。一次点击只能启动一个 |
 | `ui.waitRun(run_id)` | 等本次启动的运行结束，返回 `{ run_id, state, error }` |
-| `ui.openRun(run_id)` | 打开一次运行的详情：输入、每一步的设备、输出和结束状态。编号可以来自以前记在表里的一行。关闭窗口后返回 `{ run_id, state, error }`，没结束的运行 `state` 是 `queued` 或 `running` |
+| `ui.openRun(run_id)` | 打开一次运行的详情：输入、每一步的机器、输出和结束状态。编号可以来自以前记在表里的一行。关闭窗口后返回 `{ run_id, state, error }`，没结束的运行 `state` 是 `queued` 或 `running` |
 | `ui.config` | 这个按钮的预设 |
 | `ui.page` | 按钮所在的页面，`{ id, title, params }` |
 | `ui.newPage` | 在 `createPage` 的 `rows` 里表示正在新建的页面 |
@@ -187,25 +187,24 @@ HTML 控件在 `component.json` 用 `outputs` 声明输出（`manifest_version` 
 
 类型为 `text`、`number`、`boolean`、`record` 或 `json`。控件用 `aiws.on('output', (ask) => …)` 按 `ask.name` 返回当前值。`from` 指向实例的一项属性，控件没有运行时从那里读取。没有写 `from` 的值只在控件显示出来时可读。
 
-## 在多台设备中选一台
+## 在多台机器中选一台
 
-后台宏为每台设备各声明一个资源别名，再声明一个 `resource` 类型的参数。
+后台宏声明一个 `runtime` 类型的参数，再把它交给 `aiws.exec`。
 
 ```js
 aiws.declare({
   inputs: {},
-  params: { runtime: { type: 'resource', command: 'external.run', title: '在哪里运行', os: 'windows' } },
-  commands: [
-    { id: 'external.run', version: 1, resource: 'dev', max_calls: 1 },
-    { id: 'external.run', version: 1, resource: 'win', max_calls: 1 },
-  ],
+  commands: ['make'],
+  params: { runtime: { type: 'runtime', title: '在哪里运行', os: 'windows' } },
 })
-const r = await aiws.buckyos.command('external.run', { resource: aiws.request.params.runtime, project: 'demo' })
+const r = await aiws.exec('make', ['test'], { runtime: aiws.request.params.runtime })
 ```
 
-候选是主人已经授权的别名，按授权时填写的名称和系统显示。`os` 为 `linux`、`macos` 或 `windows`，只留下绑定到这种系统的设备，可以省略。授权了一台就能发布，其余的以后再授权并重新发布。只有一个候选时自动选中。参数传的是别名，不能传设备地址、账号或路径，运行中也只能使用选定的那一台。
+候选是执行的 Agent 名下的机器，运行窗口按名称和系统显示。`os` 为 `linux`、`macos` 或 `windows`，只留下这种系统的机器，可以省略。没有选时用 Agent 的默认机器，只有一台时自动选中。值是机器编号，可以存进表里，下次用 `from: 'task.<字段名>'` 从选中的记录里取，再加 `editable: true` 就允许改。
 
-确认窗口显示已批准的命令，尖括号里是执行时填入的值。运行详情里的「实际执行」来自设备回执，凭据会被遮盖。
+前端宏通常不用问机器。`ui.callBackend` 打开运行窗口后，缺的参数由运行者在那里选。
+
+不声明这个参数时，`aiws.exec` 也用 Agent 的默认机器。选定的机器不可用时直接报错，不会换到另一台。
 
 ## 权限和旧版本
 
@@ -216,7 +215,7 @@ const r = await aiws.buckyos.command('external.run', { resource: aiws.request.pa
 ## 对应实现
 
 - `src/frame/aiworkspace/core/src/uimacro.rs`：`contract`、按钮绑定和控件输出的格式
-- `src/frame/aiworkspace/core/src/commands.rs`、`src/frame/aiworkspace/server/src/wish/macros.rs`：后台宏的参数、`resource` 候选、发布和步骤
+- `src/frame/aiworkspace/core/src/commands.rs`、`src/frame/aiworkspace/server/src/wish/macros.rs`：后台宏的参数、可选的机器、发布和步骤
 - `src/frame/desktop/src/app/aiworkspace/ui/uimacro/`：沙箱、读取、弹窗、写入和启动
 - `src/frame/desktop/src/app/aiworkspace/ui/canvas/clipboard.ts`、`surfaceOps.ts`：复制时重新指向绑定
 - `src/frame/aiworkspace/examples/ui-macros/`：可以直接复制的例子

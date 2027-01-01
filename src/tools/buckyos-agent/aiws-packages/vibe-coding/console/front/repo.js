@@ -1,5 +1,5 @@
 export const contract = {
-  dialogs: { ask: { title: '添加仓库', submit: '添加', description: '名称用于目录和设备授权，请与设备配置里的名称一致。', fields: [
+  dialogs: { ask: { title: '添加仓库', submit: '添加', description: '名称用于目录，请与开发机配置里的仓库名一致。', fields: [
     { name: 'name', type: 'line', title: '名称', placeholder: '例如 app' },
     { name: 'url', type: 'line', title: 'GitHub 地址', placeholder: 'https://github.com/组织/仓库', optional: true },
     { name: 'base', type: 'line', title: '目标分支' },
@@ -22,5 +22,5 @@ export default async function main(ui) {
   await ui.save({ repos: [{ key: name.toLowerCase(), fields: {
     名称: name, 地址: url, 目标分支: base, 主仓: Boolean(main), 布局: place, 目录: path, '同步 Issue': Boolean(issues && url), '同步 PR': Boolean(pulls && url),
   } }] })
-  return ui.notice('已添加「' + name + '」。设备和 GitHub 的授权另外由工作区主人批准。')
+  return ui.notice('已添加「' + name + '」。')
 }

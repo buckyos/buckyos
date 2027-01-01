@@ -1,16 +1,19 @@
-import { aiwsT } from '../i18n'
+import { aiwsT, aiwsText } from '../i18n'
 
 const TEXT: Record<string, string> = {
   NOT_PUBLISHED: 'aiworkspace.devicerun.error.notPublished',
   NOT_RUNNER: 'aiworkspace.devicerun.error.notRunner',
   OWNER_ONLY: 'aiworkspace.devicerun.error.ownerOnly',
   GRANT_REVOKED: 'aiworkspace.devicerun.error.grantRevoked',
-  COMMAND_REBIND_REQUIRED: 'aiworkspace.devicerun.error.rebind',
-  LEGACY_RELEASE: 'aiworkspace.devicerun.error.legacy',
   COMMAND_CALLS_EXCEEDED: 'aiworkspace.devicerun.error.tooMany',
   COMMAND_UNAVAILABLE: 'aiworkspace.devicerun.unavailable',
-  COMMAND_DENIED: 'aiworkspace.devicerun.missing',
-  GRANTS_CHANGED: 'aiworkspace.devicerun.error.confirmationStale',
+  COMMAND_DENIED: 'aiworkspace.devicerun.error.notAllowed',
+  GRANTS_CHANGED: 'aiworkspace.devicerun.error.grantsChanged',
+  DEV_MODE_OFF: 'aiworkspace.devicerun.error.devModeOff',
+  AGENT_REQUIRED: 'aiworkspace.devicerun.error.agentRequired',
+  RUNTIME_REQUIRED: 'aiworkspace.devicerun.error.runtimeRequired',
+  RUNTIME_UNAVAILABLE: 'aiworkspace.devicerun.error.runtimeUnavailable',
+  NO_RUNTIME: 'aiworkspace.devicerun.error.noRuntime',
   DELEGATION_REQUIRED: 'aiworkspace.devicerun.error.delegationRequired',
   NEEDS_INTERACTION: 'aiworkspace.uimacro.error.needsInteraction',
   NEEDS_PERSON: 'aiworkspace.devicerun.error.needsPerson',
@@ -20,15 +23,16 @@ const TEXT: Record<string, string> = {
   NOT_DISPATCHED: 'aiworkspace.devicerun.error.notDispatched',
   CONFIRMATION_STALE: 'aiworkspace.devicerun.error.confirmationStale',
   RELEASE_REVOKED: 'aiworkspace.devicerun.error.releaseRevoked',
+  STILL_RUNNING: 'aiworkspace.devicerun.error.stillRunning',
   REPUBLISHED: 'aiworkspace.devicerun.error.republished',
   STOPPED: 'aiworkspace.devicerun.error.releaseRevoked',
   PARAM_MISSING: 'aiworkspace.devicerun.error.paramMissing',
   PARAM_REFUSED: 'aiworkspace.devicerun.error.paramRefused',
-  RESOURCE_UNAVAILABLE: 'aiworkspace.devicerun.error.resourceUnavailable',
   RECORD_UNAVAILABLE: 'aiworkspace.devicerun.error.recordUnavailable',
   TARGET_OFFLINE: 'aiworkspace.devicerun.error.targetOffline',
   TARGET_BUSY: 'aiworkspace.devicerun.error.targetBusy',
   TARGET_REFUSED: 'aiworkspace.devicerun.error.targetRefused',
+  TARGET_OUTDATED: 'aiworkspace.devicerun.error.targetOutdated',
   TARGET_UNAVAILABLE: 'aiworkspace.devicerun.error.targetUnavailable',
   COMMAND_TIMED_OUT: 'aiworkspace.devicerun.error.commandTimedOut',
   COMMAND_INTERRUPTED: 'aiworkspace.devicerun.error.commandInterrupted',
@@ -47,7 +51,6 @@ const TEXT: Record<string, string> = {
 export function commandCodeText(code: string | undefined, data?: Record<string, unknown> | null): string | undefined {
   if (!code || !Object.hasOwn(TEXT, code)) return undefined
   const detail = String(data?.detail ?? '')
-  if (code === 'FILE_FAILED' && detail.includes('max_transfer_bytes')) return aiwsT('aiworkspace.devicerun.error.transferQuota')
   if ((code === 'TARGET_REFUSED' || code === 'FILE_FAILED') && /\boperation ledger reached max_store_bytes\b/.test(detail)) {
     return aiwsT('aiworkspace.devicerun.error.ledgerQuota')
   }
@@ -55,5 +58,8 @@ export function commandCodeText(code: string | undefined, data?: Record<string, 
     /\bunknown method:?\s+`?macro\.start`?\s*$/i.test(detail))) {
     return aiwsT(TEXT.AGENT_MACRO_UNSUPPORTED)
   }
-  return aiwsT(TEXT[code], { param: String(data?.param ?? ''), detail }).trim()
+  const commands = Array.isArray(data?.commands) ? aiwsText().list(data.commands.map(String)) : ''
+  if (code === 'RUNTIME_UNAVAILABLE' && data?.param) return aiwsT('aiworkspace.devicerun.error.runtimeUnavailableFor', { param: String(data.param) })
+  if (code === 'COMMAND_DENIED' && !commands) return aiwsT('aiworkspace.devicerun.error.notAllowedAny')
+  return aiwsT(TEXT[code], { param: String(data?.param ?? ''), detail, commands }).trim()
 }

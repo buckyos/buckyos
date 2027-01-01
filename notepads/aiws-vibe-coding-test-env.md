@@ -2,7 +2,7 @@
 
 这里记录已经搭好、正在运行的这一套环境：有哪些机器和账号，资料放在哪里，怎么使用和维护。要另外搭一套，看 [验收脚本的 README](../test/aiws_vibe_coding/README.md)。验收结果在 [TODO 第 6 节](aiws-vibe-coding-todo.md)。
 
-内容于 2026-12-28 逐台核对，核对后预检 17 项全过。2026-12-30 两次更新 Zone，并加了一套控制台用的设备，见「2026-12-30 的变化」和「预装控制台后的变化」。本文不写密码、令牌和访问 URL，只写它们放在哪里。
+内容于 2026-12-28 逐台核对，核对后预检 17 项全过。2026-12-30 两次更新 Zone，并加了一套控制台用的设备，见「2026-12-30 的变化」和「预装控制台后的变化」。2026-12-31 又更新了一次，见「命令三级后的变化」。本文不写密码、令牌和访问 URL，只写它们放在哪里。
 
 ## 机器
 
@@ -47,7 +47,7 @@
 
 - GitHub 登录只在 390 和本机。开发机和验证机上没有 `gh`，也没有 GitHub 凭据。
 - OOD1 的登录每 8 小时到期，`gh` 会自动续，不用处理。连续半年不用才要重新登录。
-- **测试数据的令牌 2027-01-26 到期**，到期后预检会失败。它没有改 Actions 工作流文件的权限。
+- **测试数据的令牌 2027-01-26 到期**，到期后就不能再开 Issue 和 PR。它没有改 Actions 工作流文件的权限。
 
 重新登录用 `~/aiws-vibe-test/login.sh`，后面带 `ood1`、`data`、`linux`、`spare`、`windows` 或 `macos`。`ood1` 要在无痕窗口里用 `lzcpp` 授权，登错账号时脚本会退出那个登录。`login.sh check` 核对测试数据令牌的写权限。
 
@@ -76,6 +76,7 @@
 | `update-zone.sh` | 从源码构建并更新测试 Zone |
 | `winps.sh`、`winsh.sh` | 在 Windows 机上执行 PowerShell 或 `sh` |
 | `archive/<运行编号>/` | 每轮的报告、过程记录和失败时的截图、trace |
+| `console/` | 控制台用例的配置和每轮的运行编号（`state-*.json`） |
 | `config.json`、`gitconfig`、`rehearse.sh`、`bin/`、`gh/` | 彩排用的，替身已经卸掉，不能直接再用 |
 
 归档里值得看的：
@@ -90,16 +91,14 @@
 
 ## 使用
 
-在仓库根目录执行，本机要先装好 `src/frame/desktop` 的依赖和 Playwright Chromium。
+2026-12-31 起只有控制台用例，旧的 `preflight.mjs`、`run.mjs`、`reclaim.mjs` 已随 0.1.x 模板删除。在 `src/frame/desktop` 下执行，本机要先装好依赖和 Playwright Chromium，配置项见[验收脚本的 README](../test/aiws_vibe_coding/README.md)：
 
 ```sh
-C=~/aiws-vibe-test/config-real.json
-node test/aiws_vibe_coding/preflight.mjs --config $C                       # 只读检查，不到一分钟
-node test/aiws_vibe_coding/run.mjs --config $C --run aiws-20261229-0a1b2c --write     # 整轮，约 50 分钟
-node test/aiws_vibe_coding/reclaim.mjs --config $C --run aiws-20261229-0a1b2c --write # 回收这一轮
+AIWS_CONSOLE_DV=~/aiws-vibe-test/console/<配置>.json BUCKYOS_TEST_ZONE_ADDRESS=192.168.1.92 BUCKYOS_UI_DV_BASE_URL=https://test.buckyos.io \
+  node_modules/.bin/playwright test --config=playwright.dv.config.ts tests/dv/aiworkspace.console.spec.ts
 ```
 
-运行编号每轮换一个新的。整轮会真的调用 Codex 和 Claude Code，占用账号额度。同一时间只跑一轮。
+每轮换新的 `version`、`title` 和 `state`。整轮会真的调用 Codex 和 Claude Code，占用账号额度，Linux 一轮约 17 分钟。同一时间只跑一轮。跑之前要在 Zone 里开启开发者模式。
 
 **更新 Zone。** 改了服务、模板或 Desktop 以后执行：
 
@@ -121,7 +120,7 @@ for v in 390 391 392 393 394 395; do sudo qm shutdown $v; done
 for v in 390 391 392 393 394 395; do sudo qm start $v; done
 ```
 
-开机约两分钟后，除了 Mac 都会自己恢复。Mac 要手工启动 daemon，再跑一次预检：
+开机约两分钟后，除了 Mac 都会自己恢复。Mac 要手工启动 daemon：
 
 ```sh
 ssh -n buckyos@192.168.1.144 '~/daemon/start.sh'
@@ -163,6 +162,21 @@ Zone 更新到分支 `worktree-aiws-frontend-macro`，用来测[控制台 0.2.0]
 - **Mac 的地址**变成 `192.168.1.181`，SSH 主机指纹没有变，可以加 `-o HostKeyAlias=192.168.1.144`。
 - **用例配置**是 `~/aiws-vibe-test/console/` 的 `config-cutover.json`（分步）和 `config-cutover-final.json`（连续一轮）。每轮的过程和运行编号在它指定的 `state` 文件里，最后一轮是 `state-cutover-025b.json`。审查用的 PR 54 已关闭，分支已删。重跑前要在 `workbench-app` 开一个新 PR，把编号写进配置的 `review.pull`，并换新的 `version` 和 `state`。
 
+## 命令三级后的变化
+
+2026-12-31 到 2027-01-01，Zone 更新到分支 `worktree-aiws-command-levels`，见[命令三级设计](aiws-command-levels-todo.md)。
+
+- **还原。** 更新前的整机快照是 390 的 `beforelevels20261231`。执行 `sudo qm rollback 390 beforelevels20261231` 会丢失之后的全部内容。Agent 镜像同时标为 `levels-amd64`。
+- **节点清理。** 2027-01-01 又更新到分支 `aiws-command-levels-nodes`（scheduler、control-panel、node-daemon、aiworkspace、opendan、node_updater），更新前的快照是 `beforenodes20270101`，镜像标为 `levels5-amd64`。要退回就用快照。
+- **开发者模式。** 在 Zone 里运行自定义命令要先开启，在「设置 → 开发者模式」。平时关着。
+- **设备工具。** 391、394、395 上装了 `aiws-workspace`，配置在各自账号的 `~/.aiws-workspace.json`。394 为此装了 Python 3.13。旧的 `/opt/aiws-console`、`~/aiws-console`、`C:\aiws-console` 里只有 daemon 还在用。
+- **新增设备** Windows 开发机（394）：工作目录 `C:\work`，程序在 `C:\aiws-dev`，由计划任务 `aiws-dev` 启动。它代替已经起不来的「Windows机」。
+- **旧 daemon。** 「工作机」「备用机」「DV机」「Mac」是 2026-12-27 前后的构建，复制文件和 Agent 会话照常，但运行不了宏的自定义命令，会立刻提示更新 daemon。跑自定义命令用「控制台工作机」「控制台 Windows」「控制台 Mac」「Windows 开发机」。
+- **同步 Issue 只能在 OOD1 上跑**，因为 `gh` 只在那里登录。
+- **用例配置**是 `config-levels-linux.json`（含 Windows、Mac 的交叉测试和发布测试）和 `config-levels-windows.json`（开发机换成 Windows），结果在对应的 `state-levels-*.json`。
+- **`bob` 多了一个 Agent** `levelsbob`，用来验证普通用户的 Agent 读不了别人的桶。它是 `bob` 的主 Agent，系统不允许删除。
+- `update-zone.sh` 没有更新 `libexec/buckyos-tool` 的选项。改了命令提供方时，要手工换掉 Zone 和镜像里的这个目录。
+
 ## 特殊设置
 
 这些是为了让真实工具跑起来而改的，重装或换机器时要重做：
@@ -171,7 +185,7 @@ Zone 更新到分支 `worktree-aiws-frontend-macro`，用来测[控制台 0.2.0]
 - **390 和 395**：macOS 的“本地网络”权限会挡住 daemon 连接同网段的地址。390 的回环接口上加了 `10.99.0.92`（服务 `aiws-vibe-route`），Mac 有一条经 `192.168.1.92` 到它的路由，hosts 也指向它。
 - **391、392**：`/etc/apparmor.d/codex-bwrap` 放行 Codex 自带的 `bwrap` 建用户命名空间，否则沙箱启动不了。
 - **391、392、393、394**：hosts 把 Zone 域名指到 `192.168.1.92`，系统信任测试 CA。
-- **393**：快照 `real` 是验收基线，每轮开始和回收时回滚到它，机器上的改动不会保留。快照 `clean` 是彩排时的，不要用。
+- **393**：快照 `real` 是旧验收的基线，控制台用例不回滚它。快照 `clean` 是彩排时的，不要用。
 - **394**：程序都在 `C:\aiws`。daemon 由计划任务 `aiws-daemon` 在用户登录时启动，系统设了自动登录。Codex 沙箱用 `elevated` 模式。
 - **395**：daemon 在 `~/daemon`。`ca-bundle.crt` 同时有测试 CA 和公共根证书，缺了公共根证书 Claude Code 连不上自己的服务。
 
@@ -179,10 +193,10 @@ Zone 更新到分支 `worktree-aiws-frontend-macro`，用来测[控制台 0.2.0]
 
 | 现象 | 处理 |
 | --- | --- |
-| 预检说某台设备离线 | Mac 先执行 `~/daemon/start.sh`。Linux 执行 `systemctl --user restart buckyos-agent-daemon`。Windows 在 `winps.sh` 里执行 `schtasks /Run /TN aiws-daemon` |
+| 某台设备离线 | Mac 先执行 `~/daemon/start.sh`。Linux 执行 `systemctl --user restart buckyos-agent-daemon`。Windows 在 `winps.sh` 里执行 `schtasks /Run /TN aiws-daemon` |
 | 某台机器换了地址 | 改 `config-real.json` 里的 `stop`、`start`、`shell` 和 `login.sh`。390 换地址时，还要改 `zone.address`、`faults`、`update-zone.sh`、各开发机的 hosts 和 Mac 的路由 |
 | 重新登记了设备 | 把新的 `exec-…` 填进 `config-real.json`。登记的是 393 时，还要重打快照 `real` |
-| 预检说 GitHub 账号或仓库不对 | 用 `login.sh check` 和 `login.sh ood1-check` 看是哪一边，再重新登录 |
+| GitHub 账号或仓库不对 | 用 `login.sh check` 和 `login.sh ood1-check` 看是哪一边，再重新登录 |
 | OOD1 一直报未登录或无权 | 可能有没清掉的故障，在 390 上执行 `fault clear` |
 | Desktop 打开后空白 | 重新打开。与 Service Worker 有关，复现办法见[控制台实施记录](aiws-vibe-coding-console-impl.md)的「遗留」 |
 
@@ -190,4 +204,4 @@ Zone 更新到分支 `worktree-aiws-frontend-macro`，用来测[控制台 0.2.0]
 
 390–393 完整克隆自 VM 371 的快照 `clean`，394 克隆自模板 213，395 完整克隆自 VM 114 的快照 `clean-import`。371、213、114 是别处也在用的机器，不要改动。
 
-不再需要时：先回收没回收的轮次，再在 GitHub 上撤销测试数据的令牌、移除 `lzcpp` 的协作者身份，在各机器上退出 Codex 和 Claude Code，最后删除 390–395 和 `~/aiws-vibe-test/`。验收链接指向测试组织，删掉组织或仓库后就打不开了。
+不再需要时：先在 GitHub 上撤销测试数据的令牌、移除 `lzcpp` 的协作者身份，在各机器上退出 Codex 和 Claude Code，最后删除 390–395 和 `~/aiws-vibe-test/`。验收链接指向测试组织，删掉组织或仓库后就打不开了。

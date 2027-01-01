@@ -41,7 +41,6 @@ function StepRow({ step, ended, last }: { step: CommandRunStep; ended: boolean; 
   const handled = shown === 'failed' && !last && !step.error
   const meta = [
     step.process_state && t(PROCESS_LABEL[step.process_state]),
-    step.source_store_id,
     step.store_id,
     step.op_id,
     step.signal ? 'signal ' + step.signal : '',
@@ -51,6 +50,12 @@ function StepRow({ step, ended, last }: { step: CommandRunStep; ended: boolean; 
     typeof step.duration_ms === 'number' ? durationText(step.duration_ms, text) : '',
     step.error ? runErrorText({ code: step.error.code ?? '', detail: step.error.detail, retryable: false }) ?? '' : '',
   ].filter(Boolean).join(' · ')
+  const facts = [
+    { name: 'aiworkspace.devicerun.step.account', value: step.account },
+    { name: 'aiworkspace.devicerun.step.cwd', value: step.cwd },
+    { name: 'aiworkspace.devicerun.step.from', value: step.from },
+    { name: 'aiworkspace.devicerun.step.to', value: step.to },
+  ].filter(({ value }) => value)
   const streams = [
     { name: 'stdout', value: step.stdout, truncated: step.stdout_truncated },
     { name: 'stderr', value: step.stderr, truncated: step.stderr_truncated },
@@ -62,10 +67,11 @@ function StepRow({ step, ended, last }: { step: CommandRunStep; ended: boolean; 
         <div>{stepText(step)}</div>
         {meta && <div className={shown === 'failed' && !handled ? 'aiws-error' : 'aiws-muted'}>{meta}</div>}
         {step.error?.detail && !meta.includes(step.error.detail) && <pre className="aiws-dr-code">{step.error.detail}</pre>}
-        {(step.command || streams.length > 0) && (
+        {(step.command || facts.length > 0 || streams.length > 0) && (
           <details>
             <summary>{t('aiworkspace.devicerun.output')}</summary>
             {step.command && <><b>{t('aiworkspace.devicerun.executed')}</b><pre className="aiws-dr-code" data-testid="aiws-device-step-command">{step.command}</pre></>}
+            {facts.length > 0 && <dl className="aiws-wd-props">{facts.map(({ name, value }) => <div key={name}><dt>{t(name)}</dt><dd>{value}</dd></div>)}</dl>}
             {streams.map(({ name, value, truncated }) => <div key={name}>
               <b>{name}</b>{truncated && <span className="aiws-warning"> · {t('aiworkspace.datasource.truncated')}</span>}
               <pre className="aiws-dr-code" data-stream={name}>{value}</pre>
@@ -83,7 +89,6 @@ export function CommandRunProgress({ run, recordedFailure = false }: { run: Wish
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const active = isActive(run)
-  const legacy = run.steps?.some((step) => step.kind !== 'command')
   const cancelling = active && Boolean(run.cancel)
   const steps = run.steps ?? []
   const act = (work: () => Promise<unknown>) => {
@@ -99,14 +104,14 @@ export function CommandRunProgress({ run, recordedFailure = false }: { run: Wish
         {said && <span>{said}</span>}
       </div>}
       {active && <div className="aiws-muted">{t('aiworkspace.devicerun.keepsRunning')}</div>}
-      {run.delegation && <div className="aiws-muted">{[t('aiworkspace.devicerun.version', { version: run.delegation.version }), run.delegation.agent_id, run.run_id].filter(Boolean).join(' · ')}</div>}
+      {run.delegation && <div className="aiws-muted">{[!run.delegation.trial && t('aiworkspace.devicerun.version', { version: run.delegation.version }), run.delegation.agent_id, run.run_id].filter(Boolean).join(' · ')}</div>}
       {steps.length > 0 && <ol className="aiws-dr-steps">{steps.map((step, i) => <StepRow key={step.seq} step={step} ended={!active} last={i === steps.length - 1} />)}</ol>}
-      {!legacy && run.state === 'interrupted' && <div className="aiws-warning">{t('aiworkspace.devicerun.interruptedHint')}</div>}
+      {run.state === 'interrupted' && <div className="aiws-warning">{t('aiworkspace.devicerun.interruptedHint')}</div>}
       <div className="aiws-inline-form">
         {active && !cancelling && <button type="button" data-testid="aiws-device-run-cancel" disabled={busy} onClick={() => act(() => store.wish.cancel(run))}>{t('aiworkspace.devicerun.cancelRun')}</button>}
         {run.state === 'interrupted' && (
           <>
-            {!legacy && <button type="button" className="is-primary" data-testid="aiws-device-run-resume" disabled={busy} onClick={() => act(() => store.wish.continueDelegated(run, 'proc.resume'))}>{t('aiworkspace.devicerun.resume')}</button>}
+            <button type="button" className="is-primary" data-testid="aiws-device-run-resume" disabled={busy} onClick={() => act(() => store.wish.continueDelegated(run, 'proc.resume'))}>{t('aiworkspace.devicerun.resume')}</button>
             <button type="button" data-testid="aiws-device-run-abandon" disabled={busy} onClick={() => act(() => store.wish.cancel(run))}>{t('aiworkspace.devicerun.abandon')}</button>
           </>
         )}

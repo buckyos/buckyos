@@ -56,7 +56,7 @@ impl Workspace {
 
     /// A run as the caller sees it: its own, or — holding `update` or `manage` on its wish — anyone's (D08: a run is
     /// the Workspace's, its result is written as the run's identity whoever applies it). `run` alone shows only one's
-    /// own runs (权限需求 R22, E4).
+    /// own runs (权限需求 R22, E4). The Agent a run was handed to sees that run, also a read-only one.
     pub fn wish_run(&self, caller: &Caller, run_id: &str) -> WsResult<Value> {
         let access = self.require_ws_any(caller)?;
         let r = self.wish_row(run_id)?;
@@ -67,7 +67,8 @@ impl Workspace {
             }
             None => access.ws_caps,
         };
-        let visible = r["principal"] == json!(caller.principal) || caps.has(Cap::Update) || caps.has(Cap::Manage);
+        let executes = caller.is_agent() && r["detail"]["context"]["executor"]["did"] == json!(caller.principal);
+        let visible = executes || r["principal"] == json!(caller.principal) || caps.has(Cap::Update) || caps.has(Cap::Manage);
         if !visible || !is_wish_program(r["program"].as_str().unwrap_or("")) {
             return Err(WsError::not_found("run not found"));
         }

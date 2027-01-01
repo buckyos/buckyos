@@ -1,1 +1,0 @@
-{"content":{"on":{"click":{"kind":"wish","ui":{"blocks":{"runtimes":{"cell_id":"runtimes-view"},"task":{"cell_id":"task-view"}},"tables":{"ops":{"entity_id":"ops"},"tasks":{"entity_id":"tasks"}}},"wish_id":"front-goal"}},"title":"调整目标","view":{"type":"button"}},"schema_version":1,"ws_type":"buckyos.cell"}

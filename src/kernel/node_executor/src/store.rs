@@ -34,7 +34,7 @@ use crate::now_ms;
 pub const STORE_SCHEMA_VERSION: u32 = 1;
 const RECORD_OVERHEAD_BYTES: u64 = 64 * 1024;
 const AIWS_RECEIPT_BYTES: u64 = 256 * 1024;
-const AIWS_CHUNK_RETENTION_SECS: u64 = 5 * 60;
+const RANGE_RETENTION_SECS: u64 = 5 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Actor {
@@ -154,30 +154,14 @@ pub struct OpRequestRecord {
 }
 
 impl OpRequestRecord {
-    fn aiws_chunk_channel(&self) -> Option<ExecutorChannel> {
-        if !buckyos_api::is_aiws_node_profile_id(&self.identity.profile_id) {
-            return None;
+    /// The bytes of a file this operation only hands on: what a range read returns is read again if it is asked for again,
+    /// and what a write received is in its file.
+    fn passing_channel(&self) -> Option<ExecutorChannel> {
+        match &self.spec {
+            ExecutorOpSpec::Read { length: Some(_), .. } => Some(ExecutorChannel::Content),
+            ExecutorOpSpec::Write { .. } => Some(ExecutorChannel::Upload),
+            _ => None,
         }
-        let (path, channel) = match &self.spec {
-            ExecutorOpSpec::Read { path, length: Some(_), .. } => (path, ExecutorChannel::Content),
-            ExecutorOpSpec::Write { path, .. } => (path, ExecutorChannel::Upload),
-            _ => return None,
-        };
-        let path = Path::new(path);
-        if !path.parent()?.ends_with(".buckyos-aiws/artifacts") {
-            return None;
-        }
-        let name = path.file_name()?.to_str()?;
-        let hash = if channel == ExecutorChannel::Upload {
-            let (hash, id) = name.split_once(".part-")?;
-            if id.is_empty() {
-                return None;
-            }
-            hash
-        } else {
-            name
-        };
-        (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(channel)
     }
 }
 
@@ -218,7 +202,7 @@ fn release_upload_and_measure(
     if chunk == Some(ExecutorChannel::Upload) && state == ExecutorOpState::Succeeded {
         if let Err(e) = std::fs::remove_file(dir.join("upload")) {
             if e.kind() != io::ErrorKind::NotFound {
-                log::warn!("executor: cannot release AIWS upload in {}: {e}", dir.display());
+                log::warn!("executor: cannot release the upload in {}: {e}", dir.display());
             }
         }
     }
@@ -281,7 +265,7 @@ pub struct IndexEntry {
     pub state: ExecutorOpState,
     pub finished_at_ms: Option<u64>,
     pub tombstoned: bool,
-    aiws_chunk: Option<ExecutorChannel>,
+    passing: Option<ExecutorChannel>,
     bytes: Usage,
     reserved: Usage,
 }
@@ -444,7 +428,7 @@ impl Store {
                     state: tomb.result.state,
                     finished_at_ms: Some(tomb.result.finished_at_ms),
                     tombstoned: true,
-                    aiws_chunk: None,
+                    passing: None,
                     bytes: Usage::default(),
                     reserved: Usage::default(),
                 },
@@ -496,14 +480,14 @@ impl Store {
                 state.version += 1;
                 atomic_replace_json(&dir.join("state.json"), &state)?;
             }
-            let aiws_chunk = request.aiws_chunk_channel();
-            let bytes = release_upload_and_measure(&dir, &request.spec, aiws_chunk, result.state);
+            let passing = request.passing_channel();
+            let bytes = release_upload_and_measure(&dir, &request.spec, passing, result.state);
             index.used.add(bytes);
             index.calls.insert(request.call_hash.clone(), name.clone());
             index.entries.insert(
                 name,
                 IndexEntry {
-                    aiws_chunk,
+                    passing,
                     digest: request.digest,
                     state: result.state,
                     finished_at_ms: Some(result.finished_at_ms),
@@ -696,7 +680,7 @@ impl Store {
                 state: ExecutorOpState::Starting,
                 finished_at_ms: None,
                 tombstoned: false,
-                aiws_chunk: record.aiws_chunk_channel(),
+                passing: record.passing_channel(),
                 bytes: Usage::default(),
                 reserved,
             },
@@ -762,7 +746,7 @@ impl Store {
             }
         }
         if let Some(entry) = index.entries.get_mut(key_hash) {
-            let bytes = release_upload_and_measure(&dir, &request.spec, entry.aiws_chunk, final_result.state);
+            let bytes = release_upload_and_measure(&dir, &request.spec, entry.passing, final_result.state);
             let reserved = entry.reserved;
             entry.state = final_result.state;
             entry.finished_at_ms = Some(final_result.finished_at_ms);
@@ -827,7 +811,7 @@ impl Store {
     ) -> Result<(Vec<u8>, u64), ExecutorError> {
         if channel == ExecutorChannel::Upload
             && self.entry(key_hash).is_some_and(|entry| {
-                entry.aiws_chunk == Some(channel) && entry.state == ExecutorOpState::Succeeded
+                entry.passing == Some(channel) && entry.state == ExecutorOpState::Succeeded
             })
         {
             return Err(ExecutorError::new(ExecutorErrorCode::ResultExpired, "AIWS upload was consumed"));
@@ -848,8 +832,8 @@ impl Store {
                 .entries
                 .iter()
                 .filter(|(_, e)| {
-                    let retention = if e.aiws_chunk.is_some() {
-                        retention_secs.min(AIWS_CHUNK_RETENTION_SECS)
+                    let retention = if e.passing == Some(ExecutorChannel::Content) {
+                        retention_secs.min(RANGE_RETENTION_SECS)
                     } else {
                         retention_secs
                     };
@@ -1024,34 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn short_retention_only_applies_to_managed_aiws_transfer_chunks() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("ledger"), "did:dev:a").unwrap();
-        let profile = buckyos_api::aiws_node_profile_id("did:dev:a", "agent", "ws", false);
-        let hash = "a".repeat(64);
-        let path = format!("/work/.buckyos-aiws/artifacts/{hash}");
-        let range = |path: &str, length| ExecutorOpSpec::Read { path: path.into(), offset: 0, length };
-        let cases = [
-            ("dev", range(&path, Some(4))),
-            (profile.as_str(), range(&path, None)),
-            (&profile, range(&format!("/work/artifacts/{hash}"), Some(4))),
-            (&profile, range("/work/.buckyos-aiws/artifacts/unrelated", Some(4))),
-            (&profile, ExecutorOpSpec::Write {
-                path: path.clone(), mode: buckyos_api::ExecutorWriteMode::Replace,
-                expected_hash: None, expected_size: None, content_length: 0,
-                content_hash: buckyos_api::executor_content_hash(&[]),
-            }),
-            (&profile, ExecutorOpSpec::AiwsJob {
-                job: serde_json::json!({"id":"github.bundle"}), execution_timeout_ms: 30_000,
-            }),
-        ];
-        for (profile, spec) in cases {
-            assert!(request(&store, "id", "call", profile, spec).aiws_chunk_channel().is_none());
-        }
-    }
-
-    #[test]
-    fn aiws_chunk_gc_restores_admission_and_preserves_dedupe_across_restarts() {
+    fn a_copy_leaves_its_transfer_budget_and_keeps_dedupe_across_restarts() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("ledger");
         let store = Store::open(&root, "did:dev:a").unwrap();
@@ -1060,18 +1017,17 @@ mod tests {
             max_transfer_bytes: 2 * 1024 * 1024,
             ..Default::default()
         };
-        let profile = |coding| buckyos_api::aiws_node_profile_id("did:dev:a", "agent", "ws", coding);
         let data = vec![42; limits.max_file_bytes as usize];
         let hash = buckyos_api::executor_content_hash(&data);
-        let path = format!("/work/.buckyos-aiws/artifacts/{}", hash.strip_prefix("sha256:").unwrap());
-        let read = request(&store, "r", "r", &profile(false), ExecutorOpSpec::Read {
+        let path = "/work/big.bin".to_string();
+        let read = request(&store, "r", "r", "dev", ExecutorOpSpec::Read {
             path: path.clone(), offset: 0, length: Some(limits.max_file_bytes),
         });
-        let write = request(&store, "w", "w", &profile(true), ExecutorOpSpec::Write {
-            path: format!("{path}.part-run_abc.2"), mode: buckyos_api::ExecutorWriteMode::Replace,
+        let write = request(&store, "w", "w", "dev", ExecutorOpSpec::Write {
+            path: format!("{path}.part"), mode: buckyos_api::ExecutorWriteMode::Replace,
             expected_hash: None, expected_size: None, content_length: limits.max_file_bytes, content_hash: hash,
         });
-        let job = request(&store, "bundle", "bundle", &profile(false), ExecutorOpSpec::AiwsJob {
+        let job = request(&store, "bundle", "bundle", "dev", ExecutorOpSpec::AiwsJob {
             job: serde_json::json!({"id":"github.bundle"}), execution_timeout_ms: 30_000,
         });
         let finished = now_ms();
@@ -1102,7 +1058,7 @@ mod tests {
         assert!(!store.status(&write.key_hash).unwrap().expired);
         assert_eq!(store.read_chunk(&write.key_hash, ExecutorChannel::Upload, 0, 4).unwrap().0, [42; 4]);
         let receipt = buckyos_api::ExecutorFileResult {
-            path: format!("{path}.part-run_abc.2"), size: limits.max_file_bytes, ..Default::default()
+            path: format!("{path}.part"), size: limits.max_file_bytes, ..Default::default()
         };
         store.publish_result(&write.key_hash, ExecutorOpResult {
             finished_at_ms: finished + 299_999, file: Some(receipt.clone()), ..result

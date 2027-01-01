@@ -18,13 +18,23 @@ Deno.test('device command and file errors distinguish operation storage limits f
     equal(commandCodeText('TARGET_REFUSED', { detail: `aiws.buckyos.command: the device refused the command: ${detail}` }), message)
     equal(commandCodeText('TARGET_REFUSED', { detail: `the device refused the command: ${detail}` }), message)
     equal(commandCodeText('FILE_FAILED', { detail: `${detail} (used_bytes=100, reserved_bytes=20)` }), message)
-    equal(commandCodeText('FILE_FAILED', { detail: 'operation ledger reached max_transfer_bytes' }), '文件传输额度不足，请检查 max_transfer_bytes。')
-    equal(commandCodeText('COMMAND_REBIND_REQUIRED'), '请升级此宏，重新绑定命令，核对授权后再发布。')
     equal(commandCodeText('FILE_FAILED', { detail: 'operation ledger reached max_records' }), '文件读写失败。operation ledger reached max_records')
     equal(commandCodeText('TARGET_REFUSED', { detail: 'access denied' }), '设备拒绝了这条命令。access denied')
     equal(commandCodeText('COMMAND_FAILED', { detail }), `命令没能启动。${detail}`)
     setAiwsLocale('en')
     equal(commandCodeText('FILE_FAILED', { detail }), 'The node cannot save this operation record within its storage quota. Try again after expired records are cleared, or ask an administrator to check max_store_bytes.')
+  } finally {
+    setAiwsLocale(null)
+  }
+})
+
+Deno.test('a refusal names the commands or the machine field it is about', () => {
+  setAiwsLocale('zh-CN')
+  try {
+    equal(commandCodeText('COMMAND_DENIED', { commands: ['gh', 'workspace'] }), '工作区所有者还没有允许这些命令：gh、workspace')
+    equal(commandCodeText('COMMAND_DENIED'), '工作区所有者没有允许这条命令。')
+    equal(commandCodeText('RUNTIME_UNAVAILABLE'), '选的这台机器现在不能用，请换一台。')
+    equal(commandCodeText('DEV_MODE_OFF').includes('开发者模式'), true)
   } finally {
     setAiwsLocale(null)
   }

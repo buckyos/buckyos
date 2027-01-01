@@ -234,6 +234,7 @@ impl Srv {
         let mut ex = Exec::of(self, claimed["run_token"].as_str().unwrap(), run_id, attempt, claimed["stage"]["manifest"].clone());
         ex.devices = devices;
         let stage = claimed["stage"].clone();
+        ex.runtime = stage["runtime"].clone();
         for step in stage["steps"].as_array().into_iter().flatten() {
             ex.device(step).await;
         }
@@ -320,6 +321,7 @@ pub struct Exec<'a> {
     /// What the model said when it stopped (`proc.report { summary }`).
     pub said: std::sync::Mutex<Option<String>>,
     pub devices: Option<Devices>,
+    pub runtime: Value,
     pub asked: std::sync::Mutex<std::collections::HashMap<String, u64>>,
 }
 
@@ -329,7 +331,7 @@ fn key_of(v: &Value) -> String {
 
 impl<'a> Exec<'a> {
     pub fn of(srv: &'a Srv, rt: &str, run_id: &str, attempt: u64, manifest: Value) -> Exec<'a> {
-        Exec { srv, rt: rt.to_string(), run_id: run_id.to_string(), attempt, manifest, turns: AtomicU64::new(0), said: std::sync::Mutex::new(None), devices: None, asked: Default::default() }
+        Exec { srv, rt: rt.to_string(), run_id: run_id.to_string(), attempt, manifest, turns: AtomicU64::new(0), said: std::sync::Mutex::new(None), devices: None, runtime: Value::Null, asked: Default::default() }
     }
 
     /// A call of the executor protocol with the run token; the raw kRPC answer.
@@ -478,16 +480,28 @@ impl<'a> Exec<'a> {
         Some(ended["result"]["result"].clone())
     }
 
-    async fn step(&self, req:&Value) -> Value {
-        let nth={
-            let mut asked=self.asked.lock().unwrap();
-            let n=asked.entry(format!("{}/{}",req["id"],req["resource"])).or_insert(0);
-            *n+=1;
-            *n-1
+    async fn step(&self, op: &str, req: &Value) -> Value {
+        let name = req["name"].clone();
+        let mut p = if op == "exec" {
+            json!({ "phase": "begin", "name": name, "runtime_id": req["runtime"], "request": { "argv": req["argv"], "cwd": req["cwd"], "env": req["env"], "timeout_ms": req["timeout_ms"] } })
+        } else {
+            json!({ "phase": "begin", "name": name, "request": req["args"] })
         };
-        let p=json!({"phase":"begin","kind":"command","id":req["id"],"version":req["version"],"resource":req["resource"],"args":req["args"],"nth":nth});
+        if op == "exec" || name == "file.copy" {
+            if !p["runtime_id"].is_string() {
+                p["runtime_id"] = self.runtime["runtime_id"].clone();
+            }
+            p["device"] = json!({ "name": p["runtime_id"], "store_id": "st", "account": "dev" });
+        }
+        p["nth"] = {
+            let mut asked = self.asked.lock().unwrap();
+            let n = asked.entry(format!("{} {} {}", p["runtime_id"], name, p["request"])).or_insert(0);
+            *n += 1;
+            json!(*n - 1)
+        };
         let begun = self.call("proc.step", p).await;
-        let v = begun["result"].clone();
+        let mut v = begun["result"].clone();
+        v["action"] = name;
         if let Some(e) = v["error"].as_object().or(begun["error"].as_object()) {
             return json!({ "error": e["detail"], "code": e.get("sub_code").filter(|c| !c.is_null()).or(e.get("code")) });
         }
@@ -507,7 +521,7 @@ impl<'a> Exec<'a> {
         let declared = if self.manifest.is_object() { self.manifest.clone() } else { req["declare"].clone() };
         let refused = *m.refuse.lock().unwrap();
         match op {
-            "buckyos.command" => self.step(req).await,
+            "buckyos.command" | "exec" => self.step(op, req).await,
             "sql" => {
                 let mut args = json!({ "query": req["query"], "params": req["params"] });
                 if !self.manifest.is_object() {

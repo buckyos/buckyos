@@ -511,24 +511,29 @@ export default async function main(aiws) {
 
 Deno.test('commands simulate a declared call without starting a process', async () => {
   const dir = await workdir(`export default async function main(aiws) {
-    aiws.declare({ inputs: { sales: ['月份', '客户'] }, commands: [{ id: 'bucket.ls', version: 1, resource: 'builds', max_calls: 1 }] })
+    aiws.declare({ inputs: { sales: ['月份', '客户'] }, commands: ['bucket.ls', 'gh'] })
     const call = aiws.buckyos.command
-    const page = await call('bucket.ls', {resource: 'builds', limit: 2})
-    let refused = 0
-    for (const c of [() => call('bucket.ls', {resource:'other'}), () => call('executor.exec', {resource:'builds'}), () => call('bucket.ls', {resource:'builds'})]) {
-      try { await c() } catch { ++refused }
+    const page = await call('bucket.ls', { target: 'obj://bucket/app/builds/', limit: 2 })
+    const run = await aiws.exec('gh', ['issue', 'list', '-L', 5])
+    const refused = []
+    for (const c of [() => call('bucket.stat', {}), () => call('gh', {}), () => aiws.exec('bucket.ls'), () => aiws.exec('codex'), () => aiws.exec('gh', 'issue list'), () => aiws.exec('gh', [], { account: 'root' })]) {
+      try { await c() } catch (e) { refused.push(e.message) }
     }
-    aiws.facts({ page, refused, old: Boolean(aiws.copy || aiws.runtime) })
+    aiws.facts({ page, run, refused })
     aiws.result.rows('changes', 'sales', [{ 客户: '甲', 状态: '已结算' }, { _id: 'r2', 状态: '未结算' }], { key: '客户' })
     aiws.result.rows('nothing', 'sales', [], { key: ['客户'], fields: ['状态'] })
   }`)
-  const host = createBridgeHost({ tool: async () => ({ status: 'ok' }), infer: async () => ({ text: '' }) })
+  const previewed = []
+  const host = createBridgeHost({ tool: async (name, args) => { previewed.push([name, args]); return { status: 'ok' } }, infer: async () => ({ text: '' }) })
   const { code, results, stderr } = await runBridged(dir, (op, req) => host.handle(op, req))
   assertEquals(code, 0, stderr)
-  assertEquals(results.facts, { page: {simulated:true}, refused: 3, old: false })
+  assertEquals([results.facts.page, results.facts.run], [{ simulated: true }, { simulated: true }])
+  assertEquals(previewed, [['command_preview', { name: 'bucket.ls', args: { target: 'obj://bucket/app/builds/', limit: 2 } }]])
+  assertEquals(results.facts.refused.length, 6)
+  for (const [i, why] of ['not declared', 'custom command', 'BuckyOS command', 'not declared', 'list of texts', 'unknown option account'].entries()) assert(results.facts.refused[i].includes(why), results.facts.refused[i])
   assertEquals(results.results[0], { name: 'changes', type: 'rows', input: 'sales', rows: [{ 客户: '甲', 状态: '已结算' }, { _id: 'r2', 状态: '未结算' }], key: ['客户'], fields: ['客户', '状态'] })
   assertEquals(results.results[1].fields, ['客户', '状态'])
-  assertEquals(results.declare.commands[0].id, 'bucket.ls')
+  assertEquals(results.declare.commands, ['bucket.ls', 'gh'])
 })
 
 Deno.test('commands: no AI, Zone or keyless rows beside them', async () => {
@@ -537,6 +542,8 @@ Deno.test('commands: no AI, Zone or keyless rows beside them', async () => {
     [`aiws.declare({ inputs: { sales: ['客户'] }, commands: [] }); aiws.result.rows('x', 'sales', [{ 状态: '已结算' }])`, 'needs _id or its key'],
     [`aiws.declare({ inputs: { sales: ['客户'] }, commands: [] }); aiws.result.rows('x', 'sales', [])`, 'name the fields'],
     [`aiws.declare({inputs:{}, targets:{}})`, 'unknown key targets'],
+    [`aiws.declare({inputs:{}, commands:[{ id: 'bucket.ls' }]})`, 'is not a command name'],
+    [`aiws.declare({inputs:{}, commands:['gh', 'gh']})`, 'declared twice'],
   ]) {
     const { code, results } = await run(await workdir(`export default async function main(aiws) { ${body} }`))
     assertEquals(code, 1)
@@ -544,49 +551,37 @@ Deno.test('commands: no AI, Zone or keyless rows beside them', async () => {
   }
 })
 
-Deno.test('media progress template only requests the bound task and an approved child', async () => {
-  const example = new URL('../examples/media-progress/', here)
-  const [grant] = JSON.parse(await Deno.readTextFile(new URL('grants.example.json', example)))
-  const dir = await workdir(await Deno.readTextFile(new URL('main.js', example)))
-  const { code, results, calls } = await runBridged(dir, (op, req) => {
-    assertEquals(op, 'buckyos.command')
-    assertEquals([req.id, req.version, req.resource], [grant.id, grant.version, grant.resource])
-    const child = req.args.child
-    assert(!child || grant.binding.children.includes(child))
-    return { result: { task: { task_id: child ?? grant.binding.task_id, phase: 'running', progress: { percent: child ? 80 : 50 } } } }
+Deno.test('the media progress example shows a task and its children', async () => {
+  const dir = await workdir(await Deno.readTextFile(new URL('../examples/media-progress/main.js', here)))
+  await Deno.writeTextFile(`${dir}/request.json`, JSON.stringify({ params: { task: 'transcode-main' } }))
+  const task = (task_id, percent) => ({ task_id, phase: 'running', progress: { percent } })
+  const { code, results, calls, stderr } = await runBridged(dir, (op, req) => {
+    assertEquals([op, req.name, req.args], ['buckyos.command', 'task.get', { task_id: 'transcode-main' }])
+    return { result: { task: task('transcode-main', 50), children: { items: [task('transcode-720p', 80)], next_cursor: null } } }
   })
-  assertEquals(code, 0)
-  assertEquals(calls.length, grant.max_calls)
+  assertEquals(code, 0, stderr)
+  assertEquals(calls.length, 1)
   assertEquals(results.results[0].markdown, 'transcode-main running 50%\ntranscode-720p running 80%')
 })
 
-Deno.test('a published process takes business inputs and file handoff is a distinct call', async () => {
+Deno.test('a program takes its arguments and options as they are, and a failure is a result', async () => {
   const dir = await workdir(`export default async function main(aiws) {
-    aiws.declare({ inputs: {}, commands: [
-      { id: 'external.run', version: 1, resource: 'dev', max_calls: 1 },
-      { id: 'file.copy', version: 1, resource: 'sign', max_calls: 1 },
-    ] })
-    const call = aiws.buckyos.command
-    let rejected = 0
-    for (const key of ['program','cwd','argv','env','profile','binding','target','agent','token','timeout_ms']) {
-      try { await call('external.run', {resource:'dev', [key]:'other'}) } catch { rejected++ }
-    }
-    const receipt = await call('external.run', {resource:'dev', task:'build'})
-    const sha256 = 'a'.repeat(64)
-    try { await call('file.copy', {resource:'sign',sha256,from:'other'}) } catch { rejected++ }
-    await call('file.copy', {resource:'sign',sha256,size:123})
-    aiws.facts({ rejected, receipt })
+    aiws.declare({ inputs: {}, commands: ['gh', 'file.copy'] })
+    const receipt = await aiws.exec('gh', ['issue', 'list', '-R', 'a/b; rm -rf /'], { runtime: 'rt_dev', cwd: 'src', env: { NO_COLOR: '1' }, timeout_ms: 60000 })
+    await aiws.buckyos.command('file.copy', { from: { runtime: 'a', path: 'x' }, to: { runtime: 'b', path: 'y' } })
+    aiws.facts({ receipt })
   }`)
-  const receipt = { state: 'exited', exit_code: 17, stdout: 'a', stderr: 'b', truncated: false }
-  const { code, results, calls, stderr } = await runBridged(dir, (_, req) => {
-    if (req.id === 'external.run') {
-      assertEquals(req.args, { task: 'build' })
+  const receipt = { state: 'exited', exit_code: 17, stdout: 'a', stderr: 'b' }
+  const { code, results, calls, stderr } = await runBridged(dir, (op, req) => {
+    const { declare: _, id: __, op: ___, ...rest } = req
+    if (op === 'exec') {
+      assertEquals(rest, { name: 'gh', argv: ['issue', 'list', '-R', 'a/b; rm -rf /'], runtime: 'rt_dev', cwd: 'src', env: { NO_COLOR: '1' }, timeout_ms: 60000 })
       return { result: receipt }
     }
-    assertEquals(req.args, { sha256: 'a'.repeat(64), size: 123 })
+    assertEquals(rest, { name: 'file.copy', args: { from: { runtime: 'a', path: 'x' }, to: { runtime: 'b', path: 'y' } } })
     return { result: { state: 'completed' } }
   })
   assertEquals(code, 0, stderr)
   assertEquals(calls.length, 2)
-  assertEquals(results.facts, { rejected: 11, receipt })
+  assertEquals(results.facts, { receipt })
 })

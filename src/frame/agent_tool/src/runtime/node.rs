@@ -299,6 +299,11 @@ impl NodeClient {
                             Some(m.request_id.clone())
                         }
                         ExecutorServerMessage::QueryOk(m) => Some(m.request_id.clone()),
+                        // An executor of an earlier release names no request it cannot read; alone in waiting, it is that one.
+                        ExecutorServerMessage::Error(m) if m.request_id.is_none() && m.error.code == ExecutorErrorCode::ProtocolError => {
+                            let pending = pending.lock().unwrap();
+                            pending.keys().next().filter(|_| pending.len() == 1).cloned()
+                        }
                         ExecutorServerMessage::Error(m) => m.request_id.clone(),
                         ExecutorServerMessage::Pong(m) => Some(m.request_id.clone()),
                         ExecutorServerMessage::Closing(_) => break,
@@ -1477,6 +1482,7 @@ fn settled_status(status: ExecutorOpStatus, what: &str) -> Result<ExecutorOpStat
 /// a tool call: workspace placement (existence, identity metadata, mkdir)
 /// and the default directory of a session (integration TODO §3.4). Every
 /// operation is one remote operation with its own locator under `ops_dir`.
+#[derive(Clone)]
 pub struct RemoteNodeTarget {
     client: Arc<NodeClient>,
     described: ExecutorDescribeOk,
@@ -2496,6 +2502,47 @@ mod tests {
         assert!(error.effect_unknown && error.message.contains("not known whether operation operation"), "{error:?}");
         let sent = connector.sent();
         assert!(sent.len() >= 2 && sent.iter().all(|op| op == "operation"), "{sent:?}");
+    }
+
+    /// An executor that reads no programs, as the ones released first: it answers without the request's id.
+    struct OlderConnector(Arc<DroppingConnector>);
+
+    #[async_trait]
+    impl NodeExecutorConnector for OlderConnector {
+        async fn connect(&self, run: &str) -> std::io::Result<Box<dyn NodeIo>> {
+            let mut inner = self.0.connect(run).await?;
+            let (client, mut server) = tokio::io::duplex(8192);
+            tokio::spawn(async move {
+                let mut login = Some(());
+                while let Ok(Some(ExecutorFrame::Control(bytes))) = read_executor_frame(&mut server).await {
+                    if login.take().is_some() {
+                        inner.write_all(&encode_executor_control(&serde_json::from_slice::<Value>(&bytes).unwrap()).unwrap()).await.unwrap();
+                        let Ok(Some(ExecutorFrame::Control(reply))) = read_executor_frame(&mut inner).await else { return };
+                        server.write_all(&encode_executor_control(&serde_json::from_slice::<Value>(&reply).unwrap()).unwrap()).await.unwrap();
+                        continue;
+                    }
+                    let reply = json!({"type": "error", "error": {"code": "protocol_error", "message": "invalid type: map, expected a string"}});
+                    server.write_all(&encode_executor_control(&reply).unwrap()).await.unwrap();
+                }
+            });
+            Ok(Box::new(client))
+        }
+
+        async fn session_token(&self) -> Result<String, String> { self.0.session_token().await }
+
+        fn executor_target(&self) -> Option<super::super::executor::ExecutorTarget> { self.0.executor_target() }
+    }
+
+    #[tokio::test]
+    async fn an_executor_that_cannot_read_a_program_says_so_at_once() {
+        let connector = Arc::new(OlderConnector(DroppingConnector::new(true, 0)));
+        let client = NodeClient::new(connector, "executor", "user", "runtime", crate::llm_bash::new_run_binding_slot(), "run", None);
+        let env = BTreeMap::new();
+        let program = RemoteOp::Exec {
+            cmd: ExecutorCommand::Program { program: "true".into(), args: vec![], max_output_bytes: 1 }, cwd: "/tmp", env: &env, timeout_ms: 1000,
+        };
+        let error = tokio::time::timeout(Duration::from_secs(5), client.submit(&operation(), &program)).await.unwrap().unwrap_err();
+        assert!(error.code == ExecutorErrorCode::ProtocolError && !error.effect_unknown, "{error:?}");
     }
 
     #[test]

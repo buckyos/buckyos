@@ -53,8 +53,12 @@ pub trait Authenticator: Send + Sync {
     async fn share_author(&self, principal: &str) -> Result<Caller, AccessDenial> {
         Ok(self.caller_for(principal).await)
     }
-    /// The Agents of the account `owner` as `(AgentId, DID)`: whom a hosted run it starts can be handed to.
-    async fn agents_of(&self, owner: &str) -> Result<Vec<(String, String)>, String>;
+    /// The Agents of the account `owner`: whom a hosted run it starts can be handed to.
+    async fn agents_of(&self, owner: &str) -> Result<Vec<OwnedAgent>, String>;
+    /// Whether BuckyOS is in developer mode. When that cannot be read it is not.
+    async fn dev_mode(&self) -> bool {
+        false
+    }
     /// Is the account `principal` an active Zone administrator (T0-16: installing from a package file is theirs, §3.7)?
     async fn is_admin(&self, _principal: &str) -> bool {
         false
@@ -63,6 +67,13 @@ pub trait Authenticator: Send + Sync {
     async fn signer_directory(&self, _installer: &str) -> buckyos_api::pikg_trust::SignerDirectory {
         Default::default()
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OwnedAgent {
+    pub agent_id: String,
+    pub did: String,
+    pub read_only: bool,
 }
 
 /// The kind of a principal from its form alone.
@@ -87,6 +98,8 @@ pub struct StaticTokens {
     /// The Zone's sign-in switches.
     #[serde(default)]
     pub sso: SsoSettings,
+    #[serde(default)]
+    pub dev_mode: bool,
     #[serde(skip)]
     pub source: Option<std::path::PathBuf>,
 }
@@ -241,26 +254,34 @@ impl Authenticator for StaticTokens {
             }
             StaticClass::External => Caller::external(&id.principal),
             StaticClass::Service => Caller::service(&id.principal),
-            StaticClass::Agent => match &id.owner {
-                Some(o) => Caller::agent_of(&id.principal, o),
-                None => Caller::agent(&id.principal),
-            },
+            StaticClass::Agent => {
+                let mut c = match &id.owner {
+                    Some(o) => Caller::agent_of(&id.principal, o),
+                    None => Caller::agent(&id.principal),
+                };
+                c.agent_read_only = id.agent_read_only;
+                c
+            }
         }
     }
     /// The `agent` identities naming `owner`; the AgentId is their `app_id`, or what their DID names.
-    async fn agents_of(&self, owner: &str) -> Result<Vec<(String, String)>, String> {
-        let mut out: Vec<(String, String)> = self
+    async fn agents_of(&self, owner: &str) -> Result<Vec<OwnedAgent>, String> {
+        let mut out: Vec<OwnedAgent> = self
             .tokens
             .values()
             .filter(|t| t.class == StaticClass::Agent && t.owner.as_deref() == Some(owner))
             .filter_map(|t| {
                 let id = t.app_id.clone().or_else(|| name_lib::DID::from_str(&t.principal).ok().and_then(|d| buckyos_api::AgentId::from_agent_did(&d).ok()).map(|a| a.to_string()))?;
-                Some((id, t.principal.clone()))
+                Some(OwnedAgent { agent_id: id, did: t.principal.clone(), read_only: t.agent_read_only })
             })
             .collect();
         out.sort();
         out.dedup();
         Ok(out)
+    }
+    async fn dev_mode(&self) -> bool {
+        let fresh: Option<Self> = self.source.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok());
+        fresh.as_ref().unwrap_or(self).dev_mode
     }
     async fn is_admin(&self, principal: &str) -> bool {
         self.tokens.values().any(|t| t.principal == principal && t.class == StaticClass::Account && t.admin)
@@ -521,7 +542,12 @@ impl Authenticator for RuntimeAuth {
         Ok(Caller::account(principal, user.user_type == UserType::Limited))
     }
     /// From system-config: `users/<owner>/agents/<id>/spec` (a trusted source, never a request parameter).
-    async fn agents_of(&self, owner: &str) -> Result<Vec<(String, String)>, String> {
+    async fn dev_mode(&self) -> bool {
+        let Ok(runtime) = buckyos_api::get_buckyos_api_runtime() else { return false };
+        let Ok(client) = runtime.get_system_config_client().await else { return false };
+        client.is_buckyos_dev_mode_enabled().await.unwrap_or(false)
+    }
+    async fn agents_of(&self, owner: &str) -> Result<Vec<OwnedAgent>, String> {
         use buckyos_api::{agent_spec_key, get_buckyos_api_runtime, AgentId, AgentSpec, SystemConfigError};
         let client = get_buckyos_api_runtime().map_err(|e| e.to_string())?.get_system_config_client().await.map_err(|e| e.to_string())?;
         let names = match client.list(&format!("users/{owner}/agents")).await {
@@ -535,7 +561,11 @@ impl Authenticator for RuntimeAuth {
             match client.get(&agent_spec_key(owner, &agent)).await {
                 Ok(v) => {
                     if let Ok(spec) = serde_json::from_str::<AgentSpec>(&v.value) {
-                        out.push((spec.agent_id.to_string(), spec.agent_did.to_string()));
+                        out.push(OwnedAgent {
+                            agent_id: spec.agent_id.to_string(),
+                            did: spec.agent_did.to_string(),
+                            read_only: spec.permission_mode == buckyos_api::AgentPermissionMode::ReadOnly,
+                        });
                     }
                 }
                 Err(SystemConfigError::KeyNotFound(_)) => {}

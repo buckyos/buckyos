@@ -1,7 +1,12 @@
-import { surface, text } from '../src/blocks.mjs'
-import { assets, backOp, backs, frontOp, fronts, tidyOp } from './macros.mjs'
+import { surface, text } from './blocks.mjs'
+import { assets, backOp, backs, commands, frontOp, fronts, tidyOp } from './macros.mjs'
 import { tables } from './schema.mjs'
 
+const TOOL = 'https://raw.githubusercontent.com/buckyos/buckyos/main/src/tools/buckyos-agent/aiws-packages/vibe-coding/console/device/workspace.py'
+const INSTALL = {
+  unix: 'sudo curl -fsSL --create-dirs -o /usr/local/bin/aiws-workspace ' + TOOL + ' && sudo chmod 755 /usr/local/bin/aiws-workspace',
+  windows: 'irm ' + TOOL + ' -OutFile $env:TEMP\\aiws-workspace.py; python $env:TEMP\\aiws-workspace.py install',
+}
 const letters = 'abcdefghijklmnopqrstuvwxyz'
 const commits = []
 const add = (message, ...parts) => commits.push({ message, operations: parts.flat() })
@@ -48,20 +53,15 @@ add('建立画布和样板',
   folder('macros', 'data', 'w', '宏'),
 )
 
-const shared = ['versions', 'tasks', 'todos', 'ops', 'issues', 'pulls', 'repos', 'runtimes', 'files', 'prompts']
+const shared = ['versions', 'tasks', 'todos', 'ops', 'issues', 'pulls', 'repos', 'files', 'prompts']
 add('建立数据表', ...shared.map((name, i) => table(name, 'records', letters[i])), table('topics', 'bench-content', 'a'))
 
-add('填入提示词和 Runtime 说明',
+add('填入提示词',
   records('prompts', [
     ['plan', { 操作: '生成计划', 提示词: '为任务「{{任务}}」制定开发计划。\n\n目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n现有计划：\n{{现有计划}}\n\n先看清仓库里的说明和现有实现，再拆成能独立完成、独立验证的小项。' }],
     ['run', { 操作: '执行', 提示词: '在当前任务目录里完成下面这一项，任务是「{{任务}}」。\n\n{{TODO}}\n\n任务目标：{{目标}}\n附加意图：{{附加意图}}\n\n遵循仓库里的 AGENTS.md。工作分支是 {{分支}}，不要切换分支，不要推送。补齐测试并运行，完成后提交，再用几句话说明改了什么、验证了什么、还有什么没做。' }],
     ['review', { 操作: '审查', 提示词: '审查任务「{{任务}}」。只读，不修改文件。\n\n审查对象：{{对象}}\n目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n检查正确性、改动范围、回归风险和测试覆盖，结论写清文件和行。' }],
     ['test', { 操作: '测试', 提示词: '为任务「{{任务}}」做测试并写报告。不修改受版本管理的文件。\n\n{{TODO}}\n\n检查对象：{{对象}}\n候选包：{{候选包}}\n目标：{{目标}}\n附加意图：{{附加意图}}\n\n逐项写出环境、命令、结果和没有验证的部分。' }],
-  ]),
-  records('runtimes', [
-    ['linux', { 名称: 'Linux 开发机', 系统: 'Linux', 资源别名: 'linux', 说明: '资源别名要和主人批准的设备别名一致。' }],
-    ['macos', { 名称: 'Mac 开发机', 系统: 'macOS', 资源别名: 'macos' }],
-    ['windows', { 名称: 'Windows 开发机', 系统: 'Windows', 资源别名: 'windows' }],
   ]),
 )
 
@@ -71,7 +71,7 @@ const showing = { op: 'or', args: [cmp('versions', '隐藏', 'is_empty'), cmp('v
 const versionViews = { versions: 'versions-view', hidden: 'hidden-view' }
 const versionTable = { tables: { versions: 'versions' } }
 add('布置工作区配置',
-  text('config-intro', 'config', 'a', null, '# VibeCoding 控制台\n1. 添加仓库，勾选主仓。\n2. 新建版本，在它的工作台里整理意图、创建任务。\n3. 要同步 GitHub，或让开发机干活时，再请工作区主人在右上角菜单的「系统命令与资源」里批准，并在下面发布用到的宏。\n\n只整理意图、建版本和任务，用不到开发机。\n\n[未规划意图](#backlog)　[版本样板](#bench)　[任务样板](#s-task)'),
+  text('config-intro', 'config', 'a', null, '# VibeCoding 控制台\n1. 添加仓库，勾选主仓。\n2. 新建版本，在它的工作台里整理意图、创建任务。\n3. 要同步 GitHub，或让开发机干活时，请工作区主人在右上角菜单打开「命令授权」，点「允许」。\n\n只整理意图、建版本和任务，用不到开发机，也不用授权。\n\n[未规划意图](#backlog)　[版本样板](#bench)　[任务样板](#s-task)'),
   text('config-versions', 'config', 'b', null, '## 版本\n没有指明版本的操作归到默认版本。做完的版本可以收起，它的画布、任务和记录都留着。'),
   view('versions-view', 'config', 'c', 'versions', '版本', [['名称', 140], ['工作台', 150], ['状态', 90], ['默认', 80], ['目标分支', 120], ['说明', 240]], { filter: showing }),
   press('new-version', 'config', 'd', '新建版本', front('version', { blocks: versionViews, samples: { version: 's-version' }, ...versionTable })),
@@ -79,15 +79,14 @@ add('布置工作区配置',
   press('hide-version', 'config', 'ea', '收起选中的版本', front('hide', { blocks: { picked: 'versions-view' }, ...versionTable, config: { hide: true } })),
   view('hidden-view', 'config', 'eb', 'versions', '收起的版本', [['名称', 140], ['工作台', 150], ['状态', 90], ['默认', 80], ['说明', 240]], { filter: cmp('versions', '隐藏', 'eq', true) }),
   press('show-version', 'config', 'ec', '恢复选中的版本', front('hide', { blocks: { picked: 'hidden-view' }, ...versionTable, config: { hide: false } })),
-  text('config-repos', 'config', 'f', null, '## 仓库\n「名称」要与设备配置里的授权仓库一致。填写地址不会授予访问权限。版本没有写目标分支时，用这里的目标分支。'),
+  text('config-repos', 'config', 'f', null, '## 仓库\n「名称」要与开发机配置里的仓库名一致。Issue 和 PR 用机器上 `gh` 登录的账号读取，它能看到哪些仓库由 GitHub 决定。版本没有写目标分支时，用这里的目标分支。'),
   view('repos-view', 'config', 'g', 'repos', '仓库', [['名称', 110], ['地址', 260], ['目标分支', 100], ['主仓', 80], ['布局', 100], ['目录', 120], ['同步 Issue', 110], ['同步 PR', 100], ['同步结果', 200], ['同步时间', 150]]),
   press('add-repo', 'config', 'h', '添加仓库', front('repo', { tables: { repos: 'repos' } })),
-  text('config-runtime', 'config', 'i', null, '## Runtime 和私有文件\n这张表用来挑设备：创建任务时选「想用的平台」和「首选 Runtime」，准备环境时选实际的那台。写在表里不等于获准使用，设备由工作区主人批准，「资源别名」要和批准时的别名一致，批准有变化后重新发布下面的宏。同一系统有第二台设备时，加一行，并在下面三个设备宏的 `commands` 里加上它的别名再发布。\n\n私有文件只写清单名和要放的位置，文件内容和它在设备上的路径留在设备配置里，不进入工作区。'),
-  view('runtimes-view', 'config', 'j', 'runtimes', 'Runtime', [['名称', 160], ['系统', 90], ['资源别名', 100], ['说明', 320]]),
+  text('config-machine', 'config', 'i', null, '## 开发机和私有文件\n准备环境、生成计划和执行，用的是分配给 Agent 的机器。每台机器装一次项目工具 `aiws-workspace`，再把仓库和执行者写进用户目录下的 `.aiws-workspace.json`，写法见[控制台说明](https://github.com/buckyos/buckyos/blob/main/src/tools/buckyos-agent/aiws-packages/vibe-coding/console/README.md)。\n\nLinux、macOS：\n`' + INSTALL.unix + '`\n\nWindows（PowerShell）：\n`' + INSTALL.windows + '`\n\n在哪台机器准备的环境，后面的计划和执行就在哪台。私有文件只写清单名和要放的位置，文件内容和它在机器上的路径留在机器的配置里，不进入工作区。'),
   view('files-view', 'config', 'k', 'files', '私有文件', [['清单名', 160], ['仓库', 110], ['放到', 200], ['必需', 80], ['说明', 240]]),
   text('config-prompts', 'config', 'l', null, '## 提示词\n可用 {{任务}}、{{目标}}、{{来源}}、{{TODO}}、{{附加意图}}、{{分支}}、{{对象}}、{{候选包}}、{{现有计划}}。改动从下一次执行起生效。'),
   view('prompts-view', 'config', 'm', 'prompts', '提示词', [['操作', 110], ['提示词', 640]]),
-  text('config-macros', 'config', 'n', null, '## 宏\n按钮做的事都写在宏里，可以打开修改，也可以换成输入输出相同的另一个。改过的宏由主人重新发布后生效。\n\n按钮用的前端宏：' + listed('front', fronts) + '\n\n同步 GitHub 和在设备上执行的宏：' + listed('back', backs) + '\n\n点名称打开代码。后面这几个要主人在下面的卡片里发布。'),
+  text('config-macros', 'config', 'n', null, '## 宏\n按钮做的事都写在宏里，可以打开修改，也可以换成输入输出相同的另一个。\n\n按钮用的前端宏：' + listed('front', fronts) + '\n\n同步 GitHub 和在开发机上执行的宏：' + listed('back', backs) + '\n\n点名称打开代码。后面这几个在主人点「允许」时发布，改过代码以后由主人在下面的卡片里再发布一次。'),
   ...Object.keys(backs).map((key, i) => macro(key, 'config', 'o' + letters[i])),
 )
 
@@ -102,7 +101,7 @@ add('布置未规划意图',
 )
 
 const forVersion = (source) => ({ filter: cmp(source, '版本', 'eq', { $param: 'version' }) })
-const newTask = (id, order, title, picked, config, placement) => press(id, 'bench', order, title, front('task', { blocks: { picked, runtimes: 'runtimes-view' }, samples: { task: 's-task' }, tables: { tasks: 'tasks', ops: 'ops' }, config }), placement)
+const newTask = (id, order, title, picked, config, placement) => press(id, 'bench', order, title, front('task', { blocks: { picked }, samples: { task: 's-task' }, tables: { tasks: 'tasks', ops: 'ops' }, config }), placement)
 const past = (id, page, order, line) => press(id, page, order, '查看运行', front('history', { blocks: { line }, tables: { ops: 'ops' } }))
 const lines = [['时间', 180], ['操作', 150], ['对象', 170], ['结果', 150], ['附加意图', 160], ['目标', 200], ['设备', 110], ['报告', 320], ['运行', 150]]
 const newestFirst = { sorts: [{ field_id: 'at', direction: 'desc' }] }
@@ -129,20 +128,19 @@ add('布置版本样板',
 
 const mine = (source, name) => ({ filter: cmp(source, name, 'eq', { $param: 'task' }) })
 const onTask = { task: 'task-view' }
-const andDevices = { ...onTask, runtimes: 'runtimes-view' }
 add('布置任务样板',
   view('task-view', 's-task', 'a', 'tasks', '任务信息', [['名称', 200], ['状态', 90], ['目标', 320], ['来源', 220]], { ...mine('tasks', '标识'), config: { layout: 'cards', card: { mode: 'summary', title: 'name', status: 'state', summary: 'goal' } } }),
-  press('do-goal', 's-task', 'b', '调整目标', front('goal', { blocks: andDevices, tables: { tasks: 'tasks', ops: 'ops' } })),
+  press('do-goal', 's-task', 'b', '调整目标', front('goal', { blocks: onTask, tables: { tasks: 'tasks', ops: 'ops' } })),
   press('do-plan', 's-task', 'c', '生成或调整计划', front('plan', { blocks: onTask, backends: { plan: 'plan' }, tables: { ops: 'ops' } })),
   view('todos-view', 's-task', 'd', 'todos', 'TODO', [['任务项', 260], ['状态', 150], ['说明', 320], ['结果', 280]], { ...mine('todos', '任务'), sorts: [{ field_id: 'order', direction: 'asc' }], config: { create_defaults: { task: { $param: 'task' } } } }),
-  press('do-run', 's-task', 'e', 'DO IT!', front('run', { blocks: { ...andDevices, todo: 'todos-view' }, backends: { run: 'run' }, tables: { ops: 'ops' } })),
+  press('do-run', 's-task', 'e', 'DO IT!', front('run', { blocks: { ...onTask, todo: 'todos-view' }, backends: { run: 'run' }, tables: { ops: 'ops' } })),
   press('do-state', 's-task', 'f', '设状态', front('state', { blocks: onTask, tables: { tasks: 'tasks', ops: 'ops' } })),
-  press('do-setup', 's-task', 'g', '准备开发环境', front('setup', { blocks: andDevices, backends: { setup: 'setup' }, tables: { ops: 'ops' } })),
-  view('env-view', 's-task', 'h', 'tasks', '开发环境', [['环境', 130], ['平台', 80], ['首选 Runtime', 130], ['所在设备', 90], ['分支', 210], ['当前提交', 130], ['目录', 260], ['提交', 130], ['候选包', 150], ['包摘要', 130], ['来源', 240], ['Agent 说明', 300], ['英文名', 120]], mine('tasks', '标识')),
+  press('do-setup', 's-task', 'g', '准备开发环境', front('setup', { blocks: onTask, backends: { setup: 'setup' }, tables: { ops: 'ops' } })),
+  view('env-view', 's-task', 'h', 'tasks', '开发环境', [['环境', 130], ['平台', 80], ['所在设备', 110], ['分支', 210], ['当前提交', 130], ['目录', 260], ['提交', 130], ['候选包', 150], ['包摘要', 130], ['来源', 240], ['Agent 说明', 300], ['英文名', 120], ['机器编号', 160]], mine('tasks', '标识')),
   view('ops-view', 's-task', 'i', 'ops', '执行记录', lines, { ...mine('ops', '任务'), ...newestFirst }),
   past('ops-open', 's-task', 'j', 'ops-view'),
   text('task-notes', 's-task', 'k', null, '## 笔记\n这里的内容每个任务各有一份。想让以后的任务多一份清单或图表，就加到「任务样板」里。'),
   view('task-version', 's-task', 'l', 'versions', '所属版本', [['名称', 160], ['工作台', 180], ['目标分支', 140]], { filter: cmp('versions', '标识', 'eq', { $param: 'version' }) }),
 )
 
-export const workspace = { assets, controls: [], commits }
+export const workspace = { assets, commands, commits }

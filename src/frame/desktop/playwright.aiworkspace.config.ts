@@ -36,6 +36,8 @@ process.env.AIWS_E2E_AGENT_PORT ??= freePort()
 process.env.AIWS_E2E_ZONE ??= join(tmpdir(), `aiws-e2e-zone-${process.env.AIWS_E2E_BACKEND_PORT}`)
 // the service's data folder: a spec truncates a Workspace's history there as the hourly sweep does after 30 days
 process.env.AIWS_E2E_DATA ??= join(tmpdir(), `aiws-e2e-data-${process.env.AIWS_E2E_BACKEND_PORT}`)
+// the static identities: a spec switches developer mode there (`devMode` of commandMacros.ts)
+process.env.AIWS_E2E_AUTH ??= join(tmpdir(), `aiws-e2e-auth-${process.env.AIWS_E2E_BACKEND_PORT}.json`)
 const backend = `http://127.0.0.1:${process.env.AIWS_E2E_BACKEND_PORT}`
 const ndmBackend = `http://127.0.0.1:${process.env.AIWS_E2E_NDM_PORT}`
 const preview = `http://127.0.0.1:${process.env.AIWS_E2E_PREVIEW_PORT}`
@@ -89,7 +91,8 @@ export default defineConfig({
       // The offline specs (offline*.spec.ts) need the service worker, which only a production build
       // has: build once (mock-runtime shell, like the dev server of the other specs) and serve it
       // with `vite preview`. Those specs reach it through a TCP relay they can cut (offline-fixtures.ts).
-      command: `${built ? serve : `pnpm exec vite build --outDir ${previewDir} --emptyOutDir --logLevel warn && pnpm exec vite preview --outDir ${previewDir}`} --host 127.0.0.1 --port ${process.env.AIWS_E2E_PREVIEW_PORT} --strictPort`,
+      // Its own mode: Vite takes two previews of one project in one mode for a second start by mistake.
+      command: `${built ? serve : `pnpm exec vite build --outDir ${previewDir} --emptyOutDir --logLevel warn && pnpm exec vite preview --outDir ${previewDir}`} --mode offline --host 127.0.0.1 --port ${process.env.AIWS_E2E_PREVIEW_PORT} --strictPort`,
       url: `${preview}/sw.js`,
       reuseExistingServer: false,
       timeout: 300_000,

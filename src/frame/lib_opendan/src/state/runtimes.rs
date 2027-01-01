@@ -223,6 +223,9 @@ impl FsRuntimes {
                 if record.builtin || target.expires_at_ms().is_some() {
                     record.grant.expires_at_ms = target.expires_at_ms();
                 }
+                if let Some(name) = target.device_name().filter(|_| record.builtin) {
+                    record.name = name;
+                }
                 record.availability = RuntimeAvailability::Available;
                 record.last_error = None;
             }
@@ -269,7 +272,7 @@ impl FsRuntimes {
     /// one record. Nothing installed on it is looked for.
     async fn examine(&self, mut record: RuntimeRecord) -> RuntimeRecord {
         let identity = |r: &RuntimeRecord| {
-            (r.availability, r.last_error.clone(), r.grant.clone(), r.caps.clone(), r.connector.clone())
+            (r.name.clone(), r.availability, r.last_error.clone(), r.grant.clone(), r.caps.clone(), r.connector.clone())
         };
         let before = identity(&record);
         self.observe(&mut record);

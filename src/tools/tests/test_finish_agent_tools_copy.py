@@ -190,7 +190,7 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
             shutil.copytree(VIBE_CODING, source)
             self.assertEqual(module.finish(directory, "/nonexistent/deno"), 0)
             self.assertFalse(source.exists())
-            # the 0.1.x workbench kept in legacy/ is not a second package
+            # what it is made from in console/ is not a second package
             self.assertEqual([path.name for path in source.parent.iterdir()], [f"vibe-coding-{app['version']}.pikg"])
             app_doc, _, files = self._read_pikg(source.parent / f"vibe-coding-{app['version']}.pikg")
         self.assertEqual((app_doc["did"], app_doc["show_name"]), ("did:bns:vibe-coding.buckyos", "VibeCoding 控制台"))
@@ -220,7 +220,8 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
         written = [p for part in ("front", "back") for p in (VIBE_CODING / "console" / part).glob("*.js") if p.name != "lib.js"]
         self.assertEqual((len(wishes), len(programs)), (len(written) + 1, len(written)))
         self.assertLessEqual(set(programs), set(held))
-        # the tool of the devices is installed by their administrator, a template does not bring it
+        # the names the owner is asked to allow; the program on a machine is installed there, a template does not bring it
+        self.assertEqual(template["meta"]["commands"], [{"name": "gh", "line": "gh"}, {"name": "workspace", "line": "aiws-workspace"}])
         self.assertFalse(any(name.endswith(".py") for name in files))
 
     def test_controls_with_dependencies_and_a_template_pack_from_a_clean_copy(self) -> None:

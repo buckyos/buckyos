@@ -532,10 +532,11 @@ export function createBridgeHost({ tool, infer, zoneFetch, aicc = null, task = n
           case 'zone.fetch': return await fetchZone(req ?? {})
           case 'ai.image': return await media('image', req ?? {})
           case 'ai.video': return await media('video', req ?? {})
-          case 'buckyos.command': {
-            const allowed = declaredOf(req)?.commands?.find((c) => c.id === req.id && c.resource === req.resource && c.version === req.version)
-            if (!allowed || /^(executor|obj|aiws|agent|rpc)\./.test(req.id)) return { error: 'command unavailable', code: 'COMMAND_DENIED' }
-            const answer = await tool('command_preview', { id: req.id, version: req.version, args: req.args, max_calls: allowed.max_calls })
+          case 'buckyos.command':
+          case 'exec': {
+            if (!declaredOf(req)?.commands?.includes(req.name)) return { error: `command ${req.name} is not declared`, code: 'COMMAND_DENIED' }
+            if (op === 'exec') return { result: { simulated: true } }
+            const answer = await tool('command_preview', { name: req.name, args: req.args })
             if (answer.status !== 'ok') return { error: answer.text || 'command unavailable', code: answer.code || 'COMMAND_DENIED' }
             return { result: { simulated: true } }
           }

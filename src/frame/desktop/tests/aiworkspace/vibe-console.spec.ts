@@ -1,21 +1,20 @@
 /* The VibeCoding console (src/tools/buckyos-agent/aiws-packages/vibe-coding/console): a workspace of ordinary Blocks made
  * from the packed template. Its macros run as they are packed: the front-end ones in the page, the background ones with
- * the lab Agent, whose device commands start the console's own project tool on real Git repositories. */
+ * the lab Agent, whose machines have the console's own project tool and real Git repositories. */
 
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { Lab } from '../../../../../test/aiws_vibe_coding/rehearsal/lab.mjs'
-import { asUser, expect, fitAll, openProperties, openWorkspacePage, setCanvasMode, test, wishRun, type Api } from './fixtures'
+import { Lab } from '../../../../../test/aiws_vibe_coding/lab.mjs'
+import { devMode } from './commandMacros'
+import { asUser, expect, fitAll, mainMenu, openProperties, openWorkspacePage, setCanvasMode, test, wishRun, type Api } from './fixtures'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any
 const ALICE = 'tok-alice'
-const TOOL = resolve('../../tools/buckyos-agent/aiws-packages/vibe-coding/console/device/workspace.py')
-const packed = process.env.AIWS_E2E_PIKG?.includes('vibe-coding') && process.env.AIWS_E2E_PACKAGE_VERSION?.startsWith('0.2.')
+const packed = process.env.AIWS_E2E_PIKG?.includes('vibe-coding') && process.env.AIWS_E2E_PACKAGE_VERSION?.startsWith('0.3.')
 
 test.skip(!packed, 'Set AIWS_E2E_PIKG and AIWS_E2E_PACKAGE_VERSION to the packed console (make.ts --console)')
 
@@ -74,7 +73,6 @@ async function newTask(page: Page, api: Api, ws: { workspace_id: string }, butto
 async function askTask(page: Page, api: Api, ws: { workspace_id: string }, values: Record<string, string>, version: string): Promise<Json> {
   for (const [name, value] of Object.entries(values)) {
     if (name === 'kind' || name === 'os') await field(page, name).getByRole('combobox').selectOption(value)
-    else if (name === 'runtime') await field(page, name).getByRole('combobox').selectOption({ label: value })
     else await field(page, name).getByRole('textbox').fill(value)
   }
   const name = await field(page, 'name').getByRole('textbox').inputValue()
@@ -301,9 +299,7 @@ test('the person goes on designing: a copied button with its own platform, a che
   await page.getByTestId('aiws-ui-preset-goal').fill('从 0.7.1 升级到这个版本，在 Windows 上回归')
   await page.getByTestId('aiws-ui-preset-goal').blur()
   await page.getByTestId('aiws-ui-preset-os').selectOption('Windows')
-  await page.getByTestId('aiws-ui-preset-runtime').fill('Windows 开发机')
-  await page.getByTestId('aiws-ui-preset-runtime').blur()
-  await expect.poll(async () => (await preset(copy)).config).toMatchObject({ kind: '测试', name: 'Windows 升级回归', os: 'Windows', runtime: 'Windows 开发机' })
+  await expect.poll(async () => (await preset(copy)).config).toMatchObject({ kind: '测试', name: 'Windows 升级回归', os: 'Windows' })
   await shot(page, 'design-preset')
   // both are the same macro with the same sample, and no macro was made
   expect(await preset(button)).toEqual(original)
@@ -370,20 +366,13 @@ test('the person goes on designing: a copied button with its own platform, a che
   await block(page, copy).getByTestId('aiws-macro-button').click()
   await expect(field(page, 'goal').getByRole('textbox')).toHaveValue(/0\.7\.1/)
   await expect(field(page, 'os').getByRole('combobox')).toHaveValue('Windows')
-  await expect(field(page, 'runtime').getByRole('combobox').locator('option:checked')).toHaveText('Windows 开发机')
   await shot(page, 'new-windows-task')
   const windows = await askTask(page, api, ws, {}, '0.8.0')
   await open(page, ws, bench)
   await block(page, button).getByTestId('aiws-macro-button').click()
   await expect(field(page, 'os').getByRole('combobox')).toHaveValue('不限')
-  // what is asked for and the device chosen do not agree: said, and corrected
-  await field(page, 'os').getByRole('combobox').selectOption('Linux')
-  await field(page, 'runtime').getByRole('combobox').selectOption({ label: 'Windows 开发机' })
-  await submit(page)
-  await expect(page.getByTestId('aiws-ui-error')).toContainText('和想用的平台 Linux 不符')
-  await page.getByTestId('aiws-ui-back').click()
-  const linux = await askTask(page, api, ws, { runtime: 'Linux 开发机' }, '0.8.0')
-  expect([windows, linux].map((t) => [t.名称, t.类型, t.平台, t['首选 Runtime'].selector.record_id])).toEqual([['Windows 升级回归', '测试', 'Windows', 'windows'], ['集成测试', '测试', 'Linux', 'linux']])
+  const linux = await askTask(page, api, ws, { os: 'Linux' }, '0.8.0')
+  expect([windows, linux].map((t) => [t.名称, t.类型, t.平台])).toEqual([['Windows 升级回归', '测试', 'Windows'], ['集成测试', '测试', 'Linux']])
   const lists = await Promise.all([windows, linux, before].map((t) => inPage(api, ws, t.任务页.entity_id, '验收清单')))
   expect(lists[2]).toBeUndefined()
   expect(new Set([checks.source_id, lists[0].source_id, lists[1].source_id]).size).toBe(3)
@@ -400,46 +389,26 @@ test('the person goes on designing: a copied button with its own platform, a che
   await expect(titled(page, '集成测试')).toBeVisible({ timeout: 20_000 })
   expect((await outline(api, id)).filter((e) => e.parent_id === bench).map((e) => [e.entity_id, e.placement])).toEqual(kept)
   expect(await inPage(api, ws, next, 'Windows 升级回归')).toBeUndefined()
-  // a preset that names no Runtime of the table: the task is made, and it is said
   const after = await newTask(page, api, ws, '集成测试', { name: '下个版本的测试' }, '0.9.0')
   expect(await inPage(api, ws, after.任务页.entity_id, '验收清单')).toBeTruthy()
   expect(new Set((await rows(api, id, 'tasks')).map((t) => t.任务页.entity_id)).size).toBe(4)
 })
 
-class Console extends Lab {
-  /** Every request a device got, with the device it went to. */
-  jobs: { resource: string; action: string; args: Json }[] = []
-  /** The console's project tool, as an administrator installs it: the device runs the approved program and arguments. */
-  async runJob(launch: Json, job: Json, artifacts: Json, store: string): Promise<Json> {
-    if (job.id !== 'external.run') return super.runJob(launch, job, artifacts, store)
-    const { binding, args } = job
-    this.jobs.push({ resource: store.slice('lab-'.length), ...args.request })
-    const argv = binding.argv.map((part: Json) => (typeof part === 'string' ? part : JSON.stringify(args[part.param])))
-    const child = spawn(binding.program, argv, { cwd: join(binding.root, binding.cwd), detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME: this.dir, ...binding.env } })
-    launch.children.add(child)
-    const said = ['', '']
-    child.stdout.on('data', (chunk) => { said[0] += chunk })
-    child.stderr.on('data', (chunk) => { said[1] += chunk })
-    const [code, signal] = await once(child, 'close')
-    launch.children.delete(child)
-    if (signal) throw Error('device job stopped')
-    return { ok: true, result: { state: 'exited', exit_code: code, signal: null, stdout: said[0], stderr: said[1], stdout_truncated: false, stderr_truncated: false, truncated: false, duration_ms: 1, store_id: store, op_id: job.operation_id } }
-  }
-}
-
-test.describe('with devices', () => {
-  let lab: Console
+test.describe('with machines', () => {
+  let lab: Lab
   let git: (cwd: string, ...args: string[]) => string
   const SECRET = 'TOKEN=never-in-the-workspace'
-  const root = (device: string) => join(lab.dir, device)
-  const origin = (name: string) => join(lab.dir, '.aiws-rehearsal/origin/acme', name + '.git')
+  const [LINUX, WINDOWS] = ['Linux 开发机', 'Windows 开发机']
+  const root = (machine: string) => lab.home('rt_' + machine)
+  /** What the machines were asked to do with the project tool. */
+  const jobs = () => lab.started.filter((one) => one.words[0] === 'aiws-workspace').map((one) => [one.runtime_id.slice('rt_'.length), JSON.parse(one.words[1]).action as string])
 
-  /** A device of its own: its checkouts, its directory for tasks, its private files and candidate packages. */
-  const device = (name: string) => {
+  /** A machine of its own: its checkouts, its directory for tasks, its private files and candidate packages. */
+  const machine = (name: string) => {
     const at = root(name)
     for (const dir of ['work', 'private', 'packages']) mkdirSync(join(at, dir), { recursive: true })
     writeFileSync(join(at, 'private', 'app.env'), SECRET)
-    for (const repo of ['app', 'sdk']) git(at, 'clone', '--quiet', origin(repo), repo)
+    for (const repo of ['app', 'sdk']) git(at, 'clone', '--quiet', lab.origin('acme/' + repo), repo)
     // stands in for Codex: a plan as JSON, a change with a commit, a report that says what it looked at
     writeFileSync(join(at, 'agent.py'), `
 import json, pathlib, subprocess, sys, time
@@ -458,7 +427,7 @@ elif mode == 'change':
 else:
     print('在 ${name} 上看到 app.txt 是 ' + pathlib.Path('app.txt').read_text().strip())
 `)
-    writeFileSync(join(at, 'config.json'), JSON.stringify({
+    writeFileSync(join(at, '.aiws-workspace.json'), JSON.stringify({
       root: join(at, 'work'), private: { 'app.env': join(at, 'private', 'app.env') }, packages: join(at, 'packages'),
       repos: { app: { checkout: join(at, 'app'), base: 'main' }, sdk: { checkout: join(at, 'sdk'), base: 'main' } },
       agents: { codex: { change: ['python3', join(at, 'agent.py'), 'change'], report: ['python3', join(at, 'agent.py'), 'report'] } },
@@ -466,22 +435,19 @@ else:
   }
 
   test.beforeEach(async ({ api }) => {
-    lab = new Console()
+    lab = new Lab([{ runtime_id: 'rt_linux', name: LINUX, os: 'linux' }, { runtime_id: 'rt_windows', name: WINDOWS, os: 'windows' }])
     git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' }).trim()
     lab.repo('acme/app', 'main', { 'app.txt': 'ok\n', 'AGENTS.md': '先跑测试再提交。\n' })
     lab.repo('acme/sdk', 'main', { 'sdk.txt': 'ok\n' })
-    mkdirSync(root('linux'))
-    mkdirSync(root('windows'))
-    device('linux')
-    device('windows')
-    // the second device answers as the Windows one: the tool itself is as it is installed
-    writeFileSync(join(root('windows'), 'as_windows.py'), `import platform, runpy, sys\nplatform.system, platform.release = lambda: 'Windows', lambda: '11'\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n`)
-    await lab.start({ port: process.env.AIWS_E2E_AGENT_PORT!, service: api.base, token: 'tok-coder', machines: [{ runtime_id: 'rt_ood', name: 'OOD1', os: 'linux' }] })
+    machine('linux')
+    machine('windows')
+    await lab.start({ port: process.env.AIWS_E2E_AGENT_PORT!, service: api.base, token: 'tok-coder' })
+    devMode(true)
   })
-  test.afterEach(() => lab.close())
+  test.afterEach(() => { lab.close(); devMode(false) })
 
-  /** A workspace with two repositories and a private file; its owner approves the devices and GitHub, and publishes. */
-  const prepared = async (page: Page, api: Api, name: string, resources = ['linux', 'windows']) => {
+  /** A workspace with two repositories and a private file, its commands allowed. */
+  const prepared = async (page: Page, api: Api, name: string) => {
     const ws = await create(page, api, `${name} ${Date.now()}`)
     const seeded = await api.commit(ALICE, ws, [
       { op: 'table.insert_records', source_id: 'repos', records: [
@@ -491,29 +457,23 @@ else:
       { op: 'table.insert_records', source_id: 'files', records: [{ record_id: 'f1', values: { name: 'app.env', repo: 'app', path: 'config/.env', required: true } }] },
     ])
     expect(seeded.status, JSON.stringify(seeded)).toBe('accepted')
-    await grant(api, ws, resources)
+    await allow(api, ws)
     await setCanvasMode(page, 'view')
     return ws
   }
-  /** What the owner does in 「系统命令与资源」, and then in the card of each macro. */
-  const grant = async (api: Api, ws: { workspace_id: string }, resources: string[], publish = true) => {
-    const settings = await api.rpc(ALICE, 'macro.commands', { workspace_id: ws.workspace_id })
-    const agent = settings.agents[0].agent_id
-    const program = execFileSync('which', ['python3'], { encoding: 'utf8' }).trim()
-    const saved = await api.rpc(ALICE, 'macro.grant', { workspace_id: ws.workspace_id, revision: settings.revision, grants: [
-      ...[['github.issues', 60], ['github.pulls', 40], ['github.pull', 50]].map(([command, max_calls]) => ({ id: command, version: 1, resource: 'github', max_calls, agent, schedule: false, binding: lab.binding('rt_ood', ['acme/app', 'acme/sdk']) })),
-      ...resources.map((resource) => ({ id: 'external.run', version: 1, resource, max_calls: 1, agent, schedule: false, binding: {
-        runtime_id: `rt_${resource}`, executor_id: `exec-${resource}`, profile_id: 'dev', account: 'developer', os: resource, name: `${resource} 工作机`, root: '/', cwd: '.', program,
-        argv: [...(resource === 'windows' ? [join(root('windows'), 'as_windows.py')] : []), TOOL, join(root(resource), 'config.json'), { param: 'request', type: 'json' }], env: {}, timeout_ms: 600000, max_output_bytes: 131072,
-      } })),
-    ] })
-    expect(saved.ok, JSON.stringify(saved)).toBe(true)
-    for (const key of publish ? ['issues', 'pulls', 'setup', 'plan', 'run'] : []) {
-      const published = await api.rpc(ALICE, 'macro.publish', { workspace_id: ws.workspace_id, wish_id: `back-${key}`, open: true, subjects: [] })
-      expect(published.release?.state, JSON.stringify(published)).toBe('open')
-    }
+  const issue = (number: number, title: string, updatedAt = '2026-01-01T00:00:00Z') => ({ number, title, url: `https://github.com/acme/app/issues/${number}`, state: 'OPEN', body: '希望再试一次', updatedAt, author: { login: 'dev' } })
+  const settings = (api: Api, ws: { workspace_id: string }): Promise<Json> => api.rpc(ALICE, 'macro.commands', { workspace_id: ws.workspace_id })
+  /** What 「允许」 does: the commands as they are in the table, and the macros that wait for them. */
+  const allow = async (api: Api, ws: { workspace_id: string }, names = ['gh', 'workspace']) => {
+    const { revision, agents, commands, macros } = await settings(api, ws)
+    const saved = await api.rpc(ALICE, 'macro.grant', { workspace_id: ws.workspace_id, revision, agent: agents[0].agent_id,
+      commands: commands.filter((one: Json) => names.includes(one.name)).map(({ name, line }: Json) => ({ name, line })),
+      macros: names.length < 2 ? [] : macros.filter((one: Json) => one.draft).map(({ wish_id, draft_digest }: Json) => ({ wish_id, draft_digest })) })
+    expect(saved.failed, JSON.stringify(saved)).toEqual([])
   }
 
+  const machineOf = (page: Page) => run(page).locator('[data-testid="aiws-device-param"][data-param="runtime"]')
+  const choose = (page: Page, name: string) => machineOf(page).getByRole('combobox').selectOption({ label: `${name} · ${name.split(' ')[0]}` })
   const confirm = async (page: Page, state = 'succeeded') => {
     const dialog = run(page)
     await dialog.getByTestId('aiws-device-confirm').click()
@@ -523,17 +483,51 @@ else:
   /** Press a button of the task page, answer its question, look at the confirmation and start. */
   const go = async (page: Page, button: string, values: Record<string, string> = {}, state = 'succeeded') => {
     await titled(page, button).click()
-    for (const [name, value] of Object.entries(values)) {
-      if (name === 'runtime') await field(page, name).getByRole('combobox').selectOption({ label: value })
-      else if (name === 'mode' || name === 'agent') await field(page, name).getByRole('combobox').selectOption(value)
+    const { machine: on, ...asked } = values
+    for (const [name, value] of Object.entries(asked)) {
+      if (name === 'mode' || name === 'agent') await field(page, name).getByRole('combobox').selectOption(value)
       else await field(page, name).getByRole('textbox').fill(value)
     }
-    await submit(page)
+    if (button !== '准备开发环境') await submit(page)
+    if (on) await choose(page, on)
     await confirm(page, state)
     await done(page)
   }
   const taskNamed = async (api: Api, ws: { workspace_id: string }, name: string) => (await rows(api, ws.workspace_id, 'tasks')).find((t) => t.名称 === name)
   const opsOf = async (api: Api, ws: { workspace_id: string }, name: string) => (await rows(api, ws.workspace_id, 'ops')).filter((o) => o.对象 === name)
+
+  test('the owner allows two commands with one press and types nothing; the first sync brings the Issues in', async ({ page, api }) => {
+    test.setTimeout(240_000)
+    devMode(false)
+    const ws = await create(page, api, `console approval ${Date.now()}`)
+    await setCanvasMode(page, 'view')
+    await titled(page, '添加仓库').click()
+    await field(page, 'name').getByRole('textbox').fill('app')
+    await field(page, 'url').getByRole('textbox').fill('https://github.com/acme/app')
+    await field(page, 'main').getByRole('checkbox').check()
+    await submit(page)
+    lab.github(({ repos }) => { repos['acme/app'].issues = [issue(7, '登录会失败')] })
+
+    await mainMenu(page, 'aiws-menu-workspace', 'aiws-menu-commands')
+    const approval = page.locator('[data-testid="aiws-wish-dialog"][data-kind="command-grants"]')
+    await expect(approval.getByTestId('aiws-grants-level')).toHaveAttribute('data-level', '3')
+    await expect(approval.getByTestId('aiws-grant')).toHaveCount(2)
+    await expect(approval.locator('[data-command="gh"]')).toContainText('同步 Issue')
+    await expect(approval.locator('[data-command="workspace"]')).toContainText('aiws-workspace')
+    await expect(approval.locator('input, textarea, select')).toHaveCount(0)
+    await expect(approval.getByTestId('aiws-dev-mode-open')).toBeVisible()
+    await shot(page, 'approval')
+    // the switch is in the settings of the Zone
+    devMode(true)
+    await expect(approval.getByTestId('aiws-dev-mode')).toHaveAttribute('data-state', 'on', { timeout: 20_000 })
+    await approval.getByTestId('aiws-grants-allow').click()
+    await expect(approval).toHaveCount(0, { timeout: 30_000 })
+    expect((await settings(api, ws)).macros.map((one: Json) => [one.wish_id, one.release?.state]).sort()).toEqual(['issues', 'plan', 'pulls', 'run', 'setup'].map((key) => ['back-' + key, 'open']))
+
+    await open(page, ws, 'backlog')
+    await titled(page, '同步 Issue').click()
+    await expect.poll(async () => await rows(api, ws.workspace_id, 'issues'), { timeout: 60_000 }).toMatchObject([{ 标题: '登录会失败', 仓库: 'app', 编号: 7 }])
+  })
 
   test('from Issues to topics, a prepared directory, a plan, one change and one report on what was changed', async ({ page, api }) => {
     test.setTimeout(420_000)
@@ -544,14 +538,13 @@ else:
     expect((await outline(api, id)).filter((e) => e.parent_id === 'backlog-content')).toEqual([])
 
     // Issues come into the unplanned page; what a person wrote stays when they are read again
-    const issue = { number: 7, state: 'open', updated: '2026-01-01T00:00:00Z', author: 'dev', title: '登录会失败', body: '希望再试一次' }
-    lab.github((state: Json) => { state.repos['acme/app'].issues = [issue] })
+    lab.github(({ repos }) => { repos['acme/app'].issues = [issue(7, '登录会失败')] })
     await open(page, ws, 'backlog')
     await titled(page, '同步 Issue').click()
     await expect.poll(async () => await rows(api, id, 'issues'), { timeout: 60_000 }).toMatchObject([{ 标题: '登录会失败', 仓库: 'app', 编号: 7, 处理: '待整理' }])
     const row = (await api.table(ALICE, id, { source_id: 'issues' })).rows[0] as Json
     expect((await api.commit(ALICE, ws, [{ op: 'table.set_values', source_id: 'issues', values: [{ record_id: row.record_id, field_id: 'note', value: '先看超时', expect: { rev: row.revs.note ?? 0 } }] }])).status).toBe('accepted')
-    lab.github((state: Json) => { state.repos['acme/app'].issues = [{ ...issue, title: '登录有时会失败', updated: '2026-01-02T00:00:00Z' }] })
+    lab.github(({ repos }) => { repos['acme/app'].issues = [issue(7, '登录有时会失败', '2026-01-02T00:00:00Z')] })
     await titled(page, '同步 Issue').click()
     await expect.poll(async () => await rows(api, id, 'issues'), { timeout: 60_000 }).toMatchObject([{ 标题: '登录有时会失败', 人工补充: '先看超时' }])
     await expect.poll(async () => (await rows(api, id, 'ops')).map((o) => [o.操作, o.结果])).toEqual([['同步 Issue', '1 条有变化'], ['同步 Issue', '1 条有变化']])
@@ -583,23 +576,18 @@ else:
     await newTask(page, api, ws, '开始开发', { name: '登录重试', goal: '登录失败时重试一次', slug: 'login-retry' }, '0.8.0')
     const task = async () => taskNamed(api, ws, '登录重试')
     await titled(page, '准备开发环境').click()
-    await expect(field(page, 'runtime').getByRole('combobox').locator('option')).toHaveText([/未设置/, 'Linux 开发机', 'Mac 开发机', 'Windows 开发机'])
-    // the table names a Mac that nobody approved
-    await field(page, 'runtime').getByRole('combobox').selectOption({ label: 'Mac 开发机' })
-    await submit(page)
-    await expect(page.getByTestId('aiws-ui-error')).toContainText('所选设备没有获准执行这个宏')
-    await page.getByTestId('aiws-ui-back').click()
-    // stopped at the question and at the confirmation: nothing went to a device
-    await field(page, 'runtime').getByRole('combobox').selectOption({ label: 'Linux 开发机' })
-    await submit(page)
-    await expect(run(page).getByTestId('aiws-device-command-template')).toContainText('workspace.py')
+    // the machine of the Agent that is its default, until another one is chosen
+    await expect(machineOf(page).getByRole('combobox').locator('option')).toHaveText([`${LINUX} · Linux`, `${WINDOWS} · Windows`])
+    await expect(machineOf(page).getByRole('combobox')).toHaveValue('rt_linux')
+    await expect(run(page).getByTestId('aiws-command-line')).toHaveText('aiws-workspace')
     await shot(page, 'setup')
+    // stopped at the confirmation: nothing went to a machine
     await run(page).getByTestId('aiws-device-cancel').click()
     await expect(run(page)).toHaveCount(0)
-    expect([lab.jobs, await opsOf(api, ws, '登录重试')]).toEqual([[], [expect.objectContaining({ 操作: '创建任务' })]])
+    expect([jobs(), await opsOf(api, ws, '登录重试')]).toEqual([[], [expect.objectContaining({ 操作: '创建任务' })]])
     await go(page, '准备开发环境')
     const home = join(root('linux'), 'work', '0.8.0', 'login-retry')
-    expect(await task()).toMatchObject({ 所在设备: 'linux', 目录: home, 分支: 'feature/0.8.0/login-retry', 环境: '已准备', 当前提交: git(home + '/app', 'rev-parse', 'HEAD') })
+    expect(await task()).toMatchObject({ 所在设备: LINUX, 机器编号: 'rt_linux', 目录: home, 分支: 'feature/0.8.0/login-retry', 环境: '已准备', 当前提交: git(home + '/app', 'rev-parse', 'HEAD') })
     expect((await task())['Agent 说明']).toContain('先跑测试再提交')
     expect(readFileSync(join(home, 'app/config/.env'), 'utf8')).toBe(SECRET)
     expect(existsSync(join(home, 'sdk/sdk.txt'))).toBe(true)
@@ -618,24 +606,19 @@ else:
     await titled(page, 'DO IT!').click()
     await expect(field(page, 'todo')).toContainText('补重试')
     await expect(field(page, 'detail')).toContainText('改 app.txt')
-    await expect(field(page, 'runtime').getByRole('combobox').locator('option:checked')).toHaveText('Linux 开发机')
-    // on another device there is no directory yet
-    await field(page, 'runtime').getByRole('combobox').selectOption({ label: 'Windows 开发机' })
-    await submit(page)
-    await expect(page.getByTestId('aiws-ui-error')).toContainText('还没有准备')
-    await page.getByTestId('aiws-ui-back').click()
-    await field(page, 'runtime').getByRole('combobox').selectOption({ label: 'Linux 开发机' })
     await field(page, 'hint').getByRole('textbox').fill('只改 app')
     await shot(page, 'run-form')
     await submit(page)
-    await expect(run(page).getByTestId('aiws-device-command-template')).toContainText('workspace.py')
+    // it goes where the directory of the task is, there is nothing to choose
+    await expect(machineOf(page)).toHaveAttribute('data-editable', 'false')
+    await expect(machineOf(page)).toContainText(LINUX)
     await shot(page, 'run-confirm')
-    const before = lab.jobs.length
+    const before = jobs().length
     await run(page).getByTestId('aiws-device-confirm').dblclick()
     await expect(run(page).getByTestId('aiws-device-run')).toHaveAttribute('data-state', 'succeeded', { timeout: 60_000 })
     await shot(page, 'run-done')
     await done(page)
-    expect(lab.jobs.length).toBe(before + 1)
+    expect(jobs()).toHaveLength(before + 1)
     expect(readFileSync(join(home, 'app/app.txt'), 'utf8')).toBe('retry\n')
     expect(readFileSync(join(root('linux'), 'app/app.txt'), 'utf8')).toBe('ok\n')
     expect((await rows(api, id, 'todos')).find((t) => t.任务项.startsWith('补重试'))).toMatchObject({ 状态: '进行中' })
@@ -652,7 +635,7 @@ else:
     await expect(field(page, 'commit').getByRole('textbox')).toHaveValue(made)
     await askTask(page, api, ws, { slug: 'regression' }, '0.8.0')
     await go(page, '准备开发环境')
-    expect(await taskNamed(api, ws, '集成测试')).toMatchObject({ 所在设备: 'linux', 当前提交: made, 环境: '已准备' })
+    expect(await taskNamed(api, ws, '集成测试')).toMatchObject({ 所在设备: LINUX, 当前提交: made, 环境: '已准备' })
     expect((await taskNamed(api, ws, '集成测试')).分支 ?? '').toBe('')
     await titled(page, 'DO IT!').click()
     await expect(form(page)).toContainText('没有选中 TODO')
@@ -674,17 +657,17 @@ else:
     ].sort())
     const started = ops.filter((o) => o.运行)
     expect(new Set(started.map((o) => o.运行)).size).toBe(started.length)
-    expect(lab.jobs).toHaveLength(started.filter((o) => !o.操作.startsWith('同步')).length)
+    expect(jobs()).toHaveLength(started.filter((o) => !o.操作.startsWith('同步')).length)
     const change = ops.find((o) => o.操作 === '执行')
-    expect(change).toMatchObject({ 附加意图: '只改 app', 目标: '登录失败时重试一次', 设备: 'Linux 开发机', 版本: '0.8.0' })
+    expect(change).toMatchObject({ 附加意图: '只改 app', 目标: '登录失败时重试一次', 设备: LINUX, 版本: '0.8.0' })
     expect(change.报告).toContain('新增 1 个提交')
 
-    // the content of the private file and where the device keeps it are in no table and no prompt
+    // the content of the private file and where the machine keeps it are in no table and no prompt
     const everything = JSON.stringify(await Promise.all(['tasks', 'todos', 'ops', 'files', 'repos'].map((name) => rows(api, id, name))))
     expect(everything + readFileSync(join(root('linux'), 'prompts.log'), 'utf8')).not.toContain('never-in-the-workspace')
     expect(everything).not.toContain(join(root('linux'), 'private'))
 
-    // the device is gone; the run is read again from its line in the record of the version
+    // the machine is gone; the run is read again from its line in the record of the version
     lab.close()
     await page.reload()
     await open(page, ws, bench)
@@ -705,11 +688,10 @@ else:
     await past.getByTestId('aiws-ui-run-close').click()
   })
 
-  test('the copied button runs on Windows, the original where it was; the other device is never taken instead', async ({ page, api, context }) => {
+  test('the copied button runs on Windows, the original where it was; another system is never taken instead', async ({ page, api, context }) => {
     test.setTimeout(420_000)
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-    // Windows is not approved yet
-    const ws = await prepared(page, api, 'console windows', ['linux'])
+    const ws = await prepared(page, api, 'console windows')
     const id = ws.workspace_id
     const bench = await newVersion(page, api, ws, '0.8.0')
     await expect(titled(page, '集成测试')).toBeVisible({ timeout: 20_000 })
@@ -732,62 +714,45 @@ else:
     await drag(page, { x: start.x + start.width / 2, y: start.y + start.height / 2 }, { x: start.x + start.width / 2, y: start.y + start.height / 2 + 110 })
     await expect.poll(async () => (await boxOf(page, copy)).y).toBeGreaterThan(start.y + 60)
 
-    // the task is made all the same; what is missing is said when it is to run, and nothing goes to Linux
+    // the task is made all the same; what is missing is said when it is to run
     await open(page, ws, bench)
     await block(page, copy).getByTestId('aiws-macro-button').click()
     const windows = await askTask(page, api, ws, { slug: 'windows' }, '0.8.0')
     await titled(page, 'DO IT!').click()
     await expect(note(page)).toContainText('请先点「准备开发环境」')
-    await titled(page, '准备开发环境').click()
-    await expect(field(page, 'os')).toContainText('Windows')
-    await expect(field(page, 'runtime').getByRole('combobox').locator('option')).toHaveText([/未设置/, 'Windows 开发机'])
-    await submit(page)
-    await expect(page.getByTestId('aiws-ui-error')).toContainText('所选设备没有获准执行这个宏')
-    await page.keyboard.press('Escape')
-    expect(lab.jobs).toEqual([])
-
-    // approved: the copy runs there, the original on Linux
-    await grant(api, ws, ['linux', 'windows'])
-    await page.reload()
-    await open(page, ws, windows.任务页.entity_id)
-    await go(page, '准备开发环境')
+    // on a machine of another system: refused there, nothing is made
+    await go(page, '准备开发环境', { machine: LINUX }, 'failed')
+    await expect.poll(async () => (await opsOf(api, ws, 'Windows 升级回归')).find((o) => o.操作 === '准备环境')?.报告).toContain('任务想用 Windows，这台机器是 Linux')
+    expect(existsSync(join(root('linux'), 'work', '0.8.0', 'windows'))).toBe(false)
+    lab.started.length = 0
+    await go(page, '准备开发环境', { machine: WINDOWS })
     await go(page, 'DO IT!')
     await shot(page, 'windows-task')
     await open(page, ws, bench)
     await block(page, button).getByTestId('aiws-macro-button').click()
     const linux = await askTask(page, api, ws, { os: 'Linux', slug: 'linux' }, '0.8.0')
-    await go(page, '准备开发环境')
+    await go(page, '准备开发环境', { machine: LINUX })
     await go(page, 'DO IT!')
     expect(linux.任务页.entity_id).not.toBe(windows.任务页.entity_id)
-    expect(lab.jobs.map((job) => [job.resource, job.action])).toEqual([['windows', 'setup'], ['windows', 'run'], ['linux', 'setup'], ['linux', 'run']])
-    for (const [name, resource, system] of [['Windows 升级回归', 'windows', 'Windows 11'], ['集成测试', 'linux', 'Linux ']]) {
+    expect(jobs()).toEqual([['windows', 'setup'], ['windows', 'run'], ['linux', 'setup'], ['linux', 'run']])
+    for (const [name, resource, host, system] of [['Windows 升级回归', 'windows', WINDOWS, 'Windows 11'], ['集成测试', 'linux', LINUX, 'Linux ']]) {
       const task = await taskNamed(api, ws, name)
-      expect(task).toMatchObject({ 所在设备: resource, 目录: join(root(resource), 'work', '0.8.0', resource) })
+      expect(task).toMatchObject({ 所在设备: host, 机器编号: 'rt_' + resource, 目录: join(root(resource), 'work', '0.8.0', resource) })
       const [ran] = (await opsOf(api, ws, name)).filter((o) => o.操作.startsWith('执行'))
       expect(ran.报告).toContain(`在 ${resource} 上看到`)
       expect(ran.报告).toContain(system)
       expect((await api.rpc(ALICE, 'proc.get', { workspace_id: id, run_id: ran.运行 })).state).toBe('succeeded')
     }
 
-    // moved to another platform: the directory over there is not enough, it is prepared here first
+    // moved to another platform: the directory over there is not enough, it is prepared on such a machine first
     await titled(page, '调整目标').click()
     await field(page, 'os').getByRole('combobox').selectOption('Windows')
     await submit(page)
     await expect(note(page)).toContainText('已保存')
-    await titled(page, 'DO IT!').click()
-    await expect(note(page)).toContainText('任务想用 Windows')
-    expect(lab.jobs).toHaveLength(4)
-    await go(page, '准备开发环境')
-    expect(await taskNamed(api, ws, '集成测试')).toMatchObject({ 所在设备: 'windows', 环境: '已准备' })
-
-    // a table that says a device is something else than it is: refused there
-    const runtime = (await api.table(ALICE, id, { source_id: 'runtimes' })).rows.find((r: Json) => r.record_id === 'linux') as Json
-    expect((await api.commit(ALICE, ws, [{ op: 'table.set_values', source_id: 'runtimes', values: [{ record_id: 'linux', field_id: 'os', value: 'macos', expect: { rev: runtime.revs.os ?? 0 } }] }])).status).toBe('accepted')
-    await open(page, ws, bench)
-    await newTask(page, api, ws, '开始开发', { name: '写错的表', goal: '看看', os: 'macOS', slug: 'wrong' }, '0.8.0')
-    await go(page, '准备开发环境', { runtime: 'Linux 开发机' }, 'failed')
-    await expect.poll(async () => (await opsOf(api, ws, '写错的表')).find((o) => o.操作 === '准备环境')?.结果).toBe('失败')
-    expect((await opsOf(api, ws, '写错的表')).find((o) => o.操作 === '准备环境').报告).toContain('这台设备的系统是 Linux')
+    await go(page, 'DO IT!', {}, 'failed')
+    expect((await opsOf(api, ws, '集成测试')).find((o) => o.结果 === '失败').报告).toContain('任务想用 Windows')
+    await go(page, '准备开发环境', { machine: WINDOWS })
+    expect(await taskNamed(api, ws, '集成测试')).toMatchObject({ 所在设备: WINDOWS, 机器编号: 'rt_windows', 环境: '已准备' })
   })
 
   test('a review looks at the pull request chosen, a release test at the package named, and what moved on is not taken', async ({ page, api }) => {
@@ -798,7 +763,7 @@ else:
     const work = join(lab.dir, 'someone')
     mkdirSync(work)
     const push = (repo: string, number: number, text: string) => {
-      if (!existsSync(join(work, repo))) git(work, 'clone', '--quiet', origin(repo), repo)
+      if (!existsSync(join(work, repo))) git(work, 'clone', '--quiet', lab.origin('acme/' + repo), repo)
       git(join(work, repo), 'checkout', '--quiet', '-B', 'retry')
       writeFileSync(join(work, repo, 'app.txt'), text + '\n')
       git(join(work, repo), 'add', '-A')
@@ -807,7 +772,7 @@ else:
       return git(join(work, repo), 'rev-parse', 'HEAD')
     }
     const heads = { app: push('app', 9, 'from the pull request'), sdk: push('sdk', 9, 'another repository') }
-    const listed = (repo: string, sha: string) => lab.github((state: Json) => { state.repos[`acme/${repo}`].pulls = [{ number: 9, state: 'OPEN', title: `${repo} 的重试`, head: 'retry', base: 'main', sha, draft: false, author: 'dev', updated: '2026-01-02T00:00:00Z', body: '' }] })
+    const listed = (repo: string, headRefOid: string) => lab.github(({ repos }) => { repos[`acme/${repo}`].pulls = [{ number: 9, title: `${repo} 的重试`, url: `https://github.com/acme/${repo}/pull/9`, state: 'OPEN', isDraft: false, headRefName: 'retry', baseRefName: 'main', headRefOid, updatedAt: '2026-01-02T00:00:00Z', author: { login: 'dev' } }] })
     listed('app', heads.app)
     listed('sdk', heads.sdk)
     const repo = (await api.table(ALICE, id, { source_id: 'repos' })).rows.find((r: Json) => r.record_id === 'r2') as Json
@@ -840,9 +805,9 @@ else:
     await titled(page, '同步 PR').click()
     await expect.poll(async () => (await rows(api, id, 'pulls')).find((p) => p.仓库 === 'app').提交, { timeout: 60_000 }).toBe(next)
     await open(page, ws, (await taskNamed(api, ws, 'app 的重试')).任务页.entity_id)
-    const sent = lab.jobs.length
+    const sent = jobs().length
     await go(page, 'DO IT!', {}, 'failed')
-    expect(lab.jobs).toHaveLength(sent)
+    expect(jobs()).toHaveLength(sent)
     await titled(page, '调整目标').click()
     await field(page, 'commit').getByRole('textbox').fill(next)
     await submit(page)
@@ -854,7 +819,7 @@ else:
     await go(page, 'DO IT!')
     expect((await reviewed()).map((o) => o.报告).join()).toContain('app.txt 是 pushed later')
 
-    // a candidate package: named, found on the device, kept by its digest
+    // a candidate package: named, found on the machine, kept by its digest
     const file = join(root('linux'), 'packages', 'app-0.8.pkg')
     await open(page, ws, bench)
     await newTask(page, api, ws, '发布测试', { package: 'app-0.8.pkg', slug: 'release' }, '0.8.0')
@@ -908,37 +873,38 @@ else:
     await expect.poll(async () => (await line('会失败')).结果).toBe('失败')
     expect((await line('会失败')).报告).toContain('额度用完了')
 
-    // the device is taken back between the question and the confirmation
-    const sent = lab.jobs.length
+    // the command is taken back between the question and the confirmation
+    const sent = jobs().length
     await titled(page, 'DO IT!').click()
     await field(page, 'hint').getByRole('textbox').fill('已撤销')
     await submit(page)
-    await expect(run(page).getByTestId('aiws-device-confirm')).toBeVisible()
-    await grant(api, ws, ['windows'], false)
+    await expect(run(page).getByTestId('aiws-device-confirm')).toBeEnabled()
+    await allow(api, ws, ['gh'])
     await run(page).getByTestId('aiws-device-confirm').click()
-    await expect(run(page)).toContainText(/没有获准|撤销|重新/, { timeout: 20_000 })
-    expect(lab.jobs).toHaveLength(sent)
+    await expect(run(page).getByTestId('aiws-device-error')).toBeVisible({ timeout: 20_000 })
+    await shot(page, 'taken-back')
+    expect(jobs()).toHaveLength(sent)
     expect(await line('已撤销')).toBeUndefined()
 
     // a required private file is not there: named, and what needs it does not start
-    await grant(api, ws, ['linux', 'windows'])
+    await allow(api, ws)
     await page.reload()
     rmSync(join(root('linux'), 'private', 'app.env'))
     await open(page, ws, bench)
     await newTask(page, api, ws, '开始开发', { name: '缺文件', goal: '看看', slug: 'missing' }, '0.8.0')
     await go(page, '准备开发环境')
     expect((await taskNamed(api, ws, '缺文件')).环境).toBe('缺少私有文件：app.env')
-    const prepared_ = lab.jobs.length
+    const before = jobs().length
     await titled(page, 'DO IT!').click()
     await expect(note(page)).toContainText('缺少私有文件：app.env')
     await titled(page, '生成或调整计划').click()
     await expect(note(page)).toContainText('缺少私有文件：app.env')
-    expect(lab.jobs).toHaveLength(prepared_)
+    expect(jobs()).toHaveLength(before)
   })
 
   test('a prompt and the macro that prepares, rewritten in the workspace: the next run uses them, the macro once its owner publishes it', async ({ page, api }) => {
     test.setTimeout(420_000)
-    const ws = await prepared(page, api, 'console rewritten', ['linux'])
+    const ws = await prepared(page, api, 'console rewritten')
     const id = ws.workspace_id
     await newVersion(page, api, ws, '0.8.0')
     await expect(titled(page, '开始开发')).toBeVisible({ timeout: 20_000 })

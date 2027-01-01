@@ -1224,7 +1224,7 @@ async fn full_transfer_budget_allows_exec_and_full_command_budget_starts_nothing
         let file = work.join("data");
         let file = file.to_str().unwrap();
         target.write(file, b"abc").await.unwrap();
-        let err = target.write(file, b"d").await.unwrap_err();
+        let err = target.write(file, b"abcd").await.unwrap_err();
         assert!(err.to_string().contains("max_transfer_bytes"), "{err}");
         let op = target
             .submit_program(

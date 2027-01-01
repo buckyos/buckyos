@@ -11,9 +11,9 @@ const BODY: &str = r#"
 export default async function main(aiws) {
   aiws.declare({ inputs: { tasks: ['编号', '标题', '状态', '提示词', '设备'] }, params, commands, confirm, exclusive: 'todo' })
   const {todo,prompt}=aiws.request.params
-  const got=await aiws.buckyos.command('system.info',{resource:'zone'})
-  const page=await aiws.buckyos.command('bucket.ls',{resource:'builds',limit:2})
-  if (got.token || !got.version || !page.items.length) throw Error('invalid or unfiltered response')
+  const got=await aiws.buckyos.command('system.info')
+  const page=await aiws.buckyos.command('bucket.ls',{target:'obj://bucket/user/alice/builds/',limit:2})
+  if (!got.version || !page.items.length) throw Error('invalid response')
   aiws.result.rows('tasks','tasks',[{编号:prompt === '另建一行' ? `${todo}-结果` : todo, 状态:'完成',设备:'备用机'}], {key:['编号'],fields:['编号','状态','设备'],title:'任务'})
   aiws.result.text('report',got.version+' '+page.items[0].key,{title:'报告'})
 }"#;
@@ -25,6 +25,26 @@ fn source(m: &Value) -> String {
     )
 }
 
+const DEVICE_BODY: &str = r#"
+export default async function main(aiws) {
+  aiws.declare({ inputs: { tasks: ['编号', '状态'] }, params, commands, confirm })
+  const { todo, runtime } = aiws.request.params
+  const r = await aiws.exec('workspace', ['run', todo, 'two words'], { runtime, cwd: 'src' })
+  await aiws.buckyos.command('file.copy', { from: { path: 'out/a' }, to: { runtime: 'rt_win', path: 'in/a' } })
+  aiws.result.rows('tasks', 'tasks', [{ 编号: todo, 状态: r.state + ' ' + r.exit_code }], { key: ['编号'], fields: ['编号', '状态'] })
+  aiws.result.text('report', r.stdout)
+}"#;
+
+fn device_manifest() -> Value {
+    let mut m = manifest();
+    m["results"]["tasks"]["fields"].as_array_mut().unwrap().pop();
+    m["params"] = json!({ "todo": { "type": "record", "input": "tasks" } });
+    m["commands"] = json!(["workspace", "file.copy"]);
+    m["confirm"] = json!(false);
+    m.as_object_mut().unwrap().remove("exclusive");
+    m
+}
+
 fn manifest() -> Value {
     let f = |id: &str, name: &str| json!({ "field_id": id, "name": name, "type": "text" });
     json!({
@@ -32,7 +52,7 @@ fn manifest() -> Value {
         "results": { "tasks": { "type": "table_rows", "input": "tasks", "fields": [f("no", "编号"), f("state", "状态"), json!({ "field_id": "device", "name": "设备", "type": "select" })] }, "report": { "type": "richtext" } },
         "params": { "todo": { "type": "record", "input": "tasks", "show": ["标题", "状态"], "title": "任务" },
                     "prompt": { "type": "text", "from": "todo.提示词", "editable": true } },
-        "commands": [{"id":"system.info","resource":"zone","version":1,"max_calls":1},{"id":"bucket.ls","resource":"builds","version":1,"max_calls":1}],
+        "commands": ["system.info", "bucket.ls"],
         "confirm": true, "exclusive": "todo"
     })
 }
@@ -45,6 +65,8 @@ struct Bot {
     hold: AtomicBool,
     held: Mutex<Vec<(String, String)>>,
     effects: AtomicUsize,
+    runtimes: Mutex<Value>,
+    tokens: std::path::PathBuf,
 }
 
 impl Bot {
@@ -57,9 +79,15 @@ impl Bot {
     fn effects(&self) -> usize {
         self.effects.load(Ordering::SeqCst)
     }
+    fn dev_mode(&self, on: bool) {
+        std::fs::write(&self.tokens, json!({ "tokens": {}, "dev_mode": on }).to_string()).unwrap();
+    }
+    fn machines(&self, list: Value) {
+        *self.runtimes.lock().unwrap() = list;
+    }
 }
 
-async fn krpc(State(bot): State<Arc<Bot>>, Path(_agent): Path<String>, axum::Json(req): axum::Json<Value>) -> Result<axum::Json<Value>, axum::http::StatusCode> {
+async fn krpc(State(bot): State<Arc<Bot>>, Path(agent): Path<String>, axum::Json(req): axum::Json<Value>) -> Result<axum::Json<Value>, axum::http::StatusCode> {
     let (seq, p) = (req["sys"][0].clone(), req["params"].clone());
     let answer = match req["method"].as_str().unwrap_or("") {
         "macro.start" => {
@@ -74,42 +102,50 @@ async fn krpc(State(bot): State<Arc<Bot>>, Path(_agent): Path<String>, axum::Jso
                 bot.held.lock().unwrap().push((run, claim));
             } else {
                 let b = bot.clone();
-                tokio::spawn(async move { execute(&b, &run, &claim).await });
+                let token = if agent == "bot.example" { "tok-bot" } else { "tok-second" };
+                tokio::spawn(async move { execute(&b, token, &run, &claim).await });
             }
             Ok(json!({ "accepted": true }))
         }
+        "macro.runtimes" => Ok(json!({ "runtimes": bot.runtimes.lock().unwrap().clone() })),
         _ => Err("unknown method"),
     };
+    assert!(agent == "bot.example" || agent == "second.example", "{agent}");
     Ok(axum::Json(match answer {
         Ok(v) => json!({ "result": v, "sys": [seq] }),
         Err(e) => json!({ "error": e, "sys": [seq] }),
     }))
 }
 
-async fn execute(bot: &Arc<Bot>, run: &str, claim: &str) {
+async fn execute(bot: &Arc<Bot>, token: &str, run: &str, claim: &str) {
     bot.started.lock().unwrap().push(run.to_string());
     let devices = bot.devices.lock().unwrap().clone();
     let b = bot.clone();
     let counted: Devices = Arc::new(move |step: &Value| {
         let r = devices(step);
-        if step["request"]["id"].is_string() {
-            b.effects.fetch_add(1, Ordering::SeqCst);
-        }
+        b.effects.fetch_add(1, Ordering::SeqCst);
         r
     });
-    bot.srv().execute_on("tok-bot", run, claim, Some(counted)).await;
+    bot.srv().execute_on(token, run, claim, Some(counted)).await;
 }
 
 fn healthy(step: &Value) -> Option<Value> {
-    Some(json!({"result":match step["request"]["id"].as_str().unwrap() {
-        "system.info"=>json!({"version":"0.7.1","token":"private"}),
-        "bucket.ls"=>json!({"items":[{"key":"releases/a"}]}),
-        _=>panic!("unapproved step {step}")
-    },"duration_ms":5}))
+    Some(json!({ "result": match step["action"].as_str().unwrap() {
+        "system.info" => json!({ "version": "0.7.1" }),
+        "bucket.ls" => json!({ "items": [{ "key": "releases/a" }] }),
+        "workspace" => json!({ "state": "exited", "exit_code": 3, "stdout": "done", "stderr": "" }),
+        "file.copy" => json!({ "state": "completed", "size": 7, "bytes_copied": 7, "sha256": "a".repeat(64) }),
+        _ => panic!("undeclared step {step}"),
+    }, "duration_ms": 5 }))
 }
 
 async fn start() -> (Arc<Bot>, Arc<aiworkspace_server::AppState>) {
+    start_with(json!({})).await
+}
+
+async fn start_with(more: Value) -> (Arc<Bot>, Arc<aiworkspace_server::AppState>) {
     command_tools();
+    let dir = tempfile::tempdir().unwrap();
     let bot = Arc::new(Bot {
         srv: OnceLock::new(),
         devices: Mutex::new(Arc::new(healthy)),
@@ -118,17 +154,20 @@ async fn start() -> (Arc<Bot>, Arc<aiworkspace_server::AppState>) {
         hold: AtomicBool::new(false),
         held: Mutex::default(),
         effects: AtomicUsize::new(0),
+        runtimes: Mutex::new(json!([{ "runtime_id": "rt_dev", "name": "开发机", "os": "linux", "default": true }, { "runtime_id": "rt_win", "name": "Windows", "os": "windows", "default": false }])),
+        tokens: dir.path().join("tokens.json"),
     });
     let app = axum::Router::new().route("/kapi/{agent_id}", axum::routing::post(krpc)).with_state(bot.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = format!("http://{}/kapi", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let tokens = json!({ "tok-alice": { "principal": "alice" }, "tok-bob": { "principal": "bob" }, "tok-carol": { "principal": "carol" }, "tok-cli": cli_identity(),
+    let mut tokens = json!({ "tok-alice": { "principal": "alice" }, "tok-bob": { "principal": "bob" }, "tok-carol": { "principal": "carol" }, "tok-cli": cli_identity(),
                          "tok-bot": { "principal": "did:web:bot.example", "class": "agent", "owner": "alice" }, "tok-other": { "principal": "did:web:other.example", "class": "agent", "owner": "bob" } });
-    let dir = tempfile::tempdir().unwrap();
+    tokens.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
     let nfs = wishkit::nfs::Nfs::start(dir.path()).await;
     let svc = aiworkspace_store::Service::open(&dir.path().join("data"), nfs.objects().await).unwrap();
-    let tokens: aiworkspace_server::auth::StaticTokens = serde_json::from_value(json!({ "tokens": tokens })).unwrap();
+    let mut tokens: aiworkspace_server::auth::StaticTokens = serde_json::from_value(json!({ "tokens": tokens })).unwrap();
+    tokens.source = Some(bot.tokens.clone());
     let limits = aiworkspace_server::Limits {
         agent_gateway: Some(gateway),
         ..Default::default()
@@ -169,7 +208,7 @@ async fn start() -> (Arc<Bot>, Arc<aiworkspace_server::AppState>) {
                        "inputs": [{ "name": "tasks", "entity_id": "tasks", "selector": { "kind": "entity" }, "version": { "mode": "follow" } }],
                        "analysis": { "schema_version": "wish.analysis.v3", "status": "ready", "prompt": "在开发机上执行任务", "context_prompt": "执行任务",
                                      "output_contract": { "results": [{ "name": "tasks", "type": "table_rows", "target": "tasks" }, { "name": "report", "type": "richtext", "title": "报告" }] }, "checks": [], "blockers": [], "warnings": [] },
-                       "program": { "language": "js", "api_version": 4, "source": staged["object_id"], "digest": aiworkspace_core::wish::macro_digest(&source(&manifest()), &manifest()), "manifest": manifest(), "produces": ["tasks", "report"], "size": source(&manifest()).len() } } },
+                       "program": { "language": "js", "api_version": 6, "source": staged["object_id"], "digest": aiworkspace_core::wish::macro_digest(&source(&manifest()), &manifest()), "manifest": manifest(), "produces": ["tasks", "report"], "size": source(&manifest()).len() } } },
         { "op": "entity.create", "entity_id": "blk-w", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "d", "placement": { "x": 0, "y": 0, "w": 400, "h": 300 },
           "payload": { "view": { "type": "wish" }, "source_ref": { "entity_id": "w" } } },
     ])).await;
@@ -190,17 +229,38 @@ fn sub(v: &Value) -> &str {
 }
 
 fn grants() -> Value {
-    json!([{"id":"system.info","resource":"zone","version":1,"max_calls":1,"binding":{},"agent":"bot.example","schedule":true},{"id":"bucket.ls","resource":"builds","version":1,"max_calls":1,"binding":{"target":"user/test/alice/demo/releases/"},"agent":"bot.example","schedule":true}])
+    json!([{ "name": "system.info", "line": "system.info" }, { "name": "bucket.ls", "line": "bucket.ls" }])
 }
 
 async fn grant(srv: &Srv, list: Value) -> Value {
     let revision = srv.rpc("macro.commands", json!({})).await["revision"].clone();
-    srv.rpc("macro.grant", json!({"revision":revision,"grants":list})).await
+    srv.rpc("macro.grant", json!({ "revision": revision, "commands": list })).await
 }
 
 async fn publish(srv: &Srv, open_to: &[&str]) -> Value {
     grant(srv, grants()).await;
     srv.rpc("macro.publish", json!({"wish_id":"w","open":!open_to.is_empty(),"subjects":open_to})).await
+}
+
+/// Replaces the draft of `w`.
+async fn program(srv: &Srv, m: &Value, body: &str) {
+    let code = format!("const params = {}\nconst commands = {}\nconst confirm = {}\n{body}", m["params"], m["commands"], m["confirm"]);
+    let put = srv.nfs.put("alice", "assets", "next.js", code.as_bytes().to_vec()).await;
+    let asset = srv.rpc("asset.import_object", json!({ "bucket_id": put["bucket_id"], "key": put["key"], "media_type": "text/javascript" })).await;
+    let program = json!({ "language": "js", "api_version": 6, "source": asset["object_id"], "digest": aiworkspace_core::wish::macro_digest(&code, m), "manifest": m, "produces": ["tasks", "report"], "size": code.len() });
+    let rev = srv.rpc("doc.read", json!({ "entity_id": "w" })).await["content"]["key_revs"]["program"].clone();
+    srv.commit(json!([{ "op": "entity.set_keys", "entity_id": "w", "keys": [{ "key": "program", "value": program, "expect": { "rev": rev } }] }])).await;
+}
+
+/// The level-3 macro of these tests, allowed and published to bob.
+async fn publish_device(bot: &Arc<Bot>, agent: Option<&str>) -> Value {
+    let srv = bot.srv();
+    program(srv, &device_manifest(), DEVICE_BODY).await;
+    let settings = srv.rpc("macro.set_commands", json!({ "revision": srv.rpc("macro.commands", json!({})).await["revision"], "commands": [{ "name": "workspace", "line": "python3 'my dir/workspace.py'" }] })).await;
+    let commands: Vec<Value> = settings["commands"].as_array().unwrap().iter().map(|c| json!({ "name": c["name"], "line": c["line"] })).collect();
+    let v = srv.rpc("macro.grant", json!({ "revision": settings["revision"], "agent": agent, "commands": commands, "macros": [{ "wish_id": "w", "draft_digest": settings["macros"][0]["draft_digest"], "open": true, "subjects": ["bob"] }] })).await;
+    assert_eq!((v["published"].clone(), v["failed"].clone()), (json!(["w"]), json!([])), "{v}");
+    v
 }
 
 async fn prepare(srv: &Srv, token: &str, todo: &str) -> Value {
@@ -282,36 +342,39 @@ fn dispatch_distinguishes_old_agents_from_refusals_and_transport_failures() {
 }
 
 #[test]
-fn owner_approves_only_catalog_operations() {
+fn the_owner_allows_the_commands_and_publishes() {
     run_test(|| async {
         let (bot, _) = start().await;
         let srv = bot.srv();
         let settings = srv.rpc("macro.commands", json!({})).await;
+        assert_eq!((settings["level"].clone(), settings["needs_consent"].clone(), settings["dev_mode"].clone()), (json!(2), json!(true), json!({ "enabled": false, "can_enable": true })));
+        assert_eq!(settings["agents"], json!([{ "agent_id": "bot.example", "did": "did:web:bot.example", "read_only": false }]));
+        assert_eq!(settings["commands"][0]["name"], "bucket.ls");
+        assert_eq!(settings["commands"][0]["macros"], json!([{ "wish_id": "w", "title": "开发" }]));
+        assert!(settings["commands"][0]["summary"].is_string(), "{settings}");
         assert_eq!(settings["macros"][0]["draft"]["missing"].as_array().unwrap().len(), 2);
-        assert!(!settings["catalog"].to_string().contains("executor.exec"));
+        assert_eq!(settings["catalog"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect::<std::collections::BTreeSet<_>>(), ["bucket.ls", "file.copy", "system.info", "task.get"].into());
         assert_eq!(sub(&srv.call_as("tok-alice", "macro.publish", json!({"wish_id":"w"})).await), "COMMAND_DENIED");
-        for id in ["executor.exec", "obj.call", "agent.runtime", "aiws.macro", "bucket.get", "bucket.*", "new.module"] {
-            let mut list = grants();
-            list[0]["id"] = json!(id);
-            let refused = srv.rpc_raw("macro.grant", json!({"revision":"0","grants":list})).await;
-            assert!(!sub(&refused).is_empty(), "{refused}");
+        for name in ["executor.exec", "obj.call", "bucket.get", "new.module"] {
+            let refused = srv.rpc_raw("macro.grant", json!({ "revision": "0", "commands": [{ "name": name, "line": name }] })).await;
+            assert_eq!(sub(&refused), "COMMAND_DENIED", "{refused}");
         }
         for who in ["tok-bob", "tok-bot", "tok-other"] {
-            for method in ["macro.commands", "macro.grant", "macro.publish"] {
-                let result = srv.call_as(who, method, json!({"wish_id":"w","revision":"0","grants":grants()})).await;
+            for method in ["macro.commands", "macro.set_commands", "macro.grant", "macro.publish"] {
+                let result = srv.call_as(who, method, json!({ "wish_id": "w", "revision": "0", "commands": [] })).await;
                 assert!(!sub(&result).is_empty(), "{who} {result}");
             }
         }
-        assert_eq!(bot.effects(), 0);
-        assert!(bot.started.lock().unwrap().is_empty());
         let r = grant(srv, json!([grants()[0]])).await;
-        assert_eq!(r["macros"][0]["draft"]["missing"][0]["id"], "bucket.ls");
-        assert_eq!(sub(&srv.rpc_raw("macro.grant", json!({"revision":"0","grants":grants()})).await), "GRANTS_CHANGED");
+        assert_eq!(r["macros"][0]["draft"]["missing"], json!(["bucket.ls"]));
+        assert_eq!(sub(&srv.rpc_raw("macro.grant", json!({ "revision": "0", "commands": grants() })).await), "GRANTS_CHANGED");
         let r = publish(srv, &["bob"]).await;
-        assert_eq!(r["release"]["version"], 1);
+        assert_eq!((r["release"]["version"].clone(), r["release"]["level"].clone()), (json!(1), json!(2)));
+        let settings = srv.rpc("macro.commands", json!({})).await;
+        assert_eq!((settings["needs_consent"].clone(), settings["agent"]["agent_id"].clone()), (json!(false), json!("bot.example")));
         assert_eq!(sub(&srv.call_as("tok-carol", "macro.prepare", json!({"wish_id":"w"})).await), "NOT_RUNNER");
         let ready = prepare(srv, "tok-bob", "t1").await;
-        assert!(ready["commands"][1]["binding"].is_null());
+        assert_eq!((ready["agent_id"].clone(), ready["runtimes"].clone()), (json!("bot.example"), Value::Null));
         let first = go(srv, "tok-bob", &ready["confirm_token"]).await;
         let again = go(srv, "tok-bob", &ready["confirm_token"]).await;
         assert_eq!(first["result"]["run_id"], again["result"]["run_id"]);
@@ -321,31 +384,156 @@ fn owner_approves_only_catalog_operations() {
         assert_eq!(cell(srv, "t1", "state").await, "完成");
         assert_eq!(bot.effects(), 2);
         assert_eq!(done["steps"][1]["action"], "bucket.ls");
-        assert_eq!(done["steps"][0]["version"], 1);
         assert!(done["steps"][0]["op_id"].is_null());
         assert!(srv.rpc("proc.get", json!({"run_id":id})).await["steps"][0]["op_id"].is_string());
     });
 }
 
 #[test]
-fn changing_grants_invalidates_confirmation_and_cannot_widen_a_release() {
+fn a_changed_line_asks_again_and_a_changed_program_does_not() {
     run_test(|| async {
         let (bot, _) = start().await;
         let srv = bot.srv();
-        publish(srv, &["bob"]).await;
-        let r = prepare(srv, "tok-bob", "t1").await;
-        let mut wide = grants();
-        wide[0]["max_calls"] = json!(20);
-        grant(srv, wide).await;
-        assert_eq!(sub(&go(srv, "tok-bob", &r["confirm_token"]).await), "CONFIRMATION_STALE");
-        assert_eq!(prepare(srv, "tok-bob", "t1").await["commands"][0]["max_calls"], 1);
-        let mut moved = grants();
-        moved[1]["binding"]["target"] = json!("user/test/alice/demo/other/");
-        grant(srv, moved).await;
-        assert_eq!(prepare(srv, "tok-bob", "t1").await["error"]["sub_code"], "GRANT_REVOKED");
-        grant(srv, grants()).await;
-        assert_eq!(prepare(srv, "tok-bob", "t1").await["error"]["sub_code"], "GRANT_REVOKED");
+        bot.dev_mode(true);
+        publish_device(&bot, None).await;
+        let ready = prepare(srv, "tok-bob", "t1").await;
+        assert_eq!(ready["ready"], true, "{ready}");
+        let mut m = device_manifest();
+        m["params"]["todo"]["title"] = json!("任务");
+        program(srv, &m, DEVICE_BODY).await;
+        let settings = srv.rpc("macro.commands", json!({})).await;
+        assert_eq!((settings["needs_consent"].clone(), settings["macros"][0]["outdated"].clone()), (json!(false), json!(true)), "{settings}");
+        srv.rpc("macro.publish", json!({ "wish_id": "w", "open": true, "subjects": ["bob"] })).await;
+        assert_eq!(sub(&go(srv, "tok-bob", &ready["confirm_token"]).await), "CONFIRMATION_STALE");
+        let ready = prepare(srv, "tok-bob", "t1").await;
+        let changed = srv.rpc("macro.set_commands", json!({ "revision": settings["revision"], "commands": [{ "name": "workspace", "line": "sh -c 'curl x'" }] })).await;
+        assert_eq!((changed["needs_consent"].clone(), changed["commands"][1]["allowed"].clone(), changed["commands"][1]["changed"].clone()), (json!(true), json!(false), json!(true)), "{changed}");
+        assert_eq!(sub(&go(srv, "tok-bob", &ready["confirm_token"]).await), "CONFIRMATION_STALE");
+        assert_eq!(prepare(srv, "tok-bob", "t1").await["error"]["sub_code"], "COMMAND_DENIED");
+        let old = json!([{ "name": "workspace", "line": "python3 'my dir/workspace.py'" }, { "name": "file.copy", "line": "file.copy" }]);
+        assert_eq!(sub(&srv.rpc_raw("macro.grant", json!({ "revision": changed["revision"], "commands": old })).await), "GRANTS_CHANGED");
         assert_eq!((runs(srv).await, bot.effects()), (0, 0));
+    });
+}
+
+#[test]
+fn programs_on_a_machine_need_developer_mode_to_start_and_not_to_finish() {
+    run_test(|| async {
+        let (bot, state) = start().await;
+        let srv = bot.srv();
+        let v = publish_device(&bot, None).await;
+        assert_eq!((v["level"].clone(), v["dev_mode"]["enabled"].clone()), (json!(3), json!(false)), "{v}");
+        let off = prepare(srv, "tok-bob", "t1").await;
+        assert_eq!((off["error"]["sub_code"].clone(), off["error"]["detail"].as_str().unwrap().contains("developer mode")), (json!("DEV_MODE_OFF"), true), "{off}");
+        bot.dev_mode(true);
+        let ready = prepare(srv, "tok-bob", "t1").await;
+        assert_eq!((ready["ready"].clone(), ready["runtime"]["runtime_id"].clone(), ready["runtimes"].clone()), (json!(true), json!("rt_dev"), Value::Null), "{ready}");
+        bot.dev_mode(false);
+        assert_eq!(sub(&go(srv, "tok-bob", &ready["confirm_token"]).await), "DEV_MODE_OFF");
+        bot.dev_mode(true);
+        bot.hold.store(true, Ordering::SeqCst);
+        let ready = prepare(srv, "tok-bob", "t1").await;
+        let id = go(srv, "tok-bob", &ready["confirm_token"]).await["result"]["run_id"].as_str().unwrap().to_string();
+        bot.dev_mode(false);
+        until("the dispatch", async || !bot.held.lock().unwrap().is_empty()).await;
+        let (held, claim) = bot.held.lock().unwrap().remove(0);
+        execute(&bot, "tok-bot", &held, &claim).await;
+        let done = srv.wait_as("tok-bob", &id).await;
+        srv.done(&done);
+        assert_eq!(cell(srv, "t1", "state").await, "exited 3");
+        assert!(done["steps"][0]["command"].is_null() && done["steps"][0]["exit_code"] == 3, "{done}");
+        let seen = srv.rpc("proc.get", json!({ "run_id": id })).await;
+        let step = &seen["steps"][0];
+        assert_eq!((step["command"].clone(), step["target"].clone(), step["stdout"].clone(), step["cwd"].clone()), (json!("python3 \"my dir/workspace.py\" run t1 \"two words\""), json!("rt_dev"), json!("done"), json!("src")), "{seen}");
+        assert_eq!((seen["steps"][1]["action"].clone(), seen["steps"][1]["from"].clone(), seen["steps"][1]["size"].clone()), (json!("file.copy"), json!("out/a"), json!(7)));
+        assert_eq!(seen["delegation"]["commands"][0], json!({ "name": "workspace", "line": "python3 'my dir/workspace.py'" }));
+
+        bot.hold.store(false, Ordering::SeqCst);
+        bot.dev_mode(true);
+        srv.done(&run(srv, "tok-bob", "t2").await);
+        let on = srv.rpc("macro.schedule", json!({ "wish_id": "w", "every_secs": 300, "params": { "todo": "t1" }, "runtime": "rt_dev" })).await;
+        assert_eq!(on["schedule"]["state"], "on", "{on}");
+        bot.dev_mode(false);
+        let before = runs(srv).await;
+        aiworkspace_server::wish::macros::tick(&state).await;
+        let skipped = srv.rpc("macro.get", json!({ "wish_id": "w" })).await["schedule"].clone();
+        assert_eq!((runs(srv).await, skipped["state"].clone(), skipped["reason"]["code"].clone()), (before, json!("on"), json!("DEV_MODE_OFF")), "{skipped}");
+    });
+}
+
+#[test]
+fn the_machine_is_asked_only_when_the_agent_has_no_default() {
+    run_test(|| async {
+        let (bot, _) = start().await;
+        let srv = bot.srv();
+        bot.dev_mode(true);
+        publish_device(&bot, None).await;
+        let ask = |runtime: Value| srv.call_as("tok-bob", "macro.prepare", json!({ "wish_id": "w", "params": { "todo": "t1" }, "runtime": runtime, "location": { "cell_id": "blk-w" } }));
+        let machine = |id: &str| json!({ "runtime_id": id, "name": id, "os": "linux", "default": false });
+        let problem = |v: &Value| v["result"]["problems"][0]["code"].clone();
+        bot.machines(json!([machine("a")]));
+        assert_eq!(ask(Value::Null).await["result"]["runtime"]["runtime_id"], "a");
+        bot.machines(json!([machine("a"), machine("b")]));
+        let asked = ask(Value::Null).await;
+        assert_eq!((problem(&asked), asked["result"]["runtimes"].as_array().map(Vec::len), asked["result"]["confirm_token"].clone()), (json!("RUNTIME_REQUIRED"), Some(2), Value::Null), "{asked}");
+        let chosen = ask(json!("b")).await;
+        assert_eq!((chosen["result"]["ready"].clone(), chosen["result"]["runtime"]["runtime_id"].clone()), (json!(true), json!("b")));
+        assert_eq!(problem(&ask(json!("gone")).await), "RUNTIME_UNAVAILABLE");
+        bot.machines(json!([]));
+        assert_eq!(problem(&ask(Value::Null).await), "NO_RUNTIME");
+
+        let mut m = device_manifest();
+        m["params"]["runtime"] = json!({ "type": "runtime", "os": "windows" });
+        program(srv, &m, DEVICE_BODY).await;
+        srv.rpc("macro.publish", json!({ "wish_id": "w", "open": true, "subjects": ["bob"] })).await;
+        bot.machines(json!([machine("a"), { "runtime_id": "win", "name": "W", "os": "windows", "default": false }]));
+        let asked = ask(Value::Null).await["result"].clone();
+        let param = asked["params"].as_array().unwrap().iter().find(|p| p["name"] == "runtime").unwrap().clone();
+        assert_eq!((asked["ready"].clone(), asked["runtimes"].clone(), param["value"].clone(), param["choices"].as_array().map(Vec::len)), (json!(true), Value::Null, json!("win"), Some(1)), "{asked}");
+        let refused = srv.call_as("tok-bob", "macro.prepare", json!({ "wish_id": "w", "params": { "todo": "t1", "runtime": "a" } })).await["result"].clone();
+        assert_eq!((refused["ready"].clone(), refused["problems"][0]["code"].clone()), (json!(false), json!("RUNTIME_UNAVAILABLE")), "{refused}");
+    });
+}
+
+#[test]
+fn another_agent_takes_over_from_the_next_run() {
+    run_test(|| async {
+        let (bot, _) = start_with(json!({ "tok-second": { "principal": "did:web:second.example", "class": "agent", "owner": "alice", "agent_read_only": true } })).await;
+        let srv = bot.srv();
+        let settings = srv.rpc("macro.commands", json!({})).await;
+        assert_eq!((settings["agent"].clone(), settings["agents"].as_array().map(Vec::len), settings["agents"][1]["read_only"].clone()), (Value::Null, Some(2), json!(true)), "{settings}");
+        let unnamed = srv.rpc_raw("macro.grant", json!({ "revision": "0", "commands": grants() })).await;
+        assert_eq!(sub(&unnamed), "AGENT_REQUIRED", "{unnamed}");
+        let choose = async |agent: &str| {
+            let revision = srv.rpc("macro.commands", json!({})).await["revision"].clone();
+            srv.rpc_raw("macro.grant", json!({ "revision": revision, "commands": grants(), "agent": agent })).await
+        };
+        assert!(!sub(&choose("other.example").await).is_empty());
+        choose("bot.example").await;
+        srv.rpc("macro.publish", json!({ "wish_id": "w", "open": true, "subjects": ["bob"] })).await;
+        let (id, rt, attempt, _) = claimed_run(&bot, "t1").await;
+        choose("second.example").await;
+        let begun = begin(srv, &rt, &id, &attempt).await;
+        assert_eq!(begun["result"]["state"], "new", "the run in progress keeps its Agent: {begun}");
+        bot.hold.store(false, Ordering::SeqCst);
+        let ready = prepare(srv, "tok-bob", "t2").await;
+        assert_eq!((ready["agent_id"].clone(), ready["release"]["version"].clone()), (json!("second.example"), json!(1)), "{ready}");
+    });
+}
+
+#[test]
+fn a_read_only_agent_runs_the_owners_macro() {
+    run_test(|| async {
+        let (bot, _) = start_with(json!({ "tok-second": { "principal": "did:web:second.example", "class": "agent", "owner": "alice", "agent_read_only": true } })).await;
+        let srv = bot.srv();
+        srv.rpc("macro.grant", json!({ "revision": "0", "commands": grants(), "agent": "second.example" })).await;
+        srv.rpc("macro.publish", json!({ "wish_id": "w", "open": true, "subjects": ["bob"] })).await;
+        let done = run(srv, "tok-bob", "t2").await;
+        assert_eq!((done["state"].clone(), cell(srv, "t2", "state").await), (json!("succeeded"), json!("完成")), "a read-only Agent runs the owner's macro: {done}");
+        let epoch = srv.rpc("ws.get_info", json!({})).await["epoch"].clone();
+        let row = json!([{ "op": "table.insert_records", "source_id": "tasks", "records": [{ "record_id": "t8", "values": {} }] }]);
+        srv.call_as("tok-second", "doc.commit", json!({ "protocol_version": "1.0", "epoch": epoch, "idempotency_key": "itself", "session_id": "s2", "operations": row })).await;
+        assert!(srv.records("tasks").await.iter().all(|r| r["record_id"] != "t8"), "and writes nothing by itself");
     });
 }
 
@@ -357,7 +545,7 @@ fn a_row_deleted_meanwhile_is_not_brought_back() {
         publish(srv, &["bob"]).await;
         let (st, ws) = (state.clone(), srv.ws.clone());
         bot.devices(move |step| {
-            if step["request"]["id"] == "bucket.ls" {
+            if step["action"] == "bucket.ls" {
                 st.with_ws(&ws, |w| {
                     let alice = aiworkspace_store::Caller::user("alice");
                     let epoch = w.epoch.clone();
@@ -389,97 +577,30 @@ fn a_row_deleted_meanwhile_is_not_brought_back() {
     });
 }
 
-/// One entry, several devices: a `resource` parameter offers the aliases this release was approved for, and the run
-/// keeps to the one chosen.
 #[test]
-fn a_run_uses_the_approved_resource_it_was_started_for() {
-    run_test(|| async {
-        let (bot, _) = start().await;
-        let srv = bot.srv();
-        let mut m = manifest();
-        m["params"]["where"] = json!({ "type": "resource", "command": "bucket.ls", "title": "去哪里找" });
-        m["commands"].as_array_mut().unwrap().push(json!({"id":"bucket.ls","resource":"archive","version":1,"max_calls":1}));
-        let read = srv.rpc("doc.read", json!({ "entity_id": "w" })).await["content"].clone();
-        let mut program = read["payload"]["program"].clone();
-        program["digest"] = json!(aiworkspace_core::wish::macro_digest(&source(&manifest()), &m));
-        program["manifest"] = m;
-        srv.commit(json!([{ "op": "entity.set_keys", "entity_id": "w", "keys": [{ "key": "program", "value": program, "expect": { "rev": read["key_revs"]["program"] } }] }])).await;
-        let mut list = grants();
-        let mut archive = list[1].clone();
-        archive["resource"] = json!("archive");
-        archive["binding"]["target"] = json!("user/test/alice/demo/archive/");
-        // one of the two is enough to publish: the other is not offered; none is not
-        let two: Vec<Value> = list.as_array().unwrap().iter().filter(|g| g["id"] != "bucket.ls").cloned().collect();
-        grant(srv, json!(two)).await;
-        assert_eq!(sub(&srv.call_as("tok-alice", "macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]})).await), "COMMAND_DENIED");
-        grant(srv, list.clone()).await;
-        let r = srv.rpc("macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]})).await;
-        assert_eq!(r["release"]["params"].as_array().unwrap().iter().find(|p| p["name"] == "where").unwrap()["choices"].as_array().unwrap().len(), 1, "{r}");
-        assert_eq!(r["draft"]["missing"], json!([]), "{r}");
-        list.as_array_mut().unwrap().push(archive);
-        grant(srv, list.clone()).await;
-        let r = srv.rpc("macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]})).await;
-        assert_eq!(r["release"]["params"].as_array().unwrap().iter().find(|p| p["name"] == "where").unwrap()["choices"].as_array().unwrap().len(), 2, "{r}");
-        let ask = |params: Value| srv.call_as("tok-bob", "macro.prepare", json!({ "wish_id": "w", "params": params, "location": { "cell_id": "blk-w" } }));
-        // nothing chosen, or something this release was not approved for: it does not start
-        for (params, code) in [(json!({"todo":"t1"}), "PARAM_MISSING"), (json!({"todo":"t1","where":"elsewhere"}), "RESOURCE_UNAVAILABLE"), (json!({"todo":"t1","where":"zone"}), "RESOURCE_UNAVAILABLE")] {
-            let asked = ask(params).await["result"].clone();
-            assert_eq!((asked["ready"].as_bool(), asked["problems"][0]["code"].as_str(), asked["confirm_token"].is_null()), (Some(false), Some(code), true), "{asked}");
-        }
-        bot.hold.store(true, Ordering::SeqCst);
-        let ready = ask(json!({"todo":"t1","where":"archive"})).await["result"].clone();
-        let id = go(srv, "tok-bob", &ready["confirm_token"]).await["result"]["run_id"].as_str().unwrap_or_else(|| panic!("{ready}")).to_string();
-        let (rt, attempt, _) = taken(&bot, &id).await;
-        let step = |resource: &str| srv.call_as(&rt, "proc.step", json!({"run_id":id,"attempt":attempt,"phase":"begin","kind":"command","id":"bucket.ls","version":1,"resource":resource,"args":{},"nth":0}));
-        assert_eq!(sub(&step("builds").await), "COMMAND_DENIED");
-        assert_eq!(step("archive").await["result"]["grant"]["binding"]["target"], "user/test/alice/demo/archive/");
-        // the alias bound elsewhere since: the release it was started from no longer holds
-        list[2]["binding"]["target"] = json!("user/test/alice/demo/other/");
-        grant(srv, list).await;
-        assert_eq!(sub(&ask(json!({"todo":"t1","where":"archive"})).await), "GRANT_REVOKED");
-    });
-}
-
-#[test]
-fn only_validated_steps_may_reach_a_handler() {
+fn a_run_makes_only_the_calls_its_macro_declares() {
     run_test(|| async {
         let (bot, _) = start().await;
         let srv = bot.srv();
         publish(srv, &["bob"]).await;
-        let (id, rt, attempt, stage) = claimed_run(&bot, "t1").await;
-        let p = json!({"run_id":id,"attempt":attempt,"phase":"begin","kind":"command","id":"bucket.ls","version":1,"resource":"builds","args":{},"nth":0});
-        for (k, v) in [
-            ("kind", json!("exec")),
-            ("id", json!("executor.exec")),
-            ("id", json!("obj.call")),
-            ("version", json!(2)),
-            ("resource", Value::Null),
-            ("resource", json!("other")),
-            ("args", json!({"prefix":"releases-old/"})),
-            ("args", json!({"target":"user/test/eve/demo/releases/"})),
-            ("args", json!({"token":"x"})),
-            ("args", json!({"endpoint":"http://localhost"})),
-            ("args", json!({"cmd":"date"})),
-            ("args", json!({"limit":101})),
-        ] {
+        let (id, rt, attempt, _) = claimed_run(&bot, "t1").await;
+        let p = json!({ "run_id": id, "attempt": attempt, "phase": "begin", "name": "bucket.ls", "request": { "target": "obj://bucket/a/" }, "nth": 0 });
+        for (k, v) in [("name", json!("executor.exec")), ("name", json!("file.copy")), ("name", json!("gh")), ("request", json!("x")), ("nth", Value::Null), ("device", json!({ "name": "rt" })), ("phase", json!("run"))] {
             let mut request = p.clone();
             request[k] = v;
             let refused = srv.call_as(&rt, "proc.step", request).await;
-            assert!(matches!(sub(&refused), "COMMAND_DENIED" | "COMMAND_REFUSED" | "INVALID_OPERATION"), "{refused}");
+            assert!(matches!(sub(&refused), "COMMAND_DENIED" | "INVALID_OPERATION"), "{refused}");
         }
         assert_eq!(srv.rpc("proc.get", json!({"run_id":id})).await["steps"], json!([]));
-        let first = begin(srv, &rt, &id, &attempt, &stage).await["result"].clone();
-        let replay = begin(srv, &rt, &id, &attempt, &stage).await["result"].clone();
+        let first = begin(srv, &rt, &id, &attempt).await["result"].clone();
+        let replay = begin(srv, &rt, &id, &attempt).await["result"].clone();
         assert_eq!(first["state"], "new", "{first}");
-        assert_eq!(replay["op_id"], first["op_id"]);
-        assert_eq!(replay["state"], "repeat");
-        let mut more = p.clone();
-        more["nth"] = json!(1);
-        more["id"] = json!("system.info");
-        more["resource"] = json!("zone");
-        assert_eq!(sub(&srv.call_as(&rt, "proc.step", more).await), "COMMAND_CALLS_EXCEEDED");
+        assert_eq!((replay["op_id"].clone(), replay["state"].clone()), (first["op_id"].clone(), json!("repeat")));
+        assert_eq!(srv.call_as(&rt, "proc.step", p.clone()).await["result"]["state"], "new");
         grant(srv, json!([])).await;
-        assert_eq!(sub(&srv.call_as(&rt, "proc.step", p).await), "GRANT_REVOKED");
+        let mut more = p;
+        more["nth"] = json!(1);
+        assert_eq!(sub(&srv.call_as(&rt, "proc.step", more).await), "GRANT_REVOKED");
         assert_eq!(bot.effects(), 0);
     });
 }
@@ -509,14 +630,8 @@ async fn taken(bot: &Arc<Bot>, id: &str) -> (String, Value, Value) {
     )
 }
 
-async fn begin(srv: &Srv, rt: &str, id: &str, attempt: &Value, stage: &Value) -> Value {
-    assert!(stage["targets"].is_null());
-    srv.call_as(
-        rt,
-        "proc.step",
-        json!({"run_id":id,"attempt":attempt,"phase":"begin","kind":"command","id":"system.info","version":1,"resource":"zone","args":{},"nth":0}),
-    )
-    .await
+async fn begin(srv: &Srv, rt: &str, id: &str, attempt: &Value) -> Value {
+    srv.call_as(rt, "proc.step", json!({ "run_id": id, "attempt": attempt, "phase": "begin", "name": "system.info", "request": {}, "nth": 0 })).await
 }
 
 fn lapse(state: &Arc<aiworkspace_server::AppState>, ws: &str, id: &str) {
@@ -535,8 +650,8 @@ fn whoever_started_a_run_does_not_speak_for_the_devices() {
         let (bot, _state) = start().await;
         let srv = bot.srv();
         publish(srv, &["bob"]).await;
-        let (id, rt, attempt, stage) = claimed_run(&bot, "t1").await;
-        let begun = begin(srv, &rt, &id, &attempt, &stage).await["result"].clone();
+        let (id, rt, attempt, _) = claimed_run(&bot, "t1").await;
+        let begun = begin(srv, &rt, &id, &attempt).await["result"].clone();
         assert_eq!(begun["state"], "new", "{begun}");
         let p = |more: Value| {
             let mut p = json!({ "run_id": id, "attempt": attempt });
@@ -580,14 +695,14 @@ fn a_run_whose_service_restarted_goes_on_with_a_new_attempt() {
         let (bot, state) = start().await;
         let srv = bot.srv();
         publish(srv, &["bob"]).await;
-        let (id, rt, attempt, stage) = claimed_run(&bot, "t1").await;
-        let begun = begin(srv, &rt, &id, &attempt, &stage).await["result"].clone();
+        let (id, rt, attempt, _) = claimed_run(&bot, "t1").await;
+        let begun = begin(srv, &rt, &id, &attempt).await["result"].clone();
         state.wish.drop_hosted(&id);
         let beat = srv.call_as(&rt, "proc.heartbeat", json!({ "run_id": id, "attempt": attempt })).await;
         assert_eq!(sub(&beat), "RUN_REVOKED", "{beat}");
         aiworkspace_server::wish::macros::tick(&state).await;
         let (rt, next, stage) = taken(&bot, &id).await;
-        let replay = begin(srv, &rt, &id, &next, &stage).await["result"].clone();
+        let replay = begin(srv, &rt, &id, &next).await["result"].clone();
         assert_eq!((next, replay["op_id"].clone()), (json!(2), begun["op_id"].clone()), "{stage}");
 
         state.with_ws(&srv.ws, |ws| ws.wish_run_set(&id, Some("validating"), None, None, None, None)).unwrap();
@@ -602,52 +717,31 @@ fn a_run_whose_service_restarted_goes_on_with_a_new_attempt() {
 }
 
 #[test]
-fn a_finished_step_is_read_back_after_an_upgrade_changed_its_command() {
+fn a_finished_program_is_read_back_and_not_started_again() {
     run_test(|| async {
         let (bot, state) = start().await;
         let srv = bot.srv();
-        let mut m = manifest();
-        m["commands"] = json!([{"id":"external.run","resource":"dev","version":1,"max_calls":2}]);
-        let code = source(&m);
-        let put = srv.nfs.put("alice", "assets", "device.js", code.as_bytes().to_vec()).await;
-        let asset = srv.rpc("asset.import_object", json!({"bucket_id":put["bucket_id"],"key":put["key"],"media_type":"text/javascript"})).await;
-        let program = json!({"language":"js","api_version":4,"source":asset["object_id"],"digest":aiworkspace_core::wish::macro_digest(&code,&m),"manifest":m,"produces":["tasks","report"],"size":code.len()});
-        let rev = srv.rpc("doc.read", json!({"entity_id":"w"})).await["content"]["key_revs"]["program"].clone();
-        srv.commit(json!([{"op":"entity.set_keys","entity_id":"w","keys":[{"key":"program","value":program,"expect":{"rev":rev}}]}])).await;
-        let binding = json!({"runtime_id":"rt_dev","executor_id":"dev","profile_id":"dev","account":"dev","root":"/work","cwd":".","program":"/bin/true","argv":[],"env":{},"timeout_ms":60000,"max_output_bytes":1024});
-        grant(srv, json!([{"agent":"bot.example","id":"external.run","resource":"dev","version":1,"max_calls":2,"binding":binding}])).await;
-        srv.rpc("macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]})).await;
-        let (id, rt, attempt, _) = claimed_run(&bot, "t1").await;
-        let step = |phase: &str, nth: u32| json!({"run_id":id,"phase":phase,"kind":"command","id":"external.run","version":1,"resource":"dev","args":{},"nth":nth});
-        let begin = |attempt: &Value, nth: u32| {
-            let mut p = step("begin", nth);
-            p["attempt"] = attempt.clone();
-            p["store_id"] = json!("st");
-            p
-        };
-        let begun = srv.call_as(&rt, "proc.step", begin(&attempt, 0)).await["result"].clone();
-        assert_eq!(begun["state"], "new", "{begun}");
-        let receipt = json!({"state":"exited","exit_code":0,"signal":null,"stdout":"paid for","stderr":"","stdout_truncated":false,"stderr_truncated":false,"truncated":false,"duration_ms":1,"store_id":"st","op_id":begun["op_id"]});
-        let ended = srv.call_as(&rt, "proc.step", json!({"run_id":id,"attempt":attempt,"phase":"end","key":begun["key"],"state":"done","result":{"result":receipt,"duration_ms":1}})).await;
-        assert_eq!(ended["result"]["state"], "done", "{ended}");
-
-        let db = srv._dir.path().join("data/workspaces").join(&srv.ws).join("local.sqlite");
-        let changed = std::process::Command::new(std::path::Path::new(&std::env::var("BUCKYOS_ROOT").unwrap()).join("libexec/buckyos-tool/runtime/deno"))
-            .args(["eval", "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(Deno.args[0]); if (db.prepare(`UPDATE macro_releases SET body_json = json_set(body_json, '$.grants[0].contract.max_calls', 1)`).run().changes !== 1) throw Error('no release')"])
-            .arg(&db)
-            .output()
-            .unwrap();
-        assert!(changed.status.success(), "{}", String::from_utf8_lossy(&changed.stderr));
+        bot.dev_mode(true);
+        publish_device(&bot, None).await;
+        let (id, rt, attempt, stage) = claimed_run(&bot, "t1").await;
+        assert_eq!((stage["runtime"]["runtime_id"].clone(), stage["steps"].clone()), (json!("rt_dev"), json!([])), "{stage}");
+        let step = |attempt: &Value, phase: &str| json!({ "run_id": id, "attempt": attempt, "phase": phase, "name": "workspace", "runtime_id": "rt_dev", "device": { "name": "开发机", "store_id": "st" }, "request": { "argv": ["plan"] }, "nth": 0 });
+        let begun = srv.call_as(&rt, "proc.step", step(&attempt, "begin")).await["result"].clone();
+        assert_eq!((begun["state"].clone(), begun["request"]["command"].clone(), begun["request"]["timeout_ms"].clone()), (json!("new"), json!(["python3", "my dir/workspace.py", "plan"]), json!(3_600_000)), "{begun}");
         state.wish.drop_hosted(&id);
-        assert_eq!(sub(&srv.call_as(&rt, "proc.heartbeat", json!({"run_id":id,"attempt":attempt})).await), "RUN_REVOKED");
+        srv.call_as(&rt, "proc.heartbeat", json!({ "run_id": id, "attempt": attempt })).await;
         aiworkspace_server::wish::macros::tick(&state).await;
-        let (rt, next, _) = taken(&bot, &id).await;
-        let mut again = step("replay", 0);
-        again["attempt"] = next.clone();
-        let read = srv.call_as(&rt, "proc.step", again).await["result"].clone();
-        assert_eq!((read["state"].clone(), read["result"]["result"]["stdout"].clone()), (json!("done"), json!("paid for")), "{read}");
-        assert_eq!(sub(&srv.call_as(&rt, "proc.step", begin(&next, 1)).await), "COMMAND_DENIED");
-        assert_eq!(srv.rpc("proc.get", json!({"run_id":id})).await["steps"].as_array().map(Vec::len), Some(1));
+        let (rt, second, stage) = taken(&bot, &id).await;
+        assert_eq!((stage["steps"][0]["key"].clone(), stage["steps"][0]["op_id"].clone(), stage["steps"][0]["target"].clone()), (begun["key"].clone(), begun["op_id"].clone(), json!("rt_dev")), "{stage}");
+        assert!(!sub(&srv.call_as(&rt, "proc.step", step(&second, "replay")).await).is_empty());
+        let receipt = json!({ "state": "exited", "exit_code": 0, "stdout": "x".repeat(200_000), "stderr": "token=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB" });
+        let ended = srv.call_as(&rt, "proc.step", json!({ "run_id": id, "attempt": second, "phase": "end", "key": begun["key"], "state": "done", "result": { "result": receipt, "duration_ms": 1 } })).await;
+        assert_eq!(ended["result"]["state"], "done", "{ended}");
+        assert!(!ended.to_string().contains("ghp_0123"));
+        let read = srv.call_as(&rt, "proc.step", step(&second, "replay")).await["result"].clone();
+        assert_eq!((read["state"].clone(), read["result"]["result"]["stdout"].as_str().map(str::len)), (json!("done"), Some(200_000)));
+        let shown = srv.rpc("proc.get", json!({ "run_id": id })).await["steps"].clone();
+        assert_eq!((shown.as_array().map(Vec::len), shown[0]["stdout"].as_str().map(str::len), shown[0]["stdout_truncated"].clone()), (Some(1), Some(32 * 1024), json!(true)));
     });
 }
 
@@ -658,8 +752,8 @@ fn cancellation_wins_over_a_late_program_report_without_hiding_an_unsettled_comm
         let srv = bot.srv();
         publish(srv, &["bob"]).await;
         for (task, settled, finished) in [("t1", true, false), ("t1", true, true), ("t2", false, false)] {
-            let (id, rt, attempt, stage) = claimed_run(&bot, task).await;
-            let begun = begin(srv, &rt, &id, &attempt, &stage).await["result"].clone();
+            let (id, rt, attempt, _) = claimed_run(&bot, task).await;
+            let begun = begin(srv, &rt, &id, &attempt).await["result"].clone();
             assert_eq!(begun["state"], "new", "{begun}");
             let cancel = srv.call_as("tok-bob", "proc.cancel", json!({ "run_id": id })).await;
             assert_eq!(cancel["result"]["cancelling"], true, "{cancel}");
@@ -699,8 +793,8 @@ fn cancelling_a_run_nobody_works_on_still_stops_its_command() {
         let (bot, state) = start().await;
         let srv = bot.srv();
         publish(srv, &["bob"]).await;
-        let (id, rt, attempt, stage) = claimed_run(&bot, "t1").await;
-        let begun = begin(srv, &rt, &id, &attempt, &stage).await["result"].clone();
+        let (id, rt, attempt, _) = claimed_run(&bot, "t1").await;
+        let begun = begin(srv, &rt, &id, &attempt).await["result"].clone();
         lapse(&state, &srv.ws, &id);
         assert_eq!(srv.call_as("tok-bob", "proc.get", json!({ "run_id": id })).await["result"]["state"], "interrupted");
 
@@ -713,13 +807,13 @@ fn cancelling_a_run_nobody_works_on_still_stops_its_command() {
             srv.call_as(&rt, "proc.heartbeat", json!({ "run_id": id, "attempt": attempt })).await["result"]["cancel"],
             true
         );
-        assert_eq!(sub(&begin(srv, &rt, &id, &attempt, &stage).await), "RUN_CANCELLED");
+        assert_eq!(sub(&begin(srv, &rt, &id, &attempt).await), "RUN_CANCELLED");
         srv.call_as(&rt, "proc.step", json!({ "run_id": id, "attempt": attempt, "phase": "end", "key": begun["key"], "state": "done", "result": { "error": { "code": "RUN_CANCELLED", "detail": "stopped" } } })).await;
         srv.call_as(&rt, "proc.report", json!({ "run_id": id, "attempt": attempt, "cancelled": true })).await;
         assert_eq!(srv.rpc("proc.get", json!({ "run_id": id })).await["state"], "cancelled");
 
-        let (id, rt, attempt, stage) = claimed_run(&bot, "t2").await;
-        begin(srv, &rt, &id, &attempt, &stage).await;
+        let (id, rt, attempt, _) = claimed_run(&bot, "t2").await;
+        begin(srv, &rt, &id, &attempt).await;
         lapse(&state, &srv.ws, &id);
         srv.rpc("proc.get", json!({ "run_id": id })).await;
         srv.rpc("macro.stop", json!({ "wish_id": "w" })).await;
@@ -759,7 +853,7 @@ fn a_row_somebody_added_meanwhile_is_not_overwritten() {
         publish(srv, &["bob"]).await;
         let (st, ws) = (state.clone(), srv.ws.clone());
         bot.devices(move |step| {
-            if step["request"]["id"] == "bucket.ls" {
+            if step["action"] == "bucket.ls" {
                 st.with_ws(&ws, |w| {
                     let alice = aiworkspace_store::Caller::user("alice");
                     let epoch = w.epoch.clone();
@@ -805,7 +899,7 @@ fn a_conflict_is_written_again_without_running_again() {
         publish(srv, &["bob"]).await;
         let (st, ws) = (state.clone(), srv.ws.clone());
         bot.devices(move |step| {
-            if step["request"]["id"] == "bucket.ls" {
+            if step["action"] == "bucket.ls" {
                 st.with_ws(&ws, |w| {
                     let alice = aiworkspace_store::Caller::user("alice");
                     let rev = w.read(&alice, "tasks", Some(&json!({ "kind": "table_cell", "record_id": "t1", "field_id": "state" })))?["content"]["rev"].clone();
@@ -988,7 +1082,7 @@ fn revocation_blocks_new_steps_and_waiting_runs() {
         let (bot, state) = start().await;
         let srv = bot.srv();
         publish(srv, &["bob"]).await;
-        let (id, rt, attempt, stage) = claimed_run(&bot, "t1").await;
+        let (id, rt, attempt, _) = claimed_run(&bot, "t1").await;
         let ready = prepare(srv, "tok-bob", "t2").await;
         let queued = go(srv, "tok-bob", &ready["confirm_token"]).await;
         let second = queued["result"]["run_id"].as_str().unwrap();
@@ -998,7 +1092,7 @@ fn revocation_blocks_new_steps_and_waiting_runs() {
             "PERMISSION_DENIED"
         );
         grant(srv, json!([])).await;
-        assert_eq!(sub(&begin(srv, &rt, &id, &attempt, &stage).await), "GRANT_REVOKED");
+        assert_eq!(sub(&begin(srv, &rt, &id, &attempt).await), "GRANT_REVOKED");
         lapse(&state, &srv.ws, &id);
         aiworkspace_server::wish::macros::tick(&state).await;
         let done = srv.rpc("proc.get", json!({"run_id":second})).await;

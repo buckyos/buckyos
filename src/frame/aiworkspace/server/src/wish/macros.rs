@@ -1,18 +1,19 @@
 use super::exec::{self, Mode};
 use super::{macro_can_write, s, WishRuntime, PROGRAM_XLLM};
+use crate::auth::OwnedAgent;
 use crate::{blocking, prepare_caller, AppState};
 use aiworkspace_core::access::Cap;
-use aiworkspace_core::commands::{check_command, check_param, chosen_resource, has_commands, redact, step_digest, type_of};
+use aiworkspace_core::commands::{check_param, command_names, has_commands, is_custom, level, needs_machine, redact, split_line, step_digest, type_of, FILE_COPY};
 use aiworkspace_core::freshness::pending_inputs;
 use aiworkspace_core::model::JsonMap;
 use aiworkspace_core::value::format_utc_ms;
 use aiworkspace_core::wish::{macro_check, STAGE_RUN};
 use aiworkspace_core::{Code, WsError, WsResult};
-use aiworkspace_store::wish::releases::{frozen_payload, released_payload, Runner, StepRequest};
+use aiworkspace_store::wish::releases::{frozen_payload, released_payload, Command, CommandAgent, CommandTable, Runner, StepRequest};
 use aiworkspace_store::workspace::{random_id, Workspace};
 use aiworkspace_store::Caller;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const CONFIRM_TTL_MS: i64 = 10 * 60_000;
@@ -21,6 +22,11 @@ const MAX_ATTEMPTS: u64 = 5;
 const MAX_CONCURRENT: u64 = 8;
 const UNCLAIMED_MS: i64 = 2 * 60_000;
 const RECALL_MS: i64 = 10 * 60_000;
+const COMMAND_TIMEOUT_MS: u64 = 3_600_000;
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const MAX_SHOWN_CHARS: usize = 32 * 1024;
+const ZONE: &str = "zone";
+
 #[derive(Clone)]
 pub struct Confirmed {
     principal: String,
@@ -31,6 +37,7 @@ pub struct Confirmed {
     revision: String,
     records: Vec<(String, String, String)>,
     run: Value,
+    delegation: Value,
     expires_ms: i64,
 }
 
@@ -83,29 +90,29 @@ async fn with_ws<T: Send + 'static>(state: &Arc<AppState>, ws_id: &str, f: impl 
     blocking(move || st.with_ws(&id, f)).await
 }
 
-fn dispatch_error(error: kRPC::RPCErrors) -> WsError {
+fn dispatch_error(method: &str, error: kRPC::RPCErrors) -> WsError {
     use kRPC::RPCErrors;
-    let unsupported = || unavailable("AGENT_MACRO_UNSUPPORTED", "the Agent does not support macro.start. Update its runtime and try again");
+    let unsupported = || unavailable("AGENT_MACRO_UNSUPPORTED", format!("the Agent does not support {method}. Update its runtime and try again"));
     let message = match &error {
-        RPCErrors::UnknownMethod(method) if method == "macro.start" => return unsupported(),
+        RPCErrors::UnknownMethod(m) if m == method => return unsupported(),
         RPCErrors::Detailed(detail) if matches!(detail.code.as_str(), "unknown_method" | "method_not_found") => return unsupported(),
         RPCErrors::ReasonError(text) if text.starts_with("rpc call error: ") => text.as_str(),
         RPCErrors::Detailed(detail) if detail.code != "http_error" => detail.message.as_str(),
         RPCErrors::NoPermission(text) => text.as_str(),
-        _ => return unavailable("NOT_DISPATCHED", "the Agent did not accept the run before dispatch ended"),
+        _ => return unavailable("NOT_DISPATCHED", format!("the Agent did not answer {method}")),
     };
     let lower = message.trim_end().to_ascii_lowercase();
-    if lower.ends_with("the ai workspace service calls sync.run and sync.get of an agent, not macro.start")
-        || lower.ends_with("unknown method: macro.start")
-        || lower.ends_with("unknown method `macro.start`")
+    if [format!("of an agent, not {method}"), format!("unknown method: {method}"), format!("unknown method `{method}`")]
+        .iter()
+        .any(|end| lower.ends_with(end))
     {
         unsupported()
     } else {
-        unavailable("AGENT_DISPATCH_REFUSED", "the Agent refused macro.start. No commands were started")
+        unavailable("AGENT_DISPATCH_REFUSED", format!("the Agent refused {method}. No commands were started"))
     }
 }
 
-async fn start_on_agent(state: &Arc<AppState>, agent_id: &str, params: Value) -> WsResult<Value> {
+async fn call_agent(state: &Arc<AppState>, agent_id: &str, method: &str, params: Value) -> WsResult<Value> {
     let base = state
         .limits
         .agent_gateway
@@ -116,12 +123,12 @@ async fn start_on_agent(state: &Arc<AppState>, agent_id: &str, params: Value) ->
         Err(_) => None,
     };
     kRPC::kRPC::new_with_timeout_secs(&format!("{base}/{agent_id}"), token, START_TIMEOUT_SECS)
-        .call("macro.start", params)
+        .call(method, params)
         .await
-        .map_err(dispatch_error)
+        .map_err(|e| dispatch_error(method, e))
 }
 
-async fn owners_agents(state: &Arc<AppState>, owner: &str) -> WsResult<Vec<(String, String)>> {
+async fn owners_agents(state: &Arc<AppState>, owner: &str) -> WsResult<Vec<OwnedAgent>> {
     state
         .auth
         .agents_of(owner)
@@ -129,18 +136,28 @@ async fn owners_agents(state: &Arc<AppState>, owner: &str) -> WsResult<Vec<(Stri
         .map_err(|e| unavailable("AGENT_UNAVAILABLE", format!("the owner's Agents could not be read: {e}")))
 }
 
-async fn owners_agent(state: &Arc<AppState>, owner: &str, asked: Option<&str>) -> WsResult<(String, String)> {
+fn agent_view(a: &OwnedAgent) -> Value {
+    json!({ "agent_id": a.agent_id, "did": a.did, "read_only": a.read_only })
+}
+
+/// The one Agent that runs the background macros of a workspace: the one its command table names, or the only one its
+/// owner has.
+async fn owners_agent(state: &Arc<AppState>, owner: &str, asked: Option<&str>) -> WsResult<OwnedAgent> {
     let mine = owners_agents(state, owner).await?;
     match asked.map(str::trim).filter(|a| !a.is_empty()) {
         Some(a) => mine
             .into_iter()
-            .find(|(id, did)| id == a || did == a)
+            .find(|x| x.agent_id == a || x.did == a)
             .ok_or_else(|| WsError::denied(format!("{a} is not an Agent of this workspace's owner"))),
         None if mine.len() == 1 => Ok(mine.into_iter().next().unwrap()),
         None if mine.is_empty() => Err(unavailable("AGENT_UNAVAILABLE", "the workspace's owner has no Agent to run macros with")),
-        None => Err(WsError::invalid_op("the owner has several Agents: name the one that runs this macro (agent)")
-            .with_data(json!({ "agents": mine.iter().map(|(id, did)| json!({ "agent_id": id, "did": did })).collect::<Vec<_>>() }))),
+        None => Err(WsError::sub(Code::InvalidOperation, "AGENT_REQUIRED", "the owner has several Agents: choose the one that runs the macros of this workspace")
+            .with_data(json!({ "agents": mine.iter().map(agent_view).collect::<Vec<_>>() }))),
     }
+}
+
+async fn executor_of(state: &Arc<AppState>, owner: &str, table: &CommandTable) -> WsResult<OwnedAgent> {
+    owners_agent(state, owner, table.agent.as_ref().map(|a| a.did.as_str())).await
 }
 
 async fn provider(request: Value) -> WsResult<Value> {
@@ -155,176 +172,102 @@ async fn provider(request: Value) -> WsResult<Value> {
     })
 }
 
-fn matching<'a>(grants: &'a [Value], request: &Value) -> Option<&'a Value> {
-    grants
-        .iter()
-        .find(|g| ["id", "version", "resource"].iter().all(|k| g[*k] == request[*k]) && g["max_calls"].as_u64() >= request["max_calls"].as_u64())
+fn denied(detail: impl Into<String>) -> WsError {
+    WsError::sub(Code::PermissionDenied, "COMMAND_DENIED", detail)
 }
 
-fn denied(request: &Value) -> WsError {
-    WsError::sub(Code::PermissionDenied, "COMMAND_DENIED", "the command, version, resource or call limit is not approved")
-        .with_data(json!({"id":request["id"],"version":request["version"],"resource":request["resource"]}))
-}
-
-fn execution(contract: &Value) -> WsResult<&'static str> {
-    match (contract["id"].as_str(), contract["resource_kind"].as_str(), contract["device"].as_bool()) {
-        (Some("external.run"), Some("external"), Some(true)) if contract["version"] == 1 => Ok("external"),
-        (Some("file.copy"), Some("transfer"), Some(true)) if contract["version"] == 1 => Ok("transfer"),
-        (Some("external.run" | "file.copy"), _, _) | (_, Some("external" | "transfer"), _) => Err(denied(contract)),
-        (_, _, Some(false)) => Ok("krpc"),
-        (_, _, Some(true)) => Ok("job"),
-        _ => Err(denied(contract)),
-    }
-}
-
-async fn command_settings(state: &Arc<AppState>, ws_id: &str, caller: &Caller, update: Option<&Value>) -> WsResult<Value> {
-    let c = caller.clone();
-    with_ws(state, ws_id, move |ws| ws.require_macro_owner(&c)).await?;
-    let clearing = update.is_some_and(|p| p["grants"].as_array().is_some_and(Vec::is_empty));
-    let agents = match owners_agents(state, &caller.principal).await {
-        Err(_) if clearing => Vec::new(),
-        r => r?,
-    };
-    let catalog = match provider(json!({"op":"catalog"})).await {
-        Err(_) if clearing => json!([]),
-        r => r?,
-    };
-    if let Some(p) = update {
-        let revision = s(p, "revision")?.to_string();
-        let list = p["grants"]
-            .as_array()
-            .filter(|l| l.len() <= 256)
-            .ok_or_else(|| WsError::invalid_op("grants must be a list of up to 256 commands"))?;
-        let mut seen = BTreeSet::new();
-        let mut grants: Vec<Value> = Vec::new();
-        for item in list {
-            let (id, resource) = check_command(item)?;
-            if !seen.insert((id, resource))
-                || item
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .any(|k| !matches!(k.as_str(), "id" | "version" | "resource" | "binding" | "agent" | "max_calls" | "schedule"))
-            {
-                return Err(WsError::invalid_op("duplicate grant or unknown grant property"));
-            }
-            let contract = catalog
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|c| c["id"] == id && c["version"] == item["version"])
-                .ok_or_else(|| denied(item))?;
-            execution(contract)?;
-            let schedule = item["schedule"] == true;
-            if contract["max_calls"].as_u64() < item["max_calls"].as_u64()
-                || item.get("schedule").is_some_and(|s| !s.is_boolean())
-                || schedule && (contract["effect"] != "read" || !contract["triggers"].as_array().is_some_and(|l| l.contains(&json!("schedule"))))
-            {
-                return Err(denied(item));
-            }
-            let (agent, did) = agents
-                .iter()
-                .find(|(a, _)| item["agent"] == *a)
-                .ok_or_else(|| WsError::denied("select an Agent belonging to this workspace owner"))?;
-            let binding = provider(json!({"op":"bind","id":id,"version":item["version"],"binding":item["binding"]})).await?;
-            if grants
-                .iter()
-                .any(|g| g["resource"] == resource && (g["agent"] != *agent || g["binding"] != binding || g["contract"]["resource_kind"] != contract["resource_kind"]))
-            {
-                return Err(WsError::invalid_op("use one binding and Agent per resource alias"));
-            }
-            grants.push(json!({"id":id,"version":item["version"],"resource":resource,"binding":binding,"agent":agent,"did":did,"max_calls":item["max_calls"],"schedule":schedule,"contract":contract}));
-        }
-        let c = caller.clone();
-        with_ws(state, ws_id, move |ws| {
-            ws.set_command_grants(&c, &revision, grants)?;
-            for w in ws.released_wishes()? {
-                if let Some(schedule) = ws.schedule(&w)?.filter(|s| s["state"] == "on") {
-                    let r = ws.release(schedule["release_id"].as_str().unwrap_or(""))?;
-                    if ws.grants_hold(&r["body"], true).is_err() {
-                        ws.schedule_set(&c, &w, None)?;
-                    }
-                }
-            }
-            for run in ws.delegated_runs()? {
-                if waits(&run) {
-                    if let Err(e) = ws.release_holds(&run) {
-                        revoke(ws, &run, &e)?;
-                    }
-                }
-            }
-            Ok(())
-        })
-        .await?;
-    }
-    let c = caller.clone();
-    with_ws(state,ws_id,move|ws| {
-        ws.require_macro_owner(&c)?;
-        let (revision,mut grants) = ws.command_grants()?;
-        for g in &mut grants {
-            if let Some(o)=g.as_object_mut(){o.remove("did");o.remove("grant_id");o.remove("contract");}
-        }
-        let macros = ws.macro_wishes(&c)?.iter().map(|e|macro_view(ws,&c,&e.entity_id)).collect::<WsResult<Vec<_>>>()?;
-        Ok(json!({"ok":true,"revision":revision,"catalog":catalog,"grants":grants,"macros":macros,"agents":agents.iter().map(|(a,did)|json!({"agent_id":a,"did":did})).collect::<Vec<_>>()}))
-    }).await
-}
-
-// V1 releases that depended on an implicit import must stop before their first side effect.
-// Already recorded operations can still be queried and settled with the original grant.
-fn check_legacy_imports(body: &Value) -> WsResult<()> {
-    let ids: BTreeSet<_> = body["grants"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|g| g["version"] == 1)
-        .filter_map(|g| g["id"].as_str())
-        .collect();
-    if ids
-        .iter()
-        .any(|id| matches!(*id, "coding.worktree" | "coding.develop" | "coding.verify" | "coding.test" | "github.accept"))
-        || ids.contains("github.bundle") && (ids.contains("coding.project") || ids.contains("coding.analyze"))
-    {
-        return Err(unavailable(
-            "COMMAND_REBIND_REQUIRED",
-            "this release depended on implicit file imports. Review the new commands, rebind and publish again",
-        ));
-    }
-    Ok(())
-}
-
-async fn platform_holds(state: &Arc<AppState>, owner: &str, body: &Value) -> WsResult<()> {
-    check_legacy_imports(body)?;
-    let agent = &body["agent"];
-    let (_, did) = owners_agent(state, owner, agent["agent_id"].as_str()).await?;
-    if agent["did"] != did {
-        return Err(stale("the delegated Agent changed"));
+async fn known_commands<'a>(names: impl Iterator<Item = &'a str>) -> WsResult<()> {
+    let zone: Vec<&str> = names.filter(|n| !is_custom(n)).collect();
+    if zone.is_empty() {
+        return Ok(());
     }
     let catalog = provider(json!({"op":"catalog"})).await?;
-    for g in body["grants"].as_array().into_iter().flatten() {
-        if g["id"] != g["contract"]["id"] || g["version"] != g["contract"]["version"] || !catalog.as_array().is_some_and(|cs| cs.contains(&g["contract"])) {
-            return Err(denied(g));
-        }
-        if matches!(execution(&g["contract"])?, "external" | "transfer") {
-            let binding = provider(json!({"op":"bind","id":g["id"],"version":g["version"],"binding":g["binding"]})).await?;
-            if binding != g["binding"] || g["schedule"] == true {
-                return Err(denied(g));
+    match zone.iter().find(|n| !listed(&catalog).iter().any(|c| c["name"] == **n)) {
+        Some(n) => Err(denied(format!("this version of BuckyOS has no command {n}"))),
+        None => Ok(()),
+    }
+}
+
+async fn command_settings(state: &Arc<AppState>, ws_id: &str, caller: &Caller) -> WsResult<Value> {
+    let c = caller.clone();
+    with_ws(state, ws_id, move |ws| ws.require_macro_owner(&c)).await?;
+    let agents = owners_agents(state, &caller.principal).await?;
+    let catalog = provider(json!({"op":"catalog"})).await?;
+    let dev_mode = json!({ "enabled": state.auth.dev_mode().await, "can_enable": state.auth.is_admin(&caller.principal).await });
+    let c = caller.clone();
+    with_ws(state, ws_id, move |ws| {
+        let table = ws.command_table()?;
+        let agent = table.agent.as_ref().and_then(|x| agents.iter().find(|a| a.did == x.did));
+        let macros = ws.macro_wishes(&c)?.iter().map(|e| macro_view(ws, &c, &e.entity_id)).collect::<WsResult<Vec<_>>>()?;
+        let mut asked: BTreeMap<(bool, &str), Vec<Value>> = BTreeMap::new();
+        for m in &macros {
+            let names: BTreeSet<&str> = [&m["draft"], &m["release"]].iter().flat_map(|x| listed(&x["commands"])).filter_map(|c| c["name"].as_str()).collect();
+            for n in names {
+                asked.entry((is_custom(n), n)).or_default().push(json!({ "wish_id": m["wish_id"], "title": m["title"] }));
             }
         }
+        let commands: Vec<Value> = asked
+            .iter()
+            .map(|((custom, name), macros)| {
+                let c = table.command(name);
+                json!({ "name": name, "line": c.line, "custom": custom, "allowed": table.allows(name),
+                        "changed": table.allowed.iter().any(|a| a.name == *name && a.line != c.line),
+                        "summary": listed(&catalog).iter().find(|c| c["name"] == *name).map(|c| c["summary"].clone()), "macros": macros })
+            })
+            .collect();
+        let level = macros.iter().flat_map(|m| [&m["draft"]["level"], &m["release"]["level"]]).filter_map(Value::as_u64).max().unwrap_or(1);
+        Ok(json!({
+            "ok": true, "revision": table.revision, "level": level, "agent": agent.map(agent_view), "agents": agents.iter().map(agent_view).collect::<Vec<_>>(),
+            "commands": commands, "table": table.commands, "catalog": catalog, "dev_mode": dev_mode,
+            "needs_consent": !macros.is_empty() && (agent.is_none() || commands.iter().any(|c| c["allowed"] == false)), "macros": macros,
+        }))
+    })
+    .await
+}
+
+async fn set_commands(state: &Arc<AppState>, ws_id: &str, p: &Value, caller: &Caller) -> WsResult<Value> {
+    let (c, revision, commands) = (caller.clone(), s(p, "revision")?.to_string(), p["commands"].clone());
+    with_ws(state, ws_id, move |ws| ws.set_commands(&c, &revision, &commands)).await?;
+    command_settings(state, ws_id, caller).await
+}
+
+/// The owner's “allow”: these commands with their lines, run by this Agent, and these macros published.
+async fn grant(state: &Arc<AppState>, ws_id: &str, p: &Value, caller: &Caller) -> WsResult<Value> {
+    let c = caller.clone();
+    with_ws(state, ws_id, move |ws| ws.require_macro_owner(&c)).await?;
+    let agent = owners_agent(state, &caller.principal, p["agent"].as_str()).await?;
+    known_commands(listed(&p["commands"]).iter().filter_map(|c| c["name"].as_str())).await?;
+    let (c, revision, commands) = (caller.clone(), s(p, "revision")?.to_string(), p["commands"].clone());
+    let agent = CommandAgent { agent_id: agent.agent_id, did: agent.did };
+    with_ws(state, ws_id, move |ws| ws.allow_commands(&c, &revision, agent, &commands)).await?;
+    let (mut published, mut failed) = (Vec::new(), Vec::new());
+    for m in listed(&p["macros"]) {
+        let wish_id = s(m, "wish_id")?;
+        match publish(state, ws_id, wish_id, m, caller).await {
+            Ok(_) => published.push(json!(wish_id)),
+            Err(e) => failed.push(json!({ "wish_id": wish_id, "error": e.to_json() })),
+        }
     }
-    Ok(())
+    let mut v = command_settings(state, ws_id, caller).await?;
+    v["published"] = json!(published);
+    v["failed"] = json!(failed);
+    Ok(v)
 }
 
 pub fn is_delegated(run: &Value) -> bool {
     run["detail"]["exec"]["mode"] == json!(Mode::Delegated.as_str())
 }
 
+/// The Agent a macro runs as. A read-only one runs it too: what it writes here is the macro its owner published, and the
+/// machines hold the Agent to reading.
 pub async fn executor_caller(state: &Arc<AppState>, ws_id: &str, agent_did: &str) -> Caller {
     let mut c = state.auth.caller_for(agent_did).await;
+    c.agent_read_only = false;
     prepare_caller(state, &mut c, "proc.delegate", Some(ws_id)).await;
     c
 }
 
-fn contract(manifest: &Value) -> Value {
+fn contract(manifest: &Value, table: &CommandTable) -> Value {
     let params: Vec<Value> = manifest["params"]
         .as_object()
         .into_iter()
@@ -339,40 +282,26 @@ fn contract(manifest: &Value) -> Value {
             Value::Object(p)
         })
         .collect();
-    json!({ "params": params, "commands": manifest["commands"], "confirm": manifest["confirm"] == true, "exclusive": manifest["exclusive"] })
+    let commands: Vec<Command> = command_names(manifest).map(|n| table.command(n)).collect();
+    json!({ "params": params, "commands": commands, "level": level(manifest), "confirm": manifest["confirm"] == true, "exclusive": manifest["exclusive"] })
 }
 
 fn listed(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-/// The commands a release still needs an approval for. Of the devices a `resource` parameter chooses among, one approved
-/// is enough: the others are not offered, and a call on them is refused.
-fn unapproved<'a>(manifest: &'a Value, grants: &[Value]) -> Vec<&'a Value> {
-    let chosen = |cmd: &Value| {
-        let mut by = manifest["params"].as_object().into_iter().flatten().filter(|(_, s)| type_of(s) == "resource" && s["command"] == cmd["id"]).peekable();
-        by.peek().is_some() && by.all(|(_, spec)| !choices(manifest, grants, spec).is_empty())
-    };
-    listed(&manifest["commands"]).iter().filter(|cmd| matching(grants, cmd).is_none() && !chosen(cmd)).collect()
+/// The machines a `runtime` parameter or a run chooses among, and the one taken when nobody chooses: the Agent's default
+/// machine, or the only one.
+fn choices(machines: &[Value], os: &Value) -> (Vec<Value>, Option<Value>) {
+    let list: Vec<&Value> = machines.iter().filter(|m| os.is_null() || m["os"] == *os).collect();
+    let taken = list.iter().find(|m| m["default"] == true).or(list.first().filter(|_| list.len() == 1)).map(|m| m["runtime_id"].clone());
+    (list.iter().map(|m| json!({ "value": m["runtime_id"], "name": m["name"], "os": m["os"], "default": m["default"] == true })).collect(), taken)
 }
 
-/// The approved resources a `resource` parameter offers: the aliases the macro declares for its command, each with the
-/// device it is bound to in this release.
-fn choices(manifest: &Value, grants: &[Value], spec: &Value) -> Vec<Value> {
-    let of = |cmd: &Value| {
-        let b = &matching(grants, cmd)?["binding"];
-        (spec["os"].is_null() || spec["os"] == b["os"]).then(|| json!({ "value": cmd["resource"], "name": if b["name"].is_null() { &b["runtime_id"] } else { &b["name"] }, "os": b["os"] }))
-    };
-    manifest["commands"].as_array().into_iter().flatten().filter(|c| c["id"] == spec["command"]).filter_map(of).collect()
-}
-
-/// The command a receipt is of, as it was started: the approved program with the arguments of this call filled in.
+/// What a step started on a machine, as one reads it: the whole command line.
 fn command_line(request: &Value) -> Option<String> {
-    let (binding, args) = (&request["binding"], &request["args"]);
-    let word = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
-    let mut line = vec![word(binding.get("program")?)];
-    line.extend(binding["argv"].as_array()?.iter().map(|a| a["param"].as_str().map(|p| word(&args[p])).unwrap_or_else(|| word(a))));
-    let quoted: Vec<String> = line.iter().map(|w| if w.is_empty() || w.contains(|c: char| c.is_whitespace() || c == '"') { json!(w).to_string() } else { w.clone() }).collect();
+    let words = request["command"].as_array()?.iter().filter_map(Value::as_str);
+    let quoted: Vec<String> = words.map(|w| if w.is_empty() || w.contains(|c: char| c.is_whitespace() || c == '"') { json!(w).to_string() } else { w.to_string() }).collect();
     let text = redact(&quoted.join(" "));
     Some(if text.chars().count() > 4000 { text.chars().take(4000).chain(['…']).collect() } else { text })
 }
@@ -381,27 +310,12 @@ fn manifest_of(payload: &JsonMap) -> &Value {
     payload.get("program").map(|p| &p["manifest"]).unwrap_or(&Value::Null)
 }
 
-fn release_view(release: &Value, owner: bool) -> Value {
+fn release_view(release: &Value, table: &CommandTable) -> Value {
     let body = &release["body"];
     let manifest = &body["payload"]["program"]["manifest"];
-    let mut contract = contract(manifest);
-    for p in contract["params"].as_array_mut().into_iter().flatten().filter(|p| p["type"] == "resource") {
-        p["choices"] = json!(choices(manifest, listed(&body["grants"]), p));
-    }
-    contract["can_schedule"] = body["can_schedule"].clone();
-    for cmd in contract["commands"].as_array_mut().into_iter().flatten() {
-        if let Some(g) = matching(body["grants"].as_array().map(Vec::as_slice).unwrap_or_default(), cmd) {
-            cmd["effect"] = g["contract"]["effect"].clone();
-            cmd["execution"] = json!(execution(&g["contract"]).ok());
-            cmd["timeout_ms"] = g["binding"].get("timeout_ms").unwrap_or(&g["contract"]["timeout_ms"]).clone();
-            if owner {
-                cmd["binding"] = g["binding"].clone();
-            }
-        }
-    }
     let mut v = json!({ "release_id": release["release_id"], "version": release["version"], "state": release["state"], "created_by": release["created_by"], "created_at": release["created_at"],
-                        "opened_at": release["opened_at"], "agent_id": body["agent"]["agent_id"], "limits": body["limits"] });
-    for (k, x) in contract.as_object().into_iter().flatten() {
+                        "opened_at": release["opened_at"], "limits": body["limits"], "can_schedule": manifest["confirm"] != true });
+    for (k, x) in contract(manifest, table).as_object().into_iter().flatten() {
         v[k] = x.clone();
     }
     v
@@ -422,17 +336,17 @@ fn macro_view(ws: &Workspace, caller: &Caller, wish_id: &str) -> WsResult<Value>
         None => ws.active_release(wish_id, Runner::Member)?,
     };
     let manage = owner || ws.require_on(caller, Some(wish_id), Cap::Manage).is_ok();
+    let table = ws.command_table()?;
     let mut v = json!({
         "ok": true, "wish_id": wish_id, "title": payload.get("title"), "declared": has_commands(manifest), "manage": manage,
         "runner": match runner { Some(Runner::Owner) => Some("owner"), Some(Runner::Member) => Some("member"), None => None },
-        "release": mine.as_ref().map(|r| release_view(r, owner)),
+        "release": mine.as_ref().map(|r| release_view(r, &table)), "agent_id": table.agent.as_ref().map(|a| &a.agent_id),
         "outdated": latest.as_ref().is_some_and(|r| r["body"]["payload"].as_object() != Some(&frozen_payload(&payload))),
     });
     if owner {
-        v["draft"] = if has_commands(manifest) { contract(manifest) } else { Value::Null };
         if has_commands(manifest) {
-            let (_, grants) = ws.command_grants()?;
-            v["draft"]["missing"] = json!(unapproved(manifest, &grants));
+            v["draft"] = contract(manifest, &table);
+            v["draft"]["missing"] = json!(command_names(manifest).filter(|n| !table.allows(n)).collect::<Vec<_>>());
         }
         v["draft_digest"] = payload.get("program").map(|p| p["digest"].clone()).unwrap_or(Value::Null);
         v["schedule"] = ws.schedule(wish_id)?.unwrap_or(Value::Null);
@@ -457,8 +371,9 @@ pub async fn handle(state: &Arc<AppState>, method: &str, p: &Value, caller: &Cal
             let w = wish_id()?;
             with_ws(state, &ws_id, move |ws| macro_view(ws, &c, &w)).await
         }
-        "macro.commands" => command_settings(state, &ws_id, caller, None).await,
-        "macro.grant" => command_settings(state, &ws_id, caller, Some(p)).await,
+        "macro.commands" => command_settings(state, &ws_id, caller).await,
+        "macro.set_commands" => set_commands(state, &ws_id, p, caller).await,
+        "macro.grant" => grant(state, &ws_id, p, caller).await,
         "macro.publish" => publish(state, &ws_id, &wish_id()?, p, caller).await,
         "macro.open" => {
             let (id, subjects) = (s(p, "release_id")?.to_string(), p.get("subjects").cloned());
@@ -507,11 +422,7 @@ fn runnable(ws: &Workspace, caller: &Caller, wish_id: &str) -> WsResult<Value> {
 
 async fn release_body(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, caller: &Caller) -> WsResult<Value> {
     let (c, w, reviewed) = (caller.clone(), wish_id.to_string(), p.get("draft_digest").cloned());
-    if p.get("bindings").is_some() || p.get("confirm_buckyos").is_some() {
-        return Err(WsError::invalid_op("device bindings are no longer supported"));
-    }
-    let revision = p.get("revision").cloned();
-    let (payload, source, current) = with_ws(state, ws_id, move |ws| {
+    let (payload, source) = with_ws(state, ws_id, move |ws| {
         ws.require_macro_owner(&c)?;
         let payload = ws.read(&c, &w, None)?["content"]["payload"].as_object().cloned().unwrap_or_default();
         let program = payload.get("program").cloned().unwrap_or(Value::Null);
@@ -527,45 +438,22 @@ async fn release_body(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Val
         })?;
         refuse_unfit(reasons)?;
         let source = ws.asset_text(program["source"].as_str().unwrap_or(""))?;
-        let (rev, current) = ws.command_grants()?;
-        if revision.is_some_and(|r| r != rev) {
-            return Err(stale("workspace grants changed"));
-        }
+        ws.command_table()?.commands_hold(&program["manifest"])?;
         aiworkspace_core::wish::check_manifest(&program["manifest"])?;
         if program["digest"] != aiworkspace_core::wish::macro_digest(&source, &program["manifest"]) {
             return Err(stale("the source does not match the reviewed digest"));
         }
-        Ok((frozen_payload(&payload), source, current))
+        Ok((frozen_payload(&payload), source))
     })
     .await?;
-    let manifest = manifest_of(&payload);
-    let mut grants = Vec::new();
-    let mut asked = p.get("agent").and_then(Value::as_str);
-    let mut schedule = manifest["confirm"] != true;
-    if let Some(cmd) = unapproved(manifest, &current).first() {
-        return Err(denied(cmd));
-    }
-    for cmd in listed(&manifest["commands"]) {
-        let Some(g) = matching(&current, cmd) else { continue };
-        if asked.is_some_and(|a| g["agent"] != a) {
-            return Err(denied(cmd));
-        }
-        asked = g["agent"].as_str();
-        let mut frozen = g.clone();
-        frozen["max_calls"] = cmd["max_calls"].clone();
-        schedule &= frozen["schedule"] == true;
-        grants.push(frozen);
-    }
-    let (agent_id, did) = owners_agent(state, &caller.principal, asked).await?;
+    known_commands(command_names(manifest_of(&payload))).await?;
     let max = p["limits"]["max_concurrent"].as_u64().unwrap_or(1).clamp(1, MAX_CONCURRENT);
-    let body = json!({"payload":payload,"source":source,"agent":{"agent_id":agent_id,"did":did},"can_schedule":schedule && !grants.is_empty(),"grants":grants,"limits":{"max_concurrent":max}});
-    platform_holds(state, &caller.principal, &body).await?;
-    Ok(body)
+    Ok(json!({ "payload": payload, "source": source, "limits": { "max_concurrent": max } }))
 }
 
-async fn writable(state: &Arc<AppState>, ws_id: &str, wish_id: &str, body: &Value) -> WsResult<()> {
-    let agent = executor_caller(state, ws_id, body["agent"]["did"].as_str().unwrap_or("")).await;
-    if !agent.is_agent() || agent.principal != body["agent"]["did"] {
+async fn writable(state: &Arc<AppState>, ws_id: &str, wish_id: &str, did: &str, body: &Value) -> WsResult<()> {
+    let agent = executor_caller(state, ws_id, did).await;
+    if !agent.is_agent() || agent.principal != did {
         return Err(WsError::denied("a current Agent identity is required"));
     }
     let (w, frozen) = (wish_id.to_string(), body["payload"].as_object().cloned().unwrap_or_default());
@@ -581,7 +469,8 @@ async fn writable(state: &Arc<AppState>, ws_id: &str, wish_id: &str, body: &Valu
 
 async fn publish(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, caller: &Caller) -> WsResult<Value> {
     let body = release_body(state, ws_id, wish_id, p, caller).await?;
-    writable(state, ws_id, wish_id, &body).await?;
+    let agent = executor_of(state, &caller.principal, &with_ws(state, ws_id, |ws| ws.command_table()).await?).await?;
+    writable(state, ws_id, wish_id, &agent.did, &body).await?;
     let (c, w) = (caller.clone(), wish_id.to_string());
     let (open_now, subjects) = (p["open"] == json!(true), p.get("subjects").cloned());
     let v = with_ws(state, ws_id, move |ws| {
@@ -610,7 +499,7 @@ fn open(ws: &mut Workspace, caller: &Caller, release_id: &str, subjects: Option<
     ws.require_macro_owner(caller)?;
     let release = ws.release(release_id)?;
     let wish_id = release["wish_id"].as_str().unwrap_or("").to_string();
-    ws.grants_hold(&release["body"], false)?;
+    ws.command_table()?.commands_hold(&release["body"]["payload"]["program"]["manifest"])?;
     let Some(subjects) = subjects.and_then(Value::as_array).filter(|_| matches!(release["state"].as_str(), Some("ready" | "open"))) else {
         ws.release_open(caller, release_id)?;
         return Ok(wish_id);
@@ -649,7 +538,7 @@ async fn schedule(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, 
         if p.get("trial").is_some() {
             return Err(WsError::invalid_op("a trial cannot be scheduled"));
         }
-        let ready = resolve(state, ws_id, wish_id, p, caller, true).await?;
+        let ready = resolve(state, ws_id, wish_id, p, caller).await?;
         if let Some(problem) = ready.problems.first() {
             return Err(WsError::sub(
                 Code::InvalidOperation,
@@ -658,7 +547,7 @@ async fn schedule(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, 
             )
             .with_data(problem.clone()));
         }
-        params = json!({ "params": ready.params, "release_id":ready.release["release_id"], "timezone": p["timezone"] });
+        params = json!({ "params": ready.params, "release_id": ready.release["release_id"], "timezone": p["timezone"], "runtime": ready.runtime["runtime_id"] });
     }
     let (c, w) = (caller.clone(), wish_id.to_string());
     let v = with_ws(state, ws_id, move |ws| {
@@ -672,15 +561,35 @@ async fn schedule(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, 
 
 struct Resolved {
     release: Value,
+    agent: OwnedAgent,
+    table: CommandTable,
+    runtime: Value,
+    asks_runtime: Option<Vec<Value>>,
     params: Map<String, Value>,
-    revision: String,
     shown: Vec<Value>,
     records: Vec<(String, String, String)>,
     problems: Vec<Value>,
 }
 
-async fn resolve(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, caller: &Caller, scheduled: bool) -> WsResult<Resolved> {
-    if ["targets", "bindings", "prefer", "token", "endpoint", "zone", "profile", "agent"]
+/// A program on a machine is started only while BuckyOS is in developer mode.
+async fn level_holds(state: &Arc<AppState>, manifest: &Value) -> WsResult<()> {
+    if level(manifest) == 3 && !state.auth.dev_mode().await {
+        return Err(WsError::sub(
+            Code::PermissionDenied,
+            "DEV_MODE_OFF",
+            "this macro starts programs on a machine, which needs the developer mode of BuckyOS: an administrator turns it on in the system settings",
+        ));
+    }
+    Ok(())
+}
+
+async fn machines(state: &Arc<AppState>, agent: &OwnedAgent) -> WsResult<Vec<Value>> {
+    let answer = call_agent(state, &agent.agent_id, "macro.runtimes", json!({})).await?;
+    Ok(listed(&answer["runtimes"]).to_vec())
+}
+
+async fn resolve(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, caller: &Caller) -> WsResult<Resolved> {
+    if ["targets", "bindings", "prefer", "token", "endpoint", "zone", "profile", "agent", "commands"]
         .iter()
         .any(|k| p.get(*k).is_some())
     {
@@ -700,27 +609,46 @@ async fn resolve(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, c
     };
     let body = &release["body"];
     let manifest = body["payload"]["program"]["manifest"].clone();
+    let m = manifest.clone();
+    let table = with_ws(state, ws_id, move |ws| {
+        let table = ws.command_table()?;
+        table.commands_hold(&m)?;
+        Ok(table)
+    })
+    .await?;
+    level_holds(state, &manifest).await?;
+    let agent = executor_of(state, release["created_by"].as_str().unwrap_or(""), &table).await?;
+    let asked = manifest["params"].as_object().into_iter().flatten().any(|(_, s)| type_of(s) == "runtime");
+    let on_machine = needs_machine(&manifest);
+    let machines = if on_machine || asked { machines(state, &agent).await? } else { Vec::new() };
     let given = p.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
-    platform_holds(state, release["created_by"].as_str().unwrap_or(""), body).await?;
-    let (c, w, frozen) = (caller.clone(), wish_id.to_string(), body.clone());
-    let (revision, (params, shown, records, problems)) = with_ws(state, ws_id, move |ws| {
-        ws.grants_hold(&frozen, scheduled)?;
+    let (c, w, frozen, list) = (caller.clone(), wish_id.to_string(), body.clone(), machines.clone());
+    let m = manifest.clone();
+    let (params, shown, records, mut problems) = with_ws(state, ws_id, move |ws| {
         let current = released_payload(
             ws.read(&c, &w, None)?["content"]["payload"].as_object().unwrap_or(&JsonMap::new()),
             frozen["payload"].as_object().unwrap_or(&JsonMap::new()),
         );
         ws.read_ctx(|ctx| released_ready(ctx, &current))?;
-        Ok((ws.command_grants()?.0, parameters(ws, &c, &manifest, &frozen["grants"], &given)?))
+        parameters(ws, &c, &m, &list, &given)
     })
     .await?;
-    Ok(Resolved {
-        release,
-        revision,
-        params,
-        shown,
-        records,
-        problems,
-    })
+    let (mut runtime, mut asks_runtime) = (Value::Null, None);
+    if on_machine {
+        let (offered, taken) = choices(&machines, &Value::Null);
+        let chosen = p.get("runtime").filter(|r| !r.is_null()).cloned();
+        let id = chosen.clone().or(taken);
+        runtime = machines.iter().find(|m| Some(&m["runtime_id"]) == id.as_ref()).cloned().unwrap_or(Value::Null);
+        if machines.is_empty() {
+            problems.insert(0, json!({ "code": "NO_RUNTIME", "detail": format!("{} has no machine for macros: assign one to it", agent.agent_id) }));
+        } else if chosen.is_some() && runtime.is_null() {
+            problems.push(json!({ "code": "RUNTIME_UNAVAILABLE", "detail": format!("{} can no longer use this machine: choose another one", agent.agent_id) }));
+        } else if runtime.is_null() && !asked {
+            problems.push(json!({ "code": "RUNTIME_REQUIRED", "detail": "choose the machine to run on" }));
+        }
+        asks_runtime = (!asked && (chosen.is_some() || runtime.is_null()) && !machines.is_empty()).then_some(offered);
+    }
+    Ok(Resolved { release, agent, table, runtime, asks_runtime, params, shown, records, problems })
 }
 
 pub(super) fn released_ready(ctx: &dyn aiworkspace_core::model::ReadCtx, payload: &JsonMap) -> WsResult<()> {
@@ -750,7 +678,7 @@ fn refuse_unfit(reasons: Vec<Value>) -> WsResult<()> {
 
 type Parameters = (Map<String, Value>, Vec<Value>, Vec<(String, String, String)>, Vec<Value>);
 
-fn parameters(ws: &Workspace, caller: &Caller, manifest: &Value, grants: &Value, given: &Map<String, Value>) -> WsResult<Parameters> {
+fn parameters(ws: &Workspace, caller: &Caller, manifest: &Value, machines: &[Value], given: &Map<String, Value>) -> WsResult<Parameters> {
     let specs = manifest["params"].as_object().cloned().unwrap_or_default();
     if let Some(k) = given.keys().find(|k| !specs.contains_key(*k)) {
         return Err(WsError::sub(Code::InvalidOperation, "PARAM_REFUSED", format!("this macro takes no parameter {k}")).with_data(json!({ "param": k })));
@@ -759,7 +687,7 @@ fn parameters(ws: &Workspace, caller: &Caller, manifest: &Value, grants: &Value,
     let mut order: Vec<(&String, &Value)> = specs.iter().collect();
     order.sort_by_key(|(_, s)| type_of(s) != "record");
     for (name, spec) in order {
-        let mut value = given.get(name).filter(|v| !v.is_null()).cloned();
+        let given = given.get(name).filter(|v| !v.is_null()).cloned();
         let mut item = spec.as_object().cloned().unwrap_or_default();
         item.insert("name".into(), json!(name));
         item.insert("type".into(), json!(type_of(spec)));
@@ -774,27 +702,24 @@ fn parameters(ws: &Workspace, caller: &Caller, manifest: &Value, grants: &Value,
             item.insert("input_id".into(), input["entity_id"].clone());
             item.insert("field_ids".into(), Value::Object(fields));
         }
-        let offered = (type_of(spec) == "resource").then(|| choices(manifest, listed(grants), spec));
-        if let Some(list) = &offered {
+        let offered = (type_of(spec) == "runtime").then(|| choices(machines, &spec["os"]));
+        if let Some((list, _)) = &offered {
             item.insert("choices".into(), json!(list));
-            if list.len() == 1 && value.is_none() {
-                value = Some(list[0]["value"].clone());
-            }
         }
-        if value.is_none() {
+        let value = given.or_else(|| {
             let from = spec["from"]
                 .as_str()
                 .and_then(|f| f.split_once('.'))
                 .and_then(|(p, f)| rows.get(p).map(|r: &Value| r["fields"][f].clone()))
                 .filter(|v| !v.is_null() && *v != json!(""));
             let from = from.map(|v| if matches!(type_of(spec), "integer") || v.is_string() { v } else { json!(v.to_string()) });
-            value = from.or_else(|| spec.get("default").cloned());
-        }
+            from.or_else(|| spec.get("default").cloned()).or_else(|| offered.as_ref().filter(|_| spec["optional"] != true).and_then(|(_, taken)| taken.clone()))
+        });
         match value {
             None if spec["optional"] == json!(true) => {}
             None => problems.push(json!({ "param": name, "code": "PARAM_MISSING", "detail": format!("parameter {name} is missing") })),
-            Some(v) if offered.as_ref().is_some_and(|l| !l.iter().any(|c| c["value"] == v)) => {
-                problems.push(json!({ "param": name, "code": "RESOURCE_UNAVAILABLE", "detail": format!("parameter {name}: {v} is not an approved device for this macro") }));
+            Some(v) if offered.as_ref().is_some_and(|(l, _)| !l.iter().any(|c| c["value"] == v)) => {
+                problems.push(json!({ "param": name, "code": "RUNTIME_UNAVAILABLE", "detail": format!("parameter {name}: the Agent cannot use the machine {v} now, choose another one") }));
             }
             Some(v) => match check_param(name, spec, &v) {
                 Ok(v) => {
@@ -857,13 +782,28 @@ fn run_params(state: &Arc<AppState>, wish_id: &str, trigger: &str, r: &Resolved,
     v
 }
 
-async fn prepare(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, caller: &Caller) -> WsResult<Value> {
-    let r = resolve(state, ws_id, wish_id, p, caller, false).await?;
-    writable(state, ws_id, wish_id, &r.release["body"]).await?;
+/// What a run keeps to until it ends, whatever is changed for the next one: the Agent, the command lines and the machine.
+fn delegation(r: &Resolved) -> Value {
     let manifest = &r.release["body"]["payload"]["program"]["manifest"];
-    let owner = r.release["created_by"] == caller.principal;
-    let view = release_view(&r.release, owner);
-    let mut v = json!({"ok":true,"wish_id":wish_id,"release":view,"params":r.shown,"commands":view["commands"],"problems":r.problems,"ready":r.problems.is_empty()});
+    let commands: Vec<Command> = command_names(manifest).map(|n| r.table.command(n)).collect();
+    let mut v = json!({ "release_id": r.release["release_id"], "version": r.release["version"], "level": level(manifest), "agent_id": r.agent.agent_id, "did": r.agent.did,
+                        "commands": commands, "runtime": r.runtime });
+    if r.release["state"] == json!("trial") {
+        v["trial"] = json!(true);
+    }
+    v
+}
+
+async fn prepare(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, caller: &Caller) -> WsResult<Value> {
+    let r = resolve(state, ws_id, wish_id, p, caller).await?;
+    writable(state, ws_id, wish_id, &r.agent.did, &r.release["body"]).await?;
+    let manifest = &r.release["body"]["payload"]["program"]["manifest"];
+    let view = release_view(&r.release, &r.table);
+    let mut v = json!({ "ok": true, "wish_id": wish_id, "release": view, "params": r.shown, "commands": view["commands"], "agent_id": r.agent.agent_id, "runtime": r.runtime,
+                        "problems": r.problems, "ready": r.problems.is_empty() });
+    if let Some(list) = &r.asks_runtime {
+        v["runtimes"] = json!(list);
+    }
     if let Some(key) = exclusive_key(manifest, wish_id, &r.params) {
         let (c, trial) = (caller.clone(), r.release["state"] == json!("trial"));
         let running = with_ws(state, ws_id, move |ws| {
@@ -886,8 +826,9 @@ async fn prepare(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, c
             release_id: r.release["release_id"].as_str().unwrap_or("").to_string(),
             trial: r.release["state"] == json!("trial"),
             records: r.records.clone(),
-            revision: r.revision.clone(),
+            revision: r.table.revision.clone(),
             run: run_params(state, wish_id, &caller.principal, &r, p),
+            delegation: delegation(&r),
             expires_ms,
         };
         state.wish.confirm(token.clone(), confirmed, (state.svc.clock)());
@@ -897,8 +838,7 @@ async fn prepare(state: &Arc<AppState>, ws_id: &str, wish_id: &str, p: &Value, c
     Ok(v)
 }
 
-fn context_of(ws: &Workspace, caller: &Caller, release: &Value, run: &Value) -> Value {
-    let agent = &release["body"]["agent"];
+fn context_of(ws: &Workspace, caller: &Caller, release: &Value, run: &Value, agent: &Value) -> Value {
     json!({
         "trigger": caller.principal, "trigger_identity": caller.identity_json(),
         "executor": { "kind": "agent", "principal": agent["agent_id"], "did": agent["did"], "owner": release["created_by"] },
@@ -908,14 +848,13 @@ fn context_of(ws: &Workspace, caller: &Caller, release: &Value, run: &Value) -> 
     })
 }
 
-fn create_run(ws: &mut Workspace, caller: &Caller, run: &Value, key: &str) -> WsResult<(String, bool)> {
+fn create_run(ws: &mut Workspace, caller: &Caller, run: &Value, mut delegation: Value, key: &str) -> WsResult<(String, bool)> {
     if let Some(existing) = run["exclusive"].as_str().map(|k| ws.exclusive_run(k)).transpose()?.flatten() {
         return Ok((existing["run_id"].as_str().unwrap_or("").to_string(), true));
     }
     let release = ws.release(run["release_id"].as_str().unwrap_or(""))?;
-    let context = context_of(ws, caller, &release, run);
+    let context = context_of(ws, caller, &release, run, &delegation);
     let (exec_record, _) = exec::new_exec_record(Mode::Delegated);
-    ws.grants_hold(&release["body"], run["scheduled"].is_number())?;
     if run["scheduled"].is_number()
         && !ws
             .schedule(run["wish_id"].as_str().unwrap_or(""))?
@@ -923,11 +862,8 @@ fn create_run(ws: &mut Workspace, caller: &Caller, run: &Value, key: &str) -> Ws
     {
         return Err(stale("the schedule changed"));
     }
-    let mut delegation = json!({"release_id":release["release_id"],"version":release["version"],"agent_id":release["body"]["agent"]["agent_id"],"commands":release["body"]["payload"]["program"]["manifest"]["commands"]});
-    for k in ["trial", "scheduled"] {
-        if let Some(v) = run.get(k) {
-            delegation[k] = v.clone();
-        }
+    if let Some(v) = run.get("scheduled") {
+        delegation["scheduled"] = v.clone();
     }
     let detail = json!({ "context": context, "exec": exec_record, "delegation": delegation, "dispatch": { "status": "waiting" } });
     ws.wish_run_create_with(caller, PROGRAM_XLLM, run, key, &Value::Null, &detail)
@@ -961,12 +897,14 @@ pub async fn start(state: &Arc<AppState>, caller: &Caller, ws_id: &str, params: 
         .ok_or_else(|| stale("the confirmation expired: look at the run again and confirm it"))?;
     let (c, f) = (caller.clone(), confirmed.clone());
     let release = with_ws(state, ws_id, move |ws| still_confirmed(ws, &c, &f)).await?;
-    platform_holds(state, release["created_by"].as_str().unwrap_or(""), &release["body"]).await?;
-    writable(state, ws_id, &confirmed.wish_id, &release["body"]).await?;
+    level_holds(state, &release["body"]["payload"]["program"]["manifest"]).await?;
+    let did = confirmed.delegation["did"].as_str().unwrap_or("");
+    owners_agent(state, release["created_by"].as_str().unwrap_or(""), Some(did)).await?;
+    writable(state, ws_id, &confirmed.wish_id, did, &release["body"]).await?;
     let (c, f) = (caller.clone(), confirmed.clone());
     let (run_id, existing) = with_ws(state, ws_id, move |ws| {
         still_confirmed(ws, &c, &f)?;
-        create_run(ws, &c, &f.run, &key)
+        create_run(ws, &c, &f.run, f.delegation, &key)
     })
     .await?;
     state.wish.watch(ws_id);
@@ -991,10 +929,9 @@ fn still_confirmed(ws: &Workspace, caller: &Caller, f: &Confirmed) -> WsResult<V
         }
         current
     };
-    if ws.command_grants()?.0 != f.revision {
-        return Err(stale("workspace grants changed after preview"));
+    if ws.command_table()?.revision != f.revision {
+        return Err(stale("the commands of this workspace changed after you looked at the run: confirm it again"));
     }
-    ws.grants_hold(&release["body"], false)?;
     let manifest = &release["body"]["payload"]["program"]["manifest"];
     for (name, record, digest) in &f.records {
         let now = ws
@@ -1026,46 +963,55 @@ pub fn decorate(ws: &Workspace, caller: &Caller, run: &Value, v: &mut Value, ful
     let mut steps = Vec::new();
     for x in ws.run_steps(run["run_id"].as_str().unwrap_or(""))? {
         let full_receipt;
-        let r = if x["action"] == "external.run" && x["result"]["file"].is_string() {
+        let action = x["action"].as_str().unwrap_or("");
+        let r = if is_custom(action) && x["result"]["file"].is_string() {
             full_receipt = ws.step_result(&x)?;
             &full_receipt
         } else {
             &x["result"]
         };
-        let mut o = json!({"seq":x["seq"],"kind":x["kind"],"target":x["target"],"action":x["action"],"version":x["request"]["version"],
-            "device":x["device"]["name"],"state":x["state"],"duration_ms":r["duration_ms"],"error":r["error"],
-            "started_at":x["started_at"],"ended_at":x["ended_at"]});
+        let mut o = json!({ "seq": x["seq"], "kind": x["kind"], "target": x["target"], "action": action, "device": x["device"]["name"], "state": x["state"], "duration_ms": r["duration_ms"],
+                            "error": r["error"], "started_at": x["started_at"], "ended_at": x["ended_at"] });
         if manage {
             o["op_id"] = x["op_id"].clone();
             o["store_id"] = x["device"]["store_id"].clone();
-        } else if matches!(x["action"].as_str(), Some("external.run" | "file.copy")) && r["error"].is_object() {
-            o["error"] = json!({"code":r["error"]["code"]});
+            o["account"] = x["device"]["account"].clone();
+        } else if x["target"] != json!(ZONE) && r["error"].is_object() {
+            o["error"] = json!({ "code": r["error"]["code"] });
         }
-        if x["action"] == "external.run" && r["result"].is_object() {
+        if is_custom(action) {
             let process = &r["result"];
-            o["process_state"] = process["state"].clone();
-            for k in ["exit_code", "signal", "duration_ms", "truncated", "stdout_truncated", "stderr_truncated"] {
-                o[k] = process[k].clone();
-            }
-            if process["error"].is_object() {
-                o["error"] = json!({"code":process["error"]["code"]});
-                if manage {
-                    o["error"]["detail"] = process["error"]["detail"].clone();
+            if process.is_object() {
+                o["process_state"] = process["state"].clone();
+                for k in ["exit_code", "signal", "duration_ms", "stdout_truncated", "stderr_truncated"] {
+                    o[k] = process[k].clone();
+                }
+                if process["error"].is_object() {
+                    o["error"] = if manage { process["error"].clone() } else { json!({ "code": process["error"]["code"] }) };
                 }
             }
             if manage {
                 o["command"] = json!(command_line(&x["request"]));
-                o["stdout"] = process["stdout"].clone();
-                o["stderr"] = process["stderr"].clone();
+                o["cwd"] = x["request"]["cwd"].clone();
+                for (k, cut) in [("stdout", "stdout_truncated"), ("stderr", "stderr_truncated")] {
+                    let text = process[k].as_str().unwrap_or("");
+                    let shown: String = text.chars().take(MAX_SHOWN_CHARS).collect();
+                    if shown.len() < text.len() {
+                        o[cut] = json!(true);
+                    }
+                    o[k] = json!(shown);
+                }
             }
         }
-        if x["action"] == "file.copy" {
+        if action == FILE_COPY {
             let copy = if r["result"].is_object() { &r["result"] } else { r };
             o["bytes_copied"] = copy["bytes_copied"].clone();
             o["size"] = copy["size"].clone();
+            o["source_device"] = x["device"]["source_name"].clone();
             if manage {
-                o["source_store_id"] = x["device"]["source_store_id"].clone();
-                o["sha256"] = x["request"]["args"]["sha256"].clone();
+                o["from"] = x["request"]["from"]["path"].clone();
+                o["to"] = x["request"]["to"]["path"].clone();
+                o["sha256"] = copy["sha256"].clone();
             }
         }
         steps.push(o);
@@ -1090,12 +1036,6 @@ pub async fn pump(state: &Arc<AppState>, ws_id: &str, wish_id: &str) {
                 continue;
             }
             if r["detail"]["cancel"].is_null() {
-                if !at_work(ws, r["run_id"].as_str().unwrap_or(""))? {
-                    if let Err(e) = check_legacy_imports(&release["body"]) {
-                        revoke(ws, r, &e)?;
-                        continue;
-                    }
-                }
                 if let Err(e) = ws.release_holds(r) {
                     revoke(ws, r, &e)?;
                     continue;
@@ -1113,7 +1053,7 @@ pub async fn pump(state: &Arc<AppState>, ws_id: &str, wish_id: &str) {
                 }
                 continue;
             }
-            out.push(armed(ws, r, &release)?);
+            out.push(armed(ws, r)?);
             busy += 1;
         }
         Ok(out)
@@ -1134,7 +1074,7 @@ struct Dispatch {
     token: String,
 }
 
-fn armed(ws: &mut Workspace, run: &Value, release: &Value) -> WsResult<Dispatch> {
+fn armed(ws: &mut Workspace, run: &Value) -> WsResult<Dispatch> {
     let run_id = run["run_id"].as_str().unwrap_or("").to_string();
     let token = ws.wish_run_rearm(&run_id)?;
     ws.wish_run_set(
@@ -1148,16 +1088,17 @@ fn armed(ws: &mut Workspace, run: &Value, release: &Value) -> WsResult<Dispatch>
     Ok(Dispatch {
         run_id,
         token,
-        agent_id: release["body"]["agent"]["agent_id"].as_str().unwrap_or("").to_string(),
+        agent_id: run["detail"]["delegation"]["agent_id"].as_str().unwrap_or("").to_string(),
     })
 }
 
 fn send(state: &Arc<AppState>, ws_id: &str, wish_id: &str, d: Dispatch) {
     let (st, ws_id, wish_id) = (state.clone(), ws_id.to_string(), wish_id.to_string());
     tokio::spawn(async move {
-        let sent = start_on_agent(
+        let sent = call_agent(
             &st,
             &d.agent_id,
+            "macro.start",
             json!({ "workspace_id": ws_id, "run_id": d.run_id, "claim_token": d.token }),
         )
         .await;
@@ -1278,35 +1219,17 @@ pub fn claimed(state: &Arc<AppState>, ws_id: &str, run: &Value, stage: &mut Valu
     if run["detail"]["cancel"].is_null() {
         trigger_holds(state, ws_id, run)?;
     }
-    let (body, steps) = state.with_ws(ws_id, |ws| {
-        let release = ws.run_release(run)?.ok_or_else(|| stale("missing release"))?;
-        let grants = release["body"]["grants"].as_array().ok_or_else(|| stale("legacy run"))?;
+    let steps = state.with_ws(ws_id, |ws| {
         let mut steps = ws.run_steps(run["run_id"].as_str().unwrap_or(""))?;
+        steps.retain(|s| s["target"] != ZONE && s["state"] == "started");
         for step in &mut steps {
             step["key"] = step["step_key"].clone();
-            step["grant"] = grants
-                .iter()
-                .find(|g| g["id"] == step["action"] && g["resource"] == step["target"])
-                .cloned()
-                .ok_or_else(|| denied(step))?;
         }
-        Ok((release["body"].clone(), steps))
+        Ok(steps)
     })?;
-    stage["grants"] = body["grants"].clone();
-    stage["steps"] = json!(steps
-        .into_iter()
-        .filter(|s| s["kind"] == "command" && s["grant"]["contract"]["device"] == true && s["state"] == "started")
-        .collect::<Vec<_>>());
+    stage["runtime"] = run["detail"]["delegation"]["runtime"].clone();
+    stage["steps"] = json!(steps);
     Ok(())
-}
-
-fn validate(request: &Value, result: Option<&Value>) -> WsResult<Value> {
-    let mut q = json!({"op":"validate","id":request["id"],"version":request["version"],"binding":request["binding"],"args":request["args"],"trigger":request["trigger"]});
-    if let Some(r) = result {
-        q["op"] = json!("check");
-        q["result"] = r.clone();
-    }
-    tokio::runtime::Handle::current().block_on(provider(q))
 }
 
 fn sanitized(value: &mut Value) {
@@ -1340,18 +1263,10 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
             if !run["detail"]["cancel"].is_null() {
                 return Err(WsError::new(Code::RunCancelled, "the run is being cancelled"));
             }
-            let step = ws.run_step(run_id, key)?.ok_or_else(|| denied(p))?;
-            let size = p["size"].as_u64().ok_or_else(|| denied(p))?;
-            let offset = p["bytes_copied"].as_u64().ok_or_else(|| denied(p))?;
-            let req = &step["request"];
-            if step["action"] != "file.copy"
-                || offset > size
-                || size > req["binding"]["max_bytes"].as_u64().unwrap_or(0)
-                || req["args"]["size"].as_u64().is_some_and(|expected| expected != size)
-            {
-                return Err(denied(p));
-            }
-            ws.copy_progress(run_id, key, size, offset)?;
+            let (Some(size), Some(copied)) = (p["size"].as_u64(), p["bytes_copied"].as_u64()) else {
+                return Err(WsError::invalid_op("progress needs size and bytes_copied"));
+            };
+            ws.copy_progress(run_id, key, size, copied)?;
             Ok(json!({"ok":true}))
         });
     }
@@ -1360,9 +1275,6 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
         let step = state
             .with_ws(ws_id, |ws| ws.run_step(run_id, key))?
             .ok_or_else(|| WsError::not_found("the step was not started"))?;
-        if step["kind"] != "command" {
-            return Err(denied(p));
-        }
         let status = match p["state"].as_str() {
             Some(x @ ("done" | "unknown")) => x,
             _ => return Err(WsError::invalid_op("state is done or unknown")),
@@ -1370,7 +1282,7 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
         let raw = &p["result"];
         let mut result = json!({"duration_ms":raw["duration_ms"].as_u64()});
         if raw["error"].is_object() || status == "unknown" {
-            if step["action"] == "file.copy" {
+            if step["action"] == FILE_COPY {
                 result["size"] = step["result"]["size"].clone();
                 result["bytes_copied"] = step["result"]["bytes_copied"].clone();
             }
@@ -1380,12 +1292,7 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
                 .unwrap_or("COMMAND_FAILED");
             result["error"] = json!({"code":code,"detail":redact(&raw["error"]["detail"].as_str().unwrap_or("command outcome unavailable").chars().take(1000).collect::<String>())});
         } else {
-            result["result"] = validate(&step["request"], Some(&raw["result"]))?;
-            if matches!(step["action"].as_str(), Some("external.run" | "file.copy"))
-                && (result["result"]["op_id"] != step["op_id"] || result["result"]["store_id"] != step["device"]["store_id"])
-            {
-                return Err(denied(p));
-            }
+            result["result"] = raw["result"].clone();
             sanitized(&mut result["result"]);
         }
         let kept = state.with_ws(ws_id, |ws| {
@@ -1395,72 +1302,41 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
         return Ok(json!({"ok":true,"state":status,"result":kept}));
     }
     let replay = p["phase"] == "replay";
-    if (!replay && p["phase"] != "begin")
-        || p["kind"] != "command"
-        || p.as_object().is_none_or(|o| {
-            o.keys().any(|k| {
-                !matches!(
-                    k.as_str(),
-                    "phase" | "kind" | "workspace_id" | "run_id" | "attempt" | "id" | "version" | "resource" | "args" | "nth" | "store_id" | "source_store_id"
-                )
-            })
-        })
-    {
-        return Err(denied(p));
+    if !replay && p["phase"] != "begin" {
+        return Err(WsError::invalid_op("phase is replay, begin, progress or end"));
     }
     if !run["detail"]["cancel"].is_null() {
         return Err(WsError::new(Code::RunCancelled, "the run is being cancelled"));
     }
-    let (id, resource) = (s(p, "id")?, s(p, "resource")?);
+    let name = s(p, "name")?;
+    let nth = p["nth"].as_u64().ok_or_else(|| WsError::invalid_op("nth required"))?;
+    let mut request = p["request"].clone();
+    if !request.is_object() || request.to_string().len() > MAX_REQUEST_BYTES {
+        return Err(WsError::invalid_op("the arguments of a command are an object of at most 1 MiB"));
+    }
     let release = state.with_ws(ws_id, |ws| ws.run_release(&run))?.ok_or_else(|| stale("missing release"))?;
     let body = &release["body"];
-    let g = body["grants"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|g| g["id"] == id && g["version"] == p["version"] && g["resource"] == resource)
-        .filter(|_| chosen_resource(&body["payload"]["program"]["manifest"], &run["params"]["params"], id, resource))
-        .ok_or_else(|| denied(p))?;
-    let device = g["contract"]["device"] == true;
-    let transfer = execution(&g["contract"])? == "transfer";
-    if replay {
-        if !device || p.get("store_id").is_some() || p.get("source_store_id").is_some() {
-            return Err(denied(p));
-        }
-    } else if device != p["store_id"].is_string()
-        || transfer != p.get("source_store_id").is_some()
-        || transfer && !p["source_store_id"].as_str().is_some_and(|s| !s.is_empty() && s.len() <= 256)
-        || p["store_id"].as_str().is_some_and(|s| s.len() > 256 || s.is_empty() && id != "external.run")
-    {
-        return Err(denied(p));
+    let command = Some(name)
+        .filter(|n| command_names(&body["payload"]["program"]["manifest"]).any(|c| c == *n))
+        .and_then(|n| listed(&run["detail"]["delegation"]["commands"]).iter().find(|c| c["name"] == n))
+        .ok_or_else(|| denied(format!("{name} is not declared by this macro")))?;
+    let on_machine = is_custom(name) || name == FILE_COPY;
+    let target = if on_machine { s(p, "runtime_id")? } else { ZONE };
+    let key = format!("{}#{nth}", step_digest(target, name, &request));
+    if is_custom(name) {
+        let argv = request["argv"].as_array().filter(|a| a.iter().all(Value::is_string)).ok_or_else(|| WsError::invalid_op("the arguments of a program are a list of texts"))?;
+        let words: Vec<Value> = split_line(command["line"].as_str().unwrap_or(""))?.into_iter().map(Value::from).chain(argv.iter().cloned()).collect();
+        request["command"] = json!(words);
+        request["timeout_ms"] = json!(request["timeout_ms"].as_u64().filter(|t| *t > 0).unwrap_or(COMMAND_TIMEOUT_MS).min(COMMAND_TIMEOUT_MS));
     }
-    let nth = p["nth"].as_u64().ok_or_else(|| WsError::invalid_op("nth required"))?;
-    let trigger = if run["params"]["scheduled"].is_number() { "schedule" } else { "manual" };
-    if !p["args"].is_object() || p["args"].to_string().len() > 1024 * 1024 {
-        return Err(WsError::invalid_op("command args must be an object up to 1 MiB"));
-    }
-    let request = json!({"id":id,"version":g["version"],"binding":g["binding"],"args":p["args"],"trigger":trigger,"identity":g["did"],"workspace_id":ws_id,"run_id":run_id});
-    if !replay && validate(&request, None)?["contract"] != g["contract"] {
-        return Err(denied(p));
-    }
-    let (agent, did) = tokio::runtime::Handle::current().block_on(owners_agent(state, release["created_by"].as_str().unwrap_or(""), g["agent"].as_str()))?;
-    if g["did"] != did || g["agent"] != agent {
-        return Err(denied(p));
+    let device = &p["device"];
+    if !replay && (on_machine != device.is_object() || device.to_string().len() > 4096) {
+        return Err(WsError::invalid_op("a command on a machine names the machine it was opened on"));
     }
     trigger_holds(state, ws_id, &run)?;
-    tokio::runtime::Handle::current().block_on(writable(state, ws_id, s(&run["params"], "wish_id")?, body))?;
-    let key = format!("{}#{nth}", step_digest("command", resource, id, &p["args"]));
-    let device = json!({"runtime_id":g["binding"]["runtime_id"],"name":g["binding"]["name"],"store_id":p["store_id"],"source_store_id":p["source_store_id"],"identity":did});
-    let step = StepRequest {
-        key: &key,
-        attempt,
-        kind: "command",
-        target: resource,
-        action: id,
-        device: &device,
-        request: &request,
-        max_calls: g["max_calls"].as_u64(),
-    };
+    let did = run["detail"]["delegation"]["did"].as_str().unwrap_or("");
+    tokio::runtime::Handle::current().block_on(writable(state, ws_id, s(&run["params"], "wish_id")?, did, body))?;
+    let step = StepRequest { key: &key, attempt, target, action: name, device, request: &request };
     let mut v = state.with_ws(ws_id, |ws| {
         let run = current(ws)?;
         if !run["detail"]["cancel"].is_null() {
@@ -1473,15 +1349,10 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
                 Some(previous) if previous["state"] == "started" => return Err(stale("settle the pending operation before replay")),
                 _ => {}
             }
-        } else {
-            check_legacy_imports(body)?;
         }
         ws.step_begin(run_id, &step)
     })?;
     v["key"] = json!(key);
-    v["target"] = json!(resource);
-    v["grant"] = g.clone();
-    v["device"] = device;
     Ok(v)
 }
 
@@ -1505,7 +1376,7 @@ pub fn cancelled(state: &Arc<AppState>, ws_id: &str, run: &Value) -> WsResult<()
 
 pub(super) fn end_cancelled(ws: &mut Workspace, run: &Value) -> WsResult<()> {
     let run_id = run["run_id"].as_str().unwrap_or("");
-    let open = ws.run_steps(run_id)?.iter().filter(|x| x["kind"] == "command" && x["state"] != json!("done")).count();
+    let open = ws.run_steps(run_id)?.iter().filter(|x| x["state"] != json!("done")).count();
     if open > 0 {
         let error = unavailable(
             "OUTCOME_UNKNOWN",
@@ -1538,13 +1409,13 @@ pub(super) fn end_cancelled(ws: &mut Workspace, run: &Value) -> WsResult<()> {
 }
 
 fn at_work(ws: &Workspace, run_id: &str) -> WsResult<bool> {
-    Ok(ws.steps_unsettled(run_id)?.iter().any(|x| x["kind"] == "command"))
+    Ok(!ws.steps_unsettled(run_id)?.is_empty())
 }
 
 fn waits(run: &Value) -> bool {
     run["detail"]["cancel"].is_null()
         && (run["state"] == json!("queued")
-            || run["state"] == json!("interrupted") && !matches!(run["detail"]["error"]["sub_code"].as_str(), Some("OUTCOME_UNKNOWN" | "LEGACY_RELEASE")))
+            || run["state"] == json!("interrupted") && !matches!(run["detail"]["error"]["sub_code"].as_str(), Some("OUTCOME_UNKNOWN")))
 }
 
 fn recall(ws: &mut Workspace, run: &Value, cancel: Value) -> WsResult<()> {
@@ -1763,7 +1634,7 @@ async fn run_schedule(state: &Arc<AppState>, ws_id: &str, schedule: &Value, wind
     let mut caller = state.auth.caller_for(&owner).await;
     prepare_caller(state, &mut caller, "proc.delegate", Some(ws_id)).await;
     let asked = &schedule["params"];
-    let resolved = resolve(state, ws_id, &wish_id, &json!({ "params": asked["params"] }), &caller, true).await;
+    let resolved = resolve(state, ws_id, &wish_id, &json!({ "params": asked["params"], "runtime": asked["runtime"] }), &caller).await;
     let (st, w) = (state.clone(), wish_id.clone());
     let timezone = asked["timezone"].clone();
     let reason = match &resolved {
@@ -1778,38 +1649,17 @@ async fn run_schedule(state: &Arc<AppState>, ws_id: &str, schedule: &Value, wind
         return Ok(());
     }
     let mut run = run_params(&st, &wish_id, &owner, &ready, &json!({ "timezone": timezone }));
+    let (delegated, revision) = (delegation(&ready), ready.table.revision.clone());
     run["scheduled"] = json!(window);
     run["request"]["trigger"]["schedule"] = json!(window);
     with_ws(state, ws_id, move |ws| {
-        let (run_id, _) = create_run(ws, &caller, &run, &format!("sched/{w}/{window}"))?;
+        if ws.command_table()?.revision != revision {
+            return Err(stale("the commands of this workspace changed"));
+        }
+        let (run_id, _) = create_run(ws, &caller, &run, delegated, &format!("sched/{w}/{window}"))?;
         ws.schedule_note(&w, window, Some(&run_id), &Value::Null, false)
     })
     .await?;
     pump(state, ws_id, &wish_id).await;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn incompatible_releases_stop_before_the_producer() {
-        let release = |ids: &[&str]| json!({"grants":ids.iter().map(|id| json!({"id":id,"version":1})).collect::<Vec<_>>()});
-        for ids in [
-            ["github.bundle", "coding.project"],
-            ["github.candidate", "coding.test"],
-            ["coding.develop", "github.accept"],
-        ] {
-            let error = check_legacy_imports(&release(&ids)).unwrap_err();
-            assert_eq!(error.sub, Some("COMMAND_REBIND_REQUIRED"));
-        }
-        for ids in [
-            ["github.issues", "github.status"],
-            ["github.candidate", "file.copy"],
-            ["external.run", "coding.project"],
-        ] {
-            check_legacy_imports(&release(&ids)).unwrap();
-        }
-    }
 }

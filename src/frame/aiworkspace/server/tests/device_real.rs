@@ -59,6 +59,7 @@ mod real {
         nodes: Mutex<HashMap<String, NodeExecutor>>,
         disconnect: tokio::sync::Notify,
         offline_once: AtomicBool,
+        read_only: AtomicBool,
         offsets: Mutex<Vec<u64>>,
     }
 
@@ -99,12 +100,12 @@ mod real {
         }
     }
 
-    fn config(work: &Path, env: BTreeMap<String, String>) -> ExecutorConfig {
+    fn config(work: &Path, env: BTreeMap<String, String>, read_only: bool) -> ExecutorConfig {
         let agent = AppId::parse(APP).unwrap().app_did().to_string();
         ExecutorConfig {
             enabled: true,
-            revision: "sha256:r1".into(),
-            generation: 1,
+            revision: format!("sha256:r{}", 1 + read_only as u8),
+            generation: 1 + read_only as u64,
             auth_valid_until_ms: node_executor::now_ms() + 3_600_000,
             allowed_devices: vec!["did:dev:peer".into()],
             principal_bindings: BTreeMap::from([(
@@ -115,7 +116,7 @@ mod real {
                     binding_generation: 1,
                     enabled: true,
                     app_installed: true,
-                    permission_mode: AgentPermissionMode::ReadWrite,
+                    permission_mode: if read_only { AgentPermissionMode::ReadOnly } else { AgentPermissionMode::ReadWrite },
                 },
             )]),
             profiles: BTreeMap::from([(
@@ -132,10 +133,9 @@ mod real {
         }
     }
 
-    async fn node(dir: &Path, name: &str, did: &str, env: BTreeMap<String, String>) -> (NodeExecutor, PathBuf) {
+    async fn node(dir: &Path, name: &str, did: &str, env: BTreeMap<String, String>, net: Arc<Network>) -> (NodeExecutor, PathBuf) {
         let work = dir.join(name).join("work");
         std::fs::create_dir_all(work.join("app")).unwrap();
-        let config = config(&work,env);
         let exec = NodeExecutor::open_with_options(
             ExecutorHost {
                 node_id: name.into(),
@@ -155,16 +155,12 @@ mod real {
             },
         )
         .unwrap();
-        exec.apply_config(Some(config.clone())).await;
-        let kept = exec.clone();
+        exec.apply_config(Some(config(&work, env.clone(), false))).await;
+        let (kept, root) = (exec.clone(), work.clone());
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                kept.apply_config(Some(ExecutorConfig {
-                    auth_valid_until_ms: node_executor::now_ms() + 3_600_000,
-                    ..config.clone()
-                }))
-                .await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                kept.apply_config(Some(config(&root, env.clone(), net.read_only.load(Ordering::SeqCst)))).await;
             }
         });
         (exec, work)
@@ -280,7 +276,7 @@ mod real {
 
     async fn krpc(State(lab): State<Arc<Lab>>, axum::Json(req): axum::Json<Value>) -> axum::Json<Value> {
         let sys = json!([req["sys"][0]]);
-        if req["method"] != "macro.start" {
+        if !req["method"].as_str().unwrap().starts_with("macro.") {
             assert_eq!(req["sys"][1], session());
             let reply = match req["method"].as_str().unwrap() {
                 "system.buckyos_info.get" => json!({"version":"0.7.1","token":"secret"}),
@@ -293,6 +289,7 @@ mod real {
                     assert_eq!(req["params"]["task_id"], "child");
                     json!({"task":{"task_id":"child","parent_id":"transcode","phase":"running","progress":0.5,"token":"secret"}})
                 }
+                "get_subtasks" => json!({ "tasks": [] }),
                 _ => panic!("unexpected operation {req}"),
             };
             lab.calls.lock().unwrap().push(req);
@@ -312,14 +309,10 @@ export default async function main(aiws) {
   for (const name of ['net','run','env']) {
     if ((await Deno.permissions.query({name})).state==='granted') throw Error('unexpected permission '+name)
   }
-  const info=await aiws.buckyos.command('system.info',{resource:'zone'})
-  const page=await aiws.buckyos.command('bucket.ls',{resource:'builds'})
-  const {task}=await aiws.buckyos.command('task.get',{resource:'media',child:'child'})
-  if (info.version!=='0.7.1'||page.items[0].key!=='releases/a'||task.phase!=='running'||JSON.stringify([info,page,task]).includes('secret')) throw Error('unexpected provider result')
-  if (commands.length>3) {
-    const probe=await aiws.buckyos.command('github.status',{resource:'repo',repo:'example/project',base:'main'})
-    if (probe.problem!=='no_tools') throw Error('unexpected response from fixture')
-  }
+  const info=await aiws.buckyos.command('system.info')
+  const page=await aiws.buckyos.command('bucket.ls',{target:'obj://bucket/user/app/alice/project/releases/'})
+  const {task}=await aiws.buckyos.command('task.get',{task_id:'child'})
+  if (info.version!=='0.7.1'||page.items[0].key!=='releases/a'||task.phase!=='running') throw Error('unexpected provider result')
   aiws.result.rows('tasks', 'tasks', [{ 编号: todo, 状态: '完成' }], { key: ['编号'], fields: ['编号', '状态'], title: '任务' })
   aiws.result.text('report',info.version+' '+page.items[0].key+' '+task.phase,{title:'报告'})
 }"#;
@@ -330,7 +323,7 @@ export default async function main(aiws) {
             "inputs": { "tasks": { "entity_id": "tasks", "type_id": "buckyos.table-source", "fields": [f("no", "编号"), f("state", "状态"), f("prompt", "提示词")] } },
             "results": { "tasks": { "type": "table_rows", "input": "tasks", "fields": [f("no", "编号"), f("state", "状态")] }, "report": { "type": "richtext" } },
             "params": { "todo": { "type": "record", "input": "tasks", "show": ["状态"], "title": "任务" }, "prompt": { "type": "text", "from": "todo.提示词" }, "mode": { "type": "enum", "values": ["ok", "slow", "short", "mid", "loud", "hang"], "default": "ok" } },
-            "commands":[{"id":"system.info","version":1,"resource":"zone","max_calls":1},{"id":"bucket.ls","version":1,"resource":"builds","max_calls":1},{"id":"task.get","version":1,"resource":"media","max_calls":1}],
+            "commands": ["system.info", "bucket.ls", "task.get"],
             "confirm": true, "exclusive": "todo"
         })
     }
@@ -370,7 +363,7 @@ export default async function main(aiws) {
         let nfs = wishkit::nfs::Nfs::start(dir.path()).await;
         let svc = aiworkspace_store::Service::open(&dir.path().join("data"), nfs.objects().await).unwrap();
         let tokens: aiworkspace_server::auth::StaticTokens =
-            serde_json::from_value(json!({ "tokens": { "tok-alice": { "principal": "alice" }, "tok-bob": { "principal": "bob" }, "tok-bot": { "principal": "did:web:bot.example", "class": "agent", "owner": "alice" } } })).unwrap();
+            serde_json::from_value(json!({ "dev_mode": true, "tokens": { "tok-alice": { "principal": "alice" }, "tok-bob": { "principal": "bob" }, "tok-bot": { "principal": "did:web:bot.example", "class": "agent", "owner": "alice" } } })).unwrap();
         let limits = aiworkspace_server::Limits {
             agent_gateway: Some(gateway),
             ..Default::default()
@@ -409,7 +402,7 @@ export default async function main(aiws) {
                            "inputs": [{ "name": "tasks", "entity_id": "tasks", "selector": { "kind": "entity" }, "version": { "mode": "follow" } }],
                            "analysis": { "schema_version": "wish.analysis.v3", "status": "ready", "prompt": "在开发机上执行任务", "context_prompt": "执行任务",
                                          "output_contract": { "results": [{ "name": "tasks", "type": "table_rows", "target": "tasks" }, { "name": "report", "type": "richtext", "title": "报告" }] }, "checks": [], "blockers": [], "warnings": [] },
-                           "program": { "language": "js", "api_version": 4, "source": staged["object_id"], "digest": aiworkspace_core::wish::macro_digest(&source(), &manifest()), "manifest": manifest(), "produces": ["tasks", "report"], "size": source().len() } } },
+                           "program": { "language": "js", "api_version": aiworkspace_core::wish::COMMANDS_API_VERSION, "source": staged["object_id"], "digest": aiworkspace_core::wish::macro_digest(&source(), &manifest()), "manifest": manifest(), "produces": ["tasks", "report"], "size": source().len() } } },
             { "op": "entity.create", "entity_id": "blk-w", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "d", "placement": { "x": 0, "y": 0, "w": 400, "h": 300 }, "payload": { "view": { "type": "wish" }, "source_ref": { "entity_id": "w" } } },
         ]))
         .await;
@@ -418,13 +411,13 @@ export default async function main(aiws) {
         (lab, state)
     }
 
-    async fn go(lab: &Lab, todo: &str, mode: &str) -> String {
+    async fn go(lab: &Lab, todo: &str, mode: &str, runtime: Value) -> String {
         let ready = lab
             .srv()
             .call_as(
                 "tok-bob",
                 "macro.prepare",
-                json!({ "wish_id": "w", "params": { "todo": todo, "mode": mode }, "location": { "cell_id": "blk-w" } }),
+                json!({ "wish_id": "w", "params": { "todo": todo, "mode": mode }, "runtime": runtime, "location": { "cell_id": "blk-w" } }),
             )
             .await["result"]
             .clone();
@@ -446,20 +439,22 @@ export default async function main(aiws) {
         panic!("run {id} did not end: {}", lab.srv().rpc("proc.get", json!({ "run_id": id })).await);
     }
 
-    async fn install_commands(srv: &Srv, grants: &[Value], body: &str) {
+    async fn allow(srv: &Srv, table: &[(&str, &str)]) {
+        let row = |(name, line): &(&str, &str)| json!({ "name": name, "line": if line.is_empty() { name } else { line } });
+        let custom: Vec<Value> = table.iter().filter(|(name, _)| !name.contains('.')).map(row).collect();
         let settings = srv.rpc("macro.commands", json!({})).await;
-        srv.rpc("macro.grant", json!({"revision":settings["revision"],"grants":grants})).await;
+        let settings = srv.rpc("macro.set_commands", json!({ "revision": settings["revision"], "commands": custom })).await;
+        srv.rpc("macro.grant", json!({ "revision": settings["revision"], "commands": table.iter().map(row).collect::<Vec<_>>() })).await;
+    }
+
+    async fn install_commands(srv: &Srv, table: &[(&str, &str)], body: &str) {
         let mut m = manifest();
-        m["commands"] = json!(grants
-            .iter()
-            .map(|g| json!({"id":g["id"],"resource":g["resource"],"version":1,"max_calls":g["max_calls"]}))
-            .collect::<Vec<_>>());
+        m["commands"] = json!(table.iter().map(|(name, _)| name).collect::<Vec<_>>());
         let code = format!(
             r#"
 export default async function main(aiws) {{
   aiws.declare({{inputs:{{tasks:['编号','状态','提示词']}},params:{},commands:{},confirm:true,exclusive:'todo'}})
   const {{todo,mode}}=aiws.request.params
-  const call=aiws.buckyos.command
   {}
   aiws.result.rows('tasks','tasks',[{{编号:todo,状态:'完成'}}],{{key:['编号'],fields:['编号','状态'],title:'任务'}})
   aiws.result.text('report','ok',{{title:'报告'}})
@@ -473,10 +468,11 @@ export default async function main(aiws) {{
                 json!({"bucket_id":put["bucket_id"],"key":put["key"],"media_type":"text/javascript"}),
             )
             .await;
-        let program = json!({"language":"js","api_version":4,"source":asset["object_id"],"digest":aiworkspace_core::wish::macro_digest(&code,&m),"manifest":m,"produces":["tasks","report"],"size":code.len()});
+        let program = json!({"language":"js","api_version":aiworkspace_core::wish::COMMANDS_API_VERSION,"source":asset["object_id"],"digest":aiworkspace_core::wish::macro_digest(&code,&m),"manifest":m,"produces":["tasks","report"],"size":code.len()});
         let rev = srv.rpc("doc.read", json!({"entity_id":"w"})).await["content"]["key_revs"]["program"].clone();
         srv.commit(json!([{"op":"entity.set_keys","entity_id":"w","keys":[{"key":"program","value":program,"expect":{"rev":rev}}]}]))
             .await;
+        allow(srv, table).await;
         srv.rpc("macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]})).await;
     }
 
@@ -491,22 +487,15 @@ export default async function main(aiws) {{
         (records, total)
     }
 
-    async fn compare(lab: &Lab, dev: &Value, program: &str, args: &[&str], todo: &str) {
+    /// The Agent's own command and a macro's end alike on the same machine: account, directory, output and exit code.
+    async fn compare(lab: &Lab, root: &Path, program: &str, args: &[&str], todo: &str) {
         let srv = lab.srv();
-        let root = Path::new(dev["root"].as_str().unwrap());
         let store = root.parent().unwrap().join("ledger");
-        let mut binding = dev.clone();
         let env = BTreeMap::from([("EXPLICIT".to_owned(), "ok".to_owned())]);
-        binding.as_object_mut().unwrap().extend(
-            json!({"program":program,"argv":args,"cwd":".","env":env,"timeout_ms":60000,"max_output_bytes":65536})
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
         install_commands(
             srv,
-            &[json!({"agent":APP,"id":"external.run","version":1,"max_calls":1,"resource":"dev","binding":binding})],
-            "const r=await call('external.run',{resource:'dev'}); if(r.state!=='exited'||!r.op_id||!r.store_id)throw Error(JSON.stringify(r))",
+            &[("tool", program)],
+            &format!("const r=await aiws.exec('tool',{},{{env:{{EXPLICIT:'ok'}},timeout_ms:60000}}); if(r.state!=='exited')throw Error(JSON.stringify(r))", json!(args)),
         )
         .await;
         let runtime = lab.agent.runtimes().lookup("rt_dev").await.unwrap().unwrap();
@@ -519,7 +508,7 @@ export default async function main(aiws) {{
         let (before, start) = ledger(&store);
         let op = format!("agent-{todo}");
         let mut status = target
-            .submit_program(&op, program, &args, root.to_str().unwrap(), &env, 60000, 65536, Duration::ZERO)
+            .submit_program(&op, program, &args, root.to_str().unwrap(), &env, 60000, 1024 * 1024, Duration::ZERO)
             .await
             .unwrap();
         while !status.state.is_terminal() {
@@ -534,7 +523,7 @@ export default async function main(aiws) {{
             assert_eq!(result.exit_code, Some(0), "{}", String::from_utf8_lossy(&stderr));
             std::fs::rename(root.join("clone"), root.join(format!("agent-{todo}"))).unwrap();
         }
-        let id = go(lab, todo, "ok").await;
+        let id = go(lab, todo, "ok", json!("rt_dev")).await;
         let run = ended(lab, &id).await;
         srv.done(&run);
         assert_eq!(run["steps"].as_array().unwrap().len(), 1);
@@ -544,12 +533,14 @@ export default async function main(aiws) {{
         assert_eq!(step["stdout"], String::from_utf8_lossy(&stdout).as_ref());
         assert_eq!(step["stderr"], String::from_utf8_lossy(&stderr).as_ref());
         assert_eq!(step["store_id"], target.store_id());
+        assert!(step["command"].as_str().unwrap().starts_with(program), "{step}");
+        assert_eq!(step["account"], target.described().info.home.as_deref().and_then(|h| h.rsplit('/').next()).unwrap());
         if program == "git" {
             assert_eq!(step["exit_code"], 0);
             std::fs::rename(root.join("clone"), root.join(format!("aiws-{todo}"))).unwrap();
         } else {
             assert_eq!(step["exit_code"], 17);
-            assert_eq!(step["stdout"], "out ok\n");
+            assert_eq!(step["stdout"], format!("out ok {}\n", root.display()));
             assert_eq!(step["stderr"], "err\n");
             assert_eq!(std::fs::read_to_string(root.join("starts")).unwrap(), "xx");
         }
@@ -585,32 +576,23 @@ export default async function main(aiws) {{
             let dir = srv._dir.path().join("standalone");
             let work = dir.join("dev/work");
             std::fs::create_dir_all(&work).unwrap();
-            let child = super::command_daemon::start(Path::new(&bin), &dir, config(&work, env)).await;
+            let child = super::command_daemon::start(Path::new(&bin), &dir, config(&work, env, false)).await;
             enrol(agent, "rt_dev", "Dev", "", &work).await;
             (work, Some(child))
         } else {
-            let (exec, work) = node(srv._dir.path(), "dev", did, env).await;
+            let (exec, work) = node(srv._dir.path(), "dev", did, env, lab.net.clone()).await;
             lab.net.nodes.lock().unwrap().insert(did.into(), exec);
             enrol(agent, "rt_dev", "Dev", did, &work).await;
             (work, None)
         };
-        let binding = |id: &str, did: &str, root: &Path| {
-            json!({"runtime_id":id,"profile_id":"dev","node_did":did,
-            "account":std::env::var("USER").unwrap(),"uid":unsafe{libc::geteuid()},"root":root})
-        };
-        let mut dev = binding("rt_dev", did, &work);
-        if _daemon.is_some() {
-            dev.as_object_mut().unwrap().remove("node_did");
-            dev["executor_id"] = json!("dev");
-        }
         let check = work.join("check");
         std::fs::write(
             &check,
-            "#!/bin/sh\nprintf x >> starts\nprintf 'out %s\\n' \"$EXPLICIT\"\nprintf 'err\\n' >&2\nexit 17\n",
+            "#!/bin/sh\nprintf x >> starts\nprintf 'out %s %s\\n' \"$EXPLICIT\" \"$PWD\"\nprintf 'err\\n' >&2\nexit 17\n",
         )
         .unwrap();
         std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755)).unwrap();
-        compare(lab, &dev, check.to_str().unwrap(), &[], "t3").await;
+        compare(lab, &work, check.to_str().unwrap(), &[], "t3").await;
         if std::env::var_os("AIWS_COMPARE_CLONE").is_some() {
             use std::process::Command;
             for (todo, size) in [("t4", 4096), ("t5", 200 * 1024 * 1024)] {
@@ -635,7 +617,7 @@ export default async function main(aiws) {{
                     "-qm",
                     "fixture",
                 ]);
-                compare(lab, &dev, "git", &["clone", "-q", "--no-local", repo.to_str().unwrap(), "clone"], todo).await;
+                compare(lab, &work, "git", &["clone", "-q", "--no-local", repo.to_str().unwrap(), "clone"], todo).await;
                 println!(
                     "git {todo} checkout={size} pack={}",
                     std::fs::read_dir(work.join(format!("aiws-{todo}/.git/objects/pack")))
@@ -647,56 +629,38 @@ export default async function main(aiws) {{
                 );
             }
         }
-        let process = |resource: &str, program: &str, argv: Value, ms: u64| {
-            let mut b = dev.clone();
-            b.as_object_mut().unwrap().extend(
-                json!({"program":program,"argv":argv,"cwd":".","env":{},"timeout_ms":ms,"max_output_bytes":8})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            );
-            json!({"agent":APP,"id":"external.run","version":1,"max_calls":1,"resource":resource,"binding":b})
+        let script = |name: &str, body: &str| {
+            let path = work.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.display().to_string()
         };
-        let loud = work.join("loud");
-        std::fs::write(&loud, "#!/bin/sh\nprintf '%s' \"$1\"\nprintf '1234567890' >&2\n").unwrap();
-        std::fs::set_permissions(&loud, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut other_root = process("other", check.to_str().unwrap(), json!([]), 5000);
-        other_root["binding"]["root"] = json!(dst);
-        let mut other_uid = process("moved", check.to_str().unwrap(), json!([]), 5000);
-        other_uid["binding"]["uid"] = json!(unsafe { libc::geteuid() } + 1);
-        let cases = [
-            other_root,
-            other_uid,
-            process("loud", loud.to_str().unwrap(), json!([{"param":"input","type":"json"}]), 5000),
-            process("missing", "/does-not-exist-git", json!([]), 5000),
-            process("timeout", "/bin/sleep", json!(["10"]), 500),
-        ];
-        install_commands(srv,&cases,r#"
-          for (const resource of ['other','moved']) {
-            const blocked = await call('external.run',{resource})
-            if (blocked.state !== 'not_dispatched' || blocked.exit_code !== null) throw Error(JSON.stringify(blocked))
-          }
-          const loud=await call('external.run',{resource:'loud',input:{arg:'$(touch injected)'}})
-          const missing=await call('external.run',{resource:'missing'})
-          const timeout=await call('external.run',{resource:'timeout'})
-          if(!loud.truncated||!loud.stdout_truncated||!loud.stderr_truncated||missing.state!=='start_failed'||timeout.state!=='timed_out')throw Error(JSON.stringify([loud,missing,timeout]))
+        std::fs::create_dir_all(work.join("two words")).unwrap();
+        let say = format!("{} 'one argument'", script("say", "printf '%s|' \"$@\"; pwd"));
+        let loud = script("loud", "head -c 1100000 /dev/zero | tr '\\0' a; printf 1234567890 >&2");
+        let sleeper = script("sleeper", "exec /bin/sleep 10");
+        install_commands(srv, &[("say", &say), ("loud", &loud), ("missing", "/does-not-exist-git"), ("sleeper", &sleeper)], r#"
+          const said=await aiws.exec('say',['$(touch injected)','"q" \'x\'',5],{cwd:'two words'})
+          if(!said.stdout.startsWith('one argument|$(touch injected)|"q" \'x\'|5|')||!said.stdout.trim().endsWith('/two words'))throw Error(JSON.stringify(said))
+          const loud=await aiws.exec('loud')
+          const missing=await aiws.exec('missing',[])
+          const timeout=await aiws.exec('sleeper',[],{timeout_ms:500})
+          const outside=await aiws.exec('say',[],{cwd:'/usr'})
+          const gone=await aiws.exec('say',[],{runtime:'rt_gone'})
+          if(!loud.stdout_truncated||loud.stderr_truncated||loud.stdout.length!==1048576||missing.state!=='start_failed'||timeout.state!=='timed_out')throw Error(JSON.stringify([loud.stdout.length,loud.stdout_truncated,missing,timeout]))
+          if(outside.state!=='start_failed'||!outside.error.detail.includes('outside the profile workdir roots')||gone.state!=='refused'||outside.exit_code!==null)throw Error(JSON.stringify([outside,gone]))
         "#).await;
-        let id = go(lab, "t6", "ok").await;
+        let id = go(lab, "t6", "ok", json!("rt_dev")).await;
         let run = ended(lab, &id).await;
         srv.done(&run);
         assert!(!work.join("injected").exists());
         assert_eq!(std::fs::read_to_string(work.join("starts")).unwrap(), "xx");
-        println!("edge cases {id} {}", run["steps"]);
-        let slow = work.join("slow");
-        std::fs::write(&slow, "#!/bin/sh\nprintf before\nprintf x >> started\nexec /bin/sleep 60\n").unwrap();
-        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
-        install_commands(
-            srv,
-            &[process("slow", slow.to_str().unwrap(), json!([]), 90000)],
-            "await call('external.run',{resource:'slow'})",
-        )
-        .await;
-        let id = go(lab, "t9", "ok").await;
+        let steps = run["steps"].as_array().unwrap();
+        assert!(steps[2]["error"]["detail"].as_str().unwrap().contains("/does-not-exist-git did not start on Dev"), "{}", steps[2]);
+        println!("edge cases {id} {}", json!(steps.iter().map(|s| json!([s["action"], s["process_state"], s["error"]])).collect::<Vec<_>>()));
+        let slow = script("slow", "printf before\nprintf x >> started\nexec /bin/sleep 60");
+        install_commands(srv, &[("slow", &slow)], "await aiws.exec('slow')").await;
+        let id = go(lab, "t9", "ok", json!("rt_dev")).await;
         tokio::time::timeout(Duration::from_secs(60), async {
             while !work.join("started").exists() {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -715,49 +679,33 @@ export default async function main(aiws) {{
 
         let data = vec![42u8; 2 * 1024 * 1024 + 153];
         std::fs::write(work.join("input"), &data).unwrap();
-        let build = work.join("build-one");
-        std::fs::write(&build, "#!/bin/sh\nprintf x >> builds\ncp input build\n").unwrap();
-        std::fs::set_permissions(&build, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let build = script("build-one", "printf x >> builds\ncp input build");
         let remote = std::env::var_os("AIWS_TEST_SIGN_SOCKET").is_some();
-        let mut copy = if remote {
+        let (signer, root) = if remote {
             let root = PathBuf::from(std::env::var_os("AIWS_TEST_SIGN_ROOT").unwrap());
             enrol(agent, "rt_sign", "Signer", SIGN, &root).await;
-            let mut b = binding("rt_sign", SIGN, &root);
-            b["account"] = json!(std::env::var("AIWS_TEST_SIGN_USER").unwrap());
-            b["uid"] = json!(std::env::var("AIWS_TEST_SIGN_UID").unwrap().parse::<u32>().unwrap());
-            b
+            ("rt_sign", root)
         } else {
             let sign = dst.join("sign-one");
             std::fs::write(&sign, "#!/bin/sh\ntest -f ready && printf x >> signed\n").unwrap();
             std::fs::set_permissions(&sign, std::fs::Permissions::from_mode(0o755)).unwrap();
-            binding("rt_ood", OOD, dst)
+            ("rt_ood", dst.to_path_buf())
         };
-        let sign = Path::new(copy["root"].as_str().unwrap()).join("sign-one");
-        let mut signer = process("sign", sign.to_str().unwrap(), json!([]), 5000);
-        signer["binding"].as_object_mut().unwrap().remove("executor_id");
-        signer["binding"].as_object_mut().unwrap().extend(copy.as_object().unwrap().clone());
-        let builder = process("builder", build.to_str().unwrap(), json!([]), 5000);
         let digest = aiworkspace_core::canonical::sha256_hex(&data);
-        copy.as_object_mut().unwrap().extend(
-            json!({"source":dev,"from":"build","to":"ready","max_bytes":data.len()})
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
-        let req = json!({"agent":APP,"id":"file.copy","version":1,"max_calls":1,"resource":"handoff","binding":copy});
+        let sign = root.join("sign-one").display().to_string();
         install_commands(
             srv,
-            &[builder, req, signer],
+            &[("builder", &build), ("file.copy", ""), ("sign", &sign)],
             &format!(
                 r#"
             if (mode==='ok') {{
-              const b = await call('external.run',{{resource:'builder'}})
+              const b = await aiws.exec('builder')
               if (b.exit_code !== 0) throw Error(JSON.stringify(b))
             }}
             const checksum = mode==='ok'?'{digest}':'0'.repeat(64)
-            const r=await call('file.copy',{{resource:'handoff',sha256:checksum}})
+            const r=await aiws.buckyos.command('file.copy',{{from:{{path:'build'}},to:{{runtime:'{signer}',path:'ready'}},sha256:checksum}})
             if(r.sha256!==checksum||r.size!=={}||r.state!=='completed')throw Error('copy not verified')
-            const signed=await call('external.run',{{resource:'sign'}})
+            const signed=await aiws.exec('sign',[],{{runtime:'{signer}'}})
             if (signed.exit_code !== 0) throw Error(JSON.stringify(signed))
         "#,
                 data.len()
@@ -765,7 +713,7 @@ export default async function main(aiws) {{
         )
         .await;
         std::fs::write(work.join("build"), &data).unwrap();
-        let wrong = go(lab, "t7", "short").await;
+        let wrong = go(lab, "t7", "short", json!("rt_dev")).await;
         let failed = ended(lab, &wrong).await;
         assert_eq!(failed["state"], "failed", "{failed}");
         assert_eq!(failed["steps"].as_array().unwrap().len(), 1);
@@ -774,7 +722,7 @@ export default async function main(aiws) {{
             assert!(!dst.join("ready").exists());
             assert!(!dst.join("signed").exists());
         }
-        let id = go(lab, "t8", "ok").await;
+        let id = go(lab, "t8", "ok", json!("rt_dev")).await;
         let interrupted = ended(lab, &id).await;
         assert_eq!(interrupted["state"], "interrupted", "{interrupted}");
         assert_eq!(interrupted["steps"].as_array().unwrap().len(), 2);
@@ -798,77 +746,76 @@ export default async function main(aiws) {{
         assert!(offsets.windows(2).any(|pair| pair[0] > 0 && pair[0] == pair[1]), "{offsets:?}");
         println!("copy resumed at {offsets:?}");
         println!("file.copy mismatch {wrong} success {id} {}", run["steps"]);
+        drop(offsets);
+
+        // The Agent became read-only: commands of the Zone go on, programs and writes are the machine's to refuse.
+        let refusals = r#"
+          await aiws.buckyos.command('system.info')
+          const r=await aiws.exec('builder',[],{runtime:'rt_ood'})
+          const c=await aiws.buckyos.command('file.copy',{from:{runtime:'rt_ood',path:'ready'},to:{runtime:'rt_ood',path:'again'}}).catch(e=>e)
+          if(r.state!=='refused'||!(c instanceof Error))throw Error(JSON.stringify([r,String(c)]))
+        "#;
+        install_commands(srv, &[("system.info", ""), ("builder", &build), ("file.copy", "")], refusals).await;
+        lab.net.read_only.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let id = go(lab, "t2", "ok", json!("rt_ood")).await;
+        let run = ended(lab, &id).await;
+        srv.done(&run);
+        println!("read-only {id} {}", run["steps"]);
+        assert_eq!(run["steps"][0]["state"], "done");
+        assert!(run["steps"][0]["error"].is_null());
+        assert!(!run["steps"][1]["error"]["detail"].as_str().unwrap().is_empty());
+        assert!(!dst.join("again").exists());
+        lab.net.read_only.store(false, Ordering::SeqCst);
+
+        // A machine taken from the Agent is out of reach at once, on both ends of a copy.
+        let record = agent.runtimes().lookup("rt_ood").await.unwrap().unwrap();
+        agent.runtimes().unregister("rt_ood", record.revision, "alice").await.unwrap();
+        let id = go(lab, "t4", "ok", json!(null)).await;
+        let run = ended(lab, &id).await;
+        srv.done(&run);
+        println!("removed {id} {}", run["steps"]);
+        assert_eq!(run["steps"][1]["error"]["code"], "TARGET_REFUSED");
+        assert_eq!(run["steps"][2]["error"]["code"], "TARGET_REFUSED");
     }
 
     pub async fn scenario() {
         let (lab, _) = start().await;
         let srv = lab.srv();
-        let mut grants = json!([
-            {"agent":APP,"id":"system.info","resource":"zone","version":1,"max_calls":1,"binding":{}},
-            {"agent":APP,"id":"bucket.ls","resource":"builds","version":1,"max_calls":1,"binding":{"target":"obj://bucket/user/app/alice/project/releases/"}},
-            {"agent":APP,"id":"task.get","resource":"media","version":1,"max_calls":1,"binding":{"task_id":"transcode","children":["child"]}}
-        ]);
-        let settings = srv.rpc("macro.grant", json!({"revision":"0","grants":grants})).await;
+        allow(srv, &[("system.info", ""), ("bucket.ls", ""), ("task.get", "")]).await;
         let publish = || srv.rpc("macro.publish", json!({"wish_id":"w","open":true,"subjects":["bob"]}));
         publish().await;
         assert!(lab.net.nodes.lock().unwrap().is_empty());
-        let id = go(&lab, "t1", "ok").await;
+        let id = go(&lab, "t1", "ok", json!(null)).await;
         let run = ended(&lab, &id).await;
         srv.done(&run);
         assert_eq!(run["steps"].as_array().unwrap().len(), 3);
         assert_eq!(srv.records("tasks").await[0]["values"]["state"], "完成");
         {
             let calls = lab.calls.lock().unwrap();
-            assert_eq!(calls.len(), 3);
+            assert_eq!(calls.len(), 4);
             println!(
                 "run {id} operations {}",
                 json!(run["steps"].as_array().unwrap().iter().map(|s| &s["op_id"]).collect::<Vec<_>>())
             );
             for (n, call) in calls.iter().enumerate() {
-                assert_eq!(call["sys"][2], run["steps"][n]["op_id"]);
+                assert_eq!(call["sys"][2], run["steps"][n.min(2)]["op_id"]);
             }
         }
-        let user = std::env::var("USER").unwrap();
-        if user == "root" {
+        if std::env::var("USER").unwrap() == "root" {
             return;
         }
         let (exec, work) = node(
             srv._dir.path(),
             "ood",
             OOD,
-            BTreeMap::from([
-                ("PATH".into(), srv._dir.path().join("no-tools").display().to_string()),
-                ("AIWS_WORKSPACES".into(), srv.ws.clone()),
-                ("AIWS_REPOS".into(), "example/project".into()),
-            ]),
+            BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+            lab.net.clone(),
         )
         .await;
         lab.net.nodes.lock().unwrap().insert(OOD.into(), exec);
         let agent = FsAgentStateClient::open(&lab.root, "did:web:bot.example", None, None).unwrap();
         enrol(&agent, "rt_ood", "OOD", OOD, &work).await;
-        let mut m = manifest();
-        let mut cmd = json!({"id":"github.status","version":1,"resource":"repo","max_calls":1});
-        m["commands"].as_array_mut().unwrap().push(cmd.clone());
-        cmd["agent"] = json!(APP);
-        cmd["binding"] = json!({"runtime_id":"rt_ood","profile_id":"dev","node_did":OOD,"account":user,"repos":["example/project"],"isolated":false});
-        grants.as_array_mut().unwrap().push(cmd);
-        srv.rpc("macro.grant", json!({"revision":settings["revision"],"grants":grants})).await;
-        let code = source_for(&m);
-        let put = srv.nfs.put("alice", "assets", "device.js", code.as_bytes().to_vec()).await;
-        let asset = srv
-            .rpc("asset.import_object", json!({"bucket_id":put["bucket_id"],"key":put["key"],"media_type":"text/javascript"}))
-            .await;
-        let program = json!({"language":"js","api_version":4,"source":asset["object_id"],"digest":aiworkspace_core::wish::macro_digest(&code,&m),"manifest":m,"produces":["tasks","report"],"size":code.len()});
-        let rev = srv.rpc("doc.read", json!({"entity_id":"w"})).await["content"]["key_revs"]["program"].clone();
-        srv.commit(json!([{"op":"entity.set_keys","entity_id":"w","keys":[{"key":"program","value":program,"expect":{"rev":rev}}]}]))
-            .await;
-        publish().await;
-        let id = go(&lab, "t2", "ok").await;
-        let run = ended(&lab, &id).await;
-        srv.done(&run);
-        println!("run {id} device operation {}", run["steps"][3]["op_id"]);
-        assert_eq!(run["steps"][3]["action"], "github.status");
-        assert_eq!(run["steps"][3]["state"], "done");
         direct(&lab, &agent, &work).await;
     }
 
@@ -876,7 +823,7 @@ export default async function main(aiws) {{
     async fn signer() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let (exec, work) = node(dir.path(), "sign", SIGN, BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())])).await;
+        let (exec, work) = node(dir.path(), "sign", SIGN, BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]), Default::default()).await;
         let script = work.join("sign-one");
         std::fs::write(
             &script,
