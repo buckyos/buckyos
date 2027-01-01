@@ -2,26 +2,24 @@ import { cp } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 
+import { workspace } from "./console/seed.mjs";
+
 const at = (path: string) => new URL(path, import.meta.url);
 const [mode, directory, ...rest] = Deno.args;
 const refresh = mode === "--refresh";
-if (rest.length || !(refresh ? !directory : ["--direct", "--console"].includes(mode) && directory)) {
-  throw Error("Use make.ts --refresh to rebuild the preinstalled console beside this file, make.ts --console <new directory> to stage it elsewhere, or make.ts --direct <new directory> to stage the 0.1.x workbench of src/.");
+if (rest.length || (refresh ? directory : mode !== "--console" || !directory)) {
+  throw Error("Use make.ts --refresh to rebuild the preinstalled console beside this file, or make.ts --console <new directory> to stage it elsewhere.");
 }
-const console_ = mode !== "--direct";
-const { workspace } = await import(console_ ? "./console/seed.mjs" : "./src/seed.mjs");
 const scratch = refresh ? await Deno.makeTempDir({ prefix: "vibe-coding-" }) : "";
 const destination = resolve(refresh ? scratch + "/vibe-coding" : directory);
 const output = (name: string) => new URL(name, pathToFileURL(destination + "/"));
-const app = JSON.parse(await Deno.readTextFile(at(console_ ? "console/app.json" : "legacy/app.json")));
+const app = JSON.parse(await Deno.readTextFile(at("console/app.json")));
 const template = {
   id: app.name,
   title: app.show_name,
-  description: console_
-    ? "用普通的表格、按钮和画布管理版本、任务和执行记录。每个块都可以改、可以换。设备和 GitHub 由主人单独批准。"
-    : "使用开发机上的本地仓库和已批准的项目工具。GitHub、交付和跨机复制单独授权。",
+  description: "用普通的表格、按钮和画布管理版本、任务和执行记录。每个块都可以改、可以换。同步 GitHub 和让开发机干活，由主人点一次「允许」。",
   category: "workspace",
-  meta: { topic: "development" },
+  meta: { topic: "development", commands: workspace.commands },
 };
 const host = "127.0.0.1";
 const listeners = Array.from({ length: 3 }, () => Deno.listen({ hostname: host, port: 0 }));
@@ -58,15 +56,6 @@ async function create() {
     const { object_id } = await rpc("asset.import_object", { workspace_id, bucket_id, key });
     source = source.replaceAll(asset.placeholder, object_id);
   }
-  for (const control of workspace.controls) {
-    const files = Object.entries(control.files).map(([name, file]) => ({
-      name,
-      base64: new TextEncoder().encode(typeof file === "string" ? file : JSON.stringify(file)).toBase64(),
-    }));
-    const result = await rpc("ext.build", { workspace_id, files, id_seed: template.id });
-    if (!result.def_entity_id) throw Error(JSON.stringify(result));
-    source = source.replaceAll(control.placeholder, result.def_entity_id);
-  }
   const surfaces: string[] = [];
   for (const { message, operations } of JSON.parse(source)) {
     for (const op of operations) if (op.payload?.kind === "surface") surfaces.push(op.entity_id);
@@ -79,51 +68,26 @@ async function create() {
       operations,
     });
   }
-  const result = await rpc("ext.export_template", { workspace_id, surfaces, data: console_ ? ["records", "macros"] : ["req-docs"], template });
-  const bundle = console_
-    ? { manifest: { host_api: {}, controls: [] }, files: [] }
-    : await rpc("ext.export", { workspace_id, entity_ids: result.controls, purpose: "package" });
-  const { host_api, controls } = bundle.manifest;
-  if (controls.length !== workspace.controls.length || !console_ && host_api.html !== 8) {
-    throw Error("Incomplete template export");
-  }
+  const result = await rpc("ext.export_template", { workspace_id, surfaces, data: ["records", "macros"], template });
+  if (result.controls.length) throw Error("The console takes no custom controls");
   const manifest = {
     manifest_version: 7,
     purpose: "aiws",
-    host_api,
-    controls,
+    host_api: {},
+    controls: [],
     workspace_templates: [result.template],
   };
   const files = new Map<string, Uint8Array>();
   for (const f of result.files) files.set(f.path, Uint8Array.fromBase64(f.base64));
-  for (const file of bundle.files) {
-    let bytes: Uint8Array;
-    if (file.text != null) bytes = new TextEncoder().encode(file.text);
-    else {
-      const res = await fetch(api + "/asset/" + workspace_id + "/" + encodeURIComponent(file.obj_id), {
-        headers: { authorization: "Bearer tok-alice" },
-      });
-      if (!res.ok) throw Error(file.path + " " + res.status);
-      bytes = await res.bytes();
-    }
-    if (!file.path.startsWith("controls/") || files.has(file.path) || bytes.length !== file.size) {
-      throw Error(file.path);
-    }
-    files.set(file.path, bytes);
-  }
   return { manifest, files };
 }
 
 async function write({ manifest, files }: Awaited<ReturnType<typeof create>>) {
-  if (!console_ && JSON.stringify(JSON.parse(await Deno.readTextFile(at("legacy/aiws-manifest.json")))) !== JSON.stringify(manifest)) {
-    const [major, minor, patch] = app.version.split(".").map(Number);
-    app.version = [major, minor, patch + 1].join(".");
-  }
   const stage = await Deno.makeTempDir({ dir: resolve(destination, ".."), prefix: ".export-" });
   try {
     for (const [name, bytes] of files) {
       if (
-        !/^(templates|controls)\//.test(name) ||
+        !name.startsWith("templates/") ||
         name.split("/").some((part) => !part || /^\.{1,2}$|[%?#\\]/.test(part))
       ) {
         throw Error(name);
@@ -135,7 +99,7 @@ async function write({ manifest, files }: Awaited<ReturnType<typeof create>>) {
       await Deno.writeTextFile(stage + "/" + name, JSON.stringify(data, null, 2) + "\n");
     }
     await Deno.mkdir(destination);
-    for (const name of ["templates", ...(manifest.controls.length ? ["controls"] : []), "aiws-manifest.json", "app.json"]) {
+    for (const name of ["templates", "aiws-manifest.json", "app.json"]) {
       await Deno.rename(stage + "/" + name, output(name));
     }
     console.log(app.name, app.version, files.size, manifest.workspace_templates[0].digest, destination);
@@ -144,7 +108,7 @@ async function write({ manifest, files }: Awaited<ReturnType<typeof create>>) {
   }
 }
 
-const PACKAGE = ["app.json", "aiws-manifest.json", "templates", "controls"];
+const PACKAGE = ["app.json", "aiws-manifest.json", "templates"];
 
 /** The staged console in place of the package beside this file: all of it, or nothing. */
 async function replace() {
@@ -159,7 +123,6 @@ async function replace() {
     cwd: at("../../../"),
   }).output();
   if (!success) throw Error(new TextDecoder().decode(stderr));
-  if (manifest.controls.length || manifest.workspace_templates[0].requires?.controls?.length) throw Error("The console takes no custom controls");
   if (held && JSON.stringify(held.manifest) !== JSON.stringify(manifest)) {
     const [was, now] = [held.app, app].map((one) => one.version.split(".").map(Number));
     const newer = now.findIndex((n: number, i: number) => n !== was[i]);

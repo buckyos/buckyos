@@ -46,7 +46,7 @@ class WorkspaceTool(unittest.TestCase):
             "print(mode + '：' + prompt)\n"
         )
         command = lambda mode: [sys.executable, str(self.agent), mode]
-        self.config = self.base / "config.json"
+        self.config = self.base / ".aiws-workspace.json"
         self.config.write_text(json.dumps({
             "root": str(self.root),
             "repos": {name: {"checkout": str(self.base / "src" / name), "base": "main"} for name in ("app", "sdk", "lib")},
@@ -61,8 +61,8 @@ class WorkspaceTool(unittest.TestCase):
         ], "files": [{"name": "app.env", "repo": "app", "path": "config/.env", "required": True}]}
 
     def call(self, action, args):
-        done = subprocess.run([sys.executable, str(TOOL), str(self.config), json.dumps({"action": action, "args": args, "run_id": "r1"})],
-                              capture_output=True, text=True, env=ENV)
+        done = subprocess.run([sys.executable, str(TOOL), json.dumps({"action": action, "args": args, "run_id": "r1"})],
+                              capture_output=True, text=True, env={**ENV, "HOME": str(self.base), "USERPROFILE": str(self.base)})
         self.assertNotIn(SECRET, done.stdout + done.stderr)
         self.assertNotIn(str(self.base / "private"), done.stdout + done.stderr)
         return done
@@ -225,7 +225,7 @@ class WorkspaceTool(unittest.TestCase):
 
     def test_nothing_starts_without_the_files_the_branch_and_the_system_it_needs(self):
         done = self.ask("setup", {**self.request, "owner": "w1/v/login"})
-        self.assertEqual((done["tool"], done["system"].split(" ")[0]), (2, platform.system()))
+        self.assertEqual((done["tool"], done["system"].split(" ")[0]), (3, platform.system()))
         asked = {"dir": "v0-8/login", "owner": "w1/v/login", "agent": "codex", "mode": "change", "prompt": "x", "repos": done["repos"], "files": self.request["files"]}
         env = self.root / "v0-8" / "login" / "app" / "config" / ".env"
         env.unlink()
@@ -234,21 +234,22 @@ class WorkspaceTool(unittest.TestCase):
         self.ask("setup", {**self.request, "owner": "w1/v/login"})
         git(env.parent.parent, "checkout", "-qb", "elsewhere")
         self.refused("run", asked, "不是 feature/login")
-        self.refused("run", {**asked, "os": "macos" if platform.system() != "Darwin" else "windows"}, "这台设备的系统是")
+        self.refused("run", {**asked, "os": "macos" if platform.system() != "Darwin" else "windows"}, "请换一台机器")
 
     def test_it_says_which_it_is(self):
         done = json.loads(subprocess.run([sys.executable, str(TOOL), "--version"], check=True, capture_output=True, text=True).stdout)
-        self.assertEqual(done["sha256"], hashlib.sha256(TOOL.read_bytes()).hexdigest())
-        # what an administrator compares it with, and what the macros ask for at least
-        guide = (TOOL.parent.parent / "README.md").read_text(encoding="utf-8")
-        self.assertIn(f'当前版本 {done["version"]}，SHA-256 `{done["sha256"]}`', guide)
+        # what the macros ask for at least
         self.assertIn(f'const TOOL = {done["tool"]}\n', (TOOL.parent.parent / "back" / "lib.js").read_text(encoding="utf-8"))
+
+    def test_a_machine_without_a_configuration_says_where_it_goes(self):
+        self.config.unlink()
+        self.refused("setup", self.request, "用户目录下没有 .aiws-workspace.json")
 
     def test_what_it_refuses(self):
         self.refused("setup", {**self.request, "dir": "../out"}, "相对路径")
         self.refused("setup", {**self.request, "dir": "任务"}, "英文")
         self.refused("setup", {**self.request, "branch": "a..b"}, "分支名")
-        self.refused("setup", {**self.request, "repos": [{"name": "other", "role": "main"}]}, "没有授权仓库 other")
+        self.refused("setup", {**self.request, "repos": [{"name": "other", "role": "main"}]}, "没有仓库 other")
         self.refused("setup", {**self.request, "files": [{"name": "x", "repo": "app", "path": "README.md"}]}, "已提交")
         self.refused("setup", {**self.request, "files": [{"name": "x", "repo": "app", "path": "../x"}]}, "相对路径")
         self.assertEqual(self.ask("setup", {**self.request, "files": [{"name": "unknown", "repo": "app", "path": "x", "required": True}]})["missing"], ["unknown"])

@@ -19,5 +19,5 @@ export default async function main(ui) {
   const answer = await ui.dialog('ask', { goal: f.目标, agent: ui.config.agent })
   if (answer.cancelled) return
   const { hint, agent } = answer.values
-  await logged(ui, 'plan', { task: task.record_id, hint: hint ?? '', agent, runtime: f.所在设备 }, { 操作: '生成计划', 对象: f.名称, 目标: f.目标, 附加意图: hint, 任务: f.标识, 版本: f.版本 })
+  await logged(ui, 'plan', { task: task.record_id, hint: hint ?? '', agent }, { 操作: '生成计划', 对象: f.名称, 目标: f.目标, 附加意图: hint, 任务: f.标识, 版本: f.版本 })
 }

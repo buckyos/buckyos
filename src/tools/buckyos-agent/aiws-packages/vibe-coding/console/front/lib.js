@@ -1,11 +1,5 @@
 /* What several of the front-end macros share; `macros.mjs` puts it after each of them. */
 
-/** The rows of the Runtime table that name a device. It is a table of names: the workspace's owner approves devices. */
-const devicesOf = async (ui) => ((await ui.block('runtimes').records()) ?? []).filter((one) => one.fields.资源别名)
-const preferred = (devices, task) => devices.find((one) => one.record_id === task.fields['首选 Runtime']?.selector?.record_id)
-const suits = (os) => (one) => !os || os === '不限' || one.fields.系统 === os
-const nameOf = (one) => one.fields.名称 || one.fields.资源别名
-
 /** Start a background macro and keep its line in the record of operations: what was asked is written here, what came of it
  * by the macro, and by this page when it did not get that far. */
 async function logged(ui, backend, params, fields) {

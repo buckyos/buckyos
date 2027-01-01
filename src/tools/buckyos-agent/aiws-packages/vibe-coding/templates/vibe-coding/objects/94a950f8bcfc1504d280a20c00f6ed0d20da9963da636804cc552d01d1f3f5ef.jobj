@@ -1,1 +1,0 @@
-{"content":{"on":{"click":{"kind":"wish","ui":{"backends":{"setup":{"wish_id":"back-setup"}},"blocks":{"runtimes":{"cell_id":"runtimes-view"},"task":{"cell_id":"task-view"}},"tables":{"ops":{"entity_id":"ops"}}},"wish_id":"front-setup"}},"title":"准备开发环境","view":{"type":"button"}},"schema_version":1,"ws_type":"buckyos.cell"}

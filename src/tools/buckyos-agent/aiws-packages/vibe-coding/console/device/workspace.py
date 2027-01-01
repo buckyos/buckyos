@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""The project tool of the VibeCoding console, run on a development device through `external.run`.
+"""The project tool of the VibeCoding console: the command `aiws-workspace` of a development machine.
 
-  python3 workspace.py <config.json> <request>
-  python3 workspace.py --version
+  aiws-workspace <request>
+  aiws-workspace --version
+  python workspace.py install      (Windows: makes the aiws-workspace.exe a program can be started by)
 
-The administrator of the device installs this file and the configuration, and names both in the approved command. The
-request is one JSON argument `{action, args, run_id}`; the answer is one JSON object on stdout, a refusal goes to stderr
-with exit code 1. Needs Python 3.9+, Git, and the Agent command lines the configuration names. The configuration says
-which repositories, private files and Agents there are on this device; a request can only name them:
+The request is one JSON argument `{action, args, run_id}`; the answer is one JSON object on stdout, a refusal goes to
+stderr with exit code 1. Needs Python 3.9+, Git, and the Agent command lines the configuration names. The configuration
+is `.aiws-workspace.json` in the home directory of the account. It says where the repositories, private files and Agents
+of this machine are; a request names them:
 
   {
     "root": "/home/dev/work",
@@ -43,9 +44,10 @@ SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 REPORT_LIMIT = 24_000
 GUIDE_LIMIT = 4_000
 GUIDES = ("AGENTS.md", "CLAUDE.md")
-VERSION = "0.2.2"
+VERSION = "0.3.0"
 # the macros of the console refuse a tool that answers a lower number: it does not make the checks they ask for
-TOOL = 2
+TOOL = 3
+CONFIG = ".aiws-workspace.json"
 LOCK = ".vibe-console.lock"
 MARK = ".vibe-console.json"
 OWNER = "vibeConsoleOwner"
@@ -97,7 +99,7 @@ def inside(root, path, what):
     return path
 
 
-class Device:
+class Machine:
     def __init__(self, config):
         self.root = Path(config.get("root", ""))
         self.repos = config.get("repos", {})
@@ -105,7 +107,7 @@ class Device:
         self.agents = config.get("agents", {})
         self.packages = config.get("packages")
         if not self.root.is_absolute() or not self.root.is_dir():
-            raise Refused("设备配置的 root 必须是已有目录的绝对路径。")
+            raise Refused(f"{CONFIG} 里的 root 必须是已有目录的绝对路径。")
 
     def task_dir(self, value):
         path = relative(value, "任务目录")
@@ -116,10 +118,10 @@ class Device:
     def source(self, name):
         known = self.repos.get(name)
         if not known:
-            raise Refused(f"设备配置里没有授权仓库 {name}，请设备管理员添加。")
+            raise Refused(f"这台机器的 {CONFIG} 里没有仓库 {name}，请先加上它的目录。")
         checkout = Path(known["checkout"])
         if not checkout.is_absolute() or git(checkout, "rev-parse", "--git-dir", ok=(0, 128)).returncode:
-            raise Refused(f"仓库 {name} 在设备上的目录不是 Git 仓库，请设备管理员检查。")
+            raise Refused(f"{CONFIG} 里仓库 {name} 的目录不是 Git 仓库，请检查。")
         return checkout, known
 
     @contextmanager
@@ -182,16 +184,16 @@ class Device:
         return {"dir": str(directory), "branch": branch, "repos": done, "files": files, "missing": missing, "guide": guide, "package": known(package)}
 
     def candidate(self, wanted):
-        """The package the task is about, as it is on this device now."""
+        """The package the task is about, as it is on this machine now."""
         if not wanted:
             return None
         name = wanted["name"]
         if not self.packages or not Path(self.packages).is_absolute():
-            raise Refused("设备配置里没有候选包目录 packages，请设备管理员添加。")
+            raise Refused(f"这台机器的 {CONFIG} 里没有候选包目录 packages，请先加上。")
         root = Path(self.packages)
         path = inside(root, root / relative(name, "候选包"), "候选包")
         if not path.is_file():
-            raise Refused(f"设备的候选包目录里没有 {name}。请放好后再准备，或用「调整目标」换一个。")
+            raise Refused(f"这台机器的候选包目录里没有 {name}。请放好后再准备，或用「调整目标」换一个。")
         digest = hashlib.sha256()
         with open(path, "rb") as file:
             while part := file.read(1 << 20):
@@ -204,7 +206,7 @@ class Device:
     def latest(self, checkout, ref):
         """The commit a ref has at `origin` now, kept under a name of our own; None and the reason without one."""
         if git(checkout, "remote", "get-url", "origin", ok=None).returncode:
-            return None, "设备上的仓库没有 origin"
+            return None, "机器上的仓库没有 origin"
         own = "refs/vibe-console/" + hashlib.sha256(ref.encode()).hexdigest()[:16]
         done = git(checkout, "fetch", "--quiet", "--no-tags", "origin", f"+{ref}:{own}", ok=None)
         return (None, done.stderr.strip()[-300:]) if done.returncode else (out(checkout, "rev-parse", f"{own}^{{commit}}"), "")
@@ -220,8 +222,8 @@ class Device:
                 return base, commit, ""
         commit = self.found(checkout, base)
         if not commit:
-            raise Refused(f"仓库 {repo['name']} 没有目标分支 {base}，远端和设备上都找不到。")
-        return base, commit, "" if base == "HEAD" else f"没能从远端更新，用的是设备上已有的 {base}"
+            raise Refused(f"仓库 {repo['name']} 没有目标分支 {base}，远端和这台机器上都找不到。")
+        return base, commit, "" if base == "HEAD" else f"没能从远端更新，用的是机器上已有的 {base}"
 
     def looked_at(self, checkout, repo, subject):
         """The commit a review or a test is about. A pull request that moved on is not the one the person chose."""
@@ -239,7 +241,7 @@ class Device:
             git(checkout, "fetch", "--quiet", "--no-tags", "origin", *([wanted] if len(wanted) == 40 else []), ok=None)
             commit = self.found(checkout, wanted)
         if not commit:
-            raise Refused(f"设备上找不到 {repo['name']} 的提交 {wanted[:12]}。请先把它推到远端，或选有这个提交的设备。")
+            raise Refused(f"这台机器上找不到 {repo['name']} 的提交 {wanted[:12]}。请先把它推到远端，或选有这个提交的机器。")
         return commit
 
     def described(self, directory, path, repo, branch, base, reused, **more):
@@ -252,7 +254,7 @@ class Device:
         if git(checkout, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", ok=(0, 1)).returncode == 0:
             whose = git(checkout, "config", "--get", f"branch.{branch}.{OWNER}", ok=(0, 1)).stdout.strip()
             if owner is not None and whose != owner and (whose or not args.get("adopt")):
-                raise Refused(f"分支 {branch} 在设备上已经有了，不是这个任务建立的，没有改动它。请给任务换一个英文名；要沿用它，就在「开发环境」里把分支填成它。" if not whose
+                raise Refused(f"分支 {branch} 在这台机器上已经有了，不是这个任务建立的，没有改动它。请给任务换一个英文名；要沿用它，就在「开发环境」里把分支填成它。" if not whose
                               else f"分支 {branch} 是另一个任务的，没有改动它。请给这个任务换一个英文名或分支。")
             return [], branch, "沿用已有分支"
         pushed = self.latest(checkout, f"refs/heads/{branch}")[0] if args.get("adopt") else None
@@ -295,7 +297,7 @@ class Device:
         return answer(False, more=more)
 
     def submodule(self, directory, home, path, repo, branch):
-        """At the commit the main repository records, from the checkout on this device."""
+        """At the commit the main repository records, from the checkout on this machine."""
         checkout, _ = self.source(repo["name"])
         place = inside(directory, home / path, "子模块目录")
         listed = git(home, "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$", ok=(0, 1)).stdout.splitlines()
@@ -363,7 +365,7 @@ class Device:
         places = {repo["name"]: directory / repo["dir"] for repo in repos}
         missing = [f["name"] for f in args.get("files", []) if f.get("required") and not (f["repo"] in places and (places[f["repo"]] / relative(f["path"], f["name"])).is_file())]
         if missing:
-            raise Refused(f"缺少私有文件：{'、'.join(missing)}。请设备管理员补上，再准备一次开发环境。")
+            raise Refused(f"缺少私有文件：{'、'.join(missing)}。请在这台机器上补上，再准备一次开发环境。")
         subject = args.get("subject")
         if subject:
             now = next((s for s in states if s["name"] == subject["repo"]), None)
@@ -377,10 +379,10 @@ class Device:
     def run(self, args):
         directory = self.task_dir(args["dir"])
         if not directory.is_dir():
-            raise Refused("这台设备上没有这个任务的目录，请先准备开发环境，或选原来的设备。")
+            raise Refused("这台机器上没有这个任务的目录，请先准备开发环境，或选原来的机器。")
         command = self.agents.get(args["agent"], {}).get(args["mode"])
         if not command:
-            raise Refused(f"设备配置里没有 {args['agent']} 的 {args['mode']} 命令，请设备管理员添加。")
+            raise Refused(f"这台机器的 {CONFIG} 里没有 {args['agent']} 的 {args['mode']} 命令，请先加上。")
         repos = args["repos"]
         with self.only_one(directory):
             self.owned(directory, args.get("owner"), made=True)
@@ -390,7 +392,7 @@ class Device:
             home = directory / repos[0]["dir"]
             program = shutil.which(command[0])
             if not program:
-                raise Refused(f"设备上找不到 {command[0]}。")
+                raise Refused(f"这台机器上找不到 {command[0]}。")
             done = subprocess.run([program, *command[1:]], cwd=home, input=args["prompt"].replace("{{候选包}}", package["path"] if package else ""),
                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
             after = self.state(directory, repos)
@@ -413,22 +415,47 @@ def known(package):
     return package and {"name": package["name"], "sha256": package["sha256"]}
 
 
+def install():
+    """Windows starts a program by its name only when it is an .exe: the launcher pip gives a script, with this file in it."""
+    if os.name != "nt":
+        raise Refused("Linux 和 macOS 不需要这一步，把这个文件放到 /usr/local/bin/aiws-workspace 就行。")
+    try:
+        from pip._vendor.distlib.scripts import ScriptMaker
+    except ImportError:
+        raise Refused("这个 Python 没有 pip，做不了启动程序。请从 python.org 下载安装包装好 Python，再运行一次。") from None
+    # on the PATH of every account from the start
+    target = Path(os.environ["LOCALAPPDATA"], "Microsoft", "WindowsApps")
+    with tempfile.TemporaryDirectory() as own:
+        shutil.copyfile(__file__, Path(own, "aiws-workspace.py"))
+        maker = ScriptMaker(own, str(target))
+        maker.clobber = True
+        maker.variants = {""}
+        made = maker.make("aiws-workspace.py")
+    return {"installed": made[0], "version": VERSION}
+
+
 def main(argv):
     if argv == ["--version"]:
-        return {"version": VERSION, "tool": TOOL, "sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
-    if len(argv) != 2:
+        return {"version": VERSION, "tool": TOOL}
+    if argv == ["install"]:
+        return install()
+    if len(argv) != 1:
         raise Refused(__doc__.split("\n\n")[1].strip())
-    config = json.loads(Path(argv[0]).read_text("utf-8"))
-    request = json.loads(argv[1])
-    actions = {"setup": Device.setup, "run": Device.run, "inspect": Device.inspect}
+    request = json.loads(argv[0])
+    try:
+        config = json.loads((Path.home() / CONFIG).read_text("utf-8"))
+    except FileNotFoundError:
+        raise Refused(f"这台机器的用户目录下没有 {CONFIG}。请按控制台说明写好它。") from None
+    actions = {"setup": Machine.setup, "run": Machine.run, "inspect": Machine.inspect}
     action = actions.get(request.get("action"))
     if action is None:
         raise Refused(f"没有这项操作：{request.get('action')}")
     args = request["args"]
     here = SYSTEMS.get(platform.system(), platform.system())
     if args.get("os") and args["os"] != here:
-        raise Refused(f"这台设备的系统是 {platform.system()}，Runtime 表里写的是别的系统。请改正 Runtime 表，或换一台设备。")
-    return {**action(Device(config), args), "tool": TOOL, "version": VERSION, "system": f"{platform.system()} {platform.release()}"}
+        wanted = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}.get(args["os"], args["os"])
+        raise Refused(f"任务想用 {wanted}，这台机器是 {platform.system().replace('Darwin', 'macOS')}。请换一台机器，或用「调整目标」换平台。")
+    return {**action(Machine(config), args), "tool": TOOL, "version": VERSION, "host": platform.node(), "system": f"{platform.system()} {platform.release()}"}
 
 
 if __name__ == "__main__":
@@ -439,4 +466,4 @@ if __name__ == "__main__":
     except Refused as refusal:
         sys.exit(str(refusal))
     except (KeyError, TypeError, ValueError, OSError) as error:
-        sys.exit(f"请求或设备配置不完整：{type(error).__name__} {error if isinstance(error, KeyError) else ''}".strip())
+        sys.exit(f"请求或 {CONFIG} 不完整：{type(error).__name__} {error if isinstance(error, KeyError) else ''}".strip())

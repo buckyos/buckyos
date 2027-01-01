@@ -1,5 +1,6 @@
 /* A pull request belongs to the version of the task that works on its branch of its repository. One without a task keeps its
  * version, a new one gets the version the button is on, or the default one. */
+const FIELDS = '{ number title url state isDraft headRefName baseRefName headRefOid updatedAt author { login } }'
 async function run(aiws) {
   const known = new Map(rowsOf(aiws, 'pulls').map((row) => [row.标识, row]))
   const branches = new Map(rowsOf(aiws, 'tasks').flatMap((task) => (task.仓库清单 ?? []).filter((repo) => repo.branch).map((repo) => [repo.name + '\n' + repo.branch, task.版本])))
@@ -8,18 +9,22 @@ async function run(aiws) {
   if (!repos.length) throw Error('没有勾选「同步 PR」的仓库。')
   const out = []
   const problems = []
-  let details = 50
   for (const repo of repos) {
-    const path = String(repo.地址).replace(/^https:\/\/github\.com\//, '').replace(/(?:\.git)?\/?$/, '')
     try {
-      const got = await aiws.buckyos.command('github.pulls', { resource: 'github', repo: path })
-      const open = new Set(got.items.map((pull) => pull.number))
-      for (const pull of got.items) push(repo, got.id, pull)
-      for (const old of known.values()) {
-        if (old.仓库 !== repo.名称 || open.has(old.编号) || ['已合并', '已关闭'].includes(old.状态) || details-- <= 0) continue
-        const { pull } = await aiws.buckyos.command('github.pull', { resource: 'github', repo: path, number: old.编号 })
-        push(repo, got.id, pull)
-      }
+      const open = new Set()
+      let after = ''
+      do {
+        const got = await github(aiws, repo, { after: ['String', after] }, 'pullRequests(first: 100, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) { nodes ' + FIELDS + ' pageInfo { hasNextPage endCursor } }')
+        for (const pull of got.pullRequests.nodes) {
+          open.add(pull.number)
+          push(repo, got.id, pull)
+        }
+        after = got.pullRequests.pageInfo.hasNextPage ? got.pullRequests.pageInfo.endCursor : ''
+      } while (after)
+      const gone = [...known.values()].filter((old) => old.仓库 === repo.名称 && !open.has(old.编号) && !['已合并', '已关闭'].includes(old.状态)).slice(0, 50)
+      if (!gone.length) continue
+      const got = await github(aiws, repo, {}, gone.map((old) => 'p' + old.编号 + ': pullRequest(number: ' + old.编号 + ') ' + FIELDS).join(' '))
+      for (const old of gone) push(repo, got.id, got['p' + old.编号])
     } catch (error) {
       problems.push(repo.名称 + '：' + clip(error.message, 400))
     }

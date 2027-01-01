@@ -21,6 +21,6 @@ async function run(aiws) {
   })
   const dropped = (Array.isArray(answer.drop) ? answer.drop : []).flatMap((key) => (byKey.has(key) ? ['- ' + byKey.get(key).任务项] : []))
   aiws.result.rows('todos', 'todos', rows, { key: ['标识'] })
-  record(aiws, { ...ofTask(task), 操作: '生成计划', 对象: task.名称, 附加意图: hint, 设备: deviceName(aiws), 结果: '新增 ' + rows.filter((row) => !row._id).length + '，调整 ' + rows.filter((row) => row._id).length,
-    报告: [clip(answer.summary, 6000), ...(dropped.length ? ['建议去掉，由你决定：', ...dropped] : []), '', evidence(aiws, task, done)].join('\n') })
+  record(aiws, { ...ofTask(task), 操作: '生成计划', 对象: task.名称, 附加意图: hint, 设备: done.host, 结果: '新增 ' + rows.filter((row) => !row._id).length + '，调整 ' + rows.filter((row) => row._id).length,
+    报告: [clip(answer.summary, 6000), ...(dropped.length ? ['建议去掉，由你决定：', ...dropped] : []), '', evidence(task, done)].join('\n') })
 }

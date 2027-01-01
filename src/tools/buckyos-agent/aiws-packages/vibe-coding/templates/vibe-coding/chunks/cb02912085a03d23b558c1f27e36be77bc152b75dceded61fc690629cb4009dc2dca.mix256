@@ -1,3 +1,0 @@
-{"record_id":"linux","values":{"alias":"linux","name":"Linux 开发机","note":"资源别名要和主人批准的设备别名一致。","os":"linux"}}
-{"record_id":"macos","values":{"alias":"macos","name":"Mac 开发机","os":"macos"}}
-{"record_id":"windows","values":{"alias":"windows","name":"Windows 开发机","os":"windows"}}
