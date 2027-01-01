@@ -7,6 +7,8 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR
 const MOCK_CONTROL_PANEL_KEY = 'buckyos.mock.control-panel.v1'
 
 const favicon = (page: Page) => page.locator('link[rel~="icon"]').getAttribute('href')
+/** The tab's title; the desktop and MessageHub put the number of unread things before it, "(3) alice". */
+const titled = (title: string) => new RegExp(`^(\\(\\d+\\+?\\) )?${title}$`)
 
 async function openZoneSettings(page: Page) {
   await openFromAllApps(page, 'settings')
@@ -24,7 +26,7 @@ test.describe('object presentation', () => {
   test('Zone name and icon: saved in settings, shown in the tab, favicon and sign-in page, and restorable', async ({ page, context }) => {
     await page.goto('/?scenario=normal')
     // Not configured: the readable part of the Zone DID (did:bns:alice), the static favicon.
-    await expect(page).toHaveTitle('alice')
+    await expect(page).toHaveTitle(titled('alice'))
     expect(await favicon(page)).toBe('/favicon.svg')
 
     const win = await openZoneSettings(page)
@@ -41,7 +43,7 @@ test.describe('object presentation', () => {
     await expect(win.getByTestId('settings-zone-status')).toContainText('Saved')
 
     // The tab and favicon follow at once, without a reload.
-    await expect(page).toHaveTitle('我的家庭云')
+    await expect(page).toHaveTitle(titled('我的家庭云'))
     await expect.poll(() => favicon(page)).toMatch(/^data:image\/png;base64,/)
     await expect(page.locator('link[rel~="icon"]')).toHaveAttribute('type', 'image/png')
 
@@ -57,15 +59,15 @@ test.describe('object presentation', () => {
     // Standalone apps: "App · Zone".
     const hub = await context.newPage()
     await hub.goto('/messagehub')
-    await expect(hub).toHaveTitle('MessageHub · 我的家庭云')
+    await expect(hub).toHaveTitle(titled('MessageHub · 我的家庭云'))
     await hub.close()
 
     // Restore defaults: back to the DID fallback and the static favicon.
     await win.getByTestId('settings-zone-reset').click()
-    await expect(page).toHaveTitle('alice')
+    await expect(page).toHaveTitle(titled('alice'))
     await expect.poll(() => favicon(page)).toBe('/favicon.svg')
     await page.reload()
-    await expect(page).toHaveTitle('alice')
+    await expect(page).toHaveTitle(titled('alice'))
   })
 
   test('a non-administrator sees the Zone display settings read-only', async ({ page }) => {

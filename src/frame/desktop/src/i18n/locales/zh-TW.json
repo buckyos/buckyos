@@ -4157,6 +4157,7 @@
   "messagehub.notify.reason.ask_timeout": "等待回答超時",
   "messagehub.notify.reason.expired": "已過期",
   "messagehub.notify.reason.goal_dropped": "不再需要",
+  "messagehub.notify.reason.resolved": "已解決",
   "messagehub.notify.reason.turn_stopped": "工作已停止",
   "messagehub.notify.receipt.closed": "任務已結束，請重新核對最終結果。",
   "messagehub.notify.receipt.committed": "提交成功，請重新核對最終結果。",

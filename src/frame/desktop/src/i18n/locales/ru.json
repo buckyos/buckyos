@@ -4182,6 +4182,7 @@
   "messagehub.notify.reason.ask_timeout": "не ответил вовремя",
   "messagehub.notify.reason.expired": "истек срок действия",
   "messagehub.notify.reason.goal_dropped": "больше не требуется",
+  "messagehub.notify.reason.resolved": "Решено",
   "messagehub.notify.reason.turn_stopped": "работа была остановлена",
   "messagehub.notify.receipt.closed": "Задача завершена. Проверьте ещё раз, чтобы увидеть итоговый результат.",
   "messagehub.notify.receipt.committed": "Данные приняты. Проверьте ещё раз, чтобы увидеть итоговый результат.",

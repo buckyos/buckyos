@@ -2,7 +2,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useFormFactor } from '../../models/DesktopUIDataModel'
 import { MessageHubLink } from './MessageHubLink'
 import { useI18n } from '../../i18n/provider'
-import { useDocumentTitle } from '../../presentation/documentHead'
+import { useDocumentTitle, useDocumentUnread } from '../../presentation/documentHead'
+import { useCurrentUser } from '../../presentation/currentUser'
+import { unreadCount, useTray } from '../../desktop/tray/trayModel'
 import { denialText } from '../../sso/denial'
 import { getBootIdentity, isRestrictedIdentity } from '../../sso/identity'
 import { useStandalonePage } from '../standalone/context'
@@ -37,6 +39,9 @@ function MessageHubPage() {
   const navigate = useNavigate()
   // In the BuckyOS client the page fills a window or a tab, and the way back to the desktop is the client's.
   const inBrowser = useStandalonePage()?.container === 'browser'
+  // A tab of its own counts like the desktop's tab: unread messages and what the bell counts.
+  const tray = useTray(inBrowser, useCurrentUser()?.userId)
+  useDocumentUnread(inBrowser ? unreadCount(tray) : 0)
   const exitObserver = () => setSearchParams(previous => {
     const next = new URLSearchParams(previous)
     next.delete('ownerDid'); next.delete('mode'); next.delete('entityId'); next.delete('sessionId'); next.delete('messageId')

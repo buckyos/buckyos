@@ -1,5 +1,5 @@
 import { newerStatus } from '@buckyos/desktop-shared/activity/model'
-import { isNotifyClosed, NOTIFY_ACTION_ANSWER, NOTIFY_ACTION_DISMISS, notifyTaskResult, resultOption, resultText, TASK_ERR_ALREADY_COMPLETED, TASK_ERR_REVISION_CONFLICT, validateNotifyAnswer, type NotifyAnswer, type NotifyResult, type NotifyView } from './model'
+import { isNotifyClosed, isNotifySettled, NOTIFY_ACTION_ANSWER, NOTIFY_ACTION_DISMISS, notifyTaskResult, resultOption, resultText, TASK_ERR_ALREADY_COMPLETED, TASK_ERR_REVISION_CONFLICT, validateNotifyAnswer, type NotifyAnswer, type NotifyResult, type NotifyView } from './model'
 
 /** What answering needs of a notification's TaskMgr task. */
 export interface NotifyTaskState {
@@ -23,6 +23,7 @@ export interface NotifyListQuery {
   include_questions?: boolean
   status?: NotifyView['status'][]
   kind?: NotifyView['kind']
+  category?: NotifyView['category']
   agent_did?: string
   session_id?: string
   goal_id?: string
@@ -126,8 +127,9 @@ interface Watch {
  * Shared cache of notification states, keyed by `notify_id`. The home record
  * and every copy of a notification read one entry, so all of its cards show
  * the same state. A watched notification is read once, then again on a hint
- * (its task's kevent) or a bounded backoff poll until it is closed; a closed
- * one is never read again unless asked.
+ * (its task's kevent) or a bounded backoff poll until it is settled: closed,
+ * or a `notice` that was read. A closed one is never read again unless asked;
+ * a read `notice` only when the page comes back (`resync`).
  */
 export class NotifyWatch {
   private readonly backend: NotifyBackend
@@ -141,7 +143,9 @@ export class NotifyWatch {
   private signingIn?: Promise<string>
   private listeners = new Set<() => void>()
   private activeReads = 0
-  private waitingReads: Array<() => void> = []
+  private waitingReads: Array<{ notifyId: string; start: () => void }> = []
+  private startingReads = false
+  private onScreen = new Set<string>()
   private changes = 0
 
   constructor(backend: NotifyBackend, options: NotifyWatchOptions = {}) {
@@ -208,7 +212,7 @@ export class NotifyWatch {
     if (entry.refs === 1) {
       const known = this.entries.get(notifyId)
       if (!known) this.set({ notifyId, status: 'loading', stale: false })
-      if (known?.view && isNotifyClosed(known.view.status) && !needsCheck(known)) this.afterRead(notifyId)
+      if (known?.view && isNotifySettled(known.view.kind, known.view.status) && !needsCheck(known)) this.afterRead(notifyId)
       else void this.refresh(notifyId)
     }
     let released = false
@@ -278,13 +282,32 @@ export class NotifyWatch {
     return state.done
   }
 
-  private async slot<T>(work: () => Promise<T>): Promise<T> {
-    if (this.activeReads >= this.maxConcurrentReads) await new Promise<void>(resolve => this.waitingReads.push(resolve))
-    this.activeReads++
+  private async slot<T>(notifyId: string, work: () => Promise<T>): Promise<T> {
+    await new Promise<void>(start => {
+      this.waitingReads.push({ notifyId, start })
+      // The cards of a list ask together: the reads start once all of them have, so the order they asked in does not decide.
+      if (this.startingReads) return
+      this.startingReads = true
+      queueMicrotask(() => { this.startingReads = false; this.startReads() })
+    })
     try { return await work() } finally {
       this.activeReads--
-      this.waitingReads.shift()?.()
+      this.startReads()
     }
+  }
+
+  private startReads() {
+    while (this.activeReads < this.maxConcurrentReads && this.waitingReads.length) {
+      const [next] = this.waitingReads.splice(Math.max(0, this.waitingReads.findIndex(item => this.onScreen.has(item.notifyId))), 1)
+      this.onScreen.delete(next.notifyId)
+      this.activeReads++
+      next.start()
+    }
+  }
+
+  /** The card of this notification came on screen: its next read goes before the ones of cards that are not. */
+  hurry(notifyId: string) {
+    this.onScreen.add(notifyId)
   }
 
   private async read(notifyId: string, manual: boolean) {
@@ -293,7 +316,7 @@ export class NotifyWatch {
     try {
       if (taskId && entry?.view && needsCheck(entry)) {
         this.set({ ...entry, checking: true })
-        const task = await this.slot(() => this.backend.getTask(taskId)).catch(() => undefined)
+        const task = await this.slot(notifyId, () => this.backend.getTask(taskId)).catch(() => undefined)
         if (task) {
           const resolved = taskAnswer(entry.view, task)
           if (resolved) return this.setView(resolved)
@@ -303,7 +326,7 @@ export class NotifyWatch {
           }
         }
       }
-      const view = await this.slot(() => this.backend.get(notifyId))
+      const view = await this.slot(notifyId, () => this.backend.get(notifyId))
       const previous = this.entries.get(notifyId)
       if (previous?.status === 'ready' && !previous.stale && previous.view && JSON.stringify(previous.view) === JSON.stringify(view)) this.afterRead(notifyId)
       else this.setView(view)
@@ -320,13 +343,13 @@ export class NotifyWatch {
     }
   }
 
-  /** Subscribes and polls an open watched notification; a closed one is left alone. */
+  /** Subscribes and polls an open watched notification; a settled one is left alone. */
   private afterRead(notifyId: string) {
     const watch = this.watches.get(notifyId)
     if (!watch) return
     const entry = this.entries.get(notifyId)
     const view = entry?.view
-    if (view && isNotifyClosed(view.status) && !needsCheck(entry)) {
+    if (view && isNotifySettled(view.kind, view.status) && !needsCheck(entry)) {
       if (watch.timer) clearTimeout(watch.timer)
       watch.timer = undefined
       watch.close?.()

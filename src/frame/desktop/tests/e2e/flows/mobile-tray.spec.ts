@@ -1,6 +1,13 @@
 import { expect, test, type Page } from '@playwright/test'
 import { openFromAllApps } from '../fixtures/desktop'
 
+declare global {
+  interface Window {
+    __messageHubMock: import('../../../src/app/messagehub/mock/store').MessageHubMockStore
+    __messageHubMockNotify: import('../../../src/app/messagehub/mock/notify').MockNotifyBackend
+  }
+}
+
 test.use({
   viewport: { width: 390, height: 844 },
   hasTouch: true,
@@ -98,6 +105,8 @@ test('the message preview setting lives in Settings > Notifications', async ({ p
 
 test('the bell lists open notifications and opens their MessageHub card', async ({ page }) => {
   const errors = trackConsoleErrors(page)
+  // Not focused: nothing is read by being shown, only by what the row does.
+  await page.addInitScript(() => { document.hasFocus = () => false })
   await page.goto('/?scenario=normal')
 
   const badge = page.getByTestId('status-tray-notifications-badge')
@@ -113,10 +122,70 @@ test('the bell lists open notifications and opens their MessageHub card', async 
 
   const backup = rows.filter({ hasText: 'Backup finished' })
   await expect(backup).toHaveAttribute('data-notify-id', 'nt-app-backup')
+  const before = Number(await badge.textContent())
   await backup.click()
   await expect(page.locator('[data-window-id*="|messagehub|"]').getByText('Backup finished').first()).toBeVisible()
   await expect(page).not.toHaveURL(/\/messagehub/)
+  // Opened from its row, the notice is read: one less for the bell.
+  expect(await page.evaluate(() => window.__messageHubMockNotify.view('nt-app-backup').status)).toBe('read')
   expect(errors.filter((text) => !text.includes('flushSync'))).toEqual([])
+  await page.goto('/?scenario=normal')
+  await expect(badge).toHaveText(String(before - 1))
+})
+
+test('opening a question from the bell leaves it pending; a notice opens even when it cannot be marked read', async ({ page }) => {
+  // Not focused: nothing is read by being shown, only by what the rows do.
+  await page.addInitScript(() => { document.hasFocus = () => false })
+  await page.goto('/?scenario=normal')
+  const badge = page.getByTestId('status-tray-notifications-badge')
+  await expect(badge).toBeVisible()
+  const before = Number(await badge.textContent())
+  const hub = page.locator('[data-window-id*="|messagehub|"]')
+  const open = async (title: string, failing = false) => {
+    await page.goto('/?scenario=normal')
+    await expect(badge).toHaveText(String(before))
+    if (failing) await page.evaluate(() => window.__messageHubMockNotify.configure({ failNext: 'offline' }))
+    await page.getByTestId('status-tray-notifications-button').click()
+    await page.getByTestId('status-tray-notifications-panel').getByTestId('tray-notify-row').filter({ hasText: title }).click()
+    await expect(hub.locator('[data-testid="notify-card"]').filter({ hasText: title }).first()).toBeVisible()
+  }
+  const status = (id: string) => page.evaluate(id => window.__messageHubMockNotify.view(id).status, id)
+
+  await open('Sync conflict: report.docx')
+  expect(await status('nt-app-sync')).toBe('open')
+  await open('Backup finished', true)
+  expect(await status('nt-app-backup')).toBe('open')
+  await page.goto('/?scenario=normal')
+  await expect(badge).toHaveText(String(before))
+})
+
+test('a quiet notice is not counted by the bell; it is in its session, read', async ({ page }) => {
+  await page.addInitScript(() => { document.hasFocus = () => false })
+  await page.goto('/?scenario=normal')
+  const badge = page.getByTestId('status-tray-notifications-badge')
+  await expect(badge).toBeVisible()
+  // The conversations are read too: from here on a change of the notification sessions has the bell read its list again.
+  await expect(page.getByTestId('status-tray-messages-badge')).toBeVisible()
+  const before = Number(await badge.textContent())
+  const tell = (title: string, level: 'quiet' | 'normal') => page.evaluate(async ([title, level]) => {
+    const { id, home } = window.__messageHubMockNotify.tell(title, { level })
+    await window.__messageHubMock.injectMessage('did:buckyos:user:self', 'sysnotify:app', home)
+    return id
+  }, [title, level] as const)
+  const quiet = await tell('Carol followed you', 'quiet')
+  // The normal one that follows is counted: the bell has read the list again by then.
+  await tell('Export finished', 'normal')
+  await expect(badge).toHaveText(String(before + 1))
+  await page.getByTestId('status-tray-notifications-button').click()
+  const panel = page.getByTestId('status-tray-notifications-panel')
+  await expect(panel.getByTestId('tray-notify-row').filter({ hasText: 'Export finished' })).toBeVisible()
+  await expect(panel.getByText('Carol followed you')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  await page.goto(`/messagehub?notify=${quiet}`)
+  const card = page.locator(`[data-testid="notify-card"][data-notify-id="${quiet}"]`)
+  await expect(card).toHaveAttribute('data-status', 'read')
+  expect(await page.evaluate(() => window.__messageHubMock.sessions({ viewerDid: 'did:buckyos:user:self', ownerDid: 'did:buckyos:user:self', mode: 'self' }).find(session => session.id === 'sysnotify:app')?.unreadCount)).toBe(3)
 })
 
 test('a download started in the Task Center shows its progress in the bell until dismissed', async ({ page }) => {

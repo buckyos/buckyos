@@ -4157,6 +4157,7 @@
   "messagehub.notify.reason.ask_timeout": "時間内に回答なし",
   "messagehub.notify.reason.expired": "過去の",
   "messagehub.notify.reason.goal_dropped": "もはや不要",
+  "messagehub.notify.reason.resolved": "解決済み",
   "messagehub.notify.reason.turn_stopped": "作業は停止された",
   "messagehub.notify.receipt.closed": "タスクは終了しました。最終結果を再確認してください。",
   "messagehub.notify.receipt.committed": "送信内容が受理されました。最終結果を再確認してください。",

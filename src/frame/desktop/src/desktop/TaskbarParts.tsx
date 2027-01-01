@@ -8,7 +8,8 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
-import { useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from 'react'
+import { useContext, useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from 'react'
+import { badgeLabel } from '@buckyos/desktop-shared/activity/model'
 import type { SystemMetrics } from '../api/system_metrics'
 import type { SystemTokenUsage } from '../api/system_token_usage'
 import type { DesktopAppItem } from '../app/types'
@@ -21,6 +22,7 @@ import { useDesktopUIStore } from '../models/DesktopUIDataModel'
 import { ObjectImage } from '../presentation/ObjectIcon'
 import type { TaskbarAppItem } from '../models/ui'
 import { connectionTone, sessionLabel, type ConnectionState } from './shell'
+import { AppCountContext } from './tray/trayModel'
 import type { CurrentUser, SystemStatusState, useHoverCard } from './taskbarHooks'
 
 type TranslateFn = ReturnType<typeof useI18n>['t']
@@ -28,6 +30,25 @@ type TranslateFn = ReturnType<typeof useI18n>['t']
 // ---------------------------------------------------------------------------
 // App buttons and their menu (desktop taskbar and mobile rail)
 // ---------------------------------------------------------------------------
+
+/** The number on an app's icon (`AppCountContext`); nothing when there is none. */
+export function AppCount({ appId, className, style }: { appId: string; className?: string; style?: CSSProperties }) {
+  const count = useContext(AppCountContext)[appId] ?? 0
+  if (count <= 0) return null
+  return (
+    <span
+      aria-hidden="true"
+      data-testid={`app-count-${appId}`}
+      className={clsx(
+        'pointer-events-none absolute z-20 inline-flex h-[18px] min-w-[18px] items-center justify-center whitespace-nowrap rounded-full bg-[color:color-mix(in_srgb,var(--cp-danger)_80%,var(--cp-text))] px-1 text-[11px] font-semibold leading-none text-[color:var(--cp-surface-opaque)] ring-1 ring-[color:var(--cp-bg)]',
+        className,
+      )}
+      style={style}
+    >
+      {badgeLabel(count)}
+    </span>
+  )
+}
 
 /** An app's icon tile with the running (and front-most) mark at its left edge. */
 export function TaskbarAppTile({
@@ -63,6 +84,7 @@ export function TaskbarAppTile({
       >
         <AppIcon iconKey={item.iconKey} iconUrl={item.iconUrl} fill monochrome className="text-white" />
       </span>
+      <AppCount appId={item.appId} className="-right-0.5 -top-0.5" />
     </>
   )
 }

@@ -4182,6 +4182,7 @@
   "messagehub.notify.reason.ask_timeout": "لا إجابة في الوقت المناسب",
   "messagehub.notify.reason.expired": "انتهت صلاحيته",
   "messagehub.notify.reason.goal_dropped": "لم تعد هناك حاجة",
+  "messagehub.notify.reason.resolved": "تم الحل",
   "messagehub.notify.reason.turn_stopped": "تم إيقاف العمل",
   "messagehub.notify.receipt.closed": "انتهت المهمة. تحقّق مجددًا للاطلاع على النتيجة النهائية.",
   "messagehub.notify.receipt.committed": "تم قبول الإرسال. تحقّق مجددًا للاطلاع على النتيجة النهائية.",

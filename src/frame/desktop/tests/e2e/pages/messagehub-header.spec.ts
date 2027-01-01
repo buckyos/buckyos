@@ -17,6 +17,12 @@ const SELF = 'did:buckyos:user:self'
 const OWN = { viewerDid: SELF, ownerDid: SELF, mode: 'self' as const }
 const CODER = 'did:buckyos:agent:codeassistant'
 const ALICE = 'did:buckyos:person:alice'
+/**
+ * "Mark all as read" acknowledges the notices and leaves the questions alone: the ones nobody has looked at keep
+ * their unread record (one in each notification session, and the copy in the CodeAssistant conversation).
+ */
+const UNSEEN_QUESTIONS: Record<string, number> = { 'sysnotify:todo': 1, 'sysnotify:agent': 1, 'sysnotify:app': 1, 'session-coder-notify': 1 }
+const UNSEEN = Object.values(UNSEEN_QUESTIONS).reduce((sum, count) => sum + count, 0)
 
 async function openHub(page: Page, phone = false) {
   await page.route('https://upload.wikimedia.org/**', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>' }))
@@ -108,8 +114,7 @@ test.describe('on a phone', () => {
     const menu = await openAppMenu(page)
     await expect(menu.getByRole('menuitem')).toHaveText(['Edit chats', 'New chat', 'New group', 'Join group', 'Mark all as read', 'Media settings'])
     await menu.getByRole('menuitem', { name: 'Mark all as read' }).click()
-    await expect(page.getByTestId('mobile-header-subtitle')).toHaveCount(0)
-    expect(await unreadTotal(page)).toBe(0)
+    await expect.poll(() => unreadTotal(page)).toBe(UNSEEN)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 
@@ -211,7 +216,7 @@ test('without any network the Zone still answers: nothing says offline and every
   await expect(page.getByTestId('hub-unread-total')).toBeVisible()
   await page.getByTestId('hub-more-menu').click()
   await page.getByTestId('mark-all-read').click()
-  await expect(page.getByTestId('hub-unread-total')).toHaveCount(0)
+  await expect(page.getByTestId('hub-unread-total')).toHaveText(String(UNSEEN))
 })
 
 test('+ holds the new entries and ⋮ the rest; Escape closes a menu back to its button', async ({ page }) => {
@@ -236,7 +241,7 @@ test('+ holds the new entries and ⋮ the rest; Escape closes a menu back to its
   await expect(page.getByRole('dialog', { name: 'New chat' })).toBeVisible()
 })
 
-test('mark all as read clears every badge and persists, including muted and archived chats; new messages become unread', async ({ page }) => {
+test('mark all as read clears every badge but the unseen questions and persists, including muted and archived chats; new messages become unread', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await openHub(page)
   await page.getByRole('button', { name: /^CodeAssistant/ }).click()
@@ -252,7 +257,7 @@ test('mark all as read clears every badge and persists, including muted and arch
     }
   }, { context: OWN, agent: CODER, alice: ALICE })
   expect(before.mutedUnread).toBeGreaterThan(0)
-  const cleared = before.sessions.map(session => ({ ...session, unreadCount: 0 }))
+  const cleared = before.sessions.map(session => ({ ...session, unreadCount: UNSEEN_QUESTIONS[session.id] ?? 0 }))
   const sessions = () => page.evaluate(context => window.__messageHubMock.sessions(context).map(session => ({ id: session.id, lifecycle: session.lifecycle, unreadCount: session.unreadCount })).sort((a, b) => a.id.localeCompare(b.id)), OWN)
   const coder = page.getByRole('button', { name: /^CodeAssistant/ })
   await expect(coder.getByText(String(before.coderUnread), { exact: true })).toBeVisible()
@@ -265,25 +270,21 @@ test('mark all as read clears every badge and persists, including muted and arch
 
   await page.getByTestId('hub-more-menu').click()
   await page.getByTestId('mark-all-read').click()
-  await expect(page.getByTestId('hub-unread-total')).toHaveCount(0)
-  await expect(page.getByTestId('other-sessions-unread')).toHaveCount(0)
+  await expect(page.getByTestId('hub-unread-total')).toHaveText(String(UNSEEN))
+  await expect(page.getByTestId('other-sessions-unread')).toHaveText('1')
   await expect(page.getByTestId('archived-unread')).toHaveCount(0)
-  await expect(coder.getByText(/^\d+$/)).toHaveCount(0)
+  await expect(coder.getByText('1', { exact: true })).toBeVisible()
   await expect(currentSession.getByText(/^\d+$/)).toHaveCount(0)
   await expect.poll(sessions).toEqual(cleared)
   expect(await page.evaluate(({ context, agent }) => window.__messageHubMock.sessions({ ...context, ownerDid: agent, mode: 'observe' }).map(session => session.unreadCount), { context: OWN, agent: CODER })).toEqual(before.observed)
-  await page.getByTestId('hub-more-menu').click()
-  await expect(page.getByTestId('mark-all-read')).toBeDisabled()
 
   await page.reload()
   await expect(page.getByTestId('hub-identity-name')).toBeVisible()
-  await expect(page.getByTestId('hub-unread-total')).toHaveCount(0)
+  await expect(page.getByTestId('hub-unread-total')).toHaveText(String(UNSEEN))
   await expect.poll(sessions).toEqual(cleared)
   await page.evaluate(() => window.__messageHubMock.simulateIncoming('session-coder-2', { content: { format: 'text/plain', content: 'New message after clearing unread' } }))
-  await expect(page.getByTestId('hub-unread-total')).toHaveText('1')
-  await expect(coder.getByText('1', { exact: true })).toBeVisible()
-  await page.getByTestId('hub-more-menu').click()
-  await expect(page.getByTestId('mark-all-read')).toBeEnabled()
+  await expect(page.getByTestId('hub-unread-total')).toHaveText(String(UNSEEN + 1))
+  await expect(coder.getByText('2', { exact: true })).toBeVisible()
 })
 
 test('mark all as read prevents duplicate requests and keeps unread counts after a failed attempt', async ({ page }) => {
@@ -308,7 +309,7 @@ test('mark all as read prevents duplicate requests and keeps unread counts after
   await page.getByTestId('hub-more-menu').click()
   await expect(page.getByTestId('mark-all-read')).toBeEnabled()
   await page.getByTestId('mark-all-read').click()
-  await expect(page.getByTestId('hub-unread-total')).toHaveCount(0)
+  await expect(page.getByTestId('hub-unread-total')).toHaveText(String(UNSEEN))
 })
 
 test('edit mode pins and mutes the selected chats; chats without a session cannot be picked', async ({ page }) => {

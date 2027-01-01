@@ -14,7 +14,7 @@
  * the dismissed-task list. The readers (MessageHub store, msg-center,
  * TaskMgr) live in `trayRuntime.ts` and load only once the tray starts.
  */
-import { useEffect, useSyncExternalStore } from 'react'
+import { createContext, useEffect, useSyncExternalStore } from 'react'
 import {
   dismissTasks,
   isTaskFinished,
@@ -44,6 +44,14 @@ export interface TraySnapshot {
 export function notificationCount(snapshot: TraySnapshot): number {
   return snapshot.notifications.open + snapshot.notifications.tasks.length
 }
+
+/** What the tab's title counts: unread messages plus what the bell counts. */
+export function unreadCount(snapshot: TraySnapshot): number {
+  return snapshot.messages.unread + notificationCount(snapshot)
+}
+
+/** The numbers on app icons of the desktop layout, by app id (MessageHub: its unread messages). */
+export const AppCountContext = createContext<Readonly<Record<string, number>>>({})
 
 /* ── Dismissed finished tasks (per device, like a phone's notification shade) ── */
 

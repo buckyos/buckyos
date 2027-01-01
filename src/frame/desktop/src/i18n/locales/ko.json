@@ -4182,6 +4182,7 @@
   "messagehub.notify.reason.ask_timeout": "시간 내에 답변 없음",
   "messagehub.notify.reason.expired": "유효 기간 만료",
   "messagehub.notify.reason.goal_dropped": "더 이상 필요하지 않음",
+  "messagehub.notify.reason.resolved": "해결됨",
   "messagehub.notify.reason.turn_stopped": "작업이 중단되었습니다.",
   "messagehub.notify.receipt.closed": "작업이 종료되었습니다. 최종 결과를 다시 확인하세요.",
   "messagehub.notify.receipt.committed": "제출이 완료되었습니다. 최종 결과를 다시 확인하세요.",

@@ -32,6 +32,7 @@ import { GROUP_MEMBER_KINDS, GROUP_MEMBER_LIMIT, groupFailureText, inviteBlocked
 import { groupErrorCode } from '../../components/conversation/model/groupNotice'
 import { resolveMessageHubContext, type MessageHubContextRequest } from './launch'
 import { ShareIntake } from './ShareIntake'
+import { getNotifyWatch } from './notify'
 import { useMessageHubStore, useMessageHubReady, useMessageHubRuntime } from './store'
 import { AgentControlsContext } from '../../components/conversation/agentControls'
 import { ConversationClockContext } from '../../components/conversation/clock'
@@ -776,6 +777,8 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
     } catch {
       reportFailure(t('messagehub.header.markAllRead'), t('messagehub.header.markAllReadFailed'))
     } finally {
+      // The notices were acknowledged on the host: the cards on screen read their state again.
+      void getNotifyWatch().resync()
       if (contextActive.current) setMarkingAllRead(false)
     }
   }

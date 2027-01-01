@@ -89,7 +89,9 @@ import {
 } from './shell'
 import { headerMetrics } from '@buckyos/desktop-shared/appframe/metrics'
 import { useSafeAreaInsets } from './safeArea'
-import { useTray } from './tray/trayModel'
+import { AppCountContext, unreadCount, useTray } from './tray/trayModel'
+import { AppCount } from './TaskbarParts'
+import { useDocumentUnread } from '../presentation/documentHead'
 import { NotificationHint } from './tray/TrayButtons'
 import { useHasWallpaperPicture, useWallpaperSnapshot } from './wallpaper/store'
 import { AccountAppearanceSync } from './appearance/AccountAppearanceSync'
@@ -875,8 +877,12 @@ export function DesktopRoute() {
   const desktopFolderPath = status === 'success' ? store.getDesktopFolderPath() : ''
   const canEditDesktop = status === 'success' && store.canEditDesktop()
 
+  // A browser tab has no client around it to tell of what arrived: the desktop's own bell, icon number and title do.
   const showHints = framePage.container === 'browser'
   const tray = useTray((isMobile || showHints) && !isLoading && !hasError, currentUser?.userId)
+  useDocumentUnread(showHints ? unreadCount(tray) : 0)
+  const unreadMessages = showHints && !isMobile ? tray.messages.unread : 0
+  const appCounts = useMemo((): Record<string, number> => (unreadMessages > 0 ? { messagehub: unreadMessages } : {}), [unreadMessages])
 
   // Background (drawn by DesktopBackgroundSync below)
   const hasWallpaperPicture = useHasWallpaperPicture()
@@ -912,6 +918,7 @@ export function DesktopRoute() {
         <div ref={workspaceRef} className="relative h-dvh min-h-dvh">
           {!isLoading && !hasError && resolvedLayout ? (
             <MobileNavProvider>
+            <AppCountContext.Provider value={appCounts}>
               {showHints && <NotificationHint key={currentUser?.userId} snapshot={tray} onNavigate={openAddress} />}
               {clientTab ? null : isMobile ? (
                 <>
@@ -981,6 +988,8 @@ export function DesktopRoute() {
                   runtimeContainer={runtimeContainer}
                   safeArea={safeArea}
                   taskbarApps={taskbarApps}
+                  tray={showHints ? tray : undefined}
+                  onNavigate={openAddress}
                   user={currentUser}
                 />
               )}
@@ -1065,6 +1074,7 @@ export function DesktopRoute() {
                   windowAppearance={windowAppearance}
                   workspaceSize={viewportSize}
               />
+            </AppCountContext.Provider>
             </MobileNavProvider>
           ) : null}
 
@@ -1619,6 +1629,12 @@ function DesktopTile({
             style={{ paddingTop: 'var(--icon-padding-top)', containerType: 'size' }}
           >
             {tile.icon}
+            {item.type === 'app' && !unavailable && app ? (
+              <AppCount
+                appId={app.id}
+                style={{ top: 'calc(var(--icon-padding-top) - 6px)', left: 'calc(50% + var(--icon-size) / 2 - 12px)' }}
+              />
+            ) : null}
             {item.type === 'app' && !unavailable && app?.iconBadge ? (
               <span
                 aria-hidden="true"

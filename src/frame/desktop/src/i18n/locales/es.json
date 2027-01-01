@@ -4182,6 +4182,7 @@
   "messagehub.notify.reason.ask_timeout": "No se respondió a tiempo",
   "messagehub.notify.reason.expired": "caducado",
   "messagehub.notify.reason.goal_dropped": "Ya no es necesario",
+  "messagehub.notify.reason.resolved": "Resuelto",
   "messagehub.notify.reason.turn_stopped": "El trabajo fue detenido",
   "messagehub.notify.receipt.closed": "La tarea ha finalizado. Vuelve a comprobar el resultado final.",
   "messagehub.notify.receipt.committed": "Se ha aceptado el envío. Vuelve a comprobar el resultado final.",

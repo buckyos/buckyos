@@ -3,6 +3,7 @@
  * Pages declare their own title; the Zone provides the brand name and icon.
  * The tab reads "Page · Zone" (or just "Zone"), and the favicon is the Zone icon when one is set.
  * Titles are a stack, so leaving a page restores whatever is underneath instead of a stale string.
+ * A page that counts unread things puts their number in front, "(3) Zone": what a tab in the background can show.
  */
 
 import { useEffect } from 'react'
@@ -15,6 +16,7 @@ interface TitleEntry {
 
 let titles: TitleEntry[] = []
 let brand: { title?: string; icon?: string } = {}
+let unread = 0
 let defaultIcon: { href: string; type: string | null } | null = null
 
 export function composeDocumentTitle(pageTitle: string | undefined, zoneTitle: string | undefined): string {
@@ -27,7 +29,8 @@ function imageMimeType(url: string): string | null {
 }
 
 function applyDocumentHead() {
-  document.title = composeDocumentTitle(titles.at(-1)?.title, brand.title)
+  const title = composeDocumentTitle(titles.at(-1)?.title, brand.title)
+  document.title = unread > 0 ? `(${unread > 99 ? '99+' : unread}) ${title}` : title
   const link = document.querySelector<HTMLLinkElement>('link[rel~="icon"]')
   if (!link) return
   defaultIcon ??= { href: link.getAttribute('href') ?? '/favicon.svg', type: link.getAttribute('type') }
@@ -50,6 +53,18 @@ export function useDocumentTitle(title: string | null | undefined) {
       applyDocumentHead()
     }
   }, [title])
+}
+
+/** Shows `count` before the tab's title while the calling component is mounted. */
+export function useDocumentUnread(count: number) {
+  useEffect(() => {
+    unread = count
+    applyDocumentHead()
+    return () => {
+      unread = 0
+      applyDocumentHead()
+    }
+  }, [count])
 }
 
 export function useDocumentBrand(title: string | undefined, icon: string | undefined) {
