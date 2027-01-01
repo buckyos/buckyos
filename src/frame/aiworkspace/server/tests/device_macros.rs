@@ -522,6 +522,22 @@ fn another_agent_takes_over_from_the_next_run() {
 }
 
 #[test]
+fn a_read_only_agent_runs_the_owners_macro() {
+    run_test(|| async {
+        let (bot, _) = start_with(json!({ "tok-second": { "principal": "did:web:second.example", "class": "agent", "owner": "alice", "agent_read_only": true } })).await;
+        let srv = bot.srv();
+        srv.rpc("macro.grant", json!({ "revision": "0", "commands": grants(), "agent": "second.example" })).await;
+        srv.rpc("macro.publish", json!({ "wish_id": "w", "open": true, "subjects": ["bob"] })).await;
+        let done = run(srv, "tok-bob", "t2").await;
+        assert_eq!((done["state"].clone(), cell(srv, "t2", "state").await), (json!("succeeded"), json!("完成")), "a read-only Agent runs the owner's macro: {done}");
+        let epoch = srv.rpc("ws.get_info", json!({})).await["epoch"].clone();
+        let row = json!([{ "op": "table.insert_records", "source_id": "tasks", "records": [{ "record_id": "t8", "values": {} }] }]);
+        srv.call_as("tok-second", "doc.commit", json!({ "protocol_version": "1.0", "epoch": epoch, "idempotency_key": "itself", "session_id": "s2", "operations": row })).await;
+        assert!(srv.records("tasks").await.iter().all(|r| r["record_id"] != "t8"), "and writes nothing by itself");
+    });
+}
+
+#[test]
 fn a_row_deleted_meanwhile_is_not_brought_back() {
     run_test(|| async {
         let (bot, state) = start().await;

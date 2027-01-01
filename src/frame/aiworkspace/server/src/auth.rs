@@ -254,10 +254,14 @@ impl Authenticator for StaticTokens {
             }
             StaticClass::External => Caller::external(&id.principal),
             StaticClass::Service => Caller::service(&id.principal),
-            StaticClass::Agent => match &id.owner {
-                Some(o) => Caller::agent_of(&id.principal, o),
-                None => Caller::agent(&id.principal),
-            },
+            StaticClass::Agent => {
+                let mut c = match &id.owner {
+                    Some(o) => Caller::agent_of(&id.principal, o),
+                    None => Caller::agent(&id.principal),
+                };
+                c.agent_read_only = id.agent_read_only;
+                c
+            }
         }
     }
     /// The `agent` identities naming `owner`; the AgentId is their `app_id`, or what their DID names.

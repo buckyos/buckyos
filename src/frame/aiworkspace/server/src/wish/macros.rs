@@ -258,8 +258,11 @@ pub fn is_delegated(run: &Value) -> bool {
     run["detail"]["exec"]["mode"] == json!(Mode::Delegated.as_str())
 }
 
+/// The Agent a macro runs as. A read-only one runs it too: what it writes here is the macro its owner published, and the
+/// machines hold the Agent to reading.
 pub async fn executor_caller(state: &Arc<AppState>, ws_id: &str, agent_did: &str) -> Caller {
     let mut c = state.auth.caller_for(agent_did).await;
+    c.agent_read_only = false;
     prepare_caller(state, &mut c, "proc.delegate", Some(ws_id)).await;
     c
 }
