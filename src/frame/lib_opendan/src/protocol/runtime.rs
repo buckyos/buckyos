@@ -251,7 +251,7 @@ pub struct RuntimeCaps {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RuntimeGrant {
     /// Executor operations allowed; empty before the executor was asked.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "buckyos_api::read_executor_ops")]
     pub ops: Vec<ExecutorOp>,
     #[serde(default)]
     pub roots: Vec<PathBuf>,
@@ -584,6 +584,14 @@ mod tests {
         assert!(term.no_workspace().is_none());
         term.expires_at_ms = Some(1);
         assert!(term.no_workspace().unwrap().contains("temporary"));
+    }
+
+    #[test]
+    fn a_saved_grant_that_names_aiws_jobs_is_read_without_them() {
+        let saved = serde_json::json!({"ops": ["open_stream", "exec", "aiws_job"], "roots": ["/home/o"]});
+        let grant: RuntimeGrant = serde_json::from_value(saved).unwrap();
+        assert_eq!(grant.ops, [ExecutorOp::OpenStream, ExecutorOp::Exec]);
+        assert!(serde_json::from_value::<RuntimeGrant>(serde_json::json!({"ops": ["job"]})).is_err());
     }
 
     #[test]

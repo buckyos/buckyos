@@ -2440,12 +2440,11 @@ fn installation_and_node_records_are_read_as_their_writers_store_them() {
         "frame_services": {}, "state": "running",
     })
     .to_string();
-    let directory = aiws_node_directory_id("did:web:ood1.zone.example.org", "ws_demo", true);
     let node_settings = json!({"executor": {
         "owner_agents": {"enabled": true, "workdir_roots": ["/home/alice"]},
-        "aiws_dirs": {&directory: {
+        "aiws_dirs": {"aiws-dir-x": {
             "schema":"aiws.directory/1",
-            "root":format!("/home/alice/.buckyos-aiws/{directory}"),
+            "root":"/home/alice/.buckyos-aiws/aiws-dir-x",
             "run_as":{"uid":1001,"gid":1001}
         }}
     }}).to_string();
@@ -2526,8 +2525,6 @@ fn installation_and_node_records_are_read_as_their_writers_store_them() {
             vec![
                 edited(&node_settings, "/executor/owner_agents/enabled", None),
                 edited(&node_settings, "/executor/legacy", Some(json!(true))),
-                edited(&node_settings, &format!("/executor/aiws_dirs/{directory}/schema"), Some(json!("aiws.directory/2"))),
-                edited(&node_settings, &format!("/executor/aiws_dirs/{directory}/root"), None),
             ],
         ),
         (

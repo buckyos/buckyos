@@ -413,7 +413,7 @@ Stream 上是长度前缀的 JSON 控制帧 + 二进制数据帧（单帧 ≤ 16
 | `cancel` | 操作定位字段 | 当前状态 + `cancel_requested` / 已有终态 / NotFound | 当前仍获授权的原主体可跨 Stream 取消；确认停止后才报告 cancelled |
 | `query` | 操作定位字段 + `{channel?, offset?, max_bytes?}` | 当前状态、持久工具结果或指定输出片段 | 返回 next_offset、retained_from、truncated、eof；不重新执行原工具 |
 
-执行外部程序时，`cmd` 填 `{"program":"git","args":["clone","--","<url>","checkout"],"max_output_bytes":131072}`。`program` 和各参数都是独立的字符串，不经过 Shell 插值。Windows 下不直接运行 `.cmd` 和 `.bat` 文件。每路输出限额取请求与设备上限的较小值。字符串与对象都要求 `Exec`，原有 `AiwsJob` 授权不包含该权限。旧设备无法识别对象时不能回退到 Shell 或设备作业。
+执行外部程序时，`cmd` 填 `{"program":"git","args":["clone","--","<url>","checkout"],"max_output_bytes":131072}`。`program` 和各参数都是独立的字符串，不经过 Shell 插值。Windows 下不直接运行 `.cmd` 和 `.bat` 文件。每路输出限额取请求与设备上限的较小值。字符串与对象都要求 `Exec`。旧设备无法识别对象时不能回退到 Shell。
 
 操作归属与准入：
 
@@ -606,7 +606,7 @@ $BUCKYOS_ROOT/local/node_daemon/executor/        （形态 A；0700，daemon 私
 - 形态 B/C 使用平台等价的应用私有目录。
 - 普通关闭、重启、覆盖升级必须保留账本与 store_id。按现有安装配置清理 local/ 的卸载、全新安装/重装视为账本重建；需要延续旧操作的升级不能走该清理路径。显式重置或整个账本丢失后生成新 store_id；meta 缺失但存在其他记录、记录损坏或未知 schema 则拒绝执行并进入 degraded，不能按空库自举。node_did 不符拒绝打开，不能把其他节点的备份当本机账本。
 - login/describe 返回 store_id，descriptor、客户端 locator、所有操作与 query/cancel 都绑定它。旧账本请求返回 StoreMismatch，客户端禁止自动接受新 store_id 重投旧调用。server_epoch 随 Executor 重启变化，store_id 不随正常重启变化。
-- 结果默认保留 7 天。托管 AIWS 设备在 `.buckyos-aiws/artifacts/` 下分段读取 `<sha256>`、写入 `<sha256>.part-<op_id>` 时，成功写入并持久化结果后立即释放账本中的上传副本，查询上传字节返回 ResultExpired，仍可查询写入结果。分块读取快照和其余中转记录保留 `min(result_retention_secs, 300)` 秒，从各分块进入终态时起算，覆盖客户端的提交重试和文件操作等待时间。重启后从已存请求识别这些分块。作业回执和普通文件结果仍按原保留期处理，实际仓库包与项目目录不参与账本回收。
+- 结果默认保留 7 天（`result_retention_secs`），文件分块的读取快照和上传副本也一样。
 - GC 先持久发布墓碑，再删除正文和大结果，查询返回 ResultExpired 与原终态。同一 store_id 下不按 TTL/FIFO 丢弃墓碑，默认最多 100000 条操作和墓碑，所有操作共享 `max_records`。管理员可以调整这些限额，降低限额时仍保留去重事实。
 - `max_store_bytes` 限制请求、状态、墓碑、命令输出和 Computer 图像。`max_transfer_bytes` 单独限制 read / edit 快照、write 的上传副本和在途临时分块。两项各默认 2 GiB。准入时分别检查已用、预留和本次新增字节。超出哪一项就返回对应的 `CapacityExceeded`。重启时从旧账本的已存请求和实际文件长度重建两项统计。历史分块已经超过传输上限时仍可接收额度充足的普通命令。操作元数据和墓碑仍占用普通额度。
 - 磁盘写失败时继续 drain 输出并有界取消活跃执行，保留已有可验证记录。无法持久提交成功结果时不得报告成功，缺终态证据的操作按 unknown 处理。
@@ -800,7 +800,8 @@ P0-A（配置与权限）与 P0-B（Command Stream 最小闭环，Linux 形态 A
 - exec：先以目标身份跑一次 worker 解析 cwd（须在 roots 内），再在串行控制门内检查取消。对象 cmd 直接启动程序并传入参数数组，stdin 连接空设备。字符串 cmd 启动 `bash --noprofile --norc -c <wrapper>`（独立进程组；pre_exec 内显式 setgroups([gid])/setgid/setuid 并核对，以目标身份 chdir，继承的 fd 置 CLOEXEC（Linux 用 `close_range`，macOS 或 close_range 不可用时按 RLIMIT_NOFILE 逐个 fcntl）；Linux 另设 no_new_privs、清 ambient caps），脚本经 stdin 读入后 stdin 改为 /dev/null，不进 argv。**差异**：shell 进程本身就是降权 worker，没有再套一层持有 shell 的 worker。stdout/stderr 保留规则见 §7.4；leader 退出后最多再等 500 ms 读管道；超时/取消对进程组 SIGTERM，2 s 后 SIGKILL，以 wait 确认后才发布 timed_out/cancelled；正常结束不清理后台进程。
 - 账本 v1 沿用 `spec.cmd` 字符串。Shell 字符串不允许 NUL。程序对象序列化为带 NUL 前缀的 JSON 文本，程序、参数和每路输出限额都进入去重摘要。网络上传递原始对象。
 - 文件操作：node_daemon 以 `--executor-worker` 重入自身、以 profile 身份执行；路径在打开后的 fd（Linux `/proc/self/fd`，macOS `F_GETPATH`）上校验是否在 roots 内；写入为同目录临时文件 + fsync + renameat + 目录 fsync（`append` 例外：`O_APPEND` 原地追加后 fsync，不受 max_file_bytes 对整文件的限制，只限单次上传；给出 expected_hash 时流式计算已有内容摘要）；rename/remove 在已校验的父目录句柄上 `renameat`/`linkat`/`unlinkat`；`write` 可创建 roots 内缺失的父目录；同一 canonical 路径的写串行（rename 同时锁定两端）；expected_hash / expected_size 不符为 Conflict。read/edit 的内容快照写入 `content`，query 读取的是快照而非现场文件。文件操作一旦开始不可中断，取消请求之后按自然结果发布。
-- 准入时按操作预留空间。exec 与 AIWS 作业分别为 stdout、stderr 预留每路上限的 3 倍，覆盖原文件、尾部缓冲和替换文件。旧 AIWS 作业每路上限取 `max_output_bytes_per_stream` 与设备工具回执上限 256 KiB 的较小值。直接程序取请求值与设备上限的较小值。采集和预留使用同一上限。read 指定长度时按该长度预留，其他 read 和 edit 按 max_file_bytes 预留，write 按上传长度预留，Computer 按 max_computer_image_bytes 预留。GC 每 60 秒检查到期记录，按 §11 回收。
+- 准入时按操作预留空间。exec 分别为 stdout、stderr 预留每路上限的 3 倍，覆盖原文件、尾部缓冲和替换文件。直接程序取请求值与设备上限的较小值。采集和预留使用同一上限。read 指定长度时按该长度预留，其他 read 和 edit 按 max_file_bytes 预留，write 按上传长度预留，Computer 按 max_computer_image_bytes 预留。GC 每 60 秒检查到期记录，按 §11 回收。
+- 旧的 AIWS 设备作业：2026-12-28 至 12-31 的开发版有过专用操作 `aiws_job`、每个工作区一份的托管配置 `aiws-ws-*` 和目录登记 `aiws_dirs`，已删除。读取节点设置、执行器配置和节点上报的能力时忽略它们，节点设置下次保存时去掉。账本里已有的 `aiws_job` 操作仍可查询，按原保留期回收，不再接受新的。执行账号主目录下的 `.buckyos-aiws/`、`.buckyos-aiws-roots-v1/` 和 `.buckyos-aiws-storage/` 不会自动删除，里面可能有没推送的代码，确认后可以手动删除。
 - 非 root 的 daemon 只声明 open_stream/describe/query/cancel，exec/read/write/edit/mkdir/stat/rename/remove 返回 Capability。
 - `describe` 的 `target` 另带 `workdir_roots`（profile 的 roots：控制侧据此放 Session 默认目录 `<root0>/.opendan/<agent>/sessions/<sid>`），`info` 另带 `identity_mode`（`current_user | switch_user`）与注入 Driver 时的 `desktop`（`ui/capture/input/accessibility` readiness）：A-system 与 A-desktop 由此区分，不猜安装形态。
 - node_daemon 桌面模式（A-desktop）：`--desktop_daemon` 构建、平台有 Driver（macOS/Windows）且进程非 root 时，以 `CurrentUser` 打开并注入 `computer_driver` crate 的共享 Driver（与 agent-daemon 同一实现、同一用户会话输入协调锁）；Linux 与 root 场景保持 A-system。两平台的 Driver 都提供语义观察（semantic/hybrid/auto）、element target 与 `invoke`/`set_value`/`toggle`/`select`/`expand`/`collapse`：Windows 基于 UI Automation，macOS 基于 Accessibility（与输入共用辅助功能权限），`desktop.accessibility` 报其就绪（行为与限制见 [agent_daemon.md](agent_daemon.md) 的 macOS 与 Windows ComputerUse 两节）。

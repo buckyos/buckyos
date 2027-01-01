@@ -33,7 +33,6 @@ use crate::now_ms;
 
 pub const STORE_SCHEMA_VERSION: u32 = 1;
 const RECORD_OVERHEAD_BYTES: u64 = 64 * 1024;
-const AIWS_RECEIPT_BYTES: u64 = 256 * 1024;
 const RANGE_RETENTION_SECS: u64 = 5 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -112,7 +111,6 @@ impl OpBudget {
     pub fn for_spec(spec: &ExecutorOpSpec, limits: &ExecutorLimits) -> Self {
         Self {
             execution_timeout_ms: match spec {
-                ExecutorOpSpec::AiwsJob { execution_timeout_ms, .. } => (*execution_timeout_ms).min(limits.max_execution_ms),
                 ExecutorOpSpec::Computer { request } => request.execution_timeout_ms().min(limits.max_execution_ms),
                 ExecutorOpSpec::Exec {
                     execution_timeout_ms,
@@ -126,7 +124,6 @@ impl OpBudget {
                 ExecutorOpSpec::Exec { cmd: ExecutorCommand::Program { max_output_bytes, .. }, .. } => {
                     limits.max_output_bytes_per_stream.min(*max_output_bytes)
                 }
-                ExecutorOpSpec::AiwsJob { .. } => limits.max_output_bytes_per_stream.min(AIWS_RECEIPT_BYTES),
                 _ => limits.max_output_bytes_per_stream,
             },
             max_file_bytes: match spec {
@@ -594,7 +591,7 @@ impl Store {
     pub fn reservation_for(spec: &ExecutorOpSpec, budget: &OpBudget) -> u64 {
         let output = match spec {
             ExecutorOpSpec::Computer { .. } => budget.max_file_bytes,
-            ExecutorOpSpec::Exec { .. } | ExecutorOpSpec::AiwsJob { .. } => budget.max_output_bytes.saturating_mul(6),
+            ExecutorOpSpec::Exec { .. } => budget.max_output_bytes.saturating_mul(6),
             _ => 0,
         };
         let request = serde_json::to_vec_pretty(spec).map_or(u64::MAX, |v| v.len() as u64);
@@ -814,7 +811,7 @@ impl Store {
                 entry.passing == Some(channel) && entry.state == ExecutorOpState::Succeeded
             })
         {
-            return Err(ExecutorError::new(ExecutorErrorCode::ResultExpired, "AIWS upload was consumed"));
+            return Err(ExecutorError::new(ExecutorErrorCode::ResultExpired, "the upload is in its file"));
         }
         let path = self.op_dir(key_hash).join(channel_file(channel));
         let len = file_len(&path);
@@ -987,24 +984,36 @@ mod tests {
     }
 
     #[test]
-    fn aiws_job_reservation_tracks_the_receipt_cap_and_respects_smaller_limits() {
-        let mut limits = ExecutorLimits::default();
-        let spec = ExecutorOpSpec::AiwsJob {
-            job: serde_json::json!({"id": "github.bundle"}),
-            execution_timeout_ms: 30_000,
-        };
-        let budget = OpBudget::for_spec(&spec, &limits);
-        assert_eq!(budget.max_output_bytes, 256 * 1024);
-        assert!(Store::reservation_for(&spec, &budget) < 2 * 1024 * 1024);
-        let exec = ExecutorOpSpec::Exec {
-            cmd: "echo hi".into(),
-            cwd: "/tmp".into(),
-            env_overrides: BTreeMap::new(),
-            execution_timeout_ms: None,
-        };
-        assert_eq!(OpBudget::for_spec(&exec, &limits).max_output_bytes, limits.max_output_bytes_per_stream);
-        limits.max_output_bytes_per_stream = 4096;
-        assert_eq!(OpBudget::for_spec(&spec, &limits).max_output_bytes, 4096);
+    fn the_record_of_an_aiws_job_stays_readable_until_and_after_it_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ledger");
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        let limits = ExecutorLimits::default();
+        let spec = serde_json::from_value(serde_json::json!({
+            "kind": "aiws_job", "job": {"id": "github.status", "version": 1}, "execution_timeout_ms": 30_000
+        }))
+        .unwrap();
+        let job = request(&store, "old", "old", "aiws-ws-8e48db8303998e54b2535685f7ad3cba", spec);
+        store.admit(&job, &limits, None).unwrap();
+        store
+            .publish_result(&job.key_hash, ExecutorOpResult {
+                state: ExecutorOpState::Succeeded, exit_code: Some(0), signal: None, error: None,
+                stdout: None, stderr: None, content: None, file: None, computer: None, finished_at_ms: 1,
+            })
+            .unwrap();
+        drop(store);
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        let status = store.status(&job.key_hash).unwrap();
+        assert_eq!((status.kind, status.state, status.expired), (ExecutorOpKind::AiwsJob, ExecutorOpState::Succeeded, false));
+        assert_eq!(store.gc(now_ms(), 1).unwrap(), 1);
+        drop(store);
+        let store = Store::open(&root, "did:dev:a").unwrap();
+        let status = store.status(&job.key_hash).unwrap();
+        assert_eq!((status.kind, status.state, status.expired), (ExecutorOpKind::AiwsJob, ExecutorOpState::Succeeded, true));
+        let wire = serde_json::to_string(&status).unwrap();
+        assert_eq!(serde_json::from_str::<ExecutorOpStatus>(&wire).unwrap(), status);
+        let next = record(&store, "next", "next", "echo hi");
+        assert!(matches!(store.admit(&next, &limits, None).unwrap(), Dedupe::New));
     }
 
     #[test]
@@ -1027,9 +1036,7 @@ mod tests {
             path: format!("{path}.part"), mode: buckyos_api::ExecutorWriteMode::Replace,
             expected_hash: None, expected_size: None, content_length: limits.max_file_bytes, content_hash: hash,
         });
-        let job = request(&store, "bundle", "bundle", "dev", ExecutorOpSpec::AiwsJob {
-            job: serde_json::json!({"id":"github.bundle"}), execution_timeout_ms: 30_000,
-        });
+        let listing = request(&store, "next", "next", "dev", ExecutorOpSpec::Stat { path: "/work".into(), hash: false });
         let finished = now_ms();
         let result = ExecutorOpResult {
             state: ExecutorOpState::Succeeded, exit_code: None, signal: None, error: None,
@@ -1050,9 +1057,9 @@ mod tests {
         assert!(full.message.contains("max_transfer_bytes"));
         let lower = ExecutorLimits { max_transfer_bytes: 1, ..limits.clone() };
         let restricted = ExecutorLimits { max_store_bytes: 1, ..limits.clone() };
-        let full = store.admit(&job, &restricted, None).err().unwrap();
+        let full = store.admit(&listing, &restricted, None).err().unwrap();
         assert!(full.message.contains("max_store_bytes"));
-        assert!(matches!(store.admit(&job, &lower, None).unwrap(), Dedupe::New));
+        assert!(matches!(store.admit(&listing, &lower, None).unwrap(), Dedupe::New));
         assert_eq!(store.gc(finished + 299_999, limits.result_retention_secs).unwrap(), 0);
         assert_eq!(store.read_chunk(&read.key_hash, ExecutorChannel::Content, 0, 4).unwrap().0, [42; 4]);
         assert!(!store.status(&write.key_hash).unwrap().expired);
@@ -1076,10 +1083,10 @@ mod tests {
         let store = Store::open(&root, "did:dev:a").unwrap();
         assert!(!staged.exists());
         assert_eq!(store.status(&write.key_hash).unwrap().result.unwrap().file, Some(receipt));
-        assert!(matches!(store.admit(&job, &limits, None).unwrap(), Dedupe::Existing(_)));
-        assert_eq!(store.status(&job.key_hash).unwrap().state, ExecutorOpState::Unknown);
+        assert!(matches!(store.admit(&listing, &limits, None).unwrap(), Dedupe::Existing(_)));
+        assert_eq!(store.status(&listing.key_hash).unwrap().state, ExecutorOpState::Unknown);
         assert_eq!(store.gc(finished + 300_000, limits.result_retention_secs).unwrap(), 1);
-        assert!(!store.status(&job.key_hash).unwrap().expired);
+        assert!(!store.status(&listing.key_hash).unwrap().expired);
         assert_eq!(store.gc(finished + 301_000, 1).unwrap(), 2);
         store.reserve(&limits, limits.max_transfer_bytes).unwrap();
         store.release(limits.max_transfer_bytes);

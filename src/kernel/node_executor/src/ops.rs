@@ -19,9 +19,9 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{broadcast, watch};
 
 use crate::now_ms;
-use crate::spawn::{aiws_command, run_file_job, shell_command, spawn_process, FileJobOutcome, WorkerLauncher};
+use crate::spawn::{run_file_job, shell_command, spawn_process, FileJobOutcome, WorkerLauncher};
 use crate::store::{Dedupe, OpBudget, OpIdentity, OpRequestRecord, Store, STORE_SCHEMA_VERSION};
-use crate::worker::{managed_aiws_profile, WorkerJob, WorkerRequest};
+use crate::worker::WorkerJob;
 
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 const PUSH_CHUNK: usize = 16 * 1024;
@@ -146,7 +146,6 @@ pub struct OpsManager {
     /// Host directories searched first by every command (the host's agent
     /// tool directory).
     path_prefix: Vec<PathBuf>,
-    aiws_tool: Option<Arc<crate::aiws::InstalledProvider>>,
 }
 
 fn err(code: ExecutorErrorCode, msg: impl Into<String>) -> ExecutorError {
@@ -168,10 +167,8 @@ fn validate_spec(spec: &ExecutorOpSpec, limits: &ExecutorLimits) -> Result<(), E
         Ok(())
     };
     match spec {
-        ExecutorOpSpec::AiwsJob { execution_timeout_ms, .. } => {
-            if *execution_timeout_ms == 0 {
-                return Err(err(ExecutorErrorCode::InvalidArgument, "AIWS job timeout must be positive"));
-            }
+        ExecutorOpSpec::AiwsJob { .. } => {
+            return Err(err(ExecutorErrorCode::InvalidArgument, "AIWS jobs are no longer run"));
         }
         ExecutorOpSpec::Computer { request } => request.validate().map_err(|msg| err(ExecutorErrorCode::InvalidArgument, msg))?,
         ExecutorOpSpec::Exec {
@@ -278,12 +275,10 @@ impl OpsManager {
             computer,
             executor_id,
             path_prefix: Vec::new(),
-            aiws_tool: None,
         }
     }
 
-    pub fn with_tools(mut self, dirs: Vec<PathBuf>, aiws_tool: Option<crate::aiws::InstalledProvider>) -> Self {
-        self.aiws_tool = aiws_tool.map(Arc::new);
+    pub fn with_path_prefix(mut self, dirs: Vec<PathBuf>) -> Self {
         self.path_prefix = dirs;
         self
     }
@@ -670,7 +665,7 @@ impl OpsManager {
 
     async fn run(self: Arc<Self>, op: Arc<ActiveOp>, record: OpRequestRecord) {
         let result = match &record.spec {
-            ExecutorOpSpec::Exec { .. } | ExecutorOpSpec::AiwsJob { .. } => self.run_process(&op, &record).await,
+            ExecutorOpSpec::Exec { .. } => self.run_process(&op, &record).await,
             ExecutorOpSpec::Computer { .. } => self.run_computer(&op, &record).await,
             _ => self.run_file(&op, &record).await,
         };
@@ -854,53 +849,25 @@ impl OpsManager {
     }
 
     async fn run_process(&self, op: &Arc<ActiveOp>, record: &OpRequestRecord) -> ExecutorOpResult {
-        let (command, input, mut env, workdir) = match &record.spec {
-            ExecutorOpSpec::Exec { cmd, cwd, env_overrides, .. } => {
-                let (command, input) = match cmd {
-                    ExecutorCommand::Shell(script) => (shell_command(&self.shell), script.as_bytes().to_vec()),
-                    ExecutorCommand::Program { program, args, .. } => {
-                        #[cfg(windows)]
-                        let program = if program.contains(['/', '\\']) {
-                            Path::new(cwd).join(program)
-                        } else {
-                            PathBuf::from(program)
-                        };
-                        let mut command = tokio::process::Command::new(program);
-                        command.args(args);
-                        (command, Vec::new())
-                    }
-                };
-                (
-                    command,
-                    input,
-                    self.base_env(&op.profile, env_overrides),
-                    WorkerJob::ResolveDir { path: cwd.clone(), roots: op.profile.workdir_roots.clone() },
-                )
-            }
-            ExecutorOpSpec::AiwsJob { job, .. } => {
-                let Some(root) = op.profile.workdir_roots.first() else {
-                    return Self::failed(internal("no workspace root"), ExecutorOpState::Failed)
-                };
-                let Some(tool) = self.aiws_tool.clone() else {
-                    return Self::failed(internal("no installed AIWS provider"), ExecutorOpState::Failed)
-                };
-                let command = aiws_command(&tool.root);
-                if !tokio::task::spawn_blocking(move || tool.unchanged()).await.unwrap_or(false) {
-                    return Self::failed(err(ExecutorErrorCode::Capability, "installed AIWS provider changed"), ExecutorOpState::Failed);
-                }
-                let mut profile = op.profile.clone();
-                profile.env.retain(|k, _| matches!(k.as_str(), "PATH" | "AIWS_ISOLATED" | "AIWS_JOB_KIND" | "AIWS_REPOS" | "AIWS_WORKSPACES"));
-                let mut env = self.base_env(&profile, &BTreeMap::new());
-                env.insert("DENO_NO_UPDATE_CHECK".into(), "1".into());
-                (
-                    command,
-                    job.to_string().into_bytes(),
-                    env,
-                    WorkerJob::AiwsDir { root: root.clone(), artifacts: false },
-                )
-            }
-            _ => unreachable!(),
+        let ExecutorOpSpec::Exec { cmd, cwd, env_overrides, .. } = &record.spec else {
+            unreachable!()
         };
+        let (command, input) = match cmd {
+            ExecutorCommand::Shell(script) => (shell_command(&self.shell), script.as_bytes().to_vec()),
+            ExecutorCommand::Program { program, args, .. } => {
+                #[cfg(windows)]
+                let program = if program.contains(['/', '\\']) {
+                    Path::new(cwd).join(program)
+                } else {
+                    PathBuf::from(program)
+                };
+                let mut command = tokio::process::Command::new(program);
+                command.args(args);
+                (command, Vec::new())
+            }
+        };
+        let mut env = self.base_env(&op.profile, env_overrides);
+        let workdir = WorkerJob::ResolveDir { path: cwd.clone(), roots: op.profile.workdir_roots.clone() };
         let run_as = op.profile.run_as.clone();
         let cwd = match self.worker_job(op, run_as.as_ref(), &workdir, &[], 0).await {
             FileJobOutcome::Reply(reply, _) => match (reply.error, reply.path) {
@@ -925,7 +892,7 @@ impl OpsManager {
                 ExecutorOpState::Cancelled,
             );
         }
-        let direct = matches!(&record.spec, ExecutorOpSpec::Exec { cmd: ExecutorCommand::Program { .. }, .. });
+        let direct = matches!(cmd, ExecutorCommand::Program { .. });
         let mut process = match spawn_process(command, &self.identity, run_as.as_ref(), &cwd, &env, direct) {
             Ok(c) => c,
             Err(e) => {
@@ -1074,11 +1041,7 @@ impl OpsManager {
     }
 
     async fn worker_job(&self, op: &ActiveOp, run_as: Option<&ExecutorRunAs>, job: &WorkerJob, payload: &[u8], max_reply: u64) -> FileJobOutcome {
-        let request = WorkerRequest {
-            managed_profile: managed_aiws_profile(&op.identity.profile_id, &op.profile),
-            job,
-        };
-        run_file_job(&self.launcher, &self.identity, run_as, request, payload, max_reply, Some(op.cancel.subscribe())).await
+        run_file_job(&self.launcher, &self.identity, run_as, job, payload, max_reply, Some(op.cancel.subscribe())).await
     }
 
     fn path_lock(&self, path: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -1097,14 +1060,6 @@ impl OpsManager {
         let dir = self.store.op_dir(&op.key);
         let mutating = !matches!(record.spec, ExecutorOpSpec::Read { .. } | ExecutorOpSpec::Stat { .. });
         let has_content = matches!(record.spec, ExecutorOpSpec::Read { .. } | ExecutorOpSpec::Edit { .. });
-        let managed = managed_aiws_profile(&op.identity.profile_id, &op.profile).is_some();
-        let aiws_artifacts = match (&record.spec, roots.first()) {
-            (ExecutorOpSpec::Mkdir { path }, Some(root)) if op.profile.ops.contains(&buckyos_api::ExecutorOp::AiwsJob) => {
-                let artifacts = Path::new(root).join(".buckyos-aiws").join("artifacts");
-                if managed { artifacts.as_os_str() == std::ffi::OsStr::new(path) } else { artifacts == Path::new(path) }
-            }
-            _ => false,
-        };
 
         let locked: Vec<&String> = match &record.spec {
             ExecutorOpSpec::Write { path, .. }
@@ -1116,10 +1071,6 @@ impl OpsManager {
         };
         let mut targets = Vec::new();
         for path in locked {
-            if aiws_artifacts && managed {
-                targets.push(path.clone());
-                continue;
-            }
             let target = match self
                 .worker_job(
                     op,
@@ -1207,10 +1158,6 @@ impl OpsManager {
                     expected_hash: expected_hash.clone(),
                     max_bytes: max_file,
                 },
-                Vec::new(),
-            ),
-            ExecutorOpSpec::Mkdir { .. } if aiws_artifacts => (
-                WorkerJob::AiwsDir { root: roots[0].clone(), artifacts: true },
                 Vec::new(),
             ),
             ExecutorOpSpec::Mkdir { path } => (

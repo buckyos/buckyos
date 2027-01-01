@@ -4040,14 +4040,7 @@ impl ControlPanelServer {
             }
             None => (principal.owner_user_id.clone(), None, None),
         };
-        let workspace = req.params.get("aiws_workspace_id").and_then(Value::as_str);
-        let aiws = match (agent.as_ref(), settings.as_ref(), workspace) {
-            (Some(agent), Some(settings), Some(workspace)) => Some((agent, settings, workspace)),
-            _ => None,
-        };
-        let offers = crate::agent_runtimes::runtime_directory_with_aiws(
-            &kv, &owner, aiws, crate::aiws_node::may_manage(principal) && principal.username == owner,
-        ).await?;
+        let offers = crate::agent_runtimes::runtime_directory(&kv, &owner).await?;
         let container_available = crate::agent_runtimes::container_available(&kv).await;
         let others: Vec<_> = crate::agent_runtimes::assignments(&kv, &owner)
             .await?
@@ -4958,72 +4951,36 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn aiws_directory_only_exposes_the_assigned_enabled_node_to_the_authorized_agent() {
-        use crate::agent_runtimes::{directory_view, runtime_directory_with_aiws};
-        use buckyos_api::{owner_agent_profile_id, AgentRuntimeSettings, AgentRuntimeTarget, ZONE_OWNER_USER_ID_KEY};
+    async fn a_node_saved_with_aiws_jobs_is_still_offered_to_the_agent() {
+        use crate::agent_runtimes::{directory_view, runtime_directory};
+        use buckyos_api::{AgentRuntimeSettings, AgentRuntimeTarget, ZONE_OWNER_USER_ID_KEY};
         use name_lib::{DeviceDocument, DeviceInfo};
 
         let kv = MemoryKv::default();
         kv.put(ZONE_OWNER_USER_ID_KEY, &OWNER);
-        let agent = AgentId::parse("jarvis.test.buckyos.io").unwrap();
-        let (_, key) = generate_ed25519_key_pair();
-        let mut spec = new_agent_spec(
-            &agent,
-            OWNER,
-            DID::from_str("did:web:devtest.test.buckyos.io").unwrap(),
-            serde_json::from_value(key).unwrap(),
-            AgentPermissionMode::ReadWrite,
-        ).unwrap();
-        kv.put(&agent_spec_key(OWNER, &agent), &spec);
-        let app = runtime_spec(&agent, &built("0.7.0").app_doc_object_id, "0.7.0");
-        kv.put(&user_app_spec_key(OWNER, app.app_id()), &app);
         let device = DeviceInfo::from_device_doc(&DeviceDocument::new(
             "ood1",
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
         ));
         kv.put("devices/ood1/info", &device);
-        let mut node = json!({"executor": {"enabled": true, "owner_agents": {
-            "enabled": true, "computer": "none", "ops": ["aiws_job"], "workdir_roots": ["/home/dev"],
-            "env": {"AIWS_WORKSPACES": "ws_1, ws_2", "AIWS_REPOS": "team/project", "PRIVATE": "hidden"}
-        }}});
-        kv.put("nodes/ood1/settings", &node);
+        kv.put("nodes/ood1/settings", &json!({"executor": {
+            "enabled": true,
+            "owner_agents": {"enabled": true, "computer": "none", "ops": ["exec", "aiws_job"], "workdir_roots": ["/home/dev"]},
+            "profiles": {format!("aiws-ws-{}", "8".repeat(32)): {
+                "workdir_roots": ["/home/dev/.buckyos-aiws/x"], "principals": ["did:web:jarvis.test.buckyos.io"],
+                "ops": ["open_stream", "aiws_job"]
+            }},
+            "aiws_dirs": {"aiws-dir-x": {"schema": "aiws.directory/1", "root": "/home/dev/.buckyos-aiws/x", "run_as": null}}
+        }}));
         let mut settings = AgentSettings::default();
         settings.runtimes.insert("my-ood".into(), AgentRuntimeSettings {
             enabled: true,
             target: AgentRuntimeTarget::Node { node_id: "ood1".into(), node_did: device.device_doc.id.to_string() },
         });
-        async fn runtime(kv: &MemoryKv, agent: &AgentId, settings: &AgentSettings, ws: Option<&str>) -> Value {
-            let offers = runtime_directory_with_aiws(kv, OWNER, ws.map(|ws| (agent, settings, ws)), false).await.unwrap();
-            directory_view(&offers, Some(settings), true, &[])["runtimes"][0].clone()
-        }
-        let old = runtime(&kv, &agent, &settings, None).await;
-        assert!(old.get("aiws_profiles").is_none());
-        let view = runtime(&kv, &agent, &settings, Some("ws_2")).await;
-        assert_eq!(view["runtime_id"], "my-ood");
-        assert_eq!(view["aiws_profiles"], json!([{
-            "profile_id": owner_agent_profile_id(&agent.agent_did().to_string()),
-            "isolated": false, "repos": ["team/project"], "workdir_roots": ["/home/dev"]
-        }]));
-        assert_eq!(runtime(&kv, &agent, &settings, Some("ws_20")).await["aiws_profiles"], json!([]));
-        let mut disabled = settings.clone();
-        disabled.runtimes.get_mut("my-ood").unwrap().enabled = false;
-        let mut replaced = settings.clone();
-        replaced.runtimes.get_mut("my-ood").unwrap().target = AgentRuntimeTarget::Node {
-            node_id: "ood1".into(), node_did: "did:web:replaced".into(),
-        };
-        for invalid in [AgentSettings::default(), disabled, replaced] {
-            assert!(runtime(&kv, &agent, &invalid, Some("ws_2")).await.get("aiws_profiles").is_none());
-        }
-        spec.permission_mode = AgentPermissionMode::ReadOnly;
-        kv.put(&agent_spec_key(OWNER, &agent), &spec);
-        assert_eq!(runtime(&kv, &agent, &settings, Some("ws_2")).await["aiws_profiles"], json!([]));
-        node["executor"]["enabled"] = json!(false);
-        kv.put("nodes/ood1/settings", &node);
-        assert!(runtime(&kv, &agent, &settings, Some("ws_2")).await.get("aiws_profiles").is_none());
-        kv.put("nodes/ood1/settings", &json!({}));
-        let withdrawn = runtime(&kv, &agent, &settings, Some("ws_2")).await;
-        assert_eq!(withdrawn["withdrawn"], true);
-        assert!(withdrawn.get("aiws_profiles").is_none());
+        let offers = runtime_directory(&kv, OWNER).await.unwrap();
+        assert!(!offers[0].closed && !offers[0].read_only);
+        let view = directory_view(&offers, Some(&settings), true, &[])["runtimes"][0].clone();
+        assert_eq!((&view["runtime_id"], &view["enabled"]), (&json!("my-ood"), &json!(true)));
     }
 
     #[tokio::test]
