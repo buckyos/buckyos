@@ -2909,7 +2909,7 @@ async fn a_fresh_activation_rewritten_midway_keeps_its_own_history() {
 /// recovered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_goal_that_keeps_failing_tells_the_user_once_per_row() {
-    use libopendan::notify::{LocalNotify, NotifyHost, NotifyListReq};
+    use libopendan::notify::{LocalNotify, NotifyHost, NotifyListReq, NotifyStatus};
     let env = Env::new();
     let local = Arc::new(LocalNotify::enable(&env.agent_root, AGENT).unwrap());
     let good = env.root.join("good");
@@ -2947,7 +2947,14 @@ async fn a_goal_that_keeps_failing_tells_the_user_once_per_row() {
     std::fs::write(&good, "").unwrap();
     h.clock.advance(60_000);
     h.sup.goal_activate(&g.goal_id, "ok", "again").await.unwrap();
+    assert_eq!(local.state(&v.notify_id).await.unwrap().status, NotifyStatus::Open, "it still fails");
     h.until("recovered", |h| h.state(&g.goal_id).is_some_and(|s| s.activations_failed_in_a_row == 0)).await;
+    // What the user was told is over: the notice is withdrawn.
+    h.until("withdrawn", |h| schedule_of(h, &g.goal_id).failing_notified_for_ms == 0).await;
+    let withdrawn = local.state(&v.notify_id).await.unwrap();
+    assert_eq!(withdrawn.status, NotifyStatus::Canceled);
+    assert_eq!(withdrawn.closed_reason.as_deref(), Some("resolved"));
+    assert_eq!(sent().await, 1, "no other notice is made to withdraw it");
     std::fs::remove_file(&good).unwrap();
     for n in 6..=8usize {
         h.sup.goal_activate(&g.goal_id, &format!("r{n}"), "again").await.unwrap();
@@ -2955,6 +2962,9 @@ async fn a_goal_that_keeps_failing_tells_the_user_once_per_row() {
     }
     h.until("the second notice", |h| schedule_of(h, &g.goal_id).failing_notified_for_ms == h.state(&g.goal_id).unwrap().failing_since_ms).await;
     assert_eq!(sent().await, 2);
+    let open = local.list(NotifyListReq { status: Some(vec![NotifyStatus::Open]), ..Default::default() }).await.unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_ne!(open[0].notify_id, v.notify_id);
     h.shutdown().await;
 }
 

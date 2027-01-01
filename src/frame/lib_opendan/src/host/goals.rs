@@ -1071,11 +1071,16 @@ impl GoalHost {
 
     /// The user is told once that a Goal keeps failing (its prompts' own way
     /// to ask for help has no chance when the Activation itself fails); told
-    /// again only after it recovered.
+    /// again only after it recovered, and what they were told is withdrawn
+    /// then.
     async fn tell_failing(&self, sup: &Supervisor, goal: &GoalDefinition, state: Option<&GoalState>) -> Result<()> {
         let Some(st) = state else {
             return Ok(());
         };
+        let told = schedule_of(sup.host.agent.goals(), &goal.goal_id).await?.failing_notified_for_ms;
+        if told != 0 && (st.activations_failed_in_a_row == 0 || st.failing_since_ms != told) {
+            self.withdraw_failing(sup, goal, told).await?;
+        }
         if st.last_error.as_ref().is_some_and(|error| {
             buckyos_api::turn_interruption(error).is_some()
                 || error["kind"] == crate::runner::PROVIDER_BALANCE_EXHAUSTED_ERROR_KIND
@@ -1093,7 +1098,6 @@ impl GoalHost {
         if schedule.failing_notified_for_ms == st.failing_since_ms {
             return Ok(());
         }
-        let title = if goal.title.trim().is_empty() { goal.objective.as_str() } else { goal.title.as_str() };
         let last = st.last_activation.as_ref();
         let locale = notify.owner_locale().await;
         let mut message = notice_text(locale, "goal.failing_text", &[("count", &st.activations_failed_in_a_row.to_string())]);
@@ -1102,16 +1106,39 @@ impl GoalHost {
             message.push_str(&format!("\n{}", e.trim().chars().take(600).collect::<String>()));
         }
         message.push_str(&format!("\n{}", notice_text(locale, "goal.failing_hint", &[])));
+        let id = self.send_failing(sup, goal, &notify, locale, st.failing_since_ms, message).await?;
+        log::info!("goals: {}: the user was told it keeps failing ({id})", goal.goal_id);
+        schedule.failing_notified_for_ms = st.failing_since_ms;
+        schedule.updated_at_ms = self.now();
+        goals.write_schedule(&schedule).await
+    }
+
+    /// The notice that the Goal keeps failing since `since_ms`: one per row,
+    /// the same one when it is sent again.
+    async fn send_failing(&self, sup: &Supervisor, goal: &GoalDefinition, notify: &Arc<dyn crate::notify::NotifyHost>, locale: &str, since_ms: u64, message: String) -> Result<String> {
+        let title = if goal.title.trim().is_empty() { goal.objective.as_str() } else { goal.title.as_str() };
         let mut req = crate::notify::NotifySendReq::notice(
             String::new(),
             notice_text(locale, "goal.failing", &[("title", &title.chars().take(120).collect::<String>())]),
             message,
-            format!("goal:{}:failing:{}", goal.goal_id, st.failing_since_ms),
+            format!("goal:{}:failing:{since_ms}", goal.goal_id),
         );
         req.source = Some(self.goal_source(sup, goal, None).await);
-        let id = notify.send(req).await?.notify_id;
-        log::info!("goals: {}: the user was told it keeps failing ({id})", goal.goal_id);
-        schedule.failing_notified_for_ms = st.failing_since_ms;
+        Ok(notify.send(req).await?.notify_id)
+    }
+
+    /// The row of failed Activations the user was told about is over: that
+    /// notice is closed as resolved.
+    async fn withdraw_failing(&self, sup: &Supervisor, goal: &GoalDefinition, since_ms: u64) -> Result<()> {
+        let Some(notify) = sup.host.notify.clone() else {
+            return Ok(());
+        };
+        let id = self.send_failing(sup, goal, &notify, notify.owner_locale().await, since_ms, String::new()).await?;
+        notify.cancel(&id, "resolved").await?;
+        log::info!("goals: {}: it works again, the notice that it keeps failing is withdrawn ({id})", goal.goal_id);
+        let goals = sup.host.agent.goals();
+        let mut schedule = schedule_of(goals, &goal.goal_id).await?;
+        schedule.failing_notified_for_ms = 0;
         schedule.updated_at_ms = self.now();
         goals.write_schedule(&schedule).await
     }

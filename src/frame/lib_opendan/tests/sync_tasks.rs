@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use libopendan::host::goals::ManualClock;
-use libopendan::notify::NotifyHost;
+use libopendan::notify::{NotifyHost, NotifyStatus};
 use libopendan::sync::*;
 use serde_json::{json, Value};
 
@@ -199,7 +199,8 @@ async fn a_program_that_keeps_failing_is_reported_to_the_owner_once() {
         .then(crash.clone())
         .then(printed(json!({ "status": "ok" })))
         .then(printed(json!({ "status": "done", "records": [] })))
-        .then(crash);
+        .then(crash)
+        .then(printed(json!({ "status": "ok", "records": [] })));
     let host = z.host(runner.clone());
     host.put(put("quotes", 900, &[])).await.unwrap();
     let first = host.run("quotes", "manual", WAIT).await.unwrap();
@@ -217,6 +218,15 @@ async fn a_program_that_keeps_failing_is_reported_to_the_owner_once() {
     host.run("quotes", "manual", WAIT).await.unwrap();
     assert_eq!(z.notices().await.len(), 1, "once per streak");
     assert_eq!(host.get("quotes").await.unwrap().failures, 4);
+    assert_eq!(z.notices().await[0].status, NotifyStatus::Open, "it still fails");
+
+    // It works again: what the owner was told is over.
+    let run = host.run("quotes", "manual", WAIT).await.unwrap();
+    assert_eq!(run.status, RunStatus::Succeeded);
+    let notices = z.notices().await;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].status, NotifyStatus::Canceled);
+    assert_eq!(notices[0].closed_reason.as_deref(), Some("resolved"));
 }
 
 #[tokio::test]
@@ -248,6 +258,7 @@ async fn credentials_reach_the_program_and_nothing_else() {
     let run = host.run("quotes", "manual", WAIT).await.unwrap();
     assert_eq!(runner.inputs.lock().unwrap()[0]["secrets"], json!({ "API_KEY": SECRET }));
     assert_eq!(run.error.as_deref(), Some("401 for key [secret API_KEY]"));
+    assert_eq!(z.notices().await[0].status, NotifyStatus::Open, "the credential is refused");
 
     let try_it = host.try_run(serde_json::from_value(json!({ "task_id": "quotes" })).unwrap()).await.unwrap();
     assert_eq!(try_it["preview"]["sample"][0]["note"], "token=[secret API_KEY]");

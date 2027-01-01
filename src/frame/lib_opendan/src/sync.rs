@@ -599,6 +599,9 @@ pub struct SyncHost {
     /// One writer of a task's files at a time.
     files: tokio::sync::Mutex<()>,
     inflight: Mutex<HashMap<String, Inflight>>,
+    /// The notification of each task the owner was told about, withdrawn
+    /// when a run of it succeeds. Not kept over a restart.
+    told: Mutex<HashMap<String, String>>,
 }
 
 impl SyncHost {
@@ -607,6 +610,7 @@ impl SyncHost {
             o: options,
             files: tokio::sync::Mutex::new(()),
             inflight: Mutex::new(HashMap::new()),
+            told: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1023,6 +1027,9 @@ impl SyncHost {
             RunStatus::Succeeded => log::info!("sync: {} run {} ({}) succeeded: {} records", def.task_id, run.run_id, run.trigger, run.records.unwrap_or(0)),
             _ => log::warn!("sync: {} run {} ({}) failed: {}", def.task_id, run.run_id, run.trigger, run.error.as_deref().unwrap_or("")),
         }
+        if run.status == RunStatus::Succeeded {
+            self.withdraw_notice(&def.task_id).await;
+        }
         if let Some(failures) = tell {
             if self.tell_owner(def, &run, failures).await {
                 let _files = self.files.lock().await;
@@ -1059,11 +1066,29 @@ impl SyncHost {
         match notify.send(req).await {
             Ok(v) => {
                 log::info!("sync: {}: owner told ({})", def.task_id, v.notify_id);
+                self.told.lock().expect("told").insert(def.task_id.clone(), v.notify_id);
                 true
             }
             Err(e) => {
                 log::warn!("sync: {}: owner not told: {e}", def.task_id);
                 false
+            }
+        }
+    }
+
+    /// The task works again: what the owner was told about it is over.
+    async fn withdraw_notice(&self, task_id: &str) {
+        let Some(notify) = &self.o.notify else {
+            return;
+        };
+        let Some(notify_id) = self.told.lock().expect("told").remove(task_id) else {
+            return;
+        };
+        match notify.cancel(&notify_id, "resolved").await {
+            Ok(_) => log::info!("sync: {task_id}: notice {notify_id} withdrawn"),
+            Err(e) => {
+                log::warn!("sync: {task_id}: notice {notify_id} not withdrawn: {e}");
+                self.told.lock().expect("told").entry(task_id.to_string()).or_insert(notify_id);
             }
         }
     }

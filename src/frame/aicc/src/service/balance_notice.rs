@@ -2,7 +2,10 @@
 //! (`HealthTransition::BalanceExhausted`): the Zone owner is told once per
 //! period, until a call of that Provider succeeds again, with the Provider's
 //! balance page (`ui_hints.balance_url` of its Known Provider) as the link.
-//! The Zone’s own SN links to My SN.
+//! The Zone’s own SN links to My SN. When the period ends (a call succeeds,
+//! or the Provider's configuration changes) the notice is withdrawn as
+//! `resolved`. The periods are kept in memory: a notice sent before a restart
+//! of the service is not withdrawn.
 
 use crate::health::HealthTransition;
 use crate::runtime::RuntimeState;
@@ -11,7 +14,8 @@ use buckyos_api::{
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::Weak;
+use std::future::Future;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// `ui_hints` key of a Known Provider: its balance page.
@@ -20,8 +24,10 @@ pub(crate) const BALANCE_URL_HINT: &str = "balance_url";
 const DEFAULT_REGION: &str = "default";
 /// How an AICC assigned by the SN is named to the owner.
 const SN_DISPLAY_NAME: &str = "BuckyOS SN";
-/// Waits before the later attempts to send a notice.
+/// Waits before the later attempts to send or withdraw a notice.
 const SEND_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
+/// `closed_reason` of a notice whose Provider works again.
+const RESOLVED: &str = "resolved";
 
 /// The balance page of a Provider instance. `ui_hints.balance_url` is a URL
 /// template (`{origin}`: scheme and host of the instance's base URL,
@@ -156,33 +162,96 @@ pub(crate) fn balance_notice(
     req
 }
 
-/// Sends the notice of each Provider found without balance.
+/// The period of each Provider found without balance: when it started and,
+/// once the owner is told, the notice.
+#[derive(Default)]
+pub(crate) struct BalancePeriods(Mutex<BTreeMap<String, (u64, Option<String>)>>);
+
+impl BalancePeriods {
+    fn periods(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (u64, Option<String>)>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// A period starts; the notice of one it replaces is to be withdrawn.
+    fn start(&self, provider_instance_name: &str, since_ms: u64) -> Option<String> {
+        self.periods()
+            .insert(provider_instance_name.to_owned(), (since_ms, None))
+            .and_then(|(_, notify_id)| notify_id)
+    }
+
+    fn is_current(&self, provider_instance_name: &str, since_ms: u64) -> bool {
+        self.periods()
+            .get(provider_instance_name)
+            .is_some_and(|(since, _)| *since == since_ms)
+    }
+
+    /// The owner was told of the period; `false` when it is over already:
+    /// the notice is to be withdrawn.
+    fn told(&self, provider_instance_name: &str, since_ms: u64, notify_id: &str) -> bool {
+        match self.periods().get_mut(provider_instance_name) {
+            Some((since, notice)) if *since == since_ms => {
+                *notice = Some(notify_id.to_owned());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The period ends; its notice, when the owner was told, is to be withdrawn.
+    fn end(&self, provider_instance_name: &str) -> Option<String> {
+        self.periods()
+            .remove(provider_instance_name)
+            .and_then(|(_, notify_id)| notify_id)
+    }
+}
+
+/// Sends the notice of each Provider found without balance and withdraws it
+/// when that is over.
 #[derive(Clone)]
 pub(crate) struct BalanceNotices {
     runtime: Weak<RuntimeState>,
+    periods: Arc<BalancePeriods>,
 }
 
 impl BalanceNotices {
     pub(crate) fn new(runtime: Weak<RuntimeState>) -> Self {
-        Self { runtime }
+        Self {
+            runtime,
+            periods: Arc::default(),
+        }
     }
 
     /// Called under the health registry's lock: only starts a task.
     pub(crate) fn observe(&self, transition: &HealthTransition) {
-        let HealthTransition::BalanceExhausted {
-            provider_instance_name,
-            ..
-        } = transition
-        else {
-            return;
-        };
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        let provider_instance_name = match transition {
+            HealthTransition::BalanceExhausted {
+                provider_instance_name,
+                ..
+            } => provider_instance_name.clone(),
+            HealthTransition::BalanceRestored {
+                provider_instance_name,
+            }
+            | HealthTransition::BalanceForgotten {
+                provider_instance_name,
+            } => {
+                if let Some(notify_id) = self.periods.end(provider_instance_name) {
+                    handle.spawn(async move { withdraw(&notify_id).await });
+                }
+                return;
+            }
+            _ => return,
+        };
         let runtime = self.runtime.clone();
-        let provider_instance_name = provider_instance_name.clone();
+        let periods = self.periods.clone();
         let since_ms = super::inference::now_ms();
+        let replaced = periods.start(&provider_instance_name, since_ms);
         handle.spawn(async move {
+            if let Some(notify_id) = replaced {
+                withdraw(&notify_id).await;
+            }
             let Some(runtime) = runtime.upgrade() else {
                 return;
             };
@@ -193,33 +262,66 @@ impl BalanceNotices {
                 "aicc.provider_balance_exhausted provider={}",
                 provider.provider_instance_name
             );
-            let mut delays = SEND_RETRY_DELAYS.iter();
-            loop {
-                match send_to_owner(&provider, since_ms).await {
-                    Ok(()) => return,
-                    Err(error) => match delays.next() {
-                        Some(delay) => {
-                            log::warn!(
-                                "notify the owner that Provider {} has no balance failed, retrying: {error}",
-                                provider.provider_instance_name
-                            );
-                            tokio::time::sleep(*delay).await;
-                        }
-                        None => {
-                            log::error!(
-                                "notify the owner that Provider {} has no balance failed: {error}",
-                                provider.provider_instance_name
-                            );
-                            return;
-                        }
-                    },
+            let sent = retried(
+                &format!("notify the owner that Provider {provider_instance_name} has no balance"),
+                || async {
+                    if !periods.is_current(&provider_instance_name, since_ms) {
+                        return Ok(None);
+                    }
+                    send_to_owner(&provider, since_ms).await.map(Some)
+                },
+            )
+            .await;
+            if let Some(Some(notify_id)) = sent {
+                if !periods.told(&provider_instance_name, since_ms, &notify_id) {
+                    withdraw(&notify_id).await;
                 }
             }
         });
     }
 }
 
-async fn send_to_owner(provider: &ExhaustedProvider, since_ms: u64) -> Result<(), String> {
+/// Calls again after each of `SEND_RETRY_DELAYS`; `None` when every attempt failed.
+async fn retried<T, F>(what: &str, mut call: impl FnMut() -> F) -> Option<T>
+where
+    F: Future<Output = Result<T, String>>,
+{
+    let mut delays = SEND_RETRY_DELAYS.iter();
+    loop {
+        match call().await {
+            Ok(value) => return Some(value),
+            Err(error) => match delays.next() {
+                Some(delay) => {
+                    log::warn!("{what} failed, retrying: {error}");
+                    tokio::time::sleep(*delay).await;
+                }
+                None => {
+                    log::error!("{what} failed: {error}");
+                    return None;
+                }
+            },
+        }
+    }
+}
+
+/// The Provider works again: its notice is closed as resolved.
+async fn withdraw(notify_id: &str) {
+    retried(&format!("withdraw the balance notice {notify_id}"), || async {
+        get_buckyos_api_runtime()
+            .map_err(|error| error.to_string())?
+            .get_msg_center_client()
+            .await
+            .map_err(|error| error.to_string())?
+            .notify_cancel(notify_id, Some(RESOLVED.into()))
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    })
+    .await;
+}
+
+/// Tells the Zone owner; the id of the notice.
+async fn send_to_owner(provider: &ExhaustedProvider, since_ms: u64) -> Result<String, String> {
     let runtime = get_buckyos_api_runtime().map_err(|error| error.to_string())?;
     let config = runtime
         .get_system_config_client()
@@ -236,7 +338,7 @@ async fn send_to_owner(provider: &ExhaustedProvider, since_ms: u64) -> Result<()
         .map_err(|error| error.to_string())?
         .notify_send(balance_notice(&owner, locale, provider, since_ms))
         .await
-        .map(|_| ())
+        .map(|view| view.notify_id)
         .map_err(|error| error.to_string())
 }
 
@@ -349,5 +451,34 @@ mod tests {
         let message = req.prompt.message.as_deref().unwrap();
         assert!(message.contains("provider's website") && !message.contains("(Provider:"));
         assert_eq!(req.source.unwrap().link, None);
+    }
+
+    #[test]
+    fn the_notice_of_a_period_is_withdrawn_when_the_period_ends() {
+        let periods = BalancePeriods::default();
+        assert_eq!(periods.end("sn"), None, "nothing was told");
+
+        assert_eq!(periods.start("sn", 10), None);
+        assert!(periods.is_current("sn", 10));
+        assert!(periods.told("sn", 10, "nt-1"));
+        assert!(!periods.told("other", 10, "nt-x"));
+        assert_eq!(periods.end("other"), None, "another Provider's period");
+        assert_eq!(periods.end("sn").as_deref(), Some("nt-1"));
+        assert_eq!(periods.end("sn"), None, "withdrawn once");
+
+        // It ends before the owner is told: nothing more is sent, and a
+        // notice that went out meanwhile is withdrawn at once.
+        assert_eq!(periods.start("sn", 20), None);
+        assert_eq!(periods.end("sn"), None);
+        assert!(!periods.is_current("sn", 20));
+        assert!(!periods.told("sn", 20, "nt-2"));
+
+        // A period that replaces one still open takes its notice along.
+        assert_eq!(periods.start("sn", 30), None);
+        assert!(periods.told("sn", 30, "nt-3"));
+        assert_eq!(periods.start("sn", 40).as_deref(), Some("nt-3"));
+        assert!(!periods.told("sn", 30, "nt-3"));
+        assert!(periods.told("sn", 40, "nt-4"));
+        assert_eq!(periods.end("sn").as_deref(), Some("nt-4"));
     }
 }

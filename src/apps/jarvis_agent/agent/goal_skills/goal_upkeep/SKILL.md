@@ -45,7 +45,7 @@ Looking up the same thing in every activation is a sign that `fresh` misses some
 
 ## When it keeps failing
 
-`activations_failed_in_a_row` and `works_failed_in_a_row` in `<state>` count it; at three failed activations the user gets a notification that you keep failing.
+`activations_failed_in_a_row` and `works_failed_in_a_row` in `<state>` count it; at three failed activations the user gets a notification that you keep failing; the host withdraws it as resolved once an activation works again.
 
 1. Find out what failed: `<last_error>`, the report of the failed work (`agent-session read-session <sid> --report`), `goal show --activations 5`.
 2. The same approach failed twice: do it another way — another source, a smaller step, another tool. Never a third time.

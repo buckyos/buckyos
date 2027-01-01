@@ -64,6 +64,11 @@ pub(crate) enum HealthTransition {
     BalanceRestored {
         provider_instance_name: String,
     },
+    /// What was observed about a Provider reported without balance was
+    /// forgotten (`clear_provider`): that report is over.
+    BalanceForgotten {
+        provider_instance_name: String,
+    },
 }
 
 pub(crate) type HealthObserver = Arc<dyn Fn(HealthTransition) + Send + Sync>;
@@ -195,10 +200,18 @@ impl ModelHealthRegistry {
     /// Forget what was observed about a Provider's models, after an
     /// administrator changed its configuration.
     pub(crate) fn clear_provider(&self, provider_instance_name: &str) {
-        self.balance_exhausted
+        let forgotten = self
+            .balance_exhausted
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(provider_instance_name);
+        if forgotten {
+            if let Some(observer) = &self.observer {
+                observer(HealthTransition::BalanceForgotten {
+                    provider_instance_name: provider_instance_name.to_owned(),
+                });
+            }
+        }
         let suffix = format!("@{provider_instance_name}");
         self.entries
             .lock()
@@ -401,7 +414,8 @@ mod tests {
         health.record_success("b@sn", "sn", 10.0, 6);
         health.record_success("a@sn", "sn", 10.0, 7);
         health.record_failure("a@sn", "sn", 10.0, HealthFailureKind::BalanceExhausted, 8);
-        // A new configuration of the Provider starts over silently.
+        // A new configuration of the Provider starts over.
+        health.clear_provider("sn");
         health.clear_provider("sn");
         health.record_failure("a@sn", "sn", 10.0, HealthFailureKind::BalanceExhausted, 9);
         let exhausted = |model: &str| HealthTransition::BalanceExhausted {
@@ -416,6 +430,9 @@ mod tests {
                     provider_instance_name: "sn".into()
                 },
                 exhausted("a@sn"),
+                HealthTransition::BalanceForgotten {
+                    provider_instance_name: "sn".into()
+                },
                 exhausted("a@sn"),
             ]
         );
