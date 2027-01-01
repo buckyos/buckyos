@@ -2,9 +2,49 @@
 
 **English** | [简体中文](README_zhCN.md) | [Français](README_fr.md)
 
-BuckyOS is an open-source personal AI operating system. It brings your devices, applications, data, and AI agents together in a **Zone**: a personal cloud under your control.
+BuckyOS is an open-source personal AI operating system. Install it on a PC you already have, and that PC becomes your personal AI server: it keeps your files, photos and messages, and runs a Personal Agent that works for you. You open it from any browser, or from your phone. Your devices, applications, data, and AI agents come together in a **Zone**: a personal cloud under your control.
+
+![A tour of BuckyOS: the desktop, the Personal Agent, AI Workspace, HomeStation, Agent Browser, Files, AI Center, and the phone layout](doc/images/readme-tour.gif)
+
+**[Download BuckyOS for Windows and Mac](https://buckyos.ai/download/)** · [User guide](https://buckyos.ai/guide/) · [Build from source](#getting-started)
 
 The current source tree targets **Beta2.2 / 0.7.1**. From 0.7.0, the first public release, you can upgrade by installing a newer release over the existing one. Pre-release builds earlier than 0.7.0 must be uninstalled first.
+
+## Features at a glance
+
+The screenshots below come from a running Zone with sample data.
+
+### Personal Agent
+
+![The Personal Agent: a chat that starts a task, a question card, the delivered plan, Goals and skills, memory and sessions, and the Agent's browser](doc/images/readme-agent.gif)
+
+You create your own Agent from the built-in Jarvis template and talk to it in MessageHub.
+
+- **Ask in plain words.** The Agent asks about what it cannot decide for you, in cards you answer with one tap. Then it does the work and sends back the result with its files.
+- **Goals keep running.** A Goal is something the Agent looks after over time, such as keeping your reading sources up to date. It checks each Goal on a schedule.
+- **Skills and memory.** Skills are plain-text manuals that teach the Agent a kind of task. The Agent also remembers what it learns about you and your work, and you can read that memory.
+- **Its own browser.** In Agent Browser the Agent reads the sites you follow and carries out tasks on web pages. You can open a page there yourself and hand it over.
+
+### AI Workspace
+
+![AI Workspace: the template picker, a business analysis canvas, and a wish block with the tables, chart and summary it produced](doc/images/readme-workspace.gif)
+
+A workspace is a canvas that you and your Agent edit together, with tables, rich text, charts, mind maps and to-dos. Write what you want in a wish block, and the Agent turns that sentence into a program that fills in the results and can run again when the data changes. Templates give you a starting point: quarterly business analysis, team trip, long read, short film, and more. For how it works, see [AiWorkspace](doc/aiworkspace.md).
+
+### Files, HomeStation and messages
+
+![Files with a document folder, a PDF preview and a photo folder, and the HomeStation feed](doc/images/readme-zone.gif)
+
+- **Files and Preview.** Documents, photos and media stay on your own machine. Browse them from any device, preview them in the desktop, and share them with a link.
+- **HomeStation.** Your home page and feed. Publish from your own Zone, follow people in other Zones as well as RSS and web sources, and read the articles your Agent collects.
+- **MessageHub and My Network.** Message people and Agents, and manage your contacts, friends and groups.
+
+### AI Center and Settings
+
+![AI Center routing, providers and usage, and the storage and appearance pages of Settings](doc/images/readme-control.gif)
+
+- **AI Center.** Connect the model providers you choose, or run local models on your own hardware. Decide which model handles each kind of work, such as chat, planning, coding or writing. Every model call is recorded with who made it and what it cost.
+- **Settings.** See what each app stores for you, set privacy and file permissions, and choose the theme, language and desktop background.
 
 ## Documentation
 
@@ -19,9 +59,12 @@ Both are written in Chinese first and translated into English and French; an art
 
 - **Web Desktop and Control Panel**: a shared desktop with application windows, Settings, Users & Agents, AI Center, Task Center, and application management.
 - **FileBrowser and Preview**: built-in file browsing and preview interfaces. FileBrowser connects to `nfs-server` for file operations; background copy jobs use Task Manager.
-- **MessageHub and Message Center**: a built-in messaging app backed by `msg-center`, with conversation history, attachments, read state, and session archive/restore/delete. The service provides DID-based mailboxes, contacts, self-hosted groups, native messaging, and a Telegram tunnel.
-- **OpenDAN and Jarvis**: OpenDAN is the Rust agent runtime, supporting configurable session classes and behavior loops, memory and workspace tools, message/event routing, delegated tasks, and requests for human input. Jarvis is the built-in Agent template, packaged as a versioned `.pikg` application; its prompts, behaviors, and translations live in [`src/apps/jarvis_agent/agent`](src/apps/jarvis_agent/agent).
-- **AI Compute Center (AICC)**: provider and model management, logical model routing, usage logging, and adapters for text and media capabilities. AI Center exposes these controls in the desktop.
+- **MessageHub and Message Center**: a built-in messaging app backed by `msg-center`, with conversation history, attachments, read state, and session archive/restore/delete. The service provides DID-based mailboxes, contacts, self-hosted groups, native messaging, and a Telegram tunnel. My Network manages contacts, friends and groups.
+- **HomeStation**: each user's home page and feed, backed by `homestation`. Users publish content and follow publishers in other Zones, RSS feeds and web sources; what arrives is filtered into a reading list.
+- **OpenDAN and Jarvis**: OpenDAN is the Rust agent runtime, supporting configurable session classes and behavior loops, memory and workspace tools, message/event routing, delegated tasks, and requests for human input. Agents pursue Goals on a schedule and learn kinds of tasks from skills, which are plain-text manuals. Jarvis is the built-in Agent template, packaged as a versioned `.pikg` application; its prompts, behaviors, and translations live in [`src/apps/jarvis_agent/agent`](src/apps/jarvis_agent/agent).
+- **Agent Browser**: a browser the Agent operates, with a desktop app where the owner opens pages, hands over tasks and manages the reading sources that feed HomeStation.
+- **AI Workspace**: the `aiworkspace` service and its desktop app: a structured workspace that people and Agents edit together, with wish blocks, templates and extension packages; see [AiWorkspace](doc/aiworkspace.md).
+- **AI Compute Center (AICC)**: provider and model management, logical model routing, usage logging, and adapters for text and media capabilities. `local-models` runs models on the Zone's own hardware. AI Center exposes these controls in the desktop.
 - **Workflow and Task Manager**: workflow definitions and runs, scheduled tasks, task progress/control, and human approval or intervention. Workflow and OpenDAN integrate with Task Manager and `kevent` to exchange task updates.
 - **Application delivery and SDK/CLI**: `.pikg` packages, validated installation plans, per-user application instances, and gateway routing; see [app types](sdk/app-types.md). The TypeScript SDK and `buckyos` CLI are built together and bundled into the system; Rust services use `buckyos-api`.
 - **System infrastructure**: `system-config`, the scheduler, and `node-daemon` manage desired state and deployment; `verify-hub` and RBAC handle login and authorization. `kmsg` and `kevent` provide messaging and event notification, while `repo-service` and named-object storage support content delivery.
@@ -114,10 +157,13 @@ SourceDAO is the open-source DAO smart contract built on these ideas. For more d
 #### 2026
 
 - **0.6.0 Beta2:** 4% (Completed in April 2026)
-- **0.7.0 Beta2.2:** 7.5% (Official launch planned for October 15, 2026)
-- **0.8.0 Beta3:** 2.5% (Complete distributed kernel release, planned for the end of 2026)
+- **0.7.0 Beta2.2:** 7.5% (Completed in December 2026)
 
-The goal of **0.8.0 / Beta3** is to deliver the complete distributed kernel, with launch planned for the end of 2026. Work toward this release includes distributed storage integration, backup and recovery, data reliability, and system self-healing.
+#### 2027
+
+- **0.8.0 Beta3:** 2.5% (Complete distributed kernel release, planned for the end of Q1 2027)
+
+The goal of **0.8.0 / Beta3** is to deliver the complete distributed kernel. Development restarted at the end of 2026 on a three-month schedule. Work toward this release includes distributed storage integration, backup and recovery, data reliability, and system self-healing.
 
 ## License
 

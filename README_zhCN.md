@@ -2,9 +2,49 @@
 
 [English](README.md) | **简体中文** | [Français](README_fr.md)
 
-BuckyOS 是一个开源的个人 AI 操作系统，将你的设备、应用、数据和 AI Agent 整合到一个 **Zone** 中，构成由你掌控的个人云。
+BuckyOS 是一个开源的个人 AI 操作系统。把它装在你已有的一台电脑上，这台电脑就成了你的个人 AI 服务器：保存你的文件、照片和消息，运行一个替你做事的个人 Agent。你可以用任何浏览器打开它，也可以用手机。你的设备、应用、数据和 AI Agent 都整合在一个 **Zone** 里，这是由你掌控的个人云。
+
+![BuckyOS 一览：桌面、个人 Agent、AI 工作区、HomeStation、Agent 浏览器、文件、AI 中心，以及手机上的界面](doc/images/readme-tour.zh_CN.gif)
+
+**[下载 BuckyOS（Windows 和 Mac）](https://buckyos.ai/zh/download/)** · [使用指南](https://buckyos.ai/zh/guide/) · [从源码构建](#开始使用)
 
 当前源码面向 **Beta2.2 / 0.7.1**。从第一个公开发布版 0.7.0 起，可以直接覆盖安装升级到新版本。早于 0.7.0 的预发布版本需要先卸载再安装。
+
+## 功能一览
+
+下面的截图来自一个正在运行的 Zone，其中的内容是示例数据。截图用的是英文界面，系统界面本身支持中文。
+
+### 个人 Agent
+
+![个人 Agent：从一句话开始的聊天、提问卡片、交回的方案、Goal 与 Skill、记忆与会话，以及 Agent 的浏览器](doc/images/readme-agent.zh_CN.gif)
+
+用系统内置的 Jarvis 模板创建你自己的 Agent，然后在 MessageHub 里和它对话。
+
+- **用大白话交代。** 遇到不能替你拿主意的地方，Agent 会发来提问卡片，点一下就能回答。问清楚以后它去办，办完把结果连同文件一起发回来。
+- **Goal 会一直跑下去。** Goal 是交给 Agent 长期照看的事，比如让你的阅读源保持更新。它按计划定时检查每个 Goal。
+- **Skill 与记忆。** Skill 是纯文本的手册，教 Agent 怎么办一类事。Agent 还会记住它了解到的关于你和你工作的情况，这些记忆你都可以查看。
+- **它自己的浏览器。** Agent 在“Agent 浏览器”里阅读你关注的网站，在网页上办事。你也可以自己在里面打开一个网页，再把它交给 Agent。
+
+### AI 工作区
+
+![AI 工作区：模板选择、一张经营分析画布，以及许愿格和它生成的表格、图表与结论](doc/images/readme-workspace.zh_CN.gif)
+
+工作区是你和 Agent 一起编辑的画布，里面可以放表格、富文本、图表、思维导图和待办。在许愿格里写下你想要的结果，Agent 会把这句话变成一段程序：程序把结果填进画布，数据变了还可以再跑一遍。可以从模板开始：季度经营分析、团队出游、长文阅读、短片制作等。原理见 [AiWorkspace](doc/zh_CN/aiworkspace.md)。
+
+### 文件、HomeStation 与消息
+
+![文件里的文档文件夹、PDF 预览和照片文件夹，以及 HomeStation 的信息流](doc/images/readme-zone.zh_CN.gif)
+
+- **文件与预览。** 文档、照片和音视频都存在你自己的机器上。在任何设备上浏览，在桌面里直接预览，用链接分享给别人。
+- **HomeStation。** 你的个人主页和信息流。从自己的 Zone 发布内容，关注其他 Zone 里的人，也可以关注 RSS 和网站，并阅读 Agent 替你收集的文章。
+- **MessageHub 与我的网络。** 和人、和 Agent 发消息，管理联系人、好友和群组。
+
+### AI 中心与设置
+
+![AI 中心的模型路由、Provider 和用量，以及设置里的存储和外观页面](doc/images/readme-control.zh_CN.gif)
+
+- **AI 中心。** 接入你选择的模型服务商，也可以在自己的硬件上运行本地模型。聊天、规划、写代码、写作等每一类工作用哪个模型，由你决定。每一次模型调用都有记录：谁调用的，花了多少。
+- **设置。** 查看每个应用替你保存了什么，设置隐私和文件权限，选择主题、语言和桌面背景。
 
 ## 文档
 
@@ -19,9 +59,12 @@ BuckyOS 是一个开源的个人 AI 操作系统，将你的设备、应用、�
 
 - **Web Desktop 与 Control Panel**：统一的桌面环境，支持应用窗口、设置、用户与 Agent 管理、AI Center、Task Center 和应用管理。
 - **FileBrowser 与 Preview**：内置文件浏览和预览界面。FileBrowser 通过 `nfs-server` 执行文件操作，后台复制任务由 Task Manager 管理。
-- **MessageHub 与 Message Center**：内置消息应用，以 `msg-center` 为后端，支持会话历史、附件、已读状态，以及会话归档、恢复和删除。服务层提供基于 DID 的收发箱、联系人、自托管群组、原生消息通信和 Telegram 通道。
-- **OpenDAN 与 Jarvis**：OpenDAN 是基于 Rust 的 Agent Runtime，支持可配置的会话类别与行为循环、记忆和工作区工具、消息与事件路由、任务委派，以及请求人工输入。Jarvis 是系统内置的 Agent 模板，以带版本号的 `.pikg` 应用包交付，提示词、行为配置和翻译资源位于 [`src/apps/jarvis_agent/agent`](src/apps/jarvis_agent/agent)。
-- **AI Compute Center（AICC）**：提供服务商与模型管理、逻辑模型路由、用量日志，以及文本和媒体能力的适配器。桌面中的 AI Center 提供相应的管理界面。
+- **MessageHub 与 Message Center**：内置消息应用，以 `msg-center` 为后端，支持会话历史、附件、已读状态，以及会话归档、恢复和删除。服务层提供基于 DID 的收发箱、联系人、自托管群组、原生消息通信和 Telegram 通道。“我的网络”管理联系人、好友和群组。
+- **HomeStation**：每个用户的个人主页和信息流，以 `homestation` 为后端。用户发布内容，关注其他 Zone 里的发布者、RSS 和网站；收到的内容经过筛选进入阅读列表。
+- **OpenDAN 与 Jarvis**：OpenDAN 是基于 Rust 的 Agent Runtime，支持可配置的会话类别与行为循环、记忆和工作区工具、消息与事件路由、任务委派，以及请求人工输入。Agent 按计划推进 Goal，并通过 skill（纯文本手册）学会办一类事。Jarvis 是系统内置的 Agent 模板，以带版本号的 `.pikg` 应用包交付，提示词、行为配置和翻译资源位于 [`src/apps/jarvis_agent/agent`](src/apps/jarvis_agent/agent)。
+- **Agent 浏览器（Agent Browser）**：由 Agent 操作的浏览器，桌面里有对应的应用：主人在其中打开网页、交代任务，并管理送进 HomeStation 的阅读源。
+- **AI 工作区（AiWorkspace）**：`aiworkspace` 服务及其桌面应用，是人和 Agent 共同编辑的结构化工作区，包含许愿格、模板和扩展包。见 [AiWorkspace](doc/zh_CN/aiworkspace.md)。
+- **AI Compute Center（AICC）**：提供服务商与模型管理、逻辑模型路由、用量日志，以及文本和媒体能力的适配器。`local-models` 在 Zone 自己的硬件上运行模型。桌面中的 AI Center 提供相应的管理界面。
 - **Workflow 与 Task Manager**：支持工作流定义与运行、计划任务、任务进度与控制，以及人工审批或介入。Workflow 和 OpenDAN 与 Task Manager、`kevent` 集成，交换任务状态更新。
 - **应用交付与 SDK/CLI**：支持 `.pikg` 包、经过校验的安装计划、按用户区分的应用实例和网关路由。见 [App 类型](sdk/zh_CN/app-types.md)。TypeScript SDK 与 `buckyos` CLI 一起构建并随系统分发；Rust 服务使用 `buckyos-api`。
 - **系统基础设施**：`system-config`、调度器和 `node-daemon` 管理系统目标状态与部署；`verify-hub` 和 RBAC 负责登录与授权。`kmsg` 和 `kevent` 提供消息与事件通知，`repo-service` 和命名对象存储支持内容交付。
@@ -116,10 +159,13 @@ SourceDAO 是基于以上理念构建的开源 DAO 智能合约。更多详情�
 #### 2026
 
 - **0.6.0 Beta2：** 4%（2026 年 4 月已完成）
-- **0.7.0 Beta2.2：** 7.5%（计划于 2026 年 10 月 15 日正式上线）
-- **0.8.0 Beta3：** 2.5%（完整的分布式内核版本，计划于 2026 年底上线）
+- **0.7.0 Beta2.2：** 7.5%（2026 年 12 月已完成）
 
-**0.8.0 / Beta3** 的目标是交付完整的分布式内核，计划于 2026 年底上线。相关工作包括分布式存储集成、备份恢复、数据可靠性和系统自恢复。
+#### 2027
+
+- **0.8.0 Beta3：** 2.5%（完整的分布式内核版本，计划 2027 年一季度末完成）
+
+**0.8.0 / Beta3** 的目标是交付完整的分布式内核。这个版本在 2026 年底重新启动开发，开发周期按三个月计划。相关工作包括分布式存储集成、备份恢复、数据可靠性和系统自恢复。
 
 ## 许可证
 

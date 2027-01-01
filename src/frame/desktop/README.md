@@ -193,3 +193,7 @@ FB_NFSP_AUTO=1 pnpm exec playwright test tests/e2e/pages/filebrowser.nfsp.spec.t
 夹具自动启动端口 `3262` 的 NFS 和端口 `4178` 的 Vite，创建临时 export/NamedStore，退出时清理；构建目录不在默认 `buckyos/src/target` 时设置 `CARGO_TARGET_DIR`。测试通过真实 HTTP 验证单文件、重复内容不再上传数据、嵌套目录、同名叶子、空文件及落盘字节回读，并确保浏览器未调用旧 NFSP 上传接口。该模式仅模拟 Desktop 外壳，不依赖已安装 Zone；SSO、Gateway 和容器授权需另做 Zone DV。
 
 Canvas 探索性原型已删除；保留的 [Canvas E2E](../../../design/ai-canvas/e2e/README.md) 是历史规范及用户目标材料，当前工作区 app 为 AI Workspace。
+
+## README 截图
+
+仓库根目录三份 README 里的功能截图 GIF，由 [scripts/readme-shots](scripts/readme-shots/README.md) 里的脚本从运行中的 Zone 截取并合成。界面有较大改动时，按那里的说明重做。
