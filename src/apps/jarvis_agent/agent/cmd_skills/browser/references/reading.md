@@ -25,7 +25,11 @@ A garden's title, columns, hidden topics or layout ("leave sports out of my gard
 
 #### Go ahead with an upgrade
 
-`File` is the note the goal wrote, `Goal` its id, `Upgrade` the request's id. Read the file, then hand it to intent analysis: a work session from the note's draft of the task, in the request's `Language`, in the goal's workspace, with `reading_sources` and `goal_handover`, ending with `site upgrade close <Upgrade>` and the revision of goal `<Goal>`. Never start it for a request the owner has not agreed to. The owner declines in their own words ("not now", "leave it"): `site upgrade dismiss <Upgrade>` (the id is in `site status` when the message is not there), then `agent-session goal post <Goal> --msg "<their words>"`. The goal does not ask again.
+`File` is the note the goal wrote, `Goal` its id, `Upgrade` the request's id; `Widens`, when there, names the earlier request(s) this one asks more than. Read the file, then hand it to intent analysis: a work session from the note's draft of the task, titled "Reading source upkeep · <the source's title>" in the request's `Language` (zh-CN: `阅读源维护 · <来源名>`; a request of no source: its own title), in the goal's workspace, with `reading_sources` and `goal_handover`, the task carrying the `Upgrade`, `Widens`, `File` and `Goal` lines as they came, ending with `site upgrade close <Upgrade>` (and each request of `Widens`) and the revision of goal `<Goal>`; the report: `result.upgrade` is `<Upgrade>`. Never start it for a request the owner has not agreed to.
+
+When the work ends, relay its result under the request's title, so that two upgrades are told apart. One that asked again (a new request waits for the owner in Agent Browser: they decide there, you start nothing) or that waits for a fix elsewhere is not done: say which, and that the source stays off meanwhile.
+
+The owner declines in their own words ("not now", "leave it"): `site upgrade dismiss <Upgrade>` (the id is in `site status` when the message is not there), also for the `accepted` request(s) of the same source it asked more than (`site upgrade list`), then `agent-session goal post <Goal> --msg "<their words>"`. The goal does not ask again.
 
 #### Remove a website
 

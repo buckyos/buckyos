@@ -7,6 +7,7 @@ import { MessageSquare, Plus, Square, X } from 'lucide-react'
 import { useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { TaskSheet } from '../shell/PlusSheet'
+import { useSite, useSiteController } from '../site/useSite'
 import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
 import { avatarState, pausedByOwner, type BrowserTask } from '../tasks/model'
 import { statusSentence } from '../tasks/status'
@@ -60,6 +61,8 @@ function Halted({ task, waiting }: { task: BrowserTask; waiting: number }) {
     try { await store.continueQueue() } finally { setBusy(false) }
   }
   const name = taskName(t, task)
+  const site = useSiteController()
+  const upgrade = useSite((snapshot) => Object.keys(snapshot.upgradeWorks).find((id) => snapshot.upgradeWorks[id].sid === task.sid))
   return (
     <div className="ab-task" data-tone={task.state === 'blocked' ? 'attention' : 'failed'} role="status" data-testid="ab-task-halted" data-sid={task.sid} data-state={task.state}>
       <span className="ab-site-dot" aria-hidden />
@@ -72,6 +75,7 @@ function Halted({ task, waiting }: { task: BrowserTask; waiting: number }) {
         {task.line ? <p className="ab-site-sub ab-site-clamp" data-testid="ab-task-halted-line">{task.line}</p> : null}
         <p className="ab-site-sub">{t('agentBrowser.home.tasks.haltedHint', '{{count}} waiting. They start only when you continue.', { count: waiting })}</p>
       </div>
+      {upgrade ? <button type="button" className="ab-button" aria-haspopup="dialog" data-testid="ab-task-upgrade" onClick={() => site.openSheet({ kind: 'upgrade', id: upgrade })}>{t('agentBrowser.site.upgrade.title', 'Upgrade request')}</button> : null}
       <button type="button" className="ab-button ab-button-primary" disabled={busy} data-testid="ab-task-continue" onClick={() => void go()}>{t('agentBrowser.home.tasks.continue', 'Continue')}</button>
     </div>
   )

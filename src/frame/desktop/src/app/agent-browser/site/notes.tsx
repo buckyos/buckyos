@@ -5,18 +5,20 @@ import { X } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
 import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
 import { maintainedBy, sourceOfAdd, type PendingAdd, type PendingGarden } from './controller'
-import { displayState, type Upgrade } from './data'
+import { displayState, upgradeStage, type Upgrade } from './data'
+import { stageText } from './status'
 import { useSite, useSiteController } from './useSite'
 
 export function UpgradeNote({ upgrade }: { upgrade: Upgrade }) {
   const site = useSiteController()
   const { t } = useI18n()
+  const stage = useSite((snapshot) => (snapshot.spider ? upgradeStage(snapshot.spider, upgrade, !!snapshot.upgradeWorks[upgrade.id]?.upstream) : 'open'))
   return (
-    <div className="ab-site-note" data-tone="attention" data-testid="ab-site-upgrade" data-upgrade={upgrade.id}>
+    <div className="ab-site-note" data-tone={stage === 'open' || stage === 'waiting_decision' ? 'attention' : stage === 'processing' ? 'busy' : 'idle'} data-testid="ab-site-upgrade" data-upgrade={upgrade.id} data-stage={stage}>
       <span className="ab-site-dot" aria-hidden />
       <div className="ab-site-text">
         <p className="ab-site-main">{upgrade.title}</p>
-        <p className="ab-site-sub ab-site-clamp">{upgrade.summary}</p>
+        <p className="ab-site-sub ab-site-clamp">{stage === 'open' ? upgrade.summary : stageText(t, stage)}</p>
       </div>
       <button type="button" className="ab-button" aria-haspopup="dialog" data-testid="ab-site-upgrade-open" onClick={() => site.openSheet({ kind: 'upgrade', id: upgrade.id })}>{t('agentBrowser.site.upgrade.review', 'Review')}</button>
     </div>

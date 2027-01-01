@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { AGENT, GOAL, HN, NIKKEI, SPIDER_KEY, YAHOO, addressInput, asks, blockOrder, home, moment, noHorizontalScroll, openApp, opened, preset, put, recommended, recordAsks, rpc, sample, seed, shot, sourceRow, spiderNow, spiderObjects, type MockWindow, type Source } from '../fixtures/agentBrowserSite'
+import { AGENT, AGENT_DID, GOAL, HN, NIKKEI, SPIDER_KEY, YAHOO, addressInput, asks, blockOrder, home, moment, noHorizontalScroll, openApp, opened, preset, put, recommended, recordAsks, rpc, sample, seed, shot, sourceRow, spiderNow, spiderObjects, type MockWindow, type Source } from '../fixtures/agentBrowserSite'
 import { pickZone, putZoneFile, selectDialog } from '../fixtures/selectDialog'
 
 /**
@@ -22,6 +22,7 @@ const HOMESTATION = [
 ]
 const LINK = `/?agent_browser=${AGENT}`
 const block = (page: Page, name: string) => page.getByTestId(`ab-home-${name}`)
+const notifyStatus = (page: Page, id: string) => page.evaluate((given) => (window as unknown as { __messageHubMockNotify: { view(id: string): { status: string } } }).__messageHubMockNotify.view(given).status, id)
 const mock = <T,>(page: Page, run: (control: MockWindow['__agentBrowserMock'], agent: string) => T) =>
   page.evaluate(([source, agent]) => (new Function('control', 'agent', `return (${source})(control, agent)`))((window as unknown as MockWindow).__agentBrowserMock, agent), [run.toString(), AGENT] as const) as Promise<Awaited<T>>
 
@@ -477,25 +478,43 @@ test('bookmarks are imported from a file of the Zone: one entry per website, non
   await expect(adds.nth(0)).toHaveAttribute('data-key', 'www-itmedia-co-jp')
 })
 
-test('an upgrade request is answered from its link: "Upgrade" asks the Agent in the fixed format and records it, "Not now" only records it', async ({ page }, testInfo) => {
+test('an upgrade request is answered from its link: "Upgrade" asks the Agent in the fixed format, records it and says where it went; "Not now" only records it; either marks its notification read', async ({ page }, testInfo) => {
   await seed(page, {
     spider: spiderObjects((spider) => {
       spider.upgrades.push({ id: 'translate-model', title: '翻译模型要换', summary: '现在的翻译模型下月停用，建议换成同一家的新版本。', file: 'upgrades/2026-11-25-translate-model.md', goal_id: GOAL, opened_at: 1764003000000, state: 'open' })
     }),
+    notifies: [
+      { id: 'n-upgrade', title: 'Hacker News needs an upgrade', link: `${LINK}&upgrade=hn-comments-layout`, minutesAgo: 90 },
+      { id: 'n-model', title: 'The translation model is retired next month', link: `/?agent_browser=${AGENT_DID}&upgrade=translate-model`, minutesAgo: 30 },
+      { id: 'n-source', title: 'Hacker News is added', link: `${LINK}&source=${HN}`, minutesAgo: 5 },
+    ],
   })
   await openApp(page, `&agent_browser=${AGENT}&upgrade=hn-comments-layout`)
   expect(new URL(page.url()).search).toBe('?scenario=normal')
   await expect(page.getByTestId('agent-browser')).toHaveAttribute('data-view', 'home')
   const sheet = page.getByTestId('ab-upgrade-sheet')
+  const request = page.getByTestId('ab-upgrade')
   await expect(sheet).toContainText('Hacker News 的评论页改版了')
   await expect(sheet).toContainText('评论改成按需加载，现在只能取到前 3 条。要改成用浏览器取，或者不再收评论。')
+  await expect(request).toHaveAttribute('data-stage', 'open')
+  await expect(page.getByTestId('ab-upgrade-record')).toHaveCount(0)
   await noHorizontalScroll(page)
   await shot(page, testInfo, 'upgrade-sheet')
   expect(await rpc(page, 'browser.ensure')).toEqual([])
+  expect(await notifyStatus(page, 'n-upgrade')).toBe('open')
 
+  // "Upgrade": the request stays on the page, which now says who does it and where the result comes.
   const before = Date.now()
   await page.getByTestId('ab-upgrade-accept').tap()
-  await expect(sheet).toHaveCount(0)
+  await expect(request).toHaveAttribute('data-stage', 'processing')
+  await expect(page.getByTestId('ab-upgrade-stage')).toHaveText('Accepted, in progress')
+  await expect(page.getByTestId('ab-upgrade-hint')).toHaveText('CodeAssistant is doing this upgrade. Its progress and result come in your “Browser” conversation with CodeAssistant.')
+  await expect(page.getByTestId('ab-upgrade-accept')).toHaveCount(0)
+  await expect(page.getByTestId('ab-upgrade-dismiss')).toHaveCount(0)
+  await expect(page.getByTestId('ab-upgrade-file')).toHaveText('upgrades/2026-11-24-hn-comments-layout.md')
+  await expect(page.getByTestId('ab-upgrade-decision')).toContainText('Upgrade, ')
+  await noHorizontalScroll(page)
+  await shot(page, testInfo, 'upgrade-accepted')
   expect(await asks(page)).toEqual([[
     'Please go ahead with this upgrade of my reading site.',
     'Upgrade: hn-comments-layout',
@@ -507,10 +526,22 @@ test('an upgrade request is answered from its link: "Upgrade" asks the Agent in 
   const accepted = spider.upgrades.find((upgrade) => upgrade.id === 'hn-comments-layout')!
   expect(accepted.state).toBe('accepted')
   expect(accepted.decided_at).toBeGreaterThanOrEqual(before)
+  expect(Object.keys(accepted).sort()).toEqual(['decided_at', 'file', 'goal_id', 'id', 'opened_at', 'source', 'state', 'summary', 'title'])
   expect(spider.sources).toHaveLength(3)
   expect(spider.gardens).toEqual({})
   expect(spider.updated_by).toBe('did:bns:alice')
   await expect(sourceRow(page, HN)).not.toHaveAttribute('data-state', 'needs_upgrade')
+  // Its notification is read; the others are as they were.
+  await expect.poll(() => notifyStatus(page, 'n-upgrade')).toBe('read')
+  await expect(page.locator('[data-notify="n-upgrade"]')).toHaveAttribute('data-status', 'read')
+  expect([await notifyStatus(page, 'n-model'), await notifyStatus(page, 'n-source')]).toEqual(['open', 'open'])
+
+  // "View progress" is the conversation with the Agent.
+  await page.getByTestId('ab-upgrade-progress').tap()
+  await expect(sheet).toHaveCount(0)
+  await expect(page.getByTestId('ab-chat-sheet')).toBeVisible()
+  await page.getByTestId('ab-chat-sheet-close').tap()
+  await expect(page.getByTestId('ab-chat-sheet')).toHaveCount(0)
 
   // A request about no single source shows with what needs the owner; "Not now" writes nothing to the Agent.
   const note = block(page, 'status').getByTestId('ab-site-upgrade')
@@ -523,6 +554,238 @@ test('an upgrade request is answered from its link: "Upgrade" asks the Agent in 
   spider = await spiderNow(page)
   expect(spider.upgrades.map((upgrade) => upgrade.state)).toEqual(['accepted', 'dismissed'])
   expect(await asks(page)).toHaveLength(1)
+  await expect.poll(() => notifyStatus(page, 'n-model')).toBe('read')
+  expect(await notifyStatus(page, 'n-source')).toBe('open')
+
+  // The link of a request that was answered shows its record: the write-up, the answer and when.
+  await page.locator('[data-notify="n-model"]').tap()
+  await expect(request).toHaveAttribute('data-upgrade', 'translate-model')
+  await expect(request).toHaveAttribute('data-stage', 'dismissed')
+  await expect(page.getByTestId('ab-upgrade-stage')).toHaveText('Not now')
+  await expect(page.getByTestId('ab-upgrade-file')).toHaveText('upgrades/2026-11-25-translate-model.md')
+  await expect(page.getByTestId('ab-upgrade-decision')).toContainText(`Not now, ${await moment(page, spider.upgrades[1].decided_at!)}`)
+  await expect(page.getByTestId('ab-upgrade-dismiss')).toHaveCount(0)
+  await expect(page.getByTestId('ab-upgrade-progress')).toHaveCount(0)
+})
+
+test('"View progress" opens the conversation at the message that asked for this upgrade', async ({ page }) => {
+  await seed(page, {
+    spider: spiderObjects((spider) => {
+      spider.upgrades.push({ id: 'translate-model', title: '翻译模型要换', summary: '现在的翻译模型下月停用。', file: 'upgrades/2026-11-25-translate-model.md', goal_id: GOAL, opened_at: 1764003000000, state: 'open' })
+    }),
+  })
+  await openApp(page, `&agent_browser=${AGENT}&upgrade=hn-comments-layout`)
+  const request = page.getByTestId('ab-upgrade')
+  await page.getByTestId('ab-upgrade-accept').tap()
+  await expect(request).toHaveAttribute('data-stage', 'processing')
+  await page.getByTestId('ab-upgrade-sheet-close').tap()
+  await block(page, 'status').getByTestId('ab-site-upgrade-open').tap()
+  await expect(request).toHaveAttribute('data-upgrade', 'translate-model')
+  await page.getByTestId('ab-upgrade-accept').tap()
+  await expect(request).toHaveAttribute('data-stage', 'processing')
+  await page.getByTestId('ab-upgrade-sheet-close').tap()
+  // What was asked is in the conversation, with other messages after it.
+  const [first, second] = await asks(page)
+  await page.getByTestId('ab-agent-fab').tap()
+  const chat = page.getByTestId('ab-chat-sheet')
+  const composer = chat.getByTestId('message-composer').getByRole('textbox')
+  for (const text of [first, second, ...Array.from({ length: 12 }, (_, index) => `A later message ${index + 1}\n\n\n\n.`)]) {
+    await composer.fill(text)
+    await composer.press('Enter')
+    await expect(composer).toHaveValue('')
+    await expect(chat.getByText(text.split('\n')[1] || text.split('\n')[0]).last()).toBeAttached()
+  }
+  await page.getByTestId('ab-chat-sheet-close').tap()
+
+  await sourceRow(page, HN).scrollIntoViewIfNeeded()
+  await page.locator(`[data-testid="ab-source-more"][data-source="${HN}"]`).tap()
+  await page.getByTestId('ab-source-sheet').getByTestId('ab-site-upgrade-open').tap()
+  await expect(request).toHaveAttribute('data-upgrade', 'hn-comments-layout')
+  await page.getByTestId('ab-upgrade-progress').tap()
+  await expect(chat).toBeVisible()
+  const asked = chat.locator('[data-highlight]')
+  await expect(asked).toHaveCount(1)
+  await expect(asked).toContainText('Upgrade: hn-comments-layout')
+  await expect(asked).toBeInViewport()
+})
+
+test('two upgrades in a row: the result of each work goes back to its own request, which says what it is at', async ({ page }, testInfo) => {
+  const diagnosis = 'The shared fetcher drops the session cookie on a redirect, so every page of the site is the sign-in page. Seen with: site try news-yahoo-co-jp.'
+  await seed(page, {
+    spider: spiderObjects((spider) => {
+      spider.upgrades.push({ id: 'yahoo-login-wall', source: YAHOO, title: 'Yahoo!ニュースの記事が取れなくなった', summary: '記事ページがログインを求めるようになりました。取得方法を変える必要があります。', file: 'upgrades/2026-11-25-yahoo-login-wall.md', goal_id: GOAL, opened_at: 1764003000000, state: 'open' })
+    }),
+    notifies: [
+      { id: 'n-hn', title: 'Hacker News needs an upgrade', link: `${LINK}&upgrade=hn-comments-layout`, minutesAgo: 90 },
+      { id: 'n-yahoo', title: 'Yahoo!ニュース needs an upgrade', link: `${LINK}&upgrade=yahoo-login-wall`, minutesAgo: 60 },
+    ],
+  })
+  await openApp(page)
+  // The works are the browser conversation's: it is started the first time the owner opens it.
+  await page.getByTestId('ab-agent-fab').tap()
+  await expect(page.getByTestId('ab-chat-sheet')).toBeVisible()
+  await expect.poll(async () => (await rpc(page, 'browser.bind_default')).length).toBeGreaterThan(0)
+  await page.getByTestId('ab-chat-sheet-close').tap()
+  const sheet = page.getByTestId('ab-upgrade-sheet')
+  const request = page.getByTestId('ab-upgrade')
+  for (const [notify, upgrade] of [['n-hn', 'hn-comments-layout'], ['n-yahoo', 'yahoo-login-wall']]) {
+    await page.locator(`[data-notify="${notify}"]`).tap()
+    await expect(request).toHaveAttribute('data-upgrade', upgrade)
+    await page.getByTestId('ab-upgrade-accept').tap()
+    await expect(request).toHaveAttribute('data-stage', 'processing')
+    await page.getByTestId('ab-upgrade-sheet-close').tap()
+    await expect(sheet).toHaveCount(0)
+  }
+  expect((await asks(page)).map((text) => text.split('\n')[1])).toEqual(['Upgrade: hn-comments-layout', 'Upgrade: yahoo-login-wall'])
+  await expect.poll(async () => [await notifyStatus(page, 'n-hn'), await notifyStatus(page, 'n-yahoo')]).toEqual(['read', 'read'])
+
+  // The Agent's side: a work for each, one after the other. The first is made and its request closed; the second
+  // ends blocked on a fix that is not the Agent's to make, and says so in its result.
+  const spider = await spiderNow(page)
+  const closedAt = Date.now()
+  Object.assign(spider.upgrades[0], { state: 'closed', decided_at: closedAt })
+  await put(page, SPIDER_KEY, spider)
+  await mock(page, (control, agent) => {
+    const first = control.tasks.add(agent, 'Reading source upkeep · Hacker News')
+    control.tasks.add(agent, 'Reading source upkeep · Yahoo!ニュース')
+    control.tasks.add(agent, 'Compare two laptops')
+    control.tasks.succeed(agent, first, { goal_id: 'goal-weekly-report', upgrade: 'hn-comments-layout' })
+  })
+  await mock(page, (control, agent) => control.tasks.block(agent, 'Waits for a fix of the shared fetcher.', undefined, {
+    goal_id: 'goal-weekly-report',
+    upgrade: 'yahoo-login-wall',
+    upstream: 'The shared fetcher drops the session cookie on a redirect, so every page of the site is the sign-in page. Seen with: site try news-yahoo-co-jp.',
+  }))
+
+  // The task the queue stopped after leads to its request, which waits for the fix and shows the diagnosis.
+  const halted = page.getByTestId('ab-task-halted')
+  await expect(halted).toContainText('Reading source upkeep · Yahoo!ニュース', { timeout: 15_000 })
+  await expect(halted.getByTestId('ab-task-upgrade')).toBeVisible({ timeout: 15_000 })
+  await halted.getByTestId('ab-task-upgrade').tap()
+  await expect(request).toHaveAttribute('data-upgrade', 'yahoo-login-wall')
+  await expect(request).toHaveAttribute('data-stage', 'waiting_upstream')
+  await expect(page.getByTestId('ab-upgrade-stage')).toHaveText('Waiting for an upstream fix')
+  await expect(page.getByTestId('ab-upgrade-hint')).toContainText('CodeAssistant cannot fix this from your Zone')
+  await expect(page.getByTestId('ab-upgrade-upstream')).toHaveText(diagnosis)
+  await expect(page.getByTestId('ab-upgrade-work')).toHaveText('Reading source upkeep · Yahoo!ニュース')
+  await expect(page.getByTestId('ab-upgrade-progress')).toBeVisible()
+  await noHorizontalScroll(page)
+  await shot(page, testInfo, 'upgrade-upstream')
+  await page.getByTestId('ab-upgrade-sheet-close').tap()
+
+  // The other request is done, with its own work.
+  await page.locator('[data-notify="n-hn"]').tap()
+  await expect(request).toHaveAttribute('data-upgrade', 'hn-comments-layout')
+  await expect(request).toHaveAttribute('data-stage', 'done')
+  await expect(page.getByTestId('ab-upgrade-stage')).toHaveText('Done')
+  await expect(page.getByTestId('ab-upgrade-work')).toHaveText('Reading source upkeep · Hacker News')
+  await expect(page.getByTestId('ab-upgrade-decision')).toHaveText(await moment(page, closedAt))
+  await expect(page.getByTestId('ab-upgrade-upstream')).toHaveCount(0)
+  await page.getByTestId('ab-upgrade-sheet-close').tap()
+
+  // The source's own page says what its request waits for.
+  await page.locator(`[data-testid="ab-source-more"][data-source="${YAHOO}"]`).tap()
+  const note = page.getByTestId('ab-source-sheet').getByTestId('ab-site-upgrade')
+  await expect(note).toHaveAttribute('data-stage', 'waiting_upstream')
+  await expect(note).toContainText('Waiting for an upstream fix')
+})
+
+test('an upgrade that takes more than was agreed asks again: the earlier request waits for that decision, and "Not now" ends both', async ({ page }, testInfo) => {
+  await seed(page, {
+    spider: spiderObjects((spider) => {
+      Object.assign(spider.upgrades[0], { state: 'accepted', decided_at: 1764000000000 })
+      spider.upgrades.push({ id: 'hn-comments-browser', source: HN, title: 'Hacker News 的评论要用浏览器取', summary: '原来只同意改解析。实际要让这个来源走浏览器、用你的登录。', file: 'upgrades/2026-11-26-hn-comments-browser.md', goal_id: GOAL, opened_at: 1764100000000, state: 'open' })
+    }),
+    notifies: [
+      { id: 'n-first', title: 'Hacker News needs an upgrade', link: `${LINK}&upgrade=hn-comments-layout`, minutesAgo: 900, status: 'read' },
+      { id: 'n-wider', title: 'The Hacker News upgrade needs more than you agreed to', link: `${LINK}&upgrade=hn-comments-browser`, minutesAgo: 3 },
+    ],
+  })
+  await openApp(page, `&agent_browser=${AGENT}&upgrade=hn-comments-layout`)
+  const sheet = page.getByTestId('ab-upgrade-sheet')
+  const request = page.getByTestId('ab-upgrade')
+  // The earlier request: nothing to decide here, it waits for the newer one.
+  await expect(request).toHaveAttribute('data-upgrade', 'hn-comments-layout')
+  await expect(request).toHaveAttribute('data-stage', 'waiting_decision')
+  await expect(page.getByTestId('ab-upgrade-stage')).toHaveText('Waiting for your decision on a newer request')
+  await expect(page.getByTestId('ab-upgrade-hint')).toContainText('asks again: “Hacker News 的评论要用浏览器取”. Nothing more is changed until you decide on that request.')
+  await expect(page.getByTestId('ab-upgrade-accept')).toHaveCount(0)
+  await expect(page.getByTestId('ab-upgrade-progress')).toHaveCount(0)
+  await shot(page, testInfo, 'upgrade-waiting-decision')
+
+  // The newer request shows what was agreed before and what is asked now.
+  await page.getByTestId('ab-upgrade-newer').tap()
+  await expect(request).toHaveAttribute('data-upgrade', 'hn-comments-browser')
+  await expect(request).toHaveAttribute('data-stage', 'open')
+  await expect(request).toContainText('原来只同意改解析。实际要让这个来源走浏览器、用你的登录。')
+  const earlier = page.getByTestId('ab-upgrade-earlier')
+  await expect(earlier).toHaveAttribute('data-upgrade', 'hn-comments-layout')
+  await expect(earlier).toContainText('This asks for more than you agreed to before:')
+  await expect(earlier).toContainText('Hacker News 的评论页改版了')
+  await expect(earlier).toContainText('评论改成按需加载，现在只能取到前 3 条。')
+  await expect(page.getByTestId('ab-upgrade-hint')).toContainText('“Not now” also ends the earlier request.')
+  await noHorizontalScroll(page)
+  await shot(page, testInfo, 'upgrade-wider')
+  // Until the owner decides nothing was asked of the Agent, and the source still waits for the decision.
+  expect(await asks(page)).toEqual([])
+  await expect(sourceRow(page, HN)).toHaveAttribute('data-state', 'needs_upgrade')
+
+  const before = Date.now()
+  await page.getByTestId('ab-upgrade-dismiss').tap()
+  await expect(sheet).toHaveCount(0)
+  const spider = await spiderNow(page)
+  expect(spider.upgrades.map((upgrade) => `${upgrade.id}:${upgrade.state}`)).toEqual(['hn-comments-layout:dismissed', 'hn-comments-browser:dismissed'])
+  expect(spider.upgrades[0].decided_at).toBe(spider.upgrades[1].decided_at)
+  expect(spider.upgrades[1].decided_at).toBeGreaterThanOrEqual(before)
+  expect(Object.keys(spider.upgrades[0]).sort()).toEqual(['decided_at', 'file', 'goal_id', 'id', 'opened_at', 'source', 'state', 'summary', 'title'])
+  expect(await asks(page)).toEqual([])
+  await expect.poll(() => notifyStatus(page, 'n-wider')).toBe('read')
+  expect(await mock(page, (control, agent) => control.tasks.list(agent).length)).toBe(0)
+
+  // Either link now shows a request that is over: there is nothing to tap a second time.
+  for (const notify of ['n-first', 'n-wider']) {
+    await page.locator(`[data-notify="${notify}"]`).tap()
+    await expect(request).toHaveAttribute('data-stage', 'dismissed')
+    await expect(page.getByTestId('ab-upgrade-accept')).toHaveCount(0)
+    await expect(page.getByTestId('ab-upgrade-dismiss')).toHaveCount(0)
+    await page.getByTestId('ab-upgrade-sheet-close').tap()
+  }
+  expect(await asks(page)).toEqual([])
+})
+
+test('"Upgrade" on the wider request names the request it widens, and is sent once however often it is tapped', async ({ page }) => {
+  await seed(page, {
+    spider: spiderObjects((spider) => {
+      Object.assign(spider.upgrades[0], { state: 'accepted', decided_at: 1764000000000 })
+      spider.upgrades.push({ id: 'hn-comments-browser', source: HN, title: 'Hacker News 的评论要用浏览器取', summary: '原来只同意改解析。实际要让这个来源走浏览器、用你的登录。', file: 'upgrades/2026-11-26-hn-comments-browser.md', goal_id: GOAL, opened_at: 1764100000000, state: 'open' })
+    }),
+  })
+  await openApp(page, `&agent_browser=${AGENT}&upgrade=hn-comments-browser`)
+  const request = page.getByTestId('ab-upgrade')
+  await expect(request).toHaveAttribute('data-stage', 'open')
+  await page.getByTestId('ab-upgrade-accept').evaluate((button: HTMLButtonElement) => {
+    button.click()
+    button.click()
+    button.click()
+  })
+  await expect(request).toHaveAttribute('data-stage', 'processing')
+  await expect(page.getByTestId('ab-upgrade-accept')).toHaveCount(0)
+  expect(await asks(page)).toEqual([[
+    'Please go ahead with this upgrade of my reading site.',
+    'Upgrade: hn-comments-browser',
+    'Widens: hn-comments-layout',
+    'File: upgrades/2026-11-26-hn-comments-browser.md',
+    `Goal: ${GOAL}`,
+    'Language: en',
+  ].join('\n')])
+  const spider = await spiderNow(page)
+  expect(spider.upgrades.map((upgrade) => upgrade.state)).toEqual(['accepted', 'accepted'])
+  // The earlier request is in progress again, with the newer one.
+  await page.getByTestId('ab-upgrade-sheet-close').tap()
+  await page.locator(`[data-testid="ab-source-more"][data-source="${HN}"]`).tap()
+  const notes = page.getByTestId('ab-source-sheet').getByTestId('ab-site-upgrade')
+  await expect(notes).toHaveCount(2)
+  expect(await notes.evaluateAll((items) => items.map((item) => `${item.getAttribute('data-upgrade')}:${item.getAttribute('data-stage')}`))).toEqual(['hn-comments-layout:processing', 'hn-comments-browser:processing'])
 })
 
 test('an answer is written into spider.json as it is now: what the Agent wrote meanwhile is kept', async ({ page }) => {

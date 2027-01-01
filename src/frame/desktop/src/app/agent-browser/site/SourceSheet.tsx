@@ -9,7 +9,7 @@ import { formatMoment } from './format'
 import { Sheet } from '../shell/Sheet'
 import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
 import { jobOf, maintainedBy, type SourceAction } from './controller'
-import { displayState, openUpgrades } from './data'
+import { displayState } from './data'
 import { MaintainerNote } from './ManagePanel'
 import { UpgradeNote } from './notes'
 import { addedText, pendingText, sourceText } from './status'
@@ -77,7 +77,7 @@ export function SourceSheet({ id, onClose }: { id: string; onClose: () => void }
       </dl>
       {feed?.status.pending ? <p className="ab-source-more" data-testid="ab-source-pending" data-reason={feed.status.pending.reason}>{pendingText(t, feed.status.pending)}</p> : null}
       {state === 'failed' && source.state !== 'failed' && feed?.status.error?.message ? <p className="ab-source-more ab-source-raw" data-testid="ab-source-error">{feed.status.error.message}</p> : null}
-      {openUpgrades(spider, source.id).map((upgrade) => <UpgradeNote key={upgrade.id} upgrade={upgrade} />)}
+      {spider.upgrades.filter((upgrade) => upgrade.source === source.id && (upgrade.state === 'open' || upgrade.state === 'accepted')).map((upgrade) => <UpgradeNote key={upgrade.id} upgrade={upgrade} />)}
       {mine ? null : <MaintainerNote />}
       <ul className="ab-list" data-testid="ab-source-actions">
         {actions.map((action) => (

@@ -2,7 +2,7 @@
  * MessageHub shows a conversation with one of the owner's own Agents: a question of the Agent (`ask_user`) is
  * answered in the composer, and while the Agent handles the message in front the Turn can be stopped from here. */
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { LoadingOrb } from '../../../components/LoadingOrb'
 import { messageObjId } from '../../../components/conversation/history/relations'
 import type { MessageObject } from '../../../components/conversation/model/msgobj'
@@ -10,6 +10,7 @@ import { SessionConversation } from '../../../components/conversation/SessionCon
 import { useI18n } from '../../../i18n/provider'
 import { desktopUIStore } from '../../../models/DesktopUIDataModel'
 import type { ConversationContext } from '../extensions'
+import { upgradeOf } from '../site/messages'
 import { useAgentBrowser, useAgentBrowserStore } from '../store/context'
 import { ensureBrowserSession } from './session'
 import './conversation.css'
@@ -42,6 +43,7 @@ export function ThingConversation() {
   const conversations = useAgentBrowser((snapshot) => snapshot.conversations)
   const agent = useAgentBrowser((snapshot) => snapshot.agent)
   const session = useAgentBrowser((snapshot) => snapshot.session)
+  const upgrade = useAgentBrowser((snapshot) => snapshot.chatUpgrade)
   const [found, setFound] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [failure, setFailure] = useState(-1)
@@ -57,6 +59,15 @@ export function ThingConversation() {
 
   const name = agent?.name ?? ''
   const conversation = store.conversationContext()
+  const hub = conversation?.hub
+  const context = conversation?.context
+  const focus = useSyncExternalStore(
+    useCallback((changed: () => void) => hub?.subscribe(changed) ?? (() => undefined), [hub]),
+    () => {
+      const asked = hub && context && shown && upgrade ? hub.reader(context, shown.id).timeline?.findLast((message) => upgradeOf(message.content.content ?? '') === upgrade) : undefined
+      return (asked && messageObjId(asked)) ?? null
+    },
+  )
   if (conversations === 'unavailable') {
     return <Status testId="ab-conversation-unavailable" title={t('agentBrowser.chat.unavailable', 'Your conversations cannot be reached right now.')} detail={t('agentBrowser.chat.unavailableHint', 'You can keep browsing. Try again to talk to {{name}}.', { name })} action={{ label: t('common.retry'), onClick: () => store.retryConversations() }} />
   }
@@ -69,6 +80,7 @@ export function ThingConversation() {
         placeholder={t('agentBrowser.chat.input', 'Message {{name}}…', { name })}
         emptyLabel={t('agentBrowser.chat.empty', 'Tell {{name}} what you want done. It works in this browser and asks here when it needs something from you.', { name })}
         readOnlyLabel={t('agentBrowser.chat.readOnly', 'Nothing can be sent in this conversation.')}
+        focusMessageId={focus}
         onOpenMessage={(message) => openInMessageHub(conversation, shown.id, message)}
       />
     )

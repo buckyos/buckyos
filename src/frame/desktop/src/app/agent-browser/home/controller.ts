@@ -259,6 +259,18 @@ export class HomeController {
     if (launch.chat) this.store.setChatOpen(true)
   }
 
+  async seenUpgrades(ids: string[]) {
+    try {
+      const services = await getHomeServices()
+      const seen = (await services.notifies()).filter((item) => item.status === 'open' && ids.includes(this.launchOf(item)?.upgrade ?? '')).map((item) => item.notifyId)
+      if (seen.length === 0) return
+      this.set({ notifies: this.snapshot.notifies?.map((row) => (seen.includes(row.notifyId) ? { ...row, status: 'read' } : row)) ?? null })
+      await Promise.all(seen.map((notifyId) => services.ackNotify(notifyId).catch(() => undefined)))
+    } catch {
+      return
+    }
+  }
+
   /** "Got it": the notification is dismissed (`notify.dismiss`, archived for MessageHub too) and leaves the list. */
   async dismissNotify(item: ActivityNotifyItem) {
     this.set({ notifies: this.snapshot.notifies?.filter((row) => row.notifyId !== item.notifyId) ?? null })

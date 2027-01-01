@@ -137,7 +137,8 @@ design/opendan/protocol/Personal Site Protocol.md (Spider Library Protocol).
                                     --data (what site try wrote) or of the bucket, the way
                                     HomeStation's read API gives it
   site upgrade open <id> --title .. --summary .. --file <path> [--source <id>] [--goal <id>]
-  site upgrade close <id>           the upgrade was made
+  site upgrade close <id>           the upgrade was made; the notification the Goal sent for it
+                                    (key upgrade:<goal_id>:<id>) is withdrawn as resolved
   site upgrade dismiss <id>         the user said no to it
   site upgrade list                 upgrade requests: what a Goal asks the user to have rebuilt
   site reading [--days 7] [--json]  what the user read lately
@@ -602,6 +603,35 @@ export function decideUpgrade(spider: Spider, id: string, state: "closed" | "dis
   found.state = state;
   found.decided_at = now;
   return found;
+}
+
+export async function withdrawUpgradeNotice(
+  upgrade: Upgrade,
+  agent: string | undefined,
+  call: (<T>(method: string, params: unknown) => Promise<T>) | null,
+  session?: string,
+): Promise<string> {
+  if (!call || !agent) return "its notification stays: this session does not reach the Agent Service";
+  try {
+    const sent = await call<{ notify_id: string }>("notify.send", {
+      request: {
+        to_user: "",
+        kind: "notice",
+        level: "quiet",
+        prompt: { title: upgrade.title },
+        source: {
+          goal_id: upgrade.goal_id,
+          link: `/?agent_browser=${agent}&upgrade=${upgrade.id}`,
+          ...(session ? { session_id: session } : {}),
+        },
+        idempotency_key: `upgrade:${upgrade.goal_id}:${upgrade.id}`,
+      },
+    });
+    await call("notify.cancel", { notify_id: sent.notify_id, reason: "resolved" });
+    return "its notification is withdrawn as resolved";
+  } catch (err) {
+    return `its notification stays: ${serviceError(err).message}`;
+  }
 }
 
 const SOURCE_FIELDS = ["title", "every_secs", "max_new", "keep_days", "comments", "state", "note"];
@@ -1393,7 +1423,15 @@ export async function run(argv: string[]): Promise<never> {
           await bucket.updateSpider((spider) => {
             decided = decideUpgrade(spider, id, action === "close" ? "closed" : "dismissed");
           }, by);
-          return { summary: `the upgrade request ${id} is ${decided.state}`, detail: decided };
+          if (action !== "close") return { summary: `the upgrade request ${id} is ${decided.state}`, detail: decided };
+          const access = agentServiceAccess();
+          const notice = await withdrawUpgradeNotice(
+            decided,
+            Deno.env.get("OPENDAN_AGENT_DID"),
+            access && ((method, params) => callAgentService(access.endpoint, access.token, method, params, 15_000)),
+            Deno.env.get("OPENDAN_SESSION_ID"),
+          );
+          return { summary: `the upgrade request ${id} is ${decided.state}; ${notice}`, detail: decided };
         });
       }
       usage(

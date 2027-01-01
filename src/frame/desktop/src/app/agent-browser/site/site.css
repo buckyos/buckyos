@@ -69,6 +69,12 @@
 .ab-upgrade-title { padding: 2px 0 8px; font-size: 16px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
 .ab-upgrade-summary { line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ab-upgrade-hint { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--ab-wash); color: var(--cp-muted); font-size: 13px; line-height: 1.5; }
+.ab-upgrade-earlier { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--cp-border); border-radius: 10px; }
+.ab-upgrade-earlier-title { padding: 2px 0 4px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.ab-upgrade-stage { margin-top: 12px; font-weight: 600; }
+.ab-upgrade-stage + .ab-upgrade-hint { margin-top: 6px; }
+.ab-upgrade-diagnosis { margin-top: 8px; padding: 0 12px; font-size: 13px; }
+.ab-upgrade .ab-manage-facts { margin-top: 12px; padding: 0; }
 
 /* "Manage": the maintenance Goal, what is recorded; and the rows they share with home */
 .ab-manage { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; background: var(--cp-surface-opaque); }

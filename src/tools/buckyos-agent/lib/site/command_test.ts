@@ -17,6 +17,7 @@ import {
   privateRecords,
   siteStatus,
   syncOutcome,
+  withdrawUpgradeNotice,
 } from "../../commands/site.ts";
 
 const SPIDER = await fixture("site/spider.json") as Spider;
@@ -470,6 +471,50 @@ Deno.test("an upgrade request is closed when the upgrade was made and dismissed 
   assertEquals([dismissed.state, dismissed.decided_at, spider.upgrades[0].state], ["dismissed", 1764100000000, "dismissed"]);
   assertEquals(decideUpgrade(spider, "hn-comments-layout", "closed", 1764100000001).state, "closed");
   await assertFails(() => decideUpgrade(spider, "no-such", "dismissed"), "there is no upgrade request no-such");
+});
+
+Deno.test("closing an upgrade request withdraws the notification sent for it, found again by its key, as resolved; a failure leaves the request closed", async () => {
+  const spider = structuredClone(SPIDER);
+  const closed = decideUpgrade(spider, "hn-comments-layout", "closed", 1764100000000);
+  const calls: { method: string; params: unknown }[] = [];
+  const service = (answers: unknown[]) => <T>(method: string, params: unknown): Promise<T> => {
+    calls.push({ method, params });
+    const answer = answers.shift();
+    return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer as T);
+  };
+  const agent = "did:bns:jarvis";
+  assertEquals(
+    await withdrawUpgradeNotice(closed, agent, service([{ notify_id: "nt-1", status: "read" }, { notify_id: "nt-1", status: "canceled" }]), "work-1"),
+    "its notification is withdrawn as resolved",
+  );
+  assertEquals(calls, [
+    {
+      method: "notify.send",
+      params: {
+        request: {
+          to_user: "",
+          kind: "notice",
+          level: "quiet",
+          prompt: { title: closed.title },
+          source: { goal_id: closed.goal_id, link: `/?agent_browser=${agent}&upgrade=hn-comments-layout`, session_id: "work-1" },
+          idempotency_key: `upgrade:${closed.goal_id}:hn-comments-layout`,
+        },
+      },
+    },
+    { method: "notify.cancel", params: { notify_id: "nt-1", reason: "resolved" } },
+  ]);
+
+  calls.length = 0;
+  const refused = new Error(JSON.stringify({ kind: "no_permission", message: "notify.cancel is not this session's" }));
+  assertEquals(
+    await withdrawUpgradeNotice(closed, agent, service([{ notify_id: "nt-1" }, refused])),
+    "its notification stays: notify.cancel is not this session's",
+  );
+  assertEquals(calls.map((call) => call.method), ["notify.send", "notify.cancel"]);
+  assertEquals((calls[0].params as { request: { source: unknown } }).request.source, { goal_id: closed.goal_id, link: `/?agent_browser=${agent}&upgrade=hn-comments-layout` });
+  assertEquals(await withdrawUpgradeNotice(closed, agent, null), "its notification stays: this session does not reach the Agent Service");
+  assertEquals(await withdrawUpgradeNotice(closed, undefined, service([])), "its notification stays: this session does not reach the Agent Service");
+  assertEquals(closed.state, "closed");
 });
 
 Deno.test("site visits asks this Agent's browser service and says when recording is off or the service is out of reach", async () => {

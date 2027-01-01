@@ -104,7 +104,7 @@ What the owner sees, what the system may do and what it costs all stay as they a
 4. Stop that source's job, `agent-session goal job disable src-<source>`: no more failing runs. What it published stays readable; every other source goes on.
 5. One line in `pending` with the file's path.
 
-Never twice. Declined (`dismissed` in `site upgrade list`: the owner tapped "Not now" or said so in a conversation) or left lying: say nothing more and keep the job stopped. Only a problem that itself changed gets a new request under a new `<name>`. When the owner agrees, a work session of theirs does it, closes the request, starts the job again and revises you: `changed_since_last_activation` tells you.
+Never twice. Declined (`dismissed` in `site upgrade list`: the owner tapped "Not now" or said so in a conversation) or left lying: say nothing more and keep the job stopped. Only a problem that itself changed gets a new request under a new `<name>`. When the owner agrees, a work session of theirs does it, closes the request (which withdraws your notification), starts the job again and revises you: `changed_since_last_activation` tells you. A request that work opens for the same source because the upgrade takes more than the owner agreed to is not a repeat, and not yours to answer: the first request stays `accepted` until the owner decides on the new one, and their "Not now" dismisses both. A request that stays `accepted` after its work ended waits for a fix elsewhere (the work posts you what): keep the job stopped, say it in `distance`, and do not ask again.
 
 ## Once a week: what the owner reads
 
