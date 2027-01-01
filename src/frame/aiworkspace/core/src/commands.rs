@@ -11,9 +11,10 @@ pub const MAX_TEXT_CHARS: usize = 200_000;
 pub const DEFAULT_TEXT_CHARS: usize = 20_000;
 pub const MAX_LINE_CHARS: usize = 256;
 const MAX_INTEGER: i64 = (1 << 53) - 1;
-/// `resource`: which of the resource aliases the macro declares for `command` this run uses (one entry, several devices);
-/// `os` keeps those bound to a device of that system. It names an alias of the release, never a target.
-pub const PARAM_TYPES: &[&str] = &["record", "text", "line", "enum", "integer", "boolean", "id", "time", "resource"];
+pub const MAX_COMMAND_LINE_CHARS: usize = 1024;
+/// `runtime`: one of the machines of the Agent that runs the macro; `os` keeps those of that system.
+pub const PARAM_TYPES: &[&str] = &["record", "text", "line", "enum", "integer", "boolean", "id", "time", "runtime"];
+pub const FILE_COPY: &str = "file.copy";
 pub const OSES: &[&str] = &["linux", "macos", "windows"];
 const RUN_ID: &str = "run_id";
 fn bad(detail: impl Into<String>) -> WsError {
@@ -85,13 +86,13 @@ fn check_param_spec(name: &str, spec: &Value, types: &[&str], what: &str) -> WsR
     }
     let Some(o) = spec.as_object() else {
         return match ty {
-            "enum" | "record" | "resource" => Err(bad(format!("{what}.{name}: {ty} needs an object"))),
+            "enum" | "record" => Err(bad(format!("{what}.{name}: {ty} needs an object"))),
             _ => Ok(()),
         };
     };
     only(
         o,
-        &["type", "title", "values", "input", "show", "min", "max", "default", "from", "optional", "editable", "command", "os"],
+        &["type", "title", "values", "input", "show", "min", "max", "default", "from", "optional", "editable", "os"],
         &format!("{what}.{name}"),
     )?;
     if !short(o.get("title"), 128) {
@@ -129,12 +130,8 @@ fn check_param_spec(name: &str, spec: &Value, types: &[&str], what: &str) -> WsR
     } else if o.contains_key("input") || o.contains_key("show") {
         return Err(bad(format!("{what}.{name}: input and show go with record")));
     }
-    if ty == "resource" {
-        if o.get("command").and_then(Value::as_str).is_none() || o.get("os").is_some_and(|v| !v.as_str().is_some_and(|s| OSES.contains(&s))) {
-            return Err(bad(format!("{what}.{name}: resource names a declared command; os is one of {}", OSES.join(", "))));
-        }
-    } else if o.contains_key("command") || o.contains_key("os") {
-        return Err(bad(format!("{what}.{name}: command and os go with resource")));
+    if o.get("os").is_some_and(|v| ty != "runtime" || !v.as_str().is_some_and(|s| OSES.contains(&s))) {
+        return Err(bad(format!("{what}.{name}: os goes with runtime and is one of {}", OSES.join(", "))));
     }
     match ty {
         "integer" => {
@@ -151,7 +148,7 @@ fn check_param_spec(name: &str, spec: &Value, types: &[&str], what: &str) -> WsR
         _ => {}
     }
     if o.contains_key("from")
-        && (matches!(ty, "record" | "boolean" | "resource")
+        && (matches!(ty, "record" | "boolean")
             || !o
                 .get("from")
                 .and_then(Value::as_str)
@@ -161,8 +158,8 @@ fn check_param_spec(name: &str, spec: &Value, types: &[&str], what: &str) -> WsR
         return Err(bad(format!("{what}.{name}: from is \"record parameter.field\"")));
     }
     if let Some(d) = o.get("default") {
-        if ty == "record" {
-            return Err(bad(format!("{what}.{name}: record has no default")));
+        if matches!(ty, "record" | "runtime") {
+            return Err(bad(format!("{what}.{name}: {ty} has no default")));
         }
         check_param(name, spec, d).map_err(|e| bad(format!("{what}.{name}: default: {}", e.detail)))?;
     }
@@ -197,7 +194,7 @@ pub fn check_param(name: &str, spec: &Value, v: &Value) -> WsResult<Value> {
         "line" => !s.is_empty() && s.chars().count() <= MAX_LINE_CHARS && !s.chars().any(char::is_control),
         "enum" => enum_values(spec).contains(&s),
         "id" => is_plain_id(s),
-        "resource" => is_input_name(s),
+        "runtime" => !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control),
         "time" => is_time(s),
         _ => false,
     };
@@ -207,7 +204,7 @@ pub fn check_param(name: &str, spec: &Value, v: &Value) -> WsResult<Value> {
             "line" => "one line of at most 256 characters",
             "enum" => "one of its declared values",
             "id" => "letters, digits, . _ -",
-            "resource" => "one of the resources the macro declares",
+            "runtime" => "the ID of a machine of the Agent",
             "time" => "a UTC time such as 2026-01-31T08:00:00Z",
             _ => "a text",
         }));
@@ -215,26 +212,84 @@ pub fn check_param(name: &str, spec: &Value, v: &Value) -> WsResult<Value> {
     Ok(json!(s))
 }
 
-pub fn check_command(command: &Value) -> WsResult<(&str, &str)> {
-    let id = command["id"].as_str().unwrap_or_default();
-    let part = |s: &str| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
-    let Some((module, _)) = id.split_once('.').filter(|(m, op)| part(m) && part(op)) else {
-        return Err(bad("a command id names one module and operation"));
-    };
-    if matches!(module, "external" | "file") && (!matches!(id, "external.run" | "file.copy") || command["version"] != 1) {
-        return Err(bad("external.run and file.copy require the published v1 contract"));
+/// A BuckyOS command is `module.operation`; the name of a custom command has no dot.
+pub fn is_custom(name: &str) -> bool {
+    !name.contains('.')
+}
+
+fn check_name(name: &str) -> WsResult<()> {
+    let part = |s: &str| s.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    match name.split('.').collect::<Vec<_>>()[..] {
+        [custom] if part(custom) => Ok(()),
+        [module, operation] if part(module) && part(operation) => Ok(()),
+        _ => Err(bad(format!("{name:?} is not a command name: letters, digits, _ and -, with one dot only in a BuckyOS command"))),
     }
-    if matches!(module, "executor" | "agent" | "obj" | "aiws" | "rpc") {
-        return Err(WsError::sub(Code::PermissionDenied, "COMMAND_DENIED", format!("{id} is not available to macros")));
+}
+
+pub fn command_names(manifest: &Value) -> impl Iterator<Item = &str> {
+    manifest["commands"].as_array().into_iter().flatten().filter_map(Value::as_str)
+}
+
+/// The security level of a background macro: 3 when it starts programs on a machine, else 2.
+pub fn level(manifest: &Value) -> u64 {
+    if command_names(manifest).any(is_custom) {
+        3
+    } else {
+        2
     }
-    let resource = command["resource"]
-        .as_str()
-        .filter(|s| is_input_name(s))
-        .ok_or_else(|| bad("a command needs a resource alias"))?;
-    if !command["version"].as_u64().is_some_and(|n| n > 0) || !command["max_calls"].as_u64().is_some_and(|n| (1..=MAX_CALLS).contains(&n)) {
-        return Err(bad(format!("{id} needs a positive version and max_calls between 1 and {MAX_CALLS}")));
+}
+
+pub fn needs_machine(manifest: &Value) -> bool {
+    command_names(manifest).any(|c| is_custom(c) || c == FILE_COPY)
+}
+
+/// The words of a command line: split at spaces, `"…"` and `'…'` keep theirs. A backslash is a character like any other.
+pub fn split_line(line: &str) -> WsResult<Vec<String>> {
+    if line.chars().count() > MAX_COMMAND_LINE_CHARS || line.chars().any(char::is_control) {
+        return Err(bad(format!("a command line is one line of at most {MAX_COMMAND_LINE_CHARS} characters")));
     }
-    Ok((id, resource))
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if matches!(c, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_with(String::new);
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    if quote.is_some() || words.first().is_none_or(String::is_empty) {
+        return Err(bad("a command line starts with a program and closes its quotes"));
+    }
+    Ok(words)
+}
+
+/// The custom commands of a workspace or a template, `[{ name, line }]`: an empty line is the name itself.
+pub fn check_table(commands: &Value) -> WsResult<Vec<Value>> {
+    let list = commands
+        .as_array()
+        .filter(|l| l.len() <= MAX_COMMANDS)
+        .ok_or_else(|| bad(format!("commands is a list of at most {MAX_COMMANDS} commands")))?;
+    let mut seen = BTreeSet::new();
+    list.iter()
+        .map(|c| {
+            only(object(c, "command")?, &["name", "line"], "command")?;
+            let name = c["name"].as_str().unwrap_or("").trim();
+            check_name(name)?;
+            if !is_custom(name) {
+                return Err(bad(format!("{name}: a custom command has no dot in its name")));
+            }
+            if !seen.insert(name.to_string()) {
+                return Err(bad(format!("{name} is listed twice")));
+            }
+            let line = c["line"].as_str().map(str::trim).filter(|l| !l.is_empty()).unwrap_or(name);
+            split_line(line)?;
+            Ok(json!({ "name": name, "line": line }))
+        })
+        .collect()
 }
 
 pub fn check_commands(manifest: &Map<String, Value>) -> WsResult<()> {
@@ -247,9 +302,10 @@ pub fn check_commands(manifest: &Map<String, Value>) -> WsResult<()> {
     }
     let mut seen = BTreeSet::new();
     for cmd in commands {
-        only(object(cmd, "command")?, &["id", "resource", "version", "max_calls"], "command")?;
-        if !seen.insert(check_command(cmd)?) {
-            return Err(bad("declare each command and resource pair only once"));
+        let name = cmd.as_str().ok_or_else(|| bad("commands lists command names"))?;
+        check_name(name)?;
+        if !seen.insert(name) {
+            return Err(bad(format!("{name} is declared twice")));
         }
     }
     let empty = Map::new();
@@ -270,12 +326,6 @@ pub fn check_commands(manifest: &Map<String, Value>) -> WsResult<()> {
         {
             return Err(bad(format!("manifest.params.{name}: input names no declared table input")));
         }
-        if type_of(spec) == "resource" {
-            let aliases: Vec<&Value> = commands.iter().filter(|c| c["id"] == spec["command"]).map(|c| &c["resource"]).collect();
-            if aliases.is_empty() || spec.get("default").is_some_and(|d| !aliases.contains(&d)) {
-                return Err(bad(format!("manifest.params.{name}: command names a declared command, default one of its resources")));
-            }
-        }
         if let Some((p, f)) = spec["from"].as_str().and_then(|f| f.split_once('.')) {
             let of = params.get(p).filter(|r| type_of(r) == "record");
             let fields = of.and_then(|r| manifest["inputs"][r["input"].as_str().unwrap_or("")]["fields"].as_array());
@@ -293,15 +343,8 @@ pub fn check_commands(manifest: &Map<String, Value>) -> WsResult<()> {
     Ok(())
 }
 
-/// Whether a call of `id` on `resource` keeps to the resource this run was started with: a macro with a `resource`
-/// parameter for the command uses the one chosen, not another it declares.
-pub fn chosen_resource(manifest: &Value, params: &Value, id: &str, resource: &str) -> bool {
-    let mut chosen = manifest["params"].as_object().into_iter().flatten().filter(|(_, s)| type_of(s) == "resource" && s["command"] == json!(id)).peekable();
-    chosen.peek().is_none() || chosen.any(|(name, _)| params[name.as_str()] == json!(resource))
-}
-
-pub fn step_digest(kind: &str, alias: &str, action: &str, params: &Value) -> String {
-    let v = json!({ "kind": kind, "target": alias, "action": action, "params": params });
+pub fn step_digest(target: &str, name: &str, request: &Value) -> String {
+    let v = json!({ "target": target, "action": name, "params": request });
     sha256_hex(canonical_json(&v).unwrap_or_default().as_bytes())[..32].to_string()
 }
 
@@ -393,35 +436,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn contracts_are_closed() {
-        let cmd = json!({"id":"system.info","version":1,"resource":"zone","max_calls":1});
+    fn commands_are_names() {
         let check = |c: Value| crate::wish::check_manifest(&json!({"inputs":{},"results":{},"commands":c}));
-        assert!(check(json!([cmd])).is_ok());
+        assert!(check(json!(["system.info", "file.copy", "gh", "aiws-workspace"])).is_ok());
         assert!(check(json!([])).is_ok());
-        assert!(check(json!([cmd, cmd])).is_err());
-        for id in [
-            "executor.exec",
-            "external.shell",
-            "file.read",
-            "agent.runtime",
-            "obj.call",
-            "aiws.macro",
-            "rpc.call",
-            "bucket.*",
-            "BUCKET.ls",
-            "module.sub.op",
-        ] {
-            let mut forged = cmd.clone();
-            forged["id"] = json!(id);
-            assert!(check(json!([forged])).is_err(), "{id}");
+        assert!(check(json!(["gh", "gh"])).is_err());
+        for name in ["", "bucket.*", "module.sub.op", ".ls", "-x", "a b", "a/b", "gh;ls"] {
+            assert!(check(json!([name])).is_err(), "{name}");
         }
-        for property in ["argv", "endpoint", "token", "binding", "profile"] {
-            let mut forged = cmd.clone();
-            forged[property] = json!("anything");
-            assert!(check(json!([forged])).is_err());
-        }
+        assert!(check(json!([{"id":"system.info","version":1,"resource":"zone","max_calls":1}])).is_err());
         assert!(crate::wish::check_manifest(&json!({"inputs":{},"results":{},"targets":{}})).is_err());
         assert!(crate::wish::check_manifest(&json!({"inputs":{},"results":{},"zone":[],"commands":[]})).is_err());
+    }
+
+    #[test]
+    fn the_level_follows_from_the_commands() {
+        let of = |c: Value| {
+            let m = json!({ "commands": c });
+            (level(&m), needs_machine(&m))
+        };
+        assert_eq!(of(json!([])), (2, false));
+        assert_eq!(of(json!(["bucket.ls"])), (2, false));
+        assert_eq!(of(json!(["bucket.ls", "file.copy"])), (2, true));
+        assert_eq!(of(json!(["bucket.ls", "gh"])), (3, true));
+    }
+
+    #[test]
+    fn a_command_line_is_words_and_no_shell() {
+        let words = |l: &str| split_line(l).unwrap();
+        assert_eq!(words("cmd /c codex"), ["cmd", "/c", "codex"]);
+        assert_eq!(words(r#""C:\Program Files\GitHub CLI\gh.exe"  --x='a b' """#), [r"C:\Program Files\GitHub CLI\gh.exe", "--x=a b", ""]);
+        assert_eq!(words("sh -c 'echo $HOME; ls | wc'"), ["sh", "-c", "echo $HOME; ls | wc"]);
+        for bad in ["", "  ", "'' x", "gh \"x", "a\nb"] {
+            assert!(split_line(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(check_table(&json!([{"name":"gh","line":" "},{"name":"workspace","line":"aiws-workspace"}])).unwrap(), [json!({"name":"gh","line":"gh"}), json!({"name":"workspace","line":"aiws-workspace"})]);
+        for bad in [json!([{"name":"bucket.ls","line":"x"}]), json!([{"name":"a"},{"name":"a"}]), json!([{"name":"a","cwd":"/"}]), json!({}), json!([{"name":"a","line":"'"}])] {
+            assert!(check_table(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -446,19 +498,19 @@ mod tests {
     }
 
     #[test]
-    fn a_resource_parameter_picks_one_declared_alias() {
-        let call = |id: &str, r: &str| json!({"id":id,"version":1,"resource":r,"max_calls":1});
-        let manifest = |spec: Value| json!({"inputs":{},"commands":[call("external.run","linux"),call("external.run","windows"),call("system.info","zone")],"params":{"runtime":spec}});
-        let check = |spec: Value| check_commands(manifest(spec).as_object().unwrap());
-        let good = json!({"type":"resource","command":"external.run","title":"Runtime","os":"windows","default":"windows"});
-        assert!(check(good.clone()).is_ok());
-        for bad in [json!("resource"), json!({"type":"resource"}), json!({"type":"resource","command":"file.copy"}), json!({"type":"resource","command":"external.run","default":"zone"}),
-                    json!({"type":"resource","command":"external.run","os":"beos"}), json!({"type":"line","command":"external.run"})] {
+    fn a_runtime_parameter_names_a_machine() {
+        let check = |spec: Value| {
+            let m = json!({"commands":["gh"],"inputs":{"tasks":{"type_id":crate::model::TYPE_TABLE,"fields":[{"name":"machine"}]}},"params":{"task":{"type":"record","input":"tasks"},"machine":spec}});
+            check_commands(m.as_object().unwrap())
+        };
+        for good in [json!("runtime"), json!({"type":"runtime","os":"windows"}), json!({"type":"runtime","from":"task.machine","optional":true})] {
+            assert!(check(good.clone()).is_ok(), "{good}");
+        }
+        for bad in [json!({"type":"runtime","os":"beos"}), json!({"type":"runtime","default":"dev"}), json!({"type":"line","os":"linux"}), json!({"type":"runtime","command":"gh"})] {
             assert!(check(bad.clone()).is_err(), "{bad}");
         }
-        let (m, params) = (manifest(good), json!({"runtime":"windows"}));
-        assert!(chosen_resource(&m, &params, "external.run", "windows") && !chosen_resource(&m, &params, "external.run", "linux"));
-        assert!(chosen_resource(&m, &params, "system.info", "zone") && !chosen_resource(&m, &json!({}), "external.run", "linux"));
+        assert!(check_param("m", &json!("runtime"), &json!("dev box")).is_ok());
+        assert!(check_param("m", &json!("runtime"), &json!("")).is_err());
     }
 
     #[test]

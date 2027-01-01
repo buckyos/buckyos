@@ -1,15 +1,13 @@
 export default async function main(aiws) {
   aiws.declare({
     inputs: {},
-    commands: [{ id: 'task.get', version: 1, resource: 'transcode', max_calls: 2 }],
+    params: { task: 'id' },
+    commands: ['task.get'],
   })
-  const { buckyos } = aiws
-  const root = await buckyos.command('task.get', { resource: 'transcode' })
-  const child = await buckyos.command('task.get', { resource: 'transcode', child: 'transcode-720p' })
-  function describe({ task, simulated }) {
-    if (simulated) return '预览'
-    const percent = task.progress?.percent
-    return [task.task_id, task.phase, percent == null ? '' : percent + '%'].join(' ').trim()
-  }
-  aiws.result.text('progress', [root, child].map(describe).join('\n'))
+  const { task, children, simulated } = await aiws.buckyos.command('task.get', { task_id: aiws.request.params.task })
+  if (simulated) return aiws.result.text('progress', '预览')
+  aiws.result.text('progress', [task, ...children.items].map(({ task_id, phase, progress }) => {
+    const percent = progress?.percent
+    return [task_id, phase, percent == null ? '' : percent + '%'].join(' ').trim()
+  }).join('\n'))
 }

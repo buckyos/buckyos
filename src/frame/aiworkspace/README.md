@@ -1659,15 +1659,16 @@ why it failed) shows to the starter and managers; others see its `status` and `a
 wish configuration is `DELEGATION_STALE`, the work of a superseded attempt or a cancelled run is `RUN_REVOKED`, and results may only
 land where the task declared (`OUTPUT_NOT_DECLARED`).
 
-**后台宏与系统命令（API v4）**　[声明契约](core/src/commands.rs)与[编写示例](aiws/README.md)使用 `commands`。已有普通宏保留 API v3 和原来的个人托管方式。v4 只能通过 `delegated` 运行，服务端保存授权，发布时冻结源码摘要、契约、实际资源、执行 Agent 及调用限额。模板、复制和克隆不携带这些授权。
+**后台宏与系统命令**　[声明](core/src/commands.rs)与[编写示例](aiws/README.md)只写命令名：`commands: ['bucket.ls', 'file.copy', 'gh']`。带点的是 BuckyOS 命令，不带点的是工作区命令表里的自定义命令。普通宏保留原来的个人托管方式，声明了 `commands` 的宏（`api_version` 6）只能通过 `delegated` 运行，以 Agent 的身份执行。Agent 能做的宏就能做，本服务不检查参数、目录和账号。
 
-1. 工作区主人读取 `macro.commands`，通过 `macro.grant` 按修订号整体替换授权，再发布并指定可运行的人。授权、运行记录、版本和定时任务在 `local.sqlite`。升级到版本 3 时会停用旧设备版本、周期和执行凭证，保留历史与业务数据。
-2. `macro.prepare` 检查 Wish 的读和运行权限、所选记录与参数。确认凭证有效期十分钟，绑定人、工作区、Wish、版本、授权修订和记录摘要。`proc.start` 复核后创建运行，重复确认返回同一运行。
-3. 按 `max_concurrent` 排队，`exclusive` 防止同一参数重复运行。Agent 接收 `macro.start` 后需认领，未认领的派发上限为五次。发起人的权限决定能否运行和查看，受托 Agent 的权限决定能做什么。每步在 `run_steps` 记账后派发。
-4. 可信侧从工具包加载 WebSDK 命令注册表，按契约验证版本、授权、参数和结果。发布视图中 `execution` 区分原生 `krpc`、直接进程 `external`、显式复制 `transfer` 与旧作业 `job`。原生指令使用 Agent 会话调用服务。直接进程按固定程序和参数向 NodeExecutor 提交一次 `exec`。旧作业继续使用原授权，依赖隐式导入时要求重新绑定。按原 `store_id / op_id` 查回执，无法确认时记录 `OUTCOME_UNKNOWN`。写回冲突用 `proc.retry_write` 处理。
-5. 撤权、停止或更换绑定后停止新步骤，已派发的操作可以查询和取消。定时运行要求契约、主人授权和发布版本都允许，按时间窗口去重。
+1. 级别由服务端算出：没有后台宏是 1，只用 BuckyOS 命令是 2，用了自定义命令是 3。第 3 级需要 BuckyOS 开发者模式（`system/buckyos_dev_config`），关闭后不再开始新的运行，已经开始的跑完，授权保留。
+2. 命令表、执行 Agent 和主人允许的命令行存在 `local.sqlite` 的 `macro_grants`，每个工作区一份。`macro.set_commands` 改命令表，`macro.grant` 保存允许的命令并发布提到的宏，都带修订号。命令行改了要重新允许。模板和副本带着命令表，不带 Agent 和授权。旧格式的授权和周期在打开工作区时清空，旧发布停用。
+3. `macro.prepare` 检查 Wish 的读和运行权限、参数、授权、级别和机器。机器列表由服务向 Agent 查询（`macro.runtimes`），Agent 自己的容器不在其中。确认凭证有效期十分钟，绑定人、工作区、Wish、版本、授权修订和记录摘要。`proc.start` 复核后创建运行，重复确认返回同一运行。
+4. 按 `max_concurrent` 排队，`exclusive` 防止同一参数重复运行。Agent 接收 `macro.start` 后需认领，未认领的派发上限为五次。发起人的权限决定能否运行和查看，Agent 的权限决定能做什么。每步在 `run_steps` 记账后派发，一次运行最多 500 步。
+5. BuckyOS 命令由 WebSDK 命令提供方用 Agent 的会话调用。自定义命令按命令行加参数直接启动程序，不经过 shell，提交一次后按原 `store_id / op_id` 查结果，无法确认时记录 `OUTCOME_UNKNOWN`。`file.copy` 用 Agent 已有的跨机器复制，断线续传，核对摘要后再改名。写回冲突用 `proc.retry_write` 处理。
+6. 撤权或停止后不再开始新步骤，已派发的操作可以查询和取消。定时按宏开启，开启时填好参数和机器。`confirm: true` 的宏不能定时。到点时开发者模式关闭或机器不在，跳过这一次并写明原因，不补跑。
 
-`proc.get` 的 `steps` 区分回执登记状态和进程结果。`external.run` 返回 `process_state`、退出码、信号、耗时和两路截断标记。工作区管理者还可查看脱敏后的 stdout、stderr 及操作引用。`file.copy` 保存源和目标账本、SHA-256、字节数与进度。每次续传检查两端授权和原账本，校验临时文件后再改名并核对成品。不得通过计划隐式搬运文件。
+`proc.get` 的 `steps` 区分登记状态和进程结果。自定义命令返回 `process_state`、退出码、信号、耗时和两路截断标记。工作区管理者还可查看完整命令、工作目录、账号和脱敏后的输出，每路最多显示 32 KiB。`file.copy` 返回两端机器、字节数和进度，管理者还可查看路径和 SHA-256。
 
 **The macro identity (权限需求 §4.5, Q31–Q32).** Coding and running read and write as the macro identity: the trigger's permissions
 as they are now, bounded by the wish's group when it is bound with `intersection` (`acl.bind_macro`; `union` adds nothing until
@@ -2593,11 +2594,13 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `proc.rollback` | stable | `run_id`, `confirm?`, `session_id?` — rolls a wish stage's current record back (“Wish runs”) → `{ status: needs_confirm, lost, hidden_lost }` or `{ status: accepted, commit, record }`; another record is `INVALID_OPERATION` / `NOT_CURRENT_RECORD` |
 | `proc.list` | stable | `wish_id?`, `limit?` (at most 100) — the caller's own wish runs, newest first; with `wish_id`, whoever manages the wish also gets the runs others started on devices |
 | `macro.list` / `macro.get` | experimental | `wish_id` (get) — 后台宏: whether one is declared, what the caller may run (`runner`, `release`), for the owner the draft, the versions and the schedule — “后台宏与系统命令” |
-| `macro.commands` / `macro.grant` | experimental | 主人查看目录、宏请求、可选 Agent、授权与修订号，或用 `revision`、`grants: [{ id, version, resource, binding, agent, max_calls, schedule }]` 更新工作区授权 |
-| `macro.publish` / `macro.open` / `macro.stop` | experimental | `wish_id`, `revision?`, `agent?`, `limits?: { max_concurrent }`, `draft_digest?`, `open?`, `subjects?` (everyone who may run it: whoever had `run` on this wish and is left out loses it; absent: unchanged); `release_id`, `subjects?`; `wish_id` |
-| `macro.schedule` | experimental | `wish_id`, `every_secs?` (without it: off), `params?`, `timezone?` |
-| `macro.prepare` | experimental | `wish_id`, `params?`, `location?`, `event?`, `trial?: { agent?, revision?, draft_digest? }` (the owner: the draft, writes nothing) → what would run, its `problems` and, when there are none, a `confirm_token` |
-| `proc.step` | experimental | `run_id, attempt, phase: begin, kind: command, id, version, resource, args, nth, store_id?, source_store_id?` 登记步骤，恢复时用 `phase: replay` 核对并重用已有设备回执，复制用 `phase: progress, key, size, bytes_copied` 报告进度，`phase: end, key, state, result` 登记回执 |
+| `macro.commands` | experimental | 主人查看命令表、级别、可选 Agent、允许的命令、开发者模式状态和各宏的草稿与发布 → `{ revision, level, agent, agents, commands, table, catalog, dev_mode, needs_consent, macros }` |
+| `macro.set_commands` | experimental | `revision`、`commands: [{ name, line }]`：整体替换自定义命令表。名称不能带点，命令行留空时等于名称 |
+| `macro.grant` | experimental | `revision`、`agent?`、`commands: [{ name, line }]`、`macros?: [{ wish_id, draft_digest, open?, subjects?, limits? }]`：保存允许的命令，再发布列出的宏 → 设置加 `published`、`failed`。`commands` 为空即撤销 |
+| `macro.publish` / `macro.open` / `macro.stop` | experimental | `wish_id`, `limits?: { max_concurrent }`, `draft_digest?`, `open?`, `subjects?` (everyone who may run it: whoever had `run` on this wish and is left out loses it; absent: unchanged); `release_id`, `subjects?`; `wish_id` |
+| `macro.schedule` | experimental | `wish_id`, `every_secs?` (without it: off), `params?`, `runtime?`, `timezone?` |
+| `macro.prepare` | experimental | `wish_id`, `params?`, `runtime?` (the machine of the run), `location?`, `event?`, `trial?: { draft_digest? }` (the owner: the draft, writes nothing) → what would run, its `problems` and, when there are none, a `confirm_token` |
+| `proc.step` | experimental | `run_id, attempt, phase: begin, name, nth, request, runtime_id?, device?` 登记步骤（`runtime_id`、`device` 只用于机器上的命令），恢复时用 `phase: replay` 取回已有结果，复制用 `phase: progress, key, size, bytes_copied` 报告进度，`phase: end, key, state, result` 登记回执 |
 | `proc.resume` / `proc.retry_write` | experimental | `run_id`, `overwrite?` — an interrupted run on a device is taken up again; the kept results of one are written again |
 | `proc.claim` | stable | `run_id`, `claim_token`, `executor?` — an executor takes the run (M3): the next attempt, a `run_token` (bearer for `proc.heartbeat` / `proc.report` / reads of this Workspace), a lease (90 s), and the stage it works on: `{ kind: model, stage, system, user, tools, model, iterations, source?, budget }` (analyze, code) or `{ kind: program, stage: run, source, manifest, budget }` |
 | `proc.heartbeat` | stable | `run_id`, `attempt`, `progress?` — renews the lease; a lapsed lease makes the run `interrupted` (D15) |
@@ -2747,6 +2750,7 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `macro.list` | experimental | may enter; `read` on each entity |
 | `macro.get` | experimental | `read` on `wish_id` |
 | `macro.commands` | experimental | the owner; signed in as themselves, not through an Agent |
+| `macro.set_commands` | experimental | the owner; signed in as themselves, not through an Agent |
 | `macro.grant` | experimental | the owner; signed in as themselves, not through an Agent |
 | `macro.publish` | experimental | the owner; signed in as themselves, not through an Agent |
 | `macro.open` | experimental | the owner; signed in as themselves, not through an Agent |

@@ -7,9 +7,10 @@ use aiworkspace_core::access::Cap;
 use aiworkspace_core::canonical::{canonical_json, sha256_hex};
 use aiworkspace_core::model::*;
 use aiworkspace_core::filter::live_fields;
-use aiworkspace_core::commands::has_commands;
+use aiworkspace_core::commands::{command_names, has_commands, FILE_COPY, MAX_CALLS};
 use aiworkspace_core::{Code, WsError, WsResult};
 use rusqlite::{params, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const RELEASE_TRIAL: &str = "trial";
@@ -34,12 +35,56 @@ pub enum Runner {
 pub struct StepRequest<'a> {
     pub key: &'a str,
     pub attempt: u64,
-    pub kind: &'a str,
     pub target: &'a str,
     pub action: &'a str,
     pub device: &'a Value,
     pub request: &'a Value,
-    pub max_calls: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    pub name: String,
+    pub line: String,
+}
+
+/// The commands of a workspace: who runs its background macros, the custom commands, and what the owner allowed. An
+/// approval is of a name with its command line: another line asks again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandTable {
+    #[serde(skip)]
+    pub revision: String,
+    pub agent: Option<CommandAgent>,
+    pub commands: Vec<Command>,
+    pub allowed: Vec<Command>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandAgent {
+    pub agent_id: String,
+    pub did: String,
+}
+
+impl CommandTable {
+    pub fn command(&self, name: &str) -> Command {
+        self.commands.iter().find(|c| c.name == name).cloned().unwrap_or_else(|| Command { name: name.into(), line: name.into() })
+    }
+
+    pub fn allows(&self, name: &str) -> bool {
+        self.allowed.contains(&self.command(name))
+    }
+
+    pub fn commands_hold(&self, manifest: &Value) -> WsResult<()> {
+        let missing: Vec<&str> = command_names(manifest).filter(|n| !self.allows(n)).collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(WsError::sub(Code::PermissionDenied, "COMMAND_DENIED", format!("the owner has not allowed {} in this workspace", missing.join(", ")))
+            .with_data(json!({ "commands": missing })))
+    }
+}
+
+fn granted(commands: Value) -> WsResult<Vec<Command>> {
+    serde_json::from_value(commands).map_err(|e| WsError::io(e.to_string()))
 }
 
 pub fn frozen_payload(payload: &JsonMap) -> JsonMap {
@@ -154,50 +199,94 @@ impl Workspace {
         Ok(declared || self.active_release(wish_id, Runner::Owner)?.is_some())
     }
 
-    pub fn command_grants(&self) -> WsResult<(String, Vec<Value>)> {
-        let row: Option<(String, String)> = self.local.query_row(
-            "SELECT revision,grants_json FROM macro_grants WHERE singleton=1", [], |r| Ok((r.get(0)?,r.get(1)?))
-        ).optional().map_err(db_err)?;
-        match row {
-            Some((rev, text)) => Ok((rev, serde_json::from_str(&text).map_err(|e| WsError::io(e.to_string()))?)),
-            None => Ok(("0".into(), Vec::new())),
-        }
+    pub fn command_table(&self) -> WsResult<CommandTable> {
+        let row: Option<(String, String)> = self
+            .local
+            .query_row("SELECT revision, grants_json FROM macro_grants WHERE singleton = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(db_err)?;
+        let Some((revision, text)) = row else {
+            return Ok(CommandTable { revision: "0".into(), agent: None, commands: Vec::new(), allowed: Vec::new() });
+        };
+        let table: CommandTable = serde_json::from_str(&text).map_err(|e| WsError::io(e.to_string()))?;
+        Ok(CommandTable { revision, ..table })
     }
 
-    pub fn set_command_grants(&mut self, caller: &Caller, revision: &str, mut grants: Vec<Value>) -> WsResult<()> {
-        self.require_macro_owner(caller)?;
-        let (current, old) = self.command_grants()?;
-        if revision != current {
-            return Err(WsError::sub(Code::DelegationStale, "GRANTS_CHANGED", "review the current grants before saving"));
+    fn save_command_table(&mut self, caller: &Caller, action: &'static str, revision: &str, change: impl FnOnce(&mut CommandTable) -> WsResult<()>) -> WsResult<CommandTable> {
+        let old = self.command_table()?;
+        if revision != old.revision {
+            return Err(WsError::sub(Code::DelegationStale, "GRANTS_CHANGED", "the commands of this workspace changed: look at them again"));
         }
-        for g in &mut grants {
-            let prior = old.iter().find(|prev| ["id","version","resource","binding","did","agent","contract"].iter().all(|k| prev[*k] == g[*k]));
-            g["grant_id"] = prior.map(|prev| prev["grant_id"].clone()).unwrap_or_else(|| json!(random_id("grant_")));
-        }
-        let (now, rev) = (self.now(), random_id("rev_"));
+        let mut new = CommandTable { revision: random_id("rev_"), ..old.clone() };
+        change(&mut new)?;
+        let now = self.now();
         self.acl_txn(caller, |tx| {
-            tx.execute("INSERT INTO macro_grants VALUES(1,?1,?2,?3,?4) ON CONFLICT(singleton) DO UPDATE SET revision=?1,grants_json=?2,updated_by=?3,updated_at=?4",
-                params![rev, json!(grants).to_string(), caller.principal, now]).map_err(db_err)?;
-            let summary = |all: &[Value]| json!(all.iter().map(|g|json!({"id":g["id"],"version":g["version"],"resource":g["resource"],"agent":g["agent"],"grant_id":g["grant_id"],"max_calls":g["max_calls"],"schedule":g["schedule"]})).collect::<Vec<_>>());
-            Ok(((), vec![AuditItem { action: "macro.grant", target: json!({"revision":rev}), before: Some(summary(&old)), after: Some(summary(&grants)) }]))
-        }).map(|_|())
+            tx.execute(
+                "INSERT INTO macro_grants VALUES (1, ?1, ?2, ?3, ?4) ON CONFLICT(singleton) DO UPDATE SET revision = ?1, grants_json = ?2, updated_by = ?3, updated_at = ?4",
+                params![new.revision, json!(new).to_string(), caller.principal, now],
+            )
+            .map_err(db_err)?;
+            Ok(((), vec![AuditItem { action, target: json!({ "revision": new.revision }), before: Some(json!(old)), after: Some(json!(new)) }]))
+        })?;
+        Ok(new)
     }
 
-    pub fn grants_hold(&self, body: &Value, scheduled: bool) -> WsResult<()> {
-        let refused = || WsError::sub(Code::RunRevoked, "GRANT_REVOKED", "this version no longer has its approved commands, identity or resources");
-        let frozen = body["grants"].as_array().ok_or_else(refused)?;
-        if scheduled && body["can_schedule"] != true {
-            return Err(WsError::sub(Code::InvalidOperation, "NEEDS_PERSON", "this version may only be started manually"));
-        }
-        let (_, current) = self.command_grants()?;
-        for g in frozen {
-            let live = current.iter().find(|c| c["grant_id"] == g["grant_id"] && g["grant_id"].is_string()).ok_or_else(refused)?;
-            if live["max_calls"].as_u64().unwrap_or(0) < g["max_calls"].as_u64().unwrap_or(u64::MAX)
-                || live["did"] != body["agent"]["did"] || (scheduled && live["schedule"] != true) {
-                return Err(refused());
+    /// The custom commands of the workspace, `[{ name, line }]`.
+    pub fn set_commands(&mut self, caller: &Caller, revision: &str, commands: &Value) -> WsResult<CommandTable> {
+        self.require_macro_owner(caller)?;
+        let commands = granted(json!(aiworkspace_core::commands::check_table(commands)?))?;
+        self.save_command_table(caller, "macro.commands", revision, |t| {
+            t.commands = commands;
+            Ok(())
+        })
+    }
+
+    /// The owner's approval: these commands with the lines they have now, run by `agent`.
+    pub fn allow_commands(&mut self, caller: &Caller, revision: &str, agent: CommandAgent, commands: &Value) -> WsResult<CommandTable> {
+        self.require_macro_owner(caller)?;
+        let commands: Vec<Command> = serde_json::from_value(commands.clone()).map_err(|_| WsError::invalid_op("commands is a list of { name, line }"))?;
+        self.save_command_table(caller, "macro.grant", revision, |t| {
+            if let Some(c) = commands.iter().find(|c| t.command(&c.name) != **c) {
+                return Err(WsError::sub(Code::DelegationStale, "GRANTS_CHANGED", format!("the command line of {} is another one now: look at it again", c.name)));
             }
+            t.agent = Some(agent);
+            t.allowed = commands;
+            Ok(())
+        })
+    }
+
+    /// The custom commands a template or a copied workspace brings. None of them is allowed, and what this workspace has
+    /// or allowed stays as it is.
+    pub(crate) fn bring_commands(&mut self, caller: &Caller, commands: &Value) -> WsResult<()> {
+        let table = self.command_table()?;
+        let mut new = granted(json!(aiworkspace_core::commands::check_table(commands)?))?;
+        new.retain(|c| !table.commands.iter().chain(&table.allowed).any(|x| x.name == c.name));
+        if new.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        self.save_command_table(caller, "macro.commands", &table.revision, |t| {
+            t.commands.extend(new);
+            Ok(())
+        })
+        .map(|_| ())
+    }
+
+    /// Approvals and releases of the format before command names: they allow nothing here and are cleared.
+    pub(crate) fn clear_old_command_grants(&self) -> WsResult<()> {
+        let old = "json_type(body_json, '$.grants') IS NOT NULL";
+        self.local
+            .execute_batch(&format!(
+                "BEGIN;
+                 DELETE FROM macro_grants WHERE json_type(grants_json) = 'array';
+                 DELETE FROM macro_schedules WHERE release_id IN (SELECT release_id FROM macro_releases WHERE {old});
+                 UPDATE runs SET state = 'failed' WHERE state IN ({}, 'interrupted')
+                     AND json_extract(params_json, '$.release_id') IN (SELECT release_id FROM macro_releases WHERE {old});
+                 DELETE FROM macro_releases WHERE {old} AND NOT EXISTS (SELECT 1 FROM runs WHERE json_extract(params_json, '$.release_id') = macro_releases.release_id);
+                 UPDATE macro_releases SET state = 'stopped' WHERE {old} AND state != 'stopped';
+                 COMMIT;",
+                active_states_sql()
+            ))
+            .map_err(db_err)
     }
 
     pub fn release_create(&mut self, caller: &Caller, wish_id: &str, body: &Value, trial: bool) -> WsResult<Value> {
@@ -206,7 +295,7 @@ impl Workspace {
         if body["payload"].as_object() != Some(&frozen_payload(&draft.payload)) {
             return Err(WsError::sub(Code::DelegationStale, "CONFIRMATION_STALE", "the draft changed during publication"));
         }
-        self.grants_hold(body, false)?;
+        self.command_table()?.commands_hold(&body["payload"]["program"]["manifest"])?;
         let digest = sha256_hex(canonical_json(body)?.as_bytes());
         if trial {
             let id = random_id("rl_");
@@ -231,7 +320,7 @@ impl Workspace {
         }
         let version: i64 = self.local.query_row("SELECT COALESCE(MAX(version), 0) + 1 FROM macro_releases WHERE wish_id = ?1", [wish_id], |r| r.get(0)).map_err(db_err)?;
         let (id, now, by) = (random_id("rl_"), self.now(), caller.principal.clone());
-        let after = json!({ "release_id": id, "version": version, "digest": digest, "agent": body["agent"], "commands": body["payload"]["program"]["manifest"]["commands"], "limits": body["limits"] });
+        let after = json!({ "release_id": id, "version": version, "digest": digest, "commands": body["payload"]["program"]["manifest"]["commands"], "limits": body["limits"] });
         self.acl_txn(caller, |tx| {
             tx.execute("UPDATE macro_releases SET state = 'superseded', ended_by = ?2, ended_at = ?3 WHERE wish_id = ?1 AND state = 'ready'", params![wish_id, by, now]).map_err(db_err)?;
             tx.execute(
@@ -250,7 +339,7 @@ impl Workspace {
         let release = self.release(release_id)?;
         let wish_id = release["wish_id"].as_str().unwrap_or("").to_string();
         self.macro_wish(&wish_id)?;
-        self.grants_hold(&release["body"], false)?;
+        self.command_table()?.commands_hold(&release["body"]["payload"]["program"]["manifest"])?;
         match release["state"].as_str() {
             Some(RELEASE_OPEN) => return Ok(release),
             Some(RELEASE_READY) => {}
@@ -301,10 +390,13 @@ impl Workspace {
         let wish_id = release["wish_id"].as_str().unwrap_or("");
         let revoked = |d: String| WsError::sub(Code::RunRevoked, "RELEASE_REVOKED", d).with_data(json!({ "release_id": release["release_id"], "state": release["state"] }));
         self.macro_wish(wish_id).map_err(|e| if e.code == Code::NotFound { revoked("the macro was deleted".into()) } else { e })?;
-        self.grants_hold(&release["body"], run["params"]["scheduled"].is_number())?;
-        match release["state"].as_str() {
-            Some(RELEASE_TRIAL | RELEASE_READY | RELEASE_OPEN) => Ok(()),
-            _ => Err(revoked("the owner stopped this macro".into())),
+        if !matches!(release["state"].as_str(), Some(RELEASE_TRIAL | RELEASE_READY | RELEASE_OPEN)) {
+            return Err(revoked("the owner stopped this macro".into()));
+        }
+        let allowed = self.command_table()?.allowed;
+        match run["detail"]["delegation"]["commands"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str()).find(|n| !allowed.iter().any(|a| a.name == *n)) {
+            Some(name) => Err(WsError::sub(Code::RunRevoked, "GRANT_REVOKED", format!("the owner no longer allows {name} in this workspace"))),
+            None => Ok(()),
         }
     }
 
@@ -381,13 +473,13 @@ impl Workspace {
         let (now, by) = (self.now(), caller.principal.clone());
         let before = self.schedule(wish_id)?;
         let release = match on {
-            Some((every, _params)) => {
+            Some((every, params)) => {
                 if !(MIN_SCHEDULE_SECS..=MAX_SCHEDULE_SECS).contains(&every) {
                     return Err(WsError::invalid_op(format!("every_secs is {MIN_SCHEDULE_SECS} to {MAX_SCHEDULE_SECS}")));
                 }
                 let r = self.active_release(wish_id, Runner::Owner)?.ok_or_else(|| WsError::sub(Code::InvalidOperation, "NOT_PUBLISHED", "publish the macro before scheduling it"))?;
-                self.grants_hold(&r["body"], true)?;
-                if _params["release_id"]!=r["release_id"] || r["body"]["payload"]["program"]["manifest"]["confirm"] == json!(true) {
+                self.command_table()?.commands_hold(&r["body"]["payload"]["program"]["manifest"])?;
+                if params["release_id"] != r["release_id"] || r["body"]["payload"]["program"]["manifest"]["confirm"] == json!(true) {
                     return Err(WsError::sub(Code::InvalidOperation, "NEEDS_PERSON", "a macro that asks a person to confirm each run cannot be scheduled"));
                 }
                 Some(r)
@@ -480,18 +572,15 @@ impl Workspace {
             return Err(WsError::sub(Code::InvalidOperation, "REPLAY_DIVERGED", format!("{left} steps an earlier attempt already dispatched were not asked for again: the data or the macro's decisions changed; check what was done and start a new run"))
                 .with_data(json!({ "steps": left })));
         }
-        if let Some(max) = s.max_calls {
-            let n = count("SELECT count(*) FROM run_steps WHERE run_id = ?1 AND kind = ?2 AND target = ?3 AND action = ?4", &[&run_id, &s.kind, &s.target, &s.action])?;
-            if n as u64 >= max {
-                return Err(WsError::sub(Code::LimitExceeded, "COMMAND_CALLS_EXCEEDED", format!("command {} on {} was declared for at most {max} calls per run", s.action, s.target)));
-            }
+        if count("SELECT count(*) FROM run_steps WHERE run_id = ?1", &[&run_id])? as u64 >= MAX_CALLS {
+            return Err(WsError::sub(Code::LimitExceeded, "COMMAND_CALLS_EXCEEDED", format!("a run makes at most {MAX_CALLS} calls")));
         }
         let seq = count("SELECT COALESCE(MAX(seq), 0) + 1 FROM run_steps WHERE run_id = ?1", &[&run_id])?;
         let op_id = format!("{run_id}.{seq}.{}", &sha256_hex(s.key.as_bytes())[..16]);
         self.local
             .execute(
                 &format!("INSERT INTO run_steps ({STEP_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'started', NULL, ?11, NULL)"),
-                params![run_id, s.key, seq, s.attempt as i64, s.kind, s.target, s.action, op_id, s.device.to_string(), s.request.to_string(), self.now()],
+                params![run_id, s.key, seq, s.attempt as i64, "command", s.target, s.action, op_id, s.device.to_string(), s.request.to_string(), self.now()],
             )
             .map_err(db_err)?;
         Ok(json!({ "ok": true, "state": "new", "seq": seq, "op_id": op_id, "request": s.request }))
@@ -500,8 +589,8 @@ impl Workspace {
     pub fn copy_progress(&mut self, run_id: &str, key: &str, size: u64, offset: u64) -> WsResult<()> {
         let progress = json!({"size":size,"bytes_copied":offset});
         let changed = self.local.execute(
-            "UPDATE run_steps SET result_json = ?3 WHERE run_id = ?1 AND step_key = ?2 AND action = 'file.copy' AND state = 'started'",
-            params![run_id, key, progress.to_string()],
+            "UPDATE run_steps SET result_json = ?3 WHERE run_id = ?1 AND step_key = ?2 AND action = ?4 AND state = 'started'",
+            params![run_id, key, progress.to_string(), FILE_COPY],
         ).map_err(db_err)?;
         if changed == 0 {
             return Err(WsError::invalid_op("copy step is no longer active"));

@@ -25,7 +25,7 @@ pub const ANALYSIS_SCHEMA: &str = "wish.analysis.v3";
 pub const RESULTS_SCHEMA: &str = "wish.results.v2";
 /// The `aiws` program API a stored macro is written for (`declare`, `sql`, `ai.complete`, `zone.fetch`).
 pub const PROGRAM_API_VERSION: u64 = 3;
-pub const COMMANDS_API_VERSION: u64 = 4;
+pub const COMMANDS_API_VERSION: u64 = 6;
 /// Stages of `wish.xllm@1` (第一期 §2.1): analysis → task contract; coding → macro + trial run; running the macro.
 pub const STAGE_ANALYZE: &str = "analyze";
 pub const STAGE_CODE: &str = "code";

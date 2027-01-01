@@ -266,7 +266,7 @@ impl Workspace {
         self.local.execute_batch(&format!(
             "BEGIN;
              DELETE FROM run_steps WHERE run_id NOT IN (SELECT run_id FROM runs);
-             DELETE FROM macro_grants WHERE NOT EXISTS (SELECT 1 FROM acl_audit WHERE action = 'macro.grant'
+             DELETE FROM macro_grants WHERE NOT EXISTS (SELECT 1 FROM acl_audit WHERE action IN ('macro.grant', 'macro.commands')
                  AND json_extract(target_json, '$.revision') = macro_grants.revision);
              DELETE FROM macro_releases WHERE NOT {published_here} AND NOT EXISTS
                  (SELECT 1 FROM runs WHERE json_extract(params_json, '$.release_id') = macro_releases.release_id);

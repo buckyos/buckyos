@@ -754,6 +754,7 @@ impl Workspace {
             history_retention_ms: HISTORY_RETENTION_MS,
         };
         ws.reconcile_session_commands()?;
+        ws.clear_old_command_grants()?;
         ws.reconcile_footprints()?;
         Ok(ws)
     }

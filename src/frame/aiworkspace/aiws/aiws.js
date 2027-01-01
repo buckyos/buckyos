@@ -29,6 +29,7 @@ function join(...parts) {
 
 const DECLARE_KEYS = ['inputs', 'ai', 'zone', 'params', 'resources']
 const COMMAND_DECLARE_KEYS = ['inputs', 'params', 'resources', 'commands', 'confirm', 'exclusive']
+const EXEC_OPTIONS = ['runtime', 'cwd', 'env', 'timeout_ms']
 
 const RESULT_NAME = /^[^/\\:*?"<>|]{1,64}$/
 
@@ -305,17 +306,9 @@ export class ProgramHost {
     const keys = spec.commands ? COMMAND_DECLARE_KEYS : DECLARE_KEYS
     for (const k of Object.keys(spec)) if (!keys.includes(k)) throw new Error(`aiws.declare: unknown key ${k}${spec.commands && DECLARE_KEYS.includes(k) ? ' (a macro with commands makes no AI calls and reads no Zone resources)' : ''}`)
     if ('commands' in spec) {
-      if (!Array.isArray(spec.commands) || spec.commands.length > 64) throw new Error('commands must be an array of at most 64 requests')
-      const seen = new Set()
-      for (const c of spec.commands) {
-        const key = c && `${c.id}/${c.resource}`
-        if (!c || seen.has(key) || Object.keys(c).some((k) => !['id', 'version', 'resource', 'max_calls'].includes(k)) ||
-          !/^[a-z0-9_-]+\.[a-z0-9_-]+$/.test(c.id) || /^(executor|agent|obj|aiws|rpc)\./.test(c.id) ||
-          (/^(external|file)\./.test(c.id) && (!['external.run', 'file.copy'].includes(c.id) || c.version !== 1)) ||
-          !Number.isSafeInteger(c.version) || c.version < 1 || typeof c.resource !== 'string' || !/^[a-zA-Z_]\w{0,63}$/.test(c.resource) ||
-          !Number.isSafeInteger(c.max_calls) || c.max_calls <= 0 || c.max_calls > 500) throw new Error('invalid or unavailable command request')
-        seen.add(key)
-      }
+      if (!Array.isArray(spec.commands) || spec.commands.length > 64) throw new Error('commands is a list of at most 64 command names')
+      for (const c of spec.commands) if (typeof c !== 'string' || !/^[a-zA-Z0-9][\w-]{0,63}(\.[a-zA-Z0-9][\w-]{0,63})?$/.test(c)) throw new Error(`${JSON.stringify(c)} is not a command name: 'bucket.ls' for BuckyOS, 'gh' for a custom command`)
+      if (new Set(spec.commands).size !== spec.commands.length) throw new Error('a command is declared twice')
     }
     const inputs = {}
     for (const [name, want] of Object.entries(spec.inputs ?? {})) {
@@ -341,27 +334,23 @@ export class ProgramHost {
     return new Input(this, name, info, new Set(fields))
   }
 
-  #calls = new Map()
-
-  async #command(id, options) {
-    if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('command needs a resource and named parameters')
-    const { resource, ...args } = options
-    const spec = this.declared?.commands?.find((c) => c.id === id && c.resource === resource)
-    if (!spec) throw new Error(`command ${id} on ${resource} is not declared`)
-    if (id === 'external.run' && Object.keys(args).some((k) =>
-      /^(?:program|argv|cmd|cwd|env|binding|identity|token|agent|target|profile|account|uid|runtime|root|timeout_ms|max_output_bytes)$/i.test(k))) {
-      throw new Error('external.run accepts only approved business parameters')
-    }
-    if (id === 'file.copy' && (Object.keys(args).some((k) => !['sha256', 'size'].includes(k)) ||
-      typeof args.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(args.sha256) ||
-      ('size' in args && (!Number.isSafeInteger(args.size) || args.size < 0)))) {
-      throw new Error('file.copy needs a SHA-256 digest and optional size')
-    }
-    const n = this.#calls.get(spec) ?? 0
-    if (n >= spec.max_calls) throw new Error(`command ${id} exceeded max_calls`)
-    this.#calls.set(spec, n + 1)
-    const body = await bridge('buckyos.command', { id, version: spec.version, resource, args, declare: this.declared })
+  async #call(op, name, request) {
+    if (!this.declared?.commands?.includes(name)) throw new Error(`command ${name} is not declared: add it to aiws.declare({ commands: ['${name}'] })`)
+    const body = await bridge(op, { name, ...request, declare: this.declared })
     return body.result
+  }
+
+  async #command(name, args = {}) {
+    if (!String(name).includes('.')) throw new Error(`${name} is a custom command: start it with aiws.exec('${name}', [args…])`)
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error(`aiws.buckyos.command('${name}', { … }): the arguments are an object`)
+    return await this.#call('buckyos.command', name, { args })
+  }
+
+  async #exec(name, argv = [], options = {}) {
+    if (String(name).includes('.')) throw new Error(`${name} is a BuckyOS command: call aiws.buckyos.command('${name}', { … })`)
+    if (!Array.isArray(argv) || argv.some((a) => !['string', 'number'].includes(typeof a))) throw new Error(`aiws.exec('${name}', argv): argv is a list of texts`)
+    for (const k of Object.keys(options ?? {})) if (!EXEC_OPTIONS.includes(k)) throw new Error(`aiws.exec: unknown option ${k} (options: ${EXEC_OPTIONS.join(', ')})`)
+    return await this.#call('exec', name, { argv: argv.map(String), ...options })
   }
 
   #push(result) {
@@ -451,7 +440,10 @@ export class ProgramHost {
           return { ok: body.status >= 200 && body.status < 300, status: body.status, headers: body.headers ?? {}, text: async () => body.text ?? dec.decode(bytes()), json: async () => JSON.parse(body.text ?? dec.decode(bytes())), bytes: async () => bytes() }
         },
       },
-      buckyos: Object.freeze({ command: (id, options) => host.#command(id, options) }),
+      /** One BuckyOS command the macro declares, run as the Agent: `bucket.ls`, `file.copy`. */
+      buckyos: Object.freeze({ command: (name, args) => host.#command(name, args) }),
+      /** One custom command the macro declares, started on a machine of the Agent: `{ state, exit_code, stdout, stderr, … }`. */
+      exec: (name, argv, options) => host.#exec(name, argv, options),
       result: {
         /** A table: rows of `{ 字段: 值 }`, `key` (logical key columns), optional `fields` types. */
         table(name, rows, opts = {}) {

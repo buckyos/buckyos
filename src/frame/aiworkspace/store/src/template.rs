@@ -439,6 +439,9 @@ pub fn verify_templates(items: &[Value], files: &BTreeMap<String, Vec<u8>>, cont
         if o.get("meta").is_some_and(|m| !meta_ok(m)) {
             return Err(invalid(format!("template {id}: meta is a JSON object of at most {MAX_META_BYTES} bytes")));
         }
+        if let Some(commands) = t.pointer("/meta/commands") {
+            aiworkspace_core::commands::check_table(commands).map_err(|e| invalid(format!("template {id}: meta.commands: {}", e.detail)))?;
+        }
         let reset_ok = o.get("reset").is_none_or(|r| {
             r.as_object().is_some_and(|ro| ro.keys().all(|k| k == "tables")) && r.get("tables").is_none_or(|t| t.as_array().is_some_and(|a| a.len() <= 64 && a.iter().all(|x| x.as_str().is_some_and(aiworkspace_core::id::is_valid_id))))
         });
@@ -657,6 +660,17 @@ impl Workspace {
             if let Some(v) = spec.get(k) {
                 item[k] = v.clone();
             }
+        }
+        let mut named = BTreeSet::new();
+        for eid in m.objects.keys() {
+            if let Some(e) = ctx.entity(eid)?.filter(|e| e.type_id == TYPE_WISH) {
+                named.extend(e.payload.get("program").into_iter().flat_map(|p| aiworkspace_core::commands::command_names(&p["manifest"])).map(str::to_string));
+            }
+        }
+        let mut commands = self.command_table()?.commands;
+        commands.retain(|c| named.contains(&c.name));
+        if !commands.is_empty() && item.pointer("/meta/commands").is_none() {
+            item["meta"]["commands"] = json!(commands);
         }
         if let Some(tables) = spec.get("reset").and_then(|r| r.get("tables")).and_then(Value::as_array) {
             for t in tables {
@@ -1103,6 +1117,9 @@ impl Workspace {
         }
         let made = json!({ "pkg_id": source.pkg_id, "template_id": tf.item["id"], "version": source.version, "seed": seed, "root_id": out["root_id"], "roots": out["roots"], "ids": out["ids"] });
         crate::docdb::meta_set(&self.doc, &seed_key, &made.to_string())?;
+        if let Some(commands) = tf.item.pointer("/meta/commands") {
+            self.bring_commands(caller, commands)?;
+        }
         out["created"] = json!(true);
         out["version"] = json!(source.version);
         out["trusted_html"] = json!(trusted_html);

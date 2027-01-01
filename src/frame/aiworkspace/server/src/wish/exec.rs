@@ -49,6 +49,7 @@ pub async fn starters_agent(state: &Arc<AppState>, caller: &Caller, requested: O
         return Err(missing("a hosted run is executed by an Agent of the account that starts it, and this caller is no account"));
     }
     let mine = state.auth.agents_of(&caller.principal).await.map_err(|e| WsError::new(Code::DependencyUnavailable, format!("your Agents could not be read: {e}")))?;
+    let mine: Vec<(String, String)> = mine.into_iter().map(|a| (a.agent_id, a.did)).collect();
     let Some(asked) = requested.map(str::trim).filter(|a| !a.is_empty()) else {
         return match mine.len() {
             1 => Ok(mine.into_iter().next().unwrap()),
@@ -198,7 +199,7 @@ pub async fn tool(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value
     }
     if name == "command_preview" {
         let a = &p["args"];
-        return Ok(match buckyos_api::aiws_command::invoke(json!({"op":"preview","id":a["id"],"version":a["version"],"args":a["args"],"max_calls":a["max_calls"]})).await {
+        return Ok(match buckyos_api::aiws_command::invoke(json!({ "op": "preview", "name": a["name"], "args": a["args"] })).await {
             Ok(_) => json!({"ok":true,"status":"ok","simulated":true}),
             Err(e) => json!({"ok":true,"status":"error","text":e["message"],"code":e["code"]}),
         });
