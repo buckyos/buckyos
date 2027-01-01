@@ -165,13 +165,17 @@ Deno.test('download hints use failure time and browser origin without changing t
   equal(nextNotificationHint(prior, [delayed, urgent], true, now).hint?.notifyId, 'urgent')
   equal(nextNotificationHint(prior, [{ ...local(now), level: 'quiet' }], true, now).hint, undefined)
   equal(nextNotificationHint(prior, [{ ...local(now), status: 'read' }], true, now).hint, undefined)
-  equal(nextNotificationHint(prior, [notifyItem(notice('app', now - 120_000))], true, now).hint?.notifyId, 'app')
+  // Only what is timely interrupts: a normal notice is counted by the bell and shows no hint.
+  equal(nextNotificationHint(prior, [notifyItem(notice('app', now - 120_000))], true, now).hint, undefined)
+  equal(nextNotificationHint(prior, [notifyItem(notice('app', now - 120_000, { level: 'timely' }))], true, now).hint?.notifyId, 'app')
+  equal(nextNotificationHint(prior, [notifyItem(notice('ask', now - 120_000, { kind: 'input', level: 'urgent' }))], true, now).hint?.notifyId, 'ask')
 })
 
 Deno.test('a failure arriving before download.create returns can pop up once while still open and visible', () => {
   const now = 1_800_000_000_000
   const source = { event_type: 'task.failed', app_id: 'system:control-panel', subject_task_id: 't', link: '/taskcenter?taskid=t' }
-  const item = notifyItem(notice('d', now, { source }))
+  // A download failure is sent as `timely` (`download_notice`).
+  const item = notifyItem(notice('d', now, { level: 'timely', source }))
   const local = { ...item, downloadFailure: { ...item.downloadFailure!, origin: {} } }
   const first = nextNotificationHint(null, [local], true, now)
   equal(first.hint, undefined)

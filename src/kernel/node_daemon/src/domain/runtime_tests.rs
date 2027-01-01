@@ -15,6 +15,8 @@ struct FakeZone {
     hosting: Mutex<Option<DomainHosting>>,
     certs: Mutex<Vec<Value>>,
     notices: Mutex<BTreeMap<String, String>>,
+    withdrawn: Mutex<Vec<String>>,
+    withdraw_fails: AtomicBool,
     restarted: Mutex<Vec<String>>,
     read_only: AtomicBool,
     authorized: Mutex<Vec<bool>>,
@@ -55,11 +57,19 @@ impl ZoneAccess for FakeZone {
         notice: &str,
         vars: &[(&str, &str)],
         key: String,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let text = |key: String| buckyos_api::notice_text("en", &key, vars);
         assert!(!text(format!("domain.{notice}_text")).contains('{'));
         let title = text(format!("domain.{notice}"));
-        self.notices.lock().unwrap().insert(key, title);
+        self.notices.lock().unwrap().insert(key.clone(), title);
+        Ok(format!("nt:{key}"))
+    }
+
+    async fn withdraw_notice(&self, notify_id: &str) -> Result<(), String> {
+        if self.withdraw_fails.load(Ordering::Relaxed) {
+            return Err("msg-center is away".to_string());
+        }
+        self.withdrawn.lock().unwrap().push(notify_id.to_string());
         Ok(())
     }
 
@@ -110,6 +120,10 @@ impl Node {
             .values()
             .cloned()
             .collect()
+    }
+
+    fn withdrawn(&self) -> Vec<String> {
+        self.zone.withdrawn.lock().unwrap().clone()
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -580,10 +594,24 @@ async fn a_revoked_token_is_told_once_per_episode() {
         .credential_rejected
         .is_some());
 
+    assert!(node.withdrawn().is_empty(), "the token is still refused");
     node.provider.rejected.store(false, Ordering::Relaxed);
+    node.zone.withdraw_fails.store(true, Ordering::Relaxed);
     node.runtime.round().await.unwrap();
     let status = node.call("domain.status", json!({})).await.unwrap();
     assert_eq!(status["problems"], json!([]));
+    assert!(node.withdrawn().is_empty());
+
+    // The token works again: its notice is withdrawn, once it can be.
+    node.zone.withdraw_fails.store(false, Ordering::Relaxed);
+    node.runtime.round().await.unwrap();
+    node.runtime.round().await.unwrap();
+    let withdrawn = node.withdrawn();
+    assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+    assert!(
+        withdrawn[0].starts_with("nt:domain-credential-rejected:old-1:"),
+        "{withdrawn:?}"
+    );
 }
 
 #[tokio::test]
@@ -621,12 +649,26 @@ async fn a_failing_renewal_is_told_after_a_while_and_again_before_expiry() {
     node.runtime.round().await.unwrap();
     assert_eq!(node.notices().len(), 2);
 
+    assert!(node.withdrawn().is_empty(), "the renewal still fails");
     *node.zone.certs.lock().unwrap() = vec![cert(&wildcard, None, now + 90 * 86400)];
     assert!(node.runtime.round().await.unwrap());
     assert_eq!(
         node.runtime.state.lock().unwrap().episodes,
         Episodes::default()
     );
+    let mut withdrawn = node.withdrawn();
+    withdrawn.sort();
+    assert_eq!(withdrawn.len(), 2, "{withdrawn:?}");
+    assert!(
+        withdrawn[0].starts_with(&format!("nt:domain-certificate-expiring:{DOMAIN}:")),
+        "{withdrawn:?}"
+    );
+    assert!(
+        withdrawn[1].starts_with(&format!("nt:domain-renewal-failed:{DOMAIN}:")),
+        "{withdrawn:?}"
+    );
+    assert!(node.runtime.round().await.unwrap());
+    assert_eq!(node.withdrawn().len(), 2);
 }
 
 #[tokio::test]
@@ -674,6 +716,22 @@ async fn a_certificate_no_longer_ordered_is_told_of_and_can_be_started_again() {
         )),
         "{notices:?}"
     );
+
+    // Ordered again: only the notice that it is not requested any more is over.
+    let mut renewing = cert(DOMAIN, Some("no TXT record"), now);
+    renewing["not_after"] = Value::Null;
+    let stopped = std::mem::replace(
+        &mut *node.zone.certs.lock().unwrap(),
+        vec![renewing, json!({"host": "*.home.example.com"})],
+    );
+    node.runtime.round().await.unwrap();
+    let withdrawn = node.withdrawn();
+    assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+    assert!(
+        withdrawn[0].starts_with(&format!("nt:domain-certificate-stopped:{DOMAIN}:")),
+        "{withdrawn:?}"
+    );
+    *node.zone.certs.lock().unwrap() = stopped;
 
     let restart = |host: &str| node.call("domain.restart_certificate", json!({ "host": host }));
     let status = restart(DOMAIN).await.unwrap();

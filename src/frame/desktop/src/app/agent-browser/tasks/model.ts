@@ -23,6 +23,7 @@ export interface BrowserTasks {
   queued: BrowserTask[]
   /** While the queue is stopped: the task it stopped after. */
   halted: BrowserTask | null
+  finished: BrowserTask[]
 }
 
 export type AvatarState = 'idle' | 'agent' | 'held' | 'asking' | 'stuck'
@@ -58,7 +59,7 @@ export function browserTasksOf(uiSid: string, tree: WorkTree): BrowserTasks {
   const queued = open.filter(waiting)
   const last = cards.filter((card) => isWorkFinished(card.state) && started(card)).sort((a, b) => (a.finished_at_ms ?? 0) - (b.finished_at_ms ?? 0)).at(-1)
   const halted = !current && queued.length > 0 && last && last.state !== 'succeeded' ? last : null
-  return { uiSid, current: current ? taskOf(current) : null, queued: queued.map(taskOf), halted: halted ? taskOf(halted) : null }
+  return { uiSid, current: current ? taskOf(current) : null, queued: queued.map(taskOf), halted: halted ? taskOf(halted) : null, finished: cards.filter((card) => isWorkFinished(card.state)).map(taskOf) }
 }
 
 /** The task the owner paused (or that is paused with its parent): it goes on once resumed. */

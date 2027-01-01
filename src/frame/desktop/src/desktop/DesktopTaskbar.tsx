@@ -35,6 +35,8 @@ import {
 } from './shell'
 import { useAppText } from '../presentation/appText'
 import { openUsersAgents } from '../app/users-agents/launch'
+import { NotificationTray, TASKBAR_NOTIFICATIONS } from './tray/TrayButtons'
+import type { TraySnapshot } from './tray/trayModel'
 
 type SafeArea = { top: number; bottom: number; left: number; right: number }
 
@@ -139,6 +141,8 @@ export function DesktopTaskbar({
   runtimeContainer,
   safeArea,
   taskbarApps,
+  tray,
+  onNavigate,
   user,
 }: {
   /** Every installed app, for All apps. */
@@ -164,6 +168,10 @@ export function DesktopTaskbar({
   runtimeContainer: string
   safeArea: SafeArea
   taskbarApps: TaskbarAppItem[]
+  /** What the bell shows; no bell without it (the BuckyOS client has its own). */
+  tray?: TraySnapshot
+  /** Opens what a row of the bell leads to. */
+  onNavigate: (path: string) => void
   user: CurrentUser | null
 }) {
   const { t } = useI18n()
@@ -221,7 +229,8 @@ export function DesktopTaskbar({
       }
       if (profileHeld && !inside(target, profileCardRef.current, avatarRef.current)) closeProfileCard()
       if (statusHeld && !inside(target, statusCardRef.current, statusButtonRef.current)) closeStatusCard()
-      if (autoHide && !inside(target, rootRef.current)) {
+      // The bell's panel is in a portal, like the menu.
+      if (autoHide && !inside(target, rootRef.current, document.getElementById(`${TASKBAR_NOTIFICATIONS}-panel`))) {
         closeLayers()
         onClose()
       }
@@ -359,6 +368,7 @@ export function DesktopTaskbar({
         </nav>
         <div className="flex w-full shrink-0 flex-col items-center">
           <TaskbarDivider />
+          {tray ? <div className="mb-1"><NotificationTray taskbar snapshot={tray} onNavigate={onNavigate} /></div> : null}
           <button
             ref={statusButtonRef}
             type="button"

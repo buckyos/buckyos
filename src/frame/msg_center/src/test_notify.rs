@@ -1070,7 +1070,7 @@ async fn the_summary_counts_open_notifications_and_unread_messages() {
     send(c, NotifySendReq::notice("bob", "Hi bob", "", "b1"), system_ctx()).await.unwrap();
 
     let counts = summary(user_ctx("alice"), json!({})).await.unwrap().notify;
-    assert_eq!((counts.open, counts.todo, counts.agent, counts.app), (5, 1, 1, 3));
+    assert_eq!((counts.open, counts.todo, counts.agent, counts.app), (4, 1, 1, 2), "a quiet notice is not counted");
     assert_eq!(counts.open, open_of(user_ctx("alice")).await);
 
     let home = read.home.clone().unwrap();
@@ -1086,7 +1086,7 @@ async fn the_summary_counts_open_notifications_and_unread_messages() {
     .await
     .unwrap();
     let counts = summary(user_ctx("alice"), json!({})).await.unwrap().notify;
-    assert_eq!((counts.open, counts.todo, counts.agent, counts.app), (2, 0, 1, 1));
+    assert_eq!((counts.open, counts.todo, counts.agent, counts.app), (1, 0, 1, 0));
     assert_eq!(counts.open, open_of(user_ctx("alice")).await);
 
     // Messages: not the notifications, not what is muted.
@@ -1138,7 +1138,7 @@ async fn the_summary_counts_open_notifications_and_unread_messages() {
 
     assert_eq!(
         summary(system_ctx(), json!({ "to_user": "alice" })).await.unwrap().notify.open,
-        2
+        1
     );
     for (ctx, params) in [
         (system_ctx(), json!({})),
@@ -1299,6 +1299,143 @@ async fn ack_dismiss_cancel_and_expiry() {
     assert!(open.items.iter().all(|v| !v.status.is_closed()));
     let rows = c.notifies.get(&answered.notify_id).await.unwrap().unwrap();
     assert_eq!(rows.state, crate::notify::NotifyRowState::Closed, "the sweep closes answered rows");
+}
+
+async fn unread_of(center: &MessageCenter, session: &str) -> u64 {
+    center
+        .list_sessions_scoped(alice(), None, None, None, None, None, Some(SessionListOrder::Activity))
+        .await
+        .unwrap()
+        .items
+        .iter()
+        .find(|s| s.session_id == session)
+        .map(|s| s.unread_count as u64)
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn a_quiet_notice_counts_as_read() {
+    let env = env().await;
+    let c = &env.center;
+    let mut quiet = NotifySendReq::notice("alice", "Bob follows you", "", "q1");
+    quiet.level = Some(NotifyLevel::Quiet);
+    let view = send(c, quiet, app_ctx("notes", "alice")).await.unwrap();
+    assert_eq!(view.status, NotifyStatus::Read);
+    assert_eq!(get(c, &view.notify_id, user_ctx("alice")).await.unwrap().status, NotifyStatus::Read);
+    let summary: NotifySummary = call(c, METHOD_NOTIFY_SUMMARY, json!({}), user_ctx("alice")).await.unwrap();
+    assert_eq!(summary.notify, NotifyOpenCounts::default(), "not behind the bell");
+    let list = |status: &'static str| async move {
+        call::<NotifyListResult>(c, METHOD_NOTIFY_LIST, json!({ "status": [status] }), user_ctx("alice"))
+            .await
+            .unwrap()
+            .items
+    };
+    assert!(list("open").await.is_empty());
+    assert_eq!(list("read").await.len(), 1);
+    let records = session_records(c, &alice(), "sysnotify:app").await;
+    assert_eq!(records.len(), 1, "kept in its session");
+    assert_eq!(records[0].state, RecipientState::Read);
+    assert_eq!(unread_of(c, "sysnotify:app").await, 0);
+
+    // A quiet question still waits for its answer.
+    let ask = send(c, work_question("ask", NotifyLevel::Quiet), app_ctx("notes", "alice"))
+        .await
+        .unwrap();
+    assert_eq!(ask.status, NotifyStatus::Open);
+    let summary: NotifySummary = call(c, METHOD_NOTIFY_SUMMARY, json!({}), user_ctx("alice")).await.unwrap();
+    assert_eq!(summary.notify.open, 1);
+
+    let dismissed: NotifyView =
+        call(c, METHOD_NOTIFY_DISMISS, json!({"notify_id": view.notify_id}), user_ctx("alice")).await.unwrap();
+    assert_eq!(dismissed.status, NotifyStatus::Dismissed);
+}
+
+#[tokio::test]
+async fn an_ended_input_leaves_nothing_unread() {
+    let env = env().await;
+    let c = &env.center;
+    let state_of = |record_id: String| async move { record(c, &alice(), &record_id).await.state };
+    let home = |view: &NotifyView| state_of(view.home.clone().unwrap().record_id);
+    let ask = |key: &'static str| work_question(key, NotifyLevel::Normal);
+
+    let answered = send(c, ask("answered"), app_ctx("notes", "alice")).await.unwrap();
+    let canceled = send(c, ask("canceled"), app_ctx("notes", "alice")).await.unwrap();
+    let mut expired = ask("expired");
+    expired.expires_at_ms = Some(1);
+    let expired = send(c, expired, app_ctx("notes", "alice")).await.unwrap();
+    let waiting = send(c, ask("waiting"), app_ctx("notes", "alice")).await.unwrap();
+    for view in [&answered, &canceled, &expired, &waiting] {
+        assert_eq!(home(view).await, RecipientState::Unread);
+    }
+    assert_eq!(unread_of(c, "sysnotify:app").await, 4);
+
+    call::<NotifyView>(
+        c,
+        METHOD_NOTIFY_CANCEL,
+        json!({"notify_id": canceled.notify_id, "reason": "no_longer_needed"}),
+        app_ctx("notes", "alice"),
+    )
+    .await
+    .unwrap();
+    // The answer goes to TaskMgr: msg-center learns of it in its sweep.
+    env.tasks.answer(answered.task_id.as_ref().unwrap(), NotifyAnswer::option("pg"));
+    c.sweep_notifies().await.unwrap();
+    assert_eq!(
+        [home(&canceled).await, home(&answered).await, home(&expired).await, home(&waiting).await],
+        [RecipientState::Read, RecipientState::Read, RecipientState::Read, RecipientState::Unread],
+        "withdrawn by its sender, answered, expired, still waiting"
+    );
+    assert_eq!(unread_of(c, "sysnotify:app").await, 1);
+    assert_eq!(get(c, &answered.notify_id, user_ctx("alice")).await.unwrap().status, NotifyStatus::Answered);
+
+    // Answered before its sender withdrew it: the answer stays, and so does read.
+    env.tasks.answer(waiting.task_id.as_ref().unwrap(), NotifyAnswer::text("ok"));
+    let late: NotifyView = call(
+        c,
+        METHOD_NOTIFY_CANCEL,
+        json!({"notify_id": waiting.notify_id}),
+        app_ctx("notes", "alice"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(late.status, NotifyStatus::Answered);
+    assert_eq!(home(&waiting).await, RecipientState::Read);
+    assert_eq!(unread_of(c, "sysnotify:app").await, 0);
+
+    // An Agent's urgent question is unread at home and in the conversation.
+    user_says(c, &alice(), "chat-a", next_ms()).await;
+    let urgent = send(c, work_question("urgent", NotifyLevel::Urgent), agent_ctx()).await.unwrap();
+    let copy = urgent.deliveries.iter().find(|d| d.platform == "native").unwrap();
+    let copy_id = MessageCenter::build_record_id(
+        &alice(),
+        &MailboxKind::Inbox,
+        &ObjIdOf(copy.msg_id.as_ref().unwrap()),
+        "inbox",
+    );
+    c.handle_grant_temporary_access(vec![jarvis()], "chat".into(), 3600, Some(alice()), in_process())
+        .await
+        .unwrap();
+    let delivered = c
+        .get_message_internal(ObjIdOf(copy.msg_id.as_ref().unwrap()))
+        .await
+        .unwrap()
+        .unwrap();
+    c.handle_dispatch(delivered, None, None, in_process()).await.unwrap();
+    assert_eq!(home(&urgent).await, RecipientState::Unread);
+    assert_eq!(state_of(copy_id.clone()).await, RecipientState::Unread);
+    env.tasks.answer(urgent.task_id.as_ref().unwrap(), NotifyAnswer::option("sqlite"));
+    c.sweep_notifies().await.unwrap();
+    assert_eq!(home(&urgent).await, RecipientState::Read);
+    assert_eq!(state_of(copy_id).await, RecipientState::Read, "its copy too");
+
+    // A question asked as a chat message is the conversation's own message.
+    let mut chat = work_question("ask:run:call", NotifyLevel::Timely);
+    chat.source.as_mut().unwrap().event_type = Some("agent.question".into());
+    let chat = send(c, chat, agent_ctx()).await.unwrap();
+    let question = chat.question.clone().unwrap();
+    env.tasks.answer(chat.task_id.as_ref().unwrap(), NotifyAnswer::option("pg"));
+    c.sweep_notifies().await.unwrap();
+    assert_eq!(state_of(question.record_id).await, RecipientState::Unread);
 }
 
 #[tokio::test]

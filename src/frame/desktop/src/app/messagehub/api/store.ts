@@ -23,7 +23,7 @@ import { InMemoryConversationMessageReader } from '../../../components/conversat
 import { registerObjectAccess, rememberLocalObject, resetObjectCaches } from '../../../components/conversation/history/objectAccess'
 import type { ConversationMessageReader } from '../../../components/conversation/history/types'
 import {
-  appRequest, openAppSession, acceptGroupInvitation, acceptGroupOwnerTransfer, acceptGroupSessionInvitation, applyGroupConfig, approveGroupMember, archiveGroupSession, archiveSession, cancelGroupOwnerTransfer, checkGroupAccess, checkGroupId, clearSession, createGroup, createGroupInviteLink, createGroupSession, createSession, deleteGroup, deleteGroupSession, deleteSession, fetchAccountUsername, fetchOwnerDid, getDefaultSession, getGroupConfig, getGroupDoc, getGroupMemberState, getGroupReadMarkers, getGroupSharedState, getSessionState, groupErrorReason, inviteGroupMember, inviteGroupSessionGuest, leaveGroup, leaveGroupSession, listContacts, listConversations, listGroupMembers, listGroupMessages, listGroupsByMember, listGroupSessionMembers, listGroupSessions, listSessionMessages, listSessions, listUiSessionState, lookupContact, MessageHubApiError, moderateGroupMember, postSendMessage, rejectGroupMember, removeGroupMember, removeGroupSessionMember, requestGroupJoin, restoreSession, revokeGroupInvite, revokeGroupInviteLink, setDefaultSession, transferGroupOwner, updateGroupMemberRole, updateGroupMemberState, updateGroupReadMarker, updateGroupSession, updateGroupSharedState, updateRecordState, updateUiSessionState,
+  ackNotify, appRequest, openAppSession, acceptGroupInvitation, acceptGroupOwnerTransfer, acceptGroupSessionInvitation, applyGroupConfig, approveGroupMember, archiveGroupSession, archiveSession, cancelGroupOwnerTransfer, checkGroupAccess, checkGroupId, clearSession, createGroup, createGroupInviteLink, createGroupSession, createSession, deleteGroup, deleteGroupSession, deleteSession, fetchAccountUsername, fetchOwnerDid, getDefaultSession, getGroupConfig, getGroupDoc, getGroupMemberState, getGroupReadMarkers, getGroupSharedState, getSessionState, groupErrorReason, inviteGroupMember, inviteGroupSessionGuest, leaveGroup, leaveGroupSession, listContacts, listConversations, listGroupMembers, listGroupMessages, listGroupsByMember, listGroupSessionMembers, listGroupSessions, listSessionMessages, listSessions, listUiSessionState, lookupContact, MessageHubApiError, moderateGroupMember, postSendMessage, rejectGroupMember, removeGroupMember, removeGroupSessionMember, requestGroupJoin, restoreSession, revokeGroupInvite, revokeGroupInviteLink, setDefaultSession, transferGroupOwner, updateGroupMemberRole, updateGroupMemberState, updateGroupReadMarker, updateGroupSession, updateGroupSharedState, updateRecordState, updateUiSessionState,
   type Contact, type DefaultSession, type GroupDoc, type GroupMemberRecord, type GroupSessionItem, type MailboxRecord, type OwnerSessionState, type PeerConversations, type SessionMessageItem, type SessionSummary, type UiSessionStateEntry,
 } from '../datamodel/sessionApi'
 import { createGroupSchema, DEFAULT_HISTORY_BEFORE_JOIN, groupSessionId, MAX_HISTORY_BEFORE_JOIN } from '../groupModel'
@@ -33,7 +33,7 @@ import { isActionMessage } from '../../../components/conversation/model/activity
 import { agentDidsOf } from '@buckyos/desktop-shared/controlPanel/account'
 import { applySessionPref, groupName, participatedGroups } from '@buckyos/desktop-shared/messagehub/session'
 import type { UnverifiedGroupMessage } from '@buckyos/desktop-shared/messagehub/wire'
-import { collectUnreadRecords, markRecordsRead } from '@buckyos/desktop-shared/messagehub/unread'
+import { ackNotices, collectUnreadRecords, markRecordsRead } from '@buckyos/desktop-shared/messagehub/unread'
 import { createSessionSchema, creationReason, defaultPreferences, groupSharedStateSchema, memberStateSchema, NATIVE_CONNECTION_LABEL, pinnedMessageSchema, presentationSchema, selectDefaultSession, sessionKey, sessionTitle, sharedStateSchema, sortSessions, viewerSessionKey } from '../sessionModel'
 import { ensureDefaultSession } from '../store/defaultSession'
 import { sessionExtensions } from '../extensions/model'
@@ -923,7 +923,7 @@ export class MessageHubApiStore implements MessageHubStore {
     return loaded()
   }
 
-  async markRead(context: MessageHubContext, sessionId: string, recordIds: string[]) {
+  async markRead(context: MessageHubContext, sessionId: string, recordIds: string[], cards = false) {
     if (context.mode !== 'self' || context.ownerDid !== this.selfDid || context.viewerDid !== this.selfDid) return
     const data = this.owner(context.ownerDid)
     const key = viewerSessionKey(context, sessionId)
@@ -936,7 +936,7 @@ export class MessageHubApiStore implements MessageHubStore {
     const shown = history.messages.filter(message => wanted.has(recordMeta(message)?.recordId ?? ''))
     const targets = [...shown, ...editsOf(history.messages, shown), ...threadMessagesOf(history.messages, shown)].filter(message => {
       const meta = recordMeta(message)
-      return message.kind !== 'notify' && meta && meta.direction === 'in' && meta.recipientState === 'UNREAD'
+      return (cards || message.kind !== 'notify') && meta && meta.direction === 'in' && meta.recipientState === 'UNREAD'
     })
     if (targets.length === 0) return
     // Records are marked in parallel and merged in one revision so the
@@ -987,13 +987,14 @@ export class MessageHubApiStore implements MessageHubStore {
     const summaries = await readSummaries()
     const failures: unknown[] = []
     const unread = new Map<string, SessionMessageItem[]>()
+    const notices = new Set<string>()
     for (const summary of summaries.filter(item => item.unread_count > 0)) {
       try {
         const targets: SessionMessageItem[] = []
         unread.set(summary.session_id, targets)
         await collectUnreadRecords(listSessionMessages, { owner: context.ownerDid, sessionId: summary.session_id, boundary: summary.last_record?.record }, targets, () => {
           if (data.epoch !== epoch) throw new Error('context_changed')
-        })
+        }, notices)
       } catch (error) {
         if (data.epoch !== epoch) throw error
         failures.push(error)
@@ -1019,6 +1020,10 @@ export class MessageHubApiStore implements MessageHubStore {
         this.bump(data)
       })
     }
+    await ackNotices(ackNotify, notices, results => {
+      if (data.epoch !== epoch) throw new Error('context_changed')
+      for (const result of results) if (result.status === 'rejected') failures.push(result.reason)
+    })
     try {
       this.mergeSummaries(data, await readSummaries())
       data.nextCursor = undefined

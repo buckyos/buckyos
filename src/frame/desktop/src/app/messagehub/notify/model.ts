@@ -136,9 +136,17 @@ export function committedApp(result: NotifyResult | undefined): string | undefin
 export type NotifyFilter = 'all' | 'pending' | 'done'
 export const NOTIFY_FILTERS: readonly NotifyFilter[] = ['all', 'pending', 'done']
 
-/** Whether a card with this status (`undefined` while unknown) shows under the filter. */
-export function notifyFilterMatches(status: NotifyStatus | undefined, filter: NotifyFilter): boolean {
+/** Nothing more is expected of it: closed, or a `notice` already read. */
+export function isNotifySettled(kind: NotifyKind, status: NotifyStatus): boolean {
+  return isNotifyClosed(status) || (kind === 'notice' && status === 'read')
+}
+
+/**
+ * Whether a card with this status (`undefined` while unknown) shows under the filter. Pending is a question
+ * still waiting for its answer; handled is everything settled. A `notice` not read yet is only under "all".
+ */
+export function notifyFilterMatches(kind: NotifyKind, status: NotifyStatus | undefined, filter: NotifyFilter): boolean {
   if (filter === 'all') return true
   if (!status) return false
-  return filter === 'done' ? isNotifyClosed(status) : !isNotifyClosed(status)
+  return filter === 'done' ? isNotifySettled(kind, status) : kind === 'input' && status === 'open'
 }

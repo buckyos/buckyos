@@ -103,8 +103,11 @@ export interface MessageHubStore {
    * older pages as needed; resolves to whether it is.
    */
   locateMessage(context: MessageHubContext, sessionId: string, messageId: string): Promise<boolean>
-  /** Mark displayed inbound records read, together with the edits folded into them (no-op for observers). */
-  markRead(context: MessageHubContext, sessionId: string, recordIds: string[]): Promise<void>
+  /**
+   * Mark displayed inbound records read, together with the edits folded into them (no-op for observers). The
+   * records of notification cards are left alone unless `cards`: a card says itself when its owner has seen it.
+   */
+  markRead(context: MessageHubContext, sessionId: string, recordIds: string[], cards?: boolean): Promise<void>
   markAllRead(context: MessageHubContext): Promise<void>
   access(context: MessageHubContext, session: Session, confirmed: boolean): SessionAccess
   draft(context: MessageHubContext, sessionId: string): string

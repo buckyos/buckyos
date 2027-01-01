@@ -19,6 +19,7 @@ interface MockWork {
   createdAt: number
   finishedAt: number | null
   rounds: number
+  result?: unknown
 }
 
 interface MockConversation { uiSid: string; works: MockWork[]; posts: Array<{ sid: string; text: string }> }
@@ -119,6 +120,10 @@ export function mockTasksCall(agentId: string, method: string, params: Record<st
       const listed = params.unfinished_only === true ? works.filter((work) => !isWorkFinished(work.state)) : works
       return { agent_did: `did:mock:${agentId}`, session_id: sid, complete: true, sessions: listed.map(card) }
     }
+    case 'session.read': {
+      const work = workOf(agentId, params.sid)
+      return { entry: { session_id: work.sid }, state: { result: isWorkFinished(work.state) ? { answer: work.line, result: work.result ?? null } : null } }
+    }
     case 'session.pause': {
       if (params.sid === conversationOf(agentId).uiSid) return { applied: true }
       const work = workOf(agentId, params.sid)
@@ -164,8 +169,10 @@ export const mockTasksControl = {
     settle(conversation)
     return sid
   },
-  succeed(agentId: string, sid?: string) {
-    finish(currentOf(agentId, sid), 'succeeded')
+  succeed(agentId: string, sid?: string, result?: unknown) {
+    const work = currentOf(agentId, sid)
+    finish(work, 'succeeded')
+    work.result = result
     settle(conversationOf(agentId))
   },
   fail(agentId: string, sid?: string) {
@@ -173,10 +180,11 @@ export const mockTasksControl = {
     settle(conversationOf(agentId))
   },
   /** The task being done ends on a `blocked` report: like a failure it stops the queue. */
-  block(agentId: string, line: string, sid?: string) {
+  block(agentId: string, line: string, sid?: string, result?: unknown) {
     const work = currentOf(agentId, sid)
     finish(work, 'blocked')
     work.line = line
+    work.result = result
     settle(conversationOf(agentId))
   },
   /** The task being done waits for the owner's answer (`needs_input`, its question among the owner's notifications), or goes on after it. Returns the question's id. */

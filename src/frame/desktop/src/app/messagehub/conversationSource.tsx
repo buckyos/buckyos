@@ -13,6 +13,7 @@ import type { ConversationClock } from '../../components/conversation/clock'
 import type { ConversationSource } from '../../components/conversation/source'
 import { getAgentPanelSource } from './agentpanel/source'
 import { friendlyDidName } from './api/projection'
+import { recordMeta } from './api/reader'
 import { releaseAttachmentUploads } from './api/upload'
 import { FriendRequestMessage, GroupNoticeMessage, NotifyMessage, RouteFallbackMessage } from './conversationCards'
 import { SenderAvatar } from './HubAvatar'
@@ -163,6 +164,7 @@ export function useMessageHubConversationSource({ context, entityId, session, co
       acceptOwnerTransfer: isOwner ? (message) => notice(message, parsed => parsed.transferId ? store.acceptGroupOwnerTransfer(context, parsed.groupDid, parsed.transferId) : Promise.reject(Error('transfer-mismatch'))) : undefined,
       acceptSessionInvitation: isOwner ? (message) => notice(message, parsed => parsed.sessionId ? store.acceptGroupSessionInvitation(context, parsed.groupDid, parsed.sessionId) : Promise.reject(Error('not-found'))) : undefined,
       handleNotify: isOwner,
+      markNotifyRead: isOwner && session ? (message) => { const recordId = recordMeta(message)?.recordId; if (recordId) void store.markRead(reading, sessionId, [recordId], true) } : undefined,
       answerFriendRequests: isOwner,
     },
   }

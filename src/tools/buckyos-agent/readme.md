@@ -207,6 +207,10 @@ site reading [--compact] | visits [--days 7]
 - **浏览记录**：`site visits [--days 7]`（`lib/site/visits.ts`）经 `lib/agent_service.ts` 调本 Agent 的 `browser.visits`，按主机和按页面列出主人在
   Agent 浏览器里看过什么；记录被主人关掉时写明；不在 Agent 自己的 runtime 上（没有 `$OPENDAN_BROWSER_RPC`）或服务连不上时是 `no_browser`。
 - **换维护者**：来源包用 `site source get` 取回。升级请求做完了是 `site upgrade close`，主人说不做是 `site upgrade dismiss`。
+- **升级请求的通知**：`site upgrade close <id>` 写完 `spider.json` 以后，经 `lib/agent_service.ts` 用 Goal 发通知时的幂等键
+  `upgrade:<goal_id>:<id>` 再调一次本 Agent 的 `notify.send`（同一个键只返回原来那条，不再投递），拿到 `notify_id` 后 `notify.cancel`，原因
+  `resolved`。结果写在 summary 里（`its notification is withdrawn as resolved` / `its notification stays: <原因>`），撤不掉不影响请求已关闭。
+  Goal 没发过通知时，这一步留下一条 quiet 级别、已解决的记录。一次升级扩大范围时另开一条请求（`reading_sources` 的 Upgrades），做完两条都 `close`。
 - **谁加的来源**：`spider.json` 的来源记 `added_by`（`goal:<goal_id>`：给了 `--goal` 或环境里有 `OPENDAN_GOAL_ID`；`work:<会话>`；
   `session:<会话>`）和可选的 `added_for`（`site source put --for`，一行字：Goal 为哪个 Topic 加的）。「Agent 浏览器」的来源列表对 Goal 加的
   显示“Agent 为 <added_for> 加的”。

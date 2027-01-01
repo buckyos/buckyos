@@ -40,9 +40,14 @@ export function createGardenMessage({ name, title, sources, urls, note }: { name
   return lines(CREATE_GARDEN_REQUEST, [['Name', name], ['Title', oneLine(title)], ['Sources', sources.join(',')], ...urls.map((url): [string, string] => ['New', url]), ['Note', oneLine(note)]])
 }
 
-/** `file`: the request's write-up in the maintainer's workspace; `goalId`: the Goal that asked. */
-export function upgradeMessage({ id, file, goalId }: { id: string; file: string; goalId: string }): string {
-  return lines(UPGRADE_REQUEST, [['Upgrade', id], ['File', file], ['Goal', goalId]])
+/** `widens`: the accepted requests this one asks more than; `file`: the request's write-up in the maintainer's workspace; `goalId`: the Goal that asked. */
+export function upgradeMessage({ id, widens = [], file, goalId }: { id: string; widens?: string[]; file: string; goalId: string }): string {
+  return lines(UPGRADE_REQUEST, [['Upgrade', id], ['Widens', widens.join(', ')], ['File', file], ['Goal', goalId]])
+}
+
+export function upgradeOf(message: string): string | null {
+  const [head, ...fields] = message.split('\n')
+  return head === UPGRADE_REQUEST ? fields.find((field) => field.startsWith('Upgrade: '))?.slice('Upgrade: '.length) || null : null
 }
 
 /** `id`: the source's id in `spider.json`; `url`: its `home_url`. */

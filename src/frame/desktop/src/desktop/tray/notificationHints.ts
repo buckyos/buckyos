@@ -13,7 +13,8 @@ export function nextNotificationHint(last: HintBaseline | null, notifies: Activi
   let hint: ActivityNotifyItem | undefined
   for (const item of notifies) {
     if (item.timestamp === at) ids.add(item.notifyId)
-    if (!last || !visible || item.status !== 'open' || item.level === 'quiet') continue
+    // A hint interrupts: only for what is timely. The rest is counted by the bell.
+    if (!last || !visible || item.status !== 'open' || item.level === 'quiet' || item.level === 'normal') continue
     const fresh = item.timestamp > last.at || (item.timestamp === last.at && !last.ids.has(item.notifyId))
     if (!fresh && !last.awaitingOrigin.has(item.notifyId)) continue
     if (item.downloadFailure && item.level !== 'urgent') {

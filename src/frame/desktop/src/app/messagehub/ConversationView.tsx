@@ -10,12 +10,13 @@ import {
 } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import { notifyCategoryFromSessionId } from 'buckyos'
+import { badgeLabel } from '@buckyos/desktop-shared/activity/model'
 import { LoadingOrb } from '../../components/LoadingOrb'
 import { useAppScrollContainer, useMobileHeader } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
 import { ConversationSurface, type ConversationHeaderControls } from '../../components/conversation/ConversationSurface'
 import type { ConversationHostActions } from '../../components/conversation/messageActions'
-import { useNotifyFilteredReader } from './notify'
+import { useNotifyFilteredReader, useNotifyPendingCount } from './notify'
 import { NOTIFY_FILTERS, type NotifyFilter } from './notify/model'
 import type { Entity, GroupInviteAction, Session, MessageHubContext } from './types'
 import { useMessageHubRuntime, useMessageHubStore } from './store'
@@ -113,6 +114,7 @@ export function ConversationView({
   const notifyCategory = session ? notifyCategoryFromSessionId(session.id) : undefined
   const [notifyFilter, setNotifyFilter] = useState<NotifyFilter>('all')
   const notifyReader = useNotifyFilteredReader(source.reader, notifyCategory ? notifyFilter : 'all')
+  const pendingCount = useNotifyPendingCount(notifyCategory, source.reader.timeline)
   const subtitle = session ? [...new Set([title, session.binding.kind === 'tunnel' ? session.binding.connectionName : ''])].filter(Boolean).join(' · ') : defaultSessionPending ? '' : t('messagehub.noSessions')
   const isOwner = context.mode === 'self' && context.ownerDid === context.viewerDid
   const inviteLabel = t('messagehub.group.inviteMembers')
@@ -137,7 +139,7 @@ export function ConversationView({
   useMobileHeader(!phone ? null : {
     title: entity.name,
     subtitle: covered ? null : [notifyCategory && notifyFilter !== 'all' ? t(`messagehub.notify.filter.${notifyFilter}`) : '', subtitle, muted ? t('messagehub.sessionMenu.muted') : ''].filter(Boolean).join(' · ') || null,
-    title_menu: !covered && notifyCategory ? NOTIFY_FILTERS.map(value => ({ id: value, label: t(`messagehub.notify.filter.${value}`), active: notifyFilter === value })) : [],
+    title_menu: !covered && notifyCategory ? NOTIFY_FILTERS.map(value => ({ id: value, label: t(`messagehub.notify.filter.${value}`) + (value === 'pending' && pendingCount ? ` (${badgeLabel(pendingCount)})` : ''), active: notifyFilter === value })) : [],
     list: covered ? null : { active: isSessionSidebarOpen },
     search: searchable ? { placeholder: t('messagehub.search.placeholder'), value: searchQuery } : null,
     second_row: null,
@@ -198,7 +200,7 @@ export function ConversationView({
       banner={<>
         {session ? <RequestBanner entity={entity} context={context} requestCount={requestCount} /> : null}
         {notifyCategory && !phone ? <div role="group" aria-label={t('messagehub.notify.filter.label')} className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[color:var(--cp-border)] bg-[color:var(--cp-surface)] px-3 py-1.5" data-testid="notify-filter">
-          {NOTIFY_FILTERS.map(value => <button key={value} type="button" className="mh-notify-filter" aria-pressed={notifyFilter === value} onClick={() => setNotifyFilter(value)} data-filter={value}>{t(`messagehub.notify.filter.${value}`)}</button>)}
+          {NOTIFY_FILTERS.map(value => <button key={value} type="button" className="mh-notify-filter" aria-pressed={notifyFilter === value} onClick={() => setNotifyFilter(value)} data-filter={value}>{t(`messagehub.notify.filter.${value}`)}{value === 'pending' && pendingCount ? <span className="mh-notify-filter-count" data-testid="notify-pending-count">{badgeLabel(pendingCount)}</span> : null}</button>)}
         </div> : null}
         {defaultSessionError && <div role="alert" className="flex shrink-0 items-center gap-2 px-3 py-2 text-xs text-[color:var(--cp-danger)]"><span>{t('messagehub.operationFailed')}</span><button type="button" className="min-h-8 rounded-lg border border-[color:var(--cp-border)] px-2" onClick={onRetryDefaultSession}>{t('messagehub.retry')}</button></div>}
       </>}

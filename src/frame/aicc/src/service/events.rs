@@ -276,6 +276,7 @@ impl AiccEventLog {
                 format!("a call of Provider {provider_instance_name} succeeded again"),
                 json!({ "provider_instance_name": provider_instance_name }),
             ),
+            crate::health::HealthTransition::BalanceForgotten { .. } => return,
         };
     }
 

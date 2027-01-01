@@ -120,6 +120,19 @@
   color: var(--cp-surface-opaque);
 }
 
+.mh-notify-filter-count {
+  margin-left: 6px;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--cp-accent);
+  color: var(--cp-surface-opaque);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+
 /* A phone's conversation refreshing: a pill under the title row, over the history. */
 .mh-refresh-pill {
   border: 1px solid var(--cp-border);

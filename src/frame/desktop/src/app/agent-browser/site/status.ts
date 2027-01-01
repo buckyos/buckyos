@@ -1,7 +1,7 @@
 /* What a source is doing, in one line: the Agent's sources in the list of the reading and in a source's sheet, and HomeStation's own. */
 
 import { formatMoment } from './format'
-import type { DisplayState, Feed, SpiderSource } from './data'
+import type { DisplayState, Feed, SpiderSource, UpgradeStage } from './data'
 import type { GardenAudience, HomeStationSource } from './services'
 
 type Translate = (key: string, fallback?: string, variables?: Record<string, string | number>) => string
@@ -29,6 +29,23 @@ export function sourceText(t: Translate, locale: string, state: DisplayState, so
     case 'failed':
       if (source.state === 'failed') return source.note ? t('agentBrowser.site.addFailed', 'Could not be added: {{note}}', variables) : t('agentBrowser.site.addFailedPlain', 'Could not be added')
       return withSync(t('agentBrowser.site.syncFailed', 'The last update failed'))
+  }
+}
+
+export function stageText(t: Translate, stage: UpgradeStage): string {
+  switch (stage) {
+    case 'open':
+      return t('agentBrowser.site.upgrade.stage.open', 'Waiting for your decision')
+    case 'processing':
+      return t('agentBrowser.site.upgrade.stage.processing', 'Accepted, in progress')
+    case 'waiting_decision':
+      return t('agentBrowser.site.upgrade.stage.waitingDecision', 'Waiting for your decision on a newer request')
+    case 'waiting_upstream':
+      return t('agentBrowser.site.upgrade.stage.waitingUpstream', 'Waiting for an upstream fix')
+    case 'done':
+      return t('agentBrowser.site.upgrade.stage.done', 'Done')
+    case 'dismissed':
+      return t('agentBrowser.site.upgrade.stage.dismissed', 'Not now')
   }
 }
 

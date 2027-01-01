@@ -73,6 +73,8 @@ export interface ConversationMessageActions {
   readReceipt?: (message: MessageObject) => ReadReceipt | null
   /** The viewer may answer, acknowledge and dismiss notification cards (the owner, never an observer). */
   handleNotify?: boolean
+  /** Marks the record of a notification card read: a question the owner has seen, which stays open until answered. */
+  markNotifyRead?: (message: MessageObject) => void
   /** The viewer may answer friend request cards (the owner, never an observer). */
   answerFriendRequests?: boolean
 }

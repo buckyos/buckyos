@@ -7,16 +7,17 @@
  * maintenance Goal's jobs and `spider.json` directly, without the Agent. One controller per App window. It keeps the
  * websites and gardens the Agent was asked for until they show, and what is open over home. */
 
-import type { BrowserAgent } from '../api/backend'
+import { getBrowserBackend, type BrowserAgent } from '../api/backend'
 import { homeControllerOf } from '../home/controller'
 import type { HomeLaunch } from '../launch'
 import { normalizeUrl, siteOfHost } from './urls'
 import type { AgentBrowserStore } from '../store/store'
-import { decideUpgrade, grantGarden, readFeed, readSpider, setReadingEnabled, setSourcePaused, sourceOf, type Feed, type Spider, type SpiderSource } from './data'
+import { decideUpgrade, earlierRequests, grantGarden, readFeed, readSpider, setReadingEnabled, setSourcePaused, sourceOf, type Feed, type Spider, type SpiderSource } from './data'
 import { callFailure, readJobs, runJob, setJobEnabled, type Job } from './manage'
 import { addSourceMessage, createGardenMessage, removeSourceMessage, upgradeMessage } from './messages'
 import type { Recommended } from './recommended'
 import { getReadingServices, type FeedSource, type GardenApp, type HomeStationSource, type Paper } from './services'
+import { upgradeWorkOf, upgradeWorks, type UpgradeWork } from './upgradeWork'
 
 /**
  * A website the owner asked the Agent to add, until `spider.json` has it as a source. The request goes out at once;
@@ -108,6 +109,7 @@ export interface SiteSnapshot {
   synced: Record<string, number>
   /** Sources the Agent was asked to remove, until `spider.json` has them no more. */
   removing: string[]
+  upgradeWorks: Record<string, UpgradeWork>
 }
 
 /** Whether the Agent whose browser this is maintains the sources: its Goal's jobs are this Agent's service's. */
@@ -166,6 +168,7 @@ export class SiteController {
     pendingGardens: remembered<PendingGarden>(GARDENS_KEY, (item) => typeof item.name === 'string' && Array.isArray(item.sources) && Array.isArray(item.urls)),
     sheet: null, notice: null, manage: null, jobs: null, acting: {}, synced: {},
     removing: remembered<string>(REMOVING_KEY, (item) => typeof item === 'string'),
+    upgradeWorks: {},
   }
   private readonly listeners = new Set<() => void>()
   private agentId = ''
@@ -177,6 +180,9 @@ export class SiteController {
   /** What a launch asked of home, until the library was read. */
   private wanted: HomeLaunch = {}
   private readonly sentUpgrades = new Set<string>()
+  private readonly deciding = new Set<string>()
+  private finished = 0
+  private readonly workResults = new Map<string, ReturnType<typeof upgradeWorkOf>>()
   private noticeId = 0
 
   constructor(store: AgentBrowserStore) {
@@ -233,8 +239,15 @@ export class SiteController {
   }
 
   private follow() {
-    const agentId = this.store.getSnapshot().agent?.agentId ?? ''
-    if (agentId === this.agentId) return
+    const { agent, tasks } = this.store.getSnapshot()
+    const agentId = agent?.agentId ?? ''
+    const finished = tasks?.finished.length ?? 0
+    const ended = finished !== this.finished
+    this.finished = finished
+    if (agentId === this.agentId) {
+      if (ended && this.snapshot.spider?.upgrades.some((item) => item.state === 'accepted')) void this.load()
+      return
+    }
     this.agentId = agentId
     if (!agentId) return
     this.wanted = this.store.takeLaunch()
@@ -286,7 +299,8 @@ export class SiteController {
         ? await readJobs(agent, spider.maintainer.goal_id).catch(() => null)
         : this.snapshot.jobs
       const [gardens, homestation, papers, recommended] = await others
-      this.set({ status: spider ? 'ready' : 'absent', spider, feeds, jobs, gardens, homestation, papers, recommended })
+      const works = await this.readUpgradeWorks(spider).catch(() => this.snapshot.upgradeWorks)
+      this.set({ status: spider ? 'ready' : 'absent', spider, feeds, jobs, gardens, homestation, papers, recommended, upgradeWorks: works })
       this.settleAdds()
       this.settleGardens()
       this.settleSources()
@@ -296,6 +310,24 @@ export class SiteController {
       this.set({ gardens, homestation, papers, recommended, ...(first ? { status: 'failed' as const } : {}) })
       if (first) this.takeWanted()
     }
+  }
+
+  private async readUpgradeWorks(spider: Spider | null): Promise<Record<string, UpgradeWork>> {
+    const { sheet } = this.snapshot
+    const asked = (spider?.upgrades ?? []).filter((item) => item.state === 'accepted' || (item.state === 'closed' && sheet?.kind === 'upgrade' && sheet.id === item.id))
+    const { agent } = this.store.getSnapshot()
+    if (!agent || asked.length === 0) return {}
+    await this.store.refreshTasks()
+    const since = Math.min(...asked.map((item) => item.decided_at ?? 0))
+    const backend = await getBrowserBackend()
+    return upgradeWorks(await Promise.all((this.store.getSnapshot().tasks?.finished ?? []).filter((task) => (task.finishedAt ?? 0) >= since).map(async (task) => {
+      const key = `${task.sid}:${task.finishedAt}`
+      if (!this.workResults.has(key)) {
+        const read = await backend.call<unknown>(agent, 'session.read', { sid: task.sid, report: false, worklog: 0 }).then(upgradeWorkOf, () => undefined)
+        if (read !== undefined) this.workResults.set(key, read)
+      }
+      return { sid: task.sid, title: task.title, finishedAt: task.finishedAt ?? 0, work: this.workResults.get(key) ?? null }
+    })))
   }
 
   private schedule() {
@@ -316,8 +348,7 @@ export class SiteController {
     this.wanted = {}
     const { spider, gardens, papers } = this.snapshot
     const found = upgrade ? spider?.upgrades.find((item) => item.id === upgrade) : undefined
-    if (found?.state === 'open') this.set({ sheet: { kind: 'upgrade', id: found.id } })
-    else if (found?.source) this.set({ sheet: { kind: 'source', id: found.source } })
+    if (found) this.openSheet({ kind: 'upgrade', id: found.id })
     if (source) this.openSourceFeeds(source)
     const app = garden ? gardens?.find((item) => item.name === garden || item.appId === garden || item.id === garden) : undefined
     if (app) void this.openGarden(app)
@@ -355,8 +386,8 @@ export class SiteController {
 
   openSheet(sheet: SiteSheet | null) {
     this.set({ sheet })
-    // What a source's job did is read with the rest.
-    if (sheet?.kind === 'source') void this.load()
+    // What a source's job did, and what became of a request's work, is read with the rest.
+    if (sheet?.kind === 'source' || sheet?.kind === 'upgrade') void this.load()
   }
 
   // ── Manage ──
@@ -635,27 +666,42 @@ export class SiteController {
 
   /**
    * The owner's answer to an upgrade request. "Upgrade" asks the Agent in the conversation (once) and then records
-   * `accepted`; "Not now" records `dismissed`. False when it did not work: the request stays open.
+   * `accepted`: the request stays shown, with where its work goes. "Not now" records `dismissed`, also for the accepted
+   * requests it asked more than. The notifications about them are marked seen. False when it did not work: the request
+   * stays open.
    */
   async decide(id: string, decision: 'accepted' | 'dismissed'): Promise<boolean> {
-    const upgrade = this.snapshot.spider?.upgrades.find((item) => item.id === id)
-    if (!upgrade) return false
-    if (decision === 'accepted' && !this.sentUpgrades.has(id)) {
-      if (!await this.ask(upgradeMessage({ id, file: upgrade.file, goalId: upgrade.goal_id }))) {
-        this.notify('upgrade_unsent', upgrade.title)
+    const { spider } = this.snapshot
+    const upgrade = spider?.upgrades.find((item) => item.id === id)
+    if (!spider || !upgrade || this.deciding.has(id)) return false
+    this.deciding.add(id)
+    try {
+      const earlier = earlierRequests(spider, upgrade).map((item) => item.id)
+      if (decision === 'accepted' && !this.sentUpgrades.has(id)) {
+        if (!await this.ask(upgradeMessage({ id, widens: earlier, file: upgrade.file, goalId: upgrade.goal_id }))) {
+          this.notify('upgrade_unsent', upgrade.title)
+          return false
+        }
+        this.sentUpgrades.add(id)
+      }
+      try {
+        await decideUpgrade(await (await getReadingServices()).library(), id, decision)
+      } catch {
+        this.notify('upgrade_unsaved', upgrade.title)
         return false
       }
-      this.sentUpgrades.add(id)
+      void homeControllerOf(this.store).seenUpgrades([id, ...earlier])
+      if (decision === 'dismissed') this.set({ sheet: null })
+      await this.load()
+      return true
+    } finally {
+      this.deciding.delete(id)
     }
-    try {
-      await decideUpgrade(await (await getReadingServices()).library(), id, decision)
-    } catch {
-      this.notify('upgrade_unsaved', upgrade.title)
-      return false
-    }
+  }
+
+  showUpgradeProgress(id: string) {
     this.set({ sheet: null })
-    await this.load()
-    return true
+    this.store.setChatOpen(true, id)
   }
 }
 

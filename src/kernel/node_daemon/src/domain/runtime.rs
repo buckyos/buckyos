@@ -79,13 +79,16 @@ pub trait ZoneAccess: Send + Sync {
     async fn set_hosting(&self, hosting: &DomainHosting) -> Result<(), String>;
     async fn cert_status(&self) -> Result<Vec<Value>, String>;
     async fn restart_cert(&self, host: &str) -> Result<(), String>;
-    /// Tells the Zone owner `domain.<notice>` of the notice texts, in their language.
+    /// Tells the Zone owner `domain.<notice>` of the notice texts, in their
+    /// language; the id of the notification (the same one for the same `key`).
     async fn notify_owner(
         &self,
         notice: &str,
         vars: &[(&str, &str)],
         key: String,
-    ) -> Result<(), String>;
+    ) -> Result<String, String>;
+    /// What a notification told the owner of is over: it is closed as resolved.
+    async fn withdraw_notice(&self, notify_id: &str) -> Result<(), String>;
     fn binding(&self) -> Box<dyn DomainBinding>;
     fn sn_challenge(&self) -> Result<Arc<dyn ChallengeWriter>, String>;
 }
@@ -123,6 +126,10 @@ struct Episodes {
 struct RuntimeState {
     check: Option<CheckReport>,
     episodes: Episodes,
+    /// Notifications of the problems that are there, by their key: withdrawn
+    /// when the problem is over. Known again after a restart once the owner
+    /// is told again.
+    told: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -222,8 +229,8 @@ impl DomainRuntime {
             service,
             zone,
             state: Mutex::new(RuntimeState {
-                check: None,
                 episodes,
+                ..Default::default()
             }),
             writing: tokio::sync::Mutex::new(()),
         }
@@ -551,10 +558,32 @@ impl DomainRuntime {
                 }
             }
         }
+        let mut current = BTreeSet::new();
         for (notice, cause, key) in notices {
             let vars = [("domain", domain.as_str()), ("cause", cause.as_str())];
-            if let Err(error) = self.zone.notify_owner(notice, &vars, key).await {
-                warn!("owner not told about the domain: {error}");
+            current.insert(key.clone());
+            match self.zone.notify_owner(notice, &vars, key.clone()).await {
+                Ok(notify_id) => {
+                    self.state.lock().unwrap().told.insert(key, notify_id);
+                }
+                Err(error) => warn!("owner not told about the domain: {error}"),
+            }
+        }
+        let over: Vec<(String, String)> = {
+            let state = self.state.lock().unwrap();
+            state
+                .told
+                .iter()
+                .filter(|(key, _)| !current.contains(*key))
+                .map(|(key, notify_id)| (key.clone(), notify_id.clone()))
+                .collect()
+        };
+        for (key, notify_id) in over {
+            match self.zone.withdraw_notice(&notify_id).await {
+                Ok(()) => {
+                    self.state.lock().unwrap().told.remove(&key);
+                }
+                Err(error) => warn!("domain notice {notify_id} not withdrawn: {error}"),
             }
         }
     }
@@ -1135,7 +1164,7 @@ impl ZoneAccess for RuntimeZone {
         notice: &str,
         vars: &[(&str, &str)],
         key: String,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let runtime = get_buckyos_api_runtime().map_err(|error| error.to_string())?;
         let config = runtime
             .get_system_config_client()
@@ -1161,6 +1190,18 @@ impl ZoneAccess for RuntimeZone {
             .await
             .map_err(|error| error.to_string())?
             .notify_send(notice)
+            .await
+            .map(|view| view.notify_id)
+            .map_err(|error| error.to_string())
+    }
+
+    async fn withdraw_notice(&self, notify_id: &str) -> Result<(), String> {
+        get_buckyos_api_runtime()
+            .map_err(|error| error.to_string())?
+            .get_msg_center_client()
+            .await
+            .map_err(|error| error.to_string())?
+            .notify_cancel(notify_id, Some("resolved".into()))
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())

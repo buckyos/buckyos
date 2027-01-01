@@ -106,8 +106,79 @@ Deno.test('answers, results and filters follow the msg_notify.rs contract', () =
   equal([validateNotifyAnswer({ option: 'main' }, prompt), validateNotifyAnswer({ option: 'nope' }, prompt), validateNotifyAnswer({}, prompt), validateNotifyAnswer({ dismiss: true }, prompt)], [null, 'unknown_option', 'empty', null])
   equal(validateNotifyAnswer({ text: 'free' }, { title: 'q', controls: [prompt.controls[0]] }), 'text_not_accepted')
   equal([resultOption({ action: 'answer', values: { option: 'main' } }), committedApp({ action: 'answer', committed_by: 'alice|jarvis' }), committedApp({ action: 'answer' })], ['main', 'jarvis', undefined])
-  equal((['open', 'read', 'answered', 'dismissed', 'expired', 'canceled', undefined] as const).map(status => [notifyFilterMatches(status, 'all'), notifyFilterMatches(status, 'pending'), notifyFilterMatches(status, 'done')]),
-    [[true, true, false], [true, true, false], [true, false, true], [true, false, true], [true, false, true], [true, false, true], [true, false, false]])
+  // Pending is a question without an answer; handled is what is closed, and a notice that was read. A notice not read yet is only under "all".
+  const filters = (kind: 'notice' | 'input') => (['open', 'read', 'answered', 'dismissed', 'expired', 'canceled', undefined] as const).map(status => [notifyFilterMatches(kind, status, 'all'), notifyFilterMatches(kind, status, 'pending'), notifyFilterMatches(kind, status, 'done')])
+  equal(filters('input'), [[true, true, false], [true, false, false], [true, false, true], [true, false, true], [true, false, true], [true, false, true], [true, false, false]])
+  equal(filters('notice'), [[true, false, false], [true, false, true], [true, false, true], [true, false, true], [true, false, true], [true, false, true], [true, false, false]])
+})
+
+/** Notices only: `notify.get` takes as long as the test lets it, and says which ones were asked for. */
+class NoticeBackend implements NotifyBackend {
+  status = new Map<string, NotifyView['status']>()
+  log: string[] = []
+  queries: unknown[] = []
+  gate: Promise<void> = Promise.resolve()
+  view(id: string): NotifyView {
+    return { notify_id: id, url: `/messagehub?notify=${id}`, to_user: 'alice', kind: 'notice', category: 'app', level: 'normal', status: this.status.get(id) ?? 'open', prompt: { title: id }, source: { app_id: 'flux' }, created_at_ms: now }
+  }
+  async get(id: string) { this.log.push(id); await this.gate; return this.view(id) }
+  async list(query: unknown) { this.queries.push(query); return [...this.status.keys()].map(id => this.view(id)) }
+  async ack(id: string) { this.status.set(id, 'read'); return this.view(id) }
+  async dismiss(id: string) { this.status.set(id, 'dismissed'); return this.view(id) }
+  async getTask(): Promise<NotifyTaskState> { throw Error('a notice has no task') }
+  async commitResult(): Promise<NotifyTaskState> { throw Error('a notice has no task') }
+  taskErrorCode() { return null }
+  failure() { return 'error' as const }
+  subscribe() { return () => {} }
+  async submitter() { return 'alice' }
+  now() { return now }
+}
+
+Deno.test('a notice that was read is read once and not polled; coming back to the page reads it again', async () => {
+  const backend = new NoticeBackend()
+  backend.status.set('seen', 'read')
+  const watch = new NotifyWatch(backend, { pollDelaysMs: [10] })
+  const release = [watch.watch('seen'), watch.watch('fresh')]
+  await until(() => backend.log.filter(id => id === 'fresh').length >= 3, 'an open notice keeps being polled')
+  equal([backend.log.filter(id => id === 'seen').length, watch.entry('seen')?.view?.status], [1, 'read'])
+  // Acknowledged: the polling of this one stops too.
+  await watch.ack('fresh')
+  equal(watch.entry('fresh')?.view?.status, 'read')
+  await sleep(30)
+  const settled = backend.log.length
+  await sleep(60)
+  equal(backend.log.length, settled)
+  // A card mounted again reuses what is known of a read notice.
+  watch.watch('seen')()
+  equal(backend.log.filter(id => id === 'seen').length, 1)
+  // Back in front (or the Zone recovered): dismissed on another device meanwhile.
+  backend.status.set('seen', 'dismissed')
+  await watch.resync()
+  await until(() => watch.entry('seen')?.view?.status === 'dismissed', 'resync')
+  equal(backend.log.filter(id => id === 'seen').length, 2)
+  release.forEach(stop => stop())
+})
+
+Deno.test('the cards on screen are read first whatever the order the cards asked in, and the pending count asks for open inputs of one category', async () => {
+  const backend = new NoticeBackend()
+  let open!: () => void
+  backend.gate = new Promise<void>(resolve => { open = resolve })
+  const watch = new NotifyWatch(backend, { pollDelaysMs: [60_000], maxConcurrentReads: 2 })
+  // The cards of a list ask in the order of the list; `f` is the one the user is looking at.
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f']
+  watch.hurry('f')
+  const release = ids.map(id => watch.watch(id))
+  await until(() => backend.log.length === 2, 'the first two reads')
+  equal(backend.log, ['f', 'a'])
+  // Scrolled: `e` and `d` come on screen while their reads wait.
+  watch.hurry('e')
+  watch.hurry('d')
+  open()
+  await until(() => backend.log.length === 6, 'every read')
+  equal(backend.log, ['f', 'a', 'd', 'e', 'b', 'c'])
+  await watch.list({ kind: 'input', status: ['open'], category: 'app' })
+  equal(backend.queries, [{ kind: 'input', status: ['open'], category: 'app' }])
+  release.forEach(stop => stop())
 })
 
 /** One input notification: a TaskMgr task with a CAS on its revision, and `notify.get` derived from it. */

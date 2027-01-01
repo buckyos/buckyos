@@ -37,6 +37,9 @@ Deno.test('every message keeps its English first line and ends with the language
   }
   shownIn('zh-CN')
   equal(messages.upgradeMessage({ id: 'u', file: 'f.md', goalId: 'g' }), 'Please go ahead with this upgrade of my reading site.\nUpgrade: u\nFile: f.md\nGoal: g\nLanguage: zh-CN')
+  equal(messages.upgradeMessage({ id: 'u2', widens: ['u', 'u1'], file: 'f.md', goalId: 'g' }), 'Please go ahead with this upgrade of my reading site.\nUpgrade: u2\nWidens: u, u1\nFile: f.md\nGoal: g\nLanguage: zh-CN')
+  equal(all().map(messages.upgradeOf), [null, null, 'u', null, null, null])
+  equal(messages.upgradeOf('Upgrade: u'), null)
   equal(messages.taskMessage({ url: 'https://a.example/', note: 'Two lines\nof mine' }), 'Please do this task in my browser.\nURL: https://a.example/\nLanguage: zh-CN\n\nTwo lines\nof mine')
 })
 

@@ -17,7 +17,7 @@
 
 MessageHub（消息中心的界面）里的普通消息是人、Agent、群之间的对话，有上下文，用户可以接着回复。通知不一样：
 
-- 应用的通知不进入任何对话。它出现在“系统通知”里，那里不能打字，用户只能在通知卡片上确认、忽略或回答。
+- 应用的通知不进入任何对话。它出现在“系统通知”里，那里不能打字，用户只能在通知卡片上忽略或回答；`notice` 显示出来就算读过，不用逐条确认。
 - 通知有明确的状态，发送方能查到用户有没有处理、怎么回答的。
 - 同一件事用同一个幂等键（`idempotency_key`）发，不会重复打扰用户。
 - 用户可以按应用关掉通知。
@@ -28,12 +28,24 @@ MessageHub（消息中心的界面）里的普通消息是人、Agent、群之�
 
 - MessageHub 的“系统通知”。它按来源分成三个会话：“待办”（`todo`，系统服务派给用户的事）、“智能体”（`agent`，Agent 发的）和“应用通知”（`app`）。第三方应用发的通知都在“应用通知”里。每条通知是一张卡片，显示应用的 AppId、`source.operation`、标题和正文，`source.link` 显示成“打开相关页面”的链接，写法见下文“[`source.link` 怎么写](#sourcelink-怎么写)”。`notice` 的卡片可以忽略，`input` 的卡片上可以直接选择或填写回答。
 - 每条通知有一个链接 `https://<Zone 域名>/messagehub?notify=<通知 ID>`，就是返回结果里的 `url`，打开后定位到这张卡片。应用可以把它放在自己的页面里。
-- 手机布局的主屏顶部有一个铃铛，它的数字包括还没处理（`open`）的通知，点开可以看到列表。
+- 铃铛：手机布局在主屏顶部，桌面布局在任务栏。它的数字包括还没处理（`open`）的通知，点开可以看到列表。
+- 桌面布局里，`timely` 及以上的新通知还会在右上角弹出提示；`normal` 只让铃铛的数字加一。标签页标题前的数字是未读消息数加铃铛的数字。
 - “设置 → 通知”里列出声明了要发通知的应用，用户可以逐个关掉。
 
-应用发的通知在“应用通知”里放一条记录。`quiet` 不弹提示，邮箱记录初始为已读，通知仍可处于 `open`。请用 `notify.get` 查看通知状态，用 `notify.summary` 查看未读计数。
+应用发的通知在“应用通知”里放一条记录。`quiet` 的 `notice` 发出时就是 `read`：不弹提示，不进铃铛，不计数，只在“应用通知”里留一条记录。`quiet` 的 `input` 照常等待回答。请用 `notify.get` 查看通知状态。
 
-系统下载失败时，同一账号的各端都能看到通知和未读角标。浏览器桌面仅在本浏览器发起下载、页面可见且收到新通知时距失败不超过 60 秒的情况下弹出提示。消息中心用任务结束时间填写 `source.occurred_at_ms`，旧通知缺少这个字段时桌面使用通知创建时间。点击提示可打开对应任务。关闭提示或等它自动消失会保留未读状态，在任一端点“知道了”后，其他端刷新时会同步已读。这个弹窗规则只用于系统下载，应用自行上报的失败任务沿用原有提醒方式。
+### 什么时候算已读
+
+用户不需要逐条确认，看到就算读过：
+
+- `notice` 的卡片在屏幕上停留约 1 秒（页面在前台、窗口有焦点、卡片没有被遮住）就变成 `read`。
+- 从铃铛的一行、右上角的提示、BuckyOS App 的 Activity 或原生提醒点开一条 `notice`，也变成 `read`，不管它去的是卡片还是 `source.link` 的页面。提示自己消失、被关掉，或者只是出现在列表里，都不算。
+- `input` 看到不等于回答：它一直是 `open`，留在铃铛和“待处理”里，直到用户回答、忽略，或者它过期、被撤销。
+- “全部标为已读”包括 `notice`，不包括没回答的 `input`。
+
+“系统通知”的每个会话可以按“待处理”（没回答的 `input`）和“已处理”（已结束的通知和读过的 `notice`）筛选。
+
+系统下载失败时，同一账号的各端都能看到通知和未读角标。浏览器桌面仅在本浏览器发起下载、页面可见且收到新通知时距失败不超过 60 秒的情况下弹出提示。消息中心用任务结束时间填写 `source.occurred_at_ms`，旧通知缺少这个字段时桌面使用通知创建时间。点击提示可打开对应任务。关闭提示或等它自动消失会保留未读状态，在任一端点开它或看到它的卡片后，其他端刷新时会同步已读。这个弹窗规则只用于系统下载，应用自行上报的失败任务沿用原有提醒方式。
 
 ### 事件类型和状态
 
@@ -95,11 +107,11 @@ msg-center 是 kRPC 服务，挂在 `/kapi/msg-center`。SDK 已经封装好了�
 | 状态 | `notice` | `input` |
 | --- | --- | --- |
 | `open` | 还没处理 | 等待回答 |
-| `read` | 用户读过，或者被确认（`ack`） | 不会出现 |
+| `read` | 用户看到了卡片、点开了它，或者被确认（`ack`）；`quiet` 的发出时就是 | 不会出现 |
 | `answered` | 不会出现 | 已回答（`result.action` 为 `answer`） |
 | `dismissed` | 被忽略 | 用户选择了忽略（`result.action` 为 `dismiss`） |
 | `expired` | 过期 | 过期，任务被撤销 |
-| `canceled` | 被发送方撤销 | 任务因为其他原因被撤销，原因在 `closed_reason` |
+| `canceled` | 被发送方撤销，原因在 `closed_reason`；`resolved` 时卡片显示“已解决” | 任务因为其他原因被撤销，原因在 `closed_reason` |
 
 `open` 和 `read` 表示还没结束，其余四个是最终状态。
 
@@ -138,6 +150,41 @@ msg-center 是 kRPC 服务，挂在 `/kapi/msg-center`。SDK 已经封装好了�
 等待回答要给截止时间：SDK 的 `waitNotify()`（Rust 是 `runtime.wait_notify()`）先读一次状态，然后每隔 0.5 秒、逐次加倍、最长 30 秒轮询，通知结束或过了截止时间就返回最后的视图。给它一个 kevent（内核事件通知）客户端时，任务一有变化就会提前醒来。
 
 另外三个方法 `notify.summary`（角标计数）、`notify.list_apps`、`notify.set_app`（按应用的开关）只给系统自己的页面用，应用调用会得到 `NoPermission`。
+
+## 发送方的约定
+
+系统不替应用改等级，也不限频、不合并。通知打不打扰用户、什么时候结束，由发送方负责。
+
+### 用对等级
+
+| 内容 | 等级 |
+| --- | --- |
+| 成功类的消息：备份完成、导出完成、有人关注了你 | `quiet`。只在“应用通知”里留一条记录，不计数，不提示 |
+| 失败，或者用户正在等的结果 | `normal`。铃铛的数字加一 |
+| 用户现在就该知道的事：正在用的功能中断了、他发起的任务失败了 | `timely`。另外弹出提示 |
+| 不处理会有损失的事 | `urgent` |
+
+### 结束自己发的通知
+
+- **状态恢复时撤回。** 通知说的是一种状态（余额用完、证书异常、连续失败）时，状态恢复后用 `notify.cancel {notify_id, reason: "resolved"}` 撤回。卡片显示“已解决”，不再计数，用户不用再去看一件已经不存在的事。
+- **业务办完时撤回或结案。** 通知请用户去办一件事，这件事办完了（不管是不是从通知进去办的），同样撤回。
+- **需要用户再作决定时给一个能点的入口。** 发 `input`，或者用 `source.link` 指到应用里的确认页面。不要只发一段文字报告，让用户自己去找在哪里决定。
+- **结果带上来源。** 报告一件事的结果时，用 `source.operation` 说明它是哪一次请求的结果，用 `source.link` 指回那次请求，用户能从结果回到原来的请求。
+
+撤回要用通知的 ID。发送时记下返回的 `notify_id`；没有记下时，用同一个幂等键再发一次 `notify.send`，返回的就是原来那条通知。
+
+```ts
+const low = await msgCenter.notifySend({
+  to_user: 'alice',
+  kind: 'notice',
+  level: 'timely',
+  prompt: { title: '同步已暂停', message: '存储空间已满。' },
+  source: { operation: '同步', link: '/app/notes/settings/storage' },
+  idempotency_key: 'sync:paused:storage-full:2026-10-11',
+})
+// 空间恢复、同步重新开始以后
+await msgCenter.notifyCancel(low.notify_id, 'resolved')
+```
 
 ## 应用的通知权限
 
@@ -290,6 +337,8 @@ async fn ask_owner(owner: &str, now_ms: u64) -> std::result::Result<(), RPCError
 - 不要自己另存一份通知状态，需要时用 `notify.get` 查。
 - 不要用通知代替对话。应用的通知不会出现在任何对话历史里。
 - 不要为同一件事每次换一个幂等键，用户会收到很多条重复的通知。
+- 不要用 `normal` 及以上发成功类的消息，它们会占着铃铛的数字。
+- 不要在状态恢复、事情办完以后把通知留着，撤回它。
 - 不要在通知里放只该本应用看到的内容。同一用户的其他应用也能读到这些通知。
 - 收到 `NOTIFY_DISABLED` 后不要重试。
 
@@ -308,6 +357,7 @@ async fn ask_owner(owner: &str, now_ms: u64) -> std::result::Result<(), RPCError
 - `../buckyos-websdk/src/msg_center_client.ts`：TypeScript 的 `notifySend` 等方法、`inputPrompt`、`waitNotify`、`answerNotify`
 - `src/frame/desktop/src/app/messagehub/notify/`：MessageHub 的通知卡片
 - `src/frame/desktop/src/desktop/tray/TrayButtons.tsx`、`notificationHints.ts` 和 `src/frame/desktop/src/api/downloadOrigins.ts`：通知铃铛、浏览器弹窗和下载发起端识别
+- `src/frame/desktop/src/desktop/DesktopTaskbar.tsx`、`TaskbarParts.tsx` 和 `src/frame/desktop/src/presentation/documentHead.ts`：任务栏的铃铛、MessageHub 图标的未读数、标签页标题的未读数
 - `src/frame/desktop/src/app/settings/pages/NotificationsPage.tsx`：“设置 → 通知”
 
 ## 深入阅读

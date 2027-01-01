@@ -22,7 +22,8 @@ import { MOCK_SELF_DID } from '../../../components/conversation/mock/ids'
 import { friendlyDidName, isHiddenAccount, peerDisplayName } from '../api/projection'
 import { mockObjectAccess, registerMockUpload, registerMockDirectory } from './objects'
 import { mockAgentGroupAllowed } from '../../../api/control_panel_mock'
-import { MOCK_NOTIFY_SENDER, mockNotifyEntity, mockNotifyMessages, mockNotifySessions } from './notify'
+import { getMockNotifyBackend, MOCK_NOTIFY_SENDER, mockNotifyEntity, mockNotifyMessages, mockNotifySessions } from './notify'
+import { recordMeta } from '../api/reader'
 import { translate } from '../translate'
 import { mockAgentPanel } from './agentpanel'
 import type { ConnectionChoice, DefaultSessionOptions, MessageHubStore, OwnerStatus, SyncStatus } from '../store/types'
@@ -259,6 +260,12 @@ export class MessageHubMockStore implements MessageHubStore {
   /** Seeded people whose contact and conversations were deleted (`contactRemoved`). */
   private removed = new Set<string>()
   constructor() {
+    // msg-center reads the records of a notice when it is acknowledged or closed.
+    getMockNotifyBackend().onChange(notifyId => {
+      let settled = false
+      try { const view = getMockNotifyBackend().view(notifyId); settled = view.kind === 'notice' && view.status !== 'open' } catch { return }
+      if (settled) void this.mutate(next => this.readCards(next, message => messageNotify(message)?.notify_id === notifyId), false).catch(() => undefined)
+    })
     if (import.meta.env.DEV && typeof window !== 'undefined') Object.assign(window, { __messageHubMock: this })
     mockAgentPanel.onTurnEnded = (sessionId, taskId, text) => this.agentTurnEnded(sessionId, taskId, text)
     registerNetworkMockHost({
@@ -337,15 +344,44 @@ export class MessageHubMockStore implements MessageHubStore {
   historyStatus(): 'ready' { return 'ready' }
   hasOlder() { return false }
   async loadOlder() { return false }
-  async markRead() {}
+  /** Marks the unread records of the matching notification cards read and takes them off their sessions' counts. */
+  private readCards(next: Snapshot, matches: (message: MessageObject) => boolean) {
+    for (const [key, messages] of Object.entries(next.messages)) {
+      let read = 0
+      const updated = messages.map(message => {
+        const record = recordMeta(message)
+        if (message.kind !== 'notify' || record?.recipientState !== 'UNREAD' || !matches(message)) return message
+        read++
+        return { ...message, ui_record: { ...record, recipientState: 'READ' } } as MessageObject
+      })
+      if (!read) continue
+      next.messages[key] = updated
+      const session = next.sessions[key]
+      if (session) session.unreadCount = Math.max(0, session.unreadCount - read)
+    }
+  }
+  /** Only the cards: the mock does not track which chat messages were displayed. */
+  async markRead(context: MessageHubContext, _sessionId: string, recordIds: string[], cards = false) {
+    if (!cards || context.mode !== 'self' || context.ownerDid !== context.viewerDid) return
+    const ids = new Set(recordIds)
+    await this.mutate(next => this.readCards(next, message => ids.has(recordMeta(message)?.recordId ?? '')), false)
+  }
   async markAllRead(context: MessageHubContext) {
     this.requireOwn(context)
+    const unreadCards = (messages: MessageObject[] | undefined) => (messages ?? []).filter(message => message.kind === 'notify' && messageNotify(message) && recordMeta(message)?.recipientState === 'UNREAD')
+    const notices = new Set<string>()
     await this.mutate(next => {
       this.requireOwn(context)
-      for (const session of Object.values(next.sessions)) {
-        if (session.ownerDid === context.ownerDid) session.unreadCount = 0
+      for (const [key, session] of Object.entries(next.sessions)) {
+        if (session.ownerDid !== context.ownerDid) continue
+        const cards = unreadCards(next.messages[key])
+        for (const message of cards) if (messageNotify(message)!.kind === 'notice') notices.add(messageNotify(message)!.notify_id)
+        session.unreadCount = cards.length
       }
     })
+    // The notices are acknowledged, which reads their records; a question keeps its unread record until it is seen.
+    for (const notifyId of notices) await getMockNotifyBackend().ack(notifyId)
+    await this.mutate(() => undefined, false, true)
   }
   async locateMessage() { return false }
   access(context: MessageHubContext, session: Session, confirmed: boolean): SessionAccess {
@@ -769,7 +805,7 @@ export class MessageHubMockStore implements MessageHubStore {
     if (message.created_at_ms >= session.lastActiveAt) session.lastMessage = { text: messageNotify(message)?.prompt.title ?? (messageVoice(message) ? messageSummaryText(message) : message.content.content ?? ''), timestamp: message.created_at_ms }
     session.lastActiveAt = Math.max(session.lastActiveAt, message.created_at_ms)
     session.lifecycle = 'active'
-    if (incoming) session.unreadCount++
+    if (incoming && recordMeta(message)?.recipientState !== 'READ') session.unreadCount++
   }
   send(context: MessageHubContext, id: string, payload: OutgoingPayload, confirmation: string | undefined) {
     const session = this.snapshot.sessions[sessionKey(context.ownerDid, id)]

@@ -83,6 +83,36 @@ test('only a recent local failure pops up, shows safe details and opens its task
   await expect(page.locator('[data-window-id*="|task-center|"]').getByTestId('task-download-info')).toContainText('second.zip')
 })
 
+test('opening a failure from the bell goes to its task and reads the notice, on the other tab too', async ({ page, context }) => {
+  await page.goto('/taskcenter')
+  await page.getByTestId('task-center-new-download').click()
+  await page.getByTestId('task-download-url').fill('https://example.com/files/archive.zip')
+  await page.getByTestId('task-download-filename').fill('archive.zip')
+  await page.getByTestId('task-download-submit').click()
+  await expect(page.getByTestId('task-download-info')).toContainText('archive.zip')
+  const id = await page.evaluate(() => JSON.parse(localStorage.getItem('buckyos.desktop.mock-downloads.v1')!)[0].taskId as string)
+  const before = await desktop(page)
+  const other = await context.newPage()
+  await desktop(other)
+  // An old failure: listed by the bell, no hint.
+  await failure(page, id, 14 * 60_000, true)
+  await visibility(page, 'visible')
+  await expect(badge(page)).toHaveText(String(before + 1))
+  await expect(hints(page)).toHaveCount(0)
+  await page.getByTestId('status-tray-notifications-button').click()
+  await page.getByTestId('status-tray-notifications-panel').getByTestId('tray-notify-row').filter({ hasText: 'archive.zip' }).click()
+  await expect(page.locator('[data-window-id*="|task-center|"]').getByTestId('task-download-info')).toContainText('archive.zip')
+  // Opened is read: the row had shown what the notice says. The bell no longer lists it, here or on the other tab.
+  expect(await page.evaluate(id => JSON.parse(localStorage.getItem('buckyos.messagehub.mock-notify.v1')!)['failure-' + id].notice, id)).toBe('read')
+  for (const tab of [page, other]) {
+    await desktop(tab)
+    await tab.getByTestId('status-tray-notifications-button').click()
+    const panel = tab.getByTestId('status-tray-notifications-panel')
+    await expect(panel.getByTestId('tray-notify-row').first()).toBeVisible()
+    await expect(panel.getByTestId('tray-notify-row').filter({ hasText: 'Download failed' })).toHaveCount(0)
+  }
+})
+
 test('closing a hint keeps it open in the bell until acknowledged, including on another tab', async ({ page, context }) => {
   await desktop(page)
   const other = await context.newPage()

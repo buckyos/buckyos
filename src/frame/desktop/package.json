@@ -15,7 +15,7 @@
     "test:pdf": "node tests/aiworkspace/run-pdf-fidelity.mjs"
   },
   "dependencies": {
-    "@buckyos/desktop-shared": "^0.1.0",
+    "@buckyos/desktop-shared": "^0.1.2",
     "@dagrejs/dagre": "^3.0.0",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",

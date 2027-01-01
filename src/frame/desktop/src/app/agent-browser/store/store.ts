@@ -41,6 +41,7 @@ export interface AgentBrowserSnapshot {
   session: Session | null
   /** The browser conversation is open beside the stage (a desktop) or over it (a phone). */
   chatOpen: boolean
+  chatUpgrade: string | null
   /** What the stage shows (TODO §3.1): the App's home, or the browser's page. */
   view: BrowserView
   /** The view is decided by the first `browser.status` (the last page, or home without one); the stage waits until then. */
@@ -101,7 +102,7 @@ export const canOperate = (snapshot: AgentBrowserSnapshot): boolean => snapshot.
 
 export class AgentBrowserStore {
   private snapshot: AgentBrowserSnapshot = {
-    phase: 'loading', agents: [], agent: null, browser: null, browserError: false, conversations: 'loading', session: null, chatOpen: false, view: 'home', viewPending: false, tasks: null,
+    phase: 'loading', agents: [], agent: null, browser: null, browserError: false, conversations: 'loading', session: null, chatOpen: false, chatUpgrade: null, view: 'home', viewPending: false, tasks: null,
     desktopSite: remembered(DESKTOP_SITE_KEY) === '1', screenQuality: rememberedQuality(), screenTier: null, screenStatus: 'idle', screenFailure: null, screenAttempts: 0, state: null,
     group: null, pageFocus: null, restartFailed: false, requests: [], notice: null, pending: null,
   }
@@ -208,7 +209,7 @@ export class AgentBrowserStore {
     this.hubContext = null
     this.sessionId = null
     this.pendingPage = null
-    this.update({ browser: null, browserError: false, conversations: 'loading', session: null, chatOpen: false, tasks: null, state: null, group: null, pageFocus: null, restartFailed: false, requests: [], pending: null })
+    this.update({ browser: null, browserError: false, conversations: 'loading', session: null, chatOpen: false, chatUpgrade: null, tasks: null, state: null, group: null, pageFocus: null, restartFailed: false, requests: [], pending: null })
   }
 
   private enter(agent: BrowserAgent) {
@@ -386,8 +387,8 @@ export class AgentBrowserStore {
   }
 
   /** Opens the browser conversation, or puts it away. */
-  setChatOpen(chatOpen: boolean) {
-    if (chatOpen !== this.snapshot.chatOpen) this.update({ chatOpen })
+  setChatOpen(chatOpen: boolean, upgrade: string | null = null) {
+    if (chatOpen !== this.snapshot.chatOpen || upgrade !== this.snapshot.chatUpgrade) this.update({ chatOpen, chatUpgrade: upgrade })
   }
 
   setDesktopSite(desktopSite: boolean) {

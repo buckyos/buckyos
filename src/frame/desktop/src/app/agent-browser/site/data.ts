@@ -203,6 +203,30 @@ export function sourceOf(spider: Spider, url: string): SpiderSource | null {
 export const openUpgrades = (spider: Spider, source: string | null): Upgrade[] =>
   spider.upgrades.filter((upgrade) => upgrade.state === 'open' && (upgrade.source ?? null) === source)
 
+export type UpgradeStage = 'open' | 'processing' | 'waiting_decision' | 'waiting_upstream' | 'done' | 'dismissed'
+
+const sameSource = (a: { source?: unknown }, b: { source?: unknown }): boolean => !!a.source && a.source === b.source
+
+export function newerRequest(spider: Spider, upgrade: Upgrade): Upgrade | null {
+  if (upgrade.state !== 'accepted') return null
+  const at = spider.upgrades.findIndex((item) => item.id === upgrade.id)
+  return spider.upgrades.slice(at + 1).find((item) => item.state === 'open' && sameSource(item, upgrade)) ?? null
+}
+
+export function earlierRequests(spider: Spider, upgrade: Upgrade): Upgrade[] {
+  if (upgrade.state !== 'open') return []
+  const at = spider.upgrades.findIndex((item) => item.id === upgrade.id)
+  return spider.upgrades.slice(0, Math.max(at, 0)).filter((item) => item.state === 'accepted' && sameSource(item, upgrade))
+}
+
+export function upgradeStage(spider: Spider, upgrade: Upgrade, upstream: boolean): UpgradeStage {
+  if (upgrade.state === 'open') return 'open'
+  if (upgrade.state === 'dismissed') return 'dismissed'
+  if (upgrade.state === 'closed') return 'done'
+  if (newerRequest(spider, upgrade)) return 'waiting_decision'
+  return upstream ? 'waiting_upstream' : 'processing'
+}
+
 /** The gardens that may read a source, by AppInstanceId. */
 export const gardensOf = (spider: Spider, source: string): string[] =>
   Object.entries(spider.gardens).filter(([, grant]) => grant.sources.includes(source)).map(([id]) => id)
@@ -239,13 +263,21 @@ async function updateSpider(library: Library, change: (spider: Record<string, un
 const entryOf = (list: unknown, id: string): Record<string, unknown> | undefined =>
   (Array.isArray(list) ? list : []).find((item: unknown): item is Record<string, unknown> => isRecord(item) && item.id === id)
 
-/** The owner's answer to an upgrade request, with the time. False when the request is not open any more. */
+/**
+ * The owner's answer to an upgrade request, with the time. "Not now" is also recorded for the accepted requests of the
+ * same source opened before it: the request asked for more than they covered. False when the request is not open any more.
+ */
 export function decideUpgrade(library: Library, id: string, decision: 'accepted' | 'dismissed', now: number = Date.now()): Promise<boolean> {
   return updateSpider(library, (spider) => {
-    const upgrade = entryOf(spider.upgrades, id)
+    const upgrades = (Array.isArray(spider.upgrades) ? spider.upgrades : []).filter(isRecord)
+    const at = upgrades.findIndex((item) => item.id === id)
+    const upgrade = upgrades[at]
     if (upgrade?.state !== 'open') return false
-    upgrade.state = decision
-    upgrade.decided_at = now
+    const followers = decision === 'dismissed' ? upgrades.slice(0, at).filter((item) => item.state === 'accepted' && sameSource(item, upgrade)) : []
+    for (const item of [upgrade, ...followers]) {
+      item.state = decision
+      item.decided_at = now
+    }
     return true
   }, now)
 }

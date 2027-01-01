@@ -86,14 +86,20 @@ function useDismiss(
  * Where the panel goes: just under the button, and the arrow under the
  * button's centre. The panel is fixed to the viewport (portaled to the body:
  * the status pill's backdrop filter would otherwise be its containing block).
+ * `beside` (the desktop taskbar, at the left edge): to the right of the
+ * button, its bottom level with the button's.
  */
-function usePlacement(open: boolean, panelRef: RefObject<HTMLDivElement | null>, buttonRef: RefObject<HTMLButtonElement | null>) {
-  const [placement, setPlacement] = useState<{ top: number; arrow: number | null }>({ top: 56, arrow: null })
+function usePlacement(open: boolean, panelRef: RefObject<HTMLDivElement | null>, buttonRef: RefObject<HTMLButtonElement | null>, beside: boolean) {
+  const [placement, setPlacement] = useState<{ top: number; arrow: number | null; left?: number; bottom?: number }>({ top: 56, arrow: null })
   useEffect(() => {
     if (!open) return
     const sync = () => {
       const button = buttonRef.current?.getBoundingClientRect()
       if (!button) return
+      if (beside) {
+        setPlacement({ top: 0, arrow: null, left: Math.round(button.right + 14), bottom: Math.max(12, Math.round(window.innerHeight - button.bottom)) })
+        return
+      }
       const panel = panelRef.current?.getBoundingClientRect()
       const center = panel ? button.left + button.width / 2 - panel.left : null
       setPlacement({
@@ -108,13 +114,14 @@ function usePlacement(open: boolean, panelRef: RefObject<HTMLDivElement | null>,
       window.cancelAnimationFrame(frameId)
       window.removeEventListener('resize', sync)
     }
-  }, [open, panelRef, buttonRef])
+  }, [open, panelRef, buttonRef, beside])
   return placement
 }
 
 function TrayPopover({
   badge,
   badgeTone,
+  beside = false,
   children,
   icon,
   label,
@@ -123,6 +130,8 @@ function TrayPopover({
 }: {
   badge: number
   badgeTone: 'danger' | 'accent'
+  /** In the desktop taskbar: a taskbar button, the panel to its right. */
+  beside?: boolean
   children: (close: () => void) => ReactNode
   icon: ReactNode
   label: string
@@ -135,7 +144,7 @@ function TrayPopover({
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const close = useCallback(() => setOpen(false), [])
   useDismiss(open, containerRef, panelRef, buttonRef, close)
-  const placement = usePlacement(open, panelRef, buttonRef)
+  const placement = usePlacement(open, panelRef, buttonRef, beside)
   const panelId = `${testId}-panel`
 
   return (
@@ -153,10 +162,15 @@ function TrayPopover({
           setOpen((value) => !value)
         }}
         className={clsx(
-          'pointer-events-auto relative inline-flex size-7 items-center justify-center rounded-full text-[color:var(--cp-text)] transition-colors duration-150 ease-[var(--cp-ease-emphasis)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--cp-focus-ring)]',
-          open
-            ? 'bg-[color:color-mix(in_srgb,var(--cp-text)_10%,var(--cp-surface))]'
-            : 'hover:bg-[color:color-mix(in_srgb,var(--cp-surface-2)_92%,transparent)]',
+          'pointer-events-auto relative inline-flex items-center justify-center transition-colors duration-150 ease-[var(--cp-ease-emphasis)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--cp-focus-ring)]',
+          beside ? 'size-11 rounded-[10px]' : 'size-7 rounded-full text-[color:var(--cp-text)]',
+          beside
+            ? open
+              ? 'bg-[color:color-mix(in_srgb,var(--cp-text)_7%,transparent)] text-[color:var(--cp-text)]'
+              : 'text-[color:var(--cp-muted)] hover:bg-[color:color-mix(in_srgb,var(--cp-text)_5%,transparent)] hover:text-[color:var(--cp-text)]'
+            : open
+              ? 'bg-[color:color-mix(in_srgb,var(--cp-text)_10%,var(--cp-surface))]'
+              : 'hover:bg-[color:color-mix(in_srgb,var(--cp-surface-2)_92%,transparent)]',
         )}
       >
         {icon}
@@ -164,7 +178,8 @@ function TrayPopover({
           <span
             data-testid={`${testId}-badge`}
             className={clsx(
-              'absolute -top-2 right-0 inline-flex min-h-3.5 min-w-3.5 translate-x-[40%] items-center justify-center whitespace-nowrap rounded-full px-[3px] text-[10px] font-semibold leading-none text-[color:var(--cp-surface-opaque)] ring-1 ring-[color:var(--cp-bg)]',
+              'absolute inline-flex items-center justify-center whitespace-nowrap rounded-full font-semibold leading-none text-[color:var(--cp-surface-opaque)] ring-1 ring-[color:var(--cp-bg)]',
+              beside ? 'right-0.5 top-0.5 h-[18px] min-w-[18px] px-1 text-[11px]' : '-top-2 right-0 min-h-3.5 min-w-3.5 translate-x-[40%] px-[3px] text-[10px]',
               badgeTone === 'danger' ? 'bg-[color:color-mix(in_srgb,var(--cp-danger)_80%,var(--cp-text))]' : 'bg-[color:var(--cp-accent)]',
             )}
           >
@@ -181,17 +196,23 @@ function TrayPopover({
           data-testid={`${testId}-panel`}
           tabIndex={-1}
           className="fixed z-[90] flex flex-col outline-none"
-          style={{
+          style={beside ? {
+            left: placement.left,
+            bottom: placement.bottom,
+            width: `min(22rem, calc(100vw - ${(placement.left ?? 0) + 12}px))`,
+            maxHeight: `min(65dvh, calc(100dvh - ${(placement.bottom ?? 0) + 16}px))`,
+            visibility: placement.left === undefined ? 'hidden' : undefined,
+          } : {
             top: placement.top,
             right: 'calc(env(safe-area-inset-right, 0px) + 12px)',
             width: 'min(22rem, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px))',
             maxHeight: `min(65dvh, calc(100dvh - ${placement.top + 16}px))`,
           }}
         >
-          <div
+          {beside ? null : <div
             className="absolute -top-[9px] h-[18px] w-[18px] -translate-x-1/2 rotate-45 border-l border-t border-[color:var(--cp-border)] bg-[color:color-mix(in_srgb,var(--cp-surface)_96%,transparent)]"
             style={{ left: placement.arrow ?? 24, visibility: placement.arrow === null ? 'hidden' : undefined }}
-          />
+          />}
           <div
             className="shell-panel flex flex-col overflow-hidden"
             style={{ maxHeight: 'inherit' }}
@@ -383,8 +404,11 @@ function NotifyRow({ item, onOpen }: { item: ActivityNotifyItem; onOpen: (path: 
     try {
       const entry = await watch.load(item.notifyId)
       if (watch !== getNotifyWatch() || entry.stale || !entry.view || !['open', 'read'].includes(entry.view.status)) throw Error('Unavailable')
-      if (action === 'open') onOpen(notificationTarget(entry.view).href)
-      else if (entry.view.kind === 'notice') await watch[action](item.notifyId)
+      if (action === 'open') {
+        // The row has shown its title and text: opening a notice reads it, wherever it leads. A failed write does not keep the user here.
+        if (entry.view.kind === 'notice' && entry.view.status === 'open') await watch.ack(item.notifyId).catch(() => undefined)
+        onOpen(notificationTarget(entry.view).href)
+      } else if (entry.view.kind === 'notice') await watch[action](item.notifyId)
     } catch { setFailed(true) }
     finally { setBusy(false); trayStore.refresh() }
   }
@@ -493,6 +517,9 @@ function TaskRow({ item, onDismiss, onOpen }: { item: ActivityTaskItem; onDismis
   )
 }
 
+/** The test id of the taskbar's bell; its panel is `${TASKBAR_NOTIFICATIONS}-panel` (an element outside the taskbar). */
+export const TASKBAR_NOTIFICATIONS = 'taskbar-notifications'
+
 export function NotificationHint({ snapshot, onNavigate }: { snapshot: TraySnapshot; onNavigate: (path: string) => void }) {
   const { t } = useI18n()
   const { status, notifies } = snapshot.notifications
@@ -527,12 +554,15 @@ export function NotificationHint({ snapshot, onNavigate }: { snapshot: TraySnaps
   )
 }
 
+/** The bell and its panel: in the phone's status bar, or (`taskbar`) at the foot of the desktop taskbar. */
 export function NotificationTray({
   onNavigate,
   snapshot,
+  taskbar = false,
 }: {
   onNavigate: (path: string) => void
   snapshot: TraySnapshot
+  taskbar?: boolean
 }) {
   const { t } = useI18n()
   const { notifies, tasks, status } = snapshot.notifications
@@ -551,10 +581,11 @@ export function NotificationTray({
     <TrayPopover
       badge={notificationCount(snapshot)}
       badgeTone="accent"
-      icon={<Bell className="size-4" />}
+      beside={taskbar}
+      icon={<Bell className={taskbar ? 'size-5' : 'size-4'} />}
       label={t('tray.notify.title', 'Notifications')}
       onOpen={() => trayStore.refresh()}
-      testId="status-tray-notifications"
+      testId={taskbar ? TASKBAR_NOTIFICATIONS : 'status-tray-notifications'}
     >
       {(close) => (
         <>
