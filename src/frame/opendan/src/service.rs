@@ -716,7 +716,7 @@ impl StateService {
 
 /// A Zone service's own session (a System or Device principal for a system
 /// service): the AI Workspace service runs and reads the sync tasks behind
-/// its data sources (`sync.run`, `sync.get`), and hands over its runs (`macro.start`); nothing else
+/// its data sources (`sync.run`, `sync.get`), and hands over its runs (`macro.runtimes`, `macro.start`); nothing else
 /// here is open to a Zone service. `None`: not the AI Workspace service.
 fn zone_service(kind: TokenPrincipalKind, target: &AuthTarget, method: &str) -> Option<Result<String, RPCErrors>> {
     let AuthTarget::System { service_id } = target else {
@@ -725,11 +725,11 @@ fn zone_service(kind: TokenPrincipalKind, target: &AuthTarget, method: &str) -> 
     if !matches!(kind, TokenPrincipalKind::System | TokenPrincipalKind::Device) || service_id.as_str() != AIWORKSPACE_SERVICE_NAME {
         return None;
     }
-    Some(if matches!(method, "sync.run" | "sync.get" | "macro.start") {
+    Some(if matches!(method, "sync.run" | "sync.get" | "macro.start" | "macro.runtimes") {
         Ok(AIWORKSPACE_CALLER.to_string())
     } else {
         Err(RPCErrors::NoPermission(format!(
-            "the AI Workspace service calls sync.run, sync.get and macro.start of an Agent, not {method}"
+            "the AI Workspace service calls sync.run, sync.get, macro.start and macro.runtimes of an Agent, not {method}"
         )))
     })
 }
@@ -954,6 +954,7 @@ fn is_read(method: &str) -> bool {
             | "browser.sign_ins"
             | "browser.storage"
             | "sync.list"
+            | "macro.runtimes"
             | "sync.get"
             | "sync.runs"
     )
@@ -1435,13 +1436,13 @@ mod permission_tests {
         }
     }
 
-    /// `macro.*` by caller kind: the AI Workspace service hands over runs; the owner's Agents only
+    /// `macro.*` by caller kind: the AI Workspace service asks for the machines and hands over runs; the owner's Agents only
     /// look; no other Zone service any.
     #[test]
     fn macros_by_caller_kind() {
         use TokenPrincipalKind::*;
-        assert!(!is_read("macro.targets") && is_operation("macro.start"));
-        for method in ["macro.start"] {
+        assert!(is_read("macro.runtimes") && is_operation("macro.start"));
+        for method in ["macro.start", "macro.runtimes"] {
             for kind in [System, Device] {
                 assert_eq!(zone_service(kind, &service("aiworkspace"), method).unwrap().unwrap(), AIWORKSPACE_CALLER);
                 assert!(zone_service(kind, &service("control-panel"), method).is_none(), "{method}");

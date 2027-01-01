@@ -225,7 +225,7 @@ pub fn node_agent_dir(target: &RemoteNodeTarget, runtime_id: &str, agent_id: &st
 
 /// The account home on a node, or its first granted root when the home lies
 /// outside the granted roots.
-fn node_base(target: &RemoteNodeTarget, runtime_id: &str) -> Result<String> {
+pub(crate) fn node_base(target: &RemoteNodeTarget, runtime_id: &str) -> Result<String> {
     let home = target.described().info.home.clone().filter(|h| !h.trim().is_empty());
     let roots = target.workdir_roots();
     let grant = RuntimeGrant { roots: roots.iter().map(PathBuf::from).collect(), ..Default::default() };

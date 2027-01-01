@@ -3,12 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agent_tool::runtime::files::{FileStat, PathType, RuntimeFiles, WholeWriteMode, WriteChunk};
 use agent_tool::runtime::node::RemoteNodeTarget;
 use agent_tool::runtime::RuntimeConfig;
 use async_trait::async_trait;
 use base64::Engine;
-use buckyos_api::{ExecutorChannel, ExecutorError, ExecutorErrorCode, ExecutorOp, ExecutorOpState, ExecutorOpStatus, AIWORKSPACE_SERVICE_NAME};
+use buckyos_api::{ExecutorChannel, ExecutorError, ExecutorErrorCode, ExecutorOpState, ExecutorOpStatus, AIWORKSPACE_SERVICE_NAME};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
@@ -16,20 +15,22 @@ use tokio::sync::watch;
 use crate::error::{OpenDanError, Result};
 use crate::protocol::{is_private_runtime, RuntimeConnector, RuntimeLifecycle, RuntimeRecord, PRIVATE_RUNTIME};
 use crate::state::AgentStateClient;
+use crate::transfer::{copy_between, CopyRequest, CopyWatch, Endpoint, Halt, Side, TransferState};
 
 pub const MACRO_RUNS_DIR: &str = "macro_runs";
 const BRIDGE: &str = "\u{1e}aiws ";
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const CALL_RETRY: Duration = Duration::from_secs(5 * 60);
 const REACH_NEW: Duration = Duration::from_secs(60);
-const PROFILE_SYNC: Duration = Duration::from_secs(12);
+const CHECK_LIMIT: Duration = Duration::from_secs(10);
 const REACH_STARTED: Duration = Duration::from_secs(10 * 60);
-const BUSY_WAIT: Duration = Duration::from_secs(30 * 60);
 const POLL: Duration = Duration::from_secs(5);
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
 const LOG_MAX: usize = 64 * 1024;
-const COPY_MAX: u64 = 256 * 1024 * 1024;
-
+const OUTPUT_MAX: u64 = 1024 * 1024;
+const OUTPUT_CALL_MAX: usize = 3 * 1024 * 1024;
+const COPIES_DIR: &str = "transfers";
+const FILE_COPY: &str = "file.copy";
 const CALL_MAX: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +137,33 @@ impl MacroHost {
         Ok(json!({ "accepted": true, "run_id": id }))
     }
 
+    /// The machines a macro can use now: those a session of this Agent can, without the Agent's own container.
+    pub async fn runtimes(&self) -> Result<Value> {
+        let agent = self.agent.as_ref();
+        let mut machines = Vec::new();
+        for record in agent.runtimes().list().await? {
+            if let Some(id) = machine_id(&record).map(str::to_string) {
+                if device_config(&record, &id, agent.agent_did()).is_ok() {
+                    machines.push(id);
+                }
+            }
+        }
+        let asked: Vec<_> = machines
+            .iter()
+            .map(|id| {
+                let (agent, id) = (self.agent.clone(), id.clone());
+                tokio::spawn(async move { checked(agent.as_ref(), &id).await })
+            })
+            .collect();
+        let mut list = Vec::new();
+        for (id, asked) in machines.iter().zip(asked) {
+            if let Ok(Some(r)) = asked.await {
+                list.push(json!({ "runtime_id": id, "name": machine_name(&r), "os": r.caps.platform.os, "default": r.default }));
+            }
+        }
+        Ok(json!({ "runtimes": list }))
+    }
+
     async fn run(&self, ws: &str, run_id: &str, claim: &str, deno: &Path) -> std::result::Result<(), ServiceError> {
         let claimed = self
             .service
@@ -154,8 +182,8 @@ impl MacroHost {
             ws: ws.into(),
             run_id: run_id.into(),
             attempt,
-            grants: claimed["stage"]["grants"].as_array().cloned().unwrap_or_default(),
-            profile_sync_until: tokio::time::Instant::now() + PROFILE_SYNC,
+            runtime: claimed["stage"]["runtime"]["runtime_id"].as_str().map(str::to_string),
+            copies: self.dir.join(run_id).join(COPIES_DIR),
             devices: Default::default(),
             asked: Default::default(),
             stop,
@@ -184,8 +212,8 @@ impl MacroHost {
             }
         }
         beat.abort();
-        let _ = std::fs::remove_dir_all(&run.dir);
-        let _ = std::fs::remove_dir(self.dir.join(run_id));
+        let kept = matches!(outcome, Outcome::Interrupted(_) | Outcome::Gone);
+        let _ = std::fs::remove_dir_all(if kept { run.dir.clone() } else { self.dir.join(run_id) });
         Ok(())
     }
 }
@@ -193,20 +221,44 @@ impl MacroHost {
 pub async fn call(host: &Arc<MacroHost>, method: &str, params: &Value) -> Result<Value> {
     match method {
         "macro.start" => host.start(params),
+        "macro.runtimes" => host.runtimes().await,
         other => Err(OpenDanError::InvalidArgument(format!("unknown method `{other}`"))),
     }
 }
 
-fn identity(node: &RemoteNodeTarget) -> (Option<String>, Option<String>) {
-    let t = &node.described().target;
-    match t.executor_id.clone().filter(|e| !e.is_empty()) {
-        Some(e) => (Some(e), None),
-        None => (None, Some(t.node_did.clone()).filter(|d| !d.is_empty())),
+/// The id a machine goes by. A native Agent's own environment is a machine under the id its owner gave that computer.
+fn machine_id(record: &RuntimeRecord) -> Option<&str> {
+    match &record.connector {
+        RuntimeConnector::Native { aliases, .. } => aliases.first().map(String::as_str),
+        _ => Some(&record.runtime_id),
     }
 }
 
+/// What people call the machine: a node by its device, everything else as its record says.
+fn machine_name(record: &RuntimeRecord) -> String {
+    let did = match &record.connector {
+        RuntimeConnector::Native { computer, .. } => computer.as_ref().map(|c| c.node_did.as_str()),
+        RuntimeConnector::NodeExecutor { node_did, .. } => node_did.as_deref(),
+        _ => None,
+    };
+    did.and_then(|d| name_lib::DID::from_str(d).ok())
+        .filter(|d| matches!(d.method.as_str(), "web" | "bns"))
+        .and_then(|d| d.id.split('.').next().filter(|n| !n.is_empty()).map(str::to_string))
+        .unwrap_or_else(|| record.name.clone())
+}
+
+/// A machine as it is now, if it can be used.
+async fn checked(agent: &dyn AgentStateClient, id: &str) -> Option<RuntimeRecord> {
+    let mut record = agent.runtimes().lookup(id).await.ok()??;
+    if record.checked_at_ms.is_none_or(|t| crate::now_ms().saturating_sub(t) >= crate::api::RUNTIME_RECHECK_MS) {
+        record = tokio::time::timeout(CHECK_LIMIT, agent.runtimes().check(&record.runtime_id)).await.ok()?.ok()?;
+    }
+    record.usable().then_some(record)
+}
+
+/// How a machine is reached: always through its Node Executor and with the Agent's own profile there.
 fn device_config(record: &RuntimeRecord, id: &str, agent_did: &str) -> std::result::Result<RuntimeConfig, String> {
-    let denied = || format!("the Agent may no longer use {}", record.name);
+    let denied = || format!("{} is not a machine this Agent can run macros on", record.name);
     if record.lifecycle != RuntimeLifecycle::Active || !record.enabled || is_private_runtime(id) {
         return Err(denied());
     }
@@ -226,70 +278,6 @@ fn device_config(record: &RuntimeRecord, id: &str, agent_did: &str) -> std::resu
         _ => return Err(denied()),
     };
     crate::runtime::node_config_of(id, &exec).map_err(|e| e.to_string())
-}
-
-fn bound_device_config(
-    record: &RuntimeRecord,
-    id: &str,
-    agent_did: &str,
-    ws: &str,
-    grant: &Value,
-) -> std::result::Result<RuntimeConfig, String> {
-    let mut config = device_config(record, id, agent_did)?;
-    let denied = || "the bound device or its permission changed".to_string();
-    let node = config.remote_node.as_mut().ok_or_else(denied)?;
-    let binding = &grant["binding"];
-    if node.executor_id.is_some() || node.profile_id.as_deref() == binding["profile_id"].as_str() {
-        return Ok(config);
-    }
-    let did = node.node_did.as_deref().filter(|d| !d.is_empty()).ok_or_else(denied)?;
-    if !record.builtin
-        || node.profile_id.as_deref() != Some(buckyos_api::owner_agent_profile_id(agent_did).as_str())
-        || binding["node_did"] != did
-        || !binding["executor_id"].is_null()
-        || grant["did"] != agent_did
-        || grant["contract"]["device"] != true
-        || ws.is_empty()
-    {
-        return Err(denied());
-    }
-    let command = grant["id"].as_str().and_then(|id| id.split_once('.')).map(|(kind, _)| kind);
-    let coding = match (grant["contract"]["resource_kind"].as_str(), command) {
-        (Some("coding"), Some("coding")) => true,
-        (Some("github"), Some("github")) => false,
-        _ => return Err(denied()),
-    };
-    let profile = buckyos_api::aiws_node_profile_id(did, agent_did, ws, coding);
-    let isolated = binding["isolated"].as_bool().ok_or_else(denied)?;
-    if (isolated && !coding) || binding["profile_id"] != profile {
-        return Err(denied());
-    }
-    node.profile_id = Some(profile);
-    Ok(config)
-}
-
-async fn open_syncing_profile<T, F>(
-    id: &str,
-    until: tokio::time::Instant,
-    mut open: impl FnMut() -> F,
-) -> Result<T>
-where
-    F: std::future::Future<Output = Result<T>>,
-{
-    let mut result = open().await;
-    let unknown = agent_tool::AgentToolError::InvalidArgs("unknown executor profile".into());
-    let missing = format!("runtime `{id}`: {unknown}");
-    while matches!(&result, Err(OpenDanError::Bind(reason)) if reason == &missing) {
-        if tokio::time::Instant::now() + Duration::from_secs(1) >= until {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        match tokio::time::timeout_at(until, open()).await {
-            Ok(next) => result = next,
-            Err(_) => break,
-        }
-    }
-    result
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,20 +313,30 @@ enum Ended {
     Stopped,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Program {
-    program: String,
-    argv: Vec<String>,
-    cwd: String,
-    env: BTreeMap<String, String>,
-    timeout_ms: u64,
-    max_output_bytes: u64,
-}
-
 struct Device {
     node: RemoteNodeTarget,
+    name: String,
+    root: String,
     expires_at_ms: Option<u64>,
+}
+
+impl Device {
+    /// A path on the machine: a relative one starts at the Agent's work root there. Which paths are open is the machine's
+    /// to say.
+    fn path(&self, path: &str) -> String {
+        if buckyos_api::is_absolute_node_path(path) {
+            return path.into();
+        }
+        let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect();
+        crate::runtime::target_join(&self.root, &parts)
+    }
+
+    fn described(&self) -> Value {
+        let described = self.node.described();
+        let home = described.info.home.as_deref().and_then(|h| h.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()).filter(|n| !n.is_empty());
+        let account = home.map(str::to_string).or_else(|| described.target.uid.map(|u| u.to_string()));
+        json!({ "name": self.name, "store_id": self.node.store_id(), "os": self.node.os(), "account": account })
+    }
 }
 
 struct MacroRun {
@@ -347,13 +345,13 @@ struct MacroRun {
     ws: String,
     run_id: String,
     attempt: u64,
-    grants: Vec<Value>,
-    profile_sync_until: tokio::time::Instant,
+    runtime: Option<String>,
     devices: tokio::sync::Mutex<HashMap<String, Arc<Device>>>,
     asked: Mutex<HashMap<String, u64>>,
     stop: watch::Sender<Stop>,
     stopped: watch::Receiver<Stop>,
     dir: PathBuf,
+    copies: PathBuf,
 }
 
 fn failure(code: &str, detail: impl Into<String>) -> Value {
@@ -426,7 +424,7 @@ impl MacroRun {
     }
 
     async fn carry_out(self: &Arc<Self>, stage: &Value, deno: &Path) -> Outcome {
-        for step in stage["steps"].as_array().into_iter().flatten().filter(|s| s["kind"] == "command") {
+        for step in stage["steps"].as_array().into_iter().flatten() {
             if let Err(o) = self.settle(step, None).await {
                 return o;
             }
@@ -511,20 +509,22 @@ impl MacroRun {
                         Some(m) => {
                             let (run, stdin, tx, at_work) = (self.clone(), stdin.clone(), tx.clone(), at_work.clone());
                             let op = m["op"].as_str().unwrap_or("").to_string();
-                            let nth = (op == "buckyos.command").then(|| run.ordinal(&op, &m["req"]));
+                            let asked = matches!(op.as_str(), "buckyos.command" | "exec").then(|| run.asked_step(&op, &m["req"]));
+                            let stepping = asked.is_some();
                             tokio::spawn(async move {
-                                if nth.is_some() {
+                                if stepping {
                                     let mut w = at_work.lock().unwrap();
                                     if w.0 == 0 {
                                         w.2 = Instant::now();
                                     }
                                     w.0 += 1;
                                 }
-                                let body = match nth {
-                                    Some(n) => run.step(&m["req"], n).await,
+                                let body = match asked {
+                                    Some(Ok(p)) => run.step(p).await,
+                                    Some(Err(why)) => Ok(json!({ "error": why, "code": "COMMAND_REFUSED" })),
                                     None => Ok(run.tool(&op, &m["req"]).await),
                                 };
-                                if nth.is_some() {
+                                if stepping {
                                     let mut w = at_work.lock().unwrap();
                                     w.0 -= 1;
                                     if w.0 == 0 {
@@ -595,59 +595,61 @@ impl MacroRun {
         }
     }
 
-    fn ordinal(&self, op: &str, req: &Value) -> u64 {
-        let key = format!("{op}/{}/{}", req["resource"], req["id"]);
+    /// What the macro asked for as a step of the run, before anything is opened: the same call of a later attempt is the
+    /// same step.
+    fn asked_step(&self, op: &str, req: &Value) -> std::result::Result<Value, String> {
+        let name = req["name"].as_str().unwrap_or("");
+        let machine = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string).or_else(|| self.runtime.clone()).ok_or_else(|| format!("{name} needs a machine: this run has no default one"));
+        let mut p = json!({ "name": name });
+        if op == "exec" {
+            p["runtime_id"] = json!(machine(&req["runtime"])?);
+            p["request"] = json!({ "argv": req["argv"], "cwd": req["cwd"], "env": req["env"], "timeout_ms": req["timeout_ms"] });
+            p["request"].as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        } else if name == FILE_COPY {
+            let args = &req["args"];
+            let end = |k: &str| match args[k]["path"].as_str().filter(|s| !s.is_empty()) {
+                Some(path) => Ok(json!({ "runtime": machine(&args[k]["runtime"])?, "path": path })),
+                None => Err(format!("{FILE_COPY} needs {k}: {{ runtime, path }}")),
+            };
+            p["request"] = json!({ "from": end("from")?, "to": end("to")? });
+            if !args["sha256"].is_null() {
+                let hash = args["sha256"].as_str().map(str::to_ascii_lowercase).filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+                p["request"]["sha256"] = json!(hash.ok_or_else(|| format!("{FILE_COPY}: sha256 is 64 hexadecimal digits"))?);
+            }
+            p["runtime_id"] = p["request"]["to"]["runtime"].clone();
+        } else {
+            p["request"] = req["args"].clone();
+        }
+        let key = format!("{} {} {}", p["runtime_id"], p["name"], p["request"]);
         let mut asked = self.asked.lock().unwrap();
         let n = asked.entry(key).or_insert(0);
+        p["nth"] = json!(*n);
         *n += 1;
-        *n - 1
+        Ok(p)
     }
 
-    async fn step(&self, req: &Value, nth: u64) -> std::result::Result<Value, Outcome> {
+    async fn step(&self, mut p: Value) -> std::result::Result<Value, Outcome> {
         if *self.stopped.borrow() != Stop::No {
             return Ok(json!({"error":"command dispatch stopped","code":"RUN_HALTED"}));
         }
-        let Some(g) = self
-            .grants
-            .iter()
-            .find(|g| g["id"] == req["id"] && g["resource"] == req["resource"] && g["version"] == req["version"] && g["did"] == self.agent.agent_did())
-        else {
-            return Ok(json!({"error":"the command is not approved for this run","code":"COMMAND_DENIED"}));
-        };
-        if nth >= g["max_calls"].as_u64().unwrap_or(0) {
-            return Ok(json!({"error":"command call limit reached","code":"COMMAND_CALLS_EXCEEDED"}));
+        let mut machines = Vec::new();
+        if let Some(id) = p["runtime_id"].as_str() {
+            machines.push(id.to_string());
+            machines.extend(p["request"]["from"]["runtime"].as_str().map(str::to_string));
         }
-        let alias = req["resource"].as_str().unwrap_or("");
-        let mut p = json!({"phase":"begin","kind":"command","id":g["id"],"version":g["version"],"resource":alias,"args":req["args"],"nth":nth});
-        let mut unavailable = None;
-        let mut replay = self.attempt > 1 && g["contract"]["device"] == true;
-        let begun = loop {
+        let mut refused = None;
+        let mut replay = self.attempt > 1 && !machines.is_empty();
+        let mut begun = loop {
             p["phase"] = json!(if replay { "replay" } else { "begin" });
-            if !replay {
-                let check = json!({"op":"validate","id":g["id"],"version":g["version"],"args":req["args"],"binding":g["binding"],"trigger":"manual"});
-                if let Some(error) = command_validation_error(buckyos_api::aiws_command::invoke(check).await, &g["contract"]) {
-                    return Ok(error);
-                }
-            }
-            if !replay && g["contract"]["device"] == true {
-                let mut endpoints = vec![("store_id", alias.to_string())];
-                if g["id"] == "file.copy" {
-                    endpoints.push(("source_store_id", format!("{alias}:source")));
-                }
-                for (key, endpoint) in endpoints {
-                    let opened = tokio::select! {
-                        biased;
-                        _ = self.halted() => return Err(self.stop_outcome()),
-                        result = self.open_device(&endpoint, true) => result,
-                    };
-                    match opened {
-                        Ok(device) => p[key] = json!(device.node.store_id()),
-                        Err(e) if g["id"] == "external.run" => {
-                            unavailable = Some(e);
-                            p[key] = json!("");
-                        }
-                        Err(e) if g["id"] == "file.copy" => return Err(Outcome::Interrupted(failure("TARGET_UNAVAILABLE", e))),
-                        Err(e) => return Ok(json!({"error":e,"code":"TARGET_UNAVAILABLE"})),
+            if !replay && !machines.is_empty() {
+                p["device"] = json!({ "name": machines[0] });
+                for (i, id) in machines.iter().enumerate() {
+                    match self.reach(id, REACH_NEW).await {
+                        Ok(d) if i == 0 => p["device"] = d.described(),
+                        Ok(d) => p["device"]["source_name"] = json!(d.name),
+                        Err(Reached::Stopped) => return Err(self.stop_outcome()),
+                        Err(Reached::Lost(why)) => refused = Some(("TARGET_OFFLINE", why)),
+                        Err(Reached::Refused(why)) => refused = Some(("TARGET_REFUSED", why)),
                     }
                 }
             }
@@ -667,10 +669,13 @@ impl MacroRun {
                 }
             };
         };
+        begun["action"] = p["name"].clone();
+        begun["target"] = p["runtime_id"].clone();
+        begun["device"] = p["device"].clone();
         let result = match begun["state"].as_str() {
             Some("done") => begun["result"].clone(),
             Some("unknown") => return Err(Outcome::Interrupted(unknown("the device no longer knows an operation of this run"))),
-            _ => self.settle(&begun, unavailable).await?,
+            _ => self.settle(&begun, refused).await?,
         };
         if let Some(e) = result["error"].as_object() {
             return Ok(json!({ "error": e.get("detail"), "code": e.get("code") }));
@@ -686,42 +691,26 @@ impl MacroRun {
         }
     }
 
-    async fn settle(&self, step: &Value, unavailable: Option<String>) -> std::result::Result<Value, Outcome> {
+    async fn settle(&self, step: &Value, refused: Option<(&str, String)>) -> std::result::Result<Value, Outcome> {
         let started = Instant::now();
-        let mut request = step["request"].clone();
-        let op_id = &step["op_id"];
-        request["operation_id"] = op_id.clone();
-        let grant = &step["grant"];
-        if request["identity"] != self.agent.agent_did() || request["run_id"] != self.run_id || request["workspace_id"] != self.ws || !self.grants.contains(grant) {
-            return Err(Outcome::Failed(failure("COMMAND_DENIED", "invalid execution context")));
-        }
-        let alias = grant["resource"].as_str().unwrap_or("");
-        let ended = if grant["id"] == "file.copy" {
-            match self.transfer(alias, step).await {
-                Ok(receipt) => Ended::Done(json!({"result":receipt})),
-                Err(e) => e,
+        let action = step["action"].as_str().unwrap_or("");
+        let ended = if action == FILE_COPY {
+            match refused {
+                Some((code, why)) => Ended::Done(thrown(code, why)),
+                None => self.transfer(step).await,
             }
-        } else if grant["id"] == "external.run" {
-            let outcome = if step["device"]["store_id"] == "" {
-                Ended::Done(thrown("TARGET_UNAVAILABLE", unavailable.unwrap_or_else(|| "no device was available at dispatch".into())))
-            } else {
-                self.job(alias, step, request, true).await
-            };
-            external_receipt(step, outcome)
-        } else if grant["contract"]["device"] == true {
-            self.job(alias, step, request, false).await
-        } else if step["state"] != "new" && grant["contract"]["recovery"] != "retry" {
-            Ended::Unknown("the service has not confirmed this operation".into())
+        } else if !action.contains('.') {
+            receipt(match refused {
+                Some((code, why)) => Ended::Done(thrown(code, why)),
+                None => self.exec(step).await,
+            })
         } else {
             let agent = self.agent.agent_id();
             let Some((endpoint, zone, token)) = self.service.command_session(agent).await.filter(|(_, _, t)| !t.is_empty()) else {
                 return Err(Outcome::Failed(failure("INVALID_SESSION", "a delegated Agent session is required")));
             };
-            request["agent_id"] = json!(agent);
-            request["zone"] = json!(zone);
-            request["endpoint"] = json!(endpoint);
-            request["token"] = json!(token);
-            request["op"] = json!("execute");
+            let request = json!({ "op": "execute", "name": action, "args": step["request"], "operation_id": step["op_id"], "identity": self.agent.agent_did(),
+                                  "agent_id": agent, "zone": zone, "endpoint": endpoint, "token": token });
             match buckyos_api::aiws_command::invoke(request).await {
                 Ok(v) => Ended::Done(json!({"result":v})),
                 Err(e) => Ended::Done(provider_failure(&e)),
@@ -747,91 +736,49 @@ impl MacroRun {
         }
     }
 
-    async fn device(&self, alias: &str) -> std::result::Result<Arc<Device>, String> {
-        self.open_device(alias, false).await
-    }
-
-    async fn open_device(&self, alias: &str, preflight: bool) -> std::result::Result<Arc<Device>, String> {
+    async fn device(&self, id: &str) -> std::result::Result<Arc<Device>, Reached> {
         let mut devices = self.devices.lock().await;
-        let first = preflight && devices.remove(alias).is_none();
-        if let Some(d) = devices.get(alias).filter(|d| d.expires_at_ms.is_none_or(|t| t > crate::now_ms() + 30_000)) {
+        if let Some(d) = devices.get(id).filter(|d| d.expires_at_ms.is_none_or(|t| t > crate::now_ms() + 30_000)) {
             return Ok(d.clone());
         }
-        let resource = alias.strip_suffix(":source").unwrap_or(alias);
-        let source = alias != resource;
-        let grant = self
-            .grants
-            .iter()
-            .find(|g| g["resource"] == resource && g["contract"]["device"] == true && (!source || g["id"] == "file.copy"))
-            .ok_or_else(|| "unapproved device".to_string())?;
-        let binding = if source { &grant["binding"]["source"] } else { &grant["binding"] };
-        let id = binding["runtime_id"].as_str().ok_or_else(|| format!("{alias} is not a target of this run"))?;
-        let record = self
-            .agent
-            .runtimes()
-            .lookup(id)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("the Agent has no device {id}"))?;
-        let direct = matches!(grant["id"].as_str(), Some("external.run" | "file.copy"));
-        let config = if direct {
-            device_config(&record, id, self.agent.agent_did())?
-        } else {
-            bound_device_config(&record, id, self.agent.agent_did(), &self.ws, grant)?
+        let agent = self.agent.as_ref();
+        let record = match crate::runtime::usable_runtime(agent, id).await {
+            Ok(record) => record,
+            Err(e) => {
+                let away = agent.runtimes().lookup(id).await.ok().flatten().is_some_and(|r| r.enabled && r.lifecycle == RuntimeLifecycle::Active);
+                return Err(if away { Reached::Lost(e.to_string()) } else { Reached::Refused(e.to_string()) });
+            }
         };
-        let ops = self.dir.join("ops");
-        let open = || crate::runtime::open_node_target_of(id, &config, &ops);
-        let managed = record.builtin
-            && config
-                .remote_node
-                .as_ref()
-                .is_some_and(|node| node.executor_id.is_none() && node.profile_id.as_deref().is_some_and(buckyos_api::is_aiws_node_profile_id));
-        let target = if first && managed {
-            open_syncing_profile(id, self.profile_sync_until, open).await
-        } else {
-            open().await
-        }
-        .map_err(|e| e.to_string())?;
+        let config = device_config(&record, id, agent.agent_did()).map_err(Reached::Refused)?;
+        let target = crate::runtime::open_node_target_of(id, &config, &self.dir.join("ops")).await.map_err(|e| Reached::Lost(e.to_string()))?;
         let expires_at_ms = target.expires_at_ms();
-        let d = Arc::new(Device {
-            node: target.into_inner().in_run(&self.run_id),
-            expires_at_ms,
-        });
-        let (executor, node) = identity(&d.node);
-        if binding["executor_id"] != json!(executor) || binding["node_did"] != json!(node) || binding["profile_id"] != d.node.described().target.profile_id {
-            return Err("the bound device or its permission changed".into());
-        }
-        let required: &[ExecutorOp] = match grant["id"].as_str() {
-            Some("external.run") => &[ExecutorOp::Exec, ExecutorOp::Query, ExecutorOp::Cancel],
-            Some("file.copy") if source => &[ExecutorOp::Stat, ExecutorOp::Read, ExecutorOp::Query],
-            Some("file.copy") => &[ExecutorOp::Stat, ExecutorOp::Write, ExecutorOp::Rename, ExecutorOp::Query],
-            _ => &[ExecutorOp::AiwsJob],
-        };
-        let target = &d.node.described().target;
-        if required.iter().any(|op| !d.node.caps().contains(op))
-            || direct
-                && (buckyos_api::is_aiws_node_profile_id(&target.profile_id)
-                    || binding["uid"] != json!(target.uid)
-                    || binding.get("os").is_some_and(|os| *os != d.node.os())
-                    || !target.workdir_roots.iter().any(|root| binding["root"] == root.as_str()))
-        {
-            return Err("device permission, execution account or work root changed; rebind and publish the command again".into());
-        }
-        devices.insert(alias.to_string(), d.clone());
+        let node = target.into_inner().in_run(&self.run_id);
+        let root = crate::runtime::node_base(&node, id).map_err(|e| Reached::Refused(e.to_string()))?;
+        let d = Arc::new(Device { node, name: machine_name(&record), root, expires_at_ms });
+        devices.insert(id.to_string(), d.clone());
         Ok(d)
     }
 
-    async fn forget(&self, alias: &str) {
-        self.devices.lock().await.remove(alias);
+    async fn forget(&self, id: &str) {
+        self.devices.lock().await.remove(id);
     }
 
-    async fn reach(&self, alias: &str, patience: Duration) -> std::result::Result<Arc<Device>, Reached> {
+    /// Opens a machine for something new, waiting for one that is away. One taken from the Agent is not used again.
+    async fn reach(&self, id: &str, patience: Duration) -> std::result::Result<Arc<Device>, Reached> {
+        if !self.agent.runtimes().lookup(id).await.ok().flatten().is_some_and(|r| r.enabled && r.lifecycle == RuntimeLifecycle::Active) {
+            self.forget(id).await;
+        }
         let until = Instant::now() + patience;
         let mut wait = Duration::from_secs(1);
         loop {
-            let e = match self.device(alias).await {
-                Ok(d) => return Ok(d),
-                Err(e) => e,
+            let opened = tokio::select! {
+                biased;
+                _ = self.halted() => return Err(Reached::Stopped),
+                opened = self.device(id) => opened,
+            };
+            let e = match opened {
+                Err(Reached::Lost(e)) => e,
+                other => return other,
             };
             if Instant::now() + wait > until {
                 return Err(Reached::Lost(e));
@@ -843,168 +790,71 @@ impl MacroRun {
         }
     }
 
-    async fn job(&self, alias: &str, step: &Value, mut request: Value, external: bool) -> Ended {
+    /// One program on a machine: submitted once, then only asked about under its operation id.
+    async fn exec(&self, step: &Value) -> Ended {
+        let id = step["target"].as_str().unwrap_or("");
         let op_id = step["op_id"].as_str().unwrap_or("");
         let store = step["device"]["store_id"].as_str().unwrap_or("");
-        let binding = &step["grant"]["binding"];
-        let timeout_ms = if external { binding } else { &step["grant"]["contract"] }["timeout_ms"]
-            .as_u64()
-            .unwrap_or(60_000);
-        let mut plan = Value::Null;
-        let mut program = None;
+        let request = &step["request"];
+        let timeout_ms = request["timeout_ms"].as_u64().unwrap_or(60_000);
+        let words: Vec<String> = request["command"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let Some((program, args)) = words.split_first() else {
+            return Ended::Done(thrown("COMMAND_REFUSED", "the command has no program"));
+        };
+        let mut status = None;
         if step["state"] == "new" {
-            if external {
-                let checked = buckyos_api::aiws_command::invoke(json!({
-                    "op":"validate","id":request["id"],"version":request["version"],"binding":binding,
-                    "args":request["args"],"trigger":request["trigger"]
-                }))
-                .await;
-                let v = match checked {
-                    Ok(v) if v["contract"] == step["grant"]["contract"] => v,
-                    _ => return Ended::Done(thrown("COMMAND_DENIED", "the approved program contract changed")),
-                };
-                let Ok(spec) = serde_json::from_value::<Program>(v["process"].clone()) else {
-                    return Ended::Done(thrown("COMMAND_DENIED", "the provider returned no validated program"));
-                };
-                if binding["program"] != spec.program
-                    || binding["cwd"] != spec.cwd
-                    || binding["env"] != json!(spec.env)
-                    || binding["max_output_bytes"] != spec.max_output_bytes
-                    || spec.timeout_ms != timeout_ms
-                {
-                    return Ended::Done(thrown("COMMAND_DENIED", "the program differs from the approved binding"));
-                }
-                program = Some(spec);
-            } else {
-                request["op"] = json!("plan");
-                plan = match buckyos_api::aiws_command::invoke(request.clone()).await {
-                    Ok(p) => p,
-                    Err(e) => return Ended::Done(provider_failure(&e)),
-                };
-                if plan.get("imports").is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty)) {
-                    return Ended::Done(thrown(
-                        "COMMAND_REBIND_REQUIRED",
-                        "declare file.copy separately, rebind and publish this macro again",
-                    ));
+            let d = match self.reach(id, REACH_NEW).await {
+                Ok(d) => d,
+                Err(Reached::Stopped) => return self.unsent(),
+                Err(Reached::Lost(e)) => return Ended::Done(thrown("TARGET_OFFLINE", e)),
+                Err(Reached::Refused(e)) => return Ended::Done(thrown("TARGET_REFUSED", e)),
+            };
+            let env: BTreeMap<String, String> = match request.get("env").map(|v| serde_json::from_value(v.clone())).transpose() {
+                Ok(env) => env.unwrap_or_default(),
+                Err(_) => return Ended::Done(thrown("COMMAND_REFUSED", "env is an object of texts")),
+            };
+            let cwd = d.path(request["cwd"].as_str().unwrap_or(""));
+            if let Some(ended) = before_dispatch(&self.stop, self.call("proc.heartbeat", json!({})).await) {
+                return ended;
+            }
+            match d.node.submit_program(op_id, program, args, &cwd, &env, timeout_ms, OUTPUT_MAX, Duration::ZERO).await {
+                Ok(s) => status = Some(s),
+                Err(e) if e.effect_unknown => self.forget(id).await,
+                Err(e) => {
+                    return match e.code {
+                        ExecutorErrorCode::StoreMismatch | ExecutorErrorCode::ResultExpired => Ended::Unknown(e.message),
+                        ExecutorErrorCode::Busy => Ended::Done(thrown("TARGET_BUSY", format!("{} is busy: {}", d.name, e.message))),
+                        ExecutorErrorCode::Unavailable => Ended::Done(thrown("TARGET_OFFLINE", format!("{}: {}", d.name, e.message))),
+                        ExecutorErrorCode::ProtocolError => Ended::Done(thrown(
+                            "TARGET_OUTDATED",
+                            format!("{}: BuckyOS on this machine is too old to start commands for macros; update it", d.name),
+                        )),
+                        _ => Ended::Done(thrown("TARGET_REFUSED", format!("{} refused the command: {}", d.name, e.message))),
+                    }
                 }
             }
         }
         let begun = Instant::now();
-        let mut sent = step["state"] != json!("new");
         let mut lost_since: Option<Instant> = None;
-        let mut status = loop {
-            if *self.stopped.borrow() != Stop::No {
-                return if sent { self.abandon(alias, store, op_id).await } else { self.unsent() };
-            }
-            let patience = if sent { REACH_STARTED } else { REACH_NEW };
-            let d = match self.reach(alias, patience).await {
-                Ok(d) => d,
-                Err(Reached::Stopped) => continue,
-                Err(Reached::Lost(e)) if sent => {
-                    return Ended::Unverified(format!("the device cannot be reached, it is not known whether the command ran: {e}"))
-                }
-                Err(Reached::Lost(e)) => {
-                    return Ended::Done(thrown(
-                        "TARGET_OFFLINE",
-                        format!("the device cannot be reached, the command was not started: {e}"),
-                    ))
-                }
-            };
-            if let Some(store) = step["device"]["store_id"].as_str().filter(|s| *s != d.node.store_id()) {
-                return Ended::Unknown(format!(
-                    "the device's record of operations was replaced ({store}): it is not known whether the command ran"
-                ));
+        loop {
+            if let Some(s) = status.as_ref().filter(|s| s.state.is_terminal()) {
+                return self.outcome_of(id, store, s, program).await;
             }
             if *self.stopped.borrow() != Stop::No {
-                continue;
+                return self.abandon(id, store, op_id, program).await;
             }
-            if !sent {
-                if let Some(ended) = before_dispatch(&self.stop, self.call("proc.heartbeat", json!({})).await) {
-                    return ended;
-                }
-            }
-            let submitted = if sent {
-                d.node.operation(op_id, POLL).await
-            } else if let Some(spec) = &program {
-                let Some(cwd) = device_path(binding, &spec.cwd, d.node.os()) else {
-                    return Ended::Done(thrown("COMMAND_DENIED", "invalid working directory"));
-                };
-                d.node
-                    .submit_program(
-                        op_id,
-                        &spec.program,
-                        &spec.argv,
-                        &cwd,
-                        &spec.env,
-                        timeout_ms,
-                        spec.max_output_bytes,
-                        Duration::ZERO,
-                    )
-                    .await
-            } else {
-                d.node.submit_aiws_job(op_id, &plan["job"], timeout_ms, Duration::from_secs(5)).await
-            };
-            let e = match submitted {
-                Ok(s) => break s,
-                Err(e) => e,
-            };
-            sent |= e.effect_unknown;
-            if external && !sent {
-                // Direct invocation gets one submission. Preserve a definite admission
-                // failure even if the device might become available on a later attempt.
-                let code = match e.code {
-                    ExecutorErrorCode::Busy => "TARGET_BUSY",
-                    ExecutorErrorCode::Unavailable => "TARGET_OFFLINE",
-                    ExecutorErrorCode::StoreMismatch | ExecutorErrorCode::ResultExpired => return Ended::Unknown(e.message),
-                    _ => "TARGET_REFUSED",
-                };
-                return Ended::Done(thrown(code, e.message));
-            }
-            match e.code {
-                ExecutorErrorCode::Busy if begun.elapsed() < BUSY_WAIT => {}
-                ExecutorErrorCode::Busy if sent => return Ended::Unverified(e.message),
-                ExecutorErrorCode::Busy => return Ended::Done(thrown("TARGET_BUSY", "the device was busy for too long, the command was not started")),
-                ExecutorErrorCode::StoreMismatch | ExecutorErrorCode::ResultExpired => return Ended::Unknown(e.message),
-                ExecutorErrorCode::Unavailable
-                | ExecutorErrorCode::AuthExpired
-                | ExecutorErrorCode::Unauthenticated
-                | ExecutorErrorCode::Internal
-                | ExecutorErrorCode::ProtocolError => {
-                    self.forget(alias).await;
-                    let since = *lost_since.get_or_insert_with(Instant::now);
-                    if since.elapsed() > patience {
-                        return if sent {
-                            Ended::Unverified(format!("it is not known whether the command reached the device: {}", e.message))
-                        } else {
-                            Ended::Done(thrown("TARGET_OFFLINE", format!("the command was not started: {}", e.message)))
-                        };
-                    }
-                }
-                _ if sent => return Ended::Unknown(e.message),
-                _ => return Ended::Done(thrown("TARGET_REFUSED", format!("the device refused the command: {}", e.message))),
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                _ = self.halted() => {}
-            }
-        };
-        let mut lost_since: Option<Instant> = None;
-        while !status.state.is_terminal() {
-            if *self.stopped.borrow() != Stop::No {
-                return self.abandon(alias, store, op_id).await;
-            }
-            let asked = match self.device(alias).await {
+            let asked = match self.device(id).await {
                 Ok(d) if d.node.store_id() != store => return Ended::Unknown("operation ledger changed during execution".into()),
                 Ok(d) => tokio::select! {
                     r = d.node.operation(op_id, POLL) => r,
-                    _ = self.halted() => return self.abandon(alias, store, op_id).await,
+                    _ = self.halted() => continue,
                 },
-                Err(e) => Err(ExecutorError::new(ExecutorErrorCode::Unavailable, e)),
+                Err(e) => Err(ExecutorError::new(ExecutorErrorCode::Unavailable, e.to_string())),
             };
             match asked {
                 Ok(s) => {
                     lost_since = None;
-                    status = s;
+                    status = Some(s);
                 }
                 Err(e)
                     if matches!(
@@ -1015,7 +865,7 @@ impl MacroRun {
                     return Ended::Unknown(e.message)
                 }
                 Err(e) => {
-                    self.forget(alias).await;
+                    self.forget(id).await;
                     let since = *lost_since.get_or_insert_with(Instant::now);
                     if since.elapsed() > REACH_STARTED && begun.elapsed() > Duration::from_millis(timeout_ms) {
                         return Ended::Unverified(format!("the device cannot be asked how the command ended: {}", e.message));
@@ -1027,30 +877,6 @@ impl MacroRun {
                 }
             }
         }
-        let receipt = self.outcome_of(alias, store, &status).await;
-        if external {
-            return receipt;
-        }
-        let raw = match receipt {
-            Ended::Done(v) if v["error"].is_null() => v,
-            other => return other,
-        };
-        let parsed = serde_json::from_str::<Value>(raw["stdout"].as_str().unwrap_or("")).ok();
-        let Some(receipt) = parsed.filter(|r| raw["exit_code"] == 0 && raw["truncated"] == false && r["ok"].is_boolean()) else {
-            return Ended::Unknown("the device returned no verifiable receipt".into());
-        };
-        if receipt["ok"] != true {
-            if receipt["error"]["code"] == "OUTCOME_UNKNOWN" {
-                return Ended::Unknown("check the original operation".into());
-            }
-            return Ended::Done(provider_failure(&receipt["error"]));
-        }
-        request["op"] = json!("check");
-        request["result"] = receipt["result"].clone();
-        match buckyos_api::aiws_command::invoke(request).await {
-            Ok(result) => Ended::Done(json!({"result":result})),
-            Err(_) => Ended::Unknown("the operation result does not match its contract".into()),
-        }
     }
 
     fn unsent(&self) -> Ended {
@@ -1060,7 +886,7 @@ impl MacroRun {
         }
     }
 
-    async fn abandon(&self, alias: &str, store: &str, op_id: &str) -> Ended {
+    async fn abandon(&self, id: &str, store: &str, op_id: &str, program: &str) -> Ended {
         if *self.stopped.borrow() == Stop::Gone {
             let v = self.service.call("proc.get", json!({ "workspace_id": self.ws, "run_id": self.run_id })).await;
             if !v.is_ok_and(|v| v["state"] == json!("cancelled")) {
@@ -1069,21 +895,21 @@ impl MacroRun {
         }
         let until = Instant::now() + CANCEL_WAIT;
         loop {
-            let asked = match self.device(alias).await {
+            let asked = match self.device(id).await {
                 Ok(d) if d.node.store_id() != store => return Ended::Unknown("operation ledger changed before cancellation".into()),
                 Ok(d) => match d.node.cancel_operation(op_id).await {
                     Ok(s) if s.state.is_terminal() => Ok(s),
                     Ok(_) => d.node.operation(op_id, POLL).await,
                     Err(e) => Err(e),
                 },
-                Err(e) => Err(ExecutorError::new(ExecutorErrorCode::Unavailable, e)),
+                Err(e) => Err(ExecutorError::new(ExecutorErrorCode::Unavailable, e.to_string())),
             };
             match asked {
-                Ok(s) if s.state.is_terminal() => return self.outcome_of(alias, store, &s).await,
+                Ok(s) if s.state.is_terminal() => return self.outcome_of(id, store, &s, program).await,
                 Err(e) if e.code == ExecutorErrorCode::NotFound => return Ended::Unknown(e.message),
                 _ if Instant::now() > until => return Ended::Stopped,
                 Err(_) => {
-                    self.forget(alias).await;
+                    self.forget(id).await;
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
                 Ok(_) => {}
@@ -1091,7 +917,12 @@ impl MacroRun {
         }
     }
 
-    async fn outcome_of(&self, alias: &str, store: &str, s: &ExecutorOpStatus) -> Ended {
+    async fn not_started(&self, id: &str, program: &str, said: &str) -> String {
+        let name = self.device(id).await.map(|d| d.name.clone()).unwrap_or_else(|_| id.to_string());
+        format!("{program} did not start on {name}: {}", if said.is_empty() { "no reason was given" } else { said })
+    }
+
+    async fn outcome_of(&self, id: &str, store: &str, s: &ExecutorOpStatus, program: &str) -> Ended {
         let r = s.result.as_ref();
         let said = r.and_then(|r| r.error.as_ref()).map(|e| e.message.clone()).unwrap_or_default();
         if s.state == ExecutorOpState::Unknown || s.expired {
@@ -1101,49 +932,46 @@ impl MacroRun {
                 said
             });
         }
-        let mut truncated = false;
         let mut texts = Vec::new();
         for (channel, kept) in [
             (ExecutorChannel::Stdout, r.and_then(|r| r.stdout.clone())),
             (ExecutorChannel::Stderr, r.and_then(|r| r.stderr.clone())),
         ] {
-            truncated |= kept.as_ref().is_some_and(|k| k.truncated);
+            let truncated = kept.as_ref().is_some_and(|k| k.truncated);
             let Some(kept) = kept.filter(|k| k.retained_bytes > 0) else {
-                texts.push(String::new());
+                texts.push((String::new(), truncated));
                 continue;
             };
             let mut bytes = Err(String::new());
             for _ in 0..6 {
-                bytes = match self.device(alias).await {
+                bytes = match self.device(id).await {
                     Ok(d) if d.node.store_id() != store => return Ended::Unknown("operation ledger changed while reading output".into()),
                     Ok(d) => d
                         .node
                         .operation_output(&s.op_id, channel, kept.retained_bytes as usize)
                         .await
                         .map_err(|e| e.message),
-                    Err(e) => Err(e),
+                    Err(e) => Err(e.to_string()),
                 };
                 if bytes.is_ok() {
                     break;
                 }
-                self.forget(alias).await;
+                self.forget(id).await;
                 tokio::time::sleep(POLL).await;
             }
             match bytes {
                 Ok(b) if b.len() as u64 != kept.retained_bytes => return Ended::Unverified("incomplete device output".into()),
-                Ok(b) => texts.push(String::from_utf8_lossy(&b).into_owned()),
+                Ok(b) => texts.push(fitting(String::from_utf8_lossy(&b).into_owned(), truncated)),
                 Err(e) => return Ended::Unverified(format!("the command ended, but its output could not be read: {e}")),
             }
         }
-        let stderr = texts.pop().unwrap_or_default();
-        let stdout = texts.pop().unwrap_or_default();
+        let (stderr, stderr_cut) = texts.pop().unwrap_or_default();
+        let (stdout, stdout_cut) = texts.pop().unwrap_or_default();
         let took = r
             .map(|r| r.finished_at_ms.saturating_sub(s.started_at_ms.unwrap_or(s.accepted_at_ms)))
             .unwrap_or(0);
-        let mut v = json!({ "exit_code": r.and_then(|r| r.exit_code), "stdout": stdout, "stderr": stderr, "truncated": truncated, "duration_ms": took });
-        v["signal"] = json!(r.and_then(|r| r.signal));
-        v["stdout_truncated"] = json!(r.and_then(|r| r.stdout.as_ref()).is_some_and(|c| c.truncated));
-        v["stderr_truncated"] = json!(r.and_then(|r| r.stderr.as_ref()).is_some_and(|c| c.truncated));
+        let mut v = json!({ "exit_code": r.and_then(|r| r.exit_code), "signal": r.and_then(|r| r.signal), "stdout": stdout, "stderr": stderr,
+                            "stdout_truncated": stdout_cut, "stderr_truncated": stderr_cut, "duration_ms": took });
         v["state"] = json!(match s.state {
             ExecutorOpState::TimedOut => "timed_out",
             ExecutorOpState::Cancelled => "cancelled",
@@ -1168,7 +996,7 @@ impl MacroRun {
                     said
                 },
             )),
-            _ if v["state"] == "start_failed" => Some(("COMMAND_FAILED", if said.is_empty() { "the command did not start".to_string() } else { said })),
+            _ if v["state"] == "start_failed" => Some(("COMMAND_FAILED", self.not_started(id, program, &said).await)),
             _ => None,
         };
         if let Some((code, detail)) = error {
@@ -1177,198 +1005,142 @@ impl MacroRun {
         Ended::Done(v)
     }
 
-    async fn transfer(&self, alias: &str, step: &Value) -> std::result::Result<Value, Ended> {
-        let source = format!("{alias}:source");
-        let device = &step["device"];
-        let binding = &step["grant"]["binding"];
-        let op = &step["op_id"];
-        let args = &step["request"]["args"];
-        let denied = || Ended::Done(thrown("FILE_FAILED", "file path, size or SHA-256 differs from the approved transfer"));
-        let hash = args["sha256"]
-            .as_str()
-            .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or_else(denied)?;
-        let path = |b: &Value, key: &str, d: &Device| device_path(b, &binding[key].as_str()?.replace("{sha256}", hash), d.node.os());
-        let mut lost = None;
+    /// The Agent's own copy between two of its machines. What arrived is always checked by its digest, so a copy that lost a
+    /// connection is taken up again and never in doubt.
+    async fn transfer(&self, step: &Value) -> Ended {
+        let request = &step["request"];
+        let end = |k: &str| Endpoint { runtime: request[k]["runtime"].as_str().unwrap_or("").into(), path: request[k]["path"].as_str().unwrap_or("").into() };
+        let copy = CopyRequest { from: end("from"), to: end("to"), replace: true, call_id: step["op_id"].as_str().map(str::to_string) };
+        if let Some(ended) = before_dispatch(&self.stop, self.call("proc.heartbeat", json!({})).await) {
+            return ended;
+        }
+        let progress = CopyProgress { run: self, key: &step["key"] };
+        let mut lost: Option<(Instant, u64)> = None;
         loop {
-            if let Some(reason) = before_dispatch(&self.stop, self.call("proc.heartbeat", json!({})).await) {
-                return Err(reason);
+            let mut sides = Vec::new();
+            let mut names = Vec::new();
+            for ep in [&copy.from, &copy.to] {
+                match self.reach(&ep.runtime, REACH_NEW).await {
+                    Ok(d) if ep.path.split(['/', '\\']).any(|p| p == "..") => {
+                        return Ended::Done(thrown("FILE_FAILED", format!("{}: the path {} contains ..", d.name, ep.path)))
+                    }
+                    Ok(d) => {
+                        names.push(d.name.clone());
+                        sides.push(Side::on_node(&ep.runtime, &ep.path, d.path(&ep.path), Box::new(d.node.clone())))
+                    }
+                    Err(Reached::Stopped) => return self.unsent(),
+                    Err(Reached::Lost(e)) => return Ended::Unverified(format!("reconnect to resume the file copy: {e}")),
+                    Err(Reached::Refused(e)) => return Ended::Done(thrown("TARGET_REFUSED", e)),
+                }
             }
-            let connect = |e: String| Ended::Unverified(format!("reconnect to resume the file copy: {e}"));
-            let src = self.device(&source).await.map_err(connect)?;
-            let dst = self.device(alias).await.map_err(connect)?;
-            if device["source_store_id"] != src.node.store_id() || device["store_id"] != dst.node.store_id() {
-                return Err(Ended::Unknown("one of the two operation ledgers changed during the transfer".into()));
+            let (dst, src) = (sides.pop().unwrap(), sides.pop().unwrap());
+            let between = names.join(" → ");
+            let (code, why, arrived) = match copy_between(&self.copies, &self.run_id, src, dst, &copy, request["sha256"].as_str(), Some(&progress)).await {
+                Ok(r) if r.state == TransferState::Committed => {
+                    let hash = r.hash.as_deref().map(|h| h.trim_start_matches("sha256:"));
+                    return Ended::Done(json!({ "result": { "state": "completed", "sha256": hash, "size": r.size, "bytes_copied": r.bytes_done } }));
+                }
+                Ok(r) => (r.code, r.error.unwrap_or_default(), r.bytes_done),
+                Err(e) => (e.code, e.error.to_string(), 0),
+            };
+            if *self.stopped.borrow() != Stop::No {
+                return self.unsent();
             }
-            let from = path(&binding["source"], "from", &src).ok_or_else(denied)?;
-            let to = path(binding, "to", &dst).ok_or_else(denied)?;
-            let part = format!("{to}.part-{}", op.as_str().ok_or_else(denied)?);
-            let max = src.node.limits().max_chunk_bytes.min(dst.node.limits().max_chunk_bytes);
-            if max == 0 {
-                return Err(denied());
-            }
-            let copy = async {
-                let begin = src.node.stat(&from, true).await?;
-                if !verified_file(&begin, &from, hash, args["size"].as_u64()) {
-                    return Err(denied());
-                }
-                let size = begin.size;
-                if size > binding["max_bytes"].as_u64().unwrap_or(0).min(COPY_MAX) {
-                    return Err(Ended::Done(thrown("FILE_TOO_LARGE", "the source exceeds the approved copy limit")));
-                }
-                let complete =
-                    |bytes: u64| json!({"state":"completed","sha256":hash,"size":size,"bytes_copied":bytes,"store_id":device["store_id"],"op_id":op});
-                let dest = dst.node.stat(&to, true).await?;
-                if verified_file(&dest, &to, hash, Some(size)) {
-                    return Ok(complete(if step["state"] == "new" && lost.is_none() { 0 } else { size }));
-                }
-                if dest.path != to || !matches!(dest.path_type, PathType::File | PathType::Missing) {
-                    return Err(denied());
-                }
-                let pending = dst.node.stat(&part, false).await?;
-                if pending.path != part || !matches!(pending.path_type, PathType::File | PathType::Missing) || pending.size > size {
-                    return Err(denied());
-                }
-                let mut offset = pending.size;
-                let mut create = pending.path_type == PathType::Missing;
-                loop {
-                    if *self.stopped.borrow() != Stop::No {
-                        return Err(self.unsent());
+            let reason = match code {
+                Some(ExecutorErrorCode::Unavailable | ExecutorErrorCode::AuthExpired | ExecutorErrorCode::Busy) => {
+                    let (since, before) = *lost.get_or_insert((Instant::now(), arrived));
+                    if arrived > before {
+                        lost = Some((Instant::now(), arrived));
+                    } else if since.elapsed() >= REACH_NEW {
+                        return Ended::Unverified(why);
                     }
-                    let progress = json!({"phase":"progress","key":step["key"],"size":size,"bytes_copied":offset});
-                    match self.call("proc.step", progress).await {
-                        Ok(_) => {}
-                        Err(e) if e.answered => return Err(Ended::Done(thrown(&e.code, e.detail))),
-                        Err(e) => return Err(Ended::Unverified(e.detail)),
-                    }
-                    if !create && offset == size {
-                        break;
-                    }
-                    let n = (size - offset).min(max);
-                    let data = if n == 0 {
-                        Vec::new()
-                    } else {
-                        let r = src.node.read_range(&from, offset, n).await?;
-                        if r.path != from || r.file_size != size || r.data.len() as u64 != n {
-                            return Err(denied());
-                        }
-                        r.data
-                    };
-                    let wrote = dst
-                        .node
-                        .write_chunk(
-                            &part,
-                            WriteChunk {
-                                mode: if create { WholeWriteMode::CreateNew } else { WholeWriteMode::Append },
-                                expected_size: (!create).then_some(offset),
-                                expected_hash: None,
-                                data: &data,
-                            },
-                        )
-                        .await?;
-                    if wrote.path != part || wrote.size != offset + n {
-                        return Err(denied());
-                    }
-                    offset += n;
-                    create = false;
-                    lost = None;
-                }
-                if !verified_file(&dst.node.stat(&part, true).await?, &part, hash, Some(size)) {
-                    return Err(denied());
-                }
-                if let Some(reason) = before_dispatch(&self.stop, self.call("proc.heartbeat", json!({})).await) {
-                    return Err(reason);
-                }
-                dst.node.rename(&part, &to, true).await?;
-                if !verified_file(&dst.node.stat(&to, true).await?, &to, hash, Some(size)) {
-                    return Err(denied());
-                }
-                Ok(complete(size))
-            }
-            .await;
-            match copy {
-                Err(Ended::Unverified(why)) => {
-                    if lost.get_or_insert_with(Instant::now).elapsed() >= REACH_NEW {
-                        return Err(Ended::Unverified(why));
-                    }
-                    self.forget(&source).await;
-                    self.forget(alias).await;
+                    self.forget(&copy.from.runtime).await;
+                    self.forget(&copy.to.runtime).await;
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                        _ = self.halted() => return Err(self.unsent()),
+                        _ = self.halted() => return self.unsent(),
                     }
+                    continue;
                 }
-                other => return other,
-            }
+                Some(ExecutorErrorCode::Forbidden | ExecutorErrorCode::Capability | ExecutorErrorCode::Disabled) => "TARGET_REFUSED",
+                Some(ExecutorErrorCode::NotFound) => "FILE_NOT_FOUND",
+                _ => "FILE_FAILED",
+            };
+            return Ended::Done(thrown(reason, format!("{between}: {why}")));
         }
     }
 }
 
-impl From<ExecutorError> for Ended {
-    fn from(e: ExecutorError) -> Self {
-        let code = match e.code {
-            ExecutorErrorCode::NotFound => "FILE_NOT_FOUND",
-            ExecutorErrorCode::StoreMismatch => return Ended::Unknown(e.message),
-            ExecutorErrorCode::Unavailable | ExecutorErrorCode::AuthExpired | ExecutorErrorCode::Busy => return Ended::Unverified(e.message),
-            ExecutorErrorCode::Forbidden | ExecutorErrorCode::Capability | ExecutorErrorCode::Disabled => "TARGET_REFUSED",
-            _ if e.effect_unknown => return Ended::Unverified(e.message),
-            _ => "FILE_FAILED",
+/// Puts what a copy has moved into the run's record, and stops it with the run.
+struct CopyProgress<'a> {
+    run: &'a MacroRun,
+    key: &'a Value,
+}
+
+#[async_trait]
+impl CopyWatch for CopyProgress<'_> {
+    async fn moved(&self, done: u64, size: u64) -> std::result::Result<(), Halt> {
+        let halted = |why: &str| match *self.run.stopped.borrow() {
+            Stop::No => None,
+            stop => Some(Halt { why: why.into(), discard: stop == Stop::Cancelled }),
         };
-        Ended::Done(thrown(code, e.message))
+        if let Some(halt) = halted("the run was stopped") {
+            return Err(halt);
+        }
+        match self.run.call("proc.step", json!({ "phase": "progress", "key": self.key, "size": size, "bytes_copied": done })).await {
+            Err(e) if e.answered => {
+                if e.code == "RUN_CANCELLED" {
+                    self.run.stop.send_if_modified(Stop::cancel);
+                }
+                Err(halted(&e.detail).unwrap_or(Halt { why: e.detail, discard: true }))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
-fn verified_file(file: &FileStat, path: &str, hash: &str, size: Option<u64>) -> bool {
-    file.path == path && file.path_type == PathType::File && size.is_none_or(|n| file.size == n) && file.hash == Some(format!("sha256:{hash}"))
-}
-
-fn device_path(binding: &Value, relative: &str, os: &str) -> Option<String> {
-    let root = binding["root"].as_str()?;
-    if relative == "." {
-        return Some(root.into());
-    }
-    if relative
-        .split(['/', '\\'])
-        .any(|s| s.is_empty() || matches!(s, "." | "..") || s.contains(':') || s.chars().any(char::is_control))
-    {
-        return None;
-    }
-    let sep = if os == "windows" { "\\" } else { "/" };
-    Some(format!("{}{sep}{}", root.trim_end_matches(['/', '\\']), relative.replace(['/', '\\'], sep)))
-}
-
-fn external_receipt(step: &Value, outcome: Ended) -> Ended {
-    let Ended::Done(mut receipt) = outcome else { return outcome };
-    if receipt["state"].is_null() {
-        let state = match receipt["error"]["code"].as_str() {
-            Some("TARGET_REFUSED" | "TARGET_BUSY") => "refused",
+/// What the macro gets of a program, started or not.
+fn receipt(outcome: Ended) -> Ended {
+    let Ended::Done(mut r) = outcome else { return outcome };
+    if r["state"].is_null() {
+        let state = match r["error"]["code"].as_str() {
+            Some("TARGET_REFUSED" | "TARGET_BUSY" | "COMMAND_REFUSED") => "refused",
             _ => "not_dispatched",
         };
-        receipt = json!({"state":state, "duration_ms":0, "exit_code":null, "signal":null, "stdout":"", "stderr":"",
-            "truncated":false, "stdout_truncated":false, "stderr_truncated":false, "error":receipt["error"]});
+        r = json!({ "state": state, "duration_ms": 0, "exit_code": null, "signal": null, "stdout": "", "stderr": "",
+                    "stdout_truncated": false, "stderr_truncated": false, "error": r["error"] });
     }
-    receipt["op_id"] = step["op_id"].clone();
-    receipt["store_id"] = step["device"]["store_id"].clone();
-    Ended::Done(json!({"result":receipt}))
+    Ended::Done(json!({ "result": r }))
+}
+
+/// Output that the workspace still takes in one call after its control characters are escaped.
+fn fitting(mut text: String, mut truncated: bool) -> (String, bool) {
+    while serde_json::to_string(&text).map_or(0, |t| t.len()) > OUTPUT_CALL_MAX {
+        text.truncate(text.floor_char_boundary(text.len() / 2));
+        truncated = true;
+    }
+    (text, truncated)
 }
 
 enum Reached {
+    /// Away for now.
     Lost(String),
+    /// Not this Agent's to use.
+    Refused(String),
     Stopped,
+}
+
+impl std::fmt::Display for Reached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lost(why) | Self::Refused(why) => f.write_str(why),
+            Self::Stopped => f.write_str("the run was stopped"),
+        }
+    }
 }
 
 fn unknown(detail: impl Into<String>) -> Value {
     failure("OUTCOME_UNKNOWN", detail)
-}
-
-fn command_validation_error(result: std::result::Result<Value, Value>, approved: &Value) -> Option<Value> {
-    match result {
-        Ok(v) if approved.is_object() && &v["contract"] == approved => None,
-        Err(e) if e["code"] == "COMMAND_UNAVAILABLE" => {
-            Some(json!({"error":"the installed BuckyOS command provider did not answer","code":"COMMAND_UNAVAILABLE"}))
-        }
-        _ => Some(json!({"error":"local command contract or arguments differ from the approval","code":"COMMAND_DENIED"})),
-    }
 }
 
 fn provider_failure(e: &Value) -> Value {
@@ -1431,144 +1203,19 @@ mod tests {
     use crate::protocol::{builtin_runtimes, PrivateRuntimeInfo};
 
     #[test]
-    fn explicit_copy_checks_both_paths_and_the_full_digest() {
-        let root = json!({"root":"/dev/project"});
-        for path in ["../other", "work/../../a", "C:\\other", "/other", "a\\..\\b", "a//b"] {
-            assert!(device_path(&root, path, "linux").is_none());
-        }
-        assert_eq!(device_path(&root, "build/out", "linux").unwrap(), "/dev/project/build/out");
-        let hash = "a".repeat(64);
-        let source = FileStat {
-            path: "/dev/project/build/out".into(),
-            path_type: PathType::File,
-            size: 1024,
-            hash: Some(format!("sha256:{hash}")),
-        };
-        assert!(verified_file(&source, &source.path, &hash, Some(1024)));
-        assert!(!verified_file(&source, &source.path, &hash, Some(1023)));
-        assert!(!verified_file(&source, "/other", &hash, None));
-        assert!(!verified_file(&source, &source.path, &"b".repeat(64), None));
+    fn a_refused_program_has_a_state_and_no_exit_code() {
+        let Ended::Done(v) = receipt(Ended::Done(thrown("TARGET_REFUSED", "exec is not granted"))) else { panic!() };
+        assert_eq!((v["result"]["state"].as_str(), v["result"]["error"]["detail"].as_str(), v["result"]["exit_code"].is_null()), (Some("refused"), Some("exec is not granted"), true));
+        let Ended::Done(v) = receipt(Ended::Done(json!({ "state": "exited", "exit_code": 3 }))) else { panic!() };
+        assert_eq!(v, json!({ "result": { "state": "exited", "exit_code": 3 } }));
+        assert!(matches!(receipt(Ended::Unknown("lost".into())), Ended::Unknown(_)));
     }
 
     #[test]
-    fn external_refusal_has_no_process_exit_code() {
-        let step = json!({"op_id":"x","device":{"store_id":"s"}});
-        let Ended::Done(v) = external_receipt(&step, Ended::Done(thrown("TARGET_REFUSED", "quota"))) else {
-            panic!()
-        };
-        assert_eq!(v["result"]["state"], "refused");
-        assert_eq!(v["result"]["store_id"], "s");
-        assert_eq!(v["result"]["exit_code"], Value::Null);
-        assert!(matches!(external_receipt(&step, Ended::Unknown("lost".into())), Ended::Unknown(_)));
-    }
-
-    #[test]
-    fn command_validation_distinguishes_an_unavailable_provider_from_denied_commands() {
-        let contract = json!({"device":true,"resource_kind":"github"});
-        assert!(command_validation_error(Ok(json!({"contract":contract})), &contract).is_none());
-        let unavailable = Err(json!({"code":"COMMAND_UNAVAILABLE","message":"private details"}));
-        assert_eq!(
-            command_validation_error(unavailable, &contract).unwrap(),
-            json!({"error":"the installed BuckyOS command provider did not answer","code":"COMMAND_UNAVAILABLE"})
-        );
-        for invalid in [Err(json!({"code":"COMMAND_DENIED"})), Err(json!({})), Ok(json!({"contract":{"device":false}}))] {
-            assert_eq!(command_validation_error(invalid, &contract).unwrap()["code"], "COMMAND_DENIED");
-        }
-        assert_eq!(command_validation_error(Ok(json!({})), &Value::Null).unwrap()["code"], "COMMAND_DENIED");
-    }
-
-    fn node_grant(id: &str, did: &str, node: &str, isolated: bool) -> Value {
-        json!({
-            "id": if isolated { "coding.analyze" } else { "github.status" },
-            "did": did,
-            "contract": { "device": true, "resource_kind": if isolated { "coding" } else { "github" } },
-            "binding": {
-                "runtime_id": id, "node_did": node, "isolated": isolated,
-                "profile_id": buckyos_api::aiws_node_profile_id(node, did, "ws_a", isolated),
-            },
-        })
-    }
-
-    #[tokio::test]
-    async fn profile_sync_retries_only_an_unknown_profile_and_preserves_other_failures() {
-        let missing = "runtime `host`: invalid args: unknown executor profile";
-        let until = tokio::time::Instant::now() + PROFILE_SYNC;
-        let mut attempts = 0;
-        let login = open_syncing_profile("host", until, || {
-            attempts += 1;
-            std::future::ready(if attempts == 1 { Err(OpenDanError::Bind(missing.into())) } else { Ok(()) })
-        }).await;
-        assert!(login.is_ok());
-        assert_eq!(attempts, 2);
-        for (reason, deadline) in [
-            (missing, tokio::time::Instant::now()),
-            ("runtime `other`: invalid args: unknown executor profile", until),
-            ("runtime `host`: invalid args: RBAC denies executor.open_stream", until),
-            ("runtime `host`: invalid args: the Agent is not a principal of this profile", until),
-            ("runtime `host`: execution failed: remote_node Unauthenticated: invalid session token", until),
-        ] {
-            let mut attempts = 0;
-            let result = open_syncing_profile("host", deadline, || {
-                attempts += 1;
-                std::future::ready(Err::<(), _>(OpenDanError::Bind(reason.into())))
-            }).await;
-            assert!(matches!(result, Err(OpenDanError::Bind(message)) if message == reason));
-            assert_eq!(attempts, 1);
-        }
-    }
-
-    #[tokio::test]
-    async fn only_the_assigned_node_can_select_the_workspace_and_role_profile() {
-        let temp = tempfile::tempdir().unwrap();
-        let did = "did:web:agent.example.com";
-        let other = "did:web:other.example.com";
-        let node = "did:web:ood.example.com";
-        let state = crate::FsAgentStateClient::open(temp.path(), did, None, None).unwrap();
-        let mut settings = buckyos_api::AgentSettings::default();
-        settings.runtimes.insert("ood".into(), buckyos_api::AgentRuntimeSettings {
-            enabled: true,
-            target: buckyos_api::AgentRuntimeTarget::Node { node_id: "ood".into(), node_did: node.into() },
-        });
-        let builtins = builtin_runtimes(&settings, did, &PrivateRuntimeInfo::default());
-        state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
-        let record = state.runtimes().lookup("ood").await.unwrap().unwrap();
-        let resolve = |r: &RuntimeRecord, grant: &Value| bound_device_config(r, "ood", did, "ws_a", grant);
-        for (coding, isolated) in [(false, false), (true, true), (true, false)] {
-            let mut grant = node_grant("ood", did, node, coding);
-            grant["binding"]["isolated"] = json!(isolated);
-            let selected = resolve(&record, &grant).unwrap().remote_node.unwrap();
-            assert_eq!(selected.node_did.as_deref(), Some(node));
-            assert_eq!(selected.profile_id.as_deref(), grant["binding"]["profile_id"].as_str());
-            assert!(selected.executor_id.is_none());
-            assert!(bound_device_config(&record, "ood", did, "ws_b", &grant).is_err());
-            for (path, value) in [
-                ("/did", json!(other)),
-                ("/id", json!("other.status")),
-                ("/contract/resource_kind", json!("other")),
-                ("/binding/isolated", if coding { Value::Null } else { json!(true) }),
-                ("/binding/node_did", json!(other)),
-                ("/binding/profile_id", json!("arbitrary")),
-                ("/binding/profile_id", json!(buckyos_api::aiws_node_profile_id(node, did, "ws_a", !coding))),
-            ] {
-                let mut invalid = grant.clone();
-                *invalid.pointer_mut(path).unwrap() = value;
-                assert!(resolve(&record, &invalid).is_err(), "{path}");
-            }
-            let mut mixed = grant.clone();
-            mixed["binding"]["executor_id"] = json!("standalone");
-            assert!(resolve(&record, &mixed).is_err());
-        }
-        let grant = node_grant("ood", did, node, true);
-        assert!(bound_device_config(&record, "ood", other, "ws_a", &node_grant("ood", other, node, true)).is_err());
-        let custom = RuntimeRecord { builtin: false, ..record.clone() };
-        assert!(resolve(&custom, &grant).is_err());
-        let mut exact = grant.clone();
-        exact["binding"]["profile_id"] = json!(buckyos_api::owner_agent_profile_id(did));
-        assert_eq!(resolve(&custom, &exact).unwrap().remote_node, device_config(&custom, "ood", did).unwrap().remote_node);
-        let daemon = RuntimeRecord { connector: RuntimeConnector::executor("standalone", None), ..record };
-        let mut standalone = grant;
-        standalone["binding"] = json!({"runtime_id": "ood", "executor_id": "standalone", "profile_id": "issued", "isolated": true});
-        assert_eq!(resolve(&daemon, &standalone).unwrap().remote_node, device_config(&daemon, "ood", did).unwrap().remote_node);
+    fn output_full_of_control_characters_is_cut_to_what_a_call_takes() {
+        assert_eq!(fitting("plain\n".into(), false), ("plain\n".into(), false));
+        let (text, cut) = fitting("\u{1}".repeat(OUTPUT_MAX as usize), false);
+        assert!(cut && !text.is_empty() && serde_json::to_string(&text).unwrap().len() <= OUTPUT_CALL_MAX);
     }
 
     #[tokio::test]
@@ -1598,9 +1245,7 @@ mod tests {
         assert_eq!(target.node_did.as_deref(), Some(node));
         assert_eq!(target.profile_id, Some(buckyos_api::owner_agent_profile_id(did)));
         assert!(target.executor_id.is_none());
-        let grant = node_grant("host", did, node, true);
-        let selected = bound_device_config(&host, "host", did, "ws_a", &grant).unwrap().remote_node.unwrap();
-        assert_eq!(selected.profile_id.as_deref(), grant["binding"]["profile_id"].as_str());
+        assert_eq!(machine_id(&host), Some("host"));
         for id in ["private", "container", "elsewhere"] {
             assert!(device_config(&host, id, did).is_err());
         }
