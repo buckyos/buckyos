@@ -431,7 +431,7 @@ export function mapParams(declared: DelegatedMacroParam[], allowed: string[] | u
       continue
     }
     const value = recordId(spec.type, raw)
-    const problem = valueProblem({ ...spec, type: spec.type === 'id' ? 'line' : spec.type }, value)
+    const problem = valueProblem({ ...spec, type: spec.type === 'id' || spec.type === 'runtime' ? 'line' : spec.type }, value)
     if (problem) throw refuse(problem)
     if (spec.type === 'record') {
       const from = typeof raw === 'object' && !Array.isArray(raw) && typeof raw.source_id === 'string' ? raw.source_id : records.get(String(value))

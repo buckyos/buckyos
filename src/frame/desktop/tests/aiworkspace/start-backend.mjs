@@ -66,7 +66,7 @@ writeFileSync(bucketSpecs, JSON.stringify({
   },
 }))
 const nfs = spawn(nfsBinary, ['--data-dir', join(root, 'nfs'), '--export', `home=${exported}`, '--named-store', store, '--bucket-specs', bucketSpecs, '--listen', `127.0.0.1:${process.env.AIWS_E2E_NDM_PORT}`, '--log-level', 'warn'], { stdio: 'inherit' })
-const auth = join(root, 'tokens.json')
+const auth = process.env.AIWS_E2E_AUTH ?? join(root, 'tokens.json')
 // a Limited account (restricted session) and an External DID stand for the hybrid SSO visitors (entries.spec.ts); alice's
 // Agent is the MessageHub mock's own one, which "使用我的 Agent" hands a run to (wish.spec.ts)
 writeFileSync(auth, JSON.stringify({
@@ -78,6 +78,10 @@ writeFileSync(auth, JSON.stringify({
     'tok-alice-cli': { principal: 'alice', app_id: 'system:buckycli', admin: true, auth_method: 'assertion' },
     'tok-coder': { principal: 'did:buckyos:agent:codeassistant', class: 'agent', owner: 'alice', app_id: 'codeassistant.test.buckyos.io' },
     'tok-bob': { principal: 'bob', auth_method: 'password' },
+    // no administrator, with two Agents of which one only reads (device-macros.spec.ts)
+    'tok-dana': { principal: 'dana', auth_method: 'password' },
+    'tok-dana-builder': { principal: 'did:buckyos:agent:builder', class: 'agent', owner: 'dana', app_id: 'builder.test.buckyos.io' },
+    'tok-dana-reader': { principal: 'did:buckyos:agent:reader', class: 'agent', owner: 'dana', app_id: 'reader.test.buckyos.io', agent_read_only: true },
     'tok-lim': { principal: 'acme-c1', restricted: true, auth_method: 'password' },
     'tok-ext': { principal: 'did:bns:carol', class: 'external', auth_method: 'did_federation' },
   },
@@ -113,7 +117,7 @@ const stop = () => {
   child.kill('SIGKILL')
   nfs.kill('SIGKILL')
   llm.close()
-  try { rmSync(root, { recursive: true, force: true }); rmSync(zone, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true }) } catch { /* best effort */ }
+  try { rmSync(root, { recursive: true, force: true }); rmSync(zone, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true }); rmSync(auth, { force: true }) } catch { /* best effort */ }
 }
 const exited = code => {
   if (!stopping) { stop(); process.exit(code || 1) }

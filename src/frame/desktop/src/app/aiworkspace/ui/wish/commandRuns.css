@@ -6,14 +6,24 @@
 .aiws-dr-value { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
 .aiws-dr-target-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .aiws-root .aiws-dr-target-head button.aiws-link { display: inline-flex; align-items: center; gap: 4px; }
-.aiws-dr-grants { display: flex; flex-direction: column; gap: 12px; }
-.aiws-dr-grants fieldset { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--cp-border); border-radius: 8px; overflow-wrap: anywhere; }
-.aiws-dr-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.aiws-dr-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 8px; margin: 6px 0; }
-.aiws-dr-fields .aiws-dr-param, .aiws-dr-fields input, .aiws-dr-fields select { min-width: 0; }
 .aiws-dr-commands { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .aiws-dr-commands li { display: flex; flex-direction: column; gap: 2px; }
 .aiws-dr-commands code { overflow-wrap: anywhere; font: 12px/1.5 var(--aiws-mono); }
+.aiws-dr-command { min-width: 0; display: inline-flex; flex-wrap: wrap; gap: 0 8px; font-weight: 600; overflow-wrap: anywhere; }
+.aiws-dr-command .aiws-muted { font-weight: 400; }
+.aiws-dr-level { display: flex; flex-direction: column; gap: 4px; }
+.aiws-dr-needs { list-style: none; margin: 0; padding: 0; border-block: 1px solid var(--cp-border); }
+.aiws-dr-needs li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 8px 0; }
+.aiws-dr-needs li + li { border-top: 1px solid var(--cp-border); }
+.aiws-dr-needs code { overflow-wrap: anywhere; font: 12px/1.5 var(--aiws-mono); }
+.aiws-dr-devmode { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.aiws-dialog-actions .aiws-dr-revoke { margin-inline-end: auto; }
+.aiws-dr-table { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 32px; gap: 8px; align-items: center; }
+.aiws-dr-table > span:nth-child(2) { grid-column: 2 / -1; }
+.aiws-dr-table-row { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; gap: 4px 8px; align-items: center; }
+.aiws-dr-table-row input { min-width: 0; font: 13px/1.5 var(--aiws-mono); }
+.aiws-dr-table-note { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.aiws-root button.aiws-dr-add { display: inline-flex; align-items: center; gap: 4px; }
 .aiws-dr-code { margin: 4px 0 0; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--aiws-mono); }
 .aiws-dr-people { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; }
 .aiws-dr-people .aiws-chip { display: inline-flex; align-items: center; gap: 4px; }
@@ -30,13 +40,5 @@
 .aiws-dr-step-body { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
 .aiws-dr-step summary, .aiws-wd-section summary { cursor: pointer; color: var(--cp-muted); }
 @media (pointer: coarse) {
-  .aiws-dr-check { min-height: 44px; }
   .aiws-dr-step summary, .aiws-wd-section summary { padding: 8px 0; }
 }
-.aiws-dr-options { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 4px 0 0 22px; }
-.aiws-dr-grants .aiws-dr-value { display: block; font-size: 12px; }
-.aiws-dr-picker { display: flex; align-items: end; gap: 6px 16px; flex-wrap: wrap; margin: 6px 0; }
-.aiws-dr-picker > label { min-width: 0; flex: 1 1 280px; }
-.aiws-dr-picker > details { max-width: 100%; padding-bottom: 4px; }
-.aiws-dr-picker > details[open] { flex-basis: 100%; }
-.aiws-dr-picker + .aiws-dr-check { color: var(--cp-muted); margin: 6px 0; }

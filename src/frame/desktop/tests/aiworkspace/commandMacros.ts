@@ -1,50 +1,51 @@
 /* A background macro (`w`) over a small task table, with its Block on a canvas: what the delegated-macro specs start from. */
 
 import { createHash } from 'node:crypto'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { core, expect, type Api } from './fixtures'
 
 export const ALICE = 'tok-alice'
 export const BOB = 'tok-bob'
 
 const text = (field_id: string, name: string) => ({ field_id, name, type: 'text' })
-const body = (command: typeof system, args: object) => `
+export const SYSTEM = 'system.info'
+const isCustom = (name: string) => !name.includes('.')
+const body = (command: string) => `
 export default async function main(aiws) {
   aiws.declare({ inputs: { tasks: ['编号', '标题', '状态'] }, params, commands, confirm, exclusive })
-  const response = await aiws.buckyos.command(${JSON.stringify(command.id)}, ${JSON.stringify({ resource: command.resource, ...args })})
-  const version = response.version ?? response.sha ?? response.html_url ?? response.state
+  const response = await ${isCustom(command) ? `aiws.exec(${JSON.stringify(command)}, ['check'], { runtime: aiws.request.params.runtime })` : `aiws.buckyos.command(${JSON.stringify(command)}, {})`}
+  const version = response.version ?? response.stdout
   aiws.result.rows('tasks', 'tasks', [{ 编号: aiws.request.params.todo, 状态: version ? '完成' : '失败' }], { key: ['编号'], fields: ['编号', '状态'], title: '任务' })
   aiws.result.text('report', version, { title: '报告' })
 }
 `
-export const system = { id: 'system.info', resource: 'zone', max_calls: 1, version: 1 }
-export const task = { id: 'task.get', resource: 'transcode', max_calls: 1, version: 1 }
 type Params = Record<string, Record<string, unknown>>
-function manifest(confirm: boolean, extra: Params) {
+function manifest(confirm: boolean, commands: string[], extra: Params) {
   const fields = [text('no', '编号'), text('title', '标题'), text('state', '状态')]
   return {
     inputs: { tasks: { entity_id: 'tasks', type_id: 'buckyos.table-source', fields } },
     results: { tasks: { type: 'table_rows', input: 'tasks', fields: [fields[0], fields[2]] }, report: { type: 'richtext' } },
-    params: confirm ? { ...extra, todo: { type: 'record', input: 'tasks', show: ['标题', '状态'], title: '任务' } } : { todo: { type: 'id', default: 't1' } },
-    commands: [system],
-    confirm, exclusive: confirm ? 'todo' : null,
+    params: confirm ? { ...extra, todo: { type: 'record', input: 'tasks', show: ['标题', '状态'], title: '任务' } } : { ...extra, todo: { type: 'id', default: 't1' } },
+    commands, confirm, ...(confirm ? { exclusive: 'todo' } : {}),
   }
 }
 
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
 
-export async function programFor(api: Api, workspace_id: string, confirm: boolean, commands = [system], args = {}, extra: Params = {}) {
-  const m = { ...manifest(confirm, extra), commands }
-  if (!confirm) delete (m as { exclusive?: unknown }).exclusive
-  const source = `const params = ${JSON.stringify(m.params)}\nconst commands = ${JSON.stringify(m.commands)}\nconst confirm = ${confirm}\nconst exclusive = ${JSON.stringify(m.exclusive ?? null)}\n${body(commands[0], args)}`
-  const uploaded = await api.uploadAsset(ALICE, workspace_id, new TextEncoder().encode(source))
+export interface MacroOptions { confirm?: boolean; commands?: string[]; extra?: Params; /** Only the code differs. */ note?: string }
+
+export async function programFor(api: Api, workspace_id: string, { confirm = true, commands = [SYSTEM], extra = {}, note = '' }: MacroOptions = {}, token = ALICE) {
+  const m = manifest(confirm, commands, extra)
+  const source = `// ${note}\nconst params = ${JSON.stringify(m.params)}\nconst commands = ${JSON.stringify(m.commands)}\nconst confirm = ${confirm}\nconst exclusive = ${JSON.stringify(m.exclusive ?? null)}\n${body(commands[0] ?? SYSTEM)}`
+  const uploaded = await api.uploadAsset(token, workspace_id, new TextEncoder().encode(source))
   const digest = sha(core().canonical_json(JSON.stringify({ source: sha(source), manifest: m })))
-  return { language: 'js', api_version: 4, source: uploaded.object_id, digest, manifest: m, produces: ['tasks', 'report'], size: Buffer.byteLength(source) }
+  return { language: 'js', api_version: 6, source: uploaded.object_id, digest, manifest: m, produces: ['tasks', 'report'], size: Buffer.byteLength(source) }
 }
 
-export async function workspace(api: Api, title: string, confirm = true, command = system, args = {}, extra: Params = {}) {
-  const ws = await api.rpc(ALICE, 'ws.create', { title }) as { workspace_id: string; epoch: string }
+export async function workspace(api: Api, title: string, macro: MacroOptions = {}, token = ALICE) {
+  const ws = await api.rpc(token, 'ws.create', { title }) as { workspace_id: string; epoch: string }
   const row = (id: string, name: string) => ({ record_id: id, values: { no: id, title: name, state: '待开发' } })
-  const done = await api.commit(ALICE, ws, [
+  const done = await api.commit(token, ws, [
     { op: 'entity.create', entity_id: 'sf-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 's', payload: { kind: 'folder', system: 'surface_content', surface_id: 'sf', title: '看板' } },
     { op: 'entity.create', entity_id: 'sf', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 's', name: '看板', payload: { kind: 'surface', layout: { mode: 'free' }, title: '看板', content_folder_id: 'sf-content' } },
     { op: 'entity.create', entity_id: 'tasks', type_id: 'buckyos.table-source', parent_id: 'data', order_key: 'a', name: '任务', payload: { fields: [text('no', '编号'), text('title', '标题'), text('state', '状态')] } },
@@ -53,22 +54,35 @@ export async function workspace(api: Api, title: string, confirm = true, command
       title: '查看状态', prompt: '读取系统版本', executor: 'xllm', output_mode: 'overwrite', output: { container_id: 'sf-content', surface_id: 'sf', name: '结果' },
       inputs: [{ name: 'tasks', entity_id: 'tasks', selector: { kind: 'entity' }, version: { mode: 'follow' } }],
       analysis: { schema_version: 'wish.analysis.v3', status: 'ready', prompt: '读取系统版本', context_prompt: '查看状态', output_contract: { results: [{ name: 'tasks', type: 'table_rows', target: 'tasks' }, { name: 'report', type: 'richtext', title: '报告' }] }, checks: [], blockers: [], warnings: [] },
-      program: await programFor(api, ws.workspace_id, confirm, [command], args, extra) } },
+      program: await programFor(api, ws.workspace_id, macro, token) } },
     { op: 'entity.create', entity_id: 'cell-w', type_id: 'buckyos.cell', parent_id: 'sf', order_key: 'd', placement: { x: 0, y: 0, w: 520, h: 420 }, payload: { view: { type: 'wish' }, source_ref: { entity_id: 'w' } } },
   ])
   expect(done.status, JSON.stringify(done)).toBe('accepted')
-  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read'] }] })
+  await api.rpc(token, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read'] }] })
   return ws
 }
 
-export async function publish(api: Api, { workspace_id }: { workspace_id: string }, subjects = ['bob'], schedule = false) {
-  const data = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+/** The draft of `w` becomes this macro. */
+export async function redraft(api: Api, workspace_id: string, macro: MacroOptions, token = ALICE) {
+  const { epoch } = await api.rpc(token, 'ws.get_info', { workspace_id })
+  const { content } = await api.read(token, workspace_id, 'w')
+  const done = await api.commit(token, { workspace_id, epoch }, [{ op: 'entity.set_keys', entity_id: 'w', keys: [{ key: 'program', value: await programFor(api, workspace_id, macro, token), expect: { rev: content.key_revs.program } }] }])
+  expect(done.status, JSON.stringify(done)).toBe('accepted')
+}
+
+/** What the owner does with 「允许」, and who besides the owner may run `w` then. */
+export async function publish(api: Api, { workspace_id }: { workspace_id: string }, subjects = ['bob'], token = ALICE) {
+  const data = await api.rpc(token, 'macro.commands', { workspace_id })
   expect(data.ok, JSON.stringify(data)).toBe(true)
-  const agent = data.agents[0].agent_id
-  const saved = await api.rpc(ALICE, 'macro.grant', { workspace_id, revision: data.revision, grants: [{ ...system, agent, binding: {}, schedule }] })
-  expect(saved.ok, JSON.stringify(saved)).toBe(true)
-  const result = await api.rpc(ALICE, 'macro.publish', { workspace_id, wish_id: 'w', agent, revision: saved.revision, open: true, subjects })
-  expect(result.release?.state, JSON.stringify(result)).toBe('open')
+  const macros = data.macros.filter((m: { declared: boolean }) => m.declared).map((m: { wish_id: string; draft_digest: string }) => ({ wish_id: m.wish_id, draft_digest: m.draft_digest, open: true, subjects }))
+  const saved = await api.rpc(token, 'macro.grant', { workspace_id, revision: data.revision, agent: data.agents[0].agent_id, commands: data.commands.map(({ name, line }: { name: string; line: string }) => ({ name, line })), macros })
+  expect(saved.failed, JSON.stringify(saved)).toEqual([])
+}
+
+/** The administrator's switch 「开发者模式」 of the Zone. */
+export function devMode(on: boolean) {
+  const path = process.env.AIWS_E2E_AUTH!
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), dev_mode: on }))
 }
 
 export const runs = async (api: Api, ws: { workspace_id: string }) => (await api.rpc(ALICE, 'proc.list', { workspace_id: ws.workspace_id, wish_id: 'w', limit: 50 })).runs.length as number
@@ -114,7 +128,7 @@ export async function frontWish(api: Api, workspace_id: string, id: string, titl
 
 /** Two views of the tasks, the goal, and a button whose front-end macro runs `w` for the row picked in `list`. */
 export async function buttonPage(api: Api, title: string, { layout = 'free', ui = {}, contract, main, more = [] }: { layout?: 'free' | 'flow'; ui?: object; contract?: object; main?: string; more?: object[] } = {}) {
-  const ws = await workspace(api, title, true, system, {}, HINT)
+  const ws = await workspace(api, title, { extra: HINT })
   const at = (x: number, y: number, w: number, h: number) => (layout === 'free' ? { placement: { x, y, w, h } } : {})
   const surface = layout === 'free' ? 'sf' : 'page'
   const ops = [

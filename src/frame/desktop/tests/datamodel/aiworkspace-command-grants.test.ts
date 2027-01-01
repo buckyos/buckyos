@@ -1,171 +1,108 @@
+/* What 「命令授权」 asks the owner and what the table of custom commands accepts (ui/wish/commandGrants.ts).
+ *
+ *   deno test -A --no-check --no-lock --node-modules-dir=none --unstable-sloppy-imports tests/datamodel/aiworkspace-command-grants.test.ts */
+
 import { deepEqual, equal } from 'node:assert/strict'
-import type { CommandDefinition, CommandGrant, DelegatedMacro, MacroCommand, WorkspaceCommands } from '../../src/app/aiworkspace/api/types.ts'
-import { accountHint, commandKey, conflictingNodeGrants, deviceKey, deviceOptions, grantRows, missingRepositories, newGrant, nodeProfileId, onlyRepositories, publication, setupGroups, setupRest, type DeviceChoice } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
+import type { CommandAgent, DelegatedMacro, WorkspaceCommand, WorkspaceCommands } from '../../src/app/aiworkspace/api/types.ts'
+import { approvalOf, isUnpublished, lineOf, rowProblem, rowsOf, tableOf } from '../../src/app/aiworkspace/ui/wish/commandGrants.ts'
 
-const read = { id: 'bucket.ls', version: 1, resource: 'project', max_calls: 2 }
-const task = { id: 'task.get', version: 1, resource: 'project', max_calls: 1 }
-const agent = { agent_id: 'worker', did: 'did:example:worker' }
-const grant: CommandGrant = { ...read, agent: agent.agent_id, binding: { target: 'obj://bucket/project/releases/' }, schedule: true }
-function definition(id: string, resource_kind: string): CommandDefinition {
-  return { id, version: 1, resource_kind, effect: 'read', triggers: ['manual', 'schedule'], max_calls: 4, timeout_ms: 1000, max_result_bytes: 4000, resource_schema: { type: 'object' }, input_schema: {}, output_schema: {} }
+const jarvis: CommandAgent = { agent_id: 'jarvis', did: 'did:dev:jarvis', read_only: false }
+const reader: CommandAgent = { agent_id: 'reader', did: 'did:dev:reader', read_only: true }
+
+type Level = 1 | 2 | 3
+const contract = (names: string[], level: Level) => ({ commands: names.map((name) => ({ name, line: name })), params: [], confirm: false, exclusive: false, level })
+const levelOf = (names: string[]): Level => (names.some((n) => !n.includes('.')) ? 3 : 2)
+
+function macro(wish_id: string, names: string[], published?: string[], missing: string[] = []): DelegatedMacro {
+  return {
+    wish_id, title: wish_id, declared: true, manage: true, runner: 'owner', agent_id: published ? jarvis.agent_id : null, draft_digest: `sha256:${wish_id}`,
+    draft: { ...contract(names, levelOf(names)), missing }, outdated: Boolean(published),
+    release: published ? { ...contract(published, levelOf(published)), release_id: `r-${wish_id}`, version: 1, state: 'open', created_by: 'alice', created_at: '', can_schedule: true } : null,
+  } as DelegatedMacro
 }
-function macro(wish_id: string, ...commands: MacroCommand[]): DelegatedMacro {
-  return { wish_id, declared: true, manage: true, runner: 'owner', draft: { commands, params: [], confirm: false } }
+
+function workspace(macros: DelegatedMacro[], patch: Partial<WorkspaceCommands> = {}): WorkspaceCommands {
+  const names = [...new Set(macros.flatMap((m) => m.draft?.commands.map((c) => c.name) ?? []))]
+  const commands = names.map((name): WorkspaceCommand => ({
+    name, line: name, custom: !name.includes('.'), allowed: true, changed: false, summary: null,
+    macros: macros.filter((m) => m.draft?.commands.some((c) => c.name === name)).map((m) => ({ wish_id: m.wish_id, title: m.title ?? null })),
+  } as WorkspaceCommand))
+  return {
+    revision: 'v1', level: macros.length ? Math.max(...macros.map((m) => m.draft?.level ?? 1)) as Level : 1, agent: jarvis, agents: [jarvis], commands, table: [], catalog: [],
+    dev_mode: { enabled: true, can_enable: true }, needs_consent: false, macros, ...patch,
+  } as WorkspaceCommands
 }
-function workspace(...macros: DelegatedMacro[]): WorkspaceCommands {
-  return { agents: [agent], grants: [grant], macros, revision: 'v1', catalog: [definition(read.id, 'bucket'), definition(task.id, 'task')] }
-}
+const ids = (macros: DelegatedMacro[]) => macros.map((m) => m.wish_id)
 
-Deno.test('workspace grants combine shared requests by version and alias, keeping removable grants visible', () => {
-  const one = macro('one', read, task)
-  one.release = { commands: [read], params: [], confirm: true, can_schedule: false, release_id: 'r1', version: 1, state: 'open', created_by: 'alice', created_at: '' }
-  const two = macro('two', { ...read, max_calls: 3 }, { ...read, resource: 'logs' }, { ...task, version: 2 })
-  const data = workspace(one, two)
-  data.grants.push({ ...grant, resource: 'unused' })
-  const rows = grantRows(data)
-  equal(rows.length, 5)
-  deepEqual(rows[0].macros, [one, two])
-  equal(rows[0].request.max_calls, 3)
-  equal(rows[3].definition, undefined)
-  deepEqual(rows[4].macros, [])
-  deepEqual([...publication(data, one).missing], [commandKey(task)])
-  deepEqual([...publication(data, two).missing], two.draft!.commands.map(commandKey))
+Deno.test('the first approval publishes every macro of the workspace', () => {
+  const data = workspace([macro('sync', ['gh'], undefined, ['gh']), macro('tidy', [])], { agent: null, needs_consent: true })
+  const approval = approvalOf(data, 'jarvis')
+  equal(approval.asks, true)
+  deepEqual(ids(approval.publishes), ['sync', 'tidy'])
+  deepEqual(approval.waiting, [])
 })
 
-Deno.test('prefill never shares a different resource type or enables a schedule', () => {
-  const data = workspace()
-  deepEqual(newGrant(data, task, data.grants).binding, {})
-  deepEqual(newGrant(data, { ...read, resource: 'new' }, data.grants).binding, {})
-  const selected = newGrant(data, read, data.grants)
-  deepEqual(selected.binding, grant.binding)
-  equal(selected.schedule, false)
-  data.agents.push({ agent_id: 'observer', did: 'did:example:observer' })
-  equal(newGrant(data, task, data.grants).agent, '')
+Deno.test('new code alone asks nothing: the owner publishes it when it is ready', () => {
+  const data = workspace([macro('sync', ['gh'], ['gh'])])
+  const approval = approvalOf(data, 'jarvis')
+  equal(approval.asks, false)
+  deepEqual(approval.publishes, [])
+  deepEqual(ids(approval.waiting), ['sync'])
 })
 
-Deno.test('publication uses each macro’s own cap and requires one Agent and a live contract', () => {
-  const wish = macro('check', read, task)
-  const data = workspace(wish)
-  data.grants = [{ ...grant, max_calls: 4 }, { ...task, binding: { task_id: 'media' }, agent: 'observer', schedule: false }]
-  const preview = publication(data, wish)
-  equal(preview.commands[0].max_calls, 2)
-  deepEqual(preview.agents, ['worker', 'observer'])
-  equal(preview.missing.size, 0)
-  data.catalog.pop()
-  deepEqual([...publication(data, wish).missing], [commandKey(task)])
+Deno.test('one more command asks again, and leaves macros whose code merely changed to the owner', () => {
+  const data = workspace([macro('sync', ['gh'], ['gh']), macro('build', ['gh', 'make'], ['gh'], ['make'])], { needs_consent: true })
+  const approval = approvalOf(data, 'jarvis')
+  deepEqual(ids(approval.publishes), ['build'])
+  deepEqual(ids(approval.waiting), ['sync'])
 })
 
-Deno.test('of the devices a parameter chooses among one approved is enough, the others are not published', () => {
-  const linux = { id: 'external.run', version: 1, resource: 'linux', max_calls: 1 }
-  const mac = { ...linux, resource: 'macos' }
-  const wish = macro('run', linux, mac)
-  wish.draft!.params = [{ name: 'runtime', type: 'resource', command: 'external.run', title: 'Runtime' }]
-  wish.draft!.missing = []
-  const data = workspace(wish)
-  data.catalog.push(definition('external.run', 'external'))
-  data.grants.push({ ...linux, binding: { runtime_id: 'dev' }, agent: 'worker', schedule: false })
-  deepEqual(publication(data, wish).commands.map((c) => c.resource), ['linux'])
-  equal(publication(data, wish).missing.size, 0)
-  data.grants.pop()
-  wish.draft!.missing = [linux, mac]
-  deepEqual([...publication(data, wish).missing], [linux, mac].map(commandKey))
+Deno.test('a higher level asks again; fewer commands do not', () => {
+  const up = approvalOf(workspace([macro('copy', ['file.copy', 'rsync'], ['file.copy'], ['rsync'])], { needs_consent: true }), 'jarvis')
+  deepEqual(ids(up.publishes), ['copy'])
+  const down = approvalOf(workspace([macro('copy', ['file.copy'], ['file.copy', 'rsync'])]), 'jarvis')
+  deepEqual([down.asks, ids(down.waiting)], [false, ['copy']])
 })
 
-Deno.test('node profiles use the full Agent DID and account hints require a single personal home', async () => {
-  equal(await nodeProfileId('did:web:jarvis.test.buckyos.io'), 'agent-a9e3ceae1cd7')
-  equal(await nodeProfileId(''), '')
-  equal(accountHint(['/home/dev/']), 'dev')
-  equal(accountHint(['/Users/tester']), 'tester')
-  equal(accountHint(['C:\\Users\\Bob']), 'Bob')
-  for (const roots of [['/home/dev/build'], ['/home/dev', '/home/other'], ['/Users/Shared'], ['/home/root'], ['C:/Users/Administrator'], ['/srv/apps']]) {
-    equal(accountHint(roots), undefined)
-  }
+Deno.test('another Agent is an approval that publishes nothing', () => {
+  const published = { ...macro('sync', ['gh'], ['gh']), outdated: false }
+  const data = workspace([published], { agents: [jarvis, { ...reader, read_only: false }] })
+  equal(approvalOf(data, 'jarvis').asks, false)
+  const other = approvalOf(data, 'reader')
+  deepEqual([other.asks, other.publishes, other.waiting], [true, [], []])
+  equal(isUnpublished(published), false)
 })
 
-Deno.test('device defaults respect isolation and repository scope, and leave ambiguous choices open', () => {
-  const node: DeviceChoice = { default: true, fields: { runtime_id: 'host', node_did: 'did:dev:ood', profile_id: 'agent-123', name: 'OOD' }, isolated: false }
-  const dev: DeviceChoice = { default: false, fields: { runtime_id: 'one', executor_id: '1', profile_id: 'dev', name: 'One' }, isolated: true, repos: ['org/a'] }
-  const dv: DeviceChoice = { ...dev, fields: { ...dev.fields, runtime_id: 'two', executor_id: '2' }, repos: ['org/a', 'org/b'] }
-  const all = [node, dev, dv]
-  deepEqual(deviceOptions(all, false, ['org/a']).options, [node])
-  equal(deviceOptions(all, true, ['org/a']).recommended, undefined)
-  equal(deviceOptions(all, true, ['Org/B']).recommended, dv)
-  equal(deviceOptions(all, true, ['org/c']).recommended, undefined)
-  dev.default = true
-  equal(deviceOptions(all, true, ['org/a']).recommended, dev)
-  equal(deviceOptions(all, true, ['org/b']).recommended, dv)
-  const host = { ...node, isolated: undefined }
-  equal(deviceOptions([host], true, ['org/a']).recommended, host)
-  equal(deviceOptions([host, dev], true, ['org/a']).recommended, dev)
-  const isolated = { ...node, isolated: true, repos: ['org/a'] }
-  equal(deviceOptions([isolated], false, ['org/a']).recommended, undefined)
-  equal(deviceOptions([isolated], true, ['org/a']).recommended, isolated)
-  equal(deviceOptions([isolated], true, ['org/b']).recommended, undefined)
-  const missing = { ...host, missingGrant: true }
-  equal(deviceOptions([missing], true, ['org/a']).recommended, missing)
-  equal(deviceOptions([missing, dev], true, ['org/a']).recommended, dev)
-  const pending: DeviceChoice = { ...isolated, missingGrant: true, setup: { agent_id: 'worker', node_id: 'ood', kind: 'coding', manage: true } }
-  const shared = { ...pending, isolated: false, missingGrant: false }
-  equal(deviceOptions([node, shared], true, ['org/a']).recommended, shared)
-  deepEqual(deviceOptions([node, shared], false, ['org/a']).options, [node])
-  equal(deviceOptions([shared], true, ['org/b']).recommended, undefined)
-  equal(deviceOptions([pending, dev], true, ['org/a']).recommended, dev)
-  equal(deviceOptions([pending], true, ['org/a']).recommended, pending)
-  equal(deviceKey(pending), 'id:host:agent-123')
-  equal(deviceKey(host), 'id:host')
+Deno.test('a read-only Agent cannot start programs or write files, and can do the rest', () => {
+  const agents = [jarvis, reader]
+  const readOnly = (...names: string[]) => approvalOf(workspace([macro('m', names)], { agents }), 'reader').readOnly
+  equal(readOnly('gh'), true)
+  equal(readOnly('file.copy'), true)
+  equal(readOnly('system.info'), false)
+  equal(readOnly(), false)
+  equal(approvalOf(workspace([macro('m', ['gh'])], { agents }), 'jarvis').readOnly, false)
 })
 
-Deno.test('GitHub and coding can share an account on distinct profiles without claiming isolation', () => {
-  const catalog = ['coding', 'github'].map((kind) => ({
-    ...definition(kind, kind), resource_schema: { type: 'object', properties: { runtime_id: { type: 'string' } } },
-  }))
-  const node = { node_did: 'did:dev:ood', account: 'alice', profile_id: 'gh', isolated: false }
-  const github = { ...grant, id: 'github', binding: node }
-  const conflict = (patch: Partial<typeof node>) =>
-    conflictingNodeGrants([github, { ...grant, id: 'coding', binding: { ...node, ...patch } }], catalog)
-  equal(conflict({ account: 'builder' }), true)
-  const managed = 'aiws-ws-' + 'a'.repeat(32)
-  equal(conflict({ profile_id: managed }), false)
-  equal(conflict({ profile_id: managed, isolated: true }), true)
-  equal(conflict({ profile_id: 'build' }), true)
-  equal(conflict({ profile_id: 'build', isolated: true }), true)
-  equal(conflict({ profile_id: 'build', isolated: true, account: 'builder' }), false)
-  equal(conflict({ profile_id: 'build', account: 'builder' }), false)
-  equal(conflict({ node_did: 'did:dev:other' }), false)
+Deno.test('a line is shown only when it says more than the name', () => {
+  equal(lineOf({ name: 'gh', line: 'gh' }), null)
+  equal(lineOf({ name: 'workspace', line: 'aiws-workspace' }), 'aiws-workspace')
 })
 
-Deno.test('repository suggestions only add missing dependencies to the explicit scope', () => {
-  const granted = ['team/app', 'team/tools']
-  const asked = ['Team/App', 'Team/SDK', 'team/sdk']
-  deepEqual(missingRepositories(asked, granted), ['Team/SDK'])
-  deepEqual(missingRepositories([], granted), [])
-  deepEqual(granted, ['team/app', 'team/tools'])
+Deno.test('the table lists what the macros ask for next to what the owner entered', () => {
+  const data = workspace([macro('Sync issues', ['gh', 'system.info']), macro('Build', ['workspace'])], { table: [{ name: 'workspace', line: 'aiws-workspace' }, { name: 'old', line: 'old' }] })
+  deepEqual(rowsOf(data).map(({ name, line, usedBy }) => [name, line, usedBy]), [['workspace', 'aiws-workspace', ['Build']], ['old', '', []], ['gh', '', ['Sync issues']]])
+  deepEqual(tableOf([{ id: 0, name: ' gh ', line: ' ', usedBy: [] }]), [{ name: 'gh', line: '' }])
 })
 
-Deno.test('setup covers development only, GitHub only and mixed workspaces: what it cannot bind is listed, never dropped', () => {
-  const device = (id: string, kind: string, effect = 'read') => ({ ...definition(id, kind), device: true, effect, resource_schema: { type: 'object', properties: { runtime_id: { type: 'string' } } } })
-  const catalog = [device('external.run', 'external', 'external'), device('file.copy', 'transfer', 'external'), device('github.issues', 'github'), device('github.merge', 'github', 'external'), device('coding.build', 'coding', 'external')]
-  const need = (id: string, resource: string): MacroCommand => ({ id, version: 1, resource, max_calls: 1 })
-  const asked = (wish_id: string, ...commands: MacroCommand[]) => ({ ...macro(wish_id, ...commands), draft_digest: wish_id })
-  const run = asked('develop', need('external.run', 'dev'))
-  const copy = asked('deliver', need('external.run', 'dev'), need('file.copy', 'package'))
-  const sync = asked('sync', need('github.issues', 'github'))
-  const merge = asked('merge', need('github.merge', 'github'))
-  const release = asked('release', need('github.merge', 'github'), need('external.run', 'dev'))
-  const plain = asked('tidy')
-  const steps = (...macros: DelegatedMacro[]) => {
-    const data = { ...workspace(...macros), catalog, grants: [] }
-    const groups = setupGroups(data)
-    return [Object.fromEntries([...groups].map(([key, list]) => [key, list.map((m) => m.wish_id)])), setupRest(data, groups).map((m) => m.wish_id)]
-  }
-  deepEqual(steps(run, copy, plain), [{ workspace: ['tidy'] }, ['develop', 'deliver']])
-  deepEqual(steps(sync, merge), [{ read: ['sync'], write: ['merge'] }, []])
-  deepEqual(steps(run, sync, release, plain), [{ read: ['sync'], workspace: ['tidy'] }, ['develop', 'release']])
-  // only a released macro whose devices are all granted is reviewed by its repositories alone
-  const granted = (m: DelegatedMacro) => ({ ...workspace(m), catalog, grants: m.draft!.commands.map((c) => ({ ...c, agent: 'worker', binding: {}, schedule: false })) })
-  const opened = (m: DelegatedMacro): DelegatedMacro => ({ ...m, release: { ...m.draft!, can_schedule: false, release_id: 'r', version: 1, state: 'open', created_by: 'alice', created_at: '' } })
-  equal(onlyRepositories(granted(sync), sync), false)
-  equal(onlyRepositories(granted(sync), opened(sync)), true)
-  equal(onlyRepositories({ ...granted(sync), grants: [] }, opened(sync)), false)
-  equal(onlyRepositories(granted(release), opened(release)), false)
+Deno.test('a name has no dot and appears once, and quotes are closed', () => {
+  const rows = (name: string, line = '') => [{ id: 0, name: 'gh', line: '', usedBy: [] }, { id: 1, name, line, usedBy: [] }]
+  const problem = (name: string, line?: string) => { const all = rows(name, line); return rowProblem(all, all[1]) }
+  equal(problem('make'), null)
+  equal(problem('sh', `sh -c 'echo "it is"'`), null)
+  equal(problem('gh.sync'), 'dot')
+  equal(problem('my tool'), 'name')
+  equal(problem(''), 'name')
+  equal(problem('a'.repeat(65)), 'name')
+  equal(problem('gh '), 'twice')
+  equal(problem('sh', `sh -c 'echo`), 'quote')
 })

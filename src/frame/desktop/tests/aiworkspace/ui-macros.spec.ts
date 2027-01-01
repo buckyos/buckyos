@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Locator, Page } from '@playwright/test'
 import { CommandAgent } from './commandAgent'
-import { ALICE, BOB, buttonPage, frontWish, HINT, publish, RUN_CONTRACT, runs, stateOf, system, workspace } from './commandMacros'
+import { ALICE, BOB, buttonPage, frontWish, HINT, publish, RUN_CONTRACT, runs, stateOf, workspace } from './commandMacros'
 import { expect, openCanvas, openProperties, openWorkspacePage, setCanvasMode, test, type Api } from './fixtures'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -321,7 +321,8 @@ test('A6 copies follow the Blocks copied with them and keep the others; a delete
     const { wish_id, ui } = await bound(api, imported, e.entity_id)
     for (const id of [wish_id, ui.backends.execute.wish_id, ui.blocks.list.cell_id, ui.blocks.goal.cell_id]) expect(there.some((x: Json) => x.entity_id === id), id).toBe(true)
   }
-  expect((await api.rpc(ALICE, 'macro.commands', { workspace_id: imported.workspace_id })).grants).toEqual([])
+  const asked = await api.rpc(ALICE, 'macro.commands', { workspace_id: imported.workspace_id })
+  expect([asked.agent, asked.commands.filter((c: { allowed: boolean }) => c.allowed)]).toEqual([null, []])
 
   // the Block it reads goes: the button says which, and another one can be bound
   const { life_rev } = await api.read(ALICE, ws.workspace_id, 'list')
@@ -442,7 +443,7 @@ const pickFor = async (page: Page, name: string, target: Locator) => {
 
 test('from nothing: two views, a text and a button are wired on the page, and the same background macro takes another dialog', async ({ page, api }) => {
   test.slow()
-  const ws = await workspace(api, `ui blank ${Date.now()}`, true, system, {}, HINT)
+  const ws = await workspace(api, `ui blank ${Date.now()}`, { extra: HINT })
   await publish(api, ws)
   const { def_entity_id } = await api.build(ALICE, ws.workspace_id, ASK_CARD)
   const cell = (id: string, order: string, x: number, y: number, w: number, h: number, payload: object) => ({ op: 'entity.create', entity_id: id, type_id: 'buckyos.cell', parent_id: 'sf', order_key: order, placement: { x, y, w, h }, payload })

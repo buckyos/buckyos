@@ -1,5 +1,5 @@
-/* The preinstalled VibeCoding console on a deployed Zone, by its buttons: front-end macros in the page, node access, grants
- * and publication in the dialogs, then the background macros with the Zone's Agent, its GitHub sign-in and real devices.
+/* The preinstalled VibeCoding console on a deployed Zone, by its buttons: front-end macros in the page, the approval of the
+ * two commands, then the background macros with the Zone's Agent, on its real machines with their GitHub sign-in.
  *
  *   AIWS_CONSOLE_DV=<config.json> BUCKYOS_TEST_ZONE_ADDRESS=<ip> BUCKYOS_UI_DV_BASE_URL=https://<zone> \
  *     pnpm exec playwright test --config=playwright.dv.config.ts tests/dv/aiworkspace.console.spec.ts
@@ -10,8 +10,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { expect, test as base, type Page } from '@playwright/test'
-import { workspaceAppId } from '@buckyos/desktop-shared/workspaceApps'
-import { fitAll, openProperties, setCanvasMode } from '../aiworkspace/fixtures'
+import { fitAll, mainMenu, openProperties, setCanvasMode } from '../aiworkspace/fixtures'
 import { login, workspaceOrigin, type Actor } from './aiworkspace.fixtures'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -43,7 +42,7 @@ const test = base.extend<{ owner: Actor }>({
   },
 })
 
-test.skip(!file, 'Set AIWS_CONSOLE_DV to the configuration of the real Zone and its device')
+test.skip(!file, 'Set AIWS_CONSOLE_DV to the configuration of the real Zone and its machines')
 test.beforeAll(() => { state = existsSync(config.state) ? JSON.parse(readFileSync(config.state, 'utf8')) : {} })
 test.beforeEach(() => { test.setTimeout(5_400_000) })
 
@@ -92,9 +91,13 @@ const task = async (owner: Actor, name: string) => (await rows(owner, 'tasks')).
 const released = async (owner: Actor): Promise<Json> => Object.fromEntries((await owner.client.ok<Json>('macro.commands', { workspace_id: state.workspace_id })).macros.map((m: Json) => [m.wish_id, m.release?.state ?? null]))
 const read = (owner: Actor, run_id: string) => owner.client.ok<Json>('proc.get', { workspace_id: state.workspace_id, run_id })
 
-/** Confirm the open run dialog, wait for its end, and keep what ran: the run, its steps and how often each was sent. */
-async function confirm(owner: Actor, what: string, wanted: RegExp = /^succeeded$/) {
+/** Choose the machine when one is named, confirm the open run dialog, wait for its end, and keep what ran: the run, its steps and how often each was sent. */
+async function confirm(owner: Actor, what: string, machine = '', wanted: RegExp = /^succeeded$/) {
   const dialog = owner.page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-run"]')
+  if (machine) {
+    const choice = dialog.locator('[data-testid="aiws-device-param"][data-param="runtime"]').getByRole('combobox')
+    await choice.selectOption((await choice.locator('option').filter({ hasText: machine }).first().getAttribute('value'))!)
+  }
   await dialog.getByTestId('aiws-device-confirm').click({ timeout: 60_000 })
   const shown = dialog.getByTestId('aiws-device-run')
   await expect(shown).toHaveAttribute('data-state', /^(succeeded|failed|cancelled|interrupted)$/, { timeout: 3_600_000 })
@@ -111,13 +114,17 @@ async function confirm(owner: Actor, what: string, wanted: RegExp = /^succeeded$
   return run
 }
 /** Press a button of the task page, answer its question, confirm the run and wait for it. */
-async function go(owner: Actor, button: string, what: string, values: Record<string, string> = {}, wanted?: RegExp) {
+async function go(owner: Actor, button: string, what: string, values: Record<string, string> = {}) {
   await titled(owner.page, button).click()
   await answer(owner.page, values)
   await submit(owner.page)
-  return confirm(owner, what, wanted)
+  return confirm(owner, what)
 }
-const device = async (owner: Actor, resource: string) => (await rows(owner, 'runtimes')).find((one) => one.资源别名 === resource)!.名称 as string
+/** The macro that prepares asks nothing of its own: the machine is chosen in the run window. */
+async function setup(owner: Actor, what: string, machine = '') {
+  await titled(owner.page, '准备开发环境').click()
+  return confirm(owner, what, machine)
+}
 /** A task made with a button of the workbench; its page is in front afterwards. */
 async function start(owner: Actor, press: () => Promise<void>, values: Record<string, string>): Promise<Json> {
   const { page } = owner
@@ -147,7 +154,7 @@ async function reported(owner: Actor, name: string, run_id: string, commit: stri
   log('report', [name, line.设备, line.结果, line.报告])
   expect(line.结果).toBe('已产出报告')
   expect(line.报告).toContain(commit)
-  // the lines the device adds under the report, not the words of the Agent
+  // the lines the macro adds under the report, not the words of the Agent
   expect(line.报告).not.toMatch(/^- \S+\u3000[0-9a-f]{40}.*有未提交的改动/m)
   return line.报告 as string
 }
@@ -170,8 +177,8 @@ test('C01 the product brought the template; buttons of the page make the version
     const [{ version, origin, pikg_digest, app_doc_object_id }] = offered
     keep({ workspace_id: made.workspace_id, epoch: made.epoch, package: { version, origin, pikg_digest, app_doc_object_id } })
     // nothing is granted or published by making it
-    const { grants, macros } = await client.ok<Json>('macro.commands', { workspace_id: made.workspace_id })
-    expect([grants, macros.filter((one: Json) => one.release)]).toEqual([[], []])
+    const { commands, macros } = await client.ok<Json>('macro.commands', { workspace_id: made.workspace_id })
+    expect([commands.map((one: Json) => [one.name, one.line, one.allowed]).sort(), macros.filter((one: Json) => one.release)]).toEqual([[['gh', 'gh', false], ['workspace', 'aiws-workspace', false]], []])
   }
   await open(owner, 'config')
   for (const repo of config.repos) {
@@ -200,101 +207,54 @@ test('C01 the product brought the template; buttons of the page make the version
   await shot(page, 'task')
 })
 
-test('C02 the owner opens the node for GitHub on the desktop of the Zone, and publishes its macros', async ({ owner }) => {
-  const { page } = owner
-  // node access is granted on the Zone's own desktop
-  await page.goto('/?open-app=' + workspaceAppId(state.workspace_id))
-  await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live', { timeout: 60_000 })
-  // the window shows the page the owner was on last
-  await page.getByTestId('aiws-surface-switch').click()
-  await page.getByTestId('aiws-surface-item-config').getByRole('menuitem').click()
-  await setCanvasMode(page, 'edit')
-  const card = page.getByTestId(/^aiws-wish-card-/).filter({ hasText: '同步 Issue' }).first()
-  await card.getByTestId('aiws-wish-next').click()
-  const setup = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-setup"]')
-  await setup.locator('[data-group="read"]').check()
-  const next = setup.getByTestId('aiws-setup-next')
-  await next.click()
-  const device = setup.locator('[data-resource="github"] [data-field="device"]')
-  await expect(device.locator(`option[value^="id:${config.node}"]`)).toHaveCount(1, { timeout: 30_000 })
-  await device.selectOption(await device.locator(`option[value^="id:${config.node}"]`).getAttribute('value'))
-  const listed = config.repos.map((repo: Json) => new URL(repo.url).pathname.slice(1)).join('\n')
-  await setup.locator('[data-resource="github"]').getByRole('textbox').first().fill(listed)
-  await shot(page, 'node-access')
-  if (await next.isDisabled()) await setup.getByTestId('aiws-node-access').locator('button.is-primary').click()
-  await expect(next).toBeEnabled({ timeout: 60_000 })
-  await next.click()
-  await shot(page, 'review')
-  await next.click()
-  await expect(setup).toHaveCount(0, { timeout: 60_000 })
-  expect(await released(owner)).toMatchObject({ 'back-issues': 'open', 'back-pulls': 'open' })
-  // what this Zone offers, against what the macros of the template ask for
-  const { catalog, macros } = await owner.client.ok<Json>('macro.commands', { workspace_id: state.workspace_id })
-  for (const id of ['external.run', 'github.issues', 'github.pulls', 'github.pull']) {
-    const offered = catalog.find((one: Json) => one.id === id)
-    const asked = macros.flatMap((one: Json) => one.draft?.commands ?? []).filter((one: Json) => one.id === id)
-    log('command', [id, offered?.version, offered?.max_calls, asked.map((one: Json) => [one.resource, one.version, one.max_calls])])
-    for (const one of asked) expect([offered.version, offered.max_calls >= one.max_calls]).toEqual([one.version, true])
-  }
-})
-
-test('C03 the owner binds the program of each device and publishes what runs there', async ({ owner }) => {
-  const { page } = owner
+test('C02 the owner allows the two commands with one press, and types nothing', async ({ owner }) => {
+  const { page, client } = owner
   await open(owner, 'config')
-  await setCanvasMode(page, 'edit')
-  const card = (title: string) => page.getByTestId(/^aiws-wish-card-/).filter({ hasText: title }).first()
-  const publish = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-publish"]')
-  const offer = async (title: string) => {
-    await card(title).getByTestId('aiws-wish-tab-macro').click()
-    await card(title).getByTestId('aiws-device-open-publish').click()
+  const settings = () => client.ok<Json>('macro.commands', { workspace_id: state.workspace_id })
+  const { dev_mode, agents } = await settings()
+  log('settings', { dev_mode, agents: agents.map((one: Json) => [one.agent_id, one.read_only]) })
+  await mainMenu(page, 'aiws-menu-workspace', 'aiws-menu-commands')
+  const approval = page.locator('[data-testid="aiws-wish-dialog"][data-kind="command-grants"]')
+  await expect(approval.getByTestId('aiws-grants-level')).toHaveAttribute('data-level', '3')
+  await expect(approval.locator('input, textarea')).toHaveCount(0)
+  if (!dev_mode.enabled) {
+    const [other] = await Promise.all([page.context().waitForEvent('page'), approval.getByTestId('aiws-dev-mode-open').click()])
+    await shot(other, 'dev-mode')
+    await other.getByRole('switch').click()
+    const sudo = other.getByRole('dialog').filter({ has: other.locator('input[type="password"]') })
+    await sudo.locator('input[type="password"]').fill(readFileSync(config.password_file, 'utf8').trimEnd())
+    await sudo.locator('input[type="password"]').press('Enter')
+    await expect(approval.getByTestId('aiws-dev-mode')).toHaveAttribute('data-state', 'on', { timeout: 60_000 })
+    await other.close()
   }
-  await offer('准备开发环境')
-  await publish.getByTestId('aiws-open-grants').click()
-  const wizard = page.getByTestId('aiws-setup-advanced')
-  const grants = page.locator('[data-testid="aiws-wish-dialog"][data-kind="command-grants"]')
-  await expect(wizard.or(grants).first()).toBeVisible()
-  if (await wizard.count()) await wizard.click()
-  for (const { resource, binding } of config.devices) {
-    const grant = grants.locator(`[data-command="external.run"][data-resource="${resource}"]`)
-    await grant.getByRole('checkbox').first().check()
-    await grant.getByTestId('aiws-device-agent').selectOption(config.agent)
-    for (const [name, value] of Object.entries(binding as Record<string, Json>)) {
-      const input = grant.locator(`[data-field="${name}"]`)
-      if (name === 'os') await input.selectOption(value)
-      else await input.fill(typeof value === 'object' ? JSON.stringify(value) : String(value))
-    }
-    if (await grant.getByTestId('aiws-confirm-device').count()) await grant.getByTestId('aiws-confirm-device').check()
-  }
-  await shot(page, 'grant')
-  await grants.getByTestId('aiws-grants-save').click()
-  await expect(grants).toHaveCount(0, { timeout: 60_000 })
-  if (await publish.count()) await publish.getByRole('button', { name: /^(取消|Cancel)$/ }).click()
-  for (const title of ['准备开发环境', '生成或调整计划', '执行任务']) {
-    await offer(title)
-    await publish.getByTestId('aiws-device-publish').click()
-    await expect(publish).toHaveCount(0, { timeout: 60_000 })
-  }
-  expect(await released(owner)).toMatchObject({ 'back-setup': 'open', 'back-plan': 'open', 'back-run': 'open' })
+  // only an owner with several Agents has something to choose
+  if (agents.length > 1) await approval.getByTestId('aiws-device-agent').selectOption(config.agent)
+  await shot(page, 'approval')
+  await approval.getByTestId('aiws-grants-allow').click()
+  await expect(approval).toHaveCount(0, { timeout: 60_000 })
+  expect(await released(owner)).toEqual({ 'back-issues': 'open', 'back-pulls': 'open', 'back-setup': 'open', 'back-plan': 'open', 'back-run': 'open' })
+  const after = await settings()
+  expect([after.agent.agent_id, after.needs_consent, after.commands.every((one: Json) => one.allowed)]).toEqual([config.agent, false, true])
 })
 
-test('C04 the environment is made on the device, and made again without a change', async ({ owner }) => {
+test('C03 the environment is made on the machine, and made again without a change', async ({ owner }) => {
   const { page } = owner
   await open(owner, state.page)
   const { name } = config.development
-  const { resource } = config.devices[0]
-  await go(owner, '准备开发环境', 'setup', { runtime: await device(owner, resource) })
+  const [machine] = config.machines
+  await setup(owner, 'setup', machine.name)
   const environment = async () => { const { 目录, 分支, 仓库清单, 所在设备 } = await task(owner, name); return { 目录, 分支, 所在设备, 仓库清单: 仓库清单.map((repo: Json) => [repo.name, repo.branch, repo.head]) } }
   const made = await environment()
   log('task', made)
-  expect(made).toMatchObject({ 所在设备: resource, 分支: `feature/${config.version}/${config.development.slug}` })
-  await go(owner, '准备开发环境', 'setup-again')
+  expect(made).toMatchObject({ 所在设备: machine.host, 分支: `feature/${config.version}/${config.development.slug}` })
+  await setup(owner, 'setup-again')
   expect(await environment()).toEqual(made)
   expect((await task(owner, name)).环境).toBe('沿用原有目录')
   keep({ started: (await task(owner, name)).当前提交 })
   await shot(page, 'setup-done')
 })
 
-test('C05 a plan is made and one item of it is developed on the device', async ({ owner }) => {
+test('C04 a plan is made and one item of it is developed on the machine', async ({ owner }) => {
   const { page } = owner
   await open(owner, state.page)
   const { name } = config.development
@@ -317,7 +277,7 @@ test('C05 a plan is made and one item of it is developed on the device', async (
   keep({ commit: done.当前提交 })
 })
 
-test('C06 an integration test looks at what C05 made, by its commit, with the prompt as it was just changed', async ({ owner }) => {
+test('C05 an integration test looks at what C04 made, by its commit, with the prompt as it was just changed', async ({ owner }) => {
   const { page, client } = owner
   // the next run takes the prompt as it is now
   const mark = `核对码 ${state.commit.slice(0, 6)}`
@@ -332,7 +292,7 @@ test('C06 an integration test looks at what C05 made, by its commit, with the pr
     await titled(page, '集成测试').click()
     await expect(field(page, 'commit').getByRole('textbox')).toHaveValue(state.commit)
   }, config.report)
-  await go(owner, '准备开发环境', 'report-setup', { runtime: await device(owner, config.devices[0].resource) })
+  await setup(owner, 'report-setup', config.machines[0].name)
   const ready = await task(owner, name)
   expect([ready.当前提交, ready.分支 || null]).toEqual([state.commit, null])
   await titled(page, 'DO IT!').click()
@@ -346,7 +306,7 @@ test('C06 an integration test looks at what C05 made, by its commit, with the pr
   expect(JSON.stringify(all)).not.toContain(config.private)
 })
 
-test('C07 Issues and PRs come in from GitHub, stay as they are the second time, and the PR chosen is reviewed', async ({ owner }) => {
+test('C06 Issues and PRs come in from GitHub, stay as they are the second time, and the PR chosen is reviewed', async ({ owner }) => {
   const { page } = owner
   await open(owner, 'backlog')
   const settled = async (wish: string, before: Json[]) => {
@@ -384,24 +344,23 @@ test('C07 Issues and PRs come in from GitHub, stay as they are the second time, 
     await expect(field(page, 'commit').getByRole('textbox')).toHaveValue(pull.提交)
   }, { slug: config.review.slug })
   expect(await task(owner, name)).toMatchObject({ 类型: 'Review', 对象仓库: pull.仓库, PR: pull.编号, 提交: pull.提交 })
-  await go(owner, '准备开发环境', 'review-setup', { runtime: await device(owner, config.devices[0].resource) })
+  await setup(owner, 'review-setup', config.machines[0].name)
   expect((await task(owner, name)).当前提交).toBe(pull.提交)
   const { run_id } = await go(owner, 'DO IT!', 'review')
   expect(await reported(owner, name, run_id, pull.提交)).toContain(`PR #${pull.编号}`)
   await shot(page, 'review-done')
 })
 
-test('C08 a copied button runs its tests on another system, and the original stays where it was', async ({ owner }) => {
+test('C07 a copied button runs its tests on another system, and the original stays where it was', async ({ owner }) => {
   const { page, client } = owner
-  test.skip(!config.elsewhere?.length, 'No other devices are configured')
+  test.skip(!config.elsewhere?.length, 'No other machines are configured')
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   const preset = async (cell: string) => (await client.ok<Json>('doc.read', { workspace_id: state.workspace_id, entity_id: cell })).content.payload.on.click.ui
   await open(owner, state.bench)
   const button = (await inPage(owner, state.bench, '集成测试')).entity_id
   const original = await preset(button)
-  for (const { resource, name, slug, goal, agent, os } of config.elsewhere) {
+  for (const { machine, host, name, slug, goal, agent, os } of config.elsewhere) {
     await open(owner, state.bench)
-    const label = await device(owner, resource)
     if (!await inPage(owner, state.bench, name)) {
       const before = (await outline(owner)).map((e) => e.entity_id)
       await fitAll(page)
@@ -415,49 +374,50 @@ test('C08 a copied button runs its tests on another system, and the original sta
       await expect.poll(async () => Boolean(await made()), { timeout: 30_000 }).toBe(true)
       const copy = (await made())!.entity_id
       await openProperties(page)
-      for (const [id, value] of [['aiws-props-title', name], ['aiws-ui-preset-name', name], ['aiws-ui-preset-goal', goal], ['aiws-ui-preset-runtime', label]]) {
+      for (const [id, value] of [['aiws-props-title', name], ['aiws-ui-preset-name', name], ['aiws-ui-preset-goal', goal]]) {
         await page.getByTestId(id).fill(value)
         await page.getByTestId(id).blur()
       }
       await page.getByTestId('aiws-ui-preset-os').selectOption(os)
-      await expect.poll(async () => (await preset(copy)).config, { timeout: 30_000 }).toMatchObject({ name, goal, os, runtime: label })
+      await expect.poll(async () => (await preset(copy)).config, { timeout: 30_000 }).toMatchObject({ name, goal, os })
       // off the original, where the paste put it, under the ones made before
       const box = (await block(page, copy).boundingBox())!
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
       await page.mouse.down()
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height * (1.6 + 1.2 * config.elsewhere.findIndex((one: Json) => one.resource === resource)), { steps: 12 })
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height * (1.6 + 1.2 * config.elsewhere.findIndex((one: Json) => one.os === os)), { steps: 12 })
       await page.mouse.up()
-      await shot(page, `copied-${resource}`)
+      await shot(page, `copied-${os}`)
     }
     await open(owner, state.bench)
     await fitAll(page)
     const copy = (await inPage(owner, state.bench, name)).entity_id
     const made = await start(owner, () => block(page, copy).getByTestId('aiws-macro-button').click(), { slug, commit: '' })
     expect(made).toMatchObject({ 类型: '测试', 平台: os })
-    for (const again of [false, true]) await go(owner, '准备开发环境', `setup-${resource}${again ? '-again' : ''}`)
+    await setup(owner, `setup-${os}`, machine)
+    await setup(owner, `setup-${os}-again`)
     const { 所在设备, 目录, 当前提交, 环境, 仓库清单 } = await task(owner, name)
     log('elsewhere', { 所在设备, 目录, 当前提交, 环境, 仓库清单 })
-    expect([所在设备, 环境]).toEqual([resource, '沿用原有目录'])
-    const { run_id } = await go(owner, 'DO IT!', `report-${resource}`, { agent })
+    expect([所在设备, 环境]).toEqual([host, '沿用原有目录'])
+    const { run_id } = await go(owner, 'DO IT!', `report-${os}`, { agent })
     await reported(owner, name, run_id, 当前提交)
-    await shot(page, `report-${resource}`)
+    await shot(page, `report-${os}`)
   }
   expect(await preset(button)).toEqual(original)
 })
 
-test('C09 a release test looks at the package it names, by its digest', async ({ owner }) => {
+test('C08 a release test looks at the package it names, by its digest', async ({ owner }) => {
   const { page } = owner
   test.skip(!config.release, 'No candidate package is configured')
-  const { resource, package: file, sha256, slug, goal } = config.release
+  const { machine, package: file, sha256, slug, goal } = config.release
   await open(owner, state.bench)
   const { name } = await start(owner, () => titled(page, '发布测试').click(), { slug, goal, package: file })
-  await go(owner, '准备开发环境', 'release-setup', { runtime: await device(owner, resource) })
+  await setup(owner, 'release-setup', machine)
   expect((await task(owner, name)).包摘要).toBe(sha256)
   const { run_id } = await go(owner, 'DO IT!', 'release')
   expect(await reported(owner, name, run_id, (await task(owner, name)).当前提交)).toContain(`候选包：${file}\u3000sha256 ${sha256}`)
 })
 
-test('C10 a run stopped by hand says so, and leaves the directory as it was', async ({ owner }) => {
+test('C09 a run stopped by hand says so, and leaves the directory as it was', async ({ owner }) => {
   const { page } = owner
   await open(owner, state.page)
   const { name } = config.development
@@ -479,12 +439,12 @@ test('C10 a run stopped by hand says so, and leaves the directory as it was', as
   keep({ runs: [...(state.runs ?? []), { what: 'cancelled', run_id, state: run.state, steps: run.steps.map((s: Json) => [s.device, s.state, s.op_id]), at: new Date().toISOString() }] })
   log('cancelled', [run_id, run.state, run.steps.map((s: Json) => [s.device, s.state, s.op_id])])
   // the directory is free again and as it was
-  await go(owner, '准备开发环境', 'setup-after-cancel')
+  await setup(owner, 'setup-after-cancel')
   const after = await task(owner, name)
   expect([after.当前提交, after.目录]).toEqual([before.当前提交, before.目录])
 })
 
-test('C11 the Agent of the Zone makes topics of notes and Issues with a real model', async ({ owner }) => {
+test('C10 the Agent of the Zone makes topics of notes and Issues with a real model', async ({ owner }) => {
   const { page, client } = owner
   test.skip(!config.tidy, 'The Zone has no model to tidy with')
   const noted = '同事说导出的日志看不出是哪个版本的程序写的，排查时要来回问。另外想要一个只看最近几行的办法。'

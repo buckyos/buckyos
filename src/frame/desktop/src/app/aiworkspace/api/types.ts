@@ -679,37 +679,46 @@ export interface WishRunView {
   /** Once, to the browser that started a local run: what claims it. */
   claim_token?: string
 }
-export interface CommandRunDelegation { release_id: string; version: number; agent_id?: string; trial?: boolean; scheduled?: boolean }
+export interface CommandRunDelegation { release_id: string; version: number; level?: number; agent_id?: string; commands?: MacroCommand[]; runtime?: AgentMachine | null; trial?: boolean; scheduled?: number }
+/** One command a run started. The command line, the folder, the output and the paths are for the workspace's managers. */
 export interface CommandRunStep {
   seq: number
-  kind: 'command' | 'exec' | 'write' | 'read' | 'copy'
+  kind: 'command'
+  /** The machine (`runtime_id`), or `zone`. */
   target: string
+  /** The command's name. */
   action?: string | null
-  version?: number
-  op_id?: string
-  store_id?: string
-  source_store_id?: string
-  process_state?: 'not_dispatched' | 'refused' | 'start_failed' | 'exited' | 'timed_out' | 'cancelled'
-  signal?: number | null
-  stdout_truncated?: boolean
-  stderr_truncated?: boolean
-  bytes_copied?: number
-  size?: number
-  sha256?: string
-  title?: string | null
+  /** The machine's name. */
   device?: string | null
   state: string
+  process_state?: 'not_dispatched' | 'refused' | 'start_failed' | 'exited' | 'timed_out' | 'cancelled'
   exit_code?: number | null
+  signal?: number | null
   duration_ms?: number | null
   error?: { code?: string; detail?: string } | null
   started_at?: string | null
   ended_at?: string | null
   command?: string | null
   cwd?: string | null
+  account?: string | null
+  op_id?: string
+  store_id?: string
   stdout?: string | null
   stderr?: string | null
+  stdout_truncated?: boolean
+  stderr_truncated?: boolean
+  /** `file.copy` */
+  source_device?: string | null
+  from?: string | null
+  to?: string | null
+  bytes_copied?: number
+  size?: number
+  sha256?: string
 }
 
+/** A machine of the Agent that runs the macros. */
+export interface AgentMachine { runtime_id: string; name?: string | null; os?: string | null }
+export interface MachineChoice { value: string; name?: string | null; os?: string | null; default?: boolean }
 export interface DelegatedMacroParam {
   name: string
   type: string
@@ -727,60 +736,39 @@ export interface DelegatedMacroParam {
   field_ids?: Record<string, string>
   input?: string
   from?: string
-  /** `resource`: the approved devices (or services) this version may use for `command`. */
-  command?: string
-  choices?: { value: string; name?: string | null; os?: string | null }[]
+  /** `runtime`: only machines of this system, and the ones to choose from now. */
+  os?: string
+  choices?: MachineChoice[]
 }
-export interface MacroCommand {
-  execution?: 'krpc' | 'external' | 'transfer' | 'job'
-  id: string
-  version: number
-  resource: string
-  max_calls: number
-  effect?: string
-  timeout_ms?: number
-  binding?: Record<string, Json>
+/** A command by its name and the command line it starts; a BuckyOS command (with a dot) has its name as the line. */
+export interface MacroCommand { name: string; line: string }
+export interface WorkspaceCommand extends MacroCommand {
+  custom: boolean
+  allowed: boolean
+  /** The owner allowed it with another command line. */
+  changed: boolean
+  summary?: string | null
+  macros: { wish_id: string; title?: string | null }[]
 }
-export interface ResourceSchema {
-  type: string
-  title?: string
-  description?: string
-  enum?: Json[]
-  items?: ResourceSchema
-  minimum?: number
-  maximum?: number
-  minLength?: number
-  maxLength?: number
-  required?: string[]
-  properties?: Record<string, ResourceSchema>
-}
-export interface CommandDefinition {
-  device?: boolean
-  id: string
-  version: number
-  resource_kind: string
-  resource_schema: ResourceSchema
-  effect: string
-  triggers: string[]
-  max_calls: number
-  timeout_ms: number
-  max_result_bytes: number
-  input_schema: Json
-  output_schema: Json
-}
-export interface CommandGrant extends MacroCommand {
-  binding: Record<string, Json>
-  agent: string
-  schedule: boolean
-}
+export interface CommandAgent { agent_id: string; did: string; read_only: boolean }
 export interface WorkspaceCommands {
   revision: string
-  catalog: CommandDefinition[]
-  grants: CommandGrant[]
-  agents: { agent_id: string; did: string }[]
+  /** 1: no background macro; 2: BuckyOS commands; 3: programs on the Agent's machines. */
+  level: 1 | 2 | 3
+  agent: CommandAgent | null
+  agents: CommandAgent[]
+  commands: WorkspaceCommand[]
+  /** The custom commands as the owner entered them. */
+  table: MacroCommand[]
+  dev_mode: { enabled: boolean; can_enable: boolean }
+  needs_consent: boolean
   macros: DelegatedMacro[]
 }
-export interface DelegatedMacroContract { params: DelegatedMacroParam[]; commands: MacroCommand[]; confirm: boolean; exclusive?: Json; missing?: MacroCommand[] }
+export interface CommandGrantResult extends WorkspaceCommands {
+  published: string[]
+  failed: { wish_id: string; error: ServiceError }[]
+}
+export interface DelegatedMacroContract { params: DelegatedMacroParam[]; commands: MacroCommand[]; level: number; confirm: boolean; exclusive?: Json; missing?: string[] }
 export interface DelegatedMacroRelease extends DelegatedMacroContract {
   can_schedule: boolean
   release_id: string
@@ -789,16 +777,25 @@ export interface DelegatedMacroRelease extends DelegatedMacroContract {
   created_by: string
   created_at: string
   opened_at?: string | null
-  agent_id?: string
   limits?: { max_concurrent?: number }
 }
-export interface DelegatedMacroSchedule { release_id: string; every_secs: number; state: string; reason?: { code?: string; detail?: string } | null; last_run_id?: string | null; updated_at?: string }
+export interface DelegatedMacroSchedule {
+  release_id: string
+  every_secs: number
+  state: string
+  params?: { params?: Record<string, Json>; runtime?: string | null; timezone?: string } | null
+  /** Why the last one was skipped. */
+  reason?: { code?: string; detail?: string } | null
+  last_run_id?: string | null
+  updated_at?: string
+}
 export interface DelegatedMacro {
   wish_id: string
   title?: string | null
   declared: boolean
   manage: boolean
   runner: 'owner' | 'member' | null
+  agent_id?: string | null
   release?: DelegatedMacroRelease | null
   outdated?: boolean
   draft?: DelegatedMacroContract | null
@@ -812,6 +809,10 @@ export interface PreparedCommandRun {
   release: DelegatedMacroRelease
   params: DelegatedMacroParam[]
   commands: MacroCommand[]
+  agent_id?: string | null
+  runtime?: AgentMachine | null
+  /** The machine of the run is asked for: the ones to choose from. */
+  runtimes?: MachineChoice[]
   problems: CommandRunProblem[]
   ready: boolean
   running?: { run_id: string; state: string } | null
@@ -822,7 +823,8 @@ export interface DelegatedMacroCalls {
   'macro.get': DelegatedMacro
   'macro.list': { macros: DelegatedMacro[] }
   'macro.commands': WorkspaceCommands
-  'macro.grant': WorkspaceCommands
+  'macro.set_commands': WorkspaceCommands
+  'macro.grant': CommandGrantResult
   'macro.publish': DelegatedMacro
   'macro.open': DelegatedMacro
   'macro.stop': { stopped: Json }

@@ -310,11 +310,6 @@ export interface AgentRuntimeInfo {
 
 /** One runtime of the owner's directory as one Agent sees it (`agent.runtime_directory`). */
 export interface AgentRuntimeOffer extends AgentRuntimeInfo {
-  aiws_setup?: {
-    profile_id: string; kind?: 'github' | 'coding'; account: string; isolated: boolean; repos: string[]; manage: boolean
-    workdir_root?: string; legacy?: boolean; needs_registration?: boolean
-  }[]
-  aiws_profiles?: { profile_id: string; isolated: boolean; repos: string[]; workdir_roots: string[] }[]
   assigned: boolean
   enabled: boolean
   /** The other Agent that has this device switched on. */
@@ -1067,11 +1062,8 @@ export const fetchProductInfo = async (): Promise<{ data: ProductInfo | null; er
 
 export const fetchAgentRuntimeDirectory = async (
   agentId?: string,
-  aiwsWorkspaceId?: string,
 ): Promise<{ data: AgentRuntimeDirectory | null; error: unknown }> =>
-  callControlPanel<AgentRuntimeDirectory>('agent.runtime_directory', agentId ? {
-    agent_id: agentId, ...(aiwsWorkspaceId ? { aiws_workspace_id: aiwsWorkspaceId } : {}),
-  } : {})
+  callControlPanel<AgentRuntimeDirectory>('agent.runtime_directory', agentId ? { agent_id: agentId } : {})
 
 export const fetchAgentRuntimeCatalog = async (): Promise<{ data: AgentRuntimeCatalog | null; error: unknown }> =>
   callControlPanel<AgentRuntimeCatalog>('agent.runtime_catalog', {})
@@ -1089,12 +1081,6 @@ export const setNodeOwnerAgents = async (input: {
   if (input.computer !== undefined) params.computer = input.computer
   return callControlPanel<{ runtime: AgentRuntimeInfo | null }>('node.owner_agents_set', params)
 }
-
-export const setNodeAiwsJob = (input: {
-  agent_id: string; node_id: string; node_did: string; runtime_id: string; workspace_id: string
-  profile_id: string; kind: 'github' | 'coding'; account: string; repos: string[]; isolated: boolean; enabled: boolean
-  previous_repos?: string[]; expected_root?: string
-}) => callControlPanel<{ enabled: boolean }>('node.aiws_job_set', input)
 
 export interface ExecutorDevice {
   executor_id: string
