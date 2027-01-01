@@ -61,9 +61,12 @@
     }
   },
   "marks": {
+    "text_color": { "attrs": { "color": { "type": "string", "required": true, "values": ["red", "orange", "ochre", "green", "blue", "purple", "gray"] } } },
+    "highlight": { "attrs": { "color": { "type": "string", "required": true, "values": ["yellow", "orange", "red", "purple", "blue", "teal", "green", "gray"] } } },
     "strong": {},
     "em": {},
     "strike": {},
+    "underline": {},
     "code": { "inclusive": false, "exclusive": true },
     "link": {
       "inclusive": false,

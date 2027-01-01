@@ -4,7 +4,7 @@
  * whole before it is shown, so the text, the selection and the last valid edit stay (the backend counts the same way). */
 
 import { wrapIn } from 'prosemirror-commands'
-import type { Mark, Node as PMNode, NodeType, Schema } from 'prosemirror-model'
+import type { Mark, MarkType, Node as PMNode, NodeType, Schema } from 'prosemirror-model'
 import { liftListItem, wrapInList } from 'prosemirror-schema-list'
 import { EditorState, NodeSelection, Plugin, Selection, TextSelection, type Command, type Transaction } from 'prosemirror-state'
 import type { RichTextSchemaDef } from './schema'
@@ -239,6 +239,34 @@ export function setLink(href: string | null): Command {
     dispatch(tr.removeStoredMark(type).scrollIntoView())
     return true
   }
+}
+
+// ---- character formats
+
+/** A mark with attributes (a colour) on the selection, or on what is typed next; `null` takes the mark off. */
+export function setMark(type: MarkType, attrs: Record<string, unknown> | null): Command {
+  return (state, dispatch) => {
+    const { from, to, empty, $from } = state.selection
+    if (state.selection instanceof NodeSelection || !$from.parent.type.allowsMarkType(type)) return false
+    if (!dispatch) return true
+    const tr = state.tr
+    if (empty) dispatch(attrs ? tr.addStoredMark(type.create(attrs)) : tr.removeStoredMark(type))
+    else dispatch((attrs ? tr.addMark(from, to, type.create(attrs)) : tr.removeMark(from, to, type)).scrollIntoView())
+    return true
+  }
+}
+
+/** The selection without its character formats; a link stays a link. */
+export const clearFormat: Command = (state, dispatch) => {
+  const { from, to, empty } = state.selection
+  const types = Object.values(state.schema.marks).filter((type) => type.name !== 'link')
+  if (empty || !types.some((type) => state.doc.rangeHasMark(from, to, type))) return false
+  if (dispatch) {
+    const tr = state.tr
+    for (const type of types) tr.removeMark(from, to, type)
+    dispatch(tr.scrollIntoView())
+  }
+  return true
 }
 
 // ---- the `/` line

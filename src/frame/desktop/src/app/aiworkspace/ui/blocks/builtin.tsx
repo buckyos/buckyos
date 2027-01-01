@@ -195,8 +195,8 @@ const richtext: BlockDefinition = {
     { key: 'display', id: 'document-display', get label() { return aiwsT('aiworkspace.documents.display') }, kind: 'select', quick: true, icon: PanelTop, default: 'body',
       when: (context) => isCard(context) || (typeof context.cell.placement?.w === 'number' && typeof context.cell.placement.h === 'number'),
       get options() { return [{ value: 'body', label: aiwsT('aiworkspace.documents.displayBody') }, { value: 'card', label: aiwsT('aiworkspace.documents.displayCard') }] } },
-    { key: 'text_size', id: 'text-size', get label() { return aiwsT('aiworkspace.blocks.fontSize') }, kind: 'select', quick: true, icon: ALargeSmall, default: 'm', when: (context) => !isCard(context), get options() { return textSizes() } },
-    { key: 'text_color', id: 'text-color', get label() { return aiwsT('aiworkspace.blocks.textColor') }, kind: 'color', quick: true, palette: 'ink', default: '', when: (context) => !isCard(context) },
+    { key: 'text_size', id: 'text-size', get label() { return aiwsT('aiworkspace.blocks.fontSize') }, kind: 'select', quick: true, selectedOnly: true, icon: ALargeSmall, default: 'm', when: (context) => !isCard(context), get options() { return textSizes() } },
+    { key: 'text_color', id: 'text-color', get label() { return aiwsT('aiworkspace.blocks.textColor') }, kind: 'color', quick: true, selectedOnly: true, palette: 'ink', default: '', when: (context) => !isCard(context) },
   ],
   // `config.doc`: the document a new text starts with (pasted text, 剪贴板规范 §7 case 6); it is the data's, not the Cell's
   create: (args) => {

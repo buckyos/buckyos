@@ -6,7 +6,7 @@
 import { Schema, type AttributeSpec, type DOMOutputSpec, type MarkSpec, type Node as PMNode, type NodeSpec, type TagParseRule } from 'prosemirror-model'
 
 export interface ContentItem { of: string[]; min: number; max?: number }
-export interface AttrDef { type: 'integer' | 'string' | 'reference' | 'href'; required?: boolean; default?: unknown; min?: number; max?: number; schemes?: string[]; target_types?: string[] }
+export interface AttrDef { type: 'integer' | 'string' | 'reference' | 'href'; required?: boolean; default?: unknown; min?: number; max?: number; values?: string[]; schemes?: string[]; target_types?: string[] }
 export interface NodeDef { group?: string; block_id?: boolean; atom?: boolean; text?: boolean; attrs?: Record<string, AttrDef>; content?: ContentItem[] }
 export interface MarkDef { inclusive?: boolean; exclusive?: boolean; attrs?: Record<string, AttrDef> }
 export interface RichTextSchemaDef {
@@ -157,8 +157,28 @@ function allowedHref(href: string, schemes: string[]): boolean {
   return schemes.some((scheme) => href.startsWith(scheme))
 }
 
+/** A colour mark: the name of its colour on an attribute, which the style sheet gives the colour of the theme. Read back
+ * from this editor's own copies only: the colours of another page are not among the names. */
+function colorDom(def: MarkDef, tag: string, attr: string): Pick<MarkSpec, 'toDOM' | 'parseDOM'> {
+  const names = def.attrs?.color?.values ?? []
+  return {
+    toDOM: (mark) => [tag, { [attr]: String(mark.attrs.color) }, 0],
+    parseDOM: [{ tag: `${tag}[${attr}]`, getAttrs: (dom) => { const color = dom.getAttribute(attr) ?? ''; return names.includes(color) ? { color } : false } }],
+  }
+}
+
 function markDom(name: string, def: MarkDef): Pick<MarkSpec, 'toDOM' | 'parseDOM'> {
   switch (name) {
+    case 'text_color': return colorDom(def, 'span', 'data-text-color')
+    case 'highlight': return colorDom(def, 'mark', 'data-highlight')
+    case 'underline': {
+      // the line a link is drawn with is not a format of its words
+      const own = (dom: HTMLElement) => (dom.closest('a') ? false : null)
+      return { toDOM: () => ['u', 0], parseDOM: [
+        { tag: 'u', getAttrs: own },
+        { tag: '[style*="underline"]', consuming: false, getAttrs: (dom) => (/underline/.test(dom.style.textDecorationLine || dom.style.textDecoration) ? own(dom) : false) },
+      ] }
+    }
     case 'strong': return { toDOM: () => ['strong', 0], parseDOM: [
       { tag: 'strong' },
       // Google Docs wraps its whole copy in a `<b>` that is not bold

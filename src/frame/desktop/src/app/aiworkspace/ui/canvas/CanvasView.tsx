@@ -46,7 +46,7 @@ import { useReadOnlyReason, useStore, useUserState, useWorkspaceUi } from '../..
 import { RunModeContext, useRunMode } from '../../state/runMode'
 import { useBlockContext } from '../blocks/useBlockContext'
 import { BudgetContext, createBudget } from '../blocks/budget'
-import { dropTyped, EditorToolbarContext, getIntent, requestIntent, ToolbarSink, typedFor, type CanvasCaret } from '../blocks/editorToolbar'
+import { dropTyped, EditorMenuContext, EditorToolbarContext, getIntent, requestIntent, ToolbarSink, typedFor, type CanvasCaret, type EditorMenuHost } from '../blocks/editorToolbar'
 import { blockRegistry, modePolicy, type CanvasMode, type ToolbarItem } from '../blocks/registry'
 import { RelationsPanel } from '../sources/RelationsPanel'
 import { AnnotationsPanel } from '../shell/AnnotationsPanel'
@@ -213,7 +213,8 @@ function EmptyCanvas({ mode }: { mode: CanvasMode }) {
   )
 }
 
-type MenuState = { at: { x: number; y: number }; world: { x: number; y: number } | null; blockId: string | null; parentId?: string; trigger?: HTMLElement }
+/** `editor`: what the Block's Editor puts first in the menu it asks for from its text (富文本 §2.3). */
+type MenuState = { at: { x: number; y: number }; world: { x: number; y: number } | null; blockId: string | null; parentId?: string; trigger?: HTMLElement; editor?: MenuItem[] }
 /** One draw.io import at a time on a canvas (kept with the view, not a ref: the paste command that reaches it is
  * built during render). */
 class OneAtATime {
@@ -2010,7 +2011,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     // the type's declared actions and quick properties; a locked object offers reading only (§4.3)
     if (definition && context && !singleLocked) {
       entries.push(...typeEntries(definition, context, store))
-      quickTools = quickItems(definition, context, store)
+      quickTools = quickItems(definition, context, store, isFree && editing === subject?.entity_id)
     }
     // an extension control's declared actions (manifest 4, 控件机制 TODO H2): primary, in the modes they name, to whoever
     // has what they need — also in view mode and before an HTML control runs
@@ -2164,7 +2165,9 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     items.push({ id: 'page-settings', label: t('aiworkspace.blockui.pageSettings'), icon: isFree ? SlidersHorizontal : undefined, run: () => openProperties(null) })
     return items
   }
-  const menuItems = !menu ? [] : menu.blockId ? menuItemsOf(entries, 'menu', !phone) : blankMenuItems(menu)
+  const blockMenu = menu?.blockId ? menuItemsOf(entries, 'menu', !phone) : []
+  const menuItems = !menu ? [] : menu.editor ? [...menu.editor, ...(single?.entity_id === menu.blockId && blockMenu.length ? [{ id: 'sep-block', separator: true }, { id: 'block-menu', label: t('aiworkspace.richtext.menu.block'), items: blockMenu }] : [])]
+    : menu.blockId ? blockMenu : blankMenuItems(menu)
 
   // several selected: the first one stands for the layout (the panel shows only the lock of them all)
   const panelSubject = subject ?? selectedEntities[0]
@@ -2231,7 +2234,17 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   }
   // a Block's content asks for its menu (a data control's title row ⋯): the same menu, here
   const menuFromRef = useRef(menuFrom)
-  useLayoutEffect(() => { menuFromRef.current = menuFrom })
+  /** The menu an Editor opens from its text: its own items, then the Block's menu under "文档块". */
+  const editorMenu: EditorMenuHost = ({ blockId, at, items, trigger }) => {
+    if (store.outline.get(blockId)?.type_id !== 'buckyos.cell') return false
+    if (selection.size !== 1 || !selection.has(blockId)) setSelectionState(new Set([blockId]))
+    const area = mainRef.current?.getBoundingClientRect()
+    setMenu({ trigger, at: { x: Math.round(at.x - (area?.left ?? 0)), y: Math.round(at.y - (area?.top ?? 0)) }, world: null, blockId, editor: items })
+    return true
+  }
+  const editorMenuRef = useRef(editorMenu)
+  const editorMenuHost = useCallback<EditorMenuHost>((request) => editorMenuRef.current(request), [])
+  useLayoutEffect(() => { menuFromRef.current = menuFrom; editorMenuRef.current = editorMenu })
   useEffect(() => onOpenBlockMenu(store, (blockId, anchor) => menuFromRef.current(anchor, blockId)), [store])
   /** A phone's context window of the selected Block (UI 框架 PRD §6.4), in place of the near toolbar. */
   const contextWindow = (bbox: Rect) => {
@@ -2312,6 +2325,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     <BudgetContext.Provider value={budget}>
     <ThemeContext.Provider value={theme}>
     <RunModeContext.Provider value={runContext}>
+    <EditorMenuContext.Provider value={editorMenuHost}>
       <div className="aiws-canvas-view" data-testid="aiws-canvas-view" data-mode={mode} inert={!!ui.annotationFilter || onWall}>
         <div className="aiws-canvas-body" ref={hostRef} data-testid="aiws-canvas-body">
           <div ref={mainRef} style={themeStyle} data-themed={!!Object.keys(themeStyle).length || undefined} data-fullscreen={floating.fullscreen || undefined} data-edge-to-edge={floating.edges || undefined} data-reading={reading || undefined} className={`aiws-canvas-main${shell.prefs.grid ? '' : ' no-grid'}${showObjectToolbar && !collapsed ? ' has-left-tools' : ''}`}
@@ -2439,7 +2453,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
             <StatusDock />
             {expanded && <ExpandView key={expanded.sourceId} target={expanded} onClose={() => setExpanded(null)} menu={() => (single?.entity_id === expanded.cellId ? menuItemsOf(entries.filter((entry) => entry.id !== 'expand'), 'menu') : [])} />}
             {propertyPanel}
-            {menu && <ContextMenu at={menu.at} items={menuItems} onClose={() => setMenu(null)} sheet={phone} testId={menu.blockId && !isFree ? 'aiws-flow-block-menu' : 'aiws-context-menu'} />}
+            {menu && <ContextMenu at={menu.at} items={menuItems} onClose={() => setMenu(null)} sheet={phone} testId={menu.editor ? 'aiws-text-menu' : menu.blockId && !isFree ? 'aiws-flow-block-menu' : 'aiws-context-menu'} />}
             {asking && (
               <div className="aiws-modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) answer(null) }}>
                 <div className="aiws-dialog" role="dialog" aria-modal="true" aria-label={asking.title} data-testid="aiws-paste-ask" onKeyDown={(event) => { if (event.key === 'Escape') answer(null) }}>
@@ -2506,6 +2520,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         wallActions={note => currentCell && currentCell.source_id === note.entityId && (policy.annotate || policy.layout) &&
           <WallActions note={note} cell={currentCell} surface={surface} width={wallWidth(currentCell.parent_id ?? undefined)}
             locate={() => { ui.showAnnotations(null); locateCell({ cell: currentCell.entity_id }) }} />} />}
+    </EditorMenuContext.Provider>
     </RunModeContext.Provider>
     </ThemeContext.Provider>
     </BudgetContext.Provider>

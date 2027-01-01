@@ -135,9 +135,9 @@ function quickItem(definition: BlockDefinition, field: ConfigField, context: Ren
 }
 
 /** The quick properties of the Block for its toolbar (edit mode only: view mode has none, §10.4). */
-export function quickItems(definition: BlockDefinition | undefined, context: RenderContext | null, store: WorkspaceStore): ToolbarItem[] {
+export function quickItems(definition: BlockDefinition | undefined, context: RenderContext | null, store: WorkspaceStore, editing = false): ToolbarItem[] {
   if (!definition || !context || context.mode !== 'edit') return []
-  const fields = fieldsOf(definition, context, store).filter((f) => f.quick || f.quickGroup)
+  const fields = fieldsOf(definition, context, store).filter((f) => (f.quick || f.quickGroup) && !(editing && f.selectedOnly))
   const out: ToolbarItem[] = []
   const groups = new Set<string>()
   for (const field of fields) {

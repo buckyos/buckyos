@@ -467,6 +467,8 @@ fn materialize_stripped(
                     pictures = true;
                 }
             }
+            // the marks 1.5 added name nothing: the text itself says whether it has them
+            pictures = pictures || ctx.richtext(&e.entity_id)?.is_some_and(|rt| richtext::has_new_marks(&rt.meta.ast));
         }
         let object_id = if left_out {
             let rt = ctx.richtext(&e.entity_id)?.ok_or_else(|| WsError::io("rich text state missing"))?;

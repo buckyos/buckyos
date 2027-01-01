@@ -78,8 +78,10 @@ export interface RenderContext {
 export type ToolbarItem =
   | { kind: 'button'; id: string; /** Without an icon the label is shown (an extension's actions until it declares tools). */ icon?: LucideIcon; label: string; key?: string; active?: boolean; disabled?: string | false; ai?: boolean; run: () => void }
   | { kind: 'menu'; id: string; icon?: LucideIcon; label: string; value?: string; items: { value: string; label: string; icon?: LucideIcon; disabled?: string | false }[]; onPick: (value: string) => void; disabled?: string | false }
-  /** `extras`: special values offered before the palette, e.g. `none` (no fill) or `auto` (the theme's colour). */
-  | { kind: 'color'; id: string; label: string; value: string | undefined; palette?: 'fill' | 'ink'; extras?: { value: string; label: string }[]; onPick: (hex: string) => void; disabled?: string | false }
+  /** `extras`: special values offered before the palette, e.g. `none` (no fill) or `auto` (the theme's colour).
+   * `choices`: named colours offered in place of a palette, each shown in `color`; no colour of one's own then.
+   * `icon`: what the button shows, over a line in the current colour, in place of a swatch. */
+  | { kind: 'color'; id: string; icon?: LucideIcon; label: string; value: string | undefined; palette?: 'fill' | 'ink'; extras?: { value: string; label: string }[]; choices?: { value: string; label: string; color: string }[]; onPick: (hex: string) => void; disabled?: string | false }
   | { kind: 'panel'; id: string; icon: LucideIcon; label: string; active?: boolean; disabled?: string | false; render: (close: () => void) => ReactNode }
   | { kind: 'separator'; id: string }
 
@@ -265,6 +267,9 @@ export interface ConfigField {
   section?: string
   /** Also on the Block toolbar (a colour, a menu, a toggle, a size). */
   quick?: boolean
+  /** Of the whole Block's text: off the Block toolbar while the Block's Editor has its tools there, which format what is
+   * selected (富文本 §2.1). */
+  selectedOnly?: boolean
   /** Quick properties shown together behind one toolbar button (the shape's line tools). */
   quickGroup?: { id: string; label: string; icon: LucideIcon }
   icon?: LucideIcon
