@@ -1490,6 +1490,7 @@ impl MessageCenter {
             (NotifyKind::Notice, Some(status)) => status,
             (NotifyKind::Notice, None) => {
                 let read = row.acked
+                    || row.level == NotifyLevel::Quiet
                     || self
                         .notice_records(row, false)
                         .await?
@@ -1647,6 +1648,7 @@ impl MessageCenter {
             let open = match row.kind {
                 NotifyKind::Notice => {
                     !row.acked
+                        && row.level != NotifyLevel::Quiet
                         && !Self::notice_record_ids(&row, false)
                             .iter()
                             .any(|id| read.contains(id))
@@ -1861,10 +1863,19 @@ impl MessageCenter {
                     row.closed_reason = Some(reason.to_string());
                     row.closed_at_ms = Some(Self::now_ms());
                 }
-                row.state = NotifyRowState::Closed;
-                self.notifies.update(row).await
+                self.close_input(row).await
             }
         }
+    }
+
+    /// An input that ended leaves no unread record. One asked as a chat
+    /// message is the conversation's own message and stays as it is.
+    async fn close_input(&self, row: &mut NotifyRow) -> Result<()> {
+        if row.source.delivery_mode() != NotifyDeliveryMode::ConversationOnly {
+            self.set_notice_records(row, RecipientState::Read).await?;
+        }
+        row.state = NotifyRowState::Closed;
+        self.notifies.update(row).await
     }
 
     // ------------------------------------------------------------------
@@ -1886,9 +1897,8 @@ impl MessageCenter {
                     if let Some(task_id) = row.task_id.as_deref() {
                         let task = self.notify_tasks.get().get(task_id).await?;
                         if task.phase.is_terminal() {
-                            row.state = NotifyRowState::Closed;
                             row.closed_at_ms = task.completed_at.or(Some(now));
-                            self.notifies.update(&row).await?;
+                            self.close_input(&mut row).await?;
                         }
                     }
                 }
