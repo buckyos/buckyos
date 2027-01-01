@@ -91,6 +91,22 @@ class ActionPinTest(unittest.TestCase):
         ])
 
 
+class WindowsReleaseTest(unittest.TestCase):
+    def test_static_crt_check_covers_the_staged_release(self):
+        workflow = (WORKFLOWS / "build-windows.yml").read_text(encoding="utf-8")
+        target = "${{ inputs.arch }}-pc-windows-msvc"
+        build = workflow.index(f"python buckyos-build.py --app=buckyos --target={target}")
+        install = workflow.index("buckyos-install --app=buckyos", build)
+        verify = workflow.index("python -m buckyos_devkit.windows_crt", install)
+        archive = workflow.index("tar -czf", verify)
+        command = workflow[verify:archive].splitlines()[0]
+        self.assertIn(f'--app buckyos --target {target} --root "$payloadRoot"', command)
+        self.assertIn("--require-static computer_native.lib", command)
+        self.assertEqual(re.findall(r"--third-party (\S+)", command), ["libexec/buckyos-tool/runtime/deno.exe"])
+        self.assertIn("staged/buckyos/bin/buckyos-agent-daemon/buckyos_agent_daemon.exe", workflow[verify:archive])
+        self.assertIn("doctor --json", workflow[verify:archive])
+
+
 class ReleaseTargetTest(unittest.TestCase):
     def test_a_pushed_tag_is_released_as_it_is(self):
         for path in workflows():

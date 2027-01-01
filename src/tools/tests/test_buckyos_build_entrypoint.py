@@ -21,6 +21,7 @@ class BuckyosBuildEntrypointTests(unittest.TestCase):
     def test_standalone_daemon_build_does_not_require_sdk_or_web_tools(self) -> None:
         module = _load_build_script()
         with (
+            patch.object(module.importlib.util, "find_spec", return_value=object()),
             patch.object(module, "_find_command", return_value="/runtime/buckyos-build"),
             patch.object(module, "_prepare_license_materials", return_value=0),
             patch.object(module, "_prepare_sdk_tool_distribution") as sdk,
@@ -31,9 +32,36 @@ class BuckyosBuildEntrypointTests(unittest.TestCase):
                     self.assertEqual(module.main(["--agent-daemon", f"--target={target}"]), 0)
                     sdk.assert_not_called()
                     self.assertEqual(run.call_args.args[0], ["/runtime/buckyos-build", f"--target={target}", "--select", "buckyos_agent_daemon"])
+                    self.assertEqual(run.call_args.kwargs["env"].get("BUCKYOS_WINDOWS_STATIC_CRT"),
+                                     "1" if target.endswith("-pc-windows-msvc") else None)
             run.reset_mock()
             self.assertEqual(module.main(["--agent-daemon", "-s", "scheduler"]), 2)
             run.assert_not_called()
+
+    def test_windows_release_opts_in_only_for_the_devkit_build(self) -> None:
+        module = _load_build_script()
+        key = "BUCKYOS_WINDOWS_STATIC_CRT"
+        args = ["--app=buckyos", "--target=x86_64-pc-windows-msvc"]
+        with (
+            patch.dict(module.os.environ, {"RUSTFLAGS": "-Dwarnings"}, clear=True),
+            patch.object(module.importlib.util, "find_spec", return_value=None) as find,
+            patch.object(module, "_find_command", return_value="/runtime/buckyos-build"),
+            patch.object(module, "_prepare_license_materials", return_value=0),
+            patch.object(module, "_prepare_sdk_tool_distribution", side_effect=lambda env: int(key in env)),
+            patch.object(module, "_prepare_agent_tools", return_value=0),
+            patch.object(module, "_prepare_ext_tools", return_value=0),
+            patch.object(module, "_assemble_macos_runtime", return_value=0),
+            patch.object(module.subprocess, "run", return_value=module.subprocess.CompletedProcess([], 0)) as run,
+        ):
+            self.assertEqual(module.main(args), 2)
+            run.assert_not_called()
+            find.return_value = object()
+            self.assertEqual(module.main(args), 0)
+            self.assertEqual(run.call_args.kwargs["env"][key], "1")
+            self.assertEqual(run.call_args.kwargs["env"]["RUSTFLAGS"], "-Dwarnings")
+            self.assertNotIn(key, module.os.environ)
+            self.assertEqual(module.main(["--app=buckyos", "--target=x86_64-pc-windows-gnu"]), 0)
+            self.assertNotIn(key, run.call_args.kwargs["env"])
 
     def test_main_delegates_arguments_to_devkit_build(self) -> None:
         module = _load_build_script()

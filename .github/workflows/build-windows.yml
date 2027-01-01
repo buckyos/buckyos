@@ -127,9 +127,19 @@ jobs:
         $dir = Join-Path $env:RUNNER_TEMP 'staged/buckyos/bin/ext-tools'
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         Copy-Item (Join-Path $env:RUNNER_TEMP 'ext-tools-manifest/ext_tools.json') (Join-Path $dir 'ext_tools.json')
-    - name: Get staged BuckyOS version
+    - name: Verify staged Windows CRT dependencies
+      working-directory: ./src
+      shell: pwsh
+      run: |
+        $payloadRoot = Join-Path $env:RUNNER_TEMP 'staged/buckyos'
+        python -m buckyos_devkit.windows_crt --project bucky_project.yaml --app buckyos --target ${{ inputs.arch }}-pc-windows-msvc --root "$payloadRoot" --third-party libexec/buckyos-tool/runtime/deno.exe --require-static computer_native.lib
+        if ($LASTEXITCODE -ne 0) {
+          throw "Staged BuckyOS CRT verification failed with exit code $LASTEXITCODE"
+        }
+    - name: Get staged BuckyOS version and probe the Agent Daemon desktop driver
       id: version
       shell: pwsh
+      timeout-minutes: 3
       run: |
         $binary = Join-Path $env:RUNNER_TEMP 'staged\buckyos\bin\node-daemon\node_daemon.exe'
         $versionOutput = (& $binary --version) -join "`n"
@@ -140,6 +150,16 @@ jobs:
         if (-not $versionMatch.Success) {
           throw "Unable to parse BuckyOS version from: $versionOutput"
         }
+        $agent = Join-Path $env:RUNNER_TEMP 'staged/buckyos/bin/buckyos-agent-daemon/buckyos_agent_daemon.exe'
+        $report = & $agent --data-dir (Join-Path $env:RUNNER_TEMP 'agent-doctor') doctor --json
+        if ($LASTEXITCODE -ne 0) {
+          throw "buckyos_agent_daemon doctor failed with exit code $LASTEXITCODE"
+        }
+        $ui = (ConvertFrom-Json -InputObject ($report -join "`n")).capabilities.ui
+        if ($ui.backend -ne 'windows_desktop' -or -not $ui.state) {
+          throw "Agent Daemon did not report Windows desktop status"
+        }
+        Write-Host "Agent Daemon desktop state: $($ui.state)"
         Add-Content -Path $env:GITHUB_OUTPUT -Value "value=$($versionMatch.Value)"
     - name: Add installation descriptor
       working-directory: ./src

@@ -1,5 +1,6 @@
 #!/usr/bin/env -S uv run
 
+import importlib.util
 import json
 import os
 import shutil
@@ -40,7 +41,8 @@ options:
   -s, --select [MODULE ...]
                          Select modules from bucky_project.yaml; omit names
                          for interactive selection in a terminal
-  --target=TARGET        Override the Rust target triple
+  --target=TARGET        Override the Rust target triple. Explicit Windows
+                         MSVC targets use the static CRT for release builds
   amd64                  Build for x86_64-unknown-linux-musl
   aarch64                Build for aarch64-unknown-linux-musl
 
@@ -273,6 +275,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Install `{DEVKIT_SPEC}` and try again.")
         return 127
 
+    windows_release = any(arg.startswith("--target=") and arg.endswith("-pc-windows-msvc") for arg in args)
+    if windows_release and (
+        not importlib.util.find_spec("buckyos_devkit")
+        or not importlib.util.find_spec("buckyos_devkit.windows_crt")
+    ):
+        print("Windows MSVC releases need a devkit with static CRT support. "
+              "Update it with `uv lock --upgrade-package buckyos-devkit`.")
+        return 2
+
     env = os.environ.copy()
     env.setdefault("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0")
     result = _prepare_license_materials()
@@ -292,6 +303,8 @@ def main(argv: list[str] | None = None) -> int:
         _find_command("node") or "node",
         str(Path(__file__).resolve().parent / "rootfs" / "libexec" / "buckyos-tool" / "cli" / "launcher.mjs"),
     ])
+    if windows_release:
+        env["BUCKYOS_WINDOWS_STATIC_CRT"] = "1"
     result = subprocess.run(
         [executable, *args],
         env=env,
