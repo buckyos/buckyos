@@ -24,9 +24,11 @@ import { redirectToDesktopLogin } from '../auth/loginRedirect'
 import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
+import { usableImageUrl } from '../presentation/model'
+import { ObjectAvatar } from '../presentation/ObjectIcon'
 import { DenialNotice } from './DenialNotice'
 import { IdentityCard } from './IdentityCard'
-import { useCurrentIdentity } from './identity'
+import { identityDisplayName, useCurrentIdentity } from './identity'
 
 type View =
   | { kind: 'loading' }
@@ -129,9 +131,12 @@ export function FederatePage() {
           <Row label={t('sso.federate.targetZone', 'Target Zone DID')}><span className="font-mono text-xs">{consent.client_zone}</span></Row>
           <Row label={t('sso.federate.displayName', 'Display name')}><span data-testid="sso-federate-name">{consent.profile.show_name}</span></Row>
           <Row label={t('sso.federate.avatar', 'Avatar')}>
-            {consent.profile.avatar
-              ? <img src={consent.profile.avatar} alt="" className="inline-block h-6 w-6 rounded-full object-cover" />
-              : t('sso.federate.noAvatar', 'None')}
+            <ObjectAvatar
+              title={consent.profile.show_name.trim() || identityDisplayName(identity)}
+              icons={[usableImageUrl(consent.profile.avatar)]}
+              size={24}
+              testId="sso-federate-avatar"
+            />
           </Row>
         </div>
         <p className="text-xs" style={{ color: 'var(--cp-muted)' }}>

@@ -38,6 +38,7 @@ test.describe('DID consent page', () => {
     await expect(consent.getByTestId('sso-federate-did')).toHaveText('did:bns:alice')
     await expect(consent.getByTestId('sso-federate-target')).toHaveText('bob.web3.buckyos.ai')
     await expect(consent.getByTestId('sso-federate-name')).toHaveText('Alice')
+    await expect(consent.getByTestId('sso-federate-avatar')).toHaveText('A')
     await expect(consent).toHaveAttribute('data-already-granted', 'false')
     await expect(consent.getByTestId('sso-federate-remember').getByRole('checkbox')).toBeChecked()
 
@@ -49,6 +50,29 @@ test.describe('DID consent page', () => {
 
     await page.goto(consentUrl())
     await page.waitForURL(`${TARGET}/sso/did_callback?**`)
+  })
+
+  for (const avatar of ['default', 'data:image/png;base64,AAAA']) {
+    test(`uses the account initial when the avatar is ${avatar}`, async ({ page }) => {
+      await seedControlPanel(page, {
+        account: { user_id: 'alice', user_name: 'lyx', user_type: 'admin', did: 'did:bns:alice', profile: { avatar } },
+      })
+      await page.goto(consentUrl())
+      const preview = page.getByTestId('sso-federate-avatar')
+      await expect(preview).toHaveText('L')
+      await expect(preview.locator('img')).toHaveCount(0)
+    })
+  }
+
+  test('previews a valid profile image', async ({ page }) => {
+    const avatar = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+    await seedControlPanel(page, {
+      account: { user_id: 'alice', user_name: 'Alice', user_type: 'admin', did: 'did:bns:alice', profile: { avatar } },
+    })
+    await page.goto(consentUrl())
+    const image = page.getByTestId('sso-federate-avatar').getByRole('img', { name: 'Alice' })
+    await expect(image).toHaveAttribute('src', avatar)
+    await expect(image).toHaveJSProperty('naturalWidth', 1)
   })
 
   test('cancel goes back with access_denied', async ({ page }) => {
