@@ -1,5 +1,7 @@
 # AIWS 前端宏与 VibeCoding 控制台 TODO
 
+后续工作见 [VibeCoding 模板切换 TODO](aiws-vibe-coding-cutover-todo.md)，涵盖新版画布、预装切换和已有工作区的兼容验证。
+
 2026-12-29 立项，2026-12-30 实现。结果、旧机制的去留和没有验证的部分见[实施记录](aiws-vibe-coding-console-impl.md)。需求见 [VibeCoding 控制台 PRD](<VibeCoding控制台 PRD.pdf>)，特别是第 3 页的标准按钮和第 4 页的执行对话框。接续[旧工作台开发记录](aiws-vibe-coding-todo.md)和[命令系统修正记录](aiws-command-boundary-todo.md)。
 
 **第一步在空白工作区验证前端宏。** 用户放一个标准按钮，绑定一段能查看、修改的前端宏。点击后，宏从指定的 UI Block 取值，按需弹出指定的对话框收集本次参数，再调用已发布的后端宏。用户能换输入块、换弹窗、改预设，后端宏可以保持不动。第一批验收不安装 VibeCoding 包。
