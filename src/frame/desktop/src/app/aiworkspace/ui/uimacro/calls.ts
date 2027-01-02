@@ -5,17 +5,22 @@
 
 import { describeError } from '../../api/session'
 import { ServiceFailure } from '../../api/client'
+import { randomId } from '../../api/ids'
+import { isGuestPrincipal } from '../../api/transport'
 import type { DelegatedMacroParam, Json, PreparedCommandRun, UiBinding, UiContract, UiDialogSpec, WishPayloadRead, WishRunView } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import { Emitter, perWorkspace } from '../../state/emitter'
 import type { WorkspaceStore } from '../../state/store'
 import { readable } from '../canvas/reading'
 import { readParams, surfaceOf } from '../controls/schedule/params'
+import { taskMessage } from '../jarvis/context'
+import { openJarvis } from '../jarvis/open'
+import { panelAgent, sendToPanelSession } from '../jarvis/session'
 import { macroChanged, nextRequest, prepareRun, problemText, type CommandRunRequest } from '../wish/commandRuns'
 import { entryTitle, presetsOf, recordId, UiMacroError, unboundNames, uiOf, valueProblem } from './contract'
 import type { InstanceSnapshot } from './instances'
 import { BlockReader, type UiRecord } from './reader'
-import { runScript, type UiQuestion } from './sandbox'
+import { MAX_TASK, runScript, type UiQuestion } from './sandbox'
 import { UiWriter } from './writes'
 
 export interface UiFormPhase { kind: 'form'; name: string; spec: UiDialogSpec; initial: Record<string, Json>; /** The records a person chooses among, by field. */ choices: Record<string, UiRecord[]>; cellId?: string; round: number }
@@ -296,7 +301,28 @@ export class UiCall {
         const run = this.store.wish.runById(question.run_id)
         return run ? outcomeOf(run) : null
       }
+      case 'sendToAgent': return this.sendToAgent(question.text)
     }
+  }
+
+  /** A task for the person's own Agent, in the conversation of its panel. What a page wrote is not their word yet: they
+   * see all of it, may change it, and send it themselves. */
+  private async sendToAgent(text: string): Promise<Json> {
+    const { store, request } = this
+    if (this.called) throw new UiMacroError('ALREADY_CALLED', aiwsT('aiworkspace.uimacro.error.afterCall'))
+    const agent = isGuestPrincipal(store.session.info().principal) ? null : await panelAgent()
+    if (!agent) throw new UiMacroError('NO_AGENT', aiwsT('aiworkspace.jarvis.none') + ' ' + aiwsT('aiworkspace.jarvis.noneHint'))
+    const answer = await this.form('$agent', {
+      title: aiwsT('aiworkspace.jarvis.title', { name: agent.name }), submit: aiwsT('aiworkspace.sourcereq.send'),
+      fields: [{ name: 'text', type: 'text', title: aiwsT('aiworkspace.jarvis.placeholder', { name: agent.name }), max: MAX_TASK }],
+    }, { text: this.typed.get('$agent')?.text ?? text }, {})
+    if (!answer) return { cancelled: true }
+    if (store.session.status().kind !== 'live') throw new UiMacroError('OFFLINE', aiwsT('aiworkspace.shell.needsOnline'))
+    const workspace = store.session.workspaceId
+    const requestId = randomId()
+    await sendToPanelSession(agent, taskMessage(workspace, request.cellId, String(answer.text), requestId), { workspace, requestId })
+    openJarvis(store)
+    return { cancelled: false }
   }
 
   private async dialog(name: string, initial: Record<string, Json>, choices: Record<string, UiRecord[]>): Promise<Json> {
@@ -318,14 +344,17 @@ export class UiCall {
     }
     const typed = this.typed.get(name)
     if (typed) for (const field of spec.fields) if (!field.readonly && (field.type !== 'record' || field.name in choices) && field.name in typed) values[field.name] = typed[field.name]
-    const cellId = this.request.binding.dialogs?.[name]?.cell_id
+    const answered = await this.form(name, spec, values, choices, this.request.binding.dialogs?.[name]?.cell_id)
+    return { cancelled: !answered, values: answered ?? {} }
+  }
+
+  private async form(name: string, spec: UiDialogSpec, initial: Record<string, Json>, choices: Record<string, UiRecord[]>, cellId?: string): Promise<Record<string, Json> | null> {
     const answered = await new Promise<Record<string, Json> | null>((resolve) => {
       this.settleForm = resolve
-      this.show({ kind: 'form', name, spec, initial: values, choices, cellId, round: ++this.rounds })
+      this.show({ kind: 'form', name, spec, initial, choices, cellId, round: ++this.rounds })
     })
     this.settleForm = null
-    if (!answered) return { cancelled: true, values: {} }
-    return { cancelled: false, values: answered }
+    return answered
   }
 
   private async callBackend(name: string, params: Record<string, Json | undefined>): Promise<Json> {

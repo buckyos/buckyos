@@ -1,5 +1,5 @@
 .aiws-ui-form { display: flex; flex-direction: column; gap: 10px; margin: 0; }
-.aiws-ui-form textarea.aiws-field-input { width: 100%; resize: vertical; }
+.aiws-ui-form textarea.aiws-field-input { width: 100%; resize: vertical; field-sizing: content; min-height: 94px; max-height: 50vh; }
 .aiws-ui-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
 .aiws-ui-record { display: flex; flex-direction: column; gap: 4px; min-width: 0; max-height: 260px; overflow: auto; }
 .aiws-ui-block { position: relative; max-height: 65vh; }

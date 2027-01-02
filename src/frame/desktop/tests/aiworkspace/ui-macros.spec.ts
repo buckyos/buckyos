@@ -374,6 +374,29 @@ test('a script gets no page, no network and nothing it did not declare; what run
   expect(agent.starts).toEqual([])
 })
 
+test('a task for the person\'s Agent is shown, can be changed and goes out only when they send it', async ({ page, api }) => {
+  const main = `export default async function main(ui) {
+  const sent = await ui.sendToAgent('检查这台机器')
+  return ui.notice(sent.cancelled ? '没有发送' : '已发给 Agent')
+}`
+  const ws = await buttonPage(api, `ui agent ${Date.now()}`, { contract: {}, main, ui: {} })
+  await open(page, ALICE, ws)
+  const panel = page.getByTestId('aiws-jarvis')
+  const text = field(page, 'text').getByRole('textbox')
+  await button(page).click()
+  await expect(text).toHaveValue('检查这台机器')
+  await form(page).getByTestId('aiws-ui-cancel').click()
+  await expect(form(page)).toHaveCount(0)
+  await expect(panel).toHaveCount(0)
+  await button(page).click()
+  await text.fill('检查这台机器，仓库在 D 盘')
+  await shot(page, 'ui-agent')
+  await form(page).getByTestId('aiws-ui-submit').click()
+  await expect(panel.getByTestId('aiws-jarvis-conversation')).toContainText('检查这台机器，仓库在 D 盘')
+  await expect(note(page)).toContainText('已发给 Agent')
+  expect(agent.starts).toEqual([])
+})
+
 const TODO_FIELDS = [
   { field_id: 'title', name: '标题', type: 'text', required: true },
   { field_id: 'status', name: '状态', type: 'select', required: true, options: [{ option_id: 'todo', label: '待办' }, { option_id: 'done', label: '完成' }] },

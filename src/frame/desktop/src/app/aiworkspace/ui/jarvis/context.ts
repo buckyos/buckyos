@@ -28,6 +28,10 @@ export function objectUrl(workspaceId: string, entityId?: string): string {
   return entityId ? `obj://aiworkspace/${workspaceId}/entities/${entityId}` : `obj://aiworkspace/${workspaceId}`
 }
 
+/** A task from a Block for the Agent: what it is about, with the number it was asked under. */
+export const taskMessage = (workspaceId: string, cellId: string, text: string, requestId: string) =>
+  [text, '', CONTEXT_HEADER, 'workspace: ' + objectUrl(workspaceId), 'block: ' + objectUrl(workspaceId, cellId), 'request: ' + requestId].join('\n')
+
 const labelOf = (e: EntityEnvelope) => e.title || e.name || e.entity_id
 
 /** `<role>: <name> (<what>) <object> <path>`; a Block also names the data it shows (a wish's Block: the wish). */

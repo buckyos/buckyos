@@ -11,6 +11,8 @@ import type { UiPageRequest, UiPageState, UiRows } from './writes'
 
 /** How long a script may compute between two questions. */
 export const SCRIPT_TIMEOUT_MS = 10_000
+/** The longest message for the Agent. */
+export const MAX_TASK = 12_000
 /** The most rows one request writes to a table. */
 const MAX_ROWS = 200
 
@@ -42,7 +44,8 @@ function api(start) {
     createPage: function (sample, options) { return ask('createPage', { name: String(sample), options: options || {} }); },
     callBackend: function (name, params) { return ask('callBackend', { name: String(name), params: params || {} }); },
     waitRun: function (runId) { return ask('waitRun', { run_id: String(runId) }); },
-    openRun: function (runId) { return ask('openRun', { run_id: String(runId) }); }
+    openRun: function (runId) { return ask('openRun', { run_id: String(runId) }); },
+    sendToAgent: function (text) { return ask('sendToAgent', { text: String(text) }); }
   });
 }
 function failed(e) {
@@ -78,6 +81,7 @@ export type UiQuestion =
   | { what: 'callBackend'; name: string; params: Record<string, Json | undefined> }
   | { what: 'waitRun'; run_id: string }
   | { what: 'openRun'; run_id: string }
+  | { what: 'sendToAgent'; text: string }
 
 type Rec = Record<string, unknown>
 const isRecord = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -102,6 +106,7 @@ function questionOf(what: unknown, args: unknown): UiQuestion | null {
     case 'callBackend': return typeof args.name === 'string' && isRecord(args.params) ? { what, name: args.name, params: args.params as Record<string, Json> } : null
     case 'waitRun':
     case 'openRun': return typeof args.run_id === 'string' ? { what, run_id: args.run_id } : null
+    case 'sendToAgent': return typeof args.text === 'string' && args.text.trim() && args.text.length <= MAX_TASK ? { what, text: args.text } : null
     default: return null
   }
 }
