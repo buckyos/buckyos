@@ -231,6 +231,12 @@ pub(crate) struct Side {
 }
 
 impl Side {
+    /// A file of this machine.
+    pub(crate) fn here(path: &str) -> Self {
+        let end = TransferEnd { name: PRIVATE_RUNTIME.into(), runtime_id: PRIVATE_RUNTIME.into(), path: path.into(), resolved: path.into() };
+        Self { end, files: Box::new(LocalFileBackend), node: false }
+    }
+
     /// A file on a machine reached through its Node Executor.
     pub(crate) fn on_node(runtime_id: &str, path: &str, resolved: String, files: Box<dyn RuntimeFiles>) -> Self {
         let end = TransferEnd { name: runtime_id.into(), runtime_id: runtime_id.into(), path: path.into(), resolved };

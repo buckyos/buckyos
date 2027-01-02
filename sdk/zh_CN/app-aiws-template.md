@@ -433,6 +433,7 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 
 - BuckyOS 命令由系统提供，名称带点：`system.info`、`bucket.ls`、`task.get`、`file.copy`。用 `aiws.buckyos.command(名称, 参数)` 调用。
 - 自定义命令是机器上的程序，名称不带点。用 `aiws.exec(名称, 参数列表, 选项)` 调用。选项有 `runtime`、`cwd`、`env`、`timeout_ms`，都可以省略。`cwd` 默认是 Agent 在那台机器上的工作根目录。
+- Agent 自己做的工具也是自定义命令。命令行的第一个词和 Agent 的 `tools/` 里的脚本同名时，BuckyOS 把这个脚本复制到选中的机器上启动，不用在机器上安装。脚本的第一行要写解释器，例如 `#!/usr/bin/env python3` 或 `#!/usr/bin/env -S deno run --allow-read`。没有同名脚本时，用机器上的程序。
 
 例如媒体工作区要显示转码进度，可把以下代码放入许愿格的 `program/main.js`，并在输出契约里声明名为 `progress` 的富文本结果。
 

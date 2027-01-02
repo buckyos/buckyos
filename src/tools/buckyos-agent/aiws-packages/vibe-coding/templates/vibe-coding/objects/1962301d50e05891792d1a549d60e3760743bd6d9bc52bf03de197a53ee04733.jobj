@@ -1,0 +1,1 @@
+{"content":{"on":{"click":{"kind":"wish","ui":{"backends":{"push":{"wish_id":"back-push"}},"blocks":{"task":{"cell_id":"task-view"}},"tables":{"ops":{"entity_id":"ops"}}},"wish_id":"front-push"}},"title":"推送分支","view":{"type":"button"}},"schema_version":1,"ws_type":"buckyos.cell"}

@@ -685,7 +685,7 @@ Goal 不一定来自用户临时交代，也可以是 Agent 被配置的长期�
 |---|---|---|
 | 整理 Memory（§9.2） | `self_improve_memory` | 认知变更；发现的日程、待办、长期职责变成给主人的带选项的问题 |
 | 结晶手册（§9.3） | `self_improve_manuals` | 修订自己的手册；其余写草稿并通知 |
-| 做工具（§9.5） | `self_improve_tools` | `<agent_root>/tools/` 下的命令和它的手册（来源 `local`） |
+| 做工具（§9.5） | `self_improve_tools` | `<agent_root>/tools/` 下的命令和它的手册（来源 `local`）；照看后台宏用到的自有工具：修工具的错，机器上缺的东西告诉主人 |
 
 一份检查脚本（`goal_checks/self_improve.ts`，每 30 分钟）按职责给出唤醒原因；owner 可以在 Skills 页逐项关掉职责，全部关掉时这个 Goal 不建 Session、不跑检查。XLLM 结晶（§9.4）尚未实现。各项现状见 §15.7。
 

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 
+use crate::agent_tools::{self, MacroFailure, MacroToolsFile};
 use crate::error::{OpenDanError, Result};
 use crate::protocol::{is_private_runtime, RuntimeConnector, RuntimeLifecycle, RuntimeRecord, PRIVATE_RUNTIME};
 use crate::state::AgentStateClient;
@@ -26,6 +27,8 @@ const CHECK_LIMIT: Duration = Duration::from_secs(10);
 const REACH_STARTED: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_secs(5);
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
+const SAID_KEEP: usize = 24 * 1024;
+const SAID_EVERY: Duration = Duration::from_secs(2);
 const LOG_MAX: usize = 64 * 1024;
 const OUTPUT_MAX: u64 = 1024 * 1024;
 const OUTPUT_CALL_MAX: usize = 3 * 1024 * 1024;
@@ -98,6 +101,8 @@ pub fn answer(v: Value) -> std::result::Result<Value, ServiceError> {
 pub struct MacroHost {
     agent: Arc<dyn AgentStateClient>,
     dir: PathBuf,
+    tools: PathBuf,
+    uses: Arc<MacroToolsFile>,
     service: Arc<dyn MacroService>,
     deno: Option<PathBuf>,
 }
@@ -107,7 +112,7 @@ impl MacroHost {
         let deno = crate::goal_check::DenoCheckRunner::discover(std::env::temp_dir()).map(|d| d.deno);
         let dir = agent_root.join("state").join(MACRO_RUNS_DIR);
         let _ = std::fs::remove_dir_all(&dir);
-        Arc::new(Self { agent, dir, service, deno })
+        Arc::new(Self { agent, dir, tools: agent_root.join(agent_tools::TOOLS_DIR), uses: Arc::new(MacroToolsFile::new(agent_root)), service, deno })
     }
 
     pub fn ready(&self) -> bool {
@@ -184,6 +189,10 @@ impl MacroHost {
             attempt,
             runtime: claimed["stage"]["runtime"]["runtime_id"].as_str().map(str::to_string),
             copies: self.dir.join(run_id).join(COPIES_DIR),
+            tools: self.tools.clone(),
+            uses: self.uses.clone(),
+            served: Default::default(),
+            placed: Default::default(),
             devices: Default::default(),
             asked: Default::default(),
             stop,
@@ -352,6 +361,12 @@ struct MacroRun {
     stopped: watch::Receiver<Stop>,
     dir: PathBuf,
     copies: PathBuf,
+    tools: PathBuf,
+    uses: Arc<MacroToolsFile>,
+    /// The Agent's own tools that answered this run.
+    served: Mutex<BTreeSet<String>>,
+    /// The Agent's own tools this run found or brought to a machine, with the words that start them there.
+    placed: tokio::sync::Mutex<HashMap<(String, String), Option<Vec<String>>>>,
 }
 
 fn failure(code: &str, detail: impl Into<String>) -> Value {
@@ -452,6 +467,11 @@ impl MacroRun {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(Value::Null);
+        if let Some(thrown) = results["error"].as_str() {
+            for tool in std::mem::take(&mut *self.served.lock().unwrap()) {
+                self.uses.note(&tool, true, false, Some(self.failure(None, "macro", thrown.into())));
+            }
+        }
         let mut out = Map::new();
         collect(&self.dir, &self.dir.join("output"), &mut out);
         let done = json!({ "source": source, "results": results, "log": log, "files": out });
@@ -466,7 +486,8 @@ impl MacroRun {
 
     async fn program(self: &Arc<Self>, deno: &Path, limit: Duration) -> std::result::Result<String, Outcome> {
         let broken = |e: String| Outcome::Failed(failure("AGENT_UNAVAILABLE", format!("the macro did not start: {e}")));
-        let root = std::fs::canonicalize(&self.dir).map_err(|e| broken(e.to_string()))?;
+        // Not `std::fs::canonicalize`: on Windows Deno does not match a grant on `\\?\C:\…` with the path `C:\…`.
+        let root = dunce::canonicalize(&self.dir).map_err(|e| broken(e.to_string()))?;
         let mut cmd = tokio::process::Command::new(deno);
         cmd.env_clear().env("NO_COLOR", "1").env("DENO_NO_UPDATE_CHECK", "1").env("DENO_DIR", root.join(".deno"));
         if let Some(v) = std::env::var_os("SYSTEMROOT") {
@@ -727,13 +748,46 @@ impl MacroRun {
             .call("proc.step", json!({ "phase": "end", "key": step["key"], "state": state, "result": result }))
             .await
         {
-            Ok(v) if state == "done" => Ok(v["result"].clone()),
+            Ok(v) if state == "done" => {
+                self.note(step, &v["result"]["result"]);
+                Ok(v["result"].clone())
+            }
             Ok(v) => Err(Outcome::Interrupted(unknown(v["result"]["error"]["detail"].as_str().unwrap_or("")))),
             Err(e) if e.answered => Err(Outcome::Failed(e.value())),
             Err(e) => Err(Outcome::Interrupted(
                 json!({ "code": "INTERRUPTED", "detail": format!("the workspace could not be reached: {}", e.detail) }),
             )),
         }
+    }
+
+    fn failure(&self, machine: Option<&str>, failed: &str, said: String) -> MacroFailure {
+        MacroFailure { at_ms: crate::now_ms(), workspace_id: self.ws.clone(), run_id: self.run_id.clone(), machine: machine.map(str::to_string), failed: failed.into(), said }
+    }
+
+    /// Keeps what became of a command the Agent has a part in, as the workspace answered it: without what it took out.
+    fn note(&self, step: &Value, ended: &Value) {
+        let Some(program) = step["request"]["command"][0].as_str() else { return };
+        let own = agent_tools::interpreter(&self.tools, program, false, None).is_some();
+        let failed = match ended["state"].as_str() {
+            Some("exited") => ended["exit_code"] != json!(0),
+            Some("start_failed" | "timed_out") => true,
+            _ => return,
+        };
+        if !own && ended["state"] != "start_failed" {
+            return;
+        }
+        let text = |v: &Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        let failure = failed.then(|| {
+            let said = [text(&ended["error"]["detail"]), text(&ended["stderr"]).or_else(|| text(&ended["stdout"]))];
+            let said = said.into_iter().flatten().collect::<Vec<_>>().join("\n");
+            self.failure(step["device"]["name"].as_str(), "command", if said.is_empty() { format!("exit code {}", ended["exit_code"]) } else { said })
+        });
+        if own && !failed {
+            self.served.lock().unwrap().insert(program.into());
+        } else {
+            self.served.lock().unwrap().remove(program);
+        }
+        self.uses.note(program, own, true, failure);
     }
 
     async fn device(&self, id: &str) -> std::result::Result<Arc<Device>, Reached> {
@@ -802,6 +856,7 @@ impl MacroRun {
             return Ended::Done(thrown("COMMAND_REFUSED", "the command has no program"));
         };
         let mut status = None;
+        let mut started = program.clone();
         if step["state"] == "new" {
             let d = match self.reach(id, REACH_NEW).await {
                 Ok(d) => d,
@@ -814,10 +869,18 @@ impl MacroRun {
                 Err(_) => return Ended::Done(thrown("COMMAND_REFUSED", "env is an object of texts")),
             };
             let cwd = d.path(request["cwd"].as_str().unwrap_or(""));
+            let own = match self.own_tool(id, &d, program).await {
+                Ok(own) => own,
+                Err(ended) => return ended,
+            };
+            if let Some(own) = &own {
+                started = format!("{program} (the Agent's own, run by {})", own[0]);
+            }
+            let words: Vec<String> = own.unwrap_or_else(|| vec![program.clone()]).into_iter().chain(args.iter().cloned()).collect();
             if let Some(ended) = before_dispatch(&self.stop, self.call("proc.heartbeat", json!({})).await) {
                 return ended;
             }
-            match d.node.submit_program(op_id, program, args, &cwd, &env, timeout_ms, OUTPUT_MAX, Duration::ZERO).await {
+            match d.node.submit_program(op_id, &words[0], &words[1..], &cwd, &env, timeout_ms, OUTPUT_MAX, Duration::ZERO).await {
                 Ok(s) => status = Some(s),
                 Err(e) if e.effect_unknown => self.forget(id).await,
                 Err(e) => {
@@ -836,17 +899,18 @@ impl MacroRun {
         }
         let begun = Instant::now();
         let mut lost_since: Option<Instant> = None;
+        let mut said = Said::default();
         loop {
             if let Some(s) = status.as_ref().filter(|s| s.state.is_terminal()) {
-                return self.outcome_of(id, store, s, program).await;
+                return self.outcome_of(id, store, s, &started).await;
             }
             if *self.stopped.borrow() != Stop::No {
-                return self.abandon(id, store, op_id, program).await;
+                return self.abandon(id, store, op_id, &started).await;
             }
             let asked = match self.device(id).await {
                 Ok(d) if d.node.store_id() != store => return Ended::Unknown("operation ledger changed during execution".into()),
                 Ok(d) => tokio::select! {
-                    r = d.node.operation(op_id, POLL) => r,
+                    r = said.follow(&d.node, op_id) => r,
                     _ = self.halted() => continue,
                 },
                 Err(e) => Err(ExecutorError::new(ExecutorErrorCode::Unavailable, e.to_string())),
@@ -855,6 +919,7 @@ impl MacroRun {
                 Ok(s) => {
                     lost_since = None;
                     status = Some(s);
+                    said.tell(self, &step["key"]).await;
                 }
                 Err(e)
                     if matches!(
@@ -877,6 +942,33 @@ impl MacroRun {
                 }
             }
         }
+    }
+
+    /// A command that is a tool of the Agent's own, as in a session of it: brought to the machine and started from there.
+    /// `None`: a program of the machine.
+    async fn own_tool(&self, id: &str, d: &Device, name: &str) -> std::result::Result<Option<Vec<String>>, Ended> {
+        let mut placed = self.placed.lock().await;
+        let key = (id.to_string(), name.to_string());
+        if let Some(words) = placed.get(&key) {
+            return Ok(words.clone());
+        }
+        let root = d.node.described().info.buckyos_root.as_deref();
+        let mut words = agent_tools::interpreter(&self.tools, name, d.node.os() == "windows", root);
+        if let Some(words) = &mut words {
+            let dir = crate::runtime::target_join(&d.root, &[".opendan", self.agent.agent_id(), agent_tools::TOOLS_DIR]);
+            if let Err(e) = agent_tools::place(&self.tools, name, id, &d.node, &dir, &self.copies, &self.run_id).await {
+                let why = format!("{}: the Agent's own {name} could not be brought there: {}", d.name, e.error);
+                if agent_tools::turned_away(e.code) {
+                    return Err(Ended::Done(thrown("TARGET_REFUSED", why)));
+                }
+                self.forget(id).await;
+                return Err(Ended::Done(thrown("TARGET_OFFLINE", why)));
+            }
+            log::info!("macro run {}: {name} on {} is the Agent's own, started with {}", self.run_id, d.name, words[0]);
+            words.push(crate::runtime::target_join(&dir, &[name]));
+        }
+        placed.insert(key, words.clone());
+        Ok(words)
     }
 
     fn unsent(&self) -> Ended {
@@ -1072,6 +1164,66 @@ impl MacroRun {
 }
 
 /// Puts what a copy has moved into the run's record, and stops it with the run.
+/// What a command prints while it is at work: the end of each stream, told to the service for whoever follows the run.
+/// The command's own outcome is read in full when it ends; this is only to look at meanwhile.
+#[derive(Default)]
+struct Said {
+    /// stdout, stderr: how far each was read, and the end of it.
+    streams: [(u64, Vec<u8>); 2],
+    fresh: bool,
+    told: Option<Instant>,
+    /// The service does not take it: nothing more is read for it.
+    deaf: bool,
+}
+
+impl Said {
+    /// How the operation stands. Waits for what it says next: on stderr, where a tool says what it is doing; stdout is
+    /// looked at after it.
+    async fn follow(&mut self, node: &RemoteNodeTarget, op_id: &str) -> std::result::Result<ExecutorOpStatus, ExecutorError> {
+        if self.deaf {
+            return node.operation(op_id, POLL).await;
+        }
+        let mut got = false;
+        let mut read = |kept: &mut (u64, Vec<u8>), data: Vec<u8>| {
+            got |= !data.is_empty();
+            kept.0 += data.len() as u64;
+            kept.1.extend_from_slice(&data);
+            let over = kept.1.len().saturating_sub(SAID_KEEP);
+            let cut = (over..kept.1.len()).find(|&i| over == 0 || kept.1[i] & 0xC0 != 0x80).unwrap_or(over);
+            kept.1.drain(..cut);
+        };
+        let (status, data) = node.operation_output_from(op_id, ExecutorChannel::Stderr, self.streams[1].0, POLL).await?;
+        read(&mut self.streams[1], data);
+        let (status, data) = match node.operation_output_from(op_id, ExecutorChannel::Stdout, self.streams[0].0, Duration::ZERO).await {
+            Ok(more) => more,
+            Err(_) => (status, Vec::new()),
+        };
+        read(&mut self.streams[0], data);
+        if got {
+            self.fresh = true;
+            if !status.state.is_terminal() {
+                // much said at once is read in a few larger pieces
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        }
+        Ok(status)
+    }
+
+    async fn tell(&mut self, run: &MacroRun, key: &Value) {
+        if !self.fresh || self.deaf || self.told.is_some_and(|at| at.elapsed() < SAID_EVERY) {
+            return;
+        }
+        let text = |i: usize| String::from_utf8_lossy(&self.streams[i].1).into_owned();
+        let p = json!({ "workspace_id": run.ws, "run_id": run.run_id, "attempt": run.attempt, "phase": "progress", "key": key, "stdout": text(0), "stderr": text(1) });
+        // once: the next piece says the same and more
+        if let Err(e) = run.service.call("proc.step", p).await {
+            self.deaf = e.answered && e.code != "RUN_CANCELLED";
+        }
+        self.fresh = false;
+        self.told = Some(Instant::now());
+    }
+}
+
 struct CopyProgress<'a> {
     run: &'a MacroRun,
     key: &'a Value,
@@ -1277,6 +1429,43 @@ mod tests {
         state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
         let separate = state.runtimes().lookup("host").await.unwrap().unwrap();
         assert_eq!(device_config(&separate, "host", did).unwrap().remote_node, Some(target));
+    }
+
+    /// A service with one run to give away; it keeps what the host tells it.
+    struct OneRun(Mutex<Vec<(String, Value)>>);
+
+    #[async_trait]
+    impl MacroService for OneRun {
+        async fn call(&self, method: &str, params: Value) -> std::result::Result<Value, ServiceError> {
+            self.0.lock().unwrap().push((method.into(), params));
+            Ok(match method {
+                "proc.claim" => json!({ "attempt": 1, "stage": { "source": "export default async () => Deno.writeTextFileSync(new URL('../output/said.txt', import.meta.url), 'done')" } }),
+                "proc.files" => json!({ "files": {
+                    "lib/run.js": { "text": include_str!("../../aiworkspace/aiws/run.js") },
+                    "lib/aiws.js": { "text": include_str!("../../aiworkspace/aiws/aiws.js") },
+                } }),
+                _ => json!({}),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_macro_reads_its_files_and_writes_its_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = crate::FsAgentStateClient::open(temp.path(), "did:web:agent.example.com", None, None).unwrap();
+        let service = Arc::new(OneRun(Default::default()));
+        let host = MacroHost::new(Arc::new(state), temp.path(), service.clone());
+        let Some(deno) = host.deno.clone() else {
+            eprintln!("skipped: no Deno on this host");
+            return;
+        };
+        host.run("ws", "run_1", "claim", &deno).await.unwrap();
+        let told = service.0.lock().unwrap();
+        let of = |m: &str| told.iter().find(|(name, _)| name == m).map(|(_, p)| p.clone()).unwrap_or_else(|| panic!("no {m}: {told:?}"));
+        let program = of("proc.program");
+        assert_eq!(program["files"], json!({ "output/said.txt": "done" }), "{program}");
+        assert!(program["results"].is_object(), "{program}");
+        assert_eq!(of("proc.report")["finished"], json!(true));
     }
 
     #[test]

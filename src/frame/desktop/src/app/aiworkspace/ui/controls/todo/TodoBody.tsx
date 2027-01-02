@@ -48,6 +48,7 @@ import { edgeScroll, localPoint, trackPress, type Point } from '../data/gestures
 import { ProjectedView, projectedAt } from '../data/ProjectedView'
 import { useRecords, type RecordSet } from '../data/records'
 import { useControlView } from '../data/viewState'
+import { useParamConfig } from '../schedule/params'
 import { submitData, type DataWrite } from '../data/write'
 import { UnboundSource } from '../data/BindDialogs'
 import { registerControlKeys } from '../data/keys'
@@ -102,7 +103,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
   const scoped = !!(sourceId && container?.binding_selectors?.[sourceId])
   const { snapshot: projection } = useRecords(scoped ? sourceId : null, container)
   const matches = useMemo(() => scoped ? new Set(projection.rows.filter(row => !row.tree?.context).map(row => row.record_id)) : null, [scoped, projection.rows])
-  const defaults = taskDefaults(snapshot.fields, container?.config?.create_defaults)
+  const defaults = taskDefaults(snapshot.fields, useParamConfig(containerId, container?.config?.create_defaults))
   const relations = useMemo(() => snapshot.fields.filter(f => f.ref_purpose === 'record' && f.ref_table && f.ref_table !== sourceId), [snapshot.fields, sourceId])
   const references = useMemo(() => {
     const links = new Map<string, { field: typeof relations[number]; value: Json; id: string }>()
@@ -1091,7 +1092,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.todo.detail')} testId={`aiws-todo-detail-${containerId}`}>
           {detailSurface && <ContextAction kind="record" surface={detailSurface} source={sourceId} record={detail.record_id} />}
           <TodoDetail key={detail.record_id} sourceId={sourceId} item={detail} options={options} lookOf={lookOf} base={base} nodes={allNodes} people={people} canWrite={canWrite} noWrite={noWrite}
-            relations={relations} onFollow={followRecord} subtaskWhy={subtaskWhy} assignWhy={assignWhy} focusSubtask={popover.subtask}
+            relations={relations} onFollow={followRecord} fixed={Object.keys(defaults)} subtaskWhy={subtaskWhy} assignWhy={assignWhy} focusSubtask={popover.subtask}
             onOpen={(id) => setPopover({ kind: 'detail', id, anchor: popover.anchor })}
             onToggle={(id) => toggleDone([id])}
             onAddSubtask={(title) => void addItem(title, { parent: detail.record_id })}

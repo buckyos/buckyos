@@ -1,0 +1,1 @@
+{"content":{"on":{"click":{"kind":"wish","ui":{"backends":{"run":{"wish_id":"back-run"}},"blocks":{"task":{"cell_id":"task-view"},"todo":{"cell_id":"todos-view"}},"tables":{"ops":{"entity_id":"ops"},"tasks":{"entity_id":"tasks"}}},"wish_id":"front-run"}},"title":"DO IT!","view":{"type":"button"}},"schema_version":1,"ws_type":"buckyos.cell"}

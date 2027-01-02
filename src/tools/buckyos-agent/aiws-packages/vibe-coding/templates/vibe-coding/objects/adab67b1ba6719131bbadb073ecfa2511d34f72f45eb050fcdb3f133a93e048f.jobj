@@ -1,1 +1,0 @@
-{"content":{"on":{"click":{"kind":"wish","ui":{"backends":{"plan":{"wish_id":"back-plan"}},"blocks":{"task":{"cell_id":"task-view"}},"tables":{"ops":{"entity_id":"ops"}}},"wish_id":"front-plan"}},"title":"生成或调整计划","view":{"type":"button"}},"schema_version":1,"ws_type":"buckyos.cell"}

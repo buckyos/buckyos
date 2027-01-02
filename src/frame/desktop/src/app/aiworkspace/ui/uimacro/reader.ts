@@ -9,11 +9,16 @@ import type { WorkspaceStore } from '../../state/store'
 import { readable } from '../canvas/reading'
 import { readParams, surfaceOf } from '../controls/schedule/params'
 import { plain } from '../extensions/bridge'
+import { markOf, who } from '../notes/model'
+import { zoneProfiles } from '../permissions/aclData'
+import { personName } from '../values'
 import { recordTitle, titleFieldOf } from '../table/model'
 import { entryTitle, UiMacroError } from './contract'
 import type { InstancePick, InstanceSnapshot } from './instances'
 
-export interface UiRecord { record_id: string; source_id: string; title: string; fields: Record<string, Json> }
+/** What somebody wrote in the discussion of a record: when (ISO, UTC), who, and the words. */
+export interface UiNote { at: string; by: string; text: string }
+export interface UiRecord { record_id: string; source_id: string; title: string; fields: Record<string, Json>; notes?: UiNote[] }
 
 const SAVE_WAIT_MS = 8000
 const PAGE = 1000
@@ -53,6 +58,29 @@ export async function readRecords(store: WorkspaceStore, sourceId: string, ids: 
     for (const field of meta.fields) fields[field.name] = plain(field, row.values[field.field_id]) ?? null
     return [{ record: { record_id: id, source_id: sourceId, title: recordTitle(titleField, row, id), fields }, rev: JSON.stringify(row.values) }]
   })
+}
+
+/** The discussion of each of these records, replies with their notes, oldest first. Only what has words. */
+export async function recordNotes(store: WorkspaceStore, sourceId: string, ids: readonly string[]): Promise<Map<string, UiNote[]>> {
+  const wanted = new Set(ids)
+  const topic = new Map<string, string>()
+  const notes = (await store.session.listAnnotations({ target_ids: [sourceId] })).map(markOf)
+  for (const { entityId, payload } of notes) {
+    const selector = payload.target?.selector
+    const record = selector?.kind === 'table_record' ? selector.record_id : undefined
+    if (payload.kind === 'note' && record && wanted.has(record)) topic.set(entityId, record)
+  }
+  const all = [...notes, ...(topic.size ? (await store.session.listAnnotations({ target_ids: [...topic.keys()] })).map(markOf) : [])]
+  const out = new Map<string, UiNote[]>()
+  const names = all.length ? await zoneProfiles(store.session) : new Map<string, { name?: string | null }>()
+  for (const note of all.sort((a, b) => (a.envelope.created_at ?? 0) - (b.envelope.created_at ?? 0) || (a.envelope.created_seq ?? 0) - (b.envelope.created_seq ?? 0))) {
+    const record = topic.get(note.entityId) ?? topic.get(note.payload.target?.entity_id ?? '')
+    const text = note.payload.body?.trim()
+    if (!record || !text) continue
+    const at = note.envelope.created_at == null ? '' : new Date(note.envelope.created_at).toISOString()
+    out.set(record, [...out.get(record) ?? [], { at, by: note.payload.author_name?.trim() || names.get(who(note))?.name || personName(who(note)), text }])
+  }
+  return out
 }
 
 /** The tables a Block shows: a Block's source, a data control's bindings. */
@@ -133,6 +161,8 @@ export class BlockReader {
           this.data(pick.sourceId, name, title)
           const list = await readRecords(this.store, pick.sourceId, pick.ids)
           if (list.length !== pick.ids.length) throw new UiMacroError('RECORD_GONE', aiwsT('aiworkspace.uimacro.error.recordGone', { name: title }), name)
+          const notes = await recordNotes(this.store, pick.sourceId, pick.ids)
+          for (const { record } of list) record.notes = notes.get(record.record_id) ?? []
           return list
         }
         const list = await load()

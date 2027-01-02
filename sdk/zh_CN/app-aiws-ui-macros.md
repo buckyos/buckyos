@@ -86,7 +86,7 @@ export default async function main(ui) {
 | `form` | `.form()` | 正在填写、还没提交的表单，`{ values }`。有错误的字段时报错 |
 | `output` | `.value()` | HTML 控件声明的一个输出，名字写在 `output` |
 
-记录的形式是 `{ record_id, source_id, title, fields }`，`fields` 用字段名作键，选项显示为文字。
+记录的形式是 `{ record_id, source_id, title, fields, notes }`，`fields` 用字段名作键，选项显示为文字。`notes` 是这条记录的讨论，含回复，按时间从早到晚排列，每条是 `{ at, by, text }`：`at` 是 ISO 时间（UTC），`by` 是发言人的名字。没有讨论时是空数组。投票、点赞这类没有文字的不算。
 
 加上 `shown: true` 后，`record` 在没有选中记录、而这个 Block 按当前筛选只显示一条时返回这一条。`records` 返回这个 Block 显示的全部记录（最多 200 条，超出时报错）。适合“这一页就是这个任务”的页面。
 
@@ -118,6 +118,7 @@ const answer = await ui.dialog('ask', { topic: topics[0] }, { choices: { topic: 
 | `ui.callBackend(name, params)` | 启动绑定的后台宏，返回 `{ run_id, state: 'started' }` 或 `{ cancelled: true }`。一次点击只能启动一个 |
 | `ui.waitRun(run_id)` | 等本次启动的运行结束，返回 `{ run_id, state, error }` |
 | `ui.openRun(run_id)` | 打开一次运行的详情：输入、每一步的机器、输出和结束状态。编号可以来自以前记在表里的一行。关闭窗口后返回 `{ run_id, state, error }`，没结束的运行 `state` 是 `queued` 或 `running` |
+| `ui.sendToAgent(text)` | 把一件事交给点击者自己的 Agent，返回 `{ cancelled }` |
 | `ui.config` | 这个按钮的预设 |
 | `ui.page` | 按钮所在的页面，`{ id, title, params }` |
 | `ui.newPage` | 在 `createPage` 的 `rows` 里表示正在新建的页面 |
@@ -128,6 +129,8 @@ const answer = await ui.dialog('ask', { topic: topics[0] }, { choices: { topic: 
 写入和建页使用点击者自己的权限。`createPage` 和它的 `rows` 在一个提交里完成，中途失败不会留下半成品。脚本可能因为“查看当前内容”或“返回修改”从头再运行一遍，`save` 和 `createPage` 不会因此写两次。
 
 `callBackend` 核对参数后显示后台宏的确认窗口，列出版本、执行者和获准的命令。后台宏的声明写了 `confirm: false` 时直接启动。启动后关闭窗口不影响运行，按钮旁保留最近一次运行的入口。启动请求没有收到回复时，按钮要求先核实，不会自动再启动一次。
+
+`sendToAgent` 用于宏做不了的事，例如检查和配置一台机器。文字先显示在弹窗里，点击者可以修改，点“发送”后才发出。消息带上工作区和按钮的链接，随后打开 Agent 面板，之后的问答都在那里进行，宏拿不到结果。文字最长 12,000 个字符。没有自己的 Agent（例如访客）或离线时报错。
 
 需要在表里记一行运行时，前端宏和后台宏用同一个键，例如 `run_id`。两边写不同的列。前端宏写操作、对象和时间，后台宏写结果。后台宏不会覆盖启动以后被别人改过的单元格，写同一格会得到 `REVISION_CONFLICT`，需要人选择“重新写入结果”或“覆盖后写入”。
 

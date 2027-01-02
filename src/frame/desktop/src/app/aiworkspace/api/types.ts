@@ -699,6 +699,8 @@ export interface CommandRunStep {
   started_at?: string | null
   ended_at?: string | null
   command?: string | null
+  /** The same word by word; absent when it is too much to show. */
+  argv?: string[] | null
   cwd?: string | null
   account?: string | null
   op_id?: string

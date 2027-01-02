@@ -19,7 +19,7 @@ import { openPermissions } from '../permissions/requests'
 import { ALL_AUTO } from '@controls/placement'
 import { requestCoverDialog } from '../cover/cover'
 import { openJarvis } from '../jarvis/open'
-import { CONTEXT_HEADER, objectUrl } from '../jarvis/context'
+import { taskMessage } from '../jarvis/context'
 import { panelAgent, sendToPanelSession } from '../jarvis/session'
 import { listDirectory } from '../directory/listing'
 import { instantiatePage } from './pages'
@@ -503,11 +503,9 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
         if (typeof requestId !== 'string' || !ID_PATTERN.test(requestId) ||
           typeof text !== 'string' || !text.trim() || text.length > 12000) return limit()
         const workspace = store.session.workspaceId
-        const message = [text, '', CONTEXT_HEADER, 'workspace: ' + objectUrl(workspace),
-          'block: ' + objectUrl(workspace, id), 'request: ' + requestId].join('\n')
         const agent = await panelAgent()
         if (!agent) throw new Error(aiwsT('aiworkspace.jarvis.none') + ' ' + aiwsT('aiworkspace.jarvis.noneHint'))
-        await sendToPanelSession(agent, message, { workspace, requestId, check })
+        await sendToPanelSession(agent, taskMessage(workspace, id, text, requestId), { workspace, requestId, check })
         if (available(id)) openJarvis(store)
         return true
       }

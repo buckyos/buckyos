@@ -1,0 +1,1 @@
+{"content":{"bindings":{"items":{"entity_id":"todos","selector":{"filter":{"field_id":"task","op":"cmp","operator":"eq","value":{"$param":"task"}},"kind":"table_query"}}},"config":{"create_defaults":{"task":{"$param":"task"}},"mode":"list"},"kind":"todo","layout":{"mode":"data"},"title":"TODO"},"schema_version":1,"ws_type":"buckyos.container"}

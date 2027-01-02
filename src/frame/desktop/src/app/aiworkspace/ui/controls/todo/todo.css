@@ -73,6 +73,9 @@
 .aiws-root .aiws-todo-sub-add { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px dashed var(--cp-border); border-radius: 6px; background: none; color: var(--cp-text); min-width: 0; }
 .aiws-root .aiws-todo-sub-add:focus { border-style: solid; border-color: var(--cp-accent); outline: none; }
 .aiws-root .aiws-todo-sub-add:disabled { cursor: not-allowed; }
+.aiws-root .aiws-todo-own-text { font: inherit; font-size: 13px; line-height: 1.5; padding: 6px 8px; border: 1px solid var(--cp-border); border-radius: 6px; background: none; color: var(--cp-text);
+  min-width: 0; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; resize: vertical; }
+.aiws-root div.aiws-todo-own-text { background: var(--cp-surface-2, transparent); user-select: text; }
 
 /* a phone: targets a finger can hit */
 .aiws-ctl-sheet .aiws-status-look, .aiws-ctl-sheet .aiws-status-tool, .aiws-ctl-sheet .aiws-todo-sub-check { width: 40px; height: 40px; }

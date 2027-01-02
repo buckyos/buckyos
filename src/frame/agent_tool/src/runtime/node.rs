@@ -1589,6 +1589,12 @@ impl RemoteNodeTarget {
         self.client.query(op_id, None, 0, wait.as_millis() as u64).await.map(|(status, _)| status)
     }
 
+    /// How an operation stands, with what it has written to `channel` from `offset` on: waits up to `wait` for more of it.
+    pub async fn operation_output_from(&self, op_id: &str, channel: ExecutorChannel, offset: u64, wait: Duration) -> Result<(ExecutorOpStatus, Vec<u8>), ExecutorError> {
+        let (status, chunk) = self.client.query(op_id, Some(channel), offset, wait.as_millis() as u64).await?;
+        Ok((status, chunk.map(|(data, _)| data).unwrap_or_default()))
+    }
+
     pub async fn cancel_operation(&self, op_id: &str) -> Result<ExecutorOpStatus, ExecutorError> {
         self.client.cancel(op_id).await
     }

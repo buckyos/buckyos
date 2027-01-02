@@ -1,0 +1,53 @@
+export const contract = {
+  blocks: { versions: { kind: 'records', shown: true, title: '版本列表', optional: true }, hidden: { kind: 'records', shown: true, title: '收起的版本', optional: true } },
+  dialogs: { ask: { title: '新建版本', submit: '新建', description: '建立版本文件夹、自由工作台和操作记录。任务页在创建任务时再建。', fields: [
+    { name: 'name', type: 'line', title: '名称', placeholder: '例如 0.8.0' },
+    { name: 'base', type: 'line', title: '目标分支', optional: true, placeholder: '例如 release/0.8', description: '主仓从它开始。不填时用仓库表里的目标分支。' },
+    { name: 'note', type: 'text', title: '说明', optional: true, max: 2000 },
+    { name: 'current', type: 'boolean', title: '设为默认版本', optional: true },
+  ] } },
+  samples: { version: { title: '版本样板' } },
+  tables: { versions: { title: '版本表' } },
+}
+
+export default async function main(ui) {
+  const known = [...(await ui.block('versions').records()) ?? [], ...(await ui.block('hidden').records()) ?? []]
+  const answer = await ui.dialog('ask', { current: known.length === 0 })
+  if (answer.cancelled) return
+  const { name, base, note, current } = answer.values
+  const others = current ? known.filter((one) => one.fields.默认).map((one) => ({ id: one.record_id, fields: { 默认: false } })) : []
+  const page = await ui.createPage('version', {
+    key: name, title: name, params: { version: name }, open: true,
+    rows: { versions: [{ key: name, fields: { 标识: name, 名称: name, 工作台: ui.newPage, 状态: '进行中', 默认: Boolean(current), 目标分支: base, 说明: note, 创建时间: new Date().toISOString() } }, ...others] },
+  })
+  return ui.notice(page.created ? '已新建「' + name + '」。' : '已有名为「' + name + '」的版本，已打开它。')
+}
+
+/* What several of the front-end macros share; `macros.mjs` puts it after each of them. */
+
+/** Start a background macro and keep its line in the record of operations: what was asked is written here, what came of it
+ * by the macro, and by this page when it did not get that far. */
+async function logged(ui, backend, params, fields, more = {}) {
+  const run = await ui.callBackend(backend, params)
+  if (run.cancelled) return
+  await ui.save({ ops: [{ key: run.run_id, fields: { ...fields, 运行: run.run_id, 时间: new Date().toISOString() } }], ...more })
+  const end = await ui.waitRun(run.run_id)
+  if (end.state !== 'succeeded') await ui.save({ ops: [{ key: run.run_id, fields: ending(end) }] })
+}
+
+/** Why the directory cannot be used now, if it cannot. */
+const notReady = (f) => (!f.目录 ? '请先点「准备开发环境」。' : /^(缺少|要重新准备)/.test(f.环境 ?? '') ? '环境还不能用：' + f.环境 + '。请处理后再点一次「准备开发环境」。' : '')
+
+/** Who is offered to do it: what the task was last done by, else what the button is set to; and how this machine starts them. */
+const whoOf = (ui, f) => ({
+  agent: ['codex', 'claude'].includes(f.执行者) ? f.执行者 : ui.config.agent, model: f.模型 || ui.config.model || '', effort: f.推理强度 || ui.config.effort || '默认',
+  command: f.执行命令 || '再点一次「准备开发环境」后，这里显示这台机器启动执行者的命令。',
+})
+const who = ({ agent, model, effort }) => ({ agent, ...(model ? { model } : {}), effort })
+/** The task keeps what it was done by, for the next time. */
+const remembered = (task, { agent, model, effort }) => ({ tasks: [{ id: task.record_id, fields: { 执行者: agent, 模型: model, 推理强度: effort } }] })
+
+/** What people wrote in the notes of a record, oldest first, as the executor reads it. */
+const said = (record) => (record?.notes ?? []).map((note) => '[' + String(note.at ?? '').slice(0, 16).replace('T', ' ') + '] ' + (note.by || '有人') + '：' + note.text).join('\n\n').slice(-12000)
+
+const ending = ({ state, error }) => ({ 结果: { cancelled: '已取消', interrupted: '已中断' }[state] ?? '失败', 报告: error?.detail ?? '' })

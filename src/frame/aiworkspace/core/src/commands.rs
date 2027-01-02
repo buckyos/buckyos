@@ -368,7 +368,44 @@ fn token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
 }
 
+/// The text without the credentials in it. In JSON (one value or several, the way a command prints them) every string is
+/// cleaned by itself: a rule that takes the rest of a line would take the rest of the document, which is often one line.
 pub fn redact(text: &str) -> String {
+    redact_json(text).unwrap_or_else(|| redact_text(text))
+}
+
+/// Only the strings that had a credential change; the answer is JSON again. `None`: the text is not JSON.
+fn redact_json(text: &str) -> Option<String> {
+    let mut values = serde_json::Deserializer::from_str(text).into_iter::<serde::de::IgnoredAny>();
+    if !text.contains('"') || values.any(|v| v.is_err()) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('"') {
+        let mut escaped = false;
+        let closing = rest[start + 1..].find(|c: char| {
+            let closes = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            closes
+        })?;
+        let end = start + closing + 2;
+        let literal = &rest[start..end];
+        let value: String = serde_json::from_str(literal).ok()?;
+        let clean = redact(&value);
+        out.push_str(&rest[..start]);
+        if clean == value {
+            out.push_str(literal);
+        } else {
+            out.push_str(&serde_json::to_string(&clean).ok()?);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+fn redact_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut private_key = false;
     for line in text.split_inclusive('\n') {
@@ -529,5 +566,28 @@ mod tests {
         );
         // i18n-exempt: sample log input checks that redaction preserves ordinary CJK text.
         assert_eq!(redact("ok 正常 mail a@b.c"), "ok 正常 mail a@b.c");
+    }
+
+    #[test]
+    fn json_without_its_secrets_is_still_json() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let key = "-----BEGIN PRIVATE KEY-----\nxx\n-----END PRIVATE KEY-----";
+        let issues = json!({ "nodes": [
+            { "body": "call it with `Authorization: Bearer abc.def`\nthen \"go\"", "number": 1 },
+            { "body": format!("log:\n{token}\nend"), "number": 2 },
+            { "body": format!("a\n{key}\nb"), "number": 3 },
+            { "body": json!({ "header": "Authorization: Basic eHg=", "next": 1 }).to_string(), "number": 4 },
+        ], "more": false });
+        let clean = json!({ "nodes": [
+            { "body": "call it with `Authorization: Bearer [redacted]\nthen \"go\"", "number": 1 },
+            { "body": "log:\n[redacted]\nend", "number": 2 },
+            { "body": "a\n[redacted]\nb", "number": 3 },
+            { "body": json!({ "header": "Authorization: Basic [redacted]", "next": 1 }).to_string(), "number": 4 },
+        ], "more": false });
+        let read = |t: &str| serde_json::from_str::<Value>(&redact(t)).unwrap();
+        assert_eq!(read(&format!("{issues}\n")), clean);
+        assert_eq!(read(&serde_json::to_string_pretty(&issues).unwrap()), clean);
+        assert_eq!(redact(&format!("{{\"a\":\"{token}\"}}\n{{\"n\": 1.50, \"b\":\"\\u4e00\\\\\"}}\n")), "{\"a\":\"[redacted]\"}\n{\"n\": 1.50, \"b\":\"\\u4e00\\\\\"}\n");
+        assert_eq!(redact(r#"{"a": "Authorization: Bearer abc"#), r#"{"a": "Authorization: Bearer [redacted]"#);
     }
 }
