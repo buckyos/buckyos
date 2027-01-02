@@ -25,6 +25,12 @@
 .aiws-dr-table-note { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .aiws-root button.aiws-dr-add { display: inline-flex; align-items: center; gap: 4px; }
 .aiws-dr-code { margin: 4px 0 0; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--aiws-mono); }
+.aiws-dr-tree { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 0; }
+.aiws-dr-tree > div { display: contents; }
+.aiws-dr-tree > div > dt { color: var(--cp-muted); }
+.aiws-dr-tree > div > dd { margin: 0; min-width: 0; }
+.aiws-dr-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.aiws-dr-arg { margin: 4px 0; padding-inline-start: 8px; border-inline-start: 2px solid var(--cp-border); }
 .aiws-dr-people { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; }
 .aiws-dr-people .aiws-chip { display: inline-flex; align-items: center; gap: 4px; }
 .aiws-dr-section, .aiws-dr-progress { display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; }

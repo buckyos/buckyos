@@ -1,0 +1,42 @@
+export const contract = {
+  blocks: { repos: { kind: 'records', title: '仓库', shown: true } },
+}
+
+export default async function main(ui) {
+  const repos = (await ui.block('repos').records()).filter(({ fields }) => fields.布局 !== '不参与开发').map(({ fields }) => fields.名称)
+  if (!repos.length) return ui.notice('请先添加仓库。')
+  const sent = await ui.sendToAgent([
+    '准备机器：让这个工作区的宏能在分配给你的机器上准备环境、生成计划和执行任务。参与开发的仓库：' + repos.join('、') + '。',
+    '按手册 aiworkspace_run 的 references/stages.md 里「Prepare the machines of the VibeCoding console」一节做。先看清每台机器上有什么、缺什么，装好项目工具。再一次问清我：仓库和任务目录放在哪，用哪个执行者，允许它执行哪些命令，开工前要装哪些依赖。我回答以后才写机器上的配置，最后检查一遍，告诉我结果。',
+  ].join('\n\n'))
+  if (!sent.cancelled) return ui.notice('已发给你的 Agent，请在对话里回答它的问题。')
+}
+
+/* What several of the front-end macros share; `macros.mjs` puts it after each of them. */
+
+/** Start a background macro and keep its line in the record of operations: what was asked is written here, what came of it
+ * by the macro, and by this page when it did not get that far. */
+async function logged(ui, backend, params, fields, more = {}) {
+  const run = await ui.callBackend(backend, params)
+  if (run.cancelled) return
+  await ui.save({ ops: [{ key: run.run_id, fields: { ...fields, 运行: run.run_id, 时间: new Date().toISOString() } }], ...more })
+  const end = await ui.waitRun(run.run_id)
+  if (end.state !== 'succeeded') await ui.save({ ops: [{ key: run.run_id, fields: ending(end) }] })
+}
+
+/** Why the directory cannot be used now, if it cannot. */
+const notReady = (f) => (!f.目录 ? '请先点「准备开发环境」。' : /^(缺少|要重新准备)/.test(f.环境 ?? '') ? '环境还不能用：' + f.环境 + '。请处理后再点一次「准备开发环境」。' : '')
+
+/** Who is offered to do it: what the task was last done by, else what the button is set to; and how this machine starts them. */
+const whoOf = (ui, f) => ({
+  agent: ['codex', 'claude'].includes(f.执行者) ? f.执行者 : ui.config.agent, model: f.模型 || ui.config.model || '', effort: f.推理强度 || ui.config.effort || '默认',
+  command: f.执行命令 || '再点一次「准备开发环境」后，这里显示这台机器启动执行者的命令。',
+})
+const who = ({ agent, model, effort }) => ({ agent, ...(model ? { model } : {}), effort })
+/** The task keeps what it was done by, for the next time. */
+const remembered = (task, { agent, model, effort }) => ({ tasks: [{ id: task.record_id, fields: { 执行者: agent, 模型: model, 推理强度: effort } }] })
+
+/** What people wrote in the notes of a record, oldest first, as the executor reads it. */
+const said = (record) => (record?.notes ?? []).map((note) => '[' + String(note.at ?? '').slice(0, 16).replace('T', ' ') + '] ' + (note.by || '有人') + '：' + note.text).join('\n\n').slice(-12000)
+
+const ending = ({ state, error }) => ({ 结果: { cancelled: '已取消', interrupted: '已中断' }[state] ?? '失败', 报告: error?.detail ?? '' })

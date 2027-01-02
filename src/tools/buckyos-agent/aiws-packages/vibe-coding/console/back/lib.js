@@ -1,4 +1,5 @@
 const clip = (value, max) => { const text = String(value ?? '').trim(); return text.length > max ? text.slice(0, max - 1) + '…' : text }
+const last = (value, max) => { const text = String(value ?? '').trim(); return text.length > max ? '…' + text.slice(1 - max) : text }
 const line = (value, max = 200) => clip(String(value ?? '').replace(/\s+/g, ' '), max)
 const rowsOf = (aiws, name) => aiws.input(name).rows()
 
@@ -13,7 +14,7 @@ async function answered(aiws, name, argv, options, missing) {
   const done = await aiws.exec(name, argv, options)
   if (done.simulated) throw Error('预览不执行命令，请用试运行。')
   if (done.state !== 'exited' || done.exit_code !== 0) {
-    throw Error([done.exit_code == null ? done.error?.detail || done.state : '退出码 ' + done.exit_code, done.state === 'start_failed' ? missing : '', clip(done.stderr, 2000)].filter(Boolean).join('　'))
+    throw Error([done.exit_code == null ? done.error?.detail || done.state : '退出码 ' + done.exit_code, done.state === 'start_failed' ? missing : '', last(done.stderr, 2000)].filter(Boolean).join('　'))
   }
   if (done.stdout_truncated) throw Error(name + ' 的输出太长，没有读完整。')
   return JSON.parse(done.stdout)
@@ -40,11 +41,25 @@ const common = (aiws, task) => ({
 
 /** The project tool on the machine chosen for this run: it answers one JSON object, or says why not. One that does not say
  * which it is does not make the checks asked for here. */
-const TOOL = 4
+const TOOL = 5
 async function onDevice(aiws, action, args) {
   const done = await answered(aiws, 'workspace', [JSON.stringify({ action, args, run_id: aiws.request.run_id })], { runtime: aiws.request.params.runtime }, '请工作区主人在工作区配置里点「准备机器」。')
-  if (!(done.tool >= TOOL)) throw Error('用到的 aiws-workspace 太旧，不会装依赖，也不会核对归属、提交和候选包。请工作区主人在工作区配置里点「准备机器」，换上新的。')
+  if (!(done.tool >= TOOL)) throw Error('用到的 aiws-workspace 太旧，不会选模型和推理强度，不会推送分支，执行时也看不到过程。请工作区主人在工作区配置里点「准备机器」，换上新的。')
   return done
+}
+
+/** Who is asked to do it, as the person chose: the machine turns the model and the effort into arguments of its command. */
+function chosen(aiws) {
+  const { agent, model, effort } = aiws.request.params
+  return { agent, ...(model ? { model } : {}), ...(effort && effort !== '默认' ? { effort } : {}) }
+}
+const byWhom = (aiws) => Object.values(chosen(aiws)).join(' · ')
+
+/** Where the task's branch of its main repository is: how far from where it started, and whether `origin` has it. */
+function branchOf(task, repos) {
+  const main = repos.find((repo) => repo.name === subjectRepo(task))
+  if (!task.分支 || !main) return { 提交数: null, 推送: '' }
+  return { 提交数: main.ahead ?? null, 推送: main.unpushed == null ? '还没有推送' : main.unpushed ? '有 ' + main.unpushed + ' 个提交没有推送' : '已推送 ' + main.head.slice(0, 12) }
 }
 
 /** A task with its directory on its machine, ready to be worked in: the request the machine checks it by. */
@@ -68,7 +83,8 @@ function evidence(task, done) {
     '设备：' + done.host + '（' + done.system + '）', '目录：' + task.目录,
     ...(task.分支 ? ['分支：' + task.分支] : ['检查的对象：' + subjectOf(task)]),
     ...(done.package ? ['候选包：' + done.package.name + '　sha256 ' + done.package.sha256] : []),
-    ...done.repos.map((repo) => '- ' + repo.name + '　' + repo.head + (repo.commits ? '　新增 ' + repo.commits + ' 个提交' : '') + (repo.dirty ? '　有未提交的改动' : '')),
+    ...(done.command ? ['执行命令：' + done.command] : []),
+    ...done.repos.flatMap((repo) => ['- ' + repo.name + '　' + repo.head + (repo.commits?.length ? '　新增 ' + repo.commits.length + ' 个提交' : '') + (repo.dirty ? '　有未提交的改动' : ''), ...(repo.commits ?? []).map((one) => '  - ' + one)]),
   ].join('\n')
 }
 

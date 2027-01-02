@@ -152,7 +152,7 @@ const subjectLists = new WeakMap<WorkspaceSession, Promise<Subject[]>>()
 type Profile = { name?: string; avatar?: string }
 const profiles = new WeakMap<WorkspaceSession, { at: number; promise: Promise<Map<string, Profile>> }>()
 
-function zoneProfiles(session: WorkspaceSession) {
+export function zoneProfiles(session: WorkspaceSession) {
   const known = profiles.get(session)
   if (known && Date.now() - known.at < 60_000) return known.promise
   const promise = fetchUserList().then(({ data }) => {

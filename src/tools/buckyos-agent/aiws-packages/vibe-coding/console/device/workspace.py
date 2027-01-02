@@ -20,6 +20,10 @@ of this machine are; a request names them:
                          "report": ["codex", "exec", "--sandbox", "read-only", "-"]}}
   }
 
+An Agent may be told which model to use and how hard to think: `agents.<name>.model` and `agents.<name>.effort` are the
+arguments that say so, with `{}` where the value goes. Without them `claude` gets `--model {}` and `--effort {}`, `codex`
+`-m {}` and `-c model_reasoning_effort={}`.
+
 `setup` makes one directory per task under `root`: a worktree of the main repository, worktrees of sibling repositories
 beside it, submodules inside it, and places the private files listed for them. They are on the task's own branch, or at
 the commit the task looks at (a pull request's head, a commit, the target branch). Asked again it keeps the directory, the
@@ -27,7 +31,8 @@ branches and every file it finds. A directory and a branch belong to the task th
 the same name in another workspace, is refused. Then it runs the commands a repository lists under `prepare`, such as the
 installation of what it depends on; not for a pull request, whose code nobody has looked at yet. `run` starts an Agent
 there with a prompt on its stdin, after it found the branch, the commit, the required private files and the candidate
-package to be what the request says. Both give what they start the variables under `env`. `aiws-workspace check
+package to be what the request says. What the Agent says while it works goes to stderr as it comes; the answer tells the
+command line it was started with and the commits it left. `push` sends the task's branches to `origin`, and nothing else. Both give what they start the variables under `env`. `aiws-workspace check
 [repository …]` tells what this machine lacks for them. Neither the content nor the place of a private file is ever answered.
 """
 
@@ -40,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
@@ -48,9 +54,16 @@ REPORT_LIMIT = 24_000
 GUIDE_LIMIT = 4_000
 OUTPUT_LIMIT = 2_000
 GUIDES = ("AGENTS.md", "CLAUDE.md")
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 # the macros of the console refuse a tool that answers a lower number: it does not make the checks they ask for
-TOOL = 4
+TOOL = 5
+# what is passed on of an Agent at work; the machine keeps 1 MiB of a stream, and the refusal is the last of it
+SPOKEN_LIMIT = 400_000
+# how the command lines of the Agents take a model and an effort, when the configuration does not say
+OPTIONS = {"claude": {"model": ["--model", "{}"], "effort": ["--effort", "{}"]},
+           "codex": {"model": ["-m", "{}"], "effort": ["-c", "model_reasoning_effort={}"]}}
+CHOSEN = {"model": "模型", "effort": "推理强度"}
+CHOICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")
 CONFIG = ".aiws-workspace.json"
 LOCK = ".vibe-console.lock"
 MARK = ".vibe-console.json"
@@ -201,7 +214,8 @@ class Machine:
                 file = home / name
                 if file.is_file() and not file.is_symlink():
                     guide.append({"path": name, "text": file.read_text("utf-8", "replace")[:GUIDE_LIMIT]})
-        return {"dir": str(directory), "branch": branch, "repos": done, "files": files, "missing": missing, "prepared": steps, "guide": guide, "package": known(package)}
+        return {"dir": str(directory), "branch": branch, "repos": done, "files": files, "missing": missing, "prepared": steps, "guide": guide, "package": known(package),
+                "agents": self.described_agents()}
 
     def variables(self, name):
         """What a program of this repository is started with."""
@@ -290,7 +304,15 @@ class Machine:
 
     def described(self, directory, path, repo, branch, base, reused, **more):
         return {"name": repo["name"], "role": repo["role"], "dir": path.relative_to(directory).as_posix(), "branch": branch or "",
-                "base": base, "head": out(path, "rev-parse", "HEAD"), "reused": reused, **more}
+                "base": base, "head": out(path, "rev-parse", "HEAD"), "reused": reused, **more, **self.ahead(path, branch, more.get("base_commit"))}
+
+    def ahead(self, path, branch, base):
+        """How far a branch is from where it started, and from what `origin` was last sent: None when it never was."""
+        if not branch:
+            return {}
+        count = lambda since: int(out(path, "rev-list", "--count", f"{since}..HEAD"))
+        sent = self.found(path, f"refs/remotes/origin/{branch}")
+        return {"ahead": count(base) if base and self.found(path, base) else None, "unpushed": count(sent) if sent else None}
 
     def take(self, checkout, branch, start, args):
         """How Git takes the task's branch: the one there is when it is this task's or a person named it, else a new one."""
@@ -395,8 +417,9 @@ class Machine:
             path = inside(directory, directory / relative(repo["dir"], "仓库目录"), "仓库目录")
             if not (path / ".git").exists():
                 raise Refused(f"{repo['dir']} 不在了，请重新准备开发环境。")
-            states.append({"name": repo["name"], "dir": repo["dir"], "branch": out(path, "rev-parse", "--abbrev-ref", "HEAD"),
-                           "head": out(path, "rev-parse", "HEAD"), "dirty": bool(out(path, "status", "--porcelain"))})
+            branch = out(path, "rev-parse", "--abbrev-ref", "HEAD")
+            states.append({"name": repo["name"], "dir": repo["dir"], "branch": branch, "head": out(path, "rev-parse", "HEAD"), "dirty": bool(out(path, "status", "--porcelain")),
+                           **self.ahead(path, repo.get("branch") and branch, repo.get("base_commit"))})
         return states
 
     def ready(self, directory, args):
@@ -420,14 +443,45 @@ class Machine:
                 raise Refused(f"{'、'.join(dirty)} 有没提交的改动，结果不能代表要检查的提交。请先处理这些改动。")
         return states
 
+    def command(self, name, mode, chosen, check=True):
+        """The command line an Agent is started with: the one of the configuration, with the model and the effort asked for."""
+        modes = self.agents.get(name, {})
+        command = modes.get(mode)
+        if not command:
+            there = "、".join(one for one, known in self.agents.items() if known.get(mode))
+            raise Refused(f"这台机器的 {CONFIG} 里没有 {name} 的 {mode} 命令，" + (f"执行者请选 {there}，或先加上。" if there else "请先加上。"))
+        command = list(command)
+        kind = Path(command[0]).stem.lower()
+        # Claude Code says nothing until it ends unless it is asked for a stream
+        if kind == "claude" and "--output-format" in command[:-1] and command[command.index("--output-format") + 1] == "json":
+            command[command.index("--output-format") + 1] = "stream-json"
+            command += [] if "--verbose" in command else ["--verbose"]
+        extra = []
+        for key, what in CHOSEN.items():
+            value = chosen.get(key)
+            if not value:
+                continue
+            if check and not CHOICE.fullmatch(value):
+                raise Refused(f"{what}只能用英文、数字和 . _ : / - [ ]：{value}")
+            form = modes.get(key) or OPTIONS.get(kind, OPTIONS.get(name, {})).get(key)
+            if not form:
+                if not check:
+                    continue
+                raise Refused(f"不知道怎么把{what}告诉 {name}。请在 {CONFIG} 的 agents.{name}.{key} 里写上参数，例如 [\"--model\", \"{{}}\"]，或不选{what}。")
+            extra += [part.replace("{}", value) for part in form]
+        at = len(command) - 1 if command[-1] == "-" else len(command)
+        return command[:at] + extra + command[at:]
+
+    def described_agents(self):
+        """How each Agent of this machine is started, for people to read."""
+        asked = {key: "<" + what + ">" for key, what in CHOSEN.items()}
+        return {name: {mode: " ".join(self.command(name, mode, asked, check=False)) for mode in ("change", "report") if modes.get(mode)} for name, modes in self.agents.items()}
+
     def run(self, args):
         directory = self.task_dir(args["dir"])
         if not directory.is_dir():
             raise Refused("这台机器上没有这个任务的目录，请先准备开发环境，或选原来的机器。")
-        command = self.agents.get(args["agent"], {}).get(args["mode"])
-        if not command:
-            there = "、".join(name for name, modes in self.agents.items() if modes.get(args["mode"]))
-            raise Refused(f"这台机器的 {CONFIG} 里没有 {args['agent']} 的 {args['mode']} 命令，" + (f"执行者请选 {there}，或先加上。" if there else "请先加上。"))
+        command = self.command(args["agent"], args["mode"], args)
         repos = args["repos"]
         with self.only_one(directory):
             self.owned(directory, args.get("owner"), made=True)
@@ -439,17 +493,35 @@ class Machine:
             program = shutil.which(command[0], path=env.get("PATH"))
             if not program:
                 raise Refused(f"这台机器上找不到 {command[0]}。")
-            done = subprocess.run([program, *command[1:]], cwd=home, env=env, input=args["prompt"].replace("{{候选包}}", package["path"] if package else ""),
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace")
+            print("$ " + " ".join(command), file=sys.stderr, flush=True)
+            code, said, errors = converse([program, *command[1:]], home, env, args["prompt"].replace("{{候选包}}", package["path"] if package else ""))
             after = self.state(directory, repos)
             has = [content(directory / repo["dir"]) for repo in repos]
-        report, denied = told(done.stdout.strip())
-        if done.returncode:
-            raise Refused(f"{args['agent']} 退出码 {done.returncode}：{(done.stderr or report).strip()[-2000:]}")
+        report, denied = told(said.strip())
+        if code:
+            raise Refused(f"{args['agent']} 退出码 {code}：{(errors or report).strip()[-2000:]}")
         for repo, was in zip(after, before):
-            repo["commits"] = int(out(directory / repo["dir"], "rev-list", "--count", f"{was['head']}..{repo['head']}")) if was["head"] != repo["head"] else 0
-        return {"report": report[-REPORT_LIMIT:], "truncated": len(report) > REPORT_LIMIT, "denied": denied, "repos": after, "package": known(package),
+            repo["commits"] = out(directory / repo["dir"], "log", "--format=%h %s", "--max-count=50", f"{was['head']}..{repo['head']}").splitlines() if was["head"] != repo["head"] else []
+        return {"report": report[-REPORT_LIMIT:], "truncated": len(report) > REPORT_LIMIT, "denied": denied, "repos": after, "package": known(package), "command": " ".join(command),
                 "changed": had != has or any(a["head"] != b["head"] for a, b in zip(after, before))}
+
+    def push(self, args):
+        """The task's branches as they are, to `origin`: what a person asked for, and the only thing this tool sends anywhere."""
+        directory = self.task_dir(args["dir"])
+        if not directory.is_dir():
+            raise Refused("这台机器上没有这个任务的目录，请先准备开发环境，或选原来的机器。")
+        repos = args["repos"]
+        with self.only_one(directory):
+            self.owned(directory, args.get("owner"), made=True)
+            self.ready(directory, args)
+            mine = [repo for repo in repos if repo.get("branch") and repo.get("role") != "submodule"]
+            if not mine:
+                raise Refused("这个任务没有开发分支，没有可推送的。")
+            for repo in mine:
+                done = git(directory / repo["dir"], "push", "--quiet", "--set-upstream", "origin", f"refs/heads/{repo['branch']}", ok=None)
+                if done.returncode:
+                    raise Refused(f"{repo['name']} 的 {repo['branch']} 没有推送成功：{(done.stderr or done.stdout).strip()[-600:]}")
+            return {"pushed": [repo["name"] for repo in mine], "repos": self.state(directory, repos)}
 
     def inspect(self, args):
         directory = self.task_dir(args["dir"])
@@ -473,16 +545,78 @@ class Machine:
         return {"problems": problems, "agents": agents}
 
 
-def told(text):
-    """What an Agent said, and which of its commands nobody had allowed: Claude Code says both with `--output-format json`."""
+def event(line):
+    """A line of Claude Code's `--output-format json` or `stream-json`; None for any other text."""
     try:
-        said = json.loads(text)
+        said = json.loads(line)
     except ValueError:
+        return None
+    return said if isinstance(said, dict) and isinstance(said.get("type"), str) else None
+
+
+def gist(tool, given):
+    """What a tool was used on, in one line."""
+    given = given if isinstance(given, dict) else {}
+    line = " ".join(str(given.get("command") or given.get("file_path") or given.get("pattern") or given.get("url") or given.get("query") or given.get("description") or "").split())[:160]
+    return f"{tool}：{line}" if line else tool
+
+
+def spoken(line):
+    """What a line an Agent wrote tells a person who is watching; nothing for what is only for programs."""
+    said = event(line)
+    if said is None:
+        return line.rstrip()
+    if said["type"] == "system":
+        return f"模型 {said['model']}" if said.get("subtype") == "init" and said.get("model") else ""
+    if said["type"] != "assistant":
+        return ""
+    parts = (said.get("message") or {}).get("content") or []
+    lines = [str(part.get("text") or "").strip() if part.get("type") == "text" else "▸ " + gist(part.get("name") or "", part.get("input")) if part.get("type") == "tool_use" else "" for part in parts if isinstance(part, dict)]
+    return "\n".join(line for line in lines if line)
+
+
+def converse(command, cwd, env, prompt):
+    """Starts an Agent with its prompt and waits for it. What it says meanwhile is passed on to stderr, for whoever follows
+    the run; the exit code and everything it wrote are the answer."""
+    child = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    kept = {"stdout": [], "stderr": []}
+    passed = [0]
+    passing = threading.Lock()
+
+    def feed():
+        try:
+            child.stdin.write(prompt)
+            child.stdin.close()
+        except OSError:
+            pass
+
+    def listen(name):
+        for line in getattr(child, name):
+            kept[name].append(line)
+            shown = spoken(line)
+            if not shown:
+                continue
+            # both of its streams are passed on: a line of one does not end inside a line of the other
+            with passing:
+                if passed[0] <= SPOKEN_LIMIT:
+                    passed[0] += len(shown)
+                    sys.stderr.write((shown if passed[0] <= SPOKEN_LIMIT else "（过程太长，后面的不再显示）") + "\n")
+                    sys.stderr.flush()
+
+    threads = [threading.Thread(target=feed), threading.Thread(target=listen, args=("stdout",)), threading.Thread(target=listen, args=("stderr",))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return child.wait(), "".join(kept["stdout"]), "".join(kept["stderr"])
+
+
+def told(text):
+    """What an Agent said, and which of its commands nobody had allowed: Claude Code says both in its last line."""
+    said = event(text) or next((one for one in map(event, reversed(text.splitlines())) if one and one["type"] == "result"), None)
+    if not said or said["type"] != "result":
         return text, []
-    if not isinstance(said, dict) or said.get("type") != "result":
-        return text, []
-    asked = [(one.get("tool_name") or "", one.get("tool_input") or {}) for one in said.get("permission_denials") or []]
-    names = [f"{tool}：{line}" if (line := " ".join(str(given.get("command") or given.get("file_path") or given.get("url") or given.get("query") or "").split())[:160]) else tool for tool, given in asked]
+    names = [gist(one.get("tool_name") or "", one.get("tool_input")) for one in said.get("permission_denials") or []]
     return str(said.get("result") or "").strip(), list(dict.fromkeys(names))[:30]
 
 
@@ -525,7 +659,7 @@ def main(argv):
         config = json.loads((Path.home() / CONFIG).read_text("utf-8-sig"))
     except FileNotFoundError:
         raise Refused(f"这台机器的用户目录下没有 {CONFIG}。请在工作区配置里点「准备机器」，或按控制台说明写好它。") from None
-    actions = {"setup": Machine.setup, "run": Machine.run, "inspect": Machine.inspect, "check": Machine.check}
+    actions = {"setup": Machine.setup, "run": Machine.run, "push": Machine.push, "inspect": Machine.inspect, "check": Machine.check}
     action = actions.get(request.get("action"))
     if action is None:
         raise Refused(f"没有这项操作：{request.get('action')}")

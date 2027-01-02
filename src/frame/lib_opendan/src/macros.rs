@@ -27,6 +27,8 @@ const CHECK_LIMIT: Duration = Duration::from_secs(10);
 const REACH_STARTED: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_secs(5);
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
+const SAID_KEEP: usize = 24 * 1024;
+const SAID_EVERY: Duration = Duration::from_secs(2);
 const LOG_MAX: usize = 64 * 1024;
 const OUTPUT_MAX: u64 = 1024 * 1024;
 const OUTPUT_CALL_MAX: usize = 3 * 1024 * 1024;
@@ -897,6 +899,7 @@ impl MacroRun {
         }
         let begun = Instant::now();
         let mut lost_since: Option<Instant> = None;
+        let mut said = Said::default();
         loop {
             if let Some(s) = status.as_ref().filter(|s| s.state.is_terminal()) {
                 return self.outcome_of(id, store, s, &started).await;
@@ -907,7 +910,7 @@ impl MacroRun {
             let asked = match self.device(id).await {
                 Ok(d) if d.node.store_id() != store => return Ended::Unknown("operation ledger changed during execution".into()),
                 Ok(d) => tokio::select! {
-                    r = d.node.operation(op_id, POLL) => r,
+                    r = said.follow(&d.node, op_id) => r,
                     _ = self.halted() => continue,
                 },
                 Err(e) => Err(ExecutorError::new(ExecutorErrorCode::Unavailable, e.to_string())),
@@ -916,6 +919,7 @@ impl MacroRun {
                 Ok(s) => {
                     lost_since = None;
                     status = Some(s);
+                    said.tell(self, &step["key"]).await;
                 }
                 Err(e)
                     if matches!(
@@ -1160,6 +1164,66 @@ impl MacroRun {
 }
 
 /// Puts what a copy has moved into the run's record, and stops it with the run.
+/// What a command prints while it is at work: the end of each stream, told to the service for whoever follows the run.
+/// The command's own outcome is read in full when it ends; this is only to look at meanwhile.
+#[derive(Default)]
+struct Said {
+    /// stdout, stderr: how far each was read, and the end of it.
+    streams: [(u64, Vec<u8>); 2],
+    fresh: bool,
+    told: Option<Instant>,
+    /// The service does not take it: nothing more is read for it.
+    deaf: bool,
+}
+
+impl Said {
+    /// How the operation stands. Waits for what it says next: on stderr, where a tool says what it is doing; stdout is
+    /// looked at after it.
+    async fn follow(&mut self, node: &RemoteNodeTarget, op_id: &str) -> std::result::Result<ExecutorOpStatus, ExecutorError> {
+        if self.deaf {
+            return node.operation(op_id, POLL).await;
+        }
+        let mut got = false;
+        let mut read = |kept: &mut (u64, Vec<u8>), data: Vec<u8>| {
+            got |= !data.is_empty();
+            kept.0 += data.len() as u64;
+            kept.1.extend_from_slice(&data);
+            let over = kept.1.len().saturating_sub(SAID_KEEP);
+            let cut = (over..kept.1.len()).find(|&i| over == 0 || kept.1[i] & 0xC0 != 0x80).unwrap_or(over);
+            kept.1.drain(..cut);
+        };
+        let (status, data) = node.operation_output_from(op_id, ExecutorChannel::Stderr, self.streams[1].0, POLL).await?;
+        read(&mut self.streams[1], data);
+        let (status, data) = match node.operation_output_from(op_id, ExecutorChannel::Stdout, self.streams[0].0, Duration::ZERO).await {
+            Ok(more) => more,
+            Err(_) => (status, Vec::new()),
+        };
+        read(&mut self.streams[0], data);
+        if got {
+            self.fresh = true;
+            if !status.state.is_terminal() {
+                // much said at once is read in a few larger pieces
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        }
+        Ok(status)
+    }
+
+    async fn tell(&mut self, run: &MacroRun, key: &Value) {
+        if !self.fresh || self.deaf || self.told.is_some_and(|at| at.elapsed() < SAID_EVERY) {
+            return;
+        }
+        let text = |i: usize| String::from_utf8_lossy(&self.streams[i].1).into_owned();
+        let p = json!({ "workspace_id": run.ws, "run_id": run.run_id, "attempt": run.attempt, "phase": "progress", "key": key, "stdout": text(0), "stderr": text(1) });
+        // once: the next piece says the same and more
+        if let Err(e) = run.service.call("proc.step", p).await {
+            self.deaf = e.answered && e.code != "RUN_CANCELLED";
+        }
+        self.fresh = false;
+        self.told = Some(Instant::now());
+    }
+}
+
 struct CopyProgress<'a> {
     run: &'a MacroRun,
     key: &'a Value,

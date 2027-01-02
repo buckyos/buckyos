@@ -108,7 +108,7 @@ class WorkspaceTool(unittest.TestCase):
         report = self.ask("run", {**asked, "mode": "report"})
         self.assertEqual((report["report"], report["changed"]), ("report：跑回归", False))
         change = self.ask("run", {**asked, "mode": "change", "prompt": "修登录"})
-        self.assertEqual((change["changed"], change["repos"][0]["commits"], change["repos"][0]["dirty"]), (True, 1, False))
+        self.assertEqual((change["changed"], [line.split(" ", 1)[1] for line in change["repos"][0]["commits"]], change["repos"][0]["dirty"]), (True, ["done"], False))
         self.assertEqual(self.ask("inspect", {"dir": "v0-8/login", "repos": repos})["repos"][0]["head"], change["repos"][0]["head"])
 
     def test_work_not_committed_yet_counts_as_a_change_only_when_it_moves(self):
@@ -119,7 +119,7 @@ class WorkspaceTool(unittest.TestCase):
         self.assertEqual(self.ask("run", {**asked, "mode": "report"})["changed"], False)
         self.agent.write_text("import pathlib\npathlib.Path('draft.txt').write_text('two')\nprint('改了草稿')\n")
         moved = self.ask("run", {**asked, "mode": "report"})
-        self.assertEqual((moved["changed"], moved["repos"][0]["commits"], moved["repos"][0]["dirty"]), (True, 0, True))
+        self.assertEqual((moved["changed"], moved["repos"][0]["commits"], moved["repos"][0]["dirty"]), (True, [], True))
         self.assertEqual(git(home, "status", "--porcelain"), "?? draft.txt")
 
     def origin(self, name):
@@ -227,7 +227,7 @@ class WorkspaceTool(unittest.TestCase):
 
     def test_nothing_starts_without_the_files_the_branch_and_the_system_it_needs(self):
         done = self.ask("setup", {**self.request, "owner": "w1/v/login"})
-        self.assertEqual((done["tool"], done["system"].split(" ")[0]), (4, platform.system()))
+        self.assertEqual((done["tool"], done["system"].split(" ")[0]), (5, platform.system()))
         asked = {"dir": "v0-8/login", "owner": "w1/v/login", "agent": "codex", "mode": "change", "prompt": "x", "repos": done["repos"], "files": self.request["files"]}
         env = self.root / "v0-8" / "login" / "app" / "config" / ".env"
         env.unlink()
@@ -258,7 +258,7 @@ class WorkspaceTool(unittest.TestCase):
         self.assertEqual([repo["branch"] for repo in made["repos"]], ["feature/login"] * 3)
         # the Agent it starts finds it too
         done = self.ask("run", {"dir": "v0-8/login", "repos": made["repos"], "agent": "codex", "mode": "change", "prompt": "修登录"})
-        self.assertEqual(done["repos"][0]["commits"], 1)
+        self.assertEqual(len(done["repos"][0]["commits"]), 1)
 
     def configure(self, change):
         config = json.loads(self.config.read_text(encoding="utf-8-sig"))
@@ -307,6 +307,49 @@ class WorkspaceTool(unittest.TestCase):
         done = self.ask("run", asked)
         self.assertEqual((done["report"], done["denied"]), ('{"result": 1}', []))
 
+    def test_the_model_and_the_effort_asked_for_reach_the_agent_and_what_it_says_is_passed_on(self):
+        self.configure(lambda config: config["agents"]["codex"]["report"].append("-"))
+        first = self.ask("setup", self.request)
+        self.assertTrue(first["agents"]["codex"]["report"].endswith("report -m <模型> -c model_reasoning_effort=<推理强度> -"), first["agents"])
+        self.agent.write_text(
+            "import json, sys\nsys.stdin.read()\n"
+            "print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': '先看代码'}, {'type': 'tool_use', 'name': 'Bash', 'input': {'command': 'cargo  test'}}]}}), flush=True)\n"
+            "print('编译中', file=sys.stderr, flush=True)\n"
+            "print(json.dumps({'type': 'result', 'result': ' '.join(sys.argv[2:])}))\n"
+        )
+        asked = {"dir": "v0-8/login", "agent": "codex", "mode": "report", "prompt": "", "repos": first["repos"], "model": "opus", "effort": "high"}
+        done = self.call("run", asked)
+        answer = json.loads(done.stdout)
+        self.assertEqual(answer["report"], "-m opus -c model_reasoning_effort=high -")
+        self.assertTrue(answer["command"].endswith("report -m opus -c model_reasoning_effort=high -"), answer["command"])
+        self.assertTrue(done.stderr.startswith("$ " + answer["command"] + "\n"), done.stderr)
+        for line in ("先看代码\n▸ Bash：cargo test\n", "编译中\n"):
+            self.assertIn(line, done.stderr)
+        # what the configuration says goes before what the tool knows of the program
+        def own(config):
+            config["agents"]["codex"].update(model=["--model", "{}"], effort=["--effort={}"])
+        self.configure(own)
+        self.assertEqual(self.ask("run", asked)["report"], "--model opus --effort=high -")
+        self.assertEqual(self.ask("run", {**asked, "model": "", "effort": None})["report"], "-")
+        self.refused("run", {**asked, "model": "--dangerously-skip-permissions"}, "模型只能用")
+        self.configure(lambda config: config["agents"].update(other={mode: config["agents"]["codex"][mode] for mode in ("change", "report")}))
+        self.refused("run", {**asked, "agent": "other", "effort": None}, "agents.other.model")
+
+    def test_the_branches_of_a_task_go_to_origin_when_a_person_asks(self):
+        origins = {name: self.origin(name) for name in ("app", "sdk")}
+        repos = self.ask("setup", self.request)["repos"]
+        self.assertEqual((repos[0]["ahead"], repos[0]["unpushed"]), (0, None))
+        asked = {"dir": "v0-8/login", "repos": repos}
+        change = self.ask("run", {**asked, "agent": "codex", "mode": "change", "prompt": "修登录"})
+        self.assertEqual((change["repos"][0]["ahead"], change["repos"][0]["unpushed"]), (1, None))
+        done = self.ask("push", asked)
+        self.assertEqual((done["pushed"], done["repos"][0]["unpushed"], done["repos"][0]["ahead"]), (["app", "sdk"], 0, 1))
+        self.assertEqual(git(origins["app"], "rev-parse", "feature/login"), change["repos"][0]["head"])
+        self.assertEqual(git(origins["app"], "rev-parse", "main"), git(self.base / "src" / "app", "rev-parse", "main"))
+        again = self.ask("run", {**asked, "agent": "codex", "mode": "report", "prompt": ""})
+        self.assertEqual(again["repos"][0]["unpushed"], 0)
+        self.refused("push", {"dir": "v0-8/login", "repos": [{**repos[0], "branch": ""}]}, "没有开发分支")
+
     def test_a_machine_is_checked_before_there_is_a_task(self):
         def check(*repos):
             done = subprocess.run([sys.executable, str(TOOL), "check", *repos], capture_output=True, text=True, encoding="utf-8", env={**ENV, "HOME": str(self.base), "USERPROFILE": str(self.base)})
@@ -346,7 +389,7 @@ class WorkspaceTool(unittest.TestCase):
         self.refused("setup", {**self.request, "branch": "feature/other"}, "没有改动它")
         self.refused("run", {"dir": "v0-8/none", "agent": "codex", "mode": "report", "prompt": "", "repos": []}, "先准备开发环境")
         self.refused("run", {"dir": "v0-8/login", "agent": "shell", "mode": "change", "prompt": "", "repos": []}, "没有 shell")
-        self.refused("push", {}, "没有这项操作")
+        self.refused("merge", {}, "没有这项操作")
         outside = self.base / "outside"
         outside.mkdir()
         (self.root / "v0-9").symlink_to(outside)

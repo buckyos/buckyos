@@ -598,6 +598,20 @@ impl Workspace {
         Ok(())
     }
 
+    /// What a command has printed so far, while its step is at work: the end of each stream, for whoever follows the run.
+    /// The step's own result replaces it.
+    pub fn output_progress(&mut self, run_id: &str, key: &str, stdout: &str, stderr: &str) -> WsResult<()> {
+        let progress = json!({"result":{"stdout":stdout,"stderr":stderr}});
+        let changed = self.local.execute(
+            "UPDATE run_steps SET result_json = ?3 WHERE run_id = ?1 AND step_key = ?2 AND action <> ?4 AND state = 'started'",
+            params![run_id, key, progress.to_string(), FILE_COPY],
+        ).map_err(db_err)?;
+        if changed == 0 {
+            return Err(WsError::invalid_op("command step is no longer active"));
+        }
+        Ok(())
+    }
+
     pub fn step_end(&mut self, run_id: &str, key: &str, state: &str, result: &Value) -> WsResult<Value> {
         let step = self.run_step(run_id, key)?.ok_or_else(|| WsError::not_found("the step was not started"))?;
         if step["state"] == json!("done") {

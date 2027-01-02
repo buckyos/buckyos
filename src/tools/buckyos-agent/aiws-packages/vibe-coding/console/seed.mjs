@@ -21,6 +21,11 @@ const view = (id, page, order, source, title, columns, more = {}, placement) => 
 }, placement)
 /** A second card of a request: the runs it has, without a copy of it. */
 const card = (id, page, order, source, title, placement) => cell(id, page, order, { title, view: { type: 'wish' }, source_ref: { entity_id: source }, config: { show_links: false } }, placement)
+/** The standard to-do list over the lines of a table a page shows. */
+const todoList = (entity_id, parent_id, order_key, title, filter, defaults) => ({
+  op: 'entity.create', entity_id, type_id: 'buckyos.container', parent_id, order_key,
+  payload: { kind: 'todo', layout: { mode: 'data' }, title, config: { mode: 'list', create_defaults: defaults }, bindings: { items: { entity_id: 'todos', selector: { kind: 'table_query', filter } } } },
+})
 const press = (id, page, order, title, on, placement) => cell(id, page, order, { title, view: { type: 'button' }, on: { click: { kind: 'wish', ...on } } }, placement)
 const cells = (names) => Object.fromEntries(Object.entries(names).map(([name, cell_id]) => [name, { cell_id }]))
 const entities = (names) => Object.fromEntries(Object.entries(names).map(([name, entity_id]) => [name, { entity_id }]))
@@ -54,7 +59,7 @@ add('建立数据表', ...shared.map((name, i) => table(name, 'records', letters
 add('填入提示词',
   records('prompts', [
     ['plan', { 操作: '生成计划', 提示词: '为任务「{{任务}}」制定开发计划。\n\n目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n现有计划：\n{{现有计划}}\n\n先看清仓库里的说明和现有实现，再拆成能独立完成、独立验证的小项。' }],
-    ['run', { 操作: '执行', 提示词: '在当前任务目录里完成下面这一项，任务是「{{任务}}」。\n\n{{TODO}}\n\n任务目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n遵循仓库里的 AGENTS.md。工作分支是 {{分支}}，不要切换分支，不要推送。补齐测试并运行，完成后提交，再用几句话说明改了什么、验证了什么、还有什么没做。' }],
+    ['run', { 操作: '执行', 提示词: '在当前任务目录里完成下面这一项，任务是「{{任务}}」。\n\n{{TODO}}\n\n任务目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n遵循仓库里的 AGENTS.md。工作分支是 {{分支}}，不要切换分支，不要推送。补齐测试并运行。这一项做完要提交一次：git add 后 git commit，提交说明写清这一项做了什么，不要留下没提交的改动。最后用几句话说明改了什么、验证了什么、还有什么没做。' }],
     ['review', { 操作: '审查', 提示词: '审查任务「{{任务}}」。只读，不修改文件。\n\n审查对象：{{对象}}\n目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n检查正确性、改动范围、回归风险和测试覆盖，结论写清文件和行。' }],
     ['test', { 操作: '测试', 提示词: '为任务「{{任务}}」做测试并写报告。不修改受版本管理的文件。\n\n{{TODO}}\n\n检查对象：{{对象}}\n候选包：{{候选包}}\n目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n逐项写出环境、命令、结果和没有验证的部分。' }],
   ]),
@@ -100,7 +105,7 @@ add('布置未规划意图',
 const forVersion = (source) => ({ filter: cmp(source, '版本', 'eq', { $param: 'version' }) })
 const newTask = (id, order, title, picked, config, placement) => press(id, 'bench', order, title, front('task', { blocks: { picked }, samples: { task: 's-task' }, tables: { tasks: 'tasks', ops: 'ops' }, config }), placement)
 const past = (id, page, order, line) => press(id, page, order, '查看运行', front('history', { blocks: { line }, tables: { ops: 'ops' } }))
-const lines = [['时间', 180], ['操作', 150], ['对象', 170], ['结果', 150], ['附加意图', 160], ['目标', 200], ['设备', 110], ['报告', 320], ['运行', 150]]
+const lines = [['时间', 180], ['操作', 150], ['对象', 170], ['结果', 150], ['执行者', 150], ['附加意图', 160], ['目标', 200], ['设备', 110], ['报告', 320], ['运行', 150]]
 const newestFirst = { sorts: [{ field_id: 'at', direction: 'desc' }] }
 add('布置版本样板',
   text('bench-head', 'bench', 'a', rect(40, 24, 1160, 90), '## 版本工作台\n点左侧的「设计」就能移动、复制、删除和连线，点「运行」再使用按钮。新任务的入口会放在按钮下面，可以随意移动。[操作记录](#oplog)　[工作区配置](#config)'),
@@ -116,7 +121,7 @@ add('布置版本样板',
   view('pulls-view', 'bench', 'j', 'pulls', 'PR', [['标题', 210], ['状态', 90], ['仓库', 70], ['编号', 70], ['分支', 160], ['作者', 80], ['地址', 220]], forVersion('pulls'), rect(500, 860, 700, 300)),
   newTask('start-review', 'k', 'Review', 'pulls-view', { kind: 'Review', goal: '审查选中的 PR，产出报告。' }, rect(500, 1180, 220, 56)),
   syncing('sync-pulls', 'bench', 'l', 'pulls', '同步 PR', rect(1000, 1180, 200, 56)),
-  text('oplog-head', 'oplog', 'a', null, '# 操作记录\n这个版本的每次操作，新的在上面。选中一条，点「查看运行」能看到当时的输入、设备、命令和输出。[工作台](#bench)　[工作区配置](#config)'),
+  text('oplog-head', 'oplog', 'a', null, '# 操作记录\n这个版本的每次操作，新的在上面。选中一条，点「查看运行」能看到当时的输入、设备、命令和输出，还在执行的能看到执行者正在做什么。[工作台](#bench)　[工作区配置](#config)'),
   view('oplog-view', 'oplog', 'b', 'ops', '操作记录', lines, { ...forVersion('ops'), ...newestFirst }),
   past('oplog-open', 'oplog', 'c', 'oplog-view'),
   text('oplog-tidy', 'oplog', 'd', null, '## 整理记录\n「整理 Topic」由 Agent 完成，每次的过程和结果在下面。'),
@@ -128,12 +133,16 @@ const onTask = { task: 'task-view' }
 add('布置任务样板',
   view('task-view', 's-task', 'a', 'tasks', '任务信息', [['名称', 200], ['状态', 90], ['目标', 320], ['来源', 220]], { ...mine('tasks', '标识'), config: { layout: 'cards', card: { mode: 'summary', title: 'name', status: 'state', summary: 'goal' } } }),
   press('do-goal', 's-task', 'b', '调整目标', front('goal', { blocks: onTask, tables: { tasks: 'tasks', ops: 'ops' } })),
-  press('do-plan', 's-task', 'c', '生成或调整计划', front('plan', { blocks: onTask, backends: { plan: 'plan' }, tables: { ops: 'ops' } })),
-  view('todos-view', 's-task', 'd', 'todos', 'TODO', [['任务项', 260], ['状态', 150], ['说明', 320], ['结果', 280]], { ...mine('todos', '任务'), sorts: [{ field_id: 'order', direction: 'asc' }], config: { create_defaults: { task: { $param: 'task' } } } }),
-  press('do-run', 's-task', 'e', 'DO IT!', front('run', { blocks: { ...onTask, todo: 'todos-view' }, backends: { run: 'run' }, tables: { ops: 'ops' } })),
+  press('do-plan', 's-task', 'c', '生成或调整计划', front('plan', { blocks: onTask, backends: { plan: 'plan' }, tables: { ops: 'ops', tasks: 'tasks' } })),
+  text('todos-head', 's-task', 'ca', null, '## TODO\n点一项选中它。右键选「打开详情」（或双击标题右边的空白），要求、结果和讨论都在里面。对结果不满意时，在讨论里写清楚哪里不对，再选中这一项点「DO IT!」，执行者会带着以前的结果和讨论接着做。每做完一项提交一次。'),
+  todoList('todos-view', 's-task', 'd', 'TODO', mine('todos', '任务').filter, { task: { $param: 'task' } }),
+  press('do-run', 's-task', 'e', 'DO IT!', front('run', { blocks: { ...onTask, todo: 'todos-view' }, backends: { run: 'run' }, tables: { ops: 'ops', tasks: 'tasks' } })),
   press('do-state', 's-task', 'f', '设状态', front('state', { blocks: onTask, tables: { tasks: 'tasks', ops: 'ops' } })),
+  text('branch-head', 's-task', 'fa', null, '## 分支\n这个任务的改动都在它自己的分支上，每做完一项 TODO 有一次提交。「提交数」是它比基线多出的提交。推送以后，「在 GitHub 上对比」的地址能看到全部改动，也能从那里建 PR。'),
+  view('branch-view', 's-task', 'fb', 'tasks', '分支', [['分支', 230], ['基线', 110], ['提交数', 80], ['推送', 190], ['当前提交', 130], ['在 GitHub 上对比', 420]], mine('tasks', '标识')),
+  press('do-push', 's-task', 'fc', '推送分支', front('push', { blocks: onTask, backends: { push: 'push' }, tables: { ops: 'ops' } })),
   press('do-setup', 's-task', 'g', '准备开发环境', front('setup', { blocks: onTask, backends: { setup: 'setup' }, tables: { ops: 'ops' } })),
-  view('env-view', 's-task', 'h', 'tasks', '开发环境', [['环境', 130], ['平台', 80], ['所在设备', 110], ['分支', 210], ['当前提交', 130], ['目录', 260], ['提交', 130], ['候选包', 150], ['包摘要', 130], ['来源', 240], ['Agent 说明', 300], ['英文名', 120], ['机器编号', 160]], mine('tasks', '标识')),
+  view('env-view', 's-task', 'h', 'tasks', '开发环境', [['环境', 130], ['平台', 80], ['所在设备', 110], ['目录', 260], ['提交', 130], ['候选包', 150], ['包摘要', 130], ['来源', 240], ['Agent 说明', 300], ['英文名', 120], ['机器编号', 160], ['执行者', 90], ['模型', 110], ['推理强度', 90], ['执行命令', 520]], mine('tasks', '标识')),
   view('ops-view', 's-task', 'i', 'ops', '执行记录', lines, { ...mine('ops', '任务'), ...newestFirst }),
   past('ops-open', 's-task', 'j', 'ops-view'),
   text('task-notes', 's-task', 'k', null, '## 笔记\n这里的内容每个任务各有一份。想让以后的任务多一份清单或图表，就加到「任务样板」里。'),

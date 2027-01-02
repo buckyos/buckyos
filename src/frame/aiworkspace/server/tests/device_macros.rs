@@ -728,6 +728,13 @@ fn a_finished_program_is_read_back_and_not_started_again() {
         let step = |attempt: &Value, phase: &str| json!({ "run_id": id, "attempt": attempt, "phase": phase, "name": "workspace", "runtime_id": "rt_dev", "device": { "name": "开发机", "store_id": "st" }, "request": { "argv": ["plan"] }, "nth": 0 });
         let begun = srv.call_as(&rt, "proc.step", step(&attempt, "begin")).await["result"].clone();
         assert_eq!((begun["state"].clone(), begun["request"]["command"].clone(), begun["request"]["timeout_ms"].clone()), (json!("new"), json!(["python3", "my dir/workspace.py", "plan"]), json!(3_600_000)), "{begun}");
+        // what it prints meanwhile can be followed, without what is secret; its own result replaces it
+        let printed = json!({ "run_id": id, "attempt": attempt, "phase": "progress", "key": begun["key"], "stdout": "", "stderr": "$ claude -p\n编译中\ntoken=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB" });
+        let told = srv.call_as(&rt, "proc.step", printed).await;
+        assert_eq!(told["result"]["ok"], true, "{told}");
+        let live = srv.rpc("proc.get", json!({ "run_id": id })).await["steps"][0].clone();
+        assert_eq!((live["state"].clone(), live["argv"].clone(), live["exit_code"].clone()), (json!("started"), json!(["python3", "my dir/workspace.py", "plan"]), Value::Null), "{live}");
+        assert!(live["stderr"].as_str().is_some_and(|s| s.starts_with("$ claude -p\n编译中\n") && !s.contains("ghp_0123")), "{live}");
         state.wish.drop_hosted(&id);
         srv.call_as(&rt, "proc.heartbeat", json!({ "run_id": id, "attempt": attempt })).await;
         aiworkspace_server::wish::macros::tick(&state).await;

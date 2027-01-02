@@ -306,6 +306,12 @@ fn command_line(request: &Value) -> Option<String> {
     Some(if text.chars().count() > 4000 { text.chars().take(4000).chain(['…']).collect() } else { text })
 }
 
+/// The same word by word, for a reader that shows an argument as what it is. Left out when it is too much to show.
+fn command_words(request: &Value) -> Option<Vec<String>> {
+    let words: Vec<String> = request["command"].as_array()?.iter().filter_map(Value::as_str).map(redact).collect();
+    (words.iter().map(String::len).sum::<usize>() <= 4 * MAX_SHOWN_CHARS).then_some(words)
+}
+
 fn manifest_of(payload: &JsonMap) -> &Value {
     payload.get("program").map(|p| &p["manifest"]).unwrap_or(&Value::Null)
 }
@@ -992,6 +998,7 @@ pub fn decorate(ws: &Workspace, caller: &Caller, run: &Value, v: &mut Value, ful
             }
             if manage {
                 o["command"] = json!(command_line(&x["request"]));
+                o["argv"] = json!(command_words(&x["request"]));
                 o["cwd"] = x["request"]["cwd"].clone();
                 for (k, cut) in [("stdout", "stdout_truncated"), ("stderr", "stderr_truncated")] {
                     let text = process[k].as_str().unwrap_or("");
@@ -1263,8 +1270,17 @@ pub fn step(state: &Arc<AppState>, caller: &Caller, ws_id: &str, p: &Value) -> W
             if !run["detail"]["cancel"].is_null() {
                 return Err(WsError::new(Code::RunCancelled, "the run is being cancelled"));
             }
+            if p["stdout"].is_string() || p["stderr"].is_string() {
+                let tail = |k: &str| {
+                    let text = p[k].as_str().unwrap_or("");
+                    let skip = text.chars().count().saturating_sub(MAX_SHOWN_CHARS);
+                    redact(&text.chars().skip(skip).collect::<String>())
+                };
+                ws.output_progress(run_id, key, &tail("stdout"), &tail("stderr"))?;
+                return Ok(json!({"ok":true}));
+            }
             let (Some(size), Some(copied)) = (p["size"].as_u64(), p["bytes_copied"].as_u64()) else {
-                return Err(WsError::invalid_op("progress needs size and bytes_copied"));
+                return Err(WsError::invalid_op("progress needs size and bytes_copied, or what a command printed so far"));
             };
             ws.copy_progress(run_id, key, size, copied)?;
             Ok(json!({"ok":true}))

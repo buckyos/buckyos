@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, CircleDashed, HelpCircle, Minus, X } from 'lucide-react'
 import { describeError, runErrorText } from '../../api/session'
-import type { CommandRunStep, WishRunView } from '../../api/types'
+import type { CommandRunStep, Json, WishRunView } from '../../api/types'
 import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { stepState, stepText, type StepState } from './commandRuns'
@@ -33,12 +33,57 @@ function StepIcon({ state, handled }: { state: StepState; handled: boolean }) {
   return <Icon size={16} className={`aiws-dr-step-icon${handled ? '' : ` is-${state}`}`} aria-label={t(STEP_LABEL[state])} />
 }
 
+/** The object or the list a text is, when it is one: a tool's request and its answer are JSON. */
+function valueOf(text: string): Json | undefined {
+  const trimmed = text.trim()
+  if (!/^[{[]/.test(trimmed)) return undefined
+  try {
+    const value = JSON.parse(trimmed) as Json
+    return value && typeof value === 'object' ? value : undefined
+  } catch { return undefined }
+}
+
+/** A value as one reads it: an object by its entries, a text with its own line breaks, nothing escaped. */
+function Readable({ value }: { value: Json }) {
+  if (typeof value === 'string') return <span className="aiws-dr-text">{value}</span>
+  if (value === null || typeof value !== 'object') return <span>{String(value)}</span>
+  const entries: [string, Json][] = Array.isArray(value) ? value.map((item, i) => [String(i + 1), item]) : Object.entries(value)
+  if (!entries.length) return <span className="aiws-muted">{Array.isArray(value) ? '[]' : '{}'}</span>
+  return <dl className="aiws-dr-tree">{entries.map(([name, item]) => <div key={name}><dt>{name}</dt><dd><Readable value={item} /></dd></div>)}</dl>
+}
+
+/** What a command printed. While it is at work the newest stays in view, unless the reader scrolled back. */
+function Stream({ name, value, live }: { name: string; value: string; live: boolean }) {
+  const box = useRef<HTMLPreElement>(null)
+  const follow = useRef(true)
+  useEffect(() => {
+    const el = box.current
+    if (live && el && follow.current) el.scrollTop = el.scrollHeight
+  }, [live, value])
+  const data = live ? undefined : valueOf(value)
+  if (data !== undefined) return <div className="aiws-dr-code" data-stream={name}><Readable value={data} /></div>
+  return <pre ref={box} className="aiws-dr-code" data-stream={name}
+    onScroll={(e) => { follow.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight < 24 }}>{value}</pre>
+}
+
+/** The command as it was started. An argument that is a JSON object is shown as what it says. */
+function Command({ step }: { step: CommandRunStep }) {
+  const words = (step.argv ?? []).map((word) => ({ word, data: valueOf(word) }))
+  if (!words.some(({ data }) => data !== undefined)) return <pre className="aiws-dr-code" data-testid="aiws-device-step-command">{step.command}</pre>
+  return <div className="aiws-dr-code" data-testid="aiws-device-step-command">
+    {words.map(({ word, data }, i) => data === undefined ? <span key={i}>{word} </span> : <div key={i} className="aiws-dr-arg"><Readable value={data} /></div>)}
+  </div>
+}
+
 function StepRow({ step, ended, last }: { step: CommandRunStep; ended: boolean; last: boolean }) {
   const text = useAiwsText()
   const { t } = text
   const state = stepState(step)
   const shown = state === 'running' && ended ? 'unknown' : state
   const handled = shown === 'failed' && !last && !step.error
+  const live = shown === 'running'
+  // a step at work is open, to be followed, and stays open when it ends; the reader's own choice stays
+  const [opened, setOpened] = useState(live)
   const meta = [
     step.process_state && t(PROCESS_LABEL[step.process_state]),
     step.store_id,
@@ -59,7 +104,7 @@ function StepRow({ step, ended, last }: { step: CommandRunStep; ended: boolean; 
   const streams = [
     { name: 'stdout', value: step.stdout, truncated: step.stdout_truncated },
     { name: 'stderr', value: step.stderr, truncated: step.stderr_truncated },
-  ].filter(({ value }) => typeof value === 'string')
+  ].flatMap(({ name, value, truncated }) => typeof value === 'string' && (value || !live) ? [{ name, value, truncated }] : [])
   return (
     <li className="aiws-dr-step" data-testid="aiws-device-step" data-state={shown} data-kind={step.kind} data-action={step.action ?? ''}>
       <StepIcon state={shown} handled={handled} />
@@ -68,13 +113,13 @@ function StepRow({ step, ended, last }: { step: CommandRunStep; ended: boolean; 
         {meta && <div className={shown === 'failed' && !handled ? 'aiws-error' : 'aiws-muted'}>{meta}</div>}
         {step.error?.detail && !meta.includes(step.error.detail) && <pre className="aiws-dr-code">{step.error.detail}</pre>}
         {(step.command || facts.length > 0 || streams.length > 0) && (
-          <details>
+          <details open={opened} onToggle={(e) => setOpened(e.currentTarget.open)}>
             <summary>{t('aiworkspace.devicerun.output')}</summary>
-            {step.command && <><b>{t('aiworkspace.devicerun.executed')}</b><pre className="aiws-dr-code" data-testid="aiws-device-step-command">{step.command}</pre></>}
+            {step.command && <><b>{t('aiworkspace.devicerun.executed')}</b><Command step={step} /></>}
             {facts.length > 0 && <dl className="aiws-wd-props">{facts.map(({ name, value }) => <div key={name}><dt>{t(name)}</dt><dd>{value}</dd></div>)}</dl>}
             {streams.map(({ name, value, truncated }) => <div key={name}>
               <b>{name}</b>{truncated && <span className="aiws-warning"> · {t('aiworkspace.datasource.truncated')}</span>}
-              <pre className="aiws-dr-code" data-stream={name}>{value}</pre>
+              <Stream name={name} value={value} live={live} />
             </div>)}
           </details>
         )}

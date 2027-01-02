@@ -86,7 +86,7 @@ export default async function main(ui) {
 | `form` | `.form()` | 正在填写、还没提交的表单，`{ values }`。有错误的字段时报错 |
 | `output` | `.value()` | HTML 控件声明的一个输出，名字写在 `output` |
 
-记录的形式是 `{ record_id, source_id, title, fields }`，`fields` 用字段名作键，选项显示为文字。
+记录的形式是 `{ record_id, source_id, title, fields, notes }`，`fields` 用字段名作键，选项显示为文字。`notes` 是这条记录的讨论，含回复，按时间从早到晚排列，每条是 `{ at, by, text }`：`at` 是 ISO 时间（UTC），`by` 是发言人的名字。没有讨论时是空数组。投票、点赞这类没有文字的不算。
 
 加上 `shown: true` 后，`record` 在没有选中记录、而这个 Block 按当前筛选只显示一条时返回这一条。`records` 返回这个 Block 显示的全部记录（最多 200 条，超出时报错）。适合“这一页就是这个任务”的页面。
 

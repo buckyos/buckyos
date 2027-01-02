@@ -174,7 +174,7 @@ async fn a_macro_starts_the_agents_own_tool_on_a_machine() {
     std::fs::write(tools.join(".greet/word.txt"), "hello").unwrap();
     let script = |mark: &str| {
         format!(
-            "#!/usr/bin/env -S deno run --allow-read\nconst word = Deno.readTextFileSync(new URL('.greet/word.txt', import.meta.url))\nconsole.log(JSON.stringify({{ word, args: Deno.args, mark: '{mark}', at: import.meta.url }}))\n"
+            "#!/usr/bin/env -S deno run --allow-read\nconst word = Deno.readTextFileSync(new URL('.greet/word.txt', import.meta.url))\nconsole.error('at work')\nconsole.log(JSON.stringify({{ word, args: Deno.args, mark: '{mark}', at: import.meta.url }}))\n"
         )
     };
     std::fs::write(tools.join("greet"), script("one")).unwrap();
@@ -191,6 +191,8 @@ async fn a_macro_starts_the_agents_own_tool_on_a_machine() {
     assert_eq!((&first["word"], &first["args"], &first["mark"]), (&json!("hello"), &json!([r#"{"a":"一 "b" %PATH% & c"}"#]), &json!("one")));
     assert!(first["at"].as_str().unwrap().contains(&format!("/work/.opendan/{APP}/tools/greet")), "{first}");
     assert!(said[1]["stdout"].as_str().unwrap().contains("again"), "{said:#}");
+    let followed = |stream: &str, text: &str| service.told.lock().unwrap().iter().any(|(method, p)| method == "proc.step" && p["phase"] == "progress" && p[stream].as_str().is_some_and(|s| s.contains(text)));
+    assert!(followed("stderr", "at work") && followed("stdout", "hello"), "what a tool prints is told while its step is open: {:#?}", service.told.lock().unwrap());
     assert_eq!(said[2]["state"], "start_failed", "a program the Agent has no tool for is the machine's: {said:#}");
     let why = said[3]["error"]["detail"].as_str().unwrap();
     assert!(said[3]["state"] == "start_failed" && why.contains("run by no-such-interpreter"), "what the machine lacks is named: {why}");

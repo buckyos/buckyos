@@ -8,7 +8,7 @@ import { RecordNotes } from '../../notes/Targets'
 import { useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronRight, Trash2 } from 'lucide-react'
 import { recordRefId, setValuesOps, todoUpdateOps, treePath, type TodoItem } from 'buckyos'
-import type { FieldDef, Json, Operation, OptionDef, TableBase } from '../../../api/types'
+import type { FieldDef, Json, Operation, OptionDef, QueryRow, TableBase } from '../../../api/types'
 import { randomId } from '../../../api/ids'
 import { useEntity, useStore } from '../../../state/hooks'
 import { useAiwsText } from '../../../useAiwsText'
@@ -27,8 +27,35 @@ const PRIORITY_LABEL: Record<Priority | 'none', string> = {
   high: 'aiworkspace.todo.priority.high', urgent: 'aiworkspace.todo.priority.urgent',
 }
 
-export function TodoDetail({ relations, onFollow, sourceId, item, options, lookOf, base, nodes, people, canWrite, noWrite, subtaskWhy, assignWhy, focusSubtask, onOpen, onToggle, onAddSubtask, onPasteSubtasks, onMoveSubtask, onAssign, onDelete }: {
+/** The table's own text columns beside the standard ones: a person's are written here, a program's are read here once
+ * they say something. What the list sets on every new item (`fixed`) is not repeated. */
+function OwnTexts({ sourceId, record, fields, fixed, canWrite, noWrite }: { sourceId: string; record: QueryRow; fields: readonly FieldDef[]; fixed: readonly string[]; canWrite: boolean; noWrite: string }) {
+  const store = useStore()
+  const [draft, setDraft] = useState<{ field: string; text: string } | null>(null)
+  const set = recordSet(store, sourceId)
+  return <>{fields.filter(f => f.type === 'text' && !f.ref_purpose && !f.submitter && !['title', 'order'].includes(f.field_id) && !fixed.includes(f.field_id)).map(field => {
+    const stored = typeof record.values[field.field_id] === 'string' ? record.values[field.field_id] as string : ''
+    const program = field.maintained_by === 'program'
+    if (program && !stored) return null
+    const text = draft?.field === field.field_id ? draft.text : stored
+    return <label key={field.field_id} className="aiws-ctl-form-col" data-testid={'aiws-todo-text-' + field.field_id}>
+      <span className="aiws-ctl-form-label">{field.name}</span>
+      {program ? <div className="aiws-todo-own-text">{stored}</div> : <textarea className="aiws-todo-own-text" rows={Math.min(8, Math.max(2, text.split('\n').length))} value={text} disabled={!canWrite} title={canWrite ? undefined : noWrite}
+        onChange={(e) => setDraft({ field: field.field_id, text: e.currentTarget.value })}
+        onBlur={() => {
+          setDraft(null)
+          if (!canWrite || !draft || draft.field !== field.field_id || draft.text === stored) return
+          const changes = { [field.field_id]: draft.text || undefined }
+          void submitData(store, set, { editId: `todo:${sourceId}:${record.record_id}:${field.field_id}`, label: field.name, operations: setValuesOps(sourceId, record, changes) as Operation[], overlay: { [record.record_id]: changes } })
+        }} />}
+    </label>
+  })}</>
+}
+
+export function TodoDetail({ relations, onFollow, fixed, sourceId, item, options, lookOf, base, nodes, people, canWrite, noWrite, subtaskWhy, assignWhy, focusSubtask, onOpen, onToggle, onAddSubtask, onPasteSubtasks, onMoveSubtask, onAssign, onDelete }: {
   relations?: readonly FieldDef[]; onFollow?: (table: string, id: string) => void
+  /** The fields the list sets on every new item. */
+  fixed?: readonly string[]
   sourceId: string; item: TodoItem; options: readonly OptionDef[]; lookOf: (status: string) => StatusScope
   /** The table's base date as the reader has it (null: the table has none — the due date is a plain date). */
   base: TableBase | null
@@ -215,6 +242,7 @@ export function TodoDetail({ relations, onFollow, sourceId, item, options, lookO
             setSubtask('')
           }} />
       </div>
+      {record && <OwnTexts sourceId={sourceId} record={record} fields={set.snapshot().fields} fixed={fixed ?? []} canWrite={canWrite} noWrite={noWrite} />}
       <div className="aiws-ctl-form-notes">
         <span className="aiws-ctl-form-label">{t('aiworkspace.todo.field.notes')}</span>
         {bodyId ? <div className="aiws-ctl-form-body"><RichTextCell entity={body} entityId={bodyId} renderEmbed={() => null} /></div>

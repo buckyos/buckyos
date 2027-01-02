@@ -14,7 +14,7 @@ import { asUser, expect, fitAll, mainMenu, openProperties, openWorkspacePage, se
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any
 const ALICE = 'tok-alice'
-const packed = process.env.AIWS_E2E_PIKG?.includes('vibe-coding') && process.env.AIWS_E2E_PACKAGE_VERSION?.startsWith('0.4.')
+const packed = process.env.AIWS_E2E_PIKG?.includes('vibe-coding') && process.env.AIWS_E2E_PACKAGE_VERSION?.startsWith('0.5.')
 
 test.skip(!packed, 'Set AIWS_E2E_PIKG and AIWS_E2E_PACKAGE_VERSION to the packed console (make.ts --console)')
 
@@ -155,6 +155,29 @@ test('versions and tasks are pages of ordinary Blocks: no device, no Agent, noth
   await shot(page, 'task')
   expect(task).toMatchObject({ 名称: '登录重试', 类型: '开发', 状态: '未开始', 平台: '不限', 英文名: 'login-retry', 版本: '0.8.0' })
   expect((await outline(api, id)).find((e) => e.entity_id === task.任务页.entity_id)).toMatchObject({ parent_id: folder, title: '登录重试' })
+
+  // the lines of the task are a to-do list: one typed there belongs to this task, and its details hold what was
+  // said of it; the branch has its own place, with nothing to push before there is a directory
+  const list = page.locator('[data-testid^="aiws-todo-add-"]')
+  await list.click()
+  await list.fill('手工加的一项')
+  await list.press('Enter')
+  await expect.poll(async () => (await rows(api, id, 'todos')).map((t) => [t.任务项, t.任务, t.状态])).toEqual([['手工加的一项', task.标识, '待办']])
+  const line = (await api.table(ALICE, id, { source_id: 'todos' })).rows[0] as Json
+  await page.locator(`[data-proj$="~title~${line.record_id}"]`).click({ button: 'right' })
+  await page.getByTestId('aiws-ctl-menu-detail').click()
+  const detail = page.locator('[data-testid^="aiws-todo-detail-"]')
+  await detail.getByTestId('aiws-todo-text-detail').locator('textarea').fill('先看 app.txt')
+  await detail.getByTestId('aiws-todo-text-detail').locator('textarea').blur()
+  await expect.poll(async () => (await rows(api, id, 'todos'))[0].要求).toBe('先看 app.txt')
+  // what a program writes is not offered for typing, and what the list sets on every line is not repeated
+  await expect(detail.getByTestId('aiws-todo-text-result')).toHaveCount(0)
+  await expect(detail.getByTestId('aiws-todo-text-task')).toHaveCount(0)
+  await shot(page, 'task-todo')
+  await detail.getByTestId('aiws-ctl-panel-close').click()
+  await titled(page, '推送分支').click()
+  await expect(note(page)).toContainText('准备开发环境')
+  await page.keyboard.press('Escape')
 
   // the goal and the state are operations of their own, each leaves its line; no directory yet
   await titled(page, 'DO IT!').click()
@@ -602,9 +625,13 @@ else:
     expect((await rows(api, id, 'todos')).map((t) => [t.任务项, t.状态]).sort()).toEqual([['写测试', '已完成'], ['补重试（已细化）', '待办']])
 
     // one line of it carried out
-    await pick(page, '补重试')
+    // the lines are a to-do list: one is chosen in it
+    const line = (await api.table(ALICE, id, { source_id: 'todos' })).rows.find((r: Json) => String(r.values.title).startsWith('补重试')) as Json
+    await page.locator(`[data-proj$="~title~${line.record_id}"]`).click()
     await titled(page, 'DO IT!').click()
     await expect(field(page, 'todo')).toContainText('补重试')
+    // how this machine starts the executor is shown, not how the tool is called
+    await expect(field(page, 'command')).toContainText('agent.py change')
     await expect(field(page, 'detail')).toContainText('改 app.txt')
     await field(page, 'hint').getByRole('textbox').fill('只改 app')
     await shot(page, 'run-form')
@@ -652,7 +679,7 @@ else:
     expect(ops.filter((o) => o.对象).map((o) => [o.对象, o.操作, o.结果]).sort()).toEqual([
       ['登录重试', '创建任务', '已创建'], ['登录重试', '准备环境', '已准备'], ['登录重试', '准备环境', '沿用原有目录'],
       ['登录重试', '生成计划', '新增 0，调整 1'], ['登录重试', '生成计划', '新增 2，调整 0'],
-      ['补重试（已细化）', '执行', '有新改动，待确认'],
+      ['补重试（已细化）', '执行', '有 1 个新提交，待确认'],
       ['集成测试', '创建任务', '已创建'], ['集成测试', '准备环境', '已准备'], ['集成测试', '执行（只产出报告）', '已产出报告'],
     ].sort())
     const started = ops.filter((o) => o.运行)
@@ -661,6 +688,8 @@ else:
     const change = ops.find((o) => o.操作 === '执行')
     expect(change).toMatchObject({ 附加意图: '只改 app', 目标: '登录失败时重试一次', 设备: LINUX, 版本: '0.8.0' })
     expect(change.报告).toContain('新增 1 个提交')
+    expect(change).toMatchObject({ 执行者: 'codex', TODO: line.record_id })
+    expect(await task()).toMatchObject({ 提交数: 1, 推送: '还没有推送', 执行者: 'codex' })
 
     // the content of the private file and where the machine keeps it are in no table and no prompt
     const everything = JSON.stringify(await Promise.all(['tasks', 'todos', 'ops', 'files', 'repos'].map((name) => rows(api, id, name))))
@@ -676,7 +705,7 @@ else:
     await page.getByTestId('aiws-row').filter({ hasText: '创建任务' }).filter({ hasText: '登录重试' }).getByRole('gridcell').first().click()
     await titled(page, '查看运行').click()
     await expect(note(page)).toContainText('没有启动运行')
-    await page.getByTestId('aiws-row').filter({ hasText: '有新改动，待确认' }).getByRole('gridcell').first().click()
+    await page.getByTestId('aiws-row').filter({ hasText: '有 1 个新提交，待确认' }).getByRole('gridcell').first().click()
     await titled(page, '查看运行').click()
     const past = page.locator('[data-testid="aiws-wish-dialog"][data-kind="ui-run"]')
     await expect(past.getByTestId('aiws-device-run')).toHaveAttribute('data-run-id', change.运行)
