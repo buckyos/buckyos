@@ -166,7 +166,7 @@ Agent 能改的范围有限，凡是决定手册用在哪里、需要什么命�
 
 草稿：`skills_drafts/<slug>/`，布局和 skill 包一样，另有一个 `draft.json`，记录原文从哪里来、怎样拆分、在哪个执行环境上核实过哪些命令，以及给主人的一段风险说明。草稿有两个来源：主人交给 Agent 一段文本（`buckyos skill import` 或 Skills 页），Agent 用 `skill_import` Behavior 照 `skill_authoring` 手册把它改写成草稿；或者自我改进 Goal 写出需要主人决定的改动。草稿不会自动生效，要由主人查看后安装或丢弃，命令见 [Skills](../../sdk/zh_CN/app-skills.md)。
 
-自我改进 Goal 是系统内置的 Goal，由模板开启（Jarvis 在 `agent.toml` 里写了 `[session.goal.self_improve] enabled = true`）。它有三项职责：`memory`（整理记忆）、`manuals`（让手册跟上实际工作）、`tools`（做 Agent 缺的工具），主人可以用 Skills 页或 `buckyos skill self-improve [duty] [on|off]` 逐项开关。`manuals` 职责对照带手册和不带手册的工作会话实际做得怎样（使用统计里记着没带任何手册的工作会话数），然后修订一篇 Agent 自己的手册、写一份草稿，或者给主人一条建议；什么都不改也是正常结果。
+自我改进 Goal 是系统内置的 Goal，由模板开启（Jarvis 在 `agent.toml` 里写了 `[session.goal.self_improve] enabled = true`）。它有三项职责：`memory`（整理记忆）、`manuals`（让手册跟上实际工作）、`tools`（做 Agent 缺的工具，并照看后台宏用到的自有工具），主人可以用 Skills 页或 `buckyos skill self-improve [duty] [on|off]` 逐项开关。`manuals` 职责对照带手册和不带手册的工作会话实际做得怎样（使用统计里记着没带任何手册的工作会话数），然后修订一篇 Agent 自己的手册、写一份草稿，或者给主人一条建议；什么都不改也是正常结果。
 
 ## 对应实现
 

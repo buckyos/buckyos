@@ -3617,6 +3617,46 @@ async fn the_self_improvement_check_names_the_duty() {
     let v = run().await;
     let reason = v.reason.clone().unwrap_or_default();
     assert!(v.run && reason.contains("`fwxsum` not found by 2 work sessions") && !reason.contains("work-7") && !reason.contains("python"), "{v:?}");
+    // Macros: the same command failed in two runs, told once in the same words; again after the tool was changed.
+    keep(v.state);
+    let at = || now + looks.load(std::sync::atomic::Ordering::SeqCst) * 6 * 3_600_000 - 1;
+    let failures = std::cell::RefCell::new(Vec::new());
+    let failed = |run: &str, said: &str| {
+        failures.borrow_mut().push(json!({ "at_ms": at(), "workspace_id": "ws", "run_id": run, "failed": "command", "said": said }));
+        let commands = json!({ "project-tool": { "own": true, "uses": 9, "last_at_ms": at(), "failures": *failures.borrow() },
+            "gh": { "own": false, "uses": 1, "last_at_ms": at(), "failures": [{ "at_ms": now, "workspace_id": "ws", "run_id": "run_a", "failed": "command", "said": "not found" }] } });
+        std::fs::write(env.agent_root.join("state/macro_tools.json"), json!({ "commands": commands }).to_string()).unwrap();
+    };
+    let tool = env.agent_root.join("tools/project-tool");
+    let made = |at_ms: u64| {
+        std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
+        std::fs::write(&tool, "#!/usr/bin/env python3\n").unwrap();
+        std::fs::File::options().write(true).open(&tool).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(at_ms)).unwrap();
+    };
+    made(now - 1000);
+    failed("run_1", "Traceback\nKeyError: 'a' at line 12");
+    failed("run_1", "Traceback\nKeyError: 'a' at line 12");
+    let v = run().await;
+    assert!(!v.run, "one run is an incident: {v:?}");
+    keep(v.state);
+    failed("run_2", "Traceback\nKeyError: 'a' at line 14");
+    let v = run().await;
+    let reason = v.reason.clone().unwrap_or_default();
+    assert!(v.run && reason.starts_with("tools: `project-tool` (the agent's own) failed in 2 macro runs (run_1, run_2)") && !reason.contains("gh"), "{v:?}");
+    keep(v.state);
+    failed("run_3", "KeyError: 'a' at line 14");
+    failed("run_4", "KeyError: 'a' at line 14");
+    let v = run().await;
+    assert!(!v.run, "the same words: {v:?}");
+    keep(v.state);
+    made(at());
+    let v = run().await;
+    assert!(!v.run, "the tool was changed since: {v:?}");
+    keep(v.state);
+    failed("run_5", "KeyError: 'a' at line 14");
+    failed("run_6", "KeyError: 'a' at line 14");
+    let v = run().await;
+    assert!(v.run && v.reason.as_deref().unwrap().contains("(run_5, run_6)"), "{v:?}");
     // A duty the owner switched off has no material.
     keep(None);
     state(json!({ "usage": { "none": { "frozen": 9 } }, "self_improve": { "memory": false, "manuals": false, "tools": false } }));
@@ -3707,6 +3747,27 @@ async fn the_self_improvement_goal_is_seeded_once() {
     assert!(!schedule_of(&h2, &g.goal_id).switched_off);
     h.shutdown().await;
     h2.shutdown().await;
+}
+
+/// A self improvement Goal seeded by an older policy gets the present definition and keeps its budget.
+#[tokio::test]
+async fn the_self_improvement_goal_takes_up_the_new_policy() {
+    use libopendan::host::maintenance::{seed_self_improve, self_improve_create};
+    let env = Env::new();
+    let agent = env.agent();
+    let mut old = self_improve_create(AGENT);
+    old.objective = "Duties: `memory`, `manuals`.".into();
+    old.budget.period.max_total_tokens = Some(900_000);
+    let mut ext: OpendanGoalExtension = serde_json::from_value(old.extensions[OPENDAN_EXTENSION].clone()).unwrap();
+    ext.policy_version = 1;
+    old.extensions.insert(OPENDAN_EXTENSION.into(), serde_json::to_value(&ext).unwrap());
+    let g = agent.goals().create(&old, &owner()).await.unwrap();
+    let seeded = seed_self_improve(agent.goals(), AGENT, Some(&env.agent_root)).await.unwrap();
+    assert_eq!((&seeded.goal_id, seeded.opendan().unwrap().policy_version), (&g.goal_id, SELF_IMPROVE_POLICY_VERSION));
+    assert!(seeded.objective.contains("that macros use") && seeded.constraints.iter().any(|c| c.contains("never set from here")), "{seeded:?}");
+    assert_eq!(seeded.budget.period.max_total_tokens, Some(900_000), "the owner's budget stays");
+    let again = seed_self_improve(agent.goals(), AGENT, Some(&env.agent_root)).await.unwrap();
+    assert_eq!(again.revision, seeded.revision);
 }
 
 /// A Goal file another schema wrote is refused wherever it is read.

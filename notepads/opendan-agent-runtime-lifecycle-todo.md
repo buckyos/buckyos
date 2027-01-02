@@ -103,7 +103,7 @@ Agent 让命令跑到“不是当前 default runtime”的机器上，只有四�
 
 - **目标**：`workspace` 解析为本 Session 绑定的 workspace 所在 runtime；`id` 必须是本 Agent 登记、`available` 且 `grant.ops ∋ Exec` 的 runtime。不可用拒绝不回退，拒绝信息同 R-U5。
 - **cwd**：`workspace` → workspace 目录（只读 workspace 仍可跑，但写文件由执行器按 grant 拒）；`id` → **必须给 `--cwd`**，且在该 runtime 的 `grant.roots` 内；不在目标上替它建 Session 目录。
-- **环境**：目标 runtime 自己的 PATH 与 shell（`caps.shell`）；不把私有侧 PATH、Agent Bin、cmd_skill 命令目录带到别的机器（与 binding §9 的规则一致）。Agent Bin 里 skill 自带的命令和 `agent-session` 只在私有 `shell()` 里可用，不能 `run` 到别处。
+- **环境**：目标 runtime 自己的 PATH 与 shell（`caps.shell`）；不把私有侧 PATH、Agent Bin、cmd_skill 命令目录带到别的机器（与 binding §9 的规则一致）。Agent Bin 里 skill 自带的命令和 `agent-session` 只在私有 `shell()` 里可用，不能 `run` 到别处。**例外（2027-01-01，裁决 31）**：AIWS 后台宏启动的命令可以是 Agent 自己做的工具，见 §7.4。
 - **执行**：经 `session.helper` 到宿主的 `runtime_exec`（R-U3），记录在 `runtime_ops` 目录，有调用 id；到 `--timeout`（缺省 120 s，上限 30 min）终止命令，返回 124 和已有输出，**不转 task**（裁决 29）：要跑很久或要持续跟进的命令建 work（单机 session，M3）；输出截断规则同 `shell`。Session 恢复后按调用 id 查询，不重放（与 ComputerUse 草案“未知结果不盲重放”同一条）。
 - **不改变绑定**：`run` 不写 `binding.json`，不换 default runtime，不改 Session 的 cwd；每次调用独立做 grant 检查并写 worklog（哪个 runtime、什么命令、调用 id）。
 - **不改公共 tool schema**：`shell` 工具不加 `runtime` 参数，全部走 `agent-session run`。
@@ -598,6 +598,22 @@ owner 2026-11-09 口头答复：两点都按建议。
 
    ✅ 已答复：维持现状，不放宽。缺省的 roots 仍是该账号的 home（root 账号再加 `/`）；要更宽的范围由 zone owner 在目录页用 `node.owner_agents_set` 改（R-E2）。
 
+
+### 7.4 2027-01-01 新增裁决
+
+31. **AIWS 宏能不能用 Agent 自己做的工具。** 现状：`<agent_root>/tools/<name>` 只在私有 runtime 的 PATH 上。宏的自定义命令经 Node Executor 启动，节点 PATH 只有 `tools/bin`、`bin/agent-tools` 和机器自己的目录，所以同一台机器上会话里能用的命令，宏里报 `program not found`。
+
+   ✅ 已裁决（owner，2027-01-01）：允许把 Agent 自己做的工具同步到分配给它的机器。规则：
+
+   - 宏启动一个自定义命令时，先查 `<agent_root>/tools/<name>`，顺序和会话的 PATH 一样；没有才用机器上的程序。
+   - 有的话，按摘要复制到 `<节点上的 Agent 目录>/tools/<name>`，连同 `tools/.<name>/` 里的附带文件，已经一样的不再传。附带文件最多 200 个、16 MiB。
+   - 只有脚本能带过去，由 `#!` 行决定解释器，在目标机器上找。写成本机绝对路径的解释器（例如某个 venv）和编译出来的程序留在原地，按机器上的程序处理。
+   - 裁决 28 不变：skill 仍是纯文本，不带命令。R-U4 的 PATH 前置也不恢复，`agent-session run` 和节点 Session 仍然不带 Agent Bin。
+   - 权限没有变大：Agent 在这些机器上本来就能写文件和运行程序。只读 Agent 写不进去，由执行器拒绝。
+
+   - 宏用过的自有工具、失败和机器上没有的程序记在 `<agent_root>/state/macro_tools.json`，由 `self_improve` Goal 的 `tools` 职责照看：工具的错它来修，机器的配置、授权和登录只告诉主人。
+
+   实现：`lib_opendan/src/agent_tools.rs`、`macros.rs`（`own_tool`、`note`）。用例：`node_executor/tests/agent_tools.rs`。
 
 ## 8. 实施记录（2026-11-04；已于 2026-11-05 提交 `c88404aaf`）
 

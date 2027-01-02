@@ -14,7 +14,11 @@
 //   session counts once for each manual it was given, or under `none`).
 // - tools: the same command was not found by two work sessions or more
 //   (their worklogs; finished ones only, each read once). A command they only
-//   looked for (`which`, `command -v`) counts when their task names it.
+//   looked for (`which`, `command -v`) counts when their task names it. Or
+//   two runs of background macros failed with the same command: a tool of
+//   the agent's own, or a program the machine does not have (the record the
+//   host keeps, `state/macro_tools.json`). What a command failed with is told
+//   once, and again when it still fails after the tool was changed.
 // A look at manuals or tools costs a lot of tokens: a few new work sessions,
 // or a week with at least one, are worth it; their material is gathered every
 // 6 hours.
@@ -34,7 +38,10 @@ type State = {
   gathered_at?: number;
   manuals?: { seen_total?: number; looked_at?: number };
   tools?: { since_ms?: number; missing?: Record<string, string[]>; told?: string[] };
+  /** When the failures of a command in macros were last told. */
+  macros?: Record<string, number>;
 };
+type MacroFailure = { at_ms: number; run_id: string; said: string };
 type Ctx = {
   now_ms: number;
   agent_root?: string | null;
@@ -177,6 +184,29 @@ async function tools(root: string, now: number, s: NonNullable<State["tools"]>) 
   return { reason: `tools: ${names.join("; ")}`, state };
 }
 
+/** What a failure comes down to: its last line, without the numbers that differ each time. */
+function gist(said: string): string {
+  return (said.trim().split("\n").pop() ?? "").replace(/\b[0-9a-f]{7,}\b|\d+/g, "#").trim();
+}
+
+async function macros(root: string, now: number, told: Record<string, number>) {
+  const commands = ((await readJson(`${root}/state/macro_tools.json`))?.commands ?? {}) as Record<string, { failures?: MacroFailure[] }>;
+  const state: Record<string, number> = {};
+  const due: string[] = [];
+  for (const [cmd, use] of Object.entries(commands)) {
+    const own = /[\\/]/.test(cmd) ? null : await Deno.stat(`${root}/tools/${cmd}`).catch(() => null);
+    const last = told[cmd] ?? 0;
+    const failures = (use.failures ?? []).filter((f) => f.at_ms > (own?.mtime?.getTime() ?? 0));
+    const known = new Set(failures.filter((f) => f.at_ms <= last).map((f) => gist(f.said)));
+    const runs = [...new Set(failures.filter((f) => f.at_ms > last && !known.has(gist(f.said))).map((f) => f.run_id))];
+    if (last > 0) state[cmd] = last;
+    if (runs.length < 2) continue;
+    state[cmd] = now;
+    due.push(`\`${cmd}\` (${own ? "the agent's own" : "not on the machine"}) failed in ${runs.length} macro runs (${runs.slice(-4).join(", ")})`);
+  }
+  return { reason: due.length > 0 ? `tools: ${due.join("; ")}; record state/macro_tools.json` : undefined, state };
+}
+
 export default async function check(ctx: Ctx, state: State | null) {
   const s: State = state ?? {};
   if (!ctx.agent_root) return { run: false, state: s };
@@ -200,6 +230,9 @@ export default async function check(ctx: Ctx, state: State | null) {
       const t = await tools(ctx.agent_root, ctx.now_ms, s.tools ?? {});
       next.tools = t.state;
       if (t.reason) reasons.push(t.reason);
+      const m = await macros(ctx.agent_root, ctx.now_ms, s.macros ?? {});
+      next.macros = m.state;
+      if (m.reason) reasons.push(m.reason);
     }
   }
   return { run: reasons.length > 0, reason: reasons.join("\n"), state: next };

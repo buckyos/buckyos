@@ -441,6 +441,7 @@ Docker 正式环境中:
 - `/opt/buckyos/tools` 是节点工具卷 `buckyos-tools` 的只读挂载,Linux 上它就是宿主的 `$BUCKYOS_ROOT/tools`(见 `design/path_usage.md`)。OpenDAN 只读取其中的 `bin/`,不往里写。
 - 实例卷 `/opt/buckyos/instance` 只放包工作副本、依赖缓存、浏览器目录这类运行期内容,不承载任何 Bin 层。
 - 节点 runtime(`node_executor`)的 Session 不带这三层,命令只来自节点自己的 PATH。
+- AIWS 后台宏启动自定义命令时先查 Agent Bin:其中的脚本(第一行是 `#!`)连同 `tools/.<name>/` 按摘要复制到目标机器的 `<节点 Agent 目录>/tools/`(`<账户 home>/.opendan/<agent_id>/tools/`),再用那台机器的解释器启动。没有同名脚本时用机器上的程序。宿主把用了几次、最近 20 次失败(工作区、运行、机器、报错末尾)记在 `state/macro_tools.json`,机器上没有的程序也记;`self_improve` Goal 的 `tools` 职责据此照看。
 
 ### 6.1 PATH overlay
 ```

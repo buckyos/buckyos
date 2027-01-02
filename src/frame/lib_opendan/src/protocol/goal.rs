@@ -60,7 +60,7 @@ pub const BUILTIN_SELF_IMPROVE: &str = "self_improve";
 pub const BUILTIN_SELF_IMPROVE_KEY: &str = "builtin:self_improve";
 /// Policy version of the seeded definition (a higher one revises an existing
 /// Goal's definition and marks; never the owner's budget, schedule or status).
-pub const SELF_IMPROVE_POLICY_VERSION: u64 = 1;
+pub const SELF_IMPROVE_POLICY_VERSION: u64 = 2;
 /// `extensions.opendan.builtin` of the HomeStation Goal: in the owner's main
 /// Agent only.
 pub const BUILTIN_HOMESTATION: &str = "homestation";

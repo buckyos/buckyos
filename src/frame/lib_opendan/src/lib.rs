@@ -19,6 +19,7 @@
 //! - [`xagent_cli`]: the `xagent` command line.
 
 pub mod agent_root;
+mod agent_tools;
 pub mod api;
 pub mod baseline;
 pub mod bridge;
