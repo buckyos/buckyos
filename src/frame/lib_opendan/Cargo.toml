@@ -21,6 +21,7 @@ tokio = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = "0.10"
+dunce = "1.0"
 fs2 = { workspace = true }
 uuid = { workspace = true }
 sha2 = { workspace = true }

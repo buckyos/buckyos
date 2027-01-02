@@ -466,7 +466,8 @@ impl MacroRun {
 
     async fn program(self: &Arc<Self>, deno: &Path, limit: Duration) -> std::result::Result<String, Outcome> {
         let broken = |e: String| Outcome::Failed(failure("AGENT_UNAVAILABLE", format!("the macro did not start: {e}")));
-        let root = std::fs::canonicalize(&self.dir).map_err(|e| broken(e.to_string()))?;
+        // Not `std::fs::canonicalize`: on Windows Deno does not match a grant on `\\?\C:\…` with the path `C:\…`.
+        let root = dunce::canonicalize(&self.dir).map_err(|e| broken(e.to_string()))?;
         let mut cmd = tokio::process::Command::new(deno);
         cmd.env_clear().env("NO_COLOR", "1").env("DENO_NO_UPDATE_CHECK", "1").env("DENO_DIR", root.join(".deno"));
         if let Some(v) = std::env::var_os("SYSTEMROOT") {
@@ -1277,6 +1278,43 @@ mod tests {
         state.runtimes().ensure_builtin(&builtins, "test").await.unwrap();
         let separate = state.runtimes().lookup("host").await.unwrap().unwrap();
         assert_eq!(device_config(&separate, "host", did).unwrap().remote_node, Some(target));
+    }
+
+    /// A service with one run to give away; it keeps what the host tells it.
+    struct OneRun(Mutex<Vec<(String, Value)>>);
+
+    #[async_trait]
+    impl MacroService for OneRun {
+        async fn call(&self, method: &str, params: Value) -> std::result::Result<Value, ServiceError> {
+            self.0.lock().unwrap().push((method.into(), params));
+            Ok(match method {
+                "proc.claim" => json!({ "attempt": 1, "stage": { "source": "export default async () => Deno.writeTextFileSync(new URL('../output/said.txt', import.meta.url), 'done')" } }),
+                "proc.files" => json!({ "files": {
+                    "lib/run.js": { "text": include_str!("../../aiworkspace/aiws/run.js") },
+                    "lib/aiws.js": { "text": include_str!("../../aiworkspace/aiws/aiws.js") },
+                } }),
+                _ => json!({}),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_macro_reads_its_files_and_writes_its_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = crate::FsAgentStateClient::open(temp.path(), "did:web:agent.example.com", None, None).unwrap();
+        let service = Arc::new(OneRun(Default::default()));
+        let host = MacroHost::new(Arc::new(state), temp.path(), service.clone());
+        let Some(deno) = host.deno.clone() else {
+            eprintln!("skipped: no Deno on this host");
+            return;
+        };
+        host.run("ws", "run_1", "claim", &deno).await.unwrap();
+        let told = service.0.lock().unwrap();
+        let of = |m: &str| told.iter().find(|(name, _)| name == m).map(|(_, p)| p.clone()).unwrap_or_else(|| panic!("no {m}: {told:?}"));
+        let program = of("proc.program");
+        assert_eq!(program["files"], json!({ "output/said.txt": "done" }), "{program}");
+        assert!(program["results"].is_object(), "{program}");
+        assert_eq!(of("proc.report")["finished"], json!(true));
     }
 
     #[test]
