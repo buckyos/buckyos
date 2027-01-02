@@ -14,7 +14,7 @@ import { asUser, expect, fitAll, mainMenu, openProperties, openWorkspacePage, se
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any
 const ALICE = 'tok-alice'
-const packed = process.env.AIWS_E2E_PIKG?.includes('vibe-coding') && process.env.AIWS_E2E_PACKAGE_VERSION?.startsWith('0.3.')
+const packed = process.env.AIWS_E2E_PIKG?.includes('vibe-coding') && process.env.AIWS_E2E_PACKAGE_VERSION?.startsWith('0.4.')
 
 test.skip(!packed, 'Set AIWS_E2E_PIKG and AIWS_E2E_PACKAGE_VERSION to the packed console (make.ts --console)')
 
@@ -621,7 +621,7 @@ else:
     expect(jobs()).toHaveLength(before + 1)
     expect(readFileSync(join(home, 'app/app.txt'), 'utf8')).toBe('retry\n')
     expect(readFileSync(join(root('linux'), 'app/app.txt'), 'utf8')).toBe('ok\n')
-    expect((await rows(api, id, 'todos')).find((t) => t.任务项.startsWith('补重试'))).toMatchObject({ 状态: '进行中' })
+    expect((await rows(api, id, 'todos')).find((t) => t.任务项.startsWith('补重试'))).toMatchObject({ 状态: '待确认' })
     await expect.poll(async () => (await task()).状态).toBe('待确认')
     const made = git(home + '/app', 'rev-parse', 'HEAD')
     expect((await task()).当前提交).toBe(made)

@@ -30,30 +30,28 @@
 
 ## 接入开发机
 
-先把机器分配给 Agent（设置 → Agent → 运行设备），再在机器上用 Agent 的执行账号做两件事。
+先把机器分配给 Agent（设置 → Agent → 运行设备）。机器上要有 Python 3.9 以上版本、Git，以及要用的 Codex 或 Claude Code 命令行（已登录）。装有 BuckyOS 的 Windows 自带 Python 和 Git。
 
-**1. 安装项目工具。** 需要 Python 3.9 以上版本、Git，以及要用的 Codex 或 Claude Code 命令行（已登录）。Windows 上用 python.org 的安装包，免安装的压缩包缺少需要的 pip。
+工作区主人在「工作区配置」点「准备机器」。弹窗显示要发给自己 Agent 的话，可以补充，例如仓库放在哪。点「发送」后，Agent 先检查每台机器，装好项目工具，再在对话里一次问清仓库和任务目录的位置、用哪个执行者、允许执行哪些命令、开工前要装哪些依赖。主人回答以后，Agent 才写机器的配置，最后检查一遍。加了仓库、换了机器，或宏提示缺东西时，再点一次。
 
-Linux、macOS：
+下面是它做的两件事，也可以自己动手。
 
-```sh
-sudo curl -fsSL --create-dirs -o /usr/local/bin/aiws-workspace https://raw.githubusercontent.com/buckyos/buckyos/main/src/tools/buckyos-agent/aiws-packages/vibe-coding/console/device/workspace.py && sudo chmod 755 /usr/local/bin/aiws-workspace
-```
+**1. 安装项目工具。** 工具 `aiws-workspace` 的源码是工作区里的文件 `aiws-workspace.py`，显示在「工作区配置」页。Agent 把它放进自己的 `tools/`，装一次就行。宏运行时，BuckyOS 把它带到选中的机器，再用那台机器上的 Python 启动，机器上不用另外安装。
 
-Windows（PowerShell）：
-
-```powershell
-irm https://raw.githubusercontent.com/buckyos/buckyos/main/src/tools/buckyos-agent/aiws-packages/vibe-coding/console/device/workspace.py -OutFile $env:TEMP\aiws-workspace.py; python $env:TEMP\aiws-workspace.py install
-```
-
-Windows 上它生成 `%LOCALAPPDATA%\Microsoft\WindowsApps\aiws-workspace.exe`。`aiws-workspace --version` 能输出版本就装好了。工具和模板包的版本分开计算，工具太旧时宏会提示重新安装。
+工具和模板包的版本分开计算。工具太旧时宏会提示，再点一次「准备机器」即可。能编辑工作区的成员都能换掉这个文件，所以 Agent 只按主人的要求安装，文件被改过时会先问。
 
 **2. 写配置。** 放在用户目录下的 `.aiws-workspace.json`，各系统相同：
 
 ```json
 {
   "root": "/home/dev/work",
-  "repos": { "buckyos": { "checkout": "/home/dev/src/buckyos", "base": "main" } },
+  "repos": {
+    "buckyos": {
+      "checkout": "/home/dev/src/buckyos", "base": "main",
+      "prepare": [["pnpm", "--dir", "src/frame/desktop", "install"]],
+      "env": { "CARGO_TARGET_DIR": "/home/dev/work/.target/buckyos" }
+    }
+  },
   "private": { "app.env": "/home/dev/private/app.env" },
   "packages": "/home/dev/packages",
   "agents": {
@@ -62,8 +60,8 @@ Windows 上它生成 `%LOCALAPPDATA%\Microsoft\WindowsApps\aiws-workspace.exe`�
       "report": ["codex", "exec", "--sandbox", "read-only", "-"]
     },
     "claude": {
-      "change": ["claude", "-p", "--permission-mode", "acceptEdits", "--allowedTools", "Bash(sh:*)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)"],
-      "report": ["claude", "-p", "--allowedTools", "Bash(sh:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git rev-parse:*)"]
+      "change": ["claude", "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools", "Bash(sh:*)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)"],
+      "report": ["claude", "-p", "--output-format", "json", "--allowedTools", "Bash(sh:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git rev-parse:*)"]
     }
   }
 }
@@ -71,11 +69,33 @@ Windows 上它生成 `%LOCALAPPDATA%\Microsoft\WindowsApps\aiws-workspace.exe`�
 
 - `root` 是放任务目录的地方，要先建好，并在 Agent 的工作目录里面。
 - `repos` 的名字和工作区「仓库」表的「名称」相同，`checkout` 是机器上已有的仓库。工作区里填的地址不会用来下载代码。
+- `prepare` 可选，是「准备开发环境」建好工作树以后在这个仓库里依次执行的命令，用来安装依赖。每次准备都会执行，已经装好的由命令自己跳过。有一条失败就停下，任务的环境显示「要重新准备」，输出在操作记录里。检出 PR 的任务不执行。
+- `env` 可选，是这个仓库的准备命令和执行者用到的环境变量。执行者用主仓的。多个任务共用一个 `CARGO_TARGET_DIR`，新任务就不用从头编译。
 - `private` 的名字和「私有文件」表的「清单名」相同。内容和路径只留在机器上。
 - `packages` 可选，是放候选包的目录。发布测试按文件名在这里找，并核对任务里记录的 SHA-256。
-- `agents` 的 `report` 用于计划、测试和 Review。Codex 的测试要写临时文件时可以改用 `workspace-write`。Claude Code 不要用计划模式（`--permission-mode plan`），它有时会拒绝运行测试脚本，只写一份没有实测的报告。项目的测试命令不是 `sh` 时，把它加进 `--allowedTools`。无论哪种方式，只产出报告的执行一旦改动了代码、提交或分支，宏都会报错。
+- `agents` 的 `report` 用于计划、测试和 Review。Codex 的测试要写临时文件时可以改用 `workspace-write`。Claude Code 不要用计划模式（`--permission-mode plan`），它有时会拒绝运行测试脚本，只写一份没有实测的报告。项目的测试命令不是 `sh` 时，把它加进 `--allowedTools`。要让它自己查 GitHub，加上只读的 `Bash(gh issue view:*)`、`Bash(gh pr view:*)`、`Bash(gh pr diff:*)`。带着 `--output-format json` 时，结果里会写明哪些命令没有得到允许。无论哪种方式，只产出报告的执行一旦改动了代码、提交或分支，宏都会报错。
+
+写好后在机器上运行 `aiws-workspace check`，它列出还缺什么。用 Agent 安装的工具时，由 Agent 检查。
 
 「准备开发环境」时选机器。任务记下它的编号，之后的计划和执行都在那台机器上。
+
+### 手动安装项目工具
+
+0.4.0 之前的模板建的工作区里没有这个文件，要在每台机器上用 Agent 的执行账号安装。两种都装了时，用 Agent 自己的那份。
+
+Linux、macOS：
+
+```sh
+sudo curl -fsSL --create-dirs -o /usr/local/bin/aiws-workspace https://raw.githubusercontent.com/buckyos/buckyos/main/src/tools/buckyos-agent/aiws-packages/vibe-coding/console/device/workspace.py && sudo chmod 755 /usr/local/bin/aiws-workspace
+```
+
+Windows（PowerShell）要用 python.org 的安装包，免安装的压缩包缺少需要的 pip。它生成 `%LOCALAPPDATA%\Microsoft\WindowsApps\aiws-workspace.exe`：
+
+```powershell
+irm https://raw.githubusercontent.com/buckyos/buckyos/main/src/tools/buckyos-agent/aiws-packages/vibe-coding/console/device/workspace.py -OutFile $env:TEMP\aiws-workspace.py; python $env:TEMP\aiws-workspace.py install
+```
+
+`aiws-workspace --version` 能输出版本就装好了。
 
 ## 开发机上实际执行什么
 
@@ -87,6 +107,8 @@ Windows 上它生成 `%LOCALAPPDATA%\Microsoft\WindowsApps\aiws-workspace.exe`�
 | Review | PR 当前的 head 提交。和记录的提交不同时停止，提示重新同步 |
 | 集成测试 | 指定的提交，或目标分支的最新位置 |
 | 发布测试 | 版本的代码，外加核对过摘要的候选包 |
+
+计划和执行会带上任务来源、目标和这条 TODO 里提到的 Issue，内容是工作区上次同步时的，不含评论。写成链接、`仓库 #编号`，或只写 `#编号`（指主仓）都能认出来。一次请求最多约 3 万字符（Windows 命令行的限制），放不下时截短，先保证这条 TODO 提到的。
 
 再次运行沿用原有的目录、分支和文件，不覆盖已有内容。目录或分支属于别的任务时拒绝使用。工具不推送、不建 PR、不删除目录。这些操作由人在终端或 GitHub 上完成。
 
@@ -107,9 +129,9 @@ Windows 上它生成 `%LOCALAPPDATA%\Microsoft\WindowsApps\aiws-workspace.exe`�
 | `schema.mjs` | 表、字段和选项 |
 | `seed.mjs`、`blocks.mjs` | 页面、样板、按钮绑定和默认提示词 |
 | `macros.mjs` | 每个宏的声明和命令表 |
-| `front/` | 前端宏：建版本、建任务、添加仓库、调整目标、启动后台宏、设状态 |
+| `front/` | 前端宏：建版本、建任务、添加仓库、调整目标、启动后台宏、设状态、把「准备机器」交给 Agent |
 | `back/` | 后台宏：同步 Issue 和 PR、准备环境、生成计划、执行 |
-| `device/workspace.py` | 开发机上的 `aiws-workspace` |
+| `device/workspace.py` | 项目工具 `aiws-workspace`，生成模板时作为文件放进工作区 |
 | `console_test.ts`、`device/test_workspace.py` | 宏和项目工具的用例 |
 
 ## 测试

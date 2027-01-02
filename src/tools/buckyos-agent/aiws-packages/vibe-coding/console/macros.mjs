@@ -12,6 +12,13 @@ const sha = (text) => createHash('sha256').update(text).digest('hex')
 const canonical = (v) => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])])) : v
 export const assets = []
 
+/** The project tool, as the file of the workspace its Agent installs it from. */
+const TOOL = '__console_tool__'
+assets.push({ placeholder: TOOL, key: 'tool', base64: Buffer.from(read('./device/workspace.py')).toString('base64') })
+export const toolOp = (parent_id, order_key) => ({
+  op: 'entity.create', entity_id: 'project-tool', type_id: 'buckyos.asset-ref', parent_id, order_key, name: 'aiws-workspace.py', payload: { object_id: TOOL, file_name: 'aiws-workspace.py' },
+})
+
 /** The custom commands of the console. The owner of a new workspace reads them with the macros that use them, and allows them. */
 export const commands = [{ name: 'gh', line: 'gh' }, { name: 'workspace', line: 'aiws-workspace' }]
 
@@ -24,6 +31,7 @@ const theTask = { type: 'record', input: 'tasks', title: '任务', show: ['名�
 const repos = ['名称', '目标分支', '主仓', '布局', '目录']
 const files = ['清单名', '仓库', '放到', '必需']
 const pulls = ['仓库', '编号', '提交']
+const issues = ['仓库', '编号', '标题', '地址', '状态', '正文']
 
 const back = {
   issues: {
@@ -39,22 +47,22 @@ const back = {
     results: { pulls: ['标识', '标题', '状态', '仓库', '编号', '分支', '目标分支', '作者', '地址', '提交', '版本', '更新时间'] }, log: true,
   },
   setup: {
-    title: '准备开发环境', about: '在选定的机器上为任务建立目录。开发任务从版本的目标分支建立开发分支，审查和测试直接检出要检查的提交。按清单放好私有文件，核对候选包。再次运行沿用原目录，不覆盖已有内容。',
+    title: '准备开发环境', about: '在选定的机器上为任务建立目录。开发任务从版本的目标分支建立开发分支，审查和测试直接检出要检查的提交。按清单放好私有文件，核对候选包，再按机器的配置装好依赖。再次运行沿用原目录，不覆盖已有内容。',
     commands: ['workspace'], confirm: true, exclusive: 'task', params: { task: theTask, runtime: { ...runtime, editable: true } },
     inputs: { tasks: task, versions: ['标识', '目标分支'], repos, files },
     results: { tasks: ['所在设备', '机器编号', '目录', '分支', '当前提交', '包摘要', '环境', 'Agent 说明', '仓库清单'] }, log: true,
   },
   plan: {
-    title: '生成或调整计划', about: '让执行者只读查看任务目录，按目标和附加意图拆出或调整 TODO。不删除已有的 TODO，已完成的保持原样。',
+    title: '生成或调整计划', about: '让执行者只读查看任务目录，按目标、来源里的 Issue 和附加意图拆出或调整 TODO。不删除已有的 TODO，已完成的保持原样。',
     commands: ['workspace'], confirm: true, exclusive: 'task', params: { task: theTask, hint, agent, runtime },
-    inputs: { tasks: task, files, pulls, prompts: ['操作', '提示词'], todos: ['标识', '任务', '任务项', '说明', '状态'] },
+    inputs: { tasks: task, files, pulls, issues, prompts: ['操作', '提示词'], todos: ['标识', '任务', '任务项', '说明', '状态'] },
     results: { todos: ['标识', '任务', '任务项', '说明', '状态', '顺序'] }, log: true,
   },
   run: {
-    title: '执行任务', about: '在任务目录里启动执行者。「修改代码」会留下改动和提交，不推送。「只产出报告」用于审查和测试，代码有变化时报错。执行前核对目录里的提交和候选包，报告写明实际检查的对象。',
+    title: '执行任务', about: '在任务目录里启动执行者，一并给它来源里的 Issue 内容。「修改代码」会留下改动和提交，不推送。「只产出报告」用于审查和测试，代码有变化时报错。执行前核对目录里的提交和候选包，报告写明实际检查的对象。',
     commands: ['workspace'], confirm: true, exclusive: 'task',
     params: { task: theTask, todo: { type: 'record', input: 'todos', title: 'TODO', optional: true, show: ['任务项', '说明', '状态'] }, mode: { type: 'enum', title: '方式', values: ['修改代码', '只产出报告'] }, hint, agent, runtime },
-    inputs: { tasks: task, files, pulls, prompts: ['操作', '提示词'], todos: ['标识', '任务', '任务项', '说明', '状态'] },
+    inputs: { tasks: task, files, pulls, issues, prompts: ['操作', '提示词'], todos: ['标识', '任务', '任务项', '说明', '状态'] },
     results: { todos: ['状态', '结果'], tasks: ['状态', '当前提交'] }, log: true,
   },
 }
@@ -63,7 +71,7 @@ export const backs = Object.fromEntries(Object.entries(back).map(([key, { title 
 export const fronts = {
   repo: '添加仓库', version: '新建版本', default: '设为默认版本', task: '创建任务',
   goal: '调整目标', plan: '生成或调整计划', setup: '准备开发环境', run: 'DO IT!', state: '设状态',
-  sync: '同步', hide: '收起或恢复版本', history: '查看运行',
+  sync: '同步', hide: '收起或恢复版本', history: '查看运行', machine: '准备机器',
 }
 
 const program = (key, source, manifest, api_version, produces) => {

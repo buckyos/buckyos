@@ -44,7 +44,7 @@ AIWS_BIN=$R/bin/aiworkspace/aiworkspace NFS_BIN=<nfs_server 程序> \
 | C09 | 执行到一半取消 |
 | C10 | 用真实模型整理便签和 Issue，重复整理不改已有主题 |
 
-先把机器分配给 Agent，每台按[控制台说明](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/console/README.md#接入开发机)装好 `aiws-workspace` 和配置，Agent 的默认机器上登录 `gh`。`gh` 要用专门的测试账号。用例只读写配置里的仓库和机器目录，不推送。
+先把机器分配给 Agent，每台按[控制台说明](../../src/tools/buckyos-agent/aiws-packages/vibe-coding/console/README.md#接入开发机)准备好（在工作区里点「准备机器」，或手工写配置），Agent 的默认机器上登录 `gh`。`gh` 要用专门的测试账号。用例只读写配置里的仓库和机器目录，不推送。
 
 ```sh
 cd src/frame/desktop

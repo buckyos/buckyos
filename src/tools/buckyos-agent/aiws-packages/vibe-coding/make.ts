@@ -138,6 +138,8 @@ const backend = new Deno.Command("node", {
   clearEnv: true,
   env: {
     PATH: Deno.env.get("PATH")!,
+    // Windows starts no Node without these
+    ...Object.fromEntries(["SystemRoot", "TEMP"].flatMap((name) => Deno.env.get(name) ? [[name, Deno.env.get(name)!]] : [])),
     AIWS_BIN: Deno.env.get("AIWS_BIN") || fileURLToPath(at("../../../../target/debug/aiworkspace")),
     NFS_BIN: Deno.env.get("NFS_BIN") || fileURLToPath(at("../../../../target/debug/nfs_server")),
     AIWS_E2E_BACKEND_PORT: apiPort,

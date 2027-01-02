@@ -17,7 +17,8 @@ async function run(aiws) {
     ...(subject ? { subject } : {}), ...(task.候选包 ? { package: { name: task.候选包, ...(task.包摘要 ? { sha256: task.包摘要 } : {}) } } : {}),
   })
   const guide = done.guide.map((one) => '### ' + one.path + '\n\n' + one.text).join('\n\n')
-  const env = done.missing.length ? '缺少私有文件：' + done.missing.join('、') : done.repos.some((repo) => repo.moved) ? '已换到新的提交' : done.repos.every((repo) => repo.reused) ? '沿用原有目录' : '已准备'
+  const failed = done.prepared.find((step) => !step.ok)
+  const env = done.missing.length ? '缺少私有文件：' + done.missing.join('、') : failed ? '要重新准备，' + failed.repo + ' 的 ' + line(failed.command, 80) + ' 没有成功' : done.repos.some((repo) => repo.moved) ? '已换到新的提交' : done.repos.every((repo) => repo.reused) ? '沿用原有目录' : '已准备'
   const looked = done.repos.find((repo) => repo.name === (subject?.repo ?? main[0].name))
   aiws.result.rows('tasks', 'tasks', [{
     _id: task._id, 所在设备: done.host, 机器编号: aiws.request.params.runtime, 目录: done.dir, 分支: done.branch ?? '', 当前提交: looked.head, 包摘要: done.package?.sha256 ?? '', 环境: env, 'Agent 说明': clip(guide, 8000), 仓库清单: done.repos,
@@ -27,6 +28,7 @@ async function run(aiws) {
     ...(done.package ? ['候选包：' + done.package.name + '　sha256 ' + done.package.sha256] : []),
     ...done.repos.map((repo) => '- ' + repo.name + '　' + repo.dir + '　' + repo.head.slice(0, 12) + '　基线 ' + repo.base + (repo.base_commit ? ' ' + repo.base_commit.slice(0, 12) : '') + (repo.reused ? '　沿用' : '') + (repo.note ? '　' + repo.note : '')),
     ...done.files.map((file) => '- 私有文件 ' + file.name + '　' + file.repo + '/' + file.path + '　' + { placed: '已放好', kept: '保留原文件', missing: '这台机器上没有' }[file.state]),
+    ...done.prepared.map((step) => '- ' + step.repo + '　' + step.command + '　' + (step.ok ? '已完成' : '没有成功\n' + step.output)),
   ].join('\n') })
 }
 

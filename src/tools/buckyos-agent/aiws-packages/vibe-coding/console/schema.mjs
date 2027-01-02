@@ -50,7 +50,7 @@ export const tables = {
   ] },
   todos: { title: 'TODO', schema: 'buckyos.todo@1', fields: [
     { field_id: 'title', name: '任务项', type: 'text', required: true },
-    { field_id: 'status', name: '状态', type: 'select', required: true, default: 'todo', options: [{ option_id: 'todo', label: '待办' }, { option_id: 'doing', label: '进行中' }, { option_id: 'done', label: '已完成' }] },
+    { field_id: 'status', name: '状态', type: 'select', required: true, default: 'todo', options: [{ option_id: 'todo', label: '待办' }, { option_id: 'doing', label: '进行中' }, { option_id: 'check', label: '待确认' }, { option_id: 'done', label: '已完成' }] },
     { field_id: 'due', name: '截止日期', type: 'date', nullable: true }, { field_id: 'order', name: '顺序', type: 'text', nullable: true },
     { field_id: 'done_at', name: '完成时间', type: 'datetime', nullable: true }, { field_id: 'ext', name: '扩展', type: 'json', nullable: true },
     field('detail', '说明'), field('result', '结果'), field('task', '任务'), key,

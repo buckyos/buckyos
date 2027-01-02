@@ -58,7 +58,7 @@ async function run(key: string, given: Record<string, Row[]>, params: Row, answe
     rmSync(root, { recursive: true });
   }
 }
-const exited = (stdout: Row, more: Row = {}) => ({ state: "exited", exit_code: 0, stdout: JSON.stringify({ tool: 3, host: "devbox", system: "Linux 7", ...stdout }), stderr: "", stdout_truncated: false, stderr_truncated: false, ...more });
+const exited = (stdout: Row, more: Row = {}) => ({ state: "exited", exit_code: 0, stdout: JSON.stringify({ tool: 4, host: "devbox", system: "Linux 7", ...stdout }), stderr: "", stdout_truncated: false, stderr_truncated: false, ...more });
 const request = (call: Call) => JSON.parse(call.argv[0]);
 
 Deno.test("setup: the repositories, the branch and the listed files go to the chosen machine; what it made is written once", async () => {
@@ -66,7 +66,7 @@ Deno.test("setup: the repositories, the branch and the listed files go to the ch
     { _id: "r1", 名称: "app", 目标分支: "main", 主仓: true, 布局: "同级目录" }, { _id: "r2", 名称: "sdk", 目标分支: "dev", 布局: "同级目录" },
     { _id: "r3", 名称: "lib", 布局: "子模块", 目录: "third/lib" }, { _id: "r4", 名称: "site", 布局: "不参与开发" },
   ];
-  const made = { dir: "/work/0.8.0/login", branch: "feature/0.8.0/login", repos: [{ name: "app", dir: "app", head: "a".repeat(40), reused: false, base: "main" }], files: [{ name: "app.env", repo: "app", path: ".env", state: "missing" }], missing: ["app.env"], guide: [{ path: "app/AGENTS.md", text: "先跑测试" }] };
+  const made = { dir: "/work/0.8.0/login", branch: "feature/0.8.0/login", prepared: [], repos: [{ name: "app", dir: "app", head: "a".repeat(40), reused: false, base: "main" }], files: [{ name: "app.env", repo: "app", path: ".env", state: "missing" }], missing: ["app.env"], guide: [{ path: "app/AGENTS.md", text: "先跑测试" }] };
   const { calls, results } = await run("setup", { tasks: [{ ...task, 平台: "Windows" }], repos, files: listed }, { task: "t1", runtime: "m2" }, () => exited(made));
   deepEqual([calls[0].name, calls[0].runtime, calls[0].argv.length], ["workspace", "m2", 1]);
   deepEqual(request(calls[0]), { action: "setup", run_id: "run1", args: {
@@ -76,18 +76,22 @@ Deno.test("setup: the repositories, the branch and the listed files go to the ch
   deepEqual([results.tasks[0].环境, results.tasks[0].所在设备, results.tasks[0].机器编号], ["缺少私有文件：app.env", "devbox", "m2"]);
   match(results.tasks[0]["Agent 说明"], /先跑测试/);
   deepEqual([results.ops[0].运行, results.ops[0].操作, results.ops[0].版本], ["run1", "准备环境", "0.8.0"]);
+  const steps = [{ repo: "app", command: "pnpm install", ok: true }, { repo: "app", command: "pnpm build", ok: false, output: "退出码 1：没有网络" }];
+  const broken = (await run("setup", { tasks: [task], repos }, { task: "t1", runtime: "m2" }, () => exited({ ...made, missing: [], prepared: steps }))).results;
+  equal(broken.tasks[0].环境, "要重新准备，app 的 pnpm build 没有成功");
+  match(broken.ops[0].报告, /app　pnpm install　已完成\n- app　pnpm build　没有成功\n退出码 1：没有网络/);
   await rejects(run("setup", { tasks: [task], repos: repos.slice(1) }, { task: "t1", runtime: "m1" }, () => exited(made)), /主仓/);
   await rejects(run("setup", { tasks: [task], repos }, { task: "t1", runtime: "m1" }, () => exited({}, { exit_code: 3, stderr: "目录里已有别的内容" })), /退出码 3.*目录里已有别的内容/s);
   await rejects(run("setup", { tasks: [task], repos }, { task: "t1", runtime: "m1" }, () => exited(made, { stdout_truncated: true })), /没有读完整/);
-  await rejects(run("setup", { tasks: [task], repos }, { task: "t1", runtime: "m1" }, () => exited({ ...made, tool: 2 })), /aiws-workspace 太旧/);
-  await rejects(run("setup", { tasks: [task], repos }, { task: "t1", runtime: "m1" }, () => ({ state: "start_failed", error: { detail: "aiws-workspace did not start on Dev: No such file" } })), /No such file.*请先在这台机器上安装 aiws-workspace/s);
+  await rejects(run("setup", { tasks: [task], repos }, { task: "t1", runtime: "m1" }, () => exited({ ...made, tool: 3 })), /aiws-workspace 太旧/);
+  await rejects(run("setup", { tasks: [task], repos }, { task: "t1", runtime: "m1" }, () => ({ state: "start_failed", error: { detail: "aiws-workspace did not start on Dev: No such file" } })), /No such file.*点「准备机器」/s);
   await rejects(run("setup", { tasks: [task], repos }, { task: "t1", runtime: "m1" }, () => ({ simulated: true })), /试运行/);
 });
 
 Deno.test("setup: a version's own branch, a pull request, a commit and a package say what the directory is about", async () => {
   const repos = [{ _id: "r1", 名称: "app", 目标分支: "main", 主仓: true, 布局: "同级目录" }, { _id: "r2", 名称: "sdk", 目标分支: "dev", 布局: "同级目录" }];
   const head = "c".repeat(40);
-  const made = (more: Row = {}) => ({ dir: "/work/0.8.0/login", branch: null, repos: [{ name: "app", dir: "app", head: "a".repeat(40), base: "main" }, { name: "sdk", dir: "sdk", head, base: "dev" }], files: [], missing: [], guide: [], ...more });
+  const made = (more: Row = {}) => ({ dir: "/work/0.8.0/login", branch: null, prepared: [], repos: [{ name: "app", dir: "app", head: "a".repeat(40), base: "main" }, { name: "sdk", dir: "sdk", head, base: "dev" }], files: [], missing: [], guide: [], ...more });
   const versions = [{ _id: "v1", 标识: "0.8.0", 目标分支: "release/0.8" }];
   const review = { ...task, 类型: "Review", 对象仓库: "sdk", PR: 7, 提交: head };
   const { calls, results } = await run("setup", { tasks: [review], repos, versions }, { task: "t1", runtime: "m1" }, () => exited(made()));
@@ -125,7 +129,7 @@ Deno.test("run: one line on the task's own machine; a report leaves the code alo
   const state = { report: "改好了", changed: true, repos: [{ name: "app", head: "b".repeat(40), commits: 1, dirty: false }] };
   const { calls, results } = await run("run", given, params, () => exited(state));
   deepEqual(request(calls[0]).args, { owner: "w1/0.8.0/登录", files: [{ name: "app.env", repo: "app", path: ".env", required: true }], dir: "0.8.0/login", agent: "claude", mode: "change", prompt: "做 补重试\n只试一次，只改 app，feature/0.8.0/login", repos: ready.仓库清单 });
-  deepEqual([results.todos[0]._id, results.todos[0].状态, results.tasks[0].状态], ["d1", "进行中", "待确认"]);
+  deepEqual([results.todos[0]._id, results.todos[0].状态, results.tasks[0].状态], ["d1", "待确认", "待确认"]);
   match(results.ops[0].报告, /改好了\n\n设备：devbox（Linux 7）\n[\s\S]*- app　b{40}　新增 1 个提交/);
   const report = await run("run", { ...given, tasks: [{ ...ready, 类型: "测试" }] }, { ...params, todo: undefined, mode: "只产出报告" }, () => exited({ ...state, changed: false, report: "通过" }));
   deepEqual(report.results.todos, []);
@@ -153,6 +157,41 @@ Deno.test("run: a review and a test say which commit and which package they were
   deepEqual([request(tested.calls[0]).args.package, /对象：仓库 app 的提交 c{40}\n\n候选包：\{\{候选包\}\}$/.test(request(tested.calls[0]).args.prompt)], [candidate, true]);
   match(tested.results.ops[0].报告, /候选包：app.pkg　sha256 e{64}/);
   await rejects(run("run", { ...given, tasks: [{ ...looked, 环境: "要重新准备" }] }, params, () => exited(state)), /要重新准备/);
+});
+
+const issue = (仓库: string, 编号: number, 正文: string) => ({ _id: 仓库 + 编号, 仓库, 编号, 标题: "I" + 编号, 地址: `https://github.com/acme/${仓库}/issues/${编号}`, 状态: "open", 正文 });
+
+Deno.test("plan and run: the Issues a task names go along as they were synced, what is asked now first", async () => {
+  const from = { ...ready, 仓库清单: [...ready.仓库清单, { name: "sdk", role: "sibling", dir: "sdk" }], 来源: "app #2 https://github.com/acme/app/issues/2\nsdk #3\n便签：慢" };
+  const issues = [issue("app", 2, "二"), issue("sdk", 3, "三"), issue("app", 3, "别的"), issue("app", 22, "别的"), issue("app", 7, "七")];
+  const todos = [{ _id: "d1", 标识: "k1", 任务: task.标识, 任务项: "修复 #7", 状态: "待办" }];
+  const params = { task: "t1", todo: "d1", mode: "修改代码", agent: "claude", runtime: "m1" };
+  const done = () => exited({ report: "好", changed: true, repos: [{ name: "app", head: "b".repeat(40) }], denied: ["Bash：gh issue view 7"] });
+  const ran = await run("run", { tasks: [from], prompts, todos, issues }, params, done);
+  const { prompt } = request(ran.calls[0]).args;
+  deepEqual([...prompt.matchAll(/^### (.*)\n(.*)\n\n(.*)$/gm)].map((m: string[]) => m.slice(1)), [
+    ["app #7　I7（open）", "https://github.com/acme/app/issues/7", "七"], ["app #2　I2（open）", "https://github.com/acme/app/issues/2", "二"], ["sdk #3　I3（open）", "https://github.com/acme/sdk/issues/3", "三"],
+  ]);
+  match(prompt, /^做 修复 #7/);
+  equal(ran.results.ops[0].结果, "有新改动，待确认，1 个命令没有授权");
+  match(ran.results.ops[0].报告, /没有授权[^\n]*\n- Bash：gh issue view 7\n\n设备：/);
+  // the plan keeps how it is to be answered as the last it says
+  const plan = await run("plan", { tasks: [from], prompts, issues }, { task: "t1", agent: "codex", runtime: "m1" }, () => exited({ report: '{"todos":[{"title":"一"}]}', repos: [] }));
+  match(request(plan.calls[0]).args.prompt, /### sdk #3[\s\S]*只输出一个 JSON 对象[^#]*$/);
+});
+
+Deno.test("plan and run: many long Issues stay within what Windows starts a program with", async () => {
+  const issues = Array.from({ length: 12 }, (_, i) => issue("app", i + 1, i % 2 ? "短" : '"\\"\n'.repeat(1500)));
+  const todos = [{ _id: "d1", 标识: "k1", 任务: task.标识, 任务项: "修复 #1", 状态: "待办" }];
+  const from = { ...ready, 来源: issues.map((one) => one.地址).join("\n") };
+  const { calls } = await run("run", { tasks: [from], prompts, todos, issues }, { task: "t1", todo: "d1", mode: "修改代码", agent: "claude", runtime: "m1" }, () => exited({ report: "好", repos: [] }));
+  // as Windows writes one argument
+  const length = calls[0].argv[0].replace(/(\\*)"/g, '$1$1\\"').length;
+  equal(length > 27000 && length < 31000, true, String(length));
+  const { prompt } = request(calls[0]).args;
+  equal([...prompt.matchAll(/^### /gm)].length, 12);
+  equal([...prompt.matchAll(/\n短(?=\n|$)/g)].length, 6);
+  match(prompt, /太长，后面略去/);
 });
 
 /** What was asked of `gh`: the repository, its variables and the query. */

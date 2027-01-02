@@ -1,12 +1,7 @@
 import { surface, text } from './blocks.mjs'
-import { assets, backOp, backs, commands, frontOp, fronts, tidyOp } from './macros.mjs'
+import { assets, backOp, backs, commands, frontOp, fronts, tidyOp, toolOp } from './macros.mjs'
 import { tables } from './schema.mjs'
 
-const TOOL = 'https://raw.githubusercontent.com/buckyos/buckyos/main/src/tools/buckyos-agent/aiws-packages/vibe-coding/console/device/workspace.py'
-const INSTALL = {
-  unix: 'sudo curl -fsSL --create-dirs -o /usr/local/bin/aiws-workspace ' + TOOL + ' && sudo chmod 755 /usr/local/bin/aiws-workspace',
-  windows: 'irm ' + TOOL + ' -OutFile $env:TEMP\\aiws-workspace.py; python $env:TEMP\\aiws-workspace.py install',
-}
 const letters = 'abcdefghijklmnopqrstuvwxyz'
 const commits = []
 const add = (message, ...parts) => commits.push({ message, operations: parts.flat() })
@@ -54,14 +49,14 @@ add('建立画布和样板',
 )
 
 const shared = ['versions', 'tasks', 'todos', 'ops', 'issues', 'pulls', 'repos', 'files', 'prompts']
-add('建立数据表', ...shared.map((name, i) => table(name, 'records', letters[i])), table('topics', 'bench-content', 'a'))
+add('建立数据表', ...shared.map((name, i) => table(name, 'records', letters[i])), table('topics', 'bench-content', 'a'), toolOp('records', 'x'))
 
 add('填入提示词',
   records('prompts', [
     ['plan', { 操作: '生成计划', 提示词: '为任务「{{任务}}」制定开发计划。\n\n目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n现有计划：\n{{现有计划}}\n\n先看清仓库里的说明和现有实现，再拆成能独立完成、独立验证的小项。' }],
-    ['run', { 操作: '执行', 提示词: '在当前任务目录里完成下面这一项，任务是「{{任务}}」。\n\n{{TODO}}\n\n任务目标：{{目标}}\n附加意图：{{附加意图}}\n\n遵循仓库里的 AGENTS.md。工作分支是 {{分支}}，不要切换分支，不要推送。补齐测试并运行，完成后提交，再用几句话说明改了什么、验证了什么、还有什么没做。' }],
+    ['run', { 操作: '执行', 提示词: '在当前任务目录里完成下面这一项，任务是「{{任务}}」。\n\n{{TODO}}\n\n任务目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n遵循仓库里的 AGENTS.md。工作分支是 {{分支}}，不要切换分支，不要推送。补齐测试并运行，完成后提交，再用几句话说明改了什么、验证了什么、还有什么没做。' }],
     ['review', { 操作: '审查', 提示词: '审查任务「{{任务}}」。只读，不修改文件。\n\n审查对象：{{对象}}\n目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n检查正确性、改动范围、回归风险和测试覆盖，结论写清文件和行。' }],
-    ['test', { 操作: '测试', 提示词: '为任务「{{任务}}」做测试并写报告。不修改受版本管理的文件。\n\n{{TODO}}\n\n检查对象：{{对象}}\n候选包：{{候选包}}\n目标：{{目标}}\n附加意图：{{附加意图}}\n\n逐项写出环境、命令、结果和没有验证的部分。' }],
+    ['test', { 操作: '测试', 提示词: '为任务「{{任务}}」做测试并写报告。不修改受版本管理的文件。\n\n{{TODO}}\n\n检查对象：{{对象}}\n候选包：{{候选包}}\n目标：{{目标}}\n来源：{{来源}}\n附加意图：{{附加意图}}\n\n逐项写出环境、命令、结果和没有验证的部分。' }],
   ]),
 )
 
@@ -82,7 +77,9 @@ add('布置工作区配置',
   text('config-repos', 'config', 'f', null, '## 仓库\n「名称」要与开发机配置里的仓库名一致。Issue 和 PR 用机器上 `gh` 登录的账号读取，它能看到哪些仓库由 GitHub 决定。版本没有写目标分支时，用这里的目标分支。'),
   view('repos-view', 'config', 'g', 'repos', '仓库', [['名称', 110], ['地址', 260], ['目标分支', 100], ['主仓', 80], ['布局', 100], ['目录', 120], ['同步 Issue', 110], ['同步 PR', 100], ['同步结果', 200], ['同步时间', 150]]),
   press('add-repo', 'config', 'h', '添加仓库', front('repo', { tables: { repos: 'repos' } })),
-  text('config-machine', 'config', 'i', null, '## 开发机和私有文件\n准备环境、生成计划和执行，用的是分配给 Agent 的机器。每台机器装一次项目工具 `aiws-workspace`，再把仓库和执行者写进用户目录下的 `.aiws-workspace.json`，写法见[控制台说明](https://github.com/buckyos/buckyos/blob/main/src/tools/buckyos-agent/aiws-packages/vibe-coding/console/README.md)。\n\nLinux、macOS：\n`' + INSTALL.unix + '`\n\nWindows（PowerShell）：\n`' + INSTALL.windows + '`\n\n在哪台机器准备的环境，后面的计划和执行就在哪台。私有文件只写清单名和要放的位置，文件内容和它在机器上的路径留在机器的配置里，不进入工作区。'),
+  text('config-machine', 'config', 'i', null, '## 开发机和私有文件\n准备环境、生成计划和执行，用的是分配给 Agent 的机器。工作区主人点「准备机器」，自己的 Agent 就会检查每台机器，装好项目工具，再在对话里问仓库放在哪、允许执行哪些命令、开工前要装哪些依赖，然后写好机器的配置。加了仓库、换了机器，或宏提示缺东西时，再点一次。\n\n每台机器要有 Python 3.9 以上版本、Git，以及登录好的 Codex 或 Claude Code。下面的文件是项目工具 `aiws-workspace` 的源码。配置是用户目录下的 `.aiws-workspace.json`，想自己写时见[控制台说明](https://github.com/buckyos/buckyos/blob/main/src/tools/buckyos-agent/aiws-packages/vibe-coding/console/README.md)。\n\n在哪台机器准备的环境，后面的计划和执行就在哪台。私有文件只写清单名和要放的位置，文件内容和它在机器上的路径留在机器的配置里，不进入工作区。'),
+  press('prepare-machine', 'config', 'ia', '准备机器', front('machine', { blocks: { repos: 'repos-view' } })),
+  cell('tool-view', 'config', 'j', { title: '项目工具', view: { type: 'asset' }, source_ref: { entity_id: 'project-tool' } }),
   view('files-view', 'config', 'k', 'files', '私有文件', [['清单名', 160], ['仓库', 110], ['放到', 200], ['必需', 80], ['说明', 240]]),
   text('config-prompts', 'config', 'l', null, '## 提示词\n可用 {{任务}}、{{目标}}、{{来源}}、{{TODO}}、{{附加意图}}、{{分支}}、{{对象}}、{{候选包}}、{{现有计划}}。改动从下一次执行起生效。'),
   view('prompts-view', 'config', 'm', 'prompts', '提示词', [['操作', 110], ['提示词', 640]]),

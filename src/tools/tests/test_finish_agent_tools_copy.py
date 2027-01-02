@@ -220,9 +220,12 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
         written = [p for part in ("front", "back") for p in (VIBE_CODING / "console" / part).glob("*.js") if p.name != "lib.js"]
         self.assertEqual((len(wishes), len(programs)), (len(written) + 1, len(written)))
         self.assertLessEqual(set(programs), set(held))
-        # the names the owner is asked to allow; the program on a machine is installed there, a template does not bring it
+        # the names the owner is asked to allow
         self.assertEqual(template["meta"]["commands"], [{"name": "gh", "line": "gh"}, {"name": "workspace", "line": "aiws-workspace"}])
-        self.assertFalse(any(name.endswith(".py") for name in files))
+        # the project tool is a file of the workspace, for the owner's Agent to install: the one of the sources
+        [tool] = [o["content"] for o in objects if o.get("ws_type") == "buckyos.asset-ref"]
+        self.assertEqual((tool["file_name"], tool["media_type"]), ("aiws-workspace.py", "text/plain"))
+        self.assertIn((VIBE_CODING / "console" / "device" / "workspace.py").read_bytes(), chunks.values())
 
     def test_controls_with_dependencies_and_a_template_pack_from_a_clean_copy(self) -> None:
         module = _load()

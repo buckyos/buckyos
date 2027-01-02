@@ -12,7 +12,8 @@ of this machine are; a request names them:
 
   {
     "root": "/home/dev/work",
-    "repos": {"app": {"checkout": "/home/dev/src/app", "base": "main"}},
+    "repos": {"app": {"checkout": "/home/dev/src/app", "base": "main",
+                      "prepare": [["pnpm", "install"]], "env": {"CARGO_TARGET_DIR": "/home/dev/work/.target/app"}}},
     "private": {"app.env": "/home/dev/private/app.env"},
     "packages": "/home/dev/packages",
     "agents": {"codex": {"change": ["codex", "exec", "--sandbox", "workspace-write", "-"],
@@ -23,9 +24,11 @@ of this machine are; a request names them:
 beside it, submodules inside it, and places the private files listed for them. They are on the task's own branch, or at
 the commit the task looks at (a pull request's head, a commit, the target branch). Asked again it keeps the directory, the
 branches and every file it finds. A directory and a branch belong to the task that made them; another task, also one of
-the same name in another workspace, is refused. `run` starts an Agent there with a prompt on its stdin, after it found the
-branch, the commit, the required private files and the candidate package to be what the request says. Neither the content
-nor the place of a private file is ever answered.
+the same name in another workspace, is refused. Then it runs the commands a repository lists under `prepare`, such as the
+installation of what it depends on; not for a pull request, whose code nobody has looked at yet. `run` starts an Agent
+there with a prompt on its stdin, after it found the branch, the commit, the required private files and the candidate
+package to be what the request says. Both give what they start the variables under `env`. `aiws-workspace check
+[repository …]` tells what this machine lacks for them. Neither the content nor the place of a private file is ever answered.
 """
 
 import hashlib
@@ -43,10 +46,11 @@ from pathlib import Path, PurePosixPath
 SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 REPORT_LIMIT = 24_000
 GUIDE_LIMIT = 4_000
+OUTPUT_LIMIT = 2_000
 GUIDES = ("AGENTS.md", "CLAUDE.md")
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 # the macros of the console refuse a tool that answers a lower number: it does not make the checks they ask for
-TOOL = 3
+TOOL = 4
 CONFIG = ".aiws-workspace.json"
 LOCK = ".vibe-console.lock"
 MARK = ".vibe-console.json"
@@ -59,6 +63,19 @@ QUIET = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "LC_ALL": "C", 
 
 class Refused(Exception):
     """Why the request is not carried out, in words for the person who asked."""
+
+
+def find_git():
+    """Puts Git on the PATH, for this tool and for the Agents it starts. BuckyOS brings its Git to Windows as a launcher
+    `git.cmd`: only an .exe starts by its name there, and a launcher would lose the ^ of `HEAD^{commit}`."""
+    if os.name == "nt" and not shutil.which("git.exe"):
+        launcher = shutil.which("git.cmd")
+        behind = launcher and Path(launcher).resolve().parents[1] / "store" / "ext-core" / "mingit" / "cmd"
+        if not behind or not (behind / "git.exe").is_file():
+            raise Refused("这台机器上没有 Git。请先装好 Git。")
+        os.environ["PATH"] = f"{behind}{os.pathsep}{os.environ['PATH']}"
+    elif not shutil.which("git"):
+        raise Refused("这台机器上没有 Git。请先装好 Git。")
 
 
 def git(cwd, *args, ok=(0,), **env):
@@ -176,12 +193,39 @@ class Machine:
             places = {r["name"]: directory / r["dir"] for r in done}
             files = [self.place(places, f) for f in args.get("files", [])]
             missing = [f["name"] for f in files if f["state"] == "missing" and f["required"]]
+            steps = []
+            if not missing and not (args.get("subject") or {}).get("pull"):
+                steps = self.prepare([(r["name"], directory / r["dir"]) for r in done])
             guide = []
             for name in GUIDES:
                 file = home / name
                 if file.is_file() and not file.is_symlink():
                     guide.append({"path": name, "text": file.read_text("utf-8", "replace")[:GUIDE_LIMIT]})
-        return {"dir": str(directory), "branch": branch, "repos": done, "files": files, "missing": missing, "guide": guide, "package": known(package)}
+        return {"dir": str(directory), "branch": branch, "repos": done, "files": files, "missing": missing, "prepared": steps, "guide": guide, "package": known(package)}
+
+    def variables(self, name):
+        """What a program of this repository is started with."""
+        return {**os.environ, **{key: str(value) for key, value in self.repos.get(name, {}).get("env", {}).items()}}
+
+    def prepare(self, places):
+        """The commands of this machine that make a directory ready to build and test in, each time anew: they find what is
+        there. The first that fails is the last."""
+        steps = []
+        for name, home in places:
+            env = self.variables(name)
+            for command in self.repos.get(name, {}).get("prepare", []):
+                step = {"repo": name, "command": " ".join(command), "ok": False}
+                steps.append(step)
+                program = shutil.which(command[0], path=env.get("PATH"))
+                if not program:
+                    step["output"] = f"这台机器上找不到 {command[0]}。"
+                    return steps
+                done = subprocess.run([program, *command[1:]], cwd=home, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                if done.returncode:
+                    step["output"] = f"退出码 {done.returncode}：{(done.stderr.strip() or done.stdout.strip())[-OUTPUT_LIMIT:]}"
+                    return steps
+                step["ok"] = True
+        return steps
 
     def candidate(self, wanted):
         """The package the task is about, as it is on this machine now."""
@@ -382,7 +426,8 @@ class Machine:
             raise Refused("这台机器上没有这个任务的目录，请先准备开发环境，或选原来的机器。")
         command = self.agents.get(args["agent"], {}).get(args["mode"])
         if not command:
-            raise Refused(f"这台机器的 {CONFIG} 里没有 {args['agent']} 的 {args['mode']} 命令，请先加上。")
+            there = "、".join(name for name, modes in self.agents.items() if modes.get(args["mode"]))
+            raise Refused(f"这台机器的 {CONFIG} 里没有 {args['agent']} 的 {args['mode']} 命令，" + (f"执行者请选 {there}，或先加上。" if there else "请先加上。"))
         repos = args["repos"]
         with self.only_one(directory):
             self.owned(directory, args.get("owner"), made=True)
@@ -390,24 +435,55 @@ class Machine:
             before = self.ready(directory, args)
             had = [content(directory / repo["dir"]) for repo in repos]
             home = directory / repos[0]["dir"]
-            program = shutil.which(command[0])
+            env = self.variables(repos[0]["name"])
+            program = shutil.which(command[0], path=env.get("PATH"))
             if not program:
                 raise Refused(f"这台机器上找不到 {command[0]}。")
-            done = subprocess.run([program, *command[1:]], cwd=home, input=args["prompt"].replace("{{候选包}}", package["path"] if package else ""),
+            done = subprocess.run([program, *command[1:]], cwd=home, env=env, input=args["prompt"].replace("{{候选包}}", package["path"] if package else ""),
                                   capture_output=True, text=True, encoding="utf-8", errors="replace")
             after = self.state(directory, repos)
             has = [content(directory / repo["dir"]) for repo in repos]
-        report = done.stdout.strip()
+        report, denied = told(done.stdout.strip())
         if done.returncode:
             raise Refused(f"{args['agent']} 退出码 {done.returncode}：{(done.stderr or report).strip()[-2000:]}")
         for repo, was in zip(after, before):
             repo["commits"] = int(out(directory / repo["dir"], "rev-list", "--count", f"{was['head']}..{repo['head']}")) if was["head"] != repo["head"] else 0
-        return {"report": report[-REPORT_LIMIT:], "truncated": len(report) > REPORT_LIMIT, "repos": after, "package": known(package),
+        return {"report": report[-REPORT_LIMIT:], "truncated": len(report) > REPORT_LIMIT, "denied": denied, "repos": after, "package": known(package),
                 "changed": had != has or any(a["head"] != b["head"] for a, b in zip(after, before))}
 
     def inspect(self, args):
         directory = self.task_dir(args["dir"])
         return {"dir": str(directory), "repos": self.state(directory, args["repos"])}
+
+    def check(self, args):
+        """What a task in these repositories would be refused for here, before there is one. What the commands may do is not looked at."""
+        problems = [] if self.repos else [f"{CONFIG} 里没有登记仓库。"]
+        for name in args["repos"] or self.repos:
+            try:
+                self.source(name)
+            except Refused as refusal:
+                problems.append(str(refusal))
+            for command in self.repos.get(name, {}).get("prepare", []):
+                if not shutil.which(command[0], path=self.variables(name).get("PATH")):
+                    problems.append(f"仓库 {name} 的准备命令用到 {command[0]}，这台机器上找不到它。")
+        problems += [f"私有文件 {name} 指的文件不在。" for name, path in self.private.items() if not Path(path).is_file()]
+        agents = {name: [mode for mode in ("change", "report") if modes.get(mode) and shutil.which(modes[mode][0])] for name, modes in self.agents.items()}
+        if not any(agents.values()):
+            problems.append(f"{CONFIG} 里没有能用的执行者，请装好 Codex 或 Claude Code 并写上它的命令。")
+        return {"problems": problems, "agents": agents}
+
+
+def told(text):
+    """What an Agent said, and which of its commands nobody had allowed: Claude Code says both with `--output-format json`."""
+    try:
+        said = json.loads(text)
+    except ValueError:
+        return text, []
+    if not isinstance(said, dict) or said.get("type") != "result":
+        return text, []
+    asked = [(one.get("tool_name") or "", one.get("tool_input") or {}) for one in said.get("permission_denials") or []]
+    names = [f"{tool}：{line}" if (line := " ".join(str(given.get("command") or given.get("file_path") or given.get("url") or given.get("query") or "").split())[:160]) else tool for tool, given in asked]
+    return str(said.get("result") or "").strip(), list(dict.fromkeys(names))[:30]
 
 
 def known(package):
@@ -439,14 +515,17 @@ def main(argv):
         return {"version": VERSION, "tool": TOOL}
     if argv == ["install"]:
         return install()
-    if len(argv) != 1:
+    if argv[:1] == ["check"]:
+        request = {"action": "check", "args": {"repos": argv[1:]}}
+    elif len(argv) == 1:
+        request = json.loads(argv[0])
+    else:
         raise Refused(__doc__.split("\n\n")[1].strip())
-    request = json.loads(argv[0])
     try:
-        config = json.loads((Path.home() / CONFIG).read_text("utf-8"))
+        config = json.loads((Path.home() / CONFIG).read_text("utf-8-sig"))
     except FileNotFoundError:
-        raise Refused(f"这台机器的用户目录下没有 {CONFIG}。请按控制台说明写好它。") from None
-    actions = {"setup": Machine.setup, "run": Machine.run, "inspect": Machine.inspect}
+        raise Refused(f"这台机器的用户目录下没有 {CONFIG}。请在工作区配置里点「准备机器」，或按控制台说明写好它。") from None
+    actions = {"setup": Machine.setup, "run": Machine.run, "inspect": Machine.inspect, "check": Machine.check}
     action = actions.get(request.get("action"))
     if action is None:
         raise Refused(f"没有这项操作：{request.get('action')}")
@@ -455,6 +534,7 @@ def main(argv):
     if args.get("os") and args["os"] != here:
         wanted = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}.get(args["os"], args["os"])
         raise Refused(f"任务想用 {wanted}，这台机器是 {platform.system().replace('Darwin', 'macOS')}。请换一台机器，或用「调整目标」换平台。")
+    find_git()
     return {**action(Machine(config), args), "tool": TOOL, "version": VERSION, "host": platform.node(), "system": f"{platform.system()} {platform.release()}"}
 
 

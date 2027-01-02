@@ -1,0 +1,30 @@
+export const contract = {
+  blocks: { repos: { kind: 'records', title: '仓库', shown: true } },
+}
+
+export default async function main(ui) {
+  const repos = (await ui.block('repos').records()).filter(({ fields }) => fields.布局 !== '不参与开发').map(({ fields }) => fields.名称)
+  if (!repos.length) return ui.notice('请先添加仓库。')
+  const sent = await ui.sendToAgent([
+    '准备机器：让这个工作区的宏能在分配给你的机器上准备环境、生成计划和执行任务。参与开发的仓库：' + repos.join('、') + '。',
+    '按手册 aiworkspace_run 的 references/stages.md 里「Prepare the machines of the VibeCoding console」一节做。先看清每台机器上有什么、缺什么，装好项目工具。再一次问清我：仓库和任务目录放在哪，用哪个执行者，允许它执行哪些命令，开工前要装哪些依赖。我回答以后才写机器上的配置，最后检查一遍，告诉我结果。',
+  ].join('\n\n'))
+  if (!sent.cancelled) return ui.notice('已发给你的 Agent，请在对话里回答它的问题。')
+}
+
+/* What several of the front-end macros share; `macros.mjs` puts it after each of them. */
+
+/** Start a background macro and keep its line in the record of operations: what was asked is written here, what came of it
+ * by the macro, and by this page when it did not get that far. */
+async function logged(ui, backend, params, fields) {
+  const run = await ui.callBackend(backend, params)
+  if (run.cancelled) return
+  await ui.save({ ops: [{ key: run.run_id, fields: { ...fields, 运行: run.run_id, 时间: new Date().toISOString() } }] })
+  const end = await ui.waitRun(run.run_id)
+  if (end.state !== 'succeeded') await ui.save({ ops: [{ key: run.run_id, fields: ending(end) }] })
+}
+
+/** Why the directory cannot be used now, if it cannot. */
+const notReady = (f) => (!f.目录 ? '请先点「准备开发环境」。' : /^(缺少|要重新准备)/.test(f.环境 ?? '') ? '环境还不能用：' + f.环境 + '。请处理后再点一次「准备开发环境」。' : '')
+
+const ending = ({ state, error }) => ({ 结果: { cancelled: '已取消', interrupted: '已中断' }[state] ?? '失败', 报告: error?.detail ?? '' })
