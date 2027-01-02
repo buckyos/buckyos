@@ -21,6 +21,7 @@ use buckyos_api::{
 use name_lib::DID;
 use ndn_lib::ObjId;
 use package_lib::PackageId;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -1181,77 +1182,402 @@ fn docker_runtime_exact_match_rejects_another_pkg_version_without_objid() {
     ));
 }
 
+fn layout_digest(content: &str) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(content.as_bytes())))
+}
+
+fn layout_blob_path(root: &Path, digest: &str) -> std::path::PathBuf {
+    root.join("blobs/sha256").join(&digest["sha256:".len()..])
+}
+
+fn write_layout_blob(root: &Path, content: &str) -> String {
+    let digest = layout_digest(content);
+    fs::create_dir_all(root.join("blobs/sha256")).unwrap();
+    fs::write(layout_blob_path(root, digest.as_str()), content).unwrap();
+    digest
+}
+
+fn write_docker_archive(root: &Path, config_digest: &str, index_manifests: &str) {
+    fs::write(root.join("oci-layout"), r#"{"imageLayoutVersion":"1.0.0"}"#).unwrap();
+    fs::write(
+        root.join("manifest.json"),
+        format!(
+            r#"[{{"Config":"blobs/sha256/{}","RepoTags":null,"Layers":[]}}]"#,
+            &config_digest["sha256:".len()..]
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("index.json"),
+        format!(r#"{{"schemaVersion":2,"manifests":[{index_manifests}]}}"#),
+    )
+    .unwrap();
+}
+
+fn write_image(root: &Path, architecture: &str) -> (String, String) {
+    let config = write_layout_blob(
+        root,
+        format!(r#"{{"architecture":"{architecture}","os":"linux"}}"#).as_str(),
+    );
+    let manifest = write_layout_blob(
+        root,
+        format!(
+            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"{config}"}},"layers":[]}}"#
+        )
+        .as_str(),
+    );
+    (manifest, config)
+}
+
+fn write_attestation(root: &Path, subject: &str) -> String {
+    let empty = write_layout_blob(root, "{}");
+    write_layout_blob(
+        root,
+        format!(
+            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"application/vnd.docker.attestation.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.empty.v1+json","digest":"{empty}"}},"layers":[],"subject":{{"digest":"{subject}"}}}}"#
+        )
+        .as_str(),
+    )
+}
+
+fn platform_descriptor(digest: &str, architecture: &str) -> String {
+    format!(
+        r#"{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"{digest}","platform":{{"architecture":"{architecture}","os":"linux"}}}}"#
+    )
+}
+
+fn attestation_descriptor(digest: &str, subject: &str) -> String {
+    format!(
+        r#"{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"{digest}","annotations":{{"vnd.docker.reference.digest":"{subject}","vnd.docker.reference.type":"attestation-manifest"}},"platform":{{"architecture":"unknown","os":"unknown"}}}}"#
+    )
+}
+
+fn write_index(root: &Path, manifests: &[String]) -> String {
+    write_layout_blob(
+        root,
+        format!(
+            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{}]}}"#,
+            manifests.join(",")
+        )
+        .as_str(),
+    )
+}
+
+fn index_descriptor(digest: &str) -> String {
+    format!(r#"{{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"{digest}"}}"#)
+}
+
+struct Docker29Layout {
+    index: String,
+    manifest: String,
+    attestation: String,
+    config: String,
+}
+
+fn write_docker29_layout(root: &Path) -> Docker29Layout {
+    let (manifest, config) = write_image(root, "amd64");
+    let attestation = write_attestation(root, manifest.as_str());
+    let index = write_index(
+        root,
+        &[
+            platform_descriptor(manifest.as_str(), "amd64"),
+            attestation_descriptor(attestation.as_str(), manifest.as_str()),
+        ],
+    );
+    write_docker_archive(root, config.as_str(), index_descriptor(index.as_str()).as_str());
+    Docker29Layout {
+        index,
+        manifest,
+        attestation,
+        config,
+    }
+}
+
 #[test]
 fn extracted_oci_docker_layout_binds_config_and_load_identity() {
     let root = tempdir().unwrap();
-    let config_hash = "5fccaf14085240ea2f3ef3e732bbddd5aad0a61934456012ed942a2f940b8557";
-    let manifest_hash = "80aec7dbfa7cd9ad2e73352c7189c88c4752dc2dbdce487e9dfbd2e27f36176c";
-    let blobs = root.path().join("blobs/sha256");
-    fs::create_dir_all(blobs.as_path()).unwrap();
-    fs::write(
-        root.path().join("oci-layout"),
-        r#"{"imageLayoutVersion":"1.0.0"}"#,
-    )
-    .unwrap();
-    fs::write(
-        root.path().join("manifest.json"),
-        format!(r#"[{{"Config":"blobs/sha256/{config_hash}","RepoTags":null,"Layers":[]}}]"#),
-    )
-    .unwrap();
-    fs::write(blobs.join(config_hash), "{}").unwrap();
-    fs::write(
-        root.path().join("index.json"),
-        format!(r#"{{"schemaVersion":2,"manifests":[{{"digest":"sha256:{manifest_hash}"}}]}}"#),
-    )
-    .unwrap();
-    fs::write(
-        blobs.join(manifest_hash),
-        format!(r#"{{"config":{{"digest":"sha256:{config_hash}"}},"layers":[]}}"#),
-    )
-    .unwrap();
-
-    let layout = inspect_docker_image_layout(root.path()).unwrap().unwrap();
-    assert_eq!(layout.config_digest, format!("sha256:{config_hash}"));
-    assert_eq!(
-        layout.load_references,
-        vec![
-            format!("sha256:{manifest_hash}"),
-            format!("sha256:{config_hash}")
-        ]
+    let (manifest, config) = write_image(root.path(), "amd64");
+    write_docker_archive(
+        root.path(),
+        config.as_str(),
+        format!(r#"{{"digest":"{manifest}"}}"#).as_str(),
     );
+
+    let layout = inspect_docker_image_layout(root.path(), PlatformArch::Amd64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(layout.config_digest, config);
+    assert_eq!(layout.image_digests, vec![manifest.clone(), config.clone()]);
+    assert_eq!(layout.load_references, vec![manifest, config]);
 }
 
 #[test]
 fn extracted_oci_docker_layout_rejects_config_identity_mismatch() {
     let root = tempdir().unwrap();
-    let config_hash = "5fccaf14085240ea2f3ef3e732bbddd5aad0a61934456012ed942a2f940b8557";
-    let other_hash = "6fccaf14085240ea2f3ef3e732bbddd5aad0a61934456012ed942a2f940b8557";
-    let manifest_hash = "80aec7dbfa7cd9ad2e73352c7189c88c4752dc2dbdce487e9dfbd2e27f36176c";
-    let blobs = root.path().join("blobs/sha256");
-    fs::create_dir_all(blobs.as_path()).unwrap();
-    fs::write(
-        root.path().join("oci-layout"),
-        r#"{"imageLayoutVersion":"1.0.0"}"#,
-    )
-    .unwrap();
+    let (manifest, _) = write_image(root.path(), "amd64");
+    let other_config = write_layout_blob(root.path(), r#"{"architecture":"amd64","os":"linux","x":1}"#);
+    write_docker_archive(
+        root.path(),
+        other_config.as_str(),
+        format!(r#"{{"digest":"{manifest}"}}"#).as_str(),
+    );
+
+    let error = inspect_docker_image_layout(root.path(), PlatformArch::Amd64).unwrap_err();
+    assert!(error.to_string().contains("has no image manifest"), "{error}");
+}
+
+#[test]
+fn docker_archive_without_oci_layout_is_identified_by_its_config() {
+    let root = tempdir().unwrap();
+    let content = r#"{"architecture":"amd64","os":"linux"}"#;
+    let config = layout_digest(content);
+    let file_name = format!("{}.json", &config["sha256:".len()..]);
+    fs::write(root.path().join(file_name.as_str()), content).unwrap();
     fs::write(
         root.path().join("manifest.json"),
-        format!(r#"[{{"Config":"blobs/sha256/{config_hash}","RepoTags":null,"Layers":[]}}]"#),
-    )
-    .unwrap();
-    fs::write(blobs.join(config_hash), "{}").unwrap();
-    fs::write(
-        root.path().join("index.json"),
-        format!(r#"{{"schemaVersion":2,"manifests":[{{"digest":"sha256:{manifest_hash}"}}]}}"#),
-    )
-    .unwrap();
-    fs::write(
-        blobs.join(manifest_hash),
-        format!(r#"{{"config":{{"digest":"sha256:{other_hash}"}},"layers":[]}}"#),
+        format!(r#"[{{"Config":"{file_name}","RepoTags":["demo/app:0.1.0"],"Layers":[]}}]"#),
     )
     .unwrap();
 
-    assert!(inspect_docker_image_layout(root.path()).is_err());
+    let layout = inspect_docker_image_layout(root.path(), PlatformArch::Amd64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(layout.image_digests, vec![config.clone()]);
+    assert_eq!(layout.load_references, vec![config, "demo/app:0.1.0".to_string()]);
+}
+
+#[test]
+fn docker29_layout_resolves_the_image_under_a_nested_index() {
+    let root = tempdir().unwrap();
+    let image = write_docker29_layout(root.path());
+
+    for arch in [PlatformArch::Amd64, PlatformArch::Aarch64] {
+        let layout = inspect_docker_image_layout(root.path(), arch)
+            .unwrap()
+            .unwrap();
+        assert_eq!(layout.config_digest, image.config);
+        assert_eq!(
+            layout.image_digests,
+            vec![image.index.clone(), image.manifest.clone(), image.config.clone()]
+        );
+        assert_eq!(layout.load_references, layout.image_digests);
+        assert!(!layout.image_digests.contains(&image.attestation));
+    }
+}
+
+#[test]
+fn docker_layout_ignores_attestations_next_to_the_image_manifest() {
+    let root = tempdir().unwrap();
+    let (manifest, config) = write_image(root.path(), "amd64");
+    let attestation = write_attestation(root.path(), manifest.as_str());
+    write_docker_archive(
+        root.path(),
+        config.as_str(),
+        format!(
+            r#"{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"{manifest}","annotations":{{"config.digest":"{config}"}}}},{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"{attestation}","artifactType":"application/vnd.docker.attestation.manifest.v1+json"}}"#
+        )
+        .as_str(),
+    );
+
+    let layout = inspect_docker_image_layout(root.path(), PlatformArch::Amd64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(layout.image_digests, vec![manifest, config]);
+}
+
+#[test]
+fn docker_layout_skips_platforms_that_were_not_exported() {
+    let root = tempdir().unwrap();
+    let (manifest, config) = write_image(root.path(), "amd64");
+    let absent = layout_digest("an image manifest that was never pulled");
+    let index = write_index(
+        root.path(),
+        &[
+            platform_descriptor(absent.as_str(), "arm64"),
+            attestation_descriptor(layout_digest("its attestation").as_str(), absent.as_str()),
+            platform_descriptor(manifest.as_str(), "amd64"),
+        ],
+    );
+    write_docker_archive(root.path(), config.as_str(), index_descriptor(index.as_str()).as_str());
+
+    for arch in [PlatformArch::Amd64, PlatformArch::Aarch64] {
+        let layout = inspect_docker_image_layout(root.path(), arch)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            layout.image_digests,
+            vec![index.clone(), manifest.clone(), config.clone()]
+        );
+    }
+}
+
+#[test]
+fn docker_layout_rejects_an_index_whose_image_for_this_node_is_another_one() {
+    let root = tempdir().unwrap();
+    let (amd64_manifest, amd64_config) = write_image(root.path(), "amd64");
+    let (arm64_manifest, _) = write_image(root.path(), "arm64");
+    let index = write_index(
+        root.path(),
+        &[
+            platform_descriptor(amd64_manifest.as_str(), "amd64"),
+            platform_descriptor(arm64_manifest.as_str(), "arm64"),
+        ],
+    );
+    write_docker_archive(
+        root.path(),
+        amd64_config.as_str(),
+        index_descriptor(index.as_str()).as_str(),
+    );
+
+    let layout = inspect_docker_image_layout(root.path(), PlatformArch::Amd64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        layout.image_digests,
+        vec![index, amd64_manifest, amd64_config]
+    );
+    let error = inspect_docker_image_layout(root.path(), PlatformArch::Aarch64).unwrap_err();
+    assert!(error.to_string().contains("is not the linux/arm64 image"), "{error}");
+}
+
+#[test]
+fn docker_layout_rejects_a_missing_image_manifest() {
+    let root = tempdir().unwrap();
+    let image = write_docker29_layout(root.path());
+    fs::remove_file(layout_blob_path(root.path(), image.manifest.as_str())).unwrap();
+
+    let error = inspect_docker_image_layout(root.path(), PlatformArch::Amd64).unwrap_err();
+    assert!(error.to_string().contains("has no image manifest"), "{error}");
+}
+
+#[test]
+fn docker_layout_rejects_a_missing_config() {
+    let root = tempdir().unwrap();
+    let image = write_docker29_layout(root.path());
+    fs::remove_file(layout_blob_path(root.path(), image.config.as_str())).unwrap();
+
+    let error = inspect_docker_image_layout(root.path(), PlatformArch::Amd64).unwrap_err();
+    assert!(error.to_string().contains("is missing"), "{error}");
+}
+
+#[test]
+fn docker_layout_rejects_content_that_does_not_match_its_digest() {
+    for tampered in ["index", "manifest", "attestation", "config"] {
+        let root = tempdir().unwrap();
+        let image = write_docker29_layout(root.path());
+        let digest = match tampered {
+            "index" => image.index.as_str(),
+            "manifest" => image.manifest.as_str(),
+            "attestation" => image.attestation.as_str(),
+            _ => image.config.as_str(),
+        };
+        let path = layout_blob_path(root.path(), digest);
+        let mut content = fs::read_to_string(path.as_path()).unwrap();
+        content.push(' ');
+        fs::write(path.as_path(), content).unwrap();
+
+        let error = inspect_docker_image_layout(root.path(), PlatformArch::Amd64).unwrap_err();
+        assert!(
+            error.to_string().contains("does not match its digest"),
+            "{tampered}: {error}"
+        );
+    }
+}
+
+#[test]
+fn docker_layout_rejects_an_index_that_refers_to_itself() {
+    let root = tempdir().unwrap();
+    let (_, config) = write_image(root.path(), "amd64");
+    let own_digest = layout_digest("an index that lists itself");
+    fs::write(
+        layout_blob_path(root.path(), own_digest.as_str()),
+        format!(r#"{{"schemaVersion":2,"manifests":[{}]}}"#, index_descriptor(own_digest.as_str())),
+    )
+    .unwrap();
+    write_docker_archive(
+        root.path(),
+        config.as_str(),
+        index_descriptor(own_digest.as_str()).as_str(),
+    );
+
+    assert!(inspect_docker_image_layout(root.path(), PlatformArch::Amd64).is_err());
+}
+
+#[test]
+fn docker_layout_rejects_indexes_nested_too_deep() {
+    let nested = |levels: usize| {
+        let root = tempdir().unwrap();
+        let (manifest, config) = write_image(root.path(), "amd64");
+        let mut descriptor = platform_descriptor(manifest.as_str(), "amd64");
+        for _ in 0..levels {
+            descriptor = index_descriptor(write_index(root.path(), &[descriptor]).as_str());
+        }
+        write_docker_archive(root.path(), config.as_str(), descriptor.as_str());
+        inspect_docker_image_layout(root.path(), PlatformArch::Amd64)
+    };
+
+    assert_eq!(nested(4).unwrap().unwrap().image_digests.len(), 6);
+    let error = nested(5).unwrap_err();
+    assert!(error.to_string().contains("nested deeper"), "{error}");
+}
+
+#[test]
+fn docker_layout_rejects_a_blob_that_is_neither_index_nor_manifest() {
+    let root = tempdir().unwrap();
+    let (_, config) = write_image(root.path(), "amd64");
+    let stray = write_layout_blob(root.path(), r#"{"schemaVersion":2}"#);
+    write_docker_archive(
+        root.path(),
+        config.as_str(),
+        format!(r#"{{"digest":"{stray}"}}"#).as_str(),
+    );
+
+    let error = inspect_docker_image_layout(root.path(), PlatformArch::Amd64).unwrap_err();
+    assert!(error.to_string().contains("neither an OCI image index"), "{error}");
+}
+
+#[tokio::test]
+async fn a_loaded_layout_image_is_recognised_under_either_image_store_id() {
+    let root = tempdir().unwrap();
+    let image = write_docker29_layout(root.path());
+    let layout = inspect_docker_image_layout(root.path(), PlatformArch::Amd64)
+        .unwrap()
+        .unwrap();
+
+    let recognised = |image_id: Option<String>| {
+        let layout = &layout;
+        async move {
+            let runner: DockerCommandRunner = Arc::new(move |args| {
+                let image_id = image_id.clone();
+                Box::pin(async move {
+                    assert_eq!(
+                        args,
+                        vec!["image", "inspect", "--format={{.Id}}", "demo/app:0.1.0"]
+                    );
+                    DockerExecOutcome {
+                        ok: image_id.is_some(),
+                        stdout: image_id.map(|id| format!("{id}\n")).unwrap_or_default(),
+                        stderr: String::new(),
+                    }
+                })
+            });
+            build_service_loader(
+                build_script_service_doc(),
+                HashMap::new(),
+                PlatformTarget::new(PlatformOs::Linux, PlatformArch::Amd64),
+                true,
+            )
+            .with_docker_command_runner(runner)
+            .docker_image_is_layout_image("demo/app:0.1.0", layout)
+            .await
+            .unwrap()
+        }
+    };
+
+    assert!(recognised(Some(image.index.clone())).await);
+    assert!(recognised(Some(image.config.clone())).await);
+    assert!(!recognised(Some(image.attestation.clone())).await);
+    assert!(!recognised(None).await);
 }
 
 #[test]
