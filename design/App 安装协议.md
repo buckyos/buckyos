@@ -524,7 +524,17 @@ BUCKYOS_DATA_DIR
 
 数据目录按 `(owner_user_id, AppId)` 隔离且跨升级稳定。Docker 容器名是 `buckyos-app-{AppHostName}`，其中 AppHostName 必须直接取自 NodeExecutionSpec 的 Registry 投影；instance volume/systemd 使用的 RuntimeKey 是 `lowercase_hex(SHA256(canonical AppInstanceId bytes))` 的完整 64 hex。Docker label 同时保存完整 AppDID、AppInstanceId、owner、exact PackageId/PackageMeta ObjectId、AppDoc ObjectId 和 generation。回收前必须用 label 复核完整身份。
 
-Docker PIKG payload 是 `docker image save` 输出的 `tar.gz`。PackageEnv 解包后，Node Daemon 必须同时识别传统单一 `.tar` 和解出的 Docker/OCI archive layout。OCI layout 必须由 `manifest.json`、`oci-layout`、`index.json` 交叉确认唯一 image，且 archive Config digest、OCI manifest config digest 与 AppDoc 的 `docker_image_digest` 完全一致后，才能执行本地 `docker load` 并把加载出的 immutable manifest identity 标记为 AppDoc 指定的 image name；校验失败不得回退到同名远端镜像。
+Docker PIKG payload 是 `docker image save` 输出的 `tar.gz`。PackageEnv 解包后，Node Daemon 必须同时识别传统单一 `.tar` 和解出的 Docker/OCI archive layout。
+
+解出的 layout 按下面的规则确认镜像，任何一条不满足都不装载，也不得回退到同名远端镜像：
+
+- `manifest.json` 只描述一个 image，它的 Config 就是这个包的镜像；Config 文件内容的 sha256 必须等于文件名里的 digest。
+- 带 OCI layout（`oci-layout` 与 `index.json` 同时存在）时，从 `index.json` 出发逐层查找。image index 可以嵌套（Docker 29 的 containerd 镜像库导出的就是 `index.json` → image index → image manifest），最多 4 层。必须找到一个 config 与 archive Config 相同的 image manifest。attestation、其他平台的 manifest 因为 config 不同而不会被选中；index 里列出、但没有随包导出的平台（blob 不存在）跳过。
+- 读到的每个 index 和 manifest，内容的 sha256 必须等于引用它的 digest。
+- index 里另有一个面向本节点平台（`linux/amd64` 或 `linux/arm64`）、config 不同的 image manifest 时拒绝：containerd 镜像库会运行那一个，它不是这个包校验过的镜像。
+- AppDoc 的 `docker_image_digest` 是打包时 `docker image inspect` 给出的镜像 ID：传统镜像库下是 config digest，containerd 镜像库下是 `index.json` 引用的那个 index 或 manifest 的 digest。它必须等于“最外层 index → … → image manifest → config”这条链上的某一个 digest。
+
+校验通过后执行本地 `docker load`，并把加载出的镜像标记为 AppDoc 指定的 image name。同一个镜像在两种镜像库里的 ID 不同：containerd 镜像库用链上最外层的 digest，传统镜像库用 config digest。所以本机同名镜像的 ID 只要在这条链上，就是这个包的镜像，不重复装载。
 
 普通 App token 的 `appid` 是 AppId，并必须另带、精确比较 AppInstanceId 与 owner；System target 的兼容 `appid` 是 SystemServiceId。`principal_kind` 与 `target_kind` 正交，例如用户登录 control-panel 是 `principal_kind=user,target_kind=system`。Agent principal kind 使用 AgentDID。
 

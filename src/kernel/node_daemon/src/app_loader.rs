@@ -23,6 +23,7 @@ use ndn_lib::{load_named_object_from_obj_str, NamedObject, ObjId};
 use package_lib::{MediaInfo, PackageEnv, PackageId, PackageMeta, PkgError};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use shlex::Shlex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -342,9 +343,13 @@ impl AppDeploymentObservation {
     }
 }
 
+const OCI_INDEX_MAX_DEPTH: usize = 4;
+const DOCKER_LAYOUT_JSON_MAX_SIZE: u64 = 4 * 1024 * 1024;
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct DockerImageLayout {
     pub(crate) config_digest: String,
+    pub(crate) image_digests: Vec<String>,
     pub(crate) load_references: Vec<String>,
 }
 
@@ -364,11 +369,33 @@ struct OciImageIndex {
 #[derive(Debug, Deserialize)]
 struct OciDescriptor {
     digest: String,
+    #[serde(default)]
+    platform: Option<OciPlatform>,
 }
 
 #[derive(Debug, Deserialize)]
-struct OciImageManifest {
-    config: OciDescriptor,
+struct OciPlatform {
+    #[serde(default)]
+    architecture: String,
+    #[serde(default)]
+    os: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct OciIndexEntry {
+    #[serde(default)]
+    manifests: Option<Vec<OciDescriptor>>,
+    #[serde(default)]
+    config: Option<OciDescriptor>,
+}
+
+struct OciImageSearch<'a> {
+    root: &'a Path,
+    config_digest: &'a str,
+    architecture: &'static str,
+    chain: Option<Vec<String>>,
+    chain_is_native: bool,
+    other_native_image: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -871,6 +898,9 @@ impl AppLoader {
             if self
                 .check_docker_image_exists(&image_name, desc.docker_image_digest.as_deref())
                 .await?
+                || self
+                    .docker_image_loaded_from_pkg(&image_name, desc)
+                    .await?
             {
                 ServiceInstanceState::Stopped
             } else {
@@ -1439,21 +1469,29 @@ impl AppLoader {
                     {
                         return Ok(());
                     }
-                } else if let Some(layout) = inspect_docker_image_layout(&media_info.full_path)? {
+                } else if let Some(layout) =
+                    inspect_docker_image_layout(&media_info.full_path, self.platform.arch)?
+                {
                     let expected_digest = normalize_digest(digest.as_deref());
                     if expected_digest
-                        .map(|expected| expected != layout.config_digest)
+                        .map(|expected| !layout.image_digests.iter().any(|digest| digest == expected))
                         .unwrap_or(false)
                     {
                         return Err(ControlRuntItemErrors::ExecuteError(
                             "docker image layout".to_string(),
                             format!(
-                                "docker image config digest mismatch for app {}: expected {}, got {}",
+                                "docker image digest mismatch for app {}: expected {}, got {}",
                                 self.app_id,
                                 expected_digest.unwrap_or_default(),
-                                layout.config_digest
+                                layout.image_digests.join(", ")
                             ),
                         ));
+                    }
+                    if self
+                        .docker_image_is_layout_image(image_name.as_str(), &layout)
+                        .await?
+                    {
+                        return Ok(());
                     }
                     info!(
                         "load docker image layout for app {} from {}",
@@ -2666,6 +2704,54 @@ impl AppLoader {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) async fn docker_image_is_layout_image(
+        &self,
+        image_name: &str,
+        layout: &DockerImageLayout,
+    ) -> Result<bool> {
+        let output = self
+            .run_docker(&[
+                "image".to_string(),
+                "inspect".to_string(),
+                "--format={{.Id}}".to_string(),
+                image_name.to_string(),
+            ])
+            .await?;
+        if !output.status.success() {
+            return Ok(false);
+        }
+        let image_id = output.stdout.trim();
+        Ok(layout
+            .image_digests
+            .iter()
+            .any(|digest| digest == image_id))
+    }
+
+    async fn docker_image_loaded_from_pkg(
+        &self,
+        image_name: &str,
+        desc: &SubPkgDesc,
+    ) -> Result<bool> {
+        let Some(pkg_id) = desc.get_pkg_id_with_objid() else {
+            return Ok(false);
+        };
+        let Some(media_info) = self.try_load_pkg(pkg_id.as_str()).await else {
+            return Ok(false);
+        };
+        let Ok(Some(layout)) =
+            inspect_docker_image_layout(&media_info.full_path, self.platform.arch)
+        else {
+            return Ok(false);
+        };
+        if normalize_digest(desc.docker_image_digest.as_deref())
+            .map(|expected| !layout.image_digests.iter().any(|digest| digest == expected))
+            .unwrap_or(false)
+        {
+            return Ok(false);
+        }
+        self.docker_image_is_layout_image(image_name, &layout).await
     }
 
     async fn docker_image_reference_exists(&self, image_ref: &str) -> Result<bool> {
@@ -4385,7 +4471,10 @@ fn docker_layout_error(message: impl Into<String>) -> ControlRuntItemErrors {
     ControlRuntItemErrors::ExecuteError("docker image layout".to_string(), message.into())
 }
 
-pub(crate) fn inspect_docker_image_layout(root: &Path) -> Result<Option<DockerImageLayout>> {
+pub(crate) fn inspect_docker_image_layout(
+    root: &Path,
+    arch: PlatformArch,
+) -> Result<Option<DockerImageLayout>> {
     let archive_manifest_path = root.join("manifest.json");
     if !archive_manifest_path.is_file() {
         return Ok(None);
@@ -4421,7 +4510,7 @@ pub(crate) fn inspect_docker_image_layout(root: &Path) -> Result<Option<DockerIm
         ))
     })?;
     let config_path = root.join(archive_entry.config.as_str());
-    if !config_path.is_file() {
+    if read_docker_layout_json(config_path.as_path(), config_digest.as_str())?.is_none() {
         return Err(docker_layout_error(format!(
             "Docker config {} is missing",
             config_path.display()
@@ -4430,7 +4519,7 @@ pub(crate) fn inspect_docker_image_layout(root: &Path) -> Result<Option<DockerIm
 
     let index_path = root.join("index.json");
     let oci_layout_path = root.join("oci-layout");
-    let mut load_references = Vec::new();
+    let mut image_digests = Vec::new();
     if index_path.exists() || oci_layout_path.exists() {
         if !index_path.is_file() || !oci_layout_path.is_file() {
             return Err(docker_layout_error(format!(
@@ -4444,54 +4533,39 @@ pub(crate) fn inspect_docker_image_layout(root: &Path) -> Result<Option<DockerIm
         let index: OciImageIndex = serde_json::from_str(index_raw.as_str()).map_err(|error| {
             docker_layout_error(format!("parse {} failed: {}", index_path.display(), error))
         })?;
-        if index.manifests.len() != 1 {
+        let architecture = oci_architecture(arch);
+        let mut search = OciImageSearch {
+            root,
+            config_digest: config_digest.as_str(),
+            architecture,
+            chain: None,
+            chain_is_native: false,
+            other_native_image: false,
+        };
+        find_oci_image_chain(&mut search, index.manifests.as_slice(), &mut Vec::new())?;
+        let (chain, chain_is_native, other_native_image) = (
+            search.chain,
+            search.chain_is_native,
+            search.other_native_image,
+        );
+        image_digests = chain.ok_or_else(|| {
+            docker_layout_error(format!(
+                "{} has no image manifest for Docker config {}",
+                index_path.display(),
+                config_digest
+            ))
+        })?;
+        if other_native_image && !chain_is_native {
             return Err(docker_layout_error(format!(
-                "{} must describe exactly one image manifest",
+                "Docker config {} is not the linux/{} image of {}",
+                config_digest,
+                architecture,
                 index_path.display()
             )));
         }
-        let manifest_digest = canonical_sha256_digest(index.manifests[0].digest.as_str())
-            .ok_or_else(|| {
-                docker_layout_error(format!(
-                    "invalid OCI manifest digest `{}`",
-                    index.manifests[0].digest
-                ))
-            })?;
-        let manifest_hash = manifest_digest
-            .strip_prefix("sha256:")
-            .unwrap_or(manifest_digest.as_str());
-        let manifest_path = root.join("blobs").join("sha256").join(manifest_hash);
-        let manifest_raw = fs::read_to_string(manifest_path.as_path()).map_err(|error| {
-            docker_layout_error(format!(
-                "read {} failed: {}",
-                manifest_path.display(),
-                error
-            ))
-        })?;
-        let manifest: OciImageManifest =
-            serde_json::from_str(manifest_raw.as_str()).map_err(|error| {
-                docker_layout_error(format!(
-                    "parse {} failed: {}",
-                    manifest_path.display(),
-                    error
-                ))
-            })?;
-        let oci_config_digest = canonical_sha256_digest(manifest.config.digest.as_str())
-            .ok_or_else(|| {
-                docker_layout_error(format!(
-                    "invalid OCI config digest `{}`",
-                    manifest.config.digest
-                ))
-            })?;
-        if oci_config_digest != config_digest {
-            return Err(docker_layout_error(format!(
-                "Docker archive config {} does not match OCI manifest config {}",
-                config_digest, oci_config_digest
-            )));
-        }
-        load_references.push(manifest_digest);
     }
-    load_references.push(config_digest.clone());
+    image_digests.push(config_digest.clone());
+    let mut load_references = image_digests.clone();
     if let Some(repo_tags) = archive_entry.repo_tags.as_ref() {
         load_references.extend(
             repo_tags
@@ -4504,8 +4578,112 @@ pub(crate) fn inspect_docker_image_layout(root: &Path) -> Result<Option<DockerIm
 
     Ok(Some(DockerImageLayout {
         config_digest,
+        image_digests,
         load_references,
     }))
+}
+
+fn oci_architecture(arch: PlatformArch) -> &'static str {
+    match arch {
+        PlatformArch::Amd64 => "amd64",
+        PlatformArch::Aarch64 => "arm64",
+    }
+}
+
+fn read_docker_layout_json(path: &Path, digest: &str) -> Result<Option<Vec<u8>>> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(docker_layout_error(format!(
+                "read {} failed: {}",
+                path.display(),
+                error
+            )))
+        }
+    };
+    if !metadata.is_file() || metadata.len() > DOCKER_LAYOUT_JSON_MAX_SIZE {
+        return Err(docker_layout_error(format!(
+            "{} is not a JSON document of at most {} bytes",
+            path.display(),
+            DOCKER_LAYOUT_JSON_MAX_SIZE
+        )));
+    }
+    let raw = fs::read(path).map_err(|error| {
+        docker_layout_error(format!("read {} failed: {}", path.display(), error))
+    })?;
+    let actual = format!("sha256:{}", hex::encode(Sha256::digest(raw.as_slice())));
+    if actual != digest {
+        return Err(docker_layout_error(format!(
+            "{} does not match its digest: expected {}, got {}",
+            path.display(),
+            digest,
+            actual
+        )));
+    }
+    Ok(Some(raw))
+}
+
+fn find_oci_image_chain(
+    search: &mut OciImageSearch,
+    descriptors: &[OciDescriptor],
+    parents: &mut Vec<String>,
+) -> Result<()> {
+    for descriptor in descriptors {
+        let digest = canonical_sha256_digest(descriptor.digest.as_str()).ok_or_else(|| {
+            docker_layout_error(format!(
+                "invalid OCI descriptor digest `{}`",
+                descriptor.digest
+            ))
+        })?;
+        let blob_path = search
+            .root
+            .join("blobs")
+            .join("sha256")
+            .join(digest.strip_prefix("sha256:").unwrap_or(digest.as_str()));
+        let Some(raw) = read_docker_layout_json(blob_path.as_path(), digest.as_str())? else {
+            continue;
+        };
+        let entry: OciIndexEntry = serde_json::from_slice(raw.as_slice()).map_err(|error| {
+            docker_layout_error(format!("parse {} failed: {}", blob_path.display(), error))
+        })?;
+        parents.push(digest);
+        if let Some(manifests) = entry.manifests.as_ref() {
+            if parents.len() > OCI_INDEX_MAX_DEPTH {
+                return Err(docker_layout_error(format!(
+                    "OCI image index {} is nested deeper than {} levels",
+                    blob_path.display(),
+                    OCI_INDEX_MAX_DEPTH
+                )));
+            }
+            find_oci_image_chain(search, manifests.as_slice(), parents)?;
+        } else if let Some(config) = entry.config.as_ref() {
+            let is_native = descriptor
+                .platform
+                .as_ref()
+                .map(|platform| {
+                    platform.os == "linux" && platform.architecture == search.architecture
+                })
+                .unwrap_or(false);
+            if canonical_sha256_digest(config.digest.as_str()).as_deref()
+                == Some(search.config_digest)
+            {
+                if search.chain.is_none() {
+                    search.chain = Some(parents.clone());
+                    search.chain_is_native = is_native;
+                }
+            } else if is_native {
+                search.other_native_image = true;
+            }
+        } else {
+            return Err(docker_layout_error(format!(
+                "{} is neither an OCI image index nor an image manifest",
+                blob_path.display()
+            )));
+        }
+        parents.pop();
+    }
+    Ok(())
 }
 
 pub(crate) fn normalize_digest(digest: Option<&str>) -> Option<&str> {
